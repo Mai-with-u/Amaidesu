@@ -3,11 +3,22 @@
 from __future__ import annotations
 
 import json
-from typing import Any, AsyncIterator, Dict, List, Optional, Protocol, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Protocol, Tuple
 
 import aiohttp
 
-__all__ = ["HttpMaiGOClient", "MaiGOClient", "MaiGORejected"]
+__all__ = [
+    "DEFAULT_HEAVY_WRITE_TIMEOUT_MS",
+    "DEFAULT_REQUEST_TIMEOUT_MS",
+    "HttpMaiGOClient",
+    "MaiGOClient",
+    "MaiGORejected",
+]
+
+# 常规实时接口默认超时（毫秒）：覆盖心跳、联邦回忆、跨端信令与视图拉取，避免拖慢直播主循环
+DEFAULT_REQUEST_TIMEOUT_MS = 5_000
+# 重型写入与历史回填接口默认超时（毫秒）：覆盖下播签入与 L0/L1/L2 批量入库落盘耗时
+DEFAULT_HEAVY_WRITE_TIMEOUT_MS = 30_000
 
 
 class MaiGORejected(RuntimeError):
@@ -72,28 +83,79 @@ class HttpMaiGOClient:
     """基于 aiohttp 的 MaiGO REST JSON 客户端。
 
     触发条件：由 MaiGOBridge 在开播、场中心跳与下播收尾节点调用；
-    执行顺序：按需懒建 ClientSession（带超时与可选 Bearer 鉴权头） -> 发起 HTTP 请求
+    执行顺序：按需懒建 ClientSession（带常规短超时与可选 Bearer 鉴权头） -> 按接口分档挑选超时
+    （高频/实时接口走常规短超时；下播签入与 L0/L1/L2 批量回填走独立宽裕写超时） -> 发起 HTTP 请求
     -> 4xx 抛 MaiGORejected 停止无意义重试，5xx 或网络错误抛异常交由上层退避或降级。
     """
 
-    def __init__(self, *, base_url: str, token: str = "", timeout_ms: int = 5_000) -> None:
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        token: str = "",
+        timeout_ms: int = DEFAULT_REQUEST_TIMEOUT_MS,
+        heavy_write_timeout_ms: Optional[int] = None,
+        session_factory: Optional[Callable[[aiohttp.ClientTimeout], Any]] = None,
+    ) -> None:
         self._base_url = base_url.strip().rstrip("/")
         cleaned_token = token.strip()
         self._headers: Dict[str, str] = {"Authorization": f"Bearer {cleaned_token}"} if cleaned_token else {}
-        self._timeout = aiohttp.ClientTimeout(total=max(0.5, timeout_ms / 1000))
-        self._session: Optional[aiohttp.ClientSession] = None
+        self._timeout_ms = max(500, int(timeout_ms))
+        # 重型写接口默认至少 30 秒，防止 L2 关系回填与下播签入在 5 秒默认窗内被提前截断；
+        # 调用方显式指定 heavy_write_timeout_ms 时按指定值覆盖（仍保底 500ms）
+        self._heavy_write_timeout_ms = (
+            max(500, int(heavy_write_timeout_ms))
+            if heavy_write_timeout_ms is not None
+            else max(self._timeout_ms, DEFAULT_HEAVY_WRITE_TIMEOUT_MS)
+        )
+        self._timeout = aiohttp.ClientTimeout(total=self._timeout_ms / 1000.0)
+        self._heavy_write_timeout = aiohttp.ClientTimeout(total=self._heavy_write_timeout_ms / 1000.0)
+        self._session_factory = session_factory
+        self._session: Optional[Any] = None
 
-    async def _get_session(self) -> aiohttp.ClientSession:
+    @property
+    def timeout_ms(self) -> int:
+        """常规实时接口的默认超时上限（毫秒）。"""
+        return self._timeout_ms
+
+    @property
+    def heavy_write_timeout_ms(self) -> int:
+        """重型写入与批量回填接口的默认超时上限（毫秒）。"""
+        return self._heavy_write_timeout_ms
+
+    def _resolve_timeout(
+        self,
+        *,
+        timeout_ms: Optional[int],
+        default_timeout: aiohttp.ClientTimeout,
+        min_seconds: float = 0.5,
+    ) -> aiohttp.ClientTimeout:
+        """按单次调用覆盖值或接口档位构造请求超时对象。"""
+        if timeout_ms is None:
+            return default_timeout
+        return aiohttp.ClientTimeout(total=max(min_seconds, timeout_ms / 1000.0))
+
+    async def _get_session(self) -> Any:
         """懒加载复用的异步 HTTP 会话，避免在无事件循环的同步装配阶段提前创建连接池。"""
         if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession(timeout=self._timeout)
+            if self._session_factory is not None:
+                self._session = self._session_factory(self._timeout)
+            else:
+                self._session = aiohttp.ClientSession(timeout=self._timeout)
         return self._session
 
-    async def _post_json(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    async def _post_json(
+        self,
+        path: str,
+        payload: Dict[str, Any],
+        *,
+        timeout: Optional[aiohttp.ClientTimeout] = None,
+    ) -> Dict[str, Any]:
         """统一执行 POST JSON 调用与状态码分级处理。"""
         session = await self._get_session()
         target = f"{self._base_url}{path}"
-        async with session.post(target, json=payload, headers=self._headers) as response:
+        req_timeout = timeout if timeout is not None else self._timeout
+        async with session.post(target, json=payload, headers=self._headers, timeout=req_timeout) as response:
             if response.status >= 300:
                 detail = (await response.text())[:300]
                 if 400 <= response.status < 500:
@@ -102,33 +164,77 @@ class HttpMaiGOClient:
             data = await response.json()
             return dict(data) if isinstance(data, dict) else {}
 
-    async def checkout(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+    async def checkout(self, payload: Dict[str, Any], *, timeout_ms: Optional[int] = None) -> Dict[str, Any]:
         """调用开播签出接口一次性获取简报、承诺、话头卡与熟人目录。"""
-        return await self._post_json("/api/v1/sessions/checkout", payload)
+        req_timeout = self._resolve_timeout(timeout_ms=timeout_ms, default_timeout=self._timeout)
+        return await self._post_json("/api/v1/sessions/checkout", payload, timeout=req_timeout)
 
-    async def heartbeat(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """上报直播中状态心跳与已选用的话头卡编号。"""
-        return await self._post_json(f"/api/v1/sessions/{checkout_id}/heartbeat", payload)
+    async def heartbeat(
+        self,
+        checkout_id: str,
+        payload: Dict[str, Any],
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """上报直播中状态心跳与已选用的话头卡编号（保持短超时以免阻塞主循环）。"""
+        req_timeout = self._resolve_timeout(timeout_ms=timeout_ms, default_timeout=self._timeout)
+        return await self._post_json(f"/api/v1/sessions/{checkout_id}/heartbeat", payload, timeout=req_timeout)
 
-    async def checkin(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """下播整理完成后回推本场档案、承诺变更与熟人互动。"""
-        return await self._post_json(f"/api/v1/sessions/{checkout_id}/checkin", payload)
+    async def checkin(
+        self,
+        checkout_id: str,
+        payload: Dict[str, Any],
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """下播整理完成后回推本场档案、承诺变更与熟人互动（走重型写超时）。"""
+        req_timeout = self._resolve_timeout(timeout_ms=timeout_ms, default_timeout=self._heavy_write_timeout)
+        return await self._post_json(f"/api/v1/sessions/{checkout_id}/checkin", payload, timeout=req_timeout)
 
-    async def consume_topic(self, topic_id: int, *, branch_id: str) -> Dict[str, Any]:
+    async def consume_topic(
+        self,
+        topic_id: int,
+        *,
+        branch_id: str,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
         """标记某条跨端话头卡已在当前分支消费。"""
-        return await self._post_json(f"/api/v1/topics/{int(topic_id)}/consume", {"branch_id": branch_id})
+        req_timeout = self._resolve_timeout(timeout_ms=timeout_ms, default_timeout=self._timeout)
+        return await self._post_json(
+            f"/api/v1/topics/{int(topic_id)}/consume",
+            {"branch_id": branch_id},
+            timeout=req_timeout,
+        )
 
-    async def post_events(self, events: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """批量上报历史或增量经历事件（依赖服务端 idempotency_key 去重）。"""
-        return await self._post_json("/api/v1/events", {"events": list(events)})
+    async def post_events(
+        self,
+        events: List[Dict[str, Any]],
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """批量上报历史或增量经历事件（依赖服务端 idempotency_key 去重，走重型写超时）。"""
+        req_timeout = self._resolve_timeout(timeout_ms=timeout_ms, default_timeout=self._heavy_write_timeout)
+        return await self._post_json("/api/v1/events", {"events": list(events)}, timeout=req_timeout)
 
-    async def ingest_archive(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """按场次批量写入 L0 原件书库（游戏事件、原话、分段实录、笔记与同伴名册）。"""
-        return await self._post_json("/api/v1/archive/ingest", payload)
+    async def ingest_archive(
+        self,
+        payload: Dict[str, Any],
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """按场次批量写入 L0 原件书库（走重型写超时）。"""
+        req_timeout = self._resolve_timeout(timeout_ms=timeout_ms, default_timeout=self._heavy_write_timeout)
+        return await self._post_json("/api/v1/archive/ingest", payload, timeout=req_timeout)
 
-    async def ingest_knowledge(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """批量写入 L2 实体节点与关系事实（游戏社交事实与玩家互动详情）。"""
-        return await self._post_json("/api/v1/knowledge/ingest", payload)
+    async def ingest_knowledge(
+        self,
+        payload: Dict[str, Any],
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """批量写入 L2 实体节点与关系事实（走重型写超时）。"""
+        req_timeout = self._resolve_timeout(timeout_ms=timeout_ms, default_timeout=self._heavy_write_timeout)
+        return await self._post_json("/api/v1/knowledge/ingest", payload, timeout=req_timeout)
 
     async def recall(
         self,
@@ -156,9 +262,7 @@ class HttpMaiGOClient:
             params["high_confidence_only"] = "true"
         if include_structured:
             params["include_structured"] = "true"
-        req_timeout = (
-            aiohttp.ClientTimeout(total=max(0.1, timeout_ms / 1000.0)) if timeout_ms is not None else self._timeout
-        )
+        req_timeout = self._resolve_timeout(timeout_ms=timeout_ms, default_timeout=self._timeout, min_seconds=0.1)
         target = f"{self._base_url}/api/v1/views/recall"
         async with session.get(target, params=params, headers=self._headers, timeout=req_timeout) as response:
             if response.status >= 300:
@@ -169,10 +273,17 @@ class HttpMaiGOClient:
             data = await response.json()
             return dict(data) if isinstance(data, dict) else {}
 
-    async def _patch_json(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    async def _patch_json(
+        self,
+        path: str,
+        payload: Dict[str, Any],
+        *,
+        timeout: Optional[aiohttp.ClientTimeout] = None,
+    ) -> Dict[str, Any]:
         session = await self._get_session()
         target = f"{self._base_url}{path}"
-        async with session.patch(target, json=payload, headers=self._headers) as response:
+        req_timeout = timeout if timeout is not None else self._timeout
+        async with session.patch(target, json=payload, headers=self._headers, timeout=req_timeout) as response:
             if response.status >= 300:
                 detail = (await response.text())[:300]
                 if 400 <= response.status < 500:
@@ -188,16 +299,18 @@ class HttpMaiGOClient:
         direction: str = "to_live",
         after_id: int = 0,
         statuses: str = "pending,delivered",
+        timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """按游标增量拉取指定场次的实时跨端信令列表。"""
+        """按游标增量拉取指定场次的实时跨端信令列表（保持短超时）。"""
         session = await self._get_session()
         params: Dict[str, str] = {"after_id": str(max(0, int(after_id)))}
         if direction:
             params["direction"] = direction
         if statuses:
             params["statuses"] = statuses
+        req_timeout = self._resolve_timeout(timeout_ms=timeout_ms, default_timeout=self._timeout)
         target = f"{self._base_url}/api/v1/sessions/{checkout_id}/signals"
-        async with session.get(target, params=params, headers=self._headers) as response:
+        async with session.get(target, params=params, headers=self._headers, timeout=req_timeout) as response:
             if response.status >= 300:
                 detail = (await response.text())[:300]
                 if 400 <= response.status < 500:
@@ -206,13 +319,32 @@ class HttpMaiGOClient:
             data = await response.json()
             return dict(data) if isinstance(data, dict) else {}
 
-    async def patch_signal(self, checkout_id: str, signal_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
+    async def patch_signal(
+        self,
+        checkout_id: str,
+        signal_id: int,
+        payload: Dict[str, Any],
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
         """回写场次实时信令状态（delivered / accepted / done / deferred）与结果说明。"""
-        return await self._patch_json(f"/api/v1/sessions/{checkout_id}/signals/{int(signal_id)}", payload)
+        req_timeout = self._resolve_timeout(timeout_ms=timeout_ms, default_timeout=self._timeout)
+        return await self._patch_json(
+            f"/api/v1/sessions/{checkout_id}/signals/{int(signal_id)}",
+            payload,
+            timeout=req_timeout,
+        )
 
-    async def post_signal(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    async def post_signal(
+        self,
+        checkout_id: str,
+        payload: Dict[str, Any],
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
         """向指定场次投递实时信令（供播中主动往副屏群聊发声）。"""
-        return await self._post_json(f"/api/v1/sessions/{checkout_id}/signals", payload)
+        req_timeout = self._resolve_timeout(timeout_ms=timeout_ms, default_timeout=self._timeout)
+        return await self._post_json(f"/api/v1/sessions/{checkout_id}/signals", payload, timeout=req_timeout)
 
     async def get_context(
         self,
@@ -228,9 +360,7 @@ class HttpMaiGOClient:
             "target_visibility": target_visibility,
             "include_topics": "false",
         }
-        req_timeout = (
-            aiohttp.ClientTimeout(total=max(0.2, timeout_ms / 1000.0)) if timeout_ms is not None else self._timeout
-        )
+        req_timeout = self._resolve_timeout(timeout_ms=timeout_ms, default_timeout=self._timeout, min_seconds=0.2)
         target = f"{self._base_url}/api/v1/views/context"
         async with session.get(target, params=params, headers=self._headers, timeout=req_timeout) as response:
             if response.status >= 300:

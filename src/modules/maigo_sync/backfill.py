@@ -136,8 +136,10 @@ class StartupHistoryBackfiller:
             "state_version": _STATE_VERSION,
             "completed_sessions": set(),
             "completed_commitments": set(),
+            "completed_l1_keys": set(),
             "completed_archive_sessions": set(),
             "completed_knowledge_sessions": set(),
+            "completed_knowledge_interactions": set(),
             "completed_social_facts": set(),
             "completed_world_keys": set(),
         }
@@ -159,11 +161,15 @@ class StartupHistoryBackfiller:
             "completed_commitments": {
                 int(x) for x in (data.get("completed_commitments") or ()) if isinstance(x, (int, float))
             },
+            "completed_l1_keys": {str(x) for x in (data.get("completed_l1_keys") or ()) if isinstance(x, str)},
             "completed_archive_sessions": {
                 int(x) for x in (data.get("completed_archive_sessions") or ()) if isinstance(x, (int, float))
             },
             "completed_knowledge_sessions": {
                 int(x) for x in (data.get("completed_knowledge_sessions") or ()) if isinstance(x, (int, float))
+            },
+            "completed_knowledge_interactions": {
+                int(x) for x in (data.get("completed_knowledge_interactions") or ()) if isinstance(x, (int, float))
             },
             "completed_social_facts": {
                 int(x) for x in (data.get("completed_social_facts") or ()) if isinstance(x, (int, float))
@@ -176,24 +182,30 @@ class StartupHistoryBackfiller:
         *,
         new_l1_sids: Sequence[int] = (),
         new_cids: Sequence[int] = (),
+        new_l1_keys: Sequence[str] = (),
         new_arc_sids: Sequence[int] = (),
         new_kg_sids: Sequence[int] = (),
+        new_kg_inter_ids: Sequence[int] = (),
         new_sf_ids: Sequence[int] = (),
         new_world_keys: Sequence[str] = (),
     ) -> None:
         st = self._read_state_sync()
         st["completed_sessions"].update(int(x) for x in new_l1_sids)
         st["completed_commitments"].update(int(x) for x in new_cids)
+        st["completed_l1_keys"].update(str(x) for x in new_l1_keys if x)
         st["completed_archive_sessions"].update(int(x) for x in new_arc_sids)
         st["completed_knowledge_sessions"].update(int(x) for x in new_kg_sids)
+        st["completed_knowledge_interactions"].update(int(x) for x in new_kg_inter_ids)
         st["completed_social_facts"].update(int(x) for x in new_sf_ids)
         st["completed_world_keys"].update(str(x) for x in new_world_keys if x)
         payload = {
             "state_version": _STATE_VERSION,
             "completed_sessions": sorted(st["completed_sessions"]),
             "completed_commitments": sorted(st["completed_commitments"]),
+            "completed_l1_keys": sorted(st["completed_l1_keys"]),
             "completed_archive_sessions": sorted(st["completed_archive_sessions"]),
             "completed_knowledge_sessions": sorted(st["completed_knowledge_sessions"]),
+            "completed_knowledge_interactions": sorted(st["completed_knowledge_interactions"]),
             "completed_social_facts": sorted(st["completed_social_facts"]),
             "completed_world_keys": sorted(st["completed_world_keys"]),
             "updated_at_ms": int(self._clock_ms()),
@@ -204,14 +216,14 @@ class StartupHistoryBackfiller:
         os.replace(tmp, self._state_path)
 
     def _collect_pending_sync(self) -> Dict[str, Any]:
-        empty = {
-            "l1_events": [],
+        empty: Dict[str, Any] = {
+            "l1_entries": [],
             "l1_sids": [],
             "l1_cids": [],
             "archive_batches": [],
             "world_records": [],
             "world_keys": [],
-            "knowledge_relations": [],
+            "knowledge_entries": [],
             "kg_sids": [],
             "sf_ids": [],
         }
@@ -221,8 +233,10 @@ class StartupHistoryBackfiller:
         st = self._read_state_sync()
         done_l1_sids: Set[int] = st["completed_sessions"]
         done_cids: Set[int] = st["completed_commitments"]
+        done_l1_keys: Set[str] = st["completed_l1_keys"]
         done_arc_sids: Set[int] = st["completed_archive_sessions"]
         done_kg_sids: Set[int] = st["completed_knowledge_sessions"]
+        done_kg_inter_ids: Set[int] = st["completed_knowledge_interactions"]
         done_sf_ids: Set[int] = st["completed_social_facts"]
         done_world_keys: Set[str] = st["completed_world_keys"]
 
@@ -232,13 +246,15 @@ class StartupHistoryBackfiller:
         conn = sqlite3.connect(f"file:{self._db_path.resolve().as_posix()}?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
 
-        l1_events: List[Dict[str, Any]] = []
+        # L1 附带归属场次与承诺编号，便于每批上传成功后即时推进断点游标
+        l1_entries: List[Tuple[Dict[str, Any], Optional[int], Optional[int]]] = []
         pending_l1_sids: List[int] = []
         pending_cids: List[int] = []
         archive_batches: List[Tuple[int, Dict[str, Any]]] = []
         world_records: List[Dict[str, Any]] = []
         world_keys: List[str] = []
-        knowledge_relations: List[Dict[str, Any]] = []
+        # L2 每条关系绑定来源类型（sf / inter）、记录 ID 与所属场次，支持按批推进断点续传
+        knowledge_entries: List[Tuple[Dict[str, Any], str, int, Optional[int]]] = []
         pending_kg_sids: List[int] = []
         pending_sf_ids: List[int] = []
 
@@ -274,7 +290,7 @@ class StartupHistoryBackfiller:
             pending_arc_sids = [sid for sid in sessions_by_id if sid not in done_arc_sids]
             pending_kg_sids = [sid for sid in sessions_by_id if sid not in done_kg_sids]
 
-            # 2. 采集 L1 高信噪比事件（archive_lines + commitments + 无档案回退 timeline_summary）
+            # 采集 L1 高信噪比事件（archive_lines + commitments + 无档案回退 timeline_summary）
             l1_target = set(pending_l1_sids)
             sids_with_archive: Set[int] = set()
             if l1_target and "archive_lines" in tables:
@@ -287,36 +303,45 @@ class StartupHistoryBackfiller:
                     text = _clean_text(_row_val(row, acols, "text"), max_len=360)
                     if not text:
                         continue
+                    # 无论该条是否已在上次断点前送达，都标记该场存在档案行，避免重跑时误回退 timeline_summary
                     sids_with_archive.add(sid)
+                    idem_key = f"backfill-amaidesu-archive-{int(row['id'])}"
+                    if idem_key in done_l1_keys:
+                        continue
                     quote = _clean_text(_row_val(row, acols, "quote"), max_len=1000)
                     save_id = str(_row_val(row, acols, "save_id") or "").strip() or None
                     occ_ms = int(_row_val(row, acols, "created_at_ms") or sessions_by_id[sid]["started_at_ms"])
-                    l1_events.append(
-                        {
-                            "idempotency_key": f"backfill-amaidesu-archive-{int(row['id'])}",
-                            "branch_id": self._branch_id,
-                            "occurred_at_ms": occ_ms,
-                            "kind": "milestone",
-                            "actor_role": "self",
-                            "visibility": "public",
-                            "context_scope": f"live:session:{sid}",
-                            "actors": [],
-                            "summary": text,
-                            "verbatim": quote,
-                            "reaction": "",
-                            "save_id": save_id,
-                            "metadata": {
-                                "highlight": bool(_row_val(row, acols, "highlight", False)),
-                                "backfill": True,
+                    l1_entries.append(
+                        (
+                            {
+                                "idempotency_key": idem_key,
+                                "branch_id": self._branch_id,
+                                "occurred_at_ms": occ_ms,
+                                "kind": "milestone",
+                                "actor_role": "self",
+                                "visibility": "public",
+                                "context_scope": f"live:session:{sid}",
+                                "actors": [],
+                                "summary": text,
+                                "verbatim": quote,
+                                "reaction": "",
+                                "save_id": save_id,
+                                "metadata": {
+                                    "highlight": bool(_row_val(row, acols, "highlight", False)),
+                                    "backfill": True,
+                                },
                             },
-                        }
+                            sid,
+                            None,
+                        )
                     )
 
             if "commitments" in tables:
                 ccols = _table_columns(conn, "commitments")
                 for row in conn.execute("SELECT * FROM commitments").fetchall():
                     cid = int(row["id"])
-                    if cid in done_cids or _row_val(row, ccols, "viewer_id") is not None:
+                    idem_key = f"backfill-amaidesu-commitment-{cid}"
+                    if cid in done_cids or idem_key in done_l1_keys or _row_val(row, ccols, "viewer_id") is not None:
                         continue
                     csid = _row_val(row, ccols, "created_session_id")
                     if csid is not None and int(csid) in done_l1_sids:
@@ -342,22 +367,26 @@ class StartupHistoryBackfiller:
                         _row_val(row, ccols, "close_quote") or _row_val(row, ccols, "quote"), max_len=1000
                     )
                     save_id = str(_row_val(row, ccols, "save_id") or "").strip() or None
-                    l1_events.append(
-                        {
-                            "idempotency_key": f"backfill-amaidesu-commitment-{cid}",
-                            "branch_id": self._branch_id,
-                            "occurred_at_ms": occ_ms,
-                            "kind": "promise_update",
-                            "actor_role": "self",
-                            "visibility": "public",
-                            "context_scope": "live:commitments",
-                            "actors": [],
-                            "summary": what,
-                            "verbatim": quote,
-                            "reaction": "",
-                            "save_id": save_id,
-                            "metadata": {"promise_action": status, "promise_content": what, "backfill": True},
-                        }
+                    l1_entries.append(
+                        (
+                            {
+                                "idempotency_key": idem_key,
+                                "branch_id": self._branch_id,
+                                "occurred_at_ms": occ_ms,
+                                "kind": "promise_update",
+                                "actor_role": "self",
+                                "visibility": "public",
+                                "context_scope": "live:commitments",
+                                "actors": [],
+                                "summary": what,
+                                "verbatim": quote,
+                                "reaction": "",
+                                "save_id": save_id,
+                                "metadata": {"promise_action": status, "promise_content": what, "backfill": True},
+                            },
+                            int(csid) if csid is not None and int(csid) in l1_target else None,
+                            cid,
+                        )
                     )
 
             legacy_sids = sorted(l1_target - sids_with_archive)
@@ -368,6 +397,9 @@ class StartupHistoryBackfiller:
                     f"SELECT * FROM timeline_summary WHERE live_session_id IN ({ph})", tuple(legacy_sids)
                 ):
                     sid = int(row["live_session_id"])
+                    idem_key = f"backfill-amaidesu-summary-{int(row['id'])}"
+                    if idem_key in done_l1_keys:
+                        continue
                     summary = _clean_text(_row_val(row, tcols, "summary"), max_len=360)
                     if not summary:
                         continue
@@ -376,22 +408,26 @@ class StartupHistoryBackfiller:
                         or _row_val(row, tcols, "start_ms")
                         or sessions_by_id[sid]["started_at_ms"]
                     )
-                    l1_events.append(
-                        {
-                            "idempotency_key": f"backfill-amaidesu-summary-{int(row['id'])}",
-                            "branch_id": self._branch_id,
-                            "occurred_at_ms": occ_ms,
-                            "kind": "milestone",
-                            "actor_role": "system",
-                            "visibility": "public",
-                            "context_scope": f"live:session:{sid}",
-                            "actors": [],
-                            "summary": summary,
-                            "verbatim": "",
-                            "reaction": "",
-                            "save_id": None,
-                            "metadata": {"backfill": True, "legacy_fallback": True},
-                        }
+                    l1_entries.append(
+                        (
+                            {
+                                "idempotency_key": idem_key,
+                                "branch_id": self._branch_id,
+                                "occurred_at_ms": occ_ms,
+                                "kind": "milestone",
+                                "actor_role": "system",
+                                "visibility": "public",
+                                "context_scope": f"live:session:{sid}",
+                                "actors": [],
+                                "summary": summary,
+                                "verbatim": "",
+                                "reaction": "",
+                                "save_id": None,
+                                "metadata": {"backfill": True, "legacy_fallback": True},
+                            },
+                            sid,
+                            None,
+                        )
                     )
 
             # 3. 采集 L0 按场次全量细粒度原件书库（overview + archive_lines + game_events + timeline_summary + 遮名台词）
@@ -597,7 +633,7 @@ class StartupHistoryBackfiller:
                         }
                     )
 
-            # 5. 采集 L2 实体与关系图谱（game_social_facts 现行行 + 非遗忘玩家真实互动）
+            # 采集 L2 实体与关系图谱（game_social_facts 现行行 + 非遗忘玩家真实互动）
             if "game_social_facts" in tables:
                 fcols = _table_columns(conn, "game_social_facts")
                 for row in conn.execute("SELECT * FROM game_social_facts WHERE status = 'active'").fetchall():
@@ -617,26 +653,31 @@ class StartupHistoryBackfiller:
                     )
                     csid = _row_val(row, fcols, "updated_session_id") or _row_val(row, fcols, "created_session_id")
                     pending_sf_ids.append(fid)
-                    knowledge_relations.append(
-                        {
-                            "idempotency_key": f"backfill-sf-{fid}-{upd_ms}",
-                            "subject": {
-                                "entity_type": "project" if save_id else "concept",
-                                "canonical_key": f"{game}:{save_id or 'global'}",
-                                "name": save_name,
-                                "save_id": save_id,
+                    knowledge_entries.append(
+                        (
+                            {
+                                "idempotency_key": f"backfill-sf-{fid}-{upd_ms}",
+                                "subject": {
+                                    "entity_type": "project" if save_id else "concept",
+                                    "canonical_key": f"{game}:{save_id or 'global'}",
+                                    "name": save_name,
+                                    "save_id": save_id,
+                                    "visibility": "public",
+                                    "seen_at_ms": upd_ms,
+                                },
+                                "predicate": fkind,
+                                "object_text": fkind,
+                                "fact_text": text,
+                                "quote": quote,
                                 "visibility": "public",
-                                "seen_at_ms": upd_ms,
+                                "save_id": save_id,
+                                "external_episode_id": str(int(csid)) if csid is not None else None,
+                                "occurred_at_ms": upd_ms,
                             },
-                            "predicate": fkind,
-                            "object_text": fkind,
-                            "fact_text": text,
-                            "quote": quote,
-                            "visibility": "public",
-                            "save_id": save_id,
-                            "external_episode_id": str(int(csid)) if csid is not None else None,
-                            "occurred_at_ms": upd_ms,
-                        }
+                            "sf",
+                            fid,
+                            None,
+                        )
                     )
 
             kg_target = set(pending_kg_sids)
@@ -648,9 +689,12 @@ class StartupHistoryBackfiller:
                 sql = (
                     "SELECT i.*, p.game AS p_game, p.uuid AS p_uuid, p.name AS p_name "
                     "FROM game_player_interactions i JOIN game_players p ON i.player_id = p.id "
-                    f"WHERE i.live_session_id IN ({ph}) {forget_guard}"
+                    f"WHERE i.live_session_id IN ({ph}) {forget_guard} ORDER BY i.id ASC"
                 )
                 for row in conn.execute(sql, tuple(kg_target)).fetchall():
+                    inter_id = int(row["id"])
+                    if inter_id in done_kg_inter_ids:
+                        continue
                     sid = int(row["live_session_id"])
                     name = _clean_text(row["p_name"] or "玩家", max_len=48)
                     uuid_str = str(row["p_uuid"] or "").strip()
@@ -659,76 +703,89 @@ class StartupHistoryBackfiller:
                     fact_text = format_interaction_fact(name, kind, _row_val(row, icols, "fact"))
                     occ_ms = int(_row_val(row, icols, "at_ms") or sessions_by_id[sid]["started_at_ms"])
                     save_id = str(_row_val(row, icols, "save_id") or "").strip() or None
-                    knowledge_relations.append(
-                        {
-                            "idempotency_key": f"backfill-kg-inter-{int(row['id'])}",
-                            "subject": {
-                                "entity_type": "player",
-                                "canonical_key": f"{game.lower()}:{uuid_str or name}",
-                                "name": name,
-                                "platform": game,
-                                "external_id": uuid_str,
-                                "save_id": save_id,
+                    knowledge_entries.append(
+                        (
+                            {
+                                "idempotency_key": f"backfill-kg-inter-{inter_id}",
+                                "subject": {
+                                    "entity_type": "player",
+                                    "canonical_key": f"{game.lower()}:{uuid_str or name}",
+                                    "name": name,
+                                    "platform": game,
+                                    "external_id": uuid_str,
+                                    "save_id": save_id,
+                                    "visibility": "public",
+                                    "seen_at_ms": occ_ms,
+                                },
+                                "predicate": kind or "interacted_with",
+                                "fact_text": fact_text,
                                 "visibility": "public",
-                                "seen_at_ms": occ_ms,
+                                "save_id": save_id,
+                                "external_episode_id": str(sid),
+                                "occurred_at_ms": occ_ms,
                             },
-                            "predicate": kind or "interacted_with",
-                            "fact_text": fact_text,
-                            "visibility": "public",
-                            "save_id": save_id,
-                            "external_episode_id": str(sid),
-                            "occurred_at_ms": occ_ms,
-                        }
+                            "inter",
+                            inter_id,
+                            sid,
+                        )
                     )
         finally:
             conn.close()
 
-        l1_events.sort(key=lambda ev: int(ev["occurred_at_ms"]))
+        l1_entries.sort(key=lambda item: int(item[0]["occurred_at_ms"]))
         return {
-            "l1_events": l1_events,
+            "l1_entries": l1_entries,
             "l1_sids": pending_l1_sids,
             "l1_cids": pending_cids,
             "archive_batches": archive_batches,
             "world_records": world_records,
             "world_keys": world_keys,
-            "knowledge_relations": knowledge_relations,
+            "knowledge_entries": knowledge_entries,
             "kg_sids": pending_kg_sids,
             "sf_ids": pending_sf_ids,
         }
 
     async def run(self) -> int:
-        """执行一轮低速幂等三层回填；网络异常时保留未完成进度以便下次重启续传。"""
+        """执行一轮低速幂等三层回填；每批成功后即时落盘游标，网络异常时保留已完成进度待下次续传。"""
         async with self._run_lock:
             collected = await asyncio.to_thread(self._collect_pending_sync)
-            l1_events: List[Dict[str, Any]] = collected["l1_events"]
+            l1_entries: List[Tuple[Dict[str, Any], Optional[int], Optional[int]]] = collected["l1_entries"]
             l1_sids: List[int] = collected["l1_sids"]
             l1_cids: List[int] = collected["l1_cids"]
             archive_batches: List[Tuple[int, Dict[str, Any]]] = collected["archive_batches"]
             world_records: List[Dict[str, Any]] = collected["world_records"]
             world_keys: List[str] = collected["world_keys"]
-            knowledge_relations: List[Dict[str, Any]] = collected["knowledge_relations"]
+            knowledge_entries: List[Tuple[Dict[str, Any], str, int, Optional[int]]] = collected["knowledge_entries"]
             kg_sids: List[int] = collected["kg_sids"]
             sf_ids: List[int] = collected["sf_ids"]
 
-            if not (l1_sids or l1_cids or archive_batches or world_records or knowledge_relations or kg_sids or sf_ids):
+            if not (l1_sids or l1_cids or archive_batches or world_records or knowledge_entries or kg_sids or sf_ids):
                 return 0
 
             # 启动前输出总量概览，便于直播机控制台观察本次历史回填规模
             total_arc_records = sum(len(batch.get("records") or ()) for _, batch in archive_batches)
             logger.info(
                 "MaiGO 启动历史回填开始: "
-                f"L1 事件 {len(l1_events)} 条（{len(l1_sids)} 场） / "
+                f"L1 事件 {len(l1_entries)} 条（{len(l1_sids)} 场） / "
                 f"L0 原件 {len(archive_batches)} 场（{total_arc_records} 条） / "
                 f"世界笔记与同伴 {len(world_records)} 条 / "
-                f"L2 关系 {len(knowledge_relations)} 条"
+                f"L2 关系 {len(knowledge_entries)} 条"
             )
 
             sent_total = 0
 
-            # 1. 回填 L1 主线事件
-            if l1_events or l1_sids or l1_cids:
-                for idx in range(0, len(l1_events), self._batch_size):
-                    chunk = l1_events[idx : idx + self._batch_size]
+            # 回填 L1 主线事件（每批成功后即时落盘已送达事件键与完结场次，支持断点续传）
+            if l1_entries or l1_sids or l1_cids:
+                l1_sid_remaining: Dict[int, int] = {}
+                for _, entry_sid, _ in l1_entries:
+                    if entry_sid is not None:
+                        l1_sid_remaining[entry_sid] = l1_sid_remaining.get(entry_sid, 0) + 1
+                written_l1_sids: Set[int] = set()
+                written_cids: Set[int] = set()
+
+                for idx in range(0, len(l1_entries), self._batch_size):
+                    sub_entries = l1_entries[idx : idx + self._batch_size]
+                    chunk = [item[0] for item in sub_entries]
                     try:
                         await self._client.post_events(chunk)
                         sent_total += len(chunk)
@@ -737,13 +794,39 @@ class StartupHistoryBackfiller:
                     except Exception as exc:  # noqa: BLE001 - 服务端不可达保留进度下次续传
                         logger.warning(f"MaiGO 启动历史回填暂停（L1 已送 {sent_total} 条）: {format_exc(exc)}")
                         return sent_total
-                    if idx + self._batch_size < len(l1_events) and self._batch_interval_s > 0:
-                        await asyncio.sleep(self._batch_interval_s)
-                await asyncio.to_thread(self._write_state_sync, new_l1_sids=l1_sids, new_cids=l1_cids)
-                if l1_events:
-                    logger.info(f"MaiGO L1 主线回填完成: 送达 {len(l1_events)} 条（{len(l1_sids)} 场）")
 
-            # 2. 回填 L0 原件书库（按场次分批写入，每场成功后即时推进状态，支持断点续传）
+                    # 本批落盘：逐批持久化已送达键、承诺编号与所有事件已送完的场次
+                    batch_l1_keys = [str(ev["idempotency_key"]) for ev in chunk]
+                    batch_cids = [cid for _, _, cid in sub_entries if cid is not None]
+                    batch_done_sids: List[int] = []
+                    for _, entry_sid, _ in sub_entries:
+                        if entry_sid is not None and entry_sid in l1_sid_remaining:
+                            l1_sid_remaining[entry_sid] -= 1
+                            if l1_sid_remaining[entry_sid] <= 0 and entry_sid not in written_l1_sids:
+                                batch_done_sids.append(entry_sid)
+                                written_l1_sids.add(entry_sid)
+                    written_cids.update(batch_cids)
+                    await asyncio.to_thread(
+                        self._write_state_sync,
+                        new_l1_sids=batch_done_sids,
+                        new_cids=batch_cids,
+                        new_l1_keys=batch_l1_keys,
+                    )
+                    if idx + self._batch_size < len(l1_entries) and self._batch_interval_s > 0:
+                        await asyncio.sleep(self._batch_interval_s)
+
+                remaining_l1_sids = [sid for sid in l1_sids if sid not in written_l1_sids]
+                remaining_cids = [cid for cid in l1_cids if cid not in written_cids]
+                if remaining_l1_sids or remaining_cids:
+                    await asyncio.to_thread(
+                        self._write_state_sync,
+                        new_l1_sids=remaining_l1_sids,
+                        new_cids=remaining_cids,
+                    )
+                if l1_entries:
+                    logger.info(f"MaiGO L1 主线回填完成: 送达 {len(l1_entries)} 条（{len(l1_sids)} 场）")
+
+            # 回填 L0 原件书库（按场次分批写入，每场成功后即时推进状态，支持断点续传）
             ingest_archive_fn = getattr(self._client, "ingest_archive", None)
             if callable(ingest_archive_fn):
                 total_sessions = len(archive_batches)
@@ -782,9 +865,11 @@ class StartupHistoryBackfiller:
                         logger.warning(f"MaiGO L0 原件书库回填暂停（场次 {sid} 留待续传）: {format_exc(exc)}")
                         return sent_total
 
+                # 世界笔记与同伴名册同样每批成功后即落盘游标，避免中断重传已成功批次
                 if world_records:
                     for idx in range(0, len(world_records), self._batch_size):
                         sub = world_records[idx : idx + self._batch_size]
+                        sub_keys = world_keys[idx : idx + self._batch_size]
                         try:
                             await ingest_archive_fn({"branch_id": self._branch_id, "records": sub})
                             sent_total += len(sub)
@@ -793,33 +878,68 @@ class StartupHistoryBackfiller:
                         except Exception as exc:  # noqa: BLE001
                             logger.warning(f"MaiGO 世界笔记/同伴名册回填暂停: {format_exc(exc)}")
                             return sent_total
+                        await asyncio.to_thread(self._write_state_sync, new_world_keys=sub_keys)
                         if idx + self._batch_size < len(world_records) and self._batch_interval_s > 0:
                             await asyncio.sleep(self._batch_interval_s)
-                    await asyncio.to_thread(self._write_state_sync, new_world_keys=world_keys)
                     logger.info(f"MaiGO 世界笔记与同伴名册回填完成: 送达 {len(world_records)} 条")
 
-            # 3. 回填 L2 实体关系图谱（社交事实与玩家互动）
+            # 回填 L2 实体关系图谱（每批成功即落盘已完成 ID 与完结场次，避免后续批次超时导致全量重传）
             ingest_kg_fn = getattr(self._client, "ingest_knowledge", None)
-            if callable(ingest_kg_fn) and (knowledge_relations or kg_sids or sf_ids):
-                for idx in range(0, len(knowledge_relations), self._batch_size):
-                    sub = knowledge_relations[idx : idx + self._batch_size]
+            if callable(ingest_kg_fn) and (knowledge_entries or kg_sids or sf_ids):
+                kg_sid_remaining: Dict[int, int] = {}
+                for _, entry_kind, _, entry_sid in knowledge_entries:
+                    if entry_kind == "inter" and entry_sid is not None:
+                        kg_sid_remaining[entry_sid] = kg_sid_remaining.get(entry_sid, 0) + 1
+                written_kg_sids: Set[int] = set()
+                total_kg_batches = (len(knowledge_entries) + self._batch_size - 1) // self._batch_size
+
+                for batch_idx, idx in enumerate(range(0, len(knowledge_entries), self._batch_size), start=1):
+                    sub_entries = knowledge_entries[idx : idx + self._batch_size]
+                    sub_relations = [item[0] for item in sub_entries]
                     try:
-                        await ingest_kg_fn({"branch_id": self._branch_id, "entities": [], "relations": sub})
-                        sent_total += len(sub)
+                        await ingest_kg_fn({"branch_id": self._branch_id, "entities": [], "relations": sub_relations})
+                        sent_total += len(sub_relations)
                     except MaiGORejected as exc:
                         logger.warning(f"MaiGO L2 实体关系批次被拒收（跳过）: {format_exc(exc)}")
                     except Exception as exc:  # noqa: BLE001
                         logger.warning(f"MaiGO L2 实体关系回填暂停: {format_exc(exc)}")
                         return sent_total
-                    if idx + self._batch_size < len(knowledge_relations) and self._batch_interval_s > 0:
+
+                    batch_sf_ids: List[int] = []
+                    batch_inter_ids: List[int] = []
+                    batch_done_kg_sids: List[int] = []
+                    for _, entry_kind, item_id, entry_sid in sub_entries:
+                        if entry_kind == "sf":
+                            batch_sf_ids.append(item_id)
+                        elif entry_kind == "inter":
+                            batch_inter_ids.append(item_id)
+                            if entry_sid is not None and entry_sid in kg_sid_remaining:
+                                kg_sid_remaining[entry_sid] -= 1
+                                if kg_sid_remaining[entry_sid] <= 0 and entry_sid not in written_kg_sids:
+                                    batch_done_kg_sids.append(entry_sid)
+                                    written_kg_sids.add(entry_sid)
+                    await asyncio.to_thread(
+                        self._write_state_sync,
+                        new_kg_sids=batch_done_kg_sids,
+                        new_kg_inter_ids=batch_inter_ids,
+                        new_sf_ids=batch_sf_ids,
+                    )
+                    logger.info(
+                        f"MaiGO L2 实体关系回填进度 [{batch_idx}/{total_kg_batches}]: "
+                        f"本批 {len(sub_relations)} 条（累计 {sent_total} 条）"
+                    )
+                    if idx + self._batch_size < len(knowledge_entries) and self._batch_interval_s > 0:
                         await asyncio.sleep(self._batch_interval_s)
-                await asyncio.to_thread(self._write_state_sync, new_kg_sids=kg_sids, new_sf_ids=sf_ids)
-                if knowledge_relations:
-                    logger.info(f"MaiGO L2 实体关系图谱回填完成: 送达 {len(knowledge_relations)} 条")
+
+                remaining_kg_sids = [sid for sid in kg_sids if sid not in written_kg_sids]
+                if remaining_kg_sids:
+                    await asyncio.to_thread(self._write_state_sync, new_kg_sids=remaining_kg_sids)
+                if knowledge_entries:
+                    logger.info(f"MaiGO L2 实体关系图谱回填完成: 送达 {len(knowledge_entries)} 条")
 
             if sent_total > 0:
                 logger.info(
                     f"MaiGO 启动历史回填完成: 送达 {sent_total} 条"
-                    f"（L1 场次 {len(l1_sids)} / L0 原件场次 {len(archive_batches)} / L2 关系 {len(knowledge_relations)}）"
+                    f"（L1 场次 {len(l1_sids)} / L0 原件场次 {len(archive_batches)} / L2 关系 {len(knowledge_entries)}）"
                 )
             return sent_total
