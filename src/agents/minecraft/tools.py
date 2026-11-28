@@ -170,7 +170,7 @@ def build_todo_spec() -> ToolSpec:
         name="todo",
         description=(
             "待办文档（全量读写，无 id）。管理 Minecraft 玩家自己的目标与进度："
-            "read 返回当前 todo 全文；write 提交新全文（覆盖）。"
+            "action 必填且仅支持 read（返回当前 todo 全文）或 write（提交新 todos 列表全量覆盖）。"
             "任务的分解与推进由你自己决定：把收到的上级指令分解为任务，"
             "逐项推进并标记 done。刚读写过且没有变化时复用已有全文，只在缺少当前内容时 read。"
         ),
@@ -180,7 +180,7 @@ def build_todo_spec() -> ToolSpec:
                 "action": {
                     "type": "string",
                     "enum": ["read", "write"],
-                    "description": "read=返回全文；write=全量覆盖",
+                    "description": "必填操作类型：read=返回全文；write=全量覆盖（必须同时传 todos 列表）",
                 },
                 "todos": {
                     "type": "array",
@@ -768,7 +768,7 @@ class MinecraftToolProvider(GameToolProvider):
     def tool_handlers(self) -> Dict[str, Any]:
         """对外全名 → 处理器（随 list_tools 的条件清单走，dict 经 run_dict_tool 包装）。"""
         handlers: Dict[str, Any] = {
-            build_todo_spec().full_name: self._dict_handler(build_todo_spec(), self._invoke_todo),
+            build_todo_spec().full_name: self._handle_todo,
             build_notebook_spec().full_name: self._dict_handler(build_notebook_spec(), self._invoke_notebook),
             build_rules_spec().full_name: self._dict_handler(build_rules_spec(), self._invoke_rules),
             build_get_work_log_spec().full_name: self._dict_handler(
@@ -860,19 +860,40 @@ class MinecraftToolProvider(GameToolProvider):
             return await result
         return result
 
-    async def _invoke_todo(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        action = str(args.get("action", ""))
+    async def _handle_todo(self, args: Dict[str, Any], started_ms: int) -> ToolExecutionResult:
+        """处理 minecraft_todo：参数非法时经框架业务拒绝通道上报失败（事件流记为 error、不触发熔断）。"""
+        tool_name = build_todo_spec().full_name
+        # 校验 action 与 write 载荷 -> 非法参数直接走 business_fail_result，避免事件流被误标为 status=success
+        raw_action = args.get("action")
+        action = raw_action.strip() if isinstance(raw_action, str) else ""
         if action == "read":
-            return {"tool": "todo", **self.state.todo_doc()}
+            return await run_dict_tool(
+                tool_name,
+                started_ms,
+                lambda: self._invoke_todo_read(),
+                log_label=self.log_label,
+            )
         if action == "write":
             todos = args.get("todos")
             if not isinstance(todos, list):
-                return {"success": False, "error": "write 需要 todos 列表"}
-            self.state.set_todos(todos)
-            if self.on_work_docs_changed is not None:
-                await self.on_work_docs_changed()
-            return {"success": True, "todos": self.state.todo_doc()["todos"]}
-        return {"success": False, "error": f"未知 action: {action!r}"}
+                return business_fail_result(tool_name, started_ms, "write 需要 todos 列表")
+            return await run_dict_tool(
+                tool_name,
+                started_ms,
+                lambda: self._invoke_todo_write(todos),
+                log_label=self.log_label,
+            )
+        shown = raw_action if isinstance(raw_action, str) else ("" if raw_action is None else str(raw_action))
+        return business_fail_result(tool_name, started_ms, f"未知 action: {shown!r}（仅支持 read / write）")
+
+    async def _invoke_todo_read(self) -> Dict[str, Any]:
+        return {"tool": "todo", **self.state.todo_doc()}
+
+    async def _invoke_todo_write(self, todos: List[Any]) -> Dict[str, Any]:
+        self.state.set_todos(todos)
+        if self.on_work_docs_changed is not None:
+            await self.on_work_docs_changed()
+        return {"success": True, "todos": self.state.todo_doc()["todos"]}
 
     async def _invoke_notebook(self, args: Dict[str, Any]) -> Dict[str, Any]:
         action = str(args.get("action", ""))

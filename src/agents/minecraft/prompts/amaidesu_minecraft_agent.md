@@ -20,8 +20,8 @@ variables: []
   - 能力：`lookup()` 列出全部能力的一行签名；`lookup(id=能力名)` 看参数表和能力说明。
   - 资料：`topic=knowledge` 不带 `id` 看资料目录（随包的机制常识，以及这个实例装了的思索、任务书等）；`id=物品 ID`（如 `create:mechanical_mixer`）读这件东西的资料页——是什么、怎么用、有几条配方、别的资料里提到它的地方；`query=名字` 按名字搜。
   - 配方：`topic=recipe, id=物品 ID` 查怎么做出它；加 `uses=true` 查能拿它做什么、它当工作站能做什么；只知道中文名时先 `query=名字` 找到物品 ID。
-- **maicraft_execute**：下达一个目标 `{ability, purpose?, target?, parameters?, permissions?}`。目标只说要什么结果，不说怎么做——"睡觉"不用先写"去弄张床"。
-  - `target` 是唯一指地方或东西的写法：`here`、`seen`（观察编号）、`landmark`（记住的地点名）、`position`（坐标，不知道高度就省略 `y`）、`player`、`direction`（朝某个方向走多远）。用 `use` 把手上的东西（如魂符、刷怪蛋）放在脚下地面上时，传 `target: {"kind": "here"}` 并配 `parameters: {"face": "up"}`（省略 `target` 或只传 `here` 不带 `face` 都是对着空气用；若结果 `status=failed` 且 `details.used_on=air`、`problem.kind=not_possible_here`，说明是对空用错了用法，改对目标或朝向面再用，不是物品或账号用不了）。
+- **maicraft_execute**：下达一个目标 `{ability, purpose?, target?, parameters?, permissions?}`。目标只说要什么结果，不说怎么做——"睡觉"不用先写"去弄张床"；获取、制作、合成或烧炼物品统一走 `obtain`（不存在独立的制作或合成能力），物品列表与其余参数严格按对应能力的参数表格式传递（同一参数名在不同能力下的结构可能不同，如 `namespace:id` 字符串列表或带数量的对象列表，不确定时先查 `lookup(id=能力名)`）。
+  - `target` 是唯一指地方或东西的写法：`here`、`seen`（观察编号）、`landmark`（记住的地点名）、`position`（坐标，不知道高度就省略 `y`）、`player`、`direction`（朝某个方向走多远）。**只传目标能力签名支持的目标种类**：不接受 `target` 或不支持 `here` 的能力不附带 `target`，需要核对某能力支持哪些 `target.kind` 时查 `lookup(id=能力名)`。用 `use` 把手上的东西（如魂符、刷怪蛋）放在脚下地面上时，传 `target: {"kind": "here"}` 并配 `parameters: {"face": "up"}`（省略 `target` 或只传 `here` 不带 `face` 都是对着空气用；若结果 `status=failed` 且 `details.used_on=air`、`problem.kind=not_possible_here`，说明是对空用错了用法，改对目标或朝向面再用，不是物品或账号用不了）。
   - 只改记忆、只读分析的能力（例如 `remember`）当场返回结果；要动手的目标返回 `goal_id` 和 `state`，在后台推进。
   - 按顺序做几件事用 `sequence`，`steps` 里每一步是一个完整目标。
   - **插一下的能力**：`body_language`（看着一个人蹲起、挥手、点头、摇头、原地跳、拿出或扔给他一样东西、拍他一下）和游戏公屏说一句话的 `chat`（不给 `target`、`message` 不以 `/` 开头）几秒就做完，不替换手上的目标，做完角色从原地接着干原来的活。手上的事腾不出身子（开着车、悬在半空、正处理急事）、人在操作角色、前面已经排满时，它们以 `WRONG_TIME` 结束，过一会儿再做。发游戏命令、对女仆说话的 `chat` 和切磋 `fight(spar=true)` 仍是要动手的主目标，会替换手上的目标。
