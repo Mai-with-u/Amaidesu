@@ -5000,3 +5000,336 @@ async def test_enter_welcome_danger_boundaries_and_stale_summary_fallback(prompt
     finally:
         await agent_brief.stop()
         await game.stop()
+
+
+async def test_death_purges_pre_death_commentary_without_blocking_mouth_or_post_death(prompts: Any) -> None:
+    """P2-5 回归：死亡拦截死前在途/过时普通解说并清理队列中死前待播解说，不阻塞 mouth 急报与死后新解说。"""
+    clock = _FakeClock()
+    bus = EventBus()
+    emitted_speeches: List[StreamerSpeechPayload] = []
+    dropped_events: List[UtteranceDroppedPayload] = []
+
+    async def _on_speech(_name: str, payload: StreamerSpeechPayload, _src: str) -> None:
+        emitted_speeches.append(payload)
+
+    async def _on_dropped(_name: str, payload: UtteranceDroppedPayload, _src: str) -> None:
+        dropped_events.append(payload)
+
+    bus.on(CoreEvents.STREAMER_SPEECH, _on_speech, model_class=StreamerSpeechPayload)
+    bus.on(CoreEvents.TTS_UTTERANCE_DROPPED, _on_dropped, model_class=UtteranceDroppedPayload)
+
+    manager = AgentManager()
+    game = _FakeAutonomousGameAgent(ready=True)
+    manager.register(game)
+    await game.start()
+
+    # 可控 TTS：先锁住第一条观众回复，让死前普通解说停留在队列里等待合成
+    tts_first_entered = asyncio.Event()
+    tts_release = asyncio.Event()
+    tts_spoken: List[str] = []
+
+    class _GateTTSEngine:
+        async def handle_speech(
+            self,
+            text: str,
+            utterance_id: Optional[str] = None,
+            emotion: Optional[str] = None,
+            emotion_intensity: Optional[float] = None,
+        ) -> None:
+            del emotion, emotion_intensity
+            if text == "先回答一下观众问题":
+                tts_first_entered.set()
+                await tts_release.wait()
+            tts_spoken.append(text)
+            del utterance_id
+
+    # 可控 Replyer：可在润色期间暂停以模拟死前解说正在润色时收到 GAME_BODY_DIED
+    gen_entered = asyncio.Event()
+    gen_release = asyncio.Event()
+    pause_next_gen = {"active": False}
+
+    class _PausableReplyer:
+        def budget_for(self, mode: str, *, has_target: bool) -> int:
+            del mode, has_target
+            return 60
+
+        async def generate(self, **kwargs: Any) -> Dict[str, Any]:
+            plan = kwargs["plan"]
+            if pause_next_gen["active"]:
+                pause_next_gen["active"] = False
+                gen_entered.set()
+                await gen_release.wait()
+            return {"speech": f"口播：{plan.topic_summary}", "llm_request_id": "req_death_guard"}
+
+    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
+    agent = make_streamer_agent(
+        {
+            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
+            "game_lead_commentary_min_interval_ms": 8_000,
+        },
+        prompt=prompts,
+        replyer=_PausableReplyer(),
+        round_executor=FakeRoundExecutor(),
+        event_bus=bus,
+        lead_coordinator=lead_coord,
+        rundown_repo=_FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
+        tts_engine=_GateTTSEngine(),
+        speech_config={"enabled": True, "wait_playback": False, "max_queue": 6},
+        clock=clock,
+    )
+    manager.register(agent)
+    await agent.start()
+
+    try:
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=922, kind="live", started_at_ms=clock()),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await agent.rundown_control("next", now_ms=clock())
+        assert lead_coord.is_game_lead is True
+
+        # 场景 1：先占住播放工位，再排入一条死前普通解说（停在队列等待合成），同时再发起一条正在润色的死前普通解说
+        await agent._speech.dispatch(
+            {"speech": "先回答一下观众问题", "emotion": {"name": "happy", "intensity": 0.5}},
+            round_id="viewer_blocking",
+            priority=SPEECH_PRIORITY_AUDIENCE,
+            source="planner",
+        )
+        await asyncio.wait_for(tts_first_entered.wait(), timeout=2.0)
+
+        ack_queued = await lead_coord.submit_commentary(
+            game.name,
+            CommentaryRequest(
+                game=game.name,
+                summary="死前排队中的旧解说",
+                urgency="normal",
+                round_id="r_die_1",
+                timestamp_ms=clock(),
+            ),
+        )
+        assert ack_queued.spoken is True
+
+        # 再发起一条跨轮普通解说，停在 Replyer 润色阶段（复现 #198 死前生成、死后才出口）
+        clock.advance(9_000)
+        pause_next_gen["active"] = True
+        inflight_task = asyncio.create_task(
+            lead_coord.submit_commentary(
+                game.name,
+                CommentaryRequest(
+                    game=game.name,
+                    summary="血就剩小半，先爬出来再说",
+                    urgency="normal",
+                    round_id="r_die_2",
+                    timestamp_ms=clock(),
+                ),
+            )
+        )
+        await asyncio.wait_for(gen_entered.wait(), timeout=2.0)
+
+        # 此时角色岩浆死亡！
+        clock.advance(2_000)
+        death_ts = clock()
+        await bus.emit(
+            CoreEvents.GAME_BODY_DIED,
+            BodyEventPayload(
+                game=game.name,
+                kind="died",
+                summary="掉进岩浆没了",
+                intentional=False,
+                timestamp_ms=death_ts,
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+
+        # 放行正在润色的死前解说：应因死亡代际号不匹配被直接拦截不出口
+        gen_release.set()
+        ack_inflight = await asyncio.wait_for(inflight_task, timeout=2.0)
+        assert ack_inflight.accepted is True and ack_inflight.spoken is False
+        assert ack_inflight.reason == "stale_before_death"
+
+        # 场景 2：迟到的、时间戳早于死亡时刻的普通解说同样被拦截
+        ack_late_pre_death = await lead_coord.submit_commentary(
+            game.name,
+            CommentaryRequest(
+                game=game.name,
+                summary="死前就写好但晚到的解说",
+                urgency="normal",
+                round_id="r_die_3",
+                timestamp_ms=death_ts - 500,
+            ),
+        )
+        assert ack_late_pre_death.accepted is True and ack_late_pre_death.spoken is False
+        assert ack_late_pre_death.reason == "stale_before_death"
+
+        # 场景 3：模拟 mouth 发出死亡急报，随即放开前一句 TTS 闸门（零真实等待）验证 mouth 急报不被死亡清理阻断并真实播出
+        mouth_task = asyncio.create_task(
+            agent._speech.dispatch_reaction(
+                "哎呀人就没了！",
+                emotion="scared",
+                emotion_intensity=0.8,
+                wait_ms=2_000,
+                priority=SPEECH_PRIORITY_EMERGENCY,
+                allow_hard_interrupt=False,
+            )
+        )
+        tts_release.set()
+        mouth_uid = await asyncio.wait_for(mouth_task, timeout=2.0)
+        assert mouth_uid is not None
+
+        # 场景 4：死亡之后的新解说正常放行播报
+        clock.advance(1_000)
+        ack_post_death = await lead_coord.submit_commentary(
+            game.name,
+            CommentaryRequest(
+                game=game.name,
+                summary="刚在营地复活，先看看装备还在不在",
+                urgency="normal",
+                round_id="r_die_2",
+                timestamp_ms=clock(),
+            ),
+        )
+        assert ack_post_death.spoken is True and ack_post_death.reason == "dispatched"
+
+        # 等待队列排空：验证死前排队的旧解说被清理未播出、死前在途解说未出口、mouth 急报与死后新解说均正常播出
+        assert await agent._speech.wait_idle(timeout_ms=2_000) is True
+        await bus.wait_until_drained()
+
+        assert "口播：死前排队中的旧解说" not in tts_spoken
+        assert "口播：血就剩小半，先爬出来再说" not in tts_spoken
+        assert "口播：死前就写好但晚到的解说" not in tts_spoken
+        assert "哎呀人就没了！" in tts_spoken
+        assert any("哎呀人就没了" in s.text and s.source == "mouth" for s in emitted_speeches)
+        assert "口播：刚在营地复活，先看看装备还在不在" in tts_spoken
+        assert any(d.reason == "death_stale_commentary" for d in dropped_events)
+        assert all("血就剩小半" not in s.text for s in emitted_speeches)
+    finally:
+        gen_release.set()
+        tts_release.set()
+        await agent.stop()
+        await game.stop()
+
+
+async def test_same_round_dedup_exempts_high_value_clarification_and_player_interaction_while_blocking_chatter(
+    prompts: Any,
+) -> None:
+    """P2-5 回归：端到端验证同轮普通续说仍去重，而玩家互动/误拆澄清/放弃改道/故障定位与 correction=True 放行。"""
+    clock = _FakeClock()
+    bus = EventBus()
+    speech_events: List[StreamerSpeechPayload] = []
+
+    async def _on_speech(_name: str, payload: StreamerSpeechPayload, _src: str) -> None:
+        speech_events.append(payload)
+
+    bus.on(CoreEvents.STREAMER_SPEECH, _on_speech, model_class=StreamerSpeechPayload)
+
+    manager = AgentManager()
+    game = _FakeAutonomousGameAgent(ready=True)
+    manager.register(game)
+    await game.start()
+
+    class _EchoReplyer:
+        def budget_for(self, mode: str, *, has_target: bool) -> int:
+            del mode, has_target
+            return 60
+
+        async def generate(self, **kwargs: Any) -> Dict[str, Any]:
+            plan = kwargs["plan"]
+            return {"speech": f"说：{plan.topic_summary}", "llm_request_id": "req_exempt"}
+
+    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
+    agent = make_streamer_agent(
+        {
+            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
+            "game_lead_commentary_min_interval_ms": 8_000,
+        },
+        prompt=prompts,
+        replyer=_EchoReplyer(),
+        round_executor=FakeRoundExecutor(),
+        event_bus=bus,
+        lead_coordinator=lead_coord,
+        rundown_repo=_FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
+        clock=clock,
+    )
+    manager.register(agent)
+    await agent.start()
+
+    try:
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=923, kind="live", started_at_ms=clock()),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await agent.rundown_control("next", now_ms=clock())
+        assert lead_coord.is_game_lead is True
+
+        # 1) 同轮首句正常播报
+        ack1 = await lead_coord.submit_commentary(
+            game.name,
+            CommentaryRequest(game=game.name, summary="先过去把车间屋顶的缺格补齐", round_id="r_exempt_1"),
+        )
+        assert ack1.spoken is True
+
+        # 2) 同轮普通重复/续说唠叨：仍被同轮去重拦截
+        clock.advance(2_000)
+        ack_chatter = await lead_coord.submit_commentary(
+            game.name,
+            CommentaryRequest(game=game.name, summary="手里木板够用再往上搭两块", round_id="r_exempt_1"),
+        )
+        assert ack_chatter.spoken is False and ack_chatter.reason == "same_round_deduped"
+
+        # 3) 同轮玩家互动致谢（携带新 about_player，且即使在最小间隔内也立即放行）
+        clock.advance(2_000)
+        ack_thanks = await lead_coord.submit_commentary(
+            game.name,
+            CommentaryRequest(
+                game=game.name,
+                summary="多谢同伴甲刚帮忙把梯子架到屋顶边上",
+                about_player="同伴甲",
+                round_id="r_exempt_1",
+            ),
+        )
+        assert ack_thanks.spoken is True and ack_thanks.reason == "dispatched"
+
+        # 4) 同轮误拆澄清/放弃补格/故障定位等实质转折：放行
+        clock.advance(2_000)
+        ack_clarify = await lead_coord.submit_commentary(
+            game.name,
+            CommentaryRequest(
+                game=game.name,
+                summary="刚才误拆了旁边的传送带已经装回去了，这边空间卡死放弃补格先回仓库",
+                round_id="r_exempt_1",
+            ),
+        )
+        assert ack_clarify.spoken is True and ack_clarify.reason == "dispatched"
+
+        # 5) 超过单轮普通豁免上限后普通解说再次受控拦截，但显式 correction=True 仍放行
+        clock.advance(2_000)
+        ack_capped = await lead_coord.submit_commentary(
+            game.name,
+            CommentaryRequest(
+                game=game.name,
+                summary="定位到故障原因原来是转速不够",
+                round_id="r_exempt_1",
+            ),
+        )
+        assert ack_capped.spoken is False and ack_capped.reason == "same_round_deduped"
+
+        ack_correction = await lead_coord.submit_commentary(
+            game.name,
+            CommentaryRequest(
+                game=game.name,
+                summary="纠偏一下，其实是旁边离合器没开",
+                correction=True,
+                round_id="r_exempt_1",
+            ),
+        )
+        assert ack_correction.spoken is True and ack_correction.reason == "dispatched"
+        await bus.wait_until_drained()
+        assert len(speech_events) == 4
+    finally:
+        await agent.stop()
+        await game.stop()

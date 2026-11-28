@@ -1282,3 +1282,67 @@ async def test_default_capacity_six_absorbs_segmented_reply_and_commentary_witho
     finally:
         gate.set()
         await queue.stop()
+
+
+async def test_drop_stale_pending_purges_only_matching_normal_commentary() -> None:
+    """drop_stale_pending 仅清理队列里尚未开播的普通 game_commentary，保留 mouth 急报、观众回复与高优解说。"""
+    bus = EventBus()
+    dropped = _capture_dropped(bus)
+    undelivered: List[tuple[str, str]] = []
+    gate = asyncio.Event()
+    first_entered = asyncio.Event()
+    spoken: List[str] = []
+
+    async def _speak(
+        text: str,
+        utterance_id: Optional[str],
+        emotion: Optional[str] = None,
+        emotion_intensity: Optional[float] = None,
+    ) -> None:
+        del text, emotion, emotion_intensity
+        if utterance_id == "playing_now":
+            first_entered.set()
+            await gate.wait()
+        spoken.append(str(utterance_id))
+
+    clock = _Clock(start_ms := 1_000_000)
+    del start_ms
+    queue = UtteranceQueue(
+        speak=_speak,
+        event_bus=bus,
+        max_queue=6,
+        render_timeout_ms=2000,
+        clock=clock,
+        on_undelivered=lambda uid, status: undelivered.append((uid, status)),
+    )
+    await queue.start()
+    try:
+        await queue.enqueue("playing_now", "在播句", priority=SPEECH_PRIORITY_AUDIENCE, source="planner")
+        await asyncio.wait_for(first_entered.wait(), timeout=2.0)
+
+        await queue.enqueue("comm_old_1", "死前普通解说一", priority=SPEECH_PRIORITY_NORMAL, source="game_commentary")
+        await queue.enqueue("comm_old_2", "死前普通解说二", priority=SPEECH_PRIORITY_NORMAL, source="game_commentary")
+        await queue.enqueue("comm_high", "高优解说", priority=SPEECH_PRIORITY_HIGHLIGHT, source="game_commentary")
+        await queue.enqueue("viewer_reply", "观众回复", priority=SPEECH_PRIORITY_AUDIENCE, source="planner")
+        await queue.enqueue("mouth_die", "人没了！", priority=SPEECH_PRIORITY_EMERGENCY, source="mouth")
+
+        removed = await queue.drop_stale_pending(
+            sources=("game_commentary",),
+            max_priority=SPEECH_PRIORITY_NORMAL,
+            reason="death_stale_commentary",
+        )
+        await bus.wait_until_drained()
+
+        assert removed == ["死前普通解说一", "死前普通解说二"]
+        assert [(d.utterance_id, d.reason) for d in dropped] == [
+            ("comm_old_1", "death_stale_commentary"),
+            ("comm_old_2", "death_stale_commentary"),
+        ]
+        assert undelivered == [("comm_old_1", "dropped"), ("comm_old_2", "dropped")]
+
+        gate.set()
+        assert await queue.wait_idle(timeout_ms=2000) is True
+        assert spoken == ["playing_now", "mouth_die", "viewer_reply", "comm_high"]
+    finally:
+        gate.set()
+        await queue.stop()

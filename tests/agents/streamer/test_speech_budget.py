@@ -362,7 +362,8 @@ async def test_commentary_purifies_turn_input_and_preserves_item_spec_names() ->
     assert turn["dialogue_prompt"] == "（暂无聊天记录）"
     assert turn["game_chat"] == "" and turn["game_heading"] == "" and turn["game_people_section"] == ""
     assert "刚刚说过的一句防复读台词" in turn["recent_speech_section"]
-    assert "同伴甲" in turn["plan"]
+    assert "本条解说涉及的游戏同伴: 同伴甲（面向直播间观众用第三人称转述，对方听不见直播口播）" in turn["plan"]
+    assert "刚在游戏里找过她" not in turn["plan"]
     assert "原样保留" in turn["game_turn_rules"]
     assert "进行态与打算态" in turn["game_turn_rules"]
     assert "同伴协助过的成果不说成独自完成" in turn["game_turn_rules"]

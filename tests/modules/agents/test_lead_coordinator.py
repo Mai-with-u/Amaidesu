@@ -1695,3 +1695,114 @@ async def test_publish_rundown_update_supports_notes_finish_and_legacy_signature
         assert coord.publish_rundown_nudge(segment_id="s2", min_interval_ms=300_000) is True
     finally:
         await mgr.stop_all()
+
+
+async def test_same_round_commentary_exempts_clarification_and_new_player_while_blocking_chatter(
+    fake_clock: Any,
+) -> None:
+    """同轮去重在协调器层对新玩家互动、澄清/转折与纠偏放行，普通续说、重复摘要与超上限仍拦截。"""
+    mgr = AgentManager()
+    mgr.register(_StreamerStub())
+    game = _AutonomousGameAgent("demo_game", ready=True)
+    mgr.register(game)
+    await mgr.start_all()
+
+    coord = LeadCoordinator(mgr, clock=fake_clock.now_ms, enabled=True)
+    received: List[CommentaryRequest] = []
+
+    async def _handler(req: CommentaryRequest) -> CommentaryAck:
+        received.append(req)
+        return CommentaryAck(accepted=True, spoken=True, reason="dispatched")
+
+    coord.bind_commentary_handler(_handler)
+    try:
+        assert (
+            await coord.request_game_lead(LeadHandoverContext(segment_title="建造"), target="demo_game") == "demo_game"
+        )
+
+        # 1) 同轮首句正常播出
+        ack1 = await coord.submit_commentary(
+            "demo_game",
+            CommentaryRequest(game="demo_game", summary="正准备给工坊屋顶补几格木板", round_id="r_turn_1"),
+        )
+        assert ack1.spoken is True
+
+        # 2) 同轮普通续说唠叨：继续拦截
+        ack_chatter = await coord.submit_commentary(
+            "demo_game",
+            CommentaryRequest(game="demo_game", summary="屋顶这边木板还剩不少继续铺", round_id="r_turn_1"),
+        )
+        assert (
+            ack_chatter.accepted is True and ack_chatter.spoken is False and ack_chatter.reason == "same_round_deduped"
+        )
+
+        # 3) 同轮新玩家互动（携带新的 about_player）：豁免放行（第 1 次普通豁免）
+        ack_player = await coord.submit_commentary(
+            "demo_game",
+            CommentaryRequest(
+                game="demo_game",
+                summary="多谢同伴甲刚顺手把旁边的梯子搭好了",
+                about_player="同伴甲",
+                round_id="r_turn_1",
+            ),
+        )
+        assert ack_player.spoken is True
+
+        # 4) 同轮再提同一玩家且无状态转折：不再重复豁免
+        ack_same_player = await coord.submit_commentary(
+            "demo_game",
+            CommentaryRequest(
+                game="demo_game",
+                summary="同伴甲还在旁边看着咱们盖房子",
+                about_player="同伴甲",
+                round_id="r_turn_1",
+            ),
+        )
+        assert ack_same_player.spoken is False and ack_same_player.reason == "same_round_deduped"
+
+        # 5) 同轮明确状态转折（误拆澄清/故障定位）：豁免放行（第 2 次普通豁免）
+        ack_turn = await coord.submit_commentary(
+            "demo_game",
+            CommentaryRequest(
+                game="demo_game",
+                summary="刚才误拆了旁边的传送带，已经原样补回去澄清一下",
+                round_id="r_turn_1",
+            ),
+        )
+        assert ack_turn.spoken is True
+
+        # 6) 重复提交同一条澄清摘要或达到单轮普通豁免上限：继续拦截防刷屏
+        ack_dup_turn = await coord.submit_commentary(
+            "demo_game",
+            CommentaryRequest(
+                game="demo_game",
+                summary="刚才误拆了旁边的传送带，已经原样补回去澄清一下",
+                round_id="r_turn_1",
+            ),
+        )
+        assert ack_dup_turn.spoken is False and ack_dup_turn.reason == "same_round_deduped"
+
+        ack_over_cap = await coord.submit_commentary(
+            "demo_game",
+            CommentaryRequest(
+                game="demo_game",
+                summary="终于定位到故障了，原来是水车接反了",
+                round_id="r_turn_1",
+            ),
+        )
+        assert ack_over_cap.spoken is False and ack_over_cap.reason == "same_round_deduped"
+
+        # 7) 显式 correction=True 无视普通豁免上限仍穿透
+        ack_corr = await coord.submit_commentary(
+            "demo_game",
+            CommentaryRequest(
+                game="demo_game",
+                summary="纠正一下刚才说错了，水车其实是正常的",
+                correction=True,
+                round_id="r_turn_1",
+            ),
+        )
+        assert ack_corr.spoken is True
+        assert len(received) == 4
+    finally:
+        await mgr.stop_all()
