@@ -85,6 +85,10 @@ class _StubMaiGOClient:
         self.knowledge_batches: List[Dict[str, Any]] = []
         self.recall_calls: List[Dict[str, Any]] = []
         self.recall_response: Dict[str, Any] = {"ok": True, "text": "", "strong_hit": False, "hits": []}
+        self.pending_signals: List[Dict[str, Any]] = []
+        self.signal_patches: List[Tuple[str, int, Dict[str, Any]]] = []
+        self.posted_signals: List[Tuple[str, Dict[str, Any]]] = []
+        self.context_response: Dict[str, Any] = {"live_context": "群里刚聊了新建筑计划"}
         self.fail_checkout: Optional[Exception] = None
         self.fail_heartbeat: Optional[Exception] = None
         self.fail_checkin_times: int = 0
@@ -106,7 +110,47 @@ class _StubMaiGOClient:
         self.heartbeats.append((checkout_id, dict(payload)))
         if self.fail_heartbeat is not None:
             raise self.fail_heartbeat
-        return {"ok": True, "checkout_id": checkout_id, "consumed_count": len(payload.get("consumed_seed_ids") or [])}
+        after_id = int(payload.get("last_signal_id") or 0)
+        pending = [dict(s) for s in self.pending_signals if int(s.get("id") or 0) > after_id]
+        return {
+            "ok": True,
+            "checkout_id": checkout_id,
+            "consumed_count": len(payload.get("consumed_seed_ids") or []),
+            "pending_signals": pending,
+        }
+
+    async def list_signals(
+        self,
+        checkout_id: str,
+        *,
+        direction: str = "to_live",
+        after_id: int = 0,
+        statuses: str = "pending,delivered",
+    ) -> Dict[str, Any]:
+        del direction, statuses
+        return {
+            "ok": True,
+            "checkout_id": checkout_id,
+            "signals": [dict(s) for s in self.pending_signals if int(s.get("id") or 0) > int(after_id)],
+        }
+
+    async def patch_signal(self, checkout_id: str, signal_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.signal_patches.append((checkout_id, int(signal_id), dict(payload)))
+        return {"id": int(signal_id), "checkout_id": checkout_id, **payload}
+
+    async def post_signal(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self.posted_signals.append((checkout_id, dict(payload)))
+        return {"ok": True, "signal": {"id": 500 + len(self.posted_signals)}}
+
+    async def get_context(
+        self,
+        *,
+        branch_id: str,
+        target_visibility: str = "public",
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        del branch_id, target_visibility, timeout_ms
+        return dict(self.context_response)
 
     async def checkin(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         self.checkins.append((checkout_id, dict(payload)))
@@ -1043,3 +1087,127 @@ async def test_backfill_exception_warnings_include_class_name_without_trailing_c
     assert any("MaiGO L2 实体关系回填暂停" in line and line.endswith(f": {expected_suffix}") for line in warnings), (
         warnings
     )
+
+
+@pytest.mark.asyncio
+async def test_realtime_signals_live_activity_and_maigo_tool_provider() -> None:
+    """验证播中实时信令收发、游戏里程碑近况同步与工具面动态可见名单。"""
+    from src.modules.events.payloads.game import GamePayload
+    from src.modules.maigo_sync import LiveSignalEntry, MaiGOToolProvider
+    from src.modules.tools.models import ToolInvocation
+
+    now_val = 1_800_100_000_000
+    bus = EventBus()
+    client = _StubMaiGOClient()
+    bridge = MaiGOBridge(
+        event_bus=bus,
+        client=client,
+        branch_id="amaidesu",
+        heartbeat_interval_ms=60_000,
+        sse_enabled=False,
+        clock_ms=lambda: now_val,
+    )
+    bridge.setup()
+
+    received: List[LiveSignalEntry] = []
+
+    async def _handler(entry: LiveSignalEntry) -> bool:
+        received.append(entry)
+        return True
+
+    bridge.bind_signal_handler(_handler)
+
+    try:
+        started = LiveStartedPayload(
+            live_session_id=88,
+            kind=SESSION_KIND_LIVE,
+            title="工坊实况",
+            platform="bilibili",
+            room_id="9001",
+            started_at_ms=now_val,
+        )
+        assert await bridge.ensure_checked_out(started, save_id="save-demo-1") is True
+
+        # 1. 收到副屏托付：通过心跳增量拉回、触发回调、去重并回写 delivered
+        client.pending_signals = [
+            {
+                "id": 12,
+                "kind": "action",
+                "requester": "群友乙",
+                "content": "往营地仓储终端放一桶水",
+                "status": "pending",
+                "reply_back": True,
+                "created_at_ms": now_val + 1_000,
+            }
+        ]
+        assert await bridge.flush_heartbeat() is True
+        assert len(received) == 1
+        assert received[0].id == 12 and received[0].requester == "群友乙"
+        assert client.signal_patches[-1] == ("chk-101", 12, {"status": "delivered"})
+
+        # 再次心跳带上游标 last_signal_id=12，不重复投递
+        assert await bridge.flush_heartbeat() is True
+        assert len(received) == 1
+        assert client.heartbeats[-1][1]["last_signal_id"] == 12
+
+        # 2. 游戏里程碑事件自动写入 live_activity 并在节流窗口满足时触发心跳上报
+        now_val += 10_000
+        await bus.emit(
+            CoreEvents.GAME_MILESTONE,
+            GamePayload(
+                live_session_id=88,
+                game="minecraft",
+                event_type="milestone",
+                message="已经把一桶水存进营地仓储终端",
+            ),
+            source="minecraft",
+        )
+        await bus.wait_until_drained()
+        last_hb = client.heartbeats[-1][1]
+        assert "live_activity" in last_hb
+        assert "已经把一桶水存进营地仓储终端" in last_hb["live_activity"]["recent_highlights"]
+
+        # 3. MaiGOToolProvider 动态跟随当前主控 Agent，并打通结单、主动发群与查看副屏动态
+        current_lead: List[Optional[str]] = [None]
+        provider = MaiGOToolProvider(bridge, lead_agent_provider=lambda: current_lead[0])
+        specs_streamer = list(provider.list_tools())
+        assert {s.full_name for s in specs_streamer} == {
+            "maigo_update_note",
+            "maigo_post_to_group",
+            "maigo_check_messages",
+        }
+        assert all(s.visible_to == ["streamer"] for s in specs_streamer)
+
+        current_lead[0] = "minecraft"
+        specs_game = list(provider.list_tools())
+        assert all(s.visible_to == ["streamer", "minecraft"] for s in specs_game)
+        assert "maigo_update_note" in provider.guide_for("minecraft")
+
+        # 调用 maigo_update_note 结单
+        upd_res = await provider.invoke(
+            ToolInvocation(
+                tool_name="update_note",
+                arguments={"signal_id": 12, "status": "done", "result": "水放进终端啦"},
+            )
+        )
+        assert upd_res.success is True
+        assert client.signal_patches[-1] == ("chk-101", 12, {"status": "done", "reply_note": "水放进终端啦"})
+        assert bridge.open_live_signals() == []
+
+        # 调用 maigo_post_to_group 主动向副屏群聊说话
+        post_res = await provider.invoke(
+            ToolInvocation(
+                tool_name="post_to_group",
+                arguments={"content": "做出第一块合金锭啦！", "group": "核心开发群"},
+            )
+        )
+        assert post_res.success is True
+        assert client.posted_signals[-1][1]["direction"] == "from_live"
+        assert client.posted_signals[-1][1]["target_scope"] == "核心开发群"
+
+        # 调用 maigo_check_messages 查看副屏动态
+        chk_res = await provider.invoke(ToolInvocation(tool_name="check_messages", arguments={}))
+        assert chk_res.success is True
+        assert "新建筑计划" in chk_res.content
+    finally:
+        await bridge.stop()

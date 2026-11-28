@@ -36,6 +36,7 @@ PENDING_HEALTH_CHECK_PROVIDERS: dict[str, str] = {
     "GameToolProvider": "游戏工具的 Agent 域内部调用面，不维护外部连接，基类默认探活语义成立",
     "AgentControlProvider": "Agent 控制面内部调用面，不维护外部连接，基类默认探活语义成立",
     "AvatarActProvider": "委托面捕合成器执行身体动作，不维护外部连接，基类默认探活语义成立",
+    "MaiGOToolProvider": "委托已注入的 MaiGOBridge 调用远端跨端服务，Provider 本体无独立连接生命周期，离线时返回失败结果，基类默认探活语义成立",
 }
 
 # 子类判定认可的基类名（含连接态中间层 ConnectionToolProvider 的传递子类）

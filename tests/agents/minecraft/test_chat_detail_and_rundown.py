@@ -11,6 +11,7 @@ from src.agents.minecraft.lead_mode import (
     clean_segment_notes,
     format_lead_handover_brief,
     format_rundown_update_notice,
+    format_suggestion_message,
 )
 from src.modules.agents.lead import LeadHandoverContext
 from src.modules.events.payloads.game_chat import GameChatPayload
@@ -129,3 +130,15 @@ def test_format_rundown_update_notice_covers_notes_and_finished() -> None:
     assert "本场流程单已结束" in finished
     assert "自由游玩阶段" in finished
     assert "旧环节目标已清空" in finished
+
+
+def test_format_suggestion_message_supports_self_note_and_normal_sources() -> None:
+    """跨端副屏答应的事项走第一人称高优先级口径，普通直播间建议保持原口径。"""
+    self_msg = format_suggestion_message("便条 #12：往终端放一桶水", source="self_note")
+    assert "[群里刚答应的事]" in self_msg and "maigo_update_note" in self_msg
+
+    cross_msg = format_suggestion_message("便条 #13：帮群友看看炉子", source="cross_branch")
+    assert "[群里刚答应的事]" in cross_msg
+
+    normal_msg = format_suggestion_message("去看看矿洞", source="streamer")
+    assert "[直播间建议]" in normal_msg

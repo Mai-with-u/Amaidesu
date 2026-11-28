@@ -360,13 +360,24 @@ def format_suggestion_message(
     source: str = "streamer",
     source_dialogue: Optional[List[str]] = None,
 ) -> str:
-    """把非强杀观众建议包装为 ``[直播间建议]`` 消息（附带去重后的来源原话）。"""
+    """把非强杀建议或副屏自留便条包装为清晰提示消息（附带去重后的来源原话）。"""
     text = " ".join((content or "").split())
     src_label = (source or "").strip() or "streamer"
-    lines: List[str] = [
-        f"[直播间建议]（来源：{src_label}；非强制命令，不打断当前在跑目标，可自主决定立刻做、记进 todo 或先搁置）",
-        f"建议内容：{text}",
-    ]
+    # 来自副屏 QQ 群里麦麦自己亲口答应的事项：用第一人称脑中记起口径，非强杀但提示腾出手优先办并回写结果
+    if src_label in ("self_note", "cross_branch"):
+        lines: List[str] = [
+            (
+                "[群里刚答应的事]（你刚才在副屏 QQ 群亲口答应的事项；不强杀手上危险动作，"
+                "腾出手后尽快安排办好；开始去办、办完或暂时办不了时调用 maigo_update_note 回报结果，"
+                "有需要可顺口用 framework_commentary 跟直播间提一句）"
+            ),
+            f"事项内容：{text}",
+        ]
+    else:
+        lines = [
+            f"[直播间建议]（来源：{src_label}；非强制命令，不打断当前在跑目标，可自主决定立刻做、记进 todo 或先搁置）",
+            f"建议内容：{text}",
+        ]
     dialogue = _dedupe_clean_lines(source_dialogue or (), exclude=text)
     if dialogue:
         lines.append("来源原话：")

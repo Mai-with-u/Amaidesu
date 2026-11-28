@@ -991,6 +991,7 @@ class StreamerAgent(BaseAgent):
         self._rundown_tool_provider: Optional[RundownControlToolProvider] = None
         # streamer_memory_correct 注册 Provider 槽位：跟随主控权动态开放给当前主控游戏 Agent
         self._memory_correct_tool_provider: Optional[MemoryCorrectionToolProvider] = None
+        self._maigo_tool_provider: Optional[Any] = None
 
         # ===== 发言管线（speech → TTS / 字幕）=====
         # 队列生命周期由 dispatcher 自持（start/stop）；未启用时决策循环
@@ -1092,6 +1093,10 @@ class StreamerAgent(BaseAgent):
         # 构造并（若有 registry）注册自己的工具 Provider
         self._register_tools()
 
+        # 绑定 MaiGO 播中跨端实时信令投递回调（开启 [maigo_sync] 且桥接器支持时生效）
+        if self._maigo_bridge is not None and callable(getattr(self._maigo_bridge, "bind_signal_handler", None)):
+            self._maigo_bridge.bind_signal_handler(self._on_maigo_live_signal)
+
         # 订阅 room.message.*（collectors emit 的语义域事件）
         if self._event_bus is not None:
             self._subscribe_events()
@@ -1156,6 +1161,10 @@ class StreamerAgent(BaseAgent):
     async def _on_stop(self) -> None:
         """Agent 停止钩子。"""
         self._running = False
+
+        # 解绑 MaiGO 实时信令回调，防止停机期间再投递提醒
+        if self._maigo_bridge is not None and callable(getattr(self._maigo_bridge, "bind_signal_handler", None)):
+            self._maigo_bridge.bind_signal_handler(None)
 
         # 先取消未跑完的轻量进房欢迎任务，防止停机途中继续向发声管线塞台词
         await self._cancel_enter_welcome_task()
@@ -1397,6 +1406,15 @@ class StreamerAgent(BaseAgent):
                     registry=self._tool_registry,
                 )
                 registered += " / talk_draw_cards"
+            if self._maigo_bridge is not None and bool(getattr(self._maigo_bridge, "expose_tools", False)):
+                from src.modules.maigo_sync.tools import MaiGOToolProvider
+
+                self._maigo_tool_provider = MaiGOToolProvider(
+                    self._maigo_bridge,
+                    lead_agent_provider=self._active_game_lead_agent,
+                )
+                self.register_tool_provider(self._maigo_tool_provider, registry=self._tool_registry)
+                registered += " / maigo_update_note / maigo_post_to_group / maigo_check_messages"
             self._logger.info(f"StreamerAgent 工具已注册：{registered}（名单 [streamer]）")
 
     # ==================================================================
@@ -4991,6 +5009,68 @@ class StreamerAgent(BaseAgent):
         except Exception as exc:  # noqa: BLE001 - 名单刷新失败不阻断主控切换
             self._logger.warning(f"刷新 streamer_memory_correct 可见名单失败: {exc}", exc=True)
 
+    def _refresh_maigo_tool_visibility(self) -> None:
+        """主控切换后刷新 MaiGO 跨端实时工具可见名单（跟随当场主控开放给领航游戏 Agent）。"""
+        if self._tool_registry is None or self._maigo_tool_provider is None:
+            return
+        try:
+            self._tool_registry.refresh_provider_tools(self._maigo_tool_provider)
+        except Exception as exc:  # noqa: BLE001 - 名单刷新失败不阻断主控切换
+            self._logger.warning(f"刷新 maigo 跨端工具可见名单失败: {exc}", exc=True)
+
+    async def _on_maigo_live_signal(self, sig: Any) -> bool:
+        """将副屏 QQ 群刚答应的实时事项按当前主控态精准送达前线（不破坏前缀缓存）。
+
+        触发条件：MaiGOBridge 经 SSE 或心跳游标拉到新的 ``to_live`` 事项时回调；
+        执行顺序：拼装带便条编号的自然文本 -> 若当前由游戏 Agent 自主领航，直接经
+        LeadCoordinator 非强杀建议投递给游戏前线 -> 否则走 StreamerAgent.receive_prompt 唤醒主播。
+        """
+        sig_id = int(getattr(sig, "id", 0) or 0)
+        content = str(getattr(sig, "content", "") or "").strip()
+        requester = str(getattr(sig, "requester", "") or "").strip()
+        if sig_id <= 0 or not content:
+            return False
+        who = f"（{requester}拜托）" if requester else ""
+        note_text = f"便条 #{sig_id}{who}：{content}"
+        if self._is_game_lead_active() and self._lead_coordinator is not None:
+            try:
+                res = await self._lead_coordinator.send_suggestion(note_text, source="self_note")
+                if isinstance(res, dict) and res.get("accepted"):
+                    self._logger.info(f"跨端实时事项 #{sig_id} 已直达主控游戏前线: {content[:50]}")
+                    return True
+            except Exception as exc:  # noqa: BLE001 - 游戏前线投递失败回落主播提醒队列
+                self._logger.warning(f"跨端实时事项 #{sig_id} 投递游戏前线失败，改投主播队列: {exc}", exc=True)
+        delivered = self.receive_prompt(
+            content=f"[群里刚答应的事 #{sig_id}] {note_text}（办完或暂缓记得用 maigo_update_note 同步结果）",
+            source="self_note",
+        )
+        if delivered:
+            self._logger.info(f"跨端实时事项 #{sig_id} 已投递至主播提醒队列: {content[:50]}")
+        return delivered
+
+    async def _forward_open_maigo_signals_to_game_lead(self) -> None:
+        """切入游戏自主主控态时，把本场尚未结案的跨端便条带给新领航的游戏 Agent，防切权丢单。"""
+        if self._maigo_bridge is None or self._lead_coordinator is None or not self._is_game_lead_active():
+            return
+        open_fn = getattr(self._maigo_bridge, "open_live_signals", None)
+        if not callable(open_fn):
+            return
+        open_sigs = list(open_fn() or ())
+        if not open_sigs:
+            return
+        lines = []
+        for sig in open_sigs[:5]:
+            who = f"（{sig.requester}拜托）" if getattr(sig, "requester", "") else ""
+            lines.append(f"便条 #{sig.id}{who}：{sig.content}")
+        summary = "；".join(lines)
+        try:
+            await self._lead_coordinator.send_suggestion(
+                f"以下群里刚答应的事尚未结案，请腾出手优先处理：{summary}",
+                source="self_note",
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._logger.warning(f"切主控同步未结案跨端便条失败（忽略）: {exc}", exc=True)
+
     def _release_commentary_round_dedup(self, *, reason: str, game: str = "") -> None:
         """释放实况解说的同轮去重与短间隔防抖锚点（含协调器层同轮记录），允许后续补救或转折解说放行。"""
         # 无论本地锚点此刻是否已写，均递增代际号以阻断在途解说（generate / dispatch / remember_round 挂起期间）事后锁轮
@@ -5046,6 +5126,7 @@ class StreamerAgent(BaseAgent):
         # 环节推进与场内记忆更正工具跟随主控：名单切换（游戏主控态并入主控游戏 Agent、收权后移除）
         self._refresh_rundown_tool_visibility()
         self._refresh_memory_correct_tool_visibility()
+        self._refresh_maigo_tool_visibility()
         if payload.mode == "game":
             self._game_lead_entered_ms = ts
             self._last_silence_nudge_ms = None
@@ -5054,6 +5135,19 @@ class StreamerAgent(BaseAgent):
             self._reset_commentary_state()
             # 游戏自主接管本环节后，清掉切环节瞬间挂起的旧 rundown/game 主动信号，避免未来被动降级时误触发旧开场白
             self._proactive_signals.clear_superseded_by_game_lead()
+            # 若本场还有未结案的跨端便条，异步同步给刚接手领航的游戏 Agent 防切权失忆
+            if self._maigo_bridge is not None:
+                try:
+                    asyncio.get_running_loop()
+                except RuntimeError:
+                    pass
+                else:
+                    spawn_background_task(
+                        self._forward_open_maigo_signals_to_game_lead(),
+                        logger=self._logger,
+                        tasks=self._memory_tasks,
+                        label="StreamerAgent.forward_maigo_signals_on_lead",
+                    )
             self._logger.info(f"主播切换为轻从模式：当前由 '{payload.lead_agent}' 自主主控（reason={payload.reason}）")
             return
 

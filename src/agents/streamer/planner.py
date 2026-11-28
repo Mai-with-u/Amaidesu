@@ -1304,7 +1304,7 @@ class Planner:
         ids.update(int(item) for item in card_ids)
         return ids
 
-    _NON_GAME_GUIDE_PROVIDERS: Tuple[str, ...] = ("avatar", "talk", "streamer", "rundown", "memory")
+    _NON_GAME_GUIDE_PROVIDERS: Tuple[str, ...] = ("avatar", "talk", "streamer", "rundown", "memory", "maigo")
 
     def _visible_guides(self) -> List[tuple[str, str]]:
         """注册表里对主播可见的各提供者使用说明；读取失败时降级为空列表。"""
