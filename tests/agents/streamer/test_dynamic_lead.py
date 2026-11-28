@@ -26,6 +26,7 @@ from src.agents.streamer.decision_executor import DecisionRoundExecutor
 from src.agents.streamer.game_ledger import GameLedger
 from src.agents.streamer.mouth import HIGH_RISK_ATTACKED_KEY, Mouth, Trigger
 from src.agents.streamer.planner import Planner, PlannerConfig, PlannerEnv, RoundOutcome
+from src.agents.streamer.planner_render import Delegation
 from src.agents.streamer.proactive_trigger import ProactiveTrigger
 from src.agents.streamer.replyer import TARGET_EXTRA_CHARS, Replyer
 from src.agents.streamer.room_state import RoomState
@@ -4435,3 +4436,567 @@ def test_topic_tag_prompt_and_tool_schema_omit_inductive_example_phrase(prompts:
     tool_spec = build_reply_tool_spec()
     topic_tag_desc = str(tool_spec.parameters_schema["properties"]["topic_tag"]["description"])
     assert "女仆妖精" not in topic_tag_desc
+
+
+async def test_enter_welcome_prefers_live_glance_and_suppresses_activity_during_danger(prompts: Any) -> None:
+    """P2-4 回归：进房欢迎优先用实时 glance（覆盖旧解说并剔除背包），近 30 秒受击/死亡或 glance 危急态切为极简纯打招呼。"""
+    clock = _FakeClock()
+    bus = EventBus()
+    speech_events: List[StreamerSpeechPayload] = []
+    speech_emitted = asyncio.Event()
+
+    async def _on_speech(_name: str, payload: StreamerSpeechPayload, _src: str) -> None:
+        speech_events.append(payload)
+        speech_emitted.set()
+
+    bus.on(CoreEvents.STREAMER_SPEECH, _on_speech, model_class=StreamerSpeechPayload)
+
+    manager = AgentManager()
+    game = _FakeAutonomousGameAgent(ready=True)
+    manager.register(game)
+    await game.start()
+
+    glance_state: Dict[str, Any] = {
+        "brief": "你是测试角色。在下界的绯红森林。血量健康。手上拿着钻石镐。手上在探索下界堡垒。背包里有圆石、火把、烤牛排。",
+        "body": {"dimension": "nether", "health": 18},
+        "entities": [],
+    }
+    glance_calls = {"count": 0}
+
+    class _FakeGlanceProvider(BaseToolProvider):
+        name = "adventure"
+
+        def list_tools(self) -> List[ToolSpec]:
+            return [
+                ToolSpec(
+                    name="glance",
+                    description="读取游戏实时现场",
+                    provider="adventure",
+                    visible_to=["streamer"],
+                )
+            ]
+
+        async def invoke(self, invocation: ToolInvocation) -> ToolExecutionResult:
+            glance_calls["count"] += 1
+            return ToolExecutionResult(
+                tool_name=invocation.tool_name,
+                success=True,
+                content=str(glance_state.get("brief") or ""),
+                structured_content=dict(glance_state),
+            )
+
+    registry = ToolRegistry()
+    registry.register_provider(_FakeGlanceProvider())
+
+    replyer_calls: List[Dict[str, Any]] = []
+
+    class _RecordingReplyer:
+        def budget_for(self, mode: str, *, has_target: bool) -> int:
+            del mode
+            return 70 if has_target else 30
+
+        async def generate(self, **kwargs: Any) -> Dict[str, Any]:
+            replyer_calls.append(dict(kwargs))
+            names = "、".join(kwargs.get("keep_names") or ())
+            if names:
+                return {"speech": f"欢迎{names}来直播间！", "llm_request_id": f"req_w_{len(replyer_calls)}"}
+            return {"speech": "翻出钻石镐啦，正打算重新下界！", "llm_request_id": f"req_c_{len(replyer_calls)}"}
+
+    task_ledger = TaskLedger()
+    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
+    agent = make_streamer_agent(
+        {
+            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
+            "proactive": {"enabled": True},
+            "reference_tools": ["adventure_glance"],
+        },
+        prompt=prompts,
+        replyer=_RecordingReplyer(),
+        round_executor=FakeRoundExecutor(),
+        event_bus=bus,
+        tool_registry=registry,
+        task_ledger=task_ledger,
+        lead_coordinator=lead_coord,
+        rundown_repo=_FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
+        enter_welcome_debounce_ms=0,
+        clock=clock,
+    )
+    manager.register(agent)
+    await agent.start()
+
+    try:
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=921, kind="live", started_at_ms=clock()),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await agent.rundown_control("next", now_ms=clock())
+        assert lead_coord.is_game_lead is True
+
+        # 1) 1 分钟前发过旧解说“正打算重新下界”，随后已进下界且 glance 为实时下界现场 + 在跑步骤 -> 必须用实时现场，绝不报旧计划
+        await lead_coord.submit_commentary(
+            game.name,
+            CommentaryRequest(
+                game=game.name,
+                summary="刚从箱子里翻出钻石镐，正打算重新下界",
+                urgency="normal",
+                timestamp_ms=clock(),
+            ),
+        )
+        await bus.wait_until_drained()
+        clock.advance(65_000)
+        task_ledger.register(
+            task_id="step_nether",
+            provider=game.name,
+            tool="explore",
+            initiator=game.name,
+            executor=game.name,
+            source="provider",
+            status="running",
+            snapshot={"purpose": "沿廊桥收集烈焰棒"},
+        )
+        speech_emitted.clear()
+        await bus.emit(
+            CoreEvents.ROOM_MESSAGE_ENTER,
+            RoomMessagePayload(
+                message_type="enter",
+                message_id="enter_live_1",
+                content="",
+                user=RoomMessageUser(id="v_live_1", name="观众甲"),
+                timestamp_ms=clock(),
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
+        await bus.wait_until_drained()
+
+        facts_live = replyer_calls[-1]["state_facts"]
+        assert "当前游戏活动：" in facts_live
+        assert "在下界的绯红森林" in facts_live
+        assert "沿廊桥收集烈焰棒" in facts_live
+        assert "打算重新下界" not in facts_live
+        assert "背包里有" not in facts_live
+        assert "你是测试角色" not in facts_live
+
+        # 2) 近 30 秒内高危受击 -> 直接短路切为极简纯打招呼，不再额外调用参考工具，不附带活动与流程单，情绪切为中性
+        clock.advance(5_000)
+        await bus.emit(
+            CoreEvents.GAME_BODY_ATTACKED,
+            BodyEventPayload(
+                game=game.name,
+                kind="attacked",
+                summary="正在被骷髅射箭攻击（已命中 3 次）",
+                attacker="skeleton",
+                hits=3,
+                resolved=False,
+                timestamp_ms=clock(),
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+
+        calls_before_danger_welcome = glance_calls["count"]
+        clock.advance(10_000)  # 距受击 10 秒，仍在 30 秒危急窗内
+        speech_emitted.clear()
+        await bus.emit(
+            CoreEvents.ROOM_MESSAGE_ENTER,
+            RoomMessagePayload(
+                message_type="enter",
+                message_id="enter_danger_1",
+                content="",
+                user=RoomMessageUser(id="v_danger_1", name="观众乙"),
+                timestamp_ms=clock(),
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
+        await bus.wait_until_drained()
+
+        call_danger = replyer_calls[-1]
+        assert glance_calls["count"] == calls_before_danger_welcome
+        assert "当前游戏活动：" not in call_danger["state_facts"]
+        assert "极简" in call_danger["state_facts"]
+        assert call_danger["rundown"] is None
+        assert call_danger["plan"].emotion.value == "neutral"
+
+        # 3a) 超过 30 秒危急窗，结构化 glance 仅有 20 格外未锁定敌对怪，且 brief 含告示牌/计划岩浆词与宠物墓碑 -> 不误触危急态
+        clock.advance(25_000)  # 距上次受击已 35 秒
+        glance_state["brief"] = (
+            "你是测试角色。在下界的绯红森林。血量健康。"
+            "身边有僵尸在北边，是敌对的。小白掉进熔岩里死了，墓碑就在身边。"
+            "附近告示牌写着：前方岩浆湖危险。远处有骷髅正盯着你。"
+            "手上在去岩浆湖边修路。背包里有岩浆桶、圆石。"
+        )
+        glance_state["entities"] = [{"type": "zombie", "hostile": True, "distance": 20.0, "targeting_me": False}]
+        speech_emitted.clear()
+        await bus.emit(
+            CoreEvents.ROOM_MESSAGE_ENTER,
+            RoomMessagePayload(
+                message_type="enter",
+                message_id="enter_far_mob_safe",
+                content="",
+                user=RoomMessageUser(id="v_far_mob", name="观众丙甲"),
+                timestamp_ms=clock(),
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
+        await bus.wait_until_drained()
+
+        assert "当前游戏活动：" in replyer_calls[-1]["state_facts"]
+        assert replyer_calls[-1]["plan"].emotion.value == "happy"
+
+        # 3b) 近身敌对怪（distance <= 10）-> 触发危急态，切为极简纯打招呼
+        clock.advance(2_000)
+        glance_state["entities"] = [{"type": "blaze", "hostile": True, "distance": 6.0, "targeting_me": False}]
+        speech_emitted.clear()
+        await bus.emit(
+            CoreEvents.ROOM_MESSAGE_ENTER,
+            RoomMessagePayload(
+                message_type="enter",
+                message_id="enter_danger_2",
+                content="",
+                user=RoomMessageUser(id="v_danger_2", name="观众丙"),
+                timestamp_ms=clock(),
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
+        await bus.wait_until_drained()
+
+        assert "当前游戏活动：" not in replyer_calls[-1]["state_facts"]
+        assert replyer_calls[-1]["rundown"] is None
+
+        # 3c) 远端敌对怪但明确锁定角色（targeting_me=True）-> 同样触发危急态，切为极简纯打招呼
+        clock.advance(2_000)
+        glance_state["entities"] = [{"type": "skeleton", "hostile": True, "distance": 18.0, "targeting_me": True}]
+        speech_emitted.clear()
+        await bus.emit(
+            CoreEvents.ROOM_MESSAGE_ENTER,
+            RoomMessagePayload(
+                message_type="enter",
+                message_id="enter_danger_3",
+                content="",
+                user=RoomMessageUser(id="v_danger_3", name="观众丙乙"),
+                timestamp_ms=clock(),
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
+        await bus.wait_until_drained()
+
+        assert "当前游戏活动：" not in replyer_calls[-1]["state_facts"]
+        assert replyer_calls[-1]["rundown"] is None
+
+        # 4) 危险解除（glance 无敌对且距受击 > 30 秒）-> 恢复正常迎新并准确带出当前实时活动
+        glance_state["brief"] = "你是测试角色。在下界的绯红森林。血量健康。手上拿着钻石镐。手上在探索下界堡垒。"
+        glance_state["entities"] = []
+        clock.advance(5_000)
+        speech_emitted.clear()
+        await bus.emit(
+            CoreEvents.ROOM_MESSAGE_ENTER,
+            RoomMessagePayload(
+                message_type="enter",
+                message_id="enter_safe_1",
+                content="",
+                user=RoomMessageUser(id="v_safe_1", name="观众丁"),
+                timestamp_ms=clock(),
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
+        await bus.wait_until_drained()
+
+        assert "当前游戏活动：" in replyer_calls[-1]["state_facts"]
+        assert "在下界的绯红森林" in replyer_calls[-1]["state_facts"]
+        assert replyer_calls[-1]["plan"].emotion.value == "happy"
+    finally:
+        await agent.stop()
+        await game.stop()
+
+
+async def test_enter_welcome_danger_boundaries_and_stale_summary_fallback(prompts: Any) -> None:
+    """P2-4 边界回归：轻摔伤与主动寻死不触发危急窗、过期解说摘要正确落入在跑委派兜底、纯文本 brief 降级不误判。"""
+    clock = _FakeClock()
+    bus = EventBus()
+    speech_emitted = asyncio.Event()
+
+    async def _on_speech(_name: str, _payload: StreamerSpeechPayload, _src: str) -> None:
+        speech_emitted.set()
+
+    bus.on(CoreEvents.STREAMER_SPEECH, _on_speech, model_class=StreamerSpeechPayload)
+
+    manager = AgentManager()
+    game = _FakeAutonomousGameAgent(ready=True)
+    manager.register(game)
+    await game.start()
+
+    # 场景前半段：不配 reference_tools 且无 TaskLedger 在跑步骤，验证轻摔伤/主动寻死与过期摘要落入在跑委派兜底
+    replyer_calls: List[Dict[str, Any]] = []
+
+    class _RecordingReplyer:
+        def budget_for(self, mode: str, *, has_target: bool) -> int:
+            del mode
+            return 70 if has_target else 30
+
+        async def generate(self, **kwargs: Any) -> Dict[str, Any]:
+            replyer_calls.append(dict(kwargs))
+            names = "、".join(kwargs.get("keep_names") or ())
+            if names:
+                return {"speech": f"欢迎{names}！", "llm_request_id": f"req_wb_{len(replyer_calls)}"}
+            return {"speech": "先收一下庄稼！", "llm_request_id": f"req_cb_{len(replyer_calls)}"}
+
+    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
+    agent = make_streamer_agent(
+        {
+            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
+            "proactive": {"enabled": True},
+        },
+        prompt=prompts,
+        replyer=_RecordingReplyer(),
+        round_executor=FakeRoundExecutor(),
+        event_bus=bus,
+        task_ledger=TaskLedger(),
+        lead_coordinator=lead_coord,
+        rundown_repo=_FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
+        enter_welcome_debounce_ms=0,
+        clock=clock,
+    )
+    manager.register(agent)
+    await agent.start()
+
+    try:
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=923, kind="live", started_at_ms=clock()),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await agent.rundown_control("next", now_ms=clock())
+        assert lead_coord.is_game_lead is True
+
+        # 先记一条旧实况解说摘要，并在工作台挂一条仍在进行中的委派
+        await lead_coord.submit_commentary(
+            game.name,
+            CommentaryRequest(
+                game=game.name,
+                summary="准备去河边收小麦",
+                urgency="normal",
+                timestamp_ms=clock(),
+            ),
+        )
+        await bus.wait_until_drained()
+        agent._planner.workbench.delegations[game.name] = Delegation(
+            agent=game.name,
+            instruction="修整农场栅栏",
+            task_id="deleg_fence_1",
+            at_ms=clock(),
+        )
+
+        # 1) 轻摔伤（resolved=False、无攻击者、hits=0）不应触发 30 秒危急窗，同时推进 50 秒让旧摘要过期 -> 应落入活跃委派兜底
+        clock.advance(45_000)
+        await bus.emit(
+            CoreEvents.GAME_BODY_ATTACKED,
+            BodyEventPayload(
+                game=game.name,
+                kind="attacked",
+                summary="从台阶上轻轻摔了一下",
+                attacker="",
+                hits=0,
+                resolved=False,
+                timestamp_ms=clock(),
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+
+        clock.advance(5_000)  # 距旧摘要已 50 秒（超过 45 秒保鲜窗），距轻摔伤 5 秒
+        speech_emitted.clear()
+        await bus.emit(
+            CoreEvents.ROOM_MESSAGE_ENTER,
+            RoomMessagePayload(
+                message_type="enter",
+                message_id="enter_minor_fall",
+                content="",
+                user=RoomMessageUser(id="v_fall_1", name="观众戊"),
+                timestamp_ms=clock(),
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
+        await bus.wait_until_drained()
+
+        facts_fall = replyer_calls[-1]["state_facts"]
+        assert "当前游戏活动：" in facts_fall
+        assert "修整农场栅栏" in facts_fall
+        assert "准备去河边收小麦" not in facts_fall
+        assert replyer_calls[-1]["plan"].emotion.value == "happy"
+
+        # 2) 主动寻死回家（intentional=True）清空旧活动摘要，但不应写入 30 秒战斗危急窗
+        await lead_coord.submit_commentary(
+            game.name,
+            CommentaryRequest(
+                game=game.name,
+                summary="背包满了准备寻死回家",
+                urgency="normal",
+                round_id="r_intent_1",
+                timestamp_ms=clock(),
+            ),
+        )
+        await bus.wait_until_drained()
+        clock.advance(2_000)
+        await bus.emit(
+            CoreEvents.GAME_BODY_DIED,
+            BodyEventPayload(
+                game=game.name,
+                kind="died",
+                summary="主动寻死回基地",
+                intentional=True,
+                timestamp_ms=clock(),
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+
+        clock.advance(5_000)
+        speech_emitted.clear()
+        await bus.emit(
+            CoreEvents.ROOM_MESSAGE_ENTER,
+            RoomMessagePayload(
+                message_type="enter",
+                message_id="enter_intentional_death",
+                content="",
+                user=RoomMessageUser(id="v_intent_1", name="观众己"),
+                timestamp_ms=clock(),
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
+        await bus.wait_until_drained()
+
+        facts_intent = replyer_calls[-1]["state_facts"]
+        assert "极简" not in facts_intent
+        assert "准备寻死回家" not in facts_intent
+        assert "修整农场栅栏" in facts_intent
+        assert replyer_calls[-1]["plan"].emotion.value == "happy"
+    finally:
+        await agent.stop()
+
+    # 场景后半段：无结构化 body/entities 的纯文本 brief 降级判定——清洗告示牌/计划/背包/远处/宠物墓碑不误报，自身真危险必拦截
+    brief_only_state: Dict[str, Any] = {
+        "brief": (
+            "你是测试角色。在主世界的平原。血是满的。"
+            "小白掉进熔岩里死了，墓碑就在身边。"
+            "附近告示牌写着：前方岩浆湖。远处有骷髅正盯着你。"
+            "手上在去岩浆湖挖黑曜石。背包里有岩浆桶。"
+        )
+    }
+
+    class _BriefOnlyGlanceProvider(BaseToolProvider):
+        name = "adventure"
+
+        def list_tools(self) -> List[ToolSpec]:
+            return [
+                ToolSpec(
+                    name="glance",
+                    description="纯文本现场快照",
+                    provider="adventure",
+                    visible_to=["streamer"],
+                )
+            ]
+
+        async def invoke(self, invocation: ToolInvocation) -> ToolExecutionResult:
+            return ToolExecutionResult(
+                tool_name=invocation.tool_name,
+                success=True,
+                content=str(brief_only_state["brief"]),
+                structured_content=dict(brief_only_state),
+            )
+
+    registry_brief = ToolRegistry()
+    registry_brief.register_provider(_BriefOnlyGlanceProvider())
+    lead_coord_2 = LeadCoordinator(manager, event_bus=bus, clock=clock)
+    replyer_calls.clear()
+    agent_brief = make_streamer_agent(
+        {
+            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
+            "proactive": {"enabled": True},
+            "reference_tools": ["adventure_glance"],
+        },
+        prompt=prompts,
+        replyer=_RecordingReplyer(),
+        round_executor=FakeRoundExecutor(),
+        event_bus=bus,
+        tool_registry=registry_brief,
+        task_ledger=TaskLedger(),
+        lead_coordinator=lead_coord_2,
+        rundown_repo=_FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
+        enter_welcome_debounce_ms=0,
+        clock=clock,
+    )
+    manager.register(agent_brief)
+    await agent_brief.start()
+
+    try:
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=924, kind="live", started_at_ms=clock()),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await agent_brief.rundown_control("next", now_ms=clock())
+
+        # 纯文本降级安全态：告示牌/计划/背包/远处/宠物墓碑不应误判危急
+        speech_emitted.clear()
+        await bus.emit(
+            CoreEvents.ROOM_MESSAGE_ENTER,
+            RoomMessagePayload(
+                message_type="enter",
+                message_id="enter_brief_safe",
+                content="",
+                user=RoomMessageUser(id="v_brief_1", name="观众庚"),
+                timestamp_ms=clock(),
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
+        await bus.wait_until_drained()
+
+        assert "当前游戏活动：" in replyer_calls[-1]["state_facts"]
+        assert replyer_calls[-1]["plan"].emotion.value == "happy"
+
+        # 纯文本降级真危急态：自身血快没了 -> 正确拦截切极简打招呼
+        brief_only_state["brief"] = "你是测试角色。在下界的玄武岩三角洲。血快没了。身上着火了。"
+        clock.advance(2_000)
+        speech_emitted.clear()
+        await bus.emit(
+            CoreEvents.ROOM_MESSAGE_ENTER,
+            RoomMessagePayload(
+                message_type="enter",
+                message_id="enter_brief_danger",
+                content="",
+                user=RoomMessageUser(id="v_brief_2", name="观众辛"),
+                timestamp_ms=clock(),
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
+        await bus.wait_until_drained()
+
+        assert "当前游戏活动：" not in replyer_calls[-1]["state_facts"]
+        assert "极简" in replyer_calls[-1]["state_facts"]
+        assert replyer_calls[-1]["rundown"] is None
+    finally:
+        await agent_brief.stop()
+        await game.stop()
