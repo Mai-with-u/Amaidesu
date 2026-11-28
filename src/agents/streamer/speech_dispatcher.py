@@ -328,6 +328,23 @@ class SpeechDispatcher:
                 exc=True,
             )
 
+    async def purge_stale_commentary(
+        self,
+        *,
+        before_or_at_ms: Optional[int] = None,
+        reason: str = "death_stale_commentary",
+    ) -> List[str]:
+        """清理播放队列中尚未开始合成的过时普通实况解说（绝不触碰 ``mouth`` 急报、观众回复或死后新解说）。"""
+        queue = self._utterance_queue
+        if queue is None:
+            return []
+        return await queue.drop_stale_pending(
+            sources=("game_commentary",),
+            max_priority=SPEECH_PRIORITY_NORMAL,
+            before_or_at_ms=before_or_at_ms,
+            reason=reason,
+        )
+
     async def _enqueue_paragraph(
         self,
         utterance_id: str,
@@ -337,6 +354,7 @@ class SpeechDispatcher:
         priority: int = 0,
         emotion: Optional[str] = None,
         emotion_intensity: Optional[float] = None,
+        source: str = "",
     ) -> None:
         """决策台词入播放队列：杂谈档长段或有观众回复目标的多句评论回复拆成两三句、共用段落号依次入队，其余整句入队。
 
@@ -353,7 +371,12 @@ class SpeechDispatcher:
         parts = split_talk_paragraph(text, max_parts=max_parts) if talk else [text]
         if len(parts) <= 1:
             await queue.enqueue(
-                utterance_id, text, priority=priority, emotion=emotion, emotion_intensity=emotion_intensity
+                utterance_id,
+                text,
+                priority=priority,
+                emotion=emotion,
+                emotion_intensity=emotion_intensity,
+                source=source,
             )
             return
         for index, part in enumerate(parts):
@@ -367,6 +390,7 @@ class SpeechDispatcher:
                 emotion_intensity=emotion_intensity,
                 # 每句都挂尾句去处：插断时开头那句往往已经播了，作废的是后面几句，队列只通知一次
                 on_interrupted=self._interrupted_tail_listener,
+                source=source,
             )
 
     async def _preempt_queue(
@@ -525,6 +549,7 @@ class SpeechDispatcher:
                         priority=priority,
                         emotion=cleaned_emotion,
                         emotion_intensity=cleaned_emotion_intensity,
+                        source=source,
                     )
             finally:
                 if claimed:
@@ -611,7 +636,14 @@ class SpeechDispatcher:
                 assert queue is not None  # noqa: S101 playing 已判定
                 # 已经发出业务事件，就不再设过期：记录里有的台词一定要出声
                 segment = utterance_id if follow else ""
-                await queue.enqueue(utterance_id, text, priority=priority, segment=segment, on_start=on_started)
+                await queue.enqueue(
+                    utterance_id,
+                    text,
+                    priority=priority,
+                    segment=segment,
+                    on_start=on_started,
+                    source="mouth",
+                )
                 for line, mood in follow:
                     follow_id = self._next_utterance_id()
                     await self._emit_streamer_speech(
@@ -626,7 +658,7 @@ class SpeechDispatcher:
                         source="mouth",
                     )
                     self._notify_spoken(line, source="mouth")
-                    await queue.enqueue(follow_id, line, priority=priority, segment=segment)
+                    await queue.enqueue(follow_id, line, priority=priority, segment=segment, source="mouth")
             elif on_started is not None:
                 on_started()
         finally:

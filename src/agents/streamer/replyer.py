@@ -91,13 +91,15 @@ _GAME_TURN_RULES = (
     "观众主动问起或数字本身构成笑点与剧情时可照实说。\n"
 )
 # 游戏实况解说专用边界：游戏侧已把原始读数压成现场要点，回复器只按要点自然口播，
-# 保持进行态/打算态、事实归属、主线打算与向同伴的报备信息，并原样保留专有规格名，不做二次数字改译
+# 保留否定与比较极性、进行态/打算态、事实归属、主线打算与向同伴的报备信息，
+# 保持面向直播间观众的第三人称转述视角，并原样保留专有规格名，不做二次数字改译
 _COMMENTARY_GAME_TURN_RULES = (
     "发言要点里写到的物品、设备与机关专有名称（包括自带型号或规格的写法）必须原样保留，不要改写或换算其中的数字；"
+    "压缩口语时保留要点里的否定、豁免与比较方向，不把肯定与否定或优劣强弱说反；"
     "保持要点里的进行态与打算态，未完成的途中进展或后续打算不得改写成已到达或已完成；"
     "如实保留归属，同伴协助过的成果不说成独自完成；"
     "要点里带出的主线打算或向同伴的报备信息要一并保留，不要顺手裁掉；"
-    "只按这条现场要点用自然口语讲给观众听，不额外发挥。\n"
+    "面向直播间观众用第三人称转述游戏内同伴的情况，只按这条现场要点用自然口语讲给观众听，不额外发挥。\n"
 )
 # 聊天记录只带最近这么多条原文（与 StreamerConfig.replyer_history_items 默认值对齐）；0 = 带整份历史
 _DEFAULT_HISTORY_ITEMS = 14
@@ -556,6 +558,7 @@ class Replyer:
                     reply_to_spoke=False,
                     target_familiarity="",
                     keep_names=keep_names,
+                    commentary=True,
                 ),
                 game_people_section="",
                 dialogue_prompt="（暂无聊天记录）",
@@ -1275,23 +1278,30 @@ def _render_plan_text(
     reply_to_spoke: bool = True,
     target_familiarity: str = "",
     keep_names: Sequence[str] = (),
+    commentary: bool = False,
 ) -> str:
     """把 DecisionPlan 渲染为发言要点文本；查到要回应的原话时直接给原话，不再给消息 ID。
 
     原话找不到时按 :func:`_unresolved_target` 给出 target（昵称或片段照旧，ID 写法不给）。
     没在回弹幕、在回应游戏里的某位玩家时，先写回应对象：写明是哪位玩家——不写的话，她会把这句
-    游戏公屏话安到聊天记录里刚点过名的女仆、宠物头上。Planner 另填了 target（如游戏公屏原话片段）时照旧跟在后面。
-    当 ``reply_to`` 为空且传入显式观众保名名单 ``keep_names``（如进房欢迎或无消息 ID 的付费礼物）时，
-    仅标明直播间观众昵称要求，绝不渲染「提及的游戏同伴」。
+    游戏公屏话安到聊天记录里刚点过名的女仆、宠物头上。实况解说路径（``commentary=True``）中
+    传入的 ``reply_to`` 仅表示要点里涉及的游戏同伴，明确标为面向观众的第三人称转述，不写成
+    「刚在游戏里找过她」以免诱发对玩家当面喊话。Planner 另填了 target（如游戏公屏原话片段）
+    时照旧跟在后面。当 ``reply_to`` 为空且传入显式观众保名名单 ``keep_names``（如进房欢迎或
+    无消息 ID 的付费礼物）时，仅标明直播间观众昵称要求，绝不渲染「提及的游戏同伴」。
     """
     unresolved = _unresolved_target(plan.target)
     explicit_keep = _collect_keep_names("", keep_names)
     if target_text:
         target_line = f"target 原文: {target_text}\n{_familiarity_line(target_familiarity)}"
     elif reply_to:
-        # 直播口播面向观众、游戏玩家听不见：紧凑标明向观众转述用第三人称、不喊玩家“你”
-        how = "刚在游戏公屏发言" if reply_to_spoke else "刚在游戏里找过她"
-        target_line = f"提及的游戏同伴: {reply_to}（{how}；他听不见口播，向观众提他用第三人称，不喊「你」）\n"
+        if commentary:
+            # 实况解说涉及游戏同伴时，显式锚定为面向直播间观众的第三人称转述，避免误当成对玩家当面回话
+            target_line = f"本条解说涉及的游戏同伴: {reply_to}（面向直播间观众用第三人称转述，对方听不见直播口播）\n"
+        else:
+            # 直播口播面向观众、游戏玩家听不见：紧凑标明向观众转述用第三人称、不喊玩家“你”
+            how = "刚在游戏公屏发言" if reply_to_spoke else "刚在游戏里找过她"
+            target_line = f"提及的游戏同伴: {reply_to}（{how}；他听不见口播，向观众提他用第三人称，不喊「你」）\n"
         if unresolved != _NO_TARGET:
             target_line += f"target: {unresolved}\n"
     else:

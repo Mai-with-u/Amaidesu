@@ -39,7 +39,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Deque, Optional
+from typing import Awaitable, Callable, Deque, Optional, Sequence
 
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
@@ -129,6 +129,8 @@ class _UtteranceItem:
     emotion_intensity: Optional[float] = None
     on_start: Optional[Callable[[], None]] = None
     on_interrupted: Optional[Callable[[str], None]] = None
+    source: str = ""
+    created_at_ms: int = 0
 
 
 class UtteranceQueue:
@@ -260,6 +262,7 @@ class UtteranceQueue:
         emotion_intensity: Optional[float] = None,
         on_start: Optional[Callable[[], None]] = None,
         on_interrupted: Optional[Callable[[str], None]] = None,
+        source: str = "",
     ) -> bool:
         """将一条 utterance 投入播放队列。
 
@@ -290,7 +293,8 @@ class UtteranceQueue:
             await self._emit_dropped(utterance_id, "stopping_rejected")
             return False
 
-        expires_at_ms = self._clock() + ttl_ms if ttl_ms > 0 else 0
+        now = self._clock()
+        expires_at_ms = now + ttl_ms if ttl_ms > 0 else 0
         item = _UtteranceItem(
             utterance_id=utterance_id,
             text=text,
@@ -301,6 +305,8 @@ class UtteranceQueue:
             emotion_intensity=emotion_intensity,
             on_start=on_start,
             on_interrupted=on_interrupted,
+            source=(source or "").strip(),
+            created_at_ms=now,
         )
         async with self._lock:
             interrupted = self._drop_interrupted_segment(item)
@@ -518,6 +524,51 @@ class UtteranceQueue:
         需要全队列清理低优待播请使用 :meth:`interrupt_lower_priority`。
         """
         return await self._interrupt_pending(min_priority, segment_only=True)
+
+    async def drop_stale_pending(
+        self,
+        *,
+        sources: Sequence[str],
+        max_priority: int = SPEECH_PRIORITY_NORMAL,
+        before_or_at_ms: Optional[int] = None,
+        reason: str = "death_stale_commentary",
+    ) -> list[str]:
+        """清理队列中尚未开播的指定来源低优过时条目（如角色死亡前排队的普通实况解说）。
+
+        触发条件：角色发生死亡等时间线剧变时由发声管线调用；
+        执行顺序：持锁筛选匹配 ``sources``、``priority <= max_priority`` 且满足时刻条件的待播条目
+        -> 保留高优/其他来源与更晚条目（绝不触碰 ``mouth`` 紧急播报、观众回复或死后新解说）
+        -> 锁外逐条发布 ``tts.utterance.dropped`` 并通知背压等待方重判。
+        """
+        target_sources = frozenset(s.strip() for s in sources if isinstance(s, str) and s.strip())
+        if not target_sources:
+            return []
+        removed: list[_UtteranceItem] = []
+        async with self._lock:
+            if not self._queue:
+                return []
+            kept: Deque[_UtteranceItem] = deque()
+            for queued in self._queue:
+                matches_source = queued.source in target_sources
+                matches_priority = queued.priority <= max_priority
+                matches_time = before_or_at_ms is None or queued.created_at_ms <= before_or_at_ms
+                if matches_source and matches_priority and matches_time:
+                    removed.append(queued)
+                else:
+                    kept.append(queued)
+            if not removed:
+                return []
+            self._queue = kept
+            self._total_interrupted += len(removed)
+            self._logger.info(
+                f"清理队列中过时待播条目 {len(removed)} 句: sources={sorted(target_sources)}, reason={reason}"
+            )
+
+        for item in removed:
+            await self._emit_dropped(item.utterance_id, reason)
+        async with self._idle_cond:
+            self._idle_cond.notify_all()
+        return [item.text for item in removed]
 
     async def hard_interrupt_playing(
         self,

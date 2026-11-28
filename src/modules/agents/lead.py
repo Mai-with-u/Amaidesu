@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass, field
 import inspect
 from typing import (
     TYPE_CHECKING,
@@ -57,6 +58,142 @@ STREAMER_AGENT_NAME = "streamer"
 
 # 游戏主控期流程单超时提醒默认节流间隔（毫秒）：每 5 分钟至多推送 1 次，避免刷屏干扰推理
 DEFAULT_RUNDOWN_NUDGE_INTERVAL_MS = 300_000
+
+# 同一游戏推理轮次内，普通解说因“新玩家互动 / 澄清误操作 / 放弃改道 / 故障定位”获豁免放行的次数上限；
+# 高紧急度（urgency="high"）与显式纠偏（correction=True）不计入本上限，仍始终穿透
+SAME_ROUND_NORMAL_EXEMPT_MAX = 2
+
+# 同轮高价值状态转折与澄清线索（不含日常延续/复读）：用于识别单轮长任务中途的误拆澄清、放弃改道、故障定位与致谢
+_SAME_ROUND_TURN_CUES: Tuple[str, ...] = (
+    "误拆",
+    "拆错",
+    "弄错",
+    "搞错",
+    "看错",
+    "说错",
+    "澄清",
+    "抱歉",
+    "不好意思",
+    "误会",
+    "其实不是",
+    "原来不是",
+    "不是故意",
+    "放弃",
+    "不补了",
+    "不修了",
+    "不做了",
+    "算了",
+    "先撤",
+    "改去",
+    "改做",
+    "换方案",
+    "转去",
+    "停手",
+    "定位到",
+    "找到原因",
+    "查明",
+    "故障",
+    "问题出在",
+    "原因在于",
+    "原来是",
+    "卡死了",
+    "卡住",
+    "转速不够",
+    "过载",
+    "接反",
+    "断电",
+    "缺料",
+    "材料不够",
+    "没材料",
+    "没法继续",
+    "谢谢",
+    "多亏",
+    "感谢",
+    "帮了大忙",
+)
+
+
+@dataclass
+class RoundCommentaryAnchor:
+    """同一游戏推理轮次内已播报实况解说的去重锚点（供协调器与主播侧共用同一判定口径）。"""
+
+    round_id: str
+    summaries: List[str] = field(default_factory=list)
+    about_players: set[str] = field(default_factory=set)
+    normal_exempt_count: int = 0
+
+
+def commentary_summaries_duplicate(incoming: str, reference: str) -> bool:
+    """判断两条解说摘要是否属于实质重复（归一化相等、互相包含或双字切分重合度达到阈值）。"""
+    left = "".join(ch for ch in (incoming or "").lower() if ch.isalnum())
+    right = "".join(ch for ch in (reference or "").lower() if ch.isalnum())
+    if not left or not right:
+        return False
+    if left == right or left in right or right in left:
+        return True
+    if len(left) < 4 or len(right) < 4:
+        return False
+    left_bg = {left[i : i + 2] for i in range(len(left) - 1)}
+    right_bg = {right[i : i + 2] for i in range(len(right) - 1)}
+    smaller = min(len(left_bg), len(right_bg))
+    return smaller > 0 and (len(left_bg & right_bg) / smaller) >= 0.6
+
+
+def should_exempt_same_round_commentary(
+    req: "CommentaryRequest",
+    anchor: Optional[RoundCommentaryAnchor],
+) -> bool:
+    """判定同轮后续解说是否满足高价值转折/澄清/玩家互动豁免条件。
+
+    判定顺序（兼顾防复读与不误吞关键澄清）：
+    1. ``urgency == "high"`` 或 ``correction=True`` 无条件放行；
+    2. 其余普通解说须受单轮放行上限 ``SAME_ROUND_NORMAL_EXEMPT_MAX`` 约束，且摘要不得与同轮已播报内容实质重复；
+    3. 满足其一即豁免：携带同轮尚未覆盖过的新 ``about_player``（玩家互动/致谢/澄清），或摘要体现明确的状态转折
+       （误拆澄清、放弃改道、故障根因定位或致谢补救）；普通同轮续说/重复唠叨仍被拦截。
+    """
+    if req.urgency == "high" or req.correction:
+        return True
+    if anchor is None:
+        return True
+    if anchor.normal_exempt_count >= SAME_ROUND_NORMAL_EXEMPT_MAX:
+        return False
+    summary = (req.summary or "").strip()
+    if not summary:
+        return False
+    if any(commentary_summaries_duplicate(summary, prev) for prev in anchor.summaries):
+        return False
+    about_key = (req.about_player or "").strip().lower()
+    if about_key and about_key not in anchor.about_players:
+        return True
+    return any(cue in summary for cue in _SAME_ROUND_TURN_CUES)
+
+
+def record_spoken_commentary_anchor(
+    anchor: Optional[RoundCommentaryAnchor],
+    req: "CommentaryRequest",
+    *,
+    used_normal_exempt: bool = False,
+) -> RoundCommentaryAnchor:
+    """在实况解说确认播出后更新同轮去重锚点（换轮新建，同轮追加摘要、已覆盖玩家与豁免计数）。"""
+    round_id = (req.round_id or "").strip()
+    summary = (req.summary or "").strip()
+    about_key = (req.about_player or "").strip().lower()
+    if anchor is None or anchor.round_id != round_id:
+        players: set[str] = {about_key} if about_key else set()
+        return RoundCommentaryAnchor(
+            round_id=round_id,
+            summaries=[summary] if summary else [],
+            about_players=players,
+            normal_exempt_count=1 if used_normal_exempt else 0,
+        )
+    if summary:
+        anchor.summaries = [*anchor.summaries[-5:], summary]
+    if about_key:
+        anchor.about_players.add(about_key)
+    if used_normal_exempt:
+        anchor.normal_exempt_count += 1
+    return anchor
+
 
 LeadMode = Literal["streamer", "game"]
 LeadOverride = Union[Literal["auto", "streamer"], str]
@@ -190,8 +327,9 @@ class LeadCoordinator:
         # 流程单超时提醒节流状态（上次推送时刻与对应环节 id；切段或主控变更时自动清零）
         self._last_rundown_nudge_ms: Optional[int] = None
         self._last_rundown_nudge_segment_id: str = ""
-        # 同轮普通解说防抖锚点：游戏名 → 最近一次已出声解说所属 round_id（切主控或显式释放时清零）
+        # 同轮普通解说防抖锚点：游戏名 → 最近一次已出声解说所属 round_id 与同轮明细（切主控或显式释放时清零）
         self._last_spoken_commentary_round: Dict[str, str] = {}
+        self._last_spoken_commentary_anchors: Dict[str, RoundCommentaryAnchor] = {}
         # 同轮解说防抖代际号：每次释放或切主控清零时递增，防止在途解说跨过死亡/未送达/切主控后事后锁死轮次
         self._commentary_round_epoch: int = 0
 
@@ -543,6 +681,7 @@ class LeadCoordinator:
                 self._last_rundown_nudge_ms = None
                 self._last_rundown_nudge_segment_id = ""
                 self._last_spoken_commentary_round.clear()
+                self._last_spoken_commentary_anchors.clear()
                 self._commentary_round_epoch += 1
                 emitted.append(
                     AgentLeadChangedPayload(
@@ -576,6 +715,7 @@ class LeadCoordinator:
         self._last_rundown_nudge_ms = None
         self._last_rundown_nudge_segment_id = ""
         self._last_spoken_commentary_round.clear()
+        self._last_spoken_commentary_anchors.clear()
         self._commentary_round_epoch += 1
         handover_summary = handover_ctx.segment_goal or handover_ctx.segment_title or ""
         emitted.append(
@@ -622,6 +762,7 @@ class LeadCoordinator:
         self._last_rundown_nudge_ms = None
         self._last_rundown_nudge_segment_id = ""
         self._last_spoken_commentary_round.clear()
+        self._last_spoken_commentary_anchors.clear()
         self._commentary_round_epoch += 1
         emitted.append(
             AgentLeadChangedPayload(
@@ -769,13 +910,18 @@ class LeadCoordinator:
         req = request if request.timestamp_ms > 0 else request.model_copy(update={"timestamp_ms": self._clock()})
         round_id = (req.round_id or "").strip()
         bypass_round_guard = req.urgency == "high" or req.correction
-        # 同轮二连发防抖：同一游戏推理轮次已播报过解说时，紧随其后的普通解说不再进入主播解说管线，
-        # 避免短时间内重复记账并产生无意义的 throttled_recorded 噪音；高紧急度与纠偏照常穿透
-        if not bypass_round_guard and round_id and self._last_spoken_commentary_round.get(caller_name) == round_id:
-            logger.debug(f"主控游戏 '{caller_name}' 同轮重复提交普通解说（round_id={round_id}），已防抖忽略")
-            ack = CommentaryAck(accepted=True, spoken=False, reason="same_round_deduped")
-            await self._emit_commentary_event(caller_name, req, ack)
-            return ack
+        same_round_hit = bool(round_id and self._last_spoken_commentary_round.get(caller_name) == round_id)
+        used_normal_exempt = False
+        # 同轮二连发防抖：同一游戏推理轮次已播报过解说时，普通重复/延续解说不再进入主播解说管线；
+        # 高紧急度、显式纠偏（correction=True）、新玩家互动/澄清（about_player）或明确状态转折（误拆澄清/放弃改道/故障定位）放行
+        if same_round_hit and not bypass_round_guard:
+            anchor = self._last_spoken_commentary_anchors.get(caller_name) or RoundCommentaryAnchor(round_id=round_id)
+            if not should_exempt_same_round_commentary(req, anchor):
+                logger.debug(f"主控游戏 '{caller_name}' 同轮重复提交普通解说（round_id={round_id}），已防抖忽略")
+                ack = CommentaryAck(accepted=True, spoken=False, reason="same_round_deduped")
+                await self._emit_commentary_event(caller_name, req, ack)
+                return ack
+            used_normal_exempt = True
         epoch_before = self._commentary_round_epoch
         try:
             ack = await handler(req)
@@ -787,6 +933,11 @@ class LeadCoordinator:
         # 仅当处理器挂起期间未发生释放/死亡转折/切主控（代际未变）且确实播报时才锁同轮去重，杜绝在途解说事后锁轮
         if ack.spoken and round_id and self._commentary_round_epoch == epoch_before:
             self._last_spoken_commentary_round[caller_name] = round_id
+            self._last_spoken_commentary_anchors[caller_name] = record_spoken_commentary_anchor(
+                self._last_spoken_commentary_anchors.get(caller_name),
+                req,
+                used_normal_exempt=used_normal_exempt,
+            )
         await self._emit_commentary_event(caller_name, req, ack)
         return ack
 
@@ -804,13 +955,16 @@ class LeadCoordinator:
             current = self._last_spoken_commentary_round.get(target_game)
             if current is not None and (not target_round or current == target_round):
                 self._last_spoken_commentary_round.pop(target_game, None)
+                self._last_spoken_commentary_anchors.pop(target_game, None)
             return
         if target_round:
             matched_games = [k for k, v in self._last_spoken_commentary_round.items() if v == target_round]
             for matched in matched_games:
                 self._last_spoken_commentary_round.pop(matched, None)
+                self._last_spoken_commentary_anchors.pop(matched, None)
             return
         self._last_spoken_commentary_round.clear()
+        self._last_spoken_commentary_anchors.clear()
 
     def publish_spoken_echo(self, text: str, *, source: str = "", timestamp_ms: int = 0) -> None:
         """把主播刚说出口的话同步转发给当前主控游戏 Agent（零唤醒、异常隔离）。"""
@@ -1210,11 +1364,16 @@ class LeadCoordinator:
 __all__ = [
     "STREAMER_AGENT_NAME",
     "DEFAULT_RUNDOWN_NUDGE_INTERVAL_MS",
+    "SAME_ROUND_NORMAL_EXEMPT_MAX",
     "LeadMode",
     "LeadOverride",
     "LeadHandoverContext",
     "CommentaryRequest",
     "CommentaryAck",
+    "RoundCommentaryAnchor",
+    "commentary_summaries_duplicate",
+    "should_exempt_same_round_commentary",
+    "record_spoken_commentary_anchor",
     "LeadStateSnapshot",
     "CommentaryHandler",
     "HandoverBuilder",

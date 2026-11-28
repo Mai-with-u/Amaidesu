@@ -70,7 +70,16 @@ from src.modules.agents.delegation_board import (
 )
 from src.modules.agents.delegation_text import own_words_of
 from src.modules.agents.factory import AGENT_BINDINGS
-from src.modules.agents.lead import CommentaryAck, CommentaryRequest, LeadCoordinator, LeadHandoverContext
+from src.modules.agents.lead import (
+    CommentaryAck,
+    CommentaryRequest,
+    LeadCoordinator,
+    LeadHandoverContext,
+    RoundCommentaryAnchor,
+    commentary_summaries_duplicate,
+    record_spoken_commentary_anchor,
+    should_exempt_same_round_commentary,
+)
 from src.modules.background import get_registry as get_task_registry
 from src.modules.background import setup_registry as setup_task_registry
 from src.modules.events.event_bus import EventBus
@@ -219,8 +228,41 @@ _LEAD_SYNC_RETRY_INTERVAL_MS = 5_000
 # 游戏主控态下独立进房欢迎通道的短合并窗口（毫秒）：将数秒内同时进房的新观众合为一句由 Replyer 轻量秒迎
 _GAME_LEAD_ENTER_WELCOME_DEBOUNCE_MS = 7_000
 
-# 轻量进房欢迎附带当前游戏活动事实的字符上限：保持短小精悍，不让进房欢迎退化成长篇游戏复述
-_ENTER_WELCOME_ACTIVITY_MAX_CHARS = 60
+# 轻量进房欢迎附带当前游戏活动事实的字符上限：容纳实时现场位置与在跑目标，避免欢迎退化成长篇复述
+_ENTER_WELCOME_ACTIVITY_MAX_CHARS = 90
+# 进房欢迎回退读取上一条实况解说摘要的保鲜上限（毫秒）：仅在拿不到实时 glance 与在跑步骤时短窗兜底，杜绝播报一分钟前的旧计划
+_ENTER_WELCOME_ACTIVITY_FRESH_MS = 45_000
+# 进房欢迎危急态抑制窗（毫秒）：近 30 秒内处于受击/战斗/本能急救/刚死亡时切为极简纯打招呼，不展开旧计划
+_ENTER_WELCOME_DANGER_WINDOW_MS = 30_000
+# 进房欢迎实时读取 glance 参考工具的等待上限（秒）：超时即降级读内存快照，绝不阻塞迎新通路
+_ENTER_WELCOME_GLANCE_TIMEOUT_S = 2.0
+# 实时 glance 文本降级扫描时的自身危急处境特征词（仅在无结构化 body/entities 字段时对清洗后的自身状态句生效）
+_ENTER_WELCOME_DANGER_TERMS: Tuple[str, ...] = (
+    "是敌对的",
+    "血快没了",
+    "残血",
+    "掉了一大截血",
+    "着火",
+    "起火",
+    "泡在岩浆",
+    "掉进岩浆",
+    "正在憋气",
+    "正在被",
+)
+# 实时 glance 纯文本降级扫描时应剔除的非自身即时状态句前缀（告示牌、目标计划、远处条目、设施/友方清单与账号自称）
+_ENTER_WELCOME_NON_BODY_BRIEF_PREFIXES: Tuple[str, ...] = (
+    "你是",
+    "附近告示牌写着：",
+    "手上在",
+    "手上：",
+    "远处",
+    "附近有",
+    "身边还有",
+)
+# 实时 glance 结构化敌对实体近身威胁距离门槛（格）：10 格以内或明确锁定角色视为即刻危险，排除 24 格内远端游荡怪
+_ENTER_WELCOME_HOSTILE_CLOSE_DISTANCE = 10.0
+# 实时 glance 结构化血量危急阈值（常见 20 满血口径下 ≤ 8 即低于四成，视为危险态）
+_ENTER_WELCOME_LOW_HEALTH_THRESHOLD = 8.0
 
 # 续播重放游戏公屏时的身边距离门槛（格）：超出此距离且未点名主播的玩家发言视作远处旁听，不灌入规划器
 _RESUME_REPLAY_NEARBY_DISTANCE = 24.0
@@ -484,9 +526,17 @@ class StreamerAgent(BaseAgent):
         self._last_commentary_utterance_id: str = ""
         self._last_commentary_summary: str = ""
         self._last_commentary_spoken_ms: Optional[int] = None
+        self._last_commentary_anchor: Optional[RoundCommentaryAnchor] = None
         # 同轮去重代际号：每次释放同轮锚点（死亡转折、未送达、切主控、重置）单调递增，
         # 用于阻断在途解说（generate / dispatch / remember_round 挂起期间）事后锁死轮次
         self._commentary_dedup_epoch: int = 0
+        # 死亡时间线代际号与最近死亡时刻：收到角色死亡事件时递增并记时刻，
+        # 用于拦截生成于死前、尚未完成润色/出口的普通实况解说，杜绝死后时间倒流播报死前险情
+        self._death_epoch: int = 0
+        self._last_death_ms: int = 0
+        # 最近受击/战斗/急救/死亡危急态时刻与来源：供进房欢迎在 30 秒危急窗内自动切为极简纯打招呼
+        self._last_body_danger_ms: int = 0
+        self._last_body_danger_reason: str = ""
         # 记录近期未实际完播（dropped / failed）的 utterance_id，防止同步或在途抢跑导致刚丢弃的解说仍锁定同轮去重
         self._undelivered_utterance_ids: deque[str] = deque(maxlen=16)
         # 零 I/O 当前游戏活动只读快照（记录最近一条非报错游戏进展或实况解说摘要及时间，供轻量进房欢迎对齐当下活动）
@@ -2703,6 +2753,9 @@ class StreamerAgent(BaseAgent):
                 self._game_side.forget_game(game)
                 self._latest_game_activity_summary = ""
                 self._latest_game_activity_ms = 0
+                self._last_death_ms = 0
+                self._last_body_danger_ms = 0
+                self._last_body_danger_reason = ""
                 if self._task_ledger is not None:
                     self._task_ledger.clear_provider_outcomes(initiator=game)
                 self._logger.info(f"{game} 从存档「{before.label}」换到「{save.label}」：清掉手头这个游戏的事")
@@ -3443,15 +3496,43 @@ class StreamerAgent(BaseAgent):
         """
         try:
             self._note_game_activity(payload.game)
-            # 角色死亡属于重大状态转折：立即释放实况解说同轮去重锚点，避免同轮死后说明被误当重复连发吞掉
+            event_ts = payload.timestamp_ms or self._clock()
+            # 角色死亡属于重大时间线转折：递增死亡代际号拦截死前在途普通解说、清理队列里尚未开播的死前普通解说、
+            # 清空已失效的死前活动摘要并释放同轮去重锚点（绝不触碰 mouth 死亡播报与死后新解说）；
+            # 仅非自选的意外死亡写入 30 秒危急窗，主动寻死回家不压制正常进房欢迎
             if event_name == CoreEvents.GAME_BODY_DIED or payload.kind == "died":
+                self._death_epoch += 1
+                self._last_death_ms = max(self._last_death_ms, event_ts)
+                if not payload.intentional:
+                    self._last_body_danger_ms = max(self._last_body_danger_ms, event_ts)
+                    self._last_body_danger_reason = "died"
+                self._latest_game_activity_summary = ""
+                self._latest_game_activity_ms = 0
                 self._release_commentary_round_dedup(reason="body_died", game=payload.game)
+                await self._speech.purge_stale_commentary(reason="death_stale_commentary")
+            elif payload.kind == "dimension_changed":
+                # 切换维度后，先前维度里缓存的旧活动/计划摘要立即失效，防止进房欢迎仍复述过时打算
+                self._latest_game_activity_summary = ""
+                self._latest_game_activity_ms = 0
+            elif payload.kind == "attacked" and is_high_risk_attacked(
+                payload.summary,
+                attacker=payload.attacker,
+                hits=payload.hits,
+            ):
+                # 仅高危受击/战斗态（有敌对攻击者、多连击或高危环境/重伤）写入 30 秒危急窗，
+                # 与下方即时反应高危受击口径保持一致，避免普通轻微摔伤误压制进房欢迎
+                self._last_body_danger_ms = max(self._last_body_danger_ms, event_ts)
+                self._last_body_danger_reason = "attacked"
+            elif payload.kind == "reflex_started":
+                # 触发本能紧急逃生/迎战同样视为危急态
+                self._last_body_danger_ms = max(self._last_body_danger_ms, event_ts)
+                self._last_body_danger_reason = "reflex"
             summary = self._game_ledger.record_encounter(
                 payload.game,
                 payload.kind,
                 payload.summary,
                 bool(getattr(payload, "resolved", False)),
-                payload.timestamp_ms or now_ms(),
+                event_ts,
                 # 只有冲她做肢体动作的玩家算找过她，本回合据此推他的玩家线索；跟随状况上挂的是她跟着的人，
                 # 他没来找她，不推他的线索、不算她在回应谁
                 player=payload.player_uuid if payload.kind == "player_body_language" else "",
@@ -3990,35 +4071,205 @@ class StreamerAgent(BaseAgent):
             self._latest_game_activity_summary = cleaned
             self._latest_game_activity_ms = at_ms
 
-    def _current_activity_fact(self) -> str:
-        """读取零 I/O 当前游戏活动精简事实（无阻塞 IO、无有效近期活动返回空串）。
+    @staticmethod
+    def _clean_glance_brief_for_welcome(brief: str) -> str:
+        """清洗参考工具一句话现场供进房欢迎使用：去掉自称账号头与冗长背包清单，只留位置与当前处境。"""
+        raw = (brief or "").strip()
+        if not raw:
+            return ""
+        # 去掉末尾全量背包清单（背包明细过长，不适合塞进一句进房欢迎）
+        inv_pos = raw.find("背包里有")
+        if inv_pos >= 0:
+            raw = raw[:inv_pos].strip()
+        sentences = [seg.strip() for seg in raw.split("。") if seg.strip()]
+        # 去掉首句“你是<账号名>”身份自称，保留位置、状态与手上任务
+        if sentences and sentences[0].startswith("你是"):
+            sentences = sentences[1:]
+        cleaned = scrub_game_readings("。".join(sentences)).strip("。；; ")
+        return cleaned
 
-        读取优先级：
-        1. 当前主控或活跃游戏在任务账本里正在运行的最新一步目的（``_latest_game_step``）；
-        2. 最近活跃窗（5 分钟）内收到的最新游戏实况解说/里程碑进展摘要；
-        3. 当前手头尚未上报终态的游戏委派原话。
-        超过活跃窗的陈旧记录直接忽略，避免把十几分钟前的旧活动当成此刻正在做的事。
+    @staticmethod
+    def _strip_non_body_state_from_brief(brief: str) -> str:
+        """清洗一句话现场里的非自身实时状态片段（背包、告示牌、目标计划、远处条目与宠物墓碑），供纯文本危急判定降级使用。"""
+        raw = (brief or "").strip()
+        if not raw:
+            return ""
+        inv_pos = raw.find("背包里有")
+        if inv_pos >= 0:
+            raw = raw[:inv_pos].strip()
+        kept: List[str] = []
+        for seg in raw.split("。"):
+            sentence = seg.strip()
+            if not sentence:
+                continue
+            if sentence.startswith(_ENTER_WELCOME_NON_BODY_BRIEF_PREFIXES):
+                continue
+            # 宠物/同伴的历史死亡或墓碑提示不属于角色此刻自身处于危急态
+            if "墓碑" in sentence or "死了" in sentence:
+                continue
+            kept.append(sentence)
+        return "。".join(kept)
+
+    @classmethod
+    def _glance_shows_danger(cls, data: Any, brief: str) -> bool:
+        """从参考工具结构化结果或清洗后的一句话现场判断角色此刻是否处于敌对逼近、低血或环境危急态。
+
+        判定优先级：
+        1. 存在结构化 ``body`` 或 ``entities`` 时仅以结构化字段为准：
+           - ``entities`` 中的敌对生物须明确锁定角色（``targeting_me=True``）、距离 ``<= 10`` 格，或缺失距离字段时保守视作近身威胁，
+             避免 24 格内远端不构成威胁的游荡怪误触发危急态；
+           - ``body`` 中存在着火/入岩浆/死亡状态或血量不高于危急阈值即判危险；
+           - 结构化字段齐全且安全时直接返回 ``False``，不再回落扫描 ``brief`` 文本（防止告示牌、计划目标、背包或宠物墓碑误触发）。
+        2. 仅当无结构化 ``body``/``entities`` 时，退化为对清洗后的纯文本 ``brief`` 匹配自身实时危急词。
+        """
+        has_structured = False
+        if isinstance(data, dict):
+            entities = data.get("entities")
+            if isinstance(entities, list):
+                has_structured = True
+                for entity in entities:
+                    if not isinstance(entity, dict) or entity.get("hostile") is not True:
+                        continue
+                    if entity.get("targeting_me") is True:
+                        return True
+                    distance = entity.get("distance")
+                    if isinstance(distance, (int, float)) and not isinstance(distance, bool):
+                        if float(distance) <= _ENTER_WELCOME_HOSTILE_CLOSE_DISTANCE:
+                            return True
+                    else:
+                        # 上游未提供距离字段时保守视作近身敌对威胁
+                        return True
+            body = data.get("body")
+            if isinstance(body, dict):
+                has_structured = True
+                if body.get("on_fire") or body.get("in_lava") or body.get("dead") or body.get("dying"):
+                    return True
+                health = body.get("health")
+                if (
+                    isinstance(health, (int, float))
+                    and not isinstance(health, bool)
+                    and float(health) <= _ENTER_WELCOME_LOW_HEALTH_THRESHOLD
+                ):
+                    return True
+            if has_structured:
+                return False
+        cleaned_text = cls._strip_non_body_state_from_brief(brief)
+        return bool(cleaned_text) and any(term in cleaned_text for term in _ENTER_WELCOME_DANGER_TERMS)
+
+    async def _read_live_welcome_context(self) -> Tuple[str, bool]:
+        """实时拉取进房欢迎所需的现场快照与危急态，返回 ``(实时活动摘要, 是否危急态)``。
+
+        触发与执行顺序：
+        1. 先核对近 30 秒身体侧危急事件（高危受击/本能急救/意外阵亡）；已处于危急窗内直接短路返回 ``("", True)``，
+           不再发起参考工具调用以避免受击态无谓延迟与 I/O；
+        2. 非危急窗内若已装配参考工具（如 ``glance``），限时拉取最新实时现场，同步判定实时近身敌对/低血/环境危险；
+        3. 若实时现场显示危急态，直接返回 ``("", True)`` 让迎新切为极简纯打招呼；
+        4. 正常态下按“实时 glance + 在跑步骤 -> 45 秒内解说摘要兜底 -> 活跃委派兜底”产出当下活动事实，
+           实时 glance 可用时绝不回退读陈旧解说摘要。
         """
         now = self._clock()
-        candidate = ""
+        in_danger = (
+            self._last_body_danger_ms > 0 and (now - self._last_body_danger_ms) <= _ENTER_WELCOME_DANGER_WINDOW_MS
+        )
+        # 已处于近 30 秒身体侧危急窗内时直接短路切极简纯打招呼，避免危急态仍调用参考工具增加延迟
+        if in_danger:
+            return "", True
+        live_glance = ""
 
-        # 1) 优先读主控或活跃游戏此刻在跑的步骤目的（纯内存查 TaskLedger）
+        if self._tool_registry is not None and self.typed_config.reference_tools:
+            for tool_name in self.typed_config.reference_tools:
+                try:
+                    result = await asyncio.wait_for(
+                        self._tool_registry.invoke(
+                            ToolInvocation(
+                                tool_name=tool_name,
+                                arguments={},
+                                source="enter_welcome",
+                                caller_profile=_PROFILE_REPLYER,
+                                invoking_agent="streamer",
+                            )
+                        ),
+                        timeout=_ENTER_WELCOME_GLANCE_TIMEOUT_S,
+                    )
+                except asyncio.TimeoutError:
+                    self._logger.warning(f"轻量进房欢迎读取实时参考工具 '{tool_name}' 超时，降级读本地快照")
+                    continue
+                except Exception as exc:  # noqa: BLE001 - 实时现场读取失败降级，不阻断进房欢迎
+                    self._logger.warning(f"轻量进房欢迎读取实时参考工具 '{tool_name}' 失败: {exc}", exc=True)
+                    continue
+                if not result.success:
+                    continue
+                data = result.structured_content
+                if isinstance(data, dict) and data.get("unavailable"):
+                    continue
+                brief = brief_of(data)
+                if self._glance_shows_danger(data, brief):
+                    in_danger = True
+                cleaned_brief = self._clean_glance_brief_for_welcome(brief)
+                if not cleaned_brief and isinstance(data, dict):
+                    work = data.get("work")
+                    if isinstance(work, dict):
+                        goals = work.get("goals")
+                        if isinstance(goals, list) and goals and isinstance(goals[0], dict):
+                            purpose = str(goals[0].get("purpose") or "").strip()
+                            doing = str(goals[0].get("doing") or "").strip()
+                            if purpose and doing:
+                                cleaned_brief = scrub_game_readings(f"正在{purpose}（{doing}）").strip()
+                            elif purpose:
+                                cleaned_brief = scrub_game_readings(f"正在{purpose}").strip()
+                        elif work.get("state"):
+                            cleaned_brief = scrub_game_readings(str(work["state"])).strip()
+                if cleaned_brief or in_danger:
+                    live_glance = cleaned_brief
+                    break
+
+        if in_danger:
+            return "", True
+        return self._current_activity_fact(live_glance=live_glance), False
+
+    def _current_activity_fact(self, *, live_glance: str = "") -> str:
+        """拼装进房欢迎的当前游戏活动精简事实（无有效近期活动返回空串）。
+
+        读取优先级：
+        1. 实时 ``glance`` 现场（当前维度/位置/手上目标）结合任务账本在跑步骤（``_latest_game_step``）；
+           实时 ``glance`` 可用时绝不回退读历史解说摘要，避免播报过时计划；
+        2. 无实时 ``glance`` 时优先读当前主控或活跃游戏在任务账本里正在运行的最新一步目的；
+        3. 其次仅在 45 秒保鲜窗内回退读最新游戏实况解说/里程碑摘要（维度切换或死亡会立即清空旧摘要）；
+        4. 兜底读手头仍在进行中的委派原话。
+        """
+        now = self._clock()
+        glance_text = " ".join((live_glance or "").split()).strip()
+        active_step = ""
+
+        # 读取主控或活跃游戏此刻在跑的步骤目的（纯内存查 TaskLedger）
         active_lead = self._active_game_lead_agent()
         probe_games: List[str] = [active_lead] if active_lead else self._playing_games()
         for game_name in probe_games:
             step, _step_at_ms = self._latest_game_step(game_name)
             cleaned_step = scrub_game_readings(step).strip()
             if cleaned_step:
-                candidate = cleaned_step
+                active_step = cleaned_step
                 break
 
-        # 2) 其次读最近活跃窗内的最新实况解说或游戏进展摘要
-        if not candidate and self._latest_game_activity_summary:
-            if self._latest_game_activity_ms > 0 and (now - self._latest_game_activity_ms) <= _GAME_ACTIVE_WINDOW_MS:
-                candidate = self._latest_game_activity_summary
-
-        # 3) 兜底读手头仍在进行中的委派原话
-        if not candidate:
+        candidate = ""
+        # 1) 实时 glance 优先：可补充正在跑的步骤，绝不再回退读旧解说摘要
+        if glance_text:
+            if active_step and active_step not in glance_text:
+                candidate = f"{glance_text}；正在{active_step}"
+            else:
+                candidate = glance_text
+        # 2) 无实时 glance 时优先用此刻在跑的步骤
+        elif active_step:
+            candidate = active_step
+        # 3) 仅在短保鲜窗内兜底使用近期解说/里程碑摘要；已过期时自然落入第 4 级活跃委派兜底
+        elif (
+            self._latest_game_activity_summary
+            and self._latest_game_activity_ms > 0
+            and (now - self._latest_game_activity_ms) <= _ENTER_WELCOME_ACTIVITY_FRESH_MS
+        ):
+            candidate = self._latest_game_activity_summary
+        # 4) 兜底读手头仍在进行中的委派原话
+        else:
             workbench = getattr(self._planner, "workbench", None)
             delegations = getattr(workbench, "delegations", None)
             if isinstance(delegations, dict):
@@ -4046,29 +4297,45 @@ class StreamerAgent(BaseAgent):
                 return
             joined_names = "、".join(names)
             viewer_notes, name_aliases = await self._resolve_enter_viewer_facts_and_aliases(entries)
-            activity_fact = self._current_activity_fact()
-            fact_lines = [
-                f"刚进直播间待欢迎的观众：{joined_names}",
-                "请用自然热情的口语逐一点名欢迎以上每一位观众，不要漏掉任何人的昵称，不要展开讲游戏操作。",
-                "未附注身份说明的观众只按刚进直播间自然招呼，不凭空猜测对方是不是第一次来。",
-                "只围绕这里给出的事实自然欢迎；若顺口提及当下在做什么，仅限下面给出的当前游戏活动，未给出时只做欢迎不补充活动细节。",
-            ]
-            if activity_fact:
-                fact_lines.append(f"当前游戏活动：{activity_fact}")
-            if viewer_notes:
-                fact_lines.append("已核实的观众身份事实：" + "；".join(viewer_notes))
+            activity_fact, in_danger = await self._read_live_welcome_context()
+            if in_danger:
+                # 角色处于近 30 秒受击/战斗/刚死亡等危急态：切为极简纯打招呼，不附带旧活动或流程单计划，避免挨打时欢快长段迎客
+                fact_lines = [
+                    f"刚进直播间待欢迎的观众：{joined_names}",
+                    "游戏里此刻正忙于应对受击、战斗或刚阵亡的突发状况，请只用极简短的一句顺口打个招呼点到每位观众昵称，不展开谈论游戏计划或过时活动。",
+                    "未附注身份说明的观众只按刚进直播间自然招呼，不凭空猜测对方是不是第一次来。",
+                ]
+                if viewer_notes:
+                    fact_lines.append("已核实的观众身份事实：" + "；".join(viewer_notes))
+                reply_guidance = f"手头正忙着应对突发状况，只用极简一句顺口跟刚进房的观众（{joined_names}）打个招呼即可，不展开谈论活动或计划"
+                welcome_emotion = Emotion.NEUTRAL
+                welcome_intensity = 0.4
+                rundown_text: Optional[str] = None
+            else:
+                fact_lines = [
+                    f"刚进直播间待欢迎的观众：{joined_names}",
+                    "请用自然热情的口语逐一点名欢迎以上每一位观众，不要漏掉任何人的昵称，不要展开讲游戏操作。",
+                    "未附注身份说明的观众只按刚进直播间自然招呼，不凭空猜测对方是不是第一次来。",
+                    "只围绕这里给出的事实自然欢迎；若顺口提及当下在做什么，仅限下面给出的当前游戏活动，未给出时只做欢迎不补充活动细节。",
+                ]
+                if activity_fact:
+                    fact_lines.append(f"当前游戏活动：{activity_fact}")
+                if viewer_notes:
+                    fact_lines.append("已核实的观众身份事实：" + "；".join(viewer_notes))
+                reply_guidance = f"顺口逐一点名欢迎刚进直播间的观众（{joined_names}），一两句热情自然的短话就好"
+                welcome_emotion = Emotion.HAPPY
+                welcome_intensity = 0.5
+                rundown_text = self._rundown_coord.build_text_sync()
             state_facts = "\n".join(fact_lines)
-            reply_guidance = f"顺口逐一点名欢迎刚进直播间的观众（{joined_names}），一两句热情自然的短话就好"
             plan = DecisionPlan(
                 should_reply=True,
                 target=None,
                 topic_summary=f"欢迎观众进房：{joined_names}",
                 reply_guidance=reply_guidance,
-                emotion=Emotion.HAPPY,
-                intensity=0.5,
+                emotion=welcome_emotion,
+                intensity=welcome_intensity,
             )
             recent_speeches = self._spoken_log.recent_texts(limit=8)
-            rundown_text = self._rundown_coord.build_text_sync()
             extra_generate_kwargs: Dict[str, Any] = {"name_aliases": name_aliases} if name_aliases else {}
             try:
                 # 进房欢迎对象是直播间观众而非游戏同伴：必须置 reply_to=""、通过 keep_names 保留观众昵称，
@@ -4127,7 +4394,7 @@ class StreamerAgent(BaseAgent):
             now = self._clock()
             reply_payload: Dict[str, Any] = {
                 "speech": final_speech,
-                "emotion": {"name": Emotion.HAPPY.value, "intensity": 0.5},
+                "emotion": {"name": welcome_emotion.value, "intensity": welcome_intensity},
                 "llm_request_id": generated.get("llm_request_id"),
             }
             dispatched = await self._speech.dispatch(
@@ -5092,6 +5359,7 @@ class StreamerAgent(BaseAgent):
             self._last_commentary_utterance_id = ""
             self._last_commentary_summary = ""
             self._last_commentary_spoken_ms = None
+            self._last_commentary_anchor = None
         # 同步释放 LeadCoordinator 层的同轮去重记录，防止游戏侧再次提交同轮解说时被协调器前置门禁拦截
         coord = self._lead_coordinator
         release_fn = getattr(coord, "release_commentary_round", None) if coord is not None else None
@@ -5116,9 +5384,13 @@ class StreamerAgent(BaseAgent):
         self._last_commentary_utterance_id = ""
         self._last_commentary_summary = ""
         self._last_commentary_spoken_ms = None
+        self._last_commentary_anchor = None
         self._undelivered_utterance_ids.clear()
         self._latest_game_activity_summary = ""
         self._latest_game_activity_ms = 0
+        self._last_death_ms = 0
+        self._last_body_danger_ms = 0
+        self._last_body_danger_reason = ""
 
     def _on_lead_changed(self, payload: AgentLeadChangedPayload) -> None:
         """动态主从状态变更监听：记录进入时刻、落账收权摘要，并在游戏故障被动降级时唤醒主播圆场。"""
@@ -5241,31 +5513,25 @@ class StreamerAgent(BaseAgent):
 
     @staticmethod
     def _commentary_summaries_duplicate(incoming: str, reference: str) -> bool:
-        """判断两条短间隔解说摘要是否属于实质重复（归一化相等或双字切分重合度达到阈值）。"""
-        left = "".join(ch for ch in (incoming or "").lower() if ch.isalnum())
-        right = "".join(ch for ch in (reference or "").lower() if ch.isalnum())
-        if not left or not right:
-            return False
-        if left == right or left in right or right in left:
-            return True
-        if len(left) < 4 or len(right) < 4:
-            return False
-        left_bg = {left[i : i + 2] for i in range(len(left) - 1)}
-        right_bg = {right[i : i + 2] for i in range(len(right) - 1)}
-        smaller = min(len(left_bg), len(right_bg))
-        return smaller > 0 and (len(left_bg & right_bg) / smaller) >= 0.6
+        """判断两条短间隔解说摘要是否属于实质重复（复用协调器层单一事实源）。"""
+        return commentary_summaries_duplicate(incoming, reference)
 
     async def _handle_game_commentary(self, req: CommentaryRequest) -> CommentaryAck:
         """受理主控游戏侧发来的实况解说素材，直通轻量 Replyer 润色并送入统一发言管线（严禁走重型 Planner）。
 
-        执行顺序：校验摘要 -> 串行锁保护 -> 同轮二连发与短间隔重复摘要防抖 -> 记入游戏近况
-        -> normal 档按最小出声间隔防抖仅记录不积压 -> high/correction 或间隔满足时以单条干净要点直通 Replyer
-        （不传过时流程单与陈旧节流堆积）-> 外层熔断与敏感词守卫 -> SpeechDispatcher.dispatch
-        -> 刷新 RoomState.last_speech_ms 复位冷场兜底计时器并记录同轮防抖锚点。
+        执行顺序：校验摘要 -> 进锁前锁定死亡代际号 -> 串行锁保护 -> 死前过时普通解说拦截
+        -> 同轮二连发（含高价值转折/澄清/新玩家互动豁免）与短间隔重复摘要防抖 -> 记入游戏近况
+        -> normal 档按最小出声间隔防抖仅记录不积压 -> 间隔满足或豁免时以单条干净要点直通 Replyer
+        -> 润色后与出声前再次核对死亡代际拦截死前过时解说 -> 外层熔断与敏感词守卫 -> SpeechDispatcher.dispatch
+        -> 刷新 RoomState.last_speech_ms 复位冷场兜底计时器并更新同轮防抖锚点。
         """
         summary = (req.summary or "").strip()
         if not summary:
             return CommentaryAck(accepted=False, spoken=False, reason="empty_summary")
+
+        # 进串行锁前捕获死亡代际号：若本条普通解说在等锁、润色或等播期间角色死亡，立即拦截防时间倒流
+        entry_death_epoch = self._death_epoch
+        bypass_debounce = req.urgency == "high" or req.correction
 
         async with self._commentary_lock:
             dedup_epoch_before = self._commentary_dedup_epoch
@@ -5273,16 +5539,32 @@ class StreamerAgent(BaseAgent):
             game_name = (req.game or "").strip() or "game"
             self._note_game_activity(game_name)
             min_interval_ms = self.typed_config.game_lead_commentary_min_interval_ms
-            bypass_debounce = req.urgency == "high" or req.correction
             req_round_id = (req.round_id or "").strip()
 
-            # 同轮二连发防抖：同一游戏推理轮次已播报过解说时，后续普通解说不再入账也不触发 throttled_recorded；
+            # 死前普通解说拦截（入口闸）：生成于死亡时刻之前或在等锁期间遇死亡的普通解说直接丢弃，不污染近况也不播报
+            if not bypass_debounce and (
+                self._death_epoch != entry_death_epoch
+                or (self._last_death_ms > 0 and req.timestamp_ms > 0 and req.timestamp_ms < self._last_death_ms)
+            ):
+                self._logger.info(f"实况解说生成于角色死亡之前，已拦截防时间倒流: {summary[:40]!r}")
+                return CommentaryAck(accepted=True, spoken=False, reason="stale_before_death")
+
+            # 同轮二连发防抖：同一游戏推理轮次已播报过解说时，普通重复/延续解说不再入账也不触发 throttled_recorded；
+            # 高紧急度、显式纠偏、同轮新玩家互动（about_player）或明确状态转折（误拆澄清/放弃改道/故障定位）按上限豁免放行；
             # 未带 round_id 但仍在短防抖窗内重复提交与刚播报内容实质重复的普通解说，同样直接去重忽略
+            used_normal_exempt = False
             if not bypass_debounce and req_round_id and req_round_id == self._last_commentary_round_id:
-                self._logger.debug(f"实况解说命中同轮二连发防抖（round_id={req_round_id}），跳过重复入账与播报")
-                return CommentaryAck(accepted=True, spoken=False, reason="same_round_deduped")
+                anchor = self._last_commentary_anchor or RoundCommentaryAnchor(
+                    round_id=req_round_id,
+                    summaries=[self._last_commentary_summary] if self._last_commentary_summary else [],
+                )
+                if not should_exempt_same_round_commentary(req, anchor):
+                    self._logger.debug(f"实况解说命中同轮二连发防抖（round_id={req_round_id}），跳过重复入账与播报")
+                    return CommentaryAck(accepted=True, spoken=False, reason="same_round_deduped")
+                used_normal_exempt = True
             if (
                 not bypass_debounce
+                and not used_normal_exempt
                 and min_interval_ms > 0
                 and self._last_commentary_spoken_ms is not None
                 and (now - self._last_commentary_spoken_ms) < min_interval_ms
@@ -5300,10 +5582,11 @@ class StreamerAgent(BaseAgent):
                 self._mouth.note_game(summary)
 
             # 普通实况解说防抖：距上次任意出声不足最小间隔时仅记入游戏近况，不把陈旧摘要堆积喂给后续回复器；
-            # 突发高优（urgency == "high"）或即时纠偏（correction=True）直接穿透防抖立即播报
+            # 突发高优（urgency == "high"）、即时纠偏（correction=True）或已获同轮高价值转折/互动豁免的解说直接穿透防抖立即播报
             last_speech_ms = self._room_state.last_speech_ms
             if (
                 not bypass_debounce
+                and not used_normal_exempt
                 and min_interval_ms > 0
                 and last_speech_ms is not None
                 and (now - last_speech_ms) < min_interval_ms
@@ -5322,8 +5605,8 @@ class StreamerAgent(BaseAgent):
                 target=None,
                 topic_summary=summary,
                 reply_guidance=(
-                    "按人设把这条实况现场自然说给观众听，保持进行态、归属与主线打算或报备信息，"
-                    "保留物品和设备专有名词原貌，不额外发挥"
+                    "按人设把这条实况现场以面向直播间观众的视角自然讲出来，保留要点里的否定、比较方向、"
+                    "进行态、归属与主线打算或报备信息，保留物品和设备专有名词原貌，不额外发挥"
                 ),
                 emotion=emotion,
                 intensity=intensity,
@@ -5352,6 +5635,11 @@ class StreamerAgent(BaseAgent):
                 self._logger.exception(f"实况解说调用 Replyer 异常: {exc}")
                 return CommentaryAck(accepted=True, spoken=False, reason=f"replyer_error: {type(exc).__name__}")
 
+            # 死前普通解说拦截（润色后闸）：润色挂起期间若角色死亡，整句作废不出口也不入 TTS 队列
+            if not bypass_debounce and self._death_epoch != entry_death_epoch:
+                self._logger.info(f"实况解说润色期间角色已死亡，拦截死前过时台词不出口: {summary[:40]!r}")
+                return CommentaryAck(accepted=True, spoken=False, reason="stale_before_death")
+
             if not generated or not isinstance(generated, dict):
                 return CommentaryAck(accepted=True, spoken=False, reason="replyer_empty_or_filtered")
 
@@ -5379,14 +5667,25 @@ class StreamerAgent(BaseAgent):
                 "emotion": {"name": emotion.value, "intensity": intensity},
                 "llm_request_id": generated.get("llm_request_id"),
             }
+
+            # 死前普通解说拦截（出口前最终闸）：等待播放槽期间若角色死亡，在发出 streamer.speech 与入 TTS 前拦截
+            async def _abort_if_died_before_emit(candidate: str) -> Optional[str]:
+                if self._death_epoch != entry_death_epoch:
+                    self._logger.info(f"实况解说等待出口期间角色已死亡，拦截死前过时台词: {candidate[:40]!r}")
+                    return None
+                return candidate
+
             dispatched = await self._speech.dispatch(
                 reply_payload,
                 round_id=f"commentary_{now}",
+                before_emit=None if bypass_debounce else _abort_if_died_before_emit,
                 priority=priority,
                 allow_hard_interrupt=False,
                 source="game_commentary",
             )
             if dispatched is None:
+                if not bypass_debounce and self._death_epoch != entry_death_epoch:
+                    return CommentaryAck(accepted=True, spoken=False, reason="stale_before_death")
                 return CommentaryAck(accepted=True, spoken=False, reason="dispatch_empty")
 
             # 先完成所有异步记账，再在零 await 原子段内完成未送达/代际核对、锚点置位与回执返回，
@@ -5413,6 +5712,11 @@ class StreamerAgent(BaseAgent):
             self._last_commentary_utterance_id = dispatched_utterance_id
             if req_round_id:
                 self._last_commentary_round_id = req_round_id
+                self._last_commentary_anchor = record_spoken_commentary_anchor(
+                    self._last_commentary_anchor,
+                    req,
+                    used_normal_exempt=used_normal_exempt,
+                )
             return CommentaryAck(accepted=True, spoken=True, reason="dispatched")
 
     # ==================================================================
