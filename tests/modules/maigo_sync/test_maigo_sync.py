@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -95,8 +97,11 @@ class _StubMaiGOClient:
         self.fail_post_after: Optional[int] = None
         self.fail_post_error: Optional[Exception] = None
         self.fail_archive_error: Optional[Exception] = None
+        self.fail_world_archive_after: Optional[int] = None
         self.fail_world_archive_error: Optional[Exception] = None
+        self.fail_knowledge_after: Optional[int] = None
         self.fail_knowledge_error: Optional[Exception] = None
+        self._world_archive_count: int = 0
         self.checkin_error: Exception = RuntimeError("MaiGO 离线")
         self.closed = False
 
@@ -171,13 +176,20 @@ class _StubMaiGOClient:
     async def ingest_archive(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         if payload.get("episode") is not None and self.fail_archive_error is not None:
             raise self.fail_archive_error
-        if payload.get("episode") is None and "external_episode_id" not in payload and self.fail_world_archive_error:
-            raise self.fail_world_archive_error
+        is_world_batch = payload.get("episode") is None and "external_episode_id" not in payload
+        if is_world_batch:
+            if self.fail_world_archive_after is not None and self._world_archive_count >= self.fail_world_archive_after:
+                raise self.fail_world_archive_error or TimeoutError()
+            if self.fail_world_archive_after is None and self.fail_world_archive_error is not None:
+                raise self.fail_world_archive_error
+            self._world_archive_count += 1
         self.archive_batches.append(dict(payload))
         return {"ok": True, "accepted": len(payload.get("records") or [])}
 
     async def ingest_knowledge(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        if self.fail_knowledge_error is not None:
+        if self.fail_knowledge_after is not None and len(self.knowledge_batches) >= self.fail_knowledge_after:
+            raise self.fail_knowledge_error or TimeoutError()
+        if self.fail_knowledge_after is None and self.fail_knowledge_error is not None:
             raise self.fail_knowledge_error
         self.knowledge_batches.append(dict(payload))
         return {"ok": True, "relations_accepted": len(payload.get("relations") or [])}
@@ -1211,3 +1223,306 @@ async def test_realtime_signals_live_activity_and_maigo_tool_provider() -> None:
         assert "新建筑计划" in chk_res.content
     finally:
         await bridge.stop()
+
+
+class _RecordingResponse:
+    """记录请求参数用的最小异步 HTTP 响应替身。"""
+
+    status = 200
+
+    async def text(self) -> str:
+        return "{}"
+
+    async def json(self) -> Dict[str, Any]:
+        return {"ok": True}
+
+    async def __aenter__(self) -> _RecordingResponse:
+        return self
+
+    async def __aexit__(self, *args: Any) -> None:
+        return None
+
+
+class _RecordingSession:
+    """记录每次请求方法、URL 与 timeout 参数的假 HTTP 会话。"""
+
+    def __init__(self, default_timeout: aiohttp.ClientTimeout) -> None:
+        self.default_timeout = default_timeout
+        self.closed = False
+        self.calls: List[Tuple[str, str, Optional[float]]] = []
+
+    def _record(self, method: str, url: str, kwargs: Dict[str, Any]) -> _RecordingResponse:
+        timeout = kwargs.get("timeout")
+        total = timeout.total if isinstance(timeout, aiohttp.ClientTimeout) else None
+        self.calls.append((method, url, total))
+        return _RecordingResponse()
+
+    def post(self, url: str, **kwargs: Any) -> _RecordingResponse:
+        return self._record("POST", url, kwargs)
+
+    def get(self, url: str, **kwargs: Any) -> _RecordingResponse:
+        return self._record("GET", url, kwargs)
+
+    def patch(self, url: str, **kwargs: Any) -> _RecordingResponse:
+        return self._record("PATCH", url, kwargs)
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+async def test_http_client_applies_split_timeouts_and_allows_overrides() -> None:
+    """重型写接口默认使用 30s 宽裕超时，高频实时接口保持 5s 短超时，且支持构造与单次调用覆盖。"""
+    sessions: List[_RecordingSession] = []
+
+    def _factory(default_timeout: aiohttp.ClientTimeout) -> _RecordingSession:
+        sess = _RecordingSession(default_timeout)
+        sessions.append(sess)
+        return sess
+
+    client = HttpMaiGOClient(base_url="http://maigo.local", token="tok", session_factory=_factory)
+    try:
+        assert client.timeout_ms == 5_000
+        assert client.heavy_write_timeout_ms == 30_000
+
+        # 高频/实时接口走短超时 5s
+        await client.checkout({"branch_id": "amaidesu"})
+        await client.heartbeat("chk-1", {"consumed_seed_ids": []})
+        await client.consume_topic(1, branch_id="amaidesu")
+        await client.recall(query="灯塔")
+        await client.list_signals("chk-1")
+        await client.patch_signal("chk-1", 3, {"status": "done"})
+        await client.post_signal("chk-1", {"content": "hello"})
+        await client.get_context(branch_id="amaidesu")
+
+        # 重型写入与回填接口默认走 30s 宽裕超时
+        await client.checkin("chk-1", {"discarded": False})
+        await client.ingest_knowledge({"branch_id": "amaidesu", "entities": [], "relations": []})
+        await client.ingest_archive({"branch_id": "amaidesu", "records": []})
+        await client.post_events([{"idempotency_key": "k1"}])
+
+        # 单次调用级 timeout_ms 覆盖
+        await client.checkin("chk-1", {"discarded": False}, timeout_ms=45_000)
+        await client.ingest_knowledge({"branch_id": "amaidesu", "relations": []}, timeout_ms=15_000)
+        await client.heartbeat("chk-1", {}, timeout_ms=1_500)
+        await client.recall(query="灯塔", timeout_ms=800)
+
+        assert len(sessions) == 1
+        recorded = [(path.replace("http://maigo.local", ""), total) for _, path, total in sessions[0].calls]
+        assert recorded == [
+            ("/api/v1/sessions/checkout", 5.0),
+            ("/api/v1/sessions/chk-1/heartbeat", 5.0),
+            ("/api/v1/topics/1/consume", 5.0),
+            ("/api/v1/views/recall", 5.0),
+            ("/api/v1/sessions/chk-1/signals", 5.0),
+            ("/api/v1/sessions/chk-1/signals/3", 5.0),
+            ("/api/v1/sessions/chk-1/signals", 5.0),
+            ("/api/v1/views/context", 5.0),
+            ("/api/v1/sessions/chk-1/checkin", 30.0),
+            ("/api/v1/knowledge/ingest", 30.0),
+            ("/api/v1/archive/ingest", 30.0),
+            ("/api/v1/events", 30.0),
+            ("/api/v1/sessions/chk-1/checkin", 45.0),
+            ("/api/v1/knowledge/ingest", 15.0),
+            ("/api/v1/sessions/chk-1/heartbeat", 1.5),
+            ("/api/v1/views/recall", 0.8),
+        ]
+    finally:
+        await client.close()
+
+    # 构造参数显式覆盖两档超时
+    custom = HttpMaiGOClient(
+        base_url="http://maigo.local",
+        timeout_ms=2_000,
+        heavy_write_timeout_ms=25_000,
+        session_factory=_factory,
+    )
+    try:
+        assert custom.timeout_ms == 2_000
+        assert custom.heavy_write_timeout_ms == 25_000
+        await custom.heartbeat("chk-2", {})
+        await custom.checkin("chk-2", {})
+        assert [t for _, _, t in sessions[-1].calls] == [2.0, 25.0]
+    finally:
+        await custom.close()
+
+
+async def test_backfill_l2_persists_cursor_per_batch_and_resumes_remaining_only(tmp_path: Path) -> None:
+    """L2 第 2 批超时失败时，第 1 批已完成游标已立刻落盘；重跑只补发剩余批次且绝不重传第 1 批。"""
+    db_file = tmp_path / "l2_resume.db"
+    state_file = tmp_path / "l2_resume_state.json"
+    now_val = 1_800_200_000_000
+    recent_t = now_val - 3_600_000
+
+    db = SQLiteDatabase(db_file)
+    await db.initialize()
+    try:
+        sid = await db.sessions.insert_live_session(
+            stream_id="live-l2-1",
+            platform="bilibili",
+            kind=SESSION_KIND_LIVE,
+            started_at_ms=recent_t,
+            title="L2断点续传测试场",
+        )
+        # 2 条现行社交事实 + 同场 3 条玩家互动 = 共 5 条 L2 关系（batch_size=2 拆成 3 批）
+        for idx in range(2):
+            await db.execute(
+                "INSERT INTO game_social_facts (game, save_id, save_name, kind, text, quote, status, created_session_id, created_at_ms, updated_at_ms) "
+                "VALUES ('minecraft', 'save-l2', '续传档', 'members', ?, '', 'active', ?, ?, ?)",
+                (f"社交事实第 {idx + 1} 条", sid, recent_t + idx * 10, recent_t + idx * 10),
+            )
+        player = await db.game_players.meet_player(
+            game="minecraft", uuid="uuid-l2-p1", name="同伴丙", live_session_id=sid, at_ms=recent_t + 50
+        )
+        for idx in range(3):
+            await db.game_players.add_interaction(
+                player_id=player.id,
+                live_session_id=sid,
+                kind="gift",
+                fact={"item": f"矿石{idx + 1}", "count": idx + 1},
+                at_ms=recent_t + 100 + idx * 10,
+            )
+    finally:
+        await db.close()
+
+    client = _StubMaiGOClient()
+    # 第 1 批（2 条社交事实）成功，第 2 批（前 2 条互动）超时失败
+    client.fail_knowledge_after = 1
+    client.fail_knowledge_error = TimeoutError()
+
+    backfiller = StartupHistoryBackfiller(
+        db_path=db_file,
+        state_path=state_file,
+        client=client,
+        branch_id="amaidesu",
+        since_days=30,
+        batch_size=2,
+        batch_interval_ms=0,
+        clock_ms=lambda: now_val,
+    )
+
+    await backfiller.run()
+    assert len(client.knowledge_batches) == 1
+    first_keys = [rel["idempotency_key"] for rel in client.knowledge_batches[0]["relations"]]
+    assert len(first_keys) == 2
+
+    # 校验磁盘状态：第 1 批的 2 条社交事实已落盘，场次互动尚未完成故不标 completed_knowledge_sessions
+    st1 = json.loads(state_file.read_text(encoding="utf-8"))
+    assert len(st1["completed_social_facts"]) == 2
+    assert st1["completed_knowledge_interactions"] == []
+    assert sid not in st1["completed_knowledge_sessions"]
+
+    # 第 2 次重跑：放行第 2 批（前 2 条互动），第 3 批（最后 1 条互动）再次超时失败
+    client.fail_knowledge_after = 2
+    await backfiller.run()
+    assert len(client.knowledge_batches) == 2
+    second_keys = [rel["idempotency_key"] for rel in client.knowledge_batches[1]["relations"]]
+    assert len(second_keys) == 2
+    assert set(first_keys).isdisjoint(second_keys)
+
+    st2 = json.loads(state_file.read_text(encoding="utf-8"))
+    assert len(st2["completed_knowledge_interactions"]) == 2
+    assert sid not in st2["completed_knowledge_sessions"]
+
+    # 第 3 次重跑恢复：仅补发剩余最后 1 条互动，场次完结入账；再跑第 4 次幂等返回 0
+    client.fail_knowledge_after = None
+    client.fail_knowledge_error = None
+    sent_final = await backfiller.run()
+    assert sent_final == 1
+    assert len(client.knowledge_batches) == 3
+    all_keys = [rel["idempotency_key"] for batch in client.knowledge_batches for rel in batch["relations"]]
+    assert len(all_keys) == 5
+    assert len(set(all_keys)) == 5
+
+    st3 = json.loads(state_file.read_text(encoding="utf-8"))
+    assert len(st3["completed_knowledge_interactions"]) == 3
+    assert sid in st3["completed_knowledge_sessions"]
+    assert await backfiller.run() == 0
+
+
+async def test_backfill_l1_and_world_records_persist_cursor_per_batch(tmp_path: Path) -> None:
+    """L1 主线事件与 L0 世界笔记/同伴名册在第 2 批失败时同样每批落盘，续传只补发剩余批次。"""
+    db_file = tmp_path / "l1_world_resume.db"
+    state_file = tmp_path / "l1_world_resume_state.json"
+    now_val = 1_800_300_000_000
+    recent_t = now_val - 3_600_000
+
+    db = SQLiteDatabase(db_file)
+    await db.initialize()
+    try:
+        sid = await db.sessions.insert_live_session(
+            stream_id="live-l1-w-1",
+            platform="bilibili",
+            kind=SESSION_KIND_LIVE,
+            started_at_ms=recent_t,
+            title="L1与世界笔记续传测试场",
+        )
+        chat_id = await db.chat.insert_live_chat(
+            live_session_id=sid,
+            timestamp_ms=recent_t + 10,
+            sender_role="assistant",
+            content="记录一下今天建好的多处设施和同伴",
+            message_type="speech",
+        )
+        for idx in range(3):
+            await db.archive.insert_line(
+                live_session_id=sid,
+                text=f"主线事件第 {idx + 1} 条",
+                quote="原话",
+                evidence_chat_id=chat_id,
+                game="minecraft",
+                save_id="save-w",
+            )
+        for idx in range(3):
+            await db.execute(
+                "INSERT INTO game_creatures (game, world_key, creature_key, type, kind, name, nickname, updated_at_ms) "
+                "VALUES ('minecraft', 'save-w', ?, 'wolf', 'wolf', '狼', ?, ?)",
+                (f"uuid:wolf-{idx + 1}", f"小狼{idx + 1}", recent_t + 100 + idx),
+            )
+    finally:
+        await db.close()
+
+    client = _StubMaiGOClient()
+    # 1) L1 第 1 批（2 条）成功，第 2 批（1 条）失败
+    client.fail_post_after = 1
+    client.fail_post_error = TimeoutError()
+    backfiller = StartupHistoryBackfiller(
+        db_path=db_file,
+        state_path=state_file,
+        client=client,
+        branch_id="amaidesu",
+        since_days=30,
+        batch_size=2,
+        batch_interval_ms=0,
+        clock_ms=lambda: now_val,
+    )
+    assert await backfiller.run() == 2
+    st_l1 = json.loads(state_file.read_text(encoding="utf-8"))
+    assert len(st_l1["completed_l1_keys"]) == 2
+    assert sid not in st_l1["completed_sessions"]
+
+    # 2) 放行 L1 剩余 1 条，并在世界笔记/同伴名册第 2 批制造超时
+    client.fail_post_after = None
+    client.fail_post_error = None
+    client.fail_world_archive_after = 1
+    client.fail_world_archive_error = TimeoutError()
+    await backfiller.run()
+
+    all_l1_keys = [ev["idempotency_key"] for batch in client.posted_batches for ev in batch]
+    assert len(all_l1_keys) == 3 and len(set(all_l1_keys)) == 3
+    st_world = json.loads(state_file.read_text(encoding="utf-8"))
+    assert sid in st_world["completed_sessions"]
+    assert len(st_world["completed_world_keys"]) == 2
+
+    # 3) 恢复后仅补发剩余 1 条同伴名册，零重复
+    client.fail_world_archive_after = None
+    client.fail_world_archive_error = None
+    assert await backfiller.run() == 1
+    world_recs = [
+        rec
+        for batch in client.archive_batches
+        if batch.get("episode") is None and "external_episode_id" not in batch
+        for rec in batch.get("records") or ()
+    ]
+    world_idem = [rec["idempotency_key"] for rec in world_recs]
+    assert len(world_idem) == 3 and len(set(world_idem)) == 3
+    assert await backfiller.run() == 0
