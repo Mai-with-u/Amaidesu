@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Protocol
+import json
+from typing import Any, AsyncIterator, Dict, List, Optional, Protocol, Tuple
 
 import aiohttp
 
@@ -40,6 +41,27 @@ class MaiGOClient(Protocol):
         branch_id: str = "",
         high_confidence_only: bool = True,
         include_structured: bool = True,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
+
+    async def list_signals(
+        self,
+        checkout_id: str,
+        *,
+        direction: str = "to_live",
+        after_id: int = 0,
+        statuses: str = "pending,delivered",
+    ) -> Dict[str, Any]: ...
+
+    async def patch_signal(self, checkout_id: str, signal_id: int, payload: Dict[str, Any]) -> Dict[str, Any]: ...
+
+    async def post_signal(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]: ...
+
+    async def get_context(
+        self,
+        *,
+        branch_id: str,
+        target_visibility: str = "public",
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]: ...
 
@@ -146,6 +168,111 @@ class HttpMaiGOClient:
                 raise RuntimeError(f"HTTP {response.status}: {detail}")
             data = await response.json()
             return dict(data) if isinstance(data, dict) else {}
+
+    async def _patch_json(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        session = await self._get_session()
+        target = f"{self._base_url}{path}"
+        async with session.patch(target, json=payload, headers=self._headers) as response:
+            if response.status >= 300:
+                detail = (await response.text())[:300]
+                if 400 <= response.status < 500:
+                    raise MaiGORejected(f"HTTP {response.status}: {detail}")
+                raise RuntimeError(f"HTTP {response.status}: {detail}")
+            data = await response.json()
+            return dict(data) if isinstance(data, dict) else {}
+
+    async def list_signals(
+        self,
+        checkout_id: str,
+        *,
+        direction: str = "to_live",
+        after_id: int = 0,
+        statuses: str = "pending,delivered",
+    ) -> Dict[str, Any]:
+        """按游标增量拉取指定场次的实时跨端信令列表。"""
+        session = await self._get_session()
+        params: Dict[str, str] = {"after_id": str(max(0, int(after_id)))}
+        if direction:
+            params["direction"] = direction
+        if statuses:
+            params["statuses"] = statuses
+        target = f"{self._base_url}/api/v1/sessions/{checkout_id}/signals"
+        async with session.get(target, params=params, headers=self._headers) as response:
+            if response.status >= 300:
+                detail = (await response.text())[:300]
+                if 400 <= response.status < 500:
+                    raise MaiGORejected(f"HTTP {response.status}: {detail}")
+                raise RuntimeError(f"HTTP {response.status}: {detail}")
+            data = await response.json()
+            return dict(data) if isinstance(data, dict) else {}
+
+    async def patch_signal(self, checkout_id: str, signal_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """回写场次实时信令状态（delivered / accepted / done / deferred）与结果说明。"""
+        return await self._patch_json(f"/api/v1/sessions/{checkout_id}/signals/{int(signal_id)}", payload)
+
+    async def post_signal(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """向指定场次投递实时信令（供播中主动往副屏群聊发声）。"""
+        return await self._post_json(f"/api/v1/sessions/{checkout_id}/signals", payload)
+
+    async def get_context(
+        self,
+        *,
+        branch_id: str,
+        target_visibility: str = "public",
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """按需拉取 MaiGO 实时动态视图（供直播期间抽空查看副屏近期动态）。"""
+        session = await self._get_session()
+        params = {
+            "branch_id": branch_id,
+            "target_visibility": target_visibility,
+            "include_topics": "false",
+        }
+        req_timeout = (
+            aiohttp.ClientTimeout(total=max(0.2, timeout_ms / 1000.0)) if timeout_ms is not None else self._timeout
+        )
+        target = f"{self._base_url}/api/v1/views/context"
+        async with session.get(target, params=params, headers=self._headers, timeout=req_timeout) as response:
+            if response.status >= 300:
+                detail = (await response.text())[:300]
+                if 400 <= response.status < 500:
+                    raise MaiGORejected(f"HTTP {response.status}: {detail}")
+                raise RuntimeError(f"HTTP {response.status}: {detail}")
+            data = await response.json()
+            return dict(data) if isinstance(data, dict) else {}
+
+    async def stream_notifications(self) -> AsyncIterator[Tuple[str, Dict[str, Any]]]:
+        """订阅 MaiGO SSE 实时通知流，逐帧产出 ``(event_name, data_dict)``。"""
+        sse_timeout = aiohttp.ClientTimeout(total=None, sock_connect=5.0, sock_read=None)
+        target = f"{self._base_url}/api/v1/stream/notifications"
+        async with aiohttp.ClientSession(timeout=sse_timeout) as stream_session:
+            async with stream_session.get(target, headers=self._headers) as response:
+                if response.status >= 300:
+                    detail = (await response.text())[:300]
+                    if 400 <= response.status < 500:
+                        raise MaiGORejected(f"HTTP {response.status}: {detail}")
+                    raise RuntimeError(f"HTTP {response.status}: {detail}")
+                event_name = "message"
+                data_lines: List[str] = []
+                async for raw_bytes in response.content:
+                    line = raw_bytes.decode("utf-8", errors="replace").rstrip("\r\n")
+                    if not line:
+                        if data_lines:
+                            raw_data = "\n".join(data_lines)
+                            try:
+                                parsed = json.loads(raw_data)
+                            except json.JSONDecodeError:
+                                parsed = {"raw": raw_data}
+                            yield event_name, (parsed if isinstance(parsed, dict) else {"value": parsed})
+                        event_name = "message"
+                        data_lines = []
+                        continue
+                    if line.startswith(":"):
+                        continue
+                    if line.startswith("event:"):
+                        event_name = line[6:].strip() or "message"
+                    elif line.startswith("data:"):
+                        data_lines.append(line[5:].lstrip())
 
     async def close(self) -> None:
         """关闭底层 HTTP 会话连接池（幂等）。"""

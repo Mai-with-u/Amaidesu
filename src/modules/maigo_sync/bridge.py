@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
+from src.modules.events.payloads.body import BodyEventPayload
+from src.modules.events.payloads.game import GamePayload
 from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload
 from src.modules.events.payloads.rundown import RundownChangedPayload
 from src.modules.logging import get_logger
@@ -38,6 +40,7 @@ __all__ = [
     "CachedPersonEntry",
     "CachedPromiseEntry",
     "CachedTopicCard",
+    "LiveSignalEntry",
     "MaiGOBridge",
 ]
 
@@ -45,7 +48,23 @@ logger = get_logger("MaiGOBridge")
 
 _MAX_CARD_BODY_CHARS = 1000
 _MAX_CARD_TITLE_CHARS = 120
+_MAX_LIVE_HIGHLIGHTS = 6
+_MILESTONE_HEARTBEAT_MIN_GAP_MS = 5_000
 _DEFAULT_RETRY_DELAYS_MS: Tuple[int, ...] = (5_000, 30_000)
+
+
+@dataclass
+class LiveSignalEntry:
+    """播中经 MaiGO 实时送达的跨端事项或口信（来自副屏群聊/私聊）。"""
+
+    id: int
+    kind: str
+    requester: str
+    content: str
+    status: str = "pending"
+    reply_back: bool = True
+    reply_note: str = ""
+    created_at_ms: int = 0
 
 
 @dataclass
@@ -96,7 +115,9 @@ class MaiGOBridge:
         event_bus: EventBus,
         client: MaiGOClient,
         branch_id: str = "amaidesu",
-        heartbeat_interval_ms: int = 60_000,
+        heartbeat_interval_ms: int = 20_000,
+        sse_enabled: bool = True,
+        expose_tools: bool = True,
         inject_topic_cards: bool = True,
         inject_person_cues: bool = True,
         pending_log_path: Optional[Path] = None,
@@ -112,6 +133,8 @@ class MaiGOBridge:
         self._client = client
         self._branch_id = (branch_id or "amaidesu").strip().lower() or "amaidesu"
         self._heartbeat_interval_ms = max(5_000, int(heartbeat_interval_ms))
+        self._sse_enabled = bool(sse_enabled)
+        self._expose_tools = bool(expose_tools)
         self._inject_topic_cards = bool(inject_topic_cards)
         self._inject_person_cues = bool(inject_person_cues)
         self._pending_log = PendingCheckinLog(pending_log_path)
@@ -135,6 +158,7 @@ class MaiGOBridge:
         self._checkout_lock = asyncio.Lock()
         self._file_lock = asyncio.Lock()
         self._heartbeat_task: Optional[asyncio.Task[None]] = None
+        self._sse_task: Optional[asyncio.Task[None]] = None
         self._background_tasks: set[asyncio.Task[Any]] = set()
 
         self._active_session_id: Optional[int] = None
@@ -146,6 +170,31 @@ class MaiGOBridge:
         self._current_segment_title: str = ""
         self._current_save_id: Optional[str] = None
         self._last_error_text: str = ""
+        # 播中双向实时通道状态：未结案跨端便条、已投递去重集合与内存实时游戏近况滚动窗
+        self._last_signal_id: int = 0
+        self._active_signals: Dict[int, LiveSignalEntry] = {}
+        self._delivered_signal_ids: set[int] = set()
+        self._signal_handler: Optional[Callable[[LiveSignalEntry], Awaitable[bool]]] = None
+        self._current_game: str = ""
+        self._current_activity: str = ""
+        self._recent_highlights: List[str] = []
+        self._last_live_push_ms: int = 0
+
+    @property
+    def expose_tools(self) -> bool:
+        """是否允许注册播中跨端实时工具（``maigo_update_note`` / ``maigo_post_to_group`` / ``maigo_check_messages``）。"""
+        return self._expose_tools
+
+    def bind_signal_handler(
+        self,
+        handler: Optional[Callable[[LiveSignalEntry], Awaitable[bool]]],
+    ) -> None:
+        """绑定收到跨端实时事项时的投递回调（由 StreamerAgent 在启动期挂载，停止期解绑）。"""
+        self._signal_handler = handler
+
+    def open_live_signals(self) -> List[LiveSignalEntry]:
+        """返回本场尚未结案的跨端实时事项列表（供主从切换与查看副屏动态使用）。"""
+        return [sig for sig in self._active_signals.values() if sig.status in ("pending", "delivered", "accepted")]
 
     @property
     def inject_topic_cards(self) -> bool:
@@ -181,16 +230,24 @@ class MaiGOBridge:
         self._event_bus.on(CoreEvents.LIVE_STARTED, self._on_live_started, model_class=LiveStartedPayload)
         self._event_bus.on(CoreEvents.RUNDOWN_CHANGED, self._on_rundown_changed, model_class=RundownChangedPayload)
         self._event_bus.on(CoreEvents.LIVE_ENDED, self._on_live_ended, model_class=LiveEndedPayload)
+        # 订阅低频游戏里程碑/交付总结/身体遭遇，在内存维护播中实时近况供心跳同步给副屏
+        self._event_bus.on(CoreEvents.GAME_MILESTONE, self._on_game_progress, model_class=GamePayload)
+        self._event_bus.on(CoreEvents.GAME_REPORT, self._on_game_progress, model_class=GamePayload)
+        self._event_bus.on(CoreEvents.GAME_BODY_WILDCARD, self._on_body_progress, model_class=BodyEventPayload)
         self._subscribed = True
         self._spawn_replay_if_loop_running()
 
     async def stop(self) -> None:
-        """退订事件、取消心跳与后台任务并关闭 HTTP 客户端（幂等）。"""
+        """退订事件、取消心跳/SSE 与后台任务并关闭 HTTP 客户端（幂等）。"""
         if self._subscribed:
             self._event_bus.off(CoreEvents.LIVE_STARTED, self._on_live_started)
             self._event_bus.off(CoreEvents.RUNDOWN_CHANGED, self._on_rundown_changed)
             self._event_bus.off(CoreEvents.LIVE_ENDED, self._on_live_ended)
+            self._event_bus.off(CoreEvents.GAME_MILESTONE, self._on_game_progress)
+            self._event_bus.off(CoreEvents.GAME_REPORT, self._on_game_progress)
+            self._event_bus.off(CoreEvents.GAME_BODY_WILDCARD, self._on_body_progress)
             self._subscribed = False
+        await self._stop_sse()
         await self._stop_heartbeat()
         tasks = list(self._background_tasks)
         self._background_tasks.clear()
@@ -256,8 +313,15 @@ class MaiGOBridge:
             self._pending_consumed_seed_ids.clear()
             self._all_consumed_seed_ids.clear()
             self._pending_resolved_promises.clear()
+            self._last_signal_id = 0
+            self._active_signals.clear()
+            self._delivered_signal_ids.clear()
+            self._current_activity = ""
+            self._recent_highlights.clear()
+            self._last_live_push_ms = 0
             self._last_error_text = ""
             self._start_heartbeat()
+            self._start_sse()
             logger.info(
                 f"MaiGO 开播签出完成: session={sid}, checkout={checkout_id}, "
                 f"话题卡={len(state.topic_cards)} 张, 跨端熟人={len(state.person_index)} 项"
@@ -345,7 +409,7 @@ class MaiGOBridge:
             state.save_id = cleaned
 
     async def flush_heartbeat(self, *, save_id: Optional[str] = None) -> bool:
-        """主动向 MaiGO 上报一次当前环节、存档与待回传的话头消费列表。"""
+        """主动向 MaiGO 上报当前环节、存档、播中实时近况与已选话头，并拉回未送达实时信令。"""
         state = self._active_state()
         if state is None:
             return False
@@ -357,9 +421,17 @@ class MaiGOBridge:
             "save_id": state.save_id if state.save_id is not None else self._current_save_id,
             "title": state.title,
             "consumed_seed_ids": pending_seeds,
+            "last_signal_id": self._last_signal_id,
         }
+        if self._current_activity or self._recent_highlights:
+            body["live_activity"] = {
+                "game": self._current_game,
+                "current_activity": self._current_activity,
+                "recent_highlights": list(self._recent_highlights[-_MAX_LIVE_HIGHLIGHTS:]),
+                "updated_at_ms": int(self._clock_ms()),
+            }
         try:
-            await self._client.heartbeat(state.checkout_id, body)
+            resp = await self._client.heartbeat(state.checkout_id, body)
         except Exception as exc:  # noqa: BLE001 - 心跳失败仅告警，不中断直播
             self._log_throttled_warning("MaiGO 心跳上报失败", exc)
             return False
@@ -368,7 +440,206 @@ class MaiGOBridge:
             sent = set(pending_seeds)
             self._pending_consumed_seed_ids = [s for s in self._pending_consumed_seed_ids if s not in sent]
         self._last_error_text = ""
+        if isinstance(resp, dict):
+            raw_signals = resp.get("pending_signals")
+            if isinstance(raw_signals, list) and raw_signals:
+                await self._ingest_incoming_signals(state.checkout_id, raw_signals)
         return True
+
+    async def pull_pending_signals(self) -> int:
+        """按游标从 MaiGO 增量拉取未送达的跨端实时信令（由 SSE 帧触发秒级拉取）。"""
+        state = self._active_state()
+        list_fn = getattr(self._client, "list_signals", None)
+        if state is None or not callable(list_fn):
+            return 0
+        try:
+            raw = await list_fn(
+                state.checkout_id,
+                direction="to_live",
+                after_id=self._last_signal_id,
+                statuses="pending,delivered",
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._log_throttled_warning("拉取 MaiGO 实时跨端信令失败", exc)
+            return 0
+        signals = raw.get("signals") if isinstance(raw, dict) else None
+        if isinstance(signals, list) and signals:
+            return await self._ingest_incoming_signals(state.checkout_id, signals)
+        return 0
+
+    async def _ingest_incoming_signals(self, checkout_id: str, raw_signals: Sequence[Any]) -> int:
+        """解析、去重并投递收到的 ``to_live`` 信令，受理成功后回写 ``delivered``。"""
+        delivered_count = 0
+        patch_fn = getattr(self._client, "patch_signal", None)
+        for item in raw_signals:
+            if not isinstance(item, dict):
+                continue
+            sig_id = int(item.get("id") or 0)
+            content = str(item.get("content") or "").strip()
+            if sig_id <= 0 or not content:
+                continue
+            if sig_id > self._last_signal_id:
+                self._last_signal_id = sig_id
+            entry = LiveSignalEntry(
+                id=sig_id,
+                kind=str(item.get("kind") or "action"),
+                requester=str(item.get("requester") or "").strip(),
+                content=content,
+                status=str(item.get("status") or "pending"),
+                reply_back=bool(item.get("reply_back", True)),
+                reply_note=str(item.get("reply_note") or "").strip(),
+                created_at_ms=int(item.get("created_at_ms") or self._clock_ms()),
+            )
+            self._active_signals[sig_id] = entry
+            if sig_id in self._delivered_signal_ids:
+                continue
+            if self._signal_handler is None:
+                continue
+            try:
+                accepted = await self._signal_handler(entry)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"投递跨端实时信令 #{sig_id} 异常: {_format_exc(exc)}", exc=exc)
+                continue
+            if accepted:
+                self._delivered_signal_ids.add(sig_id)
+                entry.status = "delivered"
+                delivered_count += 1
+                if callable(patch_fn):
+                    try:
+                        await patch_fn(checkout_id, sig_id, {"status": "delivered"})
+                    except Exception as exc:  # noqa: BLE001 - 回写状态失败不阻断已送达的提醒
+                        logger.debug(f"回写信令 #{sig_id} delivered 状态失败（忽略）: {_format_exc(exc)}")
+        return delivered_count
+
+    async def update_live_signal(self, signal_id: int, *, status: str, result: str = "") -> Dict[str, Any]:
+        """由工具调用：更新某条跨端实时便条的办理进度或结单结果，并实时同步给副屏。"""
+        state = self._active_state()
+        patch_fn = getattr(self._client, "patch_signal", None)
+        if state is None or not callable(patch_fn):
+            return {"ok": False, "error": "当前未处于活跃直播签出状态，无法更新跨端便条"}
+        clean_res = " ".join((result or "").split()).strip()[:500]
+        try:
+            updated = await patch_fn(
+                state.checkout_id,
+                int(signal_id),
+                {"status": status, "reply_note": clean_res},
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"同步便条状态给 MaiGO 失败：{_format_exc(exc)}"}
+
+        entry = self._active_signals.get(int(signal_id))
+        if entry is not None:
+            entry.status = status
+            if clean_res:
+                entry.reply_note = clean_res
+        if status == "done":
+            summary_hl = clean_res or (f"已完成：{entry.content}" if entry is not None else f"已完成便条 #{signal_id}")
+            self._record_live_highlight(summary_hl)
+        return {
+            "ok": True,
+            "signal_id": int(signal_id),
+            "status": str(updated.get("status") or status),
+            "result": clean_res,
+            "message": (
+                f"便条 #{signal_id} 已更新为 {status}"
+                + ("，结果会自动回传给原群。" if status in ("done", "deferred") else "。")
+            ),
+        }
+
+    async def post_to_group(self, *, content: str, group_name: str = "") -> Dict[str, Any]:
+        """由工具调用：播中主动往副屏群聊发送一句动态或求助。"""
+        state = self._active_state()
+        post_fn = getattr(self._client, "post_signal", None)
+        if state is None or not callable(post_fn):
+            return {"ok": False, "error": "当前未处于活跃直播签出状态，暂不可向副屏群聊发消息"}
+        clean_text = " ".join((content or "").split()).strip()[:600]
+        if not clean_text:
+            return {"ok": False, "error": "发送内容不能为空"}
+        payload: Dict[str, Any] = {
+            "direction": "from_live",
+            "kind": "post",
+            "source_branch": self._branch_id,
+            "target_branch": "maibot",
+            "target_scope": group_name.strip()[:120],
+            "visibility": "group",
+            "content": clean_text,
+            "reply_back": False,
+        }
+        try:
+            res = await post_fn(state.checkout_id, payload)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"发送群消息给 MaiGO 失败：{_format_exc(exc)}"}
+        sig = res.get("signal") if isinstance(res.get("signal"), dict) else {}
+        return {
+            "ok": True,
+            "signal_id": sig.get("id"),
+            "target_group": group_name.strip() or "默认互通群",
+            "message": f"已发往副屏群聊（{group_name.strip() or '默认互通群'}）：{clean_text[:80]}",
+        }
+
+    async def check_cross_branch_messages(self) -> Dict[str, Any]:
+        """由工具调用：只读查看副屏近期动态与当前未结案的跨端便条清单。"""
+        open_notes = [
+            {
+                "signal_id": s.id,
+                "status": s.status,
+                "requester": s.requester,
+                "content": s.content,
+            }
+            for s in self.open_live_signals()
+        ]
+        live_context = ""
+        get_ctx_fn = getattr(self._client, "get_context", None)
+        if callable(get_ctx_fn):
+            try:
+                raw = await get_ctx_fn(branch_id=self._branch_id, target_visibility="public", timeout_ms=2_500)
+                if isinstance(raw, dict):
+                    live_context = str(raw.get("live_context") or "").strip()
+            except Exception as exc:  # noqa: BLE001
+                self._log_throttled_warning("查看副屏动态失败", exc)
+        return {
+            "ok": True,
+            "open_notes": open_notes,
+            "recent_cross_branch": live_context or "最近半小时副屏没有新的重要动态。",
+        }
+
+    def _record_live_highlight(self, text: str, *, game: str = "", as_current: bool = False) -> None:
+        clean = " ".join((text or "").split()).strip()[:160]
+        if not clean:
+            return
+        if game:
+            self._current_game = game.strip()[:64]
+        if as_current:
+            self._current_activity = clean
+        if clean not in self._recent_highlights:
+            self._recent_highlights.append(clean)
+            del self._recent_highlights[:-_MAX_LIVE_HIGHLIGHTS]
+
+    async def _on_game_progress(self, event_name: str, payload: GamePayload, source: str) -> None:
+        del source
+        if self._active_state() is None:
+            return
+        msg = (payload.message or "").strip()
+        if not msg:
+            return
+        is_milestone = event_name == CoreEvents.GAME_MILESTONE or payload.event_type == "milestone"
+        self._record_live_highlight(msg, game=payload.game, as_current=not is_milestone)
+        now = int(self._clock_ms())
+        # 高信号里程碑或交付总结时做 5 秒节流即时心跳，让副屏 QQ 几秒内看到游戏进展
+        if now - self._last_live_push_ms >= _MILESTONE_HEARTBEAT_MIN_GAP_MS:
+            self._last_live_push_ms = now
+            await self.flush_heartbeat()
+
+    async def _on_body_progress(self, event_name: str, payload: BodyEventPayload, source: str) -> None:
+        del event_name, source
+        if self._active_state() is None:
+            return
+        kind = str(getattr(payload, "kind", "") or "").strip().lower()
+        if kind not in ("died", "respawned"):
+            return
+        detail = str(getattr(payload, "detail", "") or getattr(payload, "message", "") or "").strip()
+        summary = detail or ("在游戏里刚寄了一次" if kind == "died" else "刚重生回营地")
+        self._record_live_highlight(summary, game=str(getattr(payload, "game", "") or ""))
 
     async def recall_cross_branch(
         self,
@@ -559,6 +830,7 @@ class MaiGOBridge:
         sid = int(payload.live_session_id)
         if self._active_session_id == sid:
             self._active_session_id = None
+        await self._stop_sse()
         await self._stop_heartbeat()
         state = self._sessions.get(sid)
         if state is None:
@@ -677,6 +949,54 @@ class MaiGOBridge:
             if self._active_state() is None:
                 return
             await self.flush_heartbeat()
+
+    def _start_sse(self) -> None:
+        if not self._sse_enabled:
+            return
+        if self._sse_task is not None and not self._sse_task.done():
+            return
+        if not callable(getattr(self._client, "stream_notifications", None)):
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._sse_task = asyncio.create_task(self._sse_loop(), name="maigo-sync-sse")
+
+    async def _stop_sse(self) -> None:
+        task = self._sse_task
+        self._sse_task = None
+        if task is None or task.done():
+            return
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    async def _sse_loop(self) -> None:
+        """开播期间订阅 MaiGO SSE 通知流，收到新 ``to_live`` 信令立即增量拉取投递。"""
+        backoff_s = 2.0
+        stream_fn = getattr(self._client, "stream_notifications", None)
+        if not callable(stream_fn):
+            return
+        while self._active_state() is not None:
+            try:
+                async for event_name, data in stream_fn():
+                    backoff_s = 2.0
+                    state = self._active_state()
+                    if state is None:
+                        return
+                    if event_name == "session_signal":
+                        if str(data.get("direction") or "") == "to_live" and (
+                            not data.get("checkout_id") or str(data.get("checkout_id")) == state.checkout_id
+                        ):
+                            await self.pull_pending_signals()
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:  # noqa: BLE001 - SSE 断连静默退避重连，期间由心跳兜底不丢单
+                self._log_throttled_warning("MaiGO SSE 实时订阅断开（心跳兜底中）", exc)
+                if self._active_state() is None:
+                    return
+                await asyncio.sleep(backoff_s)
+                backoff_s = min(30.0, backoff_s * 2.0)
 
     def _spawn_replay_if_loop_running(self) -> None:
         if not self._pending_log.enabled and self._backfiller is None:

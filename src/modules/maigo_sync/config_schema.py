@@ -35,11 +35,22 @@ class MaiGOSyncConfigSchema(BaseConfig):
         description="向 MaiGO 自报的稳定分支标识（默认 amaidesu）",
     )
     heartbeat_interval_ms: int = Field(
-        default=60_000,
+        default=20_000,
         ge=5_000,
         title="心跳间隔",
-        description="直播期间向 MaiGO 上报在播状态、当前环节与已选话头的间隔（毫秒）",
+        description="直播期间向 MaiGO 上报在播状态、实时近况、已选话头与补拉跨端信令的间隔（毫秒）",
         json_schema_extra={"x-ui-advanced": True},
+    )
+    sse_enabled: bool = Field(
+        default=True,
+        title="启用 SSE 实时推送",
+        description="开播期间是否挂接 MaiGO SSE 通知流以秒级接收副屏托付事项（断线自动重连并由心跳兜底）",
+        json_schema_extra={"x-ui-advanced": True},
+    )
+    expose_tools: bool = Field(
+        default=True,
+        title="暴露跨端实时工具",
+        description="是否向主播与当前主控游戏暴露跨端结单、主动发群与查看副屏动态工具",
     )
     request_timeout_ms: int = Field(
         default=5_000,

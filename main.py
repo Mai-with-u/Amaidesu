@@ -1475,6 +1475,8 @@ def _build_maigo_bridge(
         ),
         branch_id=sync_config.branch_id,
         heartbeat_interval_ms=sync_config.heartbeat_interval_ms,
+        sse_enabled=sync_config.sse_enabled,
+        expose_tools=sync_config.expose_tools,
         inject_topic_cards=sync_config.inject_topic_cards,
         inject_person_cues=sync_config.inject_person_cues,
         pending_log_path=pending_path,

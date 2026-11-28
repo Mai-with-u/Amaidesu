@@ -5,6 +5,7 @@ from src.modules.maigo_sync.bridge import (
     CachedPersonEntry,
     CachedPromiseEntry,
     CachedTopicCard,
+    LiveSignalEntry,
     MaiGOBridge,
 )
 from src.modules.maigo_sync.client import (
@@ -13,15 +14,19 @@ from src.modules.maigo_sync.client import (
     MaiGORejected,
 )
 from src.modules.maigo_sync.config_schema import MaiGOSyncConfigSchema
+from src.modules.maigo_sync.tools import MAIGO_PROVIDER_NAME, MaiGOToolProvider
 
 __all__ = [
+    "MAIGO_PROVIDER_NAME",
     "CachedPersonEntry",
     "CachedPromiseEntry",
     "CachedTopicCard",
     "HttpMaiGOClient",
+    "LiveSignalEntry",
     "MaiGOBridge",
     "MaiGOClient",
     "MaiGORejected",
     "MaiGOSyncConfigSchema",
+    "MaiGOToolProvider",
     "StartupHistoryBackfiller",
 ]
