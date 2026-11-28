@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from typing import Any, AsyncIterator, Dict, List
 
+import aiohttp
 import pytest
 
 from src.modules.tts.backends.openai.client import OpenAITTSApiError, OpenAITTSClient
@@ -340,3 +341,46 @@ async def test_stream_synthesize_ignores_response_close_error_on_aclose() -> Non
     assert await stream.__anext__() == b"\x01\x00"
     await stream.aclose()
     assert response.closed is True
+
+
+async def test_default_client_timeout_covers_server_queue_and_passes_to_session() -> None:
+    """默认超时配置不设 total 上限且 sock_read 充分覆盖服务端 15 秒排队 + 首包推理耗时。"""
+    seen_timeouts: List[aiohttp.ClientTimeout] = []
+
+    def _factory(timeout: aiohttp.ClientTimeout) -> _FakeSession:
+        seen_timeouts.append(timeout)
+        return _FakeSession(_FakeResponse(200, [b"\x01\x00"]))
+
+    client = make_client(stream_format="audio", session_factory=_factory)
+    assert client.client_timeout.total is None
+    assert client.client_timeout.connect == 10.0
+    assert client.client_timeout.sock_connect == 10.0
+    assert client.client_timeout.sock_read is not None and client.client_timeout.sock_read >= 30.0
+    assert client.client_timeout.sock_read == 120.0
+
+    assert await _collect(client) == [b"\x01\x00"]
+    assert seen_timeouts == [client.client_timeout]
+
+
+async def test_stream_synthesize_wraps_builtin_timeout_error_as_api_error() -> None:
+    """底层抛出原生 TimeoutError（非 aiohttp.ClientError 子类）时同样包装成业务异常并保留 __cause__。"""
+
+    class _TimeoutSession:
+        closed = False
+
+        def post(self, url: str, **kwargs: Any) -> Any:
+            del url, kwargs
+
+            class _RaisingCtx:
+                async def __aenter__(self) -> Any:
+                    raise TimeoutError("header wait timed out")
+
+                async def __aexit__(self, *args: Any) -> None:
+                    return None
+
+            return _RaisingCtx()
+
+    client = make_client(session_factory=lambda _timeout: _TimeoutSession())
+    with pytest.raises(OpenAITTSApiError, match="TimeoutError") as exc_info:
+        await _collect(client)
+    assert isinstance(exc_info.value.__cause__, TimeoutError)

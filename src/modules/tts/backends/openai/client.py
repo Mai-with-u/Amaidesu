@@ -31,14 +31,16 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional
 
 import aiohttp
 
 from src.modules.logging import get_logger
 
-# 连接超时 / 单次读超时（秒）：读超时须覆盖服务端首块生成与块间生成的最坏间隔
+# 连接超时 / 握手超时 / 单次读超时（秒）：
+# 单次读超时须覆盖服务端硬打断交接期最多 15 秒串行排队 + 5–8 秒首包推理以及长句块间生成最坏间隔
 _CONNECT_TIMEOUT_S = 10.0
+_SOCK_CONNECT_TIMEOUT_S = 10.0
 _SOCK_READ_TIMEOUT_S = 120.0
 
 # 响应封装：裸 PCM 逐块即播，无需容器解析（采样率 24kHz 由接口固定）
@@ -92,6 +94,10 @@ class OpenAITTSClient:
         instructions: str = "",
         speed: float = 1.0,
         stream_format: str = _STREAM_FORMAT_SSE,
+        connect_timeout_s: float = _CONNECT_TIMEOUT_S,
+        sock_connect_timeout_s: float = _SOCK_CONNECT_TIMEOUT_S,
+        sock_read_timeout_s: float = _SOCK_READ_TIMEOUT_S,
+        session_factory: Optional[Callable[[aiohttp.ClientTimeout], Any]] = None,
     ) -> None:
         self.base_url = base_url
         self.api_key = api_key
@@ -100,8 +106,22 @@ class OpenAITTSClient:
         self.instructions = instructions.strip()
         self.speed = speed
         self.stream_format = stream_format.strip().lower()
+        self._connect_timeout_s = max(0.1, float(connect_timeout_s))
+        self._sock_connect_timeout_s = max(0.1, float(sock_connect_timeout_s))
+        self._sock_read_timeout_s = max(0.1, float(sock_read_timeout_s))
+        self._session_factory = session_factory
         self.logger = get_logger("OpenAITTSClient")
-        self._session: Optional[aiohttp.ClientSession] = None
+        self._session: Optional[Any] = None
+
+    @property
+    def client_timeout(self) -> aiohttp.ClientTimeout:
+        """返回底层 HTTP 会话使用的超时配置（total 不设上限，建连/握手/读超时独立受控）。"""
+        return aiohttp.ClientTimeout(
+            total=None,
+            connect=self._connect_timeout_s,
+            sock_connect=self._sock_connect_timeout_s,
+            sock_read=self._sock_read_timeout_s,
+        )
 
     # ----- 请求组装（纯函数，测试直接断言形状）-----
 
@@ -130,11 +150,14 @@ class OpenAITTSClient:
 
     # ----- 会话与合成 -----
 
-    async def _ensure_session(self) -> aiohttp.ClientSession:
+    async def _ensure_session(self) -> Any:
         """取复用会话（惰性创建；句间复用连接池）。"""
         if self._session is None or self._session.closed:
-            timeout = aiohttp.ClientTimeout(total=None, connect=_CONNECT_TIMEOUT_S, sock_read=_SOCK_READ_TIMEOUT_S)
-            self._session = aiohttp.ClientSession(timeout=timeout)
+            timeout = self.client_timeout
+            if self._session_factory is not None:
+                self._session = self._session_factory(timeout)
+            else:
+                self._session = aiohttp.ClientSession(timeout=timeout)
         return self._session
 
     async def close(self) -> None:
@@ -183,7 +206,7 @@ class OpenAITTSClient:
                         except Exception as close_exc:  # noqa: BLE001
                             self.logger.debug(f"取消路径关闭响应流异常（已忽略）: {close_exc}", exc=True)
                     raise
-        except aiohttp.ClientError as e:
+        except (aiohttp.ClientError, TimeoutError) as e:
             raise OpenAITTSApiError(f"连接 OpenAI 失败（{type(e).__name__}）: {e}") from e
 
     async def _iter_sse_audio(self, body: Any) -> AsyncIterator[bytes]:

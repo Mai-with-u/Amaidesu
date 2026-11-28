@@ -290,3 +290,55 @@ async def test_stream_synthesize_carries_http_503_status_code_over_real_http() -
     finally:
         await client.close()
         await server.close()
+
+
+async def test_stream_synthesize_cancels_immediately_while_waiting_in_server_queue() -> None:
+    """服务端处于串行排队等待响应头期间收到硬打断取消，客户端立即传播 CancelledError 退出。"""
+    entered_queue = asyncio.Event()
+    release_server = asyncio.Event()
+
+    async def handle(request: web.Request) -> web.StreamResponse:
+        await request.json()
+        entered_queue.set()
+        await release_server.wait()
+        return web.Response(status=200, body=b"\x01\x00")
+
+    app = web.Application()
+    app.router.add_post("/v1/audio/speech", handle)
+    server = TestServer(app)
+    await server.start_server()
+    client = make_client(str(server.make_url("/v1/audio/speech")))
+    try:
+        task = asyncio.create_task(_collect(client, "排队中的新句子"))
+        await asyncio.wait_for(entered_queue.wait(), timeout=5.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2.0)
+    finally:
+        release_server.set()
+        await client.close()
+        await server.close()
+
+
+async def test_stream_synthesize_wraps_real_http_sock_read_timeout_as_api_error() -> None:
+    """超过自定义 sock_read_timeout_s 时真实 HTTP 读超时被统一包装为 OpenAITTSApiError。"""
+    release_server = asyncio.Event()
+
+    async def handle(request: web.Request) -> web.StreamResponse:
+        await request.json()
+        await release_server.wait()
+        return web.Response(status=200, body=b"\x01\x00")
+
+    app = web.Application()
+    app.router.add_post("/v1/audio/speech", handle)
+    server = TestServer(app)
+    await server.start_server()
+    client = make_client(str(server.make_url("/v1/audio/speech")), sock_read_timeout_s=0.1)
+    try:
+        with pytest.raises(OpenAITTSApiError, match="连接 OpenAI 失败") as exc_info:
+            await _collect(client, "超时测试")
+        assert isinstance(exc_info.value.__cause__, Exception)
+    finally:
+        release_server.set()
+        await client.close()
+        await server.close()
