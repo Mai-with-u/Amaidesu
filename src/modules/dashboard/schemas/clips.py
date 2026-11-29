@@ -145,6 +145,12 @@ class SegmentUpdateRequest(BaseModel):
     status: Optional[ClipSegmentStatus] = Field(default=None, description="状态（dismissed = 弃用）")
 
 
+class SegmentMergeRequest(BaseModel):
+    """把另一段并进本段的请求体。"""
+
+    other_id: int = Field(..., description="被并掉并删除的那段 ID（标题/理由随它删除，沿用本段的）")
+
+
 class SegmentMutationResponse(BaseModel):
     """单段写操作的结果。"""
 

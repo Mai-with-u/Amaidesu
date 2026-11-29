@@ -129,6 +129,27 @@ class ClipRepo(BaseRepo):
 
         return await self._run_in_executor(_exec)
 
+    async def merge_segments(self, *, keep_id: int, drop_id: int, start_ms: int, end_ms: int) -> Optional[ClipSegment]:
+        """把 drop_id 行并进 keep_id 行（起止换成合并区间），单事务完成，返回合并后的行。
+
+        keep 行不存在返回 None；drop 行的存在性由调用方在事务外校验，这里
+        DELETE 落空只是无操作。
+        """
+
+        def _exec() -> Optional[ClipSegment]:
+            with self._manager.transaction() as conn:
+                cur = conn.execute(
+                    "UPDATE clip_segments SET start_ms=?, end_ms=?, updated_at_ms=? WHERE id=?",
+                    (int(start_ms), int(end_ms), now_ms(), int(keep_id)),
+                )
+                if int(cur.rowcount or 0) == 0:
+                    return None
+                conn.execute("DELETE FROM clip_segments WHERE id=?", (int(drop_id),))
+                row = conn.execute(f"SELECT {_COLUMNS} FROM clip_segments WHERE id=?", (int(keep_id),)).fetchone()  # noqa: S608 常量列名
+                return _segment_of(row)
+
+        return await self._run_in_executor(_exec)
+
     async def set_status(
         self,
         *,

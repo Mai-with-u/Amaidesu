@@ -37,6 +37,8 @@ export interface ClipReviewDeps {
     body: Partial<{ start_ms: number; end_ms: number; title: string; status: string }>,
   ) => Promise<ClipSegment | null>;
   deleteSegment: (segmentId: number) => Promise<boolean>;
+  /** 把另一段并进本段（后端单事务）；成功后段列表已回读 */
+  mergeSegment: (sessionId: number, segmentId: number, otherId: number) => Promise<boolean>;
   /** 自动前进跳到下一段时联动预览（页面接播放器） */
   previewSegment: (segment: ClipSegment) => void;
 }
@@ -207,6 +209,44 @@ export function useClipReview(deps: ClipReviewDeps) {
     }
   }
 
+  // ---- 段合并：与时间顺序紧邻的下一行并成一段（切割产物即合并区间的连续片段）----
+
+  /** 可合并 = 待核对/已确认（与后端守卫一致）；已出片/切割中/已弃不可合并 */
+  function isMergeable(segment: ClipSegment): boolean {
+    return isReviewable(segment);
+  }
+
+  /** 合并目标 = 紧邻的下一行且双方都在可合并态；没有目标返回 null（菜单项隐藏） */
+  function mergeTargetOf(segment: ClipSegment): ClipSegment | null {
+    if (!isMergeable(segment)) return null;
+    const index = deps.segments.value.findIndex(s => s.id === segment.id);
+    if (index === -1 || index === deps.segments.value.length - 1) return null;
+    const next = deps.segments.value[index + 1];
+    return isMergeable(next) ? next : null;
+  }
+
+  async function onMergeNext(segment: ClipSegment): Promise<void> {
+    const session = deps.session.value;
+    const next = mergeTargetOf(segment);
+    if (!session || !next) return;
+    const start = session.started_at_ms;
+    const mergedStart = Math.min(segment.start_ms, next.start_ms);
+    const mergedEnd = Math.max(segment.end_ms, next.end_ms);
+    const lines = [
+      `把「${segment.title || '未命名'}」与「${next.title || '未命名'}」合并成一段（${formatRelClock(
+        mergedStart - start,
+      )} ~ ${formatRelClock(mergedEnd - start)}）？`,
+      '合并后标题沿用前一段，两段之间不再分开切割。',
+    ];
+    const gapMs = next.start_ms - segment.end_ms;
+    if (gapMs > 0)
+      lines.push(`注意：两段之间有 ${Math.round(gapMs / 1000)} 秒空档，这段空档会一起切进片里。`);
+    const confirmed = await confirmAction(lines.join('\n'), '合并');
+    if (!confirmed) return;
+    const ok = await deps.mergeSegment(session.live_session_id, segment.id, next.id);
+    if (ok && selectedSegmentId.value === next.id) selectedSegmentId.value = segment.id;
+  }
+
   /** 以当前播放位置设选中段起点（I 键 / 设为起点按钮）；越界给提示不盲改 */
   async function markSegmentStart(wallMs: number): Promise<void> {
     const seg = selectedSegment.value;
@@ -257,6 +297,8 @@ export function useClipReview(deps: ClipReviewDeps) {
     onConfirmSegment,
     onDismissSegment,
     onDeleteSegment,
+    mergeTargetOf,
+    onMergeNext,
     advanceToNextReviewable,
     markSegmentStart,
     markSegmentEnd,

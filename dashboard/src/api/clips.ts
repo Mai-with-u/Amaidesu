@@ -72,6 +72,11 @@ export const clipsApi = {
   ) => api.put<{ segment: ClipSegment | null }>(`/clips/segments/${segmentId}`, body),
   deleteSegment: (segmentId: number) =>
     api.delete<{ deleted: boolean }>(`/clips/segments/${segmentId}`),
+  // 段合并：把另一段并进本段（起止取并集、另一段删除，单事务），一段=一个连续产物
+  mergeSegment: (segmentId: number, otherId: number) =>
+    api.post<{ segment: ClipSegment | null }>(`/clips/segments/${segmentId}/merge`, {
+      other_id: otherId,
+    }),
   cut: (sessionId: number, segmentIds: number[]) =>
     api.post<{ accepted: number }>(`/clips/sessions/${sessionId}/cut`, { segment_ids: segmentIds }),
   // 产物定位：在系统文件管理器里打开切片产物所在位置（越界路径后端 422）

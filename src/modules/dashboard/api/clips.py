@@ -40,6 +40,7 @@ from src.modules.dashboard.schemas.clips import (
     OutputRevealResponse,
     SegmentCreateRequest,
     SegmentListResponse,
+    SegmentMergeRequest,
     SegmentMutationResponse,
     SegmentUpdateRequest,
     SelectResponse,
@@ -367,6 +368,50 @@ async def delete_segment(segment_id: int, service: ClippingDep) -> SegmentMutati
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"切片段 {segment_id} 不存在")
     return SegmentMutationResponse(deleted=True)
+
+
+# 可合并的段状态：已出片（done）有产物、切割中（cutting）在途、已弃（dismissed）
+# 内容作废——这些状态合并会造成产物悬挂或内容复活，一律拦下
+_MERGEABLE_STATUSES = {"suggested", "confirmed"}
+
+
+@router.post("/segments/{segment_id}/merge", response_model=SegmentMutationResponse)
+async def merge_segment(segment_id: int, request: SegmentMergeRequest, service: ClippingDep) -> SegmentMutationResponse:
+    """把另一段并进本段：起止取两段并集，另一段删除（单事务，切割产物即合并区间的连续片段）。"""
+    keep = await service.clips_repo.get_segment(segment_id=segment_id)
+    if keep is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"切片段 {segment_id} 不存在")
+    drop = await service.clips_repo.get_segment(segment_id=request.other_id)
+    if drop is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"切片段 {request.other_id} 不存在")
+    if drop.live_session_id != keep.live_session_id:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="两段不属于同一场次，不能合并")
+    if keep.status not in _MERGEABLE_STATUSES or drop.status not in _MERGEABLE_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="只有待核对或已确认的段能合并（已出片/切割中/已弃用的段不能合并）",
+        )
+    merged_start = min(keep.start_ms, drop.start_ms)
+    merged_end = max(keep.end_ms, drop.end_ms)
+    if merged_end <= merged_start:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="合并后的段终点必须晚于段起点")
+    # 合并区间不允许吞进别的段（ dismissed 的已作废，不算）——否则第三段的内容
+    # 会被静默包进合并产物，切出来就是重复内容
+    for other in await service.clips_repo.list_session_segments(live_session_id=keep.live_session_id):
+        if other.id in (keep.id, drop.id) or other.status == "dismissed":
+            continue
+        if other.start_ms < merged_end and other.end_ms > merged_start:
+            title = other.title or f"#{other.id}"
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"合并区间内有别的段「{title}」，先处理它（切割/弃用/删除）再合并",
+            )
+    merged = await service.clips_repo.merge_segments(
+        keep_id=keep.id, drop_id=drop.id, start_ms=merged_start, end_ms=merged_end
+    )
+    if merged is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"切片段 {segment_id} 不存在")
+    return SegmentMutationResponse(segment=merged)
 
 
 @router.post("/sessions/{live_session_id}/cut", response_model=CutResponse)

@@ -165,6 +165,68 @@ async def test_segments_crud_and_cut_without_files(store, event_bus, tmp_path: P
     assert one_sided.status_code == 422
 
 
+async def test_segment_merge_guards_and_roundtrip(store, event_bus, tmp_path: Path, api) -> None:
+    """段合并：区间取并集、被并行删除；跨场/状态/吞第三段的守卫给可读 422。"""
+    started = int(datetime(2026, 11, 4, 20, 0).timestamp() * 1000)
+    session_id = await store.sessions.insert_live_session(started_at_ms=started)
+    other_session_id = await store.sessions.insert_live_session(started_at_ms=started + 86_400_000)
+    service = _service(store, event_bus, tmp_path)
+    client = await api(clipping_service=service)
+
+    async def make_segment(session: int, start_off: int, end_off: int, title: str) -> dict:
+        resp = await client.post(
+            f"/api/v1/clips/sessions/{session}/segments",
+            json={"start_ms": started + start_off, "end_ms": started + end_off, "title": title},
+        )
+        assert resp.status_code == 200
+        return resp.json()["segment"]
+
+    first = await make_segment(session_id, 60_000, 180_000, "前段")
+    second = await make_segment(session_id, 180_000, 300_000, "后段")
+
+    # 常规合并（首尾相接）：区间取并集、标题沿用保留段、后段行删除
+    resp = await client.post(f"/api/v1/clips/segments/{first['id']}/merge", json={"other_id": second["id"]})
+    assert resp.status_code == 200
+    merged = resp.json()["segment"]
+    assert (merged["start_ms"], merged["end_ms"], merged["title"]) == (started + 60_000, started + 300_000, "前段")
+    listed = (await client.get(f"/api/v1/clips/sessions/{session_id}/segments")).json()["segments"]
+    assert [s["id"] for s in listed] == [first["id"]]
+
+    # 404：另一段不存在
+    missing = await client.post(f"/api/v1/clips/segments/{first['id']}/merge", json={"other_id": 99999})
+    assert missing.status_code == 404
+
+    # 跨场 422
+    foreign = await make_segment(other_session_id, 60_000, 180_000, "别场段")
+    cross = await client.post(f"/api/v1/clips/segments/{first['id']}/merge", json={"other_id": foreign["id"]})
+    assert cross.status_code == 422
+    assert "场次" in cross.json()["detail"]
+
+    # 状态守卫：已出片的段不能合并
+    done_seg = await make_segment(session_id, 300_000, 360_000, "已出段")
+    await client.put(f"/api/v1/clips/segments/{done_seg['id']}", json={"status": "done"})
+    done_guard = await client.post(f"/api/v1/clips/segments/{first['id']}/merge", json={"other_id": done_seg["id"]})
+    assert done_guard.status_code == 422
+
+    # 吞第三段 422：甲∪乙的区间里有丙（非弃用）→ 点名拦下
+    first_of_three = await make_segment(session_id, 400_000, 520_000, "甲")
+    second_of_three = await make_segment(session_id, 520_000, 640_000, "乙")
+    third_of_three = await make_segment(session_id, 560_000, 700_000, "丙")
+    swallowed = await client.post(
+        f"/api/v1/clips/segments/{first_of_three['id']}/merge", json={"other_id": second_of_three["id"]}
+    )
+    assert swallowed.status_code == 422
+    assert "丙" in swallowed.json()["detail"]
+
+    # 丙弃用后不再算障碍：同一次合并成功
+    await client.put(f"/api/v1/clips/segments/{third_of_three['id']}", json={"status": "dismissed"})
+    ok = await client.post(
+        f"/api/v1/clips/segments/{first_of_three['id']}/merge", json={"other_id": second_of_three["id"]}
+    )
+    assert ok.status_code == 200
+    assert ok.json()["segment"]["end_ms"] == started + 640_000
+
+
 async def test_cut_accepts_immediately_and_runs_in_background(store, event_bus, tmp_path: Path, api) -> None:
     """切割是受理制：HTTP 立即返回段数，ffmpeg 在后台任务里逐段执行并回填状态。"""
     started = int(datetime(2026, 11, 4, 20, 0).timestamp() * 1000)

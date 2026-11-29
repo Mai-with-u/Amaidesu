@@ -39,6 +39,7 @@ function harness(initial: ClipSegment[]) {
   const session = ref({ live_session_id: 7, started_at_ms: 1_000_000 });
   const sessionEndMs = ref(4_000_000);
   const updateBodies: Array<{ id: number; body: Record<string, unknown> }> = [];
+  const mergeCalls: Array<{ sessionId: number; segmentId: number; otherId: number }> = [];
   const previewedIds: number[] = [];
   let nextId = 900;
   const review = useClipReview({
@@ -66,9 +67,13 @@ function harness(initial: ClipSegment[]) {
       },
     ),
     deleteSegment: vi.fn(async () => true),
+    mergeSegment: vi.fn(async (sessionId: number, segmentId: number, otherId: number) => {
+      mergeCalls.push({ sessionId, segmentId, otherId });
+      return true;
+    }),
     previewSegment: (s: ClipSegment) => previewedIds.push(s.id),
   });
-  return { segments, session, sessionEndMs, review, updateBodies, previewedIds };
+  return { segments, session, sessionEndMs, review, updateBodies, mergeCalls, previewedIds };
 }
 
 beforeEach(() => {
@@ -244,5 +249,59 @@ describe('useClipReview', () => {
 
     expect(review.selectedSegmentId.value).toBeNull();
     expect(review.drafts.value).toEqual({});
+  });
+
+  it('合并目标=紧邻下一行且双方可合并；确认后按场次发起合并', async () => {
+    const { segments, review, mergeCalls } = harness([
+      segment({ id: 1, start_ms: 1_060_000, end_ms: 1_210_000, title: '前段' }),
+      segment({ id: 2, start_ms: 1_210_000, end_ms: 1_360_000, title: '后段' }),
+    ]);
+    expect(review.mergeTargetOf(segments.value[0])?.id).toBe(2);
+
+    mocks.confirmAction.mockResolvedValue(true);
+    await review.onMergeNext(segments.value[0]);
+
+    expect(mocks.confirmAction).toHaveBeenCalledTimes(1);
+    const confirmText = mocks.confirmAction.mock.calls[0][0] as string;
+    expect(confirmText).toContain('前段');
+    expect(confirmText).toContain('后段');
+    expect(confirmText).toContain('1:00 ~ 6:00'); // 合并后相对区间（场起点为基准）
+    expect(mergeCalls).toEqual([{ sessionId: 7, segmentId: 1, otherId: 2 }]);
+  });
+
+  it('两段间有空档时确认文案明示空档会一起进片', async () => {
+    const { segments, review } = harness([
+      segment({ id: 1, start_ms: 1_060_000, end_ms: 1_210_000 }),
+      segment({ id: 2, start_ms: 1_270_000, end_ms: 1_360_000 }), // 与前段差 60s
+    ]);
+    mocks.confirmAction.mockResolvedValue(true);
+    await review.onMergeNext(segments.value[0]);
+
+    const confirmText = mocks.confirmAction.mock.calls[0][0] as string;
+    expect(confirmText).toContain('60 秒空档');
+  });
+
+  it('下一行不可合并/已是最后一行时无合并目标，onMergeNext 直接返回', async () => {
+    const { segments, review, mergeCalls } = harness([
+      segment({ id: 1 }),
+      segment({ id: 2, status: 'done' }),
+      segment({ id: 3 }),
+    ]);
+    expect(review.mergeTargetOf(segments.value[0])).toBeNull(); // 紧邻下一段已出片
+    expect(review.mergeTargetOf(segments.value[2])).toBeNull(); // 最后一行
+
+    await review.onMergeNext(segments.value[0]);
+    expect(mocks.confirmAction).not.toHaveBeenCalled();
+    expect(mergeCalls).toEqual([]);
+  });
+
+  it('确认框取消不发起合并', async () => {
+    const { segments, review, mergeCalls } = harness([segment({ id: 1 }), segment({ id: 2 })]);
+    mocks.confirmAction.mockResolvedValue(false);
+
+    await review.onMergeNext(segments.value[0]);
+
+    expect(mocks.confirmAction).toHaveBeenCalledTimes(1);
+    expect(mergeCalls).toEqual([]);
   });
 });

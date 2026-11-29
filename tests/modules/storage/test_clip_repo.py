@@ -69,6 +69,30 @@ async def test_update_and_delete_segment(store) -> None:
     assert await store.clips.delete_segment(segment_id=segment.id) is False
 
 
+async def test_merge_segments_replaces_span_and_drops_row(store) -> None:
+    """合并 = 保留行换起止 + 被并行删除（单事务）；标题/理由沿用保留行。"""
+    session_ids = await _seed(store)
+    session_id = session_ids[0]
+    keep = await store.clips.add_segment(
+        segment=NewClipSegment(live_session_id=session_id, start_ms=1000, end_ms=21000, title="前段", reason="前因")
+    )
+    drop = await store.clips.add_segment(
+        segment=NewClipSegment(live_session_id=session_id, start_ms=21000, end_ms=36000, title="后段", reason="后果")
+    )
+
+    merged = await store.clips.merge_segments(keep_id=keep.id, drop_id=drop.id, start_ms=1000, end_ms=36000)
+    assert merged is not None
+    assert merged.id == keep.id
+    assert (merged.start_ms, merged.end_ms) == (1000, 36000)
+    assert (merged.title, merged.reason) == ("前段", "前因")  # 随保留行，不取被并行
+
+    remaining = await store.clips.list_session_segments(live_session_id=session_id)
+    assert [s.id for s in remaining] == [keep.id]
+
+    # keep 行不存在返回 None
+    assert await store.clips.merge_segments(keep_id=99999, drop_id=drop.id, start_ms=1, end_ms=2) is None
+
+
 async def test_set_status_backfills(store) -> None:
     session_ids = await _seed(store)
     segment = await store.clips.add_segment(

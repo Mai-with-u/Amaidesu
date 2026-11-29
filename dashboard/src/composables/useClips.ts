@@ -200,6 +200,22 @@ export function useClips() {
     }
   }
 
+  /** 把另一段并进本段（起止取并集、另一段删除）；成功后回读段列表 */
+  async function mergeSegment(
+    sessionId: number,
+    segmentId: number,
+    otherId: number,
+  ): Promise<boolean> {
+    try {
+      await clipsApi.mergeSegment(segmentId, otherId);
+      await reloadSegments(sessionId);
+      return true;
+    } catch (error) {
+      ElMessage.error(getApiErrorMessage(error, '合并切片段失败'));
+      return false;
+    }
+  }
+
   /** 发起切割（后台任务执行）；成功后回读段列表（状态变 cutting） */
   async function cutSegments(sessionId: number, segmentIds: number[]): Promise<boolean> {
     cutting.value = true;
@@ -550,6 +566,7 @@ export function useClips() {
     createSegment,
     updateSegment,
     deleteSegment,
+    mergeSegment,
     cutSegments,
     revealOutput,
     openPreview,

@@ -62,6 +62,7 @@ const {
   createSegment,
   updateSegment,
   deleteSegment,
+  mergeSegment,
   cutSegments,
   revealOutput,
 } = useClips();
@@ -139,6 +140,8 @@ const {
   onConfirmSegment,
   onDismissSegment,
   onDeleteSegment,
+  mergeTargetOf,
+  onMergeNext,
   markSegmentStart,
   markSegmentEnd,
   selectSegment,
@@ -150,6 +153,7 @@ const {
   createSegment,
   updateSegment,
   deleteSegment,
+  mergeSegment,
   previewSegment: segment => onPreviewSegment(segment),
 });
 
@@ -300,9 +304,10 @@ async function onCutOne(segment: ClipSegment): Promise<void> {
   await onCut([segment.id]);
 }
 
-/** 段卡片"更多"菜单：看产物 / 删除（删除走 confirmAction 二次确认） */
+/** 段卡片"更多"菜单：看产物 / 与下一段合并 / 删除（合并与删除走 confirmAction 二次确认） */
 function onSegmentMoreCommand(segment: ClipSegment, command: string): void {
   if (command === 'output') onPreviewOutput(segment);
+  else if (command === 'merge-next') void onMergeNext(segment);
   else if (command === 'delete') void onDeleteSegment(segment);
 }
 
@@ -1013,6 +1018,11 @@ onBeforeUnmount(() => {
                         <el-dropdown-menu>
                           <el-dropdown-item v-if="outputsOf(segment).length" command="output"
                             >看产物</el-dropdown-item
+                          >
+                          <el-dropdown-item
+                            v-if="mergeTargetOf(segment) !== null"
+                            command="merge-next"
+                            >与下一段合并</el-dropdown-item
                           >
                           <el-dropdown-item command="delete" class="clip-more-danger"
                             >删除</el-dropdown-item

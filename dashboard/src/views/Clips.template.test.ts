@@ -96,6 +96,14 @@ describe('核对工作流与播放器接线', () => {
     );
   });
 
+  it('段行更多菜单有合并项：紧邻下一行可合并才出现，走 onMergeNext 二次确认', () => {
+    // （\s+ 容忍 prettier 把属性折行，只锁属性顺序不锁排版）
+    expect(sfcSource).toMatch(/v-if="mergeTargetOf\(segment\) !== null"\s+command="merge-next"/);
+    expect(sfcSource).toContain('与下一段合并');
+    expect(sfcSource).toContain("command === 'merge-next'");
+    expect(sfcSource).toContain('mergeSegment,'); // 合并动作注入 useClipReview deps
+  });
+
   it('产物行有「打开文件夹」按钮接到 revealOutput', () => {
     expect(sfcSource).toContain('@click="revealOutput(path)"');
     expect(sfcSource).toContain('打开文件夹');
