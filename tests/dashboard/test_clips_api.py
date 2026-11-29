@@ -98,6 +98,9 @@ class _FakeCutter:
 async def test_clips_sessions_lists_matched(store, event_bus, tmp_path: Path, api) -> None:
     started = int(datetime(2026, 11, 4, 20, 0).timestamp() * 1000)
     session_id = await store.sessions.insert_live_session(started_at_ms=started, title="一场测试")
+    await store.sessions.update_live_session_overview(
+        live_session_id=session_id, overview="这场刷了石英机", updated_at_ms=started
+    )
     (tmp_path / _recording_name(started)).write_bytes(b"x")
     (tmp_path / "手工改名.mp4").write_bytes(b"x")  # 解析不了 → unmatched
 
@@ -108,6 +111,7 @@ async def test_clips_sessions_lists_matched(store, event_bus, tmp_path: Path, ap
     body = resp.json()
     assert [item["live_session_id"] for item in body["sessions"]] == [session_id]
     assert body["sessions"][0]["file_count"] == 1
+    assert body["sessions"][0]["overview"] == "这场刷了石英机"
 
     detail = await client.get(f"/api/v1/clips/sessions/{session_id}/recordings")
     assert detail.status_code == 200
@@ -445,6 +449,8 @@ async def test_recording_catalog_lists_all_videos_with_ownership(store, event_bu
     (tmp_path / _recording_name(started)).write_bytes(b"x")
     custom_name = "自定义命名-没识别.mkv"
     (tmp_path / custom_name).write_bytes(b"x")
+    dated_name = "Maicraft直播- 20261122-刷石英机.mp4"  # 手工命名：带裸日期，两种完整形态都不匹配
+    (tmp_path / dated_name).write_bytes(b"x")
     service = _service(
         store,
         event_bus,
@@ -457,7 +463,7 @@ async def test_recording_catalog_lists_all_videos_with_ownership(store, event_bu
     resp = await client.get("/api/v1/clips/recordings/catalog")
     assert resp.status_code == 200
     catalog = {entry["file_name"]: entry for entry in resp.json()}
-    assert len(catalog) == 2
+    assert len(catalog) == 3
 
     matched = catalog[_recording_name(started)]
     assert matched["started_at_ms"] == started
@@ -471,6 +477,13 @@ async def test_recording_catalog_lists_all_videos_with_ownership(store, event_bu
     assert unidentified["matched_session_ids"] == []
     assert unidentified["duration_s"] == 1800.0
     assert unidentified["inferred_start_ms"] == unidentified["mtime_ms"] - 1800_000
+    assert unidentified["filename_date_ms"] is None  # 文件名里没有日期线索
+
+    dated = catalog[dated_name]
+    assert dated["started_at_ms"] is None  # 日期线索不参与自动归属
+    assert dated["matched_session_ids"] == []
+    assert dated["filename_date_ms"] == int(datetime(2026, 11, 22).timestamp() * 1000)
+    assert matched["filename_date_ms"] is None  # 识别成功的文件不需要线索
 
     # 人工指派后：归属翻正
     await client.post(

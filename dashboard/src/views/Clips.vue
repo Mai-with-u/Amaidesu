@@ -9,8 +9,13 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { confirmAction } from '@/utils/confirmAction';
-import { formatDateTimeCn, formatTimeHM } from '@/utils/format';
+import { formatDateTimeCn, formatDateMD, formatTimeHM } from '@/utils/format';
 import { formatLocalDateTime, formatRelClock, parseLocalDateTime } from '@/utils/clipsTime';
+import {
+  matchCatalogEntryName,
+  matchSessionFilter,
+  type SessionMatchFilter,
+} from '@/utils/clipsFilters';
 import { useClips } from '@/composables/useClips';
 import { useClipReview } from '@/composables/useClipReview';
 import ClipPreviewPlayer from '@/components/clips/ClipPreviewPlayer.vue';
@@ -235,6 +240,8 @@ const filteredSegments = computed<ClipSegment[]>(() => {
       return segments.value.filter(s => s.status === 'failed');
     case 'dismissed':
       return segments.value.filter(s => s.status === 'dismissed');
+    default:
+      return segments.value;
   }
 });
 
@@ -305,16 +312,21 @@ function sessionListDate(ms: number): string {
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${week} ${formatTimeHM(ms)}`;
 }
 
-/** 列表副行：自定义标题（默认命名含日期，与主行重复时不重复）+ 待切/已出/文件数；
- *  零匹配场次标出来（这种场次照样可选——未识别文件可从它的素材折叠条人工指派） */
-function sessionListSub(item: ClippedSessionItem): string {
-  const date = new Date(item.started_at_ms);
+/** 场次的 `YYYY-MM-DD` 完整日期（搜索关键字与标题去重用） */
+function sessionYearDate(ms: number): string {
+  const date = new Date(ms);
   const pad = (n: number): string => String(n).padStart(2, '0');
-  const yearDate = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-  const customTitle = item.title && !item.title.includes(yearDate) ? item.title : '';
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** 副行标题段：自定义标题（默认命名含日期，与主行重复时不重复） */
+function sessionTitleText(item: ClippedSessionItem): string {
+  return item.title && !item.title.includes(sessionYearDate(item.started_at_ms)) ? item.title : '';
+}
+
+/** 副行计数段：待切/已出/文件数 */
+function sessionCountsText(item: ClippedSessionItem): string {
   return [
-    customTitle,
-    item.file_count === 0 ? '无匹配录播文件' : '',
     item.pending_count > 0 ? `${item.pending_count} 待切` : '',
     item.done_count > 0 ? `${item.done_count} 已出` : '',
     item.file_count > 1 ? `${item.file_count} 个文件` : '',
@@ -322,6 +334,26 @@ function sessionListSub(item: ClippedSessionItem): string {
     .filter(Boolean)
     .join(' · ');
 }
+
+// ---- 场次列表搜索与状态筛选（纯前端过滤，作用于已加载的场次）----
+const sessionQuery = ref('');
+const sessionMatchFilter = ref<SessionMatchFilter>('all');
+
+/** 搜索文本：主行日期 + 完整年月日（标题/概览由 matchSessionFilter 直接取字段） */
+function sessionSearchText(item: ClippedSessionItem): string {
+  return `${sessionListDate(item.started_at_ms)} ${sessionYearDate(item.started_at_ms)}`;
+}
+
+const filteredSessions = computed<ClippedSessionItem[]>(() =>
+  sessions.value.filter(item =>
+    matchSessionFilter(item, sessionQuery.value, sessionMatchFilter.value, sessionSearchText(item)),
+  ),
+);
+
+/** 筛选是否生效（生效时头部计数显示 X / N 形态） */
+const sessionsFilterActive = computed(
+  () => sessionQuery.value.trim() !== '' || sessionMatchFilter.value !== 'all',
+);
 
 function outputsOf(segment: ClipSegment): string[] {
   return segment.output_path ? segment.output_path.split('\n').filter(Boolean) : [];
@@ -452,13 +484,33 @@ const matchReading = ref(false);
 /** 替换模式：匹配成功后把原文件移出本场 */
 const replaceTarget = ref<RecordingFileInfo | null>(null);
 
-/** 推算/识别出的开始时刻落在本场时间窗内（±10 分钟余量）→ 选择器置顶推荐 */
+/** 推算/识别出的开始时刻落在本场时间窗内（±10 分钟余量），或文件名日期与
+ *  本场开播同一天 → 选择器置顶推荐。日期线索定位不到时刻，不做窗口判断。 */
 function isSuggestedCatalogEntry(entry: CatalogEntryInfo): boolean {
   if (!selectedSession.value) return false;
   const startMs = entry.started_at_ms ?? entry.inferred_start_ms;
-  if (startMs === null) return false;
-  const upper = sessionEndMs.value;
-  return selectedSession.value.started_at_ms - 10 * 60 * 1000 <= startMs && startMs <= upper;
+  if (startMs !== null) {
+    const upper = sessionEndMs.value;
+    return selectedSession.value.started_at_ms - 10 * 60 * 1000 <= startMs && startMs <= upper;
+  }
+  // 只有日期线索的文件：与本场开播日（含提前量跨零点的日子）同一天才推荐
+  if (entry.filename_date_ms === null) return false;
+  const sessionStart = selectedSession.value.started_at_ms;
+  return (
+    sameLocalDay(entry.filename_date_ms, sessionStart) ||
+    sameLocalDay(entry.filename_date_ms, sessionStart - 10 * 60 * 1000)
+  );
+}
+
+/** 两个时刻是否同一个本地日历日 */
+function sameLocalDay(a: number, b: number): boolean {
+  const da = new Date(a);
+  const db = new Date(b);
+  return (
+    da.getFullYear() === db.getFullYear() &&
+    da.getMonth() === db.getMonth() &&
+    da.getDate() === db.getDate()
+  );
 }
 
 const sortedCatalogEntries = computed(() => {
@@ -467,9 +519,16 @@ const sortedCatalogEntries = computed(() => {
   return [...suggested, ...rest];
 });
 
+// 弹窗列表文件名筛选（在推荐置顶排序之上再过滤）
+const matcherQuery = ref('');
+const filteredCatalogEntries = computed(() =>
+  sortedCatalogEntries.value.filter(entry => matchCatalogEntryName(entry, matcherQuery.value)),
+);
+
 async function openMatcher(replace?: RecordingFileInfo): Promise<void> {
   replaceTarget.value = replace ?? null;
   catalogSelected.value = null;
+  matcherQuery.value = '';
   matcherVisible.value = true;
   catalogLoading.value = true;
   try {
@@ -583,7 +642,10 @@ onBeforeUnmount(() => {
           <div class="md-list-header-main">
             <h2 class="md-list-title">直播切片</h2>
             <span class="md-list-count">
-              <span class="md-list-count-total">共 {{ sessions.length }} 场</span>
+              <span v-if="sessionsFilterActive" class="md-list-count-total">
+                {{ filteredSessions.length }} / {{ sessions.length }} 场
+              </span>
+              <span v-else class="md-list-count-total">共 {{ sessions.length }} 场</span>
             </span>
           </div>
           <div class="md-batch-actions">
@@ -596,24 +658,67 @@ onBeforeUnmount(() => {
             >
           </div>
         </header>
+        <div class="clip-list-filters">
+          <el-input
+            v-model="sessionQuery"
+            size="small"
+            class="clip-list-search"
+            placeholder="搜索标题/概要"
+            clearable
+            aria-label="搜索场次标题或概要"
+          />
+          <el-select
+            v-model="sessionMatchFilter"
+            size="small"
+            class="clip-list-match"
+            aria-label="按录播匹配状态筛选场次"
+          >
+            <template #prefix><span class="clip-filter-cap">匹配</span></template>
+            <el-option label="全部" value="all" />
+            <el-option label="未匹配录播" value="unmatched" />
+            <el-option label="已匹配" value="matched" />
+          </el-select>
+        </div>
         <div v-loading="sessionsLoading" class="md-list">
           <button
-            v-for="item in sessions"
+            v-for="item in filteredSessions"
             :key="item.live_session_id"
             class="md-row clip-session-row"
-            :class="{ 'is-selected': item.live_session_id === selectedSessionId }"
+            :class="{
+              'is-selected': item.live_session_id === selectedSessionId,
+              'is-unmatched': item.file_count === 0,
+            }"
             type="button"
             @click="onSelectSession(item.live_session_id)"
           >
             <span class="clip-session-main">
               <span class="clip-session-date">{{ sessionListDate(item.started_at_ms) }}</span>
-              <span class="clip-session-sub">{{ sessionListSub(item) }}</span>
+              <span class="clip-session-sub">
+                <span v-if="sessionTitleText(item)" class="clip-sub-seg">{{
+                  sessionTitleText(item)
+                }}</span>
+                <span v-if="item.file_count === 0" class="clip-sub-seg is-warning"
+                  >无匹配录播文件</span
+                >
+                <span v-if="sessionCountsText(item)" class="clip-sub-seg">{{
+                  sessionCountsText(item)
+                }}</span>
+              </span>
+              <span v-if="item.overview" class="clip-session-overview" :title="item.overview">{{
+                item.overview
+              }}</span>
             </span>
           </button>
           <div v-if="!sessionsLoading && sessions.length === 0" class="md-list-empty">
             还没有任何直播场次记录。文件名识别不了的录制文件（如自定义命名的 OBS
             录像）会自动读视频元数据里的录制时刻归场；读不到的在选中场次
             下方的「录播素材」里可人工指派。
+          </div>
+          <div
+            v-else-if="!sessionsLoading && sessions.length > 0 && filteredSessions.length === 0"
+            class="md-list-empty"
+          >
+            没有符合筛选条件的场次；换个关键字或清空状态筛选。
           </div>
         </div>
       </aside>
@@ -1023,13 +1128,21 @@ onBeforeUnmount(() => {
     >
       <p class="clip-matcher-hint">
         从录播目录里选一个视频对应到本场。按时间自动识别失败的文件都在这里，
-        标了推算的录制时间供判断；可能属于本场
+        标了推算的录制时间或文件名日期供判断；可能属于本场
         <template v-if="sortedCatalogEntries.some(isSuggestedCatalogEntry)">的排在最前面</template
         >。
       </p>
+      <el-input
+        v-model="matcherQuery"
+        size="small"
+        class="clip-matcher-filter"
+        placeholder="筛选文件名"
+        clearable
+        aria-label="按文件名筛选录播文件"
+      />
       <div v-loading="catalogLoading" class="clip-matcher-list">
         <div
-          v-for="entry in sortedCatalogEntries"
+          v-for="entry in filteredCatalogEntries"
           :key="entry.path"
           class="clip-matcher-row"
           :class="{
@@ -1048,6 +1161,9 @@ onBeforeUnmount(() => {
                 推算 {{ formatDateTimeCn(entry.inferred_start_ms) }} →
                 {{ formatTimeHM(entry.inferred_end_ms ?? 0) }}
               </template>
+              <template v-else-if="entry.filename_date_ms !== null">
+                文件名日期 {{ formatDateMD(entry.filename_date_ms) }}
+              </template>
               <template v-else>读不出录制时间</template>
               · {{ formatSize(entry.size_bytes) }}
               <template v-if="entry.matched_session_ids.length">
@@ -1059,6 +1175,14 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="!catalogLoading && catalogEntries.length === 0" class="clip-matcher-empty">
           录播目录里没有找到视频文件；确认录播目录配置正确后重试。
+        </div>
+        <div
+          v-else-if="
+            !catalogLoading && catalogEntries.length > 0 && filteredCatalogEntries.length === 0
+          "
+          class="clip-matcher-empty"
+        >
+          没有文件名命中「{{ matcherQuery }}」的文件；换个关键字或清空筛选。
         </div>
       </div>
       <el-form label-width="110px" class="clip-matcher-form" @submit.prevent>
@@ -1240,6 +1364,18 @@ onBeforeUnmount(() => {
   box-shadow: inset 3px 0 0 0 var(--md-accent);
 }
 
+/* 未匹配场次：主行日期前加警示圆点（副行的警示文字同色），与已匹配场次拉开视觉差 */
+.clip-session-row.is-unmatched .clip-session-date::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-warning);
+  margin-right: 6px;
+  vertical-align: 1px;
+}
+
 .clip-session-main {
   display: flex;
   flex-direction: column;
@@ -1263,6 +1399,48 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 副行分段：段与段之间补分隔点；警示段（无匹配录播文件）用警示色 */
+.clip-sub-seg.is-warning {
+  color: var(--color-warning);
+}
+
+.clip-sub-seg + .clip-sub-seg::before {
+  content: ' · ';
+  color: var(--text-secondary);
+}
+
+/* 模型写的场次概览：第三行弱化展示，悬停看全文 */
+.clip-session-overview {
+  font-size: 11px;
+  color: var(--text-placeholder);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 场次列表搜索与状态筛选（仿 LiveObserver 的 sessions-filters） */
+.clip-list-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-color-light);
+  flex-shrink: 0;
+}
+
+.clip-list-search {
+  width: 100%;
+}
+
+.clip-list-match {
+  width: 100%;
+}
+
+.clip-filter-cap {
+  font-size: 11px;
+  color: var(--text-placeholder);
 }
 
 .clip-section {
@@ -1380,6 +1558,10 @@ onBeforeUnmount(() => {
   font-size: 13px;
   line-height: 1.7;
   color: var(--el-text-color-secondary);
+}
+
+.clip-matcher-filter {
+  margin-bottom: 8px;
 }
 
 .clip-matcher-list {

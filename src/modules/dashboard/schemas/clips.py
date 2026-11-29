@@ -51,6 +51,10 @@ class CatalogEntryInfo(BaseModel):
     started_at_source: Optional[str] = Field(default=None, description="识别来源：filename/metadata/inferred/None")
     matched_session_ids: List[int] = Field(default_factory=list, description="自动匹配到的场次 ID")
     assigned_session_id: Optional[int] = Field(default=None, description="人工指派申报的场次 ID")
+    filename_date_ms: Optional[int] = Field(
+        default=None,
+        description="文件名裸日期线索（当日 00:00 毫秒；识别/推算不出时刻的文件才填，供推荐排序）",
+    )
 
 
 class ClippedSessionItem(BaseModel):
@@ -60,6 +64,7 @@ class ClippedSessionItem(BaseModel):
     started_at_ms: int = Field(..., description="开播时刻（Unix epoch 毫秒）")
     ended_at_ms: Optional[int] = Field(default=None, description="下播时刻；None 即进行中")
     title: str = Field(default="", description="场次标题")
+    overview: Optional[str] = Field(default=None, description="模型写的这场概览；None 即还没生成")
     file_count: int = Field(..., description="匹配到的录播文件数")
     pending_count: int = Field(default=0, description="待切片段数（状态为 suggested+confirmed 的段合计）")
     done_count: int = Field(default=0, description="已出片段数（状态为 done 的段）")

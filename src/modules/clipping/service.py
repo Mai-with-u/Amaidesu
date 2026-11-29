@@ -36,6 +36,7 @@ from src.modules.clipping.recording_matcher import (
     RecordingFile,
     RecordingScan,
     SessionWindow,
+    extract_filename_date,
     file_covers_session_start,
     match_files_to_sessions,
     parse_any_recording_filename,
@@ -105,6 +106,9 @@ class CatalogEntry:
     matched_session_ids: List[int]
     # 人工指派申报的场次（无人工指派为 None）
     assigned_session_id: Optional[int]
+    # 文件名裸日期线索（extract_filename_date 的结果；识别/推算不出时刻的文件
+    # 才填）——匹配弹窗推荐排序与预填用，不参与自动归属
+    filename_date_ms: Optional[int] = None
 
 
 # 下播自动选段排队等本场记忆整理跑完的上限与轮询间隔（秒）：切片排在下播整理之后，避免抢占同一模型配额
@@ -135,6 +139,8 @@ class RecordedSessionInfo:
     file_count: int
     pending_count: int = 0
     done_count: int = 0
+    # 模型写的这场概览（live_sessions.overview；None 即还没生成）
+    overview: Optional[str] = None
 
 
 class ClippingService:
@@ -544,6 +550,7 @@ class ClippingService:
                     started_at_ms=window.started_at_ms,
                     ended_at_ms=window.ended_at_ms,
                     title=session.title if session is not None else "",
+                    overview=session.overview if session is not None else None,
                     file_count=count,
                     pending_count=counts.get("suggested", 0) + counts.get("confirmed", 0),
                     done_count=counts.get("done", 0),
@@ -623,6 +630,11 @@ class ClippingService:
             mtime_ms = int(stat.st_mtime * 1000)
             inferred_start = mtime_ms - int(duration_s * 1000) if duration_s is not None else None
             assigned_session = assigned.get(str(path))
+            filename_date_ms: Optional[int] = None
+            if parsed is None:
+                clue_date = extract_filename_date(path.name)
+                if clue_date is not None:
+                    filename_date_ms = int(clue_date.timestamp() * 1000)
             entries.append(
                 CatalogEntry(
                     path=path,
@@ -638,6 +650,7 @@ class ClippingService:
                         sid for sid, files in matched.items() if any(f.path == path for f in files)
                     ),
                     assigned_session_id=assigned_session,
+                    filename_date_ms=filename_date_ms,
                 )
             )
         entries.sort(key=lambda e: e.mtime_ms, reverse=True)

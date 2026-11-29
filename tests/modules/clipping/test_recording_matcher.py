@@ -8,6 +8,7 @@ from pathlib import Path
 from src.modules.clipping.recording_matcher import (
     RecordingFile,
     SessionWindow,
+    extract_filename_date,
     match_files_to_sessions,
     parse_recording_filename,
     scan_recording_dir,
@@ -124,3 +125,18 @@ def test_match_no_candidates_leaves_file_out() -> None:
     file = RecordingFile(path=Path("x.flv"), room_id="1", started_at_ms=10**12, title="t")
     session = SessionWindow(live_session_id=1, started_at_ms=10**12 + 3600 * 1000, ended_at_ms=10**12 + 7200 * 1000)
     assert match_files_to_sessions([file], [session]) == {}
+
+
+def test_extract_filename_date_clue() -> None:
+    # 手工改名/导出文件名里的裸日期：分隔符带空格、带切片序号后缀等形态都取到
+    assert extract_filename_date("Maicraft直播- 20261122-刷石英机.mp4") == datetime(2026, 11, 22)
+    assert extract_filename_date("Maicraft直播-20261120-制作刷石机和守卫村庄_切片000005-003630.mp4") == datetime(
+        2026, 11, 20
+    )
+    # 录播姬形态里房间号段像日期但不合法（1229-09-73）→ 跳过，取后面的合法日期段
+    assert extract_filename_date("录制-12290973-20261117-212000-638-测试.mp4") == datetime(2026, 11, 17)
+    # 全是非法日期 / 没有 8 位数字段 → None
+    assert extract_filename_date("直播-20261332-烤海带.mp4") is None
+    assert extract_filename_date("手工改名.mp4") is None
+    # 已知误判面：形如日期的房间号/编号会被当日期（只影响推荐排序，人工确认兜底）
+    assert extract_filename_date("编号20240115备份.mp4") == datetime(2024, 1, 15)

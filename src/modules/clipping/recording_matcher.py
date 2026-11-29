@@ -11,6 +11,10 @@
 两种都解析不出来的文件（手工改名归档等）单独返回，供 WebUI 手动查看。
 一场直播可能对应多个文件（断流重录、分段各带自己的开始时刻），匹配结果
 按场次聚合、按开始时刻排序；切割时的文件内偏移 = 段时刻 − 文件开始时刻。
+
+对解析不了的文件还有一层日期线索兜底（``extract_filename_date``）：从
+文件名里提取裸日期（如手工命名的"直播-20261122-刷石英机.mp4"）。日期
+定位不到时刻，只供匹配弹窗做推荐排序与预填，不参与自动归属。
 """
 
 from __future__ import annotations
@@ -36,6 +40,9 @@ _GENERIC_NAME_RE = re.compile(
     r"^(?P<date>\d{4}[-._]\d{2}[-._]\d{2})[ _-](?P<time>\d{2}[-._]\d{2}[-._]\d{2})"
     r"(?:[ ._-]\((?P<part>\d+)\))?\.(?P<ext>flv|mp4|mkv|mov|ts|avi)$"
 )
+
+# 裸日期线索：夹在非数字边界里的 8 位数字段（手工改名/导出文件名里的日期）
+_FILENAME_DATE_RE = re.compile(r"(?<!\d)(\d{8})(?!\d)")
 
 # 文件开始时刻允许早于开播的余量（录制软件可能在开播信号前后一点启动）
 _SESSION_MATCH_MARGIN_MS = 10 * 60 * 1000
@@ -128,6 +135,23 @@ def parse_generic_recording_filename(name: str) -> Optional[RecordingFile]:
 def parse_any_recording_filename(name: str) -> Optional[RecordingFile]:
     """依次尝试录播姬命名与通用日期时间命名，都失败返回 None。"""
     return parse_recording_filename(name) or parse_generic_recording_filename(name)
+
+
+def extract_filename_date(name: str) -> Optional[datetime]:
+    """从文件名提取裸日期线索（当日 00:00，本地时区）；找不到合法日期返回 None。
+
+    兜底层：前两种完整命名都解析失败时（手工改名/导出的文件名）使用。逐段
+    尝试夹在非数字边界里的 8 位数字段，取第一个能按 ``%Y%m%d`` 校验通过的
+    （13 月 32 日之类非法日期拒绝）。已知误判面：形如日期的房间号/编号（如
+    20240115）会被当日期——日期线索只进匹配弹窗的推荐排序与预填，人工确认
+    兜底，不影响自动归属。
+    """
+    for match in _FILENAME_DATE_RE.finditer(name):
+        try:
+            return datetime.strptime(match.group(1), "%Y%m%d")
+        except ValueError:
+            continue
+    return None
 
 
 def scan_recording_dir(root: Path, *, exclude_dirs: Sequence[Path] = ()) -> RecordingScan:

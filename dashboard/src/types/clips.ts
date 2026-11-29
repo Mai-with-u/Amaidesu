@@ -64,6 +64,8 @@ export interface CatalogEntryInfo {
   started_at_source: string | null;
   matched_session_ids: number[];
   assigned_session_id: number | null;
+  /** 文件名裸日期线索（当日 00:00 毫秒；识别/推算不出时刻的文件才填，供推荐排序） */
+  filename_date_ms: number | null;
 }
 
 /** 切片页场次列表一行 */
@@ -72,6 +74,8 @@ export interface ClippedSessionItem {
   started_at_ms: number;
   ended_at_ms: number | null;
   title: string;
+  /** 模型写的这场概览；null 即还没生成 */
+  overview: string | null;
   file_count: number;
   /** 待切片段数（状态为 suggested+confirmed 的段合计） */
   pending_count: number;

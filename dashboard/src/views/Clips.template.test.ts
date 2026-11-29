@@ -120,6 +120,52 @@ describe('核对工作流与播放器接线', () => {
     expect(sfcSource).toContain('openMatcher(file)'); // 行内「替换」进选择器
     expect(sfcSource).toMatch(/replaceTarget\.value = replace \?\? null/);
   });
+
+  it('弹窗列表带文件名筛选框，空结果与目录空态分开提示', () => {
+    expect(sfcSource).toContain('aria-label="按文件名筛选录播文件"');
+    expect(sfcSource).toContain('v-for="entry in filteredCatalogEntries"');
+    expect(sfcSource).toMatch(/const filteredCatalogEntries = computed/);
+    expect(sfcSource).toContain('没有文件名命中');
+  });
+
+  it('只有日期线索的文件标文件名日期，并按同日推荐置顶', () => {
+    expect(sfcSource).toContain('文件名日期');
+    expect(sfcSource).toContain('entry.filename_date_ms === null');
+    // 日期线索只做推荐判定，不做时间窗判断（预填链路不变）
+    expect(sfcSource).toMatch(/sameLocalDay\(entry\.filename_date_ms, sessionStart\)/);
+  });
+});
+
+describe('场次列表筛选与状态区分', () => {
+  it('列表头下有搜索框与匹配状态筛选，列表渲染过滤结果', () => {
+    expect(sfcSource).toContain('aria-label="搜索场次标题或概要"');
+    expect(sfcSource).toContain('aria-label="按录播匹配状态筛选场次"');
+    expect(sfcSource).toContain('v-for="item in filteredSessions"');
+    expect(sfcSource).toMatch(/const filteredSessions = computed/);
+    expect(sfcSource).toContain('value="unmatched"');
+    expect(sfcSource).toContain('value="matched"');
+  });
+
+  it('未匹配场次有 is-unmatched 标记：警示圆点与警示色文字', () => {
+    expect(sfcSource).toContain("'is-unmatched': item.file_count === 0");
+    const css = sfcSource.slice(sfcSource.indexOf('<style scoped>'));
+    expect(css).toMatch(/\.clip-session-row\.is-unmatched \.clip-session-date::before/);
+    expect(css).toMatch(/\.clip-sub-seg\.is-warning \{[\s\S]*?var\(--color-warning\)/);
+    expect(sfcSource).toContain('class="clip-sub-seg is-warning"');
+  });
+
+  it('场次概要独立成行弱化展示，悬停可看全文', () => {
+    expect(sfcSource).toContain(
+      'v-if="item.overview" class="clip-session-overview" :title="item.overview"',
+    );
+    const css = sfcSource.slice(sfcSource.indexOf('<style scoped>'));
+    expect(css).toMatch(/\.clip-session-overview \{[\s\S]*?text-overflow: ellipsis/);
+  });
+
+  it('筛选生效时头部计数改 X / N 形态，筛选无结果给独立空态', () => {
+    expect(sfcSource).toMatch(/v-if="sessionsFilterActive"/);
+    expect(sfcSource).toContain('没有符合筛选条件的场次');
+  });
 });
 
 describe('播放器空态与页头细节', () => {

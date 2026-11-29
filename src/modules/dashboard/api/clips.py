@@ -158,6 +158,7 @@ async def list_sessions(service: ClippingDep, limit: int = 100) -> ClippedSessio
                 started_at_ms=info.started_at_ms,
                 ended_at_ms=info.ended_at_ms,
                 title=info.title or "",
+                overview=info.overview,
                 file_count=info.file_count,
                 pending_count=info.pending_count,
                 done_count=info.done_count,
@@ -207,6 +208,7 @@ async def recordings_catalog(service: ClippingDep) -> List[CatalogEntryInfo]:
             started_at_source=entry.started_at_source,
             matched_session_ids=entry.matched_session_ids,
             assigned_session_id=entry.assigned_session_id,
+            filename_date_ms=entry.filename_date_ms,
         )
         for entry in entries
     ]
