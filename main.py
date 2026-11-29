@@ -1246,6 +1246,8 @@ async def _assemble_app_components(
             sim_repo=database.sim,
             # 切片运行期装配工厂需要完整库门面（多仓储同源）
             database=database,
+            # MaiGO 跨端记忆同步桥：控制台同步页与健康墙的数据源
+            maigo_bridge=maigo_bridge,
             # 观众画像仓储：/api/v1/memory/* 管理接口与主播 Agent 共用同一张表
             # 观众身份人工处理：待确认页、合并与取消关联
             viewer_identity_repo=database.viewer_identity,
@@ -1704,6 +1706,7 @@ async def _start_dashboard(
     avatar_tracking: Optional[TrackingRuntime] = None,
     sim_repo=None,
     clipping_service=None,
+    maigo_bridge: Optional[MaiGOBridge] = None,
     database=None,
     instance_lock: Optional[SingleInstanceLock] = None,
 ):
@@ -1758,6 +1761,8 @@ async def _start_dashboard(
             # 直播切片编排（WebUI 切片页的业务面；未启用为 None，端点 503）
             clipping_service=clipping_service,
             clipping_factory=_assemble_clipping,
+            # MaiGO 跨端记忆同步桥（「Maigo 同步」页与健康墙 maigo 域的数据源；未启用为 None）
+            maigo_bridge=maigo_bridge,
             prompt_manager=get_prompt_manager(),
             log_streamer=log_streamer,
             simulator_service=simulator_service,

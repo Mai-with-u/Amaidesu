@@ -111,6 +111,12 @@ const router = createRouter({
       component: () => import('@/views/Widgets.vue'),
     },
     {
+      // Maigo 同步（跨端共享记忆服务的连接态 / 本场同步 / 回填进度与欠账观测）
+      path: '/maigo-sync',
+      name: 'maigo-sync',
+      component: () => import('@/views/MaigoSync.vue'),
+    },
+    {
       // 弹幕嵌入页（给 OBS/直播姬浏览器源嵌的全屏透明页，不在壳内导航）
       path: '/widget/danmaku',
       name: 'danmaku',

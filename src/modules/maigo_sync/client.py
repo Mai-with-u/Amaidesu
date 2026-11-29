@@ -76,6 +76,8 @@ class MaiGOClient(Protocol):
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]: ...
 
+    async def list_branches(self) -> Dict[str, Any]: ...
+
     async def close(self) -> None: ...
 
 
@@ -112,6 +114,11 @@ class HttpMaiGOClient:
         self._heavy_write_timeout = aiohttp.ClientTimeout(total=self._heavy_write_timeout_ms / 1000.0)
         self._session_factory = session_factory
         self._session: Optional[Any] = None
+
+    @property
+    def base_url(self) -> str:
+        """服务端根地址（观测面展示用；无协议语义）。"""
+        return self._base_url
 
     @property
     def timeout_ms(self) -> int:
@@ -403,6 +410,20 @@ class HttpMaiGOClient:
                         event_name = line[6:].strip() or "message"
                     elif line.startswith("data:"):
                         data_lines.append(line[5:].lstrip())
+
+    async def list_branches(self, *, timeout_ms: Optional[int] = None) -> Dict[str, Any]:
+        """查询 MaiGO 各接入分支在线态与近期签出场次（供观测面展示，保持短超时）。"""
+        session = await self._get_session()
+        req_timeout = self._resolve_timeout(timeout_ms=timeout_ms, default_timeout=self._timeout)
+        target = f"{self._base_url}/api/v1/dashboard/branches"
+        async with session.get(target, headers=self._headers, timeout=req_timeout) as response:
+            if response.status >= 300:
+                detail = (await response.text())[:300]
+                if 400 <= response.status < 500:
+                    raise MaiGORejected(f"HTTP {response.status}: {detail}")
+                raise RuntimeError(f"HTTP {response.status}: {detail}")
+            data = await response.json()
+            return dict(data) if isinstance(data, dict) else {}
 
     async def close(self) -> None:
         """关闭底层 HTTP 会话连接池（幂等）。"""

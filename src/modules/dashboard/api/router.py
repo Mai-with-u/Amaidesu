@@ -20,6 +20,7 @@ from src.modules.dashboard.api import (
     ledger,
     llm,
     logs,
+    maigo_sync,
     players,
     review,
     rundown,
@@ -82,6 +83,9 @@ def create_app() -> FastAPI:
 
     # 后台任务可见性（底栏任务条刷新恢复：进行中任务清单；实时变化走 background.task.changed 推送）
     app.include_router(background.router, prefix="/api/v1/background-tasks", tags=["BackgroundTasks"])
+
+    # MaiGO 同步观测（「Maigo 同步」页数据源：桥接器运行态 / 回填进度 / 待补推欠账 / 分支在线态）
+    app.include_router(maigo_sync.router, prefix="/api/v1/maigo-sync", tags=["MaigoSync"])
 
     # 观众统计只读端点（viewers 表最小消费面）
     app.include_router(viewers.router, prefix="/api/v1/viewers", tags=["Viewers"])

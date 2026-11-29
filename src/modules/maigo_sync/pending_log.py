@@ -731,12 +731,33 @@ class PendingCheckinLog:
         """是否已配置磁盘落盘路径。"""
         return self._path is not None
 
-    def append(self, checkout_id: str, payload: Dict[str, Any]) -> None:
-        """向队尾追加一条待补推签入记录（处理半行结尾并创建父目录）。"""
+    def append(
+        self,
+        checkout_id: str,
+        payload: Dict[str, Any],
+        *,
+        live_session_id: int = 0,
+        title: str = "",
+        failed_at_ms: int = 0,
+        error_text: str = "",
+    ) -> None:
+        """向队尾追加一条待补推签入记录（处理半行结尾并创建父目录）。
+
+        失败上下文（场次号、标题、失败时刻与原因摘要）随行落盘供观测面展示；
+        旧版本写入的行没有这些键，读取方按键缺省容忍。
+        """
         if self._path is None:
             return
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        line = json.dumps({"checkout_id": checkout_id, "payload": payload}, ensure_ascii=False) + "\n"
+        record: Dict[str, Any] = {
+            "checkout_id": checkout_id,
+            "payload": payload,
+            "live_session_id": int(live_session_id),
+            "title": title,
+            "failed_at_ms": int(failed_at_ms),
+            "error_text": " ".join(str(error_text or "").split())[:300],
+        }
+        line = json.dumps(record, ensure_ascii=False) + "\n"
         with self._path.open("a+b") as handle:
             handle.seek(0, os.SEEK_END)
             if handle.tell() > 0:

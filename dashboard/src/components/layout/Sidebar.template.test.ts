@@ -11,7 +11,8 @@
 // 分组语义：直播中 = 直播现场的操作台；档案与复盘 = 积累下来的记录（场次
 // 管理 / 场次复盘 / 记忆账本 / 观众名单）；系统组件 = 组件注册与启停；运行
 // 记录 = 系统跑出来的痕迹；调试 = 把自己系统调到预期状态的手段（基础设施直测、
-// 形象链路排查与调参、注入模拟观众）；外部集成 = 对外输出页（OBS 嵌入页）。
+// 形象链路排查与调参、注入模拟观众）；外部集成 = 对外输出页与外部服务页
+// （OBS 嵌入页、Maigo 同步）。
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -77,7 +78,7 @@ describe('侧边栏导航信息架构', () => {
 
   it('调试组收齐把自己系统调到预期状态的手段', () => {
     expect(groupEntries().get('调试')).toEqual(['/debug', '/avatar-tuning', '/simulator']);
-    expect(groupEntries().get('外部集成')).toEqual(['/widgets']);
+    expect(groupEntries().get('外部集成')).toEqual(['/widgets', '/maigo-sync']);
   });
 
   it('条目路由与显示名按既定顺序成对出现', () => {
@@ -102,6 +103,7 @@ describe('侧边栏导航信息架构', () => {
       { path: '/avatar-tuning', label: '形象调校' },
       { path: '/simulator', label: '观众模拟器' },
       { path: '/widgets', label: '小部件' },
+      { path: '/maigo-sync', label: 'Maigo 同步' },
       { path: '/settings', label: '设置' },
     ]);
   });

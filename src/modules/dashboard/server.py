@@ -156,6 +156,7 @@ class DashboardServer:
         avatar_tracking: Optional[Any] = None,
         clipping_service: Optional[Any] = None,
         clipping_factory: Optional[Any] = None,
+        maigo_bridge: Optional[Any] = None,
         shutdown_timeout_s: float = 30.0,
         exit_func: Optional[Callable[[int], None]] = None,
         shutdown_journal: Optional[ShutdownJournal] = None,
@@ -267,6 +268,8 @@ class DashboardServer:
         self.clipping_service = clipping_service
         # 运行期装配工厂：切片页保存配置后免重启重建 ClippingService（依赖与启动期同源）
         self.clipping_factory = clipping_factory
+        # MaiGO 跨端记忆同步桥（[maigo_sync] 未启用时 None，「Maigo 同步」页端点按未启用降级）
+        self.maigo_bridge = maigo_bridge
         # 注入诊断落盘器让场次回看事件侧能读到 logs/events 诊断流；
         # 未注入（极简启动/测试）时回看事件侧只有内存环形缓冲
         self.diagnostics_writer = diagnostics_writer

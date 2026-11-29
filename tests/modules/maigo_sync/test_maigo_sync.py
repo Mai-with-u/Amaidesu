@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
@@ -103,6 +104,8 @@ class _StubMaiGOClient:
         self.fail_knowledge_error: Optional[Exception] = None
         self._world_archive_count: int = 0
         self.checkin_error: Exception = RuntimeError("MaiGO 离线")
+        self.base_url: str = ""
+        self.branches_response: Dict[str, Any] = {"branches": [], "recent_sessions": []}
         self.closed = False
 
     async def checkout(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -219,6 +222,9 @@ class _StubMaiGOClient:
             }
         )
         return dict(self.recall_response)
+
+    async def list_branches(self) -> Dict[str, Any]:
+        return dict(self.branches_response)
 
     async def close(self) -> None:
         self.closed = True
@@ -1526,3 +1532,202 @@ async def test_backfill_l1_and_world_records_persist_cursor_per_batch(tmp_path: 
     world_idem = [rec["idempotency_key"] for rec in world_recs]
     assert len(world_idem) == 3 and len(set(world_idem)) == 3
     assert await backfiller.run() == 0
+
+
+async def test_observation_snapshot_pending_checkins_and_remote_overview(tmp_path: Path) -> None:
+    """观测面接缝：快照反映签出/话头/便条/心跳状态，待补推记录带失败上下文，分支查询可透传。"""
+    pending_path = tmp_path / "maigo_checkin_pending.jsonl"
+    bus = EventBus()
+    client = _StubMaiGOClient()
+    bridge = MaiGOBridge(
+        event_bus=bus,
+        client=client,
+        pending_log_path=pending_path,
+        retry_delays_ms=(),
+        clock_ms=lambda: 5_000,
+    )
+    bridge.setup()
+    try:
+        # 未开播快照：基线值；替身未暴露 base_url 时按缺席降级为空串
+        snap = bridge.snapshot()
+        assert snap["live"] is False and snap["live_session_id"] is None
+        assert snap["checkout_id"] == "" and snap["checkout_failed_sessions"] == []
+        assert snap["base_url"] == ""
+        assert snap["last_heartbeat_ok_ms"] == 0 and snap["last_error"] == ""
+
+        # 签出失败场次进入快照的降级名单
+        client.fail_checkout = ConnectionError("offline")
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=71, kind=SESSION_KIND_LIVE, started_at_ms=1_000),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        snap = bridge.snapshot()
+        assert snap["live"] is False and snap["checkout_failed_sessions"] == [71]
+
+        # 正常签出：话头卡计数、选用计数、心跳成功时刻与循环存活可见
+        client.fail_checkout = None
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=72, kind=SESSION_KIND_LIVE, title="观测场", started_at_ms=2_000),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        bridge.mark_card_used(-21)
+        assert await bridge.flush_heartbeat() is True
+        snap = bridge.snapshot()
+        assert snap["live"] is True and snap["live_session_id"] == 72
+        assert snap["session_title"] == "观测场" and snap["checkout_id"] == "chk-101"
+        assert snap["topic_cards"] == {"total": 1, "used": 1}
+        assert snap["consumed_seed_count"] == 1 and snap["pending_seed_count"] == 0
+        assert snap["last_heartbeat_ok_ms"] == 5_000
+        assert snap["heartbeat_loop_alive"] is True
+        assert snap["sse_loop_alive"] is False  # 替身未实现 SSE 流
+
+        # 副屏便条：随心跳拉回后进入未结案清单（未绑定投递回调时保持 pending）
+        client.pending_signals = [
+            {
+                "id": 33,
+                "kind": "action",
+                "requester": "羊羊",
+                "content": "帮我看看机器",
+                "status": "pending",
+                "created_at_ms": 4_000,
+            }
+        ]
+        assert await bridge.flush_heartbeat() is True
+        signals = bridge.snapshot()["open_signals"]
+        assert len(signals) == 1
+        assert signals[0] == {
+            "signal_id": 33,
+            "kind": "action",
+            "requester": "羊羊",
+            "content": "帮我看看机器",
+            "status": "pending",
+            "reply_back": True,
+            "reply_note": "",
+            "created_at_ms": 4_000,
+        }
+
+        # 分支查询透传服务端列表
+        client.branches_response = {
+            "branches": [
+                {"branch_id": "amaidesu", "mode": "streaming", "status": "online", "detail": {}, "last_seen_ms": 4_500},
+            ],
+            "recent_sessions": [
+                {
+                    "branch_id": "amaidesu",
+                    "external_session_id": "72",
+                    "title": "观测场",
+                    "active": True,
+                    "started_at_ms": 2_000,
+                    "last_heartbeat_ms": 4_900,
+                    "ended_at_ms": None,
+                }
+            ],
+        }
+        overview = await bridge.remote_overview()
+        assert overview["ok"] is True
+        assert overview["branches"][0]["branch_id"] == "amaidesu"
+        assert overview["recent_sessions"][0]["active"] is True
+
+        # 签入重试用尽 → 待补推记录带场次号、标题、失败时刻与原因摘要
+        client.fail_checkin_times = 1
+        await bus.emit(
+            CoreEvents.LIVE_ENDED,
+            LiveEndedPayload(live_session_id=72, kind=SESSION_KIND_LIVE, ended_at_ms=3_000),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        assert await bridge.push_settled_session(72) is False
+        rows = await bridge.pending_checkins()
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["checkout_id"] == "chk-101"
+        assert row["live_session_id"] == 72 and row["title"] == "观测场"
+        assert row["failed_at_ms"] == 5_000
+        assert "RuntimeError" in row["error_text"]
+        # 待签入场次从快照可见（已出 _sessions 前依赖落盘，此处已落盘故为空）
+        assert bridge.snapshot()["sessions_pending_checkin"] == []
+    finally:
+        await bridge.stop()
+    assert client.closed is True
+
+
+async def test_remote_overview_degrades_without_branch_support() -> None:
+    """客户端未实现分支查询时观测面降级为不可达，不向 HTTP 层抛错。"""
+    bridge = MaiGOBridge(event_bus=EventBus(), client=SimpleNamespace(), retry_delays_ms=())
+    try:
+        overview = await bridge.remote_overview()
+        assert overview["ok"] is False and "未实现" in overview["error"]
+        assert overview["branches"] == [] and overview["recent_sessions"] == []
+    finally:
+        await bridge.stop()
+
+
+async def test_backfill_runtime_snapshot_and_completed_counts(tmp_path: Path) -> None:
+    """回填观测：运行态收尾干净、总量与断点计数可见；无待送内容时同样正常收尾。"""
+    client = _StubMaiGOClient()
+    # 库文件不存在：collect 扫不到待送内容，走完整收尾分支
+    idle_backfiller = StartupHistoryBackfiller(
+        db_path=tmp_path / "missing.db",
+        state_path=tmp_path / "idle_state.json",
+        client=client,
+        since_days=30,
+        batch_interval_ms=0,
+        clock_ms=lambda: 9_000,
+    )
+    assert await idle_backfiller.run() == 0
+    idle_rt = idle_backfiller.runtime_snapshot()
+    assert idle_rt["running"] is False and idle_rt["finished_at_ms"] == 9_000
+    assert idle_rt["l1_entries_total"] == 0 and idle_rt["sent_total"] == 0
+    idle_counts = await idle_backfiller.completed_counts()
+    assert idle_counts["sessions"] == 0 and idle_counts["updated_at_ms"] == 0
+
+    # 播种一场带档案行的正式场，回填后总量与断点计数对得上
+    db_file = tmp_path / "hist.db"
+    db = SQLiteDatabase(db_file)
+    await db.initialize()
+    try:
+        sid = await db.sessions.insert_live_session(
+            stream_id="live-obs", platform="bilibili", kind=SESSION_KIND_LIVE, started_at_ms=1_000, title="回填观测场"
+        )
+        chat_id = await db.chat.insert_live_chat(
+            live_session_id=sid,
+            timestamp_ms=1_500,
+            sender_role="assistant",
+            content="今晚在海岸边把新灯塔点亮啦",
+            message_type="speech",
+        )
+        await db.archive.insert_line(
+            live_session_id=sid,
+            text="在MC海岸边建成了新灯塔",
+            quote="今晚在海岸边把新灯塔点亮啦",
+            evidence_chat_id=chat_id,
+            game="minecraft",
+            save_id="save-obs-1",
+            save_name="观测档",
+            highlight=False,
+        )
+    finally:
+        await db.close()
+
+    backfiller = StartupHistoryBackfiller(
+        db_path=db_file,
+        state_path=tmp_path / "backfill_state.json",
+        client=client,
+        since_days=30,
+        batch_interval_ms=0,
+        clock_ms=lambda: 9_000,
+    )
+    sent = await backfiller.run()
+    assert sent > 0
+    rt = backfiller.runtime_snapshot()
+    assert rt["running"] is False and rt["finished_at_ms"] == 9_000
+    assert rt["started_at_ms"] == 9_000
+    assert rt["l1_entries_total"] >= 1 and rt["l0_sessions_total"] == 1
+    assert rt["last_error"] == ""
+    counts = await backfiller.completed_counts()
+    assert counts["sessions"] == 1 and counts["archive_sessions"] == 1
+    assert counts["updated_at_ms"] == 9_000

@@ -179,6 +179,8 @@ class MaiGOBridge:
         self._current_activity: str = ""
         self._recent_highlights: List[str] = []
         self._last_live_push_ms: int = 0
+        # 观测面用：最近一次成功心跳的时刻（0 = 本次签出后从未成功过）
+        self._last_heartbeat_ok_ms: int = 0
 
     @property
     def expose_tools(self) -> bool:
@@ -222,6 +224,114 @@ class MaiGOBridge:
     def is_live(self) -> bool:
         """当前是否处于已签出的正式开播状态。"""
         return self._active_state() is not None
+
+    def snapshot(self) -> Dict[str, Any]:
+        """只读快照：本场签出状态、心跳健康、话头与便条计数（观测页轮询读，不做网络 I/O）。"""
+        state = self._active_state()
+        used_cards = sum(1 for card in (state.topic_cards if state else ()) if card.consumed)
+        return {
+            "branch_id": self._branch_id,
+            "base_url": str(getattr(self._client, "base_url", "") or ""),
+            "live": state is not None,
+            "live_session_id": state.live_session_id if state else None,
+            "session_title": state.title if state else "",
+            "segment_title": state.segment_title if state else "",
+            "started_at_ms": state.started_at_ms if state else None,
+            "save_id": state.save_id if state else None,
+            "checkout_id": state.checkout_id if state else "",
+            "brief_etag": state.brief_etag if state else "",
+            "checkout_failed_sessions": sorted(self._failed_checkout_sessions),
+            "topic_cards": {
+                "total": len(state.topic_cards) if state else 0,
+                "used": used_cards,
+            },
+            "consumed_seed_count": len(self._all_consumed_seed_ids),
+            "pending_seed_count": len(self._pending_consumed_seed_ids),
+            "open_signals": [
+                {
+                    "signal_id": sig.id,
+                    "kind": sig.kind,
+                    "requester": sig.requester,
+                    "content": sig.content,
+                    "status": sig.status,
+                    "reply_back": sig.reply_back,
+                    "reply_note": sig.reply_note,
+                    "created_at_ms": sig.created_at_ms,
+                }
+                for sig in self.open_live_signals()
+            ],
+            "heartbeat_interval_ms": self._heartbeat_interval_ms,
+            "heartbeat_loop_alive": self._heartbeat_task is not None and not self._heartbeat_task.done(),
+            "sse_loop_alive": self._sse_task is not None and not self._sse_task.done(),
+            "last_heartbeat_ok_ms": self._last_heartbeat_ok_ms,
+            "last_error": self._last_error_text,
+            "sessions_pending_checkin": [
+                {
+                    "live_session_id": item.live_session_id,
+                    "title": item.title,
+                    "started_at_ms": item.started_at_ms,
+                    "ended_at_ms": item.ended_at_ms,
+                    "discarded": item.discarded,
+                }
+                for item in self._sessions.values()
+                if not item.checked_in
+            ],
+        }
+
+    async def backfill_status(self) -> Dict[str, Any]:
+        """历史回填观测：运行态（本轮回填跑到哪）+ 落盘断点计数；回填器未装配时按缺席降级。"""
+        backfiller = self._backfiller
+        if backfiller is None:
+            return {"available": False}
+        runtime = backfiller.runtime_snapshot()
+        completed = await backfiller.completed_counts()
+        return {"available": True, **runtime, "completed": completed}
+
+    async def pending_checkins(self) -> List[Dict[str, Any]]:
+        """读取待补推队列（签入重试用尽后落盘的欠账），返回带失败上下文的摘要行。"""
+        if not self._pending_log.enabled:
+            return []
+        async with self._file_lock:
+            records = await asyncio.to_thread(self._pending_log.read_all)
+        items: List[Dict[str, Any]] = []
+        for item in records:
+            payload = item.get("payload")
+            payload = payload if isinstance(payload, dict) else {}
+            items.append(
+                {
+                    "checkout_id": str(item.get("checkout_id") or ""),
+                    "live_session_id": int(item.get("live_session_id") or 0),
+                    "title": str(item.get("title") or ""),
+                    "failed_at_ms": int(item.get("failed_at_ms") or 0),
+                    "error_text": str(item.get("error_text") or ""),
+                    "overview_head": " ".join(str(payload.get("overview") or "").split())[:200],
+                    "archive_line_count": len(payload.get("archive_lines") or []),
+                    "record_count": len(payload.get("archive_records") or []),
+                    "promise_count": len(payload.get("promises") or []),
+                    "interaction_count": len(payload.get("interactions") or []),
+                    "social_fact_count": len(payload.get("social_facts") or []),
+                    "discarded": bool(payload.get("discarded")),
+                }
+            )
+        return items
+
+    async def remote_overview(self) -> Dict[str, Any]:
+        """查询 MaiGO 服务端各接入分支在线态与近期签出场次；查询失败按 unreachable 降级。"""
+        list_fn = getattr(self._client, "list_branches", None)
+        if not callable(list_fn):
+            return {"ok": False, "error": "MaiGO 客户端未实现分支查询接口", "branches": [], "recent_sessions": []}
+        try:
+            raw = await list_fn()
+        except Exception as exc:  # noqa: BLE001 - 服务端离线/超时是观测页的常态输入，不抛给 HTTP 层
+            return {"ok": False, "error": _format_exc(exc), "branches": [], "recent_sessions": []}
+        branches = raw.get("branches") if isinstance(raw, dict) else None
+        recent = raw.get("recent_sessions") if isinstance(raw, dict) else None
+        return {
+            "ok": True,
+            "error": "",
+            "branches": [item for item in (branches or ()) if isinstance(item, dict)],
+            "recent_sessions": [item for item in (recent or ()) if isinstance(item, dict)],
+        }
 
     def setup(self) -> None:
         """挂载总线订阅（仅接线订阅，不在装配期发起网络请求）。"""
@@ -320,6 +430,7 @@ class MaiGOBridge:
             self._recent_highlights.clear()
             self._last_live_push_ms = 0
             self._last_error_text = ""
+            self._last_heartbeat_ok_ms = 0
             self._start_heartbeat()
             self._start_sse()
             logger.info(
@@ -440,6 +551,7 @@ class MaiGOBridge:
             sent = set(pending_seeds)
             self._pending_consumed_seed_ids = [s for s in self._pending_consumed_seed_ids if s not in sent]
         self._last_error_text = ""
+        self._last_heartbeat_ok_ms = int(self._clock_ms())
         if isinstance(resp, dict):
             raw_signals = resp.get("pending_signals")
             if isinstance(raw_signals, list) and raw_signals:
@@ -1027,6 +1139,7 @@ class MaiGOBridge:
             logger.debug(f"{prefix}（同因）: {msg}")
 
     async def _submit_checkin(self, state: _SessionCheckoutState, payload: Dict[str, Any]) -> bool:
+        last_error_text = ""
         for delay_ms in (0, *self._retry_delays_ms):
             if delay_ms > 0:
                 await asyncio.sleep(delay_ms / 1000)
@@ -1041,14 +1154,23 @@ class MaiGOBridge:
                 state.checked_in = True
                 return False
             except Exception as exc:  # noqa: BLE001 - 暂时失败继续下一档退避，最后落盘待补推
-                logger.warning(f"MaiGO 下播签入失败（checkout={state.checkout_id}）: {_format_exc(exc)}")
+                last_error_text = _format_exc(exc)
+                logger.warning(f"MaiGO 下播签入失败（checkout={state.checkout_id}）: {last_error_text}")
 
         state.checked_in = True
         self._sessions.pop(state.live_session_id, None)
         if self._pending_log.enabled:
             async with self._file_lock:
                 try:
-                    await asyncio.to_thread(self._pending_log.append, state.checkout_id, payload)
+                    await asyncio.to_thread(
+                        self._pending_log.append,
+                        state.checkout_id,
+                        payload,
+                        live_session_id=state.live_session_id,
+                        title=state.title,
+                        failed_at_ms=int(self._clock_ms()),
+                        error_text=last_error_text,
+                    )
                     logger.info(f"MaiGO 下播签入已写入待补推队列: checkout={state.checkout_id}")
                 except OSError as exc:
                     logger.warning(f"写入 MaiGO 待补推队列失败: {_format_exc(exc)}", exc=exc)

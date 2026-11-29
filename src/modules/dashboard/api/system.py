@@ -179,6 +179,7 @@ def _build_health_domains(
         "avatar": lambda s: _build_provider_items(s, {"avatar"}),
         "obs": lambda s: _build_provider_items(s, {"studio"}),
         "maibot": _build_maibot_items,
+        "maigo": _build_maigo_items,
         "tools_providers": lambda s: _build_provider_items(s, None),
         "collectors": lambda s: _build_component_items(s, "collectors"),
         "agents": lambda s: _build_component_items(s, "agents", tts_observation),
@@ -358,6 +359,60 @@ def _build_maibot_items(server: "DashboardServer") -> list[DomainHealthItem]:
             detail="近况推送连接态未接入查询通道（见服务端日志）",
         )
     ]
+
+
+def _build_maigo_items(server: "DashboardServer") -> list[DomainHealthItem]:
+    """MaiGO 跨端同步域：按桥接器快照推导连接态（只读内存态，不发起网络探测）。
+
+    状态口径：未装配 → disabled（配置选择）；签出失败场次 → degraded（本场单机）；
+    直播中心跳从未成功 → offline；直播中有失败摘要 → degraded（待下次心跳确认）；
+    直播中心跳正常 → ok；未开播 → unknown（跨端连接在开播签出时才建立）。
+    """
+    bridge = server.maigo_bridge
+    if bridge is None:
+        return [
+            DomainHealthItem(
+                name="maigo_sync",
+                state="disabled",
+                detail="未启用（[maigo_sync].enabled=false 或服务端地址未配）",
+            )
+        ]
+    snap = bridge.snapshot()
+    name = "maigo_sync"
+    if snap["checkout_failed_sessions"]:
+        return [
+            DomainHealthItem(
+                name=name,
+                state="degraded",
+                detail=f"场次 {snap['checkout_failed_sessions'][-1]} 签出失败，本场单机模式继续",
+                last_error=str(snap["last_error"] or ""),
+            )
+        ]
+    if not snap["live"]:
+        return [DomainHealthItem(name=name, state="unknown", detail="已接线，开播签出时建立跨端连接")]
+    last_ok_ms = int(snap["last_heartbeat_ok_ms"] or 0)
+    last_error = str(snap["last_error"] or "")
+    if last_ok_ms == 0 and not last_error:
+        return [DomainHealthItem(name=name, state="unknown", detail="已签出，等待首次心跳")]
+    if last_ok_ms == 0 and last_error:
+        return [
+            DomainHealthItem(
+                name=name,
+                state="offline",
+                detail="签出后心跳尚未成功过",
+                last_error=last_error,
+            )
+        ]
+    if last_error:
+        return [
+            DomainHealthItem(
+                name=name,
+                state="degraded",
+                detail="心跳曾失败，待下一次心跳确认恢复",
+                last_error=last_error,
+            )
+        ]
+    return [DomainHealthItem(name=name, state="ok", detail="已签出，心跳上报中")]
 
 
 def _build_provider_items(server: "DashboardServer", categories: set[str] | None) -> list[DomainHealthItem]:

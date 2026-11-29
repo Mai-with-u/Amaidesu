@@ -164,6 +164,7 @@ def test_health_wall_shape_and_unknown_placeholder(mount, config_service: Config
         "avatar",
         "obs",
         "maibot",
+        "maigo",
         "tools_providers",
         "collectors",
         "agents",

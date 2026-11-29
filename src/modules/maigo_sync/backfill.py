@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
@@ -16,7 +17,7 @@ from src.modules.storage.privacy import MIN_MASK_NAME_LEN, mask_names_in_text
 from src.modules.storage.repos.viewers import is_placeholder_name
 from src.modules.utils.time_utils import now_ms
 
-__all__ = ["StartupHistoryBackfiller"]
+__all__ = ["BackfillRuntime", "StartupHistoryBackfiller"]
 
 logger = get_logger("MaiGOBackfill")
 
@@ -24,6 +25,23 @@ _STATE_VERSION = 2
 _SPEECH_MIN_CHARS = 8
 _MAX_SPEECH_PER_SESSION = 180
 _NOISY_GAME_EVENT_TYPES = frozenset({"chat", "body", "safety", "move", "heartbeat"})
+
+
+@dataclass
+class BackfillRuntime:
+    """一轮历史回填的运行态快照（观测面读取；只在事件循环内读写，无锁）。"""
+
+    running: bool = False
+    layer: str = ""
+    layer_detail: str = ""
+    l1_entries_total: int = 0
+    l0_sessions_total: int = 0
+    world_records_total: int = 0
+    kg_relations_total: int = 0
+    sent_total: int = 0
+    started_at_ms: Optional[int] = None
+    finished_at_ms: Optional[int] = None
+    last_error: str = ""
 
 
 def _list_tables(conn: sqlite3.Connection) -> Set[str]:
@@ -130,6 +148,38 @@ class StartupHistoryBackfiller:
         self._batch_interval_s = max(0.0, int(batch_interval_ms) / 1000.0)
         self._clock_ms = clock_ms
         self._run_lock = asyncio.Lock()
+        self._runtime = BackfillRuntime()
+
+    def runtime_snapshot(self) -> Dict[str, Any]:
+        """返回本轮回填运行态（不在跑时也保留上一轮的收尾信息）。"""
+        rt = self._runtime
+        return {
+            "running": rt.running,
+            "layer": rt.layer,
+            "layer_detail": rt.layer_detail,
+            "l1_entries_total": rt.l1_entries_total,
+            "l0_sessions_total": rt.l0_sessions_total,
+            "world_records_total": rt.world_records_total,
+            "kg_relations_total": rt.kg_relations_total,
+            "sent_total": rt.sent_total,
+            "started_at_ms": rt.started_at_ms,
+            "finished_at_ms": rt.finished_at_ms,
+            "last_error": rt.last_error,
+        }
+
+    async def completed_counts(self) -> Dict[str, Any]:
+        """读取落盘断点的已完成集合计数与最后推进时刻（观测面展示用）。"""
+        st = await asyncio.to_thread(self._read_state_sync)
+        return {
+            "sessions": len(st["completed_sessions"]),
+            "commitments": len(st["completed_commitments"]),
+            "archive_sessions": len(st["completed_archive_sessions"]),
+            "knowledge_sessions": len(st["completed_knowledge_sessions"]),
+            "knowledge_interactions": len(st["completed_knowledge_interactions"]),
+            "social_facts": len(st["completed_social_facts"]),
+            "world_keys": len(st["completed_world_keys"]),
+            "updated_at_ms": int(st.get("updated_at_ms") or 0),
+        }
 
     def _read_state_sync(self) -> Dict[str, Any]:
         empty: Dict[str, Any] = {
@@ -142,6 +192,7 @@ class StartupHistoryBackfiller:
             "completed_knowledge_interactions": set(),
             "completed_social_facts": set(),
             "completed_world_keys": set(),
+            "updated_at_ms": 0,
         }
         if not self._state_path.is_file():
             return empty
@@ -155,6 +206,7 @@ class StartupHistoryBackfiller:
         # v1 旧状态只保留 completed_sessions / completed_commitments，从而自动触发 v2 L0+L2 增量补齐
         return {
             "state_version": int(data.get("state_version") or 1),
+            "updated_at_ms": int(data.get("updated_at_ms") or 0),
             "completed_sessions": {
                 int(x) for x in (data.get("completed_sessions") or ()) if isinstance(x, (int, float))
             },
@@ -745,9 +797,25 @@ class StartupHistoryBackfiller:
             "sf_ids": pending_sf_ids,
         }
 
+    def _finish_runtime(self, *, error: str = "") -> None:
+        """收尾运行态（正常结束、无待送内容与各暂停提前返回共用）。"""
+        rt = self._runtime
+        rt.running = False
+        rt.finished_at_ms = int(self._clock_ms())
+        if error:
+            rt.last_error = error
+
     async def run(self) -> int:
         """执行一轮低速幂等三层回填；每批成功后即时落盘游标，网络异常时保留已完成进度待下次续传。"""
         async with self._run_lock:
+            rt = self._runtime
+            rt.running = True
+            rt.layer = ""
+            rt.layer_detail = ""
+            rt.sent_total = 0
+            rt.last_error = ""
+            rt.finished_at_ms = None
+            rt.started_at_ms = int(self._clock_ms())
             collected = await asyncio.to_thread(self._collect_pending_sync)
             l1_entries: List[Tuple[Dict[str, Any], Optional[int], Optional[int]]] = collected["l1_entries"]
             l1_sids: List[int] = collected["l1_sids"]
@@ -760,10 +828,16 @@ class StartupHistoryBackfiller:
             sf_ids: List[int] = collected["sf_ids"]
 
             if not (l1_sids or l1_cids or archive_batches or world_records or knowledge_entries or kg_sids or sf_ids):
+                rt.running = False
+                rt.finished_at_ms = int(self._clock_ms())
                 return 0
 
             # 启动前输出总量概览，便于直播机控制台观察本次历史回填规模
             total_arc_records = sum(len(batch.get("records") or ()) for _, batch in archive_batches)
+            rt.l1_entries_total = len(l1_entries)
+            rt.l0_sessions_total = len(archive_batches)
+            rt.world_records_total = len(world_records)
+            rt.kg_relations_total = len(knowledge_entries)
             logger.info(
                 "MaiGO 启动历史回填开始: "
                 f"L1 事件 {len(l1_entries)} 条（{len(l1_sids)} 场） / "
@@ -776,6 +850,7 @@ class StartupHistoryBackfiller:
 
             # 回填 L1 主线事件（每批成功后即时落盘已送达事件键与完结场次，支持断点续传）
             if l1_entries or l1_sids or l1_cids:
+                rt.layer = "L1"
                 l1_sid_remaining: Dict[int, int] = {}
                 for _, entry_sid, _ in l1_entries:
                     if entry_sid is not None:
@@ -792,7 +867,9 @@ class StartupHistoryBackfiller:
                     except MaiGORejected as exc:
                         logger.warning(f"MaiGO L1 历史回填批次被拒收（跳过该批）: {format_exc(exc)}")
                     except Exception as exc:  # noqa: BLE001 - 服务端不可达保留进度下次续传
-                        logger.warning(f"MaiGO 启动历史回填暂停（L1 已送 {sent_total} 条）: {format_exc(exc)}")
+                        err = format_exc(exc)
+                        logger.warning(f"MaiGO 启动历史回填暂停（L1 已送 {sent_total} 条）: {err}")
+                        self._finish_runtime(error=err)
                         return sent_total
 
                     # 本批落盘：逐批持久化已送达键、承诺编号与所有事件已送完的场次
@@ -830,11 +907,13 @@ class StartupHistoryBackfiller:
             ingest_archive_fn = getattr(self._client, "ingest_archive", None)
             if callable(ingest_archive_fn):
                 total_sessions = len(archive_batches)
+                rt.layer = "L0"
                 for ep_idx, (sid, batch_payload) in enumerate(archive_batches, start=1):
                     records = list(batch_payload.get("records") or ())
                     episode = batch_payload.get("episode")
                     ext_ep_id = str((episode or {}).get("external_episode_id") or sid)
                     ep_title = str((episode or {}).get("title") or f"场次 {sid}")
+                    rt.layer_detail = f"场次 {ep_idx}/{total_sessions}：{ep_title}"
                     try:
                         if not records:
                             await ingest_archive_fn({"branch_id": self._branch_id, "episode": episode, "records": []})
@@ -862,11 +941,14 @@ class StartupHistoryBackfiller:
                     except MaiGORejected as exc:
                         logger.warning(f"MaiGO L0 原件书库场次 {sid} 被拒收（跳过）: {format_exc(exc)}")
                     except Exception as exc:  # noqa: BLE001
-                        logger.warning(f"MaiGO L0 原件书库回填暂停（场次 {sid} 留待续传）: {format_exc(exc)}")
+                        err = format_exc(exc)
+                        logger.warning(f"MaiGO L0 原件书库回填暂停（场次 {sid} 留待续传）: {err}")
+                        self._finish_runtime(error=err)
                         return sent_total
 
                 # 世界笔记与同伴名册同样每批成功后即落盘游标，避免中断重传已成功批次
                 if world_records:
+                    rt.layer_detail = "世界笔记与同伴名册"
                     for idx in range(0, len(world_records), self._batch_size):
                         sub = world_records[idx : idx + self._batch_size]
                         sub_keys = world_keys[idx : idx + self._batch_size]
@@ -876,7 +958,9 @@ class StartupHistoryBackfiller:
                         except MaiGORejected as exc:
                             logger.warning(f"MaiGO 世界笔记/同伴名册批次被拒收（跳过）: {format_exc(exc)}")
                         except Exception as exc:  # noqa: BLE001
-                            logger.warning(f"MaiGO 世界笔记/同伴名册回填暂停: {format_exc(exc)}")
+                            err = format_exc(exc)
+                            logger.warning(f"MaiGO 世界笔记/同伴名册回填暂停: {err}")
+                            self._finish_runtime(error=err)
                             return sent_total
                         await asyncio.to_thread(self._write_state_sync, new_world_keys=sub_keys)
                         if idx + self._batch_size < len(world_records) and self._batch_interval_s > 0:
@@ -892,17 +976,21 @@ class StartupHistoryBackfiller:
                         kg_sid_remaining[entry_sid] = kg_sid_remaining.get(entry_sid, 0) + 1
                 written_kg_sids: Set[int] = set()
                 total_kg_batches = (len(knowledge_entries) + self._batch_size - 1) // self._batch_size
+                rt.layer = "L2"
 
                 for batch_idx, idx in enumerate(range(0, len(knowledge_entries), self._batch_size), start=1):
                     sub_entries = knowledge_entries[idx : idx + self._batch_size]
                     sub_relations = [item[0] for item in sub_entries]
+                    rt.layer_detail = f"批次 {batch_idx}/{total_kg_batches}"
                     try:
                         await ingest_kg_fn({"branch_id": self._branch_id, "entities": [], "relations": sub_relations})
                         sent_total += len(sub_relations)
                     except MaiGORejected as exc:
                         logger.warning(f"MaiGO L2 实体关系批次被拒收（跳过）: {format_exc(exc)}")
                     except Exception as exc:  # noqa: BLE001
-                        logger.warning(f"MaiGO L2 实体关系回填暂停: {format_exc(exc)}")
+                        err = format_exc(exc)
+                        logger.warning(f"MaiGO L2 实体关系回填暂停: {err}")
+                        self._finish_runtime(error=err)
                         return sent_total
 
                     batch_sf_ids: List[int] = []
@@ -942,4 +1030,5 @@ class StartupHistoryBackfiller:
                     f"MaiGO 启动历史回填完成: 送达 {sent_total} 条"
                     f"（L1 场次 {len(l1_sids)} / L0 原件场次 {len(archive_batches)} / L2 关系 {len(knowledge_entries)}）"
                 )
+            self._finish_runtime()
             return sent_total

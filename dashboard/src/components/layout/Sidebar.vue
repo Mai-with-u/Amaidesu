@@ -109,6 +109,10 @@
             <el-icon><Grid /></el-icon>
             <span>小部件</span>
           </el-menu-item>
+          <el-menu-item index="/maigo-sync">
+            <el-icon><Share /></el-icon>
+            <span>Maigo 同步</span>
+          </el-menu-item>
         </el-menu-item-group>
 
         <el-menu-item-group title="设置">
@@ -156,6 +160,7 @@ import {
   Memo,
   VideoPlay,
   Reading,
+  Share,
 } from '@element-plus/icons-vue';
 import { useSystemStore } from '@/stores';
 import ChangelogDialog from './ChangelogDialog.vue';

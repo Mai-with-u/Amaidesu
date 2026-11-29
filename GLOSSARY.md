@@ -43,6 +43,26 @@ _Avoid_: 交接稿, 交接材料, 交接单
 她当众答应过、还没兑现的事，一行一条。对应表 `commitments`。
 _Avoid_: 承诺账本, 记忆账本
 
+**MaiGO**:
+独立部署的常驻共享记忆服务（独立仓库，非 MaiBot 本体）：直播端 Amaidesu 与 QQ 端 MaiBot 各自经 HTTP 连它，靠它做跨端记忆与消息中转。对应包 `src/modules/maigo_sync/`、配置段 `[maigo_sync]`、WebUI「Maigo 同步」页（路由 `/maigo-sync`）。
+_Avoid_: 跨端记忆中心, 共享记忆中心
+
+**签出**:
+正式场开播时直播端向 MaiGO 声明"我在播"，一次取走本场要用的跨端简报、话头卡与熟人映射。对应方法 `MaiGOBridge.ensure_checked_out()`、服务端接口 `sessions/checkout`。
+_Avoid_: 检出
+
+**签入**:
+下播整理完成后直播端把本场档案、承诺变更、玩家互动与社交事实回推给 MaiGO。失败按退避重试，重试用尽落盘待补推队列（`maigo_checkin_pending.jsonl`），下次启动补推。对应服务端接口 `sessions/checkin`。
+_Avoid_: 签回
+
+**历史回填**:
+首次连通 MaiGO 后把本地库近期正式场记忆分三层低速补推：L1 主线事件、L0 原件记录、L2 实体关系图谱；每批成功即落盘断点（`maigo_backfill_state.json`），中断后下次启动续传。对应代码 `StartupHistoryBackfiller`。
+_Avoid_: 历史同步, 回填同步
+
+**跨端便条**:
+播中经 MaiGO 实时送达直播端的托付事项或口信（来自副屏群聊/私聊），主播办理后状态与结果回传副屏。对应代码 `LiveSignalEntry`、服务端表 `session_signals`。
+_Avoid_: 跨端信令, 实时便签, 托付单
+
 **场次档案**:
 一场直播里值得下次提起的事，一行一条，带她的原话。对应表 `archive_lines`。
 _Avoid_: 场次回顾, 档案账本
