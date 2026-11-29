@@ -106,8 +106,9 @@ describe('核对工作流与播放器接线', () => {
     expect(sfcSource).toMatch(/function isSuggestedCatalogEntry/);
     expect(sfcSource).toContain('已属于 #');
     // 时刻预填优先级：识别出的开始时刻 > 推算窗起点 > 本场开播时刻
+    // （\s+ 容忍 prettier 把赋值号后折行，只锁表达式顺序不锁排版）
     expect(sfcSource).toMatch(
-      /const startMs = entry\.started_at_ms \?\? entry\.inferred_start_ms \?\? selectedSession\.value\?\.started_at_ms;/,
+      /const startMs =\s+entry\.started_at_ms \?\? entry\.inferred_start_ms \?\? selectedSession\.value\?\.started_at_ms;/,
     );
     expect(sfcSource).toContain('>归入本场<');
     expect(sfcSource).toContain('onConfirmMatch');
