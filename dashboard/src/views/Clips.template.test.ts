@@ -12,6 +12,10 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const sfcSource = readFileSync(fileURLToPath(new URL('./Clips.vue', import.meta.url)), 'utf-8');
+const streamSource = readFileSync(
+  fileURLToPath(new URL('../components/clips/RecordStream.vue', import.meta.url)),
+  'utf-8',
+);
 
 describe('段卡片操作排布', () => {
   it('操作区是卡片底部横排，不再是纵向按钮列', () => {
@@ -78,16 +82,17 @@ describe('核对工作流与播放器接线', () => {
     expect(sfcSource).toContain('@select="selectSegment($event)"');
     expect(sfcSource).toContain('@mark-start="wall => markSegmentStart(wall)"');
     expect(sfcSource).toContain('@mark-end="wall => markSegmentEnd(wall)"');
+    // 入出点在预览打开时即可标（无选中段时 I/O 改为新建段）
+    expect(sfcSource).toContain(':can-mark="!!preview"');
     // 核对键盘：Enter 确认 / X 弃用在页面层监听
     expect(sfcSource).toMatch(/function onReviewKeydown[\s\S]*?Enter[\s\S]*?onConfirmSegment/);
     expect(sfcSource).toMatch(/function onReviewKeydown[\s\S]*?'x'[\s\S]*?onDismissSegment/);
   });
 
-  it('状态过滤页签：默认聚焦待核对，列表渲染过滤结果，弃用段置灰', () => {
-    expect(sfcSource).toMatch(/const segmentFilter = ref<SegmentFilter>\('reviewable'\)/);
-    expect(sfcSource).toContain('v-for="segment in filteredSegments"');
+  it('状态过滤页签移入合并视图组件：待核对默认聚焦，弃用段置灰样式留在页面槽内', () => {
+    expect(streamSource).toMatch(/const segmentFilter = ref<SegmentFilter>\('reviewable'\)/);
+    expect(streamSource).toContain('value="reviewable"');
     expect(sfcSource).toContain("'is-dismissed': segment.status === 'dismissed'");
-    expect(sfcSource).toContain('value="reviewable"');
   });
 
   it('切场先关预览：旧场文件的播放头墙钟不得带进新场', () => {
@@ -193,5 +198,57 @@ describe('播放器空态与页头细节', () => {
   it('页头"已出片"chip 仅在有已出片时显示，刷新按钮为 text 型', () => {
     expect(sfcSource).toContain('v-if="doneCount" class="clip-meta-chip is-done"');
     expect(sfcSource).toContain('text :loading="detailLoading" @click="openSessionSegments"');
+  });
+});
+
+describe('合并视图（本场记录 × 切片段）', () => {
+  it('段列表被合并视图替代：记录流占工作区右列，段头经插槽由页面渲染', () => {
+    expect(sfcSource).toContain('<RecordStream');
+    expect(sfcSource).toContain('#segment-head="{ segment, selected }"');
+    // 旧段列表容器与内滚样式不再存在
+    expect(sfcSource).not.toContain('clip-segments-col');
+    expect(sfcSource).not.toContain('clip-segments-scroll');
+  });
+
+  it('记录流事件全部接线：跳转/建段/设起止/选段/搜索/续翻', () => {
+    expect(sfcSource).toContain('@seek="seekPreviewTo"');
+    expect(sfcSource).toContain('@create-from-record="onCreateFromRecord"');
+    expect(sfcSource).toContain('@set-start="onRecordSetStart"');
+    expect(sfcSource).toContain('@set-end="onRecordSetEnd"');
+    expect(sfcSource).toContain('@select-segment="selectSegment($event)"');
+    expect(sfcSource).toContain('@search="runSearch"');
+    expect(sfcSource).toContain('@exit-search="exitSearch"');
+    expect(sfcSource).toContain('@load-older="loadOlder"');
+  });
+
+  it('开场同时拉记录流：选场与刷新都并行拉取', () => {
+    expect(sfcSource).toMatch(
+      /await Promise\.all\(\[openSession\(sessionId\), openRecords\(sessionId\)\]\)/,
+    );
+    expect(sfcSource).toContain('openRecords(selectedSessionId.value)');
+  });
+
+  it('记录建段默认时长 = 配置最短片段秒数（未配置兜底 30 秒），并注入 useClipReview', () => {
+    expect(sfcSource).toMatch(/const defaultSpanMs = computed/);
+    expect(sfcSource).toContain('min_segment_seconds ?? 30');
+    expect(sfcSource).toContain('await onCreate(record.tsMs, record.tsMs + defaultSpanMs.value)');
+    expect(sfcSource).toContain('defaultSpanMs,');
+  });
+
+  it('无选中段时记录行"设起点/设终点"退化为建段', () => {
+    expect(sfcSource).toMatch(
+      /async function onRecordSetStart\(record: ClipRecord\): Promise<void> \{\s*if \(!selectedSegment\.value\) \{\s*await onCreateFromRecord/,
+    );
+    expect(sfcSource).toMatch(
+      /async function onRecordSetEnd\(record: ClipRecord\): Promise<void> \{\s*if \(!selectedSegment\.value\) \{\s*await onCreateFromRecord/,
+    );
+  });
+
+  it('时间轴素材轨接到记录投影（礼物/醒目留言/上舰/游戏事件）', () => {
+    expect(sfcSource).toContain(':material-markers="timelineMaterialMarkers"');
+    expect(sfcSource).toMatch(/const timelineMaterialMarkers = computed/);
+    expect(sfcSource).toContain(
+      "record.type === 'game_event' ? ('game' as const) : ('paid' as const)",
+    );
   });
 });

@@ -28,6 +28,8 @@ export interface ClipReviewDeps {
   session: Ref<ClipReviewSession | null>;
   /** 场次终点（进行中场次用当前时刻兜底）；调界夹取用 */
   sessionEndMs: Ref<number>;
+  /** 无选中段时按 I/O 新建段的默认时长（毫秒）；取自切片配置的最短片段秒数 */
+  defaultSpanMs: Ref<number>;
   createSegment: (
     sessionId: number,
     body: { start_ms: number; end_ms: number; title: string },
@@ -247,10 +249,18 @@ export function useClipReview(deps: ClipReviewDeps) {
     if (ok && selectedSegmentId.value === next.id) selectedSegmentId.value = segment.id;
   }
 
-  /** 以当前播放位置设选中段起点（I 键 / 设为起点按钮）；越界给提示不盲改 */
+  /** 以当前播放位置设选中段起点（I 键 / 设为起点按钮）；越界给提示不盲改；
+   *  无选中段时改为从播放头新建一段（起点=播放头），终态段不能改边界 */
   async function markSegmentStart(wallMs: number): Promise<void> {
     const seg = selectedSegment.value;
-    if (!seg) return;
+    if (!seg) {
+      await createSegmentAtPlayhead(wallMs, 'start');
+      return;
+    }
+    if (!isReviewable(seg)) {
+      ElMessage.warning('这段已出片或已弃用，边界不能改；在记录流里另建一段吧');
+      return;
+    }
     if (wallMs >= seg.end_ms) {
       ElMessage.warning('播放位置已在这段终点之后，先跳回段内再设起点');
       return;
@@ -259,16 +269,44 @@ export function useClipReview(deps: ClipReviewDeps) {
     if (updated) replaceSegmentLocal(updated);
   }
 
-  /** 以当前播放位置设选中段终点（O 键 / 设为终点按钮）；越界给提示不盲改 */
+  /** 以当前播放位置设选中段终点（O 键 / 设为终点按钮）；越界给提示不盲改；
+   *  无选中段时改为从播放头新建一段（终点=播放头），终态段不能改边界 */
   async function markSegmentEnd(wallMs: number): Promise<void> {
     const seg = selectedSegment.value;
-    if (!seg) return;
+    if (!seg) {
+      await createSegmentAtPlayhead(wallMs, 'end');
+      return;
+    }
+    if (!isReviewable(seg)) {
+      ElMessage.warning('这段已出片或已弃用，边界不能改；在记录流里另建一段吧');
+      return;
+    }
     if (wallMs <= seg.start_ms) {
       ElMessage.warning('播放位置还没到这段起点，先放过起点再设终点');
       return;
     }
     const updated = await deps.updateSegment(seg.id, { end_ms: Math.round(wallMs) });
     if (updated) replaceSegmentLocal(updated);
+  }
+
+  /** 无选中段时按 I/O 新建段：I 以播放头为起点、O 以播放头为终点，另一边按
+   *  默认时长铺开；建好即选中，不自动预览（与时间轴框选建段一致） */
+  async function createSegmentAtPlayhead(wallMs: number, edge: 'start' | 'end'): Promise<void> {
+    const session = deps.session.value;
+    if (!session) return;
+    const wall = Math.round(wallMs);
+    const span = Math.max(MIN_SPAN_MS, Math.round(deps.defaultSpanMs.value));
+    const startMs = edge === 'start' ? wall : wall - span;
+    const endMs = edge === 'start' ? wall + span : wall;
+    const created = await deps.createSegment(session.live_session_id, {
+      start_ms: clampMs(startMs, session.started_at_ms, deps.sessionEndMs.value),
+      end_ms: clampMs(endMs, session.started_at_ms, deps.sessionEndMs.value),
+      title: '',
+    });
+    if (created) {
+      insertSegmentLocal(created);
+      selectedSegmentId.value = created.id;
+    }
   }
 
   /** 选中段；默认联动预览（点行即看这段，与时间轴点块一致） */

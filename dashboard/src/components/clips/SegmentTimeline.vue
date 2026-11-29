@@ -13,6 +13,10 @@
  * 密度轨：主轨底部一层聊天密度直方图（弹幕/台词活跃度的视觉线索，帮助找
  * "值得切的时刻"与定位切点），数据由父组件取自密度端点。
  *
+ * 素材轨：密度轨上方一层稀疏标记（礼物/醒目留言/上舰/游戏事件的时刻），
+ * "值得看的事堆在哪几个时刻"的空间线索，点击跳转播放；数据随本场记录的
+ * 已加载范围补全（父组件从记录流投影）。
+ *
  * 播放头（playheadMs）实时标记播放位置，只画在当前视图范围内。
  *
  * 色块颜色按状态：suggested=AI 建议色 / confirmed=确认色 / done=完成色 /
@@ -21,6 +25,14 @@
 import { computed, ref, watch } from 'vue';
 import { formatRelClock } from '@/utils/clipsTime';
 import type { ClipSegment } from '@/types/clips';
+
+/** 素材轨一个标记（父组件从记录流投影；kind 区分配色） */
+export interface TimelineMaterialMarker {
+  tsMs: number;
+  /** 类型词（礼物 / 醒目留言 / 上舰 / 游戏事件），tooltip 用 */
+  label: string;
+  kind: 'paid' | 'game';
+}
 
 const props = defineProps<{
   segments: ClipSegment[];
@@ -33,6 +45,8 @@ const props = defineProps<{
   playheadMs: number | null;
   /** 聊天密度（密度端点响应）；null = 尚未取到，不渲染密度轨 */
   density: { bucketMs: number; startedAtMs: number; counts: number[] } | null;
+  /** 素材轨标记（空数组 = 不渲染素材轨） */
+  materialMarkers: TimelineMaterialMarker[];
 }>();
 
 const emit = defineEmits<{
@@ -180,6 +194,19 @@ const playhead = computed(() => {
   if (props.playheadMs === null) return null;
   if (props.playheadMs < viewStartMs.value || props.playheadMs > viewEndMs.value) return null;
   return pctOf(props.playheadMs, viewStartMs.value, viewDurationMs.value);
+});
+
+/** 素材轨标记（主轨坐标系；只渲染视图内的标记） */
+const visibleMaterialMarkers = computed(() => {
+  const markers: Array<{ marker: TimelineMaterialMarker; pct: number }> = [];
+  for (const marker of props.materialMarkers) {
+    if (marker.tsMs < viewStartMs.value || marker.tsMs > viewEndMs.value) continue;
+    markers.push({
+      marker,
+      pct: pctOf(marker.tsMs, viewStartMs.value, viewDurationMs.value),
+    });
+  }
+  return markers;
 });
 
 /** 刻度尺：从 5 分钟到 2 小时里选能让标签数 ≤ 8 的最大密度（按当前视图跨度） */
@@ -394,6 +421,19 @@ function draftStyle(): { left: string; width: string } {
           :title="`约 ${bar.count} 条`"
         />
       </div>
+      <div v-if="materialMarkers.length > 0" class="clip-material">
+        <button
+          v-for="({ marker, pct }, index) in visibleMaterialMarkers"
+          :key="`mat-${index}-${marker.tsMs}`"
+          class="clip-material-marker"
+          :class="`is-${marker.kind}`"
+          :style="{ left: `${pct}%` }"
+          :title="`${marker.label} · ${formatRelClock(marker.tsMs - sessionStartMs)}`"
+          :aria-label="`${marker.label} · ${formatRelClock(marker.tsMs - sessionStartMs)}`"
+          @pointerdown.stop
+          @click.stop="emit('seek', Math.round(marker.tsMs))"
+        />
+      </div>
       <div
         v-for="block in blocks"
         :key="block.segment.id"
@@ -546,10 +586,44 @@ function draftStyle(): { left: string; width: string } {
   border-radius: 1px 1px 0 0;
 }
 
+/* 素材轨：密度轨上方的稀疏标记层；标记可点击跳转播放 */
+.clip-material {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 18px;
+  height: 12px;
+}
+
+.clip-material-marker {
+  position: absolute;
+  top: 2px;
+  width: 5px;
+  height: 8px;
+  margin-left: -2px;
+  border: none;
+  border-radius: 1.5px;
+  padding: 0;
+  cursor: pointer;
+}
+
+.clip-material-marker.is-paid {
+  background: var(--el-color-warning);
+}
+
+.clip-material-marker.is-game {
+  background: var(--el-color-info);
+}
+
+.clip-material-marker:hover {
+  filter: brightness(1.2);
+  transform: scaleY(1.3);
+}
+
 .clip-block {
   position: absolute;
   top: 6px;
-  bottom: 22px;
+  bottom: 32px;
   min-width: 12px;
   border-radius: 5px;
   display: flex;

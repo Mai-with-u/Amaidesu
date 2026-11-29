@@ -63,9 +63,13 @@ describe('切片段时间轴交互', () => {
     expect(clipsSource).toContain('@create="onCreate"');
   });
 
-  it('段列表滚动定位：段行收集 ref，选中变化时 scrollIntoView', () => {
-    expect(clipsSource).toContain('setSegmentRowEl(segment.id, el)');
-    expect(clipsSource).toContain("scrollIntoView({ block: 'nearest' })");
+  it('段头滚动定位：合并视图组件收集段头 ref，选中变化时 scrollIntoView', () => {
+    const streamSource = readFileSync(
+      fileURLToPath(new URL('./RecordStream.vue', import.meta.url)),
+      'utf-8',
+    );
+    expect(streamSource).toContain('setHeadEl(row.segment.id, el)');
+    expect(streamSource).toContain("scrollIntoView({ block: 'nearest' })");
   });
 
   it('两档视图：全场概览条 + 选中段自动放大，可退回全场', () => {
@@ -88,5 +92,12 @@ describe('切片段时间轴交互', () => {
     expect(sfcSource).toContain('class="clip-density-bar"');
     expect(sfcSource).toMatch(/const densityBars = computed/);
     expect(clipsSource).toContain(':density="sessionDensity"');
+  });
+
+  it('素材轨：接收 materialMarkers，视图内标记可点击跳转播放', () => {
+    expect(sfcSource).toContain('materialMarkers: TimelineMaterialMarker[];');
+    expect(sfcSource).toContain('class="clip-material-marker"');
+    expect(sfcSource).toContain("emit('seek', Math.round(marker.tsMs))");
+    expect(clipsSource).toContain(':material-markers="timelineMaterialMarkers"');
   });
 });

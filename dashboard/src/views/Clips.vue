@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /**
- * 直播切片页：左列场次（有录播匹配的），右侧单场的录播文件、AI 建议段、
- * 预览播放器与段列表编辑、发起 ffmpeg 切割。
+ * 直播切片页：左列场次（有录播匹配的），右侧单场的录播文件、本场记录合并视图
+ * （记录流为底稿、切片段锚在其上）、预览播放器与时间轴、发起 ffmpeg 切割。
  *
- * 工作流排布：段列表 + 预览播放器同屏（主工作区），时间轴在其下（微调/建段），
+ * 工作流排布：合并视图 + 预览播放器同屏（主工作区），时间轴在其下（微调/建段），
  * 录播素材收成底部聚合条。段的时间在界面上统一用"自开播起"的相对时刻。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
@@ -17,9 +17,12 @@ import {
   type SessionMatchFilter,
 } from '@/utils/clipsFilters';
 import { useClips } from '@/composables/useClips';
-import { useClipReview } from '@/composables/useClipReview';
+import { useClipReview, MIN_SPAN_MS } from '@/composables/useClipReview';
+import { useSessionRecords } from '@/composables/useSessionRecords';
+import { CLIP_RECORD_TYPE_LABELS, type ClipRecord } from '@/utils/clipRecords';
 import ClipPreviewPlayer from '@/components/clips/ClipPreviewPlayer.vue';
 import SegmentTimeline from '@/components/clips/SegmentTimeline.vue';
+import RecordStream from '@/components/clips/RecordStream.vue';
 import type {
   CatalogEntryInfo,
   ClipConfig,
@@ -127,6 +130,27 @@ const sessionEndMs = computed(() => {
   return selectedSession.value.ended_at_ms ?? Date.now();
 });
 
+// ---- 本场记录（合并视图数据面）：记录流 + 整场搜索 ----
+const {
+  records,
+  loading: recordsLoading,
+  loadingOlder,
+  hasMoreOlder,
+  eventsPruned,
+  searchResults,
+  searching,
+  openSession: openRecords,
+  loadOlder,
+  runSearch,
+  exitSearch,
+  materialMarkers,
+} = useSessionRecords();
+
+/** I/O 与"从这句建段"新段的默认时长（毫秒）= 配置最短片段秒数，未配置兜底 30 秒 */
+const defaultSpanMs = computed(() =>
+  Math.max(MIN_SPAN_MS, (configState.value?.config.min_segment_seconds ?? 30) * 1000),
+);
+
 // ---- 核对工作流（选中/草稿/单行替换/自动前进/入出点标记）收拢在 useClipReview ----
 const {
   selectedSegmentId,
@@ -150,6 +174,8 @@ const {
   segments,
   session: computed(() => selectedSession.value),
   sessionEndMs,
+  // I/O 无选中段新建段的默认时长 = 配置的最短片段秒数（配置未取到兜底 30 秒）
+  defaultSpanMs,
   createSegment,
   updateSegment,
   deleteSegment,
@@ -228,26 +254,37 @@ const doneCount = computed(() => segments.value.filter(s => s.status === 'done')
 const failedCount = computed(() => segments.value.filter(s => s.status === 'failed').length);
 const dismissedCount = computed(() => segments.value.filter(s => s.status === 'dismissed').length);
 
-// ---- 段列表过滤：打开场次默认聚焦待核对（核对是第一任务），计数挂在页签上 ----
-type SegmentFilter = 'reviewable' | 'all' | 'done' | 'failed' | 'dismissed';
-const segmentFilter = ref<SegmentFilter>('reviewable');
+// ---- 段状态过滤移入 RecordStream（合并视图组件内）；这里只留全局面需要的计数 ----
 
-const filteredSegments = computed<ClipSegment[]>(() => {
-  switch (segmentFilter.value) {
-    case 'reviewable':
-      return segments.value.filter(s => isReviewable(s));
-    case 'all':
-      return segments.value;
-    case 'done':
-      return segments.value.filter(s => s.status === 'done');
-    case 'failed':
-      return segments.value.filter(s => s.status === 'failed');
-    case 'dismissed':
-      return segments.value.filter(s => s.status === 'dismissed');
-    default:
-      return segments.value;
+// ---- 记录行动作：建段（该时刻为起点铺默认时长）/ 设为选中段起止（无选中段则等同建段）----
+async function onCreateFromRecord(record: ClipRecord): Promise<void> {
+  await onCreate(record.tsMs, record.tsMs + defaultSpanMs.value);
+}
+
+async function onRecordSetStart(record: ClipRecord): Promise<void> {
+  if (!selectedSegment.value) {
+    await onCreateFromRecord(record);
+    return;
   }
-});
+  await markSegmentStart(record.tsMs);
+}
+
+async function onRecordSetEnd(record: ClipRecord): Promise<void> {
+  if (!selectedSegment.value) {
+    await onCreateFromRecord(record);
+    return;
+  }
+  await markSegmentEnd(record.tsMs);
+}
+
+/** 时间轴素材轨标记：从记录流投影（礼物/醒目留言/上舰/游戏事件），随已加载记录补全 */
+const timelineMaterialMarkers = computed(() =>
+  materialMarkers.value.map(record => ({
+    tsMs: record.tsMs,
+    label: CLIP_RECORD_TYPE_LABELS[record.type],
+    kind: record.type === 'game_event' ? ('game' as const) : ('paid' as const),
+  })),
+);
 
 /** 字节数的人类可读形态（选择器行内大小展示用） */
 function formatSize(bytes: number): string {
@@ -259,7 +296,7 @@ function formatSize(bytes: number): string {
 async function openSessionSegments(): Promise<void> {
   if (selectedSessionId.value !== null) {
     resetForSession();
-    await openSession(selectedSessionId.value);
+    await Promise.all([openSession(selectedSessionId.value), openRecords(selectedSessionId.value)]);
   }
 }
 
@@ -268,7 +305,7 @@ async function onSelectSession(sessionId: number): Promise<void> {
   // 换场先关预览：旧场文件的播放头墙钟不能带进新场（I/O 标点会把旧墙钟写进新场段）
   closePreview();
   resetForSession();
-  await openSession(sessionId);
+  await Promise.all([openSession(sessionId), openRecords(sessionId)]);
 }
 
 async function onRunSelection(): Promise<void> {
@@ -452,18 +489,6 @@ function seekPreviewTo(ms: number): void {
     contextMs: SEEK_WINDOW_MS,
   });
 }
-
-// ---- 段列表滚动定位：时间轴点段块时把对应行滚进可视区 ----
-const segmentRowEls = new Map<number, HTMLElement>();
-
-function setSegmentRowEl(segmentId: number, el: unknown): void {
-  if (el instanceof HTMLElement) segmentRowEls.set(segmentId, el);
-  else segmentRowEls.delete(segmentId);
-}
-
-watch(selectedSegmentId, segmentId => {
-  if (segmentId !== null) segmentRowEls.get(segmentId)?.scrollIntoView({ block: 'nearest' });
-});
 
 // ---- 归属人工修正：移出 / 恢复 / 匹配（选文件 + 确认开始时刻）----
 async function onDetachFile(file: RecordingFileInfo): Promise<void> {
@@ -858,7 +883,7 @@ onBeforeUnmount(() => {
                 ref="playerRef"
                 :preview="preview"
                 :preview-converting="previewConverting"
-                :can-mark="!!selectedSegment && isReviewable(selectedSegment)"
+                :can-mark="!!preview"
                 :session-start-ms="selectedSession?.started_at_ms ?? 0"
                 @playhead="onPlayhead"
                 @ready="onPreviewReady"
@@ -889,150 +914,152 @@ onBeforeUnmount(() => {
               </ClipPreviewPlayer>
             </section>
 
-            <section class="clip-card clip-segments-col">
-              <h3 class="clip-section-title">切片段（{{ segments.length }}）</h3>
-              <div class="clip-filter-row" @click.stop>
-                <el-radio-group v-model="segmentFilter" size="small">
-                  <el-radio-button value="reviewable"
-                    >待核对 {{ cuttableSegments.length }}</el-radio-button
+            <section class="clip-card clip-stream-col">
+              <RecordStream
+                :records="records"
+                :segments="segments"
+                :selected-segment-id="selectedSegmentId"
+                :session-start-ms="selectedSession.started_at_ms"
+                :playhead-ms="playheadMs"
+                :loading="recordsLoading"
+                :loading-older="loadingOlder"
+                :has-more-older="hasMoreOlder"
+                :events-pruned="eventsPruned"
+                :search-results="searchResults"
+                :searching="searching"
+                @seek="seekPreviewTo"
+                @create-from-record="onCreateFromRecord"
+                @set-start="onRecordSetStart"
+                @set-end="onRecordSetEnd"
+                @select-segment="selectSegment($event)"
+                @search="runSearch"
+                @exit-search="exitSearch"
+                @load-older="loadOlder"
+              >
+                <template #segment-head="{ segment, selected }">
+                  <div
+                    class="clip-segment-row"
+                    :class="{
+                      'is-selected': selected,
+                      'is-dismissed': segment.status === 'dismissed',
+                    }"
+                    @click="selectSegment(segment.id)"
                   >
-                  <el-radio-button value="all">全部 {{ segments.length }}</el-radio-button>
-                  <el-radio-button value="done">已出 {{ doneCount }}</el-radio-button>
-                  <el-radio-button v-if="failedCount" value="failed"
-                    >失败 {{ failedCount }}</el-radio-button
-                  >
-                  <el-radio-button v-if="dismissedCount" value="dismissed">
-                    弃用 {{ dismissedCount }}
-                  </el-radio-button>
-                </el-radio-group>
-              </div>
-              <div class="clip-segments-scroll">
-                <div v-if="segments.length === 0" class="clip-no-segments">
-                  还没有切片段。点「AI
-                  选段」让它读本场记录提议几段，或按住下方时间轴拖动框选手动建段。
-                </div>
-                <div v-else-if="filteredSegments.length === 0" class="clip-no-segments">
-                  这个筛选下没有切片段。
-                </div>
-                <div
-                  v-for="segment in filteredSegments"
-                  :key="segment.id"
-                  :ref="el => setSegmentRowEl(segment.id, el)"
-                  class="clip-segment-row"
-                  :class="{
-                    'is-selected': segment.id === selectedSegmentId,
-                    'is-dismissed': segment.status === 'dismissed',
-                  }"
-                  @click="selectSegment(segment.id)"
-                >
-                  <div class="clip-segment-main">
-                    <div class="clip-segment-top">
-                      <el-tag
-                        size="small"
-                        :type="STATUS_TAG_TYPES[segment.status]"
-                        :class="{ 'is-cutting-tag': segment.status === 'cutting' }"
+                    <div class="clip-segment-main">
+                      <div class="clip-segment-top">
+                        <el-tag
+                          size="small"
+                          :type="STATUS_TAG_TYPES[segment.status]"
+                          :class="{ 'is-cutting-tag': segment.status === 'cutting' }"
+                        >
+                          {{ STATUS_LABELS[segment.status] }}
+                        </el-tag>
+                        <el-tag v-if="segment.origin === 'ai'" size="small" effect="plain"
+                          >AI</el-tag
+                        >
+                        <el-input
+                          v-model="draftOf(segment).title"
+                          class="clip-title-input"
+                          placeholder="片段标题"
+                          size="small"
+                          @click.stop
+                        />
+                      </div>
+                      <div class="clip-segment-time" @click.stop>
+                        <el-input
+                          v-model="draftOf(segment).startText"
+                          size="small"
+                          class="clip-time-input"
+                        />
+                        <span class="clip-time-sep">~</span>
+                        <el-input
+                          v-model="draftOf(segment).endText"
+                          size="small"
+                          class="clip-time-input"
+                        />
+                        <el-button
+                          v-if="isDirty(segment)"
+                          size="small"
+                          type="primary"
+                          @click.stop="saveRow(segment)"
+                        >
+                          保存
+                        </el-button>
+                      </div>
+                      <p v-if="segment.reason" class="clip-segment-reason">{{ segment.reason }}</p>
+                      <p
+                        v-if="segment.status === 'failed' && segment.error_message"
+                        class="clip-segment-error"
                       >
-                        {{ STATUS_LABELS[segment.status] }}
-                      </el-tag>
-                      <el-tag v-if="segment.origin === 'ai'" size="small" effect="plain">AI</el-tag>
-                      <el-input
-                        v-model="draftOf(segment).title"
-                        class="clip-title-input"
-                        placeholder="片段标题"
-                        size="small"
-                        @click.stop
-                      />
+                        {{ segment.error_message }}
+                      </p>
+                      <ul v-if="outputsOf(segment).length" class="clip-output-list">
+                        <li v-for="path in outputsOf(segment)" :key="path" class="clip-output-item">
+                          <span class="clip-output-path" :title="path">{{ path }}</span>
+                          <el-button size="small" text type="primary" @click="revealOutput(path)"
+                            >打开文件夹</el-button
+                          >
+                        </li>
+                      </ul>
                     </div>
-                    <div class="clip-segment-time" @click.stop>
-                      <el-input
-                        v-model="draftOf(segment).startText"
-                        size="small"
-                        class="clip-time-input"
-                      />
-                      <span class="clip-time-sep">~</span>
-                      <el-input
-                        v-model="draftOf(segment).endText"
-                        size="small"
-                        class="clip-time-input"
-                      />
+                    <div class="clip-segment-actions" @click.stop>
                       <el-button
-                        v-if="isDirty(segment)"
                         size="small"
                         type="primary"
-                        @click.stop="saveRow(segment)"
+                        plain
+                        @click="onPreviewSegment(segment)"
+                        >预览</el-button
                       >
-                        保存
+                      <el-button
+                        v-if="segment.status === 'suggested'"
+                        size="small"
+                        @click="onConfirmSegment(segment)"
+                      >
+                        确认
                       </el-button>
+                      <el-button
+                        v-if="segment.status !== 'done' && segment.status !== 'cutting'"
+                        size="small"
+                        type="success"
+                        plain
+                        @click="onCutOne(segment)"
+                      >
+                        切这段
+                      </el-button>
+                      <el-button
+                        v-if="segment.status !== 'dismissed'"
+                        size="small"
+                        text
+                        @click="onDismissSegment(segment)"
+                      >
+                        弃用
+                      </el-button>
+                      <el-dropdown
+                        class="clip-segment-more"
+                        trigger="click"
+                        @command="(command: string) => onSegmentMoreCommand(segment, command)"
+                      >
+                        <el-button size="small" text aria-label="更多操作">⋯</el-button>
+                        <template #dropdown>
+                          <el-dropdown-menu>
+                            <el-dropdown-item v-if="outputsOf(segment).length" command="output"
+                              >看产物</el-dropdown-item
+                            >
+                            <el-dropdown-item
+                              v-if="mergeTargetOf(segment) !== null"
+                              command="merge-next"
+                              >与下一段合并</el-dropdown-item
+                            >
+                            <el-dropdown-item command="delete" class="clip-more-danger"
+                              >删除</el-dropdown-item
+                            >
+                          </el-dropdown-menu>
+                        </template>
+                      </el-dropdown>
                     </div>
-                    <p v-if="segment.reason" class="clip-segment-reason">{{ segment.reason }}</p>
-                    <p
-                      v-if="segment.status === 'failed' && segment.error_message"
-                      class="clip-segment-error"
-                    >
-                      {{ segment.error_message }}
-                    </p>
-                    <ul v-if="outputsOf(segment).length" class="clip-output-list">
-                      <li v-for="path in outputsOf(segment)" :key="path" class="clip-output-item">
-                        <span class="clip-output-path" :title="path">{{ path }}</span>
-                        <el-button size="small" text type="primary" @click="revealOutput(path)"
-                          >打开文件夹</el-button
-                        >
-                      </li>
-                    </ul>
                   </div>
-                  <div class="clip-segment-actions" @click.stop>
-                    <el-button size="small" type="primary" plain @click="onPreviewSegment(segment)"
-                      >预览</el-button
-                    >
-                    <el-button
-                      v-if="segment.status === 'suggested'"
-                      size="small"
-                      @click="onConfirmSegment(segment)"
-                    >
-                      确认
-                    </el-button>
-                    <el-button
-                      v-if="segment.status !== 'done' && segment.status !== 'cutting'"
-                      size="small"
-                      type="success"
-                      plain
-                      @click="onCutOne(segment)"
-                    >
-                      切这段
-                    </el-button>
-                    <el-button
-                      v-if="segment.status !== 'dismissed'"
-                      size="small"
-                      text
-                      @click="onDismissSegment(segment)"
-                    >
-                      弃用
-                    </el-button>
-                    <el-dropdown
-                      class="clip-segment-more"
-                      trigger="click"
-                      @command="(command: string) => onSegmentMoreCommand(segment, command)"
-                    >
-                      <el-button size="small" text aria-label="更多操作">⋯</el-button>
-                      <template #dropdown>
-                        <el-dropdown-menu>
-                          <el-dropdown-item v-if="outputsOf(segment).length" command="output"
-                            >看产物</el-dropdown-item
-                          >
-                          <el-dropdown-item
-                            v-if="mergeTargetOf(segment) !== null"
-                            command="merge-next"
-                            >与下一段合并</el-dropdown-item
-                          >
-                          <el-dropdown-item command="delete" class="clip-more-danger"
-                            >删除</el-dropdown-item
-                          >
-                        </el-dropdown-menu>
-                      </template>
-                    </el-dropdown>
-                  </div>
-                </div>
-              </div>
+                </template>
+              </RecordStream>
             </section>
           </div>
 
@@ -1049,6 +1076,7 @@ onBeforeUnmount(() => {
               :selected-id="selectedSegmentId"
               :playhead-ms="playheadMs"
               :density="sessionDensity"
+              :material-markers="timelineMaterialMarkers"
               @select="selectSegment($event)"
               @resize="onResize"
               @create="onCreate"
@@ -1294,17 +1322,10 @@ onBeforeUnmount(() => {
   color: var(--el-text-color-secondary);
 }
 
-.clip-segments-col {
+.clip-stream-col {
   display: flex;
   flex-direction: column;
   min-height: 0;
-}
-
-.clip-segments-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding-right: 4px;
 }
 
 @media (max-width: 1279px) {
@@ -1326,10 +1347,6 @@ onBeforeUnmount(() => {
   .clip-player-col :deep(.clip-player-empty) {
     min-height: 220px;
     flex: none;
-  }
-
-  .clip-segments-scroll {
-    overflow-y: visible;
   }
 }
 
@@ -1667,14 +1684,6 @@ onBeforeUnmount(() => {
   flex: none;
   color: var(--el-text-color-secondary);
   font-size: 12px;
-}
-
-.clip-no-segments {
-  padding: 16px;
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
-  border: 1px dashed var(--el-border-color-lighter);
-  border-radius: 6px;
 }
 
 .clip-segment-row {

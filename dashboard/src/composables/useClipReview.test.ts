@@ -38,6 +38,7 @@ function harness(initial: ClipSegment[]) {
   const segments: Ref<ClipSegment[]> = ref(initial);
   const session = ref({ live_session_id: 7, started_at_ms: 1_000_000 });
   const sessionEndMs = ref(4_000_000);
+  const defaultSpanMs = ref(30_000);
   const updateBodies: Array<{ id: number; body: Record<string, unknown> }> = [];
   const mergeCalls: Array<{ sessionId: number; segmentId: number; otherId: number }> = [];
   const previewedIds: number[] = [];
@@ -46,6 +47,7 @@ function harness(initial: ClipSegment[]) {
     segments,
     session,
     sessionEndMs,
+    defaultSpanMs,
     createSegment: vi.fn(
       async (_sid: number, body: { start_ms: number; end_ms: number; title: string }) => {
         return segment({
@@ -196,7 +198,7 @@ describe('useClipReview', () => {
   });
 
   it('markSegmentStart 以播放位置写段起点；越过终点拦截不盲改', async () => {
-    const { review, updateBodies } = harness([
+    const { segments, review, updateBodies } = harness([
       segment({ id: 1, start_ms: 1_000_000, end_ms: 1_060_000 }),
     ]);
     review.selectedSegmentId.value = 1;
@@ -209,10 +211,16 @@ describe('useClipReview', () => {
     expect(mocks.ElMessage.warning).toHaveBeenCalled();
     expect(updateBodies).toHaveLength(1);
 
-    // 未选中段：无动作
+    // 未选中段：I 改为从播放头新建一段（起点=播放头，默认时长 30 秒），不再静默无效
     review.selectedSegmentId.value = null;
     await review.markSegmentStart(1_020_000);
-    expect(updateBodies).toHaveLength(1);
+    expect(updateBodies).toHaveLength(1); // 已有段未被写
+    expect(segments.value).toHaveLength(2);
+    const created = segments.value[1];
+    expect(created.start_ms).toBe(1_020_000);
+    expect(created.end_ms).toBe(1_050_000);
+    expect(created.title).toBe('');
+    expect(review.selectedSegmentId.value).toBe(created.id);
   });
 
   it('markSegmentEnd 以播放位置写段终点；未过起点拦截', async () => {
@@ -227,6 +235,32 @@ describe('useClipReview', () => {
     await review.markSegmentEnd(990_000);
     expect(mocks.ElMessage.warning).toHaveBeenCalled();
     expect(updateBodies).toHaveLength(1);
+  });
+
+  it('无选中段按 O 新建段（终点=播放头，向前铺默认时长）', async () => {
+    const { segments, review } = harness([]);
+    await review.markSegmentEnd(1_500_000);
+    expect(segments.value[0].start_ms).toBe(1_470_000);
+    expect(segments.value[0].end_ms).toBe(1_500_000);
+    expect(review.selectedSegmentId.value).toBe(segments.value[0].id);
+  });
+
+  it('I/O 新建段夹取到场次范围内', async () => {
+    const { segments, review } = harness([]);
+    // 起点 3_990_000 + 默认 30 秒超过场次终点 4_000_000：终点夹到边界
+    await review.markSegmentStart(3_990_000);
+    expect(segments.value[0].end_ms).toBe(4_000_000);
+  });
+
+  it('终态段（已出片/已弃用）不能改边界，给提示不写', async () => {
+    const { review, updateBodies } = harness([
+      segment({ id: 1, status: 'done', start_ms: 1_000_000, end_ms: 1_060_000 }),
+    ]);
+    review.selectedSegmentId.value = 1;
+    await review.markSegmentStart(1_010_000);
+    await review.markSegmentEnd(1_050_000);
+    expect(updateBodies).toHaveLength(0);
+    expect(mocks.ElMessage.warning).toHaveBeenCalledTimes(2);
   });
 
   it('selectSegment 默认联动预览；preview=false 只选中不预览', () => {

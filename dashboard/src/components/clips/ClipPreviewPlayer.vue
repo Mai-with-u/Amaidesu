@@ -5,7 +5,8 @@
  * - 换源重建、起播定位（seekS）、自动停点（durationS）、播放位置回报（经
  *   wallStartMs 映射回墙钟，段级现转/产物同样有效）都在这里。
  * - 播放快捷键对齐剪辑软件惯例：空格暂停/续播，←/→ ±1 秒，Shift+←/→ ±5 秒；
- *   I 设入点（选中段起点）、O 设出点（终点）。输入框聚焦时不劫持按键。
+ *   I 设入点、O 设出点（无选中段时新建一段，建段语义在页面侧）。
+ *   输入框聚焦时不劫持按键。
  * - 转换等待显示已等秒数（每秒跳动），替代黑箱转圈。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
@@ -15,7 +16,7 @@ import type { ClipPreviewState } from '@/types/clips';
 const props = defineProps<{
   preview: ClipPreviewState | null;
   previewConverting: boolean;
-  /** 有选中段时才可标记入出点 */
+  /** 预览打开时可标记入出点（无选中段时 I/O 改为新建段，语义在页面侧） */
   canMark: boolean;
   /** 场次起点（位置读数用相对时刻） */
   sessionStartMs: number;
@@ -212,7 +213,7 @@ defineExpose({ seekToWall, currentWallMs, togglePlay });
     </div>
     <div v-if="preview" class="clip-player-marks">
       <span class="clip-player-pos">播放位置 {{ posLabel }}</span>
-      <span class="clip-player-marks-hint">空格暂停 · ←→ ±1s · Shift±5s</span>
+      <span class="clip-player-marks-hint">空格暂停 · ←→ ±1s · I/O 标入出点</span>
       <el-button size="small" :disabled="!canMark" @click="markStart">设为起点（I）</el-button>
       <el-button size="small" :disabled="!canMark" @click="markEnd">设为终点（O）</el-button>
     </div>
