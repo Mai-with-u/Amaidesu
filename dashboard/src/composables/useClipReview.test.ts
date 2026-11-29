@@ -45,9 +45,16 @@ function harness(initial: ClipSegment[]) {
     segments,
     session,
     sessionEndMs,
-    createSegment: vi.fn(async (_sid: number, body: { start_ms: number; end_ms: number; title: string }) => {
-      return segment({ id: nextId++, start_ms: body.start_ms, end_ms: body.end_ms, title: body.title });
-    }),
+    createSegment: vi.fn(
+      async (_sid: number, body: { start_ms: number; end_ms: number; title: string }) => {
+        return segment({
+          id: nextId++,
+          start_ms: body.start_ms,
+          end_ms: body.end_ms,
+          title: body.title,
+        });
+      },
+    ),
     updateSegment: vi.fn(
       async (
         id: number,
@@ -99,7 +106,10 @@ describe('useClipReview', () => {
   });
 
   it('单行替换不动其他行的未保存草稿', async () => {
-    const { segments, review } = harness([segment({ id: 1 }), segment({ id: 2, start_ms: 2_000_000 })]);
+    const { segments, review } = harness([
+      segment({ id: 1 }),
+      segment({ id: 2, start_ms: 2_000_000 }),
+    ]);
     // id 2 正在编辑标题（未保存）
     review.drafts.value[2] = { title: '编辑中的名字', startText: '16:40', endText: '17:40' };
 
@@ -120,7 +130,9 @@ describe('useClipReview', () => {
     const { segments, review } = harness([segment({ id: 1 })]);
     review.drafts.value[1] = { title: 'x', startText: 'abc', endText: '1:00' };
     await review.saveRow(segments.value[0]);
-    expect(mocks.ElMessage.warning).toHaveBeenCalledWith('时间格式不认识；用 m:ss 或 h:mm:ss，或裸秒数');
+    expect(mocks.ElMessage.warning).toHaveBeenCalledWith(
+      '时间格式不认识；用 m:ss 或 h:mm:ss，或裸秒数',
+    );
 
     review.drafts.value[1] = { title: 'x', startText: '1:00', endText: '0:30' };
     await review.saveRow(segments.value[0]);
@@ -140,7 +152,9 @@ describe('useClipReview', () => {
   });
 
   it('onResize 少于最短时长的拖动拦截；成功提交夹取到场次范围内', async () => {
-    const { review, updateBodies } = harness([segment({ id: 1, start_ms: 1_000_000, end_ms: 1_060_000 })]);
+    const { review, updateBodies } = harness([
+      segment({ id: 1, start_ms: 1_000_000, end_ms: 1_060_000 }),
+    ]);
 
     await review.onResize(1, 1_000_000, 1_000_000 + 1000);
     expect(mocks.ElMessage.warning).toHaveBeenCalledWith('段太短了（至少 5 秒）');

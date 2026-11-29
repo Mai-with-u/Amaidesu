@@ -99,7 +99,7 @@ describe('页面策略统一（止血契约）', () => {
     expect(collectorsSource).not.toContain('@click="runBatch(');
   });
 
-  it('Agent 单停止经 handleStopWithConfirm 确认，不再直接 handleControl(\'stop\')', () => {
+  it("Agent 单停止经 handleStopWithConfirm 确认，不再直接 handleControl('stop')", () => {
     expect(agentsSource).toContain('async function handleStopWithConfirm');
     expect(agentsSource).toContain('@click="handleStopWithConfirm"');
     expect(agentsSource).not.toContain('@click="handleControl(\'stop\')"');
@@ -108,7 +108,7 @@ describe('页面策略统一（止血契约）', () => {
   it('Agent 状态枚举带中文映射（后端 AgentState 七值），暂停互斥判断同步中文', () => {
     expect(agentsSource).toContain('AGENT_STATE_LABELS');
     expect(agentsSource).toContain("errored: '异常'");
-    expect(agentsSource).toContain("v-if=\"selectedState !== '已暂停'\"");
+    expect(agentsSource).toContain('v-if="selectedState !== \'已暂停\'"');
     expect(agentsSource).not.toContain("selectedState !== 'paused'");
   });
 
@@ -136,7 +136,9 @@ describe('工具页搜索与计数语义', () => {
   it('搜索跨分类：搜索模式下在全部分类的提供者中检索', () => {
     expect(toolCatalogSource).toContain('const searchMode = computed');
     expect(toolCatalogSource).toContain('.flatMap(cat => cat.providers)');
-    expect(toolCatalogSource).toContain('if (!searchMode.value && t.category !== activeCategory.value)');
+    expect(toolCatalogSource).toContain(
+      'if (!searchMode.value && t.category !== activeCategory.value)',
+    );
   });
 
   it('切分类不再清空搜索词（跨分类搜索成立的前提）', () => {
@@ -150,7 +152,7 @@ describe('工具页搜索与计数语义', () => {
   });
 
   it('搜索模式下不挂视觉捕获面板、批量开关与搜索视图互斥', () => {
-    expect(toolsSource).toContain("v-if=\"activeCategory === 'vision' && !searchMode\"");
+    expect(toolsSource).toContain('v-if="activeCategory === \'vision\' && !searchMode"');
     expect(toolsSource).toContain('v-if="bulkSwitchable && !searchMode"');
   });
 });

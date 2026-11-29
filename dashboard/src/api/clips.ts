@@ -58,10 +58,12 @@ export const clipsApi = {
     ),
   // 密度轨：按桶计数的场次聊天密度（counts[i] 覆盖 start+i*bucket_ms 起的区间）
   sessionDensity: (sessionId: number, bucketSeconds = 30) =>
-    api.get<{ live_session_id: number; bucket_ms: number; started_at_ms: number; counts: number[] }>(
-      `/clips/sessions/${sessionId}/density`,
-      { params: { bucket_seconds: bucketSeconds } },
-    ),
+    api.get<{
+      live_session_id: number;
+      bucket_ms: number;
+      started_at_ms: number;
+      counts: number[];
+    }>(`/clips/sessions/${sessionId}/density`, { params: { bucket_seconds: bucketSeconds } }),
   createSegment: (sessionId: number, body: { start_ms: number; end_ms: number; title: string }) =>
     api.post<{ segment: ClipSegment | null }>(`/clips/sessions/${sessionId}/segments`, body),
   updateSegment: (
@@ -73,8 +75,7 @@ export const clipsApi = {
   cut: (sessionId: number, segmentIds: number[]) =>
     api.post<{ accepted: number }>(`/clips/sessions/${sessionId}/cut`, { segment_ids: segmentIds }),
   // 产物定位：在系统文件管理器里打开切片产物所在位置（越界路径后端 422）
-  revealOutput: (path: string) =>
-    api.post<{ opened: boolean }>('/clips/outputs/reveal', { path }),
+  revealOutput: (path: string) => api.post<{ opened: boolean }>('/clips/outputs/reveal', { path }),
   // 预览：status 轻量轮询就绪态；文件本体走 <video> 直连 /clips/preview（不走 axios，免超时）
   previewStatus: (path: string) =>
     api.get<{ ready: boolean; converting: boolean }>('/clips/preview/status', { params: { path } }),

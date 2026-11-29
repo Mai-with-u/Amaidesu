@@ -171,7 +171,9 @@ watch(preview, p => {
 function interactiveTarget(event: KeyboardEvent): boolean {
   const target = event.target as HTMLElement | null;
   if (target === null) return false;
-  return target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName);
+  return (
+    target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName)
+  );
 }
 
 function onReviewKeydown(event: KeyboardEvent): void {
@@ -427,7 +429,10 @@ watch(selectedSegmentId, segmentId => {
 // ---- 归属人工修正：移出 / 恢复 / 匹配（选文件 + 确认开始时刻）----
 async function onDetachFile(file: RecordingFileInfo): Promise<void> {
   if (!selectedSession.value) return;
-  const ok = await confirmAction(`把「${file.file_name}」移出本场？之后可以在录播目录里另选文件匹配。`, '移出');
+  const ok = await confirmAction(
+    `把「${file.file_name}」移出本场？之后可以在录播目录里另选文件匹配。`,
+    '移出',
+  );
   if (!ok) return;
   await detachRecording(selectedSession.value.live_session_id, file.path);
 }
@@ -480,8 +485,10 @@ async function openMatcher(replace?: RecordingFileInfo): Promise<void> {
 function selectCatalogEntry(entry: CatalogEntryInfo): void {
   catalogSelected.value = entry;
   // 时刻预填优先级：识别出的开始时刻 > 推算窗起点 > 本场开播时刻
-  const startMs = entry.started_at_ms ?? entry.inferred_start_ms ?? selectedSession.value?.started_at_ms;
-  matchStartText.value = startMs === null || startMs === undefined ? '' : formatLocalDateTime(startMs);
+  const startMs =
+    entry.started_at_ms ?? entry.inferred_start_ms ?? selectedSession.value?.started_at_ms;
+  matchStartText.value =
+    startMs === null || startMs === undefined ? '' : formatLocalDateTime(startMs);
 }
 
 /** 从视频容器元数据（ffprobe creation_time）读录制时刻填入输入框 */
@@ -604,8 +611,8 @@ onBeforeUnmount(() => {
             </span>
           </button>
           <div v-if="!sessionsLoading && sessions.length === 0" class="md-list-empty">
-            还没有任何直播场次记录。文件名识别不了的录制文件（如自定义命名的
-            OBS 录像）会自动读视频元数据里的录制时刻归场；读不到的在选中场次
+            还没有任何直播场次记录。文件名识别不了的录制文件（如自定义命名的 OBS
+            录像）会自动读视频元数据里的录制时刻归场；读不到的在选中场次
             下方的「录播素材」里可人工指派。
           </div>
         </div>
@@ -774,10 +781,14 @@ onBeforeUnmount(() => {
               <h3 class="clip-section-title">切片段（{{ segments.length }}）</h3>
               <div class="clip-filter-row" @click.stop>
                 <el-radio-group v-model="segmentFilter" size="small">
-                  <el-radio-button value="reviewable">待核对 {{ cuttableSegments.length }}</el-radio-button>
+                  <el-radio-button value="reviewable"
+                    >待核对 {{ cuttableSegments.length }}</el-radio-button
+                  >
                   <el-radio-button value="all">全部 {{ segments.length }}</el-radio-button>
                   <el-radio-button value="done">已出 {{ doneCount }}</el-radio-button>
-                  <el-radio-button v-if="failedCount" value="failed">失败 {{ failedCount }}</el-radio-button>
+                  <el-radio-button v-if="failedCount" value="failed"
+                    >失败 {{ failedCount }}</el-radio-button
+                  >
                   <el-radio-button v-if="dismissedCount" value="dismissed">
                     弃用 {{ dismissedCount }}
                   </el-radio-button>
@@ -945,20 +956,29 @@ onBeforeUnmount(() => {
                   <span class="clip-file-name" :title="file.file_name">{{ file.file_name }}</span>
                   <span class="clip-file-time">
                     自 {{ formatRelClock(file.started_at_ms - selectedSession.started_at_ms) }} 起
-                    <template v-if="file.started_at_source !== 'filename'">· 按时间自动识别</template>
+                    <template v-if="file.started_at_source !== 'filename'"
+                      >· 按时间自动识别</template
+                    >
                     · {{ fileExtOf(file) }} ·
                     {{ previewReadiness[file.path] ? '预览就绪' : '首次预览现转' }}
                   </span>
                 </div>
                 <div class="clip-file-actions">
-                  <el-button size="small" text type="primary" @click="onPreviewFile(file)">预览</el-button>
+                  <el-button size="small" text type="primary" @click="onPreviewFile(file)"
+                    >预览</el-button
+                  >
                   <el-button size="small" text @click="openMatcher(file)">替换</el-button>
-                  <el-dropdown trigger="click" @command="command => onFileMoreCommand(file, command)">
+                  <el-dropdown
+                    trigger="click"
+                    @command="command => onFileMoreCommand(file, command)"
+                  >
                     <el-button size="small" text aria-label="更多操作">⋯</el-button>
                     <template #dropdown>
                       <el-dropdown-menu>
                         <el-dropdown-item command="rename">改名</el-dropdown-item>
-                        <el-dropdown-item command="detach" class="clip-more-danger">移出本场</el-dropdown-item>
+                        <el-dropdown-item command="detach" class="clip-more-danger"
+                          >移出本场</el-dropdown-item
+                        >
                       </el-dropdown-menu>
                     </template>
                   </el-dropdown>
@@ -988,7 +1008,9 @@ onBeforeUnmount(() => {
           <template v-if="needsSetup"
             >先把上面的切片设置填好保存（不用重启），场次列表就会出现。</template
           >
-          <template v-else>从左侧选一场直播开始切。没匹配到录像文件的场次也能选，进场后手动匹配。</template>
+          <template v-else
+            >从左侧选一场直播开始切。没匹配到录像文件的场次也能选，进场后手动匹配。</template
+          >
         </div>
       </section>
     </div>
@@ -1002,7 +1024,8 @@ onBeforeUnmount(() => {
       <p class="clip-matcher-hint">
         从录播目录里选一个视频对应到本场。按时间自动识别失败的文件都在这里，
         标了推算的录制时间供判断；可能属于本场
-        <template v-if="sortedCatalogEntries.some(isSuggestedCatalogEntry)">的排在最前面</template>。
+        <template v-if="sortedCatalogEntries.some(isSuggestedCatalogEntry)">的排在最前面</template
+        >。
       </p>
       <div v-loading="catalogLoading" class="clip-matcher-list">
         <div
@@ -1040,9 +1063,16 @@ onBeforeUnmount(() => {
       </div>
       <el-form label-width="110px" class="clip-matcher-form" @submit.prevent>
         <el-form-item label="录制开始">
-          <el-input v-model="matchStartText" placeholder="YYYY-MM-DD HH:mm:ss" :disabled="!catalogSelected">
+          <el-input
+            v-model="matchStartText"
+            placeholder="YYYY-MM-DD HH:mm:ss"
+            :disabled="!catalogSelected"
+          >
             <template #append>
-              <el-button :loading="matchReading" :disabled="!catalogSelected" @click="onReadMatchMetadata"
+              <el-button
+                :loading="matchReading"
+                :disabled="!catalogSelected"
+                @click="onReadMatchMetadata"
                 >读元数据</el-button
               >
             </template>
@@ -1054,7 +1084,9 @@ onBeforeUnmount(() => {
       </el-form>
       <template #footer>
         <el-button @click="matcherVisible = false">取消</el-button>
-        <el-button type="primary" :disabled="!catalogSelected" @click="onConfirmMatch">归入本场</el-button>
+        <el-button type="primary" :disabled="!catalogSelected" @click="onConfirmMatch"
+          >归入本场</el-button
+        >
       </template>
     </el-dialog>
 

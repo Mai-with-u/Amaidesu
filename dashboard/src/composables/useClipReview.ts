@@ -147,7 +147,10 @@ export function useClipReview(deps: ClipReviewDeps) {
       ElMessage.warning('段太短了（至少 5 秒）');
       return;
     }
-    const updated = await deps.updateSegment(segmentId, { start_ms: clampedStart, end_ms: clampedEnd });
+    const updated = await deps.updateSegment(segmentId, {
+      start_ms: clampedStart,
+      end_ms: clampedEnd,
+    });
     if (updated) replaceSegmentLocal(updated);
   }
 

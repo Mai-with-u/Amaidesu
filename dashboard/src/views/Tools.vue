@@ -23,11 +23,7 @@
     <main class="md-detail-panel" aria-label="分类详情">
       <template v-if="activeCategoryData">
         <!-- 分类头：名称 + 描述 + 搜索（搜索词非空时整页切到跨分类搜索结果视图） -->
-        <DetailHeader
-          :name="headerTitle"
-          :type-chip="headerChip"
-          :description="headerDescription"
-        >
+        <DetailHeader :name="headerTitle" :type-chip="headerChip" :description="headerDescription">
           <template #actions>
             <div v-if="bulkSwitchable && !searchMode" class="bulk-switch">
               <span class="bulk-label">全部启用</span>

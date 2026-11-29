@@ -614,9 +614,13 @@ async function handleBatch(action: 'start' | 'stop'): Promise<void> {
 async function handleStopWithConfirm(): Promise<void> {
   const name = selectedName.value;
   if (!name) return;
-  const ok = await confirmAction(`确认停止「${name}」？该 Agent 将停止运行（可再次启动）`, '停止确认', {
-    confirmButtonText: '确认停止',
-  });
+  const ok = await confirmAction(
+    `确认停止「${name}」？该 Agent 将停止运行（可再次启动）`,
+    '停止确认',
+    {
+      confirmButtonText: '确认停止',
+    },
+  );
   if (!ok) return;
   await handleControl('stop');
 }

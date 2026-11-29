@@ -147,7 +147,9 @@ describe('useClips', () => {
     const clips = useClips();
     const created = { id: 9, title: '新段' };
     mocks.clipsApi.createSegment.mockReturnValue(ok({ segment: created }));
-    expect(await clips.createSegment(7, { start_ms: 1, end_ms: 2, title: '新段' })).toEqual(created);
+    expect(await clips.createSegment(7, { start_ms: 1, end_ms: 2, title: '新段' })).toEqual(
+      created,
+    );
     expect(mocks.clipsApi.listSegments).not.toHaveBeenCalled(); // 就地插入，不整表回读
 
     const updated = { id: 5, title: '改名' };

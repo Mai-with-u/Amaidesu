@@ -45,7 +45,9 @@ describe('切片段时间轴交互', () => {
     expect(sfcSource).toContain('class="clip-playhead"');
     expect(clipsSource).toContain(':playhead-ms="playheadMs"');
     // 页面只转交播放器抛出的墙钟位置（映射在 ClipPreviewPlayer 内）
-    expect(clipsSource).toMatch(/function onPlayhead\(wallMs: number\): void \{\s*playheadMs\.value = wallMs;/);
+    expect(clipsSource).toMatch(
+      /function onPlayhead\(wallMs: number\): void \{\s*playheadMs\.value = wallMs;/,
+    );
   });
 
   it('段块边缘把手常显，不再悬停才出现', () => {
