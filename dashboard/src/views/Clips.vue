@@ -261,6 +261,8 @@ async function openSessionSegments(): Promise<void> {
 
 async function onSelectSession(sessionId: number): Promise<void> {
   selectedSessionId.value = sessionId;
+  // 换场先关预览：旧场文件的播放头墙钟不能带进新场（I/O 标点会把旧墙钟写进新场段）
+  closePreview();
   resetForSession();
   await openSession(sessionId);
 }

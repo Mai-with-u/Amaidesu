@@ -82,6 +82,14 @@ watch(
   },
 );
 
+// 换场：缩放窗口是旧场的绝对墙钟区间，随场次起点变化整体作废，回到全场视图
+watch(
+  () => props.sessionStartMs,
+  () => {
+    view.value = null;
+  },
+);
+
 function zoomOut(): void {
   view.value = null;
 }

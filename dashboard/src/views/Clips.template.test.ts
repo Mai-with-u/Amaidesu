@@ -90,6 +90,12 @@ describe('核对工作流与播放器接线', () => {
     expect(sfcSource).toContain('value="reviewable"');
   });
 
+  it('切场先关预览：旧场文件的播放头墙钟不得带进新场', () => {
+    expect(sfcSource).toMatch(
+      /async function onSelectSession\(sessionId: number\): Promise<void> \{[\s\S]*?closePreview\(\);[\s\S]*?resetForSession\(\);/,
+    );
+  });
+
   it('产物行有「打开文件夹」按钮接到 revealOutput', () => {
     expect(sfcSource).toContain('@click="revealOutput(path)"');
     expect(sfcSource).toContain('打开文件夹');

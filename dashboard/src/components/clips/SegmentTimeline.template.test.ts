@@ -75,6 +75,12 @@ describe('切片段时间轴交互', () => {
     expect(sfcSource).toMatch(/watch\(\s*\(\) => props\.selectedId,[\s\S]*?view\.value = \{/);
   });
 
+  it('换场重置缩放窗口：场次起点变化时 view 作废回全场视图', () => {
+    expect(sfcSource).toMatch(
+      /watch\(\s*\(\) => props\.sessionStartMs,\s*\(\) => \{\s*view\.value = null;/,
+    );
+  });
+
   it('密度轨：接收 density 数据，按视图渲染非零桶直方图', () => {
     expect(sfcSource).toContain(
       'density: { bucketMs: number; startedAtMs: number; counts: number[] } | null;',
