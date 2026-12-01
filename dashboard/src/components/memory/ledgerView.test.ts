@@ -183,6 +183,8 @@ describe('观众候选', () => {
     expect(candidateStatusLabel('pending')).toBe('待审');
     expect(candidateStatusLabel('rejected')).toBe('已驳回');
     expect(unregisteredKindLabel('candidate')).toBe('观众候选');
+    expect(unregisteredKindLabel('social_fact')).toBe('社交事实');
+    expect(unregisteredKindLabel('interaction')).toBe('玩家互动');
   });
 
   it('整理报告里的候选一句话：按类型列数，个人信息只报条数；都没有不出这一句', () => {

@@ -175,8 +175,10 @@ async def test_fourth_call_updates_facts_and_interactions(store, prompt_manager)
     session = await store.sessions.get_live_session(live_session_id=env["session"])
     assert session is not None and session.settle_report
     report = SettleReport.model_validate_json(session.settle_report)
-    missed = [item.what for item in report.unregistered if item.kind == "social_fact"]
-    assert missed == ["凭空的关系", "帮忙"]
+    missed_facts = [item.what for item in report.unregistered if item.kind == "social_fact"]
+    missed_interactions = [item.what for item in report.unregistered if item.kind == "interaction"]
+    assert missed_facts == ["凭空的关系"]
+    assert missed_interactions == ["帮忙"]
 
 
 async def test_fourth_call_failure_fails_whole_session(store, prompt_manager) -> None:
@@ -769,3 +771,92 @@ def test_restore_names_whole_token_and_stale_works_tagged_without_auto_supersede
     assert check.facts[0].supersedes_id is None
     assert check.facts[1].text == "她给 玩家名10 打下手"
     assert check.facts[1].save_id == ""
+
+
+async def test_validate_social_output_normalizes_chinese_kinds_and_routes_missed_interaction() -> None:
+    """社交事实与互动输出兼容中文类别别名并大小写归一，未过核验的互动归入 interaction。"""
+    chat_lines = [
+        GameChatLine(
+            id=21,
+            live_session_id=9,
+            game="minecraft",
+            direction="player",
+            player_id=1,
+            content="我先把箱子区清出来",
+            save_id="w1",
+            save_name="测试存档",
+            at_ms=2_000,
+        ),
+        GameChatLine(
+            id=22,
+            live_session_id=9,
+            game="minecraft",
+            direction="player",
+            player_id=1,
+            content="我来帮你递工具",
+            save_id="w1",
+            save_name="测试存档",
+            at_ms=3_000,
+        ),
+    ]
+    material = build_social_material(
+        chat_lines=chat_lines,
+        interactions=[],
+        facts=[],
+        player_names={1: "Alex"},
+        records_text="",
+        places_text="【本场记住的地点】\n没有",
+        games=["minecraft"],
+        saves=SaveTimeline(),
+        started_at_ms=1_000,
+        clock_text=lambda _ms: "00:00",
+        current_session_id=9,
+    )
+    check = validate_social_output(
+        {
+            "facts": [
+                {
+                    "kind": "记着的事",
+                    "text": "玩家1 在清理箱子区",
+                    "chat": "游戏公屏#1",
+                    "quote": "我先把箱子区清出来",
+                    "supersedes": None,
+                },
+                {
+                    "kind": "  环境形态 ",
+                    "text": "生存存档限制方块破坏",
+                    "chat": "游戏公屏#1",
+                    "quote": "我先把箱子区清出来",
+                    "supersedes": None,
+                },
+                {
+                    "kind": "待弄清",
+                    "text": "箱子区扩展计划待定",
+                    "chat": None,
+                    "quote": "",
+                    "supersedes": None,
+                },
+            ],
+            "interactions": [
+                {
+                    "player": "玩家1",
+                    "kind": "帮过忙",
+                    "what": "Alex 来帮忙递工具",
+                    "chat": "游戏公屏#2",
+                    "quote": "我来帮你递工具",
+                },
+                {
+                    "player": "玩家1",
+                    "kind": "一起做的事",
+                    "what": "引用对不上的互动",
+                    "chat": "游戏公屏#2",
+                    "quote": "根本没说过这句话",
+                },
+            ],
+        },
+        material,
+        live_session_id=9,
+    )
+    assert [f.kind for f in check.facts] == ["works", "setting", "open_question"]
+    assert len(check.interactions) == 1 and check.interactions[0].kind == "helped"
+    assert [(m.kind, m.what) for m in check.missed] == [("interaction", "引用对不上的互动")]

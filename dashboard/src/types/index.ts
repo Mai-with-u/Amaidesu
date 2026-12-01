@@ -1748,8 +1748,13 @@ export interface ArchiveLineCreatePayload {
   lasting: boolean;
 }
 
-/** 整理时没能登记的条目类型：承诺 / 档案行 / 观众候选 */
-export type UnregisteredKind = 'commitment' | 'archive' | 'candidate';
+/** 整理时没能登记的条目类型：承诺 / 档案行 / 观众候选 / 社交事实 / 玩家互动 */
+export type UnregisteredKind =
+  | 'commitment'
+  | 'archive'
+  | 'candidate'
+  | 'social_fact'
+  | 'interaction';
 
 /** 观众候选类型：观众定下的 / 她说欠着的 / 老观众近况 */
 export type CandidateKind = 'viewer_defined' | 'claimed_missing' | 'viewer_self';

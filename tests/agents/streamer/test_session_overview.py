@@ -260,3 +260,57 @@ async def test_write_overview_does_not_swallow_short_delegation_summary_on_subst
     prompt = str(llm.calls[0]["input"])
     assert "委派完成「给正门换门板」：好了" in prompt
     assert "委派完成「点亮自动熔炉」" not in prompt
+
+
+async def test_write_overview_sanitizes_shell_and_caps_at_sentence_boundary(
+    store: SQLiteDatabase, prompt_manager: PromptManager
+) -> None:
+    """写回场次概览前剥去 Markdown 标题、外壳前缀与包裹引号，超 320 字时按句末标点回退截断。"""
+    t0 = 1_700_000_000_000
+    session_id = await store.sessions.insert_live_session(started_at_ms=t0, kind="live")
+    await store.sessions.close_live_session(live_session_id=session_id, ended_at_ms=t0 + 600_000)
+    await store.topics.insert_timeline_summary(
+        live_session_id=session_id, start_ms=t0, end_ms=t0 + 60_000, summary="整理仓库"
+    )
+
+    sentence1 = "“# 场次概览\n本场概览：主播前半场在营地整理自动合成线与烧烤摊补货。"
+    sentence2 = "中段与同伴一起钓了鱼并交换了附魔书，随后尝试排查石磨进料口被上方空供应器堵住的问题。"
+    long_tail = (
+        "后半场又反复尝试从多种渠道收集紫水晶碎片与合成材料并逐一排查周边洞口与地下裂谷位置但始终没能找到可直接开采的矿脉，最终决定先回营地收摊休息准备下次直播继续推进。"
+        + ("持续尝试探索周边地形与仓库补给流程直到接近收播阶段才返回营地准备整理下播。" * 2)
+    )
+    raw_reply = f"{sentence1}\n\n\n{sentence2}{long_tail}”"
+    # 再测一段极简带包裹引号与标题前缀的完整短概览（确保能去掉外层外壳）
+    llm = FakeLLMManager(Response(success=True, content=raw_reply))
+    writer = _writer(store, llm, prompt_manager)
+    assert await writer.write_overview(session_id) is True
+    row = await store.sessions.get_live_session(live_session_id=session_id)
+    assert row is not None and row.overview is not None
+    assert len(row.overview) <= 320
+    assert row.overview.endswith(("。", "！", "？"))
+    assert "主播前半场在营地整理自动合成线" in row.overview
+
+    # 外壳剥除单独校验：标题行 + “场次概览：” + 包裹双引号
+    session2 = await store.sessions.insert_live_session(started_at_ms=t0 + 1_000_000, kind="live")
+    await store.sessions.close_live_session(live_session_id=session2, ended_at_ms=t0 + 1_600_000)
+    await store.topics.insert_timeline_summary(
+        live_session_id=session2, start_ms=t0 + 1_000_000, end_ms=t0 + 1_060_000, summary="逛街"
+    )
+    llm2 = FakeLLMManager(Response(success=True, content="# 第 84 场\n“场次概览：主播整场都在搭建新桥。”"))
+    writer2 = _writer(store, llm2, prompt_manager)
+    assert await writer2.write_overview(session2) is True
+    row2 = await store.sessions.get_live_session(live_session_id=session2)
+    assert row2 is not None and row2.overview == "主播整场都在搭建新桥。"
+
+    # 无句末标点的单句超限兜底截断加省略号
+    session3 = await store.sessions.insert_live_session(started_at_ms=t0 + 2_000_000, kind="live")
+    await store.sessions.close_live_session(live_session_id=session3, ended_at_ms=t0 + 2_600_000)
+    await store.topics.insert_timeline_summary(
+        live_session_id=session3, start_ms=t0 + 2_000_000, end_ms=t0 + 2_060_000, summary="长句"
+    )
+    llm3 = FakeLLMManager(Response(success=True, content="测" * 380))
+    writer3 = _writer(store, llm3, prompt_manager)
+    assert await writer3.write_overview(session3) is True
+    row3 = await store.sessions.get_live_session(live_session_id=session3)
+    assert row3 is not None and row3.overview is not None
+    assert len(row3.overview) == 320 and row3.overview.endswith("…")

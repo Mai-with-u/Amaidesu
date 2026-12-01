@@ -15,6 +15,7 @@ import pytest
 
 from src.agents.streamer.memory.settle import SessionSettler
 from src.agents.streamer.memory.settle_proof import (
+    GameRecord,
     game_records,
     infer_proof_for_claim,
     is_done_claim,
@@ -1114,3 +1115,43 @@ async def test_bed_placement_does_not_prove_respawn_change_or_overwrite_verified
     assert session2 is not None and session2.settle_report is not None
     report = SettleReport.model_validate_json(session2.settle_report)
     assert any(ch.action == "refused" and "未获游戏记录核实" in ch.reason for ch in report.snapshot_changes)
+
+
+def test_proof_for_rejects_unrelated_record_while_accepting_topic_overlap() -> None:
+    """显式引用的记录必须与完成声明在实词骨架或核心物词上有最低重合，风马牛不相及的误引直接拦截。"""
+    records = [
+        GameRecord(
+            number=1,
+            game="Minecraft",
+            at_ms=10_000,
+            kind="report",
+            text="把炉里的烤土豆收了并存进箱子",
+            proves=True,
+        ),
+        GameRecord(
+            number=2,
+            game="Minecraft",
+            at_ms=20_000,
+            kind="report",
+            text="在石磨下方接通红沙输出漏斗",
+            proves=True,
+        ),
+    ]
+    # 1) 显式引到风马牛不相及的烤土豆记录：哪怕时间/游戏/状态都对，也不能撑“红沙自动合成线通了”
+    assert proof_for("记录#1", records, game="Minecraft", at_ms=25_000, claim_text="红沙自动合成线试跑成功") is None
+    # 2) 引多个记录时跳过无关记录#1，选中同主题的记录#2
+    matched = proof_for("记录#1、记录#2", records, game="Minecraft", at_ms=25_000, claim_text="红沙合成线试跑成功")
+    assert matched is not None and matched.number == 2
+    # 3) 单字核心物词（如“正门装好/门装好了”）匹配记录词段尾字仍放行
+    door_records = [
+        GameRecord(number=3, game="Minecraft", at_ms=15_000, kind="delivery", text="把正门装好了", proves=True),
+    ]
+    assert proof_for("记录#3", door_records, game="Minecraft", at_ms=20_000, claim_text="门装好啦") is not None
+    # 4) 同词素改写（麦子/麦田共享“麦”）放行，但仅共享弱后缀（麦子/空箱子共享“子”）拦截
+    wheat_records = [
+        GameRecord(number=4, game="Minecraft", at_ms=16_000, kind="milestone", text="把空箱子整理好了", proves=True),
+        GameRecord(number=5, game="Minecraft", at_ms=17_000, kind="milestone", text="麦田收完了", proves=True),
+    ]
+    assert proof_for("记录#4", wheat_records, game="Minecraft", at_ms=20_000, claim_text="麦子收完") is None
+    wheat_matched = proof_for("记录#5", wheat_records, game="Minecraft", at_ms=20_000, claim_text="麦子收完")
+    assert wheat_matched is not None and wheat_matched.number == 5

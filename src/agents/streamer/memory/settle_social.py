@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import re
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
 from src.modules.logging import get_logger
 from src.modules.storage.models.game_players import (
@@ -93,7 +93,34 @@ _KIND_LABELS: Dict[str, str] = {
     "her_role": "她的角色",
     "open_question": "待弄清",
 }
+_SOCIAL_KIND_BY_LABEL: Dict[str, str] = {label: code for code, label in _KIND_LABELS.items()}
 _INTERACTION_LABELS: Dict[str, str] = {"greet": "打招呼", "gift": "送东西", "spar": "切磋"}
+_INTERACTION_KIND_BY_LABEL: Dict[str, str] = {
+    "一起做的事": INTERACTION_TOGETHER,
+    "帮过忙": INTERACTION_HELPED,
+}
+
+
+def _normalize_social_fact_kind(raw: Any) -> str:
+    """将模型输出的社交事实类别规范化为标准英文六类（兼容大小写与中文标签名）。"""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    lowered = text.lower()
+    if lowered in SOCIAL_FACT_KINDS:
+        return lowered
+    return _SOCIAL_KIND_BY_LABEL.get(text, lowered)
+
+
+def _normalize_interaction_kind(raw: Any) -> str:
+    """将模型输出的互动类别规范化为 together / helped（兼容大小写与中文标签名）。"""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    lowered = text.lower()
+    if lowered in (INTERACTION_TOGETHER, INTERACTION_HELPED):
+        return lowered
+    return _INTERACTION_KIND_BY_LABEL.get(text, lowered)
 
 
 @dataclass(frozen=True)
@@ -348,8 +375,15 @@ def _resolve_interaction_player(
     return None
 
 
-def _miss(check: SocialCheck, what: str, quote: str, reason: str) -> None:
-    check.missed.append(UnregisteredItem(kind="social_fact", what=what, quote=quote, reason=reason))
+def _miss(
+    check: SocialCheck,
+    what: str,
+    quote: str,
+    reason: str,
+    *,
+    kind: Literal["social_fact", "interaction"] = "social_fact",
+) -> None:
+    check.missed.append(UnregisteredItem(kind=kind, what=what, quote=quote, reason=reason))
 
 
 def validate_social_output(data: Mapping[str, Any], material: SocialMaterial, *, live_session_id: int) -> SocialCheck:
@@ -365,7 +399,7 @@ def validate_social_output(data: Mapping[str, Any], material: SocialMaterial, *,
     for raw in rows if isinstance(rows, list) else []:
         if not isinstance(raw, dict):
             continue
-        kind = str(raw.get("kind") or "").strip()
+        kind = _normalize_social_fact_kind(raw.get("kind"))
         text = str(raw.get("text") or "").strip()
         quote = str(raw.get("quote") or "").strip()
         if kind not in SOCIAL_FACT_KINDS or not text or len(text) > _TEXT_MAX_CHARS:
@@ -475,7 +509,7 @@ def validate_social_output(data: Mapping[str, Any], material: SocialMaterial, *,
     for raw in interactions if isinstance(interactions, list) else []:
         if not isinstance(raw, dict):
             continue
-        kind = str(raw.get("kind") or "").strip()
+        kind = _normalize_interaction_kind(raw.get("kind"))
         what = str(raw.get("what") or "").strip()[:_WHAT_MAX_CHARS]
         quote = str(raw.get("quote") or "").strip()
         chat_number = _number(raw.get("chat"), _CHAT_PREFIX)
@@ -488,14 +522,20 @@ def validate_social_output(data: Mapping[str, Any], material: SocialMaterial, *,
             line_player_id=line.player_id if line is not None else None,
         )
         if kind not in (INTERACTION_TOGETHER, INTERACTION_HELPED) or not what:
-            _miss(check, what, quote, "互动只收一起做的事（together）与帮过忙（helped），且要写做了什么")
+            _miss(
+                check,
+                what,
+                quote,
+                "互动只收一起做的事（together）与帮过忙（helped），且要写做了什么",
+                kind="interaction",
+            )
             continue
         if player_id is None or line is None or line.player_id != player_id:
-            _miss(check, what, quote, "互动要引那位玩家自己在游戏公屏说的一句")
+            _miss(check, what, quote, "互动要引那位玩家自己在游戏公屏说的一句", kind="interaction")
             continue
         verified = verbatim_quote(quote, line.content, _QUOTE_MAX_CHARS)
         if verified is None:
-            _miss(check, what, quote, f"原话不是{_CHAT_PREFIX}{chat_number}那句一字不差的片段")
+            _miss(check, what, quote, f"原话不是{_CHAT_PREFIX}{chat_number}那句一字不差的片段", kind="interaction")
             continue
         check.interactions.append(
             PendingPlayerInteraction(

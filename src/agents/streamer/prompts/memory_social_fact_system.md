@@ -45,10 +45,10 @@ tags: [streamer, memory, social_fact]
 
 facts 每项：
 
-- kind：六类之一；
+- kind：六类英文标识原值之一（`setting` / `members` / `sharing` / `works` / `her_role` / `open_question`）；
 - text：一句事实；
 - chat：依据那句游戏公屏的编号（取代既有 works 且无玩家游戏公屏时可填有效游戏记录编号，如 "记录#N"），归纳行可以填 null；
 - quote：所引游戏公屏或游戏记录原文里照抄的一段，归纳行可以填 ""；
 - supersedes：要取代的那一行的编号（"事实#5" 填 5），新加的填 null。
 
-interactions 每项：player 是那位玩家的代号（【游戏里的玩家】里列着），kind 是 together 或 helped，what、chat、quote 写法同上。
+interactions 每项：player 是那位玩家的代号（【游戏里的玩家】里列着），kind 必须填英文原值 `together` 或 `helped`，what、chat、quote 写法同上。

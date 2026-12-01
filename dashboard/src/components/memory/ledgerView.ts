@@ -101,6 +101,8 @@ export function commitmentQuoteState(
 /** 未登记条目类型 → 页面标签 */
 export function unregisteredKindLabel(kind: UnregisteredKind): string {
   if (kind === 'candidate') return '观众候选';
+  if (kind === 'social_fact') return '社交事实';
+  if (kind === 'interaction') return '玩家互动';
   return kind === 'commitment' ? '承诺' : '档案';
 }
 

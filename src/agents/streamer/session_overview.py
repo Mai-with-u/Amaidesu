@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import re
 from typing import Any, Callable, List, Optional, Tuple
 
 from src.modules.background import BackgroundTaskRegistry
@@ -45,6 +46,34 @@ _GAME_EVENTS_FALLBACK_SCAN = 500
 
 # 任务面板里的任务名（与整理任务区分开）
 _TASK_ID_PREFIX = "session-overview"
+
+# 概览最长字数（给人快速扫读，不写成多段流水账）
+_OVERVIEW_MAX_CHARS = 320
+_OVERVIEW_HEADING_RE = re.compile(r"^\s*#{1,6}\s*[^\n]*\n+")
+_OVERVIEW_PREFIX_RE = re.compile(r"^\s*(?:场次概览|本场概览|直播概览|概览|概括)\s*[：:]\s*")
+
+
+def _sanitize_overview(text: str) -> str:
+    """清洗概览外壳并收口到紧凑篇幅：剥去标题前缀与成对引号、折叠多余空行、超限按句末标点回退截断。"""
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return ""
+    cleaned = _OVERVIEW_HEADING_RE.sub("", cleaned).strip()
+    for _ in range(2):
+        for left, right in (('"', '"'), ("'", "'"), ("“", "”"), ("「", "」")):
+            if len(cleaned) >= 2 and cleaned.startswith(left) and cleaned.endswith(right):
+                cleaned = cleaned[1:-1].strip()
+        cleaned = _OVERVIEW_HEADING_RE.sub("", cleaned).strip()
+        cleaned = _OVERVIEW_PREFIX_RE.sub("", cleaned).strip()
+    lines = [" ".join(line.split()) for line in cleaned.splitlines() if line.strip()]
+    cleaned = "\n\n".join(lines).strip()
+    if len(cleaned) <= _OVERVIEW_MAX_CHARS:
+        return cleaned
+    window = cleaned[:_OVERVIEW_MAX_CHARS]
+    pos = max(window.rfind(mark) for mark in ("。", "！", "？"))
+    if pos > 0:
+        return window[: pos + 1].rstrip()
+    return f"{cleaned[: _OVERVIEW_MAX_CHARS - 1].rstrip()}…"
 
 
 def _task_id(live_session_id: int) -> str:
@@ -117,7 +146,7 @@ class SessionOverviewWriter:
             content = getattr(response, "content", None)
             if not getattr(response, "ok", False) or not content:
                 raise RuntimeError("模型调用失败或返回空内容")
-            overview = str(content).strip()
+            overview = _sanitize_overview(str(content))
             if not overview:
                 raise RuntimeError("模型返回空概要")
             written = await self._sessions.update_live_session_overview(

@@ -497,6 +497,20 @@ def _record_numbers(ref: Any) -> List[int]:
     return numbers
 
 
+# 剥离功能字/泛后缀/方位词/量词/泛动词，防“麦子/箱子”共享“子”这类弱字造成风马牛不相及的误匹配
+_WEAK_OVERLAP_CHARS: frozenset[str] = frozenset(
+    "的了着过是在有和与把被给往从对子头儿个块张根条本件次下上前后左右里外东西南北"
+    "新旧大小好坏多高长快慢进出开关来去打做弄搞装放拿取收找看试成完到用行通走跑停掉死全总"
+    "一二三四五六七八九十两几半都又还也已刚先再就真挺很太正可要会能想该让别没不无非这那我你他她它"
+    "自们地得处边面点区物品堆些"
+)
+
+
+def _substantive_cjk_chars(runs: Sequence[str]) -> Set[str]:
+    """提取中文词段里排除弱功能字与泛动词后的实质汉字集合，供同词素改写比对。"""
+    return {ch for run in runs for ch in run if ch not in _WEAK_OVERLAP_CHARS}
+
+
 def proof_for(
     ref: Any,
     records: Sequence[GameRecord],
@@ -512,6 +526,11 @@ def proof_for(
     引了几条时有一条撑得住就算；都撑不住为 None。
     """
     requires_respawn_activation = bool(claim_text and _RESPAWN_STATE_CLAIM_RE.search(claim_text))
+    claim_units, claim_tokens, claim_cjk_runs, claim_single_nouns = (
+        _extract_proof_features(claim_text, game=game) if claim_text else ([], set(), [], set())
+    )
+    claim_morphemes = _substantive_cjk_chars(claim_cjk_runs) if claim_cjk_runs else set()
+    requires_topic_overlap = bool(claim_units or claim_single_nouns)
     by_number = {record.number: record for record in records}
     for number in _record_numbers(ref):
         record = by_number.get(number)
@@ -523,6 +542,17 @@ def proof_for(
             continue
         if requires_respawn_activation and not _RESPAWN_STATE_PROOF_RE.search(record.text):
             continue
+        if requires_topic_overlap:
+            # 显式引用的记录也要与声明在实词骨架、核心物词或去弱词素汉字上有最低重合，拦截风马牛不相及的误引
+            _rec_units, rec_tokens, rec_cjk_runs, _rec_single = _extract_proof_features(record.text, game=game)
+            token_hit = bool(claim_tokens & rec_tokens)
+            single_hit = bool(
+                claim_single_nouns
+                and any(any(run.endswith(noun) for run in rec_cjk_runs) for noun in claim_single_nouns)
+            )
+            morpheme_hit = bool(claim_morphemes and (_substantive_cjk_chars(rec_cjk_runs) & claim_morphemes))
+            if not token_hit and not single_hit and not morpheme_hit:
+                continue
         return record
     return None
 
