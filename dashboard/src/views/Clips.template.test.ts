@@ -101,6 +101,16 @@ describe('核对工作流与播放器接线', () => {
     );
   });
 
+  it('地址栏 ?session= 深链接到选中场次的入口：清单取回或地址变了都看一次，同一条深链只应用一次', () => {
+    expect(sfcSource).toContain("import { parseSessionDeepLink } from '@/utils/sessionDeepLink';");
+    expect(sfcSource).toMatch(
+      /function applySessionDeepLink\(\): void \{[\s\S]*?raw === appliedSessionDeepLink[\s\S]*?void onSelectSession\(target\);/,
+    );
+    expect(sfcSource).toMatch(
+      /watch\(\s*\[\(\) => route\.query\.session, sessions\],\s*applySessionDeepLink,\s*\{ immediate: true \},?\s*\);/,
+    );
+  });
+
   it('段行更多菜单有合并项：紧邻下一行可合并才出现，走 onMergeNext 二次确认', () => {
     // （\s+ 容忍 prettier 把属性折行，只锁属性顺序不锁排版）
     expect(sfcSource).toMatch(/v-if="mergeTargetOf\(segment\) !== null"\s+command="merge-next"/);

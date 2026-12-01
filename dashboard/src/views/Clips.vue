@@ -8,8 +8,10 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
+import { useRoute } from 'vue-router';
 import { confirmAction } from '@/utils/confirmAction';
 import { formatDateTimeCn, formatDateMD, formatTimeHM } from '@/utils/format';
+import { parseSessionDeepLink } from '@/utils/sessionDeepLink';
 import { formatLocalDateTime, formatRelClock, parseLocalDateTime } from '@/utils/clipsTime';
 import {
   matchCatalogEntryName,
@@ -307,6 +309,28 @@ async function onSelectSession(sessionId: number): Promise<void> {
   resetForSession();
   await Promise.all([openSession(sessionId), openRecords(sessionId)]);
 }
+
+// -------------------- 地址栏 ?session= 深链 --------------------
+
+const route = useRoute();
+
+/** 最近一次已应用的 ?session= 原文；同一条深链只应用一次，不抢用户之后的手动换场 */
+let appliedSessionDeepLink = '';
+
+/**
+ * 场次管理页"去切片"带着 ?session= 跳来时选中那一场。清单里要有这一场才应用
+ * （切片页的清单来自录播匹配，不等于全部场次）；清单取回或地址变了都会再看一次。
+ */
+function applySessionDeepLink(): void {
+  const raw = String(route.query.session ?? '').trim();
+  if (!raw || raw === appliedSessionDeepLink) return;
+  const target = parseSessionDeepLink(raw)[0];
+  if (target === undefined || !sessions.value.some(item => item.live_session_id === target)) return;
+  appliedSessionDeepLink = raw;
+  void onSelectSession(target);
+}
+
+watch([() => route.query.session, sessions], applySessionDeepLink, { immediate: true });
 
 async function onRunSelection(): Promise<void> {
   if (!selectedSession.value) return;

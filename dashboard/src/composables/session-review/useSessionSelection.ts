@@ -19,6 +19,7 @@ import { liveSessionsApi } from '@/api';
 import type { LiveSessionItem } from '@/types';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { formatDateTime } from '@/utils/format';
+import { parseSessionDeepLink } from '@/utils/sessionDeepLink';
 
 export interface UseSessionSelectionOptions {
   /** 页面级错误横幅：列表加载失败写入、成功清空（与复盘聚合错误共用一格） */
@@ -46,12 +47,9 @@ export function useSessionSelection(options: UseSessionSelectionOptions) {
   /** Vue keep-alive 首次挂载后会紧接着触发一次 onActivated：置 true 跳过这次重复拉取 */
   let skipNextActivated = false;
 
-  /** 解析当前路由 ?session= 里的有效正整数场次 id 列表 */
+  /** 解析当前路由 ?session= 里的有效场次 id 列表（格式与切片页、记忆档案面板共用一份） */
   function parseDeepLinkSessionIds(raw: unknown): number[] {
-    return String(raw ?? '')
-      .split(',')
-      .map(Number)
-      .filter(id => Number.isFinite(id) && id > 0);
+    return parseSessionDeepLink(raw);
   }
 
   /** 用户手动在下拉框修改或清空场次选择：标记为手动选择并清除已应用深链记录，后续静默刷新不再覆盖 */

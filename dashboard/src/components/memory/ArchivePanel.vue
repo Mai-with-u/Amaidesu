@@ -111,14 +111,16 @@
  *
  * 加载状态机在 composables/useArchiveLines（与场次复盘页共用同一套切场语义）。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import { useRoute } from 'vue-router';
 import type { AxiosResponse } from 'axios';
 import type { ArchiveLineItem, LedgerMutationResponse, LiveSessionItem } from '@/types';
 import { ledgerApi, liveSessionsApi } from '@/api';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { confirmAction } from '@/utils/confirmAction';
 import { formatDateTimeCn } from '@/utils/format';
+import { parseSessionDeepLink } from '@/utils/sessionDeepLink';
 import { useArchiveLines } from '@/composables/useArchiveLines';
 import ArchiveLineAddDialog from './ArchiveLineAddDialog.vue';
 import ArchiveLineList from './ArchiveLineList.vue';
@@ -293,9 +295,43 @@ async function markReviewed(): Promise<void> {
   }
 }
 
+// -------------------- 地址栏 ?session= 深链 --------------------
+
+const route = useRoute();
+
+/** 最近一次已应用的 ?session= 原文；同一条深链只应用一次，不抢用户在下拉框里的手动换场 */
+let appliedSessionDeepLink = '';
+
+/**
+ * 场次管理页"看记忆产物"带着 ?session= 跳来时切到那一场。返回清单里确有、且还没
+ * 应用过的那一场的主键，没有返回 null；选中与加载由调用方做。
+ */
+function takeSessionDeepLink(): number | null {
+  const raw = String(route.query.session ?? '').trim();
+  if (!raw || raw === appliedSessionDeepLink) return null;
+  const target = parseSessionDeepLink(raw)[0];
+  if (target === undefined || !sessions.value.some(item => item.live_session_id === target)) {
+    return null;
+  }
+  appliedSessionDeepLink = raw;
+  return target;
+}
+
+// 页面被 keep-alive 缓存期间，地址栏换了场次也要跟过去
+watch(
+  () => route.query.session,
+  () => {
+    const target = takeSessionDeepLink();
+    if (target !== null) selectSession(target);
+  },
+);
+
 async function reload(): Promise<void> {
   actionError.value = '';
   await loadSessions();
+  // 地址栏指着某一场就选它；加载交给下面的统一流程，不另发一次请求
+  const linked = takeSessionDeepLink();
+  if (linked !== null) selectedId.value = linked;
   if (
     selectedId.value !== null &&
     !sessions.value.some(item => item.live_session_id === selectedId.value)
