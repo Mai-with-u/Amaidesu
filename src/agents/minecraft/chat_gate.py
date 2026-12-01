@@ -183,6 +183,7 @@ class ChatBatch:
     dropped_count: int = 0
     has_private: bool = False
     has_self_mention: bool = False
+    senders: Tuple[str, ...] = ()
 
 
 @dataclass
@@ -354,6 +355,10 @@ class MinecraftChatGate:
         is_nearby = (distance <= self._nearby_distance) if distance is not None else in_nearby_set
         is_partner = self.is_recent_partner(sender, now_ms=now)
 
+        # 活跃互动同伴续聊、私聊或明确点名己方时顺手刷新 2 分钟同伴窗，避免持续对话刚过两分钟即退回旁听
+        if sender and (is_partner or private or mentioned_self):
+            self.note_partner_interaction(sender)
+
         # 分级优先级：私聊(0) > 点名(1) > 身边≤24格或近2分钟互动同伴(2) > 其余远处非点名游戏公屏(3)
         if private:
             priority = PRIORITY_PRIVATE
@@ -454,6 +459,7 @@ class MinecraftChatGate:
         self._record_wake_event(now, had_burst=had_burst)
 
         rendered_lines = tuple(entry.render() for entry in selected)
+        senders = tuple(dict.fromkeys(entry.sender for entry in selected if entry.sender))
         header = f"[游戏公屏合批] 收到 {len(rendered_lines)} 条玩家消息"
         if dropped_count > 0:
             header += f"（另有 {dropped_count} 条低优先级消息已省略）"
@@ -466,6 +472,7 @@ class MinecraftChatGate:
             dropped_count=dropped_count,
             has_private=any(entry.private for entry in selected),
             has_self_mention=any(entry.mentioned_self for entry in selected),
+            senders=senders,
         )
 
     def drain_eavesdrop(self) -> Optional[ChatBatch]:
@@ -478,7 +485,8 @@ class MinecraftChatGate:
         self._eavesdrop_dropped = 0
 
         rendered_lines = tuple(entry.render() for entry in items)
-        header = f"[游戏公屏旁听] 远处非点名游戏公屏 {len(rendered_lines)} 条（顺带知悉，无需刻意回复）"
+        senders = tuple(dict.fromkeys(entry.sender for entry in items if entry.sender))
+        header = f"[游戏公屏旁听] 远处非点名游戏公屏 {len(rendered_lines)} 条（背景旁听，如与当前事项有关也可回应）"
         if dropped > 0:
             header += f"（较早 {dropped} 条已滑出）"
         text = "\n".join([header, *(f"- {line}" for line in rendered_lines)])
@@ -490,6 +498,7 @@ class MinecraftChatGate:
             dropped_count=dropped,
             has_private=False,
             has_self_mention=False,
+            senders=senders,
         )
 
     def record_self_chat(self, text: str, now_ms: Optional[int] = None) -> None:
@@ -527,6 +536,19 @@ class MinecraftChatGate:
         now = int(self._clock()) if now_ms is None else int(now_ms)
         self._prune_recent_chats(now)
         return tuple(entry.formatted_line for entry in self._recent_chats if not entry.is_self)
+
+    def recent_player_senders(self, *, now_ms: Optional[int] = None) -> Tuple[str, ...]:
+        """返回尚未过期的近期玩家公屏发言人名单（去重保序，不含己方回复）。"""
+        now = int(self._clock()) if now_ms is None else int(now_ms)
+        self._prune_recent_chats(now)
+        seen: Dict[str, str] = {}
+        for entry in self._recent_chats:
+            if entry.is_self or not entry.sender:
+                continue
+            key = _sender_key(entry.sender)
+            if key:
+                seen[key] = entry.sender
+        return tuple(seen.values())
 
     def recent_chat_dialogues(self, *, now_ms: Optional[int] = None) -> Tuple[str, ...]:
         """返回尚未过期的近期双向游戏公屏对话（玩家游戏公屏 + 己方回复，每条附带相对时间前缀，旧 → 新）。"""

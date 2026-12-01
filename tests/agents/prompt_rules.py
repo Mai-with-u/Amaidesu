@@ -718,4 +718,12 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
             "物品列表与其余参数严格按对应能力的参数表格式传递",
         ),
     ),
+    # === amaidesu_minecraft_agent（场次 83–84 现实时间与游戏昼夜区分） ===
+    PromptRule(
+        rule_id="game-real-clock-vs-in-game-daynight",
+        incident="场次 83–84 复盘：游戏内聊天把游戏世界昼夜状态与现实时间混为一谈",
+        summary="涉及现实作息或开播时长用现实时间，描述游戏天色与昼夜节点用游戏世界时间，两者保持区分。",
+        prompt="template:amaidesu_minecraft_agent",
+        required=("区分现实时间与游戏昼夜", "只看当前游戏世界昼夜"),
+    ),
 )

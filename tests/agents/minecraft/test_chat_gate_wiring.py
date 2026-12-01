@@ -664,3 +664,180 @@ async def test_on_game_chat_renders_registered_player_aliases_and_degrades_on_re
     finally:
         await agent.stop()
         await bus.cleanup()
+
+
+async def test_eavesdrop_and_public_or_streamer_chat_refresh_partner_window() -> None:
+    """旁听并回话只刷亮被点名对象（含主播直发），不把未点名候选人误刷进同伴唤醒窗。"""
+    clock = FakeClock()
+    server = FakeMaicraft()
+    server.chat_instant = True
+    bus = EventBus(enable_stats=False)
+    registry = ToolRegistry(event_bus=bus)
+    manager = AgentManager(tool_registry=registry)
+    manager.register(StreamerPlaceholder())
+    coord = LeadCoordinator(manager, event_bus=bus, clock=clock.now_ms)
+
+    replied = [False]
+
+    def script(messages: List[Dict[str, Any]]) -> Response:
+        joined = _texts(messages)
+        if "这边有甘蔗苗" in joined and not replied[0]:
+            replied[0] = True
+            return _resp(
+                "在公屏回应旁听玩家",
+                calls=[
+                    _call(
+                        "maicraft_execute",
+                        {
+                            "goal": {
+                                "ability": "chat",
+                                "parameters": {"message": "路人远甲 等会去收甘蔗！"},
+                            }
+                        },
+                        "c_public_reply",
+                    )
+                ],
+            )
+        return _resp("收到继续")
+
+    agent, llm, _ = await make_minecraft_agent(
+        server,
+        script,
+        registry=registry,
+        bus=bus,
+        live=True,
+        lead_coordinator=coord,
+        lead_idle_wakeup_s=0.0,
+        chat_batch_window_ms=2_000,
+        chat_flush_wait=no_real_sleep,
+        clock=lambda: clock.now_ms() / 1000.0,
+    )
+    manager.register(agent)
+    try:
+        assert (
+            await coord.request_game_lead(LeadHandoverContext(segment_title="旁听回话同伴窗测试"), target="minecraft")
+            == "minecraft"
+        )
+        await _wait_until(lambda: len(llm.seen) == 1 and not agent.batch_active)
+
+        # 1) 两位玩家：身边同伴近甲与远处旁听路人远甲、路人远乙
+        await bus.emit(
+            CoreEvents.GAME_CHAT_RECEIVED,
+            GameChatPayload(
+                game="minecraft",
+                kind="player",
+                sender="路人远甲",
+                sender_distance=75.0,
+                content="这边有甘蔗苗吗",
+                timestamp_ms=clock.now_ms(),
+            ),
+            source="test",
+        )
+        await bus.emit(
+            CoreEvents.GAME_CHAT_RECEIVED,
+            GameChatPayload(
+                game="minecraft",
+                kind="player",
+                sender="路人远乙",
+                sender_distance=80.0,
+                content="路过看看",
+                timestamp_ms=clock.now_ms(),
+            ),
+            source="test",
+        )
+        await bus.emit(
+            CoreEvents.GAME_CHAT_RECEIVED,
+            GameChatPayload(
+                game="minecraft",
+                kind="player",
+                sender="同伴近甲",
+                sender_distance=8.0,
+                content="箱子整理好啦",
+                timestamp_ms=clock.now_ms(),
+            ),
+            source="test",
+        )
+        await settle(bus)
+
+        clock.tick(2_000)
+        assert await agent.flush_pending_chat() is True
+        await _wait_until(lambda: replied[0] and not agent.batch_active)
+
+        # 2) 模型公屏正文明确叫了“路人远甲”：仅“路人远甲”被记为 2 分钟互动同伴，“路人远乙”仍留旁听
+        clock.tick(10_000)
+        turns_before = len(llm.seen)
+        await bus.emit(
+            CoreEvents.GAME_CHAT_RECEIVED,
+            GameChatPayload(
+                game="minecraft",
+                kind="player",
+                sender="路人远乙",
+                sender_distance=80.0,
+                content="未点名路人不该唤醒",
+                timestamp_ms=clock.now_ms(),
+            ),
+            source="test",
+        )
+        await settle(bus)
+        clock.tick(2_000)
+        assert await agent.flush_pending_chat() is False
+        assert len(llm.seen) == turns_before
+
+        await bus.emit(
+            CoreEvents.GAME_CHAT_RECEIVED,
+            GameChatPayload(
+                game="minecraft",
+                kind="player",
+                sender="路人远甲",
+                sender_distance=75.0,
+                content="我就在东边农场等你",
+                timestamp_ms=clock.now_ms(),
+            ),
+            source="test",
+        )
+        await settle(bus)
+        clock.tick(6_000)
+        assert await agent.flush_pending_chat() is True
+        await _wait_until(lambda: len(llm.seen) > turns_before and not agent.batch_active)
+        assert "路人远甲：我就在东边农场等你" in _texts(llm.seen[-1])
+
+        # 3) 交回主播主控时，主播经 minecraft_chat_send 直发点名“路人远乙”同样刷亮对方 2 分钟互动同伴窗；
+        # 切回游戏自主领航后，对方在 70 格外再次发言可正常进入唤醒合并窗
+        clock.tick(20_000)
+        await coord.reclaim_streamer_lead(reason="streamer_chat_test")
+        result = await registry.invoke(
+            ToolInvocation(
+                tool_name="minecraft_chat_send",
+                arguments={"text": "路人远乙 慢走啊"},
+                source="streamer",
+                invoking_agent="streamer",
+            )
+        )
+        assert result.success is True
+        turns_before_reenter = len(llm.seen)
+        assert (
+            await coord.request_game_lead(LeadHandoverContext(segment_title="恢复领航测试"), target="minecraft")
+            == "minecraft"
+        )
+        await _wait_until(lambda: len(llm.seen) > turns_before_reenter and not agent.batch_active)
+        turns_after_streamer = len(llm.seen)
+        await bus.emit(
+            CoreEvents.GAME_CHAT_RECEIVED,
+            GameChatPayload(
+                game="minecraft",
+                kind="player",
+                sender="路人远乙",
+                sender_distance=70.0,
+                content="好嘞谢谢麦麦",
+                timestamp_ms=clock.now_ms(),
+            ),
+            source="test",
+        )
+        await settle(bus)
+        clock.tick(6_000)
+        assert await agent.flush_pending_chat() is True
+        await _wait_until(lambda: len(llm.seen) > turns_after_streamer and not agent.batch_active)
+        assert "路人远乙：好嘞谢谢麦麦" in _texts(llm.seen[-1])
+    finally:
+        await agent.stop()
+        await bus.cleanup()

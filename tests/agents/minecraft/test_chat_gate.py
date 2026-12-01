@@ -373,3 +373,40 @@ def test_chat_gate_formats_sender_with_aliases_and_merges_note_cleanly() -> None
     assert "[游戏公屏·身边6格] PlayerAlpha（常叫：阿甲）：仓库木板够了" in batch.lines
     assert "[游戏公屏·私聊] PlayerBeta（常叫：阿乙；来源未核验）：密码在桥洞下" in batch.lines
     assert "[游戏公屏·身边5格] PlayerPlain：我先去砍树" in batch.lines
+    assert batch.senders == ("PlayerAlpha", "PlayerBeta", "PlayerPlain")
+
+
+def test_chat_gate_refreshes_partner_window_on_active_chat_and_reports_eavesdrop_senders() -> None:
+    """活跃互动同伴续聊、私聊或点名己方均顺延 2 分钟同伴窗；旁听批次携带中性提示与发言人名单。"""
+    clock = FakeClock(2_000_000)
+    gate = MinecraftChatGate(clock=clock.now_ms)
+
+    # 1) 远处非点名消息进旁听滑窗：提示温和开放，并带上 senders 供上层追踪
+    gate.ingest(_chat("路人远", "河边甘蔗长齐了", distance=70.0))
+    eavesdrop = gate.drain_eavesdrop()
+    assert eavesdrop is not None
+    assert "背景旁听，如与当前事项有关也可回应" in eavesdrop.text
+    assert eavesdrop.senders == ("路人远",)
+
+    # 2) 私聊/点名入窗即顺延 2 分钟互动同伴窗；90 秒后同伴继续在远处接话应继续唤醒并再次续期
+    gate.ingest(_chat("同伴A", "看下漏斗", self_mention=True, distance=45.0))
+    clock.tick(2_000)
+    assert gate.flush_due() is not None
+
+    clock.tick(90_000)
+    res_follow = gate.ingest(_chat("同伴A", "我再补两组箱子", distance=45.0))
+    assert res_follow.routed_to == "wake_window"
+    clock.tick(2_000)
+    assert gate.flush_due() is not None
+
+    # 若未续期则在 T+182s 已过期；续期后 T+90s（距续聊 92s < 120s）依然走唤醒窗
+    clock.tick(90_000)
+    res_still_active = gate.ingest(_chat("同伴A", "放最下面一层", distance=55.0))
+    assert res_still_active.routed_to == "wake_window"
+
+    # 再过 125 秒沉默才真正过期回旁听
+    clock.tick(2_000)
+    assert gate.flush_due() is not None
+    clock.tick(125_000)
+    res_expired = gate.ingest(_chat("同伴A", "闲聊一句", distance=55.0))
+    assert res_expired.routed_to == "eavesdrop"

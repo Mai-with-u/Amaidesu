@@ -2205,6 +2205,11 @@ class MinecraftAgent(BaseAgent):
         eavesdrop = self._chat_gate.drain_eavesdrop()
         if eavesdrop is None or not eavesdrop.text:
             return
+        # 旁听行已呈现在本轮视野里，顺带记录近期回复候选人，后续己方回话时能准确刷亮对方的互动同伴窗
+        if eavesdrop.senders:
+            merged = [name for name in self._last_chat_reply_candidates if name not in eavesdrop.senders]
+            merged.extend(eavesdrop.senders)
+            self._last_chat_reply_candidates = merged[-4:]
         self._append_tail_readonly_note(messages, eavesdrop.text, step_start_len=step_start_len)
 
     def _append_pending_place_flash(self, messages: List[Dict[str, Any]], *, step_start_len: int) -> None:
@@ -5364,8 +5369,48 @@ class MinecraftAgent(BaseAgent):
         self._commitment_ledger_dirty = False
         self._clear_known_places_state()
 
+    def _note_chat_partners_for_messages(self, messages: Sequence[str]) -> None:
+        """发出普通游戏公屏消息时，按正文中明确点名的候选人/常用称呼记入近 2 分钟互动同伴窗；未点名具体对象时沿用全部近期候选人。"""
+        combined = " ".join(str(msg or "") for msg in messages).casefold()
+        matched: List[str] = []
+        matched_keys: set[str] = set()
+        if combined.strip():
+            # 1) 优先匹配合批或旁听带来的近期回复候选人（支持原账号名及已登记常用称呼）
+            for sender in self._last_chat_reply_candidates:
+                sender_key = sender.casefold()
+                aliases = self._player_aliases_by_name.get(sender_key, ())
+                if (sender_key and sender_key in combined) or any(
+                    str(alias).strip() and str(alias).strip().casefold() in combined for alias in aliases
+                ):
+                    if sender_key and sender_key not in matched_keys:
+                        matched.append(sender)
+                        matched_keys.add(sender_key)
+            # 2) 对照近期未过期的玩家公屏发言人（含主控切换期间保留的 10 分钟近期对话窗）
+            for sender in self._chat_gate.recent_player_senders():
+                sender_key = sender.casefold()
+                if not sender_key or sender_key in matched_keys:
+                    continue
+                aliases = self._player_aliases_by_name.get(sender_key, ())
+                if sender_key in combined or any(
+                    str(alias).strip() and str(alias).strip().casefold() in combined for alias in aliases
+                ):
+                    matched.append(sender)
+                    matched_keys.add(sender_key)
+            # 3) 再对照已加载的玩家常用称呼表，兜底认出直呼其名或常用称呼的其他联机玩家
+            for player_key, aliases in self._player_aliases_by_name.items():
+                if not player_key or player_key in matched_keys:
+                    continue
+                if player_key in combined or any(
+                    str(alias).strip() and str(alias).strip().casefold() in combined for alias in aliases
+                ):
+                    matched.append(player_key)
+                    matched_keys.add(player_key)
+        targets = matched or list(self._last_chat_reply_candidates)
+        for sender in targets:
+            self._chat_gate.note_partner_interaction(sender)
+
     def _note_chat_partner_from_execute(self, arguments: Dict[str, Any]) -> None:
-        """角色发游戏内 chat 时把目标玩家或刚回应的游戏公屏对话人记入近 2 分钟互动同伴窗。"""
+        """角色发游戏内 chat 时把目标玩家、提及同伴或刚回应的游戏公屏对话人记入近 2 分钟互动同伴窗。"""
         goal = arguments.get("goal") if isinstance(arguments.get("goal"), dict) else {}
         target = goal.get("target") if isinstance(goal.get("target"), dict) else {}
         if target.get("kind") == "player":
@@ -5373,8 +5418,7 @@ class MinecraftAgent(BaseAgent):
             if target_name:
                 self._chat_gate.note_partner_interaction(target_name)
                 return
-        for sender in self._last_chat_reply_candidates:
-            self._chat_gate.note_partner_interaction(sender)
+        self._note_chat_partners_for_messages(_extract_public_chat_messages_from_goal(goal))
 
     def _schedule_chat_flush(self) -> None:
         """挂起可取消异步刷出任务，在 2 秒短合并窗或冷却到点时刷出 ``[游戏公屏合批]``。"""
@@ -6104,6 +6148,9 @@ class MinecraftAgent(BaseAgent):
             now_tick_ms = self._clock_ms()
             self._chat_gate.record_self_chat(text, now_ms=now_tick_ms)
             self._short_term_memory.record_self_chat(text, timestamp_ms=now_tick_ms)
+            if from_streamer:
+                # 主播经 minecraft_chat_send 直发游戏公屏不走 _handle_maicraft_tool_call，在此同步刷亮互动同伴窗
+                self._note_chat_partners_for_messages((text,))
             if self._event_bus is not None:
                 self._recorded_self_chats.append(text)
         if text and not from_streamer:
