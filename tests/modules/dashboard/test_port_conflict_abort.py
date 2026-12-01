@@ -196,6 +196,36 @@ async def test_graceful_restart_passes_handoff_env_and_releases_instance_lock(
         lock.release()
 
 
+async def test_graceful_shutdown_never_spawns_and_releases_instance_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """DashboardServer.graceful_shutdown 不拉起新进程，走完限时清理后释放单实例锁并以 0 退出。"""
+    exits: List[int] = []
+
+    def fail_popen(*args: Any, **kwargs: Any) -> object:
+        raise AssertionError("关闭流程不得拉起新进程")
+
+    monkeypatch.setattr(server_module.subprocess, "Popen", fail_popen)
+    monkeypatch.setattr(server_module, "SHUTDOWN_RESPONSE_DELAY_S", 0.0)
+
+    lock = SingleInstanceLock(tmp_path / "shutdown.lock")
+    lock.acquire()
+    server = DashboardServer(
+        event_bus=object(),  # type: ignore[arg-type]
+        config_service=object(),  # type: ignore[arg-type]
+        dashboard_config=DashboardConfig(),
+        exit_func=lambda code: exits.append(code),
+        shutdown_journal=ShutdownJournal(directory=tmp_path),
+        instance_lock=lock,
+    )
+    try:
+        await server.graceful_shutdown()
+        assert lock.is_acquired is False
+        assert exits == [0]
+    finally:
+        lock.release()
+
+
 def test_resolve_instance_lock_path_follows_sqlite_db_directory(tmp_path: Path) -> None:
     """锁文件路径随 [sqlite].db_path 解析到数据库同目录的 amaidesu.lock。"""
     db_file = tmp_path / "custom" / "live.db"

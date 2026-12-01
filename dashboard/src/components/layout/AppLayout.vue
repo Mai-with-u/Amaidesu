@@ -21,16 +21,27 @@
           <span class="status-label">{{ isConnected ? '已连接' : '离线' }}</span>
         </div>
 
-        <!-- 重启按钮 -->
-        <el-button
-          class="restart-btn"
-          :icon="SwitchButton"
-          text
-          :disabled="restarting"
-          @click="handleRestart"
-        >
-          重启
-        </el-button>
+        <!-- 重启/关闭按钮组：两个操作收拢成一组，关闭常驻危险红防误点 -->
+        <div class="lifecycle-actions">
+          <el-button
+            class="restart-btn"
+            :icon="SwitchButton"
+            text
+            :disabled="restarting"
+            @click="handleRestart"
+          >
+            重启
+          </el-button>
+          <el-button
+            class="shutdown-btn"
+            :icon="TurnOff"
+            text
+            :disabled="restarting"
+            @click="handleShutdown"
+          >
+            关闭
+          </el-button>
+        </div>
 
         <!-- 主题切换 -->
         <el-tooltip
@@ -66,9 +77,10 @@
     <BackgroundTaskBar />
   </el-container>
 
-  <!-- 重启全屏遮罩（fixed定位，放在最外层） -->
+  <!-- 服务进程生命周期全屏遮罩：重启进度 / 已关闭终态（fixed定位，放在最外层） -->
   <RestartOverlay
     :visible="overlayVisible"
+    :mode="overlayMode"
     :status="overlayStatus"
     :elapsed="overlayElapsed"
     :check-attempts="overlayCheckAttempts"
@@ -79,7 +91,7 @@
 </template>
 
 <script setup lang="ts">
-import { Sunny, Moon, SwitchButton } from '@element-plus/icons-vue';
+import { Sunny, Moon, SwitchButton, TurnOff } from '@element-plus/icons-vue';
 import { confirmAction } from '@/utils/confirmAction';
 import Sidebar from './Sidebar.vue';
 import RestartOverlay from './RestartOverlay.vue';
@@ -99,10 +111,11 @@ const { tasks: runningTasks } = useBackgroundTasks();
 // 系统级事件（core.error / 后台任务终态）右上角显式通知
 useSystemNotifications();
 
-// ---- 重启（流程与遮罩状态在全局 appRestart store，任何页面可触发） ----
+// ---- 重启/关闭（流程与遮罩状态在全局 appRestart store，任何页面可触发） ----
 const appRestart = useAppRestartStore();
 const {
   restarting,
+  mode: overlayMode,
   overlayVisible,
   overlayStatus,
   overlayElapsed,
@@ -122,6 +135,20 @@ async function handleRestart() {
   });
   if (!ok) return;
   void appRestart.beginRestart();
+}
+
+async function handleShutdown() {
+  const settleTasks = runningTasks.value.filter(t => t.task_id.startsWith('settle:'));
+  const message =
+    settleTasks.length > 0
+      ? `当前有 ${settleTasks.length} 场下播记忆整理尚未跑完（已完成步骤会按断点保存，下次启动服务后接着跑）。确定现在关闭服务吗？`
+      : '关闭后服务将完全停止（直播、弹幕采集、虚拟形象全部下线），直到手动重新启动。确定要关闭吗？';
+  const ok = await confirmAction(message, '关闭服务', {
+    confirmButtonText: '确认关闭',
+    confirmButtonClass: 'el-button--danger',
+  });
+  if (!ok) return;
+  void appRestart.beginShutdown();
 }
 
 function handleRetry() {
@@ -270,13 +297,30 @@ function onToggleTheme(event: MouseEvent): void {
   color: var(--color-success);
 }
 
-/* 重启按钮 */
+/* 重启/关闭按钮组：收拢成一组（覆盖头部通栏的大间距） */
+.lifecycle-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* 重启：中性灰，悬停转主色 */
 .restart-btn {
   color: var(--text-secondary);
   font-size: 13px;
 }
 
 .restart-btn:hover {
+  color: var(--color-primary);
+}
+
+/* 关闭：常驻危险红，与重启拉开语义区分 */
+.shutdown-btn {
+  color: var(--color-danger);
+  font-size: 13px;
+}
+
+.shutdown-btn:hover {
   color: var(--color-danger);
 }
 

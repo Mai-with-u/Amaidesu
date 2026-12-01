@@ -188,6 +188,8 @@ export const componentApi = {
 // 视图读取，以及小部件管理页等页面直接使用的批量原子写回入口。
 export const configApi = {
   restart: () => api.post<ConfigUpdateResponse>('/config/restart'),
+  // 关闭整个服务进程（不拉起新实例，服务保持停止直到再次手动启动）
+  shutdown: () => api.post<ConfigUpdateResponse>('/config/shutdown'),
   getConfig: () => api.get<ConfigGetResponse>('/config'),
   // 批量原子写回：全成或整批回退（后端保证）；requires_restart 表示改动须重启生效
   saveBatch: (changes: { key: string; value: unknown }[]) =>

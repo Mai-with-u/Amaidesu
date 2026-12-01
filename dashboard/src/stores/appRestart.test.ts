@@ -2,24 +2,26 @@
 //
 // 覆盖重启状态机全流程：请求失败即 failed、成功后 restarting → checking、
 // 健康检查通过 → success → 遮罩自动收起、连续失败到上限 → failed、
-// retryHealthCheck 复位计数重新进入检查循环。
+// retryHealthCheck 复位计数重新进入检查循环；以及关闭流程：请求失败即 failed、
+// 成功后 2s 进入"服务已关闭"终态且不做健康检查。
 //
-// 时间行为（3s 等待、2s 轮询间隔、1.2s 成功收起延迟）全部用 fake timers
-// 推进；configApi.restart 与 systemApi.getHealth 用 vi.mock 替身，避免
-// 真实网络请求。
+// 时间行为（3s 等待、2s 轮询间隔、1.2s 成功收起延迟、2s 关闭终态延迟）全部用
+// fake timers 推进；configApi.restart/shutdown 与 systemApi.getHealth 用
+// vi.mock 替身，避免真实网络请求。
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 
-const { restart, getHealth, successMessage, errorMessage } = vi.hoisted(() => ({
+const { restart, shutdown, getHealth, successMessage, errorMessage } = vi.hoisted(() => ({
   restart: vi.fn(),
+  shutdown: vi.fn(),
   getHealth: vi.fn(),
   successMessage: vi.fn(),
   errorMessage: vi.fn(),
 }));
 
 vi.mock('@/api', () => ({
-  configApi: { restart },
+  configApi: { restart, shutdown },
   systemApi: { getHealth },
 }));
 
@@ -39,6 +41,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
   restart.mockResolvedValue({ data: { success: true, message: '' } });
+  shutdown.mockResolvedValue({ data: { success: true, message: '' } });
   getHealth.mockRejectedValue(new Error('service down'));
 });
 
@@ -140,5 +143,54 @@ describe('appRestart store 状态机', () => {
     expect(store.overlayStatus).toBe('success');
     await vi.advanceTimersByTimeAsync(1200);
     expect(store.overlayVisible).toBe(false);
+  });
+});
+
+describe('appRestart store 关闭流程', () => {
+  it('请求异常：置 failed 并提示网络错误', async () => {
+    const store = await setupStore();
+    shutdown.mockRejectedValue(new Error('network down'));
+
+    await store.beginShutdown();
+
+    expect(store.mode).toBe('shutdown');
+    expect(store.overlayStatus).toBe('failed');
+    expect(store.restarting).toBe(false);
+    expect(store.overlayVisible).toBe(true);
+    expect(errorMessage).toHaveBeenCalledWith(expect.stringContaining('network down'));
+  });
+
+  it('请求响应 success=false：置 failed 并提示后端返回的消息', async () => {
+    const store = await setupStore();
+    shutdown.mockResolvedValue({ data: { success: false, message: '后端拒绝' } });
+
+    await store.beginShutdown();
+
+    expect(store.overlayStatus).toBe('failed');
+    expect(store.restarting).toBe(false);
+    expect(errorMessage).toHaveBeenCalledWith(expect.stringContaining('后端拒绝'));
+    expect(getHealth).not.toHaveBeenCalled();
+  });
+
+  it('成功路径：2s 后进入"服务已关闭"终态，不做健康检查且遮罩不收起', async () => {
+    const store = await setupStore();
+
+    const pending = store.beginShutdown();
+    expect(store.mode).toBe('shutdown');
+    expect(store.overlayStatus).toBe('requesting');
+    expect(store.overlayVisible).toBe(true);
+    await pending;
+
+    // 终态前不轮询健康检查（服务关闭后没有可轮询的目标）
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(store.overlayStatus).toBe('requesting');
+    expect(getHealth).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.overlayStatus).toBe('shutdown');
+    expect(store.restarting).toBe(false);
+    // 终态遮罩保持显示（提示用户可关闭页面），不自动收起
+    expect(store.overlayVisible).toBe(true);
+    expect(getHealth).not.toHaveBeenCalled();
   });
 });

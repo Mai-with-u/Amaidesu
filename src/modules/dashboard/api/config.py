@@ -238,3 +238,31 @@ async def restart_service(server: ServerDep) -> ConfigUpdateResponse:
             success=False,
             message=f"重启服务失败: {str(e)}",
         )
+
+
+@router.post("/shutdown", response_model=ConfigUpdateResponse)
+async def shutdown_service(server: ServerDep) -> ConfigUpdateResponse:
+    """触发整个服务进程关闭（不拉起新实例，服务保持停止直到再次手动启动）。
+
+    编排逻辑（限时清理 → 释放单实例锁 → 退出）在 ``DashboardServer.graceful_shutdown``，
+    本端点只负责触发并先行返回响应。
+    """
+    try:
+        logger.info("收到关闭服务请求")
+        spawn_background_task(
+            server.graceful_shutdown(),
+            logger=logger,
+            tasks=_bg_tasks,
+            label="ConfigAPI.graceful_shutdown",
+        )
+        return ConfigUpdateResponse(
+            success=True,
+            message="正在关闭服务...",
+            requires_restart=False,
+        )
+    except Exception as e:
+        logger.exception(f"关闭服务失败: {e}")
+        return ConfigUpdateResponse(
+            success=False,
+            message=f"关闭服务失败: {str(e)}",
+        )

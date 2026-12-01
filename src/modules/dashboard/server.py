@@ -66,6 +66,9 @@ from src.modules.dashboard.websocket.handler import WebSocketHandler
 #: 这一点只是让"新进程已创建"与旧进程开始清理之间有个交接间隔
 RESTART_SPAWN_DELAY_S = 0.5
 
+#: 收到关闭请求后开始停机清理前的等待（秒）：让出事件循环把 HTTP 响应送达前端
+SHUTDOWN_RESPONSE_DELAY_S = 0.5
+
 #: 热重启交接时向新进程透传当前进行中场次主键的环境变量名，
 #: 让新进程在流程单加载与采集器启动之前完成场次续播挂接
 RESTART_RESUME_SESSION_ENV = "AMAIDESU_RESTART_RESUME_SESSION_ID"
@@ -643,6 +646,24 @@ class DashboardServer:
         except Exception:
             self.logger.exception("拉起新进程失败，放弃重启（当前进程保持运行）")
             return
+        await self._exit_after_guarded_cleanup(reason="热重启")
+
+    async def graceful_shutdown(self) -> None:
+        """关闭整个服务进程：限时清理当前进程 → 释放单实例锁 → os._exit 收口。
+
+        与 ``graceful_restart`` 共用清理序列与守卫（``_exit_after_guarded_cleanup``），
+        区别只在是否拉起新进程：关闭后没有新实例接管，服务保持停止直到再次手动启动。
+        """
+        self.logger.info("准备关闭服务进程...")
+        # 停机由后台任务执行，先让出事件循环把 HTTP 响应送回前端，再开始清理
+        await asyncio.sleep(SHUTDOWN_RESPONSE_DELAY_S)
+        await self._exit_after_guarded_cleanup(reason="服务关闭")
+
+    async def _exit_after_guarded_cleanup(self, *, reason: str) -> None:
+        """限时执行停机清理序列，收口后释放单实例锁并退出进程。
+
+        无论正常收口、超时强退还是清理链路抛异常，都先留证再退出，严禁进程滞留。
+        """
 
         def _release_lock_safely() -> None:
             if self._instance_lock is None:
@@ -653,7 +674,6 @@ class DashboardServer:
                 self.logger.warning(f"兜底释放单实例锁失败（继续退出）: {exc}", exc=True)
 
         def _exit_after_lock_release(code: int) -> None:
-            # 无论正常收口、超时强退还是异常兜底，退出动作前都确保单实例锁已释放
             _release_lock_safely()
             self._exit_func(code)
 
@@ -666,19 +686,19 @@ class DashboardServer:
         try:
             cleaned = await guard.run(self._shutdown_sequence)
         except BaseException as exc:
-            # 新进程已经成功拉起：即便清理链路抛出 CancelledError 或异常，也必须留证、
-            # 释放单实例锁并退出旧进程，严禁旧进程滞留成僵尸或后续误把续播场次结账
-            reason = f"热重启清理中断（{type(exc).__name__}: {exc}）"
-            self.logger.warning(f"{reason}，兜底释放锁并强制退出旧进程", exc=True)
-            journal.record(reason)
-            journal.dump_stacks(reason)
+            # 即便清理链路抛出 CancelledError 或异常，也必须留证、释放单实例锁并退出，
+            # 严禁旧进程滞留成僵尸或后续误把续播场次结账
+            detail = f"{reason}清理中断（{type(exc).__name__}: {exc}）"
+            self.logger.warning(f"{detail}，兜底释放锁并强制退出进程", exc=True)
+            journal.record(detail)
+            journal.dump_stacks(detail)
             _exit_after_lock_release(0)
             return
         if not cleaned:
             # 真实运行时进程已被守卫强制退出，走到这里只可能是退出动作被替换
             self.logger.warning("停机清理未在时限内完成，已留证并请求强制退出")
             return
-        self.logger.info("重启清理完成，进程即将退出")
+        self.logger.info(f"{reason}清理完成，进程即将退出")
         _exit_after_lock_release(0)
 
     async def _shutdown_sequence(self) -> None:

@@ -18,7 +18,7 @@
             <el-icon v-if="isRunning" class="spin-icon" :size="56">
               <Loading />
             </el-icon>
-            <el-icon v-else-if="status === 'success'" class="success-icon" :size="56">
+            <el-icon v-else-if="status === 'success' || status === 'shutdown'" class="success-icon" :size="56">
               <CircleCheck />
             </el-icon>
             <el-icon v-else-if="status === 'failed'" class="failed-icon" :size="56">
@@ -43,13 +43,13 @@
           <p>{{ tipText }}</p>
         </div>
 
-        <!-- 失败操作按钮 -->
-        <div v-if="status === 'failed'" class="action-buttons">
+        <!-- 失败/终态操作按钮 -->
+        <div v-if="status === 'failed' || status === 'shutdown'" class="action-buttons">
           <el-button type="primary" @click="emit('refreshPage')">
             <el-icon><Refresh /></el-icon>
             刷新页面
           </el-button>
-          <el-button @click="emit('retry')">
+          <el-button v-if="status === 'failed' && mode === 'restart'" @click="emit('retry')">
             <el-icon><RefreshRight /></el-icon>
             重试检查
           </el-button>
@@ -67,7 +67,8 @@ import { Loading, CircleCheck, CircleClose, Refresh, RefreshRight } from '@eleme
 const props = withDefaults(
   defineProps<{
     visible: boolean;
-    status: 'requesting' | 'restarting' | 'checking' | 'success' | 'failed';
+    mode: 'restart' | 'shutdown';
+    status: 'requesting' | 'restarting' | 'checking' | 'success' | 'failed' | 'shutdown';
     elapsed: number;
     checkAttempts?: number;
     maxAttempts?: number;
@@ -87,39 +88,48 @@ const emit = defineEmits<{
 // Computed
 const isRunning = computed(() => ['requesting', 'restarting', 'checking'].includes(props.status));
 
-const showProgress = computed(() => props.status !== 'failed');
+const showProgress = computed(() => props.mode === 'restart' && props.status !== 'failed');
 
 const statusTitle = computed(() => {
   const titles: Record<string, string> = {
-    requesting: '正在准备重启...',
-    restarting: '正在重启服务...',
-    checking: '等待服务启动...',
-    success: '重启完成！',
-    failed: '重启超时',
+    'restart:requesting': '正在准备重启...',
+    'restart:restarting': '正在重启服务...',
+    'restart:checking': '等待服务启动...',
+    'restart:success': '重启完成！',
+    'restart:failed': '重启超时',
+    'shutdown:requesting': '正在准备关闭...',
+    'shutdown:shutdown': '服务已关闭',
+    'shutdown:failed': '关闭失败',
   };
-  return titles[props.status] || '';
+  return titles[`${props.mode}:${props.status}`] || '';
 });
 
 const statusDesc = computed(() => {
   const descs: Record<string, string> = {
-    requesting: '正在向服务发送重启指令',
-    restarting: '服务正在关闭并重新启动',
-    checking: `正在检查服务状态 (${props.checkAttempts}/${props.maxAttempts})`,
-    success: '服务已成功重新启动，连接即将恢复',
-    failed: '健康检查超时，请检查服务是否正常启动',
+    'restart:requesting': '正在向服务发送重启指令',
+    'restart:restarting': '服务正在关闭并重新启动',
+    'restart:checking': `正在检查服务状态 (${props.checkAttempts}/${props.maxAttempts})`,
+    'restart:success': '服务已成功重新启动，连接即将恢复',
+    'restart:failed': '健康检查超时，请检查服务是否正常启动',
+    'shutdown:requesting': '正在向服务发送关闭指令',
+    'shutdown:shutdown': '服务进程已退出，直播与弹幕采集均已停止',
+    'shutdown:failed': '关闭指令未被服务接受，服务仍在运行',
   };
-  return descs[props.status] || '';
+  return descs[`${props.mode}:${props.status}`] || '';
 });
 
 const tipText = computed(() => {
   const tips: Record<string, string> = {
-    requesting: '请耐心等待，不要关闭此页面',
-    restarting: '服务重启期间 WebSocket 连接会暂时中断',
-    checking: '服务启动需要一些时间，请稍候...',
-    success: '页面即将恢复可用',
-    failed: '请尝试刷新页面或手动重启服务',
+    'restart:requesting': '请耐心等待，不要关闭此页面',
+    'restart:restarting': '服务重启期间 WebSocket 连接会暂时中断',
+    'restart:checking': '服务启动需要一些时间，请稍候...',
+    'restart:success': '页面即将恢复可用',
+    'restart:failed': '请尝试刷新页面或手动重启服务',
+    'shutdown:requesting': '请耐心等待，不要关闭此页面',
+    'shutdown:shutdown': '重新启动服务后，刷新页面即可重新连接',
+    'shutdown:failed': '请尝试再次关闭或手动停止服务',
   };
-  return tips[props.status] || '';
+  return tips[`${props.mode}:${props.status}`] || '';
 });
 </script>
 
