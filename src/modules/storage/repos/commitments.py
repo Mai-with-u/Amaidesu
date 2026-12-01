@@ -349,6 +349,19 @@ class CommitmentRepo(BaseRepo):
 
         return await self._run_in_executor(_exec)
 
+    async def count_by_created_session(self, *, live_session_id: int) -> int:
+        """数一数登记在某一场的承诺条数（单场记录页用；含各状态）。"""
+
+        def _exec() -> int:
+            with self._manager.transaction() as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM commitments WHERE created_session_id=?",
+                    (int(live_session_id),),
+                ).fetchone()
+                return int(row[0]) if row else 0
+
+        return await self._run_in_executor(_exec)
+
 
 __all__ = [
     "CommitmentRepo",

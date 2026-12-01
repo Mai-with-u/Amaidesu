@@ -51,8 +51,8 @@ from src.modules.logging import get_logger
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.models.clipping import ClipSegment, NewClipSegment
 from src.modules.storage.repos.clips import ClipRepo
-from src.modules.storage.repos.sessions import MAX_SETTLE_ATTEMPTS
 from src.modules.types.session_kind import SESSION_KIND_LIVE
+from src.modules.types.session_state import MAX_SETTLE_ATTEMPTS
 from src.modules.utils.task_utils import spawn_background_task
 
 logger = get_logger("ClippingService")

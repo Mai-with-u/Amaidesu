@@ -782,7 +782,7 @@ async def test_set_live_session_kind_cleans_ledger_when_switched_to_rehearsal(st
         live_session_id=session_id, kind="rehearsal", updated_at_ms=7_000
     )
 
-    assert result == {"changed": 1, "ledger_removed": 2, "reopened": 0, "requeued": 0}
+    assert result == {"changed": 1, "unchanged": 0, "ledger_removed": 2, "reopened": 0, "requeued": 0}
     row = await store.sessions.get_live_session(live_session_id=session_id)
     assert row is not None and row.kind == "rehearsal" and row.settled_at_ms is None
     assert await store.archive.list_lines(live_session_id=session_id) == []
@@ -799,7 +799,7 @@ async def test_set_live_session_kind_requeues_migration_marker_when_back_to_live
         live_session_id=session_id, kind="live", updated_at_ms=2_000
     )
 
-    assert result == {"changed": 1, "ledger_removed": 0, "reopened": 0, "requeued": 1}
+    assert result == {"changed": 1, "unchanged": 0, "ledger_removed": 0, "reopened": 0, "requeued": 1}
     row = await store.sessions.get_live_session(live_session_id=session_id)
     assert row is not None and row.kind == "live" and row.settled_at_ms is None and row.settle_attempts == 0
     pending = await store.sessions.list_sessions_pending_settle(limit=10)
@@ -812,7 +812,8 @@ async def test_set_live_session_kind_keeps_real_settlement_and_rejects_ongoing(s
     result = await store.sessions.set_live_session_kind_with_ledger(
         live_session_id=session_id, kind="live", updated_at_ms=9_100
     )
-    assert result == {"changed": 1, "ledger_removed": 0, "reopened": 0, "requeued": 0}
+    # 类型本来就是正式：什么都不做（不算"已改"，也不触发任何账本联动）
+    assert result == {"changed": 0, "unchanged": 1, "ledger_removed": 0, "reopened": 0, "requeued": 0}
     row = await store.sessions.get_live_session(live_session_id=session_id)
     assert row is not None and row.settled_at_ms == 9_000, "真正整理过的历史场次保持已整理"
 
@@ -820,4 +821,4 @@ async def test_set_live_session_kind_keeps_real_settlement_and_rejects_ongoing(s
     result = await store.sessions.set_live_session_kind_with_ledger(
         live_session_id=ongoing, kind="rehearsal", updated_at_ms=20_100
     )
-    assert result == {"changed": 0, "ledger_removed": 0, "reopened": 0, "requeued": 0}
+    assert result == {"changed": 0, "unchanged": 0, "ledger_removed": 0, "reopened": 0, "requeued": 0}

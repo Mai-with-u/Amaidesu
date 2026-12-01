@@ -519,6 +519,22 @@ class LLMRepo(BaseRepo):
 
         return await self._run_in_executor(_exec)
 
+    async def summarize_usage_by_session(self, *, live_session_id: int) -> Dict[str, Any]:
+        """按场次聚合 ``llm_usage`` 的请求次数与花费（单场记录页用）。"""
+
+        def _exec() -> Dict[str, Any]:
+            with self._manager.transaction() as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) AS calls, COALESCE(SUM(cost), 0) AS cost FROM llm_usage WHERE live_session_id=?",
+                    (int(live_session_id),),
+                ).fetchone()
+            return {
+                "calls": int(row["calls"]) if row else 0,
+                "cost": float(row["cost"]) if row else 0.0,
+            }
+
+        return await self._run_in_executor(_exec)
+
     async def llm_usage_by_model(self) -> List[Dict[str, Any]]:
         """按模型聚合 ``llm_usage`` 全量用量（dashboard /usage 数据源）。
 

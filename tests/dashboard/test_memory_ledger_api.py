@@ -123,6 +123,7 @@ async def test_settle_state_exposes_pending_report_and_resettle(client, store: S
     assert body["pending_count"] == 1 and body["max_attempts"] == 3
     item = body["items"][0]
     assert item["live_session_id"] == session_id
+    assert item["state"] == "settling"  # 状态字段与场次管理页同源同判定
     assert item["settle_attempts"] == 1
     assert item["settle_report"]["failure_reason"] == "模型调用失败"
     assert item["archive_count"] == 1

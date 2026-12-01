@@ -66,7 +66,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Callable, List, Optional
+from typing import TYPE_CHECKING, Callable, List, Literal, Optional
 
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload
@@ -75,13 +75,15 @@ from src.modules.utils.time_utils import now_ms
 
 from src.modules.storage.models.sessions import LiveSessionListItem
 from src.modules.storage.repos import ChatRepo, SessionRepo
-from src.modules.storage.repos.sessions import LiveSessionSummary
 from src.modules.types.session_kind import SESSION_KIND_REHEARSAL, SessionKind
 
 if TYPE_CHECKING:
     from src.modules.events.event_bus import EventBus
 
 logger = get_logger("LiveSessionManager")
+
+# 更正场次类型的三种结果：已改 / 类型本来就是目标值（未动任何数据）/ 不能改（进行中或不存在）
+KindCorrectionOutcome = Literal["changed", "unchanged", "blocked"]
 
 
 class LiveSessionManager:
@@ -478,9 +480,12 @@ class LiveSessionManager:
 
     # -------------------- 类型更正 --------------------
 
-    async def set_session_kind(self, live_session_id: int, kind: SessionKind) -> bool:
-        """更正已结账场次的类型；账本联动与改类型在同一个事务里。进行中或不存在的场次返回 False。
+    async def set_session_kind(self, live_session_id: int, kind: SessionKind) -> KindCorrectionOutcome:
+        """更正已结账场次的类型；账本联动与改类型在同一个事务里。
 
+        返回三种结果之一：``"changed"``（类型已改，账本联动已执行）、
+        ``"unchanged"``（类型本来就是目标值，什么都没做）、``"blocked"``
+        （进行中或不存在的场次，不能改）。
         进行中的场次不改：开播时主播已按类型读了对应的上场回顾、对外同步
         也已按类型决定推不推，中途改类型会让这一场前后两半分到两条记忆线。
         改成彩排时删掉本场档案与承诺、清空整理进度，免得彩排时说的话进了正式的账；
@@ -488,12 +493,14 @@ class LiveSessionManager:
         """
         if live_session_id == self._active_pk:
             logger.info(f"场次 {live_session_id} 进行中，不更正类型")
-            return False
+            return "blocked"
         result = await self._sessions.set_live_session_kind_with_ledger(
             live_session_id=live_session_id, kind=kind, updated_at_ms=self._clock()
         )
+        if result["unchanged"]:
+            return "unchanged"
         if not result["changed"]:
-            return False
+            return "blocked"
         logger.info(f"场次类型已更正: id={live_session_id} kind={kind}")
         if kind == SESSION_KIND_REHEARSAL and (result["ledger_removed"] or result["reopened"]):
             logger.info(
@@ -502,7 +509,7 @@ class LiveSessionManager:
             )
         if result["requeued"]:
             logger.info(f"场次 {live_session_id} 改为正式场，已排回待整理队列")
-        return True
+        return "changed"
 
     # -------------------- 场次归属解析 --------------------
 
@@ -606,10 +613,9 @@ class LiveSessionManager:
         offset: int = 0,
         source: Optional[str] = None,
         kind: Optional[SessionKind] = None,
-        title_keyword: Optional[str] = None,
+        keyword: Optional[str] = None,
         started_after: Optional[int] = None,
         started_before: Optional[int] = None,
-        settle_state: Optional[str] = None,
     ) -> List[LiveSessionListItem]:
         """场次列表（显式场次按开始时间倒序 + 消息数），供 Dashboard API / 控制台侧边栏。"""
         return await self._sessions.list_live_sessions(
@@ -617,53 +623,10 @@ class LiveSessionManager:
             offset=offset,
             source=source,
             kind=kind,
-            title_keyword=title_keyword,
+            keyword=keyword,
             started_after=started_after,
             started_before=started_before,
-            settle_state=settle_state,
-        )
-
-    async def count_sessions(
-        self,
-        *,
-        source: Optional[str] = None,
-        kind: Optional[SessionKind] = None,
-        title_keyword: Optional[str] = None,
-        started_after: Optional[int] = None,
-        started_before: Optional[int] = None,
-        settle_state: Optional[str] = None,
-    ) -> int:
-        """筛选后共有多少场（分页总数；与 ``list_sessions`` 同一套筛选条件）。"""
-        return await self._sessions.count_live_sessions(
-            source=source,
-            kind=kind,
-            title_keyword=title_keyword,
-            started_after=started_after,
-            started_before=started_before,
-            settle_state=settle_state,
-        )
-
-    async def summarize_sessions(
-        self,
-        *,
-        now_ms: int,
-        source: Optional[str] = None,
-        kind: Optional[SessionKind] = None,
-        title_keyword: Optional[str] = None,
-        started_after: Optional[int] = None,
-        started_before: Optional[int] = None,
-        settle_state: Optional[str] = None,
-    ) -> LiveSessionSummary:
-        """筛选后全场的汇总统计（与 ``list_sessions`` 同一套筛选条件，算全集不随分页）。"""
-        return await self._sessions.summarize_live_sessions(
-            now_ms=now_ms,
-            source=source,
-            kind=kind,
-            title_keyword=title_keyword,
-            started_after=started_after,
-            started_before=started_before,
-            settle_state=settle_state,
         )
 
 
-__all__ = ["LiveSessionManager"]
+__all__ = ["KindCorrectionOutcome", "LiveSessionManager"]

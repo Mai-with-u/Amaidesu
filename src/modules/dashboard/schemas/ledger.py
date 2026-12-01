@@ -7,6 +7,7 @@ from typing import List, Optional
 from pydantic import BaseModel, Field
 
 from src.modules.storage.models.memory import SettleReport
+from src.modules.types.session_state import SessionState
 
 
 class CommitmentItem(BaseModel):
@@ -112,6 +113,7 @@ class SettleSessionItem(BaseModel):
     """一场正式场的整理状态。"""
 
     live_session_id: int = Field(description="场次主键")
+    state: SessionState = Field(description="场次状态（后端单点判定，口径与场次管理页一致）")
     title: Optional[str] = Field(default=None, description="场次标题")
     started_at_ms: int = Field(description="开播时刻（Unix 毫秒）")
     ended_at_ms: Optional[int] = Field(default=None, description="收播时刻（Unix 毫秒）")
@@ -129,7 +131,7 @@ class SettleListResponse(BaseModel):
     failed_count: int = Field(default=0, description="自动重试用尽、停在未整理的正式场数")
     running_count: int = Field(default=0, description="当前正在跑下播整理的场数")
     max_attempts: int = Field(description="自动重试上限")
-    review_pending_count: int = Field(default=0, description="列出的场次里整理完了、还没标已审的场数")
+    review_pending_count: int = Field(default=0, description="全部已结束正式场里整理完了、还没标已审的场数")
     items: List[SettleSessionItem] = Field(default_factory=list, description="最近的正式场，新的在前")
 
 

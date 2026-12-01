@@ -143,7 +143,7 @@ async def test_rehearsal_kind_rides_both_lifecycle_events(store: SQLiteDatabase,
 
 
 async def test_set_session_kind_only_corrects_ended_sessions(store: SQLiteDatabase, bus: EventBus) -> None:
-    """更正类型：进行中的场次拒绝（开播时已按类型分流），已结账的场次可改。"""
+    """更正类型：进行中的场次拒绝（开播时已按类型分流），已结账的场次可改，同值返回 unchanged。"""
     manager = _make_manager(store, bus)
     await manager.start()
 
@@ -151,12 +151,14 @@ async def test_set_session_kind_only_corrects_ended_sessions(store: SQLiteDataba
     await store.chat.insert_live_chat(
         live_session_id=pk, timestamp_ms=1_000, sender_role="viewer", content="hi", message_type="danmaku"
     )
-    assert await manager.set_session_kind(pk, "rehearsal") is False
+    assert await manager.set_session_kind(pk, "rehearsal") == "blocked"
     await manager.close_session()
-    assert await manager.set_session_kind(pk, "rehearsal") is True
+    assert await manager.set_session_kind(pk, "rehearsal") == "changed"
     row = await store.sessions.get_live_session(live_session_id=pk)
     assert row is not None and row.kind == "rehearsal"
-    assert await manager.set_session_kind(pk + 999, "live") is False
+    # 同值守卫：目标类型与当前类型相同 → unchanged，未动任何数据
+    assert await manager.set_session_kind(pk, "rehearsal") == "unchanged"
+    assert await manager.set_session_kind(pk + 999, "live") == "blocked"
     assert [r.id for r in await manager.list_sessions(kind="rehearsal")] == [pk]
     assert await manager.list_sessions(kind="live") == []
 
@@ -611,7 +613,7 @@ async def test_set_session_kind_moves_ledger_in_the_same_call(store: SQLiteDatab
     await store.commitments.insert_commitment(what="正式场承诺", created_session_id=pk)
     await store.sessions.mark_settle_done(live_session_id=pk, settled_at_ms=6_000)
 
-    assert await manager.set_session_kind(pk, "rehearsal") is True
+    assert await manager.set_session_kind(pk, "rehearsal") == "changed"
 
     row = await store.sessions.get_live_session(live_session_id=pk)
     assert row is not None and row.kind == "rehearsal" and row.settled_at_ms is None
@@ -632,7 +634,7 @@ async def test_set_session_kind_requeues_migrated_rehearsal(store: SQLiteDatabas
     assert ended is not None and ended.ended_at_ms is not None
     await store.sessions.mark_settle_done(live_session_id=pk, settled_at_ms=int(ended.ended_at_ms))
 
-    assert await manager.set_session_kind(pk, "live") is True
+    assert await manager.set_session_kind(pk, "live") == "changed"
 
     row = await store.sessions.get_live_session(live_session_id=pk)
     assert row is not None and row.kind == "live" and row.settled_at_ms is None

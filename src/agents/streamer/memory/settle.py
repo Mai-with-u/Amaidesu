@@ -92,10 +92,10 @@ from src.modules.storage.repos.memory_corrections import (
     CORRECTION_VERDICT_LABELS,
     MemoryCorrectionRepo,
 )
-from src.modules.storage.repos.sessions import MAX_SETTLE_ATTEMPTS
 from src.modules.storage.repos.viewers import ViewerRepo
 from src.modules.types.game_save import GameSave
 from src.modules.types.session_kind import SESSION_KIND_LIVE
+from src.modules.types.session_state import MAX_SETTLE_ATTEMPTS
 from src.agents.streamer.memory import refs
 from src.agents.streamer.memory.render import memory_ref_numbers, render_commitment_number
 from src.agents.streamer.memory.rolling import plan_from_ops, render_base, select_snapshot

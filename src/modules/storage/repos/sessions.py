@@ -9,8 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from src.modules.storage.models.game_players import (
     INTERACTION_HELPED,
@@ -48,35 +47,7 @@ from src.modules.storage.repos.commitments import (
     touch_commitments_mentioned,
 )
 from src.modules.types.session_kind import SESSION_KIND_LIVE, SESSION_KIND_REHEARSAL, SessionKind
-
-
-# 下播整理的自动重试上限：用满后不再自动补跑，等运营者在 WebUI 点「重新整理」把次数清零。
-# 定在存储层：整理执行器与 WebUI 的整理状态接口共用同一个数，不各写一份
-MAX_SETTLE_ATTEMPTS = 3
-
-
-class SessionDailyBucket(NamedTuple):
-    """场次汇总的按日桶：该开播日的场次数与时长合计（date 为 yyyy-MM-DD，本地时区）。"""
-
-    date: str
-    count: int
-    duration_ms: int
-
-
-class LiveSessionSummary(NamedTuple):
-    """场次清单汇总：同一套筛选条件下的全集统计（不随分页）。
-
-    进行中场次的时长按传入的 ``now_ms`` 截到该时刻；``kind_counts`` /
-    ``source_counts`` 的键是 kind / source 的原值（只含实际出现的取值）。
-    """
-
-    total: int
-    total_duration_ms: int
-    longest_duration_ms: int
-    message_total: int
-    kind_counts: Dict[str, int]
-    source_counts: Dict[str, int]
-    daily: List[SessionDailyBucket]
+from src.modules.types.session_state import MAX_SETTLE_ATTEMPTS
 
 
 def _approved_unseen(
@@ -324,17 +295,21 @@ class SessionRepo(BaseRepo):
         其实从没真正整理过」的场次放回待整理队列。v24 迁移给存量已结束场次写的
         整理完成时刻等于结账时刻；真实整理发生在结账之后，两者不会相等。真正的
         历史正式场保持已整理，不在升级后集中补跑。
-        进行中或不存在的场次返回全 0。
+        目标类型与当前类型相同时什么都不做（不 UPDATE、不进任何账本联动分支），
+        返回 ``unchanged`` = 1；进行中或不存在的场次返回全 0。
         """
 
         def _exec() -> Dict[str, int]:
-            result = {"changed": 0, "ledger_removed": 0, "reopened": 0, "requeued": 0}
+            result = {"changed": 0, "unchanged": 0, "ledger_removed": 0, "reopened": 0, "requeued": 0}
             with self._manager.transaction(immediate=True) as conn:
                 row = conn.execute(
                     "SELECT kind, ended_at_ms, settled_at_ms FROM live_sessions WHERE id=?",
                     (int(live_session_id),),
                 ).fetchone()
                 if row is None or row["ended_at_ms"] is None:
+                    return result
+                if str(row["kind"]) == kind:
+                    result["unchanged"] = 1
                     return result
                 cur = conn.execute(
                     "UPDATE live_sessions SET kind=?, updated_at_ms=? WHERE id=? AND ended_at_ms IS NOT NULL",
@@ -985,12 +960,11 @@ class SessionRepo(BaseRepo):
         *,
         source: Optional[str],
         kind: Optional[SessionKind],
-        title_keyword: Optional[str],
+        keyword: Optional[str],
         started_after: Optional[int],
         started_before: Optional[int],
-        settle_state: Optional[str],
     ) -> tuple[str, List[object]]:
-        """场次列表的筛选条件（列表与计数共用，保证分页总数与当页同口径）。"""
+        """场次列表的筛选条件（状态筛选拉全量后在读取模型里逐行判，不进 SQL）。"""
         conditions: List[str] = []
         params: List[object] = []
         if source:
@@ -999,24 +973,21 @@ class SessionRepo(BaseRepo):
         if kind:
             conditions.append("s.kind=?")
             params.append(kind)
-        if title_keyword:
-            conditions.append("s.title LIKE ?")
-            params.append(f"%{title_keyword}%")
+        if keyword:
+            # LIKE 的 % _ \ 先转义再拼参数，用户输入按字面匹配（参数一律绑定）
+            escaped = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            pattern = f"%{escaped}%"
+            conditions.append(
+                "(s.title LIKE ? ESCAPE '\\' OR IFNULL(s.overview, '') LIKE ? ESCAPE '\\'"
+                " OR IFNULL(s.notes, '') LIKE ? ESCAPE '\\')"
+            )
+            params.extend([pattern, pattern, pattern])
         if started_after is not None:
             conditions.append("s.started_at_ms >= ?")
             params.append(started_after)
         if started_before is not None:
             conditions.append("s.started_at_ms <= ?")
             params.append(started_before)
-        # 整理状态：pending=没整理过 / failed=整理试过没成 / review=整理完还没标已审 / reviewed=已标已审
-        if settle_state == "pending":
-            conditions.append("s.settled_at_ms IS NULL AND s.settle_attempts = 0")
-        elif settle_state == "failed":
-            conditions.append("s.settled_at_ms IS NULL AND s.settle_attempts > 0")
-        elif settle_state == "review":
-            conditions.append("s.settled_at_ms IS NOT NULL AND s.reviewed_at_ms IS NULL")
-        elif settle_state == "reviewed":
-            conditions.append("s.reviewed_at_ms IS NOT NULL")
         where_clause = ("WHERE " + " AND ".join(conditions)) if conditions else ""
         return where_clause, params
 
@@ -1027,35 +998,33 @@ class SessionRepo(BaseRepo):
         offset: int = 0,
         source: Optional[str] = None,
         kind: Optional[SessionKind] = None,
-        title_keyword: Optional[str] = None,
+        keyword: Optional[str] = None,
         started_after: Optional[int] = None,
         started_before: Optional[int] = None,
-        settle_state: Optional[str] = None,
     ) -> List[LiveSessionListItem]:
         """列出场次（附消息数），供场次列表/回看选择。
 
         排序：按开始时间倒序。无显式场次期间不创建兜底行；列表只含历史
         显式场次。
-        筛选：``source`` 精确匹配来源；``kind`` 精确匹配类型；``title_keyword``
-        对 title 做包含匹配；``started_after`` / ``started_before`` 按开播时刻取区间
-        （闭区间两端）。
+        筛选：``source`` 精确匹配来源；``kind`` 精确匹配类型；``keyword`` 对
+        标题 / 概览 / 备注三列做包含匹配（大小写不敏感，通配符按字面匹配）；
+        ``started_after`` / ``started_before`` 按开播时刻取区间（闭区间两端）。
 
         Args:
             limit: 最多返回条数
             offset: 跳过前多少条（分页用）
             source: 来源过滤（manual / replay / generate / legacy）；None 不过滤
             kind: 类型过滤（live / rehearsal）；None 不过滤
-            title_keyword: 标题关键字；None 或空串不过滤
+            keyword: 关键字；None 或空串不过滤
             started_after: 开播时刻下界（含）；None 不过滤
             started_before: 开播时刻上界（含）；None 不过滤
         """
         where_clause, params = self._session_filter_clause(
             source=source,
             kind=kind,
-            title_keyword=title_keyword,
+            keyword=keyword,
             started_after=started_after,
             started_before=started_before,
-            settle_state=settle_state,
         )
         params.extend([limit, max(0, offset)])
 
@@ -1073,112 +1042,5 @@ class SessionRepo(BaseRepo):
 
         return await self._run_in_executor(_exec)
 
-    async def count_live_sessions(
-        self,
-        *,
-        source: Optional[str] = None,
-        kind: Optional[SessionKind] = None,
-        title_keyword: Optional[str] = None,
-        started_after: Optional[int] = None,
-        started_before: Optional[int] = None,
-        settle_state: Optional[str] = None,
-    ) -> int:
-        """数一数筛选后共有多少场（分页总数；与列表同一套筛选条件）。"""
-        where_clause, params = self._session_filter_clause(
-            source=source,
-            kind=kind,
-            title_keyword=title_keyword,
-            started_after=started_after,
-            started_before=started_before,
-            settle_state=settle_state,
-        )
 
-        def _exec() -> int:
-            with self._manager.transaction() as conn:
-                row = conn.execute(
-                    f"SELECT COUNT(*) AS total FROM live_sessions s {where_clause}",
-                    params,
-                ).fetchone()
-                return int(row["total"]) if row else 0
-
-        return await self._run_in_executor(_exec)
-
-    async def summarize_live_sessions(
-        self,
-        *,
-        now_ms: int,
-        source: Optional[str] = None,
-        kind: Optional[SessionKind] = None,
-        title_keyword: Optional[str] = None,
-        started_after: Optional[int] = None,
-        started_before: Optional[int] = None,
-        settle_state: Optional[str] = None,
-    ) -> LiveSessionSummary:
-        """汇总筛选条件命中的全部场次（与 ``list_live_sessions`` 同一套筛选）。
-
-        只取统计要用的几列（类型 / 来源 / 起止时刻 / 消息数聚合），聚合在本层
-        算：场次数、时长合计与最长一场、消息合计、类型与来源分布、按开播日
-        （本地时区）的场次数与时长。进行中场次（``ended_at_ms`` 为 NULL）的
-        时长截到 ``now_ms``。
-
-        Args:
-            now_ms: 进行中场次计时的当前时刻（Unix 毫秒）
-            其余参数: 与 ``list_live_sessions`` 同名筛选参数含义一致
-        """
-        where_clause, params = self._session_filter_clause(
-            source=source,
-            kind=kind,
-            title_keyword=title_keyword,
-            started_after=started_after,
-            started_before=started_before,
-            settle_state=settle_state,
-        )
-
-        def _exec() -> LiveSessionSummary:
-            with self._manager.transaction() as conn:
-                rows = conn.execute(
-                    "SELECT s.kind, s.source, s.started_at_ms, s.ended_at_ms, ("
-                    "SELECT COUNT(*) FROM live_chat c WHERE c.live_session_id = s.id"
-                    ") AS message_count "
-                    f"FROM live_sessions s {where_clause}",
-                    params,
-                ).fetchall()
-
-            total = 0
-            total_duration_ms = 0
-            longest_duration_ms = 0
-            message_total = 0
-            kind_counts: Dict[str, int] = {}
-            source_counts: Dict[str, int] = {}
-            by_day: Dict[str, SessionDailyBucket] = {}
-            for row in rows:
-                total += 1
-                kind_counts[str(row["kind"])] = kind_counts.get(str(row["kind"]), 0) + 1
-                source_counts[str(row["source"])] = source_counts.get(str(row["source"]), 0) + 1
-                message_total += int(row["message_count"] or 0)
-                ended = row["ended_at_ms"]
-                duration = max(0, int((ended if ended is not None else now_ms)) - int(row["started_at_ms"]))
-                total_duration_ms += duration
-                longest_duration_ms = max(longest_duration_ms, duration)
-                date = datetime.fromtimestamp(int(row["started_at_ms"]) / 1000).strftime("%Y-%m-%d")
-                day = by_day.get(date)
-                by_day[date] = (
-                    SessionDailyBucket(date=date, count=day.count + 1, duration_ms=day.duration_ms + duration)
-                    if day is not None
-                    else SessionDailyBucket(date=date, count=1, duration_ms=duration)
-                )
-            daily = [by_day[date] for date in sorted(by_day)]
-            return LiveSessionSummary(
-                total=total,
-                total_duration_ms=total_duration_ms,
-                longest_duration_ms=longest_duration_ms,
-                message_total=message_total,
-                kind_counts=kind_counts,
-                source_counts=source_counts,
-                daily=daily,
-            )
-
-        return await self._run_in_executor(_exec)
-
-
-__all__ = ["LiveSessionSummary", "MAX_SETTLE_ATTEMPTS", "SessionDailyBucket", "SessionRepo"]
+__all__ = ["SessionRepo"]

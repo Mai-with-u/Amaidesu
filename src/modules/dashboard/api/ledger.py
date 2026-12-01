@@ -38,6 +38,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from src.modules.background import get_registry as get_task_registry
 from src.modules.dashboard.dependencies import server_component
+from src.modules.dashboard.services.session_manager import SessionReadModel, derive_row_state, parse_settle_report
 from src.modules.logging import get_logger
 from src.modules.dashboard.schemas.ledger import (
     ArchiveLastingRequest,
@@ -59,12 +60,12 @@ from src.modules.dashboard.schemas.ledger import (
     SettleListResponse,
     SettleSessionItem,
 )
-from src.modules.storage.models.memory import Commitment, MemoryCorrection, SettleReport, ViewerCandidate
+from src.modules.storage.models.memory import Commitment, MemoryCorrection, ViewerCandidate
 from src.modules.storage.privacy import mask_names_in_text
 from src.modules.storage.repos.memory_corrections import MemoryCorrectionRepo
 from src.modules.storage.repos.memory_review import MAX_PINNED_LINES, MemoryReviewError
-from src.modules.storage.repos.sessions import MAX_SETTLE_ATTEMPTS
 from src.modules.types.session_kind import SESSION_KIND_LIVE
+from src.modules.types.session_state import MAX_SETTLE_ATTEMPTS
 from src.modules.utils.time_utils import now_ms
 
 if TYPE_CHECKING:
@@ -356,41 +357,43 @@ async def delete_archive_line(
     return LedgerMutationResponse(success=True, detail="已删除这一行")
 
 
-def _parse_report(raw: Optional[str]) -> Optional[SettleReport]:
-    """整理报告是 JSON 文本：读不懂就当没有报告（页面少显示一块，不影响其余字段）。"""
-    if not raw:
-        return None
-    try:
-        return SettleReport.model_validate_json(raw)
-    except Exception as exc:  # noqa: BLE001 - 历史数据或半写状态都可能读不懂，降级即可
-        logger.warning(f"整理报告读不懂（按无报告展示）: {exc}", exc=exc)
-        return None
-
-
 @router.get("/settle", response_model=SettleListResponse)
 async def list_settle_state(sessions: SessionRepoDep, archive: ArchiveRepoDep) -> SettleListResponse:
-    """最近正式场的整理状态与待整理场数；失败原因与未登记清单在这里给页面看。"""
-    pending_count = await sessions.count_sessions_pending_settle(max_attempts=MAX_SETTLE_ATTEMPTS)
-    failed_count = await sessions.count_sessions_failed_settle(max_attempts=MAX_SETTLE_ATTEMPTS)
+    """最近正式场的整理状态与待整理场数；失败原因与未登记清单在这里给页面看。
+
+    三个计数与状态判定都走场次读取模型的单一判定（``derive_session_state``），
+    统计全集是全部已结束的正式场，不随 ``items`` 的最近条数截断。
+    """
+    read_model = SessionReadModel(sessions, lambda: None)
+    rows = await read_model.all_ended_live_rows()
+    pending_count = 0
+    failed_count = 0
+    review_pending_count = 0
+    for row in rows:
+        state = derive_row_state(row, None)
+        if state == "settling":
+            pending_count += 1
+        elif state == "retries_exhausted":
+            failed_count += 1
+        elif state in ("settled", "migration_marked") and row.reviewed_at_ms is None:
+            review_pending_count += 1
     task_reg = get_task_registry()
     running_count = (
         sum(1 for t in task_reg.snapshot() if str(t.task_id).startswith("settle:")) if task_reg is not None else 0
     )
-    rows = await sessions.list_live_sessions(kind=SESSION_KIND_LIVE, limit=_SETTLE_LIST_LIMIT)
     items: List[SettleSessionItem] = []
-    for row in rows:
-        if row.ended_at_ms is None:
-            continue
+    for row in rows[:_SETTLE_LIST_LIMIT]:
         lines = await archive.list_lines(live_session_id=int(row.id))
         items.append(
             SettleSessionItem(
                 live_session_id=int(row.id),
+                state=derive_row_state(row, None),
                 title=row.title,
                 started_at_ms=int(row.started_at_ms),
-                ended_at_ms=int(row.ended_at_ms),
+                ended_at_ms=int(row.ended_at_ms) if row.ended_at_ms is not None else None,
                 settled_at_ms=row.settled_at_ms,
                 settle_attempts=int(row.settle_attempts),
-                settle_report=_parse_report(row.settle_report),
+                settle_report=parse_settle_report(row.settle_report),
                 archive_count=len(lines),
                 reviewed_at_ms=row.reviewed_at_ms,
             )
@@ -400,7 +403,7 @@ async def list_settle_state(sessions: SessionRepoDep, archive: ArchiveRepoDep) -
         failed_count=failed_count,
         running_count=running_count,
         max_attempts=MAX_SETTLE_ATTEMPTS,
-        review_pending_count=sum(1 for item in items if item.settled_at_ms is not None and item.reviewed_at_ms is None),
+        review_pending_count=review_pending_count,
         items=items,
     )
 

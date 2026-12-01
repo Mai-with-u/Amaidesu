@@ -261,10 +261,11 @@ async def test_summary_aggregates_full_filtered_set(sessions_client, store) -> N
 
 
 async def test_summary_validates_filters(sessions_client) -> None:
-    """汇总端点与列表共用同一份筛选白名单：非法来源 / 整理状态 400。"""
+    """汇总端点与列表共用同一份筛选校验：非法来源 / 非法状态 400。"""
     client = sessions_client
     assert (await client.get("/api/v1/live-sessions/summary", params={"source": "hacker"})).status_code == 400
-    assert (await client.get("/api/v1/live-sessions/summary", params={"settle_state": "nope"})).status_code == 400
+    assert (await client.get("/api/v1/live-sessions/summary", params={"state": "nope"})).status_code == 400
+    assert (await client.get("/api/v1/live-sessions", params={"state": "nope"})).status_code == 400
 
 
 async def test_list_filters_by_source_and_title(sessions_client, session_manager, store) -> None:
@@ -305,8 +306,234 @@ async def test_open_requires_kind_and_kind_filter_and_correction(sessions_client
     fixed = await client.patch(f"/api/v1/live-sessions/{pk}/kind", json={"kind": "live"})
     assert (fixed.status_code, fixed.json()["detail"]) == (200, "场次已改为正式")
     assert (await store.sessions.get_live_session(live_session_id=pk)).kind == "live"
+    same = await client.patch(f"/api/v1/live-sessions/{pk}/kind", json={"kind": "live"})
+    # 同值守卫：不触发账本联动，按成功返回并说明"本来就是"
+    assert (same.status_code, same.json()) == (200, {"success": True, "detail": "类型本来就是正式"})
     missing_row = await client.patch(f"/api/v1/live-sessions/{pk + 999}/kind", json={"kind": "live"})
     assert missing_row.status_code == 404
+
+
+async def test_list_searches_title_overview_notes_and_state_filter(sessions_client, store) -> None:
+    """q 三列任一命中（含通配符按字面）；state 参数按后端判定筛，needs_attention 合并两档。"""
+    client = sessions_client
+    # 三场已结束正式场：分别靠标题 / 概览 / 备注命中"水车"
+    by_title = await store.sessions.insert_live_session(started_at_ms=1_000, title="水车之夜")
+    await store.sessions.close_live_session(live_session_id=by_title, ended_at_ms=61_000)
+    by_overview = await store.sessions.insert_live_session(started_at_ms=2_000, title="普通场")
+    await store.sessions.update_live_session_overview(
+        live_session_id=by_overview, overview="这场修了水车", updated_at_ms=2_100
+    )
+    await store.sessions.close_live_session(live_session_id=by_overview, ended_at_ms=62_000)
+    by_notes = await store.sessions.insert_live_session(started_at_ms=3_000, title="普通场二")
+    await store.sessions.update_live_session_notes(live_session_id=by_notes, notes="水车翻车实录", updated_at_ms=3_100)
+    await store.sessions.close_live_session(live_session_id=by_notes, ended_at_ms=63_000)
+
+    def ids(body) -> list[int]:
+        return sorted(i["live_session_id"] for i in body["items"])
+
+    body = (await client.get("/api/v1/live-sessions", params={"q": "水车"})).json()
+    assert ids(body) == [by_title, by_overview, by_notes]
+    literal = (await client.get("/api/v1/live-sessions", params={"q": "1_0"})).json()
+    assert literal["items"] == []
+
+    # 状态：三场都没整理过、重试 0 次 → settling；把第二场重试用尽 → retries_exhausted
+    for _ in range(3):
+        await store.sessions.record_settle_failure(
+            live_session_id=by_overview, settle_report='{"failure_reason":"超时"}'
+        )
+    states = (await client.get("/api/v1/live-sessions", params={"state": "settling"})).json()
+    assert ids(states) == [by_title, by_notes]
+    assert all(i["state"] == "settling" for i in states["items"])
+
+    exhausted = (await client.get("/api/v1/live-sessions", params={"state": "retries_exhausted"})).json()
+    assert ids(exhausted) == [by_overview]
+    assert exhausted["items"][0]["settle_failure"] == "超时"
+
+    attention = (await client.get("/api/v1/live-sessions", params={"state": "needs_attention"})).json()
+    assert ids(attention) == [by_overview]
+    assert attention["max_settle_attempts"] == 3
+
+    # 汇总端点同口径：state 筛选也算全集
+    summary = (await client.get("/api/v1/live-sessions/summary", params={"state": "needs_attention"})).json()
+    assert summary["total"] == 1
+
+
+async def test_record_endpoint_counts_and_404(api, event_bus, session_manager, store) -> None:
+    """单场记录：各机械计数、整理报告与状态；不存在的场次 404。"""
+    client = await api(
+        event_bus=event_bus,
+        session_manager=session_manager,
+        session_repo=store.sessions,
+        chat_repo=store.chat,
+        archive_repo=store.archive,
+        commitments_repo=store.commitments,
+        llm_repo=store.llm,
+    )
+    pk = await store.sessions.insert_live_session(started_at_ms=1_000, title="记录场")
+    await store.sessions.close_live_session(live_session_id=pk, ended_at_ms=61_000)
+    await store.chat.insert_live_chat(
+        live_session_id=pk, timestamp_ms=1_100, sender_role="viewer", content="弹幕", message_type="danmaku"
+    )
+    await store.chat.insert_live_chat(
+        live_session_id=pk, timestamp_ms=1_200, sender_role="assistant", content="发言", message_type="speak"
+    )
+    await store.chat.insert_gift(
+        live_session_id=pk,
+        timestamp_ms=1_300,
+        user_id="u1",
+        user_name="观众",
+        gift_name="小花",
+        quantity=1,
+        total_price=1000,
+    )
+    await store.chat.insert_super_chat(
+        live_session_id=pk, timestamp_ms=1_400, user_id="u1", user_name="观众", message="SC", total_price=3000
+    )
+    await store.archive.insert_line(live_session_id=pk, text="档案", quote="档案", evidence_chat_id=1)
+    await store.commitments.insert_commitment(what="承诺", created_session_id=pk)
+    await store.llm.insert_llm_usage(
+        live_session_id=pk,
+        model_name="m",
+        profile_name="llm",
+        provider_name="p",
+        request_type="chat",
+        cost=0.5,
+        timestamp_ms=1_500,
+    )
+    await store.sessions.record_settle_failure(live_session_id=pk, settle_report='{"failure_reason": "模型超时"}')
+
+    body = (await client.get(f"/api/v1/live-sessions/{pk}/record")).json()
+    assert (body["item"]["live_session_id"], body["item"]["state"]) == (pk, "settling")
+    assert body["max_settle_attempts"] == 3
+    counts = body["counts"]
+    assert (counts["danmaku"], counts["speech"], counts["gift"], counts["super_chat"]) == (1, 1, 1, 1)
+    assert counts["gift_total_cny"] is not None and counts["gift_total_cny"] > 0
+    assert (counts["archive_lines"], counts["commitments"]) == (1, 1)
+    assert (counts["clip_segments"], counts["clip_done"]) == (0, 0)
+    assert (counts["llm_calls"], counts["llm_cost"]) == (1, 0.5)
+    assert body["settle_report"]["failure_reason"] == "模型超时"
+
+    assert (await client.get("/api/v1/live-sessions/99999/record")).status_code == 404
+
+
+async def test_batch_set_kind_mixed_outcomes(api, event_bus, session_manager, store) -> None:
+    """批量改类型：changed / unchanged / failed 并存，逐场给结果。"""
+    client = await api(
+        event_bus=event_bus,
+        session_manager=session_manager,
+        session_repo=store.sessions,
+        chat_repo=store.chat,
+    )
+    ended_live = await store.sessions.insert_live_session(started_at_ms=1_000, title="正式场", kind="live")
+    await store.chat.insert_live_chat(
+        live_session_id=ended_live, timestamp_ms=1_100, sender_role="viewer", content="hi", message_type="danmaku"
+    )
+    await store.sessions.close_live_session(live_session_id=ended_live, ended_at_ms=61_000)
+    rehearsal = await store.sessions.insert_live_session(started_at_ms=2_000, title="彩排场", kind="rehearsal")
+    await store.chat.insert_live_chat(
+        live_session_id=rehearsal, timestamp_ms=2_100, sender_role="viewer", content="hi", message_type="danmaku"
+    )
+    await store.sessions.close_live_session(live_session_id=rehearsal, ended_at_ms=62_000)
+    active = await client.post("/api/v1/live-sessions/open", json={"kind": "live", "title": "进行中"})
+    active_pk = active.json()["live_session_id"]
+    await store.chat.insert_live_chat(
+        live_session_id=active_pk, timestamp_ms=2_200, sender_role="viewer", content="hi", message_type="danmaku"
+    )
+
+    resp = await client.post(
+        "/api/v1/live-sessions/batch/set-kind",
+        json={"ids": [ended_live, rehearsal, active_pk, 999_999], "kind": "rehearsal"},
+    )
+    assert resp.status_code == 200
+    by_id = {r["live_session_id"]: r for r in resp.json()["results"]}
+    assert by_id[ended_live]["outcome"] == "changed"
+    assert by_id[rehearsal]["outcome"] == "unchanged"
+    assert by_id[active_pk]["outcome"] == "failed"
+    assert by_id[999_999]["outcome"] == "failed"
+    assert [r["live_session_id"] for r in resp.json()["results"]] == [ended_live, rehearsal, active_pk, 999_999]
+
+    # 同值批量：全部 unchanged，账本零联动（正式场整理进度不被清掉）
+    await store.sessions.mark_settle_done(live_session_id=ended_live, settled_at_ms=5_000)
+    resp2 = await client.post("/api/v1/live-sessions/batch/set-kind", json={"ids": [rehearsal], "kind": "rehearsal"})
+    assert all(r["outcome"] == "unchanged" for r in resp2.json()["results"])
+    await client.post(f"/api/v1/live-sessions/{active_pk}/close")
+
+
+async def test_batch_delete_mixed_outcomes(api, event_bus, session_manager, store) -> None:
+    """批量删除：存在的 changed、不存在的 failed，互不影响。"""
+    client = await api(
+        event_bus=event_bus,
+        session_manager=session_manager,
+        session_repo=store.sessions,
+        chat_repo=store.chat,
+    )
+    first = await store.sessions.insert_live_session(started_at_ms=1_000)
+    await store.chat.insert_live_chat(
+        live_session_id=first, timestamp_ms=1_100, sender_role="viewer", content="hi", message_type="danmaku"
+    )
+    await store.sessions.close_live_session(live_session_id=first, ended_at_ms=61_000)
+    second = await store.sessions.insert_live_session(started_at_ms=2_000)
+    await store.chat.insert_live_chat(
+        live_session_id=second, timestamp_ms=2_100, sender_role="viewer", content="hi", message_type="danmaku"
+    )
+    await store.sessions.close_live_session(live_session_id=second, ended_at_ms=62_000)
+
+    resp = await client.post("/api/v1/live-sessions/batch/delete", json={"ids": [first, 999_999, second]})
+    assert resp.status_code == 200
+    results = resp.json()["results"]
+    assert [(r["live_session_id"], r["outcome"]) for r in results] == [
+        (first, "changed"),
+        (999_999, "failed"),
+        (second, "changed"),
+    ]
+    assert await store.sessions.get_live_session(live_session_id=first) is None
+    assert await store.sessions.get_live_session(live_session_id=second) is None
+
+
+async def test_batch_endpoints_keep_going_when_one_session_raises(
+    api, event_bus, session_manager, store, monkeypatch
+) -> None:
+    """批量端点：某一场执行时抛出非 HTTP 异常，只把这一场记成 failed，其余照常，整批仍是 200。"""
+    client = await api(
+        event_bus=event_bus,
+        session_manager=session_manager,
+        session_repo=store.sessions,
+        chat_repo=store.chat,
+    )
+    first = await store.sessions.insert_live_session(started_at_ms=1_000)
+    await store.sessions.close_live_session(live_session_id=first, ended_at_ms=61_000)
+    second = await store.sessions.insert_live_session(started_at_ms=2_000)
+    await store.sessions.close_live_session(live_session_id=second, ended_at_ms=62_000)
+
+    original_delete = session_manager.delete_session
+    original_set_kind = session_manager.set_session_kind
+
+    async def flaky_delete(live_session_id: int) -> bool:
+        if live_session_id == first:
+            raise RuntimeError("模拟存储层故障")
+        return await original_delete(live_session_id)
+
+    async def flaky_set_kind(live_session_id: int, kind: str) -> str:
+        if live_session_id == first:
+            raise RuntimeError("模拟存储层故障")
+        return await original_set_kind(live_session_id, kind)
+
+    monkeypatch.setattr(session_manager, "delete_session", flaky_delete)
+    monkeypatch.setattr(session_manager, "set_session_kind", flaky_set_kind)
+
+    resp = await client.post("/api/v1/live-sessions/batch/set-kind", json={"ids": [first, second], "kind": "rehearsal"})
+    assert resp.status_code == 200
+    results = resp.json()["results"]
+    assert [(r["live_session_id"], r["outcome"]) for r in results] == [(first, "failed"), (second, "changed")]
+    assert "模拟存储层故障" in results[0]["detail"]
+
+    resp = await client.post("/api/v1/live-sessions/batch/delete", json={"ids": [first, second]})
+    assert resp.status_code == 200
+    results = resp.json()["results"]
+    assert [(r["live_session_id"], r["outcome"]) for r in results] == [(first, "failed"), (second, "changed")]
+    assert "模拟存储层故障" in results[0]["detail"]
+    assert await store.sessions.get_live_session(live_session_id=first) is not None
+    assert await store.sessions.get_live_session(live_session_id=second) is None
 
 
 async def test_timeline_merges_details_and_events_and_dedupes_speech(

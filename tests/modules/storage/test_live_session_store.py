@@ -106,8 +106,8 @@ async def test_list_sessions_order_counts_and_filters(store: SQLiteDatabase) -> 
         return [r.title for r in rows]
 
     assert titles(await sessions.list_live_sessions(source="manual")) == ["周末午间场", "周五晚间场"]
-    assert titles(await sessions.list_live_sessions(title_keyword="晚间")) == ["周五晚间场"]
-    assert await sessions.list_live_sessions(source="replay", title_keyword="不存在的标题") == []
+    assert titles(await sessions.list_live_sessions(keyword="晚间")) == ["周五晚间场"]
+    assert await sessions.list_live_sessions(source="replay", keyword="不存在的标题") == []
 
 
 async def test_update_session_notes(store: SQLiteDatabase) -> None:
@@ -128,7 +128,7 @@ async def test_update_session_notes(store: SQLiteDatabase) -> None:
 
 
 async def test_list_sessions_paging_and_time_range(store: SQLiteDatabase) -> None:
-    """分页与开播区间筛选：页与页不重不漏，计数与筛选口径一致。"""
+    """分页与开播区间筛选：页与页不重不漏。"""
     sessions = store.sessions
     for seq in range(1, 4):
         await sessions.insert_live_session(started_at_ms=1_000 * seq, title=f"第{seq}场")
@@ -137,12 +137,33 @@ async def test_list_sessions_paging_and_time_range(store: SQLiteDatabase) -> Non
     second = await sessions.list_live_sessions(limit=2, offset=2)
     assert [r.title for r in first] == ["第3场", "第2场"]
     assert [r.title for r in second] == ["第1场"]
-    assert await sessions.count_live_sessions() == 3
 
     ranged = await sessions.list_live_sessions(started_after=2_000, started_before=2_000)
     assert [r.title for r in ranged] == ["第2场"]
-    assert await sessions.count_live_sessions(started_after=2_000, started_before=2_000) == 1
-    assert await sessions.count_live_sessions(title_keyword="第1") == 1
+
+
+async def test_keyword_searches_title_overview_notes_and_escapes_wildcards(store: SQLiteDatabase) -> None:
+    """关键字三列命中（标题 / 概览 / 备注）；LIKE 通配符按字面匹配不展开。"""
+    sessions = store.sessions
+    hit_title = await sessions.insert_live_session(started_at_ms=1_000, title="水车之夜")
+    hit_overview = await sessions.insert_live_session(started_at_ms=2_000, title="普通场")
+    await sessions.update_live_session_overview(
+        live_session_id=hit_overview, overview="这场的梗是水车", updated_at_ms=2_000
+    )
+    hit_notes = await sessions.insert_live_session(started_at_ms=3_000, title="普通场二")
+    await sessions.update_live_session_notes(live_session_id=hit_notes, notes="备注里写了水车", updated_at_ms=3_000)
+    miss = await sessions.insert_live_session(started_at_ms=4_000, title="无关场")
+
+    def ids(rows) -> list[int]:
+        return [r.id for r in rows]
+
+    assert set(ids(await sessions.list_live_sessions(keyword="水车"))) == {hit_title, hit_overview, hit_notes}
+    assert miss not in ids(await sessions.list_live_sessions(keyword="水车"))
+
+    # % 与 _ 是通配符：按字面匹配，"100%" 不等于"100"后接任意字符
+    literal = await sessions.insert_live_session(started_at_ms=5_000, title="完成度100%达成")
+    assert ids(await sessions.list_live_sessions(keyword="100%")) == [literal]
+    assert ids(await sessions.list_live_sessions(keyword="1_0")) == []  # 下划线按字面，不匹配任意单字符
 
 
 def _maintainer(store: SQLiteDatabase, session_manager: Any = None) -> BackgroundMaintainer:
@@ -172,3 +193,67 @@ async def test_background_tick_without_session_manager_creates_nothing(store: SQ
     """心跳不建行：场次行归 LiveSessionManager 管。"""
     await _maintainer(store)._light_tick(now_ms=5_000)
     assert await store.execute("SELECT * FROM live_sessions") == []
+
+
+async def test_set_kind_same_value_does_nothing(store: SQLiteDatabase) -> None:
+    """同值改类型守卫：目标类型与当前类型相同时不 UPDATE、不进账本联动分支。"""
+    sessions = store.sessions
+    pk = await sessions.insert_live_session(started_at_ms=1_000, kind="live")
+    await sessions.close_live_session(live_session_id=pk, ended_at_ms=61_000)
+    await sessions.mark_settle_done(live_session_id=pk, settled_at_ms=6_000, settle_report='{"failure_reason":null}')
+    await store.archive.insert_line(live_session_id=pk, text="档案行", quote="档案行", evidence_chat_id=1)
+
+    result = await sessions.set_live_session_kind_with_ledger(live_session_id=pk, kind="live", updated_at_ms=9_000)
+    assert result["unchanged"] == 1 and result["changed"] == 0
+
+    # 零联动：整理进度原样保留（未清空）、档案行未删、updated_at_ms 未动
+    row = await sessions.get_live_session(live_session_id=pk)
+    assert row.settled_at_ms == 6_000 and row.settle_report is not None
+    assert row.updated_at_ms != 9_000
+    assert len(await store.archive.list_lines(live_session_id=pk)) == 1
+
+
+async def test_settle_scheduler_predicates_agree_with_derived_state(store: SQLiteDatabase) -> None:
+    """契约：整理调度谓词与状态单点判定对同一行一致。
+
+    settling ⇔ 待整理谓词（已结束未整理、重试未用尽）；retries_exhausted ⇔
+    用尽谓词（已结束未整理、重试用尽）。彩排与已整理场两边都不认。
+    """
+    sessions = store.sessions
+    made: dict[int, str] = {}
+    plan = {
+        "settling": (2, "live"),
+        "retries_exhausted": (3, "live"),
+        "settled": (0, "live"),
+    }
+    started = 1_000
+    for seq, (expected_state, (attempts, kind)) in enumerate(plan.items(), start=1):
+        pk = await sessions.insert_live_session(started_at_ms=started + seq, kind=kind)
+        await sessions.close_live_session(live_session_id=pk, ended_at_ms=started + seq + 60_000)
+        for _ in range(attempts):
+            await sessions.record_settle_failure(live_session_id=pk, settle_report='{"failure_reason":"模型超时"}')
+        if expected_state == "settled":
+            await sessions.mark_settle_done(live_session_id=pk, settled_at_ms=started + seq + 120_000)
+        made[pk] = expected_state
+    # 彩排 + 未整理：两边都不认
+    rehearsal = await sessions.insert_live_session(started_at_ms=started + 99, kind="rehearsal")
+    await sessions.close_live_session(live_session_id=rehearsal, ended_at_ms=started + 99 + 60_000)
+    made[rehearsal] = "rehearsal"
+
+    from src.modules.types.session_state import derive_session_state
+
+    pending = {r.id for r in await sessions.list_sessions_pending_settle(max_attempts=3)}
+    failed = await sessions.count_sessions_failed_settle(max_attempts=3)
+    for pk, expected_state in made.items():
+        row = await sessions.get_live_session(live_session_id=pk)
+        derived = derive_session_state(
+            kind=row.kind,
+            ended_at_ms=row.ended_at_ms,
+            is_active=False,
+            reviewed_at_ms=row.reviewed_at_ms,
+            settled_at_ms=row.settled_at_ms,
+            settle_attempts=row.settle_attempts,
+        )
+        assert derived == expected_state, f"场次 {pk} 判定为 {derived}，期望 {expected_state}"
+        assert (pk in pending) == (derived == "settling"), f"场次 {pk} 待整理谓词与判定不一致"
+    assert failed == sum(1 for s in made.values() if s == "retries_exhausted")

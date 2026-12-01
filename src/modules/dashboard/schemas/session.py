@@ -7,7 +7,9 @@ from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.modules.storage.models.memory import SettleReport
 from src.modules.types.session_kind import SESSION_KIND_LIVE, SessionKind
+from src.modules.types.session_state import SessionState
 
 
 class SessionItem(BaseModel):
@@ -16,6 +18,10 @@ class SessionItem(BaseModel):
     live_session_id: int = Field(..., description="场次主键（live_sessions.id）")
     source: str = Field(default="manual", description="场次来源：manual / replay / generate / legacy")
     kind: SessionKind = Field(default=SESSION_KIND_LIVE, description="场次类型：live=正式 / rehearsal=彩排")
+    state: SessionState = Field(
+        description="场次状态（后端单点判定）：active / residual / rehearsal / settling / retries_exhausted / settled / migration_marked / reviewed"
+    )
+    settle_failure: Optional[str] = Field(default=None, description="整理报告里的失败原因；没有报告或读不懂为 null")
     title: Optional[str] = Field(default=None, description="场次标题")
     notes: Optional[str] = Field(default=None, description="运营者手写的场次备注（自由文本）")
     overview: Optional[str] = Field(default=None, description="模型写的这场概览（这场发生了什么；空 = 还没生成）")
@@ -36,6 +42,7 @@ class SessionListResponse(BaseModel):
     items: List[SessionItem] = Field(default_factory=list)
     active_session_id: Optional[int] = Field(default=None, description="当前进行中的显式场次主键")
     total: int = Field(default=0, description="筛选后共有多少场（分页总数）")
+    max_settle_attempts: int = Field(description="整理自动重试上限（前端判断 retries_exhausted 提示用）")
 
 
 class SessionResidualResponse(BaseModel):
@@ -150,6 +157,64 @@ class SessionKindRequest(BaseModel):
     """更正已结束场次的类型（存量回填判错时人手改；进行中的场次不改）"""
 
     kind: SessionKind = Field(description="新类型：live=正式 / rehearsal=彩排")
+
+
+class SessionRecordCounts(BaseModel):
+    """单场记录的机械计数（口径与复盘聚合一致）。
+
+    ``gift_total_cny`` 为 null 表示礼物金额全部不可折算（银瓜子等免费币种）
+    或本场没有礼物，与"0 元"区分开。
+    """
+
+    danmaku: int = Field(default=0, description="观众弹幕条数")
+    speech: int = Field(default=0, description="主播发言条数")
+    gift: int = Field(default=0, description="礼物笔数")
+    super_chat: int = Field(default=0, description="SC 条数")
+    gift_total_cny: Optional[float] = Field(default=None, description="礼物金额折算人民币合计（元）")
+    archive_lines: int = Field(default=0, description="本场写下的档案行数")
+    commitments: int = Field(default=0, description="本场登记的承诺数")
+    clip_segments: int = Field(default=0, description="本场切片段总数")
+    clip_done: int = Field(default=0, description="本场已完成切割的片段数")
+    llm_calls: int = Field(default=0, description="本场 LLM 请求次数（llm_usage 按场次归属）")
+    llm_cost: float = Field(default=0.0, description="本场 LLM 花费合计")
+
+
+class SessionRecordResponse(BaseModel):
+    """单场记录响应（``GET /live-sessions/{id}/record``）：条目、计数与整理报告一份齐。"""
+
+    item: SessionItem = Field(description="场次条目（含状态判定结果）")
+    max_settle_attempts: int = Field(description="整理自动重试上限")
+    counts: SessionRecordCounts = Field(default_factory=SessionRecordCounts, description="本场机械计数")
+    settle_report: Optional[SettleReport] = Field(default=None, description="整理报告；没有或读不懂为 null")
+
+
+class SessionBatchSetKindRequest(BaseModel):
+    """批量更正场次类型的请求"""
+
+    ids: List[int] = Field(..., description="要更正的场次主键列表")
+    kind: SessionKind = Field(description="目标类型：live=正式 / rehearsal=彩排")
+
+
+class SessionBatchOpResult(BaseModel):
+    """批量操作的单场回执：逐场给结果，一场失败不影响其它场。"""
+
+    live_session_id: int = Field(description="场次主键")
+    outcome: Literal["changed", "unchanged", "failed"] = Field(
+        description="changed=已改 / unchanged=目标值与现状相同（未动任何数据） / failed=没做成"
+    )
+    detail: str = Field(default="", description="结果说明（中文；failed 时给原因）")
+
+
+class SessionBatchOpResponse(BaseModel):
+    """批量操作的逐场回执列表"""
+
+    results: List[SessionBatchOpResult] = Field(default_factory=list, description="逐场结果（与请求 ids 同序）")
+
+
+class SessionBatchDeleteRequest(BaseModel):
+    """批量删除场次的请求"""
+
+    ids: List[int] = Field(..., description="要删除的场次主键列表")
 
 
 class SessionTimelineResponse(BaseModel):

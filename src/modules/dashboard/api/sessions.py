@@ -2,12 +2,15 @@
 
 提供场次的查询与生命周期控制（``/api/v1/live-sessions/*``；
 与弹幕消息流 live_chat 无关，仅管理场次生命周期）：
-- ``GET  /sessions``           场次列表（倒序 + 消息数 + 话题标签；分页与区间筛选，
+- ``GET  /sessions``           场次列表（倒序 + 消息数 + 状态判定；分页、关键字与区间筛选，
   供控制台场次侧边栏与场次管理页）
 - ``POST /sessions/open``      开启新场次（进行中场次先自动结束；可带组件期望运行全集做意图对齐）
-- ``GET  /sessions/residual``  待决残留场次列表（上次进程未正常退出留下的未结账场次）
+- ``GET /sessions/residual``  待决残留场次列表（上次进程未正常退出留下的未结账场次）
 - ``GET  /sessions/summary``   场次清单汇总（与列表同一套筛选算全集：场次数、时长、
   消息合计、类型来源分布、按开播日分布；清单页汇总行与日历的取数面）
+- ``GET  /sessions/{id}/record``      单场记录（条目 + 机械计数 + 整理报告一份齐）
+- ``POST /sessions/batch/set-kind``   批量更正场次类型（逐场执行、逐场给结果）
+- ``POST /sessions/batch/delete``     批量删除场次（逐场执行、逐场给结果）
 - ``POST /sessions/{id}/resume``   续播待决残留场次（断线续播；已有进行中场次时 409）
 - ``POST /sessions/{id}/discard``  收尾待决残留场次（补结束时间为最后活动时刻）
 - ``POST /sessions/{id}/close`` 结束指定场次（须为当前进行中场次）
@@ -26,7 +29,7 @@
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Annotated, List, Optional
+from typing import TYPE_CHECKING, Annotated, List, Optional, Set
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -36,12 +39,18 @@ from src.modules.dashboard.schemas.session import (
     ComponentPlanReport,
     RundownPlannedSegment,
     SessionActionResponse,
+    SessionBatchDeleteRequest,
+    SessionBatchOpResponse,
+    SessionBatchOpResult,
+    SessionBatchSetKindRequest,
     SessionDailyBucket,
     SessionItem,
     SessionKindRequest,
     SessionListResponse,
     SessionOpenRequest,
     SessionOpenResponse,
+    SessionRecordCounts,
+    SessionRecordResponse,
     SessionResidualResponse,
     SessionRundownExecutionResponse,
     SessionSearchResponse,
@@ -57,14 +66,21 @@ from src.modules.dashboard.services.config_adapter import sync_enabled_lists
 from src.modules.dashboard.services.event_query import events_dir_of
 from src.modules.dashboard.services.session_details import list_session_details, search_session_details
 from src.modules.dashboard.services.session_events import SessionEventReader, record_matches_keyword
-from src.modules.dashboard.services.session_manager import list_session_ledger, summarize_session_ledger
+from src.modules.dashboard.services.session_manager import (
+    SessionQuery,
+    SessionReadModel,
+    build_session_item,
+    parse_settle_report,
+)
+from src.modules.dashboard.services.session_review import cny_total
 from src.modules.dashboard.services.session_rundown import build_rundown_execution
 from src.modules.dashboard.services.session_timeline import build_timeline_items
 from src.modules.dashboard.utils.component_helper import config_dir
 from src.modules.logging import get_logger
+from src.modules.types.session_kind import SESSION_KIND_LIVE, SessionKind
+from src.modules.types.session_state import MAX_SETTLE_ATTEMPTS, SessionState, parse_session_state_filter
 from src.modules.utils.time_utils import now_ms as server_now_ms
 from src.modules.storage.models.sessions import LiveSession, LiveSessionListItem
-from src.modules.types.session_kind import SessionKind
 
 if TYPE_CHECKING:
     from src.modules.session.manager import LiveSessionManager
@@ -122,41 +138,30 @@ async def _planned_segments_of(server: "DashboardServer", session_id: int) -> Li
     ]
 
 
-def _row_to_item(row: LiveSessionListItem, active_pk: Optional[int]) -> SessionItem:
-    """live_sessions 列表行 → 列表条目。"""
-    ended = row.ended_at_ms
-    return SessionItem(
-        live_session_id=row.id,
-        source=row.source or "manual",
-        kind=row.kind,
-        title=row.title,
-        notes=row.notes,
-        overview=row.overview,
-        room_id=row.stream_id or "",
-        platform=row.platform or "",
-        started_at_ms=int(row.started_at_ms),
-        ended_at_ms=int(ended) if ended is not None else None,
-        message_count=int(row.message_count or 0),
-        is_active=active_pk is not None and row.id == active_pk,
-        settled_at_ms=int(row.settled_at_ms) if row.settled_at_ms is not None else None,
-        settle_attempts=int(row.settle_attempts or 0),
-        reviewed_at_ms=int(row.reviewed_at_ms) if row.reviewed_at_ms is not None else None,
-    )
+def _read_model(server: "DashboardServer", manager: "LiveSessionManager") -> SessionReadModel:
+    """场次读取模型：行仓储 + 进行中归属（管理器是场次归属的唯一事实源）。"""
+    session_repo = server.session_repo
+    if session_repo is None:
+        raise HTTPException(status_code=503, detail="SessionRepo 未装配")
+    return SessionReadModel(session_repo, lambda: manager.active_pk)
+
+
+def _parse_state_filter(state: Optional[str]) -> Optional[Set[SessionState]]:
+    """``state`` 查询参数解析成状态集合；未知取值 400。"""
+    try:
+        return parse_session_state_filter(state)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # 来源筛选白名单（防脏值进 SQL 语义层）
 _SESSION_SOURCE_FILTERS = frozenset({"manual", "replay", "generate", "legacy"})
 
-# 整理状态筛选白名单（pending=没整理过 / failed=整理试过没成 / review=整理完还没标已审 / reviewed=已标已审）
-_SESSION_SETTLE_FILTERS = frozenset({"pending", "failed", "review", "reviewed"})
 
-
-def _ensure_session_filters(source: Optional[str], settle_state: Optional[str]) -> None:
-    """来源与整理状态筛选取值校验（列表与汇总两个端点共用同一份白名单）。"""
+def _ensure_session_filters(source: Optional[str]) -> None:
+    """来源筛选取值校验（列表与汇总两个端点共用同一份白名单）。"""
     if source is not None and source != "" and source not in _SESSION_SOURCE_FILTERS:
         raise HTTPException(status_code=400, detail=f"非法来源筛选: {source}")
-    if settle_state is not None and settle_state != "" and settle_state not in _SESSION_SETTLE_FILTERS:
-        raise HTTPException(status_code=400, detail=f"非法整理状态筛选: {settle_state}")
 
 
 @router.get("", response_model=SessionListResponse)
@@ -167,31 +172,39 @@ async def list_sessions(
     offset: Annotated[int, Query(ge=0, description="跳过前多少场（分页用）")] = 0,
     source: Annotated[Optional[str], Query(description="来源筛选：manual / replay / generate / legacy")] = None,
     kind: Annotated[Optional[SessionKind], Query(description="类型筛选：live=正式 / rehearsal=彩排")] = None,
-    q: Annotated[Optional[str], Query(description="标题关键字筛选")] = None,
+    q: Annotated[Optional[str], Query(description="关键字筛选：标题 / 概览 / 备注任一包含即命中")] = None,
     started_after_ms: Annotated[Optional[int], Query(description="开播时刻下界（含，Unix 毫秒）")] = None,
     started_before_ms: Annotated[Optional[int], Query(description="开播时刻上界（含，Unix 毫秒）")] = None,
-    settle_state: Annotated[
-        Optional[str], Query(description="整理状态筛选：pending / failed / review / reviewed")
+    state: Annotated[
+        Optional[str],
+        Query(
+            description=(
+                "状态筛选：active / residual / rehearsal / settling / retries_exhausted /"
+                " settled / migration_marked / reviewed，或 needs_attention（重试用尽 ∪ 残留未结账）"
+            )
+        ),
     ] = None,
 ) -> SessionListResponse:
-    """列出直播场次（按开始时间倒序，附消息数），支持来源、类型、标题、开播区间与整理状态筛选。"""
-    _ensure_session_filters(source, settle_state)
-    page = await list_session_ledger(
-        manager,
+    """列出直播场次（按开始时间倒序，附消息数），支持来源、类型、关键字、开播区间与状态筛选。"""
+    _ensure_session_filters(source)
+    state_set = _parse_state_filter(state)
+    query = SessionQuery(
+        q=q,
+        kind=kind,
+        source=source or None,
+        started_after_ms=started_after_ms,
+        started_before_ms=started_before_ms,
+        state=state_set,
         limit=limit,
         offset=offset,
-        source=source or None,
-        kind=kind,
-        title_keyword=(q or "").strip() or None,
-        started_after=started_after_ms,
-        started_before=started_before_ms,
-        settle_state=settle_state or None,
     )
+    page = await _read_model(server, manager).list_page(query)
     active_pk = manager.active_pk
     return SessionListResponse(
-        items=[_row_to_item(row, active_pk) for row in page.rows],
+        items=page.items,
         active_session_id=active_pk,
         total=page.total,
+        max_settle_attempts=MAX_SETTLE_ATTEMPTS,
     )
 
 
@@ -285,20 +298,9 @@ async def list_residual_sessions(
             # 行已被并发删除：待决标记在删除路径同步移除，这里跳过防脏
             continue
         details = await chat_repo.count_session_details(live_session_id=pk) if chat_repo is not None else 0
-        items.append(
-            SessionItem(
-                live_session_id=row.id,
-                source=row.source or "manual",
-                kind=row.kind,
-                title=row.title,
-                room_id=row.stream_id or "",
-                platform=row.platform or "",
-                started_at_ms=int(row.started_at_ms),
-                ended_at_ms=None,
-                message_count=details,
-                is_active=False,
-            )
-        )
+        # 单行查询没有列表读模型那条消息数聚合列，转成读模型行时补上
+        list_row = LiveSessionListItem(**row.model_dump(), message_count=details)
+        items.append(build_session_item(list_row, None))
     return SessionResidualResponse(items=items)
 
 
@@ -308,11 +310,17 @@ async def summarize_sessions(
     manager: SessionManagerDep,  # noqa: B008
     source: Annotated[Optional[str], Query(description="来源筛选：manual / replay / generate / legacy")] = None,
     kind: Annotated[Optional[SessionKind], Query(description="类型筛选：live=正式 / rehearsal=彩排")] = None,
-    q: Annotated[Optional[str], Query(description="标题关键字筛选")] = None,
+    q: Annotated[Optional[str], Query(description="关键字筛选：标题 / 概览 / 备注任一包含即命中")] = None,
     started_after_ms: Annotated[Optional[int], Query(description="开播时刻下界（含，Unix 毫秒）")] = None,
     started_before_ms: Annotated[Optional[int], Query(description="开播时刻上界（含，Unix 毫秒）")] = None,
-    settle_state: Annotated[
-        Optional[str], Query(description="整理状态筛选：pending / failed / review / reviewed")
+    state: Annotated[
+        Optional[str],
+        Query(
+            description=(
+                "状态筛选：active / residual / rehearsal / settling / retries_exhausted /"
+                " settled / migration_marked / reviewed，或 needs_attention（重试用尽 ∪ 残留未结账）"
+            )
+        ),
     ] = None,
     now_ms: Annotated[
         Optional[int], Query(description="进行中场次计时的当前时刻（Unix 毫秒）；缺省用服务器当前时刻")
@@ -323,16 +331,17 @@ async def summarize_sessions(
     清单页的汇总行与场次日历由此取数；进行中场次的时长按 ``now_ms`` 截算，
     前端把请求时刻带过来以对齐"已播"口径。
     """
-    _ensure_session_filters(source, settle_state)
-    ledger = await summarize_session_ledger(
-        manager,
-        now_ms=now_ms if now_ms is not None else server_now_ms(),
-        source=source or None,
+    _ensure_session_filters(source)
+    query = SessionQuery(
+        q=q,
         kind=kind,
-        title_keyword=(q or "").strip() or None,
-        started_after=started_after_ms,
-        started_before=started_before_ms,
-        settle_state=settle_state or None,
+        source=source or None,
+        started_after_ms=started_after_ms,
+        started_before_ms=started_before_ms,
+        state=_parse_state_filter(state),
+    )
+    ledger = await _read_model(server, manager).summarize(
+        query, now_ms=now_ms if now_ms is not None else server_now_ms()
     )
     stats = ledger.stats
     return SessionSummaryResponse(
@@ -437,16 +446,162 @@ async def set_session_kind(
     """更正已结束场次的类型（存量回填判错时人手改）。
 
     进行中的场次 409：开播时主播已按类型读了上场回顾、对外同步也已按类型
-    决定推不推，中途改会让一场前后分到两条记忆线。
+    决定推不推，中途改会让一场前后分到两条记忆线。目标类型与当前类型相同
+    时不动任何数据（尤其不触发账本联动），按成功返回并说明"本来就是"。
     """
     await _fetch_session_row(server, session_id)
     if manager.active_pk == session_id:
         raise HTTPException(status_code=409, detail="进行中的场次不能改类型，下播后再改")
-    changed = await manager.set_session_kind(session_id, request.kind)
-    if not changed:
+    outcome = await manager.set_session_kind(session_id, request.kind)
+    label = "正式" if request.kind == SESSION_KIND_LIVE else "彩排"
+    if outcome == "unchanged":
+        return SessionActionResponse(success=True, detail=f"类型本来就是{label}")
+    if outcome == "blocked":
         raise HTTPException(status_code=409, detail=f"场次 {session_id} 尚未结束，不能改类型")
-    label = "正式" if request.kind == "live" else "彩排"
     return SessionActionResponse(success=True, detail=f"场次已改为{label}")
+
+
+@router.post("/batch/set-kind", response_model=SessionBatchOpResponse)
+async def batch_set_session_kind(
+    request: SessionBatchSetKindRequest,
+    server: ServerDep,
+    manager: SessionManagerDep,  # noqa: B008
+) -> SessionBatchOpResponse:
+    """批量更正场次类型：逐场执行、逐场给结果，一场失败不影响其它场。
+
+    目标类型与当前类型相同（unchanged）时不动任何数据，尤其不触发账本
+    联动；进行中或不存在的场次该场记 failed。
+    """
+    label = "正式" if request.kind == SESSION_KIND_LIVE else "彩排"
+    results: List[SessionBatchOpResult] = []
+    for session_id in request.ids:
+        try:
+            await _fetch_session_row(server, session_id)
+            if manager.active_pk == session_id:
+                results.append(
+                    SessionBatchOpResult(
+                        live_session_id=session_id, outcome="failed", detail="进行中的场次不能改类型，下播后再改"
+                    )
+                )
+                continue
+            outcome = await manager.set_session_kind(session_id, request.kind)
+            if outcome == "changed":
+                results.append(
+                    SessionBatchOpResult(live_session_id=session_id, outcome="changed", detail=f"场次已改为{label}")
+                )
+            elif outcome == "unchanged":
+                results.append(
+                    SessionBatchOpResult(live_session_id=session_id, outcome="unchanged", detail=f"类型本来就是{label}")
+                )
+            else:
+                results.append(
+                    SessionBatchOpResult(
+                        live_session_id=session_id, outcome="failed", detail=f"场次 {session_id} 尚未结束，不能改类型"
+                    )
+                )
+        except HTTPException as exc:
+            logger.warning(f"批量改类型第 {session_id} 场失败: {exc.detail}")
+            results.append(SessionBatchOpResult(live_session_id=session_id, outcome="failed", detail=str(exc.detail)))
+        except Exception as exc:  # noqa: BLE001 - 单场失败不停批，原因随该场回执回传
+            logger.exception(f"批量改类型场次 {session_id} 失败")
+            results.append(
+                SessionBatchOpResult(live_session_id=session_id, outcome="failed", detail=f"改类型失败: {exc}")
+            )
+    return SessionBatchOpResponse(results=results)
+
+
+@router.post("/batch/delete", response_model=SessionBatchOpResponse)
+async def batch_delete_sessions(
+    request: SessionBatchDeleteRequest,
+    server: ServerDep,
+    manager: SessionManagerDep,  # noqa: B008
+) -> SessionBatchOpResponse:
+    """批量删除场次：逐场执行、逐场给结果（与单个删除同一条路径，级联清明细）。"""
+    results: List[SessionBatchOpResult] = []
+    for session_id in request.ids:
+        try:
+            deleted = await manager.delete_session(session_id)
+        except Exception as exc:  # noqa: BLE001 - 单场失败不停批，原因随该场回执回传
+            logger.exception(f"批量删除场次 {session_id} 失败")
+            results.append(
+                SessionBatchOpResult(live_session_id=session_id, outcome="failed", detail=f"删除失败: {exc}")
+            )
+            continue
+        if deleted:
+            results.append(
+                SessionBatchOpResult(
+                    live_session_id=session_id, outcome="changed", detail=f"场次 {session_id} 已删除（明细级联清除）"
+                )
+            )
+        else:
+            results.append(
+                SessionBatchOpResult(live_session_id=session_id, outcome="failed", detail=f"场次不存在: {session_id}")
+            )
+    return SessionBatchOpResponse(results=results)
+
+
+@router.get("/{session_id}/record", response_model=SessionRecordResponse)
+async def session_record(
+    session_id: int,
+    server: ServerDep,
+    manager: SessionManagerDep,  # noqa: B008
+) -> SessionRecordResponse:
+    """单场记录：场次条目（含状态）、机械计数与整理报告一份齐。
+
+    计数口径与复盘聚合一致：弹幕/礼物/SC 与金额复用同一仓储聚合（金额按
+    币种折算，全部不可折算或没有礼物时 null）；发言条数按场内主播台词行数；
+    档案行、承诺、切片段、LLM 用量按各自仓储读取。档案 / 承诺 / LLM / 切片
+    仓储未装配（极简启动）时对应计数给 0，不阻断条目本身。
+    """
+    row = await _fetch_session_row(server, session_id)
+    list_row = await _with_message_count(server, row)
+    item = build_session_item(list_row, manager.active_pk)
+    report = parse_settle_report(row.settle_report)
+    return SessionRecordResponse(
+        item=item,
+        max_settle_attempts=MAX_SETTLE_ATTEMPTS,
+        counts=await _record_counts(server, session_id, row),
+        settle_report=report,
+    )
+
+
+async def _with_message_count(server: "DashboardServer", row: LiveSession) -> LiveSessionListItem:
+    """补上单行的消息数聚合列（列表读模型行才有这一列，单行查询要自己补）。"""
+    chat_repo = server.chat_repo
+    details = await chat_repo.count_session_details(live_session_id=row.id) if chat_repo is not None else 0
+    return LiveSessionListItem(**row.model_dump(), message_count=details)
+
+
+async def _record_counts(server: "DashboardServer", session_id: int, row: LiveSession) -> SessionRecordCounts:
+    """单场记录的机械计数（各仓储未装配时该计数为 0）。"""
+    counts = SessionRecordCounts()
+    chat_repo = server.chat_repo
+    if chat_repo is not None:
+        summary = await chat_repo.summarize_sessions(live_session_ids=[session_id])
+        counts.danmaku = int(summary.get("danmaku_count") or 0)
+        counts.gift = int(summary.get("gift_count") or 0)
+        counts.super_chat = int(summary.get("super_chat_count") or 0)
+        counts.gift_total_cny = cny_total(dict(summary.get("gift_total_by_currency") or {}))
+        moments = await chat_repo.list_assistant_speech_by_session(live_session_ids=[session_id])
+        counts.speech = len(moments)
+    archive_repo = server.archive_repo
+    if archive_repo is not None:
+        counts.archive_lines = len(await archive_repo.list_lines(live_session_id=session_id))
+    commitments_repo = server.commitments_repo
+    if commitments_repo is not None:
+        counts.commitments = await commitments_repo.count_by_created_session(live_session_id=session_id)
+    clipping = server.clipping_service
+    if clipping is not None:
+        by_status = await clipping.clips_repo.count_by_status_by_session()
+        per_session = by_status.get(session_id, {})
+        counts.clip_segments = sum(int(n) for n in per_session.values())
+        counts.clip_done = int(per_session.get("done", 0))
+    llm_repo = server.llm_repo
+    if llm_repo is not None:
+        usage = await llm_repo.summarize_usage_by_session(live_session_id=session_id)
+        counts.llm_calls = int(usage.get("calls") or 0)
+        counts.llm_cost = float(usage.get("cost") or 0.0)
+    return counts
 
 
 @router.get("/{session_id}/timeline", response_model=SessionTimelineResponse)
