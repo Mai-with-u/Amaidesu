@@ -252,6 +252,26 @@ class CommitmentRepo(BaseRepo):
 
         return await self._run_in_executor(_exec)
 
+    async def reopen_commitment(
+        self,
+        *,
+        commitment_id: int,
+        updated_at_ms: Optional[int] = None,
+    ) -> bool:
+        """将已结案或误判 void 的承诺恢复为未了结 open（清空结案信息；已是 open 时幂等返回 False）。"""
+        ts = int(updated_at_ms if updated_at_ms is not None else now_ms())
+
+        def _exec() -> bool:
+            with self._manager.transaction() as conn:
+                cur = conn.execute(
+                    "UPDATE commitments SET status='open', close_chat_id=NULL, close_quote=NULL,"
+                    " close_source='', updated_at_ms=? WHERE id=? AND status <> 'open'",
+                    (ts, int(commitment_id)),
+                )
+                return cur.rowcount > 0
+
+        return await self._run_in_executor(_exec)
+
     async def touch_mentioned(
         self,
         *,
