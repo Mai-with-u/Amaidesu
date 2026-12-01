@@ -21,6 +21,12 @@ const router = createRouter({
       component: () => import('@/views/SessionManager.vue'),
     },
     {
+      // 场次管理深链：单场详情（同一组件，选中场次由路径段给出）
+      path: '/sessions/:sessionId(\\d+)',
+      name: 'session-detail',
+      component: () => import('@/views/SessionManager.vue'),
+    },
+    {
       // 直播切片（录播匹配 + AI 选段 + ffmpeg 切割）
       path: '/clips',
       name: 'clips',

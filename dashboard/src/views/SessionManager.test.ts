@@ -1,0 +1,319 @@
+// @vitest-environment happy-dom
+// 场次管理页（SessionManager.vue）的挂载级测试
+//
+// 使用真实 Vue Router（/sessions 与 /sessions/:id 两条路由指向同一组件）与真实的
+// 列表 / 详情 / 需处理条组件：验证深链进单场、无 id 自动选第一行、需处理条的
+// 有/无两态、状态词来自后端字段、"标记已审"在本页不出现。
+
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createMemoryHistory, createRouter, type Router } from 'vue-router';
+import { ElButton, ElCheckbox, ElDrawer, ElInput, ElSkeleton, ElTooltip } from 'element-plus';
+import SessionManager from './SessionManager.vue';
+import type { LiveSessionItem, SessionRecordResponse } from '@/types';
+
+// 清单 / 汇总 / 逐场处置走 liveSessionsApi，单场记录与批量走 sessionsApi
+const api = vi.hoisted(() => ({
+  liveSessionsApi: {
+    list: vi.fn(),
+    summary: vi.fn(),
+    update: vi.fn(),
+    setKind: vi.fn(),
+    remove: vi.fn(),
+    discardResidual: vi.fn(),
+  },
+  ledgerApi: { resettle: vi.fn() },
+  reviewApi: {
+    exportUrl: vi.fn((ids: number[]) => `/api/v1/review/export?ids=${ids.join(',')}`),
+  },
+  sessionsApi: {
+    record: vi.fn(),
+    batchSetKind: vi.fn(),
+    batchDelete: vi.fn(),
+  },
+}));
+
+vi.mock('@/api', () => api);
+vi.mock('@/api/sessions', () => ({ sessionsApi: api.sessionsApi }));
+
+function sessionItem(partial: Partial<LiveSessionItem>): LiveSessionItem {
+  return {
+    live_session_id: 1,
+    source: 'manual',
+    kind: 'live',
+    title: null,
+    notes: null,
+    room_id: 'room',
+    platform: 'bilibili',
+    started_at_ms: new Date(2026, 11, 1, 20, 10).getTime(),
+    ended_at_ms: new Date(2026, 11, 1, 21, 33).getTime(),
+    message_count: 81,
+    is_active: false,
+    settled_at_ms: null,
+    settle_attempts: 0,
+    reviewed_at_ms: null,
+    overview: '12月1日开播的一场。',
+    state: 'settled',
+    settle_failure: null,
+    ...partial,
+  };
+}
+
+function recordResponse(item: LiveSessionItem): { data: SessionRecordResponse } {
+  return {
+    data: {
+      item,
+      max_settle_attempts: 3,
+      counts: {
+        danmaku: 81,
+        speech: 412,
+        gift: 0,
+        super_chat: 0,
+        gift_total_cny: null,
+        archive_lines: 6,
+        commitments: 1,
+        clip_segments: 2,
+        clip_done: 2,
+        llm_calls: 1204,
+        llm_cost: 2.14,
+      },
+      settle_report: null,
+    },
+  };
+}
+
+const wrappers: VueWrapper[] = [];
+let router: Router;
+
+/**
+ * 声明测试视口是宽屏还是窄屏：happy-dom 的 matchMedia 恒按它自己的窄视口回答，
+ * 页面的两栏 / 单栏切换依赖这个判断，所以按用例需要显式给出。
+ */
+function stubViewport(narrow: boolean): void {
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    writable: true,
+    value: (query: string) => ({
+      matches: narrow,
+      media: query,
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => false,
+    }),
+  });
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  stubViewport(false);
+  router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/sessions', name: 'sessions', component: SessionManager },
+      { path: '/sessions/:sessionId(\\d+)', name: 'session-detail', component: SessionManager },
+      { path: '/memory', name: 'memory', component: { template: '<div />' } },
+      { path: '/review', name: 'review', component: { template: '<div />' } },
+    ],
+  });
+  // 默认桩：两场已整理的正式场，需处理清单为空
+  api.liveSessionsApi.list.mockImplementation(async params => {
+    if (params?.state === 'needs_attention') {
+      return { data: { items: [], active_session_id: null, total: 0, max_settle_attempts: 3 } };
+    }
+    return {
+      data: {
+        items: [sessionItem({ live_session_id: 42 }), sessionItem({ live_session_id: 41 })],
+        active_session_id: null,
+        total: 2,
+        max_settle_attempts: 3,
+      },
+    };
+  });
+  api.liveSessionsApi.summary.mockResolvedValue({
+    data: {
+      total: 2,
+      total_duration_ms: 4_978_000,
+      average_duration_ms: 2_489_000,
+      longest_duration_ms: 4_978_000,
+      message_total: 162,
+      kind_counts: { live: 2, rehearsal: 0 },
+      source_counts: { manual: 2 },
+      daily: [{ date: '2026-12-01', count: 2, duration_ms: 4_978_000 }],
+    },
+  } as never);
+  api.sessionsApi.record.mockImplementation(async (id: number) =>
+    recordResponse(sessionItem({ live_session_id: id })),
+  );
+});
+
+afterEach(() => {
+  wrappers.splice(0).forEach(wrapper => wrapper.unmount());
+});
+
+async function mountPage(initialPath: string): Promise<VueWrapper> {
+  await router.replace(initialPath);
+  await router.isReady();
+  const wrapper = mount(SessionManager, {
+    // 挂到真实文档上：抽屉这类传送到 body 的内容才能在 document.body 里查到
+    attachTo: document.body,
+    global: {
+      plugins: [router],
+      components: {
+        ElButton,
+        ElCheckbox,
+        ElDrawer,
+        ElInput,
+        ElSkeleton,
+        ElTooltip,
+      },
+      directives: { loading: () => undefined },
+    },
+  });
+  wrappers.push(wrapper);
+  await flushPromises();
+  return wrapper;
+}
+
+describe('SessionManager 页面', () => {
+  it('深链 /sessions/42：选中并展示那场的详情（状态词来自后端 state）', async () => {
+    api.sessionsApi.record.mockResolvedValue(
+      recordResponse(sessionItem({ live_session_id: 42, state: 'migration_marked' })),
+    );
+    const wrapper = await mountPage('/sessions/42');
+    const text = wrapper.text();
+    expect(text).toContain('未整理（升级前的场次）');
+    expect(api.sessionsApi.record).toHaveBeenCalledWith(42);
+  });
+
+  it('进 /sessions 没有 id：清单取回后自动选中第一行（replace 到 /sessions/42）', async () => {
+    await mountPage('/sessions');
+    await flushPromises();
+    expect(router.currentRoute.value.path).toBe('/sessions/42');
+    expect(api.sessionsApi.record).toHaveBeenCalledWith(42);
+  });
+
+  it('详情头部：未命名的场次开播时刻只出现一次；有名字的场次标题在上', async () => {
+    const unnamed = await mountPage('/sessions/42');
+    const unnamedHead = unnamed.find('.session-detail-panel .detail-head').text();
+    expect(unnamedHead.match(/20:10/g)).toHaveLength(1);
+    expect(unnamedHead).not.toContain('2026-12-01');
+    expect(unnamedHead).toContain('给这场起个名字');
+
+    api.sessionsApi.record.mockResolvedValue(
+      recordResponse(sessionItem({ live_session_id: 42, title: '周年场' })),
+    );
+    const named = await mountPage('/sessions/42');
+    const namedHead = named.find('.session-detail-panel .detail-head');
+    expect(namedHead.find('.detail-title').text()).toBe('周年场');
+    expect(namedHead.text().match(/20:10/g)).toHaveLength(1);
+    expect(namedHead.text()).not.toContain('给这场起个名字');
+  });
+
+  it('给这场起个名字：点开就地输入框，保存落到 update 端点', async () => {
+    const wrapper = await mountPage('/sessions/42');
+    expect(wrapper.find('.title-edit').exists()).toBe(false);
+    await wrapper.find('.detail-head button').trigger('click');
+    const input = wrapper.find('.title-edit input');
+    expect(input.exists()).toBe(true);
+    await input.setValue('周年场');
+    await wrapper.findAll('.title-edit button').at(-1)!.trigger('click');
+    await flushPromises();
+    expect(api.liveSessionsApi.update).toHaveBeenCalledWith(42, { title: '周年场' });
+    expect(wrapper.find('.title-edit').exists()).toBe(false);
+  });
+
+  it('窄屏：进 /sessions 停在清单不自动选中；点一行后详情替换清单，返回回到清单', async () => {
+    stubViewport(true);
+    const wrapper = await mountPage('/sessions');
+    await flushPromises();
+    expect(router.currentRoute.value.path).toBe('/sessions');
+    expect(wrapper.find('.session-list-panel').isVisible()).toBe(true);
+
+    await wrapper.find('.session-row').trigger('click');
+    await flushPromises();
+    expect(router.currentRoute.value.path).toBe('/sessions/42');
+    expect(wrapper.find('.session-list-panel').isVisible()).toBe(false);
+    expect(wrapper.find('.session-detail-panel').isVisible()).toBe(true);
+    expect(wrapper.find('.detail-back').exists()).toBe(true);
+
+    await wrapper.find('.detail-back button').trigger('click');
+    await flushPromises();
+    expect(router.currentRoute.value.path).toBe('/sessions');
+    expect(wrapper.find('.session-list-panel').isVisible()).toBe(true);
+  });
+
+  it('需处理条：有待处理时显示标题、原因与动作', async () => {
+    api.liveSessionsApi.list.mockImplementation(async params => {
+      if (params?.state === 'needs_attention') {
+        return {
+          data: {
+            items: [
+              sessionItem({
+                live_session_id: 8,
+                state: 'retries_exhausted',
+                settle_attempts: 3,
+                settle_failure: '模型输出超长',
+              }),
+            ],
+            active_session_id: null,
+            total: 1,
+            max_settle_attempts: 3,
+          },
+        };
+      }
+      return {
+        data: {
+          items: [sessionItem({ live_session_id: 42 })],
+          active_session_id: null,
+          total: 1,
+          max_settle_attempts: 3,
+        },
+      };
+    });
+    const wrapper = await mountPage('/sessions');
+    const text = wrapper.text();
+    expect(text).toContain('1 场需要你处理');
+    expect(text).toContain('整理重试 3 次用尽');
+    expect(text).toContain('模型输出超长');
+    expect(text).toContain('重新整理');
+  });
+
+  it('需处理条：没有待处理时显示空态文案', async () => {
+    const wrapper = await mountPage('/sessions');
+    expect(wrapper.text()).toContain('没有需要你处理的场次');
+  });
+
+  it('"标记已审"在本页不出现', async () => {
+    const wrapper = await mountPage('/sessions');
+    expect(wrapper.text()).not.toContain('标记已审');
+  });
+
+  it('离开本页（去复盘 / 去切片等出口）：导航不被"自动选中第一行"改写回本页', async () => {
+    await mountPage('/sessions');
+    await flushPromises();
+    expect(router.currentRoute.value.path).toBe('/sessions/42');
+    await router.push('/memory?tab=archive&session=42');
+    await flushPromises();
+    expect(router.currentRoute.value.path).toBe('/memory');
+    expect(router.currentRoute.value.query).toEqual({ tab: 'archive', session: '42' });
+  });
+
+  it('筛选片与月份导航使用未筛选汇总的计数', async () => {
+    const wrapper = await mountPage('/sessions');
+    const text = wrapper.text();
+    expect(text).toContain('全部 2');
+    expect(text).toContain('12月 2');
+  });
+
+  it('投入统计：页头按钮打开抽屉，里面是未筛选汇总与按日热力图', async () => {
+    const wrapper = await mountPage('/sessions');
+    expect(document.body.textContent).not.toContain('按开播日');
+    await wrapper.find('[data-test="open-stats"]').trigger('click');
+    await flushPromises();
+    expect(document.body.textContent).toContain('总时长');
+    expect(document.body.textContent).toContain('按开播日');
+  });
+});

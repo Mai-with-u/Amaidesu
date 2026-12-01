@@ -166,7 +166,9 @@ import { useSystemStore } from '@/stores';
 import ChangelogDialog from './ChangelogDialog.vue';
 
 const route = useRoute();
-const currentRoute = computed(() => route.path);
+// 菜单高亮：地址正好是菜单项路径；末尾带数字路径段的详情地址（/sessions/42、/viewers/7）
+// 归到它的列表页菜单项
+const currentRoute = computed(() => route.path.replace(/\/\d+$/, ''));
 
 const systemStore = useSystemStore();
 const version = computed(() => systemStore.status?.version ?? '');

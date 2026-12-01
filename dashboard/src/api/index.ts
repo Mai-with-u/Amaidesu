@@ -123,6 +123,7 @@ import type {
   SessionResidualResponse,
   SessionSummaryResponse,
   SessionKind,
+  SessionStateFilter,
   SessionRundownExecutionResponse,
   SessionSearchResponse,
   SessionTimelineResponse,
@@ -395,7 +396,7 @@ export const liveSessionsApi = {
     offset?: number;
     started_after_ms?: number;
     started_before_ms?: number;
-    settle_state?: 'pending' | 'failed' | 'review' | 'reviewed';
+    state?: SessionStateFilter;
   }) => api.get<LiveSessionListResponse>('/live-sessions', { params }),
   // 清单汇总：与列表同一套筛选条件算全集（不随分页）；now_ms 供进行中场次把时长截到请求时刻
   summary: (params?: {
@@ -404,7 +405,7 @@ export const liveSessionsApi = {
     q?: string;
     started_after_ms?: number;
     started_before_ms?: number;
-    settle_state?: 'pending' | 'failed' | 'review' | 'reviewed';
+    state?: SessionStateFilter;
     now_ms?: number;
   }) => api.get<SessionSummaryResponse>('/live-sessions/summary', { params }),
   // 开场必须声明类型（正式 / 彩排）

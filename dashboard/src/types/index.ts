@@ -1,6 +1,7 @@
 // 后端 REST/WS 接口的类型定义；事件名以语义域事件名为准。
 
 import type { WsKind, WsMessageType } from './events';
+import type { SessionState } from './session';
 
 export type { WsKind, WsMessageType };
 
@@ -1119,6 +1120,7 @@ export interface TalkCardMutateResponse {
 export * from './settings';
 export * from './llm';
 export * from './review';
+export * from './session';
 
 // 直播场次（直播控制台）
 
@@ -1153,6 +1155,10 @@ export interface LiveSessionItem {
   reviewed_at_ms: number | null;
   /** 模型写的这场概览（这场发生了什么；空 = 还没生成） */
   overview: string | null;
+  /** 场次状态（后端单点判定，前端只显示不推导；取值见 SessionState） */
+  state: SessionState;
+  /** 最近一次整理失败的原因；state 非 retries_exhausted 时通常为 null */
+  settle_failure: string | null;
 }
 
 export interface LiveSessionListResponse {
@@ -1160,6 +1166,8 @@ export interface LiveSessionListResponse {
   active_session_id: number | null;
   /** 筛选后共有多少场（分页总数） */
   total: number;
+  /** 自动整理重试上限（状态标签的"最多 M 次"取这里） */
+  max_settle_attempts: number;
 }
 
 /** 场次汇总的按开播日桶（热力图的一天：该日场次数与时长合计） */

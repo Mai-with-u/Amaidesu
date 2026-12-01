@@ -7,7 +7,7 @@
  */
 
 import { formatDateYMD, formatElapsedMs } from '@/utils/format';
-import type { LiveSessionItem, SessionKind } from '@/types';
+import type { LiveSessionItem, SessionKind, SessionState } from '@/types';
 
 /**
  * 筛选取值里的"不限"：来源与类型两个筛选框都按这个值表示不筛。
@@ -83,26 +83,48 @@ export function sessionDurationLabel(
   return `用时 ${formatElapsedMs(duration, { alwaysHours: true })}`;
 }
 
-/** 整理状态的口径：整理三列（整理完成 / 重新整理尝试次数 / 标已审）算出的标签与色调 */
-export type SessionSettleTone = 'default' | 'danger' | 'success';
+/** 状态标签的色调：红色只给需要人动手的，琥珀给系统在办的，其余中性 */
+export type SessionStateTone = 'danger' | 'warning' | 'primary' | 'neutral';
 
-export interface SessionSettleState {
+export interface SessionStateDisplay {
   label: string;
-  tone: SessionSettleTone;
+  tone: SessionStateTone;
 }
 
 /**
- * 整理状态：标过已审的算已审；整理完成但没标已审的算待审；整理失败（试过又没成）
- * 单独标出；其余是待整理。待审与待整理是常态不是告警，用中性色——红色只留给
- * 整理失败，绿色留给已审，色彩才保有信息量。
+ * 后端状态 → 页面上的词与色调。状态判定在后端单点完成（LiveSessionItem.state），
+ * 这里只做显示映射，不从前端字段推导状态。
  */
-export function settleStateOf(
-  item: Pick<LiveSessionItem, 'settled_at_ms' | 'settle_attempts' | 'reviewed_at_ms'>,
-): SessionSettleState {
-  if (item.reviewed_at_ms != null) return { label: '已审', tone: 'success' };
-  if (item.settled_at_ms != null) return { label: '已整理待审', tone: 'default' };
-  if (item.settle_attempts > 0) return { label: '整理失败', tone: 'danger' };
-  return { label: '待整理', tone: 'default' };
+export function sessionStateLabel(
+  state: SessionState,
+  settleAttempts: number,
+  maxSettleAttempts: number,
+): SessionStateDisplay {
+  switch (state) {
+    case 'active':
+      return { label: '进行中', tone: 'primary' };
+    case 'settling':
+      return {
+        label:
+          settleAttempts > 0
+            ? `整理中（第 ${settleAttempts} 次，最多 ${maxSettleAttempts} 次）`
+            : '整理中',
+        tone: 'warning',
+      };
+    case 'retries_exhausted':
+    case 'residual':
+      return { label: '需要你处理', tone: 'danger' };
+    case 'settled':
+      return { label: '已整理', tone: 'neutral' };
+    case 'migration_marked':
+      return { label: '未整理（升级前的场次）', tone: 'neutral' };
+    case 'reviewed':
+      return { label: '已审', tone: 'neutral' };
+    case 'rehearsal':
+      return { label: '彩排，不整理', tone: 'neutral' };
+    default:
+      return { label: state, tone: 'neutral' };
+  }
 }
 
 /**

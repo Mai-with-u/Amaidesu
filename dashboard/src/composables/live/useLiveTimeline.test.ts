@@ -207,6 +207,8 @@ describe('useLiveTimeline', () => {
       settle_attempts: 0,
       reviewed_at_ms: null,
       overview: null,
+      state: 'settled',
+      settle_failure: null,
     };
     timelineMock.mockResolvedValueOnce({
       data: {
@@ -246,6 +248,8 @@ describe('useLiveTimeline', () => {
       settle_attempts: 0,
       reviewed_at_ms: null,
       overview: null,
+      state: 'settled',
+      settle_failure: null,
     };
     rundownExecutionMock.mockResolvedValueOnce({
       data: {
@@ -284,6 +288,8 @@ describe('useLiveTimeline', () => {
       settle_attempts: 0,
       reviewed_at_ms: null,
       overview: null,
+      state: 'settled',
+      settle_failure: null,
     };
     rundownExecutionMock.mockRejectedValueOnce(new Error('down'));
     timelineMock.mockResolvedValueOnce({

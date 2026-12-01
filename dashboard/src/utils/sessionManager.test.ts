@@ -15,7 +15,7 @@ import {
   heatmapLevel,
   kindLabel,
   sessionDurationLabel,
-  settleStateOf,
+  sessionStateLabel,
   sourceLabel,
 } from '@/utils/sessionManager';
 import type { LiveSessionItem } from '@/types';
@@ -37,6 +37,8 @@ function item(partial: Partial<LiveSessionItem>): LiveSessionItem {
     settle_attempts: 0,
     reviewed_at_ms: null,
     overview: null,
+    state: 'settled',
+    settle_failure: null,
     ...partial,
   };
 }
@@ -88,21 +90,30 @@ describe('sessionDurationLabel', () => {
   });
 });
 
-describe('settleStateOf', () => {
-  it('按整理三列给出状态标签与色调', () => {
-    expect(settleStateOf(item({})).label).toBe('待整理');
-    expect(settleStateOf(item({ settle_attempts: 2 })).label).toBe('整理失败');
-    expect(settleStateOf(item({ settled_at_ms: 5_000 })).label).toBe('已整理待审');
-    expect(settleStateOf(item({ settled_at_ms: 5_000, reviewed_at_ms: 6_000 })).label).toBe('已审');
-    // 已审优先于其它状态
-    expect(settleStateOf(item({ settle_attempts: 3, reviewed_at_ms: 6_000 })).label).toBe('已审');
+describe('sessionStateLabel', () => {
+  it('八个后端状态逐字映射成页面上的词', () => {
+    expect(sessionStateLabel('active', 0, 3)).toEqual({ label: '进行中', tone: 'primary' });
+    expect(sessionStateLabel('settling', 0, 3)).toEqual({ label: '整理中', tone: 'warning' });
+    expect(sessionStateLabel('retries_exhausted', 3, 3)).toEqual({
+      label: '需要你处理',
+      tone: 'danger',
+    });
+    expect(sessionStateLabel('residual', 0, 3)).toEqual({ label: '需要你处理', tone: 'danger' });
+    expect(sessionStateLabel('settled', 0, 3)).toEqual({ label: '已整理', tone: 'neutral' });
+    expect(sessionStateLabel('migration_marked', 0, 3)).toEqual({
+      label: '未整理（升级前的场次）',
+      tone: 'neutral',
+    });
+    expect(sessionStateLabel('reviewed', 0, 3)).toEqual({ label: '已审', tone: 'neutral' });
+    expect(sessionStateLabel('rehearsal', 0, 3)).toEqual({
+      label: '彩排，不整理',
+      tone: 'neutral',
+    });
   });
 
-  it('色调：待审与待整理是常态走中性色，红留给整理失败、绿留给已审', () => {
-    expect(settleStateOf(item({ settled_at_ms: 5_000 })).tone).toBe('default');
-    expect(settleStateOf(item({})).tone).toBe('default');
-    expect(settleStateOf(item({ settle_attempts: 2 })).tone).toBe('danger');
-    expect(settleStateOf(item({ reviewed_at_ms: 6_000 })).tone).toBe('success');
+  it('整理中带重试进度时标注第几次与上限', () => {
+    expect(sessionStateLabel('settling', 2, 3).label).toBe('整理中（第 2 次，最多 3 次）');
+    expect(sessionStateLabel('settling', 0, 3).label).toBe('整理中');
   });
 });
 

@@ -119,10 +119,13 @@ describe('侧边栏导航信息架构', () => {
   it('壳内页面都有侧边栏入口，新增页面漏挂会被此用例拦下', () => {
     const routerPaths = [...routerSource.matchAll(/path:\s*'([^']+)'/g)].map(match => match[1]);
     // 嵌页（/widget/*）是给 OBS 用的独立页面，不进壳内导航；
-    // 观众子页（洞察 / 待处理 / 详情）由观众列表页进入，同样不是独立入口
+    // 观众子页（洞察 / 待处理 / 详情）由观众列表页进入，同样不是独立入口；
+    // 场次管理深链（/sessions/:id）与列表页共用同一菜单入口
     const shellPaths = routerPaths.filter(
       path =>
-        !path.startsWith('/widget/') && (path === '/viewers' || !path.startsWith('/viewers/')),
+        !path.startsWith('/widget/') &&
+        (path === '/viewers' || !path.startsWith('/viewers/')) &&
+        (path === '/sessions' || !path.startsWith('/sessions/')),
     );
     expect([...shellPaths].sort()).toEqual(menuEntries.map(entry => entry.path).sort());
   });

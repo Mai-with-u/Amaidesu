@@ -63,6 +63,9 @@ function sessionItem(partial: Partial<LiveSessionItem>): LiveSessionItem {
     settle_attempts: 0,
     reviewed_at_ms: null,
     overview: null,
+    state: 'settled',
+    settle_failure: null,
+
     ...partial,
   };
 }

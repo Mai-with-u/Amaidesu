@@ -1,0 +1,573 @@
+<!--
+  场次管理页右栏：一场的完整详情。
+
+  分区自上而下：类型与来源 → 时刻行 → 状态标签 → 这场发生了什么（概要全文）
+  → 这场留下了什么（事实计数）→ 下播之后（时间线）→ 接着做（跳转）→ 标题与
+  备注就地编辑 → 更多与删除。状态词来自后端的 state 字段（utils 的纯映射），
+  这里不做任何判定。
+-->
+<template>
+  <section class="session-detail-panel" aria-label="场次详情">
+    <div v-if="showBack" class="detail-back">
+      <el-button size="small" link @click="emit('back')">← 返回场次列表</el-button>
+    </div>
+
+    <template v-if="record">
+      <!-- 头：有名字的场次标题在上、时刻行在下；未命名的场次时刻行就是标题，开播时刻只出现一次 -->
+      <header class="detail-head">
+        <!-- 就地改标题：有没有名字都走这一个输入框 -->
+        <div v-if="titleEditing" class="title-edit">
+          <el-input
+            v-model="titleDraft"
+            size="small"
+            maxlength="60"
+            placeholder="这场叫什么（留空恢复未命名）"
+            aria-label="场次标题"
+            @keyup.enter="submitTitle"
+            @keyup.esc="titleEditing = false"
+          />
+          <el-button size="small" @click="titleEditing = false">取消</el-button>
+          <el-button size="small" type="primary" @click="submitTitle">保存</el-button>
+        </div>
+        <template v-else-if="isNamed">
+          <h1 class="detail-title" title="点击改名" @click="startTitleEdit">
+            {{ record.item.title }}
+          </h1>
+          <div class="detail-meta-line">
+            <span class="meta-chip">{{ kindLabel(record.item.kind) }}</span>
+            <span class="meta-chip">{{ sourceLabel(record.item.source) }}</span>
+            <span class="state-tag" :class="`tone-${stateDisplay.tone}`">
+              {{ stateDisplay.label }}
+            </span>
+          </div>
+          <div class="time-strip">
+            <span class="mono time-range">{{ timeRange }}</span>
+            <span class="grow" />
+            <span class="mono time-duration">{{ durationLabel }}</span>
+          </div>
+        </template>
+        <template v-else>
+          <h1 class="time-strip is-heading">
+            <span class="mono time-range">{{ timeRange }}</span>
+            <span class="grow" />
+            <span class="mono time-duration">{{ durationLabel }}</span>
+          </h1>
+          <div class="detail-meta-line">
+            <span class="meta-chip">{{ kindLabel(record.item.kind) }}</span>
+            <span class="meta-chip">{{ sourceLabel(record.item.source) }}</span>
+            <span class="state-tag" :class="`tone-${stateDisplay.tone}`">
+              {{ stateDisplay.label }}
+            </span>
+            <el-button size="small" link @click="startTitleEdit">给这场起个名字</el-button>
+          </div>
+        </template>
+      </header>
+
+      <!-- 接着做：放在头部正下方，概要再长也不会把出口顶出首屏 -->
+      <div class="detail-block">
+        <div class="next-links">
+          <router-link class="next-link" :to="reviewLink">去复盘</router-link>
+          <router-link class="next-link" :to="clipsLink">去切片</router-link>
+          <router-link class="next-link" :to="replayLink">去回看</router-link>
+          <!-- 彩排场不整理、没有档案，这个出口不给 -->
+          <router-link v-if="record.item.kind !== 'rehearsal'" class="next-link" :to="archiveLink">
+            看记忆产物
+          </router-link>
+          <router-link class="next-link" :to="llmLink">模型调用</router-link>
+        </div>
+      </div>
+
+      <!-- 这场发生了什么 -->
+      <div class="detail-block">
+        <h2 class="block-title">这场发生了什么</h2>
+        <p v-if="record.item.overview" class="overview-text">{{ record.item.overview }}</p>
+        <p v-else class="overview-text is-none">没有概要</p>
+      </div>
+
+      <!-- 这场留下了什么 -->
+      <div class="detail-block">
+        <h2 class="block-title">这场留下了什么</h2>
+        <div class="counts-grid">
+          <span class="count-chip"
+            >弹幕 <b class="mono">{{ formatNumber(record.counts.danmaku) }}</b></span
+          >
+          <span class="count-chip"
+            >台词 <b class="mono">{{ formatNumber(record.counts.speech) }}</b></span
+          >
+          <span class="count-chip"
+            >礼物 <b class="mono">{{ formatNumber(record.counts.gift) }}</b></span
+          >
+          <span class="count-chip"
+            >SC <b class="mono">{{ formatNumber(record.counts.super_chat) }}</b></span
+          >
+          <span v-if="record.counts.gift_total_cny != null" class="count-chip">
+            金额 <b class="mono">¥{{ record.counts.gift_total_cny.toFixed(2) }}</b>
+          </span>
+          <span class="count-chip"
+            >切片段 <b class="mono">{{ formatNumber(record.counts.clip_segments) }}</b></span
+          >
+          <span class="count-chip"
+            >场次档案 <b class="mono">{{ formatNumber(record.counts.archive_lines) }} 行</b></span
+          >
+          <span class="count-chip"
+            >承诺 <b class="mono">{{ formatNumber(record.counts.commitments) }} 条</b></span
+          >
+          <span class="count-chip"
+            >模型调用 <b class="mono">{{ formatNumber(record.counts.llm_calls) }} 次</b></span
+          >
+          <span class="count-chip"
+            >花费 <b class="mono">¥{{ record.counts.llm_cost.toFixed(2) }}</b></span
+          >
+        </div>
+      </div>
+
+      <!-- 下播之后 -->
+      <div v-if="timelineSteps.length" class="detail-block">
+        <h2 class="block-title">下播之后</h2>
+        <div class="timeline">
+          <div v-for="step in timelineSteps" :key="step.label" class="timeline-step">
+            <span class="timeline-label">{{ step.label }}</span>
+            <span class="mono timeline-time">{{ step.time }}</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 备注就地编辑 -->
+      <div class="detail-block">
+        <h2 class="block-title">备注</h2>
+        <template v-if="notesEditing">
+          <el-input
+            v-model="notesDraft"
+            type="textarea"
+            :rows="4"
+            placeholder="写给自己看的。留空就是没有备注。"
+            aria-label="编辑备注"
+          />
+          <div class="notes-actions">
+            <el-button size="small" @click="notesEditing = false">取消</el-button>
+            <el-button size="small" type="primary" @click="submitNotes">保存</el-button>
+          </div>
+        </template>
+        <template v-else>
+          <p v-if="record.item.notes" class="notes-text">{{ record.item.notes }}</p>
+          <p v-else class="notes-text is-none">没有备注</p>
+          <el-button size="small" link @click="startNotesEdit">写备注</el-button>
+        </template>
+      </div>
+
+      <!-- 更多与删除 -->
+      <footer class="detail-footer">
+        <el-button size="small" link @click="emit('changeKind', record.item)"> 改类型 </el-button>
+        <span class="footer-sep">·</span>
+        <el-button size="small" link @click="emit('export')">导出数据包</el-button>
+        <span class="grow" />
+        <el-button size="small" type="danger" plain @click="emit('remove', record.item)">
+          删除
+        </el-button>
+      </footer>
+    </template>
+
+    <div v-else-if="loading" class="detail-placeholder">
+      <el-skeleton :rows="4" animated />
+    </div>
+    <div v-else class="detail-placeholder">
+      {{ missing ? '这场不存在（可能已被删除）。' : '在左边选一场。' }}
+    </div>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue';
+import {
+  defaultSessionTitle,
+  kindLabel,
+  sessionDurationLabel,
+  sessionStateLabel,
+  sourceLabel,
+} from '@/utils/sessionManager';
+import { formatTimeHM, formatDateMD, formatNumber } from '@/utils/format';
+import type { SessionRecordResponse } from '@/types/session';
+
+const props = defineProps<{
+  record: SessionRecordResponse | null;
+  loading: boolean;
+  /** 深链指向不存在的场次 */
+  missing: boolean;
+  /** 当前时刻（共享时钟，毫秒） */
+  nowMs: number;
+  /** 窄屏下详情替换列表时显示返回按钮 */
+  showBack: boolean;
+}>();
+
+const emit = defineEmits<{
+  saveTitle: [item: SessionRecordResponse['item'], title: string];
+  saveNotes: [item: SessionRecordResponse['item'], notes: string];
+  changeKind: [item: SessionRecordResponse['item']];
+  remove: [item: SessionRecordResponse['item']];
+  export: [];
+  back: [];
+}>();
+
+const item = computed(() => props.record?.item ?? null);
+
+/** 有名字：标题非空，且不是开播时刻的默认名（默认名只是日期的另一种写法，不当标题显示） */
+const isNamed = computed(() => {
+  const target = item.value;
+  if (!target?.title) return false;
+  return target.title !== defaultSessionTitle(new Date(target.started_at_ms));
+});
+
+const stateDisplay = computed(() => {
+  const target = item.value;
+  if (!target) return { label: '', tone: 'neutral' as const };
+  return sessionStateLabel(
+    target.state,
+    target.settle_attempts,
+    props.record?.max_settle_attempts ?? 3,
+  );
+});
+
+/** 时刻行：MM-DD 周X HH:mm – HH:mm，跨天结束侧带日期 */
+const timeRange = computed(() => {
+  const target = item.value;
+  if (!target) return '';
+  const start = new Date(target.started_at_ms);
+  const weekday = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][start.getDay()] ?? '';
+  const head = `${formatDateMD(target.started_at_ms)} ${weekday} ${formatTimeHM(target.started_at_ms)}`;
+  if (target.ended_at_ms == null) return `${head} –`;
+  const tail =
+    start.toDateString() === new Date(target.ended_at_ms).toDateString()
+      ? formatTimeHM(target.ended_at_ms)
+      : `${formatDateMD(target.ended_at_ms)} ${formatTimeHM(target.ended_at_ms)}`;
+  return `${head} – ${tail}`;
+});
+
+const durationLabel = computed(() => {
+  const target = item.value;
+  return target ? (sessionDurationLabel(target, props.nowMs) ?? '—') : '—';
+});
+
+// -------------------- 下播之后 --------------------
+
+interface TimelineStep {
+  label: string;
+  time: string;
+}
+
+/** 开播 → 下播 → 整理完成 → 已审；彩排与升级前标记的场次没有整理与已审两步 */
+const timelineSteps = computed<TimelineStep[]>(() => {
+  const target = item.value;
+  if (!target) return [];
+  const timeOf = (ms: number | null): string => (ms == null ? '—' : formatTimeHM(ms));
+  const steps: TimelineStep[] = [
+    { label: '开播', time: formatTimeHM(target.started_at_ms) },
+    { label: '下播', time: timeOf(target.ended_at_ms) },
+  ];
+  const skipSettle = target.kind === 'rehearsal' || target.state === 'migration_marked';
+  if (!skipSettle) {
+    steps.push({ label: '整理完成', time: timeOf(target.settled_at_ms) });
+    steps.push({ label: '已审', time: timeOf(target.reviewed_at_ms) });
+  }
+  return steps;
+});
+
+// -------------------- 接着做（跳转地址） --------------------
+
+const idText = computed(() => String(item.value?.live_session_id ?? ''));
+
+const reviewLink = computed(() => ({ path: '/review', query: { session: idText.value } }));
+const clipsLink = computed(() => ({ path: '/clips', query: { session: idText.value } }));
+const replayLink = computed(() => ({ path: '/live', query: { session: idText.value } }));
+const archiveLink = computed(() => ({
+  path: '/memory',
+  query: { tab: 'archive', session: idText.value },
+}));
+const llmLink = computed(() => {
+  const target = item.value;
+  if (!target) return { path: '/llm/history' };
+  // 时间窗参数拼法与场次复盘页一致（start_time / end_time 毫秒）
+  const end = target.ended_at_ms ?? props.nowMs;
+  return {
+    path: '/llm/history',
+    query: { start_time: String(target.started_at_ms), end_time: String(end) },
+  };
+});
+
+// -------------------- 标题就地编辑 --------------------
+
+const titleEditing = ref(false);
+const titleDraft = ref('');
+
+function startTitleEdit(): void {
+  titleDraft.value = isNamed.value ? (item.value?.title ?? '') : '';
+  titleEditing.value = true;
+}
+
+function submitTitle(): void {
+  const target = item.value;
+  if (!target) return;
+  emit('saveTitle', target, titleDraft.value);
+  titleEditing.value = false;
+}
+
+// -------------------- 备注就地编辑 --------------------
+
+const notesEditing = ref(false);
+const notesDraft = ref('');
+
+function startNotesEdit(): void {
+  notesDraft.value = item.value?.notes ?? '';
+  notesEditing.value = true;
+}
+
+function submitNotes(): void {
+  const target = item.value;
+  if (!target) return;
+  emit('saveNotes', target, notesDraft.value);
+  notesEditing.value = false;
+}
+
+// 换了场次就退出编辑态，别把上一场的草稿写进另一场
+watch(
+  () => item.value?.live_session_id,
+  () => {
+    titleEditing.value = false;
+    titleDraft.value = '';
+    notesEditing.value = false;
+    notesDraft.value = '';
+  },
+);
+</script>
+
+<style scoped>
+.session-detail-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  padding: 14px 18px;
+  border: 1px solid var(--border-color-light);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  overflow-y: auto;
+}
+
+.detail-back {
+  margin-bottom: -4px;
+}
+
+.detail-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.detail-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.detail-title:hover {
+  color: var(--color-primary);
+}
+
+.detail-meta-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.meta-chip {
+  padding: 1px 8px;
+  border: 1px solid var(--border-color-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.state-tag {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+.state-tag.tone-danger {
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+}
+
+.state-tag.tone-warning {
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+
+.state-tag.tone-primary {
+  background: var(--bg-active);
+  color: var(--color-primary);
+}
+
+.time-strip {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.grow {
+  flex: 1;
+}
+
+.time-duration {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* 未命名的场次：时刻行自己当标题 */
+.time-strip.is-heading {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+}
+
+.time-strip.is-heading .time-duration {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.title-edit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.detail-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.block-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* 概要是正文：14px、行高 1.8、行宽封顶约 620px */
+.overview-text {
+  margin: 0;
+  max-width: 620px;
+  font-size: 14px;
+  line-height: 1.8;
+  color: var(--text-regular);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.overview-text.is-none {
+  color: var(--text-placeholder);
+}
+
+.counts-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.count-chip {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.count-chip b {
+  margin-left: 2px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 320px;
+}
+
+.timeline-step {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 12px;
+}
+
+.timeline-label {
+  color: var(--text-secondary);
+}
+
+.timeline-time {
+  color: var(--text-primary);
+}
+
+.next-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.next-link {
+  font-size: 13px;
+  color: var(--color-primary);
+  text-decoration: none;
+}
+
+.next-link:hover {
+  text-decoration: underline;
+}
+
+.notes-text {
+  margin: 0;
+  max-width: 620px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-regular);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.notes-text.is-none {
+  color: var(--text-placeholder);
+}
+
+.notes-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.detail-footer {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-color-light);
+}
+
+.footer-sep {
+  color: var(--text-placeholder);
+}
+
+.detail-placeholder {
+  padding: 48px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-placeholder);
+}
+</style>
