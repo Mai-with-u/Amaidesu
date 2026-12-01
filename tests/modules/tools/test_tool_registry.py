@@ -495,3 +495,83 @@ def test_guides_default_empty_for_plain_provider(registry: ToolRegistry) -> None
     registry.register_provider(make_provider_from_specs("plain", [(spec, _impl)]))
 
     assert registry.guides(for_agent="streamer") == []
+
+
+class _TaggedProvider(BaseToolProvider):
+    """区分不同同名 Provider 实例、分类与可见名单，用于验证所有权分裂与显式接管行为。"""
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        category: str,
+        visible_to: List[str],
+        tag: str,
+        fail_invoke: bool = False,
+    ) -> None:
+        self._name = name
+        self.category = category
+        self._visible_to = visible_to
+        self._tag = tag
+        self._fail_invoke = fail_invoke
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    def list_tools(self) -> List[ToolSpec]:
+        return [
+            ToolSpec(
+                name="ping",
+                description=self._tag,
+                kind="sync",
+                provider=self._name,
+                visible_to=self._visible_to,
+            )
+        ]
+
+    async def invoke(self, invocation: ToolInvocation) -> ToolExecutionResult:
+        if self._fail_invoke:
+            raise RuntimeError(f"{self._tag} broken")
+        return ToolExecutionResult(tool_name=invocation.tool_name, success=True, content=self._tag)
+
+
+async def test_duplicate_provider_does_not_split_ownership_or_visible_to(registry: ToolRegistry) -> None:
+    """默认先注册保留时，被跳过的同名后注册 Provider 不得覆写旧主的 _tool_owner 或 _visible_to。"""
+    first = _TaggedProvider("dup", category="mcp", visible_to=["streamer"], tag="first")
+    second = _TaggedProvider("dup", category="game", visible_to=["minecraft"], tag="second")
+
+    assert registry.register_provider(first) == 1
+    assert registry.register_provider(second) == 0
+
+    assert registry.provider_of_tool("dup_ping") is first
+    assert registry.visible_to_of("dup_ping") == ["streamer"]
+    assert next(s for s in registry.list_tools() if s.full_name == "dup_ping").description == "first"
+    res = await registry.invoke(ToolInvocation(tool_name="dup_ping"))
+    assert res.success and res.content == "first"
+
+
+async def test_replace_existing_provider_transfers_ownership_and_survives_old_unregister(
+    registry: ToolRegistry,
+) -> None:
+    """显式 replace_existing=True 接管同名工具槽位、清空旧熔断历史，且卸载旧主不误伤新主。"""
+    first = _TaggedProvider("shared", category="mcp", visible_to=["streamer"], tag="old", fail_invoke=True)
+
+    # 用低阈值熔断旧工具，确认新主接管后会清掉旧主的熔断计数
+    strict_registry = ToolRegistry(failure_threshold=1)
+    assert strict_registry.register_provider(first) == 1
+    await strict_registry.invoke(ToolInvocation(tool_name="shared_ping"))
+    assert strict_registry.is_tripped("shared_ping") is True
+
+    second = _TaggedProvider("shared", category="game", visible_to=["minecraft"], tag="new")
+    assert strict_registry.register_provider(second, replace_existing=True) == 1
+    assert strict_registry.is_tripped("shared_ping") is False
+    assert strict_registry.provider_of_tool("shared_ping") is second
+    assert strict_registry.visible_to_of("shared_ping") == ["minecraft"]
+    assert {s.full_name for s in strict_registry.list_tools(category="game")} == {"shared_ping"}
+
+    # 卸载已被接管的旧主不得误删新主的工具与分类
+    assert strict_registry.unregister_provider(first) == 0
+    assert strict_registry.provider_of_tool("shared_ping") is second
+    res = await strict_registry.invoke(ToolInvocation(tool_name="shared_ping"))
+    assert res.success and res.content == "new"

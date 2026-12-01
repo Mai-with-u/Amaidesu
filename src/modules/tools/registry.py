@@ -151,17 +151,30 @@ class ToolRegistry:
 
     # -------------------- 注册 --------------------
 
-    def register(self, spec: ToolSpec, impl: ToolImplCallable) -> bool:
-        """注册一个工具（先注册保留）。索引键 = ``spec.full_name``（派生值）。
+    def register(self, spec: ToolSpec, impl: ToolImplCallable, *, replace_existing: bool = False) -> bool:
+        """注册一个工具。索引键 = ``spec.full_name``（派生值）。
+
+        Args:
+            spec: 工具声明规格
+            impl: 工具执行实现
+            replace_existing: True 时允许覆盖既有同名工具并重置其熔断态；
+                False（默认）保持先注册保留策略，重复全名跳过并返回 False
 
         Returns:
-            是否成功注册（重复全名 → 跳过并返回 False）
+            是否成功写入（写入新工具或显式替换既有工具返回 True，重复跳过返回 False）
         """
         registered_name = spec.full_name
         existing = self._tools.get(registered_name)
-        if existing is not None:
+        if existing is not None and not replace_existing:
             logger.debug(f"工具 '{registered_name}' 已注册（保留先注册，跳过本次 provider={spec.provider}）")
             return False
+        if existing is not None:
+            # 显式替换旧主实现时清理旧主遗留的熔断计数，避免新提供者背负旧连接失败历史
+            self._health.discard(registered_name)
+            logger.info(
+                f"工具 '{registered_name}' 已被显式覆盖接管"
+                f"（新 provider={spec.provider}, 旧 provider={existing[0].provider}）"
+            )
         self._tools[registered_name] = (spec, impl)
         # 停用声明转正：apply_disabled 先于本工具注册（连接型 Provider 降级
         # 登记后补注册）时，在此承接停用态，配置声明不因注册时序而失灵
@@ -172,8 +185,8 @@ class ToolRegistry:
         logger.debug(f"工具 '{registered_name}' 已注册（provider={spec.provider}, kind={spec.kind}）")
         return True
 
-    def register_provider(self, provider: ToolProvider) -> int:
-        """注册一个 Provider 的全部工具。返回新注册数（去重不计）。
+    def register_provider(self, provider: ToolProvider, *, replace_existing: bool = False) -> int:
+        """注册一个 Provider 的全部工具。返回新注册/接管数（被先注册跳过的不计）。
 
         命名模型：注册键 = 每个 spec 的派生全名（``<provider>_<工具名>``，
         唯一实现见 ``ToolSpec.full_name``）；spec **原样存储**（声明名保持
@@ -190,9 +203,9 @@ class ToolRegistry:
 
         可见名单（生产侧声明）：每个 spec 自带 ``visible_to`` 字段（None =
         ``DEFAULT_VISIBLE_TO``，仅主播；共享工具由 spec 显式声明
-        ``["*"]``），注册时现算入 ``_visible_to`` 账目；非法名单 fail-fast
-        抛 ``ValueError``。名单只约束可见性
-        （``list_tools(for_agent=...)`` 按它计算工具列表）；``invoke()``
+        ``["*"]``），仅当工具实际注册或替换成功时才写入 ``_tool_owner`` 与
+        ``_visible_to``；非法名单仍 fail-fast 抛 ``ValueError``。名单只约束
+        可见性（``list_tools(for_agent=...)`` 按它计算工具列表）；``invoke()``
         不校验——LLM 幻觉编名直调保留工具是已知的受众治理边界。
 
         迁移完整性提示：传入对象非 ``BaseToolProvider`` 子类时记 WARNING
@@ -218,19 +231,22 @@ class ToolRegistry:
             )
         self._providers.append(provider)
         category = getattr(provider, "category", "") or ""
-        # 分类在登记期就落账（0 工具降级登记也要可见于分类目录）
-        self._record_category(provider.name, category)
+        # 分类在登记期就落账（0 工具降级登记也要可见于分类目录；显式接管时允许覆盖旧分类）
+        self._record_category(provider.name, category, replace=replace_existing)
         new_count = 0
         for spec in specs:
             registered_name = spec.full_name
-            self._record_category(spec.provider, category)
-            if self.register(spec, provider.invoke):
-                new_count += 1
+            validated_visible_to = self._validate_visible_to(spec.visible_to, spec.full_name)
+            if not self.register(spec, provider.invoke, replace_existing=replace_existing):
+                # 保留先注册时不得改写 _tool_owner 或 _visible_to，防止出现所有权与实现分裂
+                continue
+            new_count += 1
+            self._record_category(spec.provider, category, replace=replace_existing)
             # 记录"全名 → Provider 实例"所有权：探活按此直查归属
             # （provider.name 与 spec.provider 同值同源，见注册校验）
             if isinstance(provider, BaseToolProvider):
                 self._tool_owner[registered_name] = provider
-            self._visible_to[registered_name] = self._validate_visible_to(spec.visible_to, spec.full_name)
+            self._visible_to[registered_name] = validated_visible_to
         logger.info(f"Provider '{provider.name}' 已注册（含 {new_count} 个新工具，总数={len(self._tools)}）")
         return new_count
 
@@ -239,13 +255,12 @@ class ToolRegistry:
 
         一致清理四类映射：``_providers``（引用）、``_tools``（工具实现）、
         ``_tool_owner``（归属）、``_visible_to``（可见名单），并连带清掉
-        名下工具的熔断状态与该提供者的分类记录——移除后工具对
+        名下工具的熔断状态与无同名占用的分类记录——移除后工具对
         list/invoke/探活/可见性计算整体消失，不留悬挂条目。
 
-        工具归属按 spec.provider 提供者名匹配（与注册期"一个提供者一个
-        短名"校验同源，不同 provider 不会撞名）；同时按 ``_tool_owner``
-        对象引用兜底，覆盖非 ``BaseToolProvider`` 子类注册（无归属记录）
-        的情形。
+        工具归属判定：若工具记录了 ``_tool_owner`` 对象引用，仅当归属正是本
+        ``provider`` 时才摘除，防止已被同名新主接管的工具在卸载旧主时被误删；
+        无 ``_tool_owner``（非 ``BaseToolProvider`` 兼容路径）时按 ``spec.provider`` 兜底。
 
         Returns:
             实际移除的工具数（provider 本身未注册 → 0）。
@@ -257,14 +272,18 @@ class ToolRegistry:
         owned = [
             name
             for name, (spec, _) in self._tools.items()
-            if spec.provider == provider.name or self._tool_owner.get(name) is provider
+            if self._tool_owner.get(name) is provider
+            or (name not in self._tool_owner and spec.provider == provider.name)
         ]
         for name in owned:
             self._tools.pop(name, None)
             self._tool_owner.pop(name, None)
             self._visible_to.pop(name, None)
             self._health.discard(name)
-        self._categories.pop(provider.name, None)
+        if not any(p.name == provider.name for p in self._providers) and not any(
+            spec.provider == provider.name for spec, _ in self._tools.values()
+        ):
+            self._categories.pop(provider.name, None)
         logger.info(f"Provider '{provider.name}' 已移除（摘除 {len(owned)} 个工具，总数={len(self._tools)}）")
         return len(owned)
 
@@ -380,10 +399,13 @@ class ToolRegistry:
         added = [n for n in new_names if n not in set(old_names)]
         for spec in specs:
             registered_name = spec.full_name
-            self.register(spec, provider.invoke)
+            validated_visible_to = self._validate_visible_to(spec.visible_to, spec.full_name)
+            if not self.register(spec, provider.invoke):
+                # 同名工具被其他主占用时保持先注者所有权与可见名单，不制造分裂状态
+                continue
             if isinstance(provider, BaseToolProvider):
                 self._tool_owner[registered_name] = provider
-            self._visible_to[registered_name] = self._validate_visible_to(spec.visible_to, spec.full_name)
+            self._visible_to[registered_name] = validated_visible_to
         removed = [n for n in old_names if n not in declared_full_names]
         logger.info(
             f"Provider '{provider.name}' 工具集已刷新"
@@ -426,15 +448,19 @@ class ToolRegistry:
             raise ValueError(f"visible_to['{full_name}'] 含 '*' 时只能单独出现（全员），得到 {entries!r}")
         return list(entries)
 
-    def _record_category(self, provider_name: str, category: str) -> None:
-        """记录"提供者名 → 分类"映射（先注册保留，冲突仅记日志）。"""
+    def _record_category(self, provider_name: str, category: str, *, replace: bool = False) -> None:
+        """记录"提供者名 → 分类"映射（默认先注册保留；显式替换时允许更新分类）。"""
         if not provider_name or not category:
             return
         prev = self._categories.get(provider_name)
         if prev is None:
             self._categories[provider_name] = category
         elif prev != category:
-            logger.warning(f"提供者 '{provider_name}' 分类冲突：已记录 '{prev}'，忽略新声明 '{category}'")
+            if replace:
+                self._categories[provider_name] = category
+                logger.info(f"提供者 '{provider_name}' 分类已随接管更新：'{prev}' → '{category}'")
+            else:
+                logger.warning(f"提供者 '{provider_name}' 分类冲突：已记录 '{prev}'，忽略新声明 '{category}'")
 
     # -------------------- 查询 --------------------
 

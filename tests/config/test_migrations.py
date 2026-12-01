@@ -370,6 +370,21 @@ def _check_web_search_bing_entry(expected_url: str) -> Callable[[Path], None]:
     return check
 
 
+def _seed_legacy_maicraft_mcp(d: Path) -> None:
+    doc = _rewound(d, "tools.toml", "2.0.46")
+    mcp_cfg = doc["tools"]["mcp"]["config"]
+    servers = mcp_cfg.setdefault("servers", tomlkit.table())
+    servers["maicraft"] = {"enabled": True, "transport": "http", "url": "http://127.0.0.1:8766/mcp"}
+    servers["qq"] = {"enabled": True, "transport": "http", "url": "http://127.0.0.1:8767/mcp"}
+    write_doc(d, "tools.toml", doc)
+
+
+def _check_legacy_maicraft_mcp(d: Path) -> None:
+    servers = read_doc(d, "tools.toml")["tools"]["mcp"]["config"]["servers"]
+    assert "maicraft" not in servers
+    assert servers["qq"]["url"] == "http://127.0.0.1:8767/mcp"
+
+
 def _seed_name_match_window(value: int | None) -> Callable[[Path], None]:
     def seed(d: Path) -> None:
         doc = _rewound(d, "storage.toml", "2.0.40")
@@ -933,6 +948,12 @@ CASES = [
         _seed_web_search_bing_entry("https://mirror.example.com/search"),
         _check_web_search_bing_entry("https://mirror.example.com/search"),
     ),
+    Case(
+        "drop-legacy-maicraft-mcp-server",
+        ("tools.toml",),
+        _seed_legacy_maicraft_mcp,
+        _check_legacy_maicraft_mcp,
+    ),
 ]
 
 
@@ -968,6 +989,7 @@ HOOK_COVERAGE: dict[str, tuple[str, str]] = {
     "name_match_off_by_default": ("case", "name-match-old-default"),
     "drop_tools_memory_section": ("case", "tools-memory-section-retire"),
     "web_search_bing_entry_default_swap": ("case", "web-search-bing-entry-old-default"),
+    "drop_legacy_maicraft_mcp_server": ("case", "drop-legacy-maicraft-mcp-server"),
     "replyer_style_drop_emoji": ("case", "replyer-style-emoji-old-default"),
     "retire_live_frame_gates": ("case", "live-frame-gates-retire"),
     "widen_recent_intents_window": ("case", "recent-intents-window-old-default"),

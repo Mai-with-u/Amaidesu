@@ -1410,7 +1410,8 @@ class MinecraftAgent(BaseAgent):
             self._logger.warning(f"Agent 私有 MCP 装配异常: {type(exc).__name__}: {exc}")
             count = 0
         try:
-            self.register_tool_provider(prov, registry=self._tool_registry)
+            # Agent 私有 MCP 通道显式接管同名工具槽位，防止全局误配的同名 server 抢先占位并污染归属
+            self.register_tool_provider(prov, registry=self._tool_registry, replace_existing=True)
         except Exception as exc:  # noqa: BLE001 - 注册异常兜底
             self._logger.warning(f"Agent 私有 MCP 注册失败: {type(exc).__name__}: {exc}")
             return

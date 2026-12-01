@@ -28,7 +28,7 @@
 from __future__ import annotations
 
 from functools import partial
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Collection, Dict, Optional
 
 from src.modules.logging import get_logger
 from src.modules.mcp.client import McpClient
@@ -57,6 +57,7 @@ async def bind_mcp_tools(
     *,
     provider: str = "",
     client_factory: Optional[McpClientFactory] = None,
+    reserved_server_names: Optional[Collection[str]] = None,
 ) -> BindReport:
     """装配 MCP 外部工具源：连接所有配置的 server 并注册其工具。
 
@@ -68,6 +69,8 @@ async def bind_mcp_tools(
             如 maicraft → "maicraft"；也可显式传值覆盖，如 "game"）
         client_factory: 可选——客户端构造接缝（缺省构造真实 ``McpClient``；
             测试注入进程内替身用，不替换模块属性）
+        reserved_server_names: 可选——已由启用中的 Agent 私有接管的服务别名集合；
+            命中者会在全局装配阶段直接跳过，避免与 Agent 私有连接争抢同名工具槽位。
 
     Returns:
         ``{server_name: {"ok", "tools", "error", "degraded"}}`` 报告。
@@ -81,8 +84,13 @@ async def bind_mcp_tools(
     cfg = McpExternalConfig.parse_extra(raw_config)
     report: BindReport = {}
     make_client = client_factory or _default_client_factory
+    reserved = {str(name).strip().lower() for name in (reserved_server_names or ()) if str(name).strip()}
 
     for server_name in cfg.enabled_servers():
+        if server_name.strip().lower() in reserved:
+            # 已启用 Agent 私有管理该同名 MCP 服务时跳过全局装配，避免先注册占用同名槽位与服务端会话
+            logger.info(f"MCP server '{server_name}' 由已启用 Agent 私有管理，跳过全局 [tools.mcp] 装配")
+            continue
         server_cfg: McpServerConfig = cfg.servers[server_name]
         entry: Dict[str, Any] = {"ok": False, "tools": 0, "error": "", "degraded": False}
         try:

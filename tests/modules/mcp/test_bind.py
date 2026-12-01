@@ -19,6 +19,7 @@ class PresetClients:
 
     def __init__(self) -> None:
         self._clients: Dict[str, FakeMcpClient] = {}
+        self.requested: List[str] = []
 
     def preset(self, name: str, *, tools: Optional[List[FakeTool]] = None, connect_ok: bool = True) -> FakeMcpClient:
         """bind 之前预置替身客户端，装配时按 server 名取用。"""
@@ -31,6 +32,7 @@ class PresetClients:
 
     def factory(self, name: str, config: Any) -> FakeMcpClient:
         """bind_mcp_tools 的 client_factory 接缝入参：按 server 名取预置替身。"""
+        self.requested.append(name)
         client = self._clients.get(name)
         if client is None:
             client = self.preset(name, tools=[FakeTool("ping")])
@@ -115,6 +117,27 @@ async def test_late_server_tools_are_registered_without_restart(clients: PresetC
 async def test_empty_config_binds_nothing(clients) -> None:
     registry = ToolRegistry()
     assert await bind_mcp_tools(registry, None) == {} and len(registry) == 0
+
+
+async def test_reserved_server_names_are_skipped_without_affecting_other_servers(clients: PresetClients) -> None:
+    """命中保留集合的 MCP server 在全局装配阶段跳过，不建连也不注册；其他 server 正常装配。"""
+    clients.preset("maicraft", tools=[FakeTool("observe")])
+    clients.preset("qq", tools=[FakeTool("send")])
+    registry = ToolRegistry()
+
+    report = await bind_mcp_tools(
+        registry,
+        _servers(maicraft=True, qq=True),
+        client_factory=clients.factory,
+        reserved_server_names={"maicraft"},
+    )
+
+    assert "maicraft" not in report
+    assert report["qq"]["ok"] is True and report["qq"]["tools"] == 1
+    assert {s.full_name for s in registry.list_tools()} == {"qq_send"}
+    assert "maicraft" not in clients.requested
+    assert "maicraft" not in {p.name for p in registry.providers()}
+    assert "qq" in clients.requested
 
 
 def test_server_config_validation() -> None:

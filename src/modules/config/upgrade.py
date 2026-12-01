@@ -1004,6 +1004,28 @@ _upgrade_web_search_bing_entry = swap_default(
 register_file_hook("tools.toml", "web_search_bing_entry_default_swap", "2.0.46", _upgrade_web_search_bing_entry)
 
 
+def _drop_legacy_maicraft_mcp_server(data: Dict[str, Any]) -> List[str]:
+    """tools.toml v2.0.47：移除全局 ``[tools.mcp.config.servers.maicraft]`` 遗留条目。
+
+    游戏 Mod 的 MCP 连接已迁至 ``agents.toml`` 的 ``[agents.minecraft.mcp]`` 私有管理，
+    全局再保留同名项会在启动期抢注工具槽位并触发重复会话重连。仅清理 ``maicraft``，
+    其余全局 MCP server 原样保留；对已迁移数据零变更（幂等）。
+    """
+    servers = (((data.get("tools") or {}).get("mcp") or {}).get("config") or {}).get("servers")
+    if not isinstance(servers, dict) or "maicraft" not in servers:
+        return []
+    del servers["maicraft"]
+    logger.warning(
+        "tools.toml 中的 [tools.mcp.config.servers.maicraft] 已由游戏 Agent 私有配置接管并自动清理；"
+        "如需修改游戏 Mod 连接地址，请在 agents.toml 的 [agents.minecraft.mcp] 配置"
+    )
+    return ["tools.mcp.config.servers.maicraft"]
+
+
+# 生产钩子登记：tools.toml v2.0.47（清理全局 tools.mcp 里的遗留游戏 Mod server 条目）
+register_file_hook("tools.toml", "drop_legacy_maicraft_mcp_server", "2.0.47", _drop_legacy_maicraft_mcp_server)
+
+
 def _version_tuple(version: str) -> tuple[int, ...]:
     """版本号 → 可比较元组（"2.0.31" → (2, 0, 31)）；解析失败按 0 处理"""
     try:

@@ -504,6 +504,7 @@ class BaseAgent(abc.ABC):
         provider: Any,
         *,
         registry: Any,
+        replace_existing: bool = False,
     ) -> int:
         """经基类入口把 provider 注册进 ToolRegistry 并登记归属。
 
@@ -511,12 +512,17 @@ class BaseAgent(abc.ABC):
         登记后 ``unregister_tool_providers`` 可在 stop 路径逐一摘除，
         避免 disable/重建时 registry 里残留本 Agent 的工具。
         registry 为 None（未注入）时不注册也不登记，返回 0。
+        ``replace_existing=True`` 用于 Agent 私有提供者显式接管同名工具槽位。
         可见名单由各 ToolSpec 的 ``visible_to`` 字段声明（见
         ``ToolRegistry.register_provider``），注册表从 spec 现算。
         """
         if registry is None:
             return 0
-        count = registry.register_provider(provider)
+        count = (
+            registry.register_provider(provider, replace_existing=True)
+            if replace_existing
+            else registry.register_provider(provider)
+        )
         if not any(p is provider for p, _ in self._registered_providers):
             self._registered_providers.append((provider, registry))
         return count

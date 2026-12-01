@@ -1085,6 +1085,17 @@ async def _assemble_app_components(
             )
             logger.info("look_at_screen 已注册（mss 截屏后端 + VLM reader，视觉调用方按需跳过 VLM）")
 
+        agents_section = (config.get("agents") or {}) if isinstance(config, dict) else {}
+        agents_enabled = (agents_section.get("enabled") or []) if isinstance(agents_section, dict) else []
+        reserved_mcp_servers: set[str] = set()
+        if "minecraft" in agents_enabled:
+            mc_section = agents_section.get("minecraft") if isinstance(agents_section, dict) else None
+            mc_mcp = mc_section.get("mcp") if isinstance(mc_section, dict) else None
+            mc_mcp_enabled = bool(mc_mcp.get("enabled", True)) if isinstance(mc_mcp, dict) else True
+            if mc_mcp_enabled:
+                # 启用中的 Agent 私有管理同名 MCP 服务时，全局装配跳过以避免抢先注册占位并争抢会话
+                reserved_mcp_servers.add("maicraft")
+
         # --- 通用 MCP 外部工具源（[tools.mcp] 段驱动；可选能力，失败不阻断启动）---
         # 必须在 start_all() 之前装配：任何启动阶段查询工具清单的消费方
         # 需看到已注册的 MCP 工具。配置示例：
@@ -1097,7 +1108,11 @@ async def _assemble_app_components(
                 # 延迟 import：fastmcp 为可选重型依赖（避免启动强制加载）
                 from src.modules.mcp import bind_mcp_tools
 
-                mcp_report = await bind_mcp_tools(tool_registry, mcp_cfg)
+                mcp_report = await bind_mcp_tools(
+                    tool_registry,
+                    mcp_cfg,
+                    reserved_server_names=reserved_mcp_servers,
+                )
                 ok_count = sum(1 for s in mcp_report.values() if s["ok"])
                 server_count = len(mcp_report)
                 logger.info(f"MCP 外部工具源装配完成: 成功 {ok_count}/{server_count} 个 server")
@@ -1109,7 +1124,6 @@ async def _assemble_app_components(
         elif isinstance(mcp_pack, dict) and "servers" in (mcp_pack.get("config") or {}):
             logger.warning("[tools.mcp].enabled=false 但配置了 servers —— MCP 工具未装配")
 
-        agents_enabled = ((config.get("agents") or {}).get("enabled") or []) if isinstance(config, dict) else []
         if "text_adv" in agents_enabled:
             # 感知能力装配检查：读屏依赖 vision_look_at_screen 注册，帧采集依赖 mss 可用；
             # 缺任一环则观察循环与工具的感知都走空快照降级路径
