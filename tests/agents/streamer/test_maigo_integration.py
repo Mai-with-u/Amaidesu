@@ -263,3 +263,38 @@ async def test_memory_recall_federates_cross_branch_in_all_scope_only(tmp_path: 
         assert len(called_queries) == 1
     finally:
         await db.close()
+
+
+async def test_streamer_routes_group_idea_with_low_priority_source() -> None:
+    """验证 StreamerAgent 将 kind=idea 路由为低权 group_idea（与 self_note 隔离）。"""
+    from src.agents.streamer.config import StreamerConfig
+    from src.agents.streamer.streamer_agent import StreamerAgent
+    from src.modules.maigo_sync import LiveSignalEntry
+    from src.modules.prompts import get_prompt_manager
+    from tests.modules.llm.fakes import FakeLLMManager
+
+    captured: List[tuple[str, str]] = []
+
+    class _FakeLead:
+        is_game_lead = True
+
+        async def send_suggestion(self, content: str, *, source: str = "streamer") -> Dict[str, Any]:
+            captured.append((source, content))
+            return {"accepted": True}
+
+    agent = StreamerAgent(
+        config=StreamerConfig(),
+        llm_manager=FakeLLMManager(),
+        prompt_manager=get_prompt_manager(),
+        lead_coordinator=_FakeLead(),  # type: ignore[arg-type]
+    )
+
+    ok_idea = await agent._on_maigo_live_signal(
+        LiveSignalEntry(id=41, kind="idea", requester="群友甲", content="屋顶换成铜块试试", reply_back=False)
+    )
+    ok_action = await agent._on_maigo_live_signal(
+        LiveSignalEntry(id=42, kind="action", requester="群友乙", content="把水桶放进终端", reply_back=True)
+    )
+    assert ok_idea is True and ok_action is True
+    assert captured[0][0] == "group_idea" and "屋顶换成铜块试试" in captured[0][1]
+    assert captured[1][0] == "self_note" and "便条 #42" in captured[1][1]

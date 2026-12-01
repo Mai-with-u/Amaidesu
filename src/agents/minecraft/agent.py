@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import inspect
 import json
 import re
@@ -132,6 +133,7 @@ from src.agents.minecraft.picture import (
     is_picture_call,
     picture_images,
     picture_question,
+    read_clean_photo_file,
 )
 from src.agents.minecraft.place_marks import NearPlaceTracker, PlaceMark, place_change_of
 from src.agents.minecraft.player_body_language import PLAYER_BODY_LANGUAGE
@@ -187,6 +189,7 @@ from src.modules.tools.models import ToolExecutionResult, ToolInvocation, ToolSp
 from src.modules.tools.registry import ToolRegistry
 from src.modules.types.game_situation import GameSituation
 from src.modules.utils.time_utils import now_ms
+from src.modules.vision.image_store import get_image_store
 from src.modules.vision.look_at_screen import LOOK_AT_SCREEN_SPEC
 from src.modules.vision.vlm_reader import LlmVisionTextReader
 
@@ -883,6 +886,7 @@ class MinecraftAgent(BaseAgent):
         learned_skill_repo: Optional[Any] = None,
         embedding_setup: Optional[Any] = None,
         lead_coordinator: Optional[LeadCoordinator] = None,
+        photo_buffer: Optional[Any] = None,
         lead_idle_wakeup_s: float = _LEAD_IDLE_WAKEUP_S,
         lead_max_empty_turns: int = _LEAD_MAX_EMPTY_TURNS,
         lead_llm_failure_threshold: int = _LEAD_LLM_FAILURE_THRESHOLD,
@@ -1161,6 +1165,10 @@ class MinecraftAgent(BaseAgent):
             min_interval_ms=config.picture.min_interval_ms,
         )
         self._picture_reader = LlmVisionTextReader(llm_manager=llm_manager)
+        # 与 MaiGO 跨端工具共享的近期干净截图缓存池（可选；未启用 [maigo_sync] 时为 None）
+        self._photo_buffer: Optional[Any] = photo_buffer
+        # 已完成拍后预览吸收的 photograph 落盘路径，防止 execute/goal/events 多路重复挂图或重复调视觉模型
+        self._seen_photograph_paths: Deque[str] = deque(maxlen=16)
         # 相邻两次推理请求的历史只该在尾部追加；集中整理与开新任务之外的改写记告警
         self._prefix_guard = PrefixGuard("MinecraftAgent")
         # 委派账：批内追踪（两份任务号清单）与账面写入的单一管辖；批任务号
@@ -3546,6 +3554,24 @@ class MinecraftAgent(BaseAgent):
         """
         self._picture_budget.taken()
         observation = dict(reply.raw)
+        images = picture_images(result)
+        # 显式请求了无标注干净画面（unlabeled=true）时顺手缓存到跨端晒图池，方便后续按 photo_id 分享给群友
+        if arguments.get("unlabeled") is True and images:
+            first_bytes, first_mime = images[0]
+            summary = str(reply.data.get("summary") or "").strip() if isinstance(reply.data, dict) else ""
+            photo_id = self._stash_clean_photo(
+                first_bytes,
+                mime_type=first_mime,
+                summary=summary,
+                source="observe_unlabeled",
+            )
+            if photo_id:
+                observation["photo_id"] = photo_id
+                _append_observation_note(
+                    observation,
+                    f"这张干净无标注截图已缓存为 {photo_id}（5 分钟有效）；如需分享到副屏 QQ 群，"
+                    f'可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note。',
+                )
         if is_visual_caller(self._llm, MINECRAFT_PROFILE):
             absorb_result_images(self._transient_images, self._llm, MINECRAFT_PROFILE, OBSERVE, result)
             return observation
@@ -3553,7 +3579,6 @@ class MinecraftAgent(BaseAgent):
             # 旧版 Mod 或这次没带图：只有文字那一块，原样当观察
             return observation
         # 带了图却一张都解不开时 images 为空，下面照"画面没能转成文字"如实说
-        images = picture_images(result)
         question = picture_question(arguments, reply.data)
         descriptions: List[str] = []
         for image, mime_type in images:
@@ -3564,6 +3589,89 @@ class MinecraftAgent(BaseAgent):
             self._logger.warning("画面没能转成文字：视觉模型没有返回内容，这一步只给文字那一块")
         observation["picture_description"] = "\n".join(descriptions) or PICTURE_NOT_DESCRIBED
         return observation
+
+    def _stash_clean_photo(
+        self,
+        image_bytes: bytes,
+        *,
+        mime_type: str = "image/jpeg",
+        summary: str = "",
+        source: str = "photograph",
+        saved_path: str = "",
+    ) -> Optional[str]:
+        """将干净无标注的游戏截图写入共享缓存池并返回短编号 ``photo_N``；未接入跨端池时返回 None。"""
+        stash_fn = getattr(self._photo_buffer, "stash", None)
+        if not callable(stash_fn):
+            return None
+        try:
+            photo_id = stash_fn(
+                image_bytes,
+                mime_type=mime_type,
+                summary=summary,
+                source=source,
+                saved_path=saved_path,
+            )
+            return str(photo_id) if photo_id else None
+        except Exception as exc:  # noqa: BLE001 - 截图池异常绝不阻断正常游戏观察或目标结算
+            self._logger.warning(f"写入干净游戏截图缓存池失败（忽略）: {exc}")
+            return None
+
+    def _absorb_photograph_sync(self, run: GoalRun) -> Tuple[Optional[str], Optional[Tuple[bytes, str]]]:
+        """同步吸收已完成的 ``maicraft:photograph`` 目标：读本地落盘 JPEG、入晒图池并给视觉模型挂尾预览。
+
+        返回 ``(photo_id, (raw_bytes, mime_type) 或 None)``；同一落盘路径仅挂图一次避免重复消费。
+        """
+        if not run.finished or run.result_status != "done" or _ability_short_name(run.ability) != "photograph":
+            return None, None
+        details = run.result.get("details") if isinstance(run.result, dict) else None
+        if not isinstance(details, Mapping):
+            return None, None
+        saved_path = str(details.get("saved_path") or "").strip()
+        if not saved_path:
+            return None, None
+        loaded = read_clean_photo_file(saved_path)
+        if loaded is None:
+            return None, None
+        raw_bytes, mime_type = loaded
+        summary = str(run.result.get("summary") or "").strip() if isinstance(run.result, dict) else ""
+        photo_id = self._stash_clean_photo(
+            raw_bytes,
+            mime_type=mime_type,
+            summary=summary,
+            source="photograph",
+            saved_path=saved_path,
+        )
+        already_seen = saved_path in self._seen_photograph_paths
+        if not already_seen:
+            self._seen_photograph_paths.append(saved_path)
+            if is_visual_caller(self._llm, MINECRAFT_PROFILE):
+                data_url = f"data:{mime_type};base64,{base64.b64encode(raw_bytes).decode('ascii')}"
+                self._transient_images.add([get_image_store().put(data_url)], source="maicraft:photograph")
+        return photo_id, (None if already_seen else loaded)
+
+    async def _format_photograph_addon(self, run: GoalRun) -> str:
+        """在后台 ``photograph`` 完工唤醒时补充可发群 ``photo_id`` 提示与非视觉模型的画面简述。"""
+        photo_id, fresh_loaded = self._absorb_photograph_sync(run)
+        parts: List[str] = []
+        if fresh_loaded is not None and not is_visual_caller(self._llm, MINECRAFT_PROFILE):
+            raw_bytes, mime_type = fresh_loaded
+            try:
+                desc = await self._picture_reader.read(
+                    raw_bytes,
+                    mime_type=mime_type,
+                    question="这是刚用游戏拍照能力拍下的干净截图，请简明描述画面主体、构图是否端正以及清晰度，方便决定要不要发给群友。",
+                )
+            except Exception as exc:  # noqa: BLE001
+                self._logger.warning(f"视觉模型描述 photograph 截图失败（忽略）: {exc}")
+                desc = ""
+            if desc:
+                parts.append(f"[照片自检画面] {desc}")
+        if photo_id:
+            parts.append(
+                f"[可发群照片 {photo_id}] 已缓存这张干净截图（5 分钟有效）；先看清刚拍出的画面，"
+                f'构图满意且想分享给副屏 QQ 群时，可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note。'
+            )
+        return "\n".join(parts)
 
     async def _call_maicraft(self, name: str, arguments: Dict[str, Any]) -> MaicraftReply:
         """宿主自己读 MaiCraft（目标跟踪、看一眼）：直接经私有 provider，不进模型的工具记录。"""
@@ -3673,6 +3781,13 @@ class MinecraftAgent(BaseAgent):
                 self._wait_progress.absorb_timer(run, arguments)
                 # 当场就结束的游戏公屏说话（含 sequence 内嵌 chat）：交出去的每句排进待发，调用方随后发给存储与对话窗
                 self._queue_self_chats_from_reply(run)
+                # 当场结束的 photograph（或极快完工直接返回）：顺手吸收本地落盘图并附 photo_id
+                photo_id, _ = self._absorb_photograph_sync(run)
+                if photo_id:
+                    _append_observation_note(
+                        observation,
+                        f'这张干净截图已缓存为 {photo_id}（5 分钟有效）；构图满意可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note 发给群友。',
+                    )
                 return
             if _mutates_known_places(run.ability, arguments):
                 # 后台异步执行且成功后可能改写建筑/机器档案的目标记下编号，完工时失效设施短目录缓存
@@ -3707,6 +3822,12 @@ class MinecraftAgent(BaseAgent):
             if run.finished:
                 # 模型先于结束事件经 goal(get) 读到已结束的 chat/sequence：同步提取已交出的公屏发言防漏记
                 self._queue_self_chats_from_reply(run)
+                photo_id, _ = self._absorb_photograph_sync(run)
+                if photo_id:
+                    _append_observation_note(
+                        observation,
+                        f'这张干净截图已缓存为 {photo_id}（5 分钟有效）；构图满意可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note 发给群友。',
+                    )
             return
         if not self._goals.tracking(run.goal_id) and arguments.get("operation") == "resume":
             # 重启或重进世界后恢复的目标：模型明确解除暂停，从此由宿主跟踪。
@@ -3792,7 +3913,12 @@ class MinecraftAgent(BaseAgent):
             self._mining_facts.absorb_goal_result(self._mining_world_key(), run.result)
             # obtain 装好炉先走（partial + WRONG_TIME）不是做不成：记下回炉计时，等它响之前结束一轮算在等炉子
             self._furnace_waits.absorb(run)
-            self._inject_wakeup_message(finish_notice(run, self_brief))
+            notice = finish_notice(run, self_brief)
+            # photograph 后台完工：自动读取本地落盘 JPEG 写入晒图池并挂尾自检预览，让模型看清图再决定发不发群
+            photo_addon = await self._format_photograph_addon(run)
+            if photo_addon:
+                notice = f"{notice}\n{photo_addon}"
+            self._inject_wakeup_message(notice)
             failure_line = goal_failure_line(run)
             if failure_line:
                 # 没做成/只做一半当场发给主播：做成走委派交付上报，失败没有别的实时通道，

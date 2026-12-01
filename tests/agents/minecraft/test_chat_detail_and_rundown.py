@@ -140,5 +140,31 @@ def test_format_suggestion_message_supports_self_note_and_normal_sources() -> No
     cross_msg = format_suggestion_message("便条 #13：帮群友看看炉子", source="cross_branch")
     assert "[群里刚答应的事]" in cross_msg
 
+    idea_msg = format_suggestion_message("群友甲在群里随口提了个想法：试试做个滑索", source="group_idea")
+    assert "[群友提到的想法]" in idea_msg
+    assert "低于直播间 SC" in idea_msg
+    assert "无需结单汇报" in idea_msg
+
     normal_msg = format_suggestion_message("去看看矿洞", source="streamer")
     assert "[直播间建议]" in normal_msg
+
+
+def test_read_clean_photo_file_validates_extension_and_magic_bytes(tmp_path) -> None:
+    """本地干净截图读取只放行合法后缀与 JPEG/PNG 魔数文件，拒绝伪装或超规文件。"""
+    from src.agents.minecraft.picture import read_clean_photo_file
+
+    good_jpg = tmp_path / "photo-1.jpg"
+    good_jpg.write_bytes(b"\xff\xd8\xff\xe0" + b"0123456789")
+    loaded = read_clean_photo_file(str(good_jpg))
+    assert loaded is not None
+    assert loaded[1] == "image/jpeg"
+
+    bad_ext = tmp_path / "secret.txt"
+    bad_ext.write_bytes(b"\xff\xd8\xff\xe0" + b"0123456789")
+    assert read_clean_photo_file(str(bad_ext)) is None
+
+    bad_magic = tmp_path / "fake.jpg"
+    bad_magic.write_bytes(b"plain text disguised as jpeg")
+    assert read_clean_photo_file(str(bad_magic)) is None
+
+    assert read_clean_photo_file(str(tmp_path / "missing.jpg")) is None

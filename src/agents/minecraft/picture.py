@@ -13,13 +13,25 @@ from __future__ import annotations
 
 import base64
 import binascii
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from src.modules.tools.models import ToolExecutionResult
 
 from .maicraft import OBSERVE
 
-__all__ = ["PICTURE_VIEW", "PictureBudget", "is_picture_call", "picture_images", "picture_question"]
+__all__ = [
+    "PICTURE_VIEW",
+    "PictureBudget",
+    "is_picture_call",
+    "picture_images",
+    "picture_question",
+    "read_clean_photo_file",
+]
+
+# 允许宿主从本地安全读取的干净截图后缀与体积上限（防止任意非图片路径被误读进内存）
+_PHOTO_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png"})
+_MAX_PHOTO_FILE_BYTES = 4 * 1024 * 1024
 
 #: observe 的画面视图名
 PICTURE_VIEW = "picture"
@@ -127,3 +139,31 @@ def picture_question(arguments: Dict[str, Any], data: Dict[str, Any]) -> str:
     parts.append("请说清：" + "；".join(asks) + "。")
     parts.append("只说看得见的；数量、血量、小字看不清就说看不清，不要猜。")
     return "".join(parts)
+
+
+def read_clean_photo_file(saved_path: str) -> Optional[Tuple[bytes, str]]:
+    """安全读取 ``maicraft:photograph`` 落盘的本地干净截图文件，返回 ``(raw_bytes, mime_type)``。
+
+    触发条件：目标结果携带 ``details.saved_path`` 时调用；
+    校验顺序：非空路径 -> 扩展名白名单（jpg/jpeg/png）-> 普通文件且体积 ≤ 4 MiB -> 魔数校验。
+    """
+    text = (saved_path or "").strip()
+    if not text:
+        return None
+    path = Path(text)
+    if path.suffix.lower() not in _PHOTO_EXTENSIONS:
+        return None
+    try:
+        if not path.is_file():
+            return None
+        size = path.stat().st_size
+        if size <= 0 or size > _MAX_PHOTO_FILE_BYTES:
+            return None
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if len(raw) >= 3 and raw[:3] == b"\xff\xd8\xff":
+        return raw, "image/jpeg"
+    if len(raw) >= 8 and raw[:8] == b"\x89PNG\r\n\x1a\n":
+        return raw, "image/png"
+    return None

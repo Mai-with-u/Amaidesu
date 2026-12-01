@@ -5286,17 +5286,44 @@ class StreamerAgent(BaseAgent):
             self._logger.warning(f"刷新 maigo 跨端工具可见名单失败: {exc}", exc=True)
 
     async def _on_maigo_live_signal(self, sig: Any) -> bool:
-        """将副屏 QQ 群刚答应的实时事项按当前主控态精准送达前线（不破坏前缀缓存）。
+        """将副屏 QQ 群的实时事项或群友轻想法按当前主控态精准送达前线（不破坏前缀缓存）。
 
-        触发条件：MaiGOBridge 经 SSE 或心跳游标拉到新的 ``to_live`` 事项时回调；
-        执行顺序：拼装带便条编号的自然文本 -> 若当前由游戏 Agent 自主领航，直接经
-        LeadCoordinator 非强杀建议投递给游戏前线 -> 否则走 StreamerAgent.receive_prompt 唤醒主播。
+        触发条件：MaiGOBridge 经 SSE 或心跳游标拉到新的 ``to_live`` 信令时回调；
+        执行顺序：按 ``kind`` 区分亲口答应的事项（``action``/``note`` -> ``self_note``）与群友顺口提的轻想法
+        （``idea`` -> ``group_idea``，远低于 SC 与答应事项，不强制采纳也不要求结单） -> 若当前由游戏 Agent
+        自主领航则直达 LeadCoordinator 建议通道 -> 否则走 StreamerAgent.receive_prompt 唤醒主播。
         """
         sig_id = int(getattr(sig, "id", 0) or 0)
+        kind = str(getattr(sig, "kind", "action") or "action").strip().lower()
         content = str(getattr(sig, "content", "") or "").strip()
         requester = str(getattr(sig, "requester", "") or "").strip()
         if sig_id <= 0 or not content:
             return False
+
+        # 群友轻想法：明确标为低权重顺口参考，不打断主线，也不要求调用 maigo_update_note 结单回传
+        if kind == "idea":
+            who = f"群友{requester}" if requester else "群友"
+            idea_text = f"{who}在群里随口提了个想法：{content}"
+            if self._is_game_lead_active() and self._lead_coordinator is not None:
+                try:
+                    res = await self._lead_coordinator.send_suggestion(idea_text, source="group_idea")
+                    if isinstance(res, dict) and res.get("accepted"):
+                        self._logger.info(f"跨端群友轻想法 #{sig_id} 已低权送达游戏前线: {content[:50]}")
+                        return True
+                except Exception as exc:  # noqa: BLE001 - 游戏前线投递失败回落主播提醒队列
+                    self._logger.warning(f"跨端群友轻想法 #{sig_id} 投递游戏前线失败，改投主播队列: {exc}", exc=True)
+            delivered = self.receive_prompt(
+                content=(
+                    f"[群友提到的想法] {idea_text}"
+                    "（优先级明显低于直播间 SC 和群里刚答应的事，与普通弹幕灵感同级；"
+                    "顺路且觉得好玩再采纳，不想做直接略过，无需回传结单）"
+                ),
+                source="group_idea",
+            )
+            if delivered:
+                self._logger.info(f"跨端群友轻想法 #{sig_id} 已低权投递至主播提醒队列: {content[:50]}")
+            return delivered
+
         who = f"（{requester}拜托）" if requester else ""
         note_text = f"便条 #{sig_id}{who}：{content}"
         if self._is_game_lead_active() and self._lead_coordinator is not None:
