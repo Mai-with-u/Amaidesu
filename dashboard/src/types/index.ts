@@ -221,13 +221,26 @@ export interface MemoTodoItem {
   status: string;
 }
 
+/** 在等主播定夺的上报（escalation 发出后任务挂起等待，快照期间一直挂着） */
+export interface MemoPendingEscalation {
+  content: string;
+}
+
 /** Agent 备忘录/待办快照（`GET /api/v1/agents/{name}/memo`，纯只读观测）。
- *  `todos` / `reports` 仅 minecraft 返回（三元组）；没写过的文档为空串或缺省 */
+ *  `todos` / `reports` 仅 minecraft 返回（三元组）；没写过的文档为空串或缺省。
+ *  展示辅助字段（上一场留下标记、本场改写计数与最近改写时刻、钉住规矩、待定夺
+ *  上报）只有 minecraft 快照携带，后端以缺省值覆盖未提供的情形 */
 export interface AgentMemoResponse {
   name: string;
   notebook: string;
   todos?: MemoTodoItem[] | null;
   reports?: Array<Record<string, string>> | null;
+  notebook_from_last_session?: boolean;
+  notebook_write_count?: number;
+  notebook_updated_at_ms?: number;
+  pinned_rules?: string[];
+  session_rules?: string[];
+  pending_escalation?: MemoPendingEscalation | null;
 }
 
 /** 动态主从模式：streamer=主播主控 / game=游戏主控 */

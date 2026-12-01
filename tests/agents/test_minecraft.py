@@ -378,11 +378,14 @@ async def test_report_escalation_stops_and_waits_for_next_prompt(start_agent) ->
     await asyncio.sleep(0.02)
     assert llm.generate.await_count == 1
     assert [r.report_kind for r in _game_events(bus, "report")] == ["escalation"]
+    # 升级上报后任务挂起等主播：备忘录快照带上"等定夺"原文（控制台告警块的数据源）
+    assert agent.memo_snapshot()["pending_escalation"] == {"content": "需要授权"}
 
     resume = AsyncMock(return_value=_resp("收到授权，继续"))
     llm.generate = resume
     agent.receive_prompt(content="授权通过了，继续", source="test")
     await _wait_until(lambda: resume.await_count == 1)
+    await _wait_until(lambda: agent.memo_snapshot()["pending_escalation"] is None)
 
 
 async def test_continues_past_fifty_steps_until_delivery(start_agent) -> None:

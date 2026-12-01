@@ -215,6 +215,12 @@ async def get_agent_memo(
         notebook=str(data.get("notebook", "")),
         todos=[MemoTodoItem(**t) for t in todos] if todos is not None else None,
         reports=list(reports) if reports is not None else None,
+        notebook_from_last_session=bool(data.get("notebook_from_last_session", False)),
+        notebook_write_count=int(data.get("notebook_write_count", 0)),
+        notebook_updated_at_ms=int(data.get("notebook_updated_at_ms", 0)),
+        pinned_rules=[str(rule) for rule in data.get("pinned_rules") or []],
+        session_rules=[str(rule) for rule in data.get("session_rules") or []],
+        pending_escalation=data.get("pending_escalation"),
     )
 
 

@@ -230,7 +230,7 @@ def test_agent_memo_snapshot_three_states(client, manager: AgentManager) -> None
     ghost = client.get("/api/v1/agents/ghost/memo")
     assert ghost.status_code == 404 and "ghost" in ghost.json()["detail"]
 
-    # 提供快照的 Agent：minecraft 形态返回三元组
+    # 提供快照的 Agent：minecraft 形态返回三元组 + 展示辅助字段
     mc = manager.get_agent_by_name("sample_agent")
     assert mc is not None
     mc.memo_snapshot = (  # type: ignore[method-assign]
@@ -238,6 +238,12 @@ def test_agent_memo_snapshot_three_states(client, manager: AgentManager) -> None
             "notebook": "已拿齐小麦",
             "todos": [{"content": "下矿", "status": "in_progress"}, {"content": "回基地", "status": "pending"}],
             "reports": [{"kind": "delivery", "content": "交付完成", "scene": "矿洞"}],
+            "notebook_from_last_session": True,
+            "notebook_write_count": 2,
+            "notebook_updated_at_ms": 1733000000000,
+            "pinned_rules": ["石磨共用先问一声"],
+            "session_rules": ["今天不进北边矿洞"],
+            "pending_escalation": {"content": "两种路线都走不通，需要定夺"},
         }
     )
     body = client.get("/api/v1/agents/sample_agent/memo").json()
@@ -248,13 +254,30 @@ def test_agent_memo_snapshot_three_states(client, manager: AgentManager) -> None
         {"content": "回基地", "status": "pending"},
     ]
     assert body["reports"] == [{"kind": "delivery", "content": "交付完成", "scene": "矿洞"}]
+    assert body["notebook_from_last_session"] is True
+    assert body["notebook_write_count"] == 2
+    assert body["notebook_updated_at_ms"] == 1733000000000
+    assert body["pinned_rules"] == ["石磨共用先问一声"]
+    assert body["session_rules"] == ["今天不进北边矿洞"]
+    assert body["pending_escalation"] == {"content": "两种路线都走不通，需要定夺"}
 
-    # 主播形态：只有 notebook，todos / reports 为 None
+    # 主播形态：只有 notebook，todos / reports 为 None，展示辅助字段全为缺省
     streamer = manager.get_agent_by_name("sample_agent")
     assert streamer is not None
     streamer.memo_snapshot = lambda: {"notebook": "答应观众画新皮肤"}  # type: ignore[method-assign]
     body = client.get("/api/v1/agents/sample_agent/memo").json()
-    assert body == {"name": "sample_agent", "notebook": "答应观众画新皮肤", "todos": None, "reports": None}
+    assert body == {
+        "name": "sample_agent",
+        "notebook": "答应观众画新皮肤",
+        "todos": None,
+        "reports": None,
+        "notebook_from_last_session": False,
+        "notebook_write_count": 0,
+        "notebook_updated_at_ms": 0,
+        "pinned_rules": [],
+        "session_rules": [],
+        "pending_escalation": None,
+    }
 
 
 def test_agent_memo_is_read_only_surface(client) -> None:

@@ -1056,6 +1056,7 @@ class MinecraftAgent(BaseAgent):
         has_skill_tool = skill_library is not None or self._learned_skill_repo is not None
         self._tool_provider: MinecraftToolProvider = MinecraftToolProvider(
             state=self._mc_state,
+            clock_ms=self._wall_clock_ms,
             report_callback=self._handle_report,
             glance_reader=self._glance,
             chat_sender=self._send_streamer_chat,
@@ -1310,6 +1311,8 @@ class MinecraftAgent(BaseAgent):
         # 新场次开播自动清空仅本场有效的临时钉住规矩（长期持久规矩不受影响）
         if self._mc_state.clear_session_rules():
             self._sync_pinned_rules_message(self._messages, expect_rewrite=True)
+        # 笔记改写计数按场次计：新场归零，"本场改写 N 次"从这一刻重算
+        self._mc_state.reset_session_notebook_writes()
         self._sync_short_term_work_docs()
         # 名册按场次决定已死的还提不提：死在上一场的，这一场是最后一次提起
         self._creatures.start_session(payload.live_session_id)
@@ -1570,12 +1573,36 @@ class MinecraftAgent(BaseAgent):
     # ==================================================================
 
     def memo_snapshot(self) -> Dict[str, Any]:
-        """备忘录/待办/近期上报三元组快照（只读）：``GET /agents/minecraft/memo`` 的数据源。"""
+        """备忘录/待办/近期上报三元组快照（只读）：``GET /agents/minecraft/memo`` 的数据源。
+
+        展示辅助字段（笔记本场改写计数/最近改写时刻、上一场留下标记、钉住规矩、
+        在等主播定夺的上报）供控制台观测条区分三份文档的时间性质，无业务语义。
+        """
         return {
             "notebook": self._mc_state.notebook,
             "todos": [{"content": t.content, "status": t.status} for t in self._mc_state.todos],
             "reports": [dict(r) for r in self._mc_state.reports],
+            "notebook_from_last_session": self._mc_state.notebook_from_last_session,
+            "notebook_write_count": self._mc_state.notebook_write_count,
+            "notebook_updated_at_ms": self._mc_state.notebook_updated_at_ms,
+            "pinned_rules": list(self._mc_state.pinned_rules),
+            "session_rules": list(self._mc_state.session_rules),
+            "pending_escalation": self._pending_escalation_snapshot(),
         }
+
+    def _pending_escalation_snapshot(self) -> Optional[Dict[str, str]]:
+        """在等主播定夺的上报（escalation 发出后任务挂起等待）：没有则 None。
+
+        挂起但没挂着问题的路径（LLM 故障停任务等）不算——那些已在错误事件里
+        透出，不进"等定夺"告警。
+        """
+        if not (self._task_suspended and self._open_question):
+            return None
+        question = self._open_question
+        prefix = "escalation: "
+        if question.startswith(prefix):
+            question = question[len(prefix) :]
+        return {"content": question}
 
     def remote_skill_status(self) -> Dict[str, Any]:
         """远端技能登记状态快照（只读）：技能检视页的连接态数据源。

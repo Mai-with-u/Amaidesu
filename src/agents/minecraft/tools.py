@@ -688,6 +688,8 @@ class MinecraftToolProvider(GameToolProvider):
     log_label: ClassVar[str] = "Minecraft"
 
     state: MinecraftAgentState
+    # 注入时钟（毫秒）：笔记覆盖写时盖章"最近改写时刻"用（未注入不盖章，时刻保持 0）
+    clock_ms: Optional[Callable[[], int]] = None
     report_callback: Optional[ReportCallback] = None
     # 主播看一眼：由 Agent 读观察并精简成叙事视图（未注入时不提供该工具）
     glance_reader: Optional[Callable[[], Awaitable[Dict[str, Any]]]] = None
@@ -909,7 +911,7 @@ class MinecraftToolProvider(GameToolProvider):
                         "请删掉已完成或失效的旧条目、只保留精简结论后再写"
                     ),
                 }
-            self.state.set_notebook(content)
+            self.state.set_notebook(content, now_ms=self.clock_ms() if self.clock_ms is not None else 0)
             if self.on_work_docs_changed is not None:
                 await self.on_work_docs_changed()
             return {"success": True, "content": self.state.notebook}

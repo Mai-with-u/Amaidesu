@@ -133,13 +133,21 @@ class AgentMemoResponse(BaseModel):
     """Agent 备忘录/待办快照（只读观测；仅 GET，无任何写端点）。
 
     ``notebook`` / ``todos`` / ``reports`` 三态三元组，当前只有 minecraft
-    目标提供；不提供快照的 Agent（如主播）由端点返回 404。
+    目标提供；不提供快照的 Agent（如主播）由端点返回 404。展示辅助字段
+    （上一场留下标记、本场改写计数与最近改写时刻、钉住规矩、在等主播定夺的
+    上报）只有 minecraft 快照携带，缺省值覆盖未提供的情形。
     """
 
     name: str
     notebook: str = ""
     todos: Optional[List[MemoTodoItem]] = None
     reports: Optional[List[Dict[str, Any]]] = None
+    notebook_from_last_session: bool = False
+    notebook_write_count: int = 0
+    notebook_updated_at_ms: int = 0
+    pinned_rules: List[str] = Field(default_factory=list)
+    session_rules: List[str] = Field(default_factory=list)
+    pending_escalation: Optional[Dict[str, Any]] = None
 
 
 class LeadStateResponse(BaseModel):

@@ -271,7 +271,7 @@
             @collapse="searchExpanded = false"
           />
 
-          <div class="stage-body">
+          <div class="stage-body" @click.capture="onStageBodyClickCapture">
             <div
               ref="scrollRef"
               class="stage-scroll"
@@ -331,39 +331,33 @@
             <button v-if="showJumpToLatest" type="button" class="jump" @click="jumpToLatest">
               {{ jumpToLatestLabel }}
             </button>
+
+            <!-- 游戏 Agent 工作文档浮层：盖在时间线上、不改时间线布局。
+                 只在实际时档显示（回看无快照语义），点状态条按钮开合 -->
+            <AgentMemoOverlay
+              v-if="memoOverlayVisible"
+              ref="memoOverlayRef"
+              :memo="agentMemo"
+              :running-tasks="runningTasks"
+              :new-line-numbers="newNotebookLineNumbers"
+              :pinned="memoOverlayPinned"
+              @close="memoOverlayOpen = false"
+              @toggle-pin="memoOverlayPinned = !memoOverlayPinned"
+              @cancel-task="cancelTask"
+            />
           </div>
 
-          <!-- minecraft 目标的进行中任务卡条：发话→看任务→取消就地闭环。
-               Agent 无任务记录、无进行中任务时整条隐藏，不占控制台空间 -->
-          <div
-            v-if="interventionTarget === MINECRAFT_AGENT_NAME && runningTasks.length > 0"
-            class="task-strip"
-          >
-            <ul class="task-strip-list">
-              <li v-for="task in runningTasks" :key="task.task_id" class="task-strip-item">
-                <span class="task-strip-status" :class="`is-${task.status}`">
-                  {{ taskStatusText(task.status) }}
-                </span>
-                <span class="task-strip-id mono" :title="task.task_id">{{ task.task_id }}</span>
-                <span class="task-strip-instruction" :title="task.instruction">
-                  {{ task.instruction || '（无指令摘要）' }}
-                </span>
-                <el-button
-                  size="small"
-                  type="danger"
-                  plain
-                  class="task-strip-cancel"
-                  @click="cancelTask(task)"
-                >
-                  取消
-                </el-button>
-              </li>
-            </ul>
-          </div>
-
-          <!-- 游戏 Agent 备忘录/待办面板：minecraft 的待办 / 工作笔记 / 近期上报（纯观测只读）。
-             只在实际时档 + 完整档显示（回看无快照语义、简洁档藏运营面） -->
-          <AgentMemoPanel v-if="sessionMode === 'live' && !replayActive" class="memo-panel-dock" />
+          <!-- 游戏 Agent 工作文档状态条：备忘录/待办/近期上报的一行速览（纯观测只读）+
+               进行中任务的就地取消。只在实际时档 + 完整档显示（回看无快照语义、简洁档藏运营面） -->
+          <AgentMemoStrip
+            v-if="memoLiveActive"
+            class="memo-strip-dock"
+            :memo="agentMemo"
+            :running-tasks="runningTasks"
+            :overlay-open="memoOverlayOpen"
+            @toggle-overlay="toggleMemoOverlay"
+            @cancel-task="cancelTask"
+          />
 
           <!-- 干预输入区：页级目标选择（主播 / minecraft；adv 不支持收话不出现）+
                共享输入条（Tab/Shift+Tab 切模式、Enter 发送、↑↓ 回溯历史）。
@@ -521,7 +515,8 @@ import {
 } from '@/composables/useAgentIntervention';
 import { agentRoundLocation } from '@/composables/useAgentDeepLink';
 import { useAgentLead } from '@/composables/useAgentLead';
-import { taskStatusText, useAgentTasks } from '@/composables/useAgentTasks';
+import { useAgentTasks } from '@/composables/useAgentTasks';
+import { useAgentMemo } from '@/composables/useAgentMemo';
 import { useTimelineScroll } from '@/composables/live/useTimelineScroll';
 import { useTimelineAnchor } from '@/composables/live/useTimelineAnchor';
 import { useTimelineReplay } from '@/composables/live/useTimelineReplay';
@@ -544,7 +539,8 @@ import type { SearchHit } from '@/utils/liveSearch';
 import type { RequestMessage, RequestRecord } from '@/utils/requestRecords';
 import type { TaskFact, TaskWindow } from '@/utils/liveLanes';
 import AgentLeadControl from '@/components/agents/AgentLeadControl.vue';
-import AgentMemoPanel from '@/components/live/AgentMemoPanel.vue';
+import AgentMemoStrip from '@/components/live/AgentMemoStrip.vue';
+import AgentMemoOverlay from '@/components/live/AgentMemoOverlay.vue';
 import RundownSlate from '@/components/live/RundownSlate.vue';
 import ScoreboardStrip from '@/components/live/ScoreboardStrip.vue';
 import TtsWaterLevel from '@/components/live/TtsWaterLevel.vue';
@@ -1044,10 +1040,34 @@ watch(interventionTarget, target => {
   if (target === STREAMER_AGENT_NAME) onModeChange('danmaku');
 });
 
-// minecraft 目标的进行中任务（紧循环：发话→看任务→取消）。
-// 数据流与 Agent 页任务板同源（useAgentTasks）；主播 Agent 无任务记录不展示
-// 取消前的确认微流程与 Agent 任务板同源（useAgentTasks 收口）
-const { runningTasks, cancelTaskWithConfirm: cancelTask } = useAgentTasks(interventionTarget);
+// minecraft 的进行中任务（紧循环：发话→看任务→取消），展示并入备忘录状态条与浮层。
+// 任务目标固定为 minecraft（条上展示的就是麦麦的任务），不随干预目标切换；
+// 数据流与 Agent 页任务板同源（useAgentTasks），取消前的确认微流程也同源收口
+const minecraftTaskTarget = ref(MINECRAFT_AGENT_NAME);
+const { runningTasks, cancelTaskWithConfirm: cancelTask } = useAgentTasks(minecraftTaskTarget);
+
+// 游戏 Agent 工作文档（备忘录/待办/笔记）状态条 + 浮层：数据流单一源在 useAgentMemo。
+// 只在实际时档拉快照（回看无快照语义）；浮层盖在时间线上不改布局，未钉住时点
+// 时间线空白处或按 Esc 收起
+const memoLiveActive = computed(() => sessionMode.value === 'live' && !replayActive.value);
+const { memo: agentMemo, newNotebookLineNumbers } = useAgentMemo(memoLiveActive);
+
+const memoOverlayOpen = ref(false);
+const memoOverlayPinned = ref(false);
+const memoOverlayRef = ref<InstanceType<typeof AgentMemoOverlay> | null>(null);
+const memoOverlayVisible = computed(() => memoLiveActive.value && memoOverlayOpen.value);
+
+function toggleMemoOverlay(): void {
+  memoOverlayOpen.value = !memoOverlayOpen.value;
+}
+
+/** 浮层未钉住时点时间线即收起（落在浮层内的点击不算，由浮层自身 stop 拦截） */
+function onStageBodyClickCapture(event: MouseEvent): void {
+  if (!memoOverlayVisible.value || memoOverlayPinned.value) return;
+  const root = memoOverlayRef.value?.rootEl;
+  if (root && event.target instanceof Node && root.contains(event.target)) return;
+  memoOverlayOpen.value = false;
+}
 
 /** 卡片流行点击：带轮次 ID 的行跳 Agent 页对应决策轮 */
 function onTimelineRoundClick(entry: ShowEntry): void {
@@ -1717,87 +1737,12 @@ onMounted(() => {
   font-size: 11px;
 }
 
-/* 进行中任务卡条：minecraft 目标的紧循环（发话→看任务→取消），限高内滚动 */
-.task-strip {
+/* 工作文档状态条：一行速览（等定夺告警/进行中任务/待办进度/笔记改写态），
+   干预输入区上方的常驻观测条。固定一行 32px 不让位——原来可让位的备忘录
+   面板（最高 240px）已改为浮层，时间线拿回全部高度 */
+.memo-strip-dock {
   flex-shrink: 0;
-  padding: 6px var(--spacing-md) 0;
-  background: var(--bg-card);
-}
-
-/* 备忘录/待办面板：任务卡条下方、干预输入区上方的常驻观测条。
-   允许让位：矮窗口下压缩自身（下限=标题行），内容由面板内部滚动消化；
-   固定不让位会把时间线滚动区挤到 0，时间线整体被裁剪且无法滚动 */
-.memo-panel-dock {
-  flex-shrink: 1;
-  min-height: 28px;
   margin: 6px var(--spacing-md) 0;
-}
-
-.task-strip-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 120px;
-  overflow-y: auto;
-}
-.task-strip-list::-webkit-scrollbar {
-  width: 6px;
-}
-.task-strip-list::-webkit-scrollbar-thumb {
-  background: var(--border-color-dark);
-  border-radius: 3px;
-}
-
-.task-strip-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 3px 10px;
-  border: 1px solid var(--border-color-light);
-  border-radius: var(--radius-sm);
-  background: var(--bg-hover);
-}
-
-.task-strip-status {
-  flex-shrink: 0;
-  font-size: 11px;
-  font-weight: 700;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--color-agent-bg);
-  color: var(--color-agent);
-}
-.task-strip-status.is-waiting_for_decision {
-  background: var(--el-color-warning-light-9);
-  color: var(--el-color-warning);
-}
-
-.task-strip-id {
-  flex-shrink: 0;
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.task-strip-instruction {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  color: var(--text-primary);
-}
-
-.task-strip-cancel {
-  flex-shrink: 0;
 }
 
 /* 干预输入区：目标选择行 + 共享输入条（输入交互样式在共享组件内） */
@@ -1863,8 +1808,7 @@ onMounted(() => {
   flex: 1;
   display: flex;
   min-width: 0;
-  /* 时间线是本列主内容：备忘录面板与输入区把固定高度吃满后仍保底可读高度，
-     不足的差额由可让位的备忘录面板（.memo-panel-dock）承担 */
+  /* 时间线是本列主内容：输入区与一行高的状态条吃掉固定高度后仍保底可读高度 */
   min-height: 120px;
 }
 .stage-body::before {

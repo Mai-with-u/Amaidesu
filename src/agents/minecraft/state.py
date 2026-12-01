@@ -80,6 +80,8 @@ class _WorldDocs:
     pinned_rules: List[str] = field(default_factory=list)
     session_rules: List[str] = field(default_factory=list)
     notebook_from_last_session: bool = False
+    notebook_write_count: int = 0
+    notebook_updated_at_ms: int = 0
     loaded_from_repo: bool = False
     dirty: bool = False
 
@@ -97,6 +99,8 @@ class MinecraftAgentState:
         world_id: 这套文档属于哪个存档；空串 = 还没认出过存档（旧版 Mod 一直是空串）
         shelved: 收起来的别的存档的工作文档（存档编号 → 那一份）
         notebook_from_last_session: 当前笔记是否读自上一场（本场尚未改写）
+        notebook_write_count: 本场对当前存档笔记的覆盖写次数（新场次归零；展示辅助字段）
+        notebook_updated_at_ms: 当前存档笔记最近一次覆盖写时刻（毫秒；0 = 本场还没写过）
         loaded_from_repo: 当前存档是否已从仓储加载过一次
         dirty: 当前存档自上次写库后是否有未落库的内存改动
     """
@@ -109,6 +113,8 @@ class MinecraftAgentState:
     world_id: str = ""
     shelved: Dict[str, _WorldDocs] = field(default_factory=dict)
     notebook_from_last_session: bool = False
+    notebook_write_count: int = 0
+    notebook_updated_at_ms: int = 0
     loaded_from_repo: bool = False
     dirty: bool = False
 
@@ -133,6 +139,8 @@ class MinecraftAgentState:
             pinned_rules=self.pinned_rules,
             session_rules=self.session_rules,
             notebook_from_last_session=self.notebook_from_last_session,
+            notebook_write_count=self.notebook_write_count,
+            notebook_updated_at_ms=self.notebook_updated_at_ms,
             loaded_from_repo=self.loaded_from_repo,
             dirty=self.dirty,
         )
@@ -143,6 +151,8 @@ class MinecraftAgentState:
         self.pinned_rules = docs.pinned_rules
         self.session_rules = docs.session_rules
         self.notebook_from_last_session = docs.notebook_from_last_session
+        self.notebook_write_count = docs.notebook_write_count
+        self.notebook_updated_at_ms = docs.notebook_updated_at_ms
         self.loaded_from_repo = docs.loaded_from_repo
         self.dirty = docs.dirty
         return True
@@ -202,10 +212,12 @@ class MinecraftAgentState:
 
     # ---- notebook 文档操作 ----
 
-    def set_notebook(self, content: str) -> None:
-        """全量覆盖工作笔记（minecraft_notebook write；本场新写后取消上一场标记）。"""
+    def set_notebook(self, content: str, *, now_ms: int = 0) -> None:
+        """全量覆盖工作笔记（minecraft_notebook write；本场新写后取消上一场标记并累计改写）。"""
         self.notebook = content[:MAX_NOTEBOOK_CHARS]
         self.notebook_from_last_session = False
+        self.notebook_write_count += 1
+        self.notebook_updated_at_ms = now_ms
         self.dirty = True
 
     def notebook_doc(self) -> Dict[str, Any]:
@@ -337,6 +349,12 @@ class MinecraftAgentState:
         for docs in self.shelved.values():
             docs.session_rules = []
         return had_current
+
+    def reset_session_notebook_writes(self) -> None:
+        """新场次开播把笔记改写计数归零（当前与所有收起存档；笔记正文跨场保留不动）。"""
+        self.notebook_write_count = 0
+        for docs in self.shelved.values():
+            docs.notebook_write_count = 0
 
     # ---- 上报 ----
 
