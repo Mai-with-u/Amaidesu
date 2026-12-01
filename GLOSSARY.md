@@ -44,7 +44,7 @@ _Avoid_: 交接稿, 交接材料, 交接单
 _Avoid_: 承诺账本, 记忆账本
 
 **MaiGO**:
-独立部署的常驻共享记忆服务（独立仓库，非 MaiBot 本体）：直播端 Amaidesu 与 QQ 端 MaiBot 各自经 HTTP 连它，靠它做跨端记忆与消息中转。对应包 `src/modules/maigo_sync/`、配置段 `[maigo_sync]`、WebUI「Maigo 同步」页（路由 `/maigo-sync`）。
+独立部署的常驻共享记忆服务（独立仓库，非 MaiBot 本体）：直播端 Amaidesu 与 QQ 端 MaiBot 各自经 HTTP 连它，靠它做跨端记忆与消息中转。对应包 `src/modules/maigo_sync/`、配置段 `[maigo_sync]`、WebUI「Maigo 同步」页（路由 `/maigo-sync`，页签「同步账目 / 同步内容」）。
 _Avoid_: 跨端记忆中心, 共享记忆中心
 
 **签出**:
@@ -52,8 +52,12 @@ _Avoid_: 跨端记忆中心, 共享记忆中心
 _Avoid_: 检出
 
 **签入**:
-下播整理完成后直播端把本场档案、承诺变更、玩家互动与社交事实回推给 MaiGO。失败按退避重试，重试用尽落盘待补推队列（`maigo_checkin_pending.jsonl`），下次启动补推。对应服务端接口 `sessions/checkin`。
+下播整理完成后直播端把本场档案、承诺变更、玩家互动与社交事实回推给 MaiGO。失败按退避重试，重试用尽落盘待补推队列（`maigo_checkin_pending.jsonl`），下次启动补推；成功则把当次载荷留档（`maigo_checkin_sent.jsonl`，类 `CheckinSentLog`），供「Maigo 同步」页同步内容页签查看。对应服务端接口 `sessions/checkin`。
 _Avoid_: 签回
+
+**同步内容**:
+「Maigo 同步」页内容页签：看这个同步端与 MaiGO 之间实际交换了什么。出账按回填断点文件枚举已推条目并回查本地库展示（`SyncedContentReader`），签入/接收按旁路留档展示；接收留档文件 `maigo_received.jsonl`（类 `ReceivedItemLog`），记开播简报、跨端便条与话头选用。留档只覆盖功能上线之后的同步。
+_Avoid_: 同步明细, 内容同步
 
 **历史回填**:
 首次连通 MaiGO 后把本地库近期正式场记忆分三层低速补推：L1 主线事件、L0 原件记录、L2 实体关系图谱；每批成功即落盘断点（`maigo_backfill_state.json`），中断后下次启动续传。对应代码 `StartupHistoryBackfiller`。

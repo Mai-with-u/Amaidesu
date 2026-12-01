@@ -11,10 +11,10 @@ from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.live import LiveStartedPayload
 from src.modules.maigo_sync import MaiGOBridge
 from src.modules.types.session_kind import SESSION_KIND_LIVE
-from tests.modules.maigo_sync.test_maigo_sync import _StubMaiGOClient
+from tests.modules.maigo_sync.fakes import StubMaiGOClient
 
 
-def _make_bridge(bus: EventBus, client: _StubMaiGOClient) -> MaiGOBridge:
+def _make_bridge(bus: EventBus, client: StubMaiGOClient) -> MaiGOBridge:
     """观测面测试用的桥接器：无落盘、退避为空、心跳间隔拉满避免真实定时器驱动。"""
     bridge = MaiGOBridge(event_bus=bus, client=client, retry_delays_ms=(), heartbeat_interval_ms=60_000)
     bridge.setup()
@@ -62,7 +62,7 @@ async def test_maigo_sync_endpoints_degrade_when_bridge_absent(api) -> None:
 async def test_maigo_sync_status_passes_bridge_snapshot_and_remote_overview(api) -> None:
     """装配后快照逐字段透传；开播签出刷新本场状态；分支查询透传服务端在线态。"""
     bus = EventBus()
-    client_stub = _StubMaiGOClient()
+    client_stub = StubMaiGOClient()
     client_stub.base_url = "http://127.0.0.1:8768"
     client_stub.branches_response = {
         "branches": [
@@ -104,7 +104,7 @@ async def test_health_wall_maigo_domain_states(api) -> None:
     assert body["domains"]["maigo"][0]["state"] == "disabled"
 
     bus = EventBus()
-    stub = _StubMaiGOClient()
+    stub = StubMaiGOClient()
     bridge = _make_bridge(bus, stub)
     client = await api(maigo_bridge=bridge)
     try:
@@ -159,3 +159,130 @@ async def test_health_wall_maigo_domain_states(api) -> None:
         assert "单机" in body["domains"]["maigo"][0]["detail"]
     finally:
         await bridge.stop()
+
+
+async def test_maigo_content_endpoints_degrade_when_service_absent(api) -> None:
+    """同步内容读取服务未装配（缺库/未接线）时七个端点按 available=false 降级，不返回 503。"""
+    client = await api()
+    for path in (
+        "/content/backfill/l1",
+        "/content/backfill/l0",
+        "/content/backfill/l2",
+        "/content/checkins",
+        "/content/received",
+    ):
+        resp = await client.get(f"/api/v1/maigo-sync{path}")
+        assert resp.status_code == 200 and resp.json()["available"] is False
+    resp = await client.get("/api/v1/maigo-sync/content/backfill/l0/1")
+    assert resp.status_code == 200 and resp.json()["available"] is False
+    resp = await client.get("/api/v1/maigo-sync/content/checkins/1")
+    assert resp.status_code == 200 and resp.json()["available"] is False and resp.json()["found"] is False
+
+
+async def test_maigo_content_endpoints_serve_backfill_state_and_journals(api, tmp_path) -> None:
+    """装配后：出账按断点文件枚举、签入/接收按旁路留档返回，分页与 kind 过滤生效。"""
+
+    import json
+
+    from src.modules.maigo_sync import (
+        CheckinSentLog,
+        MaigoSyncContentService,
+        ReceivedItemLog,
+        SyncedContentReader,
+    )
+    from src.modules.storage.database import SQLiteDatabase
+    from src.modules.types.session_kind import SESSION_KIND_LIVE
+
+    db_file = tmp_path / "amaidesu.db"
+    state_file = tmp_path / "maigo_backfill_state.json"
+    db = SQLiteDatabase(db_file)
+    await db.initialize()
+    try:
+        sid = await db.sessions.insert_live_session(
+            stream_id="live-1",
+            platform="bilibili",
+            kind=SESSION_KIND_LIVE,
+            started_at_ms=1_795_000_000_000,
+            title="契约场",
+        )
+        chat_id = await db.chat.insert_live_chat(
+            live_session_id=sid,
+            timestamp_ms=1_795_000_100_000,
+            sender_role="assistant",
+            content="契约场的证据句",
+            message_type="speech",
+        )
+        line_id = await db.archive.insert_line(
+            live_session_id=sid,
+            text="契约档案行",
+            quote="契约原话",
+            evidence_chat_id=chat_id,
+            game="minecraft",
+            save_id="s1",
+        )
+    finally:
+        await db.close()
+    assert line_id > 0
+    state_file.write_text(
+        json.dumps(
+            {
+                "state_version": 2,
+                "completed_l1_keys": [f"backfill-amaidesu-archive-{line_id}"],
+                "completed_archive_sessions": [sid],
+            }
+        ),
+        encoding="utf-8",
+    )
+    sent_log = CheckinSentLog(tmp_path / "maigo_checkin_sent.jsonl")
+    received_log = ReceivedItemLog(tmp_path / "maigo_received.jsonl")
+    sent_log.append_sent(
+        live_session_id=sid,
+        title="契约场",
+        checkout_id="chk-1",
+        sent_at_ms=1_795_000_900_000,
+        discarded=False,
+        payload={"archive_lines": [{"text": "契约档案行"}], "promises": []},
+    )
+    received_log.append_signal(
+        live_session_id=sid,
+        signal_id=5,
+        kind="action",
+        requester="憧憬少",
+        content="看看契约",
+        status="pending",
+        reply_back=True,
+        reply_note="",
+        created_at_ms=1_795_000_200_000,
+        received_at_ms=1_795_000_200_500,
+    )
+    service = MaigoSyncContentService(
+        reader=SyncedContentReader(db_path=db_file, state_path=state_file),
+        checkin_sent_log=sent_log,
+        received_log=received_log,
+    )
+    client = await api(maigo_content=service)
+    base = "/api/v1/maigo-sync/content"
+
+    body = (await client.get(f"{base}/backfill/l1")).json()
+    assert body["available"] is True and body["total"] == 1
+    assert body["items"][0]["summary"] == "契约档案行"
+
+    body = (await client.get(f"{base}/backfill/l0")).json()
+    assert body["total"] == 1 and body["items"][0]["id"] == sid
+    body = (await client.get(f"{base}/backfill/l0/{sid}")).json()
+    assert body["in_backfill"] is True and body["total"] == 1
+    assert body["records"][0]["record_type"] == "archive_line"
+
+    body = (await client.get(f"{base}/backfill/l2")).json()
+    assert body["interactions_total"] == 0 and body["world_total"] == 0
+
+    body = (await client.get(f"{base}/checkins")).json()
+    assert body["total"] == 1 and body["items"][0]["live_session_id"] == sid
+    assert body["items"][0]["archive_line_count"] == 1
+    body = (await client.get(f"{base}/checkins/{sid}")).json()
+    assert body["found"] is True and body["payload"]["archive_lines"] == [{"text": "契约档案行"}]
+
+    body = (await client.get(f"{base}/received")).json()
+    assert body["total"] == 1 and body["items"][0]["kind"] == "signal"
+    body = (await client.get(f"{base}/received?kind=checkout_brief")).json()
+    assert body["total"] == 0

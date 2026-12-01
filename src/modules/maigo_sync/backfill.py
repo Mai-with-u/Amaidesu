@@ -13,18 +13,23 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 from src.modules.logging import get_logger
 from src.modules.maigo_sync.client import MaiGOClient, MaiGORejected
 from src.modules.maigo_sync.pending_log import format_exc, format_interaction_fact
-from src.modules.storage.privacy import MIN_MASK_NAME_LEN, mask_names_in_text
-from src.modules.storage.repos.viewers import is_placeholder_name
+from src.modules.maigo_sync.selection import (
+    clean_text,
+    collect_l0_session_records,
+    format_creature_record,
+    format_work_doc_record,
+    list_tables,
+    load_known_viewer_names,
+    row_val,
+    table_columns,
+)
 from src.modules.utils.time_utils import now_ms
 
-__all__ = ["BackfillRuntime", "StartupHistoryBackfiller"]
+__all__ = ["BackfillRuntime", "StartupHistoryBackfiller", "read_backfill_state"]
 
 logger = get_logger("MaiGOBackfill")
 
 _STATE_VERSION = 2
-_SPEECH_MIN_CHARS = 8
-_MAX_SPEECH_PER_SESSION = 180
-_NOISY_GAME_EVENT_TYPES = frozenset({"chat", "body", "safety", "move", "heartbeat"})
 
 
 @dataclass
@@ -44,77 +49,56 @@ class BackfillRuntime:
     last_error: str = ""
 
 
-def _list_tables(conn: sqlite3.Connection) -> Set[str]:
-    rows = conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-    return {str(r["name"]) for r in rows}
+def read_backfill_state(path: Path) -> Dict[str, Any]:
+    """读取回填断点文件为「已完成 ID 集合」字典；文件缺失或损坏时回空集（全量重扫，服务端幂等去重）。
 
-
-def _table_columns(conn: sqlite3.Connection, table: str) -> Set[str]:
-    return {str(r["name"]) for r in conn.execute(f"PRAGMA table_info([{table}])").fetchall()}
-
-
-def _row_val(row: sqlite3.Row, cols: Set[str], key: str, default: Any = None) -> Any:
-    return row[key] if key in cols else default
-
-
-def _clean_text(raw: Any, *, max_len: int = 360) -> str:
-    compact = " ".join(str(raw or "").split()).strip()
-    if len(compact) <= max_len:
-        return compact
-    return compact[: max_len - 1].rstrip() + "…"
-
-
-def _load_known_viewer_names(conn: sqlite3.Connection, tables: Set[str]) -> List[str]:
-    """加载库内 2 字以上已知观众昵称（含曾用名），用于跨端归档台词前遮名脱敏。"""
-    names: Set[str] = set()
-    if "viewers" in tables:
-        vcols = _table_columns(conn, "viewers")
-        if "user_name" in vcols:
-            for row in conn.execute("SELECT user_name FROM viewers WHERE user_name IS NOT NULL").fetchall():
-                val = str(row["user_name"] or "").strip()
-                if len(val) >= MIN_MASK_NAME_LEN and not is_placeholder_name(val):
-                    names.add(val)
-    if "viewer_names" in tables:
-        ncols = _table_columns(conn, "viewer_names")
-        col = "name" if "name" in ncols else ("user_name" if "user_name" in ncols else "")
-        if col:
-            for row in conn.execute(f"SELECT {col} FROM viewer_names WHERE {col} IS NOT NULL").fetchall():
-                val = str(row[col] or "").strip()
-                if len(val) >= MIN_MASK_NAME_LEN and not is_placeholder_name(val):
-                    names.add(val)
-    return sorted(names, key=len, reverse=True)
-
-
-def _format_work_doc_text(row: sqlite3.Row, cols: Set[str]) -> str:
-    """将 game_work_docs 的笔记、未完待办与钉住规矩拼成可读原件文本。"""
-    parts: List[str] = []
-    notebook = str(_row_val(row, cols, "notebook") or "").strip()
-    if notebook:
-        parts.append(notebook[:2200])
-    raw_todos = str(_row_val(row, cols, "todos") or "").strip()
-    if raw_todos.startswith("["):
-        try:
-            todos = json.loads(raw_todos)
-            open_items = [
-                str(t.get("content") or "").strip()
-                for t in todos
-                if isinstance(t, dict)
-                and str(t.get("status") or "pending").lower() not in ("completed", "done", "cancelled", "canceled")
-                and str(t.get("content") or "").strip()
-            ]
-            if open_items:
-                parts.append("待办：" + "；".join(open_items[:12]))
-        except json.JSONDecodeError:
-            pass
-    raw_rules = str(_row_val(row, cols, "pinned_rules") or "").strip()
-    if raw_rules.startswith("["):
-        try:
-            rules = [str(r).strip() for r in json.loads(raw_rules) if isinstance(r, str) and r.strip()]
-            if rules:
-                parts.append("规矩：" + "；".join(rules[:8]))
-        except json.JSONDecodeError:
-            pass
-    return "\n".join(parts)[:3500]
+    断点文件是"已推给 MaiGO 什么"的本地事实源，除回填器自身续传外，
+    同步内容浏览（``synced_content.py``）也按它枚举已推条目。
+    """
+    empty: Dict[str, Any] = {
+        "state_version": _STATE_VERSION,
+        "completed_sessions": set(),
+        "completed_commitments": set(),
+        "completed_l1_keys": set(),
+        "completed_archive_sessions": set(),
+        "completed_knowledge_sessions": set(),
+        "completed_knowledge_interactions": set(),
+        "completed_social_facts": set(),
+        "completed_world_keys": set(),
+        "updated_at_ms": 0,
+    }
+    if not path.is_file():
+        return empty
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning(f"读取 MaiGO 回填状态失败，将从最近窗口重扫（服务端幂等去重）: {format_exc(exc)}")
+        return empty
+    if not isinstance(data, dict):
+        return empty
+    # v1 旧状态只保留 completed_sessions / completed_commitments，从而自动触发 v2 L0+L2 增量补齐
+    return {
+        "state_version": int(data.get("state_version") or 1),
+        "updated_at_ms": int(data.get("updated_at_ms") or 0),
+        "completed_sessions": {int(x) for x in (data.get("completed_sessions") or ()) if isinstance(x, (int, float))},
+        "completed_commitments": {
+            int(x) for x in (data.get("completed_commitments") or ()) if isinstance(x, (int, float))
+        },
+        "completed_l1_keys": {str(x) for x in (data.get("completed_l1_keys") or ()) if isinstance(x, str)},
+        "completed_archive_sessions": {
+            int(x) for x in (data.get("completed_archive_sessions") or ()) if isinstance(x, (int, float))
+        },
+        "completed_knowledge_sessions": {
+            int(x) for x in (data.get("completed_knowledge_sessions") or ()) if isinstance(x, (int, float))
+        },
+        "completed_knowledge_interactions": {
+            int(x) for x in (data.get("completed_knowledge_interactions") or ()) if isinstance(x, (int, float))
+        },
+        "completed_social_facts": {
+            int(x) for x in (data.get("completed_social_facts") or ()) if isinstance(x, (int, float))
+        },
+        "completed_world_keys": {str(x) for x in (data.get("completed_world_keys") or ()) if isinstance(x, str)},
+    }
 
 
 class StartupHistoryBackfiller:
@@ -182,52 +166,7 @@ class StartupHistoryBackfiller:
         }
 
     def _read_state_sync(self) -> Dict[str, Any]:
-        empty: Dict[str, Any] = {
-            "state_version": _STATE_VERSION,
-            "completed_sessions": set(),
-            "completed_commitments": set(),
-            "completed_l1_keys": set(),
-            "completed_archive_sessions": set(),
-            "completed_knowledge_sessions": set(),
-            "completed_knowledge_interactions": set(),
-            "completed_social_facts": set(),
-            "completed_world_keys": set(),
-            "updated_at_ms": 0,
-        }
-        if not self._state_path.is_file():
-            return empty
-        try:
-            data = json.loads(self._state_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            logger.warning(f"读取 MaiGO 回填状态失败，将从最近窗口重扫（服务端幂等去重）: {format_exc(exc)}")
-            return empty
-        if not isinstance(data, dict):
-            return empty
-        # v1 旧状态只保留 completed_sessions / completed_commitments，从而自动触发 v2 L0+L2 增量补齐
-        return {
-            "state_version": int(data.get("state_version") or 1),
-            "updated_at_ms": int(data.get("updated_at_ms") or 0),
-            "completed_sessions": {
-                int(x) for x in (data.get("completed_sessions") or ()) if isinstance(x, (int, float))
-            },
-            "completed_commitments": {
-                int(x) for x in (data.get("completed_commitments") or ()) if isinstance(x, (int, float))
-            },
-            "completed_l1_keys": {str(x) for x in (data.get("completed_l1_keys") or ()) if isinstance(x, str)},
-            "completed_archive_sessions": {
-                int(x) for x in (data.get("completed_archive_sessions") or ()) if isinstance(x, (int, float))
-            },
-            "completed_knowledge_sessions": {
-                int(x) for x in (data.get("completed_knowledge_sessions") or ()) if isinstance(x, (int, float))
-            },
-            "completed_knowledge_interactions": {
-                int(x) for x in (data.get("completed_knowledge_interactions") or ()) if isinstance(x, (int, float))
-            },
-            "completed_social_facts": {
-                int(x) for x in (data.get("completed_social_facts") or ()) if isinstance(x, (int, float))
-            },
-            "completed_world_keys": {str(x) for x in (data.get("completed_world_keys") or ()) if isinstance(x, str)},
-        }
+        return read_backfill_state(self._state_path)
 
     def _write_state_sync(
         self,
@@ -311,13 +250,13 @@ class StartupHistoryBackfiller:
         pending_sf_ids: List[int] = []
 
         try:
-            tables = _list_tables(conn)
-            viewer_names = _load_known_viewer_names(conn, tables)
+            tables = list_tables(conn)
+            viewer_names = load_known_viewer_names(conn, tables)
 
             # 1. 扫描窗口内全部正式场元数据（排除 rehearsal 彩排场）
             sessions_by_id: Dict[int, Dict[str, Any]] = {}
             if "live_sessions" in tables:
-                scols = _table_columns(conn, "live_sessions")
+                scols = table_columns(conn, "live_sessions")
                 clauses = ["started_at_ms >= ?"] if cutoff_ms > 0 and "started_at_ms" in scols else []
                 params: List[Any] = [cutoff_ms] if clauses else []
                 if "kind" in scols:
@@ -327,15 +266,15 @@ class StartupHistoryBackfiller:
                     sid = int(row["id"])
                     sessions_by_id[sid] = {
                         "id": sid,
-                        "title": _clean_text(_row_val(row, scols, "title"), max_len=200),
-                        "platform": str(_row_val(row, scols, "platform") or "bilibili").strip() or "bilibili",
-                        "started_at_ms": int(_row_val(row, scols, "started_at_ms") or now_val),
+                        "title": clean_text(row_val(row, scols, "title"), max_len=200),
+                        "platform": str(row_val(row, scols, "platform") or "bilibili").strip() or "bilibili",
+                        "started_at_ms": int(row_val(row, scols, "started_at_ms") or now_val),
                         "ended_at_ms": (
-                            int(_row_val(row, scols, "ended_at_ms"))
-                            if _row_val(row, scols, "ended_at_ms") is not None
+                            int(row_val(row, scols, "ended_at_ms"))
+                            if row_val(row, scols, "ended_at_ms") is not None
                             else None
                         ),
-                        "overview": _clean_text(_row_val(row, scols, "overview"), max_len=3600),
+                        "overview": clean_text(row_val(row, scols, "overview"), max_len=3600),
                     }
 
             pending_l1_sids = [sid for sid in sessions_by_id if sid not in done_l1_sids]
@@ -346,13 +285,13 @@ class StartupHistoryBackfiller:
             l1_target = set(pending_l1_sids)
             sids_with_archive: Set[int] = set()
             if l1_target and "archive_lines" in tables:
-                acols = _table_columns(conn, "archive_lines")
+                acols = table_columns(conn, "archive_lines")
                 ph = ",".join("?" for _ in l1_target)
                 for row in conn.execute(
                     f"SELECT * FROM archive_lines WHERE live_session_id IN ({ph})", tuple(l1_target)
                 ):
                     sid = int(row["live_session_id"])
-                    text = _clean_text(_row_val(row, acols, "text"), max_len=360)
+                    text = clean_text(row_val(row, acols, "text"), max_len=360)
                     if not text:
                         continue
                     # 无论该条是否已在上次断点前送达，都标记该场存在档案行，避免重跑时误回退 timeline_summary
@@ -360,9 +299,9 @@ class StartupHistoryBackfiller:
                     idem_key = f"backfill-amaidesu-archive-{int(row['id'])}"
                     if idem_key in done_l1_keys:
                         continue
-                    quote = _clean_text(_row_val(row, acols, "quote"), max_len=1000)
-                    save_id = str(_row_val(row, acols, "save_id") or "").strip() or None
-                    occ_ms = int(_row_val(row, acols, "created_at_ms") or sessions_by_id[sid]["started_at_ms"])
+                    quote = clean_text(row_val(row, acols, "quote"), max_len=1000)
+                    save_id = str(row_val(row, acols, "save_id") or "").strip() or None
+                    occ_ms = int(row_val(row, acols, "created_at_ms") or sessions_by_id[sid]["started_at_ms"])
                     l1_entries.append(
                         (
                             {
@@ -379,7 +318,7 @@ class StartupHistoryBackfiller:
                                 "reaction": "",
                                 "save_id": save_id,
                                 "metadata": {
-                                    "highlight": bool(_row_val(row, acols, "highlight", False)),
+                                    "highlight": bool(row_val(row, acols, "highlight", False)),
                                     "backfill": True,
                                 },
                             },
@@ -389,36 +328,34 @@ class StartupHistoryBackfiller:
                     )
 
             if "commitments" in tables:
-                ccols = _table_columns(conn, "commitments")
+                ccols = table_columns(conn, "commitments")
                 for row in conn.execute("SELECT * FROM commitments").fetchall():
                     cid = int(row["id"])
                     idem_key = f"backfill-amaidesu-commitment-{cid}"
-                    if cid in done_cids or idem_key in done_l1_keys or _row_val(row, ccols, "viewer_id") is not None:
+                    if cid in done_cids or idem_key in done_l1_keys or row_val(row, ccols, "viewer_id") is not None:
                         continue
-                    csid = _row_val(row, ccols, "created_session_id")
+                    csid = row_val(row, ccols, "created_session_id")
                     if csid is not None and int(csid) in done_l1_sids:
                         continue
                     if l1_target and csid is not None and int(csid) not in l1_target:
                         continue
-                    what = _clean_text(_row_val(row, ccols, "what"), max_len=320)
+                    what = clean_text(row_val(row, ccols, "what"), max_len=320)
                     if not what:
                         continue
                     fallback_ts = (
                         sessions_by_id.get(int(csid), {}).get("started_at_ms", now_val) if csid is not None else now_val
                     )
                     occ_ms = int(
-                        _row_val(row, ccols, "updated_at_ms") or _row_val(row, ccols, "created_at_ms") or fallback_ts
+                        row_val(row, ccols, "updated_at_ms") or row_val(row, ccols, "created_at_ms") or fallback_ts
                     )
                     if cutoff_ms > 0 and occ_ms < cutoff_ms:
                         continue
                     pending_cids.append(cid)
-                    status = str(_row_val(row, ccols, "status") or "open").strip().lower()
+                    status = str(row_val(row, ccols, "status") or "open").strip().lower()
                     if status not in ("open", "closed", "void"):
                         status = "open"
-                    quote = _clean_text(
-                        _row_val(row, ccols, "close_quote") or _row_val(row, ccols, "quote"), max_len=1000
-                    )
-                    save_id = str(_row_val(row, ccols, "save_id") or "").strip() or None
+                    quote = clean_text(row_val(row, ccols, "close_quote") or row_val(row, ccols, "quote"), max_len=1000)
+                    save_id = str(row_val(row, ccols, "save_id") or "").strip() or None
                     l1_entries.append(
                         (
                             {
@@ -443,7 +380,7 @@ class StartupHistoryBackfiller:
 
             legacy_sids = sorted(l1_target - sids_with_archive)
             if legacy_sids and "timeline_summary" in tables:
-                tcols = _table_columns(conn, "timeline_summary")
+                tcols = table_columns(conn, "timeline_summary")
                 ph = ",".join("?" for _ in legacy_sids)
                 for row in conn.execute(
                     f"SELECT * FROM timeline_summary WHERE live_session_id IN ({ph})", tuple(legacy_sids)
@@ -452,12 +389,12 @@ class StartupHistoryBackfiller:
                     idem_key = f"backfill-amaidesu-summary-{int(row['id'])}"
                     if idem_key in done_l1_keys:
                         continue
-                    summary = _clean_text(_row_val(row, tcols, "summary"), max_len=360)
+                    summary = clean_text(row_val(row, tcols, "summary"), max_len=360)
                     if not summary:
                         continue
                     occ_ms = int(
-                        _row_val(row, tcols, "end_ms")
-                        or _row_val(row, tcols, "start_ms")
+                        row_val(row, tcols, "end_ms")
+                        or row_val(row, tcols, "start_ms")
                         or sessions_by_id[sid]["started_at_ms"]
                     )
                     l1_entries.append(
@@ -485,123 +422,7 @@ class StartupHistoryBackfiller:
             # 3. 采集 L0 按场次全量细粒度原件书库（overview + archive_lines + game_events + timeline_summary + 遮名台词）
             for sid in pending_arc_sids:
                 meta = sessions_by_id[sid]
-                recs: List[Dict[str, Any]] = []
-                session_save_id: Optional[str] = None
-
-                if "archive_lines" in tables:
-                    acols = _table_columns(conn, "archive_lines")
-                    for row in conn.execute("SELECT * FROM archive_lines WHERE live_session_id = ?", (sid,)).fetchall():
-                        text = _clean_text(_row_val(row, acols, "text"), max_len=400)
-                        if not text:
-                            continue
-                        quote = _clean_text(_row_val(row, acols, "quote"), max_len=1200)
-                        save_id = str(_row_val(row, acols, "save_id") or "").strip() or None
-                        if save_id and not session_save_id:
-                            session_save_id = save_id
-                        recs.append(
-                            {
-                                "idempotency_key": f"backfill-rec-arc-{int(row['id'])}",
-                                "record_type": "archive_line",
-                                "actor_role": "self",
-                                "visibility": "public",
-                                "occurred_at_ms": int(_row_val(row, acols, "created_at_ms") or meta["started_at_ms"]),
-                                "save_id": save_id,
-                                "title": text[:200],
-                                "content": quote or text,
-                                "verbatim": quote,
-                                "metadata": {"highlight": bool(_row_val(row, acols, "highlight", False))},
-                            }
-                        )
-
-                if "game_events" in tables:
-                    gcols = _table_columns(conn, "game_events")
-                    for row in conn.execute(
-                        "SELECT * FROM game_events WHERE live_session_id = ? ORDER BY timestamp_ms ASC", (sid,)
-                    ).fetchall():
-                        etype = str(_row_val(row, gcols, "event_type") or "").strip().lower()
-                        if etype in _NOISY_GAME_EVENT_TYPES:
-                            continue
-                        msg = _clean_text(_row_val(row, gcols, "message"), max_len=800)
-                        if not msg:
-                            continue
-                        game = str(_row_val(row, gcols, "game") or "game").strip()
-                        save_id = str(_row_val(row, gcols, "save_id") or "").strip() or None
-                        if save_id and not session_save_id:
-                            session_save_id = save_id
-                        recs.append(
-                            {
-                                "idempotency_key": f"backfill-rec-ge-{int(row['id'])}",
-                                "record_type": "game_event",
-                                "actor_role": "self",
-                                "visibility": "public",
-                                "occurred_at_ms": int(_row_val(row, gcols, "timestamp_ms") or meta["started_at_ms"]),
-                                "save_id": save_id,
-                                "title": f"{game}:{etype or 'event'}"[:120],
-                                "content": msg,
-                                "verbatim": "",
-                                "metadata": {"game": game, "event_type": etype},
-                            }
-                        )
-
-                if "timeline_summary" in tables:
-                    tcols = _table_columns(conn, "timeline_summary")
-                    for row in conn.execute(
-                        "SELECT * FROM timeline_summary WHERE live_session_id = ? ORDER BY start_ms ASC", (sid,)
-                    ).fetchall():
-                        summary = _clean_text(_row_val(row, tcols, "summary"), max_len=1500)
-                        if not summary:
-                            continue
-                        recs.append(
-                            {
-                                "idempotency_key": f"backfill-rec-tl-{int(row['id'])}",
-                                "record_type": "timeline_chunk",
-                                "actor_role": "system",
-                                "visibility": "public",
-                                "occurred_at_ms": int(
-                                    _row_val(row, tcols, "end_ms")
-                                    or _row_val(row, tcols, "start_ms")
-                                    or meta["started_at_ms"]
-                                ),
-                                "save_id": session_save_id,
-                                "title": "分段实录",
-                                "content": summary,
-                                "verbatim": "",
-                                "metadata": {},
-                            }
-                        )
-
-                if "live_chat" in tables:
-                    lcols = _table_columns(conn, "live_chat")
-                    sim_guard = "AND COALESCE(simulated, 0) = 0" if "simulated" in lcols else ""
-                    drop_guard = "AND dropped_at_ms IS NULL" if "dropped_at_ms" in lcols else ""
-                    sql_chat = (
-                        "SELECT id, timestamp_ms, content FROM live_chat "
-                        f"WHERE live_session_id = ? AND sender_role = 'assistant' {sim_guard} {drop_guard} "
-                        "ORDER BY timestamp_ms ASC"
-                    )
-                    speech_added = 0
-                    for row in conn.execute(sql_chat, (sid,)).fetchall():
-                        if speech_added >= _MAX_SPEECH_PER_SESSION:
-                            break
-                        raw_text = _clean_text(row["content"], max_len=600)
-                        if len(raw_text) < _SPEECH_MIN_CHARS:
-                            continue
-                        masked = mask_names_in_text(raw_text, viewer_names, "某位观众")
-                        recs.append(
-                            {
-                                "idempotency_key": f"backfill-rec-speech-{int(row['id'])}",
-                                "record_type": "speech",
-                                "actor_role": "self",
-                                "visibility": "public",
-                                "occurred_at_ms": int(row["timestamp_ms"] or meta["started_at_ms"]),
-                                "save_id": session_save_id,
-                                "title": "主播原话",
-                                "content": masked,
-                                "verbatim": masked,
-                                "metadata": {},
-                            }
-                        )
-                        speech_added += 1
+                recs, session_save_id = collect_l0_session_records(conn, sid, meta, viewer_names, tables)
 
                 episode_payload = {
                     "branch_id": self._branch_id,
@@ -622,88 +443,57 @@ class StartupHistoryBackfiller:
 
             # 4. 采集世界级游戏工作文档与生物名册写入 L0（按内容更新时刻键去重）
             if "game_work_docs" in tables:
-                wcols = _table_columns(conn, "game_work_docs")
+                wcols = table_columns(conn, "game_work_docs")
                 for row in conn.execute("SELECT * FROM game_work_docs").fetchall():
-                    game = str(_row_val(row, wcols, "game") or "minecraft").strip()
-                    save_id = str(_row_val(row, wcols, "save_id") or "").strip()
-                    updated_ms = int(_row_val(row, wcols, "updated_at_ms") or now_val)
+                    game = str(row_val(row, wcols, "game") or "minecraft").strip()
+                    save_id = str(row_val(row, wcols, "save_id") or "").strip()
+                    updated_ms = int(row_val(row, wcols, "updated_at_ms") or now_val)
                     wkey = f"workdoc:{game}:{save_id}:{updated_ms}"
                     if not save_id or wkey in done_world_keys:
                         continue
-                    body = _format_work_doc_text(row, wcols)
-                    if not body:
+                    record = format_work_doc_record(row, wcols, game=game, save_id=save_id, updated_ms=updated_ms)
+                    if record is None:
                         continue
-                    save_name = _clean_text(_row_val(row, wcols, "save_name"), max_len=80) or save_id
                     world_keys.append(wkey)
-                    world_records.append(
-                        {
-                            "idempotency_key": f"backfill-{wkey}",
-                            "record_type": "work_doc",
-                            "actor_role": "self",
-                            "visibility": "public",
-                            "occurred_at_ms": updated_ms,
-                            "save_id": save_id,
-                            "title": f"存档工作笔记（{save_name}）"[:200],
-                            "content": body,
-                            "verbatim": "",
-                            "metadata": {"game": game},
-                        }
-                    )
+                    world_records.append(record)
 
             if "game_creatures" in tables:
-                cr_cols = _table_columns(conn, "game_creatures")
+                cr_cols = table_columns(conn, "game_creatures")
                 for row in conn.execute("SELECT * FROM game_creatures").fetchall():
-                    game = str(_row_val(row, cr_cols, "game") or "minecraft").strip()
-                    w_id = str(_row_val(row, cr_cols, "world_key") or "").strip()
-                    c_key = str(_row_val(row, cr_cols, "creature_key") or "").strip()
-                    updated_ms = int(_row_val(row, cr_cols, "updated_at_ms") or now_val)
+                    game = str(row_val(row, cr_cols, "game") or "minecraft").strip()
+                    w_id = str(row_val(row, cr_cols, "world_key") or "").strip()
+                    c_key = str(row_val(row, cr_cols, "creature_key") or "").strip()
+                    updated_ms = int(row_val(row, cr_cols, "updated_at_ms") or now_val)
                     mark = f"creature:{game}:{w_id}:{c_key}:{updated_ms}"
                     if not c_key or mark in done_world_keys:
                         continue
-                    nickname = _clean_text(_row_val(row, cr_cols, "nickname"), max_len=60)
-                    name = _clean_text(_row_val(row, cr_cols, "name"), max_len=60)
-                    kind = _clean_text(_row_val(row, cr_cols, "kind") or _row_val(row, cr_cols, "type"), max_len=40)
-                    label = nickname or name or kind
-                    if not label:
-                        continue
-                    died_ms = _row_val(row, cr_cols, "died_ms")
-                    death_note = _clean_text(_row_val(row, cr_cols, "death_note"), max_len=160)
-                    status_str = f"已去世（{death_note or '已阵亡'}）" if died_ms else "存活同伴"
-                    world_keys.append(mark)
-                    world_records.append(
-                        {
-                            "idempotency_key": f"backfill-{mark}",
-                            "record_type": "creature",
-                            "actor_role": "self",
-                            "visibility": "public",
-                            "occurred_at_ms": updated_ms,
-                            "save_id": w_id or None,
-                            "title": f"同伴名册：{label}"[:200],
-                            "content": f"{label}（种类：{kind or '生物'}，状态：{status_str}）",
-                            "verbatim": "",
-                            "metadata": {"game": game, "died": bool(died_ms)},
-                        }
+                    record = format_creature_record(
+                        row, cr_cols, game=game, world_key=w_id, creature_key=c_key, updated_ms=updated_ms
                     )
+                    if record is None:
+                        continue
+                    world_keys.append(mark)
+                    world_records.append(record)
 
             # 采集 L2 实体与关系图谱（game_social_facts 现行行 + 非遗忘玩家真实互动）
             if "game_social_facts" in tables:
-                fcols = _table_columns(conn, "game_social_facts")
+                fcols = table_columns(conn, "game_social_facts")
                 for row in conn.execute("SELECT * FROM game_social_facts WHERE status = 'active'").fetchall():
                     fid = int(row["id"])
                     if fid in done_sf_ids:
                         continue
-                    text = _clean_text(_row_val(row, fcols, "text"), max_len=800)
+                    text = clean_text(row_val(row, fcols, "text"), max_len=800)
                     if not text:
                         continue
-                    game = str(_row_val(row, fcols, "game") or "minecraft").strip()
-                    save_id = str(_row_val(row, fcols, "save_id") or "").strip() or None
-                    save_name = _clean_text(_row_val(row, fcols, "save_name"), max_len=80) or save_id or game
-                    fkind = str(_row_val(row, fcols, "kind") or "social_fact").strip()
-                    quote = _clean_text(_row_val(row, fcols, "quote"), max_len=600)
+                    game = str(row_val(row, fcols, "game") or "minecraft").strip()
+                    save_id = str(row_val(row, fcols, "save_id") or "").strip() or None
+                    save_name = clean_text(row_val(row, fcols, "save_name"), max_len=80) or save_id or game
+                    fkind = str(row_val(row, fcols, "kind") or "social_fact").strip()
+                    quote = clean_text(row_val(row, fcols, "quote"), max_len=600)
                     upd_ms = int(
-                        _row_val(row, fcols, "updated_at_ms") or _row_val(row, fcols, "created_at_ms") or now_val
+                        row_val(row, fcols, "updated_at_ms") or row_val(row, fcols, "created_at_ms") or now_val
                     )
-                    csid = _row_val(row, fcols, "updated_session_id") or _row_val(row, fcols, "created_session_id")
+                    csid = row_val(row, fcols, "updated_session_id") or row_val(row, fcols, "created_session_id")
                     pending_sf_ids.append(fid)
                     knowledge_entries.append(
                         (
@@ -734,8 +524,8 @@ class StartupHistoryBackfiller:
 
             kg_target = set(pending_kg_sids)
             if kg_target and "game_player_interactions" in tables and "game_players" in tables:
-                icols = _table_columns(conn, "game_player_interactions")
-                pcols = _table_columns(conn, "game_players")
+                icols = table_columns(conn, "game_player_interactions")
+                pcols = table_columns(conn, "game_players")
                 ph = ",".join("?" for _ in kg_target)
                 forget_guard = "AND p.forget_requested_at_ms IS NULL" if "forget_requested_at_ms" in pcols else ""
                 sql = (
@@ -748,13 +538,13 @@ class StartupHistoryBackfiller:
                     if inter_id in done_kg_inter_ids:
                         continue
                     sid = int(row["live_session_id"])
-                    name = _clean_text(row["p_name"] or "玩家", max_len=48)
+                    name = clean_text(row["p_name"] or "玩家", max_len=48)
                     uuid_str = str(row["p_uuid"] or "").strip()
                     game = str(row["p_game"] or "minecraft").strip() or "minecraft"
-                    kind = str(_row_val(row, icols, "kind") or "interaction").strip()
-                    fact_text = format_interaction_fact(name, kind, _row_val(row, icols, "fact"))
-                    occ_ms = int(_row_val(row, icols, "at_ms") or sessions_by_id[sid]["started_at_ms"])
-                    save_id = str(_row_val(row, icols, "save_id") or "").strip() or None
+                    kind = str(row_val(row, icols, "kind") or "interaction").strip()
+                    fact_text = format_interaction_fact(name, kind, row_val(row, icols, "fact"))
+                    occ_ms = int(row_val(row, icols, "at_ms") or sessions_by_id[sid]["started_at_ms"])
+                    save_id = str(row_val(row, icols, "save_id") or "").strip() or None
                     knowledge_entries.append(
                         (
                             {

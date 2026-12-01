@@ -90,9 +90,13 @@ from src.modules.maibot_sync import (
     StorageTranscriptSource,
 )
 from src.modules.maigo_sync import (
+    CheckinSentLog,
     HttpMaiGOClient,
     MaiGOBridge,
     MaiGOSyncConfigSchema,
+    MaigoSyncContentService,
+    ReceivedItemLog,
+    SyncedContentReader,
 )
 from src.modules.storage.bootstrap import build_database, build_privacy_and_retention
 from src.modules.prompts import get_prompt_manager
@@ -674,8 +678,22 @@ async def _assemble_app_components(
     maibot_sync_reporter = _build_maibot_sync_reporter(event_bus, config, database=database)
     state["maibot_sync_reporter"] = maibot_sync_reporter
     # --- 跨端记忆与生活流交换（[maigo_sync]）---
-    maigo_bridge = _build_maigo_bridge(event_bus, config, database=database)
+    maigo_checkin_sent_log, maigo_received_log = _build_maigo_sync_logs(database=database)
+    maigo_bridge = _build_maigo_bridge(
+        event_bus,
+        config,
+        database=database,
+        checkin_sent_log=maigo_checkin_sent_log,
+        received_log=maigo_received_log,
+    )
     state["maigo_bridge"] = maigo_bridge
+    # 同步内容读取服务（「Maigo 同步」页内容页签）：出账按回填断点枚举、签入/接收按
+    # 旁路留档读取；与桥是否装配无关——关掉同步后仍可浏览留档上线期间的内容
+    maigo_content = _build_maigo_content(
+        database=database,
+        checkin_sent_log=maigo_checkin_sent_log,
+        received_log=maigo_received_log,
+    )
 
     # --- 直播切片（[clipping]）：AI 选段 + ffmpeg 切割（enabled 且配了录播目录才订阅下播事件）---
     clipping_service = _build_clipping_service(
@@ -1248,6 +1266,8 @@ async def _assemble_app_components(
             database=database,
             # MaiGO 跨端记忆同步桥：控制台同步页与健康墙的数据源
             maigo_bridge=maigo_bridge,
+            # 同步内容读取服务：「Maigo 同步」页内容页签的出账/签入/接收留档数据源
+            maigo_content=maigo_content,
             # 观众画像仓储：/api/v1/memory/* 管理接口与主播 Agent 共用同一张表
             # 观众身份人工处理：待确认页、合并与取消关联
             viewer_identity_repo=database.viewer_identity,
@@ -1445,9 +1465,22 @@ def _build_maibot_sync_reporter(
     return reporter
 
 
-# 下播签入失败待补推队列及首次回填状态文件名（放在库文件旁）
+# 下播签入失败待补推队列、签入成功留档、接收内容留档与回填断点文件名（放在库文件旁）
 _MAIGO_PENDING_CHECKIN_LOG = "maigo_checkin_pending.jsonl"
+_MAIGO_CHECKIN_SENT_LOG = "maigo_checkin_sent.jsonl"
+_MAIGO_RECEIVED_LOG = "maigo_received.jsonl"
 _MAIGO_BACKFILL_STATE_FILE = "maigo_backfill_state.json"
+
+
+def _build_maigo_sync_logs(
+    *,
+    database: Optional[SQLiteDatabase] = None,
+) -> tuple[CheckinSentLog, ReceivedItemLog]:
+    """创建签入留档与接收留档（与库文件同目录）；库缺席时给未启用实例（零 I/O）。"""
+    db_file = Path(database.db_path) if database is not None else None
+    checkin_sent_log = CheckinSentLog(db_file.with_name(_MAIGO_CHECKIN_SENT_LOG) if db_file is not None else None)
+    received_log = ReceivedItemLog(db_file.with_name(_MAIGO_RECEIVED_LOG) if db_file is not None else None)
+    return checkin_sent_log, received_log
 
 
 def _build_maigo_bridge(
@@ -1455,6 +1488,8 @@ def _build_maigo_bridge(
     config: Dict[str, Any],
     *,
     database: Optional[SQLiteDatabase] = None,
+    checkin_sent_log: Optional[CheckinSentLog] = None,
+    received_log: Optional[ReceivedItemLog] = None,
 ) -> Optional[MaiGOBridge]:
     """按 ``[maigo_sync]`` 装配跨端记忆同步桥；未启用或未配服务端地址时不装配。"""
     raw = config.get("maigo_sync", {}) if isinstance(config, dict) else {}
@@ -1482,6 +1517,8 @@ def _build_maigo_bridge(
         inject_topic_cards=sync_config.inject_topic_cards,
         inject_person_cues=sync_config.inject_person_cues,
         pending_log_path=pending_path,
+        checkin_sent_log=checkin_sent_log,
+        received_log=received_log,
         backfill_db_path=db_file,
         backfill_state_path=backfill_state_path,
         backfill_on_startup=sync_config.backfill_on_startup,
@@ -1490,6 +1527,26 @@ def _build_maigo_bridge(
     bridge.setup()
     logger.info(f"MaiGO 跨端记忆同步桥已接线: branch={sync_config.branch_id} -> {sync_config.url}")
     return bridge
+
+
+def _build_maigo_content(
+    *,
+    database: Optional[SQLiteDatabase] = None,
+    checkin_sent_log: Optional[CheckinSentLog] = None,
+    received_log: Optional[ReceivedItemLog] = None,
+) -> Optional[MaigoSyncContentService]:
+    """装配同步内容读取服务；缺库时 None（端点按 available=false 降级）。"""
+    if database is None:
+        return None
+    db_file = Path(database.db_path)
+    return MaigoSyncContentService(
+        reader=SyncedContentReader(
+            db_path=db_file,
+            state_path=db_file.with_name(_MAIGO_BACKFILL_STATE_FILE),
+        ),
+        checkin_sent_log=checkin_sent_log or CheckinSentLog(None),
+        received_log=received_log or ReceivedItemLog(None),
+    )
 
 
 def _build_clipping_service(
@@ -1707,6 +1764,7 @@ async def _start_dashboard(
     sim_repo=None,
     clipping_service=None,
     maigo_bridge: Optional[MaiGOBridge] = None,
+    maigo_content: Optional[MaigoSyncContentService] = None,
     database=None,
     instance_lock: Optional[SingleInstanceLock] = None,
 ):
@@ -1763,6 +1821,8 @@ async def _start_dashboard(
             clipping_factory=_assemble_clipping,
             # MaiGO 跨端记忆同步桥（「Maigo 同步」页与健康墙 maigo 域的数据源；未启用为 None）
             maigo_bridge=maigo_bridge,
+            # 同步内容读取服务（「Maigo 同步」页内容页签的数据源；未装配为 None）
+            maigo_content=maigo_content,
             prompt_manager=get_prompt_manager(),
             log_streamer=log_streamer,
             simulator_service=simulator_service,

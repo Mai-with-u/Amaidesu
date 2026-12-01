@@ -19,215 +19,20 @@ from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload
 from src.modules.events.payloads.rundown import RundownChangedPayload
 from src.modules.maigo_sync import (
+    CheckinSentLog,
     HttpMaiGOClient,
     MaiGOBridge,
     MaiGORejected,
     MaiGOSyncConfigSchema,
+    ReceivedItemLog,
 )
+from tests.modules.maigo_sync.fakes import StubMaiGOClient
 from src.modules.maigo_sync import backfill as maigo_backfill_mod
 from src.modules.maigo_sync import bridge as maigo_bridge_mod
 from src.modules.maigo_sync.backfill import StartupHistoryBackfiller
 from src.modules.maigo_sync.pending_log import CachedPromiseEntry, format_brief_extension
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.types.session_kind import SESSION_KIND_LIVE, SESSION_KIND_REHEARSAL
-
-
-class _StubMaiGOClient:
-    """实现 MaiGOClient 协议的内存替身，支持预设响应与故障注入。"""
-
-    def __init__(self, checkout_response: Optional[Dict[str, Any]] = None) -> None:
-        self.checkout_response = checkout_response or {
-            "checkout_id": "chk-101",
-            "brief_etag": "etag-v1",
-            "stable_brief": "# 麦麦的今日生活（截至目前）\n- 下午：在B站刷到用粘土捏鱼的视频并留言夸手艺逼真。",
-            "live_context": "",
-            "open_promises": [
-                {
-                    "id": 9,
-                    "anchor_type": "promise",
-                    "content": "今晚直播在 MC 里建一座新灯塔",
-                    "status": "open",
-                    "source_branch": "maibot",
-                    "save_id": "save-ocean-1",
-                }
-            ],
-            "topic_cards": [
-                {
-                    "id": 21,
-                    "title": "粘土手工甲鱼视频",
-                    "summary": "下午刷到粘土手工视频并留过评",
-                    "reaction": "想顺便聊聊自己以前手工翻车",
-                    "source_branch": "bilibili_ops",
-                    "consumed_branches": ["maibot"],
-                    "transition_hint": "（群里提过一嘴）",
-                }
-            ],
-            "person_directory": [
-                {
-                    "person_id": 7,
-                    "platform": "bilibili",
-                    "external_id": "20002",
-                    "display_name": "老熟人甲",
-                    "prompt_hint": "老熟人甲：在群里聊过下午的手工视频，刚在游戏里见过。",
-                },
-                {
-                    "person_id": 7,
-                    "platform": "minecraft",
-                    "external_id": "00000000-0000-0000-0000-000000000001",
-                    "display_name": "老熟人甲",
-                    "prompt_hint": "老熟人甲：在群里聊过下午的手工视频，也是B站同一位好友。",
-                },
-            ],
-            "save_brief": "save-ocean-1：今天群里聊过沿海建灯塔计划。",
-        }
-        self.checkouts: List[Dict[str, Any]] = []
-        self.heartbeats: List[Tuple[str, Dict[str, Any]]] = []
-        self.checkins: List[Tuple[str, Dict[str, Any]]] = []
-        self.posted_batches: List[List[Dict[str, Any]]] = []
-        self.archive_batches: List[Dict[str, Any]] = []
-        self.knowledge_batches: List[Dict[str, Any]] = []
-        self.recall_calls: List[Dict[str, Any]] = []
-        self.recall_response: Dict[str, Any] = {"ok": True, "text": "", "strong_hit": False, "hits": []}
-        self.pending_signals: List[Dict[str, Any]] = []
-        self.signal_patches: List[Tuple[str, int, Dict[str, Any]]] = []
-        self.posted_signals: List[Tuple[str, Dict[str, Any]]] = []
-        self.context_response: Dict[str, Any] = {"live_context": "群里刚聊了新建筑计划"}
-        self.fail_checkout: Optional[Exception] = None
-        self.fail_heartbeat: Optional[Exception] = None
-        self.fail_checkin_times: int = 0
-        self.fail_post_after: Optional[int] = None
-        self.fail_post_error: Optional[Exception] = None
-        self.fail_archive_error: Optional[Exception] = None
-        self.fail_world_archive_after: Optional[int] = None
-        self.fail_world_archive_error: Optional[Exception] = None
-        self.fail_knowledge_after: Optional[int] = None
-        self.fail_knowledge_error: Optional[Exception] = None
-        self._world_archive_count: int = 0
-        self.checkin_error: Exception = RuntimeError("MaiGO 离线")
-        self.base_url: str = ""
-        self.branches_response: Dict[str, Any] = {"branches": [], "recent_sessions": []}
-        self.closed = False
-
-    async def checkout(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        self.checkouts.append(dict(payload))
-        if self.fail_checkout is not None:
-            raise self.fail_checkout
-        return dict(self.checkout_response)
-
-    async def heartbeat(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        self.heartbeats.append((checkout_id, dict(payload)))
-        if self.fail_heartbeat is not None:
-            raise self.fail_heartbeat
-        after_id = int(payload.get("last_signal_id") or 0)
-        pending = [dict(s) for s in self.pending_signals if int(s.get("id") or 0) > after_id]
-        return {
-            "ok": True,
-            "checkout_id": checkout_id,
-            "consumed_count": len(payload.get("consumed_seed_ids") or []),
-            "pending_signals": pending,
-        }
-
-    async def list_signals(
-        self,
-        checkout_id: str,
-        *,
-        direction: str = "to_live",
-        after_id: int = 0,
-        statuses: str = "pending,delivered",
-    ) -> Dict[str, Any]:
-        del direction, statuses
-        return {
-            "ok": True,
-            "checkout_id": checkout_id,
-            "signals": [dict(s) for s in self.pending_signals if int(s.get("id") or 0) > int(after_id)],
-        }
-
-    async def patch_signal(self, checkout_id: str, signal_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
-        self.signal_patches.append((checkout_id, int(signal_id), dict(payload)))
-        return {"id": int(signal_id), "checkout_id": checkout_id, **payload}
-
-    async def post_signal(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        self.posted_signals.append((checkout_id, dict(payload)))
-        return {"ok": True, "signal": {"id": 500 + len(self.posted_signals)}}
-
-    async def get_context(
-        self,
-        *,
-        branch_id: str,
-        target_visibility: str = "public",
-        timeout_ms: Optional[int] = None,
-    ) -> Dict[str, Any]:
-        del branch_id, target_visibility, timeout_ms
-        return dict(self.context_response)
-
-    async def checkin(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        self.checkins.append((checkout_id, dict(payload)))
-        if self.fail_checkin_times > 0:
-            self.fail_checkin_times -= 1
-            raise self.checkin_error
-        return {"ok": True, "checkout_id": checkout_id}
-
-    async def consume_topic(self, topic_id: int, *, branch_id: str) -> Dict[str, Any]:
-        return {"ok": True, "topic_id": topic_id, "branch_id": branch_id}
-
-    async def post_events(self, events: List[Dict[str, Any]]) -> Dict[str, Any]:
-        if self.fail_post_after is not None and len(self.posted_batches) >= self.fail_post_after:
-            raise self.fail_post_error or ConnectionError("MaiGO 暂不可达")
-        self.posted_batches.append([dict(item) for item in events])
-        return {"ok": True, "accepted": len(events), "deduplicated": 0}
-
-    async def ingest_archive(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        if payload.get("episode") is not None and self.fail_archive_error is not None:
-            raise self.fail_archive_error
-        is_world_batch = payload.get("episode") is None and "external_episode_id" not in payload
-        if is_world_batch:
-            if self.fail_world_archive_after is not None and self._world_archive_count >= self.fail_world_archive_after:
-                raise self.fail_world_archive_error or TimeoutError()
-            if self.fail_world_archive_after is None and self.fail_world_archive_error is not None:
-                raise self.fail_world_archive_error
-            self._world_archive_count += 1
-        self.archive_batches.append(dict(payload))
-        return {"ok": True, "accepted": len(payload.get("records") or [])}
-
-    async def ingest_knowledge(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        if self.fail_knowledge_after is not None and len(self.knowledge_batches) >= self.fail_knowledge_after:
-            raise self.fail_knowledge_error or TimeoutError()
-        if self.fail_knowledge_after is None and self.fail_knowledge_error is not None:
-            raise self.fail_knowledge_error
-        self.knowledge_batches.append(dict(payload))
-        return {"ok": True, "relations_accepted": len(payload.get("relations") or [])}
-
-    async def recall(
-        self,
-        *,
-        query: str,
-        days: int = 30,
-        limit: int = 3,
-        target_visibility: str = "public",
-        branch_id: str = "",
-        high_confidence_only: bool = True,
-        include_structured: bool = True,
-        timeout_ms: Optional[int] = None,
-    ) -> Dict[str, Any]:
-        self.recall_calls.append(
-            {
-                "query": query,
-                "days": days,
-                "limit": limit,
-                "target_visibility": target_visibility,
-                "branch_id": branch_id,
-                "high_confidence_only": high_confidence_only,
-                "include_structured": include_structured,
-                "timeout_ms": timeout_ms,
-            }
-        )
-        return dict(self.recall_response)
-
-    async def list_branches(self) -> Dict[str, Any]:
-        return dict(self.branches_response)
-
-    async def close(self) -> None:
-        self.closed = True
 
 
 def test_config_schema_and_infra_section_order() -> None:
@@ -285,7 +90,7 @@ async def test_http_client_requests_and_4xx_rejection() -> None:
 
 async def test_checkout_cache_rehearsal_skip_and_heartbeat_consumption() -> None:
     bus = EventBus()
-    client = _StubMaiGOClient()
+    client = StubMaiGOClient()
     bridge = MaiGOBridge(event_bus=bus, client=client, heartbeat_interval_ms=60_000, retry_delays_ms=())
     bridge.setup()
     try:
@@ -423,7 +228,7 @@ async def test_push_settled_session_filters_forgetting_players_and_replays_pendi
         await db.sessions.close_live_session(live_session_id=sid, ended_at_ms=1_020_000)
 
         bus = EventBus()
-        client = _StubMaiGOClient()
+        client = StubMaiGOClient()
         # 前 2 次 checkin 故意抛异常触发持久化待补推队列
         client.fail_checkin_times = 2
         bridge = MaiGOBridge(
@@ -483,7 +288,7 @@ async def test_push_settled_session_filters_forgetting_players_and_replays_pendi
 
 async def test_offline_degrades_gracefully_without_exceptions(tmp_path: Path) -> None:
     bus = EventBus()
-    client = _StubMaiGOClient()
+    client = StubMaiGOClient()
     client.fail_checkout = ConnectionError("connection refused")
     bridge = MaiGOBridge(event_bus=bus, client=client, retry_delays_ms=())
     bridge.setup()
@@ -651,7 +456,7 @@ async def test_startup_backfill_high_signal_idempotent_and_resumable(tmp_path: P
         await db.close()
 
     bus = EventBus()
-    client = _StubMaiGOClient()
+    client = StubMaiGOClient()
     client.fail_post_after = 0
     bridge = MaiGOBridge(
         event_bus=bus,
@@ -757,7 +562,7 @@ async def test_startup_backfill_chunked_archive_binds_external_episode_id(tmp_pa
     finally:
         await db.close()
 
-    client = _StubMaiGOClient()
+    client = StubMaiGOClient()
     backfiller = StartupHistoryBackfiller(
         db_path=db_file,
         state_path=state_file,
@@ -804,7 +609,7 @@ async def test_bridge_exception_warnings_include_class_name_without_trailing_col
     monkeypatch.setattr(maigo_bridge_mod.logger, "warning", _capture_warning)
 
     bus = EventBus()
-    client = _StubMaiGOClient()
+    client = StubMaiGOClient()
     pending_path = tmp_path / "pending.jsonl"
     bridge = MaiGOBridge(
         event_bus=bus,
@@ -955,7 +760,7 @@ async def test_bridge_filters_self_branch_promises_in_brief_but_retains_anchor_f
         await db.commitments.close_commitment(commitment_id=cid, close_quote="整理完了", updated_at_ms=2_010_000)
 
         bus = EventBus()
-        client = _StubMaiGOClient(
+        client = StubMaiGOClient(
             checkout_response={
                 "checkout_id": "chk-self-echo",
                 "brief_etag": "etag-self",
@@ -1058,7 +863,7 @@ async def test_backfill_exception_warnings_include_class_name_without_trailing_c
 
     monkeypatch.setattr(maigo_backfill_mod.logger, "warning", _capture_warning)
 
-    client = _StubMaiGOClient()
+    client = StubMaiGOClient()
     backfiller = StartupHistoryBackfiller(
         db_path=db_file,
         state_path=state_file,
@@ -1116,7 +921,7 @@ async def test_realtime_signals_live_activity_and_maigo_tool_provider() -> None:
 
     now_val = 1_800_100_000_000
     bus = EventBus()
-    client = _StubMaiGOClient()
+    client = StubMaiGOClient()
     bridge = MaiGOBridge(
         event_bus=bus,
         client=client,
@@ -1390,7 +1195,7 @@ async def test_backfill_l2_persists_cursor_per_batch_and_resumes_remaining_only(
     finally:
         await db.close()
 
-    client = _StubMaiGOClient()
+    client = StubMaiGOClient()
     # 第 1 批（2 条社交事实）成功，第 2 批（前 2 条互动）超时失败
     client.fail_knowledge_after = 1
     client.fail_knowledge_error = TimeoutError()
@@ -1487,7 +1292,7 @@ async def test_backfill_l1_and_world_records_persist_cursor_per_batch(tmp_path: 
     finally:
         await db.close()
 
-    client = _StubMaiGOClient()
+    client = StubMaiGOClient()
     # 1) L1 第 1 批（2 条）成功，第 2 批（1 条）失败
     client.fail_post_after = 1
     client.fail_post_error = TimeoutError()
@@ -1538,7 +1343,7 @@ async def test_observation_snapshot_pending_checkins_and_remote_overview(tmp_pat
     """观测面接缝：快照反映签出/话头/便条/心跳状态，待补推记录带失败上下文，分支查询可透传。"""
     pending_path = tmp_path / "maigo_checkin_pending.jsonl"
     bus = EventBus()
-    client = _StubMaiGOClient()
+    client = StubMaiGOClient()
     bridge = MaiGOBridge(
         event_bus=bus,
         client=client,
@@ -1668,7 +1473,7 @@ async def test_remote_overview_degrades_without_branch_support() -> None:
 
 async def test_backfill_runtime_snapshot_and_completed_counts(tmp_path: Path) -> None:
     """回填观测：运行态收尾干净、总量与断点计数可见；无待送内容时同样正常收尾。"""
-    client = _StubMaiGOClient()
+    client = StubMaiGOClient()
     # 库文件不存在：collect 扫不到待送内容，走完整收尾分支
     idle_backfiller = StartupHistoryBackfiller(
         db_path=tmp_path / "missing.db",
@@ -1752,7 +1557,7 @@ async def test_photo_buffer_ttl_dedup_upload_and_idea_signal_isolation() -> None
     pid2 = buf.stash(png_bytes, summary="仓库箱子界面", saved_path="/tmp/photo-2.png")
     assert pid2 == "photo_2"
 
-    class _PhotoClient(_StubMaiGOClient):
+    class _PhotoClient(StubMaiGOClient):
         def __init__(self) -> None:
             super().__init__()
             self.uploaded: List[Tuple[bytes, str]] = []
@@ -1854,3 +1659,78 @@ async def test_photo_buffer_ttl_dedup_upload_and_idea_signal_isolation() -> None
         assert "过期" in (expired_res.error_message or "")
     finally:
         await bridge.stop()
+
+
+async def test_bridge_journals_checkout_signals_topic_used_and_sent_checkin(tmp_path: Path) -> None:
+    """桥接器在签出/收便条/选话头/签入成功四个动作点写观测留档；签入失败不写签入留档。"""
+    bus = EventBus()
+    client = StubMaiGOClient()
+    sent_log = CheckinSentLog(tmp_path / "sent.jsonl")
+    received_log = ReceivedItemLog(tmp_path / "received.jsonl")
+    bridge = MaiGOBridge(
+        event_bus=bus,
+        client=client,
+        retry_delays_ms=(),
+        heartbeat_interval_ms=60_000,
+        checkin_sent_log=sent_log,
+        received_log=received_log,
+    )
+    bridge.setup()
+    try:
+        # 开播签出 → checkout_brief 留档（简报/话头卡/承诺随行）
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=91, kind=SESSION_KIND_LIVE, title="留档场", started_at_ms=1_000),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        received = received_log.read_all()
+        assert received[0]["kind"] == "checkout_brief" and received[0]["live_session_id"] == 91
+        assert received[0]["topic_cards"][0]["title"] == "粘土手工甲鱼视频"
+
+        # 选用跨端话头 → topic_used 留档
+        bridge.mark_card_used(-21)
+        received = received_log.read_all()
+        assert received[-1]["kind"] == "topic_used" and received[-1]["title"] == "粘土手工甲鱼视频"
+
+        # 心跳拉到跨端便条 → signal 留档
+        client.pending_signals = [
+            {"id": 12, "kind": "action", "requester": "憧憬少", "content": "帮我带杯水", "status": "pending"}
+        ]
+        assert await bridge.flush_heartbeat() is True
+        received = received_log.read_all()
+        assert any(r["kind"] == "signal" and r["content"] == "帮我带杯水" for r in received)
+
+        # 签入成功 → 留档当次实际载荷
+        assert await bridge.push_settled_session(91) is True
+        (sent,) = sent_log.read_all()
+        assert sent["live_session_id"] == 91 and sent["payload"]["discarded"] is False
+    finally:
+        await bridge.stop()
+
+    # 第二座桥：签入持续失败 → 只落待补推队列，不写签入留档
+    bus2 = EventBus()
+    client2 = StubMaiGOClient()
+    client2.fail_checkin_times = 99
+    sent_log2 = CheckinSentLog(tmp_path / "sent2.jsonl")
+    bridge2 = MaiGOBridge(
+        event_bus=bus2,
+        client=client2,
+        retry_delays_ms=(),
+        heartbeat_interval_ms=60_000,
+        checkin_sent_log=sent_log2,
+        pending_log_path=tmp_path / "pending.jsonl",
+    )
+    bridge2.setup()
+    try:
+        await bus2.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=92, kind=SESSION_KIND_LIVE, title="失败场", started_at_ms=2_000),
+            source="test",
+        )
+        await bus2.wait_until_drained()
+        assert await bridge2.push_settled_session(92) is False
+        assert sent_log2.read_all() == []
+        assert (tmp_path / "pending.jsonl").is_file()  # 欠账照旧落盘
+    finally:
+        await bridge2.stop()

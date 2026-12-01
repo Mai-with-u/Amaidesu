@@ -26,245 +26,289 @@
       show-icon
     />
 
-    <template v-if="status?.assembled">
-      <!-- 接入分支：MaiGO 服务端视角的各端在线态（查询失败时整卡显示原因） -->
-      <section class="table-card">
-        <div class="section-head">
-          <h2>接入分支</h2>
-          <span class="count-hint">MaiGO 视角的各端在线状态</span>
-        </div>
-        <div v-if="remote?.ok" class="branch-row">
-          <div
-            v-for="branch in remote.branches"
-            :key="branch.branch_id"
-            class="branch-chip"
-            :class="branch.status === 'online' ? 'is-online' : 'is-offline'"
-          >
-            <span class="dot" aria-hidden="true" />
-            <div class="branch-main">
-              <span class="branch-id">{{ branch.branch_id }}</span>
-              <span class="branch-sub">
-                {{ branch.status === 'online' ? '在线' : branch.status || '离线' }}
-                · {{ relativeAge(branch.last_seen_ms) }}活跃<template v-if="branch.mode">
-                  · {{ branch.mode }}</template
-                >
-              </span>
+    <el-tabs v-model="activeTab" class="maigo-tabs">
+      <el-tab-pane label="同步账目" name="ledger">
+        <template v-if="status?.assembled">
+          <!-- 接入分支：MaiGO 服务端视角的各端在线态（查询失败时整卡显示原因） -->
+          <section class="table-card">
+            <div class="section-head">
+              <h2>接入分支</h2>
+              <span class="count-hint">MaiGO 视角的各端在线状态</span>
             </div>
-          </div>
-          <p v-if="!remote.branches.length" class="empty-line">MaiGO 尚未记录任何接入分支</p>
-        </div>
-        <p v-else class="offline-note">
-          <span class="dot is-offline" aria-hidden="true" />
-          {{ remote?.error || '尚未查询到 MaiGO 服务端状态' }}
-        </p>
-        <ul v-if="remote?.recent_sessions.length" class="recent-sessions">
-          <li
-            v-for="item in remote.recent_sessions"
-            :key="`${item.branch_id}-${item.external_session_id}`"
-          >
-            <span class="recent-branch">{{ item.branch_id }}</span>
-            <span class="recent-title">{{ item.title || '（无标题）' }}</span>
-            <el-tag size="small" :type="item.active ? 'success' : 'info'" effect="plain">
-              {{ item.active ? '签出中' : '已签入' }}
-            </el-tag>
-            <span class="count-hint"
-              >签出 {{ relativeAge(item.started_at_ms) }} · 心跳
-              {{ relativeAge(item.last_heartbeat_ms) }}</span
-            >
-          </li>
-        </ul>
-      </section>
-
-      <!-- 本场同步：签出生命周期 + 关键量 + 跨端便条池 -->
-      <section class="table-card">
-        <div class="section-head">
-          <h2>本场同步</h2>
-          <span v-if="status.live && status.started_at_ms" class="count-hint">
-            已开播 {{ relativeAge(status.started_at_ms) }}
-          </span>
-        </div>
-        <template v-if="status.live">
-          <ol class="lifecycle" aria-label="签出生命周期：签出、心跳、签入">
-            <li
-              v-for="node in lifecycleNodes"
-              :key="node.name"
-              class="lifecycle-node"
-              :class="`is-${node.state}`"
-            >
-              <span class="node-dot" aria-hidden="true" />
-              <div class="node-text">
-                <span class="node-name">{{ node.name }}</span>
-                <span class="node-caption">{{ node.caption }}</span>
+            <div v-if="remote?.ok" class="branch-row">
+              <div
+                v-for="branch in remote.branches"
+                :key="branch.branch_id"
+                class="branch-chip"
+                :class="branch.status === 'online' ? 'is-online' : 'is-offline'"
+              >
+                <span class="dot" aria-hidden="true" />
+                <div class="branch-main">
+                  <span class="branch-id">{{ branch.branch_id }}</span>
+                  <span class="branch-sub">
+                    {{ branch.status === 'online' ? '在线' : branch.status || '离线' }}
+                    · {{ relativeAge(branch.last_seen_ms) }}活跃<template v-if="branch.mode">
+                      · {{ branch.mode }}</template
+                    >
+                  </span>
+                </div>
               </div>
-            </li>
-          </ol>
-          <dl class="meta-grid">
-            <div class="meta-item">
-              <dt>场次</dt>
-              <dd>#{{ status.live_session_id }} {{ status.session_title || '（无标题）' }}</dd>
+              <p v-if="!remote.branches.length" class="empty-line">MaiGO 尚未记录任何接入分支</p>
             </div>
-            <div class="meta-item">
-              <dt>当前环节</dt>
-              <dd>{{ status.segment_title || '—' }}</dd>
-            </div>
-            <div class="meta-item">
-              <dt>话头卡</dt>
-              <dd>{{ status.topic_cards.used }}/{{ status.topic_cards.total }} 已选用</dd>
-            </div>
-            <div class="meta-item">
-              <dt>实时通道</dt>
-              <dd>
-                心跳 {{ status.heartbeat_loop_alive ? '运行中' : '未运行' }} · SSE
-                {{ status.sse_loop_alive ? '在线' : '离线' }}
-              </dd>
-            </div>
-            <div class="meta-item">
-              <dt>存档</dt>
-              <dd class="mono">{{ status.save_id || '—' }}</dd>
-            </div>
-            <div class="meta-item">
-              <dt>简报版本</dt>
-              <dd class="mono">{{ status.brief_etag || '—' }}</dd>
-            </div>
-          </dl>
-          <div class="signals-block">
-            <h3>
-              跨端便条 <span class="count-hint">{{ status.open_signals.length }} 条未结案</span>
-            </h3>
-            <ul v-if="status.open_signals.length" class="signal-list">
-              <li v-for="sig in status.open_signals" :key="sig.signal_id">
-                <span class="mono signal-id">#{{ sig.signal_id }}</span>
-                <el-tag size="small" :type="signalTag(sig.status).type" effect="plain">
-                  {{ signalTag(sig.status).label }}
+            <p v-else class="offline-note">
+              <span class="dot is-offline" aria-hidden="true" />
+              {{ remote?.error || '尚未查询到 MaiGO 服务端状态' }}
+            </p>
+            <ul v-if="remote?.recent_sessions.length" class="recent-sessions">
+              <li
+                v-for="item in remote.recent_sessions"
+                :key="`${item.branch_id}-${item.external_session_id}`"
+              >
+                <span class="recent-branch">{{ item.branch_id }}</span>
+                <span class="recent-title">{{ item.title || '（无标题）' }}</span>
+                <el-tag size="small" :type="item.active ? 'success' : 'info'" effect="plain">
+                  {{ item.active ? '签出中' : '已签入' }}
                 </el-tag>
-                <span class="signal-requester">{{ sig.requester || '副屏' }}</span>
-                <span class="signal-content">{{ sig.content }}</span>
-                <span v-if="sig.reply_note" class="signal-note">回复：{{ sig.reply_note }}</span>
+                <span class="count-hint"
+                  >签出 {{ relativeAge(item.started_at_ms) }} · 心跳
+                  {{ relativeAge(item.last_heartbeat_ms) }}</span
+                >
               </li>
             </ul>
-            <p v-else class="empty-line">没有未结案的跨端便条</p>
-          </div>
-        </template>
-        <el-empty
-          v-else
-          description="当前没有进行中的直播。开播后这里显示签出、心跳与跨端便条。"
-          :image-size="60"
-        />
-      </section>
+          </section>
 
-      <!-- 历史回填：运行态 + 落盘断点计数 -->
-      <section class="table-card">
-        <div class="section-head">
-          <h2>历史回填</h2>
-          <span class="count-hint">启动连通后把近期正式场记忆低速导入 Maigo</span>
-        </div>
-        <template v-if="backfill?.available">
-          <div v-if="backfill.running" class="backfill-running">
-            <p class="running-line">
-              <el-tag type="primary" size="small">进行中</el-tag>
-              <strong>{{ backfill.layer || '准备中' }}</strong>
-              <span v-if="backfill.layer_detail">{{ backfill.layer_detail }}</span>
-              <span class="count-hint">已发送 {{ formatNumber(backfill.sent_total) }} 条</span>
-            </p>
-            <p v-if="backfill.started_at_ms" class="count-hint">
-              开始于
-              {{ formatDateTime(backfill.started_at_ms) }}；每批成功即存断点，中断后下次启动续传
-            </p>
-            <p v-if="backfill.last_error" class="error-line">{{ backfill.last_error }}</p>
-          </div>
-          <div v-else class="backfill-idle">
-            <p class="idle-line">
-              <template v-if="backfill.finished_at_ms">
-                上一轮结束于 {{ formatDateTime(backfill.finished_at_ms) }}，已发送
-                {{ formatNumber(backfill.sent_total) }} 条
-              </template>
-              <template v-else>本次启动尚未运行回填</template>
-            </p>
-            <p v-if="backfill.last_error" class="error-line">
-              上轮暂停原因：{{ backfill.last_error }}（断点已存盘，下次启动续传）
-            </p>
-            <div class="count-grid">
-              <div class="count-item">
-                <strong>{{ formatNumber(backfill.completed.sessions) }}</strong
-                ><span>L1 场次</span>
-              </div>
-              <div class="count-item">
-                <strong>{{ formatNumber(backfill.completed.commitments) }}</strong
-                ><span>承诺</span>
-              </div>
-              <div class="count-item">
-                <strong>{{ formatNumber(backfill.completed.archive_sessions) }}</strong
-                ><span>L0 场次</span>
-              </div>
-              <div class="count-item">
-                <strong>{{ formatNumber(backfill.completed.knowledge_interactions) }}</strong
-                ><span>玩家互动</span>
-              </div>
-              <div class="count-item">
-                <strong>{{ formatNumber(backfill.completed.social_facts) }}</strong
-                ><span>社交事实</span>
-              </div>
-              <div class="count-item">
-                <strong>{{ formatNumber(backfill.completed.world_keys) }}</strong
-                ><span>世界笔记</span>
-              </div>
-            </div>
-            <p class="count-hint">
-              断点最后推进：{{
-                backfill.completed.updated_at_ms
-                  ? relativeAge(backfill.completed.updated_at_ms)
-                  : '从未'
-              }}
-            </p>
-          </div>
-        </template>
-        <p v-else class="empty-line">回填未装配（未开启自动回填或缺本地库）</p>
-      </section>
-
-      <!-- 待补推队列：签入重试用尽后的欠账 -->
-      <section class="table-card">
-        <div class="section-head">
-          <h2>待补推队列</h2>
-          <span class="count-hint">签入失败后的欠账，下次启动自动补推</span>
-        </div>
-        <ul v-if="pending.length" class="pending-list">
-          <li v-for="item in pending" :key="item.checkout_id">
-            <div class="pending-head">
-              <strong>{{ item.title || `场次 ${item.live_session_id || '？'}` }}</strong>
-              <span class="count-hint">
-                落盘于
-                {{ item.failed_at_ms ? formatDateTime(item.failed_at_ms) : '（旧格式记录）' }}
+          <!-- 本场同步：签出生命周期 + 关键量 + 跨端便条池 -->
+          <section class="table-card">
+            <div class="section-head">
+              <h2>本场同步</h2>
+              <span v-if="status.live && status.started_at_ms" class="count-hint">
+                已开播 {{ relativeAge(status.started_at_ms) }}
               </span>
             </div>
-            <p class="error-line">{{ item.error_text || '（未记录失败原因）' }}</p>
-            <p class="count-hint">
-              档案行 {{ item.archive_line_count }} · 原件 {{ item.record_count }} · 承诺
-              {{ item.promise_count }} · 互动 {{ item.interaction_count }} · 社交事实
-              {{ item.social_fact_count }}
-              <template v-if="item.discarded"> · 丢弃场标记</template>
-            </p>
-          </li>
-        </ul>
-        <p v-else class="empty-line">没有欠账</p>
-      </section>
-    </template>
+            <template v-if="status.live">
+              <ol class="lifecycle" aria-label="签出生命周期：签出、心跳、签入">
+                <li
+                  v-for="node in lifecycleNodes"
+                  :key="node.name"
+                  class="lifecycle-node"
+                  :class="`is-${node.state}`"
+                >
+                  <span class="node-dot" aria-hidden="true" />
+                  <div class="node-text">
+                    <span class="node-name">{{ node.name }}</span>
+                    <span class="node-caption">{{ node.caption }}</span>
+                  </div>
+                </li>
+              </ol>
+              <dl class="meta-grid">
+                <div class="meta-item">
+                  <dt>场次</dt>
+                  <dd>#{{ status.live_session_id }} {{ status.session_title || '（无标题）' }}</dd>
+                </div>
+                <div class="meta-item">
+                  <dt>当前环节</dt>
+                  <dd>{{ status.segment_title || '—' }}</dd>
+                </div>
+                <div class="meta-item">
+                  <dt>话头卡</dt>
+                  <dd>{{ status.topic_cards.used }}/{{ status.topic_cards.total }} 已选用</dd>
+                </div>
+                <div class="meta-item">
+                  <dt>实时通道</dt>
+                  <dd>
+                    心跳 {{ status.heartbeat_loop_alive ? '运行中' : '未运行' }} · SSE
+                    {{ status.sse_loop_alive ? '在线' : '离线' }}
+                  </dd>
+                </div>
+                <div class="meta-item">
+                  <dt>存档</dt>
+                  <dd class="mono">{{ status.save_id || '—' }}</dd>
+                </div>
+                <div class="meta-item">
+                  <dt>简报版本</dt>
+                  <dd class="mono">{{ status.brief_etag || '—' }}</dd>
+                </div>
+              </dl>
+              <div class="signals-block">
+                <h3>
+                  跨端便条 <span class="count-hint">{{ status.open_signals.length }} 条未结案</span>
+                </h3>
+                <ul v-if="status.open_signals.length" class="signal-list">
+                  <li v-for="sig in status.open_signals" :key="sig.signal_id">
+                    <span class="mono signal-id">#{{ sig.signal_id }}</span>
+                    <el-tag size="small" :type="signalTag(sig.status).type" effect="plain">
+                      {{ signalTag(sig.status).label }}
+                    </el-tag>
+                    <span class="signal-requester">{{ sig.requester || '副屏' }}</span>
+                    <span class="signal-content">{{ sig.content }}</span>
+                    <span v-if="sig.reply_note" class="signal-note"
+                      >回复：{{ sig.reply_note }}</span
+                    >
+                  </li>
+                </ul>
+                <p v-else class="empty-line">没有未结案的跨端便条</p>
+              </div>
+            </template>
+            <el-empty
+              v-else
+              description="当前没有进行中的直播。开播后这里显示签出、心跳与跨端便条。"
+              :image-size="60"
+            />
+          </section>
 
-    <el-empty
-      v-else-if="status"
-      description="MaiGO 同步未启用：在设置页打开 [maigo_sync].enabled 并填好服务地址后，这里会显示连接与同步状态。"
-    />
+          <!-- 历史回填：运行态 + 落盘断点计数 -->
+          <section class="table-card">
+            <div class="section-head">
+              <h2>历史回填</h2>
+              <span class="count-hint">启动连通后把近期正式场记忆低速导入 Maigo</span>
+            </div>
+            <template v-if="backfill?.available">
+              <div v-if="backfill.running" class="backfill-running">
+                <p class="running-line">
+                  <el-tag type="primary" size="small">进行中</el-tag>
+                  <strong>{{ backfill.layer || '准备中' }}</strong>
+                  <span v-if="backfill.layer_detail">{{ backfill.layer_detail }}</span>
+                  <span class="count-hint">已发送 {{ formatNumber(backfill.sent_total) }} 条</span>
+                </p>
+                <p v-if="backfill.started_at_ms" class="count-hint">
+                  开始于
+                  {{ formatDateTime(backfill.started_at_ms) }}；每批成功即存断点，中断后下次启动续传
+                </p>
+                <p v-if="backfill.last_error" class="error-line">{{ backfill.last_error }}</p>
+              </div>
+              <div v-else class="backfill-idle">
+                <p class="idle-line">
+                  <template v-if="backfill.finished_at_ms">
+                    上一轮结束于 {{ formatDateTime(backfill.finished_at_ms) }}，已发送
+                    {{ formatNumber(backfill.sent_total) }} 条
+                  </template>
+                  <template v-else>本次启动尚未运行回填</template>
+                </p>
+                <p v-if="backfill.last_error" class="error-line">
+                  上轮暂停原因：{{ backfill.last_error }}（断点已存盘，下次启动续传）
+                </p>
+                <div class="count-grid">
+                  <div class="count-item">
+                    <strong>{{ formatNumber(backfill.completed.sessions) }}</strong
+                    ><span>L1 场次</span>
+                  </div>
+                  <div class="count-item">
+                    <strong>{{ formatNumber(backfill.completed.commitments) }}</strong
+                    ><span>承诺</span>
+                  </div>
+                  <div class="count-item">
+                    <strong>{{ formatNumber(backfill.completed.archive_sessions) }}</strong
+                    ><span>L0 场次</span>
+                  </div>
+                  <div class="count-item">
+                    <strong>{{ formatNumber(backfill.completed.knowledge_interactions) }}</strong
+                    ><span>玩家互动</span>
+                  </div>
+                  <div class="count-item">
+                    <strong>{{ formatNumber(backfill.completed.social_facts) }}</strong
+                    ><span>社交事实</span>
+                  </div>
+                  <div class="count-item">
+                    <strong>{{ formatNumber(backfill.completed.world_keys) }}</strong
+                    ><span>世界笔记</span>
+                  </div>
+                </div>
+                <p class="count-hint">
+                  断点最后推进：{{
+                    backfill.completed.updated_at_ms
+                      ? relativeAge(backfill.completed.updated_at_ms)
+                      : '从未'
+                  }}
+                </p>
+              </div>
+            </template>
+            <p v-else class="empty-line">回填未装配（未开启自动回填或缺本地库）</p>
+          </section>
+
+          <!-- 待补推队列：签入重试用尽后的欠账 -->
+          <section class="table-card">
+            <div class="section-head">
+              <h2>待补推队列</h2>
+              <span class="count-hint">签入失败后的欠账，下次启动自动补推</span>
+            </div>
+            <ul v-if="pending.length" class="pending-list">
+              <li v-for="item in pending" :key="item.checkout_id">
+                <div class="pending-head">
+                  <strong>{{ item.title || `场次 ${item.live_session_id || '？'}` }}</strong>
+                  <span class="count-hint">
+                    落盘于
+                    {{ item.failed_at_ms ? formatDateTime(item.failed_at_ms) : '（旧格式记录）' }}
+                  </span>
+                </div>
+                <p class="error-line">{{ item.error_text || '（未记录失败原因）' }}</p>
+                <p class="count-hint">
+                  档案行 {{ item.archive_line_count }} · 原件 {{ item.record_count }} · 承诺
+                  {{ item.promise_count }} · 互动 {{ item.interaction_count }} · 社交事实
+                  {{ item.social_fact_count }}
+                  <template v-if="item.discarded"> · 丢弃场标记</template>
+                </p>
+              </li>
+            </ul>
+            <p v-else class="empty-line">没有欠账</p>
+          </section>
+        </template>
+
+        <el-empty
+          v-else-if="status"
+          description="MaiGO 同步未启用：在设置页打开 [maigo_sync].enabled 并填好服务地址后，这里会显示连接与同步状态。"
+        />
+      </el-tab-pane>
+
+      <el-tab-pane label="同步内容" name="content" lazy>
+        <div class="content-toolbar">
+          <span class="count-hint">
+            出账 = 回填推给 Maigo 的记忆与签入留档；接收 = 直播期收到并留档的简报、便条与话头
+          </span>
+          <el-button size="small" :loading="contentLoading" @click="refreshContent"
+            >刷新内容</el-button
+          >
+        </div>
+        <el-empty
+          v-if="!contentAvailable"
+          description="同步内容读取服务未装配（缺本地库）；签入与接收留档从功能上线后开始记录。"
+        />
+        <template v-else>
+          <BackfillContentPanel :content="contentState" />
+          <CheckinContentPanel :content="contentState" />
+          <ReceivedContentPanel :content="contentState" />
+        </template>
+      </el-tab-pane>
+    </el-tabs>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMaigoSync } from '@/composables/useMaigoSync';
+import { useMaigoContent } from '@/composables/useMaigoContent';
+import BackfillContentPanel from '@/components/maigo/BackfillContentPanel.vue';
+import CheckinContentPanel from '@/components/maigo/CheckinContentPanel.vue';
+import ReceivedContentPanel from '@/components/maigo/ReceivedContentPanel.vue';
 import type { ElTagType } from '@/utils/format';
 import { formatDateTime, formatNumber, relativeAge } from '@/utils/format';
 
 const router = useRouter();
 const { status, backfill, pending, remote, loading, loadError, refresh } = useMaigoSync();
+
+// 同步内容页签：懒加载（页签首次激活才拉数据），之后靠手动刷新，不自动轮询
+const contentState = useMaigoContent();
+const {
+  available: contentAvailable,
+  loading: contentLoading,
+  ensureLoaded,
+  refresh: refreshContent,
+} = contentState;
+
+const activeTab = ref<'ledger' | 'content'>('ledger');
+watch(activeTab, tab => {
+  if (tab === 'content') void ensureLoaded();
+});
 
 function goSettings(): void {
   void router.push('/settings');
@@ -360,6 +404,19 @@ function signalTag(status: string): { label: string; type: ElTagType } {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-md);
+}
+
+.maigo-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+}
+
+.content-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
 }
 
 .page-header {

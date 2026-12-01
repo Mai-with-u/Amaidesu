@@ -56,12 +56,12 @@ export interface MaigoSyncStatus {
   sessions_pending_checkin: MaigoPendingCheckinSession[];
 }
 
-/** 本轮回填的待送总量（进度分母） */
+/** 本轮回填的待送总量（进度分母；字段名与桥接器返回键一致） */
 export interface MaigoBackfillTotals {
-  l1_entries: number;
-  l0_sessions: number;
-  world_records: number;
-  kg_relations: number;
+  l1_entries_total: number;
+  l0_sessions_total: number;
+  world_records_total: number;
+  kg_relations_total: number;
 }
 
 /** 落盘断点的已完成集合计数（跨启动累计） */
@@ -132,4 +132,157 @@ export interface MaigoRemoteOverview {
   error: string;
   branches: MaigoBranchItem[];
   recent_sessions: MaigoRemoteSessionItem[];
+}
+
+// ---- 同步内容页签（出账 = 按回填断点枚举；签入/接收 = 旁路留档） ----
+
+/** 同步内容类响应的公共降级位（available=false = 读取服务未装配） */
+export interface MaigoContentPageBase {
+  available: boolean;
+}
+
+/** 一条已回填给 MaiGO 的 L1 主线事件（按断点键回查本地原行） */
+export interface MaigoPushedL1Item {
+  idempotency_key: string;
+  source: string;
+  kind: string;
+  occurred_at_ms: number;
+  summary: string;
+  verbatim: string;
+  save_id: string | null;
+  live_session_id: number | null;
+  highlight: boolean;
+  promise_action: string | null;
+  missing: boolean;
+}
+
+export interface MaigoPushedL1Response extends MaigoContentPageBase {
+  items: MaigoPushedL1Item[];
+  total: number;
+}
+
+/** 一场已回填进 L0 原件书库的直播场次 */
+export interface MaigoL0SessionItem {
+  id: number;
+  title: string;
+  platform: string;
+  started_at_ms: number;
+  ended_at_ms: number | null;
+}
+
+export interface MaigoL0SessionsResponse extends MaigoContentPageBase {
+  items: MaigoL0SessionItem[];
+  total: number;
+}
+
+/** 一条 L0 原件记录（与推送字段一致；台词已按推送同规则遮名） */
+export interface MaigoL0RecordItem {
+  idempotency_key: string;
+  record_type: string;
+  actor_role: string;
+  occurred_at_ms: number;
+  save_id: string | null;
+  title: string;
+  content: string;
+  verbatim: string;
+  metadata: Record<string, unknown>;
+  missing: boolean;
+}
+
+export interface MaigoL0RecordsResponse extends MaigoContentPageBase {
+  in_backfill: boolean;
+  session: MaigoL0SessionItem | null;
+  records: MaigoL0RecordItem[];
+  total: number;
+}
+
+/** 一条已回填的玩家互动（L2 图谱关系） */
+export interface MaigoL2InteractionItem {
+  interaction_id: number;
+  live_session_id: number;
+  player_name: string;
+  game: string;
+  kind: string;
+  fact_text: string;
+  occurred_at_ms: number;
+  save_id: string | null;
+  missing: boolean;
+}
+
+/** 一条已回填的现行社交事实 */
+export interface MaigoL2SocialFactItem {
+  fact_id: number;
+  game: string;
+  save_id: string | null;
+  save_name: string;
+  kind: string;
+  text: string;
+  quote: string;
+  status: string;
+  occurred_at_ms: number;
+  missing: boolean;
+}
+
+/** 一条已回填的世界笔记或同伴名册记录 */
+export interface MaigoWorldRecordItem {
+  idempotency_key: string;
+  record_type: string;
+  occurred_at_ms: number;
+  title: string;
+  content: string;
+  save_id: string | null;
+  metadata: Record<string, unknown>;
+  missing: boolean;
+}
+
+export interface MaigoL2Response extends MaigoContentPageBase {
+  interactions: MaigoL2InteractionItem[];
+  interactions_total: number;
+  social_facts: MaigoL2SocialFactItem[];
+  social_facts_total: number;
+  world: MaigoWorldRecordItem[];
+  world_total: number;
+}
+
+/** 一场签入成功的留档摘要（留档只覆盖留档上线之后的场次） */
+export interface MaigoCheckinSummaryItem {
+  live_session_id: number;
+  title: string;
+  checkout_id: string;
+  sent_at_ms: number;
+  discarded: boolean;
+  archive_line_count: number;
+  record_count: number;
+  promise_count: number;
+  interaction_count: number;
+  social_fact_count: number;
+}
+
+export interface MaigoCheckinsResponse extends MaigoContentPageBase {
+  items: MaigoCheckinSummaryItem[];
+  total: number;
+}
+
+/** 单场签入留档详情（payload 为当次实际提交给 MaiGO 的请求体） */
+export interface MaigoCheckinDetailResponse extends MaigoContentPageBase {
+  found: boolean;
+  live_session_id: number;
+  title: string;
+  checkout_id: string;
+  sent_at_ms: number;
+  discarded: boolean;
+  payload: Record<string, unknown>;
+}
+
+/** 一条直播期从 MaiGO 收到的内容留档（字段随 kind 不同；已知键之外原样透出） */
+export interface MaigoReceivedItem {
+  kind: string;
+  live_session_id: number;
+  received_at_ms: number;
+  [key: string]: unknown;
+}
+
+export interface MaigoReceivedResponse extends MaigoContentPageBase {
+  items: MaigoReceivedItem[];
+  total: number;
 }

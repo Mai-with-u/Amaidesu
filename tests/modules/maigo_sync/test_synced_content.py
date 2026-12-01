@@ -1,0 +1,425 @@
+"""MaiGO 已推内容读取器测试：回填后按断点枚举（L1/L0/L2）、遮名一致、缺行占位与留档服务列表。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Dict
+
+from src.modules.maigo_sync import CheckinSentLog, MaigoSyncContentService, ReceivedItemLog
+from src.modules.maigo_sync.backfill import StartupHistoryBackfiller
+from src.modules.maigo_sync.synced_content import SyncedContentReader
+from src.modules.storage.database import SQLiteDatabase
+from src.modules.types.session_kind import SESSION_KIND_LIVE, SESSION_KIND_REHEARSAL
+from tests.modules.maigo_sync.fakes import StubMaiGOClient
+
+
+async def _seed_and_backfill(tmp_path: Path) -> tuple[SyncedContentReader, int, int, int]:
+    """播种一场正式场（含台词/档案/承诺/互动/事实/世界记录）并真实跑一轮回填，返回读取器与场次号。"""
+    db_file = tmp_path / "amaidesu.db"
+    state_file = tmp_path / "maigo_backfill_state.json"
+    now_val = 1_795_660_000_000
+    recent_t = now_val - 2 * 86_400_000
+
+    db = SQLiteDatabase(db_file)
+    await db.initialize()
+    try:
+        live_sid = await db.sessions.insert_live_session(
+            stream_id="live-1", platform="bilibili", kind=SESSION_KIND_LIVE, started_at_ms=recent_t, title="主线建家"
+        )
+        await db.sessions.insert_live_session(
+            stream_id="reh-1",
+            platform="bilibili",
+            kind=SESSION_KIND_REHEARSAL,
+            started_at_ms=recent_t + 100,
+            title="彩排",
+        )
+        chat_id = await db.chat.insert_live_chat(
+            live_session_id=live_sid,
+            timestamp_ms=recent_t + 50,
+            sender_role="assistant",
+            content="高炉终于亮起来了！周末一定铺完铁路。",
+            message_type="speech",
+        )
+        await db.chat.insert_live_chat(
+            live_session_id=live_sid,
+            timestamp_ms=recent_t + 60,
+            sender_role="assistant",
+            content="观众丙 送的面包收到了，谢谢观众丙！",
+            message_type="speech",
+        )
+        await db.archive.insert_line(
+            live_session_id=live_sid,
+            text="在海边建成高炉仓库",
+            quote="高炉终于亮起来了！",
+            evidence_chat_id=chat_id,
+            game="minecraft",
+            save_id="save-ocean-1",
+            save_name="海洋一号档",
+            highlight=True,
+        )
+        await db.commitments.insert_commitment(
+            what="周末继续铺设铁路",
+            quote="周末一定铺完",
+            evidence_chat_id=chat_id,
+            created_session_id=live_sid,
+            save_id="save-ocean-1",
+            now_ms_value=recent_t + 200,
+        )
+        await db.execute(
+            "INSERT INTO viewers (id, platform, account_id, user_name, name_seen_ms, last_active_ms) VALUES (77, 'bilibili', 'u-77', '观众丙', ?, ?)",
+            (recent_t, recent_t),
+        )
+        await db.commitments.insert_commitment(
+            what="私下答应某观众的悄悄话",
+            quote="悄悄话",
+            evidence_chat_id=chat_id,
+            viewer_id=77,
+            created_session_id=live_sid,
+            now_ms_value=recent_t + 250,
+        )
+        p_keep = await db.game_players.meet_player(
+            game="minecraft", uuid="uuid-keep-100", name="好友甲", live_session_id=live_sid, at_ms=recent_t + 300
+        )
+        p_forget = await db.game_players.meet_player(
+            game="minecraft", uuid="uuid-forget-200", name="遗忘玩家乙", live_session_id=live_sid, at_ms=recent_t + 350
+        )
+        await db.execute("UPDATE game_players SET forget_requested_at_ms=? WHERE id=?", (recent_t + 360, p_forget.id))
+        keep_inter_id = await db.game_players.add_interaction(
+            player_id=p_keep.id,
+            live_session_id=live_sid,
+            kind="gift",
+            fact={"item": "面包", "count": 2},
+            at_ms=recent_t + 400,
+        )
+        forget_inter_id = await db.game_players.add_interaction(
+            player_id=p_forget.id,
+            live_session_id=live_sid,
+            kind="gift",
+            fact={"item": "苹果", "count": 1},
+            at_ms=recent_t + 450,
+        )
+        await db.events.insert_game_event(
+            live_session_id=live_sid,
+            game="minecraft",
+            event_type="milestone",
+            message="解锁成就：高炉试运行成功",
+            timestamp_ms=recent_t + 120,
+            save_id="save-ocean-1",
+            save_name="海洋一号档",
+        )
+        await db.execute(
+            "INSERT INTO timeline_summary (live_session_id, start_ms, end_ms, summary) VALUES (?, ?, ?, ?)",
+            (live_sid, recent_t + 10, recent_t + 200, "前半小时铺铁轨，后半小时建高炉仓库"),
+        )
+        await db.execute(
+            "INSERT INTO game_work_docs (game, save_id, save_name, notebook, todos, pinned_rules, updated_session_id, updated_at_ms) "
+            "VALUES ('minecraft', 'save-ocean-1', '海洋一号档', '高炉配料表与红石线路笔记', '[]', '[]', ?, ?)",
+            (live_sid, recent_t + 480),
+        )
+        await db.execute(
+            "INSERT INTO game_creatures (game, world_key, creature_key, type, kind, name, nickname, updated_at_ms) "
+            "VALUES ('minecraft', 'save-ocean-1', 'uuid:dog-1', 'wolf', 'wolf', '狼', '小花', ?)",
+            (recent_t + 490,),
+        )
+        await db.execute(
+            "INSERT INTO game_social_facts (game, save_id, save_name, kind, text, quote, status, created_session_id, created_at_ms, updated_at_ms) "
+            "VALUES ('minecraft', 'save-ocean-1', '海洋一号档', 'members', '好友甲负责照看海岸农场', '我来看着农场', 'active', ?, ?, ?)",
+            (live_sid, recent_t + 460, recent_t + 460),
+        )
+    finally:
+        await db.close()
+
+    client = StubMaiGOClient()
+    backfiller = StartupHistoryBackfiller(
+        db_path=db_file,
+        state_path=state_file,
+        client=client,
+        since_days=30,
+        batch_interval_ms=0,
+    )
+    sent = await backfiller.run()
+    assert sent > 0  # 回填真实送达
+
+    # 断点文件里记下的是回填真实推送的集合（含遗忘玩家的互动未推）
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    assert state["completed_sessions"] == [live_sid]  # 彩排场不进断点
+
+    reader = SyncedContentReader(db_path=db_file, state_path=state_file)
+    return reader, live_sid, keep_inter_id, forget_inter_id
+
+
+async def test_reader_lists_backfilled_content_matching_push(tmp_path: Path) -> None:
+    reader, live_sid, _keep_inter_id, _forget_inter_id = await _seed_and_backfill(tmp_path)
+
+    # L1：档案行与公开承诺在列，私人承诺与彩排场不在
+    l1 = reader.list_l1_entries()
+    summaries = {item["summary"] for item in l1["items"]}
+    assert "在海边建成高炉仓库" in summaries
+    assert "周末继续铺设铁路" in summaries
+    assert "私下答应某观众的悄悄话" not in summaries
+    assert all(item["missing"] is False for item in l1["items"])
+    commitment = next(item for item in l1["items"] if item["source"] == "commitment")
+    assert commitment["promise_action"] == "open"
+
+    # L0：场次清单只有正式场；原件明细含台词（遮名）/游戏事件/分段实录/档案行
+    l0 = reader.list_l0_sessions()
+    assert l0["total"] == 1 and l0["items"][0]["id"] == live_sid
+    detail = reader.list_l0_records(live_sid)
+    assert detail["in_backfill"] is True and detail["total"] >= 4
+    by_type: Dict[str, list[Dict[str, Any]]] = {}
+    for record in detail["records"]:
+        by_type.setdefault(record["record_type"], []).append(record)
+    masked = by_type["speech"][-1]["content"]
+    assert "观众丙" not in masked and "某位观众" in masked  # 与推送同规则遮名
+    assert any("解锁成就" in r["content"] for r in by_type["game_event"])
+    assert any("铺铁轨" in r["content"] for r in by_type["timeline_chunk"])
+
+    # L2：互动 / 社交事实 / 世界记录三桶齐全；推送侧已跳过遗忘玩家
+    l2 = reader.list_l2_entries()
+    assert l2["interactions"]["total"] == 1
+    assert l2["interactions"]["items"][0]["player_name"] == "好友甲"
+    assert "面包" in l2["interactions"]["items"][0]["fact_text"]
+    assert l2["social_facts"]["total"] == 1 and "海岸农场" in l2["social_facts"]["items"][0]["text"]
+    world_types = {item["record_type"] for item in l2["world"]["items"]}
+    assert world_types == {"work_doc", "creature"}
+    creature = next(item for item in l2["world"]["items"] if item["record_type"] == "creature")
+    assert "小花" in creature["content"] and creature["metadata"]["died"] is False
+
+
+async def test_reader_hides_interaction_for_player_forget_requested_after_push(tmp_path: Path) -> None:
+    """推送后玩家才申请遗忘：断点集合里有这条互动，展示面也必须隐藏。"""
+    db_file = tmp_path / "amaidesu.db"
+    state_file = tmp_path / "maigo_backfill_state.json"
+    db = SQLiteDatabase(db_file)
+    await db.initialize()
+    try:
+        sid = await db.sessions.insert_live_session(
+            stream_id="live-9",
+            platform="bilibili",
+            kind=SESSION_KIND_LIVE,
+            started_at_ms=1_795_000_000_000,
+            title="遗忘前推过",
+        )
+        player = await db.game_players.meet_player(
+            game="minecraft", uuid="uuid-late-forget", name="后遗忘玩家", live_session_id=sid, at_ms=1_795_000_100_000
+        )
+        inter_id = await db.game_players.add_interaction(
+            player_id=player.id, live_session_id=sid, kind="gift", fact={"item": "面包"}, at_ms=1_795_000_200_000
+        )
+    finally:
+        await db.close()
+
+    state_file.write_text(
+        json.dumps(
+            {
+                "state_version": 2,
+                "completed_knowledge_interactions": [inter_id],
+                "updated_at_ms": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    # 推送之后玩家申请了遗忘
+    db = SQLiteDatabase(db_file)
+    await db.initialize()
+    try:
+        await db.execute("UPDATE game_players SET forget_requested_at_ms=? WHERE id=?", (1_795_000_300_000, player.id))
+    finally:
+        await db.close()
+
+    reader = SyncedContentReader(db_path=db_file, state_path=state_file)
+    l2 = reader.list_l2_entries()
+    assert l2["interactions"]["total"] == 1  # 断点计数仍如实
+    assert l2["interactions"]["items"] == []  # 展示页隐藏已遗忘玩家
+
+
+async def test_reader_marks_rows_missing_without_failing(tmp_path: Path) -> None:
+    db_file = tmp_path / "amaidesu.db"
+    state_file = tmp_path / "maigo_backfill_state.json"
+    db = SQLiteDatabase(db_file)
+    await db.initialize()
+    try:
+        sid = await db.sessions.insert_live_session(
+            stream_id="live-8",
+            platform="bilibili",
+            kind=SESSION_KIND_LIVE,
+            started_at_ms=1_795_000_000_000,
+            title="占位场",
+        )
+        await db.archive.insert_line(
+            live_session_id=sid,
+            text="还在的档案行",
+            quote="还在的原话",
+            evidence_chat_id=1,
+            game="minecraft",
+            save_id="s1",
+        )
+    finally:
+        await db.close()
+
+    state_file.write_text(
+        json.dumps(
+            {
+                "state_version": 2,
+                "completed_l1_keys": [
+                    "backfill-amaidesu-archive-9999",  # 行已不在
+                    "backfill-amaidesu-summary-8888",  # 行已不在
+                    "未知格式键",  # 解析不了，跳过
+                ],
+                "completed_commitments": [7777],  # 行已不在
+                "completed_archive_sessions": [sid, 424242],  # 一场真实、一场已删
+                "completed_world_keys": [
+                    "workdoc:minecraft:s1:1795000500000",  # 无匹配行（版本已更新）
+                    "creature:minecraft:s1:uuid:cat-9:1795000600000",  # 无匹配行
+                ],
+                "updated_at_ms": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    reader = SyncedContentReader(db_path=db_file, state_path=state_file)
+
+    l1 = reader.list_l1_entries()
+    missing_items = [item for item in l1["items"] if item["missing"]]
+    assert len(missing_items) == 3  # 三类来源的缺行都给占位条目
+    assert all(item["summary"] for item in missing_items)  # 占位条目带说明文案
+
+    l0 = reader.list_l0_sessions()
+    assert l0["total"] == 2
+    titles = {item["id"]: item["title"] for item in l0["items"]}
+    assert "占位场" in titles[sid] and "已不在" in titles[424242]
+    detail = reader.list_l0_records(sid)
+    assert detail["in_backfill"] is True and detail["total"] == 1
+    assert reader.list_l0_records(999)["in_backfill"] is False  # 未回填过的场次
+
+    l2 = reader.list_l2_entries()
+    assert l2["world"]["total"] == 2 and all(item["missing"] for item in l2["world"]["items"])
+
+
+async def test_reader_pagination_and_empty_state(tmp_path: Path) -> None:
+    db_file = tmp_path / "amaidesu.db"
+    state_file = tmp_path / "maigo_backfill_state.json"
+    db = SQLiteDatabase(db_file)
+    await db.initialize()
+    try:
+        sid = await db.sessions.insert_live_session(
+            stream_id="live-7",
+            platform="bilibili",
+            kind=SESSION_KIND_LIVE,
+            started_at_ms=1_795_000_000_000,
+            title="分页场",
+        )
+        for idx in range(3):
+            chat_id = await db.chat.insert_live_chat(
+                live_session_id=sid,
+                timestamp_ms=1_795_000_100_000 + idx,
+                sender_role="assistant",
+                content=f"档案行{idx}的证据句",
+                message_type="speech",
+            )
+            await db.archive.insert_line(
+                live_session_id=sid,
+                text=f"档案行{idx}",
+                quote=f"原话{idx}",
+                evidence_chat_id=chat_id,
+                game="minecraft",
+                save_id="s1",
+            )
+    finally:
+        await db.close()
+    keys = [f"backfill-amaidesu-archive-{idx}" for idx in range(1, 4)]
+    state_file.write_text(
+        json.dumps({"state_version": 2, "completed_l1_keys": keys, "completed_archive_sessions": [sid]}),
+        encoding="utf-8",
+    )
+    reader = SyncedContentReader(db_path=db_file, state_path=state_file)
+
+    page_one = reader.list_l1_entries(limit=2, offset=0)
+    page_two = reader.list_l1_entries(limit=2, offset=2)
+    assert page_one["total"] == 3 and len(page_one["items"]) == 2
+    assert len(page_two["items"]) == 1
+    assert {item["summary"] for item in page_one["items"]}.isdisjoint({item["summary"] for item in page_two["items"]})
+
+    empty_reader = SyncedContentReader(db_path=db_file, state_path=tmp_path / "not_exist.json")
+    assert empty_reader.list_l1_entries()["total"] == 0
+    assert empty_reader.list_l0_sessions()["total"] == 0
+    l2 = empty_reader.list_l2_entries()
+    assert l2["interactions"]["total"] == 0 and l2["world"]["total"] == 0
+
+
+async def test_service_lists_checkins_and_received_with_filters(tmp_path: Path) -> None:
+    sent_log = CheckinSentLog(tmp_path / "sent.jsonl")
+    received_log = ReceivedItemLog(tmp_path / "received.jsonl")
+    reader = SyncedContentReader(db_path=tmp_path / "amaidesu.db", state_path=tmp_path / "state.json")
+    service = MaigoSyncContentService(reader=reader, checkin_sent_log=sent_log, received_log=received_log)
+
+    sent_log.append_sent(
+        live_session_id=48,
+        title="早场",
+        checkout_id="chk-48",
+        sent_at_ms=1000,
+        discarded=False,
+        payload={
+            "archive_lines": [{"text": "行"}],
+            "archive_records": [],
+            "promises": [],
+            "interactions": [],
+            "social_facts": [],
+        },
+    )
+    sent_log.append_sent(
+        live_session_id=49,
+        title="晚场",
+        checkout_id="chk-49",
+        sent_at_ms=2000,
+        discarded=False,
+        payload={
+            "archive_lines": [],
+            "archive_records": [{"record_type": "speech"}],
+            "promises": [{"what": "承诺"}],
+            "interactions": [],
+            "social_facts": [{"text": "事实"}],
+        },
+    )
+    received_log.append_signal(
+        live_session_id=48,
+        signal_id=9,
+        kind="action",
+        requester="憧憬少",
+        content="看下封面",
+        status="pending",
+        reply_back=True,
+        reply_note="",
+        created_at_ms=1500,
+        received_at_ms=1600,
+    )
+    received_log.append_checkout_brief(
+        live_session_id=48,
+        title="早场",
+        stable_brief="简报正文",
+        live_context="",
+        save_brief="",
+        open_promises=[],
+        topic_cards=[],
+        person_count=0,
+        received_at_ms=1200,
+    )
+
+    checkins = service.list_checkins()
+    assert checkins["total"] == 2
+    assert checkins["items"][0]["live_session_id"] == 49  # 最近签入在前
+    assert checkins["items"][0]["promise_count"] == 1
+    assert checkins["items"][1]["archive_line_count"] == 1
+
+    detail = service.get_checkin(48)
+    assert detail is not None and detail["title"] == "早场"
+    assert detail["payload"]["archive_lines"] == [{"text": "行"}]
+    assert service.get_checkin(999) is None
+
+    received = service.list_received()
+    assert received["total"] == 2
+    only_signals = service.list_received(kind="signal")
+    assert only_signals["total"] == 1 and only_signals["items"][0]["content"] == "看下封面"
+    brief_page = service.list_received(kind="checkout_brief")
+    assert brief_page["items"][0]["stable_brief"] == "简报正文"

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -33,6 +33,7 @@ from src.modules.maigo_sync.pending_log import (
     format_exc as _format_exc,
 )
 from src.modules.maigo_sync.photo_buffer import SharedPhotoBuffer
+from src.modules.maigo_sync.sync_log import CheckinSentLog, ReceivedItemLog
 from src.modules.storage.models.talk_card import TalkCard
 from src.modules.types.session_kind import SESSION_KIND_REHEARSAL
 from src.modules.utils.time_utils import now_ms
@@ -122,6 +123,8 @@ class MaiGOBridge:
         inject_topic_cards: bool = True,
         inject_person_cues: bool = True,
         pending_log_path: Optional[Path] = None,
+        checkin_sent_log: Optional[CheckinSentLog] = None,
+        received_log: Optional[ReceivedItemLog] = None,
         backfill_db_path: Optional[Path] = None,
         backfill_state_path: Optional[Path] = None,
         backfill_on_startup: bool = False,
@@ -140,6 +143,9 @@ class MaiGOBridge:
         self._inject_topic_cards = bool(inject_topic_cards)
         self._inject_person_cues = bool(inject_person_cues)
         self._pending_log = PendingCheckinLog(pending_log_path)
+        # 观测留档：签入成功载荷与直播期收到内容（None = 不留档，零 I/O）
+        self._checkin_sent_log = checkin_sent_log
+        self._received_log = received_log
         self._backfiller: Optional[StartupHistoryBackfiller] = (
             StartupHistoryBackfiller(
                 db_path=backfill_db_path,
@@ -435,6 +441,18 @@ class MaiGOBridge:
             self._failed_checkout_sessions.discard(sid)
             self._sessions[sid] = state
             self._active_session_id = sid
+            if self._received_log is not None and self._received_log.enabled:
+                self._received_log.append_checkout_brief(
+                    live_session_id=sid,
+                    title=state.title,
+                    stable_brief=state.stable_brief,
+                    live_context=state.live_context,
+                    save_brief=state.save_brief,
+                    open_promises=[asdict(item) for item in state.open_promises],
+                    topic_cards=[asdict(item) for item in state.topic_cards],
+                    person_count=len(state.person_index),
+                    received_at_ms=int(self._clock_ms()),
+                )
             self._pending_consumed_seed_ids.clear()
             self._all_consumed_seed_ids.clear()
             self._pending_resolved_promises.clear()
@@ -499,14 +517,23 @@ class MaiGOBridge:
         if cid >= 0:
             return
         seed_id = -cid
+        card_title = ""
         state = self._active_state()
         if state is not None:
             for item in state.topic_cards:
                 if item.seed_id == seed_id:
                     item.consumed = True
+                    card_title = item.title
         self._all_consumed_seed_ids.add(seed_id)
         if seed_id not in self._pending_consumed_seed_ids:
             self._pending_consumed_seed_ids.append(seed_id)
+        if self._received_log is not None and self._received_log.enabled:
+            self._received_log.append_topic_used(
+                live_session_id=state.live_session_id if state is not None else 0,
+                seed_id=seed_id,
+                title=card_title,
+                used_at_ms=int(self._clock_ms()),
+            )
 
     def lookup_person_cue(self, platform: str, external_id: str) -> Optional[Tuple[int, str]]:
         """零网络 I/O 查询内存中已签出的跨端熟人映射，命中返回 ``(person_id, prompt_hint)``。"""
@@ -623,6 +650,19 @@ class MaiGOBridge:
                 self._active_signals[sig_id] = entry
             if sig_id in self._delivered_signal_ids:
                 continue
+            if self._received_log is not None and self._received_log.enabled:
+                self._received_log.append_signal(
+                    live_session_id=int(self._active_session_id or 0),
+                    signal_id=sig_id,
+                    kind=entry.kind,
+                    requester=entry.requester,
+                    content=entry.content,
+                    status=entry.status,
+                    reply_back=entry.reply_back,
+                    reply_note=entry.reply_note,
+                    created_at_ms=entry.created_at_ms,
+                    received_at_ms=int(self._clock_ms()),
+                )
             if self._signal_handler is None:
                 continue
             try:
@@ -1224,6 +1264,15 @@ class MaiGOBridge:
                 state.checked_in = True
                 self._sessions.pop(state.live_session_id, None)
                 logger.info(f"MaiGO 下播签入成功: session={state.live_session_id}, checkout={state.checkout_id}")
+                if self._checkin_sent_log is not None and self._checkin_sent_log.enabled:
+                    self._checkin_sent_log.append_sent(
+                        live_session_id=state.live_session_id,
+                        title=state.title,
+                        checkout_id=state.checkout_id,
+                        sent_at_ms=int(self._clock_ms()),
+                        discarded=bool(state.discarded),
+                        payload=payload,
+                    )
                 return True
             except MaiGORejected as exc:
                 logger.warning(f"MaiGO 下播签入被服务端拒收（不再重试）: {_format_exc(exc)}")
