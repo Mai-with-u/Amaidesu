@@ -66,10 +66,12 @@ class StubMaiGOClient:
         self.pending_signals: List[Dict[str, Any]] = []
         self.signal_patches: List[Tuple[str, int, Dict[str, Any]]] = []
         self.posted_signals: List[Tuple[str, Dict[str, Any]]] = []
+        self.resolved_promises: List[Tuple[int, Dict[str, Any]]] = []
         self.context_response: Dict[str, Any] = {"live_context": "群里刚聊了新建筑计划"}
         self.fail_checkout: Optional[Exception] = None
         self.fail_heartbeat: Optional[Exception] = None
         self.fail_checkin_times: int = 0
+        self.fail_resolve_error: Optional[Exception] = None
         self.fail_post_after: Optional[int] = None
         self.fail_post_error: Optional[Exception] = None
         self.fail_archive_error: Optional[Exception] = None
@@ -141,6 +143,22 @@ class StubMaiGOClient:
             self.fail_checkin_times -= 1
             raise self.checkin_error
         return {"ok": True, "checkout_id": checkout_id}
+
+    async def resolve_promise(
+        self,
+        anchor_id: int,
+        *,
+        status: str = "closed",
+        note: str = "",
+        branch_id: str = "",
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        del timeout_ms
+        if self.fail_resolve_error is not None:
+            raise self.fail_resolve_error
+        body = {"status": status, "note": note, "branch_id": branch_id}
+        self.resolved_promises.append((int(anchor_id), body))
+        return {"ok": True, "anchor_id": int(anchor_id), "status": status}
 
     async def consume_topic(self, topic_id: int, *, branch_id: str) -> Dict[str, Any]:
         return {"ok": True, "topic_id": topic_id, "branch_id": branch_id}

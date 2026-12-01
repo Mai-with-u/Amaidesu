@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -175,6 +175,7 @@ class MaiGOBridge:
         self._pending_consumed_seed_ids: List[int] = []
         self._all_consumed_seed_ids: set[int] = set()
         self._pending_resolved_promises: Dict[int, str] = {}
+        self._resolved_anchor_ids_in_session: set[int] = set()
         self._current_segment_title: str = ""
         self._current_save_id: Optional[str] = None
         self._last_error_text: str = ""
@@ -456,6 +457,7 @@ class MaiGOBridge:
             self._pending_consumed_seed_ids.clear()
             self._all_consumed_seed_ids.clear()
             self._pending_resolved_promises.clear()
+            self._resolved_anchor_ids_in_session.clear()
             self._last_signal_id = 0
             self._active_signals.clear()
             self._delivered_signal_ids.clear()
@@ -553,6 +555,87 @@ class MaiGOBridge:
         """记录直播内确认兑现或作废的跨端约定，将在下播签入时一并回写。"""
         if status in ("closed", "void"):
             self._pending_resolved_promises[int(anchor_id)] = status
+
+    def get_open_promise(self, anchor_id: int) -> Optional[CachedPromiseEntry]:
+        """按锚点编号查询当前签出场次中尚未了结的跨端约定；未签出或已结案返回 None。"""
+        state = self._active_state()
+        if state is None:
+            return None
+        target_id = int(anchor_id)
+        for entry in state.open_promises:
+            if entry.anchor_id == target_id and entry.status == "open":
+                return entry
+        return None
+
+    def _mark_local_promise_resolved(
+        self,
+        state: _SessionCheckoutState,
+        anchor_id: int,
+        *,
+        status: str,
+    ) -> None:
+        """在本地签出缓存里更新跨端约定状态并立刻重算扩展简报，将其从注入摘要移除。"""
+        target_id = int(anchor_id)
+        state.open_promises = [
+            replace(item, status=status) if item.anchor_id == target_id else item for item in state.open_promises
+        ]
+        self._resolved_anchor_ids_in_session.add(target_id)
+        state.brief_extension_text = format_brief_extension(
+            stable_brief=state.stable_brief,
+            open_promises=state.open_promises,
+            save_brief=state.save_brief,
+            current_branch_id=self._branch_id,
+            resolved_anchor_ids=set(self._resolved_anchor_ids_in_session),
+        )
+
+    async def resolve_promise_now(
+        self,
+        anchor_id: int,
+        *,
+        status: str = "closed",
+        note: str = "",
+    ) -> Dict[str, Any]:
+        """播中即时向 MaiGO 结案一条跨端公开约定，并在离线时自动转入下播签入兜底队列。"""
+        if status not in ("closed", "void"):
+            return {"ok": False, "error": f"不支持的跨端约定状态: {status}"}
+        state = self._active_state()
+        if state is None:
+            return {"ok": False, "error": "当前未处于活跃直播签出状态，无法结案跨端约定"}
+        target_id = int(anchor_id)
+        entry = self.get_open_promise(target_id)
+        if entry is None:
+            return {"ok": False, "error": f"跨端约#{target_id} 不在本场未了结跨端约定清单中或已结案"}
+
+        clean_note = " ".join((note or "").split()).strip()[:300]
+        resolve_fn = getattr(self._client, "resolve_promise", None)
+        synced_now = False
+        queued_for_checkin = False
+        if callable(resolve_fn):
+            try:
+                await resolve_fn(target_id, status=status, note=clean_note, branch_id=self._branch_id)
+                synced_now = True
+                self._pending_resolved_promises.pop(target_id, None)
+            except MaiGORejected as exc:
+                return {"ok": False, "error": f"MaiGO 服务端拒收跨端约#{target_id} 结案：{_format_exc(exc)}"}
+            except Exception as exc:  # noqa: BLE001 - 服务端暂时离线/超时时转由下播签入回推兜底，并立即更新本场摘要
+                self._log_throttled_warning(
+                    f"即时结案跨端约#{target_id} 失败（已转入下播签入回推并先行摘除本场摘要）", exc
+                )
+                self.mark_promise_resolved(target_id, status=status)
+                queued_for_checkin = True
+        else:
+            self.mark_promise_resolved(target_id, status=status)
+            queued_for_checkin = True
+
+        self._mark_local_promise_resolved(state, target_id, status=status)
+        return {
+            "ok": True,
+            "anchor_id": target_id,
+            "status": status,
+            "content": entry.content,
+            "synced_now": synced_now,
+            "queued_for_checkin": queued_for_checkin,
+        }
 
     def update_save_id(self, save_id: Optional[str]) -> None:
         """记录游戏当前存档标识，供下一次心跳与签入附带。"""
@@ -1256,31 +1339,52 @@ class MaiGOBridge:
 
     async def _submit_checkin(self, state: _SessionCheckoutState, payload: Dict[str, Any]) -> bool:
         last_error_text = ""
-        for delay_ms in (0, *self._retry_delays_ms):
-            if delay_ms > 0:
-                await asyncio.sleep(delay_ms / 1000)
-            try:
-                await self._client.checkin(state.checkout_id, payload)
+        try:
+            for delay_ms in (0, *self._retry_delays_ms):
+                if delay_ms > 0:
+                    await asyncio.sleep(delay_ms / 1000)
+                try:
+                    await self._client.checkin(state.checkout_id, payload)
+                    state.checked_in = True
+                    self._sessions.pop(state.live_session_id, None)
+                    logger.info(f"MaiGO 下播签入成功: session={state.live_session_id}, checkout={state.checkout_id}")
+                    if self._checkin_sent_log is not None and self._checkin_sent_log.enabled:
+                        self._checkin_sent_log.append_sent(
+                            live_session_id=state.live_session_id,
+                            title=state.title,
+                            checkout_id=state.checkout_id,
+                            sent_at_ms=int(self._clock_ms()),
+                            discarded=bool(state.discarded),
+                            payload=payload,
+                        )
+                    return True
+                except MaiGORejected as exc:
+                    logger.warning(f"MaiGO 下播签入被服务端拒收（不再重试）: {_format_exc(exc)}")
+                    state.checked_in = True
+                    self._sessions.pop(state.live_session_id, None)
+                    return False
+                except Exception as exc:  # noqa: BLE001 - 暂时失败继续下一档退避，最后落盘待补推
+                    last_error_text = _format_exc(exc)
+                    logger.warning(f"MaiGO 下播签入失败（checkout={state.checkout_id}）: {last_error_text}")
+        except asyncio.CancelledError:
+            # 停机取消时若尚未签入，立即同步落盘进待补推队列，避免 30s 签入中途被取消导致整场成果丢失
+            if not state.checked_in:
                 state.checked_in = True
                 self._sessions.pop(state.live_session_id, None)
-                logger.info(f"MaiGO 下播签入成功: session={state.live_session_id}, checkout={state.checkout_id}")
-                if self._checkin_sent_log is not None and self._checkin_sent_log.enabled:
-                    self._checkin_sent_log.append_sent(
-                        live_session_id=state.live_session_id,
-                        title=state.title,
-                        checkout_id=state.checkout_id,
-                        sent_at_ms=int(self._clock_ms()),
-                        discarded=bool(state.discarded),
-                        payload=payload,
-                    )
-                return True
-            except MaiGORejected as exc:
-                logger.warning(f"MaiGO 下播签入被服务端拒收（不再重试）: {_format_exc(exc)}")
-                state.checked_in = True
-                return False
-            except Exception as exc:  # noqa: BLE001 - 暂时失败继续下一档退避，最后落盘待补推
-                last_error_text = _format_exc(exc)
-                logger.warning(f"MaiGO 下播签入失败（checkout={state.checkout_id}）: {last_error_text}")
+                if self._pending_log.enabled:
+                    try:
+                        self._pending_log.append(
+                            state.checkout_id,
+                            payload,
+                            live_session_id=state.live_session_id,
+                            title=state.title,
+                            failed_at_ms=int(self._clock_ms()),
+                            error_text="cancelled_during_shutdown",
+                        )
+                        logger.warning(f"MaiGO 下播签入在取消停机时已同步落盘待补推队列: checkout={state.checkout_id}")
+                    except OSError as exc:
+                        logger.warning(f"取消时写入 MaiGO 待补推队列失败: {_format_exc(exc)}", exc=exc)
+            raise
 
         state.checked_in = True
         self._sessions.pop(state.live_session_id, None)

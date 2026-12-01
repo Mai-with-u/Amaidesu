@@ -222,6 +222,23 @@ class HttpMaiGOClient:
             timeout=req_timeout,
         )
 
+    async def resolve_promise(
+        self,
+        anchor_id: int,
+        *,
+        status: str = "closed",
+        note: str = "",
+        branch_id: str = "",
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """播中即时结案一条跨端公开约定，防止已兑现事项持续停留在简报。"""
+        req_timeout = self._resolve_timeout(timeout_ms=timeout_ms, default_timeout=self._timeout)
+        return await self._post_json(
+            f"/api/v1/promises/{int(anchor_id)}/resolve",
+            {"status": status, "note": note, "branch_id": branch_id},
+            timeout=req_timeout,
+        )
+
     async def post_events(
         self,
         events: List[Dict[str, Any]],

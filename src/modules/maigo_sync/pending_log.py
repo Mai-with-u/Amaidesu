@@ -167,12 +167,14 @@ def _sanitize_stable_brief(
     self_branch_ids: Set[int],
     other_branch_ids: Set[int],
     self_branch_norms: Sequence[str],
+    resolved_anchor_ids: Optional[Set[int]] = None,
 ) -> Tuple[str, Set[int], List[str]]:
-    """清洗服务端慢层简报：改写撞号标签、过滤本端同步回流约定，并收集已呈现的异端约定索引。
+    """清洗服务端慢层简报：改写撞号标签、过滤本端同步回流及本场已结案约定，并收集已呈现的异端约定索引。
 
     执行顺序：
     1. 逐行把 `[约#N]` / `约#N` 防御性改写为 `跨端约#N`，避免跨端自增编号冒充本地承诺号；
-    2. 跳过本端分支回流（来源标注为本端、编号命中本端 open_promises，或未标明他端来源且约定段内正文与本端一致）的条目；
+    2. 跳过本场已经当场结案的 `resolved_anchor_ids` 条目，以及本端分支回流（来源标注为本端、
+       编号命中本端 open_promises，或未标明他端来源且约定段内正文与本端一致）的条目；
        明确标注其他分支来源或编号属于已知异端 `open_promises` 的条目绝不误删；
     3. 若某个约定分段下的条目被全部滤空，连带移除孤立的空分段标题；
     4. 记录最终保留的跨端约定编号与正文归一化指纹，供后续 `open_promises` 段去重。
@@ -181,6 +183,7 @@ def _sanitize_stable_brief(
     if not rewritten:
         return "", set(), []
 
+    resolved_ids = resolved_anchor_ids or set()
     raw_lines = rewritten.splitlines()
     kept_blocks: List[Tuple[Optional[str], List[str], bool]] = []
     current_header: Optional[str] = None
@@ -205,6 +208,9 @@ def _sanitize_stable_brief(
 
         if stripped:
             line_ids = {int(m.group(1)) for m in _CROSS_PROMISE_ID_RE.finditer(line)}
+            if line_ids and resolved_ids and line_ids.issubset(resolved_ids):
+                # 本场直播中已当场结案的跨端约定立即从扩展简报摘要摘除，避免继续滞留
+                continue
             is_bullet = bool(_BULLET_LINE_RE.match(line))
             line_sources = _line_source_branches(line)
             line_norm = _normalize_promise_body(line)
@@ -236,7 +242,7 @@ def _sanitize_stable_brief(
     for header, body_lines, is_prom_sec in kept_blocks:
         has_content = any(item.strip() for item in body_lines)
         if is_prom_sec and not has_content:
-            # 约定段内条目全部属于本端回流并被滤掉时，不留孤立空标题
+            # 约定段内条目全部属于本端回流或已当场结案并被滤掉时，不留孤立空标题
             continue
         if header is not None:
             output_lines.append(header)
@@ -261,12 +267,14 @@ def format_brief_extension(
     open_promises: Sequence[CachedPromiseEntry],
     save_brief: str,
     current_branch_id: str = _DEFAULT_BRANCH_ID,
+    resolved_anchor_ids: Optional[Set[int]] = None,
 ) -> str:
-    """在开播签出时冻结本场跨端记忆扩展文本，确保整场不变以保护提示词前缀缓存。
+    """生成本场跨端记忆扩展文本（签出时构建，并在跨端约当场结案后重算刷新）。
 
-    触发条件：开播签出解析服务端响应时调用。
-    执行顺序：先按本端分支标识识别回流约定 -> 清洗 `stable_brief`（改写 `[约#N]` 为 `[跨端约#N]` 并剔除本端回流）
-    -> 对 `open_promises` 过滤本端回流与 `stable_brief` 已涵盖的条目，仅补挂尚未出现的异端公开约定 -> 拼入存档摘要。
+    触发条件：开播签出解析服务端响应时，以及场内当场结案某条跨端约定时调用。
+    执行顺序：先按本端分支标识识别回流约定 -> 清洗 `stable_brief`（改写 `[约#N]` 为 `[跨端约#N]`
+    并剔除本端回流与本场已结案条目）-> 对 `open_promises` 过滤本端回流与 `stable_brief`
+    已涵盖的条目，仅补挂尚未出现的异端公开约定 -> 拼入存档摘要。
     """
     branch_key = (current_branch_id or "").strip().lower()
     self_branch_ids: Set[int] = {
@@ -294,6 +302,7 @@ def format_brief_extension(
         self_branch_ids=self_branch_ids,
         other_branch_ids=other_branch_ids,
         self_branch_norms=self_branch_norms,
+        resolved_anchor_ids=resolved_anchor_ids,
     )
     if cleaned_brief:
         sections.append(cleaned_brief)

@@ -1444,6 +1444,7 @@ class StreamerAgent(BaseAgent):
                     overview_provider=lambda: getattr(self._planner, "last_overview_text", ""),
                     on_written=self._refresh_memory_brief,
                     lead_agent_provider=self._active_game_lead_agent,
+                    maigo_bridge=self._maigo_bridge,
                 )
                 self.register_tool_provider(
                     self._memory_correct_tool_provider,

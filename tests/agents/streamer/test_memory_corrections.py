@@ -19,6 +19,7 @@ from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.live import LiveStartedPayload
 from src.modules.llm.payload import Response
+from src.modules.maigo_sync.bridge import MaiGOBridge
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.models.memory import PendingArchiveLine
 from src.modules.storage.privacy import PrivacyService
@@ -28,6 +29,7 @@ from src.modules.types.game_save import GameSave
 from src.modules.types.session_kind import SESSION_KIND_LIVE
 from tests.agents.streamer.helpers import stub_prompt
 from tests.modules.llm.fakes import FakeLLMManager
+from tests.modules.maigo_sync.fakes import StubMaiGOClient
 
 
 async def _seed_prev_and_current_sessions(db: SQLiteDatabase) -> Dict[str, int]:
@@ -1389,4 +1391,166 @@ async def test_memory_correct_rejects_cross_branch_id_and_guards_archive_mismatc
         )
         assert r_arch_ok.success
     finally:
+        await db.close()
+
+
+async def test_memory_correct_resolves_cross_branch_promise_when_bridge_attached(tmp_path: Path) -> None:
+    """接入 maigo_bridge 后，streamer_memory_correct 支持跨端约#N 的 done/invalid/wrong 结案，并沿用证据与语义护栏。"""
+    db = SQLiteDatabase(tmp_path / "cross_live_resolve.db")
+    await db.initialize()
+    bridge: MaiGOBridge | None = None
+    try:
+        seeded = await _seed_prev_and_current_sessions(db)
+        curr_session = seeded["curr_session"]
+        line_id = seeded["line_id"]
+        await db.events.insert_game_event(
+            live_session_id=curr_session,
+            game="minecraft",
+            event_type="report",
+            message="委派「把铁水桶存进营地公用箱」交付了：水桶已放入箱子",
+            timestamp_ms=2_100_000,
+        )
+        await db.chat.insert_live_chat(
+            live_session_id=curr_session,
+            timestamp_ms=2_120_000,
+            sender_role="viewer",
+            content="主播别忘了那个约定",
+            message_type="danmaku",
+            message_id="dm-999",
+        )
+
+        client = StubMaiGOClient(
+            checkout_response={
+                "checkout_id": "chk-mc-99",
+                "brief_etag": "etag-99",
+                "stable_brief": "## 还记挂的事\n- [约#82] 下回把铁水桶存进营地公用箱（来自maibot）\n- [约#85] 在海边建红石灯塔（来自maibot）",
+                "live_context": "",
+                "open_promises": [
+                    {
+                        "id": 82,
+                        "content": "下回把铁水桶存进营地公用箱",
+                        "status": "open",
+                        "source_branch": "maibot",
+                        "save_id": "s1",
+                    },
+                    {
+                        "id": 85,
+                        "content": "在海边建红石灯塔",
+                        "status": "open",
+                        "source_branch": "maibot",
+                        "save_id": "s1",
+                    },
+                ],
+                "topic_cards": [],
+                "person_directory": [],
+                "save_brief": "",
+            }
+        )
+        bridge = MaiGOBridge(event_bus=EventBus(), client=client, sse_enabled=False, retry_delays_ms=())
+        assert await bridge.ensure_checked_out(
+            LiveStartedPayload(live_session_id=curr_session, kind=SESSION_KIND_LIVE, started_at_ms=2_000_000)
+        )
+
+        refreshed = 0
+
+        async def _on_written() -> None:
+            nonlocal refreshed
+            refreshed += 1
+
+        provider = MemoryCorrectionToolProvider(
+            correction_repo=db.memory_corrections,
+            session_provider=lambda: curr_session,
+            brief_archive_ids_provider=lambda: (line_id,),
+            commitments_repo=db.commitments,
+            archive_repo=db.archive,
+            event_repo=db.events,
+            chat_repo=db.chat,
+            on_written=_on_written,
+            maigo_bridge=bridge,
+        )
+
+        # 1) 跨端约#N 不支持 progress
+        r_prog = await provider.invoke(
+            ToolInvocation(
+                tool_name="streamer_memory_correct",
+                arguments={
+                    "target": "跨端约#82",
+                    "verdict": "progress",
+                    "summary": "放了一半",
+                    "evidence_kind": "self_seen",
+                },
+            )
+        )
+        assert not r_prog.success and "progress" in (r_prog.error_message or "")
+
+        # 2) 观众弹幕证据仍然打回
+        r_dm = await provider.invoke(
+            ToolInvocation(
+                tool_name="streamer_memory_correct",
+                arguments={
+                    "target": "跨端约#82",
+                    "verdict": "done",
+                    "summary": "水桶已经放进箱子",
+                    "evidence_kind": "game_receipt",
+                    "evidence_quote": "水桶已放入箱子",
+                    "evidence_message_id": "dm-999",
+                },
+            )
+        )
+        assert not r_dm.success and "观众弹幕" in (r_dm.error_message or "")
+
+        # 3) 错号语义护栏拦截：拿水桶事件关 跨端约#85（海边红石灯塔）
+        r_mismatch = await provider.invoke(
+            ToolInvocation(
+                tool_name="streamer_memory_correct",
+                arguments={
+                    "target": "跨端约#85",
+                    "verdict": "done",
+                    "summary": "水桶放好啦",
+                    "evidence_kind": "game_receipt",
+                    "evidence_quote": "水桶已放入箱子",
+                },
+            )
+        )
+        assert not r_mismatch.success and "跨端约#85" in (r_mismatch.error_message or "")
+
+        # 4) 合法游戏交付回执结案 跨端约#82：同步后端、移除简报、回调刷新摘要
+        r_ok = await provider.invoke(
+            ToolInvocation(
+                tool_name="streamer_memory_correct",
+                arguments={
+                    "target": "跨端约#82",
+                    "verdict": "done",
+                    "summary": "铁水桶已经放回公用箱",
+                    "evidence_kind": "game_receipt",
+                    "evidence_quote": "水桶已放入箱子",
+                },
+            )
+        )
+        assert r_ok.success, r_ok.error_message
+        assert client.resolved_promises == [
+            (82, {"status": "closed", "note": "铁水桶已经放回公用箱（水桶已放入箱子）", "branch_id": "amaidesu"})
+        ]
+        assert "跨端约#82" not in bridge.render_brief_extension()
+        assert refreshed == 1
+
+        # 5) 服务端断连时 invalid 作废仍能本地摘除并转入下播签入兜底
+        client.fail_resolve_error = ConnectionError("down")
+        r_inv = await provider.invoke(
+            ToolInvocation(
+                tool_name="streamer_memory_correct",
+                arguments={
+                    "target": "[跨端约#85]",
+                    "verdict": "invalid",
+                    "summary": "换了新世界，旧海边灯塔不成立了",
+                    "evidence_kind": "self_seen",
+                },
+            )
+        )
+        assert r_inv.success, r_inv.error_message
+        assert "跨端约#85" not in bridge.render_brief_extension()
+        assert refreshed == 2
+    finally:
+        if bridge is not None:
+            await bridge.stop()
         await db.close()

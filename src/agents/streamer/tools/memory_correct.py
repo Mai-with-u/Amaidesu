@@ -66,6 +66,7 @@ _RECORD_SCAN_LIMIT = 500
 
 _VALID_VERDICTS = ("done", "progress", "invalid", "wrong")
 _VALID_EVIDENCE_KINDS = ("game_receipt", "player_chat", "operator", "self_seen")
+_CROSS_PROMISE_TARGET_RE = re.compile(r"^\[?跨端约#(\d+)\]?$")
 
 # 语义核验前剥离的通用状态/动作/时间/元描述短语，防止“已经做完了”等通用状态句被当成具体主题词冲突
 _GENERIC_CORRECTION_PHRASES: Tuple[str, ...] = tuple(
@@ -312,8 +313,8 @@ _GLOBAL_INVALIDATION_HINTS: Tuple[str, ...] = (
 )
 
 _DESCRIPTION = (
-    "场内更正或更新一条本端记忆摘要里的记忆（档#N）或本端惦记的承诺（约#N；跨端约#N 来自其他分支同步，不能用此工具结案）："
-    "标明做完了（done）、推进了一部分但尚未了结（progress，仅适用于 约#N）、"
+    "场内更正或更新一条本端记忆摘要里的记忆（档#N）、本端惦记的承诺（约#N）或跨端公开约定（跨端约#N，需已启用跨端记忆同步）："
+    "标明做完了（done）、推进了一部分但尚未了结（progress，仅适用于本端 约#N）、"
     "不成立了（invalid，如换了新世界或地形重置）或记错了（wrong），"
     "并给本场证据（游戏回执——含物品交付回执如存进对方箱子或朝对方扔出、"
     "游戏玩家游戏公屏的话、运营提醒，或你自己亲眼看到的画面/速览）。"
@@ -326,7 +327,7 @@ _PARAMETERS: Dict[str, Any] = {
     "properties": {
         "target": {
             "type": "string",
-            "description": "要更正的本端记忆摘要或本地承诺账本条目编号，写成 档#N 或 约#N（不接受 跨端约#N）",
+            "description": "要更正的本端记忆摘要、本地承诺或跨端公开约定编号，写成 档#N、约#N 或 跨端约#N",
         },
         "target_title": {
             "type": "string",
@@ -512,6 +513,7 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
         on_written: Optional[Callable[[], Awaitable[None]]] = None,
         lead_agent_provider: Optional[Callable[[], str]] = None,
         archive_repo: Optional["ArchiveRepo"] = None,
+        maigo_bridge: Optional[Any] = None,
     ) -> None:
         self._repo = correction_repo
         self._session_provider = session_provider
@@ -524,6 +526,7 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
         self._on_written = on_written
         self._lead_agent_provider = lead_agent_provider
         self._archive = archive_repo
+        self._maigo_bridge = maigo_bridge
         self._logger = get_logger("MemoryCorrectionTool")
 
     @property
@@ -582,14 +585,21 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
 
         raw_target = str(args.get("target") or "").strip()
         if "跨端" in raw_target:
-            return self._bounce(
-                tool_name,
-                "跨端约#N 来自其他分支同步记录，不在本端本地承诺表内，不能用 streamer_memory_correct 结案；请核对本端【还惦记的事】中的 约#N",
-            )
-        parsed = parse_memory_target(raw_target)
-        if parsed is None:
-            return self._bounce(tool_name, "target 必须写成记忆摘要里的 档#N 或 约#N")
-        target_kind, target_id = parsed
+            if self._maigo_bridge is None:
+                return self._bounce(
+                    tool_name,
+                    "跨端约#N 来自其他分支同步记录，不在本端本地承诺表内，不能用 streamer_memory_correct 结案；请核对本端【还惦记的事】中的 约#N",
+                )
+            cross_match = _CROSS_PROMISE_TARGET_RE.fullmatch(raw_target)
+            if cross_match is None:
+                return self._bounce(tool_name, "跨端约定编号请写成 跨端约#N")
+            target_kind = "cross_promise"
+            target_id = int(cross_match.group(1))
+        else:
+            parsed = parse_memory_target(raw_target)
+            if parsed is None:
+                return self._bounce(tool_name, "target 必须写成记忆摘要里的 档#N、约#N 或 跨端约#N")
+            target_kind, target_id = parsed
 
         verdict_raw = str(args.get("verdict") or "").strip().lower()
         if verdict_raw not in _VALID_VERDICTS:
@@ -599,6 +609,11 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
             return self._bounce(
                 tool_name,
                 "verdict='progress' 仅适用于承诺（约#N），档案行（档#N）请使用 done / invalid / wrong",
+            )
+        if target_kind == "cross_promise" and verdict == "progress":
+            return self._bounce(
+                tool_name,
+                "verdict='progress' 不适用于跨端约#N，请使用 done / invalid / wrong",
             )
 
         summary = " ".join(str(args.get("summary") or "").split())
@@ -638,6 +653,11 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
                 if archive_rows:
                     target_title_text = archive_rows[0].text
                     target_quote_text = archive_rows[0].quote
+        elif target_kind == "cross_promise":
+            prom = self._maigo_bridge.get_open_promise(target_id)
+            if prom is None:
+                return self._bounce(tool_name, f"跨端约#{target_id} 不在本场未了结跨端约定清单中或已结案，无需重复更正")
+            target_title_text = prom.content
         else:
             if self._commitments is None:
                 return self._bounce(tool_name, "承诺表未接入，无法更正承诺")
@@ -680,7 +700,12 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
 
         # 纳入已核验的 verified_quote 复核语义关联性，阻断跨表错号误关同时放行合理口语更正
         if target_title_text:
-            target_label = f"档#{target_id}" if target_kind == "archive" else f"约#{target_id}"
+            if target_kind == "archive":
+                target_label = f"档#{target_id}"
+            elif target_kind == "cross_promise":
+                target_label = f"跨端约#{target_id}"
+            else:
+                target_label = f"约#{target_id}"
             mismatch = _check_target_semantic_match(
                 target_label=target_label,
                 target_title_text=target_title_text,
@@ -692,6 +717,42 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
             )
             if mismatch is not None:
                 return self._bounce(tool_name, mismatch)
+
+        if target_kind == "cross_promise":
+            remote_status = "closed" if verdict == "done" else "void"
+            note_text = f"{summary}（{verified_quote}）" if verified_quote else summary
+            resolved = await self._maigo_bridge.resolve_promise_now(
+                target_id,
+                status=remote_status,
+                note=note_text,
+            )
+            if not resolved.get("ok"):
+                return self._bounce(tool_name, str(resolved.get("error") or f"跨端约#{target_id} 结案失败"))
+            if self._on_written is not None:
+                try:
+                    await self._on_written()
+                except Exception as exc:  # noqa: BLE001 - 刷新记忆摘要异常不回滚已结案状态
+                    self._logger.warning(f"跨端约定结案后刷新记忆摘要失败: {exc}", exc=exc)
+            verdict_label = CORRECTION_VERDICT_LABELS.get(verdict, verdict)
+            target_label = f"跨端约#{target_id}"
+            sync_note = (
+                "已同步跨端中心并从本场摘要移除"
+                if resolved.get("synced_now")
+                else "已从本场摘要移除，待下播签入同步跨端中心"
+            )
+            effect = f"{target_label} 已标为{verdict_label}（{sync_note}）"
+            return ToolExecutionResult(
+                tool_name=tool_name,
+                success=True,
+                structured_content={
+                    "ok": True,
+                    "target": target_label,
+                    "verdict": verdict,
+                    "synced_now": bool(resolved.get("synced_now")),
+                    "queued_for_checkin": bool(resolved.get("queued_for_checkin")),
+                    "effect": effect,
+                },
+            )
 
         correction = await self._repo.insert_and_apply(
             live_session_id=int(session_id),

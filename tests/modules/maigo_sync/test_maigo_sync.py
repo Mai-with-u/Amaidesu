@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -1734,3 +1735,125 @@ async def test_bridge_journals_checkout_signals_topic_used_and_sent_checkin(tmp_
         assert (tmp_path / "pending.jsonl").is_file()  # 欠账照旧落盘
     finally:
         await bridge2.stop()
+
+
+async def test_resolve_promise_http_immediate_and_offline_fallback(tmp_path: Path) -> None:
+    """HttpMaiGOClient.resolve_promise 直连端点正确；Bridge 在线即同步摘除简报，离线转下播兜底。"""
+    seen_requests: List[Tuple[str, Dict[str, Any]]] = []
+
+    async def _handle_resolve(request: web.Request) -> web.Response:
+        body = await request.json()
+        seen_requests.append((request.match_info["anchor_id"], dict(body)))
+        return web.json_response(
+            {"ok": True, "anchor_id": int(request.match_info["anchor_id"]), "status": body["status"]}
+        )
+
+    app = web.Application()
+    app.router.add_post("/api/v1/promises/{anchor_id}/resolve", _handle_resolve)
+    async with TestServer(app) as server:
+        http_client = HttpMaiGOClient(base_url=str(server.make_url("")), token="t")
+        try:
+            resp = await http_client.resolve_promise(82, status="closed", note="水桶已交付", branch_id="amaidesu")
+            assert resp["ok"] is True
+            assert seen_requests == [("82", {"status": "closed", "note": "水桶已交付", "branch_id": "amaidesu"})]
+        finally:
+            await http_client.close()
+
+    # Bridge：覆盖 embedded 于 stable_brief 与仅在 open_promises 两种场景的即时摘除 + 离线转兜底
+    bus = EventBus()
+    client = StubMaiGOClient(
+        checkout_response={
+            "checkout_id": "chk-res-1",
+            "brief_etag": "etag-1",
+            "stable_brief": "## 还记挂的事\n- [约#82] 下次回营拿水桶（来自maibot）\n- [约#83] 周末去海边玩（来自maibot）",
+            "live_context": "",
+            "open_promises": [
+                {"id": 82, "content": "下次回营拿水桶", "status": "open", "source_branch": "maibot", "save_id": "s1"},
+                {"id": 83, "content": "周末去海边玩", "status": "open", "source_branch": "maibot", "save_id": "s1"},
+                {"id": 84, "content": "帮群友测试红沙线", "status": "open", "source_branch": "maibot", "save_id": "s1"},
+            ],
+            "topic_cards": [],
+            "person_directory": [],
+            "save_brief": "",
+        }
+    )
+    bridge = MaiGOBridge(event_bus=bus, client=client, sse_enabled=False, retry_delays_ms=())
+    try:
+        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=301, kind=SESSION_KIND_LIVE))
+        ext_before = bridge.render_brief_extension()
+        assert "跨端约#82" in ext_before and "跨端约#84" in ext_before
+
+        # 1) 在线即时结案：HTTP 调用成功，且从扩展简报立即摘除
+        r1 = await bridge.resolve_promise_now(82, status="closed", note="已放回箱子")
+        assert r1["ok"] is True and r1["synced_now"] is True and r1["queued_for_checkin"] is False
+        assert bridge.get_open_promise(82) is None
+        assert "跨端约#82" not in bridge.render_brief_extension()
+        assert "跨端约#83" in bridge.render_brief_extension()
+
+        # 2) 服务端暂时断连时降级兜底：记入下播签入待推列表并同样立即摘除简报
+        client.fail_resolve_error = ConnectionError("temporary offline")
+        r2 = await bridge.resolve_promise_now(84, status="void", note="条件已失效")
+        assert r2["ok"] is True and r2["synced_now"] is False and r2["queued_for_checkin"] is True
+        assert "跨端约#84" not in bridge.render_brief_extension()
+
+        # 4xx 拒收绝不静默伪造成功
+        client.fail_resolve_error = MaiGORejected("HTTP 404: not found")
+        r3 = await bridge.resolve_promise_now(83, status="closed", note="试试")
+        assert r3["ok"] is False and bridge.get_open_promise(83) is not None
+    finally:
+        await bridge.stop()
+
+
+async def test_submit_checkin_cancelled_error_flushes_pending_log_immediately(tmp_path: Path) -> None:
+    """_submit_checkin 在等待 30s 请求期间遇停机取消时，必须同步写入 pending_log 以便下次启动补推。"""
+    pending_path = tmp_path / "pending_checkins.jsonl"
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class _SlowCheckinClient(StubMaiGOClient):
+        async def checkin(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+            entered.set()
+            await release.wait()
+            return {"ok": True, "checkout_id": checkout_id}
+
+    bus = EventBus()
+    slow_client = _SlowCheckinClient()
+    bridge = MaiGOBridge(
+        event_bus=bus,
+        client=slow_client,
+        pending_log_path=pending_path,
+        sse_enabled=False,
+        retry_delays_ms=(),
+        clock_ms=lambda: 99_000,
+    )
+    try:
+        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=401, kind=SESSION_KIND_LIVE))
+        task = asyncio.create_task(bridge.push_settled_session(401, save_id="save-cancel-1"))
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert pending_path.exists()
+        saved = await bridge.pending_checkins()
+        assert len(saved) == 1
+        assert saved[0]["checkout_id"] == "chk-101"
+        assert saved[0]["error_text"] == "cancelled_during_shutdown"
+    finally:
+        await bridge.stop()
+
+    # 下一次启动使用正常客户端可从 pending_log 完整重放
+    replay_client = StubMaiGOClient()
+    replay_bridge = MaiGOBridge(
+        event_bus=EventBus(),
+        client=replay_client,
+        pending_log_path=pending_path,
+        sse_enabled=False,
+        retry_delays_ms=(),
+    )
+    try:
+        assert await replay_bridge.replay_pending_checkins() == 1
+        assert not pending_path.exists()
+        assert replay_client.checkins[-1][1]["save_id"] == "save-cancel-1"
+    finally:
+        await replay_bridge.stop()
