@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Callable, List, Optional, Sequence
 
 import httpx
-from openai import APIError, AsyncOpenAI
+from openai import APIConnectionError, APIError, APITimeoutError, AsyncOpenAI
 
 from src.modules.config.model_schemas import EmbeddingConfig, LLMProviderConfig
 from src.modules.llm.clients.openai.compat import build_openai_compatible_client_config
@@ -31,6 +31,8 @@ BACKOFF_BASE_MS = 30_000
 BACKOFF_MAX_MS = 600_000
 # 送往远端嵌入接口的单段字符上限：防止超长文本撑破模型上下文上限（如 8192 token）变成永久卡住退避队列的毒丸行
 MAX_EMBED_INPUT_CHARS = 6_000
+# 传输或超时类故障（坏掉的 HTTP 连接池需关闭重建，业务 4xx/5xx APIStatusError 不重建客户端）
+_TRANSPORT_ERRORS = (APIConnectionError, APITimeoutError, httpx.HTTPError, TimeoutError, OSError)
 
 
 class EmbeddingError(Exception):
@@ -44,8 +46,16 @@ class EmbeddingClient:
     换维度后标识变了，索引任务据此整表重算，新旧向量不混用。
     """
 
-    def __init__(self, *, sdk: AsyncOpenAI, config: EmbeddingConfig, clock: Callable[[], int] = now_ms) -> None:
+    def __init__(
+        self,
+        *,
+        sdk: AsyncOpenAI,
+        config: EmbeddingConfig,
+        clock: Callable[[], int] = now_ms,
+        sdk_factory: Optional[Callable[[], AsyncOpenAI]] = None,
+    ) -> None:
         self._sdk = sdk
+        self._sdk_factory = sdk_factory
         self._model = config.model_identifier
         self._dimensions = config.dimensions
         self._batch_size = config.batch_size
@@ -101,6 +111,19 @@ class EmbeddingClient:
             f"这期间语义索引与查询向量都不发请求，关键词照常）：{exc}"
         )
 
+    async def _rebuild_sdk(self) -> None:
+        """连接或超时类传输异常后关闭失效旧连接池并用工厂新建客户端，防止半死长连接持续卡住退避后的恢复请求。"""
+        if self._sdk_factory is None:
+            return
+        old_sdk = self._sdk
+        self._sdk = self._sdk_factory()
+        close_fn = getattr(old_sdk, "close", None)
+        if callable(close_fn):
+            try:
+                await close_fn()
+            except Exception as exc:  # noqa: BLE001 - 旧连接关闭失败只记 debug，不吞掉主错误
+                logger.debug(f"关闭失效嵌入客户端旧连接异常（已切到新客户端）: {exc}")
+
     async def _embed_batch(self, batch: List[str]) -> List[List[float]]:
         """一批文本一次请求；按返回里的序号排回原顺序，再核对条数与维度。"""
         try:
@@ -116,7 +139,9 @@ class EmbeddingClient:
                 response = await self._sdk.embeddings.create(
                     model=self._model, input=batch, encoding_format="float", timeout=self._timeout_s
                 )
-        except (APIError, httpx.HTTPError) as exc:
+        except (APIError, httpx.HTTPError, TimeoutError, OSError) as exc:
+            if isinstance(exc, _TRANSPORT_ERRORS):
+                await self._rebuild_sdk()
             raise EmbeddingError(f"嵌入请求失败（模型 {self._model}，{len(batch)} 段）：{exc}") from exc
         items = sorted(response.data, key=lambda item: item.index)
         if len(items) != len(batch):
@@ -167,15 +192,18 @@ def build_embedding_client(embedding: EmbeddingConfig, providers: Sequence[LLMPr
             ),
         )
     connection = build_openai_compatible_client_config(provider.model_dump())
-    sdk = AsyncOpenAI(
-        api_key=connection.api_key or "sk-dummy",
-        base_url=connection.base_url,
-        default_headers=connection.default_headers or None,
-        default_query=connection.default_query or None,
-        # 重试交给索引任务的退避：SDK 自己重试会把一次失败拖成几十秒
-        max_retries=0,
-    )
-    client = EmbeddingClient(sdk=sdk, config=embedding)
+
+    def _make_sdk() -> AsyncOpenAI:
+        return AsyncOpenAI(
+            api_key=connection.api_key or "sk-dummy",
+            base_url=connection.base_url,
+            default_headers=connection.default_headers or None,
+            default_query=connection.default_query or None,
+            # 重试交给索引任务的退避：SDK 自己重试会把一次失败拖成几十秒
+            max_retries=0,
+        )
+
+    client = EmbeddingClient(sdk=_make_sdk(), config=embedding, sdk_factory=_make_sdk)
     note = f"语义检索开着：嵌入模型 {client.model_key}（provider {provider.name}）"
     logger.info(note)
     return EmbeddingSetup(client=client, note=note)

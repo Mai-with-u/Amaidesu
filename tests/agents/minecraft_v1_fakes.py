@@ -640,6 +640,7 @@ def assemble_minecraft_agent(
     chat_batch_window_ms: Optional[int] = None,
     chat_flush_wait: Optional[Callable[[int], Any]] = None,
     passive_cue_timeout_ms: Optional[int] = None,
+    cancel_goal_timeout_s: Optional[float] = None,
 ) -> MinecraftAgent:
     """构造未启动的 MinecraftAgent（装配单入口）。
 
@@ -668,6 +669,8 @@ def assemble_minecraft_agent(
         lead_kwargs["chat_flush_wait"] = chat_flush_wait
     if passive_cue_timeout_ms is not None:
         lead_kwargs["passive_cue_timeout_ms"] = passive_cue_timeout_ms
+    if cancel_goal_timeout_s is not None:
+        lead_kwargs["cancel_goal_timeout_s"] = cancel_goal_timeout_s
     return MinecraftAgent(
         config if config is not None else offline_config(),
         llm_manager=llm,
@@ -723,6 +726,7 @@ async def make_minecraft_agent(
     chat_batch_window_ms: Optional[int] = None,
     chat_flush_wait: Optional[Callable[[int], Any]] = None,
     passive_cue_timeout_ms: Optional[int] = None,
+    cancel_goal_timeout_s: Optional[float] = None,
 ) -> Tuple[MinecraftAgent, Any, Any]:
     """装配并启动一个接上 MaiCraft 替身的玩家（直播中），返回 ``(agent, llm, bus)``。
 
@@ -771,6 +775,7 @@ async def make_minecraft_agent(
         chat_batch_window_ms=chat_batch_window_ms,
         chat_flush_wait=chat_flush_wait,
         passive_cue_timeout_ms=passive_cue_timeout_ms,
+        cancel_goal_timeout_s=cancel_goal_timeout_s,
     )
     await agent.start()
     return agent, llm, bus

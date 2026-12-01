@@ -71,14 +71,20 @@ def player_of(event: Dict[str, Any]) -> Tuple[str, str]:
 
 
 def _tossed(fact: str, name: str) -> str:
-    """动作那句里朝她扔东西的半句（"朝我扔了 3 个面包"）；没有扔给她的为空串。"""
-    for clause in re.split(r"[，；]", fact):
-        if "扔" not in clause or "我" not in clause:
+    """动作那句里朝她扔东西的分句（多件物品按出现顺序去重并用 ``；`` 聚合）；没有扔给她的为空串。"""
+    clauses: List[str] = []
+    seen: set[str] = set()
+    prefix_re = re.compile(rf"^\s*玩家\s*{re.escape(name)}\s*") if name else None
+    for raw_clause in re.split(r"[，；]", fact):
+        if "扔" not in raw_clause or "我" not in raw_clause:
             continue
         # 去掉句首的"玩家 某某"：卡片上名字另写，事实只留动作
-        clause = re.sub(rf"^\s*玩家\s*{re.escape(name)}\s*", "", clause) if name else clause
-        return clause.strip()
-    return ""
+        clause = prefix_re.sub("", raw_clause) if prefix_re is not None else raw_clause
+        cleaned = clause.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            clauses.append(cleaned)
+    return "；".join(clauses)
 
 
 def body_language_interactions(

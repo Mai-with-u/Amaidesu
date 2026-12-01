@@ -5333,3 +5333,180 @@ async def test_same_round_dedup_exempts_high_value_clarification_and_player_inte
     finally:
         await agent.stop()
         await game.stop()
+
+
+async def test_enter_welcome_places_active_step_before_long_glance_so_step_is_never_truncated(prompts: Any) -> None:
+    """长 glance 现场与在跑步骤并存时，正在执行步骤须排在活动事实最前面，不被长度上限截掉。"""
+    clock = _FakeClock()
+    bus = EventBus()
+    speech_emitted = asyncio.Event()
+
+    async def _on_speech(_name: str, _payload: StreamerSpeechPayload, _src: str) -> None:
+        speech_emitted.set()
+
+    bus.on(CoreEvents.STREAMER_SPEECH, _on_speech, model_class=StreamerSpeechPayload)
+
+    manager = AgentManager()
+    game = _FakeAutonomousGameAgent(ready=True)
+    manager.register(game)
+    await game.start()
+
+    long_glance = (
+        "在下界的绯红森林里沿着漫长岩浆海岸线一格一格往前试探寻找通往废弃堡垒桥梁的落脚点同时盯着附近猪灵与恶魂动向"
+    )
+
+    class _LongGlanceProvider(BaseToolProvider):
+        name = "adventure"
+
+        def list_tools(self) -> List[ToolSpec]:
+            return [ToolSpec(name="glance", description="读取实时现场", provider="adventure", visible_to=["streamer"])]
+
+        async def invoke(self, invocation: ToolInvocation) -> ToolExecutionResult:
+            return ToolExecutionResult(
+                tool_name=invocation.tool_name,
+                success=True,
+                content=long_glance,
+                structured_content={"brief": long_glance, "body": {"dimension": "nether", "health": 18}},
+            )
+
+    registry = ToolRegistry()
+    registry.register_provider(_LongGlanceProvider())
+    replyer_calls: List[Dict[str, Any]] = []
+
+    class _Replyer:
+        def budget_for(self, mode: str, *, has_target: bool) -> int:
+            del mode
+            return 70 if has_target else 30
+
+        async def generate(self, **kwargs: Any) -> Dict[str, Any]:
+            replyer_calls.append(dict(kwargs))
+            names = "、".join(kwargs.get("keep_names") or ())
+            return {"speech": f"欢迎{names}来直播间！", "llm_request_id": f"req_{len(replyer_calls)}"}
+
+    task_ledger = TaskLedger()
+    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
+    agent = make_streamer_agent(
+        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "reference_tools": ["adventure_glance"]},
+        prompt=prompts,
+        replyer=_Replyer(),
+        round_executor=FakeRoundExecutor(),
+        event_bus=bus,
+        tool_registry=registry,
+        task_ledger=task_ledger,
+        lead_coordinator=lead_coord,
+        rundown_repo=_FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
+        enter_welcome_debounce_ms=0,
+        clock=clock,
+    )
+    manager.register(agent)
+    await agent.start()
+    try:
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=924, kind="live", started_at_ms=clock()),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await agent.rundown_control("next", now_ms=clock())
+        assert lead_coord.is_game_lead is True
+
+        task_ledger.register(
+            task_id="step_priority_1",
+            provider=game.name,
+            tool="build",
+            initiator=game.name,
+            executor=game.name,
+            source="provider",
+            status="running",
+            snapshot={"purpose": "铺设过峡谷防滑石桥"},
+        )
+        await bus.emit(
+            CoreEvents.ROOM_MESSAGE_ENTER,
+            RoomMessagePayload(
+                message_type="enter",
+                message_id="enter_priority_1",
+                content="",
+                user=RoomMessageUser(id="v_prio_1", name="观众甲"),
+                timestamp_ms=clock(),
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
+        await bus.wait_until_drained()
+
+        facts = replyer_calls[-1]["state_facts"]
+        assert "当前游戏活动：正在铺设过峡谷防滑石桥；" in facts
+    finally:
+        await agent.stop()
+        await game.stop()
+        await bus.cleanup()
+
+
+async def test_game_commentary_blocks_when_not_live_and_after_live_ended(prompts: Any) -> None:
+    """未开播或已下播时收到游戏实况解说须以 not_live 拦截，绝不调用 Replyer。"""
+    clock = _FakeClock()
+    bus = EventBus()
+    manager = AgentManager()
+    game = _FakeAutonomousGameAgent(ready=True)
+    manager.register(game)
+    await game.start()
+
+    replyer_calls: List[Dict[str, Any]] = []
+
+    class _SpyReplyer:
+        def budget_for(self, mode: str, *, has_target: bool) -> int:
+            del mode, has_target
+            return 30
+
+        async def generate(self, **kwargs: Any) -> Dict[str, Any]:
+            replyer_calls.append(dict(kwargs))
+            return {"speech": "不应播出", "llm_request_id": "req_unused"}
+
+    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
+    agent = make_streamer_agent(
+        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id},
+        prompt=prompts,
+        replyer=_SpyReplyer(),
+        round_executor=FakeRoundExecutor(),
+        event_bus=bus,
+        lead_coordinator=lead_coord,
+        rundown_repo=_FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
+        clock=clock,
+    )
+    manager.register(agent)
+    await agent.start()
+    try:
+        # 1) 未开播前即便是游戏主控态，提交实况解说也被 not_live 拦截
+        assert await lead_coord.request_game_lead(LeadHandoverContext(segment_title="pre-live"), target=game.name)
+        ack_before = await lead_coord.submit_commentary(
+            game.name,
+            CommentaryRequest(game=game.name, summary="开播前测试走动一下", urgency="high"),
+        )
+        assert ack_before.accepted is False and ack_before.spoken is False and ack_before.reason == "not_live"
+        assert replyer_calls == []
+
+        # 2) 开播再下播（LIVE_ENDED）后同样彻底拦下迟到解说
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=925, kind="live", started_at_ms=clock()),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await bus.emit(
+            CoreEvents.LIVE_ENDED,
+            LiveEndedPayload(live_session_id=925, ended_at_ms=clock() + 10_000),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        assert await lead_coord.request_game_lead(LeadHandoverContext(segment_title="post-end"), target=game.name)
+        ack_after = await lead_coord.submit_commentary(
+            game.name,
+            CommentaryRequest(game=game.name, summary="下播后滞留解说", urgency="high"),
+        )
+        assert ack_after.accepted is False and ack_after.spoken is False and ack_after.reason == "not_live"
+        assert replyer_calls == []
+    finally:
+        await agent.stop()
+        await game.stop()
+        await bus.cleanup()

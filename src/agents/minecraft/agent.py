@@ -834,6 +834,8 @@ _AUTO_FINISH_DONE_STATUS = "done"
 # 主播直发游戏公屏的确认等待：覆盖 Mod 侧 chat 任务的逐字打字与提交（确认窗约 5 秒），
 # 超出即按"没等到结果"收场——发送与否由发起方决定，不自动重发
 _CHAT_CONFIRM_WAIT_MS = 12_000
+# 直连取消单个在跑游戏目标的单目标等待上限，避免单个目标卡死连带拖住其余目标与主控交接
+_CANCEL_GOAL_TIMEOUT_S = 5.0
 
 # 自主领航（游戏主控态）防空转与运行态保护默认值
 _LEAD_LLM_FAILURE_THRESHOLD = 3
@@ -895,6 +897,7 @@ class MinecraftAgent(BaseAgent):
         chat_batch_window_ms: Optional[int] = None,
         chat_flush_wait: Optional[Callable[[int], Awaitable[None]]] = None,
         passive_cue_timeout_ms: int = _DEFAULT_PASSIVE_CUE_TIMEOUT_MS,
+        cancel_goal_timeout_s: float = _CANCEL_GOAL_TIMEOUT_S,
         clock: Optional[Callable[[], float]] = None,
         wall_clock_ms: Optional[Callable[[], int]] = None,
         live_active: Optional[bool] = None,
@@ -1132,6 +1135,7 @@ class MinecraftAgent(BaseAgent):
         self._chat_flush_wait: Optional[Callable[[int], Awaitable[None]]] = chat_flush_wait
         self._chat_flush_task: Optional[asyncio.Task[None]] = None
         self._passive_cue_timeout_ms: int = max(10, int(passive_cue_timeout_ms))
+        self._cancel_goal_timeout_s: float = max(0.05, float(cancel_goal_timeout_s))
         # 当前待刷出唤醒合并窗的附加元数据（供刷出时拉取跨场玩家/语义线索与登记互动同伴）
         self._pending_chat_texts: List[str] = []
         self._pending_chat_players: List[Tuple[str, str]] = []
@@ -2395,20 +2399,36 @@ class MinecraftAgent(BaseAgent):
         return True
 
     async def _cancel_tracked_goals(self, *, settle_ledger: bool = False) -> GoalStopOutcome:
-        """逐个向游戏直连取消在跑目标：让 Mod 立刻停手，不等游戏 Agent 下一轮推理。
+        """并发向游戏直连取消全部在跑目标：单目标超时或异常不阻塞其余目标停手。
 
-        单个目标取消失败（游戏没连上、目标已结束）记 warning，不阻断其余目标；
-        ``settle_ledger`` 为真（委派收手路径）时当场摘除跟踪并把目标在任务账本里结算掉，
+        单个目标取消超时（``cancel_goal_timeout_s``）或失败（游戏没连上、目标已结束）记 warning 并计入
+        ``not_stopped``；``settle_ledger`` 为真（委派收手路径）时当场摘除跟踪并把目标在任务账本里结算掉，
         不留僵尸运行目标；为假（急停原路径）时维持事件流回执收尾。
         返回每个目标停没停，叫停回执据此告诉主播哪个目标可能还在做；没停住的原因（Mod 原始报错）只进日志。
         """
+        goals = list(self._goals.tracked_goals())
         outcome = GoalStopOutcome()
-        for goal in self._goals.tracked_goals():
+        if not goals:
+            return outcome
+
+        async def _cancel_one(goal: Any) -> Tuple[Any, str, Optional[MaicraftReply]]:
             label = stop_goal_label(goal.ability, goal.purpose)
             try:
-                reply = await self._call_maicraft(GOAL, {"operation": "cancel", "goal_id": goal.goal_id})
+                reply = await asyncio.wait_for(
+                    self._call_maicraft(GOAL, {"operation": "cancel", "goal_id": goal.goal_id}),
+                    timeout=self._cancel_goal_timeout_s,
+                )
+                return goal, label, reply
+            except asyncio.TimeoutError:
+                self._logger.warning(f"直连取消游戏目标 {goal.goal_id} 超时（>{self._cancel_goal_timeout_s:.2f}s）")
+                return goal, label, None
             except Exception as exc:  # noqa: BLE001 - 单个目标失败不阻断其余目标
                 self._logger.warning(f"直连取消游戏目标 {goal.goal_id} 异常：{exc}", exc=True)
+                return goal, label, None
+
+        results = await asyncio.gather(*(_cancel_one(goal) for goal in goals))
+        for goal, label, reply in results:
+            if reply is None:
                 outcome.not_stopped.append(label)
                 continue
             if not reply.ok:

@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import httpx
 import pytest
-from openai import AsyncOpenAI
+from openai import APIStatusError, AsyncOpenAI
 
 from src.modules.config.model_schemas import EmbeddingConfig, LLMProviderConfig
 from src.modules.llm.embedding import (
@@ -190,3 +190,68 @@ async def test_failure_backs_off_without_sending_until_the_window_passes() -> No
     clock.tick(BACKOFF_BASE_MS)
     assert len(await client.embed(["甘蔗"])) == 1
     assert (client.failures, client.backing_off, len(requests)) == (0, False, 3)
+
+
+async def test_transport_error_rebuilds_sdk_while_api_status_error_does_not() -> None:
+    """传输或超时异常会关闭失效旧客户端并重建恢复；非传输业务报错不触发重建。"""
+
+    class _FakeEmbeddingsAPI:
+        def __init__(self, handler: Callable[[], Any]) -> None:
+            self._handler = handler
+
+        async def create(self, **kwargs: Any) -> Any:
+            return await self._handler()
+
+    class _FakeSDK:
+        def __init__(self, handler: Callable[[], Any]) -> None:
+            self.embeddings = _FakeEmbeddingsAPI(handler)
+            self.closed = 0
+
+        async def close(self) -> None:
+            self.closed += 1
+
+    clock = FakeClock()
+    created: List[_FakeSDK] = []
+    mode = {"kind": "timeout"}
+
+    def _factory() -> Any:
+        idx = len(created)
+
+        async def _call() -> Any:
+            if idx == 0 and mode["kind"] == "timeout":
+                raise httpx.ReadTimeout("read timed out")
+            if mode["kind"] == "status_error":
+                req = httpx.Request("POST", "https://embed.example/v1/embeddings")
+                resp = httpx.Response(400, json={"error": {"message": "bad request"}}, request=req)
+                raise APIStatusError("bad request", response=resp, body=None)
+            item = type("Emb", (), {"index": 0, "embedding": [0.1, 0.2, 0.3]})()
+            return type("Resp", (), {"data": [item]})()
+
+        sdk = _FakeSDK(_call)
+        created.append(sdk)
+        return sdk
+
+    cfg = EmbeddingConfig(model_identifier="bge-m3", provider="default")
+    client = EmbeddingClient(sdk=_factory(), config=cfg, clock=clock.now_ms, sdk_factory=_factory)
+
+    # 1) 传输超时：抛 EmbeddingError，旧 SDK 被 close，且重建出新 SDK
+    with pytest.raises(EmbeddingError, match="嵌入请求失败"):
+        await client.embed(["红沙"])
+    assert len(created) == 2 and created[0].closed == 1
+
+    # 2) 退避期满后用重建出来的新 SDK 请求恢复成功
+    clock.tick(BACKOFF_BASE_MS)
+    vectors = await client.embed(["红沙"])
+    assert vectors == [[0.1, 0.2, 0.3]]
+    assert client.failures == 0
+
+    # 3) 业务 APIStatusError（非连接/超时故障）：不关闭也不重建当前 SDK
+    async def _bad_status() -> Any:
+        req = httpx.Request("POST", "https://embed.example/v1/embeddings")
+        resp = httpx.Response(400, json={"error": {"message": "bad"}}, request=req)
+        raise APIStatusError("bad input", response=resp, body=None)
+
+    created[-1].embeddings = _FakeEmbeddingsAPI(_bad_status)
+    with pytest.raises(EmbeddingError, match="嵌入请求失败"):
+        await client.embed(["坏请求"])
+    assert len(created) == 2 and created[-1].closed == 0

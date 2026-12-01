@@ -4253,10 +4253,10 @@ class StreamerAgent(BaseAgent):
                 break
 
         candidate = ""
-        # 1) 实时 glance 优先：可补充正在跑的步骤，绝不再回退读旧解说摘要
+        # 1) 实时 glance 优先：把正在跑的步骤放最前面免被长 glance 截断，绝不再回退读旧解说摘要
         if glance_text:
             if active_step and active_step not in glance_text:
-                candidate = f"{glance_text}；正在{active_step}"
+                candidate = f"正在{active_step}；{glance_text}"
             else:
                 candidate = glance_text
         # 2) 无实时 glance 时优先用此刻在跑的步骤
@@ -5556,6 +5556,9 @@ class StreamerAgent(BaseAgent):
         summary = (req.summary or "").strip()
         if not summary:
             return CommentaryAck(accepted=False, spoken=False, reason="empty_summary")
+        if not self._live_active:
+            self._logger.debug(f"未在直播中，已拦截游戏实况解说: {summary[:40]!r}")
+            return CommentaryAck(accepted=False, spoken=False, reason="not_live")
 
         # 进串行锁前捕获死亡代际号：若本条普通解说在等锁、润色或等播期间角色死亡，立即拦截防时间倒流
         entry_death_epoch = self._death_epoch

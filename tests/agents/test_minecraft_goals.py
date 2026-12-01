@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Dict, List
 
 from src.agents.minecraft.goals import GoalWatch
 from src.agents.minecraft.maicraft import GoalRun, MaicraftReply, goal_run_of, reply_of
+from src.modules.agents import AgentManager, LeadCoordinator, LeadHandoverContext
+from src.modules.events.event_bus import EventBus
+from src.modules.llm.payload import Response
 from src.modules.tools.models import ToolInvocation
+from src.modules.tools.registry import ToolRegistry
 
-from .minecraft_v1_fakes import FakeMaicraft
+from .minecraft_v1_fakes import FakeMaicraft, _call, _resp, _wait_until, make_minecraft_agent
 
 
 class _Recorder:
@@ -337,3 +342,84 @@ async def test_a_stalled_event_refreshes_the_goal_and_flags_the_callback() -> No
     assert [run.state for run in recorder.changed] == ["running"]
     assert recorder.stalled == [True], "停滞旗标随查询结果一起交给回调"
     assert watch.tracking(goal_id), "停滞不是结束，目标继续跟踪"
+
+
+async def test_cancelling_tracked_goals_runs_concurrently_and_isolates_timeout() -> None:
+    """并发直连取消多个在跑目标时，单个目标 cancel 挂起超时不阻塞其余目标停手与主控交回。"""
+
+    class _HangingCancelMaicraft(FakeMaicraft):
+        def __init__(self) -> None:
+            super().__init__()
+            self.hanging_goal_id: int | None = None
+            self.hang_cancel_entered = asyncio.Event()
+            self.release_hang = asyncio.Event()
+            self.cancelled_goal_ids: List[int] = []
+
+        async def _goal(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+            if arguments.get("operation") == "cancel":
+                gid = int(arguments.get("goal_id") or 0)
+                if gid == self.hanging_goal_id:
+                    self.hang_cancel_entered.set()
+                    await self.release_hang.wait()
+                else:
+                    self.cancelled_goal_ids.append(gid)
+            return await super()._goal(arguments)
+
+    class _DummyStreamer:
+        name = "streamer"
+        description = "占位主播"
+
+        async def start(self) -> None:
+            return None
+
+        async def stop(self) -> None:
+            return None
+
+        def list_tools(self) -> List[Any]:
+            return []
+
+    server = _HangingCancelMaicraft()
+    bus = EventBus(enable_stats=False)
+    registry = ToolRegistry(event_bus=bus)
+    manager = AgentManager(tool_registry=registry)
+    manager.register(_DummyStreamer())
+    coord = LeadCoordinator(manager, event_bus=bus)
+
+    launched = [False]
+
+    def _script(_messages: List[Dict[str, Any]]) -> Response:
+        if not launched[0]:
+            launched[0] = True
+            return _resp(
+                "同时下达两个目标",
+                calls=[
+                    _call("maicraft_execute", {"goal": {"ability": "mine", "purpose": "挖矿一"}}),
+                    _call("maicraft_execute", {"goal": {"ability": "gather", "purpose": "砍树二"}}, "c2"),
+                ],
+            )
+        return _resp("继续待命")
+
+    agent, _llm, bus = await make_minecraft_agent(
+        server,
+        _script,
+        bus=bus,
+        registry=registry,
+        lead_coordinator=coord,
+        lead_idle_wakeup_s=0.0,
+        cancel_goal_timeout_s=0.05,
+    )
+    manager.register(agent)
+    try:
+        assert await coord.request_game_lead(LeadHandoverContext(segment_title="并发取消测试"), target="minecraft")
+        await _wait_until(lambda: len(agent.tracked_goal_ids) == 2 and not agent.batch_active)
+        first_gid, second_gid = agent.tracked_goal_ids
+        server.hanging_goal_id = first_gid
+
+        await asyncio.wait_for(coord.reclaim_streamer_lead(reason="test_cancel_timeout"), timeout=1.0)
+        assert server.hang_cancel_entered.is_set()
+        assert second_gid in server.cancelled_goal_ids
+        assert server.goals[second_gid]["result"]["status"] == "cancelled"
+    finally:
+        server.release_hang.set()
+        await agent.stop()
+        await bus.cleanup()

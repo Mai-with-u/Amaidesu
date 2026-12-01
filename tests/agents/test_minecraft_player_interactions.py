@@ -167,3 +167,15 @@ async def test_interactions_never_reach_her_timeline_or_wake_her() -> None:
         assert batch.fresh_chat == () and batch.chat_speakers == () and batch.player_notes == ()
     finally:
         await bus.cleanup()
+
+
+def test_body_language_aggregates_multiple_tossed_clauses_in_order() -> None:
+    """同一条肢体动作消息里连续朝她扔出多件物品时按顺序去重聚合进同一条 gift 事实。"""
+    event = {
+        "player": {"name": "Alex", "uuid": _ALEX["uuid"]},
+        "message": "玩家 Alex 蹲起 2 下；玩家 Alex 朝我扔了 1 本猎归；朝我扔了 1 个裂翎；朝我扔了 1 本猎归",
+    }
+    records = body_language_interactions(event, save_id="w1", online_mode="on")
+    gifts = [item for item in records if item.kind == "gift"]
+    assert len(gifts) == 1
+    assert gifts[0].fact == {"said": "朝我扔了 1 本猎归；朝我扔了 1 个裂翎"}
