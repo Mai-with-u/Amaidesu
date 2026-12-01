@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Protocol, Tuple
 
@@ -67,6 +68,14 @@ class MaiGOClient(Protocol):
     async def patch_signal(self, checkout_id: str, signal_id: int, payload: Dict[str, Any]) -> Dict[str, Any]: ...
 
     async def post_signal(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]: ...
+
+    async def upload_media(
+        self,
+        image_bytes: bytes,
+        *,
+        mime_type: str = "image/jpeg",
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
 
     async def get_context(
         self,
@@ -352,6 +361,23 @@ class HttpMaiGOClient:
         """向指定场次投递实时信令（供播中主动往副屏群聊发声）。"""
         req_timeout = self._resolve_timeout(timeout_ms=timeout_ms, default_timeout=self._timeout)
         return await self._post_json(f"/api/v1/sessions/{checkout_id}/signals", payload, timeout=req_timeout)
+
+    async def upload_media(
+        self,
+        image_bytes: bytes,
+        *,
+        mime_type: str = "image/jpeg",
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """上传临时图片至 MaiGO 中转通道（``POST /api/v1/media``），返回 ``media_id`` 等元信息。"""
+        # 传图比普通 JSON 信令略慢，默认给至少 10 秒超时以免局域网抖动导致晒图超时失败
+        effective_ms = timeout_ms if timeout_ms is not None else max(self._timeout_ms, 10_000)
+        req_timeout = self._resolve_timeout(timeout_ms=effective_ms, default_timeout=self._timeout)
+        payload = {
+            "image_base64": base64.b64encode(image_bytes).decode("ascii"),
+            "mime_type": mime_type or "image/jpeg",
+        }
+        return await self._post_json("/api/v1/media", payload, timeout=req_timeout)
 
     async def get_context(
         self,

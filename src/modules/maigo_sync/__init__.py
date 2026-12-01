@@ -14,6 +14,7 @@ from src.modules.maigo_sync.client import (
     MaiGORejected,
 )
 from src.modules.maigo_sync.config_schema import MaiGOSyncConfigSchema
+from src.modules.maigo_sync.photo_buffer import SharedPhotoBuffer, StashedPhoto
 from src.modules.maigo_sync.tools import MAIGO_PROVIDER_NAME, MaiGOToolProvider
 
 __all__ = [
@@ -21,12 +22,14 @@ __all__ = [
     "CachedPersonEntry",
     "CachedPromiseEntry",
     "CachedTopicCard",
-    "HttpMaiGOClient",
     "LiveSignalEntry",
     "MaiGOBridge",
     "MaiGOClient",
     "MaiGORejected",
     "MaiGOSyncConfigSchema",
     "MaiGOToolProvider",
+    "SharedPhotoBuffer",
+    "StashedPhoto",
     "StartupHistoryBackfiller",
+    "HttpMaiGOClient",
 ]

@@ -26,17 +26,19 @@ MAIGO_PROVIDER_NAME = "maigo"
 _MAIGO_GUIDE = (
     "你此刻在主屏直播/玩游戏，同时副屏挂着 QQ 群，两边是同一个人。\n"
     "- 收到「[群里刚答应的事 #N]」提醒时，不必打断手上危险动作，腾出手尽快顺手办好；"
-    "开始去办、办完或暂时办不了时调用 maigo_update_note 更新状态（填 done 或 deferred 会自动把结果回传给原群）；\n"
-    "- 游戏里有值得分享的成果、翻车趣事或卡点想问群友时，可调用 maigo_post_to_group 往群里说一句（克制使用，不刷屏）；\n"
+    "开始去办、办完或暂时办不了时调用 maigo_update_note 更新状态（填 done 或 deferred 会自动把结果回传给原群，必要时可附带 photo_id 一起发图交差）；\n"
+    "- 收到「[群友提到的想法]」提醒时，属于远低于 SC 与「群里刚答应的事」的轻量点子，完全不必打断主线，也无需汇报结单，顺手觉得有趣再采纳；\n"
+    "- 游戏里有值得晒给群友看的成果、建筑、载具或容器库存时，可先用 maicraft:photograph 拍一张干净无标注截图，"
+    "看清画面构图满意后再带着返回的 photo_id 调用 maigo_post_to_group 发到群里（群里会先发图再紧跟配文；克制晒图，不刷屏）；\n"
     "- 想抽空瞄一眼副屏群聊近况或核对还有哪些未办便条时，调用 maigo_check_messages。"
 )
 
 _UPDATE_NOTE_SPEC = ToolSpec(
     name="update_note",
     description=(
-        "更新你在副屏 QQ 群刚答应要办的实时事项进度（填 signal_id、status 与 result）。"
+        "更新你在副屏 QQ 群刚答应要办的实时事项进度（填 signal_id、status 与 result，可选附带 photo_id 发图交差）。"
         "status 取值：accepted（准备去办/正在办）、done（已经办完）、deferred（眼下办不了先延后）。"
-        "填 done 或 deferred 后会自动顺手把结果同步回原群告诉对方。"
+        "填 done 或 deferred 后会自动顺手把结果（及附带的游戏截图）同步回原群告诉对方。"
     ),
     parameters_schema={
         "type": "object",
@@ -54,6 +56,10 @@ _UPDATE_NOTE_SPEC = ToolSpec(
                 "type": "string",
                 "description": "一句真实简明的结果或原因（如「已经舀了一桶水放进营地 AE 终端」「现在在下界，回营地再放」）",
             },
+            "photo_id": {
+                "type": "string",
+                "description": "可选：刚用 maicraft:photograph 或无标注拍图获得的短编号（如 photo_1），附带把这张干净游戏截图发回原群",
+            },
         },
         "required": ["signal_id", "status"],
     },
@@ -64,19 +70,23 @@ _UPDATE_NOTE_SPEC = ToolSpec(
 _POST_TO_GROUP_SPEC = ToolSpec(
     name="post_to_group",
     description=(
-        "直播或玩游戏期间主动往副屏 QQ 群说一句话（例如做出稀有物品跟群友显摆、遇到模组卡点向开发群求助、或顺口打招呼）。"
-        "请克制使用，不要连续刷屏。"
+        "直播或玩游戏期间主动往副屏 QQ 群说一句话（例如做出稀有物品跟群友显摆、遇到模组卡点向开发群求助、或晒刚拍好的游戏截图）。"
+        "附带 photo_id 时会先把干净游戏截图发到群里，紧接着发自然配文。请克制使用，不要连续刷屏。"
     ),
     parameters_schema={
         "type": "object",
         "properties": {
             "content": {
                 "type": "string",
-                "description": "想跟群里说的内容要点（自然口语，不含私密信息或账号）",
+                "description": "想跟群里说的内容要点或晒图配文（自然口语，不含私密信息或账号）",
             },
             "group": {
                 "type": "string",
                 "description": "可选目标群名（如开发群名或粉丝群名；留空则自动发往默认主互通群）",
+            },
+            "photo_id": {
+                "type": "string",
+                "description": "可选：刚拍好且确认构图满意的干净截图短编号（如 photo_1，来自 maicraft:photograph 或 unlabeled=true 的画面）",
             },
         },
         "required": ["content"],
@@ -177,7 +187,10 @@ class MaiGOToolProvider(BaseToolProvider):
                 if status not in ("accepted", "done", "deferred"):
                     return _fail_result(tool_name, "status 仅支持 accepted / done / deferred")
                 result_text = str(args.get("result") or "").strip()
-                res = await self._bridge.update_live_signal(sig_id, status=status, result=result_text)
+                photo_id = str(args.get("photo_id") or "").strip()
+                res = await self._bridge.update_live_signal(
+                    sig_id, status=status, result=result_text, photo_id=photo_id
+                )
                 if not res.get("ok"):
                     return _fail_result(tool_name, str(res.get("error") or "更新跨端便条失败"), business=False)
                 return _ok_result(tool_name, res)
@@ -187,7 +200,8 @@ class MaiGOToolProvider(BaseToolProvider):
                 if not content:
                     return _fail_result(tool_name, "content 不能为空")
                 group = str(args.get("group") or "").strip()
-                res = await self._bridge.post_to_group(content=content, group_name=group)
+                photo_id = str(args.get("photo_id") or "").strip()
+                res = await self._bridge.post_to_group(content=content, group_name=group, photo_id=photo_id)
                 if not res.get("ok"):
                     return _fail_result(tool_name, str(res.get("error") or "往副屏群聊发消息失败"), business=False)
                 return _ok_result(tool_name, res)

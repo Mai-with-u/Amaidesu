@@ -32,6 +32,7 @@ from src.modules.maigo_sync.pending_log import (
     format_brief_extension,
     format_exc as _format_exc,
 )
+from src.modules.maigo_sync.photo_buffer import SharedPhotoBuffer
 from src.modules.storage.models.talk_card import TalkCard
 from src.modules.types.session_kind import SESSION_KIND_REHEARSAL
 from src.modules.utils.time_utils import now_ms
@@ -128,6 +129,7 @@ class MaiGOBridge:
         backfill_batch_interval_ms: int = 500,
         retry_delays_ms: Sequence[int] = _DEFAULT_RETRY_DELAYS_MS,
         clock_ms: Callable[[], int] = now_ms,
+        photo_buffer: Optional[SharedPhotoBuffer] = None,
     ) -> None:
         self._event_bus = event_bus
         self._client = client
@@ -181,6 +183,15 @@ class MaiGOBridge:
         self._last_live_push_ms: int = 0
         # 观测面用：最近一次成功心跳的时刻（0 = 本次签出后从未成功过）
         self._last_heartbeat_ok_ms: int = 0
+        # 播中待分享的干净游戏截图内存缓冲池：与游戏 Agent 共享实例，随新场次开播自动清空
+        self._photo_buffer: SharedPhotoBuffer = (
+            photo_buffer if photo_buffer is not None else SharedPhotoBuffer(clock_ms=clock_ms)
+        )
+
+    @property
+    def photo_buffer(self) -> SharedPhotoBuffer:
+        """返回与游戏侧共享的近期干净截图缓存池（供 MinecraftAgent 写入与跨端工具读取）。"""
+        return self._photo_buffer
 
     @property
     def expose_tools(self) -> bool:
@@ -195,8 +206,12 @@ class MaiGOBridge:
         self._signal_handler = handler
 
     def open_live_signals(self) -> List[LiveSignalEntry]:
-        """返回本场尚未结案的跨端实时事项列表（供主从切换与查看副屏动态使用）。"""
-        return [sig for sig in self._active_signals.values() if sig.status in ("pending", "delivered", "accepted")]
+        """返回本场尚未结案的跨端实时事项列表（不含 ``kind="idea"`` 轻想法，避免把群友点子当成强制待办）。"""
+        return [
+            sig
+            for sig in self._active_signals.values()
+            if sig.kind != "idea" and sig.status in ("pending", "delivered", "accepted")
+        ]
 
     @property
     def inject_topic_cards(self) -> bool:
@@ -426,6 +441,7 @@ class MaiGOBridge:
             self._last_signal_id = 0
             self._active_signals.clear()
             self._delivered_signal_ids.clear()
+            self._photo_buffer.clear()
             self._current_activity = ""
             self._recent_highlights.clear()
             self._last_live_push_ms = 0
@@ -602,7 +618,9 @@ class MaiGOBridge:
                 reply_note=str(item.get("reply_note") or "").strip(),
                 created_at_ms=int(item.get("created_at_ms") or self._clock_ms()),
             )
-            self._active_signals[sig_id] = entry
+            # 群友轻想法（kind="idea"）不计入本场必须结案的待办事项池，仅做一次性低权投递与去重
+            if entry.kind != "idea":
+                self._active_signals[sig_id] = entry
             if sig_id in self._delivered_signal_ids:
                 continue
             if self._signal_handler is None:
@@ -623,18 +641,57 @@ class MaiGOBridge:
                         logger.debug(f"回写信令 #{sig_id} delivered 状态失败（忽略）: {_format_exc(exc)}")
         return delivered_count
 
-    async def update_live_signal(self, signal_id: int, *, status: str, result: str = "") -> Dict[str, Any]:
-        """由工具调用：更新某条跨端实时便条的办理进度或结单结果，并实时同步给副屏。"""
+    async def _upload_photo_for_signal(self, photo_id: str) -> Tuple[Optional[str], Optional[str]]:
+        """按 ``photo_id`` 从本地干净截图缓存池取出图片并上传至 MaiGO 临时媒体接口，返回 ``(media_id, error)``。"""
+        cleaned = (photo_id or "").strip()
+        if not cleaned:
+            return "", None
+        stashed = self._photo_buffer.get(cleaned)
+        if stashed is None:
+            recent = self._photo_buffer.list_recent()
+            hint = (
+                f"当前仍可用的照片编号：{', '.join(item['photo_id'] for item in recent)}"
+                if recent
+                else "当前缓存池里没有有效截图，请先调用 maicraft:photograph 拍一张再发"
+            )
+            return None, f"找不到编号为 {cleaned} 的截图（可能已超过 5 分钟过期）；{hint}"
+        upload_fn = getattr(self._client, "upload_media", None)
+        if not callable(upload_fn):
+            return None, "当前 MaiGO 客户端未实现临时图片上传通道，请去掉 photo_id 改发纯文字"
+        try:
+            uploaded = await upload_fn(stashed.image_bytes, mime_type=stashed.mime_type)
+        except Exception as exc:  # noqa: BLE001 - 上传失败明确回报调用方，绝不静默丢图
+            return None, f"上传截图 {cleaned} 到 MaiGO 失败：{_format_exc(exc)}"
+        media_id = str(uploaded.get("media_id") or "").strip() if isinstance(uploaded, dict) else ""
+        if not media_id:
+            return None, f"MaiGO 未返回有效的 media_id（photo_id={cleaned}）"
+        return media_id, None
+
+    async def update_live_signal(
+        self,
+        signal_id: int,
+        *,
+        status: str,
+        result: str = "",
+        photo_id: str = "",
+    ) -> Dict[str, Any]:
+        """由工具调用：更新某条跨端实时便条的办理进度或结单结果（可选附带游戏截图），并实时同步给副屏。"""
         state = self._active_state()
         patch_fn = getattr(self._client, "patch_signal", None)
         if state is None or not callable(patch_fn):
             return {"ok": False, "error": "当前未处于活跃直播签出状态，无法更新跨端便条"}
         clean_res = " ".join((result or "").split()).strip()[:500]
+        media_id, upload_err = await self._upload_photo_for_signal(photo_id)
+        if upload_err is not None:
+            return {"ok": False, "error": upload_err}
+        patch_body: Dict[str, Any] = {"status": status, "reply_note": clean_res}
+        if media_id:
+            patch_body["media_id"] = media_id
         try:
             updated = await patch_fn(
                 state.checkout_id,
                 int(signal_id),
-                {"status": status, "reply_note": clean_res},
+                patch_body,
             )
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"同步便条状态给 MaiGO 失败：{_format_exc(exc)}"}
@@ -647,19 +704,29 @@ class MaiGOBridge:
         if status == "done":
             summary_hl = clean_res or (f"已完成：{entry.content}" if entry is not None else f"已完成便条 #{signal_id}")
             self._record_live_highlight(summary_hl)
-        return {
+        photo_clause = "（已附带游戏截图，原群会先收到图再看到回复）" if media_id else ""
+        resp: Dict[str, Any] = {
             "ok": True,
             "signal_id": int(signal_id),
             "status": str(updated.get("status") or status),
             "result": clean_res,
             "message": (
                 f"便条 #{signal_id} 已更新为 {status}"
-                + ("，结果会自动回传给原群。" if status in ("done", "deferred") else "。")
+                + (f"，结果会自动回传给原群{photo_clause}。" if status in ("done", "deferred") else "。")
             ),
         }
+        if media_id:
+            resp["media_id"] = media_id
+        return resp
 
-    async def post_to_group(self, *, content: str, group_name: str = "") -> Dict[str, Any]:
-        """由工具调用：播中主动往副屏群聊发送一句动态或求助。"""
+    async def post_to_group(
+        self,
+        *,
+        content: str,
+        group_name: str = "",
+        photo_id: str = "",
+    ) -> Dict[str, Any]:
+        """由工具调用：播中主动往副屏群聊发送一句动态或求助，可选附带近期干净游戏截图。"""
         state = self._active_state()
         post_fn = getattr(self._client, "post_signal", None)
         if state is None or not callable(post_fn):
@@ -667,6 +734,9 @@ class MaiGOBridge:
         clean_text = " ".join((content or "").split()).strip()[:600]
         if not clean_text:
             return {"ok": False, "error": "发送内容不能为空"}
+        media_id, upload_err = await self._upload_photo_for_signal(photo_id)
+        if upload_err is not None:
+            return {"ok": False, "error": upload_err}
         payload: Dict[str, Any] = {
             "direction": "from_live",
             "kind": "post",
@@ -677,17 +747,23 @@ class MaiGOBridge:
             "content": clean_text,
             "reply_back": False,
         }
+        if media_id:
+            payload["media_id"] = media_id
         try:
             res = await post_fn(state.checkout_id, payload)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"发送群消息给 MaiGO 失败：{_format_exc(exc)}"}
         sig = res.get("signal") if isinstance(res.get("signal"), dict) else {}
-        return {
+        photo_clause = "（附带游戏截图，群里会先发图紧跟配文）" if media_id else ""
+        out: Dict[str, Any] = {
             "ok": True,
             "signal_id": sig.get("id"),
             "target_group": group_name.strip() or "默认互通群",
-            "message": f"已发往副屏群聊（{group_name.strip() or '默认互通群'}）：{clean_text[:80]}",
+            "message": f"已发往副屏群聊（{group_name.strip() or '默认互通群'}）{photo_clause}：{clean_text[:80]}",
         }
+        if media_id:
+            out["media_id"] = media_id
+        return out
 
     async def check_cross_branch_messages(self) -> Dict[str, Any]:
         """由工具调用：只读查看副屏近期动态与当前未结案的跨端便条清单。"""

@@ -1731,3 +1731,126 @@ async def test_backfill_runtime_snapshot_and_completed_counts(tmp_path: Path) ->
     counts = await backfiller.completed_counts()
     assert counts["sessions"] == 1 and counts["archive_sessions"] == 1
     assert counts["updated_at_ms"] == 9_000
+
+
+async def test_photo_buffer_ttl_dedup_upload_and_idea_signal_isolation() -> None:
+    """干净截图池去重/过期/带图发群与结单，以及 kind=idea 不进入未办便条义务清单。"""
+    from src.modules.maigo_sync import LiveSignalEntry, MaiGOToolProvider, SharedPhotoBuffer
+    from src.modules.tools.models import ToolInvocation
+
+    now_val = 2_000_000_000_000
+    jpeg_bytes = b"\xff\xd8\xff\xe0" + b"fake-jpeg-payload" * 8
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"fake-png-payload" * 8
+
+    buf = SharedPhotoBuffer(max_items=2, ttl_ms=300_000, clock_ms=lambda: now_val)
+    # 非图片字节直接拒收
+    assert buf.stash(b"not-an-image") is None
+    pid1 = buf.stash(jpeg_bytes, summary="新灯塔全景", saved_path="/tmp/photo-1.jpg")
+    assert pid1 == "photo_1"
+    # 同路径再次入池直接复用原编号，防多路回调重复占槽
+    assert buf.stash(jpeg_bytes, summary="新灯塔全景", saved_path="/tmp/photo-1.jpg") == "photo_1"
+    pid2 = buf.stash(png_bytes, summary="仓库箱子界面", saved_path="/tmp/photo-2.png")
+    assert pid2 == "photo_2"
+
+    class _PhotoClient(_StubMaiGOClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.uploaded: List[Tuple[bytes, str]] = []
+
+        async def upload_media(
+            self,
+            image_bytes: bytes,
+            *,
+            mime_type: str = "image/jpeg",
+            timeout_ms: Optional[int] = None,
+        ) -> Dict[str, Any]:
+            del timeout_ms
+            self.uploaded.append((image_bytes, mime_type))
+            return {"ok": True, "media_id": f"200000000000{len(self.uploaded)}-abcdef123456.jpg"}
+
+    bus = EventBus()
+    client = _PhotoClient()
+    bridge = MaiGOBridge(
+        event_bus=bus,
+        client=client,
+        sse_enabled=False,
+        retry_delays_ms=(),
+        clock_ms=lambda: now_val,
+        photo_buffer=buf,
+    )
+    delivered: List[LiveSignalEntry] = []
+
+    async def _handler(sig: LiveSignalEntry) -> bool:
+        delivered.append(sig)
+        return True
+
+    bridge.bind_signal_handler(_handler)
+    try:
+        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=202, kind=SESSION_KIND_LIVE))
+        # 开播签出会清空上一场遗留截图，重新放入本场刚拍的两张干净截图
+        assert buf.get("photo_1") is None
+        pid_post = buf.stash(jpeg_bytes, summary="飞艇外景", saved_path="/tmp/live-1.jpg")
+        pid_done = buf.stash(png_bytes, summary="水桶放好", saved_path="/tmp/live-2.png")
+        assert pid_post is not None and pid_done is not None
+
+        # 收到一条群友轻想法（kind=idea）与一条亲口答应事项（kind=action）
+        client.pending_signals = [
+            {
+                "id": 31,
+                "kind": "idea",
+                "requester": "群友丙",
+                "content": "要不顺便把屋顶换成铜块",
+                "status": "pending",
+                "reply_back": False,
+                "created_at_ms": now_val,
+            },
+            {
+                "id": 32,
+                "kind": "action",
+                "requester": "群友丁",
+                "content": "把铁锭放进二号箱",
+                "status": "pending",
+                "reply_back": True,
+                "created_at_ms": now_val + 1,
+            },
+        ]
+        assert await bridge.pull_pending_signals() == 2
+        assert [s.kind for s in delivered] == ["idea", "action"]
+        # idea 绝不进入本场必须履约结案的 open_live_signals 清单，只留 action
+        assert [s.id for s in bridge.open_live_signals()] == [32]
+
+        provider = MaiGOToolProvider(bridge, lead_agent_provider=lambda: "minecraft")
+        # 晒图发群：先上传拿 media_id，再附带在 from_live post 信令里
+        post_res = await provider.invoke(
+            ToolInvocation(
+                tool_name="post_to_group",
+                arguments={"content": "快看我刚试飞的飞艇！", "photo_id": pid_post},
+            )
+        )
+        assert post_res.success is True
+        assert len(client.uploaded) == 1
+        assert client.posted_signals[-1][1]["media_id"].endswith(".jpg")
+
+        # 带图结单：上传另一张图并随 patch_signal 发回原群
+        upd_res = await provider.invoke(
+            ToolInvocation(
+                tool_name="update_note",
+                arguments={"signal_id": 32, "status": "done", "result": "放好啦，截图给你看", "photo_id": pid_done},
+            )
+        )
+        assert upd_res.success is True
+        assert len(client.uploaded) == 2
+        assert client.signal_patches[-1][2]["media_id"].endswith(".jpg")
+
+        # 超过 5 分钟 TTL 后再引用旧 photo_id 应明确拒收并提示
+        now_val += 301_000
+        expired_res = await provider.invoke(
+            ToolInvocation(
+                tool_name="post_to_group",
+                arguments={"content": "过期旧图测试", "photo_id": pid_post},
+            )
+        )
+        assert expired_res.success is False
+        assert "过期" in (expired_res.error_message or "")
+    finally:
+        await bridge.stop()
