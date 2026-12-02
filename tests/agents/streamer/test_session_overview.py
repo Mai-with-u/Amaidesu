@@ -1,9 +1,9 @@
-"""场次概览：取料、一次模型调用、写进 live_sessions.overview，以及没料与失败时的行为。"""
+"""场次概览与场次标题：取料、两次模型调用、写进 live_sessions.overview 与 title，以及没料与失败时的行为。"""
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 
@@ -42,15 +42,20 @@ def _writer(store: SQLiteDatabase, llm: Any, prompt_manager: PromptManager) -> S
     )
 
 
-async def _ended_session(store: SQLiteDatabase, *, started_at_ms: int = 1_700_000_000_000) -> int:
-    session_id = await store.sessions.insert_live_session(started_at_ms=started_at_ms, kind="live")
+async def _ended_session(
+    store: SQLiteDatabase,
+    *,
+    started_at_ms: int = 1_700_000_000_000,
+    title: Optional[str] = None,
+) -> int:
+    """建一场已下播的场次；title 给的是开播时落库的标题（默认时间名或手打的名字）。"""
+    session_id = await store.sessions.insert_live_session(started_at_ms=started_at_ms, kind="live", title=title)
     await store.sessions.close_live_session(live_session_id=session_id, ended_at_ms=started_at_ms + 7_200_000)
     return session_id
 
 
-async def test_write_overview_calls_model_once_and_persists(store, prompt_manager) -> None:
-    """有素材时调一次模型，把概要写进 overview 列；提示词里带着摘要与游戏事件。"""
-    session_id = await _ended_session(store)
+async def _seed_material(store: SQLiteDatabase, session_id: int) -> None:
+    """给场次播一段话题摘要与一条游戏事件（有素材才会走模型调用）。"""
     await store.topics.insert_timeline_summary(
         live_session_id=session_id,
         start_ms=1_700_000_000_000,
@@ -64,19 +69,124 @@ async def test_write_overview_calls_model_once_and_persists(store, prompt_manage
         message="完成任务：搭起一座水车",
         timestamp_ms=1_700_000_120_000,
     )
-    llm = FakeLLMManager(Response(success=True, content="这场在造水车，中间翻车一次，后来跑酷。"))
+
+
+async def test_write_overview_and_title_call_model_twice_and_persist(store, prompt_manager) -> None:
+    """有素材时调两次模型：第一次写概览（提示词里带着摘要与游戏事件），第二次把概览压成一句标题。"""
+    session_id = await _ended_session(store)
+    await _seed_material(store, session_id)
+    llm = FakeLLMManager(
+        responses=[
+            Response(success=True, content="这场在造水车，中间翻车一次，后来跑酷。"),
+            Response(success=True, content="在营地搭起水车"),
+        ]
+    )
     writer = _writer(store, llm, prompt_manager)
 
     assert await writer.write_overview(session_id) is True
-    assert len(llm.calls) == 1
+    assert len(llm.calls) == 2
     assert llm.calls[0]["profile"] == "summary"
+    assert llm.calls[1]["profile"] == "summary"
     prompt = str(llm.calls[0]["input"])
     assert "观众在问水车怎么搭" in prompt
     assert "完成任务：搭起一座水车" in prompt
+    assert "这场在造水车" in str(llm.calls[1]["input"])
+    assert "一眼认出" in str(llm.calls[1]["system"])
 
     row = await store.sessions.get_live_session(live_session_id=session_id)
     assert row is not None
     assert row.overview == "这场在造水车，中间翻车一次，后来跑酷。"
+    assert row.title == "在营地搭起水车"
+
+
+async def test_title_overwrites_existing_title_unconditionally(store, prompt_manager) -> None:
+    """下播后无条件覆盖开播时已有的标题（开播前手打的也会被覆盖）。"""
+    session_id = await _ended_session(store, title="周年庆回")
+    await _seed_material(store, session_id)
+    llm = FakeLLMManager(
+        responses=[
+            Response(success=True, content="这场在造水车。"),
+            Response(success=True, content="在营地搭起水车"),
+        ]
+    )
+    writer = _writer(store, llm, prompt_manager)
+
+    assert await writer.write_overview(session_id) is True
+    row = await store.sessions.get_live_session(live_session_id=session_id)
+    assert row is not None
+    assert row.title == "在营地搭起水车" and row.overview == "这场在造水车。"
+
+
+async def test_title_failure_keeps_overview_and_existing_title(store, prompt_manager) -> None:
+    """标题那次调用失败：概览照写、开播时的默认标题原样保留，异常不传到收尾链。"""
+    session_id = await _ended_session(store, title="2026-11-30 周一 20:42")
+    await _seed_material(store, session_id)
+    llm = FakeLLMManager(
+        responses=[
+            Response(success=True, content="这场在造水车。"),
+            Response(success=False, error="boom"),
+        ]
+    )
+    writer = _writer(store, llm, prompt_manager)
+
+    assert await writer.write_overview(session_id) is True
+    row = await store.sessions.get_live_session(live_session_id=session_id)
+    assert row is not None
+    assert row.overview == "这场在造水车。" and row.title == "2026-11-30 周一 20:42"
+
+
+async def test_title_is_sanitized_to_one_line_without_wrappers(store, prompt_manager) -> None:
+    """模型给了带引号、带"标题："前缀的多行内容：只取第一行并剥掉外壳。"""
+    session_id = await _ended_session(store, title="2026-11-30 周一 20:42")
+    await _seed_material(store, session_id)
+    llm = FakeLLMManager(
+        responses=[
+            Response(success=True, content="这场在造水车。"),
+            Response(success=True, content="「标题：守卫二战首次守住村庄」。\n（多余的第二行）"),
+        ]
+    )
+    writer = _writer(store, llm, prompt_manager)
+
+    assert await writer.write_overview(session_id) is True
+    row = await store.sessions.get_live_session(live_session_id=session_id)
+    assert row is not None
+    assert row.title == "守卫二战首次守住村庄"
+
+
+async def test_title_over_cap_is_cut_back_to_separator(store, prompt_manager) -> None:
+    """标题超长时在前 24 字内按最后一个分隔符回退截断。"""
+    session_id = await _ended_session(store, title="2026-11-30 周一 20:42")
+    await _seed_material(store, session_id)
+    llm = FakeLLMManager(
+        responses=[
+            Response(success=True, content="这场在造水车。"),
+            Response(success=True, content="在营地搭起红沙自动合成线，随后去南边找野羊并烤了猪排当晚饭"),
+        ]
+    )
+    writer = _writer(store, llm, prompt_manager)
+
+    assert await writer.write_overview(session_id) is True
+    row = await store.sessions.get_live_session(live_session_id=session_id)
+    assert row is not None
+    assert row.title == "在营地搭起红沙自动合成线"
+
+
+async def test_empty_title_after_sanitize_keeps_existing_title(store, prompt_manager) -> None:
+    """模型给的内容剥掉外壳后没有字：保留原标题。"""
+    session_id = await _ended_session(store, title="2026-11-30 周一 20:42")
+    await _seed_material(store, session_id)
+    llm = FakeLLMManager(
+        responses=[
+            Response(success=True, content="这场在造水车。"),
+            Response(success=True, content="「」"),
+        ]
+    )
+    writer = _writer(store, llm, prompt_manager)
+
+    assert await writer.write_overview(session_id) is True
+    row = await store.sessions.get_live_session(live_session_id=session_id)
+    assert row is not None
+    assert row.title == "2026-11-30 周一 20:42"
 
 
 async def test_no_material_skips_model_call(store, prompt_manager) -> None:

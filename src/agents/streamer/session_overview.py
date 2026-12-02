@@ -1,4 +1,4 @@
-"""场次概览：下播后给这一场写一段"发生了什么"（给人看，不进记忆）。
+"""场次概览与场次标题：下播后给这一场写一段"发生了什么"，并把概览压成一句标题。
 
 与下播整理（``memory/settle.py``）是两回事：
 
@@ -6,6 +6,9 @@
   想起的，模型写错要有人纠错；
 - 这里只写 ``live_sessions.overview`` 一列：给人快速回看与查找这场的内容。
   不进任何记忆表，不进回忆索引，主播说话时看不到它。
+
+概览写完后再把概览压成一句标题覆盖 ``live_sessions.title``：标题是比概览更短的
+一句话，给运营者在场次列表里一眼认出这一场。覆盖只发生在下播收尾这一次。
 
 原料是后台循环本来就在写的窗口摘要（``timeline_summary``，每分钟一段"观众在聊
 什么"）与游戏里程碑事件（``game_events``）。这两样都不含观众昵称，因此不依赖
@@ -33,8 +36,14 @@ logger = get_logger("SessionOverviewWriter")
 # 用途 profile：与后台摘要同一个（短文本生成；不新增 profile，不动配置里的封闭集合）
 _OVERVIEW_PROFILE = "summary"
 
+# 标题与概览同用短文本生成档位
+_TITLE_PROFILE = "summary"
+
 # 系统提示词模板名（src/agents/streamer/prompts/session_overview_system.md）
 _OVERVIEW_TEMPLATE = "session_overview_system"
+
+# 标题的系统提示词模板名（src/agents/streamer/prompts/session_title_system.md）
+_TITLE_TEMPLATE = "session_title_system"
 
 # 窗口摘要取多少段（每段一分钟，一场三小时约 180 段）
 _SUMMARY_SEGMENTS_MAX = 600
@@ -51,6 +60,13 @@ _TASK_ID_PREFIX = "session-overview"
 _OVERVIEW_MAX_CHARS = 320
 _OVERVIEW_HEADING_RE = re.compile(r"^\s*#{1,6}\s*[^\n]*\n+")
 _OVERVIEW_PREFIX_RE = re.compile(r"^\s*(?:场次概览|本场概览|直播概览|概览|概括)\s*[：:]\s*")
+
+# 标题最长字数（标题是场次列表里一眼扫读的短句，比概览更短）
+_TITLE_MAX_CHARS = 24
+# 标题行首的外壳前缀（模型偶尔会带上"标题："）
+_TITLE_PREFIX_RE = re.compile(r"^\s*(?:场次标题|标题)\s*[：:]\s*")
+# 标题超长时的回退截断点（中英文逗号、顿号、分号、冒号与空格）
+_TITLE_SEPARATORS = ("，", "、", "；", "：", ",", ";", " ")
 
 
 def _sanitize_overview(text: str) -> str:
@@ -76,6 +92,31 @@ def _sanitize_overview(text: str) -> str:
     return f"{cleaned[: _OVERVIEW_MAX_CHARS - 1].rstrip()}…"
 
 
+def _sanitize_title(text: str) -> str:
+    """清洗标题外壳并收口到短句：只取第一行，剥掉包裹引号、"标题："前缀与句末标点，超长时按分隔符回退截断。"""
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return ""
+    lines = [" ".join(line.split()) for line in cleaned.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    cleaned = lines[0].lstrip("#").strip()
+    for _ in range(2):
+        for left, right in (('"', '"'), ("'", "'"), ("“", "”"), ("「", "」"), ("《", "》")):
+            if len(cleaned) >= 2 and cleaned.startswith(left) and cleaned.endswith(right):
+                cleaned = cleaned[1:-1].strip()
+        cleaned = _TITLE_PREFIX_RE.sub("", cleaned).strip()
+        cleaned = cleaned.rstrip("。！!").strip()
+    cleaned = " ".join(cleaned.split())
+    if len(cleaned) <= _TITLE_MAX_CHARS:
+        return cleaned
+    window = cleaned[:_TITLE_MAX_CHARS]
+    pos = max(window.rfind(mark) for mark in _TITLE_SEPARATORS)
+    if pos >= 8:
+        return window[:pos].strip()
+    return window
+
+
 def _task_id(live_session_id: int) -> str:
     return f"{_TASK_ID_PREFIX}-{live_session_id}"
 
@@ -91,7 +132,7 @@ def _format_day_clock(ms: int) -> str:
 
 
 class SessionOverviewWriter:
-    """下播后给一场写一句概览：取料 → 一次模型调用 → 写 ``live_sessions.overview``。"""
+    """下播后给一场写一句概览：取料 → 一次模型调用 → 写 ``live_sessions.overview``；再把概览压成一句标题覆盖 ``live_sessions.title``。"""
 
     def __init__(
         self,
@@ -122,7 +163,7 @@ class SessionOverviewWriter:
     # ------------------------------------------------------------------
 
     async def write_overview(self, live_session_id: int) -> bool:
-        """给这一场写概览；成功返回 True（没料可写或失败返回 False）。"""
+        """给这一场写概览，并接着把概览压成一句标题覆盖原标题；成功返回 True（没料可写或失败返回 False）。"""
         session = await self._sessions.get_live_session(live_session_id=live_session_id)
         if session is None:
             return False
@@ -154,6 +195,7 @@ class SessionOverviewWriter:
             )
             if not written:
                 raise RuntimeError("场次行已不在，写概要没落处")
+            await self._write_title(live_session_id, overview)
         except Exception as exc:  # noqa: BLE001 - 概览失败只记日志，不牵连任何账本
             if self._task_registry is not None:
                 await self._task_registry.finish(_task_id(live_session_id), success=False, failure_reason=str(exc))
@@ -161,6 +203,33 @@ class SessionOverviewWriter:
         if self._task_registry is not None:
             await self._task_registry.finish(_task_id(live_session_id), success=True)
         return True
+
+    # ------------------------------------------------------------------
+    # 写标题
+    # ------------------------------------------------------------------
+
+    async def _write_title(self, live_session_id: int, overview: str) -> None:
+        """把已写好的概览压成一句标题，覆盖这场原有的标题；失败只记日志，概览与收尾链不受影响。"""
+        try:
+            if self._task_registry is not None:
+                await self._task_registry.update(_task_id(live_session_id), "起标题中")
+            system = self._prompt_manager.render(_TITLE_TEMPLATE)
+            response = await self._llm.generate(f"这场直播的概览：\n{overview}", profile=_TITLE_PROFILE, system=system)
+            content = getattr(response, "content", None)
+            if not getattr(response, "ok", False) or not content:
+                raise RuntimeError("模型调用失败或返回空内容")
+            title = _sanitize_title(str(content))
+            if not title:
+                logger.info(f"场次 {live_session_id} 的标题洗出来是空的，保留原标题")
+                return
+            written = await self._sessions.update_live_session_title(
+                live_session_id=live_session_id, title=title, updated_at_ms=int(self._clock())
+            )
+            if not written:
+                raise RuntimeError("场次行已不在，写标题没落处")
+            logger.info(f"场次 {live_session_id} 的标题已写入：{title}")
+        except Exception as exc:  # noqa: BLE001 - 标题失败只记日志，概览已经落库
+            logger.warning(f"场次 {live_session_id} 的标题没写成（保留原标题）: {exc}", exc=True)
 
     # ------------------------------------------------------------------
     # 取料与拼装

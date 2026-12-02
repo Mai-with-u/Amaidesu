@@ -654,6 +654,14 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="template:session_overview_system",
         required=("游戏里的主控角色就是主播本人", "归在主播名下叙述"),
     ),
+    # === session_title_system（场次标题系统提示词） ===
+    PromptRule(
+        rule_id="session-title-plain-statement",
+        incident="2026-12-02 用户定案：标题是给人一眼认出这场做了什么的短语，由模型在下播后写入 live_sessions.title",
+        summary="场次标题提示词要求平实陈述这场的主线并限定长度。",
+        prompt="template:session_title_system",
+        required=("分量最重的那件事或那条主线", "二十个字以内"),
+    ),
     # === memory_archive_system（下播整理·档案） ===
     PromptRule(
         rule_id="archive-persona-vs-new-events",
