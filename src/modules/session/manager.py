@@ -66,6 +66,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from typing import TYPE_CHECKING, Callable, List, Literal, Optional
 
 from src.modules.events.names import CoreEvents
@@ -84,6 +85,24 @@ logger = get_logger("LiveSessionManager")
 
 # 更正场次类型的三种结果：已改 / 类型本来就是目标值（未动任何数据）/ 不能改（进行中或不存在）
 KindCorrectionOutcome = Literal["changed", "unchanged", "blocked"]
+
+# 星期名，索引与 ``datetime.weekday()`` 对齐（0=周一）
+_WEEKDAY_NAMES = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+
+def default_session_title(started_at_ms: int) -> str:
+    """按开播时刻生成默认场次标题（``YYYY-MM-DD 周X HH:mm``，本地时区）。
+
+    开播时人还没给这一场起名，标题先放开播时刻：标题与开播时刻同源，页面
+    拿同一个式子一比就知道"这还是默认标题"。前端有同名同格式的函数，格式
+    两边必须一致，否则页面认不出默认标题。
+    """
+    local = datetime.fromtimestamp(started_at_ms / 1000)
+    return (
+        f"{local.year:04d}-{local.month:02d}-{local.day:02d} "
+        f"{_WEEKDAY_NAMES[local.weekday()]} "
+        f"{local.hour:02d}:{local.minute:02d}"
+    )
 
 
 class LiveSessionManager:
@@ -193,6 +212,9 @@ class LiveSessionManager:
         漏写就是类型错误，不会悄悄落成正式场串进主播记忆。
         已有进行中场次时先自动结束（不变量：至多一个显式进行中场次），
         随后 ``live.started`` 事件广播。
+
+        没给标题（``None`` 或只含空白）时按开播时刻落默认时间名，库里与
+        ``live.started`` 载荷带的是同一个值。
         """
         async with self._lock:
             if self._active_pk is not None:
@@ -201,11 +223,12 @@ class LiveSessionManager:
             # 开新场 = 用户用行动投了"不续播"的票：待决残留自动收尾，不留悬行
             await self._discard_pending_residuals_locked(reason="开启新场次，残留场次自动收尾")
             started = self._clock()
+            session_title = title if title and title.strip() else default_session_title(started)
             pk = await self._sessions.insert_live_session(
                 stream_id=room_id if room_id is not None else self._room_id,
                 platform=platform or self._platform,
                 started_at_ms=started,
-                title=title,
+                title=session_title,
                 source=source,
                 kind=kind,
             )
@@ -221,14 +244,14 @@ class LiveSessionManager:
                     live_session_id=pk,
                     source=source,
                     kind=kind,
-                    title=title,
+                    title=session_title,
                     room_id=room_id if room_id is not None else self._room_id,
                     platform=platform or self._platform,
                     started_at_ms=started,
                 ),
                 source="LiveSessionManager",
             )
-            logger.info(f"场次已开启: id={pk} kind={kind} source={source} title={title!r}")
+            logger.info(f"场次已开启: id={pk} kind={kind} source={source} title={session_title!r}")
             return pk
 
     async def close_session(self, *, reason: str = "手动结束") -> bool:
@@ -691,4 +714,4 @@ class LiveSessionManager:
         )
 
 
-__all__ = ["KindCorrectionOutcome", "LiveSessionManager"]
+__all__ = ["KindCorrectionOutcome", "LiveSessionManager", "default_session_title"]

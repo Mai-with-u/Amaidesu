@@ -13,8 +13,9 @@ from __future__ import annotations
 import shutil
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
-from typing import AsyncGenerator, Generator
+from typing import AsyncGenerator, Callable, Generator
 
 import pytest
 
@@ -23,6 +24,11 @@ from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload, WrapupStatePayload
 from src.modules.session import LiveSessionManager
 from src.modules.storage.database import SQLiteDatabase
+from src.modules.utils.time_utils import now_ms
+
+# 开播时刻固定在本地时间 2026-11-30 20:42（周一）：默认标题的期望值随之固定，
+# 不依赖运行时的真实当前时间
+FIXED_START_MS = int(datetime(2026, 11, 30, 20, 42).timestamp() * 1000)
 
 
 @pytest.fixture
@@ -47,8 +53,13 @@ async def bus() -> AsyncGenerator[EventBus, None]:
     await b.cleanup()
 
 
-def _make_manager(store: SQLiteDatabase, bus: EventBus) -> LiveSessionManager:
-    return LiveSessionManager(store.sessions, store.chat, bus, platform="bilibili", room_id="room-1")
+def _make_manager(
+    store: SQLiteDatabase,
+    bus: EventBus,
+    *,
+    clock: Callable[[], int] = now_ms,
+) -> LiveSessionManager:
+    return LiveSessionManager(store.sessions, store.chat, bus, platform="bilibili", room_id="room-1", clock=clock)
 
 
 class _Collector:
@@ -101,6 +112,50 @@ async def test_open_session_emits_started_and_switches_resolution(store: SQLiteD
     assert row.source == "manual"
     assert row.kind == "live"
     assert row.ended_at_ms is None
+
+
+async def test_open_without_title_uses_start_time_default(store: SQLiteDatabase, bus: EventBus) -> None:
+    """没给标题时按开播时刻生成默认时间名：标题与开播时刻同源，页面认得出是默认标题。"""
+    manager = _make_manager(store, bus, clock=lambda: FIXED_START_MS)
+    collector = _Collector(bus)
+    await manager.start()
+
+    pk = await manager.open_session(kind="live")
+    await bus.wait_until_drained()
+
+    row = await store.sessions.get_live_session(live_session_id=pk)
+    assert row is not None and row.title == "2026-11-30 周一 20:42"
+    assert row.started_at_ms == FIXED_START_MS
+    # live.started 载荷带同一个标题：下游拿到的这场叫什么与库里一致
+    assert collector.started and collector.started[0].title == "2026-11-30 周一 20:42"
+
+
+async def test_open_with_blank_title_uses_start_time_default(store: SQLiteDatabase, bus: EventBus) -> None:
+    """只给空白字符等同于没给标题：照样落默认时间名，不留一个看着空的标题。"""
+    manager = _make_manager(store, bus, clock=lambda: FIXED_START_MS)
+    collector = _Collector(bus)
+    await manager.start()
+
+    pk = await manager.open_session(kind="live", title="   ")
+    await bus.wait_until_drained()
+
+    row = await store.sessions.get_live_session(live_session_id=pk)
+    assert row is not None and row.title == "2026-11-30 周一 20:42"
+    assert collector.started and collector.started[0].title == "2026-11-30 周一 20:42"
+
+
+async def test_open_with_explicit_title_keeps_it(store: SQLiteDatabase, bus: EventBus) -> None:
+    """给了标题就原样用，不被默认时间名覆盖。"""
+    manager = _make_manager(store, bus, clock=lambda: FIXED_START_MS)
+    collector = _Collector(bus)
+    await manager.start()
+
+    pk = await manager.open_session(kind="live", title="周年庆回")
+    await bus.wait_until_drained()
+
+    row = await store.sessions.get_live_session(live_session_id=pk)
+    assert row is not None and row.title == "周年庆回"
+    assert collector.started and collector.started[0].title == "周年庆回"
 
 
 async def test_open_twice_auto_closes_previous(store: SQLiteDatabase, bus: EventBus) -> None:

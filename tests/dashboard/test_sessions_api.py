@@ -10,6 +10,7 @@ import tomllib
 
 from src.modules.events.event_history import EventHistoryService, EventRecord
 from src.modules.session import LiveSessionManager
+from src.modules.session.manager import default_session_title
 
 BASE = 1_700_000_000_000
 
@@ -111,6 +112,14 @@ async def test_open_list_close_flow(sessions_client) -> None:
     assert (await client.post(f"/api/v1/live-sessions/{pk}/close")).json()["success"] is True
     body = (await client.get("/api/v1/live-sessions")).json()
     assert body["active_session_id"] is None and all(i["live_session_id"] != pk for i in body["items"])
+
+
+async def test_open_without_title_stores_default_time_title(sessions_client) -> None:
+    """没给标题时存的是开播时刻的默认时间名（标题与开播时刻同源，页面认得出是默认标题）。"""
+    client = sessions_client
+    pk = await _open(client)
+    item = next(i for i in (await client.get("/api/v1/live-sessions")).json()["items"] if i["live_session_id"] == pk)
+    assert item["title"] == default_session_title(item["started_at_ms"])
 
 
 async def test_close_mismatched_and_delete_missing(sessions_client) -> None:

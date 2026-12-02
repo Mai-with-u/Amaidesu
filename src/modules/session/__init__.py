@@ -6,6 +6,6 @@
 下游落库路径据此跳过——消息仅在内存流转，不写入业务明细表。
 """
 
-from .manager import LiveSessionManager
+from .manager import LiveSessionManager, default_session_title
 
-__all__ = ["LiveSessionManager"]
+__all__ = ["LiveSessionManager", "default_session_title"]
