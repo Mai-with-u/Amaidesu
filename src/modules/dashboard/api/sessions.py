@@ -629,6 +629,8 @@ async def _record_counts(server: "DashboardServer", session_id: int, row: LiveSe
         usage = await llm_repo.summarize_usage_by_session(live_session_id=session_id)
         counts.llm_calls = int(usage.get("calls") or 0)
         counts.llm_cost = float(usage.get("cost") or 0.0)
+        # 失败请求只在明细表有行（无 usage 行），笔数从 llm_requests 数
+        counts.llm_failed = await llm_repo.count_failed_requests_by_session(live_session_id=session_id)
     return counts
 
 

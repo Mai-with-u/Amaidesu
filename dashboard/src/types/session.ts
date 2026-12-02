@@ -54,6 +54,8 @@ export interface SessionCounts {
   llm_calls: number;
   /** 模型花费（人民币元） */
   llm_cost: number;
+  /** 失败的模型请求笔数 */
+  llm_failed: number;
 }
 
 /** 单场记录响应（GET /live-sessions/{id}/record）：场次行 + 计数 + 整理报告 */

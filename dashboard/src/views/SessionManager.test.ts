@@ -76,6 +76,7 @@ function recordResponse(item: LiveSessionItem): { data: SessionRecordResponse } 
         clip_done: 2,
         llm_calls: 1204,
         llm_cost: 2.14,
+        llm_failed: 0,
       },
       settle_report: null,
     },

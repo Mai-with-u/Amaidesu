@@ -271,6 +271,52 @@ async def test_history_filters_by_latency_floor(llm_client, store) -> None:
     assert unfiltered["total"] == 3
 
 
+async def test_history_filters_by_live_session(llm_client, store) -> None:
+    """``live_session_id`` 只返回归属那一场的请求（含失败行；场间消耗 NULL 行不入选）。"""
+    client = await llm_client()
+    base = 1_700_000_000_000
+    await store.llm.insert_llm_request(
+        request_id="in-s1",
+        timestamp_ms=base,
+        profile_name="replyer",
+        model_name=MODEL_A,
+        live_session_id=1,
+    )
+    await store.llm.insert_llm_request(
+        request_id="fail-s1",
+        timestamp_ms=base + 1_000,
+        profile_name="replyer",
+        model_name=MODEL_A,
+        success=False,
+        error="upstream 500",
+        live_session_id=1,
+    )
+    await store.llm.insert_llm_request(
+        request_id="in-s2",
+        timestamp_ms=base + 2_000,
+        profile_name="replyer",
+        model_name=MODEL_A,
+        live_session_id=2,
+    )
+    await store.llm.insert_llm_request(
+        request_id="between-sessions",
+        timestamp_ms=base + 3_000,
+        profile_name="replyer",
+        model_name=MODEL_A,
+    )
+
+    body = (await client.get("/api/v1/llm/history", params={"live_session_id": 1})).json()
+    assert body["total"] == 2
+    assert {item["request_id"] for item in body["items"]} == {"in-s1", "fail-s1"}
+
+    body = (await client.get("/api/v1/llm/history", params={"live_session_id": 2})).json()
+    assert body["total"] == 1
+    assert body["items"][0]["request_id"] == "in-s2"
+
+    unfiltered = (await client.get("/api/v1/llm/history")).json()
+    assert unfiltered["total"] == 4
+
+
 @pytest.mark.parametrize("windows", [None, {MODEL_A: 128_000, MODEL_B: 0}], ids=["no_llm_manager", "with_windows"])
 async def test_usage_context_window_and_latest_prompt(llm_client, store, windows) -> None:
     """窗口来自引擎装配索引（未注入或未配置为 0，前端据此隐藏水位）；水位分子是最新一条 prompt，不是累加。"""

@@ -180,6 +180,7 @@ class SessionRecordCounts(BaseModel):
     clip_done: int = Field(default=0, description="本场已完成切割的片段数")
     llm_calls: int = Field(default=0, description="本场 LLM 请求次数（llm_usage 按场次归属）")
     llm_cost: float = Field(default=0.0, description="本场 LLM 花费合计")
+    llm_failed: int = Field(default=0, description="本场失败 LLM 请求笔数（llm_requests 按场次归属）")
 
 
 class SessionRecordResponse(BaseModel):

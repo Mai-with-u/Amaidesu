@@ -118,6 +118,10 @@
           <span class="count-chip"
             >花费 <b class="mono">¥{{ record.counts.llm_cost.toFixed(2) }}</b></span
           >
+          <!-- 失败笔数只在有失败时出现：零失败是常态，常显只会变成噪音 -->
+          <span v-if="record.counts.llm_failed > 0" class="count-chip">
+            请求失败 <b class="mono">{{ formatNumber(record.counts.llm_failed) }} 笔</b>
+          </span>
         </div>
       </div>
 
@@ -285,12 +289,9 @@ const archiveLink = computed(() => ({
 const llmLink = computed(() => {
   const target = item.value;
   if (!target) return { path: '/llm/history' };
-  // 时间窗参数拼法与场次复盘页一致（start_time / end_time 毫秒）
-  const end = target.ended_at_ms ?? props.nowMs;
-  return {
-    path: '/llm/history',
-    query: { start_time: String(target.started_at_ms), end_time: String(end) },
-  };
+  // 场次主键深链（?session=）：LLM 历史按明细行的场次归属精确筛选，失败请求
+  // 与场后收尾调用都能覆盖（时间窗近似会漏这两类）
+  return { path: '/llm/history', query: { session: idText.value } };
 });
 
 // -------------------- 标题就地编辑 --------------------

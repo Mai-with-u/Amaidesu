@@ -88,6 +88,7 @@ import { ref, reactive, computed, onMounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { llmApi } from '@/api';
+import { parseSessionDeepLink } from '@/utils/sessionDeepLink';
 import type {
   LLMRequestHistory,
   LLMRequestHistorySummary,
@@ -137,8 +138,14 @@ const cacheHitRateText = computed<string>(() => {
 async function fetchStatistics() {
   try {
     const params =
-      queryParams.start_time !== undefined || queryParams.end_time !== undefined
-        ? { start_time: queryParams.start_time, end_time: queryParams.end_time }
+      queryParams.start_time !== undefined ||
+      queryParams.end_time !== undefined ||
+      queryParams.live_session_id !== undefined
+        ? {
+            start_time: queryParams.start_time,
+            end_time: queryParams.end_time,
+            live_session_id: queryParams.live_session_id,
+          }
         : undefined;
     const response = await llmApi.getStatistics(params);
     statistics.value = response.data;
@@ -161,6 +168,7 @@ const queryParams = reactive<LLMHistoryQueryParams>({
   start_time: undefined,
   end_time: undefined,
   success_only: undefined,
+  live_session_id: undefined,
 });
 
 // 直达筛选：外部页面（如 LLM 用量表）经 ?model_name= 跳入时预置模型筛选，
@@ -203,6 +211,13 @@ if (querySuccessOnly === 'true' || querySuccessOnly === 'false') {
 const queryLatencyGtMs = Number(route.query.latency_gt_ms ?? '');
 if (Number.isFinite(queryLatencyGtMs) && queryLatencyGtMs > 0) {
   queryParams.latency_gt_ms = queryLatencyGtMs;
+}
+
+// 直达筛选：场次管理页"模型调用"带着 ?session=（场次主键）跳入时预置场次筛选，
+// 与全站深链格式一致（utils/sessionDeepLink）；同样在 setup 期首拉之前写入
+const querySessionId = parseSessionDeepLink(route.query.session)[0];
+if (querySessionId !== undefined) {
+  queryParams.live_session_id = querySessionId;
 }
 
 // 获取历史数据
@@ -257,6 +272,7 @@ function handleReset() {
   queryParams.end_time = undefined;
   queryParams.success_only = undefined;
   queryParams.latency_gt_ms = undefined;
+  queryParams.live_session_id = undefined;
   queryParams.page = 1;
   dateRange.value = null;
   fetchHistory();
@@ -392,6 +408,9 @@ function syncFilterToQuery(): void {
   if (queryParams.latency_gt_ms !== undefined) {
     query.latency_gt_ms = String(queryParams.latency_gt_ms);
   }
+  if (queryParams.live_session_id !== undefined) {
+    query.session = String(queryParams.live_session_id);
+  }
   void router.replace({ query });
 }
 
@@ -409,16 +428,20 @@ watch(
       successOnlyRaw === 'true' ? true : successOnlyRaw === 'false' ? false : undefined;
     const latencyGtMs = Number(query.latency_gt_ms ?? '');
     const latencyFilter = Number.isFinite(latencyGtMs) && latencyGtMs > 0 ? latencyGtMs : undefined;
+    const sessionIds = parseSessionDeepLink(query.session);
+    const sessionFilter = sessionIds.length > 0 ? sessionIds[0] : undefined;
     const sameModel = modelName === (queryParams.model_name ?? '');
     const sameRange = hasRange
       ? queryParams.start_time === startTime && queryParams.end_time === endTime
       : queryParams.start_time === undefined && queryParams.end_time === undefined;
     const sameSuccess = successOnly === queryParams.success_only;
     const sameLatency = latencyFilter === queryParams.latency_gt_ms;
-    if (sameModel && sameRange && sameSuccess && sameLatency) return;
+    const sameSession = sessionFilter === queryParams.live_session_id;
+    if (sameModel && sameRange && sameSuccess && sameLatency && sameSession) return;
     queryParams.model_name = modelName || undefined;
     queryParams.success_only = successOnly;
     queryParams.latency_gt_ms = latencyFilter;
+    queryParams.live_session_id = sessionFilter;
     if (hasRange) {
       dateRange.value = [startTime, endTime];
       queryParams.start_time = startTime;
@@ -439,6 +462,7 @@ watch(
     dateRange,
     () => queryParams.success_only,
     () => queryParams.latency_gt_ms,
+    () => queryParams.live_session_id,
   ],
   () => {
     syncFilterToQuery();

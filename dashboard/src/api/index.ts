@@ -240,7 +240,7 @@ export const llmApi = {
   getHistoryModels: () => api.get<string[]>('/llm/history/models'),
   /** 用途筛选候选：历史里出现过的用途名全量（去重升序） */
   getHistoryProfiles: () => api.get<string[]>('/llm/history/profiles'),
-  getStatistics: (params?: { start_time?: number; end_time?: number }) =>
+  getStatistics: (params?: { start_time?: number; end_time?: number; live_session_id?: number }) =>
     api.get<LLMHistoryStatistics>('/llm/history/statistics', { params }),
   getRequestById: (requestId: string) => api.get<LLMRequestHistory>(`/llm/history/${requestId}`),
   /** 批量统计（仅 usage/model 列）：时间线统计胶囊合批懒取专用，避免逐卡取详情回传整段请求正文 */

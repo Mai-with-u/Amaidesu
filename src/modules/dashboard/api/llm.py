@@ -239,6 +239,7 @@ async def get_history(
     end_time: Annotated[Optional[int], Query(description="结束时间（毫秒时间戳）")] = None,
     success_only: Annotated[Optional[bool], Query(description="只返回成功的请求")] = None,
     latency_gt_ms: Annotated[Optional[int], Query(ge=0, description="只返回耗时超过该值（毫秒）的请求")] = None,
+    live_session_id: Annotated[Optional[int], Query(description="直播场次主键筛选（明细行的场次归属）")] = None,
 ) -> LLMHistoryListResponse:
     """获取请求历史列表"""
     history_manager = server.request_history_manager
@@ -249,6 +250,7 @@ async def get_history(
         end_time=end_time,
         success_only=success_only,
         latency_gt_ms=latency_gt_ms,
+        live_session_id=live_session_id,
         page=page,
         page_size=page_size,
     )
@@ -288,10 +290,13 @@ async def get_statistics(
     server: ServerDep,
     start_time: Annotated[Optional[int], Query(description="开始时间（毫秒时间戳）")] = None,
     end_time: Annotated[Optional[int], Query(description="结束时间（毫秒时间戳）")] = None,
+    live_session_id: Annotated[Optional[int], Query(description="直播场次主键筛选（与列表筛选同口径）")] = None,
 ) -> LLMHistoryStatisticsResponse:
     """获取历史统计信息"""
     history_manager = server.request_history_manager
-    stats = await history_manager.get_statistics(start_time=start_time, end_time=end_time)
+    stats = await history_manager.get_statistics(
+        start_time=start_time, end_time=end_time, live_session_id=live_session_id
+    )
 
     # 转换 model_stats
     model_stats: Dict[str, LLMHistoryStatisticsModelStats] = {}

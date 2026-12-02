@@ -400,6 +400,15 @@ async def test_record_endpoint_counts_and_404(api, event_bus, session_manager, s
         cost=0.5,
         timestamp_ms=1_500,
     )
+    await store.llm.insert_llm_request(
+        request_id=f"req-fail-{pk}",
+        timestamp_ms=1_600,
+        profile_name="replyer",
+        model_name="m",
+        success=False,
+        error="upstream 500",
+        live_session_id=pk,
+    )
     await store.sessions.record_settle_failure(live_session_id=pk, settle_report='{"failure_reason": "模型超时"}')
 
     body = (await client.get(f"/api/v1/live-sessions/{pk}/record")).json()
@@ -411,6 +420,7 @@ async def test_record_endpoint_counts_and_404(api, event_bus, session_manager, s
     assert (counts["archive_lines"], counts["commitments"]) == (1, 1)
     assert (counts["clip_segments"], counts["clip_done"]) == (0, 0)
     assert (counts["llm_calls"], counts["llm_cost"]) == (1, 0.5)
+    assert counts["llm_failed"] == 1  # 失败请求只写明细表，笔数从 llm_requests 数
     assert body["settle_report"]["failure_reason"] == "模型超时"
 
     assert (await client.get("/api/v1/live-sessions/99999/record")).status_code == 404

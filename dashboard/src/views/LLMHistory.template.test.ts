@@ -31,4 +31,20 @@ describe('LLMHistory 直达筛选参数', () => {
     expect(profileRead).toBeGreaterThan(-1);
     expect(onMountedFetch).toBeGreaterThan(profileRead);
   });
+
+  it('?session= 场次深链有读取分支、写入 queryParams 且发生在首拉之前', () => {
+    expect(sfcSource).toContain('route.query.session');
+    expect(sfcSource).toContain('queryParams.live_session_id = querySessionId');
+    const sessionRead = sfcSource.indexOf('route.query.session');
+    const onMountedFetch = sfcSource.indexOf('fetchHistory()');
+    expect(sessionRead).toBeGreaterThan(-1);
+    expect(onMountedFetch).toBeGreaterThan(sessionRead);
+  });
+
+  it('场次筛选随筛选联动：统计请求带场次、URL 回写与 query 恢复都在', () => {
+    expect(sfcSource).toContain('live_session_id: queryParams.live_session_id');
+    expect(sfcSource).toContain('query.session = String(queryParams.live_session_id)');
+    expect(sfcSource).toContain('parseSessionDeepLink(query.session)');
+    expect(sfcSource).toContain('() => queryParams.live_session_id');
+  });
 });

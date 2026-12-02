@@ -209,6 +209,8 @@ export interface LLMHistoryQueryParams {
   success_only?: boolean;
   /** 只返回耗时超过该值（毫秒）的请求 */
   latency_gt_ms?: number;
+  /** 直播场次主键筛选（明细行的场次归属） */
+  live_session_id?: number;
 }
 
 // 历史列表响应

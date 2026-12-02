@@ -34,6 +34,19 @@
       </div>
 
       <div class="filter-item">
+        <label class="filter-label">场次</label>
+        <el-input-number
+          :model-value="queryParams.live_session_id"
+          :min="1"
+          :step="1"
+          step-strictly
+          placeholder="全部场次"
+          style="width: 140px"
+          @update:model-value="handleSessionChange"
+        />
+      </div>
+
+      <div class="filter-item">
         <label class="filter-label">时间范围</label>
         <el-date-picker
           :model-value="dateRange"
@@ -141,6 +154,16 @@ function handleDateRangeChange(value: [number, number] | null) {
 
 function handleSuccessOnlyChange(value: boolean | undefined) {
   emit('update:queryParams', { ...props.queryParams, success_only: value, page: 1 });
+  emit('filter-change');
+}
+
+function handleSessionChange(value: number | null | undefined) {
+  // 清空时组件回 null/undefined；只认正整数（场次主键从 1 起），其余一律丢弃
+  const session =
+    typeof value === 'number' && Number.isFinite(value) && value > 0
+      ? Math.floor(value)
+      : undefined;
+  emit('update:queryParams', { ...props.queryParams, live_session_id: session, page: 1 });
   emit('filter-change');
 }
 
