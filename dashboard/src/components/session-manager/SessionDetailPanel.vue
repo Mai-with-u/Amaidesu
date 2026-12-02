@@ -1,7 +1,8 @@
 <!--
   场次管理页右栏：一场的完整详情。
 
-  分区自上而下：类型与来源 → 时刻行 → 状态标签 → 这场发生了什么（概要全文）
+  分区自上而下：类型与来源 → 时刻行 → 状态标签 → 这场发生了什么（备注优先，
+  有备注时带"备注"小标、概览不显示；否则概览全文）
   → 这场留下了什么（事实计数）→ 下播之后（时间线）→ 接着做（跳转）→ 标题与
   备注就地编辑 → 更多与删除。状态词来自后端的 state 字段（utils 的纯映射），
   这里不做任何判定。
@@ -77,10 +78,13 @@
         </div>
       </div>
 
-      <!-- 这场发生了什么 -->
+      <!-- 这场发生了什么：备注优先，来自备注时带小标，此时概览不显示 -->
       <div class="detail-block">
         <h2 class="block-title">这场发生了什么</h2>
-        <p v-if="record.item.overview" class="overview-text">{{ record.item.overview }}</p>
+        <p v-if="summary.text" class="overview-text">
+          <span v-if="summary.fromNotes" class="meta-chip">备注</span>
+          {{ summary.text }}
+        </p>
         <p v-else class="overview-text is-none">没有概要</p>
       </div>
 
@@ -183,10 +187,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import {
-  defaultSessionTitle,
+  hasContentTitle,
   kindLabel,
   sessionDurationLabel,
   sessionStateLabel,
+  sessionSummary,
   sourceLabel,
 } from '@/utils/sessionManager';
 import { formatTimeHM, formatDateMD, formatNumber } from '@/utils/format';
@@ -214,11 +219,17 @@ const emit = defineEmits<{
 
 const item = computed(() => props.record?.item ?? null);
 
-/** 有名字：标题非空，且不是开播时刻的默认名（默认名只是日期的另一种写法，不当标题显示） */
+/** 有内容标题：标题非空，且不是开播时刻的默认名（默认名只是日期的另一种写法，不当标题显示） */
 const isNamed = computed(() => {
   const target = item.value;
-  if (!target?.title) return false;
-  return target.title !== defaultSessionTitle(new Date(target.started_at_ms));
+  if (!target) return false;
+  return hasContentTitle(target);
+});
+
+/** "这场发生了什么"块的取值：备注优先，空白备注视同没有备注 */
+const summary = computed(() => {
+  const target = item.value;
+  return sessionSummary({ notes: target?.notes ?? null, overview: target?.overview ?? null });
 });
 
 const stateDisplay = computed(() => {
@@ -462,7 +473,7 @@ watch(
   color: var(--text-primary);
 }
 
-/* 概要是正文：14px、行高 1.8、行宽封顶约 620px */
+/* 概要是正文：14px、行高 1.8、行宽封顶约 620px；备注小标随文内联 */
 .overview-text {
   margin: 0;
   max-width: 620px;
@@ -471,6 +482,10 @@ watch(
   color: var(--text-regular);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.overview-text .meta-chip {
+  margin-right: 6px;
 }
 
 .overview-text.is-none {

@@ -2,8 +2,11 @@
   场次管理页左栏：清单头（计数 / 筛选片 / 月份导航）、按月分组的场次行、
   加载更多与空态。
 
-  行的显示口径（未命名判定、状态词）来自 utils/sessionManager.ts 的纯映射，
-  这里只做装配。月份导航按未筛选汇总的按日分布聚合，点击滚动到对应分组。
+  行的显示规则：有内容标题的行首行是标题（超长省略，悬停给全文），否则首行
+  直接是开播时刻；时刻行始终带用时。第二行是备注或概要（备注优先，来自备注
+  时带"备注"小标），都没有显示"没有概要"。判定与取舍来自 utils/sessionManager.ts
+  的纯映射，这里只做装配。月份导航按未筛选汇总的按日分布聚合，点击滚动到
+  对应分组。
 -->
 <template>
   <aside class="session-list-panel" aria-label="场次清单">
@@ -106,16 +109,18 @@
             <div class="row-main">
               <div class="row-line1">
                 <span class="state-dot" :class="`tone-${stateTone(item)}`" aria-hidden="true" />
-                <span v-if="!isUnnamed(item)" class="row-title">{{ item.title }}</span>
-                <span v-else class="row-when mono">{{ dateLine(item.started_at_ms) }}</span>
+                <span v-if="hasContentTitle(item)" class="row-title" :title="item.title ?? undefined">
+                  {{ item.title }}
+                </span>
+                <span class="row-when mono">{{ dateLine(item.started_at_ms) }}</span>
                 <span class="row-duration mono">{{ durationLabel(item) }}</span>
               </div>
               <div class="row-line2">
-                <template v-if="isUnnamed(item)">
-                  <span v-if="item.overview" class="row-overview">{{ item.overview }}</span>
-                  <span v-else class="row-overview is-none">没有概要</span>
-                </template>
-                <span v-else class="row-when mono">{{ dateLine(item.started_at_ms) }}</span>
+                <span v-if="rowSummary(item).fromNotes" class="meta-chip">备注</span>
+                <span v-if="rowSummary(item).text" class="row-overview">
+                  {{ rowSummary(item).text }}
+                </span>
+                <span v-else class="row-overview is-none">没有概要</span>
               </div>
             </div>
           </li>
@@ -130,7 +135,12 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
-import { SESSION_FILTER_ALL, defaultSessionTitle, sessionStateLabel } from '@/utils/sessionManager';
+import {
+  SESSION_FILTER_ALL,
+  hasContentTitle,
+  sessionStateLabel,
+  sessionSummary,
+} from '@/utils/sessionManager';
 import { formatElapsedMs } from '@/utils/format';
 import type { LiveSessionItem, SessionKind } from '@/types';
 import type { SessionStateFilter } from '@/types/session';
@@ -224,9 +234,17 @@ function scrollToGroup(key: string): void {
 
 // -------------------- 行的显示 --------------------
 
-/** 标题为空或仍是开播时刻默认名的场次视为"未命名"：日期就是它的身份，不重复出现 */
-function isUnnamed(item: LiveSessionItem): boolean {
-  return !item.title || item.title === defaultSessionTitle(new Date(item.started_at_ms));
+/**
+ * 行的显示口径（内容标题判定、备注或概要的取舍）来自 utils/sessionManager.ts
+ * 的纯映射，这里按场缓存，模板里同一行不重复计算。
+ */
+const summaryById = computed(
+  () => new Map(props.items.map(item => [item.live_session_id, sessionSummary(item)])),
+);
+
+/** 当前行的备注或概要展示值（清单数据来源就是 props.items，必有缓存） */
+function rowSummary(item: LiveSessionItem) {
+  return summaryById.value.get(item.live_session_id)!;
 }
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
@@ -446,10 +464,26 @@ function stateTone(item: LiveSessionItem): string {
 
 .row-line2 {
   margin-top: 2px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
-/* 概要是行的正文：两行截断；没有概要给占位色 */
+/* "备注"小标：与详情头部的 meta-chip 同款，标出这一行摘要来自人写的备注 */
+.meta-chip {
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border: 1px solid var(--border-color-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* 摘要是行的正文：两行截断；没有概要给占位色 */
 .row-overview {
+  min-width: 0;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;

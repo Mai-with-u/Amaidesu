@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryHistory, createRouter, type Router } from 'vue-router';
 import { ElButton, ElCheckbox, ElDrawer, ElInput, ElSkeleton, ElTooltip } from 'element-plus';
 import SessionManager from './SessionManager.vue';
+import { defaultSessionTitle } from '@/utils/sessionManager';
 import type { LiveSessionItem, SessionRecordResponse } from '@/types';
 
 // 清单 / 汇总 / 逐场处置走 liveSessionsApi，单场记录与批量走 sessionsApi
@@ -117,6 +118,10 @@ beforeEach(() => {
       { path: '/sessions/:sessionId(\\d+)', name: 'session-detail', component: SessionManager },
       { path: '/memory', name: 'memory', component: { template: '<div />' } },
       { path: '/review', name: 'review', component: { template: '<div />' } },
+      // 详情面板"接着做"的跳转目标：不注册会在输出里留 Vue Router 警告
+      { path: '/clips', name: 'clips', component: { template: '<div />' } },
+      { path: '/live', name: 'live', component: { template: '<div />' } },
+      { path: '/llm/history', name: 'llm-history', component: { template: '<div />' } },
     ],
   });
   // 默认桩：两场已整理的正式场，需处理清单为空
@@ -307,6 +312,75 @@ describe('SessionManager 页面', () => {
     const text = wrapper.text();
     expect(text).toContain('全部 2');
     expect(text).toContain('12月 2');
+  });
+
+  describe('列表行与详情按备注优先规则显示', () => {
+    /** 挂一个只有单场（给定字段）的清单页 */
+    async function mountSingleSession(partial: Partial<LiveSessionItem>): Promise<VueWrapper> {
+      api.liveSessionsApi.list.mockImplementation(async params => {
+        if (params?.state === 'needs_attention') {
+          return { data: { items: [], active_session_id: null, total: 0, max_settle_attempts: 3 } };
+        }
+        return {
+          data: {
+            items: [sessionItem({ live_session_id: 42, ...partial })],
+            active_session_id: null,
+            total: 1,
+            max_settle_attempts: 3,
+          },
+        };
+      });
+      return mountPage('/sessions');
+    }
+
+    it('列表行：有内容标题的场次标题在上、开播时刻只出现一次、下面是概要', async () => {
+      const wrapper = await mountSingleSession({ title: '周年场' });
+      const row = wrapper.find('.session-list-panel .session-row');
+      expect(row.find('.row-title').text()).toBe('周年场');
+      expect(row.find('.row-when').exists()).toBe(true);
+      expect(row.text().match(/20:10/g)).toHaveLength(1);
+      expect(row.text()).toContain('12月1日开播的一场。');
+      expect(row.text()).not.toContain('没有概要');
+    });
+
+    it('列表行：有备注时显示备注并带备注标，不显示概要', async () => {
+      const wrapper = await mountSingleSession({ notes: '手写备注一句' });
+      const row = wrapper.find('.session-list-panel .session-row');
+      expect(row.text()).toContain('手写备注一句');
+      expect(row.find('.meta-chip').text()).toBe('备注');
+      expect(row.text()).not.toContain('12月1日开播的一场。');
+    });
+
+    it('列表行：默认时间标题的场次开播时刻只出现一次，没有概要时显示"没有概要"', async () => {
+      const wrapper = await mountSingleSession({
+        title: defaultSessionTitle(new Date(2026, 11, 1, 20, 10)),
+        overview: null,
+      });
+      const row = wrapper.find('.session-list-panel .session-row');
+      expect(row.find('.row-title').exists()).toBe(false);
+      expect(row.text().match(/20:10/g)).toHaveLength(1);
+      expect(row.text()).toContain('没有概要');
+    });
+
+    it('列表行：标题被清空的场次开播时刻当首行', async () => {
+      const wrapper = await mountSingleSession({ title: '' });
+      const row = wrapper.find('.session-list-panel .session-row');
+      expect(row.find('.row-title').exists()).toBe(false);
+      expect(row.find('.row-when').exists()).toBe(true);
+    });
+
+    it('详情：有备注时"这场发生了什么"显示备注并带备注标', async () => {
+      api.sessionsApi.record.mockResolvedValue(
+        recordResponse(sessionItem({ live_session_id: 42, notes: '手写备注一句' })),
+      );
+      const wrapper = await mountPage('/sessions/42');
+      const block = wrapper
+        .findAll('.session-detail-panel .detail-block')
+        .find(el => el.text().includes('这场发生了什么'))!;
+      expect(block.text()).toContain('手写备注一句');
+      expect(block.find('.meta-chip').text()).toBe('备注');
+      expect(block.text()).not.toContain('12月1日开播的一场。');
+    });
   });
 
   it('投入统计：页头按钮打开抽屉，里面是未筛选汇总与按日热力图', async () => {
