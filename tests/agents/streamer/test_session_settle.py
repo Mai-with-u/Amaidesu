@@ -1226,6 +1226,36 @@ async def test_cancelling_waiting_caller_does_not_cancel_settlement(
     assert len(llm.calls) == 2, "取消等待不应让整理重跑一遍模型调用"
 
 
+async def test_cancel_inflight_stops_shielded_settlement_tasks(
+    store: SQLiteDatabase, prompt_manager: PromptManager
+) -> None:
+    """停机收口：在途整理任务被显式取消并等它们退出，不再带着落库动作跑下去。
+
+    整理任务的等待方经 shield 护住底层任务，取消外层等待不会取消它；停机随后
+    关库，所以必须显式取消底层任务，否则停止返回后仍有写库动作落在已关闭的库上。
+    """
+    session_id = await _ended_session(store)
+    await _speech(store, session_id, "下次接着讲鬼故事")
+    gate = asyncio.Event()
+    llm = FakeLLMManager(response=Response(success=True, content='{"archive": []}'), gate=gate)
+    settler = _settler(store, llm, prompt_manager)
+
+    runner = asyncio.create_task(settler.settle_session(session_id))
+    await llm.gate_reached.wait()
+    assert settler.inflight_session_ids() == [session_id], "整理在途时场次号可见"
+
+    cancelled = await settler.cancel_inflight()
+
+    assert cancelled == [session_id], "被取消的是在途整理的场次"
+    assert settler.inflight_session_ids() == [], "取消后没有在途整理"
+    assert runner.cancelled() or runner.done(), "在途整理任务已退出"
+    gate.set()
+    with pytest.raises(asyncio.CancelledError):
+        await runner
+    row = await store.sessions.get_live_session(live_session_id=session_id)
+    assert row is not None and row.settled_at_ms is None, "被取消的整理不落库"
+
+
 # ---------------------------------------------------------------------------
 # 离线评测器跟得上生产整理器
 # ---------------------------------------------------------------------------

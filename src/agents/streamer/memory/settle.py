@@ -1015,6 +1015,24 @@ class SessionSettler:
         """当前正在跑下播整理的场次号（供停机与切片服务感知整理尚未结束）。"""
         return sorted(sid for sid, task in self._inflight.items() if not task.done())
 
+    async def cancel_inflight(self) -> List[int]:
+        """停机收口：取消全部在途整理任务并等它们退出，返回被取消的场次号。
+
+        ``settle_session`` 的等待方经 ``asyncio.shield`` 等在途任务：取消外层任务只取消
+        了等待本身，shield 住的底层任务会带着模型调用与落库继续跑。停机序列随后就要
+        关库，必须在关库前显式取消并等它们退出，否则整理会在停机后继续碰已关闭的库。
+        没做完的整理照常由断点续跑兜底（见停机路径的收口日志）。
+        """
+        pairs = list(self._inflight.items())
+        self._inflight.clear()
+        cancelled: List[int] = []
+        for session_id, task in pairs:
+            if task.cancel():
+                cancelled.append(session_id)
+        if pairs:
+            await asyncio.gather(*(task for _, task in pairs), return_exceptions=True)
+        return cancelled
+
     async def wait_settled(self, live_session_id: int) -> bool:
         """等某场正在进行的整理结束（成功或失败都算）；没有在途整理时立即返回 False。
 

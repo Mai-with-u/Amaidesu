@@ -1324,6 +1324,11 @@ class StreamerAgent(BaseAgent):
                     cancelled += 1
             # 任务完成先经回调移出集合，gather 返回时已退出的任务必已出集合
             await asyncio.gather(*tasks, return_exceptions=True)
+        # 在途整理任务被 settle_session 用 shield 护住：上面取消外层等待不会取消底层任务，
+        # 它会带着模型调用与落库继续跑；停机随后就关库，必须显式取消并等它们退出，
+        # 否则停止返回后仍有本 Agent 发起的写库动作落在已关闭的库上
+        if self._settler is not None:
+            await self._settler.cancel_inflight()
         if inflight_sessions:
             joined = "、".join(f"#{sid}" for sid in inflight_sessions)
             self._logger.warning(
