@@ -83,7 +83,7 @@ async def test_success_call_writes_usage_row_diagnostics_payload_and_snapshot(tm
         start_time=time.time(),
     )
 
-    # 两账：费用按引用名 m1 → 标识符 glm-x 查价表；场次归属取解析器值 7
+    # 两账：费用按引用名 m1 → 标识符 glm-x 查价表；场次归属取解析器值 7（两表同写）
     with conn.transaction() as db:
         usage_rows = [
             tuple(r)
@@ -92,10 +92,11 @@ async def test_success_call_writes_usage_row_diagnostics_payload_and_snapshot(tm
             ).fetchall()
         ]
         detail_rows = [
-            tuple(r) for r in db.execute("SELECT request_id, success, model_name FROM llm_requests").fetchall()
+            tuple(r)
+            for r in db.execute("SELECT request_id, success, model_name, live_session_id FROM llm_requests").fetchall()
         ]
     assert usage_rows == [("m1", 120, 7, "fake-provider")]
-    assert detail_rows == [("rid-1", 1, "m1")]
+    assert detail_rows == [("rid-1", 1, "m1", 7)]
 
     # 诊断正文逐键形状：tool_calls 是 OpenAI 嵌套落盘契约，messages 是中立 dump（parts）
     assert len(writer.appended) == 1
@@ -140,10 +141,11 @@ async def test_failed_call_writes_detail_only_and_diagnostics(tmp_path) -> None:
     with conn.transaction() as db:
         usage_rows = db.execute("SELECT * FROM llm_usage").fetchall()
         detail_rows = [
-            tuple(r) for r in db.execute("SELECT request_id, success, model_name FROM llm_requests").fetchall()
+            tuple(r)
+            for r in db.execute("SELECT request_id, success, model_name, live_session_id FROM llm_requests").fetchall()
         ]
     assert usage_rows == []
-    assert detail_rows == [("rid-2", 0, "unknown")]
+    assert detail_rows == [("rid-2", 0, "unknown", 7)]
     # 失败无 usage：不估算分段，诊断正文仍落一条且 breakdown 为 None
     assert len(writer.appended) == 1
     assert writer.appended[0]["success"] is False

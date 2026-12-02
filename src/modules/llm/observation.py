@@ -233,7 +233,7 @@ async def record_call_outcome(
         timestamp_ms: 请求时刻（毫秒；None 取当前时刻）
         request_params: 请求参数快照（用于摘要提取，本身不落库）
         usage: provider 归一化 usage 字典（未上报传 None）
-        live_session_id: 直播场次主键（None = 场间消耗）
+        live_session_id: 直播场次主键（两表同写；None = 场间消耗）
     """
     params = request_params or {}
     u = usage or {}
@@ -258,6 +258,7 @@ async def record_call_outcome(
         latency_ms=latency_ms,
         preview_text=build_prompt_preview(params),
         image_count=count_image_parts(params),
+        live_session_id=live_session_id,
     )
     if success and u:
         usage_row = LLMUsageInsert(
@@ -296,6 +297,7 @@ async def record_call_outcome(
             latency_ms=request_row.latency_ms,
             preview_text=request_row.preview_text,
             image_count=request_row.image_count,
+            live_session_id=live_session_id,
         )
 
 

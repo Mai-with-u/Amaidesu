@@ -68,8 +68,9 @@ class CallObserver:
         self.logger = get_logger("CallObserver")
         # 注入后每次成功调用旁路写一条 llm_usage（失败降级不阻断调用）；None 时不落库
         self._llm_repo = llm_repo
-        # 注入后每次落库解析当前直播场次主键写入 llm_usage.live_session_id；
-        # None（未注入或无进行中场次）落 NULL = 场间消耗。解析失败只告警
+        # 注入后每次落库解析当前直播场次主键，两账（llm_usage 与 llm_requests）
+        # 的 live_session_id 同源同写；None（未注入或无进行中场次）落 NULL =
+        # 场间消耗。解析失败只告警
         self._live_session_resolver = live_session_resolver
         # 注入后每次调用（成功/失败）把请求正文出库到诊断文件（logs/llm_requests/
         # 按小时流）；None 时不写文件。fire-and-forget 旁路，失败不阻断调用链
