@@ -336,6 +336,145 @@ def _op_update_social_fact(conn: sqlite3.Connection, item: Mapping[str, Any], *,
     return "applied"
 
 
+def _op_insert_social_fact(conn: sqlite3.Connection, item: Mapping[str, Any], *, dry_run: bool, ts: int) -> str:
+    """幂等新增一条活跃社交事实，可选同时将既有非人工锁事实标记为已被本条取代。"""
+    game = str(item.get("game") or "minecraft").strip()
+    save_id = str(item.get("save_id") or "").strip()
+    save_name = str(item.get("save_name") or "").strip()
+    kind = str(item.get("kind") or "").strip()
+    text = str(item.get("text") or "").strip()
+    quote = str(item.get("quote") or "").strip()
+    if not game or not kind or not text:
+        raise MaintenanceError("insert_social_fact 缺少必填字段 (game / kind / text)")
+
+    supersedes_raw = item.get("supersedes_id")
+    supersedes_id = int(supersedes_raw) if supersedes_raw is not None else None
+    allow_locked = bool(item.get("allow_locked"))
+    old_row: Optional[sqlite3.Row] = None
+    if supersedes_id is not None:
+        old_row = conn.execute(
+            "SELECT id, status, human_locked FROM game_social_facts WHERE id=?",
+            (supersedes_id,),
+        ).fetchone()
+        if old_row is None:
+            raise MaintenanceError(f"insert_social_fact 被取代的社交事实 #{supersedes_id} 不存在")
+
+    existing = conn.execute(
+        "SELECT id FROM game_social_facts WHERE game=? AND save_id=? AND kind=? AND text=? AND status='active' LIMIT 1",
+        (game, save_id, kind, text),
+    ).fetchone()
+    if existing is not None:
+        if old_row is None or str(old_row["status"]) == "superseded":
+            return "skipped"
+
+    if old_row is not None and int(old_row["human_locked"] or 0) != 0 and not allow_locked:
+        raise MaintenanceError(f"社交事实 #{supersedes_id} 已加人工锁，未传 allow_locked=true 拒绝取代")
+
+    if dry_run:
+        return "would_apply"
+
+    created_session_id = int(item["created_session_id"]) if item.get("created_session_id") is not None else None
+    updated_session_id = (
+        int(item["updated_session_id"]) if item.get("updated_session_id") is not None else created_session_id
+    )
+    evidence_chat_id = int(item["evidence_chat_id"]) if item.get("evidence_chat_id") is not None else None
+    evidence_game_chat_id = (
+        int(item["evidence_game_chat_id"]) if item.get("evidence_game_chat_id") is not None else None
+    )
+    human_locked = 1 if bool(item.get("human_locked")) else 0
+
+    if existing is None:
+        cur = conn.execute(
+            """
+            INSERT INTO game_social_facts(
+                game, save_id, save_name, kind, text, quote,
+                evidence_chat_id, evidence_game_chat_id,
+                status, superseded_by, human_locked,
+                created_session_id, updated_session_id,
+                created_at_ms, updated_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', NULL, ?, ?, ?, ?, ?)
+            """,
+            (
+                game,
+                save_id,
+                save_name,
+                kind,
+                text,
+                quote,
+                evidence_chat_id,
+                evidence_game_chat_id,
+                human_locked,
+                created_session_id,
+                updated_session_id,
+                ts,
+                ts,
+            ),
+        )
+        new_id = int(cur.lastrowid)
+    else:
+        new_id = int(existing["id"])
+
+    if old_row is not None:
+        _purge_derived_index(conn, source="social_fact", row_id=supersedes_id)  # type: ignore[arg-type]
+        conn.execute(
+            """
+            UPDATE game_social_facts
+            SET status='superseded',
+                superseded_by=?,
+                updated_session_id=COALESCE(?, updated_session_id),
+                updated_at_ms=?
+            WHERE id=?
+            """,
+            (new_id, updated_session_id, ts, supersedes_id),
+        )
+    return "applied"
+
+
+def _op_restore_archive_snapshot_line(
+    conn: sqlite3.Connection, item: Mapping[str, Any], *, dry_run: bool, ts: int
+) -> str:
+    """将既有 archive_lines 条目幂等恢复到指定场次的滚动快照末尾/首部（按 MIN(position)-1 插入）。"""
+    live_session_id = int(item.get("live_session_id") or 0)
+    archive_line_id = int(item.get("archive_line_id") or 0)
+    if live_session_id <= 0 or archive_line_id <= 0:
+        raise MaintenanceError("restore_archive_snapshot_line 缺少有效的 live_session_id 或 archive_line_id")
+    snap = conn.execute(
+        "SELECT live_session_id FROM archive_snapshots WHERE live_session_id=?",
+        (live_session_id,),
+    ).fetchone()
+    if snap is None:
+        raise MaintenanceError(f"场次 #{live_session_id} 没有滚动快照头记录 (archive_snapshots)")
+    arch = conn.execute("SELECT id, highlight FROM archive_lines WHERE id=?", (archive_line_id,)).fetchone()
+    if arch is None:
+        raise MaintenanceError(f"档案行 #{archive_line_id} 不存在，无法恢复进快照")
+    existing = conn.execute(
+        "SELECT 1 FROM archive_snapshot_lines WHERE live_session_id=? AND archive_line_id=?",
+        (live_session_id, archive_line_id),
+    ).fetchone()
+    if existing is not None:
+        return "skipped"
+    if dry_run:
+        return "would_apply"
+    min_row = conn.execute(
+        "SELECT MIN(position) AS min_pos FROM archive_snapshot_lines WHERE live_session_id=?",
+        (live_session_id,),
+    ).fetchone()
+    position = (int(min_row["min_pos"]) - 1) if min_row is not None and min_row["min_pos"] is not None else 0
+    lasting = 1 if bool(item.get("lasting", False)) else 0
+    pinned = 1 if bool(item.get("pinned", True)) else 0
+    highlight = (1 if bool(item["highlight"]) else 0) if "highlight" in item else int(arch["highlight"] or 0)
+    seen_at_ms = int(item["seen_at_ms"]) if item.get("seen_at_ms") is not None else ts
+    conn.execute(
+        """
+        INSERT INTO archive_snapshot_lines(
+            live_session_id, archive_line_id, position, lasting, seen_at_ms, pinned, highlight
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (live_session_id, archive_line_id, position, lasting, seen_at_ms, pinned, highlight),
+    )
+    return "applied"
+
+
 def _op_void_commitment(conn: sqlite3.Connection, item: Mapping[str, Any], *, dry_run: bool, ts: int) -> str:
     cid = int(item.get("commitment_id") or item.get("id") or 0)
     row = conn.execute("SELECT id, status FROM commitments WHERE id=?", (cid,)).fetchone()
@@ -516,6 +655,10 @@ def _execute_steps(
             results.append(_op_delete_social_fact(conn, item, dry_run=dry_run))
         elif op == "update_social_fact":
             results.append(_op_update_social_fact(conn, item, dry_run=dry_run, ts=ts))
+        elif op == "insert_social_fact":
+            results.append(_op_insert_social_fact(conn, item, dry_run=dry_run, ts=ts))
+        elif op == "restore_archive_snapshot_line":
+            results.append(_op_restore_archive_snapshot_line(conn, item, dry_run=dry_run, ts=ts))
         elif op == "void_commitment":
             results.append(_op_void_commitment(conn, item, dry_run=dry_run, ts=ts))
         elif op == "reopen_commitment":

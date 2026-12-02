@@ -319,3 +319,161 @@ async def test_maintenance_cli_dry_run_apply_index_cleanup_lock_guard_and_idempo
         )
     finally:
         check_conn.close()
+
+
+async def test_insert_social_fact_and_restore_archive_snapshot_line_ops(tmp_path: Path) -> None:
+    """insert_social_fact 与 restore_archive_snapshot_line 的人工锁拦截、缺行报错与二次幂等性。"""
+    db_path = tmp_path / "ops_extra.db"
+    db = SQLiteDatabase(db_path)
+    await db.initialize()
+    try:
+        sid = await db.sessions.insert_live_session(started_at_ms=10_000, kind="live", title="测试")
+        chat_id = await db.chat.insert_live_chat(
+            live_session_id=sid,
+            timestamp_ms=10_100,
+            sender_role="assistant",
+            content="把桥修好啦",
+            message_type="speech",
+        )
+        line_kept = await db.archive.insert_line(
+            live_session_id=sid,
+            text="Minecraft：修好西门石桥",
+            quote="把桥修好啦",
+            evidence_chat_id=chat_id,
+            game="minecraft",
+        )
+        line_restore = await db.archive.insert_line(
+            live_session_id=sid,
+            text="Minecraft：曾记下东北矿洞坐标",
+            quote="把桥修好啦",
+            evidence_chat_id=chat_id,
+            game="minecraft",
+            highlight=True,
+        )
+        old_fact, locked_fact = await db.social_facts.insert_facts(
+            facts=[
+                NewSocialFact(
+                    game="minecraft",
+                    save_id="save-1",
+                    save_name="测试档",
+                    kind="setting",
+                    text="旧家在营地",
+                    quote="营地设家",
+                    created_session_id=sid,
+                    updated_session_id=sid,
+                ),
+                NewSocialFact(
+                    game="minecraft",
+                    save_id="save-1",
+                    save_name="测试档",
+                    kind="setting",
+                    text="人工锁定环境",
+                    quote="锁定",
+                    human_locked=True,
+                    created_session_id=sid,
+                    updated_session_id=sid,
+                ),
+            ],
+            now_ms_value=10_400,
+        )
+    finally:
+        await db.close()
+
+    seed_conn = sqlite3.connect(str(db_path))
+    with seed_conn:
+        seed_conn.execute(
+            "INSERT INTO archive_snapshots(live_session_id, written_at_ms) VALUES (?, ?)",
+            (sid, 10_300),
+        )
+        seed_conn.execute(
+            """
+            INSERT INTO archive_snapshot_lines(
+                live_session_id, archive_line_id, position, lasting, seen_at_ms, pinned, highlight
+            ) VALUES (?, ?, 0, 0, ?, 0, 0)
+            """,
+            (sid, line_kept, 10_200),
+        )
+    seed_conn.close()
+
+    # 1) 尝试用 insert_social_fact 取代人工锁定事实时必须报错
+    with pytest.raises(MaintenanceError, match="人工锁"):
+        apply_maintenance_plan(
+            db_path,
+            [
+                {
+                    "op": "insert_social_fact",
+                    "game": "minecraft",
+                    "save_id": "save-1",
+                    "save_name": "测试档",
+                    "kind": "setting",
+                    "text": "试图顶替锁定环境",
+                    "supersedes_id": locked_fact,
+                }
+            ],
+            clock=lambda: 20_000,
+        )
+
+    # 2) restore_archive_snapshot_line 缺快照或档案行时明确报错
+    with pytest.raises(MaintenanceError, match="archive_snapshots"):
+        apply_maintenance_plan(
+            db_path,
+            [{"op": "restore_archive_snapshot_line", "live_session_id": sid + 99, "archive_line_id": line_restore}],
+            clock=lambda: 20_000,
+        )
+
+    plan = [
+        {
+            "op": "insert_social_fact",
+            "game": "minecraft",
+            "save_id": "save-1",
+            "save_name": "测试档",
+            "kind": "setting",
+            "text": "新家重设在村庄",
+            "quote": "已设置家!",
+            "supersedes_id": old_fact,
+            "created_session_id": sid,
+        },
+        {
+            "op": "restore_archive_snapshot_line",
+            "live_session_id": sid,
+            "archive_line_id": line_restore,
+            "pinned": True,
+            "lasting": False,
+            "seen_at_ms": 10_500,
+        },
+    ]
+
+    first = apply_maintenance_plan(db_path, plan, clock=lambda: 21_000)
+    assert first["applied"] == 2 and first["skipped"] == 0
+
+    second = apply_maintenance_plan(db_path, plan, clock=lambda: 22_000)
+    assert second["applied"] == 0 and second["skipped"] == 2
+
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        old_row = conn.execute("SELECT status, superseded_by FROM game_social_facts WHERE id=?", (old_fact,)).fetchone()
+        new_row = conn.execute(
+            "SELECT id, text, quote, status FROM game_social_facts WHERE text='新家重设在村庄'"
+        ).fetchone()
+        assert old_row["status"] == "superseded" and old_row["superseded_by"] == new_row["id"]
+        assert new_row["status"] == "active" and new_row["quote"] == "已设置家!"
+        snap_row = conn.execute(
+            "SELECT position, pinned, lasting, highlight, seen_at_ms FROM archive_snapshot_lines WHERE live_session_id=? AND archive_line_id=?",
+            (sid, line_restore),
+        ).fetchone()
+        assert (
+            snap_row["position"],
+            snap_row["pinned"],
+            snap_row["lasting"],
+            snap_row["highlight"],
+            snap_row["seen_at_ms"],
+        ) == (
+            -1,
+            1,
+            0,
+            1,
+            10_500,
+        )
+    finally:
+        conn.close()
