@@ -1,8 +1,9 @@
 // useMaigoContent.ts 同步内容页签数据面的测试
 //
 // 覆盖：ensureLoaded 只在首次拉全量、refresh 重拉、单源失败写 loadError 其余源落位、
-// filterReceived 只重拉接收列表、L0 明细懒取缓存、service 未装配写 available=false。
-// 惯例：vi.mock 掉 @/api/maigoSync 七端点。
+// 内容源按场次与存档级分桶、场次源条目按类型分流、L0 明细懒取缓存、
+// 接收留档类型过滤只重拉该列表、留档源在有内容时才出现。
+// 惯例：vi.mock 掉 @/api/maigoSync 的七个端点。
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -40,32 +41,110 @@ vi.mock('@/api/maigoSync', () => ({
 
 function stubLists(): void {
   listL1Mock.mockResolvedValue({
-    data: {
-      available: true,
-      total: 1,
-      items: [{ idempotency_key: 'k1', summary: '档案行', missing: false }],
-    },
+    items: [
+      {
+        idempotency_key: 'k1',
+        source: 'archive_line',
+        kind: 'milestone',
+        occurred_at_ms: 1000,
+        summary: '砂岩样板编好',
+        verbatim: '编好了',
+        save_id: 's1',
+        live_session_id: 84,
+        highlight: true,
+        promise_action: null,
+        missing: false,
+      },
+      {
+        idempotency_key: 'k2',
+        source: 'commitment',
+        kind: 'promise_update',
+        occurred_at_ms: 2000,
+        summary: '下周铺铁路',
+        verbatim: '一定铺完',
+        save_id: 's1',
+        live_session_id: 84,
+        highlight: false,
+        promise_action: 'open',
+        missing: false,
+      },
+    ],
+    total: 2,
+    available: true,
   });
   listL0SessionsMock.mockResolvedValue({
-    data: {
-      available: true,
-      total: 1,
-      items: [{ id: 48, title: '场次', platform: 'bilibili', started_at_ms: 1, ended_at_ms: null }],
-    },
+    items: [
+      {
+        id: 84,
+        title: '2026-12-01 周二 20:10',
+        platform: 'bilibili',
+        started_at_ms: 1000,
+        ended_at_ms: 2000,
+      },
+      {
+        id: 82,
+        title: '2026-11-30 周一 20:10',
+        platform: 'bilibili',
+        started_at_ms: 500,
+        ended_at_ms: 900,
+      },
+    ],
+    total: 2,
+    available: true,
   });
   listL2Mock.mockResolvedValue({
     data: {
       available: true,
-      interactions: [],
-      interactions_total: 0,
-      social_facts: [],
-      social_facts_total: 0,
-      world: [],
-      world_total: 0,
+      interactions: [
+        {
+          interaction_id: 7,
+          live_session_id: 84,
+          player_name: '好友甲',
+          game: 'minecraft',
+          kind: 'gift',
+          fact_text: '好友甲：送了面包',
+          occurred_at_ms: 1500,
+          save_id: 's1',
+          missing: false,
+        },
+      ],
+      interactions_total: 1,
+      social_facts: [
+        {
+          fact_id: 3,
+          game: 'minecraft',
+          save_id: 's1',
+          save_name: '麦麦小窝',
+          kind: 'works',
+          text: '灯塔建好了',
+          quote: '',
+          status: 'active',
+          occurred_at_ms: 1200,
+          missing: false,
+        },
+      ],
+      social_facts_total: 1,
+      world: [
+        {
+          idempotency_key: 'w1',
+          record_type: 'work_doc',
+          occurred_at_ms: 1100,
+          title: '存档工作笔记（麦麦小窝）',
+          content: '高炉配料表',
+          save_id: 's1',
+          metadata: {},
+          missing: false,
+        },
+      ],
+      world_total: 1,
     },
   });
-  listCheckinsMock.mockResolvedValue({ data: { available: true, total: 0, items: [] } });
-  listReceivedMock.mockResolvedValue({ data: { available: true, total: 0, items: [] } });
+  listCheckinsMock.mockResolvedValue({ items: [], total: 0, available: true });
+  listReceivedMock.mockResolvedValue({ items: [], total: 0, available: true });
+  // 默认选中第一个场次会懒取该场原件明细
+  getL0RecordsMock.mockResolvedValue({
+    data: { available: true, in_backfill: true, session: null, records: [], total: 0 },
+  });
 }
 
 afterEach(() => {
@@ -81,16 +160,14 @@ describe('useMaigoContent', () => {
     await vi.waitFor(() => {
       expect(listL1Mock).toHaveBeenCalledTimes(1);
     });
-    expect(refs.l1Total.value).toBe(1);
-    expect(refs.l1Items.value[0]?.summary).toBe('档案行');
     expect(refs.available.value).toBe(true);
     expect(refs.loadError.value).toBe('');
 
     await refs.ensureLoaded();
-    expect(listL1Mock).toHaveBeenCalledTimes(1); // 已加载过，不重复拉
+    expect(listL1Mock).toHaveBeenCalledTimes(1);
   });
 
-  it('refresh 强制重拉五个列表', async () => {
+  it('refresh 强制重拉全部列表', async () => {
     stubLists();
     const refs = useMaigoContent();
     await refs.ensureLoaded();
@@ -108,92 +185,169 @@ describe('useMaigoContent', () => {
     await vi.waitFor(() => {
       expect(refs.loadError.value).not.toBe('');
     });
-    expect(refs.l1Total.value).toBe(1);
-    expect(refs.checkinsTotal.value).toBe(0);
+    expect(refs.sources.value.length).toBeGreaterThan(0);
   });
 
-  it('服务未装配时 available=false 且各列表为空', async () => {
-    listL1Mock.mockResolvedValue({ data: { available: false, total: 0, items: [] } });
-    listL0SessionsMock.mockResolvedValue({ data: { available: false, total: 0, items: [] } });
-    listL2Mock.mockResolvedValue({
-      data: {
-        available: false,
-        interactions: [],
-        interactions_total: 0,
-        social_facts: [],
-        social_facts_total: 0,
-        world: [],
-        world_total: 0,
-      },
-    });
-    listCheckinsMock.mockResolvedValue({ data: { available: false, total: 0, items: [] } });
-    listReceivedMock.mockResolvedValue({ data: { available: false, total: 0, items: [] } });
-
-    const refs = useMaigoContent();
-    await refs.ensureLoaded();
-    expect(refs.available.value).toBe(false);
-  });
-
-  it('filterReceived 只重拉接收列表并带入 kind', async () => {
+  it('内容源按场次与存档级分桶，场次按开播时刻倒序', async () => {
     stubLists();
     const refs = useMaigoContent();
     await refs.ensureLoaded();
-    expect(listReceivedMock).toHaveBeenCalledWith(50, 0, '');
 
-    listReceivedMock.mockResolvedValue({
-      data: {
-        available: true,
-        total: 1,
-        items: [{ kind: 'signal', live_session_id: 48, received_at_ms: 1 }],
-      },
-    });
-    await refs.filterReceived('signal');
-    expect(listReceivedMock).toHaveBeenLastCalledWith(50, 0, 'signal');
-    expect(refs.receivedTotal.value).toBe(1);
-    expect(listL1Mock).toHaveBeenCalledTimes(1); // 其他列表不受过滤影响
+    const sessions = refs.sources.value.filter(s => s.group === 'session');
+    expect(sessions.map(s => s.liveSessionId)).toEqual([84, 82]); // 84 开播更晚
+    const buckets = refs.sources.value.filter(s => s.group === 'bucket');
+    expect(buckets.map(s => s.label)).toEqual(['主线事件全量', '社交事实', '世界笔记与同伴']);
+    // 默认选中第一个有内容的场次
+    expect(refs.selectedSourceKey.value).toBe('session:84');
   });
 
-  it('L0 明细懒取并缓存到对应场次', async () => {
+  it('场次源条目按类别分页签，默认落在档案行', async () => {
     stubLists();
     getL0RecordsMock.mockResolvedValue({
       data: {
         available: true,
         in_backfill: true,
         session: null,
-        records: [{ idempotency_key: 'r1', record_type: 'speech', content: '遮名台词' }],
-        total: 1,
+        records: [
+          {
+            idempotency_key: 'r1',
+            record_type: 'speech',
+            actor_role: 'self',
+            occurred_at_ms: 1700,
+            save_id: 's1',
+            title: '主播原话',
+            content: '高炉终于亮起来了',
+            verbatim: '高炉终于亮起来了',
+            metadata: {},
+            missing: false,
+          },
+          {
+            idempotency_key: 'r2',
+            record_type: 'archive_line',
+            actor_role: 'self',
+            occurred_at_ms: 1800,
+            save_id: 's1',
+            title: 'Minecraft：灯塔建好了',
+            content: '灯塔建好了',
+            verbatim: '',
+            metadata: {},
+            missing: false,
+          },
+        ],
+        total: 2,
       },
     });
     const refs = useMaigoContent();
+    await refs.ensureLoaded();
+    await vi.waitFor(() => {
+      expect(getL0RecordsMock).toHaveBeenCalledWith(84);
+    });
 
-    await refs.loadL0Records(48);
-    expect(getL0RecordsMock).toHaveBeenCalledWith(48);
-    expect(refs.l0RecordsBySid.value[48]?.[0]?.content).toBe('遮名台词');
+    // 全集含承诺、互动与原件明细
+    await vi.waitFor(() => {
+      expect(refs.allEntries.value.length).toBe(4);
+    });
+    const kinds = refs.allEntries.value.map(e => e.kind);
+    expect(kinds).toContain('promise');
+    expect(kinds).toContain('interaction');
+    expect(kinds).toContain('speech');
+    expect(kinds).toContain('archive_line');
 
-    getL0RecordsMock.mockRejectedValue(new Error('读取失败'));
-    await refs.loadL0Records(49);
-    expect(refs.l0RecordsBySid.value[49]).toBeNull(); // 失败落 null，不残留旧数据
-    expect(refs.loadError.value).not.toBe('');
+    // 类别页签按条数排序，档案行在前（结论优先于流水）
+    expect(refs.kindTabs.value.map(t => t.kind)).toEqual([
+      'archive_line',
+      'speech',
+      'promise',
+      'interaction',
+    ]);
+    // 默认展示首个类别
+    expect(refs.entries.value.every(e => e.kind === 'archive_line')).toBe(true);
+    // 承诺条目带状态说明
+    const promise = refs.allEntries.value.find(e => e.kind === 'promise');
+    expect(promise?.meta).toBe('进行中');
   });
 
-  it('签入明细懒取并缓存', async () => {
+  it('切类别页签只给该类条目', async () => {
     stubLists();
-    getCheckinMock.mockResolvedValue({
-      data: {
-        available: true,
-        found: true,
-        live_session_id: 48,
-        title: '早场',
-        checkout_id: 'chk-48',
-        sent_at_ms: 1,
-        discarded: false,
-        payload: { archive_lines: [{ text: '行' }] },
-      },
-    });
     const refs = useMaigoContent();
+    await refs.ensureLoaded();
 
-    await refs.loadCheckinDetail(48);
-    expect(refs.checkinDetailBySid.value[48]?.found).toBe(true);
-    expect(getCheckinMock).toHaveBeenCalledWith(48);
+    refs.selectKind('promise');
+    expect(refs.entries.value.every(e => e.kind === 'promise')).toBe(true);
+    expect(refs.entries.value.length).toBeGreaterThan(0);
+  });
+
+  it('存档级桶只给该类条目', async () => {
+    stubLists();
+    const refs = useMaigoContent();
+    await refs.ensureLoaded();
+
+    refs.selectSource('bucket:social_facts');
+    expect(refs.entries.value).toHaveLength(1);
+    expect(refs.entries.value[0]?.kind).toBe('social_fact');
+
+    refs.selectSource('bucket:world');
+    expect(refs.entries.value[0]?.kind).toBe('work_doc');
+  });
+
+  it('L0 明细懒取并缓存，失败落 null 不残留旧数据', async () => {
+    stubLists();
+    getL0RecordsMock.mockRejectedValue(new Error('读取失败'));
+    const refs = useMaigoContent();
+    await refs.ensureLoaded();
+
+    await refs.loadL0Records(90);
+    expect(getL0RecordsMock).toHaveBeenCalledWith(90);
+    expect(refs.l0RecordsBySid.value[90]).toBeNull();
+    // 明细级失败只写 detailError，不盖住整页的列表级错误
+    expect(refs.detailError.value).not.toBe('');
+    expect(refs.loadError.value).toBe('');
+  });
+
+  it('接收留档类型过滤只重拉该列表', async () => {
+    stubLists();
+    const refs = useMaigoContent();
+    await refs.ensureLoaded();
+    expect(listReceivedMock).toHaveBeenCalledWith('');
+
+    listReceivedMock.mockResolvedValue({
+      items: [{ kind: 'signal', live_session_id: 84, received_at_ms: 1, content: '看看封面' }],
+      total: 1,
+      available: true,
+    });
+    await refs.filterReceived('signal');
+    expect(listReceivedMock).toHaveBeenLastCalledWith('signal');
+    expect(refs.receivedKind.value).toBe('signal');
+    expect(listL1Mock).toHaveBeenCalledTimes(1); // 其他列表不受过滤影响
+  });
+
+  it('留档源在有内容时才出现在左列', async () => {
+    stubLists();
+    const refs = useMaigoContent();
+    await refs.ensureLoaded();
+    expect(refs.sources.value.filter(s => s.group === 'journal')).toHaveLength(0);
+
+    listCheckinsMock.mockResolvedValue({
+      items: [
+        {
+          live_session_id: 84,
+          title: '2026-12-01 周二 20:10',
+          checkout_id: 'chk-84',
+          sent_at_ms: 3000,
+          discarded: false,
+          archive_line_count: 8,
+          record_count: 352,
+          promise_count: 3,
+          interaction_count: 5,
+          social_fact_count: 1,
+        },
+      ],
+      total: 1,
+      available: true,
+    });
+    await refs.refresh();
+    const journal = refs.sources.value.find(s => s.group === 'journal');
+    expect(journal?.label).toBe('签入留档');
+    expect(journal?.count).toBe(1);
   });
 });

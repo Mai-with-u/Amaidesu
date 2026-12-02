@@ -262,7 +262,7 @@
       <el-tab-pane label="同步内容" name="content" lazy>
         <div class="content-toolbar">
           <span class="count-hint">
-            出账 = 回填推给 Maigo 的记忆与签入留档；接收 = 直播期收到并留档的简报、便条与话头
+            左列选内容源，右列看具体内容：推给 Maigo 的记忆按场次归档，社交事实与世界笔记属存档级
           </span>
           <el-button size="small" :loading="contentLoading" @click="refreshContent"
             >刷新内容</el-button
@@ -272,11 +272,7 @@
           v-if="!contentAvailable"
           description="同步内容读取服务未装配（缺本地库）；签入与接收留档从功能上线后开始记录。"
         />
-        <template v-else>
-          <BackfillContentPanel :content="contentState" />
-          <CheckinContentPanel :content="contentState" />
-          <ReceivedContentPanel :content="contentState" />
-        </template>
+        <SyncContentPanel v-else :content="contentState" />
       </el-tab-pane>
     </el-tabs>
   </div>
@@ -287,9 +283,7 @@ import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMaigoSync } from '@/composables/useMaigoSync';
 import { useMaigoContent } from '@/composables/useMaigoContent';
-import BackfillContentPanel from '@/components/maigo/BackfillContentPanel.vue';
-import CheckinContentPanel from '@/components/maigo/CheckinContentPanel.vue';
-import ReceivedContentPanel from '@/components/maigo/ReceivedContentPanel.vue';
+import SyncContentPanel from '@/components/maigo/SyncContentPanel.vue';
 import type { ElTagType } from '@/utils/format';
 import { formatDateTime, formatNumber, relativeAge } from '@/utils/format';
 
@@ -463,7 +457,7 @@ function signalTag(status: string): { label: string; type: ElTagType } {
 
 .section-head h2 {
   margin: 0;
-  font-size: var(--text-base);
+  font-size: var(--text-lg);
 }
 
 .mono {

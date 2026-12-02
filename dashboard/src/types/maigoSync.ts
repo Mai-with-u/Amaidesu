@@ -286,3 +286,70 @@ export interface MaigoReceivedResponse extends MaigoContentPageBase {
   items: MaigoReceivedItem[];
   total: number;
 }
+
+// ---- 同步内容的统一条目模型（五种数据源归一）----
+
+/**
+ * 内容流的统一条目：五种数据源（L1 主线 / L0 原件 / L2 图谱 / 签入留档 /
+ * 接收留档）都归一成这一种行，由同一个列表模块渲染。
+ */
+export interface SyncEntry {
+  /** 稳定键（同一数据源内唯一） */
+  key: string;
+  /** 条目类别（决定徽标文案与配色） */
+  kind: SyncEntryKind;
+  /** 标题行文本 */
+  title: string;
+  /** 正文或原文引用（可空） */
+  body?: string;
+  /** 次要说明（时间、场次、玩家等） */
+  meta?: string;
+  /** 发生时刻（Unix 毫秒；0 表示无时刻） */
+  occurredAtMs: number;
+  /**
+   * 该时刻是否是"事情发生的时刻"。
+   *
+   * 社交事实这类内容记录的是"何时被整理进库"，同一批入库的内容时刻完全
+   * 相同——显示出来是误导（看得出批量入库而非事件时间），不显示更诚实。
+   */
+  occurredAtMeaningful?: boolean;
+  /** 归属场次（0 表示存档级内容，无场次归属） */
+  liveSessionId: number;
+  /** 所属存档名 */
+  saveName?: string;
+  /** 本地原行已不可查（内容以占位说明展示） */
+  missing?: boolean;
+}
+
+/** 条目类别（徽标文案与配色的唯一依据） */
+export type SyncEntryKind =
+  | 'milestone'
+  | 'promise'
+  | 'archive_line'
+  | 'speech'
+  | 'game_event'
+  | 'timeline'
+  | 'interaction'
+  | 'social_fact'
+  | 'work_doc'
+  | 'creature'
+  | 'checkin'
+  | 'received_brief'
+  | 'received_signal'
+  | 'received_topic';
+
+/** 左列的内容源：场次（按时间）或存档级内容桶 */
+export interface SyncContentSource {
+  /** 源标识（场次用 `session:<id>`，其余用桶名） */
+  key: string;
+  /** 显示名 */
+  label: string;
+  /** 副标题（时间或存档名） */
+  hint?: string;
+  /** 该源下的条目数 */
+  count: number;
+  /** 场次源的主键；存档级桶为 0 */
+  liveSessionId: number;
+  /** 源类别：场次 / 存档级 / 留档 */
+  group: 'session' | 'bucket' | 'journal';
+}
