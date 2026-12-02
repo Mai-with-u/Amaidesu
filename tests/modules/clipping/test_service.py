@@ -213,3 +213,31 @@ async def test_list_recorded_sessions_includes_overview(
 
     assert len(infos) == 1
     assert infos[0].overview == "这场刷了石英机、守了村庄"
+
+
+async def test_list_recorded_sessions_includes_notes(
+    store: SQLiteDatabase,
+    event_bus: EventBus,
+    tmp_path: Path,
+) -> None:
+    """场次列表带运营者手写的备注；未写为 None。"""
+    recording_dir = tmp_path / "recordings"
+    recording_dir.mkdir()
+    (recording_dir / _RECORDING_NAME).write_bytes(b"x")
+
+    session_id = await store.sessions.insert_live_session(started_at_ms=_RECORDING_START_MS, source="manual")
+    await store.sessions.update_live_session_notes(
+        live_session_id=session_id, notes="这场是测试场次，仅验证备注透传", updated_at_ms=_RECORDING_START_MS
+    )
+
+    service = ClippingService(
+        event_bus=event_bus,
+        database=store,
+        llm_manager=FakeLLMManager(),
+        config=ClippingConfigSchema(enabled=True, recording_dir=str(recording_dir)),
+        override_store=RecordingOverrideStore(tmp_path / "overrides.json"),
+    )
+    infos = await service.list_recorded_sessions()
+
+    assert len(infos) == 1
+    assert infos[0].notes == "这场是测试场次，仅验证备注透传"

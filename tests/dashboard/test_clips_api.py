@@ -101,6 +101,9 @@ async def test_clips_sessions_lists_matched(store, event_bus, tmp_path: Path, ap
     await store.sessions.update_live_session_overview(
         live_session_id=session_id, overview="这场刷了石英机", updated_at_ms=started
     )
+    await store.sessions.update_live_session_notes(
+        live_session_id=session_id, notes="这场是接口透传验证用备注", updated_at_ms=started
+    )
     (tmp_path / _recording_name(started)).write_bytes(b"x")
     (tmp_path / "手工改名.mp4").write_bytes(b"x")  # 解析不了 → unmatched
 
@@ -112,6 +115,7 @@ async def test_clips_sessions_lists_matched(store, event_bus, tmp_path: Path, ap
     assert [item["live_session_id"] for item in body["sessions"]] == [session_id]
     assert body["sessions"][0]["file_count"] == 1
     assert body["sessions"][0]["overview"] == "这场刷了石英机"
+    assert body["sessions"][0]["notes"] == "这场是接口透传验证用备注"
 
     detail = await client.get(f"/api/v1/clips/sessions/{session_id}/recordings")
     assert detail.status_code == 200

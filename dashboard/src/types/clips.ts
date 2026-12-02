@@ -76,6 +76,8 @@ export interface ClippedSessionItem {
   title: string;
   /** 模型写的这场概览；null 即还没生成 */
   overview: string | null;
+  /** 运营者手写的场次备注；null 即没写 */
+  notes: string | null;
   file_count: number;
   /** 待切片段数（状态为 suggested+confirmed 的段合计） */
   pending_count: number;

@@ -12,6 +12,7 @@ function session(partial: Partial<ClippedSessionItem> = {}): ClippedSessionItem 
     ended_at_ms: null,
     title: '',
     overview: null,
+    notes: null,
     file_count: 1,
     pending_count: 0,
     done_count: 0,
@@ -71,6 +72,12 @@ describe('matchSessionFilter', () => {
 
   it('概览为空的场次按空文本参与搜索', () => {
     expect(matchSessionFilter(session({ overview: null }), '石英', 'all', '')).toBe(false);
+  });
+
+  it('备注参与搜索', () => {
+    const withNotes = session({ notes: '这场守了村庄核心' });
+    expect(matchSessionFilter(withNotes, '守了村庄', 'all', dateText)).toBe(true);
+    expect(matchSessionFilter(session({ notes: null }), '守了村庄', 'all', dateText)).toBe(false);
   });
 });
 

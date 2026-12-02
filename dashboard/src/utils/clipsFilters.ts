@@ -15,7 +15,7 @@ function contains(haystack: string, needle: string): boolean {
 
 /**
  * 场次行是否命中搜索与状态筛选。
- * extraText 是调用方拼好的可搜索文本（主行日期等）；标题与概览在 item 里取。
+ * extraText 是调用方拼好的可搜索文本（主行日期等）；标题、概览与备注在 item 里取。
  */
 export function matchSessionFilter(
   item: ClippedSessionItem,
@@ -27,7 +27,9 @@ export function matchSessionFilter(
   if (filter === 'matched' && item.file_count === 0) return false;
   const trimmed = query.trim().toLowerCase();
   if (!trimmed) return true;
-  return [item.title, item.overview ?? '', extraText].some(text => contains(text, trimmed));
+  return [item.title, item.overview ?? '', item.notes ?? '', extraText].some(text =>
+    contains(text, trimmed),
+  );
 }
 
 /** 匹配弹窗条目的文件名是否命中筛选关键字（大小写不敏感；空关键字恒匹配） */

@@ -184,11 +184,19 @@ describe('场次列表筛选与状态区分', () => {
   });
 
   it('场次概要独立成行弱化展示，悬停可看全文', () => {
-    expect(sfcSource).toContain(
-      'v-if="item.overview" class="clip-session-overview" :title="item.overview"',
+    expect(sfcSource).toContain('v-if="sessionSummary(item).text"');
+    expect(sfcSource).toMatch(
+      /class="clip-session-overview"[\s\S]{0,120}:title="sessionSummary\(item\)\.text"/,
     );
     const css = sfcSource.slice(sfcSource.indexOf('<style scoped>'));
     expect(css).toMatch(/\.clip-session-overview \{[\s\S]*?text-overflow: ellipsis/);
+  });
+
+  it('场次行：有备注显示备注不显示概要', () => {
+    expect(sfcSource).toContain('sessionSummary(item).fromNotes');
+    expect(sfcSource).toMatch(/class="meta-chip"[\s\S]{0,60}>备注</);
+    const css = sfcSource.slice(sfcSource.indexOf('<style scoped>'));
+    expect(css).toMatch(/\.meta-chip \{/);
   });
 
   it('筛选生效时头部计数改 X / N 形态，筛选无结果给独立空态', () => {

@@ -12,6 +12,7 @@ import { useRoute } from 'vue-router';
 import { confirmAction } from '@/utils/confirmAction';
 import { formatDateTimeCn, formatDateMD, formatTimeHM } from '@/utils/format';
 import { parseSessionDeepLink } from '@/utils/sessionDeepLink';
+import { sessionSummary } from '@/utils/sessionManager';
 import { formatLocalDateTime, formatRelClock, parseLocalDateTime } from '@/utils/clipsTime';
 import {
   matchCatalogEntryName,
@@ -760,9 +761,13 @@ onBeforeUnmount(() => {
                   sessionCountsText(item)
                 }}</span>
               </span>
-              <span v-if="item.overview" class="clip-session-overview" :title="item.overview">{{
-                item.overview
-              }}</span>
+              <span
+                v-if="sessionSummary(item).text"
+                class="clip-session-overview"
+                :title="sessionSummary(item).text"
+                ><span v-if="sessionSummary(item).fromNotes" class="meta-chip">备注</span
+                >{{ sessionSummary(item).text }}</span
+              >
             </span>
           </button>
           <div v-if="!sessionsLoading && sessions.length === 0" class="md-list-empty">
@@ -1471,6 +1476,17 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* "备注"小标：与场次管理页的 meta-chip 同款，标出这一行摘要来自人写的备注 */
+.meta-chip {
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border: 1px solid var(--border-color-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 /* 场次列表搜索与状态筛选（仿 LiveObserver 的 sessions-filters） */

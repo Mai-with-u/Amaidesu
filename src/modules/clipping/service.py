@@ -141,6 +141,8 @@ class RecordedSessionInfo:
     done_count: int = 0
     # 模型写的这场概览（live_sessions.overview；None 即还没生成）
     overview: Optional[str] = None
+    # 运营者手写的场次备注（live_sessions.notes；None 即没写）
+    notes: Optional[str] = None
 
 
 class ClippingService:
@@ -551,6 +553,7 @@ class ClippingService:
                     ended_at_ms=window.ended_at_ms,
                     title=session.title if session is not None else "",
                     overview=session.overview if session is not None else None,
+                    notes=session.notes if session is not None else None,
                     file_count=count,
                     pending_count=counts.get("suggested", 0) + counts.get("confirmed", 0),
                     done_count=counts.get("done", 0),
