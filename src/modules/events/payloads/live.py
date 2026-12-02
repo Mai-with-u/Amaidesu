@@ -47,7 +47,7 @@ class LiveStartedPayload(BasePayload):
         live_session_id: 场次主键（live_sessions.id）
         source: 场次来源（manual / replay / generate / legacy）
         kind: 场次类型（live=正式 / rehearsal=彩排）
-        title: 场次标题（可选，手动开启时可指定）
+        title: 场次标题（新开场次必有值：未给时后端按开播时刻生成；None 仅见于续播的历史空标题行）
         room_id: 房间/频道标识（普通属性，可为空）
         platform: 平台标识（可为空）
         started_at_ms: 场次开始时刻（Unix 毫秒）
