@@ -23,6 +23,12 @@ class CoreEvents:
     # 场次 = 一段有开始/结束边界的直播时间段；房间是场次之上的静态属性。
     LIVE_STARTED = "live.started"
     LIVE_ENDED = "live.ended"
+    # 准备下播（运营发起后、由主播自行收尾并结束场次的阶段）。发布者同为
+    # LiveSessionManager；进入/取消各发一条（判别字段 action 区分）。场次结束
+    # 时状态清零，结束事实仍走 live.ended（载荷 in_wrapup 标记结束那一刻
+    # 是否处于准备下播中）。
+    LIVE_WRAPUP_STARTED = "live.wrapup.started"
+    LIVE_WRAPUP_CANCELLED = "live.wrapup.cancelled"
 
     # ========== v2 语义域事件（room.message.* 直播间行为流） ==========
     # 行为流（发生的事）。注意：room.state.* 是状态子层（当前属性快照，

@@ -50,6 +50,7 @@ from src.modules.events.payloads import (
     GameChatPayload,
     GamePayload,
     LiveEndedPayload,
+    WrapupStatePayload,
     LiveStartedPayload,
     PlannerDecisionPayload,
     PlannerVerdictPayload,
@@ -158,6 +159,9 @@ class EventBroadcaster:
         CoreEvents.STREAMER_STAGE: (None, StreamerStagePayload),
         CoreEvents.LIVE_STARTED: (None, LiveStartedPayload),
         CoreEvents.LIVE_ENDED: (None, LiveEndedPayload),
+        # 准备下播状态（直播控制台"准备下播中"标记的实时来源）
+        CoreEvents.LIVE_WRAPUP_STARTED: (None, WrapupStatePayload),
+        CoreEvents.LIVE_WRAPUP_CANCELLED: (None, WrapupStatePayload),
         CoreEvents.RUNDOWN_CHANGED: (None, RundownChangedPayload),
         CoreEvents.STREAMER_SPEECH: (None, StreamerSpeechPayload),
         # 主播备忘录观测（直播控制台备忘录面板的实时刷新触发）

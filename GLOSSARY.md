@@ -33,6 +33,9 @@ _Avoid_: 交接稿, 交接材料, 交接单
 **场次**:
 一次开播到下播。对应表 `live_sessions`。
 
+**准备下播**:
+运营发起后、由主播自行收尾并结束场次的阶段。对应事件 `live.wrapup.started` / `live.wrapup.cancelled`（状态位在 `LiveSessionManager`）。
+
 **复盘**:
 一场播完后回看它的数据与材料，对应 WebUI 的场次复盘页。对应路由 `/review`、组件 `SessionReview`、接口前缀 `/api/v1/review`。
 

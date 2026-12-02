@@ -856,3 +856,51 @@ async def test_rundown_execution_includes_planned_segments(rundown_client, store
     ]
     assert body["planned_segments"][0]["beats"] == ["说清今天的玩法"]
     assert body["planned_segments"][0]["task_description"] == "交代目标"
+
+
+async def test_wrapup_endpoints_and_list_field(sessions_client, session_manager, event_bus) -> None:
+    """准备下播两端点：无场次拒绝；进入/取消各发一条事件且列表带 wrapup_active_session_id；重复操作幂等。"""
+    started: list = []
+    cancelled: list = []
+
+    from src.modules.events.names import CoreEvents as CE
+    from src.modules.events.payloads.live import WrapupStatePayload as WPayload
+
+    async def _on_any(name: str, payload: WPayload, source: str) -> None:
+        del source
+        (started if payload.action == "started" else cancelled).append(payload)
+
+    event_bus.on(CE.LIVE_WRAPUP_STARTED, _on_any, model_class=WPayload)
+    event_bus.on(CE.LIVE_WRAPUP_CANCELLED, _on_any, model_class=WPayload)
+
+    # 无进行中场次：success=false
+    r = await sessions_client.post("/api/v1/live-sessions/wrapup")
+    assert r.json()["success"] is False and "无进行中的直播场次" in r.json()["detail"]
+    r = await sessions_client.post("/api/v1/live-sessions/wrapup/cancel")
+    assert r.json()["success"] is False
+
+    pk = await _open(sessions_client, "正式场")
+    r = await sessions_client.post("/api/v1/live-sessions/wrapup")
+    assert r.status_code == 200 and r.json()["success"] is True
+    body = (await sessions_client.get("/api/v1/live-sessions")).json()
+    assert body["wrapup_active_session_id"] == pk
+    # 重复进入：幂等成功、不重发事件
+    r = await sessions_client.post("/api/v1/live-sessions/wrapup")
+    assert r.json()["success"] is True
+    await event_bus.wait_until_drained()
+    assert len(started) == 1
+
+    r = await sessions_client.post("/api/v1/live-sessions/wrapup/cancel")
+    assert r.status_code == 200 and r.json()["success"] is True
+    body = (await sessions_client.get("/api/v1/live-sessions")).json()
+    assert body["wrapup_active_session_id"] is None
+    # 重复取消：幂等成功、不重发事件
+    r = await sessions_client.post("/api/v1/live-sessions/wrapup/cancel")
+    assert r.json()["success"] is True
+    await event_bus.wait_until_drained()
+    assert len(cancelled) == 1
+
+    # 结束场次后 wrapup 位随场次清零（此时已取消，保持 None）
+    await sessions_client.post(f"/api/v1/live-sessions/{pk}/close")
+    body = (await sessions_client.get("/api/v1/live-sessions")).json()
+    assert body["wrapup_active_session_id"] is None

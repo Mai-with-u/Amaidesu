@@ -341,6 +341,17 @@ class LiveStatusReporter:
             # 不推整场记录的两种情形：没配记录来源；场次被丢弃/删除（内容已不存在，
             # 或运营者本意就是清掉它，不该再外流到 MaiBot）
             return
+        if payload.in_wrapup:
+            # 准备下播收的场：她已在收尾轮自己说过收场的话，没有道别轮可等——
+            # 按现状推（保留台词落库的余量等待，复用道别轮等完后的落库缓冲）
+            signoff_done = asyncio.Event()
+            signoff_done.set()
+            self._pending_transcript = (int(payload.live_session_id), signoff_done)
+            self._spawn(
+                self._push_transcript_after_signoff(int(payload.live_session_id), signoff_done),
+                "maibot-transcript",
+            )
+            return
         if payload.superseded:
             # 被新场次顶掉不是真下播，没有道别轮可等：直接按现状推
             self._spawn(self._push_transcript(int(payload.live_session_id)), "maibot-transcript")

@@ -55,7 +55,7 @@ from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.body import BodyEventPayload
 from src.modules.events.payloads.game_chat import GameChatPayload
-from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload
+from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload, WrapupStatePayload
 from src.modules.events.payloads.room import RoomMessagePayload, RoomMessageUser
 from src.modules.events.payloads.rundown import RundownChangedPayload
 from src.modules.events.payloads.speech import StreamerSpeechPayload
@@ -108,6 +108,7 @@ class _FakeAutonomousGameAgent(BaseAgent):
         self.rundown_nudges: List[Dict[str, Any]] = []
         self.silence_nudges: List[int] = []
         self.suggestions: List[Tuple[str, str, Optional[List[str]]]] = []
+        self.wrapup_notices: List[bool] = []
         self.woken_by_echo: bool = False
 
     async def _on_start(self) -> None:
@@ -147,6 +148,9 @@ class _FakeAutonomousGameAgent(BaseAgent):
 
     def receive_silence_nudge(self, *, silent_ms: int) -> None:
         self.silence_nudges.append(silent_ms)
+
+    def receive_wrapup_notice(self, *, cancelled: bool) -> None:
+        self.wrapup_notices.append(cancelled)
 
     def receive_rundown_nudge(
         self,
@@ -5509,4 +5513,155 @@ async def test_game_commentary_blocks_when_not_live_and_after_live_ended(prompts
     finally:
         await agent.stop()
         await game.stop()
+        await bus.cleanup()
+
+
+# ---------------------------------------------------------------------------
+# 准备下播：通知转发与交权门禁（直接驱动主播侧回调；事件由场次管理器发，此处
+# 只验证主播 Agent 自身的镜像状态与协调器联动，与场次管理器测试分工）
+# ---------------------------------------------------------------------------
+
+
+async def test_wrapup_forwards_notice_and_freezes_new_lead_handover(prompts: Any) -> None:
+    """准备下播开始/取消各转发一条通知给当前主控游戏；期间不收权、也不向游戏新交主控权；取消后恢复评估。"""
+    clock = _FakeClock()
+    bus = EventBus()
+    manager = AgentManager()
+    game = _FakeAutonomousGameAgent(ready=True, yield_summary="收好了摊子")
+    manager.register(game)
+    await game.start()
+
+    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
+    round_exec = FakeRoundExecutor(result={"speech": "好，收尾开始"})
+    agent = make_streamer_agent(
+        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "lead_mode": "dynamic"},
+        prompt=prompts,
+        event_bus=bus,
+        rundown_repo=_FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
+        round_executor=round_exec,
+        lead_coordinator=lead_coord,
+        clock=clock,
+    )
+    manager.register(agent)
+    await agent.start()
+
+    async def _wrapup(action: str) -> None:
+        # 直接驱动主播侧回调：事件由 LiveSessionManager 发（其状态位已有独立测试），
+        # 本用例只关心主播 Agent 收到事件后的镜像状态与协调器联动
+        await agent._on_wrapup_started(
+            "live.wrapup.started", WrapupStatePayload(live_session_id=1, action=action), "test"
+        )
+
+    try:
+        # 开播（talk）保持主播主控；切 play 自动交权
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=1, kind="live", started_at_ms=clock()),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        ok, _, _ = await agent.rundown_control("next", now_ms=clock())
+        assert ok is True and lead_coord.mode == "game"
+        enters_after_handover = len(game.enter_contexts)
+
+        # 准备下播开始：通知送达当前主控游戏；已在主控的不收权
+        await _wrapup("started")
+        await bus.wait_until_drained()
+        assert game.wrapup_notices == [False]
+        assert lead_coord.mode == "game", "已在游戏主控的不收权（它在收尾）"
+
+        # 期间回到主播主控后，不向游戏新交主控权
+        await lead_coord.reclaim_streamer_lead(reason="wrapup_freeze_probe")
+        await agent.sync_lead_mode(reason="manual_sync")
+        assert lead_coord.mode == "streamer", "准备下播中不向游戏新交主控权"
+        assert len(game.enter_contexts) == enters_after_handover
+
+        # 取消准备下播：此刻主播主控，取消通知无主控游戏可投（返回 False 不投递）；
+        # 恢复正常评估后重新交权
+        await agent._on_wrapup_cancelled(
+            "live.wrapup.cancelled", WrapupStatePayload(live_session_id=1, action="cancelled"), "test"
+        )
+        await bus.wait_until_drained()
+        assert game.wrapup_notices == [False], "取消通知只投当前主控游戏，主播主控态不投"
+        await agent.sync_lead_mode(reason="manual_sync")
+        assert lead_coord.mode == "game", "取消准备下播后恢复正常交权评估"
+        assert len(game.enter_contexts) == enters_after_handover + 1
+
+        # 再走一轮进入/取消（此刻游戏主控）：取消通知送达当前主控游戏
+        await _wrapup("started")
+        await bus.wait_until_drained()
+        assert game.wrapup_notices == [False, False]
+        await agent._on_wrapup_cancelled(
+            "live.wrapup.cancelled", WrapupStatePayload(live_session_id=1, action="cancelled"), "test"
+        )
+        await bus.wait_until_drained()
+        assert game.wrapup_notices == [False, False, True]
+    finally:
+        await agent.stop()
+        await bus.cleanup()
+
+
+async def test_wrapup_freezes_new_lead_handover_on_periodic_sync(prompts: Any) -> None:
+    """准备下播期间周期巡检也不向游戏新交主控权；取消后巡检恢复交权。
+
+    巡检与显式评估是两处各自实现的门禁，显式评估那一处已有用例守着，这里守
+    巡检那一处：漏掉它，巡检会在收尾中途把主控权交回游戏，而游戏并不知道要收尾。
+    """
+    clock = _FakeClock()
+    bus = EventBus()
+    manager = AgentManager()
+    game = _FakeAutonomousGameAgent(ready=True, yield_summary="收好了摊子")
+    manager.register(game)
+    await game.start()
+
+    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
+    round_exec = FakeRoundExecutor(result={"speech": "好，收尾开始"})
+    agent = make_streamer_agent(
+        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "lead_mode": "dynamic"},
+        prompt=prompts,
+        event_bus=bus,
+        rundown_repo=_FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
+        round_executor=round_exec,
+        lead_coordinator=lead_coord,
+        clock=clock,
+    )
+    manager.register(agent)
+    await agent.start()
+
+    try:
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=1, kind="live", started_at_ms=clock()),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        ok, _, _ = await agent.rundown_control("next", now_ms=clock())
+        assert ok is True and lead_coord.mode == "game"
+        enters_after_handover = len(game.enter_contexts)
+
+        # 进入准备下播后回到主播主控：此刻流程单在游玩段、游戏就绪，巡检本该重新交权
+        await agent._on_wrapup_started(
+            "live.wrapup.started", WrapupStatePayload(live_session_id=1, action="started"), "test"
+        )
+        await bus.wait_until_drained()
+        await lead_coord.reclaim_streamer_lead(reason="wrapup_freeze_probe")
+        assert lead_coord.mode == "streamer"
+
+        # 时钟拨过巡检的重试防抖间隔：挡住交权的只能是准备下播，不是防抖
+        clock.advance(60_000)
+        await agent._maybe_periodic_lead_sync()
+        assert lead_coord.mode == "streamer", "准备下播中周期巡检不向游戏新交主控权"
+        assert len(game.enter_contexts) == enters_after_handover
+
+        # 取消准备下播后巡检恢复交权
+        await agent._on_wrapup_cancelled(
+            "live.wrapup.cancelled", WrapupStatePayload(live_session_id=1, action="cancelled"), "test"
+        )
+        await bus.wait_until_drained()
+        clock.advance(60_000)
+        await agent._maybe_periodic_lead_sync()
+        assert lead_coord.mode == "game", "取消后周期巡检恢复正常交权"
+        assert len(game.enter_contexts) == enters_after_handover + 1
+    finally:
+        await agent.stop()
         await bus.cleanup()

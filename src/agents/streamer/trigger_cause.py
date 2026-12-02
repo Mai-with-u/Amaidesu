@@ -50,6 +50,7 @@ class TriggerKind(str, Enum):
     GAME_LEAD_IDLE_FALLBACK = "game_lead_idle_fallback"  # 游戏主控态长时间无声后的低频冷场兜底
     SIGNOFF = "signoff"  # 收播道别
     RESUME = "resume"  # 断线续播（中断场次接回后的接回发言窗）
+    WRAPUP = "wrapup"  # 准备下播（进入/取消：主播自行收尾并结束场次的阶段）
     # 控制台调试类
     DASHBOARD_DEBUG = "dashboard_debug"  # 控制台手动决策测试
 
@@ -60,6 +61,7 @@ class TriggerSource(str, Enum):
     TICK = "tick"  # 后台 flush 循环 tick：批次聚合与主动发言判定的常规入口（默认）
     LIVE_END = "live_end"  # live.ended 回调：下播道别窗
     LIVE_START = "live_start"  # live.started 回调：断线续播的接回发言窗
+    LIVE_WRAPUP = "live_wrapup"  # live.wrapup.* 回调：准备下播的进入/取消发言窗
     DASHBOARD = "dashboard"  # Dashboard 调试门面：手动驱动一次决策
 
 
@@ -75,11 +77,12 @@ PROACTIVE_KINDS: frozenset[TriggerKind] = frozenset(
         TriggerKind.GAME_LEAD_IDLE_FALLBACK,
         TriggerKind.SIGNOFF,
         TriggerKind.RESUME,
+        TriggerKind.WRAPUP,
     }
 )
 
 #: 没有任何新外部输入的主动触发种类（流程单推进、定时、冷场、游戏主控冷场兜底、收播道别、
-#: 断线续播）：这些决策回合不给手上的游戏活补充要求（Planner 豁免判断用）。
+#: 断线续播、准备下播）：这些决策回合不给手上的游戏活补充要求（Planner 豁免判断用）。
 NO_INPUT_PROACTIVE_KINDS: frozenset[TriggerKind] = frozenset(
     {
         TriggerKind.RUNDOWN,
@@ -88,6 +91,7 @@ NO_INPUT_PROACTIVE_KINDS: frozenset[TriggerKind] = frozenset(
         TriggerKind.GAME_LEAD_IDLE_FALLBACK,
         TriggerKind.SIGNOFF,
         TriggerKind.RESUME,
+        TriggerKind.WRAPUP,
     }
 )
 

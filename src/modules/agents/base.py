@@ -371,6 +371,15 @@ class BaseAgent(abc.ABC):
         del silent_ms
         return None
 
+    def receive_wrapup_notice(self, *, cancelled: bool) -> None:
+        """接收直播间准备下播通知（纯同步旁路写入，默认只记日志）。
+
+        触发条件：运营发起准备下播（进入或取消）时，主播侧经动态主从协调器
+        通知当前主控游戏 Agent 开始安排游戏内收尾（或恢复常规推进）；
+        支持自主主控的子类应覆写本方法把通知送进自己的决策循环。
+        """
+        logger.debug(f"BaseAgent 收到准备下播通知（cancelled={cancelled}，默认实现仅记录）")
+
     def receive_rundown_nudge(
         self,
         *,

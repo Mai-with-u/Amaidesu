@@ -88,6 +88,7 @@ _TRIGGER_KIND_LABEL: Dict[TriggerKind, str] = {
     TriggerKind.GAME_LEAD_IDLE_FALLBACK: "游戏主控冷场暖场",
     TriggerKind.SIGNOFF: "收播道别",
     TriggerKind.RESUME: "断线续播",
+    TriggerKind.WRAPUP: "准备下播",
     TriggerKind.DASHBOARD_DEBUG: "控制台决策测试",
 }
 

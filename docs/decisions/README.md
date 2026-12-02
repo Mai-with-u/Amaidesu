@@ -102,3 +102,4 @@ ADR 编号按创建时间递增，不因条目删除而重排——001~004 因�
 - [ADR-081：游玩期动态主从移交与两级语音打断（新增自主领航型游戏形态 / LeadCoordinator 交权收权 / 单向实况解说与非强杀建议 / 四档两级语音打断）](081-dynamic-lead-handover.md)
 - [ADR-082：常驻简报按表快照逐决策窗重渲（取代 ADR-066 的"整场不变" / 表没变则逐字节相同，前缀缓存照常命中）](082-brief-re-render-per-decision-window.md)
 - [ADR-083：通过 MaiGO 打通跨端日内经历与显式确权熟人关联（部分取代 ADR-075 第 5 条，引入可选 [maigo_sync] 开播签出与下播整理后签入）](083-maigo-cross-channel-sync.md)
+- [ADR-084：准备下播——运营发起、主播自行收尾并结束场次（live.wrapup.* 两事件、live.ended 增 in_wrapup、streamer_end_session 结束工具、主控期收尾通知与交权门禁）](084-streamer-wrapup.md)

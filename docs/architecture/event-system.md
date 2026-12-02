@@ -167,6 +167,7 @@ event_bus.reset_stats(event_name=None)
 - **`tts.utterance.*`**：终点广播，消费者不得触发新一轮决策（防环；与 TTS 是否启用正交）
 - **`streamer.speech`**：业务信号，与 TTS 启用正交；`utterance_id` 与 `tts.utterance.*` 共用关联键；`emotion` + `emotion_intensity` 必选（生产者保证必有值），面捕合成器订阅它，等这句开始播放（`tts.utterance.started`）时让表情浮现
 - **`tool.result.<tool_name>`**：事件名 emit 时动态填（`ToolSpec.result_event` 可定制）；工具执行完成即广播（无论成败）
+- **`live.wrapup.started` / `live.wrapup.cancelled`**：进入/取消"准备下播"（运营发起后、由主播自行收尾并结束场次的阶段）。唯一发布方是 `LiveSessionManager`（与 `live.started` / `live.ended` 同源）；主播 Agent 订阅后各触发一轮强制决策。两事件字段相同，一类多注册 + 判别字段 `action`（started / cancelled）。场次结束时准备下播状态随之清零，结束事实仍走 `live.ended`（载荷带 `in_wrapup` 标记结束那一刻是否处于准备下播中）
 ### 游戏侧事件的边界语义
 
 游戏侧在主族（`game.milestone` 等单层名）之外有五条独立事件，各自的发布方、订阅方与命名理由如下。共同背景：`game.*` 单层通配是游戏 Agent 的低频里程碑通道（落 `game_events` 表、进主播参考的短名单有上限，见存储侧代码），下面这些高频或私密的事件用三层名与它分开，避免混层。
@@ -221,7 +222,7 @@ Dashboard WebSocket 的 `type` 字段 = **事件名直通**；唯一例外是 `r
 
 | 形态 | 例 |
 |---|---|
-| 一类多注册 + 判别字段 | `RoomMessagePayload`（判别字段 `message_type`）对 `room.message.*`；`GamePayload`（判别字段 `event_type`）对 `game.milestone` 等；`BodyEventPayload`（判别字段 `kind`）对 `game.body.*` |
+| 一类多注册 + 判别字段 | `RoomMessagePayload`（判别字段 `message_type`）对 `room.message.*`；`GamePayload`（判别字段 `event_type`）对 `game.milestone` 等；`BodyEventPayload`（判别字段 `kind`）对 `game.body.*`；`WrapupStatePayload`（判别字段 `action`）对 `live.wrapup.started` / `live.wrapup.cancelled` |
 | 一事件一个类 | `LiveStartedPayload` / `LiveEndedPayload`（字段本就不同）；`tts.utterance.*` 三个类；`GameBoardStatePayload` 对 `game.state.changed` |
 | 不绑定具体名（动态族） | `ToolResultPayload` / `ToolHealthPayload` 对 `tool.result.<name>` / `tool.health.<name>` |
 | 开放载荷 | `OpenPayload`（`extra="allow"`，保留任意字段）：无绑定事件，通用消费者（记录器）的 model_class |

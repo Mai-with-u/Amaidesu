@@ -1107,6 +1107,27 @@ class LeadCoordinator:
             )
             return False
 
+    def publish_wrapup_notice(self, *, cancelled: bool) -> bool:
+        """向当前主控游戏 Agent 发送直播间准备下播通知（异常隔离、零硬编码游戏名）。
+
+        仅在当前处于游戏主控态且主控 Agent 在名册中时投递；投递成功返回 True，
+        否则返回 False（主播主控态不发——主播用既有委派通道安排游戏收尾）。
+        """
+        if not self.is_game_lead or self._active_lead_agent is None:
+            return False
+        agent: Optional[BaseAgent] = self._agent_manager.get_agent_by_name(self._active_lead_agent)
+        if agent is None:
+            return False
+        try:
+            agent.receive_wrapup_notice(cancelled=bool(cancelled))
+            return True
+        except Exception as exc:  # noqa: BLE001 - 收尾通知旁路异常隔离，不阻断主循环
+            logger.warning(
+                f"向主控游戏 '{self._active_lead_agent}' 发送准备下播通知失败（已忽略）: {exc}",
+                exc=True,
+            )
+            return False
+
     async def send_suggestion(
         self,
         content: str,

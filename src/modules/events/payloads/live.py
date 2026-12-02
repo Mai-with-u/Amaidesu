@@ -1,7 +1,8 @@
 """
 事件 Payload 定义：live.* 直播场次生命周期
 
-定义 ``live.started`` / ``live.ended`` 场次生命周期事件 Payload。
+定义 ``live.started`` / ``live.ended`` 场次生命周期事件 Payload，以及
+``live.wrapup.started`` / ``live.wrapup.cancelled`` 准备下播状态变更事件。
 
 场次 = 一段有开始/结束边界的直播时间段（LiveSessionManager 维护，
 一房多场：房间是场次之上的静态属性）。由 LiveSessionManager 作为
@@ -22,7 +23,7 @@
 - 时间字段统一毫秒（``timestamp_ms`` / ``started_at_ms`` / ``ended_at_ms``）。
 """
 
-from typing import Optional
+from typing import ClassVar, Literal, Optional
 
 from pydantic import Field
 
@@ -125,6 +126,11 @@ class LiveEndedPayload(BasePayload):
         default=False,
         description="场次行将被删除（删除进行中场次时先结束再删行）：与 empty_discarded 同样对待，不再写入这一场",
     )
+    in_wrapup: bool = Field(
+        default=False,
+        description="结束那一刻是否处于准备下播中：True 时主播已提前完成道别（不跑道别轮），"
+        "下游据此跳过只属于道别轮的等待（如对外同步等 proactive:signoff 信号）",
+    )
     ended_at_ms: int = Field(
         default_factory=lambda: now_ms(),
         description="场次结束时刻（Unix 毫秒）",
@@ -135,4 +141,38 @@ class LiveEndedPayload(BasePayload):
     )
 
 
-__all__ = ["LiveEndedPayload", "LiveStartedPayload"]
+@register_event(CoreEvents.LIVE_WRAPUP_STARTED)
+@register_event(CoreEvents.LIVE_WRAPUP_CANCELLED)
+class WrapupStatePayload(BasePayload):
+    """
+    准备下播状态变更事件 Payload（进入 / 取消共用一类，判别字段区分）
+
+    事件名：``live.wrapup.started`` / ``live.wrapup.cancelled``
+    发布者：LiveSessionManager（``start_wrapup`` / ``cancel_wrapup``）
+    订阅者：主播 Agent（各触发一轮强制决策）、观察器（直播控制台状态条）
+
+    两事件字段相同（同族同形状 → 一类多注册）；判别字段 ``action`` 由
+    EventBus 在 emit 期与事件名末段核对，挂错名直接报错。不叫 ``kind`` 的
+    原因：live 域既有载荷里 ``kind`` 已表示场次类型（live / rehearsal），
+    同域同词不能两个意思；"变更动作名"沿用 ``rundown.changed`` 载荷的
+    ``action`` 先例。
+
+    Attributes:
+        live_session_id: 场次主键（live_sessions.id）
+        action: 状态变更动作（started=进入准备下播 / cancelled=取消准备下播）
+        timestamp_ms: 事件发布时间戳（Unix 毫秒）
+    """
+
+    # 判别字段：EventBus 在 emit 期校验"事件名末段 == 该字段值"，
+    # 两重注册共享一类，挂错事件名直接报错
+    _DISCRIMINANT_FIELD: ClassVar[str] = "action"
+
+    live_session_id: int = Field(..., description="场次主键（live_sessions.id）")
+    action: Literal["started", "cancelled"] = Field(..., description="状态变更动作：started=进入 / cancelled=取消")
+    timestamp_ms: int = Field(
+        default_factory=lambda: now_ms(),
+        description="事件发布时间戳（Unix 毫秒）",
+    )
+
+
+__all__ = ["LiveEndedPayload", "LiveStartedPayload", "WrapupStatePayload"]

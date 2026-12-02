@@ -87,6 +87,8 @@ from src.agents.minecraft.known_places import KNOWN_PLACES_KEY, build_known_plac
 from src.agents.minecraft.lead_mode import (
     LEAD_MODE_PROMPT_SECTION,
     SILENCE_NUDGE_PREFIX,
+    WRAPUP_CANCELLED_NOTICE_PREFIX,
+    WRAPUP_NOTICE_PREFIX,
     SpokenEchoBuffer,
     clean_segment_notes,
     format_lead_handover_brief,
@@ -94,6 +96,7 @@ from src.agents.minecraft.lead_mode import (
     format_rundown_update_notice,
     format_silence_nudge_notice,
     format_suggestion_message,
+    format_wrapup_notice,
 )
 from src.agents.minecraft.maicraft import (
     AWAITING_ANSWER,
@@ -2086,6 +2089,26 @@ class MinecraftAgent(BaseAgent):
         self._logger.debug(
             f"MinecraftAgent 收到流程单超时提醒（segment_id={segment_id or '未标'}, title={segment_title or '未命名'}, "
             f"elapsed_ms={max(0, int(elapsed_ms or 0))}, expected_ms={max(0, int(expected_ms or 0))}）"
+        )
+
+    def receive_wrapup_notice(self, *, cancelled: bool) -> None:
+        """接收直播间准备下播通知：主控态下入队 ``[直播间收尾]`` / ``[直播间收尾取消]`` 消息并唤醒循环。
+
+        触发条件：运营发起准备下播（进入或取消）时由主从协调器转达当前主控游戏 Agent；
+        通知作为一条普通消息进唤醒队列，下一次推理步读到后按提示词里的收尾规则自行
+        安排收束，不打断正在执行的目标。非主控或收工态直接忽略（主播主控态本就不经
+        此旁路通知）。
+        """
+        if not (self._in_lead_mode and self._live_active):
+            return
+        notice = format_wrapup_notice(cancelled=bool(cancelled))
+        self._wake_queue.push_notice(notice)
+        self._reset_lead_idle_state()
+        if not self._task_suspended:
+            self._wake_event.set()
+        self._logger.debug(
+            f"MinecraftAgent 收到直播间准备下播通知（cancelled={bool(cancelled)}，前缀="
+            f"{WRAPUP_CANCELLED_NOTICE_PREFIX if cancelled else WRAPUP_NOTICE_PREFIX}）"
         )
 
     def _schedule_lead_unavailable(self, reason: str) -> None:

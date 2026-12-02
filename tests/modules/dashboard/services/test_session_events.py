@@ -92,6 +92,9 @@ def test_replay_vocabulary_is_derived_from_live_subscription_vocabulary() -> Non
             "agent.lead.suggestion",
             # 两级语音打断只读观察者（台词未送达标记）
             "tts.utterance.dropped",
+            # 准备下播进出（回看时间线还原「准备下播 / 取消准备下播」边界条目）
+            "live.wrapup.started",
+            "live.wrapup.cancelled",
         }
     )
     expected_prefixes = ("game.body.", "game.chat.", "tool.health.", "tool.result.")

@@ -23,10 +23,13 @@ from src.agents.minecraft.agent import MinecraftAgent
 from src.agents.minecraft.config import MinecraftConfig
 from src.agents.minecraft.lead_mode import (
     LEAD_MODE_PROMPT_SECTION,
+    WRAPUP_CANCELLED_NOTICE_PREFIX,
+    WRAPUP_NOTICE_PREFIX,
     SpokenEchoBuffer,
     format_lead_handover_brief,
     format_rundown_nudge_notice,
     format_suggestion_message,
+    format_wrapup_notice,
 )
 from src.agents.minecraft.tools import STREAMER_GUIDE, STREAMER_LEAD_GUIDE
 from src.modules.agents import (
@@ -1673,3 +1676,70 @@ def test_format_rundown_nudge_notice_with_next_segment_and_last_segment() -> Non
     assert "最后一段" in last_seg and "计划时间已到" in last_seg and "renew" in last_seg
     assert "交还控制权" in last_seg and "next" not in last_seg
     assert "[流程单超时提醒]" in LEAD_MODE_PROMPT_SECTION
+
+
+# ----------------------------------------------------------------------
+# 准备下播通知（receive_wrapup_notice）
+# ----------------------------------------------------------------------
+
+
+def test_format_wrapup_notice_uses_distinct_prefixes() -> None:
+    """进入与取消两种通知前缀可区分，取消通知说明恢复常规推进。"""
+    enter = format_wrapup_notice(cancelled=False)
+    cancel = format_wrapup_notice(cancelled=True)
+    assert enter.startswith(WRAPUP_NOTICE_PREFIX)
+    assert cancel.startswith(WRAPUP_CANCELLED_NOTICE_PREFIX)
+    assert "收尾" in enter and "取消" in cancel
+
+
+async def test_receive_wrapup_notice_enqueues_and_wakes_lead_loop(fake_clock: Any) -> None:
+    """主控态下收到准备下播通知：包装成一条消息入队并置唤醒事件，下一次推理步读到通知文本。"""
+    server = FakeMaicraft()
+
+    def _user_text(messages: List[Dict[str, Any]]) -> str:
+        # 通知走 user 消息通道；系统提示词里的收尾规则段也含前缀，不能拿全文判
+        return " ".join(str(m.get("content")) for m in messages if m.get("role") == "user")
+
+    def script(messages: List[Dict[str, Any]]) -> Response:
+        if WRAPUP_NOTICE_PREFIX not in _user_text(messages):
+            return _resp("按交接简报继续推进，等待事件唤醒")
+        return _resp("收到收尾通知，本轮把手头进度交代后收束")
+
+    env = _make_lead_env(server=server, script=script, fake_clock=fake_clock)
+    agent, llm, _ = await _start_lead_env(env)
+    coord: LeadCoordinator = env["coordinator"]
+    try:
+        assert await coord.request_game_lead(LeadHandoverContext(segment_title="林地建家"), target="minecraft") == (
+            "minecraft"
+        )
+        await _wait_until(lambda: len(llm.seen) >= 1 and not agent.batch_active)
+        steps_before = len(llm.seen)
+        assert all(WRAPUP_NOTICE_PREFIX not in _user_text(m) for m in llm.seen), (
+            "进入主控时的 user 消息里还没有收尾通知"
+        )
+
+        agent.receive_wrapup_notice(cancelled=False)
+        await _wait_until(lambda: len(llm.seen) >= steps_before + 1)
+        assert any(WRAPUP_NOTICE_PREFIX in _user_text(m) for m in llm.seen), "通知文本进入下一次推理步的 user 消息"
+    finally:
+        await _stop_lead_env(env, agent)
+
+
+async def test_receive_wrapup_notice_ignored_outside_lead_mode(fake_clock: Any) -> None:
+    """非主控态收到通知直接忽略：不入队、不唤醒（主播主控态本就不经此旁路）。"""
+    server = FakeMaicraft()
+
+    def script(messages: List[Dict[str, Any]]) -> Response:
+        del messages
+        return _resp("主播主控下不跑自主循环")
+
+    env = _make_lead_env(server=server, script=script, fake_clock=fake_clock)
+    agent, llm, _ = await _start_lead_env(env)
+    try:
+        steps_before = len(llm.seen)
+        agent.receive_wrapup_notice(cancelled=False)
+        agent.receive_wrapup_notice(cancelled=True)
+        await _settle_loop(env["bus"])
+        assert len(llm.seen) == steps_before, "非主控态通知不触发任何推理步"
+    finally:
+        await _stop_lead_env(env, agent)

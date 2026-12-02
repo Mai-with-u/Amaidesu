@@ -69,7 +69,7 @@ import asyncio
 from typing import TYPE_CHECKING, Callable, List, Literal, Optional
 
 from src.modules.events.names import CoreEvents
-from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload
+from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload, WrapupStatePayload
 from src.modules.logging import get_logger
 from src.modules.utils.time_utils import now_ms
 
@@ -119,6 +119,9 @@ class LiveSessionManager:
         self._active_pk: Optional[int] = None
         self._active_source: str = ""
         self._active_kind: Optional[SessionKind] = None
+        # 准备下播中的场次主键（None = 不在准备下播）：只对当前进行中场次成立，
+        # 场次结束（含被顶替、删除前自动结束）时随 _reset_active 清零
+        self._wrapup_pk: Optional[int] = None
         self._lock = asyncio.Lock()
         # 待决残留：上次进程未正常退出留下的未结账场次，等用户拍板续播或收尾。
         # 生命周期：start() 检测填入 → resume_session/discard_residual/open_session
@@ -235,6 +238,55 @@ class LiveSessionManager:
                 logger.debug("close_session: 无进行中的显式场次，忽略")
                 return False
             return await self._close_active(reason=reason, ended_at_ms=self._clock())
+
+    # -------------------- 准备下播 --------------------
+
+    async def start_wrapup(self) -> tuple[bool, str]:
+        """进入准备下播：标记当前进行中场次并广播 ``live.wrapup.started``。
+
+        返回（是否成功, 人类可读说明）。无进行中场次拒绝；已处于准备下播时
+        幂等成功（不重发事件）。状态只存内存，不落库——场次结束即清零，
+        不需要跨进程存活。
+        """
+        async with self._lock:
+            if self._active_pk is None:
+                logger.info("start_wrapup: 无进行中的显式场次，拒绝进入准备下播")
+                return False, "无进行中的直播场次，不能进入准备下播"
+            if self._wrapup_pk == self._active_pk:
+                logger.debug(f"start_wrapup: 场次 {self._active_pk} 已处于准备下播中，幂等忽略")
+                return True, "本场已处于准备下播中"
+            pk = self._active_pk
+            self._wrapup_pk = pk
+            await self._event_bus.emit(
+                CoreEvents.LIVE_WRAPUP_STARTED,
+                WrapupStatePayload(live_session_id=pk, action="started"),
+                source="LiveSessionManager",
+            )
+            logger.info(f"场次已进入准备下播: id={pk}")
+            return True, "已进入准备下播，等待主播自行收尾后结束场次"
+
+    async def cancel_wrapup(self) -> tuple[bool, str]:
+        """取消准备下播：清掉状态位并广播 ``live.wrapup.cancelled``。
+
+        返回（是否成功, 人类可读说明）。无进行中场次拒绝；当前不在准备下播
+        时幂等成功（不重发事件）——运营重复点取消不该变成错误。
+        """
+        async with self._lock:
+            if self._active_pk is None:
+                logger.info("cancel_wrapup: 无进行中的显式场次，拒绝取消准备下播")
+                return False, "无进行中的直播场次，不能取消准备下播"
+            if self._wrapup_pk is None or self._wrapup_pk != self._active_pk:
+                logger.debug("cancel_wrapup: 当前不在准备下播中，幂等忽略")
+                return True, "当前不在准备下播中"
+            pk = self._wrapup_pk
+            self._wrapup_pk = None
+            await self._event_bus.emit(
+                CoreEvents.LIVE_WRAPUP_CANCELLED,
+                WrapupStatePayload(live_session_id=pk, action="cancelled"),
+                source="LiveSessionManager",
+            )
+            logger.info(f"场次已取消准备下播: id={pk}")
+            return True, "已取消准备下播，恢复正常直播"
 
     # -------------------- 断线续播（待决残留处置） --------------------
 
@@ -374,6 +426,7 @@ class LiveSessionManager:
             self._reset_active()
             return False
         kind = row.kind
+        in_wrapup = self._wrapup_pk == pk
         started_at = int(row.started_at_ms)
         if ended_at_ms < started_at:
             # 结束早于开播（时钟回拨或开播时刻脏数据）：直写会撞库表 CHECK 约束
@@ -416,6 +469,7 @@ class LiveSessionManager:
                 empty_discarded=empty_discarded,
                 superseded=superseded,
                 deleted=deleted,
+                in_wrapup=in_wrapup,
                 ended_at_ms=ended_at_ms,
             ),
             source="LiveSessionManager",
@@ -428,6 +482,9 @@ class LiveSessionManager:
         self._active_pk = None
         self._active_source = ""
         self._active_kind = None
+        # 准备下播只对进行中场次成立：场次一结束（含被顶替、删场前自动结束）
+        # 状态即清零，下一场开播不从上一场继承
+        self._wrapup_pk = None
 
     # -------------------- 删除 --------------------
 
@@ -587,6 +644,11 @@ class LiveSessionManager:
     def active_pk(self) -> Optional[int]:
         """当前显式进行中场次主键；无则 None（不回退默认场次）。"""
         return self._active_pk
+
+    @property
+    def wrapup_active_pk(self) -> Optional[int]:
+        """正在准备下播的场次主键；不在准备下播时为 None。"""
+        return self._wrapup_pk
 
     @property
     def active_kind(self) -> Optional[SessionKind]:

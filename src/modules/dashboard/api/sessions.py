@@ -5,6 +5,8 @@
 - ``GET  /sessions``           场次列表（倒序 + 消息数 + 状态判定；分页、关键字与区间筛选，
   供控制台场次侧边栏与场次管理页）
 - ``POST /sessions/open``      开启新场次（进行中场次先自动结束；可带组件期望运行全集做意图对齐）
+- ``POST /sessions/wrapup``          进入准备下播（主播自行收尾后自己结束场次；幂等）
+- ``POST /sessions/wrapup/cancel``   取消准备下播（恢复正常直播；幂等）
 - ``GET /sessions/residual``  待决残留场次列表（上次进程未正常退出留下的未结账场次）
 - ``GET  /sessions/summary``   场次清单汇总（与列表同一套筛选算全集：场次数、时长、
   消息合计、类型来源分布、按开播日分布；清单页汇总行与日历的取数面）
@@ -203,6 +205,7 @@ async def list_sessions(
     return SessionListResponse(
         items=page.items,
         active_session_id=active_pk,
+        wrapup_active_session_id=manager.wrapup_active_pk,
         total=page.total,
         max_settle_attempts=MAX_SETTLE_ATTEMPTS,
     )
@@ -276,6 +279,31 @@ async def open_session(
             config_error=service_report.config_error,
         )
     return SessionOpenResponse(live_session_id=pk, plan_report=plan_report)
+
+
+@router.post("/wrapup", response_model=SessionActionResponse)
+async def start_wrapup(
+    manager: SessionManagerDep,  # noqa: B008
+) -> SessionActionResponse:
+    """进入准备下播：本场交给主播自行收尾，她自己收好后结束场次。
+
+    重复进入幂等成功（不重发事件）；无进行中场次时 ``success=false``。
+    迟迟不收完时由运营手动调既有结束接口收场。
+    """
+    ok, detail = await manager.start_wrapup()
+    return SessionActionResponse(success=ok, detail=detail)
+
+
+@router.post("/wrapup/cancel", response_model=SessionActionResponse)
+async def cancel_wrapup(
+    manager: SessionManagerDep,  # noqa: B008
+) -> SessionActionResponse:
+    """取消准备下播：恢复正常直播。
+
+    重复取消幂等成功（不重发事件）；无进行中场次时 ``success=false``。
+    """
+    ok, detail = await manager.cancel_wrapup()
+    return SessionActionResponse(success=ok, detail=detail)
 
 
 @router.get("/residual", response_model=SessionResidualResponse)

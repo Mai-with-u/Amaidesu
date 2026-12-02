@@ -458,3 +458,24 @@ async def test_catch_up_is_skipped_when_marks_cannot_be_read(tmp_path: Path) -> 
         await reporter.stop()
 
     assert sender.attempts == 0 and source.asked == []
+
+
+async def test_wrapup_ended_session_pushes_transcript_without_waiting_for_signoff() -> None:
+    """准备下播收的场（in_wrapup=True）：没有道别轮可等，整场记录直接按现状推（保留落库余量等待）。"""
+    sender = FakeSender()
+    source = FakeTranscriptSource()
+    bus, reporter = _reporter(sender, transcript_source=source)
+    try:
+        await bus.emit(CoreEvents.LIVE_STARTED, LiveStartedPayload(live_session_id=31), source="test")
+        await bus.emit(
+            CoreEvents.LIVE_ENDED,
+            LiveEndedPayload(live_session_id=31, in_wrapup=True, ended_at_ms=9_000),
+            source="test",
+        )
+        await _wait_until(lambda: any(body.get("type") == "transcript" for body in sender.bodies))
+        assert [body["type"] for body in sender.bodies] == ["snapshot", "snapshot", "transcript"], (
+            "不等道别轮的 proactive:signoff 信号，直接推整场记录"
+        )
+        assert source.asked == [31]
+    finally:
+        await reporter.stop()

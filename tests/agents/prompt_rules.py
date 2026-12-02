@@ -726,4 +726,12 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="template:amaidesu_minecraft_agent",
         required=("区分现实时间与游戏昼夜", "只看当前游戏世界昼夜"),
     ),
+    # === 主控期准备下播通知（非事故，新功能防回归：收尾通知规则要压过持续推进那条） ===
+    PromptRule(
+        rule_id="game-lead-wrapup-notice-overrides-push-on",
+        incident="非事故：「准备下播」功能（live.wrapup.* 事件）新增的主控期规则；防回归点是它必须声明优先于自主持续推进，否则收尾通知会被『不要停工等待』顶掉",
+        summary="收到 [直播间收尾] 时优先于持续推进：收束手头目标、不再新开长线目标。",
+        prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
+        required=("优先响应 `[直播间收尾]`", "不再新开长线目标"),
+    ),
 )

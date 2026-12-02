@@ -41,6 +41,9 @@ class SessionListResponse(BaseModel):
 
     items: List[SessionItem] = Field(default_factory=list)
     active_session_id: Optional[int] = Field(default=None, description="当前进行中的显式场次主键")
+    wrapup_active_session_id: Optional[int] = Field(
+        default=None, description="正在准备下播的场次主键（运营发起、主播自行收尾的阶段）；没有则为 null"
+    )
     total: int = Field(default=0, description="筛选后共有多少场（分页总数）")
     max_settle_attempts: int = Field(description="整理自动重试上限（前端判断 retries_exhausted 提示用）")
 

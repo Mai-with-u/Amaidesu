@@ -130,6 +130,8 @@ class _AutonomousGameAgent(BaseAgent):
         self.raise_on_rundown_update: bool = False
         self.silence_nudges: List[int] = []
         self.raise_on_silence_nudge: bool = False
+        self.wrapup_notices: List[bool] = []
+        self.raise_on_wrapup_notice: bool = False
         self.suggestions: List[tuple[str, str, Optional[List[str]]]] = []
         self.delegations: List[tuple[str, str]] = []
 
@@ -180,6 +182,11 @@ class _AutonomousGameAgent(BaseAgent):
         if self.raise_on_silence_nudge:
             raise RuntimeError("nudge boom")
         self.silence_nudges.append(silent_ms)
+
+    def receive_wrapup_notice(self, *, cancelled: bool) -> None:
+        if self.raise_on_wrapup_notice:
+            raise RuntimeError("wrapup boom")
+        self.wrapup_notices.append(cancelled)
 
     async def receive_suggestion(
         self,
@@ -1806,3 +1813,31 @@ async def test_same_round_commentary_exempts_clarification_and_new_player_while_
         assert len(received) == 4
     finally:
         await mgr.stop_all()
+
+
+async def test_publish_wrapup_notice_forwards_only_in_game_lead_and_isolates_errors(fake_clock: Any) -> None:
+    """publish_wrapup_notice 仅在游戏主控态投递给当前主控游戏并隔离异常；BaseAgent 默认实现只记日志。"""
+    plain = _PlainAgent("plain_wrapup")
+    assert plain.receive_wrapup_notice(cancelled=False) is None
+
+    mgr = AgentManager()
+    mgr.register(_StreamerStub())
+    game = _AutonomousGameAgent("wrapup_game")
+    mgr.register(game)
+    await mgr.start_all()
+
+    coord = LeadCoordinator(mgr, clock=fake_clock.now_ms)
+    # 主播主控态下返回 False 不投递
+    assert coord.publish_wrapup_notice(cancelled=False) is False
+    assert game.wrapup_notices == []
+
+    # 游戏主控态下正常投递并返回 True
+    assert await coord.request_game_lead(LeadHandoverContext(segment_id="play"), target="wrapup_game") == "wrapup_game"
+    assert coord.publish_wrapup_notice(cancelled=False) is True
+    assert coord.publish_wrapup_notice(cancelled=True) is True
+    assert game.wrapup_notices == [False, True]
+
+    # 异常隔离返回 False，不拖垮主循环
+    game.raise_on_wrapup_notice = True
+    assert coord.publish_wrapup_notice(cancelled=False) is False
+    await mgr.stop_all()

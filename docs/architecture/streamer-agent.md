@@ -126,6 +126,7 @@ sequenceDiagram
   - 游戏事件（`game.*` 三通道、身体侧遭遇、玩家游戏公屏）
   - 运营递话（`receive_prompt`，必达语义，队列满拒收）
   - 冷场与定时兜底、外部 API 点播
+  - 准备下播进入与取消（`live.wrapup.started` / `live.wrapup.cancelled`，各触发一轮强制决策）
   - 同一 tick 多信号并发时按优先级取最高的一个（优先级序见 `proactive_trigger.py`）
 - **回合前置**：每轮开头先同步各游戏眼下所在存档、按表快照重渲记忆摘要，再进执行器。
 - **开窗**（`session_scope.py` 的 `open_window`）：出账（游戏账本待入账行写进时间线）先于读历史，这个顺序不变量内化在开窗动词里；运营提醒与续播重放缓冲也在这里取空注入。
@@ -168,10 +169,17 @@ sequenceDiagram
 3. 流程单开播起算（armed → running）；按场次类型拼第一份记忆摘要。
 4. 断线续播场（`resumed=True`）额外做减法：还原流程单实例快照、认领重启前没交付完的委派、从诊断事件流重放上一进程没送达的递话与她还没回的玩家聊天、接回本场已聊话题，然后排一轮"信号回来了"的接回发言。
 
+**准备下播序列**（`live.wrapup.started` / `live.wrapup.cancelled` 回调；状态位事实源在场次管理器）：
+
+1. 运营发起进入：Agent 镜像状态位、结束工具 `streamer_end_session` 进入工具面（只在准备下播中可见），触发一轮进入收尾的强制决策；游戏自主主控态下经协调器给当前主控游戏发收尾通知。
+2. 准备下播期间的每个决策回合都注入一行提示（她要跨多轮记得这件事）；期间不向游戏新交主控权，也不因准备下播本身收回主控权（流程单切到杂谈环节等既有收权条件照常生效）。
+3. 她收完后自己调 `streamer_end_session`：工具只登记"本轮收场后结束"，本轮台词派发与补记完成后 Agent 才调场次管理器结束场次（立即结束会让同一步并列说的那句台词作废）。
+4. 运营取消：状态位清零、通知主控游戏、触发一轮恢复直播的强制决策；场次结束（含被顶替、删除）时状态位随场次清零。
+
 **下播收尾编排**（`live.ended` 回调）：
 
-1. 收回游戏主控权，主动发言收闸。
-2. **道别那一轮**：一场强制决策回合，把正在结束的那一场显式交下去（`ClosingSession`，道别句记进这一场）；被新开场次顶掉的不道别，直接收拾本场。
+1. 收回游戏主控权，主动发言收闸；准备下播状态位一并清零。
+2. **道别那一轮**：一场强制决策回合，把正在结束的那一场显式交下去（`ClosingSession`，道别句记进这一场）；被新开场次顶掉的不道别，直接收拾本场；结束那一刻处于准备下播中的场（`in_wrapup=True`）不再跑道别轮——她已在收尾轮说过收场的话。
 3. 道别跑完清场：对话与备忘录归零（道别期间已开新场次时不清，免得抹掉新场次的开场内容）。
 4. 后台收尾排进任务：等队尾台词播完 → 本场整理（`memory/settle.py` 的 `SessionSettler` 写承诺表与场次档案，有等待上限）→ 记账器到期清理 → 场次概览。
    - 整理的模型调用步骤有断点落库，进程退出没跑完的场次下次启动补写。删除与保留期的完整顺序见[记忆：删除与遗忘](memory/review-deletion.md)。
@@ -246,6 +254,7 @@ sequenceDiagram
 | `tools/social_fact.py` | `streamer_social_fact` 游戏社交事实登记工具提供者 |
 | `tools/talk_cards_tool.py` | `talk_draw_cards` 抽话题卡工具提供者 |
 | `tools/working_note.py` | `streamer_note` 跨回合工作便签（等待意图与下一步打算） |
+| `tools/end_session_tool.py` | `streamer_end_session` 结束场次工具（只在准备下播中对主播可见） |
 | `profiles/` | 人物设定档案素材（如 `maimai_profile.md`） |
 
 ## 相关决策
@@ -254,6 +263,7 @@ sequenceDiagram
 - [ADR-015 live_chat 单一事实源](../decisions/015-live-chat-single-source.md)与[ADR-040 上下文分层与检查点](../decisions/040-context-layering-and-checkpoints.md)：对话历史为什么这样记、这样消费
 - [ADR-080 发言与思考节奏解耦](../decisions/080-speech-thinking-cadence-decouple.md)：出声前核对只判不写的裁决契约
 - [ADR-081 动态主从交接](../decisions/081-dynamic-lead-handover.md)：主控权切换
+- [ADR-084：准备下播](../decisions/084-streamer-wrapup.md)：下播的执行权交给主播——状态位、结束工具、准备下播中不跑道别轮
 - [ADR-082 记忆摘要按决策回合重渲](../decisions/082-brief-re-render-per-decision-window.md)：每回合重渲记忆摘要的前提
 - [ADR-050 场次类型：正式场与彩排场](../decisions/050-session-kind-live-and-rehearsal.md)：场次为什么分类型
 - [ADR-035 升级账语义](../decisions/035-escalation-ledger-semantics.md)与[ADR-076 单件在手与切换结算](../decisions/076-delegation-one-in-hand-and-settle-on-switch.md)：委派账的语义

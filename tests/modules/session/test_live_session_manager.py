@@ -20,7 +20,7 @@ import pytest
 
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
-from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload
+from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload, WrapupStatePayload
 from src.modules.session import LiveSessionManager
 from src.modules.storage.database import SQLiteDatabase
 
@@ -692,3 +692,86 @@ async def test_preattach_resume_sets_active_pk_before_deferred_live_started_emit
     assert collector.started[0].resumed is True
     # 幂等：二次补发不再重复广播
     assert await manager.emit_deferred_resume() is False
+
+
+# -------------------- 准备下播 --------------------
+
+
+class _WrapupCollector:
+    """准备下播两事件的收集器。"""
+
+    def __init__(self, bus: EventBus) -> None:
+        self.events: list[WrapupStatePayload] = []
+        bus.on(CoreEvents.LIVE_WRAPUP_STARTED, self._on, model_class=WrapupStatePayload)
+        bus.on(CoreEvents.LIVE_WRAPUP_CANCELLED, self._on, model_class=WrapupStatePayload)
+
+    async def _on(self, name: str, payload: WrapupStatePayload, source: str) -> None:
+        del name, source
+        self.events.append(payload)
+
+
+async def test_wrapup_start_cancel_idempotent_and_events(store: SQLiteDatabase, bus: EventBus) -> None:
+    """进入/取消准备下播：无场次拒绝；进入与取消各发一条事件；重复进入/取消幂等不重发。"""
+    manager = _make_manager(store, bus)
+    collector = _WrapupCollector(bus)
+    await manager.start()
+
+    ok, detail = await manager.start_wrapup()
+    assert ok is False and "无进行中的直播场次" in detail
+
+    pk = await manager.open_session(kind="live")
+    ok, _ = await manager.start_wrapup()
+    assert ok is True and manager.wrapup_active_pk == pk
+    # 重复进入幂等成功
+    ok, _ = await manager.start_wrapup()
+    assert ok is True and manager.wrapup_active_pk == pk
+    await bus.wait_until_drained()
+    assert [payload.action for payload in collector.events] == ["started"], "重复进入不重发事件"
+
+    ok, _ = await manager.cancel_wrapup()
+    assert ok is True and manager.wrapup_active_pk is None
+    # 重复取消幂等成功
+    ok, detail = await manager.cancel_wrapup()
+    assert ok is True and "不在准备下播中" in detail
+    await bus.wait_until_drained()
+    assert [payload.action for payload in collector.events] == ["started", "cancelled"], "重复取消不重发事件"
+    assert all(payload.live_session_id == pk for payload in collector.events)
+
+
+async def test_wrapup_cleared_on_close_with_in_wrapup_flag(store: SQLiteDatabase, bus: EventBus) -> None:
+    """准备下播中手动结束：live.ended 带 in_wrapup=True，状态位清零。"""
+    manager = _make_manager(store, bus)
+    collector = _Collector(bus)
+    await manager.start()
+    pk = await manager.open_session(kind="live")
+    await manager.start_wrapup()
+    assert manager.wrapup_active_pk == pk
+
+    await manager.close_session(reason="主播收尾后结束")
+    await bus.wait_until_drained()
+    assert manager.wrapup_active_pk is None
+    assert len(collector.ended) == 1
+    assert collector.ended[0].in_wrapup is True
+    assert collector.ended[0].live_session_id == pk
+
+
+async def test_wrapup_cleared_when_superseded_or_deleted(store: SQLiteDatabase, bus: EventBus) -> None:
+    """被新场次顶替、删除进行中场次：准备下播状态随旧场结束一并清零，live.ended 带 in_wrapup。"""
+    manager = _make_manager(store, bus)
+    collector = _Collector(bus)
+    await manager.start()
+
+    await manager.open_session(kind="live")
+    await manager.start_wrapup()
+    await manager.open_session(kind="live", title="下一场")
+    await bus.wait_until_drained()
+    assert manager.wrapup_active_pk is None, "开新场顶替旧场时准备下播清零"
+    assert collector.ended[0].in_wrapup is True
+
+    second = manager.active_pk
+    await manager.start_wrapup()
+    assert manager.wrapup_active_pk == second
+    await manager.delete_session(second)
+    await bus.wait_until_drained()
+    assert manager.wrapup_active_pk is None, "删除进行中场次时准备下播清零"
+    assert collector.ended[-1].in_wrapup is True

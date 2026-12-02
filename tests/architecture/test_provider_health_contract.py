@@ -31,6 +31,7 @@ PENDING_HEALTH_CHECK_PROVIDERS: dict[str, str] = {
     "ReplyToolProvider": "主播 Agent 域内部调用面，不维护外部连接，基类默认探活语义成立",
     "RundownControlToolProvider": "流程单状态机内部调用面，不维护外部连接，基类默认探活语义成立",
     "WorkingNoteToolProvider": "主播 Agent 域内部单槽便签调用面，不维护外部连接，基类默认探活语义成立",
+    "EndSessionToolProvider": "主播 Agent 域内部调用面（登记「本轮收场后结束」请求），不维护外部连接，基类默认探活语义成立",
     "SocialFactToolProvider": "主播 Agent 域内部调用面，不维护外部连接，基类默认探活语义成立",
     "MemoryCorrectionToolProvider": "主播 Agent 域内部调用面，不维护外部连接，基类默认探活语义成立",
     "GameToolProvider": "游戏工具的 Agent 域内部调用面，不维护外部连接，基类默认探活语义成立",

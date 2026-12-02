@@ -49,6 +49,7 @@
 - `receive_suggestion(...)`（收非强杀建议）
 - `receive_spoken_echo(...)`（收口播回声）
 - `receive_rundown_update(...)` / `receive_rundown_nudge(...)` / `receive_silence_nudge(...)`（收流程单与静默提醒）
+- `receive_wrapup_notice(cancelled=...)`（收准备下播通知，默认实现只记日志）
 - `query_short_term_memory(...)`（本场短期记忆查询）
 
 ## 主控权怎么切换
@@ -82,6 +83,7 @@ B 拒绝接管时发一条回退方向的 `agent.lead.changed`（reason 形如 `
 2. 任一前提不满足即收回主播主控：未开播、正在收播道别、配置为 `streamer_only`、人工覆盖锁定 `streamer`、或自动模式下流程单处于杂谈环节。人工覆盖锁定具体游戏时允许跨越杂谈环节，但下播、道别、机制禁用仍必收权。
 3. 当前主控游戏已不再就绪（含就绪名单为空）→ 走不可用降级收权。
 4. 全部条件满足且存在就绪候选才交权；自动模式下有多个就绪候选时不盲选，维持主播主控（要交给谁由人工覆盖指定）。
+5. 准备下播中不向游戏新交主控权，也不因准备下播本身收回主控权；流程单切到杂谈环节、游戏失联等既有收权条件照常生效。取消或场次结束后恢复正常评估。
 
 评估的触发源（谁会调 `_sync_lead_mode`）：
 
@@ -235,6 +237,7 @@ flowchart LR
 - 跨场被动记忆线索 `fetch_passive_cues`：游戏公屏合批或到达地标时拉取，游戏侧呈现为 `[脑中闪过]` 只读线索
 - 本场短期记忆聚合 `query_active_short_term_memory`：主播的回忆工具按它聚合主控与各候选游戏的本场记忆，私聊条目按隐私规则过滤
 - 流程单超时提醒 `publish_rundown_nudge`（按环节节流推送）与静默暖场提醒 `publish_silence_nudge`
+- 准备下播通知 `publish_wrapup_notice`（进入/取消各发一条，投递当前主控游戏；主播主控态不投——她用既有委派通道安排游戏收尾）
 
 ## 游戏主控态的工具面切换
 
@@ -306,6 +309,7 @@ flowchart LR
 
 - [ADR-081：游玩期动态主从移交与两级语音打断](../decisions/081-dynamic-lead-handover.md) —— 本机制的取舍记录：为什么把游玩期游戏内决策权从主播侧移出去、否掉了哪些替代方案（游戏兼管直播间、游戏直连 TTS、继续叠闸门修补、游戏侧自醒暖场）。
 - [ADR-005](../decisions/005-v2-agent-tool-architecture.md) —— 主体驱动三分（主播自我驱动 / 游戏 Agent 命令驱动 / 工具被动驱动），自主领航型是其扩展。
+- [ADR-084：准备下播](../decisions/084-streamer-wrapup.md) —— 准备下播期间冻结向游戏的新交权，以及给当前主控游戏的收尾通知。
 - [ADR-043](../decisions/043-game-agent-interaction-shapes.md) —— 游戏交互三形态（遥控型 / 委派型 / 自主领航型）。
 - [ADR-080](../decisions/080-speech-thinking-cadence-decouple.md) —— 发声排队与思考节拍解耦，四档优先级与两级打断建立在其队列之上。
 - [ADR-018](../decisions/018-game-agnostic-boundary.md) —— 游戏无关边界：本机制全部按协议与运行态判定，无游戏名特判。
