@@ -67,7 +67,10 @@ async def test_cancel_task_now_tolerates_single_goal_failure() -> None:
     agent._delegations.absorb("deleg_1")
 
     assert await agent.cancel_task_now("deleg_1", source="operator") is True
-    assert len(server.calls_to("goal")) == 2, "两个目标都尝试过直连取消"
+    # 目标跟踪循环（GoalWatch）启动后的首次事件读取会对在跟踪目标逐个发 goal(get) 重新核对，
+    # 与取消动作共用 fake 的同一个记账口，这里只数 cancel——get 是状态读取，不是取消动作
+    cancels = [call for call in server.calls_to("goal") if call.get("operation") == "cancel"]
+    assert len(cancels) == 2, "两个目标都尝试过直连取消"
     receipt = _receipts(bus)[-1].message
     assert "gather没停住，可能还在做" in receipt and "没有编号为 1 的目标" not in receipt
     await agent.stop()
