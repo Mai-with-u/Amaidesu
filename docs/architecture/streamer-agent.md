@@ -153,7 +153,7 @@ sequenceDiagram
 
 - **直播间记账**：轻循环周期读 `room_state.py` 的态势快照（热度、弹幕词频、进房与发言时刻，纯规则滑动窗口），按 `session_manager` 解析的当前场次写 `live_sessions` 实时状态。
 - **话题摘要**：轻循环做关键词增量聚合，窗口滑过阈值后交给压缩 worker 用 summary 档位写一句话话题摘要，落地成 `timeline_summary` 与 topics 快照。
-  - 场次概览（`session_overview.py`）在下播后用这些原料写"这一场发生了什么"（给人看，不进记忆）。
+  - 场次概览（`session_overview.py`）在下播后用这些原料写"这一场发生了什么"（给人看，不进记忆）；概览写完后同一组件再调一次模型把概览压成一句场次标题，无条件覆盖 `live_sessions.title`，标题生成失败只记日志、不影响已写入的概览。
 - **空转检测**：冷场信号由 `proactive_trigger.py` 承载（纯规则判定，无 LLM、无 I/O），流程单超时提醒也并入它的触发源；真正开口走决策回合，不在后台循环里说话。
 - **主动开口**：主动信号的"置位 → 按 tick 读数 → 确认消费"判定序收在 `proactive_signals.py` 单点，flush 循环每个空缓冲 tick 调它一次，命中即执行一轮主动决策。
 - **记忆索引补算**（`memory/index.py`）：后台补全文与向量索引，不属后台维护器、由 Agent 直接持有——见[主播记忆](memory/README.md)。
@@ -181,7 +181,7 @@ sequenceDiagram
 1. 收回游戏主控权，主动发言收闸；准备下播状态位一并清零。
 2. **道别那一轮**：一场强制决策回合，把正在结束的那一场显式交下去（`ClosingSession`，道别句记进这一场）；被新开场次顶掉的不道别，直接收拾本场；结束那一刻处于准备下播中的场（`in_wrapup=True`）不再跑道别轮——她已在收尾轮说过收场的话。
 3. 道别跑完清场：对话与备忘录归零（道别期间已开新场次时不清，免得抹掉新场次的开场内容）。
-4. 后台收尾排进任务：等队尾台词播完 → 本场整理（`memory/settle.py` 的 `SessionSettler` 写承诺表与场次档案，有等待上限）→ 记账器到期清理 → 场次概览。
+4. 后台收尾排进任务：等队尾台词播完 → 本场整理（`memory/settle.py` 的 `SessionSettler` 写承诺表与场次档案，有等待上限）→ 记账器到期清理 → 场次概览 → 场次标题（概览写完后由同一组件再调一次模型压成一句话，无条件覆盖 `live_sessions.title`，失败只记日志；之后的重新整理不再重写标题）。
    - 整理的模型调用步骤有断点落库，进程退出没跑完的场次下次启动补写。删除与保留期的完整顺序见[记忆：删除与遗忘](memory/review-deletion.md)。
 
 停机路径（Agent 先停、`live.ended` 后到）不起整理：这场该做的删除与整理由下次启动的善后补上。
@@ -234,7 +234,7 @@ sequenceDiagram
 | `proactive_signals.py` | 一次性主动触发信号的统一账：置位→读数→确认消费 |
 | `background.py` | 后台维护器双任务：轻循环记账 + 压缩 worker 话题摘要 |
 | `room_state.py` | 直播间态势规则层：热度/词频/进房发言时刻滑动窗口 |
-| `session_overview.py` | 场次概览：下播后写一段给人看的"这场发生了什么" |
+| `session_overview.py` | 场次概览与场次标题：下播后写一段给人看的"这场发生了什么"，再把概览压成一句标题覆盖 `live_sessions.title` |
 | `rundown/rundown_coordinator.py` | 流程单子系统粘合：状态机与仓储/总线/场次解析 |
 | `rundown/rundown_state.py` | 流程单运行时状态机（armed/running 等迁移） |
 | `rundown/dispatch.py` | 流程单动作翻译（Dashboard 手动控制） |

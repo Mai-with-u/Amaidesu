@@ -183,7 +183,7 @@ describe('场次列表筛选与状态区分', () => {
     expect(sfcSource).toContain('class="clip-sub-seg is-warning"');
   });
 
-  it('场次概要独立成行弱化展示，悬停可看全文', () => {
+  it('场次概览独立成行弱化展示，悬停可看全文', () => {
     expect(sfcSource).toContain('v-if="sessionSummary(item).text"');
     expect(sfcSource).toMatch(
       /class="clip-session-overview"[\s\S]{0,120}:title="sessionSummary\(item\)\.text"/,

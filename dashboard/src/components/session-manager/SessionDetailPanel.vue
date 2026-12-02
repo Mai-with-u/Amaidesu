@@ -85,7 +85,7 @@
           <span v-if="summary.fromNotes" class="meta-chip">备注</span>
           {{ summary.text }}
         </p>
-        <p v-else class="overview-text is-none">没有概要</p>
+        <p v-else class="overview-text is-none">没有概览</p>
       </div>
 
       <!-- 这场留下了什么 -->

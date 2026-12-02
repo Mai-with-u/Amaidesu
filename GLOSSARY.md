@@ -33,6 +33,14 @@ _Avoid_: 交接稿, 交接材料, 交接单
 **场次**:
 一次开播到下播。对应表 `live_sessions`。
 
+**场次标题**:
+一场直播的名字，开播时是开播时刻，下播整理后由模型改成一句话。对应表列 `live_sessions.title`。
+_Avoid_: 场次名
+
+**场次概览**:
+下播后模型写的"这场发生了什么"，给人回看与查找用，不进记忆。对应表列 `live_sessions.overview`、代码 `SessionOverviewWriter`。
+_Avoid_: 场次概要, 概要
+
 **准备下播**:
 运营发起后、由主播自行收尾并结束场次的阶段。对应事件 `live.wrapup.started` / `live.wrapup.cancelled`（状态位在 `LiveSessionManager`）。
 

@@ -340,7 +340,7 @@ describe('SessionManager 页面', () => {
       expect(row.find('.row-when').exists()).toBe(true);
       expect(row.text().match(/20:10/g)).toHaveLength(1);
       expect(row.text()).toContain('12月1日开播的一场。');
-      expect(row.text()).not.toContain('没有概要');
+      expect(row.text()).not.toContain('没有概览');
     });
 
     it('列表行：有备注时显示备注并带备注标，不显示概要', async () => {
@@ -351,7 +351,7 @@ describe('SessionManager 页面', () => {
       expect(row.text()).not.toContain('12月1日开播的一场。');
     });
 
-    it('列表行：默认时间标题的场次开播时刻只出现一次，没有概要时显示"没有概要"', async () => {
+    it('列表行：默认时间标题的场次开播时刻只出现一次，没有概览时显示"没有概览"', async () => {
       const wrapper = await mountSingleSession({
         title: defaultSessionTitle(new Date(2026, 11, 1, 20, 10)),
         overview: null,
@@ -359,7 +359,7 @@ describe('SessionManager 页面', () => {
       const row = wrapper.find('.session-list-panel .session-row');
       expect(row.find('.row-title').exists()).toBe(false);
       expect(row.text().match(/20:10/g)).toHaveLength(1);
-      expect(row.text()).toContain('没有概要');
+      expect(row.text()).toContain('没有概览');
     });
 
     it('列表行：标题被清空的场次开播时刻当首行', async () => {

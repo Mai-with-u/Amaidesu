@@ -4,7 +4,7 @@
 
   行的显示规则：有内容标题的行首行是标题（超长省略，悬停给全文），否则首行
   直接是开播时刻；时刻行始终带用时。第二行是备注或概要（备注优先，来自备注
-  时带"备注"小标），都没有显示"没有概要"。判定与取舍来自 utils/sessionManager.ts
+  时带"备注"小标），都没有显示"没有概览"。判定与取舍来自 utils/sessionManager.ts
   的纯映射，这里只做装配。月份导航按未筛选汇总的按日分布聚合，点击滚动到
   对应分组。
 -->
@@ -120,7 +120,7 @@
                 <span v-if="rowSummary(item).text" class="row-overview">
                   {{ rowSummary(item).text }}
                 </span>
-                <span v-else class="row-overview is-none">没有概要</span>
+                <span v-else class="row-overview is-none">没有概览</span>
               </div>
             </div>
           </li>
@@ -481,7 +481,7 @@ function stateTone(item: LiveSessionItem): string {
   color: var(--text-secondary);
 }
 
-/* 摘要是行的正文：两行截断；没有概要给占位色 */
+/* 摘要是行的正文：两行截断；没有概览给占位色 */
 .row-overview {
   min-width: 0;
   display: -webkit-box;
