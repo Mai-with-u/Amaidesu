@@ -13,10 +13,9 @@
       <el-button size="small" @click="reload">重试</el-button>
     </div>
     <div v-else v-loading="loading" class="ss-body">
-      <div class="ss-field">
-        <label class="ss-field-label" for="start-stream-title">场次标题</label>
-        <el-input id="start-stream-title" v-model="title" placeholder="留空使用默认名" clearable />
-      </div>
+      <p class="ss-title-hint">
+        直播进行中，这一场在页面上按开播时间显示；下播整理完会自动换成一句话标题，之后可以在场次管理页修改。
+      </p>
 
       <div class="ss-field">
         <span class="ss-field-label">场次类型</span>
@@ -191,7 +190,6 @@ const {
   report,
   hasFailures,
   failedItems,
-  title,
   kind,
   planGroups,
   companionNotes,
@@ -291,10 +289,10 @@ async function onSubmit(): Promise<void> {
   margin-bottom: 16px;
 }
 
-.ss-field-label {
-  flex-shrink: 0;
-  width: 56px;
-  color: var(--el-text-color-regular);
+.ss-title-hint {
+  margin: 0 0 16px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 
 .ss-section-title {

@@ -2,7 +2,7 @@
  * 开播引导（直播控制台开播弹窗私有）：场次类型 + 组件意图清单 + 流程单选择 + 开场次提交。
  *
  * 弹窗打开时拉取组件清单与流程单库，把「本次直播要开哪些内容」物化为期望
- * 运行全集；提交经 liveSessionsApi.open({ kind, title, component_plan }) 单请求完成
+ * 运行全集；提交经 liveSessionsApi.open({ kind, component_plan }) 单请求完成
  * 开场次 + 意图对齐——勾选的启动、在跑未勾的停止（审单即见调试残留），常驻
  * 主播不受清单影响。上次意图存 localStorage 作下次默认勾选（前端便利，不入
  * 配置契约面）。场次类型（正式 / 彩排）每次开播都要明确：默认跟随弹幕接入——
@@ -18,7 +18,6 @@ import { computed, ref } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import { componentApi, configApi, liveSessionsApi, rundownApi, systemApi } from '@/api';
 import { getApiErrorMessage } from '@/utils/apiError';
-import { defaultSessionTitle } from '@/utils/sessionManager';
 import type {
   ComponentListResponse,
   ComponentPlanReport,
@@ -103,8 +102,6 @@ export function useStartStream() {
   const submitError = ref('');
   /** 开场响应携带的意图对齐回执（null=尚未提交或请求本身失败） */
   const report = ref<ComponentPlanReport | null>(null);
-
-  const title = ref(defaultSessionTitle());
 
   /** 可勾选的顶层采集器（附属随 Agent、弹幕变体走单选，均不在列） */
   const collectorItems = ref<ComponentSummary[]>([]);
@@ -227,7 +224,6 @@ export function useStartStream() {
     loadError.value = '';
     report.value = null;
     submitError.value = '';
-    title.value = defaultSessionTitle();
     kindOverride.value = null;
     hasActiveSessionHint.value = activeSessionExists;
     ttsNotice.value = '';
@@ -348,7 +344,6 @@ export function useStartStream() {
       }
       const { data } = await liveSessionsApi.open({
         kind: kind.value,
-        title: title.value.trim() || undefined,
         component_plan: planRefs.value,
       });
       saveSelection();
@@ -386,7 +381,6 @@ export function useStartStream() {
     report,
     hasFailures,
     failedItems,
-    title,
     kind,
     planGroups,
     planRefs,

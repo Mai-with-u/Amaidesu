@@ -210,11 +210,12 @@ describe('useStartStream', () => {
 
     expect(clean).toBe(true);
     expect(activateMock).toHaveBeenCalledWith('rd-game');
+    // 开播弹窗不再收标题：默认时间标题由后端按真实开播时刻生成，前端不发 title
     expect(openMock).toHaveBeenCalledWith({
       kind: 'live',
-      title: stream.title.value.trim() || undefined,
       component_plan: stream.planRefs.value,
     });
+    expect(Object.keys(openMock.mock.calls[0]?.[0] ?? {})).toEqual(['kind', 'component_plan']);
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY)!);
     expect(saved.danmaku).toBe('bili_danmaku_laplace');
     expect(saved.rundownId).toBe('rd-game');
