@@ -12,10 +12,13 @@ import {
   buildHeatmapFromDays,
   dayStart,
   defaultSessionTitle,
+  hasContentTitle,
   heatmapLevel,
+  isDefaultSessionTitle,
   kindLabel,
   sessionDurationLabel,
   sessionStateLabel,
+  sessionSummary,
   sourceLabel,
 } from '@/utils/sessionManager';
 import type { LiveSessionItem } from '@/types';
@@ -68,6 +71,45 @@ describe('来源与类型的取值与显示名', () => {
   it('默认标题带日期与星期', () => {
     const title = defaultSessionTitle(new Date(2026, 10, 14, 21, 42));
     expect(title).toBe('2026-11-14 周六 21:42');
+  });
+
+  it('isDefaultSessionTitle / hasContentTitle：默认时间、空标题、内容标题、差一分钟的默认时间', () => {
+    const startedAtMs = new Date(2026, 10, 14, 21, 42).getTime();
+    // 历史数据局限：比开播时刻早一分钟（旧弹窗按打开时刻算标题）的时间名，
+    // 与 defaultSessionTitle(开播时刻) 不等，认不出是默认时间，按内容标题处理
+    const offByOneMinute = defaultSessionTitle(new Date(2026, 10, 14, 21, 41));
+    const cases: Array<{
+      title: string | null;
+      isDefault: boolean;
+      hasContent: boolean;
+    }> = [
+      { title: defaultSessionTitle(new Date(startedAtMs)), isDefault: true, hasContent: false },
+      { title: null, isDefault: false, hasContent: false },
+      { title: '', isDefault: false, hasContent: false },
+      { title: '在营地搭起水车', isDefault: false, hasContent: true },
+      { title: offByOneMinute, isDefault: false, hasContent: true },
+    ];
+    for (const c of cases) {
+      const target = item({ title: c.title, started_at_ms: startedAtMs });
+      expect(isDefaultSessionTitle(target)).toBe(c.isDefault);
+      expect(hasContentTitle(target)).toBe(c.hasContent);
+    }
+  });
+
+  it('sessionSummary：备注优先于概览，空白备注视同没有', () => {
+    expect(sessionSummary({ notes: '今天换了新麦克风', overview: '播了两小时' })).toEqual({
+      text: '今天换了新麦克风',
+      fromNotes: true,
+    });
+    expect(sessionSummary({ notes: '   ', overview: '播了两小时' })).toEqual({
+      text: '播了两小时',
+      fromNotes: false,
+    });
+    expect(sessionSummary({ notes: null, overview: '  播了两小时  ' })).toEqual({
+      text: '播了两小时',
+      fromNotes: false,
+    });
+    expect(sessionSummary({ notes: null, overview: null })).toEqual({ text: '', fromNotes: false });
   });
 });
 

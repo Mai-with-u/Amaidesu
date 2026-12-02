@@ -64,6 +64,35 @@ export function defaultSessionTitle(at: Date = new Date()): string {
   return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${weekday} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 }
 
+/** 判断默认时间标题所需的最小场次字段 */
+type TitleJudgementItem = Pick<LiveSessionItem, 'title' | 'started_at_ms'>;
+
+/**
+ * 标题是否正好是开播时刻的默认时间名（按开播时刻算，不是当前时刻）：这类
+ * 场次的卡标题已含日期与开始时刻，页面的时间标签、列表版式都按此分流。
+ */
+export function isDefaultSessionTitle(item: TitleJudgementItem): boolean {
+  return Boolean(item.title) && item.title === defaultSessionTitle(new Date(item.started_at_ms));
+}
+
+/** 标题是否有内容（非空且不是默认时间名）：内容标题在页面上当名字用 */
+export function hasContentTitle(item: TitleJudgementItem): boolean {
+  return Boolean(item.title) && !isDefaultSessionTitle(item);
+}
+
+/**
+ * 备注或概览的展示取值：备注是人写的，写了就优先显示备注；空白备注视同没有。
+ * 场次管理页与切片页共用这一份，避免"备注优先"的口径各写一份后漂移。
+ */
+export function sessionSummary(item: Pick<LiveSessionItem, 'notes' | 'overview'>): {
+  text: string;
+  fromNotes: boolean;
+} {
+  const notes = item.notes?.trim() ?? '';
+  if (notes) return { text: item.notes!, fromNotes: true };
+  return { text: item.overview?.trim() ?? '', fromNotes: false };
+}
+
 /**
  * 场次时长标签：进行中场次走传入的当前时刻（已播），已结束场次用结束时刻减开始
  * 时刻（用时）。缺结束时刻且不是进行中（残留场次）不显示。

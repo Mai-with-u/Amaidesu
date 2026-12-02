@@ -15,7 +15,11 @@ import { useEventsStore } from '@/stores';
 import { liveSessionsApi } from '@/api';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { formatDateMD, formatTimeHM } from '@/utils/format';
-import { SESSION_FILTER_ALL, type SessionSource } from '@/utils/sessionManager';
+import {
+  SESSION_FILTER_ALL,
+  isDefaultSessionTitle,
+  type SessionSource,
+} from '@/utils/sessionManager';
 import type { LiveSessionItem, SessionKind } from '@/types';
 
 /** 侧栏时钟/时长的时刻标签（事件→条目取值助手见 utils/liveFeed.ts） */
@@ -51,12 +55,15 @@ export function useLiveSessions() {
     return `场次 #${item.live_session_id}`;
   }
 
-  /** 场次卡时间标签：卡标题默认已含日期+开始时刻，这里不再复读开始时刻 */
+  /** 场次卡时间标签：标题正好是默认时间时不重复开始时刻（卡标题已含它），其余情况写完整起止 */
   function sessionTimeLabel(item: LiveSessionItem): string {
     const startClock = clockLabel(item.started_at_ms);
     if (item.ended_at_ms == null) return `${startClock} 起`;
     const sameDay =
       new Date(item.ended_at_ms).toDateString() === new Date(item.started_at_ms).toDateString();
+    if (sameDay && !isDefaultSessionTitle(item)) {
+      return `${startClock} – ${clockLabel(item.ended_at_ms)}`;
+    }
     if (sameDay) return `– ${clockLabel(item.ended_at_ms)}`;
     const end = `${formatDateMD(item.ended_at_ms)} ${clockLabel(item.ended_at_ms)}`;
     const start = `${formatDateMD(item.started_at_ms)} ${startClock}`;

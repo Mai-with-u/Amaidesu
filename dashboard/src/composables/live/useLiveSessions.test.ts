@@ -12,7 +12,7 @@ import { liveSessionsApi } from '@/api';
 import { ElMessage } from 'element-plus';
 import { useEventsStore, useWebSocketStore } from '@/stores';
 import { useLiveSessions } from '@/composables/live/useLiveSessions';
-import { SESSION_FILTER_ALL } from '@/utils/sessionManager';
+import { SESSION_FILTER_ALL, defaultSessionTitle } from '@/utils/sessionManager';
 import { formatDateMD, formatTimeHM } from '@/utils/format';
 import type { LiveSessionItem } from '@/types';
 
@@ -291,12 +291,11 @@ describe('useLiveSessions', () => {
     expect(composable.sessionTitle(sessionItem({ live_session_id: 3, title: null }))).toBe(
       '场次 #3',
     );
-    // 时间标签不重复开始时刻（卡片标题已含日期+开始时刻）：
-    // 进行中只标"起"；同日已结束只留结束时刻；跨天才带完整起止
+    // 时间标签：进行中只标"起"；同日已结束带完整起止（标题是默认时间时才省略
+    // 开始时刻，见下一用例）；跨天带日期的完整起止
     const ended = sessionItem({ started_at_ms: 9_000_000, ended_at_ms: 9_060_000 });
     const label = composable.sessionTimeLabel(ended);
-    expect(label).toBe(`– ${formatTimeHM(9_060_000)}`);
-    expect(label).not.toContain(formatDateMD(9_000_000));
+    expect(label).toBe(`${formatTimeHM(9_000_000)} – ${formatTimeHM(9_060_000)}`);
     const ongoing = sessionItem({ started_at_ms: 9_000_000, ended_at_ms: null });
     expect(composable.sessionTimeLabel(ongoing)).toBe(`${formatTimeHM(9_000_000)} 起`);
     const crossDay = sessionItem({
@@ -306,5 +305,22 @@ describe('useLiveSessions', () => {
     const crossLabel = composable.sessionTimeLabel(crossDay);
     expect(crossLabel).toContain(formatDateMD(9_000_000));
     expect(crossLabel).toContain(formatDateMD(9_000_000 + 26 * 3_600_000));
+  });
+
+  it('sessionTimeLabel：标题非默认时间时同日已结束补全开始时刻；默认时间维持只留结束时刻', () => {
+    const composable = mount();
+    const sameDay = { started_at_ms: 9_000_000, ended_at_ms: 9_060_000 };
+    // 内容标题：卡标题不再含时间，时间标签补全完整起止
+    const named = sessionItem({ ...sameDay, title: '在营地搭起水车' });
+    expect(composable.sessionTimeLabel(named)).toBe(
+      `${formatTimeHM(sameDay.started_at_ms)} – ${formatTimeHM(sameDay.ended_at_ms!)}`,
+    );
+    // 默认时间标题：卡标题本身已含日期+开始时刻，不重复
+    const startedAt = new Date(sameDay.started_at_ms);
+    const defaultTitled = sessionItem({
+      ...sameDay,
+      title: defaultSessionTitle(startedAt),
+    });
+    expect(composable.sessionTimeLabel(defaultTitled)).toBe(`– ${formatTimeHM(sameDay.ended_at_ms!)}`);
   });
 });
