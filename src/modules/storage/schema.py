@@ -64,7 +64,7 @@ from __future__ import annotations
 from typing import List
 
 # 当前 Schema 版本——改动表结构时必须同步升级
-SCHEMA_VERSION: int = 52
+SCHEMA_VERSION: int = 53
 
 
 # =============================================================================
@@ -1221,7 +1221,9 @@ CREATE TABLE IF NOT EXISTS sim_gifts (
 # ``preview_text`` 为列表页 Prompt 预览摘要（写侧从最后一条有正文的消息
 # 截取，新行专用）；``image_count`` 为注入截图计数（写侧从消息图像片段
 # 统计，正文出库后列表徽标唯一来源）。``profile_name`` 替换历史
-# ``client_type`` 列。
+# ``client_type`` 列。``live_session_id`` 为归属直播场次主键（与 llm_usage
+# 同口径：调用完成时刻的活跃场次，NULL = 场间消耗）；该列的检索索引只写
+# 在补列的那版迁移里（建表汇总对旧库不重建表，那一刻列尚不存在）。
 
 _LLM_REQUESTS_SQL = """
 CREATE TABLE IF NOT EXISTS llm_requests (
@@ -1241,7 +1243,8 @@ CREATE TABLE IF NOT EXISTS llm_requests (
     error               TEXT,
     latency_ms          INTEGER NOT NULL DEFAULT 0,
     preview_text        TEXT NOT NULL DEFAULT '',
-    image_count         INTEGER NOT NULL DEFAULT 0
+    image_count         INTEGER NOT NULL DEFAULT 0,
+    live_session_id     INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_llm_requests_ts ON llm_requests(timestamp_ms);
 CREATE INDEX IF NOT EXISTS idx_llm_requests_model ON llm_requests(model_name);

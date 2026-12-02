@@ -71,6 +71,9 @@ class LLMRequestInsert:
     preview_text: str = ""
     # 注入截图计数（写侧从消息图像片段统计；正文出库后列表徽标唯一来源）
     image_count: int = 0
+    # 归属直播场次主键（与 llm_usage 同口径：调用完成时刻的活跃场次；
+    # None = 场间消耗）
+    live_session_id: Optional[int] = None
 
 
 class LLMRepo(BaseRepo):
@@ -131,6 +134,7 @@ class LLMRepo(BaseRepo):
             row.latency_ms,
             row.preview_text,
             row.image_count,
+            row.live_session_id,
         )
 
     @staticmethod
@@ -140,8 +144,8 @@ class LLMRepo(BaseRepo):
             "request_id, timestamp_ms, profile_name, model_name, response_content,"
             " prompt_tokens, completion_tokens, total_tokens,"
             " cache_hit_tokens, cache_miss_tokens, reasoning_tokens, cost, success, error,"
-            " latency_ms, preview_text, image_count"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " latency_ms, preview_text, image_count, live_session_id"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
 
     async def insert_llm_usage_row(self, row: LLMUsageInsert) -> int:
@@ -178,6 +182,7 @@ class LLMRepo(BaseRepo):
         latency_ms: int = 0,
         preview_text: str = "",
         image_count: int = 0,
+        live_session_id: Optional[int] = None,
     ) -> bool:
         """插入一条请求历史行；``request_id`` 冲突时忽略（幂等）。
 
@@ -202,6 +207,7 @@ class LLMRepo(BaseRepo):
             latency_ms=latency_ms,
             preview_text=preview_text,
             image_count=image_count,
+            live_session_id=live_session_id,
         )
 
         def _exec() -> bool:
@@ -241,6 +247,7 @@ class LLMRepo(BaseRepo):
         end_time: Optional[int],
         success_only: Optional[bool],
         latency_gt_ms: Optional[int] = None,
+        live_session_id: Optional[int] = None,
     ) -> "tuple[str, List[Any]]":
         """组装 llm_requests 查询的 WHERE 子句（子句全部为代码内常量）。"""
         clauses: List[str] = []
@@ -263,6 +270,9 @@ class LLMRepo(BaseRepo):
         if latency_gt_ms is not None:
             clauses.append("latency_ms > ?")
             params.append(latency_gt_ms)
+        if live_session_id is not None:
+            clauses.append("live_session_id = ?")
+            params.append(int(live_session_id))
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         return where, params
 
@@ -275,6 +285,7 @@ class LLMRepo(BaseRepo):
         end_time: Optional[int] = None,
         success_only: Optional[bool] = None,
         latency_gt_ms: Optional[int] = None,
+        live_session_id: Optional[int] = None,
         page: int = 1,
         page_size: int = 50,
     ) -> Dict[str, Any]:
@@ -286,6 +297,7 @@ class LLMRepo(BaseRepo):
             end_time=end_time,
             success_only=success_only,
             latency_gt_ms=latency_gt_ms,
+            live_session_id=live_session_id,
         )
 
         def _exec() -> Dict[str, Any]:
@@ -371,6 +383,7 @@ class LLMRepo(BaseRepo):
         *,
         start_time: Optional[int] = None,
         end_time: Optional[int] = None,
+        live_session_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """聚合请求历史统计：总体指标 + 按模型 + 按 profile_name（一次方法三次查询）。"""
         where, params = self._llm_request_where(
@@ -379,6 +392,7 @@ class LLMRepo(BaseRepo):
             start_time=start_time,
             end_time=end_time,
             success_only=None,
+            live_session_id=live_session_id,
         )
 
         def _exec() -> Dict[str, Any]:
@@ -534,6 +548,17 @@ class LLMRepo(BaseRepo):
             }
 
         return await self._run_in_executor(_exec)
+
+    async def count_failed_requests_by_session(self, *, live_session_id: int) -> int:
+        """按场次计 ``llm_requests`` 失败请求数（success=0 的行）。
+
+        失败请求只写明细表、不产生 ``llm_usage`` 行，失败笔数只能从这里数。
+        """
+        rows = await self._execute(
+            "SELECT COUNT(*) AS n FROM llm_requests WHERE live_session_id=? AND success=0",
+            (int(live_session_id),),
+        )
+        return int(rows[0]["n"]) if rows else 0
 
     async def llm_usage_by_model(self) -> List[Dict[str, Any]]:
         """按模型聚合 ``llm_usage`` 全量用量（dashboard /usage 数据源）。

@@ -76,6 +76,7 @@ from src.modules.storage.migrations import (
     v50_agent_learned_skills,
     v51_memory_correction_progress,
     v52_game_player_aliases,
+    v53_llm_request_session_link,
 )
 
 _MIGRATION_MODULES: Dict[int, ModuleType] = {
@@ -131,6 +132,7 @@ _MIGRATION_MODULES: Dict[int, ModuleType] = {
     50: v50_agent_learned_skills,
     51: v51_memory_correction_progress,
     52: v52_game_player_aliases,
+    53: v53_llm_request_session_link,
 }
 
 
