@@ -1164,6 +1164,8 @@ export interface LiveSessionItem {
 export interface LiveSessionListResponse {
   items: LiveSessionItem[];
   active_session_id: number | null;
+  /** 正在准备下播的场次主键；null = 没有场次处于准备下播 */
+  wrapup_active_session_id: number | null;
   /** 筛选后共有多少场（分页总数） */
   total: number;
   /** 自动整理重试上限（状态标签的"最多 M 次"取这里） */

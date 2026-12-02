@@ -163,6 +163,17 @@ describe('live.*', () => {
   });
 });
 
+describe('live.wrapup.*', () => {
+  it('准备下播进出：动作名优先，带场次时拼上主键', () => {
+    expect(summarizeEvent('live.wrapup.started', { live_session_id: '7' })).toBe('准备下播 · 7');
+    expect(summarizeEvent('live.wrapup.cancelled', { live_session_id: '7' })).toBe(
+      '取消准备下播 · 7',
+    );
+    expect(summarizeEvent('live.wrapup.started', {})).toBe('准备下播');
+    expect(summarizeEvent('live.wrapup.cancelled', {})).toBe('取消准备下播');
+  });
+});
+
 describe('core.*', () => {
   it('message 优先，其次 event 字段', () => {
     expect(summarizeEvent('core.startup', { message: '核心就绪' })).toBe('核心就绪');

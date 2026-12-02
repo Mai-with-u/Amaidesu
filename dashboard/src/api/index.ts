@@ -411,6 +411,10 @@ export const liveSessionsApi = {
   // 开场必须声明类型（正式 / 彩排）
   open: (payload: { kind: SessionKind; title?: string; component_plan?: ComponentRef[] }) =>
     api.post<SessionOpenResponse>('/live-sessions/open', payload),
+  // 准备下播：运营请求后主播自行收尾并结束场次（重复进入后端按成功处理）
+  startWrapup: () => api.post<SessionActionResponse>('/live-sessions/wrapup'),
+  // 取消准备下播，回到正常直播（重复取消后端按成功处理）
+  cancelWrapup: () => api.post<SessionActionResponse>('/live-sessions/wrapup/cancel'),
   // 待决残留场次（上次进程未正常退出留下的未结账场次，等用户续播或收尾）
   listResidual: () => api.get<SessionResidualResponse>('/live-sessions/residual'),
   resume: (id: number) => api.post<SessionActionResponse>(`/live-sessions/${id}/resume`),

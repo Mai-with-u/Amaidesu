@@ -101,6 +101,13 @@ import { truncateText } from '@/utils/format';
     return session || platform || type;
   }
 
+  // 准备下播进出：摘要点出动作本身（载荷是场次信息，动作名才是运营关心的）
+  if (type === EVENT.liveWrapupStarted || type === EVENT.liveWrapupCancelled) {
+    const session = pickString(d.live_session_id, 16);
+    const label = type === EVENT.liveWrapupStarted ? '准备下播' : '取消准备下播';
+    return session ? `${label} · ${session}` : label;
+  }
+
   if (type === EVENT.coreStartup || type === EVENT.coreShutdown || type === EVENT.coreError) {
     const message = pickString(d.message, 24) || pickString(d.event, 16);
     return message || type;

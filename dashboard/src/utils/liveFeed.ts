@@ -636,6 +636,18 @@ function fromLiveBoundary(event: FeedEvent, data: Record<string, unknown>): Show
   });
 }
 
+/** 准备下播进出：live.wrapup.started / live.wrapup.cancelled */
+function fromWrapupBoundary(event: FeedEvent): ShowEntry {
+  const started = event.type === EVENT.liveWrapupStarted;
+  return makeEntry({
+    id: event.id,
+    kind: 'boundary',
+    tsMs: event.timestamp_ms,
+    text: started ? '准备下播' : '取消准备下播',
+    note: '',
+  });
+}
+
 /** 环节切换：rundown.changed（RundownChangedPayload） */
 function fromRundown(event: FeedEvent, data: Record<string, unknown>): ShowEntry {
   const index = typeof data.index === 'number' ? data.index : null;
@@ -1090,6 +1102,8 @@ export function toEntry(event: FeedEvent): ShowEntry | null {
   if (event.type === EVENT.streamerStage) return fromStage(event.id, event.timestamp_ms, data);
   if (event.type === EVENT.liveStarted || event.type === EVENT.liveEnded)
     return fromLiveBoundary(event, data);
+  if (event.type === EVENT.liveWrapupStarted || event.type === EVENT.liveWrapupCancelled)
+    return fromWrapupBoundary(event);
   if (isToolResultEvent(event.type)) return fromToolResult(event, data);
   if (event.type === EVENT.rundownChanged) return fromRundown(event, data);
   if (event.type === EVENT.ttsUtteranceFailed) return fromTtsFailed(event, data);

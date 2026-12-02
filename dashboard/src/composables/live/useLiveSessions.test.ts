@@ -35,6 +35,8 @@ vi.mock('@/api', async importOriginal => ({
     list: vi.fn(),
     open: vi.fn(),
     close: vi.fn(),
+    startWrapup: vi.fn(),
+    cancelWrapup: vi.fn(),
     update: vi.fn(),
     setKind: vi.fn(),
     remove: vi.fn(),
@@ -73,6 +75,8 @@ function sessionItem(partial: Partial<LiveSessionItem>): LiveSessionItem {
 const listMock = vi.mocked(liveSessionsApi.list);
 const openMock = vi.mocked(liveSessionsApi.open);
 const closeMock = vi.mocked(liveSessionsApi.close);
+const startWrapupMock = vi.mocked(liveSessionsApi.startWrapup);
+const cancelWrapupMock = vi.mocked(liveSessionsApi.cancelWrapup);
 
 describe('useLiveSessions', () => {
   let scope: EffectScope;
@@ -189,6 +193,82 @@ describe('useLiveSessions', () => {
     await composable.closeSession();
     expect(closeMock).toHaveBeenCalledWith(4);
     expect(ElMessage.success).toHaveBeenCalledWith('场次已结束');
+  });
+
+  it('loadSessions：读出准备下播场次主键并派生 wrapupActive', async () => {
+    const composable = mount();
+    listMock.mockResolvedValue({
+      data: {
+        items: [],
+        active_session_id: 5,
+        wrapup_active_session_id: 5,
+        total: 0,
+      },
+    } as never);
+    await composable.loadSessions();
+    expect(composable.wrapupActiveSessionId.value).toBe(5);
+    expect(composable.wrapupActive.value).toBe(true);
+
+    listMock.mockResolvedValue({
+      data: { items: [], active_session_id: 5, wrapup_active_session_id: null, total: 0 },
+    } as never);
+    await composable.loadSessions();
+    expect(composable.wrapupActive.value).toBe(false);
+  });
+
+  it('startWrapup：成功提示；success=false 展示后端 detail；异常走默认文案', async () => {
+    const composable = mount();
+    startWrapupMock.mockResolvedValue({ data: { success: true, detail: 'ok' } } as never);
+    await composable.startWrapup();
+    expect(ElMessage.success).toHaveBeenCalledWith('已进入准备下播，等主播自行收尾');
+
+    startWrapupMock.mockResolvedValue({
+      data: { success: false, detail: '没有进行中的场次' },
+    } as never);
+    await composable.startWrapup();
+    expect(ElMessage.warning).toHaveBeenCalledWith('没有进行中的场次');
+
+    startWrapupMock.mockRejectedValue(new Error('network'));
+    await composable.startWrapup();
+    // getApiErrorMessage 对普通 Error 取其 message；fallback 只在无 message 时兜底
+    expect(ElMessage.error).toHaveBeenCalledWith('network');
+    // 无论成败都刷新侧栏
+    expect(listMock).toHaveBeenCalled();
+  });
+
+  it('cancelWrapup：成功提示；success=false 展示后端 detail；异常走默认文案', async () => {
+    const composable = mount();
+    cancelWrapupMock.mockResolvedValue({ data: { success: true, detail: 'ok' } } as never);
+    await composable.cancelWrapup();
+    expect(ElMessage.success).toHaveBeenCalledWith('已取消准备下播');
+
+    cancelWrapupMock.mockResolvedValue({
+      data: { success: false, detail: '没有正在准备下播的场次' },
+    } as never);
+    await composable.cancelWrapup();
+    expect(ElMessage.warning).toHaveBeenCalledWith('没有正在准备下播的场次');
+
+    cancelWrapupMock.mockRejectedValue(new Error('network'));
+    await composable.cancelWrapup();
+    expect(ElMessage.error).toHaveBeenCalledWith('network');
+    expect(listMock).toHaveBeenCalled();
+  });
+
+  it('live.wrapup.started / live.wrapup.cancelled 事件触发侧边栏刷新', async () => {
+    mount();
+    const store = useEventsStore();
+    await nextTick();
+    listMock.mockClear();
+    store.events = [{ id: '1', type: 'live.wrapup.started', timestamp_ms: 1, data: {} }];
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listMock).toHaveBeenCalled();
+
+    listMock.mockClear();
+    store.events = [{ id: '2', type: 'live.wrapup.cancelled', timestamp_ms: 2, data: {} }];
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listMock).toHaveBeenCalled();
   });
 
   it('live.ended 生命周期事件触发侧边栏刷新', async () => {

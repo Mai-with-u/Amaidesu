@@ -93,6 +93,7 @@ const TRIGGER_REASON_LABELS: Record<string, string> = {
   'proactive:game': '主动·游戏待定夺',
   'proactive:game_lead_idle_fallback': '主动·游戏冷场兜底',
   'proactive:signoff': '主动·收播道别',
+  'proactive:wrapup': '主动·准备下播',
   'proactive:resume': '主动·断线续播',
   'dashboard:debug_test': '调试·手动决策',
   'proactive:dashboard_debug': '调试·主动决策窗',

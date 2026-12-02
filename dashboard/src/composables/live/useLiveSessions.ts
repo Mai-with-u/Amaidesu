@@ -30,6 +30,10 @@ export function useLiveSessions() {
   /** 进行中的显式场次主键（来自 API 响应，不受侧边栏筛选影响——筛选只是视图） */
   const activeSessionId = ref<number | null>(null);
   const activeExplicitSession = computed(() => activeSessionId.value !== null);
+  /** 正在准备下播的场次主键（来自 API 响应；null = 没有场次处于准备下播） */
+  const wrapupActiveSessionId = ref<number | null>(null);
+  /** 是否处于准备下播：有场次正等主播自行收尾结束 */
+  const wrapupActive = computed(() => wrapupActiveSessionId.value !== null);
   /** 测试模式提示：实时模式下无任何进行中的显式场次，消息仅在内存中流转、不落库 */
   const showTestModeNotice = computed(
     () => sessionMode.value === 'live' && !activeExplicitSession.value,
@@ -76,6 +80,7 @@ export function useLiveSessions() {
       });
       sessions.value = response.data.items;
       activeSessionId.value = response.data.active_session_id;
+      wrapupActiveSessionId.value = response.data.wrapup_active_session_id;
     } catch {
       /* 场次面不可用时侧边栏保持空态，不阻断时间线 */
     }
@@ -113,6 +118,36 @@ export function useLiveSessions() {
     await loadSessions();
   }
 
+  /** 进入准备下播：主播自行收尾后自己结束场次；success=false 时 detail 可直接展示 */
+  async function startWrapup(): Promise<void> {
+    try {
+      const response = await liveSessionsApi.startWrapup();
+      if (response.data.success) {
+        ElMessage.success('已进入准备下播，等主播自行收尾');
+      } else {
+        ElMessage.warning(response.data.detail);
+      }
+    } catch (error) {
+      ElMessage.error(getApiErrorMessage(error, '进入准备下播失败'));
+    }
+    await loadSessions();
+  }
+
+  /** 取消准备下播，回到正常直播 */
+  async function cancelWrapup(): Promise<void> {
+    try {
+      const response = await liveSessionsApi.cancelWrapup();
+      if (response.data.success) {
+        ElMessage.success('已取消准备下播');
+      } else {
+        ElMessage.warning(response.data.detail);
+      }
+    } catch (error) {
+      ElMessage.error(getApiErrorMessage(error, '取消准备下播失败'));
+    }
+    await loadSessions();
+  }
+
   /** 历史场次 → 回看模式；进行中场次 → 实时模式 */
   function selectSession(item: LiveSessionItem): void {
     if (item.is_active) {
@@ -132,7 +167,12 @@ export function useLiveSessions() {
   watch(events, list => {
     for (let i = list.length - 1; i >= Math.max(0, list.length - 5); i -= 1) {
       const type = list[i].type;
-      if (type === 'live.started' || type === 'live.ended') {
+      if (
+        type === 'live.started' ||
+        type === 'live.ended' ||
+        type === 'live.wrapup.started' ||
+        type === 'live.wrapup.cancelled'
+      ) {
         void loadSessions();
         break;
       }
@@ -143,6 +183,8 @@ export function useLiveSessions() {
     sessions,
     activeSessionId,
     activeExplicitSession,
+    wrapupActiveSessionId,
+    wrapupActive,
     showTestModeNotice,
     sessionQuery,
     sessionSourceFilter,
@@ -157,6 +199,8 @@ export function useLiveSessions() {
     openStartStream,
     onStreamOpened,
     closeSession,
+    startWrapup,
+    cancelWrapup,
     selectSession,
     backToLive,
   };

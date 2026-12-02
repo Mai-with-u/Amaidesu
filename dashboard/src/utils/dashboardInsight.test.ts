@@ -127,6 +127,7 @@ describe('verdictOf 结论条状态机', () => {
       sessions: {
         items: [],
         active_session_id: 1,
+        wrapup_active_session_id: null,
         total: 1,
         max_settle_attempts: 3,
       } as VerdictInput['sessions'],
@@ -140,6 +141,7 @@ describe('verdictOf 结论条状态机', () => {
       sessions: {
         items: [],
         active_session_id: 1,
+        wrapup_active_session_id: null,
         total: 1,
         max_settle_attempts: 3,
       } as VerdictInput['sessions'],
@@ -194,6 +196,7 @@ describe('verdictOf 结论条状态机', () => {
       sessions: {
         items: [],
         active_session_id: 59,
+        wrapup_active_session_id: null,
         total: 1,
         max_settle_attempts: 3,
       } as VerdictInput['sessions'],

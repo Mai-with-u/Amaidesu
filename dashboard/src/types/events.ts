@@ -30,6 +30,10 @@ const EVENT = {
   // —— 直通：场次生命周期与发言 ——
   liveStarted: 'live.started',
   liveEnded: 'live.ended',
+  /** 进入准备下播：运营点了准备下播，主播自行收尾并结束场次 */
+  liveWrapupStarted: 'live.wrapup.started',
+  /** 取消准备下播：回到正常直播 */
+  liveWrapupCancelled: 'live.wrapup.cancelled',
   streamerSpeech: 'streamer.speech',
   rundownChanged: 'rundown.changed',
 
@@ -185,9 +189,14 @@ export function isGameFamilyEvent(type: WsMessageType): boolean {
   );
 }
 
-/** live 族谓词（场次生命周期两端点） */
+/** live 族谓词（场次生命周期两端点 + 准备下播进出） */
 export function isLiveFamilyEvent(type: WsMessageType): boolean {
-  return type === EVENT.liveStarted || type === EVENT.liveEnded;
+  return (
+    type === EVENT.liveStarted ||
+    type === EVENT.liveEnded ||
+    type === EVENT.liveWrapupStarted ||
+    type === EVENT.liveWrapupCancelled
+  );
 }
 
 /** core 族谓词（系统生命周期三点） */

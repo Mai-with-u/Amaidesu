@@ -543,6 +543,17 @@ describe('planner.verdict / streamer.stage / live 边界', () => {
     const ended = toEntry(evt('live.ended', { empty_discarded: true, reason: '无人观看' }));
     expect(ended).toMatchObject({ text: '场次结束', badge: '空场次已丢弃', note: '无人观看' });
   });
+
+  it('准备下播进出：边界条目只点动作名', () => {
+    expect(toEntry(evt('live.wrapup.started', { live_session_id: 7 }))).toMatchObject({
+      kind: 'boundary',
+      text: '准备下播',
+    });
+    expect(toEntry(evt('live.wrapup.cancelled', { live_session_id: 7 }))).toMatchObject({
+      kind: 'boundary',
+      text: '取消准备下播',
+    });
+  });
 });
 
 describe('rundown.changed / game.*', () => {

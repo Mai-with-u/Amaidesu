@@ -121,6 +121,7 @@ describe('配色与格式化', () => {
   it('触发原因映射封闭词表，未收录原样透出', () => {
     expect(triggerReasonLabel('batch_full')).toBe('弹幕攒满');
     expect(triggerReasonLabel('proactive:signoff')).toBe('主动·收播道别');
+    expect(triggerReasonLabel('proactive:wrapup')).toBe('主动·准备下播');
     expect(triggerReasonLabel('dashboard:debug_test')).toBe('调试·手动决策');
     expect(triggerReasonLabel('proactive:future_kind')).toBe('proactive:future_kind');
   });

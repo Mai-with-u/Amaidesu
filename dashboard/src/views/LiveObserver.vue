@@ -43,6 +43,11 @@
           <h2 class="sessions-title">场次</h2>
           <span class="grow" />
           <el-button type="primary" @click="openStartStream">开播</el-button>
+          <!-- 准备下播：主播自行收尾结束；下播是强制出口，始终保留可用 -->
+          <el-button v-if="!wrapupActive" :disabled="!activeExplicitSession" @click="startWrapup"
+            >准备下播</el-button
+          >
+          <el-button v-else @click="cancelWrapup">取消准备下播</el-button>
           <el-button :disabled="!activeExplicitSession" @click="closeSession">下播</el-button>
         </header>
         <div class="sessions-filters">
@@ -111,6 +116,10 @@
                 class="session-badge is-rehearsal"
                 title="彩排场：回顾只进彩排记忆线，不对外同步"
                 >{{ kindLabel(item.kind) }}</span
+              >
+              <!-- 进行中场次正等主播自行收尾结束 -->
+              <span v-if="item.is_active && wrapupActive" class="session-badge is-wrapup"
+                >准备下播中</span
               >
               <span class="session-badge" :class="`is-${item.source}`">{{
                 sourceLabel(item.source)
@@ -583,6 +592,9 @@ const {
   openStartStream,
   onStreamOpened,
   closeSession,
+  startWrapup,
+  cancelWrapup,
+  wrapupActive,
   selectSession,
   backToLive,
 } = useLiveSessions();
@@ -1567,6 +1579,11 @@ onMounted(() => {
 .session-badge.is-rehearsal {
   color: var(--text-placeholder);
   border-style: dashed;
+}
+/* 准备下播中：警示色（与危险色区分，主播仍可取消回到正常直播） */
+.session-badge.is-wrapup {
+  color: var(--color-warning);
+  border-color: var(--color-warning);
 }
 
 .session-meta {

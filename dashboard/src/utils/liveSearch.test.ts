@@ -410,6 +410,8 @@ describe('eventItemCategoryOf / eventTagLabel（服务端事件 → 分类与中
     ['streamer.stage', {}, 'system'],
     ['tts.utterance.started', {}, 'system'],
     ['live.started', {}, 'system'],
+    ['live.wrapup.started', {}, 'system'],
+    ['live.wrapup.cancelled', {}, 'system'],
     ['core.error', {}, 'system'],
     ['background.task.changed', {}, 'system'],
     ['unknown.event.name', {}, 'system'],
