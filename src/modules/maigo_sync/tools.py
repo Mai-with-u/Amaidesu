@@ -176,8 +176,9 @@ class MaiGOToolProvider(BaseToolProvider):
         """分发执行跨端结单、主动发群与查看副屏动态，全路径异常兜底不抛异常。"""
         args = invocation.arguments if isinstance(invocation.arguments, dict) else {}
         tool_name = invocation.tool_name
+        action_name = tool_name.removeprefix(f"{MAIGO_PROVIDER_NAME}_")
         try:
-            if tool_name == "update_note":
+            if action_name == "update_note":
                 raw_id = args.get("signal_id")
                 try:
                     sig_id = int(raw_id)  # type: ignore[arg-type]
@@ -195,7 +196,7 @@ class MaiGOToolProvider(BaseToolProvider):
                     return _fail_result(tool_name, str(res.get("error") or "更新跨端便条失败"), business=False)
                 return _ok_result(tool_name, res)
 
-            if tool_name == "post_to_group":
+            if action_name == "post_to_group":
                 content = str(args.get("content") or "").strip()
                 if not content:
                     return _fail_result(tool_name, "content 不能为空")
@@ -206,7 +207,7 @@ class MaiGOToolProvider(BaseToolProvider):
                     return _fail_result(tool_name, str(res.get("error") or "往副屏群聊发消息失败"), business=False)
                 return _ok_result(tool_name, res)
 
-            if tool_name == "check_messages":
+            if action_name == "check_messages":
                 res = await self._bridge.check_cross_branch_messages()
                 if not res.get("ok"):
                     return _fail_result(tool_name, str(res.get("error") or "查看副屏动态失败"), business=False)

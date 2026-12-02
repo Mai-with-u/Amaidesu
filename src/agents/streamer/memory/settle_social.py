@@ -84,6 +84,8 @@ _PLAYER_PREFIX = "玩家"
 # 单趟整词匹配玩家代号（"玩家1"不命中"玩家10"的前缀）
 _PLAYER_CODE_RE = re.compile(rf"{_PLAYER_PREFIX}(\d+)(?!\d)")
 _KIND_ORDER: Tuple[str, ...] = ("setting", "members", "sharing", "works", "her_role", "open_question")
+# 仅允许在无玩家游戏公屏时凭已证实游戏记录（记录#N）取代的社交事实类别
+_RECORD_SUPERSEDE_KINDS: Tuple[str, ...] = ("works", "setting")
 
 _KIND_LABELS: Dict[str, str] = {
     "setting": "环境形态",
@@ -136,7 +138,7 @@ class SocialMaterial:
     player_names: Dict[int, str] = field(default_factory=dict)
     # 给模型看过的现行事实（行号 → 行）
     facts: Dict[int, SocialFact] = field(default_factory=dict)
-    # 给模型看过的本场游戏记录（记录编号 → 游戏记录；仅用于取代既有 works 事实时的无游戏公屏作证核验）
+    # 给模型看过的本场游戏记录（记录编号 → 游戏记录；仅用于取代既有 works/setting 事实时的无游戏公屏作证核验）
     records_by_number: Dict[int, GameRecord] = field(default_factory=dict)
     # 没引游戏公屏的归纳行挂在哪：(游戏, 存档编号, 存档名)
     default_scope: Tuple[str, str, str] = ("", "", "")
@@ -412,9 +414,9 @@ def validate_social_output(data: Mapping[str, Any], material: SocialMaterial, *,
         verified = ""
         supersedes = _number(raw.get("supersedes"), _FACT_PREFIX)
         if is_record_ref:
-            # 仅针对 works 且正在取代有效现行条目的结案/进度更新场景，放行经核实的游戏记录作证，
-            # 避免自主完工/复活因无玩家游戏公屏复述而永远无法结案旧账
-            if kind != "works":
+            # 仅针对 works 或 setting 且正在取代有效现行条目的结案/变更场景，放行经核实的游戏记录作证，
+            # 避免自主完工/复活或 /sethome 换家等场景因无玩家游戏公屏复述而永远无法更新旧账
+            if kind not in _RECORD_SUPERSEDE_KINDS:
                 _miss(check, text, quote, "引的不是给出的玩家游戏公屏")
                 continue
             if raw.get("supersedes") not in (None, "") and supersedes is None:

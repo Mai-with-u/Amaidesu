@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import inspect
+import re
 from collections import deque
 from contextvars import ContextVar
 from datetime import datetime
@@ -4110,6 +4111,144 @@ class StreamerAgent(BaseAgent):
                 alias_map[name] = aliases
         return alias_map
 
+    @staticmethod
+    def _text_mentions_key_pos(key: str, text: str) -> int:
+        """返回玩家规范名/别名在文本中的首个命中偏移（无命中返回 -1）；纯 ASCII 走英文词边界，非 ASCII 走小写子串。"""
+        clean_key = (key or "").strip()
+        clean_text = text or ""
+        if not clean_key or not clean_text:
+            return -1
+        if clean_key.isascii():
+            match = re.search(
+                rf"(?<![A-Za-z0-9_]){re.escape(clean_key)}(?![A-Za-z0-9_])",
+                clean_text,
+                re.IGNORECASE,
+            )
+            return match.start() if match else -1
+        return clean_text.lower().find(clean_key.lower())
+
+    @staticmethod
+    def _extract_commentary_players(
+        summary: str,
+        about_player: str,
+        players_by_key: Mapping[str, Sequence[Any]],
+    ) -> Tuple[str, List[str], Dict[str, List[str]]]:
+        """从实况解说摘要与显式同伴名抽取涉及的唯一活跃游戏同伴列表及别名保护表。"""
+        clean_about = (about_player or "").strip()
+        mentioned_names: List[str] = []
+        name_aliases: Dict[str, List[str]] = {}
+        seen_names_lower: set[str] = set()
+        matched_canonical_lower: set[str] = set()
+
+        def _record(display_name: str, player_obj: Optional[Any]) -> None:
+            key = display_name.lower()
+            if key not in seen_names_lower:
+                seen_names_lower.add(key)
+                mentioned_names.append(display_name)
+            if player_obj is not None:
+                canonical = str(getattr(player_obj, "name", "") or "").strip()
+                if canonical:
+                    matched_canonical_lower.add(canonical.lower())
+                aliases = StreamerAgent._aliases_for_matched_player(display_name, player_obj)
+                if aliases:
+                    name_aliases[display_name] = aliases
+
+        if clean_about:
+            about_hits = players_by_key.get(clean_about.lower(), ())
+            _record(clean_about, about_hits[0] if len(about_hits) == 1 else None)
+
+        clean_summary = (summary or "").strip()
+        if clean_summary and players_by_key:
+            summary_matches: List[Tuple[int, str, Any]] = []
+            seen_candidate_canonicals: set[str] = set()
+            for key, group in players_by_key.items():
+                if len(group) != 1:
+                    continue
+                player_obj = group[0]
+                canonical = str(getattr(player_obj, "name", "") or "").strip()
+                if not canonical:
+                    continue
+                canonical_key = canonical.lower()
+                if canonical_key in matched_canonical_lower or canonical_key in seen_candidate_canonicals:
+                    continue
+                pos = StreamerAgent._text_mentions_key_pos(key, clean_summary)
+                if pos < 0:
+                    continue
+                seen_candidate_canonicals.add(canonical_key)
+                summary_matches.append((pos, canonical, player_obj))
+            summary_matches.sort(key=lambda item: (item[0], item[1].lower()))
+            for _pos, canonical, player_obj in summary_matches:
+                _record(canonical, player_obj)
+
+        effective_reply_to = clean_about or "、".join(mentioned_names)
+        return effective_reply_to, mentioned_names, name_aliases
+
+    @staticmethod
+    def _find_misattributed_players(
+        speech: str,
+        summary: str,
+        mentioned_names: Sequence[str],
+        name_aliases: Mapping[str, Sequence[str]],
+        players_by_key: Mapping[str, Sequence[Any]],
+    ) -> List[str]:
+        """检查台词是否遗漏了要点涉及的同伴，反而错叫成未出现在要点里的另一位活跃同伴。"""
+        clean_speech = (speech or "").strip()
+        if not clean_speech or not mentioned_names or not players_by_key:
+            return []
+        alias_lookup = {k.strip().lower(): tuple(v) for k, v in name_aliases.items() if k and v}
+        omitted_any = False
+        for target in mentioned_names:
+            target_clean = (target or "").strip()
+            if not target_clean:
+                continue
+            forms = (target_clean, *alias_lookup.get(target_clean.lower(), ()))
+            if not any(mentions_name(form, clean_speech) for form in forms):
+                omitted_any = True
+                break
+        if not omitted_any:
+            return []
+
+        expected_canonicals: set[str] = set()
+        expected_display: set[str] = set()
+        for target in mentioned_names:
+            t_low = (target or "").strip().lower()
+            if not t_low:
+                continue
+            expected_display.add(t_low)
+            for player_obj in players_by_key.get(t_low, ()):
+                canon = str(getattr(player_obj, "name", "") or "").strip().lower()
+                if canon:
+                    expected_canonicals.add(canon)
+        clean_summary = (summary or "").strip()
+        if clean_summary:
+            for key, group in players_by_key.items():
+                if len(group) == 1 and StreamerAgent._text_mentions_key_pos(key, clean_summary) >= 0:
+                    canon = str(getattr(group[0], "name", "") or "").strip().lower()
+                    if canon:
+                        expected_canonicals.add(canon)
+
+        misattributed: List[str] = []
+        seen_wrong: set[str] = set()
+        for key, group in players_by_key.items():
+            if len(group) != 1:
+                continue
+            player_obj = group[0]
+            canon = str(getattr(player_obj, "name", "") or "").strip()
+            canon_low = canon.lower()
+            if (
+                not canon
+                or canon_low in expected_canonicals
+                or canon_low in expected_display
+                or key in expected_display
+            ):
+                continue
+            if StreamerAgent._text_mentions_key_pos(key, clean_speech) < 0:
+                continue
+            if key not in seen_wrong:
+                seen_wrong.add(key)
+                misattributed.append(key)
+        return misattributed
+
     async def _resolve_enter_viewer_facts_and_aliases(
         self,
         entries: Sequence[Tuple[str, str]],
@@ -5800,8 +5939,11 @@ class StreamerAgent(BaseAgent):
                 emotion=emotion,
                 intensity=intensity,
             )
-            reply_to = (req.about_player or "").strip()
-            name_aliases = await self._lookup_player_aliases([reply_to]) if reply_to else {}
+            raw_reply_to = (req.about_player or "").strip()
+            players_by_key = await self._load_active_players_by_key()
+            reply_to, mentioned_names, name_aliases = self._extract_commentary_players(
+                summary, raw_reply_to, players_by_key
+            )
             recent_speeches = self._spoken_log.recent_texts(limit=8)
 
             # 净化盲人回复器输入面：只给本轮这一条干净解说要点 + 防复读最近口播（及必要的 reply_to），
@@ -5836,8 +5978,60 @@ class StreamerAgent(BaseAgent):
             if not raw_speech:
                 return CommentaryAck(accepted=True, spoken=False, reason="empty_speech")
 
+            misattributed = self._find_misattributed_players(
+                raw_speech, summary, mentioned_names, name_aliases, players_by_key
+            )
+            if misattributed:
+                self._logger.warning(
+                    f"实况解说台词疑发生人名张冠李戴（要点涉及 {mentioned_names}，台词误提 {misattributed}），"
+                    "隔绝近期口播上下文重调 Replyer 纠偏"
+                )
+                retry_plan = plan.model_copy(
+                    update={
+                        "reply_guidance": (
+                            f"{plan.reply_guidance}；注意准确叫出要点涉及的游戏同伴（{'、'.join(mentioned_names)}），"
+                            "不要套用近期别的同伴名称"
+                        )
+                    }
+                )
+                try:
+                    retry_generated = await self._replyer.generate(
+                        plan=retry_plan,
+                        batch=[],
+                        history=[],
+                        rundown=None,
+                        state_facts="",
+                        recent_speeches=(),
+                        reply_to=reply_to,
+                        speech_mode="play",
+                        commentary=True,
+                        **extra_generate_kwargs,
+                    )
+                except Exception as exc:  # noqa: BLE001 - 重试润色异常隔离，不反噬主控游戏循环
+                    self._logger.exception(f"实况解说张冠李戴重试调用 Replyer 异常: {exc}")
+                    return CommentaryAck(accepted=True, spoken=False, reason=f"replyer_error: {type(exc).__name__}")
+
+                if not bypass_debounce and self._death_epoch != entry_death_epoch:
+                    self._logger.info(f"实况解说重试润色期间角色已死亡，拦截死前过时台词不出口: {summary[:40]!r}")
+                    return CommentaryAck(accepted=True, spoken=False, reason="stale_before_death")
+
+                if not retry_generated or not isinstance(retry_generated, dict):
+                    return CommentaryAck(accepted=True, spoken=False, reason="replyer_empty_or_filtered")
+                generated = retry_generated
+                raw_speech = str(generated.get("speech") or "").strip()
+                if not raw_speech:
+                    return CommentaryAck(accepted=True, spoken=False, reason="empty_speech")
+                retry_misattributed = self._find_misattributed_players(
+                    raw_speech, summary, mentioned_names, name_aliases, players_by_key
+                )
+                if retry_misattributed:
+                    self._logger.warning(
+                        f"实况解说重试后仍将同伴称呼张冠李戴（期望 {mentioned_names}，误提 {retry_misattributed}），安全丢弃"
+                    )
+                    return CommentaryAck(accepted=True, spoken=False, reason="player_name_mismatch")
+
             # 外层极端长文熔断与敏感词兜底：与 Replyer 复用同一熔断口径，保护同伴称呼（含已登记别名）不被二次裁句误丢
-            required_names = [reply_to] if reply_to else []
+            required_names = list(mentioned_names)
             final_speech = self._guard_replyer_speech(
                 raw_speech,
                 reply_to=reply_to,

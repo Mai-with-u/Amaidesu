@@ -705,6 +705,16 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="template:memory_social_fact_system",
         required=("服务器或存档环境限制、工具使用边界", "共用设施操作惯例"),
     ),
+    PromptRule(
+        rule_id="social-fact-record-supersedes-setting",
+        incident="场次 85 复盘：角色在村庄重设家位顶掉旧家位，settle_social 此前只放行 works 引记录#N 而把 setting 取代拦截进 missed",
+        summary="更新或结案既有 works 或 setting 事实且本场无玩家游戏公屏提及时，可改引经核实的游戏记录作证。",
+        prompt="template:memory_social_fact_system",
+        required=(
+            "更新或结案既有的 works 或 setting 事实",
+            "取代既有 works 或 setting 且无玩家游戏公屏时可填有效游戏记录编号",
+        ),
+    ),
     # === amaidesu_planner_react（系统提示词里的通道分工） ===
     PromptRule(
         rule_id="planner-game-chat-vs-streamer-reply-channels",

@@ -499,6 +499,8 @@ def test_works_supersede_accepts_verified_game_record_and_rejects_invalid_uses()
     old_works = _fact(50, "works", updated_at_ms=1_000, updated_session_id=73)
     locked_works = _fact(51, "works", locked=1, updated_at_ms=1_000, updated_session_id=73)
     old_sharing = _fact(52, "sharing", updated_at_ms=1_000, updated_session_id=73)
+    old_setting = _fact(53, "setting", updated_at_ms=1_000, updated_session_id=73)
+    locked_setting = _fact(54, "setting", locked=1, updated_at_ms=1_000, updated_session_id=73)
     records = [
         GameRecord(
             number=14,
@@ -524,8 +526,16 @@ def test_works_supersede_accepts_verified_game_record_and_rejects_invalid_uses()
             text="别的游戏完成了建造",
             proves=True,
         ),
+        GameRecord(
+            number=17,
+            game="minecraft",
+            at_ms=2_300,
+            kind="命令",
+            text="命令已交给游戏执行，聊天栏随后出现命令反馈行：已设置家!",
+            proves=True,
+        ),
     ]
-    material = _material([old_works, locked_works, old_sharing], game_records=records)
+    material = _material([old_works, locked_works, old_sharing, old_setting, locked_setting], game_records=records)
 
     # 正例 1：通过 chat="记录#14" 结案旧 works #50
     ok_chat = validate_social_output(
@@ -569,8 +579,46 @@ def test_works_supersede_accepts_verified_game_record_and_rejects_invalid_uses()
     )
     assert ok_record.missed == [] and len(ok_record.facts) == 1 and ok_record.facts[0].supersedes_id == 50
 
-    # 反例表：新建 works、非 works、未做成记录、跨游戏、错引文、未知记录、锁定目标均拒收
+    # 正例 3：setting 取代既有 setting（如重设 /home 顶掉旧家位）同样允许引经核实的游戏记录作证
+    ok_setting = validate_social_output(
+        {
+            "facts": [
+                {
+                    "kind": "setting",
+                    "text": "已在村庄重设 /home 顶掉营地旧家位",
+                    "chat": "记录#17",
+                    "quote": "命令已交给游戏执行，聊天栏随后出现命令反馈行：已设置家!",
+                    "supersedes": 53,
+                }
+            ]
+        },
+        material,
+        live_session_id=75,
+    )
+    assert ok_setting.missed == [] and len(ok_setting.facts) == 1 and ok_setting.facts[0].supersedes_id == 53
+
+    # 反例表：新建 setting/works、非 works/setting（如 sharing）、未做成记录、跨游戏、错引文、未知记录、锁定目标均拒收
     bad_cases = [
+        (
+            {
+                "kind": "setting",
+                "text": "新建环境限制",
+                "chat": "记录#17",
+                "quote": "命令已交给游戏执行，聊天栏随后出现命令反馈行：已设置家!",
+                "supersedes": None,
+            },
+            "只有取代既有事实",
+        ),
+        (
+            {
+                "kind": "setting",
+                "text": "改人工锁环境",
+                "chat": "记录#17",
+                "quote": "命令已交给游戏执行，聊天栏随后出现命令反馈行：已设置家!",
+                "supersedes": 54,
+            },
+            "运营者定的",
+        ),
         (
             {
                 "kind": "works",

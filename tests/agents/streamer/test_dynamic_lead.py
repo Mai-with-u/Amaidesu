@@ -5665,3 +5665,138 @@ async def test_wrapup_freezes_new_lead_handover_on_periodic_sync(prompts: Any) -
     finally:
         await agent.stop()
         await bus.cleanup()
+
+
+async def test_game_commentary_infers_player_aliases_and_guards_misattribution(prompts: Any) -> None:
+    """about_player 为空但 summary 提到活跃游戏同伴时自动注入别名保护；台词张冠李戴时清近期口播重试，仍错则安全丢弃。"""
+    clock = _FakeClock()
+    bus = EventBus()
+    speech_events: List[StreamerSpeechPayload] = []
+
+    async def _capture_speech(_name: str, payload: StreamerSpeechPayload, _src: str) -> None:
+        speech_events.append(payload)
+
+    bus.on(CoreEvents.STREAMER_SPEECH, _capture_speech, model_class=StreamerSpeechPayload)
+
+    manager = AgentManager()
+    game = _FakeAutonomousGameAgent(ready=True)
+    manager.register(game)
+    await game.start()
+
+    class _TwoPlayersRepo:
+        async def list_players(self, *, limit: int = 200) -> List[GamePlayer]:
+            del limit
+            return [
+                GamePlayer(
+                    id=1,
+                    game=game.name,
+                    uuid="uuid-alpha",
+                    name="PlayerAlpha",
+                    names=["PlayerAlpha"],
+                    aliases=["阿法"],
+                    first_seen_ms=100,
+                    last_seen_ms=200,
+                ),
+                GamePlayer(
+                    id=2,
+                    game=game.name,
+                    uuid="uuid-beta",
+                    name="PlayerBeta",
+                    names=["PlayerBeta"],
+                    aliases=["乙宝"],
+                    first_seen_ms=100,
+                    last_seen_ms=250,
+                ),
+            ]
+
+    replyer_calls: List[Dict[str, Any]] = []
+    canned = iter(
+        [
+            # 1) 场景 A：about_player=""，summary 提到 PlayerAlpha -> 自动推断并接受别称「阿法」
+            {"speech": "刚看到阿法把铁砧搬进工坊啦", "llm_request_id": "req_infer_ok"},
+            # 2) 场景 B：summary 提到 PlayerAlpha，首稿错说成无关玩家乙宝，重调清空 recent_speeches 后改回阿法
+            {"speech": "刚才乙宝帮忙送来了好多原木", "llm_request_id": "req_misattr_1"},
+            {"speech": "刚才阿法帮忙送来了好多原木", "llm_request_id": "req_misattr_retry_ok"},
+            # 3) 场景 C：首稿与重试稿都错说成 PlayerBeta，安全丢弃不进 TTS
+            {"speech": "谢谢PlayerBeta今天帮着看家", "llm_request_id": "req_still_wrong_1"},
+            {"speech": "谢谢乙宝今天帮着看家", "llm_request_id": "req_still_wrong_2"},
+        ]
+    )
+
+    class _CapturingReplyer:
+        async def generate(self, **kwargs: Any) -> Dict[str, Any]:
+            replyer_calls.append(dict(kwargs))
+            return next(canned)
+
+    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
+    agent = make_streamer_agent(
+        {
+            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
+            "game_lead_commentary_min_interval_ms": 0,
+        },
+        prompt=prompts,
+        replyer=_CapturingReplyer(),
+        round_executor=FakeRoundExecutor(),
+        event_bus=bus,
+        lead_coordinator=lead_coord,
+        rundown_repo=_FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
+        game_player_repo=_TwoPlayersRepo(),
+        clock=clock,
+    )
+    manager.register(agent)
+    await agent.start()
+
+    try:
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=8501, kind="live", started_at_ms=clock()),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await agent.rundown_control("next", now_ms=clock())
+        assert lead_coord.is_game_lead is True
+
+        # 场景 A：自动推断 summary 中的 PlayerAlpha
+        ack1 = await lead_coord.submit_commentary(
+            game.name,
+            CommentaryRequest(game=game.name, summary="看到 PlayerAlpha 在工坊摆铁砧", mood="happy"),
+        )
+        await bus.wait_until_drained()
+        assert ack1.accepted is True and ack1.spoken is True
+        assert replyer_calls[0]["reply_to"] == "PlayerAlpha"
+        assert replyer_calls[0]["name_aliases"] == {"PlayerAlpha": ["阿法"]}
+
+        # 场景 B：首稿误喊成乙宝 -> 重调清空 recent_speeches 后纠正并播出
+        ack2 = await lead_coord.submit_commentary(
+            game.name,
+            CommentaryRequest(game=game.name, summary="PlayerAlpha 往仓库送来几组原木", mood="happy"),
+        )
+        await bus.wait_until_drained()
+        assert ack2.accepted is True and ack2.spoken is True
+        assert len(replyer_calls) == 3
+        assert len(replyer_calls[1]["recent_speeches"]) >= 1
+        assert replyer_calls[2]["recent_speeches"] == ()
+        assert "不要套用近期别的同伴名称" in replyer_calls[2]["plan"].reply_guidance
+        assert [e.text for e in speech_events] == [
+            "刚看到阿法把铁砧搬进工坊啦",
+            "刚才阿法帮忙送来了好多原木",
+        ]
+
+        # 场景 C：重试后仍错叫成 PlayerBeta/乙宝 -> player_name_mismatch 拦截丢弃
+        ack3 = await lead_coord.submit_commentary(
+            game.name,
+            CommentaryRequest(
+                game=game.name,
+                summary="阿法在村口帮忙站岗",
+                mood="happy",
+                about_player="PlayerAlpha",
+            ),
+        )
+        await bus.wait_until_drained()
+        assert ack3.accepted is True and ack3.spoken is False
+        assert ack3.reason == "player_name_mismatch"
+        assert len(replyer_calls) == 5
+        assert len(speech_events) == 2
+    finally:
+        await agent.stop()
+        await bus.cleanup()

@@ -112,19 +112,37 @@ def fold_request_message(ranges: Sequence[FoldRange], tokens: int, max_chars: in
 
 
 def parse_fold_calls(response: Response) -> FoldProposal:
-    """从整理请求的响应里取出折叠调用；其他工具调用一律丢弃并记下名字，参数不合形的段跳过。"""
+    """从整理请求的响应里取出折叠调用；其他工具调用丢弃并记名，严格参数出错或结构残缺整笔标错丢弃。"""
     proposal = FoldProposal()
     for call in response.tool_calls or []:
         if call.name != FOLD_TOOL:
             proposal.ignored.append(call.name)
             continue
-        folds = call.arguments.get("folds") if isinstance(call.arguments, dict) else None
-        for item in folds if isinstance(folds, list) else []:
+        if call.arguments_error:
+            proposal.error = f"折叠参数解析失败：{call.arguments_error}"
+            proposal.requests.clear()
+            return proposal
+        if not isinstance(call.arguments, dict):
+            proposal.error = "折叠调用参数不是对象"
+            proposal.requests.clear()
+            return proposal
+        folds = call.arguments.get("folds")
+        if not isinstance(folds, list):
+            proposal.error = "折叠调用缺少 folds 列表或类型错误"
+            proposal.requests.clear()
+            return proposal
+        for item in folds:
             if not isinstance(item, dict):
-                continue
+                proposal.error = "折叠调用 folds 列表中包含非对象项"
+                proposal.requests.clear()
+                return proposal
             start, end, summary = item.get("start"), item.get("end"), item.get("summary")
             if isinstance(start, str) and isinstance(end, str) and isinstance(summary, str):
                 proposal.requests.append(FoldRequest(start, end, summary))
+            else:
+                proposal.error = "折叠段落缺少 start/end/summary 字符串字段"
+                proposal.requests.clear()
+                return proposal
     return proposal
 
 
@@ -140,7 +158,7 @@ async def propose_folds(
 ) -> FoldProposal:
     """发一次与行动步同前缀的整理请求，返回模型给出的折叠（不改历史，由调用方择机套用）。"""
     request = [*history, fold_request_message(ranges, tokens, max_chars)]
-    response = await llm.generate(request, profile=profile, tools=tools)
+    response = await llm.generate(request, profile=profile, tools=tools, strict_tool_arguments=True)
     if not response.success:
         return FoldProposal(error=response.error or "整理请求失败")
     return parse_fold_calls(response)

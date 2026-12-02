@@ -33,6 +33,8 @@ from src.modules.maigo_sync import bridge as maigo_bridge_mod
 from src.modules.maigo_sync.backfill import StartupHistoryBackfiller
 from src.modules.maigo_sync.pending_log import CachedPromiseEntry, format_brief_extension
 from src.modules.storage.database import SQLiteDatabase
+from src.modules.tools.models import ToolInvocation
+from src.modules.tools.registry import ToolRegistry
 from src.modules.types.session_kind import SESSION_KIND_LIVE, SESSION_KIND_REHEARSAL
 
 
@@ -1857,3 +1859,65 @@ async def test_submit_checkin_cancelled_error_flushes_pending_log_immediately(tm
         assert replay_client.checkins[-1][1]["save_id"] == "save-cancel-1"
     finally:
         await replay_bridge.stop()
+
+
+async def test_maigo_tool_provider_dispatches_prefixed_names_through_tool_registry(tmp_path: Path) -> None:
+    """经过真实 ToolRegistry 注册并按 maigo_* 全名调用三个工具时，均正确路由而不报未知工具。"""
+    from src.modules.maigo_sync import MaiGOToolProvider
+
+    bus = EventBus()
+    client = StubMaiGOClient()
+    bridge = MaiGOBridge(
+        event_bus=bus,
+        client=client,
+        pending_log_path=tmp_path / "pending.jsonl",
+        sse_enabled=False,
+        retry_delays_ms=(),
+        clock_ms=lambda: 88_000,
+    )
+    bridge.setup()
+    try:
+        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=501, kind=SESSION_KIND_LIVE))
+        client.pending_signals = [
+            {
+                "id": 77,
+                "kind": "action",
+                "requester": "群友甲",
+                "content": "记得修一下门口轨道",
+                "status": "pending",
+                "reply_back": True,
+                "created_at_ms": 87_500,
+            }
+        ]
+        assert await bridge.flush_heartbeat() is True
+
+        registry = ToolRegistry()
+        registry.register_provider(MaiGOToolProvider(bridge, lead_agent_provider=lambda: "minecraft"))
+
+        chk_res = await registry.invoke(ToolInvocation(tool_name="maigo_check_messages", arguments={}))
+        assert chk_res.success is True
+        assert chk_res.tool_name == "maigo_check_messages"
+        assert "记得修一下门口轨道" in chk_res.content
+
+        post_res = await registry.invoke(
+            ToolInvocation(
+                tool_name="maigo_post_to_group",
+                arguments={"content": "轨道已经修通啦", "group": "核心群"},
+            )
+        )
+        assert post_res.success is True
+        assert post_res.tool_name == "maigo_post_to_group"
+        assert client.posted_signals[-1][1]["content"] == "轨道已经修通啦"
+
+        upd_res = await registry.invoke(
+            ToolInvocation(
+                tool_name="maigo_update_note",
+                arguments={"signal_id": 77, "status": "done", "result": "门口轨道已修好"},
+            )
+        )
+        assert upd_res.success is True
+        assert upd_res.tool_name == "maigo_update_note"
+        assert client.signal_patches[-1] == ("chk-101", 77, {"status": "done", "reply_note": "门口轨道已修好"})
+        assert bridge.open_live_signals() == []
+    finally:
+        await bridge.stop()
