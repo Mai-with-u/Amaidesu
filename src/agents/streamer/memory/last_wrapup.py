@@ -12,9 +12,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from src.agents.minecraft.delegation_book import (
+    LIVE_END_NOT_STARTED_TEXT,
+    LIVE_END_SHELVED_PROGRESS_MARK,
+)
 from src.agents.streamer.delegation_posture import (
     DelegationPosture,
     posture_of_delegation_record,
+    posture_of_task_status,
     was_queued,
 )
 from src.modules.logging import get_logger
@@ -35,6 +40,7 @@ __all__ = [
     "LAST_WRAPUP_MAX_DELEGATIONS",
     "OPENING_WRAPUP_MAX_WINDOWS",
     "UNSETTLED_PREVIOUS_NOTE",
+    "LastWrapupReader",
     "LastWrapupResult",
     "build_last_wrapup",
     "classify_ending_delegation",
@@ -78,8 +84,8 @@ def classify_ending_delegation(record: DelegationRecord) -> Optional[str]:
     """判定一条委派在上一场结束时是否处于"在做 / 待办 / 搁下"，返回给人看的状态词；已结单返回 None。
 
     覆盖三类账面落法：
-    1. 下播结算写成 ``cancelled``，终态摘要以 ``"下播自动收尾"`` 开头（含 D1 细分的"当时在做"
-       "待办，还没开工""待办，搁下了，做到：……"，以及旧版无括号的"下播自动收尾"）；
+    1. 下播结算写成 ``cancelled``：在做/待办的归类看 ``prior_status`` 字段（受理行记下的下播前状态），
+       搁下做到哪一句只在中文摘要里有，按 Minecraft 包下播收尾摘要的措辞读回；
     2. 进程异常中断收尾写成 ``interrupted``；
     3. 账面仍停在非终态（``accepted`` / ``running`` / ``waiting_for_decision`` / ``queued``）。
     """
@@ -94,14 +100,30 @@ def classify_ending_delegation(record: DelegationRecord) -> Optional[str]:
         if was_queued(record):
             return "待办"
         return "当时在做，被重启打断"
-    if status == "cancelled" and summary.startswith(_AUTO_CLOSE_PREFIX):
-        tail = summary[len(_AUTO_CLOSE_PREFIX) :].strip()
-        if (tail.startswith("（") and tail.endswith("）")) or (tail.startswith("(") and tail.endswith(")")):
-            inner = tail[1:-1].strip()
-            if inner:
-                return _clip(inner, _DELEGATION_CLIP_CHARS)
+    if status == "cancelled":
+        if not summary.startswith(_AUTO_CLOSE_PREFIX):
+            return None
+        inner = _auto_close_inner(summary)
+        if posture_of_task_status(record.prior_status) is DelegationPosture.QUEUED:
+            # 待办族（还没开工/搁下）按受理行的 prior_status 字段判定，不以摘要措辞为准
+            if inner.startswith(LIVE_END_SHELVED_PROGRESS_MARK):
+                progress = inner[len(LIVE_END_SHELVED_PROGRESS_MARK) :].strip()
+                return _clip(f"待办，搁下了，做到：{progress}", _DELEGATION_CLIP_CHARS)
+            if inner == LIVE_END_NOT_STARTED_TEXT:
+                return LIVE_END_NOT_STARTED_TEXT
+        elif inner:
+            # 在做/待定夺，以及无受理行的旧行（prior_status 判不出）：沿用摘要里写好的状态词
+            return _clip(inner, _DELEGATION_CLIP_CHARS)
         return "下播时未做完"
     return None
+
+
+def _auto_close_inner(summary: str) -> str:
+    """取下播自动收尾摘要括号里的状态词；旧版无括号格式返回空串。"""
+    tail = summary[len(_AUTO_CLOSE_PREFIX) :].strip()
+    if (tail.startswith("（") and tail.endswith("）")) or (tail.startswith("(") and tail.endswith(")")):
+        return tail[1:-1].strip()
+    return ""
 
 
 def _render_last_saves(spans: Sequence[GameSaveSpan], current_saves: Mapping[str, GameSave]) -> List[str]:
@@ -179,6 +201,104 @@ def _render_new_commitments(
     return lines, ids
 
 
+class LastWrapupReader:
+    """【上次收尾】读取器：构造时注入四份仓储，开播时按业务参数拼上一场的收尾实况。
+
+    某份仓储缺省时只省掉对应的收尾项（没注入聊天仓储就没有台词行）；各项读取失败
+    只跳过该项不挡整体。仓储在而方法缺会直接抛错，不做静默降级。
+    """
+
+    def __init__(
+        self,
+        *,
+        sessions_repo: "SessionRepo",
+        chat_repo: Optional["ChatRepo"] = None,
+        event_repo: Optional["EventRepo"] = None,
+        commitments_repo: Optional["CommitmentRepo"] = None,
+    ) -> None:
+        self._sessions_repo = sessions_repo
+        self._chat_repo = chat_repo
+        self._event_repo = event_repo
+        self._commitments_repo = commitments_repo
+
+    async def build(
+        self,
+        *,
+        kind: SessionKind = SESSION_KIND_LIVE,
+        min_session_ms: int = 0,
+        live_session_id: Optional[int] = None,
+        current_saves: Optional[Mapping[str, GameSave]] = None,
+    ) -> LastWrapupResult:
+        """用确定性账面数据拼出上一场的【上次收尾】；没有上一场或无内容时返回空结果。"""
+        try:
+            prev = await self._sessions_repo.latest_ended_session(
+                kind=kind,
+                min_duration_ms=min_session_ms,
+                exclude_session_id=live_session_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - 查不到上一场只省掉开场收尾块，不挡决策
+            logger.warning(f"查上一正式场失败（省略【上次收尾】）: {exc}", exc=exc)
+            return LastWrapupResult()
+        if prev is None:
+            return LastWrapupResult()
+
+        prev_id = int(prev.id)
+        settled = prev.settled_at_ms is not None
+        saves = dict(current_saves or {})
+        body: List[str] = []
+        if not settled:
+            body.append(UNSETTLED_PREVIOUS_NOTE)
+
+        if self._event_repo is not None:
+            try:
+                spans = await self._event_repo.list_session_save_spans(live_session_id=prev_id)
+                body.extend(_render_last_saves(spans, saves))
+            except Exception as exc:  # noqa: BLE001 - 单项读取失败不拖垮其余收尾项
+                logger.warning(f"读上一场 #{prev_id} 存档段失败（跳过存档行）: {exc}", exc=exc)
+            try:
+                delegations = await self._event_repo.list_session_delegations(live_session_id=prev_id)
+                body.extend(_render_ending_delegations(delegations))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"读上一场 #{prev_id} 委派账失败（跳过委派行）: {exc}", exc=exc)
+
+        if self._chat_repo is not None:
+            try:
+                speech = await self._chat_repo.list_session_speech_for_settle(live_session_id=prev_id)
+                delivered = [
+                    _clip(line.content, _SPEECH_CLIP_CHARS)
+                    for line in speech
+                    if line.dropped_at_ms is None and (line.content or "").strip()
+                ]
+                tail = delivered[-LAST_SPEECH_MAX_LINES:]
+                if tail:
+                    joined = " / ".join(f"「{item}」" for item in tail)
+                    body.append(f"- 上次收尾最后说的几句：{joined}")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"读上一场 #{prev_id} 最后几句台词失败（跳过台词行）: {exc}", exc=exc)
+
+        commitment_ids: List[int] = []
+        if settled and self._commitments_repo is not None:
+            try:
+                open_rows = await self._commitments_repo.list_commitments(statuses=["open"], limit=100)
+                promise_lines, commitment_ids = _render_new_commitments(
+                    open_rows, previous_session_id=prev_id, current_saves=saves
+                )
+                body.extend(promise_lines)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"读上一场 #{prev_id} 新承诺失败（跳过承诺行）: {exc}", exc=exc)
+
+        # 若上一场已整理且四项确定性账面全空（如空场），整段省略不刷空抬头
+        if settled and not body:
+            return LastWrapupResult(previous_session_id=prev_id, settled=True)
+
+        return LastWrapupResult(
+            text="\n".join([_WRAPUP_HEADER, *body]),
+            commitment_ids=tuple(commitment_ids),
+            previous_session_id=prev_id,
+            settled=settled,
+        )
+
+
 async def build_last_wrapup(
     *,
     sessions_repo: "SessionRepo",
@@ -191,70 +311,15 @@ async def build_last_wrapup(
     current_saves: Optional[Mapping[str, GameSave]] = None,
 ) -> LastWrapupResult:
     """用确定性账面数据拼出上一场的【上次收尾】；没有上一场或无内容时返回空结果。"""
-    try:
-        prev = await sessions_repo.latest_ended_session(
-            kind=kind,
-            min_duration_ms=min_session_ms,
-            exclude_session_id=live_session_id,
-        )
-    except Exception as exc:  # noqa: BLE001 - 查不到上一场只省掉开场收尾块，不挡决策
-        logger.warning(f"查上一正式场失败（省略【上次收尾】）: {exc}", exc=exc)
-        return LastWrapupResult()
-    if prev is None:
-        return LastWrapupResult()
-
-    prev_id = int(prev.id)
-    settled = prev.settled_at_ms is not None
-    saves = dict(current_saves or {})
-    body: List[str] = []
-    if not settled:
-        body.append(UNSETTLED_PREVIOUS_NOTE)
-
-    if event_repo is not None:
-        try:
-            spans = await event_repo.list_session_save_spans(live_session_id=prev_id)
-            body.extend(_render_last_saves(spans, saves))
-        except Exception as exc:  # noqa: BLE001 - 单项读取失败不拖垮其余收尾项
-            logger.warning(f"读上一场 #{prev_id} 存档段失败（跳过存档行）: {exc}", exc=exc)
-        try:
-            delegations = await event_repo.list_session_delegations(live_session_id=prev_id)
-            body.extend(_render_ending_delegations(delegations))
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(f"读上一场 #{prev_id} 委派账失败（跳过委派行）: {exc}", exc=exc)
-
-    if chat_repo is not None:
-        try:
-            speech = await chat_repo.list_session_speech_for_settle(live_session_id=prev_id)
-            delivered = [
-                _clip(line.content, _SPEECH_CLIP_CHARS)
-                for line in speech
-                if line.dropped_at_ms is None and (line.content or "").strip()
-            ]
-            tail = delivered[-LAST_SPEECH_MAX_LINES:]
-            if tail:
-                joined = " / ".join(f"「{item}」" for item in tail)
-                body.append(f"- 上次收尾最后说的几句：{joined}")
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(f"读上一场 #{prev_id} 最后几句台词失败（跳过台词行）: {exc}", exc=exc)
-
-    commitment_ids: List[int] = []
-    if settled and commitments_repo is not None:
-        try:
-            open_rows = await commitments_repo.list_commitments(statuses=["open"], limit=100)
-            promise_lines, commitment_ids = _render_new_commitments(
-                open_rows, previous_session_id=prev_id, current_saves=saves
-            )
-            body.extend(promise_lines)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(f"读上一场 #{prev_id} 新承诺失败（跳过承诺行）: {exc}", exc=exc)
-
-    # 若上一场已整理且四项确定性账面全空（如空场），整段省略不刷空抬头
-    if settled and not body:
-        return LastWrapupResult(previous_session_id=prev_id, settled=True)
-
-    return LastWrapupResult(
-        text="\n".join([_WRAPUP_HEADER, *body]),
-        commitment_ids=tuple(commitment_ids),
-        previous_session_id=prev_id,
-        settled=settled,
+    reader = LastWrapupReader(
+        sessions_repo=sessions_repo,
+        chat_repo=chat_repo,
+        event_repo=event_repo,
+        commitments_repo=commitments_repo,
+    )
+    return await reader.build(
+        kind=kind,
+        min_session_ms=min_session_ms,
+        live_session_id=live_session_id,
+        current_saves=current_saves,
     )

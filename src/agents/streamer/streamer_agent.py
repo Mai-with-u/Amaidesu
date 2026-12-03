@@ -131,7 +131,7 @@ from .memory.brief import build_brief
 from .memory.commitment_ttl import effective_mentioned_session_id, is_commitment_dormant
 from .memory.cues import MemoryCueProvider
 from .memory.index import MemoryIndexer
-from .memory.last_wrapup import OPENING_WRAPUP_MAX_WINDOWS, build_last_wrapup
+from .memory.last_wrapup import OPENING_WRAPUP_MAX_WINDOWS, LastWrapupReader
 from .memory.recall import SCOPE_THIS_STREAM, MemoryRecallService, RecallEntry, build_memory_recall_provider
 from .memory.render import render_commitment_number
 from .memory.search import MemorySearch
@@ -897,6 +897,16 @@ class StreamerAgent(BaseAgent):
                 llm_service=llm_manager,
                 prompt_manager=prompt_manager,
                 task_registry=task_registry,
+            )
+
+        # 开播【上次收尾】读取器：场次仓储在才装配；其余仓储缺省只省掉对应收尾项
+        self._last_wrapup_reader: Optional[LastWrapupReader] = None
+        if sessions_repo is not None:
+            self._last_wrapup_reader = LastWrapupReader(
+                sessions_repo=sessions_repo,
+                chat_repo=chat_repo,
+                event_repo=event_repo,
+                commitments_repo=commitments_repo,
             )
 
         # 记忆检索索引：后台补算全文（必开）与向量（配置了嵌入服务才开）；整理写完时叫醒补一轮。
@@ -3519,7 +3529,7 @@ class StreamerAgent(BaseAgent):
 
     async def _consume_opening_wrapup(self) -> Optional[Any]:
         """开播头两窗（且本场尚未受理任何委派）返回上一正式场的【上次收尾】；超出窗口或已委派后收闸。"""
-        if not self._opening_wrapup_active or self._sessions_repo is None:
+        if not self._opening_wrapup_active or self._last_wrapup_reader is None:
             return None
         if self._opening_wrapup_windows >= OPENING_WRAPUP_MAX_WINDOWS:
             self._opening_wrapup_active = False
@@ -3537,11 +3547,7 @@ class StreamerAgent(BaseAgent):
         self._opening_wrapup_windows += 1
         if self._opening_wrapup_windows >= OPENING_WRAPUP_MAX_WINDOWS:
             self._opening_wrapup_active = False
-        return await build_last_wrapup(
-            sessions_repo=self._sessions_repo,
-            chat_repo=self._chat_repo,
-            event_repo=self._event_repo,
-            commitments_repo=self._commitments_repo,
+        return await self._last_wrapup_reader.build(
             kind=self._current_session_kind(),
             min_session_ms=self.typed_config.memory_brief_min_session_ms,
             live_session_id=session_pk,

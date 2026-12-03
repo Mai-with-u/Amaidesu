@@ -69,6 +69,84 @@ def test_classify_ending_delegation_recognizes_d1_and_legacy_auto_close_states()
     assert classify_ending_delegation(cancelled_mid) is None
 
 
+def test_classify_ending_delegation_reads_prior_status_field_for_auto_close() -> None:
+    """下播自动收尾的在做/待办归类以受理行 prior_status 字段为准：三种收尾形态与旧口径输出逐一对齐。"""
+    base = {"live_session_id": 1, "task_id": "t1", "game": "minecraft", "initiator": PLANNER_CALL_SOURCE}
+
+    doing = DelegationRecord(**base, status="cancelled", prior_status="accepted", summary="下播自动收尾（当时在做）")
+    todo_new = DelegationRecord(
+        **base, status="cancelled", prior_status="queued", summary="下播自动收尾（待办，还没开工）"
+    )
+    todo_shelved = DelegationRecord(
+        **base, status="cancelled", prior_status="queued", summary="下播自动收尾（待办，搁下了，做到：挖好基坑）"
+    )
+
+    assert classify_ending_delegation(doing) == "当时在做"
+    assert classify_ending_delegation(todo_new) == "待办，还没开工"
+    assert classify_ending_delegation(todo_shelved) == "待办，搁下了，做到：挖好基坑"
+
+
+async def test_auto_close_states_classified_after_repo_roundtrip(store: SQLiteDatabase) -> None:
+    """受理行与下播自动收尾终态行经仓储配对读回后，三种收尾形态按 prior_status 字段判出、文本与旧口径一致。"""
+    s_prev = await store.sessions.insert_live_session(started_at_ms=_NOW - 7_200_000, kind="live")
+    await store.sessions.close_live_session(live_session_id=s_prev, ended_at_ms=_NOW - 3_600_000)
+    s_cur = await store.sessions.insert_live_session(started_at_ms=_NOW, kind="live")
+
+    rows = [
+        ("d_doing", "accepted", "把树场剩下四格补满橡树苗", "下播自动收尾（当时在做）"),
+        ("d_todo_new", "accepted", "在营地边开垦一块菜地", "下播自动收尾（待办，还没开工）"),
+        ("d_todo_shelved", "accepted", "挖通往山脊的隧道", "下播自动收尾（待办，搁下了，做到：挖好基坑）"),
+    ]
+    for offset, (task_id, kind, instruction, ending) in enumerate(rows):
+        await store.events.insert_delegation_event(
+            live_session_id=s_prev,
+            game="minecraft",
+            task_id=task_id,
+            kind=kind,
+            text=instruction,
+            timestamp_ms=_NOW - 6_000_000 + offset * 1_000,
+            initiator=PLANNER_CALL_SOURCE,
+        )
+        # 搁下的单在搁下时放回待办（账面落一条 queued 行），下播结算时它停在排队
+        if task_id == "d_todo_shelved":
+            await store.events.insert_delegation_event(
+                live_session_id=s_prev,
+                game="minecraft",
+                task_id=task_id,
+                kind="queued",
+                text=instruction,
+                timestamp_ms=_NOW - 5_000_000,
+                initiator=PLANNER_CALL_SOURCE,
+            )
+        await store.events.insert_delegation_event(
+            live_session_id=s_prev,
+            game="minecraft",
+            task_id=task_id,
+            kind="cancelled",
+            text=ending,
+            timestamp_ms=_NOW - 3_600_000,
+            initiator=PLANNER_CALL_SOURCE,
+        )
+
+    records = await store.events.list_session_delegations(live_session_id=s_prev)
+    by_task = {record.task_id: record for record in records}
+    assert classify_ending_delegation(by_task["d_doing"]) == "当时在做"
+    assert classify_ending_delegation(by_task["d_todo_new"]) == "待办，还没开工"
+    assert classify_ending_delegation(by_task["d_todo_shelved"]) == "待办，搁下了，做到：挖好基坑"
+
+    res = await build_last_wrapup(
+        sessions_repo=store.sessions,
+        chat_repo=store.chat,
+        event_repo=store.events,
+        commitments_repo=store.commitments,
+        min_session_ms=_MIN_MS,
+        live_session_id=s_cur,
+    )
+    assert "下播时未完的游戏活（minecraft·当时在做）：把树场剩下四格补满橡树苗" in res.text
+    assert "下播时未完的游戏活（minecraft·待办，还没开工）：在营地边开垦一块菜地" in res.text
+    assert "下播时未完的游戏活（minecraft·待办，搁下了，做到：挖好基坑）：挖通往山脊的隧道" in res.text
+
+
 async def test_unsettled_previous_session_builds_deterministic_wrapup_and_skips_short_session(
     store: SQLiteDatabase,
 ) -> None:

@@ -25,9 +25,17 @@ from src.modules.agents.delegation_board import SHELVED_AT_KEY, SHELVED_PROGRESS
 from src.modules.logging import get_logger
 from src.modules.tools.tasks import REPLY_NOTE_AT_KEY, REPLY_NOTE_KEY
 
-__all__ = ["DelegationBook"]
+__all__ = [
+    "DelegationBook",
+    "LIVE_END_NOT_STARTED_TEXT",
+    "LIVE_END_SHELVED_PROGRESS_MARK",
+]
 
 logger = get_logger("MinecraftDelegationBook")
+
+# 下播自动收尾摘要里待办两种形态的措辞；主播包开播【上次收尾】按同一措辞读回搁下进展（跨包共享的纯常量）
+LIVE_END_SHELVED_PROGRESS_MARK = "待办，搁下了，做到："
+LIVE_END_NOT_STARTED_TEXT = "待办，还没开工"
 
 
 def _live_end_summary(record: Any) -> str:
@@ -37,8 +45,8 @@ def _live_end_summary(record: Any) -> str:
     if status == "queued":
         if int(snapshot.get(SHELVED_AT_KEY) or 0) > 0:
             progress = str(snapshot.get(SHELVED_PROGRESS_KEY) or "").strip() or "未记进展"
-            return f"下播自动收尾（待办，搁下了，做到：{progress}）"
-        return "下播自动收尾（待办，还没开工）"
+            return f"下播自动收尾（{LIVE_END_SHELVED_PROGRESS_MARK}{progress}）"
+        return f"下播自动收尾（{LIVE_END_NOT_STARTED_TEXT}）"
     return "下播自动收尾（当时在做）"
 
 
