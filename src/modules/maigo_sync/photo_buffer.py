@@ -12,12 +12,12 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
+from src.modules.agents.photo_sink import DEFAULT_TTL_MS, format_photo_id
 from src.modules.utils.time_utils import now_ms
 
-__all__ = ["SharedPhotoBuffer", "StashedPhoto", "sniff_image_mime"]
+__all__ = ["DEFAULT_TTL_MS", "SharedPhotoBuffer", "StashedPhoto", "format_photo_id", "sniff_image_mime"]
 
 _DEFAULT_MAX_ITEMS = 5
-_DEFAULT_TTL_MS = 300_000  # 5 分钟有效期，过期自动失效防发错旧图
 _DEFAULT_MAX_BYTES = 4 * 1024 * 1024  # 4 MiB 安全上限
 
 
@@ -50,7 +50,7 @@ class SharedPhotoBuffer:
         self,
         *,
         max_items: int = _DEFAULT_MAX_ITEMS,
-        ttl_ms: int = _DEFAULT_TTL_MS,
+        ttl_ms: int = DEFAULT_TTL_MS,
         max_bytes: int = _DEFAULT_MAX_BYTES,
         clock_ms: Callable[[], int] = now_ms,
     ) -> None:
@@ -93,7 +93,7 @@ class SharedPhotoBuffer:
                     return existing.photo_id
 
         self._seq += 1
-        photo_id = f"photo_{self._seq}"
+        photo_id = format_photo_id(self._seq)
         entry = StashedPhoto(
             photo_id=photo_id,
             image_bytes=bytes(image_bytes),

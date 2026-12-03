@@ -14,6 +14,7 @@ from typing import Callable, ClassVar, Iterable, List, Optional
 
 from src.modules.logging import get_logger
 from src.modules.maigo_sync.bridge import MaiGOBridge
+from src.modules.maigo_sync.photo_buffer import format_photo_id
 from src.modules.tools.models import ToolExecutionResult, ToolInvocation, ToolSpec
 from src.modules.tools.provider import BaseToolProvider
 
@@ -58,7 +59,7 @@ _UPDATE_NOTE_SPEC = ToolSpec(
             },
             "photo_id": {
                 "type": "string",
-                "description": "可选：刚用 maicraft:photograph 或无标注拍图获得的短编号（如 photo_1），附带把这张干净游戏截图发回原群",
+                "description": f"可选：刚用 maicraft:photograph 或无标注拍图获得的短编号（如 {format_photo_id(1)}），附带把这张干净游戏截图发回原群",
             },
         },
         "required": ["signal_id", "status"],
@@ -86,7 +87,7 @@ _POST_TO_GROUP_SPEC = ToolSpec(
             },
             "photo_id": {
                 "type": "string",
-                "description": "可选：刚拍好且确认构图满意的干净截图短编号（如 photo_1，来自 maicraft:photograph 或 unlabeled=true 的画面）",
+                "description": f"可选：刚拍好且确认构图满意的干净截图短编号（如 {format_photo_id(1)}，来自 maicraft:photograph 或 unlabeled=true 的画面）",
             },
         },
         "required": ["content"],

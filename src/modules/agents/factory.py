@@ -183,7 +183,7 @@ def instantiate_agent(
             minecraft_kwargs["lead_coordinator"] = deps.lead_coordinator
         if _accepts_init_kwarg(MinecraftAgent, "embedding_setup"):
             minecraft_kwargs["embedding_setup"] = deps.embedding_setup
-        # 将 MaiGOBridge 的干净截图缓存池按鸭子类型透传给 MinecraftAgent；未启用 [maigo_sync] 时自然为 None
+        # 将 MaiGOBridge 的干净截图缓存池（PhotoSink 协议的桥上属性）透传给 MinecraftAgent；未启用 [maigo_sync] 时自然为 None
         if _accepts_init_kwarg(MinecraftAgent, "photo_buffer"):
             minecraft_kwargs["photo_buffer"] = getattr(deps.maigo_bridge, "photo_buffer", None)
         return MinecraftAgent(**minecraft_kwargs)

@@ -169,6 +169,7 @@ from src.agents.minecraft.world_identity import WorldChange, WorldIdentity, worl
 from src.modules.agents.base import AgentState, BaseAgent
 from src.modules.agents.delegation_text import is_chat_prompt
 from src.modules.agents.lead import LeadCoordinator, LeadHandoverContext
+from src.modules.agents.photo_sink import DEFAULT_TTL_MS, PhotoSink
 from src.modules.context import (
     BackgroundCheckpoint,
     ContextFolds,
@@ -250,6 +251,8 @@ DELIVERY_REMINDER_WHILE_WAITING = (
 )
 # 活跃任务旁听游戏公屏通知的短时间去重窗（毫秒）：仅抑制几秒内的重复回声，超时或换新任务后允许玩家再喊同一指令
 _CHAT_NOTICE_DEDUP_WINDOW_MS = 5_000
+# 跨端晒图池的截图有效期（分钟，源自 PhotoSink 协议常量）：观察回执与提示词文案引用同一来源
+_PHOTO_TTL_MINUTES = DEFAULT_TTL_MS // 60_000
 # 非死亡服务器系统提示的去重节流窗口（秒）：首次立即入队，同前缀/同内容在窗口内合并计数，避免插件刷屏撑爆上下文
 _SYSTEM_CHAT_THROTTLE_WINDOW_S = 15.0
 _SYSTEM_CHAT_PREFIX_LEN = 40
@@ -646,7 +649,7 @@ class MinecraftAgent(BaseAgent):
         learned_skill_repo: Optional[Any] = None,
         embedding_setup: Optional[Any] = None,
         lead_coordinator: Optional[LeadCoordinator] = None,
-        photo_buffer: Optional[Any] = None,
+        photo_buffer: Optional[PhotoSink] = None,
         lead_idle_wakeup_s: float = _LEAD_IDLE_WAKEUP_S,
         lead_max_empty_turns: int = _LEAD_MAX_EMPTY_TURNS,
         lead_llm_failure_threshold: int = _LEAD_LLM_FAILURE_THRESHOLD,
@@ -929,7 +932,7 @@ class MinecraftAgent(BaseAgent):
         )
         self._picture_reader = LlmVisionTextReader(llm_manager=llm_manager)
         # 与 MaiGO 跨端工具共享的近期干净截图缓存池（可选；未启用 [maigo_sync] 时为 None）
-        self._photo_buffer: Optional[Any] = photo_buffer
+        self._photo_buffer: Optional[PhotoSink] = photo_buffer
         # 已完成拍后预览吸收的 photograph 落盘路径，防止 execute/goal/events 多路重复挂图或重复调视觉模型
         self._seen_photograph_paths: Deque[str] = deque(maxlen=16)
         # 相邻两次推理请求的历史只该在尾部追加；集中整理与开新任务之外的改写记告警
@@ -3400,7 +3403,7 @@ class MinecraftAgent(BaseAgent):
                 observation["photo_id"] = photo_id
                 _append_observation_note(
                     observation,
-                    f"这张干净无标注截图已缓存为 {photo_id}（5 分钟有效）；如需分享到副屏 QQ 群，"
+                    f"这张干净无标注截图已缓存为 {photo_id}（{_PHOTO_TTL_MINUTES} 分钟有效）；如需分享到副屏 QQ 群，"
                     f'可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note。',
                 )
         if is_visual_caller(self._llm, MINECRAFT_PROFILE):
@@ -3431,11 +3434,10 @@ class MinecraftAgent(BaseAgent):
         saved_path: str = "",
     ) -> Optional[str]:
         """将干净无标注的游戏截图写入共享缓存池并返回短编号 ``photo_N``；未接入跨端池时返回 None。"""
-        stash_fn = getattr(self._photo_buffer, "stash", None)
-        if not callable(stash_fn):
+        if self._photo_buffer is None:
             return None
         try:
-            photo_id = stash_fn(
+            photo_id = self._photo_buffer.stash(
                 image_bytes,
                 mime_type=mime_type,
                 summary=summary,
@@ -3499,7 +3501,7 @@ class MinecraftAgent(BaseAgent):
                 parts.append(f"[照片自检画面] {desc}")
         if photo_id:
             parts.append(
-                f"[可发群照片 {photo_id}] 已缓存这张干净截图（5 分钟有效）；先看清刚拍出的画面，"
+                f"[可发群照片 {photo_id}] 已缓存这张干净截图（{_PHOTO_TTL_MINUTES} 分钟有效）；先看清刚拍出的画面，"
                 f'构图满意且想分享给副屏 QQ 群时，可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note。'
             )
         return "\n".join(parts)
@@ -3617,7 +3619,7 @@ class MinecraftAgent(BaseAgent):
                 if photo_id:
                     _append_observation_note(
                         observation,
-                        f'这张干净截图已缓存为 {photo_id}（5 分钟有效）；构图满意可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note 发给群友。',
+                        f'这张干净截图已缓存为 {photo_id}（{_PHOTO_TTL_MINUTES} 分钟有效）；构图满意可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note 发给群友。',
                     )
                 return
             if _mutates_known_places(run.ability, arguments):
@@ -3657,7 +3659,7 @@ class MinecraftAgent(BaseAgent):
                 if photo_id:
                     _append_observation_note(
                         observation,
-                        f'这张干净截图已缓存为 {photo_id}（5 分钟有效）；构图满意可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note 发给群友。',
+                        f'这张干净截图已缓存为 {photo_id}（{_PHOTO_TTL_MINUTES} 分钟有效）；构图满意可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note 发给群友。',
                     )
             return
         if not self._goals.tracking(run.goal_id) and arguments.get("operation") == "resume":

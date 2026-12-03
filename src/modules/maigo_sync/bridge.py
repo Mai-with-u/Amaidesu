@@ -32,7 +32,7 @@ from src.modules.maigo_sync.pending_log import (
     format_brief_extension,
     format_exc as _format_exc,
 )
-from src.modules.maigo_sync.photo_buffer import SharedPhotoBuffer
+from src.modules.maigo_sync.photo_buffer import DEFAULT_TTL_MS, SharedPhotoBuffer
 from src.modules.maigo_sync.sync_log import CheckinSentLog, ReceivedItemLog
 from src.modules.storage.models.talk_card import TalkCard
 from src.modules.types.session_kind import SESSION_KIND_REHEARSAL
@@ -767,7 +767,7 @@ class MaiGOBridge:
                 if recent
                 else "当前缓存池里没有有效截图，请先调用 maicraft:photograph 拍一张再发"
             )
-            return None, f"找不到编号为 {cleaned} 的截图（可能已超过 5 分钟过期）；{hint}"
+            return None, f"找不到编号为 {cleaned} 的截图（可能已超过 {DEFAULT_TTL_MS // 60_000} 分钟过期）；{hint}"
         try:
             uploaded = await self._client.upload_media(stashed.image_bytes, mime_type=stashed.mime_type)
         except Exception as exc:  # noqa: BLE001 - 上传失败明确回报调用方，绝不静默丢图
