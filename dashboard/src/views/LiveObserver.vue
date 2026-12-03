@@ -41,14 +41,23 @@
       <aside class="sessions" aria-label="直播场次">
         <header class="sessions-head">
           <h2 class="sessions-title">场次</h2>
-          <span class="grow" />
-          <el-button type="primary" @click="openStartStream">开播</el-button>
-          <!-- 准备下播：主播自行收尾结束；下播是强制出口，始终保留可用 -->
-          <el-button v-if="!wrapupActive" :disabled="!activeExplicitSession" @click="startWrapup"
-            >准备下播</el-button
-          >
-          <el-button v-else @click="cancelWrapup">取消准备下播</el-button>
-          <el-button :disabled="!activeExplicitSession" @click="closeSession">下播</el-button>
+          <!-- 场次生命周期动作组：开播 / 准备下播 / 下播。按钮组独立成块，
+               侧栏放不下时整组换行，不挤压标题、不被侧栏裁掉 -->
+          <div class="sessions-actions">
+            <el-button type="primary" size="small" @click="openStartStream">开播</el-button>
+            <!-- 准备下播：主播自行收尾结束；下播是强制出口，始终保留可用 -->
+            <el-button
+              v-if="!wrapupActive"
+              size="small"
+              :disabled="!activeExplicitSession"
+              @click="startWrapup"
+              >准备下播</el-button
+            >
+            <el-button v-else size="small" @click="cancelWrapup">取消准备下播</el-button>
+            <el-button size="small" :disabled="!activeExplicitSession" @click="closeSession"
+              >下播</el-button
+            >
+          </div>
         </header>
         <div class="sessions-filters">
           <!-- 搜索单独一行：标题关键字最常改，占满整行不必挤在下拉框边上 -->
@@ -1420,14 +1429,38 @@ onMounted(() => {
   gap: var(--spacing-xs);
   padding: 10px var(--spacing-sm);
   border-bottom: 1px solid var(--border-color-light);
+  flex-wrap: wrap;
 }
 
+/* 标题不参与压缩：侧栏放不下时让动作组换行，也不把"场次"两字压成竖排 */
 .sessions-title {
   margin: 0;
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 1.2px;
   color: var(--text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 场次生命周期动作组：三个按钮作为一组整体换行，避免被侧栏裁掉 */
+.sessions-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.sessions-actions .el-button {
+  flex-shrink: 0;
+}
+
+/* 按钮间距由动作组的 gap 统一控制：Element Plus 默认给相邻按钮加 12px 外边距，
+   与 gap 叠加会把整组撑到超出侧栏 */
+.sessions-actions .el-button + .el-button {
+  margin-left: 0;
 }
 
 /* 筛选区：搜索独占一行，两个下拉框并排一行 */
