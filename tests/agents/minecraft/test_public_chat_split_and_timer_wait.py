@@ -8,11 +8,13 @@ from typing import Any, Dict, List
 import pytest
 
 from src.agents.minecraft.agent import (
+    _extract_public_chat_messages_from_goal,
+    _public_chat_length_note,
+)
+from src.agents.minecraft.public_chat_split import (
     PUBLIC_CHAT_MAX_CHUNKS,
     PUBLIC_CHAT_SOFT_LENGTH_LIMIT,
     PUBLIC_CHAT_SPLIT_THRESHOLD,
-    _extract_public_chat_messages_from_goal,
-    _public_chat_length_note,
     split_public_chat_message,
 )
 from src.agents.minecraft.maicraft import goal_run_of
