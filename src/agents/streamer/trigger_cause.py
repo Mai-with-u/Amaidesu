@@ -13,16 +13,19 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
-from typing import Dict
+from typing import Dict, Optional
 
 __all__ = [
     "NO_INPUT_PROACTIVE_KINDS",
     "PROACTIVE_KINDS",
+    "ROUND_TRIGGER_CAUSE",
     "TriggerCause",
     "TriggerKind",
     "TriggerSource",
+    "TriggerWrapupPhase",
     "cause_for_batch_flush",
 ]
 
@@ -106,12 +109,26 @@ _BATCH_FLUSH_KINDS: Dict[str, TriggerKind] = {
 }
 
 
+class TriggerWrapupPhase(str, Enum):
+    """准备下播轮的相位（进入轮 / 取消轮）。
+
+    两段情境共用触发种类 :attr:`TriggerKind.WRAPUP`（对外原因串同为
+    ``proactive:wrapup``，进出不可区分），相位只用于 Agent 与 Planner
+    区分本轮是进入收尾还是恢复直播。
+    """
+
+    STARTED = "started"  # live.wrapup.started 触发的进入收尾轮
+    CANCELLED = "cancelled"  # live.wrapup.cancelled 触发的恢复直播轮
+
+
 @dataclass(frozen=True)
 class TriggerCause:
     """一次决策轮的触发原因（kind × source 的不可变值对象）。"""
 
     kind: TriggerKind
     source: TriggerSource = TriggerSource.TICK
+    # 准备下播轮的相位；仅 kind 为 WRAPUP 时有值，其余触发种类一律 None
+    wrapup_phase: Optional[TriggerWrapupPhase] = None
 
     def to_reason_string(self, *, proactive: bool) -> str:
         """派生对外观测字符串（``planner.decision.trigger_reason`` 等字段的原格式）。
@@ -137,3 +154,9 @@ def cause_for_batch_flush(reason: str) -> TriggerCause:
     if kind is None:
         raise ValueError(f"未知的批次刷新触发原因: {reason!r}（合法值：{sorted(_BATCH_FLUSH_KINDS)}）")
     return TriggerCause(kind=kind)
+
+
+# 本轮决策回合的触发原因（执行一轮的开头设上、跑完复位）。放在本模块而非宿主 Agent：
+# Planner 读本轮相位（wrapup_phase）也要用它，同包内互引会绕成环；并发轮次各在自己的
+# 任务上下文里，互相看不见对方的值
+ROUND_TRIGGER_CAUSE: ContextVar[Optional[TriggerCause]] = ContextVar("streamer_round_trigger_cause", default=None)

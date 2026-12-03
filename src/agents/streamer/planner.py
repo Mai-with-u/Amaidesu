@@ -102,7 +102,13 @@ from src.modules.tools.models import ToolCallAttachment, ToolInvocation
 
 from .room_state import RoomState
 from .thinking_stream import ThinkingStreamContext
-from .trigger_cause import NO_INPUT_PROACTIVE_KINDS, TriggerCause, TriggerKind
+from .trigger_cause import (
+    NO_INPUT_PROACTIVE_KINDS,
+    ROUND_TRIGGER_CAUSE,
+    TriggerCause,
+    TriggerKind,
+    TriggerWrapupPhase,
+)
 
 __all__ = ["Planner", "RoundOutcome"]
 
@@ -378,9 +384,10 @@ class PlannerEnv:
     working_note_provider: Optional[Callable[[], str]] = None
     # 动态主从：查询当前处于自主主控态的游戏 Agent 注册名（主播主控态返回 None）
     game_lead_agent_provider: Optional[Callable[[], Optional[str]]] = None
-    # 准备下播状态（"started"=进入且仍在准备下播中 / "cancelled"=本轮为取消轮 / ""=不在准备下播）。
-    # 触发轮由宿主经上下文变量给出本轮相位，常规轮返回持续状态；None = 能力缺席，参考段不注入
-    wrapup_state_provider: Optional[Callable[[], str]] = None
+    # 准备下播持续状态（当前是否正处于准备下播中，事实源在场次管理器，宿主透传）。
+    # 触发轮的相位（进入/取消）不经这里——Planner 直接读 ROUND_TRIGGER_CAUSE 的
+    # wrapup_phase 字段；None = 能力缺席，常规轮的持续提示不注入
+    wrapup_active_provider: Optional[Callable[[], bool]] = None
 
 
 def _supports_kwarg(fn: Any, kwarg_name: str) -> bool:
@@ -623,7 +630,7 @@ class Planner:
         self._proactive_silent_provider = env.proactive_silent_provider if env else None
         self._working_note_provider = env.working_note_provider if env else None
         self._game_lead_agent_provider = env.game_lead_agent_provider if env else None
-        self._wrapup_state_provider = env.wrapup_state_provider if env else None
+        self._wrapup_active_provider = env.wrapup_active_provider if env else None
 
         # 本回合线索称呼（每回合在 plan() 入口重算）
         self._memory_labels: Dict[int, str] = {}
@@ -1331,15 +1338,22 @@ class Planner:
             self.logger.warning(f"查询当前游戏主控状态失败（按主播主控处理）: {exc}", exc=True)
             return None
 
-    def _read_wrapup_state(self) -> str:
-        """读取当前准备下播状态（"started" / "cancelled" / ""）；未装配或查询失败返回空串（不注入）。"""
-        if self._wrapup_state_provider is None:
-            return ""
+    def _read_wrapup_active(self) -> bool:
+        """读取当前是否处于准备下播中；未装配或查询失败按不在收尾（本回合不注入持续提示）。"""
+        if self._wrapup_active_provider is None:
+            return False
         try:
-            return str(self._wrapup_state_provider() or "")
+            return bool(self._wrapup_active_provider())
         except Exception as exc:  # noqa: BLE001 - 状态读取失败时本回合不注入，不挡决策
             self.logger.warning(f"读取准备下播状态失败（本回合不注入）: {exc}", exc=True)
-            return ""
+            return False
+
+    def _round_wrapup_phase(self) -> Optional[TriggerWrapupPhase]:
+        """读取本轮的准备下播相位（仅准备下播触发轮有值，常规轮返回 None）。"""
+        cause = ROUND_TRIGGER_CAUSE.get()
+        if cause is None:
+            return None
+        return cause.wrapup_phase
 
     def _has_delegable_game(self) -> bool:
         """是否存在能接收委派的游戏工具面（游戏自主主控态下返回 False，不走委派路径）。"""
@@ -1479,11 +1493,11 @@ class Planner:
         ctx = ctx or RoundContext()
         signoff_window = trigger_cause is not None and trigger_cause.kind is TriggerKind.SIGNOFF
         resume_window = trigger_cause is not None and trigger_cause.kind is TriggerKind.RESUME
-        wrapup_trigger_window = trigger_cause is not None and trigger_cause.kind is TriggerKind.WRAPUP
+        wrapup_phase = self._round_wrapup_phase()
         idle_fallback_window = trigger_cause is not None and trigger_cause.kind is TriggerKind.GAME_LEAD_IDLE_FALLBACK
-        wrapup_state = self._read_wrapup_state()
+        wrapup_active = self._read_wrapup_active()
         lines: List[str] = []
-        if forced and not (signoff_window or resume_window or wrapup_trigger_window):
+        if forced and not (signoff_window or resume_window or wrapup_phase is not None):
             # signoff / resume / wrapup 是流程自身触发的收尾轮、接回轮与准备下播轮，
             # 不是观众付费或点名的强制回应情境，不按 forced_situation 措辞标注
             lines.append(forced_situation(batch))
@@ -1498,16 +1512,16 @@ class Planner:
                 "——告诉观众信号回来了、接着刚才的内容继续；不要重新自我介绍或重新开场，"
                 "也不必对中断过度道歉，按对话历史里刚才聊到的地方顺下去。"
             )
-        elif wrapup_state == "started" and wrapup_trigger_window:
+        elif wrapup_phase is TriggerWrapupPhase.STARTED:
             # 准备下播进入轮：收尾方式与节奏由她自行安排，收完时用结束工具收场
             lines.append(
                 "【情境】运营已发起准备下播，本场进入收尾阶段：收尾的方式与节奏由你自行决定，"
                 "做完该做的收尾后，调用 streamer_end_session 结束本场。场次要等这一轮的话都说"
                 "出口之后才真正结束，所以收场的话和结束调用可以放在同一轮。"
             )
-        elif wrapup_state == "cancelled":
+        elif wrapup_phase is TriggerWrapupPhase.CANCELLED:
             lines.append("【情境】刚才的准备下播已取消，直播继续：按此前的节奏正常推进即可。")
-        elif wrapup_state == "started":
+        elif wrapup_active:
             # 准备下播期间的常规回合：持续提醒她本场正在收尾（跨多轮的持续事实）
             lines.append(
                 "【准备下播】本场正处于准备下播阶段：运营已发起收尾，由你自行安排收尾，"

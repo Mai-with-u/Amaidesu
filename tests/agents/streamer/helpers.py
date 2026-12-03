@@ -120,11 +120,19 @@ class ActiveSessionStub:
 
     主播 Agent 用 ``active_pk`` 把备忘录落进本场、回忆时排除本场；历史读取与后台心跳
     走 ``resolve_pk``。测试直接改 ``active_pk`` 模拟开播与结账。
+    ``wrapup_active_pk`` 同理是准备下播状态的只读镜像（``None`` 即不在收尾），
+    主播 Agent 的收尾门禁（结束工具可见性、交权冻结、收场落地校验）都读它。
     """
 
-    def __init__(self, active_pk: Optional[int] = None, active_kind: str = "live") -> None:
+    def __init__(
+        self,
+        active_pk: Optional[int] = None,
+        active_kind: str = "live",
+        wrapup_active_pk: Optional[int] = None,
+    ) -> None:
         self.active_pk = active_pk
         self.active_kind = active_kind
+        self.wrapup_active_pk = wrapup_active_pk
 
     async def resolve_pk(self) -> Optional[int]:
         return self.active_pk

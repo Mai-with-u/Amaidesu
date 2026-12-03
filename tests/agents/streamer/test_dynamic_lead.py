@@ -5533,6 +5533,9 @@ async def test_wrapup_forwards_notice_and_freezes_new_lead_handover(prompts: Any
 
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
     round_exec = FakeRoundExecutor(result={"speech": "好，收尾开始"})
+    # 准备下播状态的只读镜像（事实源在 LiveSessionManager，本用例不经它发事件，
+    # 由 _wrapup 助手按事件语义同步改镜像）
+    session_mgr = ActiveSessionStub(active_pk=1, wrapup_active_pk=None)
     agent = make_streamer_agent(
         {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "lead_mode": "dynamic"},
         prompt=prompts,
@@ -5541,13 +5544,15 @@ async def test_wrapup_forwards_notice_and_freezes_new_lead_handover(prompts: Any
         round_executor=round_exec,
         lead_coordinator=lead_coord,
         clock=clock,
+        session_manager=session_mgr,
     )
     manager.register(agent)
     await agent.start()
 
     async def _wrapup(action: str) -> None:
         # 直接驱动主播侧回调：事件由 LiveSessionManager 发（其状态位已有独立测试），
-        # 本用例只关心主播 Agent 收到事件后的镜像状态与协调器联动
+        # 本用例只关心主播 Agent 收到事件后的门禁与协调器联动；镜像随事件语义同步
+        session_mgr.wrapup_active_pk = 1
         await agent._on_wrapup_started(
             "live.wrapup.started", WrapupStatePayload(live_session_id=1, action=action), "test"
         )
@@ -5578,6 +5583,7 @@ async def test_wrapup_forwards_notice_and_freezes_new_lead_handover(prompts: Any
 
         # 取消准备下播：此刻主播主控，取消通知无主控游戏可投（返回 False 不投递）；
         # 恢复正常评估后重新交权
+        session_mgr.wrapup_active_pk = None
         await agent._on_wrapup_cancelled(
             "live.wrapup.cancelled", WrapupStatePayload(live_session_id=1, action="cancelled"), "test"
         )
@@ -5591,6 +5597,7 @@ async def test_wrapup_forwards_notice_and_freezes_new_lead_handover(prompts: Any
         await _wrapup("started")
         await bus.wait_until_drained()
         assert game.wrapup_notices == [False, False]
+        session_mgr.wrapup_active_pk = None
         await agent._on_wrapup_cancelled(
             "live.wrapup.cancelled", WrapupStatePayload(live_session_id=1, action="cancelled"), "test"
         )
@@ -5616,6 +5623,9 @@ async def test_wrapup_freezes_new_lead_handover_on_periodic_sync(prompts: Any) -
 
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
     round_exec = FakeRoundExecutor(result={"speech": "好，收尾开始"})
+    # 准备下播状态的只读镜像（事实源在 LiveSessionManager，本用例不经它发事件，
+    # 直接按事件语义改镜像）
+    session_mgr = ActiveSessionStub(active_pk=1, wrapup_active_pk=None)
     agent = make_streamer_agent(
         {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "lead_mode": "dynamic"},
         prompt=prompts,
@@ -5624,6 +5634,7 @@ async def test_wrapup_freezes_new_lead_handover_on_periodic_sync(prompts: Any) -
         round_executor=round_exec,
         lead_coordinator=lead_coord,
         clock=clock,
+        session_manager=session_mgr,
     )
     manager.register(agent)
     await agent.start()
@@ -5640,6 +5651,7 @@ async def test_wrapup_freezes_new_lead_handover_on_periodic_sync(prompts: Any) -
         enters_after_handover = len(game.enter_contexts)
 
         # 进入准备下播后回到主播主控：此刻流程单在游玩段、游戏就绪，巡检本该重新交权
+        session_mgr.wrapup_active_pk = 1
         await agent._on_wrapup_started(
             "live.wrapup.started", WrapupStatePayload(live_session_id=1, action="started"), "test"
         )
@@ -5654,6 +5666,7 @@ async def test_wrapup_freezes_new_lead_handover_on_periodic_sync(prompts: Any) -
         assert len(game.enter_contexts) == enters_after_handover
 
         # 取消准备下播后巡检恢复交权
+        session_mgr.wrapup_active_pk = None
         await agent._on_wrapup_cancelled(
             "live.wrapup.cancelled", WrapupStatePayload(live_session_id=1, action="cancelled"), "test"
         )

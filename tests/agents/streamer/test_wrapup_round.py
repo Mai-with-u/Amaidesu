@@ -18,6 +18,7 @@ import pytest
 
 from src.agents.streamer.planner import RoundOutcome
 from src.agents.streamer.streamer_agent import StreamerAgent
+from src.agents.streamer.trigger_cause import TriggerCause, TriggerKind, TriggerSource, TriggerWrapupPhase
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.live import LiveEndedPayload
@@ -228,3 +229,79 @@ async def test_live_ended_in_wrapup_skips_signoff_round(store: SQLiteDatabase) -
         await bus.cleanup()
 
     planner.plan.assert_not_awaited(), "in_wrapup=True 不跑道别轮"
+
+
+async def test_end_request_is_round_scoped_concurrent_regular_round_cannot_consume(
+    wrapup_stack: _WrapupStack,
+) -> None:
+    """结束请求是轮内私有的回归测试：收尾轮登记结束请求后，在飞并发的常规轮完成
+    不得消费它结束场次；只有登记它的收尾轮自己的轮尾消费。
+
+    旧实现把结束请求记在实例属性上：收尾轮的工具回调置位后，若并发常规轮先跑完
+    轮尾，会抢先把请求消费掉——常规轮收场触发结束、收尾句反被作废。改轮内上下文
+    变量后，常规轮读到的恒为 False。
+    """
+    stack = wrapup_stack
+    # 收尾轮停在第二个决策步（已登记结束请求、尚未跑完轮尾），闸门攥在测试手里
+    gate = asyncio.Event()
+    wrapup_end_step = _planner_step(_end_session_call())
+    wrapup_reply_step: Any = (_planner_step(_reply_call(topic="收尾的话", guidance="说收尾的话")), gate)
+    regular_step = _planner_step(_reply_call(topic="常规回合", guidance="接着聊"))
+    planner_queue: List[Any] = [wrapup_end_step, wrapup_reply_step]
+    llm = MagicMock()
+
+    async def _generate(*args: Any, **kwargs: Any) -> Response:
+        if kwargs.get("profile") != "planner":
+            return Response(success=True, content=FAREWELL)
+        if not planner_queue:
+            raise AssertionError("Planner 被调用的次数超出预置步骤数")
+        step = planner_queue.pop(0)
+        if isinstance(step, tuple):
+            await step[1].wait()
+            return step[0]
+        return step
+
+    llm.generate = AsyncMock(side_effect=_generate)
+    agent = await _started_agent(stack, llm)
+    try:
+        await stack.manager.open_session(kind="live", title="准备下播")
+        await wait_until(agent.is_live_active, what="开播回调跑完")
+
+        ok, _ = await stack.manager.start_wrapup()
+        assert ok is True
+        # 进入轮给普通发言步骤
+        planner_queue.insert(0, _planner_step(_reply_call(topic="进入收尾", guidance="说收尾的话")))
+        await asyncio.wait_for(stack.decided.wait(), timeout=10)
+        stack.decided.clear()
+
+        # 收尾轮在后台任务里跑：先调结束工具登记请求，再卡在闸门前
+        wrapup_round = asyncio.create_task(
+            agent._execute_round(
+                [],
+                forced=True,
+                trigger_cause=TriggerCause(
+                    kind=TriggerKind.WRAPUP,
+                    source=TriggerSource.LIVE_WRAPUP,
+                    wrapup_phase=TriggerWrapupPhase.STARTED,
+                ),
+                proactive=True,
+            )
+        )
+        await wait_until(lambda: len(planner_queue) == 0, what="收尾轮已登记结束请求并停在闸门前")
+        # 并发的常规轮完整跑完：不得消费收尾轮登记的结束请求
+        planner_queue.append(regular_step)
+        await agent.debug_test_decision(batch=[{"nickname": "阿杰", "text": "还播多久呀"}])
+        assert stack.manager.active_pk is not None, "常规轮完成不得结束场次"
+        assert stack.ended == [], "常规轮完成不得触发 live.ended"
+
+        gate.set()
+        await asyncio.wait_for(wrapup_round, timeout=10)
+        await wait_until(lambda: stack.manager.active_pk is None, what="收尾轮自己的轮尾消费请求结束场次")
+        await wait_until(lambda: len(stack.ended) == 1, what="live.ended 送达")
+    finally:
+        gate.set()
+        await agent.stop()
+
+    ended = stack.ended[0]
+    assert ended.in_wrapup is True
+    assert ended.reason == "主播收尾后结束"

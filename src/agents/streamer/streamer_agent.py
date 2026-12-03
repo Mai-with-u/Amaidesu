@@ -176,7 +176,14 @@ from .talk.profile import PersonaProfile, load_persona_profile
 from .talk.speech_mode import SpeechMode, resolve_speech_mode
 from .talk.workbench import TalkWorkbench
 from .timeline import StreamerTimeline
-from .trigger_cause import TriggerCause, TriggerKind, TriggerSource, cause_for_batch_flush
+from .trigger_cause import (
+    ROUND_TRIGGER_CAUSE,
+    TriggerCause,
+    TriggerKind,
+    TriggerSource,
+    TriggerWrapupPhase,
+    cause_for_batch_flush,
+)
 from .tools.memory_correct import MemoryCorrectionToolProvider, build_memory_correct_tool_spec
 from .tools.reply_tool import ReplyToolProvider, coerce_emotion
 from .tools.social_fact import SocialFactToolProvider, build_social_fact_tool_spec
@@ -296,17 +303,18 @@ _CLOSING_SESSION: ContextVar[Optional[ClosingSession]] = ContextVar("streamer_cl
 # 道别那一轮能开口。与 _CLOSING_SESSION 同理放在上下文变量里，并发的轮次各看各的
 _ROUND_LIVE_EPOCH: ContextVar[Optional[int]] = ContextVar("streamer_round_live_epoch", default=None)
 
-# 本轮决策回合的触发原因（_execute_round 开头设上、跑完复位）：供话头工作台在窗口渲染与发言收尾中
-# 识别游戏待定夺唤醒、收播道别或断线续播，并发轮次各自隔离
-_ROUND_TRIGGER_CAUSE: ContextVar[Optional[TriggerCause]] = ContextVar("streamer_round_trigger_cause", default=None)
+# 本轮决策回合的触发原因（ROUND_TRIGGER_CAUSE 定义与词表同在 trigger_cause 模块；
+# _execute_round 开头设上、跑完复位）：供话头工作台在窗口渲染、发言收尾与 Planner
+# 相位读取中识别游戏待定夺唤醒、收播道别、断线续播或准备下播相位，并发轮次各自隔离
 
 # 本轮弹幕批里的观众昵称（_execute_round 开头设上、跑完复位）：供出声前欢迎去重识别本轮正在回复的观众，
 # 避免对刚被欢迎后发弹幕寒暄的观众正常回礼时被误剥首句
 _ROUND_BATCH_NAMES: ContextVar[Tuple[str, ...]] = ContextVar("streamer_round_batch_names", default=())
 
-# 准备下播触发轮的相位（"started"=进入轮 / "cancelled"=取消轮；_execute_round 开头设上、跑完复位）。
-# 只有准备下播那一轮的调用链看得见，供情境文案区分进入与取消；常规轮次读到 None，按持续状态注入
-_ROUND_WRAPUP_PHASE: ContextVar[Optional[str]] = ContextVar("streamer_round_wrapup_phase", default=None)
+# 结束工具登记的"本轮收场后结束"请求（轮内私有：_execute_round 开头清零、轮尾消费后随 token
+# 复位）。结束工具的回调在本轮自己的任务上下文里执行，只有发起那一轮的轮尾读得到——并发的
+# 常规轮次读不到，不会抢在收尾轮之前消费（实例属性形态曾有这个跨轮竞态）
+_ROUND_WRAPUP_END_REQUESTED: ContextVar[bool] = ContextVar("streamer_round_wrapup_end_requested", default=False)
 
 
 def _chat_speaker(payload: GameChatPayload) -> str:
@@ -588,11 +596,6 @@ class StreamerAgent(BaseAgent):
         # 开播【上次收尾】注入闸门：新开场置位，头两窗或本场第一件委派受理后自动收闸
         self._opening_wrapup_active: bool = False
         self._opening_wrapup_windows: int = 0
-        # 准备下播进行位：live.wrapup.started 置位 / live.wrapup.cancelled 与 live.ended 复位。
-        # 事实源在场次管理器，这里只是订阅侧镜像（注入情境文案、门禁交权、放行结束工具）
-        self._wrapup_in_progress: bool = False
-        # 结束工具登记的"本轮收场后结束"请求：本轮台词派发与补记完成后由 _execute_round 消费
-        self._wrapup_end_requested: bool = False
         # 聊天仓储：开播日志统计"上一场播出了几句台词"用（None 时日志省略句数）
         self._chat_repo = chat_repo
         # 付费史标注器：查本批观众在付费三表有无记录（观众仓储 + 聊天仓储都在才装）
@@ -709,7 +712,7 @@ class StreamerAgent(BaseAgent):
             # start 期才构造，经工厂化解生命周期错位）；live_frame 关闭时画面依赖缺席
             planner_env = PlannerEnv(
                 reply_provider_factory=lambda: self._reply_provider,
-                wrapup_state_provider=self._wrapup_state_for_planner,
+                wrapup_active_provider=self._is_wrapup_in_progress,
                 elapsed_live_provider=self._rundown_coord.get_elapsed_live_ms,
                 brief_provider=lambda: self._memory_brief_text,
                 brief_ids_provider=lambda: self._memory_brief_ids,
@@ -1426,7 +1429,7 @@ class StreamerAgent(BaseAgent):
             # streamer_end_session：只在准备下播中对主播可见（可见名单 list_tools 现算），
             # 执行体二次校验状态，登记"本轮收场后结束"请求
             self._end_session_tool_provider = EndSessionToolProvider(
-                wrapup_active_provider=lambda: self._wrapup_in_progress,
+                wrapup_active_provider=self._is_wrapup_in_progress,
                 on_end_requested=self._request_wrapup_end,
             )
             self.register_tool_provider(self._end_session_tool_provider, registry=self._tool_registry)
@@ -1656,9 +1659,6 @@ class StreamerAgent(BaseAgent):
             # 断线续播是同一场接回，不作为新开场重复灌上一场收尾
             self._opening_wrapup_active = not resumed
             self._opening_wrapup_windows = 0
-            # 新场开播：上一场残留的准备下播镜像清零（事实源在开新场顶替旧场时已清）
-            self._wrapup_in_progress = False
-            self._wrapup_end_requested = False
             # 上一场的下播回调还在收尾（道别那一轮在等模型）时，内存里这份备忘录是上一场的
             # 工作笔记（每次写入都已落进上一场的场次行），不是开播前写下的：当场清掉、不带进
             # 新场次。放在第一个 await 之前，新场次的第一轮决策开窗时读到的已经是空备忘录
@@ -2085,16 +2085,20 @@ class StreamerAgent(BaseAgent):
         self._resume_chat_replay.clear()
         return text
 
-    def _wrapup_state_for_planner(self) -> str:
-        """给 Planner 的准备下播状态查询：触发轮返回本轮相位，常规轮返回持续状态。"""
-        phase = _ROUND_WRAPUP_PHASE.get()
-        if phase is not None:
-            return phase
-        return "started" if self._wrapup_in_progress else ""
+    def _is_wrapup_in_progress(self) -> bool:
+        """当前是否处于准备下播中（事实源在场次管理器的 ``wrapup_active_pk``）。
+
+        场次管理器未装配（未接事件源的手工装配场景）一律视为不在收尾；
+        ``wrapup_active_pk`` 不是整数即未进入收尾。
+        """
+        if self._session_manager is None:
+            return False
+        pk = getattr(self._session_manager, "wrapup_active_pk", None)
+        return isinstance(pk, int)
 
     def _request_wrapup_end(self) -> None:
-        """结束工具回调：登记"本轮收场后结束"请求（真正的结束在本轮收场时执行）。"""
-        self._wrapup_end_requested = True
+        """结束工具回调：登记"本轮收场后结束"请求（轮内私有，真正的结束在本轮收场时执行）。"""
+        _ROUND_WRAPUP_END_REQUESTED.set(True)
 
     def _refresh_end_session_tool_visibility(self) -> None:
         """准备下播状态变更后刷新 streamer_end_session 的可见名单（进出工具面）。
@@ -2116,10 +2120,8 @@ class StreamerAgent(BaseAgent):
         payload: WrapupStatePayload,
         source: str,
     ) -> None:
-        """live.wrapup.started 回调：镜像状态位、通知主控游戏，触发一轮进入收尾的强制决策。"""
+        """live.wrapup.started 回调：刷新结束工具可见名单、通知主控游戏，触发一轮进入收尾的强制决策。"""
         del event_name, source
-        self._wrapup_in_progress = True
-        self._wrapup_end_requested = False
         self._refresh_end_session_tool_visibility()
         # 游戏自主主控态下经协调器给当前主控游戏发收尾通知；主播主控态不发
         # （她用既有委派通道自己安排游戏收尾）
@@ -2132,7 +2134,11 @@ class StreamerAgent(BaseAgent):
         await self._execute_round(
             [],
             forced=True,
-            trigger_cause=TriggerCause(kind=TriggerKind.WRAPUP, source=TriggerSource.LIVE_WRAPUP),
+            trigger_cause=TriggerCause(
+                kind=TriggerKind.WRAPUP,
+                source=TriggerSource.LIVE_WRAPUP,
+                wrapup_phase=TriggerWrapupPhase.STARTED,
+            ),
             proactive=True,
         )
 
@@ -2142,10 +2148,8 @@ class StreamerAgent(BaseAgent):
         payload: WrapupStatePayload,
         source: str,
     ) -> None:
-        """live.wrapup.cancelled 回调：清状态位、通知主控游戏，触发一轮恢复直播的强制决策。"""
+        """live.wrapup.cancelled 回调：刷新结束工具可见名单、通知主控游戏，触发一轮恢复直播的强制决策。"""
         del event_name, source
-        self._wrapup_in_progress = False
-        self._wrapup_end_requested = False
         self._refresh_end_session_tool_visibility()
         if self._lead_coordinator is not None and self._lead_hooks_bound:
             delivered = self._lead_coordinator.publish_wrapup_notice(cancelled=True)
@@ -2156,7 +2160,11 @@ class StreamerAgent(BaseAgent):
         await self._execute_round(
             [],
             forced=True,
-            trigger_cause=TriggerCause(kind=TriggerKind.WRAPUP, source=TriggerSource.LIVE_WRAPUP),
+            trigger_cause=TriggerCause(
+                kind=TriggerKind.WRAPUP,
+                source=TriggerSource.LIVE_WRAPUP,
+                wrapup_phase=TriggerWrapupPhase.CANCELLED,
+            ),
             proactive=True,
         )
 
@@ -2170,9 +2178,7 @@ class StreamerAgent(BaseAgent):
         del event_name, source
         self._live_active = False
         self._opening_wrapup_active = False
-        # 准备下播随场次结束一并清零（事实源已清，这里同步镜像）；悬挂的结束请求作废
-        self._wrapup_in_progress = False
-        self._wrapup_end_requested = False
+        # 准备下播随场次结束已由事实源（场次管理器）清零，这里刷新结束工具可见名单即可
         self._refresh_end_session_tool_visibility()
         self._reset_commentary_state()
         self._last_silence_nudge_ms = None
@@ -2571,7 +2577,7 @@ class StreamerAgent(BaseAgent):
             if rendered and not has_viewer_batch:
                 self._talk_workbench.consume_interrupted_tail()
             return rendered
-        cause = _ROUND_TRIGGER_CAUSE.get()
+        cause = ROUND_TRIGGER_CAUSE.get()
         if cause is not None and cause.kind in (TriggerKind.SIGNOFF, TriggerKind.RESUME):
             return ""
         # 边玩边说档：当前若有待定夺信号、由游戏急事触发本轮或账本内已有待入账突发遭遇事件，立即清空余温
@@ -2614,7 +2620,7 @@ class StreamerAgent(BaseAgent):
                 self._talk_workbench.start_card(card.id, card.title)
                 used_card = True
         if self._current_speech_mode() != "talk":
-            cause = _ROUND_TRIGGER_CAUSE.get()
+            cause = ROUND_TRIGGER_CAUSE.get()
             if cause is not None and cause.kind in (TriggerKind.SIGNOFF, TriggerKind.RESUME):
                 return
             # 边玩边说档回应观众弹幕或付费留言（排除对游戏内玩家的回应）且未声明收尾时，启动或刷新 1 拍短余温；
@@ -5247,13 +5253,11 @@ class StreamerAgent(BaseAgent):
         # 道别轮不记：它就是下播后那唯一一句
         is_signoff = trigger_cause.kind is TriggerKind.SIGNOFF
         live_token = _ROUND_LIVE_EPOCH.set(self._session_epoch if self._live_active and not is_signoff else None)
-        cause_token = _ROUND_TRIGGER_CAUSE.set(trigger_cause)
-        # 准备下播触发轮记下相位（进入/取消），供情境文案区分两段不同的收尾情境；
-        # 常规轮次设 None，Planner 按持续状态注入提示行
-        wrapup_phase: Optional[str] = None
-        if trigger_cause.kind is TriggerKind.WRAPUP:
-            wrapup_phase = "started" if self._wrapup_in_progress else "cancelled"
-        phase_token = _ROUND_WRAPUP_PHASE.set(wrapup_phase)
+        cause_token = ROUND_TRIGGER_CAUSE.set(trigger_cause)
+        # 结束请求登记位先清零：只有本轮自己的结束工具回调能置位，轮尾也只由本轮消费
+        # （见 _ROUND_WRAPUP_END_REQUESTED）；准备下播触发轮的相位（进入/取消）在
+        # trigger_cause.wrapup_phase 上，Planner 经 ROUND_TRIGGER_CAUSE 读
+        end_token = _ROUND_WRAPUP_END_REQUESTED.set(False)
         # 提取本轮弹幕批里的观众昵称（跳过进房通知 enter，避免已欢迎观众重连进房消息放宽回礼弱词判定），
         # 供出声前欢迎去重保护对观众弹幕的正常回礼首句
         batch_names = tuple(
@@ -5281,16 +5285,16 @@ class StreamerAgent(BaseAgent):
             await self._scope.remember_round(
                 batch, speech=result.get("speech"), batch_persisted=batch_persisted, scope_pk=scope_pk
             )
+            # 本轮台词派发与补记都完成后才登记结束请求的读取：结束工具只登记、不立即结束，
+            # 否则同一步并列说的那句台词会按"开窗时的场次已下播"作废
+            wrapup_end_requested = _ROUND_WRAPUP_END_REQUESTED.get()
         finally:
-            _ROUND_WRAPUP_PHASE.reset(phase_token)
+            _ROUND_WRAPUP_END_REQUESTED.reset(end_token)
             _ROUND_BATCH_NAMES.reset(batch_names_token)
-            _ROUND_TRIGGER_CAUSE.reset(cause_token)
+            ROUND_TRIGGER_CAUSE.reset(cause_token)
             _ROUND_LIVE_EPOCH.reset(live_token)
             _CLOSING_SESSION.reset(token)
-        # 本轮台词派发与补记都完成后才处理结束请求：结束工具只登记、不立即结束，
-        # 否则同一步并列说的那句台词会按"开窗时的场次已下播"作废
-        if self._wrapup_end_requested:
-            self._wrapup_end_requested = False
+        if wrapup_end_requested:
             await self._finish_wrapup_end()
         return result
 
@@ -5299,7 +5303,7 @@ class StreamerAgent(BaseAgent):
         if self._session_manager is None:
             self._logger.warning("主播请求收场结束，但场次管理器未装配，无法结束场次")
             return
-        if not self._wrapup_in_progress:
+        if not self._is_wrapup_in_progress():
             self._logger.info("收场结束请求落地时已不在准备下播中（被取消或场次已结束），不再结束场次")
             return
         closed = await self._session_manager.close_session(reason="主播收尾后结束")
@@ -5462,7 +5466,7 @@ class StreamerAgent(BaseAgent):
             return
         # 准备下播中不向游戏新交主控权：门禁本身在 _sync_lead_mode（它也会挡住），这里提前
         # 返回是为了不占用巡检的重试防抖时间戳——取消后下一次巡检就能恢复交权，不必再等一个间隔
-        if self._wrapup_in_progress:
+        if self._is_wrapup_in_progress():
             return
         if not ready:
             return
@@ -5525,7 +5529,7 @@ class StreamerAgent(BaseAgent):
             return
         # 准备下播中不向游戏新交主控权：已在主控的不收（它正在收尾），不在主控的不交；
         # 取消或结束后恢复正常评估
-        if self._wrapup_in_progress:
+        if self._is_wrapup_in_progress():
             return
         if not ready:
             return
