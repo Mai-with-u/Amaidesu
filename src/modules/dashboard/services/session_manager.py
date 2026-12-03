@@ -126,6 +126,30 @@ def is_default_title(title: Optional[str], started_at_ms: int) -> bool:
     return bool(title) and title == default_session_title(started_at_ms)
 
 
+class SettleStateCounts(NamedTuple):
+    """整理状态页的全集计数：待整理 / 已失败重试 / 待复盘审阅 三类场数。"""
+
+    pending: int
+    failed: int
+    review_pending: int
+
+
+def count_settle_states(rows: List[LiveSessionListItem]) -> SettleStateCounts:
+    """按状态判定单一入口把已结束正式场行折成三类计数（全部已结束正式场全集）。"""
+    pending = 0
+    failed = 0
+    review_pending = 0
+    for row in rows:
+        state = derive_row_state(row, None)
+        if state == "settling":
+            pending += 1
+        elif state == "retries_exhausted":
+            failed += 1
+        elif state in ("settled", "migration_marked") and row.reviewed_at_ms is None:
+            review_pending += 1
+    return SettleStateCounts(pending=pending, failed=failed, review_pending=review_pending)
+
+
 def build_session_item(row: LiveSessionListItem, active_pk: Optional[int]) -> SessionItem:
     """live_sessions 列表行 → 列表条目（状态判定走本模块的单一入口）。"""
     ended = row.ended_at_ms
@@ -300,6 +324,7 @@ __all__ = [
     "SessionReadModel",
     "SessionSummaryStats",
     "build_session_item",
+    "count_settle_states",
     "derive_row_state",
     "is_default_title",
     "parse_settle_report",

@@ -38,7 +38,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from src.modules.background import get_registry as get_task_registry
 from src.modules.dashboard.dependencies import server_component
-from src.modules.dashboard.services.session_manager import SessionReadModel, derive_row_state, parse_settle_report
+from src.modules.dashboard.services.session_manager import (
+    SessionReadModel,
+    count_settle_states,
+    derive_row_state,
+    parse_settle_report,
+)
 from src.modules.logging import get_logger
 from src.modules.dashboard.schemas.ledger import (
     ArchiveLastingRequest,
@@ -366,17 +371,7 @@ async def list_settle_state(sessions: SessionRepoDep, archive: ArchiveRepoDep) -
     """
     read_model = SessionReadModel(sessions, lambda: None)
     rows = await read_model.all_ended_live_rows()
-    pending_count = 0
-    failed_count = 0
-    review_pending_count = 0
-    for row in rows:
-        state = derive_row_state(row, None)
-        if state == "settling":
-            pending_count += 1
-        elif state == "retries_exhausted":
-            failed_count += 1
-        elif state in ("settled", "migration_marked") and row.reviewed_at_ms is None:
-            review_pending_count += 1
+    settle_counts = count_settle_states(rows)
     task_reg = get_task_registry()
     running_count = (
         sum(1 for t in task_reg.snapshot() if str(t.task_id).startswith("settle:")) if task_reg is not None else 0
@@ -399,11 +394,11 @@ async def list_settle_state(sessions: SessionRepoDep, archive: ArchiveRepoDep) -
             )
         )
     return SettleListResponse(
-        pending_count=pending_count,
-        failed_count=failed_count,
+        pending_count=settle_counts.pending,
+        failed_count=settle_counts.failed,
         running_count=running_count,
         max_attempts=MAX_SETTLE_ATTEMPTS,
-        review_pending_count=review_pending_count,
+        review_pending_count=settle_counts.review_pending,
         items=items,
     )
 
