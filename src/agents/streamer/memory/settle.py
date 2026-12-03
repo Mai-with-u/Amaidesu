@@ -1397,13 +1397,16 @@ class SessionSettler:
                     if old_no is not None
                     else f"针对 档#{item.archive_line_id}"
                 )
-            elif item.target_kind == "commitment" and item.commitment_id is not None:
-                target_desc = f"针对 约#{item.commitment_id}"
+            elif item.target_kind == "cross_promise":
+                target_desc = f"针对 跨端约#{item.target_number}"
             else:
                 target_desc = "运营本场纠正"
             verdict_label = CORRECTION_VERDICT_LABELS.get(item.verdict, item.verdict)
             backed = item.evidence_kind in ("game_receipt", "player_chat", "operator")
-            if item.verdict == "progress":
+            if item.target_kind == "cross_promise":
+                # 跨端约定已当场终态，本地没有对应档案行或承诺行可改，列出来只供核对与计数
+                proof_tag = "跨端约定结案留痕（本地无对应行，无需处理）"
+            elif item.verdict == "progress":
                 # 阶段性进展不要求下播移除旧档案行，明示其仅作进展参考
                 proof_tag = (
                     f"仅记录本场进展（{item.evidence_kind}），不要求移除旧档案行"
@@ -2481,7 +2484,10 @@ class SessionSettler:
         misses: List[UnregisteredItem] = []
         dispositions: Dict[int, str] = {}
         for item in material.corrections:
-            if (
+            if item.target_kind == "cross_promise":
+                # 跨端约定已当场终态，本地没有可改行：计入统计与处置回填（applied），不产生复核告警
+                dispositions[int(item.id)] = "applied"
+            elif (
                 item.target_kind == "archive"
                 and item.verdict != "progress"
                 and item.archive_line_id is not None

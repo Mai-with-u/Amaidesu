@@ -64,7 +64,7 @@ from __future__ import annotations
 from typing import List
 
 # 当前 Schema 版本——改动表结构时必须同步升级
-SCHEMA_VERSION: int = 53
+SCHEMA_VERSION: int = 54
 
 
 # =============================================================================
@@ -1101,7 +1101,8 @@ END;
 
 # --- memory_corrections —— 场内更正 ---
 # 主播在规划器（或运营递话）对本场记忆摘要某行档案或某条惦记承诺做出的当场纠正：
-# target_kind 取 archive / commitment / general（运营递话无特定目标时常驻本场）。
+# target_kind 取 archive / commitment / general（运营递话无特定目标时常驻本场）/ cross_promise
+# （跨端约定结案的本地留痕，只记录不落本地行，编号存 target_number）。
 # verdict 取 done（做完了）/ invalid（不成立了）/ wrong（记错了）/ progress（本场进展）/ note（运营补充纠正）。
 # evidence_kind 取 game_receipt / player_chat / operator / self_seen；引用玩家游戏公屏时挂外键，
 # 删玩家随级联删除。更正只在本场生效；下播整理将其作为必须处理的输入，人工可在 WebUI 撤回。
@@ -1109,7 +1110,8 @@ _MEMORY_CORRECTIONS_SQL = """
 CREATE TABLE IF NOT EXISTS memory_corrections (
     id                     INTEGER PRIMARY KEY AUTOINCREMENT,
     live_session_id        INTEGER NOT NULL REFERENCES live_sessions(id) ON DELETE CASCADE,
-    target_kind            TEXT NOT NULL CHECK (target_kind IN ('archive', 'commitment', 'general')),
+    target_kind            TEXT NOT NULL CHECK (target_kind IN ('archive', 'commitment', 'general', 'cross_promise')),
+    target_number          INTEGER,
     archive_line_id        INTEGER REFERENCES archive_lines(id) ON DELETE CASCADE,
     commitment_id          INTEGER REFERENCES commitments(id) ON DELETE CASCADE,
     verdict                TEXT NOT NULL CHECK (verdict IN ('done', 'invalid', 'wrong', 'progress', 'note')),

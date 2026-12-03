@@ -77,6 +77,7 @@ from src.modules.storage.migrations import (
     v51_memory_correction_progress,
     v52_game_player_aliases,
     v53_llm_request_session_link,
+    v54_cross_promise_correction_trace,
 )
 
 _MIGRATION_MODULES: Dict[int, ModuleType] = {
@@ -133,6 +134,7 @@ _MIGRATION_MODULES: Dict[int, ModuleType] = {
     51: v51_memory_correction_progress,
     52: v52_game_player_aliases,
     53: v53_llm_request_session_link,
+    54: v54_cross_promise_correction_trace,
 }
 
 

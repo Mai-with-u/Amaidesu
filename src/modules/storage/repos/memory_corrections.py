@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Literal, Mapping, Optional
+from typing import Any, Dict, List, Literal, Mapping, Optional
 
 from src.modules.storage.models.memory import MemoryCorrection
 from src.modules.storage.repos._base import BaseRepo
@@ -28,7 +28,7 @@ CORRECTION_VERDICT_LABELS: Dict[str, str] = {
 }
 
 _COLUMNS = (
-    "id, live_session_id, target_kind, archive_line_id, commitment_id, verdict, summary,"
+    "id, live_session_id, target_kind, target_number, archive_line_id, commitment_id, verdict, summary,"
     " evidence_kind, evidence_quote, evidence_game_chat_id, source, prev_commitment_status,"
     " created_at_ms, reverted_at_ms, settled_disposition"
 )
@@ -39,6 +39,54 @@ def format_correction_note(verdict: str, summary: str) -> str:
     label = CORRECTION_VERDICT_LABELS.get(verdict, "更正")
     body = " ".join((summary or "").split())
     return f"{label}——{body}" if body else label
+
+
+def _insert_row(
+    conn: Any,
+    *,
+    live_session_id: int,
+    target_kind: str,
+    archive_line_id: Optional[int],
+    commitment_id: Optional[int],
+    target_number: Optional[int],
+    verdict: str,
+    summary: str,
+    evidence_kind: str,
+    evidence_quote: str,
+    evidence_game_chat_id: Optional[int],
+    source: str,
+    prev_commitment_status: str,
+    ts: int,
+) -> MemoryCorrection:
+    """在一个已开启的事务里插入一条更正行并取回完整记录。"""
+    cur = conn.execute(
+        "INSERT INTO memory_corrections("
+        " live_session_id, target_kind, target_number, archive_line_id, commitment_id, verdict, summary,"
+        " evidence_kind, evidence_quote, evidence_game_chat_id, source, prev_commitment_status,"
+        " created_at_ms"
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            int(live_session_id),
+            target_kind,
+            int(target_number) if target_number is not None else None,
+            int(archive_line_id) if archive_line_id is not None else None,
+            int(commitment_id) if commitment_id is not None else None,
+            verdict,
+            summary,
+            evidence_kind,
+            evidence_quote,
+            int(evidence_game_chat_id) if evidence_game_chat_id is not None else None,
+            source,
+            prev_commitment_status,
+            ts,
+        ),
+    )
+    new_id = int(cur.lastrowid or 0)
+    fetched = conn.execute(
+        f"SELECT {_COLUMNS} FROM memory_corrections WHERE id=?",  # noqa: S608 列为代码内常量
+        (new_id,),
+    ).fetchone()
+    return MemoryCorrection.model_validate(dict(fetched))
 
 
 class MemoryCorrectionRepo(BaseRepo):
@@ -96,33 +144,66 @@ class MemoryCorrectionRepo(BaseRepo):
                             )
                             if updated.rowcount > 0:
                                 prev_status = "open"
-                cur = conn.execute(
-                    "INSERT INTO memory_corrections("
-                    " live_session_id, target_kind, archive_line_id, commitment_id, verdict, summary,"
-                    " evidence_kind, evidence_quote, evidence_game_chat_id, source, prev_commitment_status,"
-                    " created_at_ms"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        int(live_session_id),
-                        target_kind,
-                        int(archive_line_id) if archive_line_id is not None else None,
-                        int(commitment_id) if commitment_id is not None else None,
-                        verdict,
-                        cleaned_summary,
-                        evidence_kind,
-                        cleaned_quote,
-                        int(evidence_game_chat_id) if evidence_game_chat_id is not None else None,
-                        source,
-                        prev_status,
-                        ts,
-                    ),
+                return _insert_row(
+                    conn,
+                    live_session_id=int(live_session_id),
+                    target_kind=target_kind,
+                    archive_line_id=archive_line_id,
+                    commitment_id=commitment_id,
+                    target_number=None,
+                    verdict=verdict,
+                    summary=cleaned_summary,
+                    evidence_kind=evidence_kind,
+                    evidence_quote=cleaned_quote,
+                    evidence_game_chat_id=evidence_game_chat_id,
+                    source=source,
+                    prev_commitment_status=prev_status,
+                    ts=ts,
                 )
-                new_id = int(cur.lastrowid or 0)
-                fetched = conn.execute(
-                    f"SELECT {_COLUMNS} FROM memory_corrections WHERE id=?",  # noqa: S608 列为代码内常量
-                    (new_id,),
-                ).fetchone()
-                return MemoryCorrection.model_validate(dict(fetched))
+
+        return await self._run_in_executor(_exec)
+
+    async def insert_record(
+        self,
+        *,
+        live_session_id: int,
+        target_kind: Literal["archive", "commitment", "general", "cross_promise"],
+        verdict: Literal["done", "invalid", "wrong", "progress", "note"],
+        summary: str,
+        evidence_kind: Literal["game_receipt", "player_chat", "operator", "self_seen"],
+        evidence_quote: str = "",
+        evidence_game_chat_id: Optional[int] = None,
+        archive_line_id: Optional[int] = None,
+        commitment_id: Optional[int] = None,
+        target_number: Optional[int] = None,
+        source: Literal["streamer", "operator"] = "streamer",
+        created_at_ms: Optional[int] = None,
+    ) -> MemoryCorrection:
+        """写入一条只记录、不改任何本地行的场内更正。
+
+        供跨端约定结案留痕使用：跨端约#N 不在本地承诺表里，没有可 ``apply`` 的本地行，
+        目标编号存 ``target_number``（``commitment_id`` 有外键，装不下外部编号）。
+        """
+        ts = int(created_at_ms if created_at_ms is not None else now_ms())
+
+        def _exec() -> MemoryCorrection:
+            with self._manager.transaction(immediate=True) as conn:
+                return _insert_row(
+                    conn,
+                    live_session_id=int(live_session_id),
+                    target_kind=target_kind,
+                    archive_line_id=archive_line_id,
+                    commitment_id=commitment_id,
+                    target_number=target_number,
+                    verdict=verdict,
+                    summary=(summary or "").strip(),
+                    evidence_kind=evidence_kind,
+                    evidence_quote=(evidence_quote or "").strip(),
+                    evidence_game_chat_id=evidence_game_chat_id,
+                    source=source,
+                    prev_commitment_status="",
+                    ts=ts,
+                )
 
         return await self._run_in_executor(_exec)
 

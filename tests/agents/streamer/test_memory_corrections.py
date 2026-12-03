@@ -20,6 +20,7 @@ from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.live import LiveStartedPayload
 from src.modules.llm.payload import Response
 from src.modules.maigo_sync.bridge import MaiGOBridge
+from src.modules.maigo_sync.client import MaiGORejected
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.models.memory import PendingArchiveLine
 from src.modules.storage.privacy import PrivacyService
@@ -1483,6 +1484,9 @@ async def test_memory_correct_resolves_cross_branch_promise_when_bridge_attached
         )
         assert not r_prog.success and "progress" in (r_prog.error_message or "")
 
+        # 0) 打回路径不写本地留痕：此刻 memory_corrections 里还没有任何跨端记录
+        assert await db.memory_corrections.list_by_session(live_session_id=curr_session) == []
+
         # 2) 观众弹幕证据仍然打回
         r_dm = await provider.invoke(
             ToolInvocation(
@@ -1514,6 +1518,24 @@ async def test_memory_correct_resolves_cross_branch_promise_when_bridge_attached
         )
         assert not r_mismatch.success and "跨端约#85" in (r_mismatch.error_message or "")
 
+        # 3.5) 服务端拒收（结案失败）同样不写本地留痕
+        client.fail_resolve_error = MaiGORejected("HTTP 404: not found")
+        r_reject = await provider.invoke(
+            ToolInvocation(
+                tool_name="streamer_memory_correct",
+                arguments={
+                    "target": "跨端约#82",
+                    "verdict": "done",
+                    "summary": "铁水桶已经放回公用箱",
+                    "evidence_kind": "game_receipt",
+                    "evidence_quote": "水桶已放入箱子",
+                },
+            )
+        )
+        assert not r_reject.success
+        assert await db.memory_corrections.list_by_session(live_session_id=curr_session) == []
+        client.fail_resolve_error = None
+
         # 4) 合法游戏交付回执结案 跨端约#82：同步后端、移除简报、回调刷新摘要
         r_ok = await provider.invoke(
             ToolInvocation(
@@ -1534,6 +1556,17 @@ async def test_memory_correct_resolves_cross_branch_promise_when_bridge_attached
         assert "跨端约#82" not in bridge.render_brief_extension()
         assert refreshed == 1
 
+        # 4.5) 结案成功写本地留痕：memory_corrections 多一行 cross_promise 记录（只记录，不挂本地行）
+        trace_rows = await db.memory_corrections.list_by_session(live_session_id=curr_session)
+        assert len(trace_rows) == 1
+        trace = trace_rows[0]
+        assert trace.target_kind == "cross_promise"
+        assert trace.target_number == 82
+        assert trace.verdict == "done"
+        assert trace.summary == "铁水桶已经放回公用箱"
+        assert trace.evidence_quote == "水桶已放入箱子"
+        assert trace.archive_line_id is None and trace.commitment_id is None
+
         # 5) 服务端断连时 invalid 作废仍能本地摘除并转入下播签入兜底
         client.fail_resolve_error = ConnectionError("down")
         r_inv = await provider.invoke(
@@ -1550,6 +1583,13 @@ async def test_memory_correct_resolves_cross_branch_promise_when_bridge_attached
         assert r_inv.success, r_inv.error_message
         assert "跨端约#85" not in bridge.render_brief_extension()
         assert refreshed == 2
+
+        # 5.5) 兜底队列路径（synced_now=False）同样写本地留痕
+        all_trace = await db.memory_corrections.list_by_session(live_session_id=curr_session)
+        assert [(item.target_kind, item.target_number, item.verdict) for item in all_trace] == [
+            ("cross_promise", 82, "done"),
+            ("cross_promise", 85, "invalid"),
+        ]
     finally:
         if bridge is not None:
             await bridge.stop()

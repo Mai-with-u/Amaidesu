@@ -637,6 +637,7 @@ def _correction_item(row: MemoryCorrection) -> MemoryCorrectionItem:
         target_kind=row.target_kind,
         archive_line_id=row.archive_line_id,
         commitment_id=row.commitment_id,
+        target_number=row.target_number,
         verdict=row.verdict,
         summary=row.summary,
         evidence_kind=row.evidence_kind,

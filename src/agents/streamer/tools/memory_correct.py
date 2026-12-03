@@ -1,7 +1,8 @@
 """streamer_memory_correct —— 场内更正与更新记忆的工具（跟随当场主控动态开放）。
 
 给当场主控（主播规划器或当前自主主控游戏 Agent）一个场内实时纠错与同步出口：对记忆摘要里的
-某一行档案（``档#N``）或某条惦记的承诺（``约#N``）标记 ``done``（做完了）/ ``progress``（本场有进展
+某一行档案（``档#N``）、某条惦记的承诺（``约#N``）或某条跨端约定（``跨端约#N``，开播签出时从
+MaiGO 取回的她在别的端立下的公开约定）标记 ``done``（做完了）/ ``progress``（本场有进展
 但尚未了结，仅适用于承诺）/ ``invalid``（不成立了）/ ``wrong``（记错了），并附本场证据：
 - ``game_receipt``：本场委派终态摘要、游戏事件（含物品交付回执，如存进对方箱子或朝对方扔出）或速览原文的逐字片段；
 - ``player_chat``：本场玩家在游戏公屏所说原文的逐字片段（挂外键，删玩家随之级联删除）；
@@ -11,6 +12,8 @@
 观众弹幕一律不收作场内更正依据（回执提示观众的话进跨场记忆须经人工批准）。
 更正只在本场生效：档案行当场附注"（本场更正：……）"，承诺 ``progress`` 保持未了结并记录本场进展，
 ``done / invalid / wrong`` 当场标了结或作废（记来源，人工可撤），下播整理把本场更正作为必须处理的输入。
+跨端约定结案只同步 MaiGO 并在 ``memory_corrections`` 写一行本地留痕（本地无承诺行可改，编号存
+``target_number``），下播整理、统计指标与记忆页与本地订正同样可见。
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ from typing import (
 )
 
 from src.agents.streamer.memory.refs import ARCHIVE as _REF_KIND_ARCHIVE
-from src.agents.streamer.memory.refs import parse_strict
+from src.agents.streamer.memory.refs import parse_cross_promise_target, parse_strict
 from src.agents.streamer.memory.textmatch import verbatim_quote
 from src.modules.logging import get_logger
 from src.modules.storage.repos.memory_corrections import CORRECTION_VERDICT_LABELS, format_correction_note
@@ -66,7 +69,6 @@ _RECORD_SCAN_LIMIT = 500
 
 _VALID_VERDICTS = ("done", "progress", "invalid", "wrong")
 _VALID_EVIDENCE_KINDS = ("game_receipt", "player_chat", "operator", "self_seen")
-_CROSS_PROMISE_TARGET_RE = re.compile(r"^\[?跨端约#(\d+)\]?$")
 
 # 语义核验前剥离的通用状态/动作/时间/元描述短语，防止“已经做完了”等通用状态句被当成具体主题词冲突
 _GENERIC_CORRECTION_PHRASES: Tuple[str, ...] = tuple(
@@ -590,11 +592,11 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
                     tool_name,
                     "跨端约#N 来自其他分支同步记录，不在本端本地承诺表内，不能用 streamer_memory_correct 结案；请核对本端【还惦记的事】中的 约#N",
                 )
-            cross_match = _CROSS_PROMISE_TARGET_RE.fullmatch(raw_target)
-            if cross_match is None:
+            cross_target = parse_cross_promise_target(raw_target)
+            if cross_target is None:
                 return self._bounce(tool_name, "跨端约定编号请写成 跨端约#N")
             target_kind = "cross_promise"
-            target_id = int(cross_match.group(1))
+            target_id = cross_target
         else:
             parsed = parse_memory_target(raw_target)
             if parsed is None:
@@ -728,6 +730,22 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
             )
             if not resolved.get("ok"):
                 return self._bounce(tool_name, str(resolved.get("error") or f"跨端约#{target_id} 结案失败"))
+            # 跨端结案统一留痕：本地没有承诺行可改（只记录、不 apply），与本地订正共用
+            # memory_corrections 表，下播整理、统计指标与记忆页三处都能看到这条记录
+            try:
+                await self._repo.insert_record(
+                    live_session_id=int(session_id),
+                    target_kind="cross_promise",
+                    verdict=verdict,
+                    summary=summary,
+                    evidence_kind=evidence_kind,
+                    evidence_quote=verified_quote,
+                    evidence_game_chat_id=game_chat_id,
+                    target_number=target_id,
+                    source="streamer",
+                )
+            except Exception as exc:  # noqa: BLE001 - 留痕失败不回滚已结案的跨端状态，只记日志
+                self._logger.error(f"跨端约#{target_id} 结案留痕写入 memory_corrections 失败: {exc}", exc=True)
             if self._on_written is not None:
                 try:
                     await self._on_written()

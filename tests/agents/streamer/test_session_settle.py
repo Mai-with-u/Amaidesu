@@ -2595,6 +2595,63 @@ async def test_settle_progress_correction_not_flagged_unhandled_and_feeds_closur
     assert (await store.commitments.get_commitment(commitment_id=comm_closed)).status == "closed"
 
 
+async def test_settle_cross_promise_correction_visible_counted_but_no_disposition(
+    store: SQLiteDatabase, prompt_manager: PromptManager
+) -> None:
+    """跨端约定结案留痕行：下播取料可见、计入 corrections_made 指标，但不触发承诺处置也不报 unhandled。"""
+    s1 = await _ended_session(store, started_at_ms=1_000)
+    comm = await store.commitments.insert_commitment(
+        what="帮 PlayerA 修风车",
+        quote="下次帮你修风车",
+        game="Minecraft",
+        created_session_id=s1,
+        now_ms_value=1_600,
+    )
+    assert comm is not None
+
+    s2 = await _ended_session(store, started_at_ms=5_000_000)
+    await _speech(store, s2, "风车修好啦", timestamp_ms=5_015_000)
+
+    # 跨端约#N 结案留痕（工具结案成功后写的只记录行；N 是 MaiGO 中心编号，本地承诺表无对应行）
+    await store.memory_corrections.insert_record(
+        live_session_id=s2,
+        target_kind="cross_promise",
+        verdict="done",
+        summary="风车已经修好",
+        evidence_kind="self_seen",
+        target_number=82,
+        source="streamer",
+        created_at_ms=15_000,
+    )
+
+    llm = _reply(
+        '{"previous": [], "archive": []}',
+        '{"commitments": []}',
+        '{"closed": []}',
+    )
+    settler = _settler(store, llm, prompt_manager)
+
+    assert await settler.settle_session(s2) is True
+
+    # 取料（第 1 笔）提示词可见该留痕，且明示无需处理；了结旧承诺调用的承诺更正段不收它
+    archive_prompt = str(llm.calls[0]["input"])
+    assert "跨端约#82" in archive_prompt
+    assert "跨端约定结案留痕（本地无对应行，无需处理）" in archive_prompt
+    if len(llm.calls) > 2:
+        assert "跨端约#82" not in str(llm.calls[2]["input"])
+
+    # 处置回填为 applied（不产生 unhandled 复核告警）
+    rows = await store.memory_corrections.list_by_session(live_session_id=s2)
+    assert len(rows) == 1 and rows[0].settled_disposition == "applied"
+
+    sess2 = await store.sessions.get_live_session(live_session_id=s2)
+    assert sess2 is not None and sess2.settle_report is not None
+    report = SettleReport.model_validate_json(sess2.settle_report)
+    assert report.unregistered == []
+    # 统计指标计入该留痕行
+    assert report.side_effects is not None and report.side_effects.corrections_made == 1
+
+
 async def test_settle_viewer_names_guard_excludes_known_player_aliases(
     store: SQLiteDatabase, prompt_manager: PromptManager
 ) -> None:

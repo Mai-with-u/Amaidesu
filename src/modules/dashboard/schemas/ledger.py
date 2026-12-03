@@ -191,8 +191,13 @@ class MemoryCorrectionItem(BaseModel):
 
     id: int = Field(description="更正记录主键")
     live_session_id: int = Field(description="所属场次")
-    target_kind: str = Field(description="archive 档案行 / commitment 承诺 / general 运营提醒")
+    target_kind: str = Field(
+        description="archive 档案行 / commitment 承诺 / general 运营提醒 / cross_promise 跨端约定结案留痕（只记录，本地无对应行）"
+    )
     archive_line_id: Optional[int] = Field(default=None, description="更正目标档案行主键")
+    target_number: Optional[int] = Field(
+        default=None, description="跨端约定的编号（MaiGO 中心同步记录的编号）；仅 cross_promise 时非空"
+    )
     commitment_id: Optional[int] = Field(default=None, description="更正目标承诺主键")
     verdict: str = Field(
         description="done 已做完 / progress 本场进展（仍未了结） / invalid 不成立 / wrong 当初记错 / note 运营提醒"

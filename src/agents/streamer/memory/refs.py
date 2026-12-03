@@ -1,6 +1,6 @@
 """记忆编号（约#N / 档#N）的唯一产生、解析与清洗入口。
 
-两类编号空间：承诺（约#7）与档案行（档#41），同号不同义。各消费方
+三类编号空间：承诺（约#7）、档案行（档#41）与跨端约定（跨端约#12），前两类同号不同义。各消费方
 （Planner 点名、settle 取料、更正工具、引用列落库、台词洗编号）接受的
 写法口径有意不同，这里每种口径一个函数，不合并语义：
 
@@ -11,7 +11,10 @@
 - parse_loose：Planner use_memory 的宽口径，承诺另认 ``#7`` / ``7``，档案只认 ``档#N``
 - parse_line_number：settle 台词编号（纯数字 / ``#N``），带前缀不认
 - parse_commitment_ref：settle 承诺编号（纯数字 / ``#N`` / ``约#N``），``档#`` 不认
+- parse_cross_promise_target：场内更正的跨端约定编号（``跨端约#N``），N 是 MaiGO 中心同步记录的编号，不在本地承诺表内
 - strip_numbers：把台词里的编号洗掉（含全角括号、井号与括号内跟的注记）
+
+订正目标编号的全部形态都归本模块：本地档案行（档#N）、本地承诺（约#N）与跨端约定（跨端约#N）。
 """
 
 from __future__ import annotations
@@ -84,6 +87,20 @@ def parse_strict(raw: Any) -> Optional[Tuple[str, int]]:
 
 
 _STRICT_RE = re.compile(r"^\s*\[?\s*(档|约)\s*#\s*(\d+)\s*\]?\s*$")
+
+
+# 跨端约定编号（跨端约#N）与本地承诺编号（约#N）是两套编号空间：N 是 MaiGO 中心
+# 同步记录自己的编号，本地承诺表里没有对应行，解析时不能混用
+_CROSS_PROMISE_RE = re.compile(r"^\s*\[?\s*跨端约\s*#\s*(\d+)\s*\]?\s*$")
+
+
+def parse_cross_promise_target(raw: Any) -> Optional[int]:
+    """场内更正的跨端约定编号口径：``跨端约#N``（可带一层方括号），正整数才认，返回约定编号 N。"""
+    match = _CROSS_PROMISE_RE.match(str(raw or ""))
+    if not match:
+        return None
+    number = int(match.group(1))
+    return number if number > 0 else None
 
 
 def parse_loose(raw: Any) -> Optional[Tuple[str, int]]:
