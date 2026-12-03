@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from src.modules.logging import get_logger
 from src.modules.storage.privacy import mask_names_in_text
@@ -342,11 +342,17 @@ def format_brief_extension(
     return "\n\n".join(sections)
 
 
+def _repo_reader(repo: Any, method_name: str, section_label: str) -> Callable[..., Any]:
+    """取仓储读方法；仓储对象在而读口缺失时当场报错，防止方法改名后该段内容静默消失。"""
+    reader = getattr(repo, method_name, None)
+    if not callable(reader):
+        raise AttributeError(f"签入取数失败：{section_label}段缺 {method_name} 读口")
+    return reader
+
+
 async def extract_session_meta(sessions_repo: Any, sid: int) -> Tuple[str, Optional[int]]:
     """读取本场概览与结束时刻（失败仅记日志并降级空值）。"""
-    get_fn = getattr(sessions_repo, "get_live_session", None)
-    if not callable(get_fn):
-        return "", None
+    get_fn = _repo_reader(sessions_repo, "get_live_session", "场次元数据")
     try:
         session = await get_fn(live_session_id=sid)
     except Exception as exc:  # noqa: BLE001 - 场次元数据读取失败不影响其余签入内容
@@ -368,9 +374,7 @@ async def extract_archive_lines(
     """从本地档案仓储提取本场整理的精炼档案行列表。"""
     if archive_repo is None:
         return []
-    list_fn = getattr(archive_repo, "list_lines", None)
-    if not callable(list_fn):
-        return []
+    list_fn = _repo_reader(archive_repo, "list_lines", "档案行")
     try:
         rows = await list_fn(live_session_id=sid)
     except Exception as exc:  # noqa: BLE001 - 档案行读取失败跳过该段
@@ -415,9 +419,10 @@ async def extract_promises(
     """提取本场新立或结案的公开承诺（自动跳过对特定个人承诺保护隐私）。"""
     entries: List[Dict[str, Any]] = []
     matched_anchor_ids: set[int] = set()
-    if commitments_repo is not None and callable(getattr(commitments_repo, "list_commitments", None)):
+    if commitments_repo is not None:
+        list_fn = _repo_reader(commitments_repo, "list_commitments", "公开约定")
         try:
-            rows = await commitments_repo.list_commitments(limit=200)
+            rows = await list_fn(limit=200)
         except Exception as exc:  # noqa: BLE001 - 承诺表读取失败仅保留显式回调
             logger.warning(f"读取场次 {sid} 承诺变更失败（跳过仓储承诺）: {exc}", exc=exc)
             rows = []
@@ -470,10 +475,8 @@ async def extract_interactions(game_player_repo: Any, sid: int) -> List[Dict[str
     """提取本场游戏内玩家互动并严格剔除任何处于宽限删除状态的玩家。"""
     if game_player_repo is None:
         return []
-    list_fn = getattr(game_player_repo, "list_session_interactions", None)
-    get_player_fn = getattr(game_player_repo, "get_player", None)
-    if not callable(list_fn) or not callable(get_player_fn):
-        return []
+    list_fn = _repo_reader(game_player_repo, "list_session_interactions", "玩家互动")
+    get_player_fn = _repo_reader(game_player_repo, "get_player", "玩家互动")
     try:
         interactions = await list_fn(live_session_id=sid)
     except Exception as exc:  # noqa: BLE001 - 互动记录读取失败跳过该段
@@ -522,9 +525,7 @@ async def extract_game_events(
     """提取本场游戏进展与里程碑事件写入 L0 原件书库。"""
     if event_repo is None:
         return []
-    list_fn = getattr(event_repo, "list_session_game_events", None)
-    if not callable(list_fn):
-        return []
+    list_fn = _repo_reader(event_repo, "list_session_game_events", "游戏事件")
     try:
         rows = await list_fn(live_session_id=sid, limit=limit)
     except Exception as exc:  # noqa: BLE001 - 单源失败不阻断签入
@@ -570,9 +571,7 @@ async def extract_key_speeches(
     """提取本场已播出的主播高信噪比台词（剔除未播出 dropped 行并遮去观众昵称）写入 L0。"""
     if chat_repo is None:
         return []
-    list_fn = getattr(chat_repo, "list_session_speech_for_settle", None)
-    if not callable(list_fn):
-        return []
+    list_fn = _repo_reader(chat_repo, "list_session_speech_for_settle", "主播台词")
     try:
         rows = await list_fn(live_session_id=sid)
     except Exception as exc:  # noqa: BLE001 - 单源失败不阻断签入
@@ -627,9 +626,7 @@ async def extract_work_docs(
     """提取当前游戏存档的工作笔记、未完待办与钉住规矩作为 L0 存档原件。"""
     if work_docs_repo is None or not save_id:
         return []
-    get_fn = getattr(work_docs_repo, "get_work_docs", None)
-    if not callable(get_fn):
-        return []
+    get_fn = _repo_reader(work_docs_repo, "get_work_docs", "存档工作笔记")
     try:
         doc = await get_fn(game=game, save_id=save_id)
     except Exception as exc:  # noqa: BLE001
@@ -685,9 +682,7 @@ async def extract_social_facts(
     """提取当前游戏环境现行社交事实，映射为 MaiGO L2 实体关系事实边。"""
     if social_fact_repo is None:
         return []
-    list_fn = getattr(social_fact_repo, "list_active_facts", None)
-    if not callable(list_fn):
-        return []
+    list_fn = _repo_reader(social_fact_repo, "list_active_facts", "游戏社交事实")
     try:
         rows = await list_fn(save_id=save_id, limit=limit)
     except Exception as exc:  # noqa: BLE001

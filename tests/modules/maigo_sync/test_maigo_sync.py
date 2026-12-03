@@ -23,6 +23,7 @@ from src.modules.maigo_sync import (
     CheckinSentLog,
     HttpMaiGOClient,
     MaiGOBridge,
+    MaiGOClient,
     MaiGORejected,
     MaiGOSyncConfigSchema,
     ReceivedItemLog,
@@ -36,6 +37,11 @@ from src.modules.storage.database import SQLiteDatabase
 from src.modules.tools.models import ToolInvocation
 from src.modules.tools.registry import ToolRegistry
 from src.modules.types.session_kind import SESSION_KIND_LIVE, SESSION_KIND_REHEARSAL
+
+
+def test_stub_client_satisfies_protocol() -> None:
+    """测试替身必须实现 MaiGOClient 协议的每个成员：桥接器按协议直调，替身缺方法会在测试期当场暴露。"""
+    assert isinstance(StubMaiGOClient(), MaiGOClient)
 
 
 def test_config_schema_and_infra_section_order() -> None:
@@ -1356,7 +1362,7 @@ async def test_observation_snapshot_pending_checkins_and_remote_overview(tmp_pat
     )
     bridge.setup()
     try:
-        # 未开播快照：基线值；替身未暴露 base_url 时按缺席降级为空串
+        # 未开播快照：基线值；base_url 取协议声明字段（替身默认空串）
         snap = bridge.snapshot()
         assert snap["live"] is False and snap["live_session_id"] is None
         assert snap["checkout_id"] == "" and snap["checkout_failed_sessions"] == []
@@ -1391,7 +1397,7 @@ async def test_observation_snapshot_pending_checkins_and_remote_overview(tmp_pat
         assert snap["consumed_seed_count"] == 1 and snap["pending_seed_count"] == 0
         assert snap["last_heartbeat_ok_ms"] == 5_000
         assert snap["heartbeat_loop_alive"] is True
-        assert snap["sse_loop_alive"] is False  # 替身未实现 SSE 流
+        assert snap["sse_loop_alive"] is True  # 替身已实现 SSE 流（空通知挂起），循环随签出启动
 
         # 副屏便条：随心跳拉回后进入未结案清单（未绑定投递回调时保持 pending）
         client.pending_signals = [
@@ -1463,13 +1469,12 @@ async def test_observation_snapshot_pending_checkins_and_remote_overview(tmp_pat
     assert client.closed is True
 
 
-async def test_remote_overview_degrades_without_branch_support() -> None:
-    """客户端未实现分支查询时观测面降级为不可达，不向 HTTP 层抛错。"""
+async def test_client_missing_protocol_method_fails_loudly() -> None:
+    """客户端缺协议声明的方法时当场抛 AttributeError（协议直调），不再静默降级。"""
     bridge = MaiGOBridge(event_bus=EventBus(), client=SimpleNamespace(), retry_delays_ms=())
     try:
-        overview = await bridge.remote_overview()
-        assert overview["ok"] is False and "未实现" in overview["error"]
-        assert overview["branches"] == [] and overview["recent_sessions"] == []
+        with pytest.raises(AttributeError):
+            await bridge.remote_overview()
     finally:
         await bridge.stop()
 

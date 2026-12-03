@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Protocol, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Protocol, Tuple, runtime_checkable
 
 import aiohttp
 
@@ -26,8 +26,14 @@ class MaiGORejected(RuntimeError):
     """服务端明确拒收（HTTP 4xx：鉴权或请求结构不合法），原样重试不会成功。"""
 
 
+@runtime_checkable
 class MaiGOClient(Protocol):
     """与 MaiGO 跨端记忆中心通信的异步协议端口。"""
+
+    @property
+    def base_url(self) -> str:
+        """服务端根地址（观测面展示用）。"""
+        ...
 
     async def checkout(self, payload: Dict[str, Any]) -> Dict[str, Any]: ...
 
@@ -35,7 +41,19 @@ class MaiGOClient(Protocol):
 
     async def checkin(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]: ...
 
-    async def consume_topic(self, topic_id: int, *, branch_id: str) -> Dict[str, Any]: ...
+    async def resolve_promise(
+        self,
+        anchor_id: int,
+        *,
+        status: str = "closed",
+        note: str = "",
+        branch_id: str = "",
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
+
+    def stream_notifications(self) -> AsyncIterator[Tuple[str, Dict[str, Any]]]:
+        """订阅 MaiGO SSE 实时通知流，逐帧产出 ``(event_name, data_dict)``。"""
+        ...
 
     async def post_events(self, events: List[Dict[str, Any]]) -> Dict[str, Any]: ...
 

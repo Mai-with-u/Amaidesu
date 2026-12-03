@@ -694,72 +694,71 @@ class StartupHistoryBackfiller:
                     logger.info(f"MaiGO L1 主线回填完成: 送达 {len(l1_entries)} 条（{len(l1_sids)} 场）")
 
             # 回填 L0 原件书库（按场次分批写入，每场成功后即时推进状态，支持断点续传）
-            ingest_archive_fn = getattr(self._client, "ingest_archive", None)
-            if callable(ingest_archive_fn):
-                total_sessions = len(archive_batches)
-                rt.layer = "L0"
-                for ep_idx, (sid, batch_payload) in enumerate(archive_batches, start=1):
-                    records = list(batch_payload.get("records") or ())
-                    episode = batch_payload.get("episode")
-                    ext_ep_id = str((episode or {}).get("external_episode_id") or sid)
-                    ep_title = str((episode or {}).get("title") or f"场次 {sid}")
-                    rt.layer_detail = f"场次 {ep_idx}/{total_sessions}：{ep_title}"
-                    try:
-                        if not records:
-                            await ingest_archive_fn({"branch_id": self._branch_id, "episode": episode, "records": []})
-                            sent_total += 1
-                        else:
-                            for idx in range(0, len(records), self._batch_size):
-                                sub = records[idx : idx + self._batch_size]
-                                # 首片携带完整 episode 建档；后续分片携带 external_episode_id 保持归属场次绑定
-                                body: Dict[str, Any] = {
-                                    "branch_id": self._branch_id,
-                                    "episode": episode if idx == 0 else None,
-                                    "records": sub,
-                                }
-                                if idx > 0:
-                                    body["external_episode_id"] = ext_ep_id
-                                await ingest_archive_fn(body)
-                                sent_total += len(sub)
-                                if idx + self._batch_size < len(records) and self._batch_interval_s > 0:
-                                    await asyncio.sleep(self._batch_interval_s)
-                        await asyncio.to_thread(self._write_state_sync, new_arc_sids=[sid])
-                        logger.info(
-                            f"MaiGO L0 原件回填进度 [{ep_idx}/{total_sessions}]: "
-                            f"场次 {sid}（{ep_title}，本场 {len(records)} 条，累计 {sent_total} 条）"
+            total_sessions = len(archive_batches)
+            rt.layer = "L0"
+            for ep_idx, (sid, batch_payload) in enumerate(archive_batches, start=1):
+                records = list(batch_payload.get("records") or ())
+                episode = batch_payload.get("episode")
+                ext_ep_id = str((episode or {}).get("external_episode_id") or sid)
+                ep_title = str((episode or {}).get("title") or f"场次 {sid}")
+                rt.layer_detail = f"场次 {ep_idx}/{total_sessions}：{ep_title}"
+                try:
+                    if not records:
+                        await self._client.ingest_archive(
+                            {"branch_id": self._branch_id, "episode": episode, "records": []}
                         )
+                        sent_total += 1
+                    else:
+                        for idx in range(0, len(records), self._batch_size):
+                            sub = records[idx : idx + self._batch_size]
+                            # 首片携带完整 episode 建档；后续分片携带 external_episode_id 保持归属场次绑定
+                            body: Dict[str, Any] = {
+                                "branch_id": self._branch_id,
+                                "episode": episode if idx == 0 else None,
+                                "records": sub,
+                            }
+                            if idx > 0:
+                                body["external_episode_id"] = ext_ep_id
+                            await self._client.ingest_archive(body)
+                            sent_total += len(sub)
+                            if idx + self._batch_size < len(records) and self._batch_interval_s > 0:
+                                await asyncio.sleep(self._batch_interval_s)
+                    await asyncio.to_thread(self._write_state_sync, new_arc_sids=[sid])
+                    logger.info(
+                        f"MaiGO L0 原件回填进度 [{ep_idx}/{total_sessions}]: "
+                        f"场次 {sid}（{ep_title}，本场 {len(records)} 条，累计 {sent_total} 条）"
+                    )
+                except MaiGORejected as exc:
+                    logger.warning(f"MaiGO L0 原件书库场次 {sid} 被拒收（跳过）: {format_exc(exc)}")
+                except Exception as exc:  # noqa: BLE001
+                    err = format_exc(exc)
+                    logger.warning(f"MaiGO L0 原件书库回填暂停（场次 {sid} 留待续传）: {err}")
+                    self._finish_runtime(error=err)
+                    return sent_total
+
+            # 世界笔记与同伴名册同样每批成功后即落盘游标，避免中断重传已成功批次
+            if world_records:
+                rt.layer_detail = "世界笔记与同伴名册"
+                for idx in range(0, len(world_records), self._batch_size):
+                    sub = world_records[idx : idx + self._batch_size]
+                    sub_keys = world_keys[idx : idx + self._batch_size]
+                    try:
+                        await self._client.ingest_archive({"branch_id": self._branch_id, "records": sub})
+                        sent_total += len(sub)
                     except MaiGORejected as exc:
-                        logger.warning(f"MaiGO L0 原件书库场次 {sid} 被拒收（跳过）: {format_exc(exc)}")
+                        logger.warning(f"MaiGO 世界笔记/同伴名册批次被拒收（跳过）: {format_exc(exc)}")
                     except Exception as exc:  # noqa: BLE001
                         err = format_exc(exc)
-                        logger.warning(f"MaiGO L0 原件书库回填暂停（场次 {sid} 留待续传）: {err}")
+                        logger.warning(f"MaiGO 世界笔记/同伴名册回填暂停: {err}")
                         self._finish_runtime(error=err)
                         return sent_total
-
-                # 世界笔记与同伴名册同样每批成功后即落盘游标，避免中断重传已成功批次
-                if world_records:
-                    rt.layer_detail = "世界笔记与同伴名册"
-                    for idx in range(0, len(world_records), self._batch_size):
-                        sub = world_records[idx : idx + self._batch_size]
-                        sub_keys = world_keys[idx : idx + self._batch_size]
-                        try:
-                            await ingest_archive_fn({"branch_id": self._branch_id, "records": sub})
-                            sent_total += len(sub)
-                        except MaiGORejected as exc:
-                            logger.warning(f"MaiGO 世界笔记/同伴名册批次被拒收（跳过）: {format_exc(exc)}")
-                        except Exception as exc:  # noqa: BLE001
-                            err = format_exc(exc)
-                            logger.warning(f"MaiGO 世界笔记/同伴名册回填暂停: {err}")
-                            self._finish_runtime(error=err)
-                            return sent_total
-                        await asyncio.to_thread(self._write_state_sync, new_world_keys=sub_keys)
-                        if idx + self._batch_size < len(world_records) and self._batch_interval_s > 0:
-                            await asyncio.sleep(self._batch_interval_s)
-                    logger.info(f"MaiGO 世界笔记与同伴名册回填完成: 送达 {len(world_records)} 条")
+                    await asyncio.to_thread(self._write_state_sync, new_world_keys=sub_keys)
+                    if idx + self._batch_size < len(world_records) and self._batch_interval_s > 0:
+                        await asyncio.sleep(self._batch_interval_s)
+                logger.info(f"MaiGO 世界笔记与同伴名册回填完成: 送达 {len(world_records)} 条")
 
             # 回填 L2 实体关系图谱（每批成功即落盘已完成 ID 与完结场次，避免后续批次超时导致全量重传）
-            ingest_kg_fn = getattr(self._client, "ingest_knowledge", None)
-            if callable(ingest_kg_fn) and (knowledge_entries or kg_sids or sf_ids):
+            if knowledge_entries or kg_sids or sf_ids:
                 kg_sid_remaining: Dict[int, int] = {}
                 for _, entry_kind, _, entry_sid in knowledge_entries:
                     if entry_kind == "inter" and entry_sid is not None:
@@ -773,7 +772,9 @@ class StartupHistoryBackfiller:
                     sub_relations = [item[0] for item in sub_entries]
                     rt.layer_detail = f"批次 {batch_idx}/{total_kg_batches}"
                     try:
-                        await ingest_kg_fn({"branch_id": self._branch_id, "entities": [], "relations": sub_relations})
+                        await self._client.ingest_knowledge(
+                            {"branch_id": self._branch_id, "entities": [], "relations": sub_relations}
+                        )
                         sent_total += len(sub_relations)
                     except MaiGORejected as exc:
                         logger.warning(f"MaiGO L2 实体关系批次被拒收（跳过）: {format_exc(exc)}")

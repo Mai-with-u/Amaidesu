@@ -253,7 +253,7 @@ class MaiGOBridge:
         used_cards = sum(1 for card in (state.topic_cards if state else ()) if card.consumed)
         return {
             "branch_id": self._branch_id,
-            "base_url": str(getattr(self._client, "base_url", "") or ""),
+            "base_url": str(self._client.base_url or ""),
             "live": state is not None,
             "live_session_id": state.live_session_id if state else None,
             "session_title": state.title if state else "",
@@ -339,11 +339,11 @@ class MaiGOBridge:
 
     async def remote_overview(self) -> Dict[str, Any]:
         """查询 MaiGO 服务端各接入分支在线态与近期签出场次；查询失败按 unreachable 降级。"""
-        list_fn = getattr(self._client, "list_branches", None)
-        if not callable(list_fn):
-            return {"ok": False, "error": "MaiGO 客户端未实现分支查询接口", "branches": [], "recent_sessions": []}
         try:
-            raw = await list_fn()
+            raw = await self._client.list_branches()
+        except AttributeError:
+            # 客户端缺协议声明的方法属装配缺陷，不当网络故障静默降级
+            raise
         except Exception as exc:  # noqa: BLE001 - 服务端离线/超时是观测页的常态输入，不抛给 HTTP 层
             return {"ok": False, "error": _format_exc(exc), "branches": [], "recent_sessions": []}
         branches = raw.get("branches") if isinstance(raw, dict) else None
@@ -607,23 +607,16 @@ class MaiGOBridge:
             return {"ok": False, "error": f"跨端约#{target_id} 不在本场未了结跨端约定清单中或已结案"}
 
         clean_note = " ".join((note or "").split()).strip()[:300]
-        resolve_fn = getattr(self._client, "resolve_promise", None)
         synced_now = False
         queued_for_checkin = False
-        if callable(resolve_fn):
-            try:
-                await resolve_fn(target_id, status=status, note=clean_note, branch_id=self._branch_id)
-                synced_now = True
-                self._pending_resolved_promises.pop(target_id, None)
-            except MaiGORejected as exc:
-                return {"ok": False, "error": f"MaiGO 服务端拒收跨端约#{target_id} 结案：{_format_exc(exc)}"}
-            except Exception as exc:  # noqa: BLE001 - 服务端暂时离线/超时时转由下播签入回推兜底，并立即更新本场摘要
-                self._log_throttled_warning(
-                    f"即时结案跨端约#{target_id} 失败（已转入下播签入回推并先行摘除本场摘要）", exc
-                )
-                self.mark_promise_resolved(target_id, status=status)
-                queued_for_checkin = True
-        else:
+        try:
+            await self._client.resolve_promise(target_id, status=status, note=clean_note, branch_id=self._branch_id)
+            synced_now = True
+            self._pending_resolved_promises.pop(target_id, None)
+        except MaiGORejected as exc:
+            return {"ok": False, "error": f"MaiGO 服务端拒收跨端约#{target_id} 结案：{_format_exc(exc)}"}
+        except Exception as exc:  # noqa: BLE001 - 服务端暂时离线/超时时转由下播签入回推兜底，并立即更新本场摘要
+            self._log_throttled_warning(f"即时结案跨端约#{target_id} 失败（已转入下播签入回推并先行摘除本场摘要）", exc)
             self.mark_promise_resolved(target_id, status=status)
             queued_for_checkin = True
 
@@ -687,11 +680,10 @@ class MaiGOBridge:
     async def pull_pending_signals(self) -> int:
         """按游标从 MaiGO 增量拉取未送达的跨端实时信令（由 SSE 帧触发秒级拉取）。"""
         state = self._active_state()
-        list_fn = getattr(self._client, "list_signals", None)
-        if state is None or not callable(list_fn):
+        if state is None:
             return 0
         try:
-            raw = await list_fn(
+            raw = await self._client.list_signals(
                 state.checkout_id,
                 direction="to_live",
                 after_id=self._last_signal_id,
@@ -708,7 +700,6 @@ class MaiGOBridge:
     async def _ingest_incoming_signals(self, checkout_id: str, raw_signals: Sequence[Any]) -> int:
         """解析、去重并投递收到的 ``to_live`` 信令，受理成功后回写 ``delivered``。"""
         delivered_count = 0
-        patch_fn = getattr(self._client, "patch_signal", None)
         for item in raw_signals:
             if not isinstance(item, dict):
                 continue
@@ -757,11 +748,10 @@ class MaiGOBridge:
                 self._delivered_signal_ids.add(sig_id)
                 entry.status = "delivered"
                 delivered_count += 1
-                if callable(patch_fn):
-                    try:
-                        await patch_fn(checkout_id, sig_id, {"status": "delivered"})
-                    except Exception as exc:  # noqa: BLE001 - 回写状态失败不阻断已送达的提醒
-                        logger.debug(f"回写信令 #{sig_id} delivered 状态失败（忽略）: {_format_exc(exc)}")
+                try:
+                    await self._client.patch_signal(checkout_id, sig_id, {"status": "delivered"})
+                except Exception as exc:  # noqa: BLE001 - 回写状态失败不阻断已送达的提醒
+                    logger.debug(f"回写信令 #{sig_id} delivered 状态失败（忽略）: {_format_exc(exc)}")
         return delivered_count
 
     async def _upload_photo_for_signal(self, photo_id: str) -> Tuple[Optional[str], Optional[str]]:
@@ -778,11 +768,8 @@ class MaiGOBridge:
                 else "当前缓存池里没有有效截图，请先调用 maicraft:photograph 拍一张再发"
             )
             return None, f"找不到编号为 {cleaned} 的截图（可能已超过 5 分钟过期）；{hint}"
-        upload_fn = getattr(self._client, "upload_media", None)
-        if not callable(upload_fn):
-            return None, "当前 MaiGO 客户端未实现临时图片上传通道，请去掉 photo_id 改发纯文字"
         try:
-            uploaded = await upload_fn(stashed.image_bytes, mime_type=stashed.mime_type)
+            uploaded = await self._client.upload_media(stashed.image_bytes, mime_type=stashed.mime_type)
         except Exception as exc:  # noqa: BLE001 - 上传失败明确回报调用方，绝不静默丢图
             return None, f"上传截图 {cleaned} 到 MaiGO 失败：{_format_exc(exc)}"
         media_id = str(uploaded.get("media_id") or "").strip() if isinstance(uploaded, dict) else ""
@@ -800,8 +787,7 @@ class MaiGOBridge:
     ) -> Dict[str, Any]:
         """由工具调用：更新某条跨端实时便条的办理进度或结单结果（可选附带游戏截图），并实时同步给副屏。"""
         state = self._active_state()
-        patch_fn = getattr(self._client, "patch_signal", None)
-        if state is None or not callable(patch_fn):
+        if state is None:
             return {"ok": False, "error": "当前未处于活跃直播签出状态，无法更新跨端便条"}
         clean_res = " ".join((result or "").split()).strip()[:500]
         media_id, upload_err = await self._upload_photo_for_signal(photo_id)
@@ -811,7 +797,7 @@ class MaiGOBridge:
         if media_id:
             patch_body["media_id"] = media_id
         try:
-            updated = await patch_fn(
+            updated = await self._client.patch_signal(
                 state.checkout_id,
                 int(signal_id),
                 patch_body,
@@ -851,8 +837,7 @@ class MaiGOBridge:
     ) -> Dict[str, Any]:
         """由工具调用：播中主动往副屏群聊发送一句动态或求助，可选附带近期干净游戏截图。"""
         state = self._active_state()
-        post_fn = getattr(self._client, "post_signal", None)
-        if state is None or not callable(post_fn):
+        if state is None:
             return {"ok": False, "error": "当前未处于活跃直播签出状态，暂不可向副屏群聊发消息"}
         clean_text = " ".join((content or "").split()).strip()[:600]
         if not clean_text:
@@ -873,7 +858,7 @@ class MaiGOBridge:
         if media_id:
             payload["media_id"] = media_id
         try:
-            res = await post_fn(state.checkout_id, payload)
+            res = await self._client.post_signal(state.checkout_id, payload)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"发送群消息给 MaiGO 失败：{_format_exc(exc)}"}
         sig = res.get("signal") if isinstance(res.get("signal"), dict) else {}
@@ -900,14 +885,14 @@ class MaiGOBridge:
             for s in self.open_live_signals()
         ]
         live_context = ""
-        get_ctx_fn = getattr(self._client, "get_context", None)
-        if callable(get_ctx_fn):
-            try:
-                raw = await get_ctx_fn(branch_id=self._branch_id, target_visibility="public", timeout_ms=2_500)
-                if isinstance(raw, dict):
-                    live_context = str(raw.get("live_context") or "").strip()
-            except Exception as exc:  # noqa: BLE001
-                self._log_throttled_warning("查看副屏动态失败", exc)
+        try:
+            raw = await self._client.get_context(
+                branch_id=self._branch_id, target_visibility="public", timeout_ms=2_500
+            )
+            if isinstance(raw, dict):
+                live_context = str(raw.get("live_context") or "").strip()
+        except Exception as exc:  # noqa: BLE001
+            self._log_throttled_warning("查看副屏动态失败", exc)
         return {
             "ok": True,
             "open_notes": open_notes,
@@ -962,14 +947,13 @@ class MaiGOBridge:
         """场中联邦回忆：向 MaiGO 短超时拉取其他分支（QQ群/B站/X/跨端约定）的高置信度记录。
 
         触发条件：主播调用 ``memory_recall(scope="all")`` 时并行执行；
-        降级约束：客户端未实现 ``recall``、服务端离线或超时均静默返回空列表，绝不拖慢直播决策。
+        降级约束：服务端离线或超时均静默返回空列表，绝不拖慢直播决策。
         """
         cleaned = (query or "").strip()
-        recall_fn = getattr(self._client, "recall", None)
-        if not cleaned or not callable(recall_fn):
+        if not cleaned:
             return []
         try:
-            raw = await recall_fn(
+            raw = await self._client.recall(
                 query=cleaned[:120],
                 days=0,
                 limit=max(1, min(int(limit), 5)),
@@ -1266,8 +1250,6 @@ class MaiGOBridge:
             return
         if self._sse_task is not None and not self._sse_task.done():
             return
-        if not callable(getattr(self._client, "stream_notifications", None)):
-            return
         try:
             asyncio.get_running_loop()
         except RuntimeError:
@@ -1285,12 +1267,9 @@ class MaiGOBridge:
     async def _sse_loop(self) -> None:
         """开播期间订阅 MaiGO SSE 通知流，收到新 ``to_live`` 信令立即增量拉取投递。"""
         backoff_s = 2.0
-        stream_fn = getattr(self._client, "stream_notifications", None)
-        if not callable(stream_fn):
-            return
         while self._active_state() is not None:
             try:
-                async for event_name, data in stream_fn():
+                async for event_name, data in self._client.stream_notifications():
                     backoff_s = 2.0
                     state = self._active_state()
                     if state is None:
@@ -1304,6 +1283,12 @@ class MaiGOBridge:
                 return
             except Exception as exc:  # noqa: BLE001 - SSE 断连静默退避重连，期间由心跳兜底不丢单
                 self._log_throttled_warning("MaiGO SSE 实时订阅断开（心跳兜底中）", exc)
+                if self._active_state() is None:
+                    return
+                await asyncio.sleep(backoff_s)
+                backoff_s = min(30.0, backoff_s * 2.0)
+            else:
+                # 服务端正常关流：退避后重连，避免 while 循环空转刷爆 CPU
                 if self._active_state() is None:
                     return
                 await asyncio.sleep(backoff_s)

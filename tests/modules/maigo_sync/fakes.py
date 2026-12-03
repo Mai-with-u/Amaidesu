@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+import asyncio
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 __all__ = ["StubMaiGOClient"]
 
@@ -66,6 +67,8 @@ class StubMaiGOClient:
         self.pending_signals: List[Dict[str, Any]] = []
         self.signal_patches: List[Tuple[str, int, Dict[str, Any]]] = []
         self.posted_signals: List[Tuple[str, Dict[str, Any]]] = []
+        self.uploaded_media: List[Tuple[bytes, str]] = []
+        self.notification_frames: List[Tuple[str, Dict[str, Any]]] = []
         self.resolved_promises: List[Tuple[int, Dict[str, Any]]] = []
         self.context_response: Dict[str, Any] = {"live_context": "群里刚聊了新建筑计划"}
         self.fail_checkout: Optional[Exception] = None
@@ -126,6 +129,23 @@ class StubMaiGOClient:
     async def post_signal(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         self.posted_signals.append((checkout_id, dict(payload)))
         return {"ok": True, "signal": {"id": 500 + len(self.posted_signals)}}
+
+    async def upload_media(
+        self,
+        image_bytes: bytes,
+        *,
+        mime_type: str = "image/jpeg",
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        del timeout_ms
+        self.uploaded_media.append((image_bytes, mime_type))
+        return {"ok": True, "media_id": f"media-{len(self.uploaded_media)}"}
+
+    async def stream_notifications(self) -> AsyncIterator[Tuple[str, Dict[str, Any]]]:
+        """通知流替身：先吐完 ``notification_frames`` 再挂起（模拟服务端不再推送），由调用方取消收尾。"""
+        for frame in self.notification_frames:
+            yield frame
+        await asyncio.Event().wait()
 
     async def get_context(
         self,
