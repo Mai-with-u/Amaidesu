@@ -59,6 +59,7 @@ function sessionItem(): LiveSessionItem {
     source: 'manual',
     kind: 'live',
     title: '测试场次',
+    is_default_title: false,
     room_id: 'r1',
     platform: 'test',
     started_at_ms: 1000,

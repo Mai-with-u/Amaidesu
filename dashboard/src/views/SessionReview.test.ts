@@ -83,6 +83,7 @@ function makeSession(
     source: 'manual',
     kind: options.kind ?? 'live',
     title: options.title ?? `第 ${id} 场`,
+    is_default_title: false,
     notes: null,
     room_id: 'room-1',
     platform: 'bilibili',

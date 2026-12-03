@@ -12,7 +12,7 @@ import { liveSessionsApi } from '@/api';
 import { ElMessage } from 'element-plus';
 import { useEventsStore, useWebSocketStore } from '@/stores';
 import { useLiveSessions } from '@/composables/live/useLiveSessions';
-import { SESSION_FILTER_ALL, defaultSessionTitle } from '@/utils/sessionManager';
+import { SESSION_FILTER_ALL } from '@/utils/sessionManager';
 import { formatDateMD, formatTimeHM } from '@/utils/format';
 import type { LiveSessionItem } from '@/types';
 
@@ -54,6 +54,7 @@ function sessionItem(partial: Partial<LiveSessionItem>): LiveSessionItem {
     source: 'manual',
     kind: 'live',
     title: null,
+    is_default_title: false,
     notes: null,
     room_id: 'room',
     platform: 'simulator',
@@ -315,11 +316,11 @@ describe('useLiveSessions', () => {
     expect(composable.sessionTimeLabel(named)).toBe(
       `${formatTimeHM(sameDay.started_at_ms)} – ${formatTimeHM(sameDay.ended_at_ms!)}`,
     );
-    // 默认时间标题：卡标题本身已含日期+开始时刻，不重复
-    const startedAt = new Date(sameDay.started_at_ms);
+    // 默认时间标题：卡标题本身已含日期+开始时刻，不重复（是否默认由后端布尔下发）
     const defaultTitled = sessionItem({
       ...sameDay,
-      title: defaultSessionTitle(startedAt),
+      title: '2026-01-01 周四 00:00',
+      is_default_title: true,
     });
     expect(composable.sessionTimeLabel(defaultTitled)).toBe(`– ${formatTimeHM(sameDay.ended_at_ms!)}`);
   });

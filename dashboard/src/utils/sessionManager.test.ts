@@ -1,7 +1,7 @@
 // utils/sessionManager.ts 场次显示口径的测试
 //
-// 覆盖：来源/类型显示名与选项、场次时长标签、整理状态映射、日历热力图（吃汇总
-// 端点的按日桶）。
+// 覆盖：来源/类型显示名与选项、星期名表、场次时长标签、整理状态映射、日历
+// 热力图（吃汇总端点的按日桶）。
 
 import { describe, expect, it } from 'vitest';
 
@@ -9,12 +9,10 @@ import {
   SESSION_FILTER_ALL,
   SESSION_KIND_OPTIONS,
   SESSION_SOURCE_OPTIONS,
+  WEEKDAY_NAMES_CN,
   buildHeatmapFromDays,
   dayStart,
-  defaultSessionTitle,
-  hasContentTitle,
   heatmapLevel,
-  isDefaultSessionTitle,
   kindLabel,
   sessionDurationLabel,
   sessionStateLabel,
@@ -29,6 +27,7 @@ function item(partial: Partial<LiveSessionItem>): LiveSessionItem {
     source: 'manual',
     kind: 'live',
     title: null,
+    is_default_title: false,
     notes: null,
     room_id: 'room',
     platform: 'bilibili',
@@ -68,32 +67,9 @@ describe('来源与类型的取值与显示名', () => {
     expect(SESSION_FILTER_ALL).toBe('all');
   });
 
-  it('默认标题带日期与星期', () => {
-    const title = defaultSessionTitle(new Date(2026, 10, 14, 21, 42));
-    expect(title).toBe('2026-11-14 周六 21:42');
-  });
-
-  it('isDefaultSessionTitle / hasContentTitle：默认时间、空标题、内容标题、差一分钟的默认时间', () => {
-    const startedAtMs = new Date(2026, 10, 14, 21, 42).getTime();
-    // 历史数据局限：比开播时刻早一分钟（旧弹窗按打开时刻算标题）的时间名，
-    // 与 defaultSessionTitle(开播时刻) 不等，认不出是默认时间，按内容标题处理
-    const offByOneMinute = defaultSessionTitle(new Date(2026, 10, 14, 21, 41));
-    const cases: Array<{
-      title: string | null;
-      isDefault: boolean;
-      hasContent: boolean;
-    }> = [
-      { title: defaultSessionTitle(new Date(startedAtMs)), isDefault: true, hasContent: false },
-      { title: null, isDefault: false, hasContent: false },
-      { title: '', isDefault: false, hasContent: false },
-      { title: '在营地搭起水车', isDefault: false, hasContent: true },
-      { title: offByOneMinute, isDefault: false, hasContent: true },
-    ];
-    for (const c of cases) {
-      const target = item({ title: c.title, started_at_ms: startedAtMs });
-      expect(isDefaultSessionTitle(target)).toBe(c.isDefault);
-      expect(hasContentTitle(target)).toBe(c.hasContent);
-    }
+  it('星期名表索引与 Date.getDay() 对齐（0=周日）', () => {
+    expect(WEEKDAY_NAMES_CN[new Date(2026, 10, 14, 21, 42).getDay()]).toBe('周六');
+    expect(WEEKDAY_NAMES_CN[new Date(2026, 10, 15, 0, 0).getDay()]).toBe('周日');
   });
 
   it('sessionSummary：备注优先于概览，空白备注视同没有', () => {

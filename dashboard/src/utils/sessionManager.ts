@@ -55,30 +55,15 @@ export function kindLabel(kind: SessionKind): string {
 }
 
 /**
- * 场次默认标题（yyyy-MM-dd 周X HH:mm，按给定时刻）：开场次预填与未命名场次
- * 改名时预填共用。
+ * 星期显示名，索引与 ``Date.getDay()`` 对齐（0=周日）。全站唯一一份——
+ * 展示格式（MM-DD 周X 等）各页面自己拼，取值表只在这里。
  */
-export function defaultSessionTitle(at: Date = new Date()): string {
-  const pad = (n: number): string => String(n).padStart(2, '0');
-  const weekday = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][at.getDay()] ?? '';
-  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${weekday} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
-}
-
-/** 判断默认时间标题所需的最小场次字段 */
-type TitleJudgementItem = Pick<LiveSessionItem, 'title' | 'started_at_ms'>;
+export const WEEKDAY_NAMES_CN = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
 
 /**
- * 标题是否正好是开播时刻的默认时间名（按开播时刻算，不是当前时刻）：这类
- * 场次的卡标题已含日期与开始时刻，页面的时间标签、列表版式都按此分流。
+ * "标题是不是默认时间名"由后端判定随数据下发（``is_default_title``），前端
+ * 不再本地重算比对。页面上"标题非空且不是默认时间名"的分流直接读布尔。
  */
-export function isDefaultSessionTitle(item: TitleJudgementItem): boolean {
-  return Boolean(item.title) && item.title === defaultSessionTitle(new Date(item.started_at_ms));
-}
-
-/** 标题是否有内容（非空且不是默认时间名）：内容标题在页面上当名字用 */
-export function hasContentTitle(item: TitleJudgementItem): boolean {
-  return Boolean(item.title) && !isDefaultSessionTitle(item);
-}
 
 /**
  * 备注或概览的展示取值：备注是人写的，写了就优先显示备注；空白备注视同没有。

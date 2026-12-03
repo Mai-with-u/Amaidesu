@@ -120,6 +120,8 @@ async def test_open_without_title_stores_default_time_title(sessions_client) -> 
     pk = await _open(client)
     item = next(i for i in (await client.get("/api/v1/live-sessions")).json()["items"] if i["live_session_id"] == pk)
     assert item["title"] == default_session_title(item["started_at_ms"])
+    # 默认标题的判定随数据下发（后端单点判定，前端不再本地重算比对）
+    assert item["is_default_title"] is True
 
 
 async def test_close_mismatched_and_delete_missing(sessions_client) -> None:
@@ -146,10 +148,18 @@ async def test_rename_session(sessions_client) -> None:
     async def titles() -> dict:
         return {i["live_session_id"]: i["title"] for i in (await client.get("/api/v1/live-sessions")).json()["items"]}
 
+    async def flags() -> dict:
+        return {
+            i["live_session_id"]: i["is_default_title"]
+            for i in (await client.get("/api/v1/live-sessions")).json()["items"]
+        }
+
     assert (await titles())[pk] == "新标题"
+    assert (await flags())[pk] is False  # 改名后不再算默认标题
     cleared = await client.patch(f"/api/v1/live-sessions/{pk}", json={"title": "   "})
     assert (cleared.status_code, cleared.json()["detail"]) == (200, "场次标题已清除")
     assert (await titles())[pk] is None
+    assert (await flags())[pk] is False  # 空标题不算默认标题
     assert (await client.patch(f"/api/v1/live-sessions/{pk + 99999}", json={"title": "x"})).status_code == 404
 
 

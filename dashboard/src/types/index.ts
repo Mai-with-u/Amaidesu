@@ -1137,6 +1137,8 @@ export interface LiveSessionItem {
   source: string;
   kind: SessionKind;
   title: string | null;
+  /** 标题是否正好是开播时刻的默认时间名（后端判定，随数据下发） */
+  is_default_title: boolean;
   /** 运营者手写的场次备注（自由文本） */
   notes: string | null;
   room_id: string;

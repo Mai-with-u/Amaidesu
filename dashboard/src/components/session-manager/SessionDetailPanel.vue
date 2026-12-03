@@ -201,7 +201,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import {
-  hasContentTitle,
+  WEEKDAY_NAMES_CN,
   kindLabel,
   sessionDurationLabel,
   sessionStateLabel,
@@ -239,11 +239,11 @@ const item = computed(() => props.record?.item ?? null);
 /** 重新生成入口只给已下播的场次（进行中的素材还没长全，下播收尾时会自动生成） */
 const canRegenerateOverview = computed(() => item.value != null && item.value.state !== 'active');
 
-/** 有内容标题：标题非空，且不是开播时刻的默认名（默认名只是日期的另一种写法，不当标题显示） */
+/** 有内容标题：标题非空，且不是开播时刻的默认名（默认名只是日期的另一种写法，不当标题显示；判定由后端随数据下发） */
 const isNamed = computed(() => {
   const target = item.value;
   if (!target) return false;
-  return hasContentTitle(target);
+  return Boolean(target.title) && !target.is_default_title;
 });
 
 /** "这场发生了什么"块的取值：备注优先，空白备注视同没有备注 */
@@ -267,7 +267,7 @@ const timeRange = computed(() => {
   const target = item.value;
   if (!target) return '';
   const start = new Date(target.started_at_ms);
-  const weekday = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][start.getDay()] ?? '';
+  const weekday = WEEKDAY_NAMES_CN[start.getDay()] ?? '';
   const head = `${formatDateMD(target.started_at_ms)} ${weekday} ${formatTimeHM(target.started_at_ms)}`;
   if (target.ended_at_ms == null) return `${head} –`;
   const tail =

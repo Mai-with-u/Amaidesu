@@ -109,7 +109,7 @@
             <div class="row-main">
               <div class="row-line1">
                 <span class="state-dot" :class="`tone-${stateTone(item)}`" aria-hidden="true" />
-                <span v-if="hasContentTitle(item)" class="row-title" :title="item.title ?? undefined">
+                <span v-if="item.title && !item.is_default_title" class="row-title" :title="item.title ?? undefined">
                   {{ item.title }}
                 </span>
                 <span class="row-when mono">{{ dateLine(item.started_at_ms) }}</span>
@@ -137,7 +137,7 @@
 import { computed } from 'vue';
 import {
   SESSION_FILTER_ALL,
-  hasContentTitle,
+  WEEKDAY_NAMES_CN,
   sessionStateLabel,
   sessionSummary,
 } from '@/utils/sessionManager';
@@ -247,13 +247,11 @@ function rowSummary(item: LiveSessionItem) {
   return summaryById.value.get(item.live_session_id)!;
 }
 
-const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
-
 /** MM-DD 周X HH:mm（列表行的日期身份，等宽字体） */
 function dateLine(ms: number): string {
   const at = new Date(ms);
   const pad = (n: number): string => String(n).padStart(2, '0');
-  return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${WEEKDAYS[at.getDay()] ?? ''} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+  return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${WEEKDAY_NAMES_CN[at.getDay()] ?? ''} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 }
 
 /** 列表行用时：固定带小时位（0:57:09 与 1:22:05 形状一致，不会把分钟误读成小时） */

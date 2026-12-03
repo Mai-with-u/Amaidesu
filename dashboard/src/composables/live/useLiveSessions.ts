@@ -15,11 +15,7 @@ import { useEventsStore } from '@/stores';
 import { liveSessionsApi } from '@/api';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { formatDateMD, formatTimeHM } from '@/utils/format';
-import {
-  SESSION_FILTER_ALL,
-  isDefaultSessionTitle,
-  type SessionSource,
-} from '@/utils/sessionManager';
+import { SESSION_FILTER_ALL, type SessionSource } from '@/utils/sessionManager';
 import type { LiveSessionItem, SessionKind } from '@/types';
 
 /** 侧栏时钟/时长的时刻标签（事件→条目取值助手见 utils/liveFeed.ts） */
@@ -61,7 +57,7 @@ export function useLiveSessions() {
     if (item.ended_at_ms == null) return `${startClock} 起`;
     const sameDay =
       new Date(item.ended_at_ms).toDateString() === new Date(item.started_at_ms).toDateString();
-    if (sameDay && !isDefaultSessionTitle(item)) {
+    if (sameDay && !item.is_default_title) {
       return `${startClock} – ${clockLabel(item.ended_at_ms)}`;
     }
     if (sameDay) return `– ${clockLabel(item.ended_at_ms)}`;

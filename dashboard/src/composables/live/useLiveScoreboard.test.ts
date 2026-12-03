@@ -122,6 +122,7 @@ describe('useLiveScoreboard（store 接线）', () => {
     source: 'manual',
     kind: 'live',
     title: null,
+    is_default_title: false,
     room_id: 'r',
     platform: 'bilibili',
     started_at_ms: 1_000,

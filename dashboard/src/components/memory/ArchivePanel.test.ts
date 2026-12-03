@@ -27,6 +27,7 @@ function session(id: number): LiveSessionItem {
     state: 'settled',
     settle_failure: null,
     title: null,
+    is_default_title: false,
     notes: null,
     room_id: '',
     platform: 'bilibili',

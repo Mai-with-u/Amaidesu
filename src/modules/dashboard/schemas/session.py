@@ -23,6 +23,10 @@ class SessionItem(BaseModel):
     )
     settle_failure: Optional[str] = Field(default=None, description="整理报告里的失败原因；没有报告或读不懂为 null")
     title: Optional[str] = Field(default=None, description="场次标题")
+    is_default_title: bool = Field(
+        default=False,
+        description="标题是否正好是开播时刻的默认时间名（后端按派生时刻现值判定，随数据下发；改名或模型覆盖后为 False）",
+    )
     notes: Optional[str] = Field(default=None, description="运营者手写的场次备注（自由文本）")
     overview: Optional[str] = Field(default=None, description="模型写的这场概览（这场发生了什么；空 = 还没生成）")
     room_id: str = Field(default="", description="房间/频道标识（普通属性）")

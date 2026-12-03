@@ -12,11 +12,12 @@ import { useRoute } from 'vue-router';
 import { confirmAction } from '@/utils/confirmAction';
 import { formatDateTimeCn, formatDateMD, formatTimeHM } from '@/utils/format';
 import { parseSessionDeepLink } from '@/utils/sessionDeepLink';
-import { sessionSummary } from '@/utils/sessionManager';
+import { WEEKDAY_NAMES_CN, sessionSummary } from '@/utils/sessionManager';
 import { formatLocalDateTime, formatRelClock, parseLocalDateTime } from '@/utils/clipsTime';
 import {
   matchCatalogEntryName,
   matchSessionFilter,
+  sessionSubTitle,
   type SessionMatchFilter,
 } from '@/utils/clipsFilters';
 import { useClips } from '@/composables/useClips';
@@ -377,7 +378,7 @@ function onSegmentMoreCommand(segment: ClipSegment, command: string): void {
 function sessionListDate(ms: number): string {
   const date = new Date(ms);
   const pad = (n: number): string => String(n).padStart(2, '0');
-  const week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][date.getDay()];
+  const week = WEEKDAY_NAMES_CN[date.getDay()];
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${week} ${formatTimeHM(ms)}`;
 }
 
@@ -388,10 +389,8 @@ function sessionYearDate(ms: number): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-/** 副行标题段：自定义标题（默认命名含日期，与主行重复时不重复） */
-function sessionTitleText(item: ClippedSessionItem): string {
-  return item.title && !item.title.includes(sessionYearDate(item.started_at_ms)) ? item.title : '';
-}
+/** 副行标题段：标题非默认时间名才显示（判定收在 clipsFilters 的共享纯函数里） */
+const sessionTitleText = sessionSubTitle;
 
 /** 副行计数段：待切/已出/文件数 */
 function sessionCountsText(item: ClippedSessionItem): string {

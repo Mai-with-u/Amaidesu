@@ -10,7 +10,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryHistory, createRouter, type Router } from 'vue-router';
 import { ElButton, ElCheckbox, ElDrawer, ElInput, ElSkeleton, ElTooltip } from 'element-plus';
 import SessionManager from './SessionManager.vue';
-import { defaultSessionTitle } from '@/utils/sessionManager';
 import type { LiveSessionItem, SessionRecordResponse } from '@/types';
 
 // 清单 / 汇总 / 逐场处置走 liveSessionsApi，单场记录与批量走 sessionsApi
@@ -43,6 +42,7 @@ function sessionItem(partial: Partial<LiveSessionItem>): LiveSessionItem {
     source: 'manual',
     kind: 'live',
     title: null,
+    is_default_title: false,
     notes: null,
     room_id: 'room',
     platform: 'bilibili',
@@ -353,7 +353,8 @@ describe('SessionManager 页面', () => {
 
     it('列表行：默认时间标题的场次开播时刻只出现一次，没有概览时显示"没有概览"', async () => {
       const wrapper = await mountSingleSession({
-        title: defaultSessionTitle(new Date(2026, 11, 1, 20, 10)),
+        title: '2026-12-01 周二 20:10',
+        is_default_title: true,
         overview: null,
       });
       const row = wrapper.find('.session-list-panel .session-row');

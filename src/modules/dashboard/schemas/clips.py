@@ -64,6 +64,10 @@ class ClippedSessionItem(BaseModel):
     started_at_ms: int = Field(..., description="开播时刻（Unix epoch 毫秒）")
     ended_at_ms: Optional[int] = Field(default=None, description="下播时刻；None 即进行中")
     title: str = Field(default="", description="场次标题")
+    is_default_title: bool = Field(
+        default=False,
+        description="标题是否正好是开播时刻的默认时间名（后端判定，随数据下发；默认名只是日期的另一种写法，列表副行不再重复）",
+    )
     overview: Optional[str] = Field(default=None, description="模型写的这场概览；None 即还没生成")
     notes: Optional[str] = Field(default=None, description="运营者手写的场次备注；None 即没写")
     file_count: int = Field(..., description="匹配到的录播文件数")

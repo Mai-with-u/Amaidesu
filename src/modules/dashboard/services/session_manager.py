@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 
 from src.modules.dashboard.schemas.session import SessionItem
 from src.modules.logging import get_logger
+from src.modules.session.manager import default_session_title
 from src.modules.storage.models.memory import SettleReport
 from src.modules.storage.models.sessions import LiveSessionListItem
 from src.modules.types.session_kind import SESSION_KIND_LIVE, SessionKind
@@ -117,6 +118,14 @@ def derive_row_state(row: LiveSessionListItem, active_pk: Optional[int]) -> Sess
     )
 
 
+def is_default_title(title: Optional[str], started_at_ms: int) -> bool:
+    """标题是否正好是开播时刻的默认时间名（判定收归后端单点，随数据下发给前端）。
+
+    ``title`` 为空不算；按派生时刻的现值算，下播模型覆盖或手动改名后自然为 False。
+    """
+    return bool(title) and title == default_session_title(started_at_ms)
+
+
 def build_session_item(row: LiveSessionListItem, active_pk: Optional[int]) -> SessionItem:
     """live_sessions 列表行 → 列表条目（状态判定走本模块的单一入口）。"""
     ended = row.ended_at_ms
@@ -127,6 +136,7 @@ def build_session_item(row: LiveSessionListItem, active_pk: Optional[int]) -> Se
         state=derive_row_state(row, active_pk),
         settle_failure=settle_failure_of(row),
         title=row.title,
+        is_default_title=is_default_title(row.title, int(row.started_at_ms)),
         notes=row.notes,
         overview=row.overview,
         room_id=row.stream_id or "",
@@ -291,6 +301,7 @@ __all__ = [
     "SessionSummaryStats",
     "build_session_item",
     "derive_row_state",
+    "is_default_title",
     "parse_settle_report",
     "settle_failure_of",
 ]

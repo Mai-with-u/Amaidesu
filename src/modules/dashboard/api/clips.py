@@ -48,6 +48,7 @@ from src.modules.dashboard.schemas.clips import (
     SessionRecordingsResponse,
     UnmatchedFileInfo,
 )
+from src.modules.dashboard.services.session_manager import is_default_title
 from src.modules.logging import get_logger
 from src.modules.storage.models.clipping import ClipSegmentUpdate, NewClipSegment
 
@@ -159,6 +160,7 @@ async def list_sessions(service: ClippingDep, limit: int = 100) -> ClippedSessio
                 started_at_ms=info.started_at_ms,
                 ended_at_ms=info.ended_at_ms,
                 title=info.title or "",
+                is_default_title=is_default_title(info.title, info.started_at_ms),
                 overview=info.overview,
                 notes=info.notes,
                 file_count=info.file_count,

@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from src.modules.clipping.cutter import ClipCutError, ClipMediaTimeInfo, CutPortion
+from src.modules.session.manager import default_session_title
 from src.modules.clipping.overrides import RecordingOverrideStore
 from src.modules.clipping.config_schema import ClippingConfigSchema
 from src.modules.clipping.service import ClippingService
@@ -98,6 +99,10 @@ class _FakeCutter:
 async def test_clips_sessions_lists_matched(store, event_bus, tmp_path: Path, api) -> None:
     started = int(datetime(2026, 11, 4, 20, 0).timestamp() * 1000)
     session_id = await store.sessions.insert_live_session(started_at_ms=started, title="一场测试")
+    default_started = started + 3_600_000
+    default_session_id = await store.sessions.insert_live_session(
+        started_at_ms=default_started, title=default_session_title(default_started)
+    )
     await store.sessions.update_live_session_overview(
         live_session_id=session_id, overview="这场刷了石英机", updated_at_ms=started
     )
@@ -112,10 +117,13 @@ async def test_clips_sessions_lists_matched(store, event_bus, tmp_path: Path, ap
     resp = await client.get("/api/v1/clips/sessions")
     assert resp.status_code == 200
     body = resp.json()
-    assert [item["live_session_id"] for item in body["sessions"]] == [session_id]
-    assert body["sessions"][0]["file_count"] == 1
-    assert body["sessions"][0]["overview"] == "这场刷了石英机"
-    assert body["sessions"][0]["notes"] == "这场是接口透传验证用备注"
+    # 列表按开播时间倒序：默认标题场在后开的先头
+    assert [item["live_session_id"] for item in body["sessions"]] == [default_session_id, session_id]
+    assert body["sessions"][0]["is_default_title"] is True  # 默认时间名按开播时刻判定
+    assert body["sessions"][1]["file_count"] == 1
+    assert body["sessions"][1]["overview"] == "这场刷了石英机"
+    assert body["sessions"][1]["notes"] == "这场是接口透传验证用备注"
+    assert body["sessions"][1]["is_default_title"] is False  # 自定义标题不按默认名处理
 
     detail = await client.get(f"/api/v1/clips/sessions/{session_id}/recordings")
     assert detail.status_code == 200
