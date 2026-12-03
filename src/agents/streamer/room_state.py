@@ -25,7 +25,8 @@ from typing import FrozenSet, List, Optional, Set, Tuple
 from src.modules.events.payloads.room import RoomMessagePayload
 from src.modules.utils.time_utils import now_ms as _real_now_ms
 
-from .mouth_reconcile import is_greeting_sentence, mentions_name
+from .mouth_reconcile import is_greeting_sentence
+from .name_mentions import mentions_name
 
 __all__ = ["RoomStateSnapshot", "RoomState"]
 

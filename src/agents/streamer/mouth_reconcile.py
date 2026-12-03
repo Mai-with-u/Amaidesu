@@ -26,6 +26,8 @@ from typing import Any, Deque, Iterable, List, Literal, Optional, Sequence, Tupl
 
 from src.modules.logging import get_logger
 
+# 名字匹配的统一实现（宽松档）在本模块，这里再导出供既有调用方按旧路径引用
+from .name_mentions import mentions_name
 from .speech_guard import find_verbatim_repeat
 
 __all__ = [
@@ -43,9 +45,6 @@ __all__ = [
 ReconcileAction = Literal["pass", "trim", "duplicate", "contradicted"]
 
 _LOGGER = get_logger("StreamerAgent.MouthReconcile")
-
-# 名字切主片段：中文连字或英文数字连串（如 "Player_abc" -> ["Player", "abc"]，"观众甲Abc" -> ["观众甲", "Abc"]）
-_NAME_PART = re.compile(r"[A-Za-z0-9]+|[一-鿿]+")
 
 # 断句：按逗号与句末标点切开，同时保留每句末尾标点，避免半句欢迎新人与半句顺口提到已欢迎者粘连误杀
 _CLAUSE_WITH_PUNCT = re.compile(r"[^，,。！？!?…~～；;\n]+[，,。！？!?…~～；;\n]*")
@@ -167,26 +166,6 @@ def extract_player_join_name(chat_body: str) -> str:
         if match:
             return match.group(1).strip()
     return ""
-
-
-def mentions_name(name: str, text: str) -> bool:
-    """台词 ``text`` 是否点到了 ``name``（全名大小写不敏感匹配，或够长的名字主片段匹配）。
-
-    主播口头常把带后缀的昵称叫成前半截（如 "Player_abc" 叫成 "Player"、"观众甲Abc" 叫成 "观众甲"），
-    因此长度达标的汉字片段（≥2 字）与字母数字片段（≥3 字符）也视为点到名。
-    """
-    clean_name = (name or "").strip()
-    clean_text = (text or "").strip()
-    if not clean_name or not clean_text:
-        return False
-    lowered_text = clean_text.lower()
-    if clean_name.lower() in lowered_text:
-        return True
-    for part in sorted(_NAME_PART.findall(clean_name), key=len, reverse=True):
-        min_len = 2 if "一" <= part[0] <= "鿿" else 3
-        if len(part) >= min_len and part.lower() in lowered_text:
-            return True
-    return False
 
 
 def is_greeting_sentence(sentence: str, name: str, *, replying: bool = False) -> bool:

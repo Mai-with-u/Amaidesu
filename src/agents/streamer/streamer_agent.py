@@ -33,7 +33,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import inspect
-import re
 from collections import deque
 from contextvars import ContextVar
 from datetime import datetime
@@ -152,10 +151,10 @@ from .mouth_reconcile import (
     ReconcileVerdict,
     SpokenLog,
     extract_player_join_name,
-    mentions_name,
     reconcile_with_mouth,
     strip_duplicate_greetings,
 )
+from .name_mentions import find_name_pos, mentions_name
 from .plan import DecisionPlan
 from .planner import Planner, PlannerConfig, PlannerEnv
 from .planner_context import age_text
@@ -4128,22 +4127,6 @@ class StreamerAgent(BaseAgent):
         return alias_map
 
     @staticmethod
-    def _text_mentions_key_pos(key: str, text: str) -> int:
-        """返回玩家规范名/别名在文本中的首个命中偏移（无命中返回 -1）；纯 ASCII 走英文词边界，非 ASCII 走小写子串。"""
-        clean_key = (key or "").strip()
-        clean_text = text or ""
-        if not clean_key or not clean_text:
-            return -1
-        if clean_key.isascii():
-            match = re.search(
-                rf"(?<![A-Za-z0-9_]){re.escape(clean_key)}(?![A-Za-z0-9_])",
-                clean_text,
-                re.IGNORECASE,
-            )
-            return match.start() if match else -1
-        return clean_text.lower().find(clean_key.lower())
-
-    @staticmethod
     def _extract_commentary_players(
         summary: str,
         about_player: str,
@@ -4187,7 +4170,7 @@ class StreamerAgent(BaseAgent):
                 canonical_key = canonical.lower()
                 if canonical_key in matched_canonical_lower or canonical_key in seen_candidate_canonicals:
                     continue
-                pos = StreamerAgent._text_mentions_key_pos(key, clean_summary)
+                pos = find_name_pos(key, clean_summary)
                 if pos < 0:
                     continue
                 seen_candidate_canonicals.add(canonical_key)
@@ -4238,7 +4221,7 @@ class StreamerAgent(BaseAgent):
         clean_summary = (summary or "").strip()
         if clean_summary:
             for key, group in players_by_key.items():
-                if len(group) == 1 and StreamerAgent._text_mentions_key_pos(key, clean_summary) >= 0:
+                if len(group) == 1 and find_name_pos(key, clean_summary) >= 0:
                     canon = str(getattr(group[0], "name", "") or "").strip().lower()
                     if canon:
                         expected_canonicals.add(canon)
@@ -4258,7 +4241,7 @@ class StreamerAgent(BaseAgent):
                 or key in expected_display
             ):
                 continue
-            if StreamerAgent._text_mentions_key_pos(key, clean_speech) < 0:
+            if find_name_pos(key, clean_speech) < 0:
                 continue
             if key not in seen_wrong:
                 seen_wrong.add(key)
