@@ -35,13 +35,16 @@ from src.modules.storage.models.social_facts import (
     SocialFact,
 )
 from src.modules.storage.repos._base import BaseRepo
+from src.modules.storage.repos.memory_index import purge_source_index_rows
 from src.modules.utils.time_utils import now_ms
 
 __all__ = [
     "SocialFactRepo",
+    "delete_social_fact_row",
     "delete_social_facts_by_session",
     "insert_social_fact_row",
     "reopen_social_facts_superseded_by_session",
+    "supersede_social_fact_row",
 ]
 
 # 读面列（与 SocialFact 字段一一对应）
@@ -246,8 +249,7 @@ class SocialFactRepo(BaseRepo):
 
         def _exec() -> bool:
             with self._manager.transaction() as conn:
-                cur = conn.execute("DELETE FROM game_social_facts WHERE id=?", (int(fact_id),))
-                return cur.rowcount > 0
+                return delete_social_fact_row(conn, fact_id=int(fact_id))
 
         return await self._run_in_executor(_exec)
 
@@ -298,12 +300,12 @@ class SocialFactRepo(BaseRepo):
 
         def _exec() -> bool:
             with self._manager.transaction() as conn:
-                cur = conn.execute(
-                    "UPDATE game_social_facts SET status='superseded', superseded_by=?, updated_at_ms=?"
-                    " WHERE id=? AND status='active' AND human_locked=0",
-                    (int(superseded_by), ts, int(fact_id)),
+                return supersede_social_fact_row(
+                    conn,
+                    fact_id=int(fact_id),
+                    superseded_by=int(superseded_by),
+                    updated_at_ms=ts,
                 )
-                return cur.rowcount > 0
 
         return await self._run_in_executor(_exec)
 
@@ -379,6 +381,43 @@ class SocialFactRepo(BaseRepo):
                 return int(cur.lastrowid or 0)
 
         return await self._run_in_executor(_exec)
+
+
+def supersede_social_fact_row(
+    conn: sqlite3.Connection,
+    *,
+    fact_id: int,
+    superseded_by: int,
+    updated_session_id: Optional[int] = None,
+    updated_at_ms: int,
+) -> bool:
+    """把一行现行事实标成被取代（旧行保留备查，不再注入），返回是否真的改到了行。
+
+    人工锁的行拒改；行不是 active 也返回 False。``updated_session_id`` 为 None 时保留原值。
+    被取代的行不再该收进派生索引，同一事务里清掉它的全文与向量索引行。
+    """
+    cur = conn.execute(
+        "UPDATE game_social_facts SET status='superseded', superseded_by=?,"
+        " updated_session_id=COALESCE(?, updated_session_id), updated_at_ms=?"
+        " WHERE id=? AND status='active' AND human_locked=0",
+        (int(superseded_by), updated_session_id, int(updated_at_ms), int(fact_id)),
+    )
+    if cur.rowcount <= 0:
+        return False
+    purge_source_index_rows(conn, source="social_fact", row_id=int(fact_id))
+    return True
+
+
+def delete_social_fact_row(conn: sqlite3.Connection, *, fact_id: int) -> bool:
+    """彻底删掉一行事实（运营者删除；人工锁只挡改不挡删），返回是否真的删到了行。
+
+    模块级函数供跨表事务内的调用方复用；删除触发器清全文行，这里再补删向量行防孤儿。
+    """
+    cur = conn.execute("DELETE FROM game_social_facts WHERE id=?", (int(fact_id),))
+    if cur.rowcount <= 0:
+        return False
+    purge_source_index_rows(conn, source="social_fact", row_id=int(fact_id))
+    return True
 
 
 def delete_social_facts_by_session(conn: sqlite3.Connection, *, live_session_id: int) -> int:
@@ -464,9 +503,12 @@ def insert_social_fact_row(
     )
     new_id = int(cur.lastrowid or 0)
     if fact.supersedes_id is not None:
-        conn.execute(
-            "UPDATE game_social_facts SET status='superseded', superseded_by=?, updated_session_id=?,"
-            " updated_at_ms=? WHERE id=?",
-            (new_id, fact.updated_session_id, ts, int(fact.supersedes_id)),
+        # 旧行在此事务内已核过（现行、同类、未锁），取代条件必满足
+        supersede_social_fact_row(
+            conn,
+            fact_id=int(fact.supersedes_id),
+            superseded_by=new_id,
+            updated_session_id=fact.updated_session_id,
+            updated_at_ms=ts,
         )
     return new_id

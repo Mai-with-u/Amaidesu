@@ -171,6 +171,19 @@ def delete_session_index_rows(conn: sqlite3.Connection, *, live_session_id: int)
     _bump_vector_cache_epoch(_db_cache_key_from_conn(conn), ("speech", "event"))
 
 
+def purge_source_index_rows(conn: sqlite3.Connection, *, source: IndexSource, row_id: int) -> None:
+    """删掉一条来源行的全文行与向量行，并递增该来源的进程内向量缓存版本号。
+
+    供"来源行被删除或变为不该收"的写路径在同一个事务里调用（承诺判误记转 void、社交事实被取代、
+    运维删除等）。DELETE 与正文修改另有触发器兜底，这里补上触发器管不到的状态变化与向量表清理；
+    对没有索引行的来源行是空操作，可放心重复调用。
+    """
+    spec = _SPECS[source]
+    conn.execute(f"DELETE FROM {spec.fts} WHERE rowid = ?", (int(row_id),))  # noqa: S608 常量表名
+    conn.execute(f"DELETE FROM {spec.vectors} WHERE {spec.key} = ?", (int(row_id),))  # noqa: S608 常量表名
+    _bump_vector_cache_epoch(_db_cache_key_from_conn(conn), (source,))
+
+
 @dataclass(frozen=True)
 class StoredVectorMatrix:
     """按 ``(source, model_key)`` 缓存在进程内的归一化 ``float32`` 向量矩阵。
@@ -664,5 +677,6 @@ __all__ = [
     "MemoryIndexRepo",
     "StoredVectorMatrix",
     "delete_session_index_rows",
+    "purge_source_index_rows",
     "text_hash",
 ]

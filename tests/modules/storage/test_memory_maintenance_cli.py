@@ -477,3 +477,167 @@ async def test_insert_social_fact_and_restore_archive_snapshot_line_ops(tmp_path
         )
     finally:
         conn.close()
+
+
+async def test_allow_locked_bypass_removed_and_locked_rows_untouched(tmp_path: Path) -> None:
+    """人工锁底线：删除 allow_locked 旁路后，任何操作带 allow_locked=true 也必须拒绝且锁定行原样保留。"""
+    db_path = tmp_path / "locked.db"
+    db = SQLiteDatabase(db_path)
+    await db.initialize()
+    try:
+        sid = await db.sessions.insert_live_session(started_at_ms=10_000, kind="live")
+        chat_id = await db.chat.insert_live_chat(
+            live_session_id=sid, timestamp_ms=10_100, sender_role="assistant", content="原话", message_type="speech"
+        )
+        locked_line = await db.archive.insert_line(
+            live_session_id=sid, text="锁定档案行", quote="原话", evidence_chat_id=chat_id, game="minecraft"
+        )
+        assert await db.memory_review.edit_title(line_id=locked_line, text="人工改过的档案行", at_ms=10_200) is True
+        locked_fact = (
+            await db.social_facts.insert_facts(
+                facts=[
+                    NewSocialFact(
+                        game="minecraft",
+                        save_id="save-1",
+                        kind="setting",
+                        text="锁定事实",
+                        quote="锁定",
+                        human_locked=True,
+                        created_session_id=sid,
+                        updated_session_id=sid,
+                    )
+                ],
+                now_ms_value=10_300,
+            )
+        )[0]
+    finally:
+        await db.close()
+
+    base = {"allow_locked": True}
+    plans = [
+        [{"op": "delete_archive_line", "line_id": locked_line, **base}],
+        [{"op": "update_archive_line", "line_id": locked_line, "text": "试图覆盖", **base}],
+        [{"op": "delete_social_fact", "fact_id": locked_fact, **base}],
+        [{"op": "update_social_fact", "fact_id": locked_fact, "text": "试图改写", **base}],
+        [
+            {
+                "op": "insert_social_fact",
+                "game": "minecraft",
+                "save_id": "save-1",
+                "kind": "setting",
+                "text": "试图取代锁定事实",
+                "quote": "取代",
+                "supersedes_id": locked_fact,
+                **base,
+            }
+        ],
+    ]
+    for plan in plans:
+        with pytest.raises(MaintenanceError, match="人工锁"):
+            apply_maintenance_plan(db_path, plan, clock=lambda: 50_000)
+
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        assert (
+            conn.execute("SELECT text FROM archive_lines WHERE id=?", (locked_line,)).fetchone()[0]
+            == "人工改过的档案行"
+        )
+        assert conn.execute("SELECT status FROM game_social_facts WHERE id=?", (locked_fact,)).fetchone()[0] == "active"
+    finally:
+        conn.close()
+
+
+async def test_commitment_void_reopen_index_state_matches_repo_path(tmp_path: Path) -> None:
+    """作废/重开承诺经 CLI 与经仓储产出同一库状态：void 清派生索引，reopen 不清（closed 行索引仍有效）。"""
+    db_path = tmp_path / "commit_index.db"
+    db = SQLiteDatabase(db_path)
+    await db.initialize()
+    try:
+        sid = await db.sessions.insert_live_session(started_at_ms=10_000, kind="live")
+        chat_id = await db.chat.insert_live_chat(
+            live_session_id=sid, timestamp_ms=10_100, sender_role="assistant", content="原话", message_type="speech"
+        )
+        cid_cli = await db.commitments.insert_commitment(
+            what="CLI 误记承诺", quote="原话", game="minecraft", created_session_id=sid, now_ms_value=10_200
+        )
+        cid_repo = await db.commitments.insert_commitment(
+            what="仓储误记承诺", quote="原话", game="minecraft", created_session_id=sid, now_ms_value=10_300
+        )
+        cid_closed = await db.commitments.insert_commitment(
+            what="误结案承诺", quote="原话", game="minecraft", created_session_id=sid, now_ms_value=10_400
+        )
+        cid_closed_repo = await db.commitments.insert_commitment(
+            what="仓储重开承诺", quote="原话", game="minecraft", created_session_id=sid, now_ms_value=10_450
+        )
+        assert cid_cli is not None and cid_repo is not None and cid_closed is not None and cid_closed_repo is not None
+        for cid in (cid_cli, cid_repo, cid_closed, cid_closed_repo):
+            assert await db.commitments.close_commitment(
+                commitment_id=cid,
+                close_chat_id=chat_id,
+                close_quote="原话",
+                close_source="settle",
+                updated_at_ms=10_500,
+            )
+    finally:
+        await db.close()
+
+    # 给每条承诺植入派生索引行，逐条核对其后的状态变化
+    seed = sqlite3.connect(str(db_path))
+    with seed:
+        for cid in (cid_cli, cid_repo, cid_closed, cid_closed_repo):
+            seed.execute("INSERT INTO memory_fts_commitment(rowid, tokens) VALUES (?, ?)", (cid, "承诺"))
+            seed.execute(
+                "INSERT INTO memory_vectors_commitment(commitment_id, model, dim, text_hash, vector)"
+                " VALUES (?, 'm', 1, 'h', ?)",
+                (cid, b"\x00"),
+            )
+    seed.close()
+
+    # CLI 路径：void 清掉全文与向量索引；reopen 后保持 open，索引保持已清（由索引任务按缺行补回）
+    applied = apply_maintenance_plan(
+        db_path,
+        [
+            {"op": "void_commitment", "commitment_id": cid_cli},
+            {"op": "reopen_commitment", "commitment_id": cid_closed},
+        ],
+        clock=lambda: 20_000,
+    )
+    assert applied["applied"] == 2
+
+    # 仓储路径：同样的 void 也要清索引、同样的 reopen 也不清索引
+    db = SQLiteDatabase(db_path)
+    await db.initialize()
+    try:
+        assert await db.commitments.void_commitment(commitment_id=cid_repo, updated_at_ms=21_000) is True
+        assert await db.commitments.reopen_commitment(commitment_id=cid_closed_repo, updated_at_ms=22_000) is True
+    finally:
+        await db.close()
+
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        for cid in (cid_cli, cid_repo):
+            row = conn.execute("SELECT status FROM commitments WHERE id=?", (cid,)).fetchone()
+            assert row["status"] == "void"
+            assert conn.execute("SELECT COUNT(*) FROM memory_fts_commitment WHERE rowid=?", (cid,)).fetchone()[0] == 0
+            assert (
+                conn.execute("SELECT COUNT(*) FROM memory_vectors_commitment WHERE commitment_id=?", (cid,)).fetchone()[
+                    0
+                ]
+                == 0
+            )
+        # 重开：closed 行的索引本来就有效，重开前后都保留（CLI 与仓储路径一致地不清）
+        # 重开：closed 行的索引本来就有效，重开前后都保留（CLI 与仓储路径一致地不清）
+        for cid in (cid_closed, cid_closed_repo):
+            row = conn.execute("SELECT status FROM commitments WHERE id=?", (cid,)).fetchone()
+            assert row["status"] == "open"
+            assert conn.execute("SELECT COUNT(*) FROM memory_fts_commitment WHERE rowid=?", (cid,)).fetchone()[0] == 1
+            assert (
+                conn.execute("SELECT COUNT(*) FROM memory_vectors_commitment WHERE commitment_id=?", (cid,)).fetchone()[
+                    0
+                ]
+                == 1
+            )
+    finally:
+        conn.close()

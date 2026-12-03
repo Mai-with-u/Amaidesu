@@ -18,15 +18,13 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from src.modules.logging import get_logger
 from src.modules.storage.models.game_players import normalize_player_aliases
+from src.modules.storage.repos.commitments import reopen_commitment_row, void_commitment_row
+from src.modules.storage.repos.memory_index import purge_source_index_rows
+from src.modules.storage.repos.sessions import update_live_session_overview_row
+from src.modules.storage.repos.social_facts import delete_social_fact_row, supersede_social_fact_row
 from src.modules.utils.time_utils import now_ms
 
 logger = get_logger("memory_maintenance_cli")
-
-_DERIVED_INDEX_TABLES: Dict[str, Tuple[str, str, str]] = {
-    "archive": ("memory_fts_archive", "memory_vectors_archive", "archive_line_id"),
-    "commitment": ("memory_fts_commitment", "memory_vectors_commitment", "commitment_id"),
-    "social_fact": ("memory_fts_social_fact", "memory_vectors_social_fact", "social_fact_id"),
-}
 
 
 class MaintenanceError(RuntimeError):
@@ -39,23 +37,6 @@ def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--apply-plan", required=True, help="运维修复方案 JSON 文件路径")
     parser.add_argument("--dry-run", action="store_true", help="只读预演，不修改数据库文件")
     return parser.parse_args(argv)
-
-
-def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
-    row = conn.execute("SELECT 1 FROM sqlite_master WHERE name=? LIMIT 1", (table,)).fetchone()
-    return row is not None
-
-
-def _purge_derived_index(conn: sqlite3.Connection, *, source: str, row_id: int) -> None:
-    """删除来源行时同步清理全文与向量派生索引行，防止遗留脏命中。"""
-    spec = _DERIVED_INDEX_TABLES.get(source)
-    if spec is None:
-        return
-    fts_table, vec_table, fk_col = spec
-    if _table_exists(conn, fts_table):
-        conn.execute(f"DELETE FROM {fts_table} WHERE rowid=?", (int(row_id),))  # noqa: S608 白名单常量表名
-    if _table_exists(conn, vec_table):
-        conn.execute(f"DELETE FROM {vec_table} WHERE {fk_col}=?", (int(row_id),))  # noqa: S608 白名单常量表名
 
 
 def _open_readonly(db_path: Path) -> sqlite3.Connection:
@@ -242,11 +223,11 @@ def _op_delete_archive_line(conn: sqlite3.Connection, item: Mapping[str, Any], *
     row = conn.execute("SELECT id, human_locked FROM archive_lines WHERE id=?", (line_id,)).fetchone()
     if row is None:
         return "skipped"
-    if int(row["human_locked"] or 0) != 0 and not bool(item.get("allow_locked")):
-        raise MaintenanceError(f"档案行 #{line_id} 已加人工锁，未传 allow_locked=true 拒绝删除")
+    if int(row["human_locked"] or 0) != 0:
+        raise MaintenanceError(f"档案行 #{line_id} 已加人工锁，拒绝删除")
     if dry_run:
         return "would_apply"
-    _purge_derived_index(conn, source="archive", row_id=line_id)
+    purge_source_index_rows(conn, source="archive", row_id=line_id)
     conn.execute("DELETE FROM archive_lines WHERE id=?", (line_id,))
     return "applied"
 
@@ -281,13 +262,13 @@ def _op_update_archive_line(conn: sqlite3.Connection, item: Mapping[str, Any], *
             updates["human_locked"] = new_locked
     if not updates:
         return "skipped"
-    if int(row["human_locked"] or 0) != 0 and not bool(item.get("allow_locked")):
-        raise MaintenanceError(f"档案行 #{line_id} 已加人工锁，未传 allow_locked=true 拒绝修改")
+    if int(row["human_locked"] or 0) != 0:
+        raise MaintenanceError(f"档案行 #{line_id} 已加人工锁，拒绝修改")
     if dry_run:
         return "would_apply"
     assigns = ", ".join(f"{col}=?" for col in updates)
     if "text" in updates or "quote" in updates:
-        _purge_derived_index(conn, source="archive", row_id=line_id)
+        purge_source_index_rows(conn, source="archive", row_id=line_id)
     conn.execute(f"UPDATE archive_lines SET {assigns} WHERE id=?", (*updates.values(), line_id))  # noqa: S608 列名白名单
     return "applied"
 
@@ -297,12 +278,11 @@ def _op_delete_social_fact(conn: sqlite3.Connection, item: Mapping[str, Any], *,
     row = conn.execute("SELECT id, human_locked FROM game_social_facts WHERE id=?", (fact_id,)).fetchone()
     if row is None:
         return "skipped"
-    if int(row["human_locked"] or 0) != 0 and not bool(item.get("allow_locked")):
-        raise MaintenanceError(f"社交事实 #{fact_id} 已加人工锁，未传 allow_locked=true 拒绝删除")
+    if int(row["human_locked"] or 0) != 0:
+        raise MaintenanceError(f"社交事实 #{fact_id} 已加人工锁，拒绝删除")
     if dry_run:
         return "would_apply"
-    _purge_derived_index(conn, source="social_fact", row_id=fact_id)
-    conn.execute("DELETE FROM game_social_facts WHERE id=?", (fact_id,))
+    delete_social_fact_row(conn, fact_id=fact_id)
     return "applied"
 
 
@@ -324,14 +304,14 @@ def _op_update_social_fact(conn: sqlite3.Connection, item: Mapping[str, Any], *,
             updates["human_locked"] = new_locked
     if not updates:
         return "skipped"
-    if int(row["human_locked"] or 0) != 0 and not bool(item.get("allow_locked")):
-        raise MaintenanceError(f"社交事实 #{fact_id} 已加人工锁，未传 allow_locked=true 拒绝修改")
+    if int(row["human_locked"] or 0) != 0:
+        raise MaintenanceError(f"社交事实 #{fact_id} 已加人工锁，拒绝修改")
     if dry_run:
         return "would_apply"
     updates["updated_at_ms"] = ts
     assigns = ", ".join(f"{col}=?" for col in updates)
     if any(k in updates for k in ("text", "quote", "status")):
-        _purge_derived_index(conn, source="social_fact", row_id=fact_id)
+        purge_source_index_rows(conn, source="social_fact", row_id=fact_id)
     conn.execute(f"UPDATE game_social_facts SET {assigns} WHERE id=?", (*updates.values(), fact_id))  # noqa: S608 列名白名单
     return "applied"
 
@@ -349,7 +329,6 @@ def _op_insert_social_fact(conn: sqlite3.Connection, item: Mapping[str, Any], *,
 
     supersedes_raw = item.get("supersedes_id")
     supersedes_id = int(supersedes_raw) if supersedes_raw is not None else None
-    allow_locked = bool(item.get("allow_locked"))
     old_row: Optional[sqlite3.Row] = None
     if supersedes_id is not None:
         old_row = conn.execute(
@@ -367,8 +346,8 @@ def _op_insert_social_fact(conn: sqlite3.Connection, item: Mapping[str, Any], *,
         if old_row is None or str(old_row["status"]) == "superseded":
             return "skipped"
 
-    if old_row is not None and int(old_row["human_locked"] or 0) != 0 and not allow_locked:
-        raise MaintenanceError(f"社交事实 #{supersedes_id} 已加人工锁，未传 allow_locked=true 拒绝取代")
+    if old_row is not None and int(old_row["human_locked"] or 0) != 0:
+        raise MaintenanceError(f"社交事实 #{supersedes_id} 已加人工锁，拒绝取代")
 
     if dry_run:
         return "would_apply"
@@ -415,18 +394,16 @@ def _op_insert_social_fact(conn: sqlite3.Connection, item: Mapping[str, Any], *,
         new_id = int(existing["id"])
 
     if old_row is not None:
-        _purge_derived_index(conn, source="social_fact", row_id=supersedes_id)  # type: ignore[arg-type]
-        conn.execute(
-            """
-            UPDATE game_social_facts
-            SET status='superseded',
-                superseded_by=?,
-                updated_session_id=COALESCE(?, updated_session_id),
-                updated_at_ms=?
-            WHERE id=?
-            """,
-            (new_id, updated_session_id, ts, supersedes_id),
+        # 取代走仓储层同一份实现（人工锁双重核验 + 派生索引同步清理），与生产写入路径库状态一致
+        superseded = supersede_social_fact_row(
+            conn,
+            fact_id=int(supersedes_id),  # type: ignore[arg-type]
+            superseded_by=new_id,
+            updated_session_id=updated_session_id,
+            updated_at_ms=ts,
         )
+        if not superseded:
+            raise MaintenanceError(f"社交事实 #{supersedes_id} 取代未生效（可能已被并行改动）")
     return "applied"
 
 
@@ -485,11 +462,7 @@ def _op_void_commitment(conn: sqlite3.Connection, item: Mapping[str, Any], *, dr
     if dry_run:
         return "would_apply"
     close_source = str(item.get("close_source") or "human")
-    _purge_derived_index(conn, source="commitment", row_id=cid)
-    conn.execute(
-        "UPDATE commitments SET status='void', close_source=?, updated_at_ms=? WHERE id=?",
-        (close_source, ts, cid),
-    )
+    void_commitment_row(conn, commitment_id=cid, close_source=close_source, updated_at_ms=ts)
     return "applied"
 
 
@@ -502,12 +475,7 @@ def _op_reopen_commitment(conn: sqlite3.Connection, item: Mapping[str, Any], *, 
         return "skipped"
     if dry_run:
         return "would_apply"
-    _purge_derived_index(conn, source="commitment", row_id=cid)
-    conn.execute(
-        "UPDATE commitments SET status='open', close_chat_id=NULL, close_quote=NULL,"
-        " close_source='', updated_at_ms=? WHERE id=?",
-        (ts, cid),
-    )
+    reopen_commitment_row(conn, commitment_id=cid, updated_at_ms=ts)
     return "applied"
 
 
@@ -554,7 +522,7 @@ def _op_update_session_overview(conn: sqlite3.Connection, item: Mapping[str, Any
         return "skipped"
     if dry_run:
         return "would_apply"
-    conn.execute("UPDATE live_sessions SET overview=?, updated_at_ms=? WHERE id=?", (overview, ts, sid))
+    update_live_session_overview_row(conn, live_session_id=sid, overview=overview, updated_at_ms=ts)
     return "applied"
 
 

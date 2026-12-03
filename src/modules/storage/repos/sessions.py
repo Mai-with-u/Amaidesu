@@ -50,6 +50,20 @@ from src.modules.types.session_kind import SESSION_KIND_LIVE, SESSION_KIND_REHEA
 from src.modules.types.session_state import MAX_SETTLE_ATTEMPTS
 
 
+def update_live_session_overview_row(
+    conn: sqlite3.Connection, *, live_session_id: int, overview: Optional[str], updated_at_ms: int
+) -> bool:
+    """改写场次概览（模型写的"这场发生了什么"；None 即清除），返回是否真的改到了行。
+
+    模块级函数供跨表事务内的调用方复用同一条语句；SessionRepo 的异步方法只是它的事务包装。
+    """
+    cur = conn.execute(
+        "UPDATE live_sessions SET overview=?, updated_at_ms=? WHERE id=?",
+        (overview, int(updated_at_ms), int(live_session_id)),
+    )
+    return cur.rowcount > 0
+
+
 def _approved_unseen(
     conn: sqlite3.Connection, *, live_session_id: int, seen_line_ids: Optional[Sequence[int]]
 ) -> List[KeptSnapshotLine]:
@@ -273,11 +287,12 @@ class SessionRepo(BaseRepo):
 
         def _exec() -> bool:
             with self._manager.transaction() as conn:
-                cur = conn.execute(
-                    "UPDATE live_sessions SET overview=?, updated_at_ms=? WHERE id=?",
-                    (overview, updated_at_ms, live_session_id),
+                return update_live_session_overview_row(
+                    conn,
+                    live_session_id=int(live_session_id),
+                    overview=overview,
+                    updated_at_ms=int(updated_at_ms),
                 )
-                return cur.rowcount > 0
 
         return await self._run_in_executor(_exec)
 

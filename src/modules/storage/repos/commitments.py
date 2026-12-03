@@ -17,6 +17,7 @@ from typing import List, Optional, Sequence
 
 from src.modules.storage.models.memory import Commitment
 from src.modules.storage.repos._base import BaseRepo
+from src.modules.storage.repos.memory_index import purge_source_index_rows
 from src.modules.utils.time_utils import now_ms
 
 # 承诺行读面的列（与 Commitment 字段一一对应）
@@ -71,6 +72,42 @@ def reopen_commitments_closed_by_session(
             (int(updated_at_ms), int(live_session_id)),
         )
     return int(cur.rowcount or 0)
+
+
+def void_commitment_row(
+    conn: sqlite3.Connection,
+    *,
+    commitment_id: int,
+    close_source: str = "human",
+    updated_at_ms: int,
+) -> bool:
+    """把一条承诺判成误记（status='void'），返回是否真的改到了行。
+
+    模块级函数供跨表事务内的调用方复用同一条语句；CommitmentRepo 的异步方法只是它的事务包装。
+    判 void 后该行不再该收进派生索引，同一事务里清掉它的全文与向量索引行。
+    """
+    cur = conn.execute(
+        "UPDATE commitments SET status='void', close_source=?, updated_at_ms=? WHERE id=?",
+        (str(close_source or ""), int(updated_at_ms), int(commitment_id)),
+    )
+    if cur.rowcount <= 0:
+        return False
+    purge_source_index_rows(conn, source="commitment", row_id=int(commitment_id))
+    return True
+
+
+def reopen_commitment_row(conn: sqlite3.Connection, *, commitment_id: int, updated_at_ms: int) -> bool:
+    """把已结案或误判 void 的承诺放回未了结（清空结案信息），返回是否真的改到了行。
+
+    已是 open 时幂等返回 False。重开不清理派生索引：closed 行本来就该收（资格条件只排除
+    void），索引行继续有效；void 行的索引在判 void 时已清掉，重开后由索引任务按缺行补回。
+    """
+    cur = conn.execute(
+        "UPDATE commitments SET status='open', close_chat_id=NULL, close_quote=NULL,"
+        " close_source='', updated_at_ms=? WHERE id=? AND status <> 'open'",
+        (int(updated_at_ms), int(commitment_id)),
+    )
+    return cur.rowcount > 0
 
 
 def touch_commitments_mentioned(
@@ -239,16 +276,20 @@ class CommitmentRepo(BaseRepo):
         close_source: str = "human",
         updated_at_ms: Optional[int] = None,
     ) -> bool:
-        """运营者（或场内更正）判误记：转 void 留一行墓碑（保住「别再登记回来」的判据）。"""
+        """运营者（或场内更正）判误记：转 void 留一行墓碑（保住「别再登记回来」的判据）。
+
+        同一事务里清掉该行的全文与向量派生索引行（判 void 后不再该收）。
+        """
         ts = int(updated_at_ms if updated_at_ms is not None else now_ms())
 
         def _exec() -> bool:
             with self._manager.transaction() as conn:
-                cur = conn.execute(
-                    "UPDATE commitments SET status='void', close_source=?, updated_at_ms=? WHERE id=?",
-                    (str(close_source or ""), ts, int(commitment_id)),
+                return void_commitment_row(
+                    conn,
+                    commitment_id=int(commitment_id),
+                    close_source=str(close_source or ""),
+                    updated_at_ms=ts,
                 )
-                return cur.rowcount > 0
 
         return await self._run_in_executor(_exec)
 
@@ -263,12 +304,7 @@ class CommitmentRepo(BaseRepo):
 
         def _exec() -> bool:
             with self._manager.transaction() as conn:
-                cur = conn.execute(
-                    "UPDATE commitments SET status='open', close_chat_id=NULL, close_quote=NULL,"
-                    " close_source='', updated_at_ms=? WHERE id=? AND status <> 'open'",
-                    (ts, int(commitment_id)),
-                )
-                return cur.rowcount > 0
+                return reopen_commitment_row(conn, commitment_id=int(commitment_id), updated_at_ms=ts)
 
         return await self._run_in_executor(_exec)
 
@@ -386,6 +422,8 @@ class CommitmentRepo(BaseRepo):
 __all__ = [
     "CommitmentRepo",
     "delete_commitments_by_session",
+    "reopen_commitment_row",
     "reopen_commitments_closed_by_session",
     "touch_commitments_mentioned",
+    "void_commitment_row",
 ]
