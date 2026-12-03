@@ -11,31 +11,35 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set
 
 from src.modules.logging import get_logger
 from src.modules.maigo_sync.backfill import read_backfill_state
 from src.modules.maigo_sync.pending_log import format_interaction_fact
 from src.modules.maigo_sync.selection import (
+    L1_ARCHIVE_KEY_PREFIX,
+    L1_COMMITMENT_KEY_PREFIX,
+    L1_SUMMARY_KEY_PREFIX,
     clean_text,
     collect_l0_session_records,
     format_creature_record,
     format_work_doc_record,
+    l1_archive_key,
+    l1_commitment_key,
+    l1_summary_key,
     list_tables,
     load_known_viewer_names,
+    parse_l1_key_id,
+    parse_world_key,
     row_val,
     table_columns,
+    WorldKeyParts,
 )
 from src.modules.maigo_sync.sync_log import CheckinSentLog, ReceivedItemLog
 
 __all__ = ["MaigoSyncContentService", "SyncedContentReader"]
 
 logger = get_logger("MaiGOSyncedContent")
-
-# 回填写入 L1 事件的幂等键前缀（键构造见 backfill.py），据此回查本地原行
-_ARCHIVE_KEY_PREFIX = "backfill-amaidesu-archive-"
-_COMMITMENT_KEY_PREFIX = "backfill-amaidesu-commitment-"
-_SUMMARY_KEY_PREFIX = "backfill-amaidesu-summary-"
 
 _MAX_LIMIT = 200
 _MISSING_TEXT = "本地记录已不在，无法展示推送时的原文"
@@ -64,21 +68,21 @@ class SyncedContentReader:
         keys: Set[str] = set(state["completed_l1_keys"])
         # 早期断点文件可能只记了承诺编号集合，其幂等键一并并入
         for cid in state["completed_commitments"]:
-            keys.add(f"{_COMMITMENT_KEY_PREFIX}{int(cid)}")
+            keys.add(l1_commitment_key(int(cid)))
 
         archive_ids: List[int] = []
         commitment_ids: List[int] = []
         summary_ids: List[int] = []
         for key in keys:
-            row_id = self._parse_key_id(key, _ARCHIVE_KEY_PREFIX)
+            row_id = parse_l1_key_id(key, L1_ARCHIVE_KEY_PREFIX)
             if row_id is not None:
                 archive_ids.append(row_id)
                 continue
-            cid = self._parse_key_id(key, _COMMITMENT_KEY_PREFIX)
+            cid = parse_l1_key_id(key, L1_COMMITMENT_KEY_PREFIX)
             if cid is not None:
                 commitment_ids.append(cid)
                 continue
-            tid = self._parse_key_id(key, _SUMMARY_KEY_PREFIX)
+            tid = parse_l1_key_id(key, L1_SUMMARY_KEY_PREFIX)
             if tid is not None:
                 summary_ids.append(tid)
 
@@ -108,7 +112,7 @@ class SyncedContentReader:
     ) -> List[Dict[str, Any]]:
         items: List[Dict[str, Any]] = []
         for row_id in ids:
-            key = f"{_ARCHIVE_KEY_PREFIX}{row_id}"
+            key = l1_archive_key(row_id)
             row = rows.get(row_id)
             if row is None:
                 items.append(self._missing_item(key, "milestone", source="archive_line"))
@@ -135,7 +139,7 @@ class SyncedContentReader:
     def _commitment_entries(self, ids: List[int], rows: Dict[int, sqlite3.Row]) -> List[Dict[str, Any]]:
         items: List[Dict[str, Any]] = []
         for cid in ids:
-            key = f"{_COMMITMENT_KEY_PREFIX}{cid}"
+            key = l1_commitment_key(cid)
             row = rows.get(cid)
             if row is None:
                 items.append(self._missing_item(key, "promise_update", source="commitment"))
@@ -168,7 +172,7 @@ class SyncedContentReader:
     def _summary_entries(self, ids: List[int], rows: Dict[int, sqlite3.Row]) -> List[Dict[str, Any]]:
         items: List[Dict[str, Any]] = []
         for tid in ids:
-            key = f"{_SUMMARY_KEY_PREFIX}{tid}"
+            key = l1_summary_key(tid)
             row = rows.get(tid)
             if row is None:
                 items.append(self._missing_item(key, "milestone", source="timeline_summary"))
@@ -242,26 +246,20 @@ class SyncedContentReader:
         }
 
     def _resolve_world_items(self, world_keys: Set[str]) -> List[Dict[str, Any]]:
-        parsed: List[Tuple[str, str, str, str, int]] = []
+        parsed: List[WorldKeyParts] = []
         for wkey in world_keys:
-            parts = wkey.split(":")
-            # workdoc:{game}:{save_id}:{updated_ms} / creature:{game}:{world_key}:{creature_key}:{updated_ms}
-            # creature_key 自身可含冒号（如 uuid:xxx），故末段取更新时刻、中段整段合并
-            if len(parts) < 4 or not parts[-1].isdigit():
-                continue
-            kind_name = parts[0]
-            updated_ms = int(parts[-1])
-            if kind_name == "workdoc":
-                parsed.append(("workdoc", parts[1], parts[2], "", updated_ms))
-            elif kind_name == "creature" and len(parts) >= 5:
-                parsed.append(("creature", parts[1], parts[2], ":".join(parts[3:-1]), updated_ms))
+            parts = parse_world_key(wkey)
+            if parts is not None:
+                parsed.append(parts)
 
         conn = self._connect()
         try:
             items: List[Dict[str, Any]] = []
             tables = list_tables(conn)
-            for kind_name, game, primary, secondary, updated_ms in parsed:
-                item = self._world_item(conn, tables, kind_name, game, primary, secondary, updated_ms)
+            for parts in parsed:
+                item = self._world_item(
+                    conn, tables, parts.kind, parts.game, parts.primary, parts.secondary, parts.updated_ms
+                )
                 if item is not None:
                     items.append(item)
             return items
@@ -392,13 +390,6 @@ class SyncedContentReader:
         conn = sqlite3.connect(f"file:{self._db_path.resolve().as_posix()}?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         return conn
-
-    @staticmethod
-    def _parse_key_id(key: str, prefix: str) -> Optional[int]:
-        if not key.startswith(prefix):
-            return None
-        tail = key[len(prefix) :]
-        return int(tail) if tail.isdigit() else None
 
     @staticmethod
     def _rows_by_ids(conn: sqlite3.Connection, table: str, ids: List[int]) -> Dict[int, sqlite3.Row]:

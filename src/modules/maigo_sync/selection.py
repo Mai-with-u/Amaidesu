@@ -9,30 +9,118 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from src.modules.storage.privacy import MIN_MASK_NAME_LEN, mask_names_in_text
 from src.modules.storage.repos.viewers import is_placeholder_name
 
 __all__ = [
+    "L1_ARCHIVE_KEY_PREFIX",
+    "L1_COMMITMENT_KEY_PREFIX",
+    "L1_SUMMARY_KEY_PREFIX",
     "MAX_SPEECH_PER_SESSION",
     "NOISY_GAME_EVENT_TYPES",
+    "SPEECH_MASK_LABEL",
     "SPEECH_MIN_CHARS",
+    "WORK_DOC_BODY_MAX_CHARS",
+    "WORK_DOC_MAX_OPEN_TODOS",
+    "WORK_DOC_MAX_PINNED_RULES",
+    "WORK_DOC_NOTEBOOK_MAX_CHARS",
+    "assemble_work_doc_body",
     "clean_text",
     "collect_l0_session_records",
+    "creature_world_key",
     "format_creature_record",
     "format_work_doc_record",
     "format_work_doc_text",
+    "l1_archive_key",
+    "l1_commitment_key",
+    "l1_summary_key",
     "list_tables",
     "load_known_viewer_names",
+    "parse_l1_key_id",
+    "parse_world_key",
     "row_val",
     "table_columns",
+    "workdoc_world_key",
 ]
 
 # L0 台词选材阈值：太短的台词与高频噪声事件不进原件书库
 SPEECH_MIN_CHARS = 8
 MAX_SPEECH_PER_SESSION = 180
 NOISY_GAME_EVENT_TYPES = frozenset({"chat", "body", "safety", "move", "heartbeat"})
+# 台词遮名后替换观众昵称的统一标签（回填与签入共用）
+SPEECH_MASK_LABEL = "某位观众"
+
+# 工作笔记原件拼装阈值：各段截断上限与待办/规矩收录条数
+WORK_DOC_NOTEBOOK_MAX_CHARS = 2200
+WORK_DOC_MAX_OPEN_TODOS = 12
+WORK_DOC_MAX_PINNED_RULES = 8
+WORK_DOC_BODY_MAX_CHARS = 3500
+
+# L1 事件幂等键前缀（回填写入断点与同步内容浏览解析共用）
+L1_ARCHIVE_KEY_PREFIX = "backfill-amaidesu-archive-"
+L1_COMMITMENT_KEY_PREFIX = "backfill-amaidesu-commitment-"
+L1_SUMMARY_KEY_PREFIX = "backfill-amaidesu-summary-"
+
+
+class WorldKeyParts(NamedTuple):
+    """世界记录断点键解析结果：kind 为 workdoc 时 secondary 恒为空串。"""
+
+    kind: str
+    game: str
+    primary: str  # workdoc 存档 id / creature 所属世界键
+    secondary: str  # creature 生物键（自身可含冒号），workdoc 为空串
+    updated_ms: int
+
+
+def l1_archive_key(row_id: int) -> str:
+    """档案行回填事件的幂等键。"""
+    return f"{L1_ARCHIVE_KEY_PREFIX}{int(row_id)}"
+
+
+def l1_commitment_key(commitment_id: int) -> str:
+    """公开承诺回填事件的幂等键。"""
+    return f"{L1_COMMITMENT_KEY_PREFIX}{int(commitment_id)}"
+
+
+def l1_summary_key(summary_id: int) -> str:
+    """旧库分段实录回退事件的幂等键。"""
+    return f"{L1_SUMMARY_KEY_PREFIX}{int(summary_id)}"
+
+
+def parse_l1_key_id(key: str, prefix: str) -> Optional[int]:
+    """从 L1 幂等键中解析末尾数字编号；非该前缀或尾段非纯数字时返回 None。"""
+    if not key.startswith(prefix):
+        return None
+    tail = key[len(prefix) :]
+    return int(tail) if tail.isdigit() else None
+
+
+def workdoc_world_key(game: str, save_id: str, updated_ms: int) -> str:
+    """世界级工作笔记的断点键（按内容更新时刻去重）。"""
+    return f"workdoc:{game}:{save_id}:{int(updated_ms)}"
+
+
+def creature_world_key(game: str, world_key: str, creature_key: str, updated_ms: int) -> str:
+    """同伴名册的断点键（creature_key 自身可含冒号）。"""
+    return f"creature:{game}:{world_key}:{creature_key}:{int(updated_ms)}"
+
+
+def parse_world_key(key: str) -> Optional[WorldKeyParts]:
+    """解析世界记录断点键；格式不符时返回 None。
+
+    末段取更新时刻、中段整段合并，以兼容自身含冒号的 creature_key。
+    """
+    parts = key.split(":")
+    if len(parts) < 4 or not parts[-1].isdigit():
+        return None
+    kind = parts[0]
+    if kind == "workdoc":
+        return WorldKeyParts("workdoc", parts[1], parts[2], "", int(parts[-1]))
+    if kind == "creature" and len(parts) >= 5:
+        return WorldKeyParts("creature", parts[1], parts[2], ":".join(parts[3:-1]), int(parts[-1]))
+    return None
 
 
 def list_tables(conn: sqlite3.Connection) -> Set[str]:
@@ -76,12 +164,24 @@ def load_known_viewer_names(conn: sqlite3.Connection, tables: Set[str]) -> List[
     return sorted(names, key=len, reverse=True)
 
 
+def assemble_work_doc_body(notebook: str, open_todo_texts: List[str], pinned_rule_texts: List[str]) -> str:
+    """按统一截断规则拼装工作笔记正文（回填与签入共用；各段截断数见同节常量）。"""
+    parts: List[str] = []
+    notebook_clean = notebook.strip()
+    if notebook_clean:
+        parts.append(notebook_clean[:WORK_DOC_NOTEBOOK_MAX_CHARS])
+    if open_todo_texts:
+        parts.append("待办：" + "；".join(open_todo_texts[:WORK_DOC_MAX_OPEN_TODOS]))
+    if pinned_rule_texts:
+        parts.append("规矩：" + "；".join(pinned_rule_texts[:WORK_DOC_MAX_PINNED_RULES]))
+    return "\n".join(parts)[:WORK_DOC_BODY_MAX_CHARS]
+
+
 def format_work_doc_text(row: sqlite3.Row, cols: Set[str]) -> str:
     """将 game_work_docs 的笔记、未完待办与钉住规矩拼成可读原件文本。"""
-    parts: List[str] = []
     notebook = str(row_val(row, cols, "notebook") or "").strip()
-    if notebook:
-        parts.append(notebook[:2200])
+
+    open_items: List[str] = []
     raw_todos = str(row_val(row, cols, "todos") or "").strip()
     if raw_todos.startswith("["):
         try:
@@ -93,19 +193,18 @@ def format_work_doc_text(row: sqlite3.Row, cols: Set[str]) -> str:
                 and str(t.get("status") or "pending").lower() not in ("completed", "done", "cancelled", "canceled")
                 and str(t.get("content") or "").strip()
             ]
-            if open_items:
-                parts.append("待办：" + "；".join(open_items[:12]))
         except json.JSONDecodeError:
             pass
+
+    rules: List[str] = []
     raw_rules = str(row_val(row, cols, "pinned_rules") or "").strip()
     if raw_rules.startswith("["):
         try:
             rules = [str(r).strip() for r in json.loads(raw_rules) if isinstance(r, str) and r.strip()]
-            if rules:
-                parts.append("规矩：" + "；".join(rules[:8]))
         except json.JSONDecodeError:
             pass
-    return "\n".join(parts)[:3500]
+
+    return assemble_work_doc_body(notebook, open_items, rules)
 
 
 def collect_l0_session_records(
@@ -219,7 +318,7 @@ def collect_l0_session_records(
             raw_text = clean_text(row["content"], max_len=600)
             if len(raw_text) < SPEECH_MIN_CHARS:
                 continue
-            masked = mask_names_in_text(raw_text, viewer_names, "某位观众")
+            masked = mask_names_in_text(raw_text, viewer_names, SPEECH_MASK_LABEL)
             recs.append(
                 {
                     "idempotency_key": f"backfill-rec-speech-{int(row['id'])}",

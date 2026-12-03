@@ -106,7 +106,7 @@ class MaigoSyncStatusResponse(BaseModel):
 class MaigoBackfillTotals(BaseModel):
     """本轮回填开始时的待送总量（进度分母）。"""
 
-    # 字段名与 StartupHistoryBackfiller.runtime_snapshot() 的键一一对应（带 _total 后缀）
+    # 字段名与 StartupHistoryBackfiller.runtime_snapshot() 的 totals 子字典键一一对应
     l1_entries_total: int = Field(default=0, description="L1 主线事件条数")
     l0_sessions_total: int = Field(default=0, description="L0 原件书库场次数")
     world_records_total: int = Field(default=0, description="世界笔记与同伴名册条数")

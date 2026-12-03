@@ -16,12 +16,17 @@ from src.modules.maigo_sync.pending_log import format_exc, format_interaction_fa
 from src.modules.maigo_sync.selection import (
     clean_text,
     collect_l0_session_records,
+    creature_world_key,
     format_creature_record,
     format_work_doc_record,
+    l1_archive_key,
+    l1_commitment_key,
+    l1_summary_key,
     list_tables,
     load_known_viewer_names,
     row_val,
     table_columns,
+    workdoc_world_key,
 )
 from src.modules.utils.time_utils import now_ms
 
@@ -135,16 +140,22 @@ class StartupHistoryBackfiller:
         self._runtime = BackfillRuntime()
 
     def runtime_snapshot(self) -> Dict[str, Any]:
-        """返回本轮回填运行态（不在跑时也保留上一轮的收尾信息）。"""
+        """返回本轮回填运行态（不在跑时也保留上一轮的收尾信息）。
+
+        四个总量收在 ``totals`` 子字典，与观测 schema ``MaigoBackfillTotals`` 的嵌套
+        结构一致——摊平在外层会被 Pydantic 丢弃，前端进度分母恒为 0。
+        """
         rt = self._runtime
         return {
             "running": rt.running,
             "layer": rt.layer,
             "layer_detail": rt.layer_detail,
-            "l1_entries_total": rt.l1_entries_total,
-            "l0_sessions_total": rt.l0_sessions_total,
-            "world_records_total": rt.world_records_total,
-            "kg_relations_total": rt.kg_relations_total,
+            "totals": {
+                "l1_entries_total": rt.l1_entries_total,
+                "l0_sessions_total": rt.l0_sessions_total,
+                "world_records_total": rt.world_records_total,
+                "kg_relations_total": rt.kg_relations_total,
+            },
             "sent_total": rt.sent_total,
             "started_at_ms": rt.started_at_ms,
             "finished_at_ms": rt.finished_at_ms,
@@ -296,7 +307,7 @@ class StartupHistoryBackfiller:
                         continue
                     # 无论该条是否已在上次断点前送达，都标记该场存在档案行，避免重跑时误回退 timeline_summary
                     sids_with_archive.add(sid)
-                    idem_key = f"backfill-amaidesu-archive-{int(row['id'])}"
+                    idem_key = l1_archive_key(int(row["id"]))
                     if idem_key in done_l1_keys:
                         continue
                     quote = clean_text(row_val(row, acols, "quote"), max_len=1000)
@@ -331,7 +342,7 @@ class StartupHistoryBackfiller:
                 ccols = table_columns(conn, "commitments")
                 for row in conn.execute("SELECT * FROM commitments").fetchall():
                     cid = int(row["id"])
-                    idem_key = f"backfill-amaidesu-commitment-{cid}"
+                    idem_key = l1_commitment_key(cid)
                     if cid in done_cids or idem_key in done_l1_keys or row_val(row, ccols, "viewer_id") is not None:
                         continue
                     csid = row_val(row, ccols, "created_session_id")
@@ -386,7 +397,7 @@ class StartupHistoryBackfiller:
                     f"SELECT * FROM timeline_summary WHERE live_session_id IN ({ph})", tuple(legacy_sids)
                 ):
                     sid = int(row["live_session_id"])
-                    idem_key = f"backfill-amaidesu-summary-{int(row['id'])}"
+                    idem_key = l1_summary_key(int(row["id"]))
                     if idem_key in done_l1_keys:
                         continue
                     summary = clean_text(row_val(row, tcols, "summary"), max_len=360)
@@ -448,7 +459,7 @@ class StartupHistoryBackfiller:
                     game = str(row_val(row, wcols, "game") or "minecraft").strip()
                     save_id = str(row_val(row, wcols, "save_id") or "").strip()
                     updated_ms = int(row_val(row, wcols, "updated_at_ms") or now_val)
-                    wkey = f"workdoc:{game}:{save_id}:{updated_ms}"
+                    wkey = workdoc_world_key(game, save_id, updated_ms)
                     if not save_id or wkey in done_world_keys:
                         continue
                     record = format_work_doc_record(row, wcols, game=game, save_id=save_id, updated_ms=updated_ms)
@@ -464,7 +475,7 @@ class StartupHistoryBackfiller:
                     w_id = str(row_val(row, cr_cols, "world_key") or "").strip()
                     c_key = str(row_val(row, cr_cols, "creature_key") or "").strip()
                     updated_ms = int(row_val(row, cr_cols, "updated_at_ms") or now_val)
-                    mark = f"creature:{game}:{w_id}:{c_key}:{updated_ms}"
+                    mark = creature_world_key(game, w_id, c_key, updated_ms)
                     if not c_key or mark in done_world_keys:
                         continue
                     record = format_creature_record(

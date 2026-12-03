@@ -15,6 +15,7 @@ from aiohttp.test_utils import TestServer
 
 import main as app_main
 from src.modules.config.infra_schemas import InfraRootConfig
+from src.modules.dashboard.schemas.maigo_sync import MaigoBackfillResponse
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload
@@ -1494,7 +1495,7 @@ async def test_backfill_runtime_snapshot_and_completed_counts(tmp_path: Path) ->
     assert await idle_backfiller.run() == 0
     idle_rt = idle_backfiller.runtime_snapshot()
     assert idle_rt["running"] is False and idle_rt["finished_at_ms"] == 9_000
-    assert idle_rt["l1_entries_total"] == 0 and idle_rt["sent_total"] == 0
+    assert idle_rt["totals"]["l1_entries_total"] == 0 and idle_rt["sent_total"] == 0
     idle_counts = await idle_backfiller.completed_counts()
     assert idle_counts["sessions"] == 0 and idle_counts["updated_at_ms"] == 0
 
@@ -1539,11 +1540,18 @@ async def test_backfill_runtime_snapshot_and_completed_counts(tmp_path: Path) ->
     rt = backfiller.runtime_snapshot()
     assert rt["running"] is False and rt["finished_at_ms"] == 9_000
     assert rt["started_at_ms"] == 9_000
-    assert rt["l1_entries_total"] >= 1 and rt["l0_sessions_total"] == 1
+    assert rt["totals"]["l1_entries_total"] >= 1 and rt["totals"]["l0_sessions_total"] == 1
     assert rt["last_error"] == ""
     counts = await backfiller.completed_counts()
     assert counts["sessions"] == 1 and counts["archive_sessions"] == 1
     assert counts["updated_at_ms"] == 9_000
+
+    # 快照 → 观测 schema 检视：totals 以嵌套结构非零传播，扁平写法漂移时此处报错
+    status_payload = {"available": True, **backfiller.runtime_snapshot(), "completed": counts}
+    parsed = MaigoBackfillResponse(**status_payload)
+    assert parsed.totals.l1_entries_total >= 1
+    assert parsed.totals.l0_sessions_total == 1
+    assert parsed.totals.world_records_total >= 0 and parsed.totals.kg_relations_total >= 0
 
 
 async def test_photo_buffer_ttl_dedup_upload_and_idea_signal_isolation() -> None:

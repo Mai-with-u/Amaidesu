@@ -10,6 +10,13 @@ import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from src.modules.logging import get_logger
+from src.modules.maigo_sync.selection import (
+    MAX_SPEECH_PER_SESSION,
+    NOISY_GAME_EVENT_TYPES,
+    SPEECH_MASK_LABEL,
+    SPEECH_MIN_CHARS,
+    assemble_work_doc_body,
+)
 from src.modules.storage.privacy import mask_names_in_text
 
 __all__ = [
@@ -32,8 +39,6 @@ __all__ = [
 
 logger = get_logger("MaiGOBridge")
 
-_CROSS_SESSION_MASK_LABEL = "某位观众"
-_NOISY_GAME_EVENT_TYPES = frozenset({"chat", "body", "safety", "move", "heartbeat"})
 _DEFAULT_BRANCH_ID = "amaidesu"
 # 防御性改写服务端简报里的裸约定编号：仅匹配未带“跨端”前缀且紧跟 #/＃ 的编号，避免误伤“约 5 分钟”等口语
 _CROSS_PROMISE_REF_RE = re.compile(r"(?<!跨端)约\s*[#＃]\s*(\d+)")
@@ -534,7 +539,7 @@ async def extract_game_events(
     items: List[Dict[str, Any]] = []
     for idx, row in enumerate(rows or ()):
         etype = str(getattr(row, "event_type", "") or "").strip().lower()
-        if etype in _NOISY_GAME_EVENT_TYPES:
+        if etype in NOISY_GAME_EVENT_TYPES:
             continue
         msg = _clean_compact(getattr(row, "message", ""), max_len=800)
         if not msg:
@@ -565,10 +570,13 @@ async def extract_key_speeches(
     *,
     viewer_repo: Any = None,
     fallback_save: Optional[str] = None,
-    min_chars: int = 8,
-    max_items: int = 150,
+    min_chars: int = SPEECH_MIN_CHARS,
+    max_items: int = MAX_SPEECH_PER_SESSION,
 ) -> List[Dict[str, Any]]:
-    """提取本场已播出的主播高信噪比台词（剔除未播出 dropped 行并遮去观众昵称）写入 L0。"""
+    """提取本场已播出的主播高信噪比台词（剔除未播出 dropped 行并遮去观众昵称）写入 L0。
+
+    选材阈值与遮名标签复用 ``selection.py`` 的同一套常量，与回填路径保持一致。
+    """
     if chat_repo is None:
         return []
     list_fn = _repo_reader(chat_repo, "list_session_speech_for_settle", "主播台词")
@@ -595,7 +603,7 @@ async def extract_key_speeches(
         raw_text = _clean_compact(getattr(row, "content", ""), max_len=600)
         if len(raw_text) < min_chars:
             continue
-        masked = mask_names_in_text(raw_text, known_names, _CROSS_SESSION_MASK_LABEL)
+        masked = mask_names_in_text(raw_text, known_names, SPEECH_MASK_LABEL)
         chat_id = int(getattr(row, "id", 0) or 0)
         ts = int(getattr(row, "timestamp_ms", 0) or 0)
         items.append(
@@ -634,24 +642,17 @@ async def extract_work_docs(
         return []
     if doc is None:
         return []
-    parts: List[str] = []
-    notebook = str(getattr(doc, "notebook", "") or "").strip()
-    if notebook:
-        parts.append(notebook[:2200])
-    todos = getattr(doc, "todos", None) or ()
+    # 截断与拼装规则复用 selection 的共享实现，与回填路径逐字一致
+    notebook = str(getattr(doc, "notebook", "") or "")
     open_todos = [
         str(t.get("content") or "").strip()
-        for t in todos
+        for t in (getattr(doc, "todos", None) or ())
         if isinstance(t, dict)
         and str(t.get("status") or "pending").lower() not in ("completed", "done", "cancelled", "canceled")
         and str(t.get("content") or "").strip()
     ]
-    if open_todos:
-        parts.append("待办：" + "；".join(open_todos[:12]))
     rules = [str(r).strip() for r in (getattr(doc, "pinned_rules", None) or ()) if isinstance(r, str) and r.strip()]
-    if rules:
-        parts.append("规矩：" + "；".join(rules[:8]))
-    body = "\n".join(parts)[:3500]
+    body = assemble_work_doc_body(notebook, open_todos, rules)
     if not body:
         return []
     save_name = _clean_compact(getattr(doc, "save_name", ""), max_len=80) or save_id

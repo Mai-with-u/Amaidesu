@@ -8,6 +8,19 @@ from typing import Any, Dict
 
 from src.modules.maigo_sync import CheckinSentLog, MaigoSyncContentService, ReceivedItemLog
 from src.modules.maigo_sync.backfill import StartupHistoryBackfiller
+from src.modules.maigo_sync.selection import (
+    L1_ARCHIVE_KEY_PREFIX,
+    L1_COMMITMENT_KEY_PREFIX,
+    L1_SUMMARY_KEY_PREFIX,
+    WorldKeyParts,
+    creature_world_key,
+    l1_archive_key,
+    l1_commitment_key,
+    l1_summary_key,
+    parse_l1_key_id,
+    parse_world_key,
+    workdoc_world_key,
+)
 from src.modules.maigo_sync.synced_content import SyncedContentReader
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.types.session_kind import SESSION_KIND_LIVE, SESSION_KIND_REHEARSAL
@@ -423,3 +436,35 @@ async def test_service_lists_checkins_and_received_with_filters(tmp_path: Path) 
     assert only_signals["total"] == 1 and only_signals["items"][0]["content"] == "看下封面"
     brief_page = service.list_received(kind="checkout_brief")
     assert brief_page["items"][0]["stable_brief"] == "简报正文"
+
+
+def test_key_construction_parse_roundtrip() -> None:
+    """断点键往返：构造→解析还原各字段；creature_key 含冒号时中段整段合并仍可还原。"""
+    # L1 幂等键
+    assert l1_archive_key(7) == "backfill-amaidesu-archive-7"
+    assert l1_commitment_key(12) == "backfill-amaidesu-commitment-12"
+    assert l1_summary_key(33) == "backfill-amaidesu-summary-33"
+    assert parse_l1_key_id(l1_archive_key(7), L1_ARCHIVE_KEY_PREFIX) == 7
+    assert parse_l1_key_id(l1_commitment_key(12), L1_COMMITMENT_KEY_PREFIX) == 12
+    assert parse_l1_key_id(l1_summary_key(33), L1_SUMMARY_KEY_PREFIX) == 33
+    # 前缀不匹配或尾段非纯数字时解析为 None
+    assert parse_l1_key_id("backfill-amaidesu-archive-", L1_ARCHIVE_KEY_PREFIX) is None
+    assert parse_l1_key_id(l1_archive_key(7), L1_COMMITMENT_KEY_PREFIX) is None
+    assert parse_l1_key_id("checkin-speech-1-2", L1_ARCHIVE_KEY_PREFIX) is None
+
+    # 世界记录断点键
+    wkey = workdoc_world_key("minecraft", "save-1", 1_700_000_000_000)
+    assert wkey == "workdoc:minecraft:save-1:1700000000000"
+    parts = parse_world_key(wkey)
+    assert parts == WorldKeyParts("workdoc", "minecraft", "save-1", "", 1_700_000_000_000)
+
+    ckey = creature_world_key("minecraft", "world-overworld", "uuid:abc:123", 1_700_000_000_001)
+    assert ckey == "creature:minecraft:world-overworld:uuid:abc:123:1700000000001"
+    cparts = parse_world_key(ckey)
+    assert cparts == WorldKeyParts("creature", "minecraft", "world-overworld", "uuid:abc:123", 1_700_000_000_001)
+
+    # 格式不符（缺段 / 末段非数字 / 未知 kind / creature 段数不足）返回 None
+    assert parse_world_key("workdoc:minecraft") is None
+    assert parse_world_key("workdoc:minecraft:save-1:not-a-number") is None
+    assert parse_world_key("other:minecraft:save-1:123") is None
+    assert parse_world_key("creature:minecraft:world:1700000000000") is None
