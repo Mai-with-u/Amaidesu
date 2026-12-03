@@ -654,6 +654,13 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="template:session_overview_system",
         required=("游戏里的主控角色就是主播本人", "归在主播名下叙述"),
     ),
+    PromptRule(
+        rule_id="overview-leads-with-the-main-line",
+        incident="2026-12-03 用户反馈概览可读性低、流水账感：模型按材料时序逐件罗列十几件事权重相同，读完记不住这场干了什么；旧提示词的'单段概括、顺带带过整体节奏'是诱发源，已删",
+        summary="场次概览先讲最重要的一两件事与结果，其余按重要程度合并带过、可分两三个自然段。",
+        prompt="template:session_overview_system",
+        required=("先讲这场最重要的一两件事", "按重要程度合并带过", "分成两三个自然段"),
+    ),
     # === session_title_system（场次标题系统提示词） ===
     PromptRule(
         rule_id="session-title-plain-statement",
