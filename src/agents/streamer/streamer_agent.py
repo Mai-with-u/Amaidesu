@@ -2376,6 +2376,16 @@ class StreamerAgent(BaseAgent):
         if written:
             self._logger.info(f"场次 {live_session_id} 的概览已写入")
 
+    async def regenerate_session_overview(self, live_session_id: int) -> bool:
+        """重新给这一场写概览并压成一句标题（WebUI 手动触发入口；与下播收尾链同一条生成路径）。
+
+        概览与标题都按覆盖语义写；返回 False 表示这场没有留下可概括的记录
+        （话题摘要、游戏事件与委派记录均为空），生成失败抛异常由调用方呈现。
+        """
+        if self._overview_writer is None:
+            raise RuntimeError("概览写入器未装配（主播代理未启用概览写入）")
+        return await self._overview_writer.write_overview(live_session_id)
+
     async def _settle_this_session(self, live_session_id: int) -> None:
         """整理这一场（最多等 ``self._settle_wait_ms``）；失败、超时都只记日志，不挡清理。"""
         if self._settler is None:

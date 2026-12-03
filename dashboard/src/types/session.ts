@@ -81,3 +81,10 @@ export interface SessionBatchOutcome {
 export interface SessionBatchResponse {
   results: SessionBatchOutcome[];
 }
+
+/** 重新生成概览的响应（POST /live-sessions/{id}/overview）：覆盖后的概览与标题 */
+export interface SessionOverviewRegenerateResponse {
+  overview: string;
+  /** 生成后的标题；标题生成失败时保留原值 */
+  title: string | null;
+}

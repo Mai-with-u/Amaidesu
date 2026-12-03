@@ -80,7 +80,19 @@
 
       <!-- 这场发生了什么：备注优先，来自备注时带小标，此时概览不显示 -->
       <div class="detail-block">
-        <h2 class="block-title">这场发生了什么</h2>
+        <div class="overview-head">
+          <h2 class="block-title">这场发生了什么</h2>
+          <el-button
+            v-if="canRegenerateOverview && item"
+            size="small"
+            link
+            type="primary"
+            :loading="regenerating"
+            @click="emit('regenerateOverview', item)"
+          >
+            重新生成
+          </el-button>
+        </div>
         <p v-if="summary.text" class="overview-text">
           <span v-if="summary.fromNotes" class="meta-chip">备注</span>
           {{ summary.text }}
@@ -208,11 +220,14 @@ const props = defineProps<{
   nowMs: number;
   /** 窄屏下详情替换列表时显示返回按钮 */
   showBack: boolean;
+  /** 概览与标题生成中（"重新生成"按钮转 loading，期间不可重复触发） */
+  regenerating: boolean;
 }>();
 
 const emit = defineEmits<{
   saveTitle: [item: SessionRecordResponse['item'], title: string];
   saveNotes: [item: SessionRecordResponse['item'], notes: string];
+  regenerateOverview: [item: SessionRecordResponse['item']];
   changeKind: [item: SessionRecordResponse['item']];
   remove: [item: SessionRecordResponse['item']];
   export: [];
@@ -220,6 +235,9 @@ const emit = defineEmits<{
 }>();
 
 const item = computed(() => props.record?.item ?? null);
+
+/** 重新生成入口只给已下播的场次（进行中的素材还没长全，下播收尾时会自动生成） */
+const canRegenerateOverview = computed(() => item.value != null && item.value.state !== 'active');
 
 /** 有内容标题：标题非空，且不是开播时刻的默认名（默认名只是日期的另一种写法，不当标题显示） */
 const isNamed = computed(() => {
@@ -473,6 +491,14 @@ watch(
   font-size: 14px;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+/* 概览块标题与"重新生成"按钮同行：按钮贴右，与正文间距由块容器的 gap 统一管 */
+.overview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 /* 概要是正文：14px、行高 1.8、行宽封顶约 620px；备注小标随文内联 */

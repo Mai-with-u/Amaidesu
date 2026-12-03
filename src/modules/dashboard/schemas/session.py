@@ -192,6 +192,13 @@ class SessionRecordResponse(BaseModel):
     settle_report: Optional[SettleReport] = Field(default=None, description="整理报告；没有或读不懂为 null")
 
 
+class SessionOverviewRegenerateResponse(BaseModel):
+    """重新生成概览的响应（``POST /live-sessions/{id}/overview``）：覆盖后的概览与标题。"""
+
+    overview: str = Field(description="新生成的概览文本")
+    title: Optional[str] = Field(default=None, description="生成后的标题；标题生成失败时保留原值")
+
+
 class SessionBatchSetKindRequest(BaseModel):
     """批量更正场次类型的请求"""
 

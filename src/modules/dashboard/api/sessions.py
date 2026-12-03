@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Annotated, List, Optional, Set
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from src.modules.dashboard.api.common import resolve_streamer_agent
 from src.modules.dashboard.dependencies import get_dashboard_server, server_component
 from src.modules.dashboard.schemas.session import (
     ComponentPlanItem,
@@ -51,6 +52,7 @@ from src.modules.dashboard.schemas.session import (
     SessionListResponse,
     SessionOpenRequest,
     SessionOpenResponse,
+    SessionOverviewRegenerateResponse,
     SessionRecordCounts,
     SessionRecordResponse,
     SessionResidualResponse,
@@ -462,6 +464,36 @@ async def update_session(
             raise HTTPException(status_code=404, detail=f"场次不存在: {session_id}")
         changed.append("场次备注已更新" if notes else "场次备注已清除")
     return SessionActionResponse(success=True, detail="；".join(changed))
+
+
+@router.post("/{session_id}/overview", response_model=SessionOverviewRegenerateResponse)
+async def regenerate_session_overview(
+    session_id: int,
+    server: ServerDep,
+    manager: SessionManagerDep,  # noqa: B008
+) -> SessionOverviewRegenerateResponse:
+    """手动触发重新生成这一场的概览与标题（与下播收尾链同一条生成路径，覆盖旧值）。
+
+    进行中场次不允许（这一场的素材还没长全）；同步长请求——内部是一次概览模型
+    调用加一次标题模型调用，典型十几秒到一分钟。
+    """
+    await _fetch_session_row(server, session_id)  # 场次不存在 404
+    if manager.active_pk == session_id:
+        raise HTTPException(status_code=409, detail="这场正在直播中，等下播收尾时自动生成")
+    agent = resolve_streamer_agent(server)
+    regenerate = getattr(agent, "regenerate_session_overview", None) if agent is not None else None
+    if not callable(regenerate):
+        raise HTTPException(status_code=503, detail="主播代理未运行，无法生成概览")
+    try:
+        written = await regenerate(live_session_id=session_id)
+    except Exception as exc:  # noqa: BLE001 - 生成失败原因原样回给操作者
+        raise HTTPException(status_code=502, detail=f"概览生成失败: {exc}") from exc
+    if not written:
+        raise HTTPException(status_code=409, detail="这场没有留下可概括的记录（话题摘要、游戏事件与委派记录均为空）")
+    fresh = await server.session_repo.get_live_session(live_session_id=session_id)
+    if fresh is None:
+        raise HTTPException(status_code=404, detail=f"场次不存在: {session_id}")
+    return SessionOverviewRegenerateResponse(overview=str(fresh.overview or ""), title=fresh.title)
 
 
 @router.patch("/{session_id}/kind", response_model=SessionActionResponse)

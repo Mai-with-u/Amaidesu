@@ -12,6 +12,7 @@
  * - 删除：`DELETE /live-sessions/{id}`；收尾残留：`POST /live-sessions/{id}/discard`
  * - 重新整理：`POST /memory/settle/{id}/resettle`（"标记已审"是记忆账本页审核动作的收尾，
  *   不在这页）
+ * - 重新生成概览与标题：`POST /live-sessions/{id}/overview`（同步长请求，进行中场次拒绝）
  * - 批量改类型 / 批量删除：`POST /live-sessions/batch/set-kind|delete`，结果逐场回报
  * - 导出数据包：复盘页的导出端点（地址由 reviewApi.exportUrl 拼）
  *
@@ -131,6 +132,30 @@ export function useSessionDetail(options: UseSessionDetailOptions) {
     } catch (error) {
       ElMessage.error(getApiErrorMessage(error, '备注保存失败'));
       return;
+    }
+    await afterMutation();
+  }
+
+  // -------------------- 概览重新生成 --------------------
+
+  /** 概览与标题生成中（详情面板的"重新生成"按钮转 loading） */
+  const regenerating = ref(false);
+
+  /**
+   * 重新生成这一场的概览与标题（POST /live-sessions/{id}/overview，覆盖旧值）。
+   * 同步长请求，按钮 loading 期间不可重复触发；成功后重取记录与清单（标题也变了）。
+   */
+  async function regenerateOverview(item: LiveSessionItem): Promise<void> {
+    if (regenerating.value) return;
+    regenerating.value = true;
+    try {
+      await sessionsApi.regenerateOverview(item.live_session_id);
+      ElMessage.success('概览与标题已重新生成');
+    } catch (error) {
+      ElMessage.error(getApiErrorMessage(error, '概览生成失败'));
+      return;
+    } finally {
+      regenerating.value = false;
     }
     await afterMutation();
   }
@@ -320,6 +345,8 @@ export function useSessionDetail(options: UseSessionDetailOptions) {
     reloadRecord,
     saveTitle,
     saveNotes,
+    regenerating,
+    regenerateOverview,
     changeKind,
     removeSession,
     discardResidual,

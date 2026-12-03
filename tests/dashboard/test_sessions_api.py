@@ -923,3 +923,133 @@ async def test_wrapup_endpoints_and_list_field(sessions_client, session_manager,
     await sessions_client.post(f"/api/v1/live-sessions/{pk}/close")
     body = (await sessions_client.get("/api/v1/live-sessions")).json()
     assert body["wrapup_active_session_id"] is None
+
+
+class _StubRegenerateAgent:
+    """``regenerate_session_overview`` 契约替身：记录调用，行为由用例给的 handler 决定。"""
+
+    def __init__(self, handler: Any) -> None:
+        self.calls: list[int] = []
+        self._handler = handler
+
+    async def regenerate_session_overview(self, live_session_id: int) -> bool:
+        self.calls.append(live_session_id)
+        return await self._handler(live_session_id)
+
+
+class _StubAgentManager:
+    """agent_manager 最小替身：只认 streamer 一个名字。"""
+
+    def __init__(self, agent: Any) -> None:
+        self._agent = agent
+
+    def get_agent_by_name(self, name: str) -> Any:
+        return self._agent if name == "streamer" else None
+
+
+async def test_regenerate_overview_rejects_active_and_missing_agent(
+    api, event_bus, session_manager, event_history, store
+) -> None:
+    """进行中场次 409（下播收尾链会自动生成）；主播代理未运行 503；场次不存在 404。"""
+
+    async def succeed(_sid: int) -> bool:
+        return True
+
+    agent = _StubRegenerateAgent(succeed)
+    client = await api(
+        event_bus=event_bus,
+        session_manager=session_manager,
+        event_history=event_history,
+        session_repo=store.sessions,
+        chat_repo=store.chat,
+        agent_manager=_StubAgentManager(agent),
+    )
+    pk = await _open(client, "进行中")
+    r = await client.post(f"/api/v1/live-sessions/{pk}/overview")
+    assert r.status_code == 409 and "正在直播中" in r.json()["detail"]
+    assert agent.calls == []
+
+    # 没有主播代理（agent_manager 未装配 / streamer 缺席）：503
+    # 塞一条明细再下播：空场次 close 时会被整行丢弃，这里要保住行
+    await store.chat.insert_live_chat(
+        live_session_id=pk, timestamp_ms=BASE + 1_000, sender_role="viewer", content="早", message_type="danmaku"
+    )
+    bare = await api(
+        event_bus=event_bus,
+        session_manager=session_manager,
+        event_history=event_history,
+        session_repo=store.sessions,
+        chat_repo=store.chat,
+    )
+    await bare.post(f"/api/v1/live-sessions/{pk}/close")
+    r = await bare.post(f"/api/v1/live-sessions/{pk}/overview")
+    assert r.status_code == 503 and "主播代理未运行" in r.json()["detail"]
+
+    r = await client.post("/api/v1/live-sessions/9999/overview")
+    assert r.status_code == 404
+
+
+async def test_regenerate_overview_success_no_material_and_failure(
+    api, event_bus, session_manager, event_history, store
+) -> None:
+    """成功回新概览与标题；没料 409；生成异常 502 带原因。"""
+    writes: dict[int, tuple[str, Optional[str]]] = {}
+
+    async def succeed(sid: int) -> bool:
+        await store.sessions.update_live_session_overview(live_session_id=sid, overview="造了水车", updated_at_ms=1)
+        await store.sessions.update_live_session_title(live_session_id=sid, title="搭水车", updated_at_ms=1)
+        writes[sid] = ("造了水车", "搭水车")
+        return True
+
+    agent = _StubRegenerateAgent(succeed)
+    client = await api(
+        event_bus=event_bus,
+        session_manager=session_manager,
+        event_history=event_history,
+        session_repo=store.sessions,
+        chat_repo=store.chat,
+        agent_manager=_StubAgentManager(agent),
+    )
+    pk = await _open(client, "晚间场")
+    # 塞一条明细再下播：空场次 close 时会被整行丢弃，这里要保住行
+    await store.chat.insert_live_chat(
+        live_session_id=pk, timestamp_ms=BASE + 1_000, sender_role="viewer", content="开播了", message_type="danmaku"
+    )
+    await client.post(f"/api/v1/live-sessions/{pk}/close")
+
+    r = await client.post(f"/api/v1/live-sessions/{pk}/overview")
+    assert r.status_code == 200
+    assert r.json() == {"overview": "造了水车", "title": "搭水车"}
+    assert agent.calls == [pk]
+
+    # 没有可概括记录（write_overview 返回 False）：409
+    async def no_material(_sid: int) -> bool:
+        return False
+
+    empty = _StubRegenerateAgent(no_material)
+    empty_client = await api(
+        event_bus=event_bus,
+        session_manager=session_manager,
+        event_history=event_history,
+        session_repo=store.sessions,
+        chat_repo=store.chat,
+        agent_manager=_StubAgentManager(empty),
+    )
+    r = await empty_client.post(f"/api/v1/live-sessions/{pk}/overview")
+    assert r.status_code == 409 and "没有留下可概括的记录" in r.json()["detail"]
+
+    # 生成异常：502，原因原样带给操作者
+    async def boom(_sid: int) -> bool:
+        raise RuntimeError("模型调用失败")
+
+    failing = _StubRegenerateAgent(boom)
+    failing_client = await api(
+        event_bus=event_bus,
+        session_manager=session_manager,
+        event_history=event_history,
+        session_repo=store.sessions,
+        chat_repo=store.chat,
+        agent_manager=_StubAgentManager(failing),
+    )
+    r = await failing_client.post(f"/api/v1/live-sessions/{pk}/overview")
+    assert r.status_code == 502 and "模型调用失败" in r.json()["detail"]

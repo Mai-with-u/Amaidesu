@@ -11,6 +11,7 @@ from src.agents.streamer.session_overview import SessionOverviewWriter
 from src.modules.llm.payload import Response
 from src.modules.prompts import PromptManager
 from src.modules.storage.database import SQLiteDatabase
+from tests.agents.streamer.helpers import make_streamer_agent
 from tests.modules.llm.fakes import FakeLLMManager
 
 
@@ -424,3 +425,38 @@ async def test_write_overview_sanitizes_shell_and_caps_at_sentence_boundary(
     row3 = await store.sessions.get_live_session(live_session_id=session3)
     assert row3 is not None and row3.overview is not None
     assert len(row3.overview) == 320 and row3.overview.endswith("…")
+
+
+async def test_regenerate_facade_shares_writer_and_reports_no_material(
+    store: SQLiteDatabase, prompt_manager: PromptManager
+) -> None:
+    """手动触发门面与下播收尾链共用同一个写入器：成功落库返回 True，没料返回 False，未装配明确报错。"""
+    session_id = await _ended_session(store)
+    await _seed_material(store, session_id)
+    llm = FakeLLMManager(
+        responses=[
+            Response(success=True, content="这场在造水车。"),
+            Response(success=True, content="在营地搭起水车"),
+        ]
+    )
+    agent = make_streamer_agent(
+        llm=llm,
+        prompt=prompt_manager,
+        sessions_repo=store.sessions,
+        topic_repo=store.topics,
+        event_repo=store.events,
+    )
+
+    assert await agent.regenerate_session_overview(session_id) is True
+    row = await store.sessions.get_live_session(live_session_id=session_id)
+    assert row is not None
+    assert row.overview == "这场在造水车。" and row.title == "在营地搭起水车"
+
+    # 没有话题摘要、游戏事件与委派记录的场次：False，不白花模型调用
+    empty_id = await _ended_session(store, started_at_ms=1_800_000_000_000)
+    assert await agent.regenerate_session_overview(empty_id) is False
+
+    # 仓储缺失时写入器未装配：明确报错而不是静默
+    bare = make_streamer_agent(llm=llm, prompt=prompt_manager)
+    with pytest.raises(RuntimeError, match="概览写入器未装配"):
+        await bare.regenerate_session_overview(session_id)
