@@ -453,6 +453,9 @@ function stateTone(item: LiveSessionItem): string {
 
 .row-when {
   font-size: 12px;
+  /* 开播时刻不被标题挤掉：标题长时省略标题（有悬停全文），
+     时刻是列表里的定位信息，裁掉就读不到了 */
+  flex-shrink: 0;
 }
 
 .row-duration {
