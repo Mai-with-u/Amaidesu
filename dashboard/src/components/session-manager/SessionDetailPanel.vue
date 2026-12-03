@@ -159,7 +159,9 @@
         <template v-else>
           <p v-if="record.item.notes" class="notes-text">{{ record.item.notes }}</p>
           <p v-else class="notes-text is-none">没有备注</p>
-          <el-button size="small" link @click="startNotesEdit">写备注</el-button>
+          <el-button size="small" link class="notes-btn" @click="startNotesEdit"
+            >写备注</el-button
+          >
         </template>
       </div>
 
@@ -468,7 +470,7 @@ watch(
 
 .block-title {
   margin: 0;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -477,7 +479,7 @@ watch(
 .overview-text {
   margin: 0;
   max-width: 620px;
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1.8;
   color: var(--text-regular);
   white-space: pre-wrap;
@@ -560,6 +562,12 @@ watch(
 
 .notes-text.is-none {
   color: var(--text-placeholder);
+}
+
+/* 备注块是纵向 flex 容器，按钮作为 flex 项会被拉满整块面板宽，
+   文字居中后看起来像浮在面板正中的一个孤零零的词；贴回左边缘 */
+.notes-btn {
+  align-self: flex-start;
 }
 
 .notes-actions {
