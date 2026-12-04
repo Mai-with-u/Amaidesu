@@ -1452,6 +1452,21 @@ class MinecraftAgent(BaseAgent):
             return False
         return self._llm_available_for_lead()
 
+    async def _verify_world_presence_for_lead(self) -> bool:
+        """接管主控前确认角色已进入世界：observe 自查一次，不在世界、连接不可用或回答读不懂一律视为未就绪。
+
+        就绪判据（can_take_lead）只验连接层——断连恢复后连接先于角色回世界就绪，过早接管会让自主循环
+        整段吃「角色不在世界里」报错。探测复用宿主读取通道（不进模型的工具记录）；角色不在世界时 Mod
+        不做任何现场扫描即回答 not_in_world，探测代价可忽略。失败交由周期巡检按现有节奏重试。
+        """
+        reply = await self._call_maicraft(OBSERVE, {"what": "self"})
+        if reply.ok:
+            return True
+        self._logger.info(
+            f"接管主控前探测角色未就绪（error_code={reply.error_code or '未知'}），本轮不接管，等待巡检重试"
+        )
+        return False
+
     def _reset_lead_idle_state(self) -> None:
         """清零主控态防空转与有界休眠状态（收到外部事件、开局或退出主控时调用）。"""
         self._lead_empty_turns = 0
@@ -1474,6 +1489,10 @@ class MinecraftAgent(BaseAgent):
             self._lead_handover_context = normalized_context
             self._logger.debug("MinecraftAgent 已处于游戏主控态，enter_lead 幂等返回 True")
             return True
+
+        # 首次接管前确认角色已进入世界：连接就绪不等于角色回世界（断连恢复窗口角色可能还在重生/存档外）
+        if not await self._verify_world_presence_for_lead():
+            return False
 
         # 切入主控前推进收手纪元、终止残留合批定时器并清理旧门控待发/旁听窗口，让自主循环以干净开局启动
         await self._cancel_chat_flush_task(await_done=True)

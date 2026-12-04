@@ -63,6 +63,7 @@ from .minecraft_v1_fakes import (
     _texts,
     _wait_until,
     assemble_minecraft_agent,
+    error,
     make_minecraft_agent,
     offline_config,
 )
@@ -300,6 +301,53 @@ async def test_supports_autonomous_lead_factory_injection_and_can_take_lead(fake
         assert agent_ok.can_take_lead() is False
     finally:
         await agent_ok.stop()
+
+
+class _SelfViewNotInWorldFake(FakeMaicraft):
+    """断连恢复窗口替身：连接与工具就绪，但角色还没回到世界（observe(self) 回 not_in_world）。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.self_not_in_world = True
+
+    async def _observe(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        if arguments.get("what") == "self" and self.self_not_in_world:
+            return error("not_in_world", "角色不在世界里")
+        return await super()._observe(arguments)
+
+
+async def test_enter_lead_probes_world_presence_before_first_takeover(fake_clock: Any) -> None:
+    """首次接管前探测角色在不在世界：不在世界不接管，回世界后接管成功，已主控态幂等重入不再探测。"""
+    server = _SelfViewNotInWorldFake()
+    env = _make_lead_env(server=server, script=lambda messages: _resp("好"), fake_clock=fake_clock)
+    agent, _llm, _ = await _start_lead_env(env)
+    try:
+        ctx = LeadHandoverContext(
+            segment_id="seg-probe",
+            segment_title="探测窗口",
+            segment_goal="验证角色不在世界时不接管主控",
+            expected_ms=600_000,
+            save_name="生存周目",
+            memory_brief="",
+            operator_notes=[],
+            recent_speech=[],
+            reason="periodic_sync",
+        )
+        # 连接、工具与 LLM 就绪但角色还在世界外：探测不通过，拒绝接管且不置位主控态
+        assert await agent.enter_lead(ctx) is False
+        assert agent.in_lead_mode is False
+
+        # 角色回到世界：探测通过，接管成功
+        server.self_not_in_world = False
+        assert await agent.enter_lead(ctx) is True
+        assert agent.in_lead_mode is True
+
+        # 已在主控态的幂等重入走幂等分支，不再探测（世界态翻回坏也不影响）
+        server.self_not_in_world = True
+        assert await agent.enter_lead(ctx) is True
+        assert agent.in_lead_mode is True
+    finally:
+        await _stop_lead_env(env, agent)
 
 
 # ======================================================================
