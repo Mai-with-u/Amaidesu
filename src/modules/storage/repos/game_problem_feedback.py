@@ -8,7 +8,12 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
+from io import BytesIO
+from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from PIL import Image
 
 from src.modules.storage.models.game_problem_feedback import GameProblemFeedbackRecord
 from src.modules.storage.repos._base import BaseRepo
@@ -55,7 +60,86 @@ _SELECT_COLS = "id, live_session_id, game, save_id, save_name, source, kind, int
 
 
 class GameProblemFeedbackRepo(BaseRepo):
-    """game_problem_feedback 表的读写入口（游戏 Agent 记录问题、后台与复盘读取）。"""
+    """game_problem_feedback 表的读写入口（游戏 Agent 记录问题、后台与复盘读取）。
+
+    ``snapshot_root`` 是问题反馈截图文件的根目录（目录跟着数据库走，不进配置）；
+    ``None`` 表示这个实例不落截图（``attach_snapshot`` / ``read_snapshot`` 不可用）。
+    """
+
+    def __init__(self, manager: Any, *, snapshot_root: Optional[Path] = None) -> None:
+        super().__init__(manager)
+        self._snapshot_root = Path(snapshot_root) if snapshot_root is not None else None
+
+    def _snapshot_file(self, feedback_id: int, created_at_ms: int) -> Path:
+        """一条记录的截图文件位置：``<根目录>/<创建日期>/<记录编号>.jpg``（日期按记录时刻的本地日期）。"""
+        assert self._snapshot_root is not None
+        date_dir = datetime.fromtimestamp(created_at_ms / 1000).strftime("%Y-%m-%d")
+        return self._snapshot_root / date_dir / f"{feedback_id}.jpg"
+
+    def _snapshot_relative_path(self, feedback_id: int, created_at_ms: int) -> str:
+        """证据里存的路径字符串：相对数据库所在目录（根目录是它的 ``problem_feedback`` 子目录）。"""
+        return f"{self._snapshot_root.name}/{self._snapshot_file(feedback_id, created_at_ms).relative_to(self._snapshot_root).as_posix()}"
+
+    async def attach_snapshot(self, feedback_id: int, created_at_ms: int, image: bytes) -> Dict[str, Any]:
+        """把一张画面存成文件并追加一条 ``snapshot`` 证据，返回这条证据字典。
+
+        图片打不开（不是能识别的图片）或记录不存在抛 ``ValueError``；文件写入与
+        证据替换失败原样上抛（调用方兜住，截图失败只意味着这条记录没有画面）。
+        """
+        if self._snapshot_root is None:
+            raise ValueError("这个仓储实例没有配置截图根目录，不能附画面")
+
+        def _measure() -> Tuple[int, int]:
+            try:
+                with Image.open(BytesIO(image)) as img:
+                    return int(img.width), int(img.height)
+            except Exception as exc:
+                raise ValueError(f"截图不是能打开的图片（{len(image)} 字节）") from exc
+
+        width, height = await self._run_in_executor(_measure)
+
+        record = await self.get_feedback(feedback_id)
+        if record is None:
+            raise ValueError(f"问题反馈不存在: #{feedback_id}")
+
+        file_path = self._snapshot_file(feedback_id, created_at_ms)
+        relative_path = self._snapshot_relative_path(feedback_id, created_at_ms)
+        entry: Dict[str, Any] = {
+            "type": "snapshot",
+            "path": relative_path,
+            "width": width,
+            "height": height,
+            "at_ms": int(created_at_ms),
+        }
+
+        def _write() -> None:
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            file_path.write_bytes(image)
+
+        await self._run_in_executor(_write)
+        replaced = await self.replace_evidence(feedback_id, [*record.evidence, entry])
+        if not replaced:
+            raise ValueError(f"问题反馈不存在: #{feedback_id}")
+        return entry
+
+    async def read_snapshot(self, record: GameProblemFeedbackRecord) -> Optional[bytes]:
+        """读一条记录的截图文件；没有 ``snapshot`` 证据或文件不在返回 ``None``。
+
+        路径按根目录 + 记录创建日期 + 记录编号重新拼，不采信证据里的 ``path``
+        字符串——数据库目录整体搬走后仍能读到，也不可能被引到目录外面。
+        """
+        if self._snapshot_root is None:
+            return None
+        if not any(item.get("type") == "snapshot" for item in record.evidence):
+            return None
+        file_path = self._snapshot_file(record.id, record.created_at_ms)
+
+        def _read() -> Optional[bytes]:
+            if not file_path.is_file():
+                return None
+            return file_path.read_bytes()
+
+        return await self._run_in_executor(_read)
 
     async def create_feedback(
         self,

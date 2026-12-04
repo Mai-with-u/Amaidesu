@@ -193,6 +193,8 @@ class FakeMaicraft(BaseToolProvider):
         # world_memory_error 非空时这一项读失败（如角色不在世界里），原因就是这句话
         self.world_memory_view: Dict[str, Any] = {"places": [], "regions": [], "records": []}
         self.world_memory_error = ""
+        # observe(picture) 回失败时的错误文案；非空表示这一刻拍不了（Mod 侧限频、忙），记录照常只是没画面
+        self.picture_error = ""
         # observe(picture)：和真实 Mod 一样回两个内容块——JSON 文字在前、JPEG 图在后（base64 不进 JSON）
         self.picture_view: Dict[str, Any] = {
             "picture": {"width": 1280, "height": 720, "format": "image/jpeg", "labeled": True, "menu_included": False},
@@ -268,6 +270,8 @@ class FakeMaicraft(BaseToolProvider):
     async def _observe(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         what = arguments.get("what", "scene")
         if what == "picture":
+            if self.picture_error:
+                return error("camera_busy", self.picture_error)
             return ok(dict(self.picture_view))
         if what == "places":
             if self.world_memory_error:

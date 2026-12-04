@@ -217,3 +217,46 @@ async def test_has_snapshot_true_only_with_snapshot_entry(api, database: SQLiteD
     flags = {item["id"]: item["has_snapshot"] for item in listed["items"]}
     assert flags[ids[0]] is True
     assert [flags[ids[1]], flags[ids[2]], flags[ids[3]]] == [False, False, False]
+
+
+# -------------------- 当场截图读取（GET /{id}/snapshot） --------------------
+
+
+async def test_snapshot_endpoint_returns_jpeg_bytes(api, database: SQLiteDatabase) -> None:
+    """有画面：200、content-type image/jpeg、字节与文件一致。"""
+    from tests.modules.storage.helpers import make_jpeg_bytes
+
+    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    image = make_jpeg_bytes(width=5, height=3)
+    feedback_id = await database.game_problem_feedback.create_feedback(
+        game="minecraft",
+        source="minecraft",
+        kind="blocked",
+        intent="想挖到铁矿",
+        observed="附近没有",
+        created_at_ms=1_000,
+    )
+    await database.game_problem_feedback.attach_snapshot(feedback_id, 1_000, image)
+
+    resp = await client.get(f"/api/v1/problem-feedback/{feedback_id}/snapshot")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "image/jpeg"
+    assert resp.content == image
+
+
+@pytest.mark.parametrize(
+    ("feedback_id", "detail"),
+    [
+        pytest.param(9999, "问题反馈不存在: #9999", id="记录不存在"),
+        pytest.param("no-snapshot", "这条问题反馈没有画面", id="没有画面条目"),
+        pytest.param("file-missing", "截图文件不存在: #1", id="截图文件缺失"),
+    ],
+)
+async def test_snapshot_endpoint_404_cases(api, database: SQLiteDatabase, feedback_id: Any, detail: str) -> None:
+    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    ids, _session_11, _session_22 = await _seed(database)
+    target = ids[1] if feedback_id == "no-snapshot" else (ids[0] if feedback_id == "file-missing" else feedback_id)
+    # ids[0] 的证据带 snapshot 条目但文件从未落盘（种子数据不写文件），ids[1] 的证据没有 snapshot 条目
+    resp = await client.get(f"/api/v1/problem-feedback/{target}/snapshot")
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == detail

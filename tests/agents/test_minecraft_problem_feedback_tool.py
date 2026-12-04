@@ -178,3 +178,115 @@ async def test_recorder_failure_replies_not_recorded_without_raising(store: Any)
         assert (rows, total) == ([], 0)
     finally:
         await agent.stop()
+
+
+# -------------------- 当场截图（记录后向 Mod 取整幅画面） --------------------
+
+
+def _real_jpeg_base64() -> str:
+    """真 JPEG（Pillow 生成，能被仓储打开量尺寸）的 base64，替身默认那张假 JPEG 打不开。"""
+    import base64
+
+    from tests.modules.storage.helpers import make_jpeg_bytes
+
+    return base64.b64encode(make_jpeg_bytes(width=6, height=4)).decode("ascii")
+
+
+async def test_tool_call_attaches_snapshot_file_and_evidence(store: Any, db_path: Any) -> None:
+    """她调一次工具：截图文件落在数据库所在目录的 problem_feedback/<日期>/<编号>.jpg，证据带 snapshot。"""
+    from datetime import datetime
+
+    server = FakeMaicraft()
+    server.picture_image = _real_jpeg_base64()
+    agent, _llm, _bus = await make_minecraft_agent(
+        server,
+        lambda messages: (
+            _resp(calls=[_call("minecraft_problem_feedback", _GOOD_ARGS)])
+            if not _texts(messages).count("已记录")
+            else Response(success=True, content="记好了，继续干活")
+        ),
+        config=offline_config(events_wait_ms=1000),
+        problem_feedback_repo=store.game_problem_feedback,
+    )
+    try:
+        agent.receive_delegation(instruction="把遇到的问题记下来", task_id="d-1")
+
+        async def _has_snapshot_row() -> bool:
+            rows, _total = await store.game_problem_feedback.list_feedback()
+            return bool(rows) and any(item["type"] == "snapshot" for item in rows[0].evidence)
+
+        # 截图在落库之后异步补：等到证据里出现 snapshot 再读，避免读到只有前半截的行
+        await _wait_until(_has_snapshot_row)
+        rows, _total = await store.game_problem_feedback.list_feedback()
+        row = rows[0]
+        entry = next(item for item in row.evidence if item["type"] == "snapshot")
+        created_at_ms = row.created_at_ms
+        date_dir = datetime.fromtimestamp(created_at_ms / 1000).strftime("%Y-%m-%d")
+        file_path = db_path.parent / "problem_feedback" / date_dir / f"{row.id}.jpg"
+        assert file_path.is_file()
+        assert entry["path"] == f"problem_feedback/{date_dir}/{row.id}.jpg"
+        assert (entry["width"], entry["height"]) == (6, 4)
+        assert entry["at_ms"] == created_at_ms
+        # 宿主内部通道的调用参数：整幅画面（连同界面）且不标编号
+        picture_calls = [
+            arguments for name, arguments in server.calls if name == "observe" and arguments.get("what") == "picture"
+        ]
+        assert {"what": "picture", "with_menu": True, "unlabeled": True} in picture_calls
+    finally:
+        await agent.stop()
+
+
+async def test_picture_error_records_row_without_snapshot(store: Any, db_path: Any) -> None:
+    """Mod 回错误（拍不了）：记录照常落库，证据里没有 snapshot，截图目录里没有文件。"""
+    server = FakeMaicraft()
+    server.picture_image = _real_jpeg_base64()
+    server.picture_error = "上一张还在拍，稍后再试"
+    agent, _llm, _bus = await make_minecraft_agent(
+        server,
+        lambda messages: (
+            _resp(calls=[_call("minecraft_problem_feedback", _GOOD_ARGS)])
+            if not _texts(messages).count("已记录")
+            else Response(success=True, content="记好了，继续干活")
+        ),
+        config=offline_config(events_wait_ms=1000),
+        problem_feedback_repo=store.game_problem_feedback,
+    )
+    try:
+        agent.receive_delegation(instruction="把遇到的问题记下来", task_id="d-1")
+        await _wait_until(lambda: _has_row(store))
+        rows, total = await store.game_problem_feedback.list_feedback()
+        assert total == 1
+        assert not any(item["type"] == "snapshot" for item in rows[0].evidence)
+    finally:
+        await agent.stop()
+
+
+async def test_no_mod_connection_records_row_without_snapshot(store: Any) -> None:
+    """没连 Mod（provider 为 None）：工具直接调一次，记录照常落库，证据里没有 snapshot。
+
+    没连 Mod 时委派会被拒收（游戏没连上），所以不经委派流程，直接经注册表调工具。
+    """
+    from src.modules.tools.models import ToolInvocation
+
+    agent, _llm, _bus = await make_minecraft_agent(
+        None,
+        lambda messages: Response(success=True, content="好"),
+        config=offline_config(events_wait_ms=1000),
+        problem_feedback_repo=store.game_problem_feedback,
+    )
+    try:
+        result = await agent._tool_registry.invoke(
+            ToolInvocation(
+                tool_name="minecraft_problem_feedback",
+                arguments=_GOOD_ARGS,
+                source="minecraft-react",
+                invoking_agent="minecraft",
+            )
+        )
+        assert result.success is True
+        assert result.structured_content["success"] is True
+        rows, total = await store.game_problem_feedback.list_feedback()
+        assert total == 1
+        assert not any(item["type"] == "snapshot" for item in rows[0].evidence)
+    finally:
+        await agent.stop()

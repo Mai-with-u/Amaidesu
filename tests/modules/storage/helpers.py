@@ -109,4 +109,15 @@ async def make_llm_manager(client: Any, *, llm_repo: Any = None, **kwargs: Any) 
     return manager
 
 
-__all__ = ["DEFAULT_PLATFORM", "make_llm_manager", "make_room_message"]
+__all__ = ["DEFAULT_PLATFORM", "make_jpeg_bytes", "make_llm_manager", "make_room_message"]
+
+
+def make_jpeg_bytes(width: int = 4, height: int = 3) -> bytes:
+    """用 Pillow 生成一张很小的真 JPEG（默认 4×3 像素），供问题反馈截图的存取用例。"""
+    from io import BytesIO
+
+    from PIL import Image
+
+    buffer = BytesIO()
+    Image.new("RGB", (width, height), color=(120, 40, 200)).save(buffer, format="JPEG")
+    return buffer.getvalue()

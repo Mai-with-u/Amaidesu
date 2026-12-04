@@ -2,13 +2,14 @@
 
 - GET /problem-feedback            问题反馈列表（新的在前），可按场次与类型筛、分页
 - GET /problem-feedback/{id}       单条详情（含完整证据列表）
+- GET /problem-feedback/{id}/snapshot   这条记录的当场截图（图片字节）
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Annotated, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from src.modules.dashboard.dependencies import server_component
 from src.modules.dashboard.schemas.problem_feedback import (
@@ -92,6 +93,30 @@ async def get_problem_feedback(
         **_summary(row).model_dump(),
         evidence=list(row.evidence),
     )
+
+
+@router.get("/{feedback_id}/snapshot")
+async def get_problem_feedback_snapshot(feedback_id: int, feedback_repo: ProblemFeedbackRepoDep) -> Response:
+    """一条问题反馈的当场截图（图片字节）。"""
+    try:
+        row = await feedback_repo.get_feedback(feedback_id)
+    except Exception:
+        logger.exception(f"读问题反馈 #{feedback_id} 失败")
+        raise HTTPException(status_code=500, detail="读取问题反馈失败") from None
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"问题反馈不存在: #{feedback_id}")
+    if not any(item.get("type") == "snapshot" for item in row.evidence):
+        raise HTTPException(status_code=404, detail="这条问题反馈没有画面")
+    try:
+        image = await feedback_repo.read_snapshot(row)
+    except Exception:
+        logger.exception(f"读问题反馈 #{feedback_id} 的截图文件失败")
+        raise HTTPException(status_code=500, detail="读取截图失败") from None
+    if image is None:
+        # 记录说有画面而文件不在，属异常状态（库目录搬动后文件没跟上等），记警告供排查
+        logger.warning(f"问题反馈 #{feedback_id} 的截图文件缺失（证据说有画面但文件不在）")
+        raise HTTPException(status_code=404, detail=f"截图文件不存在: #{feedback_id}")
+    return Response(content=image, media_type="image/jpeg")
 
 
 __all__ = ["router"]

@@ -1,7 +1,8 @@
 """GameProblemFeedbackRepo（游戏问题反馈仓储）、v54 → v55 迁移与隐私擦除。
 
 覆盖：创建后按编号取回、各字段往返一致（含场次为空）、列表的场次/类型筛选与分页倒序、
-证据整体替换、六种证据 type 加未知 type 的往返、旧库升级与迁移幂等，
+证据整体替换、六种证据 type 加未知 type 的往返、旧库升级与迁移幂等、
+截图的存与读（attach_snapshot / read_snapshot），
 以及观众遗忘与玩家删除两条流程里 intent / observed / evidence 三列的昵称替换（含没有场次的记录）。
 """
 
@@ -9,13 +10,17 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
+
+import pytest
 
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.migrations.v55_game_problem_feedback import migrate as v55_migrate
 from src.modules.storage.privacy import PrivacyService
 from src.modules.storage.schema import SCHEMA_VERSION
+from tests.modules.storage.helpers import make_jpeg_bytes
 
 _MINECRAFT_EVIDENCE: List[Dict[str, Any]] = [
     {"type": "tool_receipt", "tool": "mine_block", "ok": False, "detail": {"block": "iron_ore", "error": "权限不足"}},
@@ -326,3 +331,107 @@ async def test_delete_player_scrubs_problem_feedback_including_sessionless_rows(
     finally:
         await privacy.close()
         await db.close()
+
+
+# -------------------- 截图（attach_snapshot / read_snapshot） --------------------
+
+
+async def test_attach_snapshot_writes_file_and_appends_evidence(store: Any, db_path: Path) -> None:
+    """附画面：文件落在根目录/<创建日期>/<记录编号>.jpg，证据末尾多一条 snapshot（相对路径、宽高、时刻）。"""
+    repo = store.game_problem_feedback
+    image = make_jpeg_bytes(width=4, height=3)
+    feedback_id = await repo.create_feedback(
+        game="minecraft", source="minecraft", kind="blocked", intent="想挖到铁矿", observed="附近没有"
+    )
+    created_at_ms = 1_760_000_000_000
+
+    entry = await repo.attach_snapshot(feedback_id, created_at_ms, image)
+
+    date_dir = datetime.fromtimestamp(created_at_ms / 1000).strftime("%Y-%m-%d")
+    file_path = db_path.parent / "problem_feedback" / date_dir / f"{feedback_id}.jpg"
+    assert file_path.is_file()
+    assert file_path.read_bytes() == image
+    assert entry == {
+        "type": "snapshot",
+        "path": f"problem_feedback/{date_dir}/{feedback_id}.jpg",
+        "width": 4,
+        "height": 3,
+        "at_ms": created_at_ms,
+    }
+    row = await repo.get_feedback(feedback_id)
+    assert row is not None
+    assert row.evidence[-1] == entry
+
+
+async def test_read_snapshot_roundtrip_and_missing_cases(store: Any, db_path: Path) -> None:
+    """读画面：字节与写入一致；没有 snapshot 条目返回 None；文件删掉返回 None。"""
+    repo = store.game_problem_feedback
+    image = make_jpeg_bytes()
+    created_at_ms = 1_760_000_000_000
+    with_snapshot = await repo.create_feedback(
+        game="minecraft",
+        source="minecraft",
+        kind="blocked",
+        intent="i",
+        observed="o",
+        created_at_ms=created_at_ms,
+    )
+    await repo.attach_snapshot(with_snapshot, created_at_ms, image)
+    without_snapshot = await repo.create_feedback(
+        game="minecraft",
+        source="minecraft",
+        kind="blocked",
+        intent="i",
+        observed="o",
+        created_at_ms=created_at_ms,
+    )
+
+    record = await repo.get_feedback(with_snapshot)
+    assert record is not None
+    assert await repo.read_snapshot(record) == image
+
+    bare = await repo.get_feedback(without_snapshot)
+    assert bare is not None
+    assert await repo.read_snapshot(bare) is None
+
+    date_dir = datetime.fromtimestamp(created_at_ms / 1000).strftime("%Y-%m-%d")
+    (db_path.parent / "problem_feedback" / date_dir / f"{with_snapshot}.jpg").unlink()
+    assert await repo.read_snapshot(record) is None
+
+
+async def test_attach_snapshot_rejects_non_image_bytes(store: Any) -> None:
+    repo = store.game_problem_feedback
+    feedback_id = await repo.create_feedback(
+        game="minecraft", source="minecraft", kind="blocked", intent="i", observed="o"
+    )
+    with pytest.raises(ValueError):
+        await repo.attach_snapshot(feedback_id, 1_760_000_000_000, b"\xff\xd8\xffnot-a-real-jpeg")
+
+
+async def test_attach_snapshot_rejects_missing_record(store: Any) -> None:
+    with pytest.raises(ValueError):
+        await store.game_problem_feedback.attach_snapshot(9999, 1_760_000_000_000, make_jpeg_bytes())
+
+
+async def test_read_snapshot_ignores_tampered_path_in_evidence(store: Any, db_path: Path) -> None:
+    """读取按根目录 + 创建日期 + 记录编号重拼路径，不采信证据里的 path 字符串。"""
+    repo = store.game_problem_feedback
+    image = make_jpeg_bytes()
+    created_at_ms = 1_760_000_000_000
+    feedback_id = await repo.create_feedback(
+        game="minecraft",
+        source="minecraft",
+        kind="blocked",
+        intent="i",
+        observed="o",
+        created_at_ms=created_at_ms,
+    )
+    await repo.attach_snapshot(feedback_id, created_at_ms, image)
+
+    row = await repo.get_feedback(feedback_id)
+    assert row is not None
+    tampered = [dict(item, path="../../somewhere/evil.jpg") for item in row.evidence]
+    assert await repo.replace_evidence(feedback_id, tampered) is True
+    record = await repo.get_feedback(feedback_id)
+    assert record is not None
+    assert await repo.read_snapshot(record) == image

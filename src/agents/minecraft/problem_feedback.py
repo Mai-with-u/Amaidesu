@@ -227,8 +227,17 @@ class ProblemFeedbackService:
         game: str = "minecraft",
         save_id: str = "",
         save_name: str = "",
+        snapshot_taker: Optional[Callable[[int, int], Awaitable[Optional[bytes]]]] = None,
     ) -> int:
-        """校验并落库一条问题反馈，返回记录编号；不合法抛 ``ValueError``（工具层兜住）。"""
+        """校验并落库一条问题反馈，返回记录编号；不合法抛 ``ValueError``（工具层兜住）。
+
+        ``snapshot_taker`` 是取当场画面的回调（参数是记录编号与记录时刻，返回图片
+        字节；取不到返回 ``None``），由调用方注入——本服务只收数据，不认识游戏 Agent。
+
+        顺序是先落库再取画面：记录一落库就不会丢；画面是锦上添花，取画面或存画面
+        任何一步出错都只是"这条记录没有画面"，记日志照常发事件。事件的
+        ``has_snapshot`` 按最终有没有附上画面计算，反映记录的最终状态。
+        """
         if kind not in VALID_KINDS:
             raise ValueError(f"kind 必须是 {' 或 '.join(VALID_KINDS)}，收到 {kind!r}")
         intent = intent.strip()
@@ -258,13 +267,28 @@ class ProblemFeedbackService:
             live_session_id=live_session_id,
             created_at_ms=created_at_ms,
         )
+
+        has_snapshot = False
+        if snapshot_taker is not None:
+            image: Optional[bytes] = None
+            try:
+                image = await snapshot_taker(feedback_id, created_at_ms)
+            except Exception as exc:  # noqa: BLE001 - 截图失败只是这条记录没有画面
+                logger.warning(f"问题反馈 #{feedback_id} 的当场截图失败，这条记录不带画面", exc=exc)
+            if image:
+                try:
+                    await self._repo.attach_snapshot(feedback_id, created_at_ms, image)
+                    has_snapshot = True
+                except Exception as exc:  # noqa: BLE001 - 存画面失败只是这条记录没有画面
+                    logger.warning(f"问题反馈 #{feedback_id} 的截图落盘失败，这条记录不带画面", exc=exc)
+
         payload = GameProblemFeedbackPayload(
             game=game,
             feedback_id=feedback_id,
             kind=kind,  # type: ignore[arg-type]  # 上方已校验只可能是两种字面量
             intent=intent,
             observed=observed,
-            has_snapshot=any(item.type == "snapshot" for item in validated),
+            has_snapshot=has_snapshot or any(item.type == "snapshot" for item in validated),
             timestamp_ms=created_at_ms,
         )
         await self._event_bus.emit(CoreEvents.GAME_PROBLEM_FEEDBACK_RECORDED, payload, source=source)

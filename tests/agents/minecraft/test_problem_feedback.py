@@ -9,9 +9,12 @@ observe_self 失败不带 self_state、单类采集出错其余照常。
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, List, Optional
 
 import pytest
+
+from tests.modules.storage.helpers import make_jpeg_bytes
 
 from src.agents.minecraft.problem_feedback import (
     ARGUMENTS_MAX_CHARS,
@@ -302,3 +305,88 @@ async def test_environment_collector_failure_skips_only_that_category() -> None:
     evidence = await collector.collect()
     assert "environment" not in _types(evidence)
     assert "task_instruction" in _types(evidence) and "self_state" in _types(evidence)
+
+
+# -------------------- 记录服务：当场截图（snapshot_taker） --------------------
+
+
+def _capture_bus() -> tuple[EventBus, List[GameProblemFeedbackPayload]]:
+    bus = EventBus()
+    payloads: List[GameProblemFeedbackPayload] = []
+
+    async def _capture(event_name: str, payload: GameProblemFeedbackPayload, source: str) -> None:
+        del event_name, source
+        payloads.append(payload)
+
+    bus.on(CoreEvents.GAME_PROBLEM_FEEDBACK_RECORDED, _capture, model_class=GameProblemFeedbackPayload)
+    return bus, payloads
+
+
+async def test_snapshot_taker_bytes_attach_evidence_and_set_event_flag(store: Any, db_path: Any) -> None:
+    """snapshot_taker 取到字节：行里多一条 snapshot 证据，事件 has_snapshot 为真。"""
+    bus, payloads = _capture_bus()
+    image = make_jpeg_bytes(width=4, height=3)
+    seen_ids: List[tuple[int, int]] = []
+
+    async def _taker(feedback_id: int, created_at_ms: int) -> Optional[bytes]:
+        seen_ids.append((feedback_id, created_at_ms))
+        return image
+
+    service = _service(store, bus)
+    feedback_id = await service.record(
+        kind="blocked", intent="想挖到铁矿", observed="附近没有", evidence=[], snapshot_taker=_taker
+    )
+    await bus.wait_until_drained()
+
+    row = await store.game_problem_feedback.get_feedback(feedback_id)
+    assert row is not None
+    entry = row.evidence[-1]
+    assert entry["type"] == "snapshot"
+    assert (entry["width"], entry["height"], entry["at_ms"]) == (4, 3, FIXED_NOW_MS)
+    assert entry["path"].startswith("problem_feedback/")
+    assert seen_ids == [(feedback_id, FIXED_NOW_MS)]
+    date_dir = datetime.fromtimestamp(FIXED_NOW_MS / 1000).strftime("%Y-%m-%d")
+    assert (db_path.parent / "problem_feedback" / date_dir / f"{feedback_id}.jpg").is_file()
+    assert payloads[-1].has_snapshot is True
+    await bus.cleanup()
+
+
+async def _none_taker(feedback_id: int, created_at_ms: int) -> Optional[bytes]:
+    """取不到画面的回调替身：按服务契约返回 None。"""
+    del feedback_id, created_at_ms
+    return None
+
+
+async def _broken_taker(feedback_id: int, created_at_ms: int) -> Optional[bytes]:
+    """恒抛异常的回调替身：验证服务兜住、不向上抛。"""
+    del feedback_id, created_at_ms
+    raise RuntimeError("mod down")
+
+
+@pytest.mark.parametrize(
+    ("case", "taker"),
+    [
+        pytest.param("不传 snapshot_taker", None),
+        pytest.param("回调返回 None", _none_taker),
+        pytest.param("回调抛异常", _broken_taker),
+    ],
+)
+async def test_snapshot_unavailable_keeps_row_and_event_flag_false(
+    store: Any, db_path: Any, case: str, taker: Any
+) -> None:
+    """取不到画面（不传 / 返回 None / 抛异常）：记录照常落库、证据无 snapshot、事件 has_snapshot 为假、不向上抛。"""
+    del case
+    bus, payloads = _capture_bus()
+    kwargs: dict[str, Any] = {} if taker is None else {"snapshot_taker": taker}
+
+    service = _service(store, bus)
+    feedback_id = await service.record(kind="blocked", intent="想挖到铁矿", observed="附近没有", evidence=[], **kwargs)
+    await bus.wait_until_drained()
+
+    row = await store.game_problem_feedback.get_feedback(feedback_id)
+    assert row is not None
+    assert not any(item["type"] == "snapshot" for item in row.evidence)
+    assert payloads[-1].has_snapshot is False
+    date_dir = datetime.fromtimestamp(FIXED_NOW_MS / 1000).strftime("%Y-%m-%d")
+    assert not (db_path.parent / "problem_feedback" / date_dir / f"{feedback_id}.jpg").exists()
+    await bus.cleanup()

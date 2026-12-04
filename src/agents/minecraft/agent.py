@@ -3572,15 +3572,42 @@ class MinecraftAgent(BaseAgent):
             )
         return "\n".join(parts)
 
-    async def _call_maicraft(self, name: str, arguments: Dict[str, Any]) -> MaicraftReply:
-        """宿主自己读 MaiCraft（目标跟踪、看一眼）：直接经私有 provider，不进模型的工具记录。"""
+    async def _call_maicraft_result(self, name: str, arguments: Dict[str, Any]) -> Optional[ToolExecutionResult]:
+        """宿主自己调 MaiCraft 的原始工具结果（含图片内容块）；Mod 没连上返回 ``None``。
+
+        要图片的调用方走这里，只要文字回复的经 :meth:`_call_maicraft`；两条通道共用
+        这一处 ``provider.invoke``，都不进模型的工具记录。
+        """
         provider = self._mcp_provider
         if provider is None:
-            return MaicraftReply(ok=False, error_code="not_connected", error_message="游戏连接还没就绪")
-        result: ToolExecutionResult = await provider.invoke(
+            return None
+        return await provider.invoke(
             ToolInvocation(tool_name=name, arguments=arguments, source="minecraft-host", invoking_agent="minecraft")
         )
+
+    async def _call_maicraft(self, name: str, arguments: Dict[str, Any]) -> MaicraftReply:
+        """宿主自己读 MaiCraft（目标跟踪、看一眼）：直接经私有 provider，不进模型的工具记录。"""
+        result = await self._call_maicraft_result(name, arguments)
+        if result is None:
+            return MaicraftReply(ok=False, error_code="not_connected", error_message="游戏连接还没就绪")
         return reply_of(result)
+
+    async def _take_problem_feedback_snapshot(self, feedback_id: int, created_at_ms: int) -> Optional[bytes]:
+        """问题反馈落库后取一张她眼前的整幅画面（回调签名由记录服务规定，两个参数都由服务传入）。
+
+        经宿主内部通道调 ``observe(what="picture")``（``with_menu`` 连同开着的界面
+        一起拍、``unlabeled`` 图上不标编号）；Mod 没连上、回错误、没带图都返回
+        ``None``——截图失败只是这条记录没有画面，不影响记录本身。不占模型"看画面"
+        的额度，不进模型历史、晒图缓存与工具回执缓冲。
+        """
+        del feedback_id, created_at_ms
+        result = await self._call_maicraft_result(OBSERVE, {"what": "picture", "with_menu": True, "unlabeled": True})
+        if result is None or not result.success:
+            return None
+        images = picture_images(result)
+        if not images:
+            return None
+        return images[0][0]
 
     def _note_tool_receipt(self, name: str, arguments: Dict[str, Any], observation: Dict[str, Any]) -> None:
         """把一次工具执行记进最近回执缓冲（问题反馈证据用）；缓冲有界，超出挤掉最旧的。"""
@@ -3633,6 +3660,7 @@ class MinecraftAgent(BaseAgent):
             live_session_id=self._current_session_id,
             save_id=save.id if save is not None else "",
             save_name=save.name if save is not None else "",
+            snapshot_taker=self._take_problem_feedback_snapshot,
         )
         return {"recorded": True, "feedback_id": feedback_id}
 
