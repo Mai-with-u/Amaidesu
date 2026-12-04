@@ -236,6 +236,132 @@ describe('useSystemNotifications', () => {
     expect(notifyMock).not.toHaveBeenCalled();
   });
 
+  it('problem_feedback kind=blocked → warning 通知，标题与正文拼接正确', () => {
+    const { feed } = mountComposable();
+    feed(
+      event('game.problem_feedback.recorded', {
+        live_session_id: 58,
+        game: 'minecraft',
+        feedback_id: 1,
+        kind: 'blocked',
+        intent: '想挖脚下的钻石矿',
+        observed: '手里拿的是铲子，挖不动石头',
+        has_snapshot: false,
+        timestamp_ms: 1_706_745_600_000,
+      }),
+    );
+    expect(notifyMock).toHaveBeenCalledTimes(1);
+    const call = notifyMock.mock.calls[0]?.[0] as {
+      title: string;
+      message: string;
+      type: string;
+      duration: number;
+    };
+    expect(call.title).toBe('问题反馈：想做但做不成');
+    expect(call.type).toBe('warning');
+    // warning 级不自动消失（duration 0），运营者可能不在屏幕前
+    expect(call.duration).toBe(0);
+    expect(call.message).toBe('想挖脚下的钻石矿；实际：手里拿的是铲子，挖不动石头');
+  });
+
+  it('problem_feedback kind=unexpected → warning 通知，标题对应表现不对劲', () => {
+    const { feed } = mountComposable();
+    feed(
+      event('game.problem_feedback.recorded', {
+        live_session_id: 58,
+        game: 'minecraft',
+        feedback_id: 2,
+        kind: 'unexpected',
+        intent: '想沿河岸走回出生点',
+        observed: '走了很久坐标反而变远了',
+        has_snapshot: true,
+        timestamp_ms: 1_706_745_600_000,
+      }),
+    );
+    expect(notifyMock).toHaveBeenCalledTimes(1);
+    const call = notifyMock.mock.calls[0]?.[0] as { title: string; message: string; type: string };
+    expect(call.title).toBe('问题反馈：表现不对劲');
+    expect(call.type).toBe('warning');
+    expect(call.message).toBe('想沿河岸走回出生点；实际：走了很久坐标反而变远了');
+  });
+
+  it('problem_feedback live_session_id=0（未开播）→ 照常弹', () => {
+    const { feed } = mountComposable();
+    feed(
+      event('game.problem_feedback.recorded', {
+        live_session_id: 0,
+        game: 'minecraft',
+        feedback_id: 3,
+        kind: 'blocked',
+        intent: '想打开箱子',
+        observed: '箱子被方块挡住',
+        has_snapshot: false,
+        timestamp_ms: 1_706_745_600_000,
+      }),
+    );
+    expect(notifyMock).toHaveBeenCalledTimes(1);
+    expect(notifyMock.mock.calls[0]?.[0]).toMatchObject({
+      title: '问题反馈：想做但做不成',
+      type: 'warning',
+    });
+  });
+
+  it('problem_feedback 缺 intent → 仍弹且正文不出现 undefined', () => {
+    const { feed } = mountComposable();
+    feed(
+      event('game.problem_feedback.recorded', {
+        live_session_id: 58,
+        game: 'minecraft',
+        feedback_id: 4,
+        kind: 'unexpected',
+        observed: '掉进了岩浆',
+        has_snapshot: false,
+        timestamp_ms: 1_706_745_600_000,
+      }),
+    );
+    expect(notifyMock).toHaveBeenCalledTimes(1);
+    const call = notifyMock.mock.calls[0]?.[0] as { message: string };
+    expect(call.message).not.toContain('undefined');
+    expect(call.message).toBe('；实际：掉进了岩浆');
+  });
+
+  it('problem_feedback 超长 intent / observed 截短显示，不出现 undefined', () => {
+    const { feed } = mountComposable();
+    feed(
+      event('game.problem_feedback.recorded', {
+        live_session_id: 58,
+        game: 'minecraft',
+        feedback_id: 7,
+        kind: 'unexpected',
+        intent: '想'.repeat(200),
+        observed: '样'.repeat(500),
+        has_snapshot: false,
+        timestamp_ms: 1_706_745_600_000,
+      }),
+    );
+    expect(notifyMock).toHaveBeenCalledTimes(1);
+    const call = notifyMock.mock.calls[0]?.[0] as { message: string };
+    // intent 截到 80 字、observed 截到 120 字，各带省略号
+    expect(call.message).toBe(`${'想'.repeat(80)}…；实际：${'样'.repeat(120)}…`);
+    expect(call.message).not.toContain('undefined');
+  });
+
+  it('problem_feedback 不走 core.error 的去重限流：两条相同正文都弹', () => {
+    const { feed } = mountComposable();
+    const data = {
+      live_session_id: 58,
+      game: 'minecraft',
+      kind: 'blocked',
+      intent: '想开门',
+      observed: '门是假的',
+      has_snapshot: false,
+      timestamp_ms: 1_706_745_600_000,
+    };
+    feed(event('game.problem_feedback.recorded', { ...data, feedback_id: 5 }));
+    feed(event('game.problem_feedback.recorded', { ...data, feedback_id: 6 }));
+    expect(notifyMock).toHaveBeenCalledTimes(2);
+  });
+
   it('作用域销毁后退订：unsubscribe 被调用且清理计时器', () => {
     const { scope, unsubscribed } = mountComposable();
     scope.stop();

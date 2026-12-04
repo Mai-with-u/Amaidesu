@@ -9,6 +9,11 @@
  *   不弹（在跑状态由底栏 BackgroundTaskBar 常驻展示，无需打扰）
  * - live.started（开播）——开播后查一次下播整理状态，若上一场的记忆还没
  *   整理完则弹 warning 通知，说明整理完成前主播用的是旧一场的记忆
+ * - game.problem_feedback.recorded（游戏 Agent 问题反馈已落库）——游戏 Agent
+ *   遇到问题时自行记录的一条反馈（想做但做不成 / 表现和预期对不上），
+ *   用 warning 弹出（正文截短显示，完整原文按 feedbackId 查库看）：不是
+ *   系统故障，但运营者可能不在屏幕前，需要保留到手动关闭；一场只有几条，
+ *   每条都是独立反馈，不走 core.error 的去重限流
  * 连接与重连完全交给 websocket store（不自绘重连循环）；本组合式只做
  * 消息过滤、节流与弹窗。
  *
@@ -28,12 +33,12 @@
  */
 
 import { onScopeDispose } from 'vue';
-import { formatElapsedMs } from '@/utils/format';
+import { formatElapsedMs, truncateText } from '@/utils/format';
 import { ElNotification } from 'element-plus';
 import { useWebSocketStore } from '@/stores';
 import { ledgerApi } from '@/api';
 import { EVENT } from '@/types/events';
-import type { BackgroundTask } from '@/types/events';
+import type { BackgroundTask, ProblemFeedbackRecorded } from '@/types/events';
 import type { WebSocketMessage } from '@/types';
 
 /** 相同正文去重窗口（毫秒） */
@@ -138,6 +143,25 @@ export function useSystemNotifications(): void {
       } else if (task.state === 'finished') {
         notify('success', `后台任务完成：${task.title}`, `用时 ${elapsed}`);
       }
+      return;
+    }
+
+    if (msg.type === EVENT.problemFeedbackRecorded) {
+      const payload = msg.data as unknown as ProblemFeedbackRecorded;
+      // 每条记录都是独立的一条反馈，不走 core.error 那套去重与限流；
+      // 字段缺失时缺的那段用空串，通知本身不丢；正文截短显示（warning
+      // 不自动消失，原文全量展示会挡屏），完整原文按 feedback_id 查库看
+      const nonEmpty = (value: unknown): string =>
+        typeof value === 'string' && value.length > 0 ? value : '';
+      // 缺字段保持空串（truncateText 对空值返回 "-"，与缺段留空的约定不符）
+      const shorten = (value: unknown, maxLength: number): string => {
+        const text = nonEmpty(value);
+        return text ? truncateText(text, maxLength) : '';
+      };
+      const title = payload.kind === 'blocked' ? '问题反馈：想做但做不成' : '问题反馈：表现不对劲';
+      const intent = shorten(payload.intent, 80);
+      const observed = shorten(payload.observed, 120);
+      notify('warning', title, `${intent}；实际：${observed}`);
     }
   }
 
