@@ -12,7 +12,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from src.modules.logging import get_logger
 from src.modules.maigo_sync.client import MaiGOClient, MaiGORejected
-from src.modules.maigo_sync.pending_log import format_exc, format_interaction_fact
+from src.modules.maigo_sync.checkin_payload import format_interaction_fact
+from src.modules.maigo_sync.errors import format_exc
 from src.modules.maigo_sync.selection import (
     clean_text,
     collect_l0_session_records,

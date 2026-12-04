@@ -32,8 +32,12 @@ from src.modules.maigo_sync import (
 from tests.modules.maigo_sync.fakes import StubMaiGOClient
 from src.modules.maigo_sync import backfill as maigo_backfill_mod
 from src.modules.maigo_sync import bridge as maigo_bridge_mod
+from src.modules.maigo_sync import checkout as maigo_checkout_mod
+from src.modules.maigo_sync import errors as maigo_errors_mod
+from src.modules.maigo_sync import live_signals as maigo_live_signals_mod
 from src.modules.maigo_sync.backfill import StartupHistoryBackfiller
-from src.modules.maigo_sync.pending_log import CachedPromiseEntry, SessionArtifacts, format_brief_extension
+from src.modules.maigo_sync.brief_format import format_brief_extension
+from src.modules.maigo_sync.checkin_payload import CachedPromiseEntry, SessionArtifacts
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.tools.models import ToolInvocation
 from src.modules.tools.registry import ToolRegistry
@@ -618,7 +622,9 @@ async def test_bridge_exception_warnings_include_class_name_without_trailing_col
         del args, kwargs
         warnings.append(str(msg))
 
-    monkeypatch.setattr(maigo_bridge_mod.logger, "warning", _capture_warning)
+    # 桥的各方法簇模块各持一份同名 logger 实例，逐个替换才能捕获全部告警
+    for module in (maigo_bridge_mod, maigo_checkout_mod, maigo_live_signals_mod, maigo_errors_mod):
+        monkeypatch.setattr(module.logger, "warning", _capture_warning)
 
     bus = EventBus()
     client = StubMaiGOClient()

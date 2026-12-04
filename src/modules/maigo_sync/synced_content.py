@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Set
 
 from src.modules.logging import get_logger
 from src.modules.maigo_sync.backfill import read_backfill_state
-from src.modules.maigo_sync.pending_log import format_interaction_fact
+from src.modules.maigo_sync.checkin_payload import format_interaction_fact
 from src.modules.maigo_sync.selection import (
     L1_ARCHIVE_KEY_PREFIX,
     L1_COMMITMENT_KEY_PREFIX,

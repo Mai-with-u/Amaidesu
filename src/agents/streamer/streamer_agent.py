@@ -96,7 +96,7 @@ from src.modules.events.payloads.body import BodyEventPayload
 from src.modules.events.payloads.game_chat import GameChatPayload, GameSelfChattedPayload
 from src.modules.llm.embedding import EmbeddingSetup
 from src.modules.logging import get_logger
-from src.modules.maigo_sync.pending_log import SessionArtifacts
+from src.modules.maigo_sync.checkin_payload import SessionArtifacts
 from src.modules.utils.task_utils import spawn_background_task
 from src.modules.storage.models.social_facts import is_social_fact_resident, is_works_downgraded
 from src.modules.storage.repos._base import BaseRepo

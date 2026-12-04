@@ -1,0 +1,357 @@
+"""MaiGO 跨端同步的播中实时信令：SSE 订阅、信令投递与向副屏群聊发消息。"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+
+from src.modules.logging import get_logger
+from src.modules.maigo_sync.checkout import LiveRuntimeState
+from src.modules.maigo_sync.client import MaiGOClient
+from src.modules.maigo_sync.errors import ThrottledWarningLogger, format_exc as _format_exc
+from src.modules.maigo_sync.photo_buffer import DEFAULT_TTL_MS, SharedPhotoBuffer
+from src.modules.maigo_sync.sync_log import ReceivedItemLog
+
+logger = get_logger("MaiGOBridge")
+
+_MAX_LIVE_HIGHLIGHTS = 6
+
+
+@dataclass
+class LiveSignalEntry:
+    """播中经 MaiGO 实时送达的跨端事项或口信（来自副屏群聊/私聊）。"""
+
+    id: int
+    kind: str
+    requester: str
+    content: str
+    status: str = "pending"
+    reply_back: bool = True
+    reply_note: str = ""
+    created_at_ms: int = 0
+
+
+class LiveSignalsCoordinator:
+    """实时信令协作者；依赖经构造器显式注入，可独立实例化。"""
+
+    def __init__(
+        self,
+        *,
+        client: MaiGOClient,
+        branch_id: str,
+        live: LiveRuntimeState,
+        clock_ms: Callable[[], int],
+        photo_buffer: SharedPhotoBuffer,
+        received_log: Optional[ReceivedItemLog],
+        sse_enabled: bool,
+        warn: ThrottledWarningLogger,
+    ) -> None:
+        self._client = client
+        self._branch_id = branch_id
+        self._live = live
+        self._clock_ms = clock_ms
+        self._photo_buffer = photo_buffer
+        self._received_log = received_log
+        self._sse_enabled = bool(sse_enabled)
+        self._warn = warn
+        self._signal_handler: Optional[Callable[[LiveSignalEntry], Awaitable[bool]]] = None
+        self._sse_task: Optional[asyncio.Task[None]] = None
+
+    def bind_signal_handler(
+        self,
+        handler: Optional[Callable[[LiveSignalEntry], Awaitable[bool]]],
+    ) -> None:
+        """绑定收到跨端实时事项时的投递回调（由 StreamerAgent 在启动期挂载，停止期解绑）。"""
+        self._signal_handler = handler
+
+    def open_live_signals(self) -> List[LiveSignalEntry]:
+        """返回本场尚未结案的跨端实时事项列表（不含 ``kind="idea"`` 轻想法，避免把群友点子当成强制待办）。"""
+        return [
+            sig
+            for sig in self._live.active_signals.values()
+            if sig.kind != "idea" and sig.status in ("pending", "delivered", "accepted")
+        ]
+
+    async def pull_pending_signals(self) -> int:
+        """按游标从 MaiGO 增量拉取未送达的跨端实时信令（由 SSE 帧触发秒级拉取）。"""
+        state = self._live.active_state()
+        if state is None:
+            return 0
+        try:
+            raw = await self._client.list_signals(
+                state.checkout_id,
+                direction="to_live",
+                after_id=self._live.last_signal_id,
+                statuses="pending,delivered",
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._warn.log("拉取 MaiGO 实时跨端信令失败", exc)
+            return 0
+        signals = raw.get("signals") if isinstance(raw, dict) else None
+        if isinstance(signals, list) and signals:
+            return await self._ingest_incoming_signals(state.checkout_id, signals)
+        return 0
+
+    async def _ingest_incoming_signals(self, checkout_id: str, raw_signals: Sequence[Any]) -> int:
+        """解析、去重并投递收到的 ``to_live`` 信令，受理成功后回写 ``delivered``。"""
+        delivered_count = 0
+        for item in raw_signals:
+            if not isinstance(item, dict):
+                continue
+            sig_id = int(item.get("id") or 0)
+            content = str(item.get("content") or "").strip()
+            if sig_id <= 0 or not content:
+                continue
+            if sig_id > self._live.last_signal_id:
+                self._live.last_signal_id = sig_id
+            entry = LiveSignalEntry(
+                id=sig_id,
+                kind=str(item.get("kind") or "action"),
+                requester=str(item.get("requester") or "").strip(),
+                content=content,
+                status=str(item.get("status") or "pending"),
+                reply_back=bool(item.get("reply_back", True)),
+                reply_note=str(item.get("reply_note") or "").strip(),
+                created_at_ms=int(item.get("created_at_ms") or self._clock_ms()),
+            )
+            # 群友轻想法（kind="idea"）不计入本场必须结案的待办事项池，仅做一次性低权投递与去重
+            if entry.kind != "idea":
+                self._live.active_signals[sig_id] = entry
+            if sig_id in self._live.delivered_signal_ids:
+                continue
+            if self._received_log is not None and self._received_log.enabled:
+                self._received_log.append_signal(
+                    live_session_id=int(self._live.active_session_id or 0),
+                    signal_id=sig_id,
+                    kind=entry.kind,
+                    requester=entry.requester,
+                    content=entry.content,
+                    status=entry.status,
+                    reply_back=entry.reply_back,
+                    reply_note=entry.reply_note,
+                    created_at_ms=entry.created_at_ms,
+                    received_at_ms=int(self._clock_ms()),
+                )
+            if self._signal_handler is None:
+                continue
+            try:
+                accepted = await self._signal_handler(entry)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"投递跨端实时信令 #{sig_id} 异常: {_format_exc(exc)}", exc=exc)
+                continue
+            if accepted:
+                self._live.delivered_signal_ids.add(sig_id)
+                entry.status = "delivered"
+                delivered_count += 1
+                try:
+                    await self._client.patch_signal(checkout_id, sig_id, {"status": "delivered"})
+                except Exception as exc:  # noqa: BLE001 - 回写状态失败不阻断已送达的提醒
+                    logger.debug(f"回写信令 #{sig_id} delivered 状态失败（忽略）: {_format_exc(exc)}")
+        return delivered_count
+
+    async def _upload_photo_for_signal(self, photo_id: str) -> Tuple[Optional[str], Optional[str]]:
+        """按 ``photo_id`` 从本地干净截图缓存池取出图片并上传至 MaiGO 临时媒体接口，返回 ``(media_id, error)``。"""
+        cleaned = (photo_id or "").strip()
+        if not cleaned:
+            return "", None
+        stashed = self._photo_buffer.get(cleaned)
+        if stashed is None:
+            recent = self._photo_buffer.list_recent()
+            hint = (
+                f"当前仍可用的照片编号：{', '.join(item['photo_id'] for item in recent)}"
+                if recent
+                else "当前缓存池里没有有效截图，请先调用 maicraft:photograph 拍一张再发"
+            )
+            return None, f"找不到编号为 {cleaned} 的截图（可能已超过 {DEFAULT_TTL_MS // 60_000} 分钟过期）；{hint}"
+        try:
+            uploaded = await self._client.upload_media(stashed.image_bytes, mime_type=stashed.mime_type)
+        except Exception as exc:  # noqa: BLE001 - 上传失败明确回报调用方，绝不静默丢图
+            return None, f"上传截图 {cleaned} 到 MaiGO 失败：{_format_exc(exc)}"
+        media_id = str(uploaded.get("media_id") or "").strip() if isinstance(uploaded, dict) else ""
+        if not media_id:
+            return None, f"MaiGO 未返回有效的 media_id（photo_id={cleaned}）"
+        return media_id, None
+
+    async def update_live_signal(
+        self,
+        signal_id: int,
+        *,
+        status: str,
+        result: str = "",
+        photo_id: str = "",
+    ) -> Dict[str, Any]:
+        """由工具调用：更新某条跨端实时便条的办理进度或结单结果（可选附带游戏截图），并实时同步给副屏。"""
+        state = self._live.active_state()
+        if state is None:
+            return {"ok": False, "error": "当前未处于活跃直播签出状态，无法更新跨端便条"}
+        clean_res = " ".join((result or "").split()).strip()[:500]
+        media_id, upload_err = await self._upload_photo_for_signal(photo_id)
+        if upload_err is not None:
+            return {"ok": False, "error": upload_err}
+        patch_body: Dict[str, Any] = {"status": status, "reply_note": clean_res}
+        if media_id:
+            patch_body["media_id"] = media_id
+        try:
+            updated = await self._client.patch_signal(
+                state.checkout_id,
+                int(signal_id),
+                patch_body,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"同步便条状态给 MaiGO 失败：{_format_exc(exc)}"}
+
+        entry = self._live.active_signals.get(int(signal_id))
+        if entry is not None:
+            entry.status = status
+            if clean_res:
+                entry.reply_note = clean_res
+        if status == "done":
+            summary_hl = clean_res or (f"已完成：{entry.content}" if entry is not None else f"已完成便条 #{signal_id}")
+            self._record_live_highlight(summary_hl)
+        photo_clause = "（已附带游戏截图，原群会先收到图再看到回复）" if media_id else ""
+        resp: Dict[str, Any] = {
+            "ok": True,
+            "signal_id": int(signal_id),
+            "status": str(updated.get("status") or status),
+            "result": clean_res,
+            "message": (
+                f"便条 #{signal_id} 已更新为 {status}"
+                + (f"，结果会自动回传给原群{photo_clause}。" if status in ("done", "deferred") else "。")
+            ),
+        }
+        if media_id:
+            resp["media_id"] = media_id
+        return resp
+
+    async def post_to_group(
+        self,
+        *,
+        content: str,
+        group_name: str = "",
+        photo_id: str = "",
+    ) -> Dict[str, Any]:
+        """由工具调用：播中主动往副屏群聊发送一句动态或求助，可选附带近期干净游戏截图。"""
+        state = self._live.active_state()
+        if state is None:
+            return {"ok": False, "error": "当前未处于活跃直播签出状态，暂不可向副屏群聊发消息"}
+        clean_text = " ".join((content or "").split()).strip()[:600]
+        if not clean_text:
+            return {"ok": False, "error": "发送内容不能为空"}
+        media_id, upload_err = await self._upload_photo_for_signal(photo_id)
+        if upload_err is not None:
+            return {"ok": False, "error": upload_err}
+        payload: Dict[str, Any] = {
+            "direction": "from_live",
+            "kind": "post",
+            "source_branch": self._branch_id,
+            "target_branch": "maibot",
+            "target_scope": group_name.strip()[:120],
+            "visibility": "group",
+            "content": clean_text,
+            "reply_back": False,
+        }
+        if media_id:
+            payload["media_id"] = media_id
+        try:
+            res = await self._client.post_signal(state.checkout_id, payload)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"发送群消息给 MaiGO 失败：{_format_exc(exc)}"}
+        sig = res.get("signal") if isinstance(res.get("signal"), dict) else {}
+        photo_clause = "（附带游戏截图，群里会先发图紧跟配文）" if media_id else ""
+        out: Dict[str, Any] = {
+            "ok": True,
+            "signal_id": sig.get("id"),
+            "target_group": group_name.strip() or "默认互通群",
+            "message": f"已发往副屏群聊（{group_name.strip() or '默认互通群'}）{photo_clause}：{clean_text[:80]}",
+        }
+        if media_id:
+            out["media_id"] = media_id
+        return out
+
+    async def check_cross_branch_messages(self) -> Dict[str, Any]:
+        """由工具调用：只读查看副屏近期动态与当前未结案的跨端便条清单。"""
+        open_notes = [
+            {
+                "signal_id": s.id,
+                "status": s.status,
+                "requester": s.requester,
+                "content": s.content,
+            }
+            for s in self.open_live_signals()
+        ]
+        live_context = ""
+        try:
+            raw = await self._client.get_context(
+                branch_id=self._branch_id, target_visibility="public", timeout_ms=2_500
+            )
+            if isinstance(raw, dict):
+                live_context = str(raw.get("live_context") or "").strip()
+        except Exception as exc:  # noqa: BLE001
+            self._warn.log("查看副屏动态失败", exc)
+        return {
+            "ok": True,
+            "open_notes": open_notes,
+            "recent_cross_branch": live_context or "最近半小时副屏没有新的重要动态。",
+        }
+
+    def _record_live_highlight(self, text: str, *, game: str = "", as_current: bool = False) -> None:
+        clean = " ".join((text or "").split()).strip()[:160]
+        if not clean:
+            return
+        if game:
+            self._live.current_game = game.strip()[:64]
+        if as_current:
+            self._live.current_activity = clean
+        if clean not in self._live.recent_highlights:
+            self._live.recent_highlights.append(clean)
+            del self._live.recent_highlights[:-_MAX_LIVE_HIGHLIGHTS]
+
+    def _start_sse(self) -> None:
+        if not self._sse_enabled:
+            return
+        if self._sse_task is not None and not self._sse_task.done():
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._sse_task = asyncio.create_task(self._sse_loop(), name="maigo-sync-sse")
+
+    async def _stop_sse(self) -> None:
+        task = self._sse_task
+        self._sse_task = None
+        if task is None or task.done():
+            return
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    async def _sse_loop(self) -> None:
+        """开播期间订阅 MaiGO SSE 通知流，收到新 ``to_live`` 信令立即增量拉取投递。"""
+        backoff_s = 2.0
+        while self._live.active_state() is not None:
+            try:
+                async for event_name, data in self._client.stream_notifications():
+                    backoff_s = 2.0
+                    state = self._live.active_state()
+                    if state is None:
+                        return
+                    if event_name == "session_signal":
+                        if str(data.get("direction") or "") == "to_live" and (
+                            not data.get("checkout_id") or str(data.get("checkout_id")) == state.checkout_id
+                        ):
+                            await self.pull_pending_signals()
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:  # noqa: BLE001 - SSE 断连静默退避重连，期间由心跳兜底不丢单
+                self._warn.log("MaiGO SSE 实时订阅断开（心跳兜底中）", exc)
+                if self._live.active_state() is None:
+                    return
+                await asyncio.sleep(backoff_s)
+                backoff_s = min(30.0, backoff_s * 2.0)
+            else:
+                # 服务端正常关流：退避后重连，避免 while 循环空转刷爆 CPU
+                if self._live.active_state() is None:
+                    return
+                await asyncio.sleep(backoff_s)
+                backoff_s = min(30.0, backoff_s * 2.0)
