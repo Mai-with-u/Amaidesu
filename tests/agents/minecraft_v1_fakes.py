@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import base64
 import json
 from types import SimpleNamespace
@@ -105,10 +106,14 @@ def _called(messages: List[Dict[str, Any]], tool: str) -> bool:
     )
 
 
-async def _wait_until(condition: Callable[[], bool], timeout: float = 10.0) -> None:
+async def _wait_until(condition: Callable[[], Any], timeout: float = 10.0) -> None:
+    """轮询等待条件成立；条件返回 awaitable（如要查库的异步判定）时逐轮等待其结果。"""
     deadline = asyncio.get_running_loop().time() + timeout
     while asyncio.get_running_loop().time() < deadline:
-        if condition():
+        result = condition()
+        if inspect.isawaitable(result):
+            result = await result
+        if result:
             return
         await asyncio.sleep(0.02)
     raise TimeoutError("条件在时限内未成立")
@@ -630,6 +635,7 @@ def assemble_minecraft_agent(
     social_fact_repo: Optional[Any] = None,
     game_player_repo: Optional[Any] = None,
     learned_skill_repo: Optional[Any] = None,
+    problem_feedback_repo: Optional[Any] = None,
     embedding_setup: Optional[Any] = None,
     lead_coordinator: Optional[Any] = None,
     lead_idle_wakeup_s: Optional[float] = None,
@@ -692,6 +698,7 @@ def assemble_minecraft_agent(
         social_fact_repo=social_fact_repo,
         game_player_repo=game_player_repo,
         learned_skill_repo=learned_skill_repo,
+        problem_feedback_repo=problem_feedback_repo,
         **lead_kwargs,
     )
 
@@ -716,6 +723,7 @@ async def make_minecraft_agent(
     social_fact_repo: Optional[Any] = None,
     game_player_repo: Optional[Any] = None,
     learned_skill_repo: Optional[Any] = None,
+    problem_feedback_repo: Optional[Any] = None,
     embedding_setup: Optional[Any] = None,
     lead_coordinator: Optional[Any] = None,
     lead_idle_wakeup_s: Optional[float] = None,
@@ -765,6 +773,7 @@ async def make_minecraft_agent(
         social_fact_repo=social_fact_repo,
         game_player_repo=game_player_repo,
         learned_skill_repo=learned_skill_repo,
+        problem_feedback_repo=problem_feedback_repo,
         embedding_setup=embedding_setup,
         lead_coordinator=lead_coordinator,
         lead_idle_wakeup_s=lead_idle_wakeup_s,

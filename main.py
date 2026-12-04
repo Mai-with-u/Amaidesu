@@ -845,6 +845,8 @@ async def _assemble_app_components(
             # 生物名册与工作文档（Minecraft Agent 跨场次记得主播起的名字、谁死了，以及各存档的笔记与待办）
             creature_repo=database.game_creatures,
             work_docs_repo=database.game_work_docs,
+            # 游戏问题反馈（Minecraft Agent 的问题反馈工具读写）
+            problem_feedback_repo=database.game_problem_feedback,
             lead_coordinator=None,
             maigo_bridge=maigo_bridge,
             supervisor_config=supervisor_config,
@@ -1010,6 +1012,7 @@ async def _assemble_app_components(
                 storage_ledger=storage_ledger,
                 creature_repo=database.game_creatures,
                 work_docs_repo=database.game_work_docs,
+                problem_feedback_repo=database.game_problem_feedback,
                 # 组合根无独立 context 组装配置来源：显式 None（Planner 走内置默认）
                 context_assembler_config=None,
                 task_tracker=task_tracker,

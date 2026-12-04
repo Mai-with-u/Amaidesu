@@ -1,0 +1,304 @@
+"""ProblemFeedbackService（记录服务）与 ProblemFeedbackEvidenceCollector（证据采集）。
+
+覆盖：落库后事件发出（载荷八字段、timestamp_ms 与落库行一致）、注入时钟生效、
+三类非法输入与非法证据条目各抛 ValueError 且不落库；回执缩减规则（超长字符串占位、
+arguments 截到 1000、result 截到 3000、truncated 标志）、只取最近 6 条、任务号有无、
+目标回执有无（样例形状抄自 logs/events 里一条真实 maicraft_goal 回执）、
+observe_self 失败不带 self_state、单类采集出错其余照常。
+"""
+
+from __future__ import annotations
+
+from typing import Any, List, Optional
+
+import pytest
+
+from src.agents.minecraft.problem_feedback import (
+    ARGUMENTS_MAX_CHARS,
+    OBSERVED_MAX_CHARS,
+    RESULT_MAX_CHARS,
+    ProblemFeedbackEvidenceCollector,
+    ProblemFeedbackService,
+)
+from src.modules.events.event_bus import EventBus
+from src.modules.events.names import CoreEvents
+from src.modules.events.payloads.game import GameProblemFeedbackPayload
+
+FIXED_NOW_MS = 1_760_000_000_000
+
+
+def _fixed_clock() -> int:
+    return FIXED_NOW_MS
+
+
+def _service(store: Any, bus: EventBus) -> ProblemFeedbackService:
+    return ProblemFeedbackService(repo=store.game_problem_feedback, event_bus=bus, clock_ms=_fixed_clock)
+
+
+def _collector(
+    *,
+    receipts: Optional[List[dict]] = None,
+    task: Any = ("去挖一组铁", "task-1"),
+    observe_self: Any = None,
+    code_version: str = "2.3.1+a1b2c3d",
+    mod_version: str = "0.9.0",
+) -> ProblemFeedbackEvidenceCollector:
+    return ProblemFeedbackEvidenceCollector(
+        recent_receipts=lambda: receipts or [],
+        current_task=lambda: task,
+        observe_self=observe_self if observe_self is not None else _ok_observe_self,
+        code_version=lambda: code_version,
+        mod_version=lambda: mod_version,
+        clock_ms=_fixed_clock,
+    )
+
+
+async def _ok_observe_self() -> Optional[dict]:
+    return {
+        "position": {"dimension": "overworld", "x": -354.5, "y": 65.0, "z": 48.2},
+        "held": "minecraft:iron_pickaxe",
+    }
+
+
+# -------------------- 记录服务 --------------------
+
+
+async def test_record_persists_row_and_emits_payload_with_matching_timestamp(store: Any) -> None:
+    bus = EventBus()
+    payloads: List[GameProblemFeedbackPayload] = []
+
+    async def _capture(event_name: str, payload: GameProblemFeedbackPayload, source: str) -> None:
+        del event_name, source
+        payloads.append(payload)
+
+    bus.on(
+        CoreEvents.GAME_PROBLEM_FEEDBACK_RECORDED,
+        _capture,
+        model_class=GameProblemFeedbackPayload,
+    )
+    service = _service(store, bus)
+    feedback_id = await service.record(
+        kind="blocked",
+        intent="想挖到铁矿",
+        observed="附近没有看得见的铁矿",
+        evidence=[
+            {
+                "type": "tool_receipt",
+                "tool": "maicraft_execute",
+                "arguments": '{"goal": {}}',
+                "result": '{"ok": false}',
+                "at_ms": FIXED_NOW_MS - 1,
+            }
+        ],
+        live_session_id=None,  # 第一期记录不挂场次主键（外键约束，挂了不存在的场次会拒绝写入）
+        save_id="world-1",
+        save_name="生存服",
+    )
+    await bus.wait_until_drained()
+
+    row = await store.game_problem_feedback.get_feedback(feedback_id)
+    assert row is not None
+    assert (row.kind, row.intent, row.observed) == ("blocked", "想挖到铁矿", "附近没有看得见的铁矿")
+    assert (row.game, row.source) == ("minecraft", "minecraft")
+    assert row.live_session_id is None and row.created_at_ms == FIXED_NOW_MS
+    assert row.evidence[0]["type"] == "tool_receipt"
+
+    assert len(payloads) == 1
+    payload = payloads[0]
+    assert (payload.game, payload.feedback_id, payload.kind) == ("minecraft", feedback_id, "blocked")
+    assert (payload.intent, payload.observed) == ("想挖到铁矿", "附近没有看得见的铁矿")
+    assert payload.has_snapshot is False
+    assert payload.timestamp_ms == FIXED_NOW_MS == row.created_at_ms
+    await bus.cleanup()
+
+
+async def test_invalid_inputs_raise_value_error_and_write_nothing(store: Any) -> None:
+    bus = EventBus()
+    service = _service(store, bus)
+    evidence = [{"type": "environment", "amaidesu": "v", "maicraft": "m", "at_ms": 1}]
+    with pytest.raises(ValueError):  # 非法 kind
+        await service.record(kind="broken", intent="i", observed="o", evidence=evidence)
+    with pytest.raises(ValueError):  # intent 空文本
+        await service.record(kind="blocked", intent="  ", observed="o", evidence=evidence)
+    with pytest.raises(ValueError):  # observed 空文本
+        await service.record(kind="blocked", intent="i", observed="", evidence=evidence)
+    with pytest.raises(ValueError):  # intent 超长
+        await service.record(kind="blocked", intent="好" * 201, observed="o", evidence=evidence)
+    with pytest.raises(ValueError):  # observed 超长
+        await service.record(kind="blocked", intent="i", observed="长" * (OBSERVED_MAX_CHARS + 1), evidence=evidence)
+    with pytest.raises(ValueError):  # 非法证据条目（type 不在判别联合里）
+        await service.record(kind="blocked", intent="i", observed="o", evidence=[{"type": "nope"}])
+    rows, total = await store.game_problem_feedback.list_feedback()
+    assert (rows, total) == ([], 0)
+    await bus.cleanup()
+
+
+async def test_invalid_evidence_entry_reports_unknown_field(store: Any) -> None:
+    service = _service(store, EventBus())
+    with pytest.raises(ValueError):
+        await service.record(
+            kind="blocked",
+            intent="i",
+            observed="o",
+            evidence=[{"type": "environment", "amaidesu": "v", "at_ms": 1}],  # 缺 maicraft 字段
+        )
+
+
+# -------------------- 证据采集 --------------------
+
+
+def _receipt(tool: str, arguments: Any, result: Any, at_ms: int) -> dict:
+    return {"tool": tool, "arguments": arguments, "result": result, "at_ms": at_ms}
+
+
+# 目标回执样例：形状抄自主工作区 logs/events 里一条真实 tool.result.maicraft_goal 事件
+_GOAL_RECEIPT = _receipt(
+    "maicraft_goal",
+    {"operation": "list"},
+    {
+        "ok": True,
+        "data": {
+            "goals": [
+                {
+                    "goal_id": 10400,
+                    "ability": "maicraft:sequence",
+                    "purpose": "到小窝旁洞口再钻进去找矿",
+                    "state": "running",
+                },
+                {
+                    "goal_id": 10398,
+                    "ability": "maicraft:explore",
+                    "purpose": "下洞口钻矿洞",
+                    "state": "finished",
+                    "status": "failed",
+                },
+                {"goal_id": 10396, "ability": "maicraft:find", "state": "finished", "status": "failed"},  # 没有 purpose
+            ]
+        },
+    },
+    FIXED_NOW_MS - 500,
+)
+
+
+def _types(evidence: List[Any]) -> List[str]:
+    return [item.type for item in evidence]
+
+
+async def test_collect_returns_evidence_in_fixed_order() -> None:
+    collector = _collector(receipts=[_GOAL_RECEIPT])
+    evidence = await collector.collect()
+    assert _types(evidence) == [
+        "environment",
+        "task_instruction",
+        "tool_receipt",
+        "goal_purpose",
+        "goal_purpose",
+        "self_state",
+    ]
+    env = evidence[0]
+    assert (env.amaidesu, env.maicraft, env.at_ms) == ("2.3.1+a1b2c3d", "0.9.0", FIXED_NOW_MS)
+    task = evidence[1]
+    assert (task.text, task.task_id) == ("去挖一组铁", "task-1")
+    self_state = evidence[-1]
+    assert (self_state.x, self_state.y, self_state.z, self_state.dimension) == (-354.5, 65.0, 48.2, "overworld")
+    assert self_state.held_item == "minecraft:iron_pickaxe"
+
+
+async def test_goal_purpose_takes_at_most_five_with_purpose_and_receipt_time() -> None:
+    goals = [
+        {"goal_id": 100 + i, "ability": "maicraft:obtain", "purpose": f"目的{i}", "status": "done"} for i in range(8)
+    ]
+    collector = _collector(receipts=[_receipt("maicraft_goal", {}, {"ok": True, "data": {"goals": goals}}, 42)])
+    evidence = await collector.collect()
+    purposes = [item for item in evidence if item.type == "goal_purpose"]
+    assert len(purposes) == 5
+    assert [item.goal_id for item in purposes] == [100, 101, 102, 103, 104]
+    assert all(item.at_ms == 42 for item in purposes)
+
+
+async def test_no_goal_receipt_means_no_goal_purpose_evidence() -> None:
+    collector = _collector(receipts=[_receipt("maicraft_observe", {}, {"ok": True}, 1)])
+    evidence = await collector.collect()
+    assert "goal_purpose" not in _types(evidence)
+
+
+async def test_task_id_absent_when_running_solo() -> None:
+    collector = _collector(task=("自主探矿", None))
+    evidence = await collector.collect()
+    task = evidence[1]
+    assert (task.text, task.task_id) == ("自主探矿", None)
+
+
+async def test_no_task_instruction_when_callback_returns_none() -> None:
+    """没有任务原话（如自主领航空手）时回调返回 None，不产空文本条目。"""
+    collector = _collector(task=None)
+    evidence = await collector.collect()
+    assert "task_instruction" not in _types(evidence)
+
+
+async def test_observe_self_failure_skips_self_state_only() -> None:
+    async def broken() -> None:
+        raise RuntimeError("game down")
+
+    collector = _collector(observe_self=broken)
+    evidence = await collector.collect()
+    assert "self_state" not in _types(evidence)
+    assert "environment" in _types(evidence) and "task_instruction" in _types(evidence)
+
+
+async def test_receipts_capped_to_most_recent_six_in_chronological_order() -> None:
+    receipts = [_receipt("maicraft_execute", {"i": i}, {"n": i}, FIXED_NOW_MS - 100 + i) for i in range(9)]
+    collector = _collector(receipts=receipts)
+    evidence = await collector.collect()
+    tool_items = [item for item in evidence if item.type == "tool_receipt"]
+    assert len(tool_items) == 6
+    assert [item.at_ms for item in tool_items] == sorted(item.at_ms for item in tool_items)  # 时间正序
+    assert [item.arguments for item in tool_items] == [f'{{"i":{i}}}' for i in range(3, 9)]  # 挤掉最旧 3 条
+
+
+async def test_receipt_reduction_rules() -> None:
+    long_base64 = "A" * 5000
+    receipt = _receipt(
+        "maicraft_execute",
+        {"note": "短参数", "img": long_base64},
+        {"ok": False, "detail": "B" * 4000},
+        7,
+    )
+    collector = _collector(receipts=[receipt])
+    evidence = await collector.collect()
+    item = evidence[2]
+    # 超长字符串值换成占位文本（递归处理后 arguments 里不再有 5000 字的串）
+    assert "A" * 100 not in item.arguments
+    assert "<长文本已省略：5000 字符>" in item.arguments
+    assert "B" * 100 in item.result  # 4000 字的串不超占位阈值，原样保留
+    # 占位替换后 arguments 已在 1000 上限内不截断；result 仍超 3000 上限被截断
+    assert item.arguments_truncated is False
+    assert item.result_truncated is True and len(item.result) == RESULT_MAX_CHARS
+
+
+async def test_receipt_json_text_truncated_at_caps_with_flags() -> None:
+    receipt = _receipt(
+        "maicraft_execute",
+        {"k": "x" * (ARGUMENTS_MAX_CHARS + 50)},
+        {"r": "y" * (RESULT_MAX_CHARS + 50)},
+        9,
+    )
+    collector = _collector(receipts=[receipt])
+    evidence = await collector.collect()
+    item = evidence[2]
+    assert len(item.arguments) == ARGUMENTS_MAX_CHARS and item.arguments_truncated is True
+    assert len(item.result) == RESULT_MAX_CHARS and item.result_truncated is True
+
+
+async def test_environment_collector_failure_skips_only_that_category() -> None:
+    collector = ProblemFeedbackEvidenceCollector(
+        recent_receipts=lambda: [],
+        current_task=lambda: ("任务", None),
+        observe_self=lambda: _ok_observe_self(),  # type: ignore[arg-type]
+        code_version=lambda: (_ for _ in ()).throw(RuntimeError("git broken")),
+        mod_version=lambda: "0.9.0",
+        clock_ms=_fixed_clock,
+    )
+    evidence = await collector.collect()
+    assert "environment" not in _types(evidence)
+    assert "task_instruction" in _types(evidence) and "self_state" in _types(evidence)

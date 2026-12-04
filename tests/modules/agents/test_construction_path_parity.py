@@ -42,6 +42,7 @@ SERVICES: dict[str, Any] = {
     "privacy_service": object(),
     "creature_repo": object(),
     "work_docs_repo": object(),
+    "problem_feedback_repo": object(),
     "context_assembler_config": None,
     "task_tracker": object(),
 }
@@ -133,9 +134,10 @@ def test_factory_forwards_streamer_infrastructure_and_repositories() -> None:
 
 
 def test_minecraft_gets_the_creature_roster_repository() -> None:
-    """生物名册、工作文档与游戏玩家仓储经工厂交给 Minecraft Agent；Dashboard 动态启用不传时回落管理器成员。"""
+    """生物名册、工作文档、问题反馈与游戏玩家仓储经工厂交给 Minecraft Agent；Dashboard 动态启用不传时回落管理器成员。"""
     repo = object()
     docs_repo = object()
+    feedback_repo = object()
     player_repo = object()
     agent = instantiate_agent(
         "minecraft",
@@ -144,6 +146,7 @@ def test_minecraft_gets_the_creature_roster_repository() -> None:
             llm_manager=MagicMock(),
             creature_repo=repo,
             work_docs_repo=docs_repo,
+            problem_feedback_repo=feedback_repo,
             game_player_repo=player_repo,
         ),
     )
@@ -152,13 +155,15 @@ def test_minecraft_gets_the_creature_roster_repository() -> None:
         and agent._creature_repo is repo
         and agent._work_docs_repo is docs_repo
         and agent._game_player_repo is player_repo
+        and getattr(agent, "_problem_feedback_repo", None) is feedback_repo
     )
-    resolved = AgentManager(creature_repo=repo, work_docs_repo=docs_repo, game_player_repo=player_repo)._resolve_deps(
-        None
-    )
+    resolved = AgentManager(
+        creature_repo=repo, work_docs_repo=docs_repo, problem_feedback_repo=feedback_repo, game_player_repo=player_repo
+    )._resolve_deps(None)
     assert (
         resolved.creature_repo is repo
         and resolved.work_docs_repo is docs_repo
+        and resolved.problem_feedback_repo is feedback_repo
         and resolved.game_player_repo is player_repo
     )
 

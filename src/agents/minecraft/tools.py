@@ -49,6 +49,7 @@ from src.modules.types.game_save import GameSave
 from src.modules.types.game_situation import GameSituation
 
 from .maicraft import GOAL, MaicraftReply, goal_id_of_ledger, goal_run_of, ledger_status_of
+from .problem_feedback import INTENT_MAX_CHARS, OBSERVED_MAX_CHARS, VALID_KINDS
 from .skill_support import (
     LEARNED_SKILL_MAX_CONTENT_CHARS,
     LEARNED_SKILL_MAX_PER_SCOPE,
@@ -150,6 +151,7 @@ _LOCAL_VISIBLE_TO: Dict[str, List[str]] = {
     "context_fold": ["minecraft"],
     "context_recall": ["minecraft"],
     "drawing": ["minecraft"],
+    "problem_feedback": ["minecraft"],
 }
 
 # 行动中调用折叠工具时的回执：折叠只在宿主的后台整理请求里执行，行动路径上写摘要会让角色站着等
@@ -567,6 +569,48 @@ def build_skill_tool_spec() -> ToolSpec:
     )
 
 
+def build_problem_feedback_spec() -> ToolSpec:
+    """``minecraft_problem_feedback`` 工具规格——把工具或能力层面的问题记下来给开发者看"""
+    return ToolSpec(
+        name="problem_feedback",
+        provider=PROVIDER_NAME,
+        kind="sync",
+        description=(
+            "把遇到的问题记下来给开发者看。两种：kind=blocked 想做但做不成——被工具或能力挡住，"
+            "或者根本没有对应的做法；kind=unexpected 表现和预期对不上。"
+            "intent 写你当时想做成什么，observed 写实际怎样、和预期差在哪。"
+            "你提供线索，是不是缺陷由开发者判断。记下之后接着做手上的事，"
+            "这件事不影响你正在做的目标；最近的工具回执和当前画面会自动附上，不用你抄。"
+        ),
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": list(VALID_KINDS),
+                    "description": "blocked=想做但做不成；unexpected=表现和预期对不上",
+                },
+                "intent": {
+                    "type": "string",
+                    "description": "你当时想做成什么（200 字以内）",
+                },
+                "observed": {
+                    "type": "string",
+                    "description": "实际怎样、和预期差在哪（500 字以内）",
+                },
+            },
+            "required": ["kind", "intent", "observed"],
+            "additionalProperties": False,
+        },
+        output_schema={
+            "type": "object",
+            "properties": {
+                "recorded": {"type": "boolean"},
+            },
+        },
+    )
+
+
 def build_drawing_spec() -> ToolSpec:
     """``minecraft_drawing`` 工具规格——委派后台生成建筑图纸（异步，完成/失败都有 [系统] 通知）"""
     return ToolSpec(
@@ -709,6 +753,8 @@ class MinecraftToolProvider(GameToolProvider):
     # 委派后台生成建筑图纸：由 Agent 注入图纸生成器的受理入口（同步——受理即挂后台协程并当场返回；
     # 未注入/未启用时不提供该工具）
     drawing_starter: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None
+    # 记问题反馈：由 Agent 注入的记录入口（参数校验合法后带原样参数调它；未注入/未启用时不提供该工具）
+    problem_feedback_recorder: Optional[Callable[[Dict[str, Any]], Awaitable[Dict[str, Any]]]] = None
     # 待办或工作笔记写入后的持久化回调（按游戏与当前存档落库）
     on_work_docs_changed: Optional[Callable[[], Awaitable[None]]] = None
     # 钉住规矩增删后的通知回调（参数 durable_changed=True 表示持久规矩变动需落库；同时刷新推理固定层）
@@ -750,6 +796,8 @@ class MinecraftToolProvider(GameToolProvider):
             specs.extend([build_context_fold_spec(), build_context_recall_spec()])
         if self.drawing_starter is not None:
             specs.append(build_drawing_spec())
+        if self.problem_feedback_recorder is not None:
+            specs.append(build_problem_feedback_spec())
         # 逐 spec 盖可见名单（技能工具未注入读取器时本就不提供，名单映射无残留键）
         for spec in specs:
             spec.visible_to = list(_LOCAL_VISIBLE_TO[spec.name])
@@ -794,11 +842,47 @@ class MinecraftToolProvider(GameToolProvider):
         if self.drawing_starter is not None:
             drawing_spec = build_drawing_spec()
             handlers[drawing_spec.full_name] = self._dict_handler(drawing_spec, self._invoke_drawing)
+        if self.problem_feedback_recorder is not None:
+            feedback_spec = build_problem_feedback_spec()
+            handlers[feedback_spec.full_name] = self._dict_handler(feedback_spec, self._invoke_problem_feedback)
         return handlers
 
     async def _invoke_drawing(self, args: Dict[str, Any]) -> Dict[str, Any]:
         assert self.drawing_starter is not None  # 处理器表按受理入口在册建表
         return self.drawing_starter(args)
+
+    async def _invoke_problem_feedback(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """记录问题反馈：参数先就地校验（不合法回一句说明，不落库），合法才调注入的记录入口。
+
+        记录入口抛异常（参数校验 ``ValueError`` 或其它）都只记日志、回"没记上"，
+        不向上抛——工具永不因记录失败打断她的批次。
+        """
+        assert self.problem_feedback_recorder is not None  # 处理器表按记录入口在册建表
+        kind = str(args.get("kind") or "")
+        if kind not in VALID_KINDS:
+            return {"success": False, "error": "kind 必须是 blocked 或 unexpected"}
+        intent = str(args.get("intent") or "").strip()
+        observed = str(args.get("observed") or "").strip()
+        if not intent:
+            return {"success": False, "error": "intent 不能为空：写清你当时想做成什么（200 字以内）"}
+        if len(intent) > INTENT_MAX_CHARS:
+            return {
+                "success": False,
+                "error": f"intent 超过 {INTENT_MAX_CHARS} 字上限（本次 {len(intent)} 字），精简后再记",
+            }
+        if not observed:
+            return {"success": False, "error": "observed 不能为空：写清实际怎样、和预期差在哪（500 字以内）"}
+        if len(observed) > OBSERVED_MAX_CHARS:
+            return {
+                "success": False,
+                "error": f"observed 超过 {OBSERVED_MAX_CHARS} 字上限（本次 {len(observed)} 字），精简后再记",
+            }
+        try:
+            await self.problem_feedback_recorder(dict(args))
+        except Exception as exc:  # noqa: BLE001 - 记录失败只回一句说明，不打断工具调用方
+            logger.exception(f"minecraft_problem_feedback 记录失败（kind={kind}）: {type(exc).__name__}: {exc}")
+            return {"success": False, "error": "没记上：记录过程出了错，这次没有保存"}
+        return {"success": True, "recorded": True, "message": "已记录"}
 
     def _dict_handler(
         self, spec: ToolSpec, run: Callable[[Dict[str, Any]], Awaitable[Dict[str, Any]]]
@@ -1000,6 +1084,7 @@ __all__ = [
     "build_chat_send_spec",
     "build_skill_tool_spec",
     "build_report_spec",
+    "build_problem_feedback_spec",
     "PROVIDER_NAME",
     "ReportCallback",
     "STREAMER_GUIDE",

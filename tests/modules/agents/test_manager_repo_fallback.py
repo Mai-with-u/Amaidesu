@@ -58,6 +58,7 @@ async def manager_with_repos(stub_factory) -> AsyncGenerator[tuple[AgentManager,
         archive_repo=object(),
         event_repo=object(),
         privacy_service=object(),
+        problem_feedback_repo=object(),
     )
     patcher.start()
     try:
@@ -93,6 +94,7 @@ async def test_enable_agent_repos_fallback_to_members(manager_with_repos) -> Non
     assert resolved.commitments_repo is mgr._commitments_repo
     assert resolved.archive_repo is mgr._archive_repo
     assert resolved.event_repo is mgr._event_repo
+    assert resolved.problem_feedback_repo is mgr._problem_feedback_repo
     assert resolved.privacy_service is mgr._privacy_service
     assert resolved.tool_registry is mgr._tool_registry
 
@@ -119,6 +121,7 @@ async def test_enable_agent_without_members_passes_none(stub_factory) -> None:
         resolved = calls[0]["deps"]
         assert resolved.commitments_repo is None
         assert resolved.archive_repo is None
+        assert resolved.problem_feedback_repo is None
         assert resolved.privacy_service is None
         assert resolved.tool_registry is None
     finally:
@@ -134,7 +137,7 @@ def test_factory_signature_takes_single_deps_value_object() -> None:
     assert list(params) == ["name", "config", "deps"]
     assert params["deps"].kind == inspect.Parameter.KEYWORD_ONLY
     fields = DepsClass.__dataclass_fields__
-    for name in ("commitments_repo", "archive_repo", "event_repo", "privacy_service"):
+    for name in ("commitments_repo", "archive_repo", "event_repo", "privacy_service", "problem_feedback_repo"):
         assert name in fields and fields[name].default is None
     for retired in ("viewer_profile_repo", "recap_repo", "long_memory_store"):
         assert retired not in fields

@@ -68,6 +68,8 @@ class AgentDeps:
     event_repo: Optional[Any] = None
     creature_repo: Optional[Any] = None
     work_docs_repo: Optional[Any] = None
+    # 游戏问题反馈仓储（Minecraft Agent 的问题反馈工具读写）
+    problem_feedback_repo: Optional[Any] = None
     privacy_service: Optional[Any] = None
     storage_ledger: Optional[Any] = None
     context_assembler_config: Optional[Any] = None

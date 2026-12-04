@@ -331,6 +331,7 @@ Mod 加事件种类只加一行。
 | `minecraft_report` | 上报通道（玩家→主播唯一上报出口）：delivery 交付总结 / escalation 升级决策 |
 | `minecraft_skill` | 按名读技能正文；目录由本地直播策略与 MaiCraft `resources/list` 合并，另含 Agent 自建技能卡（本服设施流程/通用玩法，持久化于存储层）。MaiCraft 没连上时远端技能消失 |
 | `minecraft_drawing` | 建筑图纸委派（异步）：当场返回任务编号不等画完；同一时间最多一张。后台生成 → Mod 校验（被拒带错误重画，上限按配置）→ [系统] 通知注入唤醒；委派收手时取消生成 |
+| `minecraft_problem_feedback` | 问题反馈：她把工具或能力层面的问题记下来（附程序自动采集的证据）给开发者看，存本地表并发管理后台事件；记完接着干、不影响手头批次，记录不读回给模型 |
 | `minecraft_context_fold` | 后台折叠工具：整理请求里模型只能调它，调任何游戏动作都丢弃 |
 | `minecraft_context_recall` | 按块号读整块、或按关键词取折叠/收起原文的命中片段，结果作为一次工具回执出现在尾部；同时查本场短期记忆（游戏公屏/折叠摘要/笔记规矩） |
 | `maicraft_observe` / `maicraft_lookup` / `maicraft_execute` / `maicraft_goal` | MaiCraft v1 的工具，registry 动态发现（每任务重新拉取） |
@@ -379,6 +380,7 @@ Mod 加事件种类只加一行。
 | 事件 | 触发 |
 |---|---|
 | `game.report` | LLM 调 `minecraft_report`（delivery/escalation），或委派态批次自然终止时代发停了没交付（undelivered）；主控态不发 |
+| `game.problem_feedback.recorded` | LLM 调 `minecraft_problem_feedback` 记录成功；只推给管理后台（弹通知与页面查看），不唤醒主播、不落 game_events 表 |
 | `game.attention_required` | 身体处理不了的生存需求、角色死亡、任务期间身体先处理的急事、急停与撤单的停手回执；只叙事、不打断任务 |
 | `game.error` | 工具执行异常 / LLM 调用失败 / 无 LLM fail-fast |
 | `game.milestone` | 步进完成（Mod 自带结论句的进展）与名册认出的死讯 |

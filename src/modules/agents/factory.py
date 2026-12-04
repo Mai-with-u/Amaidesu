@@ -176,6 +176,7 @@ def instantiate_agent(
             "skill_library": get_skill_library(),
             "creature_repo": deps.creature_repo,
             "work_docs_repo": deps.work_docs_repo,
+            "problem_feedback_repo": deps.problem_feedback_repo,
             "social_fact_repo": deps.social_fact_repo,
             "game_player_repo": deps.game_player_repo,
         }

@@ -150,6 +150,21 @@ class MinecraftDrawingBuilderConfig(BaseConfig):
     )
 
 
+class MinecraftProblemFeedbackConfig(BaseConfig):
+    """问题反馈（minecraft_problem_feedback 工具）。
+
+    麦麦遇到工具或能力层面的问题时自己调这个工具记下来：她填三项（类型、想做成什么、
+    实际怎样），程序自动附上证据存进本地表并发一个事件，供运营者在管理后台查看。
+    第一期不对外发送任何东西。
+    """
+
+    enabled: bool = Field(
+        default=True,
+        title="启用问题反馈工具",
+        description="关闭后 minecraft_problem_feedback 不进模型工具列表",
+    )
+
+
 class MinecraftConfig(BaseConfig):
     """MinecraftAgent 运行时配置
 
@@ -162,6 +177,7 @@ class MinecraftConfig(BaseConfig):
             与两个附属采集器（身体事件流、聊天流）共用。
         events_retry_interval_ms: 附属采集器连不上 Mod 或读失败后，隔多久重试（按倍数退避，最长 60 秒）。
         picture: 看画面的额度（每个任务最多几次、两次至少隔多久）。
+        problem_feedback: 问题反馈（minecraft_problem_feedback 工具的开关）。
     """
 
     context: MinecraftContextConfig = Field(
@@ -207,6 +223,11 @@ class MinecraftConfig(BaseConfig):
         title="图纸生成",
         description="后台建筑图纸生成（minecraft_drawing 工具，用 minecraft_builder 档画图）",
     )
+    problem_feedback: MinecraftProblemFeedbackConfig = Field(
+        default_factory=MinecraftProblemFeedbackConfig,
+        title="问题反馈",
+        description="问题反馈（minecraft_problem_feedback 工具：她把工具或能力层面的问题记下来给开发者看）",
+    )
 
 
 __all__ = [
@@ -214,4 +235,5 @@ __all__ = [
     "MinecraftContextConfig",
     "MinecraftDrawingBuilderConfig",
     "MinecraftPictureConfig",
+    "MinecraftProblemFeedbackConfig",
 ]

@@ -140,6 +140,11 @@ from src.agents.minecraft.picture import (
 )
 from src.agents.minecraft.place_marks import NearPlaceTracker, PlaceMark, place_change_of
 from src.agents.minecraft.player_body_language import PLAYER_BODY_LANGUAGE
+from src.agents.minecraft.problem_feedback import (
+    RECENT_RECEIPTS_MAX,
+    ProblemFeedbackEvidenceCollector,
+    ProblemFeedbackService,
+)
 from src.agents.minecraft.player_interactions import (
     SelfChatLog,
     SparOpponents,
@@ -170,6 +175,7 @@ from src.modules.agents.base import AgentState, BaseAgent
 from src.modules.agents.delegation_text import is_chat_prompt
 from src.modules.agents.lead import LeadCoordinator, LeadHandoverContext
 from src.modules.agents.photo_sink import DEFAULT_TTL_MS, PhotoSink
+from src.modules.code_version import current_code_version
 from src.modules.context import (
     BackgroundCheckpoint,
     ContextFolds,
@@ -647,6 +653,7 @@ class MinecraftAgent(BaseAgent):
         social_fact_repo: Optional[Any] = None,
         game_player_repo: Optional[Any] = None,
         learned_skill_repo: Optional[Any] = None,
+        problem_feedback_repo: Optional[Any] = None,
         embedding_setup: Optional[Any] = None,
         lead_coordinator: Optional[LeadCoordinator] = None,
         photo_buffer: Optional[PhotoSink] = None,
@@ -690,6 +697,9 @@ class MinecraftAgent(BaseAgent):
                 按存档筛选已核实的公共规矩缓存进任务上下文；None 时不注入公共规矩。
             game_player_repo: 游戏玩家档案只读仓储（``list_players``）。注入时用于为实时游戏公屏发言人
                 锚定常用称呼（``Name（常叫：Alias）``）；None 时平滑退回原名。
+            problem_feedback_repo: 游戏问题反馈仓储（``create_feedback``）。注入且配置开着时提供
+                ``minecraft_problem_feedback`` 工具（她把工具/能力层面的问题记下来给开发者看）；
+                None 时工具不出现。
             clock: 保留给测试注入假时钟的构造参数（统一构造签名）。
             live_active: 直播闸初始态。None = 生产默认（构造期按直播中，启动钩子落收工态，
                 等 live.started 恢复）；显式给值（测试用）则启动钩子不再改写。
@@ -751,6 +761,8 @@ class MinecraftAgent(BaseAgent):
         self._creatures = CreatureBook()
         self._creature_repo = creature_repo
         self._work_docs_repo = work_docs_repo
+        # 游戏问题反馈仓储：minecraft_problem_feedback 工具落库用（未注入时工具不装配）
+        self._problem_feedback_repo = problem_feedback_repo
         self._social_fact_repo = social_fact_repo
         self._game_player_repo = game_player_repo
         # 实时游戏公屏发言人别名只读索引缓存（UUID 与唯一账号名双表），按单调时钟 TTL 刷新
@@ -818,6 +830,25 @@ class MinecraftAgent(BaseAgent):
             clock=self._clock,
         )
         has_skill_tool = skill_library is not None or self._learned_skill_repo is not None
+        # 最近几次工具执行的回执缓冲（问题反馈证据采集用）：每个工具执行完记一条，超出挤掉最旧的
+        self._recent_tool_receipts: Deque[Dict[str, Any]] = deque(maxlen=RECENT_RECEIPTS_MAX)
+        # 问题反馈（minecraft_problem_feedback 工具）：仓库注入且配置开着才装配，工具随记录入口在册出现
+        self._problem_feedback_service: Optional[ProblemFeedbackService] = None
+        self._problem_feedback_collector: Optional[ProblemFeedbackEvidenceCollector] = None
+        if config.problem_feedback.enabled and problem_feedback_repo is not None and self._event_bus is not None:
+            self._problem_feedback_service = ProblemFeedbackService(
+                repo=problem_feedback_repo,
+                event_bus=self._event_bus,
+                clock_ms=self._wall_clock_ms,
+            )
+            self._problem_feedback_collector = ProblemFeedbackEvidenceCollector(
+                recent_receipts=lambda: tuple(self._recent_tool_receipts),
+                current_task=self._problem_feedback_task_context,
+                observe_self=self._observe_self_state,
+                code_version=current_code_version,
+                mod_version=self._mod_version,
+                clock_ms=self._wall_clock_ms,
+            )
         self._tool_provider: MinecraftToolProvider = MinecraftToolProvider(
             state=self._mc_state,
             clock_ms=self._wall_clock_ms,
@@ -833,6 +864,7 @@ class MinecraftAgent(BaseAgent):
             on_work_docs_changed=self._save_work_docs,
             on_rules_changed=self._on_rules_changed,
             drawing_starter=self._drawing_builder.start if config.drawing_builder.enabled else None,
+            problem_feedback_recorder=self._record_problem_feedback if self._problem_feedback_service else None,
             is_in_lead_mode=lambda: self._in_lead_mode,
         )
 
@@ -862,6 +894,8 @@ class MinecraftAgent(BaseAgent):
         self._wake_queue = WakeQueue()
         # 原始指令跟随逻辑任务，不能因一次后台通知重新开批就丢失。
         self._task_instructions: List[str] = []
+        # 最近一条任务指令所带的委派任务号；没有（自主领航、非委派指令）则为 None
+        self._last_task_instruction_task_id: Optional[str] = None
         self._task_steps = 0
         self._task_finished = True
         self._task_suspended = False
@@ -2554,6 +2588,7 @@ class MinecraftAgent(BaseAgent):
                     self._set_open_question("")
                     self._task_instructions.append(content)
                     self._task_instructions[:] = trim_task_instructions(self._task_instructions)
+                    self._last_task_instruction_task_id = task_id or None
                     self._task_finished = False
                     self._task_suspended = False
                     self._task_steps = 0
@@ -2969,6 +3004,7 @@ class MinecraftAgent(BaseAgent):
     def _start_new_task(self, messages: List[Dict[str, Any]], system_message: Dict[str, Any]) -> None:
         """上一个任务已交付，新指令开新任务：历史、待办与目标记录重新开始。"""
         self._task_instructions.clear()
+        self._last_task_instruction_task_id = None
         messages[:] = [dict(system_message)]
         # 上个任务最后看过还没来得及用的截图属于旧现场，新任务不带；看画面的次数与间隔也重新算
         self._transient_images.drain()
@@ -3283,16 +3319,20 @@ class MinecraftAgent(BaseAgent):
             # 看画面先过额度：这个任务看够了次数、离上一张太近，就不调 Mod，直接回一句改用结构化数据
             refusal = self._picture_budget.refusal()
             if refusal:
-                return {"ok": False, "error": {"code": "picture_limit", "message": refusal}}
+                refusal_observation = {"ok": False, "error": {"code": "picture_limit", "message": refusal}}
+                self._note_tool_receipt(name, arguments, refusal_observation)
+                return refusal_observation
         if name == EXECUTE:
             planned_calls, raw_len, split_count = plan_public_chat_split_arguments(arguments)
             if split_count > 0:
-                return await self._execute_split_public_chat(
+                split_observation = await self._execute_split_public_chat(
                     planned_calls,
                     raw_len=raw_len,
                     split_count=split_count,
                     round_id=round_id,
                 )
+                self._note_tool_receipt(name, arguments, split_observation)
+                return split_observation
         result = await self._tool_registry.invoke(
             ToolInvocation(
                 tool_name=name,
@@ -3308,8 +3348,12 @@ class MinecraftAgent(BaseAgent):
             if name == OBSERVE and arguments.get("what") == "self" and reply.ok:
                 await self._sync_world_fields(reply.data, from_observation=True)
             if picture_call and reply.ok:
-                return await self._absorb_picture(arguments, reply, result)
-            return dict(reply.raw)
+                picture_observation = await self._absorb_picture(arguments, reply, result)
+                self._note_tool_receipt(name, arguments, picture_observation)
+                return picture_observation
+            observation = dict(reply.raw)
+            self._note_tool_receipt(name, arguments, observation)
+            return observation
         if result.success:
             data: Dict[str, Any] = (
                 dict(result.structured_content)
@@ -3321,8 +3365,11 @@ class MinecraftAgent(BaseAgent):
             )
             observation = to_conversation_view(data)
             absorb_result_images(self._transient_images, self._llm, MINECRAFT_PROFILE, name, result)
+            self._note_tool_receipt(name, arguments, observation)
             return observation
-        return {"ok": False, "error": result.error_message or "工具执行失败", "tool": name}
+        failure_observation = {"ok": False, "error": result.error_message or "工具执行失败", "tool": name}
+        self._note_tool_receipt(name, arguments, failure_observation)
+        return failure_observation
 
     async def _execute_split_public_chat(
         self,
@@ -3534,6 +3581,60 @@ class MinecraftAgent(BaseAgent):
             ToolInvocation(tool_name=name, arguments=arguments, source="minecraft-host", invoking_agent="minecraft")
         )
         return reply_of(result)
+
+    def _note_tool_receipt(self, name: str, arguments: Dict[str, Any], observation: Dict[str, Any]) -> None:
+        """把一次工具执行记进最近回执缓冲（问题反馈证据用）；缓冲有界，超出挤掉最旧的。"""
+        self._recent_tool_receipts.append(
+            {"tool": name, "arguments": dict(arguments), "result": dict(observation), "at_ms": self._wall_clock_ms()}
+        )
+
+    def _problem_feedback_task_context(self) -> Optional[tuple[str, Optional[str]]]:
+        """问题反馈证据里的任务原话与任务号；没有任务原话（指令列表为空）时返回 ``None``，这一类证据不带。
+
+        任务号是最近一条任务指令所带的委派任务号；没有（自主领航、非委派指令）则为 ``None``。
+        """
+        if not self._task_instructions:
+            return None
+        return self._task_instructions[-1].strip(), self._last_task_instruction_task_id
+
+    async def _observe_self_state(self) -> Optional[Mapping[str, Any]]:
+        """调 Mod ``observe(what="self")`` 取自身状态（复用宿主读取通道）；读不到返回 None。"""
+        reply = await self._call_maicraft(OBSERVE, {"what": "self"})
+        if reply.ok and isinstance(reply.data, Mapping):
+            return reply.data
+        return None
+
+    def _mod_version(self) -> str:
+        """游戏 Mod（MaiCraft）侧的版本标识：握手应答里对方自报的版本；连接没就绪时为空串。"""
+        provider = self._mcp_provider
+        version = getattr(provider, "server_version", "") if provider is not None else ""
+        return str(version or "")
+
+    async def _record_problem_feedback(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """``minecraft_problem_feedback`` 的记录入口：采集证据、带上场次与存档，交记录服务落库。
+
+        服务抛出的 ``ValueError``（参数不合法）原样上抛给工具层兜；其余异常同样上抛，
+        由工具层统一回"没记上"。
+        """
+        assert self._problem_feedback_service is not None  # 处理器按服务在册注入
+        assert self._problem_feedback_collector is not None
+        # 代码版本首次解析要起 git 子进程：先在线程里把它算好（结果进程内缓存），不在事件循环线程里跑；
+        # 取不到版本标识只少一份 environment 证据，不挡这次记录
+        try:
+            await asyncio.to_thread(current_code_version)
+        except Exception as exc:  # noqa: BLE001 - 版本标识失败不弄丢她记的内容
+            self._logger.warning("读取代码版本失败，environment 证据将缺失", exc=exc)
+        save = self._world.game_save()
+        feedback_id = await self._problem_feedback_service.record(
+            kind=str(args.get("kind") or ""),
+            intent=str(args.get("intent") or ""),
+            observed=str(args.get("observed") or ""),
+            evidence=await self._problem_feedback_collector.collect(),
+            live_session_id=self._current_session_id,
+            save_id=save.id if save is not None else "",
+            save_name=save.name if save is not None else "",
+        )
+        return {"recorded": True, "feedback_id": feedback_id}
 
     def _absorb_reply(
         self,
