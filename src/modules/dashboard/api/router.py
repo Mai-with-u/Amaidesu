@@ -22,6 +22,7 @@ from src.modules.dashboard.api import (
     logs,
     maigo_sync,
     players,
+    problem_feedback,
     review,
     rundown,
     rundowns,
@@ -43,7 +44,7 @@ def create_app() -> FastAPI:
 
     路由域：system / components / config / debug / llm / tools / events /
     logs / rundown / rundowns / streamer / simulator / live-sessions /
-    viewers / agents / vision / memory / avatar，全部挂在 ``/api/v1`` 前缀下。
+    viewers / agents / vision / memory / problem-feedback / avatar，全部挂在 ``/api/v1`` 前缀下。
     """
     app = FastAPI(
         title="Amaidesu Dashboard API",
@@ -103,6 +104,9 @@ def create_app() -> FastAPI:
 
     # 任务卡快照（进行中账本 + 已完结事件聚合，游戏 Agent 委派任务消费面）
     app.include_router(tasks.router, prefix="/api/v1/tasks", tags=["Tasks"])
+
+    # 问题反馈只读端点（游戏 Agent 遇到问题时自己记下的问题，列表与单条详情）
+    app.include_router(problem_feedback.router, prefix="/api/v1/problem-feedback", tags=["ProblemFeedback"])
 
     # 视觉感知端点（mss 显示器枚举 + 预览抓帧），无 VLM / 不缓存
     app.include_router(vision.router, prefix="/api/v1/vision", tags=["Vision"])
