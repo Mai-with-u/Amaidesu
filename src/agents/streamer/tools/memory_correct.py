@@ -358,7 +358,8 @@ _PARAMETERS: Dict[str, Any] = {
         "evidence_quote": {
             "type": "string",
             "description": (
-                "依据里的逐字片段（80 字以内；game_receipt / player_chat / operator 必填，"
+                "依据里的逐字片段，从一条回执或原文里整段复制，不要把不同回执的片段拼成一句"
+                "（80 字以内；game_receipt / player_chat / operator 必填，"
                 "如物品交付回执里的存物或扔物原文、事件摘要或玩家游戏公屏原话）"
             ),
         },
