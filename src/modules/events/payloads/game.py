@@ -214,4 +214,39 @@ class GameCommentaryRejectedPayload(BasePayload):
     )
 
 
-__all__ = ["GameBoardStatePayload", "GameCommentaryRejectedPayload", "GamePayload"]
+@register_event(CoreEvents.GAME_PROBLEM_FEEDBACK_RECORDED)
+class GameProblemFeedbackPayload(BasePayload):
+    """游戏问题反馈记录事实事件 Payload（三层名 ``game.problem_feedback.recorded``）。
+
+    游戏 Agent 调 ``minecraft_problem_feedback`` 把工具/能力层面的问题落库成功即发一条：
+    载荷只带她填的三项与记录编号，完整证据列表按 ``feedback_id`` 查 ``game_problem_feedback``
+    表。订阅者是管理后台（弹通知与页面查看）；不唤醒主播决策、不落 ``game_events`` 里程碑表。
+    """
+
+    live_session_id: int = Field(
+        default=0,
+        description="场次主键（live_sessions.id）；发布方不填，由场次盖章拦截器注入",
+    )
+    game: str = Field(..., description="游戏标识（第一期固定 'minecraft'）")
+    feedback_id: int = Field(..., description="记录编号（game_problem_feedback.id）；完整证据按它查")
+    kind: Literal["blocked", "unexpected"] = Field(
+        ..., description="问题类型（blocked=想做但做不成 / unexpected=表现和预期对不上）"
+    )
+    intent: str = Field(..., description="她当时想做成什么")
+    observed: str = Field(..., description="实际怎样、和预期差在哪")
+    has_snapshot: bool = Field(
+        default=False,
+        description="证据里是否带画面快照",
+    )
+    timestamp_ms: int = Field(
+        ...,
+        description="记录时刻（Unix 毫秒）；与落库行的 created_at_ms 是同一个值",
+    )
+
+
+__all__ = [
+    "GameBoardStatePayload",
+    "GameCommentaryRejectedPayload",
+    "GamePayload",
+    "GameProblemFeedbackPayload",
+]

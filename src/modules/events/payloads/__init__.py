@@ -58,7 +58,7 @@ from .core import (
     CoreShutdownPayload,
     CoreStartupPayload,
 )
-from .game import GameCommentaryRejectedPayload, GamePayload
+from .game import GameCommentaryRejectedPayload, GamePayload, GameProblemFeedbackPayload
 from .game_chat import GameChatPayload, GameSelfChattedPayload
 from .game_place import GamePlacePayload
 from .game_player import GamePlayerInteractedPayload
@@ -122,6 +122,7 @@ __all__ = [
     # game.* 游戏里程碑与观测
     "GameCommentaryRejectedPayload",
     "GamePayload",
+    "GameProblemFeedbackPayload",
     # game.place.noted 游戏里的地点动静（只落库）
     "GamePlacePayload",
     "GamePlayerInteractedPayload",

@@ -42,6 +42,8 @@ const EVENT = {
   gameAttentionRequired: 'game.attention_required',
   gameError: 'game.error',
   gameMilestone: 'game.milestone',
+  /** 游戏 Agent 的问题反馈记录事实：她把工具/能力层面的问题落库成功（完整证据按 feedbackId 查库） */
+  problemFeedbackRecorded: 'game.problem_feedback.recorded',
   gameChatReceived: 'game.chat.received',
 
   // —— 直通：任务 / Agent 交互 / TTS 播报态 ——
@@ -123,6 +125,18 @@ export interface BackgroundTask {
   output_tail?: string;
   /** 并行子步骤的进度行（每行一步，面板堆叠显示；空/缺省 = 单步骤任务，看 progress_text 即可） */
   progress_lines?: BackgroundTaskProgressLine[];
+}
+
+/** 游戏 Agent 的问题反馈记录事实载荷（game.problem_feedback.recorded） */
+export interface ProblemFeedbackRecorded {
+  live_session_id: number;
+  game: string;
+  feedback_id: number;
+  kind: 'blocked' | 'unexpected';
+  intent: string;
+  observed: string;
+  has_snapshot: boolean;
+  timestamp_ms: number;
 }
 
 /** 总线事件 type 全集（WS kind="event"：折叠族 + 直通精确名 + 通配族具体名） */

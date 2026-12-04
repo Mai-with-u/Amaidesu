@@ -91,6 +91,12 @@ class CoreEvents:
     # 里程碑表、不唤醒主播决策），由事件历史记录器自动落诊断事件流供复盘统计。
     GAME_COMMENTARY_REJECTED = "game.commentary.rejected"
 
+    # 游戏 Agent 的问题反馈记录事实：她调 minecraft_problem_feedback 把工具/能力层面的
+    # 问题（附程序自动采集的证据）落库成功时发布。记录编号是键，完整证据按它查库；
+    # 只推给管理后台弹通知与页面查看——不唤醒主播决策、不落 game_events 里程碑表
+    # （三层名避开 game.* 单层通配）。
+    GAME_PROBLEM_FEEDBACK_RECORDED = "game.problem_feedback.recorded"
+
     # ========== 流程单（Rundown）子系统事件 ==========
     # 唯一发布者：``RundownState`` 变更边界。``rundown.changed`` 涵盖
     # load / goto / next（含 finish）/ pause / resume 五种状态变更；
