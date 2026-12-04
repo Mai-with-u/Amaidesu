@@ -96,6 +96,7 @@ from src.modules.events.payloads.body import BodyEventPayload
 from src.modules.events.payloads.game_chat import GameChatPayload, GameSelfChattedPayload
 from src.modules.llm.embedding import EmbeddingSetup
 from src.modules.logging import get_logger
+from src.modules.maigo_sync.pending_log import SessionArtifacts
 from src.modules.utils.task_utils import spawn_background_task
 from src.modules.storage.models.social_facts import is_social_fact_resident, is_works_downgraded
 from src.modules.storage.repos._base import BaseRepo
@@ -2342,18 +2343,21 @@ class StreamerAgent(BaseAgent):
         # 概览排在清理之后：它的原料（话题摘要、游戏事件）不含观众昵称，不依赖遮名集合
         await self._write_session_overview(live_session_id)
         if settle and self._maigo_bridge is not None:
+            artifacts = SessionArtifacts(
+                archive_repo=self._archive_repo,
+                commitments_repo=self._commitments_repo,
+                sessions_repo=self._sessions_repo,
+                game_player_repo=self._game_player_repo,
+                event_repo=self._event_repo,
+                social_fact_repo=self._social_fact_repo,
+                chat_repo=self._chat_repo,
+                viewer_repo=self._viewer_repo,
+                work_docs_repo=self._work_docs_repo,
+            )
             try:
                 await self._maigo_bridge.push_settled_session(
                     live_session_id,
-                    archive_repo=self._archive_repo,
-                    commitments_repo=self._commitments_repo,
-                    sessions_repo=self._sessions_repo,
-                    game_player_repo=self._game_player_repo,
-                    event_repo=self._event_repo,
-                    social_fact_repo=self._social_fact_repo,
-                    chat_repo=self._chat_repo,
-                    viewer_repo=self._viewer_repo,
-                    work_docs_repo=self._work_docs_repo,
+                    artifacts=artifacts,
                     save_id=self._primary_save_id(),
                 )
             except Exception as exc:  # noqa: BLE001 - 跨端签入失败不阻塞下播收尾

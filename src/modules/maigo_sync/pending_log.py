@@ -21,6 +21,7 @@ from src.modules.storage.privacy import mask_names_in_text
 
 __all__ = [
     "CachedPersonEntry",
+    "SessionArtifacts",
     "CachedPromiseEntry",
     "CachedTopicCard",
     "PendingCheckinLog",
@@ -347,6 +348,24 @@ def format_brief_extension(
     return "\n\n".join(sections)
 
 
+@dataclass
+class SessionArtifacts:
+    """签入时本场结构化成品的来源仓储集合：调用方装配一次，各提取函数按段各取所需。
+
+    字段与仓储一一对应，未装配的来源为 ``None``，对应签入段为空（行为与逐参数传递时一致）。
+    """
+
+    archive_repo: Any = None
+    commitments_repo: Any = None
+    sessions_repo: Any = None
+    game_player_repo: Any = None
+    event_repo: Any = None
+    social_fact_repo: Any = None
+    chat_repo: Any = None
+    viewer_repo: Any = None
+    work_docs_repo: Any = None
+
+
 def _repo_reader(repo: Any, method_name: str, section_label: str) -> Callable[..., Any]:
     """取仓储读方法；仓储对象在而读口缺失时当场报错，防止方法改名后该段内容静默消失。"""
     reader = getattr(repo, method_name, None)
@@ -355,8 +374,11 @@ def _repo_reader(repo: Any, method_name: str, section_label: str) -> Callable[..
     return reader
 
 
-async def extract_session_meta(sessions_repo: Any, sid: int) -> Tuple[str, Optional[int]]:
+async def extract_session_meta(artifacts: SessionArtifacts, sid: int) -> Tuple[str, Optional[int]]:
     """读取本场概览与结束时刻（失败仅记日志并降级空值）。"""
+    sessions_repo = artifacts.sessions_repo
+    if sessions_repo is None:
+        return "", None
     get_fn = _repo_reader(sessions_repo, "get_live_session", "场次元数据")
     try:
         session = await get_fn(live_session_id=sid)
@@ -371,12 +393,13 @@ async def extract_session_meta(sessions_repo: Any, sid: int) -> Tuple[str, Optio
 
 
 async def extract_archive_lines(
-    archive_repo: Any,
+    artifacts: SessionArtifacts,
     sid: int,
     *,
     fallback_save: Optional[str],
 ) -> List[Dict[str, Any]]:
     """从本地档案仓储提取本场整理的精炼档案行列表。"""
+    archive_repo = artifacts.archive_repo
     if archive_repo is None:
         return []
     list_fn = _repo_reader(archive_repo, "list_lines", "档案行")
@@ -413,7 +436,7 @@ def _match_checked_out_anchor(content: str, open_promises: Sequence[CachedPromis
 
 
 async def extract_promises(
-    commitments_repo: Any,
+    artifacts: SessionArtifacts,
     *,
     sid: int,
     started_at_ms: int,
@@ -424,6 +447,7 @@ async def extract_promises(
     """提取本场新立或结案的公开承诺（自动跳过对特定个人承诺保护隐私）。"""
     entries: List[Dict[str, Any]] = []
     matched_anchor_ids: set[int] = set()
+    commitments_repo = artifacts.commitments_repo
     if commitments_repo is not None:
         list_fn = _repo_reader(commitments_repo, "list_commitments", "公开约定")
         try:
@@ -476,8 +500,9 @@ async def extract_promises(
     return entries
 
 
-async def extract_interactions(game_player_repo: Any, sid: int) -> List[Dict[str, Any]]:
+async def extract_interactions(artifacts: SessionArtifacts, sid: int) -> List[Dict[str, Any]]:
     """提取本场游戏内玩家互动并严格剔除任何处于宽限删除状态的玩家。"""
+    game_player_repo = artifacts.game_player_repo
     if game_player_repo is None:
         return []
     list_fn = _repo_reader(game_player_repo, "list_session_interactions", "玩家互动")
@@ -521,13 +546,14 @@ async def extract_interactions(game_player_repo: Any, sid: int) -> List[Dict[str
 
 
 async def extract_game_events(
-    event_repo: Any,
+    artifacts: SessionArtifacts,
     sid: int,
     *,
     fallback_save: Optional[str] = None,
     limit: int = 120,
 ) -> List[Dict[str, Any]]:
     """提取本场游戏进展与里程碑事件写入 L0 原件书库。"""
+    event_repo = artifacts.event_repo
     if event_repo is None:
         return []
     list_fn = _repo_reader(event_repo, "list_session_game_events", "游戏事件")
@@ -565,10 +591,9 @@ async def extract_game_events(
 
 
 async def extract_key_speeches(
-    chat_repo: Any,
+    artifacts: SessionArtifacts,
     sid: int,
     *,
-    viewer_repo: Any = None,
     fallback_save: Optional[str] = None,
     min_chars: int = SPEECH_MIN_CHARS,
     max_items: int = MAX_SPEECH_PER_SESSION,
@@ -577,6 +602,8 @@ async def extract_key_speeches(
 
     选材阈值与遮名标签复用 ``selection.py`` 的同一套常量，与回填路径保持一致。
     """
+    chat_repo = artifacts.chat_repo
+    viewer_repo = artifacts.viewer_repo
     if chat_repo is None:
         return []
     list_fn = _repo_reader(chat_repo, "list_session_speech_for_settle", "主播台词")
@@ -624,7 +651,7 @@ async def extract_key_speeches(
 
 
 async def extract_work_docs(
-    work_docs_repo: Any,
+    artifacts: SessionArtifacts,
     sid: int,
     *,
     save_id: Optional[str],
@@ -632,6 +659,7 @@ async def extract_work_docs(
     occurred_at_ms: int = 0,
 ) -> List[Dict[str, Any]]:
     """提取当前游戏存档的工作笔记、未完待办与钉住规矩作为 L0 存档原件。"""
+    work_docs_repo = artifacts.work_docs_repo
     if work_docs_repo is None or not save_id:
         return []
     get_fn = _repo_reader(work_docs_repo, "get_work_docs", "存档工作笔记")
@@ -674,13 +702,14 @@ async def extract_work_docs(
 
 
 async def extract_social_facts(
-    social_fact_repo: Any,
+    artifacts: SessionArtifacts,
     *,
     sid: int,
     save_id: Optional[str] = None,
     limit: int = 80,
 ) -> List[Dict[str, Any]]:
     """提取当前游戏环境现行社交事实，映射为 MaiGO L2 实体关系事实边。"""
+    social_fact_repo = artifacts.social_fact_repo
     if social_fact_repo is None:
         return []
     list_fn = _repo_reader(social_fact_repo, "list_active_facts", "游戏社交事实")

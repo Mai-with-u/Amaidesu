@@ -33,7 +33,7 @@ from tests.modules.maigo_sync.fakes import StubMaiGOClient
 from src.modules.maigo_sync import backfill as maigo_backfill_mod
 from src.modules.maigo_sync import bridge as maigo_bridge_mod
 from src.modules.maigo_sync.backfill import StartupHistoryBackfiller
-from src.modules.maigo_sync.pending_log import CachedPromiseEntry, format_brief_extension
+from src.modules.maigo_sync.pending_log import CachedPromiseEntry, SessionArtifacts, format_brief_extension
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.tools.models import ToolInvocation
 from src.modules.tools.registry import ToolRegistry
@@ -266,10 +266,12 @@ async def test_push_settled_session_filters_forgetting_players_and_replays_pendi
 
         ok = await bridge.push_settled_session(
             sid,
-            archive_repo=db.archive,
-            commitments_repo=db.commitments,
-            sessions_repo=db.sessions,
-            game_player_repo=db.game_players,
+            artifacts=SessionArtifacts(
+                archive_repo=db.archive,
+                commitments_repo=db.commitments,
+                sessions_repo=db.sessions,
+                game_player_repo=db.game_players,
+            ),
             save_id="save-ocean-1",
         )
         assert ok is False
@@ -314,7 +316,7 @@ async def test_offline_degrades_gracefully_without_exceptions(tmp_path: Path) ->
         assert bridge.virtual_cards() == []
         assert bridge.lookup_person_cue("bilibili", "20002") is None
         assert await bridge.flush_heartbeat() is False
-        assert await bridge.push_settled_session(99) is False
+        assert await bridge.push_settled_session(99, artifacts=SessionArtifacts()) is False
     finally:
         await bridge.stop()
 
@@ -660,7 +662,7 @@ async def test_bridge_exception_warnings_include_class_name_without_trailing_col
         warnings.clear()
         client.fail_checkin_times = 1
         client.checkin_error = exc_factory()
-        assert await bridge.push_settled_session(89) is False
+        assert await bridge.push_settled_session(89, artifacts=SessionArtifacts()) is False
         assert any(
             "MaiGO 下播签入失败（checkout=chk-101）" in line and line.endswith(f": {expected_suffix}")
             for line in warnings
@@ -798,7 +800,10 @@ async def test_bridge_filters_self_branch_promises_in_brief_but_retains_anchor_f
             assert "[跨端约#32]" in ext
             assert ext.count("周末在群里发新歌单") == 1
 
-            assert await bridge.push_settled_session(sid, commitments_repo=db.commitments) is True
+            assert (
+                await bridge.push_settled_session(sid, artifacts=SessionArtifacts(commitments_repo=db.commitments))
+                is True
+            )
             _, payload = client.checkins[-1]
             assert any(p["anchor_id"] == 15 and p["status"] == "closed" for p in payload["promises"])
         finally:
@@ -1455,7 +1460,7 @@ async def test_observation_snapshot_pending_checkins_and_remote_overview(tmp_pat
             source="test",
         )
         await bus.wait_until_drained()
-        assert await bridge.push_settled_session(72) is False
+        assert await bridge.push_settled_session(72, artifacts=SessionArtifacts()) is False
         rows = await bridge.pending_checkins()
         assert len(rows) == 1
         row = rows[0]
@@ -1718,7 +1723,7 @@ async def test_bridge_journals_checkout_signals_topic_used_and_sent_checkin(tmp_
         assert any(r["kind"] == "signal" and r["content"] == "帮我带杯水" for r in received)
 
         # 签入成功 → 留档当次实际载荷
-        assert await bridge.push_settled_session(91) is True
+        assert await bridge.push_settled_session(91, artifacts=SessionArtifacts()) is True
         (sent,) = sent_log.read_all()
         assert sent["live_session_id"] == 91 and sent["payload"]["discarded"] is False
     finally:
@@ -1745,7 +1750,7 @@ async def test_bridge_journals_checkout_signals_topic_used_and_sent_checkin(tmp_
             source="test",
         )
         await bus2.wait_until_drained()
-        assert await bridge2.push_settled_session(92) is False
+        assert await bridge2.push_settled_session(92, artifacts=SessionArtifacts()) is False
         assert sent_log2.read_all() == []
         assert (tmp_path / "pending.jsonl").is_file()  # 欠账照旧落盘
     finally:
@@ -1843,7 +1848,9 @@ async def test_submit_checkin_cancelled_error_flushes_pending_log_immediately(tm
     )
     try:
         assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=401, kind=SESSION_KIND_LIVE))
-        task = asyncio.create_task(bridge.push_settled_session(401, save_id="save-cancel-1"))
+        task = asyncio.create_task(
+            bridge.push_settled_session(401, artifacts=SessionArtifacts(), save_id="save-cancel-1")
+        )
         await entered.wait()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):

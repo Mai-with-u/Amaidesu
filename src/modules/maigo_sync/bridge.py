@@ -21,6 +21,7 @@ from src.modules.maigo_sync.pending_log import (
     CachedPromiseEntry,
     CachedTopicCard,
     PendingCheckinLog,
+    SessionArtifacts,
     extract_archive_lines,
     extract_game_events,
     extract_interactions,
@@ -44,6 +45,7 @@ __all__ = [
     "CachedTopicCard",
     "LiveSignalEntry",
     "MaiGOBridge",
+    "SessionArtifacts",
 ]
 
 logger = get_logger("MaiGOBridge")
@@ -995,15 +997,7 @@ class MaiGOBridge:
         self,
         live_session_id: int,
         *,
-        archive_repo: Any = None,
-        commitments_repo: Any = None,
-        sessions_repo: Any = None,
-        game_player_repo: Any = None,
-        event_repo: Any = None,
-        social_fact_repo: Any = None,
-        chat_repo: Any = None,
-        viewer_repo: Any = None,
-        work_docs_repo: Any = None,
+        artifacts: SessionArtifacts,
         save_id: Optional[str] = None,
     ) -> bool:
         """下播整理完成后读取本场结构化成品、L0 原件与 L2 社交事实并执行签入；离线失败时落盘待补推。"""
@@ -1020,30 +1014,24 @@ class MaiGOBridge:
 
         effective_save = (save_id or "").strip() or state.save_id or self._current_save_id
         ended_ms = state.ended_at_ms or self._clock_ms()
-        overview = ""
-        if sessions_repo is not None:
-            overview, repo_ended_ms = await extract_session_meta(sessions_repo, sid)
-            if repo_ended_ms is not None and repo_ended_ms > 0:
-                ended_ms = repo_ended_ms
+        overview, repo_ended_ms = await extract_session_meta(artifacts, sid)
+        if repo_ended_ms is not None and repo_ended_ms > 0:
+            ended_ms = repo_ended_ms
 
-        archive_lines = await extract_archive_lines(archive_repo, sid, fallback_save=effective_save)
+        archive_lines = await extract_archive_lines(artifacts, sid, fallback_save=effective_save)
         promises = await extract_promises(
-            commitments_repo,
+            artifacts,
             sid=sid,
             started_at_ms=state.started_at_ms,
             open_promises=state.open_promises,
             resolved_promises=self._pending_resolved_promises,
             fallback_save=effective_save,
         )
-        interactions = await extract_interactions(game_player_repo, sid)
-        game_event_records = await extract_game_events(event_repo, sid, fallback_save=effective_save)
-        speech_records = await extract_key_speeches(
-            chat_repo, sid, viewer_repo=viewer_repo, fallback_save=effective_save
-        )
-        work_doc_records = await extract_work_docs(
-            work_docs_repo, sid, save_id=effective_save, occurred_at_ms=int(ended_ms)
-        )
-        social_facts = await extract_social_facts(social_fact_repo, sid=sid, save_id=effective_save)
+        interactions = await extract_interactions(artifacts, sid)
+        game_event_records = await extract_game_events(artifacts, sid, fallback_save=effective_save)
+        speech_records = await extract_key_speeches(artifacts, sid, fallback_save=effective_save)
+        work_doc_records = await extract_work_docs(artifacts, sid, save_id=effective_save, occurred_at_ms=int(ended_ms))
+        social_facts = await extract_social_facts(artifacts, sid=sid, save_id=effective_save)
         consumed = sorted(self._all_consumed_seed_ids | set(self._pending_consumed_seed_ids))
         payload: Dict[str, Any] = {
             "ended_at_ms": int(ended_ms),
