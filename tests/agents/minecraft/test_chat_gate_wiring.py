@@ -841,3 +841,83 @@ async def test_eavesdrop_and_public_or_streamer_chat_refresh_partner_window() ->
     finally:
         await agent.stop()
         await bus.cleanup()
+
+
+class _StaticPlayerRepo:
+    """返回固定玩家名单的只读仓储替身，供常用称呼索引用。"""
+
+    def __init__(self, players: List[GamePlayer]) -> None:
+        self._players = players
+
+    async def list_players(self, *, game: str, limit: int) -> List[GamePlayer]:
+        return self._players
+
+
+async def test_note_chat_partners_records_partner_by_sender_name_alias_or_falls_back() -> None:
+    """公屏点名判定：发信人名字命中、常用称呼命中、全不命中时仅回落候选，互动同伴窗登记准确。"""
+    clock = FakeClock()
+    bus = EventBus(enable_stats=False)
+    registry = ToolRegistry(event_bus=bus)
+    manager = AgentManager(tool_registry=registry)
+    manager.register(StreamerPlaceholder())
+    coord = LeadCoordinator(manager, event_bus=bus, clock=clock.now_ms)
+    repo = _StaticPlayerRepo(
+        [
+            GamePlayer(
+                id=1,
+                game="minecraft",
+                uuid="uuid-alpha",
+                name="AlphaPlayer",
+                names=["AlphaPlayer"],
+                aliases=["小阿尔"],
+                first_seen_ms=1_000,
+                last_seen_ms=2_000,
+            )
+        ]
+    )
+    agent, llm, _ = await make_minecraft_agent(
+        FakeMaicraft(),
+        lambda _m: _resp("收到游戏公屏消息"),
+        registry=registry,
+        bus=bus,
+        live=True,
+        lead_coordinator=coord,
+        lead_idle_wakeup_s=0.0,
+        game_player_repo=repo,
+        chat_flush_wait=no_real_sleep,
+        clock=lambda: clock.now_ms() / 1000.0,
+    )
+    manager.register(agent)
+    try:
+        assert await coord.request_game_lead(LeadHandoverContext(segment_title="公屏点名判定测试"), target="minecraft")
+        await agent._get_player_alias_index()
+        # 近期公屏发言人 Alice（不在常用称呼仓储里，走发信人名字口径）
+        await bus.emit(
+            CoreEvents.GAME_CHAT_RECEIVED,
+            GameChatPayload(
+                game="minecraft",
+                kind="player",
+                sender="Alice",
+                sender_distance=10.0,
+                content="大家好",
+                timestamp_ms=clock.now_ms(),
+            ),
+            source="test",
+        )
+        await settle(bus)
+
+        # 发信人名字命中（大小写不敏感）
+        agent._note_chat_partners_for_messages(("alice 你也来帮个忙吗",))
+        assert agent._chat_gate.is_recent_partner("Alice") is True
+        assert agent._chat_gate.is_recent_partner("AlphaPlayer") is False
+
+        # 常用称呼命中（小阿尔 → AlphaPlayer）
+        agent._note_chat_partners_for_messages(("小阿尔 那箱子在哪",))
+        assert agent._chat_gate.is_recent_partner("AlphaPlayer") is True
+
+        # 全不命中：候选回落名单为空，任何新名字都不进互动同伴窗
+        agent._note_chat_partners_for_messages(("聊点别的",))
+        assert agent._chat_gate.is_recent_partner("Carol") is False
+    finally:
+        await agent.stop()
+        await bus.cleanup()

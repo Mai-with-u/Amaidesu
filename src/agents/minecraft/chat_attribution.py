@@ -144,6 +144,12 @@ def _from_chat_line(speaker: str, text: str) -> ChatAttribution:
     return ChatAttribution(kind="player", sender=speaker, sender_id="", content=content, note=NOTE_UNVERIFIED)
 
 
+def name_in_text(name: str, text: str) -> bool:
+    """名字是否出现在正文里（casefold 后子串匹配，大小写不敏感）；空名字不命中。"""
+    key = name.casefold()
+    return bool(key) and key in text.casefold()
+
+
 def matched_self_mention(content: str, names: Sequence[str]) -> str:
     """聊天正文里命中的"她的名字"，按词表顺序取第一个命中的；没命中为空串。
 
@@ -152,9 +158,8 @@ def matched_self_mention(content: str, names: Sequence[str]) -> str:
     因为文本确实提及了这个词；"说她"是不是等于"跟她说话"留给决策模型分辨，这里不排除特判。
     词表按传入顺序匹配，调用方把更常被玩家打字叫的名字排前面。
     """
-    folded = content.casefold()
     for name in names:
-        if name and name.casefold() in folded:
+        if name_in_text(name, content):
             return name
     return ""
 

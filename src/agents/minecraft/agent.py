@@ -30,7 +30,7 @@ from typing import Any, Awaitable, ClassVar, Deque, Dict, Iterable, List, Litera
 
 from src.agents.minecraft.attention_material import AttentionMaterialPublisher
 from src.agents.minecraft.attention_matrix import items_tossed_line
-from src.agents.minecraft.chat_attribution import format_chat_sender
+from src.agents.minecraft.chat_attribution import format_chat_sender, name_in_text
 from src.agents.minecraft.chat_gate import DEFAULT_BATCH_WINDOW_MS, MinecraftChatGate
 from src.agents.minecraft.chosen_death import is_suicide_ability
 from src.agents.minecraft.commentary_guard import CommentaryPremiseGuard, GuardRejection, is_exempt
@@ -5179,8 +5179,8 @@ class MinecraftAgent(BaseAgent):
             for sender in self._last_chat_reply_candidates:
                 sender_key = sender.casefold()
                 aliases = self._player_aliases_by_name.get(sender_key, ())
-                if (sender_key and sender_key in combined) or any(
-                    str(alias).strip() and str(alias).strip().casefold() in combined for alias in aliases
+                if name_in_text(sender, combined) or any(
+                    name_in_text(str(alias).strip(), combined) for alias in aliases
                 ):
                     if sender_key and sender_key not in matched_keys:
                         matched.append(sender)
@@ -5191,8 +5191,8 @@ class MinecraftAgent(BaseAgent):
                 if not sender_key or sender_key in matched_keys:
                     continue
                 aliases = self._player_aliases_by_name.get(sender_key, ())
-                if sender_key in combined or any(
-                    str(alias).strip() and str(alias).strip().casefold() in combined for alias in aliases
+                if name_in_text(sender, combined) or any(
+                    name_in_text(str(alias).strip(), combined) for alias in aliases
                 ):
                     matched.append(sender)
                     matched_keys.add(sender_key)
@@ -5200,8 +5200,8 @@ class MinecraftAgent(BaseAgent):
             for player_key, aliases in self._player_aliases_by_name.items():
                 if not player_key or player_key in matched_keys:
                     continue
-                if player_key in combined or any(
-                    str(alias).strip() and str(alias).strip().casefold() in combined for alias in aliases
+                if name_in_text(player_key, combined) or any(
+                    name_in_text(str(alias).strip(), combined) for alias in aliases
                 ):
                     matched.append(player_key)
                     matched_keys.add(player_key)
