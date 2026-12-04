@@ -155,7 +155,7 @@ class MinecraftProblemFeedbackConfig(BaseConfig):
 
     麦麦遇到工具或能力层面的问题时自己调这个工具记下来：她填三项（类型、想做成什么、
     实际怎样），程序自动附上证据存进本地表并发一个事件，供运营者在管理后台查看。
-    第一期不对外发送任何东西。
+    不对外发送任何东西。
     """
 
     enabled: bool = Field(

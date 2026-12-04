@@ -2,7 +2,7 @@
  * 问题反馈的类型定义（与后端 src/modules/dashboard/schemas/problem_feedback.py
  * 的三个响应模型逐字段对应）。
  *
- * 证据条目按 `type` 判别；第一期六种种类各自定型，后端以后新增的种类前端
+ * 证据条目按 `type` 判别；现有六种种类各自定型，后端以后新增的种类前端
  * 不认识，收进 UnknownEvidence 兜底（原样展示成 JSON，不丢不报错）。
  */
 

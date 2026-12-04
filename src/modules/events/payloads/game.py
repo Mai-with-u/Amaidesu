@@ -227,7 +227,7 @@ class GameProblemFeedbackPayload(BasePayload):
         default=0,
         description="场次主键（live_sessions.id）；发布方不填，由场次盖章拦截器注入",
     )
-    game: str = Field(..., description="游戏标识（第一期固定 'minecraft'）")
+    game: str = Field(..., description="游戏标识（现固定为 'minecraft'）")
     feedback_id: int = Field(..., description="记录编号（game_problem_feedback.id）；完整证据按它查")
     kind: Literal["blocked", "unexpected"] = Field(
         ..., description="问题类型（blocked=想做但做不成 / unexpected=表现和预期对不上）"

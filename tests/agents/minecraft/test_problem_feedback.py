@@ -93,7 +93,7 @@ async def test_record_persists_row_and_emits_payload_with_matching_timestamp(sto
                 "at_ms": FIXED_NOW_MS - 1,
             }
         ],
-        live_session_id=None,  # 第一期记录不挂场次主键（外键约束，挂了不存在的场次会拒绝写入）
+        live_session_id=None,  # 不挂场次主键（外键约束，挂了不存在的场次会拒绝写入）
         save_id="world-1",
         save_name="生存服",
     )
