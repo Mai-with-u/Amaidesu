@@ -24,7 +24,11 @@ from typing import TYPE_CHECKING, AbstractSet, List, Mapping, Optional, Sequence
 
 from src.modules.logging import get_logger
 from src.modules.storage.models.memory import Commitment, SnapshotLine
-from src.modules.storage.repos.memory_corrections import CORRECTION_VERDICT_LABELS, format_correction_note
+from src.modules.storage.repos.memory_corrections import (
+    CORRECTION_VERDICT_LABELS,
+    TERMINAL_CORRECTION_VERDICTS,
+    format_correction_note,
+)
 from src.modules.types.game_save import GameSave
 from src.modules.types.session_kind import SESSION_KIND_LIVE, SessionKind
 
@@ -317,7 +321,7 @@ async def _load_session_corrections(
             if item.verdict == "progress":
                 if cleaned:
                     commitment_progress[cid] = cleaned
-            elif item.verdict in ("done", "invalid", "wrong"):
+            elif item.verdict in TERMINAL_CORRECTION_VERDICTS:
                 # 同一条承诺若先记进展后结案，按最新结案顺序排到末尾并保留结案说明
                 closed_summary_by_id.pop(cid, None)
                 closed_summary_by_id[cid] = cleaned or CORRECTION_VERDICT_LABELS.get(item.verdict, item.verdict)

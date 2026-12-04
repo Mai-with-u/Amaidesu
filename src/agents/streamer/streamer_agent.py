@@ -100,7 +100,11 @@ from src.modules.maigo_sync.pending_log import SessionArtifacts
 from src.modules.utils.task_utils import spawn_background_task
 from src.modules.storage.models.social_facts import is_social_fact_resident, is_works_downgraded
 from src.modules.storage.repos._base import BaseRepo
-from src.modules.storage.repos.memory_corrections import CORRECTION_VERDICT_LABELS, MemoryCorrectionRepo
+from src.modules.storage.repos.memory_corrections import (
+    CORRECTION_VERDICT_LABELS,
+    TERMINAL_CORRECTION_VERDICTS,
+    MemoryCorrectionRepo,
+)
 from src.modules.tools import ToolSpec
 from src.modules.tools.models import ToolInvocation
 from src.modules.tools.tasks import (
@@ -3200,13 +3204,8 @@ class StreamerAgent(BaseAgent):
         closed_summary_by_id: Dict[int, str] = {}
         if self._memory_correction_repo is not None and session_id is not None:
             try:
-                if hasattr(self._memory_correction_repo, "list_commitment_updates_by_session"):
-                    updates = await self._memory_correction_repo.list_commitment_updates_by_session(
-                        live_session_id=int(session_id)
-                    )
-                else:
-                    active = await self._memory_correction_repo.list_active_by_session(live_session_id=int(session_id))
-                    updates = [item for item in active if item.target_kind == "commitment"]
+                active = await self._memory_correction_repo.list_active_by_session(live_session_id=int(session_id))
+                updates = [item for item in active if item.target_kind == "commitment"]
                 for item in updates:
                     if item.commitment_id is None:
                         continue
@@ -3215,7 +3214,7 @@ class StreamerAgent(BaseAgent):
                     if item.verdict == "progress":
                         if cleaned:
                             progress_by_id[cid] = cleaned
-                    elif item.verdict in ("done", "invalid", "wrong"):
+                    elif item.verdict in TERMINAL_CORRECTION_VERDICTS:
                         closed_summary_by_id.pop(cid, None)
                         closed_summary_by_id[cid] = cleaned or CORRECTION_VERDICT_LABELS.get(item.verdict, item.verdict)
             except Exception as exc:  # noqa: BLE001 - 更正读不到不影响基础未了结账本

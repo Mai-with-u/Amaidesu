@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping,
 from src.modules.logging import get_logger
 from src.modules.storage.models.memory import NewCueLogEntry
 from src.modules.storage.privacy import mask_names_in_text, player_forget_kind
+from src.modules.storage.repos.memory_corrections import TERMINAL_CORRECTION_VERDICTS
 from src.modules.types.game_save import GameSave
 from src.modules.types.game_situation import GameSituation
 from src.modules.types.session_kind import SESSION_KIND_LIVE
@@ -148,7 +149,6 @@ _EXCLUDED_CATEGORY_PREFIX_MAX_CHARS = 12
 # 查询已结案/作废承诺用于阻断过时档案条借地标名返祖推送的读取上限
 _MAX_CLOSED_COMMITMENTS_CHECK = 100
 _CLOSED_COMMITMENT_STATUSES: Tuple[str, ...] = ("closed", "void")
-_TERMINAL_CORRECTION_VERDICTS: frozenset[str] = frozenset({"done", "invalid", "wrong"})
 
 # [脑中闪过] 补充中文口语虚词与高频副词表：在意图关键词提取、FTS 检索与规则词过滤前剥离，
 # 防止"主要是""直接""根本没"等高频副词或连接虚词跨句拼出伪重合误命中无关归档条目
@@ -2331,12 +2331,7 @@ class MemoryCueProvider:
         if self._corrections is None:
             return {}, set(), set()
         try:
-            if hasattr(self._corrections, "list_active_by_session"):
-                items = await self._corrections.list_active_by_session(live_session_id=int(session_id))
-            elif hasattr(self._corrections, "list_commitment_updates_by_session"):
-                items = await self._corrections.list_commitment_updates_by_session(live_session_id=int(session_id))
-            else:
-                items = []
+            items = await self._corrections.list_active_by_session(live_session_id=int(session_id))
         except Exception as exc:  # noqa: BLE001 - 本场更正读不到不挡其余线索推送
             logger.warning(f"读本场记忆更正失败（线索暂不附进展与结案过滤）: {exc}", exc=exc)
             return {}, set(), set()
@@ -2352,11 +2347,11 @@ class MemoryCueProvider:
                     cleaned = " ".join(str(item.summary or "").split())
                     if cleaned:
                         progress[cid] = cleaned
-                elif verdict in _TERMINAL_CORRECTION_VERDICTS:
+                elif verdict in TERMINAL_CORRECTION_VERDICTS:
                     closed_commitments.add(cid)
                     progress.pop(cid, None)
             elif target_kind == "archive" and item.archive_line_id is not None:
-                if verdict in _TERMINAL_CORRECTION_VERDICTS:
+                if verdict in TERMINAL_CORRECTION_VERDICTS:
                     superseded_archives.add(int(item.archive_line_id))
         return progress, closed_commitments, superseded_archives
 

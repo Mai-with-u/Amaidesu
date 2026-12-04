@@ -90,6 +90,7 @@ from src.modules.storage.models.sessions import LiveSession
 from src.modules.storage.repos._base import BaseRepo
 from src.modules.storage.repos.memory_corrections import (
     CORRECTION_VERDICT_LABELS,
+    HARD_EVIDENCE_KINDS,
     MemoryCorrectionRepo,
 )
 from src.modules.storage.repos.viewers import ViewerRepo
@@ -102,6 +103,7 @@ from src.agents.streamer.memory.rolling import plan_from_ops, render_base, selec
 from src.agents.streamer.memory.zones import SessionHighlightGuard
 from src.agents.streamer.memory.saves import SaveTimeline
 from src.agents.streamer.memory.side_effects import compute_side_effects
+from src.agents.streamer.memory.textmatch import verbatim_quote
 from src.agents.streamer.memory.settle_candidates import (
     CandidateCheck,
     PlayerCandidateCheck,
@@ -1402,7 +1404,7 @@ class SessionSettler:
             else:
                 target_desc = "运营本场纠正"
             verdict_label = CORRECTION_VERDICT_LABELS.get(item.verdict, item.verdict)
-            backed = item.evidence_kind in ("game_receipt", "player_chat", "operator")
+            backed = item.evidence_kind in HARD_EVIDENCE_KINDS
             if item.target_kind == "cross_promise":
                 # 跨端约定已当场终态，本地没有对应档案行或承诺行可改，列出来只供核对与计数
                 proof_tag = "跨端约定结案留痕（本地无对应行，无需处理）"
@@ -2262,21 +2264,6 @@ class SessionSettler:
     # 校验（全部是代码）
     # ------------------------------------------------------------------
 
-    def _verified_quote(self, line: Union[SettleSpeechLine, "GameChatLine"], quote: Any) -> Optional[str]:
-        """逐字引文校验：原话必须是那一行文本的逐字子串、且不超过上限，否则返回 None。
-
-        对玩家的承诺引的可以是她在游戏公屏打的那句（同样按它的原文核对）。
-        给模型看的台词把连续空白压成了一个空格，模型照抄压缩后的文本也算逐字引文；
-        原文与压缩文本两种口径都接受，否则换行/多空格的句子会被系统性地误判。
-        """
-        text = str(quote or "").strip()
-        if not text or len(text) > MAX_QUOTE_CHARS:
-            return None
-        content = line.content or ""
-        if text in content:
-            return text
-        return text if text in " ".join(content.split()) else None
-
     def _quote_found_anywhere(
         self,
         quote: Any,
@@ -2298,12 +2285,12 @@ class SessionSettler:
         """
         matches: List[Tuple[Optional[int], Union[SettleSpeechLine, "GameChatLine"], str]] = []
         for number, candidate in material.lines_by_number.items():
-            verified = self._verified_quote(candidate, quote)
+            verified = verbatim_quote(quote, candidate.content, MAX_QUOTE_CHARS)
             if verified is not None:
                 matches.append((number, candidate, verified))
         if include_game_chats:
             for chat in material.players.lines_by_number.values():
-                verified = self._verified_quote(chat, quote)
+                verified = verbatim_quote(quote, chat.content, MAX_QUOTE_CHARS)
                 if verified is not None:
                     matches.append((None, chat, verified))
         if not matches:
@@ -2351,7 +2338,7 @@ class SessionSettler:
         for candidate in material.lines_by_number.values():
             if int(candidate.id) == current_id or int(candidate.timestamp_ms) <= current_ts:
                 continue
-            if self._verified_quote(candidate, verified_quote) is None:
+            if verbatim_quote(verified_quote, candidate.content, MAX_QUOTE_CHARS) is None:
                 continue
             if self._proven(raw, claim_text, material, game, candidate, allow_infer=allow_infer):
                 return candidate
@@ -2463,7 +2450,7 @@ class SessionSettler:
         if item.verdict == "progress":
             # progress 仅记录阶段性进展，不作为移除旧档案行的 drop 依据
             return None
-        if item.evidence_kind not in ("game_receipt", "player_chat", "operator"):
+        if item.evidence_kind not in HARD_EVIDENCE_KINDS:
             return None
         label = CORRECTION_VERDICT_LABELS.get(item.verdict, item.verdict)
         quote_part = f"｜{item.evidence_quote}" if item.evidence_quote else ""
@@ -2545,7 +2532,7 @@ class SessionSettler:
                 continue
             game_name = _game_of(raw.get("game"), material)
             requested_num = _as_line_number(raw.get("line"))
-            verified = self._verified_quote(line, quote)
+            verified = verbatim_quote(quote, line.content, MAX_QUOTE_CHARS)
             if verified is None:
                 # 行号引错但引文逐字对是模型的常见失误：全场检索兜底时结合游戏记录时间序与所引行号就近选择，
                 # 防止同一短语在早先出发预告句里也出现时误抓回早先发言
@@ -2758,7 +2745,7 @@ class SessionSettler:
                     )
                 )
                 continue
-            verified = self._verified_quote(line if line is not None else chat, quote)
+            verified = verbatim_quote(quote, (line if line is not None else chat).content, MAX_QUOTE_CHARS)
             if verified is None:
                 # 行号引错但引文逐字对是模型的常见失误：全场检索兜底（行宇宙含她在游戏公屏打的行），
                 # 后续按实际所在行认对谁、去重
@@ -2945,7 +2932,7 @@ class SessionSettler:
                 )
                 continue
             game = open_by_id[int(commitment_id)].game
-            verified = self._verified_quote(line, quote)
+            verified = verbatim_quote(quote, line.content, MAX_QUOTE_CHARS)
             if verified is None:
                 # 行号引错但引文逐字对是模型的常见失误：全场检索兜底，优先选满足游戏记录时间序且距所引行号最近的台词行
                 closure_prefer: Optional[Callable[[Union[SettleSpeechLine, "GameChatLine"]], bool]] = None

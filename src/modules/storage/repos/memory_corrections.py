@@ -15,6 +15,8 @@ from src.modules.utils.time_utils import now_ms
 
 __all__ = [
     "CORRECTION_VERDICT_LABELS",
+    "HARD_EVIDENCE_KINDS",
+    "TERMINAL_CORRECTION_VERDICTS",
     "MemoryCorrectionRepo",
     "format_correction_note",
 ]
@@ -26,6 +28,14 @@ CORRECTION_VERDICT_LABELS: Dict[str, str] = {
     "progress": "本场进展",
     "note": "运营纠正",
 }
+
+# 终态 verdict 子集：已了结/作废的更正才算最终了结（progress 是阶段性进展、note 是运营纠正，都不构成终态）。
+# 全集 = CORRECTION_VERDICT_LABELS 的键；本子集 = 全集 - {"progress", "note"}。
+TERMINAL_CORRECTION_VERDICTS: frozenset = frozenset({"done", "invalid", "wrong"})
+
+# 硬证据子集：可独立核实的证据来源；self_seen 是主播自述，属全集成员但不算硬证据。
+# 全集 = MemoryCorrection.evidence_kind 的 Literal；本子集 = 全集 - {"self_seen"}。
+HARD_EVIDENCE_KINDS: tuple = ("game_receipt", "player_chat", "operator")
 
 _COLUMNS = (
     "id, live_session_id, target_kind, target_number, archive_line_id, commitment_id, verdict, summary,"
@@ -237,21 +247,6 @@ class MemoryCorrectionRepo(BaseRepo):
                 rows = conn.execute(
                     f"SELECT {_COLUMNS} FROM memory_corrections"  # noqa: S608 列为代码内常量
                     " WHERE live_session_id=? AND reverted_at_ms IS NULL"
-                    " ORDER BY created_at_ms ASC, id ASC",
-                    (int(live_session_id),),
-                ).fetchall()
-                return [MemoryCorrection.model_validate(dict(row)) for row in rows]
-
-        return await self._run_in_executor(_exec)
-
-    async def list_commitment_updates_by_session(self, *, live_session_id: int) -> List[MemoryCorrection]:
-        """返回本场所有未撤回（reverted_at_ms IS NULL）且 target_kind='commitment' 的更正行，按 created_at_ms ASC, id ASC 排序。"""
-
-        def _exec() -> List[MemoryCorrection]:
-            with self._manager.transaction() as conn:
-                rows = conn.execute(
-                    f"SELECT {_COLUMNS} FROM memory_corrections"  # noqa: S608 列为代码内常量
-                    " WHERE live_session_id=? AND reverted_at_ms IS NULL AND target_kind='commitment'"
                     " ORDER BY created_at_ms ASC, id ASC",
                     (int(live_session_id),),
                 ).fetchall()

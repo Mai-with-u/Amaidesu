@@ -243,8 +243,9 @@ async def test_v50_db_upgrades_to_v51_and_progress_repo_semantics(db_path: Path)
             created_at_ms=22_000,
         )
 
-        # list_commitment_updates_by_session 只返回本场未撤回的 target_kind='commitment'，按 created_at_ms ASC, id ASC 排
-        updates = await upgraded.memory_corrections.list_commitment_updates_by_session(live_session_id=session_id)
+        # list_active_by_session 只返回本场未撤回的更正，按 created_at_ms ASC, id ASC 排；承诺类由调用方按 target_kind 过滤
+        active = await upgraded.memory_corrections.list_active_by_session(live_session_id=session_id)
+        updates = [item for item in active if item.target_kind == "commitment"]
         assert [(item.id, item.commitment_id, item.verdict) for item in updates] == [
             (prog_1.id, comm_a, "progress"),
             (done_b.id, comm_b, "done"),
@@ -256,7 +257,8 @@ async def test_v50_db_upgrades_to_v51_and_progress_repo_semantics(db_path: Path)
         comm_a_after_revert = await upgraded.commitments.get_commitment(commitment_id=comm_a)
         assert comm_a_after_revert is not None and comm_a_after_revert.status == "closed"
 
-        updates_after = await upgraded.memory_corrections.list_commitment_updates_by_session(live_session_id=session_id)
+        active_after = await upgraded.memory_corrections.list_active_by_session(live_session_id=session_id)
+        updates_after = [item for item in active_after if item.target_kind == "commitment"]
         assert [item.id for item in updates_after] == [done_b.id, done_a.id]
     finally:
         await upgraded.close()
@@ -266,7 +268,8 @@ async def test_v50_db_upgrades_to_v51_and_progress_repo_semantics(db_path: Path)
     await reopened.initialize()
     try:
         assert await reopened.get_schema_version() == SCHEMA_VERSION
-        persisted = await reopened.memory_corrections.list_commitment_updates_by_session(live_session_id=session_id)
+        persisted_active = await reopened.memory_corrections.list_active_by_session(live_session_id=session_id)
+        persisted = [item for item in persisted_active if item.target_kind == "commitment"]
         assert [(item.commitment_id, item.verdict) for item in persisted] == [(comm_b, "done"), (comm_a, "done")]
     finally:
         await reopened.close()
