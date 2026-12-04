@@ -31,7 +31,8 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 | `state.py` | Agent 内存状态：待办、工作笔记、近期上报，按存档分开 |
 | `config.py` | 本游戏特有配置（上下文预算、事件长轮询、私有 MCP、看画面额度、图纸生成） |
 | `maicraft.py` | MaiCraft v1 返回格式、目标运行状态与事件流，只在这一处解读 |
-| `tools.py` | 局部工具（todo/notebook/rules/report/get_work_log/glance/chat_send/context_fold/context_recall/skill/drawing）Spec + Provider |
+| `tools.py` | 局部工具（todo/notebook/rules/report/get_work_log/glance/chat_send/problem_feedback/context_fold/context_recall/skill/drawing）Spec + Provider |
+| `problem_feedback.py` | 问题反馈的证据模型、记录服务（校验、落库、发事件）与证据采集（Agent 侧回调注入） |
 | `wake_queue.py` | 消息队列协议：指令、闲着也开批的通知、互动通知、天色通知、普通通知的开批判定 |
 | `prompts/`、`skills/` | 系统提示词与本地直播、上报策略（玩法技能随 MaiCraft 发布） |
 
@@ -350,6 +351,10 @@ Mod 加事件种类只加一行。
 - `minecraft_get_work_log`：只读返回眼下存档的 `{todo, notebook, recent_reports}`；笔记后面附服务端现查的当前状态快照（位置、背包、装备、数量），读的人以快照为准、笔记数字只当历史参考
 - `minecraft_glance`：主播看一眼游戏——叙事事实（身体状态、背包、身边生物与设施、时段天气、记住的地点名）+ 身体手头的工作；观察编号、方位与网格是游戏 Agent 规划用的，不交给主播
 - `minecraft_chat_send`：主播直发游戏公屏（被动手脚，不进本 Agent 的 ReAct 循环，仅文本输出）；游戏主控态下对主播隐藏——替角色表态归游戏 Agent 自己
+
+### 问题反馈的证据采集
+
+`minecraft_problem_feedback` 记录时程序自动附的证据，全部来自记录那一刻现成可取的数据源：最近几次工具调用的回执（执行路径上的有界缓冲）、当前任务的原话、最近一条含目标列表的 `maicraft_goal` 回执里的目标 purpose、向游戏 Mod 现取一次自身状态（位置与手上拿的）、两边代码版本标识、当场截图。边界：任何一类证据采集失败只缺这一类，记录照常落库；记录不读回给模型。证据条数与单条长度有上限，具体值以 `problem_feedback.py` 的常量为准。
 
 ## 对话管理与压缩
 

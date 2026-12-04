@@ -105,3 +105,4 @@ ADR 编号按创建时间递增，不因条目删除而重排——001~004 因�
 - [ADR-084：准备下播——运营发起、主播自行收尾并结束场次（live.wrapup.* 两事件、live.ended 增 in_wrapup、streamer_end_session 结束工具、主控期收尾通知与交权门禁）](084-streamer-wrapup.md)
 - [ADR-085：场次标题由模型在下播整理后生成并无条件覆盖（后端生成默认时间名根治分钟错位 / 弹窗去输入框 / 概览压成一句标题）](085-session-title-auto-generation.md)
 - [ADR-086：跨端约定结案统一写本地订正表（只记录不落本地行 / target_number 存 MaiGO 侧编号 / 正则归 refs）](086-cross-promise-correction-trace.md)
+- [ADR-087：游戏 Agent 的问题反馈先落本地（她自记三项加程序附证据 / 归属人判 / 不做当场 AI 审查 / 对外发送留二期）](087-game-problem-feedback.md)
