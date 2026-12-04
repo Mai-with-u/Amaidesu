@@ -11,7 +11,7 @@
   实际删除推迟到发令之后第一次下播后的清理（或最迟发令后 24 小时），执行前本人发撤回短语即可移出名单、清掉待删标记。
 - **删除函数**：单一事务清除观众行、曾用名、弹幕、对 ta 的承诺、相同外部 ID 的模拟回放副本，清空付费三表的身份/留言/原始消息，
   按每个昵称的使用期找出重叠或出现过的场次，把这些场次的主播台词、档案、承诺、话题摘要、时间线摘要、整理报告、游戏事件正文与生物死亡说明里的昵称
-  替换为"一位观众"，最后执行 ``PRAGMA wal_checkpoint(TRUNCATE)``。过渡期的旧画像表与旧笔记目录已由 v25 迁移整体删除。
+  替换为"一位观众"，游戏问题反馈记录（含没有场次的）与工作文档不按场次、全表替换，最后执行 ``PRAGMA wal_checkpoint(TRUNCATE)``。过渡期的旧画像表与旧笔记目录已由 v25 迁移整体删除。
 - **游戏玩家**：删玩家时他的互动、游戏公屏、对他的承诺、待审自述随外键级联删掉，名字在他出现过的场次里换成
   "一位玩家"，UUID 的摘要（种类 ``<游戏>_uuid``）进不记录名单，之后他再出现也不再记。删观众、"忘了我"时，
   运营者确认过的关联玩家一并删掉。玩家在游戏公屏发"忘了我"也算：同一套口令、同一个宽限期，到期删这位
@@ -31,7 +31,7 @@ import sqlite3
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Awaitable, Callable, Dict, Iterable, List, Literal, Optional, Sequence, Set, Tuple
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Literal, Optional, Sequence, Set, Tuple
 
 from src.modules.config.storage_schemas import DEFAULT_FORGET_PHRASES, DEFAULT_RETRACT_PHRASES
 from src.modules.logging import get_logger
@@ -955,6 +955,7 @@ class PrivacyService:
                 if session_ids:
                     _apply_session_nickname_erase(conn, session_ids=session_ids, nickname=uname)
                 _replace_name_in_work_docs(conn, nickname=uname, label=MASKED_VIEWER_LABEL)
+                _replace_name_in_problem_feedback(conn, nickname=uname, label=MASKED_VIEWER_LABEL)
 
             # 必须在删 live_chat 之前按 evidence_chat_id 删掉由该观众弹幕作证的社交事实（否则外键置 NULL 后留原话）
             _delete_viewer_evidenced_social_facts(conn, viewer_ids=all_viewer_ids, external_ids=list(ext_ids))
@@ -1104,6 +1105,8 @@ def _delete_player_rows(conn: sqlite3.Connection, *, player_id: int, secret_key:
         _apply_global_nickname_erase(conn, nickname=name, label=MASKED_PLAYER_LABEL)
         # 跨重启工作文档：按长到短换成代称
         _replace_name_in_work_docs(conn, nickname=name, label=MASKED_PLAYER_LABEL, game=str(row["game"] or ""))
+        # 游戏问题反馈记录不按场次限定（没场次的记录也要覆盖）：按全表换成代称
+        _replace_name_in_problem_feedback(conn, nickname=name, label=MASKED_PLAYER_LABEL)
     conn.execute("DELETE FROM game_players WHERE id = ?", (player_id,))
     return True
 
@@ -1401,6 +1404,47 @@ def _apply_global_nickname_erase(conn: sqlite3.Connection, *, nickname: str, lab
         return
     for rule in _GLOBAL_NICKNAME_ERASE_RULES:
         _apply_nickname_erase_rule(conn, rule, session_ids=(), nickname=nickname, label=label)
+
+
+def _replace_name_in_problem_feedback(conn: sqlite3.Connection, *, nickname: str, label: str) -> None:
+    """清理游戏问题反馈记录（intent、observed 与 evidence JSON 各字符串值）中出现的名字。
+
+    不按场次限定：不在开播中记下的记录没有场次（live_session_id 为空），只按场次筛会漏掉它们，
+    故按全表处理。evidence 是 JSON 文本，解开后递归替换每个字符串值再写回（ensure_ascii=False，
+    否则非 ASCII 的昵称被转义成 \\uXXXX 而替换不到）；读不懂时退回对整段文本替换，至少不残留明文。
+    """
+    if not nickname or not table_exists(conn, "game_problem_feedback"):
+        return
+    pattern = _like_contains(nickname)
+    rows = conn.execute(
+        "SELECT id, intent, observed, evidence FROM game_problem_feedback"
+        " WHERE (intent LIKE ? ESCAPE '\\' OR observed LIKE ? ESCAPE '\\' OR evidence LIKE ? ESCAPE '\\')",
+        (pattern, pattern, pattern),
+    ).fetchall()
+    for row in rows:
+        new_intent = str(row["intent"] or "").replace(nickname, label)
+        new_observed = str(row["observed"] or "").replace(nickname, label)
+        raw_evidence = str(row["evidence"] or "[]")
+
+        def _replace_in_value(value: Any) -> Any:
+            if isinstance(value, str):
+                return value.replace(nickname, label)
+            if isinstance(value, list):
+                return [_replace_in_value(item) for item in value]
+            if isinstance(value, dict):
+                return {key: _replace_in_value(item) for key, item in value.items()}
+            return value
+
+        try:
+            parsed = json.loads(raw_evidence)
+        except (TypeError, ValueError):
+            new_evidence = raw_evidence.replace(nickname, label)
+        else:
+            new_evidence = json.dumps(_replace_in_value(parsed), ensure_ascii=False, separators=(",", ":"))
+        conn.execute(
+            "UPDATE game_problem_feedback SET intent = ?, observed = ?, evidence = ? WHERE id = ?",
+            (new_intent, new_observed, new_evidence, int(row["id"])),
+        )
 
 
 def _replace_name_in_work_docs(conn: sqlite3.Connection, *, nickname: str, label: str, game: str = "") -> None:

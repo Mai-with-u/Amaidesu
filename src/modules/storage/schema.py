@@ -1,10 +1,10 @@
 """
 存储 Schema 定义
 
-本模块是全部 SQLite 表的**单一事实源**：26 张业务表（12 张核心直播表 +
+本模块是全部 SQLite 表的**单一事实源**：27 张业务表（12 张核心直播表 +
 2 张模拟器运行时表 + 5 张流程单域表 + 1 张 LLM 请求历史表 +
 1 张游戏生物名册表 + 1 张不记录名单表 + 2 张承诺表 +
-1 张游戏社交事实表）+ ``schema_migrations``。
+1 张游戏社交事实表 + 1 张游戏问题反馈表）+ ``schema_migrations``。
 任何建表 DDL 都必须落在这里，不允许业务模块自带 ``CREATE TABLE``——否则
 表结构游离于 ``SCHEMA_VERSION`` 版本管理之外，迁移机制无法覆盖。
 
@@ -64,7 +64,7 @@ from __future__ import annotations
 from typing import List
 
 # 当前 Schema 版本——改动表结构时必须同步升级
-SCHEMA_VERSION: int = 54
+SCHEMA_VERSION: int = 55
 
 
 # =============================================================================
@@ -103,6 +103,7 @@ SCHEMA_VERSION: int = 54
 # - rundown_instance_segments 流程单实例环节快照行
 # - rundown_transitions     流程单变更事实行（append-only）
 # - talk_cards              话题卡（提问箱 / 往场趣事 / 二选一态度，杂谈冷场时的自备素材）
+# - game_problem_feedback   游戏问题反馈（游戏 Agent 遇到问题时自己记下的问题反馈记录，供人与复盘查看）
 # - schema_migrations       版本管理
 # =============================================================================
 
@@ -163,6 +164,9 @@ def build_schema_sql() -> str:
         + "\n"
         # talk_cards —— 话题卡（杂谈自备素材）
         + _TALK_CARDS_SQL
+        + "\n"
+        # game_problem_feedback —— 游戏问题反馈（排在 live_sessions 之后：外键要引用它）
+        + _GAME_PROBLEM_FEEDBACK_SQL
         + "\n"
         # game_events —— 游戏里程碑
         + _GAME_EVENTS_SQL
@@ -245,6 +249,7 @@ def list_expected_tables() -> List[str]:
         "rundown_instance_segments",
         "rundown_transitions",
         "talk_cards",
+        "game_problem_feedback",
         "game_events",
         "game_creatures",
         "game_work_docs",
@@ -712,6 +717,27 @@ CREATE TABLE IF NOT EXISTS talk_cards (
 );
 CREATE INDEX IF NOT EXISTS idx_talk_cards_kind ON talk_cards(kind, enabled);
 """.strip()
+
+# 游戏问题反馈：游戏 Agent 遇到问题时自己调工具记下的问题反馈记录（谁写的、想做成什么、实际怎样），
+# 证据列表由程序自动附上（JSON 数组，每项带 type 字段的字典，存取原样不做类型校验）。
+# live_session_id 可空：不在开播中记的记录没有场次；删场次时记录保留（ON DELETE SET NULL）。
+# 不加索引：每场只有几条记录。
+_GAME_PROBLEM_FEEDBACK_SQL = """
+CREATE TABLE IF NOT EXISTS game_problem_feedback (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    live_session_id  INTEGER REFERENCES live_sessions(id) ON DELETE SET NULL,
+    game             TEXT NOT NULL,
+    save_id          TEXT NOT NULL DEFAULT '',
+    save_name        TEXT NOT NULL DEFAULT '',
+    source           TEXT NOT NULL,
+    kind             TEXT NOT NULL,
+    intent           TEXT NOT NULL,
+    observed         TEXT NOT NULL,
+    evidence         TEXT NOT NULL DEFAULT '[]',
+    created_at_ms    INTEGER NOT NULL
+);
+""".strip()
+
 
 # 游戏里程碑：save_id / save_name 是事件发生时角色所在的存档，由发布事件的游戏 Agent 或
 # 采集器自己填（空串 = 这个游戏不分存档，或当时还没认出存档）。下播整理按它判定档案行与

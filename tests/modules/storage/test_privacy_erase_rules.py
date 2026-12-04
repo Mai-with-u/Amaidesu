@@ -33,6 +33,10 @@ RULE_TABLES = {
 # 逻辑与 JSON 报告同族但带按游戏过滤参数，作为独立函数保留、不进规则表
 JSON_REPLACE_TABLES = {"game_work_docs"}
 
+# 游戏问题反馈的昵称擦除是独立函数（intent、observed 整列替换 + evidence JSON 逐字符串值替换），
+# 且不按场次限定（没有场次的记录也要覆盖），与工作文档同族、不进规则表
+PROBLEM_FEEDBACK_TABLES = {"game_problem_feedback"}
+
 # 按实体整行删（观众/玩家行及其直接从属行），不走规则表
 ENTITY_DELETED_TABLES = {
     "viewers",
@@ -52,10 +56,11 @@ HASH_RECORDED_TABLES = {"forget_list"}
 # 只读引用、不写：关联玩家查询与玩家场次发现
 READ_ONLY_TABLES = {"viewer_player_links", "game_player_interactions"}
 
-# 隐私删除路径触达的全部表（25 张）
+# 隐私删除路径触达的全部表（26 张）
 ALL_PRIVACY_TABLES = (
     RULE_TABLES
     | JSON_REPLACE_TABLES
+    | PROBLEM_FEEDBACK_TABLES
     | ENTITY_DELETED_TABLES
     | PAYMENT_SCRUBBED_TABLES
     | HASH_RECORDED_TABLES
@@ -70,11 +75,12 @@ def test_session_and_global_rules_cover_the_declared_tables() -> None:
 
 
 def test_privacy_path_table_inventory_is_exhaustive() -> None:
-    # 25 张表与 privacy.py 触达面一一对应；集合恒等保证无遗漏、无多列
-    assert len(ALL_PRIVACY_TABLES) == 25
+    # 26 张表与 privacy.py 触达面一一对应；集合恒等保证无遗漏、无多列
+    assert len(ALL_PRIVACY_TABLES) == 26
     assert (
         RULE_TABLES
         | JSON_REPLACE_TABLES
+        | PROBLEM_FEEDBACK_TABLES
         | ENTITY_DELETED_TABLES
         | PAYMENT_SCRUBBED_TABLES
         | HASH_RECORDED_TABLES
