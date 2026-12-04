@@ -10,7 +10,8 @@
 
 产出目录（默认 .omo/livestream-analysis/tmp/s<场次号>）：
 
-- summary.md             数据范围、运行锚点线索、固定指标、基础设施表、覆盖缺口
+- summary.md             数据范围、运行锚点线索、固定指标、基础设施表、她当场记的问题反馈、覆盖缺口
+- problem_feedback.md    她当场记的问题反馈（每条附程序采集的证据；本场没有记录时不出这个文件）
 - timeline.txt           合并时间线素材（发言、解说、目标终态、里程碑、游戏公屏、身体事件、房间消息）
 - speech_commentary.txt  发言与解说逐条对照，发言带出声时刻
 - goals.txt              目标清单：受理与终态时刻、结果摘要、终态后有没有紧接的解说
@@ -287,6 +288,45 @@ def _load_session(db_path: Path, session_id: int) -> Session:
     if row[3] is None:
         raise ExportError(f"场次 {session_id} 没有开播时刻，无法圈定范围")
     return Session(int(row[0]), str(row[1] or ""), str(row[2] or ""), int(row[3]), row[4], row[5] is not None)
+
+
+def _load_problem_feedback(db_path: Path, session_id: int) -> list[dict[str, Any]]:
+    """这一场她当场记的问题反馈，按时刻先后；不在开播中记的记录没有场次号，不进任何一场的导出。
+
+    老的库文件里可能还没有 ``game_problem_feedback`` 表——查询出错按"没有记录"处理，只记一句提示。
+    """
+    conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    try:
+        try:
+            rows = conn.execute(
+                "SELECT id, kind, intent, observed, evidence, created_at_ms FROM game_problem_feedback "
+                "WHERE live_session_id = ? ORDER BY created_at_ms, id",
+                (session_id,),
+            ).fetchall()
+        except sqlite3.OperationalError as exc:
+            print(f"提示：库里查不到 game_problem_feedback 表（{exc}），本场按没有问题反馈处理")
+            return []
+    finally:
+        conn.close()
+    records: list[dict[str, Any]] = []
+    for row in rows:
+        try:
+            evidence = json.loads(row[4])
+        except json.JSONDecodeError:
+            evidence = []
+        if not isinstance(evidence, list):
+            evidence = []
+        records.append(
+            {
+                "id": int(row[0]),
+                "kind": str(row[1]),
+                "intent": str(row[2]),
+                "observed": str(row[3]),
+                "evidence": [item for item in evidence if isinstance(item, dict)],
+                "created_at_ms": int(row[5] or 0),
+            }
+        )
+    return records
 
 
 def _find_startups(events_dir: Path, start_ms: int) -> list[tuple[int, str]]:
@@ -832,6 +872,145 @@ def _write_simple_files(out: Path, bundle: Bundle) -> None:
     )
 
 
+PROBLEM_FEEDBACK_KIND_LABELS = {"blocked": "想做但做不成", "unexpected": "表现不对劲"}
+
+
+def _problem_feedback_receipt_block(item: dict[str, Any]) -> list[str]:
+    """一条工具回执证据的展示块：工具名与时刻，参数与结果各放一个代码块，截断的标出。"""
+    at = _hhms(int(item.get("at_ms") or 0))
+    marks = []
+    if item.get("arguments_truncated"):
+        marks.append("参数超上限被截断")
+    if item.get("result_truncated"):
+        marks.append("结果超上限被截断")
+    note = f"（{'、'.join(marks)}）" if marks else ""
+    lines = [
+        f"工具 `{item.get('tool')}`，时刻 {at}{note}",
+        "",
+        "参数：",
+        "",
+        "```json",
+        str(item.get("arguments") or ""),
+        "```",
+        "",
+        "结果：",
+        "",
+        "```json",
+        str(item.get("result") or ""),
+        "```",
+        "",
+    ]
+    return lines
+
+
+def _problem_feedback_evidence_section(record: dict[str, Any]) -> list[str]:
+    """一条记录的证据展示段：按固定顺序分组，只写有的那几组；不认识的种类原样放 JSON 代码块。"""
+    environment: list[str] = []
+    tasks: list[str] = []
+    positions: list[str] = []
+    purposes: list[str] = []
+    receipts: list[str] = []
+    snapshots: list[str] = []
+    unknown: list[str] = []
+    for item in record["evidence"]:
+        etype = str(item.get("type") or "")
+        if etype == "environment":
+            environment.append(f"- Amaidesu 侧版本标识：{item.get('amaidesu') or '未取得'}")
+            environment.append(f"- 游戏 Mod 侧版本标识：{item.get('maicraft') or '未取得'}")
+        elif etype == "task_instruction":
+            task_id = item.get("task_id")
+            label = f"任务 #{task_id}" if task_id is not None else "没有委派任务号（自主领航）"
+            tasks.append(f"- {label}：{item.get('text') or ''}")
+        elif etype == "self_state":
+            at = _hhms(int(item.get("at_ms") or 0))
+            held = str(item.get("held_item") or "")
+            positions.append(
+                f"- x={item.get('x')} y={item.get('y')} z={item.get('z')}，维度 {item.get('dimension')}，"
+                f"手上：{held or '空手或未报'}（观测于 {at}）"
+            )
+        elif etype == "goal_purpose":
+            at = _hhms(int(item.get("at_ms") or 0))
+            status = str(item.get("status") or "")
+            suffix = f"（{status}）" if status else ""
+            purposes.append(f"- 目标 #{item.get('goal_id')}{suffix}：{item.get('purpose')}（据 {at} 的回执）")
+        elif etype == "tool_receipt":
+            receipts.extend(_problem_feedback_receipt_block(item))
+        elif etype == "snapshot":
+            path = str(item.get("path") or "")
+            where = path or "<数据库所在目录>/problem_feedback/<YYYY-MM-DD>/<记录编号>.jpg"
+            snapshots.append(f"有画面，截图在 `{where}`")
+        else:
+            unknown.extend(
+                [
+                    f"证据种类不认识（type={etype or '缺失'}），原样 JSON：",
+                    "",
+                    "```json",
+                    json.dumps(item, ensure_ascii=False, indent=2),
+                    "```",
+                    "",
+                ]
+            )
+    groups = [
+        ("运行环境", environment),
+        ("当时的任务原话", tasks),
+        ("她的位置", positions),
+        ("近期目标", purposes),
+        ("工具回执", receipts),
+        ("画面", snapshots),
+        ("其余证据", unknown),
+    ]
+    lines: list[str] = []
+    for title, body in groups:
+        if not body:
+            continue
+        lines.append(f"**{title}**")
+        lines.append("")
+        lines.extend(body)
+    return lines
+
+
+def _write_problem_feedback(out: Path, records: list[dict[str, Any]]) -> None:
+    """她当场记的问题反馈：每条一个小块，她填的两项原文照抄，之后是程序附上的证据。"""
+    lines = [
+        "# 她当场记的问题反馈",
+        "",
+        "游戏 Agent（AI 玩家）遇到工具或能力层面的问题时自己调工具记下的记录：她填类型、想做成什么、",
+        "实际怎样三项，程序自动附上证据。类型两种：想做但做不成（blocked）、表现不对劲（unexpected）。",
+        "这些记录不在事件日志里，只在场次记录库的 game_problem_feedback 表里；每条按记录时刻先后排列。",
+        "",
+    ]
+    for record in records:
+        kind = str(record["kind"])
+        label = PROBLEM_FEEDBACK_KIND_LABELS.get(kind, kind)
+        lines.append(f"## {_hhms(record['created_at_ms'])} {label}（记录 #{record['id']}）")
+        lines.append("")
+        lines.append("想做成什么：")
+        lines.append(str(record["intent"]))
+        lines.append("")
+        lines.append("实际怎样：")
+        lines.append(str(record["observed"]))
+        lines.append("")
+        lines.append("### 证据")
+        lines.append("")
+        lines.extend(_problem_feedback_evidence_section(record))
+        lines.append("")
+    _write_lines(out, "problem_feedback.md", lines)
+
+
+def _summary_problem_feedback(records: list[dict[str, Any]]) -> list[str]:
+    """summary.md 的问题反馈小节：条数与两种类型各几条，指向 problem_feedback.md；没有记录时整节约不出现。"""
+    if not records:
+        return []
+    kinds = collections.Counter(str(record["kind"]) for record in records)
+    return [
+        "## 她当场记的问题反馈",
+        "",
+        f"- 共 {len(records)} 条：想做但做不成（blocked）{kinds.get('blocked', 0)} 条、"
+        f"表现不对劲（unexpected）{kinds.get('unexpected', 0)} 条；逐条原文与证据见 problem_feedback.md",
+        "",
+    ]
+
+
 def _read_app_log(app_dir: Path, first_ms: int, last_ms: int) -> list[tuple[int, str, str, str]]:
     """应用日志行：时刻、级别、模块、消息。只读窗口覆盖的日期。"""
     rows: list[tuple[int, str, str, str]] = []
@@ -1109,6 +1288,7 @@ def _write_summary(
         *_summary_anchors(session, bundle, context),
         *_summary_metrics(bundle, speeches, commentaries, goals, context),
         *_summary_infra(bundle, context),
+        *_summary_problem_feedback(context["problem_feedback"]),
         "## 覆盖缺口（只提示，不主动扩工）",
         "",
     ]
@@ -1170,6 +1350,7 @@ def export(
     goals, other_tasks, unknown_status = _build_goals(bundle)
     commentaries, unpaired_commentaries = _build_commentaries(bundle, goals)
     speeches = _build_speeches(bundle, commentaries)
+    problem_feedback = _load_problem_feedback(db_path, session_id)
 
     out.mkdir(parents=True, exist_ok=True)
     _write_timeline(out, bundle, speeches, commentaries, goals)
@@ -1177,6 +1358,8 @@ def export(
     _write_goals(out, goals, commentaries)
     alignment = _write_alignment(out, commentaries, goals)
     _write_simple_files(out, bundle)
+    if problem_feedback:
+        _write_problem_feedback(out, problem_feedback)
 
     startups = _find_startups(events_dir, session.start_ms)
     day_before = session.start_ms - STARTUP_LOOKBACK_DAYS * 24 * 60 * 60 * 1000
@@ -1212,6 +1395,7 @@ def export(
         "alignment": alignment,
         "negative_events": _negative_events(bundle, speeches),
         "ascii_words": ascii_words,
+        "problem_feedback": problem_feedback,
         "warnings": _grouped_warnings(app_rows, session.start_ms, window_end),
         "uncovered": _uncovered_sessions(db_path, reviews_dir, session_id),
     }
