@@ -41,8 +41,8 @@ vi.mock('element-plus', () => ({
 
 const notifyMock = vi.mocked(ElNotification);
 
-/** 捕获组合式订阅的 handler 并返回投喂函数与作用域（stop 即模拟组件卸载） */
-function mountComposable(): {
+/** 捕获组合式订阅的 handler 并返回投喂函数与作用域（stop 即模拟组件卸载）；options 透传给组合式 */
+function mountComposable(options: Parameters<typeof useSystemNotifications>[0] = {}): {
   feed: (msg: WebSocketMessage) => void;
   scope: EffectScope;
   unsubscribed: unknown[];
@@ -63,7 +63,7 @@ function mountComposable(): {
   });
   const scope = effectScope();
   scope.run(() => {
-    useSystemNotifications();
+    useSystemNotifications(options);
   });
   return {
     feed: (msg: WebSocketMessage) => handler?.(msg),
@@ -262,6 +262,47 @@ describe('useSystemNotifications', () => {
     // warning 级不自动消失（duration 0），运营者可能不在屏幕前
     expect(call.duration).toBe(0);
     expect(call.message).toBe('想挖脚下的钻石矿；实际：手里拿的是铲子，挖不动石头');
+  });
+
+  it('problem_feedback 通知点击 → 触发跳转，携带正确的 feedback_id', () => {
+    const openProblemFeedback = vi.fn();
+    const { feed } = mountComposable({ openProblemFeedback });
+    feed(
+      event('game.problem_feedback.recorded', {
+        live_session_id: 58,
+        game: 'minecraft',
+        feedback_id: 7,
+        kind: 'blocked',
+        intent: '想合成新桶',
+        observed: '缺 1 个铁锭',
+        has_snapshot: false,
+        timestamp_ms: 1_706_745_600_000,
+      }),
+    );
+    expect(notifyMock).toHaveBeenCalledTimes(1);
+    const call = notifyMock.mock.calls[0]?.[0] as { onClick?: () => void };
+    call.onClick?.();
+    expect(openProblemFeedback).toHaveBeenCalledTimes(1);
+    expect(openProblemFeedback).toHaveBeenCalledWith(7);
+  });
+
+  it('problem_feedback 未注入跳转回调时通知照常弹，点击不触发跳转', () => {
+    const { feed } = mountComposable();
+    feed(
+      event('game.problem_feedback.recorded', {
+        live_session_id: 58,
+        game: 'minecraft',
+        feedback_id: 8,
+        kind: 'unexpected',
+        intent: '想回营地',
+        observed: '寻路不可达',
+        has_snapshot: false,
+        timestamp_ms: 1_706_745_600_000,
+      }),
+    );
+    expect(notifyMock).toHaveBeenCalledTimes(1);
+    const call = notifyMock.mock.calls[0]?.[0] as { onClick?: (() => void) | undefined };
+    expect(() => call.onClick?.()).not.toThrow();
   });
 
   it('problem_feedback kind=unexpected → warning 通知，标题对应表现不对劲', () => {

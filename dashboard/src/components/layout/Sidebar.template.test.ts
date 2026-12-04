@@ -76,6 +76,16 @@ describe('侧边栏导航信息架构', () => {
     ]);
   });
 
+  it('运行记录组收系统跑出来的痕迹（事件 / 日志 / LLM / 问题反馈）', () => {
+    expect(groupEntries().get('运行记录')).toEqual([
+      '/eventlog',
+      '/logs',
+      '/llm/usage',
+      '/llm/history',
+      '/problem-feedback',
+    ]);
+  });
+
   it('调试组收齐把自己系统调到预期状态的手段', () => {
     expect(groupEntries().get('调试')).toEqual(['/debug', '/avatar-tuning', '/simulator']);
     expect(groupEntries().get('外部集成')).toEqual(['/widgets', '/maigo-sync']);
@@ -99,6 +109,7 @@ describe('侧边栏导航信息架构', () => {
       { path: '/logs', label: '日志' },
       { path: '/llm/usage', label: 'LLM 用量' },
       { path: '/llm/history', label: 'LLM 历史' },
+      { path: '/problem-feedback', label: '问题反馈' },
       { path: '/debug', label: '调试' },
       { path: '/avatar-tuning', label: '形象调校' },
       { path: '/simulator', label: '观众模拟器' },

@@ -133,6 +133,8 @@
             :game="review.game"
             :session-id="singleBrief?.live_session_id ?? 0"
           />
+          <!-- 本场她记的问题（单场语义；空场与加载中卡片自身不渲染） -->
+          <ProblemFeedbackCard v-if="archiveSessionId !== null" :session-id="archiveSessionId" />
         </div>
       </div>
 
@@ -224,6 +226,7 @@ import SessionViewersCard from '@/components/session-review/SessionViewersCard.v
 import WaterlineChartCard from '@/components/session-review/WaterlineChartCard.vue';
 import LlmUsageCard from '@/components/session-review/LlmUsageCard.vue';
 import GameEventsCard from '@/components/session-review/GameEventsCard.vue';
+import ProblemFeedbackCard from '@/components/session-review/ProblemFeedbackCard.vue';
 import '@/styles/session-review.css';
 
 const refreshing = ref(false);

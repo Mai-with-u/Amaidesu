@@ -13,7 +13,8 @@
  *   遇到问题时自行记录的一条反馈（想做但做不成 / 表现和预期对不上），
  *   用 warning 弹出（正文截短显示，完整原文按 feedbackId 查库看）：不是
  *   系统故障，但运营者可能不在屏幕前，需要保留到手动关闭；一场只有几条，
- *   每条都是独立反馈，不走 core.error 的去重限流
+ *   每条都是独立反馈，不走 core.error 的去重限流；点击通知跳到问题反馈页
+ *   选中那条记录（跳转动作经入参注入，见 useSystemNotifications 的 options）
  * 连接与重连完全交给 websocket store（不自绘重连循环）；本组合式只做
  * 消息过滤、节流与弹窗。
  *
@@ -56,8 +57,20 @@ function messageText(data: Record<string, unknown>): string {
   return typeof message === 'string' && message.length > 0 ? message : '';
 }
 
-export function useSystemNotifications(): void {
+/**
+ * 组合式入参：
+ * - openProblemFeedback：问题反馈通知的点击回调（参数是记录编号 feedback_id），
+ *   通知点了跳到问题反馈页选中那条记录。跳转动作由调用方注入（AppLayout 传
+ *   router.push），不直接依赖路由器——组合式的测试环境没有真实路由器，注入
+ *   后无需 mock vue-router 即可断言跳转参数。
+ */
+export function useSystemNotifications(
+  options: {
+    openProblemFeedback?: (feedbackId: number) => void;
+  } = {},
+): void {
   const wsStore = useWebSocketStore();
+  const { openProblemFeedback } = options;
 
   /** 相同正文 → 上次弹出时刻（毫秒） */
   const lastShownByMessage = new Map<string, number>();
@@ -77,7 +90,12 @@ export function useSystemNotifications(): void {
     }
   }
 
-  function notify(kind: 'error' | 'warning' | 'success', title: string, text: string): void {
+  function notify(
+    kind: 'error' | 'warning' | 'success',
+    title: string,
+    text: string,
+    onClick?: () => void,
+  ): void {
     ElNotification({
       title,
       message: text,
@@ -85,6 +103,8 @@ export function useSystemNotifications(): void {
       // 错误/警告类必须手动关闭（duration 0）：故障持续期间自动消失会让
       // 运营者错过告警；信息/成功类保持自动消失
       duration: kind === 'error' || kind === 'warning' ? 0 : NOTIFICATION_DURATION_MS,
+      // 点击行为由调用方按通知种类注入（问题反馈通知 → 跳问题反馈页选中那条）
+      onClick,
     });
   }
 
@@ -161,7 +181,13 @@ export function useSystemNotifications(): void {
       const title = payload.kind === 'blocked' ? '问题反馈：想做但做不成' : '问题反馈：表现不对劲';
       const intent = shorten(payload.intent, 80);
       const observed = shorten(payload.observed, 120);
-      notify('warning', title, `${intent}；实际：${observed}`);
+      notify(
+        'warning',
+        title,
+        `${intent}；实际：${observed}`,
+        // 点击跳到问题反馈页选中这条记录；回调未注入（如测试环境）时不绑点击
+        openProblemFeedback ? () => openProblemFeedback(payload.feedback_id) : undefined,
+      );
     }
   }
 

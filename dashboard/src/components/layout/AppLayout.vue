@@ -100,6 +100,7 @@ import BackgroundTaskBar from './BackgroundTaskBar.vue';
 import { useThemeStore, useWebSocketStore } from '@/stores';
 import { useAppRestartStore } from '@/stores/appRestart';
 import { storeToRefs } from 'pinia';
+import { useRouter } from 'vue-router';
 import { useSystemNotifications } from '@/composables/useSystemNotifications';
 import { useBackgroundTasks } from '@/composables/useBackgroundTasks';
 
@@ -108,8 +109,13 @@ const wsStore = useWebSocketStore();
 const { isConnected } = storeToRefs(wsStore);
 const { tasks: runningTasks } = useBackgroundTasks();
 
-// 系统级事件（core.error / 后台任务终态）右上角显式通知
-useSystemNotifications();
+const router = useRouter();
+
+// 系统级事件（core.error / 后台任务终态）右上角显式通知；
+// 问题反馈通知点了跳到问题反馈页选中那条记录
+useSystemNotifications({
+  openProblemFeedback: feedbackId => router.push(`/problem-feedback?selected=${feedbackId}`),
+});
 
 // ---- 重启/关闭（流程与遮罩状态在全局 appRestart store，任何页面可触发） ----
 const appRestart = useAppRestartStore();

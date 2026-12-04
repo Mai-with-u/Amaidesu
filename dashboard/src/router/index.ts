@@ -111,6 +111,13 @@ const router = createRouter({
       component: () => import('@/views/LLMHistory.vue'),
     },
     {
+      // 问题反馈（游戏 Agent 自己记下的问题记录，只读；?session= 按场次筛、
+      // ?selected= 直接选中一条，复盘页卡片与右上角通知跳进来用）
+      path: '/problem-feedback',
+      name: 'problem-feedback',
+      component: () => import('@/views/ProblemFeedback.vue'),
+    },
+    {
       // 小部件管理页：嵌入页列表、复制嵌入网址与配置入口（壳内常规页面）
       path: '/widgets',
       name: 'widgets',

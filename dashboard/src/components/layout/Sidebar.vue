@@ -87,6 +87,10 @@
             <el-icon><Clock /></el-icon>
             <span>LLM 历史</span>
           </el-menu-item>
+          <el-menu-item index="/problem-feedback">
+            <el-icon><ChatDotRound /></el-icon>
+            <span>问题反馈</span>
+          </el-menu-item>
         </el-menu-item-group>
 
         <el-menu-item-group title="调试">
@@ -161,6 +165,7 @@ import {
   VideoPlay,
   Reading,
   Share,
+  ChatDotRound,
 } from '@element-plus/icons-vue';
 import { useSystemStore } from '@/stores';
 import ChangelogDialog from './ChangelogDialog.vue';
