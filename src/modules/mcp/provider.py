@@ -116,6 +116,11 @@ class McpToolProvider(ConnectionToolProvider):
         """提供者短名（与 spec.provider 同值同源；日志/重连键用）。"""
         return self._provider
 
+    @property
+    def server_version(self) -> str:
+        """握手应答里对方自报的服务端版本（转发给当前持有的客户端；未握上手为空串）。"""
+        return self._client.server_version
+
     async def setup(self) -> int:
         """连接并预拉工具列表 → 填充缓存 specs（装配时调用一次）。
 

@@ -123,6 +123,8 @@ class McpClient:
         )
         # 多个消费者发现断线时串行建立会话，避免后来的连接请求关闭刚恢复的通道。
         self._connection_lock = asyncio.Lock()
+        # 握手（initialize）应答里对方自报的服务端版本；未握上手或对方没报时为空串
+        self._server_version = ""
 
     @staticmethod
     def _build_message_handler(subscriptions: Dict[str, ResourceUpdateCallback]) -> Any:
@@ -178,6 +180,24 @@ class McpClient:
     def last_connect_error(self) -> str:
         """最近一次连接失败的特征串（无失败历史为空串；运营面展示降级原因用）。"""
         return _last_connect_failures.get(self.name, "")
+
+    @property
+    def server_version(self) -> str:
+        """握手应答里对方自报的服务端版本（``serverInfo.version``）；未握上手或对方没报时为空串。"""
+        return self._server_version
+
+    def _read_server_version(self) -> str:
+        """从握手应答取对方自报的服务端版本（fastmcp ``Client.initialize_result``）。
+
+        SDK 的字段名是 ``serverInfo``（mcp.types.InitializeResult）；属性读不到
+        （旧替身/异常形状）或对方没报时返回空串，不影响连接本身。
+        """
+        if self._client is None:
+            return ""
+        initialize_result = getattr(self._client, "initialize_result", None)
+        server_info = getattr(initialize_result, "serverInfo", None)
+        version = getattr(server_info, "version", None)
+        return str(version) if version else ""
 
     async def _request(self, operation: str, call: Callable[[], Awaitable[Any]]) -> Any:
         """所有协议请求共用总期限；超时只使所用会话失效，供后续调用重新连接。"""
@@ -274,6 +294,7 @@ class McpClient:
             )
             await self._client.__aenter__()
             await self._resubscribe_all()
+            self._server_version = self._read_server_version()
             self._connected = True
             _last_connect_failures[self.name] = ""
             logger.info(f"MCP server '{self.name}' 已连接（transport={self.config.transport}）")
@@ -479,6 +500,7 @@ class McpClient:
                 async with self._connection_lock:
                     old, self._client = self._client, None
                     self._connected = False
+                    self._server_version = ""
                     if old is not None:
                         await old.__aexit__(None, None, None)
         except Exception as exc:  # noqa: BLE001 - 关闭边界兜底

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import pytest
 
@@ -600,5 +600,59 @@ async def test_non_idempotent_call_never_replays_after_session_terminated() -> N
         assert client.connected is False
         assert created == [1]
         assert calls == [(1, "execute")]
+    finally:
+        await client.close()
+
+
+# 握手里的服务端版本
+
+
+def _versioned_client_factory(record: List[FakeFastmcpClient], version: str) -> Callable[..., Any]:
+    """构造 client_factory：替身握手应答带 ``serverInfo.version``（SDK 字段名 serverInfo）。"""
+
+    def factory(transport: Any, message_handler: Any = None, init_timeout: float | None = None) -> Any:
+        fake = FakeFastmcpClient(transport, message_handler=message_handler, init_timeout=init_timeout)
+        fake.initialize_result = SimpleNamespace(serverInfo=SimpleNamespace(name="maicraft", version=version))
+        record.append(fake)
+        return fake
+
+    return factory
+
+
+async def test_server_version_read_from_handshake_server_info() -> None:
+    made: List[FakeFastmcpClient] = []
+    client = McpClient(
+        name="maicraft",
+        config=AnyConfig(),
+        transport_factory=lambda: object(),
+        client_factory=_versioned_client_factory(made, "1.4.2"),
+    )
+    try:
+        assert await client.connect() is True
+        assert client.server_version == "1.4.2"
+    finally:
+        await client.close()
+
+
+async def test_server_version_empty_when_peer_reports_nothing() -> None:
+    client, _made = await _connected_client()  # 默认替身没有 initialize_result
+    try:
+        assert client.server_version == ""
+    finally:
+        await client.close()
+
+
+async def test_provider_forwards_server_version_from_its_client() -> None:
+    made: List[FakeFastmcpClient] = []
+    client = McpClient(
+        name="maicraft",
+        config=AnyConfig(),
+        transport_factory=lambda: object(),
+        client_factory=_versioned_client_factory(made, "1.4.2"),
+    )
+    try:
+        assert await client.connect() is True
+        provider = McpToolProvider(client=client, server_name="maicraft")
+        assert provider.server_version == "1.4.2"
     finally:
         await client.close()
