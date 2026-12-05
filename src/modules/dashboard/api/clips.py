@@ -159,8 +159,8 @@ async def list_sessions(service: ClippingDep, limit: int = 100) -> ClippedSessio
                 live_session_id=info.live_session_id,
                 started_at_ms=info.started_at_ms,
                 ended_at_ms=info.ended_at_ms,
-                title=info.title or "",
-                is_default_title=is_default_title(info.title, info.started_at_ms),
+                # 开播默认时间名不是真名字：读模型直接置空，下游一律当未命名
+                title=None if is_default_title(info.title, info.started_at_ms) else info.title,
                 overview=info.overview,
                 notes=info.notes,
                 file_count=info.file_count,

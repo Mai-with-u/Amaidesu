@@ -119,7 +119,7 @@ def derive_row_state(row: LiveSessionListItem, active_pk: Optional[int]) -> Sess
 
 
 def is_default_title(title: Optional[str], started_at_ms: int) -> bool:
-    """标题是否正好是开播时刻的默认时间名（判定收归后端单点，随数据下发给前端）。
+    """标题是否正好是开播时刻的默认时间名（读模型置空默认标题时的判定单点）。
 
     ``title`` 为空不算；按派生时刻的现值算，下播模型覆盖或手动改名后自然为 False。
     """
@@ -153,14 +153,16 @@ def count_settle_states(rows: List[LiveSessionListItem]) -> SettleStateCounts:
 def build_session_item(row: LiveSessionListItem, active_pk: Optional[int]) -> SessionItem:
     """live_sessions 列表行 → 列表条目（状态判定走本模块的单一入口）。"""
     ended = row.ended_at_ms
+    started = int(row.started_at_ms)
+    # 开播默认时间名只是日期的另一种写法，不是真名字：读模型直接置空，下游一律当未命名
+    title = None if is_default_title(row.title, started) else row.title
     return SessionItem(
         live_session_id=row.id,
         source=row.source or "manual",
         kind=row.kind,
         state=derive_row_state(row, active_pk),
         settle_failure=settle_failure_of(row),
-        title=row.title,
-        is_default_title=is_default_title(row.title, int(row.started_at_ms)),
+        title=title,
         notes=row.notes,
         overview=row.overview,
         room_id=row.stream_id or "",

@@ -10,7 +10,6 @@ import tomllib
 
 from src.modules.events.event_history import EventHistoryService, EventRecord
 from src.modules.session import LiveSessionManager
-from src.modules.session.manager import default_session_title
 
 BASE = 1_700_000_000_000
 
@@ -115,13 +114,11 @@ async def test_open_list_close_flow(sessions_client) -> None:
 
 
 async def test_open_without_title_stores_default_time_title(sessions_client) -> None:
-    """没给标题时存的是开播时刻的默认时间名（标题与开播时刻同源，页面认得出是默认标题）。"""
+    """没给标题时存的是开播时刻的默认时间名，但接口读模型把它置空（默认名不是真名字，一律当未命名）。"""
     client = sessions_client
     pk = await _open(client)
     item = next(i for i in (await client.get("/api/v1/live-sessions")).json()["items"] if i["live_session_id"] == pk)
-    assert item["title"] == default_session_title(item["started_at_ms"])
-    # 默认标题的判定随数据下发（后端单点判定，前端不再本地重算比对）
-    assert item["is_default_title"] is True
+    assert item["title"] is None
 
 
 async def test_close_mismatched_and_delete_missing(sessions_client) -> None:
@@ -148,18 +145,10 @@ async def test_rename_session(sessions_client) -> None:
     async def titles() -> dict:
         return {i["live_session_id"]: i["title"] for i in (await client.get("/api/v1/live-sessions")).json()["items"]}
 
-    async def flags() -> dict:
-        return {
-            i["live_session_id"]: i["is_default_title"]
-            for i in (await client.get("/api/v1/live-sessions")).json()["items"]
-        }
-
-    assert (await titles())[pk] == "新标题"
-    assert (await flags())[pk] is False  # 改名后不再算默认标题
+    assert (await titles())[pk] == "新标题"  # 改名后的真名字原样下发
     cleared = await client.patch(f"/api/v1/live-sessions/{pk}", json={"title": "   "})
     assert (cleared.status_code, cleared.json()["detail"]) == (200, "场次标题已清除")
     assert (await titles())[pk] is None
-    assert (await flags())[pk] is False  # 空标题不算默认标题
     assert (await client.patch(f"/api/v1/live-sessions/{pk + 99999}", json={"title": "x"})).status_code == 404
 
 

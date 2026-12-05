@@ -119,11 +119,11 @@ async def test_clips_sessions_lists_matched(store, event_bus, tmp_path: Path, ap
     body = resp.json()
     # 列表按开播时间倒序：默认标题场在后开的先头
     assert [item["live_session_id"] for item in body["sessions"]] == [default_session_id, session_id]
-    assert body["sessions"][0]["is_default_title"] is True  # 默认时间名按开播时刻判定
+    assert body["sessions"][0]["title"] is None  # 默认时间名在读模型置空，接口不出现
     assert body["sessions"][1]["file_count"] == 1
     assert body["sessions"][1]["overview"] == "这场刷了石英机"
     assert body["sessions"][1]["notes"] == "这场是接口透传验证用备注"
-    assert body["sessions"][1]["is_default_title"] is False  # 自定义标题不按默认名处理
+    assert body["sessions"][1]["title"] == "一场测试"  # 自定义标题原样下发
 
     detail = await client.get(f"/api/v1/clips/sessions/{session_id}/recordings")
     assert detail.status_code == 200
