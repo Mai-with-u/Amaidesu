@@ -99,7 +99,7 @@
             <div class="md-stream-title-block">
               <span class="md-stream-pulse" aria-hidden="true" />
               <h3 class="md-stream-title">采集数据流</h3>
-              <span class="stream-subtitle">· {{ attributionMode }}</span>
+              <span class="stream-subtitle">· {{ attribution.modeLabel }}</span>
               <el-tag size="small" type="info" effect="plain" class="md-stream-count">
                 {{ streamEntries.length }} / {{ STREAM_CAP }}
               </el-tag>
@@ -122,7 +122,7 @@
           <div ref="streamScrollRef" class="md-stream-scroll">
             <div v-if="streamEntries.length === 0" class="md-stream-empty">
               <span class="md-stream-empty-icon" aria-hidden="true">∅</span>
-              <p>暂无数据——该采集器尚未产生事件（未启用或无流量）</p>
+              <p>{{ attribution.emptyHint }}</p>
             </div>
             <ul v-else class="md-stream-list">
               <li v-for="item in streamEntries" :key="item.id" class="md-stream-item">
@@ -147,9 +147,10 @@
 /**
  * Collectors 页面 —— Master-Detail 版
  *
- * 数据流归因：RoomMessagePayload（payloads/room.py）与 BasePayload
- * （payloads/base.py）均无 source 字段，运行轨迹按事件族近似归属；
- * COLLECTOR_EVENT_FAMILIES 依据 collectors/*.py 的实际 emit 代码核对。
+ * 数据流归因：各采集器发的事件域不同（弹幕族 room.message 折叠广播、
+ * minecraft 采集器 game.body 通配族与 game.milestone、live_frame 不发事件），
+ * 匹配规则与三句展示文案见 utils/collectorStream.ts（按各采集器实际
+ * emit 代码核对）。
  *
  * 主从通用逻辑（选中保持 / 控制 / 批量 / 事件流缓冲）见 useComponentMasterDetail；
  * 左栏面板 / 详情头 / 状态摘要条为三页共享组件（components/master-detail/）。
@@ -158,7 +159,6 @@ import { computed, onMounted } from 'vue';
 import { storeToRefs } from 'pinia';
 import { Setting } from '@element-plus/icons-vue';
 import { useComponentsStore, useEventsStore } from '@/stores';
-import { EVENT } from '@/types/events';
 import { useNowTick } from '@/composables/useNowTick';
 import { useScrollFollow } from '@/composables/useScrollFollow';
 import { useKeepAlivePolling } from '@/composables/useKeepAlivePolling';
@@ -176,49 +176,8 @@ import StatChipBar from '@/components/master-detail/StatChipBar.vue';
 import type { StatChip } from '@/components/master-detail/StatChipBar.vue';
 import { summarizeEvent } from '@/utils/eventSummary';
 import { relativeTime as relativeTimeLabel } from '@/utils/liveFeed';
+import { collectorStreamAttribution, matchesCollectorStream } from '@/utils/collectorStream';
 import '@/styles/component-master-detail.css';
-
-// 归因映射：采集器名 → 消息族白名单（payload.message_type 判别）
-//
-// 核对来源（采集器在 EventBus 上发 room.message.* 事件；Dashboard WS 层把
-// 整族折叠广播为 "room.message"，消息种类由 payload.message_type 携带）：
-// - console_input_collector.py: `_emit_semantic_event` 按 data_type 发 4 种事件
-// - bili_danmaku_official_collector.py: WS 弹幕/礼物/SC/进房全部走 _emit_semantic_event
-// - bili_danmaku_collector.py (legacy): 仅 _emit_semantic_event 发 room.message.danmaku
-// - mock_collector.py: 既有 _emit_danmaku 也有 _emit_semantic；开启时覆盖全部 4 种
-// - screen_change_collector.py: 基类 _emit_normalized_message 兜底（data_type=text → danmaku）
-// - stt_collector.py: 基类 _emit_normalized_message 兜底（data_type=text → danmaku）
-//
-// 规则：
-// - 列表列出该采集器会产生的 message_type 值。
-// - 未列出的采集器 → 空列表 = 匹配全部消息族（兜底，避免漏数据）。
-const COLLECTOR_EVENT_FAMILIES: Record<string, readonly string[]> = {
-  console_input: ['danmaku', 'gift', 'super_chat', 'enter'],
-  bili_danmaku: ['danmaku'],
-  bili_danmaku_official: ['danmaku', 'gift', 'super_chat', 'enter'],
-  mock: ['danmaku', 'gift', 'super_chat', 'enter'],
-  screen_change: ['danmaku'],
-  stt: ['danmaku'],
-};
-
-/** Dashboard WS 把 room.message.* 族 EventBus 事件统一折叠广播为此类型 */
-const ROOM_MESSAGE_WS_TYPE = EVENT.roomMessage;
-
-/** 空列表 = 不区分消息族，匹配全部 room.message 事件 */
-const DEFAULT_FAMILIES: readonly string[] = [];
-
-function getFamiliesFor(name: string | null): readonly string[] {
-  if (!name) return DEFAULT_FAMILIES;
-  return COLLECTOR_EVENT_FAMILIES[name] ?? DEFAULT_FAMILIES;
-}
-
-/** message_type → 人话标签（归因族 chip 展示用，避免拼技术事件名） */
-const FAMILY_HUMAN_LABELS: Record<string, string> = {
-  danmaku: '弹幕',
-  gift: '礼物',
-  super_chat: 'SC',
-  enter: '进场',
-};
 
 // Store + 状态
 
@@ -266,27 +225,13 @@ const {
 });
 
 /**
- * 判断一条 WS 事件是否归属给定消息族。
- * WS 层把 4 种 room.message.* EventBus 事件统一广播为 "room.message"，
- * 由 payload.message_type 判别；families 为空 = 全部消息。
+ * 判断一条 WS 事件是否归属当前选中的采集器（规则见 utils/collectorStream.ts）。
  */
-function matchesRoomMessageFamily(
-  type: string,
-  data: unknown,
-  families: readonly string[],
-): boolean {
-  if (type !== ROOM_MESSAGE_WS_TYPE) return false;
-  if (families.length === 0) return true;
-  const messageType = (data as Record<string, unknown> | null)?.message_type;
-  return typeof messageType === 'string' && families.includes(messageType);
-}
-
 function mapStreamEvent(
   e: ComponentEvent,
   ctx: { selectedName: string | null },
 ): CollectorStreamItem | null {
-  const families = getFamiliesFor(ctx.selectedName);
-  if (!matchesRoomMessageFamily(e.type, e.data, families)) return null;
+  if (!matchesCollectorStream(ctx.selectedName, e.type, e.data)) return null;
   return {
     id: e.id,
     eventType: e.type,
@@ -295,17 +240,8 @@ function mapStreamEvent(
   };
 }
 
-const attributionMode = computed(() => {
-  const sel = selectedName.value;
-  if (!sel) return '按消息族兜底（room.message）';
-  return COLLECTOR_EVENT_FAMILIES[sel] ? '按消息族近似归属' : '按消息族兜底（room.message）';
-});
-
-const attributionFamiliesLabel = computed(() => {
-  const families = getFamiliesFor(selectedName.value);
-  if (families.length === 0) return '全部消息族';
-  return families.map(f => FAMILY_HUMAN_LABELS[f] ?? f).join(' / ');
-});
+// 数据流面板三句文案：副标题 / 归因族 chip / 空态提示（随选中采集器切换）
+const attribution = computed(() => collectorStreamAttribution(selectedName.value));
 
 // 详情头状态标签三态与状态摘要条
 const statusType = computed<'success' | 'warning' | 'info'>(() => {
@@ -321,7 +257,7 @@ const detailChips = computed<StatChip[]>(() => {
     { label: '已启用', value: c.is_enabled ? '是' : '否', tone: c.is_enabled ? 'yes' : 'no' },
     { label: '运行中', value: c.is_started ? '是' : '否', tone: c.is_started ? 'yes' : 'no' },
     { label: '类型', value: c.type || '—', tone: 'mono' },
-    { label: '归因族', value: attributionFamiliesLabel.value, tone: 'mono', accent: true },
+    { label: '归因族', value: attribution.value.familyLabel, tone: 'mono', accent: true },
   ];
 });
 
