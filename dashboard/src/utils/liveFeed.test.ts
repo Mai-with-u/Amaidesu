@@ -173,6 +173,15 @@ describe('agentGroupOf 三类归属', () => {
     expect(agentGroupOf(entry('danmaku'))).toBe('room');
     expect(agentGroupOf(entry('gift'))).toBe('room');
   });
+
+  it('递话按送达目标归类：给 minecraft 的进游戏组，其余目标归主播组', () => {
+    const prompt = (target: string) =>
+      makeEntry({ id: 'e', kind: 'prompt', tsMs: 1, text: '', detail: { target } });
+    expect(agentGroupOf(prompt('minecraft'))).toBe('game');
+    expect(agentGroupOf(prompt('streamer'))).toBe('streamer');
+    expect(agentGroupOf(prompt('adv'))).toBe('streamer');
+    expect(agentGroupOf(prompt(''))).toBe('streamer');
+  });
 });
 
 describe('room.message → 条目（message_type 判别）', () => {
@@ -915,6 +924,7 @@ describe('递话行（agent.prompted）', () => {
     expect(entry!.actor).toBe('运营');
     expect(entry!.text).toBe('先去东侧看看');
     expect(entry!.note).toBe('minecraft');
+    expect(entry!.detail).toMatchObject({ target: 'minecraft' });
     expect(entry!.roundId).toBe('');
   });
 

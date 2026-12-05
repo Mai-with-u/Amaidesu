@@ -11,7 +11,7 @@
 //
 // 两条轨道都用同一套卡片渲染（LiveLanes），因此这里产出的是 ShowEntry[]。
 
-import { makeEntry, type ShowEntry } from '@/utils/liveFeed';
+import { isPromptToGameAgent, makeEntry, type ShowEntry } from '@/utils/liveFeed';
 import {
   frameworkDelegateInstruction,
   frameworkDelegateTaskId,
@@ -75,6 +75,8 @@ export function laneOf(entry: ShowEntry): LaneId {
   ) {
     return 'game';
   }
+  // 递话按送达目标分侧（与来源筛选同一判据）：给游戏 Agent 的留言是它看到的输入
+  if (isPromptToGameAgent(entry)) return 'game';
   return isGameTool(entry) ? 'game' : 'stage';
 }
 

@@ -13,6 +13,7 @@
 // 注意：所有时间戳以 Unix 毫秒为内部单位（与后端 timestamp_ms 一致）；
 // 调用方如需展示相对时间请使用 relativeTime。
 
+import { MINECRAFT_AGENT_NAME } from './agentNames';
 import { summarizeEvent } from './eventSummary';
 import { bool, isRecord, num, str } from './guards';
 import type { LeadHandoverBrief, WebSocketMessage } from '@/types';
@@ -255,8 +256,15 @@ function initialOf(actor: string): string {
   return chars.length > 0 ? chars[0].toUpperCase() : '?';
 }
 
+/** 递话条目是否递给游戏 Agent：目标（agent.prompted 的 target）=minecraft 归游戏侧，
+ *  其余目标（主播、未知）留主播侧。双轨分侧与来源筛选共用此判据 */
+export function isPromptToGameAgent(entry: ShowEntry): boolean {
+  return entry.kind === 'prompt' && str(entry.detail?.target) === MINECRAFT_AGENT_NAME;
+}
+
 /** 时间线条目归到三类 Agent 组之一：'streamer' 主播管线 / 'game' 游戏 Agent / 'room' 房间事件。
  *  工具条目按 source 归类：主播决策→streamer，游戏 Agent→game，其他有值 source 按前缀 minecraft 判 game 否则 streamer；
+ *  递话按送达目标归类：给游戏 Agent 的留言是它看到的输入→game，其余目标→streamer；
  *  speech/decision/verdict/stage→streamer；thinking 按来源归类（minecraft 段→game，主播段→streamer）；其余 kind→room */
 export type AgentGroup = 'streamer' | 'game' | 'room';
 
@@ -264,6 +272,7 @@ export function agentGroupOf(entry: ShowEntry): AgentGroup {
   if (entry.kind === 'game') return 'game';
   if (entry.kind === 'problem_feedback') return 'game';
   if (entry.kind === 'agent_reply') return 'game';
+  if (entry.kind === 'prompt') return isPromptToGameAgent(entry) ? 'game' : 'streamer';
   // 游戏域事件流：身体事件、叙事小卡与游戏内聊天都是游戏 Agent 采集的游戏世界事实
   if (entry.kind === 'game_body') return 'game';
   if (entry.kind === 'others_things') return 'game';
@@ -805,7 +814,8 @@ function fromProblemFeedback(event: FeedEvent, data: Record<string, unknown>): S
 }
 
 /** 递话受理：agent.prompted（运营/跨 Agent 留言送达目标）。
- *  actor = 发起方（operator 折叠为"运营"），note 承载目标 Agent 名 */
+ *  actor = 发起方（operator 折叠为"运营"），note 承载目标 Agent 名；
+ *  detail.target 存结构化目标名，供分侧判据使用（分类不依赖展示字符串 note） */
 function fromPrompt(event: FeedEvent, data: Record<string, unknown>): ShowEntry {
   const source = str(data.source);
   return makeEntry({
@@ -815,6 +825,7 @@ function fromPrompt(event: FeedEvent, data: Record<string, unknown>): ShowEntry 
     actor: source === 'operator' ? '运营' : source || '未知',
     text: str(data.content) || summarizeEvent(event.type, data),
     note: str(data.target),
+    detail: { target: str(data.target) },
   });
 }
 

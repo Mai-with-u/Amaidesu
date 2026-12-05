@@ -14,13 +14,11 @@ import { ElMessage } from 'element-plus';
 import { agentsApi } from '@/api';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { formatLeadReasonLabel } from '@/utils/liveFeed';
+import { MINECRAFT_AGENT_NAME, STREAMER_AGENT_NAME } from '@/utils/agentNames';
 import { useInterventionBar } from '@/composables/live/useInterventionBar';
 
-/** 主播 Agent 注册名（干预输入条的主播目标取值；与 useInterventionBar 内部常量同源同值） */
-export const STREAMER_AGENT_NAME = 'streamer';
-
-/** 游戏 Agent 注册名（干预输入条的游戏目标取值；与后端 Agent 注册名一致） */
-export const MINECRAFT_AGENT_NAME = 'minecraft';
+// 两个注册名常量移居 utils/agentNames（时间线分侧同样要用），此处原样再导出，既有 import 路径不变
+export { MINECRAFT_AGENT_NAME, STREAMER_AGENT_NAME };
 
 /** 干预发话模式定义（与 InterventionInput 的 modes prop 形状一致） */
 export interface AgentSendMode {

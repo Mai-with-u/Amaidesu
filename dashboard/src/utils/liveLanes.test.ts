@@ -61,6 +61,15 @@ describe('laneOf', () => {
     ).toBe('stage');
   });
 
+  it('递话按送达目标分轨：给 minecraft 的进游戏轨，给主播的留在现场轨', () => {
+    expect(
+      laneOf(entryOf({ id: 'p1', tsMs: 1, kind: 'prompt', detail: { target: 'minecraft' } })),
+    ).toBe('game');
+    expect(
+      laneOf(entryOf({ id: 'p2', tsMs: 1, kind: 'prompt', detail: { target: 'streamer' } })),
+    ).toBe('stage');
+  });
+
   it('发言、决策、观众消息都留在现场轨', () => {
     for (const kind of ['speech', 'decision', 'danmaku'] as const) {
       expect(laneOf(entryOf({ id: kind, tsMs: 1, kind }))).toBe('stage');
