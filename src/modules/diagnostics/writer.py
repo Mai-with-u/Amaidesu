@@ -19,6 +19,10 @@ logger = get_logger("DiagnosticsWriter")
 _STOP = None
 """队列哨兵：通知写入线程冲刷退出。"""
 
+DEFAULT_BASE_DIR = Path("logs")
+"""诊断落盘根目录的默认值（相对项目根）；根目录不进配置，问题反馈截图等
+旁路产物由组合根按本常量拼路径定位。"""
+
 
 class DiagnosticsWriter:
     """诊断记录统一落盘器（多 kind 共用一个写入线程）。
@@ -32,13 +36,15 @@ class DiagnosticsWriter:
     清理全部在写入线程内串行完成；队列满丢弃并计数告警（每 100 条汇总一次）。
     主调用链零阻塞，任何失败只降级不传播。
 
-    过期清理按天目录整目录删除（快照文件不参与）；``retention_days=0`` 关闭
-    清理。清理触发点：``start()`` 与每天首次 ``append``（跨天检测）。
+    过期清理遍历根目录下所有 kind 子目录，其中日期形态的天目录整目录删除
+    （子目录直属的文件如 ``llm_context/latest.json`` 不在日期目录内、不受清理
+    影响）；``retention_days=0`` 关闭清理。清理触发点：``start()`` 与每天
+    首次 ``append``（跨天检测）。
     """
 
     def __init__(
         self,
-        base_dir: Union[str, Path] = Path("logs"),
+        base_dir: Union[str, Path] = DEFAULT_BASE_DIR,
         retention_days: int = 14,
         *,
         max_queue: int = 4096,
@@ -202,7 +208,7 @@ class DiagnosticsWriter:
                 logger.exception("诊断记录每日清理失败")
 
     def _cleanup_expired(self) -> None:
-        """删除超过保留期的天目录（按目录名日期判定，快照文件不参与）。"""
+        """删除超过保留期的天目录（遍历根目录全部 kind 子目录，按目录名日期判定）。"""
         if self._retention_days <= 0:
             return
         cutoff = (datetime.now() - timedelta(days=self._retention_days)).strftime("%Y-%m-%d")
@@ -229,4 +235,4 @@ def _is_date_dir_name(name: str) -> bool:
         return False
 
 
-__all__ = ["DiagnosticsWriter"]
+__all__ = ["DEFAULT_BASE_DIR", "DiagnosticsWriter"]

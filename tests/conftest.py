@@ -254,8 +254,8 @@ def db_path(tmp_path: Path) -> Path:
 
 @pytest.fixture
 async def store(db_path: Path) -> AsyncGenerator[SQLiteDatabase, None]:
-    """已建好全部表的临时 SQLite 库。"""
-    db = SQLiteDatabase(db_path)
+    """已建好全部表的临时 SQLite 库（问题反馈截图根显式指到库旁临时目录）。"""
+    db = SQLiteDatabase(db_path, snapshot_root=db_path.parent / "problem_feedback")
     await db.initialize()
     yield db
     await db.close()

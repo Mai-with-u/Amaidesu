@@ -15,10 +15,13 @@
 写入为 fire-and-forget：后台线程串行落盘，队列满丢弃并计数告警，主调用链
 零阻塞。进程正常停机经 ``stop()`` 冲刷队列；异常退出丢尾部属预期（best-effort
 旁路，与思考流同一定位）。
+
+落盘根目录默认值 ``DEFAULT_BASE_DIR`` 供组合根拼旁路产物路径（如问题反馈
+截图存到诊断落盘根下的 ``problem_feedback/``）。
 """
 
 from src.modules.diagnostics.tts_reader import TtsDiagnosticsReader
 from src.modules.diagnostics.tts_recorder import TtsDiagnosticsRecorder
-from src.modules.diagnostics.writer import DiagnosticsWriter
+from src.modules.diagnostics.writer import DEFAULT_BASE_DIR, DiagnosticsWriter
 
-__all__ = ["DiagnosticsWriter", "TtsDiagnosticsReader", "TtsDiagnosticsRecorder"]
+__all__ = ["DEFAULT_BASE_DIR", "DiagnosticsWriter", "TtsDiagnosticsReader", "TtsDiagnosticsRecorder"]

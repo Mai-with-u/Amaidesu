@@ -15,7 +15,7 @@ from src.modules.storage.database import SQLiteDatabase
 
 @pytest.fixture
 async def database(tmp_path: Path):
-    db = SQLiteDatabase(tmp_path / "data" / "feedback.db")
+    db = SQLiteDatabase(tmp_path / "data" / "feedback.db", snapshot_root=tmp_path / "problem_feedback")
     await db.initialize()
     try:
         yield db

@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from src.modules.config.storage_schemas import PrivacyConfig, RetentionConfig
 from src.modules.logging import get_logger
@@ -61,13 +61,15 @@ def _resolve_busy_timeout_seconds(sqlite_cfg: Dict[str, Any]) -> float:
     return float(seconds)
 
 
-async def build_database(config: Dict[str, Any]) -> SQLiteDatabase:
+async def build_database(config: Dict[str, Any], *, snapshot_root: Optional[Path] = None) -> SQLiteDatabase:
     """构造并 ``initialize()`` 存储库（建表 + 迁移 + 自检）。
 
     Args:
         config: 扁平化后的 ConfigService dict；只读其中
             ``{"sqlite": {"db_path": "...", "busy_timeout_ms": 5000}}``，
             段缺失时全部走默认值。
+        snapshot_root: 问题反馈截图根目录，由调用方（组合根）按诊断落盘根目录
+            拼好传入；``None`` 表示不装配截图存取。
 
     Raises:
         TypeError: ``config`` 不是 dict
@@ -82,7 +84,7 @@ async def build_database(config: Dict[str, Any]) -> SQLiteDatabase:
     db_path = _resolve_db_path(sqlite_cfg)
     busy_timeout_s = _resolve_busy_timeout_seconds(sqlite_cfg)
 
-    database = SQLiteDatabase(db_path=db_path, timeout=busy_timeout_s)
+    database = SQLiteDatabase(db_path=db_path, timeout=busy_timeout_s, snapshot_root=snapshot_root)
     await database.initialize()
     logger.info(f"存储已初始化 path={db_path} timeout={busy_timeout_s}s")
     return database

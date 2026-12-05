@@ -61,7 +61,7 @@ from src.modules.dashboard.server import (
     is_port_in_use_error,
 )
 from src.modules.dashboard.stream_preview import StreamPreviewHub
-from src.modules.diagnostics import DiagnosticsWriter, TtsDiagnosticsReader, TtsDiagnosticsRecorder
+from src.modules.diagnostics import DEFAULT_BASE_DIR, DiagnosticsWriter, TtsDiagnosticsReader, TtsDiagnosticsRecorder
 from src.modules.events import (
     EventBus,
     ensure_registry_consistency,
@@ -569,7 +569,9 @@ async def _assemble_app_components(
     # --- 存储（SQLiteDatabase：建表 + 迁移 + 自检）---
     # 必须先于 LLMManager 构造：LLMManager 需要注入 store 做 llm_usage 落库
     logger.info("初始化存储（SQLiteDatabase）...")
-    database = await build_database(config)
+    # 问题反馈截图是诊断产物，放诊断落盘根目录下的 problem_feedback/（随诊断保留期清理）；
+    # 截图存取不随 [diagnostics].enabled 开关——落盘根目录本身是固定常量
+    database = await build_database(config, snapshot_root=DEFAULT_BASE_DIR / "problem_feedback")
     state["database"] = database
     privacy_service, retention_service = await build_privacy_and_retention(
         config, database, startup_effects=startup_effects

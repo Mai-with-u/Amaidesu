@@ -10,7 +10,9 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -19,6 +21,7 @@ import src.modules.storage.bootstrap as bootstrap_module
 from src.modules.storage._default_path import DEFAULT_DB_PATH
 from src.modules.storage.bootstrap import build_database
 from src.modules.storage.schema import SCHEMA_VERSION, list_expected_tables
+from tests.modules.storage.helpers import make_jpeg_bytes
 
 
 @pytest.fixture
@@ -71,6 +74,45 @@ async def test_build_database_defaults_without_sqlite_section(
 async def test_build_database_rejects_non_dict() -> None:
     with pytest.raises(TypeError):
         await build_database(None)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_build_database_forwards_snapshot_root_to_problem_feedback_repo(tmp_db_dir: Path, tmp_path: Path) -> None:
+    """传入的截图根目录落到问题反馈仓储：附画面写进该目录，读取按同一根目录重拼路径。"""
+    snapshot_root = tmp_path / "snapshots"
+    database = await build_database({"sqlite": {"db_path": str(tmp_db_dir / "snap.db")}}, snapshot_root=snapshot_root)
+    try:
+        repo = database.game_problem_feedback
+        feedback_id = await repo.create_feedback(
+            game="minecraft",
+            source="minecraft",
+            kind="blocked",
+            intent="想挖到铁矿",
+            observed="附近没有",
+            created_at_ms=1_760_000_000_000,
+        )
+        image = make_jpeg_bytes(width=4, height=3)
+        await repo.attach_snapshot(feedback_id, 1_760_000_000_000, image)
+        date_dir = datetime.fromtimestamp(1_760_000_000_000 / 1000).strftime("%Y-%m-%d")
+        assert (snapshot_root / date_dir / f"{feedback_id}.jpg").is_file()
+
+        record = await repo.get_feedback(feedback_id)
+        assert record is not None
+        assert await repo.read_snapshot(record) == image
+    finally:
+        await database.close()
+
+
+def test_main_wires_problem_feedback_snapshot_root_from_diagnostics_base_dir() -> None:
+    """组合根装配契约：main.py 构造 SQLiteDatabase 时传 snapshot_root，且由诊断落盘根目录常量拼出。
+
+    截图是诊断产物，落盘根目录的唯一事实源在诊断模块；本断言防止重构挪动后
+    组合根静默丢掉这根接线（丢掉后截图功能退化为不可用）。
+    """
+    main_source = (Path(__file__).parents[3] / "main.py").read_text(encoding="utf-8")
+    assert 'build_database(config, snapshot_root=DEFAULT_BASE_DIR / "problem_feedback")' in main_source
+    # 从包入口或其子模块导入都可，不绑定具体导入写法
+    assert re.search(r"from src\.modules\.diagnostics(\.\w+)? import [^\n]*\bDEFAULT_BASE_DIR\b", main_source)
 
 
 @pytest.mark.parametrize("target", [DEFAULT_DB_PATH, f"file:{DEFAULT_DB_PATH}?mode=ro"], ids=["path", "uri"])

@@ -193,7 +193,7 @@ def _real_jpeg_base64() -> str:
 
 
 async def test_tool_call_attaches_snapshot_file_and_evidence(store: Any, db_path: Any) -> None:
-    """她调一次工具：截图文件落在数据库所在目录的 problem_feedback/<日期>/<编号>.jpg，证据带 snapshot。"""
+    """她调一次工具：截图文件落在诊断落盘根目录下的 problem_feedback/<日期>/<编号>.jpg，证据带 snapshot。"""
     from datetime import datetime
 
     server = FakeMaicraft()

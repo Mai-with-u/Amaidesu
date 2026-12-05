@@ -62,7 +62,8 @@ _SELECT_COLS = "id, live_session_id, game, save_id, save_name, source, kind, int
 class GameProblemFeedbackRepo(BaseRepo):
     """game_problem_feedback 表的读写入口（游戏 Agent 记录问题、后台与复盘读取）。
 
-    ``snapshot_root`` 是问题反馈截图文件的根目录（目录跟着数据库走，不进配置）；
+    ``snapshot_root`` 是问题反馈截图文件的根目录（组合根传入诊断落盘根目录下的
+    ``problem_feedback/``，截图是诊断产物，随诊断保留期清理，不进配置）；
     ``None`` 表示这个实例不落截图（``attach_snapshot`` / ``read_snapshot`` 不可用）。
     """
 
@@ -77,7 +78,7 @@ class GameProblemFeedbackRepo(BaseRepo):
         return self._snapshot_root / date_dir / f"{feedback_id}.jpg"
 
     def _snapshot_relative_path(self, feedback_id: int, created_at_ms: int) -> str:
-        """证据里存的路径字符串：相对数据库所在目录（根目录是它的 ``problem_feedback`` 子目录）。"""
+        """证据里存的路径字符串：相对诊断落盘根目录（根目录是它的 ``problem_feedback`` 子目录）。"""
         return f"{self._snapshot_root.name}/{self._snapshot_file(feedback_id, created_at_ms).relative_to(self._snapshot_root).as_posix()}"
 
     async def attach_snapshot(self, feedback_id: int, created_at_ms: int, image: bytes) -> Dict[str, Any]:

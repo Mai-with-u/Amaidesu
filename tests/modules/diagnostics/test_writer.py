@@ -78,6 +78,22 @@ def test_cleanup_removes_expired_day_dirs_only_and_zero_retention_disables_it(
     assert fresh_dir.exists() and (tmp_path / "llm_context" / "latest.json").is_file()  # 未过期目录与快照保留
 
 
+def test_cleanup_also_removes_expired_problem_feedback_day_dirs(tmp_path: Path) -> None:
+    """problem_feedback 截图天目录与其它诊断流同生命周期：过期整目录删，未到期保留。"""
+    expired = tmp_path / "problem_feedback" / (datetime.now() - timedelta(days=15)).strftime("%Y-%m-%d")
+    fresh = tmp_path / "problem_feedback" / datetime.now().strftime("%Y-%m-%d")
+    for directory in (expired, fresh):
+        directory.mkdir(parents=True)
+        (directory / "3.jpg").write_bytes(b"jpeg")
+
+    writer = _writer(tmp_path, 14)
+    writer.start()
+    writer.stop()
+
+    assert not expired.exists()
+    assert fresh.exists() and (fresh / "3.jpg").is_file()
+
+
 def test_stop_flushes_queued_records_and_later_appends_are_dropped_silently(tmp_path: Path) -> None:
     writer = _writer(tmp_path)
     writer.start()

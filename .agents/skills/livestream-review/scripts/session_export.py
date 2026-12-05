@@ -937,7 +937,7 @@ def _problem_feedback_evidence_section(record: dict[str, Any]) -> list[str]:
             receipts.extend(_problem_feedback_receipt_block(item))
         elif etype == "snapshot":
             path = str(item.get("path") or "")
-            where = path or "<数据库所在目录>/problem_feedback/<YYYY-MM-DD>/<记录编号>.jpg"
+            where = path or "logs/problem_feedback/<YYYY-MM-DD>/<记录编号>.jpg"
             snapshots.append(f"有画面，截图在 `{where}`")
         else:
             unknown.extend(
