@@ -33,15 +33,13 @@ export interface ProblemFeedbackListResponse {
   offset: number;
 }
 
-/** 一次工具调用的回执：arguments 与 result 都是 JSON 文本字符串（超上限被截断） */
+/** 一次工具调用的回执：arguments 与 result 都是原样保留的 JSON 文本字符串（不截断） */
 export interface ToolReceiptEvidence {
   type: 'tool_receipt';
   tool: string;
   arguments: string;
   result: string;
   at_ms: number;
-  arguments_truncated: boolean;
-  result_truncated: boolean;
 }
 
 /** 当前任务的原话；自主领航（没有委派任务号）时 task_id 为 null */

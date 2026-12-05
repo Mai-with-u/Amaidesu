@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any, List
 
+from src.agents.minecraft.problem_feedback import INTENT_MAX_CHARS, OBSERVED_MAX_CHARS
 from src.modules.llm.payload import Response
 from src.modules.tools.models import ToolInvocation
 
@@ -136,9 +137,9 @@ async def test_invalid_arguments_reply_with_a_note_and_record_nothing(store: Any
         bad_calls = [
             {"kind": "broken", "intent": "想", "observed": "实际"},  # kind 不在枚举里
             {"kind": "blocked", "intent": "", "observed": "实际"},  # intent 空文本
-            {"kind": "blocked", "intent": "好" * 201, "observed": "实际"},  # intent 超长
+            {"kind": "blocked", "intent": "好" * (INTENT_MAX_CHARS + 1), "observed": "实际"},  # intent 超长
             {"kind": "blocked", "intent": "想", "observed": ""},  # observed 空文本
-            {"kind": "blocked", "intent": "想", "observed": "长" * 501},  # observed 超长
+            {"kind": "blocked", "intent": "想", "observed": "长" * (OBSERVED_MAX_CHARS + 1)},  # observed 超长
         ]
         for arguments in bad_calls:
             result = await agent._tool_registry.invoke(

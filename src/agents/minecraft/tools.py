@@ -592,11 +592,11 @@ def build_problem_feedback_spec() -> ToolSpec:
                 },
                 "intent": {
                     "type": "string",
-                    "description": "你当时想做成什么（200 字以内）",
+                    "description": f"你当时想做成什么（{INTENT_MAX_CHARS} 字以内）",
                 },
                 "observed": {
                     "type": "string",
-                    "description": "实际怎样、和预期差在哪（500 字以内）",
+                    "description": f"实际怎样、和预期差在哪（{OBSERVED_MAX_CHARS} 字以内）",
                 },
             },
             "required": ["kind", "intent", "observed"],
@@ -864,14 +864,17 @@ class MinecraftToolProvider(GameToolProvider):
         intent = str(args.get("intent") or "").strip()
         observed = str(args.get("observed") or "").strip()
         if not intent:
-            return {"success": False, "error": "intent 不能为空：写清你当时想做成什么（200 字以内）"}
+            return {"success": False, "error": f"intent 不能为空：写清你当时想做成什么（{INTENT_MAX_CHARS} 字以内）"}
         if len(intent) > INTENT_MAX_CHARS:
             return {
                 "success": False,
                 "error": f"intent 超过 {INTENT_MAX_CHARS} 字上限（本次 {len(intent)} 字），精简后再记",
             }
         if not observed:
-            return {"success": False, "error": "observed 不能为空：写清实际怎样、和预期差在哪（500 字以内）"}
+            return {
+                "success": False,
+                "error": f"observed 不能为空：写清实际怎样、和预期差在哪（{OBSERVED_MAX_CHARS} 字以内）",
+            }
         if len(observed) > OBSERVED_MAX_CHARS:
             return {
                 "success": False,

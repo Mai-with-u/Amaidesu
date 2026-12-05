@@ -187,10 +187,8 @@
             <template v-else-if="section.type === 'tool_receipt'">
               <div v-for="(item, i) in section.items" :key="i" class="pf-receipt">
                 <p class="pf-receipt-head">{{ item.tool }} · {{ formatDateTime(item.at_ms) }}</p>
-                <pre
-                  class="pf-code-block">{{ item.arguments }}<span v-if="item.arguments_truncated" class="pf-truncated">（已截断）</span></pre>
-                <pre
-                  class="pf-code-block">{{ item.result }}<span v-if="item.result_truncated" class="pf-truncated">（已截断）</span></pre>
+                <pre class="pf-code-block">{{ item.arguments }}</pre>
+                <pre class="pf-code-block">{{ item.result }}</pre>
               </div>
             </template>
 
@@ -656,11 +654,6 @@ onMounted(() => {
   word-break: break-all;
   max-height: 200px;
   overflow-y: auto;
-}
-
-.pf-truncated {
-  color: var(--color-warning, #e6a23c);
-  font-weight: 600;
 }
 
 .pf-snapshot-img {

@@ -38,15 +38,8 @@ logger = get_logger("ProblemFeedback")
 # 问题类型（与工具参数枚举、事件载荷 Literal 一致）
 VALID_KINDS: tuple[str, str] = ("blocked", "unexpected")
 # 她填的两项的长度上限（工具参数说明、服务校验、事件口径共用这两个数）
-INTENT_MAX_CHARS = 200
-OBSERVED_MAX_CHARS = 500
-
-# 工具回执的缩减阈值：序列化前先替换超长字符串值（多半是图片的 base64），
-# JSON 文本再按 arguments/result 各自的上限截断
-_LONG_STRING_VALUE_LIMIT = 4000
-_LONG_STRING_PLACEHOLDER = "<长文本已省略：{n} 字符>"
-ARGUMENTS_MAX_CHARS = 1000
-RESULT_MAX_CHARS = 3000
+INTENT_MAX_CHARS = 500
+OBSERVED_MAX_CHARS = 2000
 
 # 证据采集的额度：最近回执最多带几条、目标 purpose 最多取几条
 RECENT_RECEIPTS_MAX = 6
@@ -59,17 +52,18 @@ GOAL_PURPOSE_MAX = 5
 
 
 class ToolReceiptEvidence(BaseModel):
-    """一次工具调用的回执（``arguments`` 与 ``result`` 一律是 JSON 文本字符串，截断后仍是合法文本）。"""
+    """一次工具调用的回执（``arguments`` 与 ``result`` 是原样保留的 JSON 文本字符串）。
+
+    不做任何截断：截断会让复盘时看不到出错的那一段；回执条数另有上限（最近几条）。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     type: Literal["tool_receipt"]
     tool: str = Field(..., description="工具全名（如 maicraft_execute）")
-    arguments: str = Field(..., description="调用参数的 JSON 文本（超上限截断）")
-    result: str = Field(..., description="工具回执的 JSON 文本（超上限截断）")
+    arguments: str = Field(..., description="调用参数原样保留的 JSON 文本")
+    result: str = Field(..., description="工具回执原样保留的 JSON 文本")
     at_ms: int = Field(..., description="执行时刻（Unix 毫秒）")
-    arguments_truncated: bool = Field(default=False, description="arguments 是否被截断")
-    result_truncated: bool = Field(default=False, description="result 是否被截断")
 
 
 class TaskInstructionEvidence(BaseModel):
@@ -151,44 +145,20 @@ def validate_evidence(item: Any) -> Any:
     return _evidence_adapter.validate_python(item)
 
 
-# ---------------------------------------------------------------------------
-# 工具回执的缩减
-# ---------------------------------------------------------------------------
-
-
-def _replace_long_strings(value: Any) -> Any:
-    """递归替换对象里超长字符串值（多半是图片的 base64）为占位文本，其余原样。"""
-    if isinstance(value, str):
-        if len(value) > _LONG_STRING_VALUE_LIMIT:
-            return _LONG_STRING_PLACEHOLDER.format(n=len(value))
-        return value
-    if isinstance(value, Mapping):
-        return {key: _replace_long_strings(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_replace_long_strings(item) for item in value]
-    return value
-
-
-def _json_text_with_limit(value: Any, limit: int) -> tuple[str, bool]:
-    """对象序列化成紧凑 JSON 文本；超过上限保留前缀截到上限，并报告是否截断。"""
-    text = json.dumps(_replace_long_strings(value), ensure_ascii=False, separators=(",", ":"))
-    if len(text) > limit:
-        return text[:limit], True
-    return text, False
-
-
 def receipt_evidence_from(receipt: Mapping[str, Any]) -> ToolReceiptEvidence:
-    """把一条原始回执 ``{tool, arguments, result, at_ms}`` 缩减成证据条目。"""
-    arguments_text, arguments_truncated = _json_text_with_limit(receipt.get("arguments"), ARGUMENTS_MAX_CHARS)
-    result_text, result_truncated = _json_text_with_limit(receipt.get("result"), RESULT_MAX_CHARS)
+    """把一条原始回执 ``{tool, arguments, result, at_ms}`` 转成证据条目。
+
+    参数与结果各自原样序列化成紧凑 JSON 文本，不做任何替换或截断；缺值序列化成
+    ``null``，序列化失败的异常向上抛。
+    """
+    arguments_text = json.dumps(receipt.get("arguments"), ensure_ascii=False, separators=(",", ":"))
+    result_text = json.dumps(receipt.get("result"), ensure_ascii=False, separators=(",", ":"))
     return ToolReceiptEvidence(
         type="tool_receipt",
         tool=str(receipt.get("tool") or ""),
         arguments=arguments_text,
         result=result_text,
         at_ms=int(receipt.get("at_ms") or 0),
-        arguments_truncated=arguments_truncated,
-        result_truncated=result_truncated,
     )
 
 
@@ -358,7 +328,7 @@ class ProblemFeedbackEvidenceCollector:
             try:
                 evidence.append(receipt_evidence_from(receipt))
             except Exception as exc:  # noqa: BLE001 - 单条回执失败不挡其余
-                logger.warning("问题反馈证据单条回执缩减失败，跳过", exc=exc)
+                logger.warning("问题反馈证据单条回执转证据失败，跳过", exc=exc)
 
         try:
             evidence.extend(self._goal_purposes(reversed(receipts)))
@@ -440,12 +410,10 @@ class ProblemFeedbackEvidenceCollector:
 
 
 __all__ = [
-    "ARGUMENTS_MAX_CHARS",
     "GOAL_PURPOSE_MAX",
     "INTENT_MAX_CHARS",
     "OBSERVED_MAX_CHARS",
     "RECENT_RECEIPTS_MAX",
-    "RESULT_MAX_CHARS",
     "VALID_KINDS",
     "EnvironmentEvidence",
     "GoalPurposeEvidence",

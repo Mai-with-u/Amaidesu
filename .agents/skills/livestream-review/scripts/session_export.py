@@ -876,16 +876,10 @@ PROBLEM_FEEDBACK_KIND_LABELS = {"blocked": "想做但做不成", "unexpected": "
 
 
 def _problem_feedback_receipt_block(item: dict[str, Any]) -> list[str]:
-    """一条工具回执证据的展示块：工具名与时刻，参数与结果各放一个代码块，截断的标出。"""
+    """一条工具回执证据的展示块：工具名与时刻，参数与结果各放一个代码块。"""
     at = _hhms(int(item.get("at_ms") or 0))
-    marks = []
-    if item.get("arguments_truncated"):
-        marks.append("参数超上限被截断")
-    if item.get("result_truncated"):
-        marks.append("结果超上限被截断")
-    note = f"（{'、'.join(marks)}）" if marks else ""
     lines = [
-        f"工具 `{item.get('tool')}`，时刻 {at}{note}",
+        f"工具 `{item.get('tool')}`，时刻 {at}",
         "",
         "参数：",
         "",

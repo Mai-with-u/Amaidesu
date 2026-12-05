@@ -62,7 +62,7 @@ describe('问题反馈页骨架', () => {
   it('详情区按种类分块渲染，截图加载失败有兜底文案', () => {
     expect(sfcSource).toContain('groupEvidence');
     expect(sfcSource).toContain('pf-code-block');
-    expect(sfcSource).toContain('（已截断）');
+    expect(sfcSource).not.toContain('（已截断）');
     expect(sfcSource).toContain('截图取不到');
     expect(sfcSource).toContain('snapshotUrl');
   });

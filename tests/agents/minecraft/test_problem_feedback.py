@@ -1,14 +1,15 @@
 """ProblemFeedbackService（记录服务）与 ProblemFeedbackEvidenceCollector（证据采集）。
 
 覆盖：落库后事件发出（载荷八字段、timestamp_ms 与落库行一致）、注入时钟生效、
-三类非法输入与非法证据条目各抛 ValueError 且不落库；回执缩减规则（超长字符串占位、
-arguments 截到 1000、result 截到 3000、truncated 标志）、只取最近 6 条、任务号有无、
+三类非法输入与非法证据条目各抛 ValueError 且不落库（intent/observed 上限边界）；
+回执证据原样保留（超长结果逐字相等、无 truncated 标记）、只取最近 6 条、任务号有无、
 目标回执有无（样例形状抄自 logs/events 里一条真实 maicraft_goal 回执）、
 observe_self 失败不带 self_state、单类采集出错其余照常。
 """
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any, List, Optional
 
@@ -17,9 +18,8 @@ import pytest
 from tests.modules.storage.helpers import make_jpeg_bytes
 
 from src.agents.minecraft.problem_feedback import (
-    ARGUMENTS_MAX_CHARS,
+    INTENT_MAX_CHARS,
     OBSERVED_MAX_CHARS,
-    RESULT_MAX_CHARS,
     ProblemFeedbackEvidenceCollector,
     ProblemFeedbackService,
 )
@@ -126,7 +126,7 @@ async def test_invalid_inputs_raise_value_error_and_write_nothing(store: Any) ->
     with pytest.raises(ValueError):  # observed 空文本
         await service.record(kind="blocked", intent="i", observed="", evidence=evidence)
     with pytest.raises(ValueError):  # intent 超长
-        await service.record(kind="blocked", intent="好" * 201, observed="o", evidence=evidence)
+        await service.record(kind="blocked", intent="好" * (INTENT_MAX_CHARS + 1), observed="o", evidence=evidence)
     with pytest.raises(ValueError):  # observed 超长
         await service.record(kind="blocked", intent="i", observed="长" * (OBSERVED_MAX_CHARS + 1), evidence=evidence)
     with pytest.raises(ValueError):  # 非法证据条目（type 不在判别联合里）
@@ -145,6 +145,27 @@ async def test_invalid_evidence_entry_reports_unknown_field(store: Any) -> None:
             observed="o",
             evidence=[{"type": "environment", "amaidesu": "v", "at_ms": 1}],  # 缺 maicraft 字段
         )
+
+
+async def test_intent_and_observed_at_limit_pass_and_over_limit_rejected_with_limit_in_message(store: Any) -> None:
+    """intent 500 字、observed 2000 字恰好通过；超 1 字被拒，报错文案点出上限数字。"""
+    bus = EventBus()
+    service = _service(store, bus)
+    evidence: List[dict] = []
+    await service.record(
+        kind="blocked",
+        intent="想" * INTENT_MAX_CHARS,
+        observed="果" * OBSERVED_MAX_CHARS,
+        evidence=evidence,
+    )
+    rows, total = await store.game_problem_feedback.list_feedback()
+    assert total == 1
+
+    with pytest.raises(ValueError, match=f"intent 超过 {INTENT_MAX_CHARS} 字上限"):
+        await service.record(kind="blocked", intent="想" * (INTENT_MAX_CHARS + 1), observed="o", evidence=evidence)
+    with pytest.raises(ValueError, match=f"observed 超过 {OBSERVED_MAX_CHARS} 字上限"):
+        await service.record(kind="blocked", intent="i", observed="果" * (OBSERVED_MAX_CHARS + 1), evidence=evidence)
+    await bus.cleanup()
 
 
 # -------------------- 证据采集 --------------------
@@ -259,38 +280,29 @@ async def test_receipts_capped_to_most_recent_six_in_chronological_order() -> No
     assert [item.arguments for item in tool_items] == [f'{{"i":{i}}}' for i in range(3, 9)]  # 挤掉最旧 3 条
 
 
-async def test_receipt_reduction_rules() -> None:
-    long_base64 = "A" * 5000
-    receipt = _receipt(
-        "maicraft_execute",
-        {"note": "短参数", "img": long_base64},
-        {"ok": False, "detail": "B" * 4000},
-        7,
-    )
+async def test_receipt_result_kept_verbatim_at_twenty_thousand_chars() -> None:
+    """结果整体两万字的回执：证据里原样保留、逐字相等，且没有 truncated 标记键。"""
+    result_text = "r" * 20_000
+    receipt = _receipt("maicraft_execute", {"k": "v"}, result_text, 7)
     collector = _collector(receipts=[receipt])
     evidence = await collector.collect()
     item = evidence[2]
-    # 超长字符串值换成占位文本（递归处理后 arguments 里不再有 5000 字的串）
-    assert "A" * 100 not in item.arguments
-    assert "<长文本已省略：5000 字符>" in item.arguments
-    assert "B" * 100 in item.result  # 4000 字的串不超占位阈值，原样保留
-    # 占位替换后 arguments 已在 1000 上限内不截断；result 仍超 3000 上限被截断
-    assert item.arguments_truncated is False
-    assert item.result_truncated is True and len(item.result) == RESULT_MAX_CHARS
+    assert item.result == json.dumps(result_text, ensure_ascii=False, separators=(",", ":"))
+    assert len(item.result) == 20_000 + 2  # JSON 引号包裹后的长度
+    item_dict = item.model_dump(mode="json")
+    assert "arguments_truncated" not in item_dict
+    assert "result_truncated" not in item_dict
 
 
-async def test_receipt_json_text_truncated_at_caps_with_flags() -> None:
-    receipt = _receipt(
-        "maicraft_execute",
-        {"k": "x" * (ARGUMENTS_MAX_CHARS + 50)},
-        {"r": "y" * (RESULT_MAX_CHARS + 50)},
-        9,
-    )
+async def test_receipt_long_string_value_kept_without_placeholder() -> None:
+    """结果里一个上万字的正常文本字符串值：原样保留，不被占位文本替换。"""
+    long_value = "这是一段很长的正常文本" * 2000  # 远超旧的占位阈值
+    receipt = _receipt("maicraft_execute", {}, {"ok": False, "detail": long_value}, 7)
     collector = _collector(receipts=[receipt])
     evidence = await collector.collect()
     item = evidence[2]
-    assert len(item.arguments) == ARGUMENTS_MAX_CHARS and item.arguments_truncated is True
-    assert len(item.result) == RESULT_MAX_CHARS and item.result_truncated is True
+    assert long_value in item.result
+    assert "已省略" not in item.result
 
 
 async def test_environment_collector_failure_skips_only_that_category() -> None:
