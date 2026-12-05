@@ -165,7 +165,7 @@ class LiveSignalsCoordinator:
             )
             return None, f"找不到编号为 {cleaned} 的截图（可能已超过 {DEFAULT_TTL_MS // 60_000} 分钟过期）；{hint}"
         try:
-            uploaded = await self._client.upload_media(stashed.image_bytes, mime_type=stashed.mime_type)
+            uploaded = await self._client.upload_media(stashed.image_bytes)
         except Exception as exc:  # noqa: BLE001 - 上传失败明确回报调用方，绝不静默丢图
             return None, f"上传截图 {cleaned} 到 MaiGO 失败：{_format_exc(exc)}"
         media_id = str(uploaded.get("media_id") or "").strip() if isinstance(uploaded, dict) else ""

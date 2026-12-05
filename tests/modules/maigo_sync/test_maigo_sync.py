@@ -1606,17 +1606,16 @@ async def test_photo_buffer_ttl_dedup_upload_and_idea_signal_isolation() -> None
     class _PhotoClient(StubMaiGOClient):
         def __init__(self) -> None:
             super().__init__()
-            self.uploaded: List[Tuple[bytes, str]] = []
+            self.uploaded: List[bytes] = []
 
         async def upload_media(
             self,
             image_bytes: bytes,
             *,
-            mime_type: str = "image/jpeg",
             timeout_ms: Optional[int] = None,
         ) -> Dict[str, Any]:
             del timeout_ms
-            self.uploaded.append((image_bytes, mime_type))
+            self.uploaded.append(image_bytes)
             return {"ok": True, "media_id": f"200000000000{len(self.uploaded)}-abcdef123456.jpg"}
 
     bus = EventBus()

@@ -67,7 +67,7 @@ class StubMaiGOClient:
         self.pending_signals: List[Dict[str, Any]] = []
         self.signal_patches: List[Tuple[str, int, Dict[str, Any]]] = []
         self.posted_signals: List[Tuple[str, Dict[str, Any]]] = []
-        self.uploaded_media: List[Tuple[bytes, str]] = []
+        self.uploaded_media: List[bytes] = []
         self.notification_frames: List[Tuple[str, Dict[str, Any]]] = []
         self.resolved_promises: List[Tuple[int, Dict[str, Any]]] = []
         self.context_response: Dict[str, Any] = {"live_context": "群里刚聊了新建筑计划"}
@@ -134,11 +134,10 @@ class StubMaiGOClient:
         self,
         image_bytes: bytes,
         *,
-        mime_type: str = "image/jpeg",
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]:
         del timeout_ms
-        self.uploaded_media.append((image_bytes, mime_type))
+        self.uploaded_media.append(image_bytes)
         return {"ok": True, "media_id": f"media-{len(self.uploaded_media)}"}
 
     async def stream_notifications(self) -> AsyncIterator[Tuple[str, Dict[str, Any]]]:

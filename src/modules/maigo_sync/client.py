@@ -91,7 +91,6 @@ class MaiGOClient(Protocol):
         self,
         image_bytes: bytes,
         *,
-        mime_type: str = "image/jpeg",
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]: ...
 
@@ -401,16 +400,18 @@ class HttpMaiGOClient:
         self,
         image_bytes: bytes,
         *,
-        mime_type: str = "image/jpeg",
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """上传临时图片至 MaiGO 中转通道（``POST /api/v1/media``），返回 ``media_id`` 等元信息。"""
+        """上传临时图片至 MaiGO 中转通道（``POST /api/v1/media``），返回 ``media_id`` 等元信息。
+
+        请求体只带 ``image_base64``：MaiGO 自己按文件头魔数判定 JPEG/PNG，多传
+        ``mime_type`` 会被它的严格校验判为未知字段整单拒收。
+        """
         # 传图比普通 JSON 信令略慢，默认给至少 10 秒超时以免局域网抖动导致晒图超时失败
         effective_ms = timeout_ms if timeout_ms is not None else max(self._timeout_ms, 10_000)
         req_timeout = self._resolve_timeout(timeout_ms=effective_ms, default_timeout=self._timeout)
         payload = {
             "image_base64": base64.b64encode(image_bytes).decode("ascii"),
-            "mime_type": mime_type or "image/jpeg",
         }
         return await self._post_json("/api/v1/media", payload, timeout=req_timeout)
 
