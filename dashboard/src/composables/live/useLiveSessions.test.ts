@@ -54,7 +54,6 @@ function sessionItem(partial: Partial<LiveSessionItem>): LiveSessionItem {
     source: 'manual',
     kind: 'live',
     title: null,
-    is_default_title: false,
     notes: null,
     room_id: 'room',
     platform: 'simulator',
@@ -292,9 +291,9 @@ describe('useLiveSessions', () => {
     expect(composable.sessionTitle(sessionItem({ live_session_id: 3, title: null }))).toBe(
       '场次 #3',
     );
-    // 时间标签：进行中只标"起"；同日已结束带完整起止（标题是默认时间时才省略
-    // 开始时刻，见下一用例）；跨天带日期的完整起止
-    const ended = sessionItem({ started_at_ms: 9_000_000, ended_at_ms: 9_060_000 });
+    // 时间标签：进行中只标"起"；同日已结束带完整起止（未命名——含默认时间名被
+    // 置空——才省略开始时刻，见下一用例）；跨天带日期的完整起止
+    const ended = sessionItem({ started_at_ms: 9_000_000, ended_at_ms: 9_060_000, title: '在营地搭起水车' });
     const label = composable.sessionTimeLabel(ended);
     expect(label).toBe(`${formatTimeHM(9_000_000)} – ${formatTimeHM(9_060_000)}`);
     const ongoing = sessionItem({ started_at_ms: 9_000_000, ended_at_ms: null });
@@ -316,11 +315,10 @@ describe('useLiveSessions', () => {
     expect(composable.sessionTimeLabel(named)).toBe(
       `${formatTimeHM(sameDay.started_at_ms)} – ${formatTimeHM(sameDay.ended_at_ms!)}`,
     );
-    // 默认时间标题：卡标题本身已含日期+开始时刻，不重复（是否默认由后端布尔下发）
+    // 默认时间名后端读模型已置空：卡标题本身已含日期+开始时刻，不重复
     const defaultTitled = sessionItem({
       ...sameDay,
-      title: '2026-01-01 周四 00:00',
-      is_default_title: true,
+      title: null,
     });
     expect(composable.sessionTimeLabel(defaultTitled)).toBe(`– ${formatTimeHM(sameDay.ended_at_ms!)}`);
   });

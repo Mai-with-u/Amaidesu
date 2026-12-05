@@ -11,7 +11,6 @@ function session(partial: Partial<ClippedSessionItem> = {}): ClippedSessionItem 
     started_at_ms: 0,
     ended_at_ms: null,
     title: '',
-    is_default_title: false,
     overview: null,
     notes: null,
     file_count: 1,
@@ -83,16 +82,12 @@ describe('matchSessionFilter', () => {
 });
 
 describe('场次副行标题段', () => {
-  it('默认时间名不重复显示；内容标题（含碰巧带日期的模型标题）都显示', () => {
-    expect(sessionSubTitle({ title: '2026-12-01 周二 20:10', is_default_title: true })).toBe('');
-    expect(sessionSubTitle({ title: '', is_default_title: false })).toBe('');
-    expect(sessionSubTitle({ title: '12月1日的杂谈回', is_default_title: false })).toBe(
-      '12月1日的杂谈回',
-    );
+  it('未命名不显示；内容标题（含碰巧带日期的模型标题）都显示', () => {
+    expect(sessionSubTitle({ title: null })).toBe('');
+    expect(sessionSubTitle({ title: '' })).toBe('');
+    expect(sessionSubTitle({ title: '12月1日的杂谈回' })).toBe('12月1日的杂谈回');
     // 活缺陷回归：模型生成的标题碰巧含日期时，曾按"含完整日期"误判为默认名被隐藏
-    expect(sessionSubTitle({ title: '2026-12-01 的杂谈回', is_default_title: false })).toBe(
-      '2026-12-01 的杂谈回',
-    );
+    expect(sessionSubTitle({ title: '2026-12-01 的杂谈回' })).toBe('2026-12-01 的杂谈回');
   });
 });
 

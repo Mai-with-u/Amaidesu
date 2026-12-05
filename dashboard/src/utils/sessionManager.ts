@@ -61,11 +61,6 @@ export function kindLabel(kind: SessionKind): string {
 export const WEEKDAY_NAMES_CN = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
 
 /**
- * "标题是不是默认时间名"由后端判定随数据下发（``is_default_title``），前端
- * 不再本地重算比对。页面上"标题非空且不是默认时间名"的分流直接读布尔。
- */
-
-/**
  * 备注或概览的展示取值：备注是人写的，写了就优先显示备注；空白备注视同没有。
  * 场次管理页与切片页共用这一份，避免"备注优先"的口径各写一份后漂移。
  */
@@ -188,7 +183,7 @@ export interface Heatmap {
 }
 
 /**
- * 场次日历热力图：按开播日铺格子，颜色深浅看当天播了几场。
+ * 场次日历热力图：按开播日铺格子，颜色深浅看当天播了多久。
  *
  * 数据是清单汇总端点的按日桶（筛选全集，不随翻页变）；窗口 = 今天往前
  * ``minWeeks`` 周，同时不早于最早有场次的那天（有更早的场次就把窗口往前延，
@@ -234,10 +229,21 @@ export function buildHeatmapFromDays(
   return { weeks };
 }
 
-/** 热力图格子的深浅档位：0=没播，1/2/3 各一档，4 场及以上算最深 */
+/**
+ * 热力图分档的时长阈值（毫秒）：按当天总时长分四档——不足 1 小时最浅，
+ * 1–2 / 2–3 小时各一档，3 小时及以上最深。数字是界面常量（一场直播通常
+ * 1–4 小时，按这个分布切档层次最明显），不随配置变。
+ */
+const HEATMAP_LEVEL_THRESHOLDS_MS = [3_600_000, 7_200_000, 10_800_000] as const;
+
+/** 热力图格子的深浅档位：0=没播，1–4 按当天总时长分档 */
 export function heatmapLevel(day: HeatmapDay | null): number {
   if (!day || day.count <= 0) return 0;
-  return Math.min(4, day.count);
+  let level = 1;
+  for (const threshold of HEATMAP_LEVEL_THRESHOLDS_MS) {
+    if (day.durationMs >= threshold) level += 1;
+  }
+  return level;
 }
 
 /** 时刻 → 当天零点的毫秒（本地时区） */
@@ -250,4 +256,73 @@ function startOfDayMs(ms: number): number {
 export function dayStart(date: string): number {
   const [year, month, day] = date.split('-').map(Number);
   return new Date(year ?? 1970, (month ?? 1) - 1, day ?? 1).getTime();
+}
+
+// ==================== 月历网格 ====================
+
+/** 月历的一格：当月某天（或该月场次的合计口径） */
+export interface MonthGridCell {
+  /** yyyy-MM-DD */
+  date: string;
+  /** 几号（月内日号） */
+  dayOfMonth: number;
+  /** 当天场次数 */
+  count: number;
+  /** 当天时长合计（毫秒） */
+  durationMs: number;
+  /** 是否今天 */
+  isToday: boolean;
+}
+
+/** 月历的一周（行）：周一到周日 7 格，落在当月之外的日子为 null（不画） */
+export interface MonthGridWeek {
+  days: (MonthGridCell | null)[];
+}
+
+/**
+ * 某个月的月历网格：按自然周排成行、周一起始，只画当月的日子。当天的
+ * 场次数与时长来自按日桶（与热力图同一份数据），没有场次的天也要画格子
+ * （日号要显示），只是 count 为 0。
+ */
+export function buildMonthGrid(
+  dayList: readonly HeatmapDay[],
+  year: number,
+  /** 1–12 月 */
+  month: number,
+  nowMs: number,
+): MonthGridWeek[] {
+  const today = startOfDayMs(nowMs);
+  const byDate = new Map<string, HeatmapDay>();
+  for (const day of dayList) byDate.set(day.date, day);
+
+  const firstOf = new Date(year, month - 1, 1);
+  const daysInMonth = new Date(year, month, 0).getDate();
+  // 1 号所在周的周一作为网格起点（(getDay()+6)%7 把周日 0 挪到周一一侧）
+  const gridStart = firstOf.getTime() - ((firstOf.getDay() + 6) % 7) * DAY_MS;
+
+  const weeks: MonthGridWeek[] = [];
+  let cursor = gridStart;
+  while (cursor <= firstOf.getTime() + (daysInMonth - 1) * DAY_MS) {
+    const days: (MonthGridCell | null)[] = [];
+    for (let offset = 0; offset < 7; offset += 1) {
+      const dayMs = cursor + offset * DAY_MS;
+      const at = new Date(dayMs);
+      if (at.getMonth() !== month - 1 || at.getFullYear() !== year) {
+        days.push(null);
+        continue;
+      }
+      const date = formatDateYMD(dayMs);
+      const bucket = byDate.get(date);
+      days.push({
+        date,
+        dayOfMonth: at.getDate(),
+        count: bucket?.count ?? 0,
+        durationMs: bucket?.durationMs ?? 0,
+        isToday: dayMs === today,
+      });
+    }
+    weeks.push({ days });
+    cursor += 7 * DAY_MS;
+  }
+  return weeks;
 }

@@ -2,11 +2,11 @@
   场次管理页左栏：清单头（计数 / 筛选片 / 月份导航）、按月分组的场次行、
   加载更多与空态。
 
-  行的显示规则：有内容标题的行首行是标题（超长省略，悬停给全文），否则首行
-  直接是开播时刻；时刻行始终带用时。第二行是备注或概要（备注优先，来自备注
-  时带"备注"小标），都没有显示"没有概览"。判定与取舍来自 utils/sessionManager.ts
-  的纯映射，这里只做装配。月份导航按未筛选汇总的按日分布聚合，点击滚动到
-  对应分组。
+  行的显示规则：有内容标题的行首行是状态点+标题（超长省略，悬停给全文）+
+  用时，第二行是开播时刻和备注或概要（备注优先，来自备注时带"备注"小标）；
+  没标题的行开播时刻自己当首行身份，第二行只有概要，都没有显示"没有概览"。
+  判定与取舍来自 utils/sessionManager.ts 的纯映射，这里只做装配。月份导航按
+  未筛选汇总的按日分布聚合，点击滚动到对应分组。
 -->
 <template>
   <aside class="session-list-panel" aria-label="场次清单">
@@ -86,12 +86,15 @@
         class="month-group"
       >
         <h3 class="group-title">{{ group.label }} {{ group.items.length }} 场</h3>
-        <ul class="session-rows">
+        <ul class="session-rows" :class="{ 'is-selecting': selectedIds.length > 0 }">
           <li
             v-for="item in group.items"
             :key="item.live_session_id"
             class="session-row"
-            :class="{ 'is-selected': item.live_session_id === selectedId }"
+            :class="{
+              'is-selected': item.live_session_id === selectedId,
+              'has-check': selectedIds.includes(item.live_session_id),
+            }"
             role="option"
             :aria-selected="item.live_session_id === selectedId"
             tabindex="0"
@@ -107,16 +110,20 @@
               @change="emit('toggle', item.live_session_id)"
             />
             <div class="row-main">
+              <!-- 有标题：标题当身份，时刻退到第二行；没标题：开播时刻自己当身份 -->
               <div class="row-line1">
                 <span class="state-dot" :class="`tone-${stateTone(item)}`" aria-hidden="true" />
-                <span v-if="item.title && !item.is_default_title" class="row-title" :title="item.title ?? undefined">
+                <span v-if="item.title" class="row-title" :title="item.title ?? undefined">
                   {{ item.title }}
                 </span>
-                <span class="row-when mono">{{ dateLine(item.started_at_ms) }}</span>
+                <span v-else class="row-when mono">{{ dateLine(item.started_at_ms) }}</span>
                 <span class="row-duration mono">{{ durationLabel(item) }}</span>
               </div>
               <div class="row-line2">
-                <span v-if="rowSummary(item).fromNotes" class="meta-chip">备注</span>
+                <template v-if="item.title">
+                  <span class="row-when mono">{{ dateLine(item.started_at_ms) }}</span>
+                  <span v-if="rowSummary(item).fromNotes" class="meta-chip">备注</span>
+                </template>
                 <span v-if="rowSummary(item).text" class="row-overview">
                   {{ rowSummary(item).text }}
                 </span>
@@ -423,9 +430,19 @@ function stateTone(item: LiveSessionItem): string {
   border-left-color: var(--color-primary);
 }
 
+/* 勾选框默认藏起（占位不塌）：行悬停/键盘聚焦、该行已勾选、或清单处于
+   多选态（任一行被勾选）时显示 */
 .row-check {
   flex-shrink: 0;
   height: auto;
+  opacity: 0;
+}
+
+.session-row:hover .row-check,
+.session-row:focus-within .row-check,
+.session-row.has-check .row-check,
+.session-rows.is-selecting .row-check {
+  opacity: 1;
 }
 
 .row-main {
@@ -440,8 +457,9 @@ function stateTone(item: LiveSessionItem): string {
   min-width: 0;
 }
 
-.row-title,
-.row-when {
+.row-title {
+  flex: 1;
+  min-width: 0;
   font-size: 13px;
   color: var(--text-primary);
   overflow: hidden;
@@ -451,7 +469,11 @@ function stateTone(item: LiveSessionItem): string {
 
 .row-when {
   font-size: 12px;
-  /* 开播时刻不被标题挤掉：标题长时省略标题（有悬停全文），
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* 开播时刻不被挤掉：当标题位时标题的长内容靠行宽裁剪，
      时刻是列表里的定位信息，裁掉就读不到了 */
   flex-shrink: 0;
 }
@@ -482,13 +504,13 @@ function stateTone(item: LiveSessionItem): string {
   color: var(--text-secondary);
 }
 
-/* 摘要是行的正文：两行截断；没有概览给占位色 */
+/* 摘要是行的正文：单行省略（行高预算给了标题与时刻）；没有概览给占位色 */
 .row-overview {
   min-width: 0;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  flex: 1;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12px;
   line-height: 1.5;
   color: var(--text-secondary);

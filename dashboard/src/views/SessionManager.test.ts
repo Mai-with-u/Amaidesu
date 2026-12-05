@@ -8,7 +8,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryHistory, createRouter, type Router } from 'vue-router';
-import { ElButton, ElCheckbox, ElDrawer, ElInput, ElSkeleton, ElTooltip } from 'element-plus';
+import { ElButton, ElCheckbox, ElInput, ElSkeleton, ElTooltip } from 'element-plus';
 import SessionManager from './SessionManager.vue';
 import type { LiveSessionItem, SessionRecordResponse } from '@/types';
 
@@ -42,7 +42,6 @@ function sessionItem(partial: Partial<LiveSessionItem>): LiveSessionItem {
     source: 'manual',
     kind: 'live',
     title: null,
-    is_default_title: false,
     notes: null,
     room_id: 'room',
     platform: 'bilibili',
@@ -86,6 +85,28 @@ function recordResponse(item: LiveSessionItem): { data: SessionRecordResponse } 
 
 const wrappers: VueWrapper[] = [];
 let router: Router;
+
+/**
+ * 把日期块的日历翻到目标月份：日历默认落在挂载时的当前月，而测试桩里的按日桶
+ * 固定在 2026-12，与跑测试那天的真实日期无关。‹ › 按钮翻月，› 在当前月被禁用。
+ */
+async function navigateCalendarTo(
+  wrapper: VueWrapper,
+  target: string,
+  maxSteps = 48,
+): Promise<void> {
+  for (let step = 0; step < maxSteps; step += 1) {
+    const label = wrapper.find('.cal-month').text();
+    if (label === target) return;
+    const goPrev = label > target;
+    await wrapper
+      .find(goPrev ? '[aria-label="上一个月"]' : '[aria-label="下一个月"]')
+      .trigger('click');
+  }
+  throw new Error(
+    `日历没能在 ${maxSteps} 步内翻到「${target}」（当前：${wrapper.find('.cal-month').text()}）`,
+  );
+}
 
 /**
  * 声明测试视口是宽屏还是窄屏：happy-dom 的 matchMedia 恒按它自己的窄视口回答，
@@ -170,7 +191,6 @@ async function mountPage(initialPath: string): Promise<VueWrapper> {
       components: {
         ElButton,
         ElCheckbox,
-        ElDrawer,
         ElInput,
         ElSkeleton,
         ElTooltip,
@@ -287,9 +307,10 @@ describe('SessionManager 页面', () => {
     expect(text).toContain('重新整理');
   });
 
-  it('需处理条：没有待处理时显示空态文案', async () => {
+  it('需处理条：没有待处理时整条不渲染（加载与空态都不出"没有"的结论）', async () => {
     const wrapper = await mountPage('/sessions');
-    expect(wrapper.text()).toContain('没有需要你处理的场次');
+    expect(wrapper.find('.attention-bar').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('需要你处理');
   });
 
   it('"标记已审"在本页不出现', async () => {
@@ -343,18 +364,25 @@ describe('SessionManager 页面', () => {
       expect(row.text()).not.toContain('没有概览');
     });
 
-    it('列表行：有备注时显示备注并带备注标，不显示概要', async () => {
-      const wrapper = await mountSingleSession({ notes: '手写备注一句' });
-      const row = wrapper.find('.session-list-panel .session-row');
-      expect(row.text()).toContain('手写备注一句');
-      expect(row.find('.meta-chip').text()).toBe('备注');
-      expect(row.text()).not.toContain('12月1日开播的一场。');
+    it('列表行：有备注时显示备注并带备注标（标只在有标题的行出现），不显示概要', async () => {
+      const titled = await mountSingleSession({ title: '周年场', notes: '手写备注一句' });
+      const titledRow = titled.find('.session-list-panel .session-row');
+      expect(titledRow.text()).toContain('手写备注一句');
+      expect(titledRow.find('.meta-chip').text()).toBe('备注');
+      expect(titledRow.text()).not.toContain('12月1日开播的一场。');
+
+      // 无标题的行第二行只有概要（备注优先），时刻只在首行出现一次，不带备注标
+      const untitled = await mountSingleSession({ notes: '手写备注一句' });
+      const untitledRow = untitled.find('.session-list-panel .session-row');
+      expect(untitledRow.text()).toContain('手写备注一句');
+      expect(untitledRow.find('.meta-chip').exists()).toBe(false);
+      expect(untitledRow.text()).not.toContain('12月1日开播的一场。');
+      expect(untitledRow.text().match(/20:10/g)).toHaveLength(1);
     });
 
     it('列表行：默认时间标题的场次开播时刻只出现一次，没有概览时显示"没有概览"', async () => {
       const wrapper = await mountSingleSession({
-        title: '2026-12-01 周二 20:10',
-        is_default_title: true,
+        title: null,
         overview: null,
       });
       const row = wrapper.find('.session-list-panel .session-row');
@@ -384,12 +412,43 @@ describe('SessionManager 页面', () => {
     });
   });
 
-  it('投入统计：页头按钮打开抽屉，里面是未筛选汇总与按日热力图', async () => {
+  it('日期块：默认日历视图显示月历与统计行；投入统计抽屉已退役', async () => {
     const wrapper = await mountPage('/sessions');
-    expect(document.body.textContent).not.toContain('按开播日');
-    await wrapper.find('[data-test="open-stats"]').trigger('click');
+    expect(wrapper.find('.session-date-panel').exists()).toBe(true);
+    expect(wrapper.find('.cal-grid').exists()).toBe(true);
+    // 统计行来自未筛选汇总
+    expect(wrapper.find('.date-stats').text()).toContain('2 场');
+    expect(wrapper.find('.date-stats').text()).toContain('正式 2');
+    // 抽屉形态的入口与热力图默认都不在
+    expect(wrapper.find('[data-test="open-stats"]').exists()).toBe(false);
+    expect(wrapper.find('.heat-grid').exists()).toBe(false);
+  });
+
+  it('日期块：点有场次的日历格子按那天筛清单，格子进入选中态；再点一次取消', async () => {
+    const wrapper = await mountPage('/sessions');
+    await navigateCalendarTo(wrapper, '2026 年 12 月');
+    const cell = wrapper.find('.cal-cell.is-clickable');
+    expect(cell.exists()).toBe(true);
+    await cell.trigger('click');
     await flushPromises();
-    expect(document.body.textContent).toContain('总时长');
-    expect(document.body.textContent).toContain('按开播日');
+    // 按当天筛：区间起点 = 那天零点（本地时区）
+    expect(api.liveSessionsApi.list).toHaveBeenCalledWith(
+      expect.objectContaining({
+        started_after_ms: new Date(2026, 11, 1).getTime(),
+        started_before_ms: new Date(2026, 11, 1).getTime() + 86_400_000 - 1,
+      }),
+    );
+    expect(wrapper.find('.cal-cell.is-selected').exists()).toBe(true);
+
+    await wrapper.find('.cal-cell.is-selected').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('.cal-cell.is-selected').exists()).toBe(false);
+  });
+
+  it('日期块：热力图页签显示按周网格，格子在日历视图下不出现', async () => {
+    const wrapper = await mountPage('/sessions');
+    await wrapper.findAll('.date-tab')[1]!.trigger('click');
+    expect(wrapper.find('.heat-grid').exists()).toBe(true);
+    expect(wrapper.find('.cal-grid').exists()).toBe(false);
   });
 });

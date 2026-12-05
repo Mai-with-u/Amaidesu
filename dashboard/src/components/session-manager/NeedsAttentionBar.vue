@@ -3,20 +3,13 @@
 
   只显示、转发动作，不做判定——哪些场次需要处理由后端的
   state=needs_attention 清单给（retries_exhausted / residual 两类）。
+  空态与加载态不渲染这个条子（页面层按条目有无挂载）；加载期间左栏清单头
+  的"需处理 …"筛选片已在承担"还在看、不下结论"的职责。
 -->
 <template>
-  <section
-    class="attention-bar"
-    :class="{ 'is-empty': items.length === 0 }"
-    :aria-label="items.length ? '需要你处理的场次' : loading ? '正在加载' : '没有需要处理的场次'"
-  >
+  <section class="attention-bar" aria-label="需要你处理的场次">
     <div class="attention-head">
-      <span v-if="items.length" class="attention-title"> {{ titleText }} 场需要你处理 </span>
-      <!-- 数据没回来之前不下"没有"的结论，只说明还在看 -->
-      <span v-else-if="loading" class="attention-title is-empty-text">
-        正在查看有没有需要处理的场次…
-      </span>
-      <span v-else class="attention-title is-empty-text">没有需要你处理的场次</span>
+      <span class="attention-title"> {{ titleText }} 场需要你处理 </span>
     </div>
     <ul v-if="items.length" class="attention-list">
       <li v-for="item in items" :key="item.live_session_id" class="attention-row">
@@ -60,8 +53,6 @@ import type { LiveSessionItem } from '@/types';
 const props = defineProps<{
   /** 需处理的场次（state=needs_attention 清单） */
   items: LiveSessionItem[];
-  /** 首次取数还没回来：为真且清单为空时显示"正在查看"而不是"没有" */
-  loading: boolean;
   /** 当前时刻（页面注入的共享时钟，毫秒）：进行中场次的"已播"随时钟走 */
   nowMs: number;
 }>();
@@ -100,11 +91,6 @@ function durationLabel(item: LiveSessionItem): string | null {
   background: var(--color-danger-bg);
 }
 
-.attention-bar.is-empty {
-  border-color: var(--border-color-light);
-  background: var(--bg-card);
-}
-
 .attention-head {
   margin-bottom: 2px;
 }
@@ -113,11 +99,6 @@ function durationLabel(item: LiveSessionItem): string | null {
   font-size: 13px;
   font-weight: 650;
   color: var(--color-danger);
-}
-
-.attention-bar.is-empty .attention-title {
-  color: var(--text-secondary);
-  font-weight: 500;
 }
 
 .attention-list {

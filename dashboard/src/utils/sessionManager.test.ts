@@ -11,6 +11,7 @@ import {
   SESSION_SOURCE_OPTIONS,
   WEEKDAY_NAMES_CN,
   buildHeatmapFromDays,
+  buildMonthGrid,
   dayStart,
   heatmapLevel,
   kindLabel,
@@ -27,7 +28,6 @@ function item(partial: Partial<LiveSessionItem>): LiveSessionItem {
     source: 'manual',
     kind: 'live',
     title: null,
-    is_default_title: false,
     notes: null,
     room_id: 'room',
     platform: 'bilibili',
@@ -189,11 +189,63 @@ describe('buildHeatmapFromDays', () => {
 });
 
 describe('heatmapLevel', () => {
-  it('没播是 0，场次越多档位越高（4 场封顶）', () => {
+  it('没播是 0，按当天总时长分四档（<1h / 1–2h / 2–3h / ≥3h）', () => {
     expect(heatmapLevel(null)).toBe(0);
     expect(heatmapLevel({ date: '2026-11-11', count: 0, durationMs: 0 })).toBe(0);
-    expect(heatmapLevel({ date: '2026-11-11', count: 1, durationMs: 0 })).toBe(1);
-    expect(heatmapLevel({ date: '2026-11-11', count: 3, durationMs: 0 })).toBe(3);
-    expect(heatmapLevel({ date: '2026-11-11', count: 9, durationMs: 0 })).toBe(4);
+    expect(heatmapLevel({ date: '2026-11-11', count: 1, durationMs: 0.5 * 3_600_000 })).toBe(1);
+    expect(heatmapLevel({ date: '2026-11-11', count: 1, durationMs: 1 * 3_600_000 })).toBe(2);
+    expect(heatmapLevel({ date: '2026-11-11', count: 1, durationMs: 2 * 3_600_000 })).toBe(3);
+    expect(heatmapLevel({ date: '2026-11-11', count: 1, durationMs: 3 * 3_600_000 })).toBe(4);
+    expect(heatmapLevel({ date: '2026-11-11', count: 5, durationMs: 9 * 3_600_000 })).toBe(4);
+  });
+});
+
+describe('buildMonthGrid', () => {
+  const now = new Date(2026, 11, 5, 12, 0).getTime(); // 2026-12-05（周六）
+
+  it('按自然周排成行、周一起始；只画当月的日子，其余留空', () => {
+    const grid = buildMonthGrid([], 2026, 12, now);
+    // 2026-12-01 是周二 → 首行周一（11-30）留空，12-01 在第二格
+    expect(grid[0].days[0]).toBeNull();
+    expect(grid[0].days[1]?.dayOfMonth).toBe(1);
+    expect(grid[0].days[1]?.date).toBe('2026-12-01');
+    // 12-31 是周四 → 末行只画到周四，周五到周日留空
+    const lastWeek = grid[grid.length - 1];
+    expect(lastWeek.days[3]?.dayOfMonth).toBe(31);
+    expect(lastWeek.days[4]).toBeNull();
+  });
+
+  it('按日桶填当天的场次数与时长；没有场次的天 count 为 0 但格子照画', () => {
+    const grid = buildMonthGrid(
+      [
+        { date: '2026-12-01', count: 2, durationMs: 7_200_000 },
+        { date: '2026-12-03', count: 1, durationMs: 3_600_000 },
+      ],
+      2026,
+      12,
+      now,
+    );
+    expect(grid[0].days[1]?.count).toBe(2);
+    expect(grid[0].days[1]?.durationMs).toBe(7_200_000);
+    expect(grid[0].days[2]?.count).toBe(0);
+    // 桶里的其他月份（11 月）不影响 12 月的格子
+    const withOtherMonth = buildMonthGrid(
+      [{ date: '2026-11-20', count: 1, durationMs: 1 }],
+      2026,
+      12,
+      now,
+    );
+    expect(
+      withOtherMonth.flatMap(week => week.days).every(cell => cell === null || cell.count === 0),
+    ).toBe(true);
+  });
+
+  it('今天（nowMs 落在的那天）标 isToday，别的月份翻页时不标', () => {
+    const grid = buildMonthGrid([], 2026, 12, now);
+    const todayCell = grid.flatMap(week => week.days).find(cell => cell?.isToday);
+    expect(todayCell?.date).toBe('2026-12-05');
+
+    const otherMonth = buildMonthGrid([], 2026, 11, now);
+    expect(otherMonth.flatMap(week => week.days).some(cell => cell?.isToday)).toBe(false);
   });
 });

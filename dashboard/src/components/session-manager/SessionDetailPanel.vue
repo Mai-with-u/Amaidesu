@@ -1,11 +1,10 @@
 <!--
   场次管理页右栏：一场的完整详情。
 
-  分区自上而下：类型与来源 → 时刻行 → 状态标签 → 这场发生了什么（备注优先，
-  有备注时带"备注"小标、概览不显示；否则概览全文）
-  → 这场留下了什么（事实计数）→ 下播之后（时间线）→ 接着做（跳转）→ 标题与
-  备注就地编辑 → 更多与删除。状态词来自后端的 state 字段（utils 的纯映射），
-  这里不做任何判定。
+  分区自上而下：头部（标题/时刻/状态）→ 接着做（跳转）→ 主体四块（宽屏两栏：
+  左=这场发生了什么+备注，右=这场留下了什么+下播之后；窄屏回落单栏，顺序
+  概览、备注、计数、时间线）→ 更多与删除。状态词来自后端的 state 字段
+  （utils 的纯映射），这里不做任何判定。
 -->
 <template>
   <section class="session-detail-panel" aria-label="场次详情">
@@ -67,7 +66,8 @@
       <!-- 接着做：放在头部正下方，概要再长也不会把出口顶出首屏 -->
       <div class="detail-block">
         <div class="next-links">
-          <router-link class="next-link" :to="reviewLink">去复盘</router-link>
+          <!-- 去复盘是最常用的出口，保持主色；其余次要色、悬停转主色 -->
+          <router-link class="next-link is-primary" :to="reviewLink">去复盘</router-link>
           <router-link class="next-link" :to="clipsLink">去切片</router-link>
           <router-link class="next-link" :to="replayLink">去回看</router-link>
           <!-- 彩排场不整理、没有档案，这个出口不给 -->
@@ -78,103 +78,132 @@
         </div>
       </div>
 
-      <!-- 这场发生了什么：备注优先，来自备注时带小标，此时概览不显示 -->
-      <div class="detail-block">
-        <div class="overview-head">
-          <h2 class="block-title">这场发生了什么</h2>
-          <el-button
-            v-if="canRegenerateOverview && item"
-            size="small"
-            link
-            type="primary"
-            :loading="regenerating"
-            @click="emit('regenerateOverview', item)"
-          >
-            重新生成
-          </el-button>
-        </div>
-        <p v-if="summary.text" class="overview-text">
-          <span v-if="summary.fromNotes" class="meta-chip">备注</span>
-          {{ summary.text }}
-        </p>
-        <p v-else class="overview-text is-none">没有概览</p>
-      </div>
+      <!-- 主体四块：宽屏两栏（左=内容与备注，右=产物与时间线），窄屏回落单栏 -->
+      <div class="detail-body">
+        <div class="detail-col">
+          <!-- 这场发生了什么：备注优先，来自备注时带小标，此时概览不显示 -->
+          <div class="detail-block">
+            <div class="overview-head">
+              <h2 class="block-title">这场发生了什么</h2>
+              <el-button
+                v-if="canRegenerateOverview && item"
+                size="small"
+                link
+                type="primary"
+                :loading="regenerating"
+                @click="emit('regenerateOverview', item)"
+              >
+                重新生成
+              </el-button>
+            </div>
+            <p v-if="summary.text" class="overview-text">
+              <span v-if="summary.fromNotes" class="meta-chip">备注</span>
+              {{ summary.text }}
+            </p>
+            <p v-else class="overview-text is-none">没有概览</p>
+          </div>
 
-      <!-- 这场留下了什么 -->
-      <div class="detail-block">
-        <h2 class="block-title">这场留下了什么</h2>
-        <div class="counts-grid">
-          <span class="count-chip"
-            >弹幕 <b class="mono">{{ formatNumber(record.counts.danmaku) }}</b></span
-          >
-          <span class="count-chip"
-            >台词 <b class="mono">{{ formatNumber(record.counts.speech) }}</b></span
-          >
-          <span class="count-chip"
-            >礼物 <b class="mono">{{ formatNumber(record.counts.gift) }}</b></span
-          >
-          <span class="count-chip"
-            >SC <b class="mono">{{ formatNumber(record.counts.super_chat) }}</b></span
-          >
-          <span v-if="record.counts.gift_total_cny != null" class="count-chip">
-            金额 <b class="mono">¥{{ record.counts.gift_total_cny.toFixed(2) }}</b>
-          </span>
-          <span class="count-chip"
-            >切片段 <b class="mono">{{ formatNumber(record.counts.clip_segments) }}</b></span
-          >
-          <span class="count-chip"
-            >场次档案 <b class="mono">{{ formatNumber(record.counts.archive_lines) }} 行</b></span
-          >
-          <span class="count-chip"
-            >承诺 <b class="mono">{{ formatNumber(record.counts.commitments) }} 条</b></span
-          >
-          <span class="count-chip"
-            >模型调用 <b class="mono">{{ formatNumber(record.counts.llm_calls) }} 次</b></span
-          >
-          <span class="count-chip"
-            >花费 <b class="mono">¥{{ record.counts.llm_cost.toFixed(2) }}</b></span
-          >
-          <!-- 失败笔数只在有失败时出现：零失败是常态，常显只会变成噪音 -->
-          <span v-if="record.counts.llm_failed > 0" class="count-chip">
-            请求失败 <b class="mono">{{ formatNumber(record.counts.llm_failed) }} 笔</b>
-          </span>
-        </div>
-      </div>
-
-      <!-- 下播之后 -->
-      <div v-if="timelineSteps.length" class="detail-block">
-        <h2 class="block-title">下播之后</h2>
-        <div class="timeline">
-          <div v-for="step in timelineSteps" :key="step.label" class="timeline-step">
-            <span class="timeline-label">{{ step.label }}</span>
-            <span class="mono timeline-time">{{ step.time }}</span>
+          <!-- 备注就地编辑 -->
+          <div class="detail-block">
+            <h2 class="block-title">备注</h2>
+            <template v-if="notesEditing">
+              <el-input
+                v-model="notesDraft"
+                type="textarea"
+                :rows="4"
+                placeholder="写给自己看的。留空就是没有备注。"
+                aria-label="编辑备注"
+              />
+              <div class="notes-actions">
+                <el-button size="small" @click="notesEditing = false">取消</el-button>
+                <el-button size="small" type="primary" @click="submitNotes">保存</el-button>
+              </div>
+            </template>
+            <template v-else>
+              <p v-if="record.item.notes" class="notes-text">{{ record.item.notes }}</p>
+              <p v-else class="notes-text is-none">没有备注</p>
+              <el-button size="small" link class="notes-btn" @click="startNotesEdit"
+                >写备注</el-button
+              >
+            </template>
           </div>
         </div>
-      </div>
 
-      <!-- 备注就地编辑 -->
-      <div class="detail-block">
-        <h2 class="block-title">备注</h2>
-        <template v-if="notesEditing">
-          <el-input
-            v-model="notesDraft"
-            type="textarea"
-            :rows="4"
-            placeholder="写给自己看的。留空就是没有备注。"
-            aria-label="编辑备注"
-          />
-          <div class="notes-actions">
-            <el-button size="small" @click="notesEditing = false">取消</el-button>
-            <el-button size="small" type="primary" @click="submitNotes">保存</el-button>
+        <div class="detail-col">
+          <!-- 这场留下了什么：按观众/产物/模型三组归堆，值为 0 的数字弱化不隐藏 -->
+          <div class="detail-block">
+            <h2 class="block-title">这场留下了什么</h2>
+            <div class="counts-groups">
+              <div class="count-group">
+                <span class="count-group-label">观众</span>
+                <div class="counts-grid">
+                  <span class="count-chip" :class="{ 'is-zero': record.counts.danmaku === 0 }"
+                    >弹幕 <b class="mono">{{ formatNumber(record.counts.danmaku) }}</b></span
+                  >
+                  <span class="count-chip" :class="{ 'is-zero': record.counts.speech === 0 }"
+                    >台词 <b class="mono">{{ formatNumber(record.counts.speech) }}</b></span
+                  >
+                  <span class="count-chip" :class="{ 'is-zero': record.counts.gift === 0 }"
+                    >礼物 <b class="mono">{{ formatNumber(record.counts.gift) }}</b></span
+                  >
+                  <span class="count-chip" :class="{ 'is-zero': record.counts.super_chat === 0 }"
+                    >SC <b class="mono">{{ formatNumber(record.counts.super_chat) }}</b></span
+                  >
+                  <span
+                    v-if="record.counts.gift_total_cny != null"
+                    class="count-chip"
+                    :class="{ 'is-zero': record.counts.gift_total_cny === 0 }"
+                  >
+                    金额 <b class="mono">¥{{ record.counts.gift_total_cny.toFixed(2) }}</b>
+                  </span>
+                </div>
+              </div>
+              <div class="count-group">
+                <span class="count-group-label">产物</span>
+                <div class="counts-grid">
+                  <span class="count-chip" :class="{ 'is-zero': record.counts.clip_segments === 0 }"
+                    >切片段
+                    <b class="mono">{{ formatNumber(record.counts.clip_segments) }}</b></span
+                  >
+                  <span class="count-chip" :class="{ 'is-zero': record.counts.archive_lines === 0 }"
+                    >场次档案
+                    <b class="mono">{{ formatNumber(record.counts.archive_lines) }} 行</b></span
+                  >
+                  <span class="count-chip" :class="{ 'is-zero': record.counts.commitments === 0 }"
+                    >承诺 <b class="mono">{{ formatNumber(record.counts.commitments) }} 条</b></span
+                  >
+                </div>
+              </div>
+              <div class="count-group">
+                <span class="count-group-label">模型</span>
+                <div class="counts-grid">
+                  <span class="count-chip" :class="{ 'is-zero': record.counts.llm_calls === 0 }"
+                    >模型调用
+                    <b class="mono">{{ formatNumber(record.counts.llm_calls) }} 次</b></span
+                  >
+                  <span class="count-chip" :class="{ 'is-zero': record.counts.llm_cost === 0 }"
+                    >花费 <b class="mono">¥{{ record.counts.llm_cost.toFixed(2) }}</b></span
+                  >
+                  <!-- 失败笔数只在有失败时出现：零失败是常态，常显只会变成噪音 -->
+                  <span v-if="record.counts.llm_failed > 0" class="count-chip">
+                    请求失败 <b class="mono">{{ formatNumber(record.counts.llm_failed) }} 笔</b>
+                  </span>
+                </div>
+              </div>
+            </div>
           </div>
-        </template>
-        <template v-else>
-          <p v-if="record.item.notes" class="notes-text">{{ record.item.notes }}</p>
-          <p v-else class="notes-text is-none">没有备注</p>
-          <el-button size="small" link class="notes-btn" @click="startNotesEdit"
-            >写备注</el-button
-          >
-        </template>
+
+          <!-- 下播之后 -->
+          <div v-if="timelineSteps.length" class="detail-block">
+            <h2 class="block-title">下播之后</h2>
+            <div class="timeline">
+              <div v-for="step in timelineSteps" :key="step.label" class="timeline-step">
+                <span class="timeline-label">{{ step.label }}</span>
+                <span class="mono timeline-time">{{ step.time }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- 更多与删除 -->
@@ -239,12 +268,8 @@ const item = computed(() => props.record?.item ?? null);
 /** 重新生成入口只给已下播的场次（进行中的素材还没长全，下播收尾时会自动生成） */
 const canRegenerateOverview = computed(() => item.value != null && item.value.state !== 'active');
 
-/** 有内容标题：标题非空，且不是开播时刻的默认名（默认名只是日期的另一种写法，不当标题显示；判定由后端随数据下发） */
-const isNamed = computed(() => {
-  const target = item.value;
-  if (!target) return false;
-  return Boolean(target.title) && !target.is_default_title;
-});
+/** 有内容标题：标题非空即算（开播默认时间名后端已置空，不会出现在 title 里） */
+const isNamed = computed(() => item.value?.title != null && item.value.title !== '');
 
 /** "这场发生了什么"块的取值：备注优先，空白备注视同没有备注 */
 const summary = computed(() => {
@@ -520,6 +545,43 @@ watch(
   color: var(--text-placeholder);
 }
 
+/* 主体四块的容器：窄屏单栏；≥1400px 视口两栏（左列正文、右列产物） */
+.detail-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+.detail-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+@media (min-width: 1400px) {
+  .detail-body {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.counts-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.count-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.count-group-label {
+  font-size: 11px;
+  color: var(--text-placeholder);
+}
+
 .counts-grid {
   display: flex;
   flex-wrap: wrap;
@@ -536,6 +598,12 @@ watch(
   margin-left: 2px;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+/* 值为 0 的数字弱化成占位色（不隐藏：0 与"没统计"是两回事） */
+.count-chip.is-zero,
+.count-chip.is-zero b {
+  color: var(--text-placeholder);
 }
 
 .timeline {
@@ -568,8 +636,14 @@ watch(
 
 .next-link {
   font-size: 13px;
-  color: var(--color-primary);
+  color: var(--text-secondary);
   text-decoration: none;
+}
+
+/* 去复盘是最常用的出口，保持主色；其余悬停转主色 */
+.next-link.is-primary,
+.next-link:hover {
+  color: var(--color-primary);
 }
 
 .next-link:hover {

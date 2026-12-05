@@ -27,18 +27,14 @@ export function matchSessionFilter(
   if (filter === 'matched' && item.file_count === 0) return false;
   const trimmed = query.trim().toLowerCase();
   if (!trimmed) return true;
-  return [item.title, item.overview ?? '', item.notes ?? '', extraText].some(text =>
+  return [item.title ?? '', item.overview ?? '', item.notes ?? '', extraText].some(text =>
     contains(text, trimmed),
   );
 }
 
-/**
- * 场次列表副行的标题段：标题非默认时间名才显示（是否默认由后端判定、随
- * ``is_default_title`` 下发——本地按"含日期"猜会把模型生成但碰巧含日期的
- * 标题误当默认名，与场次管理页显示不一致）。
- */
-export function sessionSubTitle(item: Pick<ClippedSessionItem, 'title' | 'is_default_title'>): string {
-  return item.title && !item.is_default_title ? item.title : '';
+/** 场次列表副行的标题段：有真标题才显示（开播默认时间名后端已置空，不会出现在 title 里）。 */
+export function sessionSubTitle(item: Pick<ClippedSessionItem, 'title'>): string {
+  return item.title ?? '';
 }
 
 /** 匹配弹窗条目的文件名是否命中筛选关键字（大小写不敏感；空关键字恒匹配） */

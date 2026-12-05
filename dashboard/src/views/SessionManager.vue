@@ -14,17 +14,16 @@
           clearable
           aria-label="搜索概要、备注或标题"
         />
-        <el-button data-test="open-stats" @click="statsOpen = true">投入统计</el-button>
         <el-button class="refresh-button" :loading="list.loading.value" @click="refresh"
           >刷新</el-button
         >
       </div>
     </header>
 
-    <!-- 需要你处理：置顶一条，平时为空 -->
+    <!-- 需要你处理：置顶一条，没有需处理场次时不渲染（加载期由筛选片的"…"承担） -->
     <NeedsAttentionBar
+      v-if="list.attentionItems.value.length"
       :items="list.attentionItems.value"
-      :loading="!initialLoaded"
       :now-ms="nowTick"
       @resettle="item => detail.resettle(item)"
       @discard="item => detail.discardResidual(item)"
@@ -33,34 +32,42 @@
 
     <!-- 两栏：左列表右详情；窄屏（<1180px）选中后详情替换列表 -->
     <div class="sessions-columns" :class="{ 'is-narrow': isNarrow }">
-      <SessionListPanel
-        v-show="!isNarrow || detail.selectedId.value == null"
-        class="col-list"
-        :items="list.items.value"
-        :total="list.total.value"
-        :loading="list.loading.value"
-        :has-more="list.hasMore.value"
-        :selected-id="detail.selectedId.value"
-        :selected-ids="list.selectedIds.value"
-        :loaded="initialLoaded"
-        :attention-total="list.attentionTotal.value"
-        :all-total="list.summary.value.count"
-        :rehearsal-count="list.summary.value.kindCounts.rehearsal"
-        :state-filter="list.stateFilter.value"
-        :kind-filter="list.kindFilter.value"
-        :months="months"
-        :max-settle-attempts="list.maxSettleAttempts.value"
-        :now-ms="nowTick"
-        @select="id => detail.select(id)"
-        @toggle="id => list.toggleSelection(id)"
-        @load-more="() => list.loadMore()"
-        @clear-selection="() => list.clearSelection()"
-        @set-state-filter="value => (list.stateFilter.value = value)"
-        @set-kind-filter="value => (list.kindFilter.value = value)"
-        @batch-set-kind="kind => runBatch(detail.batchSetKind(list.selectedIds.value, kind))"
-        @batch-export="downloadExport"
-        @batch-delete="() => runBatch(detail.batchDelete(list.selectedIds.value))"
-      />
+      <div v-show="!isNarrow || detail.selectedId.value == null" class="col-list">
+        <SessionDatePanel
+          :daily-buckets="list.dailyBuckets.value"
+          :summary="list.summary.value"
+          :now-ms="nowTick"
+          :selected-date="selectedDate"
+          @pick-day="pickHeatmapDay"
+        />
+        <SessionListPanel
+          class="list-panel"
+          :items="list.items.value"
+          :total="list.total.value"
+          :loading="list.loading.value"
+          :has-more="list.hasMore.value"
+          :selected-id="detail.selectedId.value"
+          :selected-ids="list.selectedIds.value"
+          :loaded="initialLoaded"
+          :attention-total="list.attentionTotal.value"
+          :all-total="list.summary.value.count"
+          :rehearsal-count="list.summary.value.kindCounts.rehearsal"
+          :state-filter="list.stateFilter.value"
+          :kind-filter="list.kindFilter.value"
+          :months="months"
+          :max-settle-attempts="list.maxSettleAttempts.value"
+          :now-ms="nowTick"
+          @select="id => detail.select(id)"
+          @toggle="id => list.toggleSelection(id)"
+          @load-more="() => list.loadMore()"
+          @clear-selection="() => list.clearSelection()"
+          @set-state-filter="value => (list.stateFilter.value = value)"
+          @set-kind-filter="value => (list.kindFilter.value = value)"
+          @batch-set-kind="kind => runBatch(detail.batchSetKind(list.selectedIds.value, kind))"
+          @batch-export="downloadExport"
+          @batch-delete="() => runBatch(detail.batchDelete(list.selectedIds.value))"
+        />
+      </div>
       <SessionDetailPanel
         v-show="!isNarrow || detail.selectedId.value != null"
         class="col-detail"
@@ -79,15 +86,6 @@
         @back="backToList"
       />
     </div>
-
-    <!-- 投入统计：页头按钮打开的抽屉（默认不占页面位置） -->
-    <InvestmentStats
-      v-model="statsOpen"
-      :summary="list.summary.value"
-      :daily-buckets="list.dailyBuckets.value"
-      :now-ms="nowTick"
-      @pick-day="pickHeatmapDay"
-    />
   </div>
 </template>
 
@@ -110,18 +108,17 @@ import NeedsAttentionBar from '@/components/session-manager/NeedsAttentionBar.vu
 import SessionListPanel, {
   type SessionMonth,
 } from '@/components/session-manager/SessionListPanel.vue';
+import SessionDatePanel from '@/components/session-manager/SessionDatePanel.vue';
 import SessionDetailPanel from '@/components/session-manager/SessionDetailPanel.vue';
-import InvestmentStats from '@/components/session-manager/InvestmentStats.vue';
 import { useSessionList } from '@/composables/session-manager/useSessionList';
 import { useSessionDetail } from '@/composables/session-manager/useSessionDetail';
 import { useNowTick } from '@/composables/useNowTick';
+import { formatDateYMD } from '@/utils/format';
 import { dayStart } from '@/utils/sessionManager';
 
 const route = useRoute();
 const router = useRouter();
 const nowTick = useNowTick();
-/** "投入统计"抽屉的开合 */
-const statsOpen = ref(false);
 
 const list = useSessionList();
 const detail = useSessionDetail({
@@ -236,6 +233,16 @@ function pickHeatmapDay(date: string): void {
   list.dateRange.value = isPicked ? null : [new Date(startOfDayMs), new Date(startOfDayMs)];
 }
 
+/** 当天筛中的日期串（yyyy-MM-DD）；跨天区间或没有按天筛时为 null（日历不高亮） */
+const selectedDate = computed<string | null>(() => {
+  const current = list.dateRange.value;
+  if (!current || current.length !== 2) return null;
+  const from = startOfDay(current[0]);
+  const to = startOfDay(current[1]);
+  if (from !== to) return null;
+  return formatDateYMD(from);
+});
+
 // -------------------- 导出 --------------------
 
 /** 导出所选（勾选优先，否则当前选中那场）：地址由导出端点拼，浏览器接管下载 */
@@ -296,15 +303,24 @@ function downloadExport(): void {
   align-items: start;
 }
 
-/* 两栏占满视口剩余高度：扣掉壳的头尾留白、页头、顶部"需要你处理"条与间距
-   （置顶条有一两场时正好；场数更多时页面整体可滚，不挤压清单） */
+/* 两栏占满视口剩余高度：扣掉壳的头尾留白、页头与间距（空态条不渲染；
+   有需处理条时页面整体可滚，不挤压清单） */
 .col-list {
-  height: calc(100vh - 308px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  height: calc(100vh - 260px);
   min-height: 360px;
 }
 
+/* 清单吸收日期块之下的剩余高度，内部自己滚动 */
+.list-panel {
+  flex: 1;
+  min-height: 0;
+}
+
 .col-detail {
-  max-height: calc(100vh - 308px);
+  max-height: calc(100vh - 260px);
 }
 
 @media (max-width: 1179px) {

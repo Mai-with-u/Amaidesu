@@ -51,13 +51,13 @@ export function useLiveSessions() {
     return `场次 #${item.live_session_id}`;
   }
 
-  /** 场次卡时间标签：标题正好是默认时间时不重复开始时刻（卡标题已含它），其余情况写完整起止 */
+  /** 场次卡时间标签：未命名（含被置空的默认时间名）时不重复开始时刻（卡标题已含它），其余情况写完整起止 */
   function sessionTimeLabel(item: LiveSessionItem): string {
     const startClock = clockLabel(item.started_at_ms);
     if (item.ended_at_ms == null) return `${startClock} 起`;
     const sameDay =
       new Date(item.ended_at_ms).toDateString() === new Date(item.started_at_ms).toDateString();
-    if (sameDay && !item.is_default_title) {
+    if (sameDay && item.title) {
       return `${startClock} – ${clockLabel(item.ended_at_ms)}`;
     }
     if (sameDay) return `– ${clockLabel(item.ended_at_ms)}`;

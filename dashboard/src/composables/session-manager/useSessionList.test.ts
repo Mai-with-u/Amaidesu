@@ -35,7 +35,6 @@ function sessionItem(partial: Partial<LiveSessionItem> = {}): LiveSessionItem {
     source: 'manual',
     kind: 'live',
     title: null,
-    is_default_title: false,
     notes: null,
     room_id: 'room',
     platform: 'bilibili',

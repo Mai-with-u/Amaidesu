@@ -73,9 +73,8 @@ export interface ClippedSessionItem {
   live_session_id: number;
   started_at_ms: number;
   ended_at_ms: number | null;
-  title: string;
-  /** 标题是否正好是开播时刻的默认时间名（后端判定，随数据下发） */
-  is_default_title: boolean;
+  /** 场次标题；未命名为 null，开播默认时间名不会出现在接口里 */
+  title: string | null;
   /** 模型写的这场概览；null 即还没生成 */
   overview: string | null;
   /** 运营者手写的场次备注；null 即没写 */

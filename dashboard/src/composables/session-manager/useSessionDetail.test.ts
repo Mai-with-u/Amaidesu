@@ -55,7 +55,6 @@ function sessionItem(partial: Partial<LiveSessionItem> = {}): LiveSessionItem {
     source: 'manual',
     kind: 'live',
     title: '周五场',
-    is_default_title: false,
     notes: null,
     room_id: 'room',
     platform: 'bilibili',

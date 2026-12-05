@@ -1136,9 +1136,8 @@ export interface LiveSessionItem {
   /** 场次来源：manual=手动 / replay=模拟器回放 / generate=模拟器生成 / legacy=历史遗留 */
   source: string;
   kind: SessionKind;
+  /** 场次标题；未命名为 null，开播默认时间名不会出现在接口里 */
   title: string | null;
-  /** 标题是否正好是开播时刻的默认时间名（后端判定，随数据下发） */
-  is_default_title: boolean;
   /** 运营者手写的场次备注（自由文本） */
   notes: string | null;
   room_id: string;
