@@ -65,6 +65,23 @@ def test_config_schema_and_infra_section_order() -> None:
     assert "maigo_sync" in field_names
 
 
+def test_group_channel_roster_defaults_empty_and_rejects_duplicates() -> None:
+    """未登记频道时名录为空；别名重复或留空必须当场拒收，否则直播端无从判断该发哪个频道。"""
+    cfg = MaiGOSyncConfigSchema()
+    assert cfg.channels == []
+
+    with pytest.raises(ValueError, match="重复"):
+        MaiGOSyncConfigSchema(
+            channels=[
+                {"id": "dev", "target": "A" * 32, "purpose": "开发"},
+                {"id": "dev", "target": "B" * 32},
+            ]
+        )
+
+    with pytest.raises(ValueError, match="不能为空"):
+        MaiGOSyncConfigSchema(channels=[{"id": "dev", "target": "   "}])
+
+
 async def test_http_client_requests_and_4xx_rejection() -> None:
     received: List[Tuple[str, str, Dict[str, Any]]] = []
 
@@ -1038,16 +1055,18 @@ async def test_realtime_signals_live_activity_and_maigo_tool_provider() -> None:
         assert client.signal_patches[-1] == ("chk-101", 12, {"status": "done", "reply_note": "水放进终端啦"})
         assert bridge.open_live_signals() == []
 
-        # 调用 maigo_post_to_group 主动向副屏群聊说话
+        # 调用 maigo_post_to_group 主动向副屏群聊说话：未登记频道名录时不该暴露 group 参数，发往默认主互通群
+        post_spec = next(s for s in specs_game if s.name == "post_to_group")
+        assert "group" not in post_spec.parameters_schema["properties"]
         post_res = await provider.invoke(
             ToolInvocation(
                 tool_name="post_to_group",
-                arguments={"content": "做出第一块合金锭啦！", "group": "核心开发群"},
+                arguments={"content": "做出第一块合金锭啦！"},
             )
         )
         assert post_res.success is True
         assert client.posted_signals[-1][1]["direction"] == "from_live"
-        assert client.posted_signals[-1][1]["target_scope"] == "核心开发群"
+        assert client.posted_signals[-1][1]["target_scope"] == ""
 
         # 调用 maigo_check_messages 查看副屏动态
         chk_res = await provider.invoke(ToolInvocation(tool_name="check_messages", arguments={}))
@@ -1928,7 +1947,7 @@ async def test_maigo_tool_provider_dispatches_prefixed_names_through_tool_regist
         post_res = await registry.invoke(
             ToolInvocation(
                 tool_name="maigo_post_to_group",
-                arguments={"content": "轨道已经修通啦", "group": "核心群"},
+                arguments={"content": "轨道已经修通啦"},
             )
         )
         assert post_res.success is True
@@ -1945,5 +1964,54 @@ async def test_maigo_tool_provider_dispatches_prefixed_names_through_tool_regist
         assert upd_res.tool_name == "maigo_update_note"
         assert client.signal_patches[-1] == ("chk-101", 77, {"status": "done", "reply_note": "门口轨道已修好"})
         assert bridge.open_live_signals() == []
+    finally:
+        await bridge.stop()
+
+
+async def test_post_to_group_resolves_channel_alias_and_rejects_unknown(tmp_path: Path) -> None:
+    """登记频道后直播端只报别名：真实群标识进信令而不出现在提示词里，报未登记别名当场拒收。"""
+    from src.modules.maigo_sync import MaiGOToolProvider
+    from src.modules.maigo_sync.config_schema import GroupChannelConfig
+
+    bus = EventBus()
+    client = StubMaiGOClient()
+    bridge = MaiGOBridge(
+        event_bus=bus,
+        client=client,
+        pending_log_path=tmp_path / "pending.jsonl",
+        sse_enabled=False,
+        retry_delays_ms=(),
+        clock_ms=lambda: 99_000,
+        group_channels=[
+            GroupChannelConfig(id="dev", target="A" * 32, purpose="开发反馈"),
+            GroupChannelConfig(id="fans", target="B" * 32, purpose="日常晒图"),
+        ],
+    )
+    bridge.setup()
+    try:
+        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=502, kind=SESSION_KIND_LIVE))
+        provider = MaiGOToolProvider(bridge, lead_agent_provider=lambda: "minecraft")
+
+        spec = next(s for s in provider.list_tools() if s.name == "post_to_group")
+        group_schema = spec.parameters_schema["properties"]["group"]
+        assert group_schema["enum"] == ["dev", "fans"]
+        assert "开发反馈" in group_schema["description"] and "日常晒图" in group_schema["description"]
+        # 群标识只在配置里：工具说明与结果里都不许出现
+        assert "A" * 32 not in json.dumps(spec.parameters_schema, ensure_ascii=False)
+
+        ok_res = await provider.invoke(
+            ToolInvocation(tool_name="post_to_group", arguments={"content": "卡住了，求救", "group": "dev"})
+        )
+        assert ok_res.success is True
+        assert client.posted_signals[-1][1]["target_scope"] == "A" * 32
+        assert "A" * 32 not in ok_res.content
+
+        bad_res = await provider.invoke(
+            ToolInvocation(tool_name="post_to_group", arguments={"content": "发错地方了", "group": "核心开发群"})
+        )
+        assert bad_res.success is False
+        assert bad_res.failure_kind == "business"
+        assert "dev" in (bad_res.error_message or "") and "fans" in (bad_res.error_message or "")
+        assert len(client.posted_signals) == 1
     finally:
         await bridge.stop()

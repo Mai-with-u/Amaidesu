@@ -1544,6 +1544,7 @@ def _build_maigo_bridge(
         backfill_state_path=backfill_state_path,
         backfill_on_startup=sync_config.backfill_on_startup,
         backfill_days=sync_config.backfill_days,
+        group_channels=sync_config.channels,
     )
     bridge.setup()
     logger.info(f"MaiGO 跨端记忆同步桥已接线: branch={sync_config.branch_id} -> {sync_config.url}")

@@ -2,9 +2,45 @@
 
 from __future__ import annotations
 
-from pydantic import Field, field_validator
+from typing import Dict, List
+
+from pydantic import Field, field_validator, model_validator
 
 from src.modules.config.schemas.base import BaseConfig
+
+
+class GroupChannelConfig(BaseConfig):
+    """播中主动发群的目标频道名录条目（infra.toml ``[[maigo_sync.channels]]``）。
+
+    直播端只认自己好记的别名，真实群标识只出现在用户自己的配置文件里，
+    代码、工具说明与提示词都不必知道任何具体群，别名与用途都由这里给出。
+    """
+
+    id: str = Field(
+        title="频道别名",
+        description="给直播端用的稳定别名（如 dev / fans），调用主动发群工具时填这个",
+    )
+    target: str = Field(
+        title="群标识",
+        description=(
+            "副屏适配器白名单里的群标识，必须与白名单里的写法完全一致；"
+            "建议填群标识而不是群名，因为适配器对群名走子串匹配，容易撞到名字相近的别的群"
+        ),
+    )
+    purpose: str = Field(
+        default="",
+        title="用途说明",
+        description="这个频道用来发什么（如「开发反馈」「日常分享」），会原样写进工具说明供直播端判断该发哪个",
+    )
+
+    @field_validator("id", "target")
+    @classmethod
+    def _strip_required(cls, value: str) -> str:
+        """别名与群标识去首尾空白后不能为空：空条目既查不到也发不出去。"""
+        cleaned = (value or "").strip()
+        if not cleaned:
+            raise ValueError("id 与 target 不能为空")
+        return cleaned
 
 
 class MaiGOSyncConfigSchema(BaseConfig):
@@ -82,6 +118,24 @@ class MaiGOSyncConfigSchema(BaseConfig):
         description="首次连通自动回填覆盖最近几天的正式场记忆（0 表示不限天数）",
         json_schema_extra={"x-ui-advanced": True},
     )
+    channels: List[GroupChannelConfig] = Field(
+        default_factory=list,
+        title="主动发群频道名录",
+        description=(
+            "播中主动发群可选的目标频道清单，每项写别名、群标识与用途；"
+            "留空表示不登记任何频道，此时主动发群工具不接受群参数、只能发往副屏默认主互通群"
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _check_unique_channel_ids(self) -> "MaiGOSyncConfigSchema":
+        """别名必须互不相同：直播端按别名挑频道，重名时它无从判断该发哪一个。"""
+        seen: Dict[str, int] = {}
+        for idx, channel in enumerate(self.channels):
+            if channel.id in seen:
+                raise ValueError(f"channels[{idx}].id 与 channels[{seen[channel.id]}].id 重复：{channel.id}")
+            seen[channel.id] = idx
+        return self
 
     @field_validator("url")
     @classmethod

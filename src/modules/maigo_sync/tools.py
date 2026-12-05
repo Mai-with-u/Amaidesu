@@ -2,7 +2,7 @@
 
 将主播与当前主控游戏 Agent 视为同一个人在主屏与副屏间的自然动作：
 - ``maigo_update_note``：更新或结案刚才在副屏 QQ 群答应办的事项，结案/暂缓后自动通知原群；
-- ``maigo_post_to_group``：播中主动往副屏群聊说一句话（分享进展或求助，由副屏侧按白名单与冷却发声）；
+- ``maigo_post_to_group``：播中主动往副屏群聊说一句话（分享进展或求助，由副屏侧按白名单发声）；
 - ``maigo_check_messages``：抽空看一眼副屏近期动态与未结案便条清单（只读，不打断主线）。
 """
 
@@ -10,10 +10,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
-from typing import Callable, ClassVar, Iterable, List, Optional
+from typing import Callable, ClassVar, Iterable, List, Optional, Sequence
 
 from src.modules.logging import get_logger
 from src.modules.maigo_sync.bridge import MaiGOBridge
+from src.modules.maigo_sync.config_schema import GroupChannelConfig
 from src.modules.maigo_sync.photo_buffer import format_photo_id
 from src.modules.tools.models import ToolExecutionResult, ToolInvocation, ToolSpec
 from src.modules.tools.provider import BaseToolProvider
@@ -68,33 +69,47 @@ _UPDATE_NOTE_SPEC = ToolSpec(
     provider=MAIGO_PROVIDER_NAME,
 )
 
-_POST_TO_GROUP_SPEC = ToolSpec(
-    name="post_to_group",
-    description=(
-        "直播或玩游戏期间主动往副屏 QQ 群说一句话（例如做出稀有物品跟群友显摆、遇到模组卡点向开发群求助、或晒刚拍好的游戏截图）。"
-        "附带 photo_id 时会先把干净游戏截图发到群里，紧接着发自然配文。请克制使用，不要连续刷屏。"
-    ),
-    parameters_schema={
-        "type": "object",
-        "properties": {
-            "content": {
-                "type": "string",
-                "description": "想跟群里说的内容要点或晒图配文（自然口语，不含私密信息或账号）",
-            },
-            "group": {
-                "type": "string",
-                "description": "可选目标群名（如开发群名或粉丝群名；留空则自动发往默认主互通群）",
-            },
-            "photo_id": {
-                "type": "string",
-                "description": f"可选：刚拍好且确认构图满意的干净截图短编号（如 {format_photo_id(1)}，来自 maicraft:photograph 或 unlabeled=true 的画面）",
-            },
+def _build_post_to_group_spec(channels: Sequence[GroupChannelConfig]) -> ToolSpec:
+    """按已登记的频道名录生成主动发群工具说明。
+
+    名录里的真实群标识只在配置里，直播端看到的是别名与用途；名录为空时干脆不暴露
+    ``group`` 参数，避免它以为还能挑群而传一个注定发不出去的群名。
+    """
+    properties: dict = {
+        "content": {
+            "type": "string",
+            "description": "想跟群里说的内容要点或晒图配文（自然口语，不含私密信息或账号）",
         },
-        "required": ["content"],
-    },
-    kind="sync",
-    provider=MAIGO_PROVIDER_NAME,
-)
+    }
+    if channels:
+        roster = "；".join(f"{c.id}（{c.purpose}）" if c.purpose else c.id for c in channels)
+        properties["group"] = {
+            "type": "string",
+            "enum": [c.id for c in channels],
+            "description": (
+                f"可选：发往哪个频道，按内容性质挑，别名与用途如下：{roster}。"
+                "只能填上面列出的别名，不要写群名；留空则发往默认主互通群"
+            ),
+        }
+    properties["photo_id"] = {
+        "type": "string",
+        "description": f"可选：刚拍好且确认构图满意的干净截图短编号（如 {format_photo_id(1)}，来自 maicraft:photograph 或 unlabeled=true 的画面）",
+    }
+    return ToolSpec(
+        name="post_to_group",
+        description=(
+            "直播或玩游戏期间主动往副屏 QQ 群说一句话（例如做出稀有物品跟群友显摆、"
+            "遇到卡点向能帮忙的人求助、或晒刚拍好的游戏截图）。"
+            "附带 photo_id 时会先把干净游戏截图发到群里，紧接着发自然配文。请克制使用，不要连续刷屏。"
+        ),
+        parameters_schema={
+            "type": "object",
+            "properties": properties,
+            "required": ["content"],
+        },
+        kind="sync",
+        provider=MAIGO_PROVIDER_NAME,
+    )
 
 _CHECK_MESSAGES_SPEC = ToolSpec(
     name="check_messages",
@@ -142,6 +157,8 @@ class MaiGOToolProvider(BaseToolProvider):
     ) -> None:
         self._bridge = bridge
         self._lead_agent_provider = lead_agent_provider
+        # 频道名录在装配时定稿：播中改配置要重启才生效，这里不追动态刷新
+        self._post_to_group_spec = _build_post_to_group_spec(bridge.group_channels)
 
     @property
     def name(self) -> str:
@@ -164,7 +181,7 @@ class MaiGOToolProvider(BaseToolProvider):
         visible = self._visible_agents()
         return [
             replace(_UPDATE_NOTE_SPEC, visible_to=list(visible)),
-            replace(_POST_TO_GROUP_SPEC, visible_to=list(visible)),
+            replace(self._post_to_group_spec, visible_to=list(visible)),
             replace(_CHECK_MESSAGES_SPEC, visible_to=list(visible)),
         ]
 
@@ -201,9 +218,20 @@ class MaiGOToolProvider(BaseToolProvider):
                 content = str(args.get("content") or "").strip()
                 if not content:
                     return _fail_result(tool_name, "content 不能为空")
-                group = str(args.get("group") or "").strip()
                 photo_id = str(args.get("photo_id") or "").strip()
-                res = await self._bridge.post_to_group(content=content, group_name=group, photo_id=photo_id)
+                channel_id = str(args.get("group") or "").strip()
+                group_target = ""
+                if channel_id:
+                    # 频道别名由名录换成真实群标识；查不到就当场拒收，不能让它以为发出去了
+                    group_target = self._bridge.resolve_group_target(channel_id) or ""
+                    if not group_target:
+                        known = "、".join(c.id for c in self._bridge.group_channels) or "（未登记任何频道）"
+                        return _fail_result(
+                            tool_name,
+                            f"没有名为 {channel_id} 的频道，已登记的频道：{known}；"
+                            "不填 group 只能发往默认主互通群",
+                        )
+                res = await self._bridge.post_to_group(content=content, group_target=group_target, photo_id=photo_id)
                 if not res.get("ok"):
                     return _fail_result(tool_name, str(res.get("error") or "往副屏群聊发消息失败"), business=False)
                 return _ok_result(tool_name, res)

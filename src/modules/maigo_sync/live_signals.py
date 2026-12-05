@@ -228,10 +228,13 @@ class LiveSignalsCoordinator:
         self,
         *,
         content: str,
-        group_name: str = "",
+        group_target: str = "",
         photo_id: str = "",
     ) -> Dict[str, Any]:
-        """由工具调用：播中主动往副屏群聊发送一句动态或求助，可选附带近期干净游戏截图。"""
+        """由工具调用：播中主动往副屏群聊发送一句动态或求助，可选附带近期干净游戏截图。
+
+        ``group_target`` 由调用方从频道名录解析好后传入；留空交给副屏默认主互通群。
+        """
         state = self._live.active_state()
         if state is None:
             return {"ok": False, "error": "当前未处于活跃直播签出状态，暂不可向副屏群聊发消息"}
@@ -241,12 +244,13 @@ class LiveSignalsCoordinator:
         media_id, upload_err = await self._upload_photo_for_signal(photo_id)
         if upload_err is not None:
             return {"ok": False, "error": upload_err}
+        target = (group_target or "").strip()[:120]
         payload: Dict[str, Any] = {
             "direction": "from_live",
             "kind": "post",
             "source_branch": self._branch_id,
             "target_branch": "maibot",
-            "target_scope": group_name.strip()[:120],
+            "target_scope": target,
             "visibility": "group",
             "content": clean_text,
             "reply_back": False,
@@ -262,8 +266,7 @@ class LiveSignalsCoordinator:
         out: Dict[str, Any] = {
             "ok": True,
             "signal_id": sig.get("id"),
-            "target_group": group_name.strip() or "默认互通群",
-            "message": f"已发往副屏群聊（{group_name.strip() or '默认互通群'}）{photo_clause}：{clean_text[:80]}",
+            "message": f"已交给副屏在群里说出去{photo_clause}：{clean_text[:80]}",
         }
         if media_id:
             out["media_id"] = media_id

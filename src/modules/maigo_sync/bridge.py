@@ -25,6 +25,7 @@ from src.modules.maigo_sync.checkout import (
     _normalize_platform,
 )
 from src.modules.maigo_sync.client import MaiGOClient, MaiGORejected
+from src.modules.maigo_sync.config_schema import GroupChannelConfig
 from src.modules.maigo_sync.errors import ThrottledWarningLogger, format_exc as _format_exc
 from src.modules.maigo_sync.live_signals import LiveSignalEntry, LiveSignalsCoordinator, _MAX_LIVE_HIGHLIGHTS
 from src.modules.maigo_sync.observability import ObservabilityCoordinator
@@ -77,6 +78,7 @@ class MaiGOBridge:
         retry_delays_ms: Sequence[int] = _DEFAULT_RETRY_DELAYS_MS,
         clock_ms: Callable[[], int] = now_ms,
         photo_buffer: Optional[SharedPhotoBuffer] = None,
+        group_channels: Sequence[GroupChannelConfig] = (),
     ) -> None:
         self._event_bus = event_bus
         self._client = client
@@ -90,6 +92,9 @@ class MaiGOBridge:
         self._checkin_sent_log = checkin_sent_log
         self._received_log = received_log
         self._clock_ms = clock_ms
+        # 主动发群频道名录：直播端只报别名，真正的群标识留在这里不外泄给提示词
+        self._group_channels: Tuple[GroupChannelConfig, ...] = tuple(group_channels)
+        self._group_target_by_id: Dict[str, str] = {c.id: c.target for c in self._group_channels}
 
         self._warn = ThrottledWarningLogger()
         self._live = LiveRuntimeState()
@@ -171,6 +176,15 @@ class MaiGOBridge:
     def expose_tools(self) -> bool:
         """是否允许注册播中跨端实时工具（``maigo_update_note`` / ``maigo_post_to_group`` / ``maigo_check_messages``）。"""
         return self._expose_tools
+
+    @property
+    def group_channels(self) -> Tuple[GroupChannelConfig, ...]:
+        """返回已登记的主动发群频道名录（按配置顺序，空名录表示只能发往默认主互通群）。"""
+        return self._group_channels
+
+    def resolve_group_target(self, channel_id: str) -> Optional[str]:
+        """把直播端报的频道别名换成真实群标识；名录里没有这个别名时返回 None。"""
+        return self._group_target_by_id.get((channel_id or "").strip())
 
     def bind_signal_handler(
         self,
@@ -551,11 +565,14 @@ class MaiGOBridge:
         self,
         *,
         content: str,
-        group_name: str = "",
+        group_target: str = "",
         photo_id: str = "",
     ) -> Dict[str, Any]:
-        """由工具调用：播中主动往副屏群聊发送一句动态或求助，可选附带近期干净游戏截图。"""
-        return await self._signals.post_to_group(content=content, group_name=group_name, photo_id=photo_id)
+        """由工具调用：播中主动往副屏群聊发送一句动态或求助，可选附带近期干净游戏截图。
+
+        ``group_target`` 是已解析好的群标识；留空表示发往副屏默认主互通群。
+        """
+        return await self._signals.post_to_group(content=content, group_target=group_target, photo_id=photo_id)
 
     async def check_cross_branch_messages(self) -> Dict[str, Any]:
         """由工具调用：只读查看副屏近期动态与当前未结案的跨端便条清单。"""

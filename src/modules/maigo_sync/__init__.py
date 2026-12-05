@@ -12,7 +12,7 @@ from src.modules.maigo_sync.client import (
     MaiGOClient,
     MaiGORejected,
 )
-from src.modules.maigo_sync.config_schema import MaiGOSyncConfigSchema
+from src.modules.maigo_sync.config_schema import GroupChannelConfig, MaiGOSyncConfigSchema
 from src.modules.maigo_sync.live_signals import LiveSignalEntry
 from src.modules.maigo_sync.photo_buffer import SharedPhotoBuffer, StashedPhoto
 from src.modules.maigo_sync.sync_log import CheckinSentLog, ReceivedItemLog
@@ -25,6 +25,7 @@ __all__ = [
     "CachedPromiseEntry",
     "CachedTopicCard",
     "CheckinSentLog",
+    "GroupChannelConfig",
     "HttpMaiGOClient",
     "LiveSignalEntry",
     "MaiGOBridge",
