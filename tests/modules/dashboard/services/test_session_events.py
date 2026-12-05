@@ -74,6 +74,8 @@ def test_replay_vocabulary_is_derived_from_live_subscription_vocabulary() -> Non
             "game.attention_required",
             "game.error",
             "game.milestone",
+            # 问题反馈记录（回看时间线还原问题反馈卡）
+            "game.problem_feedback.recorded",
             "agent.prompted",
             "agent.replied",
             # 动态主从切换事实（回看时间线还原主控权交接分隔行）

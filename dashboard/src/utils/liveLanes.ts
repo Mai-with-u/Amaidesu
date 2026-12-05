@@ -70,6 +70,7 @@ export function laneOf(entry: ShowEntry): LaneId {
     entry.kind === 'others_things' ||
     entry.kind === 'game_chat' ||
     entry.kind === 'agent_reply' ||
+    entry.kind === 'problem_feedback' ||
     entry.kind === 'delegate_receipt'
   ) {
     return 'game';

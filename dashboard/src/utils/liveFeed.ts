@@ -26,6 +26,8 @@ import {
   isToolResultEvent,
 } from '@/types/events';
 import { formatDurationShort } from '@/utils/format';
+import { KIND_LABELS } from '@/components/problem-feedback/problemFeedbackDisplay';
+import type { ProblemFeedbackKind } from '@/types/problemFeedback';
 
 // 常量
 
@@ -64,6 +66,9 @@ export type EntryKind =
   | 'tts'
   | 'boundary'
   | 'game'
+  /** 问题反馈（game.problem_feedback.recorded）：游戏 Agent 记下的"工具或能力
+   *  本身有问题"反馈卡，运营必看，点击跳问题反馈页那条记录 */
+  | 'problem_feedback'
   /** 游戏内聊天（game.chat.received）：游戏世界里别人说的话，与 B 站弹幕视觉区分 */
   | 'game_chat'
   /** 游戏身体事件（game.body.*）：AI 玩家遭遇的轻量小行 */
@@ -257,6 +262,7 @@ export type AgentGroup = 'streamer' | 'game' | 'room';
 
 export function agentGroupOf(entry: ShowEntry): AgentGroup {
   if (entry.kind === 'game') return 'game';
+  if (entry.kind === 'problem_feedback') return 'game';
   if (entry.kind === 'agent_reply') return 'game';
   // 游戏域事件流：身体事件、叙事小卡与游戏内聊天都是游戏 Agent 采集的游戏世界事实
   if (entry.kind === 'game_body') return 'game';
@@ -773,6 +779,31 @@ export function toGameEntry(event: FeedEvent): ShowEntry | null {
   });
 }
 
+/** 问题反馈记录：game.problem_feedback.recorded（ProblemFeedbackRecorded）。
+ *  运营必看卡：正文=她当时想做成什么（intent），次要文案=实际怎样（observed），
+ *  徽标=问题类型文案（复用问题反馈页的 KIND_LABELS，不另抄一份）；
+ *  detail 带记录编号与截图标记，卡片据此渲染「查看详情」链接与「有画面」标记 */
+function fromProblemFeedback(event: FeedEvent, data: Record<string, unknown>): ShowEntry {
+  const feedbackKind: ProblemFeedbackKind | '' =
+    data.kind === 'blocked' || data.kind === 'unexpected' ? data.kind : '';
+  const feedbackId = num(data.feedback_id);
+  return makeEntry({
+    id: event.id,
+    kind: 'problem_feedback',
+    tsMs: event.timestamp_ms,
+    actor: '游戏 Agent',
+    text: str(data.intent),
+    note: str(data.observed),
+    badge: feedbackKind ? KIND_LABELS[feedbackKind] : '',
+    detail: {
+      feedback_id: feedbackId != null && feedbackId > 0 ? feedbackId : null,
+      kind: feedbackKind,
+      has_snapshot: bool(data.has_snapshot),
+    },
+    source: '游戏 Agent',
+  });
+}
+
 /** 递话受理：agent.prompted（运营/跨 Agent 留言送达目标）。
  *  actor = 发起方（operator 折叠为"运营"），note 承载目标 Agent 名 */
 function fromPrompt(event: FeedEvent, data: Record<string, unknown>): ShowEntry {
@@ -1118,6 +1149,8 @@ export function toEntry(event: FeedEvent): ShowEntry | null {
   if (isCoreFamilyEvent(event.type)) return fromSystemEvent(event, data);
   // game.milestone 旧路径由 LiveObserver 本地处理；其他 game.*（report/attention_required/error）统一走 toGameEntry
   if (event.type === EVENT.gameMilestone) return fromMilestone(event, data);
+  // 问题反馈精确名在前：载荷形状与游戏上报族（GamePayload）不同，不混进 toGameEntry
+  if (event.type === EVENT.problemFeedbackRecorded) return fromProblemFeedback(event, data);
   if (
     event.type === EVENT.gameReport ||
     event.type === EVENT.gameAttentionRequired ||

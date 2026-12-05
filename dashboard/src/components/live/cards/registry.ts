@@ -20,6 +20,7 @@ import DecisionCard from './DecisionCard.vue';
 import GameCard from './GameCard.vue';
 import MilestoneCard from './MilestoneCard.vue';
 import OthersThingsCard from './OthersThingsCard.vue';
+import ProblemFeedbackCard from './ProblemFeedbackCard.vue';
 import PromptCard from './PromptCard.vue';
 import SpeechCard from './SpeechCard.vue';
 import ThinkingCard from './ThinkingCard.vue';
@@ -75,4 +76,6 @@ export const CARD_REGISTRY: Record<ShowEntry['kind'], Component> = {
   prompt: PromptCard,
   // 游戏 Agent 上报
   game: GameCard,
+  // 问题反馈：她遇到工具/能力本身的问题时记下的反馈卡（运营必看，可跳详情）
+  problem_feedback: ProblemFeedbackCard,
 };

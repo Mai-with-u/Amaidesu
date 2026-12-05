@@ -167,8 +167,9 @@ describe('agentGroupOf 三类归属', () => {
     expect(agentGroupOf(entry('tool', ''))).toBe('streamer');
   });
 
-  it('game 归游戏组；弹幕等其余归房间组', () => {
+  it('game 归游戏组；问题反馈归游戏组；弹幕等其余归房间组', () => {
     expect(agentGroupOf(entry('game'))).toBe('game');
+    expect(agentGroupOf(entry('problem_feedback'))).toBe('game');
     expect(agentGroupOf(entry('danmaku'))).toBe('room');
     expect(agentGroupOf(entry('gift'))).toBe('room');
   });
@@ -663,6 +664,60 @@ describe('rundown.changed / game.*', () => {
 
   it('toEntry：未识别事件（system.* 等）不进时间线', () => {
     expect(toEntry(evt('system.hello', {}))).toBe(null);
+  });
+});
+
+describe('game.problem_feedback.recorded → 问题反馈卡', () => {
+  const payload = {
+    live_session_id: 1,
+    game: 'minecraft',
+    feedback_id: 42,
+    kind: 'blocked',
+    intent: '想把箱子里的铁锭整理进熔炉',
+    observed: '熔炉打不开，点了没反应',
+    has_snapshot: true,
+    timestamp_ms: 1000,
+  };
+
+  it('kind/actor/source/text/note/徽标/detail 按载荷取值，failed 为 false', () => {
+    const entry = toEntry(evt('game.problem_feedback.recorded', payload));
+    expect(entry).toMatchObject({
+      kind: 'problem_feedback',
+      tsMs: 1000,
+      actor: '游戏 Agent',
+      source: '游戏 Agent',
+      text: '想把箱子里的铁锭整理进熔炉',
+      note: '熔炉打不开，点了没反应',
+      badge: '想做但做不成',
+      failed: false,
+      detail: { feedback_id: 42, kind: 'blocked', has_snapshot: true },
+    });
+  });
+
+  it('unexpected → 「表现不对劲」徽标', () => {
+    const entry = toEntry(
+      evt('game.problem_feedback.recorded', { ...payload, kind: 'unexpected' }),
+    );
+    expect(entry?.badge).toBe('表现不对劲');
+    expect(entry && agentGroupOf(entry)).toBe('game');
+  });
+
+  it('载荷字段缺失/类型不对时不抛错，产出空字段条目', () => {
+    const entry = toEntry(evt('game.problem_feedback.recorded', { kind: 'weird' }));
+    expect(entry).toMatchObject({
+      kind: 'problem_feedback',
+      text: '',
+      note: '',
+      badge: '',
+      detail: { feedback_id: null, kind: '', has_snapshot: false },
+    });
+  });
+
+  it('feedback_id 非正整数时 detail 回 null（卡片不出详情链接）', () => {
+    const zero = toEntry(evt('game.problem_feedback.recorded', { ...payload, feedback_id: 0 }));
+    expect(zero?.detail).toMatchObject({ feedback_id: null });
+    const junk = toEntry(evt('game.problem_feedback.recorded', { ...payload, feedback_id: 'x' }));
+    expect(junk?.detail).toMatchObject({ feedback_id: null });
   });
 });
 

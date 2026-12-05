@@ -20,6 +20,7 @@ import {
   hitFromRecord,
   hitSnippet,
   hitsFromItems,
+  kindShortLabel,
   matchEntries,
   recordHitMessage,
   recordMatches,
@@ -361,6 +362,7 @@ describe('entryCategoryOf（本地条目 → 六桶，走 hitFromEntry 的 categ
     ['others_things', 'game'],
     ['milestone', 'game'],
     ['agent_reply', 'game'],
+    ['problem_feedback', 'game'],
     ['delegate_receipt', 'game'],
     ['rundown', 'system'],
     ['lead_change', 'lead'],
@@ -388,6 +390,10 @@ describe('entryCategoryOf（本地条目 → 六桶，走 hitFromEntry 的 categ
   it('entryCategoryOf 与 hitFromEntry 的分类一致（同一判据两个入口）', () => {
     const entry = entryOf({ id: 'p', text: 't', kind: 'prompt' });
     expect(entryCategoryOf(entry)).toBe('agent');
+  });
+
+  it('kindShortLabel：问题反馈出中文短名，标签列不露英文 kind', () => {
+    expect(kindShortLabel('problem_feedback')).toBe('问题反馈');
   });
 });
 

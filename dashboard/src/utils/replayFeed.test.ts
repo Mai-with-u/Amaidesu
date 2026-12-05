@@ -9,7 +9,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { buildReplayEntries } from '@/utils/replayFeed';
-import { fromDecision, fromStage } from '@/utils/liveFeed';
+import { fromDecision, fromStage, toEntry, type FeedEvent, type ShowEntry } from '@/utils/liveFeed';
 import type { SessionTimelineItem } from '@/types';
 
 function item(
@@ -157,6 +157,31 @@ describe('buildReplayEntries：事件类明细', () => {
     ]);
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({ kind: 'game', badge: '升级提醒' });
+  });
+
+  it('game.problem_feedback.recorded → problem_feedback 条目（与实时路径共用 toEntry）', () => {
+    const data = {
+      live_session_id: 1,
+      game: 'minecraft',
+      feedback_id: 7,
+      kind: 'unexpected',
+      intent: '想砍树',
+      observed: '斧头挥空',
+      has_snapshot: false,
+    };
+    const entries = buildReplayEntries([
+      item({ kind: 'event', ts_ms: 100, event_type: 'game.problem_feedback.recorded', data }),
+    ]);
+    expect(entries).toHaveLength(1);
+    // 回看把事件还原成 FeedEvent 喂给实时同管线，逐字段与实时产物一致（仅 id 前缀不同）
+    const live = toEntry({
+      id: 'e1',
+      type: 'game.problem_feedback.recorded',
+      timestamp_ms: 100,
+      data,
+    } as FeedEvent);
+    expect(live).not.toBeNull();
+    expect(entries[0]).toEqual({ ...(live as ShowEntry), id: entries[0].id });
   });
 
   it('tool.result.* → tool 条目（入参药丸/成败徽标与实时同管线）', () => {

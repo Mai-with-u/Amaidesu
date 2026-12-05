@@ -37,6 +37,9 @@ describe('laneOf', () => {
     expect(
       laneOf(entryOf({ id: 'rc', tsMs: 1, kind: 'delegate_receipt', actor: '游戏 Agent' })),
     ).toBe('game');
+    expect(
+      laneOf(entryOf({ id: 'pf', tsMs: 1, kind: 'problem_feedback', actor: '游戏 Agent' })),
+    ).toBe('game');
   });
 
   it('工具按调用来源分轨：游戏 Agent 命名下调用的进游戏轨，主播侧调用留在现场轨', () => {

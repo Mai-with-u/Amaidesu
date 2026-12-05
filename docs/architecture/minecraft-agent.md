@@ -385,7 +385,7 @@ Mod 加事件种类只加一行。
 | 事件 | 触发 |
 |---|---|
 | `game.report` | LLM 调 `minecraft_report`（delivery/escalation），或委派态批次自然终止时代发停了没交付（undelivered）；主控态不发 |
-| `game.problem_feedback.recorded` | LLM 调 `minecraft_problem_feedback` 记录成功；只推给管理后台（弹通知与页面查看），不唤醒主播、不落 game_events 表 |
+| `game.problem_feedback.recorded` | LLM 调 `minecraft_problem_feedback` 记录成功；只推给管理后台（右上角通知，以及直播控制台时间线的问题反馈卡片，直播与回看都会出），不唤醒主播、不落 game_events 表 |
 | `game.attention_required` | 身体处理不了的生存需求、角色死亡、任务期间身体先处理的急事、急停与撤单的停手回执；只叙事、不打断任务 |
 | `game.error` | 工具执行异常 / LLM 调用失败 / 无 LLM fail-fast |
 | `game.milestone` | 步进完成（Mod 自带结论句的进展）与名册认出的死讯 |

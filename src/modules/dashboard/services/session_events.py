@@ -66,8 +66,6 @@ _REPLAY_EXCLUDED = frozenset(
         CoreEvents.CORE_STARTUP,
         CoreEvents.CORE_SHUTDOWN,
         CoreEvents.CORE_ERROR,
-        # 问题反馈记录事件：右上角通知与问题反馈页（走接口读库）消费它，时间线没有对应卡片，不收录
-        CoreEvents.GAME_PROBLEM_FEEDBACK_RECORDED,
     }
 )
 

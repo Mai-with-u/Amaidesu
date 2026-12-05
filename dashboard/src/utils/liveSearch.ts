@@ -73,6 +73,7 @@ const KIND_SHORT_LABEL: Record<string, string> = {
   prompt: '递话',
   delegate_receipt: '收活',
   game: '游戏',
+  problem_feedback: '问题反馈',
   game_chat: '游戏聊天',
   game_body: '游戏事件',
   others_things: '叙事',
@@ -94,7 +95,7 @@ export function kindShortLabel(kind: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// 分类：三类命中来源（本地条目 / 服务端明细行 / 服务端事件）归到同一套五桶
+// 分类：三类命中来源（本地条目 / 服务端明细行 / 服务端事件）归到同一套分类桶
 // ---------------------------------------------------------------------------
 
 /** 本地条目 → 分类。工具与思考行按调用来源分侧（与双轨归属同一判据）；
@@ -115,6 +116,7 @@ export function entryCategoryOf(entry: ShowEntry): LiveHitCategory {
     case 'others_things':
     case 'milestone':
     case 'agent_reply':
+    case 'problem_feedback':
     case 'delegate_receipt':
       return 'game';
     case 'rundown':
