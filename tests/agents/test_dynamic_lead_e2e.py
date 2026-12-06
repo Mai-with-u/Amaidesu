@@ -17,37 +17,31 @@
 
 from __future__ import annotations
 
-import asyncio
 import re
-from dataclasses import dataclass
-from types import SimpleNamespace
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List
 
 import pytest
 
-from src.agents.minecraft.agent import MinecraftAgent
 from src.agents.minecraft.attention_collector import MaicraftAttentionCollector
-from src.agents.streamer.streamer_agent import StreamerAgent
 from src.modules.agents import (
-    AgentManager,
     LeadCoordinator,
-    build_agent_control_provider,
 )
-from src.modules.events import EventBus, register_core_events
 from src.modules.events.names import CoreEvents
-from src.modules.events.payloads.agents import AgentLeadChangedPayload
 from src.modules.events.payloads.game_chat import GameChatPayload
 from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload
 from src.modules.events.payloads.room import RoomMessagePayload, RoomMessageUser
-from src.modules.events.payloads.speech import StreamerSpeechPayload
 from src.modules.llm.payload import Response, ToolCall
 from src.modules.prompts import get_prompt_manager, reset_prompt_manager
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.models.rundown import Rundown, RundownSegment
 from src.modules.storage.storage_ledger import StorageLedger
 from src.modules.tools.models import ToolInvocation
-from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import TaskLedger
+from tests.agents.dynamic_lead_e2e_helpers import (
+    DualAgentRig,
+    play_then_play_rundown,
+    settle_loop,
+    start_dual_agent_rig,
+)
 from tests.agents.minecraft_collector_fakes import (
     FakeMcpClient as _FakeCollectorClient,
 )
@@ -58,134 +52,12 @@ from tests.agents.minecraft_collector_fakes import (
     fake_client_factory as _collector_client_factory,
 )
 from tests.agents.minecraft_v1_fakes import (
-    FakeMaicraft,
-    LlmScript,
-    ScriptLlm,
     _call,
     _resp,
     _texts,
     _wait_until,
-    assemble_minecraft_agent,
-    offline_config,
 )
-from tests.agents.streamer.helpers import ActiveSessionStub, make_streamer_agent
-from tests.modules.llm.fakes import FakeLLMManager
-
-
-def _play_then_talk_rundown() -> Rundown:
-    """首段为游玩（play）、次段为收尾闲聊（talk）的端到端流程单。"""
-    return Rundown(
-        rundown_id="e2e_play_then_talk",
-        title="双 Agent 动态主从端到端测试单",
-        segments=[
-            RundownSegment(
-                id="seg_play",
-                title="主线林地建家",
-                task_description="在营地周边砍树采矿并推进小屋建造",
-                expected_ms=1_800_000,
-                mode="play",
-            ),
-            RundownSegment(
-                id="seg_talk",
-                title="收尾闲聊复盘",
-                task_description="放下游戏，和观众聊聊今天的收获并收尾",
-                expected_ms=600_000,
-                mode="talk",
-            ),
-        ],
-    )
-
-
-def _play_then_play_rundown() -> Rundown:
-    """首段与次段同为游玩（play）的端到端流程单：下一段不是收尾段，超时提醒照常送达游戏侧。"""
-    return Rundown(
-        rundown_id="e2e_play_then_play",
-        title="双 Agent 动态主从端到端测试单",
-        segments=[
-            RundownSegment(
-                id="seg_play",
-                title="主线林地建家",
-                task_description="在营地周边砍树采矿并推进小屋建造",
-                expected_ms=1_800_000,
-                mode="play",
-            ),
-            RundownSegment(
-                id="seg_dig",
-                title="洞窟探察",
-                task_description="探察营地附近的洞窟并带回资源",
-                expected_ms=1_200_000,
-                mode="play",
-            ),
-        ],
-    )
-
-
-class _FakeRundownRepo:
-    """只读流程单仓储替身。"""
-
-    def __init__(self, rundown: Rundown) -> None:
-        self._rundown = rundown
-
-    async def get_rundown(self, rundown_id: str) -> Optional[Rundown]:
-        return self._rundown if rundown_id == self._rundown.rundown_id else None
-
-
-class _ProfileRoutedFakeLLM(FakeLLMManager):
-    """基于统一 FakeLLMManager 的按 profile 分流剧本替身（区分 planner 与 replyer 调用）。"""
-
-    def __init__(
-        self,
-        *,
-        planner_handler: Optional[Callable[[List[Dict[str, Any]], List[Dict[str, Any]]], Response]] = None,
-        replyer_handler: Optional[Callable[[List[Dict[str, Any]], str], Response]] = None,
-    ) -> None:
-        super().__init__()
-        self._planner_handler = planner_handler
-        self._replyer_handler = replyer_handler
-        self.planner_calls: List[Dict[str, Any]] = []
-        self.replyer_calls: List[Dict[str, Any]] = []
-
-    async def generate(self, input: Any, **kwargs: Any) -> Response:
-        profile = str(kwargs.get("profile") or "")
-        messages = list(input) if isinstance(input, list) else []
-        tools = list(kwargs.get("tools") or [])
-        system = str(kwargs.get("system") or "")
-        record = {"profile": profile, "messages": messages, "tools": tools, "system": system}
-        self.calls.append({"method": "generate", "input": input, **kwargs})
-        if profile == "planner":
-            self.planner_calls.append(record)
-            if self._planner_handler is not None:
-                return self._planner_handler(messages, tools)
-            return Response(success=True, content="", request_id=f"plan_{len(self.planner_calls)}")
-        if profile == "replyer":
-            self.replyer_calls.append(record)
-            if self._replyer_handler is not None:
-                return self._replyer_handler(messages, system)
-            return Response(success=True, content="好的收到啦！", request_id=f"rep_{len(self.replyer_calls)}")
-        return Response(success=True, content="", request_id=f"other_{len(self.calls)}")
-
-
-@dataclass
-class _DualAgentRig:
-    """真实双 Agent 端到端联调句柄。"""
-
-    bus: EventBus
-    registry: ToolRegistry
-    ledger: TaskLedger
-    manager: AgentManager
-    coordinator: LeadCoordinator
-    server: FakeMaicraft
-    streamer: StreamerAgent
-    minecraft: MinecraftAgent
-    streamer_llm: _ProfileRoutedFakeLLM
-    minecraft_llm: ScriptLlm
-    lead_events: List[AgentLeadChangedPayload]
-    speech_events: List[StreamerSpeechPayload]
-
-    async def stop(self) -> None:
-        await self.streamer.stop()
-        await self.minecraft.stop()
-        await self.bus.cleanup()
+from tests.agents.streamer.helpers import ActiveSessionStub
 
 
 @pytest.fixture
@@ -193,154 +65,6 @@ def prompts() -> Any:
     reset_prompt_manager()
     yield get_prompt_manager()
     reset_prompt_manager()
-
-
-async def _start_dual_agent_rig(
-    *,
-    prompts: Any,
-    fake_clock: Any,
-    mc_script: LlmScript,
-    planner_handler: Optional[Callable[[List[Dict[str, Any]], List[Dict[str, Any]]], Response]] = None,
-    replyer_handler: Optional[Callable[[List[Dict[str, Any]], str], Response]] = None,
-    streamer_sections: Optional[Dict[str, Any]] = None,
-    rundown: Optional[Rundown] = None,
-    start_streamer_first: bool = True,
-    on_before_start: Optional[Callable[[LeadCoordinator], None]] = None,
-    chat_batch_window_ms: int = 0,
-    chat_flush_wait: Optional[Callable[[int], Any]] = None,
-    embedding_setup: Optional[Any] = None,
-    streamer_extra_kwargs: Optional[Dict[str, Any]] = None,
-    work_docs_repo: Optional[Any] = None,
-    social_fact_repo: Optional[Any] = None,
-) -> _DualAgentRig:
-    """按生产装配拓扑启动真实 StreamerAgent + 真实 MinecraftAgent 同台环境。"""
-    register_core_events()
-    bus = EventBus(enable_stats=False)
-    registry = ToolRegistry(event_bus=bus)
-    ledger = TaskLedger(event_bus=bus, clock=fake_clock.now_ms)
-    manager = AgentManager(tool_registry=registry)
-    coordinator = LeadCoordinator(manager, event_bus=bus, clock=fake_clock.now_ms)
-    manager.set_lead_coordinator(coordinator)
-
-    lead_events: List[AgentLeadChangedPayload] = []
-    speech_events: List[StreamerSpeechPayload] = []
-
-    async def _on_lead_changed(_name: str, payload: AgentLeadChangedPayload, _src: str) -> None:
-        lead_events.append(payload)
-
-    async def _on_speech(_name: str, payload: StreamerSpeechPayload, _src: str) -> None:
-        speech_events.append(payload)
-
-    bus.on(CoreEvents.AGENT_LEAD_CHANGED, _on_lead_changed, model_class=AgentLeadChangedPayload)
-    bus.on(CoreEvents.STREAMER_SPEECH, _on_speech, model_class=StreamerSpeechPayload)
-
-    # 注册真实框架工具提供者（含 framework_delegate / framework_suggest / framework_commentary 等）
-    control_provider = build_agent_control_provider(
-        manager,
-        ledger,
-        event_bus=bus,
-        clock=fake_clock.now_ms,
-        lead_coordinator=coordinator,
-    )
-    registry.register_provider(control_provider)
-
-    # 装配假 MCP 传输（FakeMaicraft）并注册进真实 ToolRegistry
-    server = FakeMaicraft()
-    server.enter_world("save_e2e_1", "联机冒险二周目")
-    registry.register_provider(server)
-
-    # 装配真实 StreamerAgent（真实 Planner + 真实 Replyer + 真实 DecisionRoundExecutor + 真实 SpeechDispatcher）
-    effective_rundown = rundown or _play_then_talk_rundown()
-    streamer_llm = _ProfileRoutedFakeLLM(
-        planner_handler=planner_handler,
-        replyer_handler=replyer_handler,
-    )
-    merged_sections: Dict[str, Any] = {
-        "rundown_id": effective_rundown.rundown_id,
-        "lead_mode": "dynamic",
-        "speech_max_chars": 30,
-        "game_lead_commentary_min_interval_ms": 0,
-        "proactive": {"enabled": False},
-        "background": {"enabled": False},
-        "mouth": {"enabled": False},
-        "word_filter": {"enabled": False},
-        "batch": {"batch_window_ms": 100, "tick_interval_ms": 50},
-    }
-    for key, value in (streamer_sections or {}).items():
-        if isinstance(value, dict) and isinstance(merged_sections.get(key), dict):
-            merged_sections[key] = {**merged_sections[key], **value}
-        else:
-            merged_sections[key] = value
-
-    streamer = make_streamer_agent(
-        merged_sections,
-        llm=streamer_llm,
-        prompt=prompts,
-        event_bus=bus,
-        tool_registry=registry,
-        rundown_repo=_FakeRundownRepo(effective_rundown),
-        task_ledger=ledger,
-        lead_coordinator=coordinator,
-        clock=fake_clock.now_ms,
-        **(streamer_extra_kwargs or {}),
-    )
-
-    # 装配真实 MinecraftAgent（live=None 沿用生产语义：启动落收工态，待 live.started 置位）
-    mc_llm = ScriptLlm(mc_script)
-    minecraft = assemble_minecraft_agent(
-        config=offline_config(events_wait_ms=1000),
-        llm=mc_llm,
-        bus=bus,
-        registry=registry,
-        tracker=ledger,
-        live=None,
-        mcp_client=SimpleNamespace(connected=True),
-        mcp_provider=server,
-        work_docs_repo=work_docs_repo,
-        social_fact_repo=social_fact_repo,
-        embedding_setup=embedding_setup,
-        lead_coordinator=coordinator,
-        lead_idle_wakeup_s=0.0,
-        chat_batch_window_ms=chat_batch_window_ms,
-        chat_flush_wait=chat_flush_wait,
-        clock=lambda: fake_clock.now_ms() / 1000.0,
-    )
-
-    # 注册到真实 AgentManager（自动刷新 AgentControlProvider 工具表，纳入 framework_commentary / framework_suggest）
-    manager.register(streamer)
-    manager.register(minecraft)
-
-    if on_before_start is not None:
-        on_before_start(coordinator)
-
-    if start_streamer_first:
-        await streamer.start()
-        await minecraft.start()
-    else:
-        await minecraft.start()
-        await streamer.start()
-
-    return _DualAgentRig(
-        bus=bus,
-        registry=registry,
-        ledger=ledger,
-        manager=manager,
-        coordinator=coordinator,
-        server=server,
-        streamer=streamer,
-        minecraft=minecraft,
-        streamer_llm=streamer_llm,
-        minecraft_llm=mc_llm,
-        lead_events=lead_events,
-        speech_events=speech_events,
-    )
-
-
-async def _settle_loop(bus: EventBus, turns: int = 8) -> None:
-    """排空事件总线并让出若干事件循环拍，供负向断言使用。"""
-    await bus.wait_until_drained()
-    for _ in range(turns):
-        await asyncio.sleep(0)
 
 
 # ---------------------------------------------------------------------------
@@ -357,7 +81,7 @@ async def test_e2e_live_started_out_of_order_hands_over_zero_wait(prompts: Any, 
         # 验证此时 StreamerAgent 已先跑完 live.started 但因游戏未置位而维持 streamer，随即由就绪回调零等待交权
         coord.bind_ready_listener(lambda name, reason: ready_observations.append((name, reason, coord.mode)))
 
-    rig = await _start_dual_agent_rig(
+    rig = await start_dual_agent_rig(
         prompts=prompts,
         fake_clock=fake_clock,
         mc_script=lambda _messages: _resp("已进入自主领航，先观察周围"),
@@ -471,7 +195,7 @@ async def test_e2e_commentary_budget_speech_and_zero_wakeup_spoken_echo(prompts:
             )
         return Response(success=True, content="", request_id="plan_echo_2")
 
-    rig = await _start_dual_agent_rig(
+    rig = await start_dual_agent_rig(
         prompts=prompts,
         fake_clock=fake_clock,
         mc_script=_mc_script,
@@ -516,7 +240,7 @@ async def test_e2e_commentary_budget_speech_and_zero_wakeup_spoken_echo(prompts:
         await rig.bus.wait_until_drained()
         fake_clock.tick(150)
         await _wait_until(lambda: len(rig.speech_events) == 2)
-        await _settle_loop(rig.bus)
+        await settle_loop(rig.bus)
         viewer_reply_text = rig.speech_events[1].text
         assert "谢谢观众提醒" in viewer_reply_text
         assert len(rig.minecraft_llm.seen) == 2
@@ -594,7 +318,7 @@ async def test_e2e_viewer_danmaku_suggest_preserves_coords_and_blocks_delegation
             )
         return Response(success=True, content="", request_id="plan_sug_2")
 
-    rig = await _start_dual_agent_rig(
+    rig = await start_dual_agent_rig(
         prompts=prompts,
         fake_clock=fake_clock,
         mc_script=_mc_script,
@@ -706,7 +430,7 @@ async def test_e2e_game_player_chat_wakes_minecraft_without_waking_streamer_plan
             )
         return _resp("先看着周围")
 
-    rig = await _start_dual_agent_rig(
+    rig = await start_dual_agent_rig(
         prompts=prompts,
         fake_clock=fake_clock,
         mc_script=_mc_script,
@@ -739,7 +463,7 @@ async def test_e2e_game_player_chat_wakes_minecraft_without_waking_streamer_plan
         )
         await rig.bus.wait_until_drained()
         await _wait_until(lambda: replied_in_game[0] and not rig.minecraft.batch_active)
-        await _settle_loop(rig.bus)
+        await settle_loop(rig.bus)
 
         # MinecraftAgent 直接经游戏公屏合批读取并游戏公屏回话；StreamerAgent Planner 零触发
         mc_step2 = _texts(rig.minecraft_llm.seen[1])
@@ -803,7 +527,7 @@ async def test_e2e_reclaim_on_rundown_talk_and_live_ended(prompts: Any, fake_clo
             )
         return _resp("后台目标运行中，等待完成")
 
-    rig = await _start_dual_agent_rig(
+    rig = await start_dual_agent_rig(
         prompts=prompts,
         fake_clock=fake_clock,
         mc_script=_mc_script,
@@ -919,7 +643,7 @@ async def test_e2e_rundown_play_to_play_syncs_new_segment_to_minecraft_handover_
         ],
     )
 
-    rig = await _start_dual_agent_rig(
+    rig = await start_dual_agent_rig(
         prompts=prompts,
         fake_clock=fake_clock,
         mc_script=lambda _m: _resp("明白当前环节"),
@@ -994,7 +718,7 @@ async def test_e2e_silence_nudge_wakes_minecraft_commentary_with_zero_planner_wa
             )
         return _resp("继续等待后台挖矿目标完成")
 
-    rig = await _start_dual_agent_rig(
+    rig = await start_dual_agent_rig(
         prompts=prompts,
         fake_clock=fake_clock,
         mc_script=_mc_script,
@@ -1095,7 +819,7 @@ async def test_e2e_game_lead_passive_flash_surfaces_cross_session_and_short_term
         async def _no_real_sleep(_delay_ms: int) -> None:
             return None
 
-        rig = await _start_dual_agent_rig(
+        rig = await start_dual_agent_rig(
             prompts=prompts,
             fake_clock=fake_clock,
             mc_script=_mc_script,
@@ -1126,7 +850,7 @@ async def test_e2e_game_lead_passive_flash_surfaces_cross_session_and_short_term
             await _wait_until(lambda: rule_added[0] and not rig.minecraft.batch_active)
             # 等后台非阻塞短期嵌入任务真正收到并写回向量（避免冷机赌固定事件循环拍数）
             await _wait_until(lambda: any("猫窝" in text for batch in emb_server.requests for text in batch))
-            await _settle_loop(rig.bus, turns=12)
+            await settle_loop(rig.bus, turns=12)
 
             turns_before = len(rig.minecraft_llm.seen)
             fixed_sys_before = dict(rig.minecraft_llm.seen[-1][0])
@@ -1149,11 +873,11 @@ async def test_e2e_game_lead_passive_flash_surfaces_cross_session_and_short_term
                 source="e2e_test",
             )
             await _wait_until(lambda: any("橘猫" in text for batch in emb_server.requests for text in batch))
-            await _settle_loop(rig.bus, turns=12)
+            await settle_loop(rig.bus, turns=12)
             fake_clock.tick(2_000)
             assert await rig.minecraft.flush_pending_chat() is True
             await _wait_until(lambda: len(rig.minecraft_llm.seen) > turns_before and not rig.minecraft.batch_active)
-            await _settle_loop(rig.bus)
+            await settle_loop(rig.bus)
 
             # 3) 校验尾部 [脑中闪过] 同时浮现跨场线索与本场同义记忆；头部固定层原封不动；主播 Planner 0 唤醒
             latest_messages = rig.minecraft_llm.seen[-1]
@@ -1199,7 +923,7 @@ async def test_e2e_memory_recall_finds_pinned_rules_and_short_term_memory_while_
             updated_session_id=live_sid,
         )
 
-        rig = await _start_dual_agent_rig(
+        rig = await start_dual_agent_rig(
             prompts=prompts,
             fake_clock=fake_clock,
             mc_script=lambda _messages: _resp("明白，先看看周边"),
@@ -1339,7 +1063,7 @@ async def test_e2e_game_lead_landmark_arrival_triggers_real_memory_cue_provider_
         live_sid = await db.sessions.insert_live_session(started_at_ms=fake_clock.now_ms())
 
         step = {"n": 0}
-        rig_ref: Dict[str, _DualAgentRig] = {}
+        rig_ref: Dict[str, DualAgentRig] = {}
 
         def _mc_script(messages: List[Dict[str, Any]]) -> Response:
             step["n"] += 1
@@ -1358,7 +1082,7 @@ async def test_e2e_game_lead_landmark_arrival_triggers_real_memory_cue_provider_
                 return _resp("再次回到水车房", calls=[_call("maicraft_observe", {"what": "self"}, "obs_arrive_2")])
             return _resp("巡检完毕")
 
-        rig = await _start_dual_agent_rig(
+        rig = await start_dual_agent_rig(
             prompts=prompts,
             fake_clock=fake_clock,
             mc_script=_mc_script,
@@ -1400,7 +1124,7 @@ async def test_e2e_game_lead_landmark_arrival_triggers_real_memory_cue_provider_
             )
             await rig.bus.wait_until_drained()
             await _wait_until(lambda: len(rig.minecraft_llm.seen) >= 4 and not rig.minecraft.batch_active)
-            await _settle_loop(rig.bus)
+            await settle_loop(rig.bus)
 
             # 首次到达后的第 2 步尾部出现真实 MemoryCueProvider 产出的跨场地点卡 [脑中闪过]
             step2_tail = str(rig.minecraft_llm.seen[1][-1].get("content") or "")
@@ -1438,11 +1162,11 @@ async def test_e2e_game_lead_rundown_overdue_nudges_real_minecraft_agent(
     def _mc_script(_messages: List[Dict[str, Any]]) -> Response:
         return _resp("收到进度，继续按节奏推进")
 
-    rig = await _start_dual_agent_rig(
+    rig = await start_dual_agent_rig(
         prompts=prompts,
         fake_clock=fake_clock,
         mc_script=_mc_script,
-        rundown=_play_then_play_rundown(),
+        rundown=play_then_play_rundown(),
         streamer_sections={
             "game_lead_silence_nudge_ms": 0,
             "proactive": {
@@ -1466,7 +1190,7 @@ async def test_e2e_game_lead_rundown_overdue_nudges_real_minecraft_agent(
         # 拨动时钟刚好到 seg_play 预计时长（1_800_000ms），尚未超期 -> 不推送
         fake_clock.tick(1_800_000)
         await rig.streamer._maybe_flush()
-        await _settle_loop(rig.bus)
+        await settle_loop(rig.bus)
         assert len(rig.minecraft_llm.seen) == turns_before
         assert len(rig.streamer_llm.planner_calls) == 0
 
@@ -1487,7 +1211,7 @@ async def test_e2e_game_lead_rundown_overdue_nudges_real_minecraft_agent(
         turns_after_first = len(rig.minecraft_llm.seen)
         fake_clock.tick(299_000)
         await rig.streamer._maybe_flush()
-        await _settle_loop(rig.bus)
+        await settle_loop(rig.bus)
         assert len(rig.minecraft_llm.seen) == turns_after_first
         assert len(rig.streamer_llm.planner_calls) == 0
     finally:
@@ -1503,7 +1227,7 @@ async def test_e2e_game_lead_rundown_overdue_nudge_silenced_when_next_segment_is
     def _mc_script(_messages: List[Dict[str, Any]]) -> Response:
         return _resp("收到进度，继续按节奏推进")
 
-    rig = await _start_dual_agent_rig(
+    rig = await start_dual_agent_rig(
         prompts=prompts,
         fake_clock=fake_clock,
         mc_script=_mc_script,
@@ -1531,7 +1255,7 @@ async def test_e2e_game_lead_rundown_overdue_nudge_silenced_when_next_segment_is
         # 游戏侧可能因自身节奏提醒等缘由自行醒来出轮，但任何一轮都不该出现提醒正文
         fake_clock.tick(1_801_000)
         await rig.streamer._maybe_flush()
-        await _settle_loop(rig.bus)
+        await settle_loop(rig.bus)
         new_texts = "\n".join(_texts(turn) for turn in rig.minecraft_llm.seen[turns_before:])
         assert "下一环节为" not in new_texts
         assert "本环节已是流程单最后一段" not in new_texts
@@ -1643,7 +1367,7 @@ async def test_e2e_live_commitment_ledger_delivery_progress_and_done_closure(
                 )
             return _resp("收到，继续推进")
 
-        rig = await _start_dual_agent_rig(
+        rig = await start_dual_agent_rig(
             prompts=prompts,
             fake_clock=fake_clock,
             mc_script=_mc_script,
@@ -1992,7 +1716,7 @@ async def test_e2e_game_lead_opening_known_places_and_intent_social_fact_flash(
                 return _resp("先核对现场与营地设施", calls=[_call("maicraft_observe", {"what": "scene"}, "c13_obs")])
             return _resp("原来营地已有现成下界门，不用再砌啦")
 
-        rig = await _start_dual_agent_rig(
+        rig = await start_dual_agent_rig(
             prompts=prompts,
             fake_clock=fake_clock,
             mc_script=_mc_script,
@@ -2056,7 +1780,7 @@ async def test_e2e_game_lead_opening_known_places_and_intent_social_fact_flash(
             )
             await rig.bus.wait_until_drained()
             await _wait_until(lambda: len(rig.minecraft_llm.seen) >= 2 and not rig.minecraft.batch_active)
-            await _settle_loop(rig.bus)
+            await settle_loop(rig.bus)
 
             first_seen = rig.minecraft_llm.seen[0]
             second_seen = rig.minecraft_llm.seen[1]
