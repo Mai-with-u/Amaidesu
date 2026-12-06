@@ -244,9 +244,36 @@ class GameProblemFeedbackPayload(BasePayload):
     )
 
 
+@register_event(CoreEvents.GAME_PROBLEM_FEEDBACK_DELIVERY_FINISHED)
+class GameProblemFeedbackDeliveryPayload(BasePayload):
+    """一次问题反馈推送（往开发群发消息，或开 GitHub issue）结束事实事件 Payload（三层名 ``game.problem_feedback.delivery_finished``）。
+
+    推送部件把结果行写进 ``game_problem_feedback_delivery`` 表后即发一条，成与不成都发；
+    载荷带渠道与成败，订阅者是管理后台（没推成时弹右上角通知，问题反馈页显示推送结果）；
+    不唤醒主播决策、不落 ``game_events`` 里程碑表。
+    """
+
+    live_session_id: int = Field(
+        default=0,
+        description="场次主键（live_sessions.id）；发布方不填，由场次盖章拦截器注入",
+    )
+    feedback_id: int = Field(..., description="推的是哪条问题反馈（game_problem_feedback.id）")
+    channel: Literal["maigo_group", "github_issue"] = Field(
+        ..., description="问题反馈推送渠道（maigo_group=开发群消息 / github_issue=GitHub issue）"
+    )
+    success: bool = Field(..., description="推成与否")
+    error: str = Field(default="", description="没推成的原因；推成为空串")
+    issue_url: str = Field(default="", description="GitHub 渠道推成时开出的 issue 地址；其余为空串")
+    timestamp_ms: int = Field(
+        ...,
+        description="这次推送的时刻（Unix 毫秒）；与结果表该行的 created_at_ms 是同一个值",
+    )
+
+
 __all__ = [
     "GameBoardStatePayload",
     "GameCommentaryRejectedPayload",
     "GamePayload",
+    "GameProblemFeedbackDeliveryPayload",
     "GameProblemFeedbackPayload",
 ]

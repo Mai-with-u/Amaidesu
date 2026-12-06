@@ -19,6 +19,7 @@ dashboard/src/types/events.ts 双向对账）。
 - 游戏上报：``game.report`` / ``game.attention_required`` / ``game.error`` /
   ``game.milestone``（直通；游戏 Agent 的汇报/求助/异常/里程碑进直播时间线）
 - ``game.problem_feedback.recorded``（直通；游戏 Agent 的问题反馈记录事实，管理后台弹通知与页面查看）
+- ``game.problem_feedback.delivery_finished``（直通；一次问题反馈推送结束的事实，成与不成都发）
 - ``game.body.#`` / ``game.chat.#`` 通配 → type 为具体事件名
   （AI 玩家身体事件流与游戏内聊天，直播时间线游戏域轻量行数据源）
 - ``tts.utterance.started`` / ``tts.utterance.finished``（直通；
@@ -50,6 +51,7 @@ from src.modules.events.payloads import (
     CoreStartupPayload,
     GameChatPayload,
     GamePayload,
+    GameProblemFeedbackDeliveryPayload,
     GameProblemFeedbackPayload,
     LiveEndedPayload,
     WrapupStatePayload,
@@ -173,6 +175,8 @@ class EventBroadcaster:
         CoreEvents.GAME_MILESTONE: (None, GamePayload),
         # 游戏问题反馈记录事实（管理后台弹通知与问题反馈页的数据源）
         CoreEvents.GAME_PROBLEM_FEEDBACK_RECORDED: (None, GameProblemFeedbackPayload),
+        # 问题反馈推送结果事实（没推成时弹右上角通知；问题反馈页显示推送结果）
+        CoreEvents.GAME_PROBLEM_FEEDBACK_DELIVERY_FINISHED: (None, GameProblemFeedbackDeliveryPayload),
         # 游戏域事件流（通配订阅收到具体事件名后按该名直通，见 test_wildcard_*）
         CoreEvents.GAME_BODY_WILDCARD: (None, BodyEventPayload),
         CoreEvents.GAME_CHAT_WILDCARD: (None, GameChatPayload),
