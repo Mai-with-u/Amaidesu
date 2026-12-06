@@ -160,16 +160,20 @@ class TestStreamerCommandToolMappings:
 def test_minecraft_problem_feedback_defaults_and_toggle() -> None:
     defaults = AgentsConfig().minecraft.problem_feedback
     assert defaults.enabled is True
+    assert defaults.push.maigo_group == ""
 
-    custom = AgentsConfig(minecraft={"problem_feedback": {"enabled": False}}).minecraft.problem_feedback
+    custom = AgentsConfig(
+        minecraft={"problem_feedback": {"enabled": False, "push": {"maigo_group": "dev"}}}
+    ).minecraft.problem_feedback
     assert custom.enabled is False
+    assert custom.push.maigo_group == "dev"
 
 
 def test_materialized_agents_toml_holds_problem_feedback_section(config_dir: Path) -> None:
-    """首启生成的 agents.toml 直接物化出 [agents.minecraft.problem_feedback]，加载不因新段硬错。"""
+    """首启生成的 agents.toml 直接物化出 [agents.minecraft.problem_feedback]（含 push 子段），加载不因新段硬错。"""
     generate_default_configs(config_dir)
     doc = read_doc(config_dir, "agents.toml")
     section = doc["agents"]["minecraft"]["problem_feedback"].unwrap()
-    assert section == {"enabled": True}
+    assert section == {"enabled": True, "push": {"maigo_group": ""}}
 
     load_config_dir(config_dir)  # 物化出的段必须是加载器认识的键，未知键会在这里抛 ConfigValidationError
