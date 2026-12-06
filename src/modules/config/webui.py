@@ -688,6 +688,7 @@ for _profile_name in (
     "simulator",
     "summary",
     "tts",
+    "verifier",
     "vision",
 ):
     _p = f"model.llm_profiles.{_profile_name}"
@@ -874,6 +875,11 @@ def _group_into_children(fields: list[dict], _depth: int = 1) -> list[dict]:
         if len(parts) >= nxt + 1:
             grouped[parts[_depth]].append(field)
 
+    # 与容器同 key 的扁平字段（如 model.llm_profiles.planner 既是带说明的
+    # 字段又是更深层字段的父级）会被容器吸收：容器节点透传其 description，
+    # 使上游 schema 的用途说明能到达前端
+    flat_by_key = {f.get("key"): f for f in fields if len(f.get("key", "").split(".")) == nxt}
+
     # 先构建所有容器，记录容器 key
     containers: list[dict] = []
     for comp_name, comp_fields in sorted(grouped.items()):
@@ -887,7 +893,7 @@ def _group_into_children(fields: list[dict], _depth: int = 1) -> list[dict]:
             {
                 "key": container_key,
                 "label": label,
-                "description": "",
+                "description": flat_by_key.get(container_key, {}).get("description", ""),
                 "type": "object",
                 "default": None,
                 "value": None,
