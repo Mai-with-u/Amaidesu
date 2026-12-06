@@ -27,7 +27,15 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 
 | 模块 | 职责 |
 |---|---|
-| `agent.py` | MinecraftAgent（BaseAgent）：主控/委派两态的任务批次 ReAct 循环，消息路由与唤醒 |
+| `agent.py` | 组装点：`MinecraftAgent`（BaseAgent）类声明与构造装配，方法分布在下列混入模块 |
+| `agent_lifecycle.py` | 生命周期：启动与关闭、只读观察者、工具提供 |
+| `agent_lead.py` | 动态主从协议（领航态进入/退出与同步） |
+| `agent_react.py` | 命令驱动的任务批次 ReAct 循环（消息路由与唤醒） |
+| `agent_tools.py` | 工具执行与结果吸收 |
+| `agent_goals.py` | 后台目标跟踪与认出存档 |
+| `agent_waiting.py` | 等待、任务状态与历史整理（尾部任务状态拼装） |
+| `agent_chat_gate.py` | 本场短期记忆、公屏门控与被动记忆闪回 |
+| `agent_reporting.py` | 上报、系统提示词与事件上报 |
 | `state.py` | Agent 内存状态：待办、工作笔记、近期上报，按存档分开 |
 | `config.py` | 本游戏特有配置（上下文预算、事件长轮询、私有 MCP、看画面额度、图纸生成） |
 | `maicraft.py` | MaiCraft v1 返回格式、目标运行状态与事件流，只在这一处解读 |
