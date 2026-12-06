@@ -200,7 +200,19 @@ sequenceDiagram
 
 | 模块 | 职责 |
 |------|------|
-| `streamer_agent.py` | 主类：生命周期、事件订阅、决策调度半、下播收尾编排、动态主从接线 |
+| `streamer_agent.py` | 组装点：`StreamerAgent` 类声明与构造装配，方法分布在下列混入模块 |
+| `agent_lifecycle.py` | 生命周期：启动/停机编排与 MaiGO 绑定 |
+| `tool_registration.py` | 只读观察者：工具声明与注册 |
+| `session_events.py` | 事件订阅：开播/下播回调、续播重放、下播收尾编排 |
+| `talk_mode.py` | 记忆节：说话档位与话头工作台 |
+| `agent_memory.py` | 记忆节：摘要、承诺表、存档、整理 |
+| `game_events.py` | 记忆节：`game.*`/body/chat 事件入账与出声前核对 |
+| `enter_welcome.py` | 记忆节：进房欢迎与身份事实核查 |
+| `message_intake.py` | 记忆节：弹幕入口、递话与外部触发 |
+| `decision_loop.py` | 后台 flush 决策循环 |
+| `lead_mode.py` | 动态主从：领航态协议、切换与解说投递 |
+| `public_facade.py` | 两节公开门面：历史读取、统计信息 |
+| `round_context.py` | 回合上下文常量（叶子模块） |
 | `config.py` | 包内配置 Schema（`[agents.streamer]` 各段的权威定义） |
 | `stats.py` | 决策循环各分支的运行时计数器 |
 | `session_scope.py` | 场次作用域：这一场记得什么，开窗/读历史/补记/清场的动词单点 |

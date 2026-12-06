@@ -6,7 +6,7 @@
 - `src/agents/streamer/canonical.py`：canonical 映射
 - `src/agents/streamer/planner_context.py`：参考段组装
 - `src/agents/streamer/timeline.py`：历史时间线
-- `src/agents/streamer/streamer_agent.py`：历史读取链
+- `src/agents/streamer/public_facade.py`：历史读取链
 
 分层布局与预算原语见 `src/modules/context/`。
 

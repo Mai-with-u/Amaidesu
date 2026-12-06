@@ -77,7 +77,7 @@ B 拒绝接管时发一条回退方向的 `agent.lead.changed`（reason 形如 `
 
 ### 交权的门禁（主播侧评估）
 
-自动交权不是事件一响就切，主播 Agent 有一道统一的幂等评估 `_sync_lead_mode`（`src/agents/streamer/streamer_agent.py`），按顺序核：
+自动交权不是事件一响就切，主播 Agent 有一道统一的幂等评估 `_sync_lead_mode`（`src/agents/streamer/lead_mode.py`），按顺序核：
 
 1. `lead_mode` 配置同步到协调器开关（`streamer_only` 时协调器禁用，交权直接被拒）。
 2. 任一前提不满足即收回主播主控：未开播、正在收播道别、配置为 `streamer_only`、人工覆盖锁定 `streamer`、或自动模式下流程单处于杂谈环节。人工覆盖锁定具体游戏时允许跨越杂谈环节，但下播、道别、机制禁用仍必收权。
@@ -92,7 +92,7 @@ B 拒绝接管时发一条回退方向的 `agent.lead.changed`（reason 形如 `
 | 开播初始化完成 / 下播 | `live.started` / `live.ended` 处理路径 |
 | 流程单切段、续期、热切换、编辑保存 | 流程单协调器回调（reason=`rundown_changed`） |
 | 候选游戏就绪广播（游戏侧开播置位或重连恢复后经 `notify_agent_ready`） | `_on_lead_agent_ready`；开播初始化进行中时跳过，由初始化末尾统一评估 |
-| 周期巡检 | `_maybe_periodic_lead_sync`，带重试防抖（间隔常量 `_LEAD_SYNC_RETRY_INTERVAL_MS`，`streamer_agent.py` 顶部），并兜底检出主控游戏静默失就绪 |
+| 周期巡检 | `_maybe_periodic_lead_sync`，带重试防抖（间隔常量 `_LEAD_SYNC_RETRY_INTERVAL_MS`，`lead_mode.py`），并兜底检出主控游戏静默失就绪 |
 | 人工入口 | Dashboard 写接口与 `sync_lead_mode()` 公开方法 |
 
 ### 切换时序
@@ -132,7 +132,7 @@ sequenceDiagram
 
 场次归属由事件总线的场次盖章拦截器注入，控制台复盘与只读观察者都消费它。
 
-主播侧监听器 `_on_lead_changed`（`streamer_agent.py`）做的事：
+主播侧监听器 `_on_lead_changed`（`lead_mode.py`）做的事：
 
 - 进游戏主控：记录进入时刻（冷场兜底的计时锚点）、清静默提醒冷却、清掉切环节瞬间挂起的旧主动信号（防止未来被动降级时误触发旧开场白）。
 - 回主播主控：取消轻量进房欢迎通道、清进入锚点；收尾摘要记入游戏近况时间线并喂给即时反应的近期背景（主播下一轮自然接话）；若属开播期的异常被动降级（reason 不在有意收权名单且非 `manual` 前缀），置位游戏信号并唤醒主播圆场。
@@ -143,7 +143,7 @@ sequenceDiagram
 
 **交权简报**（`LeadHandoverContext`，`src/modules/agents/lead.py`）是交权瞬间主播侧一次性生成的只读现场记忆摘要，随 `enter_lead` 传给游戏侧。
 
-构建在主播侧 `_build_lead_handover_context`（`streamer_agent.py`）：
+构建在主播侧 `_build_lead_handover_context`（`lead_mode.py`）：
 
 | 字段 | 来源 |
 |---|---|
@@ -188,7 +188,7 @@ flowchart LR
 ### 束 1：游戏主控 → 主播解说（`framework_commentary`）
 
 - **谁发起**：当前主控的游戏 Agent，经框架工具 `framework_commentary(summary, mood, urgency, about_player, correction)` 提交 1–2 句客观现场要点（不替主播写台词）。
-- **通道**：工具执行体在 `AgentControlProvider._invoke_commentary`（`src/modules/agents/control.py`）→ `LeadCoordinator.submit_commentary` → 主播侧绑定的处理器 `_handle_game_commentary`（`streamer_agent.py`）。
+- **通道**：工具执行体在 `AgentControlProvider._invoke_commentary`（`src/modules/agents/control.py`）→ `LeadCoordinator.submit_commentary` → 主播侧绑定的处理器 `_handle_game_commentary`（`lead_mode.py`）。
 - **门禁**：
   - 只有此刻的主控者能提交；非主控调用返回 `not_in_lead` 回执（工具侧转为业务失败，附 human-readable 说明），不抛异常。
   - 工具仅对自主领航候选游戏 Agent 可见、绝不对主播暴露（`_commentary_spec` 的 `visible_to`），且仅当名册中存在候选时才注册。
