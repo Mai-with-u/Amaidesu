@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, ClassVar, Dict, Iterable, List, Optional, Tuple
 from unittest.mock import MagicMock
+
 
 from src.agents.streamer.config import StreamerConfig
 from src.agents.streamer.streamer_agent import StreamerAgent
+from src.modules.agents.base import BaseAgent
+from src.modules.agents.lead import LeadHandoverContext
+from src.modules.storage.models.rundown import Rundown
+from src.modules.storage.models.social_facts import SocialFact
+from src.modules.tools.models import ToolExecutionResult, ToolInvocation, ToolSpec
+from src.modules.tools.provider import BaseToolProvider
+from src.modules.types.game_save import GameSave
 from tests.modules.llm.fakes import FakeLLMManager
 
 __all__ = ["FakeRoundExecutor", "make_streamer_agent", "streamer_config", "stub_llm", "stub_prompt"]
@@ -156,3 +164,207 @@ SAMPLE_NOTES = """运营写在最前面的说明
 ## 运营自己的节
 - 周三不播
 """
+
+# 动态主从测试的替身（自 test_dynamic_lead.py 迁入）
+
+
+class FakeClock:
+    """确定性假时钟（毫秒）。"""
+
+    def __init__(self, start_ms: int = 1_800_000_000_000) -> None:
+        self.now: int = start_ms
+
+    def __call__(self) -> int:
+        return self.now
+
+    def advance(self, delta_ms: int) -> int:
+        self.now += delta_ms
+        return self.now
+
+
+class FakeAutonomousGameAgent(BaseAgent):
+    """通用自主领航型假游戏 Agent（刻意不用具体游戏名，验证游戏无关边界）。"""
+
+    name = "adventure"
+    description = "通用冒险游戏代理"
+    supports_autonomous_lead: ClassVar[bool] = True
+
+    def __init__(self, *, ready: bool = True, yield_summary: str = "完成了营地围墙，待补照明") -> None:
+        super().__init__()
+        self.ready = ready
+        self.yield_summary = yield_summary
+        self.enter_contexts: List[LeadHandoverContext] = []
+        self.yield_reasons: List[str] = []
+        self.spoken_echoes: List[Tuple[str, str, int]] = []
+        self.rundown_updates: List[Tuple[str, str, str, int]] = []
+        self.rundown_nudges: List[Dict[str, Any]] = []
+        self.silence_nudges: List[int] = []
+        self.suggestions: List[Tuple[str, str, Optional[List[str]]]] = []
+        self.wrapup_notices: List[bool] = []
+        self.woken_by_echo: bool = False
+
+    async def _on_start(self) -> None:
+        return None
+
+    async def _on_stop(self) -> None:
+        return None
+
+    def list_tools(self) -> Iterable[ToolSpec]:
+        return []
+
+    def can_take_lead(self) -> bool:
+        return self.ready
+
+    async def enter_lead(self, context: LeadHandoverContext) -> bool:
+        if not self.ready:
+            return False
+        self.enter_contexts.append(context)
+        return True
+
+    async def yield_lead(self, *, reason: str = "") -> str:
+        self.yield_reasons.append(reason)
+        return self.yield_summary
+
+    def receive_spoken_echo(self, text: str, *, source: str = "", timestamp_ms: int = 0) -> None:
+        self.spoken_echoes.append((text, source, timestamp_ms))
+
+    def receive_rundown_update(
+        self,
+        *,
+        segment_id: str = "",
+        segment_title: str = "",
+        segment_goal: str = "",
+        expected_ms: int = 0,
+    ) -> None:
+        self.rundown_updates.append((segment_id, segment_title, segment_goal, expected_ms))
+
+    def receive_silence_nudge(self, *, silent_ms: int) -> None:
+        self.silence_nudges.append(silent_ms)
+
+    def receive_wrapup_notice(self, *, cancelled: bool) -> None:
+        self.wrapup_notices.append(cancelled)
+
+    def receive_rundown_nudge(
+        self,
+        *,
+        segment_id: str = "",
+        segment_title: str = "",
+        elapsed_ms: int = 0,
+        expected_ms: int = 0,
+        next_segment_id: str = "",
+        next_segment_title: str = "",
+    ) -> None:
+        self.rundown_nudges.append(
+            {
+                "segment_id": segment_id,
+                "segment_title": segment_title,
+                "elapsed_ms": elapsed_ms,
+                "expected_ms": expected_ms,
+                "next_segment_id": next_segment_id,
+                "next_segment_title": next_segment_title,
+            }
+        )
+
+    async def receive_suggestion(
+        self,
+        content: str,
+        *,
+        source: str = "streamer",
+        source_dialogue: Optional[List[str]] = None,
+    ) -> bool:
+        self.suggestions.append((content, source, source_dialogue))
+        return True
+
+    def receive_delegation(self, *, instruction: str, source: str = "", task_id: str = "") -> bool:
+        del instruction, source, task_id
+        return True
+
+    def receive_prompt(self, *, content: str, source: str = "") -> bool:
+        del content, source
+        return True
+
+
+class FakeRundownRepo:
+    """只读流程单仓储替身。"""
+
+    def __init__(self, rundown: Rundown) -> None:
+        self._rundown = rundown
+
+    async def get_rundown(self, rundown_id: str) -> Optional[Rundown]:
+        return self._rundown if rundown_id == self._rundown.rundown_id else None
+
+
+class FakeGameToolProvider(BaseToolProvider):
+    """带存档读数与只读查询/游戏公屏发送工具的通用游戏工具提供者。"""
+
+    def __init__(self, game_name: str = "adventure", save_name: str = "星空营地") -> None:
+        self._game = game_name
+        self._save = GameSave(id="save_star", name=save_name)
+        self.glance_calls: int = 0
+
+    @property
+    def name(self) -> str:
+        return self._game
+
+    def list_tools(self) -> Iterable[ToolSpec]:
+        return [
+            ToolSpec(
+                name="glance",
+                description="读取游戏现场速览（只读）",
+                parameters_schema={"type": "object", "properties": {}},
+                kind="sync",
+                provider=self._game,
+                visible_to=["streamer"],
+            ),
+            ToolSpec(
+                name="get_work_log",
+                description="读取游戏工作日志（只读）",
+                parameters_schema={"type": "object", "properties": {}},
+                kind="sync",
+                provider=self._game,
+                visible_to=["streamer"],
+            ),
+            ToolSpec(
+                name="chat_send",
+                description="向游戏公屏发字",
+                parameters_schema={"type": "object", "properties": {"message": {"type": "string"}}},
+                kind="sync",
+                provider=self._game,
+                visible_to=["streamer"],
+            ),
+        ]
+
+    def current_save(self) -> GameSave:
+        return self._save
+
+    def guide_for(self, agent_name: str) -> str:
+        if agent_name == "streamer":
+            return f"{self._game}：支持只读查询。"
+        return ""
+
+    async def invoke(self, invocation: ToolInvocation) -> ToolExecutionResult:
+        if invocation.tool_name == f"{self._game}_glance":
+            self.glance_calls += 1
+            return ToolExecutionResult(
+                tool_name=invocation.tool_name,
+                success=True,
+                structured_content={"brief": "在营地门口"},
+            )
+        return ToolExecutionResult(tool_name=invocation.tool_name, success=True, structured_content={"ok": True})
+
+
+class FakeSocialFactRepo:
+    """只读游戏社交事实仓储替身。"""
+
+    def __init__(self, facts: List[SocialFact]) -> None:
+        self._facts = list(facts)
+
+    async def list_active_facts(self, *, game: Optional[str] = None, save_id: Optional[str] = None) -> List[SocialFact]:
+        result: List[SocialFact] = []
+        for fact in self._facts:
+            if game and fact.game != game:
+                continue
+            if save_id and fact.save_id and fact.save_id != save_id:
+                continue
+            result.append(fact)
+        return result
