@@ -150,6 +150,10 @@ _Avoid_: 玩家卡
 游戏 Agent 遇到工具或能力本身的问题时，自己调工具记下的一条记录——类型、想做成什么、实际怎样，加程序附上的证据。对应工具 `minecraft_problem_feedback`、表 `game_problem_feedback`、管理后台的"问题反馈"页。
 _Avoid_: 求助, 求助记录, 上报, issue（"上报"指工作上报 `minecraft_report`，"求助"指升级求助，两者是别的东西）
 
+**问题反馈推送**:
+把她记下的问题反馈推到开发群（配置了频道才自动推一条消息）或开成 GitHub issue（程序起草标题正文、人开或用 `gh` 命令创建），每次推送结果记一行。对应代码里的 `ProblemFeedbackPushService` 与 `build_issue_draft`、配置键 `agents.minecraft.problem_feedback.push.maigo_group`（类名与键名是代码位置，不是契约）。
+_Avoid_: 上报, 发送（"上报"指工作上报 `minecraft_report`；"通知"指管理后台右上角弹窗）
+
 **issue**:
 问题反馈经起草并发送到 GitHub 仓库后变成的那一张单子。只指 GitHub 上的工件，不指她记下的记录本身。
 _Avoid_: 用 issue 指代问题反馈

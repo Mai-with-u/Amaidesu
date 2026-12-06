@@ -41,6 +41,7 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 | `maicraft.py` | MaiCraft v1 返回格式、目标运行状态与事件流，只在这一处解读 |
 | `tools.py` | 局部工具（todo/notebook/rules/report/get_work_log/glance/chat_send/problem_feedback/context_fold/context_recall/skill/drawing）Spec + Provider |
 | `problem_feedback.py` | 问题反馈的证据模型、记录服务（校验、落库、发事件）与证据采集（Agent 侧回调注入） |
+| `problem_feedback_push.py`、`problem_feedback_issue.py` | 问题反馈推送：推送服务（订阅记录事件、写结果行、发结束事件）与 issue 草稿生成、`gh` 命令创建 |
 | `wake_queue.py` | 消息队列协议：指令、闲着也开批的通知、互动通知、天色通知、普通通知的开批判定 |
 | `prompts/`、`skills/` | 系统提示词与本地直播、上报策略（玩法技能随 MaiCraft 发布） |
 
@@ -366,6 +367,10 @@ Mod 加事件种类只加一行。
 
 `minecraft_problem_feedback` 记录时程序自动附的证据，全部来自记录那一刻现成可取的数据源：最近几次工具调用的回执（执行路径上的有界缓冲）、当前任务的原话、最近一条含目标列表的 `maicraft_goal` 回执里的目标 purpose、向游戏 Mod 现取一次自身状态（位置与手上拿的）、两边代码版本标识、当场截图。边界：任何一类证据采集失败只缺这一类，记录照常落库；记录不读回给模型。证据条数有上限（具体值以 `problem_feedback.py` 的常量为准）；工具回执的参数与结果原样保留、不截断——截断会让复盘时看不到出错的那一段。
 
+### 问题反馈推送
+
+记录落本地之后，"问题反馈推送"把它送到开发者面前，两个去向并存：开发群自动推一条纯文字消息（配置了推送频道才推；消息有长度上限，对端有发送冷却与近似去重）；GitHub issue 由人起草——程序生成标题与正文草稿，人复制到 GitHub 网页开 issue、把地址贴回来，装有 `gh` 命令的机器上程序可直接创建。每次推送写一行进结果表 `game_problem_feedback_delivery`（只追加，成与不成都记，每渠道最新一行是当前结果），推送结束后发 `game.problem_feedback.delivery_finished` 事件。失败只记原因，不自动重试、不在启动时补推，管理后台页面上由人点"重发"。取舍见 [ADR-087](../decisions/087-game-problem-feedback.md)。
+
 ## 对话管理与压缩
 
 - 消息累积：任务内多轮，经 `LLMManager.generate(messages, profile="minecraft", tools=...)`（OpenAI 格式）
@@ -396,6 +401,7 @@ Mod 加事件种类只加一行。
 |---|---|
 | `game.report` | LLM 调 `minecraft_report`（delivery/escalation），或委派态批次自然终止时代发停了没交付（undelivered）；主控态不发 |
 | `game.problem_feedback.recorded` | LLM 调 `minecraft_problem_feedback` 记录成功；只推给管理后台（右上角通知，以及直播控制台时间线的问题反馈卡片，直播与回看都会出），不唤醒主播、不落 game_events 表 |
+| `game.problem_feedback.delivery_finished` | 问题反馈推送结束（成与不成都发，载荷带渠道、成败与失败原因）；只推给管理后台，不唤醒主播、不落 game_events 表 |
 | `game.attention_required` | 身体处理不了的生存需求、角色死亡、任务期间身体先处理的急事、急停与撤单的停手回执；只叙事、不打断任务 |
 | `game.error` | 工具执行异常 / LLM 调用失败 / 无 LLM fail-fast |
 | `game.milestone` | 步进完成（Mod 自带结论句的进展）与名册认出的死讯 |
@@ -425,6 +431,9 @@ url = "http://127.0.0.1:8766/mcp"
 [agents.minecraft.picture]        # 看画面的额度
 max_per_task = 6                  # 每个任务最多看几次（0 = 不让看）
 min_interval_ms = 10000           # 两次至少隔多久
+
+[agents.minecraft.problem_feedback.push] # 问题反馈推送：往哪个开发群频道推（值是 infra.toml 登记过的频道别名）
+maigo_group = ""                  # 默认空串 = 不往群里推送；GitHub issue 的"起草"不需配置
 
 [agents.minecraft.drawing_builder] # 建筑图纸生成（minecraft_drawing 工具）
 enabled = true                     # 总开关，关闭时 minecraft_drawing 不进模型工具列表

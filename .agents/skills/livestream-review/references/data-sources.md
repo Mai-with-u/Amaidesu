@@ -11,7 +11,7 @@
 | LLM 请求全文 | `logs/llm_requests/YYYY-MM-DD/N.jsonl` | 用量、缓存命中率、单笔大小、失败；缓存在每行 `usage_raw_json` 的 `prompt_tokens_details.cached_tokens` |
 | 应用日志 | `logs/app/amaidesu_YYYY-MM-DD.jsonl` | 进程启停、运行期 WARNING/ERROR 的原因原文与堆栈（事件日志只有摘要） |
 | 付费与舰队记录 | `data/amaidesu.db` 的 `gifts`、`super_chats` 表与 `live_chat` 表（guard 行） | 礼物/超级留言/舰长的致谢核对与付费分析（记账层自动分流，订阅关系见 StorageLedger） |
-| 问题反馈 | `data/amaidesu.db` 的 `game_problem_feedback` 表；截图在日志目录的 `logs/problem_feedback/<YYYY-MM-DD>/` 下（配置了诊断保留天数时随日志一起清理） | 她当场记的问题反馈与程序附的证据（导出只取带场次号的记录，逐条进 `problem_feedback.md`）；每条附运行环境段（Amaidesu 与 Mod 双方版本标识），锚定当晚两仓库实际版本时可直接引用 |
+| 问题反馈 | `data/amaidesu.db` 的 `game_problem_feedback` 表；截图在日志目录的 `logs/problem_feedback/<YYYY-MM-DD>/` 下（配置了诊断保留天数时随日志一起清理） | 她当场记的问题反馈与程序附的证据（导出只取带场次号的记录，逐条进 `problem_feedback.md`）；每条附运行环境段（Amaidesu 与 Mod 双方版本标识），锚定当晚两仓库实际版本时可直接引用。推送结果另见同库的 `game_problem_feedback_delivery` 表（每行一次推送，成与不成都记；导出脚本暂不读它，复盘要看推送情况时直查该表） |
 
 补充：
 
