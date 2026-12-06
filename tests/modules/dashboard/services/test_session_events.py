@@ -76,6 +76,8 @@ def test_replay_vocabulary_is_derived_from_live_subscription_vocabulary() -> Non
             "game.milestone",
             # 问题反馈记录（回看时间线还原问题反馈卡）
             "game.problem_feedback.recorded",
+            # 问题反馈推送结束（回看时间线还原推送结果）
+            "game.problem_feedback.delivery_finished",
             "agent.prompted",
             "agent.replied",
             # 动态主从切换事实（回看时间线还原主控权交接分隔行）
