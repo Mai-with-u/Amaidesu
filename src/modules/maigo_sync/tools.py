@@ -69,6 +69,7 @@ _UPDATE_NOTE_SPEC = ToolSpec(
     provider=MAIGO_PROVIDER_NAME,
 )
 
+
 def _build_post_to_group_spec(channels: Sequence[GroupChannelConfig]) -> ToolSpec:
     """按已登记的频道名录生成主动发群工具说明。
 
@@ -110,6 +111,7 @@ def _build_post_to_group_spec(channels: Sequence[GroupChannelConfig]) -> ToolSpe
         kind="sync",
         provider=MAIGO_PROVIDER_NAME,
     )
+
 
 _CHECK_MESSAGES_SPEC = ToolSpec(
     name="check_messages",
@@ -228,8 +230,7 @@ class MaiGOToolProvider(BaseToolProvider):
                         known = "、".join(c.id for c in self._bridge.group_channels) or "（未登记任何频道）"
                         return _fail_result(
                             tool_name,
-                            f"没有名为 {channel_id} 的频道，已登记的频道：{known}；"
-                            "不填 group 只能发往默认主互通群",
+                            f"没有名为 {channel_id} 的频道，已登记的频道：{known}；不填 group 只能发往默认主互通群",
                         )
                 res = await self._bridge.post_to_group(content=content, group_target=group_target, photo_id=photo_id)
                 if not res.get("ok"):
