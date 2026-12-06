@@ -27,6 +27,7 @@ __all__ = [
     "SOCIAL_FACT_STATUSES",
     "MAX_ACTIVE_FACTS_PER_KIND",
     "QUOTE_OPTIONAL_KINDS",
+    "can_supersede_social_fact_kind",
     "is_social_fact_resident",
     "is_works_downgraded",
     "select_social_facts_for_display",
@@ -50,6 +51,14 @@ SOCIAL_FACT_STATUSES: tuple[str, ...] = ("active", "superseded")
 
 # 空引文行只允许这两类（归纳类）：其余四类必须有可核对的原文依据
 QUOTE_OPTIONAL_KINDS: tuple[str, ...] = ("her_role", "open_question")
+
+
+def can_supersede_social_fact_kind(old_kind: str, new_kind: str) -> bool:
+    """判断新事实类别能否取代既有事实类别：同类可互相取代，待弄清（open_question）被证实时可由任意合法类别结案取代。"""
+    if new_kind not in SOCIAL_FACT_KINDS:
+        return False
+    return old_kind == new_kind or old_kind == "open_question"
+
 
 # 展示层单类默认展示配额（读取侧 Top-K 切片用，不作为数据库 active 存储上限；
 # 数据库完整保留全部仍有效的 active 事实，绝不因展示预算伪造 superseded）

@@ -81,13 +81,28 @@ async def test_supersede_rejects_locked_row_and_other_kind(store) -> None:
         kind="members", text="Alex 在帮忙", quote="我来帮忙", game="minecraft"
     )
     assert other_kind_id is not None
-    # 取代只在同类之间发生
+    # 取代只在同类之间发生（具体类别不可互相跨类）
     assert (
         await store.social_facts.insert_fact(
             kind="works", text="在刷铁机", quote="我去刷铁机", game="minecraft", supersedes_id=other_kind_id
         )
         is None
     )
+    # 待弄清（open_question）允许由已证实的具体类别事实跨类取代结案
+    question_id = await store.social_facts.insert_fact(
+        kind="open_question", text="某玩家是谁还没弄清", game="minecraft"
+    )
+    assert question_id is not None
+    resolved_id = await store.social_facts.insert_fact(
+        kind="members",
+        text="某玩家是常来串门的朋友",
+        quote="我是常来串门的朋友",
+        game="minecraft",
+        supersedes_id=question_id,
+    )
+    assert resolved_id is not None
+    old_q = await store.social_facts.get_fact(fact_id=question_id)
+    assert old_q is not None and old_q.status == "superseded" and old_q.superseded_by == resolved_id
 
 
 async def test_supersede_fact_refuses_locked_row(store) -> None:

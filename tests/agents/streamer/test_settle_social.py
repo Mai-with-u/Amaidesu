@@ -290,6 +290,43 @@ def test_validate_bounces(row: Dict[str, Any], reason: str) -> None:
     assert len(check.missed) == 1 and reason in check.missed[0].reason
 
 
+def test_open_question_can_be_superseded_by_concrete_fact() -> None:
+    """待弄清（open_question）被游戏公屏或已证实游戏记录证实时，允许由具体类别事实跨类取代结案。"""
+    material = _material(
+        [_fact(20, "open_question"), _fact(21, "open_question")],
+        chat_lines=[_line(1, "小猫就是游戏里的 CatPlayer")],
+        game_records=[
+            GameRecord(
+                number=1, at_ms=1_500, kind="milestone", game="minecraft", text="找到了水晶晶洞并采回碎片", proves=True
+            )
+        ],
+    )
+    check = validate_social_output(
+        {
+            "facts": [
+                {
+                    "kind": "members",
+                    "text": "小猫是游戏里的 CatPlayer",
+                    "chat": "游戏公屏#1",
+                    "quote": "小猫就是游戏里的 CatPlayer",
+                    "supersedes": 20,
+                },
+                {
+                    "kind": "setting",
+                    "text": "已找到水晶晶洞位置",
+                    "chat": "记录#1",
+                    "quote": "找到了水晶晶洞并采回碎片",
+                    "supersedes": 21,
+                },
+            ]
+        },
+        material,
+        live_session_id=87,
+    )
+    assert check.missed == []
+    assert [(f.kind, f.supersedes_id) for f in check.facts] == [("members", 20), ("setting", 21)]
+
+
 def test_validate_decouples_storage_from_display_budget() -> None:
     """存储真值与展示预算解耦：不再渲染满槽强迫取代提示，超过 4 条的新增有效事实直接保留 active、绝不伪造 supersedes。"""
     unlocked_facts = [

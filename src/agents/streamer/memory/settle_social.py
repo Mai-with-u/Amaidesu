@@ -45,6 +45,7 @@ from src.modules.storage.models.social_facts import (
     SOCIAL_FACT_KINDS,
     NewSocialFact,
     SocialFact,
+    can_supersede_social_fact_kind,
     is_works_downgraded,
     select_social_facts_for_display,
 )
@@ -432,8 +433,10 @@ def validate_social_output(data: Mapping[str, Any], material: SocialMaterial, *,
             if old.human_locked:
                 _miss(check, text, quote, f"{_FACT_PREFIX}{supersedes} 是运营者定的，不能取代")
                 continue
-            if old.kind != kind:
-                _miss(check, text, quote, f"{_FACT_PREFIX}{supersedes} 不是同一类，取代只在同类之间")
+            if not can_supersede_social_fact_kind(old.kind, kind):
+                _miss(
+                    check, text, quote, f"{_FACT_PREFIX}{supersedes} 不是同一类，取代只在同类之间或由新事实结案待弄清"
+                )
                 continue
             record = material.records_by_number.get(record_number) if record_number is not None else None
             if record is None:
@@ -486,8 +489,10 @@ def validate_social_output(data: Mapping[str, Any], material: SocialMaterial, *,
             if old.human_locked:
                 _miss(check, text, quote, f"{_FACT_PREFIX}{supersedes} 是运营者定的，不能取代")
                 continue
-            if old.kind != kind:
-                _miss(check, text, quote, f"{_FACT_PREFIX}{supersedes} 不是同一类，取代只在同类之间")
+            if not can_supersede_social_fact_kind(old.kind, kind):
+                _miss(
+                    check, text, quote, f"{_FACT_PREFIX}{supersedes} 不是同一类，取代只在同类之间或由新事实结案待弄清"
+                )
                 continue
             superseded.add(supersedes)
         check.facts.append(

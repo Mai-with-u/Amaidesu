@@ -33,6 +33,7 @@ from src.modules.storage.models.social_facts import (
     EvidenceHit,
     NewSocialFact,
     SocialFact,
+    can_supersede_social_fact_kind,
 )
 from src.modules.storage.repos._base import BaseRepo
 from src.modules.storage.repos.memory_index import purge_source_index_rows
@@ -469,8 +470,8 @@ def insert_social_fact_row(
         if old is None or int(old["human_locked"]) != 0 or str(old["status"]) != "active":
             # 不存在、人工锁或已失效的行不得被取代
             return None
-        if str(old["kind"]) != fact.kind:
-            # 取代只在同类之间发生（不同类的事实各自独立）
+        if not can_supersede_social_fact_kind(str(old["kind"]), fact.kind):
+            # 除已证实事实结案待弄清（open_question）外，取代只在同类之间发生
             return None
     if skip_duplicate:
         same = conn.execute(
