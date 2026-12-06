@@ -488,6 +488,7 @@ import type { ConfigFieldSchema, ConfigGroupSchema } from '@/types/settings';
 import {
   buildSearchResults,
   findFieldInSchema,
+  findFieldOwnerKey,
   findFieldValue,
   isAdvancedField,
   updateFieldValueImmutably,
@@ -498,6 +499,7 @@ import ModelConfigPage from '@/components/settings/ModelConfigPage.vue';
 import {
   EMBEDDING_KEY,
   MODELS_KEY,
+  MODEL_PAGE_SECTIONS,
   PROVIDERS_KEY,
   PROFILES_CONTAINER_KEY,
   profileName,
@@ -806,11 +808,16 @@ function modelTocEntries(): TocEntry[] {
   const section = modelSection.value;
   if (!section) return [];
   const entries: TocEntry[] = [];
-  for (const field of getSectionFields(section)) {
+  // 分区顺序与标题取分区清单常量（单一来源）；分区内的实体条目仍按 schema 序。
+  // 页面正文渲染目前还是旧序（提供商在语义检索前），待整页重写对齐。
+  const fields = getSectionFields(section);
+  for (const sec of MODEL_PAGE_SECTIONS) {
+    const field = fields.find(f => f.key === sec.key);
+    if (!field) continue;
     if (field.key === PROFILES_CONTAINER_KEY) {
       entries.push({
         key: field.key,
-        label: field.label || '用途分配',
+        label: sec.title,
         level: 2,
         anchorOnly: true,
         changeCount: getPendingChangeCount(field.key),
@@ -827,7 +834,7 @@ function modelTocEntries(): TocEntry[] {
     } else if (field.key === MODELS_KEY || field.key === PROVIDERS_KEY) {
       entries.push({
         key: field.key,
-        label: field.label || (field.key === MODELS_KEY ? '模型注册' : '提供商接入'),
+        label: sec.title,
         level: 2,
         anchorOnly: true,
         changeCount: getPendingChangeCount(field.key),
@@ -843,12 +850,12 @@ function modelTocEntries(): TocEntry[] {
           changeCount: getPendingChangeCount(`${field.key}.${i}`),
         });
       });
-    } else if (field.key === EMBEDDING_KEY) {
+    } else {
       entries.push({
-        key: EMBEDDING_KEY,
-        label: field.label || '语义检索',
+        key: field.key,
+        label: sec.title,
         level: 2,
-        changeCount: getPendingChangeCount(EMBEDDING_KEY),
+        changeCount: getPendingChangeCount(field.key),
       });
     }
   }
@@ -1022,7 +1029,9 @@ function onScroll() {
 }
 
 /**
- * 目录条目与 DOM 锚点按出现顺序一致：取视口上缘以上最后一个锚点为当前项。
+ * 取滚动位置以上（视口上缘 32px 过线）最后一个已过线锚点为当前项。
+ * 不假设目录序与页面序一致、也不提前 break——锚点在 DOM 中的次序不可靠时
+ * （分区渲染顺序与目录顺序短暂不一致）仍能取到正确的当前项。
  * 详情模式下跳过选中实体之前的条目（它们不在 DOM 里），并把当前实体兜底高亮——
  * 详情页头把实体卡压到视口 32px 以下时锚点不过线，不能让目录空无高亮。
  */
@@ -1042,8 +1051,6 @@ function updateScrollSpy() {
     const top = el.getBoundingClientRect().top - containerTop;
     if (top <= 32) {
       current = entry.key;
-    } else {
-      break;
     }
   }
   if (activeEntityKey.value && !current) {
@@ -1242,14 +1249,20 @@ function modelDetailKeyForField(key: string): string | null {
  * 详情实体取「目录树中含目标的最深容器条目」——跳到 minecraft.context.max_tokens
  * 直接进「上下文」详情，页面最短；顶层叶子（如启用名单）留在总览定位。
  */
-async function jumpToField(key: string) {
-  const fileKey = `${key.split('.')[0]}.toml`;
-  if (FILE_TABS.some(t => t.key === fileKey)) {
-    if (activeFileTab.value !== fileKey) {
-      switchFile(fileKey);
-    }
-  } else {
-    return;
+async function jumpToField(rawKey: string) {
+  // 裸键（数组元素子字段等不带文件前缀的键）按首段拼不出文件名，
+  // 先在 schema 字段树里找承载它的上级容器，改跳该容器所在的文件与分区
+  let key = rawKey;
+  let fileKey = `${key.split('.')[0]}.toml`;
+  if (!FILE_TABS.some(t => t.key === fileKey)) {
+    const ownerKey = findFieldOwnerKey(settingsStore.groups, key);
+    if (!ownerKey) return;
+    key = ownerKey;
+    fileKey = `${key.split('.')[0]}.toml`;
+  }
+  if (!FILE_TABS.some(t => t.key === fileKey)) return;
+  if (activeFileTab.value !== fileKey) {
+    switchFile(fileKey);
   }
   if (!showAdvanced.value && isAdvancedFieldInGroups(key)) {
     showAdvanced.value = true;
