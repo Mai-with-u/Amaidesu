@@ -1,0 +1,555 @@
+"""主播 Agent 游戏事件簇：game.* / game.body.* / game.chat.* / game.self.chatted 四条采集线入
+待入账队列、即时反应与待定夺信号联动、游戏那边此刻读数、出声前核对与口头流水记账。
+"""
+
+from __future__ import annotations
+
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    Iterable,
+    Literal,
+    Optional,
+    Sequence,
+    Tuple,
+)
+
+from src.modules.events.names import CoreEvents
+from src.modules.events.payloads.game import GamePayload
+from src.modules.events.payloads.body import BodyEventPayload
+from src.modules.events.payloads.game_chat import GameChatPayload, GameSelfChattedPayload
+from src.modules.utils.task_utils import spawn_background_task
+from src.modules.tools.models import ToolInvocation
+from src.modules.tools.tasks import (
+    IN_PROGRESS_TASK_STATES,
+    REPLY_NOTE_AT_KEY,
+    REPLY_NOTE_KEY,
+)
+from src.modules.utils.time_utils import now_ms
+from src.modules.vision.image_store import get_image_store
+
+from .mouth import (
+    HIGH_RISK_ATTACKED_KEY,
+    MOUTH_BODY_KINDS,
+    SCENE_CHANGING_BODY_KINDS,
+    is_high_risk_attacked,
+)
+from .mouth_reconcile import (
+    ReconcileVerdict,
+    extract_player_join_name,
+    reconcile_with_mouth,
+)
+from .scene_card import brief_of
+from .game_ledger import GameLedger
+from .game_now import AgentNow, GameNow, goal_results_from_ledger, scrub_game_readings
+
+if TYPE_CHECKING:
+    from src.modules.events.payloads.tasks import TaskChangedPayload
+
+from .round_context import (
+    _PROFILE_REPLYER,
+    _PROFILE_VERIFIER,
+    _ROUND_BATCH_NAMES,
+)
+
+
+def _chat_speaker(payload: GameChatPayload) -> str:
+    """这句游戏聊天是谁说的：核对过在线的玩家写 UUID，认不出是谁的玩家聊天写 "?"，系统消息为空。"""
+    if payload.kind != "player":
+        return ""
+    return payload.sender_id if payload.sender_id and payload.sender_online else "?"
+
+
+def self_mention_word(payload: GameChatPayload) -> str:
+    """这条游戏聊天里采集器判定的自提及名字（玩家聊天正文提到她的名字）；没提及为空串。
+
+    名字取自 payload 的 ``type="self"`` 点名词条目：采集器在进游戏的进程里按文本判的事实，
+    规划器只转写标注、不重新判。
+    """
+    return next((m.name for m in payload.mentions if m.type == "self" and m.name), "")
+
+
+def _game_chat_line(payload: GameChatPayload) -> str:
+    """游戏里别人说的一句话写成给决策看的一行：发言人 + 标注 + 原话 + 截断/刷屏说明。
+
+    实时入账与续播重放共用这一份写法，私聊、归属说明（如"没有发言人凭据"）等标注两边逐字一致。
+    """
+    speaker = "系统消息" if payload.kind == "system" else f"玩家 {payload.sender or '（名字未知）'}"
+    if payload.private:
+        # 私聊标在发言人后面：决策看到这是只发给我的话，不在直播里念出或转述
+        speaker += "（私聊，只发给我）"
+    if payload.note:
+        # 采集器的归属说明同样跟在发言人后面：模组借我名义发的机器消息不会被当成又一个玩家
+        speaker += f"（{payload.note}）"
+    note = "（原话过长已截断）" if payload.truncated else ""
+    if payload.suppressed:
+        note += f"（之前还有 {payload.suppressed} 条重复或刷屏的没转过来）"
+    line = f"{speaker}：{payload.content}{note}"
+    detail = (payload.detail or "").strip()
+    if detail:
+        # 补充说明（如成就或进度悬停描述）跟在整行末尾，让决策与回复器看得懂具体含义而不猜词
+        line = f"{line}（描述：{detail}）"
+    return line
+
+
+class StreamerGameEventsMixin:
+    """游戏事件：采集线入账、即时反应联动与游戏读数。"""
+
+    async def _on_game_event(
+        self,
+        event_name: str,
+        payload: GamePayload,
+        source: str,
+    ) -> None:
+        """game.* 事件回调：事件行入待入账队列，下个决策回合边界批量追加进时间线。
+
+        行标签带事件类型（``游戏·<game>·<类型>``），规划器据此区分"剧情推进"
+        （milestone）与"需要定夺"（report）；message 本体经术语脱敏（任务号/观测
+        引用等内部标识不进主播上下文）。``report`` 类型（交付总结/升级决策）同时
+        置位待定夺触发信号——游戏停在选项处等主播定夺，下次空缓冲 tick 应促发
+        一轮主动决策。
+        """
+        try:
+            self._note_game_activity(payload.game)
+            event_ts = payload.timestamp_ms or self._clock()
+            message = self._game_ledger.record_event(
+                payload.game,
+                payload.event_type,
+                payload.message,
+                event_ts,
+                notable=payload.notable,
+            )
+            if payload.event_type in ("milestone", "report") and message:
+                self._note_latest_game_activity(message, at_ms=event_ts)
+            if self._mouth is not None and payload.event_type != "error" and message:
+                # 非报错的游戏进展与交付留进即时反应的近期背景，使事实快照知道刚做成什么；
+                # 只有高光里程碑（如开箱发现稀罕宝物）才让即时反应当场惊呼一句（P1 高光优先级）
+                self._mouth.note_game(message)
+                if payload.event_type == "milestone" and payload.notable:
+                    self._mouth.react("game:notable_milestone", message, kind="milestone")
+            if payload.event_type == "report":
+                if not self._is_game_lead_active():
+                    self._proactive_signals.set_game()
+                # 游戏里做完或卡住待定夺：【我手头在游戏里做的事】里那件事随之标成已上报
+                self._planner.workbench.note_game_report(
+                    payload.game, payload.report_kind or "", payload.delegation_ids
+                )
+            # 主播主控态下交付上报、需要主播定夺、异常或高光事件到达时，打断正在等待放行的旧自主独白
+            if not self._is_game_lead_active() and (
+                payload.event_type in ("report", "attention_required", "error") or payload.notable
+            ):
+                self._notify_fresh_input()
+        except Exception as exc:  # noqa: BLE001 - 收集失败不阻断
+            self._logger.warning(f"收集游戏事件失败: {exc}", exc=True)
+
+    def _notify_fresh_input(self) -> None:
+        """记录到达了新的即时输入（观众弹幕、玩家游戏公屏、游戏急事/上报、运营递话等），并唤醒放行等待与 flush 循环。"""
+        self._fresh_input_version += 1
+        self._pace_wakeup.set()
+        self._flush_kick.set()
+
+    @property
+    def _game_ledger(self) -> GameLedger:
+        """游戏账本入账面（game.* 回调写入口；持有者见 ``SessionScope.ledger``）。"""
+        return self._scope.ledger
+
+    def on_task_notification(self, payload: TaskChangedPayload) -> None:
+        """任务变化通知（``task.changed``，仅发起方是自己时被调）：停滞告警送进决策回合并履行决断义务。
+
+        数据面修复（场 65 实证）：基类默认只记日志，停滞告警进不了决策上下文，
+        告警发了主播也做不出决断（全场 11 次告警零反应）。这里把 alert 类告警
+        （``payload.alert=True``）记进游戏账本当决策回合必读材料（委派原话、已停
+        多久、第几次告警，形态同遭遇 / 递话类注入）并置位待定夺信号唤醒决策；
+        同一委派按决断兜底计数，排队 / 停着等定夺的第 N 次告警仍无决断时自动
+        撤单并补一条场记事实（"这件事我喊停了"），主播下一窗顺带交代。非告警
+        的变化只喂给决断兜底对账（终态出册、真变化重置计数）。
+        """
+        if not getattr(payload, "alert", False):
+            self._stall_watch.note_change(payload)
+            return
+        outcome = self._stall_watch.note_alert(payload)
+        if outcome is None:
+            return
+        try:
+            self._game_ledger.record_event(
+                outcome.executor, "task_alert", outcome.material, payload.timestamp_ms or now_ms()
+            )
+            if outcome.auto_cancel:
+                self._game_ledger.record_event(
+                    outcome.executor,
+                    "auto_cancel",
+                    f"派去 {outcome.executor} 的委派「{outcome.own_words}」一直没进展也没人撤，我把它喊停了，"
+                    "待会儿跟观众交代一下这件事",
+                    now_ms(),
+                )
+        except Exception as exc:  # noqa: BLE001 - 入账失败不阻断撤单兜底
+            self._logger.warning(f"停滞告警材料入账失败（task_id={payload.task_id}）: {exc}", exc=exc)
+        # 游戏自主主控态下由前线游戏侧自主调度，不再通过停滞告警置位 game_pending 唤醒主播 Planner
+        if not self._is_game_lead_active():
+            self._proactive_signals.set_game()
+            self._notify_fresh_input()
+        if outcome.auto_cancel:
+            spawn_background_task(
+                self._cancel_stalled_delegation(str(payload.task_id)),
+                logger=self._logger,
+                tasks=self._memory_tasks,
+                label="StreamerAgent.stall_auto_cancel",
+            )
+
+    async def _cancel_stalled_delegation(self, task_id: str) -> None:
+        """决断兜底的自动撤单：走 framework_task_settle(outcome='drop')（待办直撤，在做的收手后自动送达下一件）。"""
+        if self._tool_registry is None:
+            self._logger.warning(f"停滞决断兜底跳过撤单（task_id={task_id}）：工具注册表未注入")
+            return
+        try:
+            result = await self._tool_registry.invoke(
+                ToolInvocation(
+                    tool_name="framework_task_settle",
+                    arguments={"item": task_id, "outcome": "drop"},
+                    source="streamer_stall_watch",
+                    invoking_agent="streamer",
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - 撤单失败只记日志，账面等下一轮告警重判
+            self._logger.warning(f"停滞决断兜底自动撤单失败（task_id={task_id}）: {exc}", exc=exc)
+            return
+        if result.success:
+            self._logger.info(f"停滞决断兜底已自动撤单: task_id={task_id}")
+        else:
+            self._logger.warning(f"停滞决断兜底自动撤单被拒（task_id={task_id}）: {result.error_message}")
+
+    def _record_delegation(self, agent: str, instruction: str) -> None:
+        """Planner 受理委派后回调：把"我在哪个游戏里开始做什么"按此刻进时间线。
+
+        委派行直写时间线，不进决策回合批次（批次只收三类游戏事件通道的条目）。
+        受理即算"开始玩这个游戏"：游戏承诺线索据此出现，不必等那个游戏报出第一个事件；
+        同时第一件委派已落地，开播【上次收尾】提前收闸不再注入。
+        """
+        self._opening_wrapup_active = False
+        self._note_game_activity(agent)
+        self._scope.note_delegation(agent, instruction)
+
+    async def _on_body_event(
+        self,
+        event_name: str,
+        payload: BodyEventPayload,
+        source: str,
+    ) -> None:
+        """``game.body.*`` 回调：AI 玩家身体侧事件入待入账队列（标签 ``遭遇·<game>·<种类>``）。
+
+        与游戏进展（``game.*``）同走追加式历史，行标签区分两条线；同一件事两条线
+        都报（任务中遭遇攻击）时，由提示词规定只讲一次、以带任务上下文的那条为准。
+        死亡是要紧事：置位待定夺信号（与 game.report 同款），下次空缓冲 tick 立即
+        促发一轮决策，主播当场知道、当场解说。
+        """
+        try:
+            self._note_game_activity(payload.game)
+            event_ts = payload.timestamp_ms or self._clock()
+            # 角色死亡属于重大时间线转折：递增死亡代际号拦截死前在途普通解说、清理队列里尚未开播的死前普通解说、
+            # 清空已失效的死前活动摘要并释放同轮去重锚点（绝不触碰 mouth 死亡播报与死后新解说）；
+            # 仅非自选的意外死亡写入 30 秒危急窗，主动寻死回家不压制正常进房欢迎
+            if event_name == CoreEvents.GAME_BODY_DIED or payload.kind == "died":
+                self._death_epoch += 1
+                self._last_death_ms = max(self._last_death_ms, event_ts)
+                if not payload.intentional:
+                    self._last_body_danger_ms = max(self._last_body_danger_ms, event_ts)
+                    self._last_body_danger_reason = "died"
+                self._latest_game_activity_summary = ""
+                self._latest_game_activity_ms = 0
+                self._release_commentary_round_dedup(reason="body_died", game=payload.game)
+                await self._speech.purge_stale_commentary(reason="death_stale_commentary")
+            elif payload.kind == "dimension_changed":
+                # 切换维度后，先前维度里缓存的旧活动/计划摘要立即失效，防止进房欢迎仍复述过时打算
+                self._latest_game_activity_summary = ""
+                self._latest_game_activity_ms = 0
+            elif payload.kind == "attacked" and is_high_risk_attacked(
+                payload.summary,
+                attacker=payload.attacker,
+                hits=payload.hits,
+            ):
+                # 仅高危受击/战斗态（有敌对攻击者、多连击或高危环境/重伤）写入 30 秒危急窗，
+                # 与下方即时反应高危受击口径保持一致，避免普通轻微摔伤误压制进房欢迎
+                self._last_body_danger_ms = max(self._last_body_danger_ms, event_ts)
+                self._last_body_danger_reason = "attacked"
+            elif payload.kind == "reflex_started":
+                # 触发本能紧急逃生/迎战同样视为危急态
+                self._last_body_danger_ms = max(self._last_body_danger_ms, event_ts)
+                self._last_body_danger_reason = "reflex"
+            summary = self._game_ledger.record_encounter(
+                payload.game,
+                payload.kind,
+                payload.summary,
+                bool(getattr(payload, "resolved", False)),
+                event_ts,
+                # 只有冲她做肢体动作的玩家算找过她，本回合据此推他的玩家线索；跟随状况上挂的是她跟着的人，
+                # 他没来找她，不推他的线索、不算她在回应谁
+                player=payload.player_uuid if payload.kind == "player_body_language" else "",
+                # 冲她做动作的人的名字：回复器据此说清是谁扔来的、谁拍的她，不说成凭空到手
+                who=payload.player_name if payload.kind == "player_body_language" else "",
+            )
+            if self._mouth is not None and summary:
+                # 所有身体侧经历都留进即时反应的近期背景，普通轻摔伤、天色变换等仅记背景不叫唤
+                self._mouth.note_game(summary)
+            should_react_and_wake = payload.kind in MOUTH_BODY_KINDS and not (
+                payload.kind == "died" and payload.intentional
+            )
+            if should_react_and_wake:
+                if self._mouth is not None and summary:
+                    cooldown_key = (
+                        f"sighting:{payload.sighting_kind or 'rare'}"
+                        if payload.kind == "rare_sighted"
+                        else f"body:{payload.kind}"
+                    )
+                    self._mouth.react(
+                        cooldown_key,
+                        summary,
+                        refresh_scene=payload.kind in SCENE_CHANGING_BODY_KINDS,
+                        kind=payload.kind,
+                    )
+                # 主播主控态下：视野撞见强敌/稀有矿藏或意外真死亡时立即唤醒规划器下发任务；
+                # 游戏自主主控态下：由游戏侧直接应急处置，主播侧只经即时反应即时出声而不拉起重型 Planner
+                if not self._is_game_lead_active():
+                    self._proactive_signals.set_game()
+                    self._notify_fresh_input()
+            elif payload.kind == "attacked" and is_high_risk_attacked(
+                summary or payload.summary,
+                attacker=payload.attacker,
+                hits=payload.hits,
+            ):
+                # 高危受击（爆炸、着火、存在敌对攻击者、重伤或多连击）：即便处于游戏自主主控态，
+                # 也允许经独立长冷却桶发出一句简短临场惊呼（有效冷却由 Mouth._cooldown_for 单点取配置与下限的较大值），
+                # 不额外唤醒重型规划器；普通轻摔伤保持静默
+                if self._mouth is not None and summary:
+                    self._mouth.react(
+                        HIGH_RISK_ATTACKED_KEY,
+                        summary,
+                        refresh_scene=False,
+                        kind="attacked",
+                    )
+        except Exception as exc:  # noqa: BLE001 - 收集失败不阻断
+            self._logger.warning(f"收集身体侧事件失败: {exc}", exc=True)
+
+    async def _on_game_chat(
+        self,
+        event_name: str,
+        payload: GameChatPayload,
+        source: str,
+    ) -> None:
+        """``game.chat.*`` 回调：游戏里别人说的话入待入账队列；主播主控态下玩家搭话促发一轮决策。
+
+        玩家聊天是有人在跟游戏里的我说话：主播主控态下置位待决策信号及时接住；
+        游戏自主主控态下由游戏侧直接主导游戏公屏交流，主播侧仅记录近况供回答观众知情，
+        不触发主播主动决策，避免与游戏侧抢回游戏公屏。系统消息只作参考。私聊行不进时间线。
+        """
+        del event_name, source
+        try:
+            self._note_game_activity(payload.game)
+            body = _game_chat_line(payload)
+            if payload.private:
+                self._scope.record_private_chat(f"[{payload.game}] {body}")
+            else:
+                # 记下这句是谁说的：本回合只有一位核对过的玩家开口时，她这一窗的话落库时记成在回应他
+                # 带上玩家名：回复器据此分清这句是哪位玩家说的，不安到刚点过名的女仆、宠物头上
+                self._game_ledger.record_chat(
+                    payload.game,
+                    body,
+                    payload.timestamp_ms or now_ms(),
+                    speaker=_chat_speaker(payload),
+                    who=payload.sender if payload.kind == "player" else "",
+                    message_id=payload.message_id,
+                    # 采集器判定的自提及（玩家聊天正文提到她的名字）：决策行据此挂 [提及…] 标注
+                    mention=self_mention_word(payload),
+                )
+                if self._mouth is not None:
+                    self._mouth.note_game(body, is_player_chat=(payload.kind == "player"))
+                if payload.kind != "player":
+                    # 游戏公屏系统消息里的玩家加入提示（如"系统消息：玩家甲加入了游戏"）：登记待欢迎名，防即时反应与决策重复欢迎
+                    joined_player = extract_player_join_name(payload.content) or extract_player_join_name(body)
+                    if joined_player:
+                        self._room_state.record_player_join(joined_player)
+            if payload.kind == "player":
+                # 游戏自主主控态下仅记近况供回答观众知情，不唤醒主播 Planner 抢回游戏公屏
+                if not self._is_game_lead_active():
+                    self._proactive_signals.set_game()
+                    self._notify_fresh_input()
+                # 游戏里说过话的人记成已知玩家名：游戏情境查询发给嵌入服务前把它换掉
+                if self._memory_cues is not None:
+                    if payload.sender:
+                        self._memory_cues.note_name(payload.sender)
+                    # 游戏主控态收到公开游戏公屏时顺手在后台非阻塞预取查询向量，供 2 秒合批刷出时零等待命中
+                    if self._is_game_lead_active() and not payload.private and payload.content:
+                        self._memory_cues.prefetch_game_text(payload.content)
+        except Exception as exc:  # noqa: BLE001 - 收集失败不阻断
+            self._logger.warning(f"收集游戏聊天失败: {exc}", exc=True)
+
+    async def _on_self_chatted(self, event_name: str, payload: GameSelfChattedPayload, source: str) -> None:
+        """``game.self.chatted`` 回调：她在游戏公屏说出去的一句入待入账队列，下个决策回合进时间线。
+
+        游戏那一面会自己找玩家搭话（第 58 场问人要蒲公英），不记下来的话玩家回一句"找到了"，
+        她在直播里接不上。这是她自己的话：不促发决策、不交回复器当别人刚说的话。
+        """
+        del event_name, source
+        try:
+            self._note_game_activity(payload.game)
+            at_ms = payload.timestamp_ms or now_ms()
+            self._game_ledger.record_self_chat(payload.game, payload.message, at_ms)
+            # 同一句也记进游戏那边的流水：【游戏那边此刻】列她近五分钟在游戏公屏说过什么
+            self._game_side.note_self_chat(payload.game, payload.message, at_ms)
+        except Exception as exc:  # noqa: BLE001 - 收集失败不阻断
+            self._logger.warning(f"收集她自己的游戏公屏话失败: {exc}", exc=True)
+
+    def _game_now(self, agents: Sequence[str]) -> GameNow:
+        """游戏那边此刻的读数（Planner 每回合拼【游戏那边此刻】用）：各 Agent 此刻那一步与最近的判断、近期目标成败，加她的游戏公屏话。"""
+        current = now_ms()
+        readings: Dict[str, AgentNow] = {}
+        for agent in agents:
+            step, step_at_ms = self._latest_game_step(agent)
+            judgement, judged_at_ms = self._latest_game_judgement(agent)
+            readings[agent] = AgentNow(
+                step=step, step_at_ms=step_at_ms, judgement=judgement, judgement_at_ms=judged_at_ms
+            )
+        return GameNow(
+            agents=readings,
+            self_chat=self._game_side.recent_self_chat(current),
+            goal_results=goal_results_from_ledger(self._task_ledger, current_ms=current, exclude_initiator=self.name),
+        )
+
+    def _latest_game_step(self, agent: str) -> Tuple[str, int]:
+        """这个游戏 Agent 此刻在做的那一步：任务账本里它自己发起、还在跑的最近一步的目的与开始时刻。
+
+        只认它自己发起、自己驱动的那几步（provider 型）；它接下的委派不是"一步"。目的取执行侧快照里约定的
+        ``purpose``（这一步要干什么），没写目的的那一步不报。没接任务账本或没有在跑的一步时为 ("", 0)。
+        """
+        if self._task_ledger is None:
+            return "", 0
+        latest = None
+        for task_id in self._task_ledger.active_task_ids():
+            record = self._task_ledger.get(task_id)
+            if record is None or record.source != "provider" or record.initiator != agent:
+                continue
+            if record.status not in IN_PROGRESS_TASK_STATES:
+                continue
+            # 同一毫秒登记的几步取后登记的那一步（账本按登记先后列）
+            if latest is None or record.created_at_ms >= latest.created_at_ms:
+                latest = record
+        if latest is None:
+            return "", 0
+        return str((latest.snapshot or {}).get("purpose") or "").strip(), latest.created_at_ms
+
+    def _latest_game_judgement(self, agent: str) -> Tuple[str, int]:
+        """这个游戏 Agent 最近说的一句判断与时刻：任务账本里它名下在跑的委派快照的旁注，取最新的一句。
+
+        这是游戏那一面自己的推理（"门在左边，先拆一格墙出去"），可能看错，所以只进【游戏那边此刻】并标明
+        不一定对；不进对话时间线、不促发决策。每回合决策前读一次，不订阅它的回复事件——Agent 只听输入与
+        基础设施事件。没接任务账本或没有时为 ("", 0)。
+        """
+        if self._task_ledger is None:
+            return "", 0
+        latest: Tuple[str, int] = ("", 0)
+        for task_id in self._task_ledger.active_task_ids():
+            record = self._task_ledger.get(task_id)
+            if record is None or record.source != "agent" or record.executor != agent:
+                continue
+            snapshot = record.snapshot or {}
+            text = str(snapshot.get(REPLY_NOTE_KEY) or "").strip()
+            at_ms = int(snapshot.get(REPLY_NOTE_AT_KEY) or 0)
+            if text and at_ms >= latest[1]:
+                latest = (text, at_ms)
+        return latest
+
+    def _current_segment_title(self) -> str:
+        """当前流程单环节的标题（即时反应的事实快照用）；没有流程单为空。"""
+        return self._rundown_coord.current_segment_title()
+
+    async def _read_scene_brief(self) -> str:
+        """读一句话现场：逐个调配置的参考工具，取第一个结果里的 ``brief``；都没有返回空串。"""
+        if self._tool_registry is None:
+            return ""
+        for name in self.typed_config.reference_tools:
+            try:
+                result = await self._tool_registry.invoke(
+                    ToolInvocation(
+                        tool_name=name,
+                        arguments={},
+                        source="mouth-scene",
+                        caller_profile=_PROFILE_REPLYER,
+                        invoking_agent="streamer",
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 - 读不到现场不挡反应
+                self._logger.warning(f"即时反应读现场工具 '{name}' 失败: {exc}", exc=True)
+                continue
+            brief = brief_of(result.structured_content) if result.success else ""
+            if brief:
+                return brief
+        return ""
+
+    def _on_speech_emitted(self, text: str, at_ms: int, source: str) -> None:
+        """发声分发器每播出一句台词（规划器或即时反应）后同步记入本场口头流水、核销已欢迎名单并喂给即时反应。"""
+        resolved_source: Literal["mouth", "planner"] = "mouth" if source == "mouth" else "planner"
+        self._spoken_log.record(text, at_ms, source=resolved_source)
+        self._room_state.note_spoken(text)
+        # 任一出口新发言后立即复位静默暖场提醒冷却
+        self._last_silence_nudge_ms = None
+        if self._mouth is not None:
+            self._mouth.note_speech(text, at_ms)
+
+    def _on_mouth_spoken(self, text: str, at_ms: int, trigger_text: str) -> None:
+        """即时反应发声完成后补记触发由头，让规划器出声前核对时知道即时反应刚才接的是哪件事。"""
+        self._spoken_log.record(text, at_ms, source="mouth", trigger=trigger_text)
+
+    async def _reconcile_with_mouth(
+        self,
+        candidate: str,
+        since_ms: int,
+        *,
+        replying_names: Iterable[str] = (),
+    ) -> ReconcileVerdict:
+        """决策台词出声前核对：剥掉本场重复欢迎，并对照 ``since_ms`` 之后即时反应说出口的话及新到游戏事件裁决。"""
+        # 读取当前渲染窗口内尚未欢迎的进房观众名单，避免同一分句同时提到新人与已欢迎者时误杀新人欢迎
+        unwelcomed = [name for _uid, name in self._room_state.recent_unwelcomed_enters(now_ms=self._clock()) if name]
+        active_replying = [*_ROUND_BATCH_NAMES.get(), *(name for name in replying_names if name)]
+        return await reconcile_with_mouth(
+            candidate,
+            mouth_entries=self._spoken_log.mouth_since(since_ms),
+            new_game_lines=self._game_ledger.pending_lines(),
+            welcomed_names=self._room_state.welcomed_names,
+            unwelcomed_names=unwelcomed,
+            replying_names=active_replying,
+            llm_service=self._llm,
+            profile=_PROFILE_VERIFIER,
+        )
+
+    async def _fresh_context_since_open(self, since_ms: int) -> Dict[str, Any]:
+        """决策台词因与即时反应或新现场矛盾退回重想时，附上本回合开窗后即时反应说的话、待入账新事件与最新一句话现场。"""
+        ctx: Dict[str, Any] = {
+            "mouth_just_said": [entry.text for entry in self._spoken_log.mouth_since(since_ms)],
+            "latest_game_events": self._game_ledger.pending_lines()[-8:],
+        }
+        scene = await self._read_scene_brief()
+        if scene:
+            ctx["latest_scene"] = scene
+        return ctx
+
+    def _on_mouth_superseded(self) -> None:
+        """出声前因现场已变撤回过时台词后：主播主控态且账本已有新游戏事件待出账时唤醒下一轮评估。"""
+        # 游戏自主主控态下现场事件由前线游戏侧消化，不因主播侧撤回过时台词而置位 game_pending 唤醒 Planner
+        if self._is_game_lead_active():
+            return
+        if self._game_ledger.pending_lines():
+            self._proactive_signals.set_game()
+            self._flush_kick.set()
+
+    def _latest_live_frame(self) -> Optional[Any]:
+        """最新一帧直播画面（图像暂存 latest 槽位快照；从未采样过为 None）。"""
+        return get_image_store().latest()
+
+    def _note_latest_game_activity(self, summary: str, *, at_ms: int) -> None:
+        """零 I/O 记录最近一条游戏进展或实况解说摘要及时间，供轻量进房欢迎对齐当下活动。"""
+        cleaned = scrub_game_readings(summary).strip()
+        if not cleaned:
+            return
+        if at_ms >= self._latest_game_activity_ms:
+            self._latest_game_activity_summary = cleaned
+            self._latest_game_activity_ms = at_ms
