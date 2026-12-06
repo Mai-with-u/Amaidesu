@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from src.agents.streamer.enter_welcome import _extract_commentary_players, _find_misattributed_players
 from src.agents.streamer.name_mentions import find_name_pos, mentions_name
-from src.agents.streamer.streamer_agent import StreamerAgent
 
 
 def test_mentions_name_matches_shortened_prefix() -> None:
@@ -26,13 +26,13 @@ def test_guard_chain_prefix_name_ends_agree() -> None:
     summary = "Player 抢到了钻石，往洞口跑"
     speech = "Player 这波手速可以"
 
-    reply_to, mentioned_names, _aliases = StreamerAgent._extract_commentary_players(summary, "", players_by_key)
+    reply_to, mentioned_names, _aliases = _extract_commentary_players(summary, "", players_by_key)
     # 提取端（宽松档）从要点里认出口头简称对应的同伴
     assert mentioned_names == ["Player_abc"]
     assert reply_to == "Player_abc"
 
     # 台词端（同一把尺子）判定台词已点到名，不产生错叫
-    misattributed = StreamerAgent._find_misattributed_players(speech, summary, mentioned_names, {}, players_by_key)
+    misattributed = _find_misattributed_players(speech, summary, mentioned_names, {}, players_by_key)
     assert misattributed == []
 
 
@@ -44,7 +44,7 @@ def test_guard_chain_still_flags_genuinely_wrong_name() -> None:
     # 台词漏了要点里的 Player_abc，反而点了另一位观众甲
     speech = "观众甲 打得漂亮"
 
-    _reply_to, mentioned_names, _aliases = StreamerAgent._extract_commentary_players(summary, "", players_by_key)
+    _reply_to, mentioned_names, _aliases = _extract_commentary_players(summary, "", players_by_key)
     assert mentioned_names == ["Player_abc"]
-    misattributed = StreamerAgent._find_misattributed_players(speech, summary, mentioned_names, {}, players_by_key)
+    misattributed = _find_misattributed_players(speech, summary, mentioned_names, {}, players_by_key)
     assert misattributed == ["观众甲"]
