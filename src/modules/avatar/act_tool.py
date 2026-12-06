@@ -14,6 +14,7 @@ from typing import Any, Dict, Iterable, List
 
 from src.modules.avatar.tool_common import dispatch_tool, unknown_action_fail
 from src.modules.avatar.tracking.gestures import HOLD_EXPRESSION
+from src.modules.avatar.tracking.runtime import DEFAULT_CLIP_DESCRIPTION
 from src.modules.logging import get_logger
 from src.modules.tools.models import (
     ToolExecutionResult,
@@ -109,10 +110,19 @@ class AvatarActProvider(BaseToolProvider):
         ]
 
     def _action_description(self) -> str:
-        """把当前可用动作全列进参数说明：模型第一次调用就能选对名字，不用猜错再看失败目录。"""
-        names = "、".join(self._catalog_names())
+        """把当前可用动作全列进参数说明：模型第一次调用就能选对名字，带自定义说明的彩蛋片段一并附注使用时机。"""
+        catalog = self._tracking.action_catalog()
+        names = "、".join(entry["name"] for entry in catalog)
+        notes = [
+            f"{entry['name']}（{entry['description']}）"
+            for entry in catalog
+            if str(entry.get("kind", "")).endswith("片段")
+            and entry.get("description")
+            and entry["description"] != DEFAULT_CLIP_DESCRIPTION
+        ]
+        extra = f"；自定义动作说明：{'；'.join(notes)}" if notes else ""
         return (
-            f"动作名，从这些里选：{names}（另可用 avatar_list_actions 查完整目录及说明；"
+            f"动作名，从这些里选：{names}{extra}（另可用 avatar_list_actions 查完整目录及说明；"
             f"要摆某个表情并保持，动作名写“{HOLD_EXPRESSION}”并给出 emotion 与 seconds）"
         )
 

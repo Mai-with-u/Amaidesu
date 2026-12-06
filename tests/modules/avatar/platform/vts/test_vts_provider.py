@@ -336,3 +336,55 @@ async def test_body_expression_files_work_end_to_end_and_clean_up_on_exit(
     assert ("前倾.exp3.json", True) in acts
     assert ("鱼出现.exp3.json", True) in acts
     assert acts[-2:] == [("前倾.exp3.json", False), ("鱼出现.exp3.json", False)]
+
+
+async def test_expression_actions_register_with_descriptions_and_auto_close(
+    tmp_path: Path, fake_clock: FakeClock
+) -> None:
+    socket = _socket(hotkeys=[])
+    socket.replies["ExpressionStateRequest"] = {
+        "expressions": [{"file": "笑嘻嘻.exp3.json", "active": False}, {"file": "鱼缸.exp3.json", "active": False}]
+    }
+    socket.replies["ExpressionActivationRequest"] = {}
+    tracking = _tracking(fake_clock)
+    await tracking.start()
+    provider = create_vts_provider(
+        config={
+            "expression_actions": {
+                "咧嘴大笑": {"file": "笑嘻嘻.exp3.json", "description": "玩梗坏笑，偶尔用", "hold_ms": 3500},
+                "变身鱼缸": {"file": "鱼缸.exp3.json", "description": "少见整活彩蛋", "hold_ms": 6000},
+                "缺失彩蛋": {"file": "没有.exp3.json", "description": "不应出现", "hold_ms": 3000},
+            }
+        },
+        tracking=tracking,
+        client_factory=_factory(tmp_path, socket_connector(socket)),
+        clock=fake_clock.now_ms,
+    )
+    await provider.setup()
+
+    clips = {e["name"]: e["description"] for e in tracking.action_catalog() if e["kind"] == "vts 片段"}
+    assert clips == {"咧嘴大笑": "玩梗坏笑，偶尔用", "变身鱼缸": "少见整活彩蛋"}  # 缺失文件自动隐藏
+
+    await tracking.tick_once()  # 首帧对齐
+    assert await tracking.act("咧嘴大笑") is True
+    fake_clock.tick(3500)
+    await tracking.tick_once()  # 到点自动关闭
+
+    assert await tracking.act("变身鱼缸") is True
+    await provider.cleanup()  # 未到期时退出也要立刻关掉
+    await tracking.stop()
+
+    acts = [
+        (m["data"]["expressionFile"], m["data"]["active"])
+        for m in socket.sent
+        if m["messageType"] == "ExpressionActivationRequest"
+    ]
+    assert acts[-4:] == [
+        ("笑嘻嘻.exp3.json", True),
+        ("笑嘻嘻.exp3.json", False),
+        ("鱼缸.exp3.json", True),
+        ("鱼缸.exp3.json", False),
+    ]
+
+    with pytest.raises(ValueError, match=r"\.exp3\.json"):
+        create_vts_provider(config={"expression_actions": {"坏配置": {"file": "not_exp.json"}}})

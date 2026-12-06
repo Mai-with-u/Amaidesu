@@ -301,3 +301,44 @@ async def test_shared_marker_targets_take_max_instead_of_overwriting(fake_clock:
     await driver.apply({**rest_frame(), "marker_gloom": 0.0, "marker_shadow": 0.5, "marker_sweat": 0.0})
     await driver.apply({**rest_frame(), "marker_gloom": 0.0, "marker_shadow": 0.0, "marker_sweat": 0.0})
     assert _activations(client) == [("冒汗.exp3.json", True), ("冒汗.exp3.json", False)]
+
+
+async def test_expression_actions_are_mutually_exclusive_and_auto_expire(fake_clock: FakeClock) -> None:
+    client = RecordingVtsClient()
+    driver = VtsTrackingDriver(
+        client,
+        eye_open_rest=0.62,
+        mouth_smile_neutral=0.65,
+        brow_neutral=0.6,
+        expression_actions={
+            "咧嘴大笑": ("笑嘻嘻.exp3.json", 3500),
+            "变身鱼缸": ("鱼缸.exp3.json", 6000),
+            "不存在": ("缺失.exp3.json", 3000),
+        },
+        clock=fake_clock.now_ms,
+    )
+    driver.set_available_expressions(["笑嘻嘻.exp3.json", "鱼缸.exp3.json"])
+    driver.set_active(True)
+    assert driver.available_expression_actions() == ["咧嘴大笑", "变身鱼缸"]
+    assert driver.missing_action_files() == {"不存在": "缺失.exp3.json"}
+
+    # 首帧对齐先关掉模型上可能残留的彩蛋文件
+    await driver.apply(rest_frame())
+    assert _activations(client) == [("笑嘻嘻.exp3.json", False), ("鱼缸.exp3.json", False)]
+    client.sent.clear()
+
+    # 触发咧嘴大笑 -> 1 秒后直接触发变身鱼缸（先关咧嘴大笑再开鱼缸）-> 6 秒后自动关闭鱼缸
+    assert await driver.trigger_expression_action("咧嘴大笑") is True
+    fake_clock.tick(1000)
+    assert await driver.trigger_expression_action("变身鱼缸") is True
+    assert await driver.trigger_expression_action("不存在") is False
+    fake_clock.tick(5999)
+    await driver.apply(rest_frame())
+    assert _activations(client) == [
+        ("笑嘻嘻.exp3.json", True),
+        ("笑嘻嘻.exp3.json", False),
+        ("鱼缸.exp3.json", True),
+    ]
+    fake_clock.tick(1)
+    await driver.apply(rest_frame())
+    assert _activations(client)[-1] == ("鱼缸.exp3.json", False)

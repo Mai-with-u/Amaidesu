@@ -132,6 +132,10 @@ class _MouthTap(LipSyncRenderer):
         self._synthesizer().on_mouth_end(self._clock())
 
 
+# 平台登记的动作片段未提供自定义说明时的默认描述（act_tool 据此判断是否在参数说明中单列）
+DEFAULT_CLIP_DESCRIPTION = "模型作者做好的动作"
+
+
 class TrackingRuntime:
     """面捕合成器运行时（组合根持有，所有平台驱动共用一个）。"""
 
@@ -198,8 +202,15 @@ class TrackingRuntime:
         self._playing: Set[str] = set()
         self._tool_seq = 0
         self._last_chat_ms = -(10**12)
-        # 平台登记的动作片段（模型作者做好的动画、贴纸等）：来源 → (列名字, 按名字触发)
-        self._clips: Dict[str, Tuple[Callable[[], List[str]], Callable[[str], Awaitable[bool]]]] = {}
+        # 平台登记的动作片段（模型作者做好的动画、贴纸、彩蛋等）：来源 → (列名字, 按名字触发, 可选说明表)
+        self._clips: Dict[
+            str,
+            Tuple[
+                Callable[[], List[str]],
+                Callable[[str], Awaitable[bool]],
+                Optional[Callable[[], Mapping[str, str]]],
+            ],
+        ] = {}
         self._loop_task: Optional[asyncio.Task] = None
         self._started = False
         # 最近若干帧的推进时刻：算实际帧率与卡顿（和决策循环抢同一个事件循环时，形象会顿一下）
@@ -388,10 +399,15 @@ class TrackingRuntime:
         )
 
     def register_clips(
-        self, source: str, names: Callable[[], List[str]], trigger: Callable[[str], Awaitable[bool]]
+        self,
+        source: str,
+        names: Callable[[], List[str]],
+        trigger: Callable[[str], Awaitable[bool]],
+        *,
+        descriptions: Optional[Callable[[], Mapping[str, str]]] = None,
     ) -> None:
-        """平台登记自己的动作片段（同一来源重复登记即覆盖）；名字现取，换模型后自动更新。"""
-        self._clips[source] = (names, trigger)
+        """平台登记自己的动作片段（同一来源重复登记即覆盖）；名字与说明现取，换模型后自动更新。"""
+        self._clips[source] = (names, trigger, descriptions)
 
     def unregister_clips(self, source: str) -> None:
         self._clips.pop(source, None)
@@ -411,14 +427,20 @@ class TrackingRuntime:
                 "description": "摆一个表情并保持一会儿（同时给 emotion 与 seconds）",
             }
         )
-        for source, (names, _) in self._clips.items():
+        for source, (names, _, descriptions) in self._clips.items():
             try:
                 clip_names = names()
+                desc_map = descriptions() if descriptions is not None else {}
             except Exception:  # noqa: BLE001 - 单个来源列目录失败不影响其他来源
                 self.logger.exception(f"列 {source} 动作片段失败（已跳过）")
                 continue
             catalog.extend(
-                {"name": n, "kind": f"{source} 片段", "description": "模型作者做好的动作"} for n in clip_names
+                {
+                    "name": n,
+                    "kind": f"{source} 片段",
+                    "description": str(desc_map.get(n) or "").strip() or DEFAULT_CLIP_DESCRIPTION,
+                }
+                for n in clip_names
             )
         return catalog
 
@@ -445,7 +467,7 @@ class TrackingRuntime:
             return True
         if action in GESTURE_ACTIONS:
             return self._body_gesture_supported(GESTURE_ACTIONS[action])
-        for source, (names, _) in self._clips.items():
+        for source, (names, _, _) in self._clips.items():
             try:
                 if action in names():
                     return True
@@ -474,7 +496,7 @@ class TrackingRuntime:
             for offset_ms, kind, scale in gesture.steps:
                 self.synthesizer.pulse(kind, now + offset_ms, scale)
             return True
-        for source, (names, trigger) in self._clips.items():
+        for source, (names, trigger, _) in self._clips.items():
             try:
                 if action in names():
                     return bool(await trigger(action))
@@ -717,4 +739,4 @@ class TrackingRuntime:
             self.logger.exception(f"发声收尾处理异常（已忽略）: utterance_id={utterance_id}")
 
 
-__all__ = ["BodyDriver", "TrackingDriver", "TrackingRuntime"]
+__all__ = ["BodyDriver", "DEFAULT_CLIP_DESCRIPTION", "TrackingDriver", "TrackingRuntime"]

@@ -114,5 +114,26 @@ async def test_act_schema_description_lists_current_catalog(fake_clock: FakeCloc
     assert "挥手动画" not in new_description and "点头" in new_description
 
 
+async def test_clip_custom_descriptions_surface_in_catalog_and_tool_schema(fake_clock: FakeClock) -> None:
+    runtime = _runtime(fake_clock)
+    runtime.register_clips(
+        "vts",
+        lambda: ["变身彩蛋", "普通热键"],
+        lambda name: _unreachable(name),
+        descriptions=lambda: {"变身彩蛋": "少见整活彩蛋，玩梗时偶尔用"},
+    )
+    provider = AvatarActProvider(runtime)
+    catalog = (await _call(provider, "avatar_list_actions")).structured_content["actions"]
+    desc_by_name = {entry["name"]: entry["description"] for entry in catalog}
+    assert desc_by_name["变身彩蛋"] == "少见整活彩蛋，玩梗时偶尔用"
+    assert desc_by_name["普通热键"] == "模型作者做好的动作"
+
+    schema_desc = next(s for s in provider.list_tools() if s.full_name == "avatar_act").parameters_schema["properties"][
+        "action"
+    ]["description"]
+    assert "变身彩蛋（少见整活彩蛋，玩梗时偶尔用）" in schema_desc
+    assert "普通热键（" not in schema_desc
+
+
 def _unreachable(name: str) -> bool:
     raise AssertionError("测试不应触发动作片段")

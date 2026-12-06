@@ -23,7 +23,7 @@ VTS 输入，其中 VTS 自带的（头部角度、睁眼、眼球、眉、嘴�
 
 from __future__ import annotations
 
-from typing import Any, Awaitable, Callable, Dict, Iterable, Mapping, Optional, Set, Tuple
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from src.modules.avatar.tracking.body import STANCE, STANCES, BodyCue
 from src.modules.avatar.tracking.channels import (
@@ -113,6 +113,7 @@ class VtsTrackingDriver:
         brow_neutral: float,
         markers: Optional[Mapping[str, str]] = None,
         body_hotkeys: Optional[Mapping[str, str]] = None,
+        expression_actions: Optional[Mapping[str, Tuple[str, int]]] = None,
         trigger_hotkey: Optional[Callable[[str], Awaitable[bool]]] = None,
         clock: Callable[[], int] = wall_now_ms,
     ) -> None:
@@ -123,6 +124,7 @@ class VtsTrackingDriver:
         brow_neutral: 中性眉对应的眉高输入值。
         markers: 风格化标记名 → 本模型上的表情文件名（``.exp3.json``）或 VTS 输入名。
         body_hotkeys: 身体动作名 → 本模型上的表情文件名（``.exp3.json``）或 VTS 热键名。
+        expression_actions: 主播点名的自定义彩蛋表情动作：动作名 → ``(表情文件名, 保持毫秒)``。
         trigger_hotkey: 按热键名触发（仅热键型身体动作需要）。
         """
         self._client = client
@@ -137,6 +139,9 @@ class VtsTrackingDriver:
             if trigger_hotkey is not None
             else {}
         )
+        self._action_files: Dict[str, Tuple[str, int]] = {
+            name: (file, int(hold_ms)) for name, (file, hold_ms) in (expression_actions or {}).items()
+        }
         self._trigger_hotkey = trigger_hotkey
         self._eye_open_rest = eye_open_rest
         self._mouth_smile_neutral = mouth_smile_neutral
@@ -156,7 +161,10 @@ class VtsTrackingDriver:
         self._active_stance_file: Optional[str] = None
         # 临时开启的表情文件型手势 / 叠加动作：文件名 → 自动关闭时刻（毫秒）
         self._temp_body_files: Dict[str, int] = {}
-        # 连接 / 换模后的首帧对齐标记：把模型上残留的已登记身体表情先统一关一次
+        # 当前开启的自定义彩蛋表情动作（彼此互斥，到点自动关闭）
+        self._active_action_file: Optional[str] = None
+        self._active_action_until: Optional[int] = None
+        # 连接 / 换模后的首帧对齐标记：把模型上残留的已登记身体与彩蛋表情先统一关一次
         self._body_files_aligned = False
 
     # ===== 状态 =====
@@ -167,6 +175,8 @@ class VtsTrackingDriver:
         self._file_on.clear()
         self._active_stance_file = None
         self._temp_body_files.clear()
+        self._active_action_file = None
+        self._active_action_until = None
         self._body_files_aligned = False
 
     def set_available_expressions(self, files: Optional[Iterable[str]]) -> None:
@@ -175,6 +185,8 @@ class VtsTrackingDriver:
         self._file_on.clear()
         self._active_stance_file = None
         self._temp_body_files.clear()
+        self._active_action_file = None
+        self._active_action_until = None
         self._body_files_aligned = False
 
     def _expression_available(self, file: str) -> bool:
@@ -195,6 +207,16 @@ class VtsTrackingDriver:
         if self._available_files is None:
             return {}
         return {action: file for action, file in self._body_files.items() if file not in self._available_files}
+
+    def missing_action_files(self) -> Dict[str, str]:
+        """登记了但当前模型上没有的彩蛋表情动作文件：动作名 → 文件名（查不到清单时为空）。"""
+        if self._available_files is None:
+            return {}
+        return {name: file for name, (file, _) in self._action_files.items() if file not in self._available_files}
+
+    def available_expression_actions(self) -> List[str]:
+        """当前模型上可用的自定义彩蛋表情动作名（缺失对应文件的自动隐藏）。"""
+        return [name for name, (file, _) in self._action_files.items() if self._expression_available(file)]
 
     def set_input_ranges(self, ranges: Dict[str, Tuple[float, float]]) -> None:
         """VTS 报告的各输入范围（连接与换模型时刷新）；空 = 不钳制、全部输入都发。"""
@@ -361,22 +383,57 @@ class VtsTrackingDriver:
         for file, on in self.marker_file_changes(frame).items():
             await self._set_expression_file(file, active=on, fade_s=MARKER_FADE_S)
             self._file_on[file] = on
-        # 连接 / 换模后的首帧：把已登记且未在使用的身体表情文件统一关一次，防止异常退出遗留姿势卡在身上
+        # 连接 / 换模后的首帧：把已登记且未在使用的身体与彩蛋表情文件统一关一次，防止异常退出遗留姿势或变身卡在身上
         if not self._body_files_aligned:
             self._body_files_aligned = True
-            for file in sorted(set(self._body_files.values())):
+            managed_files = set(self._body_files.values()) | {file for file, _ in self._action_files.values()}
+            for file in sorted(managed_files):
                 if not self._expression_available(file):
                     continue
-                if file == self._active_stance_file or file in self._temp_body_files:
+                if (
+                    file == self._active_stance_file
+                    or file == self._active_action_file
+                    or file in self._temp_body_files
+                ):
                     continue
                 await self._set_expression_file(file, active=False, fade_s=BODY_FADE_S)
-        # 到点的临时手势 / 叠加动作表情文件自动关闭（若恰好与当前站姿共用同一文件则保持开启）
+        # 到点的临时手势 / 叠加动作表情文件自动关闭（若恰好与当前站姿或彩蛋共用同一文件则保持开启）
         now = self._clock()
         for file, until in list(self._temp_body_files.items()):
             if now >= until:
                 del self._temp_body_files[file]
-                if file != self._active_stance_file:
+                if file != self._active_stance_file and file != self._active_action_file:
                     await self._set_expression_file(file, active=False, fade_s=BODY_FADE_S)
+        # 到点的彩蛋表情动作自动关闭恢复（若恰好与当前站姿或手势共用同一文件则保持开启）
+        if (
+            self._active_action_file is not None
+            and self._active_action_until is not None
+            and now >= self._active_action_until
+        ):
+            expired = self._active_action_file
+            self._active_action_file = None
+            self._active_action_until = None
+            if expired != self._active_stance_file and expired not in self._temp_body_files:
+                await self._set_expression_file(expired, active=False, fade_s=BODY_FADE_S)
+
+    async def trigger_expression_action(self, name: str) -> bool:
+        """触发一个主播点名的自定义彩蛋表情动作：先关掉互斥的旧彩蛋，再开启新彩蛋并计时自动恢复。"""
+        entry = self._action_files.get(name)
+        if entry is None or not self.ready():
+            return False
+        file, hold_ms = entry
+        if not self._expression_available(file):
+            return False
+        if self._active_action_file is not None and self._active_action_file != file:
+            if (
+                self._active_action_file != self._active_stance_file
+                and self._active_action_file not in self._temp_body_files
+            ):
+                await self._set_expression_file(self._active_action_file, active=False, fade_s=BODY_FADE_S)
+        await self._set_expression_file(file, active=True, fade_s=BODY_FADE_S)
+        self._active_action_file = file
+        self._active_action_until = self._clock() + hold_ms
+        return True
 
     def _has_available_stance_files(self) -> bool:
         return self._active_stance_file is not None or any(
@@ -400,7 +457,10 @@ class VtsTrackingDriver:
             raw_file = self._stance_files.get(cue.name)
             target_file = raw_file if (raw_file is not None and self._expression_available(raw_file)) else None
             if self._active_stance_file is not None and self._active_stance_file != target_file:
-                if self._active_stance_file not in self._temp_body_files:
+                if (
+                    self._active_stance_file not in self._temp_body_files
+                    and self._active_stance_file != self._active_action_file
+                ):
                     await self._set_expression_file(self._active_stance_file, active=False, fade_s=BODY_FADE_S)
                 self._active_stance_file = None
             if target_file is not None and target_file != self._active_stance_file:
@@ -420,12 +480,16 @@ class VtsTrackingDriver:
             await self._trigger_hotkey(self._body_hotkeys[cue.name])
 
     async def reset_body(self) -> None:
-        """断开或收尾前归位身体表情：关闭所有开启中的站姿与临时手势表情文件，避免姿势残留。"""
+        """断开或收尾前归位身体与彩蛋表情：关闭所有开启中的站姿、临时手势与彩蛋表情文件，避免残留。"""
         to_close: Set[str] = set(self._temp_body_files)
         if self._active_stance_file is not None:
             to_close.add(self._active_stance_file)
+        if self._active_action_file is not None:
+            to_close.add(self._active_action_file)
         self._active_stance_file = None
         self._temp_body_files.clear()
+        self._active_action_file = None
+        self._active_action_until = None
         for file in sorted(to_close):
             await self._set_expression_file(file, active=False, fade_s=BODY_FADE_S)
 

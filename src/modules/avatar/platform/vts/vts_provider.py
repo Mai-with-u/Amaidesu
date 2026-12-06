@@ -39,9 +39,10 @@ from src.modules.tools.models import (
 )
 from src.modules.tools.provider import ConnectionToolProvider, wire_connection_tools
 from src.modules.types.emotion_vocab import Emotion
+from src.modules.utils.time_utils import now_ms as wall_now_ms
 
 from .hotkey_matcher import HotkeyMatcher
-from .tracking_driver import VBRIDGER_INPUTS, VtsTrackingDriver
+from .tracking_driver import EXPRESSION_FILE_SUFFIX, VBRIDGER_INPUTS, VtsTrackingDriver
 from .vts_client import VtsClient
 
 if TYPE_CHECKING:
@@ -54,6 +55,32 @@ _PLUGIN_DEVELOPER = "Wave 4 Implementation"
 _TOKEN_PATH = Path("data/vts_token.txt")
 
 _EMOTIONS = frozenset(e.value for e in Emotion)
+
+
+class VtsExpressionActionConfig(BaseConfig):
+    """一条经 avatar_act 主动触发、到点自动关闭的 VTS 表情文件动作（玩梗 / 彩蛋用）。"""
+
+    file: str = Field(title="表情文件", description="本模型上的 .exp3.json 文件名")
+    description: str = Field(
+        title="动作说明",
+        default="",
+        description="给主播（LLM）看的使用时机说明（如少见整活彩蛋、玩梗时偶尔用）",
+    )
+    hold_ms: int = Field(
+        title="保持时长（毫秒）",
+        default=4000,
+        ge=500,
+        le=60_000,
+        description="开启后保持多久自动淡出关闭，防止开关型表情一直卡在身上",
+    )
+
+    @field_validator("file")
+    @classmethod
+    def _must_be_expression_file(cls, value: str) -> str:
+        cleaned = str(value).strip()
+        if not cleaned or not cleaned.endswith(EXPRESSION_FILE_SUFFIX):
+            raise ValueError(f"表情动作的 file 必须以 {EXPRESSION_FILE_SUFFIX} 结尾，收到 {value!r}")
+        return cleaned
 
 
 # =============================================================================
@@ -143,6 +170,29 @@ class VTSProvider(ConnectionToolProvider):
             json_schema_extra={"x-ui-advanced": True},
         )
 
+        expression_actions: Dict[str, VtsExpressionActionConfig] = Field(
+            title="自定义彩蛋表情动作",
+            default_factory=dict,
+            description=(
+                "动作名 → {file, description, hold_ms}：把模型上的 .exp3.json 表情文件登记给主播经 "
+                "avatar_act 主动点名触发（不随情绪自动切），到点自动关闭、彼此互斥，适合玩梗或少见整活彩蛋"
+            ),
+            json_schema_extra={"x-ui-type": "object", "x-ui-advanced": True},
+        )
+
+        @field_validator("expression_actions")
+        @classmethod
+        def _non_empty_action_names(
+            cls, value: Dict[str, VtsExpressionActionConfig]
+        ) -> Dict[str, VtsExpressionActionConfig]:
+            cleaned: Dict[str, VtsExpressionActionConfig] = {}
+            for name, cfg in value.items():
+                key = str(name).strip()
+                if not key:
+                    raise ValueError("expression_actions 的动作名不能为空")
+                cleaned[key] = cfg
+            return cleaned
+
         @field_validator("body_hotkeys")
         @classmethod
         def _known_body(cls, value: Dict[str, str]) -> Dict[str, str]:
@@ -167,11 +217,13 @@ class VTSProvider(ConnectionToolProvider):
         tracking: Optional[Any] = None,
         client_factory: Optional[Callable[..., Any]] = None,
         reconnect_interval_s: Optional[float] = None,
+        clock: Callable[[], int] = wall_now_ms,
     ) -> None:
         """Args:
         tracking: 面捕合成器运行时（组合根共享一个）；None = 只剩热键与连接，不驱动形象。
         client_factory: VTS 客户端工厂（关键字参数同 :class:`VtsClient`；测试注入假连接）。
         reconnect_interval_s: 断线巡检节拍（秒；None = 默认 5 秒，测试调短）。
+        clock: 毫秒时刻来源（彩蛋表情动作自动关闭与调试覆盖计时；测试注入假时钟）。
         """
         # 配置
         self.config = config
@@ -208,7 +260,11 @@ class VTSProvider(ConnectionToolProvider):
             brow_neutral=self.typed_config.brow_neutral,
             markers=self.typed_config.markers,
             body_hotkeys=self.typed_config.body_hotkeys,
+            expression_actions={
+                name: (cfg.file, cfg.hold_ms) for name, cfg in self.typed_config.expression_actions.items()
+            },
             trigger_hotkey=self._trigger_body_hotkey,
+            clock=clock,
         )
         self._reconnect_interval_s = reconnect_interval_s or self._RECONNECT_INTERVAL_S
         self._is_connecting = False
@@ -274,8 +330,13 @@ class VTSProvider(ConnectionToolProvider):
         # 面捕驱动挂到面捕合成器上：发言、播放、口型都由合成器订阅，这里不再订阅事件
         if self._tracking is not None:
             await self._tracking.attach(self._driver)
-            # 热键作为动作片段登记：主播经 avatar_act 按名字触发，名字现取，换模型后自动更新
-            self._tracking.register_clips(self.PROVIDER_NAME, self._clip_names, self._trigger_clip)
+            # 热键与自定义彩蛋表情一并作为动作片段登记：主播经 avatar_act 按名字触发，名字与说明现取
+            self._tracking.register_clips(
+                self.PROVIDER_NAME,
+                self._clip_names,
+                self._trigger_clip,
+                descriptions=self._clip_descriptions,
+            )
         else:
             self.logger.warning("面捕合成器未装配：VTS 只剩热键与连接，形象不会被逐帧驱动")
 
@@ -323,21 +384,33 @@ class VTSProvider(ConnectionToolProvider):
         return tool_result_ok("vts_set_expression", True, {"emotion": emotion, "intensity": factor, "outcome": outcome})
 
     async def list_preset_actions(self) -> ToolExecutionResult:
-        """列出可演预设目录（VTS 热键清单；未连接/未加载时为空列表）。
+        """列出可演预设目录（自定义彩蛋表情动作 + VTS 热键清单；未连接/未加载时为空列表）。
 
-        贴纸/道具在 VTS 内绑成热键后自然出现在目录中（``load_sticker``
+        贴纸/道具在 VTS 内绑成热键或登记为彩蛋表情后自然出现在目录中（``load_sticker``
         的承载方式），不再单列工具。
         """
-        actions = [
-            {"name": str(hotkey.get("name", "")), "type": str(hotkey.get("type", ""))}
-            for hotkey in self.hotkey_matcher.hotkey_list
-            if hotkey.get("name")
-        ]
+        actions: List[Dict[str, str]] = []
+        seen: set[str] = set()
+        if self._is_connected:
+            for name in self._driver.available_expression_actions():
+                actions.append({"name": name, "type": "ExpressionAction"})
+                seen.add(name)
+        for hotkey in self.hotkey_matcher.hotkey_list:
+            name = str(hotkey.get("name", ""))
+            if name and name not in seen:
+                actions.append({"name": name, "type": str(hotkey.get("type", ""))})
+                seen.add(name)
         return tool_result_ok("vts_list_preset_actions", True, {"actions": actions})
 
     async def trigger_preset_action(self, action: str) -> ToolExecutionResult:
-        """触发一个预设动作（按名解析热键）；未知名把目录随失败结果返回。"""
+        """触发一个预设动作（优先匹配登记的彩蛋表情动作，其次按名解析热键）；未知名返回目录。"""
         action = action.strip()
+        if action and action in self.typed_config.expression_actions:
+            if action in self._driver.available_expression_actions():
+                success = await self._driver.trigger_expression_action(action)
+                return tool_result_ok("vts_trigger_preset_action", bool(success), {"action": action})
+            catalog = [a["name"] for a in (await self.list_preset_actions()).structured_content["actions"]]
+            return unknown_action_fail("vts_trigger_preset_action", action, catalog)
         resolved = self.hotkey_matcher.find_by_name(action) if action else None
         if not resolved:
             catalog = [a["name"] for a in (await self.list_preset_actions()).structured_content["actions"]]
@@ -369,11 +442,33 @@ class VTSProvider(ConnectionToolProvider):
         return False
 
     def _clip_names(self) -> List[str]:
-        """登记给面捕合成器的片段目录：当前模型的热键名。"""
-        return [str(hotkey.get("name")) for hotkey in self.hotkey_matcher.hotkey_list if hotkey.get("name")]
+        """登记给面捕合成器的片段目录：当前模型可用的彩蛋表情动作 + 有名字的 VTS 热键。"""
+        if not self._is_connected:
+            return []
+        names: List[str] = []
+        seen: set[str] = set()
+        for name in self._driver.available_expression_actions():
+            names.append(name)
+            seen.add(name)
+        for hotkey in self.hotkey_matcher.hotkey_list:
+            name = str(hotkey.get("name") or "")
+            if name and name not in seen:
+                names.append(name)
+                seen.add(name)
+        return names
+
+    def _clip_descriptions(self) -> Dict[str, str]:
+        """自定义彩蛋表情动作的使用时机说明，透传进 avatar_list_actions 与 avatar_act 参数说明。"""
+        return {
+            name: cfg.description.strip()
+            for name, cfg in self.typed_config.expression_actions.items()
+            if cfg.description.strip()
+        }
 
     async def _trigger_clip(self, name: str) -> bool:
-        """面捕合成器按片段名转回来的触发请求。"""
+        """面捕合成器按片段名转回来的触发请求：优先走彩蛋表情动作，其次按热键触发。"""
+        if name in self.typed_config.expression_actions:
+            return await self._driver.trigger_expression_action(name)
         return await self.trigger_hotkey(name=name)
 
     def get_stats(self) -> Dict[str, Any]:
@@ -425,6 +520,9 @@ class VTSProvider(ConnectionToolProvider):
             missing_body = self._driver.missing_body_files()
             if missing_body:
                 self.logger.warning(f"当前模型没有这些身体动作登记的表情文件，已跳过: {missing_body}")
+            missing_actions = self._driver.missing_action_files()
+            if missing_actions:
+                self.logger.warning(f"当前模型没有这些彩蛋表情动作登记的文件，已跳过: {missing_actions}")
         except Exception as e:
             self.logger.warning(f"拉取模型表情文件清单失败，风格化标记按登记照发: {e}")
             self._driver.set_available_expressions(None)
@@ -637,6 +735,7 @@ def create_vts_provider(
     lipsync_analyzer: Optional[Any] = None,
     tracking: Optional[Any] = None,
     client_factory: Optional[Callable[..., Any]] = None,
+    clock: Callable[[], int] = wall_now_ms,
 ) -> VTSProvider:
     """构造 VTSProvider 实例（不启动，由调用方 setup）"""
     return VTSProvider(
@@ -645,6 +744,7 @@ def create_vts_provider(
         lipsync_analyzer=lipsync_analyzer,
         tracking=tracking,
         client_factory=client_factory,
+        clock=clock,
     )
 
 
