@@ -86,6 +86,15 @@ class StubMaiGOClient:
         self.checkin_error: Exception = RuntimeError("MaiGO 离线")
         self.base_url: str = ""
         self.branches_response: Dict[str, Any] = {"branches": [], "recent_sessions": []}
+        self.posted_board_messages: List[Dict[str, Any]] = []
+        self.board_response: Dict[str, Any] = {
+            "ok": True,
+            "message_id": 12,
+            "event_id": 40,
+            "deduplicated": False,
+        }
+        self.fail_board_error: Optional[Exception] = None
+        self.fail_list_branches_error: Optional[Exception] = None
         self.closed = False
 
     async def checkout(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -236,7 +245,21 @@ class StubMaiGOClient:
         return dict(self.recall_response)
 
     async def list_branches(self) -> Dict[str, Any]:
+        if self.fail_list_branches_error is not None:
+            raise self.fail_list_branches_error
         return dict(self.branches_response)
+
+    async def post_board_message(
+        self,
+        payload: Dict[str, Any],
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        del timeout_ms
+        self.posted_board_messages.append(dict(payload))
+        if self.fail_board_error is not None:
+            raise self.fail_board_error
+        return dict(self.board_response)
 
     async def close(self) -> None:
         self.closed = True

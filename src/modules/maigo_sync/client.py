@@ -118,6 +118,13 @@ class MaiGOClient(Protocol):
 
     async def list_branches(self) -> Dict[str, Any]: ...
 
+    async def post_board_message(
+        self,
+        payload: Dict[str, Any],
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
+
     async def close(self) -> None: ...
 
 
@@ -488,6 +495,16 @@ class HttpMaiGOClient:
                 _raise_for_http_status(response.status, detail)
             data = await response.json()
             return dict(data) if isinstance(data, dict) else {}
+
+    async def post_board_message(
+        self,
+        payload: Dict[str, Any],
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """往 MaiGO 留言板贴一条留言并提及目标端（依赖服务端 idempotency_key 去重）。"""
+        req_timeout = self._resolve_timeout(timeout_ms=timeout_ms, default_timeout=self._heavy_write_timeout)
+        return await self._post_json("/api/v1/board/messages", payload, timeout=req_timeout)
 
     async def close(self) -> None:
         """关闭底层 HTTP 会话连接池（幂等）。"""

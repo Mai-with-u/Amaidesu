@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
-from typing import Callable, ClassVar, Iterable, List, Optional, Sequence
+from typing import Callable, ClassVar, Iterable, List, Optional, Sequence, Tuple
 
 from src.modules.logging import get_logger
 from src.modules.maigo_sync.bridge import MaiGOBridge
@@ -32,7 +32,10 @@ _MAIGO_GUIDE = (
     "- 收到「[群友提到的想法]」提醒时，属于远低于 SC 与「群里刚答应的事」的轻量点子，完全不必打断主线，也无需汇报结单，顺手觉得有趣再采纳；\n"
     "- 游戏里有值得晒给群友看的成果、建筑、载具或容器库存时，可先用 maicraft:photograph 拍一张干净无标注截图，"
     "看清画面构图满意后再带着返回的 photo_id 调用 maigo_post_to_group 发到群里（群里会先发图再紧跟配文；克制晒图，不刷屏）；\n"
-    "- 想抽空瞄一眼副屏群聊近况或核对还有哪些未办便条时，调用 maigo_check_messages。"
+    "- 想抽空瞄一眼副屏群聊近况或核对还有哪些未办便条时，调用 maigo_check_messages；\n"
+    "- 想让别的端（副屏、B站运营等）在直播之外也知道一件事时，可在常驻的跨端留言板上贴一条留言"
+    "（maigo_post_board_message）：留言只是提醒，对方看到后做不做由对方定，不要求回执；"
+    "当场要副屏办的事走便条（maigo_post_to_group），留言板留的是直播之外仍值得对方知道的事。"
 )
 
 _UPDATE_NOTE_SPEC = ToolSpec(
@@ -133,6 +136,59 @@ _CHECK_MESSAGES_SPEC = ToolSpec(
 )
 
 
+def _build_post_board_message_spec(roster: Sequence[Tuple[str, str]]) -> ToolSpec:
+    """按已缓存的留言板端名册生成贴留言工具说明。
+
+    名册非空时 ``to`` 限定为已登记端标识并附别名清单；名册未拉到时不带 enum，
+    提示常见端标识，避免模型以为没有任何可提及的对象。
+    """
+    if roster:
+        roster_text = "；".join(f"{branch_id}（{label}）" if label else branch_id for branch_id, label in roster)
+        to_description = f"必填：这条留言指名留给哪些端（端标识数组），已登记的端如下：{roster_text}。只能填上面列出的端标识，不能提及自己"
+        to_items: dict = {"type": "string", "enum": [branch_id for branch_id, _ in roster]}
+    else:
+        to_description = (
+            "必填：这条留言指名留给哪些端（端标识数组），如副屏记忆端 maibot、B站运营端等；端标识用小写英文"
+        )
+        to_items = {"type": "string"}
+    return ToolSpec(
+        name="post_board_message",
+        description=(
+            "在常驻的跨端留言板上贴一条留言并指名留给别的端（如副屏、B站运营），"
+            "让对方在下次上线或开播时看到。可选附一个链接或一张游戏截图。"
+        ),
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "string",
+                    "description": "留言正文一句话（说清楚想让对方知道或留意什么）",
+                },
+                "to": {
+                    "type": "array",
+                    "items": to_items,
+                    "description": to_description,
+                },
+                "link_url": {
+                    "type": "string",
+                    "description": "可选：随留言附上的链接地址",
+                },
+                "link_title": {
+                    "type": "string",
+                    "description": "可选：链接的标题说明",
+                },
+                "photo_id": {
+                    "type": "string",
+                    "description": f"可选：刚拍好且确认构图满意的干净截图短编号（如 {format_photo_id(1)}，来自 maicraft:photograph 或 unlabeled=true 的画面）",
+                },
+            },
+            "required": ["content", "to"],
+        },
+        kind="sync",
+        provider=MAIGO_PROVIDER_NAME,
+    )
+
+
 def _ok_result(tool_name: str, payload: dict) -> ToolExecutionResult:
     """将结构化成功字典序列化为可读 JSON 文本并附带结构化字段。"""
     return ToolExecutionResult(
@@ -189,10 +245,13 @@ class MaiGOToolProvider(BaseToolProvider):
 
     def list_tools(self) -> Iterable[ToolSpec]:
         visible = self._visible_agents()
+        # 留言板端名册在每次枚举时现读：启动后台拉到的名册能出现在下一次枚举里
+        post_board_spec = _build_post_board_message_spec(self._bridge.board_roster())
         return [
             replace(_UPDATE_NOTE_SPEC, visible_to=list(visible)),
             replace(self._post_to_group_spec, visible_to=list(visible)),
             replace(_CHECK_MESSAGES_SPEC, visible_to=list(visible)),
+            replace(post_board_spec, visible_to=list(visible)),
         ]
 
     def guide_for(self, agent_name: str) -> str:
@@ -263,6 +322,42 @@ class MaiGOToolProvider(BaseToolProvider):
                 res = await self._bridge.check_cross_branch_messages()
                 if not res.get("ok"):
                     return _fail_result(tool_name, str(res.get("error") or "查看副屏动态失败"), business=False)
+                return _ok_result(tool_name, res)
+
+            if action_name == "post_board_message":
+                content = str(args.get("content") or "").strip()
+                if not content:
+                    return _fail_result(tool_name, "content 不能为空")
+                raw_to = args.get("to")
+                to_list = [str(item).strip() for item in raw_to] if isinstance(raw_to, list) else []
+                to_list = [item for item in to_list if item]
+                if not to_list:
+                    return _fail_result(tool_name, "to 必须是非空的端标识数组")
+                own_branch = self._bridge.branch_id
+                if own_branch and any(item.lower() == own_branch for item in to_list):
+                    return _fail_result(tool_name, "留言不能提及自己，请只填其他端的标识")
+                roster = dict(self._bridge.board_roster())
+                if roster:
+                    unknown = [item for item in to_list if item.lower() not in roster]
+                    if unknown:
+                        known = "、".join(roster.keys())
+                        return _fail_result(
+                            tool_name,
+                            f"没有登记为 {('、'.join(unknown))} 的端，已登记的端：{known}",
+                        )
+                res = await self._bridge.post_board_message(
+                    content=content,
+                    targets=to_list,
+                    link_url=str(args.get("link_url") or "").strip(),
+                    link_title=str(args.get("link_title") or "").strip(),
+                    photo_id=str(args.get("photo_id") or "").strip(),
+                )
+                if not res.get("ok"):
+                    return _fail_result(
+                        tool_name,
+                        str(res.get("error") or "贴留言板留言失败"),
+                        business=bool(res.get("business", False)),
+                    )
                 return _ok_result(tool_name, res)
 
             return _fail_result(tool_name, f"未知的 MaiGO 工具: {tool_name}")

@@ -195,6 +195,28 @@ class ReceivedItemLog(_BoundedJsonlLog):
             }
         )
 
+    def append_board_messages(
+        self,
+        *,
+        live_session_id: int,
+        messages: List[Dict[str, Any]],
+        received_via: str,
+        received_at_ms: int,
+    ) -> None:
+        """收到留言板留言时留档（一条留言一行），``received_via`` 标明接收通道。"""
+        base_session_id = int(live_session_id)
+        base_at_ms = int(received_at_ms)
+        for item in messages:
+            record = dict(item)
+            # 留言条目的编号字段在留言板协议里叫 id，留档行统一叫 message_id
+            if "id" in record:
+                record.setdefault("message_id", record.pop("id"))
+            record["kind"] = "board_message"
+            record["received_via"] = received_via
+            record["live_session_id"] = base_session_id
+            record["received_at_ms"] = base_at_ms
+            self._append_record(record)
+
     def append_topic_used(
         self,
         *,

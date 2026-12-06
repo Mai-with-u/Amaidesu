@@ -15,6 +15,7 @@ from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayloa
 from src.modules.events.payloads.rundown import RundownChangedPayload
 from src.modules.logging import get_logger
 from src.modules.maigo_sync.backfill import StartupHistoryBackfiller
+from src.modules.maigo_sync.board import BoardMessageEntry
 from src.modules.maigo_sync.brief_format import format_brief_extension
 from src.modules.maigo_sync.checkin_payload import CachedPromiseEntry, SessionArtifacts
 from src.modules.maigo_sync.checkout import (
@@ -95,6 +96,8 @@ class MaiGOBridge:
         # 主动发群频道名录：直播端只报别名，真正的群标识留在这里不外泄给提示词
         self._group_channels: Tuple[GroupChannelConfig, ...] = tuple(group_channels)
         self._group_target_by_id: Dict[str, str] = {c.id: c.target for c in self._group_channels}
+        # 留言板端名册：启动后台拉取一次并缓存（(端标识, 显示名) 列表），失败留空不重试刷屏
+        self._board_roster: List[Tuple[str, str]] = []
 
         self._warn = ThrottledWarningLogger()
         self._live = LiveRuntimeState()
@@ -193,6 +196,13 @@ class MaiGOBridge:
         """绑定收到跨端实时事项时的投递回调（由 StreamerAgent 在启动期挂载，停止期解绑）。"""
         self._signals.bind_signal_handler(handler)
 
+    def bind_board_message_handler(
+        self,
+        handler: Optional[Callable[[List[BoardMessageEntry]], Awaitable[bool]]],
+    ) -> None:
+        """绑定收到留言板留言时的投递回调（由 StreamerAgent 在启动期挂载，停止期解绑）。"""
+        self._signals.bind_board_handler(handler)
+
     def open_live_signals(self) -> List[LiveSignalEntry]:
         """返回本场尚未结案的跨端实时事项列表（不含 ``kind="idea"`` 轻想法，避免把群友点子当成强制待办）。"""
         return self._signals.open_live_signals()
@@ -206,6 +216,11 @@ class MaiGOBridge:
     def inject_person_cues(self) -> bool:
         """是否启用向本地线索推送注入跨端熟人线索。"""
         return self._inject_person_cues
+
+    @property
+    def branch_id(self) -> str:
+        """本端在 MaiGO 的分支标识（留言板提及校验与观测展示用）。"""
+        return self._branch_id
 
     @property
     def checkout_id(self) -> str:
@@ -237,6 +252,7 @@ class MaiGOBridge:
         self._event_bus.on(CoreEvents.GAME_BODY_WILDCARD, self._on_body_progress, model_class=BodyEventPayload)
         self._subscribed = True
         self._checkout._spawn_replay_if_loop_running()
+        self._spawn_roster_refresh()
 
     async def stop(self) -> None:
         """退订事件、取消心跳/SSE 与后台任务并关闭 HTTP 客户端（幂等）。"""
@@ -372,6 +388,7 @@ class MaiGOBridge:
             save_brief=state.save_brief,
             current_branch_id=self._branch_id,
             resolved_anchor_ids=set(self._live.resolved_anchor_ids_in_session),
+            board_messages=state.board_messages,
         )
 
     async def resolve_promise_now(
@@ -574,6 +591,24 @@ class MaiGOBridge:
         """
         return await self._signals.post_to_group(content=content, group_target=group_target, photo_id=photo_id)
 
+    async def post_board_message(
+        self,
+        *,
+        content: str,
+        targets: List[str],
+        link_url: str = "",
+        link_title: str = "",
+        photo_id: str = "",
+    ) -> Dict[str, Any]:
+        """由工具调用：往 MaiGO 留言板贴一条留言并提及目标端，可选附链接或游戏截图。"""
+        return await self._signals.post_board_message(
+            content=content,
+            targets=targets,
+            link_url=link_url,
+            link_title=link_title,
+            photo_id=photo_id,
+        )
+
     async def check_cross_branch_messages(self) -> Dict[str, Any]:
         """由工具调用：只读查看副屏近期动态与当前未结案的跨端便条清单。"""
         return await self._signals.check_cross_branch_messages()
@@ -593,6 +628,50 @@ class MaiGOBridge:
     async def remote_overview(self) -> Dict[str, Any]:
         """查询 MaiGO 服务端各接入分支在线态与近期签出场次；查询失败按 unreachable 降级。"""
         return await self._observability.remote_overview()
+
+    def board_roster(self) -> List[Tuple[str, str]]:
+        """返回已缓存的留言板端名册（不含本端）；尚未拉到时为空列表。"""
+        return list(self._board_roster)
+
+    async def refresh_branch_roster(self) -> None:
+        """从 MaiGO 拉取已知端名册并缓存（过滤本端）；失败只记 debug 日志、名册留空。"""
+        try:
+            raw = await self._client.list_branches()
+        except Exception as exc:  # noqa: BLE001 - 名册拉取失败不影响直播，留言工具按无名册降级
+            logger.debug(f"拉取留言板端名册失败（留言工具按无名册降级）: {_format_exc(exc)}")
+            return
+        known = raw.get("known_branches") if isinstance(raw, dict) else None
+        roster: List[Tuple[str, str]] = []
+        if isinstance(known, list):
+            for item in known:
+                if not isinstance(item, dict):
+                    continue
+                branch_id = str(item.get("branch_id") or "").strip().lower()
+                if not branch_id or branch_id == self._branch_id:
+                    continue
+                label = str(item.get("label") or "").strip()
+                roster.append((branch_id, label))
+        self._board_roster = roster
+
+    def _spawn_roster_refresh(self) -> None:
+        """后台拉取一次留言板端名册（启动期调用，离线时不阻塞不报错刷屏）。"""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            logger.debug("当前无运行中事件循环，跳过留言板端名册拉取")
+            return
+
+        def _done(task: asyncio.Task[Any]) -> None:
+            self._background_tasks.discard(task)
+            if task.cancelled():
+                return
+            exc = task.exception()
+            if exc is not None:
+                logger.warning(f"MaiGO 后台任务 {task.get_name()} 异常退出: {_format_exc(exc)}", exc=exc)
+
+        task = asyncio.create_task(self.refresh_branch_roster(), name="maigo-board-roster")
+        self._background_tasks.add(task)
+        task.add_done_callback(_done)
 
     # ---- 桥自有的事件回调与心跳/SSE 启停 ----
 

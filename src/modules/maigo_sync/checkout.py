@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple
 
 from src.modules.events.payloads.live import LiveStartedPayload
 from src.modules.logging import get_logger
 from src.modules.maigo_sync.backfill import StartupHistoryBackfiller
+from src.modules.maigo_sync.board import BoardMessageEntry, parse_board_messages
 from src.modules.maigo_sync.brief_format import format_brief_extension
 from src.modules.maigo_sync.checkin_payload import (
     CachedPersonEntry,
@@ -58,6 +59,7 @@ class _SessionCheckoutState:
     ended_at_ms: Optional[int] = None
     discarded: bool = False
     checked_in: bool = False
+    board_messages: List[BoardMessageEntry] = field(default_factory=list)
 
 
 class LiveRuntimeState:
@@ -200,6 +202,13 @@ class CheckoutCoordinator:
                     person_count=len(state.person_index),
                     received_at_ms=int(self._clock_ms()),
                 )
+                # 签出响应里的留言板留言单独留档（放进响应即已读，留档是本地唯一回溯凭据）
+                self._received_log.append_board_messages(
+                    live_session_id=sid,
+                    messages=[asdict(item) for item in state.board_messages],
+                    received_via="checkout",
+                    received_at_ms=int(self._clock_ms()),
+                )
             self._live.pending_consumed_seed_ids.clear()
             self._live.all_consumed_seed_ids.clear()
             self._live.pending_resolved_promises.clear()
@@ -280,11 +289,14 @@ class CheckoutCoordinator:
                     prompt_hint=hint,
                 )
 
+        board_messages = parse_board_messages(raw.get("board_messages"))
+
         extension = format_brief_extension(
             stable_brief=stable_brief,
             open_promises=promises,
             save_brief=save_brief,
             current_branch_id=self._branch_id,
+            board_messages=board_messages,
         )
         return _SessionCheckoutState(
             live_session_id=sid,
@@ -298,6 +310,7 @@ class CheckoutCoordinator:
             open_promises=promises,
             topic_cards=topic_cards,
             person_index=person_index,
+            board_messages=board_messages,
             title=payload.title or "",
             segment_title=self._live.current_segment_title,
             save_id=self._live.current_save_id,

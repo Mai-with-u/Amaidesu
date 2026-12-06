@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import re
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from uuid import uuid4
 
 from src.modules.logging import get_logger
+from src.modules.maigo_sync.board import BoardMessageEntry, parse_board_messages
 from src.modules.maigo_sync.checkout import LiveRuntimeState
 from src.modules.maigo_sync.client import MaiGOClient
 from src.modules.maigo_sync.errors import ThrottledWarningLogger, format_exc as _format_exc
@@ -45,6 +47,15 @@ def _is_similar_post(a: str, b: str) -> bool:
     if not ba or not bb:
         return False
     return (2.0 * len(ba & bb)) / (len(ba) + len(bb)) >= 0.72
+
+
+def board_targets_include_self(branch_id: str, data: Dict[str, Any]) -> bool:
+    """判断 SSE ``board_message`` 帧的 ``targets`` 端标识列表是否含本端。"""
+    raw_targets = data.get("targets")
+    if not isinstance(raw_targets, list):
+        return False
+    targets = {str(item).strip().lower() for item in raw_targets}
+    return (branch_id or "").strip().lower() in targets
 
 
 @dataclass
@@ -90,6 +101,7 @@ class LiveSignalsCoordinator:
         self._post_dedup_window_ms = max(0, int(post_dedup_window_ms))
         self._recent_posts: List[Tuple[int, str, str]] = []
         self._signal_handler: Optional[Callable[[LiveSignalEntry], Awaitable[bool]]] = None
+        self._board_handler: Optional[Callable[[List[BoardMessageEntry]], Awaitable[bool]]] = None
         self._sse_task: Optional[asyncio.Task[None]] = None
 
     def bind_signal_handler(
@@ -99,6 +111,13 @@ class LiveSignalsCoordinator:
         """绑定收到跨端实时事项时的投递回调（由 StreamerAgent 在启动期挂载，停止期解绑）。"""
         self._signal_handler = handler
 
+    def bind_board_handler(
+        self,
+        handler: Optional[Callable[[List[BoardMessageEntry]], Awaitable[bool]]],
+    ) -> None:
+        """绑定收到留言板留言时的投递回调（由 StreamerAgent 在启动期挂载，停止期解绑）。"""
+        self._board_handler = handler
+
     def open_live_signals(self) -> List[LiveSignalEntry]:
         """返回本场尚未结案的跨端实时事项列表（不含 ``kind="idea"`` 轻想法，避免把群友点子当成强制待办）。"""
         return [
@@ -106,6 +125,32 @@ class LiveSignalsCoordinator:
             for sig in self._live.active_signals.values()
             if sig.kind != "idea" and sig.status in ("pending", "delivered", "accepted")
         ]
+
+    def _log_board_messages(self, entries: Sequence[BoardMessageEntry], *, received_via: str) -> None:
+        """把收到的留言板留言逐条写接收留档（响应即已读，留档是本地唯一回溯凭据）。"""
+        if not entries or self._received_log is None or not self._received_log.enabled:
+            return
+        self._received_log.append_board_messages(
+            live_session_id=int(self._live.active_session_id or 0),
+            messages=[asdict(item) for item in entries],
+            received_via=received_via,
+            received_at_ms=int(self._clock_ms()),
+        )
+
+    async def pull_board_messages(self) -> List[BoardMessageEntry]:
+        """拉取留言板上提及本端的未读留言（拉进响应即已读），非空时写接收留档。"""
+        try:
+            raw = await self._client.get_context(
+                branch_id=self._branch_id, target_visibility="public", timeout_ms=2_500
+            )
+        except Exception as exc:  # noqa: BLE001 - 留言拉取失败静默跳过，下帧 SSE 或下次工具调用再试
+            self._warn.log("拉取留言板留言失败", exc)
+            return []
+        if not isinstance(raw, dict):
+            return []
+        entries = parse_board_messages(raw.get("board_messages"))
+        self._log_board_messages(entries, received_via="live")
+        return entries
 
     async def pull_pending_signals(self) -> int:
         """按游标从 MaiGO 增量拉取未送达的跨端实时信令（由 SSE 帧触发秒级拉取）。"""
@@ -334,6 +379,70 @@ class LiveSignalsCoordinator:
             out["media_id"] = media_id
         return out
 
+    async def post_board_message(
+        self,
+        *,
+        content: str,
+        targets: List[str],
+        link_url: str = "",
+        link_title: str = "",
+        photo_id: str = "",
+    ) -> Dict[str, Any]:
+        """由工具调用：往 MaiGO 留言板贴一条留言并提及目标端，可选附链接或游戏截图。
+
+        ``targets`` 由上游按端名册校验后传入，这里再做一层兜底过滤（去自己、去空、去重）。
+        """
+        state = self._live.active_state()
+        if state is None:
+            return {"ok": False, "error": "当前未处于活跃直播签出状态，暂不可贴留言板留言"}
+        clean_text = " ".join((content or "").split()).strip()[:600]
+        if not clean_text:
+            return {"ok": False, "error": "留言内容不能为空", "business": True}
+        own = self._branch_id.strip().lower()
+        cleaned_targets: List[str] = []
+        for item in targets or ():
+            cleaned = str(item).strip().lower()
+            if not cleaned or cleaned == own or cleaned in cleaned_targets:
+                continue
+            cleaned_targets.append(cleaned)
+        if not cleaned_targets:
+            return {"ok": False, "error": "没有有效的提及目标（不能提及自己，也不能留空）"}
+
+        materials: List[Dict[str, Any]] = []
+        clean_link_url = (link_url or "").strip()
+        if clean_link_url:
+            materials.append({"kind": "link", "url": clean_link_url, "title": (link_title or "").strip()})
+        media_id, upload_err = await self._upload_photo_for_signal(photo_id)
+        if upload_err is not None:
+            return {"ok": False, "error": upload_err}
+        if media_id:
+            materials.append({"kind": "image", "url": "", "title": "", "material_id": media_id, "mime_type": ""})
+
+        payload: Dict[str, Any] = {
+            "idempotency_key": uuid4().hex,
+            "branch_id": self._branch_id,
+            "occurred_at_ms": int(self._clock_ms()),
+            "kind": "speech",
+            "actor_role": "self",
+            "visibility": "public",
+            "summary": clean_text,
+            "to": cleaned_targets,
+        }
+        if materials:
+            payload["materials"] = materials
+        try:
+            res = await self._client.post_board_message(payload)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"贴留言板留言给 MaiGO 失败：{_format_exc(exc)}"}
+        if not isinstance(res, dict) or not res.get("ok"):
+            return {"ok": False, "error": f"MaiGO 未确认留言写入：{res}"}
+        return {
+            "ok": True,
+            "message_id": res.get("message_id"),
+            "deduplicated": bool(res.get("deduplicated")),
+            "message": f"已贴到留言板并提及 {'、'.join(cleaned_targets)}：{clean_text[:80]}",
+        }
+
     async def check_cross_branch_messages(self) -> Dict[str, Any]:
         """由工具调用：只读查看副屏近期动态与当前未结案的跨端便条清单。"""
         open_notes = [
@@ -346,18 +455,23 @@ class LiveSignalsCoordinator:
             for s in self.open_live_signals()
         ]
         live_context = ""
+        board_entries: List[BoardMessageEntry] = []
         try:
             raw = await self._client.get_context(
                 branch_id=self._branch_id, target_visibility="public", timeout_ms=2_500
             )
             if isinstance(raw, dict):
                 live_context = str(raw.get("live_context") or "").strip()
+                board_entries = parse_board_messages(raw.get("board_messages"))
         except Exception as exc:  # noqa: BLE001
             self._warn.log("查看副屏动态失败", exc)
+        # 这次 get_context 已经把提及本端的留言标为已读，必须随回执交给模型，否则内容就丢了
+        self._log_board_messages(board_entries, received_via="check_tool")
         return {
             "ok": True,
             "open_notes": open_notes,
             "recent_cross_branch": live_context or "最近半小时副屏没有新的重要动态。",
+            "board_messages": [asdict(item) for item in board_entries],
         }
 
     def _record_live_highlight(self, text: str, *, game: str = "", as_current: bool = False) -> None:
@@ -391,6 +505,20 @@ class LiveSignalsCoordinator:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
 
+    async def _on_board_notification(self) -> None:
+        """收到留言板 SSE 通知：拉取未读留言并投递给已绑定的回调（异常不中断 SSE 循环）。"""
+        try:
+            entries = await self.pull_board_messages()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"拉取留言板留言异常（跳过本轮投递）: {_format_exc(exc)}", exc=exc)
+            return
+        if not entries or self._board_handler is None:
+            return
+        try:
+            await self._board_handler(entries)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"投递留言板留言异常（共 {len(entries)} 条，忽略）: {_format_exc(exc)}", exc=exc)
+
     async def _sse_loop(self) -> None:
         """开播期间订阅 MaiGO SSE 通知流，收到新 ``to_live`` 信令立即增量拉取投递。"""
         backoff_s = 2.0
@@ -406,6 +534,9 @@ class LiveSignalsCoordinator:
                             not data.get("checkout_id") or str(data.get("checkout_id")) == state.checkout_id
                         ):
                             await self.pull_pending_signals()
+                    elif event_name == "board_message":
+                        if board_targets_include_self(self._branch_id, data):
+                            await self._on_board_notification()
             except asyncio.CancelledError:
                 return
             except Exception as exc:  # noqa: BLE001 - SSE 断连静默退避重连，期间由心跳兜底不丢单

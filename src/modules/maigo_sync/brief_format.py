@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import List, Optional, Sequence, Set, Tuple
 
+from src.modules.maigo_sync.board import BoardMessageEntry, render_board_messages_for_prompt
 from src.modules.maigo_sync.checkin_payload import CachedPromiseEntry
 
 __all__ = ["format_brief_extension"]
@@ -163,13 +164,14 @@ def format_brief_extension(
     save_brief: str,
     current_branch_id: str = _DEFAULT_BRANCH_ID,
     resolved_anchor_ids: Optional[Set[int]] = None,
+    board_messages: Sequence[BoardMessageEntry] = (),
 ) -> str:
     """生成本场跨端记忆扩展文本（签出时构建，并在跨端约当场结案后重算刷新）。
 
     触发条件：开播签出解析服务端响应时，以及场内当场结案某条跨端约定时调用。
     执行顺序：先按本端分支标识识别回流约定 -> 清洗 `stable_brief`（改写 `[约#N]` 为 `[跨端约#N]`
     并剔除本端回流与本场已结案条目）-> 对 `open_promises` 过滤本端回流与 `stable_brief`
-    已涵盖的条目，仅补挂尚未出现的异端公开约定 -> 拼入存档摘要。
+    已涵盖的条目，仅补挂尚未出现的异端公开约定 -> 拼入存档摘要 -> 非空时拼入留言板留言段。
     """
     branch_key = (current_branch_id or "").strip().lower()
     self_branch_ids: Set[int] = {
@@ -234,4 +236,8 @@ def format_brief_extension(
     cleaned_save = _rewrite_cross_branch_promise_refs(save_brief.strip())
     if cleaned_save:
         sections.append(f"【存档跨端变更摘要】\n{cleaned_save}")
+
+    board_lines = render_board_messages_for_prompt(board_messages)
+    if board_lines:
+        sections.append(f"【留言板留言】\n{board_lines}")
     return "\n\n".join(sections)

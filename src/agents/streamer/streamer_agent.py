@@ -96,6 +96,7 @@ from src.modules.events.payloads.body import BodyEventPayload
 from src.modules.events.payloads.game_chat import GameChatPayload, GameSelfChattedPayload
 from src.modules.llm.embedding import EmbeddingSetup
 from src.modules.logging import get_logger
+from src.modules.maigo_sync.board import render_board_messages_for_prompt
 from src.modules.maigo_sync.checkin_payload import SessionArtifacts
 from src.modules.utils.task_utils import spawn_background_task
 from src.modules.storage.models.social_facts import is_social_fact_resident, is_works_downgraded
@@ -1181,6 +1182,8 @@ class StreamerAgent(BaseAgent):
         # 绑定 MaiGO 播中跨端实时信令投递回调（开启 [maigo_sync] 且桥接器支持时生效）
         if self._maigo_bridge is not None and callable(getattr(self._maigo_bridge, "bind_signal_handler", None)):
             self._maigo_bridge.bind_signal_handler(self._on_maigo_live_signal)
+        if self._maigo_bridge is not None and callable(getattr(self._maigo_bridge, "bind_board_message_handler", None)):
+            self._maigo_bridge.bind_board_message_handler(self._on_maigo_board_messages)
 
         # 订阅 room.message.*（collectors emit 的语义域事件）
         if self._event_bus is not None:
@@ -1250,6 +1253,8 @@ class StreamerAgent(BaseAgent):
         # 解绑 MaiGO 实时信令回调，防止停机期间再投递提醒
         if self._maigo_bridge is not None and callable(getattr(self._maigo_bridge, "bind_signal_handler", None)):
             self._maigo_bridge.bind_signal_handler(None)
+        if self._maigo_bridge is not None and callable(getattr(self._maigo_bridge, "bind_board_message_handler", None)):
+            self._maigo_bridge.bind_board_message_handler(None)
 
         # 先取消未跑完的轻量进房欢迎任务，防止停机途中继续向发声管线塞台词
         await self._cancel_enter_welcome_task()
@@ -5644,6 +5649,31 @@ class StreamerAgent(BaseAgent):
         )
         if delivered:
             self._logger.info(f"跨端实时事项 #{sig_id} 已投递至主播提醒队列: {content[:50]}")
+        return delivered
+
+    async def _on_maigo_board_messages(self, entries: List[Any]) -> bool:
+        """将留言板新留言整批渲染为一段提醒并按当前主控态投递（返回值仅影响留档判断，不重复投递）。
+
+        触发条件：MaiGOBridge 拉到提及本端的未读留言时回调（签出简报里的留言走常驻摘要段，不经此处）；
+        执行顺序：渲染整批 -> 游戏自主主控态直达 LeadCoordinator 建议通道 -> 否则走 StreamerAgent.receive_prompt。
+        """
+        if not entries:
+            return False
+        rendered = render_board_messages_for_prompt(list(entries))
+        if not rendered:
+            return False
+        text = f"留言板 {len(entries)} 条新留言：\n{rendered}"
+        if self._is_game_lead_active() and self._lead_coordinator is not None:
+            try:
+                res = await self._lead_coordinator.send_suggestion(text, source="board_message")
+                if isinstance(res, dict) and res.get("accepted"):
+                    self._logger.info(f"留言板 {len(entries)} 条新留言已直达主控游戏前线")
+                    return True
+            except Exception as exc:  # noqa: BLE001 - 游戏前线投递失败回落主播提醒队列
+                self._logger.warning(f"留言板留言投递游戏前线失败，改投主播队列: {exc}", exc=True)
+        delivered = self.receive_prompt(content=text, source="board_message")
+        if delivered:
+            self._logger.info(f"留言板 {len(entries)} 条新留言已投递至主播提醒队列")
         return delivered
 
     async def _forward_open_maigo_signals_to_game_lead(self) -> None:
