@@ -24,7 +24,7 @@ from src.modules.maigo_sync.checkin_payload import (
     extract_social_facts,
     extract_work_docs,
 )
-from src.modules.maigo_sync.client import MaiGOClient, MaiGORejected
+from src.modules.maigo_sync.client import MaiGOAuthError, MaiGOClient, MaiGORejected
 from src.modules.maigo_sync.errors import ThrottledWarningLogger, format_exc as _format_exc
 from src.modules.maigo_sync.pending_log import PendingCheckinLog
 from src.modules.maigo_sync.photo_buffer import SharedPhotoBuffer
@@ -369,6 +369,12 @@ class CheckoutCoordinator:
                     state.checked_in = True
                     self._live.sessions.pop(state.live_session_id, None)
                     logger.info(f"MaiGO 下播签入成功: session={state.live_session_id}, checkout={state.checkout_id}")
+                    # 签入已把本场 L1/L0/L2 同步至 MaiGO，写入回填断点防止下次启动以 backfill 键双写
+                    if self._backfiller is not None and not state.discarded and state.live_session_id > 0:
+                        try:
+                            await asyncio.to_thread(self._backfiller.mark_session_synced, state.live_session_id)
+                        except OSError as exc:
+                            logger.warning(f"回填断点登记已签入场次 {state.live_session_id} 失败: {_format_exc(exc)}")
                     if self._checkin_sent_log is not None and self._checkin_sent_log.enabled:
                         self._checkin_sent_log.append_sent(
                             live_session_id=state.live_session_id,
@@ -379,6 +385,11 @@ class CheckoutCoordinator:
                             payload=payload,
                         )
                     return True
+                except MaiGOAuthError as exc:
+                    # 鉴权失败（401/403）不可永久丢弃签入载荷，立即落盘待令牌修正后补推
+                    last_error_text = _format_exc(exc)
+                    logger.warning(f"MaiGO 下播签入鉴权失败（写入待补推队列）: {last_error_text}")
+                    break
                 except MaiGORejected as exc:
                     logger.warning(f"MaiGO 下播签入被服务端拒收（不再重试）: {_format_exc(exc)}")
                     state.checked_in = True
@@ -448,6 +459,19 @@ class CheckoutCoordinator:
                 try:
                     await self._client.checkin(checkout_id, body)
                     delivered += 1
+                    rec_sid = int(item.get("live_session_id") or 0)
+                    if self._backfiller is not None and rec_sid > 0 and not bool(body.get("discarded")):
+                        try:
+                            await asyncio.to_thread(self._backfiller.mark_session_synced, rec_sid)
+                        except OSError as exc:
+                            logger.warning(f"补推后登记回填断点失败（session={rec_sid}）: {_format_exc(exc)}")
+                except MaiGOAuthError as exc:
+                    # 鉴权失败保留当前及后续待补推记录，避免错误令牌清空整份历史欠账
+                    logger.warning(
+                        f"MaiGO 补推签入鉴权失败（保留 {len(records) - idx} 条待令牌修正）: {_format_exc(exc)}"
+                    )
+                    remaining.append(item)
+                    stop_batch = True
                 except MaiGORejected as exc:
                     logger.warning(f"MaiGO 补推签入被服务端拒收（丢弃记录 {checkout_id}）: {_format_exc(exc)}")
                 except Exception as exc:  # noqa: BLE001 - 服务端仍离线则保留后续记录留待下次启动

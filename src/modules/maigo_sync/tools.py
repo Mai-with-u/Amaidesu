@@ -82,14 +82,22 @@ def _build_post_to_group_spec(channels: Sequence[GroupChannelConfig]) -> ToolSpe
             "description": "想跟群里说的内容要点或晒图配文（自然口语，不含私密信息或账号）",
         },
     }
+    required_fields = ["content"]
     if channels:
         roster = "；".join(f"{c.id}（{c.purpose}）" if c.purpose else c.id for c in channels)
+        multi = len(channels) > 1
+        if multi:
+            required_fields.append("group")
         properties["group"] = {
             "type": "string",
             "enum": [c.id for c in channels],
             "description": (
-                f"可选：发往哪个频道，按内容性质挑，别名与用途如下：{roster}。"
-                "只能填上面列出的别名，不要写群名；留空则发往默认主互通群"
+                f"{'必填' if multi else '可选'}：发往哪个频道，按内容性质挑，别名与用途如下：{roster}。"
+                + (
+                    "只能填上面列出的别名，不要写群名，禁止留空以免发错群"
+                    if multi
+                    else "只能填上面列出的别名，不要写群名；留空则发往已登记的唯一频道"
+                )
             ),
         }
     properties["photo_id"] = {
@@ -106,7 +114,7 @@ def _build_post_to_group_spec(channels: Sequence[GroupChannelConfig]) -> ToolSpe
         parameters_schema={
             "type": "object",
             "properties": properties,
-            "required": ["content"],
+            "required": required_fields,
         },
         kind="sync",
         provider=MAIGO_PROVIDER_NAME,
@@ -222,19 +230,33 @@ class MaiGOToolProvider(BaseToolProvider):
                     return _fail_result(tool_name, "content 不能为空")
                 photo_id = str(args.get("photo_id") or "").strip()
                 channel_id = str(args.get("group") or "").strip()
+                channels = self._bridge.group_channels
                 group_target = ""
                 if channel_id:
                     # 频道别名由名录换成真实群标识；查不到就当场拒收，不能让它以为发出去了
                     group_target = self._bridge.resolve_group_target(channel_id) or ""
                     if not group_target:
-                        known = "、".join(c.id for c in self._bridge.group_channels) or "（未登记任何频道）"
+                        known = "、".join(c.id for c in channels) or "（未登记任何频道）"
                         return _fail_result(
                             tool_name,
-                            f"没有名为 {channel_id} 的频道，已登记的频道：{known}；不填 group 只能发往默认主互通群",
+                            f"没有名为 {channel_id} 的频道，已登记的频道：{known}",
                         )
+                elif len(channels) > 1:
+                    # 多频道配置下不允许省略 group，避免副屏误路由到开发群等非预期频道
+                    known = "、".join(c.id for c in channels)
+                    return _fail_result(
+                        tool_name,
+                        f"当前登记了多个群频道，请显式填写 group 别名（可选：{known}），不能留空",
+                    )
+                elif len(channels) == 1:
+                    group_target = channels[0].target
                 res = await self._bridge.post_to_group(content=content, group_target=group_target, photo_id=photo_id)
                 if not res.get("ok"):
-                    return _fail_result(tool_name, str(res.get("error") or "往副屏群聊发消息失败"), business=False)
+                    return _fail_result(
+                        tool_name,
+                        str(res.get("error") or "往副屏群聊发消息失败"),
+                        business=bool(res.get("business", False)),
+                    )
                 return _ok_result(tool_name, res)
 
             if action_name == "check_messages":

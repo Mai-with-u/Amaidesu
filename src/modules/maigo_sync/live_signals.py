@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+import re
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from src.modules.logging import get_logger
 from src.modules.maigo_sync.checkout import LiveRuntimeState
@@ -16,6 +17,34 @@ from src.modules.maigo_sync.sync_log import ReceivedItemLog
 logger = get_logger("MaiGOBridge")
 
 _MAX_LIVE_HIGHLIGHTS = 6
+_POST_COOLDOWN_MS = 60_000
+_POST_DEDUP_WINDOW_MS = 300_000
+_POST_PUNCT_RE = re.compile(r"[\s·•\-—_:：,，。！？!?()（）【】\[\]「」《》\"'、/]+")
+
+
+def _normalize_post_text(text: str) -> str:
+    return _POST_PUNCT_RE.sub("", text.strip().lower())
+
+
+def _post_bigrams(text: str) -> Set[str]:
+    if len(text) < 2:
+        return {text} if text else set()
+    return {text[i : i + 2] for i in range(len(text) - 1)}
+
+
+def _is_similar_post(a: str, b: str) -> bool:
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+    if len(shorter) >= 8 and shorter in longer:
+        return True
+    ba = _post_bigrams(a)
+    bb = _post_bigrams(b)
+    if not ba or not bb:
+        return False
+    return (2.0 * len(ba & bb)) / (len(ba) + len(bb)) >= 0.72
 
 
 @dataclass
@@ -46,6 +75,8 @@ class LiveSignalsCoordinator:
         received_log: Optional[ReceivedItemLog],
         sse_enabled: bool,
         warn: ThrottledWarningLogger,
+        post_cooldown_ms: int = _POST_COOLDOWN_MS,
+        post_dedup_window_ms: int = _POST_DEDUP_WINDOW_MS,
     ) -> None:
         self._client = client
         self._branch_id = branch_id
@@ -55,6 +86,9 @@ class LiveSignalsCoordinator:
         self._received_log = received_log
         self._sse_enabled = bool(sse_enabled)
         self._warn = warn
+        self._post_cooldown_ms = max(0, int(post_cooldown_ms))
+        self._post_dedup_window_ms = max(0, int(post_dedup_window_ms))
+        self._recent_posts: List[Tuple[int, str, str]] = []
         self._signal_handler: Optional[Callable[[LiveSignalEntry], Awaitable[bool]]] = None
         self._sse_task: Optional[asyncio.Task[None]] = None
 
@@ -240,11 +274,38 @@ class LiveSignalsCoordinator:
             return {"ok": False, "error": "当前未处于活跃直播签出状态，暂不可向副屏群聊发消息"}
         clean_text = " ".join((content or "").split()).strip()[:600]
         if not clean_text:
-            return {"ok": False, "error": "发送内容不能为空"}
+            return {"ok": False, "error": "发送内容不能为空", "business": True}
+        target = (group_target or "").strip()[:120]
+        now = int(self._clock_ms())
+        norm_text = _normalize_post_text(clean_text)
+        # 清理超出窗口的发群记录，再按目标群分别校验短期冷却与近义重复，避免播中连续刷屏或复读雷同进度
+        keep_window = max(self._post_cooldown_ms, self._post_dedup_window_ms)
+        self._recent_posts = [(ts, t, txt) for ts, t, txt in self._recent_posts if now - ts <= keep_window]
+        for prev_ts, prev_target, prev_text in reversed(self._recent_posts):
+            if prev_target != target:
+                continue
+            elapsed = now - prev_ts
+            if (
+                self._post_dedup_window_ms > 0
+                and elapsed < self._post_dedup_window_ms
+                and _is_similar_post(norm_text, prev_text)
+            ):
+                return {
+                    "ok": False,
+                    "business": True,
+                    "error": "刚才几分钟内已经向这个群发过几乎相同的内容，不必重复刷群",
+                }
+            if self._post_cooldown_ms > 0 and elapsed < self._post_cooldown_ms:
+                wait_s = max(1, (self._post_cooldown_ms - elapsed + 999) // 1000)
+                return {
+                    "ok": False,
+                    "business": True,
+                    "error": f"这个群刚刚才发过消息，请等约 {wait_s} 秒后再发，避免连续刷屏",
+                }
+            break
         media_id, upload_err = await self._upload_photo_for_signal(photo_id)
         if upload_err is not None:
             return {"ok": False, "error": upload_err}
-        target = (group_target or "").strip()[:120]
         payload: Dict[str, Any] = {
             "direction": "from_live",
             "kind": "post",
@@ -261,6 +322,7 @@ class LiveSignalsCoordinator:
             res = await self._client.post_signal(state.checkout_id, payload)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"发送群消息给 MaiGO 失败：{_format_exc(exc)}"}
+        self._recent_posts.append((now, target, norm_text))
         sig = res.get("signal") if isinstance(res.get("signal"), dict) else {}
         photo_clause = "（附带游戏截图，群里会先发图紧跟配文）" if media_id else ""
         out: Dict[str, Any] = {

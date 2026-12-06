@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Protocol, Tuple, runtime_checkable
+from typing import Any, AsyncIterator, Callable, Dict, List, NoReturn, Optional, Protocol, Tuple, runtime_checkable
 
 import aiohttp
 
@@ -12,6 +12,7 @@ __all__ = [
     "DEFAULT_HEAVY_WRITE_TIMEOUT_MS",
     "DEFAULT_REQUEST_TIMEOUT_MS",
     "HttpMaiGOClient",
+    "MaiGOAuthError",
     "MaiGOClient",
     "MaiGORejected",
 ]
@@ -24,6 +25,19 @@ DEFAULT_HEAVY_WRITE_TIMEOUT_MS = 30_000
 
 class MaiGORejected(RuntimeError):
     """服务端明确拒收（HTTP 4xx：鉴权或请求结构不合法），原样重试不会成功。"""
+
+
+class MaiGOAuthError(MaiGORejected):
+    """服务端返回鉴权或权限失败（HTTP 401/403），须等待配置修正，不可跳过游标或丢弃待补推记录。"""
+
+
+def _raise_for_http_status(status: int, detail: str) -> NoReturn:
+    """按 HTTP 状态码分级抛出异常：401/403 独立为鉴权故障，其余 4xx 为报文拒收，5xx 为可重试服务端故障。"""
+    if status in (401, 403):
+        raise MaiGOAuthError(f"HTTP {status}: {detail}")
+    if 400 <= status < 500:
+        raise MaiGORejected(f"HTTP {status}: {detail}")
+    raise RuntimeError(f"HTTP {status}: {detail}")
 
 
 @runtime_checkable
@@ -191,9 +205,7 @@ class HttpMaiGOClient:
         async with session.post(target, json=payload, headers=self._headers, timeout=req_timeout) as response:
             if response.status >= 300:
                 detail = (await response.text())[:300]
-                if 400 <= response.status < 500:
-                    raise MaiGORejected(f"HTTP {response.status}: {detail}")
-                raise RuntimeError(f"HTTP {response.status}: {detail}")
+                _raise_for_http_status(response.status, detail)
             data = await response.json()
             return dict(data) if isinstance(data, dict) else {}
 
@@ -317,9 +329,7 @@ class HttpMaiGOClient:
         async with session.get(target, params=params, headers=self._headers, timeout=req_timeout) as response:
             if response.status >= 300:
                 detail = (await response.text())[:300]
-                if 400 <= response.status < 500:
-                    raise MaiGORejected(f"HTTP {response.status}: {detail}")
-                raise RuntimeError(f"HTTP {response.status}: {detail}")
+                _raise_for_http_status(response.status, detail)
             data = await response.json()
             return dict(data) if isinstance(data, dict) else {}
 
@@ -336,9 +346,7 @@ class HttpMaiGOClient:
         async with session.patch(target, json=payload, headers=self._headers, timeout=req_timeout) as response:
             if response.status >= 300:
                 detail = (await response.text())[:300]
-                if 400 <= response.status < 500:
-                    raise MaiGORejected(f"HTTP {response.status}: {detail}")
-                raise RuntimeError(f"HTTP {response.status}: {detail}")
+                _raise_for_http_status(response.status, detail)
             data = await response.json()
             return dict(data) if isinstance(data, dict) else {}
 
@@ -363,9 +371,7 @@ class HttpMaiGOClient:
         async with session.get(target, params=params, headers=self._headers, timeout=req_timeout) as response:
             if response.status >= 300:
                 detail = (await response.text())[:300]
-                if 400 <= response.status < 500:
-                    raise MaiGORejected(f"HTTP {response.status}: {detail}")
-                raise RuntimeError(f"HTTP {response.status}: {detail}")
+                _raise_for_http_status(response.status, detail)
             data = await response.json()
             return dict(data) if isinstance(data, dict) else {}
 
@@ -434,9 +440,7 @@ class HttpMaiGOClient:
         async with session.get(target, params=params, headers=self._headers, timeout=req_timeout) as response:
             if response.status >= 300:
                 detail = (await response.text())[:300]
-                if 400 <= response.status < 500:
-                    raise MaiGORejected(f"HTTP {response.status}: {detail}")
-                raise RuntimeError(f"HTTP {response.status}: {detail}")
+                _raise_for_http_status(response.status, detail)
             data = await response.json()
             return dict(data) if isinstance(data, dict) else {}
 
@@ -481,9 +485,7 @@ class HttpMaiGOClient:
         async with session.get(target, headers=self._headers, timeout=req_timeout) as response:
             if response.status >= 300:
                 detail = (await response.text())[:300]
-                if 400 <= response.status < 500:
-                    raise MaiGORejected(f"HTTP {response.status}: {detail}")
-                raise RuntimeError(f"HTTP {response.status}: {detail}")
+                _raise_for_http_status(response.status, detail)
             data = await response.json()
             return dict(data) if isinstance(data, dict) else {}
 

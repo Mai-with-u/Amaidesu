@@ -9,6 +9,7 @@ from src.modules.maigo_sync.checkin_payload import (
 )
 from src.modules.maigo_sync.client import (
     HttpMaiGOClient,
+    MaiGOAuthError,
     MaiGOClient,
     MaiGORejected,
 )
@@ -28,6 +29,7 @@ __all__ = [
     "GroupChannelConfig",
     "HttpMaiGOClient",
     "LiveSignalEntry",
+    "MaiGOAuthError",
     "MaiGOBridge",
     "MaiGOClient",
     "MaiGORejected",

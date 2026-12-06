@@ -23,6 +23,7 @@ from src.modules.events.payloads.rundown import RundownChangedPayload
 from src.modules.maigo_sync import (
     CheckinSentLog,
     HttpMaiGOClient,
+    MaiGOAuthError,
     MaiGOBridge,
     MaiGOClient,
     MaiGORejected,
@@ -2012,5 +2013,172 @@ async def test_post_to_group_resolves_channel_alias_and_rejects_unknown(tmp_path
         assert bad_res.failure_kind == "business"
         assert "dev" in (bad_res.error_message or "") and "fans" in (bad_res.error_message or "")
         assert len(client.posted_signals) == 1
+    finally:
+        await bridge.stop()
+
+
+async def test_backfill_auth_error_aborts_without_advancing_cursor(tmp_path: Path) -> None:
+    """回填遇到 HTTP 401/403（MaiGOAuthError）必须中止且不推进游标，令牌恢复后能完整补传。"""
+    db_path = tmp_path / "auth_backfill.db"
+    state_path = tmp_path / "backfill_state.json"
+    db = SQLiteDatabase(db_path)
+    await db.initialize()
+    try:
+        sid = await db.sessions.insert_live_session(started_at_ms=10_000, kind="live", title="测试直播场")
+        await db.sessions.close_live_session(live_session_id=sid, ended_at_ms=20_000)
+        chat_id = await db.chat.insert_live_chat(
+            live_session_id=sid, timestamp_ms=15_000, sender_role="assistant", content="搞定啦", message_type="speech"
+        )
+        await db.archive.insert_line(
+            live_session_id=sid, text="完成了测试任务", quote="搞定啦", evidence_chat_id=chat_id, highlight=True
+        )
+    finally:
+        await db.close()
+
+    client = StubMaiGOClient()
+    client.fail_post_after = 0
+    client.fail_post_error = MaiGOAuthError("HTTP 401: invalid token")
+    backfiller = StartupHistoryBackfiller(
+        db_path=db_path,
+        state_path=state_path,
+        client=client,
+        since_days=30,
+        batch_interval_ms=0,
+        clock_ms=lambda: 30_000,
+    )
+    assert await backfiller.run() == 0
+    # 鉴权失败后不得推进游标，状态文件不应把失败场次标记为已完成
+    assert (await backfiller.completed_counts())["sessions"] == 0
+
+    # 令牌修正后再次回填应完整送达 L1 与 L0
+    client.fail_post_after = None
+    client.fail_post_error = None
+    sent = await backfiller.run()
+    assert sent > 0
+    assert (await backfiller.completed_counts())["sessions"] == 1
+    assert len(client.posted_batches) == 1
+
+
+async def test_checkin_marks_session_synced_prevents_backfill_double_write(tmp_path: Path) -> None:
+    """下播签入成功后登记回填断点，避免下次启动回填以 backfill 幂等键重推同一场 L1/L0/L2 数据。"""
+    db_path = tmp_path / "checkin_dedup.db"
+    state_path = tmp_path / "backfill_state.json"
+    db = SQLiteDatabase(db_path)
+    await db.initialize()
+    sid = await db.sessions.insert_live_session(started_at_ms=10_000, kind="live", title="签入去重场")
+    await db.sessions.close_live_session(live_session_id=sid, ended_at_ms=20_000)
+    chat_id = await db.chat.insert_live_chat(
+        live_session_id=sid, timestamp_ms=15_000, sender_role="assistant", content="搞定了", message_type="speech"
+    )
+    await db.archive.insert_line(
+        live_session_id=sid, text="签入已推送的里程碑", quote="搞定了", evidence_chat_id=chat_id, highlight=True
+    )
+
+    bus = EventBus()
+    client = StubMaiGOClient()
+    bridge = MaiGOBridge(
+        event_bus=bus,
+        client=client,
+        pending_log_path=tmp_path / "pending.jsonl",
+        backfill_db_path=db_path,
+        backfill_state_path=state_path,
+        backfill_on_startup=True,
+        backfill_batch_interval_ms=0,
+        sse_enabled=False,
+        retry_delays_ms=(),
+        clock_ms=lambda: 30_000,
+    )
+    try:
+        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=sid, kind=SESSION_KIND_LIVE))
+        artifacts = SessionArtifacts(
+            sessions_repo=db.sessions,
+            archive_repo=db.archive,
+            commitments_repo=db.commitments,
+            event_repo=db.events,
+            chat_repo=db.chat,
+            game_player_repo=db.game_players,
+            social_fact_repo=db.social_facts,
+        )
+        assert await bridge.push_settled_session(sid, artifacts=artifacts) is True
+        # 签入成功后，启动回填不得再次上传该场的 L1/L0 数据
+        assert await bridge.run_startup_backfill() == 0
+        assert client.posted_batches == []
+        assert client.archive_batches == []
+    finally:
+        await bridge.stop()
+        await db.close()
+
+
+async def test_post_to_group_multi_channel_requires_group_and_guards_spam(tmp_path: Path) -> None:
+    """多频道时 group 必填；同群 60 秒内连发与 5 分钟内近义复读均作业务拒收，推进假时钟后恢复可发。"""
+    from src.modules.maigo_sync import MaiGOToolProvider
+    from src.modules.maigo_sync.config_schema import GroupChannelConfig
+
+    now_val = 1_000_000
+    bus = EventBus()
+    client = StubMaiGOClient()
+    bridge = MaiGOBridge(
+        event_bus=bus,
+        client=client,
+        pending_log_path=tmp_path / "pending.jsonl",
+        sse_enabled=False,
+        retry_delays_ms=(),
+        clock_ms=lambda: now_val,
+        group_channels=[
+            GroupChannelConfig(id="dev", target="A" * 32, purpose="开发反馈"),
+            GroupChannelConfig(id="fans", target="B" * 32, purpose="粉丝日常"),
+        ],
+    )
+    bridge.setup()
+    try:
+        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=503, kind=SESSION_KIND_LIVE))
+        provider = MaiGOToolProvider(bridge, lead_agent_provider=lambda: "minecraft")
+        spec = next(s for s in provider.list_tools() if s.name == "post_to_group")
+        assert "group" in spec.parameters_schema["required"]
+
+        # 省略 group 应业务拒收
+        missing_group = await provider.invoke(
+            ToolInvocation(tool_name="post_to_group", arguments={"content": "忘了填群"})
+        )
+        assert missing_group.success is False and missing_group.failure_kind == "business"
+
+        # 首次发往 fans 成功
+        ok1 = await provider.invoke(
+            ToolInvocation(
+                tool_name="post_to_group", arguments={"content": "今天把风车水轮全搭好啦！", "group": "fans"}
+            )
+        )
+        assert ok1.success is True
+
+        # 10 秒后同群连发另一句 → 冷却业务拒收；但发往不同频道 dev 不受 fans 冷却阻塞
+        now_val += 10_000
+        cool_hit = await provider.invoke(
+            ToolInvocation(
+                tool_name="post_to_group", arguments={"content": "再补一句完全不同的新进展", "group": "fans"}
+            )
+        )
+        assert cool_hit.success is False and cool_hit.failure_kind == "business"
+        other_ch = await provider.invoke(
+            ToolInvocation(
+                tool_name="post_to_group", arguments={"content": "这边遇到个小报错需要看一眼", "group": "dev"}
+            )
+        )
+        assert other_ch.success is True
+
+        # 超过 60 秒冷却但仍在 5 分钟重复窗口内发高度相似内容 → 去重业务拒收
+        now_val += 70_000
+        dup_hit = await provider.invoke(
+            ToolInvocation(tool_name="post_to_group", arguments={"content": "今天把风车水轮全搭好啦", "group": "fans"})
+        )
+        assert dup_hit.success is False and dup_hit.failure_kind == "business"
+
+        # 发全新内容即可放行
+        ok2 = await provider.invoke(
+            ToolInvocation(
+                tool_name="post_to_group", arguments={"content": "顺手在河边钓到了三条鲑鱼", "group": "fans"}
+            )
+        )
+        assert ok2.success is True
+        assert len(client.posted_signals) == 3
     finally:
         await bridge.stop()

@@ -11,7 +11,7 @@ import sqlite3
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from src.modules.logging import get_logger
-from src.modules.maigo_sync.client import MaiGOClient, MaiGORejected
+from src.modules.maigo_sync.client import MaiGOAuthError, MaiGOClient, MaiGORejected
 from src.modules.maigo_sync.checkin_payload import format_interaction_fact
 from src.modules.maigo_sync.errors import format_exc
 from src.modules.maigo_sync.selection import (
@@ -176,6 +176,13 @@ class StartupHistoryBackfiller:
             "world_keys": len(st["completed_world_keys"]),
             "updated_at_ms": int(st.get("updated_at_ms") or 0),
         }
+
+    def mark_session_synced(self, live_session_id: int) -> None:
+        """将已通过下播签入成功送达的正式场次写入回填断点，防止下次启动回填以另一套幂等键双写同一场数据。"""
+        sid = int(live_session_id)
+        if sid <= 0:
+            return
+        self._write_state_sync(new_l1_sids=[sid], new_arc_sids=[sid], new_kg_sids=[sid])
 
     def _read_state_sync(self) -> Dict[str, Any]:
         return read_backfill_state(self._state_path)
@@ -653,12 +660,16 @@ class StartupHistoryBackfiller:
             # 回填 L1 主线事件（每批成功后即时落盘已送达事件键与完结场次，支持断点续传）
             if l1_entries or l1_sids or l1_cids:
                 rt.layer = "L1"
+                l1_sent = 0
+                l1_skipped = 0
                 l1_sid_remaining: Dict[int, int] = {}
                 for _, entry_sid, _ in l1_entries:
                     if entry_sid is not None:
                         l1_sid_remaining[entry_sid] = l1_sid_remaining.get(entry_sid, 0) + 1
                 written_l1_sids: Set[int] = set()
                 written_cids: Set[int] = set()
+                rejected_l1_sids: Set[int] = set()
+                rejected_cids: Set[int] = set()
 
                 for idx in range(0, len(l1_entries), self._batch_size):
                     sub_entries = l1_entries[idx : idx + self._batch_size]
@@ -666,8 +677,23 @@ class StartupHistoryBackfiller:
                     try:
                         await self._client.post_events(chunk)
                         sent_total += len(chunk)
+                        l1_sent += len(chunk)
+                    except MaiGOAuthError as exc:
+                        # 鉴权失败（401/403）必须立刻中止且保留断点，等令牌修好后再完整续传
+                        err = format_exc(exc)
+                        logger.warning(f"MaiGO 启动历史回填因鉴权失败中止（保留断点，L1 已送 {l1_sent} 条）: {err}")
+                        self._finish_runtime(error=err)
+                        return sent_total
                     except MaiGORejected as exc:
-                        logger.warning(f"MaiGO L1 历史回填批次被拒收（跳过该批）: {format_exc(exc)}")
+                        # 报文拒收跳过该批且绝不把未送达批次写入已完成断点，避免假成功吞数据
+                        l1_skipped += len(chunk)
+                        for _, entry_sid, cid in sub_entries:
+                            if entry_sid is not None:
+                                rejected_l1_sids.add(entry_sid)
+                            if cid is not None:
+                                rejected_cids.add(cid)
+                        logger.warning(f"MaiGO L1 历史回填批次被拒收（跳过且不推进游标）: {format_exc(exc)}")
+                        continue
                     except Exception as exc:  # noqa: BLE001 - 服务端不可达保留进度下次续传
                         err = format_exc(exc)
                         logger.warning(f"MaiGO 启动历史回填暂停（L1 已送 {sent_total} 条）: {err}")
@@ -681,7 +707,11 @@ class StartupHistoryBackfiller:
                     for _, entry_sid, _ in sub_entries:
                         if entry_sid is not None and entry_sid in l1_sid_remaining:
                             l1_sid_remaining[entry_sid] -= 1
-                            if l1_sid_remaining[entry_sid] <= 0 and entry_sid not in written_l1_sids:
+                            if (
+                                l1_sid_remaining[entry_sid] <= 0
+                                and entry_sid not in written_l1_sids
+                                and entry_sid not in rejected_l1_sids
+                            ):
                                 batch_done_sids.append(entry_sid)
                                 written_l1_sids.add(entry_sid)
                     written_cids.update(batch_cids)
@@ -694,8 +724,10 @@ class StartupHistoryBackfiller:
                     if idx + self._batch_size < len(l1_entries) and self._batch_interval_s > 0:
                         await asyncio.sleep(self._batch_interval_s)
 
-                remaining_l1_sids = [sid for sid in l1_sids if sid not in written_l1_sids]
-                remaining_cids = [cid for cid in l1_cids if cid not in written_cids]
+                remaining_l1_sids = [
+                    sid for sid in l1_sids if sid not in written_l1_sids and sid not in rejected_l1_sids
+                ]
+                remaining_cids = [cid for cid in l1_cids if cid not in written_cids and cid not in rejected_cids]
                 if remaining_l1_sids or remaining_cids:
                     await asyncio.to_thread(
                         self._write_state_sync,
@@ -703,7 +735,8 @@ class StartupHistoryBackfiller:
                         new_cids=remaining_cids,
                     )
                 if l1_entries:
-                    logger.info(f"MaiGO L1 主线回填完成: 送达 {len(l1_entries)} 条（{len(l1_sids)} 场）")
+                    skip_note = f"，拒收跳过 {l1_skipped} 条" if l1_skipped else ""
+                    logger.info(f"MaiGO L1 主线回填完成: 送达 {l1_sent} 条（{len(l1_sids)} 场{skip_note}）")
 
             # 回填 L0 原件书库（按场次分批写入，每场成功后即时推进状态，支持断点续传）
             total_sessions = len(archive_batches)
@@ -740,8 +773,13 @@ class StartupHistoryBackfiller:
                         f"MaiGO L0 原件回填进度 [{ep_idx}/{total_sessions}]: "
                         f"场次 {sid}（{ep_title}，本场 {len(records)} 条，累计 {sent_total} 条）"
                     )
+                except MaiGOAuthError as exc:
+                    err = format_exc(exc)
+                    logger.warning(f"MaiGO L0 原件书库回填因鉴权失败中止（场次 {sid} 保留断点）: {err}")
+                    self._finish_runtime(error=err)
+                    return sent_total
                 except MaiGORejected as exc:
-                    logger.warning(f"MaiGO L0 原件书库场次 {sid} 被拒收（跳过）: {format_exc(exc)}")
+                    logger.warning(f"MaiGO L0 原件书库场次 {sid} 被拒收（跳过且不推进游标）: {format_exc(exc)}")
                 except Exception as exc:  # noqa: BLE001
                     err = format_exc(exc)
                     logger.warning(f"MaiGO L0 原件书库回填暂停（场次 {sid} 留待续传）: {err}")
@@ -751,14 +789,24 @@ class StartupHistoryBackfiller:
             # 世界笔记与同伴名册同样每批成功后即落盘游标，避免中断重传已成功批次
             if world_records:
                 rt.layer_detail = "世界笔记与同伴名册"
+                world_sent = 0
+                world_skipped = 0
                 for idx in range(0, len(world_records), self._batch_size):
                     sub = world_records[idx : idx + self._batch_size]
                     sub_keys = world_keys[idx : idx + self._batch_size]
                     try:
                         await self._client.ingest_archive({"branch_id": self._branch_id, "records": sub})
                         sent_total += len(sub)
+                        world_sent += len(sub)
+                    except MaiGOAuthError as exc:
+                        err = format_exc(exc)
+                        logger.warning(f"MaiGO 世界笔记/同伴名册回填因鉴权失败中止（保留断点）: {err}")
+                        self._finish_runtime(error=err)
+                        return sent_total
                     except MaiGORejected as exc:
-                        logger.warning(f"MaiGO 世界笔记/同伴名册批次被拒收（跳过）: {format_exc(exc)}")
+                        world_skipped += len(sub)
+                        logger.warning(f"MaiGO 世界笔记/同伴名册批次被拒收（跳过且不推进游标）: {format_exc(exc)}")
+                        continue
                     except Exception as exc:  # noqa: BLE001
                         err = format_exc(exc)
                         logger.warning(f"MaiGO 世界笔记/同伴名册回填暂停: {err}")
@@ -767,15 +815,19 @@ class StartupHistoryBackfiller:
                     await asyncio.to_thread(self._write_state_sync, new_world_keys=sub_keys)
                     if idx + self._batch_size < len(world_records) and self._batch_interval_s > 0:
                         await asyncio.sleep(self._batch_interval_s)
-                logger.info(f"MaiGO 世界笔记与同伴名册回填完成: 送达 {len(world_records)} 条")
+                skip_note = f"（拒收跳过 {world_skipped} 条）" if world_skipped else ""
+                logger.info(f"MaiGO 世界笔记与同伴名册回填完成: 送达 {world_sent} 条{skip_note}")
 
             # 回填 L2 实体关系图谱（每批成功即落盘已完成 ID 与完结场次，避免后续批次超时导致全量重传）
             if knowledge_entries or kg_sids or sf_ids:
+                kg_sent = 0
+                kg_skipped = 0
                 kg_sid_remaining: Dict[int, int] = {}
                 for _, entry_kind, _, entry_sid in knowledge_entries:
                     if entry_kind == "inter" and entry_sid is not None:
                         kg_sid_remaining[entry_sid] = kg_sid_remaining.get(entry_sid, 0) + 1
                 written_kg_sids: Set[int] = set()
+                rejected_kg_sids: Set[int] = set()
                 total_kg_batches = (len(knowledge_entries) + self._batch_size - 1) // self._batch_size
                 rt.layer = "L2"
 
@@ -788,8 +840,19 @@ class StartupHistoryBackfiller:
                             {"branch_id": self._branch_id, "entities": [], "relations": sub_relations}
                         )
                         sent_total += len(sub_relations)
+                        kg_sent += len(sub_relations)
+                    except MaiGOAuthError as exc:
+                        err = format_exc(exc)
+                        logger.warning(f"MaiGO L2 实体关系回填因鉴权失败中止（保留断点）: {err}")
+                        self._finish_runtime(error=err)
+                        return sent_total
                     except MaiGORejected as exc:
-                        logger.warning(f"MaiGO L2 实体关系批次被拒收（跳过）: {format_exc(exc)}")
+                        kg_skipped += len(sub_relations)
+                        for _, entry_kind, _, entry_sid in sub_entries:
+                            if entry_kind == "inter" and entry_sid is not None:
+                                rejected_kg_sids.add(entry_sid)
+                        logger.warning(f"MaiGO L2 实体关系批次被拒收（跳过且不推进游标）: {format_exc(exc)}")
+                        continue
                     except Exception as exc:  # noqa: BLE001
                         err = format_exc(exc)
                         logger.warning(f"MaiGO L2 实体关系回填暂停: {err}")
@@ -806,7 +869,11 @@ class StartupHistoryBackfiller:
                             batch_inter_ids.append(item_id)
                             if entry_sid is not None and entry_sid in kg_sid_remaining:
                                 kg_sid_remaining[entry_sid] -= 1
-                                if kg_sid_remaining[entry_sid] <= 0 and entry_sid not in written_kg_sids:
+                                if (
+                                    kg_sid_remaining[entry_sid] <= 0
+                                    and entry_sid not in written_kg_sids
+                                    and entry_sid not in rejected_kg_sids
+                                ):
                                     batch_done_kg_sids.append(entry_sid)
                                     written_kg_sids.add(entry_sid)
                     await asyncio.to_thread(
@@ -822,11 +889,14 @@ class StartupHistoryBackfiller:
                     if idx + self._batch_size < len(knowledge_entries) and self._batch_interval_s > 0:
                         await asyncio.sleep(self._batch_interval_s)
 
-                remaining_kg_sids = [sid for sid in kg_sids if sid not in written_kg_sids]
+                remaining_kg_sids = [
+                    sid for sid in kg_sids if sid not in written_kg_sids and sid not in rejected_kg_sids
+                ]
                 if remaining_kg_sids:
                     await asyncio.to_thread(self._write_state_sync, new_kg_sids=remaining_kg_sids)
                 if knowledge_entries:
-                    logger.info(f"MaiGO L2 实体关系图谱回填完成: 送达 {len(knowledge_entries)} 条")
+                    skip_note = f"（拒收跳过 {kg_skipped} 条）" if kg_skipped else ""
+                    logger.info(f"MaiGO L2 实体关系图谱回填完成: 送达 {kg_sent} 条{skip_note}")
 
             if sent_total > 0:
                 logger.info(
