@@ -1,0 +1,678 @@
+"""MinecraftAgent 的工具执行与结果吸收方法（混入类，由 MinecraftAgent 继承）。
+
+方法由 MinecraftAgent 继承组装；跨簇共享的常量与模块函数
+分别落在 config.py 与各簇模块，经模块导入引用。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from src.agents.minecraft.goal_ledger import (
+    use_air_misuse_hint,
+)
+from src.agents.minecraft.wait_progress import self_coords
+from src.agents.minecraft.glance import (
+    online_player_names,
+    self_position,
+    visible_nearby_player_names,
+)
+from src.agents.minecraft.known_places import short_dimension_name
+from src.agents.minecraft.maicraft import (
+    EXECUTE,
+    LOOKUP,
+    OBSERVE,
+    PROVIDER,
+    REMEMBER,
+    GOAL,
+    GoalRun,
+    MaicraftReply,
+    goal_run_of,
+    reply_of,
+)
+from src.agents.minecraft.picture import (
+    PICTURE_NOT_DESCRIBED,
+    is_picture_call,
+    picture_images,
+    picture_question,
+    read_clean_photo_file,
+)
+from src.agents.minecraft.place_marks import place_change_of
+from src.agents.minecraft.public_chat_split import (
+    PUBLIC_CHAT_SOFT_LENGTH_LIMIT,
+    _PUBLIC_CHAT_SPLIT_NOTE_MARKER,
+    _ability_short_name,
+    plan_public_chat_split_arguments,
+)
+from src.modules.agents.photo_sink import DEFAULT_TTL_MS
+from src.modules.code_version import current_code_version
+from src.modules.context import (
+    absorb_result_images,
+    is_visual_caller,
+)
+from src.modules.tools.conversation import to_conversation_view
+from src.modules.tools.models import ToolExecutionResult, ToolInvocation
+from src.modules.vision.image_store import get_image_store
+
+from .agent_chat_gate import _extract_public_chat_messages_from_goal
+from .config import MINECRAFT_PROFILE
+
+# 跨端晒图池的截图有效期（分钟，源自 PhotoSink 协议常量）：观察回执与提示词文案引用同一来源
+_PHOTO_TTL_MINUTES = DEFAULT_TTL_MS // 60_000
+
+
+# 成功后会变更世界设施短目录的能力短名：直接改写地点/建筑/机器档案，及显式带 save_archive 的设计/勘察能力
+_KNOWN_PLACES_DIRECT_MUTATE_ABILITIES = frozenset({"remember", "build", "machine_build"})
+_KNOWN_PLACES_ARCHIVE_MUTATE_ABILITIES = frozenset({"design", "machine_inspect"})
+
+
+def _mutates_known_places(ability: str, arguments: Optional[Mapping[str, Any]] = None) -> bool:
+    """判断一次能力调用成功后是否可能变更世界设施短目录（需作废缓存并触发重读）。"""
+    short = _ability_short_name(ability)
+    if short in _KNOWN_PLACES_DIRECT_MUTATE_ABILITIES:
+        return True
+    if short not in _KNOWN_PLACES_ARCHIVE_MUTATE_ABILITIES:
+        return False
+    if not isinstance(arguments, Mapping):
+        return False
+    goal = arguments.get("goal")
+    params = goal.get("parameters") if isinstance(goal, Mapping) else None
+    if not isinstance(params, Mapping):
+        return False
+    return bool(params.get("save_archive"))
+
+
+def _public_chat_length_note(arguments: Mapping[str, Any], *, limit: int = PUBLIC_CHAT_SOFT_LENGTH_LIMIT) -> str:
+    """检查本次 ``maicraft_execute`` 的普通公屏消息长度：超限时返回温和非阻断提醒，不拦截不报错。"""
+    if arguments.get("dry_run") is True:
+        return ""
+    messages = _extract_public_chat_messages_from_goal(arguments.get("goal"))
+    over_lengths = [len(msg) for msg in messages if len(msg) > limit]
+    if not over_lengths:
+        return ""
+    max_len = max(over_lengths)
+    return f"这条公屏消息有 {max_len} 字，游戏聊天栏较窄，下次可以更简短一点或拆成几句说。"
+
+
+def _append_observation_note(observation: Dict[str, Any], note: str) -> None:
+    """向工具返回字典的 ``notes`` 列表追加一条去重提醒（无 ``notes`` 时自动创建列表）。"""
+    cleaned = note.strip()
+    if not cleaned:
+        return
+    raw_notes = observation.get("notes")
+    if isinstance(raw_notes, list):
+        notes = list(raw_notes)
+    elif raw_notes:
+        notes = [raw_notes]
+    else:
+        notes = []
+    if cleaned not in notes:
+        notes.append(cleaned)
+    observation["notes"] = notes
+
+
+# 只读查询目标的操作：一整轮都在查还在跑的目标、没做别的，就是在轮询等结果。
+_GOAL_POLLING_OPERATIONS = frozenset({"get", "list"})
+
+# 天然只读的工具：看现场、查资料、读回折叠原文——用它们拼出的一整轮没有推进任务。
+# goal 与 minecraft_skill 不在此列：goal 须命中在跑查询，minecraft_skill 仅 read/list 算只读（upsert/patch/remove 属写入推进）。
+_READ_ONLY_TOOL_NAMES = frozenset({OBSERVE, LOOKUP, "minecraft_context_recall"})
+
+
+class ToolAbsorbMixin:
+    """MinecraftAgent 的工具执行与结果吸收方法。"""
+
+    # 工具执行与结果吸收
+    # ==================================================================
+
+    async def _execute_tool(self, name: str, arguments: Dict[str, Any], *, round_id: str = "") -> Dict[str, Any]:
+        """串行执行单个工具调用：统一经 ToolRegistry（观测/停用/熔断复用既有机制）。
+
+        MaiCraft 工具的观察就是它原样的 JSON 回复；连接失败等拿不到回复时写明原因。
+        看画面（observe 的 picture 视图）先过额度，拍成后图按模型能不能看图分路（见 ``_absorb_picture``）。
+        registry 工具的观察走对话安全视图：base64 二进制载荷（截图等）属
+        tool.result 事件的 UI 展示通道，在对话里以占位符出现。视觉调用方
+        且工具结果带图时，图经 absorb_result_images 入库换句柄、登记到易逝图，
+        下一次推理请求时挂在序列最后让模型看一次；历史里始终只有文字观察。
+        """
+        if self._tool_registry is None:
+            return {"ok": False, "error": "工具执行失败：tool_registry 未注入", "tool": name}
+        picture_call = is_picture_call(name, arguments)
+        if picture_call:
+            # 看画面先过额度：这个任务看够了次数、离上一张太近，就不调 Mod，直接回一句改用结构化数据
+            refusal = self._picture_budget.refusal()
+            if refusal:
+                refusal_observation = {"ok": False, "error": {"code": "picture_limit", "message": refusal}}
+                self._note_tool_receipt(name, arguments, refusal_observation)
+                return refusal_observation
+        if name == EXECUTE:
+            planned_calls, raw_len, split_count = plan_public_chat_split_arguments(arguments)
+            if split_count > 0:
+                split_observation = await self._execute_split_public_chat(
+                    planned_calls,
+                    raw_len=raw_len,
+                    split_count=split_count,
+                    round_id=round_id,
+                )
+                self._note_tool_receipt(name, arguments, split_observation)
+                return split_observation
+        result = await self._tool_registry.invoke(
+            ToolInvocation(
+                tool_name=name,
+                arguments=arguments,
+                source="minecraft-react",
+                round_id=round_id,
+                caller_profile=MINECRAFT_PROFILE,
+                invoking_agent="minecraft",
+            )
+        )
+        if name.startswith(f"{PROVIDER}_"):
+            reply = reply_of(result)
+            if name == OBSERVE and arguments.get("what") == "self" and reply.ok:
+                await self._sync_world_fields(reply.data, from_observation=True)
+            if picture_call and reply.ok:
+                picture_observation = await self._absorb_picture(arguments, reply, result)
+                self._note_tool_receipt(name, arguments, picture_observation)
+                return picture_observation
+            observation = dict(reply.raw)
+            self._note_tool_receipt(name, arguments, observation)
+            return observation
+        if result.success:
+            data: Dict[str, Any] = (
+                dict(result.structured_content)
+                if isinstance(result.structured_content, dict)
+                else {
+                    "ok": True,
+                    "content": result.content,
+                }
+            )
+            observation = to_conversation_view(data)
+            absorb_result_images(self._transient_images, self._llm, MINECRAFT_PROFILE, name, result)
+            self._note_tool_receipt(name, arguments, observation)
+            return observation
+        failure_observation = {"ok": False, "error": result.error_message or "工具执行失败", "tool": name}
+        self._note_tool_receipt(name, arguments, failure_observation)
+        return failure_observation
+
+    async def _execute_split_public_chat(
+        self,
+        planned_calls: Sequence[Dict[str, Any]],
+        *,
+        raw_len: int,
+        split_count: int,
+        round_id: str,
+    ) -> Dict[str, Any]:
+        """执行宿主按句界拆出的多条普通游戏公屏消息（零额外 LLM 成本）。
+
+        - 顶层普通游戏公屏拆出的多条独立 ``chat``（保持 ``CUTS_IN`` 插队语义，不打断在跑主目标）：
+          按顺序依次下发；前 N-1 条下发后立刻同步吸收回复并冲刷自发聊天队列（登记目标跟踪与去重），
+          最后一条交由主循环统一吸收；任一条失败即中止后续分片并向模型如实回报进度。
+        - ``sequence`` 内嵌超长游戏公屏原地展开为多步 ``chat`` 后为单次调用，直接执行并附提示。
+        """
+        assert self._tool_registry is not None
+        if len(planned_calls) == 1:
+            # sequence 内嵌超长游戏公屏原地展开：一次下发，结束时由 attempts 逐句提取登记去重
+            result = await self._tool_registry.invoke(
+                ToolInvocation(
+                    tool_name=EXECUTE,
+                    arguments=planned_calls[0],
+                    source="minecraft-react",
+                    round_id=round_id,
+                    caller_profile=MINECRAFT_PROFILE,
+                    invoking_agent="minecraft",
+                )
+            )
+            obs = dict(reply_of(result).raw)
+            if obs.get("ok") is True:
+                _append_observation_note(
+                    obs,
+                    f"sequence 内含较长游戏公屏发言，{_PUBLIC_CHAT_SPLIT_NOTE_MARKER} {split_count} 条短句顺序发送。",
+                )
+            return obs
+
+        total_parts = len(planned_calls)
+        sent_parts = 0
+        last_obs: Dict[str, Any] = {}
+        for idx, part_args in enumerate(planned_calls):
+            result = await self._tool_registry.invoke(
+                ToolInvocation(
+                    tool_name=EXECUTE,
+                    arguments=part_args,
+                    source="minecraft-react",
+                    round_id=round_id,
+                    caller_profile=MINECRAFT_PROFILE,
+                    invoking_agent="minecraft",
+                )
+            )
+            part_obs = dict(reply_of(result).raw)
+            last_obs = part_obs
+            if part_obs.get("ok") is not True:
+                if sent_parts > 0:
+                    _append_observation_note(
+                        part_obs,
+                        f"{_PUBLIC_CHAT_SPLIT_NOTE_MARKER} {total_parts} 条短句，前 {sent_parts} 条已下发，"
+                        f"第 {idx + 1} 条未受理，剩余分片已停止下发。",
+                    )
+                return part_obs
+            sent_parts += 1
+            if idx < total_parts - 1:
+                # 前序分片立即走吸收与自发聊天冲刷，避免延迟滞留或遗漏前几句去重与目标跟踪
+                self._absorb_reply(EXECUTE, part_args, part_obs, skip_chat_length_note=True)
+                await self._flush_self_chats()
+        _append_observation_note(
+            last_obs,
+            f"这条游戏公屏消息有 {raw_len} 字，{_PUBLIC_CHAT_SPLIT_NOTE_MARKER} {total_parts} 条短句依次发送；"
+            "游戏聊天栏较窄，下次直接发更简短的句子即可。",
+        )
+        return last_obs
+
+    async def _absorb_picture(
+        self, arguments: Dict[str, Any], reply: MaicraftReply, result: ToolExecutionResult
+    ) -> Dict[str, Any]:
+        """拍成了一张画面：文字那一块照旧当观察，图按模型能不能看图分两路，额度记一次。
+
+        能看图：图入库换句柄，挂在下一次请求尾部看一眼就丢，历史里只有文字观察。
+        不能看图：按这次调用拼问题（看的是哪个编号、图上标了哪些编号），经视觉模型转成文字，
+        接在观察后面；转不出来（视觉模型没配、调用失败、图解不开）就照实说"画面没能转成文字"。
+        """
+        self._picture_budget.taken()
+        observation = dict(reply.raw)
+        images = picture_images(result)
+        # 显式请求了无标注干净画面（unlabeled=true）时顺手缓存到跨端晒图池，方便后续按 photo_id 分享给群友
+        if arguments.get("unlabeled") is True and images:
+            first_bytes, first_mime = images[0]
+            summary = str(reply.data.get("summary") or "").strip() if isinstance(reply.data, dict) else ""
+            photo_id = self._stash_clean_photo(
+                first_bytes,
+                mime_type=first_mime,
+                summary=summary,
+                source="observe_unlabeled",
+            )
+            if photo_id:
+                observation["photo_id"] = photo_id
+                _append_observation_note(
+                    observation,
+                    f"这张干净无标注截图已缓存为 {photo_id}（{_PHOTO_TTL_MINUTES} 分钟有效）；如需分享到副屏 QQ 群，"
+                    f'可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note。',
+                )
+        if is_visual_caller(self._llm, MINECRAFT_PROFILE):
+            absorb_result_images(self._transient_images, self._llm, MINECRAFT_PROFILE, OBSERVE, result)
+            return observation
+        if not any(block.kind == "image" and block.data for block in result.blocks):
+            # 旧版 Mod 或这次没带图：只有文字那一块，原样当观察
+            return observation
+        # 带了图却一张都解不开时 images 为空，下面照"画面没能转成文字"如实说
+        question = picture_question(arguments, reply.data)
+        descriptions: List[str] = []
+        for image, mime_type in images:
+            text = await self._picture_reader.read(image, mime_type=mime_type, question=question)
+            if text:
+                descriptions.append(text)
+        if not descriptions:
+            self._logger.warning("画面没能转成文字：视觉模型没有返回内容，这一步只给文字那一块")
+        observation["picture_description"] = "\n".join(descriptions) or PICTURE_NOT_DESCRIBED
+        return observation
+
+    def _stash_clean_photo(
+        self,
+        image_bytes: bytes,
+        *,
+        mime_type: str = "image/jpeg",
+        summary: str = "",
+        source: str = "photograph",
+        saved_path: str = "",
+    ) -> Optional[str]:
+        """将干净无标注的游戏截图写入共享缓存池并返回短编号 ``photo_N``；未接入跨端池时返回 None。"""
+        if self._photo_buffer is None:
+            return None
+        try:
+            photo_id = self._photo_buffer.stash(
+                image_bytes,
+                mime_type=mime_type,
+                summary=summary,
+                source=source,
+                saved_path=saved_path,
+            )
+            return str(photo_id) if photo_id else None
+        except Exception as exc:  # noqa: BLE001 - 截图池异常绝不阻断正常游戏观察或目标结算
+            self._logger.warning(f"写入干净游戏截图缓存池失败（忽略）: {exc}")
+            return None
+
+    def _absorb_photograph_sync(self, run: GoalRun) -> Tuple[Optional[str], Optional[Tuple[bytes, str]]]:
+        """同步吸收已完成的 ``maicraft:photograph`` 目标：读本地落盘 JPEG、入晒图池并给视觉模型挂尾预览。
+
+        返回 ``(photo_id, (raw_bytes, mime_type) 或 None)``；同一落盘路径仅挂图一次避免重复消费。
+        """
+        if not run.finished or run.result_status != "done" or _ability_short_name(run.ability) != "photograph":
+            return None, None
+        details = run.result.get("details") if isinstance(run.result, dict) else None
+        if not isinstance(details, Mapping):
+            return None, None
+        saved_path = str(details.get("saved_path") or "").strip()
+        if not saved_path:
+            return None, None
+        loaded = read_clean_photo_file(saved_path)
+        if loaded is None:
+            return None, None
+        raw_bytes, mime_type = loaded
+        summary = str(run.result.get("summary") or "").strip() if isinstance(run.result, dict) else ""
+        photo_id = self._stash_clean_photo(
+            raw_bytes,
+            mime_type=mime_type,
+            summary=summary,
+            source="photograph",
+            saved_path=saved_path,
+        )
+        already_seen = saved_path in self._seen_photograph_paths
+        if not already_seen:
+            self._seen_photograph_paths.append(saved_path)
+            if is_visual_caller(self._llm, MINECRAFT_PROFILE):
+                data_url = f"data:{mime_type};base64,{base64.b64encode(raw_bytes).decode('ascii')}"
+                self._transient_images.add([get_image_store().put(data_url)], source="maicraft:photograph")
+        return photo_id, (None if already_seen else loaded)
+
+    async def _format_photograph_addon(self, run: GoalRun) -> str:
+        """在后台 ``photograph`` 完工唤醒时补充可发群 ``photo_id`` 提示与非视觉模型的画面简述。"""
+        photo_id, fresh_loaded = self._absorb_photograph_sync(run)
+        parts: List[str] = []
+        if fresh_loaded is not None and not is_visual_caller(self._llm, MINECRAFT_PROFILE):
+            raw_bytes, mime_type = fresh_loaded
+            try:
+                desc = await self._picture_reader.read(
+                    raw_bytes,
+                    mime_type=mime_type,
+                    question="这是刚用游戏拍照能力拍下的干净截图，请简明描述画面主体、构图是否端正以及清晰度，方便决定要不要发给群友。",
+                )
+            except Exception as exc:  # noqa: BLE001
+                self._logger.warning(f"视觉模型描述 photograph 截图失败（忽略）: {exc}")
+                desc = ""
+            if desc:
+                parts.append(f"[照片自检画面] {desc}")
+        if photo_id:
+            parts.append(
+                f"[可发群照片 {photo_id}] 已缓存这张干净截图（{_PHOTO_TTL_MINUTES} 分钟有效）；先看清刚拍出的画面，"
+                f'构图满意且想分享给副屏 QQ 群时，可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note。'
+            )
+        return "\n".join(parts)
+
+    async def _call_maicraft_result(self, name: str, arguments: Dict[str, Any]) -> Optional[ToolExecutionResult]:
+        """宿主自己调 MaiCraft 的原始工具结果（含图片内容块）；Mod 没连上返回 ``None``。
+
+        要图片的调用方走这里，只要文字回复的经 :meth:`_call_maicraft`；两条通道共用
+        这一处 ``provider.invoke``，都不进模型的工具记录。
+        """
+        provider = self._mcp_provider
+        if provider is None:
+            return None
+        return await provider.invoke(
+            ToolInvocation(tool_name=name, arguments=arguments, source="minecraft-host", invoking_agent="minecraft")
+        )
+
+    async def _call_maicraft(self, name: str, arguments: Dict[str, Any]) -> MaicraftReply:
+        """宿主自己读 MaiCraft（目标跟踪、看一眼）：直接经私有 provider，不进模型的工具记录。"""
+        result = await self._call_maicraft_result(name, arguments)
+        if result is None:
+            return MaicraftReply(ok=False, error_code="not_connected", error_message="游戏连接还没就绪")
+        return reply_of(result)
+
+    async def _take_problem_feedback_snapshot(self, feedback_id: int, created_at_ms: int) -> Optional[bytes]:
+        """问题反馈落库后取一张她眼前的整幅画面（回调签名由记录服务规定，两个参数都由服务传入）。
+
+        经宿主内部通道调 ``observe(what="picture")``（``with_menu`` 连同开着的界面
+        一起拍、``unlabeled`` 图上不标编号）；Mod 没连上、回错误、没带图都返回
+        ``None``——截图失败只是这条记录没有画面，不影响记录本身。不占模型"看画面"
+        的额度，不进模型历史、晒图缓存与工具回执缓冲。
+        """
+        del feedback_id, created_at_ms
+        result = await self._call_maicraft_result(OBSERVE, {"what": "picture", "with_menu": True, "unlabeled": True})
+        if result is None or not result.success:
+            return None
+        images = picture_images(result)
+        if not images:
+            return None
+        return images[0][0]
+
+    def _note_tool_receipt(self, name: str, arguments: Dict[str, Any], observation: Dict[str, Any]) -> None:
+        """把一次工具执行记进最近回执缓冲（问题反馈证据用）；缓冲有界，超出挤掉最旧的。"""
+        self._recent_tool_receipts.append(
+            {"tool": name, "arguments": dict(arguments), "result": dict(observation), "at_ms": self._wall_clock_ms()}
+        )
+
+    def _problem_feedback_task_context(self) -> Optional[tuple[str, Optional[str]]]:
+        """问题反馈证据里的任务原话与任务号；没有任务原话（指令列表为空）时返回 ``None``，这一类证据不带。
+
+        任务号是最近一条任务指令所带的委派任务号；没有（自主领航、非委派指令）则为 ``None``。
+        """
+        if not self._task_instructions:
+            return None
+        return self._task_instructions[-1].strip(), self._last_task_instruction_task_id
+
+    async def _observe_self_state(self) -> Optional[Mapping[str, Any]]:
+        """调 Mod ``observe(what="self")`` 取自身状态（复用宿主读取通道）；读不到返回 None。"""
+        reply = await self._call_maicraft(OBSERVE, {"what": "self"})
+        if reply.ok and isinstance(reply.data, Mapping):
+            return reply.data
+        return None
+
+    def _mod_version(self) -> str:
+        """游戏 Mod（MaiCraft）侧的版本标识：握手应答里对方自报的版本；连接没就绪时为空串。"""
+        provider = self._mcp_provider
+        version = getattr(provider, "server_version", "") if provider is not None else ""
+        return str(version or "")
+
+    async def _record_problem_feedback(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """``minecraft_problem_feedback`` 的记录入口：采集证据、带上场次与存档，交记录服务落库。
+
+        服务抛出的 ``ValueError``（参数不合法）原样上抛给工具层兜；其余异常同样上抛，
+        由工具层统一回"没记上"。
+        """
+        assert self._problem_feedback_service is not None  # 处理器按服务在册注入
+        assert self._problem_feedback_collector is not None
+        # 代码版本首次解析要起 git 子进程：先在线程里把它算好（结果进程内缓存），不在事件循环线程里跑；
+        # 取不到版本标识只少一份 environment 证据，不挡这次记录
+        try:
+            await asyncio.to_thread(current_code_version)
+        except Exception as exc:  # noqa: BLE001 - 版本标识失败不弄丢她记的内容
+            self._logger.warning("读取代码版本失败，environment 证据将缺失", exc=exc)
+        save = self._world.game_save()
+        feedback_id = await self._problem_feedback_service.record(
+            kind=str(args.get("kind") or ""),
+            intent=str(args.get("intent") or ""),
+            observed=str(args.get("observed") or ""),
+            evidence=await self._problem_feedback_collector.collect(),
+            live_session_id=self._current_session_id,
+            save_id=save.id if save is not None else "",
+            save_name=save.name if save is not None else "",
+            snapshot_taker=self._take_problem_feedback_snapshot,
+        )
+        return {"recorded": True, "feedback_id": feedback_id}
+
+    def _absorb_reply(
+        self,
+        name: str,
+        arguments: Dict[str, Any],
+        observation: Dict[str, Any],
+        *,
+        skip_chat_length_note: bool = False,
+    ) -> None:
+        """从 observe / execute / goal 的回复里同步坐标基线与目标运行：没结束的开始跟踪，状态变化记下，结束的收起。"""
+        if observation.get("ok") is not True:
+            return
+        data = observation.get("data") if isinstance(observation.get("data"), dict) else {}
+        if name == OBSERVE and arguments.get("what") == "self":
+            self._mining_facts.absorb_self(self._mining_world_key(data), data)
+            coords = self_coords(data)
+            if coords is not None:
+                self._last_self_coords = coords
+                self._solo_pacing.note_position(coords)
+            pos = self_position(MaicraftReply(ok=True, data=data))
+            if pos is not None:
+                self._last_position = (pos, self._clock())
+            pos_raw = data.get("position") if isinstance(data.get("position"), dict) else {}
+            dim = str(pos_raw.get("dimension") or "").strip()
+            if dim:
+                if self._last_dimension:
+                    if short_dimension_name(dim) != short_dimension_name(self._last_dimension):
+                        # 角色跨维度切换（如主世界 <-> 下界）：失效旧缓存并标记下一步按新维度重排 known_places
+                        self._mark_known_places_dirty()
+                elif self._in_lead_mode:
+                    # 首次认出当前或新切换存档的维度（"" -> dim）：不作废原始地点缓存，仅标记按新维度刷新 known_places
+                    self._known_places_dirty = True
+                self._last_dimension = dim
+            return
+        if name == OBSERVE and arguments.get("what", "scene") == "scene":
+            # 拆分真实身边玩家名单（喂给游戏公屏门控降级判定 [游戏公屏·身边]）与全服在线名单（喂给外部脱敏）；
+            # 并提取视野内在线玩家 UUID，供游戏主控态拉取权威承诺表
+            scene_reply = MaicraftReply(ok=True, data=data)
+            self._nearby_players = visible_nearby_player_names(scene_reply)
+            self._online_players = online_player_names(scene_reply)
+            self._sync_nearby_player_uuids(data)
+            return
+        if name not in (EXECUTE, GOAL):
+            return
+        if name == EXECUTE and not skip_chat_length_note:
+            # 已被宿主自动按句界拆发的调用不再重复追加普通超长提醒
+            raw_notes = observation.get("notes")
+            already_split = isinstance(raw_notes, list) and any(
+                isinstance(item, str) and _PUBLIC_CHAT_SPLIT_NOTE_MARKER in item for item in raw_notes
+            )
+            if not already_split:
+                # 普通游戏公屏单条超过 45 字时附温和非阻断轻提醒（不拦截、不报错，兼容直接 chat 与 sequence 内嵌 chat）
+                length_note = _public_chat_length_note(arguments)
+                if length_note:
+                    _append_observation_note(observation, length_note)
+        if name == GOAL and arguments.get("operation") == "list":
+            for item in data.get("goals") or []:
+                listed = goal_run_of(item) if isinstance(item, dict) else None
+                if listed is not None and not listed.finished and self._goals.tracking(listed.goal_id):
+                    self._goal_ledger.note(listed)
+            return
+        run = goal_run_of(data)
+        if run is None:
+            # 某些瞬发档案写入（如带 save_archive 的 design 同步返回无 goal_id 回执）也须失效设施短目录缓存
+            if name == EXECUTE:
+                goal_arg = arguments.get("goal") if isinstance(arguments.get("goal"), Mapping) else {}
+                if _mutates_known_places(str(goal_arg.get("ability") or ""), arguments):
+                    self._mark_known_places_dirty()
+            return
+        if name == EXECUTE:
+            run_ability_short = _ability_short_name(run.ability)
+            if run_ability_short == "chat" or (
+                run_ability_short == "sequence" and bool(_extract_public_chat_messages_from_goal(arguments.get("goal")))
+            ):
+                # 角色发游戏内 chat（含 sequence 内嵌公屏 chat）时把目标玩家或刚回应的对话人记入近 2 分钟互动同伴窗
+                self._note_chat_partner_from_execute(arguments)
+            if run.finished:
+                if run.result_status == "done" and _mutates_known_places(run.ability, arguments):
+                    # 记地点、忘掉地点、施工建档或带 save_archive 的设计/勘察成功：作废地点缓存并标记刷新 known_places
+                    self._mark_known_places_dirty()
+                if run.ability == REMEMBER and run.result_status == "done":
+                    # 记住或忘掉的是哪个地点：排进待发队列，下播整理据此知道本场记住了哪些地点
+                    change = place_change_of(arguments)
+                    if change is not None:
+                        self._queue_place_mark(change)
+                # 当场完成的目标（记地点、只读分析、瞬发失败）没有后台过程，结果已经在回复里；
+                # 账面仍要记：先登记再写终态，直接写会因条目不存在而落空（终态变化广播不出来）。
+                self._goal_ledger.remember_finished(run)
+                self._goal_ledger.register_and_settle(run)
+                self._solo_pacing.note_goal_finished(run.goal_id, run.ability, run.purpose, run.result_status)
+                self._mining_facts.absorb_goal_result(self._mining_world_key(), run.result)
+                misuse_hint = use_air_misuse_hint(run)
+                if misuse_hint:
+                    _append_observation_note(observation, misuse_hint)
+                # 设、取消、列计时都当场返回，结果带着还挂着的全部计时：同步回炉计时与看门狗的自设计时器
+                self._furnace_waits.absorb(run)
+                self._wait_progress.absorb_timer(run, arguments)
+                # 当场就结束的游戏公屏说话（含 sequence 内嵌 chat）：交出去的每句排进待发，调用方随后发给存储与对话窗
+                self._queue_self_chats_from_reply(run)
+                # 当场结束的 photograph（或极快完工直接返回）：顺手吸收本地落盘图并附 photo_id
+                photo_id, _ = self._absorb_photograph_sync(run)
+                if photo_id:
+                    _append_observation_note(
+                        observation,
+                        f'这张干净截图已缓存为 {photo_id}（{_PHOTO_TTL_MINUTES} 分钟有效）；构图满意可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note 发给群友。',
+                    )
+                return
+            if _mutates_known_places(run.ability, arguments):
+                # 后台异步执行且成功后可能改写建筑/机器档案的目标记下编号，完工时失效设施短目录缓存
+                self._known_places_mutating_goals.add(run.goal_id)
+            # 切磋下令时记下点名的对手：旧版 Mod 的结果不带对手，收手时按这个名字给存储记一笔互动
+            self._spar_opponents.note(run.goal_id, arguments)
+            self._track_goal(run)
+            return
+        if arguments.get("operation") in ("cancel",) or run.finished:
+            tracked_mutating = run.goal_id in self._known_places_mutating_goals
+            self._known_places_mutating_goals.discard(run.goal_id)
+            if (
+                run.finished
+                and run.result_status == "done"
+                and (tracked_mutating or _mutates_known_places(run.ability))
+            ):
+                self._mark_known_places_dirty()
+            self._goals.untrack(run.goal_id)
+            self._goal_ledger.forget(run.goal_id)
+            self._goal_ledger.remember_finished(run)
+            self._goal_ledger.update_task_ledger(run)
+            self._solo_pacing.note_goal_finished(
+                run.goal_id,
+                run.ability,
+                run.purpose,
+                run.result_status or ("cancelled" if arguments.get("operation") == "cancel" else ""),
+            )
+            self._mining_facts.absorb_goal_result(self._mining_world_key(), run.result)
+            # 模型先于结束事件读到结束的 obtain/timer：同步回炉计时与活跃计时器对账
+            self._furnace_waits.absorb(run)
+            self._wait_progress.absorb_timer(run)
+            if run.finished:
+                # 模型先于结束事件经 goal(get) 读到已结束的 chat/sequence：同步提取已交出的公屏发言防漏记
+                self._queue_self_chats_from_reply(run)
+                photo_id, _ = self._absorb_photograph_sync(run)
+                if photo_id:
+                    _append_observation_note(
+                        observation,
+                        f'这张干净截图已缓存为 {photo_id}（{_PHOTO_TTL_MINUTES} 分钟有效）；构图满意可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note 发给群友。',
+                    )
+            return
+        if not self._goals.tracking(run.goal_id) and arguments.get("operation") == "resume":
+            # 重启或重进世界后恢复的目标：模型明确解除暂停，从此由宿主跟踪。
+            self._track_goal(run)
+            return
+        if self._goals.tracking(run.goal_id):
+            self._goal_ledger.note(run)
+            self._goal_ledger.update_task_ledger(run)
+
+    def _call_is_read_only(self, name: str, arguments: Dict[str, Any]) -> bool:
+        """这次调用只读取信息、不推进任务（纯读轮判定用）。
+
+        看现场、查资料、读回折叠原文天然只读；minecraft_skill 仅 read/list 算只读
+        （upsert/patch/remove 属于写入沉淀，不算纯读）；goal 只有在查在跟踪的在跑目标时
+        才算读——带 ``path`` 读证据、回答提问、暂停取消都是在做事，不算读。
+        """
+        if name in _READ_ONLY_TOOL_NAMES:
+            return True
+        if name == "minecraft_skill":
+            action = str(arguments.get("action") or "read").strip().lower()
+            return action in ("read", "list")
+        if name == GOAL:
+            return self._polls_running_goal(name, arguments)
+        return False
+
+    def _polls_running_goal(self, name: str, arguments: Dict[str, Any]) -> bool:
+        """这次调用只是在查询还在跑的目标（没提问、没被暂停），不算推进。
+
+        带 ``path`` 的 get 读的是结束了的目标里折起来的证据，不是在等进展：结束的目标本来就已移出跟踪名单，
+        这里再明说一次，不靠名单碰巧对得上——宿主还没收到结束事件时，模型照着结果去读证据也不会被并入等待。
+        """
+        if name != GOAL or arguments.get("operation") not in _GOAL_POLLING_OPERATIONS:
+            return False
+        if arguments.get("path"):
+            return False
+        tracked = self._goals.tracked_ids()
+        if not tracked or self._goal_ledger.actionable_goal_ids():
+            return False
+        goal_id = arguments.get("goal_id")
+        return arguments.get("operation") == "list" or goal_id in tracked
+
+    # ==================================================================
