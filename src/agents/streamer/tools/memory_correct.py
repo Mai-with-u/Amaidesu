@@ -678,7 +678,8 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
             if matched is None:
                 return self._bounce(
                     tool_name,
-                    f"evidence_quote 必须是本场游戏回执、里程碑或速览里的逐字片段（{_QUOTE_MAX_CHARS} 字以内）",
+                    f"evidence_quote 必须是本场游戏回执、里程碑或速览里的逐字片段（{_QUOTE_MAX_CHARS} 字以内）；"
+                    "刚完成的动作其回执写入本场记录可能有几秒延迟，被拒时可稍候用同一引文重试",
                 )
             verified_quote = matched
         elif evidence_kind == "player_chat":

@@ -1249,6 +1249,50 @@ async def test_memory_correct_semantic_guard_blocks_cross_table_mismatch_without
         await db.close()
 
 
+async def test_memory_correct_game_receipt_rejection_mentions_retry_after_delay(tmp_path: Path) -> None:
+    """game_receipt 引文核对不上时的打回文案带延迟重试指引：刚完成的动作其回执落库有延迟，稍候重试可过。"""
+    db = SQLiteDatabase(tmp_path / "receipt_retry_hint.db")
+    await db.initialize()
+    try:
+        s1 = await db.sessions.insert_live_session(started_at_ms=1_000_000, kind=SESSION_KIND_LIVE)
+        await db.sessions.close_live_session(live_session_id=s1, ended_at_ms=2_000_000)
+        s2 = await db.sessions.insert_live_session(started_at_ms=3_000_000, kind=SESSION_KIND_LIVE)
+        comm_id = await db.commitments.insert_commitment(
+            what="砌菜地墙",
+            quote="下次把菜地墙砌起来",
+            created_session_id=s1,
+            now_ms_value=1_500_000,
+        )
+        assert comm_id is not None
+
+        provider = MemoryCorrectionToolProvider(
+            correction_repo=db.memory_corrections,
+            session_provider=lambda: s2,
+            brief_archive_ids_provider=lambda: (),
+            commitments_repo=db.commitments,
+            event_repo=db.events,
+            archive_repo=db.archive,
+        )
+        res = await provider.invoke(
+            ToolInvocation(
+                tool_name="streamer_memory_correct",
+                arguments={
+                    "target": f"约#{comm_id}",
+                    "verdict": "done",
+                    "summary": "刚才顺手办妥了",
+                    "evidence_kind": "game_receipt",
+                    "evidence_quote": "向菜地墙箱子存入石砖 x64",
+                },
+            )
+        )
+        assert not res.success
+        err = res.error_message or ""
+        assert "逐字片段" in err
+        assert "延迟" in err and "重试" in err
+    finally:
+        await db.close()
+
+
 async def test_memory_correct_semantic_guard_uses_verified_evidence_quote(tmp_path: Path) -> None:
     """语义核验在证据查库通过后纳入 verified_quote：简短口语配合无关回执仍拦、配合同题玩家原话放行。"""
     db = SQLiteDatabase(tmp_path / "sem_verified_quote.db")
