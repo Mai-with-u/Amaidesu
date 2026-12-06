@@ -322,29 +322,31 @@ Mod 加事件种类只加一行。
 
 **注册名 = `<Provider名字>_<工具名字>`**，分隔符 `_`；前缀由模块声明、ToolRegistry 一处拼接。Provider 名全局唯一、用全名（`minecraft` 禁缩写）。
 
-**决策工具列表**（LLM 可见，注册名）：
+### 决策工具（LLM 可见）
 
-| 工具 | 说明 |
-|---|---|
-| `minecraft_todo` | 待办文档（read/write 全量读写）。任务分解与推进由 LLM 自主决策 |
-| `minecraft_notebook` | 工作笔记（read/write）。对话历史会整理、笔记不会——只写跨批次还站得住的结论；当下会变的数字不写。长期要记的地点用 MaiCraft 的 `remember` 记成命名地点 |
-| `minecraft_rules` | 独立于笔记的抗折叠钉住规矩槽（按条增删、合计有上限）：同伴交代的共用设施流程、领地边界、工具禁忌等常驻固定层不被历史折叠稀释；durable 条目按当前存档跨场次持久化，临时条目仅本场有效 |
-| `minecraft_report` | 上报通道（玩家→主播唯一上报出口）：delivery 交付总结 / escalation 升级决策 |
-| `minecraft_skill` | 按名读技能正文；目录由本地直播策略与 MaiCraft `resources/list` 合并，另含 Agent 自建技能卡（本服设施流程/通用玩法，持久化于存储层）。MaiCraft 没连上时远端技能消失 |
-| `minecraft_drawing` | 建筑图纸委派（异步）：当场返回任务编号不等画完；同一时间最多一张。后台生成 → Mod 校验（被拒带错误重画，上限按配置）→ [系统] 通知注入唤醒；委派收手时取消生成 |
-| `minecraft_problem_feedback` | 问题反馈：她把工具或能力层面的问题记下来（附程序自动采集的证据）给开发者看，存本地表并发管理后台事件；记完接着干、不影响手头批次，记录不读回给模型 |
-| `minecraft_context_fold` | 后台折叠工具：整理请求里模型只能调它，调任何游戏动作都丢弃 |
-| `minecraft_context_recall` | 按块号读整块、或按关键词取折叠/收起原文的命中片段，结果作为一次工具回执出现在尾部；同时查本场短期记忆（游戏公屏/折叠摘要/笔记规矩） |
-| `maicraft_observe` / `maicraft_lookup` / `maicraft_execute` / `maicraft_goal` | MaiCraft v1 的工具，registry 动态发现（每任务重新拉取） |
+模型读到的逐工具行为说明（参数怎么填、什么场景用、写什么内容）只有一处：提示词「你的工具」节（`src/agents/minecraft/prompts/amaidesu_minecraft_agent.md`）。这里只登记注册名与职责边界。
 
-补充说明：
+| 工具 | 职责一句话 | 行为说明 |
+|---|---|---|
+| `maicraft_observe` / `maicraft_lookup` / `maicraft_execute` / `maicraft_goal` | MaiCraft v1 的游戏端工具，registry 动态发现（每任务重新拉取） | 提示词「你的工具」 |
+| `minecraft_todo` | 待办文档，任务分解与推进由 LLM 自主决策 | 提示词「你的工具」 |
+| `minecraft_notebook` | 工作笔记，跨批次结论；对话历史会整理、笔记不会 | 提示词「你的工具」 |
+| `minecraft_rules` | 抗折叠钉住规矩槽，按条增删、合计有上限 | 提示词「你的工具」 |
+| `minecraft_skill` | 按名读可复用操作手册；目录由本地直播策略与 MaiCraft `resources/list` 合并，MaiCraft 没连上时远端技能消失 | 提示词「你的工具」 |
+| `minecraft_drawing` | 建筑图纸后台异步生成，Mod 校验被拒带错误重画（上限按配置） | 提示词「你的工具」 |
+| `minecraft_report` | 玩家→主播唯一上报出口（delivery / escalation） | 提示词「你的工具」 |
+| `minecraft_problem_feedback` | 问题反馈：工具或能力层面的问题附程序采集的证据记给开发者，记录不读回给模型 | 本节下文「证据采集」 |
+| `minecraft_context_fold` | 后台折叠专用：整理请求里模型只能调它，调任何游戏动作都丢弃 | 「对话管理与压缩」 |
+| `minecraft_context_recall` | 按块号读整块、或按关键词取折叠/收起原文的命中片段，回执出现在尾部；同时查本场短期记忆 | 「对话管理与压缩」「本场短期记忆」 |
 
-- **看画面**（`observe(what="picture")`）：文字块当观察进历史；图按额度挂在下一次请求尾部看一次，不能看图的模型经视觉模型转文字。每任务次数与两次最小间隔的额度（`[agents.minecraft.picture]` 配置段），超了不调 Mod
+宿主侧边界（不进模型工具列表）：
+
+- **看画面**（`observe(what="picture")`）：文字块当观察进历史；图按额度挂在下一次请求尾部看一次，不能看图的模型经视觉模型转文字。每任务次数与两次最小间隔的额度在 `[agents.minecraft.picture]` 配置段，超了不调 Mod
 - `maicraft_events` 只给宿主读；截桌面的 `vision_look_at_screen` 不交给游戏 Agent 的模型（截的是整块显示器，看游戏画面用 picture 视图）
-- **主控期动态放行的跨 Agent 工具**：`framework_commentary`（提交解说意图，经协调器直通主播轻量 Replyer 润色播出，完全绕过重型规划器）、`rundown_control`（环节 `next`/`renew` 推进流程单）、`streamer_memory_correct`（更正权威承诺表）
-- 三者仅主控态可见，每步重算工具定义即时生效
 
-**对外工具**（经 ToolRegistry 注册、主播工具列表可见，不进玩家 LLM 工具列表）：
+**主控期动态放行的跨 Agent 工具**：`framework_commentary`（提交解说意图，经协调器直通主播轻量 Replyer 润色播出，完全绕过重型规划器）、`rundown_control`（环节 `next`/`renew` 推进流程单）、`streamer_memory_correct`（更正权威承诺表）。三者仅主控态可见，每步重算工具定义即时生效。
+
+### 对外工具（经 ToolRegistry 注册、主播工具列表可见，不进玩家 LLM 工具列表）
 
 - `framework_delegate` / `framework_prompt` / `framework_suggest`：委派、递话与非强杀建议通道
 - 游戏主控态下指向主控游戏的委派（含 replace 强杀）与结单工具被隐藏或执行期拒绝（[ADR-081](../decisions/081-dynamic-lead-handover.md) 越界禁令）
