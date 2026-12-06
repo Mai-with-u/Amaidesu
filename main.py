@@ -1292,8 +1292,9 @@ async def _assemble_app_components(
             rundown_instance_repo=database.rundown_instances,
             # 编排页提问箱：运营塞的话题卡，主播杂谈冷场时抽来开话头
             talk_card_repo=database.talk_cards,
-            # 游戏问题反馈（WebUI 只读：查看游戏 Agent 记下的问题）
+            # 游戏问题反馈（WebUI 查看、推送重发与 issue 落账）
             problem_feedback_repo=database.game_problem_feedback,
+            problem_feedback_delivery_repo=database.game_problem_feedback_delivery,
             # 观众域查询接口：列表 / 档案 / 对话 / 贡献聚合直查存储层
             viewer_repo=database.viewers,
             chat_repo=database.chat,
@@ -1794,6 +1795,7 @@ async def _start_dashboard(
     rundown_instance_repo=None,
     talk_card_repo=None,
     problem_feedback_repo=None,
+    problem_feedback_delivery_repo=None,
     problem_feedback_push_service: Optional[ProblemFeedbackPushService] = None,
     storage_db_path=None,
     task_tracker=None,
@@ -1896,6 +1898,7 @@ async def _start_dashboard(
             rundown_instance_repo=rundown_instance_repo,
             talk_card_repo=talk_card_repo,
             problem_feedback_repo=problem_feedback_repo,
+            problem_feedback_delivery_repo=problem_feedback_delivery_repo,
             problem_feedback_push_service=problem_feedback_push_service,
             storage_db_path=storage_db_path,
             # 任务跟踪器：任务卡快照（GET /api/v1/tasks）与运营委派的数据源（共享同一个 DelegationCore 与 LeadCoordinator）

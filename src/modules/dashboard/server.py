@@ -149,6 +149,7 @@ class DashboardServer:
         rundown_instance_repo: Optional[Any] = None,
         talk_card_repo: Optional[Any] = None,
         problem_feedback_repo: Optional[Any] = None,
+        problem_feedback_delivery_repo: Optional[Any] = None,
         problem_feedback_push_service: Optional[Any] = None,
         storage_db_path: Optional[Path] = None,
         task_tracker: Optional[Any] = None,
@@ -268,6 +269,9 @@ class DashboardServer:
         self.problem_feedback_repo = problem_feedback_repo
         # 注入 ProblemFeedbackPushService 让问题反馈推送接口（重发等）与自动推送
         # 共用同一实例；未注入（极简启动/测试）时相关端点返回 503
+        # 注入 GameProblemFeedbackDeliveryRepo 让 /problem-feedback/{id}/deliveries
+        # 列出一条记录的推送结果行；未注入（极简启动/测试）时相关端点返回 503
+        self.problem_feedback_delivery_repo = problem_feedback_delivery_repo
         self.problem_feedback_push_service = problem_feedback_push_service
         # 注入字幕服务与 TTS 引擎让 `/api/v1/debug/subtitle|tts` 直测端点
         # 可用；未注入（极简启动/测试）时相关端点返回 503

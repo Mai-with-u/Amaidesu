@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Any, Dict, Optional, Protocol
 
 from src.agents.minecraft.problem_feedback import PROBLEM_FEEDBACK_KIND_LABELS
+from src.agents.minecraft.problem_feedback_issue import GitHubCliIssueCreator
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.game import (
@@ -23,6 +24,7 @@ from src.modules.events.payloads.game import (
 )
 from src.modules.logging import get_logger
 from src.modules.storage.models.game_problem_feedback_delivery import (
+    DELIVERY_CHANNEL_GITHUB_ISSUE,
     DELIVERY_CHANNEL_MAIGO_GROUP,
     GameProblemFeedbackDeliveryRecord,
 )
@@ -58,9 +60,11 @@ def build_group_message(*, feedback_id: int, kind: str, intent: str, observed: s
 
 
 class ProblemFeedbackPushService:
-    """问题反馈推送服务（开发群渠道）：收记录事件 → 发群消息 → 写结果行 → 发结束事件。
+    """问题反馈推送服务：收记录事件 → 发群消息 → 写结果行 → 发结束事件。
 
-    构造即订阅 ``game.problem_feedback.recorded``，无 start/stop；
+    自动路径只管开发群渠道；GitHub issue 的创建与地址贴回（
+    :meth:`create_github_issue` / :meth:`record_issue_url`）由管理后台接口手动触发，
+    结果落同一张表。构造即订阅 ``game.problem_feedback.recorded``，无 start/stop；
     ``maigo_group_channel`` 为空串表示未配置开发群（不推、不写行、不发事件）。
     未启用 MaiGO 同步时 ``poster`` 为 None：配了别名会记一行没推成（原因写明同步未启用）。
     """
@@ -72,12 +76,14 @@ class ProblemFeedbackPushService:
         delivery_repo: Any,
         feedback_repo: Any,
         poster: Optional[ProblemFeedbackGroupPoster] = None,
+        issue_creator: Optional[GitHubCliIssueCreator] = None,
         maigo_group_channel: str,
     ) -> None:
         self._event_bus = event_bus
         self._delivery_repo = delivery_repo
         self._feedback_repo = feedback_repo
         self._poster = poster
+        self._issue_creator = issue_creator if issue_creator is not None else GitHubCliIssueCreator()
         self._maigo_group_channel = (maigo_group_channel or "").strip()
         event_bus.on(
             CoreEvents.GAME_PROBLEM_FEEDBACK_RECORDED,
@@ -127,8 +133,10 @@ class ProblemFeedbackPushService:
         if self._poster is None:
             return await self._write_result(
                 feedback_id=feedback_id,
+                channel=DELIVERY_CHANNEL_MAIGO_GROUP,
                 success=False,
                 error="MaiGO 同步未启用，无法往群里推送",
+                issue_url="",
                 ts=ts,
             )
 
@@ -136,8 +144,10 @@ class ProblemFeedbackPushService:
         if group_target is None:
             return await self._write_result(
                 feedback_id=feedback_id,
+                channel=DELIVERY_CHANNEL_MAIGO_GROUP,
                 success=False,
                 error=f"频道别名未登记：{self._maigo_group_channel}",
+                issue_url="",
                 ts=ts,
             )
 
@@ -147,52 +157,117 @@ class ProblemFeedbackPushService:
             logger.exception(f"问题反馈 #{feedback_id} 推送开发群时出错")
             return await self._write_result(
                 feedback_id=feedback_id,
+                channel=DELIVERY_CHANNEL_MAIGO_GROUP,
                 success=False,
                 error=f"推送时出错：{f'{type(exc).__name__}: {exc}'[:_ERROR_SUMMARY_MAX_CHARS]}",
+                issue_url="",
                 ts=ts,
             )
 
         if result.get("ok"):
-            return await self._write_result(feedback_id=feedback_id, success=True, error="", ts=ts)
+            return await self._write_result(
+                feedback_id=feedback_id,
+                channel=DELIVERY_CHANNEL_MAIGO_GROUP,
+                success=True,
+                error="",
+                issue_url="",
+                ts=ts,
+            )
         return await self._write_result(
             feedback_id=feedback_id,
+            channel=DELIVERY_CHANNEL_MAIGO_GROUP,
             success=False,
             error=str(result.get("error") or ""),
+            issue_url="",
             ts=ts,
+        )
+
+    async def create_github_issue(
+        self, feedback_id: int, *, repo: str, title: str, body: str
+    ) -> Optional[GameProblemFeedbackDeliveryRecord]:
+        """经本机 ``gh`` 命令为一条问题反馈创建 GitHub issue，返回新写的结果行；记录不存在时返回 None。
+
+        ``repo`` 形态非法时 :meth:`GitHubCliIssueCreator.create_issue` 抛 ``ValueError``，
+        本方法不捕获、向上传（接口层转 422）。
+        """
+        record = await self._feedback_repo.get_feedback(feedback_id)
+        if record is None:
+            logger.warning(f"问题反馈 #{feedback_id} 不存在，不创建 issue")
+            return None
+
+        ok, url_or_error = await self._issue_creator.create_issue(repo=repo, title=title, body=body)
+        if ok:
+            return await self._write_result(
+                feedback_id=feedback_id,
+                channel=DELIVERY_CHANNEL_GITHUB_ISSUE,
+                success=True,
+                error="",
+                issue_url=url_or_error,
+                ts=now_ms(),
+            )
+        return await self._write_result(
+            feedback_id=feedback_id,
+            channel=DELIVERY_CHANNEL_GITHUB_ISSUE,
+            success=False,
+            error=url_or_error,
+            issue_url="",
+            ts=now_ms(),
+        )
+
+    async def record_issue_url(
+        self, feedback_id: int, *, issue_url: str
+    ) -> Optional[GameProblemFeedbackDeliveryRecord]:
+        """人为开完 issue 后贴回地址的落账入口，返回新写的结果行；记录不存在时返回 None。
+
+        与自动落账同一机制：写一行 GitHub 渠道的成功结果并发结束事件。
+        """
+        record = await self._feedback_repo.get_feedback(feedback_id)
+        if record is None:
+            logger.warning(f"问题反馈 #{feedback_id} 不存在，不记录 issue 地址")
+            return None
+        return await self._write_result(
+            feedback_id=feedback_id,
+            channel=DELIVERY_CHANNEL_GITHUB_ISSUE,
+            success=True,
+            error="",
+            issue_url=issue_url,
+            ts=now_ms(),
         )
 
     async def _write_result(
         self,
         *,
         feedback_id: int,
+        channel: str,
         success: bool,
         error: str,
+        issue_url: str,
         ts: int,
     ) -> GameProblemFeedbackDeliveryRecord:
         """追加一行结果并发结束事件（先写行、再发事件）；行与事件用同一时刻。"""
         delivery_id = await self._delivery_repo.create_delivery(
             feedback_id=feedback_id,
-            channel=DELIVERY_CHANNEL_MAIGO_GROUP,
+            channel=channel,
             success=success,
             error=error,
-            issue_url="",
+            issue_url=issue_url,
             created_at_ms=ts,
         )
         result_row = GameProblemFeedbackDeliveryRecord(
             id=delivery_id,
             feedback_id=feedback_id,
-            channel=DELIVERY_CHANNEL_MAIGO_GROUP,
+            channel=channel,
             success=success,
             error=error,
-            issue_url="",
+            issue_url=issue_url,
             created_at_ms=ts,
         )
         payload = GameProblemFeedbackDeliveryPayload(
             feedback_id=feedback_id,
-            channel=DELIVERY_CHANNEL_MAIGO_GROUP,
+            channel=channel,
             success=success,
             error=error,
-            issue_url="",
+            issue_url=issue_url,
             timestamp_ms=ts,
         )
         await self._event_bus.emit(CoreEvents.GAME_PROBLEM_FEEDBACK_DELIVERY_FINISHED, payload, source="minecraft")

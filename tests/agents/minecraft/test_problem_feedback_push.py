@@ -4,7 +4,8 @@
 并发结束事件（载荷七字段、行与事件同时刻）；频道别名查不到、发群通路返回
 失败、发群抛异常各写一行没推成（error 用对端短语原文或简短自组句）；没启用
 MaiGO 同步（poster 为 None）时配了别名记一行没推成、没配别名不写行；手动
-重发走同路径再写一行；两条记录互不影响；消息模板三段式与类型标签。
+重发走同路径再写一行；两条记录互不影响；消息模板三段式与类型标签；
+GitHub issue 创建与地址贴回落 GitHub 渠道结果行，记录不存在返回 None。
 """
 
 from __future__ import annotations
@@ -304,3 +305,130 @@ def test_build_group_message_falls_back_to_raw_kind_for_unknown_kind() -> None:
 def test_build_group_message_uses_kind_label(kind: str, label: str) -> None:
     message = build_group_message(feedback_id=5, kind=kind, intent="想做 A", observed="结果是 B")
     assert message == ("【问题反馈 #5｜" + label + '｜完整证据在管理后台"问题反馈"页】想做成：想做 A 实际：结果是 B')
+
+
+class FakeIssueCreator:
+    """假 issue 创建器：可预设返回（或异常），并记录收到的调用。"""
+
+    def __init__(self, results: Optional[List[Any]] = None, error: Optional[Exception] = None) -> None:
+        self._results = list(results) if results is not None else []
+        self._error = error
+        self.calls: List[Dict[str, str]] = []
+
+    async def create_issue(self, *, repo: str, title: str, body: str) -> tuple[bool, str]:
+        self.calls.append({"repo": repo, "title": title, "body": body})
+        if self._error is not None:
+            raise self._error
+        if not self._results:
+            return (True, "https://github.com/owner/repo/issues/1")
+        return self._results.pop(0)
+
+
+def _issue_service(store: Any, bus: EventBus, issue_creator: FakeIssueCreator) -> ProblemFeedbackPushService:
+    return ProblemFeedbackPushService(
+        event_bus=bus,
+        delivery_repo=store.game_problem_feedback_delivery,
+        feedback_repo=store.game_problem_feedback,
+        issue_creator=issue_creator,
+        maigo_group_channel="",
+    )
+
+
+async def _capture_finished(bus: EventBus) -> List[GameProblemFeedbackDeliveryPayload]:
+    finished: List[GameProblemFeedbackDeliveryPayload] = []
+
+    async def _capture(event_name: str, payload: GameProblemFeedbackDeliveryPayload, source: str) -> None:
+        del event_name, source
+        finished.append(payload)
+
+    bus.on(CoreEvents.GAME_PROBLEM_FEEDBACK_DELIVERY_FINISHED, _capture, GameProblemFeedbackDeliveryPayload)
+    return finished
+
+
+async def test_create_github_issue_success_writes_row_and_event(store: Any) -> None:
+    bus = EventBus()
+    finished = await _capture_finished(bus)
+    creator = FakeIssueCreator(results=[(True, "https://github.com/owner/repo/issues/7")])
+    service = _issue_service(store, bus, creator)
+    feedback_id = await _seed_feedback(store, intent="想挖到铁矿", observed="附近没有铁矿")
+
+    row = await service.create_github_issue(feedback_id, repo="owner/repo", title="标题", body="正文")
+    await bus.wait_until_drained()
+    await bus.cleanup()
+
+    assert creator.calls == [{"repo": "owner/repo", "title": "标题", "body": "正文"}]
+    assert row is not None
+    assert (row.channel, row.success, row.error, row.issue_url) == (
+        "github_issue",
+        True,
+        "",
+        "https://github.com/owner/repo/issues/7",
+    )
+    assert len(finished) == 1
+    payload = finished[0]
+    assert payload.feedback_id == feedback_id
+    assert payload.channel == "github_issue"
+    assert payload.success is True
+    assert payload.error == ""
+    assert payload.issue_url == "https://github.com/owner/repo/issues/7"
+    assert payload.timestamp_ms == row.created_at_ms
+
+
+async def test_create_github_issue_failure_writes_failure_row(store: Any) -> None:
+    bus = EventBus()
+    finished = await _capture_finished(bus)
+    creator = FakeIssueCreator(results=[(False, "gh 退出码 1：仓库不存在")])
+    service = _issue_service(store, bus, creator)
+    feedback_id = await _seed_feedback(store, intent="想挖到铁矿", observed="附近没有铁矿")
+
+    row = await service.create_github_issue(feedback_id, repo="owner/repo", title="标题", body="正文")
+    await bus.wait_until_drained()
+    await bus.cleanup()
+
+    assert row is not None
+    assert (row.channel, row.success, row.error, row.issue_url) == (
+        "github_issue",
+        False,
+        "gh 退出码 1：仓库不存在",
+        "",
+    )
+    assert len(finished) == 1
+    assert finished[0].success is False and finished[0].error == row.error
+
+
+async def test_record_issue_url_writes_success_row(store: Any) -> None:
+    bus = EventBus()
+    finished = await _capture_finished(bus)
+    creator = FakeIssueCreator()
+    service = _issue_service(store, bus, creator)
+    feedback_id = await _seed_feedback(store, intent="想挖到铁矿", observed="附近没有铁矿")
+
+    row = await service.record_issue_url(feedback_id, issue_url="https://github.com/owner/repo/issues/9")
+    await bus.wait_until_drained()
+    await bus.cleanup()
+
+    assert creator.calls == []  # 贴回地址不碰 gh
+    assert row is not None
+    assert (row.channel, row.success, row.error, row.issue_url) == (
+        "github_issue",
+        True,
+        "",
+        "https://github.com/owner/repo/issues/9",
+    )
+    assert len(finished) == 1
+    assert finished[0].issue_url == "https://github.com/owner/repo/issues/9"
+
+
+async def test_github_methods_return_none_for_missing_record(store: Any) -> None:
+    bus = EventBus()
+    finished = await _capture_finished(bus)
+    creator = FakeIssueCreator()
+    service = _issue_service(store, bus, creator)
+
+    assert await service.create_github_issue(999, repo="owner/repo", title="标题", body="正文") is None
+    assert await service.record_issue_url(999, issue_url="https://github.com/owner/repo/issues/1") is None
+    assert creator.calls == []
+    assert await store.game_problem_feedback_delivery.list_deliveries(999) == []
+    await bus.wait_until_drained()
+    await bus.cleanup()
+    assert finished == []
