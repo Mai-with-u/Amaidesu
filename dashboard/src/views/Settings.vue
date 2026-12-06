@@ -740,8 +740,12 @@ const detailTitle = computed(
   () => tocEntries.value.find(e => e.key === activeEntityKey.value)?.label ?? '',
 );
 
-/** 模型域详情页之间的跳转（ModelConfigPage 交叉引用点击回调） */
+/** 模型域详情页之间的跳转（ModelConfigPage 交叉引用点击回调）；空键 = 实体已删，退出详情回总览 */
 function openModelDetail(key: string) {
+  if (key === '') {
+    exitDetail();
+    return;
+  }
   activeEntityKey.value = key;
   activeTocKey.value = key;
   syncUrl(key);

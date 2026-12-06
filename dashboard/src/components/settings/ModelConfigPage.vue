@@ -183,6 +183,9 @@
             >
               <span class="test-fail">失败</span>
             </el-tooltip>
+            <el-button type="danger" text :icon="Delete" @click="removeModel(detailTarget.index)">
+              删除模型
+            </el-button>
           </div>
         </div>
         <div class="field-grid">
@@ -253,6 +256,16 @@
               placeholder="provider 唯一名称"
               @commit="commitProviderName(detailTarget.index, $event)"
             />
+          </div>
+          <div class="detail-test">
+            <el-button
+              type="danger"
+              text
+              :icon="Delete"
+              @click="removeProvider(detailTarget.index)"
+            >
+              删除提供商
+            </el-button>
           </div>
         </div>
         <div class="field-grid">
@@ -492,13 +505,6 @@
                     >
                       <span class="test-fail">失败</span>
                     </el-tooltip>
-                    <el-button
-                      type="danger"
-                      size="small"
-                      text
-                      :icon="Delete"
-                      @click="removeModel(idx)"
-                    />
                   </div>
                 </td>
               </tr>
@@ -565,13 +571,6 @@
               <span class="models-count"
                 >{{ modelsOfProvider(itemDisplayName(entry.item)).length }} 个模型</span
               >
-              <el-button
-                type="danger"
-                size="small"
-                text
-                :icon="Delete"
-                @click.stop="removeProvider(entry.index)"
-              />
             </div>
           </div>
         </template>
@@ -849,8 +848,13 @@ const profileEntries = computed<ProfileEntry[]>(() =>
       modelList: readStringList(props.getValue(`${profile.key}.model_list`)),
       originalModelList: readStringList(props.getOriginal(`${profile.key}.model_list`)),
       // 行为参数区 = 名单与挑法之外的真实子字段（温度/思考强度/慢调用阈值/放弃等待等）
+      // 排除名单字段、selection_strategy 容器节点（键无尾点）及其点分子字段，
+      // 否则行为参数区会把选择策略再渲染一遍、与区块顶部的三选一形成双编辑面
       otherChildren: (profile.children ?? []).filter(
-        c => c !== modelListField && !strategyChildren.includes(c),
+        c =>
+          c !== modelListField &&
+          c.key !== `${profile.key}.selection_strategy` &&
+          !strategyChildren.includes(c),
       ),
       strategyName: str(props.getValue(`${profile.key}.selection_strategy.name`)) || 'sequential',
       reasoningEffort: props.getValue(`${profile.key}.reasoning_effort`),
@@ -896,7 +900,7 @@ const strategySeedField = computed(() => {
   return profileChildField(entry.key, 'selection_strategy.seed');
 });
 
-/** 当前详情用途的策略名字段（单选写回用） */
+/** 当前详情用途的选择策略（selection_strategy.name）的描述符（三选一写回用） */
 function strategyNameField(profile: ProfileEntry): ConfigFieldSchema {
   return profileChildField(profile.key, 'selection_strategy.name');
 }
@@ -1181,7 +1185,7 @@ async function commitModelName(index: number, input: string) {
   }
 }
 
-// ── 增删条目（新增后跳进该条目详情继续填写） ─────────────
+// ── 增删条目（新增后跳进该条目详情；删除入口在详情头部，删完回总览） ──
 function addProvider() {
   const arr = [...providers.value];
   const item = buildDefaultItem(providerItemFields.value);
@@ -1218,6 +1222,8 @@ async function removeProvider(index: number) {
   const arr = [...providers.value];
   arr.splice(index, 1);
   writeArray(providersField.value, arr);
+  // 详情键按名字寻址，条目已删：navigate 空键回总览（设置壳把空键当退出详情）
+  emit('navigate', '');
 }
 
 async function removeModel(index: number) {
@@ -1235,6 +1241,8 @@ async function removeModel(index: number) {
   arr.splice(index, 1);
   writeArray(modelsField.value, arr);
   clearTestState(name);
+  // 详情键按名字寻址，条目已删：navigate 空键回总览（设置壳把空键当退出详情）
+  emit('navigate', '');
 }
 </script>
 

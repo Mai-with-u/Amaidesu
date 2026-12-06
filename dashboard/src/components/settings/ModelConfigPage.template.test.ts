@@ -148,10 +148,12 @@ describe('ModelConfigPage 用途详情（唯一编辑面）', () => {
     expect(pageSource).toMatch(
       /v-if="detailProfileEntry\.otherChildren\.length > 0"[\s\S]*?<SubFieldGroup[\s\S]*?:fields="detailProfileEntry\.otherChildren"/,
     );
-    // 名单与挑法子字段从行为参数区排除
-    expect(pageSource).toMatch(
-      /filter\(\s*c => c !== modelListField && !strategyChildren\.includes\(c\),\s*\)/,
-    );
+    // 名单字段、selection_strategy 容器节点（键无尾点，否则行为参数区会重复渲染
+    // 一遍选择策略、与顶部三选一形成双编辑面）与点分子字段都从行为参数区排除
+    expect(pageSource).toContain('c.key !== `${profile.key}.selection_strategy`');
+    expect(pageSource).toMatch(/!strategyChildren\.includes\(c\)/);
+    // 原始选择策略字段（schema 标签"策略名"）不再出现在页面的任何渲染路径里
+    expect(pageSource).not.toContain('策略名');
   });
 
   it('删除的"主模型"双控件不残留：无 setMainModel、无主模型下拉、无备选链 chips', () => {
@@ -192,6 +194,30 @@ describe('ModelConfigPage 模型注册表', () => {
     expect(pageSource).toContain('clearTestState(name)');
     // 旧的按下标记录不再出现
     expect(pageSource).not.toContain('testStates.value[idx]');
+  });
+
+  it('删除入口在详情不在行内：注册表行只留测试连通，详情头部有「删除模型」且删完回总览', () => {
+    const registry = sectionBetween(
+      'class="zone" :data-config-key="MODELS_KEY"',
+      'class="zone" :data-config-key="EMBEDDING_KEY"',
+    );
+    expect(registry).not.toContain('removeModel');
+    expect(registry).not.toContain(':icon="Delete"');
+    expect(pageSource).toContain('@click="removeModel(detailTarget.index)"');
+    expect(pageSource).toContain('删除模型');
+    // 详情键按名字寻址，删除后 navigate 空键回总览
+    expect(pageSource).toContain("emit('navigate', '')");
+  });
+
+  it('提供商删除入口同样在详情头部，展开行内无删除钮', () => {
+    const providers = sectionBetween(
+      'class="zone" :data-config-key="PROVIDERS_KEY"',
+      '</template>\n  </div>\n</template>',
+    );
+    expect(providers).not.toContain('removeProvider');
+    expect(providers).not.toContain(':icon="Delete"');
+    expect(pageSource).toContain('@click="removeProvider(detailTarget.index)"');
+    expect(pageSource).toContain('删除提供商');
   });
 
   it('模型详情「被用途引用」：chip 标首选/备用位置 + 「＋加入用途」下拉 + 已在名单时警告', () => {
