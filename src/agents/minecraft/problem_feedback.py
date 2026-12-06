@@ -18,6 +18,7 @@ from typing import (
     Any,
     Awaitable,
     Callable,
+    Dict,
     List,
     Literal,
     Mapping,
@@ -160,6 +161,13 @@ def receipt_evidence_from(receipt: Mapping[str, Any]) -> ToolReceiptEvidence:
         result=result_text,
         at_ms=int(receipt.get("at_ms") or 0),
     )
+
+
+# 问题反馈类型的中文标签：开发群消息与 issue 草稿共用同一叫法。
+PROBLEM_FEEDBACK_KIND_LABELS: Dict[str, str] = {
+    "blocked": "想做但做不成",
+    "unexpected": "表现不对劲",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -413,6 +421,7 @@ __all__ = [
     "GOAL_PURPOSE_MAX",
     "INTENT_MAX_CHARS",
     "OBSERVED_MAX_CHARS",
+    "PROBLEM_FEEDBACK_KIND_LABELS",
     "RECENT_RECEIPTS_MAX",
     "VALID_KINDS",
     "EnvironmentEvidence",
