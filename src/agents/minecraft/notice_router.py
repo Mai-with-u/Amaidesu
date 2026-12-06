@@ -66,7 +66,7 @@ _BODY_NOTICE_TEMPLATES = {
     ),
     "items_tossed": (
         "[交付回执] {message}。已记录为本场物品交付事实（仅表示已确认朝对方扔出，不代表对方已拾取）；"
-        "若这次交付对应承诺账本里的约定，可凭此回执调用 streamer_memory_correct 更新进展或了结。"
+        "若这次交付对应承诺表里的约定，可凭此回执调用 streamer_memory_correct 更新进展或了结。"
     ),
 }
 

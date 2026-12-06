@@ -15,6 +15,11 @@ from src.modules.mcp.config import McpServerConfig
 #: 游戏 Mod MCP 服务的默认端点（MaiCraft 本机默认端口 8766）
 DEFAULT_MAICRAFT_MCP_URL = "http://127.0.0.1:8766/mcp"
 
+# 游戏决策使用独立用途。
+MINECRAFT_PROFILE = "minecraft"
+# 生物名册落库时的游戏标识（与发出的游戏事件同一个）
+_GAME = "minecraft"
+
 
 class MinecraftContextConfig(ContextBudgetConfig):
     """本玩家的工作上下文预算：按模型窗口比例换算 token 预算，历史涨到预算时集中整理。

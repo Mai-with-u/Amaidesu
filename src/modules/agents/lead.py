@@ -11,7 +11,7 @@
   - 主播发声 → 游戏回声：``publish_spoken_echo``（同步直转，零唤醒）
   - 主播/观众 → 游戏非强杀建议：``send_suggestion``
   - 交权记忆摘要按需构建：``bind_handover_builder``
-  - 权威承诺账本只读拉取：``set_commitment_ledger_provider`` + ``fetch_commitment_ledger``
+  - 权威承诺表只读拉取：``set_commitment_ledger_provider`` + ``fetch_commitment_ledger``
 """
 
 from __future__ import annotations
@@ -272,7 +272,7 @@ class PassiveCueProvider(Protocol):
 
 
 class CommitmentLedgerProvider(Protocol):
-    """跨场权威承诺账本只读提供回调协议（由记忆持有方注册，供主控游戏按需拉取当前存档与在场玩家的承诺账本）。"""
+    """跨场权威承诺表只读提供回调协议（由记忆持有方注册，供主控游戏按需拉取当前存档与在场玩家的承诺表）。"""
 
     def __call__(
         self,
@@ -427,7 +427,7 @@ class LeadCoordinator:
         self._passive_cue_provider = callback
 
     def set_commitment_ledger_provider(self, provider: Optional[CommitmentLedgerProvider]) -> None:
-        """绑定跨场权威承诺账本只读提供回调（供自主游戏 Agent 在主控态按需拉取；传 None 解绑）。"""
+        """绑定跨场权威承诺表只读提供回调（供自主游戏 Agent 在主控态按需拉取；传 None 解绑）。"""
         self._commitment_ledger_provider = provider
 
     def bind_lead_changed_listener(self, listener: LeadChangedListener) -> None:
@@ -1320,7 +1320,7 @@ class LeadCoordinator:
         player_uuids: Sequence[str] = (),
         limit: int = 8,
     ) -> Dict[str, Any]:
-        """供主控游戏 Agent 按当前存档与在场玩家只读拉取权威承诺账本（异常降级为空字典，零硬编码游戏名）。
+        """供主控游戏 Agent 按当前存档与在场玩家只读拉取权威承诺表（异常降级为空字典，零硬编码游戏名）。
 
         触发条件：游戏主控侧组装尾部动态任务状态前按需调用；
         动作与边界：透传 ``game`` / ``save_id`` / 去重后的 ``player_uuids`` / ``limit`` 给已注册回调，
@@ -1343,8 +1343,8 @@ class LeadCoordinator:
             )
             if inspect.isawaitable(raw):
                 raw = await raw
-        except Exception as exc:  # noqa: BLE001 - 承诺账本查询属只读增强，异常隔离不阻断游戏决策
-            logger.warning(f"拉取跨场权威承诺账本失败（game={normalized_game}，已忽略）: {exc}", exc=True)
+        except Exception as exc:  # noqa: BLE001 - 承诺表查询属只读增强，异常隔离不阻断游戏决策
+            logger.warning(f"拉取跨场权威承诺表失败（game={normalized_game}，已忽略）: {exc}", exc=True)
             return {}
         if not isinstance(raw, Mapping):
             return {}

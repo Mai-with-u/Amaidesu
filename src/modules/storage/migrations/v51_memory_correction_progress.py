@@ -1,6 +1,6 @@
 """v50 → v51：扩展 ``memory_corrections.verdict`` 约束以支持 ``progress``（本场进展）。
 
-场内活承诺账本需要支持分期推进承诺（例如还了一部分材料、尚未全部还清），在保持承诺仍为 ``open``
+场内活承诺表需要支持分期推进承诺（例如还了一部分材料、尚未全部还清），在保持承诺仍为 ``open``
 的同时记录一条可撤回的阶段性进展。此前 ``memory_corrections.verdict`` 的 CHECK 约束只允许
 ``done / invalid / wrong / note``，本迁移以 SQLite 安全重建表的方式扩展为
 ``CHECK (verdict IN ('done', 'invalid', 'wrong', 'progress', 'note'))``，完整保留全部存量行、
