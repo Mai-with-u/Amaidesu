@@ -6,9 +6,9 @@
 调度规则（解决"表情切得太频繁"）：
 - 每个表情有起、持、落：按族决定浮现快慢（惊吓 0.1 秒，社交姿态 0.4 秒），持续到
   它所属的那句话结束再留一会儿，最后缓慢落回人设静止姿态；
-- 新表情和当前表情同族、强度差不到 0.3：只延长当前表情，不重来；
+- 新表情和当前表情相同且强度差不到 0.3：只延长当前表情，不重来；
 - 换成别的表情前，当前表情至少要停留够最短时长，不够就排队等着；
-- 惊、怕这类强情绪（强度 ≥ 0.6）可以打断；
+- 惊、怕这类强情绪（强度 ≥ 0.6）可以打断；调校预览与主播主动点名保持表情通过 ``force=True`` 立即切换；
 - 给定强度先压缩：说话时的表情大多是淡的，满幅留给真正的高潮。
 
 默认配方是通用的；按人设改某个情绪（比如开心时眯成 ^^ 眼）走配置里的配方覆盖，
@@ -39,7 +39,7 @@ from .channels import (
 
 NEUTRAL = "neutral"
 
-# 表情族：决定浮现与回落的快慢，也决定"同族只延长"的判定
+# 表情族：决定浮现与回落的快慢，以及强惊吓能否打断最短停留
 POSITIVE = "positive"
 NEGATIVE = "negative"
 STARTLE = "startle"
@@ -61,7 +61,7 @@ FAMILY_TIMING: Dict[str, Tuple[int, int]] = {
 CROSSFADE_RELEASE_MS = 400
 # 能打断最短停留的强情绪：惊吓族、给定强度不低于此值
 BREAKTHROUGH_INTENSITY = 0.6
-# 同族表情强度差小于此值时只延长当前表情
+# 同情绪表情强度差小于此值时只延长当前表情
 EXTEND_INTENSITY_DELTA = 0.3
 
 
@@ -399,12 +399,20 @@ class ExpressionScheduler:
         del self._layers[: max(0, len(self._layers) - self.MAX_LAYERS)]
 
     def push(
-        self, emotion: str, intensity: float, now_ms: int, *, key: str, release_at_ms: Optional[int] = None
+        self,
+        emotion: str,
+        intensity: float,
+        now_ms: int,
+        *,
+        key: str,
+        release_at_ms: Optional[int] = None,
+        force: bool = False,
     ) -> str:
         """收到一个表情。返回处理结果：started / extended / deferred / released / unknown。
 
         ``key`` 标识它属于哪一句话（或哪次工具调用），之后 :meth:`release` 按它收尾；
-        ``release_at_ms`` 是预定的回落时刻（None = 等 :meth:`release`）。
+        ``release_at_ms`` 是预定的回落时刻（None = 等 :meth:`release`）；
+        ``force`` 为真时跳过同情绪延长与最短停留限制，立刻交叉淡化切到目标表情（调校预览与主播主动点名用）。
         """
         if emotion == NEUTRAL:
             # 中性不是一张新脸：让当前表情开始回落，排队中的也作废
@@ -418,13 +426,14 @@ class ExpressionScheduler:
             return "unknown"
         level = self.compress(intensity)
         top = self._top(now_ms)
-        if top is not None and (top.emotion == emotion or top.recipe.family == recipe.family):
+        if not force and top is not None and top.emotion == emotion:
             if abs(level - top.level) < EXTEND_INTENSITY_DELTA:
-                # 同族、强度相近：脸上的表情不动，只把它的归属和回落时刻换成新的这一句
+                # 同情绪、强度相近：脸上的表情不动，只把它的归属和回落时刻换成新的这一句；
+                # 不同情绪即便同属一个表情族（如难过→生气、害羞→无语）也走正常切换，避免不同长相的表情互吞
                 top.key = key
                 top.release_at_ms = release_at_ms
                 return "extended"
-        breakthrough = recipe.family == STARTLE and intensity >= BREAKTHROUGH_INTENSITY
+        breakthrough = force or (recipe.family == STARTLE and intensity >= BREAKTHROUGH_INTENSITY)
         if top is not None and not breakthrough and now_ms - top.start_ms < self.min_dwell_ms:
             # 当前表情停留还不够久：新表情排队（只留最新的一个），够了再换上
             self._pending = _Pending(emotion, level, key, release_at_ms)

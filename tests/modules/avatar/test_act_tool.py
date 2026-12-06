@@ -84,8 +84,12 @@ async def test_look_at_chat_and_hold_expression(fake_clock: FakeClock) -> None:
 
     held = await _call(provider, "avatar_act", action="保持表情", emotion="angry", seconds=20)
     assert held.success is True and runtime.current_emotion() == "angry"
+    fake_clock.tick(200)
+    # 主播紧接着再点同族的另一情绪：必须立刻切换，不能被最短停留或延长吞掉
+    switched = await _call(provider, "avatar_act", action="保持表情", emotion="disgusted", seconds=20)
+    assert switched.success is True and runtime.current_emotion() == "disgusted"
     fake_clock.tick(19_000)
-    assert runtime.current_emotion() == "angry"  # 演"假装生气一会儿"：保持到给定秒数
+    assert runtime.current_emotion() == "disgusted"  # 演"假装嫌弃一会儿"：保持到给定秒数
     fake_clock.tick(2_000)
     assert runtime.current_emotion() == "neutral"
     assert (await _call(provider, "avatar_act", action="保持表情", emotion="不存在")).success is False

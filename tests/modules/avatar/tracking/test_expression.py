@@ -1,4 +1,4 @@
-"""表情配方与调度：配方覆盖词表、时间曲线、同族延长、最短停留排队、强情绪打断"""
+"""表情配方与调度：配方覆盖词表、时间曲线、同情绪延长、不同情绪切换、强情绪打断与强制切换"""
 
 from __future__ import annotations
 
@@ -40,15 +40,52 @@ def test_expression_rises_holds_and_falls_back_after_release() -> None:
     assert scheduler.current_emotion(7500) == NEUTRAL
 
 
-def test_same_family_similar_intensity_only_extends_current_expression() -> None:
+def test_same_emotion_similar_intensity_only_extends_current_expression() -> None:
     scheduler = _scheduler()
     scheduler.push("happy", 0.6, 0, key="u1")
-    assert scheduler.push("excited", 0.7, 400, key="u2") == "extended"
-    assert scheduler.current_emotion(500) == "happy"  # 脸不换
+    assert scheduler.push("happy", 0.7, 400, key="u2") == "extended"
+    assert scheduler.current_emotion(500) == "happy"  # 同一情绪相近强度只延长，不重来
     scheduler.release("u1", 800)
     assert scheduler.current_emotion(900) == "happy"  # 归属已移交给 u2，u1 收尾不影响
     scheduler.release("u2", 1000)
     assert scheduler.current_emotion(1100) == NEUTRAL
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("happy", "excited"),
+        ("crying", "angry"),
+        ("crying", "disgusted"),
+        ("shy", "speechless"),
+        ("confused", "serious"),
+    ],
+)
+def test_different_emotion_in_same_family_switches_after_min_dwell(first: str, second: str) -> None:
+    scheduler = _scheduler()
+    assert scheduler.push(first, 0.8, 0, key="u1") == "started"
+    # 同属一个表情族但长相不同的情绪不再被吞成 extended，而是按最短停留排队后平滑切换
+    assert scheduler.push(second, 0.8, 400, key="u2") == "deferred"
+    assert scheduler.current_emotion(1400) == first
+    scheduler.sample(1500)
+    assert scheduler.current_emotion(1500) == second
+
+
+def test_force_push_switches_immediately_bypassing_extend_and_min_dwell() -> None:
+    scheduler = _scheduler()
+    assert scheduler.push("crying", 0.8, 0, key="u1") == "started"
+    # 先塞一条未到点的普通排队项，确认强制切换会将其清空
+    assert scheduler.push("sad", 0.8, 200, key="u2") == "deferred"
+    # 同族不同情绪 + 未满最短停留：force=True 立刻切到生气
+    assert scheduler.push("angry", 0.8, 300, key="p1", release_at_ms=4300, force=True) == "started"
+    assert scheduler.current_emotion(300) == "angry"
+    # 同情绪同强度：force=True 立刻按新预览重新开始并刷新结束时刻
+    assert scheduler.push("angry", 0.8, 500, key="p2", release_at_ms=4500, force=True) == "started"
+    assert scheduler.current_emotion(500) == "angry"
+    # 跨族未满最短停留：force=True 立刻切到嫌弃，且原排队项不会在 1500ms 跳出来捣乱
+    assert scheduler.push("disgusted", 0.8, 700, key="p3", release_at_ms=4700, force=True) == "started"
+    scheduler.sample(1600)
+    assert scheduler.current_emotion(1600) == "disgusted"
 
 
 def test_different_family_waits_for_min_dwell_then_crossfades() -> None:

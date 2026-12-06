@@ -243,13 +243,21 @@ class TrackingSynthesizer:
         return round(self._mood.valence, 3), round(self._mood.arousal, 3)
 
     def express(
-        self, emotion: str, intensity: float, now_ms: int, *, key: str, release_at_ms: Optional[int] = None
+        self,
+        emotion: str,
+        intensity: float,
+        now_ms: int,
+        *,
+        key: str,
+        release_at_ms: Optional[int] = None,
+        force: bool = False,
     ) -> str:
         """收到一个表情（转交调度器；返回 started / extended / deferred / released / unknown）。
 
-        表情不论是马上上脸、延长还是排队，都算"有过这个情绪"，一并推动心情。
+        表情不论是马上上脸、延长还是排队，都算"有过这个情绪"，一并推动心情；
+        ``force`` 为真时跳过同情绪延长与最短停留限制，立刻切换（调校预览与主播主动点名用）。
         """
-        outcome = self._expressions.push(emotion, intensity, now_ms, key=key, release_at_ms=release_at_ms)
+        outcome = self._expressions.push(emotion, intensity, now_ms, key=key, release_at_ms=release_at_ms, force=force)
         if outcome in ("started", "extended", "deferred") and self._config.mood_enabled:
             self._mood.push_emotion(emotion, self._expressions.compress(intensity), now_ms)
         return outcome

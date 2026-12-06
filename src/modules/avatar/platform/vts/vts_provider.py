@@ -370,7 +370,7 @@ class VTSProvider(ConnectionToolProvider):
     async def set_expression(self, emotion: str, intensity: float) -> ToolExecutionResult:
         """设置当前情绪：交给面捕合成器，浮现后保持配置的时长再回落。
 
-        合成器按调度规则处理：同族相近只延长、最短停留内排队、强惊吓可打断。
+        合成器按调度规则处理：同情绪相近只延长、最短停留内排队、强惊吓可打断。
         映射表外的情绪名按失败结果返回（词表编译期已知，出现未知名即调用方契约破坏）。
         """
         if emotion not in _EMOTIONS:

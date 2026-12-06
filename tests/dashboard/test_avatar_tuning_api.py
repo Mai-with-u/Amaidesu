@@ -93,6 +93,11 @@ async def test_preview_look_act_and_manual_pose(tuning, fake_clock: FakeClock) -
     client, runtime, _, _ = tuning
     assert (await client.post(f"{BASE}/preview", json={"emotion": "happy"})).json()["outcome"] == "started"
     assert runtime.current_emotion() == "happy"
+    # 调校页快速连点同族与不同族情绪时必须所点即所得，不被前一个预览吞掉
+    for next_emotion in ("excited", "crying", "angry", "disgusted", "shy", "speechless"):
+        fake_clock.tick(200)
+        resp = await client.post(f"{BASE}/preview", json={"emotion": next_emotion})
+        assert resp.json()["outcome"] == "started" and runtime.current_emotion() == next_emotion
     assert (await client.post(f"{BASE}/preview", json={"emotion": "sleepy"})).status_code == 422
     assert (await client.post(f"{BASE}/look", json={"x": 0.5, "y": 0.2})).status_code == 200
     assert (await client.post(f"{BASE}/act", json={"action": "点头"})).json()["success"] is True

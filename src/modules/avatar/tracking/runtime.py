@@ -398,11 +398,17 @@ class TrackingRuntime:
     # ===== 主动调用（工具、调试台） =====
 
     def hold_expression(self, emotion: str, intensity: float, seconds: float) -> str:
-        """主播有意摆一个表情并保持 ``seconds`` 秒（演"假装生气一会儿"这类梗）。"""
+        """主播有意摆一个表情并保持 ``seconds`` 秒（演"假装生气一会儿"或调校页预览，强制立即切换）。"""
         self._tool_seq += 1
         now = self._clock()
+        # 调校预览与主播主动点名需要所点即所得，跳过同情绪延长与最短停留限制立即切换
         return self.synthesizer.express(
-            emotion, intensity, now, key=f"hold-{self._tool_seq}", release_at_ms=now + int(seconds * 1000)
+            emotion,
+            intensity,
+            now,
+            key=f"hold-{self._tool_seq}",
+            release_at_ms=now + int(seconds * 1000),
+            force=True,
         )
 
     def on_catalog_changed(self, callback: Callable[[], None]) -> None:
