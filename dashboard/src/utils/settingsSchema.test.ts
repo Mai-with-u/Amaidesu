@@ -5,6 +5,7 @@ import { ConfigFieldType, type ConfigFieldSchema, type ConfigGroupSchema } from 
 import {
   buildSearchResults,
   findFieldInSchema,
+  findFieldOwnerKey,
   findFieldValue,
   isAdvancedField,
   updateFieldValueImmutably,
@@ -150,5 +151,56 @@ describe('findFieldInSchema / isAdvancedField', () => {
     expect(isAdvancedField('g.adv', groups)).toBe(true);
     expect(isAdvancedField('g.normal', groups)).toBe(false);
     expect(isAdvancedField('missing', groups)).toBe(false);
+  });
+});
+
+describe('findFieldOwnerKey', () => {
+  // 数组元素子字段在 schema 里挂在 items.fields 下、自身 key 不带文件前缀，
+  // 这是搜索结果携带裸键时按首段拼不出文件名的缺陷来源
+  const groups: ConfigGroupSchema[] = [
+    {
+      key: 'model',
+      label: 'model',
+      order: 0,
+      fields: [
+        field({ key: 'model.embedding.enabled' }),
+        field({
+          key: 'model.llm_models',
+          type: ConfigFieldType.ARRAY,
+          items: field({
+            key: 'model.llm_models.elem',
+            type: ConfigFieldType.OBJECT,
+            fields: [field({ key: 'price_in' }), field({ key: 'name' })],
+          }),
+        }),
+        field({
+          key: 'agents.minecraft',
+          children: [field({ key: 'agents.minecraft.max_tokens' })],
+        }),
+      ],
+    },
+    {
+      key: 'other',
+      label: 'other',
+      order: 1,
+      fields: [field({ key: 'other.top' })],
+    },
+  ];
+
+  it('裸键返回承载它的数组容器键', () => {
+    expect(findFieldOwnerKey(groups, 'price_in')).toBe('model.llm_models');
+    expect(findFieldOwnerKey(groups, 'name')).toBe('model.llm_models');
+  });
+
+  it('对象容器下的叶子返回容器键', () => {
+    expect(findFieldOwnerKey(groups, 'agents.minecraft.max_tokens')).toBe('agents.minecraft');
+  });
+
+  it('容器自身的键返回自身（找不到上级容器时兜底）', () => {
+    expect(findFieldOwnerKey(groups, 'other.top')).toBe('other.top');
+  });
+
+  it('树中不存在的键返回 null', () => {
+    expect(findFieldOwnerKey(groups, 'missing_key')).toBeNull();
   });
 });

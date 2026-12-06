@@ -4,15 +4,19 @@
 // 改名级联（模型侧 / profile 名单侧）、合成 key 解析、新条目默认值与唯一名。
 
 import { describe, expect, it } from 'vitest';
+import type { ModelEntityKind } from './modelConfig';
 import { ConfigFieldType, type ConfigFieldSchema } from '@/types/settings';
 import {
   MODELS_KEY,
+  MODEL_PAGE_SECTIONS,
   PROVIDERS_KEY,
   apiKeySet,
   applyModelRenameToProfileLists,
   applyProviderRenameToModels,
   buildDefaultItem,
+  buildModelEntityKey,
   danglingModelRefs,
+  diffModelList,
   embeddingStatus,
   embeddingTag,
   diffCountAgainst,
@@ -21,6 +25,7 @@ import {
   makeItemField,
   modelNameReferences,
   modelUsageChips,
+  parseModelEntityKey,
   parseArrayItemKey,
   profileName,
   providerNameReferences,
@@ -258,5 +263,163 @@ describe('embeddingTag', () => {
 
   it('读不到后端状态时如实说读不到', () => {
     expect(embeddingTag(null, filled)).toEqual({ ready: false, text: '读不到语义检索的运行状态' });
+  });
+});
+
+describe('buildModelEntityKey / parseModelEntityKey', () => {
+  it('三类实体键构造与解析互逆', () => {
+    const cases: [ModelEntityKind, string][] = [
+      ['model', 'gpt-4o'],
+      ['provider', 'siliconflow'],
+      ['profile', 'planner'],
+    ];
+    for (const [kind, name] of cases) {
+      const key = buildModelEntityKey(kind, name);
+      expect(parseModelEntityKey(key)).toEqual({ kind, name, fieldPath: '' });
+      expect(parseModelEntityKey(key)?.name).toBe(name);
+    }
+  });
+
+  it('构造结果符合约定格式', () => {
+    expect(buildModelEntityKey('model', 'gpt-4o')).toBe('model.llm_models@gpt-4o');
+    expect(buildModelEntityKey('provider', 'siliconflow')).toBe('model.llm_providers@siliconflow');
+    expect(buildModelEntityKey('profile', 'planner')).toBe('model.llm_profiles.planner');
+    expect(buildModelEntityKey('profile', 'planner', 'model_list')).toBe(
+      'model.llm_profiles.planner.model_list',
+    );
+    expect(buildModelEntityKey('profile', 'planner', 'selection_strategy.name')).toBe(
+      'model.llm_profiles.planner.selection_strategy.name',
+    );
+  });
+
+  it('用途键解析出字段后缀路径', () => {
+    expect(parseModelEntityKey('model.llm_profiles.planner.model_list')).toEqual({
+      kind: 'profile',
+      name: 'planner',
+      fieldPath: 'model_list',
+    });
+    expect(parseModelEntityKey('model.llm_profiles.planner.selection_strategy.name')).toEqual({
+      kind: 'profile',
+      name: 'planner',
+      fieldPath: 'selection_strategy.name',
+    });
+  });
+
+  it('模型名含点时按整段名字解析（数组实体键不支持字段后缀）', () => {
+    const key = buildModelEntityKey('model', 'gemini-2.5-pro');
+    expect(parseModelEntityKey(key)).toEqual({
+      kind: 'model',
+      name: 'gemini-2.5-pro',
+      fieldPath: '',
+    });
+  });
+
+  it('非实体键返回 null', () => {
+    expect(parseModelEntityKey('model.embedding.enabled')).toBeNull();
+    expect(parseModelEntityKey('price_in')).toBeNull();
+    expect(parseModelEntityKey('model.llm_models@')).toBeNull();
+    expect(parseModelEntityKey('model.llm_profiles.')).toBeNull();
+  });
+});
+
+describe('MODEL_PAGE_SECTIONS', () => {
+  it('分区顺序：用途分配 → 模型注册表 → 语义检索 → 提供商接入', () => {
+    expect(MODEL_PAGE_SECTIONS.map(s => s.key)).toEqual([
+      'model.llm_profiles',
+      'model.llm_models',
+      'model.embedding',
+      'model.llm_providers',
+    ]);
+    expect(MODEL_PAGE_SECTIONS.map(s => s.title)).toEqual([
+      '用途分配',
+      '模型注册表',
+      '语义检索',
+      '提供商接入',
+    ]);
+  });
+});
+
+describe('diffModelList', () => {
+  it('无变化：同名同序全部 unchanged，changed 为假', () => {
+    const diff = diffModelList(['a', 'b', 'c'], ['a', 'b', 'c']);
+    expect(diff.changed).toBe(false);
+    expect(diff.entries.map(e => e.kind)).toEqual(['unchanged', 'unchanged', 'unchanged']);
+  });
+
+  it('换首位：原首位 moved，后续全体位置移动', () => {
+    const diff = diffModelList(['a', 'b', 'c'], ['b', 'a', 'c']);
+    expect(diff.changed).toBe(true);
+    expect(diff.entries).toEqual([
+      { name: 'b', kind: 'moved', index: 0, originalIndex: 1 },
+      { name: 'a', kind: 'moved', index: 1, originalIndex: 0 },
+      { name: 'c', kind: 'unchanged', index: 2, originalIndex: 2 },
+    ]);
+  });
+
+  it('换中间位：仅受影响条目 moved', () => {
+    const diff = diffModelList(['a', 'b', 'c'], ['a', 'c', 'b']);
+    expect(diff.changed).toBe(true);
+    expect(diff.entries).toEqual([
+      { name: 'a', kind: 'unchanged', index: 0, originalIndex: 0 },
+      { name: 'c', kind: 'moved', index: 1, originalIndex: 2 },
+      { name: 'b', kind: 'moved', index: 2, originalIndex: 1 },
+    ]);
+  });
+
+  it('新增：原序不动，新条目 added（新增即有变更）', () => {
+    const diff = diffModelList(['a', 'b'], ['a', 'b', 'x']);
+    expect(diff.changed).toBe(true);
+    expect(diff.entries).toEqual([
+      { name: 'a', kind: 'unchanged', index: 0, originalIndex: 0 },
+      { name: 'b', kind: 'unchanged', index: 1, originalIndex: 1 },
+      { name: 'x', kind: 'added', index: 2, originalIndex: -1 },
+    ]);
+  });
+
+  it('移除：被移除者 removed 附末尾，其后的条目因位次前移按 moved 解读', () => {
+    const diff = diffModelList(['a', 'b', 'c'], ['a', 'c']);
+    expect(diff.changed).toBe(true);
+    expect(diff.entries).toEqual([
+      { name: 'a', kind: 'unchanged', index: 0, originalIndex: 0 },
+      { name: 'c', kind: 'moved', index: 1, originalIndex: 2 },
+      { name: 'b', kind: 'removed', index: -1, originalIndex: 1 },
+    ]);
+  });
+
+  it('尾部移除：其余条目位次不变，仅 removed', () => {
+    const diff = diffModelList(['a', 'b', 'c'], ['a', 'b']);
+    expect(diff.changed).toBe(true);
+    expect(diff.entries).toEqual([
+      { name: 'a', kind: 'unchanged', index: 0, originalIndex: 0 },
+      { name: 'b', kind: 'unchanged', index: 1, originalIndex: 1 },
+      { name: 'c', kind: 'removed', index: -1, originalIndex: 2 },
+    ]);
+  });
+
+  it('纯调序：名字集合相同但 changed 为真', () => {
+    const diff = diffModelList(['a', 'b'], ['b', 'a']);
+    expect(diff.changed).toBe(true);
+  });
+
+  it('位数不同的同尾扩展：追加空位照常按 added 解读', () => {
+    const diff = diffModelList(['a'], ['a', '']);
+    expect(diff.changed).toBe(true);
+    expect(diff.entries[1]).toEqual({ name: '', kind: 'added', index: 1, originalIndex: -1 });
+  });
+
+  it('重名条目按首次出现对齐：待保存中的重复名字落到首次下标、按 moved 解读', () => {
+    const diff = diffModelList(['a', 'b'], ['a', 'b', 'a']);
+    expect(diff.changed).toBe(true);
+    expect(diff.entries[2]).toEqual({ name: 'a', kind: 'moved', index: 2, originalIndex: 0 });
+  });
+
+  it('全空列表互为无变化', () => {
+    expect(diffModelList([], [])).toEqual({ entries: [], changed: false });
+  });
+
+  it('从空到有：全部 added', () => {
+    const diff = diffModelList([], ['a']);
+    expect(diff.changed).toBe(true);
+    expect(diff.entries).toEqual([{ name: 'a', kind: 'added', index: 0, originalIndex: -1 }]);
   });
 });

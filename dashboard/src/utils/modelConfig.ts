@@ -237,6 +237,131 @@ export function embeddingTag(
   return { ready: false, text: `${runtime.text}；配置已填齐，重启后生效` };
 }
 
+// ── 实体键构造与解析（单一来源） ─────────────────────────
+//
+// 三类配置实体的定位键格式（页面目录、详情深链、搜索跳转共用）：
+// - 模型 / 提供商是数组条目，schema 里没有对应实体键，按名字合成「<数组键>@<名>」；
+// - 用途是固定键字典，「model.llm_profiles.<用途名>」，TOML 段名不含点，
+//   因此用途名后第一个点即实体与字段路径的分界；可带字段后缀（如 .model_list）。
+
+export type ModelEntityKind = 'model' | 'provider' | 'profile';
+
+/** 解析后的模型域实体键：实体种类、名字、实体内部字段的点分路径（实体本身为空串） */
+export interface ModelEntityKey {
+  kind: ModelEntityKind;
+  name: string;
+  fieldPath: string;
+}
+
+/** 构造实体键（parseModelEntityKey 的逆运算）；fieldPath 省略即实体本身 */
+export function buildModelEntityKey(kind: ModelEntityKind, name: string, fieldPath = ''): string {
+  const suffix = fieldPath ? `.${fieldPath}` : '';
+  if (kind === 'profile') return `${PROFILES_CONTAINER_KEY}.${name}${suffix}`;
+  const arrayKey = kind === 'model' ? MODELS_KEY : PROVIDERS_KEY;
+  return `${arrayKey}@${name}${suffix}`;
+}
+
+/**
+ * 解析实体键（buildModelEntityKey 的逆运算）；不是三类实体键之一的返回 null。
+ * 模型/提供商的名字可能含点（如 gemini-2.5-pro），@ 后整段视为名字、不支持字段后缀；
+ * 字段后缀形态只对用途键有意义。
+ */
+export function parseModelEntityKey(key: string): ModelEntityKey | null {
+  for (const kind of ['model', 'provider'] as const) {
+    const arrayKey = kind === 'model' ? MODELS_KEY : PROVIDERS_KEY;
+    const prefix = `${arrayKey}@`;
+    if (key.startsWith(prefix)) {
+      const name = key.slice(prefix.length);
+      if (name) return { kind, name, fieldPath: '' };
+    }
+  }
+  const profilePrefix = `${PROFILES_CONTAINER_KEY}.`;
+  if (key.startsWith(profilePrefix)) {
+    const rest = key.slice(profilePrefix.length);
+    const dot = rest.indexOf('.');
+    if (dot > 0) {
+      return { kind: 'profile', name: rest.slice(0, dot), fieldPath: rest.slice(dot + 1) };
+    }
+    if (rest) return { kind: 'profile', name: rest, fieldPath: '' };
+  }
+  return null;
+}
+
+// ── 模型页分区清单（单一来源） ───────────────────────────
+//
+// 页面正文与目录共用的分区顺序与标题；页面顺序 = 目录顺序。
+// 现阶段目录（modelTocEntries）已按此排列，页面正文渲染仍是旧序，
+// 待 ModelConfigPage 整页重写时收编为正文渲染顺序。
+
+/** 模型设置页的一个分区：键前缀（schema 顶层字段键）+ 显示标题 */
+export interface ModelPageSection {
+  key: string;
+  title: string;
+}
+
+export const MODEL_PAGE_SECTIONS: readonly ModelPageSection[] = [
+  { key: PROFILES_CONTAINER_KEY, title: '用途分配' },
+  { key: MODELS_KEY, title: '模型注册表' },
+  { key: EMBEDDING_KEY, title: '语义检索' },
+  { key: PROVIDERS_KEY, title: '提供商接入' },
+];
+
+// ── model_list 整列表变更的按条目解读 ────────────────────
+//
+// getPendingChangeCount 只数下级键的逐键差异，model_list 作为整值数组
+// 键数不到，用途行"已修改"标需要在这里按条目解读差异。
+
+/** 单个条目的变化类型：新增 / 移除 / 位置移动（名字未变但位次变了）/ 未变 */
+export type ModelListEntryKind = 'added' | 'removed' | 'moved' | 'unchanged';
+
+/** model_list 中一个条目的差异解读 */
+export interface ModelListEntryDiff {
+  name: string;
+  kind: ModelListEntryKind;
+  /** 在待保存数组中的下标；移除条目没有待保存位置，为 -1 */
+  index: number;
+  /** 在原数组中的下标；新增条目为 -1 */
+  originalIndex: number;
+}
+
+/** model_list 的整表差异：逐条目解读 + 该用途有无变更的判定 */
+export interface ModelListDiff {
+  entries: ModelListEntryDiff[];
+  /** 该用途的 model_list 有无变化（新增、移除或位次变化任一即视为有） */
+  changed: boolean;
+}
+
+/**
+ * 按条目解读用途 model_list 的整列表变更（纯函数，无副作用）。
+ * 条目按名字对齐（同名即同一条目）；重名条目按首次出现对齐，
+ * 待保存数组中的条目按位次输出，移除条目附在末尾按原位次排序。
+ */
+export function diffModelList(
+  original: readonly string[],
+  pending: readonly string[],
+): ModelListDiff {
+  const originalIndexOf = new Map<string, number>();
+  original.forEach((name, i) => {
+    if (!originalIndexOf.has(name)) originalIndexOf.set(name, i);
+  });
+  const pendingNames = new Set(pending);
+
+  const entries: ModelListEntryDiff[] = pending.map((name, index) => {
+    const oi = originalIndexOf.get(name);
+    if (oi === undefined) return { name, kind: 'added', index, originalIndex: -1 };
+    return { name, kind: oi === index ? 'unchanged' : 'moved', index, originalIndex: oi };
+  });
+  const removed: ModelListEntryDiff[] = [];
+  for (const [name, oi] of originalIndexOf) {
+    if (!pendingNames.has(name))
+      removed.push({ name, kind: 'removed', index: -1, originalIndex: oi });
+  }
+  removed.sort((a, b) => a.originalIndex - b.originalIndex);
+  entries.push(...removed);
+
+  return { entries, changed: entries.some(e => e.kind !== 'unchanged') };
+}
+
 /** 单价显示：数值一律带 ¥ 前缀（0 也要显示，表示本地/免费），缺值显示 — */
 export function formatPrice(value: unknown): string {
   if (value === undefined || value === null || value === '') return '—';

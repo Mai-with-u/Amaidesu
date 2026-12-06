@@ -135,3 +135,46 @@ export function isAdvancedField(key: string, groups: ConfigGroupSchema[]): boole
   }
   return false;
 }
+
+/**
+ * 在 schema 全字段树中为无文件前缀的裸键找承载它的上级容器键。
+ *
+ * 数组元素的子字段（如 llm_models 条目的 price_in）在 schema 里挂在
+ * items.fields 下、自身 key 不带文件前缀，直接按首段拼文件名会失败；
+ * 此时跳转只能落到包含该字段的最近一层容器（数组/对象容器）。
+ * 返回该容器字段自己的 key（可据此拼文件名与定位分区），找不到返回 null。
+ * 同名裸键出现在多个容器下时取先遍历到的第一个。
+ */
+export function findFieldOwnerKey(groups: ConfigGroupSchema[], key: string): string | null {
+  for (const group of groups) {
+    const hit = findOwnerKeyInFields(group.fields, key, null);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** findFieldOwnerKey 的递归体：ownerKey 为当前最近的容器祖先键（无则为 null） */
+function findOwnerKeyInFields(
+  fields: ConfigFieldSchema[],
+  key: string,
+  ownerKey: string | null,
+): string | null {
+  for (const f of fields) {
+    if (f.key === key) return ownerKey ?? f.key;
+    const isContainer = Boolean(f.children?.length || f.items?.fields?.length || f.properties);
+    const nextOwner = isContainer ? f.key : ownerKey;
+    if (f.children) {
+      const hit = findOwnerKeyInFields(f.children, key, nextOwner);
+      if (hit) return hit;
+    }
+    if (f.items?.fields) {
+      const hit = findOwnerKeyInFields(f.items.fields, key, nextOwner);
+      if (hit) return hit;
+    }
+    if (f.properties) {
+      const hit = findOwnerKeyInFields(Object.values(f.properties), key, nextOwner);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
