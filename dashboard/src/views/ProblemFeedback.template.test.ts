@@ -70,4 +70,39 @@ describe('问题反馈页骨架', () => {
   it('错误文案走 getApiErrorMessage', () => {
     expect(sfcSource).toContain('getApiErrorMessage');
   });
+
+  it('详情栏有「问题反馈推送」块：开发群与 GitHub issue 两行，渠道名走助手', () => {
+    expect(sfcSource).toContain('aria-label="问题反馈推送"');
+    expect(sfcSource).toContain('问题反馈推送');
+    expect(sfcSource).toContain("deliveryChannelLabel('maigo_group')");
+    expect(sfcSource).toContain("deliveryChannelLabel('github_issue')");
+    expect(sfcSource).toContain('maigoGroupDeliveryView');
+    expect(sfcSource).toContain('githubIssueDeliveryView');
+    expect(sfcSource).toContain('latestDeliveryByChannel');
+  });
+
+  it('开发群行：状态文案带时刻，重发按钮触发 POST 后重拉结果', () => {
+    expect(sfcSource).toContain('maigoView.timeText');
+    expect(sfcSource).toContain('redeliverMaigoGroup');
+    expect(sfcSource).toContain("problemFeedbackApi.redeliver(id, 'maigo_group')");
+    expect(sfcSource).toContain('reloadDeliveries');
+  });
+
+  it('GitHub issue 行：推成给新标签链接，其余给起草按钮开弹窗', () => {
+    expect(sfcSource).toContain('查看 issue');
+    expect(sfcSource).toContain('target="_blank"');
+    expect(sfcSource).toContain('起草 issue');
+    expect(sfcSource).toContain('IssueDraftDialog');
+    expect(sfcSource).toContain('issueDialogVisible');
+  });
+
+  it('详情加载后拉推送结果，弹窗保存后重拉，换选中清空结果', () => {
+    expect(sfcSource).toContain('void reloadDeliveries()');
+    expect(sfcSource).toContain('@saved="reloadDeliveries"');
+    expect(sfcSource).toContain('latestDeliveries.value = {}');
+  });
+
+  it('现在有手动操作，页面不再有「只读」字样', () => {
+    expect(sfcSource).not.toContain('只读');
+  });
 });

@@ -1,9 +1,11 @@
 <!--
-  ProblemFeedback - 问题反馈页（只读）
+  ProblemFeedback - 问题反馈页
 
   游戏 Agent（麦麦）遇到问题时自己调工具记下的记录，人来看的地方：左列记录
-  流（每行摘要），右列选中记录的完整证据。数据全部来自 GET /api/v1/problem-feedback
-  （列表）与 GET /api/v1/problem-feedback/{id}（详情），本页不做任何写操作。
+  流（每行摘要），右列选中记录的完整证据。数据来自 GET /api/v1/problem-feedback
+  （列表）与 GET /api/v1/problem-feedback/{id}（详情）。详情栏还有「问题反馈
+  推送」块：开发群可手动重发，GitHub issue 可起草（弹窗内直接创建或人肉开完
+  贴回地址）。
   深链：?session=<场次号> 按场次筛、?selected=<记录编号> 直接选中一条（记录
   不在已加载页里也能显示——详情按编号单独请求）。选中变化用 router.replace
   同步回地址栏（不压历史）。
@@ -17,7 +19,7 @@
     <header class="pf-head">
       <div>
         <h1 class="page-title">问题反馈</h1>
-        <p class="pf-sub">游戏 Agent 遇到问题时自己记下的记录 · 只读 · 共 {{ total }} 条</p>
+        <p class="pf-sub">游戏 Agent 遇到问题时自己记下的记录 · 共 {{ total }} 条</p>
       </div>
       <div class="pf-actions">
         <el-select v-model="kindFilter" class="pf-kind-select" @change="reloadFromFirstPage">
@@ -217,10 +219,63 @@
             </template>
           </section>
 
+          <!-- 问题反馈推送块：两行各显示该渠道最新一次结果；动作后重拉结果刷新 -->
+          <section v-if="detail" class="pf-evidence-block" aria-label="问题反馈推送">
+            <h2 class="pf-evidence-title">问题反馈推送</h2>
+            <div class="pf-delivery-row">
+              <span class="pf-delivery-channel">{{ deliveryChannelLabel('maigo_group') }}</span>
+              <span
+                v-if="maigoView.text"
+                class="pf-delivery-status"
+                :class="{ 'is-error': maigoView.isError }"
+              >
+                {{ maigoView.text }}
+                <template v-if="maigoView.timeText"> · {{ maigoView.timeText }}</template>
+              </span>
+              <el-button
+                v-if="maigoView.action === 'redeliver'"
+                size="small"
+                :loading="redeliverLoading"
+                @click="redeliverMaigoGroup"
+              >
+                重发
+              </el-button>
+            </div>
+            <div class="pf-delivery-row">
+              <span class="pf-delivery-channel">{{ deliveryChannelLabel('github_issue') }}</span>
+              <span
+                v-if="githubView.text"
+                class="pf-delivery-status"
+                :class="{ 'is-error': githubView.isError }"
+              >
+                {{ githubView.text }}
+              </span>
+              <a
+                v-else-if="githubView.issueUrl"
+                class="pf-issue-link"
+                :href="githubView.issueUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                查看 issue
+              </a>
+              <el-button v-if="githubView.action === 'draft'" size="small" @click="issueDialogVisible = true">
+                起草 issue
+              </el-button>
+            </div>
+          </section>
+
           <p v-if="evidenceSections.length === 0" class="pf-evidence-none">这条记录没有附证据</p>
         </template>
       </section>
     </div>
+
+    <!-- 起草 issue 弹窗：保存 / 创建成功后抛 saved，父组件重拉推送结果 -->
+    <IssueDraftDialog
+      v-model="issueDialogVisible"
+      :feedback-id="selectedId"
+      @saved="reloadDeliveries"
+    />
   </div>
 </template>
 
@@ -233,14 +288,21 @@ import { getApiErrorMessage } from '@/utils/apiError';
 import { formatDateTime } from '@/utils/format';
 import {
   environmentRows,
+  githubIssueDeliveryView,
   goalPurposeLine,
   groupEvidence,
+  deliveryChannelLabel,
   kindLabel,
   kindTagType,
+  latestDeliveryByChannel,
+  maigoGroupDeliveryView,
   selfStateLine,
   taskInstructionLines,
 } from '@/components/problem-feedback/problemFeedbackDisplay';
+import IssueDraftDialog from '@/components/problem-feedback/IssueDraftDialog.vue';
 import type {
+  ProblemFeedbackDelivery,
+  ProblemFeedbackDeliveryChannel,
   ProblemFeedbackDetailResponse,
   ProblemFeedbackKind,
   ProblemFeedbackSummary,
@@ -331,12 +393,53 @@ const detailError = ref('');
 
 const evidenceSections = computed(() => (detail.value ? groupEvidence(detail.value.evidence) : []));
 
+// ---- 问题反馈推送块：每渠道最新一次结果 + 重发 / 起草动作 ----
+
+/** 当前选中记录每渠道的最新推送结果（没推过的渠道缺省） */
+const latestDeliveries = ref<Partial<Record<ProblemFeedbackDeliveryChannel, ProblemFeedbackDelivery>>>(
+  {},
+);
+const redeliverLoading = ref(false);
+const issueDialogVisible = ref(false);
+
+const maigoView = computed(() => maigoGroupDeliveryView(latestDeliveries.value.maigo_group));
+const githubView = computed(() => githubIssueDeliveryView(latestDeliveries.value.github_issue));
+
+/** 拉当前记录的推送结果并按渠道取最新一行；失败右上角提示，不清空已有内容 */
+async function reloadDeliveries(): Promise<void> {
+  const id = selectedId.value;
+  if (id === null) return;
+  try {
+    const response = await problemFeedbackApi.listDeliveries(id);
+    latestDeliveries.value = latestDeliveryByChannel(response.data.items);
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, '推送结果加载失败'));
+  }
+}
+
+/** 手动重发开发群（无二次确认）；无论成败都重拉结果刷新状态行 */
+async function redeliverMaigoGroup(): Promise<void> {
+  const id = selectedId.value;
+  if (id === null || redeliverLoading.value) return;
+  redeliverLoading.value = true;
+  try {
+    await problemFeedbackApi.redeliver(id, 'maigo_group');
+    await reloadDeliveries();
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, '重发失败'));
+  } finally {
+    redeliverLoading.value = false;
+  }
+}
+
 async function loadDetail(id: number): Promise<void> {
   detailLoading.value = true;
   detailError.value = '';
   try {
     const response = await problemFeedbackApi.getDetail(id);
     detail.value = response.data;
+    // 详情就位后顺带拉推送结果（详情接口不含这块，单独请求）
+    void reloadDeliveries();
   } catch (error) {
     detail.value = null;
     detailError.value = getApiErrorMessage(error, '详情加载失败');
@@ -366,6 +469,7 @@ watch(selectedId, id => {
   else {
     detail.value = null;
     detailError.value = '';
+    latestDeliveries.value = {};
   }
 });
 
@@ -667,6 +771,43 @@ onMounted(() => {
   margin: 0;
   color: var(--text-secondary);
   font-size: 13px;
+}
+
+.pf-delivery-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+  min-width: 0;
+}
+
+.pf-delivery-channel {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.pf-delivery-status {
+  font-size: 13px;
+  color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pf-delivery-status.is-error {
+  color: var(--color-danger);
+}
+
+.pf-issue-link {
+  color: var(--color-primary);
+  text-decoration: none;
+  font-size: 13px;
+}
+
+.pf-issue-link:hover {
+  text-decoration: underline;
 }
 
 .pf-evidence-none {

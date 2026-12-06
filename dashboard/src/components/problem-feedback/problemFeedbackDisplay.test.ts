@@ -5,17 +5,24 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  deliveryChannelLabel,
   environmentRows,
   evidenceSectionTitle,
+  githubIssueDeliveryView,
   goalPurposeLine,
   groupEvidence,
   isUnknownEvidence,
   kindLabel,
   kindTagType,
+  latestDeliveryByChannel,
+  maigoGroupDeliveryView,
   selfStateLine,
   taskInstructionLines,
 } from './problemFeedbackDisplay';
-import type { ProblemFeedbackEvidence } from '@/types/problemFeedback';
+import type {
+  ProblemFeedbackDelivery,
+  ProblemFeedbackEvidence,
+} from '@/types/problemFeedback';
 
 function evidence(overrides: Record<string, unknown>): ProblemFeedbackEvidence {
   return overrides as unknown as ProblemFeedbackEvidence;
@@ -153,5 +160,93 @@ describe('行格式化', () => {
         at_ms: 1,
       }),
     ).toBe('坐标 (1, 2, 3) · 维度 the_nether · 主手空手或没读到');
+  });
+});
+
+/** 造一行推送结果（只给关心的字段，其余填合法默认值） */
+function delivery(overrides: Partial<ProblemFeedbackDelivery>): ProblemFeedbackDelivery {
+  return {
+    channel: 'maigo_group',
+    success: true,
+    error: '',
+    issue_url: '',
+    created_at_ms: 1_706_745_600_000,
+    ...overrides,
+  };
+}
+
+describe('问题反馈推送渠道标签', () => {
+  it('maigo_group 显示为「开发群」、github_issue 显示为「GitHub issue」', () => {
+    expect(deliveryChannelLabel('maigo_group')).toBe('开发群');
+    expect(deliveryChannelLabel('github_issue')).toBe('GitHub issue');
+  });
+});
+
+describe('开发群行状态', () => {
+  it('没有结果行 → 「没推过」带重发按钮', () => {
+    const view = maigoGroupDeliveryView(undefined);
+    expect(view.text).toBe('没推过');
+    expect(view.action).toBe('redeliver');
+    expect(view.isError).toBe(false);
+    expect(view.timeText).toBe('');
+  });
+
+  it('最新一次推成 → 「已推送到开发群 · 时刻」，无按钮', () => {
+    const view = maigoGroupDeliveryView(delivery({ success: true }));
+    expect(view.text).toBe('已推送到开发群');
+    expect(view.timeText).toContain('2024');
+    expect(view.action).toBe('none');
+    expect(view.isError).toBe(false);
+  });
+
+  it('最新一次没推成 → 「没推成：原因 · 时刻」，带重发按钮，错误色', () => {
+    const view = maigoGroupDeliveryView(delivery({ success: false, error: '频道没配上' }));
+    expect(view.text).toBe('没推成：频道没配上');
+    expect(view.action).toBe('redeliver');
+    expect(view.isError).toBe(true);
+    expect(view.timeText).not.toBe('');
+  });
+
+  it('失败但原因没记下 → 显示兜底文案', () => {
+    const view = maigoGroupDeliveryView(delivery({ success: false, error: '' }));
+    expect(view.text).toBe('没推成：原因没记下');
+  });
+});
+
+describe('GitHub issue 行状态', () => {
+  it('没有结果行 → 「还没起草」带起草按钮', () => {
+    const view = githubIssueDeliveryView(undefined);
+    expect(view.text).toBe('还没起草');
+    expect(view.action).toBe('draft');
+  });
+
+  it('最新一次没创建成 → 「没创建成功：原因」带起草按钮，错误色', () => {
+    const view = githubIssueDeliveryView(
+      delivery({ channel: 'github_issue', success: false, error: 'gh 没装' }),
+    );
+    expect(view.text).toBe('没创建成功：gh 没装');
+    expect(view.action).toBe('draft');
+    expect(view.isError).toBe(true);
+  });
+
+  it('最新一次推成 → 无文案，给 issue 地址做链接，无按钮', () => {
+    const view = githubIssueDeliveryView(
+      delivery({ channel: 'github_issue', success: true, issue_url: 'https://github.com/o/r/issues/1' }),
+    );
+    expect(view.text).toBe('');
+    expect(view.issueUrl).toBe('https://github.com/o/r/issues/1');
+    expect(view.action).toBe('none');
+  });
+});
+
+describe('每渠道最新结果', () => {
+  it('按发生先后取每个渠道的最后一行', () => {
+    const latest = latestDeliveryByChannel([
+      delivery({ channel: 'maigo_group', success: false, error: '第一次没推成' }),
+      delivery({ channel: 'github_issue', success: true, issue_url: 'https://x/1' }),
+      delivery({ channel: 'maigo_group', success: true }),
+    ]);
+    expect(latest.maigo_group?.success).toBe(true);
+    expect(latest.github_issue?.issue_url).toBe('https://x/1');
   });
 });

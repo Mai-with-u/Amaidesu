@@ -15,6 +15,9 @@
  *   系统故障，但运营者可能不在屏幕前，需要保留到手动关闭；一场只有几条，
  *   每条都是独立反馈，不走 core.error 的去重限流；点击通知跳到问题反馈页
  *   选中那条记录（跳转动作经入参注入，见 useSystemNotifications 的 options）
+ * - game.problem_feedback.delivery_finished（问题反馈推送结果）——只在没推成
+ *   时弹 error（正文含渠道名与原因，点击跳到那条记录）；推成不打扰（结果在
+ *   问题反馈页的推送结果块里看）
  * 连接与重连完全交给 websocket store（不自绘重连循环）；本组合式只做
  * 消息过滤、节流与弹窗。
  *
@@ -38,8 +41,9 @@ import { formatElapsedMs, truncateText } from '@/utils/format';
 import { ElNotification } from 'element-plus';
 import { useWebSocketStore } from '@/stores';
 import { ledgerApi } from '@/api';
+import { deliveryChannelLabel } from '@/components/problem-feedback/problemFeedbackDisplay';
 import { EVENT } from '@/types/events';
-import type { BackgroundTask, ProblemFeedbackRecorded } from '@/types/events';
+import type { BackgroundTask, ProblemFeedbackDeliveryFinished, ProblemFeedbackRecorded } from '@/types/events';
 import type { WebSocketMessage } from '@/types';
 
 /** 相同正文去重窗口（毫秒） */
@@ -188,6 +192,21 @@ export function useSystemNotifications(
         // 点击跳到问题反馈页选中这条记录；回调未注入（如测试环境）时不绑点击
         openProblemFeedback ? () => openProblemFeedback(payload.feedback_id) : undefined,
       );
+    }
+
+    if (msg.type === EVENT.problemFeedbackDeliveryFinished) {
+      const payload = msg.data as unknown as ProblemFeedbackDeliveryFinished;
+      // 只报忧不报喜：推成不弹（结果在问题反馈页的推送结果块里看），没推成
+      // 才弹 error；同样不走去重限流，失败都要送到运营者眼前
+      if (!payload.success) {
+        const reason = payload.error || '原因没记下';
+        notify(
+          'error',
+          '问题反馈推送没成',
+          `${deliveryChannelLabel(payload.channel)}：${reason}`,
+          openProblemFeedback ? () => openProblemFeedback(payload.feedback_id) : undefined,
+        );
+      }
     }
   }
 

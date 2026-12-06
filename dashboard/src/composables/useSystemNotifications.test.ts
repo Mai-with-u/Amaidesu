@@ -408,4 +408,68 @@ describe('useSystemNotifications', () => {
     scope.stop();
     expect(unsubscribed).toHaveLength(1);
   });
+
+  it('问题反馈推送没成 → error 通知，正文含渠道名与原因，点击跳那条记录', () => {
+    const openProblemFeedback = vi.fn();
+    const { feed } = mountComposable({ openProblemFeedback });
+    feed(
+      event('game.problem_feedback.delivery_finished', {
+        live_session_id: 58,
+        feedback_id: 7,
+        channel: 'maigo_group',
+        success: false,
+        error: '开发群机器人没连上',
+        issue_url: '',
+        timestamp_ms: 1_706_745_600_000,
+      }),
+    );
+    expect(notifyMock).toHaveBeenCalledTimes(1);
+    const call = notifyMock.mock.calls[0]?.[0] as {
+      title: string;
+      message: string;
+      type: string;
+      duration: number;
+      onClick?: () => void;
+    };
+    expect(call.type).toBe('error');
+    expect(call.title).toBe('问题反馈推送没成');
+    expect(call.message).toContain('开发群');
+    expect(call.message).toContain('开发群机器人没连上');
+    call.onClick?.();
+    expect(openProblemFeedback).toHaveBeenCalledWith(7);
+  });
+
+  it('问题反馈推送没成（GitHub 渠道）→ 正文含「GitHub issue」渠道名', () => {
+    const { feed } = mountComposable();
+    feed(
+      event('game.problem_feedback.delivery_finished', {
+        live_session_id: 58,
+        feedback_id: 7,
+        channel: 'github_issue',
+        success: false,
+        error: 'gh 没装',
+        issue_url: '',
+        timestamp_ms: 1_706_745_600_000,
+      }),
+    );
+    const call = notifyMock.mock.calls[0]?.[0] as { message: string };
+    expect(call.message).toContain('GitHub issue');
+    expect(call.message).toContain('gh 没装');
+  });
+
+  it('问题反馈推送推成 → 不弹通知', () => {
+    const { feed } = mountComposable();
+    feed(
+      event('game.problem_feedback.delivery_finished', {
+        live_session_id: 58,
+        feedback_id: 7,
+        channel: 'maigo_group',
+        success: true,
+        error: '',
+        issue_url: '',
+        timestamp_ms: 1_706_745_600_000,
+      }),
+    );
+    expect(notifyMock).not.toHaveBeenCalled();
+  });
 });

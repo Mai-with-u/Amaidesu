@@ -105,3 +105,33 @@ export type ProblemFeedbackEvidence =
 export interface ProblemFeedbackDetailResponse extends ProblemFeedbackSummary {
   evidence: ProblemFeedbackEvidence[];
 }
+
+/**
+ * 问题反馈推送（把一条问题反馈发到开发群 / 开成 GitHub issue）的类型。
+ * 一次推送记一行结果；渠道标识与后端结果表、事件载荷一致。
+ */
+export type ProblemFeedbackDeliveryChannel = 'maigo_group' | 'github_issue';
+
+/** 一次推送的结果行（与事件 problemFeedbackDeliveryFinished 的载荷同源） */
+export interface ProblemFeedbackDelivery {
+  channel: ProblemFeedbackDeliveryChannel;
+  /** 推成与否 */
+  success: boolean;
+  /** 没推成的原因；推成为空串 */
+  error: string;
+  /** GitHub 渠道推成时开出的 issue 地址；其余为空串 */
+  issue_url: string;
+  /** 这次推送的时刻（Unix 毫秒） */
+  created_at_ms: number;
+}
+
+/** 某条记录的推送结果列表（GET /{id}/deliveries；按发生先后排列） */
+export interface ProblemFeedbackDeliveryListResponse {
+  items: ProblemFeedbackDelivery[];
+}
+
+/** 每渠道最新一次结果：记录编号 → 渠道名 → 结果行（没推过的渠道缺省） */
+export type ProblemFeedbackDeliveryLatestMap = Record<
+  number,
+  Partial<Record<ProblemFeedbackDeliveryChannel, ProblemFeedbackDelivery>>
+>;

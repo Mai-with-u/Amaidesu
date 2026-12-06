@@ -111,7 +111,7 @@ const router = createRouter({
       component: () => import('@/views/LLMHistory.vue'),
     },
     {
-      // 问题反馈（游戏 Agent 自己记下的问题记录，只读；?session= 按场次筛、
+      // 问题反馈（游戏 Agent 自己记下的问题记录与推送结果；?session= 按场次筛、
       // ?selected= 直接选中一条，复盘页卡片与右上角通知跳进来用）
       path: '/problem-feedback',
       name: 'problem-feedback',

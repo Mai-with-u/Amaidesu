@@ -9,6 +9,8 @@
 import type {
   EnvironmentEvidence,
   GoalPurposeEvidence,
+  ProblemFeedbackDelivery,
+  ProblemFeedbackDeliveryChannel,
   ProblemFeedbackEvidence,
   ProblemFeedbackKind,
   SelfStateEvidence,
@@ -17,6 +19,7 @@ import type {
   ToolReceiptEvidence,
   UnknownEvidence,
 } from '@/types/problemFeedback';
+import { formatDateTime } from '@/utils/format';
 
 /** 前端认识的证据种类（与后端证据模型判别值一致；之外的一律兜底显示） */
 const KNOWN_EVIDENCE_TYPES = [
@@ -172,4 +175,84 @@ export function goalPurposeLine(item: GoalPurposeEvidence): string {
 export function selfStateLine(item: SelfStateEvidence): string {
   const held = item.held_item ? `主手 ${item.held_item}` : '主手空手或没读到';
   return `坐标 (${item.x}, ${item.y}, ${item.z}) · 维度 ${item.dimension} · ${held}`;
+}
+
+/** 问题反馈推送渠道 → 页面文案（R8：渠道名写死这两个） */
+export const DELIVERY_CHANNEL_LABELS: Record<ProblemFeedbackDeliveryChannel, string> = {
+  maigo_group: '开发群',
+  github_issue: 'GitHub issue',
+};
+
+export function deliveryChannelLabel(channel: ProblemFeedbackDeliveryChannel): string {
+  return DELIVERY_CHANNEL_LABELS[channel] ?? channel;
+}
+
+/** 推送结果块一行的渲染形态（纯函数产出，页面照着渲染） */
+export interface DeliveryRowView {
+  /** 状态文案；成功链接态为空串（该态渲染链接不渲染文案） */
+  text: string;
+  /** 文案是否按错误色显示 */
+  isError: boolean;
+  /** 需要的操作按钮：无 / 重发（开发群）/ 起草 issue（GitHub） */
+  action: 'none' | 'redeliver' | 'draft';
+  /** 成功时 GitHub issue 的地址（新标签打开）；其余空串 */
+  issueUrl: string;
+  /** 时刻文案；没有结果行为空串 */
+  timeText: string;
+}
+
+/** 开发群行的状态：没推过 / 最新一次推成 / 最新一次没推成（附录 B 状态表） */
+export function maigoGroupDeliveryView(
+  latest: ProblemFeedbackDelivery | undefined,
+): DeliveryRowView {
+  if (!latest) {
+    return { text: '没推过', isError: false, action: 'redeliver', issueUrl: '', timeText: '' };
+  }
+  const timeText = formatDateTime(latest.created_at_ms);
+  if (latest.success) {
+    return {
+      text: '已推送到开发群',
+      isError: false,
+      action: 'none',
+      issueUrl: '',
+      timeText,
+    };
+  }
+  return {
+    text: `没推成：${latest.error || '原因没记下'}`,
+    isError: true,
+    action: 'redeliver',
+    issueUrl: '',
+    timeText,
+  };
+}
+
+/** GitHub issue 行的状态：还没起草 / 没创建成 / 已开出（附录 B 状态表） */
+export function githubIssueDeliveryView(
+  latest: ProblemFeedbackDelivery | undefined,
+): DeliveryRowView {
+  if (!latest) {
+    return { text: '还没起草', isError: false, action: 'draft', issueUrl: '', timeText: '' };
+  }
+  if (latest.success) {
+    return { text: '', isError: false, action: 'none', issueUrl: latest.issue_url, timeText: '' };
+  }
+  return {
+    text: `没创建成功：${latest.error || '原因没记下'}`,
+    isError: true,
+    action: 'draft',
+    issueUrl: '',
+    timeText: '',
+  };
+}
+
+/** 结果列表 → 每渠道最新一行（列表按发生先后排列时取每个渠道的最后一行） */
+export function latestDeliveryByChannel(
+  deliveries: ProblemFeedbackDelivery[],
+): Partial<Record<ProblemFeedbackDeliveryChannel, ProblemFeedbackDelivery>> {
+  const latest: Partial<Record<ProblemFeedbackDeliveryChannel, ProblemFeedbackDelivery>> = {};
+  for (const item of deliveries) {
+    latest[item.channel] = item;
+  }
+  return latest;
 }
