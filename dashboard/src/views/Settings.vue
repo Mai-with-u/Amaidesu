@@ -502,6 +502,9 @@ import {
   MODEL_PAGE_SECTIONS,
   PROVIDERS_KEY,
   PROFILES_CONTAINER_KEY,
+  buildModelEntityKey,
+  parseArrayItemKey,
+  parseModelEntityKey,
   profileName,
 } from '@/utils/modelConfig';
 
@@ -809,7 +812,6 @@ function modelTocEntries(): TocEntry[] {
   if (!section) return [];
   const entries: TocEntry[] = [];
   // 分区顺序与标题取分区清单常量（单一来源）；分区内的实体条目仍按 schema 序。
-  // 页面正文渲染目前还是旧序（提供商在语义检索前），待整页重写对齐。
   const fields = getSectionFields(section);
   for (const sec of MODEL_PAGE_SECTIONS) {
     const field = fields.find(f => f.key === sec.key);
@@ -1223,22 +1225,23 @@ async function triggerExpandTarget(key: string) {
  * 先读当前数组把下标换成名字，再映射到 @ 键。解析不出实体的返回 null（留在总览）。
  */
 function modelDetailKeyForField(key: string): string | null {
-  // @ 键本身就是详情实体键（深链/钉固直进），原样放行
-  if (key.startsWith(MODELS_KEY + '@') || key.startsWith(PROVIDERS_KEY + '@')) return key;
-  if (key.startsWith(PROFILES_CONTAINER_KEY + '.')) {
-    const top = key.slice(PROFILES_CONTAINER_KEY.length + 1).split('.')[0];
-    return top ? `${PROFILES_CONTAINER_KEY}.${top}` : null;
+  // 三类实体键按单一来源解析：@ 键原样放行，带字段后缀的用途键收回实体段
+  const parsed = parseModelEntityKey(key);
+  if (parsed) {
+    if (parsed.fieldPath !== '') return buildModelEntityKey(parsed.kind, parsed.name);
+    return key;
   }
+  // 实体键解析不覆盖语义检索键与数组下标合成键，这两类留在本函数处理
   if (key === EMBEDDING_KEY || key.startsWith(EMBEDDING_KEY + '.')) return EMBEDDING_KEY;
   for (const arrayKey of [MODELS_KEY, PROVIDERS_KEY]) {
-    const match = key.match(new RegExp(`^${arrayKey.replace(/\./g, '\\.')}\\.(\\d+)(\\.|$)`));
-    if (!match) continue;
+    const indexed = parseArrayItemKey(key, arrayKey);
+    if (!indexed) continue;
     const arr = getFieldValue(arrayKey);
     const item = Array.isArray(arr)
-      ? (arr[Number(match[1])] as Record<string, unknown> | undefined)
+      ? (arr[indexed.index] as Record<string, unknown> | undefined)
       : undefined;
     const name = String(item?.name ?? '');
-    return name ? `${arrayKey}@${name}` : null;
+    return name ? buildModelEntityKey(arrayKey === MODELS_KEY ? 'model' : 'provider', name) : null;
   }
   return null;
 }
