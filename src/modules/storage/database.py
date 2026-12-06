@@ -41,6 +41,7 @@ from src.modules.storage.repos import (
     EventRepo,
     GameCreatureRepo,
     GamePlayerRepo,
+    GameProblemFeedbackDeliveryRepo,
     GameProblemFeedbackRepo,
     GameWorkDocsRepo,
     LearnedSkillRepo,
@@ -149,6 +150,8 @@ class SQLiteDatabase:
         # 问题反馈截图是诊断产物：根目录由组合根传入（诊断落盘根下的 problem_feedback/），
         # 不进配置；None 表示本实例不装配截图存取
         self.game_problem_feedback = GameProblemFeedbackRepo(self._manager, snapshot_root=snapshot_root)
+        # 问题反馈推送结果（每次往开发群或 GitHub 推一条问题反馈追加一行，成与不成都记）
+        self.game_problem_feedback_delivery = GameProblemFeedbackDeliveryRepo(self._manager)
         # 游戏 Agent 自建技能卡（按游戏、作用域与存档持久化可复用操作流程）
         self.learned_skills = LearnedSkillRepo(self._manager)
         self.llm = LLMRepo(self._manager)

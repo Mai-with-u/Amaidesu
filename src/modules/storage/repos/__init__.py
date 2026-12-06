@@ -15,6 +15,7 @@ from src.modules.storage.repos.events import EventRepo
 from src.modules.storage.repos.game_creatures import GameCreatureRepo
 from src.modules.storage.repos.game_players import GamePlayerRepo
 from src.modules.storage.repos.game_problem_feedback import GameProblemFeedbackRepo
+from src.modules.storage.repos.game_problem_feedback_delivery import GameProblemFeedbackDeliveryRepo
 from src.modules.storage.repos.game_work_docs import GameWorkDocsRepo
 from src.modules.storage.repos.learned_skills import LearnedSkillRepo
 from src.modules.storage.repos.llm import LLMRepo
@@ -43,6 +44,7 @@ __all__ = [
     "EventRepo",
     "GameCreatureRepo",
     "GamePlayerRepo",
+    "GameProblemFeedbackDeliveryRepo",
     "GameProblemFeedbackRepo",
     "GameWorkDocsRepo",
     "LearnedSkillRepo",
