@@ -286,3 +286,53 @@ async def test_body_actions_trigger_their_registered_hotkeys(tmp_path: Path, fak
     await tracking.stop()
     with pytest.raises(ValueError, match="未知的身体动作"):
         create_vts_provider(config={"body_hotkeys": {"backflip": "Flip"}})
+
+
+async def test_body_expression_files_work_end_to_end_and_clean_up_on_exit(
+    tmp_path: Path, fake_clock: FakeClock
+) -> None:
+    socket = _socket(hotkeys=[])
+    socket.replies["ExpressionStateRequest"] = {
+        "expressions": [{"file": "前倾.exp3.json", "active": False}, {"file": "鱼出现.exp3.json", "active": False}]
+    }
+    socket.replies["ExpressionActivationRequest"] = {}
+    config = TrackingConfig(
+        blink_enabled=False,
+        gaze_enabled=False,
+        head_wander_enabled=False,
+        body_stance_settle_ms=1000,
+        body_stance_hold_ms=1000,
+        body_stance_return_ms=1000,
+    )
+    tracking = TrackingRuntime(config, clock=fake_clock.now_ms, rng=random.Random(0), run_loop=False)
+    await tracking.start()
+    provider = create_vts_provider(
+        config={"body_hotkeys": {"lean_in": "前倾.exp3.json", "cheer": "鱼出现.exp3.json"}},
+        tracking=tracking,
+        client_factory=_factory(tmp_path, socket_connector(socket)),
+    )
+    await provider.setup()
+    # 模型有对应的 .exp3.json 时，不依赖热键名也能挂进主播可点名手势目录
+    names = {e["name"] for e in tracking.action_catalog() if e["kind"] == "身体动作"}
+    assert names == {"举拳庆祝"}
+
+    # 情绪持续到站姿稳定门槛 -> 自动打开前倾.exp3.json
+    tracking.express("love", 0.9)
+    await tracking.tick_once()
+    fake_clock.tick(1200)
+    await tracking.tick_once()
+    # 点名手势 -> 打开鱼出现.exp3.json
+    assert await tracking.act("举拳庆祝") is True
+    await tracking.tick_once()
+    # cleanup 退出前 -> 自动关闭前倾与尚未到期的手势表情
+    await provider.cleanup()
+    await tracking.stop()
+
+    acts = [
+        (m["data"]["expressionFile"], m["data"]["active"])
+        for m in socket.sent
+        if m["messageType"] == "ExpressionActivationRequest"
+    ]
+    assert ("前倾.exp3.json", True) in acts
+    assert ("鱼出现.exp3.json", True) in acts
+    assert acts[-2:] == [("前倾.exp3.json", False), ("鱼出现.exp3.json", False)]

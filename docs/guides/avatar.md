@@ -44,7 +44,18 @@ VTS 的眼球左右输入与头部左右转输入方向相反（两者同为正�
 
 ### 四、身体动作与热键
 
-站姿、叠加动作、手势由面捕合成器统一调度；VTS 侧按 `body_hotkeys` 登记的热键触发，**默认不登记**——想用身体动作，先在 VTS 里给动作文件绑好热键，再在 `[platform.vts]` 的 `body_hotkeys` 登记"动作名 = 热键"。
+站姿、叠加动作、手势由面捕合成器统一调度；VTS 侧在 `[platform.vts.body_hotkeys]` 登记，**默认不登记**，支持两种写法：
+
+```toml
+[platform.vts.body_hotkeys]
+lean_in = "LeanForward.exp3.json"    # 以 .exp3.json 结尾：模型的表情文件（不依赖热键名）
+hands_front = "HandsFront.exp3.json"
+cheer = "Cheer.exp3.json"
+wave = "Wave"                        # 其余是 VTS 热键名：适合 .motion3.json 动画
+```
+
+- **表情文件型**（`.exp3.json` 结尾）：适合把姿势、手部动作做成表情开关的 Live2D 模型。站姿互斥切换，回到普通站姿或断开时自动关掉上一个文件；手势与叠加动作开启片刻后自动关闭；当前模型缺这个文件时启动日志里点名并跳过。
+- **热键型**（其余字符串）：适合用 `.motion3.json` 做成动画的模型——在 VTS 里给站姿绑“换待机动画”的热键、给手势绑“播动画”的热键，再按热键名登记。
 
 ### 五、风格化标记（漫符）
 

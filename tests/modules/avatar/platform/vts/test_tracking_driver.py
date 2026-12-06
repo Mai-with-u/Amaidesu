@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from src.modules.avatar.platform.vts.tracking_driver import OVERRIDE_HOLD_MS, VBRIDGER_INPUTS, VtsTrackingDriver
+from src.modules.avatar.platform.vts.tracking_driver import (
+    BODY_EXPRESSION_HOLD_MS,
+    OVERRIDE_HOLD_MS,
+    VBRIDGER_INPUTS,
+    VtsTrackingDriver,
+)
+from src.modules.avatar.tracking.body import GESTURE, STANCE, BodyCue
 from src.modules.avatar.tracking.channels import BODY_YAW, BODY_Z, GAZE_X, GAZE_Y, HEAD_YAW, expand, rest_frame
 from tests.helpers import FakeClock
 from tests.modules.avatar.platform.vts.fakes import RecordingVtsClient
@@ -177,3 +183,92 @@ async def test_reconnect_realigns_expression_file_state(fake_clock: FakeClock) -
     driver.set_active(True)  # 断线期间 VTS 那边的状态不可知：重连后按目标状态再发一次
     await driver.apply({**rest_frame(), "marker_tears": 1.0})
     assert _activations(client) == [("EyesCry.exp3.json", True), ("EyesCry.exp3.json", True)]
+
+
+def _body_exp_driver(client: RecordingVtsClient, clock: FakeClock) -> VtsTrackingDriver:
+    driver = VtsTrackingDriver(
+        client,
+        eye_open_rest=0.62,
+        mouth_smile_neutral=0.65,
+        brow_neutral=0.6,
+        body_hotkeys={
+            "lean_in": "前倾.exp3.json",
+            "fists_front": "前倾.exp3.json",
+            "hands_front": "动作-1.exp3.json",
+            "cheer": "鱼出现.exp3.json",
+        },
+        clock=clock.now_ms,
+    )
+    driver.set_available_expressions(["前倾.exp3.json", "动作-1.exp3.json", "鱼出现.exp3.json"])
+    driver.set_active(True)
+    return driver
+
+
+async def test_expression_file_stances_switch_exclusively_and_clear_on_unmapped(fake_clock: FakeClock) -> None:
+    client = RecordingVtsClient()
+    driver = _body_exp_driver(client, fake_clock)
+    # 首帧对齐先关掉模型上可能残留的已登记身体表情
+    await driver.apply(rest_frame())
+    assert _activations(client) == [
+        ("前倾.exp3.json", False),
+        ("动作-1.exp3.json", False),
+        ("鱼出现.exp3.json", False),
+    ]
+    client.sent.clear()
+
+    # 切入前倾 -> 换到共用同一文件的双拳站姿（不重复闪烁）-> 切到动作-1（先关前倾再开动作-1）-> 回到未登记的普通站姿（关掉动作-1）
+    assert driver.body_supports(BodyCue(STANCE, "standing")) is True
+    await driver.perform_body(BodyCue(STANCE, "lean_in"))
+    await driver.perform_body(BodyCue(STANCE, "fists_front"))
+    await driver.perform_body(BodyCue(STANCE, "hands_front"))
+    await driver.perform_body(BodyCue(STANCE, "standing"))
+    await driver.perform_body(BodyCue(STANCE, "slouch"))
+    assert _activations(client) == [
+        ("前倾.exp3.json", True),
+        ("前倾.exp3.json", False),
+        ("动作-1.exp3.json", True),
+        ("动作-1.exp3.json", False),
+    ]
+
+
+async def test_expression_file_gesture_auto_releases_and_respects_reset(fake_clock: FakeClock) -> None:
+    client = RecordingVtsClient()
+    driver = _body_exp_driver(client, fake_clock)
+    await driver.apply(rest_frame())
+    client.sent.clear()
+
+    assert driver.body_supports(BodyCue(GESTURE, "cheer")) is True
+    await driver.perform_body(BodyCue(GESTURE, "cheer"))
+    fake_clock.tick(BODY_EXPRESSION_HOLD_MS - 1)
+    await driver.apply(rest_frame())
+    assert _activations(client) == [("鱼出现.exp3.json", True)]
+
+    fake_clock.tick(1)
+    await driver.apply(rest_frame())
+    assert _activations(client) == [("鱼出现.exp3.json", True), ("鱼出现.exp3.json", False)]
+
+    # 未到期时断开归位（reset_body）应立即把站姿与临时手势一并关闭
+    client.sent.clear()
+    await driver.perform_body(BodyCue(STANCE, "lean_in"))
+    await driver.perform_body(BodyCue(GESTURE, "cheer"))
+    await driver.reset_body()
+    assert _activations(client) == [
+        ("前倾.exp3.json", True),
+        ("鱼出现.exp3.json", True),
+        ("前倾.exp3.json", False),
+        ("鱼出现.exp3.json", False),
+    ]
+
+
+async def test_missing_body_expression_files_are_reported_and_skipped(fake_clock: FakeClock) -> None:
+    client = RecordingVtsClient()
+    driver = _body_exp_driver(client, fake_clock)
+    driver.set_available_expressions(["前倾.exp3.json"])
+    assert driver.missing_body_files() == {"hands_front": "动作-1.exp3.json", "cheer": "鱼出现.exp3.json"}
+    assert driver.body_supports(BodyCue(GESTURE, "cheer")) is False
+    assert driver.body_supports(BodyCue(STANCE, "lean_in")) is True
+
+    await driver.perform_body(BodyCue(STANCE, "lean_in"))
+    await driver.perform_body(BodyCue(STANCE, "hands_front"))  # 缺失文件：应关掉前倾但不发缺失文件
+    await driver.perform_body(BodyCue(GESTURE, "cheer"))
+    assert _activations(client) == [("前倾.exp3.json", True), ("前倾.exp3.json", False)]

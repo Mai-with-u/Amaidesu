@@ -127,10 +127,12 @@ class VTSProvider(ConnectionToolProvider):
         )
 
         body_hotkeys: Dict[str, str] = Field(
-            title="身体动作对应的热键",
+            title="身体动作映射（热键或表情文件）",
             default_factory=dict,
             description=(
-                '身体动作名 → 本模型上的热键名：站姿绑"换待机动画"的热键，叠加动作和手势绑"播动画"的热键；'
+                "身体动作名 → 本模型上的表情文件或热键名：以 .exp3.json 结尾的是模型的表情文件"
+                "（站姿互斥开关、回到普通站姿自动关闭；叠加动作和手势开启片刻后自动关闭，不需要热键名）；"
+                '其余按 VTS 热键名触发（站姿绑"换待机动画"热键，叠加动作和手势绑"播动画"热键）；'
                 "没登记的身体动作在 VTS 上跳过。动作名：站姿 "
                 + "、".join(f"{name}（{label}）" for name, label in STANCES.items())
                 + "；叠加动作 "
@@ -144,7 +146,7 @@ class VTSProvider(ConnectionToolProvider):
         @field_validator("body_hotkeys")
         @classmethod
         def _known_body(cls, value: Dict[str, str]) -> Dict[str, str]:
-            return check_action_map(value, what="热键名")
+            return check_action_map(value, what="热键名或表情文件名")
 
         @field_validator("markers")
         @classmethod
@@ -420,6 +422,9 @@ class VTSProvider(ConnectionToolProvider):
             missing = self._driver.missing_marker_files()
             if missing:
                 self.logger.warning(f"当前模型没有这些风格化标记登记的表情文件，已跳过: {missing}")
+            missing_body = self._driver.missing_body_files()
+            if missing_body:
+                self.logger.warning(f"当前模型没有这些身体动作登记的表情文件，已跳过: {missing_body}")
         except Exception as e:
             self.logger.warning(f"拉取模型表情文件清单失败，风格化标记按登记照发: {e}")
             self._driver.set_available_expressions(None)
@@ -507,11 +512,13 @@ class VTSProvider(ConnectionToolProvider):
             return False
 
     async def _send_rest_pose(self) -> None:
-        """断开前发一帧静止姿态：VTS 停止注入后会一直保持最后的值（实测 10 秒不回落）。"""
-        if self._tracking is None or not self._driver.ready():
+        """断开前发一帧静止姿态并归位身体表情：VTS 停止注入后会一直保持最后的值（实测 10 秒不回落）。"""
+        if not self._driver.ready():
             return
         try:
-            await self._driver.apply(self._tracking.rest_frame())
+            if self._tracking is not None:
+                await self._driver.apply(self._tracking.rest_frame())
+            await self._driver.reset_body()
         except Exception as e:
             self.logger.debug(f"断开前发送静止姿态失败（已忽略）: {e}")
 
