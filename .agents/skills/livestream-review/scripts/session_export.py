@@ -11,7 +11,7 @@
 产出目录（默认 .omo/livestream-analysis/tmp/s<场次号>）：
 
 - summary.md             数据范围、运行锚点线索、固定指标、基础设施表、她当场记的问题反馈、覆盖缺口
-- problem_feedback.md    她当场记的问题反馈（每条附程序采集的证据；本场没有记录时不出这个文件）
+- problem_feedback.md    她当场记的问题反馈（每条附程序采集的证据与推送结果；本场没有记录时不出这个文件）
 - timeline.txt           合并时间线素材（发言、解说、目标终态、里程碑、游戏公屏、身体事件、房间消息）
 - speech_commentary.txt  发言与解说逐条对照，发言带出声时刻
 - goals.txt              目标清单：受理与终态时刻、结果摘要、终态后有没有紧接的解说
@@ -326,6 +326,46 @@ def _load_problem_feedback(db_path: Path, session_id: int) -> list[dict[str, Any
                 "created_at_ms": int(row[5] or 0),
             }
         )
+    records = _attach_deliveries(records, db_path)
+    return records
+
+
+def _attach_deliveries(records: list[dict[str, Any]], db_path: Path) -> list[dict[str, Any]]:
+    """把每条问题反馈的推送结果（game_problem_feedback_delivery 行）挂到记录 dict 的 "deliveries" 键。
+
+    同一记录同一渠道可以推多次，这里按时刻正序整表带出，展示段自己取每渠道最新一行。
+    老的库文件里可能还没有这张表——查询出错按"没有推送结果"处理，只记一句提示。
+    """
+    if not records:
+        return records
+    conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    try:
+        try:
+            id_list = ",".join("?" * len(records))
+            rows = conn.execute(
+                f"SELECT feedback_id, channel, success, error, issue_url, created_at_ms "
+                f"FROM game_problem_feedback_delivery WHERE feedback_id IN ({id_list}) "
+                f"ORDER BY created_at_ms, id",
+                [record["id"] for record in records],
+            ).fetchall()
+        except sqlite3.OperationalError as exc:
+            print(f"提示：库里查不到 game_problem_feedback_delivery 表（{exc}），本场按没有推送结果处理")
+            rows = []
+    finally:
+        conn.close()
+    by_feedback: dict[int, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_feedback.setdefault(int(row[0]), []).append(
+            {
+                "channel": str(row[1]),
+                "success": bool(row[2]),
+                "error": str(row[3]),
+                "issue_url": str(row[4]),
+                "created_at_ms": int(row[5] or 0),
+            }
+        )
+    for record in records:
+        record["deliveries"] = by_feedback.get(int(record["id"]), [])
     return records
 
 
@@ -988,7 +1028,39 @@ def _write_problem_feedback(out: Path, records: list[dict[str, Any]]) -> None:
         lines.append("")
         lines.extend(_problem_feedback_evidence_section(record))
         lines.append("")
+        delivery_lines = _problem_feedback_delivery_section(record)
+        if delivery_lines:
+            lines.append("### 推送")
+            lines.append("")
+            lines.extend(delivery_lines)
+            lines.append("")
     _write_lines(out, "problem_feedback.md", lines)
+
+
+_PROBLEM_FEEDBACK_CHANNEL_LABELS = {"maigo_group": "开发群", "github_issue": "GitHub issue"}
+
+
+def _problem_feedback_delivery_section(record: dict[str, Any]) -> list[str]:
+    """一条记录的推送展示段：每个渠道取最新一行（时刻大者优先，并列取编号大），没有推送行时整段不出现。
+
+    依赖 _attach_deliveries 已把行按 (created_at_ms, id) 正序挂好，这里后遍历到的覆盖先到的即最新行。
+    """
+    latest: dict[str, dict[str, Any]] = {}
+    for delivery in record.get("deliveries") or []:
+        channel = str(delivery.get("channel") or "")
+        latest[channel] = delivery
+    lines: list[str] = []
+    for channel, delivery in latest.items():
+        label = _PROBLEM_FEEDBACK_CHANNEL_LABELS.get(channel, channel)
+        at = _hhms(int(delivery.get("created_at_ms") or 0))
+        if bool(delivery.get("success")):
+            if channel == "github_issue":
+                lines.append(f"- {label}：推成 {delivery.get('issue_url') or '（未记录地址）'} · {at}")
+            else:
+                lines.append(f"- {label}：推成 · {at}")
+        else:
+            lines.append(f"- {label}：没推成：{delivery.get('error') or '（原因未记录）'} · {at}")
+    return lines
 
 
 def _summary_problem_feedback(records: list[dict[str, Any]]) -> list[str]:

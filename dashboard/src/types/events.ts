@@ -44,6 +44,8 @@ const EVENT = {
   gameMilestone: 'game.milestone',
   /** 游戏 Agent 的问题反馈记录事实：她把工具/能力层面的问题落库成功（完整证据按 feedbackId 查库） */
   problemFeedbackRecorded: 'game.problem_feedback.recorded',
+  /** 一次问题反馈推送（往开发群发消息，或开 GitHub issue）结束的事实，成与不成都发 */
+  problemFeedbackDeliveryFinished: 'game.problem_feedback.delivery_finished',
   gameChatReceived: 'game.chat.received',
 
   // —— 直通：任务 / Agent 交互 / TTS 播报态 ——
@@ -136,6 +138,23 @@ export interface ProblemFeedbackRecorded {
   intent: string;
   observed: string;
   has_snapshot: boolean;
+  timestamp_ms: number;
+}
+
+/** 一次问题反馈推送的结果事实载荷（game.problem_feedback.delivery_finished） */
+export interface ProblemFeedbackDeliveryFinished {
+  live_session_id: number;
+  /** 推的是哪条问题反馈（game_problem_feedback.id） */
+  feedback_id: number;
+  /** 问题反馈推送渠道 */
+  channel: 'maigo_group' | 'github_issue';
+  /** 推成与否 */
+  success: boolean;
+  /** 没推成的原因；推成为空串 */
+  error: string;
+  /** GitHub 渠道推成时开出的 issue 地址；其余为空串 */
+  issue_url: string;
+  /** 这次推送的时刻（Unix 毫秒）；与结果表该行的 created_at_ms 是同一个值 */
   timestamp_ms: number;
 }
 

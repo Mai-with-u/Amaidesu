@@ -97,6 +97,12 @@ class CoreEvents:
     # （三层名避开 game.* 单层通配）。
     GAME_PROBLEM_FEEDBACK_RECORDED = "game.problem_feedback.recorded"
 
+    # 一次问题反馈推送结束的事实（往开发群发消息或开 GitHub issue）：成与不成都发。
+    # 发布者：问题反馈推送部件（写完结果行后发布，行编号按 feedback_id 关联结果表）。
+    # 只推给管理后台（没推成时弹右上角通知，问题反馈页显示推送结果）——不唤醒主播决策、
+    # 不落 game_events（三层名避开 game.* 单层通配）。
+    GAME_PROBLEM_FEEDBACK_DELIVERY_FINISHED = "game.problem_feedback.delivery_finished"
+
     # ========== 流程单（Rundown）子系统事件 ==========
     # 唯一发布者：``RundownState`` 变更边界。``rundown.changed`` 涵盖
     # load / goto / next（含 finish）/ pause / resume 五种状态变更；

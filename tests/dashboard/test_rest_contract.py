@@ -749,6 +749,28 @@ REST_CONTRACT: list[tuple[str, type[BaseModel], tuple[str, ...]]] = [
         ),
     ),
     (
+        "problemFeedbackApi.listDeliveries → GET /problem-feedback/{feedbackId}/deliveries",
+        problem_feedback_schemas.ProblemFeedbackDeliveryListResponse,
+        (
+            "items.id",
+            "items.feedback_id",
+            "items.channel",
+            "items.success",
+            "items.error",
+            "items.issue_url",
+            "items.created_at_ms",
+        ),
+    ),
+    (
+        "problemFeedbackApi.getIssueDraft → GET /problem-feedback/{feedbackId}/issue-draft",
+        problem_feedback_schemas.ProblemFeedbackIssueDraftResponse,
+        (
+            "repo",
+            "title",
+            "body",
+        ),
+    ),
+    (
         "logsApi.list → GET /logs",
         logs_schemas.LogQueryResponse,
         (

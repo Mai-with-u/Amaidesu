@@ -18,6 +18,7 @@ from typing import (
     Any,
     Awaitable,
     Callable,
+    Dict,
     List,
     Literal,
     Mapping,
@@ -37,6 +38,11 @@ logger = get_logger("ProblemFeedback")
 
 # 问题类型（与工具参数枚举、事件载荷 Literal 一致）
 VALID_KINDS: tuple[str, str] = ("blocked", "unexpected")
+# 问题反馈类型的中文标签：开发群消息与 issue 草稿共用同一叫法。
+PROBLEM_FEEDBACK_KIND_LABELS: Dict[str, str] = {
+    "blocked": "想做但做不成",
+    "unexpected": "表现不对劲",
+}
 # 她填的两项的长度上限（工具参数说明、服务校验、事件口径共用这两个数）
 INTENT_MAX_CHARS = 500
 OBSERVED_MAX_CHARS = 2000
@@ -413,6 +419,7 @@ __all__ = [
     "GOAL_PURPOSE_MAX",
     "INTENT_MAX_CHARS",
     "OBSERVED_MAX_CHARS",
+    "PROBLEM_FEEDBACK_KIND_LABELS",
     "RECENT_RECEIPTS_MAX",
     "VALID_KINDS",
     "EnvironmentEvidence",

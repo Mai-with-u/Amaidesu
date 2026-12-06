@@ -64,7 +64,7 @@ from __future__ import annotations
 from typing import List
 
 # 当前 Schema 版本——改动表结构时必须同步升级
-SCHEMA_VERSION: int = 55
+SCHEMA_VERSION: int = 56
 
 
 # =============================================================================
@@ -104,6 +104,7 @@ SCHEMA_VERSION: int = 55
 # - rundown_transitions     流程单变更事实行（append-only）
 # - talk_cards              话题卡（提问箱 / 往场趣事 / 二选一态度，杂谈冷场时的自备素材）
 # - game_problem_feedback   游戏问题反馈（游戏 Agent 遇到问题时自己记下的问题反馈记录，供人与复盘查看）
+# - game_problem_feedback_delivery 游戏问题反馈推送结果（每次问题反馈推送追加一行，成与不成都记）
 # - schema_migrations       版本管理
 # =============================================================================
 
@@ -167,6 +168,9 @@ def build_schema_sql() -> str:
         + "\n"
         # game_problem_feedback —— 游戏问题反馈（排在 live_sessions 之后：外键要引用它）
         + _GAME_PROBLEM_FEEDBACK_SQL
+        + "\n"
+        # game_problem_feedback_delivery —— 问题反馈推送结果（只追加；排在问题反馈表之后：外键要引用它）
+        + _GAME_PROBLEM_FEEDBACK_DELIVERY_SQL
         + "\n"
         # game_events —— 游戏里程碑
         + _GAME_EVENTS_SQL
@@ -250,6 +254,7 @@ def list_expected_tables() -> List[str]:
         "rundown_transitions",
         "talk_cards",
         "game_problem_feedback",
+        "game_problem_feedback_delivery",
         "game_events",
         "game_creatures",
         "game_work_docs",
@@ -735,6 +740,23 @@ CREATE TABLE IF NOT EXISTS game_problem_feedback (
     observed         TEXT NOT NULL,
     evidence         TEXT NOT NULL DEFAULT '[]',
     created_at_ms    INTEGER NOT NULL
+);
+""".strip()
+
+
+# 游戏问题反馈推送结果：每次把一条问题反馈推到外部渠道（开发群 / GitHub issue）追加一行，
+# 成与不成都记；error / issue_url 在没推成 / 非 GitHub 渠道时为空串。
+# 只追加、无更新无删除：同一记录同一渠道可以有多行，最新的那行是当前状态。
+# 不加索引、不加 CHECK、不加唯一约束：行数少且只在管理后台按记录编号查询。
+_GAME_PROBLEM_FEEDBACK_DELIVERY_SQL = """
+CREATE TABLE IF NOT EXISTS game_problem_feedback_delivery (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    feedback_id   INTEGER NOT NULL REFERENCES game_problem_feedback(id),
+    channel       TEXT NOT NULL,
+    success       INTEGER NOT NULL,
+    error         TEXT NOT NULL DEFAULT '',
+    issue_url     TEXT NOT NULL DEFAULT '',
+    created_at_ms INTEGER NOT NULL
 );
 """.strip()
 

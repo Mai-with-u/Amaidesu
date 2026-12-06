@@ -31,6 +31,12 @@ from src.modules.storage.models.events import (
 )
 from src.modules.storage.models.game_creatures import GameCreatureRecord
 from src.modules.storage.models.game_problem_feedback import GameProblemFeedbackRecord
+from src.modules.storage.models.game_problem_feedback_delivery import (
+    DELIVERY_CHANNEL_GITHUB_ISSUE,
+    DELIVERY_CHANNEL_MAIGO_GROUP,
+    DELIVERY_CHANNELS,
+    GameProblemFeedbackDeliveryRecord,
+)
 from src.modules.storage.models.game_work_docs import GameWorkDocRecord
 from src.modules.storage.models.learned_skills import LearnedSkillRecord, LearnedSkillScope
 from src.modules.storage.models.memory import (
@@ -90,6 +96,11 @@ __all__ = [
     "GameWorkDocRecord",
     # game_problem_feedback 域
     "GameProblemFeedbackRecord",
+    # game_problem_feedback_delivery 域
+    "DELIVERY_CHANNEL_GITHUB_ISSUE",
+    "DELIVERY_CHANNEL_MAIGO_GROUP",
+    "DELIVERY_CHANNELS",
+    "GameProblemFeedbackDeliveryRecord",
     # agent_learned_skills 域
     "LearnedSkillRecord",
     "LearnedSkillScope",

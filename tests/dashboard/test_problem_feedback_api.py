@@ -1,16 +1,19 @@
-"""问题反馈读接口 API（/api/v1/problem-feedback*）：列表筛选分页、详情与降级。
+"""问题反馈接口 API（/api/v1/problem-feedback*）：列表筛选分页、详情与降级、推送处理。
 
-用真实 SQLite 仓储（临时库），断言落库结果而不是替身调用记录。
+读接口用真实 SQLite 仓储（临时库），断言落库结果；推送接口用假推送服务，
+断言调用落到服务与错误码。
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List
+from types import SimpleNamespace
+from typing import Any, Dict, List, Optional
 
 import pytest
 
 from src.modules.storage.database import SQLiteDatabase
+from src.modules.storage.models.game_problem_feedback_delivery import GameProblemFeedbackDeliveryRecord
 
 
 @pytest.fixture
@@ -254,3 +257,195 @@ async def test_snapshot_endpoint_404_cases(api, database: SQLiteDatabase, feedba
     resp = await client.get(f"/api/v1/problem-feedback/{target}/snapshot")
     assert resp.status_code == 404
     assert resp.json()["detail"] == detail
+
+
+def test_dashboard_server_carries_problem_feedback_push_service() -> None:
+    """组合根冒烟：DashboardServer 能带问题反馈推送服务构造，组件属性按名可取。
+
+    ``server_component("problem_feedback_push_service")`` 就是按这个属性名读组件；
+    属性为 None（未注入）时相关端点按缺组件语义降级。
+    """
+    from src.modules.config.core_schemas import DashboardConfig
+    from src.modules.dashboard.server import DashboardServer
+
+    service = object()  # 只核对属性装配的存在性，不需要真实服务
+    server = DashboardServer(
+        event_bus=None,
+        config_service=None,  # type: ignore[arg-type]
+        dashboard_config=DashboardConfig(host="127.0.0.1", port=60214),
+        problem_feedback_push_service=service,
+    )
+    assert server.problem_feedback_push_service is service
+
+
+# -------------------- 问题反馈推送（deliveries / issue 草稿 / issue 创建与贴址） --------------------
+
+
+class FakePushService:
+    """假问题反馈推送服务：记录调用，按预设抛错；返回固定形态的结果行。"""
+
+    def __init__(self, *, issue_error: Optional[Exception] = None) -> None:
+        self.resend_calls: List[Dict[str, Any]] = []
+        self.issue_calls: List[Dict[str, Any]] = []
+        self.url_calls: List[Dict[str, Any]] = []
+        self._issue_error = issue_error
+
+    async def push_to_group(self, feedback_id: int, *, manual: bool = False) -> GameProblemFeedbackDeliveryRecord:
+        self.resend_calls.append({"feedback_id": feedback_id, "manual": manual})
+        return _delivery_row(feedback_id)
+
+    async def create_github_issue(
+        self, feedback_id: int, *, repo: str, title: str, body: str
+    ) -> GameProblemFeedbackDeliveryRecord:
+        self.issue_calls.append({"feedback_id": feedback_id, "repo": repo, "title": title, "body": body})
+        if self._issue_error is not None:
+            raise self._issue_error
+        return _delivery_row(feedback_id, success=True, issue_url="https://github.com/owner/repo/issues/3")
+
+    async def record_issue_url(self, feedback_id: int, *, issue_url: str) -> GameProblemFeedbackDeliveryRecord:
+        self.url_calls.append({"feedback_id": feedback_id, "issue_url": issue_url})
+        return _delivery_row(feedback_id, success=True, issue_url=issue_url)
+
+
+def _delivery_row(feedback_id: int, *, success: bool = False, issue_url: str = "") -> GameProblemFeedbackDeliveryRecord:
+    return GameProblemFeedbackDeliveryRecord(
+        id=1,
+        feedback_id=feedback_id,
+        channel="github_issue" if issue_url else "maigo_group",
+        success=success,
+        error="" if success else "没推成",
+        issue_url=issue_url,
+        created_at_ms=1_000,
+    )
+
+
+class FakePlayerRepo:
+    """假玩家名仓储：返回固定一位玩家（名字与别名）。"""
+
+    def __init__(self, names: List[SimpleNamespace]) -> None:
+        self._names = names
+
+    async def list_players(self, *, game: Optional[str] = None, limit: int = 200) -> List[SimpleNamespace]:
+        del game, limit
+        return self._names
+
+
+async def test_deliveries_list_shape_and_404(api, database: SQLiteDatabase) -> None:
+    client = await api(
+        problem_feedback_repo=database.game_problem_feedback,
+        problem_feedback_delivery_repo=database.game_problem_feedback_delivery,
+    )
+    ids, _session_11, _session_22 = await _seed(database)
+    target = ids[0]
+    await database.game_problem_feedback_delivery.create_delivery(
+        feedback_id=target, channel="maigo_group", success=True, error="", issue_url="", created_at_ms=100
+    )
+    await database.game_problem_feedback_delivery.create_delivery(
+        feedback_id=target,
+        channel="github_issue",
+        success=True,
+        error="",
+        issue_url="https://github.com/owner/repo/issues/2",
+        created_at_ms=200,
+    )
+
+    body = (await client.get(f"/api/v1/problem-feedback/{target}/deliveries")).json()
+    assert [item["id"] for item in body["items"]] == [1, 2]
+    assert [item["created_at_ms"] for item in body["items"]] == [100, 200]
+    assert body["items"][0]["channel"] == "maigo_group"
+    assert body["items"][1]["issue_url"] == "https://github.com/owner/repo/issues/2"
+
+    missing = await client.get("/api/v1/problem-feedback/9999/deliveries")
+    assert missing.status_code == 404
+    assert missing.json()["detail"] == "问题反馈不存在: #9999"
+
+
+async def test_resend_endpoint_calls_service_with_manual_and_503(api, database: SQLiteDatabase) -> None:
+    ids, _session_11, _session_22 = await _seed(database)
+    service = FakePushService()
+    client = await api(problem_feedback_repo=database.game_problem_feedback, problem_feedback_push_service=service)
+
+    resp = await client.post(f"/api/v1/problem-feedback/{ids[0]}/deliveries", json={"channel": "maigo_group"})
+    assert resp.status_code == 200
+    assert service.resend_calls == [{"feedback_id": ids[0], "manual": True}]
+    row = resp.json()
+    assert row["feedback_id"] == ids[0] and row["issue_url"] == "" and row["created_at_ms"] == 1_000
+
+    # 渠道值封闭：别的值 422
+    bad = await client.post(f"/api/v1/problem-feedback/{ids[0]}/deliveries", json={"channel": "github_issue"})
+    assert bad.status_code == 422
+
+
+async def test_resend_endpoint_503_when_service_missing(api, database: SQLiteDatabase) -> None:
+    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    resp = await client.post("/api/v1/problem-feedback/1/deliveries", json={"channel": "maigo_group"})
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "推送服务未就绪，问题反馈推送不可用"
+
+
+async def test_issue_draft_masks_player_names(api, database: SQLiteDatabase) -> None:
+    feedback_id = await database.game_problem_feedback.create_feedback(
+        game="minecraft",
+        source="minecraft",
+        kind="blocked",
+        intent="帮 Steve 造个房子",
+        observed="Steve 被河水挡住过不去",
+        created_at_ms=1_000,
+    )
+    players = [SimpleNamespace(name="Steve", aliases=["斯蒂夫"])]
+    client = await api(
+        problem_feedback_repo=database.game_problem_feedback,
+        game_player_repo=FakePlayerRepo(players),
+    )
+
+    resp = await client.get(f"/api/v1/problem-feedback/{feedback_id}/issue-draft")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["repo"] == ""
+    assert "Steve" not in body["title"] and "Steve" not in body["body"]
+    assert body["title"].startswith("[游戏Agent] ")
+    assert "某位玩家" in body["body"] and "帮 某位玩家 造个房子" in body["body"]
+
+
+async def test_issue_endpoint_422_and_success(api, database: SQLiteDatabase) -> None:
+    ids, _session_11, _session_22 = await _seed(database)
+    service = FakePushService(issue_error=ValueError("repo 必须是 owner/repo 形态，收到 'just-name'"))
+    client = await api(problem_feedback_repo=database.game_problem_feedback, problem_feedback_push_service=service)
+
+    bad = await client.post(
+        f"/api/v1/problem-feedback/{ids[0]}/issue", json={"repo": "just-name", "title": "标题", "body": "正文"}
+    )
+    assert bad.status_code == 422
+    assert "owner/repo" in bad.json()["detail"]
+
+    good_client = await api(
+        problem_feedback_repo=database.game_problem_feedback, problem_feedback_push_service=FakePushService()
+    )
+    good = await good_client.post(
+        f"/api/v1/problem-feedback/{ids[0]}/issue",
+        json={"repo": "owner/repo", "title": "标题", "body": "正文"},
+    )
+    assert good.status_code == 200
+    row = good.json()
+    assert row["channel"] == "github_issue" and row["success"] is True
+    assert row["issue_url"] == "https://github.com/owner/repo/issues/3"
+
+
+async def test_issue_url_endpoint_422_and_success(api, database: SQLiteDatabase) -> None:
+    ids, _session_11, _session_22 = await _seed(database)
+    service = FakePushService()
+    client = await api(problem_feedback_repo=database.game_problem_feedback, problem_feedback_push_service=service)
+
+    bad = await client.post(
+        f"/api/v1/problem-feedback/{ids[0]}/issue-url", json={"issue_url": "http://github.com/owner/repo/issues/1"}
+    )
+    assert bad.status_code == 422
+    assert service.url_calls == []
+
+    good = await client.post(
+        f"/api/v1/problem-feedback/{ids[0]}/issue-url",
+        json={"issue_url": "https://github.com/owner/repo/issues/12"},
+    )
+    assert good.status_code == 200
+    assert service.url_calls == [{"feedback_id": ids[0], "issue_url": "https://github.com/owner/repo/issues/12"}]
+    assert good.json()["issue_url"] == "https://github.com/owner/repo/issues/12"
