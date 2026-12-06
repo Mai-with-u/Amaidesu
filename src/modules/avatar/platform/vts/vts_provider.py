@@ -56,6 +56,11 @@ _TOKEN_PATH = Path("data/vts_token.txt")
 
 _EMOTIONS = frozenset(e.value for e in Emotion)
 
+# 不自动暴露进动作目录（avatar_act、调校页动作栏与预设动作清单）的 VTS 热键类型：
+# ToggleExpression 点一下永久开在脸上不会自动关闭，容易长期占死嘴部口型或污染后续表情；
+# RemoveAllExpressions 会一并清掉受管的漫符与站姿；需主动触发的 .exp3.json 统一走带 hold_ms 自动关闭的 expression_actions。
+_EXCLUDED_ACTION_HOTKEY_TYPES = frozenset({"ToggleExpression", "RemoveAllExpressions"})
+
 
 class VtsExpressionActionConfig(BaseConfig):
     """一条经 avatar_act 主动触发、到点自动关闭的 VTS 表情文件动作（玩梗 / 彩蛋用）。"""
@@ -383,11 +388,31 @@ class VTSProvider(ConnectionToolProvider):
         self.render_count += 1
         return tool_result_ok("vts_set_expression", True, {"emotion": emotion, "intensity": factor, "outcome": outcome})
 
-    async def list_preset_actions(self) -> ToolExecutionResult:
-        """列出可演预设目录（自定义彩蛋表情动作 + VTS 热键清单；未连接/未加载时为空列表）。
+    def _exposed_hotkeys(self) -> List[Dict[str, Any]]:
+        """返回可自动暴露为一次性动作的 VTS 热键（过滤无名热键与表情永久开关类热键）。"""
+        return [
+            hotkey
+            for hotkey in self.hotkey_matcher.hotkey_list
+            if str(hotkey.get("name") or "") and str(hotkey.get("type") or "") not in _EXCLUDED_ACTION_HOTKEY_TYPES
+        ]
 
-        贴纸/道具在 VTS 内绑成热键或登记为彩蛋表情后自然出现在目录中（``load_sticker``
-        的承载方式），不再单列工具。
+    def _resolve_exposed_hotkey_id(self, name: str) -> Optional[str]:
+        """在可暴露热键中按名解析 hotkeyID：精确匹配优先，前缀匹配兜底，避免误触被过滤的开关型热键。"""
+        exposed = self._exposed_hotkeys()
+        for hotkey in exposed:
+            if hotkey.get("name") == name:
+                return hotkey.get("hotkeyID")
+        for hotkey in exposed:
+            if str(hotkey.get("name") or "").startswith(name):
+                return hotkey.get("hotkeyID")
+        return None
+
+    async def list_preset_actions(self) -> ToolExecutionResult:
+        """列出可演预设目录（自定义彩蛋表情动作 + 可暴露的 VTS 热键；未连接/未加载时为空列表）。
+
+        表情永久开关热键（``ToggleExpression`` / ``RemoveAllExpressions``）不自动暴露，
+        防止误触发后长期卡死或顶死说话口型；需主动触发的 ``.exp3.json`` 走带自动关闭的
+        ``expression_actions``。贴纸/道具等非表情开关热键仍正常暴露。
         """
         actions: List[Dict[str, str]] = []
         seen: set[str] = set()
@@ -395,15 +420,15 @@ class VTSProvider(ConnectionToolProvider):
             for name in self._driver.available_expression_actions():
                 actions.append({"name": name, "type": "ExpressionAction"})
                 seen.add(name)
-        for hotkey in self.hotkey_matcher.hotkey_list:
+        for hotkey in self._exposed_hotkeys():
             name = str(hotkey.get("name", ""))
-            if name and name not in seen:
+            if name not in seen:
                 actions.append({"name": name, "type": str(hotkey.get("type", ""))})
                 seen.add(name)
         return tool_result_ok("vts_list_preset_actions", True, {"actions": actions})
 
     async def trigger_preset_action(self, action: str) -> ToolExecutionResult:
-        """触发一个预设动作（优先匹配登记的彩蛋表情动作，其次按名解析热键）；未知名返回目录。"""
+        """触发一个预设动作（优先匹配登记的彩蛋表情动作，其次按名解析可暴露热键）；未知名返回目录。"""
         action = action.strip()
         if action and action in self.typed_config.expression_actions:
             if action in self._driver.available_expression_actions():
@@ -411,7 +436,7 @@ class VTSProvider(ConnectionToolProvider):
                 return tool_result_ok("vts_trigger_preset_action", bool(success), {"action": action})
             catalog = [a["name"] for a in (await self.list_preset_actions()).structured_content["actions"]]
             return unknown_action_fail("vts_trigger_preset_action", action, catalog)
-        resolved = self.hotkey_matcher.find_by_name(action) if action else None
+        resolved = self._resolve_exposed_hotkey_id(action) if action else None
         if not resolved:
             catalog = [a["name"] for a in (await self.list_preset_actions()).structured_content["actions"]]
             return unknown_action_fail("vts_trigger_preset_action", action, catalog)
@@ -442,7 +467,7 @@ class VTSProvider(ConnectionToolProvider):
         return False
 
     def _clip_names(self) -> List[str]:
-        """登记给面捕合成器的片段目录：当前模型可用的彩蛋表情动作 + 有名字的 VTS 热键。"""
+        """登记给面捕合成器的片段目录：当前模型可用的彩蛋表情动作 + 可暴露的 VTS 热键。"""
         if not self._is_connected:
             return []
         names: List[str] = []
@@ -450,9 +475,9 @@ class VTSProvider(ConnectionToolProvider):
         for name in self._driver.available_expression_actions():
             names.append(name)
             seen.add(name)
-        for hotkey in self.hotkey_matcher.hotkey_list:
+        for hotkey in self._exposed_hotkeys():
             name = str(hotkey.get("name") or "")
-            if name and name not in seen:
+            if name not in seen:
                 names.append(name)
                 seen.add(name)
         return names
@@ -466,10 +491,13 @@ class VTSProvider(ConnectionToolProvider):
         }
 
     async def _trigger_clip(self, name: str) -> bool:
-        """面捕合成器按片段名转回来的触发请求：优先走彩蛋表情动作，其次按热键触发。"""
+        """面捕合成器按片段名转回来的触发请求：优先走彩蛋表情动作，其次按可暴露热键触发。"""
         if name in self.typed_config.expression_actions:
             return await self._driver.trigger_expression_action(name)
-        return await self.trigger_hotkey(name=name)
+        resolved = self._resolve_exposed_hotkey_id(name)
+        if not resolved:
+            return False
+        return await self.hotkey_matcher.trigger_hotkey(resolved)
 
     def get_stats(self) -> Dict[str, Any]:
         return {

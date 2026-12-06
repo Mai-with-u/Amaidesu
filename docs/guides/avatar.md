@@ -66,7 +66,7 @@ description = "少见整活彩蛋，玩梗时偶尔用"
 hold_ms = 6000
 ```
 
-这类动作会自动放进主播的 `avatar_act` 目录并带上说明，彼此互斥且到点自动关闭恢复，无需在 VTS 里手填热键名。
+这类动作会自动放进主播的 `avatar_act` 目录并带上说明，彼此互斥且到点自动关闭恢复，无需在 VTS 里手填热键名。模型自带的表情开关热键（`ToggleExpression` / `RemoveAllExpressions`）不会自动暴露到动作目录，避免触发后一直卡在脸上或占用说话口型；需要主动触发的 `.exp3.json` 统一登记在 `expression_actions` 中。
 
 ### 五、风格化标记（漫符）
 

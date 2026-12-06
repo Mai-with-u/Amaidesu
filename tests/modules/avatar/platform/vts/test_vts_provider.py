@@ -395,7 +395,14 @@ async def test_vts_setup_model_switch_and_disconnect_refresh_avatar_act_schema(
     tmp_path: Path, fake_clock: FakeClock
 ) -> None:
     def make_socket(expressions: List[Dict[str, Any]], model: str = "hiyori") -> FakeVtsSocket:
-        sock = _socket(model=model, hotkeys=[{"name": "开心", "hotkeyID": "u-happy", "type": "ToggleExpression"}])
+        sock = _socket(
+            model=model,
+            hotkeys=[
+                {"name": "挥手动画", "hotkeyID": "u-wave", "type": "TriggerAnimation"},
+                {"name": "开心", "hotkeyID": "u-happy", "type": "ToggleExpression"},
+                {"name": "重置表情", "hotkeyID": "u-clear", "type": "RemoveAllExpressions"},
+            ],
+        )
         sock.replies["ExpressionStateRequest"] = {"expressions": expressions}
         sock.replies["ExpressionActivationRequest"] = {}
         return sock
@@ -424,7 +431,7 @@ async def test_vts_setup_model_switch_and_disconnect_refresh_avatar_act_schema(
         return str(spec.parameters_schema["properties"]["action"]["description"])
 
     initial = act_desc()
-    assert "举拳庆祝" not in initial and "咧嘴大笑" not in initial and "开心" not in initial
+    assert "举拳庆祝" not in initial and "咧嘴大笑" not in initial and "挥手动画" not in initial
 
     provider = VTSProvider(
         config={
@@ -441,9 +448,10 @@ async def test_vts_setup_model_switch_and_disconnect_refresh_avatar_act_schema(
     )
     await provider.setup()
 
-    # 连接并挂入驱动/片段后，ToolRegistry 中的 avatar_act 说明自动刷新
+    # 连接并挂入驱动/片段后，ToolRegistry 中的 avatar_act 说明自动刷新；表情开关类热键被过滤不进目录
     connected = act_desc()
-    assert "举拳庆祝" in connected and "开心" in connected
+    assert "举拳庆祝" in connected and "挥手动画" in connected
+    assert "开心" not in connected and "重置表情" not in connected
     assert "咧嘴大笑（玩梗坏笑，偶尔用）" in connected
     assert "变身鱼缸（少见整活彩蛋）" in connected
 
@@ -457,10 +465,63 @@ async def test_vts_setup_model_switch_and_disconnect_refresh_avatar_act_schema(
     # 手动断开连接：VTS 侧彩蛋与热键从参数说明隐去；重新连上后再恢复
     await provider.disconnect()
     disconnected = act_desc()
-    assert "咧嘴大笑" not in disconnected and "开心" not in disconnected
+    assert "咧嘴大笑" not in disconnected and "挥手动画" not in disconnected
     assert await provider.connect() is True
     reconnected = act_desc()
-    assert "咧嘴大笑（玩梗坏笑，偶尔用）" in reconnected and "开心" in reconnected
+    assert "咧嘴大笑（玩梗坏笑，偶尔用）" in reconnected and "挥手动画" in reconnected
+    assert "开心" not in reconnected and "重置表情" not in reconnected
+
+    await provider.cleanup()
+    await tracking.stop()
+
+
+async def test_toggle_and_remove_expression_hotkeys_are_excluded_from_action_catalog(
+    tmp_path: Path, fake_clock: FakeClock
+) -> None:
+    socket = _socket(
+        hotkeys=[
+            {"name": "Wave", "hotkeyID": "u-wave", "type": "TriggerAnimation"},
+            {"name": "戴猫耳", "hotkeyID": "u-item", "type": "ToggleItemScene"},
+            {"name": "开心", "hotkeyID": "u-happy", "type": "ToggleExpression"},
+            {"name": "清空表情", "hotkeyID": "u-clear", "type": "RemoveAllExpressions"},
+        ]
+    )
+    socket.replies["ExpressionStateRequest"] = {"expressions": [{"file": "笑嘻嘻.exp3.json", "active": False}]}
+    socket.replies["ExpressionActivationRequest"] = {}
+
+    async def _connect(_url: str) -> FakeVtsSocket:
+        return socket
+
+    tracking = _tracking(fake_clock)
+    await tracking.start()
+    provider = VTSProvider(
+        config={
+            "expression_actions": {"咧嘴大笑": {"file": "笑嘻嘻.exp3.json", "description": "坏笑", "hold_ms": 3000}}
+        },
+        tracking=tracking,
+        client_factory=_factory(tmp_path, _connect),
+        clock=fake_clock.now_ms,
+    )
+    await provider.setup()
+
+    # 预设目录与面捕动作目录均排除永久表情开关热键，保留动画、道具热键与定时彩蛋
+    listed = await provider.list_preset_actions()
+    listed_names = [a["name"] for a in listed.structured_content["actions"]]
+    assert listed_names == ["咧嘴大笑", "Wave", "戴猫耳"]
+
+    catalog_names = [a["name"] for a in tracking.action_catalog()]
+    assert "咧嘴大笑" in catalog_names and "Wave" in catalog_names and "戴猫耳" in catalog_names
+    assert "开心" not in catalog_names and "清空表情" not in catalog_names
+
+    # 即使直接点名被过滤的开关型表情热键，预设动作与面捕动作入口也拒绝触发，避免锁死口型
+    blocked = await provider.trigger_preset_action("开心")
+    assert blocked.success is False
+    assert await tracking.act("开心") is None
+
+    # 允许触发一次性动画热键与显式登记的定时彩蛋；底层 trigger_hotkey 仍保留按名触发能力
+    assert (await provider.trigger_preset_action("Wave")).success is True
+    assert await tracking.act("咧嘴大笑") is True
+    assert await provider.trigger_hotkey(name="开心") is True
 
     await provider.cleanup()
     await tracking.stop()
