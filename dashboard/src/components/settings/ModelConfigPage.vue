@@ -872,7 +872,12 @@ type DetailTarget =
   | { kind: 'embedding' };
 
 const detailTarget = computed<DetailTarget | null>(() => {
-  const parsed = props.detailKey ? parseModelEntityKey(props.detailKey) : null;
+  // 语义检索是固定键容器，不在三类实体键解析的覆盖范围内，单独收进来
+  const key = props.detailKey;
+  if (key && (key === EMBEDDING_KEY || key.startsWith(EMBEDDING_KEY + '.'))) {
+    return { kind: 'embedding' };
+  }
+  const parsed = key ? parseModelEntityKey(key) : null;
   if (!parsed) return null;
   if (parsed.kind === 'profile') {
     // 带字段后缀的用途键指向字段而不是实体，不进详情

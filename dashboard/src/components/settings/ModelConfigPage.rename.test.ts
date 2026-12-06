@@ -15,7 +15,10 @@ import { ConfigFieldType, type ConfigFieldSchema } from '@/types/settings';
 import ModelConfigPage from './ModelConfigPage.vue';
 
 vi.mock('@/api', () => ({
-  llmApi: { getEmbeddingStatus: vi.fn().mockResolvedValue({ ready: false, text: '未启用' }) },
+  // 返回形状与真实 API 一致（axios 风格 { data }），否则组件把 undefined 塞进运行状态
+  llmApi: {
+    getEmbeddingStatus: vi.fn().mockResolvedValue({ data: { ready: false, text: '未启用' } }),
+  },
 }));
 
 vi.mock('@/utils/confirmAction', () => ({
@@ -133,6 +136,23 @@ const fields: ConfigFieldSchema[] = [
       },
     ],
   },
+  {
+    key: 'model.embedding',
+    label: '语义检索',
+    type: ConfigFieldType.OBJECT,
+    required: false,
+    sensitive: false,
+    children: [
+      {
+        key: 'model.embedding.enabled',
+        label: '启用语义检索',
+        type: ConfigFieldType.BOOLEAN,
+        default: false,
+        required: false,
+        sensitive: false,
+      },
+    ],
+  },
 ];
 
 /** 假配置存储：与页面真实存储同构（点分路径寻址、数组整值写回） */
@@ -176,7 +196,7 @@ function createStore() {
   return { store, getValue, updateValue };
 }
 
-function mountPage() {
+function mountPage(detailKey: string | null = null) {
   const { store, getValue, updateValue } = createStore();
   const wrapper = mount(ModelConfigPage, {
     props: {
@@ -186,7 +206,7 @@ function mountPage() {
       getOriginal: () => undefined,
       getChangeCount: () => 0,
       showAdvanced: false,
-      detailKey: null,
+      detailKey,
     },
     global: { plugins: [ElementPlus] },
   });
@@ -255,5 +275,20 @@ describe('模型注册表改名', () => {
     await wrapper.vm.$nextTick();
 
     expect(store.model.llm_models[1].name).toBe('new-model');
+  });
+});
+
+describe('语义检索详情', () => {
+  it('detailKey = model.embedding 渲染语义检索详情，不落"条目已不存在"占位', async () => {
+    // 真机缺陷：实体键解析只认 model/provider/profile 三类键，model.embedding
+    // 解析为 null 后详情目标为空，点目录"语义检索"进详情落进占位文案
+    const { wrapper } = mountPage('model.embedding');
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.find('.detail-missing').exists()).toBe(false);
+    expect(wrapper.find('.entity-detail').exists()).toBe(true);
+    // 运行状态标签与子字段组都在
+    expect(wrapper.find('.detail-embed-status').exists()).toBe(true);
+    expect(wrapper.find('.entity-detail .sub-field-group').exists()).toBe(true);
   });
 });

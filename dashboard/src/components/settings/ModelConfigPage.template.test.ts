@@ -242,7 +242,9 @@ describe('ModelConfigPage 提供商接入折叠', () => {
 
 describe('ModelConfigPage 结构性绑定', () => {
   it('实体键统一走 buildModelEntityKey / parseModelEntityKey，源码不再手工拼 @ 键', () => {
-    expect(pageSource).toContain('parseModelEntityKey(props.detailKey)');
+    expect(pageSource).toContain('parseModelEntityKey(key)');
+    // 语义检索是固定键容器，不在三类实体键解析范围内，detailTarget 单独收进来
+    expect(pageSource).toContain("key === EMBEDDING_KEY || key.startsWith(EMBEDDING_KEY + '.')");
     expect(pageSource).toContain("buildModelEntityKey('model', String(item.name))");
     expect(pageSource).toContain("buildModelEntityKey('provider', String(item.name))");
     // 手工模板字符串拼 @ 键的旧写法不残留
