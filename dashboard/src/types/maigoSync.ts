@@ -274,11 +274,27 @@ export interface MaigoCheckinDetailResponse extends MaigoContentPageBase {
   payload: Record<string, unknown>;
 }
 
+/** 留言板留言附带的素材（链接或图片；链接地址不参与展示，只取标题） */
+export interface MaigoReceivedMaterialItem {
+  kind: string;
+  url: string;
+  title: string;
+  material_id: number | null;
+  mime_type: string;
+}
+
 /** 一条直播期从 MaiGO 收到的内容留档（字段随 kind 不同；已知键之外原样透出） */
 export interface MaigoReceivedItem {
   kind: string;
   live_session_id: number;
   received_at_ms: number;
+  /** kind=board_message（留言板留言）专属字段；其余留档类型不带 */
+  message_id?: number;
+  summary?: string;
+  reaction?: string;
+  materials?: MaigoReceivedMaterialItem[];
+  source_branch?: string;
+  received_via?: string;
   [key: string]: unknown;
 }
 
@@ -336,7 +352,8 @@ export type SyncEntryKind =
   | 'checkin'
   | 'received_brief'
   | 'received_signal'
-  | 'received_topic';
+  | 'received_topic'
+  | 'received_board';
 
 /** 左列的内容源：场次（按时间）或存档级内容桶 */
 export interface SyncContentSource {

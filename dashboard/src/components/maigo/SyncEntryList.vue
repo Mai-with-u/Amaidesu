@@ -177,6 +177,10 @@ function timeLabel(entry: SyncEntry): string {
   background: var(--color-tool-bg);
   color: var(--color-tool);
 }
+.entry-kind.kind-received_board {
+  background: var(--color-agent-bg);
+  color: var(--color-agent);
+}
 
 .entry-time {
   color: var(--text-secondary);

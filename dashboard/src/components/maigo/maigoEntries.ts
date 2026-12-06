@@ -33,6 +33,7 @@ export const SYNC_ENTRY_LABELS: Record<SyncEntryKind, string> = {
   received_brief: '开播简报',
   received_signal: '跨端便条',
   received_topic: '话头选用',
+  received_board: '留言板留言',
 };
 
 /** 承诺状态 → 中文 */
@@ -211,7 +212,26 @@ export function toCheckinEntries(items: MaigoCheckinSummaryItem[]): SyncEntry[] 
   }));
 }
 
-/** 接收留档（开播简报 / 跨端便条 / 话头选用按 kind 分流） */
+/**
+ * 留言板留言的正文段：材料与备注的平实拼接。
+ *
+ * 只展示链接标题不展示 URL——看板场景下链接地址不可点击、没有阅读意义。
+ */
+function boardMessageBody(item: MaigoReceivedItem): string {
+  const parts: string[] = [];
+  for (const material of item.materials ?? []) {
+    if (material.kind === 'link') {
+      parts.push(material.title ? `附链接：${material.title}` : '附链接');
+    } else if (material.kind === 'image') {
+      parts.push('附图');
+    }
+  }
+  const reaction = text(item.reaction);
+  if (reaction) parts.push(`对方备注：${reaction}`);
+  return parts.join('；');
+}
+
+/** 接收留档（开播简报 / 跨端便条 / 话头选用 / 留言板留言按 kind 分流） */
 export function toReceivedEntries(items: MaigoReceivedItem[]): SyncEntry[] {
   return items.map((item, idx) => {
     const kind: SyncEntryKind =
@@ -219,20 +239,29 @@ export function toReceivedEntries(items: MaigoReceivedItem[]): SyncEntry[] {
         ? 'received_signal'
         : item.kind === 'topic_used'
           ? 'received_topic'
-          : 'received_brief';
+          : item.kind === 'board_message'
+            ? 'received_board'
+            : 'received_brief';
     const title =
       kind === 'received_brief'
         ? text(item.title) || `场次 ${item.live_session_id}`
         : kind === 'received_signal'
           ? text(item.content) || '（无内容）'
-          : text(item.title) || `话头 #${text(item.seed_id)}`;
-    const body = kind === 'received_brief' ? text(item.stable_brief) : text(item.reply_note);
+          : kind === 'received_board'
+            ? text(item.summary) || '（无内容）'
+            : text(item.title) || `话头 #${text(item.seed_id)}`;
+    const body =
+      kind === 'received_brief'
+        ? text(item.stable_brief)
+        : kind === 'received_board'
+          ? boardMessageBody(item)
+          : text(item.reply_note);
     return {
       key: `received-${item.received_at_ms}-${idx}`,
       kind,
       title,
       body,
-      meta: kind === 'received_signal' ? text(item.requester) : '',
+      meta: kind === 'received_signal' ? text(item.requester) : text(item.source_branch),
       occurredAtMs: item.received_at_ms,
       liveSessionId: item.live_session_id ?? 0,
     };

@@ -49,6 +49,7 @@ export const MAIGO_RECEIVED_KINDS = [
   { value: 'checkout_brief', label: '开播简报' },
   { value: 'signal', label: '跨端便条' },
   { value: 'topic_used', label: '话头选用' },
+  { value: 'board_message', label: '留言板留言' },
 ] as const;
 
 export function useMaigoContent() {
@@ -295,7 +296,7 @@ export function useMaigoContent() {
       journals.push({
         key: 'journal:received',
         label: '从 Maigo 收到',
-        hint: '开播简报 / 便条 / 话头',
+        hint: '简报 / 便条 / 话头 / 留言',
         count: received.value.length,
         liveSessionId: 0,
         group: 'journal',

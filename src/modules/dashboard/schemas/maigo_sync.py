@@ -325,12 +325,17 @@ class MaigoReceivedItem(BaseModel):
     """一条直播期从 MaiGO 收到的内容留档（字段随 kind 不同，未列出的原样透出）。
 
     kind=checkout_brief：开播简报（stable_brief/live_context/save_brief/open_promises/
-    topic_cards/person_count）；kind=signal：跨端便条；kind=topic_used：话头选用。
+    topic_cards/person_count）；kind=signal：跨端便条；kind=topic_used：话头选用；
+    kind=board_message：留言板留言（summary/reaction/materials/source_branch/
+    message_id/received_via）。
     """
 
     model_config = ConfigDict(extra="allow")
 
-    kind: str = Field(default="", description="留档类型（checkout_brief / signal / topic_used）")
+    kind: str = Field(
+        default="",
+        description="留档类型（checkout_brief / signal / topic_used / board_message）",
+    )
     live_session_id: int = Field(default=0, description="归属场次；0 表示归属不明")
     received_at_ms: int = Field(default=0, description="留档时刻（Unix 毫秒）")
 

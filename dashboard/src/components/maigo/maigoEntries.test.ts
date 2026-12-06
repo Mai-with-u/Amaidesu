@@ -203,16 +203,82 @@ describe('maigoEntries 适配器', () => {
         title: '粘土手工视频',
         seed_id: 21,
       },
+      {
+        kind: 'board_message',
+        live_session_id: 48,
+        received_at_ms: 4000,
+        message_id: 12,
+        source_branch: 'maibot',
+        summary: '周五改到周六播',
+        reaction: '已经确认过时间',
+        materials: [
+          {
+            kind: 'link',
+            url: 'https://example.com/a',
+            title: '改期公告',
+            material_id: null,
+            mime_type: '',
+          },
+          { kind: 'image', url: '', title: '', material_id: 3, mime_type: 'image/png' },
+        ],
+        received_via: 'live',
+      },
     ]);
     expect(entries.map(e => e.kind)).toEqual([
       'received_brief',
       'received_signal',
       'received_topic',
+      'received_board',
     ]);
     expect(entries[0]?.body).toBe('简报正文');
     expect(entries[1]?.title).toBe('帮我带杯水');
     expect(entries[1]?.meta).toBe('憧憬少');
     expect(entries[2]?.title).toBe('粘土手工视频');
+    // 留言板留言：标题取 summary，材料与备注拼正文，来源分支作 meta
+    expect(entries[3]?.title).toBe('周五改到周六播');
+    expect(entries[3]?.body).toBe('附链接：改期公告；附图；对方备注：已经确认过时间');
+    expect(entries[3]?.meta).toBe('maibot');
+    expect(entries[3]?.liveSessionId).toBe(48);
+    expect(entries[3]?.occurredAtMs).toBe(4000);
+  });
+
+  it('留言板留言只展示链接标题不展示 URL，无标题链接只写附链接', () => {
+    const entries = toReceivedEntries([
+      {
+        kind: 'board_message',
+        live_session_id: 48,
+        received_at_ms: 1000,
+        summary: '看看这个',
+        materials: [
+          {
+            kind: 'link',
+            url: 'https://example.com/b',
+            title: '',
+            material_id: null,
+            mime_type: '',
+          },
+        ],
+      },
+    ]);
+    expect(entries[0]?.body).toBe('附链接');
+    expect(entries[0]?.body).not.toContain('example.com');
+  });
+
+  it('留言板留言全空字段时标题占位、正文为空', () => {
+    const entries = toReceivedEntries([
+      {
+        kind: 'board_message',
+        live_session_id: 48,
+        received_at_ms: 1000,
+        summary: '   ',
+        reaction: '',
+        materials: [],
+        source_branch: '',
+      },
+    ]);
+    expect(entries[0]?.title).toBe('（无内容）');
+    expect(entries[0]?.body).toBe('');
+    expect(entries[0]?.meta).toBe('');
   });
 
   it('场次源带场次号与条目数', () => {
@@ -237,5 +303,6 @@ describe('maigoEntries 适配器', () => {
     expect(SYNC_ENTRY_LABELS.promise).toBe('承诺');
     expect(SYNC_ENTRY_LABELS.speech).toBe('主播原话');
     expect(SYNC_ENTRY_LABELS.received_signal).toBe('跨端便条');
+    expect(SYNC_ENTRY_LABELS.received_board).toBe('留言板留言');
   });
 });
