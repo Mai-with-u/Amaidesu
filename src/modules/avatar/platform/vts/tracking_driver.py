@@ -245,6 +245,10 @@ class VtsTrackingDriver:
         gaze_x, gaze_y = -f(GAZE_X, 0.0), f(GAZE_Y, 0.0)
         jaw = f("jawOpen", 0.0)
         body_x, body_y, body_z = f(BODY_X, 0.0), f(BODY_Y, 0.0), f(BODY_Z, 0.0)
+        marker_inputs: Dict[str, float] = {}
+        for marker, name in self._marker_inputs.items():
+            # 多个漫符共用同一个 VTS 输入时取最大值，避免后一条把前一条覆盖回 0
+            marker_inputs[name] = max(marker_inputs.get(name, 0.0), f(MARKER_PREFIX + marker, 0.0))
         return {
             "FaceAngleX": f(HEAD_YAW, 0.0),
             "FaceAngleY": f(HEAD_PITCH, 0.0),
@@ -298,8 +302,8 @@ class VtsTrackingDriver:
             "BodyPositionY": body_y * _BODY_POSITION_SCALE[1],
             "BodyPositionZ": body_z * _BODY_POSITION_SCALE[2],
             "VBridgerFaceFound": 1.0,
-            # 登记成输入的风格化标记照写 0~1
-            **{name: f(MARKER_PREFIX + marker, 0.0) for marker, name in self._marker_inputs.items()},
+            # 登记成输入的风格化标记照写 0~1（同输入多漫符已按最大值合并）
+            **marker_inputs,
         }
 
     def _finalize(self, inputs: Dict[str, float]) -> Dict[str, float]:
@@ -321,11 +325,15 @@ class VtsTrackingDriver:
 
     def marker_file_changes(self, frame: Frame) -> Dict[str, bool]:
         """这一帧要切换开关的表情文件：文件名 → 开 / 关（只列和当前状态不同的，不改状态）。"""
-        changes: Dict[str, bool] = {}
+        # 多个漫符可能共用同一张表情文件（如黑脸冒汗同时对应无语、嫌弃与尴尬）：
+        # 先按文件聚合各关联漫符的最大值，再对每个文件做回差开关判定，避免后键覆盖前键
+        by_file: Dict[str, float] = {}
         for marker, file in self._marker_files.items():
             if self._available_files is not None and file not in self._available_files:
                 continue
-            value = frame.get(MARKER_PREFIX + marker, 0.0)
+            by_file[file] = max(by_file.get(file, 0.0), frame.get(MARKER_PREFIX + marker, 0.0))
+        changes: Dict[str, bool] = {}
+        for file, value in by_file.items():
             on = self._file_on.get(file)
             want = value >= (MARKER_OFF if on else MARKER_ON)
             if on is None or want != on:

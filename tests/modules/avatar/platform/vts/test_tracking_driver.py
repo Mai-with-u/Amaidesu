@@ -272,3 +272,32 @@ async def test_missing_body_expression_files_are_reported_and_skipped(fake_clock
     await driver.perform_body(BodyCue(STANCE, "hands_front"))  # 缺失文件：应关掉前倾但不发缺失文件
     await driver.perform_body(BodyCue(GESTURE, "cheer"))
     assert _activations(client) == [("前倾.exp3.json", True), ("前倾.exp3.json", False)]
+
+
+async def test_shared_marker_targets_take_max_instead_of_overwriting(fake_clock: FakeClock) -> None:
+    client = RecordingVtsClient()
+    driver = VtsTrackingDriver(
+        client,
+        eye_open_rest=0.62,
+        mouth_smile_neutral=0.65,
+        brow_neutral=0.6,
+        markers={
+            "gloom": "冒汗.exp3.json",
+            "shadow": "冒汗.exp3.json",
+            "sweat": "冒汗.exp3.json",
+            "blush": "CheekMark",
+            "anger": "CheekMark",
+        },
+        clock=fake_clock.now_ms,
+    )
+    driver.set_available_expressions(["冒汗.exp3.json"])
+    driver.set_active(True)
+    # 共享同一个输入名时取最大值，后一个为 0 不会把前一个覆盖掉
+    assert driver.to_inputs({**rest_frame(), "marker_blush": 0.7, "marker_anger": 0.0})["CheekMark"] == pytest.approx(
+        0.7
+    )
+    # 共享同一张表情文件时：任一关联漫符跨过门限即打开，其他漫符为 0 不得覆盖成关
+    await driver.apply({**rest_frame(), "marker_gloom": 0.6, "marker_shadow": 0.0, "marker_sweat": 0.0})
+    await driver.apply({**rest_frame(), "marker_gloom": 0.0, "marker_shadow": 0.5, "marker_sweat": 0.0})
+    await driver.apply({**rest_frame(), "marker_gloom": 0.0, "marker_shadow": 0.0, "marker_sweat": 0.0})
+    assert _activations(client) == [("冒汗.exp3.json", True), ("冒汗.exp3.json", False)]

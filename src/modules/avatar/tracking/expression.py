@@ -159,7 +159,7 @@ RECIPES: Dict[str, Recipe] = {
             "browDown": 0.5,
             "eyeSquint": 0.4,
             HEAD_YAW: -6.0,
-            "marker_shadow": 0.4,
+            "marker_shadow": 0.6,
         },
     ),
     "surprised": Recipe(

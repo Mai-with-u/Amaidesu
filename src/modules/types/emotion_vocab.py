@@ -57,6 +57,7 @@ EMOTION_CN_ALIASES: dict[str, "Emotion"] = {
     "恐惧": Emotion.SCARED,
     "恶心": Emotion.DISGUSTED,
     "讨厌": Emotion.DISGUSTED,
+    "嫌弃": Emotion.DISGUSTED,
     "害羞": Emotion.SHY,
     "不好意思": Emotion.EMBARRASSED,
     "尴尬": Emotion.EMBARRASSED,
