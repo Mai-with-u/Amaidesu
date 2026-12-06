@@ -7,6 +7,7 @@
 - **测试库绝不指向真实库 `data/amaidesu.db`。** 存储迁移测试一律用 `tests/conftest.py` 的 `db_path` fixture（`tmp_path/test.db`）或 `sqlite3.connect(":memory:")`；历史事故是测试污染了真实库。
 - **`SCHEMA_VERSION` 不参与发布。** 它是存储表结构的数据迁移版本号，与 pyproject 的发布版本号完全独立，不随发布 bump、不进 CHANGELOG 的版本号。
 - **迁移必须幂等。** 幂等指：对已迁移的库重复执行同一迁移，结果不变。实现手段：`IF NOT EXISTS` / `IF EXISTS` / 列表存在性检查（`migrations/_common.py` 的 `table_exists` / `column_exists`）。
+- **已执行的迁移脚本文件不可再改，注释与格式也算内容。** 迁移账本记录每个已执行版本的脚本内容指纹（sha256），启动时逐版本比对，首个不一致即硬错拦下启动。全仓术语统一、reformat 一律排除 `migrations/` 目录；确要改已执行脚本，按下方「已执行脚本改动的账本指纹补救」处理。
 
 ## 机制（先知道迁移怎么被驱动）
 
@@ -17,6 +18,16 @@
 3. **推进版本**：读 `schema_migrations` 表的最高已记录版本，执行 `[current+1, SCHEMA_VERSION]` 区间内的每个注册回调，每个执行后 `INSERT OR IGNORE` 版本记录——**版本记录的写入即迁移幂等推进**，重开库时已记录的版本不再重跑。库版本高于代码期望时告警（可能是回滚到旧代码）。
 
 注册表纪律（`migrations/__init__.py` 文档串）：**严格 +1**——`1..SCHEMA_VERSION` 每个版本都必须有注册条目，由守护测试 `tests/modules/storage/test_schema_version_upgrade.py` 断言完整性；**一律升版本**——任何 DDL 变更（包括 `build_schema_sql()` 能自动补齐的新表/新索引）都升 `SCHEMA_VERSION` 并补条目，无数据变换的条目写成显式 no-op 并注明改了什么；**一版本一文件**——文件名 `<版本>_<语义>.py`，每文件导出 `migrate(conn)`。
+
+## 已执行脚本改动的账本指纹补救
+
+迁移账本按脚本文件内容指纹（sha256，`migrations/_common.py` 的 `compute_content_hash`）保证已执行脚本不被改动——注释与格式也算内容。改了已执行脚本的文件（全仓改名误扫、注释修正等），执行过它的库会在启动校验硬错。确认改动不触及迁移逻辑（只动注释 / 文案）后，三步补救：
+
+1. **全量比对**：对账本全部已记录版本逐个算 `compute_content_hash(SCHEMA_MIGRATION_FILES[v])` 与库存指纹比对，确认漂移只有目标版本——启动校验在首个不一致处抛错，报错的那一个不是全集。
+2. **核实已执行效果**：直接查库确认该版本的迁移结果在位（表形状、CHECK 约束、新列），证明当时执行成功、本次确实只动了文件层面。
+3. **刷指纹**：`UPDATE schema_migrations SET content_hash = <新指纹> WHERE version = <N> AND content_hash = <旧指纹>`。带旧值条件：指纹已被刷过时零行更新、当场暴露，不覆盖未知状态。
+
+改动触及迁移逻辑本身时此路不通：逻辑变了但已执行库不会重跑，刷指纹等于把缺口盖住——回退脚本改动，按「一律升版本」纪律开新版本迁移补这段变更。
 
 ## 完整步骤
 
