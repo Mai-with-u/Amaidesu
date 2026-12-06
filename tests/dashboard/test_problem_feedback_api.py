@@ -254,3 +254,22 @@ async def test_snapshot_endpoint_404_cases(api, database: SQLiteDatabase, feedba
     resp = await client.get(f"/api/v1/problem-feedback/{target}/snapshot")
     assert resp.status_code == 404
     assert resp.json()["detail"] == detail
+
+
+def test_dashboard_server_carries_problem_feedback_push_service() -> None:
+    """组合根冒烟：DashboardServer 能带问题反馈推送服务构造，组件属性按名可取。
+
+    ``server_component("problem_feedback_push_service")`` 就是按这个属性名读组件；
+    属性为 None（未注入）时相关端点按缺组件语义降级。
+    """
+    from src.modules.config.core_schemas import DashboardConfig
+    from src.modules.dashboard.server import DashboardServer
+
+    service = object()  # 只核对属性装配的存在性，不需要真实服务
+    server = DashboardServer(
+        event_bus=None,
+        config_service=None,  # type: ignore[arg-type]
+        dashboard_config=DashboardConfig(host="127.0.0.1", port=60214),
+        problem_feedback_push_service=service,
+    )
+    assert server.problem_feedback_push_service is service
