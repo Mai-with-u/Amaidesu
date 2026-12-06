@@ -362,6 +362,105 @@ export function diffModelList(
   return { entries, changed: entries.some(e => e.kind !== 'unchanged') };
 }
 
+// ── 用途名单操作（详情编辑器的全部写路径都经这些纯函数） ──
+
+/**
+ * 名单内按位移动：index 处的模型向 offset（-1 上移 / 1 下移）移动一位。
+ * 目标位越界（首位上移、末位下移、下标非法）时名单原样返回（内容不变的副本）。
+ */
+export function moveModelListItem(
+  list: readonly string[],
+  index: number,
+  offset: 1 | -1,
+): string[] {
+  const target = index + offset;
+  if (index < 0 || index >= list.length || target < 0 || target >= list.length) return [...list];
+  const next = [...list];
+  const [item] = next.splice(index, 1);
+  next.splice(target, 0, item!);
+  return next;
+}
+
+/** 名单内按位删除：index 越界时名单原样返回（内容不变的副本） */
+export function removeModelListItem(list: readonly string[], index: number): string[] {
+  if (index < 0 || index >= list.length) return [...list];
+  return list.filter((_, i) => i !== index);
+}
+
+/** 名单末尾追加（是否重复的判定与提示由调用方负责） */
+export function appendToModelList(list: readonly string[], name: string): string[] {
+  return [...list, name];
+}
+
+/**
+ * 模型在待保存名单中的引用计数：first = 排第 1 位的用途数，backup = 其余位置的用途数。
+ * 模型注册表"被用途引用"列的「N 首选 / M 备用」文案据 此计算。
+ */
+export function modelUsageCounts(
+  profileEntries: { modelList: readonly string[] }[],
+  modelName: string,
+): { first: number; backup: number } {
+  let first = 0;
+  let backup = 0;
+  for (const entry of profileEntries) {
+    for (let i = 0; i < entry.modelList.length; i++) {
+      if (entry.modelList[i] !== modelName) continue;
+      if (i === 0) first++;
+      else backup++;
+    }
+  }
+  return { first, backup };
+}
+
+/**
+ * 放弃等待时长的人话显示（配置值本身仍是毫秒）：
+ * 0 = 一直等，整分钟 = N 分钟，整秒 = N 秒，其余照实显示毫秒。
+ */
+export function formatWaitMs(value: unknown): string {
+  const n = Number(value ?? 0);
+  if (!Number.isFinite(n) || n <= 0) return '一直等';
+  if (n % 60000 === 0) return `${n / 60000} 分钟`;
+  if (n % 1000 === 0) return `${n / 1000} 秒`;
+  return `${n} 毫秒`;
+}
+
+/**
+ * 提供商色点颜色：按提供商名散列出 5 个 Element Plus 出厂色之一（同名的点恒同色）。
+ * 纯展示用途——同一提供商在名单 chips、详情名单行里取到同一颜色，便于视觉归组。
+ */
+const PROVIDER_DOT_COLORS: readonly string[] = [
+  'var(--el-color-primary)',
+  'var(--el-color-success)',
+  'var(--el-color-warning)',
+  'var(--el-color-danger)',
+  'var(--el-color-info)',
+];
+
+export function providerDotColor(providerName: string): string {
+  let hash = 0;
+  for (let i = 0; i < providerName.length; i++) {
+    hash = (hash * 31 + providerName.charCodeAt(i)) >>> 0;
+  }
+  return PROVIDER_DOT_COLORS[hash % PROVIDER_DOT_COLORS.length]!;
+}
+
+/** 用途的选择策略：三选一单选的选项与解释句（解释句直接陈述运行时行为） */
+export interface SelectionStrategyOption {
+  value: string;
+  label: string;
+  description: string;
+}
+
+export const SELECTION_STRATEGY_OPTIONS: readonly SelectionStrategyOption[] = [
+  {
+    value: 'sequential',
+    label: '按顺序',
+    description: '先用名单第 1 个模型；调用失败时按顺序换下一个',
+  },
+  { value: 'balance', label: '负载均衡', description: '每次选择累计调用次数最少的模型' },
+  { value: 'random', label: '随机', description: '每次从名单中随机选一个模型；可设随机种子' },
+];
+
 /** 单价显示：数值一律带 ¥ 前缀（0 也要显示，表示本地/免费），缺值显示 — */
 export function formatPrice(value: unknown): string {
   if (value === undefined || value === null || value === '') return '—';

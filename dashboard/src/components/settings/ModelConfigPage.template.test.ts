@@ -2,130 +2,239 @@
 //
 // 本文件以源码结构断言守护模板不变量；改名的实际交互（击键留字、失焦写回）
 // 由 ModelConfigPage.rename.test.ts 的挂载用例守护。
-// 1. 两种形态：总览 = 只读关系视图（用途卡区 + 模型注册表 + 提供商行 +
-//    语义检索区，行点击跳详情）；详情 = 单实体全宽编辑；
-// 2. 零指引文案：不出现任何解释页面用法/数据流向的提示段落；
-// 3. 叶字段一律经 FieldRenderer 渲染，改名守护走同一条 store 更新路径。
+// v2 信息架构：用途总览行纯展示（唯一编辑面在用途详情）、删除"主模型"双控件、
+// 挑法三选一单选、名单操作纯函数接线、注册表引用列标位置、提供商接入默认折叠。
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import {
+  EMBEDDING_KEY,
+  MODELS_KEY,
+  MODEL_PAGE_SECTIONS,
+  PROVIDERS_KEY,
+  PROFILES_CONTAINER_KEY,
+  SELECTION_STRATEGY_OPTIONS,
+} from '@/utils/modelConfig';
 
 const pageSource = readFileSync(
   fileURLToPath(new URL('./ModelConfigPage.vue', import.meta.url)),
   'utf-8',
 );
 
-describe('ModelConfigPage 三层结构', () => {
-  it('第一层用途分配：profile 主模型走 el-select 绑 model_list[0]，选项来自已注册模型名', () => {
-    expect(pageSource).toContain('setMainModel(profile, $event as string)');
-    expect(pageSource).toMatch(/<el-select[\s\S]*?:model-value="profile\.modelList\[0\] \?\? ''"/);
-    expect(pageSource.match(/v-for="name in modelNames"/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+/** 截取两个互不重叠的标记之间的源码片段（分区级断言用） */
+function sectionBetween(startMarker: string, endMarker: string): string {
+  const start = pageSource.indexOf(startMarker);
+  const end = pageSource.indexOf(endMarker);
+  expect(start).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
+  return pageSource.slice(start, end);
+}
+
+describe('ModelConfigPage 分区结构', () => {
+  it('分区顺序对齐 MODEL_PAGE_SECTIONS：用途分配 → 模型注册表 → 语义检索 → 提供商接入', () => {
+    const anchors: Record<string, string> = {
+      [PROFILES_CONTAINER_KEY]: 'class="zone" :data-config-key="PROFILES_CONTAINER_KEY"',
+      [MODELS_KEY]: 'class="zone" :data-config-key="MODELS_KEY"',
+      [EMBEDDING_KEY]: 'class="zone" :data-config-key="EMBEDDING_KEY"',
+      [PROVIDERS_KEY]: 'class="zone" :data-config-key="PROVIDERS_KEY"',
+    };
+    // 正文分区的出现位置逐个跟随分区清单常量的顺序（页面顺序 = 目录顺序）
+    let cursor = -1;
+    for (const section of MODEL_PAGE_SECTIONS) {
+      const at = pageSource.indexOf(anchors[section.key]!);
+      expect(at).toBeGreaterThan(cursor);
+      cursor = at;
+    }
   });
 
-  it('第一层备选链：chips 带 × 移除，"＋备选"追加，整条 model_list 数组写回', () => {
-    expect(pageSource).toContain('removeFallback(profile, i + 1)');
-    expect(pageSource).toContain('addFallback(profile, $event as string)');
-    expect(pageSource).toMatch(/props\.updateValue\(profile\.modelListField, value\)/);
-  });
-
-  it('profile 卡底"更多设置"折叠条仅在存在 otherChildren 时渲染，内部走 SubFieldGroup', () => {
-    expect(pageSource).toMatch(
-      /<details v-if="profile\.otherChildren\.length > 0" class="more-block">/,
+  it('用途总览行纯展示：用途分配分区内无任何输入控件，整行点击进详情', () => {
+    const section = sectionBetween(
+      ':data-config-key="PROFILES_CONTAINER_KEY"',
+      ':data-config-key="MODELS_KEY"',
     );
-    expect(pageSource).toMatch(/<SubFieldGroup[\s\S]*?:fields="profile\.otherChildren"/);
-    // 同一条逐 key 更新路径：SubFieldGroup 直接接注入的 updateValue
-    expect(pageSource).toMatch(/<SubFieldGroup[\s\S]*?:update-value="updateValue"/);
-    // 卡片一体，不套节卡头结构
-    expect(pageSource).not.toMatch(/class="more-block[\s\S]{0,120}entity-section-header/s);
-  });
-
-  it('第一层悬空引用警示条只在有悬空引用时出现', () => {
-    expect(pageSource).toContain('v-if="danglingRefs(profile).length > 0"');
-    expect(pageSource).toContain('danglingModelRefs(profile.modelList, modelNames.value)');
-  });
-
-  it('第二层模型注册：表格 + 按提供商筛选 chips，行点击跳详情（总览只读），不嵌套在 provider 下', () => {
-    expect(pageSource).toContain('<table class="model-table"');
-    expect(pageSource).toContain("providerFilter = 'all'");
-    expect(pageSource).toContain(`emit('navigate', modelDetailKey(idx))`);
-    // 旧结构（provider 节内嵌模型子卡）不得残留
-    expect(pageSource).not.toContain('owned-models');
-    expect(pageSource).not.toContain('ModelItemCard');
-    expect(pageSource).not.toContain('modelsOf(entry.item)');
-  });
-
-  it('第二层表格列：单价列头自带单位、能力 tags、反向引用列、未投入使用灰字', () => {
-    expect(pageSource).toContain('<th>输入 ¥/M</th>');
-    expect(pageSource).toContain('<th>输出 ¥/M</th>');
-    expect(pageSource).toContain("models[idx]?.cache === 'hit_discount'");
-    expect(pageSource).toContain('modelUsageChips(profileListEntries.value, name)');
-    expect(pageSource).toContain('class="unused">未投入使用</span>');
-  });
-
-  it('第三层提供商行：头部点击跳详情，密钥状态二态，编辑只在详情形态', () => {
-    expect(pageSource).toContain("apiKeySet(entry.item.api_key) ? '● 密钥已设置' : '○ 未设置'");
-    expect(pageSource).toContain('providerEditorFields');
-    expect(pageSource).toMatch(/prov-head"[\s\S]{0,80}@click="emit\('navigate'/);
-  });
-
-  it('添加模型/提供商走 buildDefaultItem 追加并跳进新条目详情', () => {
-    expect(pageSource).toMatch(
-      /buildDefaultItem\(modelItemFields\.value\)[\s\S]*?emit\('navigate', `\$\{MODELS_KEY\}@\$\{String\(item\.name\)\}`\)/,
-    );
-    expect(pageSource).toMatch(
-      /buildDefaultItem\(providerItemFields\.value\)[\s\S]*?emit\('navigate', `\$\{PROVIDERS_KEY\}@\$\{String\(item\.name\)\}`\)/,
+    expect(section).not.toContain('<el-select');
+    expect(section).not.toContain('<el-switch');
+    expect(section).not.toContain('<CommitOnBlurInput');
+    expect(section).not.toContain('<input');
+    expect(section).toMatch(
+      /@click="emit\('navigate', buildModelEntityKey\('profile', profile\.name\)\)"/,
     );
   });
 
-  it('第四层语义检索：[embedding] 子字段走 SubFieldGroup，状态标签以后端实际状态为准', () => {
-    expect(pageSource).toContain('<section v-if="embeddingField" class="zone"');
+  it('总览行摘要列：模型名单 chips + 思考强度空串灰显"不控制" + 温度 + 放弃等待人话 + 行尾箭头', () => {
+    expect(pageSource).toContain('formatWaitMs(profile.giveUpMs)');
+    expect(pageSource).toContain("=== '' ? '不控制' : profile.reasoningEffort");
+    expect(pageSource).toContain('formatNumber(profile.temperature)');
+    expect(pageSource).toContain('class="use-arrow"');
+    // chips 带 provider 色点
     expect(pageSource).toMatch(
-      /<SubFieldGroup[\s\S]*?:fields="embeddingField\.children \?\? \[\]"/,
+      /:style="\{ background: providerDotColor\(modelProvider\(name\)\) \}"/,
     );
-    expect(pageSource).toContain('llmApi.getEmbeddingStatus()');
-    expect(pageSource).toContain('embeddingTag(');
-    expect(pageSource).toContain("embeddingState.ready ? 'success' : 'warning'");
   });
 
-  it('总览只读化：不再接页头展开/收起命令，无行内展开状态', () => {
-    expect(pageSource).not.toContain('expandCommand');
-    expect(pageSource).not.toContain('modelExpanded');
-    expect(pageSource).not.toContain('providerOpen');
+  it('首选徽标只表示名单位置：第 1 位且待保存挑法为 sequential 时才出现', () => {
+    expect(pageSource).toContain("i === 0 && profile.strategyName === 'sequential'");
+    expect(pageSource).toContain("i === 0 && detailProfileEntry.strategyName === 'sequential'");
+  });
+
+  it('行级"已修改"标走 diffModelList(原值, 待保存值).changed，不再数整列表键的角标', () => {
+    expect(pageSource).toContain(
+      'diffModelList(profile.originalModelList, profile.modelList).changed',
+    );
+    expect(pageSource).not.toContain('getChangeCount(`${profile.key}.model_list`)');
   });
 });
 
-describe('ModelConfigPage 零指引文案', () => {
-  it('不出现解释页面用法/数据流向的提示段落', () => {
-    expect(pageSource).not.toMatch(
-      /候选为|改动会?进入|保存更改|这个页面|按顺序|可手敲|字段说明|zone-tip|field-hint/,
+describe('ModelConfigPage 用途详情（唯一编辑面）', () => {
+  it('头部：用途名 + description；悬空引用警示条仍条件渲染', () => {
+    expect(pageSource).toContain('class="detail-name mono"');
+    expect(pageSource).toContain('v-if="detailProfileEntry.description"');
+    expect(pageSource).toContain(
+      '<div v-if="danglingRefs(detailProfileEntry).length > 0" class="warn">',
     );
   });
 
-  it('警示条是条件渲染且无静态提示段落', () => {
-    // 悬空引用警示条必须挂在 v-if 上（actionable 才出现），不允许常驻提示文案
-    expect(pageSource).toMatch(/<div v-if="danglingRefs\(profile\)\.length > 0" class="warn">/);
-    expect(pageSource).not.toContain('field-hint');
+  it('选择策略区块：标题「选择策略」+ 三选一单选写 selection_strategy.name，各带一句运行时解释', () => {
+    expect(pageSource).toContain('<div class="block-title">选择策略</div>');
+    expect(pageSource).toContain('SELECTION_STRATEGY_OPTIONS');
+    expect(pageSource).toContain('setStrategyName(detailProfileEntry, $event as string)');
+    // 三选一与解释句来自单一来源 SELECTION_STRATEGY_OPTIONS（句子本身在 modelConfig.ts 单测里也有守护）
+    expect(SELECTION_STRATEGY_OPTIONS.map(o => o.label)).toEqual(['按顺序', '负载均衡', '随机']);
+    expect(SELECTION_STRATEGY_OPTIONS.map(o => o.value)).toEqual([
+      'sequential',
+      'balance',
+      'random',
+    ]);
+    expect(SELECTION_STRATEGY_OPTIONS.map(o => o.description)).toEqual([
+      '先用名单第 1 个模型；调用失败时按顺序换下一个',
+      '每次选择累计调用次数最少的模型',
+      '每次从名单中随机选一个模型；可设随机种子',
+    ]);
+  });
+
+  it('随机种子字段只在挑法为随机时显示，仍经 FieldRenderer 走同一条 store 写路径', () => {
+    expect(pageSource).toMatch(
+      /v-if="detailProfileEntry\.strategyName === 'random' && strategySeedField"[\s\S]*?<FieldRenderer/,
+    );
+    expect(pageSource).toContain('props.updateValue(strategySeedField, $event)');
+  });
+
+  it('名单编辑器：↑↓× 按位操作走纯函数并整列表写回，首行↑禁用、末行↓禁用', () => {
+    expect(pageSource).toContain('moveListItem(detailProfileEntry, i, -1)');
+    expect(pageSource).toContain('moveListItem(detailProfileEntry, i, 1)');
+    expect(pageSource).toContain('removeListItem(detailProfileEntry, i)');
+    expect(pageSource).toMatch(/updateModelList\(profile, moveModelListItem\(/);
+    expect(pageSource).toMatch(/updateModelList\(profile, removeModelListItem\(/);
+    expect(pageSource).toMatch(/updateModelList\(profile, appendToModelList\(/);
+    expect(pageSource).toContain(':disabled="i === 0"');
+    expect(pageSource).toContain(':disabled="i === detailProfileEntry.modelList.length - 1"');
+    // 名单行点击模型名深链到模型详情
+    expect(pageSource).toContain("emit('navigate', buildModelEntityKey('model', name))");
+  });
+
+  it('名单为空给空态文案，添加下拉只列未进名单的模型', () => {
+    expect(pageSource).toContain('名单为空');
+    expect(pageSource).toContain('modelNames.value.filter(n => !profile.modelList.includes(n))');
+  });
+
+  it('添加下拉最底一项「去模型注册表新建」', () => {
+    expect(pageSource).toContain('label="去模型注册表新建"');
+    expect(pageSource).toContain('CREATE_MODEL_OPTION_VALUE');
+  });
+
+  it('行为参数区：名单与挑法之外的子字段走 SubFieldGroup（advanced 显隐逻辑保持）', () => {
+    expect(pageSource).toContain('<div class="block-title">行为参数</div>');
+    expect(pageSource).toMatch(
+      /v-if="detailProfileEntry\.otherChildren\.length > 0"[\s\S]*?<SubFieldGroup[\s\S]*?:fields="detailProfileEntry\.otherChildren"/,
+    );
+    // 名单与挑法子字段从行为参数区排除
+    expect(pageSource).toMatch(
+      /filter\(\s*c => c !== modelListField && !strategyChildren\.includes\(c\),\s*\)/,
+    );
+  });
+
+  it('删除的"主模型"双控件不残留：无 setMainModel、无主模型下拉、无备选链 chips', () => {
+    expect(pageSource).not.toContain('setMainModel');
+    expect(pageSource).not.toContain('主模型');
+    expect(pageSource).not.toContain('addFallback');
+    expect(pageSource).not.toContain('removeFallback');
+  });
+});
+
+describe('ModelConfigPage 模型注册表', () => {
+  it('引用列文案「N 首选 / M 备用」（语义 = 待保存名单第 1 位 / 其余位）', () => {
+    expect(pageSource).toContain('modelUsageCounts(profileListEntries.value, name)');
+    expect(pageSource).toContain('`${first} 首选 / ${backup} 备用`');
+    // 旧的"主用/备选"口径不残留
+    expect(pageSource).not.toContain('主用');
+    expect(pageSource).not.toContain('·备选</');
+  });
+
+  it('硬编码「缓存 5 折」标签删除，缓存价改走「缓存输入 ¥/M」列（仅分段计费显示）', () => {
+    expect(pageSource).not.toContain('缓存 5 折');
+    expect(pageSource).toContain('<th>缓存输入 ¥/M</th>');
+    expect(pageSource).toContain("models[idx]?.cache === 'hit_discount'");
+    expect(pageSource).toContain('formatPrice(models[idx]?.cache_price_in)');
+  });
+
+  it('首列「模型」：显示模型名，标识非空且不同于名字时加副行展示模型标识', () => {
+    expect(pageSource).toContain('<th>模型</th>');
+    expect(pageSource).not.toContain('<th>模型标识</th>');
+    expect(pageSource).toContain('class="id-sub"');
+    expect(pageSource).toContain("str(models[idx]?.model_identifier) !== ''");
+    expect(pageSource).toContain('str(models[idx]?.model_identifier) !== modelDisplayName(idx)');
+  });
+
+  it('连通测试状态按模型名记录，模型删除时清理对应条目', () => {
+    expect(pageSource).toContain('const testStates = ref<Record<string, ModelTestState>>({});');
+    expect(pageSource).toContain('testModelConnectivity(modelDisplayName(idx))');
+    expect(pageSource).toContain('clearTestState(name)');
+    // 旧的按下标记录不再出现
+    expect(pageSource).not.toContain('testStates.value[idx]');
+  });
+
+  it('模型详情「被用途引用」：chip 标首选/备用位置 + 「＋加入用途」下拉 + 已在名单时警告', () => {
+    expect(pageSource).toContain("p.modelList[0] === name ? '首选' : '备用'");
+    expect(pageSource).toContain('placeholder="＋加入用途"');
+    expect(pageSource).toContain('addModelToProfile($event as string)');
+    expect(pageSource).toContain('无需重复添加');
+  });
+});
+
+describe('ModelConfigPage 提供商接入折叠', () => {
+  it('默认折叠成一条汇总：N 个提供商 · M 个已设密钥 · K 个没挂模型 + 展开/收起按钮', () => {
+    expect(pageSource).toContain('const providersCollapsed = ref(true);');
+    expect(pageSource).toContain('providerKeySetCount');
+    expect(pageSource).toContain('providerWithoutModelsCount');
+    expect(pageSource).toContain("{{ providersCollapsed ? '展开' : '收起' }}");
+    // 展开后沿用原有提供商行（点击跳详情、密钥二态、删除确认不变）
+    expect(pageSource).toContain("apiKeySet(entry.item.api_key) ? '● 密钥已设置' : '○ 未设置'");
+    expect(pageSource).toMatch(/prov-head"[\s\S]{0,200}@click="\s*emit\('navigate'/);
   });
 });
 
 describe('ModelConfigPage 结构性绑定', () => {
-  it('模型/提供商编辑区 name 与 api_provider 排除在 FieldRenderer 字段列表外', () => {
-    expect(pageSource).toContain("f.key !== 'name' && f.key !== 'api_provider'");
-    expect(pageSource).toContain("f.key !== 'name'");
+  it('实体键统一走 buildModelEntityKey / parseModelEntityKey，源码不再手工拼 @ 键', () => {
+    expect(pageSource).toContain('parseModelEntityKey(props.detailKey)');
+    expect(pageSource).toContain("buildModelEntityKey('model', String(item.name))");
+    expect(pageSource).toContain("buildModelEntityKey('provider', String(item.name))");
+    // 手工模板字符串拼 @ 键的旧写法不残留
+    expect(pageSource).not.toMatch(/`(@|\$\{MODELS_KEY\}@|\$\{PROVIDERS_KEY\}@)/);
   });
 
-  it('api_provider 用 el-select 绑 provider 名单，仍写字符串字段（编辑在详情形态）', () => {
+  it('模型/提供商编辑区 name 与 api_provider 排除在 FieldRenderer 字段列表外，仍写字符串字段', () => {
+    expect(pageSource).toContain("f.key !== 'name' && f.key !== 'api_provider'");
     expect(pageSource).toContain("updateModelField(detailTarget.index, 'api_provider', $event)");
   });
 
-  it('叶字段编辑仍经 FieldRenderer（复用同一条控件与校验路径）', () => {
+  it('叶字段编辑仍经 FieldRenderer（复用同一条控件与校验路径），无第二套保存/脏跟踪', () => {
     expect(pageSource.match(/<FieldRenderer/g)?.length ?? 0).toBeGreaterThanOrEqual(4);
+    expect(pageSource).not.toContain('applyFieldChange');
+    expect(pageSource).not.toContain('pendingChanges');
   });
 
-  it('连通性测试：模型行只报提供商名 + 模型标识，凭据由后端按名解析', () => {
-    expect(pageSource).toContain('testModelConnectivity(idx)');
-    // 密钥不出前端：请求体只含名字与标识两个非敏感字符串
+  it('连通性测试请求只报提供商名 + 模型标识，密钥不出前端', () => {
     expect(pageSource).toMatch(
       /llmApi\.testModel\(\{ provider: providerName, model: identifier \}\)/,
     );
@@ -149,8 +258,13 @@ describe('ModelConfigPage 改名引用守护', () => {
     );
   });
 
-  it('不引入第二套保存/脏跟踪：写回统一经注入的 updateValue', () => {
-    expect(pageSource).not.toContain('applyFieldChange');
-    expect(pageSource).not.toContain('pendingChanges');
+  it('语义检索区不变：[embedding] 子字段走 SubFieldGroup，状态标签以后端实际状态为准', () => {
+    expect(pageSource).toContain('<section v-if="embeddingField" class="zone"');
+    expect(pageSource).toMatch(
+      /<SubFieldGroup[\s\S]*?:fields="embeddingField\.children \?\? \[\]"/,
+    );
+    expect(pageSource).toContain('llmApi.getEmbeddingStatus()');
+    expect(pageSource).toContain('embeddingTag(');
+    expect(pageSource).toContain("embeddingState.ready ? 'success' : 'warning'");
   });
 });

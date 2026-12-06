@@ -28,8 +28,15 @@ import {
   parseModelEntityKey,
   parseArrayItemKey,
   profileName,
+  providerDotColor,
   providerNameReferences,
+  appendToModelList,
+  formatWaitMs,
+  modelUsageCounts,
+  moveModelListItem,
+  removeModelListItem,
   uniqueName,
+  SELECTION_STRATEGY_OPTIONS,
 } from './modelConfig';
 
 function makeField(key: string, defaultVal?: unknown): ConfigFieldSchema {
@@ -319,6 +326,98 @@ describe('buildModelEntityKey / parseModelEntityKey', () => {
     expect(parseModelEntityKey('price_in')).toBeNull();
     expect(parseModelEntityKey('model.llm_models@')).toBeNull();
     expect(parseModelEntityKey('model.llm_profiles.')).toBeNull();
+  });
+});
+
+describe('用途名单操作（move / remove / append）', () => {
+  it('moveModelListItem 中间位上移下移各交换相邻两项', () => {
+    expect(moveModelListItem(['a', 'b', 'c'], 1, -1)).toEqual(['b', 'a', 'c']);
+    expect(moveModelListItem(['a', 'b', 'c'], 1, 1)).toEqual(['a', 'c', 'b']);
+    expect(moveModelListItem(['a', 'b', 'c'], 0, 1)).toEqual(['b', 'a', 'c']);
+  });
+
+  it('moveModelListItem 边界位与非法下标不移动，返回内容不变的副本', () => {
+    expect(moveModelListItem(['a', 'b'], 0, -1)).toEqual(['a', 'b']);
+    expect(moveModelListItem(['a', 'b'], 1, 1)).toEqual(['a', 'b']);
+    expect(moveModelListItem(['a'], 5, -1)).toEqual(['a']);
+    expect(moveModelListItem(['a', 'b'], -1, 1)).toEqual(['a', 'b']);
+    const src = ['a', 'b'];
+    const next = moveModelListItem(src, 0, -1);
+    expect(next).not.toBe(src);
+    expect(next).toEqual(['a', 'b']);
+  });
+
+  it('moveModelListItem 空名单原样返回', () => {
+    expect(moveModelListItem([], 0, 1)).toEqual([]);
+  });
+
+  it('removeModelListItem 按位删除，越界不动', () => {
+    expect(removeModelListItem(['a', 'b', 'c'], 1)).toEqual(['a', 'c']);
+    expect(removeModelListItem(['a'], 0)).toEqual([]);
+    expect(removeModelListItem(['a', 'b'], 2)).toEqual(['a', 'b']);
+    expect(removeModelListItem([], 0)).toEqual([]);
+  });
+
+  it('appendToModelList 末尾追加且不改原数组', () => {
+    const src = ['a'];
+    const next = appendToModelList(src, 'b');
+    expect(next).toEqual(['a', 'b']);
+    expect(src).toEqual(['a']);
+  });
+});
+
+describe('modelUsageCounts', () => {
+  it('第 1 位计首选，其余位计备用', () => {
+    const entries = [
+      { modelList: ['a', 'b'] },
+      { modelList: ['b', 'a', 'a'] },
+      { modelList: ['c'] },
+    ];
+    expect(modelUsageCounts(entries, 'a')).toEqual({ first: 1, backup: 2 });
+    expect(modelUsageCounts(entries, 'b')).toEqual({ first: 1, backup: 1 });
+    expect(modelUsageCounts(entries, 'c')).toEqual({ first: 1, backup: 0 });
+    expect(modelUsageCounts(entries, 'x')).toEqual({ first: 0, backup: 0 });
+  });
+});
+
+describe('formatWaitMs', () => {
+  it.each([
+    [0, '一直等'],
+    [undefined, '一直等'],
+    [60000, '1 分钟'],
+    [120000, '2 分钟'],
+    [15000, '15 秒'],
+    [1000, '1 秒'],
+    [500, '500 毫秒'],
+  ])('%p → %s', (value, expected) => {
+    expect(formatWaitMs(value)).toBe(expected);
+  });
+});
+
+describe('providerDotColor', () => {
+  it('同名的提供商恒同色，色值取自 Element Plus 出厂色变量', () => {
+    expect(providerDotColor('deepseek')).toBe(providerDotColor('deepseek'));
+    const palette = [
+      'var(--el-color-primary)',
+      'var(--el-color-success)',
+      'var(--el-color-warning)',
+      'var(--el-color-danger)',
+      'var(--el-color-info)',
+    ];
+    expect(palette).toContain(providerDotColor('sheep'));
+  });
+});
+
+describe('SELECTION_STRATEGY_OPTIONS', () => {
+  it('三选一：sequential / balance / random，各带一句运行时解释', () => {
+    expect(SELECTION_STRATEGY_OPTIONS.map(o => o.value)).toEqual([
+      'sequential',
+      'balance',
+      'random',
+    ]);
+    expect(SELECTION_STRATEGY_OPTIONS.every(o => o.label !== '' && o.description !== '')).toBe(
+      true,
+    );
   });
 });
 

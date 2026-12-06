@@ -4,7 +4,7 @@
     <template v-if="detailKey">
       <div v-if="!detailTarget" class="detail-missing">该条目已不存在（可能已被删除或改名）</div>
 
-      <!-- 用途详情：主模型与备选链 + 子字段 -->
+      <!-- 用途详情：选择策略 + 模型名单 + 行为参数（该用途的唯一编辑面） -->
       <div
         v-else-if="detailTarget.kind === 'profile' && detailProfileEntry"
         class="entity-detail"
@@ -13,48 +13,108 @@
         <div v-if="danglingRefs(detailProfileEntry).length > 0" class="warn">
           引用的 {{ danglingRefs(detailProfileEntry).join('、') }} 已不在注册表
         </div>
+        <div class="detail-head">
+          <h2 class="detail-name mono">{{ detailProfileEntry.name }}</h2>
+          <p v-if="detailProfileEntry.description" class="detail-desc">
+            {{ detailProfileEntry.description }}
+          </p>
+        </div>
         <div class="detail-block">
-          <div class="block-title">主模型与备选链</div>
-          <div class="use-main">
-            <span class="u-main-label">主模型</span>
-            <el-select
-              :model-value="detailProfileEntry.modelList[0] ?? ''"
-              filterable
-              allow-create
-              default-first-option
-              placeholder="未设置"
-              @update:model-value="setMainModel(detailProfileEntry, $event as string)"
-            >
-              <el-option v-for="name in modelNames" :key="name" :label="name" :value="name" />
-            </el-select>
+          <div class="block-title">选择策略</div>
+          <el-radio-group
+            class="strategy-group"
+            :model-value="detailProfileEntry.strategyName"
+            @update:model-value="setStrategyName(detailProfileEntry, $event as string)"
+          >
+            <div v-for="opt in SELECTION_STRATEGY_OPTIONS" :key="opt.value" class="strategy-option">
+              <el-radio :value="opt.value">{{ opt.label }}</el-radio>
+              <span class="strategy-desc">{{ opt.description }}</span>
+            </div>
+          </el-radio-group>
+          <FieldRenderer
+            v-if="detailProfileEntry.strategyName === 'random' && strategySeedField"
+            :field="strategySeedField"
+            :model-value="props.getValue(strategySeedField.key)"
+            :original-value="props.getOriginal(strategySeedField.key)"
+            :horizontal="true"
+            @update:model-value="props.updateValue(strategySeedField, $event)"
+          />
+        </div>
+        <div class="detail-block">
+          <div class="block-title">模型名单</div>
+          <div v-if="detailProfileEntry.modelList.length === 0" class="list-empty">
+            名单为空，从下方下拉里选已注册的模型，或去模型注册表新建
           </div>
-          <div class="use-chain">
+          <div
+            v-for="(name, i) in detailProfileEntry.modelList"
+            :key="`${detailProfileEntry.key}-item-${i}`"
+            class="list-row"
+          >
+            <span class="list-order mono">{{ i + 1 }}</span>
             <span
-              v-for="(name, i) in detailProfileEntry.modelList.slice(1)"
-              :key="`${detailProfileEntry.key}-fallback-${i}`"
-              class="chip"
+              class="p-dot"
+              :style="{ background: providerDotColor(modelProvider(name)) }"
+            ></span>
+            <button
+              type="button"
+              class="list-model mono"
+              @click="emit('navigate', buildModelEntityKey('model', name))"
             >
               {{ name }}
-              <el-icon class="chip-x" @click="removeFallback(detailProfileEntry, i + 1)">
-                <Close />
-              </el-icon>
+            </button>
+            <span v-if="i === 0 && detailProfileEntry.strategyName === 'sequential'" class="badge">
+              首选
             </span>
+            <span class="list-price mono">
+              {{ formatPrice(modelByName(name)?.price_in) }} /
+              {{ formatPrice(modelByName(name)?.price_out) }}
+            </span>
+            <span v-if="modelByName(name)?.visual === true" class="tag">视觉</span>
+            <span class="list-ops">
+              <el-button
+                text
+                size="small"
+                :disabled="i === 0"
+                @click="moveListItem(detailProfileEntry, i, -1)"
+              >
+                ↑
+              </el-button>
+              <el-button
+                text
+                size="small"
+                :disabled="i === detailProfileEntry.modelList.length - 1"
+                @click="moveListItem(detailProfileEntry, i, 1)"
+              >
+                ↓
+              </el-button>
+              <el-button
+                text
+                size="small"
+                :icon="Close"
+                @click="removeListItem(detailProfileEntry, i)"
+              />
+            </span>
+          </div>
+          <div class="list-add">
             <el-select
               :model-value="''"
               filterable
-              allow-create
-              default-first-option
-              placeholder="＋备选"
-              size="small"
-              class="add-fallback"
-              @update:model-value="addFallback(detailProfileEntry, $event as string)"
+              placeholder="＋添加模型"
+              class="list-add-select"
+              @update:model-value="onListAddPick(detailProfileEntry, $event as string)"
             >
-              <el-option v-for="name in modelNames" :key="name" :label="name" :value="name" />
+              <el-option
+                v-for="name in addableModelNames(detailProfileEntry)"
+                :key="name"
+                :label="name"
+                :value="name"
+              />
+              <el-option :value="CREATE_MODEL_OPTION_VALUE" label="去模型注册表新建" />
             </el-select>
           </div>
         </div>
         <div v-if="detailProfileEntry.otherChildren.length > 0" class="detail-block">
-          <div class="block-title">更多设置</div>
+          <div class="block-title">行为参数</div>
           <SubFieldGroup
             :fields="detailProfileEntry.otherChildren"
             :get-value="getValue"
@@ -70,13 +130,13 @@
       <div
         v-else-if="detailTarget.kind === 'model'"
         class="entity-detail"
-        :data-config-key="`${MODELS_KEY}@${itemDisplayName(models[detailTarget.index])}`"
+        :data-config-key="buildModelEntityKey('model', modelDisplayName(detailTarget.index))"
       >
         <div class="name-row">
           <div class="name-field">
             <label class="name-field-label">模型名称<span class="required-mark">*</span></label>
             <CommitOnBlurInput
-              :value="itemDisplayName(models[detailTarget.index])"
+              :value="modelDisplayName(detailTarget.index)"
               placeholder="模型唯一名"
               @commit="commitModelName(detailTarget.index, $event)"
             />
@@ -97,27 +157,28 @@
           <div class="detail-test">
             <el-button
               :icon="Connection"
-              :loading="testStates[detailTarget.index]?.status === 'loading'"
-              @click="testModelConnectivity(detailTarget.index)"
+              :loading="testStateFor(modelDisplayName(detailTarget.index))?.status === 'loading'"
+              @click="testModelConnectivity(modelDisplayName(detailTarget.index))"
             >
               测试连通
             </el-button>
             <el-tooltip
-              v-if="testStates[detailTarget.index]?.status === 'ok'"
-              :content="`服务端模型：${testStates[detailTarget.index]?.model ?? '未知'}${
-                testStates[detailTarget.index]?.finishReason
-                  ? ' · finish_reason: ' + testStates[detailTarget.index]?.finishReason
+              v-if="testStateFor(modelDisplayName(detailTarget.index))?.status === 'ok'"
+              :content="`服务端模型：${testStateFor(modelDisplayName(detailTarget.index))?.model ?? '未知'}${
+                testStateFor(modelDisplayName(detailTarget.index))?.finishReason
+                  ? ' · finish_reason: ' +
+                    testStateFor(modelDisplayName(detailTarget.index))?.finishReason
                   : ''
               }`"
               placement="top"
             >
               <span class="test-ok mono">
-                连通 {{ testStates[detailTarget.index]?.latencyMs }}ms
+                连通 {{ testStateFor(modelDisplayName(detailTarget.index))?.latencyMs }}ms
               </span>
             </el-tooltip>
             <el-tooltip
-              v-else-if="testStates[detailTarget.index]?.status === 'error'"
-              :content="testStates[detailTarget.index]?.error ?? ''"
+              v-else-if="testStateFor(modelDisplayName(detailTarget.index))?.status === 'error'"
+              :content="testStateFor(modelDisplayName(detailTarget.index))?.error ?? ''"
               placement="top"
             >
               <span class="test-fail">失败</span>
@@ -161,6 +222,20 @@
             </button>
           </template>
           <span v-else class="unused">未投入使用</span>
+          <el-select
+            :model-value="''"
+            class="usage-add"
+            placeholder="＋加入用途"
+            size="small"
+            @update:model-value="addModelToProfile($event as string)"
+          >
+            <el-option
+              v-for="profile in profileEntries"
+              :key="profile.key"
+              :label="profile.name"
+              :value="profile.name"
+            />
+          </el-select>
         </div>
       </div>
 
@@ -168,13 +243,13 @@
       <div
         v-else-if="detailTarget.kind === 'provider'"
         class="entity-detail"
-        :data-config-key="`${PROVIDERS_KEY}@${itemDisplayName(providers[detailTarget.index])}`"
+        :data-config-key="buildModelEntityKey('provider', providerDisplayName(detailTarget.index))"
       >
         <div class="name-row">
           <div class="name-field">
             <label class="name-field-label">提供商名称<span class="required-mark">*</span></label>
             <CommitOnBlurInput
-              :value="itemDisplayName(providers[detailTarget.index])"
+              :value="providerDisplayName(detailTarget.index)"
               placeholder="provider 唯一名称"
               @commit="commitProviderName(detailTarget.index, $event)"
             />
@@ -211,7 +286,7 @@
               :key="entry.index"
               type="button"
               class="usage-link"
-              @click="emit('navigate', `${MODELS_KEY}@${itemDisplayName(entry.model)}`)"
+              @click="emit('navigate', buildModelEntityKey('model', itemDisplayName(entry.model)))"
             >
               {{ itemDisplayName(entry.model) || '未命名' }}
             </button>
@@ -242,25 +317,27 @@
       </div>
     </template>
 
-    <!-- ── 总览：三层关系 + 语义检索（关系视图） ── -->
+    <!-- ── 总览：用途分配 → 模型注册表 → 语义检索 → 提供商接入（只读关系视图） ── -->
     <template v-else>
-      <!-- ── 第一层：用途分配（llm_profiles） ── -->
+      <!-- ── 用途分配：每行纯展示，点击进详情编辑 ── -->
       <section class="zone" :data-config-key="PROFILES_CONTAINER_KEY">
         <div class="zone-head">
           <h2>用途分配</h2>
           <span class="cnt">{{ profileEntries.length }} 个用途</span>
         </div>
-        <div class="use-grid">
+        <div class="use-rows">
           <div
             v-for="profile in profileEntries"
             :key="profile.key"
-            class="use-card"
+            class="use-row"
             :data-config-key="profile.key"
+            @click="emit('navigate', buildModelEntityKey('profile', profile.name))"
           >
-            <div class="use-name">
-              <span class="u-dot"></span>{{ profileName(profile.key) }}
+            <div class="use-id">
+              <span class="use-name mono">{{ profile.name }}</span>
+              <span v-if="profile.description" class="use-desc">{{ profile.description }}</span>
               <el-tag
-                v-if="getChangeCount(`${profile.key}.model_list`) > 0"
+                v-if="diffModelList(profile.originalModelList, profile.modelList).changed"
                 size="small"
                 type="warning"
                 effect="plain"
@@ -271,62 +348,48 @@
             <div v-if="danglingRefs(profile).length > 0" class="warn">
               引用的 {{ danglingRefs(profile).join('、') }} 已不在注册表
             </div>
-            <div class="use-main">
-              <span class="u-main-label">主模型</span>
-              <el-select
-                :model-value="profile.modelList[0] ?? ''"
-                filterable
-                allow-create
-                default-first-option
-                placeholder="未设置"
-                class="use-main-select"
-                @update:model-value="setMainModel(profile, $event as string)"
-              >
-                <el-option v-for="name in modelNames" :key="name" :label="name" :value="name" />
-              </el-select>
-            </div>
-            <div class="use-chain">
+            <div class="use-chips">
               <span
-                v-for="(name, i) in profile.modelList.slice(1)"
-                :key="`${profile.key}-fallback-${i}`"
+                v-for="(name, i) in profile.modelList"
+                :key="`${profile.key}-chip-${i}`"
                 class="chip"
               >
+                <span
+                  class="p-dot"
+                  :style="{ background: providerDotColor(modelProvider(name)) }"
+                ></span>
                 {{ name }}
-                <el-icon class="chip-x" @click="removeFallback(profile, i + 1)"><Close /></el-icon>
+                <span v-if="i === 0 && profile.strategyName === 'sequential'" class="badge">
+                  首选
+                </span>
               </span>
-              <el-select
-                :model-value="''"
-                filterable
-                allow-create
-                default-first-option
-                placeholder="＋备选"
-                size="small"
-                class="add-fallback"
-                @update:model-value="addFallback(profile, $event as string)"
-              >
-                <el-option v-for="name in modelNames" :key="name" :label="name" :value="name" />
-              </el-select>
+              <span v-if="profile.modelList.length === 0" class="unused">名单为空</span>
             </div>
-            <!-- 其余真实子字段：低调折叠条（控件非指引），无子字段的卡不渲染 -->
-            <details v-if="profile.otherChildren.length > 0" class="more-block">
-              <summary class="more-toggle">更多设置（{{ profile.otherChildren.length }}）</summary>
-              <SubFieldGroup
-                :fields="profile.otherChildren"
-                :get-value="getValue"
-                :get-original="getOriginal"
-                :update-value="updateValue"
-                :get-change-count="getChangeCount"
-                :show-advanced="showAdvanced"
-              />
-            </details>
+            <div class="use-params mono">
+              <span class="param">
+                <span class="param-label">思考强度</span>
+                <span :class="{ 'param-unset': str(profile.reasoningEffort) === '' }">
+                  {{ str(profile.reasoningEffort) === '' ? '不控制' : profile.reasoningEffort }}
+                </span>
+              </span>
+              <span class="param">
+                <span class="param-label">温度</span>
+                <span>{{ formatNumber(profile.temperature) }}</span>
+              </span>
+              <span class="param">
+                <span class="param-label">放弃等待</span>
+                <span>{{ formatWaitMs(profile.giveUpMs) }}</span>
+              </span>
+            </div>
+            <el-icon class="use-arrow"><ArrowRight /></el-icon>
           </div>
         </div>
       </section>
 
-      <!-- ── 第二层：模型注册（llm_models） ── -->
+      <!-- ── 模型注册表：价格/能力/引用列 + 测试连通 ── -->
       <section class="zone" :data-config-key="MODELS_KEY">
         <div class="zone-head">
-          <h2>模型注册</h2>
+          <h2>模型注册表</h2>
           <span class="cnt">{{ models.length }} 个模型 · {{ unusedCount }} 个未投入使用</span>
         </div>
         <div class="filters">
@@ -352,10 +415,11 @@
         <table class="model-table">
           <thead>
             <tr>
-              <th>模型标识</th>
+              <th>模型</th>
               <th>提供商</th>
               <th>输入 ¥/M</th>
               <th>输出 ¥/M</th>
+              <th>缓存输入 ¥/M</th>
               <th>能力</th>
               <th>被用途引用</th>
               <th></th>
@@ -364,23 +428,38 @@
           <tbody>
             <template v-for="idx in filteredModelIndices" :key="idx">
               <tr class="model-row" @click="emit('navigate', modelDetailKey(idx))">
-                <td class="mono">{{ itemDisplayName(models[idx]) || '未命名' }}</td>
+                <td class="mono">
+                  {{ modelDisplayName(idx) || '未命名' }}
+                  <span
+                    v-if="
+                      str(models[idx]?.model_identifier) !== '' &&
+                      str(models[idx]?.model_identifier) !== modelDisplayName(idx)
+                    "
+                    class="id-sub"
+                  >
+                    {{ models[idx]?.model_identifier }}
+                  </span>
+                </td>
                 <td :class="{ 'dangling-cell': isProviderDangling(models[idx]) }">
                   {{ str(models[idx]?.api_provider) || '—' }}
                 </td>
                 <td class="mono">{{ formatPrice(models[idx]?.price_in) }}</td>
                 <td class="mono">{{ formatPrice(models[idx]?.price_out) }}</td>
+                <td class="mono">
+                  {{
+                    models[idx]?.cache === 'hit_discount'
+                      ? formatPrice(models[idx]?.cache_price_in)
+                      : '—'
+                  }}
+                </td>
                 <td>
                   <span v-if="models[idx]?.visual === true" class="tag">视觉</span>
-                  <span v-if="models[idx]?.cache === 'hit_discount'" class="tag">缓存 5 折</span>
                   <span v-if="modelAbilityTags(models[idx]).length === 0" class="tag grey">—</span>
                 </td>
                 <td>
-                  <template v-if="usageChips(models[idx]).length > 0">
-                    <span v-for="chip in usageChips(models[idx])" :key="chip" class="ref">{{
-                      chip
-                    }}</span>
-                  </template>
+                  <span v-if="usageSummary(models[idx])" class="ref">{{
+                    usageSummary(models[idx])
+                  }}</span>
                   <span v-else class="unused">未投入使用</span>
                 </td>
                 <td @click.stop>
@@ -389,24 +468,26 @@
                       size="small"
                       text
                       :icon="Connection"
-                      :loading="testStates[idx]?.status === 'loading'"
-                      @click="testModelConnectivity(idx)"
+                      :loading="testStateFor(modelDisplayName(idx))?.status === 'loading'"
+                      @click="testModelConnectivity(modelDisplayName(idx))"
                       >测试</el-button
                     >
                     <el-tooltip
-                      v-if="testStates[idx]?.status === 'ok'"
-                      :content="`服务端模型：${testStates[idx]?.model ?? '未知'}${
-                        testStates[idx]?.finishReason
-                          ? ' · finish_reason: ' + testStates[idx]?.finishReason
+                      v-if="testStateFor(modelDisplayName(idx))?.status === 'ok'"
+                      :content="`服务端模型：${testStateFor(modelDisplayName(idx))?.model ?? '未知'}${
+                        testStateFor(modelDisplayName(idx))?.finishReason
+                          ? ' · finish_reason: ' + testStateFor(modelDisplayName(idx))?.finishReason
                           : ''
                       }`"
                       placement="top"
                     >
-                      <span class="test-ok mono">连通 {{ testStates[idx]?.latencyMs }}ms</span>
+                      <span class="test-ok mono"
+                        >连通 {{ testStateFor(modelDisplayName(idx))?.latencyMs }}ms</span
+                      >
                     </el-tooltip>
                     <el-tooltip
-                      v-else-if="testStates[idx]?.status === 'error'"
-                      :content="testStates[idx]?.error ?? ''"
+                      v-else-if="testStateFor(modelDisplayName(idx))?.status === 'error'"
+                      :content="testStateFor(modelDisplayName(idx))?.error ?? ''"
                       placement="top"
                     >
                       <span class="test-fail">失败</span>
@@ -429,40 +510,7 @@
         </div>
       </section>
 
-      <!-- ── 第三层：提供商接入（llm_providers） ── -->
-      <section class="zone" :data-config-key="PROVIDERS_KEY">
-        <div class="zone-head">
-          <h2>提供商接入</h2>
-          <span class="cnt">{{ providers.length }} 个提供商</span>
-          <span class="side">
-            <el-button type="primary" :icon="Plus" @click="addProvider">＋ 添加提供商</el-button>
-          </span>
-        </div>
-        <div v-for="entry in providerEntries" :key="entry.index" class="prov">
-          <div
-            class="prov-head"
-            @click="emit('navigate', `${PROVIDERS_KEY}@${itemDisplayName(entry.item)}`)"
-          >
-            <span class="name">{{ itemDisplayName(entry.item) || '未命名' }}</span>
-            <span class="host mono">{{ str(entry.item.base_url) }}</span>
-            <span class="key" :class="apiKeySet(entry.item.api_key) ? 'is-set' : 'is-unset'">
-              {{ apiKeySet(entry.item.api_key) ? '● 密钥已设置' : '○ 未设置' }}
-            </span>
-            <span class="models-count"
-              >{{ modelsOfProvider(itemDisplayName(entry.item)).length }} 个模型</span
-            >
-            <el-button
-              type="danger"
-              size="small"
-              text
-              :icon="Delete"
-              @click.stop="removeProvider(entry.index)"
-            />
-          </div>
-        </div>
-      </section>
-
-      <!-- ── 第四层：语义检索（embedding）：引用一个提供商，状态标签以后端实际状态为准 ── -->
+      <!-- ── 语义检索：引用一个提供商，状态标签以后端实际状态为准 ── -->
       <section v-if="embeddingField" class="zone" :data-config-key="EMBEDDING_KEY">
         <div class="zone-head">
           <h2>语义检索</h2>
@@ -481,6 +529,53 @@
           :show-advanced="showAdvanced"
         />
       </section>
+
+      <!-- ── 提供商接入：默认折叠成一条汇总，展开后内容不变 ── -->
+      <section class="zone" :data-config-key="PROVIDERS_KEY">
+        <div class="zone-head">
+          <h2>提供商接入</h2>
+          <span class="cnt">
+            {{ providers.length }} 个提供商 · {{ providerKeySetCount }} 个已设密钥 ·
+            {{ providerWithoutModelsCount }} 个没挂模型
+          </span>
+          <span class="side">
+            <el-button size="small" @click="providersCollapsed = !providersCollapsed">
+              {{ providersCollapsed ? '展开' : '收起' }}
+            </el-button>
+            <el-button type="primary" :icon="Plus" @click="addProvider">＋ 添加提供商</el-button>
+          </span>
+        </div>
+        <template v-if="!providersCollapsed">
+          <div v-for="entry in providerEntries" :key="entry.index" class="prov">
+            <div
+              class="prov-head"
+              @click="
+                emit('navigate', buildModelEntityKey('provider', itemDisplayName(entry.item)))
+              "
+            >
+              <span
+                class="p-dot"
+                :style="{ background: providerDotColor(itemDisplayName(entry.item)) }"
+              ></span>
+              <span class="name">{{ itemDisplayName(entry.item) || '未命名' }}</span>
+              <span class="host mono">{{ str(entry.item.base_url) }}</span>
+              <span class="key" :class="apiKeySet(entry.item.api_key) ? 'is-set' : 'is-unset'">
+                {{ apiKeySet(entry.item.api_key) ? '● 密钥已设置' : '○ 未设置' }}
+              </span>
+              <span class="models-count"
+                >{{ modelsOfProvider(itemDisplayName(entry.item)).length }} 个模型</span
+              >
+              <el-button
+                type="danger"
+                size="small"
+                text
+                :icon="Delete"
+                @click.stop="removeProvider(entry.index)"
+              />
+            </div>
+          </div>
+        </template>
+      </section>
     </template>
   </div>
 </template>
@@ -491,45 +586,57 @@
  *
  * model.toml 的三类数据是相互引用的关系结构（provider ← model.api_provider、
  * model ← profile.model_list）。两种形态：
- * - 总览（默认）：只读关系视图——用途分配卡区（主模型 + 备选链 + 悬空引用警示）、
- *   模型注册表（价格/能力/反向引用列 + 测试连通）、提供商接入行、语义检索区；
- *   行与提供商头部点击即进入对应详情，添加条目后也直接跳进详情填写；
- * - 详情（detailKey 传入时）：单实体全宽编辑，键格式见 detailTarget。
+ * - 总览（默认）：只读关系视图——用途分配行（名单 chips + 行为参数摘要）、
+ *   模型注册表（价格/能力/引用列 + 测试连通）、语义检索区、
+ *   默认折叠的提供商接入汇总；行点击即进入对应详情，添加条目后也直接跳进详情填写；
+ * - 详情（detailKey 传入时）：单实体全宽编辑，用途详情是用途的唯一编辑面
+ *   （选择策略单选 + 模型名单排序编辑 + 行为参数）。
  * 叶字段编辑一律复用 FieldRenderer（同一条 store 更新路径），不 fork 第二条
  * 保存/脏跟踪路径；数组整值写回（与 ArrayEditor 同机制），provider/model
- * 改名经引用守护确认后级联更新引用方。详情里的交叉引用（被用途引用 /
+ * 改名经引用守护确认后级联更新引用方。名单操作（按位移动/按位删除/按名追加）
+ * 是 modelConfig.ts 里的纯函数，组件只接线。详情里的交叉引用（被用途引用 /
  * 名下模型）点击后经 navigate 事件交由设置壳切换详情目标。
  */
 import { computed, onMounted, ref } from 'vue';
 import { ElMessage } from 'element-plus';
-import { Close, Connection, Delete, Plus } from '@element-plus/icons-vue';
+import { ArrowRight, Close, Connection, Delete, Plus } from '@element-plus/icons-vue';
 import FieldRenderer from './FieldRenderer.vue';
 import SubFieldGroup from './SubFieldGroup.vue';
 import CommitOnBlurInput from './CommitOnBlurInput.vue';
 import { llmApi } from '@/api';
 import { confirmAction } from '@/utils/confirmAction';
 import { getApiErrorMessage } from '@/utils/apiError';
-import type { ConfigFieldSchema } from '@/types/settings';
+import { ConfigFieldType, type ConfigFieldSchema } from '@/types/settings';
 import type { EmbeddingRuntimeStatus } from '@/types';
 import {
   EMBEDDING_KEY,
   MODELS_KEY,
   PROVIDERS_KEY,
   PROFILES_CONTAINER_KEY,
+  SELECTION_STRATEGY_OPTIONS,
   type ConfigItem,
   apiKeySet,
+  appendToModelList,
   applyModelRenameToProfileLists,
   applyProviderRenameToModels,
   buildDefaultItem,
+  buildModelEntityKey,
+  diffModelList,
   danglingModelRefs,
   embeddingStatus,
   embeddingTag,
   formatPrice,
+  formatWaitMs,
   groupModelsByProvider,
   makeItemField,
   modelUsageChips,
+  modelUsageCounts,
+  moveModelListItem,
+  parseModelEntityKey,
   profileName,
+  providerDotColor,
   providerNameReferences,
+  removeModelListItem,
   uniqueName,
 } from '@/utils/modelConfig';
 
@@ -581,12 +688,26 @@ function str(v: unknown): string {
   return String(v ?? '');
 }
 
+/** 数值摘要显示：缺值显示 —，其余照原样（温度等行为参数的只读摘要） */
+function formatNumber(v: unknown): string {
+  if (v === undefined || v === null || v === '') return '—';
+  return String(v);
+}
+
 function itemValue(item: ConfigItem | undefined, relKey: string): unknown {
   return item?.[relKey];
 }
 
 function itemDisplayName(item: ConfigItem | undefined): string {
   return str(itemValue(item, 'name'));
+}
+
+function modelDisplayName(index: number): string {
+  return itemDisplayName(models.value[index]);
+}
+
+function providerDisplayName(index: number): string {
+  return itemDisplayName(providers.value[index]);
 }
 
 /** 数组第 index 项的原始值（合成 key 可被 store 的点分遍历读取，数组下标按字符串寻址） */
@@ -596,7 +717,7 @@ function originalItemValue(arrayKey: string, index: number, relKey: string): unk
 
 /** 模型数组第 index 项的详情键（总览行点击跳详情用） */
 function modelDetailKey(index: number): string {
-  return `${MODELS_KEY}@${itemDisplayName(models.value[index])}`;
+  return buildModelEntityKey('model', modelDisplayName(index));
 }
 
 // ── 数组读写（整值写回，与 ArrayEditor 同机制） ──────────
@@ -636,7 +757,17 @@ function modelsOfProvider(providerName: string): { index: number; model: ConfigI
   return grouped.value.byProvider.get(providerName) ?? [];
 }
 
-// ── 第四层：语义检索 ─────────────────────────────────────
+/** 按名字查注册表里的模型条目（名单行内联展示单价/视觉标用） */
+function modelByName(name: string): ConfigItem | undefined {
+  return models.value.find(m => itemDisplayName(m) === name);
+}
+
+/** 模型归属的提供商名（名单 chips 的色点取色用；未归属返回空串 → 灰点） */
+function modelProvider(name: string): string {
+  return str(modelByName(name)?.api_provider);
+}
+
+// ── 语义检索 ─────────────────────────────────────────────
 // 开没开看后端实际状态（启动时嵌入客户端建没建起来）；页面配置只用来提示"改完要重启"。
 // 进页面读一次：嵌入服务只在启动时读配置，页面开着期间不会自己变
 const embeddingRuntime = ref<EmbeddingRuntimeStatus | null>(null);
@@ -663,22 +794,70 @@ const embeddingState = computed(() =>
   ),
 );
 
-const profileEntries = computed(() =>
+// ── 用途分配数据视图 ─────────────────────────────────────
+/** 用途条目：schema 子节点 + 待保存/原值名单 + 挑法字段定位 */
+interface ProfileEntry {
+  key: string;
+  name: string;
+  description: string;
+  modelListField?: ConfigFieldSchema;
+  modelList: string[];
+  originalModelList: string[];
+  /** 选择策略之外的子字段（模型名单、挑法单选、种子单独处理） */
+  otherChildren: ConfigFieldSchema[];
+  strategyName: string;
+  /** 行为参数摘要（总览行只读展示；配置值原文，未配置为 undefined） */
+  reasoningEffort: unknown;
+  temperature: unknown;
+  giveUpMs: unknown;
+}
+
+function readStringList(v: unknown): string[] {
+  return Array.isArray(v) ? v.map(n => String(n)) : [];
+}
+
+/**
+ * profile 子字段树里按完整 key 找字段；找不到时造一个最小描述符兜底——
+ * 用途是固定键字典，写路径走点分 key 的 updateValue，只要 key 对得上就能写。
+ */
+function profileChildField(profileKey: string, relPath: string): ConfigFieldSchema {
+  const fullKey = `${profileKey}.${relPath}`;
+  const found = profilesContainer.value?.children
+    ?.find(c => c.key === profileKey)
+    ?.children?.find(c => c.key === fullKey);
+  if (found) return found;
+  return {
+    key: fullKey,
+    label: relPath,
+    type: ConfigFieldType.STRING,
+    required: false,
+    sensitive: false,
+  };
+}
+
+const profileEntries = computed<ProfileEntry[]>(() =>
   (profilesContainer.value?.children ?? []).map(profile => {
     const modelListField = profile.children?.find(c => c.key === `${profile.key}.model_list`);
-    const modelList = props.getValue(`${profile.key}.model_list`);
+    const strategyChildren = (profile.children ?? []).filter(c =>
+      c.key.startsWith(`${profile.key}.selection_strategy.`),
+    );
     return {
       key: profile.key,
+      name: profileName(profile.key),
+      description: profile.description ?? '',
       modelListField,
-      modelList: Array.isArray(modelList) ? (modelList as string[]) : [],
-      // model_list 之外的真实子字段（如 selection_strategy），进卡底"更多设置"折叠条
-      otherChildren: (profile.children ?? []).filter(c => c !== modelListField),
+      modelList: readStringList(props.getValue(`${profile.key}.model_list`)),
+      originalModelList: readStringList(props.getOriginal(`${profile.key}.model_list`)),
+      // 行为参数区 = 名单与挑法之外的真实子字段（温度/思考强度/慢调用阈值/放弃等待等）
+      otherChildren: (profile.children ?? []).filter(
+        c => c !== modelListField && !strategyChildren.includes(c),
+      ),
+      strategyName: str(props.getValue(`${profile.key}.selection_strategy.name`)) || 'sequential',
+      reasoningEffort: props.getValue(`${profile.key}.reasoning_effort`),
+      temperature: props.getValue(`${profile.key}.temperature`),
+      giveUpMs: props.getValue(`${profile.key}.give_up_ms`),
     };
   }),
-);
-
-const profileListEntries = computed(() =>
-  profileEntries.value.map(p => ({ key: p.key, modelList: p.modelList })),
 );
 
 // ── 详情目标解析（detailKey → 实体） ──────────────────────
@@ -689,43 +868,49 @@ type DetailTarget =
   | { kind: 'embedding' };
 
 const detailTarget = computed<DetailTarget | null>(() => {
-  const key = props.detailKey;
-  if (!key) return null;
-  if (key.startsWith(PROFILES_CONTAINER_KEY + '.')) {
-    return { kind: 'profile', name: profileName(key) };
+  const parsed = props.detailKey ? parseModelEntityKey(props.detailKey) : null;
+  if (!parsed) return null;
+  if (parsed.kind === 'profile') {
+    // 带字段后缀的用途键指向字段而不是实体，不进详情
+    if (parsed.fieldPath !== '') return null;
+    return { kind: 'profile', name: parsed.name };
   }
-  if (key === EMBEDDING_KEY) return { kind: 'embedding' };
-  if (key.startsWith(MODELS_KEY + '@')) {
-    const name = key.slice(MODELS_KEY.length + 1);
-    const index = models.value.findIndex(m => itemDisplayName(m) === name);
+  if (parsed.kind === 'model') {
+    const index = models.value.findIndex(m => itemDisplayName(m) === parsed.name);
     return index >= 0 ? { kind: 'model', index } : null;
   }
-  if (key.startsWith(PROVIDERS_KEY + '@')) {
-    const name = key.slice(PROVIDERS_KEY.length + 1);
-    const index = providers.value.findIndex(p => itemDisplayName(p) === name);
-    return index >= 0 ? { kind: 'provider', index } : null;
-  }
-  return null;
+  const index = providers.value.findIndex(p => itemDisplayName(p) === parsed.name);
+  return index >= 0 ? { kind: 'provider', index } : null;
 });
 
 const detailProfileEntry = computed(() => {
   const target = detailTarget.value;
   if (!target || target.kind !== 'profile') return null;
-  return (
-    profileEntries.value.find(p => p.key === `${PROFILES_CONTAINER_KEY}.${target.name}`) ?? null
-  );
+  return profileEntries.value.find(p => p.name === target.name) ?? null;
 });
 
-/** 模型详情底部的反向引用：被哪些用途以什么角色引用（点击跳到对应用途详情） */
+/** 当前详情用途的策略种子字段（仅挑法为随机时显示） */
+const strategySeedField = computed(() => {
+  const entry = detailProfileEntry.value;
+  if (!entry) return null;
+  return profileChildField(entry.key, 'selection_strategy.seed');
+});
+
+/** 当前详情用途的策略名字段（单选写回用） */
+function strategyNameField(profile: ProfileEntry): ConfigFieldSchema {
+  return profileChildField(profile.key, 'selection_strategy.name');
+}
+
+/** 模型详情底部的反向引用：被哪些用途以什么位置引用（首选/备用按待保存名单判定） */
 const detailModelUsages = computed(() => {
   const target = detailTarget.value;
   if (!target || target.kind !== 'model') return [];
-  const name = itemDisplayName(models.value[target.index]);
+  const name = modelDisplayName(target.index);
   return profileEntries.value
     .filter(p => p.modelList.includes(name))
     .map(p => ({
-      key: p.key,
-      label: p.modelList[0] === name ? profileName(p.key) : `${profileName(p.key)}·备选`,
+      key: buildModelEntityKey('profile', p.name),
+      label: `${p.name}·${p.modelList[0] === name ? '首选' : '备用'}`,
     }));
 });
 
@@ -733,50 +918,66 @@ const detailModelUsages = computed(() => {
 const detailProviderModels = computed(() => {
   const target = detailTarget.value;
   if (!target || target.kind !== 'provider') return [];
-  return modelsOfProvider(itemDisplayName(providers.value[target.index]));
+  return modelsOfProvider(providerDisplayName(target.index));
 });
 
-// ── 第一层：用途分配 ─────────────────────────────────────
-function danglingRefs(profile: { modelList: string[] }): string[] {
+// ── 用途名单编辑（写路径 = 整条 model_list 数组写回） ────
+function danglingRefs(profile: ProfileEntry): string[] {
   return danglingModelRefs(profile.modelList, modelNames.value);
 }
 
-/** 整条 model_list 数组写回（所有用途编辑的唯一写路径） */
-function updateModelList(profile: { modelListField?: ConfigFieldSchema }, value: string[]) {
+/** 整条 model_list 数组写回（所有用途名单编辑的唯一写路径） */
+function updateModelList(profile: ProfileEntry, value: string[]) {
   if (profile.modelListField) props.updateValue(profile.modelListField, value);
 }
 
-function setMainModel(
-  profile: { key: string; modelListField?: ConfigFieldSchema; modelList: string[] },
-  name: string,
-) {
-  if (name === '') return;
-  updateModelList(profile, [name, ...profile.modelList.slice(1)]);
+function moveListItem(profile: ProfileEntry, index: number, offset: 1 | -1) {
+  updateModelList(profile, moveModelListItem(profile.modelList, index, offset));
 }
 
-function addFallback(
-  profile: { key: string; modelListField?: ConfigFieldSchema; modelList: string[] },
-  name: string,
-) {
-  if (name === '') return;
-  if (profile.modelList.includes(name)) {
-    ElMessage.warning(`「${name}」已在此用途的名单里（主模型或备选），无需重复添加`);
+function removeListItem(profile: ProfileEntry, index: number) {
+  updateModelList(profile, removeModelListItem(profile.modelList, index));
+}
+
+/** 名单添加下拉的专用值：选中即去模型注册表新建并跳进新模型详情 */
+const CREATE_MODEL_OPTION_VALUE = '#create-new-model';
+
+function addableModelNames(profile: ProfileEntry): string[] {
+  return modelNames.value.filter(n => !profile.modelList.includes(n));
+}
+
+function onListAddPick(profile: ProfileEntry, value: string) {
+  if (value === '' || value === CREATE_MODEL_OPTION_VALUE) {
+    if (value === CREATE_MODEL_OPTION_VALUE) addModel();
     return;
   }
-  updateModelList(profile, [...profile.modelList, name]);
+  if (profile.modelList.includes(value)) {
+    ElMessage.warning(`「${value}」已在此用途的名单里，无需重复添加`);
+    return;
+  }
+  updateModelList(profile, appendToModelList(profile.modelList, value));
 }
 
-function removeFallback(
-  profile: { key: string; modelListField?: ConfigFieldSchema; modelList: string[] },
-  index: number,
-) {
-  updateModelList(
-    profile,
-    profile.modelList.filter((_, i) => i !== index),
-  );
+/** 用途详情的选择策略单选写回 selection_strategy.name */
+function setStrategyName(profile: ProfileEntry, name: string) {
+  props.updateValue(strategyNameField(profile), name);
 }
 
-// ── 第二层：模型注册表 ───────────────────────────────────
+/** 模型详情「＋加入用途」：把当前模型追加到指定用途名单末尾 */
+function addModelToProfile(profileNamePicked: string) {
+  const profile = profileEntries.value.find(p => p.name === profileNamePicked);
+  const target = detailTarget.value;
+  if (!profile || !target || target.kind !== 'model') return;
+  const name = modelDisplayName(target.index);
+  if (name === '') return;
+  if (profile.modelList.includes(name)) {
+    ElMessage.warning(`「${name}」已在「${profile.name}」的名单里（首选或备用），无需重复添加`);
+    return;
+  }
+  updateModelList(profile, appendToModelList(profile.modelList, name));
+}
+
+// ── 模型注册表 ───────────────────────────────────────────
 const providerFilter = ref<string>('all');
 
 const filteredModelIndices = computed(() =>
@@ -789,19 +990,25 @@ const filteredModelIndices = computed(() =>
     ),
 );
 
-const unusedCount = computed(() => models.value.filter(m => usageChips(m).length === 0).length);
+const profileListEntries = computed(() =>
+  profileEntries.value.map(p => ({ key: p.key, modelList: p.modelList })),
+);
+
+/** 注册表"被用途引用"列：「N 首选 / M 备用」，无引用返回空串（由未投入使用灰字替代） */
+function usageSummary(model: ConfigItem | undefined): string {
+  const name = itemDisplayName(model);
+  if (name === '') return '';
+  const { first, backup } = modelUsageCounts(profileListEntries.value, name);
+  if (first === 0 && backup === 0) return '';
+  return `${first} 首选 / ${backup} 备用`;
+}
+
+const unusedCount = computed(() => models.value.filter(m => usageSummary(m) === '').length);
 
 function modelAbilityTags(item: ConfigItem | undefined): string[] {
   const tags: string[] = [];
   if (item?.visual === true) tags.push('视觉');
-  if (item?.cache === 'hit_discount') tags.push('缓存 5 折');
   return tags;
-}
-
-function usageChips(model: ConfigItem | undefined): string[] {
-  const name = itemDisplayName(model);
-  if (name === '') return [];
-  return modelUsageChips(profileListEntries.value, name);
 }
 
 function isProviderDangling(model: ConfigItem | undefined): boolean {
@@ -809,7 +1016,17 @@ function isProviderDangling(model: ConfigItem | undefined): boolean {
   return name !== '' && !providerNames.value.includes(name);
 }
 
-// ── 连通性测试（模型行"测试"按钮） ───────────────────────
+// ── 提供商接入折叠汇总 ───────────────────────────────────
+/** 折叠状态只在组件内记忆，不持久化：接入信息改动频率低，默认收起即可 */
+const providersCollapsed = ref(true);
+const providerKeySetCount = computed(
+  () => providers.value.filter(p => apiKeySet(p.api_key)).length,
+);
+const providerWithoutModelsCount = computed(
+  () => providerNames.value.filter(n => modelsOfProvider(n).length === 0).length,
+);
+
+// ── 连通性测试（按模型名记录，避免删行后下一行继承结果） ──
 /** 单行测试态：loading → ok（往返时延 + 服务端模型名）/ error（失败原因） */
 interface ModelTestState {
   status: 'loading' | 'ok' | 'error';
@@ -818,15 +1035,19 @@ interface ModelTestState {
   finishReason?: string;
   error?: string;
 }
-const testStates = ref<Record<number, ModelTestState>>({});
+const testStates = ref<Record<string, ModelTestState>>({});
+
+function testStateFor(name: string): ModelTestState | undefined {
+  return testStates.value[name];
+}
 
 /**
  * 测试该模型的连通性：前端只报提供商名 + 模型标识，连接参数与密钥由
  * 服务端按名从已保存配置解析（改完先保存再测试）；结果就地呈现在按钮旁。
  */
-async function testModelConnectivity(idx: number) {
-  const model = models.value[idx];
-  const identifier = str(model?.model_identifier) || itemDisplayName(model);
+async function testModelConnectivity(modelName: string) {
+  const model = modelByName(modelName);
+  const identifier = str(model?.model_identifier) || modelName;
   if (identifier === '') {
     ElMessage.warning('该模型未填写模型标识，无法测试');
     return;
@@ -840,23 +1061,37 @@ async function testModelConnectivity(idx: number) {
     ElMessage.warning(`所属提供商「${providerName}」不存在，请先接入该提供商`);
     return;
   }
-  testStates.value[idx] = { status: 'loading' };
+  testStates.value = { ...testStates.value, [modelName]: { status: 'loading' } };
   try {
     const { data } = await llmApi.testModel({ provider: providerName, model: identifier });
-    testStates.value[idx] = data.ok
-      ? {
-          status: 'ok',
-          latencyMs: data.latency_ms ?? undefined,
-          model: data.model ?? undefined,
-          finishReason: data.finish_reason ?? undefined,
-        }
-      : { status: 'error', error: data.error ?? '测试失败' };
+    testStates.value = {
+      ...testStates.value,
+      [modelName]: data.ok
+        ? {
+            status: 'ok',
+            latencyMs: data.latency_ms ?? undefined,
+            model: data.model ?? undefined,
+            finishReason: data.finish_reason ?? undefined,
+          }
+        : { status: 'error', error: data.error ?? '测试失败' },
+    };
   } catch (e) {
-    testStates.value[idx] = {
-      status: 'error',
-      error: getApiErrorMessage(e, '测试请求失败，请确认服务端可访问'),
+    testStates.value = {
+      ...testStates.value,
+      [modelName]: {
+        status: 'error',
+        error: getApiErrorMessage(e, '测试请求失败，请确认服务端可访问'),
+      },
     };
   }
+}
+
+/** 清掉某个模型名的测试态（模型删除时调用） */
+function clearTestState(name: string) {
+  if (!(name in testStates.value)) return;
+  const next = { ...testStates.value };
+  delete next[name];
+  testStates.value = next;
 }
 
 // ── 常规字段更新（FieldRenderer 出口统一走整值写回） ────
@@ -886,7 +1121,7 @@ async function commitProviderName(index: number, input: string) {
   if (newName === oldName) return;
   arr[index] = { ...current, name: newName };
   writeArray(providersField.value, arr);
-  emit('navigate', `${PROVIDERS_KEY}@${newName}`);
+  emit('navigate', buildModelEntityKey('provider', newName));
   if (oldName === '') return;
   const referencing = providerNameReferences(models.value, oldName);
   if (referencing.length === 0) return;
@@ -918,8 +1153,16 @@ async function commitModelName(index: number, input: string) {
   if (newName === oldName) return;
   arr[index] = { ...current, name: newName };
   writeArray(modelsField.value, arr);
+  // 测试态按模型名记录：改名后搬到新名下，避免丢结果或串行
+  if (oldName in testStates.value) {
+    const state = testStates.value[oldName]!;
+    const next = { ...testStates.value };
+    delete next[oldName];
+    next[newName] = state;
+    testStates.value = next;
+  }
   // 详情键按名字寻址：改名后同步刷新详情目标，避免详情停留在旧名上变"条目不存在"
-  emit('navigate', `${MODELS_KEY}@${newName}`);
+  emit('navigate', buildModelEntityKey('model', newName));
   if (oldName === '') return;
   const referencing = modelUsageChips(profileListEntries.value, oldName);
   if (referencing.length === 0) return;
@@ -948,7 +1191,7 @@ function addProvider() {
   );
   arr.push(item);
   writeArray(providersField.value, arr);
-  emit('navigate', `${PROVIDERS_KEY}@${String(item.name)}`);
+  emit('navigate', buildModelEntityKey('provider', String(item.name)));
 }
 
 function addModel() {
@@ -958,11 +1201,11 @@ function addModel() {
   arr.push(item);
   writeArray(modelsField.value, arr);
   providerFilter.value = 'all';
-  emit('navigate', `${MODELS_KEY}@${String(item.name)}`);
+  emit('navigate', buildModelEntityKey('model', String(item.name)));
 }
 
 async function removeProvider(index: number) {
-  const name = itemDisplayName(providers.value[index]);
+  const name = providerDisplayName(index);
   const owned = providerNameReferences(models.value, name);
   const ok = await confirmAction(
     owned.length > 0
@@ -978,7 +1221,7 @@ async function removeProvider(index: number) {
 }
 
 async function removeModel(index: number) {
-  const name = itemDisplayName(models.value[index]);
+  const name = modelDisplayName(index);
   const referencing = name === '' ? [] : modelUsageChips(profileListEntries.value, name);
   const ok = await confirmAction(
     referencing.length > 0
@@ -991,6 +1234,7 @@ async function removeModel(index: number) {
   const arr = [...models.value];
   arr.splice(index, 1);
   writeArray(modelsField.value, arr);
+  clearTestState(name);
 }
 </script>
 
@@ -1021,12 +1265,15 @@ async function removeModel(index: number) {
 }
 
 .zone-head .cnt {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-secondary);
 }
 
 .zone-head .side {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
 }
 
 .zone-foot {
@@ -1039,42 +1286,27 @@ async function removeModel(index: number) {
   font-family: Consolas, 'Courier New', monospace;
 }
 
-/* ── 第一层：用途卡 ───────────────────────────────────── */
-.use-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: var(--spacing-sm);
-}
-
-.use-card {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-color-light);
-  border-radius: var(--radius-lg);
-  padding: var(--spacing-sm) var(--spacing-md);
-  display: flex;
-  flex-direction: column;
-  gap: var(--spacing-sm);
-}
-
-.use-name {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.u-dot {
+.p-dot {
+  display: inline-block;
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--color-primary);
   flex: none;
 }
 
+/* 首选徽标：只表示名单位置，不是字段 */
+.badge {
+  display: inline-block;
+  font-size: 12px;
+  line-height: 1.5;
+  border-radius: 4px;
+  padding: 0 7px;
+  background: var(--color-primary-bg, var(--el-color-primary-light-9));
+  color: var(--color-primary);
+}
+
 .warn {
-  font-size: 11.5px;
+  font-size: 13px;
   line-height: 1.5;
   color: var(--color-warning);
   background: var(--color-warning-bg);
@@ -1082,28 +1314,52 @@ async function removeModel(index: number) {
   padding: 4px 8px;
 }
 
-.use-main {
+/* ── 用途分配总览行（纯展示，整行可点进详情） ──────────── */
+.use-rows {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: var(--spacing-xs);
 }
 
-.u-main-label {
-  font-size: 11px;
+.use-row {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) minmax(220px, 1fr) auto auto;
+  align-items: center;
+  gap: var(--spacing-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-color-light);
+  border-radius: var(--radius-lg);
+  padding: 10px var(--spacing-md);
+  cursor: pointer;
+}
+
+.use-row:hover {
+  background: var(--color-primary-bg, var(--el-color-primary-light-9));
+}
+
+.use-id {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-xs);
+  min-width: 0;
+}
+
+.use-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.use-desc {
+  font-size: 13px;
   color: var(--text-secondary);
-  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.use-main-select {
-  flex: 1;
-}
-
-.use-main-select :deep(.el-select__wrapper) {
-  font-family: Consolas, 'Courier New', monospace;
-  font-weight: 500;
-}
-
-.use-chain {
+.use-chips {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1113,48 +1369,55 @@ async function removeModel(index: number) {
 .chip {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  font-size: 11px;
-  color: var(--text-secondary);
+  gap: 5px;
+  font-size: 13px;
+  font-family: Consolas, 'Courier New', monospace;
+  color: var(--text-regular);
   background: var(--bg-card);
   border: 1px solid var(--border-color-light);
   border-radius: 4px;
-  padding: 2px 7px;
+  padding: 2px 8px;
 }
 
-.chip-x {
-  font-size: 11px;
-  cursor: pointer;
-  color: var(--text-secondary);
+.use-params {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  font-size: 13px;
+  color: var(--text-regular);
+  white-space: nowrap;
 }
 
-.chip-x:hover {
-  color: var(--color-danger);
+.param {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
 }
 
-.add-fallback {
-  width: 96px;
-}
-
-/* ── 用途卡"更多设置"折叠条（卡片一体，不套节卡头） ──── */
-.more-block {
-  border-top: 1px dashed var(--border-color-light);
-  padding-top: var(--spacing-xs);
-  margin-top: auto;
-}
-
-.more-toggle {
+.param-label {
   font-size: 12px;
   color: var(--text-secondary);
-  cursor: pointer;
-  user-select: none;
 }
 
-.more-toggle:hover {
-  color: var(--color-primary);
+.param-unset {
+  color: var(--text-placeholder);
 }
 
-/* ── 第二层：模型注册表 ───────────────────────────────── */
+.use-arrow {
+  color: var(--text-placeholder);
+}
+
+.unused {
+  font-size: 12px;
+  color: var(--text-placeholder);
+}
+
+.list-empty {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+/* ── 模型注册表 ───────────────────────────────────────── */
 .filters {
   display: flex;
   flex-wrap: wrap;
@@ -1162,7 +1425,7 @@ async function removeModel(index: number) {
 }
 
 .fbtn {
-  font-size: 12px;
+  font-size: 13px;
   border: 1px solid var(--border-color-light);
   background: var(--bg-elevated);
   color: var(--text-secondary);
@@ -1188,7 +1451,7 @@ async function removeModel(index: number) {
 }
 
 .model-table th {
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--text-secondary);
   text-align: left;
@@ -1198,7 +1461,7 @@ async function removeModel(index: number) {
 }
 
 .model-table td {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text-regular);
   padding: 9px 12px;
   border-bottom: 1px solid var(--border-color-light);
@@ -1209,8 +1472,15 @@ async function removeModel(index: number) {
   cursor: pointer;
 }
 
+/* 模型标识与名字不同的副行：名字是配置键，标识是传给 API 的真实模型名 */
+.id-sub {
+  display: block;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 .model-row:hover td {
-  background: var(--color-primary-bg);
+  background: var(--color-primary-bg, var(--el-color-primary-light-9));
 }
 
 .dangling-cell {
@@ -1219,11 +1489,11 @@ async function removeModel(index: number) {
 
 .tag {
   display: inline-block;
-  font-size: 11px;
+  font-size: 12px;
   border-radius: 4px;
   padding: 1px 7px;
   margin-right: 4px;
-  background: var(--color-primary-bg);
+  background: var(--color-primary-bg, var(--el-color-primary-light-9));
   color: var(--color-primary);
 }
 
@@ -1233,14 +1503,8 @@ async function removeModel(index: number) {
 }
 
 .ref {
-  font-size: 11px;
+  font-size: 13px;
   color: var(--color-primary);
-  margin-right: 6px;
-}
-
-.unused {
-  font-size: 11px;
-  color: var(--text-placeholder);
 }
 
 /* 连通性测试：按钮组右对齐，结果就地呈现，详情走悬停 */
@@ -1253,48 +1517,16 @@ async function removeModel(index: number) {
 }
 
 .test-ok {
-  font-size: 11px;
+  font-size: 13px;
   color: var(--color-success);
 }
 
 .test-fail {
-  font-size: 11px;
+  font-size: 13px;
   color: var(--color-danger);
 }
 
-/* ── 详情与总览共用的身份字段 ──────────────────────────── */
-.name-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-width: 420px;
-}
-
-.name-field-label {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
-.field-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: var(--spacing-sm);
-  align-items: start;
-}
-
-.advanced-toggle {
-  font-size: 12px;
-  color: var(--text-secondary);
-  cursor: pointer;
-  user-select: none;
-}
-
-.advanced-toggle:hover {
-  color: var(--color-primary);
-}
-
-/* ── 第三层：提供商抽屉 ───────────────────────────────── */
+/* ── 提供商接入行 ─────────────────────────────────────── */
 .prov {
   background: var(--bg-elevated);
   border: 1px solid var(--border-color-light);
@@ -1321,7 +1553,7 @@ async function removeModel(index: number) {
 }
 
 .prov-head .host {
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1329,7 +1561,7 @@ async function removeModel(index: number) {
 }
 
 .prov-head .key {
-  font-size: 11px;
+  font-size: 12px;
   flex: none;
 }
 
@@ -1343,7 +1575,7 @@ async function removeModel(index: number) {
 
 .prov-head .models-count {
   margin-left: auto;
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--text-secondary);
   flex: none;
 }
@@ -1365,6 +1597,25 @@ async function removeModel(index: number) {
   text-align: center;
 }
 
+.detail-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.detail-head .detail-name {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.detail-head .detail-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
 .detail-block {
   display: flex;
   flex-direction: column;
@@ -1376,17 +1627,121 @@ async function removeModel(index: number) {
 }
 
 .block-title {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--color-primary);
 }
 
-.detail-block .use-main .el-select {
-  flex: 1;
-  max-width: 480px;
+/* 选择策略：单选 + 各选项一句运行时解释 */
+.strategy-group {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.strategy-option {
+  display: flex;
+  align-items: baseline;
+  gap: var(--spacing-sm);
+}
+
+.strategy-desc {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+/* 名单编辑行 */
+.list-row {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--border-color-light);
+}
+
+.list-row:last-of-type {
+  border-bottom: none;
+}
+
+.list-order {
+  width: 20px;
+  text-align: right;
+  font-size: 13px;
+  color: var(--text-secondary);
+  flex: none;
+}
+
+.list-model {
+  font-size: 13px;
+  color: var(--text-primary);
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.list-model:hover {
+  color: var(--color-primary);
+  text-decoration: underline;
+}
+
+.list-price {
+  font-size: 13px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.list-ops {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+}
+
+.list-ops .el-button + .el-button {
+  margin-left: 0;
+}
+
+.list-add {
+  padding-top: var(--spacing-xs);
+}
+
+.list-add-select {
+  width: 280px;
 }
 
 /* 身份行：名称 + 提供商 + 测试连通，横向铺开 */
+.name-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 420px;
+}
+
+.name-field-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: var(--spacing-sm);
+  align-items: start;
+}
+
+.advanced-toggle {
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.advanced-toggle:hover {
+  color: var(--color-primary);
+}
+
 .name-row {
   display: flex;
   align-items: flex-start;
@@ -1423,15 +1778,15 @@ async function removeModel(index: number) {
 }
 
 .ref-label {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-secondary);
   margin-right: var(--spacing-xs);
 }
 
 .usage-link {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--color-primary);
-  background: var(--color-primary-bg);
+  background: var(--color-primary-bg, var(--el-color-primary-light-9));
   border: none;
   border-radius: 4px;
   padding: 2px 9px;
@@ -1442,7 +1797,11 @@ async function removeModel(index: number) {
   text-decoration: underline;
 }
 
+.usage-add {
+  width: 160px;
+}
+
 .detail-embed-status {
-  font-size: 12.5px;
+  font-size: 13px;
 }
 </style>
