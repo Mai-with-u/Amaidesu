@@ -7,7 +7,7 @@ from typing import Any, List
 
 import pytest
 
-from src.modules.avatar.act_tool import GUIDE, AvatarActProvider
+from src.modules.avatar.act_tool import GUIDE, AvatarActProvider, register_avatar_act_tools
 from src.modules.avatar.tracking import TrackingConfig, TrackingRuntime
 from src.modules.avatar.tracking.channels import GAZE_X, HEAD_PITCH, HEAD_YAW, eye_openness
 from src.modules.tools.models import ToolInvocation
@@ -133,6 +133,38 @@ async def test_clip_custom_descriptions_surface_in_catalog_and_tool_schema(fake_
     ]["description"]
     assert "变身彩蛋（少见整活彩蛋，玩梗时偶尔用）" in schema_desc
     assert "普通热键（" not in schema_desc
+
+
+async def test_register_avatar_act_tools_refreshes_registry_on_catalog_change(fake_clock: FakeClock) -> None:
+    runtime = _runtime(fake_clock)
+    registry = ToolRegistry()
+    # 先装配形象工具、后挂入平台片段（复现主程序启动顺序）
+    register_avatar_act_tools(registry, runtime)
+
+    def act_desc() -> str:
+        spec = next(s for s in registry.list_tools(for_agent="streamer") if s.full_name == "avatar_act")
+        return str(spec.parameters_schema["properties"]["action"]["description"])
+
+    assert "变身彩蛋" not in act_desc()
+
+    clips = ["变身彩蛋"]
+    descs = {"变身彩蛋": "少见整活彩蛋"}
+    runtime.register_clips(
+        "vts", lambda: list(clips), lambda name: _unreachable(name), descriptions=lambda: dict(descs)
+    )
+    assert "变身彩蛋（少见整活彩蛋）" in act_desc()
+
+    # 平台内部片段变动后显式通知：工具注册表中的参数说明立即同步
+    clips[:] = ["新彩蛋"]
+    descs.clear()
+    descs["新彩蛋"] = "切模型后可用"
+    runtime.notify_catalog_changed()
+    updated = act_desc()
+    assert "新彩蛋（切模型后可用）" in updated and "变身彩蛋" not in updated
+
+    runtime.unregister_clips("vts")
+    after_remove = act_desc()
+    assert "新彩蛋" not in after_remove and "点头" in after_remove
 
 
 def _unreachable(name: str) -> bool:

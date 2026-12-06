@@ -211,6 +211,8 @@ class TrackingRuntime:
                 Optional[Callable[[], Mapping[str, str]]],
             ],
         ] = {}
+        # 动作目录变化回调（挂摘驱动、增删片段、断线重连或换模时通知工具注册表刷新参数说明）
+        self._catalog_listeners: List[Callable[[], None]] = []
         self._loop_task: Optional[asyncio.Task] = None
         self._started = False
         # 最近若干帧的推进时刻：算实际帧率与卡顿（和决策循环抢同一个事件循环时，形象会顿一下）
@@ -285,10 +287,14 @@ class TrackingRuntime:
 
     async def attach(self, driver: TrackingDriver) -> None:
         """挂上一个平台驱动（重复挂载幂等）；有驱动时帧循环才跑。"""
-        if driver not in self._drivers:
+        added = driver not in self._drivers
+        if added:
             self._drivers.append(driver)
             self.logger.info(f"面捕合成器已挂上驱动: {driver.name}")
         self._ensure_loop()
+        if added:
+            # 挂上支持身体手势的新驱动后，动作目录可能新增手势条目，同步通知刷新工具参数说明
+            self.notify_catalog_changed()
 
     async def detach(self, driver: TrackingDriver) -> None:
         """摘下一个驱动：先发一帧静止姿态再摘（没有驱动了就停帧循环）。"""
@@ -298,6 +304,7 @@ class TrackingRuntime:
         self._drivers.remove(driver)
         if not self._drivers:
             await self._stop_loop()
+        self.notify_catalog_changed()
 
     # ===== 帧循环 =====
 
@@ -398,6 +405,19 @@ class TrackingRuntime:
             emotion, intensity, now, key=f"hold-{self._tool_seq}", release_at_ms=now + int(seconds * 1000)
         )
 
+    def on_catalog_changed(self, callback: Callable[[], None]) -> None:
+        """登记动作目录变化监听（幂等）：供工具注册表同步刷新 ``avatar_act`` 参数说明。"""
+        if callback not in self._catalog_listeners:
+            self._catalog_listeners.append(callback)
+
+    def notify_catalog_changed(self) -> None:
+        """通知监听者动作目录已变化（驱动或片段增减、重连、换模时触发；单个回调异常不阻断主流程）。"""
+        for callback in list(self._catalog_listeners):
+            try:
+                callback()
+            except Exception:  # noqa: BLE001 - 单个监听回调异常不阻断形象主流程
+                self.logger.exception("动作目录变化回调执行失败（已忽略）")
+
     def register_clips(
         self,
         source: str,
@@ -408,9 +428,11 @@ class TrackingRuntime:
     ) -> None:
         """平台登记自己的动作片段（同一来源重复登记即覆盖）；名字与说明现取，换模型后自动更新。"""
         self._clips[source] = (names, trigger, descriptions)
+        self.notify_catalog_changed()
 
     def unregister_clips(self, source: str) -> None:
-        self._clips.pop(source, None)
+        if self._clips.pop(source, None) is not None:
+            self.notify_catalog_changed()
 
     def action_catalog(self) -> List[Dict[str, str]]:
         """主播可以主动发起的动作目录：有意的动作、保持表情、各平台登记的片段。"""

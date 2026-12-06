@@ -34,7 +34,7 @@ from src.modules.agents.factory import AGENT_BINDINGS, instantiate_agent
 from src.modules.agents.lead import LeadCoordinator
 from src.modules.agents.manager import AgentManager
 from src.modules.audio.sink import FanOutAudioSink
-from src.modules.avatar.act_tool import AvatarActProvider
+from src.modules.avatar.act_tool import register_avatar_act_tools
 from src.modules.avatar.tracking import TrackingConfig, TrackingRuntime
 from src.modules.collectors.factory import instantiate_collector
 from src.modules.collectors.manager import CollectorManager
@@ -1065,7 +1065,7 @@ async def _assemble_app_components(
         avatar_platform_enabled = avatar_platform.get("enabled", []) if isinstance(avatar_platform, dict) else []
         avatar_platform_enabled = avatar_platform_enabled if isinstance(avatar_platform_enabled, list) else []
         if avatar_tracking is not None and avatar_platform_enabled:
-            tool_registry.register_provider(AvatarActProvider(avatar_tracking))
+            register_avatar_act_tools(tool_registry, avatar_tracking)
         elif avatar_tracking is not None:
             logger.info("皮套平台未启用，avatar_act 工具不注册")
 

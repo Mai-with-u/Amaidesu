@@ -486,6 +486,11 @@ class VTSProvider(ConnectionToolProvider):
 
     # ===== 内部辅助 =====
 
+    def _notify_catalog_changed(self) -> None:
+        """连接态、热键列表或模型表情文件清单变更后，通知面捕合成器刷新动作目录与工具说明。"""
+        if self._tracking is not None and self._has_started:
+            self._tracking.notify_catalog_changed()
+
     async def _connect(self) -> None:
         if self._is_connecting or self._is_connected:
             return
@@ -502,6 +507,8 @@ class VTSProvider(ConnectionToolProvider):
             await self._reload_model_state()
             self._current_model_name = await self._query_current_model_name()
             self._driver.set_active(True)
+            # 重连或手动连上后当前模型的热键与彩蛋恢复可用，同步刷新 avatar_act 工具参数说明
+            self._notify_catalog_changed()
         except Exception as e:
             self.last_error = f"VTS 连接失败: {e}"
             self.logger.error(f"VTS 连接失败: {e}")
@@ -597,6 +604,8 @@ class VTSProvider(ConnectionToolProvider):
         self._current_model_name = current
         try:
             await self._reload_model_state()
+            # 换模后可用热键与彩蛋表情文件可能增减，通知刷新 avatar_act 参数说明
+            self._notify_catalog_changed()
         except Exception:
             self.logger.exception("换模后解析链重跑失败")
 
@@ -655,8 +664,9 @@ class VTSProvider(ConnectionToolProvider):
                     self.logger.warning("VTS 连接已断开（VTS 可能已重启），准备自动重连")
                     self._is_connected = False
                     self._driver.set_active(False)
-                    # 连接态换血：摘除断连工具（Agent 工具表不再包含 vts_*）
+                    # 连接态换血：摘除断连工具，并同步从 avatar_act 目录中隐去已断连模型的热键与彩蛋
                     self.mark_disconnected()
+                    self._notify_catalog_changed()
                     await self._client.close()
                     continue
                 # 连接健康时的换模跟随（与断线检测同一节拍）
@@ -686,8 +696,9 @@ class VTSProvider(ConnectionToolProvider):
             self.logger.warning(f"关闭 VTS 连接异常: {e}")
         finally:
             self._is_connected = False
-            # 连接态换血：手动断开 / cleanup 前先摘除工具（走到这里必是 True→False 迁移）
+            # 连接态换血：手动断开 / cleanup 前先摘除工具，并刷新 avatar_act 目录
             self.mark_disconnected()
+            self._notify_catalog_changed()
 
     async def connect(self) -> bool:
         """手动建立 VTS 连接（手动重连的"建立"半步）。

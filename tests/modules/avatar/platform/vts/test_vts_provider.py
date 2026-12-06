@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
+from src.modules.avatar.act_tool import register_avatar_act_tools
 from src.modules.avatar.platform.vts.tracking_driver import VBRIDGER_INPUTS
 from src.modules.avatar.platform.vts.vts_client import VtsClient
 from src.modules.avatar.platform.vts.vts_provider import VTSProvider, create_vts_provider, register_vts_tools
@@ -388,3 +389,78 @@ async def test_expression_actions_register_with_descriptions_and_auto_close(
 
     with pytest.raises(ValueError, match=r"\.exp3\.json"):
         create_vts_provider(config={"expression_actions": {"坏配置": {"file": "not_exp.json"}}})
+
+
+async def test_vts_setup_model_switch_and_disconnect_refresh_avatar_act_schema(
+    tmp_path: Path, fake_clock: FakeClock
+) -> None:
+    def make_socket(expressions: List[Dict[str, Any]], model: str = "hiyori") -> FakeVtsSocket:
+        sock = _socket(model=model, hotkeys=[{"name": "开心", "hotkeyID": "u-happy", "type": "ToggleExpression"}])
+        sock.replies["ExpressionStateRequest"] = {"expressions": expressions}
+        sock.replies["ExpressionActivationRequest"] = {}
+        return sock
+
+    socket1 = make_socket(
+        [
+            {"file": "鱼出现.exp3.json", "active": False},
+            {"file": "笑嘻嘻.exp3.json", "active": False},
+            {"file": "鱼缸.exp3.json", "active": False},
+        ]
+    )
+    socket2 = make_socket([{"file": "笑嘻嘻.exp3.json", "active": False}], model="other_model")
+    sockets = iter([socket1, socket2])
+
+    async def reconnectable(_url: str) -> FakeVtsSocket:
+        return next(sockets)
+
+    tracking = _tracking(fake_clock)
+    await tracking.start()
+    registry = ToolRegistry()
+    # 先注册 avatar_act，后启动 VTS 连接（主程序真实装配顺序）
+    register_avatar_act_tools(registry, tracking)
+
+    def act_desc() -> str:
+        spec = next(s for s in registry.list_tools(for_agent="streamer") if s.full_name == "avatar_act")
+        return str(spec.parameters_schema["properties"]["action"]["description"])
+
+    initial = act_desc()
+    assert "举拳庆祝" not in initial and "咧嘴大笑" not in initial and "开心" not in initial
+
+    provider = VTSProvider(
+        config={
+            "body_hotkeys": {"cheer": "鱼出现.exp3.json"},
+            "expression_actions": {
+                "咧嘴大笑": {"file": "笑嘻嘻.exp3.json", "description": "玩梗坏笑，偶尔用", "hold_ms": 3500},
+                "变身鱼缸": {"file": "鱼缸.exp3.json", "description": "少见整活彩蛋", "hold_ms": 6000},
+            },
+        },
+        tracking=tracking,
+        client_factory=_factory(tmp_path, reconnectable),
+        reconnect_interval_s=0.01,
+        clock=fake_clock.now_ms,
+    )
+    await provider.setup()
+
+    # 连接并挂入驱动/片段后，ToolRegistry 中的 avatar_act 说明自动刷新
+    connected = act_desc()
+    assert "举拳庆祝" in connected and "开心" in connected
+    assert "咧嘴大笑（玩梗坏笑，偶尔用）" in connected
+    assert "变身鱼缸（少见整活彩蛋）" in connected
+
+    # 切到缺少鱼缸与鱼出现表情文件的模型：巡检换模后自动隐去不可用彩蛋与手势
+    socket1.replies["ExpressionStateRequest"] = {"expressions": [{"file": "笑嘻嘻.exp3.json", "active": False}]}
+    socket1.model = "other_model"  # type: ignore[attr-defined]
+    await wait_until(lambda: "变身鱼缸" not in act_desc(), what="换模后刷新 avatar_act 参数说明")
+    switched = act_desc()
+    assert "咧嘴大笑（玩梗坏笑，偶尔用）" in switched and "举拳庆祝" not in switched
+
+    # 手动断开连接：VTS 侧彩蛋与热键从参数说明隐去；重新连上后再恢复
+    await provider.disconnect()
+    disconnected = act_desc()
+    assert "咧嘴大笑" not in disconnected and "开心" not in disconnected
+    assert await provider.connect() is True
+    reconnected = act_desc()
+    assert "咧嘴大笑（玩梗坏笑，偶尔用）" in reconnected and "开心" in reconnected
+
+    await provider.cleanup()
+    await tracking.stop()

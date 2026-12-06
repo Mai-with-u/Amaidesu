@@ -171,4 +171,18 @@ class AvatarActProvider(BaseToolProvider):
         return tool_result_ok(tool, bool(done), {"action": action})
 
 
-__all__ = ["GUIDE", "PROVIDER_NAME", "AvatarActProvider"]
+def register_avatar_act_tools(registry: Any, tracking: Any) -> AvatarActProvider:
+    """构造形象动作工具并注册到工具注册表，同时挂接目录变化刷新回调。
+
+    形象平台在启动连接、断线重连或切换模型后才动态挂入驱动与片段清单；
+    目录变动时同步刷新 ``avatar_act`` 参数说明，确保 LLM 看到当前模型真正可用的手势与彩蛋。
+    """
+    provider = AvatarActProvider(tracking)
+    registry.register_provider(provider)
+    on_changed = getattr(tracking, "on_catalog_changed", None)
+    if callable(on_changed):
+        on_changed(lambda: registry.refresh_provider_tools(provider))
+    return provider
+
+
+__all__ = ["GUIDE", "PROVIDER_NAME", "AvatarActProvider", "register_avatar_act_tools"]
