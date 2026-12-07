@@ -66,10 +66,10 @@ def make_audio_manager() -> MagicMock:
 async def setup_with_audio_manager(provider, mgr: Optional[MagicMock] = None) -> MagicMock:
     """提前完成 setup 并把声卡管理器换成替身，handle_speech 的自治 ensure_setup 就不会再覆盖它。
 
-    引擎内部用 ``from src.modules.audio import AudioDeviceManager`` 构造，所以拦截构造函数本身。
+    引擎内部用 ``from src.modules.audio import ProcessAudioDeviceManager`` 构造，所以拦截构造函数本身。
     """
     mgr = mgr or make_audio_manager()
-    with patch("src.modules.audio.AudioDeviceManager", return_value=mgr):
+    with patch("src.modules.audio.ProcessAudioDeviceManager", return_value=mgr):
         await provider.setup()
     return mgr
 

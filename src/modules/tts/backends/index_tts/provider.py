@@ -130,10 +130,10 @@ class IndexTTSProvider:
     # ===== 生命周期 =====
 
     def _build_audio_manager(self) -> Any:
-        # 函数内 import：src.modules.audio 顶层即拉起 numpy（重型数值依赖）并初始化声卡库，仅在需要音频设备管理时加载
-        from src.modules.audio import AudioDeviceManager
+        # 函数内 import：src.modules.audio 顶层即拉起 numpy（重型数值依赖）仅在需要音频设备管理时加载；声卡库初始化已移入播放子进程
+        from src.modules.audio import ProcessAudioDeviceManager
 
-        return AudioDeviceManager(
+        return ProcessAudioDeviceManager(
             sample_rate=self.sample_rate,
             channels=CHANNELS,
             dtype=DTYPE,

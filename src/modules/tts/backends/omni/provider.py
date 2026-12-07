@@ -121,9 +121,9 @@ class OmniTTSProvider:
             self.tts_lock = asyncio.Lock()
 
         # 函数内 import：src.modules.audio 顶层即拉起 numpy（重型数值依赖），仅在需要音频设备管理时加载
-        from src.modules.audio import AudioDeviceManager
+        from src.modules.audio import ProcessAudioDeviceManager
 
-        manager = AudioDeviceManager(
+        manager = ProcessAudioDeviceManager(
             sample_rate=self.sample_rate,
             channels=1,
             dtype=DTYPE,

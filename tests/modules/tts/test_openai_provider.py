@@ -58,7 +58,7 @@ async def test_setup_fails_without_api_key_model_or_voice() -> None:
 async def test_sample_rate_is_fixed_by_the_endpoint() -> None:
     """pcm 封装固定 24kHz：引擎不接受采样率配置，播放器按 24kHz 造。"""
     provider = OpenAITTSProvider(config={**CONFIGURED, "sample_rate": 48000})
-    with patch("src.modules.audio.AudioDeviceManager") as ctor:
+    with patch("src.modules.audio.ProcessAudioDeviceManager") as ctor:
         await provider.setup()
     assert ctor.call_args.kwargs["sample_rate"] == SAMPLE_RATE == 24000
 
