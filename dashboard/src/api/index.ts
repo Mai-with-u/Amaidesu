@@ -114,6 +114,7 @@ import type {
   ReviewSpeechListResponse,
   ProactiveToggleRequest,
   ProactiveToggleResponse,
+  AudienceTopicSummaryResponse,
   StreamerStatusResponse,
   StreamerTestDecisionRequest,
   StreamerTestDecisionResponse,
@@ -529,6 +530,8 @@ export const viewersApi = {
 // 下个 flush tick 经限流判定后才可能开口）。
 export const streamerApi = {
   getStatus: () => api.get<StreamerStatusResponse>('/streamer/status'),
+  // 当前场次最新一条观众话题摘要（控制台话题行首屏回填；空态 has_summary=false）
+  getAudienceTopicSummary: () => api.get<AudienceTopicSummaryResponse>('/streamer/audience-topic-summary'),
   toggleProactive: (request: ProactiveToggleRequest) =>
     api.post<ProactiveToggleResponse>('/streamer/proactive-toggle', request),
   testDecision: (request: StreamerTestDecisionRequest) =>

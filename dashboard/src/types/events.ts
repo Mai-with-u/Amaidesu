@@ -35,6 +35,8 @@ const EVENT = {
   /** 取消准备下播：回到正常直播 */
   liveWrapupCancelled: 'live.wrapup.cancelled',
   streamerSpeech: 'streamer.speech',
+  /** 观众话题摘要更新（后台维护器每轮落地后发；text 为空串表示清空回空态） */
+  streamerAudienceTopicSummary: 'streamer.audience_topic_summary',
   rundownChanged: 'rundown.changed',
 
   // —— 直通：游戏上报与游戏域事件流已知成员 ——

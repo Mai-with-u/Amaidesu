@@ -538,6 +538,19 @@ export interface StreamerStatusResponse {
   statistics: Record<string, number>;
 }
 
+/**
+ * `GET /api/v1/streamer/audience-topic-summary` 响应。
+ *
+ * 观众话题摘要：一句话概括观众弹幕在聊什么。空态安全——无进行中场次或
+ * 该场还没有摘要时 `has_summary=false`，其余字段为 null，前端渲染空态文案。
+ */
+export interface AudienceTopicSummaryResponse {
+  has_summary: boolean;
+  live_session_id?: number | null;
+  summary?: string | null;
+  updated_ms?: number | null;
+}
+
 /** `POST /api/v1/streamer/proactive-toggle` 请求体。 */
 export interface ProactiveToggleRequest {
   enabled: boolean;

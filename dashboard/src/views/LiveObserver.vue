@@ -175,6 +175,9 @@
           @control="onRundownControl"
         />
 
+        <!-- 观众在聊什么：当前场次最新一条话题摘要（实时事件刷新 + 挂载回填） -->
+        <AudienceTopicSummaryLine :live="sessionMode === 'live' && activeExplicitSession" />
+
         <div v-if="!wsConnected" class="ws-down-notice" role="status">
           连接断开 · 自动重连中，期间消息可能缺失
         </div>
@@ -560,6 +563,7 @@ import AgentLeadControl from '@/components/agents/AgentLeadControl.vue';
 import AgentMemoStrip from '@/components/live/AgentMemoStrip.vue';
 import AgentMemoOverlay from '@/components/live/AgentMemoOverlay.vue';
 import RundownSlate from '@/components/live/RundownSlate.vue';
+import AudienceTopicSummaryLine from '@/components/live/AudienceTopicSummaryLine.vue';
 import ScoreboardStrip from '@/components/live/ScoreboardStrip.vue';
 import TtsWaterLevel from '@/components/live/TtsWaterLevel.vue';
 
