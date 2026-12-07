@@ -83,6 +83,15 @@ LEAD_MODE_PROMPT_SECTION = """
 """
 
 
+# 发声出口来源 → 观众侧渠道的平实叫法（与 speech_dispatcher 的出口来源值对应）；
+# 枚举外的来源（含空）统一用无渠道标注的兜底行
+_SPOKEN_SOURCE_LABELS = {
+    "planner": "主动话题",
+    "mouth": "即时反应",
+    "game_commentary": "游戏解说",
+}
+
+
 @dataclass(frozen=True, slots=True)
 class SpokenEchoEntry:
     """一条主播已播出的只读台词回执。"""
@@ -116,14 +125,20 @@ class SpokenEchoBuffer:
         return True
 
     def drain_notice(self) -> str:
-        """取出全部未读回执并清空缓冲，拼成极简 ``[直播间刚说过]`` 提示；无未读返回空串。"""
+        """取出全部未读回执并清空缓冲，拼成极简 ``[直播间刚说过]`` 提示；无未读返回空串。
+
+        每行带平实的出口渠道标注：这段话是主播对直播间观众说的，不是游戏里
+        发生的事——场 90 曾把 B 站进房欢迎词（"羊羊上线"）误读成游戏内事件。
+        """
         if not self._entries:
             return ""
         items = list(self._entries)
         self._entries.clear()
-        lines = ["[直播间刚说过]（只读参考，避免重复刚播过的话题）"]
+        lines = ["[直播间刚说过]（下面是你对直播间观众说过的话，不是游戏里发生的事；只用于避免重复刚播过的话题）"]
         for entry in items:
-            lines.append(f"- {entry.text}")
+            label = _SPOKEN_SOURCE_LABELS.get(entry.source)
+            tag = f"说给直播间观众听的·{label}" if label else "说给直播间观众听的"
+            lines.append(f"- （{tag}）{entry.text}")
         return "\n".join(lines)
 
     def clear(self) -> None:

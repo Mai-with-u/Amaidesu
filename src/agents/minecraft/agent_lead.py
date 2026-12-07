@@ -233,11 +233,16 @@ class LeadMixin:
         """接收主播实时发声回执：纯同步写入有界缓冲，绝不置位 _wake_event（零唤醒）。
 
         直播间一旦有非空实际发声，同步清零连续静默提醒计数，避免下次静默误用久静升级口径。
+        进房欢迎词（source="enter_welcome"）不进缓冲：它是对个别观众的礼节性
+        招呼，不是直播内容，喂进来会让游戏侧把观众进房误读成游戏内事件
+        （场 90 "羊羊上线"误读实证），还白占防复读槽位。
         """
         if not self._in_lead_mode:
             return
         if (text or "").strip():
             self._reset_silence_nudge_streak()
+        if (source or "").strip() == "enter_welcome":
+            return
         self._spoken_echo_buffer.push(text, source=source, timestamp_ms=timestamp_ms)
 
     def receive_rundown_update(

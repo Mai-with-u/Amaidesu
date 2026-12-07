@@ -219,6 +219,53 @@ def test_spoken_echo_buffer_bounds_dedupe_and_drain() -> None:
     assert buf.drain_notice() == ""
 
 
+def test_drain_notice_labels_spoken_channel_per_source() -> None:
+    """每行带出口渠道标注：这段话是主播对观众说的，不是游戏里发生的事（场 90 误读修复）。"""
+    buf = SpokenEchoBuffer()
+    buf.push("接下来去下矿洞", source="planner")
+    buf.push("小心苦力怕", source="mouth")
+    buf.push("第一个阶段目标做完了", source="game_commentary")
+    buf.push("谢谢关注", source="some_future_source")  # 枚举外的来源走无渠道兜底
+
+    notice = buf.drain_notice()
+    assert "不是游戏里发生的事" in notice
+    assert "- （说给直播间观众听的·主动话题）接下来去下矿洞" in notice
+    assert "- （说给直播间观众听的·即时反应）小心苦力怕" in notice
+    assert "- （说给直播间观众听的·游戏解说）第一个阶段目标做完了" in notice
+    assert "- （说给直播间观众听的）谢谢关注" in notice
+
+
+async def test_enter_welcome_not_fed_into_spoken_echo_buffer(fake_clock: Any) -> None:
+    """进房欢迎词不进防复读缓冲（场 90 "羊羊上线"被误读成游戏内事件）；普通口播照常进。"""
+    server = FakeMaicraft()
+    env = _make_lead_env(
+        server=server,
+        script=lambda _messages: _resp("明白了"),
+        fake_clock=fake_clock,
+        lead_idle_wakeup_s=0.0,
+    )
+    agent, llm, _ = await _start_lead_env(env)
+    coord: LeadCoordinator = env["coordinator"]
+    try:
+        assert (
+            await coord.request_game_lead(LeadHandoverContext(segment_title="日常"), target="minecraft") == "minecraft"
+        )
+        await _wait_until(lambda: len(llm.seen) == 1 and not agent.batch_active)
+
+        coord.publish_spoken_echo("欢迎羊羊进入直播间", source="enter_welcome")
+        coord.publish_spoken_echo("我们继续往前走", source="planner")
+        await _settle_loop(env["bus"])
+
+        assert agent.observation()["spoken_echo_count"] == 1
+        await coord.send_suggestion("回头看看背包")
+        await _wait_until(lambda: len(llm.seen) == 2 and not agent.batch_active)
+        second_text = _texts(llm.seen[1])
+        assert "欢迎羊羊" not in second_text
+        assert "我们继续往前走" in second_text
+    finally:
+        await _stop_lead_env(env, agent)
+
+
 def test_handover_brief_and_suggestion_formatting() -> None:
     """交权简报与观众建议格式包含全部关键信息并正确去重。"""
     ctx = LeadHandoverContext(
