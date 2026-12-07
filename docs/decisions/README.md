@@ -106,3 +106,4 @@ ADR 编号按创建时间递增，不因条目删除而重排——001~004 因�
 - [ADR-085：场次标题由模型在下播整理后生成并无条件覆盖（后端生成默认时间名根治分钟错位 / 弹窗去输入框 / 概览压成一句标题）](085-session-title-auto-generation.md)
 - [ADR-086：跨端约定结案统一写本地订正表（只记录不落本地行 / target_number 存 MaiGO 侧编号 / 正则归 refs）](086-cross-promise-correction-trace.md)
 - [ADR-087：游戏 Agent 的问题反馈：本地记录与问题反馈推送（她自记三项加程序附证据 / 推送结果逐次落表 / 失败不自动重试 / 归属人判 / 不做当场 AI 审查）](087-game-problem-feedback.md)
+- [ADR-088：收尾期游戏侧解说改入笔记（部分取代 ADR-084 决策 5 的"游戏侧经 framework_commentary 说一声"：收尾闸一律拒回 / 通知与提示词改停手待命+收尾安排入笔记）](088-wrapup-commentary-gate.md)

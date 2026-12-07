@@ -1841,3 +1841,57 @@ async def test_publish_wrapup_notice_forwards_only_in_game_lead_and_isolates_err
     game.raise_on_wrapup_notice = True
     assert coord.publish_wrapup_notice(cancelled=False) is False
     await mgr.stop_all()
+
+
+async def test_commentary_rejected_during_wrapup_gate(fake_clock: Any) -> None:
+    """收尾闸：准备下播激活期间游戏侧解说一律拒回（纠偏也不例外）；不在收尾照常受理。
+
+    主播侧收尾强制决策轮已在出告别词，游戏侧再交解说会背靠背双告别（场 90
+    实证）；拒回文案引导收尾安排改入笔记。
+    """
+    bus = EventBus(enable_stats=False)
+    mgr = AgentManager()
+    mgr.register(_StreamerStub())
+    game = _AutonomousGameAgent("solo_game")
+    mgr.register(game)
+    await mgr.start_all()
+
+    ledger = TaskLedger(event_bus=bus, clock=fake_clock.now_ms)
+    coord = LeadCoordinator(mgr, event_bus=bus, clock=fake_clock.now_ms)
+    registry = ToolRegistry(event_bus=bus)
+    wrapup = {"active": True}
+    provider = build_agent_control_provider(
+        mgr,
+        ledger,
+        event_bus=bus,
+        clock=fake_clock.now_ms,
+        lead_coordinator=coord,
+        wrapup_active_provider=lambda: wrapup["active"],
+    )
+    registry.register_provider(provider)
+
+    async def _on_commentary(req: CommentaryRequest) -> CommentaryAck:
+        return CommentaryAck(accepted=True, spoken=True, reason="spoken")
+
+    coord.bind_commentary_handler(_on_commentary)
+    assert (
+        await coord.request_game_lead(LeadHandoverContext(segment_title="自由探索"), target="solo_game") == "solo_game"
+    )
+
+    def _commentary_invocation() -> ToolInvocation:
+        return ToolInvocation(
+            tool_name="framework_commentary",
+            arguments={"summary": "营地已收好，箱子都锁了"},
+            source="solo_game-react",
+            invoking_agent="solo_game",
+        )
+
+    blocked = await registry.invoke(_commentary_invocation())
+    assert blocked.success is False and blocked.failure_kind == "business"
+    assert "收尾" in blocked.error_message and "minecraft_notebook" in blocked.error_message
+
+    # 收尾取消（或状态查询缺席）后解说照常受理
+    wrapup["active"] = False
+    ok = await registry.invoke(_commentary_invocation())
+    assert ok.success is True and ok.structured_content["accepted"] is True
+    await mgr.stop_all()

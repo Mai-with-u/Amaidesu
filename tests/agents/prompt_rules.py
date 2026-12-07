@@ -755,8 +755,8 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
     PromptRule(
         rule_id="game-lead-wrapup-notice-overrides-push-on",
         incident="非事故：「准备下播」功能（live.wrapup.* 事件）新增的主控期规则；防回归点是它必须声明优先于自主持续推进，否则收尾通知会被『不要停工等待』顶掉",
-        summary="收到 [直播间收尾] 时优先于持续推进：收束手头目标、不再新开长线目标。",
+        summary="收到 [直播间收尾] 时优先于持续推进：收束手头目标、停手待命不再新开目标（含短目标）。",
         prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
-        required=("优先响应 `[直播间收尾]`", "不再新开长线目标"),
+        required=("优先响应 `[直播间收尾]`", "不再新开目标"),
     ),
 )

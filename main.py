@@ -1184,6 +1184,12 @@ async def _assemble_app_components(
         from src.modules.agents.control import DelegationCore, build_agent_control_provider
 
         delegation_core = DelegationCore(agent_manager, task_ledger, event_bus=event_bus)
+
+        def _wrapup_active() -> bool:
+            # 解说收尾闸的状态事实源：场次管理器的 wrapup_active_pk（非空整数 = 正在准备下播）；
+            # 场次管理器缺席（极简装配）时视为不在收尾
+            return isinstance(getattr(session_manager, "wrapup_active_pk", None), int)
+
         if tool_registry is not None:
             framework_provider = build_agent_control_provider(
                 agent_manager,
@@ -1191,6 +1197,7 @@ async def _assemble_app_components(
                 event_bus=event_bus,
                 delegation_core=delegation_core,
                 lead_coordinator=lead_coordinator,
+                wrapup_active_provider=_wrapup_active,
             )
             framework_count = tool_registry.register_provider(framework_provider)
             logger.info(f"framework 工具已注册（控制+委派，新增 {framework_count} 个）")

@@ -1732,12 +1732,19 @@ def test_format_rundown_nudge_notice_with_next_segment_and_last_segment() -> Non
 
 
 def test_format_wrapup_notice_uses_distinct_prefixes() -> None:
-    """进入与取消两种通知前缀可区分，取消通知说明恢复常规推进。"""
+    """进入与取消两种通知前缀可区分；进入通知要求停手待命且不再鼓励向直播间解说。
+
+    旧文案"可调用一次 framework_commentary"会促成游戏侧与主播侧告别词
+    背靠背双告别（场 90 实证）；收尾安排改引导进笔记。
+    """
     enter = format_wrapup_notice(cancelled=False)
     cancel = format_wrapup_notice(cancelled=True)
     assert enter.startswith(WRAPUP_NOTICE_PREFIX)
     assert cancel.startswith(WRAPUP_CANCELLED_NOTICE_PREFIX)
     assert "收尾" in enter and "取消" in cancel
+    assert "停手待命" in enter and "不再新开目标" in enter
+    assert "minecraft_notebook" in enter
+    assert "framework_commentary" not in enter
 
 
 async def test_receive_wrapup_notice_enqueues_and_wakes_lead_loop(fake_clock: Any) -> None:

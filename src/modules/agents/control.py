@@ -1517,6 +1517,9 @@ class AgentControlProvider(BaseToolProvider):
     clock: Optional[Callable[[], int]] = None
     delegation_core: Optional[DelegationCore] = None
     lead_coordinator: Optional[LeadCoordinator] = None
+    # 收尾状态查询（True = 直播正处准备下播）：收尾闸的事实源注入面（构造注入，
+    # 生产组合根接场次管理器的 wrapup_active_pk）；缺席时视为不在收尾（不拦）
+    wrapup_active_provider: Optional[Callable[[], bool]] = None
     _delegation: DelegationCore = field(init=False, repr=False)
 
     category: ClassVar[str] = "framework"
@@ -2047,6 +2050,21 @@ class AgentControlProvider(BaseToolProvider):
                 success=False,
                 error_message="动态主从协调器未装配，解说通道不可用",
             )
+        # 收尾闸：准备下播激活期间游戏侧解说一律拒回——主播侧收尾强制决策轮已在出
+        # 告别词，游戏侧再交解说会背靠背双告别（场 90 实证）；收尾交代改入笔记
+        wrapup_active_fn = self.wrapup_active_provider
+        if callable(wrapup_active_fn):
+            try:
+                in_wrapup = bool(wrapup_active_fn())
+            except Exception as exc:  # noqa: BLE001 - 状态查询失败按不在收尾放行，不卡解说主链
+                logger.warning(f"收尾状态查询失败（按不在收尾放行）: {exc}")
+                in_wrapup = False
+            if in_wrapup:
+                return business_fail_result(
+                    tool_name,
+                    started_ms,
+                    "直播已进入收尾，解说不再转述给观众；收尾安排请用 minecraft_notebook 记录",
+                )
         summary = str(args.get("summary", "") or "").strip()
         if not summary:
             return business_fail_result(tool_name, started_ms, "commentary 需要非空的 summary（1-2 句现场要点）")
@@ -2253,6 +2271,7 @@ def build_agent_control_provider(
     *,
     delegation_core: Optional[DelegationCore] = None,
     lead_coordinator: Optional[LeadCoordinator] = None,
+    wrapup_active_provider: Optional[Callable[[], bool]] = None,
 ) -> AgentControlProvider:
     """工厂：构造 AgentControlProvider；传入 ``delegation_core`` 与 ``lead_coordinator`` 时与控制面共享单例。"""
     return AgentControlProvider(
@@ -2262,6 +2281,7 @@ def build_agent_control_provider(
         clock=clock,
         delegation_core=delegation_core,
         lead_coordinator=lead_coordinator,
+        wrapup_active_provider=wrapup_active_provider,
     )
 
 
