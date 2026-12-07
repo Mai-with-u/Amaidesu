@@ -231,6 +231,10 @@ class ReActMixin:
         await self._emit_stop_receipt(cancel_receipt(outcome, cancelled=cancelled, by_operator=source == "operator"))
         return cancelled
 
+    def delegation_settled_status(self, task_id: str) -> Optional[str]:
+        """查询本 Agent 已关账委派的终态（发起方结单撞"不在追踪范围"时幂等关账用）。"""
+        return self._delegations.settled_status(task_id)
+
     async def stop_actions(self, reason: str = "", *, cancel_delegations: bool = False) -> bool:
         """急停：直连取消所有在跑游戏目标并注入叫停理由，游戏 Agent 下一轮读到后调整。
 

@@ -58,6 +58,9 @@ class DelegationBook:
         self._agent_name = agent_name
         self._batch_ids: List[str] = []
         self._finished_ids: List[str] = []
+        # 已关账委派的终态留存（task_id → 终态）：关账即移出追踪清单，留一份终态
+        # 供"发起方结单撞不在追踪范围"时幂等关账查询（delegation_settled_status）
+        self._settled_statuses: Dict[str, str] = {}
 
     def _framework_ledger(self) -> Optional[Any]:
         return getattr(self._task_tracker, "ledger", None)
@@ -133,13 +136,19 @@ class DelegationBook:
     # ----- 终态与中间态 -----
 
     def finish(self, status: str, *, summary: str) -> None:
-        """批终态：追踪清单整体写终态并清空。"""
+        """批终态：追踪清单整体写终态并清空；终态留存供幂等关账查询。"""
         ledger = self._framework_ledger()
         if ledger is None:
             return
         for task_id in self._finished_ids:
             ledger.update(task_id, status, summary=summary)
+            self._settled_statuses[task_id] = status
         self._finished_ids.clear()
+
+    def settled_status(self, task_id: str) -> Optional[str]:
+        """查已关账委派的终态（succeeded/failed/cancelled）；未关过账或仍在追踪返回 None。"""
+        status = self._settled_statuses.get(task_id)
+        return str(status) if status else None
 
     def hold(self, reason: str) -> None:
         """委派停在待定夺：账面 ``waiting_for_decision``，追踪清单保留（批次重启时重写 running）。"""
@@ -170,6 +179,7 @@ class DelegationBook:
             self._batch_ids.remove(task_id)
         if task_id in self._finished_ids:
             self._finished_ids.remove(task_id)
+        self._settled_statuses[task_id] = "cancelled"
         ledger = self._framework_ledger()
         if ledger is not None:
             ledger.update(task_id, "cancelled", summary=summary)

@@ -281,6 +281,17 @@ class BaseAgent(abc.ABC):
         del reason
         return self.cancel_task(task_id, source=source)
 
+    def delegation_settled_status(self, task_id: str) -> Optional[str]:
+        """查询执行者侧已关账委派的终态（如 succeeded / cancelled）。
+
+        发起方结单撞"不在追踪范围"（收手与急取消都失败）时，控制面用它判断
+        能否幂等补记：执行者已按成功关账的在制件按"已正常完成"结单，不再报
+        "未知号或已终态"。未关过账（仍在追踪、从未吸收或实现不支持查询）返回
+        None——默认实现不支持查询，恒返回 None。
+        """
+        del task_id
+        return None
+
     async def stop_actions(self, reason: str = "", *, cancel_delegations: bool = False) -> bool:
         """急停入口（控制面异步直调；**默认拒收**）。
 

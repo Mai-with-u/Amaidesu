@@ -22,6 +22,7 @@ from src.agents.minecraft.agent import SUPPLEMENT_DELIVERY_REMINDER, MinecraftAg
 from src.agents.minecraft.config import MinecraftConfig
 from src.modules.agents.base import BaseAgent
 from src.modules.agents.control import AgentControl, DelegationCore, build_agent_control_provider
+from src.agents.minecraft.delegation_book import DelegationBook
 from src.modules.agents.delegation_board import read_board
 from src.modules.agents.delegation_text import DELEGATE_DIALOGUE_HEAD, DELEGATE_HEAD
 from src.modules.agents.manager import AgentManager
@@ -611,3 +612,109 @@ async def test_queued_delegation_skips_1800s_stall_alert_until_dequeued_to_execu
     await tracker.step()
     await _flush_emits()
     assert [a.task_id for a in alerts] == [second_id]
+
+
+# -------------------- 重启恢复基线与结单幂等（场 90 复盘修复） --------------------
+
+
+class _UntrackableAgent(_StubAgent):
+    """收手不支持、急取消失败、可配置执行者侧已关账终态的执行 Agent 桩。"""
+
+    def __init__(self, name: str, *, settled_status: str | None = None) -> None:
+        super().__init__(name)
+        self._settled_status = settled_status
+
+    async def cancel_task_now(self, task_id: str, source: str = "", reason: str = "") -> bool:
+        del task_id, source, reason
+        return False
+
+    def delegation_settled_status(self, task_id: str) -> str | None:
+        del task_id
+        return self._settled_status
+
+
+async def test_watchdog_after_restart_baselines_from_now_not_delivery_time(fake_clock: Any) -> None:
+    """重启恢复：新进程无执行者活动记录时看门狗基线取当前时刻，首个巡检窗不误报停滞。
+
+    旧实现把基线回退到委派交付时刻，重启恢复瞬间扫描先于执行者恢复活动，
+    立即误报"长时间无活动"（场 90 19:42:59 实证）。
+    """
+    initiator = _StubAgent("streamer")
+    executor = _StubAgent("minecraft")
+    local = _Rig(initiator, executor, clock=fake_clock.now_ms)
+    res = await local.call("framework_delegate", {"agent": "minecraft", "instruction": "捡一朵蒲公英"})
+    task_id = res.structured_content["task_id"]
+    local.ledger.update(task_id, "running", summary="执行中")
+
+    # 模拟控制面重启：新 DelegationCore 共享同一账本，内存活动记录与看门狗表已清零；
+    # 交付时刻在 10 分钟前，恢复后立刻巡检
+    fake_clock.tick(10 * 60_000)
+    fresh_core = DelegationCore(local.manager, local.ledger, clock=fake_clock.now_ms)
+    fresh_core.check_watchdog()
+    assert initiator.prompts_received == []
+
+    # 真挂起仍会报：基线从 now 起算，超过超时窗后照常提醒（首报最多延后一个巡检窗）
+    fake_clock.tick(6 * 60_000)
+    fresh_core.check_watchdog()
+    assert len(initiator.prompts_received) == 1
+
+
+@pytest.mark.parametrize("settled_status", ["succeeded", "failed", None], ids=["succeeded", "failed", "unknown"])
+async def test_settle_in_hand_idempotent_when_executor_already_settled(settled_status: str | None) -> None:
+    """执行者侧已按成功关账的在制件结单走幂等落账；failed/未知号保持报错。
+
+    旧实现 release 与急取消都失败即报"不在追踪范围"，执行者已终态的在制件
+    没有任何关账路径（场 90 19:43:19 实证：围栏单滞留【在做】）。
+    """
+    initiator = _StubAgent("agent_a")
+    executor = _UntrackableAgent("agent_b", settled_status=settled_status)
+    local = _Rig(initiator, executor)
+    await local.call("framework_delegate", {"agent": "agent_b", "instruction": "围一圈栅栏"})
+
+    result = await local.call(
+        "framework_task_settle", {"agent": "agent_b", "item": "在做", "outcome": "done", "progress": "栅栏已围好"}
+    )
+    if settled_status == "succeeded":
+        assert result.structured_content["status"] == "closed_by_initiator"
+        assert read_board(local.ledger, "agent_b").in_hand is None
+    else:
+        assert result.success is False
+        assert "不在" in result.error_message and "追踪范围" in result.error_message
+
+
+def test_delegation_book_retains_settled_status_for_idempotent_query() -> None:
+    """DelegationBook 关账即留存终态：finish → succeeded、cancel → cancelled；未关账返回 None。"""
+    bus = EventBus(enable_stats=False)
+    ledger = TaskLedger(event_bus=bus)
+    ledger.register(
+        task_id="deleg_t1",
+        provider="framework",
+        tool="framework_delegate",
+        initiator="agent_a",
+        executor="agent_b",
+        status="accepted",
+        source="agent",
+        snapshot={},
+    )
+    book = DelegationBook(task_tracker=SimpleNamespace(ledger=ledger), agent_name="agent_b")
+    assert book.settled_status("deleg_t1") is None  # 仍在追踪未关账
+
+    book.absorb("deleg_t1")
+    book.mark_running()
+    book.finish("succeeded", summary="全部完成")
+    assert book.settled_status("deleg_t1") == "succeeded"
+
+    ledger.register(
+        task_id="deleg_t2",
+        provider="framework",
+        tool="framework_delegate",
+        initiator="agent_a",
+        executor="agent_b",
+        status="accepted",
+        source="agent",
+        snapshot={},
+    )
+    book.absorb("deleg_t2")
+    assert book.cancel("deleg_t2", summary="撤单") is True
+    assert book.settled_status("deleg_t2") == "cancelled"
+    assert book.settled_status("deleg_unknown") is None

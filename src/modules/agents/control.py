@@ -449,7 +449,12 @@ class DelegationCore:
                 continue
             entry = self._watchdog.get(executor)
             if entry is None or entry.task_id != in_hand.task_id:
-                base = max(in_hand.delivered_at_ms, self._last_activity_ms.get(executor, 0)) or now
+                # 重启恢复：执行者在本进程还没有任何活动记录时，基线取当前时刻而不回退到
+                # 委派交付时刻——恢复瞬间扫描先于执行者恢复活动，回退基线会让首个巡检窗
+                # 立即误报"长时间无活动"（场 90 实证）。代价是真挂起件的首报最多延后一个
+                # 巡检窗（有活动即刷新的守卫随执行者恢复活动正常接管）。
+                last_activity = self._last_activity_ms.get(executor, 0)
+                base = max(in_hand.delivered_at_ms, last_activity) if last_activity > 0 else now
                 entry = _WatchdogEntry(task_id=in_hand.task_id, timer_base_ms=base)
                 self._watchdog[executor] = entry
             # 执行者名下还有后台目标在跑：正在干活，刷新基准且绝不误报停滞
@@ -1250,11 +1255,19 @@ class DelegationCore:
                     )
                 cancelled = await target.cancel_task_now(found.task_id, source=caller or "unknown", reason=progress)
                 if not cancelled:
-                    return _SettleOutcome(
-                        ok=False,
-                        error="not_found",
-                        message=f"结单失败：任务 '{found.task_id}' 不在执行者 '{executor}' 的追踪范围（未知号或已终态）",
-                    )
+                    # cancel 失败有两种可能：未知号/已终态，其中"执行者侧已按成功关账"的
+                    # 在制件此前没有任何幂等关账路径，结单死路（场 90 实证：围栏单滞留
+                    # 【在做】）。先查执行者侧终态：已按成功关账则幂等补记发起方认定，
+                    # 其余（failed/cancelled/未知号）保持报错。
+                    settled_status_fn = getattr(target, "delegation_settled_status", None)
+                    executor_status = settled_status_fn(found.task_id) if callable(settled_status_fn) else None
+                    if executor_status != "succeeded":
+                        return _SettleOutcome(
+                            ok=False,
+                            error="not_found",
+                            message=f"结单失败：任务 '{found.task_id}' 不在执行者 '{executor}' 的追踪范围（未知号或已终态）",
+                        )
+                    logger.info(f"执行者侧已按成功关账，幂等结单: {found.task_id}（{executor}）")
                 released = ""
 
             merged = _merge_progress(progress, released)
