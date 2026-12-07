@@ -488,8 +488,8 @@ def _preimport_sounddevice() -> None:
     def _load() -> None:
         try:
             importlib.import_module("sounddevice")
-        except Exception:  # noqa: BLE001 - 预载失败不干扰主流程，open 时按原路径报错
-            pass
+        except Exception as e:  # noqa: BLE001 - 预载失败不干扰主流程，open 时按原路径报错
+            get_logger("AudioPlayerProcess").debug(f"预载声卡库失败（open 时按原路径重试）: {type(e).__name__}: {e}")
 
     threading.Thread(target=_load, name="sounddevice-preimport", daemon=True).start()
 
