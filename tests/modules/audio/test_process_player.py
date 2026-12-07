@@ -154,3 +154,47 @@ def test_close_terminates_child_process() -> None:
     while proc.is_alive() and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not proc.is_alive()
+
+
+def test_sounddevice_backend_stops_with_library_callback_stop(monkeypatch) -> None:
+    """sounddevice 后端的停止信号必须是库自己的 CallbackStop：自定义异常会被
+    cffi 当普通回调异常上抛，Windows 下每次流结束弹一次 Python-CFFI 错误窗
+    （2026-12-07 场89 直播实弹）。"""
+    import sys
+    import types
+
+    from src.modules.audio import player_process as pp
+
+    class FakeCallbackStop(BaseException):
+        pass
+
+    captured: dict = {}
+
+    class FakeOutputStream:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    fake_sd = types.ModuleType("sounddevice")
+    fake_sd.CallbackStop = FakeCallbackStop
+    fake_sd.OutputStream = FakeOutputStream
+    monkeypatch.setitem(sys.modules, "sounddevice", fake_sd)
+
+    ctx = pp._ChildContext(conn=None)
+    ctx.backend = "sounddevice"
+    buffer = pp.PcmStreamBuffer(sample_rate=32000, channels=1, dtype=np.int16)
+    buffer.push(np.zeros(32000, dtype=np.int16))
+    buffer.mark_eos()
+
+    stream = pp._make_stream(ctx, buffer)
+    assert isinstance(stream, FakeOutputStream)
+
+    callback = captured["callback"]
+    outdata = np.zeros((32000, 1), dtype=np.int16)
+    # 缓冲抽干且已 EOS：pull_into 返回 True → 回调应抛库的 CallbackStop
+    try:
+        callback(outdata, 32000, None, None)
+        raised = None
+    except BaseException as exc:  # noqa: BLE001 - 断言异常类型本身
+        raised = exc
+    assert isinstance(raised, FakeCallbackStop)
+    assert not isinstance(raised, pp._CallbackStop)

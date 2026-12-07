@@ -173,12 +173,15 @@ class _ChildContext:
 def _make_stream(ctx: _ChildContext, buffer: PcmStreamBuffer) -> Any:
     """按当前会话配置创建输出流（sounddevice 或 null 后端）。"""
 
-    def _audio_callback(outdata: np.ndarray, frames: int, time_info: Any, status: Any) -> None:
-        _ = (frames, time_info)
-        if status:
-            buffer.record_driver_status(str(status))
-        if buffer.pull_into(outdata):
-            raise _CallbackStop
+    def _make_audio_callback(stop_signal: type[BaseException]) -> Any:
+        def _audio_callback(outdata: np.ndarray, frames: int, time_info: Any, status: Any) -> None:
+            _ = (frames, time_info)
+            if status:
+                buffer.record_driver_status(str(status))
+            if buffer.pull_into(outdata):
+                raise stop_signal
+
+        return _audio_callback
 
     def _on_stream_finished() -> None:
         # 句尾自然排空（EOS 且非中止）时由回调路径直接结算回传；abort/drain
@@ -195,7 +198,7 @@ def _make_stream(ctx: _ChildContext, buffer: PcmStreamBuffer) -> Any:
             samplerate=ctx.sample_rate,
             channels=ctx.channels,
             dtype=ctx.dtype,
-            callback=_audio_callback,
+            callback=_make_audio_callback(_CallbackStop),
             finished_callback=_on_stream_finished,
         )
 
@@ -206,12 +209,16 @@ def _make_stream(ctx: _ChildContext, buffer: PcmStreamBuffer) -> Any:
     except Exception as e:  # noqa: BLE001 - 依赖缺失降级：子进程按 null 后端语义应答为错误
         raise RuntimeError(f"sounddevice 不可用，无法打开声卡流: {type(e).__name__}: {e}") from e
 
+    # 停止信号必须是 sounddevice 自己的 CallbackStop：库只静默处理这个类型，
+    # 自定义异常会按普通回调异常上抛，Windows 下每次流结束弹一次 Python-CFFI 错误窗。
+    stop_signal = getattr(sd, "CallbackStop", _CallbackStop)
+
     return sd.OutputStream(
         samplerate=ctx.sample_rate,
         channels=ctx.channels,
         dtype=ctx.dtype,
         device=ctx.device_index,
-        callback=_audio_callback,
+        callback=_make_audio_callback(stop_signal),
         finished_callback=_on_stream_finished,
     )
 
