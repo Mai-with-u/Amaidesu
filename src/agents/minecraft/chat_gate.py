@@ -13,7 +13,7 @@
 - **分级唤醒判定**：私聊 / 点名 / 身边 / 近期互动同伴到窗产出 ``should_wake=True`` 的 ``[游戏公屏合批]``；
   独立到达的远处非点名游戏公屏进入有界旁听滑窗（``should_wake=False``），仅在行动步调用
   ``drain_eavesdrop()`` 时顺带取出，绝不主动唤醒；
-- **近期人类原话滚动窗**：同步维护最近 8 条游戏公屏原话与最近 4 条主播建议，供集中整理与重开上下文复用。
+- **近期人类原话滚动窗**：同步维护最近 8 条游戏公屏原话与最近 4 条补充原话（运营交代 / 直播间建议等，按来源标注身份），供集中整理与重开上下文复用。
 """
 
 from __future__ import annotations
@@ -58,6 +58,9 @@ DEFAULT_MAX_RECENT_SUGGESTIONS = 4
 DEFAULT_RECENT_CHAT_TTL_MS = 600_000
 # 单窗内同一发言人最多保留几条不同内容，超出部分折叠为计数以防单人刷屏占满窗口
 _MAX_DISTINCT_PER_SENDER = 3
+# 近期补充原话的来源身份标注：取值与 notice_router.PROMPT_SOURCE_LABELS 的递话来源对齐（operator=运营原话），
+# 直播间建议通道（receive_suggestion 默认来源 streamer）标直播间建议；未列出的来源中性呈现，不冒充主播口吻
+_SUGGESTION_SOURCE_LABELS = {"operator": "运营交代", "streamer": "直播间建议"}
 # 持续刷屏判定窗口与连续唤醒门槛：30 秒内已连续唤醒满 3 次即开启最小唤醒冷却
 _SPAM_TRACK_WINDOW_MS = 30_000
 _SPAM_BURST_THRESHOLD = 3
@@ -273,9 +276,9 @@ class MinecraftChatGate:
         self._recent_wake_times: Deque[int] = deque()
         self._last_wake_ms: Optional[int] = None
         self._spam_cooldown_active = False
-        # 近期游戏公屏双向对话滚动窗（玩家游戏公屏 + 己方回复，带时间戳与 TTL 自动过期）与最近 4 条主播建议
+        # 近期游戏公屏双向对话滚动窗（玩家游戏公屏 + 己方回复，带时间戳与 TTL 自动过期）与最近 4 条带来源标注的补充原话
         self._recent_chats: Deque[_RecentChatEntry] = deque(maxlen=self._max_recent_chats)
-        self._recent_suggestions: Deque[str] = deque(maxlen=self._max_recent_suggestions)
+        self._recent_suggestions: Deque[Tuple[str, str]] = deque(maxlen=self._max_recent_suggestions)
 
     def clear_pending_windows(self) -> None:
         """清空待发唤醒合并窗、旁听滑窗与刷屏冷却计时，保留近期人类原话滚动窗与互动同伴记录。
@@ -521,15 +524,19 @@ class MinecraftChatGate:
             )
         )
 
-    def record_streamer_suggestion(self, text: str, *, timestamp_ms: Optional[int] = None) -> None:
-        """记入近期主播建议滚动窗（默认保留最近 4 条，去空与相邻重复）。"""
+    def record_streamer_suggestion(self, text: str, *, source: str = "", timestamp_ms: Optional[int] = None) -> None:
+        """记入近期补充原话滚动窗（默认保留最近 4 条，去空与相邻重复）。
+
+        ``source`` 是递话来源标识，与 notice_router 的 PROMPT_SOURCE_LABELS 取同一套取值
+        （如 ``operator``）；渲染时按来源标注身份（运营交代 / 直播间建议），未知来源中性呈现。
+        """
         _ = timestamp_ms
         cleaned = " ".join((text or "").split())
         if not cleaned:
             return
-        if self._recent_suggestions and self._recent_suggestions[-1] == cleaned:
+        if self._recent_suggestions and self._recent_suggestions[-1][1] == cleaned:
             return
-        self._recent_suggestions.append(cleaned)
+        self._recent_suggestions.append((source or "", cleaned))
 
     def recent_player_chats(self, *, now_ms: Optional[int] = None) -> Tuple[str, ...]:
         """返回尚未过期的近期格式化玩家游戏公屏原话（旧 → 新，不含己方回复）。"""
@@ -557,8 +564,8 @@ class MinecraftChatGate:
         return tuple(entry.render_with_age(now) for entry in self._recent_chats)
 
     def recent_streamer_suggestions(self) -> Tuple[str, ...]:
-        """返回最近至多 4 条主播建议原话（旧 → 新）。"""
-        return tuple(self._recent_suggestions)
+        """返回最近至多 4 条补充原话文本（旧 → 新，不含来源标注）。"""
+        return tuple(text for _, text in self._recent_suggestions)
 
     def recent_human_texts(self, *, now_ms: Optional[int] = None) -> Tuple[str, ...]:
         """返回未过期游戏公屏双向正文与主播建议原文元组，供短期记忆检索做近端原文去重。
@@ -575,20 +582,24 @@ class MinecraftChatGate:
                 texts.append(f"你回过：{entry.raw_content}")
             elif entry.sender:
                 texts.append(f"{entry.sender}：{entry.raw_content}")
-        texts.extend(self._recent_suggestions)
+        texts.extend(text for _, text in self._recent_suggestions)
         return tuple(texts)
 
     def format_recent_human_lines(self, *, now_ms: Optional[int] = None) -> str:
-        """把未过期的近期游戏公屏双向对话与主播建议渲染成紧凑文本块，供任务状态与集中整理保真。"""
+        """把未过期的近期游戏公屏双向对话与补充原话渲染成紧凑文本块，供任务状态与集中整理保真。
+
+        补充原话逐条按记录时的来源标注身份（运营交代 / 直播间建议），来源未知的中性呈现。
+        """
         now = int(self._clock()) if now_ms is None else int(now_ms)
         dialogues = self.recent_chat_dialogues(now_ms=now)
-        suggestions = self.recent_streamer_suggestions()
-        if not dialogues and not suggestions:
+        if not dialogues and not self._recent_suggestions:
             return ""
         lines: List[str] = ["[近期人类原话]"]
-        if suggestions:
-            lines.append("近期主播建议：")
-            lines.extend(f"- {item}" for item in suggestions)
+        if self._recent_suggestions:
+            lines.append("近期补充：")
+            for source, item in self._recent_suggestions:
+                label = _SUGGESTION_SOURCE_LABELS.get(source, "")
+                lines.append(f"- [{label}] {item}" if label else f"- {item}")
         if dialogues:
             lines.append("近期玩家游戏公屏：")
             lines.extend(f"- {item}" for item in dialogues)

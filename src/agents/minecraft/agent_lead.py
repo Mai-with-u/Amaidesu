@@ -217,8 +217,8 @@ class LeadMixin:
             return False
 
         wrapped = format_suggestion_message(text, source=source, source_dialogue=source_dialogue)
-        # 记入近期人类原话滚动窗，供集中整理或对话重开保真，不改写头部固定层
-        self._chat_gate.record_streamer_suggestion(text)
+        # 记入近期人类原话滚动窗，供集中整理或对话重开保真，不改写头部固定层；来源透传供渲染时标注身份
+        self._chat_gate.record_streamer_suggestion(text, source=source)
         # 收到直播间观众建议属于有效外部引导，重置无引导原地内耗计时
         self._solo_pacing.note_external_interaction()
         # 用普通通知入队：不建委派账本、不触发新任务清历史、不取消当前在跑目标

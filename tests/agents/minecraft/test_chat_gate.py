@@ -177,33 +177,60 @@ def test_sustained_spam_enables_6s_wake_cooldown_and_recovers_after_quiet_period
 
 
 def test_recent_human_lines_rolling_window_keeps_8_chats_and_4_suggestions() -> None:
-    """近期人类原话滚动窗最多保留最近 8 条游戏公屏与 4 条主播建议，并可格式化与导出纯文本用于去重。"""
+    """近期人类原话滚动窗最多保留最近 8 条游戏公屏与 4 条补充原话，并可格式化与导出纯文本用于去重。"""
     clock = FakeClock(300_000)
     gate = MinecraftChatGate(clock=clock.now_ms)
 
     for idx in range(10):
         gate.ingest(_chat("同伴甲", f"游戏公屏第 {idx} 句", distance=5.0))
     for idx in range(6):
-        gate.record_streamer_suggestion(f"主播建议第 {idx} 条")
+        gate.record_streamer_suggestion(f"补充第 {idx} 条")
     # 相邻重复建议不重复占位
-    gate.record_streamer_suggestion("主播建议第 5 条")
+    gate.record_streamer_suggestion("补充第 5 条")
 
     assert len(gate.recent_player_chats()) == 8
     assert all("游戏公屏第 0 句" not in line and "游戏公屏第 1 句" not in line for line in gate.recent_player_chats())
     assert gate.recent_streamer_suggestions() == (
-        "主播建议第 2 条",
-        "主播建议第 3 条",
-        "主播建议第 4 条",
-        "主播建议第 5 条",
+        "补充第 2 条",
+        "补充第 3 条",
+        "补充第 4 条",
+        "补充第 5 条",
     )
 
     rendered = gate.format_recent_human_lines()
     assert "[近期人类原话]" in rendered
-    assert "近期主播建议：" in rendered and "近期玩家游戏公屏：" in rendered
-    assert "主播建议第 5 条" in rendered and "游戏公屏第 9 句" in rendered
+    assert "近期补充：" in rendered and "近期玩家游戏公屏：" in rendered
+    assert "补充第 5 条" in rendered and "游戏公屏第 9 句" in rendered
 
     dedup_texts = gate.recent_human_texts()
-    assert "游戏公屏第 9 句" in dedup_texts and "主播建议第 5 条" in dedup_texts
+    assert "游戏公屏第 9 句" in dedup_texts and "补充第 5 条" in dedup_texts
+
+
+def test_recent_suggestions_render_with_source_identity_labels() -> None:
+    """补充原话按记录时的来源标注身份：运营递话标运营交代，直播间建议标直播间建议，未知来源中性呈现。"""
+    clock = FakeClock(400_000)
+    gate = MinecraftChatGate(clock=clock.now_ms)
+
+    gate.record_streamer_suggestion("别往这里跑了，你困在死循环里了", source="operator")
+    gate.record_streamer_suggestion("去东边河谷看看地形", source="streamer")
+    gate.record_streamer_suggestion("随手记的一条补充", source="")
+    gate.record_streamer_suggestion("修好桥再过河", source="未知渠道")
+
+    rendered = gate.format_recent_human_lines()
+    assert "- [运营交代] 别往这里跑了，你困在死循环里了" in rendered
+    assert "- [直播间建议] 去东边河谷看看地形" in rendered
+    assert "- 随手记的一条补充" in rendered
+    assert "- 修好桥再过河" in rendered
+    # 旧标题不再冒充主播口吻
+    assert "主播建议" not in rendered
+
+    # 去重导出仍返回纯文本原文，不带来源标注
+    assert gate.recent_human_texts() == (
+        "别往这里跑了，你困在死循环里了",
+        "去东边河谷看看地形",
+        "随手记的一条补充",
+        "修好桥再过河",
+    )
 
 
 def test_legacy_payload_without_sender_distance_attribute_falls_back_to_nearby_players() -> None:

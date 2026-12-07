@@ -114,7 +114,7 @@ class ReActMixin:
             body = f"{content}{SUPPLEMENT_DELIVERY_REMINDER}"
         label = PROMPT_SOURCE_LABELS.get(source, "")
         if source != "委派看门狗":
-            self._chat_gate.record_streamer_suggestion(content)
+            self._chat_gate.record_streamer_suggestion(content, source=source)
             # 运营或主播递话提醒属于有效外部引导，重置无引导原地内耗计时
             self._solo_pacing.note_external_interaction()
         self._wake_queue.push_instruction("", f"{label}\n{body}" if label else body)
