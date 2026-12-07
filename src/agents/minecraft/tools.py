@@ -173,7 +173,7 @@ def build_todo_spec() -> ToolSpec:
         description=(
             "待办文档（全量读写，无 id）。管理 Minecraft 玩家自己的目标与进度："
             "action 必填且仅支持 read（返回当前 todo 全文）或 write（提交新 todos 列表全量覆盖）。"
-            "任务的分解与推进由你自己决定：把收到的上级指令分解为任务，"
+            "任务的分解与推进由你自己决定：把收到的上级行动安排（要去做的具体事情）分解为任务，"
             "逐项推进并标记 done。刚读写过且没有变化时复用已有全文，只在缺少当前内容时 read。"
         ),
         parameters_schema={
