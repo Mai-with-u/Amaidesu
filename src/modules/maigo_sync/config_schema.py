@@ -126,6 +126,14 @@ class MaiGOSyncConfigSchema(BaseConfig):
             "留空表示不登记任何频道，此时主动发群工具不接受群参数、只能发往副屏默认主互通群"
         ),
     )
+    stream_notice_channel: str = Field(
+        default="",
+        title="开播/下播群通知频道别名",
+        description=(
+            "填频道名录（channels）里的别名（如 fans），开播与下播时经该群发一条固定模板通知；"
+            "留空表示不发。目标群必须已在副屏适配器白名单里"
+        ),
+    )
 
     @model_validator(mode="after")
     def _check_unique_channel_ids(self) -> "MaiGOSyncConfigSchema":

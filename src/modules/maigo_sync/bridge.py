@@ -32,6 +32,7 @@ from src.modules.maigo_sync.live_signals import LiveSignalEntry, LiveSignalsCoor
 from src.modules.maigo_sync.observability import ObservabilityCoordinator
 from src.modules.maigo_sync.pending_log import PendingCheckinLog
 from src.modules.maigo_sync.photo_buffer import SharedPhotoBuffer
+from src.modules.maigo_sync.stream_notice import StreamNoticeSender
 from src.modules.maigo_sync.sync_log import CheckinSentLog, ReceivedItemLog
 from src.modules.storage.models.talk_card import TalkCard
 from src.modules.types.session_kind import SESSION_KIND_REHEARSAL
@@ -80,6 +81,7 @@ class MaiGOBridge:
         clock_ms: Callable[[], int] = now_ms,
         photo_buffer: Optional[SharedPhotoBuffer] = None,
         group_channels: Sequence[GroupChannelConfig] = (),
+        stream_notice: Optional[StreamNoticeSender] = None,
     ) -> None:
         self._event_bus = event_bus
         self._client = client
@@ -98,6 +100,8 @@ class MaiGOBridge:
         self._group_target_by_id: Dict[str, str] = {c.id: c.target for c in self._group_channels}
         # 留言板端名册：启动后台拉取一次并缓存（(端标识, 显示名) 列表），失败留空不重试刷屏
         self._board_roster: List[Tuple[str, str]] = []
+        # 开播/下播粉丝群通知出口；None = 未配置通知，行为与不装通知时完全一致
+        self._stream_notice = stream_notice
 
         self._warn = ThrottledWarningLogger()
         self._live = LiveRuntimeState()
@@ -678,6 +682,13 @@ class MaiGOBridge:
     async def _on_live_started(self, event_name: str, payload: LiveStartedPayload, source: str) -> None:
         del event_name, source
         await self.ensure_checked_out(payload)
+        # 开播通知须在签出成功后发（发群信令要 checkout_id）；彩排场签出直接跳过（无 state）
+        # 与签出失败（降级单机无 state）经同一判空自然不发
+        state = self._live.active_state()
+        if self._stream_notice is not None and not payload.resumed and state is not None:
+            await self._stream_notice.send_start_notice(
+                checkout_id=state.checkout_id, title=payload.title or "", room_id=payload.room_id
+            )
 
     async def _on_rundown_changed(self, event_name: str, payload: RundownChangedPayload, source: str) -> None:
         del event_name, source
@@ -705,6 +716,10 @@ class MaiGOBridge:
             return
         state.ended_at_ms = int(payload.ended_at_ms)
         state.discarded = bool(payload.empty_discarded or payload.deleted)
+        # 下播通知在此发，天然先于签入——正常签入在下播整理流程才提交，服务端对已结束
+        # 签出的 from_live 发群信令软拒不投递；被顶掉/丢弃场不是真下播，不发
+        if self._stream_notice is not None and not state.discarded and not payload.superseded:
+            await self._stream_notice.send_end_notice(checkout_id=state.checkout_id, duration_ms=payload.duration_ms)
         if state.discarded and not state.checked_in:
             await self._checkout._submit_checkin(state, {"ended_at_ms": state.ended_at_ms, "discarded": True})
 
