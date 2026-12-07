@@ -1097,12 +1097,20 @@ function fromLeadSuggestion(event: FeedEvent, data: Record<string, unknown>): Sh
   });
 }
 
-/** 主控方自主解说回执的受理徽标：accepted+spoken=已播出 / accepted=已受理 /
- *  节流=已记录·节流 / 其余=未受理 */
+/** 主控方自主解说回执的受理徽标。载荷是受理回执 ack（model_dump），字段为
+ *  accepted/spoken/reason，按回执语义依次映射：
+ *  未受理（accepted 假）/ 已播出（accepted 且 spoken）/ 已记录·节流
+ *  （reason=throttled_recorded，防抖只记近况未播，此时 accepted 仍为真）/
+ *  同轮去重（reason=same_round_deduped）/ 已拦截（reason=stale_before_death，
+ *  死亡前陈旧解说被拦截）/ 已受理（其余 accepted 且未播） */
 export function leadCommentaryBadge(data: Record<string, unknown>): string {
-  if (bool(data.accepted)) return bool(data.spoken) ? '已播出' : '已受理';
-  if (str(data.reason) === 'throttled_recorded') return '已记录·节流';
-  return '未受理';
+  if (!bool(data.accepted)) return '未受理';
+  if (bool(data.spoken)) return '已播出';
+  const reason = str(data.reason);
+  if (reason === 'throttled_recorded') return '已记录·节流';
+  if (reason === 'same_round_deduped') return '同轮去重';
+  if (reason === 'stale_before_death') return '已拦截';
+  return '已受理';
 }
 
 /** 主控方自主解说事实：agent.lead.commentary（游戏主控向观众解说的受理/播出回执）。

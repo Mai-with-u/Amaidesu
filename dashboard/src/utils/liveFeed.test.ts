@@ -1485,14 +1485,37 @@ describe('agent.lead.commentary → 主控方自主解说回执行', () => {
     expect(isConversationEntry(entry!)).toBe(false);
   });
 
-  it('受理未播出 → 已受理；节流 → 已记录·节流；拒收 → 未受理', () => {
+  it('受理未播出 → 已受理；节流 → 已记录·节流；同轮去重 → 同轮去重；死亡前拦截 → 已拦截；拒收 → 未受理', () => {
     expect(toEntry(evt('agent.lead.commentary', { accepted: true, spoken: false }))!.badge).toBe(
       '已受理',
     );
     expect(
-      toEntry(evt('agent.lead.commentary', { accepted: false, reason: 'throttled_recorded' }))!
-        .badge,
+      toEntry(
+        evt('agent.lead.commentary', {
+          accepted: true,
+          spoken: false,
+          reason: 'throttled_recorded',
+        }),
+      )!.badge,
     ).toBe('已记录·节流');
+    expect(
+      toEntry(
+        evt('agent.lead.commentary', {
+          accepted: true,
+          spoken: false,
+          reason: 'same_round_deduped',
+        }),
+      )!.badge,
+    ).toBe('同轮去重');
+    expect(
+      toEntry(
+        evt('agent.lead.commentary', {
+          accepted: true,
+          spoken: false,
+          reason: 'stale_before_death',
+        }),
+      )!.badge,
+    ).toBe('已拦截');
     expect(toEntry(evt('agent.lead.commentary', { accepted: false }))!.badge).toBe('未受理');
   });
 
