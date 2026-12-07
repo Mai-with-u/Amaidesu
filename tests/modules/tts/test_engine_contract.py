@@ -266,6 +266,88 @@ async def test_synthesis_failure_emits_failed_and_reraises(engine: _Engine, even
     assert not any(name == CoreEvents.TTS_UTTERANCE_FINISHED for name, _ in captured)
 
 
+def _streaming_provider_builders() -> list[tuple[str, Callable[[Any], Any]]]:
+    """四个流式引擎（走 open_output_stream 播放通路）的 (名字, 注入播放器工厂的构造闭包)。"""
+
+    def _make_builder(name: str) -> Callable[..., Any]:
+        def _build(mgr: Any = None, bus: Any = None) -> Any:
+            def _factory() -> Any:
+                return mgr
+
+            kwargs: dict[str, Any] = {"audio_manager_factory": _factory}
+            if bus is not None:
+                kwargs["event_bus"] = bus
+            if name == "openai_tts":
+                return OpenAITTSProvider(config={"type": "openai_tts", "api_key": "sk", "voice": "alloy"}, **kwargs)
+            if name == "minimax_tts":
+                return MiniMaxTTSProvider(config={"type": "minimax_tts", "api_key": "mk", "voice_id": "v"}, **kwargs)
+            if name == "gptsovits":
+                return GPTSoVITSProvider(
+                    config={"type": "gptsovits", "ref_audio_path": "ref.wav", "prompt_text": "参考"},
+                    **kwargs,
+                )
+            return IndexTTSProvider(config={"type": "index_tts"}, **kwargs)
+
+        return _build
+
+    return [(name, _make_builder(name)) for name in ("openai_tts", "minimax_tts", "gptsovits", "index_tts")]
+
+
+@pytest.mark.parametrize(
+    ("name", "build"),
+    _streaming_provider_builders(),
+    ids=[name for name, _ in _streaming_provider_builders()],
+)
+async def test_playback_warmup_builds_manager_and_setup_reuses_it(name: str, build: Callable[[Any], Any]) -> None:
+    """装配期播放预热经注入工厂造播放器并保活；setup 已有播放器时直接复用不重造。
+
+    背景（2026-12-07 场 90 事故）：播放子进程懒到第一句才拉起，冷启动数秒
+    撞首句 open 握手超时，整句静音且账面记正常完成。
+    """
+    mgr = MagicMock()
+    provider = build(mgr)
+    provider.warmup_playback()
+    assert provider.audio_manager is mgr and mgr.warmup.called
+
+    # setup 不重造：预热先到先得后，setup 复用同一播放器
+    with patch("src.modules.audio.ProcessAudioDeviceManager") as ctor:
+        await provider.setup()
+    assert provider.audio_manager is mgr
+    ctor.assert_not_called()
+    await provider.cleanup()
+
+
+@pytest.mark.parametrize(
+    ("name", "build"),
+    _streaming_provider_builders(),
+    ids=[name for name, _ in _streaming_provider_builders()],
+)
+async def test_open_stream_failure_emits_failed_and_reraises(
+    name: str, build: Callable[[Any], Any], event_bus: EventBus
+) -> None:
+    """打开播放会话失败按语句失败入账（tts.utterance.failed）并上抛，不再静音走完整句。
+
+    旧行为 open 失败返回 None 时整句静音且账面记 finished（场 90 实证）。
+    """
+    captured = record_lifecycle(event_bus)
+    mgr = MagicMock()
+    mgr.open_output_stream.side_effect = RuntimeError("打开声卡输出流失败: boom")
+    provider = build(mgr, bus=event_bus)
+    await setup_with_audio_manager(provider, mgr)
+    if name == "gptsovits":
+        # 合成客户端走替身（setup 后替换，同 test_engine_contract 的 prepare 模式）：
+        # gptsovits 先合成后开流，open 失败发生在合成开始之后，替换只为兜住失败路径的收尾
+        provider.tts_client = MagicMock(tts_stream=MagicMock())  # type: ignore[assignment]
+    with pytest.raises(RuntimeError, match="boom"):
+        await provider.handle_speech("你好", utterance_id="utt_open_fail")
+    await event_bus.cleanup()
+
+    failed = [p for name_, p in captured if name_ == CoreEvents.TTS_UTTERANCE_FAILED]
+    assert len(failed) == 1 and isinstance(failed[0], UtteranceFailedPayload)
+    assert "boom" in failed[0].error_message
+    assert not any(name_ == CoreEvents.TTS_UTTERANCE_FINISHED for name_, _ in captured)
+
+
 def _instances() -> list[Any]:
     return [
         EdgeTTSProvider(config={}),

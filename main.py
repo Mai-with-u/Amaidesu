@@ -893,6 +893,16 @@ async def _assemble_app_components(
         tts_engine = build_tts_infrastructure(
             tts_section, event_bus=event_bus, audio_sink=audio_sink, llm_service=llm_service
         )
+        # 播放子进程随装配预热，不等第一句：冷启动（解释器与音频库加载数秒）
+        # 会让首句 open 握手撞 5 秒应答超时，整句静音且账面记正常完成
+        # （2026-12-07 场 90 实证）。预热失败只告警，首句播放时按原路径重试。
+        if tts_engine is not None:
+            warmup_playback = getattr(tts_engine, "warmup_playback", None)
+            if callable(warmup_playback):
+                try:
+                    warmup_playback()
+                except Exception as exc:
+                    logger.warning(f"TTS 播放预热失败（首句播放时将重试）: {exc}")
         # 配置说开启语音、引擎却没造出来 = 配置与实际不一致：这场直播全程只
         # 有字幕没有声音，而字幕照常出字，运营者从直播画面上看不出来。发
         # core.error 进运营告警通道（WebUI 通知与告警收件箱）。有意关闭

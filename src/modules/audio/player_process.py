@@ -19,7 +19,8 @@
 主进程 → 子进程：
 - ``("open", req_id, cfg)`` 打开一次播放会话（cfg 见 :func:`_open_session`）
 - ``("write", pcm_bytes)`` 非阻塞写入一块 PCM（原始字节，按会话 dtype 解释）
-- ``("eos",)`` 上游块流结束（句尾）；预缓冲已够或已有音频则排空播完
+- ``("eos",)`` 上游块流结束：只标记 EOS，不排空不结算（当前无发送方，
+  保留为协议成员；句尾正常停流走 ``drain``）
 - ``("abort",)`` 立即中止并丢弃未播缓冲（取消/截断语义）
 - ``("drain",)`` 正常停流：标记 EOS、必要时开播排空、等播完、关流并结算
 - ``("play_full", req_id, pcm_bytes, samplerate, device_index)`` 全量播放
@@ -388,7 +389,7 @@ def _handle_write(ctx: _ChildContext, pcm_bytes: bytes) -> None:
 
 
 def _handle_eos(ctx: _ChildContext) -> None:
-    """上游块流结束：只标记，排空交给显式 drain 或回调句尾停流。"""
+    """上游块流结束：只标记 EOS，不排空不结算（当前无发送方，句尾停流走 drain）。"""
     session = ctx.session
     if session is None:
         return
@@ -480,8 +481,22 @@ def _handle_query(ctx: _ChildContext, req_id: int, op: str, arg: Any) -> None:
         ctx.send(("error", req_id, f"设备查询失败: {e}"))
 
 
+def _preimport_sounddevice() -> None:
+    """后台预载声卡库：首次 open 握手不必承担库加载耗时（冷启动曾撞主进程应答超时）。"""
+    import importlib
+
+    def _load() -> None:
+        try:
+            importlib.import_module("sounddevice")
+        except Exception:  # noqa: BLE001 - 预载失败不干扰主流程，open 时按原路径报错
+            pass
+
+    threading.Thread(target=_load, name="sounddevice-preimport", daemon=True).start()
+
+
 def player_process_main(conn: Any) -> None:
     """子进程入口：循环处理主进程命令，直到收到 quit 或管道关闭。"""
+    _preimport_sounddevice()
     ctx = _ChildContext(conn)
     logger = ctx.logger
     logger.debug("音频播放子进程已启动")

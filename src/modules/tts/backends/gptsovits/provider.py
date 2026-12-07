@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from typing import Any, AsyncIterator, Dict, Optional, cast
+from typing import Any, AsyncIterator, Callable, Dict, Optional, cast
 
 import numpy as np
 
@@ -57,6 +57,8 @@ class GPTSoVITSProvider:
         config: Dict[str, Any],
         event_bus: Optional[EventBus] = None,
         audio_sink: Optional[Any] = None,
+        *,
+        audio_manager_factory: Optional[Callable[[], Any]] = None,
     ) -> None:
         self.config = config
         self.event_bus = event_bus
@@ -92,6 +94,8 @@ class GPTSoVITSProvider:
         self.error_count = 0
         self.tts_client: Optional[GPTSoVITSClient] = None
         self.audio_manager: Any = None
+        # 播放器构造入口（可注入替身，测试不拉真实播放子进程）；None 用内建构造
+        self._audio_manager_factory = audio_manager_factory
         self._is_connected = False
         self._has_started = False
         # 启动预热任务（服务端首推理惩罚挪出直播首句）；可变状态在 __init__ 初始化
@@ -106,6 +110,8 @@ class GPTSoVITSProvider:
     # ===== 生命周期 =====
 
     def _build_audio_manager(self) -> Any:
+        if self._audio_manager_factory is not None:
+            return self._audio_manager_factory()
         # 函数内 import：src.modules.audio 顶层即拉起 numpy（重型数值依赖）仅在需要音频设备管理时加载；声卡库初始化已移入播放子进程
         from src.modules.audio import ProcessAudioDeviceManager
 
@@ -115,6 +121,22 @@ class GPTSoVITSProvider:
             dtype=DTYPE,
             sink=self.audio_sink,
         )
+
+    def warmup_playback(self) -> None:
+        """装配期播放预热：提前拉起播放子进程，不等第一句。
+
+        播放子进程冷启动（解释器与音频库加载数秒）会让首句 open 握手撞 5 秒
+        应答超时，整句静音且账面记正常完成（2026-12-07 场 90 实证）。播放器已
+        在（setup 已跑）时只确保子进程存活；未建时就地构造（与 setup 的懒构
+        造同型，两处都只在缺时构造，先到先得）。
+        """
+        if self.audio_manager is None:
+            try:
+                self.audio_manager = self._build_audio_manager()
+            except Exception as e:  # noqa: BLE001 - 预热失败不影响装配，首句播放时按原路径重试
+                self.logger.warning(f"播放预热未完成（首句播放时将重试）: {e}")
+                return
+        self.audio_manager.warmup()
 
     async def setup(self) -> None:
         """初始化引擎（幂等）。"""
@@ -132,8 +154,10 @@ class GPTSoVITSProvider:
             )
 
         # 首次导入声卡库会初始化 PortAudio（实测约半秒），setup 多在第一句话时懒触发，放工作线程，
-        # 免得第一句开口时整个事件循环（形象逐帧驱动、弹幕、控制台）一起顿住
-        self.audio_manager = await asyncio.to_thread(self._build_audio_manager)
+        # 免得第一句开口时整个事件循环（形象逐帧驱动、弹幕、控制台）一起顿住；
+        # 装配期已播放预热（warmup_playback）时播放器已在，直接复用
+        if self.audio_manager is None:
+            self.audio_manager = await asyncio.to_thread(self._build_audio_manager)
 
         self.tts_client.load_preset("default")
         self._has_started = True

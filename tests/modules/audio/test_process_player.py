@@ -18,6 +18,7 @@ from __future__ import annotations
 import time
 
 import numpy as np
+import pytest
 
 from src.modules.audio.process_player import ProcessAudioDeviceManager
 from tests.modules.audio.fakes import RecordingSink
@@ -154,6 +155,61 @@ def test_close_terminates_child_process() -> None:
     while proc.is_alive() and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not proc.is_alive()
+
+
+def test_stop_stream_drains_short_utterance_below_prebuffer() -> None:
+    """正常停流走 drain：预缓冲未达、声卡流从未开播的短句也强制开播排空播完。
+
+    旧行为只发 EOS（只标记不排空）：流从未开播则无人结算，父进程超时后
+    abort 丢弃缓冲余量——整句静音且账面记正常完成（场 90 短首句丢段实证）。
+    """
+    manager = _make_manager(prebuffer_seconds=2.5)
+    try:
+        stream = manager.open_output_stream()
+        assert stream is not None
+        manager.start_prepared_stream(stream, utterance_id="short")
+        # 写入 0.25 秒音频，远低于 2.5 秒预缓冲：声卡流此刻尚未开播
+        manager.write_chunk(np.zeros(SAMPLE_RATE // 4, dtype=np.int16))
+        assert not manager.is_stream_started
+
+        start_at = time.monotonic()
+        manager.stop_stream(discard_pending=False)
+        elapsed_s = time.monotonic() - start_at
+
+        # drain 强制开播排空：缓冲余量被播出并结算，而不是等满兜底超时后丢弃
+        stats = manager.stream_underrun_stats
+        assert stats.played_frames >= SAMPLE_RATE // 5
+        assert elapsed_s < 4.0, f"正常停流耗时 {elapsed_s:.1f}s，疑似走了超时兜底丢弃"
+    finally:
+        manager.close()
+
+
+def test_open_output_stream_failure_raises() -> None:
+    """打开播放会话失败直接上抛，不再吞成 None（吞 None 曾让整句静音入账正常完成）。"""
+    manager = _make_manager()
+    manager.close()  # 进入收尾态：子进程不可用，open 请求必然失败
+    try:
+        with pytest.raises(RuntimeError):
+            manager.open_output_stream()
+    finally:
+        manager.close()
+
+
+def test_warmup_keeps_child_alive_and_restarts_dead_child() -> None:
+    """播放预热确保子进程在位：存活时不重启，死亡后按惰性重启路径拉起新进程。"""
+    manager = _make_manager()
+    try:
+        manager.warmup()
+        assert manager._proc is not None and manager._proc.is_alive()
+        old_pid = manager._proc.pid
+
+        manager._proc.terminate()
+        manager._proc.join(timeout=3.0)
+        manager.warmup()
+        assert manager._proc.pid != old_pid
+        assert manager._proc.is_alive()
+    finally:
+        manager.close()
 
 
 def test_sounddevice_backend_stops_with_library_callback_stop(monkeypatch) -> None:

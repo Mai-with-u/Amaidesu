@@ -407,8 +407,23 @@ class ProcessAudioDeviceManager:
 
     # -----流式播放会话-----
 
-    def open_output_stream(self) -> Optional[Any]:
-        """在子进程打开一次播放会话；返回不透明句柄（旧代码的"声卡流"位）。"""
+    def warmup(self) -> None:
+        """播放预热：确保播放子进程在位（死亡时按惰性重启路径拉起新进程）。
+
+        子进程本身在构造时即拉起；本方法供装配期显式调用，把"子进程不在"
+        的发现时机从第一句提前到启动期——冷启动加载音频库的数秒会让首句
+        open 握手撞应答超时。
+        """
+        if not self._ensure_child():
+            self.logger.warning("播放预热失败：播放子进程不可用（首次播放时将重试）")
+
+    def open_output_stream(self) -> Any:
+        """在子进程打开一次播放会话；返回不透明句柄（旧代码的"声卡流"位）。
+
+        打开失败（子进程不可用 / 应答超时 / 子进程开流报错）直接上抛：吞成
+        None 会让调用方把整句静音走完并按正常完成入账；上抛后各 TTS 后端按
+        既有的语句失败路径入账（tts.utterance.failed）。
+        """
         try:
             self._request(
                 (
@@ -425,7 +440,7 @@ class ProcessAudioDeviceManager:
             )
         except Exception as e:
             self.logger.error(f"打开音频播放会话失败: {e}")
-            return None
+            raise
         return _PreparedStreamHandle(
             sample_rate=self.sample_rate,
             channels=self.channels,
@@ -433,17 +448,12 @@ class ProcessAudioDeviceManager:
             prebuffer_seconds=self.prebuffer_seconds,
         )
 
-    def start_prepared_stream(self, stream: Optional[Any], utterance_id: str = "") -> None:
-        """用已打开的会话开始一句（``stream`` 为 None 时这一句不出声）。
+    def start_prepared_stream(self, stream: Any, utterance_id: str = "") -> None:
+        """用已打开的会话开始一句。
 
         分接会话在这里同步开启（口型分析器要在事件循环里起后台任务）；
         慢的"打开声卡"已在子进程完成，本方法在主进程是轻量操作。
         """
-        if stream is None:
-            self._teardown_local_session()
-            self._sink_stop()
-            return
-
         with self._state_lock:
             has_stale = self._active_handle is not None
         if has_stale:
@@ -507,7 +517,9 @@ class ProcessAudioDeviceManager:
         if not session_active:
             return
 
-        self._send_command(("eos",))
+        # 正常停流发 drain（子进程侧"强制开播排空 + 播完结算"）：只标 EOS 不排空的话，
+        # 预缓冲未达则声卡流从未开播、无人结算，余量在此被超时兜底丢弃（场 90 短首句丢段实证）
+        self._send_command(("drain",))
         with self._state_lock:
             self._eos_sent = True
         # 子进程负责"必要则开播排空 + 播完结算"；finished 消息触发 _on_finished
