@@ -8,8 +8,12 @@ import { describe, expect, it } from 'vitest';
 import type { WsMessageType } from '@/types';
 import { makeEntry, toEntry, type FeedEvent } from './liveFeed';
 import {
+  frameworkCommentaryBadge,
+  frameworkCommentarySummary,
   frameworkDelegateInstruction,
   frameworkDelegateSummary,
+  isFrameworkCommentaryCard,
+  isFrameworkCommentaryEntry,
   isFrameworkDelegateCard,
   isFrameworkDelegateEntry,
   isMinecraftExecuteEntry,
@@ -281,5 +285,195 @@ describe('framework_delegate 专用卡面解析', () => {
       failed: true,
     });
     expect(isFrameworkDelegateCard(failed)).toBe(false);
+  });
+});
+
+describe('framework_commentary 专用卡面解析', () => {
+  /** 完整的 framework_commentary 入参样本（形状对照后端工具入参） */
+  function commentaryArgs(extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      summary: '刚在峡谷完成了一次反杀，队友配合很关键',
+      urgency: 'high',
+      mood: '兴奋',
+      about_player: '玩家',
+      correction: false,
+      ...extra,
+    };
+  }
+
+  /** 完整的 framework_commentary 受理回执样本（ack 的 model_dump 形状） */
+  function commentaryResult(extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      accepted: true,
+      spoken: true,
+      reason: 'dispatched',
+      ...extra,
+    };
+  }
+
+  it('主路径：取摘要/急标/纠偏标记，徽标=已播出', () => {
+    const s = frameworkCommentarySummary(commentaryArgs({ correction: true }), commentaryResult());
+    expect(s.summary).toBe('刚在峡谷完成了一次反杀，队友配合很关键');
+    expect(s.urgencyHigh).toBe(true);
+    expect(s.correction).toBe(true);
+    expect(s.accepted).toBe(true);
+    expect(s.spoken).toBe(true);
+    expect(s.reason).toBe('dispatched');
+    expect(frameworkCommentaryBadge(commentaryArgs(), commentaryResult())).toBe('已播出');
+  });
+
+  it('结果包一层 data 时穿透读取', () => {
+    const wrapped = frameworkCommentarySummary(commentaryArgs(), {
+      ok: true,
+      data: commentaryResult({ spoken: false, reason: 'dispatched' }),
+    });
+    expect(wrapped.accepted).toBe(true);
+    expect(wrapped.spoken).toBe(false);
+    expect(frameworkCommentaryBadge(commentaryArgs(), { ok: true, data: commentaryResult() })).toBe(
+      '已播出',
+    );
+  });
+
+  it('受理未播出的各 reason 映射：节流/同轮去重/死亡前拦截/无 reason=已受理', () => {
+    expect(
+      frameworkCommentaryBadge(
+        commentaryArgs(),
+        commentaryResult({ spoken: false, reason: 'throttled_recorded' }),
+      ),
+    ).toBe('已记录·节流');
+    expect(
+      frameworkCommentaryBadge(
+        commentaryArgs(),
+        commentaryResult({ spoken: false, reason: 'same_round_deduped' }),
+      ),
+    ).toBe('同轮去重');
+    expect(
+      frameworkCommentaryBadge(
+        commentaryArgs(),
+        commentaryResult({ spoken: false, reason: 'stale_before_death' }),
+      ),
+    ).toBe('已拦截');
+    expect(
+      frameworkCommentaryBadge(commentaryArgs(), commentaryResult({ spoken: false, reason: '' })),
+    ).toBe('已受理');
+  });
+
+  it('accepted=false → 未受理徽标', () => {
+    expect(
+      frameworkCommentaryBadge(
+        commentaryArgs(),
+        commentaryResult({ accepted: false, spoken: false }),
+      ),
+    ).toBe('未受理');
+  });
+
+  it('correction 字符串与数字形态容错（镜像后端宽容解析）', () => {
+    expect(
+      frameworkCommentarySummary(commentaryArgs({ correction: 'true' }), null).correction,
+    ).toBe(true);
+    expect(frameworkCommentarySummary(commentaryArgs({ correction: 'YES' }), null).correction).toBe(
+      true,
+    );
+    expect(frameworkCommentarySummary(commentaryArgs({ correction: '0' }), null).correction).toBe(
+      false,
+    );
+    expect(frameworkCommentarySummary(commentaryArgs({ correction: 1 }), null).correction).toBe(
+      true,
+    );
+    expect(frameworkCommentarySummary(commentaryArgs({ correction: 0 }), null).correction).toBe(
+      false,
+    );
+  });
+
+  it('urgency=normal 时无急标', () => {
+    const s = frameworkCommentarySummary(commentaryArgs({ urgency: 'normal' }), null);
+    expect(s.urgencyHigh).toBe(false);
+  });
+
+  it('isFrameworkCommentaryEntry：仅 tool + framework_commentary 命中', () => {
+    const tool = makeEntry({
+      id: '1',
+      kind: 'tool',
+      tsMs: 1000,
+      actor: 'framework_commentary',
+      text: '',
+    });
+    const other = makeEntry({
+      id: '2',
+      kind: 'tool',
+      tsMs: 1000,
+      actor: 'framework_delegate',
+      text: '',
+    });
+    const speech = makeEntry({
+      id: '3',
+      kind: 'speech',
+      tsMs: 1000,
+      actor: 'framework_commentary',
+      text: '',
+    });
+    expect(isFrameworkCommentaryEntry(tool)).toBe(true);
+    expect(isFrameworkCommentaryEntry(other)).toBe(false);
+    expect(isFrameworkCommentaryEntry(speech)).toBe(false);
+  });
+
+  it('isFrameworkCommentaryCard：summary 空/受理态缺失/失败卡退回通用卡面', () => {
+    const ok = makeEntry({
+      id: '1',
+      kind: 'tool',
+      tsMs: 1000,
+      actor: 'framework_commentary',
+      text: '',
+      detail: { args: commentaryArgs(), result: commentaryResult() },
+    });
+    expect(isFrameworkCommentaryCard(ok)).toBe(true);
+    const noAccepted = makeEntry({
+      id: '2',
+      kind: 'tool',
+      tsMs: 1000,
+      actor: 'framework_commentary',
+      text: '',
+      detail: { args: commentaryArgs(), result: {} },
+    });
+    expect(isFrameworkCommentaryCard(noAccepted)).toBe(false);
+    const noSummary = makeEntry({
+      id: '3',
+      kind: 'tool',
+      tsMs: 1000,
+      actor: 'framework_commentary',
+      text: '',
+      detail: { args: { urgency: 'high' }, result: commentaryResult() },
+    });
+    expect(isFrameworkCommentaryCard(noSummary)).toBe(false);
+    const failed = makeEntry({
+      id: '4',
+      kind: 'tool',
+      tsMs: 1000,
+      actor: 'framework_commentary',
+      text: '',
+      failed: true,
+      detail: { args: commentaryArgs(), result: commentaryResult() },
+    });
+    expect(isFrameworkCommentaryCard(failed)).toBe(false);
+  });
+
+  it('args/result 为 null（旧事件无 detail）时退回通用卡面判定', () => {
+    const bare = makeEntry({
+      id: '1',
+      kind: 'tool',
+      tsMs: 1000,
+      actor: 'framework_commentary',
+      text: '',
+    });
+    expect(isFrameworkCommentaryCard(bare)).toBe(false);
+    const s = frameworkCommentarySummary(null, null);
+    expect(s).toEqual({
+      summary: '',
+      urgencyHigh: false,
+      correction: false,
+      accepted: undefined,
+      spoken: undefined,
+      reason: '',
+    });
   });
 });

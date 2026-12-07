@@ -1,10 +1,12 @@
 // 工具条目的专用解析：按工具名分流的卡面取值与条目判定
 //
-// 直播时间线里有两类工具调用不走通用工具卡，各有专用卡面，这里装它们专属的解析：
+// 直播时间线里有三类工具调用不走通用工具卡，各有专用卡面，这里装它们专属的解析：
 //   - maicraft_execute：游戏 Agent 下达 Minecraft 目标的调用。卡面取能力名、意图句、
 //     要点、分步计划与结果总结
 //   - framework_delegate：委派（主播 Agent 交给游戏 Agent 去做的一件事）。卡面取
 //     目标 Agent、指令原文、执行方复述与受理态
+//   - framework_commentary：解说素材提交（游戏 Agent 主控期向主播提交的解说摘要）。
+//     卡面取摘要原文与受理徽标（已播出/已记录·节流等语义）
 // 另有 maicraft_goal 的 goal_id / operation 读取：maicraft_execute 卡、进度查询卡与
 // 任务终态三者按 goal_id 关联。
 //
@@ -17,6 +19,7 @@
 // 回填到 maicraft_execute 卡上。
 
 import { bool, isRecord, num, str } from './guards';
+import { leadCommentaryBadge } from './liveFeed';
 import type { ShowEntry } from './liveFeed';
 
 // maicraft_execute 专用卡面解析（纯函数，ToolCard 按 actor 分流时调用）
@@ -227,4 +230,76 @@ export function frameworkDelegateTaskId(entry: ShowEntry): string {
   if (!isRecord(result)) return '';
   const source = result.task_id !== undefined ? result : isRecord(result.data) ? result.data : {};
   return str(source.task_id);
+}
+
+// framework_commentary 专用卡面解析（游戏 Agent 主控期向主播提交解说素材的工具调用）
+
+/** framework_commentary 工具的 actor 判定（actor = 工具名，来自 fromToolResult） */
+export function isFrameworkCommentaryEntry(entry: ShowEntry): boolean {
+  return entry.kind === 'tool' && entry.actor === 'framework_commentary';
+}
+
+/** framework_commentary 卡面的取值结果：结果字段缺失时 accepted/spoken 为 undefined，
+ *  渲染层据此判定解析成败（解析不出受理态的旧事件退回通用卡面） */
+export interface FrameworkCommentarySummary {
+  /** 解说素材摘要原文（args.summary，卡面主文案） */
+  summary: string;
+  /** 紧急度（args.urgency === 'high'，卡面行内"急"标记） */
+  urgencyHigh: boolean;
+  /** 纠偏标记（args.correction，卡面行内"纠偏"标记） */
+  correction: boolean;
+  /** 受理标记（result.accepted）；结果缺失或非布尔为 undefined */
+  accepted: boolean | undefined;
+  /** 播出标记（result.spoken）；结果缺失或非布尔为 undefined */
+  spoken: boolean | undefined;
+  /** 受理原因（result.reason，如 dispatched/throttled_recorded），缺失为空串 */
+  reason: string;
+}
+
+/** correction 入参的宽容归一化：字符串只认 'true'/'1'/'yes'（不分大小写），
+ *  其余类型按真值判定——与后端解析同款（LLM 产出的布尔开关常以字符串或数字落地） */
+function commentaryCorrectionOf(value: unknown): boolean {
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    return normalized === 'true' || normalized === '1' || normalized === 'yes';
+  }
+  return Boolean(value);
+}
+
+/** 受理回执的读取基准：个别事件的结果包一层 data，accepted 缺失时穿透读取 */
+function commentaryResultOf(result: unknown): Record<string, unknown> {
+  const r = isRecord(result) ? result : {};
+  return r.accepted === undefined && isRecord(r.data) ? r.data : r;
+}
+
+/** framework_commentary 的入参与结果 → 卡面取值。入参非对象时各字段留空/undefined，
+ *  调用方（ToolCard）以 summary 空或 accepted 缺失判定退回通用卡面 */
+export function frameworkCommentarySummary(
+  args: unknown,
+  result: unknown,
+): FrameworkCommentarySummary {
+  const a = isRecord(args) ? args : {};
+  const r = commentaryResultOf(result);
+  return {
+    summary: str(a.summary),
+    urgencyHigh: str(a.urgency) === 'high',
+    correction: commentaryCorrectionOf(a.correction),
+    accepted: typeof r.accepted === 'boolean' ? r.accepted : undefined,
+    spoken: typeof r.spoken === 'boolean' ? r.spoken : undefined,
+    reason: str(r.reason),
+  };
+}
+
+/** 是否走 framework_commentary 专用卡面：失败卡不进（走通用错误路径）；summary 空
+ *  或解析不出受理态的旧事件同样退回，与 framework_delegate 同款处理 */
+export function isFrameworkCommentaryCard(entry: ShowEntry): boolean {
+  if (!isFrameworkCommentaryEntry(entry) || entry.failed) return false;
+  const s = frameworkCommentarySummary(entry.detail?.args, entry.detail?.result);
+  return s.summary !== '' && s.accepted !== undefined;
+}
+
+/** framework_commentary 卡头行的受理徽标文案（已播出/已记录·节流等同义），
+ *  映射规则统一收口在 liveFeed.leadCommentaryBadge */
+export function frameworkCommentaryBadge(_args: unknown, result: unknown): string {
+  return leadCommentaryBadge(commentaryResultOf(result));
 }

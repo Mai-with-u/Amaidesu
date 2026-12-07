@@ -6,7 +6,9 @@
      maicraft_execute（游戏 Agent 下达 Minecraft 目标的调用）按 actor 分流出专用卡面：
      头行同构，正文默认展开能力/意图/要点，steps 可展开，完成时显示结果总结。
      framework_delegate（主播 Agent 派活给游戏 Agent）同款分流：徽标改已受理/已排队，
-     头行尾缀目标 Agent，正文为指令与执行方复述（均 2 行钳制 + 合并展开开关） -->
+     头行尾缀目标 Agent，正文为指令与执行方复述（均 2 行钳制 + 合并展开开关）。
+     framework_commentary（游戏 Agent 主控期向主播提交解说素材）同款分流：徽标按受理
+     回执显示已播出/已记录·节流等同义，正文为解说摘要全文（2 行钳制 + 展开开关） -->
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { CopyDocument } from '@element-plus/icons-vue';
@@ -15,14 +17,21 @@ import 'vue-json-pretty/lib/styles.css';
 import { formatLatency, formatTimeHMS } from '@/utils/format';
 import { agentGroupOf } from '@/utils/liveFeed';
 import {
+  frameworkCommentaryBadge,
+  frameworkCommentarySummary,
   frameworkDelegateSummary,
+  isFrameworkCommentaryCard,
   isFrameworkDelegateCard,
   isMinecraftExecuteEntry,
   maicraftExecuteSummary,
   minecraftGoalIdOf,
   minecraftGoalOperationOf,
 } from '@/utils/liveTools';
-import type { FrameworkDelegateSummary, MinecraftExecuteSummary } from '@/utils/liveTools';
+import type {
+  FrameworkCommentarySummary,
+  FrameworkDelegateSummary,
+  MinecraftExecuteSummary,
+} from '@/utils/liveTools';
 import { useTimelineCardHost } from './context';
 import type { CardProps } from './registry';
 
@@ -174,11 +183,60 @@ function toggleDelegateExpand(): void {
 }
 
 // 溢出量测依赖钳制样式已生效：挂载后与摘要变化（受理结果异步补齐 own_words 等）后各测一次
-onMounted(() => nextTick(measureDelegateOverflow));
+onMounted(() =>
+  nextTick(() => {
+    measureDelegateOverflow();
+    measureCommentaryOverflow();
+  }),
+);
 watch(delegate, () => {
   delegateExpanded.value = false;
   delegateLinesEl.value = [];
   nextTick(measureDelegateOverflow);
+});
+
+// framework_commentary 专用卡面：按 actor 分流（失败卡走通用错误路径）。
+// summary 为空或解析不出受理态的旧事件退回通用形态
+const commentary = computed<FrameworkCommentarySummary | null>(() => {
+  if (!isFrameworkCommentaryCard(props.entry)) return null;
+  const d = toolDetail(props.entry);
+  const summary = frameworkCommentarySummary(d.args, d.result);
+  return summary.summary && summary.accepted !== undefined ? summary : null;
+});
+
+/** 状态徽标：按受理回执语义显示已播出/已记录·节流等（映射收口在 liveFeed） */
+const commentaryBadge = computed(() => {
+  const s = commentary.value;
+  if (!s) return null;
+  const d = toolDetail(props.entry);
+  return { label: frameworkCommentaryBadge(d.args, d.result), success: true };
+});
+
+// 摘要行的钳制/量测/展开与 delegate 指令行同构，独立一套卡实例自持的展开状态
+const commentaryExpanded = ref(false);
+const commentaryOverflow = ref(false);
+const commentaryLinesEl = ref<HTMLElement[]>([]);
+
+function setCommentaryLineEl(el: unknown): void {
+  if (el instanceof HTMLElement && !commentaryLinesEl.value.includes(el)) {
+    commentaryLinesEl.value.push(el);
+  }
+}
+
+function measureCommentaryOverflow(): void {
+  commentaryOverflow.value = commentaryLinesEl.value.some(
+    el => el != null && el.scrollHeight > el.clientHeight + 1,
+  );
+}
+
+function toggleCommentaryExpand(): void {
+  commentaryExpanded.value = !commentaryExpanded.value;
+}
+
+watch(commentary, () => {
+  commentaryExpanded.value = false;
+  commentaryLinesEl.value = [];
+  nextTick(measureCommentaryOverflow);
 });
 
 /** vue-json-pretty 的 data 仅接受 JSON 结构；事件 payload 来自线上数据用 JSON 往返归一化
@@ -251,6 +309,12 @@ async function copyText(text: string): Promise<void> {
           {{ delegateBadge.label }}
         </span>
       </template>
+      <!-- 解说卡状态徽标：按受理回执显示已播出/已记录·节流等语义（绿色成功样式） -->
+      <template v-else-if="commentary && !host.compact">
+        <span v-if="commentaryBadge" class="act-badge is-success-badge">
+          {{ commentaryBadge.label }}
+        </span>
+      </template>
       <span
         v-else-if="entry.badge && (!host.compact || entry.failed)"
         class="act-badge"
@@ -265,13 +329,15 @@ async function copyText(text: string): Promise<void> {
       <span v-else-if="entry.source" class="act-source">{{ entry.source }}</span>
       <!-- 参数药丸并入头行：超宽整体截断，完整参数在载荷区；入参为空时回退纯文本正文。
            专用卡面头行不塞药丸——要点在第 2 行平文展示 -->
-      <div v-if="!exec && !delegate && entry.argPills.length > 0" class="act-args">
+      <div v-if="!exec && !delegate && !commentary && entry.argPills.length > 0" class="act-args">
         <span v-for="pill in entry.argPills" :key="pill.key" class="arg-pill">
           <span class="arg-key">{{ pill.key }}</span>
           <span class="arg-value">{{ pill.value }}</span>
         </span>
       </div>
-      <p v-else-if="!exec && !delegate && entry.text" class="act-text">{{ entry.text }}</p>
+      <p v-else-if="!exec && !delegate && !commentary && entry.text" class="act-text">
+        {{ entry.text }}
+      </p>
       <span class="grow" />
       <!-- 载荷入口：头行右侧小字，失败卡点名"错误"并用错误色 -->
       <button
@@ -373,6 +439,28 @@ async function copyText(text: string): Promise<void> {
       <p v-if="delegate.queued && delegate.queueNote" class="delegate-queue-note">
         {{ delegate.queueNote }}
       </p>
+    </div>
+    <!-- framework_commentary 专用正文：解说摘要全文默认展示（2 行钳制 + 展开开关），
+         行内前缀纠偏/急标记（次要色小字，与排队说明同档） -->
+    <div v-else-if="commentary" class="commentary-body">
+      <p
+        :ref="el => setCommentaryLineEl(el)"
+        class="commentary-line"
+        :class="{ 'is-clamped': !commentaryExpanded }"
+      >
+        <span v-if="commentary.correction" class="commentary-mark">纠偏</span>
+        <span v-if="commentary.urgencyHigh" class="commentary-mark">急</span>
+        <span class="commentary-text">{{ commentary.summary }}</span>
+      </p>
+      <button
+        v-if="commentaryOverflow"
+        type="button"
+        class="commentary-toggle"
+        :title="commentaryExpanded ? '收起' : '展开全文'"
+        @click.stop="toggleCommentaryExpand"
+      >
+        {{ commentaryExpanded ? '收起 ▴' : '展开 ▾' }}
+      </button>
     </div>
     <p v-else-if="entry.note" class="act-note">{{ entry.note }}</p>
     <!-- 参数/结果载荷区：compact 下不渲染（首页保持紧凑）；detail 为空时整段不渲染。
@@ -700,6 +788,46 @@ async function copyText(text: string): Promise<void> {
   max-width: 24ch;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* framework_commentary 专用卡面：摘要行自动换行，收起时 2 行钳制，展开开关放开；
+   纠偏/急标记为行内次要色小字（视觉档次与派活卡的排队说明一致） */
+.commentary-body {
+  margin-top: 4px;
+  min-width: 0;
+}
+.commentary-line {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+.commentary-line.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.commentary-mark {
+  margin-right: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.commentary-toggle {
+  display: block;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 11px;
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+}
+.commentary-toggle:hover {
+  color: var(--text-primary);
 }
 
 .act-tool {
