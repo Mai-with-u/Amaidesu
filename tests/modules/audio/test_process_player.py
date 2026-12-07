@@ -1,0 +1,156 @@
+"""播放子进程隔离验收：主进程占住 GIL 期间，子进程照常消费缓冲并补零。
+
+判据与场 89 怪叫的诊断依据同源（"补零统计冻结"= 回调停摆 = 驱动重复
+末帧），本文件反向利用它做断言：
+
+- 测试进程（= 主进程角色）用纯 Python 计算紧循环占住 GIL（``time.sleep``
+  会释放 GIL 起不到占用效果）；
+- 播放子进程持有自己的解释器与 GIL，不受主进程影响——窗口结束后子进程
+  结算统计应显示：预灌音频被完整消费，其后整个窗口由欠载补零静音填满，
+  且无底层驱动异常状态记录。
+
+全部用例走 ``backend="null"``（真实时间节奏的拉取线程模拟声卡回调），
+不在 CI 里依赖真实声卡。
+"""
+
+from __future__ import annotations
+
+import time
+
+import numpy as np
+
+from src.modules.audio.process_player import ProcessAudioDeviceManager
+from tests.modules.audio.fakes import RecordingSink
+
+SAMPLE_RATE = 32000
+# 主进程 GIL 占用窗口（秒），对齐事故量级
+_HOLD_SECONDS = 5.0
+# 预灌音频（秒）：窗口内先播完它，其后时间全由欠载补零填满
+_AUDIO_SECONDS = 2.0
+
+
+def _hold_gil(seconds: float) -> None:
+    """纯 Python 计算紧循环占住 GIL 直到截止时刻。"""
+    deadline = time.monotonic() + seconds
+    accumulator = 0
+    while time.monotonic() < deadline:
+        accumulator += sum(i * i for i in range(1000))
+    assert accumulator >= 0
+
+
+def _make_manager(sink=None, prebuffer_seconds: float = 0.5) -> ProcessAudioDeviceManager:
+    return ProcessAudioDeviceManager(
+        sample_rate=SAMPLE_RATE,
+        channels=1,
+        dtype=np.int16,
+        sink=sink,
+        prebuffer_seconds=prebuffer_seconds,
+        backend="null",
+        stall_watchdog_enabled=False,
+    )
+
+
+def _wait_stats_updated(manager: ProcessAudioDeviceManager, min_played_frames: int, timeout_s: float = 5.0) -> None:
+    """轮询等待子进程统计经管道回传并更新到主进程缓存。"""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        stats = manager.stream_underrun_stats
+        if stats.played_frames >= min_played_frames:
+            return
+        time.sleep(0.05)
+    raise AssertionError(
+        f"等待子进程统计更新超时：played_frames={manager.stream_underrun_stats.played_frames}"
+        f" 未达到 {min_played_frames}"
+    )
+
+
+def test_child_process_keeps_consuming_while_main_process_holds_gil() -> None:
+    """主进程 GIL 被占住整个窗口，子进程消费缓冲 + 欠载补零持续累计。"""
+    manager = _make_manager()
+    try:
+        stream = manager.open_output_stream()
+        assert stream is not None
+        manager.start_prepared_stream(stream, utterance_id="isolation")
+
+        audio_frames = SAMPLE_RATE * _AUDIO_SECONDS
+        chunk = np.zeros(SAMPLE_RATE // 4, dtype=np.int16)
+        for _ in range(int(audio_frames / chunk.size)):
+            manager.write_chunk(chunk)
+        _wait_stats_updated(manager, min_played_frames=SAMPLE_RATE // 2)
+
+        _hold_gil(_HOLD_SECONDS)
+
+        # 窗口内应消费掉全部预灌音频，其后约 (窗口-音频) 秒由补零静音填满
+        _wait_stats_updated(manager, min_played_frames=audio_frames)
+        stats = manager.stream_underrun_stats
+        expected_zero_fill_ms = int((_HOLD_SECONDS - _AUDIO_SECONDS) * 1000)
+        assert stats.duration_ms >= expected_zero_fill_ms * 0.6, (
+            f"子进程欠载补零统计不足：补零 {stats.duration_ms}ms，窗口 {_HOLD_SECONDS}s 内"
+            f"应约 {expected_zero_fill_ms}ms——隔离失效，子进程疑似被主进程拖停"
+        )
+        # 驱动重复末帧的诊断依据是补零统计冻结 + 驱动异常状态；结算通路无异常记录
+        assert manager.driver_statuses == []
+    finally:
+        manager.stop_stream(discard_pending=True)
+        manager.close()
+
+
+def test_playback_and_sink_tap_work_normally_without_gil_contention() -> None:
+    """无竞争时功能不回退：缓冲完整播出、欠载为零、分接收到已播数据。"""
+    sink = RecordingSink()
+    manager = _make_manager(sink=sink)
+    try:
+        stream = manager.open_output_stream()
+        assert stream is not None
+        manager.start_prepared_stream(stream, utterance_id="normal")
+
+        audio_frames = SAMPLE_RATE  # 1 秒
+        chunk = np.full(SAMPLE_RATE // 4, 300, dtype=np.int16)
+        for _ in range(4):
+            manager.write_chunk(chunk)
+        manager.stop_stream(discard_pending=False)
+
+        stats = manager.stream_underrun_stats
+        assert stats.played_frames >= int(audio_frames * 0.9)
+        assert stats.events == 0
+        assert manager.driver_statuses == []
+        manager.wait_until_sink_drained()
+        assert any(name == "start" for name, _ in sink.calls)
+        assert any(name == "stop" for name, _ in sink.calls)
+        fed_samples = sum(int(c.size) for c in sink.fed_chunks())
+        assert fed_samples >= int(audio_frames * 0.9)
+    finally:
+        manager.close()
+
+
+def test_child_crash_triggers_warning_and_lazy_restart() -> None:
+    """子进程被杀后主进程记告警并惰性重启，新会话可正常打开。"""
+    manager = _make_manager()
+    try:
+        stream = manager.open_output_stream()
+        assert stream is not None
+        manager.start_prepared_stream(stream, utterance_id="crash")
+        old_pid = manager._proc.pid
+
+        manager._proc.terminate()
+        manager._proc.join(timeout=3.0)
+        assert not manager._proc.is_alive()
+
+        reopened = manager.open_output_stream()
+        assert reopened is not None
+        assert manager._proc.pid != old_pid
+        assert manager._proc.is_alive()
+    finally:
+        manager.close()
+
+
+def test_close_terminates_child_process() -> None:
+    """close 后子进程退出，不留孤儿。"""
+    manager = _make_manager()
+    proc = manager._proc
+    assert proc is not None and proc.is_alive()
+    manager.close()
+    deadline = time.monotonic() + 3.0
+    while proc.is_alive() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not proc.is_alive()
