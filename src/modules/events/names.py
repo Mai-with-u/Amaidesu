@@ -178,6 +178,13 @@ class CoreEvents:
     # 全部递话原文）。续播重放按"收到 − 已送达"对账，只补重启时还没送出去的那几条。
     STREAMER_PROMPT_DELIVERED = "streamer.prompt_delivered"
 
+    # ========== v2 语义域事件（streamer 观众话题摘要更新） ==========
+    # 后台维护器每轮话题摘要落地（写入 timeline_summary/topics）后发一条：
+    # 一句话概括观众弹幕在聊什么。长时间无观众弹幕走清空路径时同样发一条、
+    # text 为空串——订阅方按"text 为空 = 回到无摘要空态"处理。与 Planner
+    # 决策载荷里的 topic_summary（发言要点，主播这轮要说什么）是两个概念。
+    STREAMER_AUDIENCE_TOPIC_SUMMARY = "streamer.audience_topic_summary"
+
     # ========== v2 语义域事件（tool 异步工具结果通配订阅模式） ==========
     # **这是通配订阅模式专用**，不是被 emit 的具体事件名。emit 时使用具体名
     # 如 "tool.result.speak"/"tool.result.summarize_timeline"。

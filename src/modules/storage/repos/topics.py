@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from typing import List
+from typing import List, Optional
 
 from src.modules.storage.models.topics import TimelineSummaryEntry
 from src.modules.storage.repos._base import BaseRepo
@@ -82,6 +82,20 @@ class TopicRepo(BaseRepo):
                     (int(live_session_id), page_limit),
                 ).fetchall()
                 return [TimelineSummaryEntry.model_validate(dict(row)) for row in reversed(rows)]
+
+        return await self._run_in_executor(_exec)
+
+    async def latest_session_summary(self, *, live_session_id: int) -> Optional[TimelineSummaryEntry]:
+        """取指定场次最新一条摘要历史行；该场还没有摘要时返回 ``None``。"""
+
+        def _exec() -> Optional[TimelineSummaryEntry]:
+            with self._manager.transaction() as conn:
+                row = conn.execute(
+                    "SELECT start_ms, end_ms, summary FROM timeline_summary"
+                    " WHERE live_session_id=? ORDER BY end_ms DESC, id DESC LIMIT 1",
+                    (int(live_session_id),),
+                ).fetchone()
+                return TimelineSummaryEntry.model_validate(dict(row)) if row is not None else None
 
         return await self._run_in_executor(_exec)
 

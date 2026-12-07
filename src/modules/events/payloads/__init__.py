@@ -19,6 +19,7 @@ RoomMessagePayload 保留 ConnectedPayload / DisconnectedPayload 同构字段，
 - utterance.py: TTS 一次发声实例生命周期（tts.utterance.*）
 - speech.py: 主播发言业务事实（streamer.speech）
 - streamer.py: 递话到达与送达事实（streamer.prompt_received / prompt_delivered，兼作续播重放数据源）
+  与观众话题摘要更新（streamer.audience_topic_summary）
 
 使用示例:
     from src.modules.events.payloads import RoomMessagePayload
@@ -87,7 +88,11 @@ from .room import (
 from .room_state import RoomStateWatchedPayload
 from .rundown import RundownChangedPayload
 from .speech import StreamerSpeechPayload
-from .streamer import StreamerPromptDeliveredPayload, StreamerPromptReceivedPayload
+from .streamer import (
+    StreamerAudienceTopicSummaryPayload,
+    StreamerPromptDeliveredPayload,
+    StreamerPromptReceivedPayload,
+)
 from .tasks import TaskChangedPayload
 from .tool_health import ToolHealthPayload
 from .tool_result import ToolResultPayload
@@ -165,4 +170,6 @@ __all__ = [
     "StreamerPromptReceivedPayload",
     # streamer.prompt_delivered 递话送达事实
     "StreamerPromptDeliveredPayload",
+    # streamer.audience_topic_summary 观众话题摘要更新事实
+    "StreamerAudienceTopicSummaryPayload",
 ]

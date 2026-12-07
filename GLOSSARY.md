@@ -37,6 +37,10 @@ _Avoid_: 交接稿, 交接材料, 交接单
 一场直播的名字，开播时是开播时刻，下播整理后由模型改成一句话。对应表列 `live_sessions.title`。
 _Avoid_: 场次名
 
+**观众话题摘要**:
+后台维护器每轮用一句话概括"观众弹幕在聊什么"（≤80 字），落库 `timeline_summary`/`topics` 表并经事件实时推给控制台展示。与「发言要点」（Planner 决策载荷里的 `topic_summary`，主播这轮要说什么）是两个概念。对应事件 `streamer.audience_topic_summary`、接口 `GET /api/v1/streamer/audience-topic-summary`。
+_Avoid_: 话题摘要（与发言要点的载荷字段名混淆时）, 聊天总结
+
 **场次概览**:
 下播后模型写的"这场发生了什么"，给人回看与查找用，不进记忆。对应表列 `live_sessions.overview`、代码 `SessionOverviewWriter`。
 _Avoid_: 场次概要, 概要

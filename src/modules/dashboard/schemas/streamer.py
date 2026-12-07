@@ -60,6 +60,15 @@ class StreamerStatusResponse(BaseModel):
     statistics: Dict[str, Any] = Field(default_factory=dict)
 
 
+class TopicSummaryResponse(BaseModel):
+    """当前场次最新一条观众话题摘要（空态安全：无进行中场次/无摘要时 has_summary=false）。"""
+
+    has_summary: bool = Field(default=False, description="是否有可展示的摘要（false 时其余字段为 None）")
+    live_session_id: Optional[int] = Field(default=None, description="摘要归属场次主键；无进行中场次时为 None")
+    summary: Optional[str] = Field(default=None, description="一句话摘要文本（≤80 字，概括观众弹幕在聊什么）")
+    updated_ms: Optional[int] = Field(default=None, description="摘要生成时刻（Unix 毫秒）")
+
+
 class TriggerProactiveRequest(BaseModel):
     """真实限流链路主动发言触发请求。"""
 

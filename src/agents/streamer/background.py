@@ -31,6 +31,8 @@ import re
 from typing import Any, Dict, List, Optional
 
 from src.modules.events.event_bus import EventBus
+from src.modules.events.names import CoreEvents
+from src.modules.events.payloads.streamer import StreamerAudienceTopicSummaryPayload
 from src.modules.logging import get_logger
 from src.modules.prompts import PromptManager
 from src.modules.utils.time_utils import now_ms as _real_now_ms
@@ -103,8 +105,8 @@ class BackgroundMaintainer:
                 提供 ``async resolve_pk() -> Optional[int]``）。心跳、话题快照
                 与话题摘要的场次归属经它解析（与 live_chat 写路径同源）；
                 ``None`` 时相关路径整体降级跳过。
-            event_bus: 可选 ``EventBus``（只读观察者预留；本类当前不订阅事件——
-                付费/话题数据的权威表是明细三表与 topics，不做二次副本）。
+            event_bus: 可选 ``EventBus``（本类不订阅事件；仅在话题摘要落地后
+                发布 ``streamer.audience_topic_summary`` 实时通知）。
             chat_repo: 可选 ``ChatRepo``；提供时话题摘要读取 live_chat
                 最近观众行（``sender_role="viewer"``）。
             topic_repo: 可选 ``TopicRepo``；提供时每次摘要成功后写
@@ -349,9 +351,10 @@ class BackgroundMaintainer:
             return
 
         if not rows:
-            # 清空 topic_summary（防自嗨循环）
+            # 清空 topic_summary（防自嗨循环）；清空同样发事件，前端回到空态
             self._room_state.set_topic_summary("", now_ms=now_ms)
             self._last_summary_ms = now_ms
+            await self._publish_topic_summary_event(live_session_id=live_pk, text="", now_ms=now_ms)
             return
 
         # 消息批（canonical 格式与 Planner 同源）
@@ -413,6 +416,30 @@ class BackgroundMaintainer:
         self._logger.debug(f"话题摘要已更新: {summary[:50]}")
         # 摘要落地 → 存储写入，失败降级不阻断记账
         await self._persist_topic_snapshot(summary, now_ms=now_ms, previous_summary_ms=previous_summary_ms)
+        # 落库成功后发事件（实时推送；失败只记日志，不影响摘要主链）
+        await self._publish_topic_summary_event(live_session_id=live_pk, text=summary, now_ms=now_ms)
+
+    async def _publish_topic_summary_event(self, *, live_session_id: int, text: str, now_ms: int) -> None:
+        """发布观众话题摘要更新事件（``streamer.audience_topic_summary``）。
+
+        落库/清空之后调用：text 为空串表示摘要已清空（前端回到空态）。
+        事件总线缺失（未装配）时跳过；发布异常只记日志——事件是旁路通知，
+        不得影响摘要生成与落库主链。
+        """
+        if self._event_bus is None:
+            return
+        try:
+            await self._event_bus.emit(
+                CoreEvents.STREAMER_AUDIENCE_TOPIC_SUMMARY,
+                StreamerAudienceTopicSummaryPayload(
+                    live_session_id=live_session_id,
+                    text=text,
+                    updated_ms=now_ms,
+                ),
+                source="BackgroundMaintainer",
+            )
+        except Exception:
+            self._logger.exception("观众话题摘要事件发布失败")
 
     def _parse_summary(self, raw: str) -> str:
         """把 LLM 输出收拾成一句摘要：剥代码围栏与引号、容忍旧 JSON 契约、只取首行、截长。"""

@@ -8,6 +8,8 @@
   运营留言。
 - ``streamer.prompt_delivered``：决策执行器开窗取空提醒队列时发一条（载荷是这一窗
   取走的递话原文）。续播重放按"收到 − 已送达"对账，已经送进决策回合的不再重放。
+- ``streamer.audience_topic_summary``：后台维护器的话题摘要落地事实（一句话概括
+  观众弹幕在聊什么；``text`` 为空串表示清空，回到无摘要空态）。
 """
 
 from typing import List
@@ -66,4 +68,38 @@ class StreamerPromptDeliveredPayload(BasePayload):
     )
 
 
-__all__ = ["StreamerPromptDeliveredPayload", "StreamerPromptReceivedPayload"]
+@register_event(CoreEvents.STREAMER_AUDIENCE_TOPIC_SUMMARY)
+class StreamerAudienceTopicSummaryPayload(BasePayload):
+    """
+    观众话题摘要更新事件 Payload（``streamer.audience_topic_summary``）。
+
+    一句话概括"观众弹幕在聊什么"，由后台维护器每轮摘要落地后发布；
+    长时间无观众弹幕走清空路径时也发一条、``text`` 为空串（订阅方据此
+    回到空态）。与 Planner 决策载荷里的 ``topic_summary``（发言要点）是
+    两个概念，命名里加 audience 以示区分。
+
+    Attributes:
+        live_session_id: 场次主键（发布方已解析，填实际值；0=未归属）
+        text: 摘要文本（≤80 字一句话；空串=摘要已清空，回到无摘要空态）
+        updated_ms: 本条摘要的生成/清空时刻（Unix 毫秒）
+    """
+
+    live_session_id: int = Field(
+        default=0,
+        description="场次主键（live_sessions.id）；0=未归属",
+    )
+    text: str = Field(
+        default="",
+        description="摘要文本（一句话，≤80 字）；空串=摘要已清空，回到无摘要空态",
+    )
+    updated_ms: int = Field(
+        default_factory=lambda: now_ms(),
+        description="本条摘要的生成/清空时刻（Unix 毫秒）",
+    )
+
+
+__all__ = [
+    "StreamerAudienceTopicSummaryPayload",
+    "StreamerPromptDeliveredPayload",
+    "StreamerPromptReceivedPayload",
+]

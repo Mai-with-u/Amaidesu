@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import List, Optional
+from typing import Any, List, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -19,6 +19,9 @@ import pytest
 from src.agents.streamer.background import BackgroundMaintainer
 from src.agents.streamer.config import StreamerBackgroundConfig
 from src.agents.streamer.room_state import RoomState
+from src.modules.events.event_bus import EventBus
+from src.modules.events.names import CoreEvents
+from src.modules.events.payloads.streamer import StreamerAudienceTopicSummaryPayload
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.models.chat import LiveChatMessage, SuperChatRecord
 from tests.agents.streamer.helpers import stub_prompt
@@ -30,6 +33,7 @@ def _make_maintainer(
     llm_success: bool = True,
     danmaku_texts: Optional[List[str]] = None,
     sc_messages: Optional[List[str]] = None,
+    event_bus: Optional[EventBus] = None,
 ) -> tuple[BackgroundMaintainer, MagicMock]:
     """构造带 mock LLM / mock 仓储的 BackgroundMaintainer（摘要链路全通）。
 
@@ -99,6 +103,7 @@ def _make_maintainer(
         llm_service=llm,
         chat_repo=chat_repo,
         session_manager=session_manager,
+        event_bus=event_bus,
         prompt_manager=prompt_manager,
     )
     return maintainer, llm
@@ -151,6 +156,64 @@ class TestSummarizeTopic:
         await maintainer._summarize_topic(now_ms=10_000)
         maintainer._room_state.set_topic_summary.assert_not_called()
         assert maintainer._last_summary_ms == 0
+
+
+class TestTopicSummaryEvent:
+    """摘要落地后的观众话题摘要事件（streamer.audience_topic_summary）。
+
+    事件经真实 EventBus 订阅捕获并用 wait_until_drained() 等派发落地；
+    发布失败不得影响摘要生成与落库主链。
+    """
+
+    async def test_success_publishes_event_with_text(self) -> None:
+        """摘要成功后发事件：文本 = 摘要句，场次归属 = 解析到的场次。"""
+        bus = EventBus(enable_stats=False)
+        received: List[StreamerAudienceTopicSummaryPayload] = []
+
+        async def _capture(event_name: str, payload: StreamerAudienceTopicSummaryPayload, source: str) -> None:
+            received.append(payload)
+
+        bus.on(CoreEvents.STREAMER_AUDIENCE_TOPIC_SUMMARY, _capture, StreamerAudienceTopicSummaryPayload)
+        maintainer, _ = _make_maintainer(event_bus=bus)
+
+        await maintainer._summarize_topic(now_ms=10_000)
+        await bus.wait_until_drained()
+
+        assert len(received) == 1
+        assert received[0].text == "观众在聊考试"
+        assert received[0].live_session_id == 1
+        assert received[0].updated_ms == 10_000
+
+    async def test_clear_path_publishes_empty_text(self) -> None:
+        """无观众弹幕的清空路径同样发事件，text 为空串（前端据此回空态）。"""
+        bus = EventBus(enable_stats=False)
+        received: List[StreamerAudienceTopicSummaryPayload] = []
+
+        async def _capture(event_name: str, payload: StreamerAudienceTopicSummaryPayload, source: str) -> None:
+            received.append(payload)
+
+        bus.on(CoreEvents.STREAMER_AUDIENCE_TOPIC_SUMMARY, _capture, StreamerAudienceTopicSummaryPayload)
+        maintainer, _ = _make_maintainer(danmaku_texts=[], sc_messages=[], event_bus=bus)
+
+        await maintainer._summarize_topic(now_ms=10_000)
+        await bus.wait_until_drained()
+
+        assert len(received) == 1
+        assert received[0].text == ""
+
+    async def test_publish_failure_does_not_break_summary_chain(self) -> None:
+        """事件发布抛异常只降级：摘要照常写进 RoomState、摘要时刻照常推进。"""
+
+        class _BrokenBus:
+            async def emit(self, *_args: Any, **_kwargs: Any) -> None:
+                raise RuntimeError("总线不可用")
+
+        maintainer, _ = _make_maintainer(event_bus=_BrokenBus())
+
+        await maintainer._summarize_topic(now_ms=10_000)
+
+        maintainer._room_state.set_topic_summary.assert_called_with("观众在聊考试", now_ms=10_000)
+        assert maintainer._last_summary_ms == 10_000
 
 
 class TestSummaryRetryBackoff:

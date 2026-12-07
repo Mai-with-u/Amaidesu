@@ -3,6 +3,7 @@
 提供主播 Agent 手动触发与状态观测端点，服务于直播控制台「主播决策测试」：
 
 - ``GET  /api/v1/streamer/status``         主播 Agent 状态 + 运行统计 + 配置摘要
+- ``GET  /api/v1/streamer/audience-topic-summary`` 当前场次最新一条观众话题摘要（控制台话题行首屏回填）
 - ``POST /api/v1/streamer/test-decision``  手动驱动一次两阶段决策（Planner → Replyer）
 - ``POST /api/v1/streamer/trigger-proactive`` 真实限流链路的外部主动发言触发
 
@@ -22,13 +23,14 @@ from typing import TYPE_CHECKING, Annotated, Any, Dict, Optional, Protocol, cast
 from fastapi import APIRouter, Depends, HTTPException
 
 from src.modules.dashboard.api.common import resolve_streamer_agent
-from src.modules.dashboard.dependencies import get_dashboard_server
+from src.modules.dashboard.dependencies import get_dashboard_server, server_component
 from src.modules.dashboard.schemas.streamer import (
     ProactiveToggleRequest,
     ProactiveToggleResponse,
     StreamerStatusResponse,
     StreamerTestDecisionRequest,
     StreamerTestDecisionResponse,
+    TopicSummaryResponse,
     TriggerProactiveRequest,
     TriggerProactiveResponse,
 )
@@ -38,12 +40,15 @@ from src.modules.logging import get_logger
 
 if TYPE_CHECKING:
     from src.modules.dashboard.server import DashboardServer
+    from src.modules.storage.repos.topics import TopicRepo
 
 
 router = APIRouter()
 logger = get_logger("StreamerAPI")
 
 ServerDep = Annotated["DashboardServer", Depends(get_dashboard_server)]
+# 话题快照仓储（timeline_summary / topics 两表）；未装配 503（装配缺失是环境问题）
+TopicRepoDep = Annotated["TopicRepo", Depends(server_component("topic_repo", missing_detail="话题仓储不可用"))]
 
 
 class _DebugTestDecisionCallable(Protocol):
@@ -101,6 +106,35 @@ async def get_streamer_status(server: ServerDep) -> StreamerStatusResponse:
         message=None,
         config=_read_streamer_config(server),
         statistics=statistics,
+    )
+
+
+@router.get("/audience-topic-summary", response_model=TopicSummaryResponse)
+async def get_audience_topic_summary(
+    server: ServerDep,
+    topic_repo: TopicRepoDep,
+    live_session_id: Optional[int] = None,
+) -> TopicSummaryResponse:
+    """当前（或指定）场次最新一条观众话题摘要。
+
+    空态安全：无进行中场次、该场还没有摘要时返回 ``has_summary=false``
+    而非 404——控制台首屏照常渲染空态文案。
+    """
+    manager = server.session_manager
+    if live_session_id is None:
+        if manager is None:
+            raise HTTPException(status_code=503, detail="LiveSessionManager 未装配")
+        live_session_id = await manager.resolve_pk()
+        if live_session_id is None:
+            return TopicSummaryResponse()
+    row = await topic_repo.latest_session_summary(live_session_id=live_session_id)
+    if row is None:
+        return TopicSummaryResponse(live_session_id=live_session_id)
+    return TopicSummaryResponse(
+        has_summary=True,
+        live_session_id=live_session_id,
+        summary=row.summary,
+        updated_ms=row.end_ms,
     )
 
 

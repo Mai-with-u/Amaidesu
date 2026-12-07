@@ -61,6 +61,7 @@ from src.modules.events.payloads import (
     RoomMessagePayload,
     RoomStateWatchedPayload,
     RundownChangedPayload,
+    StreamerAudienceTopicSummaryPayload,
     StreamerSpeechPayload,
     StreamerStagePayload,
     TaskChangedPayload,
@@ -161,6 +162,8 @@ class EventBroadcaster:
         CoreEvents.PLANNER_DECISION: (None, PlannerDecisionPayload),
         CoreEvents.PLANNER_VERDICT: (None, PlannerVerdictPayload),
         CoreEvents.STREAMER_STAGE: (None, StreamerStagePayload),
+        # 观众话题摘要更新（直播控制台"观众在聊什么"话题行的实时刷新触发）
+        CoreEvents.STREAMER_AUDIENCE_TOPIC_SUMMARY: (None, StreamerAudienceTopicSummaryPayload),
         CoreEvents.LIVE_STARTED: (None, LiveStartedPayload),
         CoreEvents.LIVE_ENDED: (None, LiveEndedPayload),
         # 准备下播状态（直播控制台"准备下播中"标记的实时来源）

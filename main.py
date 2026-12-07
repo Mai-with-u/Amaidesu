@@ -1299,6 +1299,8 @@ async def _assemble_app_components(
             # 观众域查询接口：列表 / 档案 / 对话 / 贡献聚合直查存储层
             viewer_repo=database.viewers,
             chat_repo=database.chat,
+            # 话题快照仓储：控制台话题行首屏回填端点直查 timeline_summary
+            topic_repo=database.topics,
             # 模拟域仓储：模拟器页"启用"按钮运行期装配 SimulatorService 的数据源
             sim_repo=database.sim,
             # 切片运行期装配工厂需要完整库门面（多仓储同源）
@@ -1798,6 +1800,7 @@ async def _start_dashboard(
     rundown_repo=None,
     viewer_repo=None,
     chat_repo=None,
+    topic_repo=None,
     viewer_identity_repo=None,
     privacy_service=None,
     event_repo=None,
@@ -1897,6 +1900,8 @@ async def _start_dashboard(
             # 观众域仓储：统计表（viewers）与明细三表（live_chat 族）
             viewer_repo=viewer_repo,
             chat_repo=chat_repo,
+            # 话题快照仓储：控制台话题行首屏回填端点直查 timeline_summary
+            topic_repo=topic_repo,
             # 观众身份人工处理：待确认页、合并与取消关联（/api/v1/viewers/pending|merge|keep|unlink）
             viewer_identity_repo=viewer_identity_repo,
             privacy_service=privacy_service,

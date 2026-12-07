@@ -133,6 +133,7 @@ class DashboardServer:
         session_repo: Optional[Any] = None,
         viewer_repo: Optional[Any] = None,
         chat_repo: Optional[Any] = None,
+        topic_repo: Optional[Any] = None,
         llm_repo: Optional[Any] = None,
         rundown_repo: Optional[Any] = None,
         viewer_identity_repo: Optional[Any] = None,
@@ -223,6 +224,9 @@ class DashboardServer:
         # 注入 ChatRepo 让 `/api/v1/viewers/*` 的观众明细聚合（对话交织 /
         # 贡献 / 参与场次）直查 live_chat 三表；未注入时相关端点返回 503
         self.chat_repo = chat_repo
+        # 注入 TopicRepo 让 `/api/v1/streamer/audience-topic-summary` 读 timeline_summary
+        # 最新一条摘要（直播控制台话题行首屏回填）；未注入（极简启动/测试）时该端点返回 503
+        self.topic_repo = topic_repo
         # 注入 LLMRepo 让 `/api/v1/llm/usage*` 从 SQLite 聚合用量；未注入时相关端点返回空数据
         self.llm_repo = llm_repo
         # 请求历史管理器（与 LLMManager 写入侧同源，组合根传同一实例）；
