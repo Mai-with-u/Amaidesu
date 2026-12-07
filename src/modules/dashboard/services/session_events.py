@@ -66,6 +66,8 @@ _REPLAY_EXCLUDED = frozenset(
         CoreEvents.CORE_STARTUP,
         CoreEvents.CORE_SHUTDOWN,
         CoreEvents.CORE_ERROR,
+        # 「观众在聊」话题行只消费实时推送刷新（回看时该行整体隐藏，无历史卡）
+        CoreEvents.STREAMER_AUDIENCE_TOPIC_SUMMARY,
     }
 )
 
