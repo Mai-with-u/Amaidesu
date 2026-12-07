@@ -97,7 +97,6 @@ from src.modules.maigo_sync import (
     MaiGOSyncConfigSchema,
     MaigoSyncContentService,
     ReceivedItemLog,
-    StreamNoticeSender,
     SyncedContentReader,
 )
 from src.modules.storage.bootstrap import build_database, build_privacy_and_retention
@@ -1546,28 +1545,13 @@ def _build_maigo_bridge(
     db_file = Path(database.db_path) if database is not None else None
     pending_path = db_file.with_name(_MAIGO_PENDING_CHECKIN_LOG) if db_file is not None else None
     backfill_state_path = db_file.with_name(_MAIGO_BACKFILL_STATE_FILE) if db_file is not None else None
-    client = HttpMaiGOClient(
-        base_url=sync_config.url,
-        token=sync_config.token,
-        timeout_ms=sync_config.request_timeout_ms,
-    )
-    # 开播/下播粉丝群通知：配置里填的是频道别名，按名录解析成真实群标识后才装配
-    stream_notice: Optional[StreamNoticeSender] = None
-    notice_alias = (sync_config.stream_notice_channel or "").strip()
-    if notice_alias:
-        notice_target = next((c.target for c in sync_config.channels if c.id == notice_alias), "")
-        if notice_target:
-            stream_notice = StreamNoticeSender(
-                client=client, branch_id=sync_config.branch_id, group_target=notice_target
-            )
-        else:
-            logger.warning(
-                f"[maigo_sync].stream_notice_channel 填的别名 '{notice_alias}' 未登记在 channels 里或群标识为空，"
-                "开播/下播群通知关闭"
-            )
     bridge = MaiGOBridge(
         event_bus=event_bus,
-        client=client,
+        client=HttpMaiGOClient(
+            base_url=sync_config.url,
+            token=sync_config.token,
+            timeout_ms=sync_config.request_timeout_ms,
+        ),
         branch_id=sync_config.branch_id,
         heartbeat_interval_ms=sync_config.heartbeat_interval_ms,
         sse_enabled=sync_config.sse_enabled,
@@ -1582,7 +1566,6 @@ def _build_maigo_bridge(
         backfill_on_startup=sync_config.backfill_on_startup,
         backfill_days=sync_config.backfill_days,
         group_channels=sync_config.channels,
-        stream_notice=stream_notice,
     )
     bridge.setup()
     logger.info(f"MaiGO 跨端记忆同步桥已接线: branch={sync_config.branch_id} -> {sync_config.url}")

@@ -17,7 +17,6 @@ from src.modules.maigo_sync.config_schema import GroupChannelConfig, MaiGOSyncCo
 from src.modules.maigo_sync.live_signals import LiveSignalEntry
 from src.modules.maigo_sync.photo_buffer import SharedPhotoBuffer, StashedPhoto
 from src.modules.maigo_sync.sync_log import CheckinSentLog, ReceivedItemLog
-from src.modules.maigo_sync.stream_notice import StreamNoticeSender
 from src.modules.maigo_sync.synced_content import MaigoSyncContentService, SyncedContentReader
 from src.modules.maigo_sync.tools import MAIGO_PROVIDER_NAME, MaiGOToolProvider
 
@@ -41,6 +40,5 @@ __all__ = [
     "SharedPhotoBuffer",
     "StashedPhoto",
     "StartupHistoryBackfiller",
-    "StreamNoticeSender",
     "SyncedContentReader",
 ]
