@@ -152,6 +152,7 @@ _Avoid_: 玩家卡
 
 **问题反馈**:
 游戏 Agent 遇到工具或能力本身的问题时，自己调工具记下的一条记录——类型、想做成什么、实际怎样，加程序附上的证据。对应工具 `minecraft_problem_feedback`、表 `game_problem_feedback`、管理后台的"问题反馈"页。
+**解决状态**：一条记录处理完毕与否，只有人在后台标。存储两值 `open`/`closed`，页面显示 未解决/已解决；关闭原因三值 `resolved`/`duplicate`/`not_planned`，页面显示 已解决/与另一条重复/不打算修。
 _Avoid_: 求助, 求助记录, 上报, issue（"上报"指工作上报 `minecraft_report`，"求助"指升级求助，两者是别的东西）
 
 **问题反馈推送**:
