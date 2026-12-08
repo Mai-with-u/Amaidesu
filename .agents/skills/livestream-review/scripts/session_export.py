@@ -293,19 +293,31 @@ def _load_session(db_path: Path, session_id: int) -> Session:
 def _load_problem_feedback(db_path: Path, session_id: int) -> list[dict[str, Any]]:
     """这一场她当场记的问题反馈，按时刻先后；不在开播中记的记录没有场次号，不进任何一场的导出。
 
-    老的库文件里可能还没有 ``game_problem_feedback`` 表——查询出错按"没有记录"处理，只记一句提示。
+    老的库文件里可能还没有 ``game_problem_feedback`` 表——按"没有记录"处理，只记一句提示；
+    有表但缺解决状态三列（没跑过对应迁移）——退回旧六列查询，记录一律按未解决兜底。
     """
     conn = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    with_resolution_cols = True
     try:
         try:
             rows = conn.execute(
-                "SELECT id, kind, intent, observed, evidence, created_at_ms FROM game_problem_feedback "
+                "SELECT id, kind, intent, observed, evidence, created_at_ms, status, closed_at_ms, close_reason "
+                "FROM game_problem_feedback "
                 "WHERE live_session_id = ? ORDER BY created_at_ms, id",
                 (session_id,),
             ).fetchall()
         except sqlite3.OperationalError as exc:
-            print(f"提示：库里查不到 game_problem_feedback 表（{exc}），本场按没有问题反馈处理")
-            return []
+            if "no such column" in str(exc):
+                # 老库还没跑解决状态的迁移（缺三列）：退回旧六列查询，记录一律按未解决处理
+                with_resolution_cols = False
+                rows = conn.execute(
+                    "SELECT id, kind, intent, observed, evidence, created_at_ms FROM game_problem_feedback "
+                    "WHERE live_session_id = ? ORDER BY created_at_ms, id",
+                    (session_id,),
+                ).fetchall()
+            else:
+                print(f"提示：库里查不到 game_problem_feedback 表（{exc}），本场按没有问题反馈处理")
+                return []
     finally:
         conn.close()
     records: list[dict[str, Any]] = []
@@ -316,16 +328,23 @@ def _load_problem_feedback(db_path: Path, session_id: int) -> list[dict[str, Any
             evidence = []
         if not isinstance(evidence, list):
             evidence = []
-        records.append(
-            {
-                "id": int(row[0]),
-                "kind": str(row[1]),
-                "intent": str(row[2]),
-                "observed": str(row[3]),
-                "evidence": [item for item in evidence if isinstance(item, dict)],
-                "created_at_ms": int(row[5] or 0),
-            }
-        )
+        record: dict[str, Any] = {
+            "id": int(row[0]),
+            "kind": str(row[1]),
+            "intent": str(row[2]),
+            "observed": str(row[3]),
+            "evidence": [item for item in evidence if isinstance(item, dict)],
+            "created_at_ms": int(row[5] or 0),
+            # 老库缺三列时按未解决兜底（open / NULL / 空串）
+            "status": "open",
+            "closed_at_ms": None,
+            "close_reason": "",
+        }
+        if with_resolution_cols:
+            record["status"] = str(row[6]) if row[6] is not None else "open"
+            record["closed_at_ms"] = int(row[7]) if row[7] is not None else None
+            record["close_reason"] = str(row[8] or "")
+        records.append(record)
     records = _attach_deliveries(records, db_path)
     return records
 
@@ -914,6 +933,24 @@ def _write_simple_files(out: Path, bundle: Bundle) -> None:
 
 PROBLEM_FEEDBACK_KIND_LABELS = {"blocked": "想做但做不成", "unexpected": "表现不对劲"}
 
+# 解决状态与关闭原因的页面文案（与后端两值/三值枚举一致；原因缺省时用状态标签兜底）
+PROBLEM_FEEDBACK_CLOSE_REASON_LABELS = {
+    "resolved": "已解决",
+    "duplicate": "与另一条重复",
+    "not_planned": "不打算修",
+}
+
+
+def _problem_feedback_status_line(record: dict[str, Any]) -> str:
+    """一条记录的状态行：未解决 → "- 状态：未解决"；已解决 → 带原因标签与关闭时刻。"""
+    if str(record.get("status") or "open") != "closed":
+        return "- 状态：未解决"
+    reason = str(record.get("close_reason") or "")
+    label = PROBLEM_FEEDBACK_CLOSE_REASON_LABELS.get(reason) or "已解决"
+    closed_at = record.get("closed_at_ms")
+    at = _hhms(int(closed_at)) if closed_at is not None else "（未记录时刻）"
+    return f"- 状态：{label} · {at}"
+
 
 def _problem_feedback_receipt_block(item: dict[str, Any]) -> list[str]:
     """一条工具回执证据的展示块：工具名与时刻，参数与结果各放一个代码块。"""
@@ -1021,6 +1058,8 @@ def _write_problem_feedback(out: Path, records: list[dict[str, Any]]) -> None:
         kind = str(record["kind"])
         label = PROBLEM_FEEDBACK_KIND_LABELS.get(kind, kind)
         lines.append(f"## {_hhms(record['created_at_ms'])} {label}（记录 #{record['id']}）")
+        lines.append("")
+        lines.append(_problem_feedback_status_line(record))
         lines.append("")
         lines.append("想做成什么：")
         lines.append(str(record["intent"]))
