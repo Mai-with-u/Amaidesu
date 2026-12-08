@@ -117,6 +117,7 @@ async def test_list_newest_first_and_total(api, database: SQLiteDatabase) -> Non
     assert first["live_session_id"] is None
     assert first["kind"] == "unexpected" and first["intent"] == "喂狼"
     assert first["has_snapshot"] is False
+    assert first["status"] == "open" and first["closed_at_ms"] is None and first["close_reason"] == ""
 
 
 async def test_list_filters(api, database: SQLiteDatabase) -> None:
@@ -130,6 +131,15 @@ async def test_list_filters(api, database: SQLiteDatabase) -> None:
     by_kind = (await client.get("/api/v1/problem-feedback", params={"kind": "blocked"})).json()
     assert by_kind["total"] == 2
     assert [item["id"] for item in by_kind["items"]] == [ids[2], ids[0]]
+
+    by_status = (await client.get("/api/v1/problem-feedback", params={"status": "open"})).json()
+    assert by_status["total"] == 4
+    closed_id = ids[1]
+    await database.game_problem_feedback.mark_closed(closed_id, close_reason="resolved", closed_at_ms=9_000)
+    by_status_open = (await client.get("/api/v1/problem-feedback", params={"status": "open"})).json()
+    assert by_status_open["total"] == 3 and closed_id not in [item["id"] for item in by_status_open["items"]]
+    by_status_closed = (await client.get("/api/v1/problem-feedback", params={"status": "closed"})).json()
+    assert by_status_closed["total"] == 1 and by_status_closed["items"][0]["id"] == closed_id
 
     both = (
         await client.get("/api/v1/problem-feedback", params={"live_session_id": session_11, "kind": "blocked"})
@@ -449,3 +459,53 @@ async def test_issue_url_endpoint_422_and_success(api, database: SQLiteDatabase)
     assert good.status_code == 200
     assert service.url_calls == [{"feedback_id": ids[0], "issue_url": "https://github.com/owner/repo/issues/12"}]
     assert good.json()["issue_url"] == "https://github.com/owner/repo/issues/12"
+
+
+# -------------------- 解决标记（close / reopen） --------------------
+
+
+async def test_close_endpoint_returns_updated_detail(api, database: SQLiteDatabase) -> None:
+    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    ids, _session_11, _session_22 = await _seed(database)
+    resp = await client.post(f"/api/v1/problem-feedback/{ids[0]}/close", json={"reason": "resolved"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "closed"
+    assert body["close_reason"] == "resolved"
+    assert body["closed_at_ms"] is not None and body["closed_at_ms"] > 0
+    assert isinstance(body["evidence"], list), "返回形状与详情端点一致（含证据列表）"
+
+    listed = (await client.get("/api/v1/problem-feedback", params={"status": "closed"})).json()
+    assert listed["total"] == 1 and listed["items"][0]["id"] == ids[0]
+
+
+async def test_close_endpoint_422_on_invalid_reason(api, database: SQLiteDatabase) -> None:
+    ids, _session_11, _session_22 = await _seed(database)
+    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    resp = await client.post(f"/api/v1/problem-feedback/{ids[0]}/close", json={"reason": "whatever"})
+    assert resp.status_code == 422
+    # 请求模型的 Literal 挡下的：detail 是 pydantic 校验错误列表
+    assert any(item["loc"] == ["body", "reason"] for item in resp.json()["detail"])
+    listed = (await client.get(f"/api/v1/problem-feedback/{ids[0]}")).json()
+    assert listed["status"] == "open", "非法原因不落任何值"
+
+
+async def test_close_endpoint_404_on_missing_record(api, database: SQLiteDatabase) -> None:
+    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    resp = await client.post("/api/v1/problem-feedback/9999/close", json={"reason": "duplicate"})
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "问题反馈不存在: #9999"
+
+
+async def test_reopen_endpoint_clears_resolution(api, database: SQLiteDatabase) -> None:
+    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    ids, _session_11, _session_22 = await _seed(database)
+    await database.game_problem_feedback.mark_closed(ids[0], close_reason="not_planned", closed_at_ms=1_000)
+
+    resp = await client.post(f"/api/v1/problem-feedback/{ids[0]}/reopen")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "open" and body["closed_at_ms"] is None and body["close_reason"] == ""
+
+    missing = await client.post("/api/v1/problem-feedback/9999/reopen")
+    assert missing.status_code == 404

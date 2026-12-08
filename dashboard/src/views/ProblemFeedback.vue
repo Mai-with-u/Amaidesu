@@ -19,13 +19,20 @@
     <header class="pf-head">
       <div>
         <h1 class="page-title">问题反馈</h1>
-        <p class="pf-sub">游戏 Agent 遇到问题时自己记下的记录 · 共 {{ total }} 条</p>
+        <p class="pf-sub">
+          游戏 Agent 遇到问题时自己记下的记录 · 共 {{ total }} 条 · 未解决 {{ openCount }} 条
+        </p>
       </div>
       <div class="pf-actions">
         <el-select v-model="kindFilter" class="pf-kind-select" @change="reloadFromFirstPage">
           <el-option label="全部类型" value="all" />
           <el-option label="想做但做不成" value="blocked" />
           <el-option label="表现不对劲" value="unexpected" />
+        </el-select>
+        <el-select v-model="statusFilter" class="pf-status-select" @change="reloadFromFirstPage">
+          <el-option label="全部解决状态" value="all" />
+          <el-option label="未解决" value="open" />
+          <el-option label="已解决" value="closed" />
         </el-select>
         <el-button :loading="loading" :disabled="loading" @click="reloadFromFirstPage">
           刷新
@@ -66,7 +73,7 @@
               v-for="item in items"
               :key="item.id"
               class="pf-row"
-              :class="{ 'is-selected': item.id === selectedId }"
+              :class="{ 'is-selected': item.id === selectedId, 'is-resolved': isResolved(item.status) }"
               role="option"
               :aria-selected="item.id === selectedId"
               tabindex="0"
@@ -81,6 +88,9 @@
                 </el-tag>
                 <el-tag v-if="item.has_snapshot" size="small" effect="plain" type="info">
                   有画面
+                </el-tag>
+                <el-tag v-if="isResolved(item.status)" size="small" effect="plain" type="success">
+                  {{ item.close_reason ? closeReasonLabel(item.close_reason) : statusLabel(item.status) }}
                 </el-tag>
                 <span class="pf-row-session">
                   <router-link
@@ -140,6 +150,50 @@
               >
             </div>
           </header>
+
+          <!-- 解决状态行：状态标签 + 关闭时刻 + 关闭原因；未解决时给标记解决入口 -->
+          <div class="pf-status-row" aria-label="解决状态">
+            <el-tag size="small" :type="isResolved(detail.status) ? 'success' : 'warning'" effect="plain">
+              {{ statusLabel(detail.status) }}
+            </el-tag>
+            <span v-if="detail.closed_at_ms !== null" class="pf-status-meta">
+              {{ formatDateTime(detail.closed_at_ms) }}
+            </span>
+            <el-tag
+              v-if="detail.status === 'closed' && detail.close_reason"
+              size="small"
+              effect="plain"
+              type="success"
+            >
+              {{ closeReasonLabel(detail.close_reason) }}
+            </el-tag>
+            <template v-if="detail.status === 'open'">
+              <el-button v-if="!closeFormOpen" size="small" @click="openCloseForm">
+                标记解决
+              </el-button>
+              <template v-else>
+                <el-select v-model="closeReason" class="pf-close-reason-select" size="small">
+                  <el-option label="已解决" value="resolved" />
+                  <el-option label="与另一条重复" value="duplicate" />
+                  <el-option label="不打算修" value="not_planned" />
+                </el-select>
+                <el-button size="small" type="primary" :loading="resolutionLoading" @click="confirmClose">
+                  确认
+                </el-button>
+                <el-button size="small" :disabled="resolutionLoading" @click="closeFormOpen = false">
+                  取消
+                </el-button>
+              </template>
+            </template>
+            <el-button
+              v-else
+              size="small"
+              :loading="resolutionLoading"
+              @click="reopenSelected"
+            >
+              撤销
+            </el-button>
+          </div>
 
           <div class="pf-detail-statement">
             <p class="pf-statement-label">想做成什么</p>
@@ -287,24 +341,29 @@ import { problemFeedbackApi } from '@/api/problemFeedback';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { formatDateTime } from '@/utils/format';
 import {
+  closeReasonLabel,
   environmentRows,
   githubIssueDeliveryView,
   goalPurposeLine,
   groupEvidence,
   deliveryChannelLabel,
+  isResolved,
   kindLabel,
   kindTagType,
   latestDeliveryByChannel,
   maigoGroupDeliveryView,
   selfStateLine,
+  statusLabel,
   taskInstructionLines,
 } from '@/components/problem-feedback/problemFeedbackDisplay';
 import IssueDraftDialog from '@/components/problem-feedback/IssueDraftDialog.vue';
 import type {
+  ProblemFeedbackCloseReason,
   ProblemFeedbackDelivery,
   ProblemFeedbackDeliveryChannel,
   ProblemFeedbackDetailResponse,
   ProblemFeedbackKind,
+  ProblemFeedbackStatus,
   ProblemFeedbackSummary,
 } from '@/types/problemFeedback';
 
@@ -335,14 +394,28 @@ const loading = ref(false);
 const loadingMore = ref(false);
 const listError = ref('');
 const kindFilter = ref<'all' | ProblemFeedbackKind>('all');
+// 解决状态筛选：默认只看未解决（修好的不用天天翻）
+const statusFilter = ref<'all' | ProblemFeedbackStatus>('open');
 
 const hasMore = computed(() => items.value.length < total.value);
+
+/**
+ * 头部计数的「未解决 M 条」：按当前拉到的列表算——当前筛选是未解决时 M 就是
+ * 当前条数；其余筛选在已加载页里数 open 行（筛选已解决时列表里没有 open 行，
+ * 显示 0，不为此多发请求）。
+ */
+const openCount = computed(() =>
+  statusFilter.value === 'open'
+    ? items.value.length
+    : items.value.filter(item => item.status === 'open').length,
+);
 
 /** 当前筛选的请求参数（列表与「加载更多」共用） */
 function listParams(offset: number) {
   return {
     live_session_id: sessionFilter.value ?? undefined,
     kind: kindFilter.value === 'all' ? undefined : kindFilter.value,
+    status: statusFilter.value === 'all' ? undefined : statusFilter.value,
     limit: PAGE_SIZE,
     offset,
   };
@@ -456,6 +529,54 @@ function select(id: number): void {
   }
 }
 
+// ---- 解决标记：标记解决（三选一 + 确认）与撤销；动作成功后重拉详情与列表 ----
+
+const closeFormOpen = ref(false);
+const closeReason = ref<ProblemFeedbackCloseReason>('resolved');
+const resolutionLoading = ref(false);
+
+/** 打开三选一：每次展开都回到默认「已解决」 */
+function openCloseForm(): void {
+  closeReason.value = 'resolved';
+  closeFormOpen.value = true;
+}
+
+/** 动作成功后的公共收尾：重拉详情与列表（列表刷新「未解决 M 条」计数） */
+async function refreshAfterResolution(): Promise<void> {
+  const id = selectedId.value;
+  if (id !== null) await loadDetail(id);
+  await reloadFromFirstPage();
+}
+
+async function confirmClose(): Promise<void> {
+  const id = selectedId.value;
+  if (id === null || resolutionLoading.value) return;
+  resolutionLoading.value = true;
+  try {
+    await problemFeedbackApi.closeFeedback(id, closeReason.value);
+    closeFormOpen.value = false;
+    await refreshAfterResolution();
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, '标记解决失败'));
+  } finally {
+    resolutionLoading.value = false;
+  }
+}
+
+async function reopenSelected(): Promise<void> {
+  const id = selectedId.value;
+  if (id === null || resolutionLoading.value) return;
+  resolutionLoading.value = true;
+  try {
+    await problemFeedbackApi.reopenFeedback(id);
+    await refreshAfterResolution();
+  } catch (error) {
+    ElMessage.error(getApiErrorMessage(error, '撤销解决标记失败'));
+  } finally {
+    resolutionLoading.value = false;
+  }
+}
+
 // ---- 地址栏与页面状态的联动 ----
 
 // 场次筛选变化（本页操作清除，或从复盘页带 ?session= 跳来）→ 重拉列表
@@ -463,8 +584,10 @@ watch(sessionFilter, () => {
   void reloadFromFirstPage();
 });
 
-// 选中变化（本页点击同步回地址栏，或通知 / 复盘页带 ?selected= 跳来）→ 拉详情
+// 选中变化（本页点击同步回地址栏，或通知 / 复盘页带 ?selected= 跳来）→ 拉详情；
+// 换记录时收起未确认的标记解决表单（选中态不重置筛选）
 watch(selectedId, id => {
+  closeFormOpen.value = false;
   if (id !== null) void loadDetail(id);
   else {
     detail.value = null;
@@ -518,6 +641,33 @@ onMounted(() => {
 
 .pf-kind-select {
   width: 160px;
+}
+
+.pf-status-select {
+  width: 140px;
+}
+
+/* 已解决的列表行降透明度，弱化视觉权重 */
+.pf-row.is-resolved {
+  opacity: 0.55;
+}
+
+.pf-status-row {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pf-status-meta {
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-family: var(--font-mono);
+}
+
+.pf-close-reason-select {
+  width: 150px;
 }
 
 .pf-session-bar {

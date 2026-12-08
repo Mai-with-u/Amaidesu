@@ -3,10 +3,10 @@
 // 项目无组件挂载测试环境（无 jsdom 环境下的 vue 插件，无法编译 .vue 单文件
 // 组件），按既有惯例降级为源码结构断言。
 //
-// 守护的语义：页面必须有类型筛选与刷新（顶栏）、带场次筛选的清除入口、
-// 左列表右详情的主从结构、"加载更多"翻页、?session= / ?selected= 深链的
-// 地址栏同步，以及两条空态文案（没有记录 / 没有选中）。误删任何一块都会
-// 让页面的基本使用动线断掉。
+// 守护的语义：页面必须有类型筛选与解决状态筛选（默认未解决）与刷新（顶栏）、带场次筛选的
+// 清除入口、左列表右详情的主从结构、"加载更多"翻页、?session= / ?selected= 深链的
+// 地址栏同步、两条空态文案（没有记录 / 没有选中），以及解决标记的入口（标记解决三选一、
+// 撤销、已解决行降透明度）。误删任何一块都会让页面的基本使用动线断掉。
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -104,5 +104,43 @@ describe('问题反馈页骨架', () => {
 
   it('现在有手动操作，页面不再有「只读」字样', () => {
     expect(sfcSource).not.toContain('只读');
+  });
+
+  it('筛选条有第三个下拉「解决状态」，默认未解决，含全部/未解决/已解决三项', () => {
+    expect(sfcSource).toContain('label="全部解决状态"');
+    expect(sfcSource).toContain('label="未解决"');
+    expect(sfcSource).toContain('label="已解决"');
+    expect(sfcSource).toContain("statusFilter = ref<'all' | ProblemFeedbackStatus>('open')");
+  });
+
+  it('列表头计数是「共 N 条 · 未解决 M 条」，M 按 openCount 算', () => {
+    expect(sfcSource).toContain('共 {{ total }} 条 · 未解决 {{ openCount }} 条');
+    expect(sfcSource).toContain("items.value.filter(item => item.status === 'open').length");
+  });
+
+  it('已解决列表行降透明度并带原因徽标，未解决行原样', () => {
+    expect(sfcSource).toContain("'is-resolved': isResolved(item.status)");
+    expect(sfcSource).toContain('closeReasonLabel(item.close_reason)');
+  });
+
+  it('详情栏有解决状态行：状态标签、关闭时刻、原因标签', () => {
+    expect(sfcSource).toContain('aria-label="解决状态"');
+    expect(sfcSource).toContain('statusLabel(detail.status)');
+    expect(sfcSource).toContain('formatDateTime(detail.closed_at_ms)');
+    expect(sfcSource).toContain('closeReasonLabel(detail.close_reason)');
+  });
+
+  it('未解决时给「标记解决」入口：展开三选一（默认已解决）+ 确认', () => {
+    expect(sfcSource).toContain('标记解决');
+    expect(sfcSource).toContain('closeReason = ref<ProblemFeedbackCloseReason>(\'resolved\')');
+    expect(sfcSource).toContain('label="与另一条重复"');
+    expect(sfcSource).toContain('label="不打算修"');
+    expect(sfcSource).toContain('confirmClose');
+  });
+
+  it('已解决时给「撤销」按钮；动作成功后重拉详情与列表', () => {
+    expect(sfcSource).toContain('撤销');
+    expect(sfcSource).toContain('reopenSelected');
+    expect(sfcSource).toContain('reloadFromFirstPage');
   });
 });

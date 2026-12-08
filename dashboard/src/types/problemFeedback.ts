@@ -9,6 +9,12 @@
 /** 问题类型：想做但做不成 / 表现和预期对不上（与工具参数枚举一致） */
 export type ProblemFeedbackKind = 'blocked' | 'unexpected';
 
+/** 解决状态：open 未解决 / closed 已解决（与后端两值枚举一致，永不扩值） */
+export type ProblemFeedbackStatus = 'open' | 'closed';
+
+/** 关闭原因：已解决 / 与另一条重复 / 不打算修（人在页面标记时三选一） */
+export type ProblemFeedbackCloseReason = 'resolved' | 'duplicate' | 'not_planned';
+
 /** 列表的一行摘要（ProblemFeedbackSummary） */
 export interface ProblemFeedbackSummary {
   id: number;
@@ -23,6 +29,12 @@ export interface ProblemFeedbackSummary {
   save_name: string;
   has_snapshot: boolean;
   created_at_ms: number;
+  /** 解决状态 */
+  status: ProblemFeedbackStatus;
+  /** 标记解决的时刻（Unix 毫秒）；未解决为 null */
+  closed_at_ms: number | null;
+  /** 关闭原因；未解决为空串 */
+  close_reason: string;
 }
 
 /** 列表响应（新的在前；带当前筛选的总数与分页口径） */

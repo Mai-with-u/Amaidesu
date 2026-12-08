@@ -8,12 +8,14 @@
  */
 import api from '@/api';
 import type {
+  ProblemFeedbackCloseReason,
   ProblemFeedbackDelivery,
   ProblemFeedbackDeliveryChannel,
   ProblemFeedbackDeliveryListResponse,
   ProblemFeedbackDetailResponse,
   ProblemFeedbackKind,
   ProblemFeedbackListResponse,
+  ProblemFeedbackStatus,
 } from '@/types/problemFeedback';
 
 /** 服务端生成的 issue 草稿（仓库、标题、正文；仓库给默认值可改） */
@@ -33,6 +35,7 @@ export const problemFeedbackApi = {
   list: (params?: {
     live_session_id?: number;
     kind?: ProblemFeedbackKind;
+    status?: ProblemFeedbackStatus;
     limit?: number;
     offset?: number;
   }) => api.get<ProblemFeedbackListResponse>('/problem-feedback', { params }),
@@ -79,5 +82,18 @@ export const problemFeedbackApi = {
     api.post<ProblemFeedbackIssueUrlResponse>(
       `/problem-feedback/${encodeURIComponent(feedbackId)}/issue-url`,
       { issue_url: issueUrl },
+    ),
+
+  /** 标记为已解决（人在页面选关闭原因）；返回更新后的详情 */
+  closeFeedback: (feedbackId: number, reason: ProblemFeedbackCloseReason) =>
+    api.post<ProblemFeedbackDetailResponse>(
+      `/problem-feedback/${encodeURIComponent(feedbackId)}/close`,
+      { reason },
+    ),
+
+  /** 撤销解决标记；返回更新后的详情 */
+  reopenFeedback: (feedbackId: number) =>
+    api.post<ProblemFeedbackDetailResponse>(
+      `/problem-feedback/${encodeURIComponent(feedbackId)}/reopen`,
     ),
 };

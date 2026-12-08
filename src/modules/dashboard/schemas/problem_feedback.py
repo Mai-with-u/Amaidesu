@@ -21,6 +21,17 @@ class ProblemFeedbackSummary(BaseModel):
     save_name: str = Field(description="存档显示名（仅展示）")
     has_snapshot: bool = Field(description="证据里有没有画面（type 为 snapshot 的条目）")
     created_at_ms: int = Field(description="记录创建时刻（Unix 毫秒）")
+    status: str = Field(description="解决状态（open 未解决 / closed 已解决）")
+    closed_at_ms: Optional[int] = Field(description="标记解决的时刻（Unix 毫秒）；未解决为空")
+    close_reason: str = Field(description="关闭原因（resolved / duplicate / not_planned）；未解决为空串")
+
+
+class ProblemFeedbackCloseRequest(BaseModel):
+    """标记解决请求体：人在管理后台选一个关闭原因。"""
+
+    reason: Literal["resolved", "duplicate", "not_planned"] = Field(
+        description="关闭原因（resolved 已解决 / duplicate 与另一条重复 / not_planned 不打算修）"
+    )
 
 
 class ProblemFeedbackListResponse(BaseModel):

@@ -5,18 +5,21 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  closeReasonLabel,
   deliveryChannelLabel,
   environmentRows,
   evidenceSectionTitle,
   githubIssueDeliveryView,
   goalPurposeLine,
   groupEvidence,
+  isResolved,
   isUnknownEvidence,
   kindLabel,
   kindTagType,
   latestDeliveryByChannel,
   maigoGroupDeliveryView,
   selfStateLine,
+  statusLabel,
   taskInstructionLines,
 } from './problemFeedbackDisplay';
 import type {
@@ -248,5 +251,23 @@ describe('每渠道最新结果', () => {
     ]);
     expect(latest.maigo_group?.success).toBe(true);
     expect(latest.github_issue?.issue_url).toBe('https://x/1');
+  });
+});
+
+describe('解决状态与关闭原因标签', () => {
+  it('open 显示为「未解决」、closed 显示为「已解决」（无原因时的默认标签）', () => {
+    expect(statusLabel('open')).toBe('未解决');
+    expect(statusLabel('closed')).toBe('已解决');
+  });
+
+  it('关闭原因三值的页面文案', () => {
+    expect(closeReasonLabel('resolved')).toBe('已解决');
+    expect(closeReasonLabel('duplicate')).toBe('与另一条重复');
+    expect(closeReasonLabel('not_planned')).toBe('不打算修');
+  });
+
+  it('行样式：closed 判定为已解决，open 不是', () => {
+    expect(isResolved('closed')).toBe(true);
+    expect(isResolved('open')).toBe(false);
   });
 });

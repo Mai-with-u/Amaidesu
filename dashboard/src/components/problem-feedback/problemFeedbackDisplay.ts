@@ -9,10 +9,12 @@
 import type {
   EnvironmentEvidence,
   GoalPurposeEvidence,
+  ProblemFeedbackCloseReason,
   ProblemFeedbackDelivery,
   ProblemFeedbackDeliveryChannel,
   ProblemFeedbackEvidence,
   ProblemFeedbackKind,
+  ProblemFeedbackStatus,
   SelfStateEvidence,
   SnapshotEvidence,
   TaskInstructionEvidence,
@@ -44,6 +46,32 @@ export function kindLabel(kind: ProblemFeedbackKind): string {
 /** 问题类型 → 标签颜色：做不成偏"卡住"（danger），不对劲偏"异常"（warning） */
 export function kindTagType(kind: ProblemFeedbackKind): 'danger' | 'warning' {
   return kind === 'blocked' ? 'danger' : 'warning';
+}
+
+/** 解决状态 → 页面文案（open 未解决 / closed 已解决；closed 无原因时的默认标签） */
+export const STATUS_LABELS: Record<ProblemFeedbackStatus, string> = {
+  open: '未解决',
+  closed: '已解决',
+};
+
+export function statusLabel(status: ProblemFeedbackStatus): string {
+  return STATUS_LABELS[status] ?? status;
+}
+
+/** 关闭原因 → 页面文案（与后端三值枚举一致） */
+export const CLOSE_REASON_LABELS: Record<ProblemFeedbackCloseReason, string> = {
+  resolved: '已解决',
+  duplicate: '与另一条重复',
+  not_planned: '不打算修',
+};
+
+export function closeReasonLabel(reason: string): string {
+  return CLOSE_REASON_LABELS[reason as ProblemFeedbackCloseReason] ?? reason;
+}
+
+/** 一条记录的行样式判定：已解决（closed）整行降透明度 */
+export function isResolved(status: ProblemFeedbackStatus): boolean {
+  return status === 'closed';
 }
 
 /** 证据种类的中文标题；不认识的种类进「其它证据」 */

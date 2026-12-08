@@ -1,8 +1,10 @@
 """问题反馈接口：游戏 Agent 遇到问题时自己记下的问题，供管理后台查看与推送处理。
 
-- GET /problem-feedback                  问题反馈列表（新的在前），可按场次与类型筛、分页
+- GET /problem-feedback                  问题反馈列表（新的在前），可按场次、类型与解决状态筛、分页
 - GET /problem-feedback/{id}             单条详情（含完整证据列表）
 - GET /problem-feedback/{id}/snapshot    这条记录的当场截图（图片字节）
+- POST /problem-feedback/{id}/close      标记为已解决（人在页面选关闭原因）
+- POST /problem-feedback/{id}/reopen     撤销解决标记
 - GET /problem-feedback/{id}/deliveries  这条记录的全部推送结果行（时间正序）
 - POST /problem-feedback/{id}/deliveries 手动重发到开发群
 - GET /problem-feedback/{id}/issue-draft 生成 GitHub issue 草稿（玩家名已替换）
@@ -20,6 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from src.agents.minecraft.problem_feedback_issue import build_issue_draft
 from src.modules.dashboard.dependencies import server_component
 from src.modules.dashboard.schemas.problem_feedback import (
+    ProblemFeedbackCloseRequest,
     ProblemFeedbackDeliveryListResponse,
     ProblemFeedbackDeliveryResponse,
     ProblemFeedbackDetailResponse,
@@ -85,6 +88,9 @@ def _summary(row: "GameProblemFeedbackRecord") -> ProblemFeedbackSummary:
         save_name=row.save_name,
         has_snapshot=any(item.get("type") == "snapshot" for item in row.evidence),
         created_at_ms=row.created_at_ms,
+        status=row.status,
+        closed_at_ms=row.closed_at_ms,
+        close_reason=row.close_reason,
     )
 
 
@@ -95,16 +101,17 @@ async def list_problem_feedback(
     kind: Annotated[
         Optional[Literal["blocked", "unexpected"]], Query(description="只看某个类型：blocked / unexpected")
     ] = None,
+    status: Annotated[Optional[Literal["open", "closed"]], Query(description="只看某个解决状态：open / closed")] = None,
     limit: Annotated[int, Query(ge=1, le=200, description="本页最多返回多少条")] = 50,
     offset: Annotated[int, Query(ge=0, description="跳过前面多少条")] = 0,
 ) -> ProblemFeedbackListResponse:
-    """问题反馈列表：新的在前，可按场次与类型筛，带筛选后的总数。"""
+    """问题反馈列表：新的在前，可按场次、类型与解决状态筛，带筛选后的总数。"""
     try:
         rows, total = await feedback_repo.list_feedback(
-            live_session_id=live_session_id, kind=kind, limit=limit, offset=offset
+            live_session_id=live_session_id, kind=kind, status=status, limit=limit, offset=offset
         )
     except Exception:
-        logger.exception(f"列出问题反馈失败（场次={live_session_id} 类型={kind}）")
+        logger.exception(f"列出问题反馈失败（场次={live_session_id} 类型={kind} 解决状态={status}）")
         raise HTTPException(status_code=500, detail="读取问题反馈失败") from None
     return ProblemFeedbackListResponse(
         items=[_summary(row) for row in rows],
@@ -130,6 +137,39 @@ async def get_problem_feedback(
         **_summary(row).model_dump(),
         evidence=list(row.evidence),
     )
+
+
+@router.post("/{feedback_id}/close", response_model=ProblemFeedbackDetailResponse)
+async def close_problem_feedback(
+    feedback_id: int, request: ProblemFeedbackCloseRequest, feedback_repo: ProblemFeedbackRepoDep
+) -> ProblemFeedbackDetailResponse:
+    """把这条问题反馈标记为已解决，人在页面选关闭原因；返回更新后的详情。"""
+    try:
+        row = await feedback_repo.mark_closed(feedback_id, close_reason=request.reason)
+    except ValueError as exc:
+        # 关闭原因不在三值内：请求本身的问题，带原因返回 422
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except Exception:
+        logger.exception(f"问题反馈 #{feedback_id} 标记解决失败")
+        raise HTTPException(status_code=500, detail="标记解决失败") from None
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"问题反馈不存在: #{feedback_id}")
+    return ProblemFeedbackDetailResponse(**_summary(row).model_dump(), evidence=list(row.evidence))
+
+
+@router.post("/{feedback_id}/reopen", response_model=ProblemFeedbackDetailResponse)
+async def reopen_problem_feedback(
+    feedback_id: int, feedback_repo: ProblemFeedbackRepoDep
+) -> ProblemFeedbackDetailResponse:
+    """撤销这条问题反馈的解决标记，清掉状态、时刻与原因；返回更新后的详情。"""
+    try:
+        row = await feedback_repo.reopen(feedback_id)
+    except Exception:
+        logger.exception(f"问题反馈 #{feedback_id} 撤销解决标记失败")
+        raise HTTPException(status_code=500, detail="撤销解决标记失败") from None
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"问题反馈不存在: #{feedback_id}")
+    return ProblemFeedbackDetailResponse(**_summary(row).model_dump(), evidence=list(row.evidence))
 
 
 @router.get("/{feedback_id}/snapshot")
