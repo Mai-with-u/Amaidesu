@@ -1,7 +1,8 @@
-"""GameProblemFeedbackRepo（游戏问题反馈仓储）、v54 → v55 迁移与隐私擦除。
+"""GameProblemFeedbackRepo（游戏问题反馈仓储）、v54 → v57 迁移与隐私擦除。
 
-覆盖：创建后按编号取回、各字段往返一致（含场次为空）、列表的场次/类型筛选与分页倒序、
+覆盖：创建后按编号取回、各字段往返一致（含场次为空）、列表的场次/类型/解决状态筛选与分页倒序、
 证据整体替换、六种证据 type 加未知 type 的往返、旧库升级与迁移幂等、
+解决标记的成对写/清与幂等（mark_closed / reopen）、
 截图的存与读（attach_snapshot / read_snapshot），
 以及观众遗忘与玩家删除两条流程里 intent / observed / evidence 三列的昵称替换（含没有场次的记录）。
 """
@@ -18,6 +19,7 @@ import pytest
 
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.migrations.v55_game_problem_feedback import migrate as v55_migrate
+from src.modules.storage.migrations.v57_game_problem_feedback_resolution import migrate as v57_migrate
 from src.modules.storage.privacy import PrivacyService
 from src.modules.storage.schema import SCHEMA_VERSION
 from tests.modules.storage.helpers import make_jpeg_bytes
@@ -59,6 +61,9 @@ async def test_fresh_db_has_game_problem_feedback_with_all_columns(db_path: Path
             "observed",
             "evidence",
             "created_at_ms",
+            "status",
+            "closed_at_ms",
+            "close_reason",
         }
     finally:
         await db.close()
@@ -100,6 +105,47 @@ def test_v55_migrate_is_idempotent(tmp_path: Path) -> None:
         v55_migrate(conn)  # 第二次执行不报错、表仍在
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert "game_problem_feedback" in tables
+    finally:
+        conn.close()
+
+
+def test_v57_migrate_adds_resolution_columns_to_existing_table(tmp_path: Path) -> None:
+    """v56 旧库升级：三次 ALTER TABLE 落齐三列，存量行落默认 open / NULL / 空串。"""
+    conn = sqlite3.connect(tmp_path / "upgrade.db")
+    try:
+        conn.execute("CREATE TABLE live_sessions (id INTEGER PRIMARY KEY)")
+        v55_migrate(conn)
+        conn.execute(
+            "INSERT INTO game_problem_feedback(game, source, kind, intent, observed, created_at_ms)"
+            " VALUES ('minecraft', 'minecraft', 'blocked', '想', '实际', 1000)"
+        )
+        v57_migrate(conn)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(game_problem_feedback)")}
+        assert {"status", "closed_at_ms", "close_reason"} <= columns
+        row = conn.execute("SELECT status, closed_at_ms, close_reason FROM game_problem_feedback").fetchone()
+        assert row == ("open", None, "")
+    finally:
+        conn.close()
+
+
+def test_v57_migrate_is_idempotent(tmp_path: Path) -> None:
+    """重复执行跳过已有列，不报错；再跑一轮值不丢。"""
+    conn = sqlite3.connect(tmp_path / "idem.db")
+    try:
+        conn.execute("CREATE TABLE live_sessions (id INTEGER PRIMARY KEY)")
+        v55_migrate(conn)
+        v57_migrate(conn)
+        v57_migrate(conn)  # 第二次执行不报错
+        conn.execute(
+            "INSERT INTO game_problem_feedback(game, source, kind, intent, observed, created_at_ms)"
+            " VALUES ('minecraft', 'minecraft', 'blocked', '想', '实际', 1000)"
+        )
+        conn.execute(
+            "UPDATE game_problem_feedback SET status = 'closed', closed_at_ms = 123, close_reason = 'resolved'"
+        )
+        v57_migrate(conn)  # 第三次执行不覆盖已写的值
+        row = conn.execute("SELECT status, closed_at_ms, close_reason FROM game_problem_feedback").fetchone()
+        assert row == ("closed", 123, "resolved")
     finally:
         conn.close()
 
@@ -160,6 +206,9 @@ async def test_create_and_get_roundtrip_with_and_without_session(db_path: Path) 
         assert bare.save_id == "" and bare.save_name == "" and bare.evidence == []
 
         assert await db.game_problem_feedback.get_feedback(99999) is None
+
+        assert loaded.status == "open", "新记录默认未解决"
+        assert loaded.closed_at_ms is None and loaded.close_reason == ""
     finally:
         await db.close()
 
@@ -186,6 +235,11 @@ async def test_list_filters_pagination_total_and_desc_order(db_path: Path) -> No
         items, total = await db.game_problem_feedback.list_feedback(kind="blocked")
         assert total == 3
         assert {item.id for item in items} == {id_a1, id_b1, id_none}
+
+        items, total = await db.game_problem_feedback.list_feedback(status="open")
+        assert total == 4
+        items, total = await db.game_problem_feedback.list_feedback(status="closed")
+        assert total == 0
 
         items, total = await db.game_problem_feedback.list_feedback(limit=2, offset=1)
         assert total == 4
@@ -222,6 +276,114 @@ async def test_create_with_injected_created_at_ms_uses_given_value(db_path: Path
         default_id = await _feedback(db)
         default_row = await db.game_problem_feedback.get_feedback(default_id)
         assert default_row is not None and default_row.created_at_ms > 0
+    finally:
+        await db.close()
+
+
+# -------------------- 解决标记（mark_closed / reopen） --------------------
+
+
+async def test_mark_closed_writes_status_time_reason_pair(db_path: Path) -> None:
+    """标记解决成对写三值：closed + 时刻 + 原因；注入时刻时用传入值。"""
+    db = SQLiteDatabase(db_path)
+    await db.initialize()
+    try:
+        feedback_id = await _feedback(db)
+        closed = await db.game_problem_feedback.mark_closed(
+            feedback_id, close_reason="resolved", closed_at_ms=1_760_000_100_000
+        )
+        assert closed is not None
+        assert closed.status == "closed"
+        assert closed.closed_at_ms == 1_760_000_100_000
+        assert closed.close_reason == "resolved"
+
+        default_closed = await _feedback(db)
+        row = await db.game_problem_feedback.mark_closed(default_closed, close_reason="not_planned")
+        assert row is not None
+        assert row.status == "closed" and row.close_reason == "not_planned" and row.closed_at_ms is not None
+    finally:
+        await db.close()
+
+
+async def test_mark_closed_is_idempotent_and_keeps_first_time(db_path: Path) -> None:
+    """重复标记不刷新关闭时刻，返回现状。"""
+    db = SQLiteDatabase(db_path)
+    await db.initialize()
+    try:
+        feedback_id = await _feedback(db)
+        first = await db.game_problem_feedback.mark_closed(feedback_id, close_reason="duplicate", closed_at_ms=1_000)
+        assert first is not None and first.closed_at_ms == 1_000
+        again = await db.game_problem_feedback.mark_closed(feedback_id, close_reason="resolved", closed_at_ms=2_000)
+        assert again is not None
+        assert again.status == "closed"
+        assert again.closed_at_ms == 1_000, "已关闭的记录幂等返回，不刷新时刻"
+        assert again.close_reason == "duplicate"
+    finally:
+        await db.close()
+
+
+async def test_mark_closed_rejects_unknown_reason(db_path: Path) -> None:
+    db = SQLiteDatabase(db_path)
+    await db.initialize()
+    try:
+        feedback_id = await _feedback(db)
+        with pytest.raises(ValueError):
+            await db.game_problem_feedback.mark_closed(feedback_id, close_reason="whatever")
+        row = await db.game_problem_feedback.get_feedback(feedback_id)
+        assert row is not None and row.status == "open", "非法原因不落任何值"
+    finally:
+        await db.close()
+
+
+async def test_mark_closed_missing_record_returns_none(db_path: Path) -> None:
+    db = SQLiteDatabase(db_path)
+    await db.initialize()
+    try:
+        assert await db.game_problem_feedback.mark_closed(99999, close_reason="resolved") is None
+    finally:
+        await db.close()
+
+
+async def test_reopen_clears_status_time_reason_pair(db_path: Path) -> None:
+    """撤销成对清三值：open + 时刻 NULL + 原因空串；未解决的记录幂等返回现状。"""
+    db = SQLiteDatabase(db_path)
+    await db.initialize()
+    try:
+        feedback_id = await _feedback(db)
+        closed = await db.game_problem_feedback.mark_closed(feedback_id, close_reason="resolved", closed_at_ms=1_000)
+        assert closed is not None
+        reopened = await db.game_problem_feedback.reopen(feedback_id)
+        assert reopened is not None
+        assert reopened.status == "open"
+        assert reopened.closed_at_ms is None
+        assert reopened.close_reason == ""
+
+        assert await db.game_problem_feedback.reopen(feedback_id) == reopened, "重复撤销幂等返回现状"
+    finally:
+        await db.close()
+
+
+async def test_reopen_missing_record_returns_none(db_path: Path) -> None:
+    db = SQLiteDatabase(db_path)
+    await db.initialize()
+    try:
+        assert await db.game_problem_feedback.reopen(99999) is None
+    finally:
+        await db.close()
+
+
+async def test_list_feedback_filters_by_status(db_path: Path) -> None:
+    db = SQLiteDatabase(db_path)
+    await db.initialize()
+    try:
+        open_id = await _feedback(db)
+        closed_id = await _feedback(db)
+        await db.game_problem_feedback.mark_closed(closed_id, close_reason="resolved", closed_at_ms=1_000)
+
+        items, total = await db.game_problem_feedback.list_feedback(status="open")
+        assert total == 1 and [item.id for item in items] == [open_id]
+        items, total = await db.game_problem_feedback.list_feedback(status="closed")
+        assert total == 1 and [item.id for item in items] == [closed_id]
     finally:
         await db.close()
 

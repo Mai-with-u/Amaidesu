@@ -64,7 +64,7 @@ from __future__ import annotations
 from typing import List
 
 # 当前 Schema 版本——改动表结构时必须同步升级
-SCHEMA_VERSION: int = 56
+SCHEMA_VERSION: int = 57
 
 
 # =============================================================================
@@ -103,7 +103,7 @@ SCHEMA_VERSION: int = 56
 # - rundown_instance_segments 流程单实例环节快照行
 # - rundown_transitions     流程单变更事实行（append-only）
 # - talk_cards              话题卡（提问箱 / 往场趣事 / 二选一态度，杂谈冷场时的自备素材）
-# - game_problem_feedback   游戏问题反馈（游戏 Agent 遇到问题时自己记下的问题反馈记录，供人与复盘查看）
+# - game_problem_feedback   游戏问题反馈（游戏 Agent 遇到问题时自己记下的问题反馈记录，供人与复盘查看；人在后台标解决状态）
 # - game_problem_feedback_delivery 游戏问题反馈推送结果（每次问题反馈推送追加一行，成与不成都记）
 # - schema_migrations       版本管理
 # =============================================================================
@@ -726,6 +726,8 @@ CREATE INDEX IF NOT EXISTS idx_talk_cards_kind ON talk_cards(kind, enabled);
 # 游戏问题反馈：游戏 Agent 遇到问题时自己调工具记下的问题反馈记录（谁写的、想做成什么、实际怎样），
 # 证据列表由程序自动附上（JSON 数组，每项带 type 字段的字典，存取原样不做类型校验）。
 # live_session_id 可空：不在开播中记的记录没有场次；删场次时记录保留（ON DELETE SET NULL）。
+# 解决状态由人在管理后台标：status 两值 open/closed；closed 时 closed_at_ms 非空、close_reason
+# 在 resolved/duplicate/not_planned 三值内；open 时 closed_at_ms 为空、close_reason 为空串。
 # 不加索引：每场只有几条记录。
 _GAME_PROBLEM_FEEDBACK_SQL = """
 CREATE TABLE IF NOT EXISTS game_problem_feedback (
@@ -739,7 +741,10 @@ CREATE TABLE IF NOT EXISTS game_problem_feedback (
     intent           TEXT NOT NULL,
     observed         TEXT NOT NULL,
     evidence         TEXT NOT NULL DEFAULT '[]',
-    created_at_ms    INTEGER NOT NULL
+    created_at_ms    INTEGER NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'open',
+    closed_at_ms     INTEGER,
+    close_reason     TEXT NOT NULL DEFAULT ''
 );
 """.strip()
 

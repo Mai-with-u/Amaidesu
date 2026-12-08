@@ -30,7 +30,16 @@ from src.modules.storage.models.events import (
     IndexedGameEvent,
 )
 from src.modules.storage.models.game_creatures import GameCreatureRecord
-from src.modules.storage.models.game_problem_feedback import GameProblemFeedbackRecord
+from src.modules.storage.models.game_problem_feedback import (
+    FEEDBACK_CLOSE_REASON_DUPLICATE,
+    FEEDBACK_CLOSE_REASON_NOT_PLANNED,
+    FEEDBACK_CLOSE_REASON_RESOLVED,
+    FEEDBACK_CLOSE_REASONS,
+    FEEDBACK_STATUS_CLOSED,
+    FEEDBACK_STATUS_OPEN,
+    FEEDBACK_STATUSES,
+    GameProblemFeedbackRecord,
+)
 from src.modules.storage.models.game_problem_feedback_delivery import (
     DELIVERY_CHANNEL_GITHUB_ISSUE,
     DELIVERY_CHANNEL_MAIGO_GROUP,
@@ -95,6 +104,13 @@ __all__ = [
     # game_work_docs 域
     "GameWorkDocRecord",
     # game_problem_feedback 域
+    "FEEDBACK_CLOSE_REASON_DUPLICATE",
+    "FEEDBACK_CLOSE_REASON_NOT_PLANNED",
+    "FEEDBACK_CLOSE_REASON_RESOLVED",
+    "FEEDBACK_CLOSE_REASONS",
+    "FEEDBACK_STATUS_CLOSED",
+    "FEEDBACK_STATUS_OPEN",
+    "FEEDBACK_STATUSES",
     "GameProblemFeedbackRecord",
     # game_problem_feedback_delivery 域
     "DELIVERY_CHANNEL_GITHUB_ISSUE",

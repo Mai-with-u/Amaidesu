@@ -15,7 +15,12 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from PIL import Image
 
-from src.modules.storage.models.game_problem_feedback import GameProblemFeedbackRecord
+from src.modules.storage.models.game_problem_feedback import (
+    FEEDBACK_CLOSE_REASONS,
+    FEEDBACK_STATUS_CLOSED,
+    FEEDBACK_STATUS_OPEN,
+    GameProblemFeedbackRecord,
+)
 from src.modules.storage.repos._base import BaseRepo
 from src.modules.utils.time_utils import now_ms
 
@@ -53,10 +58,16 @@ def _record_from_row(row: Any) -> GameProblemFeedbackRecord:
         observed=str(row["observed"]),
         evidence=_parse_evidence(row["evidence"]),
         created_at_ms=int(row["created_at_ms"] or 0),
+        status=str(row["status"]),
+        closed_at_ms=int(row["closed_at_ms"]) if row["closed_at_ms"] is not None else None,
+        close_reason=str(row["close_reason"] or ""),
     )
 
 
-_SELECT_COLS = "id, live_session_id, game, save_id, save_name, source, kind, intent, observed, evidence, created_at_ms"
+_SELECT_COLS = (
+    "id, live_session_id, game, save_id, save_name, source, kind, intent, observed, evidence,"
+    " created_at_ms, status, closed_at_ms, close_reason"
+)
 
 
 class GameProblemFeedbackRepo(BaseRepo):
@@ -196,13 +207,14 @@ class GameProblemFeedbackRepo(BaseRepo):
         *,
         live_session_id: Optional[int] = None,
         kind: Optional[str] = None,
+        status: Optional[str] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> Tuple[List[GameProblemFeedbackRecord], int]:
         """按创建时刻倒序列出记录，同时返回符合条件的总数。
 
-        ``live_session_id`` / ``kind`` 为 ``None`` 表示不加该条件；给了值则只列该场次 /
-        该类型的记录。
+        ``live_session_id`` / ``kind`` / ``status`` 为 ``None`` 表示不加该条件；给了值则只列
+        该场次 / 该类型 / 该解决状态的记录。
         """
         conditions: List[str] = []
         params: List[object] = []
@@ -212,6 +224,9 @@ class GameProblemFeedbackRepo(BaseRepo):
         if kind is not None:
             conditions.append("kind = ?")
             params.append(kind)
+        if status is not None:
+            conditions.append("status = ?")
+            params.append(status)
         where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
 
         def _exec() -> Tuple[List[GameProblemFeedbackRecord], int]:
@@ -239,5 +254,76 @@ class GameProblemFeedbackRepo(BaseRepo):
                     (evidence_json, feedback_id),
                 )
                 return cur.rowcount > 0
+
+        return await self._run_in_executor(_exec)
+
+    async def mark_closed(
+        self,
+        feedback_id: int,
+        *,
+        close_reason: str,
+        closed_at_ms: Optional[int] = None,
+    ) -> Optional[GameProblemFeedbackRecord]:
+        """把一条记录标记为已解决，成对写解决状态三值；返回更新后的记录。
+
+        ``close_reason`` 必须在 ``FEEDBACK_CLOSE_REASONS`` 内，不在抛 ``ValueError``
+        （接口层转 422）。记录不存在返回 ``None``；已关闭的记录幂等返回现状，不刷新
+        关闭时刻。``closed_at_ms`` 缺省 ``None`` 时取当前时刻（调用方注入时钟时传入）。
+        """
+        if close_reason not in FEEDBACK_CLOSE_REASONS:
+            raise ValueError(f"非法的关闭原因: {close_reason}")
+        ts = int(closed_at_ms) if closed_at_ms is not None else now_ms()
+
+        def _exec() -> Optional[GameProblemFeedbackRecord]:
+            with self._manager.transaction() as conn:
+                row = conn.execute(
+                    f"SELECT {_SELECT_COLS} FROM game_problem_feedback WHERE id = ?",  # noqa: S608 常量列名
+                    (feedback_id,),
+                ).fetchone()
+                if row is None:
+                    return None
+                if str(row["status"]) == FEEDBACK_STATUS_CLOSED:
+                    return _record_from_row(row)
+                cur = conn.execute(
+                    "UPDATE game_problem_feedback SET status = ?, closed_at_ms = ?, close_reason = ? WHERE id = ?",
+                    (FEEDBACK_STATUS_CLOSED, ts, close_reason, feedback_id),
+                )
+                if cur.rowcount <= 0:
+                    return None
+                updated = conn.execute(
+                    f"SELECT {_SELECT_COLS} FROM game_problem_feedback WHERE id = ?",  # noqa: S608 常量列名
+                    (feedback_id,),
+                ).fetchone()
+                return _record_from_row(updated)
+
+        return await self._run_in_executor(_exec)
+
+    async def reopen(self, feedback_id: int) -> Optional[GameProblemFeedbackRecord]:
+        """撤销一条记录的解决标记，成对清解决状态三值；返回更新后的记录。
+
+        记录不存在返回 ``None``；本来就未解决的记录幂等返回现状。
+        """
+
+        def _exec() -> Optional[GameProblemFeedbackRecord]:
+            with self._manager.transaction() as conn:
+                row = conn.execute(
+                    f"SELECT {_SELECT_COLS} FROM game_problem_feedback WHERE id = ?",  # noqa: S608 常量列名
+                    (feedback_id,),
+                ).fetchone()
+                if row is None:
+                    return None
+                if str(row["status"]) == FEEDBACK_STATUS_OPEN:
+                    return _record_from_row(row)
+                cur = conn.execute(
+                    "UPDATE game_problem_feedback SET status = ?, closed_at_ms = NULL, close_reason = '' WHERE id = ?",
+                    (FEEDBACK_STATUS_OPEN, feedback_id),
+                )
+                if cur.rowcount <= 0:
+                    return None
+                updated = conn.execute(
+                    f"SELECT {_SELECT_COLS} FROM game_problem_feedback WHERE id = ?",  # noqa: S608 常量列名
+                    (feedback_id,),
+                ).fetchone()
+                return _record_from_row(updated)
 
         return await self._run_in_executor(_exec)
