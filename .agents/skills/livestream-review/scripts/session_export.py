@@ -11,7 +11,7 @@
 产出目录（默认 .omo/livestream-analysis/tmp/s<场次号>）：
 
 - summary.md             数据范围、运行锚点线索、固定指标、基础设施表、她当场记的问题反馈、覆盖缺口
-- problem_feedback.md    她当场记的问题反馈（每条附程序采集的证据与推送结果；本场没有记录时不出这个文件）
+- problem_feedback.md    她当场记的问题反馈（每条附程序采集的证据与推送结果；零记录也出文件并写明 0 条——目录里缺文件与漏查不可区分，场90 复盘教训）
 - timeline.txt           合并时间线素材（发言、解说、目标终态、里程碑、游戏公屏、身体事件、房间消息）
 - speech_commentary.txt  发言与解说逐条对照，发言带出声时刻
 - goals.txt              目标清单：受理与终态时刻、结果摘要、终态后有没有紧接的解说
@@ -1013,6 +1013,10 @@ def _write_problem_feedback(out: Path, records: list[dict[str, Any]]) -> None:
         "这些记录不在事件日志里，只在场次记录库的 game_problem_feedback 表里；每条按记录时刻先后排列。",
         "",
     ]
+    if not records:
+        lines.append("本场 0 条（导出时已查库核实，不是漏查）。")
+        out.joinpath("problem_feedback.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return
     for record in records:
         kind = str(record["kind"])
         label = PROBLEM_FEEDBACK_KIND_LABELS.get(kind, kind)
@@ -1424,8 +1428,8 @@ def export(
     _write_goals(out, goals, commentaries)
     alignment = _write_alignment(out, commentaries, goals)
     _write_simple_files(out, bundle)
-    if problem_feedback:
-        _write_problem_feedback(out, problem_feedback)
+    # 零记录也写文件：只写一句 0 条。缺文件与漏查在目录里不可区分（场90 复盘教训）
+    _write_problem_feedback(out, problem_feedback)
 
     startups = _find_startups(events_dir, session.start_ms)
     day_before = session.start_ms - STARTUP_LOOKBACK_DAYS * 24 * 60 * 60 * 1000
