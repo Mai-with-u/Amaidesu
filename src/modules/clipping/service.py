@@ -327,7 +327,11 @@ class ClippingService:
         的文件不参与自动识别（人工表态优先，见 _apply_overrides）。探测结果
         按（路径, mtime, 大小）缓存在内存，文件没变不重复跑 ffprobe。
         """
-        scan = scan_recording_dir(Path(self._config.recording_dir.strip()), exclude_dirs=[self.output_dir])
+        scan = scan_recording_dir(
+            Path(self._config.recording_dir.strip()),
+            exclude_dirs=[self.output_dir],
+            custom_patterns=self._config.custom_filename_patterns,
+        )
         if not scan.unmatched:
             return scan
         overridden = {override.path for override in self._overrides.load()}
@@ -465,7 +469,7 @@ class ClippingService:
     async def assign_recording(self, *, live_session_id: int, source_path: str, start_ms: Optional[int]) -> None:
         """人工把一个录播文件指派到某场（覆盖存储持久化）。"""
         source = self.resolve_preview_source(source_path)  # 同一套"必须在录播目录内"校验
-        parsed = parse_any_recording_filename(source.name)
+        parsed = parse_any_recording_filename(source.name, self._config.custom_filename_patterns)
         effective_start = start_ms if start_ms is not None else (parsed.started_at_ms if parsed else None)
         if effective_start is None:
             raise PreviewSourceError("该文件名解析不出开始时刻，请填写录制开始时刻")

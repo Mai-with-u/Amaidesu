@@ -6,9 +6,13 @@
   ``录制-<房间号>-<YYYYMMDD>-<HHMMSS>-<毫秒>-<标题>.<flv|mp4>``；
 - OBS 等通用录制软件的日期时间命名
   ``YYYY-MM-DD HH-MM-SS.<ext>``（分隔符兼容空格/连字符/下划线，可带
-  `` (N)`` 分片序号），房间号缺省为空。
+  `` (N)`` 分片序号），房间号缺省为空；
+- 自定义 strftime 风格模板命名（配置 ``custom_filename_patterns``）：模板里
+  支持 ``%Y %m %d %H %M %S %f``，做前缀匹配——模板只写到最后的取值字段，
+  其后尾巴（标题、结束时刻等）自动忽略，适合手工命名的录播文件。
 
-两种都解析不出来的文件（手工改名归档等）单独返回，供 WebUI 手动查看。
+前两种与自定义模板都解析不出来的文件（手工改名归档等）单独返回，供 WebUI
+手动查看。
 一场直播可能对应多个文件（断流重录、分段各带自己的开始时刻），匹配结果
 按场次聚合、按开始时刻排序；切割时的文件内偏移 = 段时刻 − 文件开始时刻。
 
@@ -43,6 +47,9 @@ _GENERIC_NAME_RE = re.compile(
 
 # 裸日期线索：夹在非数字边界里的 8 位数字段（手工改名/导出文件名里的日期）
 _FILENAME_DATE_RE = re.compile(r"(?<!\d)(\d{8})(?!\d)")
+# 裸日期线索的次选形态：连字符/下划线/点分隔的日期（如 2026-10-14），
+# 两侧不贴数字，避免从更长数字段里截出假日期
+_FILENAME_DELIMITED_DATE_RE = re.compile(r"(?<!\d)(\d{4}[-._]\d{2}[-._]\d{2})(?!\d)")
 
 # 文件开始时刻允许早于开播的余量（录制软件可能在开播信号前后一点启动）
 _SESSION_MATCH_MARGIN_MS = 10 * 60 * 1000
@@ -132,29 +139,138 @@ def parse_generic_recording_filename(name: str) -> Optional[RecordingFile]:
     )
 
 
-def parse_any_recording_filename(name: str) -> Optional[RecordingFile]:
-    """依次尝试录播姬命名与通用日期时间命名，都失败返回 None。"""
-    return parse_recording_filename(name) or parse_generic_recording_filename(name)
+def parse_any_recording_filename(name: str, custom_patterns: Sequence[str] = ()) -> Optional[RecordingFile]:
+    """依次尝试录播姬命名、通用日期时间命名与自定义模板（按配置顺序），都失败返回 None。
+
+    先命中的先用；多条自定义模板之间的先后次序由配置者负责（更具体的放前面）。
+    """
+    return (
+        parse_recording_filename(name)
+        or parse_generic_recording_filename(name)
+        or parse_custom_recording_filename(name, custom_patterns)
+    )
 
 
 def extract_filename_date(name: str) -> Optional[datetime]:
     """从文件名提取裸日期线索（当日 00:00，本地时区）；找不到合法日期返回 None。
 
-    兜底层：前两种完整命名都解析失败时（手工改名/导出的文件名）使用。逐段
-    尝试夹在非数字边界里的 8 位数字段，取第一个能按 ``%Y%m%d`` 校验通过的
-    （13 月 32 日之类非法日期拒绝）。已知误判面：形如日期的房间号/编号（如
-    20240115）会被当日期——日期线索只进匹配弹窗的推荐排序与预填，人工确认
-    兜底，不影响自动归属。
+    兜底层：各种完整命名都解析失败时（手工改名/导出的文件名）使用。先逐段
+    尝试夹在非数字边界里的 8 位数字段（如 ``20261122``），取第一个能按
+    ``%Y%m%d`` 校验通过的（13 月 32 日之类非法日期拒绝）；全部不合法时再
+    尝试连字符/下划线/点分隔的日期形态（如 ``Maicraft直播-2026-10-14.mp4``
+    里的 ``2026-10-14``），取第一个能按 ``%Y-%m-%d`` 校验通过的。已知误判
+    面：形如日期的房间号/编号（如 20240115）会被当日期；分隔形态只认
+    "两侧不贴数字"的边界，避免从更长数字段里截出假日期——日期线索只进
+    匹配弹窗的推荐排序与预填，人工确认兜底，不影响自动归属。
     """
     for match in _FILENAME_DATE_RE.finditer(name):
         try:
             return datetime.strptime(match.group(1), "%Y%m%d")
         except ValueError:
             continue
+    for match in _FILENAME_DELIMITED_DATE_RE.finditer(name):
+        # 形态允许 -/_/. 三种分隔符，统一成连字符后再按 %Y-%m-%d 校验
+        date_text = match.group(1).replace("_", "-").replace(".", "-")
+        try:
+            return datetime.strptime(date_text, "%Y-%m-%d")
+        except ValueError:
+            continue
     return None
 
 
-def scan_recording_dir(root: Path, *, exclude_dirs: Sequence[Path] = ()) -> RecordingScan:
+# 自定义模板支持的 strftime 指令 → 正则片段；不在表里的指令视为非法模板
+_TEMPLATE_DIRECTIVE_RE: Dict[str, str] = {
+    "Y": r"\d{4}",
+    "m": r"\d{1,2}",
+    "d": r"\d{1,2}",
+    "H": r"\d{1,2}",
+    "M": r"\d{1,2}",
+    "S": r"\d{1,2}",
+    "f": r"\d{1,6}",
+}
+
+# 模板必须包含的指令：缺时刻（%H/%M）的文件名无法自动归场，没有配置价值
+_TEMPLATE_REQUIRED_DIRECTIVES = ("Y", "m", "d", "H", "M")
+
+# 模板编译结果缓存：模板来自配置条目（数量有界），按模板字符串缓存正则或
+# 非法标记（None），避免每个文件重复编译与重复告警
+_TEMPLATE_COMPILE_CACHE: Dict[str, Optional[re.Pattern[str]]] = {}
+
+
+def _compile_custom_template(pattern: str) -> Optional[re.Pattern[str]]:
+    """把 strftime 风格模板编译成前缀匹配的正则；非法模板返回 None。
+
+    非法判定两条：含未支持的指令（如 %A/%B/%j），或缺少 %Y/%m/%d/%H/%M
+    任一。首次失败记 warning，之后同一条模板直接走缓存不再告警。
+    """
+    cached = _TEMPLATE_COMPILE_CACHE.get(pattern)
+    if cached is not None or pattern in _TEMPLATE_COMPILE_CACHE:
+        return cached
+    regex_parts: List[str] = []
+    required_seen = set()
+    valid = True
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "%" and index + 1 < len(pattern):
+            directive = pattern[index + 1]
+            if directive == "%":
+                regex_parts.append(re.escape("%"))
+            elif directive in _TEMPLATE_DIRECTIVE_RE:
+                regex_parts.append(_TEMPLATE_DIRECTIVE_RE[directive])
+                required_seen.add(directive)
+            else:
+                valid = False
+                break
+            index += 2
+        else:
+            # 单个 % 后面没有字符：当字面百分号处理
+            regex_parts.append(re.escape(char))
+            index += 1
+    if valid and not set(_TEMPLATE_REQUIRED_DIRECTIVES) <= required_seen:
+        valid = False
+    if not valid:
+        logger.warning(f"忽略非法的自定义文件名模板（含未支持指令或缺日期时刻字段）: {pattern}")
+        _TEMPLATE_COMPILE_CACHE[pattern] = None
+        return None
+    compiled = re.compile("".join(regex_parts))
+    _TEMPLATE_COMPILE_CACHE[pattern] = compiled
+    return compiled
+
+
+def parse_custom_recording_filename(name: str, patterns: Sequence[str]) -> Optional[RecordingFile]:
+    """按自定义 strftime 风格模板解析手工命名的录播文件；都不匹配返回 None。
+
+    模板做前缀匹配：去掉扩展名后，正则锚定文件名开头，其后内容（标题、
+    "至23时08分" 这类结束时刻尾巴）忽略。正则命中后再用 ``strptime`` 按原
+    模板对命中段做值校验，拒绝 13 月 32 日这类非法日期；非法模板跳过不抛错。
+    """
+    stem = name.rsplit(".", 1)[0]
+    for pattern in patterns:
+        compiled = _compile_custom_template(pattern)
+        if compiled is None:
+            continue
+        match = compiled.match(stem)
+        if match is None:
+            continue
+        try:
+            naive = datetime.strptime(match.group(0), pattern)
+        except (ValueError, re.error):
+            # 值非法（如 13 月）→ ValueError；模板里同一指令出现两次 →
+            # strptime 内部编译正则报 re.error。都按这条模板不匹配处理
+            continue
+        return RecordingFile(
+            path=Path(name),
+            room_id="",
+            started_at_ms=int(naive.timestamp() * 1000),
+            title="",
+        )
+    return None
+
+
+def scan_recording_dir(
+    root: Path, *, exclude_dirs: Sequence[Path] = (), custom_patterns: Sequence[str] = ()
+) -> RecordingScan:
     """递归扫描录播目录下的视频文件（排除指定子树，如切片输出目录）。"""
     excluded = {item.resolve() for item in exclude_dirs}
     parsed: List[RecordingFile] = []
@@ -171,7 +287,7 @@ def scan_recording_dir(root: Path, *, exclude_dirs: Sequence[Path] = ()) -> Reco
             continue
         if any(resolved == excluded_path or excluded_path in resolved.parents for excluded_path in excluded):
             continue
-        info = parse_any_recording_filename(item.name)
+        info = parse_any_recording_filename(item.name, custom_patterns)
         if info is None:
             unmatched.append(item)
         else:

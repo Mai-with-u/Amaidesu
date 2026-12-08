@@ -10,6 +10,8 @@ from src.modules.clipping.recording_matcher import (
     SessionWindow,
     extract_filename_date,
     match_files_to_sessions,
+    parse_any_recording_filename,
+    parse_custom_recording_filename,
     parse_recording_filename,
     scan_recording_dir,
 )
@@ -140,3 +142,120 @@ def test_extract_filename_date_clue() -> None:
     assert extract_filename_date("手工改名.mp4") is None
     # 已知误判面：形如日期的房间号/编号会被当日期（只影响推荐排序，人工确认兜底）
     assert extract_filename_date("编号20240115备份.mp4") == datetime(2024, 1, 15)
+
+
+def test_parse_custom_filename_full_forms() -> None:
+    """自定义模板命中：时间范围尾巴忽略、单数字小时、非法日期回退下一条模板。"""
+    patterns = ["Maicraft直播-%Y%m%d-%H时%M分"]
+    parsed = parse_custom_recording_filename("Maicraft直播-20261123-21时44分至23时08分.mp4", patterns)
+    assert parsed is not None
+    expected = datetime(2026, 11, 23, 21, 44).timestamp() * 1000
+    assert parsed.started_at_ms == int(expected)
+    assert parsed.room_id == ""
+    assert parsed.title == ""
+    assert parsed.sort_index == 0
+
+    # 单数字小时必须可用（strptime 对 %H 接受 1 位）
+    single_digit = parse_custom_recording_filename("Maicraft直播-20261107-1时31分03秒至1时31分59秒.mp4", patterns)
+    assert single_digit is not None
+    assert single_digit.started_at_ms == int(datetime(2026, 11, 7, 1, 31).timestamp() * 1000)
+
+    # 秒与毫秒指令
+    seconds = parse_custom_recording_filename("直播-20261201-090503-记录.mp4", ["直播-%Y%m%d-%H%M%S"])
+    assert seconds is not None
+    assert seconds.started_at_ms == int(datetime(2026, 12, 1, 9, 5, 3).timestamp() * 1000)
+    with_ms = parse_custom_recording_filename("rec-20261204090503123.mp4", ["rec-%Y%m%d%H%M%S%f"])
+    assert with_ms is not None
+    assert with_ms.started_at_ms == int(datetime(2026, 12, 4, 9, 5, 3, 123000).timestamp() * 1000)
+
+    # 非法日期（13 月）：无论哪条模板都值校验不过 → None
+    assert parse_custom_recording_filename("直播-20261301-10时00分.mp4", patterns) is None
+    # 第一条模板正则不命中时回退到下一条：分隔词不同的两条模板，各接各的文件
+    two_patterns = ["直播-%Y%m%d-%H时%M分", "直播-%Y%m%d-%H点%M分"]
+    first = parse_custom_recording_filename("直播-20261123-10时05分.mp4", two_patterns)
+    assert first is not None
+    assert first.started_at_ms == int(datetime(2026, 11, 23, 10, 5).timestamp() * 1000)
+    second = parse_custom_recording_filename("直播-20261123-10点05分.mp4", two_patterns)
+    assert second is not None
+    assert second.started_at_ms == int(datetime(2026, 11, 23, 10, 5).timestamp() * 1000)
+
+
+def test_parse_custom_filename_pattern_order() -> None:
+    """两条模板都能命中时按列表顺序取第一条。"""
+    # "直播-20261123214455" 两条模板前缀都能命中：短模板读到 21:44，长模板读到 21:44:55
+    name = "直播-20261123214455.mp4"
+    longer_first = parse_custom_recording_filename(name, ["直播-%Y%m%d%H%M%S", "直播-%Y%m%d%H%M"])
+    shorter_first = parse_custom_recording_filename(name, ["直播-%Y%m%d%H%M", "直播-%Y%m%d%H%M%S"])
+    assert longer_first is not None
+    assert longer_first.started_at_ms == int(datetime(2026, 11, 23, 21, 44, 55).timestamp() * 1000)
+    assert shorter_first is not None
+    assert shorter_first.started_at_ms == int(datetime(2026, 11, 23, 21, 44).timestamp() * 1000)
+
+
+def test_parse_custom_filename_skips_invalid_patterns() -> None:
+    """非法模板不抛错，只跳过，不影响后面的合法模板。"""
+    # 依次含：缺 %H%M 的模板（缺时刻的文件名无法自动归场）、未支持指令 %A、合法模板
+    patterns = ["直播-%Y%m%d", "直播-%Y%m%d-%A", "直播-%Y%m%d-%H时%M分"]
+    assert parse_custom_recording_filename("直播-20261123-21时44分.mp4", patterns) is not None
+    assert parse_custom_recording_filename("随便.mp4", patterns) is None
+
+
+def test_parse_custom_filename_escapes_regex_metacharacters() -> None:
+    """模板里的正则元字符按字面处理，不当通配。"""
+    patterns = ["直播(记).%Y-%m-%d-%H-%M"]
+    parsed = parse_custom_recording_filename("直播(记).2026-11-23-21-44-结尾.mp4", patterns)
+    assert parsed is not None
+    assert parsed.started_at_ms == int(datetime(2026, 11, 23, 21, 44).timestamp() * 1000)
+    # 括号/点当通配时也能匹配的形态（如"直播X记"）必须被拒绝
+    assert parse_custom_recording_filename("直播X记2026-11-23-21-44.mp4", patterns) is None
+
+
+def test_parse_custom_filename_literal_percent() -> None:
+    """%% 转成字面百分号。"""
+    parsed = parse_custom_recording_filename("100%直播-20261123-2144.mp4", ["100%%直播-%Y%m%d-%H%M"])
+    assert parsed is not None
+    assert parsed.started_at_ms == int(datetime(2026, 11, 23, 21, 44).timestamp() * 1000)
+
+
+def test_parse_any_chain_with_custom_patterns() -> None:
+    """解析链：录播姬/通用命名不受自定义模板影响，手工命名走模板。"""
+    patterns = ["直播-%Y%m%d-%H时%M分"]
+    # 录播姬命名仍走专用解析，带房间号与标题
+    recorder = parse_any_recording_filename("录制-10000-20261104-232239-540-测试.flv", patterns)
+    assert recorder is not None
+    assert recorder.room_id == "10000"
+    # 通用命名仍走通用解析
+    generic = parse_any_recording_filename("2026-11-08 20-00-05.mkv", patterns)
+    assert generic is not None
+    assert generic.started_at_ms == int(datetime(2026, 11, 8, 20, 0, 5).timestamp() * 1000)
+    # 手工命名走模板；不带模板时认不出
+    manual = "直播-20261123-21时44分.mp4"
+    assert parse_any_recording_filename(manual) is None
+    parsed = parse_any_recording_filename(manual, patterns)
+    assert parsed is not None
+    assert parsed.started_at_ms == int(datetime(2026, 11, 23, 21, 44).timestamp() * 1000)
+
+
+def test_scan_with_custom_patterns(tmp_path: Path) -> None:
+    """目录扫描透传自定义模板：配了模板进 parsed，不配留在 unmatched。"""
+    manual = _make_file(tmp_path, "Maicraft直播-20261123-21时44分至23时08分.mp4")
+
+    without = scan_recording_dir(tmp_path)
+    assert manual in without.unmatched
+
+    with_patterns = scan_recording_dir(tmp_path, custom_patterns=["Maicraft直播-%Y%m%d-%H时%M分"])
+    assert with_patterns.unmatched == []
+    assert len(with_patterns.parsed) == 1
+    assert with_patterns.parsed[0].started_at_ms == int(datetime(2026, 11, 23, 21, 44).timestamp() * 1000)
+
+
+def test_extract_filename_date_delimited_form() -> None:
+    """连字符/下划线/点分隔的日期形态兜底；8 位形态仍优先。"""
+    assert extract_filename_date("Maicraft直播-2026-10-14.mp4") == datetime(2026, 10, 14)
+    assert extract_filename_date("2026-10-07MC直播录屏.mp4") == datetime(2026, 10, 7)
+    assert extract_filename_date("直播_2026_10_07_备份.mp4") == datetime(2026, 10, 7)
+    # 非法分隔日期 → None；两侧贴数字的段不当日期截取
+    assert extract_filename_date("直播-2026-13-40.mp4") is None
+    assert extract_filename_date("编号12026-10-07.mp4") is None
+    # 8 位数字段仍优先于分隔形态
+    assert extract_filename_date("2026-10-07-直播20261122.mp4") == datetime(2026, 11, 22)

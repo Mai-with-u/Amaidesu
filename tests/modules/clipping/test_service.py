@@ -100,6 +100,40 @@ async def test_live_ended_starts_auto_selection(
     assert [segment.origin for segment in segments] == ["ai"]
 
 
+async def test_custom_filename_patterns_flow_into_scan(
+    store: SQLiteDatabase,
+    event_bus: EventBus,
+    tmp_path: Path,
+) -> None:
+    """配置里的自定义文件名模板真的流到录播目录解析：手工命名文件被归到场次。"""
+    recording_dir = tmp_path / "recordings"
+    recording_dir.mkdir()
+    manual_name = "Maicraft直播-20261123-21时44分至23时08分.mp4"
+    (recording_dir / manual_name).write_bytes(b"x")
+    start_ms = int(datetime(2026, 11, 23, 21, 44).timestamp() * 1000)
+
+    session_id = await store.sessions.insert_live_session(started_at_ms=start_ms, source="manual")
+    await store.sessions.close_live_session(live_session_id=session_id, ended_at_ms=start_ms + 2 * 3600_000)
+
+    registry = BackgroundTaskRegistry(event_bus)
+    service = ClippingService(
+        event_bus=event_bus,
+        database=store,
+        llm_manager=FakeLLMManager(response=Response(success=True, content=_SELECTION_JSON)),
+        config=ClippingConfigSchema(
+            enabled=True,
+            recording_dir=str(recording_dir),
+            custom_filename_patterns=["Maicraft直播-%Y%m%d-%H时%M分"],
+        ),
+        task_registry=registry,
+        override_store=RecordingOverrideStore(tmp_path / "overrides.json"),
+    )
+
+    infos = await service.list_recorded_sessions()
+    counts = {info.live_session_id: info.file_count for info in infos}
+    assert counts[session_id] == 1
+
+
 async def test_live_ended_skips_discarded_session(
     store: SQLiteDatabase,
     event_bus: EventBus,

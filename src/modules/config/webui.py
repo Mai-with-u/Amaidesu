@@ -549,6 +549,7 @@ _FIELD_ROW_LAYOUT: dict[str, tuple[str, str]] = {
     # 直播切片
     "infra.clipping.recording_dir": ("clip-dirs", "目录"),
     "infra.clipping.output_dir": ("clip-dirs", "目录"),
+    "infra.clipping.custom_filename_patterns": ("clip-dirs", "目录"),
     "infra.clipping.ffmpeg_path": ("clip-pipeline", "转码与摘要"),
     "infra.clipping.llm_profile": ("clip-pipeline", "转码与摘要"),
     "infra.clipping.reencode": ("clip-pipeline", "转码与摘要"),

@@ -1,5 +1,7 @@
 """直播自动切片的配置 Schema（infra.toml ``[clipping]`` 段）。"""
 
+from typing import List
+
 from pydantic import Field
 
 from src.modules.config.schemas.base import BaseConfig
@@ -54,6 +56,17 @@ class ClippingConfigSchema(BaseConfig):
         ge=10,
         title="最长片段秒数",
         description="AI 提议片段的最长时长（秒）；一件事超过时保住结果，把起点往后挪到仍能交代前因的一行",
+    )
+    custom_filename_patterns: List[str] = Field(
+        default_factory=list,
+        title="自定义文件名模式",
+        description=(
+            "strftime 风格的录播文件名模板列表（不含扩展名），支持 %Y %m %d %H %M %S %f；"
+            "做前缀匹配——模板只写到最后的取值字段，其后尾巴（标题、结束时刻等）自动忽略；"
+            "模板必须含 %Y%m%d%H%M，缺时刻的文件名无法自动归场；"
+            "多条按顺序尝试，先命中的先用，更具体的模板放前面；"
+            "非法模板跳过并记警告；空列表 = 不启用"
+        ),
     )
 
 
