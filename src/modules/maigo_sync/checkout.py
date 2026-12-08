@@ -37,6 +37,36 @@ if TYPE_CHECKING:
 
 logger = get_logger("MaiGOBridge")
 
+# 超时兜底阈值：单句发声若异常漏掉结束事件，45 秒后自动回收说话占坑
+_STALE_UTTERANCE_MS = 45_000
+# 句末换气余韵窗口：话音刚落几秒内维持中等注意力负荷，避免副屏误判立刻秒回
+_POST_SPEECH_ATTENTION_WINDOW_MS = 8_000
+# 播中内存虚拟话题卡上限：超额时淘汰最老未用卡，防止长时间开播无限膨胀
+_MAX_ACTIVE_TOPIC_CARDS = 24
+_ACTIVE_AGENT_TASK_STATUSES = ("accepted", "running", "waiting_for_decision")
+
+
+def parse_topic_cards(raw_topics: Any) -> List[CachedTopicCard]:
+    """将服务端返回的话题投影列表规范化为本地虚拟话头卡对象。"""
+    cards: List[CachedTopicCard] = []
+    for item in raw_topics or ():
+        if not isinstance(item, dict):
+            continue
+        seed_id = int(item.get("seed_id") or item.get("id") or 0)
+        if seed_id <= 0:
+            continue
+        cards.append(
+            CachedTopicCard(
+                seed_id=seed_id,
+                title=str(item.get("title") or ""),
+                summary=str(item.get("summary") or ""),
+                reaction=str(item.get("reaction") or ""),
+                source_branch=str(item.get("source_branch") or ""),
+                transition_hint=str(item.get("transition_hint") or ""),
+            )
+        )
+    return cards
+
 
 @dataclass
 class _SessionCheckoutState:
@@ -83,10 +113,75 @@ class LiveRuntimeState:
         self.recent_highlights: List[str] = []
         self.last_live_push_ms: int = 0
         self.last_heartbeat_ok_ms: int = 0
+        self.active_utterance_ids: Set[str] = set()
+        self.utterance_started_at: Dict[str, int] = {}
+        self.last_speech_ended_ms: int = 0
+        self.active_game_task_ids: Set[str] = set()
+        self.last_topic_seed_id: int = 0
 
     def active_state(self) -> Optional[_SessionCheckoutState]:
         """返回当前活跃场次的签出状态；未签出时为 None。"""
         return self.sessions.get(self.active_session_id) if self.active_session_id is not None else None
+
+    def reset_embodied_state(self) -> None:
+        """清空单核身体占用状态（开播重签或下播结束时调用）。"""
+        self.active_utterance_ids.clear()
+        self.utterance_started_at.clear()
+        self.last_speech_ended_ms = 0
+        self.active_game_task_ids.clear()
+
+    def embodied_load_snapshot(self, now_ts_ms: int) -> Tuple[bool, bool, str, Optional[int]]:
+        """计算当前单核具身负荷快照 ``(speaking, hands_busy, attention_load, last_speech_end_ms)``。
+
+        触发条件：心跳上报前调用；先清理超过 45 秒未收到结束事件的孤儿发声记录，
+        防止 TTS 回调丢失时永久锁死说话态。
+        """
+        stale_ids = [
+            uid
+            for uid, started_ms in self.utterance_started_at.items()
+            if now_ts_ms - started_ms >= _STALE_UTTERANCE_MS
+        ]
+        for uid in stale_ids:
+            self.utterance_started_at.pop(uid, None)
+            self.active_utterance_ids.discard(uid)
+
+        speaking = bool(self.active_utterance_ids)
+        hands_busy = bool(self.active_game_task_ids)
+        recently_spoke = self.last_speech_ended_ms > 0 and (
+            now_ts_ms - self.last_speech_ended_ms <= _POST_SPEECH_ATTENTION_WINDOW_MS
+        )
+        if hands_busy:
+            attention_load = "high"
+        elif speaking or recently_spoke:
+            attention_load = "medium"
+        else:
+            attention_load = "low"
+        last_end = self.last_speech_ended_ms if self.last_speech_ended_ms > 0 else None
+        return speaking, hands_busy, attention_load, last_end
+
+    def ingest_incremental_topics(self, raw_topics: Any) -> int:
+        """将播中心跳带回的增量跨端公共话题热插进当前场次话头池，返回新增条数。"""
+        state = self.active_state()
+        if state is None or not raw_topics:
+            return 0
+        parsed = parse_topic_cards(raw_topics)
+        if not parsed:
+            return 0
+        existing_ids = {card.seed_id for card in state.topic_cards}
+        added = 0
+        for card in parsed:
+            if card.seed_id > self.last_topic_seed_id:
+                self.last_topic_seed_id = card.seed_id
+            if card.seed_id in existing_ids or card.seed_id in self.all_consumed_seed_ids:
+                continue
+            # 未用卡达到上限时移除最早的未用卡，保持话题匣始终留有空间接新话题
+            unconsumed_indices = [idx for idx, item in enumerate(state.topic_cards) if not item.consumed]
+            if len(unconsumed_indices) >= _MAX_ACTIVE_TOPIC_CARDS:
+                del state.topic_cards[unconsumed_indices[0]]
+            state.topic_cards.append(card)
+            existing_ids.add(card.seed_id)
+            added += 1
+        return added
 
 
 def _normalize_platform(platform: str) -> str:
@@ -222,6 +317,8 @@ class CheckoutCoordinator:
             self._live.last_live_push_ms = 0
             self._warn.last_error_text = ""
             self._live.last_heartbeat_ok_ms = 0
+            self._live.reset_embodied_state()
+            self._live.last_topic_seed_id = max((c.seed_id for c in state.topic_cards), default=0)
             self._start_heartbeat()
             self._start_sse()
             logger.info(
@@ -255,22 +352,7 @@ class CheckoutCoordinator:
             if isinstance(item, dict)
         ]
 
-        topic_cards: List[CachedTopicCard] = []
-        for item in raw.get("topic_cards") or ():
-            if not isinstance(item, dict):
-                continue
-            seed_id = int(item.get("seed_id") or item.get("id") or 0)
-            if seed_id > 0:
-                topic_cards.append(
-                    CachedTopicCard(
-                        seed_id=seed_id,
-                        title=str(item.get("title") or ""),
-                        summary=str(item.get("summary") or ""),
-                        reaction=str(item.get("reaction") or ""),
-                        source_branch=str(item.get("source_branch") or ""),
-                        transition_hint=str(item.get("transition_hint") or ""),
-                    )
-                )
+        topic_cards = parse_topic_cards(raw.get("topic_cards"))
 
         person_index: Dict[Tuple[str, str], CachedPersonEntry] = {}
         for item in raw.get("person_directory") or ():

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
@@ -13,12 +13,21 @@ from src.modules.events.payloads.body import BodyEventPayload
 from src.modules.events.payloads.game import GamePayload
 from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload
 from src.modules.events.payloads.rundown import RundownChangedPayload
+from src.modules.events.payloads.tasks import TaskChangedPayload
+from src.modules.events.payloads.utterance import (
+    UtteranceDroppedPayload,
+    UtteranceFailedPayload,
+    UtteranceFinishedPayload,
+    UtterancePlaybackStartedPayload,
+    UtteranceStartedPayload,
+)
 from src.modules.logging import get_logger
 from src.modules.maigo_sync.backfill import StartupHistoryBackfiller
 from src.modules.maigo_sync.board import BoardMessageEntry
 from src.modules.maigo_sync.brief_format import format_brief_extension
 from src.modules.maigo_sync.checkin_payload import CachedPromiseEntry, SessionArtifacts
 from src.modules.maigo_sync.checkout import (
+    _ACTIVE_AGENT_TASK_STATUSES,
     CheckoutCoordinator,
     LiveRuntimeState,
     _SessionCheckoutState,
@@ -250,6 +259,25 @@ class MaiGOBridge:
         self._event_bus.on(CoreEvents.GAME_MILESTONE, self._on_game_progress, model_class=GamePayload)
         self._event_bus.on(CoreEvents.GAME_REPORT, self._on_game_progress, model_class=GamePayload)
         self._event_bus.on(CoreEvents.GAME_BODY_WILDCARD, self._on_body_progress, model_class=BodyEventPayload)
+        # 仅记录单核说话态与游戏操作委派态用于同步副屏节律，绝不触发任何新决策（守住 TTS 终点防环契约）
+        self._event_bus.on(
+            CoreEvents.TTS_UTTERANCE_STARTED, self._on_utterance_started, model_class=UtteranceStartedPayload
+        )
+        self._event_bus.on(
+            CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED,
+            self._on_utterance_started,
+            model_class=UtterancePlaybackStartedPayload,
+        )
+        self._event_bus.on(
+            CoreEvents.TTS_UTTERANCE_FINISHED, self._on_utterance_ended, model_class=UtteranceFinishedPayload
+        )
+        self._event_bus.on(
+            CoreEvents.TTS_UTTERANCE_FAILED, self._on_utterance_ended, model_class=UtteranceFailedPayload
+        )
+        self._event_bus.on(
+            CoreEvents.TTS_UTTERANCE_DROPPED, self._on_utterance_ended, model_class=UtteranceDroppedPayload
+        )
+        self._event_bus.on(CoreEvents.TASK_CHANGED, self._on_task_changed, model_class=TaskChangedPayload)
         self._subscribed = True
         self._checkout._spawn_replay_if_loop_running()
         self._spawn_roster_refresh()
@@ -263,6 +291,12 @@ class MaiGOBridge:
             self._event_bus.off(CoreEvents.GAME_MILESTONE, self._on_game_progress)
             self._event_bus.off(CoreEvents.GAME_REPORT, self._on_game_progress)
             self._event_bus.off(CoreEvents.GAME_BODY_WILDCARD, self._on_body_progress)
+            self._event_bus.off(CoreEvents.TTS_UTTERANCE_STARTED, self._on_utterance_started)
+            self._event_bus.off(CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, self._on_utterance_started)
+            self._event_bus.off(CoreEvents.TTS_UTTERANCE_FINISHED, self._on_utterance_ended)
+            self._event_bus.off(CoreEvents.TTS_UTTERANCE_FAILED, self._on_utterance_ended)
+            self._event_bus.off(CoreEvents.TTS_UTTERANCE_DROPPED, self._on_utterance_ended)
+            self._event_bus.off(CoreEvents.TASK_CHANGED, self._on_task_changed)
             self._subscribed = False
         await self._signals._stop_sse()
         await self._stop_heartbeat()
@@ -294,7 +328,9 @@ class MaiGOBridge:
         for entry in state.topic_cards:
             if entry.consumed or entry.seed_id <= 0:
                 continue
-            title = f"[今日见闻] {entry.title}".strip()[:_MAX_CARD_TITLE_CHARS]
+            src_low = entry.source_branch.strip().lower()
+            prefix = "[群里刚在聊]" if (src_low == "maibot" or "qq" in src_low) else "[今日见闻]"
+            title = f"{prefix} {entry.title}".strip()[:_MAX_CARD_TITLE_CHARS]
             body_parts = [p for p in (entry.summary.strip(),) if p]
             if entry.reaction.strip():
                 body_parts.append(f"感想：{entry.reaction.strip()}")
@@ -449,20 +485,28 @@ class MaiGOBridge:
         if save_id is not None:
             self.update_save_id(save_id)
         pending_seeds = list(self._live.pending_consumed_seed_ids)
+        now_ms_val = int(self._clock_ms())
+        speaking, hands_busy, attention_load, last_speech_end_ms = self._live.embodied_load_snapshot(now_ms_val)
         body: Dict[str, Any] = {
             "segment_title": self._live.current_segment_title or state.segment_title,
             "save_id": state.save_id if state.save_id is not None else self._live.current_save_id,
             "title": state.title,
             "consumed_seed_ids": pending_seeds,
             "last_signal_id": self._live.last_signal_id,
-        }
-        if self._live.current_activity or self._live.recent_highlights:
-            body["live_activity"] = {
+            "live_activity": {
                 "game": self._live.current_game,
                 "current_activity": self._live.current_activity,
                 "recent_highlights": list(self._live.recent_highlights[-_MAX_LIVE_HIGHLIGHTS:]),
-                "updated_at_ms": int(self._clock_ms()),
-            }
+                "speaking": speaking,
+                "hands_busy": hands_busy,
+                "attention_load": attention_load,
+                "last_speech_end_ms": last_speech_end_ms,
+                "updated_at_ms": now_ms_val,
+            },
+        }
+        if self._inject_topic_cards:
+            body["include_fresh_topics"] = True
+            body["last_topic_id"] = int(self._live.last_topic_seed_id)
         try:
             resp = await self._client.heartbeat(state.checkout_id, body)
         except Exception as exc:  # noqa: BLE001 - 心跳失败仅告警，不中断直播
@@ -478,6 +522,11 @@ class MaiGOBridge:
             raw_signals = resp.get("pending_signals")
             if isinstance(raw_signals, list) and raw_signals:
                 await self._signals._ingest_incoming_signals(state.checkout_id, raw_signals)
+            raw_topics = resp.get("fresh_topics")
+            if self._inject_topic_cards and isinstance(raw_topics, list) and raw_topics:
+                added = self._live.ingest_incremental_topics(raw_topics)
+                if added > 0:
+                    logger.info(f"播中心跳静默补充 {added} 张跨端公共话题卡进话题匣")
         return True
 
     async def recall_cross_branch(
@@ -698,6 +747,7 @@ class MaiGOBridge:
         sid = int(payload.live_session_id)
         if self._live.active_session_id == sid:
             self._live.active_session_id = None
+        self._live.reset_embodied_state()
         await self._signals._stop_sse()
         await self._stop_heartbeat()
         state = self._live.sessions.get(sid)
@@ -733,6 +783,66 @@ class MaiGOBridge:
         detail = str(getattr(payload, "detail", "") or getattr(payload, "message", "") or "").strip()
         summary = detail or ("在游戏里刚寄了一次" if kind == "died" else "刚重生回营地")
         self._signals._record_live_highlight(summary, game=str(getattr(payload, "game", "") or ""))
+
+    async def _maybe_throttled_embodied_heartbeat(self, now_ts_ms: int) -> None:
+        """在满足最小间隔时立即发一次心跳，让副屏及时感知说话态或双手忙碌态跳变。"""
+        if self._live.active_state() is None:
+            return
+        if now_ts_ms - self._live.last_live_push_ms >= _MILESTONE_HEARTBEAT_MIN_GAP_MS:
+            self._live.last_live_push_ms = now_ts_ms
+            await self.flush_heartbeat()
+
+    async def _on_utterance_started(
+        self,
+        event_name: str,
+        payload: Union[UtteranceStartedPayload, UtterancePlaybackStartedPayload],
+        source: str,
+    ) -> None:
+        del event_name, source
+        if self._live.active_state() is None:
+            return
+        uid = str(getattr(payload, "utterance_id", "") or "").strip()
+        if not uid:
+            return
+        was_speaking = bool(self._live.active_utterance_ids)
+        now_ts = int(self._clock_ms())
+        self._live.active_utterance_ids.add(uid)
+        self._live.utterance_started_at[uid] = now_ts
+        if not was_speaking:
+            await self._maybe_throttled_embodied_heartbeat(now_ts)
+
+    async def _on_utterance_ended(
+        self,
+        event_name: str,
+        payload: Union[UtteranceFinishedPayload, UtteranceFailedPayload, UtteranceDroppedPayload],
+        source: str,
+    ) -> None:
+        del event_name, source
+        uid = str(getattr(payload, "utterance_id", "") or "").strip()
+        if not uid:
+            return
+        was_speaking = bool(self._live.active_utterance_ids)
+        self._live.active_utterance_ids.discard(uid)
+        self._live.utterance_started_at.pop(uid, None)
+        now_ts = int(self._clock_ms())
+        self._live.last_speech_ended_ms = now_ts
+        if was_speaking and not self._live.active_utterance_ids:
+            await self._maybe_throttled_embodied_heartbeat(now_ts)
+
+    async def _on_task_changed(self, event_name: str, payload: TaskChangedPayload, source: str) -> None:
+        del event_name, source
+        if self._live.active_state() is None:
+            return
+        # 仅追踪游戏操作 Agent 委派任务，避免后台纯计算或工具调用误报双手被占
+        if str(payload.source or "").strip().lower() != "agent":
+            return
+        was_busy = bool(self._live.active_game_task_ids)
+        if str(payload.status or "").strip().lower() in _ACTIVE_AGENT_TASK_STATUSES:
+            self._live.active_game_task_ids.add(payload.task_id)
+        else:
+            self._live.active_game_task_ids.discard(payload.task_id)
+        if bool(self._live.active_game_task_ids) != was_busy:
+            await self._maybe_throttled_embodied_heartbeat(int(self._clock_ms()))
 
     def _start_heartbeat(self) -> None:
         if self._heartbeat_task is not None and not self._heartbeat_task.done():

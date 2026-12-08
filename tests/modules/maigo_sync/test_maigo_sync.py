@@ -21,6 +21,12 @@ from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload
 from src.modules.events.payloads.rundown import RundownChangedPayload
+from src.modules.events.payloads.tasks import TaskChangedPayload
+from src.modules.events.payloads.utterance import (
+    UtteranceDroppedPayload,
+    UtteranceFinishedPayload,
+    UtteranceStartedPayload,
+)
 from src.modules.maigo_sync import (
     CheckinSentLog,
     HttpMaiGOClient,
@@ -2499,3 +2505,172 @@ def test_received_board_messages_log_records_three_vias(tmp_path: Path) -> None:
     assert records[0]["reaction"] == "想顺带聊聊翻车经历"
     assert records[0]["materials"][1]["material_id"] == 3
     assert records[-1]["received_at_ms"] == 300
+
+
+async def test_embodied_load_tracking_through_utterance_and_game_task_events() -> None:
+    """验证发声生命周期、游戏操作委派任务与 45 秒陈旧清理精确驱动心跳身体负荷字段。"""
+    now_val = 1_940_000_000_000
+    bus = EventBus()
+    client = StubMaiGOClient()
+    bridge = MaiGOBridge(
+        event_bus=bus,
+        client=client,
+        heartbeat_interval_ms=60_000,
+        sse_enabled=False,
+        retry_delays_ms=(),
+        clock_ms=lambda: now_val,
+    )
+    bridge.setup()
+    try:
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=71, kind=SESSION_KIND_LIVE, title="建筑直播", started_at_ms=now_val),
+            source="test",
+        )
+        await bus.wait_until_drained()
+
+        # 发声开始且跨过节流窗口：speaking=True, hands_busy=False, attention_load=medium
+        now_val += 6_000
+        await bus.emit(
+            CoreEvents.TTS_UTTERANCE_STARTED,
+            UtteranceStartedPayload(utterance_id="utt-1", speech_text="大家好呀", engine="edge"),
+            source="tts",
+        )
+        await bus.wait_until_drained()
+        act1 = client.heartbeats[-1][1]["live_activity"]
+        assert act1["speaking"] is True
+        assert act1["hands_busy"] is False
+        assert act1["attention_load"] == "medium"
+
+        # 工具型后台任务不得误判为占用游戏双手；仅 source="agent" 的游戏任务置 hands_busy=True, attention_load=high
+        now_val += 6_000
+        await bus.emit(
+            CoreEvents.TASK_CHANGED,
+            TaskChangedPayload(
+                task_id="prov-1", status="running", initiator="streamer", executor="web", source="provider"
+            ),
+            source="tasks",
+        )
+        await bus.emit(
+            CoreEvents.TASK_CHANGED,
+            TaskChangedPayload(
+                task_id="game-1", status="running", initiator="streamer", executor="minecraft", source="agent"
+            ),
+            source="tasks",
+        )
+        await bus.wait_until_drained()
+        act2 = client.heartbeats[-1][1]["live_activity"]
+        assert act2["speaking"] is True
+        assert act2["hands_busy"] is True
+        assert act2["attention_load"] == "high"
+
+        # 正常结束或队列丢弃清空说话态；同刻连续状态跳变先防抖仅发 1 次心跳，跨过节流或下次心跳后两侧均解除
+        now_val += 6_000
+        count_before_end = len(client.heartbeats)
+        await bus.emit(
+            CoreEvents.TTS_UTTERANCE_FINISHED,
+            UtteranceFinishedPayload(utterance_id="utt-1", engine="edge", duration_ms=2_000),
+            source="tts",
+        )
+        await bus.emit(
+            CoreEvents.TASK_CHANGED,
+            TaskChangedPayload(
+                task_id="game-1", status="succeeded", initiator="streamer", executor="minecraft", source="agent"
+            ),
+            source="tasks",
+        )
+        await bus.wait_until_drained()
+        assert len(client.heartbeats) == count_before_end + 1
+        now_val += 6_000
+        assert await bridge.flush_heartbeat() is True
+        act3 = client.heartbeats[-1][1]["live_activity"]
+        assert act3["speaking"] is False
+        assert act3["hands_busy"] is False
+        assert act3["last_speech_end_ms"] == now_val - 6_000
+
+        # 若新一轮发声异常丢失结束事件，经过 45 秒清理阈值且超过 8 秒余韵窗后自动回归低负荷
+        now_val += 10_000
+        await bus.emit(
+            CoreEvents.TTS_UTTERANCE_STARTED,
+            UtteranceStartedPayload(utterance_id="utt-orphan", speech_text="意外中断", engine="edge"),
+            source="tts",
+        )
+        await bus.wait_until_drained()
+        assert client.heartbeats[-1][1]["live_activity"]["speaking"] is True
+
+        now_val += 46_000
+        assert await bridge.flush_heartbeat() is True
+        act4 = client.heartbeats[-1][1]["live_activity"]
+        assert act4["speaking"] is False
+        assert act4["attention_load"] == "low"
+
+        # 队列丢弃同样解除说话态
+        now_val += 6_000
+        await bus.emit(
+            CoreEvents.TTS_UTTERANCE_STARTED,
+            UtteranceStartedPayload(utterance_id="utt-drop", speech_text="被插断", engine="edge"),
+            source="tts",
+        )
+        await bus.wait_until_drained()
+        now_val += 6_000
+        await bus.emit(
+            CoreEvents.TTS_UTTERANCE_DROPPED,
+            UtteranceDroppedPayload(utterance_id="utt-drop", reason="segment_interrupted"),
+            source="tts",
+        )
+        await bus.wait_until_drained()
+        assert client.heartbeats[-1][1]["live_activity"]["speaking"] is False
+    finally:
+        await bridge.stop()
+
+
+async def test_heartbeat_hotplugs_group_topics_into_virtual_cards() -> None:
+    """验证播中心跳增量带回群聊公共热议话题后，话题匣冷场立即可抽且选用后不重复拉取。"""
+    now_val = 1_941_000_000_000
+    bus = EventBus()
+    client = StubMaiGOClient()
+    bridge = MaiGOBridge(
+        event_bus=bus,
+        client=client,
+        heartbeat_interval_ms=60_000,
+        sse_enabled=False,
+        retry_delays_ms=(),
+        clock_ms=lambda: now_val,
+    )
+    bridge.setup()
+    try:
+        assert await bridge.ensure_checked_out(
+            LiveStartedPayload(live_session_id=72, kind=SESSION_KIND_LIVE, title="夜间聊天", started_at_ms=now_val)
+        )
+        initial_ids = [c.id for c in bridge.virtual_cards()]
+        assert initial_ids == [-21]
+
+        # 播中 QQ 群聊热议生成一条公共见闻（编号大于开播时最大编号 21）
+        client.fresh_topics = [
+            {
+                "id": 35,
+                "title": "群里刚聊的开源端侧模型",
+                "summary": "群里大家刚在讨论端侧量化速度表现。",
+                "reaction": "",
+                "source_branch": "maibot",
+                "transition_hint": "",
+            }
+        ]
+        assert await bridge.flush_heartbeat() is True
+        hb_req = client.heartbeats[-1][1]
+        assert hb_req["include_fresh_topics"] is True
+        assert hb_req["last_topic_id"] == 21
+
+        cards = {c.id: c for c in bridge.virtual_cards()}
+        assert -35 in cards
+        assert cards[-35].title == "[群里刚在聊] 群里刚聊的开源端侧模型"
+
+        # 选用该虚拟卡后，再次心跳推进游标且不重复插卡
+        bridge.mark_card_used(-35)
+        assert await bridge.flush_heartbeat() is True
+        hb_req2 = client.heartbeats[-1][1]
+        assert hb_req2["consumed_seed_ids"] == [35]
+        assert hb_req2["last_topic_id"] == 35
+        assert -35 not in [c.id for c in bridge.virtual_cards()]
+    finally:
+        await bridge.stop()

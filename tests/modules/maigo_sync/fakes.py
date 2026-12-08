@@ -65,6 +65,7 @@ class StubMaiGOClient:
         self.recall_calls: List[Dict[str, Any]] = []
         self.recall_response: Dict[str, Any] = {"ok": True, "text": "", "strong_hit": False, "hits": []}
         self.pending_signals: List[Dict[str, Any]] = []
+        self.fresh_topics: List[Dict[str, Any]] = []
         self.signal_patches: List[Tuple[str, int, Dict[str, Any]]] = []
         self.posted_signals: List[Tuple[str, Dict[str, Any]]] = []
         self.uploaded_media: List[bytes] = []
@@ -109,11 +110,16 @@ class StubMaiGOClient:
             raise self.fail_heartbeat
         after_id = int(payload.get("last_signal_id") or 0)
         pending = [dict(s) for s in self.pending_signals if int(s.get("id") or 0) > after_id]
+        topics: List[Dict[str, Any]] = []
+        if payload.get("include_fresh_topics"):
+            after_topic_id = int(payload.get("last_topic_id") or 0)
+            topics = [dict(t) for t in self.fresh_topics if int(t.get("id") or t.get("seed_id") or 0) > after_topic_id]
         return {
             "ok": True,
             "checkout_id": checkout_id,
             "consumed_count": len(payload.get("consumed_seed_ids") or []),
             "pending_signals": pending,
+            "fresh_topics": topics,
         }
 
     async def list_signals(
