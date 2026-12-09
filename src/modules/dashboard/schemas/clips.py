@@ -171,6 +171,16 @@ class OutputRevealResponse(BaseModel):
     opened: bool = Field(..., description="是否已调起系统文件管理器")
 
 
+class SelectRequest(BaseModel):
+    """AI 选段受理请求。"""
+
+    selection_hint: str = Field(
+        default="",
+        max_length=2000,
+        description="本次选段的补充指示（运营想重点找到的内容方向）；空 = 按默认标准",
+    )
+
+
 class SelectResponse(BaseModel):
     """AI 选段受理结果（LLM 调用在后台任务执行）。"""
 

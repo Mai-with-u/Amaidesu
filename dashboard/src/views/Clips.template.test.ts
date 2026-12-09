@@ -124,6 +124,15 @@ describe('核对工作流与播放器接线', () => {
     expect(sfcSource).toContain('打开文件夹');
   });
 
+  it('AI 选段先弹窗收集本次重点方向：取消不发起，hint 随请求透传', () => {
+    // ElMessageBox.prompt 弹窗（不占常驻空间），取消静默返回
+    expect(sfcSource).toContain('ElMessageBox.prompt');
+    expect(sfcSource).toMatch(/catch \{\s*return; \/\/ 用户取消/);
+    // hint 剥空白后随选段请求透传（空 = 按默认标准）
+    expect(sfcSource).toMatch(/hint = \(value \?\? ''\)\.trim\(\);/);
+    expect(sfcSource).toMatch(/runSelection\(selectedSession\.value\.live_session_id, hint\)/);
+  });
+
   it('素材区收成折叠条腾出播放空间，零文件时载入完成后自动展开空态直给匹配入口', () => {
     expect(sfcSource).toContain('clip-files-toggle');
     expect(sfcSource).toContain(':aria-expanded="filesExpanded"');

@@ -7,7 +7,7 @@
  * 录播素材收成底部聚合条。段的时间在界面上统一用"自开播起"的相对时刻。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { Expand, Fold } from '@element-plus/icons-vue';
 import { useRoute } from 'vue-router';
 import { confirmAction } from '@/utils/confirmAction';
@@ -362,7 +362,24 @@ watch([() => route.query.session, sessions], applySessionDeepLink, { immediate: 
 
 async function onRunSelection(): Promise<void> {
   if (!selectedSession.value) return;
-  const accepted = await runSelection(selectedSession.value.live_session_id);
+  // 弹窗收集本次的重点方向：留空 = 按默认标准；取消则不发起
+  let hint = '';
+  try {
+    const { value } = await ElMessageBox.prompt(
+      '这一场想重点找什么内容？AI 会优先挑符合方向的完整事件（留空按默认标准）',
+      'AI 选段',
+      {
+        inputType: 'textarea',
+        inputPlaceholder: '本场想重点切的内容方向，可留空',
+        confirmButtonText: '开始选段',
+        cancelButtonText: '取消',
+      },
+    );
+    hint = (value ?? '').trim();
+  } catch {
+    return; // 用户取消
+  }
+  const accepted = await runSelection(selectedSession.value.live_session_id, hint);
   if (accepted) ElMessage.success('AI 选段已受理，完成后段列表自动刷新');
 }
 

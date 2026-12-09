@@ -50,8 +50,11 @@ export const clipsApi = {
   recordingsCatalog: () => api.get<CatalogEntryInfo[]>('/clips/recordings/catalog'),
   renameRecording: (path: string, newName: string) =>
     api.post<{ path: string }>('/clips/recordings/rename', { path, new_name: newName }),
-  select: (sessionId: number) =>
-    api.post<{ accepted: boolean }>(`/clips/sessions/${sessionId}/select`),
+  // selectionHint = 本次选段的补充指示（运营想重点找的内容方向）；空 = 按默认标准
+  select: (sessionId: number, selectionHint = '') =>
+    api.post<{ accepted: boolean }>(`/clips/sessions/${sessionId}/select`, {
+      selection_hint: selectionHint,
+    }),
   listSegments: (sessionId: number) =>
     api.get<{ live_session_id: number; segments: ClipSegment[] }>(
       `/clips/sessions/${sessionId}/segments`,

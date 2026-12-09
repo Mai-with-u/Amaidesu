@@ -431,3 +431,25 @@ async def test_select_without_any_record_skips_the_model(store: SQLiteDatabase) 
 
     assert await selector.select(live_session_id=session_id) == []
     assert llm.calls == []
+
+
+async def test_selection_hint_goes_into_the_system_prompt_and_empty_hint_omits_the_section(
+    store: SQLiteDatabase,
+) -> None:
+    """运营补充指示注入系统提示词的补充节；空指示整节省略、占位符不残留。"""
+    session_id, _ = await _seed_record(store)
+    llm = FakeLLMManager(response=Response(success=True, content=_payload(_item(2, 3, "开工"))))
+    selector = _wired_selector(llm, store)
+
+    await selector.select(live_session_id=session_id, selection_hint=" 找和羊羊协作建machine的段落 ")
+    with_hint = llm.calls[0]["system"]
+    assert "## 本次选段的重点（运营补充）" in with_hint
+    assert "找和羊羊协作建machine的段落" in with_hint  # 前后空白被剥掉
+    assert "{selection_hint_section}" not in with_hint
+
+    llm = FakeLLMManager(response=Response(success=True, content=_payload(_item(2, 3, "开工"))))
+    selector = _wired_selector(llm, store)
+    await selector.select(live_session_id=session_id, selection_hint="   ")
+    without_hint = llm.calls[0]["system"]
+    assert "本次选段的重点" not in without_hint  # 空指示整节省略
+    assert "{selection_hint_section}" not in without_hint

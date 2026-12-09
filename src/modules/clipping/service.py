@@ -665,22 +665,23 @@ class ClippingService:
 
     # ---------- AI 选段 ----------
 
-    async def select_segments(self, *, live_session_id: int) -> None:
+    async def select_segments(self, *, live_session_id: int, selection_hint: str = "") -> None:
         """受理 AI 选段：同步只校验装配态，LLM 调用转后台任务（HTTP 立即返回）。
 
         LLM 读整场时间线耗时不可控，不能占住请求——完成后整批替换该场的
-        AI 段，前端经任务终态回读刷新段列表。
+        AI 段，前端经任务终态回读刷新段列表。``selection_hint`` 是运营本次
+        给的重点方向（空 = 无），随任务传给选段器注入提示词。
         """
         if self._selector is None:
             raise ClipSelectionError("LLM 未装配，无法 AI 选段")
         spawn_background_task(
-            self._run_select(live_session_id=live_session_id),
+            self._run_select(live_session_id=live_session_id, selection_hint=selection_hint),
             logger=logger,
             tasks=self._background_tasks,
             label=f"clip-select-{live_session_id}",
         )
 
-    async def _run_select(self, *, live_session_id: int) -> None:
+    async def _run_select(self, *, live_session_id: int, selection_hint: str = "") -> None:
         """后台执行 AI 选段并整批替换该场的 AI 段（进度登记）。"""
         if self._selector is None:  # 受理后装配被摘除的窗口；按失败登记而非崩溃
             raise ClipSelectionError("LLM 未装配，无法 AI 选段")
@@ -689,7 +690,7 @@ class ClippingService:
         if registry is not None:
             await registry.begin(task_id, f"AI 选段（场次 {live_session_id}）", progress_text="取本场素材中…")
         try:
-            suggestions = await self._selector.select(live_session_id=live_session_id)
+            suggestions = await self._selector.select(live_session_id=live_session_id, selection_hint=selection_hint)
             segments = [
                 NewClipSegment(
                     live_session_id=live_session_id,

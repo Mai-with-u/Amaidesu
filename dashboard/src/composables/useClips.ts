@@ -151,9 +151,9 @@ export function useClips() {
   }
 
   /** 受理 AI 选段（后台任务执行）；进行中状态由任务终态关闭，返回是否受理成功 */
-  async function runSelection(sessionId: number): Promise<boolean> {
+  async function runSelection(sessionId: number, selectionHint = ''): Promise<boolean> {
     try {
-      await clipsApi.select(sessionId);
+      await clipsApi.select(sessionId, selectionHint);
       selecting.value = true; // handleTaskChanged 收到 clip-select 终态时关闭
       return true;
     } catch (error) {

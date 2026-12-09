@@ -293,7 +293,7 @@ async def test_select_accepts_immediately_and_replaces_in_background(store, even
     service = _service(store, event_bus, tmp_path, selector=selector)
     client = await api(clipping_service=service)
 
-    resp = await client.post(f"/api/v1/clips/sessions/{session_id}/select")
+    resp = await client.post(f"/api/v1/clips/sessions/{session_id}/select", json={"selection_hint": "找开场互动"})
     assert resp.status_code == 200
     assert resp.json()["accepted"] is True
 
@@ -302,11 +302,12 @@ async def test_select_accepts_immediately_and_replaces_in_background(store, even
     assert [s["title"] for s in segments] == ["开场", "整活"]
     assert all(s["origin"] == "ai" for s in segments)
     assert selector.calls == [session_id]
+    assert selector.hints == ["找开场互动"]  # 运营补充指示透传到选段器
 
     # LLM 未装配 → 受理即 422 可读错误，不派任务
     service2 = _service(store, event_bus, tmp_path)
     client2 = await api(clipping_service=service2)
-    denied = await client2.post(f"/api/v1/clips/sessions/{session_id}/select")
+    denied = await client2.post(f"/api/v1/clips/sessions/{session_id}/select", json={})
     assert denied.status_code == 422
     assert "AI 选段" in denied.json()["detail"]
 
@@ -314,7 +315,7 @@ async def test_select_accepts_immediately_and_replaces_in_background(store, even
     failing = FakeClipSelector(error=RuntimeError("模型超时"))
     service3 = _service(store, event_bus, tmp_path, selector=failing)
     client3 = await api(clipping_service=service3)
-    accepted = await client3.post(f"/api/v1/clips/sessions/{session_id}/select")
+    accepted = await client3.post(f"/api/v1/clips/sessions/{session_id}/select", json={})
     assert accepted.status_code == 200
     await service3.wait_background_tasks_done()
     segments = (await client3.get(f"/api/v1/clips/sessions/{session_id}/segments")).json()["segments"]

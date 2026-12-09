@@ -76,6 +76,19 @@ _PaidRecord = Union[GiftRecord, SuperChatRecord]
 _RawLine = Tuple[int, str, int, int, bool, bool]
 
 
+def _hint_section(selection_hint: str) -> str:
+    """运营补充指示的提示词节：空指示整节省略，不影响默认标准。"""
+    hint = selection_hint.strip()
+    if not hint:
+        return ""
+    return (
+        "## 本次选段的重点（运营补充）\n\n"
+        "运营为这一次选段给出了想重点找到的内容方向。优先挑符合这个方向的完整事件；"
+        "指示没有提到的内容仍按上文标准判断，没有符合的宁缺毋滥。\n\n"
+        f"{hint}\n\n"
+    )
+
+
 class ClipSelectionError(Exception):
     """AI 选段失败（模型输出无法采用等）。"""
 
@@ -365,8 +378,12 @@ class ClipSelector:
         self._config = config
         self._system_prompt = _PROMPT_PATH.read_text(encoding="utf-8")
 
-    async def select(self, *, live_session_id: int) -> List[ClipSuggestion]:
-        """对一场直播跑一次 AI 选段，返回墙钟毫秒提议列表；没有值得剪的返回空列表。"""
+    async def select(self, *, live_session_id: int, selection_hint: str = "") -> List[ClipSuggestion]:
+        """对一场直播跑一次 AI 选段，返回墙钟毫秒提议列表；没有值得剪的返回空列表。
+
+        ``selection_hint`` 是运营本次给出的重点方向（空 = 无），注入系统提示
+        词的补充指示节，空时整节省略。
+        """
         session = await self._session_repo.get_live_session(live_session_id=live_session_id)
         if session is None:
             raise ClipSelectionError(f"场次 {live_session_id} 不存在")
@@ -412,7 +429,8 @@ class ClipSelector:
             summaries=summaries,
         )
         system = (
-            self._system_prompt.replace("{min_s}", str(self._config.min_segment_seconds))
+            self._system_prompt.replace("{selection_hint_section}", _hint_section(selection_hint))
+            .replace("{min_s}", str(self._config.min_segment_seconds))
             .replace("{max_s}", str(self._config.max_segment_seconds))
             .replace("{max_segments}", str(_MAX_SEGMENTS))
         )

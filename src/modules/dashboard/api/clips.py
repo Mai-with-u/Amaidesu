@@ -43,6 +43,7 @@ from src.modules.dashboard.schemas.clips import (
     SegmentMergeRequest,
     SegmentMutationResponse,
     SegmentUpdateRequest,
+    SelectRequest,
     SelectResponse,
     SessionDensityResponse,
     SessionRecordingsResponse,
@@ -277,10 +278,13 @@ async def restore_recording(
 
 
 @router.post("/sessions/{live_session_id}/select", response_model=SelectResponse)
-async def select_segments(live_session_id: int, service: ClippingDep) -> SelectResponse:
-    """受理 AI 选段（后台任务执行；完成后整批替换该场 AI 段，前端经任务终态刷新）。"""
+async def select_segments(live_session_id: int, request: SelectRequest, service: ClippingDep) -> SelectResponse:
+    """受理 AI 选段（后台任务执行；完成后整批替换该场 AI 段，前端经任务终态刷新）。
+
+    ``selection_hint`` 是运营本次想重点找到的内容方向，注入选段提示词；空 = 按默认标准。
+    """
     try:
-        await service.select_segments(live_session_id=live_session_id)
+        await service.select_segments(live_session_id=live_session_id, selection_hint=request.selection_hint)
     except Exception as exc:  # noqa: BLE001 - 受理前的失败（LLM 未装配）转可读错误
         logger.error(f"场次 {live_session_id} AI 选段受理失败：{exc}", exc=exc)
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"AI 选段失败：{exc}") from exc
