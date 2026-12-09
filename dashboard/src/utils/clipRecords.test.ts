@@ -104,25 +104,40 @@ describe('buildStreamRows', () => {
   const records = [r1, r2, r3, r4, r5];
 
   function rowIds(rows: ReturnType<typeof buildStreamRows>): string[] {
-    return rows.map(row => (row.kind === 'head' ? `h${row.segment.id}` : row.record.id));
+    return rows.map(row => {
+      if (row.kind === 'head') return `h${row.segment.id}`;
+      if (row.kind === 'bundle') return 'bundle';
+      return row.record.id;
+    });
   }
 
-  it('只看段模式：组按时间连排，组外记录折叠', () => {
+  it('核对队列模式：段头连排，成员素材不进主流（计数留在段头上）', () => {
     const rows = buildStreamRows({
       records,
       segments: [segA, segB],
       mode: 'segments',
-      typeFilter: 'all',
+      typeFilters: [],
     });
-    expect(rowIds(rows)).toEqual(['h1', 'b', 'c', 'h2', 'e']);
+    expect(rowIds(rows)).toEqual(['h1', 'h2']);
+    const isHead = (
+      row: ReturnType<typeof buildStreamRows>[number],
+    ): row is Extract<ReturnType<typeof buildStreamRows>[number], { kind: 'head' }> =>
+      row.kind === 'head';
+    const membersOf = (id: number): number =>
+      rows.find(
+        (row): row is Extract<ReturnType<typeof buildStreamRows>[number], { kind: 'head' }> =>
+          isHead(row) && row.segment.id === id,
+      )?.members.length ?? -1;
+    expect(membersOf(1)).toBe(2); // b、c 在段 A 范围内
+    expect(membersOf(2)).toBe(1); // e 在段 B 范围内
   });
 
-  it('全部记录模式：段头锚在段内首条记录处，记录平铺带归属', () => {
+  it('素材浏览模式：段头锚在段内首条记录处，记录平铺带归属', () => {
     const rows = buildStreamRows({
       records,
       segments: [segA, segB],
       mode: 'all',
-      typeFilter: 'all',
+      typeFilters: [],
     });
     expect(rowIds(rows)).toEqual(['a', 'h1', 'b', 'c', 'd', 'h2', 'e']);
     const covered = rows.flatMap(row =>
@@ -136,7 +151,7 @@ describe('buildStreamRows', () => {
       records: [r1, r2],
       segments: [segA],
       mode: 'all',
-      typeFilter: 'all',
+      typeFilters: [],
     });
     expect(rowIds(rows)).toEqual(['a', 'h1', 'b']);
     // r1 时刻 500 在段起点之前，r2 时刻 1500 在段范围内
@@ -144,26 +159,27 @@ describe('buildStreamRows', () => {
     expect(rows[2].kind === 'record' ? rows[2].coveredBy.map(s => s.id) : []).toEqual([1]);
   });
 
-  it('类型过滤只在全部记录模式生效，段头恒在', () => {
+  it('类型多选过滤只在素材浏览模式生效，段头恒在', () => {
     const allRows = buildStreamRows({
       records,
       segments: [segA, segB],
       mode: 'all',
-      typeFilter: 'gift',
+      typeFilters: ['gift', 'speech'],
     });
-    expect(allRows.map(row => (row.kind === 'head' ? 'head' : row.record.type))).toEqual([
-      'head',
-      'gift',
-      'head',
-    ]);
-    // 只看段模式不过滤：组内记录全显
+    expect(
+      allRows.map(row =>
+        row.kind === 'head' ? 'head' : row.kind === 'record' ? row.record.type : 'bundle',
+      ),
+    ).toEqual(['head', 'speech', 'gift', 'head']);
+    // 核对队列不过滤：段头数不受影响
     const segRows = buildStreamRows({
       records,
       segments: [segA],
       mode: 'segments',
-      typeFilter: 'gift',
+      typeFilters: ['gift'],
     });
-    expect(segRows.filter(row => row.kind === 'record')).toHaveLength(2);
+    expect(segRows).toHaveLength(1);
+    expect(segRows[0].kind).toBe('head');
   });
 
   it('重叠段：记录并列归属，组头按锚点相邻堆放', () => {
@@ -172,7 +188,7 @@ describe('buildStreamRows', () => {
       records: [r2, r3, r4],
       segments: [segA, segC],
       mode: 'all',
-      typeFilter: 'all',
+      typeFilters: [],
     });
     const coveredOf = (id: string): number[] => {
       const row = rows.find(r => r.kind === 'record' && r.record.id === id);
@@ -188,8 +204,57 @@ describe('buildStreamRows', () => {
       records: [],
       segments: [segB, segA],
       mode: 'all',
-      typeFilter: 'all',
+      typeFilters: [],
     });
     expect(rowIds(rows)).toEqual(['h1', 'h2']);
+  });
+
+  it('连发聚合：间隔窗内 ≥3 条弹幕合成摘要行，台词永不聚合', () => {
+    const d1 = record({ id: 'd1', tsMs: 10_000, type: 'danmaku', text: '一' });
+    const d2 = record({ id: 'd2', tsMs: 20_000, type: 'danmaku', text: '二' });
+    const d3 = record({ id: 'd3', tsMs: 30_000, type: 'danmaku', text: '三' });
+    const s1 = record({ id: 's1', tsMs: 40_000, type: 'speech', text: '说' });
+    const s2 = record({ id: 's2', tsMs: 41_000, type: 'speech', text: '又说' });
+    const s3 = record({ id: 's3', tsMs: 42_000, type: 'speech', text: '还说' });
+    const rows = buildStreamRows({
+      records: [d1, d2, d3, s1, s2, s3],
+      segments: [],
+      mode: 'all',
+      typeFilters: [],
+    });
+    const kinds = rows.map(row => row.kind);
+    expect(kinds).toEqual(['bundle', 'record', 'record', 'record']);
+    const bundle = rows[0];
+    expect(bundle.kind === 'bundle' ? bundle.items.map(r => r.id) : []).toEqual(['d1', 'd2', 'd3']);
+    expect(bundle.kind === 'bundle' ? bundle.type : '').toBe('danmaku');
+  });
+
+  it('不足最小条数或间隔超窗的连发保持单行', () => {
+    const far1 = record({ id: 'f1', tsMs: 0, type: 'danmaku' });
+    const far2 = record({ id: 'f2', tsMs: 0 + 61_000, type: 'danmaku' }); // 间隔超窗
+    const pair1 = record({ id: 'p1', tsMs: 200_000, type: 'game_event' });
+    const pair2 = record({ id: 'p2', tsMs: 201_000, type: 'game_event' }); // 只 2 条
+    const rows = buildStreamRows({
+      records: [far1, far2, pair1, pair2],
+      segments: [],
+      mode: 'all',
+      typeFilters: [],
+    });
+    expect(rows.every(row => row.kind === 'record')).toBe(true);
+  });
+
+  it('聚合成束的归属 = 束内记录命中段的并集', () => {
+    const inA = record({ id: 'i1', tsMs: 1500, type: 'game_event' });
+    const inBoth = record({ id: 'i2', tsMs: 2500, type: 'game_event' });
+    const inB = record({ id: 'i3', tsMs: 6000, type: 'game_event' });
+    const rows = buildStreamRows({
+      records: [inA, inBoth, inB],
+      segments: [segA, segB],
+      mode: 'all',
+      typeFilters: [],
+    });
+    const bundleRow = rows.find(row => row.kind === 'bundle');
+    // i1/i2 在段 A 内，i3 在段 B 内（i2 与 i3 间隔 3.5s 在窗内连成一束，跨 A、B）
+    expect(bundleRow?.kind === 'bundle' ? bundleRow.coveredBy.map(s => s.id) : []).toEqual([1, 2]);
   });
 });
