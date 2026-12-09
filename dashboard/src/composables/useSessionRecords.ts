@@ -19,6 +19,10 @@ import { buildClipRecords, type ClipRecord } from '@/utils/clipRecords';
 const PAGE_LIMIT = 400;
 /** 开场自动向前翻的页数（上限 2000 条）；更早的内容靠"加载更早"按钮续翻 */
 const AUTO_PAGES = 5;
+/** 选段补窗的范围请求条数：直接用端点上限，一段 1~11 分钟的记录一轮拿全 */
+const RANGE_LIMIT = 2000;
+/** 补窗范围请求的轮数兜底（超长区间按返回最旧游标续范围请求） */
+const FILL_ROUNDS = 3;
 
 export function useSessionRecords() {
   /** 已加载记录（升序；新页向前拼接保持升序） */
@@ -112,6 +116,51 @@ export function useSessionRecords() {
     }
   }
 
+  /**
+   * 选段自动补窗：按时间范围一次拉取 (段起点, 已加载窗口) 之间的记录，选中
+   * 较早段时素材面板不用手动点"加载更早"。范围请求上限 2000 条（端点上限），
+   * 超长区间按返回的最旧游标继续范围请求（循环兜底，翻满 FILL_PAGES 轮仍没
+   * 覆盖就停，素材面板空态给手动出路）。返回是否覆盖到位。
+   */
+  async function ensureRecordsBefore(targetMs: number): Promise<boolean> {
+    const sessionId = activeSessionId;
+    const oldestLoaded = records.value[0]?.tsMs;
+    if (sessionId === null || searchResults.value !== null || loadingOlder.value) return false;
+    if (oldestLoaded !== undefined && oldestLoaded <= targetMs) return true;
+    if (!hasMoreOlder.value) return false;
+    loadingOlder.value = true;
+    try {
+      for (let round = 0; round < FILL_ROUNDS; round++) {
+        const oldest = records.value[0]?.tsMs;
+        if (oldest === undefined) return false;
+        if (oldest <= targetMs) return true;
+        const response = await liveSessionsApi.timeline(sessionId, {
+          limit: RANGE_LIMIT,
+          before_timestamp_ms: oldest,
+          after_timestamp_ms: targetMs,
+        });
+        if (sessionId !== activeSessionId) return false; // 切场竞态：放弃本次补窗
+        records.value = [...buildClipRecords(response.data.items), ...records.value];
+        hasMoreOlder.value = response.data.has_more;
+        eventsPruned.value = eventsPruned.value || response.data.events_pruned;
+        if (!response.data.has_more) {
+          // 翻到场头：有没有覆盖以最旧记录为准
+          const finalOldest = records.value[0]?.tsMs;
+          return finalOldest !== undefined && finalOldest <= targetMs;
+        }
+      }
+      // 范围请求轮数用尽仍未确认覆盖（极端长的段），交给手动"加载更早"
+      return false;
+    } catch (error) {
+      if (sessionId === activeSessionId) {
+        ElMessage.error(getApiErrorMessage(error, '更早的记录加载失败'));
+      }
+      return false;
+    } finally {
+      if (sessionId === activeSessionId) loadingOlder.value = false;
+    }
+  }
+
   /** 整场搜索（明细行 + 事件侧全文命中，不限已加载窗口）；空查询不发起 */
   async function runSearch(keyword: string): Promise<void> {
     const sessionId = activeSessionId;
@@ -155,6 +204,7 @@ export function useSessionRecords() {
     searching,
     openSession,
     loadOlder,
+    ensureRecordsBefore,
     runSearch,
     exitSearch,
     materialMarkers,

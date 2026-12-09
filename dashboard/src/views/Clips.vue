@@ -152,6 +152,7 @@ const {
   searching,
   openSession: openRecords,
   loadOlder,
+  ensureRecordsBefore,
   runSearch,
   exitSearch,
   materialMarkers,
@@ -192,6 +193,14 @@ const {
   deleteSegment,
   mergeSegment,
   previewSegment: segment => onPreviewSegment(segment),
+});
+
+// 选中段（含核对自动前进）时自动补窗：段起点早于已加载窗口就向前翻页拉取，
+// 固定素材面板不用手动"加载更早"（翻满补窗上限仍不够时面板空态给手动出路）
+watch(selectedSegmentId, segmentId => {
+  if (segmentId === null) return;
+  const segment = segments.value.find(s => s.id === segmentId);
+  if (segment) void ensureRecordsBefore(segment.start_ms);
 });
 
 // ---- 预览播放器：视频交互收拢在 ClipPreviewPlayer，页面只接播放头与就绪 ----

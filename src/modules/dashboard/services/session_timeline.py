@@ -99,11 +99,13 @@ def build_timeline_items(
     limit: int,
     *,
     before_timestamp_ms: Optional[int] = None,
+    after_timestamp_ms: Optional[int] = None,
 ) -> Tuple[List[Dict[str, Any]], bool]:
     """合并明细行与事件记录为按 ``ts_ms`` 升序的时间线条目。
 
     返回 ``(items, has_more)``：``before_timestamp_ms`` 游标只保留严格早于
-    该时刻的条目；合并后超出 ``limit`` 时保留最近一段并把 ``has_more`` 置真
+    该时刻的条目；``after_timestamp_ms`` 只保留严格晚于该时刻的条目（范围
+    查询下界）。合并后超出 ``limit`` 时保留最近一段并把 ``has_more`` 置真
     （调用方以返回条目中最旧的 ``ts_ms`` 作为下一页游标续翻）。
 
     礼物/SC 明细行与消息事件同义，统一映射为前端卡片 kind；发言明细行与
@@ -132,6 +134,8 @@ def build_timeline_items(
 
     if before_timestamp_ms is not None:
         items = [item for item in items if item["ts_ms"] < before_timestamp_ms]
+    if after_timestamp_ms is not None:
+        items = [item for item in items if item["ts_ms"] > after_timestamp_ms]
 
     items.sort(key=lambda item: item["ts_ms"])
     has_more = len(items) > limit

@@ -61,6 +61,37 @@ def test_limit_keeps_the_most_recent_and_cursor_keeps_only_strictly_older_items(
     assert [i["ts_ms"] for i in older] == [100] and has_more is False  # 向前翻页不重复
 
 
+def test_after_timestamp_keeps_only_strictly_newer_items() -> None:
+    """范围下界：明细行与事件两侧都只保留严格晚于该时刻的条目（选段补窗）。"""
+    rows = _danmaku(100, 200, 300)
+    records = [
+        _FakeRecord(type="planner.decision", timestamp_ms=150),
+        _FakeRecord(type="planner.decision", timestamp_ms=250),
+    ]
+
+    items, has_more = build_timeline_items(rows, records, limit=50, after_timestamp_ms=200)
+
+    assert [i["ts_ms"] for i in items] == [250, 300] and has_more is False  # 150/200 边界两侧都被滤掉
+
+    items_capped, has_more_capped = build_timeline_items(_danmaku(*range(10)), [], limit=3, after_timestamp_ms=3)
+    assert [i["ts_ms"] for i in items_capped] == [7, 8, 9] and has_more_capped is True  # 范围截断同样保最近段
+
+
+def test_after_and_before_together_form_a_range_window() -> None:
+    """上下界组合：只保留 (after, before) 开区间内的条目。"""
+    records = [_FakeRecord(type="planner.decision", timestamp_ms=300)]
+
+    items, _ = build_timeline_items(
+        _danmaku(100, 200, 250, 300, 400),
+        records,
+        limit=50,
+        before_timestamp_ms=400,
+        after_timestamp_ms=200,
+    )
+
+    assert [i["ts_ms"] for i in items] == [250, 300, 300]  # 边界值 200/400 恰好都不保留
+
+
 def test_event_payload_long_strings_are_trimmed_on_the_way_out() -> None:
     """防大工具结果撑爆响应。"""
     records = [_FakeRecord(type="tool.result.maicraft_observe", timestamp_ms=1, data={"result": "x" * 20_000})]

@@ -640,14 +640,19 @@ async def session_timeline(
     before_timestamp_ms: Annotated[
         Optional[int], Query(description="游标：只返回严格早于该时刻的条目（加载更早一页）")
     ] = None,
+    after_timestamp_ms: Annotated[
+        Optional[int],
+        Query(description="下界：只返回严格晚于该时刻的条目（范围查询，选段补窗用）"),
+    ] = None,
 ) -> SessionTimelineResponse:
     """单场时间线回看：明细行（消息/发言/礼物/SC）+ 事件侧按时间合并。
 
     事件侧事实源为诊断事件流文件（logs/events，覆盖重启前完整场次）∪ 内存
     环形缓冲，白名单与实时 WS 卡面对齐（工具/决策/裁决/阶段/游戏/递话/响应）。
-    游标 ``before_timestamp_ms`` 供"加载更早"翻页；``has_more`` 指示还有更早
-    条目；诊断天目录被清理时 ``events_pruned`` 如实回报，事件侧相应降级。
-    条目装配见 ``services.session_timeline``，事件收集见 ``services.session_events``。
+    游标 ``before_timestamp_ms`` 供"加载更早"翻页；``after_timestamp_ms``
+    与之组成时间范围；``has_more`` 指示范围内/外还有更多条目；诊断天目录被
+    清理时 ``events_pruned`` 如实回报，事件侧相应降级。条目装配见
+    ``services.session_timeline``，事件收集见 ``services.session_events``。
     """
     row = await _fetch_session_row(server, session_id)
 
@@ -655,7 +660,11 @@ async def session_timeline(
     if chat_repo is None:
         raise HTTPException(status_code=503, detail="ChatRepo 未装配")
     detail_rows = await list_session_details(
-        chat_repo, session_id, limit=limit, before_timestamp_ms=before_timestamp_ms
+        chat_repo,
+        session_id,
+        limit=limit,
+        before_timestamp_ms=before_timestamp_ms,
+        after_timestamp_ms=after_timestamp_ms,
     )
     reader = SessionEventReader(
         event_history=server.event_history,
@@ -668,8 +677,15 @@ async def session_timeline(
         started_at_ms=int(row.started_at_ms),
         ended_at_ms=row.ended_at_ms,
         before_timestamp_ms=before_timestamp_ms,
+        after_timestamp_ms=after_timestamp_ms,
     )
-    items, has_more = build_timeline_items(detail_rows, window.records, limit, before_timestamp_ms=before_timestamp_ms)
+    items, has_more = build_timeline_items(
+        detail_rows,
+        window.records,
+        limit,
+        before_timestamp_ms=before_timestamp_ms,
+        after_timestamp_ms=after_timestamp_ms,
+    )
     return SessionTimelineResponse(
         live_session_id=session_id,
         items=items,

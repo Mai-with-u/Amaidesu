@@ -179,6 +179,23 @@ def test_collect_skips_malformed_lines_and_cursor_keeps_strictly_older(tmp_path)
     assert [r.id for r in _collect(reader, before_timestamp_ms=_ms(2)).records] == ["a"]
 
 
+def test_collect_after_timestamp_keeps_strictly_newer(tmp_path) -> None:
+    """范围下界：只保留严格晚于该时刻的记录（选段补窗的范围查询）。"""
+    _write_hour_file(
+        tmp_path / "events",
+        [
+            _record("planner.decision", _ms(1), record_id="early"),
+            _record("planner.verdict", _ms(2), record_id="mid"),
+            _record("streamer.stage", _ms(3), record_id="late"),
+        ],
+    )
+    reader = SessionEventReader(events_dir=tmp_path / "events")
+
+    assert [r.id for r in _collect(reader, after_timestamp_ms=_ms(2)).records] == ["late"]
+    # 与 before 游标组合成范围窗：边界时刻两侧都不保留
+    assert [r.id for r in _collect(reader, before_timestamp_ms=_ms(3), after_timestamp_ms=_ms(1)).records] == ["mid"]
+
+
 def test_collect_signals_pruned_days_only_when_a_day_dir_is_missing_and_empty_without_any_source(tmp_path) -> None:
     window = _collect(SessionEventReader(events_dir=tmp_path / "events"))
     assert window.records == [] and window.days_pruned is True  # 范围内天目录缺失：事件侧降级信号

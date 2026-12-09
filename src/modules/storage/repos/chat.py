@@ -401,9 +401,14 @@ class ChatRepo(BaseRepo):
         live_session_id: int,
         limit: Optional[int] = 30,
         before_timestamp_ms: Optional[int] = None,
+        after_timestamp_ms: Optional[int] = None,
         sender_role: Optional[str] = None,
     ) -> List[LiveChatMessage]:
-        """按时间正序返回场次消息；limit=None 时完整读取，分页调用可指定条数。"""
+        """按时间正序返回场次消息；limit=None 时完整读取，分页调用可指定条数。
+
+        ``after_timestamp_ms`` 只保留严格晚于该时刻的行（范围查询下界，与
+        before 游标对称）；范围超限时取靠窗口侧（新）的 ``limit`` 行。
+        """
 
         def _exec() -> List[LiveChatMessage]:
             clauses = ["live_session_id=?"]
@@ -414,6 +419,9 @@ class ChatRepo(BaseRepo):
             if before_timestamp_ms is not None:
                 clauses.append("timestamp_ms<?")
                 params.append(before_timestamp_ms)
+            if after_timestamp_ms is not None:
+                clauses.append("timestamp_ms>?")
+                params.append(after_timestamp_ms)
             # LLM 上下文读取完整场次；需要分页的界面仍可显式指定读取数量。
             suffix = ""
             if limit is not None:
@@ -657,11 +665,13 @@ class ChatRepo(BaseRepo):
         live_session_id: int,
         limit: int = 300,
         before_timestamp_ms: Optional[int] = None,
+        after_timestamp_ms: Optional[int] = None,
     ) -> List[GiftRecord]:
         """取指定场次的礼物明细行（时间正序），供回看时间线合并。
 
         ``before_timestamp_ms`` 游标只保留严格早于该时刻的行（倒序取最近
-        ``limit`` 行后反转回正序，与 list_recent_live_chat 同语义）。
+        ``limit`` 行后反转回正序，与 list_recent_live_chat 同语义）；
+        ``after_timestamp_ms`` 只保留严格晚于该时刻的行（范围查询下界）。
         """
 
         def _exec() -> List[GiftRecord]:
@@ -670,6 +680,9 @@ class ChatRepo(BaseRepo):
             if before_timestamp_ms is not None:
                 clauses.append("timestamp_ms<?")
                 params.append(before_timestamp_ms)
+            if after_timestamp_ms is not None:
+                clauses.append("timestamp_ms>?")
+                params.append(after_timestamp_ms)
             with self._manager.transaction() as conn:
                 cur = conn.execute(
                     "SELECT * FROM gifts WHERE " + " AND ".join(clauses) + " ORDER BY timestamp_ms DESC LIMIT ?",
@@ -685,10 +698,12 @@ class ChatRepo(BaseRepo):
         live_session_id: int,
         limit: int = 300,
         before_timestamp_ms: Optional[int] = None,
+        after_timestamp_ms: Optional[int] = None,
     ) -> List[SuperChatRecord]:
         """取指定场次的 SC 明细行（时间正序），供回看时间线合并。
 
-        ``before_timestamp_ms`` 游标语义同 list_session_gifts。
+        ``before_timestamp_ms`` 游标语义同 list_session_gifts；
+        ``after_timestamp_ms`` 只保留严格晚于该时刻的行（范围查询下界）。
         """
 
         def _exec() -> List[SuperChatRecord]:
@@ -697,6 +712,9 @@ class ChatRepo(BaseRepo):
             if before_timestamp_ms is not None:
                 clauses.append("timestamp_ms<?")
                 params.append(before_timestamp_ms)
+            if after_timestamp_ms is not None:
+                clauses.append("timestamp_ms>?")
+                params.append(after_timestamp_ms)
             with self._manager.transaction() as conn:
                 cur = conn.execute(
                     "SELECT * FROM super_chats WHERE " + " AND ".join(clauses) + " ORDER BY timestamp_ms DESC LIMIT ?",

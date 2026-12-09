@@ -154,10 +154,12 @@ class SessionEventReader:
         started_at_ms: int,
         ended_at_ms: Optional[int],
         before_timestamp_ms: Optional[int] = None,
+        after_timestamp_ms: Optional[int] = None,
     ) -> SessionEventWindow:
         """收集单场事件记录（时间升序）。
 
-        ``before_timestamp_ms`` 游标只保留严格早于该时刻的记录（向前翻页）。
+        ``before_timestamp_ms`` 游标只保留严格早于该时刻的记录（向前翻页）；
+        ``after_timestamp_ms`` 只保留严格晚于该时刻的记录（范围查询下界）。
         环形缓冲与文件两侧按记录 id 去重（id 为空的记录退回
         ``type@timestamp_ms`` 键），当前运行中的事件两侧并存时不重复。
 
@@ -173,7 +175,7 @@ class SessionEventReader:
             for record in self.event_history.get_by_session(live_session_id, limit=10_000):
                 if record.timestamp_ms > window_end_ms:
                     continue
-                if self._in_window(record, before_timestamp_ms):
+                if self._in_window(record, before_timestamp_ms, after_timestamp_ms):
                     merged[self._dedupe_key(record)] = record
 
         days_pruned = False
@@ -183,6 +185,7 @@ class SessionEventReader:
                 started_at_ms=started_at_ms,
                 ended_at_ms=ended_at_ms,
                 before_timestamp_ms=before_timestamp_ms,
+                after_timestamp_ms=after_timestamp_ms,
                 window_end_ms=window_end_ms,
             )
             for record in records:
@@ -196,8 +199,14 @@ class SessionEventReader:
     # ------------------------------------------------------------------ #
 
     @staticmethod
-    def _in_window(record: EventRecord, before_timestamp_ms: Optional[int]) -> bool:
+    def _in_window(
+        record: EventRecord,
+        before_timestamp_ms: Optional[int],
+        after_timestamp_ms: Optional[int] = None,
+    ) -> bool:
         if before_timestamp_ms is not None and record.timestamp_ms >= before_timestamp_ms:
+            return False
+        if after_timestamp_ms is not None and record.timestamp_ms <= after_timestamp_ms:
             return False
         return True
 
@@ -214,6 +223,7 @@ class SessionEventReader:
         started_at_ms: int,
         ended_at_ms: Optional[int],
         before_timestamp_ms: Optional[int],
+        after_timestamp_ms: Optional[int],
         window_end_ms: int,
     ) -> tuple[List[EventRecord], bool]:
         events_dir = self.events_dir
@@ -241,6 +251,7 @@ class SessionEventReader:
                             hour_file,
                             live_session_id=live_session_id,
                             before_timestamp_ms=before_timestamp_ms,
+                            after_timestamp_ms=after_timestamp_ms,
                             window_end_ms=window_end_ms,
                         )
                     )
@@ -255,6 +266,7 @@ class SessionEventReader:
         *,
         live_session_id: int,
         before_timestamp_ms: Optional[int],
+        after_timestamp_ms: Optional[int],
         window_end_ms: int,
     ) -> List[EventRecord]:
         records: List[EventRecord] = []
@@ -276,6 +288,8 @@ class SessionEventReader:
                         if timestamp_ms > window_end_ms:
                             continue
                         if before_timestamp_ms is not None and timestamp_ms >= before_timestamp_ms:
+                            continue
+                        if after_timestamp_ms is not None and timestamp_ms <= after_timestamp_ms:
                             continue
                         if not is_replay_event_type(str(row.get("type", ""))):
                             continue

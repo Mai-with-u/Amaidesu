@@ -34,7 +34,9 @@ function page(tsList: number[], hasMore = false) {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  // resetAllMocks 连 mockResolvedValueOnce 队列一起清（clearAllMocks 只清调用
+  // 记录，未消费的 once 队列会泄漏进下一个测试）
+  vi.resetAllMocks();
 });
 
 describe('useSessionRecords', () => {
@@ -82,6 +84,46 @@ describe('useSessionRecords', () => {
     expect(mocks.timeline).toHaveBeenLastCalledWith(7, { limit: 400, before_timestamp_ms: 5000 });
     expect(recs.records.value.map(r => r.tsMs)).toEqual([3000, 4000, 5000, 6000]);
     expect(recs.hasMoreOlder.value).toBe(false);
+  });
+
+  it('选段补窗：按范围一次拉取段起点到窗口之间的记录', async () => {
+    // 开场自动翻满 5 页上限（页页 has_more），补窗用范围请求（after=段起点）一轮拿全
+    mocks.timeline
+      .mockResolvedValueOnce(page([5000, 6000], true))
+      .mockResolvedValueOnce(page([4500], true))
+      .mockResolvedValueOnce(page([4300], true))
+      .mockResolvedValueOnce(page([4100], true))
+      .mockResolvedValueOnce(page([4000], true))
+      .mockResolvedValueOnce(page([500, 1000, 2000, 3000], false));
+    const recs = useSessionRecords();
+    await recs.openSession(7);
+    expect(recs.records.value.map(r => r.tsMs)).toEqual([4000, 4100, 4300, 4500, 5000, 6000]);
+    const covered = await recs.ensureRecordsBefore(1000);
+    expect(covered).toBe(true);
+    expect(mocks.timeline).toHaveBeenLastCalledWith(7, {
+      limit: 2000,
+      before_timestamp_ms: 4000,
+      after_timestamp_ms: 1000,
+    });
+    expect(recs.records.value.map(r => r.tsMs)).toEqual([
+      500, 1000, 2000, 3000, 4000, 4100, 4300, 4500, 5000, 6000,
+    ]);
+    expect(recs.hasMoreOlder.value).toBe(false);
+  });
+
+  it('选段补窗：已覆盖时不再发请求；范围请求拉回仍不覆盖返回假', async () => {
+    for (let i = 0; i < 5; i++) {
+      mocks.timeline.mockResolvedValueOnce(page([(6 - i) * 100], true));
+    }
+    const recs = useSessionRecords();
+    await recs.openSession(7);
+    const callsAfterOpen = mocks.timeline.mock.calls.length;
+    // 已加载最旧 200 早于目标 300：直接覆盖，不发请求
+    expect(await recs.ensureRecordsBefore(300)).toBe(true);
+    expect(mocks.timeline.mock.calls.length).toBe(callsAfterOpen);
+    // 范围请求一轮拉回的记录仍晚于目标且场头已尽：返回假
+    mocks.timeline.mockResolvedValueOnce(page([150], false));
+    expect(await recs.ensureRecordsBefore(50)).toBe(false);
   });
 
   it('切场竞态：先开的慢响应不得覆盖新场次', async () => {

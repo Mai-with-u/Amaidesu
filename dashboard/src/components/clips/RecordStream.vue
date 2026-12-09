@@ -388,34 +388,33 @@ function segmentSpanLabel(segment: ClipSegment): string {
           <span v-else class="clip-member-hint">点上方段卡，这段的素材固定显示在这里</span>
         </div>
         <div
-          v-loading="loading"
+          v-loading="loading || loadingOlder"
           class="clip-member-scroll"
           @wheel="followEnabled = false"
           @touchmove="followEnabled = false"
         >
           <template v-if="selectedSegment">
             <div v-if="memberPanelRecords.length === 0" class="clip-stream-empty clip-member-empty">
-              这段范围内没有已加载的记录<template v-if="hasMoreOlder"
-                >；到「素材浏览」点「加载更早」补全更早的内容</template
+              这段范围在已加载窗口之外，自动补拉没翻到这么早；到「素材浏览」继续点「加载更早」
+            </div>
+            <template v-else>
+              <div
+                v-for="record in memberPanelRecords"
+                :key="record.id"
+                :ref="el => setRecordEl(record.id, el)"
               >
-            </div>
-            <div
-              v-for="record in memberPanelRecords"
-              v-else
-              :key="record.id"
-              :ref="el => setRecordEl(record.id, el)"
-            >
-              <ClipRecordRow
-                :record="record"
-                :covered-by="[selectedSegment]"
-                :active="record.id === activeRecordId"
-                :session-start-ms="sessionStartMs"
-                @seek="onRecordClick"
-                @create-from-record="record => emit('create-from-record', record)"
-                @set-start="record => emit('set-start', record)"
-                @set-end="record => emit('set-end', record)"
-              />
-            </div>
+                <ClipRecordRow
+                  :record="record"
+                  :covered-by="[selectedSegment]"
+                  :active="record.id === activeRecordId"
+                  :session-start-ms="sessionStartMs"
+                  @seek="onRecordClick"
+                  @create-from-record="record => emit('create-from-record', record)"
+                  @set-start="record => emit('set-start', record)"
+                  @set-end="record => emit('set-end', record)"
+                />
+              </div>
+            </template>
           </template>
           <div v-else class="clip-stream-empty clip-member-empty">
             选中段的素材会固定显示在这里，不跟着队列滚走。

@@ -427,8 +427,14 @@ export const liveSessionsApi = {
   setKind: (id: number, kind: SessionKind) =>
     api.patch<SessionActionResponse>(`/live-sessions/${id}/kind`, { kind }),
   remove: (id: number) => api.delete<SessionActionResponse>(`/live-sessions/${id}`),
-  timeline: (id: number, params?: { limit?: number; before_timestamp_ms?: number }) =>
-    api.get<SessionTimelineResponse>(`/live-sessions/${id}/timeline`, { params }),
+  timeline: (
+    id: number,
+    params?: {
+      limit?: number;
+      before_timestamp_ms?: number;
+      after_timestamp_ms?: number;
+    },
+  ) => api.get<SessionTimelineResponse>(`/live-sessions/${id}/timeline`, { params }),
   // 单场内容检索（整场：明细行 + 事件侧按关键词命中，不限当前加载窗口）
   search: (id: number, params?: { q?: string; limit?: number }) =>
     api.get<SessionSearchResponse>(`/live-sessions/${id}/search`, { params }),
@@ -531,7 +537,8 @@ export const viewersApi = {
 export const streamerApi = {
   getStatus: () => api.get<StreamerStatusResponse>('/streamer/status'),
   // 当前场次最新一条观众话题摘要（控制台话题行首屏回填；空态 has_summary=false）
-  getAudienceTopicSummary: () => api.get<AudienceTopicSummaryResponse>('/streamer/audience-topic-summary'),
+  getAudienceTopicSummary: () =>
+    api.get<AudienceTopicSummaryResponse>('/streamer/audience-topic-summary'),
   toggleProactive: (request: ProactiveToggleRequest) =>
     api.post<ProactiveToggleResponse>('/streamer/proactive-toggle', request),
   testDecision: (request: StreamerTestDecisionRequest) =>

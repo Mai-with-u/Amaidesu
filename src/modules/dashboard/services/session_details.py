@@ -2,8 +2,9 @@
 
 把 live_chat + gifts + super_chats 三张明细表拉平为带 kind 的条目流：
 消息行带 message_id / reply_to_message_id 关联键；``before_timestamp_ms``
-游标只保留严格早于该时刻的行（回看"加载更早"翻页），三张明细表各取
-游标前最近 ``limit`` 行后合并截断。
+游标只保留严格早于该时刻的行（回看"加载更早"翻页），``after_timestamp_ms``
+只保留严格晚于该时刻的行（范围查询下界），三张明细表各取游标内最近
+``limit`` 行后合并截断。
 
 内容检索（``search_session_details``）走同一套映射，只是取行方式换成按
 关键词匹配——两条入口产出同形条目，回看与检索共用一套渲染。
@@ -87,22 +88,30 @@ async def list_session_details(
     *,
     limit: int = 300,
     before_timestamp_ms: Optional[int] = None,
+    after_timestamp_ms: Optional[int] = None,
 ) -> List[dict]:
-    """单场明细行（live_chat + gifts + super_chats 合并，时间正序）。"""
+    """单场明细行（live_chat + gifts + super_chats 合并，时间正序）。
+
+    ``after_timestamp_ms`` 只保留严格晚于该时刻的行（范围查询下界，选段
+    补窗用）；范围超限时各表取靠窗口侧（新）的 ``limit`` 行。
+    """
     chat_rows = await chat_repo.list_recent_live_chat(
         live_session_id=live_session_id,
         limit=limit,
         before_timestamp_ms=before_timestamp_ms,
+        after_timestamp_ms=after_timestamp_ms,
     )
     gift_rows = await chat_repo.list_session_gifts(
         live_session_id=live_session_id,
         limit=limit,
         before_timestamp_ms=before_timestamp_ms,
+        after_timestamp_ms=after_timestamp_ms,
     )
     sc_rows = await chat_repo.list_session_super_chats(
         live_session_id=live_session_id,
         limit=limit,
         before_timestamp_ms=before_timestamp_ms,
+        after_timestamp_ms=after_timestamp_ms,
     )
     items = _chat_items(chat_rows) + _gift_items(gift_rows) + _super_chat_items(sc_rows)
     items.sort(key=lambda item: item["ts_ms"])

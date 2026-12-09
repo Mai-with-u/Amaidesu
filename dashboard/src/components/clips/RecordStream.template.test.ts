@@ -71,7 +71,8 @@ describe('本场记录合并视图', () => {
 
   it('段头经插槽由页面渲染，空范围段给补全提示', () => {
     expect(sfcSource).toContain('name="segment-head"');
-    expect(sfcSource).toContain('这段范围内没有已加载的记录');
+    // 空范围给手动续翻出路（选段自动补窗翻满上限仍不够时）
+    expect(sfcSource).toContain('自动补拉没翻到这么早');
   });
 
   it('状态页签只在核对队列出现，类型多选过滤只在素材浏览出现', () => {

@@ -172,6 +172,16 @@ async def test_recent_live_chat_takes_latest_window_in_chronological_order(store
     window = await store.chat.list_recent_live_chat(live_session_id=1, limit=2, before_timestamp_ms=5000)
     assert stamps(window) == [3000, 4000]
     assert stamps(await store.chat.list_recent_live_chat(live_session_id=2)) == [2500]
+    # 范围下界（after）与上下界组合：边界时刻严格不保留
+    window = await store.chat.list_recent_live_chat(live_session_id=1, limit=10, after_timestamp_ms=2000)
+    assert stamps(window) == [3000, 4000, 5000]
+    window = await store.chat.list_recent_live_chat(
+        live_session_id=1, limit=10, before_timestamp_ms=5000, after_timestamp_ms=2000
+    )
+    assert stamps(window) == [3000, 4000]
+    # 范围超限取靠窗口侧（新）的 limit 行
+    window = await store.chat.list_recent_live_chat(live_session_id=1, limit=2, after_timestamp_ms=1000)
+    assert stamps(window) == [4000, 5000]
 
     by_user = store.chat.list_messages_by_user
     assert stamps(await by_user(user_id="u1", since_timestamp_ms=0)) == [1000, 2000, 3000]
