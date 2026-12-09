@@ -124,11 +124,15 @@ describe('核对工作流与播放器接线', () => {
     expect(sfcSource).toContain('打开文件夹');
   });
 
-  it('素材区常驻不折叠，零文件时空态直给匹配入口', () => {
-    expect(sfcSource).not.toContain('clip-files-collapse');
-    expect(sfcSource).toContain('class="clip-files-head"');
-    expect(sfcSource).toContain('+ 匹配录播文件');
-    expect(sfcSource).toContain('这场还没有对应到录像文件');
+  it('素材区收成折叠条腾出播放空间，零文件时载入完成后自动展开空态直给匹配入口', () => {
+    expect(sfcSource).toContain('clip-files-toggle');
+    expect(sfcSource).toContain(':aria-expanded="filesExpanded"');
+    // 载入完成后按文件数决定展开（避免录制清单加载的空数组中间态误展开）+ 空态引导文案
+    expect(sfcSource).toMatch(
+      /filesExpanded\.value = recordings\.value\.length === 0;[\s\S]*?这场还没有对应到录像文件/,
+    );
+    // 匹配入口在折叠条行内常驻可见，不随折叠藏起
+    expect(sfcSource).toMatch(/clip-files-toggle[\s\S]*?@click\.stop="openMatcher\(\)"/);
   });
 
   it('匹配选择器：本场候选置顶推荐、归属冲突标注、时刻按识别/推算预填', () => {
