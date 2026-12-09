@@ -56,6 +56,10 @@ from .reactions import PulseLayer, SpeechProsody
 _THINKING_OFFSETS: Dict[str, float] = expand(
     {"browDown": 0.15, "eyeSquint": 0.1, "mouthSmile": -0.05, "mouthPress": 0.1}
 )
+# 投入说话的底脸：眉微抬、眼略睁、嘴角略上（非情绪，与情绪配方同受语气能量调制）
+_SPEAKING_BASE_OFFSETS: Dict[str, float] = expand(
+    {"browOuterUp": 0.15, "browInnerUp": 0.12, "eyeWide": 0.12, "mouthSmile": 0.15}
+)
 # 除眼皮、眼球朝向外，表情系数都是"静止姿态 + 各层偏移"
 _PLAIN_BLENDSHAPES = tuple(
     name for name in ARKIT_BLENDSHAPES if name not in EYE_LOOK and not name.startswith(("eyeBlink", "eyeWide"))
@@ -84,6 +88,8 @@ class TrackingSynthesizer:
     GAZE_BLINK_CHANCE = 0.5
     # 思考神情的浮现与消退速度；思考时望向别处的落点隔几秒换一换
     THINKING_TAU_MS = 400
+    # 语气调制系数的迟滞（跟着音量起伏走但不逐帧抖）
+    TONE_TAU_MS = 200
     AWAY_SHIFT_MS = (3000, 6000)
     # 思考时视线落点在配置的位置附近浮动多少
     AWAY_JITTER = 0.1
@@ -107,6 +113,9 @@ class TrackingSynthesizer:
         self._mouth_open = 0.0
         self._vowels: Dict[str, float] = {}
         self._mouth_at_ms: Optional[int] = None
+        # 语气能量（最近一帧口型信号携带）与调制系数（按迟滞平滑，钳在 [1-深度, 1]）
+        self._tone_energy = 0.5
+        self._tone_coeff = 1.0
         self._follow_yaw = 0.0
         self._follow_pitch = 0.0
         self._body = [0.0, 0.0, 0.0]
@@ -180,10 +189,18 @@ class TrackingSynthesizer:
         """正在播放语音与否（影响眨眼频率与嘴部归属）。"""
         self._speaking = speaking
 
-    def on_mouth(self, mouth_open: float, now_ms: int, vowels: Optional[Mapping[str, float]] = None) -> None:
-        """一帧口型信号（嘴张开量 0~1、元音成分 A/I/U/E/O）；同时从中找音节起点，触发韵律点头与挑眉。"""
+    def on_mouth(
+        self,
+        mouth_open: float,
+        now_ms: int,
+        vowels: Optional[Mapping[str, float]] = None,
+        *,
+        energy: float = 0.5,
+    ) -> None:
+        """一帧口型信号（嘴张开量 0~1、元音成分 A/I/U/E/O、语气能量 0~1）；同时从中找音节起点，触发韵律点头与挑眉。"""
         self._mouth_open = min(1.0, max(0.0, mouth_open))
         self._vowels = {k: min(1.0, max(0.0, v)) for k, v in (vowels or {}).items() if k in _VOWEL_VISEMES}
+        self._tone_energy = min(1.0, max(0.0, energy))
         self._mouth_at_ms = now_ms
         if self._config.speech_nods_enabled:
             for kind, scale in self._prosody.on_mouth(self._mouth_open, now_ms):
@@ -342,7 +359,21 @@ class TrackingSynthesizer:
         """推进到 ``now_ms`` 并返回这一帧。"""
         cfg = self._config
         dt_ms = 0 if self._last_ms is None else max(0, now_ms - self._last_ms)
+        lip_fresh = self._mouth_at_ms is not None and now_ms - self._mouth_at_ms <= self.MOUTH_SIGNAL_FRESH_MS
         offsets, motion = self._expressions.sample(now_ms)
+        # 语气调制只作用于幅度：情绪标签定"做哪种表情"，口型信号里的语气能量定"做到几分"——
+        # 语气扬起处放足、平淡处收敛。在合并脉冲 / 心情 / 思考之前缩放，只缩表情配方偏移；
+        # 口型信号过期时系数回 1（放足），表情按既有曲线回落，不因信号消失而突变。
+        tone_target = 1.0 - cfg.tone_modulation * (1.0 - self._tone_energy) if (self._speaking and lip_fresh) else 1.0
+        tone_alpha = 1.0 - math.exp(-dt_ms / self.TONE_TAU_MS) if dt_ms else 0.0
+        self._tone_coeff += (tone_target - self._tone_coeff) * tone_alpha
+        tone_coeff = min(1.0, max(1.0 - cfg.tone_modulation, self._tone_coeff))
+        if tone_coeff < 1.0:
+            offsets = {channel: value * tone_coeff for channel, value in offsets.items()}
+        if self._speaking:
+            # 投入说话底脸：固定的非情绪偏移，幅度受配置与语气系数共同约束；不动嘴部通道
+            for channel, value in _SPEAKING_BASE_OFFSETS.items():
+                offsets[channel] = offsets.get(channel, 0.0) + value * cfg.speech_base_face * tone_coeff
         self._body_director.step(
             now_ms,
             emotion=self._expressions.current_emotion(now_ms),
@@ -429,7 +460,6 @@ class TrackingSynthesizer:
 
         # 嘴：说话期间下巴开合与元音口型只听口型分析器（信号过期就闭着），元音顺带出嘴唇形状；
         # 不说话时才轮到表情里的张嘴（惊讶）
-        lip_fresh = self._mouth_at_ms is not None and now_ms - self._mouth_at_ms <= self.MOUTH_SIGNAL_FRESH_MS
         if self._speaking or (lip_fresh and self._mouth_open > 0.02):
             target["jawOpen"] = self._mouth_open if lip_fresh else 0.0
             vowels = self._vowels if lip_fresh and self._mouth_open > 0.02 else {}

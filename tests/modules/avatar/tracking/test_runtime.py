@@ -397,3 +397,29 @@ async def test_streamer_can_request_body_gestures_only_where_a_platform_can_do_t
     await runtime.tick_once()
     assert body.cues == [BodyCue(GESTURE, "wave"), BodyCue(GESTURE, "wave")]
     await runtime.stop()
+
+
+async def test_mouth_signal_energy_flows_through_to_expression_amplitude(
+    event_bus: EventBus, fake_clock: FakeClock
+) -> None:
+    """口型信号里的语气能量经渲染器透传给合成器：满能量放足表情幅度，平静能量压低。"""
+    analyzers = [FakeLipsyncAnalyzer(), FakeLipsyncAnalyzer()]
+    runtimes = [_runtime(event_bus, fake_clock, analyzer=a) for a in analyzers]
+    for runtime in runtimes:
+        await runtime.start()
+    await _emit(event_bus, CoreEvents.STREAMER_SPEECH, _speech("u1"))
+    fake_clock.tick(1200)
+    started = UtteranceStartedPayload(utterance_id="u1", speech_text="今天也很开心", engine="fake", duration_ms=30_000)
+    await _emit(event_bus, CoreEvents.TTS_UTTERANCE_STARTED, started)
+
+    energies = (0.0, 1.0)
+    last: list[dict[str, float]] = []
+    for _ in range(90):  # 3 秒：等表情包络与调制系数落定
+        fake_clock.tick(33)
+        for analyzer, energy in zip(analyzers, energies, strict=True):
+            await analyzer.renderers[0].on_mouth_signal(MouthSignal(mouth_open=0.3, energy=energy))
+        last = [await runtime.tick_once() for runtime in runtimes]
+    calm, lively = (smile(frame) for frame in last)
+    assert lively > calm * 1.5  # 满能量放足、平静能量明显压低（默认深度 0.5）
+    for runtime in runtimes:
+        await runtime.stop()

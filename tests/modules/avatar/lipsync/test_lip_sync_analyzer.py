@@ -166,3 +166,48 @@ def test_add_remove_renderer_is_idempotent() -> None:
     analyzer.remove_renderer(renderer)
     analyzer.remove_renderer(renderer)  # 未注册时静默
     assert renderer not in analyzer._renderers
+
+
+async def _feed_segments(
+    analyzer: LipSyncAnalyzer,
+    renderer: _Recorder,
+    segments: list[np.ndarray],
+    *,
+    chunk_seconds: float = 0.02,
+    feed_rate: int = 16000,
+) -> None:
+    """按实时节奏逐块喂入若干段音频并让分析循环跑完（不用真实时间注入时钟以外的手段）。"""
+    analyzer.start("utt_energy")
+    chunk = int(chunk_seconds * feed_rate)
+    for pcm in segments:
+        for i in range(0, len(pcm), chunk):
+            analyzer.feed(pcm[i : i + chunk], sample_rate=feed_rate)
+            await asyncio.sleep(chunk_seconds)
+    analyzer.stop()
+    await _wait_loop_exit(analyzer)
+
+
+def _tone_pcm(seconds: float, amplitude: float) -> np.ndarray:
+    t = np.linspace(0, seconds, int(16000 * seconds), endpoint=False)
+    wave = amplitude * np.sin(2 * np.pi * 200 * t)
+    return (wave * 32767).astype(np.int16)
+
+
+async def test_constant_loudness_yields_neutral_tone_energy() -> None:
+    renderer = _Recorder()
+    analyzer = LipSyncAnalyzer(config={"update_interval_ms": 5.0}, renderers=[renderer])
+    await _feed_segments(analyzer, renderer, [_tone_pcm(0.8, 0.5)])
+    voiced = [s for s in renderer.signals if s.volume > 0.5]
+    assert voiced, "恒定响度应有音量信号"
+    assert all(s.energy == pytest.approx(0.5, abs=0.02) for s in voiced)  # 整段恒定音量：能量取中性值
+
+
+async def test_loud_quiet_alternation_drives_tone_energy_apart() -> None:
+    renderer = _Recorder()
+    analyzer = LipSyncAnalyzer(config={"update_interval_ms": 5.0}, renderers=[renderer])
+    await _feed_segments(analyzer, renderer, [_tone_pcm(0.4, 0.5), _tone_pcm(0.4, 0.08)] * 4)
+    loud = [s.energy for s in renderer.signals if s.volume > 0.9]
+    quiet = [s.energy for s in renderer.signals if 0.4 < s.volume < 0.8]
+    assert loud and quiet, f"两档响度都应有信号（loud={len(loud)}, quiet={len(quiet)}）"
+    assert loud[-1] > 0.65 and quiet[-1] < 0.35  # 本场动态范围归一：响段能量高、轻段能量低
+    assert all(0.0 <= s.energy <= 1.0 for s in renderer.signals)

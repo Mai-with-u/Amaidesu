@@ -126,7 +126,7 @@ class _MouthTap(LipSyncRenderer):
         self._clock = clock
 
     async def on_mouth_signal(self, signal: MouthSignal) -> None:
-        self._synthesizer().on_mouth(signal.mouth_open, self._clock(), signal.vowels)
+        self._synthesizer().on_mouth(signal.mouth_open, self._clock(), signal.vowels, energy=signal.energy)
 
     async def on_session_end(self) -> None:
         self._synthesizer().on_mouth_end(self._clock())

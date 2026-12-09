@@ -170,14 +170,14 @@ _REPLY_PARAMETERS_SCHEMA: dict[str, Any] = {
             "enum": [emotion.value for emotion in Emotion],
             "description": (
                 "Planner 决定本句台词的情绪，结合消息和回复指引选择——值域是场景情绪或 neutral："
-                "这轮有明确的场景情绪就填对应的那一种，没有就填 neutral，不为凑表情硬安一个"
+                "情绪填这件事真实带给她的场景情绪，确实平静才填平静，不为凑表情硬安一个"
             ),
         },
         "intensity": {
             "type": "number",
             "minimum": 0.0,
             "maximum": 1.0,
-            "description": "Planner 决定本句情绪强度（0.0-1.0）",
+            "description": "Planner 决定本句情绪强度（0.0-1.0）：按这件事的真实烈度填写，不一律填同一个值",
         },
         "use_memory": {
             "type": "string",

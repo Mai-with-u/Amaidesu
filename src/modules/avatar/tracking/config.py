@@ -205,6 +205,23 @@ class TrackingConfig(BaseConfig):
         description="表情强度压缩的系数（下限 + 系数 = 满强度时的实际幅度）",
         json_schema_extra={"x-ui-advanced": True},
     )
+    tone_modulation: float = Field(
+        title="语气调制深度",
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description="说话时表情幅度随语气能量（从播放音频算的响度起伏位置）浮动：语气扬起处放足、"
+        "平淡处收敛，该值是平淡处压低幅度的最大比例（0.5 = 平淡处最低压到一半）；0 = 不调制，"
+        "系数平滑跟手，口型信号停了就放足",
+    )
+    speech_base_face: float = Field(
+        title="投入说话底脸幅度",
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description="说话期间叠加的非情绪底脸（眉微抬、眼略睁、嘴角略上）的幅度：0 = 关掉，1 = 全量"
+        "（眉约 0.15、眼约 0.12、嘴角约 0.15）",
+    )
     mood_enabled: bool = Field(
         title="是否启用心情",
         default=True,

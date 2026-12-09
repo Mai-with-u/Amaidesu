@@ -43,6 +43,8 @@ const GROUP_LAYOUT: ReadonlyArray<{ title: string; keys: readonly string[] }> = 
       'expression_tool_hold_ms',
       'intensity_floor',
       'intensity_gain',
+      'tone_modulation',
+      'speech_base_face',
     ],
   },
   { title: '心情', keys: ['mood_enabled', 'mood_half_life_ms', 'mood_gain'] },

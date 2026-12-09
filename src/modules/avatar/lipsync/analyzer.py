@@ -22,7 +22,8 @@ Warudo 等尚未移植的平台把信号翻译为本平台参数）。
 import asyncio
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from collections import deque
+from typing import TYPE_CHECKING, Any, Deque, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -36,6 +37,14 @@ _SILENCE_CLOSE_HOLD_SECONDS = 0.2
 # RMS → 音量的满刻度参考：典型 TTS 输出 RMS 在 0.03–0.1 量级，
 # 该值决定多大声算"满响度"（映射到 max_mouth_open）。
 _FULL_VOLUME_RMS = 0.083
+
+# 语气能量的本场动态范围窗口（按发射帧数计）：约 3 秒的最近音量做滑动 min/max
+# 归一化，让"再平的语气"也能按本场相对响度拉开差距。
+_TONE_WINDOW_FRAMES = 100
+# 窗口内音量起伏小于该值视为恒定响度，语气能量取中性值（不调制）。
+_TONE_FLAT_RANGE = 0.05
+# 语气能量的帧间平滑系数（EMA）：系数偏保守，抖动交给下游合成器再压。
+_TONE_ENERGY_SMOOTHING = 0.2
 
 if TYPE_CHECKING:
     import numpy as np
@@ -136,6 +145,8 @@ class MouthSignal(BaseModel):
         mouth_open: 嘴张开量（0.0–1.0 归一化）。
         vowels: 元音成分 A/I/U/E/O（0.0–1.0，键为元音字母）。
         volume: 音量（0.0–1.0 归一化）。
+        energy: 语气能量（0.0–1.0，按本场动态范围归一化的响度起伏；
+            恒定响度时取中性值 0.5）。
         utterance_id: 关联的发声实例 ID（会话开始时携带）。
     """
 
@@ -145,6 +156,7 @@ class MouthSignal(BaseModel):
         description="元音成分 A/I/U/E/O（0.0–1.0）",
     )
     volume: float = Field(default=0.0, ge=0.0, le=1.0, description="音量（0.0–1.0）")
+    energy: float = Field(default=0.5, ge=0.0, le=1.0, description="语气能量（0.0–1.0，恒定响度时为 0.5）")
     utterance_id: str = Field(default="", description="关联的发声实例 ID")
 
 
@@ -220,6 +232,9 @@ class LipSyncAnalyzer:
         self._last_emit_time = 0.0
         # 低音量持续起点（None = 当前不处于低音量）；用于静音闭嘴的持续判定
         self._low_volume_since: Optional[float] = None
+        # 语气能量：最近若干帧音量的滑动窗口（本场动态范围）与 EMA 平滑值
+        self._tone_volumes: Deque[float] = deque(maxlen=_TONE_WINDOW_FRAMES)
+        self._tone_energy = 0.5
 
         self.vowel_formants = {
             "A": [730, 1090],
@@ -267,6 +282,9 @@ class LipSyncAnalyzer:
             self._audio_buffer = bytearray()
         self.last_signal = MouthSignal(utterance_id=utterance_id)
         self._last_emit_time = 0.0
+        # 新一句从头积累本场动态范围，能量回中性
+        self._tone_volumes.clear()
+        self._tone_energy = 0.5
 
         self._analysis_task = asyncio.create_task(self._analysis_loop(utterance_id, previous))
         self._analysis_task.set_name(f"{self._logger_name}.analysis_loop")
@@ -372,13 +390,14 @@ class LipSyncAnalyzer:
     async def _analyze_and_dispatch(self) -> None:
         volume = 0.0
         vowel_values: Dict[str, float] = {}
+        has_audio = False
 
         if self.is_speaking:
             try:
                 # 可选重型依赖延迟加载：numpy 缺失时按零音量/零元音降级发射
                 import numpy as np
             except ImportError:
-                await self._emit(volume, vowel_values)
+                await self._emit(volume, vowel_values, has_audio=False)
                 return
 
             # 持锁仅作整数读取与字节切片复制，保证跨线程读写的缓冲区快照一致性
@@ -392,6 +411,7 @@ class LipSyncAnalyzer:
                     audio_bytes = b""
 
             if audio_bytes:
+                has_audio = True
                 audio_array = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32)
                 audio_array = audio_array / 32768.0
 
@@ -401,9 +421,9 @@ class LipSyncAnalyzer:
                 if volume > self._volume_threshold * 0.3:
                     vowel_values = self._detect_vowels(audio_array, sample_rate=sample_rate)
 
-        await self._emit(volume, vowel_values)
+        await self._emit(volume, vowel_values, has_audio)
 
-    async def _emit(self, volume: float, vowel_values: Dict[str, float]) -> None:
+    async def _emit(self, volume: float, vowel_values: Dict[str, float], has_audio: bool) -> None:
         """把本帧分析结果平滑成一帧 ``MouthSignal`` 并分发渲染器。"""
         now = time.time()
 
@@ -457,14 +477,35 @@ class LipSyncAnalyzer:
         if abs(smoothed_open - current.mouth_open) < self._min_mouth_delta:
             smoothed_open = current.mouth_open
 
+        # 缓冲还没攒够第一个分析窗口的帧不算本场动态范围（是会话起步的空帧，不是真安静）
+        energy = self._update_tone_energy(volume) if has_audio else self._tone_energy
+
         signal = MouthSignal(
             mouth_open=round(max(0.0, min(1.0, smoothed_open)), 4),
             vowels={k: round(max(0.0, min(1.0, v)), 4) for k, v in vowels.items()},
             volume=round(min(1.0, max(0.0, volume)), 4),
+            energy=round(energy, 4),
             utterance_id=self.current_utterance_id,
         )
         self.last_signal = signal
         await self._dispatch(signal)
+
+    def _update_tone_energy(self, volume: float) -> float:
+        """按本场动态范围把本帧音量归一成语气能量（0~1），并做 EMA 平滑。
+
+        最近若干帧音量的滑动 min/max 就是"本场"的响度范围：当前响度在范围内的
+        相对位置即能量，再平的语气也能拉开相对差距；窗口内几乎恒定响度时取
+        中性值 0.5（不调制），不恒 0 也不恒 1。
+        """
+        self._tone_volumes.append(volume)
+        low = min(self._tone_volumes)
+        high = max(self._tone_volumes)
+        if high - low < _TONE_FLAT_RANGE:
+            raw = 0.5
+        else:
+            raw = (volume - low) / (high - low)
+        self._tone_energy += (raw - self._tone_energy) * _TONE_ENERGY_SMOOTHING
+        return min(1.0, max(0.0, self._tone_energy))
 
     async def _dispatch(self, signal: MouthSignal) -> None:
         """分发信号给全部渲染器（单渲染器故障隔离）。"""

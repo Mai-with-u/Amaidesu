@@ -195,3 +195,89 @@ def test_style_markers_come_only_from_recipes_and_fade_with_them() -> None:
     peak = _run(synth, FRAME_MS, 1500)[-1]
     assert peak["marker_tears"] > 0.5 and peak["marker_blush"] == 0.0
     assert _run(synth, 1500, 6000)[-1]["marker_tears"] == 0.0  # 跟着表情一起落回
+
+
+def test_tone_energy_scales_expression_amplitude_with_smooth_coefficient() -> None:
+    """语气能量只缩表情幅度：平淡能量压到（1-深度）倍、扬起放足，系数平滑过渡不逐帧跳。"""
+    # 底脸关掉、静止嘴角归零：嘴角值只剩配方偏移，倍数关系可精确断言
+    calm = _quiet(rest_smile=0.0, speech_nods_enabled=False, speech_base_face=0.0)
+    lively = _quiet(rest_smile=0.0, speech_nods_enabled=False, speech_base_face=0.0)
+    for synth in (calm, lively):
+        synth.step(0)
+        synth.set_speaking(True)
+        synth.express("happy", 1.0, 0, key="u1")
+    smiles_calm, smiles_lively = [], []
+    t = 0
+    for i in range(1, 91):  # 3 秒：等表情包络与调制系数都落定
+        t = i * FRAME_MS
+        calm.on_mouth(0.3, t, energy=0.0)
+        lively.on_mouth(0.3, t, energy=1.0)
+        smiles_calm.append(smile(calm.step(t)))
+        smiles_lively.append(smile(lively.step(t)))
+    assert smiles_calm[-1] == pytest.approx(smiles_lively[-1] * 0.5, rel=0.05)  # 默认深度 0.5：平淡处压半
+    assert all(
+        b <= a + 1e-5 for a, b in zip(smiles_calm[20:], smiles_calm[21:], strict=False)
+    )  # 包络落定后系数平滑下行，不抖
+    drop = smiles_lively[-1] - smiles_calm[-1]
+    per_frame = [a - b for a, b in zip(smiles_calm[20:], smiles_calm[21:], strict=False)]
+    assert max(per_frame) <= 0.2 * drop  # 系数平滑：单帧最多走一小段，不一步压到底
+
+
+def test_stale_mouth_signal_releases_modulation_smoothly() -> None:
+    synth = _quiet(rest_smile=0.0, speech_nods_enabled=False, speech_base_face=0.0)
+    synth.step(0)
+    synth.set_speaking(True)
+    synth.express("happy", 1.0, 0, key="u1")
+    t = 0
+    for i in range(1, 91):
+        t = i * FRAME_MS
+        synth.on_mouth(0.3, t, energy=0.0)
+        synth.step(t)
+    settled = smile(synth.step(t))
+    frames = []
+    for i in range(91, 115):  # 口型信号停止：系数回 1（放足），表情沿既有曲线涨回
+        t = i * FRAME_MS
+        frames.append(smile(synth.step(t)))
+    assert all(b >= a - 1e-5 for a, b in zip(frames, frames[1:], strict=False))  # 平滑回升，不突变
+    assert frames[-1] == pytest.approx(settled * 2.0, rel=0.05)  # 回到不调制（深度 0.5 的镜像）
+
+
+def test_speaking_base_face_engages_without_touching_mouth_channels() -> None:
+    synth = _quiet(rest_smile=0.0, speech_nods_enabled=False)
+    synth.step(0)
+    synth.set_speaking(True)
+    frame: dict[str, float] = {}
+    for i in range(1, 20):
+        t = i * FRAME_MS
+        synth.on_mouth(0.0, t, energy=0.5)
+        frame = synth.step(t)
+    # 没有任何情绪（neutral 句）也有底脸：眉微抬、眼略睁、嘴角略上
+    assert frame["browOuterUpLeft"] > 0.03 and frame["browInnerUp"] > 0.02
+    assert frame["eyeWideLeft"] > 0.02 and smile(frame) > 0.03
+    assert frame["jawOpen"] == 0.0  # 嘴部通道只听口型分析器，底脸不碰
+
+    off = _quiet(rest_smile=0.0, speech_nods_enabled=False, speech_base_face=0.0)
+    off.step(0)
+    off.set_speaking(True)
+    for i in range(1, 20):
+        t = i * FRAME_MS
+        off.on_mouth(0.0, t, energy=0.5)
+        frame = off.step(t)
+    assert frame["browOuterUpLeft"] == 0.0 and smile(frame) == pytest.approx(0.0)  # 幅度 0 即关掉
+
+
+def test_zero_tone_modulation_disables_the_scaling() -> None:
+    def _settled(energy: float) -> float:
+        synth = _quiet(rest_smile=0.0, speech_nods_enabled=False, speech_base_face=0.0, tone_modulation=0.0)
+        synth.step(0)
+        synth.set_speaking(True)
+        synth.express("happy", 1.0, 0, key="u1")
+        frame: dict[str, float] = {}
+        for i in range(1, 91):
+            t = i * FRAME_MS
+            synth.on_mouth(0.3, t, energy=energy)
+            frame = synth.step(t)
+        return smile(frame)
+
+    # 深度 0 = 不调制：能量满格与零能量的表情幅度相同
+    assert _settled(1.0) == pytest.approx(_settled(0.0), rel=1e-6)
