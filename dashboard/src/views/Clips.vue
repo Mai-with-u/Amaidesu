@@ -208,6 +208,13 @@ const playerRef = ref<InstanceType<typeof ClipPreviewPlayer> | null>(null);
 /** 播放头位置（墙钟毫秒；整场/段级现转/产物都有映射） */
 const playheadMs = ref<number | null>(null);
 
+/** 循环区间 = 选中段的墙钟起止（微调切点时反复看这两点之间；无选中段不可用） */
+const playerLoopWallRange = computed(() => {
+  const segment = selectedSegment.value;
+  if (!segment) return null;
+  return { startMs: segment.start_ms, endMs: segment.end_ms };
+});
+
 function onPlayhead(wallMs: number): void {
   playheadMs.value = wallMs;
 }
@@ -941,6 +948,7 @@ onBeforeUnmount(() => {
                 :preview-converting="previewConverting"
                 :can-mark="!!preview"
                 :session-start-ms="selectedSession?.started_at_ms ?? 0"
+                :loop-wall-range="playerLoopWallRange"
                 @playhead="onPlayhead"
                 @ready="onPreviewReady"
                 @close="closePreview"

@@ -5,7 +5,8 @@
  * - 换源重建、起播定位（seekS）、自动停点（durationS）、播放位置回报（经
  *   wallStartMs 映射回墙钟，段级现转/产物同样有效）都在这里。
  * - 播放快捷键对齐剪辑软件惯例：空格暂停/续播，←/→ ±1 秒，Shift+←/→ ±5 秒；
- *   I 设入点、O 设出点（无选中段时新建一段，建段语义在页面侧）。
+ *   ,/. 逐帧步进（播放中先暂停）；[/] 倍速降/升档；L 段内循环（段级预览才
+ *   可用）；I 设入点、O 设出点（无选中段时新建一段，建段语义在页面侧）。
  *   输入框聚焦时不劫持按键。
  * - 转换等待显示已等秒数（每秒跳动），替代黑箱转圈。
  */
@@ -20,6 +21,8 @@ const props = defineProps<{
   canMark: boolean;
   /** 场次起点（位置读数用相对时刻） */
   sessionStartMs: number;
+  /** 循环区间（墙钟毫秒）：通常 = 选中段的起止，微调切点时反复看这两点之间 */
+  loopWallRange: { startMs: number; endMs: number } | null;
 }>();
 
 const emit = defineEmits<{
@@ -30,6 +33,11 @@ const emit = defineEmits<{
   (e: 'mark-end', wallMs: number): void;
 }>();
 
+/** 倍速档位（升序）；核对长段 2x 起步够用，微看细节回 0.5x */
+const RATES = [0.5, 1, 1.5, 2, 3, 4] as const;
+/** 逐帧步进一步 = 1/30 秒（浏览器无逐帧 API，按常见 30fps 源假设） */
+const FRAME_STEP_S = 1 / 30;
+
 // 播放器重建序号：换源才换 key 重建 <video>；同源（同 src）保持复用，播放
 // 位置由 watch 直接改 currentTime——同源时 loadedmetadata 不会再触发，重建
 // 反而让画面闪一下且重新拉流
@@ -37,9 +45,24 @@ const playerSeq = ref(0);
 const videoEl = ref<HTMLVideoElement | null>(null);
 /** 当前播放位置（墙钟毫秒）；读数与标记取位用 */
 const posWallMs = ref<number | null>(null);
+/** 倍速档位下标；换源重建后由 onLoadedMetadata 重新应用，核对连续过段保持速率 */
+const rateIndex = ref(RATES.indexOf(1));
+/** 循环开关：开时越过循环区间终点即回到起点继续 */
+const loopEnabled = ref(false);
 /** 转换已等待秒数（每秒跳动，给"还在工作"的信号） */
 const convertingElapsedS = ref(0);
 let elapsedTimer: ReturnType<typeof setInterval> | null = null;
+
+/** 循环区间换算为视频内时间（预览未开或换算基准缺失时不可用） */
+const loopRangeS = computed<{ startS: number; endS: number } | null>(() => {
+  const range = props.loopWallRange;
+  const current = props.preview;
+  if (!range || !current) return null;
+  return {
+    startS: Math.max(0, (range.startMs - current.wallStartMs) / 1000),
+    endS: (range.endMs - current.wallStartMs) / 1000,
+  };
+});
 
 watch(
   () => props.preview,
@@ -59,6 +82,19 @@ watch(
     }
   },
 );
+
+/** 倍速下标变动或换源重建后应用到视频元素 */
+watch([rateIndex, playerSeq], applyRate);
+
+function applyRate(): void {
+  const player = videoEl.value;
+  if (player) player.playbackRate = RATES[rateIndex.value];
+}
+
+function setRate(step: number): void {
+  const next = Math.min(RATES.length - 1, Math.max(0, rateIndex.value + step));
+  rateIndex.value = next;
+}
 
 watch(
   () => props.previewConverting,
@@ -104,6 +140,7 @@ function onLoadedMetadata(): void {
   const player = videoEl.value;
   const current = props.preview;
   if (player && current && current.seekS > 0) player.currentTime = current.seekS;
+  applyRate(); // 重建后的视频元素恢复当前倍速
   void player?.play().catch(() => undefined); // 自动播放可能被浏览器策略拦下，交给用户点播放
   emitPlayhead();
   emit('ready'); // 元数据可读 = 片段/整场已可播（段级现转在此收尾）
@@ -113,8 +150,12 @@ function onTimeUpdate(): void {
   const player = videoEl.value;
   const current = props.preview;
   if (!player || !current) return;
-  if (current.durationS !== null && player.currentTime > current.seekS + current.durationS) {
-    player.pause();
+  const range = loopRangeS.value;
+  const endS = current.durationS !== null ? current.seekS + current.durationS : null;
+  if (loopEnabled.value && range !== null && player.currentTime > range.endS) {
+    player.currentTime = range.startS; // 循环：越过区间终点回起点继续
+  } else if (endS !== null && player.currentTime > endS) {
+    player.pause(); // 自动停点：预览到内容跨度终点即停
   }
   emitPlayhead();
 }
@@ -140,6 +181,14 @@ function nudgeWall(deltaMs: number): void {
   if (wall !== null) seekToWall(wall + deltaMs);
 }
 
+/** 逐帧步进：播放中先暂停再步进（剪辑软件惯例），复用 ±1s 的回报路径 */
+function frameStep(step: number): void {
+  const player = videoEl.value;
+  if (player === null) return;
+  if (!player.paused) player.pause();
+  nudgeWall(step * FRAME_STEP_S * 1000);
+}
+
 /** 输入框聚焦时不劫持按键（标题/时间编辑中打字会被空格/方向键打断） */
 function typingTarget(event: KeyboardEvent): boolean {
   const target = event.target as HTMLElement | null;
@@ -158,6 +207,20 @@ function onKeydown(event: KeyboardEvent): void {
   } else if (event.key === 'ArrowRight') {
     event.preventDefault();
     nudgeWall(event.shiftKey ? 5000 : 1000);
+  } else if (event.key === ',') {
+    event.preventDefault();
+    frameStep(-1);
+  } else if (event.key === '.') {
+    event.preventDefault();
+    frameStep(1);
+  } else if (event.key === '[') {
+    event.preventDefault();
+    setRate(-1);
+  } else if (event.key === ']') {
+    event.preventDefault();
+    setRate(1);
+  } else if (event.key === 'l' || event.key === 'L') {
+    if (loopRangeS.value !== null) loopEnabled.value = !loopEnabled.value;
   } else if ((event.key === 'i' || event.key === 'I') && props.canMark) {
     const wall = currentWallMs();
     if (wall !== null) emit('mark-start', wall);
@@ -213,7 +276,33 @@ defineExpose({ seekToWall, currentWallMs, togglePlay });
     </div>
     <div v-if="preview" class="clip-player-marks">
       <span class="clip-player-pos">播放位置 {{ posLabel }}</span>
-      <span class="clip-player-marks-hint">空格暂停 · ←→ ±1s · I/O 标入出点</span>
+      <span class="clip-player-rate" role="group" aria-label="播放倍速">
+        <button
+          v-for="(rate, index) in RATES"
+          :key="rate"
+          class="clip-rate-btn"
+          :class="{ 'is-active': index === rateIndex }"
+          type="button"
+          :title="`${rate}x 倍速（[ / ] 降升档）`"
+          @click="rateIndex = index"
+        >
+          {{ rate }}x
+        </button>
+      </span>
+      <el-button
+        size="small"
+        :type="loopEnabled ? 'primary' : 'default'"
+        :disabled="loopRangeS === null"
+        :title="
+          loopRangeS !== null ? '循环选中段范围：到终点回起点（L）' : '选中一段后可循环该段范围'
+        "
+        @click="loopEnabled = !loopEnabled"
+      >
+        循环（L）
+      </el-button>
+      <span class="clip-player-marks-hint"
+        >空格暂停 · ←→ ±1s · ,. 逐帧 · [] 倍速 · L 循环 · I/O 标入出点</span
+      >
       <el-button size="small" :disabled="!canMark" @click="markStart">设为起点（I）</el-button>
       <el-button size="small" :disabled="!canMark" @click="markEnd">设为终点（O）</el-button>
     </div>
@@ -258,6 +347,7 @@ defineExpose({ seekToWall, currentWallMs, togglePlay });
 .clip-player-marks {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   padding-top: 8px;
 }
@@ -267,6 +357,33 @@ defineExpose({ seekToWall, currentWallMs, togglePlay });
   color: var(--el-text-color-secondary);
   font-variant-numeric: tabular-nums;
   min-width: 96px;
+}
+
+/* 倍速档位排：当前档高亮 */
+.clip-player-rate {
+  display: flex;
+  gap: 2px;
+}
+
+.clip-rate-btn {
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  cursor: pointer;
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.clip-rate-btn:hover {
+  background: var(--el-fill-color);
+  color: var(--el-text-color-primary);
+}
+
+.clip-rate-btn.is-active {
+  background: var(--el-color-primary);
+  color: #fff;
 }
 
 .clip-player-marks-hint {
