@@ -1638,3 +1638,92 @@ async def test_memory_correct_resolves_cross_branch_promise_when_bridge_attached
         if bridge is not None:
             await bridge.stop()
         await db.close()
+
+
+async def test_memory_correct_business_bounces_do_not_trip_registry(tmp_path: Path) -> None:
+    """streamer_memory_correct 业务打回与未知工具名均带 failure_kind='business'，多次打回不会熔断。"""
+    db = SQLiteDatabase(tmp_path / "bounce_health.db")
+    await db.initialize()
+    try:
+        ids = await _seed_prev_and_current_sessions(db)
+        provider = MemoryCorrectionToolProvider(
+            correction_repo=db.memory_corrections,
+            session_provider=lambda: ids["curr_session"],
+            brief_archive_ids_provider=lambda: (ids["line_id"],),
+            commitments_repo=db.commitments,
+            archive_repo=db.archive,
+            event_repo=db.events,
+            chat_repo=db.chat,
+        )
+        registry = ToolRegistry(failure_threshold=2)
+        registry.register_provider(provider)
+
+        # 连续 3 次证据校验失败（业务打回）：每次均为 business，不触发熔断
+        for _ in range(3):
+            res = await registry.invoke(
+                ToolInvocation(
+                    tool_name="streamer_memory_correct",
+                    arguments={
+                        "target": f"约#{ids['commitment_id']}",
+                        "verdict": "done",
+                        "summary": "河边木桥已经铺完",
+                        "evidence_kind": "game_receipt",
+                        "evidence_quote": "这句本场库里找不到",
+                    },
+                )
+            )
+            assert res.success is False
+            assert res.failure_kind == "business"
+
+        assert not registry.is_tripped("streamer_memory_correct")
+
+        # 未知工具名同样标记 failure_kind='business'
+        bad_tool = await provider.invoke(ToolInvocation(tool_name="streamer_not_mine", arguments={}))
+        assert bad_tool.success is False
+        assert bad_tool.failure_kind == "business"
+    finally:
+        await db.close()
+
+
+async def test_memory_correct_accepts_maigo_session_receipts_as_game_receipt(tmp_path: Path) -> None:
+    """本场经 MaiGO 工具发群/更新便条/贴留言板后的回执，可直接作为 game_receipt 逐字引文通过校验。"""
+    db = SQLiteDatabase(tmp_path / "maigo_receipt_verify.db")
+    await db.initialize()
+    bus = EventBus()
+    client = StubMaiGOClient()
+    bridge = MaiGOBridge(event_bus=bus, client=client, sse_enabled=False, retry_delays_ms=())
+    bridge.setup()
+    try:
+        ids = await _seed_prev_and_current_sessions(db)
+        curr_session = ids["curr_session"]
+        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=curr_session, kind=SESSION_KIND_LIVE))
+
+        sent = await bridge.post_to_group(content="营地东门已经封顶并把照片发进群啦")
+        assert sent["ok"] is True
+
+        provider = MemoryCorrectionToolProvider(
+            correction_repo=db.memory_corrections,
+            session_provider=lambda: curr_session,
+            brief_archive_ids_provider=lambda: (ids["line_id"],),
+            commitments_repo=db.commitments,
+            archive_repo=db.archive,
+            event_repo=db.events,
+            chat_repo=db.chat,
+            maigo_bridge=bridge,
+        )
+        res = await provider.invoke(
+            ToolInvocation(
+                tool_name="streamer_memory_correct",
+                arguments={
+                    "target": f"档#{ids['line_id']}",
+                    "verdict": "done",
+                    "summary": "营地东门封顶并已在群里发图告知",
+                    "evidence_kind": "game_receipt",
+                    "evidence_quote": "营地东门已经封顶并把照片发进群啦",
+                },
+            )
+        )
+        assert res.success, res.error_message
+    finally:
+        await bridge.stop()
+        await db.close()

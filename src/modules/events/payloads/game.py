@@ -84,6 +84,10 @@ class GamePayload(BasePayload):
             "undelivered=游戏侧停了却没交付结果，不算做完）"
         ),
     )
+    is_failure: bool = Field(
+        default=False,
+        description="是否属于失败或未完成的进展通报（如目标未做成时的 milestone），供副屏动态摘要跳过失败噪声",
+    )
     # 上报针对哪件委派：主播侧按任务号对上手头那件，上一件的迟到上报、交付后被叫醒的新任务都不会改写它
     delegation_ids: List[str] = Field(
         default_factory=list,

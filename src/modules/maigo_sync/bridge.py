@@ -616,6 +616,10 @@ class MaiGOBridge:
         """按游标从 MaiGO 增量拉取未送达的跨端实时信令（由 SSE 帧触发秒级拉取）。"""
         return await self._signals.pull_pending_signals()
 
+    def session_receipts(self) -> List[str]:
+        """返回本场通过 MaiGO 工具成功发群、更新便条或贴留言板的回执原文列表（只读副本）。"""
+        return self._signals.session_receipts()
+
     async def update_live_signal(
         self,
         signal_id: int,
@@ -764,6 +768,14 @@ class MaiGOBridge:
             return
         msg = (payload.message or "").strip()
         if not msg:
+            return
+        # 失败通报（如任务失败转发的 milestone 或 undelivered/escalation 报告）是内部报错/协调信息，不污染副屏游戏动态摘要。
+        if bool(getattr(payload, "is_failure", False)):
+            return
+        if (event_name == CoreEvents.GAME_REPORT or payload.event_type == "report") and payload.report_kind in (
+            "undelivered",
+            "escalation",
+        ):
             return
         is_milestone = event_name == CoreEvents.GAME_MILESTONE or payload.event_type == "milestone"
         self._signals._record_live_highlight(msg, game=payload.game, as_current=not is_milestone)

@@ -19,6 +19,7 @@ from src.modules.maigo_sync.sync_log import ReceivedItemLog
 logger = get_logger("MaiGOBridge")
 
 _MAX_LIVE_HIGHLIGHTS = 6
+_MAX_LIVE_RECEIPTS = 64
 _POST_COOLDOWN_MS = 60_000
 _POST_DEDUP_WINDOW_MS = 300_000
 _POST_PUNCT_RE = re.compile(r"[\s·•\-—_:：,，。！？!?()（）【】\[\]「」《》\"'、/]+")
@@ -301,6 +302,10 @@ class LiveSignalsCoordinator:
         }
         if media_id:
             resp["media_id"] = media_id
+        # 登记本场结单/更新回执，供场内更正 tools 按 game_receipt 核对逐字片段。
+        self._record_live_receipt(resp["message"])
+        if clean_res:
+            self._record_live_receipt(clean_res)
         return resp
 
     async def post_to_group(
@@ -377,6 +382,8 @@ class LiveSignalsCoordinator:
         }
         if media_id:
             out["media_id"] = media_id
+        # 保留含完整正文的发群回执，避免超 80 字的内容在逐字引文校验时被截断误拒。
+        self._record_live_receipt(f"已交给副屏在群里说出去{photo_clause}：{clean_text}")
         return out
 
     async def post_board_message(
@@ -436,6 +443,7 @@ class LiveSignalsCoordinator:
             return {"ok": False, "error": f"贴留言板留言给 MaiGO 失败：{_format_exc(exc)}"}
         if not isinstance(res, dict) or not res.get("ok"):
             return {"ok": False, "error": f"MaiGO 未确认留言写入：{res}"}
+        self._record_live_receipt(f"已贴到留言板并提及 {'、'.join(cleaned_targets)}：{clean_text}")
         return {
             "ok": True,
             "message_id": res.get("message_id"),
@@ -473,6 +481,18 @@ class LiveSignalsCoordinator:
             "recent_cross_branch": live_context or "最近半小时副屏没有新的重要动态。",
             "board_messages": [asdict(item) for item in board_entries],
         }
+
+    def session_receipts(self) -> List[str]:
+        """返回本场已成功发群、更新便条或贴留言板的回执原文列表（只读副本）。"""
+        return list(self._live.recent_receipts)
+
+    def _record_live_receipt(self, text: str) -> None:
+        clean = " ".join((text or "").split()).strip()[:600]
+        if not clean:
+            return
+        if clean not in self._live.recent_receipts:
+            self._live.recent_receipts.append(clean)
+            del self._live.recent_receipts[:-_MAX_LIVE_RECEIPTS]
 
     def _record_live_highlight(self, text: str, *, game: str = "", as_current: bool = False) -> None:
         clean = " ".join((text or "").split()).strip()[:160]

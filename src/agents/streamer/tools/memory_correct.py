@@ -559,7 +559,12 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
 
     def _bounce(self, tool_name: str, reason: str) -> ToolExecutionResult:
         self._logger.info(f"场内更正打回：{reason}")
-        return ToolExecutionResult(tool_name=tool_name, success=False, error_message=reason)
+        return ToolExecutionResult(
+            tool_name=tool_name,
+            success=False,
+            error_message=reason,
+            failure_kind="business",
+        )
 
     async def invoke(self, invocation: ToolInvocation) -> ToolExecutionResult:
         tool_name = invocation.tool_name
@@ -568,6 +573,7 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
                 tool_name=tool_name,
                 success=False,
                 error_message=f"MemoryCorrectionToolProvider 不处理工具 '{tool_name}'",
+                failure_kind="business",
             )
         try:
             return await self._correct(invocation)
@@ -840,6 +846,19 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
             candidates.extend(ev.message for ev in events if ev.message)
             candidates.extend(d.summary for d in delegations if d.summary)
             candidates.extend(d.instruction for d in delegations if d.instruction)
+        # 本场 MaiGO 发群、便条结单与留言板发送回执同样纳入 game_receipt 核对候选，避免依赖模型切换 self_seen。
+        if self._maigo_bridge is not None:
+            getter = getattr(self._maigo_bridge, "session_receipts", None)
+            if callable(getter):
+                try:
+                    receipts = getter()
+                except Exception as exc:  # noqa: BLE001 - 读本场跨端回执失败不阻断其余回执核对
+                    self._logger.debug(f"读本场 MaiGO 发送回执核对更正失败: {exc}", exc=exc)
+                else:
+                    for item in receipts or ():
+                        text = str(item or "").strip()
+                        if text:
+                            candidates.append(text)
         for text in candidates:
             verified = verbatim_quote(quote, text, _QUOTE_MAX_CHARS)
             if verified is not None:

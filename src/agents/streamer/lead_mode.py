@@ -256,6 +256,12 @@ class StreamerLeadModeMixin:
         except Exception as exc:  # noqa: BLE001 - 名单刷新失败不阻断主控切换
             self._logger.warning(f"刷新 maigo 跨端工具可见名单失败: {exc}", exc=True)
 
+    def _is_self_signal_requester(self, requester: str) -> bool:
+        """判断实时信令的发送方是否为主播本人（严格按角色名忽略大小写与首尾空白精确匹配，避免误伤名字前缀相近的观众）。"""
+        bot_name = str(getattr(getattr(self.typed_config, "persona", None), "bot_name", "") or "").strip()
+        cleaned = (requester or "").strip()
+        return bool(bot_name and cleaned and cleaned.casefold() == bot_name.casefold())
+
     async def _on_maigo_live_signal(self, sig: Any) -> bool:
         """将副屏 QQ 群的实时事项或群友轻想法按当前主控态精准送达前线（不破坏前缀缓存）。
 
@@ -273,6 +279,10 @@ class StreamerLeadModeMixin:
 
         # 群友轻想法：明确标为低权重顺口参考，不打断主线，也不要求调用 maigo_update_note 结单回传
         if kind == "idea":
+            # 主播本人发到群里的感想经由群消息回流为 idea 时直接吞掉并标记已消费，避免"自己提醒自己去玩"。
+            if self._is_self_signal_requester(requester):
+                self._logger.info(f"忽略本人发出的群友轻想法 #{sig_id} 并标记已消费: {content[:50]}")
+                return True
             who = f"群友{requester}" if requester else "群友"
             idea_text = f"{who}在群里随口提了个想法：{content}"
             if self._is_game_lead_active() and self._lead_coordinator is not None:

@@ -19,6 +19,7 @@ from src.modules.config.infra_schemas import InfraRootConfig
 from src.modules.dashboard.schemas.maigo_sync import MaigoBackfillResponse
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
+from src.modules.events.payloads.game import GamePayload
 from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload
 from src.modules.events.payloads.rundown import RundownChangedPayload
 from src.modules.events.payloads.tasks import TaskChangedPayload
@@ -2672,5 +2673,133 @@ async def test_heartbeat_hotplugs_group_topics_into_virtual_cards() -> None:
         assert hb_req2["consumed_seed_ids"] == [35]
         assert hb_req2["last_topic_id"] == 35
         assert -35 not in [c.id for c in bridge.virtual_cards()]
+    finally:
+        await bridge.stop()
+
+
+async def test_game_progress_skips_failure_milestone_and_undelivered_escalation_reports() -> None:
+    """失败转发的 milestone 与 undelivered/escalation 报告不写入副屏动态高亮也不触发即时心跳。"""
+    now_val = 1_942_000_000_000
+    bus = EventBus()
+    client = StubMaiGOClient()
+    bridge = MaiGOBridge(
+        event_bus=bus,
+        client=client,
+        heartbeat_interval_ms=60_000,
+        sse_enabled=False,
+        retry_delays_ms=(),
+        clock_ms=lambda: now_val,
+    )
+    bridge.setup()
+    try:
+        assert await bridge.ensure_checked_out(
+            LiveStartedPayload(live_session_id=91, kind=SESSION_KIND_LIVE, title="夜间探险", started_at_ms=now_val)
+        )
+        hb_before = len(client.heartbeats)
+
+        # 失败转发的 milestone 与非交付终态 report 一律跳过
+        await bus.emit(
+            CoreEvents.GAME_MILESTONE,
+            GamePayload(game="minecraft", event_type="milestone", message="采集橡木原木未完成", is_failure=True),
+            source="minecraft",
+        )
+        await bus.emit(
+            CoreEvents.GAME_REPORT,
+            GamePayload(
+                game="minecraft",
+                event_type="report",
+                report_kind="undelivered",
+                message="停手了但包里没见到铜锭",
+            ),
+            source="minecraft",
+        )
+        await bus.emit(
+            CoreEvents.GAME_REPORT,
+            GamePayload(
+                game="minecraft",
+                event_type="report",
+                report_kind="escalation",
+                message="背包已满需要主播决定扔哪格",
+            ),
+            source="minecraft",
+        )
+        await bus.wait_until_drained()
+        assert len(client.heartbeats) == hb_before
+
+        assert await bridge.flush_heartbeat() is True
+        act = client.heartbeats[-1][1]["live_activity"]
+        assert act["recent_highlights"] == []
+        assert act["current_activity"] == ""
+
+        # 正常的正面 milestone 与 delivery report 仍照常写入并推进 current_activity
+        now_val += 10_000
+        await bus.emit(
+            CoreEvents.GAME_MILESTONE,
+            GamePayload(game="minecraft", event_type="milestone", message="挖到 3 颗钻石"),
+            source="minecraft",
+        )
+        await bus.wait_until_drained()
+        now_val += 10_000
+        await bus.emit(
+            CoreEvents.GAME_REPORT,
+            GamePayload(
+                game="minecraft",
+                event_type="report",
+                report_kind="delivery",
+                message="铁矿已经放进熔炉箱",
+            ),
+            source="minecraft",
+        )
+        await bus.wait_until_drained()
+        act_ok = client.heartbeats[-1][1]["live_activity"]
+        assert act_ok["recent_highlights"] == ["挖到 3 颗钻石", "铁矿已经放进熔炉箱"]
+        assert act_ok["current_activity"] == "铁矿已经放进熔炉箱"
+    finally:
+        await bridge.stop()
+
+
+async def test_session_receipts_record_post_update_board_and_reset_on_new_checkout() -> None:
+    """post_to_group/update_live_signal/post_board_message 成功后写入本场回执，下次签出清空。"""
+    now_val = 1_943_000_000_000
+    bus = EventBus()
+    client = StubMaiGOClient()
+    bridge = MaiGOBridge(
+        event_bus=bus,
+        client=client,
+        heartbeat_interval_ms=60_000,
+        sse_enabled=False,
+        retry_delays_ms=(),
+        clock_ms=lambda: now_val,
+    )
+    bridge.setup()
+    try:
+        assert await bridge.ensure_checked_out(
+            LiveStartedPayload(live_session_id=92, kind=SESSION_KIND_LIVE, title="建筑直播", started_at_ms=now_val)
+        )
+        long_post = "今天准备把仓库东侧墙体全部翻修一遍，" + "测试补充文本" * 16 + "并且顺便留个尾巴关键字"
+        res_post = await bridge.post_to_group(content=long_post)
+        assert res_post["ok"] is True
+
+        res_note = await bridge.update_live_signal(12, status="done", result="合金锭已放进工坊箱")
+        assert res_note["ok"] is True
+
+        res_board = await bridge.post_board_message(content="今晚把东门墙修好了", targets=["maibot"])
+        assert res_board["ok"] is True
+
+        receipts = bridge.session_receipts()
+        joined = "\n".join(receipts)
+        assert "并且顺便留个尾巴关键字" in joined
+        assert "便条 #12 已更新为 done" in joined
+        assert "合金锭已放进工坊箱" in joined
+        assert "已贴到留言板并提及 maibot：今晚把东门墙修好了" in joined
+
+        # 结束本场并开始新场签出时，上一场的回执清空不串场
+        await bridge.stop()
+        assert await bridge.ensure_checked_out(
+            LiveStartedPayload(
+                live_session_id=93, kind=SESSION_KIND_LIVE, title="下一场", started_at_ms=now_val + 60_000
+            )
+        )
+        assert bridge.session_receipts() == []
     finally:
         await bridge.stop()

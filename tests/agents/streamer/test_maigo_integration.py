@@ -300,6 +300,64 @@ async def test_streamer_routes_group_idea_with_low_priority_source() -> None:
     assert captured[1][0] == "self_note" and "便条 #42" in captured[1][1]
 
 
+async def test_streamer_ignores_self_authored_idea_signal_and_consumes_it() -> None:
+    """本人发出回流成 kind=idea 的轻想法应直接忽略并返回 True 消费，前缀相似观众不受影响。"""
+    from src.agents.streamer.config import StreamerConfig
+    from src.agents.streamer.streamer_agent import StreamerAgent
+    from src.modules.maigo_sync import LiveSignalEntry
+    from src.modules.prompts import get_prompt_manager
+    from tests.modules.llm.fakes import FakeLLMManager
+
+    captured: List[tuple[str, str]] = []
+
+    class _FakeLead:
+        is_game_lead = True
+
+        async def send_suggestion(self, content: str, *, source: str = "streamer") -> Dict[str, Any]:
+            captured.append((source, content))
+            return {"accepted": True}
+
+    cfg = StreamerConfig()
+    cfg.persona.bot_name = "MaiMai"
+    agent = StreamerAgent(
+        config=cfg,
+        llm_manager=FakeLLMManager(),
+        prompt_manager=get_prompt_manager(),
+        lead_coordinator=_FakeLead(),  # type: ignore[arg-type]
+    )
+
+    # 本人昵称（含大小写与首尾空白变化）的 idea 吞掉且标为已消费，不投递给游戏前线也不落提醒队列
+    self_res = await agent._on_maigo_live_signal(
+        LiveSignalEntry(id=51, kind="idea", requester=" maimai ", content="等会去看看樱花林", reply_back=False)
+    )
+    assert self_res is True
+    assert captured == []
+    assert agent._drain_reminders() == ""
+
+    # 主播自身主控态下，本人的 idea 同样直接忽略并标记已消费，不落入提醒队列
+    streamer_only_agent = StreamerAgent(
+        config=cfg,
+        llm_manager=FakeLLMManager(),
+        prompt_manager=get_prompt_manager(),
+        lead_coordinator=None,
+    )
+    assert (
+        await streamer_only_agent._on_maigo_live_signal(
+            LiveSignalEntry(id=53, kind="idea", requester="MaiMai", content="晚点再去砍树", reply_back=False)
+        )
+        is True
+    )
+    assert streamer_only_agent._drain_reminders() == ""
+
+    # 名字以主播名开头但并非同一人的观众 idea 仍正常低权送达
+    other_res = await agent._on_maigo_live_signal(
+        LiveSignalEntry(id=52, kind="idea", requester="maimai粉", content="记得带火把下矿", reply_back=False)
+    )
+    assert other_res is True
+    assert len(captured) == 1
+    assert captured[0][0] == "group_idea" and "记得带火把下矿" in captured[0][1]
+
+
 async def test_streamer_routes_board_messages_to_lead_with_board_source() -> None:
     """验证 StreamerAgent 把留言板新留言整批渲染并按 board_message 来源送进主控建议通道。"""
     from src.agents.streamer.config import StreamerConfig

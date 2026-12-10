@@ -31,9 +31,9 @@ def decode_tool_call(call_id: str, name: str, raw: Any, *, strict: bool) -> Tool
     error = None
     try:
         arguments = (
-            json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+            json.loads(raw, strict=False, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
             if strict
-            else json.loads(raw or "{}")
+            else json.loads(raw or "{}", strict=False)
         )
         if strict and not isinstance(arguments, dict):
             raise ValueError("工具参数必须是完整 JSON 对象")

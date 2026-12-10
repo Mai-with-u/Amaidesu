@@ -111,6 +111,7 @@ class LiveRuntimeState:
         self.current_game: str = ""
         self.current_activity: str = ""
         self.recent_highlights: List[str] = []
+        self.recent_receipts: List[str] = []
         self.last_live_push_ms: int = 0
         self.last_heartbeat_ok_ms: int = 0
         self.active_utterance_ids: Set[str] = set()
@@ -314,6 +315,7 @@ class CheckoutCoordinator:
             self._photo_buffer.clear()
             self._live.current_activity = ""
             self._live.recent_highlights.clear()
+            self._live.recent_receipts.clear()
             self._live.last_live_push_ms = 0
             self._warn.last_error_text = ""
             self._live.last_heartbeat_ok_ms = 0

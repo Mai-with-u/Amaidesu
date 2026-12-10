@@ -120,7 +120,7 @@ class GoalTrackMixin:
             if failure_line:
                 # 没做成/只做一半当场发给主播：做成走委派交付上报，失败没有别的实时通道，
                 # 不发她要等下一个决策回合才知道（场 65 压机问题驻留 63 分钟的教训）
-                await self._emit_game_event("milestone", failure_line)
+                await self._emit_game_event("milestone", failure_line, is_failure=True)
             spar = spar_outcome_line(run)
             if spar is not None:
                 # 切磋中他打中她的不进挨打事件，主播只知道有人约切磋、不知道打得怎样：收手时把输赢告诉主播，

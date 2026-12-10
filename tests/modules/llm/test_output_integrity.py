@@ -92,3 +92,15 @@ def test_invalid_previous_arguments_are_sent_back_without_repair() -> None:
     messages = client._request_to_openai_messages(request)
     assert messages[0]["tool_calls"][0]["function"]["arguments"] == raw
     assert request.messages[0].tool_calls[0] == ToolCall(id="c", name="validate", arguments={}, raw_arguments=raw)
+
+
+async def test_strict_arguments_allow_raw_control_chars_in_string_values() -> None:
+    """严格模式放行 JSON 字符串内部未转义的换行/制表符，同时继续拦截损坏 JSON 与重复键。"""
+    client, sdk = make_openai_client()
+    raw = '{"design":{"note":"第一行\n第二行\t缩进"}}'
+    sdk.chat.completions.create.return_value = sdk_tool_reply(raw)
+    request = GenerateRequest(messages=[Message(role="user", parts=["设计"])], strict_tool_arguments=True)
+    with patch("src.modules.llm.clients.openai.arguments.repair_json", side_effect=AssertionError("不能自动修补设计")):
+        result = await client.generate(request, model="test-model")
+    assert result.tool_calls[0].arguments == {"design": {"note": "第一行\n第二行\t缩进"}}
+    assert result.tool_calls[0].arguments_error is None
