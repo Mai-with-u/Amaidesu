@@ -200,9 +200,17 @@ class MaicraftEventsCollector(BaseCollector):
     async def _teardown(self) -> None:
         """拆掉连接：下一轮 collect 会重新建立；游标保留，流没变就接着读。"""
         client = self._client
+        provider = self._provider
         self._client = None
         self._provider = None
-        if client is not None:
+        if provider is not None:
+            # 经 provider.close 拆连接：invoke 发现断连会让 provider 拉起后台恢复循环，
+            # 裸关 client 会把恢复循环连同它随后重连出的新连接漏在后台（每次断连周期泄漏一条无人持有的连接）
+            try:
+                await provider.close()
+            except Exception as exc:  # noqa: BLE001 - 关闭失败不阻断停机
+                self.logger.warning(f"关闭{self.stream_label}连接失败（忽略）: {exc}")
+        elif client is not None:
             await self._close_client(client)
 
     async def _close_client(self, client: Any) -> None:

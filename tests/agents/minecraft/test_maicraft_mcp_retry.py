@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Dict, List
 
 import pytest
@@ -42,8 +43,15 @@ def test_is_idempotent_maicraft_call_whitelist(
     assert is_idempotent_maicraft_call(tool_name, arguments) is expected
 
 
+async def _wait_until(predicate: Any, timeout_s: float = 2.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    while not predicate():
+        assert asyncio.get_running_loop().time() < deadline, "等待超时"
+        await asyncio.sleep(0.005)
+
+
 async def test_maicraft_provider_retries_readonly_on_session_terminated_but_never_replays_writes() -> None:
-    """MaicraftMcpProvider：只读查询遇 Session terminated 无感重连重试 1 次成功；execute 与 goal(cancel) 绝不重放。"""
+    """只读查询遇 Session terminated 无感重连重试 1 次成功；写操作绝不重放，通道就地降级并由后台恢复循环自愈重连。"""
     # 可选重型依赖 mcp 仅在模拟会话终止协议异常时延迟加载
     from mcp.shared.exceptions import McpError
     from mcp.types import ErrorData
@@ -96,6 +104,8 @@ async def test_maicraft_provider_retries_readonly_on_session_terminated_but_neve
         server_name="maicraft",
         provider="maicraft",
         goal_lookup=_dummy_goal_lookup,
+        recover_base_delay_ms=1,
+        recover_cap_delay_ms=1,
     )
     assert await provider.setup() == 4
     assert sessions == [1]
@@ -116,7 +126,7 @@ async def test_maicraft_provider_retries_readonly_on_session_terminated_but_neve
     assert get_res.structured_content["data"] == {"tool": "goal", "session": 3}
     assert sessions == [1, 2, 3]
 
-    # 3. 写操作 execute 遇 Session terminated：绝不自动重放，直接失败并标记断连
+    # 3. 写操作 execute 遇 Session terminated：绝不自动重放，就地降级转入后台恢复循环
     fail_first_for_session[3] = True
     exec_calls_before = len([c for c in call_log if c[1] == "execute"])
     exec_res = await provider.invoke(
@@ -124,12 +134,14 @@ async def test_maicraft_provider_retries_readonly_on_session_terminated_but_neve
     )
     assert exec_res.success is False
     assert client.connected is False
-    assert len([c for c in call_log if c[1] == "execute"]) == exec_calls_before + 1
-    assert sessions == [1, 2, 3]
-
-    # 重连回 session 4，再验证 goal(cancel) 遇 Session terminated 同样绝不重放
-    assert await client.connect() is True
+    assert provider.recovering
+    await _wait_until(lambda: not provider.recovering and client.connected)
+    # 恢复循环重连出 session 4 并换血补注册：execute 全程只调用过 1 次，绝无重放
     assert sessions == [1, 2, 3, 4]
+    assert len([c for c in call_log if c[1] == "execute"]) == exec_calls_before + 1
+    assert len(provider.list_tools()) == 4
+
+    # 4. goal(cancel) 遇 Session terminated 同样绝不重放，通道同样降级自愈重连
     fail_first_for_session[4] = True
     cancel_calls_before = len([c for c in call_log if c[1] == "goal" and c[2].get("operation") == "cancel"])
     cancel_res = await provider.invoke(
@@ -138,5 +150,7 @@ async def test_maicraft_provider_retries_readonly_on_session_terminated_but_neve
     assert cancel_res.success is False
     assert client.connected is False
     assert len([c for c in call_log if c[1] == "goal" and c[2].get("operation") == "cancel"]) == cancel_calls_before + 1
-    assert sessions == [1, 2, 3, 4]
+    await _wait_until(lambda: not provider.recovering and client.connected)
+    assert sessions == [1, 2, 3, 4, 5]
+    assert len([c for c in call_log if c[1] == "goal" and c[2].get("operation") == "cancel"]) == cancel_calls_before + 1
     await provider.close()

@@ -12,6 +12,7 @@ from src.modules.events.event_bus import EventBus
 from src.modules.events.payloads.tool_result import ToolResultPayload
 from src.modules.mcp.client import McpClient
 from src.modules.mcp.provider import McpToolProvider
+from src.modules.mcp.requests import McpRequestTimeout
 from src.modules.tools import ToolInvocation, ToolRegistry, ToolSpec
 from tests.modules.mcp.fakes import (
     AnyConfig,
@@ -277,7 +278,8 @@ async def test_business_rejections_keep_tool_available_and_emit_errors(as_except
         await bus.cleanup()
 
 
-async def test_transport_failures_still_trip_the_tool() -> None:
+async def test_transport_failures_degrade_and_remove_tool_from_registry() -> None:
+    """传输故障：invoke 出口就地降级——工具从注册表摘除并转入后台恢复循环，由恢复链路替代旧熔断路径。"""
     client = McpClient(
         name="reference",
         config=AnyConfig(),
@@ -292,11 +294,13 @@ async def test_transport_failures_still_trip_the_tool() -> None:
     provider.mark_connected()  # 连接态语义：登记的 specs 只有在已连接态才对外可见
     registry = ToolRegistry(failure_threshold=3)
     registry.register_provider(provider)
-    for _ in range(3):
-        assert await client.connect() is True  # 每次恢复连接后仍传输故障，避免混入重连实现
-        result = await registry.invoke(ToolInvocation(tool_name="reference_read"))
-        assert not result.success and not client.connected
-    assert registry.is_tripped("reference_read")
+    provider.on_connection_changed = lambda _connected: registry.refresh_provider_tools(provider)  # 绑定侧接线
+    assert await client.connect() is True
+    result = await registry.invoke(ToolInvocation(tool_name="reference_read"))
+    assert not result.success and not client.connected
+    assert not any(t.full_name == "reference_read" for t in registry.list_tools())  # 降级摘工具
+    assert provider.recovering  # 后台恢复循环接管重试，失败不必累计到熔断
+    await provider.close()
 
 
 async def _wait_until(predicate: Any, timeout_s: float = 2.0) -> None:
@@ -404,3 +408,55 @@ async def test_mark_disconnected_with_specs_keeps_recovery_idle() -> None:
     await asyncio.sleep(0.02)
     assert not prov.recovering
     await prov.close()
+
+
+# 调用时发现断连：invoke 出口就地降级（防"标志门 + 惰性重连"死锁）
+
+
+class TimeoutFakeClient(FakeMcpClient):
+    """call_tool 模拟请求超时：与 client._request 超时路径一致——先置断连再抛 McpRequestTimeout。"""
+
+    async def call_tool(self, tool_name: str, arguments: Dict[str, Any], *, idempotent: bool = False) -> Any:
+        del idempotent
+        self.set_connected(False)
+        raise McpRequestTimeout(request_id="r1", operation="tools/call", timeout_ms=1000, elapsed_ms=1001)
+
+
+async def test_invoke_degrades_when_transport_dies_mid_call() -> None:
+    """调用走完发现 client 已断连：就地摘工具、通知绑定侧并转入后台恢复循环；恢复成功回调 True。"""
+    client, prov = _provider(recover_base_delay_ms=1, recover_cap_delay_ms=1)
+    client.set_tools([FakeTool("perceive", "观察")])
+    await prov.setup()
+    fired: List[bool] = []
+    prov.on_connection_changed = fired.append
+
+    client.set_connected(False)  # 传输层静默死亡：call_tool 返回 None
+    result = await prov.invoke(ToolInvocation(tool_name="serverA_perceive"))
+    assert result.success is False and "失败" in result.error_message  # 返回形状不变，降级是副作用
+    assert fired == [False] and prov.list_tools() == [] and prov.recovering
+
+    await prov.invoke(ToolInvocation(tool_name="serverA_perceive"))  # specs 已空：早退，不重复触发回调
+    assert fired == [False]
+
+    # 端口恢复：后台循环沿既有链路换血并通知绑定侧
+    client.set_connected(True)
+    client.set_tools([FakeTool("read_group", "读群")])
+    await _wait_until(lambda: not prov.recovering)
+    assert fired == [False, True] and [s.full_name for s in prov.list_tools()] == ["serverA_read_group"]
+    await prov.close()
+
+
+async def test_invoke_timeout_degrades_when_client_marks_disconnected() -> None:
+    """超时路径：_request 已把 client 置断连，invoke 出口同样就地降级，否则同型死锁。"""
+    client = TimeoutFakeClient(name="serverA", config=AnyConfig())
+    prov = McpToolProvider(client=client, server_name="serverA", recover_base_delay_ms=1, recover_cap_delay_ms=1)
+    client.set_tools([FakeTool("perceive", "观察")])
+    await prov.setup()
+    fired: List[bool] = []
+    prov.on_connection_changed = fired.append
+
+    result = await prov.invoke(ToolInvocation(tool_name="serverA_perceive"))
+    error = result.structured_content["error"]
+    assert result.success is False and error["code"] == "mcp_request_timeout" and error["outcome_known"] is False
+    assert fired == [False] and prov.list_tools() == [] and prov.recovering
+    await prov.close()  # 收尾取消后台恢复循环，不留活任务

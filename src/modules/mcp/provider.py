@@ -195,6 +195,7 @@ class McpToolProvider(ConnectionToolProvider):
                 result = await self._client.call_tool(spec.name, args)
         except McpRequestTimeout as exc:
             # 没有回执不能宣称远端未执行；把不确定性完整交给调用者，通道不代替它重试动作。
+            self._degrade_if_disconnected()
             return ToolExecutionResult(
                 tool_name=full_name,
                 success=False,
@@ -224,7 +225,26 @@ class McpToolProvider(ConnectionToolProvider):
                 duration_ms=duration_ms,
             )
         duration_ms = int(time.time() * 1000) - started_ms
+        self._degrade_if_disconnected()
         return mapper.to_result(result, tool_name=full_name, duration_ms=duration_ms)
+
+    def _degrade_if_disconnected(self) -> None:
+        """调用走完后发现 client 自认断连：就地降级，走与启动期降级同一条恢复出口。
+
+        传输层死亡与请求超时都会把 client 置为断连态；此后若无人再发起调用，
+        惰性重连永远不会被触发（空闲期调用方以 connected 标志为门，标志不会
+        自己翻回）。这里把"发现断连"就地转为降级：清空 specs 缓存、经
+        mark_disconnected 触发绑定侧摘工具，并拉起后台恢复循环（specs 已空时
+        mark_disconnected 自动 start_recovery），端口恢复后沿既有链路换血并
+        通知绑定侧。跃迁门：仅 provider 仍自认在线时动作，重复失败不重复触发。
+        """
+        if self._client.connected or not self._connected:
+            return
+        # 必须先清 specs 再 mark_disconnected：specs 非空时 mark_disconnected 不拉起恢复循环
+        self._specs = []
+        self.last_error = "连接已断开（调用时发现）"
+        logger.warning(f"MCP Provider '{self.server_name}' 调用时发现连接已断开，降级登记（0 工具）并转入后台恢复循环")
+        self.mark_disconnected()
 
     def start_recovery(
         self,

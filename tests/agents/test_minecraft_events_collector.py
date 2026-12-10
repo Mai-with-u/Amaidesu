@@ -102,3 +102,17 @@ async def test_read_failure_keeps_the_cursor_so_events_are_not_lost() -> None:
     assert collector._cursor == 4, "读失败游标不动"
     await collector._teardown()
     assert client.closed and collector._client is None, "拆连接后下一轮重新建立，游标保留"
+
+
+async def test_teardown_cancels_provider_recovery_loop_and_closes_client() -> None:
+    """provider 已拉起后台恢复循环时，_teardown 必须经 provider.close 拆连接：
+    取消恢复循环并关闭底层 client，否则恢复循环连同它重连出的新连接漏在后台。"""
+    collector, client = await _collector(_FakeEventBus())
+    provider = collector._provider
+    assert provider is not None
+    client.connected = False  # 模拟传输层死亡：invoke 出口发现断连后 provider 就地降级
+    await collector._read({"wait_ms": 0})
+    assert provider.recovering, "调用时发现断连已转入后台恢复循环"
+
+    await collector._teardown()
+    assert not provider.recovering and client.closed and collector._client is None and collector._provider is None
