@@ -90,3 +90,44 @@ async def test_push_failure_is_swallowed():
     await wait_until(lambda: ws.broadcast_stream.await_count == 1, what="推送失败被吞掉后循环继续")
     ws.broadcast_stream.assert_awaited_once()
     await hub.stop()
+
+
+async def test_end_flushes_deltas_first_then_end_frame():
+    """结束标记先把此前的增量整批推完，再单独推结束帧（顺序契约）。"""
+    hub, ws = _make_hub(flush_interval_ms=20)
+    hub.on_thinking_delta(**_delta(seq=1, text="想"))
+    hub.on_thinking_delta(**_delta(seq=2, text="了"))
+    hub.on_thinking_end(round_id="round_1", phase="planner", step=1)
+
+    await wait_until(lambda: ws.broadcast_stream.await_count == 2, what="增量批与结束帧先后推送")
+
+    calls = ws.broadcast_stream.await_args_list
+    assert [call.args[0] for call in calls] == ["thinking.delta", "thinking.end"]
+    assert [d["text_delta"] for d in calls[0].args[1]["deltas"]] == ["想", "了"]
+    assert calls[1].args[1] == {"round_id": "round_1", "phase": "planner", "step": 1}
+    await hub.stop()
+
+
+async def test_end_alone_starts_flush_loop():
+    """结束标记自身能拉起 flush 循环（可能没有后续增量）。"""
+    hub, ws = _make_hub(flush_interval_ms=20)
+    hub.on_thinking_end(round_id="round_1", phase="replyer", step=1)
+
+    # end 前没有积累增量：不推空 delta 帧，只单独推 end 帧
+    await wait_until(lambda: ws.broadcast_stream.await_count == 1, what="end 独立拉起的推送")
+    stream_type, data = ws.broadcast_stream.await_args.args
+    assert stream_type == "thinking.end"
+    assert data == {"round_id": "round_1", "phase": "replyer", "step": 1}
+    await hub.stop()
+
+
+async def test_end_dropped_before_ws_attached():
+    """ws 未绑定（attach_ws 前）时结束标记与增量同语义：缓冲照常、推送跳过、缓冲清空。"""
+    ws = MagicMock()
+    ws.broadcast_stream = AsyncMock(return_value=1)
+    hub = StreamPreviewHub(None, flush_interval_ms=20)
+    hub.on_thinking_end(round_id="round_1", phase="planner", step=1)
+    await wait_until(lambda: hub._flush_task is None or hub._flush_task.done(), what="flush 循环空跑退出")
+    ws.broadcast_stream.assert_not_awaited()
+    assert not hub._buffer
+    await hub.stop()

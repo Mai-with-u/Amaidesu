@@ -614,12 +614,15 @@ class WaitingMixin:
         return result
 
     def _build_thinking_callback(self, round_id: str, step: int, seq_box: List[int]) -> Any:
-        """构造 LLM 层增量回调（duck-typed sink），只转发 reasoning 增量。"""
+        """构造 LLM 层增量回调（duck-typed sink），转发 reasoning 增量与流结束信号。"""
         sink = self._thinking_sink
         if sink is None:
             return None
 
         def _on_delta(kind: str, text_delta: str) -> None:
+            if kind == "stream_end":
+                sink.on_thinking_end(round_id=round_id, phase="minecraft", step=step)
+                return
             if kind != "reasoning" or not text_delta:
                 return
             seq_box[0] += 1

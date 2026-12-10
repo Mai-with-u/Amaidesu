@@ -4,7 +4,7 @@
 不产生 import 依赖）。delta 在 flush 窗口内合帧为单条 WS 流消息批量推送，
 窗口语义：
 
-- 同步 ``on_thinking_delta`` 只做缓冲 append（Agent 决策循环内调用，禁止慢操作）
+- 同步 ``on_thinking_delta`` / ``on_thinking_end`` 只做缓冲 append（Agent 决策循环内调用，禁止慢操作）
 - 惰性 flush 循环：首批 delta 到达时创建，空闲时自动退出，下批再启
 - 推送失败仅记 debug（best-effort 契约：不重试、不持久化、断线丢尾部）
 """
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 logger = get_logger("StreamPreviewHub")
 
 THINKING_STREAM_TYPE = "thinking.delta"
+THINKING_END_STREAM_TYPE = "thinking.end"
 
 
 class StreamPreviewHub:
@@ -57,6 +58,7 @@ class StreamPreviewHub:
             return
         self._buffer.append(
             {
+                "entry_kind": "delta",
                 "round_id": round_id,
                 "phase": phase,
                 "step": step,
@@ -64,6 +66,16 @@ class StreamPreviewHub:
                 "text_delta": text_delta,
             }
         )
+        self._ensure_flush_task()
+
+    def on_thinking_end(self, *, round_id: str, phase: str, step: int) -> None:
+        """缓冲一条流结束标记（同步；仅 append + 惰性启 flush，无 IO）。
+
+        flush 时先把此前积累的增量批推完，再单独推一条结束帧——前端先收全
+        文本再翻"已结束"状态。end 自身也能拉起 flush 循环（可能没有后续增量）。"""
+        if self._stopped:
+            return
+        self._buffer.append({"entry_kind": "end", "round_id": round_id, "phase": phase, "step": step})
         self._ensure_flush_task()
 
     async def stop(self) -> None:
@@ -91,7 +103,7 @@ class StreamPreviewHub:
         self._flush_task = loop.create_task(self._flush_loop())
 
     async def _flush_loop(self) -> None:
-        """合帧推送循环：窗口内有增量则批量推一条流消息，空闲即退出。"""
+        """合帧推送循环：窗口内增量批量推一条流消息，结束标记按序单独推，空闲即退出。"""
         try:
             while not self._stopped:
                 await asyncio.sleep(self._flush_interval_s)
@@ -102,11 +114,28 @@ class StreamPreviewHub:
                     batch.append(self._buffer.popleft())
                 if self._ws is None:
                     continue
-                try:
-                    await self._ws.broadcast_stream(THINKING_STREAM_TYPE, {"deltas": batch})
-                except Exception as exc:
-                    logger.debug(f"思考流推送失败（已忽略）: {exc}")
+                # 按 buffer 顺序切分：结束标记前的增量先整批推完，再单独推结束帧，
+                # 保证前端先收全文本再收到"已结束"
+                pending_deltas: List[Dict[str, Any]] = []
+                for entry in batch:
+                    if entry["entry_kind"] == "delta":
+                        pending_deltas.append(entry)
+                        continue
+                    if pending_deltas:
+                        await self._push(THINKING_STREAM_TYPE, {"deltas": pending_deltas})
+                        pending_deltas = []
+                    end_payload = {key: entry[key] for key in ("round_id", "phase", "step")}
+                    await self._push(THINKING_END_STREAM_TYPE, end_payload)
+                if pending_deltas:
+                    await self._push(THINKING_STREAM_TYPE, {"deltas": pending_deltas})
         except asyncio.CancelledError:
             raise
         finally:
             self._flush_task = None
+
+    async def _push(self, stream_type: str, payload: Dict[str, Any]) -> None:
+        """单条流消息推送（best-effort：失败仅记 debug，不重试）。"""
+        try:
+            await self._ws.broadcast_stream(stream_type, payload)
+        except Exception as exc:
+            logger.debug(f"思考流推送失败（已忽略）: {exc}")

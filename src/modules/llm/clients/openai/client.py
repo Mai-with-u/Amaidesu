@@ -811,6 +811,10 @@ class OpenAIClient(BaseLLMClient):
             raise self._translate_sdk_error(e) from e
         finally:
             if stream is not None:
+                # 流结束收尾信号：流真正建立后无论正常收完还是中途异常都通知一次，
+                # 调用方据此判定本条流的增量已到尾（前端据此结束"接收中"状态）。
+                # 建流即失败时不发——尚未回调过任何增量，调用方没有进行中的段。
+                on_delta("stream_end", "")
                 try:
                     await stream.aclose()
                 except _STREAM_CLOSE_ERRORS as e:

@@ -19,9 +19,13 @@ from src.modules.tools.models import ToolInvocation
 class _RecordingSink:
     def __init__(self) -> None:
         self.calls: List[Dict[str, Any]] = []
+        self.end_calls: List[Dict[str, Any]] = []
 
     def on_thinking_delta(self, *, round_id: str, phase: str, step: int, seq: int, text_delta: str) -> None:
         self.calls.append({"round_id": round_id, "phase": phase, "step": step, "seq": seq, "text_delta": text_delta})
+
+    def on_thinking_end(self, *, round_id: str, phase: str, step: int) -> None:
+        self.end_calls.append({"round_id": round_id, "phase": phase, "step": step})
 
 
 def test_context_forwards_reasoning_only_with_increasing_seq():
@@ -40,6 +44,32 @@ def test_context_forwards_reasoning_only_with_increasing_seq():
         ("replyer", 1, 3, "回复器思考"),
     ]
     assert {c["round_id"] for c in sink.calls} == {"round_1"}
+
+
+def test_context_translates_stream_end_to_sink_end():
+    """stream_end 收尾信号翻译为 sink.on_thinking_end，参数取闭包的 phase/step。"""
+    sink = _RecordingSink()
+    ctx = ThinkingStreamContext(sink, round_id="round_1")
+    ctx.callback_for("planner", 2)("reasoning", "想")
+    ctx.callback_for("planner", 2)("stream_end", "")
+
+    assert sink.end_calls == [{"round_id": "round_1", "phase": "planner", "step": 2}]
+    # 结束信号不占 seq、不产生增量条目
+    assert len(sink.calls) == 1
+
+
+def test_context_stream_end_per_retry_attempt():
+    """重试语义：失败收尾 → 再想 → 再次收尾，两段流各发一次 end，增量连续追加。"""
+    sink = _RecordingSink()
+    ctx = ThinkingStreamContext(sink, round_id="round_1")
+    cb = ctx.callback_for("replyer", 1)
+    cb("reasoning", "第一次")
+    cb("stream_end", "")
+    cb("reasoning", "第二次")
+    cb("stream_end", "")
+
+    assert [c["text_delta"] for c in sink.calls] == ["第一次", "第二次"]
+    assert len(sink.end_calls) == 2
 
 
 # Planner：thinking 透传到 generate

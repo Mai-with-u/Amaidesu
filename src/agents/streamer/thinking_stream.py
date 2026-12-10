@@ -11,7 +11,11 @@ dashboard 侧 hub 合帧后经 WebSocket 直推控制台。与事件通道（可
 from typing import Callable, Protocol
 
 OnDelta = Callable[[str, str], None]
-"""LLM 层增量回调形态：(kind, text_delta)，kind ∈ {"reasoning", "content"}。"""
+"""LLM 层增量回调形态：(kind, text_delta)，kind ∈ {"reasoning", "content", "stream_end"}。
+
+"stream_end" 是流结束收尾信号（零长度文本）：流式传输建立后无论正常收完还是
+中途异常都发一次；LLM 失败重试时每条尝试流各发一次（一段思考可多次出现）。
+"""
 
 
 class ThinkingStreamSink(Protocol):
@@ -24,6 +28,10 @@ class ThinkingStreamSink(Protocol):
     """
 
     def on_thinking_delta(self, *, round_id: str, phase: str, step: int, seq: int, text_delta: str) -> None: ...
+
+    def on_thinking_end(self, *, round_id: str, phase: str, step: int) -> None:
+        """标记一段思考流接收结束（(round_id, phase, step) 标识的段）。"""
+        ...
 
 
 class ThinkingStreamContext:
@@ -46,6 +54,9 @@ class ThinkingStreamContext:
         """构造指定阶段/步骤的 LLM 层增量回调。"""
 
         def _on_delta(kind: str, text_delta: str) -> None:
+            if kind == "stream_end":
+                self._sink.on_thinking_end(round_id=self._round_id, phase=phase, step=step)
+                return
             if kind != "reasoning" or not text_delta:
                 return
             self._seq += 1

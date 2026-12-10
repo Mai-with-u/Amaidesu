@@ -188,7 +188,13 @@ async def test_streaming_emits_deltas_and_assembles_text() -> None:
 
     assert (result.content, result.reasoning_content) == ("你好", "想一想二")
     assert result.usage == Usage(prompt_tokens=7, completion_tokens=3, total_tokens=10)
-    assert received == [("reasoning", "想一"), ("reasoning", "想二"), ("content", "你"), ("content", "好")]
+    assert received == [
+        ("reasoning", "想一"),
+        ("reasoning", "想二"),
+        ("content", "你"),
+        ("content", "好"),
+        ("stream_end", ""),
+    ]
 
 
 async def test_streaming_accumulates_tool_call_fragments_without_emitting_them() -> None:
@@ -207,8 +213,41 @@ async def test_streaming_accumulates_tool_call_fragments_without_emitting_them()
         _request("hello"), model="test-model", on_delta=lambda kind, text: received.append((kind, text))
     )
 
-    assert received == [("reasoning", "决定回应")]
+    assert received == [("reasoning", "决定回应"), ("stream_end", "")]
     assert result.tool_calls == [ToolCall(id="call_1", name="reply", arguments={"speech": "大家好"})]
+
+
+async def test_streaming_mid_stream_error_still_emits_stream_end() -> None:
+    """流中途异常（服务端拒绝）：finally 保证仍发出一次 stream_end 收尾信号。"""
+    client, sdk = make_openai_client()
+
+    class _StreamFailsMidway(FakeStream):
+        async def __anext__(self):
+            if self._chunks:
+                return self._chunks.pop(0)
+            raise _status_error(500)
+
+    sdk.chat.completions.create.return_value = _StreamFailsMidway([chunk(reasoning="想")])
+    received = []
+    with pytest.raises(RetryableError):
+        await client.generate(
+            _request("hello"), model="test-model", on_delta=lambda kind, text: received.append((kind, text))
+        )
+
+    assert received == [("reasoning", "想"), ("stream_end", "")]
+
+
+async def test_non_streaming_path_emits_no_stream_end() -> None:
+    """非流式路径（supports_streaming=false）：全程无增量也无 stream_end——前端本就没有进行中的段。"""
+    client, sdk = make_openai_client({"supports_streaming": False})
+    sdk.chat.completions.create.return_value = sdk_reply(content="整段回复")
+    received = []
+    result = await client.generate(
+        _request("hello"), model="test-model", on_delta=lambda kind, text: received.append((kind, text))
+    )
+
+    assert result.content == "整段回复"
+    assert received == []
 
 
 async def test_streaming_connection_error_falls_back_to_non_streaming() -> None:
