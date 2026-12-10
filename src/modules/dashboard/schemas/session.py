@@ -34,6 +34,21 @@ class SessionItem(BaseModel):
     settled_at_ms: Optional[int] = Field(default=None, description="整理完成时刻（Unix 毫秒）；NULL=尚未整理完成")
     settle_attempts: int = Field(default=0, description="自动重新整理已尝试的次数")
     reviewed_at_ms: Optional[int] = Field(default=None, description="运营者标已审的时刻（Unix 毫秒）；NULL=尚未标已审")
+    speech_count: Optional[int] = Field(
+        default=None,
+        description="本场主播发言条数（live_chat 中 sender_role='assistant' 行计数；仅进行中场次条目回填，其余为 null）",
+    )
+    danmaku_count: Optional[int] = Field(
+        default=None,
+        description="本场观众弹幕条数（live_chat 中 danmaku 行计数，排除 simulated=1 的模拟注入；仅进行中场次条目回填，其余为 null）",
+    )
+    gift_cny: Optional[float] = Field(
+        default=None,
+        description=(
+            "本场付费礼物折算人民币合计（元；gifts 按 to_cny 折算、super_chats 同口径并入；"
+            "无可折算付费为 null，与 0 元区分；仅进行中场次条目回填，其余为 null）"
+        ),
+    )
 
 
 class SessionListResponse(BaseModel):

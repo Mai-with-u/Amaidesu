@@ -7,9 +7,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, List, Optional
 
-from src.modules.dashboard.schemas.session import SessionRecordCounts
+from src.modules.dashboard.schemas.session import SessionItem, SessionRecordCounts
 from src.modules.dashboard.services.session_review import cny_total
 from src.modules.storage.models.sessions import LiveSession
 
@@ -49,3 +49,27 @@ async def record_counts(server: "DashboardServer", session_id: int, row: LiveSes
         # 失败请求只在明细表有行（无 usage 行），笔数从 llm_requests 数
         counts.llm_failed = await llm_repo.count_failed_requests_by_session(live_session_id=session_id)
     return counts
+
+
+async def attach_active_feed_counts(
+    server: "DashboardServer", items: List[SessionItem], active_pk: Optional[int]
+) -> None:
+    """给进行中场次条目回填计分板三计数（发言/弹幕/礼物折算，本场累计口径）。
+
+    数据源为权威账目表（live_chat / gifts / super_chats 按场次聚合，见
+    ``ChatRepo.session_feed_totals``）；无进行中场次或仓储未装配（极简启动）
+    时不动条目，字段保持 null。``gift_cny`` 经 ``to_cny`` 折算——银瓜子等
+    免费币种不计入，全部不可折算时为 null（与"0 元"区分）。
+    """
+    if active_pk is None:
+        return
+    chat_repo = server.chat_repo
+    if chat_repo is None:
+        return
+    totals = await chat_repo.session_feed_totals(live_session_id=active_pk)
+    for item in items:
+        if item.live_session_id != active_pk:
+            continue
+        item.speech_count = int(totals.get("speech_count") or 0)
+        item.danmaku_count = int(totals.get("danmaku_count") or 0)
+        item.gift_cny = cny_total(dict(totals.get("paid_total_by_currency") or {}))

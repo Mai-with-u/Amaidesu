@@ -1,23 +1,23 @@
-// useLiveScoreboard.ts 的事件计数与 LLM 汇总派生测试
+// useLiveScoreboard.ts 的账目计数映射与 LLM 汇总派生测试
 //
-// 覆盖：礼物折 CNY 口径（金瓜子 1000=1 元、银瓜子/未知币种不计、SC 并入）、
-// 发言/弹幕计数、token 汇总与 hit/prompt_tokens 缓存命中率、summary 拉取
-// 失败静默。
+// 覆盖：本场累计三计数从场次列表接口回填（无回填字段时归零/置 null）、
+// 拉取失败静默保持上次值、token 汇总与 hit/prompt_tokens 缓存命中率。
+// 礼物折算口径（金瓜子 1000=1 元、SC 并入）已收敛到后端 to_cny /
+// cny_total，前端不再折算。
 
 import { ref } from 'vue';
 import { effectScope, type EffectScope } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { llmApi } from '@/api';
-import { useEventsStore, useWebSocketStore } from '@/stores';
+import { llmApi, liveSessionsApi } from '@/api';
+import { useWebSocketStore } from '@/stores';
 import {
-  giftPriceToCny,
+  feedCountsOf,
   llmTotalsOf,
-  summarizeFeed,
   useLiveScoreboard,
 } from '@/composables/live/useLiveScoreboard';
-import type { LiveSessionItem, WebSocketMessage, WsMessageType } from '@/types';
+import type { LiveSessionItem, LiveSessionListResponse } from '@/types';
 
 vi.mock('@/api/websocket', () => ({
   wsClient: {
@@ -35,66 +35,61 @@ vi.mock('@/api/websocket', () => ({
 vi.mock('@/api', async importOriginal => ({
   ...(await importOriginal<object>()),
   llmApi: { getUsageSummary: vi.fn() },
+  liveSessionsApi: { list: vi.fn() },
 }));
 
 const getUsageSummaryMock = vi.mocked(llmApi.getUsageSummary);
+const listSessionsMock = vi.mocked(liveSessionsApi.list);
 
-function event(
-  id: string,
-  type: string,
-  tsMs: number,
-  data: Record<string, unknown> = {},
-): WebSocketMessage & { id: string } {
-  return { id, type: type as WsMessageType, timestamp_ms: tsMs, data };
+function sessionItem(partial: Partial<LiveSessionItem> = {}): LiveSessionItem {
+  return {
+    live_session_id: 1,
+    source: 'manual',
+    kind: 'live',
+    title: null,
+    room_id: 'r',
+    platform: 'bilibili',
+    started_at_ms: 1_000,
+    ended_at_ms: null,
+    message_count: 0,
+    is_active: true,
+    notes: null,
+    settled_at_ms: null,
+    settle_attempts: 0,
+    reviewed_at_ms: null,
+    overview: null,
+    state: 'active',
+    settle_failure: null,
+    ...partial,
+  };
 }
 
-describe('giftPriceToCny', () => {
-  it('金瓜子 1000 = 1 元；空币种按金瓜子兜底', () => {
-    expect(giftPriceToCny(1000, 'bilibili_gold_coin')).toBe(1);
-    expect(giftPriceToCny(500, '')).toBe(0.5);
+function listResponse(items: LiveSessionItem[]): LiveSessionListResponse {
+  return {
+    items,
+    active_session_id: items.length > 0 ? items[0]!.live_session_id : null,
+    wrapup_active_session_id: null,
+    total: items.length,
+    max_settle_attempts: 3,
+  };
+}
+
+describe('feedCountsOf', () => {
+  it('进行中场次条目 → 本场累计三计数', () => {
+    expect(
+      feedCountsOf(sessionItem({ speech_count: 2, danmaku_count: 7, gift_cny: 31.5 })),
+    ).toEqual({ speechCount: 2, danmakuCount: 7, giftCny: 31.5 });
   });
 
-  it('银瓜子等免费币种与非法金额不计入', () => {
-    expect(giftPriceToCny(1000, 'bilibili_silver_coin')).toBeNull();
-    expect(giftPriceToCny(1000, 'unknown_coin')).toBeNull();
-    expect(giftPriceToCny(0, 'bilibili_gold_coin')).toBeNull();
-    expect(giftPriceToCny(undefined, 'bilibili_gold_coin')).toBeNull();
-  });
-});
-
-describe('summarizeFeed', () => {
-  it('发言/弹幕计数，礼物金瓜子与 SC 金额并入折算合计', () => {
-    const events = [
-      event('1', 'streamer.speech', 1_000, { text: '大家好' }),
-      event('2', 'streamer.speech', 2_000, { text: '欢迎回来' }),
-      event('3', 'room.message', 3_000, { message_type: 'danmaku', content: '666' }),
-      event('4', 'room.message', 4_000, {
-        message_type: 'gift',
-        gift: { name: '小花花', count: 1, total_price: 1000, currency: 'bilibili_gold_coin' },
-      }),
-      event('5', 'room.message', 5_000, {
-        message_type: 'super_chat',
-        sc: { amount: 30 },
-      }),
-      // 银瓜子免费礼物不入折算
-      event('6', 'room.message', 6_000, {
-        message_type: 'gift',
-        gift: { name: '辣条', count: 1, total_price: 100, currency: 'bilibili_silver_coin' },
-      }),
-    ];
-    expect(summarizeFeed(events)).toEqual({
-      speechCount: 2,
-      danmakuCount: 1,
-      giftCny: 31,
-    });
-  });
-
-  it('无可折算付费时 giftCny 为 null（与 0 元区分）', () => {
-    expect(summarizeFeed([event('1', 'streamer.speech', 1_000)])).toEqual({
-      speechCount: 1,
-      danmakuCount: 0,
-      giftCny: null,
-    });
+  it('无条目或字段未回填时归零、无可折算付费为 null（与 0 元区分）', () => {
+    expect(feedCountsOf(null)).toEqual({ speechCount: 0, danmakuCount: 0, giftCny: null });
+    expect(feedCountsOf(sessionItem())).toEqual({ speechCount: 0, danmakuCount: 0, giftCny: null });
+    // 历史条目（非进行中场次）三字段为 null，同样归零
+    expect(
+      feedCountsOf(sessionItem({ is_active: false, speech_count: null, danmaku_count: null, gift_cny: null })),
+    ).toEqual({ speechCount: 0, danmakuCount: 0, giftCny: null });
+    // 后端明确给了 0 元付费合计（有付费记录但都不可折算）时如实显示 0
+    expect(feedCountsOf(sessionItem({ gift_cny: 0 })).giftCny).toBe(0);
   });
 });
 
@@ -114,28 +109,8 @@ describe('llmTotalsOf', () => {
   });
 });
 
-describe('useLiveScoreboard（store 接线）', () => {
+describe('useLiveScoreboard（接口接线）', () => {
   let scope: EffectScope;
-
-  const activeSession: LiveSessionItem = {
-    live_session_id: 1,
-    source: 'manual',
-    kind: 'live',
-    title: null,
-    room_id: 'r',
-    platform: 'bilibili',
-    started_at_ms: 1_000,
-    ended_at_ms: null,
-    message_count: 0,
-    is_active: true,
-    notes: null,
-    settled_at_ms: null,
-    settle_attempts: 0,
-    reviewed_at_ms: null,
-    overview: null,
-    state: 'settled',
-    settle_failure: null,
-  };
 
   beforeEach(() => {
     setActivePinia(createPinia());
@@ -148,23 +123,29 @@ describe('useLiveScoreboard（store 接线）', () => {
     vi.clearAllMocks();
   });
 
-  it('从 events store 计数、由场次起点推时长', () => {
-    // 共享时钟（useNowTick）在模块导入时已初始化为真实时刻，不打 fake timers，
-    // 场次起点取"当前时刻 - 60s"，时长断言允许秒级时钟一个刻度的误差
-    const session: LiveSessionItem = {
-      ...activeSession,
-      started_at_ms: Date.now() - 60_000,
-    };
-    const store = useEventsStore();
-    store.events = [
-      event('1', 'streamer.speech', 2_000),
-      event('2', 'room.message', 3_000, { message_type: 'danmaku' }),
-    ];
-    const { counts, durationMs } = scope.run(() => useLiveScoreboard(ref(session)))!;
-    expect(counts.value.speechCount).toBe(1);
-    expect(counts.value.danmakuCount).toBe(1);
-    expect(durationMs.value).toBeGreaterThanOrEqual(59_000);
-    expect(durationMs.value).toBeLessThanOrEqual(62_000);
+  it('refreshCounts 从场次列表回填进行中场次的本场累计计数；无进行中场次归零', async () => {
+    const { counts, refreshCounts } = scope.run(() => useLiveScoreboard(ref(null)))!;
+    listSessionsMock.mockResolvedValue({
+      data: listResponse([sessionItem({ speech_count: 3, danmaku_count: 9, gift_cny: 12.5 })]),
+    } as never);
+    await refreshCounts();
+    expect(counts.value).toEqual({ speechCount: 3, danmakuCount: 9, giftCny: 12.5 });
+
+    // 下播后列表里没有进行中场次：计数归零、礼物回 null
+    listSessionsMock.mockResolvedValue({ data: listResponse([]) } as never);
+    await refreshCounts();
+    expect(counts.value).toEqual({ speechCount: 0, danmakuCount: 0, giftCny: null });
+  });
+
+  it('refreshCounts 失败静默，保持上次值', async () => {
+    const { counts, refreshCounts } = scope.run(() => useLiveScoreboard(ref(null)))!;
+    listSessionsMock.mockResolvedValue({
+      data: listResponse([sessionItem({ speech_count: 1, danmaku_count: 2, gift_cny: null })]),
+    } as never);
+    await refreshCounts();
+    listSessionsMock.mockRejectedValue(new Error('down'));
+    await refreshCounts();
+    expect(counts.value).toEqual({ speechCount: 1, danmakuCount: 2, giftCny: null });
   });
 
   it('refreshSummary 拉取汇总；失败静默保持上次值', async () => {

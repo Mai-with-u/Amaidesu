@@ -478,6 +478,48 @@ class ChatRepo(BaseRepo):
 
         return await self._run_in_executor(_exec)
 
+    async def session_feed_totals(self, *, live_session_id: int) -> Dict[str, Any]:
+        """本场累计三计数：主播发言条数、观众弹幕条数（排除模拟注入）、付费明细按币种金额合计。
+
+        - 发言 = live_chat 中 sender_role='assistant' 的行（与单场记录的
+          发言条数同一口径，见 ``list_assistant_speech_by_session``）
+        - 弹幕 = sender_role='viewer' 且 message_type='danmaku' 且
+          simulated=0 的行——模拟注入的观众消息不是观众（口径同
+          dashboard inject-message）
+        - 金额 = gifts ∪ super_chats 的 total_price 按币种分组合计（平台
+          最小货币单位原值），付费折算由聚合层经 ``to_cny`` 处理
+        - live_chat 子查询按 ``idx_live_chat_session_ts``（live_session_id
+          前缀）取行；gifts / super_chats 按场次列过滤
+        """
+
+        def _exec() -> Dict[str, Any]:
+            with self._manager.transaction() as conn:
+                counts = conn.execute(
+                    "SELECT"
+                    " (SELECT COUNT(*) FROM live_chat WHERE live_session_id=? AND sender_role='assistant')"
+                    "   AS speech_count,"
+                    " (SELECT COUNT(*) FROM live_chat WHERE live_session_id=? AND sender_role='viewer'"
+                    "   AND message_type='danmaku' AND simulated=0) AS danmaku_count",
+                    (live_session_id, live_session_id),
+                ).fetchone()
+                totals: Dict[str, int] = {}
+                for table in ("gifts", "super_chats"):
+                    rows = conn.execute(
+                        f"SELECT currency, COALESCE(SUM(total_price), 0) AS total FROM {table}"  # noqa: S608 表名为代码内常量
+                        " WHERE live_session_id=? GROUP BY currency",
+                        (live_session_id,),
+                    ).fetchall()
+                    for row in rows:
+                        key = str(row["currency"] or "")
+                        totals[key] = totals.get(key, 0) + int(row["total"])
+                return {
+                    "speech_count": int(counts["speech_count"]) if counts else 0,
+                    "danmaku_count": int(counts["danmaku_count"]) if counts else 0,
+                    "paid_total_by_currency": totals,
+                }
+
+        return await self._run_in_executor(_exec)
+
     async def summarize_sessions(self, *, live_session_ids: List[int]) -> Dict[str, Any]:
         """场次复盘 chips 计数：弹幕/进入/礼物/SC 计数与金额（多场 IN 合并）。
 

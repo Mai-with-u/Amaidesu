@@ -113,6 +113,66 @@ async def test_open_list_close_flow(sessions_client) -> None:
     assert body["active_session_id"] is None and all(i["live_session_id"] != pk for i in body["items"])
 
 
+async def test_list_feed_counts_attached_to_active_session(
+    api, event_bus, session_manager, event_history, store
+) -> None:
+    """列表接口给进行中场次条目回填本场累计三计数；历史条目为 null；无进行中场次时全 null。"""
+    client = await api(
+        event_bus=event_bus,
+        session_manager=session_manager,
+        event_history=event_history,
+        session_repo=store.sessions,
+        chat_repo=store.chat,
+    )
+    pk = await _open(client, "计分场")
+    # 造账：主播发言 2 条、真实弹幕 1 条、模拟弹幕 1 条（不计）、金瓜子礼物 1000 + SC 30000（共 31 元）
+    await store.chat.insert_live_chat(
+        live_session_id=pk, timestamp_ms=BASE, sender_role="assistant", content="开场", message_type="speak"
+    )
+    await store.chat.insert_live_chat(
+        live_session_id=pk, timestamp_ms=BASE + 1, sender_role="assistant", content="互动", message_type="speak"
+    )
+    await store.chat.insert_live_chat(
+        live_session_id=pk, timestamp_ms=BASE + 2, sender_role="viewer", content="666", message_type="danmaku"
+    )
+    await store.chat.insert_live_chat(
+        live_session_id=pk,
+        timestamp_ms=BASE + 3,
+        sender_role="viewer",
+        content="自动消息",
+        message_type="danmaku",
+        simulated=True,
+    )
+    await store.chat.insert_gift(
+        live_session_id=pk,
+        timestamp_ms=BASE + 4,
+        user_id="u1",
+        user_name="观众",
+        gift_name="小星星",
+        quantity=1,
+        total_price=1_000,
+        currency="bilibili_gold_coin",
+    )
+    await store.chat.insert_super_chat(
+        live_session_id=pk,
+        timestamp_ms=BASE + 5,
+        user_id="u1",
+        user_name="观众",
+        message="冲",
+        total_price=30_000,
+        currency="bilibili_gold_coin",
+    )
+
+    item = next(i for i in (await client.get("/api/v1/live-sessions")).json()["items"] if i["live_session_id"] == pk)
+    assert (item["speech_count"], item["danmaku_count"], item["gift_cny"]) == (2, 1, 31.0)
+
+    # 开新场后旧场变历史条目：三字段回 null
+    second = await _open(client, "第二场")
+    items = {i["live_session_id"]: i for i in (await client.get("/api/v1/live-sessions")).json()["items"]}
+    assert all(items[pk][field] is None for field in ("speech_count", "danmaku_count", "gift_cny"))
+    assert (items[second]["speech_count"], items[second]["danmaku_count"], items[second]["gift_cny"]) == (0, 0, None)
+
+
 async def test_open_without_title_stores_default_time_title(sessions_client) -> None:
     """没给标题时存的是开播时刻的默认时间名，但接口读模型把它置空（默认名不是真名字，一律当未命名）。"""
     client = sessions_client

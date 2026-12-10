@@ -1180,6 +1180,12 @@ export interface LiveSessionItem {
   state: SessionState;
   /** 最近一次整理失败的原因；state 非 retries_exhausted 时通常为 null */
   settle_failure: string | null;
+  /** 本场主播发言条数（本场累计口径；仅进行中场次条目回填，其余为 null） */
+  speech_count?: number | null;
+  /** 本场观众弹幕条数（本场累计口径，排除模拟注入；仅进行中场次条目回填，其余为 null） */
+  danmaku_count?: number | null;
+  /** 本场付费礼物折算人民币合计（元，无可折算付费为 null 与 0 元区分；仅进行中场次条目回填） */
+  gift_cny?: number | null;
 }
 
 export interface LiveSessionListResponse {

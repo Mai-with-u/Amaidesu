@@ -84,6 +84,85 @@ async def test_count_details_and_cascade_delete(store: SQLiteDatabase) -> None:
     assert [r["content"] for r in await store.execute("SELECT content FROM live_chat")] == ["keep"]
 
 
+async def test_session_feed_totals(store: SQLiteDatabase) -> None:
+    """本场累计三计数：发言=assistant 行；弹幕排除模拟注入；金额按币种合并 gifts 与 SC。"""
+    pk = await store.sessions.insert_live_session(started_at_ms=1_000)
+    other = await store.sessions.insert_live_session(started_at_ms=2_000)
+
+    # 发言 2 条（assistant）+ 真实弹幕 1 条 + 模拟弹幕 1 条（不计）
+    for ts, role, msg_type, simulated in [
+        (1_100, "assistant", "speak", False),
+        (1_150, "assistant", "speak", False),
+        (1_200, "viewer", "danmaku", False),
+        (1_250, "viewer", "danmaku", True),
+    ]:
+        await store.chat.insert_live_chat(
+            live_session_id=pk,
+            timestamp_ms=ts,
+            sender_role=role,
+            content="hi",
+            message_type=msg_type,
+            simulated=simulated,
+        )
+    # 礼物：金瓜子 1000；另一场礼物 500 不串场
+    await store.chat.insert_gift(
+        live_session_id=pk,
+        timestamp_ms=1_300,
+        user_id="u1",
+        user_name="观众",
+        gift_name="小星星",
+        quantity=1,
+        total_price=1_000,
+        currency="bilibili_gold_coin",
+    )
+    await store.chat.insert_gift(
+        live_session_id=other,
+        timestamp_ms=2_100,
+        user_id="u2",
+        user_name="路人",
+        gift_name="辣条",
+        quantity=1,
+        total_price=500,
+        currency="bilibili_gold_coin",
+    )
+    # SC：金瓜子 30_000（=30 元）；银瓜子免费礼物计入金额分组但不进人民币折算
+    await store.chat.insert_super_chat(
+        live_session_id=pk,
+        timestamp_ms=1_400,
+        user_id="u1",
+        user_name="观众",
+        message="冲",
+        total_price=30_000,
+        currency="bilibili_gold_coin",
+    )
+    await store.chat.insert_gift(
+        live_session_id=pk,
+        timestamp_ms=1_500,
+        user_id="u1",
+        user_name="观众",
+        gift_name="辣条",
+        quantity=1,
+        total_price=100,
+        currency="bilibili_silver_coin",
+    )
+
+    totals = await store.chat.session_feed_totals(live_session_id=pk)
+    assert totals["speech_count"] == 2
+    assert totals["danmaku_count"] == 1
+    assert totals["paid_total_by_currency"] == {"bilibili_gold_coin": 31_000, "bilibili_silver_coin": 100}
+    # 场次隔离：另一场只有自己的礼物
+    assert (await store.chat.session_feed_totals(live_session_id=other))["paid_total_by_currency"] == {
+        "bilibili_gold_coin": 500
+    }
+
+    # 不存在的场次：全零空金额
+    assert await store.chat.session_feed_totals(live_session_id=999_999) == {
+        "speech_count": 0,
+        "danmaku_count": 0,
+        "paid_total_by_currency": {},
+    }
+
+
 async def test_list_dangling_live_sessions_returns_unclosed(store: SQLiteDatabase) -> None:
     await store.sessions.insert_live_session(started_at_ms=1_000, source="manual")
     ended = await store.sessions.insert_live_session(started_at_ms=2_000, source="legacy")
