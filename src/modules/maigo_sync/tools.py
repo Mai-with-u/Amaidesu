@@ -30,8 +30,8 @@ _MAIGO_GUIDE = (
     "- 收到「[群里刚答应的事 #N]」提醒时，不必打断手上危险动作，腾出手尽快顺手办好；"
     "开始去办、办完或暂时办不了时调用 maigo_update_note 更新状态（填 done 或 deferred 会自动把结果回传给原群，必要时可附带 photo_id 一起发图交差）；\n"
     "- 收到「[群友提到的想法]」提醒时，属于远低于 SC 与「群里刚答应的事」的轻量点子，完全不必打断主线，也无需汇报结单，顺手觉得有趣再采纳；\n"
-    "- 游戏里有值得晒给群友看的成果、建筑、载具或容器库存时，可先用 maicraft:photograph 拍一张干净无标注截图，"
-    "看清画面构图满意后再带着返回的 photo_id 调用 maigo_post_to_group 发到群里（群里会先发图再紧跟配文；克制晒图，不刷屏）；\n"
+    "- 游戏里遇到自己觉得有趣、想拿给群友看或聊的事时，可先用 maicraft:photograph 拍一张干净无标注截图，"
+    "看清画面构图满意后再带着返回的 photo_id 调用 maigo_post_to_group 发到群里（群里会先发图再紧跟配文）；\n"
     "- 想抽空瞄一眼副屏群聊近况或核对还有哪些未办便条时，调用 maigo_check_messages；\n"
     "- 想让别的端（副屏、B站运营等）在直播之外也知道一件事时，可在常驻的跨端留言板上贴一条留言"
     "（maigo_post_board_message）：留言只是提醒，对方看到后做不做由对方定，不要求回执；"
@@ -110,9 +110,8 @@ def _build_post_to_group_spec(channels: Sequence[GroupChannelConfig]) -> ToolSpe
     return ToolSpec(
         name="post_to_group",
         description=(
-            "直播或玩游戏期间主动往副屏 QQ 群说一句话（例如做出稀有物品跟群友显摆、"
-            "遇到卡点向能帮忙的人求助、或晒刚拍好的游戏截图）。"
-            "附带 photo_id 时会先把干净游戏截图发到群里，紧接着发自然配文。请克制使用，不要连续刷屏。"
+            "直播或玩游戏期间主动往副屏 QQ 群说一句话：想分享的进展、趣事、想晒的画面或想求助的事都可以说。"
+            "附带 photo_id 时会先把干净游戏截图发到群里，紧接着发自然配文。"
         ),
         parameters_schema={
             "type": "object",
