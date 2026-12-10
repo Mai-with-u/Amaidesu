@@ -604,6 +604,13 @@ export interface ThinkingDelta {
   text_delta: string;
 }
 
+/** 思考流结束帧（WS kind="stream" / type="thinking.end" 的 data）：标记一段思考接收结束 */
+export interface ThinkingStreamEnd {
+  round_id: string;
+  phase: string;
+  step: number;
+}
+
 export interface SubscribeRequest {
   action: 'subscribe' | 'unsubscribe';
   events: string[];

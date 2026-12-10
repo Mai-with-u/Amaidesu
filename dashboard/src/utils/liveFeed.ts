@@ -152,6 +152,8 @@ export interface ShowEntry {
   priority?: number;
   /** 表达来源标签（streamer.speech.source，如 game_commentary=主控游戏自主解说） */
   speechSource?: string;
+  /** 思考行流式状态：true = 仍在接收中（kind='thinking' 专用，时间位显示实时已用时长） */
+  streaming?: boolean;
   /** 游戏侧任务终态：maicraft_execute 卡与 task.changed 任务窗口按 goal_id 配对后
    *  回填（statusLabel=终态中文短名，durationMs=受理到终态耗时，failed=失败类终态）。
    *  未配对为 null；由 liveLanes.annotateTaskEnds 写入，通用时间线不依赖此字段 */
@@ -383,6 +385,7 @@ export function makeEntry(base: {
   speechSource?: string;
   /** 交接记忆摘要（仅 lead_change 交权方向携带，见 ShowEntry.brief） */
   brief?: LeadHandoverBrief | null;
+  streaming?: boolean;
 }): ShowEntry {
   const actor = base.actor ?? '';
   return {
@@ -409,6 +412,7 @@ export function makeEntry(base: {
     priority: base.priority,
     speechSource: base.speechSource,
     brief: base.brief,
+    streaming: base.streaming,
     ttsState: '',
   };
 }
@@ -1299,6 +1303,8 @@ export interface ThinkingSegmentInput {
   tsMs: number;
   /** 已累积的思考文本 */
   text: string;
+  /** 思考流是否已收到结束信号（false/缺省 = 仍在接收中） */
+  ended?: boolean;
 }
 
 /** 思考段 → 时间线合成条目。id 由轮次/段归属/段号派生且稳定——流式增量到达时
@@ -1317,6 +1323,8 @@ export function buildThinkingRow(seg: ThinkingSegmentInput): ShowEntry {
     actor: label,
     text: seg.text,
     roundId: seg.roundId,
+    // 接收中的段由卡片时间位显示实时已用时长（数值在卡片算，不在此重算整条时间线）
+    streaming: !seg.ended,
     // minecraft 段标注来源供 agentGroupOf 归入游戏 Agent 组（时间线过滤的依据）
     source: seg.phase === 'minecraft' ? '游戏 Agent' : '',
   });

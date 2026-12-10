@@ -126,6 +126,17 @@ export function formatLatency(ms: number): string {
   return `${(ms / 1000).toFixed(2)}s`;
 }
 
+/**
+ * 思考行接收中的已用时长：< 60 秒显示 `Ns`（如 `5s`），≥ 60 秒显示 `NmNs`（如 `1m23s`）。
+ * 仅供接收中的思考行时间位使用（小时级时长不在此处理）。
+ */
+export function formatThinkingElapsed(ms: number): string {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return minutes > 0 ? `${minutes}m${seconds}s` : `${seconds}s`;
+}
+
 // ==================== LLM 历史页 ====================
 
 /**

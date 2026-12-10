@@ -171,6 +171,7 @@ export type EventName =
 /** 观测流 type（kind="stream"，独立缓冲，不入事件通道） */
 export const STREAM = {
   thinkingDelta: 'thinking.delta',
+  thinkingEnd: 'thinking.end',
 } as const;
 
 /** 协议帧 type（非总线事件：历史引导 / 日志通道 / 传输层握手与心跳） */

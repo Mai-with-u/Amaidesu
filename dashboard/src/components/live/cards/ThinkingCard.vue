@@ -1,10 +1,20 @@
 <!-- 思考行：ReAct 各步/生成段思考流（视图层合成条目）。默认折叠只留单行预览，
-     流式期间预览实时增长；展开看全文 -->
+     流式期间预览实时增长；展开看全文。接收中的段时间位显示实时已用时长
+     （读共享时钟 ref 现算，已结束的段不依赖时钟、不随秒刷新） -->
 <script setup lang="ts">
-import { formatTimeHMS } from '@/utils/format';
+import { computed } from 'vue';
+import { formatTimeHMS, formatThinkingElapsed } from '@/utils/format';
+import { useThinkingStream } from '@/composables/live/useThinkingStream';
 import type { CardProps } from './registry';
 
-defineProps<CardProps>();
+const props = defineProps<CardProps>();
+
+const { nowMs } = useThinkingStream();
+
+const timeLabel = computed(() => {
+  if (props.entry.streaming) return formatThinkingElapsed(nowMs.value - props.entry.tsMs);
+  return formatTimeHMS(props.entry.tsMs);
+});
 </script>
 
 <template>
@@ -14,7 +24,7 @@ defineProps<CardProps>();
       <span class="think-label">{{ entry.actor }}</span>
       <span class="think-preview">{{ entry.text }}</span>
       <span class="grow" />
-      <time class="stamp mono">{{ formatTimeHMS(entry.tsMs) }}</time>
+      <time class="stamp mono">{{ timeLabel }}</time>
     </summary>
     <pre class="think-body">{{ entry.text }}</pre>
   </details>

@@ -44,6 +44,16 @@ function streamMessage(
   } as WebSocketMessage;
 }
 
+/** 构造思考流结束帧信封（kind="stream" + thinking.end） */
+function endMessage(round_id: string, phase: string, step: number, tsMs = 1000): WebSocketMessage {
+  return {
+    kind: 'stream',
+    type: 'thinking.end',
+    timestamp_ms: tsMs,
+    data: { round_id, phase, step },
+  } as WebSocketMessage;
+}
+
 describe('useThinkingStream', () => {
   let handler!: MessageHandler;
   let mod!: ThinkingStreamModule;
@@ -187,5 +197,68 @@ describe('useThinkingStream', () => {
     expect(second.liveThinkingRows.value).toHaveLength(1);
     expect(second.liveThinkingRows.value[0].text).toBe('挖矿中');
     expect(second.liveThinkingRows.value).toBe(first.liveThinkingRows.value);
+  });
+
+  it('结束帧把段翻成已结束：streaming 置假；结束后再收增量重新打开', () => {
+    const { liveThinkingRows } = mount();
+    handler(streamMessage([{ round_id: 'r1', phase: 'planner', step: 1, text_delta: '想' }]));
+    vi.advanceTimersByTime(150);
+    expect(liveThinkingRows.value[0].streaming).toBe(true);
+
+    handler(endMessage('r1', 'planner', 1));
+    vi.advanceTimersByTime(150);
+    expect(liveThinkingRows.value[0].streaming).toBe(false);
+
+    // LLM 失败重试：结束后继续来增量 → 重新打开；再次收尾 → 再结束
+    handler(
+      streamMessage([{ round_id: 'r1', phase: 'planner', step: 1, text_delta: '再想' }], 2000),
+    );
+    vi.advanceTimersByTime(150);
+    expect(liveThinkingRows.value[0].streaming).toBe(true);
+    handler(endMessage('r1', 'planner', 1, 3000));
+    vi.advanceTimersByTime(150);
+    expect(liveThinkingRows.value[0].streaming).toBe(false);
+  });
+
+  it('replyer 段同样接收结束帧翻已结束', () => {
+    const { liveThinkingRows } = mount();
+    handler(streamMessage([{ round_id: 'r1', phase: 'replyer', step: 1, text_delta: '说' }]));
+    vi.advanceTimersByTime(150);
+    handler(endMessage('r1', 'replyer', 1));
+    vi.advanceTimersByTime(150);
+    expect(liveThinkingRows.value[0].streaming).toBe(false);
+  });
+
+  it('段不存在的结束帧被忽略', () => {
+    const { liveThinkingRows } = mount();
+    handler(endMessage('r_missing', 'planner', 9));
+    vi.advanceTimersByTime(150);
+    expect(liveThinkingRows.value).toHaveLength(0);
+  });
+
+  it('静默兜底：超过兜底窗口无新增量的未结束段翻已结束', () => {
+    const { liveThinkingRows } = mount();
+    handler(streamMessage([{ round_id: 'r1', phase: 'planner', step: 1, text_delta: '想' }], 1000));
+    vi.advanceTimersByTime(150);
+    expect(liveThinkingRows.value[0].streaming).toBe(true);
+
+    // 结束帧丢失（WS 断流）：兜底窗口（120s）过后 ticker 把段翻已结束
+    vi.advanceTimersByTime(121_000);
+    expect(liveThinkingRows.value[0].streaming).toBe(false);
+  });
+
+  it('ticker 不空转：存在未结束段时每秒走，全部结束后停止', () => {
+    mount();
+    expect(vi.getTimerCount()).toBe(0);
+
+    handler(streamMessage([{ round_id: 'r1', phase: 'planner', step: 1, text_delta: '想' }]));
+    vi.advanceTimersByTime(150);
+    expect(vi.getTimerCount()).toBe(1);
+
+    handler(endMessage('r1', 'planner', 1));
+    vi.advanceTimersByTime(150);
+    // 落状态的下一拍发现已无未结束段 → ticker 清除
+    vi.advanceTimersByTime(1000);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

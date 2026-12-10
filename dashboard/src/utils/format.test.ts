@@ -14,6 +14,7 @@ import {
   formatImageSize,
   formatLatency,
   formatCountCompact,
+  formatThinkingElapsed,
   formatNumber,
   formatRangeEnd,
   formatSeconds,
@@ -90,6 +91,19 @@ describe('formatLatency', () => {
   it('达到 1 秒换算为两位小数的秒', () => {
     expect(formatLatency(1000)).toBe('1.00s');
     expect(formatLatency(1250)).toBe('1.25s');
+  });
+});
+
+describe('formatThinkingElapsed', () => {
+  it.each([
+    [0, '0s'],
+    [5_000, '5s'],
+    [59_999, '59s'],
+    [60_000, '1m0s'],
+    [83_000, '1m23s'],
+    [-100, '0s'],
+  ])('%i 毫秒 → "%s"', (ms, expected) => {
+    expect(formatThinkingElapsed(ms)).toBe(expected);
   });
 });
 
