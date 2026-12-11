@@ -189,6 +189,7 @@ export const SECTION_BY_WIDGET: Record<string, string> = {
   danmaku: 'danmaku_widget',
   subtitle: 'subtitle_widget',
   game2048: 'game2048_widget',
+  countdown: 'countdown_widget',
 };
 
 // enabled 不在字段表里：开关已升到详情标题行（见模板），但仍是表单模型的一员，
@@ -250,6 +251,20 @@ export const FIELD_DEFS: Record<string, readonly WidgetFieldDef[]> = {
     // 该键当前已无任何展示面消费，配置域的键清理另行处置
   ],
   game2048: [],
+  countdown: [
+    {
+      key: 'font_size',
+      label: '倒计时字号',
+      type: 'number',
+      min: 32,
+      max: 200,
+      step: 1,
+      fallback: 84,
+    },
+    { key: 'font_color', label: '文字颜色', type: 'text', fallback: '#ffffff' },
+    { key: 'sub_label', label: '倒计时标签', type: 'text', fallback: '距开播' },
+    { key: 'maintenance_label', label: '维护提示', type: 'text', fallback: '技术调整中' },
+  ],
 };
 </script>
 
@@ -297,6 +312,7 @@ async function refreshConfig(): Promise<void> {
       danmaku: readEnabled(dashboard, 'danmaku_widget'),
       subtitle: readEnabled(dashboard, 'subtitle_widget'),
       game2048: readEnabled(dashboard, 'game2048_widget'),
+      countdown: readEnabled(dashboard, 'countdown_widget'),
       // 差分立绘无启用开关，路由常驻
       expression_sheet: true,
     };

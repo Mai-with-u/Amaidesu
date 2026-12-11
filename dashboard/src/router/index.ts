@@ -158,6 +158,13 @@ const router = createRouter({
       meta: { layout: false },
     },
     {
+      // 开播倒计时 / 维护提示嵌入页（透明，叠加在 OBS 自定义背景上）
+      path: '/widget/countdown',
+      name: 'countdown',
+      component: () => import('@/views/CountdownWidget.vue'),
+      meta: { layout: false },
+    },
+    {
       path: '/simulator',
       name: 'simulator',
       component: () => import('@/views/SimulatorPanel.vue'),

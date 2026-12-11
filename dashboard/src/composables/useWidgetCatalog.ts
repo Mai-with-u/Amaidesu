@@ -46,6 +46,13 @@ const WIDGET_CATALOG: readonly WidgetMeta[] = [
     path: '/widget/game2048',
     recommendedSize: '约 900 × 560',
   },
+  {
+    key: 'countdown',
+    name: '开播倒计时',
+    description: '候场倒计时与直播维护提示，透明叠加在 OBS 自定义背景上。样式在本页下方调整。',
+    path: '/widget/countdown',
+    recommendedSize: '约 600 × 240',
+  },
 ];
 
 export function useWidgetCatalog(): { widgets: readonly WidgetMeta[] } {
