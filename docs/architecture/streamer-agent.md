@@ -127,6 +127,7 @@ sequenceDiagram
   - 运营递话（`receive_prompt`，必达语义，队列满拒收）
   - 冷场与定时兜底、外部 API 点播
   - 准备下播进入与取消（`live.wrapup.started` / `live.wrapup.cancelled`，各触发一轮强制决策）
+  - 直播中临时维护结束（`live.maintenance.ended`，触发一轮带"回来了"现场说明的恢复决策；维护期间静默）
   - 同一 tick 多信号并发时按优先级取最高的一个（优先级序见 `proactive_trigger.py`）
 - **回合前置**：每轮开头先同步各游戏眼下所在存档、按表快照重渲记忆摘要，再进执行器。
 - **开窗**（`session_scope.py` 的 `open_window`）：出账（游戏账本待入账行写进时间线）先于读历史，这个顺序不变量内化在开窗动词里；运营提醒与续播重放缓冲也在这里取空注入。
