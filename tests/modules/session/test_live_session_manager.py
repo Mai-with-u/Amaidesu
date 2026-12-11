@@ -567,7 +567,33 @@ async def test_attribution_falls_back_to_last_ended_session(store: SQLiteDatabas
     assert await manager.resolve_attribution_pk() == pk  # 归属语义：归刚结束的那一场
 
 
-async def test_attribution_none_before_first_session(store: SQLiteDatabase, bus: EventBus) -> None:
+async def test_attribution_blocked_during_prelive(store: SQLiteDatabase, bus: EventBus) -> None:
+    """候场期间归属返回 None（不污染上一场），正式开播自动解除。
+
+    候场在正式场次开启之前：若此时弹幕采集器已启动，默认的"回退最近一场已结束"
+    会把候场弹幕写进上一场直播，所以必须有显式阻断。
+    """
+    manager = _make_manager(store, bus)
+    await manager.start()
+
+    last_pk = await _open_with_chat(store, manager)
+    await manager.close_session()
+    await bus.wait_until_drained()
+
+    manager.set_prelive_active(True)
+    assert manager.prelive_active is True
+    assert await manager.resolve_attribution_pk() is None
+
+    manager.set_prelive_active(False)
+    assert await manager.resolve_attribution_pk() == last_pk
+
+    # 正式开播会清掉遗留的候场标记（外部直接开播也不从阻断态起步）
+    manager.set_prelive_active(True)
+    await manager.open_session(kind="live")
+    assert manager.prelive_active is False
+
+
+
     """一场都没结束过（第一次开播前）：没有可归属的场次，返回 None。"""
     manager = _make_manager(store, bus)
     await manager.start()

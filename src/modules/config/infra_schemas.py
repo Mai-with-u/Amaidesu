@@ -26,6 +26,48 @@ from src.modules.maigo_sync.config_schema import MaiGOSyncConfigSchema
 from src.modules.simulator.config_schema import SimulatorConfigSchema
 
 
+class PreliveConfigSchema(BaseConfig):
+    """开播前候场倒计时与直播中临时维护（``infra.toml [prelive]``）。
+
+    候场是一段可选的准备阶段：先不建正式场次（不落库、主播静默），在倒计时里
+    预热组件、同步 MaiGO、让副屏去群里喊人，到点再切正式场景开播。直播中遇到
+    LLM 卡住、游戏崩溃等临时故障时，可随时切到维护场景处理，处理完再回来。
+    """
+
+    enabled: bool = Field(
+        default=True,
+        title="启用候场倒计时",
+        description="开播前是否允许先进入候场倒计时；关闭后只能直接开播",
+    )
+    default_duration_ms: int = Field(
+        default=300_000,
+        ge=30_000,
+        le=3_600_000,
+        title="默认倒计时",
+        description="开播引导里默认的候场倒计时时长（毫秒）",
+    )
+    stream_url: str = Field(
+        default="",
+        title="直播间地址",
+        description="随候场同步给 MaiGO 与其他端的观众直播间地址；留空时若配置了 B 站采集器的房间号则自动拼接",
+    )
+    switch_countdown_scene: bool = Field(
+        default=True,
+        title="候场切场景",
+        description="进入候场时是否自动切到 tools.toml 标注的候场倒计时场景",
+    )
+    switch_live_scene: bool = Field(
+        default=True,
+        title="开播切场景",
+        description="倒计时结束或维护结束、正式恢复直播时是否自动切到正式直播场景",
+    )
+    switch_maintenance_scene: bool = Field(
+        default=True,
+        title="维护切场景",
+        description="进入维护时是否自动切到 tools.toml 标注的维护场景",
+    )
+
+
 class InfraRootConfig(BaseConfig):
     """基础设施配置根（对应 ``config/infra.toml`` 文件）
 
@@ -42,6 +84,7 @@ class InfraRootConfig(BaseConfig):
     - ``[simulator]``   — 模拟直播间
     - ``[maibot_sync]`` — 直播近况同步给 MaiBot 适配器插件
     - ``[maigo_sync]`` — 跨端记忆与生活流交换中心（MaiGO）
+    - ``[prelive]``    — 开播前候场倒计时与直播中临时维护
     - ``[clipping]``    — 直播自动切片（录播目录/ffmpeg 路径/输出目录）
     """
 
@@ -111,6 +154,11 @@ class InfraRootConfig(BaseConfig):
         default_factory=MaiGOSyncConfigSchema,
         title="MaiGO 跨端同步",
         description="连接 MaiGO 跨端记忆中心，开播签出简报/话头/熟人映射，下播回推整理成品",
+    )
+    prelive: PreliveConfigSchema = Field(
+        default_factory=PreliveConfigSchema,
+        title="候场倒计时",
+        description="开播前候场倒计时与直播中临时维护（组件预热、MaiGO 预同步、OBS 场景切换）",
     )
     maibot_sync: MaiBotSyncConfigSchema = Field(
         default_factory=MaiBotSyncConfigSchema,

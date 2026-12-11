@@ -29,6 +29,13 @@ class CoreEvents:
     # 是否处于准备下播中）。
     LIVE_WRAPUP_STARTED = "live.wrapup.started"
     LIVE_WRAPUP_CANCELLED = "live.wrapup.cancelled"
+    # 开播前候场倒计时：进入、延长、切维护/恢复、取消等状态变化各发一条
+    # （判别字段 action 区分）。发布者：PreliveCoordinator；候场不建正式场次。
+    LIVE_PRELIVE_CHANGED = "live.prelive.changed"
+    # 直播中临时维护（LLM 卡住/游戏崩溃/采集出错时切到维护场景处理）：
+    # 进入与结束各一条，主播据此暂停/恢复决策。发布者：PreliveCoordinator。
+    LIVE_MAINTENANCE_STARTED = "live.maintenance.started"
+    LIVE_MAINTENANCE_ENDED = "live.maintenance.ended"
 
     # ========== v2 语义域事件（room.message.* 直播间行为流） ==========
     # 行为流（发生的事）。注意：room.state.* 是状态子层（当前属性快照，

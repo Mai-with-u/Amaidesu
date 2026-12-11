@@ -175,4 +175,52 @@ class WrapupStatePayload(BasePayload):
     )
 
 
-__all__ = ["LiveEndedPayload", "LiveStartedPayload", "WrapupStatePayload"]
+__all__ = [
+    "LiveEndedPayload",
+    "LiveStartedPayload",
+    "MaintenanceStatePayload",
+    "PreliveStatePayload",
+    "WrapupStatePayload",
+]
+
+
+@register_event(CoreEvents.LIVE_PRELIVE_CHANGED)
+class PreliveStatePayload(BasePayload):
+    """候场倒计时状态变更事件 Payload（单一事件 + 动作字段）。
+
+    事件名：``live.prelive.changed``
+    发布者：PreliveCoordinator（进入/延长/切维护/恢复/转正式/取消各发一条）
+    订阅者：观察器（直播控制台候场状态条与倒计时小部件）
+
+    候场不建正式场次，因此载荷没有 ``live_session_id``；``action`` 只表达这次
+    状态怎么变了，不参与事件名判别（同一事件承载多种变更）。
+    """
+
+    action: Literal["started", "extended", "maintenance_on", "maintenance_off", "finished", "cancelled"] = Field(
+        ..., description="候场状态动作：开始/调整时长/切维护/恢复/转正式/取消"
+    )
+    kind: SessionKind = Field(default=SESSION_KIND_LIVE, description="本次预备开播的场次类型")
+    ends_at_ms: int = Field(default=0, description="预计正式开播时刻；维护中或未激活时为 0")
+    remaining_ms: int = Field(default=0, description="距正式开播还剩多久（发布时刻算）")
+    stream_url: str = Field(default="", description="观众可访问的直播间地址")
+    timestamp_ms: int = Field(default_factory=lambda: now_ms(), description="事件发布时间戳（Unix 毫秒）")
+
+
+@register_event(CoreEvents.LIVE_MAINTENANCE_STARTED)
+@register_event(CoreEvents.LIVE_MAINTENANCE_ENDED)
+class MaintenanceStatePayload(BasePayload):
+    """直播中临时维护状态变更 Payload（进入 / 结束共用一类）。
+
+    事件名：``live.maintenance.started`` / ``live.maintenance.ended``
+    发布者：PreliveCoordinator
+    订阅者：主播 Agent（暂停/恢复决策）、观察器
+
+    判别字段 ``action`` 与事件名末段一致（同族多注册）；场次仍在进行中，
+    载荷带 ``live_session_id`` 供订阅方确认是哪一场。
+    """
+
+    _DISCRIMINANT_FIELD: ClassVar[str] = "action"
+
+    live_session_id: int = Field(..., description="场次主键（live_sessions.id）")
+    action: Literal["started", "ended"] = Field(..., description="维护动作：started=进入 / ended=结束")
+    timestamp_ms: int = Field(default_factory=lambda: now_ms(), description="事件发布时间戳（Unix 毫秒）")
