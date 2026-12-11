@@ -71,6 +71,20 @@ class Game2048WidgetConfig(BaseConfig):
     )
 
 
+class CountdownWidgetConfig(BaseConfig):
+    """开播倒计时 / 维护提示小部件配置（透明叠加在 OBS 背景上）。"""
+
+    enabled: bool = Field(
+        default=True,
+        title="是否启用",
+        description="是否启用开播倒计时小部件（跟随候场与直播维护状态更新）",
+    )
+    font_size: int = Field(default=84, ge=32, le=200, title="倒计时字号", description="倒计时数字字号（像素）")
+    font_color: str = Field(default="#ffffff", title="文字颜色", description="倒计时与提示文字颜色")
+    sub_label: str = Field(default="距开播", title="倒计时标签", description="倒计时数字上方的说明文字")
+    maintenance_label: str = Field(default="技术调整中", title="维护提示", description="直播临时维护时显示的提示文字")
+
+
 # ---------------------------------------------------------------------------
 # Dashboard（含 SubtitleWidget + DanmakuWidget + Game2048Widget 子段）
 # ---------------------------------------------------------------------------
@@ -132,6 +146,11 @@ class DashboardConfig(BaseConfig):
         default_factory=Game2048WidgetConfig,
         title="2048 棋盘小部件",
         description="2048 棋盘小部件配置",
+    )
+    countdown_widget: CountdownWidgetConfig = Field(
+        default_factory=CountdownWidgetConfig,
+        title="开播倒计时小部件",
+        description="开播倒计时与维护提示小部件配置（透明叠加在 OBS 背景上）",
     )
 
 

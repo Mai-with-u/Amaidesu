@@ -12,6 +12,7 @@ from typing import Optional
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from src.modules.dashboard.widget import DanmakuWidgetService
+from src.modules.dashboard.widget.countdown_service import CountdownWidgetService
 from src.modules.dashboard.widget.game2048_service import Game2048WidgetService
 from src.modules.logging import get_logger
 
@@ -24,9 +25,11 @@ class WidgetGateway:
     def __init__(self) -> None:
         self.widget_service: Optional[DanmakuWidgetService] = None
         self.game2048_service: Optional[Game2048WidgetService] = None
+        self.countdown_service: Optional[CountdownWidgetService] = None
         self._danmaku_clients: set[WebSocket] = set()
         self._subtitle_clients: set[WebSocket] = set()
         self._game2048_clients: set[WebSocket] = set()
+        self._countdown_clients: set[WebSocket] = set()
 
     async def stop(self) -> None:
         """停止小部件服务并关闭全部客户端连接。"""
@@ -36,8 +39,12 @@ class WidgetGateway:
         if self.game2048_service:
             await self.game2048_service.stop()
             self.game2048_service = None
+        if self.countdown_service:
+            await self.countdown_service.stop()
+            self.countdown_service = None
 
         all_clients = list(self._danmaku_clients) + list(self._subtitle_clients) + list(self._game2048_clients)
+        all_clients += list(self._countdown_clients)
         for client in all_clients:
             try:
                 await client.close()
@@ -46,14 +53,17 @@ class WidgetGateway:
         self._danmaku_clients.clear()
         self._subtitle_clients.clear()
         self._game2048_clients.clear()
+        self._countdown_clients.clear()
 
     def reset(self) -> None:
         """释放服务引用并清空全部客户端集合（不主动关连接）。"""
         self.widget_service = None
         self.game2048_service = None
+        self.countdown_service = None
         self._danmaku_clients.clear()
         self._subtitle_clients.clear()
         self._game2048_clients.clear()
+        self._countdown_clients.clear()
 
     async def run_danmaku_socket(self, websocket: WebSocket) -> None:
         style_payload: Optional[dict] = None
@@ -90,6 +100,29 @@ class WidgetGateway:
             logger.debug(f"Game2048 WebSocket 错误: {e}")
         finally:
             self._game2048_clients.discard(websocket)
+
+    async def run_countdown_socket(self, websocket: WebSocket) -> None:
+        """倒计时小部件 WS：接入即推当前状态快照，后续随状态变化增量推送。"""
+        await websocket.accept()
+        self._countdown_clients.add(websocket)
+
+        try:
+            if self.countdown_service is not None:
+                await websocket.send_json(self.countdown_service.latest_state())
+            while True:
+                await websocket.receive_text()
+        except WebSocketDisconnect:
+            pass
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.debug(f"倒计时小部件 WebSocket 错误: {e}")
+        finally:
+            self._countdown_clients.discard(websocket)
+
+    async def broadcast_countdown(self, data: dict) -> None:
+        """广播候场/维护状态到所有倒计时小部件客户端。"""
+        await self._broadcast_to_clients(self._countdown_clients, data)
 
     async def _run_socket(
         self,
@@ -174,5 +207,9 @@ def create_widget_router(gateway: WidgetGateway) -> APIRouter:
     @router.websocket("/ws/widget/game2048")
     async def game2048_websocket(websocket: WebSocket) -> None:
         await gateway.run_game2048_socket(websocket)
+
+    @router.websocket("/ws/widget/countdown")
+    async def countdown_websocket(websocket: WebSocket) -> None:
+        await gateway.run_countdown_socket(websocket)
 
     return router

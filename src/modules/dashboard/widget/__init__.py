@@ -6,10 +6,12 @@
 """
 
 from .game2048_service import Game2048WidgetService
+from .countdown_service import CountdownWidgetService
 from .models import DanmakuWidgetMessage, MessageType
 from .service import DanmakuWidgetService
 
 __all__ = [
+    "CountdownWidgetService",
     "DanmakuWidgetMessage",
     "DanmakuWidgetService",
     "Game2048WidgetService",

@@ -25,7 +25,7 @@ from src.modules.dashboard.instance_lock import RESTART_HANDOFF_ENV
 from src.modules.dashboard.shutdown import ShutdownGuard, ShutdownJournal
 from src.modules.config.core_schemas import DEFAULT_VITE_DEV_PORT, DashboardConfig
 from src.modules.dashboard.vite_dev import ViteDevServer
-from src.modules.dashboard.widget import DanmakuWidgetService, Game2048WidgetService
+from src.modules.dashboard.widget import CountdownWidgetService, DanmakuWidgetService, Game2048WidgetService
 from src.modules.dashboard.widget.models import DanmakuWidgetConfig, SubtitleWidgetConfig
 from src.modules.dashboard.widget.routes import WidgetGateway, create_widget_router
 from src.modules.llm.quota import ProviderQuotaService
@@ -863,6 +863,25 @@ class DashboardServer:
             await game_service.start()
             self.logger.info("2048 棋盘小部件服务已启动")
 
-        if danmaku_enabled or game2048_enabled:
+        # 倒计时小部件：依赖候场协调器（极简启动未装配时跳过），状态变化才推送
+        countdown_widget_config = self.dashboard_config.countdown_widget
+        countdown_enabled = bool(countdown_widget_config and countdown_widget_config.enabled)
+        if countdown_enabled and self.prelive_manager is not None:
+            countdown_service = CountdownWidgetService(
+                event_bus=self.event_bus,
+                config=countdown_widget_config,
+                state_provider=self.prelive_manager.status,
+            )
+            self.widget_gateway.countdown_service = countdown_service
+            countdown_service.set_state_callback(self.widget_gateway.broadcast_countdown)
+            await countdown_service.start()
+            self.logger.info("开播倒计时小部件服务已启动")
+        elif countdown_enabled:
+            self.logger.info("倒计时小部件已启用但候场协调器未装配，跳过启动")
+
+        if danmaku_enabled or game2048_enabled or self.widget_gateway.countdown_service is not None:
             self.app.include_router(create_widget_router(self.widget_gateway))
-            self.logger.info("widget 族路由已注册: /ws/widget/danmaku, /ws/widget/subtitle, /ws/widget/game2048")
+            self.logger.info(
+                "widget 族路由已注册: /ws/widget/danmaku, /ws/widget/subtitle, "
+                "/ws/widget/game2048, /ws/widget/countdown"
+            )
