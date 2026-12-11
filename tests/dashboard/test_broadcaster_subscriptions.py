@@ -94,6 +94,9 @@ async def test_start_subscribes_to_every_forwarded_event_and_stop_unsubscribes_a
         CoreEvents.AGENT_LEAD_SUGGESTION,
         CoreEvents.TTS_UTTERANCE_DROPPED,
         CoreEvents.TASK_CHANGED,
+        CoreEvents.LIVE_PRELIVE_CHANGED,
+        CoreEvents.LIVE_MAINTENANCE_STARTED,
+        CoreEvents.LIVE_MAINTENANCE_ENDED,
     }
     assert expected <= set(bus.subscribed)
     assert bus.subscribed[CoreEvents.TASK_CHANGED][1] is TaskChangedPayload

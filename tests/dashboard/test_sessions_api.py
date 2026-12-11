@@ -8,8 +8,10 @@ from typing import Any, Optional
 import pytest
 import tomllib
 
+from src.modules.config.infra_schemas import PreliveConfigSchema
 from src.modules.events.event_history import EventHistoryService, EventRecord
 from src.modules.session import LiveSessionManager
+from src.modules.session.prelive import PreliveCoordinator
 
 BASE = 1_700_000_000_000
 
@@ -1112,3 +1114,87 @@ async def test_regenerate_overview_success_no_material_and_failure(
     )
     r = await failing_client.post(f"/api/v1/live-sessions/{pk}/overview")
     assert r.status_code == 502 and "模型调用失败" in r.json()["detail"]
+
+
+async def test_prelive_and_maintenance_api_lifecycle(
+    api, event_bus, session_manager, store, initialized_config
+) -> None:
+    """候场与临时维护 7 个控制端点：查询 / 开始（含彩排 409）/ 延长 / 改时 / 维护切换 / 立即开播 / 取消。"""
+    now_val = 2_000_000
+    prelive = PreliveCoordinator(
+        event_bus=event_bus,
+        session_manager=session_manager,
+        config=PreliveConfigSchema(enabled=True, default_duration_ms=300_000),
+        clock=lambda: now_val,
+        start_background=False,
+    )
+    prelive.bind_events()
+    client = await api(
+        event_bus=event_bus,
+        session_manager=session_manager,
+        prelive_manager=prelive,
+        session_repo=store.sessions,
+        chat_repo=store.chat,
+        config_service=initialized_config,
+        tts_engine=object(),
+    )
+
+    try:
+        # 1. 初始状态未激活
+        s0 = await client.get("/api/v1/live-sessions/prelive")
+        assert s0.status_code == 200 and s0.json()["active"] is False
+
+        # 2. 彩排不允许走候场：409
+        bad = await client.post("/api/v1/live-sessions/prelive/start", json={"kind": "rehearsal"})
+        assert bad.status_code == 409
+
+        # 3. 正常进入候场 -> 延长 -> 改时间 -> 切维护 -> 恢复 -> 取消
+        started = await client.post(
+            "/api/v1/live-sessions/prelive/start",
+            json={
+                "kind": "live",
+                "title": "测试候场",
+                "duration_ms": 180_000,
+                "stream_url": "https://live.bilibili.com/1",
+            },
+        )
+        assert started.status_code == 200
+        assert started.json()["active"] is True
+        assert started.json()["remaining_ms"] == 180_000
+        assert session_manager.prelive_active is True
+
+        ext = await client.post("/api/v1/live-sessions/prelive/extend", json={"delta_ms": 60_000})
+        assert ext.status_code == 200 and ext.json()["remaining_ms"] == 240_000
+
+        set_rem = await client.post("/api/v1/live-sessions/prelive/set-remaining", json={"duration_ms": 120_000})
+        assert set_rem.status_code == 200 and set_rem.json()["remaining_ms"] == 120_000
+
+        m_on = await client.post("/api/v1/live-sessions/maintenance", json={"on": True})
+        assert m_on.status_code == 200 and m_on.json()["success"] is True
+        assert (await client.get("/api/v1/live-sessions/prelive")).json()["maintenance"] is True
+
+        m_off = await client.post("/api/v1/live-sessions/maintenance", json={"on": False})
+        assert m_off.status_code == 200 and m_off.json()["success"] is True
+        assert (await client.get("/api/v1/live-sessions/prelive")).json()["maintenance"] is False
+
+        cancelled = await client.post("/api/v1/live-sessions/prelive/cancel")
+        assert cancelled.status_code == 200 and cancelled.json()["active"] is False
+        assert session_manager.active_pk is None
+
+        # 4. 再次候场后立即开播 -> 播中切维护 / 结束维护
+        await client.post("/api/v1/live-sessions/prelive/start", json={"kind": "live", "duration_ms": 120_000})
+        live_res = await client.post("/api/v1/live-sessions/prelive/go-live")
+        assert live_res.status_code == 200
+        pk = live_res.json()["live_session_id"]
+        assert session_manager.active_pk == pk
+
+        live_m_on = await client.post("/api/v1/live-sessions/maintenance", json={"on": True})
+        assert live_m_on.status_code == 200
+        snap = (await client.get("/api/v1/live-sessions/prelive")).json()
+        assert snap["active"] is False and snap["maintenance"] is True and snap["maintenance_live_pk"] == pk
+
+        live_m_off = await client.post("/api/v1/live-sessions/maintenance", json={"on": False})
+        assert live_m_off.status_code == 200
+        assert (await client.get("/api/v1/live-sessions/prelive")).json()["maintenance"] is False
+    finally:
+        await prelive.stop()

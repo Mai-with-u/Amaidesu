@@ -71,6 +71,8 @@ from .game_player import GamePlayerInteractedPayload
 from .live import (
     LiveEndedPayload,
     LiveStartedPayload,
+    MaintenanceStatePayload,
+    PreliveStatePayload,
     WrapupStatePayload,
 )
 from .planner import (
@@ -121,6 +123,8 @@ __all__ = [
     # live 语义域 — 场次生命周期
     "LiveStartedPayload",
     "LiveEndedPayload",
+    "MaintenanceStatePayload",
+    "PreliveStatePayload",
     "WrapupStatePayload",
     # room.message.* 直播间行为流
     "RoomMessageUser",

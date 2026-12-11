@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
 from src.modules.config.core_schemas import CountdownWidgetConfig
 from src.modules.events.names import CoreEvents
-from src.modules.events.payloads.live import MaintenanceStatePayload, PreliveStatePayload
+from src.modules.events.payloads.live import LiveEndedPayload, MaintenanceStatePayload, PreliveStatePayload
 from src.modules.logging import get_logger
 from src.modules.utils.time_utils import now_ms
 
@@ -52,6 +52,7 @@ class CountdownWidgetService:
             CoreEvents.LIVE_MAINTENANCE_STARTED, self._on_maintenance, model_class=MaintenanceStatePayload
         )
         self._event_bus.on(CoreEvents.LIVE_MAINTENANCE_ENDED, self._on_maintenance, model_class=MaintenanceStatePayload)
+        self._event_bus.on(CoreEvents.LIVE_ENDED, self._on_live_ended, model_class=LiveEndedPayload)
         self._running = True
         self.logger.info("倒计时小部件服务已启动")
 
@@ -61,6 +62,7 @@ class CountdownWidgetService:
         self._event_bus.off(CoreEvents.LIVE_PRELIVE_CHANGED, self._on_prelive)
         self._event_bus.off(CoreEvents.LIVE_MAINTENANCE_STARTED, self._on_maintenance)
         self._event_bus.off(CoreEvents.LIVE_MAINTENANCE_ENDED, self._on_maintenance)
+        self._event_bus.off(CoreEvents.LIVE_ENDED, self._on_live_ended)
         self._running = False
         self.logger.info("倒计时小部件服务已停止")
 
@@ -71,6 +73,21 @@ class CountdownWidgetService:
     async def _on_maintenance(self, event_name: str, payload: MaintenanceStatePayload, source: str) -> None:
         del event_name, payload, source
         await self._broadcast_state()
+
+    async def _on_live_ended(self, event_name: str, payload: LiveEndedPayload, source: str) -> None:
+        """播中维护期间直接下播：同步刷新小部件状态，并防极端回调顺序下残留旧维护横幅。"""
+        del event_name, source
+        snapshot = self.latest_state()
+        state = snapshot.get("state") if isinstance(snapshot, dict) else None
+        if isinstance(state, dict) and state.get("maintenance") and not state.get("active"):
+            raw = self._state_provider() or {}
+            if raw.get("maintenance_live_pk") == payload.live_session_id:
+                state["maintenance"] = False
+        if self._callback is not None:
+            try:
+                await self._callback(snapshot)
+            except Exception as exc:  # noqa: BLE001 - 广播失败不反噬下播主链
+                self.logger.warning(f"下播清理倒计时状态广播失败: {type(exc).__name__}: {exc}")
 
     def latest_state(self) -> Dict[str, Any]:
         """当前状态快照（新连接握手时立即下发一份）。"""

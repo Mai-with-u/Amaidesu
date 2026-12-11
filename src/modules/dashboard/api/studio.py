@@ -9,10 +9,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from src.modules.dashboard.dependencies import get_dashboard_server
+from src.modules.dashboard.services.component_runtime import ComponentRuntimeContext
+from src.modules.dashboard.services.config_adapter import apply_config_updates
+from src.modules.dashboard.utils.component_helper import config_dir as get_config_dir
 from src.modules.logging import get_logger
 
 if TYPE_CHECKING:
@@ -20,6 +23,14 @@ if TYPE_CHECKING:
 
 router = APIRouter()
 logger = get_logger("DashboardStudioAPI")
+
+
+class ObsSceneRolesUpdateRequest(BaseModel):
+    """更新 OBS 三个角色场景名的请求（未传字段保持原值）。"""
+
+    countdown_scene: Optional[str] = Field(default=None, description="候场倒计时场景名")
+    live_scene: Optional[str] = Field(default=None, description="正式直播场景名")
+    maintenance_scene: Optional[str] = Field(default=None, description="维护场景名")
 
 
 class ObsSceneState(BaseModel):
@@ -87,6 +98,43 @@ async def get_obs_scenes(server: "DashboardServer" = Depends(get_dashboard_serve
         scenes=list(scenes),
         **configured,
     )
+
+
+@router.put("/scenes", response_model=ObsSceneState, summary="保存并热更新 OBS 三个角色场景")
+async def update_obs_scene_roles(
+    request: ObsSceneRolesUpdateRequest,
+    server: "DashboardServer" = Depends(get_dashboard_server),  # noqa: B008
+) -> ObsSceneState:
+    """将候场/正式/维护场景名写入 tools.toml 并立即刷新运行中的 OBS 提供者。"""
+    changes: list[tuple[str, Any]] = []
+    if request.countdown_scene is not None:
+        changes.append(("tools.tools.studio.obs.config.countdown_scene", request.countdown_scene.strip()))
+    if request.live_scene is not None:
+        changes.append(("tools.tools.studio.obs.config.live_scene", request.live_scene.strip()))
+    if request.maintenance_scene is not None:
+        changes.append(("tools.tools.studio.obs.config.maintenance_scene", request.maintenance_scene.strip()))
+
+    if changes:
+        config_service = server.config_service
+        if config_service is None:
+            raise HTTPException(status_code=503, detail="Config service 不可用")
+        outcome = await apply_config_updates(
+            config_service,
+            get_config_dir(server),
+            changes,
+            hot_context=ComponentRuntimeContext.from_server(server),
+        )
+        if not outcome.success:
+            raise HTTPException(status_code=422, detail=outcome.message)
+
+    provider = _find_obs_provider(server)
+    if provider is not None and hasattr(provider, "update_scene_roles"):
+        provider.update_scene_roles(
+            countdown_scene=request.countdown_scene,
+            live_scene=request.live_scene,
+            maintenance_scene=request.maintenance_scene,
+        )
+    return await get_obs_scenes(server=server)
 
 
 __all__ = ["router"]

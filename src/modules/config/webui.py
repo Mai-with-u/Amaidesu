@@ -296,9 +296,10 @@ def _display_value(key: str, main_config: dict) -> Any:
 # 适用场景：段拥有自己的专属管理页时，设置页保留同一批字段会形成两个编辑面。
 # 只影响展示视图的构建（build_frontend_groups），校验与写回路径不读此名单。
 _SETTINGS_HIDDEN_PREFIXES: tuple[str, ...] = (
-    # 弹幕/字幕小部件段的唯一编辑面在小部件管理页（/widgets）
+    # 弹幕/字幕/倒计时小部件段的唯一编辑面在小部件管理页（/widgets）
     "infra.dashboard.danmaku_widget",
     "infra.dashboard.subtitle_widget",
+    "infra.dashboard.countdown_widget",
 )
 
 

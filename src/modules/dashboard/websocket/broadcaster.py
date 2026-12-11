@@ -54,6 +54,8 @@ from src.modules.events.payloads import (
     GameProblemFeedbackDeliveryPayload,
     GameProblemFeedbackPayload,
     LiveEndedPayload,
+    MaintenanceStatePayload,
+    PreliveStatePayload,
     WrapupStatePayload,
     LiveStartedPayload,
     PlannerDecisionPayload,
@@ -169,6 +171,10 @@ class EventBroadcaster:
         # 准备下播状态（直播控制台"准备下播中"标记的实时来源）
         CoreEvents.LIVE_WRAPUP_STARTED: (None, WrapupStatePayload),
         CoreEvents.LIVE_WRAPUP_CANCELLED: (None, WrapupStatePayload),
+        # 候场倒计时与直播中临时维护（控制台实时刷新状态条，时间线可见节点）
+        CoreEvents.LIVE_PRELIVE_CHANGED: (None, PreliveStatePayload),
+        CoreEvents.LIVE_MAINTENANCE_STARTED: (None, MaintenanceStatePayload),
+        CoreEvents.LIVE_MAINTENANCE_ENDED: (None, MaintenanceStatePayload),
         CoreEvents.RUNDOWN_CHANGED: (None, RundownChangedPayload),
         CoreEvents.STREAMER_SPEECH: (None, StreamerSpeechPayload),
         # 主播备忘录观测（直播控制台备忘录面板的实时刷新触发）

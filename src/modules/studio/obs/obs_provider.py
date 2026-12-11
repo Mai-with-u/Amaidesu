@@ -98,8 +98,7 @@ class OBSProvider(ConnectionToolProvider):
             default=False,
             title="对主播暴露 OBS 工具",
             description=(
-                "是否把 OBS 控制工具暴露给主播模型；默认关闭，连接只供控制台与开播流程自动切场景，"
-                "避免主播播中误切画面"
+                "是否把 OBS 控制工具暴露给主播模型；默认关闭，连接只供控制台与开播流程自动切场景，避免主播播中误切画面"
             ),
             json_schema_extra={"x-ui-advanced": True},
         )
@@ -387,6 +386,31 @@ class OBSProvider(ConnectionToolProvider):
         except Exception as e:
             self.logger.error(f"读取 OBS 当前场景失败：{self._describe(e)}")
             return None
+
+    def update_scene_roles(
+        self,
+        *,
+        countdown_scene: Optional[str] = None,
+        live_scene: Optional[str] = None,
+        maintenance_scene: Optional[str] = None,
+    ) -> None:
+        """热更新内存中的候场/正式/维护场景名，使控制台标注完无需重启即生效。"""
+        updates: Dict[str, Any] = {}
+        if countdown_scene is not None:
+            updates["countdown_scene"] = str(countdown_scene).strip()
+        if live_scene is not None:
+            updates["live_scene"] = str(live_scene).strip()
+        if maintenance_scene is not None:
+            updates["maintenance_scene"] = str(maintenance_scene).strip()
+        if not updates:
+            return
+        self.typed_config = self.typed_config.model_copy(update=updates)
+        if isinstance(self.config, dict):
+            self.config.update(updates)
+        self.logger.info(
+            f"OBS 场景角色已更新：countdown={self.typed_config.countdown_scene!r}, "
+            f"live={self.typed_config.live_scene!r}, maintenance={self.typed_config.maintenance_scene!r}"
+        )
 
     async def set_source_visibility(self, source_name: str, visible: bool) -> bool:
         if not self._connected or not self.obs_connection:

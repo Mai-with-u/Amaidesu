@@ -8,7 +8,7 @@ from src.modules.config.core_schemas import CountdownWidgetConfig
 from src.modules.dashboard.widget.countdown_service import CountdownWidgetService
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
-from src.modules.events.payloads.live import MaintenanceStatePayload, PreliveStatePayload
+from src.modules.events.payloads.live import LiveEndedPayload, MaintenanceStatePayload, PreliveStatePayload
 
 
 async def test_latest_state_carries_style_and_broadcasts_on_changes() -> None:
@@ -63,6 +63,17 @@ async def test_latest_state_carries_style_and_broadcasts_on_changes() -> None:
         )
         await bus.wait_until_drained()
         assert len(sent) == 2 and sent[-1]["state"]["maintenance"] is True
+
+        # 维护中直接下播：小部件也收到状态刷新并撤下维护横幅
+        state["active"] = False
+        state["maintenance_live_pk"] = 7
+        await bus.emit(
+            CoreEvents.LIVE_ENDED,
+            LiveEndedPayload(live_session_id=7, kind="live", ended_at_ms=2_100_000),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        assert len(sent) == 3 and sent[-1]["state"]["maintenance"] is False
     finally:
         await service.stop()
         await bus.cleanup()

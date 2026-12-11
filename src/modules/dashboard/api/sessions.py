@@ -277,28 +277,50 @@ async def open_session(
     return SessionOpenResponse(live_session_id=pk, plan_report=plan_report)
 
 
-def _default_stream_url(server: "DashboardServer") -> str:
+def _default_room_id(server: "DashboardServer", manager: "LiveSessionManager") -> str:
+    """默认直播间房号：B 站弹幕采集器配置优先，其次回落场次管理器装配默认房号。"""
+    svc = server.config_service
+    if svc is not None:
+        try:
+            for name in ("bili_danmaku", "bili_danmaku_official", "bili_danmaku_laplace"):
+                section = svc.get_section(name, {})
+                if isinstance(section, dict):
+                    room = str(section.get("room_id") or "").strip()
+                    if room:
+                        return room
+        except Exception:  # noqa: BLE001 - 配置读不到就继续回落
+            logger.warning("读取采集器房间号配置失败，回落管理器默认房号", exc=True)
+    return str(getattr(manager, "room_id", "") or "").strip()
+
+
+def _default_stream_url(server: "DashboardServer", manager: Optional["LiveSessionManager"] = None) -> str:
     """默认直播间地址：配置 [prelive].stream_url 优先，否则按 B 站采集器房间号拼接。"""
     svc = server.config_service
-    if svc is None:
-        return ""
-    try:
-        prelive_cfg = svc.get_section("prelive", {})
-        configured = str((prelive_cfg or {}).get("stream_url") or "").strip() if isinstance(prelive_cfg, dict) else ""
-        if configured:
-            return configured
-        collectors = svc.get_file_section("collectors", {})
-    except Exception:  # noqa: BLE001 - 配置读不到就按无链接降级
-        logger.warning("读取直播间地址配置失败，按无链接降级", exc=True)
-        return ""
-    if not isinstance(collectors, dict):
-        return ""
-    for name in ("bili_danmaku", "bili_danmaku_official", "bili_danmaku_laplace"):
-        section = collectors.get(name)
-        if isinstance(section, dict):
-            room = str(section.get("room_id") or "").strip()
-            if room:
-                return f"https://live.bilibili.com/{room}"
+    if svc is not None:
+        try:
+            prelive_cfg = svc.get_section("prelive", {})
+            configured = (
+                str((prelive_cfg or {}).get("stream_url") or "").strip() if isinstance(prelive_cfg, dict) else ""
+            )
+            if configured:
+                return configured
+        except Exception:  # noqa: BLE001 - 配置读不到就按无链接降级
+            logger.warning("读取直播间地址配置失败，按无链接降级", exc=True)
+            return ""
+    if manager is not None:
+        room = _default_room_id(server, manager)
+        if room:
+            return f"https://live.bilibili.com/{room}"
+    elif svc is not None:
+        try:
+            for name in ("bili_danmaku", "bili_danmaku_official", "bili_danmaku_laplace"):
+                section = svc.get_section(name, {})
+                if isinstance(section, dict):
+                    room = str(section.get("room_id") or "").strip()
+                    if room:
+                        return f"https://live.bilibili.com/{room}"
+        except Exception:  # noqa: BLE001
+            logger.warning("读取采集器房间号配置失败，按无链接降级", exc=True)
     return ""
 
 
@@ -341,27 +363,47 @@ async def start_prelive(
     manager: SessionManagerDep,  # noqa: B008
     prelive: PreliveDep,  # noqa: B008
 ) -> PreliveStartResponse:
-    """进入开播前候场：对齐组件、切倒计时场景、预同步 MaiGO 并启动倒计时。"""
+    """进入开播前候场：校验前置、先置归属阻断再对齐组件、切倒计时场景并启动倒计时。"""
     _ensure_tts_assembled(server)
     if manager.active_pk is not None:
         raise HTTPException(
             status_code=409,
             detail=f"已有进行中场次 {manager.active_pk}，先结束后再进入候场",
         )
-    plan_report = await _apply_plan(server, request.component_plan)
-    stream_url = (request.stream_url or "").strip() or _default_stream_url(server)
-    platform = (request.platform or "").strip() or manager.platform
+    validate = getattr(prelive, "validate_start", None)
+    if callable(validate):
+        try:
+            validate(kind=request.kind, duration_ms=request.duration_ms)
+        except PreliveError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    # 先置位归属阻断再启动弹幕采集器，堵住组件刚启动到 prelive.start 之间早到弹幕写进上一场的窗口
+    pre_blocked = False
+    if not getattr(manager, "prelive_active", False) and hasattr(manager, "set_prelive_active"):
+        manager.set_prelive_active(True)
+        pre_blocked = True
+
     try:
+        plan_report = await _apply_plan(server, request.component_plan)
+        room_id = (request.room_id or "").strip() or _default_room_id(server, manager)
+        stream_url = (request.stream_url or "").strip() or _default_stream_url(server, manager)
+        platform = (request.platform or "").strip() or manager.platform
         status = await prelive.start(
             kind=request.kind,
             title=request.title or "",
             stream_url=stream_url,
             platform=platform,
-            room_id=request.room_id or "",
+            room_id=room_id,
             duration_ms=request.duration_ms,
         )
     except PreliveError as exc:
+        if pre_blocked:
+            manager.set_prelive_active(False)
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception:
+        if pre_blocked:
+            manager.set_prelive_active(False)
+        raise
     return PreliveStartResponse(**status, plan_report=plan_report)
 
 
