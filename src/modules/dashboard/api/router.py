@@ -30,6 +30,7 @@ from src.modules.dashboard.api import (
     simulator,
     skills,
     streamer,
+    studio,
     system,
     talk_cards,
     tasks,
@@ -115,6 +116,9 @@ def create_app() -> FastAPI:
     app.include_router(avatar.router, prefix="/api/v1/avatar", tags=["Avatar"])
     # 形象调校：看着形象实时调面捕合成器（表情配方、眼神目标、平台校准），调好再写回 avatar.toml
     app.include_router(avatar_tuning.router, prefix="/api/v1/avatar/tuning", tags=["Avatar"])
+
+    # 演播室（OBS）只读查询：场景列表与当前场景，供开播引导标注三个角色场景
+    app.include_router(studio.router, prefix="/api/v1/studio/obs", tags=["Studio"])
 
     return app
 

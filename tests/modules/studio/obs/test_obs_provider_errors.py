@@ -27,6 +27,7 @@ class _FakeObsClient:
     instances: List["_FakeObsClient"] = []
     # 当前节目场景及其顶层来源（来源名 → 场景项 ID）：与 obs-websocket 5 一样，显隐挂在场景项上
     program_scene = "游戏场景"
+    scene_names = ["候场倒计时", "游戏场景", "维护中"]
     scene_items: Dict[str, int] = {"摄像头": 7}
     fail_connect: Optional[BaseException] = None
     fail_request: Optional[BaseException] = None
@@ -58,6 +59,12 @@ class _FakeObsClient:
             self.texts.append(args["inputSettings"]["text"])
         elif name == "GetCurrentProgramScene":
             return SimpleNamespace(getCurrentProgramSceneName=lambda: self.program_scene)
+        elif name == "GetSceneList":
+            scenes = [
+                {"sceneName": scene_name, "sceneIndex": idx}
+                for idx, scene_name in enumerate(self.scene_names)
+            ]
+            return SimpleNamespace(getScenes=lambda: scenes)
         elif name == "GetSceneItemId":
             if args["sourceName"] not in self.scene_items:
                 raise OBSRequestError(name, 600, f"No scene items were found with the name `{args['sourceName']}`.")
@@ -98,6 +105,7 @@ def _provider(**overrides: Any) -> obs_mod.OBSProvider:
         "password": _PASSWORD,
         "text_source_name": "字幕",
         "test_on_connect": False,
+        "expose_llm_tools": True,
         **overrides,
     }
     return obs_mod.OBSProvider(config=config)
@@ -152,17 +160,38 @@ async def test_missing_password_points_to_tools_toml(fake_obs: type[_FakeObsClie
     assert not any("live_frame" in message for message in errors)
 
 
-async def test_failed_test_message_disconnects_half_open_client(
+async def test_failed_test_message_keeps_connection_for_scene_control(
     fake_obs: type[_FakeObsClient], loguru_capture: Any
 ) -> None:
-    """握手成功但测试消息写不进文本源：断开这条半开连接再报失败，原因说明文本源不存在。"""
+    """握手成功但测试消息写不进文本源：只告警，不断开连接，切场景仍可用。"""
     fake_obs.fail_request = OBSRequestError("SetInputSettings", 600, "No source was found by the name of `字幕`.")
     provider = _provider(test_on_connect=True)
 
-    assert await provider.connect() is False
-    assert fake_obs.instances[0].disconnected is True
-    assert provider.obs_connection is None and provider._connected is False
+    assert await provider.connect() is True
+    assert fake_obs.instances[0].disconnected is False
+    assert provider.obs_connection is not None and provider._connected is True
     assert any("找不到文本源「字幕」" in message for message in _errors(loguru_capture))
+
+    # 自检字发不出去不影响演播控制：清掉故障后能正常切场景
+    fake_obs.fail_request = None
+    assert await provider.switch_scene("游戏场景") is True
+
+
+async def test_list_scenes_and_current_scene(fake_obs: type[_FakeObsClient]) -> None:
+    """连接后能读到场景面板全量与当前节目场景，供控制台标注三个角色场景。"""
+    provider = _provider()
+    assert await provider.connect() is True
+
+    assert await provider.list_scenes() == ["候场倒计时", "游戏场景", "维护中"]
+    assert await provider.get_current_scene() == "游戏场景"
+
+
+def test_llm_tools_hidden_by_default(fake_obs: type[_FakeObsClient]) -> None:
+    """默认不向主播模型暴露 OBS 工具，但连接与系统切场景能力不受影响。"""
+    provider = _provider(expose_llm_tools=False)
+    provider.mark_connected()
+
+    assert list(provider.list_tools()) == []
 
 
 async def test_switch_scene_to_missing_scene_explains_name_mismatch(

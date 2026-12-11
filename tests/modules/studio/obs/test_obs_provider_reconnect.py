@@ -29,6 +29,7 @@ def _make_obs_provider(monkeypatch: pytest.MonkeyPatch) -> "obs_mod.OBSProvider"
             "typewriter_speed": 0.1,
             "typewriter_delay": 0.5,
             "test_on_connect": False,
+            "expose_llm_tools": True,
         },
         event_bus=None,
     )

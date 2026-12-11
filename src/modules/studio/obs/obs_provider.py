@@ -12,7 +12,7 @@ OBSProvider - OBS 控制工具集
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Awaitable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Dict, List, Optional
 
 from pydantic import Field
 
@@ -94,6 +94,30 @@ class OBSProvider(ConnectionToolProvider):
             description="连接成功后是否发送一条测试消息验证通路",
             json_schema_extra={"x-ui-advanced": True},
         )
+        expose_llm_tools: bool = Field(
+            default=False,
+            title="对主播暴露 OBS 工具",
+            description=(
+                "是否把 OBS 控制工具暴露给主播模型；默认关闭，连接只供控制台与开播流程自动切场景，"
+                "避免主播播中误切画面"
+            ),
+            json_schema_extra={"x-ui-advanced": True},
+        )
+        countdown_scene: str = Field(
+            default="",
+            title="候场倒计时场景",
+            description="开播前候场倒计时自动切换到的 OBS 场景名（留空 = 不切场景）",
+        )
+        live_scene: str = Field(
+            default="",
+            title="正式直播场景",
+            description="正式开播或维护结束自动切换到的 OBS 场景名（留空 = 不切场景）",
+        )
+        maintenance_scene: str = Field(
+            default="",
+            title="维护场景",
+            description="候场或直播中临时处理技术问题时切换到的 OBS 场景名（留空 = 不切场景）",
+        )
 
     def __init__(
         self,
@@ -125,7 +149,13 @@ class OBSProvider(ConnectionToolProvider):
         return self.PROVIDER_NAME
 
     def _connected_tools(self) -> list[ToolSpec]:
-        """连接建立后暴露的全量工具清单（未连接时基类 list_tools 降级返回空）。"""
+        """连接建立后暴露的全量工具清单（未连接时基类 list_tools 降级返回空）。
+
+        默认不向主播模型暴露演播控制（``expose_llm_tools=False``）：连接仍保持，
+        供控制台与开播流程自动切场景；需要主播自己操作 OBS 时在配置里打开。
+        """
+        if not self.typed_config.expose_llm_tools:
+            return []
         return [
             ToolSpec(
                 name="send_text",
@@ -325,6 +355,39 @@ class OBSProvider(ConnectionToolProvider):
             self.logger.error(f"切换场景「{scene_name}」失败：{self._describe(e, not_found=missing)}")
             return False
 
+    async def list_scenes(self) -> Optional[List[str]]:
+        """读取 OBS 场景面板里的全部场景名（供控制台标注候场/正式/维护场景）。
+
+        未连接或读取失败返回 None（原因已记录）；读取成功返回场景名列表。
+        """
+        if not self._connected or not self.obs_connection:
+            self.logger.warning("OBS 未连接，无法读取场景列表")
+            return None
+        try:
+            raw = self.obs_connection.call(obs_client.obs_requests.GetSceneList()).getScenes()
+        except Exception as e:
+            self.logger.error(f"读取 OBS 场景列表失败：{self._describe(e)}")
+            return None
+        scenes = [
+            str(item.get("sceneName") or "").strip()
+            for item in raw or ()
+            if isinstance(item, dict) and str(item.get("sceneName") or "").strip()
+        ]
+        return scenes
+
+    async def get_current_scene(self) -> Optional[str]:
+        """读取 OBS 当前节目场景名；未连接或读取失败返回 None（原因已记录）。"""
+        if not self._connected or not self.obs_connection:
+            self.logger.warning("OBS 未连接，无法读取当前场景")
+            return None
+        try:
+            return str(
+                self.obs_connection.call(obs_client.obs_requests.GetCurrentProgramScene()).getCurrentProgramSceneName()
+            )
+        except Exception as e:
+            self.logger.error(f"读取 OBS 当前场景失败：{self._describe(e)}")
+            return None
+
     async def set_source_visibility(self, source_name: str, visible: bool) -> bool:
         if not self._connected or not self.obs_connection:
             self.logger.warning("OBS 未连接，无法设置源可见性")
@@ -439,15 +502,17 @@ class OBSProvider(ConnectionToolProvider):
         if self.typed_config.test_on_connect:
             try:
                 await self._send_test_message()
-            except Exception:
-                # 握手成功但测试消息发不出去（多半是文本源不存在，原因已由 _send_test_message 记录）：
-                # 先断开这条半开的连接再报连接失败，不泄漏 WebSocket
-                self.logger.warning("OBS 测试消息未发出（原因见上一条），断开本次连接")
-                self._close_client(client)
-                self.obs_connection = None
-                if self._connected:
-                    self.mark_disconnected()
-                return False
+            except Exception as exc:  # noqa: BLE001 - 分类处理：连接类断开，文本源类保留连接
+                if _is_connection_error(exc):
+                    # 握手成功但连接已坏：断开这条半开的 WebSocket 再报连接失败，不泄漏连接
+                    self.logger.warning("OBS 测试消息遇连接类异常，断开本次连接")
+                    self._close_client(client)
+                    self.obs_connection = None
+                    if self._connected:
+                        self.mark_disconnected()
+                    return False
+                # 多半是文本源没建（OBS 回 600）：这只影响自检字，不该把演播控制连接一起拆掉
+                self.logger.warning("OBS 连接自检文本未发出（原因见上一条），连接保留可继续切场景")
         self.mark_connected()
         self.logger.info(f"成功连接到 OBS WebSocket: {self.typed_config.host}:{self.typed_config.port}")
         return True

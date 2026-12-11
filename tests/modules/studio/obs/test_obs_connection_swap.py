@@ -33,6 +33,7 @@ def _config() -> Dict[str, Any]:
         "password": "",
         "text_source_name": "text",
         "test_on_connect": False,
+        "expose_llm_tools": True,
     }
 
 
