@@ -28,6 +28,7 @@ from src.modules.maigo_sync.brief_format import format_brief_extension
 from src.modules.maigo_sync.checkin_payload import CachedPromiseEntry, SessionArtifacts
 from src.modules.maigo_sync.checkout import (
     _ACTIVE_AGENT_TASK_STATUSES,
+    PRE_LIVE_SESSION_ID,
     CheckoutCoordinator,
     LiveRuntimeState,
     _SessionCheckoutState,
@@ -150,6 +151,7 @@ class MaiGOBridge:
             warn=self._warn,
             start_heartbeat=self._start_heartbeat,
             start_sse=self._signals_start_sse,
+            stop_heartbeat=self._stop_heartbeat,
         )
         self._signals = LiveSignalsCoordinator(
             client=client,
@@ -484,6 +486,26 @@ class MaiGOBridge:
             return False
         if save_id is not None:
             self.update_save_id(save_id)
+
+        # 候场预签出期：只发保活心跳与阶段/倒计时快照，不上报播中活动也不提前消费话题卡
+        if state.live_session_id == PRE_LIVE_SESSION_ID:
+            prelive_body: Dict[str, Any] = {
+                "title": state.title,
+                "segment_title": self._live.current_segment_title or state.segment_title,
+                "phase": state.phase,
+                "countdown_ends_at_ms": state.countdown_ends_at_ms or 0,
+            }
+            if state.stream_url:
+                prelive_body["stream_url"] = state.stream_url
+            try:
+                await self._client.heartbeat(state.checkout_id, prelive_body)
+            except Exception as exc:  # noqa: BLE001 - 心跳失败仅告警，不中断候场
+                self._warn.log("MaiGO 候场保活心跳失败", exc)
+                return False
+            self._warn.last_error_text = ""
+            self._live.last_heartbeat_ok_ms = int(self._clock_ms())
+            return True
+
         pending_seeds = list(self._live.pending_consumed_seed_ids)
         now_ms_val = int(self._clock_ms())
         speaking, hands_busy, attention_load, last_speech_end_ms = self._live.embodied_load_snapshot(now_ms_val)
@@ -491,6 +513,7 @@ class MaiGOBridge:
             "segment_title": self._live.current_segment_title or state.segment_title,
             "save_id": state.save_id if state.save_id is not None else self._live.current_save_id,
             "title": state.title,
+            "phase": state.phase,
             "consumed_seed_ids": pending_seeds,
             "last_signal_id": self._live.last_signal_id,
             "live_activity": {
@@ -608,6 +631,20 @@ class MaiGOBridge:
     async def abort_prelive(self) -> bool:
         """候场取消时作废预签出，不在 MaiGO 留幽灵场次。"""
         return await self._checkout.abort_prelive()
+
+    async def sync_phase(
+        self,
+        *,
+        phase: str,
+        countdown_ends_at_ms: Optional[int] = None,
+        stream_url: Optional[str] = None,
+    ) -> bool:
+        """把最新直播阶段与倒计时同步到 MaiGO 签出记录。"""
+        return await self._checkout.sync_phase(
+            phase=phase,
+            countdown_ends_at_ms=countdown_ends_at_ms,
+            stream_url=stream_url,
+        )
 
     async def ensure_checked_out(
         self,

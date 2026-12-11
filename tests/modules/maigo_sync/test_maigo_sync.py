@@ -2248,11 +2248,19 @@ def test_board_targets_include_self_filters_non_list_targets() -> None:
     assert board_targets_include_self("amaidesu", {}) is False
 
 
-async def test_prelive_checkout_is_adopted_by_formal_session() -> None:
-    """候场预签出后正式开播：复用同一个 checkout_id 改挂真实场次，不重复签出。"""
+async def test_prelive_checkout_is_adopted_by_formal_session(tmp_path: Path) -> None:
+    """候场预签出后正式开播：复用同一个 checkout_id 改挂真实场次，补记接收回溯且不重复签出。"""
     bus = EventBus()
     client = StubMaiGOClient()
-    bridge = MaiGOBridge(event_bus=bus, client=client, heartbeat_interval_ms=60_000, retry_delays_ms=())
+    client.checkout_response["board_messages"] = _BOARD_RAW_MESSAGES
+    received_log = ReceivedItemLog(tmp_path / "received.jsonl")
+    bridge = MaiGOBridge(
+        event_bus=bus,
+        client=client,
+        heartbeat_interval_ms=60_000,
+        retry_delays_ms=(),
+        received_log=received_log,
+    )
     bridge.setup()
     try:
         ok = await bridge.begin_prelive(
@@ -2269,8 +2277,12 @@ async def test_prelive_checkout_is_adopted_by_formal_session() -> None:
         assert client.checkouts[0]["stream_url"] == "https://live.bilibili.com/12345678"
         assert client.checkouts[0]["countdown_ends_at_ms"] == 2_000_000
         assert bridge.checkout_id == "chk-101"
-        # 候场阶段不启动心跳（逐字摘要/话头也可以先看，但不在播）
-        assert client.heartbeats == []
+        assert bridge.snapshot()["heartbeat_loop_alive"] is True
+        # 候场保活心跳：只发阶段与倒计时保活，不附带播中活动也不提前消费话题卡
+        assert await bridge.flush_heartbeat() is True
+        assert client.heartbeats[-1][1]["phase"] == "prelive"
+        assert client.heartbeats[-1][1]["countdown_ends_at_ms"] == 2_000_000
+        assert "live_activity" not in client.heartbeats[-1][1]
 
         await bus.emit(
             CoreEvents.LIVE_STARTED,
@@ -2288,14 +2300,43 @@ async def test_prelive_checkout_is_adopted_by_formal_session() -> None:
 
         # 没有重复签出：同一个 checkout 句柄改挂正式场次，并回写真实场次号与开播时刻
         assert len(client.checkouts) == 1
-        assert client.heartbeats
-        hb_id, hb_body = client.heartbeats[0]
+        hb_id, hb_body = client.heartbeats[-1]
         assert hb_id == "chk-101"
         assert hb_body["phase"] == "live"
         assert hb_body["external_session_id"] == "42"
         assert hb_body["started_at_ms"] == 2_000_000
         assert hb_body["countdown_ends_at_ms"] == 0
         assert bridge.checkout_id == "chk-101"
+        # 认领后本地接收留档已补写简报与留言板记录
+        entries = received_log.read_all()
+        assert any(e["kind"] == "checkout_brief" and e["live_session_id"] == 42 for e in entries)
+        assert any(e["kind"] == "board_message" and e["live_session_id"] == 42 for e in entries)
+    finally:
+        await bridge.stop()
+
+
+async def test_maigo_sync_phase_pushes_maintenance_and_restores_live() -> None:
+    """sync_phase 立即上行阶段切换，后续定期心跳也沿用最新阶段。"""
+    bus = EventBus()
+    client = StubMaiGOClient()
+    bridge = MaiGOBridge(event_bus=bus, client=client, heartbeat_interval_ms=60_000, retry_delays_ms=())
+    bridge.setup()
+    try:
+        assert (
+            await bridge.ensure_checked_out(
+                LiveStartedPayload(live_session_id=77, kind=SESSION_KIND_LIVE, title="测试", started_at_ms=1_000_000)
+            )
+            is True
+        )
+        assert await bridge.sync_phase(phase="maintenance") is True
+        assert client.heartbeats[-1][1]["phase"] == "maintenance"
+
+        assert await bridge.flush_heartbeat() is True
+        assert client.heartbeats[-1][1]["phase"] == "maintenance"
+
+        assert await bridge.sync_phase(phase="live", countdown_ends_at_ms=0) is True
+        assert client.heartbeats[-1][1]["phase"] == "live"
+        assert client.heartbeats[-1][1]["countdown_ends_at_ms"] == 0
     finally:
         await bridge.stop()
 

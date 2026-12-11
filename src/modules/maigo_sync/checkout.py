@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict, dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
 from src.modules.events.payloads.live import LiveStartedPayload
 from src.modules.logging import get_logger
@@ -93,6 +93,9 @@ class _SessionCheckoutState:
     discarded: bool = False
     checked_in: bool = False
     board_messages: List[BoardMessageEntry] = field(default_factory=list)
+    phase: str = "live"
+    countdown_ends_at_ms: Optional[int] = None
+    stream_url: str = ""
 
 
 class LiveRuntimeState:
@@ -221,6 +224,7 @@ class CheckoutCoordinator:
         warn: ThrottledWarningLogger,
         start_heartbeat: Callable[[], None],
         start_sse: Callable[[], None],
+        stop_heartbeat: Optional[Callable[[], Awaitable[None]]] = None,
     ) -> None:
         self._client = client
         self._branch_id = branch_id
@@ -238,6 +242,7 @@ class CheckoutCoordinator:
         self._warn = warn
         self._start_heartbeat = start_heartbeat
         self._start_sse = start_sse
+        self._stop_heartbeat = stop_heartbeat
 
     async def ensure_checked_out(
         self,
@@ -293,25 +298,7 @@ class CheckoutCoordinator:
             self._live.failed_checkout_sessions.discard(sid)
             self._live.sessions[sid] = state
             self._live.active_session_id = sid
-            if self._received_log is not None and self._received_log.enabled:
-                self._received_log.append_checkout_brief(
-                    live_session_id=sid,
-                    title=state.title,
-                    stable_brief=state.stable_brief,
-                    live_context=state.live_context,
-                    save_brief=state.save_brief,
-                    open_promises=[asdict(item) for item in state.open_promises],
-                    topic_cards=[asdict(item) for item in state.topic_cards],
-                    person_count=len(state.person_index),
-                    received_at_ms=int(self._clock_ms()),
-                )
-                # 签出响应里的留言板留言单独留档（放进响应即已读，留档是本地唯一回溯凭据）
-                self._received_log.append_board_messages(
-                    live_session_id=sid,
-                    messages=[asdict(item) for item in state.board_messages],
-                    received_via="checkout",
-                    received_at_ms=int(self._clock_ms()),
-                )
+            self._append_checkout_received_log(sid, state)
             self._reset_session_runtime(state)
             self._start_heartbeat()
             self._start_sse()
@@ -320,6 +307,29 @@ class CheckoutCoordinator:
                 f"话题卡={len(state.topic_cards)} 张, 跨端熟人={len(state.person_index)} 项"
             )
             return True
+
+    def _append_checkout_received_log(self, sid: int, state: _SessionCheckoutState) -> None:
+        """把签出响应里的简报与留言板留言记入本地接收回溯留档。"""
+        if self._received_log is None or not self._received_log.enabled:
+            return
+        self._received_log.append_checkout_brief(
+            live_session_id=sid,
+            title=state.title,
+            stable_brief=state.stable_brief,
+            live_context=state.live_context,
+            save_brief=state.save_brief,
+            open_promises=[asdict(item) for item in state.open_promises],
+            topic_cards=[asdict(item) for item in state.topic_cards],
+            person_count=len(state.person_index),
+            received_at_ms=int(self._clock_ms()),
+        )
+        # 签出响应里的留言板留言单独留档（放进响应即已读，留档是本地唯一回溯凭据）
+        self._received_log.append_board_messages(
+            live_session_id=sid,
+            messages=[asdict(item) for item in state.board_messages],
+            received_via="checkout",
+            received_at_ms=int(self._clock_ms()),
+        )
 
     def _reset_session_runtime(self, state: _SessionCheckoutState) -> None:
         """新签出（候场预签出或正式开播）后重置本场播中可变状态。"""
@@ -358,9 +368,12 @@ class CheckoutCoordinator:
             title=(payload.title or prelive_state.title),
             started_at_ms=int(payload.started_at_ms),
             segment_title=self._live.current_segment_title,
+            phase="live",
+            countdown_ends_at_ms=None,
         )
         self._live.sessions[sid] = adopted
         self._live.active_session_id = sid
+        self._append_checkout_received_log(sid, adopted)
         try:
             await self._client.heartbeat(
                 adopted.checkout_id,
@@ -396,8 +409,8 @@ class CheckoutCoordinator:
     ) -> bool:
         """开播前预签出：提前拉好简报/话头/熟人并让其他端知道正在候场。
 
-        不启动心跳与 SSE（正式开播后才启动）；服务端离线时降级返回 False，
-        不阻断候场。已有签出态时不重复签出。
+        启动保活心跳防止候场超过过期阈值被其他端误判离线；正式开播后才启动
+        SSE 与播中话题消费。服务端离线时降级返回 False，不阻断候场。
         """
         async with self._checkout_lock:
             if self._live.sessions:
@@ -437,17 +450,56 @@ class CheckoutCoordinator:
             state = self._parse_checkout_state(
                 sid=PRE_LIVE_SESSION_ID, payload=payload, raw=raw, checkout_id=checkout_id
             )
+            state.phase = "prelive"
+            state.countdown_ends_at_ms = int(countdown_ends_at_ms) if countdown_ends_at_ms > 0 else None
+            state.stream_url = stream_url or ""
             self._live.sessions[PRE_LIVE_SESSION_ID] = state
             self._live.active_session_id = PRE_LIVE_SESSION_ID
             self._reset_session_runtime(state)
+            self._start_heartbeat()
             logger.info(
                 f"MaiGO 候场预签出完成: checkout={checkout_id}, "
                 f"话题卡={len(state.topic_cards)} 张, 跨端熟人={len(state.person_index)} 项"
             )
             return True
 
+    async def sync_phase(
+        self,
+        *,
+        phase: str,
+        countdown_ends_at_ms: Optional[int] = None,
+        stream_url: Optional[str] = None,
+    ) -> bool:
+        """同步最新直播阶段（prelive / live / maintenance）与倒计时到 MaiGO。"""
+        state = self._live.active_state()
+        if state is None:
+            return False
+        state.phase = phase
+        if countdown_ends_at_ms is not None:
+            state.countdown_ends_at_ms = None if countdown_ends_at_ms <= 0 else int(countdown_ends_at_ms)
+        if phase == "live":
+            state.countdown_ends_at_ms = None
+        if stream_url is not None:
+            state.stream_url = stream_url
+        body: Dict[str, Any] = {
+            "phase": state.phase,
+            "title": state.title,
+            "segment_title": self._live.current_segment_title or state.segment_title,
+        }
+        if countdown_ends_at_ms is not None or phase == "live":
+            body["countdown_ends_at_ms"] = state.countdown_ends_at_ms or 0
+        if stream_url is not None:
+            body["stream_url"] = state.stream_url
+        try:
+            await self._client.heartbeat(state.checkout_id, body)
+        except Exception as exc:  # noqa: BLE001 - 阶段同步失败仅降级告警，不挡本地状态机
+            self._warn.log("MaiGO 阶段同步心跳失败", exc)
+            return False
+        self._live.last_heartbeat_ok_ms = int(self._clock_ms())
+        return True
+
     async def abort_prelive(self) -> bool:
-        """候场取消：把预签出以 ``discarded=true`` 干净作废，不在服务端留幽灵场次。"""
+        """候场取消：停掉候场保活心跳并把预签出以 ``discarded=true`` 作废。"""
         async with self._checkout_lock:
             state = self._live.sessions.pop(PRE_LIVE_SESSION_ID, None)
             if state is None:
@@ -455,6 +507,8 @@ class CheckoutCoordinator:
             if self._live.active_session_id == PRE_LIVE_SESSION_ID:
                 self._live.active_session_id = None
             state = replace(state, ended_at_ms=int(self._clock_ms()))
+        if self._stop_heartbeat is not None:
+            await self._stop_heartbeat()
         return await self._submit_checkin(state, {"ended_at_ms": state.ended_at_ms, "discarded": True})
 
     def _parse_checkout_state(
