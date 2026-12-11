@@ -1075,10 +1075,15 @@ async def _assemble_app_components(
         # --- 候场倒计时与临时维护协调器 ---
         # 候场不建正式场次（不落库、主播静默），只预热组件、预同步 MaiGO 并切 OBS
         # 倒计时场景；到点再走 LiveSessionManager.open_session 正式开播。
-        prelive_cfg_raw = config.get("prelive", {}) if isinstance(config, dict) else {}
-        prelive_config = (
-            PreliveConfigSchema(**prelive_cfg_raw) if isinstance(prelive_cfg_raw, dict) else PreliveConfigSchema()
-        )
+        def _prelive_config_snapshot() -> PreliveConfigSchema:
+            if config_service is not None:
+                latest_raw = config_service.get_section("prelive", None)
+                if isinstance(latest_raw, dict):
+                    return PreliveConfigSchema(**latest_raw)
+            raw = config.get("prelive", {}) if isinstance(config, dict) else {}
+            return PreliveConfigSchema(**raw) if isinstance(raw, dict) else PreliveConfigSchema()
+
+        prelive_config = _prelive_config_snapshot()
 
         def _prelive_obs_provider() -> Optional[Any]:
             if tool_registry is None:
@@ -1107,7 +1112,9 @@ async def _assemble_app_components(
             obs_switch_scene=_prelive_switch_scene,
             obs_scene_names=_prelive_scene_names,
             maigo_bridge=maigo_bridge,
+            config_provider=_prelive_config_snapshot,
         )
+        prelive_manager.bind_events()
         state["prelive_manager"] = prelive_manager
         logger.info(
             f"候场倒计时协调器已装配（启用={prelive_config.enabled}，"

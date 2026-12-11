@@ -17,7 +17,12 @@ from typing import Any, Awaitable, Callable, Dict, Optional
 from src.modules.config.infra_schemas import PreliveConfigSchema
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
-from src.modules.events.payloads.live import MaintenanceStatePayload, PreliveStatePayload
+from src.modules.events.payloads.live import (
+    LiveEndedPayload,
+    LiveStartedPayload,
+    MaintenanceStatePayload,
+    PreliveStatePayload,
+)
 from src.modules.logging import get_logger
 from src.modules.session.manager import LiveSessionManager
 from src.modules.types.session_kind import SESSION_KIND_LIVE, SessionKind
@@ -69,10 +74,12 @@ class PreliveCoordinator:
         obs_scene_names: Optional[Callable[[], Dict[str, str]]] = None,
         maigo_bridge: Optional[Any] = None,
         start_background: bool = True,
+        config_provider: Optional[Callable[[], PreliveConfigSchema]] = None,
     ) -> None:
         self._event_bus = event_bus
         self._session_manager = session_manager
         self._config = config
+        self._config_provider = config_provider
         self._clock = clock
         self._obs_switch_scene = obs_switch_scene
         self._obs_scene_names = obs_scene_names
@@ -80,6 +87,36 @@ class PreliveCoordinator:
         self._start_background = start_background
         self._state = PreliveState()
         self._task: Optional[asyncio.Task[None]] = None
+        self._lock = asyncio.Lock()
+        self._events_bound = False
+        # 区分自己转正式开播引发的 live.started 与外部直接开播（外部直接开播需自动撤掉候场）
+        self._transitioning_to_live = False
+
+    def _current_config(self) -> PreliveConfigSchema:
+        """读取最新配置（支持热读 config_service）；读不到时退回初始化静态配置。"""
+        if self._config_provider is None:
+            return self._config
+        try:
+            latest = self._config_provider()
+            return latest if isinstance(latest, PreliveConfigSchema) else self._config
+        except Exception:  # noqa: BLE001 - 配置读取异常回退初始配置，不阻断候场操作
+            return self._config
+
+    def bind_events(self) -> None:
+        """订阅开播/下播事件，用于外部直接开播时自动收口候场、或维护期间下播时清理维护态。"""
+        if self._events_bound:
+            return
+        self._event_bus.on(CoreEvents.LIVE_STARTED, self._on_live_started, model_class=LiveStartedPayload)
+        self._event_bus.on(CoreEvents.LIVE_ENDED, self._on_live_ended, model_class=LiveEndedPayload)
+        self._events_bound = True
+
+    def unbind_events(self) -> None:
+        """取消生命周期事件订阅（幂等）。"""
+        if not self._events_bound:
+            return
+        self._event_bus.off(CoreEvents.LIVE_STARTED, self._on_live_started)
+        self._event_bus.off(CoreEvents.LIVE_ENDED, self._on_live_ended)
+        self._events_bound = False
 
     # -------------------- 查询 --------------------
 
@@ -105,6 +142,23 @@ class PreliveCoordinator:
             "maintenance_live_pk": state.maintenance_live_pk,
         }
 
+    def validate_start(self, *, kind: SessionKind, duration_ms: Optional[int] = None) -> int:
+        """校验是否允许进入候场并返回有效倒计时毫秒数；不满足抛 PreliveError。"""
+        cfg = self._current_config()
+        if not cfg.enabled:
+            raise PreliveError("候场倒计时未启用（infra.toml [prelive].enabled=false）")
+        if kind != SESSION_KIND_LIVE:
+            raise PreliveError("候场倒计时只用于正式场；彩排请直接开播")
+        if self._state.active:
+            raise PreliveError("候场已经在进行中")
+        active_pk = self._session_manager.active_pk
+        if active_pk is not None:
+            raise PreliveError(f"已有进行中场次 {active_pk}，请先结束后再进入候场")
+        total = cfg.default_duration_ms if duration_ms is None else int(duration_ms)
+        if total <= 0:
+            raise PreliveError("倒计时时长必须大于 0")
+        return total
+
     # -------------------- 候场生命周期 --------------------
 
     async def start(
@@ -118,96 +172,110 @@ class PreliveCoordinator:
         duration_ms: Optional[int] = None,
     ) -> Dict[str, Any]:
         """进入候场倒计时：置归属阻断、切倒计时场景、MaiGO 预签出并启动计时。"""
-        if not self._config.enabled:
-            raise PreliveError("候场倒计时未启用（infra.toml [prelive].enabled=false）")
-        if kind != SESSION_KIND_LIVE:
-            raise PreliveError("候场倒计时只用于正式场；彩排请直接开播")
-        if self._state.active:
-            raise PreliveError("候场已经在进行中")
-        active_pk = self._session_manager.active_pk
-        if active_pk is not None:
-            raise PreliveError(f"已有进行中场次 {active_pk}，请先结束后再进入候场")
-
-        total = self._config.default_duration_ms if duration_ms is None else int(duration_ms)
-        if total <= 0:
-            raise PreliveError("倒计时时长必须大于 0")
-        now = int(self._clock())
-        self._state = PreliveState(
-            active=True,
-            kind=kind,
-            title=(title or "").strip(),
-            stream_url=(stream_url or "").strip(),
-            platform=(platform or "").strip(),
-            room_id=(room_id or "").strip(),
-            started_at_ms=now,
-            ends_at_ms=now + total,
-            duration_ms=total,
-        )
-        # 候场期间所有事件归属一律返回 None：不落库、不污染上一场
-        self._session_manager.set_prelive_active(True)
-        await self._switch_scene(_COUNTDOWN_ROLE)
-        await self._begin_maigo_prelive()
-        await self._emit_prelive("started")
-        if self._start_background:
-            self._ensure_task()
-        logger.info(f"进入候场倒计时：{total // 1000} 秒后正式开播（kind={kind}）")
-        return self.status()
+        async with self._lock:
+            total = self.validate_start(kind=kind, duration_ms=duration_ms)
+            self.bind_events()
+            now = int(self._clock())
+            self._state = PreliveState(
+                active=True,
+                kind=kind,
+                title=(title or "").strip(),
+                stream_url=(stream_url or "").strip(),
+                platform=(platform or "").strip(),
+                room_id=(room_id or "").strip(),
+                started_at_ms=now,
+                ends_at_ms=now + total,
+                duration_ms=total,
+            )
+            # 候场期间所有事件归属一律返回 None：不落库、不污染上一场
+            self._session_manager.set_prelive_active(True)
+            await self._switch_scene(_COUNTDOWN_ROLE)
+            await self._begin_maigo_prelive()
+            await self._emit_prelive("started")
+            if self._start_background:
+                self._ensure_task()
+            logger.info(f"进入候场倒计时：{total // 1000} 秒后正式开播（kind={kind}）")
+            return self.status()
 
     async def extend(self, delta_ms: int) -> Dict[str, Any]:
         """延长或缩短倒计时；维护中则调整暂停剩余时长。"""
-        if not self._state.active:
-            raise PreliveError("当前不在候场中")
-        delta = int(delta_ms)
-        if delta == 0:
+        async with self._lock:
+            if not self._state.active:
+                raise PreliveError("当前不在候场中")
+            delta = int(delta_ms)
+            if delta == 0:
+                return self.status()
+            if self._state.maintenance:
+                self._state.paused_remaining_ms = max(0, self._state.paused_remaining_ms + delta)
+            else:
+                self._state.ends_at_ms = max(int(self._clock()), self._state.ends_at_ms + delta)
+            self._recompute_duration()
+            await self._emit_prelive("extended")
+            if not self._state.maintenance:
+                await self._sync_maigo_phase("prelive", countdown_ends_at_ms=self._state.ends_at_ms)
             return self.status()
-        if self._state.maintenance:
-            self._state.paused_remaining_ms = max(0, self._state.paused_remaining_ms + delta)
-        else:
-            self._state.ends_at_ms = max(int(self._clock()), self._state.ends_at_ms + delta)
-        self._recompute_duration()
-        await self._emit_prelive("extended")
-        return self.status()
 
     async def set_remaining(self, duration_ms: int) -> Dict[str, Any]:
         """直接改写剩余时长；改为 0 等价于立即开播。"""
-        if not self._state.active:
-            raise PreliveError("当前不在候场中")
-        remaining = max(0, int(duration_ms))
-        if remaining == 0:
-            await self.go_live_now()
+        async with self._lock:
+            if not self._state.active:
+                raise PreliveError("当前不在候场中")
+            remaining = max(0, int(duration_ms))
+            if remaining == 0:
+                await self._go_live_now_locked()
+                return self.status()
+            if self._state.maintenance:
+                self._state.paused_remaining_ms = remaining
+            else:
+                self._state.ends_at_ms = int(self._clock()) + remaining
+            self._recompute_duration()
+            await self._emit_prelive("extended")
+            if not self._state.maintenance:
+                await self._sync_maigo_phase("prelive", countdown_ends_at_ms=self._state.ends_at_ms)
             return self.status()
-        if self._state.maintenance:
-            self._state.paused_remaining_ms = remaining
-        else:
-            self._state.ends_at_ms = int(self._clock()) + remaining
-        self._recompute_duration()
-        await self._emit_prelive("extended")
-        return self.status()
 
     async def go_live_now(self) -> int:
         """候场立即转正式：切正式场景、解除归属阻断并开场次。返回场次主键。"""
+        async with self._lock:
+            return await self._go_live_now_locked()
+
+    async def _go_live_now_locked(self) -> int:
         if not self._state.active:
             raise PreliveError("当前不在候场中")
         state = self._state
-        # 场景切换失败不阻挡开播：到点就该正常开，观众至少能看到正式画面
-        await self._switch_scene(_LIVE_ROLE)
-        self._session_manager.set_prelive_active(False)
-        started = int(self._clock())
-        pk = await self._session_manager.open_session(
-            kind=state.kind,
-            title=state.title or None,
-            room_id=state.room_id or None,
-            platform=state.platform or None,
-            source="manual",
-        )
-        logger.info(f"候场结束，正式开播：场次={pk}（计划开播时刻 {started}）")
+        # 必须在 open_session（及其广播 live.started）之前先清候场状态与归属阻断，
+        # 避免 live.started 订阅者读 prelive.status() 时仍看到 active=True
+        self._transitioning_to_live = True
         self._reset_prelive_state()
+        self._session_manager.set_prelive_active(False)
+        try:
+            # 场景切换失败不阻挡开播：到点就该正常开，观众至少能看到正式画面
+            await self._switch_scene(_LIVE_ROLE)
+            started = int(self._clock())
+            pk = await self._session_manager.open_session(
+                kind=state.kind,
+                title=state.title or None,
+                room_id=state.room_id or None,
+                platform=state.platform or None,
+                source="manual",
+            )
+        except Exception:
+            self._state = state
+            self._session_manager.set_prelive_active(True)
+            raise
+        finally:
+            self._transitioning_to_live = False
+        logger.info(f"候场结束，正式开播：场次={pk}（计划开播时刻 {started}）")
         await self._emit_prelive("finished")
         self._cancel_task()
         return pk
 
     async def cancel(self) -> Dict[str, Any]:
         """取消候场：作废 MaiGO 预签出并解除归属阻断，不建场次。"""
+        async with self._lock:
+            return await self._cancel_locked()
+
+    async def _cancel_locked(self) -> Dict[str, Any]:
         if not self._state.active:
             return self.status()
         self._session_manager.set_prelive_active(False)
@@ -222,83 +290,114 @@ class PreliveCoordinator:
 
     async def enter_maintenance(self) -> Dict[str, Any]:
         """进入维护：候场中暂停倒计时，直播中广播维护进入；两态都切维护场景。"""
-        if self._state.active:
+        async with self._lock:
+            if self._state.active:
+                if self._state.maintenance:
+                    return self.status()
+                # 暂停候场倒计时：把剩余时长冻结下来，恢复时按它续算
+                remaining = max(0, self._state.ends_at_ms - int(self._clock())) if self._state.ends_at_ms > 0 else 0
+                self._state.paused_remaining_ms = remaining
+                self._state.ends_at_ms = 0
+                self._state.maintenance = True
+                await self._switch_scene(_MAINTENANCE_ROLE)
+                await self._emit_prelive("maintenance_on")
+                await self._sync_maigo_phase("maintenance", countdown_ends_at_ms=0)
+                logger.info("候场进入临时维护：倒计时已暂停")
+                return self.status()
+
+            active_pk = self._session_manager.active_pk
+            if active_pk is None:
+                raise PreliveError("当前既不在候场、也没有进行中的直播，无法进入维护")
             if self._state.maintenance:
                 return self.status()
-            # 暂停候场倒计时：把剩余时长冻结下来，恢复时按它续算
-            remaining = max(0, self._state.ends_at_ms - int(self._clock())) if self._state.ends_at_ms > 0 else 0
-            self._state.paused_remaining_ms = remaining
-            self._state.ends_at_ms = 0
+            self.bind_events()
             self._state.maintenance = True
+            self._state.maintenance_live_pk = active_pk
             await self._switch_scene(_MAINTENANCE_ROLE)
-            await self._emit_prelive("maintenance_on")
-            logger.info("候场进入临时维护：倒计时已暂停")
+            await self._event_bus.emit(
+                CoreEvents.LIVE_MAINTENANCE_STARTED,
+                MaintenanceStatePayload(live_session_id=active_pk, action="started"),
+                source="PreliveCoordinator",
+            )
+            await self._sync_maigo_phase("maintenance")
+            logger.info(f"直播中进入临时维护：场次={active_pk}（场景已切换）")
             return self.status()
-
-        active_pk = self._session_manager.active_pk
-        if active_pk is None:
-            raise PreliveError("当前既不在候场、也没有进行中的直播，无法进入维护")
-        if self._state.maintenance:
-            return self.status()
-        self._state.maintenance = True
-        self._state.maintenance_live_pk = active_pk
-        await self._switch_scene(_MAINTENANCE_ROLE)
-        await self._event_bus.emit(
-            CoreEvents.LIVE_MAINTENANCE_STARTED,
-            MaintenanceStatePayload(live_session_id=active_pk, action="started"),
-            source="PreliveCoordinator",
-        )
-        logger.info(f"直播中进入临时维护：场次={active_pk}（场景已切换）")
-        return self.status()
 
     async def exit_maintenance(self) -> Dict[str, Any]:
         """结束维护：候场恢复倒计时、直播中恢复正式场景并广播维护结束。"""
-        if not self._state.maintenance:
-            return self.status()
+        async with self._lock:
+            if not self._state.maintenance:
+                return self.status()
 
-        if self._state.active:
+            if self._state.active:
+                self._state.maintenance = False
+                if self._state.paused_remaining_ms > 0:
+                    self._state.ends_at_ms = int(self._clock()) + self._state.paused_remaining_ms
+                self._state.paused_remaining_ms = 0
+                self._recompute_duration()
+                await self._switch_scene(_COUNTDOWN_ROLE)
+                await self._emit_prelive("maintenance_off")
+                await self._sync_maigo_phase("prelive", countdown_ends_at_ms=self._state.ends_at_ms)
+                logger.info("候场维护结束：倒计时已恢复")
+                return self.status()
+
+            pk = self._state.maintenance_live_pk
             self._state.maintenance = False
-            if self._state.paused_remaining_ms > 0:
-                self._state.ends_at_ms = int(self._clock()) + self._state.paused_remaining_ms
-            self._state.paused_remaining_ms = 0
-            self._recompute_duration()
-            await self._switch_scene(_COUNTDOWN_ROLE)
-            await self._emit_prelive("maintenance_off")
-            logger.info("候场维护结束：倒计时已恢复")
+            self._state.maintenance_live_pk = None
+            await self._switch_scene(_LIVE_ROLE)
+            if isinstance(pk, int):
+                await self._event_bus.emit(
+                    CoreEvents.LIVE_MAINTENANCE_ENDED,
+                    MaintenanceStatePayload(live_session_id=pk, action="ended"),
+                    source="PreliveCoordinator",
+                )
+            await self._sync_maigo_phase("live", countdown_ends_at_ms=0)
+            logger.info(f"直播维护结束：场次={pk}（已恢复正式场景）")
             return self.status()
-
-        pk = self._state.maintenance_live_pk
-        self._state.maintenance = False
-        self._state.maintenance_live_pk = None
-        await self._switch_scene(_LIVE_ROLE)
-        if isinstance(pk, int):
-            await self._event_bus.emit(
-                CoreEvents.LIVE_MAINTENANCE_ENDED,
-                MaintenanceStatePayload(live_session_id=pk, action="ended"),
-                source="PreliveCoordinator",
-            )
-        logger.info(f"直播维护结束：场次={pk}（已恢复正式场景）")
-        return self.status()
 
     # -------------------- 停止与计时 --------------------
 
     async def stop(self) -> None:
-        """停机：取消计时任务；候场未收口时作废预签出并解除归属阻断。"""
-        self._cancel_task()
-        if self._state.active:
-            self._session_manager.set_prelive_active(False)
-            await self._abort_maigo_prelive()
-        self._state = PreliveState()
+        """停机：退订事件、取消计时任务；候场未收口时作废预签出并解除归属阻断。"""
+        self.unbind_events()
+        async with self._lock:
+            self._cancel_task()
+            if self._state.active:
+                self._session_manager.set_prelive_active(False)
+                await self._abort_maigo_prelive()
+            self._state = PreliveState()
 
     async def tick(self) -> bool:
         """倒计时到点检查（后台循环与测试共用）；返回本次是否触发了开播。"""
-        if not self._state.active or self._state.maintenance:
+        async with self._lock:
+            if not self._state.active or self._state.maintenance:
+                return False
+            ends = self._state.ends_at_ms
+            if ends > 0 and int(self._clock()) >= ends:
+                await self._go_live_now_locked()
+                return True
             return False
-        ends = self._state.ends_at_ms
-        if ends > 0 and int(self._clock()) >= ends:
-            await self.go_live_now()
-            return True
-        return False
+
+    # -------------------- 场次事件联动 --------------------
+
+    async def _on_live_started(self, event_name: str, payload: LiveStartedPayload, source: str) -> None:
+        """外部绕过候场直接开播时自动撤掉候场与预签出，防止后台计时到点后顶替刚开的正式场。"""
+        del event_name, payload, source
+        if self._transitioning_to_live:
+            return
+        async with self._lock:
+            if self._state.active:
+                logger.info("检测到外部直接开启直播，自动收口并取消当前候场")
+                await self._cancel_locked()
+
+    async def _on_live_ended(self, event_name: str, payload: LiveEndedPayload, source: str) -> None:
+        """直播维护期间直接下播时清掉维护态，避免后续小部件与下一场维护按钮卡死。"""
+        del event_name, source
+        async with self._lock:
+            if not self._state.active and self._state.maintenance:
+                logger.info(f"场次 {payload.live_session_id} 下播，同步清理临时维护态")
+                self._state.maintenance = False
+                self._state.maintenance_live_pk = None
 
     # -------------------- 内部件 --------------------
 
@@ -328,7 +427,8 @@ class PreliveCoordinator:
     def _cancel_task(self) -> None:
         task = self._task
         self._task = None
-        if task is not None and not task.done():
+        # 若在倒计时循环自己的任务里触发 go_live_now，不能自 cancel，交由循环自然 return
+        if task is not None and task is not asyncio.current_task() and not task.done():
             task.cancel()
 
     async def _countdown_loop(self) -> None:
@@ -349,11 +449,12 @@ class PreliveCoordinator:
 
     async def _switch_scene(self, role: str) -> None:
         """按角色切 OBS 场景；配置关闭、未标注或未连接都安静跳过。"""
-        if role == _COUNTDOWN_ROLE and not self._config.switch_countdown_scene:
+        cfg = self._current_config()
+        if role == _COUNTDOWN_ROLE and not cfg.switch_countdown_scene:
             return
-        if role == _LIVE_ROLE and not self._config.switch_live_scene:
+        if role == _LIVE_ROLE and not cfg.switch_live_scene:
             return
-        if role == _MAINTENANCE_ROLE and not self._config.switch_maintenance_scene:
+        if role == _MAINTENANCE_ROLE and not cfg.switch_maintenance_scene:
             return
         if self._obs_switch_scene is None or self._obs_scene_names is None:
             return
@@ -378,7 +479,9 @@ class PreliveCoordinator:
         state = self._state
         remaining = 0
         if state.active:
-            remaining = state.paused_remaining_ms if state.maintenance else max(0, state.ends_at_ms - int(self._clock()))
+            remaining = (
+                state.paused_remaining_ms if state.maintenance else max(0, state.ends_at_ms - int(self._clock()))
+            )
         await self._event_bus.emit(
             CoreEvents.LIVE_PRELIVE_CHANGED,
             PreliveStatePayload(
@@ -408,6 +511,17 @@ class PreliveCoordinator:
             )
         except Exception as exc:  # noqa: BLE001 - 预签出失败只降级，不挡候场
             logger.warning(f"MaiGO 候场预签出失败（降级为单机候场）: {type(exc).__name__}: {exc}")
+
+    async def _sync_maigo_phase(self, phase: str, *, countdown_ends_at_ms: Optional[int] = None) -> None:
+        if self._maigo_bridge is None:
+            return
+        sync_fn = getattr(self._maigo_bridge, "sync_phase", None)
+        if not callable(sync_fn):
+            return
+        try:
+            await sync_fn(phase=phase, countdown_ends_at_ms=countdown_ends_at_ms)
+        except Exception as exc:  # noqa: BLE001 - 阶段同步失败只告警，不挡本地动作
+            logger.warning(f"MaiGO 阶段同步失败（继续本地状态）: {type(exc).__name__}: {exc}")
 
     async def _abort_maigo_prelive(self) -> None:
         if self._maigo_bridge is None:

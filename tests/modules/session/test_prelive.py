@@ -7,7 +7,12 @@ from typing import Any, Dict, List, Optional
 from src.modules.config.infra_schemas import PreliveConfigSchema
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
-from src.modules.events.payloads.live import MaintenanceStatePayload, PreliveStatePayload
+from src.modules.events.payloads.live import (
+    LiveEndedPayload,
+    LiveStartedPayload,
+    MaintenanceStatePayload,
+    PreliveStatePayload,
+)
 from src.modules.session.prelive import PreliveCoordinator, PreliveError
 from src.modules.types.session_kind import SESSION_KIND_REHEARSAL
 
@@ -41,19 +46,22 @@ class _FakeSessionManager:
         pk = self._next_pk
         self._next_pk += 1
         self.active_pk = pk
-        self.opened.append(
-            {"kind": kind, "title": title, "room_id": room_id, "platform": platform, "source": source}
-        )
+        self.opened.append({"kind": kind, "title": title, "room_id": room_id, "platform": platform, "source": source})
         return pk
 
 
 class _FakeMaigo:
     def __init__(self) -> None:
         self.began: List[Dict[str, Any]] = []
+        self.synced: List[Dict[str, Any]] = []
         self.aborted = 0
 
     async def begin_prelive(self, **kwargs: Any) -> bool:
         self.began.append(dict(kwargs))
+        return True
+
+    async def sync_phase(self, **kwargs: Any) -> bool:
+        self.synced.append(dict(kwargs))
         return True
 
     async def abort_prelive(self) -> bool:
@@ -250,4 +258,92 @@ async def test_start_rejects_conflicts() -> None:
         raise AssertionError("已有进行中场次时不应进入候场")
     except PreliveError:
         pass
+    await bus.cleanup()
+
+
+async def test_sync_phase_external_open_and_live_ended_cleanup() -> None:
+    """加时与维护同步 MaiGO 阶段；外部直接开播收口候场；维护中直接下播清维护态。"""
+    bus = EventBus()
+    clock = _Clock()
+    manager = _FakeSessionManager()
+    maigo = _FakeMaigo()
+    prelive = _make(bus, clock, manager, maigo=maigo)
+
+    await prelive.start(kind="live", title="联动测试", duration_ms=120_000)
+    await prelive.extend(60_000)
+    assert maigo.synced[-1] == {"phase": "prelive", "countdown_ends_at_ms": clock() + 180_000}
+
+    await prelive.enter_maintenance()
+    assert maigo.synced[-1] == {"phase": "maintenance", "countdown_ends_at_ms": 0}
+    await prelive.exit_maintenance()
+    assert maigo.synced[-1]["phase"] == "prelive"
+
+    # 外部绕过候场直接发 live.started：候场自动作废并退还预签出
+    await bus.emit(
+        CoreEvents.LIVE_STARTED,
+        LiveStartedPayload(live_session_id=77, kind="live", title="外部场", started_at_ms=clock()),
+        source="external",
+    )
+    await bus.wait_until_drained()
+    assert prelive.status()["active"] is False
+    assert maigo.aborted == 1
+
+    # 播中切维护后直接下播（不点结束维护）：维护态必须自动归零
+    manager.active_pk = 77
+    await prelive.enter_maintenance()
+    assert prelive.status()["maintenance"] is True
+    assert maigo.synced[-1]["phase"] == "maintenance"
+
+    manager.active_pk = None
+    await bus.emit(
+        CoreEvents.LIVE_ENDED,
+        LiveEndedPayload(live_session_id=77, kind="live", ended_at_ms=clock() + 1_000),
+        source="external",
+    )
+    await bus.wait_until_drained()
+    assert prelive.status()["maintenance"] is False
+    assert prelive.status()["maintenance_live_pk"] is None
+
+    # 下一场可正常再次进入维护
+    manager.active_pk = 78
+    await prelive.enter_maintenance()
+    assert prelive.status()["maintenance_live_pk"] == 78
+
+    await prelive.stop()
+    await bus.cleanup()
+
+
+async def test_go_live_resets_prelive_state_before_live_started_fires() -> None:
+    """go_live_now 触发 live.started 时，订阅者读取 prelive.status() 已看到 active=False。"""
+    bus = EventBus()
+    clock = _Clock()
+    manager = _FakeSessionManager()
+    prelive = _make(bus, clock, manager)
+
+    observed_during_started: List[bool] = []
+
+    async def _on_started(name: str, payload: LiveStartedPayload, source: str) -> None:
+        del name, payload, source
+        observed_during_started.append(prelive.status()["active"])
+
+    orig_open = manager.open_session
+
+    async def _open_with_event(**kwargs: Any) -> int:
+        pk = await orig_open(**kwargs)
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=pk, kind="live", title="开播", started_at_ms=clock()),
+            source="test",
+        )
+        return pk
+
+    manager.open_session = _open_with_event  # type: ignore[method-assign]
+    bus.on(CoreEvents.LIVE_STARTED, _on_started, model_class=LiveStartedPayload)
+
+    await prelive.start(kind="live", title="顺序测试", duration_ms=60_000)
+    await prelive.go_live_now()
+    await bus.wait_until_drained()
+    assert observed_during_started == [False]
+    assert prelive.status()["active"] is False
+    await prelive.stop()
     await bus.cleanup()

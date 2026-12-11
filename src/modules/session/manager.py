@@ -709,6 +709,11 @@ class LiveSessionManager:
         """
         return self._platform
 
+    @property
+    def room_id(self) -> str:
+        """本管理器的默认房间标识（装配期常量，候场或开播未显式指定时使用）。"""
+        return self._room_id
+
     async def list_sessions(
         self,
         *,
