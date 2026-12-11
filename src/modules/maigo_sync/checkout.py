@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple
 
 from src.modules.events.payloads.live import LiveStartedPayload
@@ -39,6 +39,9 @@ logger = get_logger("MaiGOBridge")
 
 # 超时兜底阈值：单句发声若异常漏掉结束事件，45 秒后自动回收说话占坑
 _STALE_UTTERANCE_MS = 45_000
+# 候场预签出用的伪场次主键：开播前还没有 live_sessions 行，先以它承载签出态；
+# 正式开播时 ensure_checked_out 会把状态改挂到真实场次主键上
+PRE_LIVE_SESSION_ID = 0
 # 句末换气余韵窗口：话音刚落几秒内维持中等注意力负荷，避免副屏误判立刻秒回
 _POST_SPEECH_ATTENTION_WINDOW_MS = 8_000
 # 播中内存虚拟话题卡上限：超额时淘汰最老未用卡，防止长时间开播无限膨胀
@@ -258,6 +261,10 @@ class CheckoutCoordinator:
             if save_id is not None:
                 self._live.current_save_id = save_id.strip() or None
 
+            # 候场阶段已预签出（伪场次 0）：正式开播时改挂到真实场次上，不重复签出
+            if await self._adopt_prelive_state(payload, sid=sid):
+                return True
+
             request_body: Dict[str, Any] = {
                 "branch_id": self._branch_id,
                 "external_session_id": str(sid),
@@ -305,22 +312,7 @@ class CheckoutCoordinator:
                     received_via="checkout",
                     received_at_ms=int(self._clock_ms()),
                 )
-            self._live.pending_consumed_seed_ids.clear()
-            self._live.all_consumed_seed_ids.clear()
-            self._live.pending_resolved_promises.clear()
-            self._live.resolved_anchor_ids_in_session.clear()
-            self._live.last_signal_id = 0
-            self._live.active_signals.clear()
-            self._live.delivered_signal_ids.clear()
-            self._photo_buffer.clear()
-            self._live.current_activity = ""
-            self._live.recent_highlights.clear()
-            self._live.recent_receipts.clear()
-            self._live.last_live_push_ms = 0
-            self._warn.last_error_text = ""
-            self._live.last_heartbeat_ok_ms = 0
-            self._live.reset_embodied_state()
-            self._live.last_topic_seed_id = max((c.seed_id for c in state.topic_cards), default=0)
+            self._reset_session_runtime(state)
             self._start_heartbeat()
             self._start_sse()
             logger.info(
@@ -328,6 +320,142 @@ class CheckoutCoordinator:
                 f"话题卡={len(state.topic_cards)} 张, 跨端熟人={len(state.person_index)} 项"
             )
             return True
+
+    def _reset_session_runtime(self, state: _SessionCheckoutState) -> None:
+        """新签出（候场预签出或正式开播）后重置本场播中可变状态。"""
+        self._live.pending_consumed_seed_ids.clear()
+        self._live.all_consumed_seed_ids.clear()
+        self._live.pending_resolved_promises.clear()
+        self._live.resolved_anchor_ids_in_session.clear()
+        self._live.last_signal_id = 0
+        self._live.active_signals.clear()
+        self._live.delivered_signal_ids.clear()
+        self._photo_buffer.clear()
+        self._live.current_activity = ""
+        self._live.recent_highlights.clear()
+        self._live.recent_receipts.clear()
+        self._live.last_live_push_ms = 0
+        self._warn.last_error_text = ""
+        self._live.last_heartbeat_ok_ms = 0
+        self._live.reset_embodied_state()
+        self._live.last_topic_seed_id = max((c.seed_id for c in state.topic_cards), default=0)
+
+    async def _adopt_prelive_state(self, payload: LiveStartedPayload, *, sid: int) -> bool:
+        """把候场预签出态改挂到正式场次上，并回写真实场次编号与正式开播时刻。
+
+        候场预签出发生在 play 之前（场次还没建），状态挂在伪场次 ``0`` 上；正式
+        开播时改为真实主键，服务端异步更新 ``external_session_id``/``started_at_ms``
+        （失败不挡直播，下播签入仍带着原 checkout_id）。返回是否认领成功。
+        """
+        if payload.resumed:
+            return False
+        prelive_state = self._live.sessions.pop(PRE_LIVE_SESSION_ID, None)
+        if prelive_state is None:
+            return False
+        adopted = replace(
+            prelive_state,
+            live_session_id=sid,
+            title=(payload.title or prelive_state.title),
+            started_at_ms=int(payload.started_at_ms),
+            segment_title=self._live.current_segment_title,
+        )
+        self._live.sessions[sid] = adopted
+        self._live.active_session_id = sid
+        try:
+            await self._client.heartbeat(
+                adopted.checkout_id,
+                {
+                    "phase": "live",
+                    "external_session_id": str(sid),
+                    "started_at_ms": int(payload.started_at_ms),
+                    "countdown_ends_at_ms": 0,
+                    "title": payload.title or "",
+                    "segment_title": self._live.current_segment_title,
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - 回写失败只降级，下播签入仍有效
+            self._warn.log("候场预签出改挂正式场次失败（继续直播）", exc)
+        self._reset_session_runtime(adopted)
+        self._start_heartbeat()
+        self._start_sse()
+        logger.info(
+            f"MaiGO 候场预签出已转正式场次: session={sid}, checkout={adopted.checkout_id}, "
+            f"话题卡={len(adopted.topic_cards)} 张"
+        )
+        return True
+
+    async def begin_prelive(
+        self,
+        *,
+        kind: str,
+        title: str = "",
+        platform: str = "",
+        room_id: str = "",
+        stream_url: str = "",
+        countdown_ends_at_ms: int = 0,
+    ) -> bool:
+        """开播前预签出：提前拉好简报/话头/熟人并让其他端知道正在候场。
+
+        不启动心跳与 SSE（正式开播后才启动）；服务端离线时降级返回 False，
+        不阻断候场。已有签出态时不重复签出。
+        """
+        async with self._checkout_lock:
+            if self._live.sessions:
+                return True
+            now = int(self._clock_ms())
+            payload = LiveStartedPayload(
+                live_session_id=PRE_LIVE_SESSION_ID,
+                kind=kind,
+                title=title or None,
+                platform=platform,
+                room_id=room_id,
+                started_at_ms=now,
+            )
+            request_body: Dict[str, Any] = {
+                "branch_id": self._branch_id,
+                "external_session_id": f"prelive-{now}",
+                "kind": "live",
+                "visibility": "public",
+                "title": title or "",
+                "platform": platform or "bilibili",
+                "room_id": room_id or "",
+                "segment_title": self._live.current_segment_title,
+                "save_id": self._live.current_save_id,
+                "phase": "prelive",
+                "countdown_ends_at_ms": int(countdown_ends_at_ms),
+                "stream_url": stream_url or "",
+            }
+            try:
+                raw = await self._client.checkout(request_body)
+            except Exception as exc:  # noqa: BLE001 - 服务端不可达时降级为单机候场
+                logger.warning(f"MaiGO 候场预签出失败（降级为单机候场）: {_format_exc(exc)}", exc=exc)
+                return False
+            checkout_id = str(raw.get("checkout_id") or "").strip()
+            if not checkout_id:
+                logger.warning("MaiGO 候场预签出响应缺少 checkout_id（降级为单机候场）")
+                return False
+            state = self._parse_checkout_state(
+                sid=PRE_LIVE_SESSION_ID, payload=payload, raw=raw, checkout_id=checkout_id
+            )
+            self._live.sessions[PRE_LIVE_SESSION_ID] = state
+            self._live.active_session_id = PRE_LIVE_SESSION_ID
+            self._reset_session_runtime(state)
+            logger.info(
+                f"MaiGO 候场预签出完成: checkout={checkout_id}, "
+                f"话题卡={len(state.topic_cards)} 张, 跨端熟人={len(state.person_index)} 项"
+            )
+            return True
+
+    async def abort_prelive(self) -> bool:
+        """候场取消：把预签出以 ``discarded=true`` 干净作废，不在服务端留幽灵场次。"""
+        async with self._checkout_lock:
+            state = self._live.sessions.pop(PRE_LIVE_SESSION_ID, None)
+            if state is None:
+                return False
+            if self._live.active_session_id == PRE_LIVE_SESSION_ID:
+                self._live.active_session_id = None
+            state = replace(state, ended_at_ms=int(self._clock_ms()))
+        return await self._submit_checkin(state, {"ended_at_ms": state.ended_at_ms, "discarded": True})
 
     def _parse_checkout_state(
         self,

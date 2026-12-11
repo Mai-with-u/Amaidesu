@@ -585,6 +585,30 @@ class MaiGOBridge:
 
     # ---- 委托到协作者的公开面 ----
 
+    async def begin_prelive(
+        self,
+        *,
+        kind: str,
+        title: str = "",
+        platform: str = "",
+        room_id: str = "",
+        stream_url: str = "",
+        countdown_ends_at_ms: int = 0,
+    ) -> bool:
+        """开播前候场预签出：提前拉取简报/话头/熟人并让其他端知道正在候场。"""
+        return await self._checkout.begin_prelive(
+            kind=kind,
+            title=title,
+            platform=platform,
+            room_id=room_id,
+            stream_url=stream_url,
+            countdown_ends_at_ms=countdown_ends_at_ms,
+        )
+
+    async def abort_prelive(self) -> bool:
+        """候场取消时作废预签出，不在 MaiGO 留幽灵场次。"""
+        return await self._checkout.abort_prelive()
+
     async def ensure_checked_out(
         self,
         payload: LiveStartedPayload,

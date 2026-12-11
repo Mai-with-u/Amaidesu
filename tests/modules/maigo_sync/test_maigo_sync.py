@@ -2248,6 +2248,79 @@ def test_board_targets_include_self_filters_non_list_targets() -> None:
     assert board_targets_include_self("amaidesu", {}) is False
 
 
+async def test_prelive_checkout_is_adopted_by_formal_session() -> None:
+    """候场预签出后正式开播：复用同一个 checkout_id 改挂真实场次，不重复签出。"""
+    bus = EventBus()
+    client = StubMaiGOClient()
+    bridge = MaiGOBridge(event_bus=bus, client=client, heartbeat_interval_ms=60_000, retry_delays_ms=())
+    bridge.setup()
+    try:
+        ok = await bridge.begin_prelive(
+            kind="live",
+            title="周五晚间杂谈",
+            platform="bilibili",
+            room_id="9001",
+            stream_url="https://live.bilibili.com/12345678",
+            countdown_ends_at_ms=2_000_000,
+        )
+        assert ok is True
+        assert len(client.checkouts) == 1
+        assert client.checkouts[0]["phase"] == "prelive"
+        assert client.checkouts[0]["stream_url"] == "https://live.bilibili.com/12345678"
+        assert client.checkouts[0]["countdown_ends_at_ms"] == 2_000_000
+        assert bridge.checkout_id == "chk-101"
+        # 候场阶段不启动心跳（逐字摘要/话头也可以先看，但不在播）
+        assert client.heartbeats == []
+
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(
+                live_session_id=42,
+                kind=SESSION_KIND_LIVE,
+                title="周五晚间杂谈",
+                platform="bilibili",
+                room_id="9001",
+                started_at_ms=2_000_000,
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+
+        # 没有重复签出：同一个 checkout 句柄改挂正式场次，并回写真实场次号与开播时刻
+        assert len(client.checkouts) == 1
+        assert client.heartbeats
+        hb_id, hb_body = client.heartbeats[0]
+        assert hb_id == "chk-101"
+        assert hb_body["phase"] == "live"
+        assert hb_body["external_session_id"] == "42"
+        assert hb_body["started_at_ms"] == 2_000_000
+        assert hb_body["countdown_ends_at_ms"] == 0
+        assert bridge.checkout_id == "chk-101"
+    finally:
+        await bridge.stop()
+
+
+async def test_prelive_abort_discards_checkout_without_leftover_session() -> None:
+    """候场取消：预签出以 discarded=true 作废，不在服务端留下幽灵场次。"""
+    bus = EventBus()
+    client = StubMaiGOClient()
+    bridge = MaiGOBridge(event_bus=bus, client=client, heartbeat_interval_ms=60_000, retry_delays_ms=())
+    bridge.setup()
+    try:
+        await bridge.begin_prelive(kind="live", title="取消测试", platform="bilibili", room_id="9001")
+        assert bridge.checkout_id == "chk-101"
+
+        assert await bridge.abort_prelive() is True
+        assert len(client.checkins) == 1
+        ci_id, ci_body = client.checkins[0]
+        assert ci_id == "chk-101"
+        assert ci_body["discarded"] is True
+        assert bridge.checkout_id == ""
+        assert bridge.is_live is False
+    finally:
+        await bridge.stop()
+
+
 async def test_checkout_parses_board_messages_into_extension_and_received_log(tmp_path: Path) -> None:
     now_val = 1_900_000_000_000
     bus = EventBus()
