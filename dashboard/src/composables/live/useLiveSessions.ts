@@ -174,7 +174,10 @@ export function useLiveSessions() {
         type === 'live.started' ||
         type === 'live.ended' ||
         type === 'live.wrapup.started' ||
-        type === 'live.wrapup.cancelled'
+        type === 'live.wrapup.cancelled' ||
+        type === 'live.prelive.changed' ||
+        type === 'live.maintenance.started' ||
+        type === 'live.maintenance.ended'
       ) {
         void loadSessions();
         break;

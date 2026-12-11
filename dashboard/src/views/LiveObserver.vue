@@ -180,34 +180,59 @@
       <section class="console-main">
         <!-- 候场倒计时 / 直播维护控制条：只在对应阶段出现，保留加时、改时、立即开播与取消 -->
         <section v-if="preliveVisible" class="prelive-bar" aria-label="候场与维护">
-          <div class="prelive-info">
-            <span class="prelive-phase">
-              {{
-                preliveActive ? (preliveMaintenance ? '候场维护中' : '候场倒计时') : '直播维护中'
-              }}
-            </span>
-            <span v-if="preliveActive && !preliveMaintenance" class="prelive-count mono">{{
-              preliveDisplay
-            }}</span>
-            <span v-if="preliveTitle" class="prelive-title">{{ preliveTitle }}</span>
-          </div>
-          <div class="prelive-actions">
-            <template v-if="preliveActive">
-              <el-button size="small" @click="onExtendPrelive(60)">+1 分钟</el-button>
-              <el-button size="small" @click="onExtendPrelive(180)">+3 分钟</el-button>
-              <el-button size="small" @click="onSetPreliveTime">修改时间</el-button>
-              <el-button v-if="!preliveMaintenance" size="small" @click="onEnterMaintenance"
-                >切入维护</el-button
-              >
+          <div class="prelive-row">
+            <div class="prelive-info">
+              <span class="prelive-phase">
+                {{
+                  preliveActive ? (preliveMaintenance ? '候场维护中' : '候场倒计时') : '直播维护中'
+                }}
+              </span>
+              <span v-if="preliveActive && !preliveMaintenance" class="prelive-count mono">{{
+                preliveDisplay
+              }}</span>
+              <span v-if="preliveTitle" class="prelive-title">{{ preliveTitle }}</span>
+            </div>
+            <div class="prelive-actions">
+              <template v-if="preliveActive">
+                <el-button size="small" @click="onExtendPrelive(1)">+1 分钟</el-button>
+                <el-button size="small" @click="onExtendPrelive(3)">+3 分钟</el-button>
+                <el-button size="small" @click="onSetPreliveTime">修改时间</el-button>
+                <el-button size="small" @click="obsMappingVisible = true">OBS 场景</el-button>
+                <el-button v-if="!preliveMaintenance" size="small" @click="onEnterMaintenance"
+                  >切入维护</el-button
+                >
+                <el-button v-else size="small" type="warning" @click="onExitMaintenance"
+                  >恢复倒计时</el-button
+                >
+                <el-button size="small" type="primary" @click="onGoLiveNow">立即开播</el-button>
+                <el-button size="small" type="danger" @click="onCancelPrelive">取消候场</el-button>
+              </template>
               <el-button v-else size="small" type="warning" @click="onExitMaintenance"
-                >恢复倒计时</el-button
+                >结束维护</el-button
               >
-              <el-button size="small" type="primary" @click="onGoLiveNow">立即开播</el-button>
-              <el-button size="small" type="danger" @click="onCancelPrelive">取消候场</el-button>
-            </template>
-            <el-button v-else size="small" type="warning" @click="onExitMaintenance"
-              >结束维护</el-button
+            </div>
+          </div>
+
+          <div v-if="preliveActive && preliveChecks.length > 0" class="prelive-checks">
+            <span
+              v-for="item in preliveChecks"
+              :key="item.key"
+              class="prelive-check-chip"
+              :class="`is-${item.level}`"
+              :title="item.detail"
             >
+              <span class="check-dot" />
+              <span class="check-label">{{ item.label }}：</span>
+              <span class="check-summary">{{ item.summary }}</span>
+            </span>
+            <el-button
+              size="small"
+              link
+              :loading="preliveChecksLoading"
+              @click="refreshPreliveChecklist"
+            >
+              刷新自检
+            </el-button>
           </div>
         </section>
 
@@ -495,8 +520,11 @@
     <StartStreamDialog
       v-model="startStreamVisible"
       :active-session-exists="activeExplicitSession"
-      @opened="onStreamOpened"
+      @opened="handleStreamOpened"
     />
+
+    <!-- OBS 三角色场景下拉标注（候场条随时调出，保存后立即刷自检） -->
+    <ObsSceneMappingDialog v-model="obsMappingVisible" @saved="refreshPreliveChecklist" />
   </div>
 </template>
 
@@ -562,6 +590,7 @@ import { useWebSocketStore, useEventsStore } from '@/stores';
 import { EVENT } from '@/types/events';
 import InterventionInput from '@/components/dashboard/InterventionInput.vue';
 import StartStreamDialog from '@/components/live/StartStreamDialog.vue';
+import ObsSceneMappingDialog from '@/components/live/ObsSceneMappingDialog.vue';
 import { useNowTick } from '@/composables/useNowTick';
 import { useLiveSessions } from '@/composables/live/useLiveSessions';
 import { usePreliveControl } from '@/composables/live/usePreliveControl';
@@ -668,6 +697,11 @@ const {
   remainingMs: preliveRemainingMs,
   display: preliveDisplay,
   title: preliveTitle,
+  lastError: preliveLastError,
+  checks: preliveChecks,
+  checksLoading: preliveChecksLoading,
+  refresh: refreshPrelive,
+  refreshChecklist: refreshPreliveChecklist,
   extendMinutes: extendPreliveMinutes,
   setRemainingSeconds: setPreliveRemainingSeconds,
   goLiveNow: goLiveNowAction,
@@ -676,8 +710,16 @@ const {
   exitMaintenance: exitMaintenanceAction,
 } = usePreliveControl();
 
+const obsMappingVisible = ref(false);
+
+async function handleStreamOpened(): Promise<void> {
+  await Promise.all([onStreamOpened(), refreshPrelive()]);
+}
+
 async function onExtendPrelive(minutes: number): Promise<void> {
-  if (!(await extendPreliveMinutes(minutes))) ElMessage.error('候场加时失败');
+  if (!(await extendPreliveMinutes(minutes))) {
+    ElMessage.error(preliveLastError.value || '候场加时失败');
+  }
 }
 
 /** 修改剩余时长：输入秒数；0 等价于立即开播 */
@@ -692,7 +734,9 @@ async function onSetPreliveTime(): Promise<void> {
       cancelButtonText: '取消',
     });
     const seconds = Number(result.value);
-    if (!(await setPreliveRemainingSeconds(seconds))) ElMessage.error('修改候场时间失败');
+    if (!(await setPreliveRemainingSeconds(seconds))) {
+      ElMessage.error(preliveLastError.value || '修改候场时间失败');
+    }
   } catch {
     /* 用户取消 */
   }
@@ -701,7 +745,7 @@ async function onSetPreliveTime(): Promise<void> {
 async function onGoLiveNow(): Promise<void> {
   const result = await goLiveNowAction();
   if (!result) {
-    ElMessage.error('立即开播失败');
+    ElMessage.error(preliveLastError.value || '立即开播失败');
     return;
   }
   ElMessage.success('已正式开播');
@@ -714,15 +758,21 @@ async function onCancelPrelive(): Promise<void> {
     cancelButtonText: '继续候场',
   });
   if (!confirmed) return;
-  if (!(await cancelPreliveAction())) ElMessage.error('取消候场失败');
+  if (!(await cancelPreliveAction())) {
+    ElMessage.error(preliveLastError.value || '取消候场失败');
+  }
 }
 
 async function onEnterMaintenance(): Promise<void> {
-  if (!(await enterMaintenanceAction())) ElMessage.error('进入维护失败');
+  if (!(await enterMaintenanceAction())) {
+    ElMessage.error(preliveLastError.value || '进入维护失败');
+  }
 }
 
 async function onExitMaintenance(): Promise<void> {
-  if (!(await exitMaintenanceAction())) ElMessage.error('结束维护失败');
+  if (!(await exitMaintenanceAction())) {
+    ElMessage.error(preliveLastError.value || '结束维护失败');
+  }
 }
 
 const { liveThinkingRows, thinkingHiddenBeforeMs } = useThinkingStream();
@@ -2081,17 +2131,71 @@ onMounted(() => {
   }
 }
 
-/* 候场倒计时 / 维护控制条：横向信息 + 操作组，窄屏自动换行 */
+/* 候场倒计时 / 维护控制条：顶行信息与操作 + 底行 6 项自检红绿灯胶囊 */
 .prelive-bar {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--spacing-sm);
+  flex-direction: column;
+  gap: 8px;
   padding: 8px 12px;
   margin-bottom: var(--spacing-sm);
   border: 1px solid var(--border-color);
   border-radius: 8px;
   background: var(--bg-card);
+}
+
+.prelive-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-sm);
+}
+
+.prelive-checks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-color);
+}
+
+.prelive-check-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+}
+
+.prelive-check-chip .check-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.prelive-check-chip.is-ok .check-dot {
+  background: var(--color-success);
+}
+
+.prelive-check-chip.is-warn .check-dot {
+  background: var(--color-warning);
+}
+
+.prelive-check-chip.is-error {
+  background: rgba(245, 108, 108, 0.12);
+  color: var(--color-danger);
+}
+
+.prelive-check-chip.is-error .check-dot {
+  background: var(--color-danger);
+}
+
+.prelive-check-chip .check-label {
+  font-weight: 600;
 }
 
 .prelive-info {
