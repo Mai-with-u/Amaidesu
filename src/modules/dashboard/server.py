@@ -130,6 +130,7 @@ class DashboardServer:
         simulator_service: Optional["SimulatorService"] = None,
         simulator_factory: Optional["SimulatorFactory"] = None,
         session_manager: Optional[Any] = None,
+        prelive_manager: Optional[Any] = None,
         session_repo: Optional[Any] = None,
         viewer_repo: Optional[Any] = None,
         chat_repo: Optional[Any] = None,
@@ -216,6 +217,8 @@ class DashboardServer:
         # 注入 LiveSessionManager 让 `/api/v1/sessions/*` 控制面可用（场次开启/结束/删除）。
         # 未注入时相关端点返回 is_available=false，不影响其余 API。
         self.session_manager = session_manager
+        # 候场倒计时与临时维护协调器（未装配为 None：相关端点 503）
+        self.prelive_manager = prelive_manager
         # 注入 SessionRepo 让回看面（单场时间线 / 流程单执行 / 复盘）直查
         # live_sessions 行；与场次管理器的写面分离，未注入（极简启动/测试）
         # 时相关端点返回 503

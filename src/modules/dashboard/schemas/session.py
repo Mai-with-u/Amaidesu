@@ -160,6 +160,68 @@ class SessionActionResponse(BaseModel):
     detail: str = Field(default="", description="动作结果说明")
 
 
+class PreliveStateResponse(BaseModel):
+    """候场/维护状态快照（控制台状态条与倒计时小部件读）。"""
+
+    active: bool = Field(default=False, description="是否处于候场倒计时中")
+    kind: SessionKind = Field(default=SESSION_KIND_LIVE, description="本次预备开播的场次类型")
+    title: str = Field(default="", description="本次预备开播的标题")
+    stream_url: str = Field(default="", description="观众可访问的直播间地址")
+    ends_at_ms: int = Field(default=0, description="预计正式开播时刻（Unix 毫秒）；维护中或未激活为 0")
+    remaining_ms: int = Field(default=0, description="距正式开播剩余毫秒；维护中为暂停的剩余时长")
+    duration_ms: int = Field(default=0, description="本场倒计时总时长（毫秒）")
+    maintenance: bool = Field(default=False, description="是否正处于临时维护")
+    maintenance_live_pk: Optional[int] = Field(default=None, description="直播中维护对应的场次主键；候场维护为 null")
+
+
+class PreliveStartRequest(BaseModel):
+    """进入候场倒计时请求（仅正式场）。"""
+
+    kind: SessionKind = Field(default=SESSION_KIND_LIVE, description="场次类型：只接受正式场")
+    title: Optional[str] = Field(default=None, description="场次标题（可选）")
+    room_id: Optional[str] = Field(default=None, description="房间/频道标识（可选）")
+    platform: Optional[str] = Field(default=None, description="平台标识（可选）")
+    duration_ms: Optional[int] = Field(default=None, ge=0, description="倒计时时长（毫秒）；缺省取配置默认值")
+    stream_url: Optional[str] = Field(default=None, description="直播间地址（可选，缺省取配置或按房间号拼接）")
+    component_plan: Optional[List[ComponentRef]] = Field(
+        default=None, description="组件期望运行全集（与直接开播同义；候场开始时先对齐）"
+    )
+
+
+class PreliveStartResponse(PreliveStateResponse):
+    """进入候场倒计时的响应（附组件意图对齐回执）。"""
+
+    plan_report: Optional[ComponentPlanReport] = Field(
+        default=None, description="组件意图对齐回执（请求未带 component_plan 时为 None）"
+    )
+
+
+class PreliveExtendRequest(BaseModel):
+    """调整候场倒计时请求。"""
+
+    delta_ms: int = Field(..., description="延长（正数）或缩短（负数）的毫秒数")
+
+
+class PreliveSetRemainingRequest(BaseModel):
+    """直接改写剩余时长请求（0 = 立即开播）。"""
+
+    duration_ms: int = Field(..., ge=0, description="剩余时长（毫秒）")
+
+
+class MaintenanceToggleRequest(BaseModel):
+    """进入/结束临时维护请求。"""
+
+    on: bool = Field(..., description="True=进入维护，False=结束维护")
+
+
+class PreliveGoLiveResponse(BaseModel):
+    """候场立即转正式开播的响应。"""
+
+    success: bool = Field(default=True, description="是否成功")
+    live_session_id: int = Field(..., description="新场次主键")
+    detail: str = Field(default="", description="动作结果说明")
+
+
 class SessionUpdateRequest(BaseModel):
     """场次资料更新请求（标题与备注各改各的）。
 

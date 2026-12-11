@@ -46,6 +46,7 @@ from src.modules.config.core_schemas import (
     EventHistoryConfig,
 )
 from src.modules.config.model_schemas import EmbeddingConfig, LLMProviderConfig
+from src.modules.config.infra_schemas import PreliveConfigSchema
 from src.modules.config.service import ConfigService
 from src.modules.config.storage_schemas import ViewerIdentityConfig
 from src.modules.dashboard.instance_lock import (
@@ -102,6 +103,7 @@ from src.modules.maigo_sync import (
 from src.modules.storage.bootstrap import build_database, build_privacy_and_retention
 from src.modules.prompts import get_prompt_manager
 from src.modules.session import LiveSessionManager
+from src.modules.session.prelive import PreliveCoordinator
 from src.modules.simulator import SimulatorService
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.privacy import PrivacyService
@@ -362,6 +364,7 @@ class AppComponents:
     tts_diagnostics_recorder: Optional[TtsDiagnosticsRecorder]
     maibot_sync_reporter: Optional[LiveStatusReporter]
     maigo_bridge: Optional[MaiGOBridge] = None
+    prelive_manager: Optional["PreliveCoordinator"] = None
     clipping_service: Optional["ClippingService"] = None
     # 与 MaiBot 共享的长期笔记（开了 [maibot_sync] 共享笔记才有；关停时停后台补发、关连接）
     # 面捕合成器（形象逐帧驱动；关停时在工具 Provider 收尾之后、事件总线清理之前停）
@@ -1069,6 +1072,48 @@ async def _assemble_app_components(
             f"{skipped_note}，合计新增 {sum(max(c, 0) for c in core_report.values())} 个工具" + failed_note
         )
 
+        # --- 候场倒计时与临时维护协调器 ---
+        # 候场不建正式场次（不落库、主播静默），只预热组件、预同步 MaiGO 并切 OBS
+        # 倒计时场景；到点再走 LiveSessionManager.open_session 正式开播。
+        prelive_cfg_raw = config.get("prelive", {}) if isinstance(config, dict) else {}
+        prelive_config = (
+            PreliveConfigSchema(**prelive_cfg_raw) if isinstance(prelive_cfg_raw, dict) else PreliveConfigSchema()
+        )
+
+        def _prelive_obs_provider() -> Optional[Any]:
+            if tool_registry is None:
+                return None
+            return next((p for p in tool_registry.providers() if getattr(p, "name", None) == "obs"), None)
+
+        async def _prelive_switch_scene(scene_name: str) -> bool:
+            provider = _prelive_obs_provider()
+            if provider is None:
+                return False
+            return bool(await provider.switch_scene(scene_name))
+
+        def _prelive_scene_names() -> Dict[str, str]:
+            provider = _prelive_obs_provider()
+            typed = getattr(provider, "typed_config", None)
+            return {
+                "countdown": str(getattr(typed, "countdown_scene", "") or ""),
+                "live": str(getattr(typed, "live_scene", "") or ""),
+                "maintenance": str(getattr(typed, "maintenance_scene", "") or ""),
+            }
+
+        prelive_manager = PreliveCoordinator(
+            event_bus=event_bus,
+            session_manager=session_manager,
+            config=prelive_config,
+            obs_switch_scene=_prelive_switch_scene,
+            obs_scene_names=_prelive_scene_names,
+            maigo_bridge=maigo_bridge,
+        )
+        state["prelive_manager"] = prelive_manager
+        logger.info(
+            f"候场倒计时协调器已装配（启用={prelive_config.enabled}，"
+            f"默认时长={prelive_config.default_duration_ms // 1000}秒）"
+        )
+
         # --- 形象动作工具（avatar_act：主播有意发起身体动作的唯一入口，委托面捕合成器）---
         # 组合根直接注册（无外部连接）；跟随 [avatar.platform].enabled 名单语义——
         # 名单为空即皮套整体未启用，工具也从列表消失，避免动作写入无人承接的
@@ -1282,6 +1327,7 @@ async def _assemble_app_components(
             event_recorder,
             session_manager,
             session_repo=database.sessions,
+            prelive_manager=prelive_manager,
             llm_repo=database.llm,
             rundown_repo=database.rundowns,
             # 场次复盘聚合/导出的数据源：game_events 计数与 db 快照副本路径
@@ -1795,6 +1841,7 @@ async def _start_dashboard(
     simulator_service: Optional["SimulatorService"] = None,
     event_recorder: Optional["EventHistoryRecorder"] = None,
     session_manager: Optional["LiveSessionManager"] = None,
+    prelive_manager: Optional["PreliveCoordinator"] = None,
     session_repo=None,
     llm_repo=None,
     rundown_repo=None,
@@ -1892,6 +1939,8 @@ async def _start_dashboard(
             simulator_service=simulator_service,
             simulator_factory=_assemble_simulator,
             session_manager=session_manager,
+            # 候场倒计时与临时维护协调器（未装配为 None，相关端点 503）
+            prelive_manager=prelive_manager,
             # 场次行读面：回看端点直查 live_sessions（与场次管理器写面分离）
             session_repo=session_repo,
             llm_repo=llm_repo,
@@ -2061,6 +2110,7 @@ async def run_shutdown(
     tts_diagnostics_recorder: Optional[TtsDiagnosticsRecorder] = components.tts_diagnostics_recorder
     maibot_sync_reporter: Optional[LiveStatusReporter] = components.maibot_sync_reporter
     maigo_bridge: Optional[MaiGOBridge] = components.maigo_bridge
+    prelive_manager: Optional["PreliveCoordinator"] = components.prelive_manager
     clipping_service: Optional["ClippingService"] = components.clipping_service
 
     _saw_cancelled = False
@@ -2135,6 +2185,10 @@ async def run_shutdown(
     # 场次结账先于事件历史/总线拆除：close_session 发出的 live.ended 必须
     # 在事件历史记录器与 EventBus 还活着时广播，否则回看时间线缺下播标记；
     # 热重启路径传 settle_active_session=False，保留进行中场次行供新进程无缝续播。
+    # 候场/维护协调器先于场次结账停止：候场未收口时作废预签出并解除归属阻断
+    if prelive_manager is not None:
+        await safe_log(prelive_manager.stop(), "PreliveCoordinator.stop")
+
     if session_manager is not None:
         if settle_active_session:
             await safe_log(

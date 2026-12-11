@@ -31,7 +31,7 @@
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Annotated, List, Optional, Set
+from typing import TYPE_CHECKING, Annotated, Any, List, Optional, Set
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -40,6 +40,13 @@ from src.modules.dashboard.dependencies import get_dashboard_server, server_comp
 from src.modules.dashboard.schemas.session import (
     ComponentPlanItem,
     ComponentPlanReport,
+    MaintenanceToggleRequest,
+    PreliveExtendRequest,
+    PreliveGoLiveResponse,
+    PreliveSetRemainingRequest,
+    PreliveStartRequest,
+    PreliveStartResponse,
+    PreliveStateResponse,
     RundownPlannedSegment,
     SessionActionResponse,
     SessionBatchDeleteRequest,
@@ -80,6 +87,7 @@ from src.modules.dashboard.services.session_rundown import build_rundown_executi
 from src.modules.dashboard.services.session_timeline import build_timeline_items
 from src.modules.dashboard.utils.component_helper import config_dir
 from src.modules.logging import get_logger
+from src.modules.session.prelive import PreliveError
 from src.modules.types.session_kind import SESSION_KIND_LIVE, SessionKind
 from src.modules.types.session_state import MAX_SETTLE_ATTEMPTS, SessionState, parse_session_state_filter
 from src.modules.utils.time_utils import now_ms as server_now_ms
@@ -87,6 +95,7 @@ from src.modules.storage.models.sessions import LiveSession, LiveSessionListItem
 
 if TYPE_CHECKING:
     from src.modules.session.manager import LiveSessionManager
+    from src.modules.session.prelive import PreliveCoordinator
     from src.modules.dashboard.server import DashboardServer
 
 router = APIRouter()
@@ -99,6 +108,11 @@ ServerDep = Annotated["DashboardServer", Depends(get_dashboard_server)]
 # 组件访问声明：场次管理器未装配（极简启动/测试）时统一 503
 SessionManagerDep = Annotated[
     "LiveSessionManager", Depends(server_component("session_manager", missing_detail="LiveSessionManager 未装配"))
+]
+
+# 候场/维护协调器：未装配（极简启动/测试）时相关端点 503
+PreliveDep = Annotated[
+    "PreliveCoordinator", Depends(server_component("prelive_manager", missing_detail="PreliveCoordinator 未装配"))
 ]
 
 
@@ -259,29 +273,148 @@ async def open_session(
         platform=request.platform,
         source="manual",
     )
-    plan_report: Optional[ComponentPlanReport] = None
-    if request.component_plan is not None:
-        service_report = await apply_component_plan(
-            ComponentRuntimeContext.from_server(server),
-            server.config_service,
-            config_dir(server),
-            [(ref.group, ref.name) for ref in request.component_plan],
-            sync_enabled=sync_enabled_lists,
-        )
-        plan_report = ComponentPlanReport(
-            items=[
-                ComponentPlanItem(
-                    group=item.group,
-                    name=item.name,
-                    action=item.action,
-                    result=item.result,
-                    detail=item.detail,
-                )
-                for item in service_report.items
-            ],
-            config_error=service_report.config_error,
-        )
+    plan_report: Optional[ComponentPlanReport] = await _apply_plan(server, request.component_plan)
     return SessionOpenResponse(live_session_id=pk, plan_report=plan_report)
+
+
+def _default_stream_url(server: "DashboardServer") -> str:
+    """默认直播间地址：配置 [prelive].stream_url 优先，否则按 B 站采集器房间号拼接。"""
+    svc = server.config_service
+    if svc is None:
+        return ""
+    try:
+        prelive_cfg = svc.get_section("prelive", {})
+        configured = str((prelive_cfg or {}).get("stream_url") or "").strip() if isinstance(prelive_cfg, dict) else ""
+        if configured:
+            return configured
+        collectors = svc.get_file_section("collectors", {})
+    except Exception:  # noqa: BLE001 - 配置读不到就按无链接降级
+        logger.warning("读取直播间地址配置失败，按无链接降级", exc=True)
+        return ""
+    if not isinstance(collectors, dict):
+        return ""
+    for name in ("bili_danmaku", "bili_danmaku_official", "bili_danmaku_laplace"):
+        section = collectors.get(name)
+        if isinstance(section, dict):
+            room = str(section.get("room_id") or "").strip()
+            if room:
+                return f"https://live.bilibili.com/{room}"
+    return ""
+
+
+async def _apply_plan(server: "DashboardServer", plan: Optional[List[Any]]) -> Optional[ComponentPlanReport]:
+    """把组件期望运行全集对齐到当前运行态（与直接开播同一条装配逻辑）。"""
+    if plan is None:
+        return None
+    service_report = await apply_component_plan(
+        ComponentRuntimeContext.from_server(server),
+        server.config_service,
+        config_dir(server),
+        [(ref.group, ref.name) for ref in plan],
+        sync_enabled=sync_enabled_lists,
+    )
+    return ComponentPlanReport(
+        items=[
+            ComponentPlanItem(
+                group=item.group,
+                name=item.name,
+                action=item.action,
+                result=item.result,
+                detail=item.detail,
+            )
+            for item in service_report.items
+        ],
+        config_error=service_report.config_error,
+    )
+
+
+@router.get("/prelive", response_model=PreliveStateResponse)
+async def get_prelive_state(prelive: PreliveDep) -> PreliveStateResponse:  # noqa: B008
+    """当前候场/维护状态（控制台状态条与倒计时小部件轮询）。"""
+    return PreliveStateResponse(**prelive.status())
+
+
+@router.post("/prelive/start", response_model=PreliveStartResponse)
+async def start_prelive(
+    request: PreliveStartRequest,
+    server: ServerDep,
+    manager: SessionManagerDep,  # noqa: B008
+    prelive: PreliveDep,  # noqa: B008
+) -> PreliveStartResponse:
+    """进入开播前候场：对齐组件、切倒计时场景、预同步 MaiGO 并启动倒计时。"""
+    _ensure_tts_assembled(server)
+    if manager.active_pk is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"已有进行中场次 {manager.active_pk}，先结束后再进入候场",
+        )
+    plan_report = await _apply_plan(server, request.component_plan)
+    stream_url = (request.stream_url or "").strip() or _default_stream_url(server)
+    platform = (request.platform or "").strip() or manager.platform
+    try:
+        status = await prelive.start(
+            kind=request.kind,
+            title=request.title or "",
+            stream_url=stream_url,
+            platform=platform,
+            room_id=request.room_id or "",
+            duration_ms=request.duration_ms,
+        )
+    except PreliveError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return PreliveStartResponse(**status, plan_report=plan_report)
+
+
+@router.post("/prelive/extend", response_model=PreliveStateResponse)
+async def extend_prelive(request: PreliveExtendRequest, prelive: PreliveDep) -> PreliveStateResponse:  # noqa: B008
+    """延长或缩短候场倒计时（维护中调整的是暂停的剩余时长）。"""
+    try:
+        status = await prelive.extend(request.delta_ms)
+    except PreliveError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return PreliveStateResponse(**status)
+
+
+@router.post("/prelive/set-remaining", response_model=PreliveStateResponse)
+async def set_prelive_remaining(
+    request: PreliveSetRemainingRequest,
+    prelive: PreliveDep,  # noqa: B008
+) -> PreliveStateResponse:
+    """直接改写剩余倒计时；设为 0 等价于立即开播。"""
+    try:
+        status = await prelive.set_remaining(request.duration_ms)
+    except PreliveError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return PreliveStateResponse(**status)
+
+
+@router.post("/prelive/go-live", response_model=PreliveGoLiveResponse)
+async def prelive_go_live(prelive: PreliveDep) -> PreliveGoLiveResponse:  # noqa: B008
+    """候场立即转正式开播。"""
+    try:
+        pk = await prelive.go_live_now()
+    except PreliveError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return PreliveGoLiveResponse(live_session_id=pk, detail="候场结束，已正式开播")
+
+
+@router.post("/prelive/cancel", response_model=PreliveStateResponse)
+async def cancel_prelive(prelive: PreliveDep) -> PreliveStateResponse:  # noqa: B008
+    """取消候场：作废 MaiGO 预签出，不建场次。"""
+    return PreliveStateResponse(**await prelive.cancel())
+
+
+@router.post("/maintenance", response_model=SessionActionResponse)
+async def toggle_maintenance(
+    request: MaintenanceToggleRequest,
+    prelive: PreliveDep,  # noqa: B008
+) -> SessionActionResponse:
+    """进入/结束临时维护：候场中暂停倒计时，直播中暂停主播决策并切维护场景。"""
+    try:
+        await (prelive.enter_maintenance() if request.on else prelive.exit_maintenance())
+    except PreliveError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return SessionActionResponse(success=True, detail="已进入维护" if request.on else "已结束维护")
 
 
 @router.post("/wrapup", response_model=SessionActionResponse)
