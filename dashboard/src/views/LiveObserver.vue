@@ -57,6 +57,20 @@
             <el-button size="small" :disabled="!activeExplicitSession" @click="closeSession"
               >下播</el-button
             >
+            <!-- 直播中临时维护：保留场次、切维护场景并暂停主播决策 -->
+            <el-button
+              v-if="activeExplicitSession && !preliveMaintenance"
+              size="small"
+              @click="onEnterMaintenance"
+              >切入维护</el-button
+            >
+            <el-button
+              v-else-if="preliveMaintenance && !preliveActive"
+              size="small"
+              type="warning"
+              @click="onExitMaintenance"
+              >结束维护</el-button
+            >
           </div>
         </header>
         <div class="sessions-filters">
@@ -164,6 +178,39 @@
 
       <!-- 右区：环节横幅 + 时间线                                        -->
       <section class="console-main">
+        <!-- 候场倒计时 / 直播维护控制条：只在对应阶段出现，保留加时、改时、立即开播与取消 -->
+        <section v-if="preliveVisible" class="prelive-bar" aria-label="候场与维护">
+          <div class="prelive-info">
+            <span class="prelive-phase">
+              {{
+                preliveActive ? (preliveMaintenance ? '候场维护中' : '候场倒计时') : '直播维护中'
+              }}
+            </span>
+            <span v-if="preliveActive && !preliveMaintenance" class="prelive-count mono">{{
+              preliveDisplay
+            }}</span>
+            <span v-if="preliveTitle" class="prelive-title">{{ preliveTitle }}</span>
+          </div>
+          <div class="prelive-actions">
+            <template v-if="preliveActive">
+              <el-button size="small" @click="onExtendPrelive(60)">+1 分钟</el-button>
+              <el-button size="small" @click="onExtendPrelive(180)">+3 分钟</el-button>
+              <el-button size="small" @click="onSetPreliveTime">修改时间</el-button>
+              <el-button v-if="!preliveMaintenance" size="small" @click="onEnterMaintenance"
+                >切入维护</el-button
+              >
+              <el-button v-else size="small" type="warning" @click="onExitMaintenance"
+                >恢复倒计时</el-button
+              >
+              <el-button size="small" type="primary" @click="onGoLiveNow">立即开播</el-button>
+              <el-button size="small" type="danger" @click="onCancelPrelive">取消候场</el-button>
+            </template>
+            <el-button v-else size="small" type="warning" @click="onExitMaintenance"
+              >结束维护</el-button
+            >
+          </div>
+        </section>
+
         <!-- 环节横幅：当前段 + 本段要聊什么 + 时间账；点开是流程单时间轴 -->
         <RundownSlate
           :rows="rundownRows"
@@ -517,6 +564,7 @@ import InterventionInput from '@/components/dashboard/InterventionInput.vue';
 import StartStreamDialog from '@/components/live/StartStreamDialog.vue';
 import { useNowTick } from '@/composables/useNowTick';
 import { useLiveSessions } from '@/composables/live/useLiveSessions';
+import { usePreliveControl } from '@/composables/live/usePreliveControl';
 import {
   SESSION_FILTER_ALL,
   SESSION_SOURCE_OPTIONS,
@@ -546,6 +594,7 @@ import ReplayControlBar from '@/components/live/ReplayControlBar.vue';
 import LiveSearchBar from '@/components/live/LiveSearchBar.vue';
 import { confirmAction } from '@/utils/confirmAction';
 import { ElMessage } from 'element-plus';
+import { ElMessageBox } from 'element-plus';
 import { formatNumber } from '@/utils/format';
 import { waitFor } from '@/utils/waitFor';
 import { MAX_ENTRIES, type ShowEntry } from '@/utils/liveFeed';
@@ -611,6 +660,70 @@ const {
   selectSession,
   backToLive,
 } = useLiveSessions();
+
+const {
+  active: preliveActive,
+  maintenance: preliveMaintenance,
+  visible: preliveVisible,
+  remainingMs: preliveRemainingMs,
+  display: preliveDisplay,
+  title: preliveTitle,
+  extendMinutes: extendPreliveMinutes,
+  setRemainingSeconds: setPreliveRemainingSeconds,
+  goLiveNow: goLiveNowAction,
+  cancelPrelive: cancelPreliveAction,
+  enterMaintenance: enterMaintenanceAction,
+  exitMaintenance: exitMaintenanceAction,
+} = usePreliveControl();
+
+async function onExtendPrelive(minutes: number): Promise<void> {
+  if (!(await extendPreliveMinutes(minutes))) ElMessage.error('候场加时失败');
+}
+
+/** 修改剩余时长：输入秒数；0 等价于立即开播 */
+async function onSetPreliveTime(): Promise<void> {
+  const current = Math.ceil(preliveRemainingMs.value / 1000);
+  try {
+    const result = await ElMessageBox.prompt('输入剩余秒数（0 = 立即开播）', '修改候场时间', {
+      inputValue: String(current),
+      inputPattern: /^\d+$/,
+      inputErrorMessage: '请输入非负整数秒数',
+      confirmButtonText: '保存',
+      cancelButtonText: '取消',
+    });
+    const seconds = Number(result.value);
+    if (!(await setPreliveRemainingSeconds(seconds))) ElMessage.error('修改候场时间失败');
+  } catch {
+    /* 用户取消 */
+  }
+}
+
+async function onGoLiveNow(): Promise<void> {
+  const result = await goLiveNowAction();
+  if (!result) {
+    ElMessage.error('立即开播失败');
+    return;
+  }
+  ElMessage.success('已正式开播');
+  await loadSessions();
+}
+
+async function onCancelPrelive(): Promise<void> {
+  const confirmed = await confirmAction('取消候场后不会开启场次，确定吗？', '取消候场', {
+    confirmButtonText: '取消候场',
+    cancelButtonText: '继续候场',
+  });
+  if (!confirmed) return;
+  if (!(await cancelPreliveAction())) ElMessage.error('取消候场失败');
+}
+
+async function onEnterMaintenance(): Promise<void> {
+  if (!(await enterMaintenanceAction())) ElMessage.error('进入维护失败');
+}
+
+async function onExitMaintenance(): Promise<void> {
+  if (!(await exitMaintenanceAction())) ElMessage.error('结束维护失败');
+}
 
 const { liveThinkingRows, thinkingHiddenBeforeMs } = useThinkingStream();
 
@@ -1966,5 +2079,54 @@ onMounted(() => {
   .slate-label {
     max-width: 55%;
   }
+}
+
+/* 候场倒计时 / 维护控制条：横向信息 + 操作组，窄屏自动换行 */
+.prelive-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: 8px 12px;
+  margin-bottom: var(--spacing-sm);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-card);
+}
+
+.prelive-info {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.prelive-phase {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-warning);
+  white-space: nowrap;
+}
+
+.prelive-count {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-primary);
+}
+
+.prelive-title {
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prelive-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
 }
 </style>

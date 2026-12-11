@@ -98,6 +98,47 @@
       </div>
 
       <div class="ss-group">
+        <div class="ss-group-title">开播前候场</div>
+        <div class="ss-row">
+          <el-checkbox
+            :model-value="preliveEnabled"
+            :disabled="kind !== 'live' || !preliveAllowed"
+            @update:model-value="preliveEnabled = $event as boolean"
+          >
+            候场倒计时
+          </el-checkbox>
+          <span v-if="kind !== 'live'" class="ss-section-hint">彩排直接开播，不走候场</span>
+          <span v-else-if="!preliveAllowed" class="ss-section-hint">
+            配置已关闭（infra.toml [prelive].enabled=false）
+          </span>
+        </div>
+        <template v-if="preliveEnabled && kind === 'live' && preliveAllowed">
+          <div class="ss-row">
+            <span class="ss-field-label">倒计时</span>
+            <el-input-number
+              v-model="preliveDurationSec"
+              :min="30"
+              :max="3600"
+              :step="30"
+              size="small"
+            />
+            <span class="ss-section-hint">秒</span>
+          </div>
+          <div class="ss-row">
+            <span class="ss-field-label">直播间地址</span>
+            <el-input
+              v-model="preliveStreamUrl"
+              size="small"
+              placeholder="留空则按配置或 B 站房间号拼接"
+            />
+          </div>
+          <p class="ss-section-hint">
+            候场期间主播静默、不落库；倒计时结束自动切正式场景开播，也可在控制台加时或立即开播。
+          </p>
+        </template>
+      </div>
+
+      <div class="ss-group">
         <div class="ss-group-title">流程单</div>
         <div class="ss-row">
           <el-select
@@ -148,7 +189,11 @@
         <span class="ss-footer-actions">
           <el-button :disabled="submitting" @click="onVisibleChange(false)">取消</el-button>
           <el-button type="primary" :loading="submitting" @click="onSubmit">{{
-            kind === 'live' ? '开播' : '开始彩排'
+            kind === 'live' && preliveEnabled && preliveAllowed
+              ? '开始候场'
+              : kind === 'live'
+                ? '开播'
+                : '开始彩排'
           }}</el-button>
         </span>
       </div>
@@ -203,6 +248,11 @@ const {
   ttsNotice,
   ttsSaving,
   toggleTts,
+  preliveAllowed,
+  preliveEnabled,
+  preliveDurationSec,
+  preliveStreamUrl,
+  startedPrelive,
   labelOf,
   DANMAKU_VARIANTS,
   DANMAKU_LABELS,
@@ -264,7 +314,7 @@ function onToggleTts(enabled: boolean): void {
 async function onSubmit(): Promise<void> {
   const clean = await stream.submit();
   if (!clean) return;
-  ElMessage.success('场次已开启');
+  ElMessage.success(startedPrelive.value ? '候场已开始，倒计时结束后自动开播' : '场次已开启');
   emit('opened');
   emit('update:modelValue', false);
 }

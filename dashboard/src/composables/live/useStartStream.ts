@@ -133,6 +133,18 @@ export function useStartStream() {
   /** TTS 开关写盘进行中（防连点重复提交） */
   const ttsSaving = ref(false);
 
+  // ---- 候场倒计时（[prelive]） ----
+  /** 配置是否允许候场（infra.toml [prelive].enabled；读不到按允许） */
+  const preliveAllowed = ref(true);
+  /** 本次是否先进入候场倒计时（仅正式场可用） */
+  const preliveEnabled = ref(true);
+  /** 候场倒计时秒数（后端按毫秒接收） */
+  const preliveDurationSec = ref(300);
+  /** 随候场同步给其他端的直播间地址（留空由后端按配置/B站房间号拼接） */
+  const preliveStreamUrl = ref('');
+  /** 本次提交是否走了候场路径（成功后弹窗文案据此区分） */
+  const startedPrelive = ref(false);
+
   /** 手动选过的场次类型；null = 未手动选，跟随弹幕接入推断 */
   const kindOverride = ref<SessionKind | null>(null);
   /** 本次场次类型：手动选过以手动为准，否则接了 B 站弹幕算正式、没接算彩排 */
@@ -228,6 +240,7 @@ export function useStartStream() {
     hasActiveSessionHint.value = activeSessionExists;
     ttsNotice.value = '';
     ttsRestartBlock.value = false;
+    startedPrelive.value = false;
     try {
       const [componentsRes, rundownRes] = await Promise.all([
         componentApi.getAll(),
@@ -270,7 +283,8 @@ export function useStartStream() {
       configApi.getConfig().catch(() => null),
       systemApi.fetchSystemHealth().catch(() => null),
     ]);
-    const ttsSection = configRes?.data.config?.tts;
+    const cfg = configRes?.data.config as Record<string, unknown> | undefined;
+    const ttsSection = cfg?.tts;
     ttsEnabled.value =
       typeof ttsSection === 'object' && ttsSection !== null && 'enabled' in ttsSection
         ? Boolean((ttsSection as { enabled: unknown }).enabled)
@@ -280,6 +294,16 @@ export function useStartStream() {
     if (ttsEnabled.value && ttsEngineReady.value && ttsItems.some(i => i.state === 'offline')) {
       ttsNotice.value = 'TTS 服务当前不可达（引擎未连接）：仍可开播，但开播后她不会出声';
     }
+
+    // 候场配置：开关允许时才默认勾选（正式场）；时长与直播间地址也取配置默认值
+    const prelive = cfg?.prelive as Record<string, unknown> | undefined;
+    preliveAllowed.value = !(prelive && prelive.enabled === false);
+    preliveEnabled.value = preliveAllowed.value;
+    const defaultMs = prelive ? Number(prelive.default_duration_ms) : NaN;
+    preliveDurationSec.value =
+      Number.isFinite(defaultMs) && defaultMs >= 30_000 ? Math.round(defaultMs / 1000) : 300;
+    preliveStreamUrl.value =
+      prelive && typeof prelive.stream_url === 'string' ? prelive.stream_url : '';
   }
 
   /** 引导里的 TTS 开关：写 infra.toml（经配置管线）；打开后引擎未装配则拦开播 */
@@ -334,6 +358,7 @@ export function useStartStream() {
     submitting.value = true;
     submitError.value = '';
     report.value = null;
+    startedPrelive.value = false;
     try {
       if (selectedRundownId.value && selectedRundownId.value !== currentRundownId.value) {
         const activateRes = await rundownApi.activate(selectedRundownId.value);
@@ -341,6 +366,19 @@ export function useStartStream() {
           submitError.value = activateRes.data.message || '流程单切换失败';
           return false;
         }
+      }
+      // 正式场且勾选候场：先进入倒计时（组件对齐在候场开始时完成），彩排直接开播
+      if (preliveEnabled.value && kind.value === 'live') {
+        const { data } = await liveSessionsApi.startPrelive({
+          kind: kind.value,
+          duration_ms: Math.max(30, preliveDurationSec.value) * 1000,
+          stream_url: preliveStreamUrl.value.trim() || undefined,
+          component_plan: planRefs.value,
+        });
+        saveSelection();
+        report.value = data.plan_report ?? null;
+        startedPrelive.value = !hasFailures.value;
+        return !hasFailures.value;
       }
       const { data } = await liveSessionsApi.open({
         kind: kind.value,
@@ -397,6 +435,11 @@ export function useStartStream() {
     ttsSaving,
     ttsRestartBlock,
     toggleTts,
+    preliveAllowed,
+    preliveEnabled,
+    preliveDurationSec,
+    preliveStreamUrl,
+    startedPrelive,
     labelOf,
     DANMAKU_VARIANTS,
     DANMAKU_LABELS,

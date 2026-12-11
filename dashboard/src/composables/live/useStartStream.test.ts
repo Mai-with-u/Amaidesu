@@ -35,7 +35,7 @@ vi.mock('@/api/websocket', () => ({
 vi.mock('@/api', async importOriginal => ({
   ...(await importOriginal<object>()),
   componentApi: { getAll: vi.fn() },
-  liveSessionsApi: { open: vi.fn() },
+  liveSessionsApi: { open: vi.fn(), startPrelive: vi.fn() },
   rundownApi: { listRundowns: vi.fn(), activate: vi.fn() },
   configApi: { getConfig: vi.fn(), saveBatch: vi.fn() },
   systemApi: { fetchSystemHealth: vi.fn() },
@@ -43,6 +43,7 @@ vi.mock('@/api', async importOriginal => ({
 
 const getAllMock = vi.mocked(componentApi.getAll);
 const openMock = vi.mocked(liveSessionsApi.open);
+const startPreliveMock = vi.mocked(liveSessionsApi.startPrelive);
 const listRundownsMock = vi.mocked(rundownApi.listRundowns);
 const activateMock = vi.mocked(rundownApi.activate);
 const { configApi, systemApi } = await import('@/api');
@@ -108,7 +109,7 @@ describe('useStartStream', () => {
     getAllMock.mockResolvedValue({ data: componentsResponse() } as never);
     listRundownsMock.mockResolvedValue({ data: rundownsResponse() } as never);
     getConfigMock.mockResolvedValue({
-      data: { config: { tts: { enabled: true } } },
+      data: { config: { tts: { enabled: true }, prelive: { enabled: false } } },
     } as never);
     healthMock.mockResolvedValue({
       data: {
@@ -141,6 +142,58 @@ describe('useStartStream', () => {
     await stream.load(false);
     return stream;
   }
+
+  it('候选场：正式场默认先进入候场倒计时，彩排直接开播', async () => {
+    storageStub();
+    getConfigMock.mockResolvedValue({
+      data: {
+        config: {
+          tts: { enabled: true },
+          prelive: {
+            enabled: true,
+            default_duration_ms: 180_000,
+            stream_url: 'https://example.test/live/1',
+          },
+        },
+      },
+    } as never);
+    startPreliveMock.mockResolvedValue({
+      data: {
+        active: true,
+        kind: 'live',
+        title: '',
+        stream_url: 'https://example.test/live/1',
+        ends_at_ms: 0,
+        remaining_ms: 0,
+        duration_ms: 0,
+        maintenance: false,
+        maintenance_live_pk: null,
+        plan_report: { items: [], config_error: '' },
+      },
+    } as never);
+    const stream = await mounted();
+    expect(stream.preliveAllowed.value).toBe(true);
+    expect(stream.preliveDurationSec.value).toBe(180);
+
+    stream.kind.value = 'live';
+    expect(await stream.submit()).toBe(true);
+    expect(startPreliveMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'live',
+        duration_ms: 180_000,
+        stream_url: 'https://example.test/live/1',
+      }),
+    );
+    expect(openMock).not.toHaveBeenCalled();
+    expect(stream.startedPrelive.value).toBe(true);
+
+    openMock.mockResolvedValue({
+      data: { live_session_id: 1, plan_report: { items: [], config_error: '' } },
+    } as never);
+    stream.kind.value = 'rehearsal';
+    expect(await stream.submit()).toBe(true);
+    expect(openMock).toHaveBeenCalledWith(expect.objectContaining({ kind: 'rehearsal' }));
+  });
 
   it('load：可选集过滤主播/附属/弹幕变体，附属标注组装，首次回落现状', async () => {
     storageStub();

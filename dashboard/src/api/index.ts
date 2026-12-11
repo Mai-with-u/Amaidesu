@@ -95,6 +95,9 @@ import type {
   SimGift,
   SessionOpenResponse,
   SessionActionResponse,
+  PreliveState,
+  PreliveStartResponse,
+  PreliveGoLiveResponse,
   TaskSnapshotResponse,
   SimulatorControlResponse,
   SimulatorAssemblyResponse,
@@ -412,6 +415,26 @@ export const liveSessionsApi = {
   // 开场必须声明类型（正式 / 彩排）
   open: (payload: { kind: SessionKind; title?: string; component_plan?: ComponentRef[] }) =>
     api.post<SessionOpenResponse>('/live-sessions/open', payload),
+  // 候场倒计时：状态查询与开始/加时/改时长/立即开播/取消
+  prelive: () => api.get<PreliveState>('/live-sessions/prelive'),
+  startPrelive: (payload: {
+    kind: SessionKind;
+    title?: string;
+    room_id?: string;
+    platform?: string;
+    duration_ms?: number;
+    stream_url?: string;
+    component_plan?: ComponentRef[];
+  }) => api.post<PreliveStartResponse>('/live-sessions/prelive/start', payload),
+  extendPrelive: (delta_ms: number) =>
+    api.post<PreliveState>('/live-sessions/prelive/extend', { delta_ms }),
+  setPreliveRemaining: (duration_ms: number) =>
+    api.post<PreliveState>('/live-sessions/prelive/set-remaining', { duration_ms }),
+  goLiveNow: () => api.post<PreliveGoLiveResponse>('/live-sessions/prelive/go-live'),
+  cancelPrelive: () => api.post<PreliveState>('/live-sessions/prelive/cancel'),
+  // 临时维护：候场中暂停倒计时，直播中暂停主播决策并切维护场景
+  setMaintenance: (on: boolean) =>
+    api.post<SessionActionResponse>('/live-sessions/maintenance', { on }),
   // 准备下播：运营请求后主播自行收尾并结束场次（重复进入后端按成功处理）
   startWrapup: () => api.post<SessionActionResponse>('/live-sessions/wrapup'),
   // 取消准备下播，回到正常直播（重复取消后端按成功处理）

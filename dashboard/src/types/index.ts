@@ -1243,6 +1243,31 @@ export interface SessionActionResponse {
   detail: string;
 }
 
+/** 候场 / 维护状态（GET /api/v1/live-sessions/prelive） */
+export interface PreliveState {
+  active: boolean;
+  kind: SessionKind;
+  title: string;
+  stream_url: string;
+  ends_at_ms: number;
+  remaining_ms: number;
+  duration_ms: number;
+  maintenance: boolean;
+  maintenance_live_pk: number | null;
+}
+
+/** 进入候场响应（附带组件意图对齐回执） */
+export interface PreliveStartResponse extends PreliveState {
+  plan_report: ComponentPlanReport | null;
+}
+
+/** 候场立即转正式开播响应 */
+export interface PreliveGoLiveResponse {
+  success: boolean;
+  live_session_id: number;
+  detail: string;
+}
+
 /** 单场时间线条目（GET /api/v1/live-sessions/{id}/timeline） */
 export interface SessionTimelineItem {
   /** danmaku / gift / super_chat / speech / event */
