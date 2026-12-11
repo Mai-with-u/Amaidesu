@@ -559,6 +559,9 @@ class StreamerLeadModeMixin:
         if not self._live_active:
             self._logger.debug(f"未在直播中，已拦截游戏实况解说: {summary[:40]!r}")
             return CommentaryAck(accepted=False, spoken=False, reason="not_live")
+        if self._maintenance_active or self._is_prelive_active():
+            self._logger.debug(f"处于候场或临时维护中，已拦截游戏实况解说: {summary[:40]!r}")
+            return CommentaryAck(accepted=False, spoken=False, reason="maintenance_or_prelive")
 
         # 进串行锁前捕获死亡代际号：若本条普通解说在等锁、润色或等播期间角色死亡，立即拦截防时间倒流
         entry_death_epoch = self._death_epoch
@@ -731,6 +734,10 @@ class StreamerLeadModeMixin:
                     )
                     return CommentaryAck(accepted=True, spoken=False, reason="player_name_mismatch")
 
+            if self._maintenance_active or self._is_prelive_active():
+                self._logger.info(f"实况解说润色期间进入候场/维护，拦截出口: {summary[:40]!r}")
+                return CommentaryAck(accepted=True, spoken=False, reason="maintenance_or_prelive")
+
             # 外层极端长文熔断与敏感词兜底：与 Replyer 复用同一熔断口径，保护同伴称呼（含已登记别名）不被二次裁句误丢
             required_names = list(mentioned_names)
             final_speech = self._guard_replyer_speech(
@@ -752,9 +759,12 @@ class StreamerLeadModeMixin:
                 "llm_request_id": generated.get("llm_request_id"),
             }
 
-            # 死前普通解说拦截（出口前最终闸）：等待播放槽期间若角色死亡，在发出 streamer.speech 与入 TTS 前拦截
-            async def _abort_if_died_before_emit(candidate: str) -> Optional[str]:
-                if self._death_epoch != entry_death_epoch:
+            # 出口前最终闸：等待播放槽期间若切入维护/候场或角色死亡，立即拦截
+            async def _abort_before_emit(candidate: str) -> Optional[str]:
+                if self._maintenance_active or self._is_prelive_active():
+                    self._logger.info(f"处于候场或临时维护中，出口前拦截游戏实况解说: {candidate[:40]!r}")
+                    return None
+                if not bypass_debounce and self._death_epoch != entry_death_epoch:
                     self._logger.info(f"实况解说等待出口期间角色已死亡，拦截死前过时台词: {candidate[:40]!r}")
                     return None
                 return candidate
@@ -762,12 +772,14 @@ class StreamerLeadModeMixin:
             dispatched = await self._speech.dispatch(
                 reply_payload,
                 round_id=f"commentary_{now}",
-                before_emit=None if bypass_debounce else _abort_if_died_before_emit,
+                before_emit=_abort_before_emit,
                 priority=priority,
                 allow_hard_interrupt=False,
                 source="game_commentary",
             )
             if dispatched is None:
+                if self._maintenance_active or self._is_prelive_active():
+                    return CommentaryAck(accepted=True, spoken=False, reason="maintenance_or_prelive")
                 if not bypass_debounce and self._death_epoch != entry_death_epoch:
                     return CommentaryAck(accepted=True, spoken=False, reason="stale_before_death")
                 return CommentaryAck(accepted=True, spoken=False, reason="dispatch_empty")

@@ -137,10 +137,12 @@ class ActiveSessionStub:
         active_pk: Optional[int] = None,
         active_kind: str = "live",
         wrapup_active_pk: Optional[int] = None,
+        prelive_active: bool = False,
     ) -> None:
         self.active_pk = active_pk
         self.active_kind = active_kind
         self.wrapup_active_pk = wrapup_active_pk
+        self.prelive_active = prelive_active
 
     async def resolve_pk(self) -> Optional[int]:
         return self.active_pk

@@ -326,8 +326,10 @@ class StreamerDecisionLoopMixin:
             self._logger.info("主播收场结束请求落地时场次已不可结束（已结束或行已不存在）")
 
     def _round_session_still_live(self) -> bool:
-        """本轮说完时还能不能出声：开窗时没在直播或这是道别轮的一律能；开窗时在直播的，
-        要那一场还在播（没下播、也没换成下一场）。"""
+        """本轮说完时还能不能出声：候场或临时维护中一律禁声；开窗时没在直播或这是道别轮的一律能；
+        开窗时在直播的，要那一场还在播（没下播、也没换成下一场）。"""
+        if self._maintenance_active or self._is_prelive_active():
+            return False
         epoch = _ROUND_LIVE_EPOCH.get()
         return epoch is None or (self._live_active and self._session_epoch == epoch)
 

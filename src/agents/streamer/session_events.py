@@ -776,11 +776,15 @@ class StreamerSessionEventsMixin:
         payload: MaintenanceStatePayload,
         source: str,
     ) -> None:
-        """live.maintenance.started 回调：置维护位、丢弃积压弹幕并中止在途放行等待。"""
+        """live.maintenance.started 回调：置维护位、丢弃积压弹幕、撤除在途欢迎与待播解说并中止放行等待。"""
         del event_name, source
         self._maintenance_active = True
         # 维护前已经排队的旧弹幕不再等恢复后一次性冒出来当新消息回应
         self._buffer.drain()
+        # 取消游戏主控态在途 7 秒进房欢迎合并任务，防止维护中突然开口欢迎
+        self._cancel_enter_welcome_sync()
+        # 清理播放队列里还没开始合成的普通实况解说，避免维护画面背后继续出声
+        await self._speech.purge_stale_commentary(reason="maintenance_started")
         # 正在等放行的自主独白立刻中止等待，别在维护画面背后继续出声
         self._pace_wakeup.set()
         self._logger.info(f"场次 {payload.live_session_id} 进入临时维护：暂停决策与即时反应")
@@ -793,21 +797,22 @@ class StreamerSessionEventsMixin:
     ) -> None:
         """live.maintenance.ended 回调：解除维护位并触发一轮"回来了"的强制决策。"""
         del event_name, source
-        self._maintenance_active = False
-        self._logger.info(f"场次 {payload.live_session_id} 结束临时维护：恢复决策")
-        if not self._running or not self._live_active:
-            return
-        # 用一句现场说明让模型自然接话；这句话不冒充观众弹幕，只进本轮参考段
-        self._reminder_queue.append(
-            "刚才直播间临时切到维护画面处理技术问题，现在已恢复正常直播；"
-            "自然跟观众说一声回来了、刚才出了点小状况，接着之前的话题继续，不要念出这段说明。"
-        )
-        await self._execute_round(
-            [],
-            forced=True,
-            trigger_cause=TriggerCause(kind=TriggerKind.REMINDER),
-            proactive=True,
-        )
+        async with self._flush_lock:
+            self._maintenance_active = False
+            self._logger.info(f"场次 {payload.live_session_id} 结束临时维护：恢复决策")
+            if not self._running or not self._live_active:
+                return
+            # 用一句现场说明让模型自然接话；这句话不冒充观众弹幕，只进本轮参考段
+            self._reminder_queue.append(
+                "刚才直播间临时切到维护画面处理技术问题，现在已恢复正常直播；"
+                "自然跟观众说一声回来了、刚才出了点小状况，接着之前的话题继续，不要念出这段说明。"
+            )
+            await self._execute_round(
+                [],
+                forced=True,
+                trigger_cause=TriggerCause(kind=TriggerKind.REMINDER),
+                proactive=True,
+            )
 
     async def _on_live_ended(
         self,

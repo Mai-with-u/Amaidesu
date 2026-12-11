@@ -333,6 +333,9 @@ class StreamerEnterWelcomeMixin:
         合并为一句热情点名欢迎，不唤醒重型 Planner。
         """
         del event_name, source
+        # 候场期间彻底隔离：进房消息不入房态名单，开播后也不带候场遗留进房
+        if self._is_prelive_active():
+            return
         enter_ts = payload.timestamp_ms or self._clock()
         user_id = (payload.user.id or "").strip() if payload.user is not None else ""
         user_name = (payload.user.name or "").strip() if payload.user is not None else ""
@@ -350,8 +353,15 @@ class StreamerEnterWelcomeMixin:
             )
 
     def _should_use_game_lead_enter_welcome(self) -> bool:
-        """是否满足游戏主控态独立轻量进房欢迎门禁：运行中 + 开播中 + 非收尾态 + 处于游戏主控。"""
-        return self._running and self._live_active and self._closings_in_flight == 0 and self._is_game_lead_active()
+        """是否满足游戏主控态独立轻量进房欢迎门禁：运行中 + 开播中 + 非维护非候场 + 非收尾态 + 处于游戏主控。"""
+        return (
+            self._running
+            and self._live_active
+            and not self._maintenance_active
+            and not self._is_prelive_active()
+            and self._closings_in_flight == 0
+            and self._is_game_lead_active()
+        )
 
     def _cancel_enter_welcome_sync(self) -> None:
         """同步取消在途进房欢迎任务并清空待迎缓冲（供同步状态切换回调调用）。"""
