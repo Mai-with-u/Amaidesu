@@ -145,15 +145,29 @@ class BiliWebSocketClient:
                 backoff.reset()
 
                 # 启动后台任务
-                tasks = [
-                    asyncio.create_task(self._recv_loop(message_handler, queue), name="WebSocket接收循环"),
-                    asyncio.create_task(self._heartbeat_loop(), name="WebSocket心跳"),
-                    asyncio.create_task(self._app_heartbeat_loop(), name="应用心跳"),
-                ]
+                recv_task = asyncio.create_task(self._recv_loop(message_handler, queue), name="WebSocket接收循环")
+                heartbeat_task = asyncio.create_task(self._heartbeat_loop(), name="WebSocket心跳")
+                app_heartbeat_task = asyncio.create_task(self._app_heartbeat_loop(), name="应用心跳")
+                tasks = [recv_task, heartbeat_task, app_heartbeat_task]
 
-                # 等待任务完成或异常
+                # 等待任务完成或异常：接收循环或 WS 心跳任一退出即物理连接已死，
+                # 立即收拢其余任务进入重连；不能等三个任务全部退出——应用心跳
+                # 会话未失效时永不退出，等齐会让重连路径永远走不到（断链挂死）
                 try:
-                    await asyncio.gather(*tasks)
+                    pending = set(tasks)
+                    link_down = False
+                    while pending and not link_down:
+                        done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                        for task in done:
+                            if task.cancelled():
+                                continue
+                            exc = task.exception()
+                            if task is app_heartbeat_task and exc is None:
+                                # 应用心跳暂态失败正常退出：物理连接可能仍在，继续等
+                                continue
+                            if exc is not None:
+                                raise exc
+                            link_down = True
                 except Exception as e:
                     self.logger.warning(f"WebSocket任务组异常: {e}")
                 finally:
