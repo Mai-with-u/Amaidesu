@@ -5,11 +5,11 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from typing import Any, Dict, Iterator, List
+from typing import Any, Dict, List
 
 import pytest
 
-from src.agents.minecraft.config import MinecraftPictureConfig
+from src.agents.minecraft.config import MinecraftPictureConfig, MinecraftStepPictureConfig
 from src.modules.events.event_bus import EventBus
 from src.modules.events.payloads.tool_result import ToolResultPayload
 from src.modules.llm.payload import Response
@@ -18,7 +18,7 @@ from src.modules.tools.models import ToolExecutionResult, ToolInvocation
 from src.modules.tools.provider import make_provider_from_specs
 from src.modules.tools.registry import ToolRegistry
 from src.modules.vision.look_at_screen import LOOK_AT_SCREEN_SPEC
-from src.modules.vision.image_store import VisionImageStore, set_image_store
+from src.modules.vision.image_store import VisionImageStore
 
 from .minecraft_v1_fakes import (
     PICTURE_BASE64,
@@ -31,17 +31,6 @@ from .minecraft_v1_fakes import (
     make_minecraft_agent,
     offline_config,
 )
-
-
-@pytest.fixture
-def image_store() -> Iterator[VisionImageStore]:
-    """每个用例一份干净的图库：能看图的路径把图存进去换句柄。"""
-    store = VisionImageStore()
-    set_image_store(store)
-    try:
-        yield store
-    finally:
-        store.clear()
 
 
 def _tool_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -76,10 +65,16 @@ def _image_refs(message: Dict[str, Any]) -> List[str]:
 
 
 async def test_a_visual_model_sees_the_picture_once_and_history_keeps_only_text(image_store: VisionImageStore) -> None:
-    """能看图的模型：看画面后的下一次请求尾部挂着那张图；历史里只有文字观察，再下一次请求图就没了。"""
+    """能看图的模型：看画面后的下一次请求尾部挂着那张图；历史里只有文字观察，再下一次请求图就没了。
+
+    行动步画面另测（tests/agents/minecraft/test_step_picture.py）；这里测模型主动看画面，把它关掉。
+    """
     server = FakeMaicraft()
     llm = ScriptLlm(_look_then_deliver({}), visual=True)
-    agent, _llm, bus = await make_minecraft_agent(server, llm=llm)
+    config = offline_config(events_wait_ms=1000).model_copy(
+        update={"step_picture": MinecraftStepPictureConfig(enabled=False)}
+    )
+    agent, _llm, bus = await make_minecraft_agent(server, llm=llm, config=config)
 
     agent.receive_delegation(instruction="看看盖好的房子好不好看", task_id="d-1")
     await _wait_until(lambda: len(_reports(bus)) == 1)

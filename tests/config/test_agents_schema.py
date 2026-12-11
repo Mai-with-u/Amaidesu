@@ -99,6 +99,15 @@ def test_minecraft_drawing_builder_defaults_and_constraints() -> None:
         AgentsConfig(minecraft={"drawing_builder": {"max_validation_retries": -1}})
 
 
+def test_minecraft_step_picture_defaults() -> None:
+    """行动步画面默认开启、可默认构造；嵌套段可显式关掉。"""
+    step = AgentsConfig().minecraft.step_picture
+    assert step.enabled is True
+
+    custom = AgentsConfig(minecraft={"step_picture": {"enabled": False}}).minecraft.step_picture
+    assert custom.enabled is False
+
+
 def test_materialized_agents_toml_holds_drawing_builder_section(config_dir: Path) -> None:
     """首启生成的 agents.toml 直接物化出 [agents.minecraft.drawing_builder]，加载不因新段硬错。"""
     generate_default_configs(config_dir)

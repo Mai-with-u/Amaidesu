@@ -214,6 +214,30 @@ def test_transient_images_drain_once() -> None:
     assert not tail and tail.drain() is None
 
 
+def test_transient_images_note_goes_into_tail_before_the_image() -> None:
+    """带尾注登记：说明文字之后、图句柄之前多一个文字块，取出即清空。"""
+    tail = TransientImages()
+    tail.add(["img_1"], source="行动步画面", note="宿主每个行动步自动拍的当前视角画面")
+    message = tail.drain()
+    assert message is not None
+    kinds = [part["type"] for part in message["content"]]
+    assert kinds == ["text", "text", "image_ref"]
+    assert "只在这一次请求里可见" in message["content"][0]["text"]
+    assert "行动步自动拍" in message["content"][1]["text"]
+    assert not tail and tail.drain() is None
+
+
+def test_transient_images_without_note_keeps_old_shape() -> None:
+    """不带尾注登记：消息形状与改动前一致，只有说明文字与图句柄。"""
+    tail = TransientImages()
+    tail.add(["img_1"], source="maicraft_observe")
+    message = tail.drain()
+    assert message is not None
+    kinds = [part["type"] for part in message["content"]]
+    assert kinds == ["text", "image_ref"]
+    assert "maicraft_observe" in message["content"][0]["text"]
+
+
 def test_structured_parts_serialized_once_per_object(monkeypatch: pytest.MonkeyPatch) -> None:
     """同一个工具调用对象只序列化一次；换成新对象（哪怕内容相同）才重算。"""
     dumps: List[Any] = []

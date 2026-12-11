@@ -134,6 +134,23 @@ class MinecraftPictureConfig(BaseConfig):
     )
 
 
+class MinecraftStepPictureConfig(BaseConfig):
+    """行动步画面：每个行动步推理请求前自动拍一张当前视角挂进易逝图。
+
+    模型主动看画面（observe 的 picture 视图）的额度另算，不在此列；
+    拍不成时重挂最近拍成的一张并注明可能过时，绝不打断行动循环。
+    """
+
+    enabled: bool = Field(
+        default=True,
+        title="启用行动步画面",
+        description=(
+            "每个行动步请求前自动拍一张当前视角画面给模型看一眼；"
+            "模型主动看画面（observe 的 picture 视图）的额度另算，不在此列"
+        ),
+    )
+
+
 class MinecraftDrawingBuilderConfig(BaseConfig):
     """后台建筑图纸生成（minecraft_drawing 工具）。
 
@@ -197,6 +214,7 @@ class MinecraftConfig(BaseConfig):
             与两个附属采集器（身体事件流、聊天流）共用。
         events_retry_interval_ms: 附属采集器连不上 Mod 或读失败后，隔多久重试（按倍数退避，最长 60 秒）。
         picture: 看画面的额度（每个任务最多几次、两次至少隔多久）。
+        step_picture: 行动步画面（每个行动步请求前自动拍一张当前视角，不占看画面额度）。
         problem_feedback: 问题反馈（minecraft_problem_feedback 工具的开关，及问题反馈推送的开发群频道）。
     """
 
@@ -238,6 +256,11 @@ class MinecraftConfig(BaseConfig):
         title="看画面",
         description="游戏 Agent 看画面的次数与间隔（默认每个任务最多 6 次、两次至少隔 10 秒）",
     )
+    step_picture: MinecraftStepPictureConfig = Field(
+        default_factory=MinecraftStepPictureConfig,
+        title="行动步画面",
+        description="每个行动步请求前自动拍一张当前视角画面（不占看画面额度）",
+    )
     drawing_builder: MinecraftDrawingBuilderConfig = Field(
         default_factory=MinecraftDrawingBuilderConfig,
         title="图纸生成",
@@ -257,4 +280,5 @@ __all__ = [
     "MinecraftPictureConfig",
     "MinecraftProblemFeedbackConfig",
     "MinecraftProblemFeedbackPushConfig",
+    "MinecraftStepPictureConfig",
 ]

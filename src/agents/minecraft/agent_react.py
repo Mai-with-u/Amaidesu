@@ -629,6 +629,8 @@ class ReActMixin:
             self._drawing_builder.mark_notice_consumed()
 
             on_delta = self._build_thinking_callback(mc_round, steps, mc_seq_box) if mc_round else None
+            # 行动步画面：每个行动步请求前自动拍一张当前视角挂进易逝图（规则无例外，拍不成重挂最近一张）
+            await self._attach_step_picture()
             # 上一步看过的截图只挂在这一次请求尾部，不写回历史：下一步请求时它已消失，
             # 历史前缀与这一次逐字一致，缓存照常命中；画面内容由模型这一步的说明带下去
             tail = self._transient_images.drain()

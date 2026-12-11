@@ -1,0 +1,204 @@
+"""行动步画面测试：每个行动步推理请求前自动拍一张当前视角挂进易逝图。
+
+覆盖：挂载成功后请求尾部带图与尾注、自动帧不占看画面额度、拍不成时重挂最近拍成帧、
+无最近帧时安静跳过不打断循环、开关关闭与模型非视觉时不调 Mod。
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, List
+
+from src.agents.minecraft.config import MinecraftPictureConfig, MinecraftStepPictureConfig
+from src.modules.llm.payload import Response
+from src.modules.vision.image_store import VisionImageStore
+from tests.agents.minecraft_v1_fakes import (
+    PICTURE_BASE64,
+    FakeMaicraft,
+    ScriptLlm,
+    _call,
+    _resp,
+    _reports,
+    _wait_until,
+    make_minecraft_agent,
+    offline_config,
+)
+
+# 图位断言助手沿用看画面主题测试的同一份（替身单点收敛，不复制）；图库夹具在 tests/agents/conftest.py
+from tests.agents.test_minecraft_picture import _image_refs
+
+
+def _deliver_script() -> Any:
+    """剧本：第一行动步直接交付——该步请求尾部应挂着行动步画面。"""
+
+    def script(messages: List[Dict[str, Any]]) -> Response:
+        del messages
+        return _resp(calls=[_call("minecraft_report", {"kind": "delivery", "content": "看过了，都在"})])
+
+    return script
+
+
+def _mod_pictures(server: FakeMaicraft) -> int:
+    """Mod 替身收到的 observe(picture) 调用数（含拍失败的）。"""
+    return sum(1 for arguments in server.calls_to("observe") if arguments.get("what") == "picture")
+
+
+def _tail_parts(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """最后一次请求最后一条消息的内容块；不是列表（纯文本）就返回空表。"""
+    content = messages[-1].get("content")
+    if not isinstance(content, list):
+        return []
+    return [part for part in content if isinstance(part, dict)]
+
+
+def _config_without_step_picture() -> Any:
+    """行动步画面关闭的配置：测模型主动看画面路径的既有用例用。"""
+    return offline_config(events_wait_ms=1000).model_copy(
+        update={"step_picture": MinecraftStepPictureConfig(enabled=False)}
+    )
+
+
+async def test_step_picture_attached_to_next_request_tail(image_store: VisionImageStore) -> None:
+    """行动步画面默认开启：行动步请求尾部是一条 user 消息，含说明、尾注与入库换来的图句柄。"""
+    server = FakeMaicraft()
+    llm = ScriptLlm(_deliver_script(), visual=True)
+    agent, _llm, bus = await make_minecraft_agent(server, llm=llm)
+
+    agent.receive_delegation(instruction="看一眼周围", task_id="d-sp-1")
+    await _wait_until(lambda: len(_reports(bus)) == 1)
+
+    assert _mod_pictures(server) == 1, "行动步请求前恰好拍了一张"
+    parts = _tail_parts(llm.seen[0])
+    assert llm.seen[0][-1]["role"] == "user"
+    texts = [part.get("text", "") for part in parts if part.get("type") == "text"]
+    refs = [part["ref"] for part in parts if part.get("type") == "image_ref"]
+    assert len(refs) == 1
+    assert image_store.get(refs[0]) == f"data:image/jpeg;base64,{PICTURE_BASE64}"
+    assert any("行动步" in text for text in texts), "尾注文字说明这是宿主每个行动步自动拍的画面"
+    assert any('"summary"' in text for text in texts), "尾注带着 Mod 原样回复的 JSON 文本（模型已有读法）"
+    assert PICTURE_BASE64 not in json.dumps(llm.seen[0], ensure_ascii=False), "图本体不进历史，走句柄"
+    await agent.stop()
+
+
+async def test_step_picture_does_not_consume_picture_budget(image_store: VisionImageStore) -> None:
+    """自动帧不占看画面额度：模型把额度用光后，行动步画面照常挂图、模型再看被拦下。"""
+    server = FakeMaicraft()
+    config = offline_config(events_wait_ms=1000).model_copy(
+        update={"picture": MinecraftPictureConfig(max_per_task=1, min_interval_ms=0)}
+    )
+
+    def script(messages: List[Dict[str, Any]]) -> Response:
+        tool_receipts = [message for message in messages if message.get("role") == "tool"]
+        if len(tool_receipts) == 0:
+            return _resp("先主动看一眼画面", [_call("maicraft_observe", {"what": "picture"}, "p1")])
+        if len(tool_receipts) == 1:
+            return _resp("再看一眼", [_call("maicraft_observe", {"what": "picture"}, "p2")])
+        return _resp("额度没了，直接交付", [_call("minecraft_report", {"kind": "delivery", "content": "看过了"})])
+
+    llm = ScriptLlm(script, visual=True)
+    agent, _llm, bus = await make_minecraft_agent(server, llm=llm, config=config)
+
+    agent.receive_delegation(instruction="看看盖好的房子", task_id="d-sp-2")
+    await _wait_until(lambda: len(_reports(bus)) == 1)
+
+    # 模型主动看画面的第一次放行（额度 1 次全给它自己），第二次被拦且不再调 Mod；
+    # 期间每个行动步的自动帧照常拍（步数 3：主动看、看回执+交付、无）
+    receipts = json.dumps(
+        [message for request in llm.seen for message in request if message.get("role") == "tool"],
+        ensure_ascii=False,
+    )
+    assert "picture_limit" in receipts, "模型第二次主动看画面被额度拦下"
+    assert "已经看了 1 次画面" in receipts, "拦下时额度只被模型自己的那次占着"
+    # 每个行动步请求尾部都挂着自动帧（额度耗尽不影响）
+    for request in llm.seen:
+        assert _image_refs(request[-1]), "行动步画面不受看画面额度影响，每步都挂"
+    await agent.stop()
+
+
+async def test_failed_shot_reattaches_last_good_frame_with_stale_note(image_store: VisionImageStore) -> None:
+    """拍不成时重挂最近拍成的一张，尾注注明内容可能已过时。"""
+    server = FakeMaicraft()
+    first_step_done = [False]
+
+    def script(messages: List[Dict[str, Any]]) -> Response:
+        del messages
+        if not first_step_done[0]:
+            first_step_done[0] = True
+            return _resp("先看看现场")
+        return _resp(calls=[_call("minecraft_report", {"kind": "delivery", "content": "看过了"})])
+
+    llm = ScriptLlm(script, visual=True)
+    agent, _llm, bus = await make_minecraft_agent(server, llm=llm)
+
+    agent.receive_delegation(instruction="看一眼周围", task_id="d-sp-3")
+    await _wait_until(lambda: len(llm.seen) >= 1 and not agent.batch_active)
+
+    parts = _tail_parts(llm.seen[0])
+    fresh_refs = [part["ref"] for part in parts if part.get("type") == "image_ref"]
+    assert len(fresh_refs) == 1, "第一步拍成并挂载"
+
+    # 第二步前 Mod 限频拍不成：重挂最近拍成的那张，注明过时
+    server.picture_error = "相机忙"
+    agent.receive_prompt(content="再看一眼", source="测试")
+    await _wait_until(lambda: len(llm.seen) >= 2 and not agent.batch_active)
+
+    parts = _tail_parts(llm.seen[1])
+    refs = [part["ref"] for part in parts if part.get("type") == "image_ref"]
+    texts = [part.get("text", "") for part in parts if part.get("type") == "text"]
+    assert len(refs) == 1 and "这次没能重拍" in " ".join(texts) and "可能已过时" in " ".join(texts)
+    assert image_store.get(refs[0]) == f"data:image/jpeg;base64,{PICTURE_BASE64}"
+    await agent.stop()
+
+
+async def test_failed_shot_without_last_frame_skips_and_loop_continues(image_store: VisionImageStore) -> None:
+    """从没拍成过且这次也拍不成：本步不附图、不抛异常，行动循环照常走完。"""
+    server = FakeMaicraft()
+    server.picture_error = "相机忙"
+    llm = ScriptLlm(_deliver_script(), visual=True)
+    agent, _llm, bus = await make_minecraft_agent(server, llm=llm)
+
+    agent.receive_delegation(instruction="看一眼周围", task_id="d-sp-4")
+    await _wait_until(lambda: len(_reports(bus)) == 1)
+
+    assert _mod_pictures(server) >= 1, "拍之前确实调了 Mod"
+    for request in llm.seen:
+        assert not _image_refs(request[-1]), "没有可挂的图，本步不附图"
+    assert PICTURE_BASE64 not in json.dumps(llm.seen, ensure_ascii=False)
+    assert len(_reports(bus)) == 1, "行动循环没有被拍图失败打断"
+    await agent.stop()
+
+
+async def test_disabled_config_never_calls_the_mod(image_store: VisionImageStore) -> None:
+    """开关关掉：不调 Mod、不挂图。"""
+    server = FakeMaicraft()
+    llm = ScriptLlm(_deliver_script(), visual=True)
+    agent, _llm, bus = await make_minecraft_agent(server, llm=llm, config=_config_without_step_picture())
+
+    agent.receive_delegation(instruction="看一眼周围", task_id="d-sp-5")
+    await _wait_until(lambda: len(_reports(bus)) == 1)
+
+    assert _mod_pictures(server) == 0
+    for request in llm.seen:
+        assert not _image_refs(request[-1])
+    await agent.stop()
+
+
+async def test_non_visual_model_never_calls_the_mod(image_store: VisionImageStore) -> None:
+    """模型看不了图：不调 Mod、不挂图。"""
+    server = FakeMaicraft()
+    llm = ScriptLlm(_deliver_script(), visual=False)
+    agent, _llm, bus = await make_minecraft_agent(server, llm=llm)
+
+    agent.receive_delegation(instruction="看一眼周围", task_id="d-sp-6")
+    await _wait_until(lambda: len(_reports(bus)) == 1)
+
+    assert _mod_pictures(server) == 0
+    for request in llm.seen:
+        assert not _image_refs(request[-1])
+    await agent.stop()
+
+
+def test_step_picture_config_defaults() -> None:
+    """配置可默认构造，默认开启。"""
+    config = MinecraftStepPictureConfig()
+    assert config.enabled is True

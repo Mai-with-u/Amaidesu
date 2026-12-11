@@ -52,12 +52,13 @@ from src.modules.context import (
     absorb_result_images,
     is_visual_caller,
 )
-from src.modules.tools.conversation import to_conversation_view
+from src.modules.tools.conversation import extract_image_data_urls, to_conversation_view
 from src.modules.tools.models import ToolExecutionResult, ToolInvocation
 from src.modules.vision.image_store import get_image_store
 
 from .agent_chat_gate import _extract_public_chat_messages_from_goal
 from .config import MINECRAFT_PROFILE
+from .context import json_text
 
 # 跨端晒图池的截图有效期（分钟，源自 PhotoSink 协议常量）：观察回执与提示词文案引用同一来源
 _PHOTO_TTL_MINUTES = DEFAULT_TTL_MS // 60_000
@@ -433,6 +434,36 @@ class ToolAbsorbMixin:
         if not images:
             return None
         return images[0][0]
+
+    async def _attach_step_picture(self) -> None:
+        """行动步画面：每个行动步推理请求前自动拍一张当前视角，挂进易逝图。
+
+        与模型主动看画面（observe 的 picture 视图）分开：走宿主内部通道，不占看画面
+        额度、不进模型工具记录。门控（开关、模型能看图）任一不满足直接返回，失败方向
+        是少拍一张。Mod 侧限制（同时一张、至少隔 1 秒）导致拍不成时重挂最近拍成的一张
+        并注明可能过时；任何异常只记日志，绝不打断行动循环。
+        """
+        if not self._step_picture_enabled or not is_visual_caller(self._llm, MINECRAFT_PROFILE):
+            return
+        try:
+            result = await self._call_maicraft_result(OBSERVE, {"what": "picture"})
+            reply = reply_of(result) if result is not None else None
+            urls = extract_image_data_urls(result) if result is not None else []
+            shot_ok = result is not None and result.success and reply is not None and reply.ok and bool(urls)
+            if shot_ok:
+                url = urls[0]
+                note = "宿主每个行动步自动拍的当前视角画面：" + json_text(reply.raw)
+                self._last_step_frame = (url, note)
+            elif self._last_step_frame is not None:
+                url, _ = self._last_step_frame
+                note = "这是最近一张拍成的画面，这次没能重拍，内容可能已过时。"
+                self._logger.debug("行动步画面这次没拍成，重挂最近拍成的一张")
+            else:
+                self._logger.debug("行动步画面这次没拍成且没有最近拍成帧，本步不附图")
+                return
+            self._transient_images.add([get_image_store().put(url)], source="行动步画面", note=note)
+        except Exception as exc:  # noqa: BLE001 - 挂图失败绝不打断行动循环
+            self._logger.warning(f"行动步画面挂载失败（忽略，不影响本步推理）: {exc}", exc=True)
 
     def _note_tool_receipt(self, name: str, arguments: Dict[str, Any], observation: Dict[str, Any]) -> None:
         """把一次工具执行记进最近回执缓冲（问题反馈证据用）；缓冲有界，超出挤掉最旧的。"""

@@ -71,17 +71,24 @@ class TransientImages:
     def __init__(self) -> None:
         self._refs: List[str] = []
         self._sources: List[str] = []
+        self._notes: List[str] = []
 
     def __bool__(self) -> bool:
         return bool(self._refs)
 
-    def add(self, refs: Sequence[str], *, source: str) -> None:
-        """登记一个工具刚返回的图；同一步多个工具带图时合并成一条尾部消息。"""
+    def add(self, refs: Sequence[str], *, source: str, note: str = "") -> None:
+        """登记一个工具刚返回的图；同一步多个工具带图时合并成一条尾部消息。
+
+        ``note`` 是可选的尾注文字（如自动挂图通道对这张图的说明），``drain`` 组装
+        时放进尾部消息；既有工具回执路径不传，行为与消息形状不变。
+        """
         if not refs:
             return
         self._refs.extend(refs)
         if source and source not in self._sources:
             self._sources.append(source)
+        if note:
+            self._notes.append(note)
 
     def drain(self) -> Optional[Dict[str, Any]]:
         """取出尾部消息并清空；没有待挂的图返回 None。
@@ -91,9 +98,14 @@ class TransientImages:
         if not self._refs:
             return None
         origin = "、".join(self._sources) or "工具"
-        note = f"[刚才 {origin} 返回的画面，只在这一次请求里可见；之后历史里只剩文字回执，需要记住的内容请在回复里写明]"
-        content: List[Dict[str, Any]] = [{"type": "text", "text": note}]
+        header = (
+            f"[刚才 {origin} 返回的画面，只在这一次请求里可见；之后历史里只剩文字回执，需要记住的内容请在回复里写明]"
+        )
+        content: List[Dict[str, Any]] = [{"type": "text", "text": header}]
+        for note in self._notes:
+            content.append({"type": "text", "text": note})
         content.extend({"type": "image_ref", "ref": ref} for ref in self._refs)
         self._refs = []
         self._sources = []
+        self._notes = []
         return {"role": "user", "content": content}

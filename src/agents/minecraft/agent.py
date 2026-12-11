@@ -626,6 +626,11 @@ class MinecraftAgent(
             max_per_task=config.picture.max_per_task,
             min_interval_ms=config.picture.min_interval_ms,
         )
+        # 行动步画面开关（每个行动步请求前自动拍一张当前视角；不占看画面额度）
+        self._step_picture_enabled = config.step_picture.enabled
+        # 最近一次拍成的行动步画面（data URL 与尾注文字，不存句柄）：拍不成时重挂这张，
+        # 注明可能过时；跨任务保留，不随任务边界重置（跨任务视觉连续）
+        self._last_step_frame: Optional[Tuple[str, str]] = None
         self._picture_reader = LlmVisionTextReader(llm_manager=llm_manager)
         # 与 MaiGO 跨端工具共享的近期干净截图缓存池（可选；未启用 [maigo_sync] 时为 None）
         self._photo_buffer: Optional[PhotoSink] = photo_buffer
