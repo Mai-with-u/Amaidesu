@@ -8,7 +8,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { componentApi, liveSessionsApi, rundownApi } from '@/api';
+import { componentApi, liveSessionsApi, rundownApi, studioApi } from '@/api';
 import { useStartStream } from '@/composables/live/useStartStream';
 import type { ComponentListResponse, ComponentSummary, RundownListResponse } from '@/types';
 
@@ -39,6 +39,7 @@ vi.mock('@/api', async importOriginal => ({
   rundownApi: { listRundowns: vi.fn(), activate: vi.fn() },
   configApi: { getConfig: vi.fn(), saveBatch: vi.fn() },
   systemApi: { fetchSystemHealth: vi.fn() },
+  studioApi: { getObsScenes: vi.fn(), updateObsSceneRoles: vi.fn() },
 }));
 
 const getAllMock = vi.mocked(componentApi.getAll);
@@ -46,6 +47,7 @@ const openMock = vi.mocked(liveSessionsApi.open);
 const startPreliveMock = vi.mocked(liveSessionsApi.startPrelive);
 const listRundownsMock = vi.mocked(rundownApi.listRundowns);
 const activateMock = vi.mocked(rundownApi.activate);
+const getObsScenesMock = vi.mocked(studioApi.getObsScenes);
 const { configApi, systemApi } = await import('@/api');
 const getConfigMock = vi.mocked(configApi.getConfig);
 const saveBatchMock = vi.mocked(configApi.saveBatch);
@@ -119,6 +121,18 @@ describe('useStartStream', () => {
         domains: { tts: [healthItem('ok')] },
       },
     } as never);
+    getObsScenesMock.mockResolvedValue({
+      data: {
+        assembled: true,
+        connected: true,
+        current_scene: '正式场景',
+        scenes: ['候场场景', '正式场景', '维护场景'],
+        countdown_scene: '候场场景',
+        live_scene: '正式场景',
+        maintenance_scene: '维护场景',
+        detail: '',
+      },
+    } as never);
     saveBatchMock.mockResolvedValue({ data: {} } as never);
   });
 
@@ -154,6 +168,7 @@ describe('useStartStream', () => {
             default_duration_ms: 180_000,
             stream_url: 'https://example.test/live/1',
           },
+          bili_danmaku: { room_id: '778899' },
         },
       },
     } as never);
@@ -174,6 +189,8 @@ describe('useStartStream', () => {
     const stream = await mounted();
     expect(stream.preliveAllowed.value).toBe(true);
     expect(stream.preliveDurationSec.value).toBe(180);
+    expect(stream.preliveStreamUrlHint.value).toBe('https://live.bilibili.com/778899');
+    expect(stream.obsScenes.value?.countdown_scene).toBe('候场场景');
 
     stream.kind.value = 'live';
     expect(await stream.submit()).toBe(true);

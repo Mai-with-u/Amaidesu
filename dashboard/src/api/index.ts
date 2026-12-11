@@ -98,6 +98,7 @@ import type {
   PreliveState,
   PreliveStartResponse,
   PreliveGoLiveResponse,
+  ObsSceneState,
   TaskSnapshotResponse,
   SimulatorControlResponse,
   SimulatorAssemblyResponse,
@@ -640,6 +641,15 @@ export const avatarTuningApi = {
 // `POST /rundown/control`：手动控制（pause / resume / next / goto / restart，by="human"），
 // 返回最新 snapshot；前端只在收到响应后做错误提示，正常状态由后端通过
 // `rundown.changed` 事件推上来。
+export const studioApi = {
+  getObsScenes: () => api.get<ObsSceneState>('/studio/obs/scenes'),
+  updateObsSceneRoles: (payload: {
+    countdown_scene?: string;
+    live_scene?: string;
+    maintenance_scene?: string;
+  }) => api.put<ObsSceneState>('/studio/obs/scenes', payload),
+};
+
 export const rundownApi = {
   getState: () => api.get<RundownStateResponse>('/rundown/state'),
   control: (request: RundownControlRequest) =>

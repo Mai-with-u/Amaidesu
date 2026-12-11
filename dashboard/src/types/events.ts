@@ -34,6 +34,12 @@ const EVENT = {
   liveWrapupStarted: 'live.wrapup.started',
   /** 取消准备下播：回到正常直播 */
   liveWrapupCancelled: 'live.wrapup.cancelled',
+  /** 候场倒计时状态变化（进入/加时/维护/恢复/转正式/取消） */
+  livePreliveChanged: 'live.prelive.changed',
+  /** 直播中临时维护开始 */
+  liveMaintenanceStarted: 'live.maintenance.started',
+  /** 直播中临时维护结束 */
+  liveMaintenanceEnded: 'live.maintenance.ended',
   streamerSpeech: 'streamer.speech',
   /** 观众话题摘要更新（后台维护器每轮落地后发；text 为空串表示清空回空态） */
   streamerAudienceTopicSummary: 'streamer.audience_topic_summary',

@@ -129,14 +129,34 @@
             <el-input
               v-model="preliveStreamUrl"
               size="small"
-              placeholder="留空则按配置或 B 站房间号拼接"
+              :placeholder="
+                preliveStreamUrlHint
+                  ? `留空将使用：${preliveStreamUrlHint}`
+                  : '留空则按配置或 B 站房间号拼接'
+              "
             />
+          </div>
+          <div class="ss-row ss-obs-summary">
+            <span class="ss-field-label">OBS 场景</span>
+            <span class="ss-obs-text">
+              <template v-if="obsScenes">
+                候场: {{ obsScenes.countdown_scene || '未标' }} · 正式:
+                {{ obsScenes.live_scene || '未标' }} · 维护:
+                {{ obsScenes.maintenance_scene || '未标' }}
+              </template>
+              <template v-else>读取中...</template>
+            </span>
+            <el-button size="small" link type="primary" @click="obsMappingVisible = true">
+              标注场景
+            </el-button>
           </div>
           <p class="ss-section-hint">
             候场期间主播静默、不落库；倒计时结束自动切正式场景开播，也可在控制台加时或立即开播。
           </p>
         </template>
       </div>
+
+      <ObsSceneMappingDialog v-model="obsMappingVisible" @saved="onObsScenesSaved" />
 
       <div class="ss-group">
         <div class="ss-group-title">流程单</div>
@@ -211,7 +231,9 @@
  */
 import { computed, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
+import ObsSceneMappingDialog from '@/components/live/ObsSceneMappingDialog.vue';
 import { useStartStream } from '@/composables/live/useStartStream';
+import type { ObsSceneState } from '@/types';
 
 const props = defineProps<{
   /** 弹窗显隐（v-model） */
@@ -252,6 +274,8 @@ const {
   preliveEnabled,
   preliveDurationSec,
   preliveStreamUrl,
+  preliveStreamUrlHint,
+  obsScenes,
   startedPrelive,
   labelOf,
   DANMAKU_VARIANTS,
@@ -261,6 +285,11 @@ const {
 } = stream;
 
 const lastActiveHint = ref(props.activeSessionExists);
+const obsMappingVisible = ref(false);
+
+function onObsScenesSaved(next: ObsSceneState): void {
+  obsScenes.value = next;
+}
 
 watch(
   () => props.modelValue,
@@ -447,6 +476,18 @@ async function onSubmit(): Promise<void> {
   margin: 4px 0 0;
   font-size: 12px;
   color: var(--color-warning);
+}
+
+.ss-obs-summary {
+  justify-content: flex-start;
+}
+
+.ss-obs-text {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ss-submit-error {

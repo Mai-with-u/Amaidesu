@@ -1268,6 +1268,18 @@ export interface PreliveGoLiveResponse {
   detail: string;
 }
 
+/** OBS 演播室场景列表与角色标注状态（GET / PUT /api/v1/studio/obs/scenes） */
+export interface ObsSceneState {
+  assembled: boolean;
+  connected: boolean;
+  current_scene: string | null;
+  scenes: string[];
+  countdown_scene: string;
+  live_scene: string;
+  maintenance_scene: string;
+  detail: string;
+}
+
 /** 单场时间线条目（GET /api/v1/live-sessions/{id}/timeline） */
 export interface SessionTimelineItem {
   /** danmaku / gift / super_chat / speech / event */

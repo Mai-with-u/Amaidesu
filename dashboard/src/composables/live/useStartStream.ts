@@ -16,13 +16,14 @@
 
 import { computed, ref } from 'vue';
 import { ElMessageBox } from 'element-plus';
-import { componentApi, configApi, liveSessionsApi, rundownApi, systemApi } from '@/api';
+import { componentApi, configApi, liveSessionsApi, rundownApi, studioApi, systemApi } from '@/api';
 import { getApiErrorMessage } from '@/utils/apiError';
 import type {
   ComponentListResponse,
   ComponentPlanReport,
   ComponentRef,
   ComponentSummary,
+  ObsSceneState,
   RundownDefinition,
   SessionKind,
 } from '@/types';
@@ -142,6 +143,10 @@ export function useStartStream() {
   const preliveDurationSec = ref(300);
   /** 随候场同步给其他端的直播间地址（留空由后端按配置/B站房间号拼接） */
   const preliveStreamUrl = ref('');
+  /** 留空时后端将自动拼出的兜底直播间地址预览 */
+  const preliveStreamUrlHint = ref('');
+  /** OBS 三角色场景当前标注与连通态 */
+  const obsScenes = ref<ObsSceneState | null>(null);
   /** 本次提交是否走了候场路径（成功后弹窗文案据此区分） */
   const startedPrelive = ref(false);
 
@@ -274,15 +279,19 @@ export function useStartStream() {
     await probeTts();
   }
 
-  /** TTS 探针：配置开关状态取自配置快照，引擎装配/连接态取自健康墙 tts 域。
+  async function refreshObsScenes(): Promise<void> {
+    const res = await studioApi.getObsScenes().catch(() => null);
+    obsScenes.value = res?.data ?? null;
+  }
 
-   * 探针失败只落 ttsNotice 提示，不拦开播（S3 定案）；配置/健康面读不到按
-   * 缺席降级，同样不拦。 */
+  /** TTS 探针与候场/OBS 预探测：开关与地址取配置快照，连接态取健康墙与 OBS 场景接口。 */
   async function probeTts(): Promise<void> {
-    const [configRes, healthRes] = await Promise.all([
+    const [configRes, healthRes, obsRes] = await Promise.all([
       configApi.getConfig().catch(() => null),
       systemApi.fetchSystemHealth().catch(() => null),
+      studioApi.getObsScenes().catch(() => null),
     ]);
+    obsScenes.value = obsRes?.data ?? null;
     const cfg = configRes?.data.config as Record<string, unknown> | undefined;
     const ttsSection = cfg?.tts;
     ttsEnabled.value =
@@ -304,6 +313,16 @@ export function useStartStream() {
       Number.isFinite(defaultMs) && defaultMs >= 30_000 ? Math.round(defaultMs / 1000) : 300;
     preliveStreamUrl.value =
       prelive && typeof prelive.stream_url === 'string' ? prelive.stream_url : '';
+    let roomHint = '';
+    for (const key of ['bili_danmaku', 'bili_danmaku_official', 'bili_danmaku_laplace']) {
+      const sec = cfg?.[key] as Record<string, unknown> | undefined;
+      const room = sec && typeof sec.room_id === 'string' ? sec.room_id.trim() : '';
+      if (room) {
+        roomHint = `https://live.bilibili.com/${room}`;
+        break;
+      }
+    }
+    preliveStreamUrlHint.value = roomHint;
   }
 
   /** 引导里的 TTS 开关：写 infra.toml（经配置管线）；打开后引擎未装配则拦开播 */
@@ -439,6 +458,9 @@ export function useStartStream() {
     preliveEnabled,
     preliveDurationSec,
     preliveStreamUrl,
+    preliveStreamUrlHint,
+    obsScenes,
+    refreshObsScenes,
     startedPrelive,
     labelOf,
     DANMAKU_VARIANTS,
