@@ -49,6 +49,10 @@ class StreamerMessageIntakeMixin:
 
     async def handle_message(self, msg: RoomMessagePayload) -> None:
         """处理一条弹幕（collectors → Agent 入口；测试也可直接调）。"""
+        # 候场与维护期间彻底隔离：不进缓冲、不促发决策、不更新热度。
+        # 维护期间的房间消息仍由落库链路留档，只是不参与主播决策。
+        if self._is_prelive_active() or self._maintenance_active:
+            return
         # 命令分支（仅弹幕类型）：命中白名单 → 委派后短路，不进决策链；
         # 非命令按原路径继续（行为不变）
         if (

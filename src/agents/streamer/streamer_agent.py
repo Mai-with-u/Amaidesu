@@ -782,6 +782,10 @@ class StreamerAgent(
         # 场次进行位：live.started 置位 / live.ended 复位。主动发言的业务边界
         # = 场次——没开播只回弹幕不主动开题，开场白（rundown opening）等开播
         self._live_active: bool = False
+        # 直播中临时维护位：live.maintenance.started/ended 置位与复位。维护期间
+        # 暂停决策与即时反应（观众弹幕仍由落库链路留档，但不进待回复缓冲），
+        # 维护结束再触发一轮恢复发言。
+        self._maintenance_active: bool = False
         # 开播计数：每收到一次 live.started 加一。下播回调要等道别那一轮跑完（等模型好几秒）
         # 才清场，这期间若已开了新场次，新场次的开播回调已经清过一次场、对话与备忘录都归
         # 新场次了；下播回调比对道别前后的计数，变了就不再清，免得把新场次刚记下的东西抹掉
@@ -931,7 +935,7 @@ class StreamerAgent(
                 goals_provider=self._planner.workbench.current_goals,
                 segment_provider=self._current_segment_title,
                 scene_reader=self._read_scene_brief,
-                is_live=lambda: self._live_active,
+                is_live=lambda: self._live_active and not self._maintenance_active,
                 profile=_PROFILE_REPLYER,
                 recent_speeches_provider=self._spoken_log.recent_texts,
                 on_mouth_spoken=self._on_mouth_spoken,

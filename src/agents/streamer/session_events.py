@@ -24,6 +24,7 @@ from src.modules.events.payloads.core import CoreStartupPayload
 from src.modules.events.payloads.live import (
     LiveEndedPayload,
     LiveStartedPayload,
+    MaintenanceStatePayload,
     WrapupStatePayload,
 )
 from src.modules.events.payloads.game import GamePayload
@@ -182,6 +183,17 @@ class StreamerSessionEventsMixin:
             self._on_wrapup_cancelled,
             model_class=WrapupStatePayload,
         )
+        # 直播中临时维护：进入时暂停决策，结束时恢复并发一句"回来了"
+        self._event_bus.on(
+            CoreEvents.LIVE_MAINTENANCE_STARTED,
+            self._on_maintenance_started,
+            model_class=MaintenanceStatePayload,
+        )
+        self._event_bus.on(
+            CoreEvents.LIVE_MAINTENANCE_ENDED,
+            self._on_maintenance_ended,
+            model_class=MaintenanceStatePayload,
+        )
         self._event_bus.on(
             CoreEvents.LIVE_ENDED,
             self._on_live_ended,
@@ -233,6 +245,8 @@ class StreamerSessionEventsMixin:
         replay_cutoff_ms = min(self._startup_ms, self._clock())
         # 标记开播初始化进行中：避免并发到达的候选游戏就绪通知抢在流程单恢复与记忆摘要刷新前触发半成品交权
         self._live_start_in_progress = True
+        # 新场开播时维护位归零：上一场若停在维护态，新场不从维护态起步
+        self._maintenance_active = False
         try:
             # 开播计数先加：上一场的下播回调若还在等道别那一轮，跑完后据此知道已经换场、不再清场
             self._session_epoch += 1
@@ -667,6 +681,12 @@ class StreamerSessionEventsMixin:
         self._resume_chat_replay.clear()
         return text
 
+    def _is_prelive_active(self) -> bool:
+        """当前是否处于开播前候场（事实源在场次管理器的 ``prelive_active``）。"""
+        if self._session_manager is None:
+            return False
+        return bool(getattr(self._session_manager, "prelive_active", False))
+
     def _is_wrapup_in_progress(self) -> bool:
         """当前是否处于准备下播中（事实源在场次管理器的 ``wrapup_active_pk``）。
 
@@ -750,6 +770,45 @@ class StreamerSessionEventsMixin:
             proactive=True,
         )
 
+    async def _on_maintenance_started(
+        self,
+        event_name: str,
+        payload: MaintenanceStatePayload,
+        source: str,
+    ) -> None:
+        """live.maintenance.started 回调：置维护位、丢弃积压弹幕并中止在途放行等待。"""
+        del event_name, source
+        self._maintenance_active = True
+        # 维护前已经排队的旧弹幕不再等恢复后一次性冒出来当新消息回应
+        self._buffer.drain()
+        # 正在等放行的自主独白立刻中止等待，别在维护画面背后继续出声
+        self._pace_wakeup.set()
+        self._logger.info(f"场次 {payload.live_session_id} 进入临时维护：暂停决策与即时反应")
+
+    async def _on_maintenance_ended(
+        self,
+        event_name: str,
+        payload: MaintenanceStatePayload,
+        source: str,
+    ) -> None:
+        """live.maintenance.ended 回调：解除维护位并触发一轮"回来了"的强制决策。"""
+        del event_name, source
+        self._maintenance_active = False
+        self._logger.info(f"场次 {payload.live_session_id} 结束临时维护：恢复决策")
+        if not self._running or not self._live_active:
+            return
+        # 用一句现场说明让模型自然接话；这句话不冒充观众弹幕，只进本轮参考段
+        self._reminder_queue.append(
+            "刚才直播间临时切到维护画面处理技术问题，现在已恢复正常直播；"
+            "自然跟观众说一声回来了、刚才出了点小状况，接着之前的话题继续，不要念出这段说明。"
+        )
+        await self._execute_round(
+            [],
+            forced=True,
+            trigger_cause=TriggerCause(kind=TriggerKind.REMINDER),
+            proactive=True,
+        )
+
     async def _on_live_ended(
         self,
         event_name: str,
@@ -759,6 +818,7 @@ class StreamerSessionEventsMixin:
         """live.ended 回调：下播，主动发言收闸，道别收束本场，后台跑这次的下播整理。"""
         del event_name, source
         self._live_active = False
+        self._maintenance_active = False
         self._opening_wrapup_active = False
         # 准备下播随场次结束已由事实源（场次管理器）清零，这里刷新结束工具可见名单即可
         self._refresh_end_session_tool_visibility()

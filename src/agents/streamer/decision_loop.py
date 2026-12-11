@@ -54,6 +54,10 @@ class StreamerDecisionLoopMixin:
 
     async def _maybe_flush(self) -> None:
         """判断是否应该取出一批并做两阶段决策。"""
+        # 候场与临时维护期间不跑任何决策：候场弹幕已在入口丢弃，维护期间
+        # 观众消息只留档不回；恢复由维护结束事件触发专门一轮。
+        if self._maintenance_active or self._is_prelive_active():
+            return
         # 下方 ``locked()`` + ``async with`` 是 check-then-act：单事件循环下
         # ``locked()`` 与 ``async with`` 之间存在 TOCTOU 窗口，仅作尽力快路径。
         # 真正的互斥闸门是紧随其后的 ``async with self._flush_lock``。
@@ -199,6 +203,9 @@ class StreamerDecisionLoopMixin:
         """
         # 开播初始化进行中（流程单恢复、存档同步、记忆摘要刷新与首次切权尚未完成）不得抢跑触发主动发言
         if self._live_start_in_progress:
+            return False
+        # 临时维护期间保持静默，恢复由维护结束事件单独触发一轮
+        if self._maintenance_active:
             return False
         # 读信号 → 下播折参 → 判定 → 确认消费的完整判定序收在
         # ProactiveSignals.evaluate_tick 单点；Agent 只按结果执行。
