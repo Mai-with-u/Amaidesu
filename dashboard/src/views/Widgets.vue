@@ -64,6 +64,29 @@
           <dt class="field-label">推荐浏览器源尺寸</dt>
           <dd class="field-value">{{ selected.recommendedSize }}</dd>
         </div>
+        <div class="field">
+          <dt class="field-label">预览（与 OBS 嵌入一致，含排查提示）</dt>
+          <dd class="field-value">
+            <iframe
+              :key="`${previewReloadKey}:${previewUrl}`"
+              :src="previewUrl"
+              class="preview-frame"
+              :class="{ 'preview-frame--countdown': selected.key === 'countdown' }"
+              :style="selected.key === 'countdown' ? undefined : { aspectRatio: previewAspectRatio }"
+              title="小部件实时预览"
+            />
+          </dd>
+        </div>
+        <div v-if="selected.key === 'countdown'" class="field">
+          <dt class="field-label">外观与链接定制（即时拼入上方嵌入网址，无需重启）</dt>
+          <dd class="field-value">
+            <CountdownCustomizer
+              v-model="countdownOptions"
+              v-model:preview-bg="countdownPreviewBg"
+              v-model:demo-mode="countdownDemoMode"
+            />
+          </dd>
+        </div>
         <div
           v-if="formModel[selected.key] && (formFields.length || hasEnabledSwitch)"
           class="field"
@@ -124,18 +147,6 @@
           <dd class="field-value">
             在直播软件里添加「浏览器源」，粘贴上方网址，宽高按推荐尺寸设置。 「打开正式」与 OBS
             嵌入后的效果完全一致；「打开预览」会额外显示排查提示。
-          </dd>
-        </div>
-        <div class="field">
-          <dt class="field-label">预览（与 OBS 嵌入一致，含排查提示）</dt>
-          <dd class="field-value">
-            <iframe
-              :key="previewReloadKey"
-              :src="previewUrl"
-              class="preview-frame"
-              :style="{ aspectRatio: previewAspectRatio }"
-              title="小部件实时预览"
-            />
           </dd>
         </div>
       </dl>
@@ -275,6 +286,14 @@ import { computed, onActivated, onMounted, ref, watch } from 'vue';
 import { ElInput, ElInputNumber, ElMessage, ElSelect, ElSwitch } from 'element-plus';
 
 import { configApi } from '@/api';
+import CountdownCustomizer from '@/components/widget/CountdownCustomizer.vue';
+import {
+  buildCountdownQueryParams,
+  defaultCountdownDisplayOptions,
+  type CountdownDemoMode,
+  type CountdownDisplayOptions,
+  type CountdownPreviewBg,
+} from '@/components/widget/countdownPresets';
 import { buildWidgetUrl, useWidgetCatalog } from '@/composables/useWidgetCatalog';
 import { useAppRestartStore } from '@/stores/appRestart';
 import { confirmAction } from '@/utils/confirmAction';
@@ -295,8 +314,18 @@ import { getApiErrorMessage } from '@/utils/apiError';
 
 const { widgets } = useWidgetCatalog();
 const appRestart = useAppRestartStore();
-const selectedKey = ref(widgets[0]?.key ?? '');
+// 支持通过 ?widget=countdown 直达指定小部件（供离线脚本或外链直跳）
+const requestedWidget = new URLSearchParams(window.location.search).get('widget');
+const initialWidgetKey = widgets.some(w => w.key === requestedWidget)
+  ? (requestedWidget as string)
+  : (widgets[0]?.key ?? '');
+const selectedKey = ref(initialWidgetKey);
 const selected = computed(() => widgets.find(widget => widget.key === selectedKey.value));
+
+// 开播倒计时专属 URL 定制状态（即时拼入嵌入网址，免改配置文件）
+const countdownOptions = ref<CountdownDisplayOptions>(defaultCountdownDisplayOptions());
+const countdownPreviewBg = ref<CountdownPreviewBg>('checker');
+const countdownDemoMode = ref<CountdownDemoMode>('auto');
 
 /** 启用状态：缺键 = 尚未加载或读取失败，徽标显示未知 */
 const enabledByKey = ref<Record<string, boolean | undefined>>({});
@@ -368,14 +397,28 @@ function hasAnyDirty(): boolean {
   );
 }
 
-const fullUrl = computed(() =>
-  selected.value ? buildWidgetUrl(window.location.origin, selected.value.path) : '',
-);
-const previewUrl = computed(() =>
-  selected.value
-    ? buildWidgetUrl(window.location.origin, selected.value.path, { preview: true })
-    : '',
-);
+const fullUrl = computed(() => {
+  if (!selected.value) return '';
+  if (selected.value.key === 'countdown') {
+    return buildWidgetUrl(window.location.origin, selected.value.path, {
+      params: buildCountdownQueryParams(countdownOptions.value),
+    });
+  }
+  return buildWidgetUrl(window.location.origin, selected.value.path);
+});
+const previewUrl = computed(() => {
+  if (!selected.value) return '';
+  if (selected.value.key === 'countdown') {
+    return buildWidgetUrl(window.location.origin, selected.value.path, {
+      preview: true,
+      params: buildCountdownQueryParams(countdownOptions.value, {
+        bg: countdownPreviewBg.value,
+        demo: countdownDemoMode.value,
+      }),
+    });
+  }
+  return buildWidgetUrl(window.location.origin, selected.value.path, { preview: true });
+});
 
 async function copyEmbedUrl(): Promise<void> {
   if (!fullUrl.value) return;
@@ -649,6 +692,11 @@ async function saveWidgetConfig(): Promise<void> {
   border: 1px solid var(--border-color-light);
   border-radius: var(--radius-md);
   background-color: var(--bg-hover);
+}
+
+.preview-frame--countdown {
+  max-width: 780px;
+  height: 340px;
 }
 
 .detail-desc {

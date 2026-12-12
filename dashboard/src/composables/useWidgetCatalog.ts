@@ -49,9 +49,10 @@ const WIDGET_CATALOG: readonly WidgetMeta[] = [
   {
     key: 'countdown',
     name: '开播倒计时',
-    description: '候场倒计时与直播维护提示，透明叠加在 OBS 自定义背景上。样式在本页下方调整。',
+    description:
+      '候场倒计时与直播维护提示，支持多种波普贴纸外观与配色主题，透明叠加在 OBS 画面上。',
     path: '/widget/countdown',
-    recommendedSize: '约 600 × 240',
+    recommendedSize: '1920 × 1080（或 640 × 380）',
   },
 ];
 
@@ -63,15 +64,22 @@ export function useWidgetCatalog(): { widgets: readonly WidgetMeta[] } {
 export const PREVIEW_QUERY = 'preview';
 
 /**
- * 拼嵌入页完整网址。嵌入态（复制进直播软件）不带查询参数，页面保持极简；
- * 预览态（管理页打开）带 preview=1，允许占位文字等不上屏的提示显示。
+ * 拼嵌入页完整网址。嵌入态（复制进直播软件）仅保留有效展示参数；
+ * 预览态（管理页打开）追加 preview=1，允许占位或演示状态显示。
  */
 export function buildWidgetUrl(
   origin: string,
   path: string,
-  options?: { preview?: boolean },
+  options?: { preview?: boolean; params?: Record<string, string | undefined> },
 ): string {
   const url = new URL(path, origin);
+  if (options?.params) {
+    for (const [key, value] of Object.entries(options.params)) {
+      if (value !== undefined && value !== '') {
+        url.searchParams.set(key, value);
+      }
+    }
+  }
   if (options?.preview) url.searchParams.set(PREVIEW_QUERY, '1');
   return url.toString();
 }

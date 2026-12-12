@@ -21,6 +21,8 @@ export type WidgetSocketStatus = 'connecting' | 'connected' | 'disconnected';
 interface RawWebSocketHandlers {
   /** 原始消息回调；JSON 解析留在调用方（各页协议不同） */
   onMessage: (event: MessageEvent) => void;
+  /** 是否建立连接；默认 true，用于纯离线/独立定时模式下跳过无意义重连 */
+  enabled?: boolean;
 }
 
 export function useRawWebSocket(
@@ -33,7 +35,7 @@ export function useRawWebSocket(
   // 主动关闭标志：作用域销毁后的 close 不应触发重连
   let disposed = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  const status = ref<WidgetSocketStatus>('connecting');
+  const status = ref<WidgetSocketStatus>(handlers.enabled === false ? 'disconnected' : 'connecting');
 
   function connect(): void {
     status.value = 'connecting';
@@ -57,7 +59,9 @@ export function useRawWebSocket(
     };
   }
 
-  connect();
+  if (handlers.enabled !== false) {
+    connect();
+  }
 
   onScopeDispose(() => {
     disposed = true;

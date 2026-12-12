@@ -31,12 +31,17 @@ describe('useWidgetCatalog', () => {
     }
   });
 
-  it('嵌入态网址不含查询参数，预览态追加 preview=1', () => {
+  it('嵌入态网址不含查询参数，预览态追加 preview=1，支持附加自定义展示参数', () => {
     expect(buildWidgetUrl('http://localhost:60315', '/widget/danmaku')).toBe(
       'http://localhost:60315/widget/danmaku',
     );
     expect(buildWidgetUrl('http://localhost:60315', '/widget/danmaku', { preview: true })).toBe(
       'http://localhost:60315/widget/danmaku?preview=1',
     );
+    expect(
+      buildWidgetUrl('http://localhost:60315', '/widget/countdown', {
+        params: { style: 'console', theme: 'cyber', text: 'LOADING' },
+      }),
+    ).toBe('http://localhost:60315/widget/countdown?style=console&theme=cyber&text=LOADING');
   });
 });

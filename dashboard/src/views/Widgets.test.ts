@@ -217,6 +217,41 @@ describe('页面组件', () => {
     expect(wrapper.find('.form-actions button').exists()).toBe(true);
   });
 
+  it('切到开播倒计时呈现外观与配色挑款器，点选后即时更新嵌入网址且不混入预览参数', async () => {
+    const wrapper = mountPage();
+    await flushRenders();
+    await wrapper.findAll('.widget-item')[4]!.trigger('click');
+    await nextTick();
+
+    expect(wrapper.find('.countdown-customizer').exists()).toBe(true);
+    // 默认麦麦胶囊不污染嵌入网址
+    expect(wrapper.find('.path-code').text()).toMatch(/\/widget\/countdown$/);
+    // 预览 iframe 默认携带 preview=1 与深色透明格底色
+    expect(wrapper.find('iframe.preview-frame').attributes('src')).toContain('preview=1');
+    expect(wrapper.find('iframe.preview-frame').attributes('src')).toContain('bg=checker');
+
+    // 切到“复古小掌机” + “电波游戏厅”
+    const buttons = wrapper.findAll('.option-chip');
+    const consoleBtn = buttons.find(b => b.text().includes('复古小掌机'));
+    const cyberBtn = buttons.find(b => b.text().includes('电波游戏厅'));
+    expect(consoleBtn).toBeDefined();
+    expect(cyberBtn).toBeDefined();
+    await consoleBtn!.trigger('click');
+    await cyberBtn!.trigger('click');
+    await nextTick();
+
+    const embedUrl = wrapper.find('.path-code').text();
+    expect(embedUrl).toContain('style=console');
+    expect(embedUrl).toContain('theme=cyber');
+    expect(embedUrl).not.toContain('bg=');
+    expect(embedUrl).not.toContain('preview=1');
+
+    const previewSrc = wrapper.find('iframe.preview-frame').attributes('src') ?? '';
+    expect(previewSrc).toContain('style=console');
+    expect(previewSrc).toContain('theme=cyber');
+    expect(previewSrc).toContain('preview=1');
+  });
+
   // 首次挂载即命中 onMounted + onActivated（Vue 的 KeepAlive 首挂也触发 activated），
   // 基线是 2 次读取；重进页面的增量由守卫逻辑决定
   it('keep-alive 重进页面：无脏改动时静默重读磁盘', async () => {
