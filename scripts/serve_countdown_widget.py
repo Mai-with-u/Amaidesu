@@ -1,9 +1,13 @@
-"""无需启动 Amaidesu 的独立倒计时小部件预览与 OBS 浏览器源服务。
+"""无需启动 Amaidesu 的独立倒计时 OBS 预览服务。
 
 直接托管 WebUI 的构建产物 ``dashboard/dist/``，与 Amaidesu 共用唯一一份前端代码：
-- 访问 ``/widgets?widget=countdown``：打开 WebUI 小部件挑款与 16:9 预览页，选好样式与配色后一键复制 OBS 链接；
-- 访问 ``/widget/countdown?minutes=5&text=STARTING%20SOON``：在 OBS 浏览器源中直接独立倒计时（不依赖后端 WebSocket）；
-- 附带轻量只读 ``/api/v1/config`` 与 ``/api/v1/live/sessions/residual`` 响应，离线预览时控制台无报错。
+- 默认监听 Amaidesu Dashboard 端口（读取 ``config/infra.toml`` 的 ``[dashboard].port``，
+  缺省 ``60214``），OBS 里保留正式网址即可在不启动 Amaidesu 时直接刷新预览；
+- 访问 ``/`` 或未带定时参数的 ``/widget/countdown``：自动补上默认独立倒计时分钟数
+  （默认 5 分钟，可通过 ``--minutes`` 调整），OBS 打开即可见真透明跳秒贴纸；
+- 访问 ``/widgets?widget=countdown``：打开 WebUI 挑款与预览页，选好样式后一键复制
+  的正式网址在离线预览与正式直播间无缝通用；
+- 附带轻量只读 ``/api/v1/config`` 与 ``/api/v1/live/sessions/residual`` 响应，离线挑款无报错。
 """
 
 from __future__ import annotations
@@ -12,15 +16,22 @@ import argparse
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import mimetypes
 from pathlib import Path
 import sys
+import tomllib
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 import webbrowser
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = REPO_ROOT / "dashboard" / "dist"
+INFRA_CONFIG_PATH = REPO_ROOT / "config" / "infra.toml"
+DEFAULT_DASHBOARD_PORT = 60214
+DEFAULT_OFFLINE_MINUTES = 5.0
+
+_TIMER_QUERY_KEYS = frozenset({"minutes", "m", "seconds", "s", "to"})
 
 # 离线只读模式下提供给 /widgets 的默认配置占位，避免页面出现读取失败提示
 OFFLINE_CONFIG_PAYLOAD: dict[str, Any] = {
@@ -41,7 +52,78 @@ OFFLINE_CONFIG_PAYLOAD: dict[str, Any] = {
 }
 
 
-def make_handler(dist_dir: Path, assets_dir: Path | None) -> type[SimpleHTTPRequestHandler]:
+def read_default_dashboard_port(config_path: Path = INFRA_CONFIG_PATH) -> int:
+    """读取本机 ``config/infra.toml`` 中的 Dashboard 端口，缺省回退 60214。"""
+
+    if not config_path.is_file():
+        return DEFAULT_DASHBOARD_PORT
+    try:
+        data = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        print(
+            f"[倒计时离线预览] 读取 {config_path} 失败（{exc}），回退默认端口 {DEFAULT_DASHBOARD_PORT}",
+            file=sys.stderr,
+        )
+        return DEFAULT_DASHBOARD_PORT
+
+    dashboard = data.get("dashboard")
+    if isinstance(dashboard, dict):
+        raw_port = dashboard.get("port")
+        if isinstance(raw_port, int) and not isinstance(raw_port, bool) and 1 <= raw_port <= 65535:
+            return raw_port
+    return DEFAULT_DASHBOARD_PORT
+
+
+def format_minutes_param(minutes: float) -> str:
+    """将分钟数格式化为简洁 URL 参数值（整数省略小数点）。"""
+
+    if minutes.is_integer():
+        return str(int(minutes))
+    return f"{minutes:g}"
+
+
+def resolve_offline_countdown_redirect(
+    route: str,
+    query: str,
+    default_minutes: float = DEFAULT_OFFLINE_MINUTES,
+) -> str | None:
+    """决定离线服务下 ``/`` 与 ``/widget/countdown`` 是否需要重定向并补齐默认倒计时。
+
+    规则：
+    - 根路径 ``/`` 一律直达 ``/widget/countdown``（保留原有样式/配色/文案参数），
+      避免 OBS 访问根地址时误落入 WebUI 管理页；
+    - 离线服务下无后端 WebSocket 推送候场状态，因此未显式指定定时参数（``minutes`` /
+      ``seconds`` / ``to``）且非管理页预览（``preview=1``）时，自动补齐默认 ``minutes``，
+      让 OBS 打开即可直接看到透明跳秒贴纸；
+    - 管理页预览（``preview=1``）与已带定时参数的请求原样放行。
+    """
+
+    if route not in ("/", "/widget/countdown", "/widget/countdown/"):
+        return None
+
+    pairs = parse_qsl(query, keep_blank_values=True)
+    lower_keys = {key.lower() for key, _ in pairs}
+    has_timer = bool(lower_keys & _TIMER_QUERY_KEYS)
+    is_preview = any(key.lower() == "preview" and value.strip().lower() in ("1", "true") for key, value in pairs)
+
+    needs_default_timer = not has_timer and not is_preview
+    needs_path_rewrite = route != "/widget/countdown"
+    if not needs_default_timer and not needs_path_rewrite:
+        return None
+
+    out_pairs = list(pairs)
+    if needs_default_timer:
+        out_pairs.append(("minutes", format_minutes_param(default_minutes)))
+
+    encoded = urlencode(out_pairs)
+    return f"/widget/countdown?{encoded}" if encoded else "/widget/countdown"
+
+
+def make_handler(
+    dist_dir: Path,
+    assets_dir: Path | None,
+    default_minutes: float = DEFAULT_OFFLINE_MINUTES,
+) -> type[SimpleHTTPRequestHandler]:
     """构造托管指定构建产物目录与可选本地挂件目录的请求处理器。"""
 
     resolved_dist = dist_dir.resolve()
@@ -87,15 +169,15 @@ def make_handler(dist_dir: Path, assets_dir: Path | None) -> type[SimpleHTTPRequ
             parsed = urlsplit(self.path)
             route = parsed.path
 
-            # 1. 根路径引导：带参数直进倒计时嵌入页，无参数进 WebUI 挑款预览页
-            if route == "/":
-                target = f"/widget/countdown?{parsed.query}" if parsed.query else "/widgets?widget=countdown"
+            # 离线倒计时直达与默认计时兜底：确保 OBS 不加额外参数也能立刻预览贴纸
+            redirect_target = resolve_offline_countdown_redirect(route, parsed.query, default_minutes)
+            if redirect_target is not None:
                 self.send_response(HTTPStatus.FOUND)
-                self.send_header("Location", target)
+                self.send_header("Location", redirect_target)
                 self.end_headers()
                 return
 
-            # 2. 离线只读 API 兜底：保证 WebUI 壳与小部件管理页零报错加载
+            # 离线只读 API 兜底：保证手动打开 /widgets?widget=countdown 挑款页时零报错
             if route == "/api/v1/config":
                 self._send_json(OFFLINE_CONFIG_PAYLOAD)
                 return
@@ -103,21 +185,21 @@ def make_handler(dist_dir: Path, assets_dir: Path | None) -> type[SimpleHTTPRequ
                 self._send_json({"items": []})
                 return
 
-            # 3. 可选本地吉祥物挂件图片目录（/local-assets/<文件名>）
+            # 可选本地吉祥物挂件图片目录（/local-assets/<文件名>）
             if route.startswith("/local-assets/"):
                 if self._serve_local_asset(route.removeprefix("/local-assets/")):
                     return
                 self.send_error(HTTPStatus.NOT_FOUND, "未找到指定的本地挂件文件")
                 return
 
-            # 4. 命中构建产物中的真实静态文件（/assets/*、/icon.png 等）直接返回
+            # 命中构建产物中的真实静态文件（/assets/*、/icon.png 等）直接返回
             rel_file = unquote(route).lstrip("/")
             candidate = (resolved_dist / rel_file).resolve()
             if rel_file and candidate.is_relative_to(resolved_dist) and candidate.is_file():
                 super().do_GET()
                 return
 
-            # 5. SPA 路由回退（/widgets、/widget/countdown 等全部交由 index.html 前端路由渲染）
+            # SPA 路由回退（/widgets、/widget/countdown 等交由 index.html 前端路由渲染）
             if not route.startswith("/api/") and not route.startswith("/ws/"):
                 self.path = "/index.html"
                 super().do_GET()
@@ -148,12 +230,24 @@ def make_handler(dist_dir: Path, assets_dir: Path | None) -> type[SimpleHTTPRequ
     return CountdownWidgetHandler
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    default_port = read_default_dashboard_port()
     parser = argparse.ArgumentParser(
-        description="无需启动 Amaidesu，直接托管 dashboard/dist 提供 WebUI 挑款预览与 OBS 倒计时源"
+        description="无需启动 Amaidesu，直接托管 dashboard/dist 让 OBS 离线预览倒计时小部件"
     )
     parser.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1，跨机器可设为 0.0.0.0）")
-    parser.add_argument("--port", type=int, default=8788, help="监听端口（默认 8788）")
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=default_port,
+        help=f"监听端口（默认读取 config/infra.toml 的 dashboard.port，当前为 {default_port}）",
+    )
+    parser.add_argument(
+        "--minutes",
+        type=float,
+        default=DEFAULT_OFFLINE_MINUTES,
+        help="离线访问未指定定时参数时的默认倒计时分钟数（默认 5，设为 0 可直接看归零态）",
+    )
     parser.add_argument(
         "--dist-dir",
         type=Path,
@@ -167,11 +261,15 @@ def parse_args() -> argparse.Namespace:
         help="可选本地吉祥物图片目录，挂载到 /local-assets/<文件名>",
     )
     parser.add_argument("--open", action="store_true", help="启动后自动在默认浏览器打开 WebUI 挑款预览页")
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main() -> int:
-    args = parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    if not math.isfinite(args.minutes) or args.minutes < 0:
+        print(f"无效的 --minutes 参数：{args.minutes}（须为非负数）", file=sys.stderr)
+        return 1
+
     dist_dir: Path = args.dist_dir
     index_file = dist_dir / "index.html"
 
@@ -180,27 +278,35 @@ def main() -> int:
         print("请先在 dashboard 目录执行构建：cd dashboard && npm run build", file=sys.stderr)
         return 1
 
-    handler_cls = make_handler(dist_dir, args.assets_dir)
+    handler_cls = make_handler(dist_dir, args.assets_dir, default_minutes=args.minutes)
     try:
         server = ThreadingHTTPServer((args.host, args.port), handler_cls)
     except OSError as exc:
         print(f"端口 {args.host}:{args.port} 启动失败：{exc}", file=sys.stderr)
-        print(f"可改用其他端口，例如：python scripts/serve_countdown_widget.py --port {args.port + 1}", file=sys.stderr)
+        print(
+            "如果 Amaidesu 正在运行，OBS 浏览器源已可直接连接它；若仍需另起离线预览，可指定其他端口，"
+            "例如：scripts\\start_countdown_widget.bat --port 8788",
+            file=sys.stderr,
+        )
         return 1
 
     display_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
+    obs_url = f"http://{display_host}:{args.port}/widget/countdown"
+    root_url = f"http://{display_host}:{args.port}/"
     webui_url = f"http://{display_host}:{args.port}/widgets?widget=countdown"
-    obs_demo_url = f"http://{display_host}:{args.port}/widget/countdown?minutes=5&text=STARTING%20SOON"
+    minutes_text = format_minutes_param(args.minutes)
 
     print("============================================================")
-    print("  倒计时小部件离线预览服务已启动（与 WebUI 共用同一份前端）")
+    print("  倒计时小部件 OBS 离线预览服务已启动（与 WebUI 共用同一份前端）")
     print("------------------------------------------------------------")
+    print(f"  OBS 浏览器源网址  : {obs_url}")
+    print(f"  OBS 快捷入口      : {root_url}  (自动跳到倒计时)")
     print(f"  WebUI 挑款预览页  : {webui_url}")
-    print(f"  OBS 独立倒计时例  : {obs_demo_url}")
+    print(f"  默认离线演示时长  : {minutes_text} 分钟（URL 自带 ?minutes= 时以 URL 为准）")
     print(f"  前端静态产物目录  : {dist_dir}")
     if args.assets_dir is not None:
         print(f"  本地挂件图片目录  : {args.assets_dir} -> /local-assets/<文件名>")
-    print("  提示：在离线服务中给 OBS 用时，请在页面里填写“独立定时分钟”或带 ?minutes=5")
+    print("  提示：OBS 里保持与正式 Amaidesu 相同的网址，直接刷新浏览器源即可预览")
     print("  按 Ctrl+C 停止服务")
     print("============================================================", flush=True)
 
