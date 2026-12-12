@@ -137,3 +137,50 @@ def test_offline_server_redirects_obs_and_serves_spa_and_config(tmp_path: Path) 
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_offline_server_handles_missing_ws_api_and_assets_without_encoding_error_or_spam(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """回归：/ws/*、/api/* 与缺失本地挂件返回 UTF-8 JSON 404（不触发 latin-1 状态行异常），且默认静默后台重连刷屏。"""
+
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir()
+    (dist_dir / "index.html").write_text("<!doctype html><div id='app'>countdown-spa</div>", encoding="utf-8")
+
+    handler_cls = SCRIPT_MOD.make_handler(dist_dir, tmp_path, default_minutes=5.0, verbose=False)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            for method, path in (
+                ("GET", "/ws/widget/danmaku"),
+                ("GET", "/ws/events"),
+                ("GET", "/api/v1/health"),
+                ("POST", "/api/v1/unknown"),
+                ("GET", "/local-assets/missing.png"),
+            ):
+                conn.request(method, path)
+                resp = conn.getresponse()
+                body = resp.read().decode("utf-8")
+                assert resp.status == 404
+                payload = json.loads(body)
+                assert isinstance(payload["detail"], str) and payload["detail"]
+        finally:
+            conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err
+    assert "UnicodeEncodeError" not in captured.err
+    assert "/ws/widget/danmaku" not in captured.out
+    assert "/api/v1/health" not in captured.out
+    # 本地挂件 404 是显式配置的静态文件缺失，仍正常留痕便于排查路径写错
+    assert "/local-assets/missing.png" in captured.out

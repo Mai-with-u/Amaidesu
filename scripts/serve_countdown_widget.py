@@ -123,6 +123,7 @@ def make_handler(
     dist_dir: Path,
     assets_dir: Path | None,
     default_minutes: float = DEFAULT_OFFLINE_MINUTES,
+    verbose: bool = False,
 ) -> type[SimpleHTTPRequestHandler]:
     """构造托管指定构建产物目录与可选本地挂件目录的请求处理器。"""
 
@@ -131,6 +132,8 @@ def make_handler(
 
     class CountdownWidgetHandler(SimpleHTTPRequestHandler):
         def __init__(self, *args: object, **kwargs: object) -> None:
+            # 必须在 super().__init__ 之前初始化：父类构造期间就会立即进入 handle() 处理请求
+            self._suppress_access_log = False
             super().__init__(*args, directory=str(resolved_dist), **kwargs)
 
         def end_headers(self) -> None:
@@ -166,6 +169,7 @@ def make_handler(
             return True
 
         def do_GET(self) -> None:
+            self._suppress_access_log = False
             parsed = urlsplit(self.path)
             route = parsed.path
 
@@ -179,9 +183,11 @@ def make_handler(
 
             # 离线只读 API 兜底：保证手动打开 /widgets?widget=countdown 挑款页时零报错
             if route == "/api/v1/config":
+                self._suppress_access_log = True
                 self._send_json(OFFLINE_CONFIG_PAYLOAD)
                 return
             if route == "/api/v1/live/sessions/residual":
+                self._suppress_access_log = True
                 self._send_json({"items": []})
                 return
 
@@ -189,7 +195,8 @@ def make_handler(
             if route.startswith("/local-assets/"):
                 if self._serve_local_asset(route.removeprefix("/local-assets/")):
                     return
-                self.send_error(HTTPStatus.NOT_FOUND, "未找到指定的本地挂件文件")
+                # HTTP 状态行按规范仅允许 latin-1，中文说明放 UTF-8 JSON 正文，避免 send_error 触发 UnicodeEncodeError
+                self._send_json({"detail": "未找到指定的本地挂件文件"}, HTTPStatus.NOT_FOUND)
                 return
 
             # 命中构建产物中的真实静态文件（/assets/*、/icon.png 等）直接返回
@@ -205,9 +212,13 @@ def make_handler(
                 super().do_GET()
                 return
 
-            self.send_error(HTTPStatus.NOT_FOUND, "离线预览模式未提供该接口")
+            # OBS 中其他小部件（弹幕/字幕/2048）或旧标签页会周期重连 /ws/* 与 /api/*，
+            # 默认静默其 404 访问日志防止终端刷屏（需排障时可加 --verbose 查看）
+            self._suppress_access_log = True
+            self._send_json({"detail": "离线预览模式未提供该接口"}, HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:
+            self._suppress_access_log = False
             parsed = urlsplit(self.path)
             content_len = int(self.headers.get("Content-Length") or 0)
             if content_len > 0:
@@ -221,9 +232,12 @@ def make_handler(
                     }
                 )
                 return
-            self.send_error(HTTPStatus.NOT_FOUND, "离线预览模式未提供该接口")
+            self._suppress_access_log = True
+            self._send_json({"detail": "离线预览模式未提供该接口"}, HTTPStatus.NOT_FOUND)
 
         def log_message(self, format: str, *args: object) -> None:
+            if not verbose and self._suppress_access_log:
+                return
             message = format % args
             print(f"[倒计时离线预览] {self.address_string()} - {message}", flush=True)
 
@@ -261,6 +275,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="可选本地吉祥物图片目录，挂载到 /local-assets/<文件名>",
     )
     parser.add_argument("--open", action="store_true", help="启动后自动在默认浏览器打开 WebUI 挑款预览页")
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="输出所有 HTTP 访问日志（含 OBS 其他小部件对 /ws/* 与 /api/* 的后台重连）",
+    )
     return parser.parse_args(argv)
 
 
@@ -278,7 +297,12 @@ def main(argv: list[str] | None = None) -> int:
         print("请先在 dashboard 目录执行构建：cd dashboard && npm run build", file=sys.stderr)
         return 1
 
-    handler_cls = make_handler(dist_dir, args.assets_dir, default_minutes=args.minutes)
+    handler_cls = make_handler(
+        dist_dir,
+        args.assets_dir,
+        default_minutes=args.minutes,
+        verbose=args.verbose,
+    )
     try:
         server = ThreadingHTTPServer((args.host, args.port), handler_cls)
     except OSError as exc:
