@@ -48,9 +48,9 @@ export function kindTagType(kind: ProblemFeedbackKind): 'danger' | 'warning' {
   return kind === 'blocked' ? 'danger' : 'warning';
 }
 
-/** 解决状态 → 页面文案（open 未解决 / closed 已解决；closed 无原因时的默认标签） */
+/** 解决状态 → 页面文案（open 待处理 / closed 已解决；closed 无原因时的默认标签） */
 export const STATUS_LABELS: Record<ProblemFeedbackStatus, string> = {
-  open: '未解决',
+  open: '待处理',
   closed: '已解决',
 };
 

@@ -2,10 +2,12 @@
   ProblemFeedback - 问题反馈页
 
   游戏 Agent（麦麦）遇到问题时自己调工具记下的记录，人来看的地方：左列记录
-  流（每行摘要），右列选中记录的完整证据。数据来自 GET /api/v1/problem-feedback
-  （列表）与 GET /api/v1/problem-feedback/{id}（详情）。详情栏还有「问题反馈
-  推送」块：开发群可手动重发，GitHub issue 可起草（弹窗内直接创建或人肉开完
-  贴回地址）。
+  流（两行制摘要：元信息一行 + 想做成什么一行），右列选中记录的完整证据。
+  数据来自 GET /api/v1/problem-feedback（列表）与
+  GET /api/v1/problem-feedback/{id}（详情）。页头三段计数 chips（全部/待处理/
+  已解决）本身就是解决状态筛选，默认全部；编号直达输入框输 7 或 #7 回车，
+  右栏直接选中那条。详情栏还有「问题反馈推送」块：开发群可手动重发，
+  GitHub issue 可起草（弹窗内直接创建或人肉开完贴回地址）。
   深链：?session=<场次号> 按场次筛、?selected=<记录编号> 直接选中一条（记录
   不在已加载页里也能显示——详情按编号单独请求）。选中变化用 router.replace
   同步回地址栏（不压历史）。
@@ -17,26 +19,37 @@
 <template>
   <div class="pf-page">
     <header class="pf-head">
-      <div>
+      <div class="pf-head-intro">
         <h1 class="page-title">问题反馈</h1>
-        <p class="pf-sub">
-          游戏 Agent 遇到问题时自己记下的记录 · 共 {{ total }} 条 · 未解决 {{ openCount }} 条
-        </p>
+        <p class="pf-sub">游戏 Agent 遇到问题时自己记下的记录</p>
       </div>
-      <div class="pf-actions">
-        <el-select v-model="kindFilter" class="pf-kind-select" @change="reloadFromFirstPage">
-          <el-option label="全部类型" value="all" />
-          <el-option label="想做但做不成" value="blocked" />
-          <el-option label="表现不对劲" value="unexpected" />
-        </el-select>
-        <el-select v-model="statusFilter" class="pf-status-select" @change="reloadFromFirstPage">
-          <el-option label="全部解决状态" value="all" />
-          <el-option label="未解决" value="open" />
-          <el-option label="已解决" value="closed" />
-        </el-select>
-        <el-button :loading="loading" :disabled="loading" @click="reloadFromFirstPage">
-          刷新
-        </el-button>
+      <div class="pf-toolbar">
+        <!-- 三段计数 chips 就是解决状态筛选：点选切状态，默认全部 -->
+        <el-segmented
+          v-model="statusFilter"
+          class="pf-status-segments"
+          :options="statusSegmentOptions"
+          @change="reloadFromFirstPage"
+        />
+        <div class="pf-actions">
+          <el-input
+            v-model="jumpInput"
+            class="pf-jump-input"
+            placeholder="编号直达"
+            clearable
+            @keydown.enter="jumpToFeedback"
+          >
+            <template #prefix>#</template>
+          </el-input>
+          <el-select v-model="kindFilter" class="pf-kind-select" @change="reloadFromFirstPage">
+            <el-option label="全部类型" value="all" />
+            <el-option label="想做但做不成" value="blocked" />
+            <el-option label="表现不对劲" value="unexpected" />
+          </el-select>
+          <el-button :loading="loading" :disabled="loading" @click="reloadFromFirstPage">
+            刷新
+          </el-button>
+        </div>
       </div>
     </header>
 
@@ -73,7 +86,10 @@
               v-for="item in items"
               :key="item.id"
               class="pf-row"
-              :class="{ 'is-selected': item.id === selectedId, 'is-resolved': isResolved(item.status) }"
+              :class="{
+                'is-selected': item.id === selectedId,
+                'is-resolved': isResolved(item.status),
+              }"
               role="option"
               :aria-selected="item.id === selectedId"
               tabindex="0"
@@ -81,17 +97,23 @@
               @keydown.enter.prevent="select(item.id)"
               @keydown.space.prevent="select(item.id)"
             >
-              <div class="pf-row-top">
-                <span class="pf-row-time">{{ formatDateTime(item.created_at_ms) }}</span>
+              <!-- 行1 元信息全短形态：编号（主键）→ 状态 → 类型 → 画面 → 时刻 → 场次 -->
+              <div class="pf-row-meta">
+                <span class="pf-row-id">#{{ item.id }}</span>
+                <span
+                  class="pf-row-status"
+                  :class="isResolved(item.status) ? 'is-resolved' : 'is-open'"
+                >
+                  <span class="pf-row-status-dot" aria-hidden="true"></span>
+                  {{ statusLabel(item.status) }}
+                </span>
                 <el-tag size="small" :type="kindTagType(item.kind)" effect="plain">
                   {{ kindLabel(item.kind) }}
                 </el-tag>
                 <el-tag v-if="item.has_snapshot" size="small" effect="plain" type="info">
                   有画面
                 </el-tag>
-                <el-tag v-if="isResolved(item.status)" size="small" effect="plain" type="success">
-                  {{ item.close_reason ? closeReasonLabel(item.close_reason) : statusLabel(item.status) }}
-                </el-tag>
+                <span class="pf-row-time">{{ formatRowTime(item.created_at_ms) }}</span>
                 <span class="pf-row-session">
                   <router-link
                     v-if="item.live_session_id !== null"
@@ -104,8 +126,8 @@
                   <span v-else class="pf-session-none">不在开播中记的</span>
                 </span>
               </div>
+              <!-- 行2 只放想做成什么一行截断；实际怎样与关闭原因进详情看 -->
               <div class="pf-row-intent" :title="item.intent">{{ item.intent }}</div>
-              <div class="pf-row-observed" :title="item.observed">{{ item.observed }}</div>
             </li>
           </ul>
           <div v-if="hasMore" class="pf-more">
@@ -135,6 +157,7 @@
         <template v-else-if="detail">
           <header class="pf-detail-head">
             <div class="pf-detail-head-row">
+              <span class="pf-detail-id">#{{ detail.id }}</span>
               <span class="pf-detail-time">{{ formatDateTime(detail.created_at_ms) }}</span>
               <el-tag size="small" :type="kindTagType(detail.kind)" effect="dark">
                 {{ kindLabel(detail.kind) }}
@@ -151,9 +174,13 @@
             </div>
           </header>
 
-          <!-- 解决状态行：状态标签 + 关闭时刻 + 关闭原因；未解决时给标记解决入口 -->
+          <!-- 解决状态行：状态标签 + 关闭时刻 + 关闭原因；待处理时给标记解决入口 -->
           <div class="pf-status-row" aria-label="解决状态">
-            <el-tag size="small" :type="isResolved(detail.status) ? 'success' : 'warning'" effect="plain">
+            <el-tag
+              size="small"
+              :type="isResolved(detail.status) ? 'success' : 'warning'"
+              effect="plain"
+            >
               {{ statusLabel(detail.status) }}
             </el-tag>
             <span v-if="detail.closed_at_ms !== null" class="pf-status-meta">
@@ -177,20 +204,24 @@
                   <el-option label="与另一条重复" value="duplicate" />
                   <el-option label="不打算修" value="not_planned" />
                 </el-select>
-                <el-button size="small" type="primary" :loading="resolutionLoading" @click="confirmClose">
+                <el-button
+                  size="small"
+                  type="primary"
+                  :loading="resolutionLoading"
+                  @click="confirmClose"
+                >
                   确认
                 </el-button>
-                <el-button size="small" :disabled="resolutionLoading" @click="closeFormOpen = false">
+                <el-button
+                  size="small"
+                  :disabled="resolutionLoading"
+                  @click="closeFormOpen = false"
+                >
                   取消
                 </el-button>
               </template>
             </template>
-            <el-button
-              v-else
-              size="small"
-              :loading="resolutionLoading"
-              @click="reopenSelected"
-            >
+            <el-button v-else size="small" :loading="resolutionLoading" @click="reopenSelected">
               撤销
             </el-button>
           </div>
@@ -313,7 +344,11 @@
               >
                 查看 issue
               </a>
-              <el-button v-if="githubView.action === 'draft'" size="small" @click="issueDialogVisible = true">
+              <el-button
+                v-if="githubView.action === 'draft'"
+                size="small"
+                @click="issueDialogVisible = true"
+              >
                 起草 issue
               </el-button>
             </div>
@@ -339,7 +374,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { problemFeedbackApi } from '@/api/problemFeedback';
 import { getApiErrorMessage } from '@/utils/apiError';
-import { formatDateTime } from '@/utils/format';
+import { formatDateMD, formatDateTime, formatTimeHM } from '@/utils/format';
 import {
   closeReasonLabel,
   environmentRows,
@@ -370,6 +405,11 @@ import type {
 /** 每页条数（后端单页上限 200，这里按页面可读性取 50） */
 const PAGE_SIZE = 50;
 
+/** 列表行的短时刻 MM-DD HH:mm（完整时刻进详情；拼自共享的日与时分助手） */
+function formatRowTime(ms: number): string {
+  return `${formatDateMD(ms)} ${formatTimeHM(ms)}`;
+}
+
 const route = useRoute();
 const router = useRouter();
 
@@ -394,21 +434,44 @@ const loading = ref(false);
 const loadingMore = ref(false);
 const listError = ref('');
 const kindFilter = ref<'all' | ProblemFeedbackKind>('all');
-// 解决状态筛选：默认只看未解决（修好的不用天天翻）
-const statusFilter = ref<'all' | ProblemFeedbackStatus>('open');
+// 解决状态筛选：默认全部——默认视图两态都可见（chips 计数直接标出两边各多少条），
+// 压掉旧默认"只看待处理"（那个默认让已解决一侧完全隐形）
+const statusFilter = ref<'all' | ProblemFeedbackStatus>('all');
 
 const hasMore = computed(() => items.value.length < total.value);
 
+/** 两态计数（chips 上显示）；全部 = 两者相加（解决状态只有这两值） */
+const counts = ref<{ open: number; closed: number }>({ open: 0, closed: 0 });
+
+const totalCount = computed(() => counts.value.open + counts.value.closed);
+
+/** 页头三段计数 chips 的选项：label 带计数，value 与列表 status 参数对齐 */
+const statusSegmentOptions = computed(() => [
+  { label: `全部 ${totalCount.value}`, value: 'all' as const },
+  { label: `待处理 ${counts.value.open}`, value: 'open' as const },
+  { label: `已解决 ${counts.value.closed}`, value: 'closed' as const },
+]);
+
 /**
- * 头部计数的「未解决 M 条」：按当前拉到的列表算——当前筛选是未解决时 M 就是
- * 当前条数；其余筛选在已加载页里数 open 行（筛选已解决时列表里没有 open 行，
- * 显示 0，不为此多发请求）。
+ * 刷新 chips 计数：两态各发一发 limit=1 的轻请求读 total，不发整页。
+ * 计数跟着当前类型/场次筛选走，与主列表口径一致；失败保留上次数字，
+ * 不干扰主列表展示（console 记原因，主列表失败才走页面错误条）。
  */
-const openCount = computed(() =>
-  statusFilter.value === 'open'
-    ? items.value.length
-    : items.value.filter(item => item.status === 'open').length,
-);
+async function refreshCounts(): Promise<void> {
+  const base = {
+    live_session_id: sessionFilter.value ?? undefined,
+    kind: kindFilter.value === 'all' ? undefined : kindFilter.value,
+  };
+  try {
+    const [openPage, closedPage] = await Promise.all([
+      problemFeedbackApi.list({ ...base, status: 'open', limit: 1, offset: 0 }),
+      problemFeedbackApi.list({ ...base, status: 'closed', limit: 1, offset: 0 }),
+    ]);
+    counts.value = { open: openPage.data.total, closed: closedPage.data.total };
+  } catch (error) {
+    console.warn('解决状态计数刷新失败（保留上次数字）:', error);
+  }
+}
 
 /** 当前筛选的请求参数（列表与「加载更多」共用） */
 function listParams(offset: number) {
@@ -433,12 +496,13 @@ async function fetchPage(offset: number): Promise<void> {
   }
 }
 
-/** 回到第一页重拉（首次加载、刷新、筛选变化） */
+/** 回到第一页重拉（首次加载、刷新、筛选变化），chips 计数同刷 */
 async function reloadFromFirstPage(): Promise<void> {
   loading.value = true;
   listError.value = '';
   try {
-    await fetchPage(0);
+    // refreshCounts 自吞失败，这里的拒绝只可能来自主列表
+    await Promise.all([fetchPage(0), refreshCounts()]);
   } catch (error) {
     listError.value = getApiErrorMessage(error, '问题反馈加载失败');
   } finally {
@@ -469,9 +533,9 @@ const evidenceSections = computed(() => (detail.value ? groupEvidence(detail.val
 // ---- 问题反馈推送块：每渠道最新一次结果 + 重发 / 起草动作 ----
 
 /** 当前选中记录每渠道的最新推送结果（没推过的渠道缺省） */
-const latestDeliveries = ref<Partial<Record<ProblemFeedbackDeliveryChannel, ProblemFeedbackDelivery>>>(
-  {},
-);
+const latestDeliveries = ref<
+  Partial<Record<ProblemFeedbackDeliveryChannel, ProblemFeedbackDelivery>>
+>({});
 const redeliverLoading = ref(false);
 const issueDialogVisible = ref(false);
 
@@ -529,6 +593,32 @@ function select(id: number): void {
   }
 }
 
+// ---- 编号直达：输 7 或 #7 回车，右栏直接选中那条 ----
+
+const jumpInput = ref('');
+
+/**
+ * 编号直达：先探一次详情接口确认存在（探活成功后走选中流程，watch 会再正常
+ * 拉一次详情——多一发轻请求，换来"没这条"的专属提示而不是详情栏错误条）。
+ */
+async function jumpToFeedback(): Promise<void> {
+  const match = /^#?(\d+)$/.exec(jumpInput.value.trim());
+  const id = match === null ? null : Number(match[1]);
+  if (id === null) {
+    ElMessage.warning('输入记录编号（如 7 或 #7）回车直达');
+    return;
+  }
+  try {
+    await problemFeedbackApi.getDetail(id);
+  } catch {
+    // 后端对不存在的编号回 404，这里直接点名编号提示
+    ElMessage.warning(`没有 #${id} 这条记录`);
+    return;
+  }
+  jumpInput.value = '';
+  select(id);
+}
+
 // ---- 解决标记：标记解决（三选一 + 确认）与撤销；动作成功后重拉详情与列表 ----
 
 const closeFormOpen = ref(false);
@@ -541,7 +631,7 @@ function openCloseForm(): void {
   closeFormOpen.value = true;
 }
 
-/** 动作成功后的公共收尾：重拉详情与列表（列表刷新「未解决 M 条」计数） */
+/** 动作成功后的公共收尾：重拉详情与列表（顺带刷新页头两态计数） */
 async function refreshAfterResolution(): Promise<void> {
   const id = selectedId.value;
   if (id !== null) await loadDetail(id);
@@ -617,13 +707,11 @@ onMounted(() => {
 
 .pf-head {
   display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 16px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 12px;
 }
 
-.pf-head h1 {
+.pf-head-intro h1 {
   margin: 0 0 4px;
 }
 
@@ -633,18 +721,27 @@ onMounted(() => {
   font-size: 13px;
 }
 
+/* 第二行：左三段计数 chips，右编号直达 + 类型 + 刷新 */
+.pf-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 .pf-actions {
   display: flex;
   gap: 8px;
   align-items: center;
 }
 
-.pf-kind-select {
-  width: 160px;
+.pf-jump-input {
+  width: 140px;
 }
 
-.pf-status-select {
-  width: 140px;
+.pf-kind-select {
+  width: 160px;
 }
 
 /* 已解决的列表行降透明度，弱化视觉权重 */
@@ -732,14 +829,49 @@ onMounted(() => {
   background-color: var(--bg-active);
 }
 
-.pf-row-top {
+.pf-row-meta {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
 
+/* 编号是行的主键，等宽数字靠前最醒目 */
+.pf-row-id {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+/* 状态小点 + 短词：待处理橙、已解决绿 */
+.pf-row-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.pf-row-status.is-open {
+  color: var(--color-warning);
+}
+
+.pf-row-status.is-resolved {
+  color: var(--color-success);
+}
+
+.pf-row-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
 .pf-row-time {
+  margin-left: auto;
   color: var(--text-secondary);
   font-size: 12px;
   font-family: var(--font-mono);
@@ -747,7 +879,6 @@ onMounted(() => {
 }
 
 .pf-row-session {
-  margin-left: auto;
   font-size: 12px;
   white-space: nowrap;
 }
@@ -774,15 +905,6 @@ onMounted(() => {
   text-overflow: ellipsis;
 }
 
-.pf-row-observed {
-  margin-top: 2px;
-  font-size: 13px;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .pf-more,
 .pf-list-end {
   text-align: center;
@@ -802,6 +924,12 @@ onMounted(() => {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.pf-detail-id {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
 }
 
 .pf-detail-time {

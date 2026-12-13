@@ -22,10 +22,7 @@ import {
   statusLabel,
   taskInstructionLines,
 } from './problemFeedbackDisplay';
-import type {
-  ProblemFeedbackDelivery,
-  ProblemFeedbackEvidence,
-} from '@/types/problemFeedback';
+import type { ProblemFeedbackDelivery, ProblemFeedbackEvidence } from '@/types/problemFeedback';
 
 function evidence(overrides: Record<string, unknown>): ProblemFeedbackEvidence {
   return overrides as unknown as ProblemFeedbackEvidence;
@@ -234,7 +231,11 @@ describe('GitHub issue 行状态', () => {
 
   it('最新一次推成 → 无文案，给 issue 地址做链接，无按钮', () => {
     const view = githubIssueDeliveryView(
-      delivery({ channel: 'github_issue', success: true, issue_url: 'https://github.com/o/r/issues/1' }),
+      delivery({
+        channel: 'github_issue',
+        success: true,
+        issue_url: 'https://github.com/o/r/issues/1',
+      }),
     );
     expect(view.text).toBe('');
     expect(view.issueUrl).toBe('https://github.com/o/r/issues/1');
@@ -255,8 +256,8 @@ describe('每渠道最新结果', () => {
 });
 
 describe('解决状态与关闭原因标签', () => {
-  it('open 显示为「未解决」、closed 显示为「已解决」（无原因时的默认标签）', () => {
-    expect(statusLabel('open')).toBe('未解决');
+  it('open 显示为「待处理」、closed 显示为「已解决」（无原因时的默认标签）', () => {
+    expect(statusLabel('open')).toBe('待处理');
     expect(statusLabel('closed')).toBe('已解决');
   });
 
