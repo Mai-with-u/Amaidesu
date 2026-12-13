@@ -111,7 +111,9 @@ class MaicraftAttentionCollector(MaicraftEventsCollector):
             self.logger.info(f"[进展事件] {payload.message}（{source_type}）")
             return True
         summary = summarize(kind, source_type, str(event.get("message") or ""))
-        intentional = kind == "died" and self._suicides.chosen()
+        # Mod 执行寻死命令时的死亡原文自带"寻死"标识；sequence 包着的寻死可能没有可盯的独立寻死目标事件，
+        # 白话摘要里认出这个标识同样按自己选的死讲
+        intentional = kind == "died" and (self._suicides.chosen() or "寻死" in summary)
         if intentional:
             # 寻死跑着的时候死的：开着死亡不掉落回重生点，是回家的办法，主播轻松带过，不当事故讲、不当伤心事记
             summary = CHOSEN_DEATH_LINE

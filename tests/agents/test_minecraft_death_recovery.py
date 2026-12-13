@@ -79,6 +79,34 @@ async def test_death_during_own_suicide_is_told_as_going_home() -> None:
     await agent.stop()
 
 
+async def test_death_message_marked_suicide_is_told_as_going_home() -> None:
+    """sequence 包着的寻死没有独立目标可跟踪：死亡原文自带 Mod 的寻死标识时同样走回家的通知路由、不发主播素材。"""
+    server = FakeMaicraft()
+
+    def script(messages: List[Dict[str, Any]]) -> Response:
+        if any(message.get("role") == "tool" and "running" in str(message.get("content")) for message in messages):
+            return _resp("等目标事件通知")
+        return _resp(calls=[_call("maicraft_execute", {"goal": {"ability": "gather", "purpose": "砍树"}})])
+
+    agent, llm, bus = await make_minecraft_agent(server, script)
+    agent.receive_delegation(instruction="去砍点木头", task_id="d-1")
+    await _wait_until(lambda: agent.tracked_goal_ids == [1])
+    await _wait_until(lambda: agent.batch_active is False and len(llm.seen) == 2)
+
+    server.body_event("character_died", "死了：被杀死了，等重生，寻死，发寻死命令，重生后接着做")
+    await _wait_until(lambda: len(llm.seen) == 3)
+
+    woken = _texts(llm.seen[-1])
+    assert "这是你自己用 suicide 死的" in woken and "不是出事" in woken
+    alerts = [
+        call.args[1].message
+        for call in bus.emit.await_args_list
+        if isinstance(call.args[1], GamePayload) and call.args[1].event_type == "attention_required"
+    ]
+    assert not any("寻死" in alert for alert in alerts), "主播那边由注意流说成回家，这里不再发死亡播报"
+    await agent.stop()
+
+
 async def test_a_death_recovery_question_wakes_the_task_to_answer_it() -> None:
     """角色死了：死亡通知说明要回答死亡恢复决策，决策提问带着选项唤醒任务，模型按选项回答。"""
     server = FakeMaicraft()

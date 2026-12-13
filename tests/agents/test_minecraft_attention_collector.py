@@ -403,6 +403,25 @@ async def test_death_during_a_suicide_is_told_as_going_home() -> None:
     assert accident.summary != CHOSEN_DEATH_LINE and accident.summary.startswith("死了")
 
 
+async def test_death_message_marked_suicide_is_told_as_going_home() -> None:
+    """sequence 包着的寻死没有可盯的独立寻死目标事件：死亡原文自带 Mod 的寻死标识时同样按自己选的死讲。"""
+    collector, client, bus = await make_primed_collector(MaicraftAttentionCollector)
+    client.pages.append(
+        _page(
+            [
+                _event(6, "character_died", "死了：被杀死了，等重生，寻死，发寻死命令，重生后接着做"),
+            ],
+            cursor=6,
+        )
+    )
+
+    await collector.drain_once()
+
+    [(_, payload)] = bus.events
+    assert payload.kind == "died" and payload.intentional is True
+    assert payload.summary == CHOSEN_DEATH_LINE
+
+
 async def test_stale_suicide_does_not_soften_a_later_death() -> None:
     """寻死的结束事件漏读：记下的编号放久了作废，之后真出事照常讲。"""
     now = [0]
