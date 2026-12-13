@@ -550,11 +550,31 @@ async def test_unavailable_reported_once_per_reason(loguru_capture: Any) -> None
     await collector._close_client(collector._client)
 
 
+class _NeverReadyClient:
+    """工具清单恒空的替身客户端：就绪门按"拿到 0 个工具"走真实路径判未就绪。"""
+
+    def __init__(self, name: str, config: Any) -> None:
+        self.name = name
+
+    async def connect(self) -> bool:
+        return True
+
+    async def close(self) -> None:
+        pass
+
+    async def list_tools(self) -> List[Any]:
+        return []
+
+    async def call_tool(self, name: str, arguments: Dict[str, Any]) -> Any:  # pragma: no cover - 不会被调到
+        raise AssertionError("未就绪采集器不该发起工具调用")
+
+
 async def test_connect_failure_backs_off_up_to_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     """连不上时按 2 倍退避重试、60 秒封顶（不按最短间隔硬撞）。"""
     collector = MaicraftAttentionCollector(  # type: ignore[arg-type]
         config={"retry_interval_ms": 1000},
         event_bus=_FakeEventBus(),
+        client_factory=lambda name, config: _NeverReadyClient(name, config),
     )
     slept: List[float] = []
 
@@ -563,11 +583,7 @@ async def test_connect_failure_backs_off_up_to_cap(monkeypatch: pytest.MonkeyPat
         if len(slept) >= 8:
             raise asyncio.CancelledError
 
-    async def _never_ready() -> bool:
-        return False
-
     monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
-    monkeypatch.setattr(collector, "_ensure_ready", _never_ready)
     with pytest.raises(asyncio.CancelledError):
         async for _ in collector.collect():
             pass

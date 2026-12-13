@@ -30,9 +30,6 @@ from tests.architecture._ast_cache import TESTS_ROOT as TESTS, parsed_py_files
 # 名单为当前 dev 分支持有的存量底账；并行清理线（LLM / Minecraft 等）清掉对应存量后，
 # 条目会因"调用消失"而红，由合并者删除条目转绿——预期协作方式。
 ALLOWED_PRIVATE_PATCHES: dict[str, str] = {
-    # agents/test_minecraft_attention_collector.py：采集器内部就绪检查，无公有接缝
-    # （行号随该文件用例增删整体平移）
-    "agents/test_minecraft_attention_collector.py:551": "collector._ensure_ready",
     # dashboard/test_system_api_v2.py：系统信息装配的内部聚合项与 changelog 路径常量
     "dashboard/test_system_api_v2.py:242": "system_api._build_component_items",
     "dashboard/test_system_api_v2.py:261": "system_api._CHANGELOG_PATH",
