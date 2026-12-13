@@ -55,7 +55,7 @@ MOUTH_TEMPLATE = "amaidesu_mouth"
 #: 身体侧真正值得即时反应当场开口的突发高光：视野撞见强敌/稀有矿藏，或角色意外阵亡（寻死回家在调用侧排除）
 MOUTH_BODY_KINDS = frozenset({"rare_sighted", "died"})
 #: 现场一下子变了的遭遇：读到就立即重读一句话现场
-SCENE_CHANGING_BODY_KINDS = frozenset({"died"})
+SCENE_CHANGING_BODY_KINDS = frozenset({"died", "respawned", "dimension_changed"})
 
 #: 高危受击即时反应的独立冷却桶键名与默认冷却时长（毫秒：50 秒，防连续挨打刷屏）
 HIGH_RISK_ATTACKED_KEY = "body:attacked_high_risk"
@@ -339,6 +339,7 @@ class Trigger:
     refresh_scene: bool = False
     kind: str = ""
     cooldown_ms: Optional[int] = None
+    game: str = ""
 
 
 def _reaction_dispatch_level(triggers: Sequence[Trigger]) -> Tuple[int, bool]:
@@ -404,6 +405,8 @@ class Mouth:
         # 单独保留近期玩家游戏公屏发言：高频本能/系统日志刷满 _records 时仍保底进入事实快照
         self._player_chats: Deque[Tuple[int, str]] = deque(maxlen=6)
         self._pending: List[Trigger] = []
+        # 同一游戏的危险反应从生成到音频首块共用一个失效信号。
+        self._danger_ended: Dict[str, asyncio.Future[None]] = {}
         self._wake = asyncio.Event()
         self._task: Optional[asyncio.Task[None]] = None
         # 每类由头上次反应（或决定不说）的时刻：冷却期内同类只记进事实快照
@@ -481,10 +484,20 @@ class Mouth:
         at_ms: Optional[int] = None,
         kind: str = "",
         cooldown_ms: Optional[int] = None,
+        game: str = "",
     ) -> None:
         """记一个高光或突发由头并唤醒生成循环；不阻塞调用方（事件回调里直接调）。"""
-        self._pending.append(Trigger(at_ms or self._clock(), key, text, urgent, refresh_scene, kind, cooldown_ms))
+        self._pending.append(Trigger(at_ms or self._clock(), key, text, urgent, refresh_scene, kind, cooldown_ms, game))
         self._wake.set()
+
+    def end_danger(self, game: str) -> None:
+        """角色换场时撤回旧的受击反应，保留死亡播报、目击和其他游戏的反应。"""
+        self._pending = [t for t in self._pending if t.key != HIGH_RISK_ATTACKED_KEY or t.game != game]
+        signal = self._danger_ended.pop(game, None)
+        if signal is not None:
+            signal.set_result(None)
+            self._last_reacted.pop(HIGH_RISK_ATTACKED_KEY, None)
+        self._scene_brief, self._scene_at_ms = "", 0
 
     def reset(self) -> None:
         """场次边界：清掉上一场的记录、由头、冷却与现场，开播后从头记。"""
@@ -492,6 +505,8 @@ class Mouth:
         self._speeches.clear()
         self._player_chats.clear()
         self._pending.clear()
+        for game in list(self._danger_ended):
+            self.end_danger(game)
         self._last_reacted.clear()
         self._scene_brief, self._scene_at_ms = "", 0
 
@@ -555,12 +570,26 @@ class Mouth:
         for trigger in fresh:
             self._last_reacted[trigger.key] = now
 
+        danger = next((t for t in fresh if t.key == HIGH_RISK_ATTACKED_KEY), None)
+        invalidated = None
+        priority, allow_hard_interrupt = _reaction_dispatch_level(fresh)
+        if danger is not None and not allow_hard_interrupt:
+            invalidated = self._danger_ended.get(danger.game)
+            if invalidated is None:
+                invalidated = asyncio.get_running_loop().create_future()
+                self._danger_ended[danger.game] = invalidated
+
         await self._refresh_scene(force=any(trigger.refresh_scene for trigger in fresh))
+        if invalidated is not None and invalidated.done():
+            return None
         started = self._clock()
         messages = self._messages(fresh)
         system_prompt = self._system_prompt()
         response = await self._llm.generate(messages, system=system_prompt, profile=self._profile)
         generated = self._clock()
+        if invalidated is not None and invalidated.done():
+            self._logger.info("现场已变，放弃生成中的受击反应")
+            return None
         if not response.ok:
             self._logger.warning(f"即时反应生成失败: {response.error or 'unknown'}")
             return None
@@ -597,7 +626,8 @@ class Mouth:
         on_started = partial(
             self._log_started, text, self._trigger_text(fresh), generated - started, event_at, self._clock()
         )
-        priority, allow_hard_interrupt = _reaction_dispatch_level(fresh)
+        if invalidated is not None and invalidated.done():
+            return None
         utterance_id = await self._speech.dispatch_reaction(
             first_text,
             emotion=first_emotion.value,
@@ -609,6 +639,7 @@ class Mouth:
             round_id=f"mouth_{started}",
             llm_request_id=response.request_id or None,
             on_started=on_started,
+            invalidated=invalidated,
             follow_ups=[(line, emotion.value) for emotion, line in rest],
         )
         if utterance_id is None:

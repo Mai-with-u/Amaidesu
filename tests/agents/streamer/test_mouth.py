@@ -19,12 +19,14 @@ from src.agents.streamer.mouth import (
 from src.agents.streamer.room_state import RoomState
 from src.agents.streamer.scene_card import GoalLine
 from src.agents.streamer.speech_dispatcher import SPEECH_PRIORITY_HIGHLIGHT
-from src.modules.events.payloads.body import BodyEventPayload
+from src.modules.events.names import CoreEvents
+from src.modules.events.payloads.body import BodyEventPayload, BodyKind
 from src.modules.events.payloads.game import GamePayload
 from src.modules.events.payloads.room import RoomMessagePayload, RoomMessageUser
 from src.modules.llm.payload import Response
 from src.modules.prompts import get_prompt_manager, reset_prompt_manager
 from tests.agents.streamer.helpers import make_streamer_agent
+from tests.modules.llm.fakes import FakeLLMManager
 
 NOW = 1_800_000_000_000
 
@@ -70,7 +72,7 @@ def prompts():
 
 
 def _mouth(
-    llm: _LLM,
+    llm: _LLM | FakeLLMManager,
     speech: _Speech,
     prompts: Any,
     *,
@@ -728,10 +730,43 @@ async def test_high_risk_attacked_uses_independent_long_cooldown_bucket_and_wake
         (
             HIGH_RISK_ATTACKED_KEY,
             "正在被僵尸攻击",
-            {"refresh_scene": False, "kind": "attacked"},
+            {"refresh_scene": False, "kind": "attacked", "game": "minecraft"},
         )
     ]
     assert agent._proactive_signals.game_pending is False
+
+
+@pytest.mark.parametrize(
+    ("kind", "event", "expected"),
+    [
+        ("died", CoreEvents.GAME_BODY_DIED, None),
+        ("respawned", CoreEvents.GAME_BODY_RESPAWNED, None),
+        ("dimension_changed", CoreEvents.GAME_BODY_DIMENSION_CHANGED, None),
+        ("sky_changed", CoreEvents.GAME_BODY_SKY_CHANGED, "快上浮！"),
+        (None, None, None),
+    ],
+)
+async def test_danger_changes_during_generation(
+    prompts: Any, kind: BodyKind | None, event: str | None, expected: str | None
+) -> None:
+    """换气反应生成期间已死亡、重生、换场或另开直播时，旧台词不能再发出。"""
+    gate = asyncio.Event()
+    llm = FakeLLMManager(response=Response(success=True, content="scared：快上浮！"), gate=gate)
+    speech = _Speech()
+    mouth = _mouth(llm, speech, prompts)
+    agent = make_streamer_agent({"mouth": {"enabled": True}}, mouth=mouth)
+    danger = Trigger(at_ms=NOW, key=HIGH_RISK_ATTACKED_KEY, text="溺水", game="minecraft")
+    reaction = asyncio.create_task(mouth.react_once([danger]))
+    await asyncio.wait_for(llm.gate_reached.wait(), timeout=2)
+    if kind is None:
+        mouth.reset()
+    else:
+        assert event is not None
+        payload = BodyEventPayload(game="minecraft", kind=kind, summary="现场已变", intentional=kind == "died")
+        await agent._on_body_event(event, payload, "game")
+    gate.set()
+    assert await reaction == expected
+    assert len(speech.calls) == int(expected is not None)
 
 
 async def test_high_risk_attacked_respects_larger_configured_same_kind_cooldown(prompts: Any) -> None:

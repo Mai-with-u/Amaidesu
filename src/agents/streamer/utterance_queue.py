@@ -131,6 +131,7 @@ class _UtteranceItem:
     on_interrupted: Optional[Callable[[str], None]] = None
     source: str = ""
     created_at_ms: int = 0
+    invalidated: Optional[asyncio.Future[None]] = None
 
 
 class UtteranceQueue:
@@ -173,6 +174,7 @@ class UtteranceQueue:
         render_timeout_ms: int = DEFAULT_RENDER_TIMEOUT_MS,
         clock: Callable[[], int] = now_ms,
         on_undelivered: Optional[Callable[[str, str], None]] = None,
+        can_cancel_before_playback: Optional[Callable[[str], bool]] = None,
     ) -> None:
         """构造发言队列。
 
@@ -199,6 +201,7 @@ class UtteranceQueue:
             raise ValueError(f"render_timeout_ms 必须 ≥ 100，实际 {render_timeout_ms}")
 
         self._speak = speak
+        self._can_cancel_before_playback = can_cancel_before_playback
         self._event_bus = event_bus
         self._logger = get_logger(logger_name)
         self._max_queue = max_queue
@@ -263,6 +266,7 @@ class UtteranceQueue:
         on_start: Optional[Callable[[], None]] = None,
         on_interrupted: Optional[Callable[[str], None]] = None,
         source: str = "",
+        invalidated: Optional[asyncio.Future[None]] = None,
     ) -> bool:
         """将一条 utterance 投入播放队列。
 
@@ -307,6 +311,7 @@ class UtteranceQueue:
             on_interrupted=on_interrupted,
             source=(source or "").strip(),
             created_at_ms=now,
+            invalidated=invalidated,
         )
         async with self._lock:
             interrupted = self._drop_interrupted_segment(item)
@@ -742,9 +747,13 @@ class UtteranceQueue:
 
                 # 在锁外执行 speak（避免阻塞其他 enqueue）；若取件后、开播前已被定向硬打断，
                 # 跳过 on_start 回调，避免未出声就误报开播
-                if self._hard_interrupted_item is not item:
-                    self._notify_start(item)
                 try:
+                    if item.invalidated is not None and item.invalidated.done():
+                        self._total_expired += 1
+                        await self._emit_dropped(item.utterance_id, "expired")
+                        continue
+                    if self._hard_interrupted_item is not item:
+                        self._notify_start(item)
                     await self._dispatch(item)
                 finally:
                     # 同步复位当前播放状态（无 await，事件循环内原子完成，避免关停时被二次取消打断）
@@ -932,6 +941,15 @@ class UtteranceQueue:
         )
         self._current_speak_task = speak_task
 
+        def cancel_if_unplayed(_: asyncio.Future[None]) -> None:
+            # 只有引擎能确认尚未提交首块，才取消合成。已出声的句子照常说完。
+            if speak_task.done() or self._can_cancel_before_playback is None:
+                return
+            if self._can_cancel_before_playback(item.utterance_id) is True and speak_task.cancel():
+                self._hard_interrupted_item = item
+
+        if item.invalidated is not None:
+            item.invalidated.add_done_callback(cancel_if_unplayed)
         try:
             await asyncio.wait_for(speak_task, timeout=timeout_s)
             self._total_processed += 1
@@ -983,6 +1001,8 @@ class UtteranceQueue:
             # 没有标记的未知异常一律走这里——宁可多出一次字幕，也不能没有字幕
             await self._emit_failed(item.utterance_id, item.text, f"speak_error: {type(exc).__name__}: {exc}")
         finally:
+            if item.invalidated is not None:
+                item.invalidated.remove_done_callback(cancel_if_unplayed)
             if self._current_speak_task is speak_task:
                 self._current_speak_task = None
 

@@ -44,6 +44,9 @@ CHOSEN_DEATH_NOTICE = (
     "Mod 挂出死亡恢复决策时选重生；复活后先 maicraft_observe(what=self) 看一眼在哪，接着做手上的事。"
 )
 
+# 序列下达时后续步骤可能根本不会执行，只有实际开始或恢复时才能据此判断死因。
+_START_KINDS = frozenset({"started", "step_started", "resumed"})
+
 #: 目标开始、接着推进时 Mod 那句话的开头："开始：maicraft:suicide（回家）"
 _GOAL_LEADS = ("开始：", "接着推进：")
 
@@ -70,7 +73,7 @@ def ability_of(event: Dict[str, Any]) -> Optional[str]:
     ability = event.get("ability")
     if isinstance(ability, str) and ability.strip():
         return ability.strip()
-    if event.get("kind") not in ("started", "resumed"):
+    if event.get("kind") not in _START_KINDS:
         return None
     message = str(event.get("message") or "")
     lead = next((lead for lead in _GOAL_LEADS if message.startswith(lead)), None)
@@ -81,7 +84,7 @@ def ability_of(event: Dict[str, Any]) -> Optional[str]:
 
 def suicide_goal_of(event: Dict[str, Any]) -> Optional[int]:
     """一条目标开始或接着推进的事件，若推进的是 ``suicide``，返回它的目标编号；不是返回 None。"""
-    if event.get("kind") not in ("started", "resumed"):
+    if event.get("kind") not in _START_KINDS:
         return None
     goal_id = _goal_id_of(event)
     ability = ability_of(event)
@@ -139,7 +142,7 @@ class SuicideWatch:
             self._death_seen_goals.discard(goal_id)
             if not already_died:
                 self._last_suicide_finished_ms = self._clock()
-        elif kind in ("started", "resumed") and ability is not None:
+        elif kind in _START_KINDS and ability is not None:
             # 同一个编号接着推进的已是别的能力（sequence 走到了下一步）：先前记下的寻死不再算数
             self._running.pop(goal_id, None)
             self._death_seen_goals.discard(goal_id)

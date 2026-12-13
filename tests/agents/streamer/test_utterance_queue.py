@@ -26,6 +26,42 @@ from src.modules.events.payloads.utterance import UtteranceDroppedPayload, Utter
 from src.modules.tts.common import emit_utterance_failed
 
 
+@pytest.mark.parametrize("started", [False, True])
+async def test_danger_ends_during_synthesis_and_queue_keeps_running(started: bool) -> None:
+    synthesizing = asyncio.Event()
+    finish = asyncio.Event()
+    checked = asyncio.Event()
+    spoken: list[str] = []
+    invalidated = asyncio.get_running_loop().create_future()
+
+    async def speak(
+        text: str, utterance_id: Optional[str], emotion: Optional[str] = None, emotion_intensity: Optional[float] = None
+    ) -> None:
+        if utterance_id == "danger":
+            synthesizing.set()
+            await finish.wait()
+        spoken.append(text)
+
+    def can_cancel(utterance_id: str) -> bool:
+        checked.set()
+        return utterance_id == "danger" and not started
+
+    queue = UtteranceQueue(speak=speak, can_cancel_before_playback=can_cancel)
+    await queue.start()
+    try:
+        await queue.enqueue("danger", "上浮", invalidated=invalidated)
+        await asyncio.wait_for(synthesizing.wait(), 2)
+        await queue.enqueue("follow", "换气", invalidated=invalidated)
+        await queue.enqueue("new", "已回城")
+        invalidated.set_result(None)
+        await asyncio.wait_for(checked.wait(), 2)
+        finish.set()
+        assert await queue.wait_idle(timeout_ms=2_000)
+        assert spoken == (["上浮", "已回城"] if started else ["已回城"])
+    finally:
+        await queue.stop()
+
+
 class _Recorder:
     """speak 替身：记录调用与最大并发，可人为拖延。"""
 
