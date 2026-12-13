@@ -60,10 +60,7 @@ class _FakeObsClient:
         elif name == "GetCurrentProgramScene":
             return SimpleNamespace(getCurrentProgramSceneName=lambda: self.program_scene)
         elif name == "GetSceneList":
-            scenes = [
-                {"sceneName": scene_name, "sceneIndex": idx}
-                for idx, scene_name in enumerate(self.scene_names)
-            ]
+            scenes = [{"sceneName": scene_name, "sceneIndex": idx} for idx, scene_name in enumerate(self.scene_names)]
             return SimpleNamespace(getScenes=lambda: scenes)
         elif name == "GetSceneItemId":
             if args["sourceName"] not in self.scene_items:

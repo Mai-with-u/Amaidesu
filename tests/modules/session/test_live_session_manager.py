@@ -592,8 +592,6 @@ async def test_attribution_blocked_during_prelive(store: SQLiteDatabase, bus: Ev
     await manager.open_session(kind="live")
     assert manager.prelive_active is False
 
-
-
     """一场都没结束过（第一次开播前）：没有可归属的场次，返回 None。"""
     manager = _make_manager(store, bus)
     await manager.start()
