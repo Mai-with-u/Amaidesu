@@ -8,8 +8,8 @@
     @open="loadDraft"
   >
     <p class="draft-hint">
-      草稿由服务端按这条记录生成（玩家名已换成「某位玩家」）；截图不随草稿走，
-      开完 issue 后在 GitHub 网页编辑时再上传。
+      草稿由服务端按这条记录生成（玩家名已换成「某位玩家」）；截图不随草稿走， 开完 issue 后在
+      GitHub 网页编辑时再上传。
     </p>
     <div v-loading="draftLoading" class="draft-body">
       <el-form label-width="48px" @submit.prevent>
@@ -36,7 +36,9 @@
       <!-- 服务端直接创建成功后就地显示链接，不关窗（人可能还要去网页补截图） -->
       <p v-if="createdIssueUrl" class="draft-created">
         已创建：
-        <a :href="createdIssueUrl" target="_blank" rel="noopener noreferrer">{{ createdIssueUrl }}</a>
+        <a :href="createdIssueUrl" target="_blank" rel="noopener noreferrer">{{
+          createdIssueUrl
+        }}</a>
       </p>
 
       <el-divider />

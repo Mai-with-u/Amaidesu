@@ -12,11 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { llmApi, liveSessionsApi } from '@/api';
 import { useWebSocketStore } from '@/stores';
-import {
-  feedCountsOf,
-  llmTotalsOf,
-  useLiveScoreboard,
-} from '@/composables/live/useLiveScoreboard';
+import { feedCountsOf, llmTotalsOf, useLiveScoreboard } from '@/composables/live/useLiveScoreboard';
 import type { LiveSessionItem, LiveSessionListResponse } from '@/types';
 
 vi.mock('@/api/websocket', () => ({
@@ -86,7 +82,9 @@ describe('feedCountsOf', () => {
     expect(feedCountsOf(sessionItem())).toEqual({ speechCount: 0, danmakuCount: 0, giftCny: null });
     // 历史条目（非进行中场次）三字段为 null，同样归零
     expect(
-      feedCountsOf(sessionItem({ is_active: false, speech_count: null, danmaku_count: null, gift_cny: null })),
+      feedCountsOf(
+        sessionItem({ is_active: false, speech_count: null, danmaku_count: null, gift_cny: null }),
+      ),
     ).toEqual({ speechCount: 0, danmakuCount: 0, giftCny: null });
     // 后端明确给了 0 元付费合计（有付费记录但都不可折算）时如实显示 0
     expect(feedCountsOf(sessionItem({ gift_cny: 0 })).giftCny).toBe(0);

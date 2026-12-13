@@ -72,7 +72,9 @@
               :src="previewUrl"
               class="preview-frame"
               :class="{ 'preview-frame--countdown': selected.key === 'countdown' }"
-              :style="selected.key === 'countdown' ? undefined : { aspectRatio: previewAspectRatio }"
+              :style="
+                selected.key === 'countdown' ? undefined : { aspectRatio: previewAspectRatio }
+              "
               title="小部件实时预览"
             />
           </dd>

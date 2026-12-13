@@ -43,7 +43,11 @@ import { useWebSocketStore } from '@/stores';
 import { ledgerApi } from '@/api';
 import { deliveryChannelLabel } from '@/components/problem-feedback/problemFeedbackDisplay';
 import { EVENT } from '@/types/events';
-import type { BackgroundTask, ProblemFeedbackDeliveryFinished, ProblemFeedbackRecorded } from '@/types/events';
+import type {
+  BackgroundTask,
+  ProblemFeedbackDeliveryFinished,
+  ProblemFeedbackRecorded,
+} from '@/types/events';
 import type { WebSocketMessage } from '@/types';
 
 /** 相同正文去重窗口（毫秒） */

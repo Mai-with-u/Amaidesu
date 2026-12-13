@@ -35,7 +35,9 @@ export function useRawWebSocket(
   // 主动关闭标志：作用域销毁后的 close 不应触发重连
   let disposed = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  const status = ref<WidgetSocketStatus>(handlers.enabled === false ? 'disconnected' : 'connecting');
+  const status = ref<WidgetSocketStatus>(
+    handlers.enabled === false ? 'disconnected' : 'connecting',
+  );
 
   function connect(): void {
     status.value = 'connecting';

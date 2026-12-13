@@ -738,8 +738,8 @@ const previewBgClass = computed(() => {
   --window-grid: rgba(63, 192, 250, 0.16);
   --ticket-stub: #fffbe0;
   --capsule-bg:
-    radial-gradient(circle at 7px 7px, rgba(255, 255, 255, 0.3) 2.5px, transparent 2.8px) 0 0 /
-      18px 18px,
+    radial-gradient(circle at 7px 7px, rgba(255, 255, 255, 0.3) 2.5px, transparent 2.8px) 0 0 / 18px
+      18px,
     linear-gradient(180deg, #74dcff 0%, #3fc0fa 54%, #259be8 100%);
   --capsule-inset-top: rgba(232, 251, 255, 0.8);
   --capsule-inset-bottom: rgba(20, 102, 184, 0.36);

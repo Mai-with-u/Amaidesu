@@ -9,7 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { streamerApi } from '@/api';
 import { useEventsStore, useWebSocketStore } from '@/stores';
-import { useAudienceTopicSummary, topicSummaryOf } from '@/composables/live/useAudienceTopicSummary';
+import {
+  useAudienceTopicSummary,
+  topicSummaryOf,
+} from '@/composables/live/useAudienceTopicSummary';
 import type { WebSocketMessage, WsMessageType } from '@/types';
 
 vi.mock('@/api/websocket', () => ({

@@ -69,7 +69,12 @@ export function useMaigoSync(options: UseMaigoSyncOptions = {}) {
       const remoteRes = await maigoSyncApi.getRemoteOverview();
       remote.value = remoteRes.data;
     } catch (reason: unknown) {
-      remote.value = { ok: false, error: getApiErrorMessage(reason, 'MaiGO 分支在线态读取失败'), branches: [], recent_sessions: [] };
+      remote.value = {
+        ok: false,
+        error: getApiErrorMessage(reason, 'MaiGO 分支在线态读取失败'),
+        branches: [],
+        recent_sessions: [],
+      };
     }
   }
 
@@ -79,7 +84,10 @@ export function useMaigoSync(options: UseMaigoSyncOptions = {}) {
   }
 
   void refresh(true);
-  useKeepAlivePolling(refreshCore, MAIGO_SYNC_POLL_INTERVAL_MS, { args: [true] as const, paused: options.paused });
+  useKeepAlivePolling(refreshCore, MAIGO_SYNC_POLL_INTERVAL_MS, {
+    args: [true] as const,
+    paused: options.paused,
+  });
   useKeepAlivePolling(refreshRemote, MAIGO_REMOTE_POLL_INTERVAL_MS, { paused: options.paused });
 
   return { status, backfill, pending, remote, loading, loadError, refresh };

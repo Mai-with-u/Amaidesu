@@ -23,7 +23,9 @@ onMounted(() => {
 <template>
   <div v-if="live" class="topic-line" aria-label="观众话题摘要">
     <span class="topic-cap">观众在聊</span>
-    <span v-if="summary && summary.text" class="topic-text" :title="summary.text">{{ summary.text }}</span>
+    <span v-if="summary && summary.text" class="topic-text" :title="summary.text">{{
+      summary.text
+    }}</span>
     <span v-else class="topic-empty">还没有话题摘要——观众开始聊之后每分钟左右更新一次</span>
     <span v-if="summary && summary.updatedMs" class="topic-time">
       {{ formatTimeHMS(summary.updatedMs) }}

@@ -39,7 +39,11 @@ export const COUNTDOWN_STYLES: readonly CountdownStyleMeta[] = [
   { key: 'ticket', label: '演出入场券', description: '真镂空半圆打孔票根 + 虚线撕裂条形码副券' },
   { key: 'cloud', label: '蓬松大云朵', description: '全曲线双层波浪云朵底座 + 圆润糖果吊牌' },
   { key: 'window', label: '千禧可爱弹窗', description: '复古彩色标题栏 + 方格画布 + 动态进度条' },
-  { key: 'minimal', label: '极简纯字', description: '仅保留居中纯文字（使用下方字号与文字颜色配置）' },
+  {
+    key: 'minimal',
+    label: '极简纯字',
+    description: '仅保留居中纯文字（使用下方字号与文字颜色配置）',
+  },
 ];
 
 export const COUNTDOWN_ALIGNS: readonly CountdownAlignMeta[] = [
@@ -392,8 +396,10 @@ export function parseStandaloneDurationMs(
   }
 
   if (opts.minutes !== null || opts.seconds !== null) {
-    const m = opts.minutes !== null && Number.isFinite(opts.minutes) ? Math.max(0, opts.minutes) : 0;
-    const s = opts.seconds !== null && Number.isFinite(opts.seconds) ? Math.max(0, opts.seconds) : 0;
+    const m =
+      opts.minutes !== null && Number.isFinite(opts.minutes) ? Math.max(0, opts.minutes) : 0;
+    const s =
+      opts.seconds !== null && Number.isFinite(opts.seconds) ? Math.max(0, opts.seconds) : 0;
     return Math.round((m * 60 + s) * 1000);
   }
 

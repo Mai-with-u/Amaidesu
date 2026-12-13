@@ -42,7 +42,10 @@ const cacheRateLabel = computed(() => {
       <span class="pill mono" title="本场主播发言条数（后端账目累计，约 15 秒刷新一次）">
         <span class="pill-label">发言</span>{{ counts.speechCount }}
       </span>
-      <span class="pill mono" title="本场观众弹幕条数（后端账目累计，排除模拟注入；约 15 秒刷新一次）">
+      <span
+        class="pill mono"
+        title="本场观众弹幕条数（后端账目累计，排除模拟注入；约 15 秒刷新一次）"
+      >
         <span class="pill-label">弹幕</span>{{ counts.danmakuCount }}
       </span>
       <span

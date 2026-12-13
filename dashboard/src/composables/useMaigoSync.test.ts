@@ -7,15 +7,7 @@
 // 惯例：vi.mock 掉 @/api/maigoSync 端点；快慢路用例以真实组件挂在 <KeepAlive> 内验证。
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  defineComponent,
-  effectScope,
-  h,
-  KeepAlive,
-  ref,
-  type EffectScope,
-  type Ref,
-} from 'vue';
+import { defineComponent, effectScope, h, KeepAlive, ref, type EffectScope, type Ref } from 'vue';
 import { mount as mountComponent, type VueWrapper } from '@vue/test-utils';
 
 import {
@@ -208,7 +200,9 @@ describe('useMaigoSync（KeepAlive 内轮询快慢路）', () => {
     getStatusMock.mockResolvedValue({ data: statusRow() });
     getBackfillMock.mockResolvedValue({ data: { available: false } });
     listPendingMock.mockResolvedValue({ data: { items: [] } });
-    getRemoteMock.mockResolvedValue({ data: { ok: true, error: '', branches: [], recent_sessions: [] } });
+    getRemoteMock.mockResolvedValue({
+      data: { ok: true, error: '', branches: [], recent_sessions: [] },
+    });
   }
 
   it('核心三源 3s 轮询、远端在线态 30s 独立轮询', async () => {

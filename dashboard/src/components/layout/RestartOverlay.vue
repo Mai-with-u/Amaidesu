@@ -18,7 +18,11 @@
             <el-icon v-if="isRunning" class="spin-icon" :size="56">
               <Loading />
             </el-icon>
-            <el-icon v-else-if="status === 'success' || status === 'shutdown'" class="success-icon" :size="56">
+            <el-icon
+              v-else-if="status === 'success' || status === 'shutdown'"
+              class="success-icon"
+              :size="56"
+            >
               <CircleCheck />
             </el-icon>
             <el-icon v-else-if="status === 'failed'" class="failed-icon" :size="56">

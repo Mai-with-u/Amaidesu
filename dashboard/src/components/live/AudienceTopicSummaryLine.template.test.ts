@@ -39,9 +39,7 @@ describe('观众话题摘要话题行', () => {
 
   it('仅当前场次直播中渲染（live 判定与 RundownSlate 同型）', () => {
     expect(sfcSource).toContain('v-if="live"');
-    expect(liveObserverSource).toContain(
-      `:live="sessionMode === 'live' && activeExplicitSession"`,
-    );
+    expect(liveObserverSource).toContain(`:live="sessionMode === 'live' && activeExplicitSession"`);
   });
 
   it('数据面在 useAudienceTopicSummary（组件不做 WS 订阅细节）', () => {

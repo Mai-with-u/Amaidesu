@@ -102,7 +102,9 @@ describe('起草 issue 弹窗', () => {
   it('直接创建成功：就地显示 issue 链接、抛 saved、不关窗', async () => {
     draftApi.mockResolvedValue(ok(DRAFT));
     const wrapper = await mountAndOpen();
-    createApi.mockResolvedValue(ok({ issue_url: 'https://github.com/Mai-with-u/Amaidesu/issues/42' }));
+    createApi.mockResolvedValue(
+      ok({ issue_url: 'https://github.com/Mai-with-u/Amaidesu/issues/42' }),
+    );
 
     const createButton = bodyButton('直接创建');
     expect(createButton).toBeTruthy();
@@ -115,9 +117,7 @@ describe('起草 issue 弹窗', () => {
       body: DRAFT.body,
     });
     // 链接就地显示在弹层里（弹窗仍开着）
-    expect(document.body.textContent).toContain(
-      'https://github.com/Mai-with-u/Amaidesu/issues/42',
-    );
+    expect(document.body.textContent).toContain('https://github.com/Mai-with-u/Amaidesu/issues/42');
     expect(wrapper.emitted('saved')).toHaveLength(1);
     // 创建成功路径不得关窗（没有向父组件发 update:modelValue=false）
     const updates = (wrapper.emitted('update:modelValue') ?? []) as unknown[][];
@@ -140,7 +140,9 @@ describe('起草 issue 弹窗', () => {
   it('保存地址成功：调 issue-url 接口、抛 saved、关窗', async () => {
     draftApi.mockResolvedValue(ok(DRAFT));
     const wrapper = await mountAndOpen();
-    saveUrlApi.mockResolvedValue(ok({ issue_url: 'https://github.com/Mai-with-u/Amaidesu/issues/43' }));
+    saveUrlApi.mockResolvedValue(
+      ok({ issue_url: 'https://github.com/Mai-with-u/Amaidesu/issues/43' }),
+    );
 
     const urlInput = [...document.body.querySelectorAll('input')].find(input =>
       (input.getAttribute('placeholder') ?? '').includes('issues'),

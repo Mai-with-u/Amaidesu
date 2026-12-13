@@ -293,7 +293,11 @@ describe('useLiveSessions', () => {
     );
     // 时间标签：进行中只标"起"；同日已结束带完整起止（未命名——含默认时间名被
     // 置空——才省略开始时刻，见下一用例）；跨天带日期的完整起止
-    const ended = sessionItem({ started_at_ms: 9_000_000, ended_at_ms: 9_060_000, title: '在营地搭起水车' });
+    const ended = sessionItem({
+      started_at_ms: 9_000_000,
+      ended_at_ms: 9_060_000,
+      title: '在营地搭起水车',
+    });
     const label = composable.sessionTimeLabel(ended);
     expect(label).toBe(`${formatTimeHM(9_000_000)} – ${formatTimeHM(9_060_000)}`);
     const ongoing = sessionItem({ started_at_ms: 9_000_000, ended_at_ms: null });
@@ -320,6 +324,8 @@ describe('useLiveSessions', () => {
       ...sameDay,
       title: null,
     });
-    expect(composable.sessionTimeLabel(defaultTitled)).toBe(`– ${formatTimeHM(sameDay.ended_at_ms!)}`);
+    expect(composable.sessionTimeLabel(defaultTitled)).toBe(
+      `– ${formatTimeHM(sameDay.ended_at_ms!)}`,
+    );
   });
 });
