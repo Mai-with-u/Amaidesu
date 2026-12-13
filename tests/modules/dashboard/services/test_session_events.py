@@ -99,6 +99,11 @@ def test_replay_vocabulary_is_derived_from_live_subscription_vocabulary() -> Non
             # 准备下播进出（回看时间线还原「准备下播 / 取消准备下播」边界条目）
             "live.wrapup.started",
             "live.wrapup.cancelled",
+            # 直播中临时维护进出（回看时间线还原「切入维护 / 结束维护」边界条目）
+            "live.maintenance.started",
+            "live.maintenance.ended",
+            # 候场倒计时状态变化（回看时间线还原候场期边界条目）
+            "live.prelive.changed",
         }
     )
     expected_prefixes = ("game.body.", "game.chat.", "tool.health.", "tool.result.")
