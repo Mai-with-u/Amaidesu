@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional
 from src.modules.logging import get_logger
 from src.modules.utils.time_utils import now_ms
 
+from .chosen_death import SuicideWatch
 from .commentary_guard import is_guarded_ability
 from .maicraft import AWAITING_ANSWER, EVENTS, GOAL, EventsPage, GoalRun, MaicraftReply, events_page_of, goal_run_of
 
@@ -118,6 +119,7 @@ class GoalWatch:
         # 下达时刻的取时入口（单调毫秒域）：解说前提守卫要判断目标是不是刚下达
         self._clock_ms: Callable[[], int] = clock_ms if clock_ms is not None else now_ms
         self._goals: Dict[int, TrackedGoal] = {}
+        self._chosen_death = SuicideWatch(self._clock_ms)
         self._stream_id: Optional[str] = None
         # 读到过的最后一个流编号：连接重建（forget_stream）时也留着，拿来认出 Mod 是不是换了流。
         self._seen_stream_id: Optional[str] = None
@@ -161,6 +163,7 @@ class GoalWatch:
     def clear(self) -> None:
         """换了逻辑任务或连接重建：名单清空，游标保留（流没变时不重读旧事件）。"""
         self._goals.clear()
+        self._chosen_death.clear()
 
     # ----- 运行 -----
 
@@ -224,6 +227,7 @@ class GoalWatch:
         self._failures = 0
         await self._see_page(page)
         if first or page.cursor_status != "valid" or page.stream_id != self._stream_id:
+            self._chosen_death.clear()
             # 首次读取：之前的事件发生在本 Agent 接手之前，不补发；事件流换了：旧游标作废，
             # 在跟踪的目标可能随换世界不在了，逐个查清楚。
             changed = not first
@@ -267,7 +271,12 @@ class GoalWatch:
     async def _absorb(self, event: Dict[str, Any]) -> None:
         kind = str(event.get("kind") or "")
         goal_id = event.get("goal_id")
+        # 外层目标在整个序列期间都叫 sequence。按事件顺序认实际步骤，避免重查时下一步已开始。
+        if isinstance(goal_id, int) and goal_id in self._goals:
+            self._chosen_death.observe(event)
         if kind in _BODY_EVENT_KINDS:
+            if kind == "character_died" and self._chosen_death.chosen():
+                event = {**event, "intentional": True}
             await self._on_body_event(event)
             return
         if kind == "asked" and isinstance(goal_id, int) and goal_id < 0 and goal_id not in self._goals:

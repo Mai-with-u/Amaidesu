@@ -422,6 +422,28 @@ async def test_death_message_marked_suicide_is_told_as_going_home() -> None:
     assert payload.summary == CHOSEN_DEATH_LINE
 
 
+async def test_current_step_sets_return_intent_before_the_step_finishes() -> None:
+    """步骤开始先于死讯，不等完成事件，也不把其他步骤的事故当作回城。"""
+    collector, client, bus = await make_primed_collector(MaicraftAttentionCollector)
+    client.pages.append(
+        _page(
+            [
+                _event(6, "started", goal_id=9, ability="maicraft:sequence"),
+                _event(7, "step_started", goal_id=9, ability="maicraft:eat"),
+                _event(8, "step_started", goal_id=9, ability="maicraft:suicide"),
+                _event(9, "character_died", "角色死亡"),
+                _event(10, "step_finished", "已重生", goal_id=9, ability="maicraft:suicide"),
+                _event(11, "step_started", goal_id=9, ability="maicraft:travel"),
+                _event(12, "character_died", "意外坠落"),
+            ],
+            cursor=12,
+        )
+    )
+    await collector.drain_once()
+    assert classify("step_started") is None
+    assert [item.intentional for name, item in bus.events if name == CoreEvents.GAME_BODY_DIED] == [True, False]
+
+
 async def test_stale_suicide_does_not_soften_a_later_death() -> None:
     """寻死的结束事件漏读：记下的编号放久了作废，之后真出事照常讲。"""
     now = [0]

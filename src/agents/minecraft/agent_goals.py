@@ -224,10 +224,11 @@ class GoalTrackMixin:
             self._batch_body_events.append(record)
             if len(self._batch_body_events) > MAX_BATCH_BODY_EVENTS:
                 self._batch_body_events = self._batch_body_events[-MAX_BATCH_BODY_EVENTS:]
-        # 死的时候手上正跑着寻死目标，或死亡原文自带 Mod 的寻死标识（sequence 包着的寻死没有
-        # 独立目标可跟踪）：是自己选的死（回重生点），通知换成"回家"的说法、不发主播素材
+        # 优先认事件流里实际开始的步骤。旧版没有步骤开始事件，仍可从独立目标和死亡原文认出回城。
         chosen_death = kind == "character_died" and (
-            any(is_suicide_ability(ability) for ability in self._goals.tracked_abilities()) or "寻死" in message
+            event.get("intentional") is True
+            or any(is_suicide_ability(ability) for ability in self._goals.tracked_abilities())
+            or "寻死" in message
         )
         route = route_body_event(kind, chosen_death=chosen_death)
         if route.urgent_marker:

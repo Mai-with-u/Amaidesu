@@ -73,6 +73,22 @@ async def _launch(server: FakeMaicraft, watch: GoalWatch, ability: str = "maicra
     return run.goal_id
 
 
+async def test_only_the_running_step_can_mark_a_deliberate_return() -> None:
+    """先吃东西再回城，第一步或回城之后又遇险都不能被误报为主动回城。"""
+    server, recorder = FakeMaicraft(), _Recorder()
+    watch = _watch(server, recorder)
+    await watch.step()
+    goal_id = await _launch(server, watch, "maicraft:sequence")
+    for ability in ("maicraft:eat", "maicraft:suicide", "maicraft:travel"):
+        fields = {"goal_id": goal_id, "ability": ability}
+        server.body_event("step_started", "开始一步", fields)
+        server.body_event("character_died", "角色死亡")
+        server.body_event("step_finished", "结束一步", fields)
+    await watch.step()
+    assert [event.get("intentional", False) for event in recorder.body] == [False, True, False]
+    assert watch.tracked_abilities() == ["maicraft:sequence"]
+
+
 async def test_first_read_only_sets_the_cursor_and_does_not_replay_old_events() -> None:
     """接手前就有的事件不补发：首次读取只建立游标。"""
     server, recorder = FakeMaicraft(), _Recorder()
