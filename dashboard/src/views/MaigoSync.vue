@@ -17,18 +17,26 @@
       </div>
     </header>
 
-    <el-alert
-      v-if="loadError"
-      class="page-alert"
-      type="error"
-      :title="loadError"
-      :closable="false"
-      show-icon
-    />
-
     <el-tabs v-model="activeTab" class="maigo-tabs">
       <el-tab-pane label="同步账目" name="ledger">
+        <!-- 账目数据读取失败挂在页签内，不飘到内容页签上方 -->
+        <el-alert
+          v-if="loadError"
+          class="page-alert"
+          type="error"
+          :title="loadError"
+          :closable="false"
+          show-icon
+        />
+        <!-- 首屏读取中的占位骨架，status 到达后按下方分支渲染 -->
+        <el-skeleton v-else-if="!status" :rows="4" animated class="ledger-skeleton" />
         <template v-if="status?.assembled">
+          <!-- 连接身份行：本端与服务的对应关系，账目的记账主体 -->
+          <p class="identity-strip">
+            Maigo <span class="mono-value">{{ status.base_url }}</span> · 本端分支
+            <span class="mono-value">{{ status.branch_id }}</span> · 心跳间隔
+            {{ heartbeatIntervalSeconds }} 秒
+          </p>
           <!-- 接入分支：MaiGO 服务端视角的各端在线态（查询失败时整卡显示原因） -->
           <section class="table-card">
             <div class="section-head">
@@ -59,22 +67,32 @@
               <span class="dot is-offline" aria-hidden="true" />
               {{ remote?.error || '尚未查询到 MaiGO 服务端状态' }}
             </p>
-            <ul v-if="remote?.recent_sessions.length" class="recent-sessions">
-              <li
-                v-for="item in remote.recent_sessions"
-                :key="`${item.branch_id}-${item.external_session_id}`"
-              >
-                <span class="recent-branch">{{ item.branch_id }}</span>
-                <span class="recent-title">{{ item.title || '（无标题）' }}</span>
-                <el-tag size="small" :type="item.active ? 'success' : 'info'" effect="plain">
-                  {{ item.active ? '签出中' : '已签入' }}
-                </el-tag>
-                <span class="count-hint"
-                  >签出 {{ relativeAge(item.started_at_ms) }} · 心跳
-                  {{ relativeAge(item.last_heartbeat_ms) }}</span
-                >
-              </li>
-            </ul>
+            <div v-if="recentSessionGroups.length" class="recent-groups">
+              <div v-for="group in recentSessionGroups" :key="group.branchId" class="recent-group">
+                <p v-if="recentSessionGroups.length > 1" class="recent-group-head">
+                  {{ group.branchId }} · {{ group.sessionCount }} 场
+                </p>
+                <ul class="recent-sessions">
+                  <li v-for="row in group.rows" :key="row.key">
+                    <span class="recent-title">{{ row.item.title || '（无标题）' }}</span>
+                    <span v-if="row.repeatCount > 1" class="repeat-badge"
+                      >×{{ row.repeatCount }}</span
+                    >
+                    <el-tag
+                      size="small"
+                      :type="row.item.active ? 'success' : 'info'"
+                      effect="plain"
+                    >
+                      {{ row.item.active ? '签出中' : '已签入' }}
+                    </el-tag>
+                    <span class="count-hint"
+                      >签出 {{ relativeAge(row.item.started_at_ms) }} · 心跳
+                      {{ relativeAge(row.item.last_heartbeat_ms) }}</span
+                    >
+                  </li>
+                </ul>
+              </div>
+            </div>
           </section>
 
           <!-- 本场同步：签出生命周期 + 关键量 + 跨端便条池 -->
@@ -122,11 +140,11 @@
                 </div>
                 <div class="meta-item">
                   <dt>存档</dt>
-                  <dd class="mono">{{ status.save_id || '—' }}</dd>
+                  <dd class="mono-value">{{ status.save_id || '—' }}</dd>
                 </div>
                 <div class="meta-item">
                   <dt>简报版本</dt>
-                  <dd class="mono">{{ status.brief_etag || '—' }}</dd>
+                  <dd class="mono-value">{{ status.brief_etag || '—' }}</dd>
                 </div>
               </dl>
               <div class="signals-block">
@@ -135,7 +153,7 @@
                 </h3>
                 <ul v-if="status.open_signals.length" class="signal-list">
                   <li v-for="sig in status.open_signals" :key="sig.signal_id">
-                    <span class="mono signal-id">#{{ sig.signal_id }}</span>
+                    <span class="mono-value signal-id">#{{ sig.signal_id }}</span>
                     <el-tag size="small" :type="signalTag(sig.status).type" effect="plain">
                       {{ signalTag(sig.status).label }}
                     </el-tag>
@@ -149,11 +167,17 @@
                 <p v-else class="empty-line">没有未结案的跨端便条</p>
               </div>
             </template>
-            <el-empty
+            <!-- 单行空态替代大图占位；签出失败在页签内可见（不只靠页头提示） -->
+            <p
               v-else
-              description="当前没有进行中的直播。开播后这里显示签出、心跳与跨端便条。"
-              :image-size="60"
-            />
+              class="idle-note"
+              :class="{ 'is-warning': status.checkout_failed_sessions.length > 0 }"
+            >
+              <template v-if="status.checkout_failed_sessions.length > 0"
+                >本场签出失败，直播照常但本场不与副屏互通。</template
+              >
+              待开播——签出、心跳与跨端便条在开播后显示。
+            </p>
           </section>
 
           <!-- 历史回填：运行态 + 落盘断点计数 -->
@@ -168,7 +192,12 @@
                   <el-tag type="primary" size="small">进行中</el-tag>
                   <strong>{{ backfill.layer || '准备中' }}</strong>
                   <span v-if="backfill.layer_detail">{{ backfill.layer_detail }}</span>
-                  <span class="count-hint">已发送 {{ formatNumber(backfill.sent_total) }} 条</span>
+                  <span class="count-hint">
+                    已发送 {{ formatNumber(backfill.sent_total)
+                    }}<template v-if="backfillTotalCount > 0">
+                      / 共 {{ formatNumber(backfillTotalCount) }} 条</template
+                    >
+                  </span>
                 </p>
                 <p v-if="backfill.started_at_ms" class="count-hint">
                   开始于
@@ -180,7 +209,11 @@
                 <p class="idle-line">
                   <template v-if="backfill.finished_at_ms">
                     上一轮结束于 {{ formatDateTime(backfill.finished_at_ms) }}，已发送
-                    {{ formatNumber(backfill.sent_total) }} 条
+                    {{ formatNumber(backfill.sent_total) }} 条<template
+                      v-if="backfillTotalCount > 0"
+                    >
+                      （本轮总量 {{ formatNumber(backfillTotalCount) }} 条）</template
+                    >
                   </template>
                   <template v-else>本次启动尚未运行回填</template>
                 </p>
@@ -214,7 +247,7 @@
                   </div>
                 </div>
                 <p class="count-hint">
-                  断点最后推进：{{
+                  累计断点（跨启动合计）· 最后推进：{{
                     backfill.completed.updated_at_ms
                       ? relativeAge(backfill.completed.updated_at_ms)
                       : '从未'
@@ -284,6 +317,7 @@ import { useRouter } from 'vue-router';
 import { useMaigoSync } from '@/composables/useMaigoSync';
 import { useMaigoContent } from '@/composables/useMaigoContent';
 import SyncContentPanel from '@/components/maigo/SyncContentPanel.vue';
+import type { MaigoRemoteSessionItem } from '@/types/maigoSync';
 import type { ElTagType } from '@/utils/format';
 import { formatDateTime, formatNumber, relativeAge } from '@/utils/format';
 
@@ -315,6 +349,69 @@ watch(activeTab, tab => {
 function goSettings(): void {
   void router.push('/settings');
 }
+
+/** 身份行显示的心跳间隔（毫秒转秒） */
+const heartbeatIntervalSeconds = computed(() =>
+  Math.round((status.value?.heartbeat_interval_ms ?? 0) / 1000),
+);
+
+/** 本轮回填的待送总量（totals 四项之和）；0 = 后端未给出分母，前端不硬造 */
+const backfillTotalCount = computed(() => {
+  const totals = backfill.value?.totals;
+  if (!totals) return 0;
+  return (
+    totals.l1_entries_total +
+    totals.l0_sessions_total +
+    totals.world_records_total +
+    totals.kg_relations_total
+  );
+});
+
+/** 折叠后的一条签出历史行：repeatCount 为连续同题同状态的合并场数 */
+interface RecentSessionRow {
+  key: string;
+  item: MaigoRemoteSessionItem;
+  repeatCount: number;
+}
+
+/** 按分支分组后的签出历史（服务端返回顺序内做相邻折叠） */
+interface RecentSessionGroup {
+  branchId: string;
+  sessionCount: number;
+  rows: RecentSessionRow[];
+}
+
+/**
+ * 签出历史的分组与折叠：相邻且标题与签出状态都相同的行合并为一行"标题 ×N"
+ * （同一游戏连排的重复行是噪声，看首行时间即可）；分支多于一个时才按分支分
+ * 组加组头，单分支直接平铺列表。
+ */
+const recentSessionGroups = computed<RecentSessionGroup[]>(() => {
+  const sessions = remote.value?.ok ? remote.value.recent_sessions : [];
+  if (!sessions.length) return [];
+  const byBranch = new Map<string, MaigoRemoteSessionItem[]>();
+  for (const item of sessions) {
+    const list = byBranch.get(item.branch_id);
+    if (list) list.push(item);
+    else byBranch.set(item.branch_id, [item]);
+  }
+  return [...byBranch.entries()].map(([branchId, items]) => {
+    const rows: RecentSessionRow[] = [];
+    for (const item of items) {
+      const last = rows[rows.length - 1];
+      if (last && last.item.title === item.title && last.item.active === item.active) {
+        last.repeatCount += 1;
+      } else {
+        rows.push({
+          key: `${item.branch_id}-${item.external_session_id}`,
+          item,
+          repeatCount: 1,
+        });
+      }
+    }
+    return { branchId, sessionCount: items.length, rows };
+  });
+});
 
 interface HeaderState {
   label: string;
@@ -468,9 +565,31 @@ function signalTag(status: string): { label: string; type: ElTagType } {
   font-size: var(--text-lg);
 }
 
-.mono {
+/* 账目页内需要等宽字体的取值文本；字体族来自全局 .mono 同源令牌，字号就地声明 */
+.mono-value {
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
+}
+
+.identity-strip {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.ledger-skeleton {
+  padding: var(--spacing-md) 0;
+}
+
+.idle-note {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.idle-note.is-warning {
+  color: var(--color-warning);
 }
 
 .empty-line {
@@ -546,6 +665,29 @@ function signalTag(status: string): { label: string; type: ElTagType } {
   word-break: break-all;
 }
 
+.recent-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  margin-top: var(--spacing-sm);
+}
+
+.recent-group-head {
+  margin: 0 0 var(--spacing-xs);
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+}
+
+.repeat-badge {
+  flex: none;
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+  background: var(--bg-hover);
+  border-radius: var(--radius-sm);
+  padding: 0 var(--spacing-xs);
+}
+
 .recent-sessions {
   list-style: none;
   margin: var(--spacing-sm) 0 0;
@@ -560,12 +702,6 @@ function signalTag(status: string): { label: string; type: ElTagType } {
   align-items: center;
   gap: var(--spacing-sm);
   font-size: var(--text-xs);
-}
-
-.recent-branch {
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  flex: none;
 }
 
 .recent-title {
