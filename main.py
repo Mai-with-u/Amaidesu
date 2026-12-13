@@ -1334,7 +1334,9 @@ async def _assemble_app_components(
             event_recorder,
             session_manager,
             session_repo=database.sessions,
-            prelive_manager=prelive_manager,
+            # 候场协调器仅在配置含 agents 段时装配（登记进 state），此处按 state 安全读取，
+            # 极简配置（无 agents 段）下为 None，dashboard 以无候场能力形态正常启动
+            prelive_manager=state.get("prelive_manager"),
             llm_repo=database.llm,
             rundown_repo=database.rundowns,
             # 场次复盘聚合/导出的数据源：game_events 计数与 db 快照副本路径
