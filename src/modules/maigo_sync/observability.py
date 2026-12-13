@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Callable, Dict, List, Optional
+import copy
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from src.modules.logging import get_logger
 from src.modules.maigo_sync.backfill import StartupHistoryBackfiller
@@ -44,6 +45,10 @@ class ObservabilityCoordinator:
         self._heartbeat_loop_alive = heartbeat_loop_alive
         self._sse_loop_alive = sse_loop_alive
         self._open_live_signals = open_live_signals
+        # 待补推摘要的派生缓存：与 PendingCheckinLog.stamp() 同键（文件 mtime_ns+size），
+        # 文件未变时不再重复派生摘要；条目小，整体深拷贝返回防调用方污染
+        self._pending_cache_key: Optional[Tuple[int, int]] = None
+        self._pending_cache: List[Dict[str, Any]] = []
 
     def snapshot(self) -> Dict[str, Any]:
         """只读快照：本场签出状态、心跳健康、话头与便条计数（观测页轮询读，不做网络 I/O）。"""
@@ -112,7 +117,18 @@ class ObservabilityCoordinator:
         if not self._pending_log.enabled:
             return []
         async with self._file_lock:
+            stamp = await asyncio.to_thread(self._pending_log.stamp)
+            if stamp is not None and stamp == self._pending_cache_key:
+                return copy.deepcopy(self._pending_cache)
             records = await asyncio.to_thread(self._pending_log.read_all)
+            items = self._pending_summaries(records)
+            if stamp is not None:
+                self._pending_cache_key = stamp
+                self._pending_cache = items
+        return copy.deepcopy(items)
+
+    @staticmethod
+    def _pending_summaries(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         items: List[Dict[str, Any]] = []
         for item in records:
             payload = item.get("payload")

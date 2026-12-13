@@ -6,7 +6,7 @@
 // activated/deactivated，须以真实组件挂在 <KeepAlive> 内验证）、args 传参、
 // startOnSetup 的 setup 同步启动、stopOnDispose 的销毁兜底。
 
-import { defineComponent, effectScope, h, KeepAlive, type EffectScope } from 'vue';
+import { defineComponent, effectScope, h, KeepAlive, ref, type EffectScope } from 'vue';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -83,6 +83,40 @@ describe('useKeepAlivePolling（KeepAlive 内消费）', () => {
     wrapper = mountInKeepAlive(() => task());
     await vi.advanceTimersByTimeAsync(3000);
     expect(task).toHaveBeenCalledTimes(3);
+  });
+
+  it('paused=true 在激活态内挂起轮询，恢复 false 后继续；失活态仍由 deactivated 停止', async () => {
+    const paused = ref(false);
+    const periodic = vi.fn((_silent: boolean) => undefined);
+    wrapper = mountInKeepAlive(() => periodic(true), 1000, { args: [true] as const, paused });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(periodic).toHaveBeenCalledTimes(1);
+
+    paused.value = true;
+    await wrapper.vm.$nextTick();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(periodic).toHaveBeenCalledTimes(1); // 暂停期间不触发
+
+    paused.value = false;
+    await wrapper.vm.$nextTick();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(periodic).toHaveBeenCalledTimes(2);
+
+    await wrapper.setProps({ show: false }); // 失活态停止不受 paused 影响
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(periodic).toHaveBeenCalledTimes(2);
+  });
+
+  it('激活时 paused 已为 true 则不启动，变 false 后恢复', async () => {
+    const paused = ref(true);
+    wrapper = mountInKeepAlive(() => task(), 1000, { paused });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(task).not.toHaveBeenCalled();
+
+    paused.value = false;
+    await wrapper.vm.$nextTick();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(task).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -288,7 +288,15 @@ import type { ElTagType } from '@/utils/format';
 import { formatDateTime, formatNumber, relativeAge } from '@/utils/format';
 
 const router = useRouter();
-const { status, backfill, pending, remote, loading, loadError, refresh } = useMaigoSync();
+
+const activeTab = ref<'ledger' | 'content'>('ledger');
+
+// 同步内容页签激活时挂起账目轮询（内容页签有自己的手动刷新，账目数据暂不可见）；
+// 切回账目页签立即静默刷新一次，消除轮询间隔（快路 3s / 远端 30s）造成的陈旧窗口
+const ledgerPollPaused = computed(() => activeTab.value === 'content');
+const { status, backfill, pending, remote, loading, loadError, refresh } = useMaigoSync({
+  paused: ledgerPollPaused,
+});
 
 // 同步内容页签：懒加载（页签首次激活才拉数据），之后靠手动刷新，不自动轮询
 const contentState = useMaigoContent();
@@ -299,9 +307,9 @@ const {
   refresh: refreshContent,
 } = contentState;
 
-const activeTab = ref<'ledger' | 'content'>('ledger');
 watch(activeTab, tab => {
   if (tab === 'content') void ensureLoaded();
+  else void refresh(true);
 });
 
 function goSettings(): void {

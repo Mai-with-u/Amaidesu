@@ -2917,3 +2917,47 @@ async def test_session_receipts_record_post_update_board_and_reset_on_new_checko
         assert bridge.session_receipts() == []
     finally:
         await bridge.stop()
+
+
+async def test_read_backfill_state_cache_hit_and_invalidation(tmp_path: Path, monkeypatch: Any) -> None:
+    """断点读缓存：同 (mtime_ns, size) 键命中不重读；落盘推进后失效读到新集合；返回深拷贝。"""
+    from src.modules.maigo_sync.backfill import read_backfill_state
+
+    state_path = tmp_path / "state.json"
+    state_path.write_text(
+        json.dumps({"state_version": 2, "completed_sessions": [1], "updated_at_ms": 0}),
+        encoding="utf-8",
+    )
+
+    calls = {"n": 0}
+    original_read_text = Path.read_text
+
+    def counting_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == state_path:
+            calls["n"] += 1
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counting_read_text)
+
+    first = read_backfill_state(state_path)
+    reads_after_first = calls["n"]
+    # 未命中路径同样返回拷贝：首个调用方就地改集合不污染缓存
+    first["completed_sessions"].add(888)
+    assert read_backfill_state(state_path)["completed_sessions"] == {1}
+
+    second = read_backfill_state(state_path)
+    assert calls["n"] == reads_after_first  # 同键命中，不再读文件
+    assert second["completed_sessions"] == {1}
+
+    # 返回深拷贝：调用方就地改集合不污染缓存
+    second["completed_sessions"].add(999)
+    assert read_backfill_state(state_path)["completed_sessions"] == {1}
+
+    # 断点推进（重写文件，size 变化）后缓存失效
+    state_path.write_text(
+        json.dumps({"state_version": 2, "completed_sessions": [1, 2], "updated_at_ms": 7}),
+        encoding="utf-8",
+    )
+    refreshed = read_backfill_state(state_path)
+    assert calls["n"] > reads_after_first
+    assert refreshed["completed_sessions"] == {1, 2}

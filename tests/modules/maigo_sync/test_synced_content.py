@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
+
 
 from src.modules.maigo_sync import CheckinSentLog, MaigoSyncContentService, ReceivedItemLog
 from src.modules.maigo_sync.backfill import StartupHistoryBackfiller
@@ -366,6 +367,211 @@ async def test_reader_pagination_and_empty_state(tmp_path: Path) -> None:
     assert empty_reader.list_l0_sessions()["total"] == 0
     l2 = empty_reader.list_l2_entries()
     assert l2["interactions"]["total"] == 0 and l2["world"]["total"] == 0
+
+
+async def test_l1_two_phase_pagination_matches_full_resolution_order(tmp_path: Path) -> None:
+    """L1 两阶段真分页契约：逐页拼回与全量解析口径逐条一致，total 恒定，页间不重不漏。
+
+    occurred 编排（档案行无 created_at_ms 列，回退场次 started_at_ms）：
+    承诺 t+5000 > 分段实录 end_ms t+4000 > 晚场档案行 t+3000 > 早场档案行 t+1000
+    > 三条本地缺行 0（occurred 同为 0 时按幂等键字符串降序）。
+    """
+    db_file = tmp_path / "amaidesu.db"
+    state_file = tmp_path / "maigo_backfill_state.json"
+    t = 1_795_000_000_000
+    db = SQLiteDatabase(db_file)
+    await db.initialize()
+    try:
+        sid_early = await db.sessions.insert_live_session(
+            stream_id="live-a", platform="bilibili", kind=SESSION_KIND_LIVE, started_at_ms=t + 1000, title="早场"
+        )
+        sid_late = await db.sessions.insert_live_session(
+            stream_id="live-b", platform="bilibili", kind=SESSION_KIND_LIVE, started_at_ms=t + 3000, title="晚场"
+        )
+        for sid, texts in ((sid_early, ("早场档案行甲", "早场档案行乙")), (sid_late, ("晚场档案行甲", "晚场档案行乙"))):
+            for text in texts:
+                chat_id = await db.chat.insert_live_chat(
+                    live_session_id=sid,
+                    timestamp_ms=t,
+                    sender_role="assistant",
+                    content=f"{text}的证据句",
+                    message_type="speech",
+                )
+                await db.archive.insert_line(
+                    live_session_id=sid, text=text, quote=f"{text}原话", evidence_chat_id=chat_id, game="minecraft"
+                )
+        cid = await db.commitments.insert_commitment(
+            what="周末继续铺设铁路",
+            quote="周末一定铺完",
+            evidence_chat_id=None,
+            created_session_id=sid_early,
+            now_ms_value=t + 5000,
+        )
+        assert cid is not None
+        await db.execute(
+            "INSERT INTO timeline_summary (live_session_id, start_ms, end_ms, summary) VALUES (?, ?, ?, ?)",
+            (sid_late, t + 10, t + 4000, "晚场前半铺铁轨"),
+        )
+    finally:
+        await db.close()
+
+    state_file.write_text(
+        json.dumps(
+            {
+                "state_version": 2,
+                "completed_l1_keys": [f"backfill-amaidesu-archive-{idx}" for idx in range(1, 5)]
+                + [
+                    "backfill-amaidesu-summary-1",  # 真实分段实录（end_ms t+4000）
+                    "backfill-amaidesu-archive-9999",
+                    "backfill-amaidesu-commitment-7777",
+                    "backfill-amaidesu-summary-8888",
+                ],
+                "completed_commitments": [cid],
+                "updated_at_ms": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    reader = SyncedContentReader(db_path=db_file, state_path=state_file)
+
+    expected_keys = [
+        f"backfill-amaidesu-commitment-{cid}",  # 承诺 occurred t+5000（completed_commitments 走并入路径）
+        "backfill-amaidesu-summary-1",  # 分段实录 end_ms t+4000
+        "backfill-amaidesu-archive-4",  # 晚场 t+3000，同 occurred 按幂等键降序
+        "backfill-amaidesu-archive-3",
+        "backfill-amaidesu-archive-2",  # 早场 t+1000
+        "backfill-amaidesu-archive-1",
+        "backfill-amaidesu-summary-8888",  # 三条缺行 occurred 0，键降序
+        "backfill-amaidesu-commitment-7777",
+        "backfill-amaidesu-archive-9999",
+    ]
+    full = reader.list_l1_entries(limit=200, offset=0)
+    assert full["total"] == 9
+    assert [item["idempotency_key"] for item in full["items"]] == expected_keys
+
+    # 逐页（页宽 3）拼回与全量口径逐条一致；total 每页不变
+    paged_keys: List[str] = []
+    for offset in (0, 3, 6):
+        page = reader.list_l1_entries(limit=3, offset=offset)
+        assert page["total"] == 9
+        paged_keys.extend(item["idempotency_key"] for item in page["items"])
+        for item, baseline in zip(page["items"], full["items"][offset : offset + 3], strict=True):
+            assert item == baseline
+    assert paged_keys == expected_keys
+
+    # 页宽 2 的第 1/2 页内容不同且不重叠
+    page_one = reader.list_l1_entries(limit=2, offset=0)
+    page_two = reader.list_l1_entries(limit=2, offset=2)
+    keys_one = {item["idempotency_key"] for item in page_one["items"]}
+    keys_two = {item["idempotency_key"] for item in page_two["items"]}
+    assert keys_one == {f"backfill-amaidesu-commitment-{cid}", "backfill-amaidesu-summary-1"}
+    assert keys_two == {"backfill-amaidesu-archive-4", "backfill-amaidesu-archive-3"}
+    assert keys_one.isdisjoint(keys_two)
+
+
+async def test_l2_world_bucket_pages_across_many_keys(tmp_path: Path) -> None:
+    """世界桶多键分页：整表一条查询 + 内存排序后切页，逐页拼回与全量一致，缺行给占位。"""
+    db_file = tmp_path / "amaidesu.db"
+    state_file = tmp_path / "maigo_backfill_state.json"
+    t = 1_795_000_000_000
+    db = SQLiteDatabase(db_file)
+    await db.initialize()
+    try:
+        sid = await db.sessions.insert_live_session(
+            stream_id="live-w", platform="bilibili", kind=SESSION_KIND_LIVE, started_at_ms=t, title="世界桶场"
+        )
+        for idx, updated in enumerate((t + 500, t + 300, t + 100)):
+            await db.execute(
+                "INSERT INTO game_work_docs (game, save_id, save_name, notebook, todos, pinned_rules,"
+                " updated_session_id, updated_at_ms) VALUES ('minecraft', ?, '存档', ?, '[]', '[]', ?, ?)",
+                (f"save-{idx}", f"笔记{idx}", sid, updated),
+            )
+        for idx, updated in enumerate((t + 400, t + 200)):
+            await db.execute(
+                "INSERT INTO game_creatures (game, world_key, creature_key, type, kind, name, nickname,"
+                " updated_at_ms) VALUES ('minecraft', 'save-0', ?, 'wolf', 'wolf', ?, '', ?)",
+                (f"uuid:pet-{idx}", f"同伴{idx}", updated),
+            )
+    finally:
+        await db.close()
+
+    state_file.write_text(
+        json.dumps(
+            {
+                "state_version": 2,
+                "completed_world_keys": [
+                    workdoc_world_key("minecraft", "save-0", t + 500),
+                    workdoc_world_key("minecraft", "save-1", t + 300),
+                    workdoc_world_key("minecraft", "save-2", t + 100),
+                    creature_world_key("minecraft", "save-0", "uuid:pet-0", t + 400),
+                    creature_world_key("minecraft", "save-0", "uuid:pet-1", t + 200),
+                    workdoc_world_key("minecraft", "save-0", t + 999),  # 该版本已更新，行匹配不到
+                ],
+                "updated_at_ms": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    reader = SyncedContentReader(db_path=db_file, state_path=state_file)
+
+    full = reader.list_l2_entries(limit=100, offset=0)["world"]
+    assert full["total"] == 6
+    assert [item["occurred_at_ms"] for item in full["items"]] == [t + 999, t + 500, t + 400, t + 300, t + 200, t + 100]
+    assert full["items"][0]["missing"] is True  # 最新键匹配不到行，占位条目仍按断点键时刻参与排序
+
+    paged_keys: List[Any] = []
+    for offset in (0, 2, 4):
+        page = reader.list_l2_entries(limit=2, offset=offset)["world"]
+        assert page["total"] == 6
+        paged_keys.extend(item["idempotency_key"] for item in page["items"])
+        for item, baseline in zip(page["items"], full["items"][offset : offset + 2], strict=True):
+            assert item == baseline
+    assert paged_keys == [item["idempotency_key"] for item in full["items"]]
+
+
+async def test_service_list_cache_invalidation_on_append(tmp_path: Path, monkeypatch: Any) -> None:
+    """留档读缓存：同键命中不重读文件；追加改 size 后失效，清单立即见新值。"""
+    sent_path = tmp_path / "sent.jsonl"
+    sent_log = CheckinSentLog(sent_path)
+    received_log = ReceivedItemLog(tmp_path / "received.jsonl")
+    reader = SyncedContentReader(db_path=tmp_path / "amaidesu.db", state_path=tmp_path / "state.json")
+    service = MaigoSyncContentService(reader=reader, checkin_sent_log=sent_log, received_log=received_log)
+
+    sent_log.append_sent(
+        live_session_id=48,
+        title="早场",
+        checkout_id="chk-48",
+        sent_at_ms=1000,
+        discarded=False,
+        payload={"archive_lines": [], "archive_records": [], "promises": [], "interactions": [], "social_facts": []},
+    )
+
+    calls = {"n": 0}
+    original_read_text = Path.read_text
+
+    def counting_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == sent_path:
+            calls["n"] += 1
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counting_read_text)
+
+    assert service.list_checkins()["total"] == 1
+    reads_after_first = calls["n"]
+    assert service.list_checkins()["total"] == 1  # 同 (mtime_ns, size) 键命中，不重读
+    assert service.get_checkin(48) is not None
+    assert calls["n"] == reads_after_first
+
+    sent_log.append_sent(
+        live_session_id=49,
+        title="晚场",
+        checkout_id="chk-49",
+        sent_at_ms=2000,
+        discarded=False,
+        payload={"archive_lines": [], "archive_records": [], "promises": [], "interactions": [], "social_facts": []},
+    )
+    assert service.list_checkins()["total"] == 2  # 追加必改 size，缓存失效后读到新行
+    assert calls["n"] > reads_after_first
 
 
 async def test_service_lists_checkins_and_received_with_filters(tmp_path: Path) -> None:

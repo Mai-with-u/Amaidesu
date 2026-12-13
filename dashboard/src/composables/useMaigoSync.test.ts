@@ -1,13 +1,28 @@
+/* @vitest-environment happy-dom */
 // useMaigoSync.ts 同步页数据面的测试
 //
 // 覆盖：挂载即拉四源并聚合、单源失败写 loadError 其余源照常落位、
-// 显式 refresh(false) 置 loading（轮询静默路径不置）。
-// 惯例：vi.mock 掉 @/api/maigoSync 四端点；effectScope 挂起组合式。
+// 显式 refresh(false) 置 loading（轮询静默路径不置）、远端失败走 remote.ok=false
+// 不进 loadError、KeepAlive 内核心三源 3s 与远端 30s 快慢轮询及 paused 挂起。
+// 惯例：vi.mock 掉 @/api/maigoSync 端点；快慢路用例以真实组件挂在 <KeepAlive> 内验证。
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { effectScope, type EffectScope } from 'vue';
+import {
+  defineComponent,
+  effectScope,
+  h,
+  KeepAlive,
+  ref,
+  type EffectScope,
+  type Ref,
+} from 'vue';
+import { mount as mountComponent, type VueWrapper } from '@vue/test-utils';
 
-import { useMaigoSync } from '@/composables/useMaigoSync';
+import {
+  MAIGO_REMOTE_POLL_INTERVAL_MS,
+  MAIGO_SYNC_POLL_INTERVAL_MS,
+  useMaigoSync,
+} from '@/composables/useMaigoSync';
 import type { MaigoSyncStatus } from '@/types/maigoSync';
 
 const { getStatusMock, getBackfillMock, listPendingMock, getRemoteMock } = vi.hoisted(() => ({
@@ -73,6 +88,7 @@ async function mount(): Promise<{
 
 afterEach(() => {
   vi.clearAllMocks();
+  vi.useRealTimers();
 });
 
 describe('useMaigoSync', () => {
@@ -136,5 +152,94 @@ describe('useMaigoSync', () => {
     await pending;
     expect(refs.loading.value).toBe(false);
     expect(refs.status.value?.live).toBe(true);
+  });
+
+  it('远端在线态查询失败不进 loadError，落 remote.ok=false 的离线展示', async () => {
+    getStatusMock.mockResolvedValue({ data: statusRow() });
+    getBackfillMock.mockResolvedValue({ data: { available: false } });
+    listPendingMock.mockResolvedValue({ data: { items: [] } });
+    getRemoteMock.mockRejectedValue(new Error('连接超时'));
+
+    const { refs } = await mount();
+    await vi.waitFor(() => {
+      expect(refs.remote.value).not.toBeNull();
+    });
+    expect(refs.loadError.value).toBe('');
+    expect(refs.remote.value?.ok).toBe(false);
+    expect(refs.remote.value?.error).toBe('连接超时');
+  });
+
+  it('远端轮询间隔常量为 30s（快慢路拆分契约）', () => {
+    expect(MAIGO_SYNC_POLL_INTERVAL_MS).toBe(3_000);
+    expect(MAIGO_REMOTE_POLL_INTERVAL_MS).toBe(30_000);
+  });
+});
+
+describe('useMaigoSync（KeepAlive 内轮询快慢路）', () => {
+  let wrapper: VueWrapper | null = null;
+
+  afterEach(() => {
+    wrapper?.unmount();
+    wrapper = null;
+  });
+
+  /** 组合式挂在 <KeepAlive> 内真实组件里，配合假时钟验证轮询频率与 paused 挂起 */
+  async function mountInKeepAlive(paused?: Ref<boolean>) {
+    let refs: ReturnType<typeof useMaigoSync> | null = null;
+    const Consumer = defineComponent({
+      setup() {
+        refs = useMaigoSync(paused ? { paused } : undefined);
+        return () => h('div');
+      },
+    });
+    const Host = defineComponent({
+      setup() {
+        return () => h(KeepAlive, () => h(Consumer));
+      },
+    });
+    wrapper = mountComponent(Host);
+    await vi.waitFor(() => {
+      expect(getStatusMock).toHaveBeenCalled();
+    });
+    return { refs: refs as unknown as ReturnType<typeof useMaigoSync> };
+  }
+
+  function mockAllResolved(): void {
+    getStatusMock.mockResolvedValue({ data: statusRow() });
+    getBackfillMock.mockResolvedValue({ data: { available: false } });
+    listPendingMock.mockResolvedValue({ data: { items: [] } });
+    getRemoteMock.mockResolvedValue({ data: { ok: true, error: '', branches: [], recent_sessions: [] } });
+  }
+
+  it('核心三源 3s 轮询、远端在线态 30s 独立轮询', async () => {
+    vi.useFakeTimers();
+    mockAllResolved();
+    await mountInKeepAlive();
+    // 首屏各 1 次；9s 内核心三源再刷 3 次，远端不动
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(getStatusMock).toHaveBeenCalledTimes(4);
+    expect(getRemoteMock).toHaveBeenCalledTimes(1);
+    // 累计 30s：远端第一次周期触发；核心三源为首屏 + t=3,6,…,30 共 10 个周期 = 11 次
+    await vi.advanceTimersByTimeAsync(21_000);
+    expect(getRemoteMock).toHaveBeenCalledTimes(2);
+    expect(getStatusMock).toHaveBeenCalledTimes(11);
+  });
+
+  it('paused=true 挂起轮询，恢复 false 后继续', async () => {
+    vi.useFakeTimers();
+    mockAllResolved();
+    const paused = ref(false);
+    await mountInKeepAlive(paused);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(getStatusMock).toHaveBeenCalledTimes(2);
+
+    paused.value = true;
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(getStatusMock).toHaveBeenCalledTimes(2); // 暂停期间不轮询
+    expect(getRemoteMock).toHaveBeenCalledTimes(1);
+
+    paused.value = false;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(getStatusMock).toHaveBeenCalledTimes(3);
   });
 });

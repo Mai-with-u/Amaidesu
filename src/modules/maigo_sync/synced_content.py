@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from src.modules.logging import get_logger
 from src.modules.maigo_sync.backfill import read_backfill_state
@@ -59,11 +59,12 @@ class SyncedContentReader:
     # ---- L1 主线事件（档案行 / 公开承诺 / 旧库分段实录回退）----
 
     def list_l1_entries(self, *, limit: int = 50, offset: int = 0) -> Dict[str, Any]:
-        entries = self._resolve_l1_entries()
-        entries.sort(key=lambda item: (int(item["occurred_at_ms"]), item["idempotency_key"]), reverse=True)
-        return {"items": _page_of(entries, limit, offset), "total": len(entries)}
+        """两阶段真分页：先轻扫排序键定页，再只对页内 id 全列水合（翻页代价与页码无关）。
 
-    def _resolve_l1_entries(self) -> List[Dict[str, Any]]:
+        轻扫阶段每表只取排序所需列，occurred_at_ms 推导口径与水合构建函数逐字段一致；
+        页内行缺失时仍走原有 missing 占位构建，条目顺序按 ``(occurred_at_ms, idempotency_key)``
+        降序，与全量解析后整体排序的结果一致（幂等键唯一，排序无并列歧义）。
+        """
         state = read_backfill_state(self._state_path)
         keys: Set[str] = set(state["completed_l1_keys"])
         # 早期断点文件可能只记了承诺编号集合，其幂等键一并并入
@@ -89,20 +90,96 @@ class SyncedContentReader:
         conn = self._connect()
         try:
             tables = list_tables(conn)
-            archive_rows = self._rows_by_ids(conn, "archive_lines", archive_ids) if archive_ids else {}
-            commitment_rows = self._rows_by_ids(conn, "commitments", commitment_ids) if commitment_ids else {}
-            summary_rows = self._rows_by_ids(conn, "timeline_summary", summary_ids) if summary_ids else {}
+            ranked = self._rank_l1_keys(conn, tables, archive_ids, commitment_ids, summary_ids)
+            ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            total = len(ranked)
+            page = _page_of(ranked, limit, offset)
+
+            # 水合阶段只处理本页 id：全列取行 + 归属场次元数据
+            page_archive = sorted({item[2] for item in page if item[3] == "archive_line"})
+            page_commitment = sorted({item[2] for item in page if item[3] == "commitment"})
+            page_summary = sorted({item[2] for item in page if item[3] == "timeline_summary"})
+            archive_rows = self._rows_by_ids(conn, "archive_lines", page_archive) if page_archive else {}
+            commitment_rows = self._rows_by_ids(conn, "commitments", page_commitment) if page_commitment else {}
+            summary_rows = self._rows_by_ids(conn, "timeline_summary", page_summary) if page_summary else {}
             sessions = self._sessions_by_id(
                 conn, tables, self._collect_sids(archive_rows, commitment_rows, summary_rows)
             )
 
             entries: List[Dict[str, Any]] = []
-            entries.extend(self._archive_entries(sorted(set(archive_ids)), archive_rows, sessions))
-            entries.extend(self._commitment_entries(sorted(set(commitment_ids)), commitment_rows))
-            entries.extend(self._summary_entries(sorted(set(summary_ids)), summary_rows))
-            return entries
+            entries.extend(self._archive_entries(page_archive, archive_rows, sessions))
+            entries.extend(self._commitment_entries(page_commitment, commitment_rows))
+            entries.extend(self._summary_entries(page_summary, summary_rows))
+            entries.sort(key=lambda item: (int(item["occurred_at_ms"]), item["idempotency_key"]), reverse=True)
+            return {"items": entries, "total": total}
         finally:
             conn.close()
+
+    def _rank_l1_keys(
+        self,
+        conn: sqlite3.Connection,
+        tables: Set[str],
+        archive_ids: List[int],
+        commitment_ids: List[int],
+        summary_ids: List[int],
+    ) -> List[Tuple[int, str, int, str]]:
+        """轻扫三表排序所需轻列，返回 ``(occurred_at_ms, 幂等键, 行 id, 来源)`` 元组。
+
+        occurred 推导与水合构建函数同口径：archive 取 created_at_ms、为空回退所属场次
+        started_at_ms（场次也缺则 0）；commitment 取 updated_at_ms 回退 created_at_ms；
+        summary 取 end_ms 回退 start_ms；本地查不到的 id 记 0（与 missing 占位条目同值）。
+        """
+        ranked: List[Tuple[int, str, int, str]] = []
+        archive_rows = (
+            self._light_rows_by_ids(conn, "archive_lines", archive_ids, ["created_at_ms", "live_session_id"])
+            if archive_ids
+            else {}
+        )
+        # created_at_ms 为空的档案行需要补查所属场次的 started_at_ms 做回退
+        fallback_sids = {
+            int(row["live_session_id"])
+            for row in archive_rows.values()
+            if not row_val(row, set(row.keys()), "created_at_ms")
+        }
+        started_by_sid = self._light_session_starts(conn, tables, fallback_sids)
+        for row_id in archive_ids:
+            row = archive_rows.get(row_id)
+            if row is None:
+                ranked.append((0, l1_archive_key(row_id), row_id, "archive_line"))
+                continue
+            cols = set(row.keys())
+            started = started_by_sid.get(int(row["live_session_id"]), 0)
+            occurred = int(row_val(row, cols, "created_at_ms") or started)
+            ranked.append((occurred, l1_archive_key(row_id), row_id, "archive_line"))
+
+        commitment_rows = (
+            self._light_rows_by_ids(conn, "commitments", commitment_ids, ["updated_at_ms", "created_at_ms"])
+            if commitment_ids
+            else {}
+        )
+        for cid in commitment_ids:
+            row = commitment_rows.get(cid)
+            if row is None:
+                ranked.append((0, l1_commitment_key(cid), cid, "commitment"))
+                continue
+            cols = set(row.keys())
+            occurred = int(row_val(row, cols, "updated_at_ms") or row_val(row, cols, "created_at_ms") or 0)
+            ranked.append((occurred, l1_commitment_key(cid), cid, "commitment"))
+
+        summary_rows = (
+            self._light_rows_by_ids(conn, "timeline_summary", summary_ids, ["end_ms", "start_ms"])
+            if summary_ids
+            else {}
+        )
+        for tid in summary_ids:
+            row = summary_rows.get(tid)
+            if row is None:
+                ranked.append((0, l1_summary_key(tid), tid, "timeline_summary"))
+                continue
+            cols = set(row.keys())
+            occurred = int(row_val(row, cols, "end_ms") or row_val(row, cols, "start_ms") or 0)
+            ranked.append((occurred, l1_summary_key(tid), tid, "timeline_summary"))
+        return ranked
 
     def _archive_entries(
         self,
@@ -254,22 +331,32 @@ class SyncedContentReader:
         state = read_backfill_state(self._state_path)
         inter_ids = sorted(state["completed_knowledge_interactions"], reverse=True)
         sf_ids = sorted(state["completed_social_facts"], reverse=True)
-        world_items = self._resolve_world_items(state["completed_world_keys"])
-        world_items.sort(key=lambda item: int(item["occurred_at_ms"]), reverse=True)
 
         conn = self._connect()
         try:
             interactions = self._interaction_page(conn, _page_of(inter_ids, limit, offset))
             social_facts = self._social_fact_page(conn, _page_of(sf_ids, limit, offset))
+            world_items, world_total = self._resolve_world_items(
+                state["completed_world_keys"], limit=limit, offset=offset
+            )
         finally:
             conn.close()
         return {
             "interactions": {"items": interactions, "total": len(inter_ids)},
             "social_facts": {"items": social_facts, "total": len(sf_ids)},
-            "world": {"items": _page_of(world_items, limit, offset), "total": len(world_items)},
+            "world": {"items": world_items, "total": world_total},
         }
 
-    def _resolve_world_items(self, world_keys: Set[str]) -> List[Dict[str, Any]]:
+    def _resolve_world_items(
+        self, world_keys: Set[str], *, limit: int, offset: int
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """世界桶两阶段分页：每表一条查询取全行做内存键匹配与排序，切页后只格式化页内行。
+
+        这两张表规模小（键随内容更新累积），整表各取一次比按复合键逐键查询省去 N+1
+        往返，也比拼长 IN 列表简单；内存匹配用与原 SQL 相同的等值比较。排序键直接用
+        断点键里的 updated_ms——工作笔记与同伴记录的 occurred_at_ms 即该值，与逐条
+        格式化后排序的结果一致。
+        """
         parsed: List[WorldKeyParts] = []
         for wkey in world_keys:
             parts = parse_world_key(wkey)
@@ -278,59 +365,66 @@ class SyncedContentReader:
 
         conn = self._connect()
         try:
-            items: List[Dict[str, Any]] = []
             tables = list_tables(conn)
+            doc_index: Dict[Tuple[str, str, int], sqlite3.Row] = {}
+            if "game_work_docs" in tables and any(parts.kind == "workdoc" for parts in parsed):
+                for row in conn.execute("SELECT * FROM game_work_docs"):
+                    doc_index[(str(row["game"]), str(row["save_id"]), int(row["updated_at_ms"]))] = row
+            creature_index: Dict[Tuple[str, str, str, int], sqlite3.Row] = {}
+            if "game_creatures" in tables and any(parts.kind == "creature" for parts in parsed):
+                for row in conn.execute("SELECT * FROM game_creatures"):
+                    creature_index[
+                        (str(row["game"]), str(row["world_key"]), str(row["creature_key"]), int(row["updated_at_ms"]))
+                    ] = row
+
+            # 键对应表缺席时跳过（与旧行为一致：不计入 items 也不计入 total）
+            ranked: List[Tuple[int, str, WorldKeyParts, Optional[sqlite3.Row]]] = []
             for parts in parsed:
-                item = self._world_item(
-                    conn, tables, parts.kind, parts.game, parts.primary, parts.secondary, parts.updated_ms
-                )
-                if item is not None:
-                    items.append(item)
-            return items
+                if parts.kind == "workdoc":
+                    if "game_work_docs" not in tables:
+                        continue
+                    row = doc_index.get((parts.game, parts.primary, parts.updated_ms))
+                    ranked.append((parts.updated_ms, "work_doc", parts, row))
+                else:
+                    if "game_creatures" not in tables:
+                        continue
+                    row = creature_index.get((parts.game, parts.primary, parts.secondary, parts.updated_ms))
+                    ranked.append((parts.updated_ms, "creature", parts, row))
+            ranked.sort(key=lambda item: item[0], reverse=True)
+            total = len(ranked)
+            page = _page_of(ranked, limit, offset)
+
+            items: List[Dict[str, Any]] = []
+            for _occurred, record_type, parts, row in page:
+                if record_type == "work_doc":
+                    if row is None:
+                        items.append(self._missing_world_item("work_doc", parts.game, parts.primary, parts.updated_ms))
+                        continue
+                    cols = table_columns(conn, "game_work_docs")
+                    record = format_work_doc_record(
+                        row, cols, game=parts.game, save_id=parts.primary, updated_ms=parts.updated_ms
+                    )
+                    items.append(
+                        record or self._missing_world_item("work_doc", parts.game, parts.primary, parts.updated_ms)
+                    )
+                elif row is None:
+                    items.append(self._missing_world_item("creature", parts.game, parts.primary, parts.updated_ms))
+                else:
+                    cols = table_columns(conn, "game_creatures")
+                    record = format_creature_record(
+                        row,
+                        cols,
+                        game=parts.game,
+                        world_key=parts.primary,
+                        creature_key=parts.secondary,
+                        updated_ms=parts.updated_ms,
+                    )
+                    items.append(
+                        record or self._missing_world_item("creature", parts.game, parts.primary, parts.updated_ms)
+                    )
+            return items, total
         finally:
             conn.close()
-
-    def _world_item(
-        self,
-        conn: sqlite3.Connection,
-        tables: Set[str],
-        kind_name: str,
-        game: str,
-        save_or_creature: str,
-        secondary: str,
-        updated_ms: int,
-    ) -> Optional[Dict[str, Any]]:
-        """按世界键回查原行并复用回填的记录拼装；行已更新/删除时给占位条目。"""
-        if kind_name == "workdoc":
-            if "game_work_docs" not in tables:
-                return None
-            row = conn.execute(
-                "SELECT * FROM game_work_docs WHERE game = ? AND save_id = ? AND updated_at_ms = ?",
-                (game, save_or_creature, updated_ms),
-            ).fetchone()
-            if row is None:
-                return self._missing_world_item("work_doc", game, save_or_creature, updated_ms)
-            cols = table_columns(conn, "game_work_docs")
-            record = format_work_doc_record(row, cols, game=game, save_id=save_or_creature, updated_ms=updated_ms)
-            return record or self._missing_world_item("work_doc", game, save_or_creature, updated_ms)
-        if "game_creatures" not in tables:
-            return None
-        row = conn.execute(
-            "SELECT * FROM game_creatures WHERE game = ? AND world_key = ? AND creature_key = ? AND updated_at_ms = ?",
-            (game, save_or_creature, secondary, updated_ms),
-        ).fetchone()
-        if row is None:
-            return self._missing_world_item("creature", game, save_or_creature, updated_ms)
-        cols = table_columns(conn, "game_creatures")
-        record = format_creature_record(
-            row,
-            cols,
-            game=game,
-            world_key=save_or_creature,
-            creature_key=secondary,
-            updated_ms=updated_ms,
-        )
-        return record or self._missing_world_item("creature", game, save_or_creature, updated_ms)
 
     def _interaction_page(self, conn: sqlite3.Connection, ids: List[int]) -> List[Dict[str, Any]]:
         if not ids:
@@ -424,6 +518,41 @@ class SyncedContentReader:
             for row in conn.execute(f"SELECT * FROM [{table}] WHERE id IN ({ph})", tuple(chunk)):
                 rows[int(row["id"])] = row
         return rows
+
+    @staticmethod
+    def _light_rows_by_ids(
+        conn: sqlite3.Connection, table: str, ids: List[int], columns: List[str]
+    ) -> Dict[int, sqlite3.Row]:
+        """按批只取指定轻列（排序阶段的省流查询，避免整行水合）。
+
+        请求列里表上不存在的列自动剔除（旧库 schema 可能缺列，与水合路径 ``row_val``
+        的缺列容忍同口径）；列全缺时只取 id——行存在性本身影响 occurred 取 0 还是回退值。
+        """
+        existing = [name for name in columns if name in table_columns(conn, table)]
+        rows: Dict[int, sqlite3.Row] = {}
+        col_sql = ", ".join(f"[{name}]" for name in existing) if existing else ""
+        for idx in range(0, len(ids), 500):
+            chunk = ids[idx : idx + 500]
+            ph = ",".join("?" for _ in chunk)
+            for row in conn.execute(
+                f"SELECT id{', ' + col_sql if col_sql else ''} FROM [{table}] WHERE id IN ({ph})", tuple(chunk)
+            ):
+                rows[int(row["id"])] = row
+        return rows
+
+    @staticmethod
+    def _light_session_starts(conn: sqlite3.Connection, tables: Set[str], sids: Set[int]) -> Dict[int, int]:
+        """只取场次表 started_at_ms 轻列（档案行 occurred 回退用）；表缺席或无 id 时返回空。"""
+        if not sids or "live_sessions" not in tables:
+            return {}
+        starts: Dict[int, int] = {}
+        id_list = sorted(sids)
+        for idx in range(0, len(id_list), 500):
+            chunk = id_list[idx : idx + 500]
+            ph = ",".join("?" for _ in chunk)
+            for row in conn.execute(f"SELECT id, started_at_ms FROM live_sessions WHERE id IN ({ph})", tuple(chunk)):
+                starts[int(row["id"])] = int(row["started_at_ms"] or 0)
+        return starts
 
     @staticmethod
     def _collect_sids(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import os
 from dataclasses import dataclass
@@ -37,6 +38,34 @@ logger = get_logger("MaiGOBackfill")
 
 _STATE_VERSION = 2
 
+# 断点文件解析缓存：文件路径 → ((mtime_ns, size) → 解析结果)；写入方必改 size，键自然失效
+_STATE_PARSE_CACHE: Dict[str, Tuple[Tuple[int, int], Dict[str, Any]]] = {}
+
+
+def _state_file_key(path: Path) -> Optional[Tuple[int, int]]:
+    """断点文件的缓存键；文件不存在时为 None（视为必 miss）。"""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_size)
+
+
+def _get_cached_state(path: Path) -> Optional[Dict[str, Any]]:
+    key = _state_file_key(path)
+    if key is None:
+        return None
+    entry = _STATE_PARSE_CACHE.get(str(path.resolve()))
+    if entry is not None and entry[0] == key:
+        return entry[1]
+    return None
+
+
+def _store_cached_state(path: Path, parsed: Dict[str, Any]) -> None:
+    key = _state_file_key(path)
+    if key is not None:
+        _STATE_PARSE_CACHE[str(path.resolve())] = (key, parsed)
+
 
 @dataclass
 class BackfillRuntime:
@@ -60,7 +89,25 @@ def read_backfill_state(path: Path) -> Dict[str, Any]:
 
     断点文件是"已推给 MaiGO 什么"的本地事实源，除回填器自身续传外，
     同步内容浏览（``synced_content.py``）也按它枚举已推条目。
+
+    解析结果按 ``(mtime_ns, size)`` 缓存（观测页轮询与每个内容清单请求都会走到这里，
+    不缓存则每次全文件解析）。该键在粗粒度 mtime 文件系统（网络盘/FAT，秒级 mtime）上
+    可能漏掉同秒内先改大又改回同长的写入，但断点文件由本进程经 tmp+os.replace 原子
+    重写（size 必变），现网部署在本机盘上，风险不成立。返回深拷贝：调用方（如
+    ``_write_state_sync``）会对集合就地 update，共享可变状态会污染缓存。
     """
+    cached = _get_cached_state(path)
+    if cached is not None:
+        return copy.deepcopy(cached)
+    parsed = _parse_backfill_state(path)
+    _store_cached_state(path, parsed)
+    # 未命中路径同样返回拷贝：首个调用方（_write_state_sync 就地 update 集合）改的
+    # 必须是自己的副本，否则写盘前的窗口里缓存已是脏状态
+    return copy.deepcopy(parsed)
+
+
+def _parse_backfill_state(path: Path) -> Dict[str, Any]:
+    """读文件并解析为「已完成 ID 集合」字典（无缓存，供 ``read_backfill_state`` 调度）。"""
     empty: Dict[str, Any] = {
         "state_version": _STATE_VERSION,
         "completed_sessions": set(),

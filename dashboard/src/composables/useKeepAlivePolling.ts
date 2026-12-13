@@ -12,7 +12,7 @@
  * 并可用 stopOnDispose 保留其原有的 onScopeDispose 兜底清理。
  */
 
-import { onActivated, onDeactivated, onScopeDispose } from 'vue';
+import { onActivated, onDeactivated, onScopeDispose, watch, type Ref } from 'vue';
 
 export interface UseKeepAlivePollingOptions {
   /** 轮询触发时传给 task 的实参（静默轮询先例：Agents 页传 silent=true，失败不弹错） */
@@ -21,6 +21,12 @@ export interface UseKeepAlivePollingOptions {
   startOnSetup?: boolean;
   /** 作用域销毁时兜底停止（keep-alive 之外卸载时防定时器常驻） */
   stopOnDispose?: boolean;
+  /**
+   * 激活态下的暂停开关（true=暂停、false=恢复）；不传时行为与原来完全一致。
+   * 有效运行条件 = 组件处于激活态且未暂停；失活态仍由 onDeactivated 停止，
+   * 暂停只在激活态内生效（用于页内页签切换时挂起与本页签无关的轮询）。
+   */
+  paused?: Ref<boolean>;
 }
 
 /**
@@ -33,6 +39,8 @@ export function useKeepAlivePolling<F extends (...args: never[]) => unknown>(
   options: UseKeepAlivePollingOptions = {},
 ): void {
   let timer: ReturnType<typeof setInterval> | null = null;
+  // startOnSetup 等价于 setup 即视为激活；此后由 activated/deactivated 维护
+  let activated = options.startOnSetup === true;
 
   const start = (): void => {
     if (timer !== null) return;
@@ -47,8 +55,21 @@ export function useKeepAlivePolling<F extends (...args: never[]) => unknown>(
     timer = null;
   };
 
-  if (options.startOnSetup) start();
-  onActivated(start);
-  onDeactivated(stop);
+  // 有效运行条件 = 激活且未暂停；paused 未传时等价于恒不暂停（默认行为零变化）
+  const applyState = (): void => {
+    if (activated && !options.paused?.value) start();
+    else stop();
+  };
+
+  if (options.startOnSetup) applyState();
+  onActivated(() => {
+    activated = true;
+    applyState();
+  });
+  onDeactivated(() => {
+    activated = false;
+    applyState();
+  });
+  if (options.paused) watch(options.paused, applyState);
   if (options.stopOnDispose) onScopeDispose(stop);
 }

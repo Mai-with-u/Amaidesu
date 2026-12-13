@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from src.modules.logging import get_logger
 
@@ -31,6 +31,9 @@ class _BoundedJsonlLog:
     def __init__(self, path: Optional[Path], *, max_entries: int) -> None:
         self._path = Path(path) if path is not None else None
         self._max_entries = max(1, int(max_entries))
+        # 读缓存：文件 (mtime_ns, size) 键 → 解析行列表；追加/重写必改 size，键自然失效
+        self._read_cache_key: Optional[Tuple[int, int]] = None
+        self._read_cache: List[Dict[str, Any]] = []
 
     @property
     def enabled(self) -> bool:
@@ -75,11 +78,28 @@ class _BoundedJsonlLog:
             logger.warning(f"重写 MaiGO 留档失败（忽略，不影响同步）: {exc}", exc=exc)
 
     def read_all(self) -> List[Dict[str, Any]]:
-        """读取全部留档行（自动跳过损坏 JSON 行并记录警告）。"""
+        """读取全部留档行（自动跳过损坏 JSON 行并记录警告）。
+
+        解析结果按 ``(mtime_ns, size)`` 缓存，键不变时不再重读文件（浏览页轮询每次
+        请求都全量读取，签入载荷百 KB 量级）。返回列表浅拷贝：调用方（清单过滤、
+        reverse、摘要派生）只改列表结构不就地改条目字典，条目可安全共享；粗粒度
+        mtime 文件系统上同秒同长的追加可能漏失效，本机盘部署下不成立。
+        """
         if self._path is None:
             return []
         try:
-            raw = self._path.read_text(encoding="utf-8")
+            stat = self._path.stat()
+        except OSError:
+            return []
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        if stamp != self._read_cache_key:
+            self._read_cache = self._parse_file()
+            self._read_cache_key = stamp
+        return list(self._read_cache)
+
+    def _parse_file(self) -> List[Dict[str, Any]]:
+        try:
+            raw = self._path.read_text(encoding="utf-8")  # type: ignore[union-attr]
         except FileNotFoundError:
             return []
         except OSError as exc:

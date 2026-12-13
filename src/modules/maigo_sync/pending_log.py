@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from src.modules.logging import get_logger
 
@@ -19,6 +19,23 @@ class PendingCheckinLog:
 
     def __init__(self, path: Optional[Path]) -> None:
         self._path = Path(path) if path is not None else None
+        # 读缓存：文件 (mtime_ns, size) 键 → 解析行列表；追加/重写必改 size，键自然失效
+        self._read_cache_key: Optional[Tuple[int, int]] = None
+        self._read_cache: List[Dict[str, Any]] = []
+
+    def stamp(self) -> Optional[Tuple[int, int]]:
+        """落盘文件的 ``(mtime_ns, size)`` 缓存键；未配置路径或文件缺席时为 None。
+
+        供观测面以同键缓存派生摘要——统计须与 ``read_all`` 针对同一文件、同一时刻
+        取键，放在本类内而不是让调用方摸私有路径属性。
+        """
+        if self._path is None:
+            return None
+        try:
+            stat = self._path.stat()
+        except OSError:
+            return None
+        return (stat.st_mtime_ns, stat.st_size)
 
     @property
     def enabled(self) -> bool:
@@ -61,11 +78,25 @@ class PendingCheckinLog:
             handle.write(line.encode("utf-8"))
 
     def read_all(self) -> List[Dict[str, Any]]:
-        """读取当前所有待补推记录（自动跳过损坏 JSON 行并记录警告）。"""
+        """读取当前所有待补推记录（自动跳过损坏 JSON 行并记录警告）。
+
+        解析结果按 ``(mtime_ns, size)`` 缓存，键不变时不再重读文件；返回列表浅拷贝，
+        调用方（补推重放的过滤分桶、观测面摘要派生）只改列表结构不就地改条目字典，
+        条目可安全共享。
+        """
         if self._path is None:
             return []
+        stamp = self.stamp()
+        if stamp is None:
+            return []
+        if stamp != self._read_cache_key:
+            self._read_cache = self._parse_file()
+            self._read_cache_key = stamp
+        return list(self._read_cache)
+
+    def _parse_file(self) -> List[Dict[str, Any]]:
         try:
-            raw = self._path.read_text(encoding="utf-8")
+            raw = self._path.read_text(encoding="utf-8")  # type: ignore[union-attr]
         except FileNotFoundError:
             return []
         except OSError as exc:
