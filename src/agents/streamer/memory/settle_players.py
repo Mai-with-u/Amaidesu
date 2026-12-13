@@ -201,11 +201,21 @@ def build_player_chat(
     ``speech_replies`` 是回应玩家的那几句台词（玩家主键与台词时刻），他被接住的那句游戏公屏一并给模型看。
     """
     codes: Dict[int, str] = {}
+    archive_codes: Dict[int, str] = {}
 
     def code_of(player_id: Optional[int]) -> Optional[str]:
         if player_id is None or int(player_id) not in players:
             return None
         return codes.setdefault(int(player_id), f"{PLAYER_CODE_PREFIX}{len(codes) + 1}")
+
+    def dialog_label_of(player_id: Optional[int]) -> Optional[str]:
+        # 档案对话沿用台词与承诺已给出的代号；没上过那边的玩家单独编号，不污染台词与承诺的代号表
+        if player_id is None or int(player_id) not in players:
+            return None
+        key = int(player_id)
+        if key in codes:
+            return codes[key]
+        return archive_codes.setdefault(key, f"{PLAYER_CODE_PREFIX}{len(codes) + len(archive_codes) + 1}")
 
     for player_id in speech_player_ids:
         code_of(player_id)
@@ -213,16 +223,16 @@ def build_player_chat(
     for index in shown:
         if lines[index].direction == GAME_CHAT_PLAYER:
             code_of(lines[index].player_id)
-    # 保持台词和承诺原有的代号顺序。档案另取连续对话，玩家最后的答复也能保留。
+    # 档案另取连续对话，玩家最后的答复也能保留；摘录标签单独编号，不改台词与承诺的代号
     dialog = []
     for line in lines[-MAX_CHAT_LINES:]:
         content = " ".join((line.content or "").split())
         if not content or line.direction not in (GAME_CHAT_PLAYER, GAME_CHAT_STREAMER):
             continue
-        speaker = "她" if line.direction == GAME_CHAT_STREAMER else code_of(line.player_id)
+        speaker = "她" if line.direction == GAME_CHAT_STREAMER else dialog_label_of(line.player_id)
         if speaker:
             dialog.append(f"{clock_text(int(line.at_ms))} {speaker}：{content}")
-    if not codes and not shown:
+    if not codes and not shown and not dialog:
         return PlayerChat()
 
     rendered: List[str] = []
@@ -243,26 +253,36 @@ def build_player_chat(
         else:
             rendered.append(f"    {clock} （认不出是谁的一句）")
 
-    roster = []
-    for player_id, code in codes.items():
-        player = players[player_id]
-        aliases = player.effective_aliases()
-        former = player.former_names()
-        # 下播整理玩家清单同源标注常用称呼，让模型把口头简称准确对齐到对应玩家代号
-        notes: List[str] = []
-        if aliases:
-            notes.append(f"常叫：{'、'.join(aliases)}")
-        if former:
-            notes.append(f"以前叫 {'、'.join(former[-2:])}")
-        roster.append(f"{code} = {player.name}" + (f"（{'；'.join(notes)}）" if notes else ""))
-    parts = ["【游戏里的玩家】\n" + "；".join(roster)]
+    def roster_of(register: Dict[int, str]) -> List[str]:
+        rows: List[str] = []
+        for player_id, code in register.items():
+            player = players[player_id]
+            aliases = player.effective_aliases()
+            former = player.former_names()
+            # 下播整理玩家清单同源标注常用称呼，让模型把口头简称准确对齐到对应玩家代号
+            notes: List[str] = []
+            if aliases:
+                notes.append(f"常叫：{'、'.join(aliases)}")
+            if former:
+                notes.append(f"以前叫 {'、'.join(former[-2:])}")
+            rows.append(f"{code} = {player.name}" + (f"（{'；'.join(notes)}）" if notes else ""))
+        return rows
+
+    parts = ["【游戏里的玩家】\n" + "；".join(roster_of(codes))]
     if rendered:
         parts.append("【你在游戏公屏打出去的字（前面附着玩家说的话）】\n" + "\n".join(rendered))
     known = {player_id: players[player_id] for player_id in codes}
+    # 台词与承诺材料维持原契约：她没接话就没有这一段，即便档案对话摘录有内容
+    text = "" if not codes and not shown else "\n\n".join(parts)
+    archive_roster = roster_of(codes) + roster_of(archive_codes)
     return PlayerChat(
         codes=codes,
-        text="\n\n".join(parts),
-        archive_text=parts[0] + "\n【游戏公屏原话】\n" + "\n".join(dialog) if dialog else "",
+        text=text,
+        archive_text=(
+            "【游戏里的玩家】\n" + "；".join(archive_roster) + "\n【游戏公屏原话】\n" + "\n".join(dialog)
+            if dialog
+            else ""
+        ),
         lines_by_number=numbered,
         targets=chat_targets(lines, known),
         player_lines=tuple(quoted),

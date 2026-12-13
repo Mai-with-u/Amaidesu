@@ -108,6 +108,9 @@ def test_player_chat_codes_numbers_and_lookup() -> None:
         speech_player_ids=[], lines=[_line(1, "player", "hi", 2)], players=players, clock_text=str
     )
     assert (empty.codes, empty.text) == ({}, ""), "她没回应玩家、也没在游戏公屏打字：这一段不出现"
+    assert "游戏公屏原话" in empty.archive_text and "hi" in empty.archive_text, (
+        "档案对话摘录仍保留她没接话时的公屏原话，供下播核对发言归属"
+    )
 
 
 def test_line_she_answered_on_stream_is_shown_and_found_by_quote() -> None:
