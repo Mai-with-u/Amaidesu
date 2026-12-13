@@ -331,7 +331,7 @@ class LLMRepo(BaseRepo):
             with self._manager.transaction() as conn:
                 cursor = conn.execute(
                     "SELECT request_id, model_name, prompt_tokens, completion_tokens,"
-                    " cache_hit_tokens, cache_miss_tokens"
+                    " cache_hit_tokens, cache_miss_tokens, image_count"
                     f" FROM llm_requests WHERE request_id IN ({placeholders})",
                     list(request_ids),
                 )

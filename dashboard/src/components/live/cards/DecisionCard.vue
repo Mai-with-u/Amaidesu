@@ -16,6 +16,7 @@ import { useTimelineCardHost } from './context';
 import CardMenu from './CardMenu.vue';
 import type { CardProps } from './registry';
 import CtxPill from './CtxPill.vue';
+import RequestImagesEntry from './RequestImagesEntry.vue';
 
 defineProps<CardProps>();
 
@@ -105,6 +106,10 @@ const showRaw = ref(false);
         </span>
       </details>
       <CtxPill :entry="entry" />
+      <RequestImagesEntry
+        :request-id="entry.llmRequestId"
+        :image-count="host.imageCountOf(entry)"
+      />
       <CardMenu v-if="entry.llmRequestId || rawOf(entry)">
         <a
           v-if="entry.llmRequestId"

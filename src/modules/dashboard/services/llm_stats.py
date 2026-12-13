@@ -216,6 +216,25 @@ def _message_text(message: Any) -> str:
     return "\n".join(lines)
 
 
+def extract_image_data_urls(request_params: Any) -> List[str]:
+    """按消息顺序收集请求消息里的图像片段 data URL（中立契约 ``{type:"image"}`` part）。
+
+    落盘正文在写入前已注水为内联 data URL，这里原样透传不解析不改写；
+    非列表形态（旧格式 / 缺 messages）返回空列表。
+    """
+    messages = request_params.get("messages") if isinstance(request_params, dict) else None
+    if not isinstance(messages, list):
+        return []
+    images: List[str] = []
+    for message in messages:
+        if not isinstance(message, dict) or not isinstance(message.get("parts"), list):
+            continue
+        for piece in message["parts"]:
+            if isinstance(piece, dict) and piece.get("type") == "image" and isinstance(piece.get("image"), str):
+                images.append(piece["image"])
+    return images
+
+
 def _extract_image_count(record: Dict[str, Any]) -> int:
     """注入截图数：优先取写侧落库列；无库模式（内存缓存行自带正文）现场计数。"""
     stored = int(record.get("image_count") or 0)

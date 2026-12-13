@@ -218,5 +218,36 @@ describe('useRoundTokenStats', () => {
     const plain = makeEntry({ id: 'p1', kind: 'danmaku', tsMs: 1, text: 'hi' });
     expect(composable.statsOf(plain)).toBeNull();
     expect(composable.contextWindowOf(plain)).toBe(0);
+    expect(composable.imageCountOf(plain)).toBe(0);
+  });
+
+  it('批量统计的 image_count 进入图片数缓存，prompt 为 0 的请求同样可带图', async () => {
+    getRequestStatsMock.mockResolvedValue({
+      data: {
+        stats: {
+          r1: {
+            prompt_tokens: 1000,
+            completion_tokens: 1,
+            cache_hit_tokens: 0,
+            model_name: 'm',
+            image_count: 2,
+          },
+          r2: {
+            prompt_tokens: 0,
+            completion_tokens: 1,
+            cache_hit_tokens: 0,
+            model_name: 'm',
+            image_count: 1,
+          },
+        },
+      },
+    } as never);
+    const composable = mount();
+    entries.value = [decisionEntry('e1', 'r1'), decisionEntry('e2', 'r2')];
+    await flush();
+    expect(composable.imageCountOf(entries.value[0])).toBe(2);
+    // prompt 为 0 不渲染 token 胶囊，但挂了图的请求仍要出图片入口
+    expect(composable.statsOf(entries.value[1])).toBeNull();
+    expect(composable.imageCountOf(entries.value[1])).toBe(1);
   });
 });

@@ -5,6 +5,7 @@ import { formatTimeHMS } from '@/utils/format';
 import { useTimelineCardHost } from './context';
 import type { CardProps } from './registry';
 import CtxPill from './CtxPill.vue';
+import RequestImagesEntry from './RequestImagesEntry.vue';
 
 defineProps<CardProps>();
 
@@ -54,6 +55,10 @@ function detailStepOf(entry: CardProps['entry']): number {
         </span>
       </details>
       <CtxPill :entry="entry" />
+      <RequestImagesEntry
+        :request-id="entry.llmRequestId"
+        :image-count="host.imageCountOf(entry)"
+      />
       <a
         v-if="entry.llmRequestId"
         class="d-link"

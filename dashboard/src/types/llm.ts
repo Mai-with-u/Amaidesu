@@ -269,11 +269,19 @@ export interface LLMRequestStatsItem {
   completion_tokens: number;
   cache_hit_tokens: number;
   cache_miss_tokens: number;
+  /** 该次请求实际挂载的图片数（0 或缺省表示无图） */
+  image_count?: number;
 }
 
 /** POST /llm/history/stats 响应：id → 统计；未命中的 id 不在映射中 */
 export interface LLMRequestStatsBatch {
   stats: Record<string, LLMRequestStatsItem>;
+}
+
+/** GET /llm/history/{request_id}/images 响应：该次请求按消息顺序挂载的图片（data URL） */
+export interface LLMRequestImagesResponse {
+  request_id: string;
+  images: string[];
 }
 
 /** POST /llm/models/test 请求：前端只报名字，连接参数与密钥由后端按名从已保存配置解析（密钥不出服务端） */

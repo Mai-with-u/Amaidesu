@@ -54,7 +54,7 @@ export function useCardHost(options: CardHostOptions): {
   }
 
   // 条目引用统一交给三套拉取缓存组合式（token 统计 / 思考正文 / 上下文分段）
-  const { statsOf, contextWindowOf } = useRoundTokenStats(options.entries);
+  const { statsOf, contextWindowOf, imageCountOf } = useRoundTokenStats(options.entries);
   const { expandedThinking, toggleThinking, reasoningOf } = useEntryReasoning(options.entries);
   const { ctxBreakdownOf, onCtxPillShow } = useContextBreakdowns();
 
@@ -152,6 +152,7 @@ export function useCardHost(options: CardHostOptions): {
     tokensLabelOf,
     tokensTitleOf,
     modelNameOf,
+    imageCountOf,
     ctxRatioOf,
     ctxBarStyleOf,
     ctxLabelOf,

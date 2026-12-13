@@ -7,7 +7,7 @@ LLM 管理 API
 import asyncio
 from typing import TYPE_CHECKING, Annotated, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from src.modules.dashboard.dependencies import get_dashboard_server
 from src.modules.dashboard.schemas.llm import (
@@ -20,6 +20,7 @@ from src.modules.dashboard.schemas.llm import (
     LLMModelTestResponse,
     LLMRequestHistoryListItem,
     LLMRequestHistoryResponse,
+    LLMRequestImagesResponse,
     LLMRequestStatsBatchRequest,
     LLMRequestStatsBatchResponse,
     LLMRequestStatsItem,
@@ -33,11 +34,13 @@ from src.modules.dashboard.services.llm_stats import (
     build_usage_trends,
     cache_hit_rate,
     convert_record_to_response,
+    extract_image_data_urls,
     merge_payload_from_file,
 )
 from src.modules.dashboard.services.model_test import find_saved_provider, test_model_connectivity
 from src.modules.llm.readers import (
     read_latest_breakdowns,
+    read_llm_request_payload,
     read_request_breakdown,
 )
 from src.modules.llm.quota import ProviderQuota
@@ -376,4 +379,31 @@ async def get_request_stats_batch(
     stats = await history_manager.get_request_stats_by_ids(request.request_ids)
     return LLMRequestStatsBatchResponse(
         stats={request_id: LLMRequestStatsItem(**item) for request_id, item in stats.items()}
+    )
+
+
+@router.get("/history/{request_id}/images", response_model=LLMRequestImagesResponse)
+async def get_request_images(request_id: str, server: ServerDep) -> LLMRequestImagesResponse:
+    """取单次请求实际挂载的图片（直播控制台卡片图片列数据源）。
+
+    图片只存在于诊断正文（``request_params.messages`` 的图像片段，落盘前
+    已注水为内联 data URL），按库行 ``timestamp_ms`` 定位回查，data URL
+    原样透传。请求行不存在返回 404；正文文件缺失/被清理（诊断保留期外）
+    同样 404，前端弹层原样展示该文案。文件回查线性扫描小时文件，挪线程池。
+    """
+    llm_repo = server.llm_repo
+    if llm_repo is None:
+        raise HTTPException(status_code=404, detail="请求不存在")
+    row = await llm_repo.get_llm_request_by_id(request_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="请求不存在")
+
+    payload = await asyncio.to_thread(
+        read_llm_request_payload, request_id, int(row.get("timestamp_ms") or 0), server.diagnostics_writer
+    )
+    if payload is None:
+        raise HTTPException(status_code=404, detail="请求正文已过保留期或不存在")
+    return LLMRequestImagesResponse(
+        request_id=request_id,
+        images=extract_image_data_urls(payload.get("request_params")),
     )

@@ -116,6 +116,7 @@ class RequestHistoryManager:
                 "completion_tokens": int(row.get("completion_tokens") or 0),
                 "cache_hit_tokens": int(row.get("cache_hit_tokens") or 0),
                 "cache_miss_tokens": int(row.get("cache_miss_tokens") or 0),
+                "image_count": int(row.get("image_count") or 0),
             }
             for row in rows
         }

@@ -234,6 +234,64 @@ async def test_history_rows_carry_tool_call_preview_and_usage_details(
     assert "image_count" not in detail
 
 
+async def test_request_images_return_data_urls_in_message_order(
+    llm_client, store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """取图端点按消息顺序回传正文里的内嵌图片 data URL，原样透传不解析。"""
+    client = await llm_client()
+    await _seed_breakdown(store, "img-1", MODEL_A, 1_000)
+    payload = {
+        "request_params": {
+            "messages": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {"type": "text", "text": "看看这个"},
+                        {"type": "image", "image": "data:image/png;base64,AAAA"},
+                    ],
+                },
+                {"role": "assistant", "parts": [{"type": "text", "text": "好的"}]},
+                {"role": "user", "parts": [{"type": "image", "image": "data:image/jpeg;base64,BBBB"}]},
+            ]
+        }
+    }
+    monkeypatch.setattr(llm_api, "read_llm_request_payload", lambda request_id, ts, writer: payload)
+
+    body = (await client.get("/api/v1/llm/history/img-1/images")).json()
+    assert body["request_id"] == "img-1"
+    assert body["images"] == ["data:image/png;base64,AAAA", "data:image/jpeg;base64,BBBB"]
+
+
+async def test_request_images_unknown_id_returns_404(llm_client, store) -> None:
+    client = await llm_client()
+    resp = await client.get("/api/v1/llm/history/nonexistent/images")
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "请求不存在"
+
+
+async def test_request_images_missing_payload_returns_404(llm_client, store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """库行在但诊断正文查不到（文件缺失/被清理）→ 404，detail 由前端弹层展示。"""
+    client = await llm_client()
+    await _seed_breakdown(store, "img-gone", MODEL_A, 1_000)
+    monkeypatch.setattr(llm_api, "read_llm_request_payload", lambda request_id, ts, writer: None)
+
+    resp = await client.get("/api/v1/llm/history/img-gone/images")
+    assert resp.status_code == 404
+    assert "保留期" in resp.json()["detail"]
+
+
+async def test_request_stats_batch_includes_image_count(llm_client, store) -> None:
+    """批量统计随行透出注入截图数（卡片图片徽标数据源），未命中 id 不在映射中。"""
+    client = await llm_client()
+    await _seed_call(store, "st-img", MODEL_A, image_count=3)
+    await _seed_call(store, "st-plain", MODEL_A)
+
+    body = (await client.post("/api/v1/llm/history/stats", json={"request_ids": ["st-img", "st-plain", "nope"]})).json()
+    assert body["stats"]["st-img"]["image_count"] == 3
+    assert body["stats"]["st-plain"]["image_count"] == 0
+    assert "nope" not in body["stats"]
+
+
 async def test_history_models_are_distinct_and_sorted(llm_client, store) -> None:
     client = await llm_client()
     for request_id, model in (("m1", "z-model"), ("m2", "a-model"), ("m3", "a-model")):

@@ -11,6 +11,7 @@ import { useTimelineCardHost } from './context';
 import CardMenu from './CardMenu.vue';
 import type { CardProps } from './registry';
 import CtxPill from './CtxPill.vue';
+import RequestImagesEntry from './RequestImagesEntry.vue';
 
 defineProps<CardProps>();
 
@@ -133,6 +134,10 @@ async function replay(entryText: string): Promise<void> {
         {{ host.modelNameOf(entry) }}
       </span>
       <CtxPill :entry="entry" />
+      <RequestImagesEntry
+        :request-id="entry.llmRequestId"
+        :image-count="host.imageCountOf(entry)"
+      />
       <CardMenu>
         <a :href="`/llm/history?request_id=${encodeURIComponent(entry.llmRequestId)}`" @click.stop>
           完整请求 ↗

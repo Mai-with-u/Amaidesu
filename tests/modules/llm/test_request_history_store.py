@@ -146,6 +146,7 @@ async def test_request_stats_by_ids_from_store(store, manager) -> None:
             "completion_tokens": 50,
             "cache_hit_tokens": 0,
             "cache_miss_tokens": 0,
+            "image_count": 0,
         },
         "req-s2": stats["req-s2"],
     }

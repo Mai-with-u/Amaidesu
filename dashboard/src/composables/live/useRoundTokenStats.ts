@@ -48,6 +48,8 @@ export function visibleRequestIdsOf(entries: ShowEntry[]): Set<string> {
 export function useRoundTokenStats(entries: Ref<ShowEntry[]>) {
   const roundTokenStats = ref<Map<string, RoundTokenStats>>(new Map());
   const tokenStatsFetching = new Set<string>();
+  /** 请求指针 → 挂载图片数（>0 才入缓存，卡片据此决定是否渲染图片入口） */
+  const roundImageCounts = ref<Map<string, number>>(new Map());
 
   async function fetchTokenStatsBatch(requestIds: string[]): Promise<void> {
     for (const requestId of requestIds) tokenStatsFetching.add(requestId);
@@ -64,6 +66,9 @@ export function useRoundTokenStats(entries: Ref<ShowEntry[]>) {
             modelName: item.model_name,
           });
         }
+        const imageCount = item.image_count ?? 0;
+        if (imageCount > 0) roundImageCounts.value.set(requestId, imageCount);
+        else roundImageCounts.value.delete(requestId);
       }
     } catch (e) {
       console.warn('[FeedTimeline] 批量 token 统计获取失败', e);
@@ -119,6 +124,9 @@ export function useRoundTokenStats(entries: Ref<ShowEntry[]>) {
       for (const key of roundTokenStats.value.keys()) {
         if (!visible.has(key)) roundTokenStats.value.delete(key);
       }
+      for (const key of roundImageCounts.value.keys()) {
+        if (!visible.has(key)) roundImageCounts.value.delete(key);
+      }
       const missing = [...visible].filter(
         requestId => !roundTokenStats.value.has(requestId) && !tokenStatsFetching.has(requestId),
       );
@@ -140,5 +148,10 @@ export function useRoundTokenStats(entries: Ref<ShowEntry[]>) {
     return contextWindows.value.get(stats.modelName) ?? 0;
   }
 
-  return { statsOf, contextWindowOf };
+  /** 本条目请求挂载的图片数（未取到/无指针返回 0，入口不渲染） */
+  function imageCountOf(entry: ShowEntry): number {
+    return entry.llmRequestId ? (roundImageCounts.value.get(entry.llmRequestId) ?? 0) : 0;
+  }
+
+  return { statsOf, contextWindowOf, imageCountOf };
 }

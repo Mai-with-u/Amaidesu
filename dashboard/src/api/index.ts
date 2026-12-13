@@ -68,6 +68,7 @@ import type {
   LLMModelTestRequest,
   LLMModelTestResponse,
   LLMRequestHistory,
+  LLMRequestImagesResponse,
   LLMRequestStatsBatch,
   LedgerMutationResponse,
   ToolsView,
@@ -251,6 +252,9 @@ export const llmApi = {
   /** 批量统计（仅 usage/model 列）：时间线统计胶囊合批懒取专用，避免逐卡取详情回传整段请求正文 */
   getRequestStats: (requestIds: string[]) =>
     api.post<LLMRequestStatsBatch>('/llm/history/stats', { request_ids: requestIds }),
+  /** 单次请求挂载的图片（data URL 数组）；请求不存在或正文已过保留期返回 404 附中文 detail */
+  getRequestImages: (requestId: string) =>
+    api.get<LLMRequestImagesResponse>(`/llm/history/${encodeURIComponent(requestId)}/images`),
   // 模型连通性测试（模型注册表"测试"按钮）：发一次最小聊天请求验证端点/密钥/模型，
   // 业务级失败以 ok=false 携原因返回；同步长请求，放宽 timeout 并由调用方 loading 防连点
   testModel: (request: LLMModelTestRequest) =>

@@ -226,6 +226,8 @@ class LLMRequestStatsItem(BaseModel):
     completion_tokens: int = 0
     cache_hit_tokens: int = 0
     cache_miss_tokens: int = 0
+    # 本次请求注入的截图数（写侧从消息图像片段统计落库）；0 不渲染徽标
+    image_count: int = 0
 
 
 class LLMRequestStatsBatchRequest(BaseModel):
@@ -238,6 +240,13 @@ class LLMRequestStatsBatchResponse(BaseModel):
     """批量统计响应：id → 统计；未命中的 id 不在映射中"""
 
     stats: Dict[str, LLMRequestStatsItem] = Field(default_factory=dict)
+
+
+class LLMRequestImagesResponse(BaseModel):
+    """单次请求挂载图片的响应：images 为内联 data URL，按消息顺序排列"""
+
+    request_id: str
+    images: List[str] = Field(default_factory=list)
 
 
 class EmbeddingStatusResponse(BaseModel):
