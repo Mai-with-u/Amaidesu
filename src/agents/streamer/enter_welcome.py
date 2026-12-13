@@ -701,15 +701,14 @@ class StreamerEnterWelcomeMixin:
             viewer_notes, name_aliases = await self._resolve_enter_viewer_facts_and_aliases(entries)
             activity_fact, in_danger = await self._read_live_welcome_context()
             if in_danger:
-                # 角色处于近 30 秒受击/战斗/刚死亡等危急态：切为极简纯打招呼，不附带旧活动或流程单计划，避免挨打时欢快长段迎客
+                # 附近有危险或刚脱险都要缩短欢迎。这个判断只能决定长度，不能说明此刻发生了什么。
                 fact_lines = [
                     f"刚进直播间待欢迎的观众：{joined_names}",
-                    "游戏里此刻正忙于应对受击、战斗或刚阵亡的突发状况，请只用极简短的一句顺口打个招呼点到每位观众昵称，不展开谈论游戏计划或过时活动。",
-                    "未附注身份说明的观众只按刚进直播间自然招呼，不凭空猜测对方是不是第一次来。",
+                    "用极简的一句话点到每位观众的昵称，打完招呼就停。",
                 ]
                 if viewer_notes:
                     fact_lines.append("已核实的观众身份事实：" + "；".join(viewer_notes))
-                reply_guidance = f"手头正忙着应对突发状况，只用极简一句顺口跟刚进房的观众（{joined_names}）打个招呼即可，不展开谈论活动或计划"
+                reply_guidance = f"只跟刚进房的观众（{joined_names}）打个招呼。"
                 welcome_emotion = Emotion.NEUTRAL
                 welcome_intensity = 0.4
                 rundown_text: Optional[str] = None

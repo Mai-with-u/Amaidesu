@@ -62,6 +62,8 @@ class PlayerChat:
     codes: Dict[int, str] = field(default_factory=dict)
     # 给模型看的段落；本场既没有回应玩家的台词、也没在游戏公屏打过字时为空串
     text: str = ""
+    # 档案核对发言归属时还需要玩家主动说的话和她发言之后的答复。
+    archive_text: str = ""
     # 游戏公屏编号 → 她打的那一行
     lines_by_number: Dict[int, GameChatLine] = field(default_factory=dict)
     # 她那一行（game_chat 主键）→ 代码认得出的对象玩家：点了名的、或者她紧接着回的那位
@@ -211,6 +213,15 @@ def build_player_chat(
     for index in shown:
         if lines[index].direction == GAME_CHAT_PLAYER:
             code_of(lines[index].player_id)
+    # 保持台词和承诺原有的代号顺序。档案另取连续对话，玩家最后的答复也能保留。
+    dialog = []
+    for line in lines[-MAX_CHAT_LINES:]:
+        content = " ".join((line.content or "").split())
+        if not content or line.direction not in (GAME_CHAT_PLAYER, GAME_CHAT_STREAMER):
+            continue
+        speaker = "她" if line.direction == GAME_CHAT_STREAMER else code_of(line.player_id)
+        if speaker:
+            dialog.append(f"{clock_text(int(line.at_ms))} {speaker}：{content}")
     if not codes and not shown:
         return PlayerChat()
 
@@ -251,6 +262,7 @@ def build_player_chat(
     return PlayerChat(
         codes=codes,
         text="\n\n".join(parts),
+        archive_text=parts[0] + "\n【游戏公屏原话】\n" + "\n".join(dialog) if dialog else "",
         lines_by_number=numbered,
         targets=chat_targets(lines, known),
         player_lines=tuple(quoted),

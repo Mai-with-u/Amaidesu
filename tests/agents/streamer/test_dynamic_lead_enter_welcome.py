@@ -1045,6 +1045,12 @@ async def test_enter_welcome_prefers_live_glance_and_suppresses_activity_during_
         assert "当前游戏活动：" not in replyer_calls[-1]["state_facts"]
         assert replyer_calls[-1]["rundown"] is None
 
+        # 近处有怪还不能证明已经交战。核对回复器实际收到的事实和发言指引。
+        welcome = replyer_calls[-1]
+        context = welcome["state_facts"] + welcome["plan"].reply_guidance
+        assert "观众丙" in context
+        assert all(event not in context for event in ("受击", "战斗", "阵亡", "突发状况"))
+
         # 3c) 远端敌对怪但明确锁定角色（targeting_me=True）-> 同样触发危急态，切为极简纯打招呼
         clock.advance(2_000)
         glance_state["entities"] = [{"type": "skeleton", "hostile": True, "distance": 18.0, "targeting_me": True}]

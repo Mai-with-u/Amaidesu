@@ -114,6 +114,35 @@ async def test_material_has_player_codes_and_her_public_chat(
     assert prompt.index("游戏公屏#1") > prompt.index("【本场她说的话】"), "游戏公屏段排在台词之后"
 
 
+async def test_archive_sees_player_request_streamer_proposal_and_last_answer(
+    store: SQLiteDatabase, prompt_manager: PromptManager
+) -> None:
+    """即使最后的认可没等到她再次回复，档案也能按公屏顺序核对提议人。"""
+    ids = await _scene(store)
+    for at_ms, direction, content in (
+        (1500, "player", "你能不能先规划一下基地"),
+        (1510, "streamer", "机器往一处集中，线缆埋地下或者走墙边，这个方向你认可吗？"),
+        (1520, "player", "认可"),
+    ):
+        await store.game_players.add_game_chat(
+            live_session_id=ids["session"],
+            game="minecraft",
+            direction=direction,
+            content=content,
+            player_id=ids["bob"] if direction == "player" else None,
+            at_ms=at_ms,
+        )
+    llm = _reply('{"archive": []}', '{"commitments": []}')
+    assert await _settler(store, llm, prompt_manager).settle_session(ids["session"])
+    archive = llm.calls[0]["input"]
+    assert "玩家2 = Bob" in archive
+    assert (
+        archive.index("玩家2：你能不能先规划一下基地")
+        < archive.index("她：机器往一处集中")
+        < archive.index("玩家2：认可")
+    )
+
+
 async def test_commitments_to_players_need_a_matching_evidence_path(
     store: SQLiteDatabase, prompt_manager: PromptManager
 ) -> None:

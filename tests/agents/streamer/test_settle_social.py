@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -14,7 +15,7 @@ import pytest
 
 from src.agents.streamer.memory.saves import SaveTimeline
 from src.agents.streamer.memory.settle import SessionSettler
-from src.agents.streamer.memory.settle_proof import GameRecord
+from src.agents.streamer.memory.settle_proof import GameRecord, game_records
 from src.agents.streamer.memory.settle_social import (
     MAX_FACTS_PER_KIND,
     MAX_SETTLE_FACTS_PER_KIND,
@@ -129,7 +130,7 @@ async def test_fourth_call_updates_facts_and_interactions(store, prompt_manager)
                 "kind": "works",
                 "text": "玩家1 改去挖钻石",
                 "chat": "游戏公屏#1",
-                "quote": "我去挖钻石",
+                "quote": "刷铁机修好了，我去挖钻石",
                 "supersedes": env["old"],
             },
             {"kind": "her_role", "text": "她陪 Alex 跑腿", "chat": None, "quote": "", "supersedes": None},
@@ -220,6 +221,7 @@ def _fact(
     kind: str,
     *,
     locked: int = 0,
+    text: str = "",
     updated_at_ms: int = 1,
     created_session_id: int = 1,
     updated_session_id: int = 1,
@@ -229,7 +231,7 @@ def _fact(
         game="minecraft",
         save_id="w1",
         kind=kind,
-        text=f"事实{fact_id}",
+        text=text or f"事实{fact_id}",
         quote="原",
         human_locked=locked,
         created_session_id=created_session_id,
@@ -293,7 +295,7 @@ def test_validate_bounces(row: Dict[str, Any], reason: str) -> None:
 def test_open_question_can_be_superseded_by_concrete_fact() -> None:
     """待弄清（open_question）被游戏公屏或已证实游戏记录证实时，允许由具体类别事实跨类取代结案。"""
     material = _material(
-        [_fact(20, "open_question"), _fact(21, "open_question")],
+        [_fact(20, "open_question", text="小猫的游戏名待查"), _fact(21, "open_question", text="水晶晶洞在哪")],
         chat_lines=[_line(1, "小猫就是游戏里的 CatPlayer")],
         game_records=[
             GameRecord(
@@ -332,12 +334,13 @@ def test_validate_decouples_storage_from_display_budget() -> None:
     unlocked_facts = [
         _fact(10 + i, "sharing", updated_at_ms=1_000 + i * 100, updated_session_id=2) for i in range(MAX_FACTS_PER_KIND)
     ]
+    unlocked_facts[2].text = "箱子只供一人使用"
     material = _material(unlocked_facts)
     assert "已满" not in material.text
     assert "槽位占用提示" not in material.text
 
     # sharing 已有 4 条仍有效的规矩时，新增第 5 条直接写 active（supersedes_id 为 None），不误杀旧规矩
-    row = {"kind": "sharing", "text": "AE网络就是仓库", "chat": "游戏公屏#1", "quote": "箱子"}
+    row = {"kind": "sharing", "text": "箱子公用", "chat": "游戏公屏#1", "quote": "箱子大家随便用"}
     check = validate_social_output({"facts": [row]}, material, live_session_id=5)
     assert check.missed == []
     assert len(check.facts) == 1
@@ -531,12 +534,55 @@ async def test_e2e_settle_preserves_all_valid_sharing_rules_beyond_display_budge
         assert row is not None and row.status == "active"
 
 
+@pytest.mark.parametrize(
+    ("old", "event_type", "message", "quote", "text"),
+    [
+        (
+            "营地现在有四栋房子，第四栋是小窝新居。",
+            "task_succeeded",
+            "给小窝屋里沿西墙摆上熔炉、工作台、箱子：按图建好了",
+            "按图建好了",
+            "小窝屋里沿西墙摆好熔炉、工作台和箱子",
+        ),
+        (
+            "要在橙子摊旁搭烧烤摊",
+            "milestone",
+            "第 1 步（maicraft:travel，回广场橙子摊旁搭烧烤摊），出行，走到了目的地",
+            "回广场橙子摊旁搭烧烤摊",
+            "烧烤摊搭好了",
+        ),
+        (
+            "等钢粉出货",
+            "task_succeeded",
+            "用灌注机做成 4 件钢粉：已把料放进机器（不等待出货）",
+            "做成 4 件钢粉",
+            "已拿到钢粉",
+        ),
+        ("预备新家的坐标已经记下", "chat", "我在想是弄一个新的AE", "我在想是弄一个新的AE", "还在考虑新建网络"),
+    ],
+)
+def test_independent_or_planned_action_cannot_close_old_fact(
+    old: str, event_type: str, message: str, quote: str, text: str
+) -> None:
+    records = game_records([SimpleNamespace(game="minecraft", event_type=event_type, message=message)], [])
+    material = _material([_fact(77, "works", text=old)], chat_lines=[_line(1, message)], game_records=records)
+    row = {
+        "kind": "works",
+        "text": text,
+        "chat": "游戏公屏#1" if event_type == "chat" else "记录#1",
+        "quote": quote,
+        "supersedes": 77,
+    }
+    check = validate_social_output({"facts": [row]}, material, live_session_id=93)
+    assert check.facts == [] and len(check.missed) == 1
+
+
 def test_works_supersede_accepts_verified_game_record_and_rejects_invalid_uses() -> None:
     """works 取代既有活跃事实时允许引用经核实游戏记录结案；新建、非 works、未做成或错引文均拒收。"""
-    old_works = _fact(50, "works", updated_at_ms=1_000, updated_session_id=73)
+    old_works = _fact(50, "works", text="要在橙子摊旁搭烧烤摊", updated_at_ms=1_000, updated_session_id=73)
     locked_works = _fact(51, "works", locked=1, updated_at_ms=1_000, updated_session_id=73)
     old_sharing = _fact(52, "sharing", updated_at_ms=1_000, updated_session_id=73)
-    old_setting = _fact(53, "setting", updated_at_ms=1_000, updated_session_id=73)
+    old_setting = _fact(53, "setting", text="旧家位 /home 在营地", updated_at_ms=1_000, updated_session_id=73)
     locked_setting = _fact(54, "setting", locked=1, updated_at_ms=1_000, updated_session_id=73)
     records = [
         GameRecord(
@@ -544,7 +590,7 @@ def test_works_supersede_accepts_verified_game_record_and_rejects_invalid_uses()
             game="minecraft",
             at_ms=2_000,
             kind="里程碑",
-            text="第 1 步（maicraft:travel，回广场橙子摊旁搭烧烤摊），出行，走到了目的地",
+            text="第 2 步（maicraft:build），橙子摊旁的烧烤摊搭好了",
             proves=True,
         ),
         GameRecord(
@@ -568,7 +614,7 @@ def test_works_supersede_accepts_verified_game_record_and_rejects_invalid_uses()
             game="minecraft",
             at_ms=2_300,
             kind="命令",
-            text="命令已交给游戏执行，聊天栏随后出现命令反馈行：已设置家!",
+            text="村庄已设置为新的 /home 家位",
             proves=True,
         ),
     ]
@@ -580,9 +626,9 @@ def test_works_supersede_accepts_verified_game_record_and_rejects_invalid_uses()
             "facts": [
                 {
                     "kind": "works",
-                    "text": "广场石砖铺完了，橙子摊旁新搭了烧烤摊",
+                    "text": "橙子摊旁新搭了烧烤摊",
                     "chat": "记录#14",
-                    "quote": "回广场橙子摊旁搭烧烤摊",
+                    "quote": "橙子摊旁的烧烤摊搭好了",
                     "supersedes": 50,
                 }
             ]
@@ -594,7 +640,7 @@ def test_works_supersede_accepts_verified_game_record_and_rejects_invalid_uses()
     assert len(ok_chat.facts) == 1
     assert ok_chat.facts[0].supersedes_id == 50
     assert ok_chat.facts[0].evidence_game_chat_id is None
-    assert ok_chat.facts[0].quote == "回广场橙子摊旁搭烧烤摊"
+    assert ok_chat.facts[0].quote == "橙子摊旁的烧烤摊搭好了"
     assert (ok_chat.facts[0].game, ok_chat.facts[0].save_id) == ("minecraft", "w1")
 
     # 正例 2：通过显式 record 字段也可核验
@@ -603,10 +649,10 @@ def test_works_supersede_accepts_verified_game_record_and_rejects_invalid_uses()
             "facts": [
                 {
                     "kind": "works",
-                    "text": "广场石砖铺完了，橙子摊旁新搭了烧烤摊",
+                    "text": "橙子摊旁新搭了烧烤摊",
                     "chat": None,
                     "record": "记录#14",
-                    "quote": "回广场橙子摊旁搭烧烤摊",
+                    "quote": "橙子摊旁的烧烤摊搭好了",
                     "supersedes": 50,
                 }
             ]
@@ -624,7 +670,7 @@ def test_works_supersede_accepts_verified_game_record_and_rejects_invalid_uses()
                     "kind": "setting",
                     "text": "已在村庄重设 /home 顶掉营地旧家位",
                     "chat": "记录#17",
-                    "quote": "命令已交给游戏执行，聊天栏随后出现命令反馈行：已设置家!",
+                    "quote": "村庄已设置为新的 /home 家位",
                     "supersedes": 53,
                 }
             ]
@@ -641,7 +687,7 @@ def test_works_supersede_accepts_verified_game_record_and_rejects_invalid_uses()
                 "kind": "setting",
                 "text": "新建环境限制",
                 "chat": "记录#17",
-                "quote": "命令已交给游戏执行，聊天栏随后出现命令反馈行：已设置家!",
+                "quote": "村庄已设置为新的 /home 家位",
                 "supersedes": None,
             },
             "只有取代既有事实",
@@ -651,7 +697,7 @@ def test_works_supersede_accepts_verified_game_record_and_rejects_invalid_uses()
                 "kind": "setting",
                 "text": "改人工锁环境",
                 "chat": "记录#17",
-                "quote": "命令已交给游戏执行，聊天栏随后出现命令反馈行：已设置家!",
+                "quote": "村庄已设置为新的 /home 家位",
                 "supersedes": 54,
             },
             "运营者定的",
@@ -661,13 +707,13 @@ def test_works_supersede_accepts_verified_game_record_and_rejects_invalid_uses()
                 "kind": "works",
                 "text": "新工程",
                 "chat": "记录#14",
-                "quote": "回广场橙子摊旁搭烧烤摊",
+                "quote": "橙子摊旁的烧烤摊搭好了",
                 "supersedes": None,
             },
             "只有取代既有事实",
         ),
         (
-            {"kind": "sharing", "text": "共享", "chat": "记录#14", "quote": "回广场橙子摊旁搭烧烤摊", "supersedes": 52},
+            {"kind": "sharing", "text": "共享", "chat": "记录#14", "quote": "橙子摊旁的烧烤摊搭好了", "supersedes": 52},
             "不是给出的玩家游戏公屏",
         ),
         (
@@ -687,7 +733,7 @@ def test_works_supersede_accepts_verified_game_record_and_rejects_invalid_uses()
             "不是给出的游戏记录",
         ),
         (
-            {"kind": "works", "text": "改锁定", "chat": "记录#14", "quote": "回广场橙子摊旁搭烧烤摊", "supersedes": 51},
+            {"kind": "works", "text": "改锁定", "chat": "记录#14", "quote": "橙子摊旁的烧烤摊搭好了", "supersedes": 51},
             "运营者定的",
         ),
     ]
@@ -705,7 +751,7 @@ async def test_e2e_settle_closes_works_via_game_record_and_accepts_real_name_int
         live_session_id=session,
         game="minecraft",
         event_type="milestone",
-        message="第 1 步（maicraft:maid_configure），同伴甲，改成了 1 项",
+        message="第 1 步（maicraft:revive），同伴甲已复活",
         timestamp_ms=1_200,
     )
     await store.chat.insert_live_chat(
@@ -728,7 +774,7 @@ async def test_e2e_settle_closes_works_via_game_record_and_accepts_real_name_int
         message_id="g-back",
     )
     old_works = await store.social_facts.insert_fact(
-        kind="works", text="同伴甲倒下了要去收遗物", quote="同伴甲倒下了", game="minecraft", created_session_id=session
+        kind="works", text="同伴甲倒下了，等复活", quote="同伴甲倒下了", game="minecraft", created_session_id=session
     )
     assert old_works is not None
 
@@ -736,9 +782,9 @@ async def test_e2e_settle_closes_works_via_game_record_and_accepts_real_name_int
         "facts": [
             {
                 "kind": "works",
-                "text": "同伴甲复活回来了，重新配置了它",
+                "text": "同伴甲复活回来了",
                 "chat": "记录#1",
-                "quote": "同伴甲，改成了 1 项",
+                "quote": "同伴甲已复活",
                 "supersedes": old_works,
             }
         ],
@@ -758,7 +804,7 @@ async def test_e2e_settle_closes_works_via_game_record_and_accepts_real_name_int
     old_row = await store.social_facts.get_fact(fact_id=old_works)
     assert old_row is not None and old_row.status == "superseded"
     active = await store.social_facts.list_active_facts(game="minecraft")
-    assert [fact.text for fact in active] == ["同伴甲复活回来了，重新配置了它"]
+    assert [fact.text for fact in active] == ["同伴甲复活回来了"]
     interactions = await store.game_players.list_session_interactions(live_session_id=session)
     assert [(item.player_id, item.kind, item.fact.get("what")) for item in interactions] == [
         (player.id, "helped", "提醒可以用 /back 回死亡点")
@@ -826,7 +872,7 @@ def test_restore_names_whole_token_and_stale_works_tagged_without_auto_supersede
     )
     assert material.restore_names("玩家1 带 玩家10 和 玩家12 修路") == "玩家名01 带 玩家名10 和 玩家名12 修路"
     assert material.default_scope == ("minecraft", "", ""), "本场跨两个存档发言时，无引文归纳行不误绑最后一句的存档"
-    assert "已隔多场未再证实，优先核实或取代" in material.text
+    assert f"事实#{stale_works.id}（记着的事，已隔多场未再证实）旧工程" in material.text
 
     check = validate_social_output(
         {

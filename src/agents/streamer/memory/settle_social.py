@@ -51,7 +51,7 @@ from src.modules.storage.models.social_facts import (
 )
 
 from .saves import SaveTimeline
-from .settle_proof import GameRecord
+from .settle_proof import GameRecord, shares_subject
 from .textmatch import verbatim_quote
 
 __all__ = [
@@ -265,7 +265,8 @@ def build_social_material(
             recent_two_session_ids=recent_two_session_ids,
             second_recent_started_ms=second_recent_started_ms,
         ):
-            tags.append("已隔多场未再证实，优先核实或取代")
+            # 距上次确认的时间只影响展示顺序，不能作为事实失效的证据。
+            tags.append("已隔多场未再证实")
         fact_rows.append(f"{_FACT_PREFIX}{fact.id}（{'，'.join(tags)}）{fact.text}")
     roster = "；".join(f"{code} = {player_names.get(player_id, '（名字未知）')}" for player_id, code in codes.items())
     parts = [
@@ -412,6 +413,7 @@ def validate_social_output(data: Mapping[str, Any], material: SocialMaterial, *,
         raw_record = raw.get("record")
         is_record_ref, record_number = _parse_record_ref(raw_chat, raw_record)
         line: Optional[GameChatLine] = None
+        record: Optional[GameRecord] = None
         verified = ""
         supersedes = _number(raw.get("supersedes"), _FACT_PREFIX)
         if is_record_ref:
@@ -448,7 +450,7 @@ def validate_social_output(data: Mapping[str, Any], material: SocialMaterial, *,
             if old.game and record.game and record.game.lower() != old.game.lower():
                 _miss(check, text, quote, "引的游戏记录与被取代事实不是同一个游戏")
                 continue
-            checked = verbatim_quote(quote, record.text, _QUOTE_MAX_CHARS)
+            checked = verbatim_quote(quote, record.result, _QUOTE_MAX_CHARS)
             if checked is None:
                 _miss(check, text, quote, f"原话不是{_RECORD_PREFIX}{record_number}那条一字不差的片段")
                 continue
@@ -494,6 +496,23 @@ def validate_social_output(data: Mapping[str, Any], material: SocialMaterial, *,
                     check, text, quote, f"{_FACT_PREFIX}{supersedes} 不是同一类，取代只在同类之间或由新事实结案待弄清"
                 )
                 continue
+            source = record or line
+            if source and (
+                source.game.casefold() != old.game.casefold()
+                or (old.save_id and source.save_id and source.save_id != old.save_id)
+            ):
+                _miss(check, text, quote, "证据与被取代事实不属于同一游戏或存档")
+                continue
+            # 核对原话所说的具体事项。单步的目的和口播都不能代替结果，
+            # 同一玩家的另外一件事也不能顺带了结旧事。
+            if source and not (shares_subject(old.text, verified) or shares_subject(old.quote, verified)):
+                _miss(check, text, quote, f"引文没有说明{_FACT_PREFIX}{supersedes}所记事项的变化，保留旧行")
+                continue
+            if record:
+                receipt = record.receipt_matches(text)
+                if receipt is False or (receipt is None and not shares_subject(text, verified)):
+                    _miss(check, text, quote, "游戏回执未证实新说法，保留旧行")
+                    continue
             superseded.add(supersedes)
         check.facts.append(
             NewSocialFact(
