@@ -639,7 +639,8 @@ class LeadMixin:
         self._logger.info("无外部引导期触发原地内耗逃逸提醒，已投递开放式换口味软提醒")
 
     def _append_unread_spoken_echoes(self, messages: List[Dict[str, Any]], *, step_start_len: int) -> None:
-        """主控态正常推理步前拼入未读的 [直播间刚说过] 只读回执，不改动此前已发过的历史前缀。"""
+        """主控态正常推理步前拼入 [直播间刚说过]（未读回执）与 [直播间更早已播]（本场已播归档）只读回执，
+        不改动此前已发过的历史前缀。"""
         if not self._in_lead_mode:
             return
         echo_notice = self._spoken_echo_buffer.drain_notice()

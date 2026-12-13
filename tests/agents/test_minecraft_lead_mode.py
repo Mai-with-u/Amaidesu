@@ -216,7 +216,11 @@ def test_spoken_echo_buffer_bounds_dedupe_and_drain() -> None:
     assert "观众说小心背后" in notice
     assert "马上回基地放箱子" in notice
     assert len(buf) == 0
-    assert buf.drain_notice() == ""
+    # 未读已清空，出队条目转入"本场已播"归档：再次取出只剩归档段
+    followup = buf.drain_notice()
+    assert "[直播间刚说过]" not in followup
+    assert "[直播间更早已播]" in followup
+    assert "马上回基地放箱子" in followup
 
 
 def test_drain_notice_labels_spoken_channel_per_source() -> None:
@@ -233,6 +237,44 @@ def test_drain_notice_labels_spoken_channel_per_source() -> None:
     assert "- （说给直播间观众听的·即时反应）小心苦力怕" in notice
     assert "- （说给直播间观众听的·游戏解说）第一个阶段目标做完了" in notice
     assert "- （说给直播间观众听的）谢谢关注" in notice
+
+
+def test_spoken_echo_archive_persists_across_drains_and_clears_with_the_buffer() -> None:
+    """“本场已播”归档：出队条目跨轮保留并滚动淘汰最旧、同文不重复占位、clear 两层一起清空。"""
+    buf = SpokenEchoBuffer(maxlen=2, max_chars=16)
+    # 逐条播出并取出：11 条话题进归档各留一条，最旧的被滚动淘汰
+    for idx in range(11):
+        buf.push(f"本场第 {idx} 个已播话题")
+        notice = buf.drain_notice()
+        assert "[直播间刚说过]" in notice
+    archive = buf.archive_snapshot()
+    assert len(archive) == 10
+    assert all("第 0 个" not in item.text for item in archive), "最旧的已播条目被滚动淘汰"
+    assert any("第 10 个" in item.text for item in archive)
+
+    # 同一句话再次播出并取出：归档里不重复占位
+    buf.push("本场第 10 个已播话题")
+    buf.drain_notice()
+    assert len(buf.archive_snapshot()) == 10
+
+    # 未读与归档同时在场：两段各带段头一起拼出（拼接文案覆盖两层）
+    buf.push("刚播出的一句话")
+    notice = buf.drain_notice()
+    assert "[直播间刚说过]" in notice
+    assert "刚播出的一句话" in notice
+    assert "[直播间更早已播]" in notice
+    assert "- （说给直播间观众听的）本场第 10 个已播话题" in notice
+    assert "只用于避免重复已播过的话题" in notice
+
+    # 未读为空时只出归档段，每轮推理都在场
+    notice = buf.drain_notice()
+    assert "[直播间刚说过]" not in notice
+    assert "[直播间更早已播]" in notice
+
+    # clear 两层一起清空
+    buf.clear()
+    assert buf.drain_notice() == ""
+    assert buf.archive_snapshot() == []
 
 
 async def test_enter_welcome_not_fed_into_spoken_echo_buffer(fake_clock: Any) -> None:

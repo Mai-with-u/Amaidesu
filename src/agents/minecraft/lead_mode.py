@@ -5,8 +5,8 @@
   ``[主控交接简报]`` user 消息，供自主领航开局阅读。
 - 非强杀观众建议格式化：把主播转达的观众点菜/提醒与去重来源原话包装成
   ``[直播间建议]`` 消息，明确不打断在跑目标。
-- 只读台词回执缓冲（``SpokenEchoBuffer``）：有界、去重、截断、零唤醒；
-  在游戏侧下一次正常推理步把未读回执拼成极简 ``[直播间刚说过]`` 文本。
+- 只读台词回执缓冲（``SpokenEchoBuffer``）：有界、去重、截断、零唤醒；在游戏侧下一次正常推理步把
+  未读回执拼成 ``[直播间刚说过]``，并附 ``[直播间更早已播]`` 的本场已播归档，供跨轮避开已播话题。
 - 游戏主控态系统提示词附加段（``LEAD_MODE_PROMPT_SECTION``）：遵守提示词
   编写纪律，用开放边界描述自主规划、游戏公屏主导、解说节制与建议采纳原则。
 """
@@ -22,6 +22,7 @@ from src.modules.agents.lead import LeadHandoverContext
 
 __all__ = [
     "LEAD_MODE_PROMPT_SECTION",
+    "MAX_SPOKEN_ARCHIVE",
     "MAX_SPOKEN_ECHOES",
     "MAX_SPOKEN_ECHO_CHARS",
     "PROLONGED_SILENCE_MS",
@@ -52,6 +53,8 @@ PROLONGED_SILENCE_MS = 150_000
 # 只读台词回执缓冲上限与单条截断长度：只留最近几句刚播过的话，避免挤占游戏推理上下文
 MAX_SPOKEN_ECHOES = 5
 MAX_SPOKEN_ECHO_CHARS = 120
+# “本场已播”归档上限：出队条目转入归档跨轮保留，只留最近十条，更早的滚动淘汰
+MAX_SPOKEN_ARCHIVE = 10
 # 观众建议附带的来源原话条数与单条截断长度
 _MAX_SUGGESTION_DIALOGUE_LINES = 5
 _MAX_SUGGESTION_DIALOGUE_CHARS = 120
@@ -78,7 +81,7 @@ LEAD_MODE_PROMPT_SECTION = """
 - **游玩节奏按现场推进，收尾归主播与运营者（`rundown_control`）**：主控期收到 `[流程单超时提醒]` 时，任一环节（含收尾总结段）都不必被闹钟催着收尾——只要当前探索、制作或联机互动仍值得继续，可直接调用 `rundown_control` 的 `renew` 安心续期；确认本段游玩目标已告一段落且需要切往下一环节时，再用 `next` 推进。整场直播的收尾告别、点名感谢与何时结束整张流程单由主播或运营者主导，游戏侧不在游玩段替主播提前做收尾总结；流程单结束后进入自由游玩阶段，按存档现状与现场兴致继续安排游玩即可。
 - **优先响应 `[直播间收尾]` / `[直播间收尾取消]`**：收到 `[直播间收尾]` 时，直播已进入收尾阶段——本条优先于上文"自主规划与持续推进"的继续推进要求：把手头目标收束到安全的停止点，此后停手待命，不再新开目标（含短目标）；收尾安排与交接用 `minecraft_notebook` 记下来，无需再向直播间提交解说（收尾期间解说不再转述给观众）。收到 `[直播间收尾取消]` 时，收尾已取消、直播继续，恢复按上文正常推进。
 - **理性自主处理 `[直播间建议]`**：`[直播间建议]` 是主播转达的观众点菜或善意提醒，不是强制命令，也不会打断你正在执行的后台目标。结合当前安全态势、手头进度与环节目标自主评估：顺手且合适就立即执行或排进 `minecraft_todo`，当下不合适或与主线冲突时先搁置或完成手头事后再考虑。
-- **参考 `[直播间刚说过]` 避免复读**：当步消息若附带 `[直播间刚说过]`，说明直播间刚刚对观众播报过这些内容（仅作只读参考）。后续调用 `framework_commentary` 时避开已播过的同一话题，只补充新进展或新变化。
+- **参考 `[直播间刚说过]` / `[直播间更早已播]` 避免复读**：当步消息若附带 `[直播间刚说过]`（刚播出的话）或 `[直播间更早已播]`（本场更早已播出的话），它们都是你对直播间观众说过的话，不是游戏里发生的事（仅作只读参考）。后续调用 `framework_commentary` 时避开已播过的同一话题，只补充新进展或新变化。
 - **按需回应 `[直播间静默提醒]`**：当直播间长时间无人发声时，宿主可能送来 `[直播间静默提醒]` 让你在后台推进间隙顺手暖场。首次温和提醒时，若当前在跑的目标进度、眼下现场细节或下一步打算有值得向观众交代的新信息，可调用一次 `framework_commentary` 提交简短客观要点（不影响在跑后台目标）；若连续多次提醒仍未开口、直播间已持续久静，则结合当前在跑任务的最新进展、周边观察或接下来的打算主动用 `framework_commentary` 向观众交代一句，避免长时间冷场。
 """
 
@@ -102,12 +105,23 @@ class SpokenEchoEntry:
 
 
 class SpokenEchoBuffer:
-    """主播口播回执的有界滚动缓冲（同步写入、零唤醒、按需取出未读项）。"""
+    """主播口播回执的有界滚动缓冲（同步写入、零唤醒、按需取出未读项），带一份"本场已播"归档。
 
-    def __init__(self, *, maxlen: int = MAX_SPOKEN_ECHOES, max_chars: int = MAX_SPOKEN_ECHO_CHARS) -> None:
+    未读层只覆盖两次推理步之间；出队条目转入归档跨轮保留（滚动淘汰最旧、同文不重复占位），
+    让"避开已播过的同一话题"在整场都有据可依，而不是只防紧邻两步的复读。
+    """
+
+    def __init__(
+        self,
+        *,
+        maxlen: int = MAX_SPOKEN_ECHOES,
+        max_chars: int = MAX_SPOKEN_ECHO_CHARS,
+        archive_maxlen: int = MAX_SPOKEN_ARCHIVE,
+    ) -> None:
         self._maxlen = max(1, maxlen)
         self._max_chars = max(16, max_chars)
         self._entries: Deque[SpokenEchoEntry] = deque(maxlen=self._maxlen)
+        self._archive: Deque[SpokenEchoEntry] = deque(maxlen=max(1, archive_maxlen))
 
     def push(self, text: str, *, source: str = "", timestamp_ms: int = 0) -> bool:
         """写入一条刚播出的台词：空白忽略、与队列已有同文去重、超长截断；返回是否入队。"""
@@ -125,29 +139,53 @@ class SpokenEchoBuffer:
         return True
 
     def drain_notice(self) -> str:
-        """取出全部未读回执并清空缓冲，拼成极简 ``[直播间刚说过]`` 提示；无未读返回空串。
+        """取出全部未读回执并清空缓冲，连同本场已播归档拼成两段提示；无未读且无归档返回空串。
 
-        每行带平实的出口渠道标注：这段话是主播对直播间观众说的，不是游戏里
-        发生的事——场 90 曾把 B 站进房欢迎词（"羊羊上线"）误读成游戏内事件。
+        未读段是刚播出的话，归档段是本场更早已播出的话；每行带平实的出口渠道标注，
+        两段都是主播对直播间观众说的，不是游戏里发生的事——场 90 曾把 B 站进房欢迎词
+        （"羊羊上线"）误读成游戏内事件。
         """
-        if not self._entries:
-            return ""
-        items = list(self._entries)
+        unread = list(self._entries)
         self._entries.clear()
-        lines = ["[直播间刚说过]（下面是你对直播间观众说过的话，不是游戏里发生的事；只用于避免重复刚播过的话题）"]
-        for entry in items:
+        # 出队条目转入"本场已播"归档：同文已归档的不重复占位（同一句反复播只在归档留一条）
+        for entry in unread:
+            if all(archived.text != entry.text for archived in self._archive):
+                self._archive.append(entry)
+        sections: List[str] = []
+        if unread:
+            lines = ["[直播间刚说过]（下面是你对直播间观众说过的话，不是游戏里发生的事；只用于避免重复已播过的话题）"]
+            lines.extend(self._echo_lines(unread))
+            sections.append("\n".join(lines))
+        if self._archive:
+            lines = [
+                "[直播间更早已播]（下面也是你对直播间观众说过的话，是本场更早播出的，"
+                "不是游戏里发生的事；同样只用于避免重复已播过的话题）"
+            ]
+            lines.extend(self._echo_lines(list(self._archive)))
+            sections.append("\n".join(lines))
+        return "\n".join(sections)
+
+    def _echo_lines(self, entries: List[SpokenEchoEntry]) -> List[str]:
+        """条目列表 → 带出口渠道标注的提示行。"""
+        lines: List[str] = []
+        for entry in entries:
             label = _SPOKEN_SOURCE_LABELS.get(entry.source)
             tag = f"说给直播间观众听的·{label}" if label else "说给直播间观众听的"
             lines.append(f"- （{tag}）{entry.text}")
-        return "\n".join(lines)
+        return lines
 
     def clear(self) -> None:
-        """清空缓冲（交权开局、收权退出或下播收工时调用）。"""
+        """清空缓冲（交权开局、收权退出或下播收工时调用）：未读与本场已播归档一并作废。"""
         self._entries.clear()
+        self._archive.clear()
 
     def snapshot(self) -> List[SpokenEchoEntry]:
         """只读快照（观测与测试断言用）。"""
         return list(self._entries)
+
+    def archive_snapshot(self) -> List[SpokenEchoEntry]:
+        """只读的"本场已播"归档快照（观测与测试断言用）。"""
+        return list(self._archive)
 
     def __len__(self) -> int:
         return len(self._entries)
