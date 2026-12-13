@@ -11,7 +11,7 @@
   在本步推理期间变为终态 → 拒绝（快照在每步推理开始排空唤醒队列后拍）；静默提醒不
   豁免本条件，确保终态回执优先于过时解说。
 - 非世界状态变更辅助能力（``maicraft:chat`` / ``maicraft:find`` / ``maicraft:body_language``
-  / ``maicraft:timer``）不纳入守卫，既不触发条件①也不进入条件②快照。
+  / ``maicraft:timer`` / ``maicraft:machine_inspect``）不纳入守卫，既不触发条件①也不进入条件②快照。
 - 豁免：``correction=True``（纠偏）或 ``urgency=high``（突发高优）的调用全豁免。
 
 超过 N 仍无结果的目标放行（保住长任务期间的实况）；这道门只管时机，不管措辞。
@@ -36,6 +36,7 @@ NON_GUARDED_ABILITIES: frozenset[str] = frozenset(
     {
         "maicraft:chat",
         "maicraft:find",
+        "maicraft:machine_inspect",
         "maicraft:body_language",
         "maicraft:timer",
     }
@@ -69,7 +70,9 @@ def is_guarded_ability(ability: str) -> bool:
 
 
 def is_exempt(arguments: Mapping[str, Any]) -> bool:
-    """纠偏（correction=True）与突发高优（urgency=high）的解说不受守卫拦截。"""
+    """已独立确认的现场与本轮任务结果无关，纠偏与突发高优也直接播报。"""
+    if arguments.get("independent_observation") is True:
+        return True
     if arguments.get("correction") in (True, "true", "True", 1):
         return True
     return str(arguments.get("urgency", "") or "").strip().lower() == "high"

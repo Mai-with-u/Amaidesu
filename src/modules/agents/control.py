@@ -1737,6 +1737,10 @@ class AgentControlProvider(BaseToolProvider):
                     "type": "string",
                     "description": "必填：1-2 句客观现场进展与值得向观众聊的点（不替主播写完整台词）",
                 },
+                "independent_observation": {
+                    "type": "boolean",
+                    "description": "可选。整段只讲已独立核实的现场，当前任务的进展或成败完全不影响这段内容时填 true。",
+                },
                 "mood": {
                     "type": "string",
                     "enum": [emotion.value for emotion in Emotion],

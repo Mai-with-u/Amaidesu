@@ -26,6 +26,15 @@ from tests.helpers import FakeClock
 # 守卫判定用的假时刻表：编号 → 下达时刻（单调毫秒）
 
 
+def test_independent_observation_does_not_wait_for_unrelated_actions() -> None:
+    assert not is_guarded_ability("maicraft:machine_inspect")
+    assert is_guarded_ability("maicraft:machine_run")
+    assert is_guarded_ability("maicraft:use")
+    assert is_exempt({"independent_observation": True})
+    assert not is_exempt({"independent_observation": "false"})
+    assert not is_exempt({"summary": "还在等投煤"})
+
+
 def _pending(pairs: Dict[int, int]) -> Dict[int, int]:
     return dict(pairs)
 
