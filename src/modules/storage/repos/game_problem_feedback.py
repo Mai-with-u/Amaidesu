@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -24,7 +25,27 @@ from src.modules.storage.models.game_problem_feedback import (
 from src.modules.storage.repos._base import BaseRepo
 from src.modules.utils.time_utils import now_ms
 
-__all__ = ["GameProblemFeedbackRepo"]
+__all__ = ["GameProblemFeedbackRepo", "feedback_snapshot_paths"]
+
+
+def _snapshot_path(feedback_id: int, created_at_ms: int) -> Path:
+    """截图按记录创建日归档，文件名只由数据库编号决定。"""
+    return Path(datetime.fromtimestamp(created_at_ms / 1000).strftime("%Y-%m-%d")) / f"{feedback_id}.jpg"
+
+
+def feedback_snapshot_paths(backup: sqlite3.Connection, session_ids: Sequence[int]) -> List[Path]:
+    """从复盘包的数据库副本取所选场次的截图，忽略证据里可被改写的路径文本。"""
+    if not backup.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='game_problem_feedback'").fetchone():
+        return []
+    paths = []
+    for session_id in session_ids:
+        rows = backup.execute(
+            "SELECT id, created_at_ms, evidence FROM game_problem_feedback WHERE live_session_id = ?", (session_id,)
+        )
+        for record_id, created_at_ms, evidence in rows:
+            if any(item.get("type") == "snapshot" for item in _parse_evidence(evidence)):
+                paths.append(_snapshot_path(record_id, created_at_ms))
+    return paths
 
 
 def _dump_evidence(evidence: Sequence[Mapping[str, Any]]) -> str:
@@ -85,8 +106,7 @@ class GameProblemFeedbackRepo(BaseRepo):
     def _snapshot_file(self, feedback_id: int, created_at_ms: int) -> Path:
         """一条记录的截图文件位置：``<根目录>/<创建日期>/<记录编号>.jpg``（日期按记录时刻的本地日期）。"""
         assert self._snapshot_root is not None
-        date_dir = datetime.fromtimestamp(created_at_ms / 1000).strftime("%Y-%m-%d")
-        return self._snapshot_root / date_dir / f"{feedback_id}.jpg"
+        return self._snapshot_root / _snapshot_path(feedback_id, created_at_ms)
 
     def _snapshot_relative_path(self, feedback_id: int, created_at_ms: int) -> str:
         """证据里存的路径字符串：相对诊断落盘根目录（根目录是它的 ``problem_feedback`` 子目录）。"""

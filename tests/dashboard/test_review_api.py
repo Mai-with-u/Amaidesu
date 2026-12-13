@@ -23,6 +23,7 @@ from src.modules.dashboard.services.session_review import (
     longest_silence_ms,
     percentile,
 )
+from src.modules.storage.database import SQLiteDatabase
 from tests.modules.storage.viewer_seed import seed_viewer
 
 BASE = 1_700_000_000_000
@@ -434,6 +435,39 @@ async def test_export_zip_contains_db_manifest_logs(review_client, store, tmp_pa
     assert manifest["windows_ms"] == [[BASE, BASE + 60_000]]
     assert manifest["notice"] == "包里含观众身份，仅限开发组使用，用完删除"
     assert any(f["path"].startswith("logs/events/") for f in manifest["files"])
+
+
+async def test_export_includes_only_selected_feedback_snapshots(
+    review_client: httpx.AsyncClient, store: SQLiteDatabase, tmp_path: Path
+) -> None:
+    """同日多场只带选中场次的截图，过期缺图时其余证据照常导出。"""
+    selected = await _seed_session(store, BASE, BASE + 60_000)
+    other = await _seed_session(store, BASE + 90_000, BASE + 120_000)
+    day = datetime.fromtimestamp(BASE / 1000).strftime("%Y-%m-%d")
+    root = tmp_path / "logs" / "problem_feedback" / day
+    root.mkdir(parents=True)
+    for session_id, offset in [(selected, 0), (other, 90_000), (selected, 1_000)]:
+        record_id = await store.game_problem_feedback.create_feedback(
+            game="minecraft",
+            source="minecraft",
+            kind="blocked",
+            intent="操作",
+            observed="受阻",
+            live_session_id=session_id,
+            created_at_ms=BASE + offset,
+            evidence=[{"type": "snapshot"}],
+        )
+        if offset != 1_000:
+            (root / f"{record_id}.jpg").write_bytes(b"photo")
+        if offset == 0:
+            expected = f"logs/problem_feedback/{day}/{record_id}.jpg"
+
+    resp = await review_client.get("/api/v1/review/export", params={"ids": str(selected)})
+    assert resp.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+        assert [name for name in zf.namelist() if name.endswith(".jpg")] == [expected]
+        assert zf.read(expected) == b"photo"
+        assert {"path": expected, "size_bytes": 5} in json.loads(zf.read("manifest.json"))["files"]
 
 
 async def test_export_single_session_llm_requests_logs(review_client, store, tmp_path: Path) -> None:

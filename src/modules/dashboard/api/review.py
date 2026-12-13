@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import tempfile
 import zipfile
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Dict, List, Optional, Tuple
@@ -37,6 +38,7 @@ from src.modules.dashboard.services.event_query import events_dir_of
 from src.modules.dashboard.services.session_events import SessionEventReader
 from src.modules.dashboard.services.session_review import SessionReviewAggregator
 from src.modules.logging import get_logger
+from src.modules.storage.repos.game_problem_feedback import feedback_snapshot_paths
 
 if TYPE_CHECKING:
     from src.modules.dashboard.server import DashboardServer
@@ -382,24 +384,34 @@ def _build_export_zip(
 ) -> ReviewExportManifest:
     """同步构建 zip（线程池内执行）：db 副本 + 日志原样打包 + manifest。"""
     files: List[Dict[str, object]] = []
+    snapshots: List[Path] = []
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         if db_path is not None and db_path.exists():
             # SQLite backup API 出一致性快照副本（运行中库的逐字节拷贝可能撕裂）
             backup_path = zip_path.with_suffix(".db.tmp")
-            src = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
             try:
-                dst = sqlite3.connect(backup_path)
-                try:
+                with (
+                    closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as src,
+                    closing(sqlite3.connect(backup_path)) as dst,
+                ):
                     src.backup(dst)
-                finally:
-                    dst.close()
+                    snapshots = feedback_snapshot_paths(dst, [b.live_session_id for b in briefs])
+                zf.write(backup_path, f"db/{db_path.name}")
+                files.append({"path": f"db/{db_path.name}", "size_bytes": backup_path.stat().st_size})
             finally:
-                src.close()
-            zf.write(backup_path, f"db/{db_path.name}")
-            files.append({"path": f"db/{db_path.name}", "size_bytes": backup_path.stat().st_size})
-            backup_path.unlink(missing_ok=True)
+                backup_path.unlink(missing_ok=True)
 
         days = sorted({d for w in windows for d in _covered_days(w[0], w[1])})
+        # 截图可能比数据库记录先过期，缺图时仍保留记录与其余诊断材料。
+        for relative in snapshots:
+            photo = logs_root / "problem_feedback" / relative
+            arcname = f"logs/problem_feedback/{relative.as_posix()}"
+            try:
+                zf.write(photo, arcname)
+            except FileNotFoundError:
+                logger.warning(f"复盘导出时问题反馈截图已缺失：{relative}", exc=True)
+                continue
+            files.append({"path": arcname, "size_bytes": zf.getinfo(arcname).file_size})
         for disk_path, arcname in _collect_log_files(logs_root, days):
             zf.write(disk_path, arcname)
             files.append({"path": arcname, "size_bytes": disk_path.stat().st_size})
