@@ -305,10 +305,16 @@ def _goal_results_row(
     for item in recent:
         purpose = scrub_game_readings(item.purpose)
         summary = scrub_game_readings(item.summary)
-        # 结果回执排在前面，防止长意图截断时把真正的成败原因切掉；意图简短且不在回执里时附在前面作指代
+        # 长回执先省去重复的目的和定位信息，尽量保留完整的物品读数。
+        if len(summary) > _GOAL_RESULT_MAX_CHARS and "×" in summary:
+            _, sep, contents = summary.partition("（")
+            if sep and "×" in contents and contents.endswith("）"):
+                summary = contents[:-1]
         if summary and purpose and purpose not in summary:
             short_purpose = _clip(purpose, 6)
             raw = f"{short_purpose}→{summary}"
+            if len(raw) > _GOAL_RESULT_MAX_CHARS:
+                raw = summary
         else:
             raw = summary or purpose
         detail = _clip(raw, _GOAL_RESULT_MAX_CHARS)

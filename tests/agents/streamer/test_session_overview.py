@@ -319,6 +319,8 @@ async def test_write_overview_includes_task_succeeded_and_succeeded_delegations_
     prompt = str(llm.calls[0]["input"])
     assert "使用动力压机未完成：站位不对" in prompt
     assert "完成：使用动力压机：压出 4 块铁板" in prompt
+    assert "压出 4 块铁板" in str(llm.calls[1]["input"])
+    assert "站位不对" not in str(llm.calls[1]["input"])
     assert "委派完成「接通自动磨坊」：磨坊已接通开始出面粉" in prompt
     assert (
         prompt.index("使用动力压机未完成：站位不对")

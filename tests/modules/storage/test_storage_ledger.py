@@ -735,6 +735,21 @@ async def test_provider_task_succeeded_persists_deduped_and_skips_noise(
             timestamp_ms=15_000,
         ),
     )
+    # 另一个存档同时拿到同样的东西，两条证据要分开保留。
+    await _emit(
+        event_bus,
+        CoreEvents.TASK_CHANGED,
+        TaskChangedPayload(
+            task_id="maicraft-goal-other",
+            status="succeeded",
+            summary="钓到了 1 条鳕鱼",
+            initiator="minecraft",
+            executor="maicraft",
+            source="provider",
+            snapshot={"ability": "maicraft:fish", "purpose": "在河边钓鱼", "save_id": "s2"},
+            timestamp_ms=15_001,
+        ),
+    )
     # 超过去重窗或不同内容的成功照常落库（仅 summary 无 purpose）
     await _emit(
         event_bus,
@@ -756,6 +771,7 @@ async def test_provider_task_succeeded_persists_deduped_and_skips_noise(
             task_id="g-empty",
             status="succeeded",
             summary="",
+            snapshot={"purpose": "要做出四件成品"},
             initiator="minecraft",
             executor="maicraft",
             source="provider",
@@ -803,8 +819,9 @@ async def test_provider_task_succeeded_persists_deduped_and_skips_noise(
 
     rows = await store.events.list_session_game_events(live_session_id=_FAKE_PK)
     assert [(r.game, r.event_type, r.message, r.save_id, r.save_name) for r in rows] == [
-        ("minecraft", "task_succeeded", "在河边钓鱼：钓到了 1 条鳕鱼", "s1", "生存档"),
-        ("minecraft", "task_succeeded", "对动力合成器使用成功，放入 1 个铁锭", "", ""),
+        ("minecraft", "task_succeeded", "结果：钓到了 1 条鳕鱼｜目的：在河边钓鱼", "s1", "生存档"),
+        ("minecraft", "task_succeeded", "结果：钓到了 1 条鳕鱼｜目的：在河边钓鱼", "s2", ""),
+        ("minecraft", "task_succeeded", "结果：对动力合成器使用成功，放入 1 个铁锭", "", ""),
     ]
 
 

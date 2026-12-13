@@ -246,6 +246,9 @@ class StreamerGameEventsMixin:
         try:
             self._note_game_activity(payload.game)
             event_ts = payload.timestamp_ms or self._clock()
+            # 主动回城也已离开先前的危险。先撤回受击台词，再处理本次死亡是否需要播报。
+            if self._mouth is not None and payload.kind in SCENE_CHANGING_BODY_KINDS:
+                self._mouth.end_danger(payload.game)
             # 角色死亡属于重大时间线转折：递增死亡代际号拦截死前在途普通解说、清理队列里尚未开播的死前普通解说、
             # 清空已失效的死前活动摘要并释放同轮去重锚点（绝不触碰 mouth 死亡播报与死后新解说）；
             # 仅非自选的意外死亡写入 30 秒危急窗，主动寻死回家不压制正常进房欢迎
@@ -326,6 +329,7 @@ class StreamerGameEventsMixin:
                         summary,
                         refresh_scene=False,
                         kind="attacked",
+                        game=payload.game,
                     )
         except Exception as exc:  # noqa: BLE001 - 收集失败不阻断
             self._logger.warning(f"收集身体侧事件失败: {exc}", exc=True)

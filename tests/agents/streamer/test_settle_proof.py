@@ -87,12 +87,45 @@ def test_records_list_finished_delegations_and_successful_steps_in_time_order() 
     )
 
     assert [(record.number, record.kind, record.text, record.proves) for record in records] == [
-        (1, "里程碑", "第 1 步（maicraft:obtain），拿到了 1 个熔炉", True),
+        (1, "里程碑", "第 1 步，拿到了 1 个熔炉", True),
         (2, "委派", "委派「种一排花」停了没交付，不能作证", False),
         (3, "委派", "委派「把门装上」交付了：正门装好了", True),
         (4, "委派", "委派「铺木地板」她认定做完了，游戏那边没交付，不能作证", False),
     ]
     assert render_records(records).splitlines()[1].startswith("- 记录#1 ") and render_records([]) == ""
+
+
+@pytest.mark.parametrize(
+    ("message", "claim", "accepted"),
+    [
+        (
+            "用灌注机把 4 件富集铁加煤粉做成 4 件钢粉：已把料放进冶金灌注机并启动（不等待出货，已跳过本次收货，稍后自行来取）",
+            "做成 4 件钢粉",
+            False,
+        ),
+        ("结果：出行，走到了目的地｜目的：在广场搭烧烤摊", "烧烤摊搭好了", False),
+        (
+            "把网络里的 4 个钢粉烧成钢锭：拿到了：这次经 smelt 拿到 4 个mekanism:ingot_steel，身上现在有 4 个",
+            "四块钢锭到手了",
+            True,
+        ),
+        (
+            "结果：拿到了：这次经 smelt 拿到 4 个mekanism:ingot_steel，身上现在有 4 个｜目的：把网络里的 4 个钢粉烧成钢锭",
+            "四块钢锭到手了",
+            True,
+        ),
+        ("结果：拿到了：这次经 smelt 拿到 1 个mekanism:ingot_steel｜目的：做出四块钢锭", "四块钢锭到手了", False),
+        ("结果：这次拿到 4 个mekanism:ingot_steel", "这次拿到 5 个mekanism:ingot_steel", False),
+        ("结果：这次拿到 4 个mekanism:ingot_steel", "这次拿到 4 个mekanism:dust_steel", False),
+        ("结果：这次拿到 4 个mekanism:ingot_steel", "这次拿到 4 个mekanism:ingot_steel", True),
+        ("结果：压出了 14 块铁板", "十四块铁板到手了", True),
+        ("结果：压出了 4 块铁板", "十四块铁板到手了", False),
+    ],
+)
+def test_proof_only_uses_observed_result(message: str, claim: str, accepted: bool) -> None:
+    records = game_records([_event("task_succeeded", message, 1_000)], [])
+    assert (proof_for(1, records, game="minecraft", at_ms=1_001, claim_text=claim) is not None) == accepted
+    assert (infer_proof_for_claim(claim, records, game="minecraft", at_ms=1_001) is not None) == accepted
 
 
 def test_proof_must_exist_prove_match_the_game_and_not_come_later() -> None:
@@ -143,7 +176,7 @@ def test_long_session_keeps_every_record_and_folds_consecutive_steps() -> None:
     assert records[0].text == "开场先把正门装好了" and records[-1].text == "最后把窗台的花种下了"
     folded = records[1]
     assert (folded.at_ms, folded.until_ms) == (11 * _MINUTE, 13 * _MINUTE) and folded.proves
-    assert folded.text.startswith("连续 3 步：第 1 步（第0次），拿到了 1 个 dirt；第 2 步")
+    assert folded.text.startswith("连续 3 步：第 1 步，拿到了 1 个 dirt；第 2 步")
     assert "maicraft:" not in folded.text and "minecraft:" not in folded.text
     assert "- 记录#2 " in render_records(records) and "–" in render_records(records).splitlines()[2]
     assert proof_for("记录#1", records, game="minecraft", at_ms=2 * _MINUTE) is not None, "开场做成的还引得到"
@@ -532,7 +565,7 @@ async def test_task_succeeded_proves_single_step_actions_while_bluffs_and_contra
     )
     assert [(r.number, r.kind, r.text, r.proves, r.until_ms) for r in recs] == [
         (1, "完成", "对动力合成器使用成功，放入铁锭（共 2 次）", True, 3 * _MINUTE),
-        (2, "完成", "河边钓鱼：钓到了 1 条鳕鱼", True, 0),
+        (2, "完成", "钓到了 1 条鳕鱼", True, 0),
     ]
 
     # 端到端真库回归：验证高频告警不挤掉单步成功、真实成果不误标、无依据吹牛与失败矛盾仍标未核实
@@ -644,8 +677,8 @@ async def test_task_succeeded_proves_single_step_actions_while_bluffs_and_contra
     )
 
     assert await settler.settle_session(session_id) is True
-    assert "完成：河边钓鱼：钓到了 1 条鳕鱼" in str(llm.calls[0]["input"])
-    assert "完成：动力压机运行：压出了 4 块铁板" in str(llm.calls[0]["input"])
+    assert "单步结果：钓到了 1 条鳕鱼（目的：河边钓鱼）" in str(llm.calls[0]["input"])
+    assert "单步结果：压出了 4 块铁板（目的：动力压机运行）" in str(llm.calls[0]["input"])
     lines = await store.archive.list_lines(live_session_id=session_id)
     assert [line.text for line in lines] == [
         "Minecraft：河边钓到鳕鱼",
@@ -730,7 +763,7 @@ def test_infer_proof_rejects_broad_prefix_bluffs_and_supports_single_char_nouns_
     press_hit = infer_proof_for_claim(
         "Minecraft：动力压机压出铁板 动力压机跑通压出铁板啦", scoped_records, game="Minecraft", at_ms=8 * _MINUTE
     )
-    assert press_hit is not None and "压机" in press_hit.text
+    assert press_hit is not None and "压机" in press_hit.purpose and "铁板" in press_hit.result
     # 指向同一事项“北岸木桥”的后续未交付记录仍须拦截
     assert (
         infer_proof_for_claim(

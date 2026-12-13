@@ -384,6 +384,18 @@ async def test_agent_records_provider_goal_outcomes_across_delegations() -> None
     assert agent._game_now([]).goal_results == ()
 
 
+def test_goal_results_preserve_inventory_reading_before_location() -> None:
+    goal = GoalResultLine(
+        at_ms=_NOW,
+        game="minecraft",
+        outcome="成了",
+        purpose="查看熔炉中的铁锭",
+        summary="观察编号 b99 minecraft:furnace -354, 65, 47：确认生效了 1 次（里面有：minecraft:iron_ingot ×7）",
+    )
+    rendered = render_game_now({}, None, GameNow(goal_results=(goal,)), "", _NOW)
+    assert "minecraft:iron_ingot ×7" in rendered
+
+
 def test_goal_results_keep_up_to_56_chars_so_partial_failure_details_survive() -> None:
     """目标成败截断上限放宽至 56 字：部分失败的方位与原因完整保留，超 56 字才截断补省略号。"""
     partial_summary = "按图建了一部分：3 处北侧屋檐被木板挡住，另有 2 处缺橡木台阶"

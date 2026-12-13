@@ -508,6 +508,7 @@ def _archive_prompt_of(material: SettleMaterial) -> str:
         + (f"{material.corrections_text}\n\n" if material.corrections_text else "")
         + f"【现行承诺台账】\n{material.open_text or '没有'}\n\n"
         + f"【本场她说的话】\n{material.speech_text}\n\n"
+        + (f"{material.players.archive_text}\n\n" if material.players.archive_text else "")
         + f"{material.games_text or '【本场没有玩游戏】'}\n\n"
         + (f"{material.records_text}\n\n" if material.records_text else "")
         + f"{render_places(material.places)}\n\n"
@@ -529,11 +530,7 @@ def _commitment_prompt_of(material: SettleMaterial) -> str:
 
 
 def _social_prompt_of(material: SettleMaterial) -> str:
-    return (
-        f"{material.social.text}\n\n"
-        "场内已登记的条目只做应答与了结，不新建：同一件事已经有一行时，变了就取代那一行。\n"
-        "请更新这个游戏环境的社交事实。"
-    )
+    return f"{material.social.text}\n\n请核对本场证据，更新这个游戏环境的社交事实。"
 
 
 def _ask_archive(owner: Any, prompt: str, on_delta: Any) -> Awaitable[Any]:

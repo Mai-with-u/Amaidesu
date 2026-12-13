@@ -27,6 +27,7 @@ from src.modules.storage.models.events import (
     IndexedGameEvent,
 )
 from src.modules.storage.repos._base import BaseRepo
+from src.modules.storage.task_summary import counted_receipt, split_task_summary
 
 # 地点动静落库时的类型前缀：place_remembered / place_forgotten / place_near / place_left
 PLACE_EVENT_PREFIX = "place_"
@@ -97,6 +98,8 @@ def _select_from_bucket(
     if quota >= len(bucket):
         return list(bucket)
     critical: List[Tuple[int, _EventT]] = []
+    partial: List[Tuple[int, _EventT]] = []
+    outcomes: dict[tuple[str, str, str], Tuple[int, _EventT]] = {}
     high: List[Tuple[int, _EventT]] = []
     normal: List[Tuple[int, _EventT]] = []
     for item in bucket:
@@ -104,12 +107,25 @@ def _select_from_bucket(
         if event_type in _CRITICAL_SIGNAL_EVENT_TYPES and event_type in high_signal_set:
             critical.append(item)
         elif event_type in high_signal_set:
-            high.append(item)
+            event = item[1]
+            message = str(getattr(event, "message", "") or "")
+            result = split_task_summary(message)[0] if event_type == TASK_SUCCEEDED_EVENT else ""
+            receipt = counted_receipt(result)
+            if event_type == "milestone" and "只做了一半：" in message:
+                partial.append(item)
+            elif receipt:
+                # 同一时段同一存档的同种物品优先留下末次实得，之前的记录仍可作为过程抽中。
+                key = (getattr(event, "game", ""), getattr(event, "save_id", ""), receipt[1])
+                if key in outcomes:
+                    high.append(outcomes[key])
+                outcomes[key] = item
+            else:
+                high.append(item)
         else:
             normal.append(item)
     picked: List[Tuple[int, _EventT]] = []
     remain = quota
-    for tier in (critical, high, normal):
+    for tier in (critical, sorted(outcomes.values()), partial, sorted(high), normal):
         if remain <= 0:
             break
         if len(tier) <= remain:

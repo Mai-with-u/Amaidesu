@@ -9,6 +9,25 @@ async def _session(store: SQLiteDatabase, started: int) -> int:
     return await store.sessions.insert_live_session(stream_id="room", platform="bilibili", started_at_ms=started)
 
 
+async def test_sampling_preserves_actual_delivery_amid_repeated_checks(store: SQLiteDatabase) -> None:
+    sid = await _session(store, 1_000)
+    for offset in range(60):
+        kind, message = "task_succeeded", "检查进度：看了机器"
+        if offset == 0:
+            kind, message = "milestone", "未完成：还差 4 个钢锭"
+        elif offset == 53:
+            message = "结果：拿到 4 个metal:steel｜目的：做钢锭"
+        elif offset == 54:
+            message = "结果：已投料｜目的：拿到 5 个metal:steel"
+        await store.events.insert_game_event(
+            live_session_id=sid, game="minecraft", event_type=kind, message=message, timestamp_ms=1_000 + offset
+        )
+    selected = await store.events.list_session_game_events_sampled(live_session_id=sid, limit=12)
+    assert len(selected) == 12
+    assert selected[0].message.startswith("未完成")
+    assert any(row.message.startswith("结果：拿到 4 个") for row in selected)
+
+
 async def test_games_by_session_dedupes_and_skips_sessions_without_events(store: SQLiteDatabase) -> None:
     played, chatted, other = await _session(store, 1_000), await _session(store, 2_000), await _session(store, 3_000)
     for game, ts in (("minecraft", 1_100), ("minecraft", 1_200), ("warudo_demo", 1_300), ("minecraft", 3_100)):

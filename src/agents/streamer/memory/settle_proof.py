@@ -22,6 +22,7 @@ from datetime import datetime
 from typing import Any, List, Optional, Sequence, Set, Tuple
 
 from src.modules.storage.repos.events import TASK_SUCCEEDED_EVENT
+from src.modules.storage.task_summary import counted_receipt, split_task_summary
 
 __all__ = [
     "PROOF_GAME_EVENT_TYPES",
@@ -33,6 +34,7 @@ __all__ = [
     "mark_unverified",
     "proof_for",
     "render_records",
+    "shares_subject",
 ]
 
 # 下播核验读取 game_events 时只取能作证的进展事件类型，避免高频异常或告警挤掉前半场成功记录
@@ -54,7 +56,7 @@ _DONE_CLAIM = re.compile(
     r"|(?:凑|攒|配|摆|收|备)齐"
     r"|(?:挖|拿|找|采|收集|买|换|抓|钓|捡|弄|改|设|移)到"
     r"|(?:装|安|点|种|盖|铺|围|挂|插)上了"
-    r"|种下|立起来|烤干|搞定|完成|到手|落成|竣工"
+    r"|种下|立起来|烤干|搞定|完成|到手|落成|竣工|做成|完工|出货"
 )
 _NEGATION_CHARS = ("没", "未", "不", "别")
 _CLAUSE_BREAKS = "，。！？；,.!?;:：\n"
@@ -234,6 +236,22 @@ _RESPAWN_STATE_PROOF_RE = re.compile(r"重生|复活|出生|躺下|睡|入睡|se
 _FOLD_AFTER = 100
 _STEP_CHARS = 30
 _STEP_HEAD = re.compile(r"^第\s*(\d+)\s*步")
+# 步骤括号里包含动作名和打算做的事，括号外才是执行结果。
+_STEP_PLAN = re.compile(r"^(第\s*\d+\s*步)（.*?）[，：]")
+_PRODUCT = re.compile(
+    r"(?:烧成|做成|制成|做出|炼成|合成)\s*(?:[0-9一二三四五六七八九十两]+\s*[个件块份条把]\s*)?([\u4e00-\u9fff]{2,})[。！？ ]*$"
+)
+_ITEM_ID = re.compile(r"[a-z][a-z0-9_.-]*:[a-z0-9_./-]+")
+_QUANTITY = re.compile(r"([0-9一二三四五六七八九十两]+)\s*[个件块份条把枚张本]")
+_DIGITS = str.maketrans("一二三四五六七八九两", "1234567892")
+
+
+def _quantity(value: str) -> str:
+    """把常用的中文两位数转为与实得回执相同的数字。"""
+    tens, sep, units = value.translate(_DIGITS).partition("十")
+    return (tens or "1") + (units or "0") if sep else tens
+
+
 # 并成一行时去掉的工具名（"maicraft:obtain，"）与物品 ID 前缀，只留这一步做了什么
 _STEP_NOISE = re.compile(r"maicraft:[a-z_]+，?|minecraft:")
 _RECORD_TEXT_CHARS = 50
@@ -289,6 +307,35 @@ class GameRecord:
     text: str
     proves: bool
     until_ms: int = 0
+    purpose: str = ""
+    save_id: str = ""
+
+    @property
+    def result(self) -> str:
+        """能逐字引用的实际回执，排除委派要求与步骤中夹带的目的。"""
+        if self.kind == "委派" and self.proves:
+            return self.text.partition("交付了：")[2]
+        return _STEP_PLAN.sub("", self.text)
+
+    def receipt_matches(self, claim: str) -> bool | None:
+        """无实得数量可比时返回 None。明确冲突的数量或物品不能靠相似文字补证。"""
+        receipt = counted_receipt(self.result)
+        if not receipt:
+            return None
+        count, item = receipt
+        quantities = {_quantity(n) for n in _QUANTITY.findall(claim)}
+        if quantities and quantities != {str(count)}:
+            return False
+        ids = set(_ITEM_ID.findall(claim))
+        if ids:
+            return ids == {item}
+        if item in claim:
+            return True
+        if not quantities:
+            return None
+        # 只有完成的转换步骤可以借助目的识别产物，取到一部分原料不能证明后续加工。
+        product = _PRODUCT.search(self.purpose)
+        return bool(self.kind == "完成" and ":" in item and is_done_claim(claim) and product and product[1] in claim)
 
 
 def _clause_prefix(text: str, pos: int, max_chars: int) -> str:
@@ -362,10 +409,28 @@ def game_records(events: Sequence[Any], delegations: Sequence[Any]) -> List[Game
             TASK_SUCCEEDED_EVENT: "完成",
         }.get(str(getattr(event, "event_type", "") or ""))
         message = " ".join(str(getattr(event, "message", "") or "").split())
+        purpose = ""
+        if kind == "完成":
+            message, purpose = split_task_summary(message)
+        elif kind == "里程碑":
+            if "只做了一半：" in message:
+                purpose, _, message = message.partition("只做了一半：")
+            else:
+                message = _STEP_PLAN.sub(r"\1，", message)
         if kind is None or not message or any(word in message for word in _FAILED_WORDS):
             continue
         at_ms = int(getattr(event, "timestamp_ms", 0) or 0)
-        staged.append(_Staged(at_ms, str(getattr(event, "game", "") or ""), kind, message, True))
+        staged.append(
+            _Staged(
+                at_ms,
+                str(getattr(event, "game", "") or ""),
+                kind,
+                message,
+                True,
+                purpose=purpose,
+                save_id=str(getattr(event, "save_id", "") or ""),
+            )
+        )
     staged.sort(key=lambda item: item.at_ms)
     staged = _dedupe_consecutive_completions(staged)
     if len(staged) > _FOLD_AFTER:
@@ -379,6 +444,8 @@ def game_records(events: Sequence[Any], delegations: Sequence[Any]) -> List[Game
             text=item.text if item.until_ms else _clip(item.text, _RECORD_TEXT_CHARS),
             proves=item.proves,
             until_ms=item.until_ms,
+            purpose=item.purpose,
+            save_id=item.save_id,
         )
         for index, item in enumerate(staged, start=1)
     ]
@@ -394,6 +461,8 @@ class _Staged:
     text: str
     proves: bool
     until_ms: int = 0
+    purpose: str = ""
+    save_id: str = ""
 
 
 def _dedupe_consecutive_completions(staged: Sequence[_Staged]) -> List[_Staged]:
@@ -412,6 +481,8 @@ def _dedupe_consecutive_completions(staged: Sequence[_Staged]) -> List[_Staged]:
             end + 1 < total
             and staged[end + 1].kind == "完成"
             and staged[end + 1].game == current.game
+            and staged[end + 1].save_id == current.save_id
+            and staged[end + 1].purpose == current.purpose
             and staged[end + 1].text == current.text
             and staged[end + 1].at_ms - staged[end].at_ms <= _CONSECUTIVE_DEDUP_WINDOW_MS
         ):
@@ -429,6 +500,8 @@ def _dedupe_consecutive_completions(staged: Sequence[_Staged]) -> List[_Staged]:
                     text=f"{clipped}（共 {count} 次）",
                     proves=current.proves,
                     until_ms=staged[end].at_ms,
+                    purpose=current.purpose,
+                    save_id=current.save_id,
                 )
             )
         idx = end + 1
@@ -450,7 +523,17 @@ def _fold_steps(staged: Sequence[_Staged]) -> List[_Staged]:
         elif run:
             steps = "；".join(_clip(_STEP_NOISE.sub("", item.text), _STEP_CHARS) for _, item in run)
             first, last = run[0][1], run[-1][1]
-            folded.append(_Staged(first.at_ms, first.game, "里程碑", f"连续 {len(run)} 步：{steps}", True, last.at_ms))
+            folded.append(
+                _Staged(
+                    first.at_ms,
+                    first.game,
+                    "里程碑",
+                    f"连续 {len(run)} 步：{steps}",
+                    True,
+                    last.at_ms,
+                    save_id=first.save_id,
+                )
+            )
         run.clear()
 
     for item in staged:
@@ -460,7 +543,7 @@ def _fold_steps(staged: Sequence[_Staged]) -> List[_Staged]:
             folded.append(item)
             continue
         number = int(step.group(1))
-        if run and (number <= run[-1][0] or item.game != run[-1][1].game):
+        if run and (number <= run[-1][0] or item.game != run[-1][1].game or item.save_id != run[-1][1].save_id):
             flush()
         run.append((number, item))
     flush()
@@ -480,7 +563,9 @@ def render_records(records: Sequence[GameRecord]) -> str:
         when = _clock(record.at_ms)
         if record.until_ms and _clock(record.until_ms) != when:
             when = f"{when}–{_clock(record.until_ms)}"
-        lines.append(f"- 记录#{record.number} {when} {record.game} {record.kind}：{record.text}")
+        label = "单步结果" if record.kind == "完成" else record.kind
+        context = f"（目的：{_clip(record.purpose, _INSTRUCTION_CHARS)}）" if record.purpose else ""
+        lines.append(f"- 记录#{record.number} {when} {record.game} {label}：{record.text}{context}")
     return "【游戏记录（写游戏里做成了什么、了结时说做完了，都要引这里的编号）】\n" + "\n".join(lines)
 
 
@@ -509,6 +594,15 @@ _WEAK_OVERLAP_CHARS: frozenset[str] = frozenset(
 def _substantive_cjk_chars(runs: Sequence[str]) -> Set[str]:
     """提取中文词段里排除弱功能字与泛动词后的实质汉字集合，供同词素改写比对。"""
     return {ch for run in runs for ch in run if ch not in _WEAK_OVERLAP_CHARS}
+
+
+def shares_subject(claim: str, evidence: str) -> bool:
+    """取代会使旧行退出使用，至少要在引文里找到同一项实质内容。"""
+    _, tokens, _, nouns = _extract_proof_features(claim)
+    _, other, runs, _ = _extract_proof_features(evidence)
+    return any(_substantive_cjk_chars([word]) or _ALNUM_RUN_RE.fullmatch(word) for word in tokens & other) or any(
+        run.endswith(noun) for noun in nouns for run in runs
+    )
 
 
 def proof_for(
@@ -540,18 +634,21 @@ def proof_for(
             continue
         if record.at_ms > at_ms + _LATE_SLACK_MS:
             continue
-        if requires_respawn_activation and not _RESPAWN_STATE_PROOF_RE.search(record.text):
+        if requires_respawn_activation and not _RESPAWN_STATE_PROOF_RE.search(record.result):
             continue
         if requires_topic_overlap:
+            receipt = record.receipt_matches(claim_text)
+            if receipt is False:
+                continue
             # 显式引用的记录也要与声明在实词骨架、核心物词或去弱词素汉字上有最低重合，拦截风马牛不相及的误引
-            _rec_units, rec_tokens, rec_cjk_runs, _rec_single = _extract_proof_features(record.text, game=game)
+            _rec_units, rec_tokens, rec_cjk_runs, _rec_single = _extract_proof_features(record.result, game=game)
             token_hit = bool(claim_tokens & rec_tokens)
             single_hit = bool(
                 claim_single_nouns
                 and any(any(run.endswith(noun) for run in rec_cjk_runs) for noun in claim_single_nouns)
             )
             morpheme_hit = bool(claim_morphemes and (_substantive_cjk_chars(rec_cjk_runs) & claim_morphemes))
-            if not token_hit and not single_hit and not morpheme_hit:
+            if not token_hit and not single_hit and not morpheme_hit and not receipt:
                 continue
         return record
     return None
@@ -680,15 +777,22 @@ def infer_proof_for_claim(
             continue
         if record.at_ms > deadline:
             continue
-        if requires_respawn_activation and record.proves and not _RESPAWN_STATE_PROOF_RE.search(record.text):
+        if requires_respawn_activation and record.proves and not _RESPAWN_STATE_PROOF_RE.search(record.result):
             # 仅放置设施（如摆下床铺）不能兜底证明重生点或传送家点状态已生效
             continue
-        _, rec_tokens, rec_cjk_runs, _ = _extract_proof_features(record.text, game=game)
+        receipt = record.receipt_matches(text) if record.proves else None
+        if receipt is False:
+            continue
+        _, rec_tokens, rec_cjk_runs, _ = _extract_proof_features(
+            record.result if record.proves else record.text, game=game
+        )
         hit_units, overlap = _match_record_score(
             claim_units, claim_tokens, claim_single_nouns, rec_tokens, rec_cjk_runs
         )
         if overlap <= 0:
-            continue
+            if not receipt:
+                continue
+            hit_units, overlap = 1, 1
         if record.proves:
             score_tuple = (hit_units, overlap, record.at_ms, record)
             if best is None or score_tuple[:3] > best[:3]:

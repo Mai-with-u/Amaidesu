@@ -51,6 +51,7 @@ from src.modules.storage.privacy import PrivacyService
 from src.modules.storage.repos import ChatRepo, EventRepo, GamePlayerRepo, ViewerRepo
 from src.modules.storage.repos.events import TASK_SUCCEEDED_EVENT
 from src.modules.storage.retention import RetentionService
+from src.modules.storage.task_summary import format_task_summary
 from src.modules.tools.tasks import TASK_SUCCEEDED, TERMINAL_TASK_STATES, owner_agent_of
 from src.modules.utils.time_utils import now_ms
 
@@ -68,9 +69,8 @@ _VIEWER_MESSAGE_TYPES = frozenset({"danmaku", "gift", "super_chat", "guard"})
 _DAY_MS = 86_400_000
 # 启动收尾给上一个进程留下、没了结的委派记的终态摘要（下播整理核对时读到）
 _INTERRUPTED_DELEGATION_SUMMARY = "重启前在做，被打断了，做到哪不确定"
-# provider 型任务终态成功落库时的短窗去重时长（毫秒）、单条摘要字符上限与去重表容量上限
+# provider 型任务终态成功落库时的短窗去重时长（毫秒）与去重表容量上限
 _PROVIDER_SUCCESS_DEDUP_MS = 10_000
-_PROVIDER_SUCCESS_SUMMARY_MAX_CHARS = 120
 _PROVIDER_DEDUP_CACHE_MAX = 64
 # TaskLedger 在调用方未提供 summary 时自动合成的占位前缀，不算有效行为事实
 _SYNTHETIC_STATUS_PREFIX = "状态变化 "
@@ -124,7 +124,7 @@ class StorageLedger:
         self._writes_idle = asyncio.Event()
         self._writes_idle.set()
         # provider 型终态成功事件短窗去重表：(场次主键, 游戏名, 行为摘要) -> 最近写入时刻（毫秒）
-        self._recent_provider_success: dict[tuple[int, str, str], int] = {}
+        self._recent_provider_success: dict[tuple[int, str, str, str], int] = {}
 
     def set_cleanup_on_live_ended(self, enabled: bool) -> None:
         """由主播 Agent 接管下播清理时置 False。
@@ -756,15 +756,7 @@ class StorageLedger:
             if isinstance(result_obj, dict):
                 raw_summary = " ".join(str(result_obj.get("summary") or "").split())
         purpose = " ".join(str(snapshot.get("purpose") or "").split())
-        if not raw_summary and not purpose:
-            return ""
-        if purpose and raw_summary and purpose not in raw_summary:
-            combined = f"{purpose}：{raw_summary}"
-        else:
-            combined = raw_summary or purpose
-        if len(combined) > _PROVIDER_SUCCESS_SUMMARY_MAX_CHARS:
-            return f"{combined[: _PROVIDER_SUCCESS_SUMMARY_MAX_CHARS - 1]}…"
-        return combined
+        return format_task_summary(raw_summary, purpose)
 
     @staticmethod
     def _extract_snapshot_save(snapshot: Any) -> tuple[str, str]:
@@ -802,14 +794,13 @@ class StorageLedger:
                 logger.debug(f"provider 终态成功事件无法归属场次，跳过落库（task_id={payload.task_id}）")
                 return
             ts = int(payload.timestamp_ms or 0)
-            dedup_key = (live_pk, game, message)
+            save_id, save_name = self._extract_snapshot_save(payload.snapshot)
+            dedup_key = (live_pk, game, save_id, message)
             prev_ts = self._recent_provider_success.get(dedup_key)
             if prev_ts is not None and abs(ts - prev_ts) <= _PROVIDER_SUCCESS_DEDUP_MS:
                 return
             if len(self._recent_provider_success) >= _PROVIDER_DEDUP_CACHE_MAX:
                 self._recent_provider_success.clear()
-            self._recent_provider_success[dedup_key] = ts
-            save_id, save_name = self._extract_snapshot_save(payload.snapshot)
             await self.event_repo.insert_game_event(
                 live_session_id=live_pk,
                 game=game,
@@ -820,6 +811,7 @@ class StorageLedger:
                 save_id=save_id,
                 save_name=save_name,
             )
+            self._recent_provider_success[dedup_key] = ts
         except Exception as exc:  # noqa: BLE001 边界处吸收 + 日志
             logger.error(
                 f"StorageLedger 写入 provider 任务成功事件失败（task_id={payload.task_id}）：{exc}",

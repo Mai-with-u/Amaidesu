@@ -479,6 +479,54 @@ async def test_insert_social_fact_and_restore_archive_snapshot_line_ops(tmp_path
         conn.close()
 
 
+async def test_restore_social_fact_checks_original_and_keeps_both_facts(store: SQLiteDatabase) -> None:
+    """同一地点的两条独立事实可以共存，恢复时不得改掉后来登记的那一条。"""
+    first = await store.sessions.insert_live_session(started_at_ms=1_000, kind="live")
+    second = await store.sessions.insert_live_session(started_at_ms=2_000, kind="live")
+    old_text = "广场有两座桥"
+    (old_id,) = await store.social_facts.insert_facts(
+        now_ms_value=1_200,
+        facts=[
+            NewSocialFact(
+                game="minecraft",
+                kind="works",
+                text=old_text,
+                quote=old_text,
+                created_session_id=first,
+                updated_session_id=first,
+            )
+        ],
+    )
+    (new_id,) = await store.social_facts.insert_facts(
+        now_ms_value=2_200,
+        facts=[
+            NewSocialFact(
+                game="minecraft",
+                kind="works",
+                text="广场东桥装了灯",
+                quote="东桥装了灯",
+                created_session_id=second,
+                updated_session_id=second,
+                supersedes_id=old_id,
+            )
+        ],
+    )
+    op = {"op": "restore_social_fact", "fact_id": old_id, "expected_text": old_text, "expected_superseded_by": new_id}
+    for mismatch in ({"expected_text": "别的记录"}, {"expected_superseded_by": new_id + 1}):
+        with pytest.raises(MaintenanceError):
+            apply_maintenance_plan(store.db_path, [{**op, **mismatch}])
+    assert apply_maintenance_plan(store.db_path, [op], dry_run=True)["applied"] == 1
+    assert apply_maintenance_plan(store.db_path, [op])["applied"] == 1
+    assert apply_maintenance_plan(store.db_path, [op])["applied"] == 0
+    conn = sqlite3.connect(store.db_path)
+    try:
+        assert conn.execute(
+            "SELECT id, status, superseded_by, updated_session_id, updated_at_ms FROM game_social_facts ORDER BY id"
+        ).fetchall() == [(old_id, "active", None, first, 1_200), (new_id, "active", None, second, 2_200)]
+    finally:
+        conn.close()
+
+
 async def test_allow_locked_bypass_removed_and_locked_rows_untouched(tmp_path: Path) -> None:
     """人工锁底线：删除 allow_locked 旁路后，任何操作带 allow_locked=true 也必须拒绝且锁定行原样保留。"""
     db_path = tmp_path / "locked.db"

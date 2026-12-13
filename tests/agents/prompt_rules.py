@@ -689,6 +689,13 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
             "绝不写进第二节正式 archive",
         ),
     ),
+    PromptRule(
+        rule_id="archive-player-attribution",
+        incident="第 93 场档案照搬口播，把主播给出的布线方案记成玩家的建议。",
+        summary="按公屏原话核对提出需求、给出方案和认可方案的人。",
+        prompt="template:memory_archive_system",
+        required=("按【游戏公屏原话】核对发言人和先后顺序", "核实进展只看实际结果"),
+    ),
     # === memory_commitment_system（下播整理·承诺） ===
     PromptRule(
         rule_id="commitment-needs-listener",
@@ -721,6 +728,13 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
             "更新或结案既有的 works 或 setting 事实",
             "取代既有 works 或 setting 且无玩家游戏公屏时可填有效游戏记录编号",
         ),
+    ),
+    PromptRule(
+        rule_id="social-fact-independent-updates",
+        incident="下播整理用室内陈设覆盖了仍然有效的房屋数量。",
+        summary="可同时成立的事实分别核对依据，保留旧行。",
+        prompt="template:memory_social_fact_system",
+        required=("新旧两件事能同时成立，就保留旧行", "核对游戏记录时只引结果"),
     ),
     # === amaidesu_planner_react（系统提示词里的通道分工） ===
     PromptRule(

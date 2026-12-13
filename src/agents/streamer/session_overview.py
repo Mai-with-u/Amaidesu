@@ -29,6 +29,7 @@ from src.modules.prompts import PromptManager
 from src.modules.storage.models.sessions import LiveSession
 from src.modules.storage.models.topics import TimelineSummaryEntry
 from src.modules.storage.repos.events import OVERVIEW_HIGH_SIGNAL_EVENT_TYPES, TASK_SUCCEEDED_EVENT, sample_game_events
+from src.modules.storage.task_summary import counted_receipt, split_task_summary
 from src.modules.utils.time_utils import now_ms
 
 logger = get_logger("SessionOverviewWriter")
@@ -195,7 +196,7 @@ class SessionOverviewWriter:
             )
             if not written:
                 raise RuntimeError("场次行已不在，写概要没落处")
-            await self._write_title(live_session_id, overview)
+            await self._write_title(live_session_id, overview, events)
         except Exception as exc:  # noqa: BLE001 - 概览失败只记日志，不牵连任何账本
             if self._task_registry is not None:
                 await self._task_registry.finish(_task_id(live_session_id), success=False, failure_reason=str(exc))
@@ -208,13 +209,22 @@ class SessionOverviewWriter:
     # 写标题
     # ------------------------------------------------------------------
 
-    async def _write_title(self, live_session_id: int, overview: str) -> None:
+    async def _write_title(self, live_session_id: int, overview: str, events: List[Any]) -> None:
         """把已写好的概览压成一句标题，覆盖这场原有的标题；失败只记日志，概览与收尾链不受影响。"""
         try:
             if self._task_registry is not None:
                 await self._task_registry.update(_task_id(live_session_id), "起标题中")
             system = self._prompt_manager.render(_TITLE_TEMPLATE)
-            response = await self._llm.generate(f"这场直播的概览：\n{overview}", profile=_TITLE_PROFILE, system=system)
+            prompt = f"这场直播的概览：\n{overview}"
+            receipts = []
+            for event in events:
+                if event.event_type == TASK_SUCCEEDED_EVENT:
+                    result, _ = split_task_summary(event.message)
+                    if counted_receipt(result):
+                        receipts.append(f"{_format_clock(event.timestamp_ms)} {event.message}")
+            if receipts:
+                prompt += "\n\n【游戏实得回执】\n" + "\n".join(receipts)
+            response = await self._llm.generate(prompt, profile=_TITLE_PROFILE, system=system)
             content = getattr(response, "content", None)
             if not getattr(response, "ok", False) or not content:
                 raise RuntimeError("模型调用失败或返回空内容")
