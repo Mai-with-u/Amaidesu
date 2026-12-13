@@ -168,6 +168,8 @@ export interface MaigoL0SessionItem {
   platform: string;
   started_at_ms: number;
   ended_at_ms: number | null;
+  /** 该场 L0 原件明细条数（档案行/游戏事件/分段实录/台词四表合计） */
+  record_count: number;
 }
 
 export interface MaigoL0SessionsResponse extends MaigoContentPageBase {

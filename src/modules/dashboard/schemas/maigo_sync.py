@@ -196,6 +196,7 @@ class MaigoL0SessionItem(BaseModel):
     platform: str = Field(default="", description="直播平台")
     started_at_ms: int = Field(default=0, description="开播时刻（Unix 毫秒）")
     ended_at_ms: Optional[int] = Field(default=None, description="收播时刻（Unix 毫秒）")
+    record_count: int = Field(default=0, description="该场 L0 原件明细条数（四表合计）")
 
 
 class MaigoL0SessionsResponse(BaseModel):

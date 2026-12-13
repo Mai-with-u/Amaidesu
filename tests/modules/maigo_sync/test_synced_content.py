@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any, Dict
 
@@ -180,6 +181,9 @@ async def test_reader_lists_backfilled_content_matching_push(tmp_path: Path) -> 
     assert l0["total"] == 1 and l0["items"][0]["id"] == live_sid
     detail = reader.list_l0_records(live_sid)
     assert detail["in_backfill"] is True and detail["total"] >= 4
+    # 场次清单带 record_count（档案行/游戏事件/分段实录/台词四表合计），
+    # 供前端左列与右栏头用同一口径计数
+    assert l0["items"][0]["record_count"] == detail["total"]
     by_type: Dict[str, list[Dict[str, Any]]] = {}
     for record in detail["records"]:
         by_type.setdefault(record["record_type"], []).append(record)
@@ -302,6 +306,9 @@ async def test_reader_marks_rows_missing_without_failing(tmp_path: Path) -> None
     assert l0["total"] == 2
     titles = {item["id"]: item["title"] for item in l0["items"]}
     assert "占位场" in titles[sid] and "已不在" in titles[424242]
+    # 真实场计四表行数（这里只有 1 条档案行），本地记录已删的场给 0
+    counts = {item["id"]: item["record_count"] for item in l0["items"]}
+    assert counts[sid] == 1 and counts[424242] == 0
     detail = reader.list_l0_records(sid)
     assert detail["in_backfill"] is True and detail["total"] == 1
     assert reader.list_l0_records(999)["in_backfill"] is False  # 未回填过的场次
@@ -436,6 +443,100 @@ async def test_service_lists_checkins_and_received_with_filters(tmp_path: Path) 
     assert only_signals["total"] == 1 and only_signals["items"][0]["content"] == "看下封面"
     brief_page = service.list_received(kind="checkout_brief")
     assert brief_page["items"][0]["stable_brief"] == "简报正文"
+
+
+async def test_l0_record_count_survives_missing_tables(tmp_path: Path) -> None:
+    """L0 四表缺任意几张时计数按剩余表给出，不因缺表抛错。"""
+    db_file = tmp_path / "amaidesu.db"
+    conn = sqlite3.connect(db_file)
+    try:
+        # 只建 live_sessions 与 archive_lines，其余三张 L0 表缺席
+        conn.execute(
+            "CREATE TABLE live_sessions (id INTEGER PRIMARY KEY, title TEXT, platform TEXT, "
+            "started_at_ms INTEGER, ended_at_ms INTEGER)"
+        )
+        conn.execute(
+            "CREATE TABLE archive_lines (id INTEGER PRIMARY KEY, live_session_id INTEGER, "
+            "text TEXT, quote TEXT, save_id TEXT)"
+        )
+        conn.execute("INSERT INTO live_sessions VALUES (7, '缺表场', 'bilibili', 1, 2)")
+        conn.executemany(
+            "INSERT INTO archive_lines (live_session_id, text, quote, save_id) VALUES (7, ?, ?, 's1')",
+            [("行一", "原话一"), ("行二", "原话二")],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    state_file = tmp_path / "state.json"
+    state_file.write_text(
+        json.dumps({"state_version": 2, "completed_archive_sessions": [7]}),
+        encoding="utf-8",
+    )
+    reader = SyncedContentReader(db_path=db_file, state_path=state_file)
+    l0 = reader.list_l0_sessions()
+    assert l0["items"][0]["record_count"] == 2
+
+
+async def test_l0_record_count_matches_rendered_detail_not_raw_table_rows(tmp_path: Path) -> None:
+    """live_chat 混入观众弹幕、simulated 行与超短台词：计数按渲染规则取，不等于裸表行数。"""
+    db_file = tmp_path / "amaidesu.db"
+    state_file = tmp_path / "maigo_backfill_state.json"
+    t = 1_795_000_000_000
+    db = SQLiteDatabase(db_file)
+    await db.initialize()
+    try:
+        sid = await db.sessions.insert_live_session(
+            stream_id="live-5", platform="bilibili", kind=SESSION_KIND_LIVE, started_at_ms=t, title="计数场"
+        )
+        chat_id = await db.chat.insert_live_chat(
+            live_session_id=sid,
+            timestamp_ms=t + 50,
+            sender_role="assistant",
+            content="这句主播原话足够长所以要计入明细",
+            message_type="speech",
+        )
+        await db.archive.insert_line(
+            live_session_id=sid,
+            text="一条档案行",
+            quote="原话",
+            evidence_chat_id=chat_id,
+            game="minecraft",
+            save_id="s1",
+        )
+        # 观众弹幕（sender_role 非 assistant）不进明细
+        for idx in range(3):
+            await db.chat.insert_live_chat(
+                live_session_id=sid,
+                timestamp_ms=t + 100 + idx,
+                sender_role="viewer",
+                content=f"观众弹幕{idx}，再长也不进明细",
+                message_type="chat",
+            )
+        # simulated 行与超短的 assistant 台词不进明细
+        sim_id = await db.chat.insert_live_chat(
+            live_session_id=sid,
+            timestamp_ms=t + 200,
+            sender_role="assistant",
+            content="模拟消息同样足够长但被标记为 simulated",
+            message_type="speech",
+        )
+        await db.execute("UPDATE live_chat SET simulated=1 WHERE id=?", (sim_id,))
+        await db.chat.insert_live_chat(
+            live_session_id=sid, timestamp_ms=t + 300, sender_role="assistant", content="太短", message_type="speech"
+        )
+    finally:
+        await db.close()
+
+    state_file.write_text(
+        json.dumps({"state_version": 2, "completed_archive_sessions": [sid]}),
+        encoding="utf-8",
+    )
+    reader = SyncedContentReader(db_path=db_file, state_path=state_file)
+    l0 = reader.list_l0_sessions()
+    # 裸表行数是 6（1 档案 + 5 聊天），渲染数只有档案行 1 + 合格台词 1
+    assert l0["items"][0]["record_count"] == 2
+    assert l0["items"][0]["record_count"] == reader.list_l0_records(sid)["total"]
 
 
 def test_key_construction_parse_roundtrip() -> None:

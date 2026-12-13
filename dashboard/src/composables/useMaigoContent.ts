@@ -66,12 +66,50 @@ export function useMaigoContent() {
   const received = ref<MaigoReceivedItem[]>([]);
   const receivedKind = ref('');
 
+  // 各列表的服务端 total：与本地已取条数对比，用于明示"单页上限内的截断"
+  const l1Total = ref(0);
+  const l0SessionsTotal = ref(0);
+  const socialFactsTotal = ref(0);
+  const worldTotal = ref(0);
+  const checkinsTotal = ref(0);
+  const receivedTotal = ref(0);
+
   /** 场次级原件明细缓存：sid → 原件行（null = 已知无明细或读取失败） */
   const l0RecordsBySid = ref<Record<number, MaigoL0RecordItem[] | null>>({});
   /** 签入留档详情缓存：sid → 留档详情（null = 无留档） */
   const checkinDetailBySid = ref<Record<number, MaigoCheckinDetailResponse | null>>({});
-  /** 明细级错误（某场明细读不到）；与列表级 loadError 分开，避免一处的失败盖住整页 */
-  const detailError = ref('');
+  /** 明细级错误按场次记录：sid → 错误文案；与列表级 loadError 分开，避免一处失败盖住整页 */
+  const detailErrorBySid = ref<Record<number, string>>({});
+
+  /**
+   * 当前选中源的明细级错误文案；仅场次源可能非空，其余源恒为空串。
+   *
+   * 按场次隔离：另一场读失败不该在当前场上弹错，且失败场缓存为 null 后
+   * 重进不再自动重试——错误必须显式渲染出来，否则失败会被当成"没有内容"。
+   */
+  const detailError = computed(() => {
+    const source = selectedSource.value;
+    if (!source || source.group !== 'session') return '';
+    return detailErrorBySid.value[source.liveSessionId] ?? '';
+  });
+
+  /** 清掉当前选中场次的明细缓存与错误并重拉；非场次源时不动 */
+  function retryDetail(): void {
+    const source = selectedSource.value;
+    if (!source || source.group !== 'session') return;
+    const sid = source.liveSessionId;
+    if (sid in l0RecordsBySid.value) {
+      const rest = { ...l0RecordsBySid.value };
+      delete rest[sid];
+      l0RecordsBySid.value = rest;
+    }
+    if (sid in detailErrorBySid.value) {
+      const rest = { ...detailErrorBySid.value };
+      delete rest[sid];
+      detailErrorBySid.value = rest;
+    }
+    void loadL0Records(sid);
+  }
 
   /** 当前选中的内容源（默认第一个场次） */
   const selectedSourceKey = ref('');
@@ -110,6 +148,7 @@ export function useMaigoContent() {
       d => {
         available.value = d.available !== false;
         l1Items.value = d.items;
+        l1Total.value = d.total;
       },
       '已回填主线事件读取失败',
     );
@@ -117,15 +156,18 @@ export function useMaigoContent() {
       l0Res,
       d => {
         l0Sessions.value = d.items;
+        l0SessionsTotal.value = d.total;
       },
       '已回填场次读取失败',
     );
     apply(
       l2Res,
       d => {
-        l2Interactions.value = d.data.interactions;
-        l2SocialFacts.value = d.data.social_facts;
-        l2World.value = d.data.world;
+        l2Interactions.value = d.interactions;
+        l2SocialFacts.value = d.socialFacts;
+        l2World.value = d.world;
+        socialFactsTotal.value = d.socialFactsTotal;
+        worldTotal.value = d.worldTotal;
       },
       '已回填图谱内容读取失败',
     );
@@ -133,6 +175,7 @@ export function useMaigoContent() {
       checkinsRes,
       d => {
         checkins.value = d.items;
+        checkinsTotal.value = d.total;
       },
       '签入留档读取失败',
     );
@@ -140,6 +183,7 @@ export function useMaigoContent() {
       receivedRes,
       d => {
         received.value = d.items;
+        receivedTotal.value = d.total;
       },
       '接收留档读取失败',
     );
@@ -174,7 +218,10 @@ export function useMaigoContent() {
     } catch (err) {
       if (l0DetailSeqs[liveSessionId] !== seq) return;
       l0RecordsBySid.value = { ...l0RecordsBySid.value, [liveSessionId]: null };
-      detailError.value = getApiErrorMessage(err, '本场原件明细读取失败');
+      detailErrorBySid.value = {
+        ...detailErrorBySid.value,
+        [liveSessionId]: getApiErrorMessage(err, '本场原件明细读取失败'),
+      };
     }
   }
 
@@ -193,7 +240,10 @@ export function useMaigoContent() {
     } catch (err) {
       if (checkinDetailSeqs[liveSessionId] !== seq) return;
       checkinDetailBySid.value = { ...checkinDetailBySid.value, [liveSessionId]: null };
-      detailError.value = getApiErrorMessage(err, '本场签入留档读取失败');
+      detailErrorBySid.value = {
+        ...detailErrorBySid.value,
+        [liveSessionId]: getApiErrorMessage(err, '本场签入留档读取失败'),
+      };
     }
   }
 
@@ -227,7 +277,13 @@ export function useMaigoContent() {
    */
   const l1Promises = computed(() => l1Entries.value.filter(e => e.kind === 'promise'));
 
-  /** 每个场次下的条目数（该场的承诺 + 玩家互动；原件明细另计） */
+  /**
+   * 每个场次下的条目数（该场条目总数口径）：承诺 + 玩家互动 + L0 原件明细。
+   *
+   * L0 原件明细懒取，本地数不出来，由后端在场次清单里带 record_count
+   * 补齐——左列、右栏头与列表三处都按这个数对齐，避免"左列 0 条、点开
+   * 有货"的口径分裂。
+   */
   const sessionCounts = computed(() => {
     const counts = new Map<number, number>();
     for (const entry of l1Promises.value) {
@@ -237,6 +293,9 @@ export function useMaigoContent() {
     for (const entry of toInteractionEntries(l2Interactions.value)) {
       if (!entry.liveSessionId) continue;
       counts.set(entry.liveSessionId, (counts.get(entry.liveSessionId) ?? 0) + 1);
+    }
+    for (const session of l0Sessions.value) {
+      counts.set(session.id, (counts.get(session.id) ?? 0) + (session.record_count ?? 0));
     }
     return counts;
   });
@@ -348,6 +407,28 @@ export function useMaigoContent() {
   });
 
   /**
+   * 当前选中源的截断情况（已取条数 vs 服务端 total）；取齐或场次源返回 null。
+   *
+   * 前端逐页拉全有页数上限，到上限仍未取齐时列表是不完整样本——不说明
+   * 就是"页面装作完整"，把缺口亮出来让读者知道数字可能少于实际。
+   */
+  const selectedSourceCutoff = computed<{ shown: number; total: number } | null>(() => {
+    const source = selectedSource.value;
+    if (!source) return null;
+    if (source.group === 'session') return null;
+    const pairs: Record<string, { shown: number; total: number }> = {
+      'bucket:l1': { shown: l1Items.value.length, total: l1Total.value },
+      'bucket:social_facts': { shown: l2SocialFacts.value.length, total: socialFactsTotal.value },
+      'bucket:world': { shown: l2World.value.length, total: worldTotal.value },
+      'journal:checkins': { shown: checkins.value.length, total: checkinsTotal.value },
+      'journal:received': { shown: received.value.length, total: receivedTotal.value },
+    };
+    const pair = pairs[source.key];
+    if (!pair || pair.shown >= pair.total) return null;
+    return pair;
+  });
+
+  /**
    * 当前源的类别页签（按条数倒序）。
    *
    * 一场 350 条里七成是游戏事件流水，直接平铺会把"这场的结论"与"她的原话"
@@ -412,12 +493,15 @@ export function useMaigoContent() {
     selectedSource,
     entries,
     allEntries,
+    selectedSourceCutoff,
     kindTabs,
     activeKind,
     receivedKind,
     l0RecordsBySid,
     checkinDetailBySid,
     detailError,
+    detailErrorBySid,
+    retryDetail,
     selectSource,
     selectKind,
     loadL0Records,

@@ -80,6 +80,7 @@ function stubLists(): void {
         platform: 'bilibili',
         started_at_ms: 1000,
         ended_at_ms: 2000,
+        record_count: 5,
       },
       {
         id: 82,
@@ -87,57 +88,58 @@ function stubLists(): void {
         platform: 'bilibili',
         started_at_ms: 500,
         ended_at_ms: 900,
+        record_count: 0,
       },
     ],
     total: 2,
     available: true,
   });
+  // listPushedL2 在 api 层已逐页拉全并拍平为三桶数组 + 各桶 total + truncated
   listL2Mock.mockResolvedValue({
-    data: {
-      available: true,
-      interactions: [
-        {
-          interaction_id: 7,
-          live_session_id: 84,
-          player_name: '好友甲',
-          game: 'minecraft',
-          kind: 'gift',
-          fact_text: '好友甲：送了面包',
-          occurred_at_ms: 1500,
-          save_id: 's1',
-          missing: false,
-        },
-      ],
-      interactions_total: 1,
-      social_facts: [
-        {
-          fact_id: 3,
-          game: 'minecraft',
-          save_id: 's1',
-          save_name: '麦麦小窝',
-          kind: 'works',
-          text: '灯塔建好了',
-          quote: '',
-          status: 'active',
-          occurred_at_ms: 1200,
-          missing: false,
-        },
-      ],
-      social_facts_total: 1,
-      world: [
-        {
-          idempotency_key: 'w1',
-          record_type: 'work_doc',
-          occurred_at_ms: 1100,
-          title: '存档工作笔记（麦麦小窝）',
-          content: '高炉配料表',
-          save_id: 's1',
-          metadata: {},
-          missing: false,
-        },
-      ],
-      world_total: 1,
-    },
+    available: true,
+    interactions: [
+      {
+        interaction_id: 7,
+        live_session_id: 84,
+        player_name: '好友甲',
+        game: 'minecraft',
+        kind: 'gift',
+        fact_text: '好友甲：送了面包',
+        occurred_at_ms: 1500,
+        save_id: 's1',
+        missing: false,
+      },
+    ],
+    interactionsTotal: 1,
+    socialFacts: [
+      {
+        fact_id: 3,
+        game: 'minecraft',
+        save_id: 's1',
+        save_name: '麦麦小窝',
+        kind: 'works',
+        text: '灯塔建好了',
+        quote: '',
+        status: 'active',
+        occurred_at_ms: 1200,
+        missing: false,
+      },
+    ],
+    socialFactsTotal: 1,
+    world: [
+      {
+        idempotency_key: 'w1',
+        record_type: 'work_doc',
+        occurred_at_ms: 1100,
+        title: '存档工作笔记（麦麦小窝）',
+        content: '高炉配料表',
+        save_id: 's1',
+        metadata: {},
+        missing: false,
+      },
+    ],
+    worldTotal: 1,
+    truncated: false,
   });
   listCheckinsMock.mockResolvedValue({ items: [], total: 0, available: true });
   listReceivedMock.mockResolvedValue({ items: [], total: 0, available: true });
@@ -295,13 +297,119 @@ describe('useMaigoContent', () => {
     getL0RecordsMock.mockRejectedValue(new Error('读取失败'));
     const refs = useMaigoContent();
     await refs.ensureLoaded();
-
-    await refs.loadL0Records(90);
-    expect(getL0RecordsMock).toHaveBeenCalledWith(90);
-    expect(refs.l0RecordsBySid.value[90]).toBeNull();
+    await vi.waitFor(() => {
+      expect(refs.detailError.value).not.toBe('');
+    });
+    expect(getL0RecordsMock).toHaveBeenCalledWith(84);
+    expect(refs.l0RecordsBySid.value[84]).toBeNull();
     // 明细级失败只写 detailError，不盖住整页的列表级错误
-    expect(refs.detailError.value).not.toBe('');
     expect(refs.loadError.value).toBe('');
+  });
+
+  it('明细失败按场次隔离：另一场选中时看不到错误', async () => {
+    stubLists();
+    getL0RecordsMock.mockRejectedValue(new Error('读取失败'));
+    const refs = useMaigoContent();
+    await refs.ensureLoaded();
+    await vi.waitFor(() => {
+      expect(refs.detailError.value).not.toBe('');
+    });
+
+    refs.selectSource('session:82');
+    await vi.waitFor(() => {
+      // 82 场懒取也失败，但两场各自记录，82 场显示自己的错误
+      expect(refs.detailError.value).not.toBe('');
+    });
+    const messages = Object.values(refs.detailErrorBySid.value);
+    expect(messages).toHaveLength(2); // 每场各一条，互不覆盖
+  });
+
+  it('retryDetail 清掉失败场的缓存与错误后重拉', async () => {
+    stubLists();
+    getL0RecordsMock.mockRejectedValueOnce(new Error('读取失败'));
+    const refs = useMaigoContent();
+    await refs.ensureLoaded();
+    await vi.waitFor(() => {
+      expect(refs.detailError.value).not.toBe('');
+    });
+
+    getL0RecordsMock.mockResolvedValue({
+      data: {
+        available: true,
+        in_backfill: true,
+        session: null,
+        records: [
+          {
+            idempotency_key: 'r1',
+            record_type: 'archive_line',
+            actor_role: 'self',
+            occurred_at_ms: 1800,
+            save_id: 's1',
+            title: '灯塔建好了',
+            content: '灯塔建好了',
+            verbatim: '',
+            metadata: {},
+            missing: false,
+          },
+        ],
+        total: 1,
+      },
+    });
+    await refs.retryDetail();
+    await vi.waitFor(() => {
+      expect(getL0RecordsMock).toHaveBeenCalledTimes(2);
+      expect(refs.detailError.value).toBe('');
+      expect(refs.l0RecordsBySid.value[84]).toHaveLength(1);
+    });
+  });
+
+  it('场次计数含后端 record_count，左列数与该场条目总数同口径', async () => {
+    stubLists();
+    const refs = useMaigoContent();
+    await refs.ensureLoaded();
+
+    const session84 = refs.sources.value.find(s => s.liveSessionId === 84);
+    // 承诺 1 + 玩家互动 1 + record_count 5 = 7；82 场无 L1/L2 条目且 record_count 为 0
+    expect(session84?.count).toBe(7);
+    const session82 = refs.sources.value.find(s => s.liveSessionId === 82);
+    expect(session82?.count).toBe(0);
+  });
+
+  it('列表未取齐时 selectedSourceCutoff 给出截断情况，取齐返回 null', async () => {
+    stubLists();
+    const refs = useMaigoContent();
+    await refs.ensureLoaded();
+
+    // 场次源无分页上限，恒不截断
+    expect(refs.selectedSourceCutoff.value).toBeNull();
+
+    // 构造 L1 已取 1 条、服务端 total 4：选中该源时应报截断
+    listL1Mock.mockResolvedValue({
+      items: [
+        {
+          idempotency_key: 'k1',
+          source: 'archive_line',
+          kind: 'milestone',
+          occurred_at_ms: 1000,
+          summary: '砂岩样板编好',
+          verbatim: '编好了',
+          save_id: 's1',
+          live_session_id: 84,
+          highlight: true,
+          promise_action: null,
+          missing: false,
+        },
+      ],
+      total: 4,
+      available: true,
+    });
+    await refs.refresh();
+    refs.selectSource('bucket:l1');
+    expect(refs.selectedSourceCutoff.value).toEqual({ shown: 1, total: 4 });
+
+    listL1Mock.mockResolvedValue({ items: [], total: 0, available: true });
+    await refs.refresh();
+    expect(refs.selectedSourceCutoff.value).toBeNull();
   });
 
   it('接收留档类型过滤只重拉该列表', async () => {

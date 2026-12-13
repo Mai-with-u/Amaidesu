@@ -199,14 +199,38 @@ class SyncedContentReader:
     def list_l0_sessions(self, *, limit: int = 50, offset: int = 0) -> Dict[str, Any]:
         state = read_backfill_state(self._state_path)
         sids = sorted(state["completed_archive_sessions"], reverse=True)
+        page_sids = _page_of(sids, limit, offset)
         conn = self._connect()
         try:
             tables = list_tables(conn)
-            sessions = self._sessions_by_id(conn, tables, set(_page_of(sids, limit, offset)))
+            sessions = self._sessions_by_id(conn, tables, set(page_sids))
+            record_counts = self._l0_record_counts(conn, tables, set(page_sids))
         finally:
             conn.close()
-        items = [sessions.get(sid) or self._missing_session(sid) for sid in _page_of(sids, limit, offset)]
+        items = []
+        for sid in page_sids:
+            item = sessions.get(sid) or self._missing_session(sid)
+            item["record_count"] = record_counts.get(sid, 0)
+            items.append(item)
         return {"items": items, "total": len(sids)}
+
+    def _l0_record_counts(self, conn: sqlite3.Connection, tables: Set[str], sids: Set[int]) -> Dict[int, int]:
+        """按场统计 L0 原件明细条数（前端左列与右栏头的同口径计数依据）。
+
+        计数与单场明细读完全同源：对每场跑一遍 ``selection.collect_l0_session_records``
+        （与浏览视图同一个构建器，含噪声过滤、台词长度过滤与超量截断），
+        计数等于点开该场实际渲染的条数。代价是本页每场跑一遍选材——页面只在
+        手动刷新时请求，场次总量与单页规模内成本可接受。
+        """
+        counts: Dict[int, int] = {sid: 0 for sid in sids}
+        if not sids:
+            return counts
+        viewer_names = load_known_viewer_names(conn, tables)
+        for sid in sids:
+            meta = self._session_meta(conn, tables, sid)
+            records, _ = collect_l0_session_records(conn, sid, meta, viewer_names, tables)
+            counts[sid] = len(records)
+        return counts
 
     def list_l0_records(self, live_session_id: int) -> Dict[str, Any]:
         state = read_backfill_state(self._state_path)
@@ -465,6 +489,7 @@ class SyncedContentReader:
             "platform": "",
             "started_at_ms": 0,
             "ended_at_ms": None,
+            "record_count": 0,
         }
 
     @staticmethod

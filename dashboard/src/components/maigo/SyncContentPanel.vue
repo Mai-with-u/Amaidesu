@@ -13,7 +13,7 @@
       </div>
       <div class="nav-list">
         <template v-if="sessionSources.length">
-          <p class="nav-group">直播场次（{{ sessionSources.length }} 场 · 数字为承诺与互动条数）</p>
+          <p class="nav-group">直播场次（{{ sessionSources.length }} 场 · 数字为该场条目数）</p>
           <button
             v-for="source in filteredSessions"
             :key="source.key"
@@ -66,8 +66,21 @@
           <h3 class="main-title">{{ selectedSource.label }}</h3>
           <span class="count-hint">{{ selectedSource.hint || '' }}</span>
         </div>
-        <span class="count-hint">{{ allEntries.length }} 条</span>
+        <span v-if="cutoff" class="count-hint cutoff-hint">
+          已截断：显示 {{ cutoff.shown }} / 共 {{ cutoff.total }} 条
+        </span>
+        <span v-else class="count-hint">{{ allEntries.length }} 条</span>
       </header>
+      <!-- 明细读取失败按场提示：条目流（承诺/互动）仍有效，只补一条警告与重试入口 -->
+      <el-alert
+        v-if="detailError"
+        type="warning"
+        :closable="false"
+        :title="detailError"
+        class="detail-error-alert"
+      >
+        <el-button size="small" @click="onRetryDetail">重试</el-button>
+      </el-alert>
       <div v-if="kindTabs.length > 1" class="kind-tabs" role="tablist" aria-label="按内容类别筛选">
         <button
           v-for="tab in kindTabs"
@@ -112,12 +125,17 @@ const {
   selectedSource,
   entries,
   allEntries,
+  selectedSourceCutoff,
   kindTabs,
   activeKind,
+  detailError,
+  retryDetail,
   selectSource,
   selectKind,
   refresh,
 } = props.content;
+
+const cutoff = selectedSourceCutoff;
 
 const query = ref('');
 const expanded = ref(false);
@@ -153,6 +171,10 @@ function onSelectKind(kind: SyncEntryKind): void {
 
 function onRetry(): void {
   void refresh();
+}
+
+function onRetryDetail(): void {
+  retryDetail();
 }
 </script>
 
@@ -265,6 +287,14 @@ function onRetry(): void {
   gap: var(--spacing-sm);
   padding-bottom: var(--spacing-sm);
   border-bottom: 1px solid var(--border-color-light);
+}
+
+.cutoff-hint {
+  color: var(--text-placeholder);
+}
+
+.detail-error-alert {
+  flex: none;
 }
 
 .kind-tabs {

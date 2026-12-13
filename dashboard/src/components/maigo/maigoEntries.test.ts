@@ -289,6 +289,7 @@ describe('maigoEntries 适配器', () => {
         platform: 'bilibili',
         started_at_ms: 1000,
         ended_at_ms: 2000,
+        record_count: 0,
       },
       12,
     );
