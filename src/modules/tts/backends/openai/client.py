@@ -34,6 +34,7 @@ import json
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional
 
 import aiohttp
+from aiohttp.http_exceptions import ContentLengthError, TransferEncodingError
 
 from src.modules.logging import get_logger
 
@@ -74,6 +75,16 @@ class OpenAITTSApiError(Exception):
     def __init__(self, message: str, *, status_code: Optional[int] = None) -> None:
         super().__init__(message)
         self.status_code: Optional[int] = status_code
+
+    @property
+    def server_disconnected(self) -> bool:
+        """响应头前直接断连，或收到响应头后分块传输、定长响应提前中断。"""
+        cause = self.__cause__
+        return self.status_code is None and (
+            isinstance(cause, aiohttp.ServerDisconnectedError)
+            or isinstance(cause, aiohttp.ClientPayloadError)
+            and isinstance(cause.__cause__, (ContentLengthError, TransferEncodingError))
+        )
 
 
 class OpenAITTSClient:
@@ -184,7 +195,13 @@ class OpenAITTSClient:
             ) as response:
                 try:
                     if response.status != 200:
-                        body = await response.text()
+                        try:
+                            body = await response.text()
+                        except aiohttp.ClientPayloadError as exc:
+                            # 错误正文也可能断流，保留已知状态，避免把鉴权失败误判为可重试的断连。
+                            raise OpenAITTSApiError(
+                                f"接口返回 HTTP {response.status}，错误正文不完整", status_code=response.status
+                            ) from exc
                         raise OpenAITTSApiError(
                             f"接口返回 HTTP {response.status}: {self._error_detail(body)}",
                             status_code=response.status,

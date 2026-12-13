@@ -105,6 +105,11 @@ class OpenAITTSProvider:
         self._has_started = False
         # 串行化锁：同一时间只合成一句话
         self.tts_lock = asyncio.Lock()
+        self._awaiting_audio: Optional[str] = None
+
+    def can_cancel_before_playback(self, utterance_id: str) -> bool:
+        """只在本句尚未向声卡提交首块时允许因台词过时而撤回。"""
+        return self._awaiting_audio == utterance_id
 
     @property
     def name(self) -> str:
@@ -227,6 +232,7 @@ class OpenAITTSProvider:
         try:
             async with self.tts_lock:
                 lock_acquired = True
+                self._awaiting_audio = utterance_id
                 # 打开声卡输出流放工作线程（在事件循环里同步打开，每句开口形象都顿一两百毫秒）；
                 # 开始这一句仍在事件循环上做：口型分析器要在循环里起后台任务
                 stream = await asyncio.to_thread(self.audio_manager.open_output_stream)
@@ -236,6 +242,7 @@ class OpenAITTSProvider:
                 # finished 事件的 duration_ms 由"样本数 ÷ 采样率"精确计算
                 total_samples = 0
                 attempt = 0
+                retried_disconnect = False
                 while True:
                     # 传输块边界不保证按样本对齐（一个 int16 样本占 2 字节，块可能切在
                     # 半个样本之间）：不足一个样本的尾字节留到下一块拼，不能直接丢——
@@ -251,6 +258,8 @@ class OpenAITTSProvider:
                             chunk = np.frombuffer(data[:usable], dtype=DTYPE)
                             if chunk.size == 0:
                                 continue
+                            # 与提交写入之间不让出事件循环，避免撤回已经开始播放的句子。
+                            self._awaiting_audio = None
                             in_flight_task = asyncio.create_task(
                                 asyncio.to_thread(self.audio_manager.write_chunk, chunk)
                             )
@@ -262,21 +271,24 @@ class OpenAITTSProvider:
                             self.logger.warning(f"流结束时残留半个样本（{len(leftover)} 字节，已丢弃）")
                         break
                     except OpenAITTSApiError as exc:
-                        # 仅当尚未写出任何音频样本且远端返回 HTTP 503（繁忙）时执行有界阶梯退避重试：
-                        # 硬打断旧流后远端单并发推理机通常需数秒释放旧句剩余同步推理槽位；已出声或非 503 立即放弃
-                        if (
-                            total_samples == 0
-                            and exc.status_code == _HTTP_SERVICE_UNAVAILABLE
-                            and attempt < len(self._busy_retry_delays_ms)
-                        ):
-                            retry_delay_ms = self._busy_retry_delays_ms[attempt]
-                            attempt += 1
-                            self.logger.warning(
-                                f"TTS 推理机繁忙（HTTP 503），{retry_delay_ms}ms 后进行第 "
-                                f"{attempt}/{len(self._busy_retry_delays_ms)} 次重试: utterance_id={utterance_id}"
-                            )
+                        # 重发会从头合成整句。已经写过声卡就不能重发，避免重复播出开头。
+                        if total_samples or attempt >= len(self._busy_retry_delays_ms):
+                            raise
+                        if exc.server_disconnected and not retried_disconnect:
+                            # 复用连接可能恰好被远端关闭，只补试一次，和繁忙重试共用总次数。
+                            retried_disconnect = True
+                            reason = "服务端断开连接"
+                        elif exc.status_code == _HTTP_SERVICE_UNAVAILABLE:
+                            reason = "推理机繁忙（HTTP 503）"
                         else:
                             raise
+                        retry_delay_ms = self._busy_retry_delays_ms[attempt]
+                        attempt += 1
+                        self.logger.warning(
+                            f"TTS {reason}，{retry_delay_ms}ms 后进行第 "
+                            f"{attempt}/{len(self._busy_retry_delays_ms)} 次重试: utterance_id={utterance_id}",
+                            exc=True,
+                        )
                     finally:
                         # 无论正常结束、异常失败还是写声卡期被硬打断取消，均立即关闭异步生成器释放 HTTP 连接；
                         # 关闭自身异常只记 debug，绝不覆盖正在传播的 CancelledError 或业务异常
@@ -350,6 +362,9 @@ class OpenAITTSProvider:
                 cause=e,
             )
             raise
+        finally:
+            if lock_acquired and self._awaiting_audio == utterance_id:
+                self._awaiting_audio = None
 
     def get_stats(self) -> Dict[str, Any]:
         return build_stats_dict(

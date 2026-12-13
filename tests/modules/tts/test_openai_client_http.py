@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any, List
+from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import web
@@ -17,8 +18,17 @@ from aiohttp.test_utils import TestServer
 
 import numpy as np
 
+from src.modules.events.event_bus import EventBus
+from src.modules.events.names import CoreEvents
 from src.modules.tts.backends.openai.client import OpenAITTSApiError, OpenAITTSClient
-from tests.modules.tts.helpers import sse_audio_delta, sse_event
+from src.modules.tts.backends.openai.provider import OpenAITTSProvider
+from tests.modules.tts.helpers import (
+    make_audio_manager,
+    record_lifecycle,
+    setup_with_audio_manager,
+    sse_audio_delta,
+    sse_event,
+)
 
 # 服务端识别的测试密钥：客户端未按规范携带 Bearer 头时，服务端据此拒签
 _EXPECTED_AUTH = "Bearer sk-local"
@@ -224,7 +234,8 @@ async def test_sse_audio_arrives_before_generation_finishes() -> None:
         await server.close()
 
 
-async def test_provider_synthesizes_end_to_end_against_real_server(event_bus) -> None:
+@pytest.mark.parametrize("disconnect_first", ["", "before_headers", "chunked", "fixed", "sse"])
+async def test_provider_synthesizes_end_to_end_against_real_server(event_bus: EventBus, disconnect_first: str) -> None:
     """整条链路真跑：真 HTTP 服务 → 真客户端 → 真 Provider → 替身声卡。
 
     只替身两端：OpenAI 的服务器（用本地假端点代替）与声卡（没有测试硬件）。
@@ -232,19 +243,31 @@ async def test_provider_synthesizes_end_to_end_against_real_server(event_bus) ->
     "没有 API 密钥时能拿到的最强证据"——它覆盖了 mock 测试覆盖不到的分块
     边界与真实 aiohttp 行为。
     """
-    from src.modules.events.names import CoreEvents
-    from src.modules.tts.backends.openai.provider import OpenAITTSProvider
-    from tests.modules.tts.helpers import make_audio_manager, record_lifecycle, setup_with_audio_manager
-
+    requests: list[str] = []
+    delay = AsyncMock()
     # 服务端按奇数字节切块，专门压分块对齐逻辑
     pcm = b"\x01\x00" * 1200  # 1200 样本 = 50ms
 
     async def handle(request: web.Request) -> web.StreamResponse:
-        await request.json()
+        requests.append((await request.json())["input"])
+        if disconnect_first and len(requests) == 1:
+            # 只写出响应头后断开时，客户端在读响应体时才会发现连接中断。
+            if disconnect_first != "before_headers":
+                response = web.StreamResponse(status=200)
+                if disconnect_first == "fixed":
+                    response.content_length = len(pcm)
+                if disconnect_first == "sse":
+                    response.content_type = "text/event-stream"
+                await response.prepare(request)
+                if disconnect_first == "sse":
+                    await response.write(b": keep-alive\n\n")
+            assert request.transport is not None
+            request.transport.close()
+            return web.Response()
         response = web.StreamResponse(status=200)
         await response.prepare(request)
-        await response.write(pcm[:2401])  # 切在半个样本中间
-        await response.write(pcm[2401:])
+        await response.write(pcm[:1201])  # 切在半个样本中间
+        await response.write(pcm[1201:])
         await response.write_eof()
         return response
 
@@ -261,21 +284,48 @@ async def test_provider_synthesizes_end_to_end_against_real_server(event_bus) ->
                 "voice": "alloy",
             },
             event_bus=event_bus,
+            sleep_fn=delay,
         )
         captured = record_lifecycle(event_bus)
         mgr = await setup_with_audio_manager(provider, make_audio_manager())
         try:
             await provider.handle_speech("你好", utterance_id="utt_e2e")
-            await event_bus.cleanup()
+            await event_bus.wait_until_drained()
         finally:
             await provider.cleanup()
 
+        assert requests == ["你好"] * (2 if disconnect_first else 1)
+        assert delay.await_count == int(bool(disconnect_first))
         written = [call.args[0] for call in mgr.write_chunk.call_args_list]
         assert np.concatenate(written).size == 1200
         (finished,) = [p for name, p in captured if name == CoreEvents.TTS_UTTERANCE_FINISHED]
         assert finished.duration_ms == 50
     finally:
         await server.close()
+
+
+async def test_incomplete_error_response_retains_status() -> None:
+    """错误正文没读完也不重发鉴权失败的请求。"""
+
+    async def handle(request: web.Request) -> web.StreamResponse:
+        await request.read()
+        response = web.StreamResponse(status=401)
+        await response.prepare(request)
+        assert request.transport is not None
+        request.transport.close()
+        return response
+
+    app = web.Application()
+    app.router.add_post("/v1/audio/speech", handle)
+    async with TestServer(app) as server:
+        client = make_client(str(server.make_url("/v1/audio/speech")))
+        try:
+            with pytest.raises(OpenAITTSApiError) as exc_info:
+                await _collect(client)
+            assert exc_info.value.status_code == 401
+            assert not exc_info.value.server_disconnected
+        finally:
+            await client.close()
 
 
 async def test_stream_synthesize_carries_http_503_status_code_over_real_http() -> None:

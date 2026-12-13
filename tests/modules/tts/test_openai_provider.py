@@ -7,11 +7,15 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from collections.abc import AsyncIterator, Sequence
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
+import aiohttp
+from aiohttp.http_exceptions import TransferEncodingError
 import numpy as np
 import pytest
 
+from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.utterance import (
     UtteranceFailedPayload,
@@ -254,17 +258,17 @@ async def test_odd_length_chunks_are_stitched_not_dropped(event_bus) -> None:
 # ----- HTTP 503 短退避重试与硬打断流释放 -----
 
 
-def _sequenced_client(attempts: list[list[bytes] | Exception]) -> MagicMock:
+def _sequenced_client(attempts: Sequence[Sequence[bytes | Exception] | Exception]) -> MagicMock:
     """按尝试序号依次产出预设流结果或异常的客户端替身（支持“先吐块再抛错”）。"""
     client = MagicMock()
     client.close = AsyncMock()
     index = {"n": 0}
 
-    def _make_stream(_text: str):
+    def _make_stream(_text: str) -> AsyncIterator[bytes]:
         step = attempts[index["n"]]
         index["n"] += 1
 
-        async def _gen():
+        async def _gen() -> AsyncIterator[bytes]:
             if isinstance(step, Exception):
                 raise step
             for item in step:
@@ -351,6 +355,42 @@ async def test_http_503_exhausts_retries_and_emits_failed(event_bus) -> None:
     assert len(failed_events) == 1 and isinstance(failed_events[0], UtteranceFailedPayload)
 
 
+@pytest.mark.parametrize("received_headers", [True, False])
+@pytest.mark.parametrize("outcome", ["recovered", "disconnected_again", "already_playing"])
+async def test_server_disconnect_retries_once_before_playback(
+    event_bus: EventBus, outcome: str, received_headers: bool
+) -> None:
+    """服务端断开时只补试还没出声的句子，重试沿用同一个发言编号。"""
+    sleep = AsyncMock()
+    provider = OpenAITTSProvider(config=dict(CONFIGURED), event_bus=event_bus, sleep_fn=sleep)
+    captured = record_lifecycle(event_bus)
+    error = OpenAITTSApiError("连接中断")
+    if received_headers:
+        error.__cause__ = aiohttp.ClientPayloadError()
+        error.__cause__.__cause__ = TransferEncodingError("分块传输提前结束")
+    else:
+        error.__cause__ = aiohttp.ServerDisconnectedError()
+    pcm = b"\x01\x00" * 240
+    if outcome == "already_playing":
+        client = _sequenced_client([[pcm, error]])
+    else:
+        client = _sequenced_client([error, [pcm] if outcome == "recovered" else error])
+    manager = await _started(provider, client)
+
+    if outcome == "recovered":
+        await provider.handle_speech("你好", utterance_id="utt_disconnect")
+        terminal = CoreEvents.TTS_UTTERANCE_FINISHED
+    else:
+        with pytest.raises(OpenAITTSApiError, match="连接中断"):
+            await provider.handle_speech("你好", utterance_id="utt_disconnect")
+        terminal = CoreEvents.TTS_UTTERANCE_FAILED
+    await event_bus.wait_until_drained()
+    assert [name for name, _ in captured] == [CoreEvents.TTS_UTTERANCE_STARTED, terminal]
+    assert client.stream_synthesize.call_count == (1 if outcome == "already_playing" else 2)
+    assert manager.write_chunk.call_count == (0 if outcome == "disconnected_again" else 1)
+    assert sleep.await_count == (0 if outcome == "already_playing" else 1)
+
+
 @pytest.mark.parametrize("status_code", [401, 429, 500, None])
 async def test_non_503_api_error_does_not_retry(event_bus, status_code: int | None) -> None:
     """非 503 错误（或无状态码的连接错误）绝不重试，立刻走失败路径。"""
@@ -388,7 +428,7 @@ async def test_http_503_after_first_pcm_chunk_does_not_retry(event_bus) -> None:
         [
             [
                 b"\x01\x00" * 240,
-                OpenAITTSApiError("接口返回 HTTP 503: mid-stream busy", status_code=503),  # type: ignore[list-item]
+                OpenAITTSApiError("接口返回 HTTP 503: mid-stream busy", status_code=503),
             ]
         ]
     )
