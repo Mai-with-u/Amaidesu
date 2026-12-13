@@ -247,6 +247,26 @@ export interface AgentMemoResponse {
 /** 动态主从模式：streamer=主播主控 / game=游戏主控 */
 export type AgentLeadMode = 'streamer' | 'game';
 
+/** 自主领航就绪分项判定结果（一项一个检查点，ok 即通过） */
+export interface LeadReadinessItem {
+  /** 中文分项名（如"开播"、"游戏连接"） */
+  label: string;
+  ok: boolean;
+}
+
+/** 单个候选 Agent 的就绪明细（三态） */
+export interface CandidateLeadReadiness {
+  /** 候选 Agent 注册名 */
+  name: string;
+  /** 与 state 对应的布尔快捷值（ready 态为 true） */
+  ready: boolean;
+  /** ready=全过可接管 / pending_live=未开播待命（非故障） / fault=开播后真故障 */
+  state: 'ready' | 'pending_live' | 'fault';
+  /** 未通过时的平实中文原因；就绪时为空串 */
+  reason: string;
+  items: LeadReadinessItem[];
+}
+
 /** 动态主从状态快照（`GET / POST /api/v1/agents/lead`） */
 export interface LeadStateResponse {
   mode: AgentLeadMode | string;
@@ -255,6 +275,8 @@ export interface LeadStateResponse {
   enabled: boolean;
   candidates: string[];
   ready_candidates: string[];
+  /** 每个候选的分项就绪明细；旧后端无此字段（可选，按两态兜底） */
+  candidate_readiness?: CandidateLeadReadiness[];
   since_ms: number;
   reason: string;
 }

@@ -150,6 +150,23 @@ class AgentMemoResponse(BaseModel):
     pending_escalation: Optional[Dict[str, Any]] = None
 
 
+class LeadReadinessItemResponse(BaseModel):
+    """自主领航就绪分项判定结果（一项一个检查点）。"""
+
+    label: str
+    ok: bool
+
+
+class CandidateLeadReadinessResponse(BaseModel):
+    """单个候选 Agent 的就绪明细（三态：ready / pending_live / fault + 分项与原因）。"""
+
+    name: str = ""
+    ready: bool
+    state: str
+    reason: str = ""
+    items: List[LeadReadinessItemResponse] = []
+
+
 class LeadStateResponse(BaseModel):
     """动态主从状态响应（GET / POST /api/v1/agents/lead）。"""
 
@@ -159,6 +176,8 @@ class LeadStateResponse(BaseModel):
     enabled: bool
     candidates: List[str] = []
     ready_candidates: List[str] = []
+    # 每个候选的分项就绪明细；旧后端无此字段，前端按缺省空列表兼容
+    candidate_readiness: List[CandidateLeadReadinessResponse] = []
     since_ms: int
     reason: str = ""
 

@@ -25,6 +25,7 @@ from src.modules.agents import (
     CommentaryRequest,
     LeadCoordinator,
     LeadHandoverContext,
+    LeadStateSnapshot,
     SuggestAttachment,
     build_agent_control_provider,
 )
@@ -1895,3 +1896,51 @@ async def test_commentary_rejected_during_wrapup_gate(fake_clock: Any) -> None:
     ok = await registry.invoke(_commentary_invocation())
     assert ok.success is True and ok.structured_content["accepted"] is True
     await mgr.stop_all()
+
+
+async def test_snapshot_candidate_readiness_normal_stopped_and_probe_error(fake_clock: Any) -> None:
+    """快照的 candidate_readiness 三例：就绪候选、未运行候选、探测异常候选。"""
+    mgr = AgentManager()
+    mgr.register(_StreamerStub())
+    ready_agent = _AutonomousGameAgent("ready_game", ready=True)
+    fault_agent = _AutonomousGameAgent("fault_game", ready=False)
+    raise_agent = _AutonomousGameAgent("raise_game", raise_on_ready=True)
+    mgr.register(ready_agent)
+    mgr.register(fault_agent)
+    mgr.register(raise_agent)
+    await mgr.start_all()
+    coord = LeadCoordinator(mgr, clock=fake_clock.now_ms)
+
+    snap = coord.snapshot()
+    by_name = {c.name: c for c in snap.candidate_readiness}
+    assert set(by_name) == {"ready_game", "fault_game", "raise_game"}
+
+    # 正常候选：ready 态、原因空串
+    assert by_name["ready_game"].ready is True
+    assert by_name["ready_game"].state == "ready"
+    assert by_name["ready_game"].reason == ""
+
+    # can_take_lead 为 False 的候选：fault 态（BaseAgent 默认明细的通用兜底文案）
+    assert by_name["fault_game"].ready is False
+    assert by_name["fault_game"].state == "fault"
+    assert by_name["fault_game"].reason == "未就绪"
+
+    # 探测异常候选：视为 fault，原因"就绪探测异常"，与 ready_lead_agents 异常口径一致
+    assert by_name["raise_game"].ready is False
+    assert by_name["raise_game"].state == "fault"
+    assert by_name["raise_game"].reason == "就绪探测异常"
+
+    # 未运行候选：fault + "Agent 未运行"
+    await mgr.stop_agent("fault_game")
+    snap_after = coord.snapshot()
+    stopped = {c.name: c for c in snap_after.candidate_readiness}["fault_game"]
+    assert stopped.ready is False and stopped.state == "fault" and stopped.reason == "Agent 未运行"
+    assert stopped.items == []
+
+    await mgr.stop_all()
+
+
+def test_lead_state_snapshot_candidate_readiness_defaults_empty() -> None:
+    """LeadStateSnapshot 新字段默认空列表，旧构造方向后兼容。"""
+    snap = LeadStateSnapshot(mode="streamer", lead_agent="streamer", override="auto", enabled=True, since_ms=0)
+    assert snap.candidate_readiness == []

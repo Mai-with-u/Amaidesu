@@ -45,7 +45,7 @@ from src.modules.utils.time_utils import now_ms
 from src.modules.tools.models import ToolSpec
 
 if TYPE_CHECKING:
-    from src.modules.agents.lead import LeadHandoverContext
+    from src.modules.agents.lead import LeadHandoverContext, LeadReadiness
 
 logger = get_logger("BaseAgent")
 
@@ -326,6 +326,30 @@ class BaseAgent(abc.ABC):
         应结合实时健康态覆写本方法。
         """
         return False
+
+    def lead_readiness(self) -> LeadReadiness:
+        """返回自主领航就绪明细（三态 + 分项结果），供主从快照向控制台呈现未就绪原因。
+
+        默认实现以 ``can_take_lead()`` 为唯一判据：通过即 ready；不通过即 fault
+        并给通用兜底文案。有明确分项判据的游戏 Agent 应覆写本方法给出逐项明细。
+        实现要求：只读内存标志位，不做任何 IO/网络调用（高频巡检路径会调）。
+        """
+        # 函数内 import 规避循环依赖：lead.py 依赖本模块的 BaseAgent
+        from src.modules.agents.lead import LeadReadiness, LeadReadinessItem
+
+        if self.can_take_lead():
+            return LeadReadiness(
+                ready=True,
+                state="ready",
+                reason="",
+                items=[LeadReadinessItem(label="就绪", ok=True)],
+            )
+        return LeadReadiness(
+            ready=False,
+            state="fault",
+            reason="未就绪",
+            items=[LeadReadinessItem(label="就绪", ok=False)],
+        )
 
     async def enter_lead(self, context: LeadHandoverContext) -> bool:
         """接管游戏主控权并接收交接记忆摘要（返回 True 表示成功进入自主主控态）。

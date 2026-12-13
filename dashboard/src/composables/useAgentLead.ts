@@ -53,6 +53,9 @@ export interface LeadSwitchOption {
   disabled: boolean;
   /** 游戏候选是否处于可接管就绪态（非游戏项恒 true） */
   ready: boolean;
+  /** 就绪三态：ready=就绪 / pending_live=待开播（未开播，非故障）/ fault=未就绪（真故障）；
+   *  旧后端未返回就绪明细时为 null（按两态兜底呈现） */
+  readinessState: 'ready' | 'pending_live' | 'fault' | null;
   /** 悬停解释文案 */
   hint: string;
 }
@@ -95,6 +98,11 @@ export function buildLeadSwitchOptions(state: LeadStateResponse | null): LeadSwi
   if (!state) return [];
   const enabled = state.enabled;
   const readySet = new Set(state.ready_candidates);
+  const readinessByName = new Map(
+    (state.candidate_readiness ?? [])
+      .filter(item => item && item.name)
+      .map(item => [item.name, item]),
+  );
   // 合并 candidates 与 ready_candidates（去重保序），防接口某侧漏列时丢选项
   const gameNames: string[] = [];
   for (const name of [...state.candidates, ...state.ready_candidates]) {
@@ -109,6 +117,7 @@ export function buildLeadSwitchOptions(state: LeadStateResponse | null): LeadSwi
       active: enabled && state.override === 'auto',
       disabled: !enabled,
       ready: true,
+      readinessState: null,
       hint: enabled ? '随流程单环节自动交权与收回' : '动态主从未启用（streamer_only）',
     },
     {
@@ -118,12 +127,17 @@ export function buildLeadSwitchOptions(state: LeadStateResponse | null): LeadSwi
       active: enabled && state.override === 'streamer',
       disabled: !enabled,
       ready: true,
+      readinessState: null,
       hint: enabled ? '手动锁定为主播主控，阻止自动向游戏交权' : '动态主从未启用（streamer_only）',
     },
   ];
 
   for (const name of gameNames) {
     const ready = readySet.has(name);
+    const readiness = readinessByName.get(name) ?? null;
+    const faultReason =
+      readiness?.state === 'fault' && readiness.reason ? `（${readiness.reason}）` : '';
+    const pendingLive = readiness?.state === 'pending_live';
     options.push({
       target: name,
       label: `交给 ${name}`,
@@ -131,11 +145,14 @@ export function buildLeadSwitchOptions(state: LeadStateResponse | null): LeadSwi
       active: enabled && state.override === name,
       disabled: !enabled || !ready,
       ready,
+      readinessState: readiness?.state ?? null,
       hint: !enabled
         ? '动态主从未启用（streamer_only）'
         : ready
           ? `立即交由 ${name} 自主控场（手动锁定）`
-          : `${name} 当前未就绪，暂不可接管主控`,
+          : pendingLive
+            ? `${name} 未开播，开播后即可接管主控`
+            : `${name} 当前未就绪，暂不可接管主控${faultReason}`,
     });
   }
 

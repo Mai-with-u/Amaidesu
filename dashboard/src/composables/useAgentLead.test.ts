@@ -23,7 +23,12 @@ import {
   useAgentLead,
 } from '@/composables/useAgentLead';
 import { useWebSocketStore } from '@/stores';
-import type { LeadStateResponse, WebSocketMessage, WsMessageType } from '@/types';
+import type {
+  CandidateLeadReadiness,
+  LeadStateResponse,
+  WebSocketMessage,
+  WsMessageType,
+} from '@/types';
 
 const { elMessageSuccess, elMessageError, elMessageBoxConfirm } = vi.hoisted(() => ({
   elMessageSuccess: vi.fn(),
@@ -125,6 +130,47 @@ describe('useAgentLead 纯函数', () => {
 
     const disabledOpts = buildLeadSwitchOptions(leadSnapshot({ enabled: false }));
     expect(disabledOpts.every(o => o.disabled && !o.active)).toBe(true);
+  });
+
+  it('buildLeadSwitchOptions：就绪明细三态带 readinessState，旧后端无明细回退两态', () => {
+    const readiness = (state: CandidateLeadReadiness['state'], reason = '') => [
+      { name: 'minecraft', ready: state === 'ready', state, reason, items: [] },
+    ];
+
+    // 三态：ready / pending_live / fault（hint 带 fault 原因）
+    const readyOpt = buildLeadSwitchOptions(
+      leadSnapshot({ candidate_readiness: readiness('ready') }),
+    ).find(o => o.target === 'minecraft');
+    expect(readyOpt?.readinessState).toBe('ready');
+    expect(readyOpt?.ready).toBe(true);
+
+    const pendingOpt = buildLeadSwitchOptions(
+      leadSnapshot({
+        candidate_readiness: readiness('pending_live', '未开播，开播后可接管'),
+        ready_candidates: [],
+      }),
+    ).find(o => o.target === 'minecraft');
+    expect(pendingOpt?.readinessState).toBe('pending_live');
+    expect(pendingOpt?.disabled).toBe(true);
+    expect(pendingOpt?.hint).toBe('minecraft 未开播，开播后即可接管主控');
+
+    const faultOpt = buildLeadSwitchOptions(
+      leadSnapshot({
+        candidate_readiness: readiness('fault', '游戏连接未建立'),
+        ready_candidates: [],
+      }),
+    ).find(o => o.target === 'minecraft');
+    expect(faultOpt?.readinessState).toBe('fault');
+    expect(faultOpt?.disabled).toBe(true);
+    expect(faultOpt?.hint).toBe('minecraft 当前未就绪，暂不可接管主控（游戏连接未建立）');
+
+    // 旧后端：candidate_readiness 缺省 → readinessState 为 null，按两态兜底
+    const legacyOpts = buildLeadSwitchOptions(
+      leadSnapshot({ candidates: ['minecraft'], ready_candidates: [] }),
+    );
+    const legacyFault = legacyOpts.find(o => o.target === 'minecraft');
+    expect(legacyFault?.readinessState).toBeNull();
+    expect(legacyFault?.hint).toBe('minecraft 当前未就绪，暂不可接管主控');
   });
 
   it('switchConfirmMessageOf：按目标区分打断语义，主播→主播免确认', () => {

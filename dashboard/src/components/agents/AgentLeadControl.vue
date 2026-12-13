@@ -126,9 +126,9 @@
                 <span
                   v-if="opt.kind === 'game'"
                   class="lead-ready-tag"
-                  :class="opt.ready ? 'is-ready' : 'is-unready'"
+                  :class="readinessTagOf(opt).cls"
                 >
-                  {{ opt.ready ? '就绪' : '未就绪' }}
+                  {{ readinessTagOf(opt).label }}
                 </span>
                 <span v-else-if="opt.active" class="lead-current-tag">当前</span>
               </span>
@@ -150,6 +150,7 @@ import { computed, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { configApi } from '@/api';
 import { useAgentLead } from '@/composables/useAgentLead';
+import type { LeadSwitchOption } from '@/composables/useAgentLead';
 import { useNowTick } from '@/composables/useNowTick';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { formatElapsedMs } from '@/utils/format';
@@ -193,6 +194,15 @@ const leadDurationLabel = computed<string>(() => {
 });
 
 const hasGameCandidates = computed(() => switchOptions.value.some(opt => opt.kind === 'game'));
+
+/** 游戏候选就绪徽标的三态文案与样式：就绪（绿）/ 待开播（中性灰，非故障）/ 未就绪（警示）。
+ *  旧后端未返回就绪明细（readinessState 为 null）时按两态兜底 */
+function readinessTagOf(opt: LeadSwitchOption): { label: string; cls: string } {
+  if (opt.readinessState === 'pending_live') return { label: '待开播', cls: 'is-pending' };
+  if (opt.readinessState === 'fault') return { label: '未就绪', cls: 'is-fault' };
+  if (opt.readinessState === 'ready') return { label: '就绪', cls: 'is-ready' };
+  return opt.ready ? { label: '就绪', cls: 'is-ready' } : { label: '未就绪', cls: 'is-fault' };
+}
 
 const chipTooltip = computed<string>(() => {
   const parts = [`${badgeLabel.value} · ${modeDetail.value}`];
@@ -525,9 +535,16 @@ function onSwitch(target: string): void {
   color: var(--color-success);
 }
 
-.lead-ready-tag.is-unready {
+/* 待开播：未开播的收工待命态，中性灰、非警示色（与真故障区分） */
+.lead-ready-tag.is-pending {
   background: var(--bg-hover);
   color: var(--text-placeholder);
+}
+
+/* 未就绪：开播后的真故障，警示色；具体原因看按钮悬停 tooltip */
+.lead-ready-tag.is-fault {
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
 }
 
 .lead-current-tag {

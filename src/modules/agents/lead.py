@@ -236,6 +236,33 @@ class CommentaryAck(BaseModel):
     reason: str = ""
 
 
+class LeadReadinessItem(BaseModel):
+    """自主领航就绪分项判定结果（一项一个检查点，ok 即通过）。"""
+
+    label: str
+    ok: bool
+
+
+class LeadReadiness(BaseModel):
+    """单个候选 Agent 的自主领航就绪明细（三态：ready / pending_live / fault）。
+
+    - ``ready``：全部检查项通过，可立即接管主控；
+    - ``pending_live``：未开播，属正常待命态，开播后即可就绪，不是故障；
+    - ``fault``：已开播但存在未通过项，reason 给出平实中文原因。
+    """
+
+    ready: bool
+    state: str
+    reason: str = ""
+    items: List[LeadReadinessItem] = Field(default_factory=list)
+
+
+class CandidateLeadReadiness(LeadReadiness):
+    """快照里附带候选名的就绪明细。"""
+
+    name: str = ""
+
+
 class LeadStateSnapshot(BaseModel):
     """动态主从运行态只读快照（供只读观察者与 REST API 序列化）。"""
 
@@ -245,6 +272,8 @@ class LeadStateSnapshot(BaseModel):
     enabled: bool
     candidates: List[str] = Field(default_factory=list)
     ready_candidates: List[str] = Field(default_factory=list)
+    # 每个候选的分项就绪明细（三态 + 原因）；旧数据/旧调用方按空列表兼容
+    candidate_readiness: List[CandidateLeadReadiness] = Field(default_factory=list)
     since_ms: int
     reason: str = ""
 
@@ -399,6 +428,46 @@ class LeadCoordinator:
                 logger.warning(f"探测 Agent '{name}' 自主领航就绪态异常（视为未就绪）: {exc}", exc=True)
         return ready
 
+    def _candidate_readiness(self) -> List[CandidateLeadReadiness]:
+        """逐个候选组装就绪明细；未运行或探测异常一律按 fault 呈现，不让明细缺项。"""
+        readiness: List[CandidateLeadReadiness] = []
+        for name in self.lead_capable_agents():
+            agent = self._agent_manager.get_agent_by_name(name)
+            if agent is None or agent.state != AgentState.RUNNING:
+                readiness.append(
+                    CandidateLeadReadiness(
+                        name=name,
+                        ready=False,
+                        state="fault",
+                        reason="Agent 未运行",
+                        items=[],
+                    )
+                )
+                continue
+            try:
+                detail = agent.lead_readiness()
+                readiness.append(
+                    CandidateLeadReadiness(
+                        name=name,
+                        ready=bool(detail.ready),
+                        state=str(detail.state),
+                        reason=str(detail.reason),
+                        items=list(detail.items),
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 - 单个候选探测异常视为故障，与 ready_lead_agents 口径一致
+                logger.warning(f"探测 Agent '{name}' 就绪明细异常（视为故障）: {exc}", exc=True)
+                readiness.append(
+                    CandidateLeadReadiness(
+                        name=name,
+                        ready=False,
+                        state="fault",
+                        reason="就绪探测异常",
+                        items=[],
+                    )
+                )
+        return readiness
+
     def snapshot(self) -> LeadStateSnapshot:
         """返回当前动态主从状态的只读快照。"""
         return LeadStateSnapshot(
@@ -408,6 +477,7 @@ class LeadCoordinator:
             enabled=self._enabled,
             candidates=self.lead_capable_agents(),
             ready_candidates=self.ready_lead_agents(),
+            candidate_readiness=self._candidate_readiness(),
             since_ms=self._since_ms,
             reason=self._reason,
         )
@@ -1396,6 +1466,9 @@ __all__ = [
     "should_exempt_same_round_commentary",
     "record_spoken_commentary_anchor",
     "LeadStateSnapshot",
+    "LeadReadinessItem",
+    "LeadReadiness",
+    "CandidateLeadReadiness",
     "CommentaryHandler",
     "HandoverBuilder",
     "LeadChangedListener",

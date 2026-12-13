@@ -120,6 +120,16 @@ async def test_get_and_post_lead_state_roundtrip(api, initialized_config, fake_c
     assert body["enabled"] is True
     assert body["candidates"] == ["adventure_game"]
     assert body["ready_candidates"] == ["adventure_game"]
+    # 就绪明细透传：候选的 lead_readiness 结果随快照返回（state 三态 + 分项）
+    assert body["candidate_readiness"] == [
+        {
+            "name": "adventure_game",
+            "ready": True,
+            "state": "ready",
+            "reason": "",
+            "items": [{"label": "就绪", "ok": True}],
+        }
+    ]
     assert body["since_ms"] == fake_clock.now_ms()
 
     # 2. 手动切到自主游戏
@@ -183,6 +193,19 @@ async def test_post_lead_unready_or_refused_returns_409(api, initialized_config)
 
     coord = LeadCoordinator(mgr)
     client = await api(config_service=initialized_config, agent_manager=mgr, lead_coordinator=coord)
+
+    resp_unready = await client.get("/api/v1/agents/lead")
+    assert resp_unready.status_code == 200
+    # 未就绪候选：快照明细按 fault 呈现（BaseAgent 默认明细的通用兜底文案）
+    assert resp_unready.json()["candidate_readiness"] == [
+        {
+            "name": "adventure_game",
+            "ready": False,
+            "state": "fault",
+            "reason": "未就绪",
+            "items": [{"label": "就绪", "ok": False}],
+        }
+    ]
 
     resp_unready = await client.post("/api/v1/agents/lead", json={"target": "adventure_game"})
     assert resp_unready.status_code == 409

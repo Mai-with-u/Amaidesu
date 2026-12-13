@@ -156,6 +156,35 @@
         </template>
       </div>
 
+      <!-- 游戏 Agent 就绪预检：弹窗打开时拉一次主从快照，分项红绿灯；失败只提示不阻塞开播 -->
+      <div class="ss-group">
+        <div class="ss-group-title">游戏 Agent 就绪预检</div>
+        <div v-if="precheckError" class="ss-precheck-failed">就绪状态获取失败</div>
+        <template v-else>
+          <div v-for="cand in precheckCandidates" :key="cand.name" class="ss-precheck-row">
+            <span class="ss-precheck-name">{{ cand.name }}</span>
+            <span class="ss-precheck-chips">
+              <span
+                v-for="item in precheckItemsOf(cand)"
+                :key="item.label"
+                class="ss-check-chip"
+                :class="item.ok ? 'is-ok' : 'is-error'"
+                :title="item.ok ? `${item.label}：通过` : `${item.label}：未通过`"
+              >
+                <span class="check-dot" aria-hidden="true" />
+                <span class="check-label">{{ item.label }}</span>
+              </span>
+            </span>
+            <span v-if="precheckNoteOf(cand)" class="ss-precheck-note">{{
+              precheckNoteOf(cand)
+            }}</span>
+          </div>
+          <p v-if="!precheckCandidates.length" class="ss-section-hint">
+            当前没有支持自主领航的游戏候选 Agent
+          </p>
+        </template>
+      </div>
+
       <ObsSceneMappingDialog v-model="obsMappingVisible" @saved="onObsScenesSaved" />
 
       <div class="ss-group">
@@ -232,8 +261,9 @@
 import { computed, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import ObsSceneMappingDialog from '@/components/live/ObsSceneMappingDialog.vue';
+import { agentsApi } from '@/api';
 import { useStartStream } from '@/composables/live/useStartStream';
-import type { ObsSceneState } from '@/types';
+import type { CandidateLeadReadiness, LeadReadinessItem, ObsSceneState } from '@/types';
 
 const props = defineProps<{
   /** 弹窗显隐（v-model） */
@@ -287,6 +317,45 @@ const {
 const lastActiveHint = ref(props.activeSessionExists);
 const obsMappingVisible = ref(false);
 
+// ==================== 游戏 Agent 就绪预检 ====================
+// 弹窗打开时拉一次 GET /api/v1/agents/lead 渲染分项红绿灯；不轮询不自动刷新，
+// 拉取失败只显示一行提示，绝不阻塞开播动作（开播不依赖预检结果）。
+
+const precheckCandidates = ref<CandidateLeadReadiness[]>([]);
+const precheckError = ref(false);
+
+async function loadPrecheck(): Promise<void> {
+  precheckError.value = false;
+  precheckCandidates.value = [];
+  try {
+    const response = await agentsApi.getAgentLeadState();
+    precheckCandidates.value = response.data.candidate_readiness ?? [];
+  } catch {
+    // 预检属辅助信息：失败降级为一行提示，不打扰开播主链
+    precheckError.value = true;
+  }
+}
+
+/** 预检分项：跳过"开播"项——开播动作本身就在这个弹窗里触发，无需自查 */
+function precheckItemsOf(cand: CandidateLeadReadiness): LeadReadinessItem[] {
+  return (cand.items ?? []).filter(item => item.label !== '开播');
+}
+
+/** 候选状态附注：未开播给"开播后自动就绪"提示；故障给后端原因（空缺时回退为未通过项罗列） */
+function precheckNoteOf(cand: CandidateLeadReadiness): string {
+  if (cand.state === 'pending_live') return '未开播，开播后自动就绪接管';
+  if (cand.state === 'fault') {
+    return (
+      cand.reason ||
+      precheckItemsOf(cand)
+        .filter(i => !i.ok)
+        .map(i => `${i.label}未通过`)
+        .join('、')
+    );
+  }
+  return '';
+}
+
 function onObsScenesSaved(next: ObsSceneState): void {
   obsScenes.value = next;
 }
@@ -297,6 +366,8 @@ watch(
     if (visible) {
       lastActiveHint.value = props.activeSessionExists;
       void stream.load(props.activeSessionExists);
+      // 就绪预检只拉一次（不轮询），失败也不阻塞开播
+      void loadPrecheck();
     }
   },
 );
@@ -476,6 +547,73 @@ async function onSubmit(): Promise<void> {
   margin: 4px 0 0;
   font-size: 12px;
   color: var(--color-warning);
+}
+
+/* 就绪预检区：候选一行一名，分项红绿灯小胶囊参照 LiveObserver 的 prelive-check-chip 形态 */
+.ss-precheck-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 26px;
+}
+
+.ss-precheck-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.ss-precheck-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ss-check-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+.ss-check-chip .check-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--el-border-color);
+}
+
+.ss-check-chip.is-ok .check-dot {
+  background: var(--color-success);
+}
+
+.ss-check-chip.is-error {
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+}
+
+.ss-check-chip.is-error .check-dot {
+  background: var(--color-danger);
+}
+
+.ss-check-chip .check-label {
+  font-weight: 600;
+}
+
+.ss-precheck-note {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.ss-precheck-failed {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 
 .ss-obs-summary {

@@ -31,7 +31,11 @@ from src.agents.minecraft.maicraft import (
 )
 from src.agents.minecraft.state import MinecraftInstruction
 from src.agents.minecraft.stop_receipt import stop_goal_label
-from src.modules.agents.lead import LeadHandoverContext
+from src.modules.agents.lead import (
+    LeadHandoverContext,
+    LeadReadiness,
+    LeadReadinessItem,
+)
 
 from .agent_react import _FAULT_FATAL_MODEL, _FAULT_STUCK
 
@@ -59,12 +63,34 @@ class LeadMixin:
         return True
 
     def can_take_lead(self) -> bool:
-        """当前运行态是否具备自主领航条件：已开播、MCP 已连且工具可用、LLM 可用未熔断停摆。"""
-        if not self._live_active:
-            return False
-        if not (self._maicraft_ready() and self._has_maicraft_tools()):
-            return False
-        return self._llm_available_for_lead()
+        """当前运行态是否具备自主领航条件（单一事实源：委托 ``lead_readiness().ready``）。"""
+        return self.lead_readiness().ready
+
+    def lead_readiness(self) -> LeadReadiness:
+        """返回自主领航就绪明细：开播、游戏连接、游戏工具、LLM 四项，顺序即判定顺序。
+
+        只读内存标志位（``_live_active`` / MCP 客户端连接标志 / provider 工具名单 /
+        LLM 熔断状态），无 IO/网络调用，可安全用于高频巡检与主从快照。
+        state 三态：未开播 = pending_live（正常待命，非故障）；开播后其余项有未通过
+        = fault（reason 取第一条未通过项）；全部通过 = ready。
+        """
+        items = [
+            LeadReadinessItem(label="开播", ok=self._live_active),
+            LeadReadinessItem(label="游戏连接", ok=self._maicraft_ready()),
+            LeadReadinessItem(label="游戏工具", ok=self._has_maicraft_tools()),
+            LeadReadinessItem(label="LLM 可用", ok=self._llm_available_for_lead()),
+        ]
+        if not items[0].ok:
+            return LeadReadiness(ready=False, state="pending_live", reason="未开播，开播后可接管", items=items)
+        fault_reasons = {
+            "游戏连接": "游戏连接未建立",
+            "游戏工具": "游戏工具不可用",
+            "LLM 可用": "LLM 暂不可用",
+        }
+        for item in items[1:]:
+            if not item.ok:
+                return LeadReadiness(ready=False, state="fault", reason=fault_reasons[item.label], items=items)
+        return LeadReadiness(ready=True, state="ready", reason="", items=items)
 
     async def _verify_world_presence_for_lead(self) -> bool:
         """接管主控前确认角色已进入世界：observe 自查一次，不在世界、连接不可用或回答读不懂一律视为未就绪。
