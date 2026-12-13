@@ -1614,6 +1614,7 @@ async def test_high_risk_attacked_triggers_mouth_in_game_lead_without_waking_pla
             "被苦力怕炸到一下",
             refresh_scene=False,
             kind="attacked",
+            game="adventure",
         )
         assert agent._proactive_signals.game_pending is False
     finally:
