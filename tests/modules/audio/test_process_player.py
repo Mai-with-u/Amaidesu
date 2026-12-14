@@ -52,6 +52,16 @@ def _make_manager(sink=None, prebuffer_seconds: float = 0.5) -> ProcessAudioDevi
     )
 
 
+def _open_stream_with_spawn_retry(manager: ProcessAudioDeviceManager) -> object:
+    """并行测试负载高时 Windows spawn 启动子进程可能超过 5 秒握手超时，超时后重试一次 open。"""
+    try:
+        return manager.open_output_stream()
+    except RuntimeError as exc:
+        if "应答超时" not in str(exc):
+            raise
+        return manager.open_output_stream()
+
+
 def _wait_stats_updated(manager: ProcessAudioDeviceManager, min_played_frames: int, timeout_s: float = 5.0) -> None:
     """轮询等待子进程统计经管道回传并更新到主进程缓存。"""
     deadline = time.monotonic() + timeout_s
@@ -102,7 +112,7 @@ def test_underrun_and_finish_warnings_carry_utterance_id_and_write_cadence() -> 
     manager = _make_manager(prebuffer_seconds=0.3)
     manager.logger = MagicMock()
     try:
-        stream = manager.open_output_stream()
+        stream = _open_stream_with_spawn_retry(manager)
         assert stream is not None
         manager.start_prepared_stream(stream, utterance_id="utt_diag")
         for _ in range(2):

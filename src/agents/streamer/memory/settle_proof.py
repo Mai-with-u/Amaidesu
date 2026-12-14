@@ -682,9 +682,9 @@ def proof_for(
                 claim_single_nouns
                 and any(any(run.endswith(noun) for run in rec_cjk_runs) for noun in claim_single_nouns)
             )
-            # 单个实质汉字重合只用于极短声明（如“麦子收完”对“麦田收完了”）的词素改写；
-            # 长声明必须命中双字/字母词元、核心物词或数量物品回执，避免“拍摄”一词就放行整句多事项
-            morpheme_hit = len(claim_morphemes) <= 1 and bool(claim_morphemes & _substantive_cjk_chars(rec_cjk_runs))
+            # 允许“麦子收完”对“麦田收完了”这类共享实质汉字的近义改写；声明含标题与原话，
+            # 不能按整句实质字数量再设门限，否则会把合法短句一并拦掉；数量冲突、未确认回执与证明力检查在前面已拦住错误引用
+            morpheme_hit = bool(claim_morphemes & _substantive_cjk_chars(rec_cjk_runs))
             if not token_hit and not single_hit and not morpheme_hit and not receipt:
                 continue
         return record
