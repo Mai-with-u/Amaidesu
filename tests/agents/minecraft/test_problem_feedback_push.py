@@ -269,6 +269,13 @@ async def test_missing_feedback_logs_warning_and_writes_nothing(store: Any) -> N
 
 async def test_manual_resend_writes_another_row_and_records_do_not_interfere(store: Any) -> None:
     bus = EventBus()
+    finished: List[GameProblemFeedbackDeliveryPayload] = []
+
+    async def _capture(event_name: str, payload: GameProblemFeedbackDeliveryPayload, source: str) -> None:
+        del event_name, source
+        finished.append(payload)
+
+    bus.on(CoreEvents.GAME_PROBLEM_FEEDBACK_DELIVERY_FINISHED, _capture, GameProblemFeedbackDeliveryPayload)
     poster = FakePoster()
     service = _service(store, bus, poster)
     first_id = await _seed_feedback(store, intent="想挖到铁矿", observed="附近没有铁矿")
@@ -280,17 +287,24 @@ async def test_manual_resend_writes_another_row_and_records_do_not_interfere(sto
     await bus.wait_until_drained()
     await bus.cleanup()
 
-    # 手动重发与自动推送走同一路径：同一记录多一行，各自带自己的时刻
+    # 手动重发与自动推送走同一路径：同一记录多一行，各自带自己的回执与事件；
+    # 同一毫秒内连续投递时两行时刻可以相同，不能拿墙钟唯一性当隔离判据
     assert first_row is not None and second_row is not None and resent_row is not None
     first_rows = await store.game_problem_feedback_delivery.list_deliveries(first_id)
     second_rows = await store.game_problem_feedback_delivery.list_deliveries(second_id)
     assert len(first_rows) == 2 and len(second_rows) == 1
     assert resent_row.id != first_row.id
     assert resent_row.success is True
-
-    # 每行的时刻与它自己的结束事件同值（两记录互不影响）
-    assert second_row.created_at_ms != first_row.created_at_ms
-    assert first_rows[1].feedback_id == first_id and second_rows[0].feedback_id == second_id
+    assert [row.id for row in first_rows] == [first_row.id, resent_row.id]
+    assert [row.id for row in second_rows] == [second_row.id]
+    assert [payload.feedback_id for payload in finished] == [first_id, second_id, first_id]
+    assert [payload.timestamp_ms for payload in finished] == [
+        first_row.created_at_ms,
+        second_row.created_at_ms,
+        resent_row.created_at_ms,
+    ]
+    assert first_rows[0].feedback_id == first_id and first_rows[1].feedback_id == first_id
+    assert second_rows[0].feedback_id == second_id
 
 
 def test_build_group_message_falls_back_to_raw_kind_for_unknown_kind() -> None:
