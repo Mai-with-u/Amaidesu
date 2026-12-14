@@ -54,6 +54,7 @@ from src.agents.streamer.memory.settle import (  # noqa: E402
     SettleMaterial,
     parse_json_object,
 )
+from src.agents.streamer.memory.settlement_validation import _validate_commitments  # noqa: E402
 from src.modules.llm.payload import Response  # noqa: E402
 from src.modules.logging import configure_from_config  # noqa: E402
 from src.modules.prompts import PromptManager  # noqa: E402
@@ -652,7 +653,7 @@ def _check_expectations(record: EvalRecord, prepared: PreparedCase) -> list[str]
     """用生产校验器跑理想输出：期望的每条承诺都必须能被放行且字段一致。"""
     problems: list[str] = []
     prefix = f"{record.dataset}/{record.case_id}"
-    pending, missed = prepared.settler._validate_commitments(_ideal_rows(record), prepared.material)
+    pending, missed = _validate_commitments(_ideal_rows(record), prepared.material)
     for item in missed:
         problems.append(f"{prefix}：期望的承诺没过生产校验（{item.reason}）")
     if len(pending) != len(record.expected):
@@ -808,7 +809,7 @@ def _run_dry(args: argparse.Namespace, prompt_manager: PromptManager, selected: 
     oracle_results: list[eval_metrics.CaseResult] = []
     case_reports: list[dict[str, Any]] = []
     for prepared in prepared_cases:
-        pending, _missed = prepared.settler._validate_commitments(_ideal_rows(prepared.record), prepared.material)
+        pending, _missed = _validate_commitments(_ideal_rows(prepared.record), prepared.material)
         registered = _registered_from_pending(pending)
         result = _score_record(prepared.record, registered)
         oracle_results.append(result)
@@ -980,7 +981,7 @@ def _run_live(args: argparse.Namespace, prompt_manager: PromptManager, selected:
                     rows = []
                 if not isinstance(rows, list):
                     raise ValueError("模型输出的 commitments 不是列表")
-                pending, missed = prepared.settler._validate_commitments(rows, prepared.material)
+                pending, missed = _validate_commitments(rows, prepared.material)
                 rejections = list(missed)
                 registered = _registered_from_pending(pending)
             except Exception as exc:  # noqa: BLE001 - 单条用例失败不中断整轮评测，计入报告

@@ -27,6 +27,7 @@ import run_eval as base
 from openai import OpenAI
 from src.agents.streamer.memory.settle import parse_json_object
 from src.agents.streamer.memory.settle_candidates import validate_player_candidates
+from src.agents.streamer.memory.settlement_validation import _line_of
 from src.modules.logging import configure_from_config
 from src.modules.prompts import PromptManager
 
@@ -154,7 +155,7 @@ def _listed(item: CandidateCase, prepared: base.PreparedCase, rows: list[Any]) -
     check = validate_player_candidates(
         rows,
         players=prepared.material.players,
-        line_of=lambda raw: prepared.settler._line_of(raw, prepared.material),
+        line_of=lambda raw: _line_of(raw, prepared.material),
         decided_titles={},
         rejected_player_chats=[],
     )

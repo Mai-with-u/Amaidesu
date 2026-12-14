@@ -10,8 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[3]
-# 只有整理侧写候选（settle 把核过的候选交给存储层写进待审区）
-_WRITERS = {"settle.py", "settle_candidates.py"}
+# 只有整理侧引用候选表（settle 编排与它的校验模块把核过的候选交给存储层写进待审区）
+_WRITERS = {"settle.py", "settle_candidates.py", "settlement_validation.py"}
 # 存储层里她读记忆走的那几个仓储：档案行与快照、承诺、检索索引、记忆线索记录
 _READ_REPOS = ("archive.py", "commitments.py", "memory_index.py", "memory_cue_log.py")
 

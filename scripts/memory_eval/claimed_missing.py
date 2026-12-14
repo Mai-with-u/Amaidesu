@@ -28,6 +28,7 @@ import run_eval as base
 
 from openai import OpenAI
 from src.agents.streamer.memory.settle import parse_json_object
+from src.agents.streamer.memory.settlement_validation import _check_claimed, _validate_commitments
 from src.modules.logging import configure_from_config
 from src.modules.prompts import PromptManager
 
@@ -105,10 +106,14 @@ def load_records() -> list[ClaimRecord]:
 
 async def _outcome(prepared: base.PreparedCase, payload: dict[str, Any]) -> tuple[list[int], list[str], list[int]]:
     """模型输出过生产校验：列成候选的台词行与标题、登记成承诺的台词行。"""
-    commitments, _missed = prepared.settler._validate_commitments(
-        list(payload.get("commitments") or []), prepared.material
+    commitments, _missed = _validate_commitments(list(payload.get("commitments") or []), prepared.material)
+    check = await _check_claimed(
+        payload.get("claimed_missing"),
+        prepared.material,
+        commitments,
+        [],
+        sessions_repo=prepared.settler._sessions,
     )
-    check = await prepared.settler._check_claimed(payload.get("claimed_missing"), prepared.material, commitments, [])
     listed = [int(item.reply_chat_id) for item in check.candidates]
     titles = [item.title for item in check.candidates]
     registered = [int(item.evidence_chat_id) for item in commitments if item.evidence_chat_id is not None]

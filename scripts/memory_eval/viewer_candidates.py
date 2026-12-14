@@ -31,6 +31,7 @@ import run_eval as base
 
 from openai import OpenAI
 from src.agents.streamer.memory.settle import SessionSettler, parse_json_object
+from src.agents.streamer.memory.settlement_validation import _check_candidates, _validate_archive
 from src.modules.logging import configure_from_config
 from src.modules.prompts import PromptManager
 
@@ -224,10 +225,15 @@ async def _outcome(prepared: PreparedCandidateCase, payload: Mapping[str, Any]) 
 
     候选的 reply_chat_id 是她那行台词（回放时主键就是行号），viewer_chat_id 才是那条弹幕。"""
     archive_rows = payload.get("archive")
-    written, _missed = prepared.settler._validate_archive(
+    written, _missed = _validate_archive(
         list(archive_rows) if isinstance(archive_rows, list) else [], prepared.material
     )
-    check = await prepared.settler._check_candidates(payload.get("viewer_candidates"), prepared.material, written)
+    check = await _check_candidates(
+        payload.get("viewer_candidates"),
+        prepared.material,
+        written,
+        sessions_repo=prepared.settler._sessions,
+    )
     return CandidateOutcome(
         listed=[int(item.reply_chat_id) for item in check.candidates],
         titles=[item.title for item in check.candidates],

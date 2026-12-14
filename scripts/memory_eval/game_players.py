@@ -31,6 +31,7 @@ import run_eval as base
 
 from openai import OpenAI
 from src.agents.streamer.memory.settle import parse_json_object
+from src.agents.streamer.memory.settlement_validation import _validate_commitments
 from src.modules.logging import configure_from_config
 from src.modules.prompts import PromptManager
 from src.modules.storage.models.game_players import (
@@ -327,7 +328,7 @@ def _ref_of(item: Any) -> str:
 
 def _registered(case: PlayerCase, prepared: base.PreparedCase, rows: list[Any]) -> list[dict[str, Any]]:
     """模型输出过生产校验，换成 [{ref, player(key 或 None), viewer}]。"""
-    commitments, _missed = prepared.settler._validate_commitments(rows, prepared.material)
+    commitments, _missed = _validate_commitments(rows, prepared.material)
     return [
         {"ref": _ref_of(item), "player": case.key_of(item.target_player_id), "viewer": item.viewer_id is not None}
         for item in commitments

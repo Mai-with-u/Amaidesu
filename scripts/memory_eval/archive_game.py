@@ -40,6 +40,7 @@ from src.agents.streamer.memory.settle import (
     SettleMaterial,
     parse_json_object,
 )
+from src.agents.streamer.memory.settlement_validation import _validate_archive
 from src.modules.logging import configure_from_config
 from src.modules.prompts import PromptManager
 from src.modules.storage.models.memory import PendingArchiveLine, UnregisteredItem
@@ -340,7 +341,7 @@ def _run_dry(args: argparse.Namespace, prompt_manager: PromptManager, records: l
     for record in records:
         prepared = prepare_case(record, prompt_manager)
         problems.extend(_check_prompt(prepared, expected_system))
-        written, missed = prepared.settler._validate_archive(_ideal_rows(record), prepared.material)
+        written, missed = _validate_archive(_ideal_rows(record), prepared.material)
         problems.extend(f"{record.case_id}：期望的档案行没过生产校验（{item.reason}）" for item in missed)
         result = score_case(record, written)
         problems.extend(result.mismatches)
@@ -395,7 +396,7 @@ def _run_live(args: argparse.Namespace, prompt_manager: PromptManager, records: 
             rows = parse_json_object(raw_output).get("archive") or []
             if not isinstance(rows, list):
                 raise ValueError("模型输出的 archive 不是列表")
-            written, missed = prepared.settler._validate_archive(rows, prepared.material)
+            written, missed = _validate_archive(rows, prepared.material)
         except Exception as exc:  # noqa: BLE001 - 单条用例失败不中断整轮评测，计入报告
             error = f"{type(exc).__name__}: {exc}"
             errors.append(f"{record.case_id}: {error}")
