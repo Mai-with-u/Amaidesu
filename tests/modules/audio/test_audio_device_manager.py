@@ -212,6 +212,7 @@ class TestCallbackStreamBuffering:
         assert manager.check_playback_underrun() is False  # 同一次事件不重复告警
         manager.logger.warning.assert_called_once()
         assert "声卡播放欠载" in str(manager.logger.warning.call_args)
+        assert "utterance_id=utt_underrun" in str(manager.logger.warning.call_args)
 
         # 上游恢复送块并正常排空收尾：停流汇报最终欠载统计
         second = np.full(1600, 20, dtype=np.int16)
@@ -223,6 +224,7 @@ class TestCallbackStreamBuffering:
         assert stats is not None and stats.events == 1 and stats.frames == 800 and stats.played_frames == 3200
         manager.logger.warning.assert_called_once()
         assert "流式播放结束含欠载" in str(manager.logger.warning.call_args)
+        assert "utterance_id=utt_underrun" in str(manager.logger.warning.call_args)
 
         played = stream.played_audio()
         np.testing.assert_array_equal(played[:1600], first)

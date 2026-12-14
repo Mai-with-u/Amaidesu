@@ -465,6 +465,15 @@ class ToolAbsorbMixin:
         except Exception as exc:  # noqa: BLE001 - 挂图失败绝不打断行动循环
             self._logger.warning(f"行动步画面挂载失败（忽略，不影响本步推理）: {exc}", exc=True)
 
+    def _sync_todo_from_maigo_note(self, observation: Dict[str, Any]) -> None:
+        """把 maigo_update_note 的终态同步到带 ``#便条编号`` 的待办项。"""
+        try:
+            signal_id = int(observation.get("signal_id") or 0)
+        except (TypeError, ValueError):
+            return
+        status = str(observation.get("status") or "").strip().lower()
+        self._mc_state.sync_note_status(signal_id, status)
+
     def _note_tool_receipt(self, name: str, arguments: Dict[str, Any], observation: Dict[str, Any]) -> None:
         """把一次工具执行记进最近回执缓冲（问题反馈证据用）；缓冲有界，超出挤掉最旧的。"""
         self._recent_tool_receipts.append(
@@ -531,6 +540,9 @@ class ToolAbsorbMixin:
         """从 observe / execute / goal 的回复里同步坐标基线与目标运行：没结束的开始跟踪，状态变化记下，结束的收起。"""
         if observation.get("ok") is not True:
             return
+        # 副屏便条结单/暂缓/撤回后，同步把待办里带同一编号的事项标完成或移出，避免便条已结而待办仍挂着
+        if name in ("maigo_update_note", "maigo:update_note"):
+            self._sync_todo_from_maigo_note(observation)
         data = observation.get("data") if isinstance(observation.get("data"), dict) else {}
         if name == OBSERVE and arguments.get("what") == "self":
             self._mining_facts.absorb_self(self._mining_world_key(data), data)

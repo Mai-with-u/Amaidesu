@@ -229,6 +229,27 @@ def test_goal_failure_line_empty_for_done_and_cancelled() -> None:
     assert goal_failure_line(cancelled) == ""
 
 
+def test_goal_failure_line_flags_done_without_confirmed_output() -> None:
+    """状态为 done 但回执只有 0 产出/产量未知/仅放置启动时，不能当成功，发中性未确认事实给主播。"""
+    unconfirmed = _run(
+        state="done",
+        purpose="让灌注机出钢粉",
+        result={
+            "status": "done",
+            "summary": "冶金灌注机出口观察到新增 0 / 10 件 mekanism:dust_steel，收进背包 0 件，实际产量未知",
+        },
+    )
+    line = goal_failure_line(unconfirmed)
+    assert "只完成动作/未确认产出" in line and "让灌注机出钢粉" in line and "新增 0 / 10" in line
+
+    setup_only = _run(
+        state="done",
+        purpose="用灌注机灌钢粉",
+        result={"status": "done", "summary": "已把料放进冶金灌注机并启动（不等待出货，稍后自行来取）"},
+    )
+    assert "未确认产出" in goal_failure_line(setup_only)
+
+
 def test_pause_notice_prefers_mod_reason_and_ignores_stale_urgent() -> None:
     run = _run(state="paused", doing="目标 maicraft:build 已暂停（第 2 步）")
     fresh = pause_notice(run, False, ("已撤离", 100.0), 110.0)

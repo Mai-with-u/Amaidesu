@@ -21,6 +21,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Deque, Dict, List, Mapping, Optional, Tuple
 
+from src.modules.storage.task_summary import result_unconfirmed
 from src.modules.tools.tasks import TASK_CANCELLED, TASK_SUCCEEDED
 
 from .planner_context import age_text
@@ -183,7 +184,8 @@ def goal_results_from_ledger(
         if result_status == "partial":
             outcome = "做了一半"
         elif status == TASK_SUCCEEDED:
-            outcome = "成了"
+            # 任务状态成功不等于产出成功：零产出、部分拿到、产量未知或仅放置启动的回执只能算动作完成
+            outcome = "只完成动作/未确认产出" if result_unconfirmed(summary) else "成了"
         elif status == TASK_CANCELLED:
             outcome = "取消了"
         else:

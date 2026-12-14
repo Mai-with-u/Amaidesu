@@ -22,7 +22,7 @@ from datetime import datetime
 from typing import Any, List, Optional, Sequence, Set, Tuple
 
 from src.modules.storage.repos.events import TASK_SUCCEEDED_EVENT
-from src.modules.storage.task_summary import counted_receipt, split_task_summary
+from src.modules.storage.task_summary import counted_receipt, result_unconfirmed, split_task_summary
 
 __all__ = [
     "PROOF_GAME_EVENT_TYPES",
@@ -57,6 +57,12 @@ _DONE_CLAIM = re.compile(
     r"|(?:挖|拿|找|采|收集|买|换|抓|钓|捡|弄|改|设|移)到"
     r"|(?:装|安|点|种|盖|铺|围|挂|插)上了"
     r"|种下|立起来|烤干|搞定|完成|到手|落成|竣工|做成|完工|出货"
+    r"|修复|修通|通电|通水|接通|连通|通网|建成|搭起|建起|装起|立起|铺起"
+    r"|拍好|拍完|拍下|拍到|拍摄|发布|送到|送达|送进|送去|发群|发到群|发进群|发去群|发完"
+    r"|出炉|出钢|出粉|产出|炼出|烧出|压出|制出"
+    r"|补齐|补满|装满|填满|放满|摆满|全齐|到齐|齐了|拆净|拆光|清空|归位|就位|到位|搬去|搬进|搬到"
+    r"|还清|付清|交清|还完"
+    r"|(?:炼|烧|做|造|挖|采|砍|种|收|搬|建|搭|修|装|放|烤|煮|钓|抓|拿|取|存)了?(?:[0-9一二三四五六七八九十两]+)[个件块份条把只根张座]"
 )
 _NEGATION_CHARS = ("没", "未", "不", "别")
 _CLAUSE_BREAKS = "，。！？；,.!?;:：\n"
@@ -71,7 +77,28 @@ _NON_DONE_PREFIXES: Tuple[str, ...] = (
     "等会儿",
     "待会儿",
     "听说",
+    "后再",
+    "回头",
+    "下次",
+    "明天",
+    "之后再",
+    "还要",
+    "需要",
+    "再炼",
+    "再做",
+    "再拍",
+    "再去",
+    "再试",
+    "再补",
+    "再修",
+    "再查",
+    "再看",
+    "再收",
+    "再挖",
+    "再建",
+    "再搭",
 )
+# 部分完成、产量为 0 或结果未知的记录不能证明完成说法（判据见 task_summary.result_unconfirmed，直播侧共用）
 # 连续同文单步完成记录合并窗口（毫秒）：3 分钟内连续多次相同完成摘要折叠为一条“共 N 次”
 _CONSECUTIVE_DEDUP_WINDOW_MS = 3 * 60 * 1000
 # 兜底语义核对清洗前剥离的宽泛地标、修饰前缀、通用动作与记录模板短语（按长短降序编译，避免靠宽泛前缀穿透匹配）
@@ -419,6 +446,8 @@ def game_records(events: Sequence[Any], delegations: Sequence[Any]) -> List[Game
                 message = _STEP_PLAN.sub(r"\1，", message)
         if kind is None or not message or any(word in message for word in _FAILED_WORDS):
             continue
+        # 只做了一半、部分拿到或产量为 0 的回执不是完成证据；保留原文并明确标注，供模型识别失败与矛盾
+        proven = not result_unconfirmed(message)
         at_ms = int(getattr(event, "timestamp_ms", 0) or 0)
         staged.append(
             _Staged(
@@ -426,7 +455,7 @@ def game_records(events: Sequence[Any], delegations: Sequence[Any]) -> List[Game
                 str(getattr(event, "game", "") or ""),
                 kind,
                 message,
-                True,
+                proven,
                 purpose=purpose,
                 save_id=str(getattr(event, "save_id", "") or ""),
             )
@@ -435,20 +464,26 @@ def game_records(events: Sequence[Any], delegations: Sequence[Any]) -> List[Game
     staged = _dedupe_consecutive_completions(staged)
     if len(staged) > _FOLD_AFTER:
         staged = _fold_steps(staged)
-    return [
-        GameRecord(
-            number=index,
-            game=item.game,
-            at_ms=item.at_ms,
-            kind=item.kind,
-            text=item.text if item.until_ms else _clip(item.text, _RECORD_TEXT_CHARS),
-            proves=item.proves,
-            until_ms=item.until_ms,
-            purpose=item.purpose,
-            save_id=item.save_id,
+    records: List[GameRecord] = []
+    for index, item in enumerate(staged, start=1):
+        text = item.text if item.until_ms else _clip(item.text, _RECORD_TEXT_CHARS)
+        # 截断后也要保留“不能作证”标记，避免模型把部分完成或零产出回执当成完成依据
+        if not item.proves and "不能作证" not in text:
+            text = f"{text}（不能作证）"
+        records.append(
+            GameRecord(
+                number=index,
+                game=item.game,
+                at_ms=item.at_ms,
+                kind=item.kind,
+                text=text,
+                proves=item.proves,
+                until_ms=item.until_ms,
+                purpose=item.purpose,
+                save_id=item.save_id,
+            )
         )
-        for index, item in enumerate(staged, start=1)
-    ]
+    return records
 
 
 @dataclass(frozen=True)
@@ -647,7 +682,9 @@ def proof_for(
                 claim_single_nouns
                 and any(any(run.endswith(noun) for run in rec_cjk_runs) for noun in claim_single_nouns)
             )
-            morpheme_hit = bool(claim_morphemes and (_substantive_cjk_chars(rec_cjk_runs) & claim_morphemes))
+            # 单个实质汉字重合只用于极短声明（如“麦子收完”对“麦田收完了”）的词素改写；
+            # 长声明必须命中双字/字母词元、核心物词或数量物品回执，避免“拍摄”一词就放行整句多事项
+            morpheme_hit = len(claim_morphemes) <= 1 and bool(claim_morphemes & _substantive_cjk_chars(rec_cjk_runs))
             if not token_hit and not single_hit and not morpheme_hit and not receipt:
                 continue
         return record

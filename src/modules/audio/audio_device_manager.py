@@ -630,7 +630,10 @@ class AudioDeviceManager:
                 return False
             self._stall_alerted = True
 
-        self.logger.warning(f"播放中断流：正在播放但已 {idle_sec:.1f}s 未收到新音频块（TTS 上游供给中断）")
+        self.logger.warning(
+            f"播放中断流：utterance_id={session.utterance_id or '-'}，"
+            f"正在播放但已 {idle_sec:.1f}s 未收到新音频块（TTS 上游供给中断）"
+        )
         return True
 
     def check_playback_underrun(self) -> bool:

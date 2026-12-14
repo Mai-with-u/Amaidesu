@@ -448,8 +448,9 @@ def format_suggestion_message(
         lines: List[str] = [
             (
                 "[群里刚答应的事]（你刚才在副屏 QQ 群亲口答应的事项；不强杀手上危险动作，"
-                "腾出手后尽快安排办好；开始去办、办完或暂时办不了时调用 maigo_update_note 回报结果，"
-                "有需要可顺口用 framework_commentary 跟直播间提一句）"
+                "腾出手后尽快安排办好；开始去办、全部要求都确认办完或暂时办不了时调用 maigo_update_note 回报结果，"
+                "只完成一部分不要填 done；对方在游戏里撤回或叫停时用 deferred 写明取消，"
+                "待办里保留便条编号 #N 以便按编号同步；有需要可顺口用 framework_commentary 跟直播间提一句）"
             ),
             f"事项内容：{text}",
         ]

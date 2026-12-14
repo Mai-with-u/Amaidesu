@@ -135,6 +135,35 @@ async def test_body_events_append_with_own_label_and_only_death_wakes(live_agent
     assert "遭遇·minecraft·died" in agent._scope.drain_window().events[0]
 
 
+async def test_only_combat_reflex_marks_danger_window(live_agent) -> None:
+    """睡觉等生存调度仍入账，但不写进进房欢迎的危急状态；自卫反射才进入 30 秒危急窗。"""
+    agent, bus = live_agent
+    await bus.emit(
+        CoreEvents.GAME_BODY_REFLEX_STARTED,
+        _body("reflex_started", "睡觉", reflex_in_danger=False),
+        source="maicraft_attention",
+    )
+    await _wait_until(lambda: len(agent._game_ledger._pending) == 1)
+    assert agent._last_body_danger_ms == 0
+
+    await bus.emit(
+        CoreEvents.GAME_BODY_REFLEX_STARTED,
+        _body("reflex_started", "自卫", reflex_in_danger=True),
+        source="maicraft_attention",
+    )
+    await _wait_until(lambda: len(agent._game_ledger._pending) == 2)
+    assert agent._last_body_danger_ms == 1_000
+    assert agent._last_body_danger_reason == "reflex"
+
+    await bus.emit(
+        CoreEvents.GAME_BODY_REFLEX_FINISHED,
+        _body("reflex_finished", "紧急反应结束", resolved=True, reflex_in_danger=False),
+        source="maicraft_attention",
+    )
+    await _wait_until(lambda: len(agent._game_ledger._pending) == 3)
+    assert agent._last_body_danger_ms == 1_000
+
+
 async def test_identical_lines_within_fold_window_merge_with_count(live_agent) -> None:
     """同摘要 90 秒窗内连发的相同条目入账时合并为一条带计数说明的行。"""
     agent, bus = live_agent

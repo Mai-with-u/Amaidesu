@@ -150,6 +150,34 @@ async def test_reply_to_player_replaces_the_no_target_line() -> None:
     assert f"{clipped}\n{chat.line}\n" in section and "别说成来路不明" in section
 
 
+async def test_own_first_person_is_anchored_while_talking_about_a_game_player() -> None:
+    """第 95 场回归：要点写“我房子旁边”、对象是玩家 ChangingSelf 时，输入必须把“我”锚定为主播、并保留玩家原话。"""
+    replyer, prompt = _replyer()
+    original = "你的烧烤摊可以搬到你房子旁边，不要在机器区域占空间"
+    note = PlayerNote(
+        who="ChangingSelf",
+        said=True,
+        line=f"[20:45 minecraft 游戏公屏] 玩家 ChangingSelf：{original}",
+    )
+    plan = DecisionPlan(
+        should_reply=True,
+        topic_summary="ChangingSelf建议把烧烤摊搬到我房子旁边，不要占机器区",
+        reply_guidance="自然回应玩家建议",
+    )
+
+    await replyer.generate(
+        plan, [], game_chat=[f"[minecraft] 玩家 ChangingSelf：{original}"], game_people=[note], reply_to="ChangingSelf"
+    )
+    turn = _turn_kwargs(prompt)
+    assert "人称: 发言要点里的「我/我的」指你自己，保持第一人称" in turn["plan"]
+    assert original in turn["game_people_section"]
+
+    await replyer.generate(plan, [], reply_to="ChangingSelf", commentary=True)
+    commentary_turn = _turn_kwargs(prompt)
+    assert "要点里的「我/我的」指主播本人，保持第一人称" in commentary_turn["game_turn_rules"]
+    assert "面向直播间观众用第三人称指代游戏内同伴本人" in commentary_turn["game_turn_rules"]
+
+
 async def test_people_section_keeps_the_latest_three_and_moves_fresh_chat_out_of_game_chat() -> None:
     """玩家条目只留最近 3 条：本回合刚在游戏公屏说的那句全文照给，游戏聊天一段不再重复（整段挪走时写"见下一段"，
     不写"无"）；更早的长游戏公屏话截到名字之后 18 个字。"""

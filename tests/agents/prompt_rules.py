@@ -471,7 +471,18 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         required=(
             "保留要点里的否定、豁免与比较方向",
             "保持要点里的进行态与打算态",
-            "面向直播间观众用第三人称转述游戏内同伴的情况",
+            "面向直播间观众用第三人称指代游戏内同伴本人",
+        ),
+    ),
+    PromptRule(
+        rule_id="replyer-first-person-anchor",
+        incident="场次 95 P2-2 事故：要点里的“我房子旁边”被润色成“他房子旁边”，主播第一人称被同伴第三人称规则带走",
+        summary="发言要点里的我/我的始终指主播本人，保持第一人称；同伴第三人称只用于指同伴，引述原话保留各自主语。",
+        prompt="template:amaidesu_replyer",
+        required=(
+            "发言要点里的「我/我的」始终指你自己",
+            "转述同伴原话时保留各自主语",
+            "同伴第三人称只用于指同伴本人",
         ),
     ),
     PromptRule(
@@ -602,6 +613,17 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         summary="看到 world_social_rules 时遵守其中的共享设施惯例、同伴关系与领地边界。",
         prompt="template:amaidesu_minecraft_agent",
         required=("共享设施惯例", "同伴关系", "领地边界"),
+    ),
+    PromptRule(
+        rule_id="game-commentary-grounded-in-receipts",
+        incident="场次 95 P1-2 事故：机器目标失败/零产出时，实况解说和收尾仍说修好、通了、出料",
+        summary="解说和收尾只引用已收到的观察/终态/世界回执，partial/failed/零产出/只放置启动不说修好出料，机器失败先做最小状态读取。",
+        prompt="template:amaidesu_minecraft_agent",
+        required=(
+            "解说和收尾只引用已收到的回执",
+            "产量为 0 或未知、或只完成放置/启动时，不说修好、通了、出料",
+            "机器目标失败后先做一次最小状态读取",
+        ),
     ),
     PromptRule(
         rule_id="game-no-piling-up-clause",

@@ -56,6 +56,13 @@ _MINUTE = 60_000
         ("听说 Alex 把刷铁机修好了", False),
         ("明天去挖铁", False),
         ("今天好累", False),
+        ("修复热力发电机燃料链路，灌注机通电出钢粉", True),
+        ("四个钢锭出炉啦，手上凑够八个了！", True),
+        ("拍好鸟居正面照和营地全景发群里", True),
+        ("还没修复发电机", False),
+        ("明天再炼四块钢锭", False),
+        ("回头再发群里", False),
+        ("刚打算拍好照片", False),
     ],
 )
 def test_done_claims_are_spotted_but_not_when_negated(text: str, claimed: bool) -> None:
@@ -126,6 +133,70 @@ def test_proof_only_uses_observed_result(message: str, claim: str, accepted: boo
     records = game_records([_event("task_succeeded", message, 1_000)], [])
     assert (proof_for(1, records, game="minecraft", at_ms=1_001, claim_text=claim) is not None) == accepted
     assert (infer_proof_for_claim(claim, records, game="minecraft", at_ms=1_001) is not None) == accepted
+
+
+def test_partial_and_zero_receipts_cannot_prove_and_block_inference() -> None:
+    """只做了一半、部分拿到、产量为 0 和实际产量未知的回执不是完成证据，也不能被兜底核验选中。"""
+    records = game_records(
+        [
+            _event(
+                "task_succeeded",
+                "用灌注机把富集铁灌成钢粉：冶金灌注机出口观察到新增 0 / 10 件 mekanism:dust_steel，"
+                "收进背包 0 件，实际产量未知，可能已被转运",
+                2 * _MINUTE,
+            ),
+            _event(
+                "milestone",
+                "看钢粉是不是已经进了 ME 网络只做了一半：部分拿到；经 ae2 拿到 4 个mekanism:dust_steel，"
+                "身上现在有 4 个，还差 6 个mekanism:dust_steel",
+                3 * _MINUTE,
+            ),
+            _event(
+                "task_succeeded",
+                "用灌注机把富集铁灌成钢粉：已把料放进冶金灌注机并启动（不等待出货，已跳过本次收货，稍后自行来取）",
+                4 * _MINUTE,
+            ),
+        ],
+        [],
+    )
+
+    assert [record.proves for record in records] == [False, False, False]
+    assert all("不能作证" in record.text for record in records)
+    assert infer_proof_for_claim("灌注机通电出钢粉", records, game="minecraft", at_ms=4 * _MINUTE) is None
+
+
+def test_s95_false_completion_claims_are_not_proven_by_actual_receipts() -> None:
+    """第 95 场三条误记：钢锭数量、产线通电出粉、照片并发群，都不能由已有真实回执撑住。"""
+    records = game_records(
+        [
+            _event(
+                "task_succeeded",
+                "把 4 个钢粉烧成钢锭：拿到了：这次经 smelt 拿到 4 个mekanism:ingot_steel，身上现在有 8 个",
+                2 * _MINUTE,
+            ),
+            _event(
+                "milestone",
+                "冶金灌注机出口观察到新增 0 / 10 件 mekanism:dust_steel，收进背包 0 件，实际产量未知",
+                3 * _MINUTE,
+            ),
+            _event(
+                "task_succeeded",
+                "拍红鸟居正面：已拍摄干净截图（目标：-361, 67, 60），视角 first_person，入画：whole，"
+                "保存至 photo-20261213-212626-738.jpg",
+                4 * _MINUTE,
+            ),
+        ],
+        [],
+    )
+    at_ms = 5 * _MINUTE
+    smelt_claim = "Minecraft：钢粉产线修复后再炼四块钢锭，共八个 四个钢锭出炉啦，手上凑够八个了！"
+    line_claim = "Minecraft：修复热力发电机燃料链路，灌注机通电出钢粉 通了通了！灌注机攒了十个富集铁，电是真送到了。"
+    photo_claim = "Minecraft：拍好鸟居正面照和营地全景发群里 憧憬少要的那张鸟居正面照，拍好发群里了！"
+    for claim in (smelt_claim, line_claim, photo_claim):
+        assert is_done_claim(claim)
+        assert infer_proof_for_claim(claim, records, game="minecraft", at_ms=at_ms) is None
+    assert proof_for("记录#1", records, game="minecraft", at_ms=at_ms, claim_text=smelt_claim) is None
+    assert proof_for("记录#3", records, game="minecraft", at_ms=at_ms, claim_text=photo_claim) is None
 
 
 def test_proof_must_exist_prove_match_the_game_and_not_come_later() -> None:

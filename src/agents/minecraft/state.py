@@ -206,6 +206,27 @@ class MinecraftAgentState:
             self.todos = []
             self.dirty = True
 
+    def sync_note_status(self, signal_id: int, status: str) -> bool:
+        """把副屏便条终态同步到带 ``#编号`` 的待办：done 标完成，deferred 移出待办。
+
+        Returns:
+            是否匹配并改动了待办项。
+        """
+        if signal_id <= 0 or status not in ("done", "deferred"):
+            return False
+        marker = f"#{signal_id}"
+        matched = [todo for todo in self.todos if marker in todo.content]
+        if not matched:
+            return False
+        if status == "done":
+            for todo in matched:
+                todo.status = "done"
+        else:
+            # 暂缓或对方撤回：移出未完成清单，避免已叫停的事继续占着待办
+            self.todos = [todo for todo in self.todos if marker not in todo.content]
+        self.dirty = True
+        return True
+
     def todo_doc(self) -> Dict[str, Any]:
         """导出待办文档（minecraft_todo read）。"""
         return {"todos": [{"content": t.content, "status": t.status} for t in self.todos]}

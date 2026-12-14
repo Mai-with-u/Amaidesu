@@ -134,6 +134,11 @@ _LEAD_ONLY_SOURCES = frozenset({"stalled"})
 #: 什么都对不上时的说法：上游加了新事件种类、又没有原话
 _FALLBACK = "游戏里有了新动静"
 
+#: 只有战斗/自卫类的本能接管才是“此刻有危险”；睡觉、吃饭、退回安全处等生存调度不算
+_DANGER_REFLEX_RE = re.compile(
+    r"自卫|被威胁|威胁|被怪盯上|追兵|追杀|敌对|战斗|迎战|反击|还击|打过来|遭攻击|被攻击|袭击"
+)
+
 # ---------------------------------------------------------------------------
 # 白话化：把 Mod 写给游戏 Agent 的那句话改成观众听得懂的说法
 # ---------------------------------------------------------------------------
@@ -373,6 +378,11 @@ def classify(source_event_type: str) -> Optional[str]:
     return _SOURCE_KINDS.get(source, "unknown")
 
 
+def is_dangerous_reflex(message: str) -> bool:
+    """判断一条临时生存任务的原话是否属于战斗/自卫类即时危险；睡觉、吃饭等不算。"""
+    return bool(_DANGER_REFLEX_RE.search(str(message or "")))
+
+
 def without_coordinates(text: str) -> str:
     """去掉括号里的坐标与观察编号，并删掉裸写坐标的分句（"被威胁，插入自卫：打点在 3, 64, 9" → "被威胁，插入自卫"）。"""
     plain = disambiguate_mob_names(_PARENTHESIZED_COORDINATES.sub("", _OBSERVATION_IDS.sub("", str(text or ""))))
@@ -491,6 +501,7 @@ __all__ = [
     "biome_name",
     "classify",
     "disambiguate_mob_names",
+    "is_dangerous_reflex",
     "item_name",
     "items_tossed_line",
     "plain_detail",

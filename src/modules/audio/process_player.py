@@ -110,6 +110,10 @@ class ProcessAudioDeviceManager:
         self._eos_sent = False
         self._last_stats = UnderrunStats(sample_rate=sample_rate)
         self._last_driver_statuses: List[str] = []
+        self._session_utterance_id = ""
+        self._session_write_count = 0
+        self._session_last_write_at: Optional[float] = None
+        self._session_max_write_gap_ms = 0.0
         self._session_finished = threading.Event()
         self._cached_buffered_frames = 0
         self._cached_buffered_at: float = 0.0
@@ -238,10 +242,18 @@ class ProcessAudioDeviceManager:
                 self._eos_sent = False
                 self._playback_session_active = False
         if stats.events > 0 or driver_statuses:
+            with self._state_lock:
+                utterance_id = self._session_utterance_id
+                write_count = self._session_write_count
+                max_write_gap_ms = self._session_max_write_gap_ms
             status_suffix = f", driver_statuses={driver_statuses}" if driver_statuses else ""
+            driver_underflows = sum(1 for status in driver_statuses if "underflow" in status.lower())
             self.logger.warning(
-                f"流式播放结束含欠载/驱动告警: events={stats.events}, 补零静音={stats.duration_ms}ms, "
-                f"最长单次={stats.max_contiguous_ms}ms, 已播={stats.played_ms}ms{status_suffix}"
+                f"流式播放结束含欠载/驱动告警: utterance_id={utterance_id or '-'}, "
+                f"events={stats.events}, 补零静音={stats.duration_ms}ms, "
+                f"最长单次={stats.max_contiguous_ms}ms, 已播={stats.played_ms}ms, "
+                f"写入块={write_count}, 最大块间隔={max_write_gap_ms:.0f}ms, "
+                f"驱动下溢={driver_underflows}{status_suffix}"
             )
         elif aborted:
             self.logger.debug("流式播放已被取消（子进程丢弃未播缓冲）")
@@ -467,6 +479,10 @@ class ProcessAudioDeviceManager:
             self._eos_sent = False
             self._last_stats = UnderrunStats(sample_rate=self.sample_rate)
             self._underrun_reported_events = 0
+            self._session_utterance_id = str(utterance_id or "")
+            self._session_write_count = 0
+            self._session_last_write_at = None
+            self._session_max_write_gap_ms = 0.0
             self._cached_buffered_frames = 0
             self._cached_buffered_at = self._now()
             self._stall_alerted = False
@@ -495,6 +511,12 @@ class ProcessAudioDeviceManager:
         with self._state_lock:
             self._last_block_monotonic = now
             self._stall_alerted = False
+            # 记录本句喂流节拍，欠载/结束告警里带出块间隔，便于区分主循环卡顿与服务端分段间隔
+            if self._session_last_write_at is not None:
+                gap_ms = max(0.0, (now - self._session_last_write_at) * 1000.0)
+                self._session_max_write_gap_ms = max(self._session_max_write_gap_ms, gap_ms)
+            self._session_last_write_at = now
+            self._session_write_count += 1
         self.check_playback_underrun()
 
     def stop_stream(self, discard_pending: bool = False) -> None:
@@ -683,7 +705,11 @@ class ProcessAudioDeviceManager:
             if self._stall_alerted or not self._playback_session_active:
                 return False
             self._stall_alerted = True
-        self.logger.warning(f"播放中断流：正在播放但已 {idle_sec:.1f}s 未收到新音频块（TTS 上游供给中断）")
+            utterance_id = self._session_utterance_id
+        self.logger.warning(
+            f"播放中断流：utterance_id={utterance_id or '-'}，"
+            f"正在播放但已 {idle_sec:.1f}s 未收到新音频块（TTS 上游供给中断）"
+        )
         return True
 
     def check_playback_underrun(self) -> bool:
@@ -695,8 +721,10 @@ class ProcessAudioDeviceManager:
             if stats.events <= self._underrun_reported_events:
                 return False
             self._underrun_reported_events = stats.events
+            utterance_id = self._session_utterance_id
         self.logger.warning(
-            f"声卡播放欠载（播放子进程侧）：累计 {stats.events} 次（已补静音 {stats.duration_ms}ms，等待上游补块）"
+            f"声卡播放欠载（播放子进程侧）：utterance_id={utterance_id or '-'}，"
+            f"累计 {stats.events} 次（已补静音 {stats.duration_ms}ms，等待上游补块）"
         )
         return True
 

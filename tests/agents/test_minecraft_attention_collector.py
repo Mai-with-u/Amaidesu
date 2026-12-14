@@ -22,7 +22,13 @@ import pytest
 from pydantic import ValidationError
 
 from src.agents.minecraft.attention_collector import MaicraftAttentionCollector
-from src.agents.minecraft.attention_matrix import KIND_TO_EVENT, classify, summarize, without_coordinates
+from src.agents.minecraft.attention_matrix import (
+    KIND_TO_EVENT,
+    classify,
+    is_dangerous_reflex,
+    summarize,
+    without_coordinates,
+)
 from src.agents.minecraft.chosen_death import CHOSEN_DEATH_LINE
 from src.modules.agents.companions import build_companion_collectors, owner_of
 from src.modules.collectors.base import BaseCollector, CollectorState
@@ -243,8 +249,25 @@ def test_body_payload_requires_game_and_kind() -> None:
     """游戏标识由发布方给定（框架不假定是哪款游戏），缺 game 直接报错。"""
     payload = BodyEventPayload(game="minecraft", kind="reflex_started", summary="先放下手上的事")
     assert payload.game == "minecraft" and payload.timestamp_ms > 0
+    assert payload.reflex_in_danger is False
     with pytest.raises(ValidationError):
         BodyEventPayload(kind="reflex_started", summary="先放下手上的事")
+
+
+@pytest.mark.parametrize(
+    ("message", "dangerous"),
+    [
+        ("被威胁，插入自卫：打点在 3, 64, -9", True),
+        ("自卫：有僵尸打过来", True),
+        ("生存需求「自卫」插进临时任务，自卫，ENGAGE", True),
+        ("生存需求「夜晚」插进临时任务，睡觉，CHOOSE_BED", False),
+        ("刚重生，回死的地方捡东西（还有 285 秒就消失）", False),
+        ("生存需求「饥饿」插进临时任务，吃饭，EAT", False),
+        ("退离边沿，退回安全处", False),
+    ],
+)
+def test_only_combat_reflex_is_marked_dangerous(message: str, dangerous: bool) -> None:
+    assert is_dangerous_reflex(message) is dangerous
 
 
 # 增量读取与转发
@@ -293,6 +316,7 @@ async def test_incremental_read_forwards_only_body_encounters() -> None:
     started, need = bus.events[0][1], bus.events[1][1]
     assert started.kind == "reflex_started" and started.source_event_type == "temporary_task_started"
     assert started.summary == "先放下手上的事：被怪盯上了，先自卫" and started.resolved is False
+    assert started.reflex_in_danger is True
     assert need.summary == "有件事没办成：饿了但没吃上，身上没有食物，先回去继续干活"
     # 坐标与游标这类遥测不入事件（比对时去掉随机 id，免得 uuid 里碰巧出现 "-9"）
     dumped = json.dumps([payload.model_dump(exclude={"id"}) for _, payload in bus.events], ensure_ascii=False)
@@ -300,6 +324,21 @@ async def test_incremental_read_forwards_only_body_encounters() -> None:
     second = client.read_calls[-1]["arguments"]
     assert second == {"stream_id": "stream-A", "after_cursor": 5, "wait_ms": 25_000}
     assert collector.stream_position == ("stream-A", 8)
+
+
+async def test_sleep_reflex_is_still_forwarded_but_not_marked_dangerous() -> None:
+    """睡觉等生存调度仍作为身体遭遇转发，但不会写入进房欢迎的危急状态。"""
+    collector, client, bus = await make_primed_collector(MaicraftAttentionCollector)
+    await _advance_cursor(collector, client, 5)
+    client.pages.append(
+        _page([_event(6, "temporary_task_started", "生存需求「夜晚」插进临时任务，睡觉，CHOOSE_BED")], cursor=6)
+    )
+
+    await collector.drain_once()
+
+    assert [name for name, _ in bus.events] == [CoreEvents.GAME_BODY_REFLEX_STARTED]
+    sleeping = bus.events[0][1]
+    assert sleeping.kind == "reflex_started" and sleeping.reflex_in_danger is False
 
 
 async def test_hurt_carries_the_attacker_through_to_the_payload() -> None:

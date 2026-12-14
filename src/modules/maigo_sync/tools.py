@@ -28,7 +28,9 @@ MAIGO_PROVIDER_NAME = "maigo"
 _MAIGO_GUIDE = (
     "你此刻在主屏直播/玩游戏，同时副屏挂着 QQ 群，两边是同一个人。\n"
     "- 收到「[群里刚答应的事 #N]」提醒时，不必打断手上危险动作，腾出手尽快顺手办好；"
-    "开始去办、办完或暂时办不了时调用 maigo_update_note 更新状态（填 done 或 deferred 会自动把结果回传给原群，必要时可附带 photo_id 一起发图交差）；\n"
+    "开始去办、办完或暂时办不了时调用 maigo_update_note 更新状态（填 done 或 deferred 会自动把结果回传给原群，必要时可附带 photo_id 一起发图交差）；"
+    "便条要求先全部确认完成才填 done，只完成一部分时保持 accepted 或先用 maigo_post_to_group 汇报进展，别拿一张图直接结单；"
+    "同伴/群友在游戏里或群里明确撤回、叫停这件事时填 deferred 并写明已按对方要求取消，待办里保留便条编号 #N 以便同步；\n"
     "- 收到「[群友提到的想法]」提醒时，属于远低于 SC 与「群里刚答应的事」的轻量点子，完全不必打断主线，也无需汇报结单，顺手觉得有趣再采纳；\n"
     "- 游戏里遇到自己觉得有趣、想拿给群友看或聊的事时，可先用 maicraft:photograph 拍一张干净无标注截图，"
     "看清画面构图满意后再带着返回的 photo_id 调用 maigo_post_to_group 发到群里（群里会先发图再紧跟配文）；\n"
@@ -42,8 +44,11 @@ _UPDATE_NOTE_SPEC = ToolSpec(
     name="update_note",
     description=(
         "更新你在副屏 QQ 群刚答应要办的实时事项进度（填 signal_id、status 与 result，可选附带 photo_id 发图交差）。"
-        "status 取值：accepted（准备去办/正在办）、done（已经办完）、deferred（眼下办不了先延后）。"
+        "status 取值：accepted（准备去办/正在进行）、done（便条里的全部要求都已确认办完）、"
+        "deferred（眼下办不了/暂缓，或对方已撤回叫停——在 result 里写明已按对方要求取消）。"
         "填 done 或 deferred 后会自动顺手把结果（及附带的游戏截图）同步回原群告诉对方。"
+        "只完成便条的一部分要求时不要填 done，保持 accepted 或用 maigo_post_to_group 汇报进展；"
+        "待办里记这件事时保留便条编号 #N，便于按编号同步。"
     ),
     parameters_schema={
         "type": "object",
@@ -55,7 +60,7 @@ _UPDATE_NOTE_SPEC = ToolSpec(
             "status": {
                 "type": "string",
                 "enum": ["accepted", "done", "deferred"],
-                "description": "当前处置状态：accepted=正在去办，done=已办完，deferred=眼下办不了/暂缓",
+                "description": "当前处置状态：accepted=正在去办，done=全部要求已确认办完，deferred=暂缓/办不了/对方已撤回叫停（result 写明取消）",
             },
             "result": {
                 "type": "string",

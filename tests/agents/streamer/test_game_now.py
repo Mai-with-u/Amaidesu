@@ -369,6 +369,21 @@ async def test_agent_records_provider_goal_outcomes_across_delegations() -> None
         snapshot={"purpose": "前往树场", "result_status": "failed"},
         summary="走不到目标 (-350, 64, 58)",
     )
+    ledger.register(
+        task_id="maicraft-goal-13",
+        provider="maicraft",
+        tool="maicraft_execute",
+        initiator="minecraft",
+        executor="maicraft",
+        source="provider",
+        snapshot={"purpose": "让灌注机出钢粉"},
+    )
+    ledger.update(
+        "maicraft-goal-13",
+        "succeeded",
+        snapshot={"purpose": "让灌注机出钢粉", "result_status": "done"},
+        summary="冶金灌注机出口观察到新增 0 / 10 件 mekanism:dust_steel，实际产量未知，可能已被转运",
+    )
 
     agent = make_streamer_agent(task_ledger=ledger, round_executor=FakeRoundExecutor({"speech": "好"}))
     t0 = now_ms()
@@ -377,6 +392,7 @@ async def test_agent_records_provider_goal_outcomes_across_delegations() -> None
     assert "近期目标成败（只认成了算做完）" in rendered
     assert "成了：平地取土→在营地旁挖了 12 块泥土" in rendered
     assert "没成：前往树场→走不到目标" in rendered
+    assert "只完成动作/未确认产出：冶金灌注机出口观察到新增 0 / 10 件" in rendered
     assert "-350" not in rendered
 
     started = LiveStartedPayload(live_session_id=2, source="manual", started_at_ms=t0 + 1)

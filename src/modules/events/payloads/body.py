@@ -107,6 +107,10 @@ class BodyEventPayload(BasePayload):
     attacker: str = Field(default="", description="攻击者实体 id；无来源时为空串")
     hits: int = Field(default=0, description="该次遭遇的命中次数（0 = 上游未提供）")
     resolved: bool = Field(default=False, description="该次遭遇是否已结束")
+    reflex_in_danger: bool = Field(
+        default=False,
+        description="临时生存任务是否属于战斗/自卫类即时危险（只有这类会触发进房欢迎的危急窗口）",
+    )
     occurred_at_ms: int = Field(default=0, description="上游事实发生时刻（Unix 毫秒；0 = 未知）")
     player_uuid: str = Field(
         default="",

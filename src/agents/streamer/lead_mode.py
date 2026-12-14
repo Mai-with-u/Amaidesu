@@ -306,7 +306,11 @@ class StreamerLeadModeMixin:
             return delivered
 
         who = f"（{requester}拜托）" if requester else ""
-        note_text = f"便条 #{sig_id}{who}：{content}"
+        note_text = (
+            f"便条 #{sig_id}{who}：{content}"
+            f"（待办里记这件事请保留 #{sig_id}；全部要求确认完成才用 maigo_update_note 填 done，"
+            "只完成一部分先发进展不要结单；对方在游戏里撤回或叫停时用 deferred 写明已按对方要求取消）"
+        )
         if self._is_game_lead_active() and self._lead_coordinator is not None:
             try:
                 res = await self._lead_coordinator.send_suggestion(note_text, source="self_note")

@@ -26,6 +26,7 @@ from collections import deque
 from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
 from src.modules.logging import get_logger
+from src.modules.storage.task_summary import result_unconfirmed
 from src.modules.tools.tasks import TERMINAL_TASK_STATES
 
 from .context import json_text
@@ -143,13 +144,14 @@ def goal_failure_line(run: GoalRun) -> str:
     非委派的中间成果逐个播报会刷屏。
     """
     status = run.result_status
-    if status not in ("failed", "partial"):
+    unconfirmed_done = status == "done" and result_unconfirmed(run.summary)
+    if status not in ("failed", "partial") and not unconfirmed_done:
         return ""
     label = _streamer_label(run)
     if is_use_on_air_misuse(run):
         # 场 65 魂符教训：对着空气用没生效是用错了对象，明说点空了，避免主播误读成"这个号放不出来"
         return f"{label}对着空气用没生效（用法不对，得对着脚下地面或目标方块用，不是东西用不了）"
-    verdict = "未完成" if status == "failed" else "只做了一半"
+    verdict = "未完成" if status == "failed" else ("只完成动作/未确认产出" if unconfirmed_done else "只做了一半")
     facts = _streamer_summary_facts((run.summary or "").strip())
     body = f"：{facts}" if facts else ""
     return f"{label}{verdict}{body}"

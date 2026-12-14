@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import time
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -93,6 +94,37 @@ def test_child_process_keeps_consuming_while_main_process_holds_gil() -> None:
         assert manager.driver_statuses == []
     finally:
         manager.stop_stream(discard_pending=True)
+        manager.close()
+
+
+def test_underrun_and_finish_warnings_carry_utterance_id_and_write_cadence() -> None:
+    """实时欠载与结束结算告警都带 utterance_id、写入块数和最大块间隔，便于归因到具体句子与喂流节拍。"""
+    manager = _make_manager(prebuffer_seconds=0.3)
+    manager.logger = MagicMock()
+    try:
+        stream = manager.open_output_stream()
+        assert stream is not None
+        manager.start_prepared_stream(stream, utterance_id="utt_diag")
+        for _ in range(2):
+            manager.write_chunk(np.zeros(SAMPLE_RATE // 4, dtype=np.int16))
+        _wait_stats_updated(manager, min_played_frames=SAMPLE_RATE // 2)
+
+        # 停止喂流但保持声卡流不标 EOS，让子进程把缓冲播空并发生真实欠载
+        _hold_gil(1.0)
+        assert manager.check_playback_underrun() is True
+        live_warning = " ".join(str(call) for call in manager.logger.warning.call_args_list)
+        assert "声卡播放欠载" in live_warning and "utterance_id=utt_diag" in live_warning
+
+        manager.stop_stream(discard_pending=False)
+        finish_calls = [
+            str(call) for call in manager.logger.warning.call_args_list if "流式播放结束含欠载" in str(call)
+        ]
+        assert finish_calls, "至少应有一条结束欠载告警"
+        finish_warning = finish_calls[-1]
+        assert "utterance_id=utt_diag" in finish_warning
+        assert "写入块=2" in finish_warning
+        assert "最大块间隔=" in finish_warning
+    finally:
         manager.close()
 
 

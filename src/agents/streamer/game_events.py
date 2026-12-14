@@ -118,7 +118,8 @@ class StreamerGameEventsMixin:
                 payload.event_type,
                 payload.message,
                 event_ts,
-                notable=payload.notable,
+                # 失败/未确认产出的里程碑不受同类限流压制，否则机器区的失败回执会被静默吞掉
+                notable=payload.notable or payload.is_failure,
             )
             if payload.event_type in ("milestone", "report") and message:
                 self._note_latest_game_activity(message, at_ms=event_ts)
@@ -275,8 +276,8 @@ class StreamerGameEventsMixin:
                 # 与下方即时反应高危受击口径保持一致，避免普通轻微摔伤误压制进房欢迎
                 self._last_body_danger_ms = max(self._last_body_danger_ms, event_ts)
                 self._last_body_danger_reason = "attacked"
-            elif payload.kind == "reflex_started":
-                # 触发本能紧急逃生/迎战同样视为危急态
+            elif payload.kind == "reflex_started" and payload.reflex_in_danger:
+                # 只有战斗/自卫类本能接管视为危急态；睡觉、吃饭等生存调度不压制正常进房欢迎
                 self._last_body_danger_ms = max(self._last_body_danger_ms, event_ts)
                 self._last_body_danger_reason = "reflex"
             summary = self._game_ledger.record_encounter(
