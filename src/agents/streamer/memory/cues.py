@@ -46,7 +46,7 @@ from src.modules.types.session_kind import SESSION_KIND_LIVE
 from src.modules.utils.time_utils import now_ms
 
 from .brief import load_used_refs
-from .commitment_ttl import is_commitment_dormant
+from .cue_gates import CueGates
 from .cue_types import (
     MAX_CARDS_PER_BATCH,
     MAX_PUSHES_PER_CARD,
@@ -119,6 +119,7 @@ __all__ = [
     "MAX_PUSHES_PER_CARD",
     "MAX_SELF_PUSHES_PER_CARD",
     "MIN_SESSIONS_FOR_PRESENCE",
+    "PUSH_COOLDOWN_MS",
     "MemoryCueProvider",
     "MemoryCues",
     "is_social_fact_safe_for_game_lead",
@@ -514,12 +515,11 @@ class MemoryCueProvider:
         self._pool = RulePool(archive_repo=archive_repo, inside_jokes=inside_jokes, clock=clock)
         self._arrivals = PlaceArrivals()
         self._situation = SituationQuery()
+        self._gates = CueGates(clock=clock, pool=self._pool)
         self._session_id: Optional[int] = None
         # 已知的玩家名（发过弹幕的观众、游戏里说过话的人、身边看到的玩家）：游戏情境查询发出去前遮名用。
         # 不随换场清空：开播后第一批组装前就可能有人在游戏里说过话
         self._known_names: Set[str] = set()
-        # 条目 → 本场推送时刻列表
-        self._push_at: Dict[ItemKey, List[int]] = {}
         # 本场已经给过"常来的某某进来了"提示的观众（按同人簇主 ID 记，每场每人最多一次）
         self._announced_enter_viewers: Set[int] = set()
         # 本场观众来访统计轻缓存：观众主键 → (行关键快照元组, ViewerPresenceStats)，遗忘或换场立即作废
@@ -620,7 +620,7 @@ class MemoryCueProvider:
     def reset(self) -> None:
         """下播时清空本场状态（推送计数、进房提示去重、统计缓存、到过的地点与回执追踪都只在本场内有效）。"""
         self._session_id = None
-        self._push_at.clear()
+        self._gates.reset()
         self._announced_enter_viewers.clear()
         self._presence_stats_cache.clear()
         self._arrivals.reset()
@@ -870,7 +870,7 @@ class MemoryCueProvider:
         for hit in vector_hits(results, allowed_sources=sources):
             if state.full:
                 return
-            if self._skip(hit.key, state, self._passive_blocked(hit.key, state)):
+            if self._gates._skip(hit.key, state, self._gates._passive_blocked(hit.key, state)):
                 continue
             if hit.key[0] == "social_fact":
                 fact = await self._safe_social_fact_for_game_lead(
@@ -888,7 +888,7 @@ class MemoryCueProvider:
                     "rank": hit.vector_rank,
                     "fused": round(hit.fused or 0.0, 5),
                 }
-                self._push(
+                self._gates._push(
                     state,
                     _Card(
                         key=hit.key,
@@ -909,7 +909,7 @@ class MemoryCueProvider:
             }
             if hit.top3:
                 detail["top3"] = list(hit.top3)
-            self._push(
+            self._gates._push(
                 state,
                 _Card(key=hit.key, text=text, kind="vector", sources=tuple(sorted(hit.sources)), detail=detail),
             )
@@ -934,10 +934,10 @@ class MemoryCueProvider:
         if fact is None:
             return None
         if not is_social_fact_safe_for_game_lead(fact, game=game, current_saves=state.saves):
-            self._skip(("social_fact", fact_id), state, "未过防火墙")
+            self._gates._skip(("social_fact", fact_id), state, "未过防火墙")
             return None
         if _is_excluded_text(fact.text, excluded_compact):
-            self._skip(("social_fact", fact_id), state, "已在常驻规矩")
+            self._gates._skip(("social_fact", fact_id), state, "已在常驻规矩")
             return None
         return fact
 
@@ -994,9 +994,9 @@ class MemoryCueProvider:
         for _score, _priority, _item_id, card in candidates:
             if state.full:
                 return
-            if self._skip(card.key, state, self._passive_blocked(card.key, state)):
+            if self._gates._skip(card.key, state, self._gates._passive_blocked(card.key, state)):
                 continue
-            self._push(state, card)
+            self._gates._push(state, card)
 
     async def _intent_social_fact_candidates(
         self,
@@ -1040,9 +1040,9 @@ class MemoryCueProvider:
             if not is_social_fact_safe_for_game_lead(fact, game=game, current_saves=state.saves):
                 continue
             if _is_excluded_text(fact.text, excluded_compact):
-                self._skip(key, state, "已在常驻规矩")
+                self._gates._skip(key, state, "已在常驻规矩")
                 continue
-            if self._passive_blocked(key, state) is not None:
+            if self._gates._passive_blocked(key, state) is not None:
                 continue
 
             best_score = 0.0
@@ -1103,14 +1103,14 @@ class MemoryCueProvider:
             if line_game and line_game != game:
                 continue
             key: ItemKey = ("archive", int(line.id))
-            if self._skip(key, state, self._other_save(line.game, line.save_id, state)):
+            if self._gates._skip(key, state, self._other_save(line.game, line.save_id, state)):
                 continue
-            if self._skip(key, state, self._archive_superseded_reason(line, state)):
+            if self._gates._skip(key, state, self._archive_superseded_reason(line, state)):
                 continue
             if _is_excluded_text(line.text, excluded_compact):
-                self._skip(key, state, "已在常驻规矩")
+                self._gates._skip(key, state, "已在常驻规矩")
                 continue
-            if self._passive_blocked(key, state) is not None:
+            if self._gates._passive_blocked(key, state) is not None:
                 continue
 
             # 观众定下的事所在行的原话先遮掉观众名再匹配，杜绝观众昵称命中或泄露隐私
@@ -1543,11 +1543,11 @@ class MemoryCueProvider:
                 continue
             for commitment in await self._open_commitments(viewer_id=sender.viewer_id):
                 key: ItemKey = ("commitment", int(commitment.id))
-                if self._skip(key, state, self._commitment_closed_reason(commitment, state)):
+                if self._gates._skip(key, state, self._commitment_closed_reason(commitment, state)):
                     continue
-                if self._skip(key, state, "搁了很久" if self._dormant_commitment(commitment, state) else None):
+                if self._gates._skip(key, state, "搁了很久" if self._gates._dormant_commitment(commitment, state) else None):
                     continue
-                if self._blocked(key, state) is not None:
+                if self._gates._blocked(key, state) is not None:
                     continue
                 text = render_viewer_card(
                     commitment,
@@ -1557,7 +1557,7 @@ class MemoryCueProvider:
                     place=place_note(commitment.game, commitment.save_id, commitment.save_name, state.saves),
                     progress_note=state.commitment_progress.get(int(commitment.id), ""),
                 )
-                self._push(state, _Card(key=key, text=text, kind="viewer", sources=(SOURCE_DANMAKU,)))
+                self._gates._push(state, _Card(key=key, text=text, kind="viewer", sources=(SOURCE_DANMAKU,)))
                 state.carded_viewers.add(int(sender.viewer_id))
                 self._round_labels[int(commitment.id)] = sender.user_name or "观众"
                 break
@@ -1580,7 +1580,7 @@ class MemoryCueProvider:
             cluster_ids = sender.cluster_viewer_ids or (int(sender.viewer_id),)
             primary_id = int(sender.primary_viewer_id or sender.viewer_id)
             key: ItemKey = ("viewer_familiar", primary_id)
-            if self._skip(key, state, "本场已回应" if replied.intersection(cluster_ids) else self._blocked(key, state)):
+            if self._gates._skip(key, state, "本场已回应" if replied.intersection(cluster_ids) else self._gates._blocked(key, state)):
                 continue
             notes = []
             if callable(notes_fn):
@@ -1605,7 +1605,7 @@ class MemoryCueProvider:
             )
             if not text:
                 continue
-            self._push(
+            self._gates._push(
                 state,
                 _Card(
                     key=key,
@@ -1636,7 +1636,7 @@ class MemoryCueProvider:
                 # 他发过"忘了我"、还在宽限期里：不再提起他
                 continue
             key: ItemKey = ("player", int(player.id))
-            if self._skip(key, state, "本场说上话了" if player.id in replied else self._blocked(key, state)):
+            if self._gates._skip(key, state, "本场说上话了" if player.id in replied else self._gates._blocked(key, state)):
                 continue
             history = await self._players.list_history(player_id=player.id, exclude_session_id=session_id)
             # 答应过他的事：本场已经点名用上、已结案或已搁了很久的不再写，其余至多两条
@@ -1645,7 +1645,7 @@ class MemoryCueProvider:
                 for item in await self._open_commitments(player_id=int(player.id), limit=_MAX_PROMISES_PER_PLAYER)
                 if int(item.id) not in state.used
                 and self._commitment_closed_reason(item, state) is None
-                and not self._dormant_commitment(item, state)
+                and not self._gates._dormant_commitment(item, state)
             ]
             # 别的存档里答应的照样提，但写明是在哪个存档答应的
             notes = [(item, place_note(item.game, item.save_id, item.save_name, state.saves)) for item in promises]
@@ -1675,7 +1675,7 @@ class MemoryCueProvider:
                 for item in promises:
                     self._round_labels[int(item.id)] = player.name
             card = _Card(key=key, text=text, kind="player", sources=(SOURCE_PLAYER,), detail=detail)
-            self._push(state, card)
+            self._gates._push(state, card)
 
     async def _cross_channel_person_cards(
         self,
@@ -1700,9 +1700,9 @@ class MemoryCueProvider:
             if person_id <= 0 or not hint_text:
                 continue
             key: ItemKey = ("cross_channel", int(person_id))
-            if self._skip(key, state, self._blocked(key, state)):
+            if self._gates._skip(key, state, self._gates._blocked(key, state)):
                 continue
-            self._push(
+            self._gates._push(
                 state,
                 _Card(
                     key=key,
@@ -1734,9 +1734,9 @@ class MemoryCueProvider:
             if person_id <= 0 or not hint_text:
                 continue
             key = ("cross_channel", int(person_id))
-            if self._skip(key, state, self._blocked(key, state)):
+            if self._gates._skip(key, state, self._gates._blocked(key, state)):
                 continue
-            self._push(
+            self._gates._push(
                 state,
                 _Card(
                     key=key,
@@ -1785,9 +1785,9 @@ class MemoryCueProvider:
         for game, place, distance in arrivals:
             for line in self._pool.lines_at(game, place, state.saves):
                 key: ItemKey = ("archive", int(line.id))
-                if self._skip(key, state, self._archive_superseded_reason(line, state)):
+                if self._gates._skip(key, state, self._archive_superseded_reason(line, state)):
                     continue
-                if self._skip(key, state, self._passive_blocked(key, state)):
+                if self._gates._skip(key, state, self._gates._passive_blocked(key, state)):
                     continue
                 # 地点一路的线索用提示语气，不替她断言眼下在哪：位置可能是几分钟前读到的，存档也只说"记录上"
                 same_save = place_of(line.game, line.save_id, state.saves) is SavePlace.SAME
@@ -1799,7 +1799,7 @@ class MemoryCueProvider:
                 )
                 # 记忆线索记录不存地点名：复盘时从档案行眼下挂的地点现查，行删了就看不到
                 detail = {"distance": distance}
-                self._push(state, _Card(key=key, text=text, kind="place", sources=(SOURCE_PLACE,), detail=detail))
+                self._gates._push(state, _Card(key=key, text=text, kind="place", sources=(SOURCE_PLACE,), detail=detail))
             if not place or state.full:
                 continue
             if game not in game_commitments:
@@ -1810,13 +1810,13 @@ class MemoryCueProvider:
                 if place not in f"{commitment.what} {commitment.quote}":
                     continue
                 key = ("commitment", int(commitment.id))
-                if self._skip(key, state, self._commitment_closed_reason(commitment, state)):
+                if self._gates._skip(key, state, self._commitment_closed_reason(commitment, state)):
                     continue
-                if self._skip(key, state, "搁了很久" if self._dormant_commitment(commitment, state) else None):
+                if self._gates._skip(key, state, "搁了很久" if self._gates._dormant_commitment(commitment, state) else None):
                     continue
-                if self._skip(key, state, self._other_save(game, commitment.save_id, state)):
+                if self._gates._skip(key, state, self._other_save(game, commitment.save_id, state)):
                     continue
-                if self._skip(key, state, self._passive_blocked(key, state)):
+                if self._gates._skip(key, state, self._gates._passive_blocked(key, state)):
                     continue
                 save_place = place_of(game, commitment.save_id, state.saves)
                 text = render_recalled_commitment_card(
@@ -1825,7 +1825,7 @@ class MemoryCueProvider:
                     unsure_save=save_place is SavePlace.UNSURE,
                     progress_note=state.commitment_progress.get(int(commitment.id), ""),
                 )
-                self._push(
+                self._gates._push(
                     state,
                     _Card(key=key, text=text, kind="place", sources=(SOURCE_PLACE,), detail={"distance": distance}),
                 )
@@ -1841,10 +1841,10 @@ class MemoryCueProvider:
         """规则：弹幕或她最近的台词提到了触发词；自触发须不在记忆摘要、来自两场以前，且每条每场只推一次。"""
         for hit in hits:
             limit = MAX_SELF_PUSHES_PER_CARD if hit.self_only else MAX_PUSHES_PER_CARD
-            if self._skip(hit.key, state, self._passive_blocked(hit.key, state, limit=limit)):
+            if self._gates._skip(hit.key, state, self._gates._passive_blocked(hit.key, state, limit=limit)):
                 continue
             if hit.self_only and hit.key[0] == "archive":
-                if self._skip(hit.key, state, self._self_trigger_age_blocked(int(hit.key[1]), sid=sid, state=state)):
+                if self._gates._skip(hit.key, state, self._gates._self_trigger_age_blocked(int(hit.key[1]), sid=sid, state=state)):
                     continue
             text = self._rule_card_text(hit, state, excluded_compact=excluded_compact)
             if not text:
@@ -1862,26 +1862,7 @@ class MemoryCueProvider:
                 detail=detail,
                 self_triggered=hit.self_only,
             )
-            self._push(state, card)
-
-    def _self_trigger_age_blocked(self, line_id: int, *, sid: int, state: _Round) -> Optional[str]:
-        """只由她自己台词命中的规则一路线索，必须来自两场以前（排掉本场及最近两个完结正式场内的行）。"""
-        line = self._pool.archive_line(line_id)
-        if line is None:
-            return None
-        line_sid = int(line.live_session_id)
-        if line_sid == sid:
-            return "近两场内"
-        if state.self_trigger_cutoff_ms is None:
-            return None
-        if state.self_trigger_cutoff_ms <= 0:
-            return "近两场内"
-        if line_sid in state.recent_session_ids[:2]:
-            return "近两场内"
-        started_ms = self._pool.session_started_at_ms(line_sid)
-        if started_ms is not None and started_ms >= state.self_trigger_cutoff_ms:
-            return "近两场内"
-        return None
+            self._gates._push(state, card)
 
     def _rule_card_text(
         self,
@@ -1895,7 +1876,7 @@ class MemoryCueProvider:
         if kind == "joke":
             return render_joke_card(str(value), message_id=hit.message_id)
         if hit.keywords and all(_is_filler_only_phrase(kw) for kw in hit.keywords):
-            self._skip(hit.key, state, "虚词触发")
+            self._gates._skip(hit.key, state, "虚词触发")
             return ""
         # 同时命中虚词与实词时优先展示首个非虚词，避免卡面原因落在无信息量的口语虚词上
         keyword = next(
@@ -1910,12 +1891,12 @@ class MemoryCueProvider:
         else:
             why = f"你刚说到「{keyword}」"
         line = self._pool.archive_line(int(value))
-        if line is None or self._skip(hit.key, state, self._other_save(line.game, line.save_id, state)):
+        if line is None or self._gates._skip(hit.key, state, self._other_save(line.game, line.save_id, state)):
             return ""
-        if self._skip(hit.key, state, self._archive_superseded_reason(line, state)):
+        if self._gates._skip(hit.key, state, self._archive_superseded_reason(line, state)):
             return ""
         if excluded_compact and _is_excluded_text(line.text, excluded_compact):
-            self._skip(hit.key, state, "已在常驻规矩")
+            self._gates._skip(hit.key, state, "已在常驻规矩")
             return ""
         return render_archive_card(
             line,
@@ -1954,7 +1935,7 @@ class MemoryCueProvider:
             results.append((source, message_id, result))
         recorded_queries: Set[int] = set()
         for hit in vector_hits(results):
-            if self._skip(hit.key, state, self._passive_blocked(hit.key, state)):
+            if self._gates._skip(hit.key, state, self._gates._passive_blocked(hit.key, state)):
                 continue
             text = await self._vector_card_text(hit, state)
             if not text:
@@ -1968,7 +1949,7 @@ class MemoryCueProvider:
                 detail["top3"] = list(hit.top3)
             if hit.best_query_index is not None:
                 recorded_queries.add(hit.best_query_index)
-            self._push(
+            self._gates._push(
                 state, _Card(key=hit.key, text=text, kind="vector", sources=tuple(sorted(hit.sources)), detail=detail)
             )
         # 没推出向量一路线索的语义查询同样把前三名余弦与融合分落库留痕，供阈值校准分析
@@ -2014,17 +1995,17 @@ class MemoryCueProvider:
         if kind == "archive":
             line = await self._cue_line(int(value))
             if line is None:
-                self._skip(hit.key, state, "不是正式场的行")
+                self._gates._skip(hit.key, state, "不是正式场的行")
                 return ""
             if game and line.game and (line.game or "").strip() != game:
-                self._skip(hit.key, state, "别的游戏")
+                self._gates._skip(hit.key, state, "别的游戏")
                 return ""
-            if self._skip(hit.key, state, self._other_save(line.game, line.save_id, state)):
+            if self._gates._skip(hit.key, state, self._other_save(line.game, line.save_id, state)):
                 return ""
-            if self._skip(hit.key, state, self._archive_superseded_reason(line, state)):
+            if self._gates._skip(hit.key, state, self._archive_superseded_reason(line, state)):
                 return ""
             if excluded_compact and _is_excluded_text(line.text, excluded_compact):
-                self._skip(hit.key, state, "已在常驻规矩")
+                self._gates._skip(hit.key, state, "已在常驻规矩")
                 return ""
             return render_archive_card(
                 line,
@@ -2034,16 +2015,16 @@ class MemoryCueProvider:
             )
         commitment = await self._recallable_commitment(int(value))
         if commitment is None:
-            self._skip(hit.key, state, "不是未了结的公开承诺")
+            self._gates._skip(hit.key, state, "不是未了结的公开承诺")
             return ""
-        if self._skip(hit.key, state, self._commitment_closed_reason(commitment, state)):
+        if self._gates._skip(hit.key, state, self._commitment_closed_reason(commitment, state)):
             return ""
         if game and commitment.game and (commitment.game or "").strip() != game:
-            self._skip(hit.key, state, "别的游戏")
+            self._gates._skip(hit.key, state, "别的游戏")
             return ""
-        if self._skip(hit.key, state, "搁了很久" if self._dormant_commitment(commitment, state) else None):
+        if self._gates._skip(hit.key, state, "搁了很久" if self._gates._dormant_commitment(commitment, state) else None):
             return ""
-        if self._skip(hit.key, state, self._other_save(commitment.game, commitment.save_id, state)):
+        if self._gates._skip(hit.key, state, self._other_save(commitment.game, commitment.save_id, state)):
             return ""
         place = place_of(commitment.game, commitment.save_id, state.saves)
         return render_recalled_commitment_card(
@@ -2079,43 +2060,6 @@ class MemoryCueProvider:
     # 推不推
     # ------------------------------------------------------------------
 
-    def _blocked(self, key: ItemKey, state: _Round, *, limit: int = MAX_PUSHES_PER_CARD) -> Optional[str]:
-        """用上即停加限频：本场已用过、本批已推、推满或没到间隔都不推；返回原因，能推返回 None。"""
-        kind, value = key
-        if (kind == "commitment" and int(value) in state.used) or (
-            kind == "archive" and int(value) in state.used_archive
-        ):
-            return "本场用过"
-        if any(card.key == key for card in state.cards):
-            return "本批已推"
-        pushes = self._push_at.get(key, [])
-        if len(pushes) >= limit:
-            return "推满"
-        if pushes and int(self._clock()) - pushes[-1] < PUSH_COOLDOWN_MS:
-            return "冷却"
-        return None
-
-    def _passive_blocked(self, key: ItemKey, state: _Round, *, limit: int = MAX_PUSHES_PER_CARD) -> Optional[str]:
-        """被动想起另加两条：记忆摘要里已经列着的不推；这一批已经凑满上限的不推。"""
-        kind, value = key
-        if (kind == "commitment" and int(value) in state.brief_commitments) or (
-            kind == "archive" and int(value) in state.brief_archive
-        ):
-            return "已在记忆摘要"
-        reason = self._blocked(key, state, limit=limit)
-        if reason is None and state.full:
-            return "每批上限"
-        return reason
-
-    @staticmethod
-    def _dormant_commitment(commitment: Any, state: _Round) -> bool:
-        """承诺已转成"搁了很久"时线索侧不再推送（只留回忆工具可查）。"""
-        return is_commitment_dormant(
-            commitment,
-            recent_session_ids=state.recent_session_ids,
-            earliest_recent_ms=state.earliest_recent_ms,
-        )
-
     async def _recent_session_bounds(self, session_id: int) -> Tuple[Tuple[int, ...], int, Optional[int]]:
         """本场之前最近至多三个已完结正式场的场次号、三场最早开播时刻与两场前自触发门槛时刻。"""
         if self._archive is None:
@@ -2141,18 +2085,6 @@ class MemoryCueProvider:
     def _other_save(game: Optional[str], save_id: str, state: _Round) -> Optional[str]:
         """别的存档里的事不催她提起（与挂游戏的线索同口径）。"""
         return "别的存档" if place_of(game, save_id, state.saves) is SavePlace.OTHER else None
-
-    @staticmethod
-    def _skip(key: ItemKey, state: _Round, reason: Optional[str]) -> bool:
-        """有原因就记下没推，返回 True。"""
-        if reason is None:
-            return False
-        state.skipped.append(f"{_label(key)}（{reason}）")
-        return True
-
-    def _push(self, state: _Round, card: _Card) -> None:
-        state.cards.append(card)
-        self._push_at.setdefault(card.key, []).append(int(self._clock()))
 
     @staticmethod
     def _line_in_previous_session(live_session_id: int, state: _Round) -> bool:
