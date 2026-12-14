@@ -126,6 +126,20 @@ from src.agents.streamer.memory.settle_proof import (
     render_records,
 )
 from src.agents.streamer.memory.settle_cues import remembered_places, render_places, verified_keywords, verified_place
+from src.agents.streamer.memory.settlement_parse import (
+    _list_field,
+    _parse_commitment_step,
+    _reply_player_of,
+    SettleError,
+    parse_commitment_output,
+    parse_json_object,
+)
+from src.agents.streamer.memory.settlement_prompts import (
+    _archive_prompt_of,
+    _commitment_prompt_of,
+    _social_prompt_of,
+    close_user_prompt,
+)
 from src.modules.utils.time_utils import now_ms
 
 
@@ -243,10 +257,6 @@ def _session_title(session: LiveSession) -> str:
 def _task_id(live_session_id: int) -> str:
     """一场整理在后台任务登记处的任务号（如 settle-58）。"""
     return f"settle-{int(live_session_id)}"
-
-
-class SettleError(Exception):
-    """这一场整理不下去（模型调用失败、输出读不懂、取料失败）。"""
 
 
 @dataclass(frozen=True)
@@ -386,94 +396,6 @@ def _supports_kwarg(fn: Any, kwarg_name: str) -> bool:
     return False
 
 
-def parse_json_object(text: str) -> Dict[str, Any]:
-    """从模型输出里取出 JSON 对象；取不出抛 SettleError。
-
-    只按第一个左花括号到最后一个右花括号截取：模型常见地加一句开场白、或者把 JSON
-    包在代码块里，这两种都能救回来；截出来的不是合法对象就算这一场输出读不懂。
-    """
-    cleaned = (text or "").strip()
-    if not cleaned:
-        raise SettleError("模型返回空内容")
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start < 0 or end <= start:
-        raise SettleError("模型输出里没有 JSON 对象")
-    try:
-        data = json.loads(cleaned[start : end + 1])
-    except json.JSONDecodeError as exc:
-        raise SettleError(f"模型输出的 JSON 读不懂：{exc}") from exc
-    if not isinstance(data, dict):
-        raise SettleError("模型输出的不是 JSON 对象")
-    return data
-
-
-# 承诺那次输出里排在最后的玩家自述字段：输出被截断时多半断在这一段
-_PLAYER_CANDIDATES_KEY = '"player_candidates"'
-
-
-def parse_commitment_output(text: str) -> Tuple[Dict[str, Any], bool]:
-    """承诺那次的输出：整段读不懂、而去掉最后的 ``player_candidates`` 后读得懂时，只丢自述、用前面的。
-
-    玩家自述排在输出最后，输出到长度上限被截断时多半断在这一段；它是附带的，不该让承诺与"她说欠着"
-    跟着整场重来、下次再白调一遍模型。断在自述之前的照旧算整场输出读不懂。
-    返回（解析出的对象, 自述是否因截断被丢掉）。
-    """
-    try:
-        return parse_json_object(text), False
-    except SettleError as exc:
-        cleaned = (text or "").strip()
-        start = cleaned.find("{")
-        cut = cleaned.find(_PLAYER_CANDIDATES_KEY)
-        if start < 0 or cut <= start:
-            raise
-        head = cleaned[start:cut].rstrip().rstrip(",")
-        try:
-            data = json.loads(f"{head}}}")
-        except json.JSONDecodeError:
-            raise exc from None
-        if not isinstance(data, dict):
-            raise exc from None
-        return data, True
-
-
-def _render_commitment_corrections(corrections: Sequence[MemoryCorrection]) -> str:
-    """将本场针对承诺的场内更正与进展渲染为紧凑参考段，供下播「了结旧承诺」核对进展与已结案状态。"""
-    lines: List[str] = []
-    for item in corrections:
-        if item.target_kind != "commitment" or item.commitment_id is None:
-            continue
-        quote_part = f"（依据「{item.evidence_quote}」）" if item.evidence_quote else ""
-        if item.verdict == "progress":
-            lines.append(f"- 约#{item.commitment_id} [本场进展·仍未了结] {item.summary}{quote_part}")
-        else:
-            label = CORRECTION_VERDICT_LABELS.get(item.verdict, item.verdict)
-            lines.append(f"- 约#{item.commitment_id} [场内已结案·{label}] {item.summary}{quote_part}")
-    if not lines:
-        return ""
-    return (
-        "【本场承诺场内更正与进展（供核对：标「本场进展」的仍未了结；标「场内已结案」的已当场处理无需重复了结）】\n"
-        + "\n".join(lines)
-    )
-
-
-def close_user_prompt(material: SettleMaterial) -> str:
-    """了结那次调用的用户提示词：账上还没了结的承诺 + 本场承诺进展/结案记录 + 本场台词 + 一句问法。
-
-    问法列全四种了结（做完了、不做了、坦白做不到、换个方式兑现），与了结系统提示词的口径一致：
-    只问"做完或不做了"的话，她当众说"那个我真弄不来"之后这条承诺了结不了，会一直留在记忆摘要里，
-    她要么反复道歉，要么硬说做完了。离线评测按同一个函数拼提示词，量的就是生产实际发出去的文字。
-    """
-    commitment_notes = _render_commitment_corrections(material.corrections)
-    return (
-        f"【还没了结的承诺】\n{material.open_text}\n\n"
-        + (f"{commitment_notes}\n\n" if commitment_notes else "")
-        + f"【本场她说的话】\n{material.speech_text}\n\n"
-        + (f"{material.records_text}\n\n" if material.records_text else "")
-        + "请判断这些承诺里有哪些在这一场被她当众交代了结果：做完了、不做了、坦白做不到，或者换了个方式兑现。"
-    )
-
-
 @dataclass(frozen=True)
 class _ExtractStep:
     """一笔模型调用的步骤描述：``SettleState._extract`` 按这张表逐笔执行。
@@ -502,37 +424,6 @@ class _ExtractStep:
     after: Optional[Callable[[Any, SettleMaterial, Any, str, bool], Awaitable[Any]]] = None
 
 
-def _archive_prompt_of(material: SettleMaterial) -> str:
-    return (
-        f"【上一份档案】\n{material.previous_text or '没有'}\n\n"
-        + (f"{material.corrections_text}\n\n" if material.corrections_text else "")
-        + f"【现行承诺台账】\n{material.open_text or '没有'}\n\n"
-        + f"【本场她说的话】\n{material.speech_text}\n\n"
-        + (f"{material.players.archive_text}\n\n" if material.players.archive_text else "")
-        + f"{material.games_text or '【本场没有玩游戏】'}\n\n"
-        + (f"{material.records_text}\n\n" if material.records_text else "")
-        + f"{render_places(material.places)}\n\n"
-        "请写出这一场的档案。"
-    )
-
-
-def _commitment_prompt_of(material: SettleMaterial) -> str:
-    return (
-        f"【她能做的事】\n{material.abilities_text}\n\n"
-        f"{material.games_text or '【本场没有玩游戏】'}\n\n"
-        f"【还没了结的承诺】\n{material.open_text or '没有'}\n\n"
-        f"【已了结的承诺】\n{material.closed_text or '没有'}\n\n"
-        f"【已判误记的承诺（这些话不是承诺）】\n{material.void_text or '没有'}\n\n"
-        f"【本场她说的话】\n{material.speech_text}\n\n"
-        + (f"{material.players.text}\n\n" if material.players.text else "")
-        + "请找出这一场她新答应的、还没兑现的事。"
-    )
-
-
-def _social_prompt_of(material: SettleMaterial) -> str:
-    return f"{material.social.text}\n\n请核对本场证据，更新这个游戏环境的社交事实。"
-
-
 def _ask_archive(owner: Any, prompt: str, on_delta: Any) -> Awaitable[Any]:
     return owner._ask(template=_ARCHIVE_TEMPLATE, prompt=prompt, on_delta=on_delta)
 
@@ -547,14 +438,6 @@ def _ask_closure_list(owner: Any, prompt: str, on_delta: Any) -> Awaitable[Any]:
 
 def _ask_social(owner: Any, prompt: str, on_delta: Any) -> Awaitable[Any]:
     return owner._ask(template=_SOCIAL_TEMPLATE, prompt=prompt, on_delta=on_delta)
-
-
-def _parse_commitment_step(raw: Any, material: SettleMaterial) -> Dict[str, Any]:
-    """找承诺那笔的输出解析：顺带报告自述段被截断丢掉的情况。"""
-    data, candidates_cut = parse_commitment_output(raw)
-    if candidates_cut:
-        logger.warning(f"场次 {material.live_session_id}：找承诺那次的输出断在玩家自述那段，本场不出自述候选")
-    return data
 
 
 async def _after_archive_step(
@@ -777,17 +660,6 @@ def _seen_line_ids(material: SettleMaterial) -> List[int]:
     return sorted({int(item.line.id) for item in (*previous, *material.carried)})
 
 
-def _reply_player_of(line: SettleSpeechLine) -> Optional[int]:
-    """这一行台词在回应的玩家；它在回一条弹幕时不算（对象是那位观众）。
-
-    台词落库时已经不再给回弹幕的行记回应玩家；升级前落库的行可能两样都记了，这里再挡一次，
-    答应观众的事不会因为那一窗恰好只有一位玩家开口就记到玩家头上。
-    """
-    if line.reply_player_id is None or line.reply_chat_id is not None:
-        return None
-    return int(line.reply_player_id)
-
-
 def _player_target(
     raw: Mapping[str, Any],
     line: Optional[SettleSpeechLine],
@@ -808,16 +680,6 @@ def _player_target(
     if chat is None or player_id not in material.players.targets.get(int(chat.id), frozenset()):
         return None, "游戏公屏这句没点这位玩家的名字，也不是紧接着他的话说的，未登记"
     return player_id, ""
-
-
-def _list_field(data: Mapping[str, Any], key: str) -> List[Any]:
-    """模型输出里取一个列表字段：缺失当空列表，不是列表按输出读不懂处理。"""
-    rows = data.get(key)
-    if rows is None:
-        return []
-    if not isinstance(rows, list):
-        raise SettleError(f"模型输出的 {key} 不是列表")
-    return rows
 
 
 def _has_value(raw: Any) -> bool:
