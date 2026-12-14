@@ -12,7 +12,7 @@
 
 - summary.md             数据范围、运行锚点线索、固定指标、基础设施表、她当场记的问题反馈、覆盖缺口
 - problem_feedback.md    她当场记的问题反馈（每条附程序采集的证据与推送结果；零记录也出文件并写明 0 条——目录里缺文件与漏查不可区分，场90 复盘教训）
-- timeline.txt           合并时间线素材（发言、解说、目标终态、里程碑、游戏公屏、身体事件、房间消息）
+- timeline.txt           合并时间线素材（发言、解说、目标终态、待办回执、里程碑、游戏公屏、身体事件、房间消息）
 - speech_commentary.txt  发言与解说逐条对照，发言带出声时刻
 - goals.txt              目标清单：受理与终态时刻、结果摘要、终态后有没有紧接的解说
 - alignment.txt          言行对齐表：已出口的解说与它之前提交的目标，四个时刻并排，只列要核对的两类
@@ -61,6 +61,7 @@ SPEECH_EVENT = "streamer.speech"
 COMMENTARY_EVENT = "agent.lead.commentary"
 COMMENTARY_RESULT_EVENT = "tool.result.framework_commentary"
 GOAL_SUBMIT_RESULT_EVENT = "tool.result.maicraft_execute"
+TODO_RESULT_EVENT = "tool.result.minecraft_todo"
 TASK_EVENT = "task.changed"
 MILESTONE_EVENTS = ("game.milestone", "game.attention_required", "game.place.noted")
 SUSPEND_EVENT = "game.suspend.no_progress"
@@ -170,6 +171,7 @@ class Bundle:
     commentaries: list[dict[str, Any]] = field(default_factory=list)
     commentary_results: list[dict[str, Any]] = field(default_factory=list)
     goal_submit_results: list[dict[str, Any]] = field(default_factory=list)
+    todo_results: list[dict[str, Any]] = field(default_factory=list)
     task_events: list[dict[str, Any]] = field(default_factory=list)
     tts: dict[str, dict[str, int]] = field(default_factory=dict)
     chats: list[dict[str, Any]] = field(default_factory=list)
@@ -430,6 +432,8 @@ def _collect(events: list[dict[str, Any]]) -> Bundle:
             bundle.commentary_results.append(row)
         elif name == GOAL_SUBMIT_RESULT_EVENT:
             bundle.goal_submit_results.append(row)
+        elif name == TODO_RESULT_EVENT:
+            bundle.todo_results.append(row)
         elif name == TASK_EVENT:
             bundle.task_events.append(row)
         elif name == "game.chat.received":
@@ -698,10 +702,30 @@ def _stamp(lines: list[tuple[int, str]]) -> list[str]:
     return [f"[{_hhms(ts)}] {line}" for ts, line in sorted(lines, key=lambda item: item[0])]
 
 
+def _todo_detail(row: dict[str, Any]) -> str:
+    """一笔待办回执的关键内容：read/write 与它带出的列表快照，条目带状态前缀；失败回执写原因。"""
+    data = _data(row)
+    arguments = data.get("arguments")
+    action = str(arguments.get("action") or "") if isinstance(arguments, dict) else ""
+    result = data.get("result")
+    todos = result.get("todos") if isinstance(result, dict) else None
+    if not isinstance(todos, list):
+        reason = str(data.get("error_message") or "")
+        if not reason and isinstance(result, dict):
+            reason = str(result.get("error") or "")
+        return f"{action or '?'} 失败｜{_one_line(reason, 120) or '回执里没有 todos 列表'}"
+    entries = "；".join(
+        f"[{entry.get('status') or '?'}] {_one_line(entry.get('content'), 80)}"
+        for entry in todos
+        if isinstance(entry, dict) and entry.get("content")
+    )
+    return f"{action}｜{entries or '（空列表）'}"
+
+
 def _write_timeline(
     out: Path, bundle: Bundle, speeches: list[Speech], commentaries: list[Commentary], goals: dict[int, Goal]
 ) -> None:
-    """时间线素材：发言、未出口的解说、目标终态、里程碑、游戏公屏、身体事件、房间消息、生命周期，按时刻合并。"""
+    """时间线素材：发言、未出口的解说、目标终态、待办回执、里程碑、游戏公屏、身体事件、房间消息、生命周期，按时刻合并。"""
     rows: list[tuple[int, str]] = []
     for speech in speeches:
         reply = f" 回复{speech.reply_to}" if speech.reply_to else ""
@@ -718,6 +742,7 @@ def _write_timeline(
         for g in goals.values()
         if g.final_ms is not None
     )
+    rows.extend((_row_time(row), f"TODO {_todo_detail(row)}") for row in bundle.todo_results)
     rows.extend(
         (
             _row_time(row),
