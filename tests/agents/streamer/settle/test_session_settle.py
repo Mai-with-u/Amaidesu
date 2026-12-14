@@ -338,7 +338,7 @@ async def test_archive_and_commitments_carry_the_save_they_were_said_in(
 
     lines = await store.archive.list_lines(live_session_id=session_id)
     assert [(line.text, line.game, line.save_id, line.save_name) for line in lines] == [
-        ("Minecraft：她说麦子收完（游戏记录里没核实到）", "Minecraft", "a", "老档"),
+        ("Minecraft：麦子收完", "Minecraft", "a", "老档"),
         ("Minecraft：出生点旁边有村子", "Minecraft", "b", "新档"),
         ("猜谜环节", None, "", ""),
     ]
