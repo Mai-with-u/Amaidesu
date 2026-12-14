@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.agents.streamer.planner import Planner, PlannerConfig, PlannerEnv
+from src.agents.streamer.planner_prompt_blocks import PromptBlocks
 from src.agents.streamer.room_state import RoomState
 from src.agents.streamer.timeline import GameEventBatch, PlayerNote
 from src.modules.llm.payload import Response, ToolCall
@@ -353,7 +354,7 @@ def test_game_rules_without_guides_says_no_game() -> None:
     """没有任何游戏工具面：玩法段明说没有游戏，模型不对不存在的游戏工具硬凑动作。"""
     planner, _llm, _prompt = _make_planner()
 
-    assert planner._render_game_rules() == Planner.NO_GAME_RULES
+    assert planner._render_game_rules() == PromptBlocks.NO_GAME_RULES
 
 
 def test_game_rules_lists_remote_game_guide_without_delegate_rules() -> None:
@@ -379,7 +380,7 @@ def test_game_rules_appends_delegate_rules_when_framework_guide_present() -> Non
     rules = planner._render_game_rules()
 
     assert rules.split(chr(10)) == ["- 委派型游戏：mc=...", "- Minecraft 走委派", "【委派守则】"]
-    prompt.render.assert_called_once_with(Planner.DELEGATE_RULES_TEMPLATE)
+    prompt.render.assert_called_once_with(PromptBlocks.DELEGATE_RULES_TEMPLATE)
 
 
 @pytest.mark.asyncio

@@ -47,21 +47,13 @@ from src.modules.config.schemas.base import BaseConfig
 from src.agents.streamer import canonical
 from src.agents.streamer import paid_viewers
 from src.agents.streamer.delegation_workbench import DelegationWorkbench, observation_data
-from src.agents.streamer.memory.refs import (
-    ARCHIVE as MEMORY_REF_ARCHIVE,
-    parse_loose as _parse_memory_ref,
-)
-from src.agents.streamer.memory.render import (
-    render_archive_number,
-    render_commitment_number,
-    render_spoken_archive,
-    render_spoken_memory,
-)
+from src.agents.streamer.memory.render import render_archive_number
 from src.agents.streamer.mouth_reconcile import ReconcileVerdict
-from src.agents.streamer.persona_rules import boundaries_line
-from src.agents.streamer.plan import ReplyRoundAttachment, assistant_speech_lines
+from src.agents.streamer.plan import ReplyRoundAttachment
 from src.agents.streamer.planner_context import PlannerAssembler, age_text
+from src.agents.streamer.planner_prompt_blocks import PromptBlocks
 from src.agents.streamer.planner_reference import ReferenceAssembler
+from src.agents.streamer.planner_resolve import ReplyResolver
 from src.agents.streamer.planner_render import (
     Intent,
     assemble_request_messages,
@@ -75,16 +67,13 @@ from src.agents.streamer.game_now import GameNow
 from src.modules.agents.delegation_board import Board
 from src.agents.streamer.game_ledger import (
     GameLedger,
-    answering_player,
     keep_recent_notes,
     mark_answered,
     sole_chat_player,
-    sole_speaker_name,
 )
 from src.agents.streamer.timeline import GameEventBatch, PlayerNote
 from src.modules.context import TransientImages, absorb_result_images, is_visual_caller
 from src.modules.llm.capabilities import ProfileVisualCapabilityLookup, validate_llm_capability
-from src.modules.agents.control import PROVIDER_NAME as FRAMEWORK_PROVIDER
 from src.modules.agents.control import SuggestAttachment
 from src.modules.llm.payload import response_to_assistant_message
 from src.modules.logging import get_logger
@@ -103,12 +92,6 @@ from .trigger_cause import (
 __all__ = ["Planner", "RoundOutcome"]
 
 
-#: 社交事实工具的全名：注册了才在提示词里点名它（作废条款与主动窗行动选项）
-SOCIAL_FACT_TOOL_NAME: str = "streamer_social_fact"
-#: 场内记忆更正工具的全名：注册了才在主动窗行动选项里点名它
-MEMORY_CORRECT_TOOL_NAME: str = "streamer_memory_correct"
-#: 形象动作工具的全名：注册了才在主动窗行动选项与无游戏玩法段里点名它（皮套平台名单为空时不注册）
-AVATAR_ACT_TOOL_NAME: str = "avatar_act"
 #: 主播直发游戏公屏文字的工具全名：游戏公屏发言只有经它真实发送成功才算在游戏内已回
 GAME_CHAT_SEND_TOOL_NAME: str = "minecraft_chat_send"
 #: 游戏主控态下向主控游戏转达观众建议的工具全名（调用时随宿主 attachment 透传本回合观众原话）
@@ -139,12 +122,6 @@ _GAME_LEAD_IDLE_EXTRA_HIDDEN_TOOLS: frozenset[str] = frozenset(
     }
 )
 
-#: 作废条款里"记一条取代旧行的社交事实"那一步（模板变量 social_fact_step；工具没注册时为空串）
-_SOCIAL_FACT_RETRACTION_STEP: str = (
-    "若依据是本场游戏公屏里玩家说的话，再用 `streamer_social_fact` 把作废记成一条新事实，取代旧的那一行"
-    "（观众弹幕的话不直接写跨场社交事实）。"
-)
-
 #: ReAct 循环默认步数上限（配置 planner_max_steps 可覆盖）。
 _DEFAULT_MAX_STEPS: int = 8
 
@@ -169,28 +146,6 @@ class PlannerConfig(BaseConfig):
     # 主播多久没开口算冷场：超过后参考段出现【冷场】行，提示词据此把"找话说"设为默认。
     # 装配期取主动发言的冷场阈值（proactive.cold_timeout_ms），0 = 不提示
     cold_silence_ms: int = Field(default=45_000, ge=0, title="冷场提示阈值（毫秒）")
-
-
-def _single_memory_ref(raw: Any, *, logger: Any) -> Optional[str]:
-    """把 use_memory 收敛成一个编号文本。
-
-    字符串原样返回（空串按没填）；数组只接受一个非空字符串元素——不同服务端
-    对 string 参数的回传形态不一致，常见的是一元素数组。多元素、空数组与其他
-    类型记日志后按没填处理。
-    """
-    if isinstance(raw, str):
-        text = raw.strip()
-        return text or None
-    if isinstance(raw, list):
-        items = [item for item in raw if isinstance(item, str) and item.strip()]
-        if len(items) == 1:
-            return str(items[0]).strip()
-        if items:
-            logger.warning(f"use_memory 传了 {len(items)} 个编号，一次只能点名一条，按没填处理：{raw!r}")
-        return None
-    if raw is not None:
-        logger.warning(f"use_memory 的类型认不出（{type(raw).__name__}），按没填处理：{raw!r}")
-    return None
 
 
 def _as_id_str(value: Any) -> str:
@@ -385,19 +340,6 @@ class Planner:
     通过 ``plan()`` 方法驱动，**不订阅 EventBus**——它是 Agent 内部子组件。
     """
 
-    #: Planner 专用系统提示词模板名（零表达人设注入）
-    TEMPLATE_NAME: str = "amaidesu_planner_react"
-    #: 委派型游戏守则模板名：有能接收委派的 Agent 时追加进【当前游戏的玩法】
-    DELEGATE_RULES_TEMPLATE: str = "amaidesu_planner_delegate_rules"
-    #: 没有任何游戏工具面时的玩法段基础句：明说舞台杂谈语境，模型不对不存在的游戏工具硬凑动作
-    NO_GAME_RULES: str = (
-        "当前没有启用任何游戏（舞台杂谈模式）：她在镜头前用虚拟形象和观众面对面聊天，没有游戏工具可用，"
-        "不要安排她在游戏里动手，下文涉及游戏内行动、现场速览、背包与建筑的规则本场不适用；"
-        "让她专心陪观众聊天。"
-    )
-    #: 无游戏玩法段的形象动作分句：avatar_act 注册了才追加
-    NO_GAME_AVATAR_CLAUSE: str = "可配合情绪与偶尔的 avatar_act 肢体动作。"
-
     def __init__(
         self,
         config: Optional[PlannerConfig],
@@ -522,8 +464,7 @@ class Planner:
 
         self.logger = get_logger("Planner")
 
-        # 参考装配子模块：provider 束沿用本类同一 env 原样传入；工具注册就绪检查注入本类方法，
-        # 与提示词区块共用同一份判断
+        # 拆分子模块装配：provider 束沿用本类同一 env 原样传入，依赖经构造器显式注入
         self._reference = ReferenceAssembler(
             env=env,
             workbench=self.workbench,
@@ -533,9 +474,30 @@ class Planner:
             assembler=self._assembler,
             cold_silence_ms=self._cold_silence_ms,
             context_enabled=context_enabled,
-            social_fact_tool_ready=self._social_fact_tool_ready,
-            memory_correct_tool_ready=self._memory_correct_tool_ready,
-            avatar_act_tool_ready=self._avatar_act_tool_ready,
+            # 工具注册就绪检查在提示词区块模块；先建参考装配、后建提示词区块，
+            # 就绪检查经接线延后解析，两簇共用同一份判断
+            social_fact_tool_ready=lambda: self._prompt_blocks._social_fact_tool_ready(),
+            memory_correct_tool_ready=lambda: self._prompt_blocks._memory_correct_tool_ready(),
+            avatar_act_tool_ready=lambda: self._prompt_blocks._avatar_act_tool_ready(),
+        )
+        self._prompt_blocks = PromptBlocks(
+            prompt_service=prompt_service,
+            tool_registry=tool_registry,
+            behavior_style=behavior_style,
+            personality=personality,
+            bot_name=bot_name,
+            boundaries=boundaries,
+            inside_jokes=inside_jokes,
+            persona_profile=persona_profile,
+            brief_provider=self._brief_provider,
+            visible_guides=self._reference._visible_guides,
+            active_game_lead_agent=self._reference._active_game_lead_agent,
+            non_game_guide_providers=self._reference._NON_GAME_GUIDE_PROVIDERS,
+        )
+        self._resolver = ReplyResolver(
+            env=env,
+            recent_notes_getter=lambda: self._recent_player_notes,
+            memory_labels_getter=lambda: self._memory_labels,
         )
 
     @property
@@ -929,257 +891,10 @@ class Planner:
                     return None
         return _DANMAKU_REASONING_EFFORT
 
-    def _collect_speech_history(self, history: Optional[List[Any]]) -> Optional[List[str]]:
-        """合成本回合回复器可见的已说台词（历史中的台词 + 实时口头流水里尚未入历史的近期台词）。"""
-        base = assistant_speech_lines(history)
-        if self._recent_speeches_provider is None:
-            return base
-        try:
-            extra = [str(item).strip() for item in (self._recent_speeches_provider() or ()) if str(item).strip()]
-        except Exception as exc:  # noqa: BLE001 - 外部流水异常不挡表达
-            self.logger.warning(f"读本场已说台词流水失败，退回历史列表: {exc}", exc=True)
-            return base
-        if not extra:
-            return base
-        merged = list(base or [])
-        for line in extra:
-            if line not in merged[-8:]:
-                merged.append(line)
-        return merged
-
-    async def _load_fresh_context(self, since_ms: int) -> Dict[str, Any]:
-        """拉取本回合开窗后新到达的嘴台词、游戏事件与最新现场说明，附在退回观察里供 Planner 重想。"""
-        if self._fresh_context_since is None:
-            return {}
-        try:
-            data = await self._fresh_context_since(since_ms)
-            return dict(data) if isinstance(data, dict) else {}
-        except Exception as exc:  # noqa: BLE001 - 补拉新现场失败时不阻断退回本身
-            self.logger.warning(f"拉取对账最新现场失败: {exc}", exc=True)
-            return {}
-
-    async def _resolve_use_memory(self, args: Dict[str, Any], ctx: RoundContext) -> Tuple[str, List[str]]:
-        """解析 reply 的 use_memory：编号在本回合名单内才认，渲染成回复器档交回复器。
-
-        返回（回复器档文本, 编号写法列表）。编号不在本回合记忆摘要或本批线索里、取不到那一条、
-        或没注入对应查询时一律按没填处理并记日志——点名不打回，最多这句没用上旧事。
-        """
-        raw = args.get("use_memory")
-        ref_text = _single_memory_ref(raw, logger=self.logger)
-        if ref_text is None:
-            return "", []
-        parsed = _parse_memory_ref(ref_text)
-        if parsed is None:
-            self.logger.warning(f"use_memory 的编号认不出（{ref_text!r}）：只认 约#N / #N / N 与 档#N")
-            return "", []
-        kind, number = parsed
-        if kind == MEMORY_REF_ARCHIVE:
-            return await self._resolve_archive_ref(number, ctx)
-        commitment_id = number
-        if commitment_id not in ctx.memory_ids:
-            self.logger.info(f"use_memory 的编号 {commitment_id} 不在本回合记忆摘要或本批线索里，忽略")
-            return "", []
-        if self._commitment_lookup is None:
-            self.logger.debug("未注入承诺查询，use_memory 忽略")
-            return "", []
-        try:
-            commitment = await self._commitment_lookup(commitment_id)
-        except Exception as exc:  # noqa: BLE001 - 取不到就当没填，台词照常生成
-            self.logger.warning(f"取承诺 {commitment_id} 失败，本轮不用旧事: {exc}", exc=True)
-            return "", []
-        if commitment is None:
-            self.logger.info(f"承诺 {commitment_id} 不在了，use_memory 忽略")
-            return "", []
-        label = self._memory_labels.get(commitment_id) or "大家"
-        spoken = render_spoken_memory(target_label=label, commitment=commitment)
-        return spoken, [render_commitment_number(commitment_id)]
-
-    def _repeated_archive_id(self, args: Dict[str, Any]) -> Optional[int]:
-        """use_memory 点名的是本场已提过的档案行时返回它的编号，否则 None。
-
-        承诺用上即从记忆摘要撤下，不在这里管；读不到已提过的名单时不拦，最多这一句又提一次。
-        """
-        if self._used_archive_ids_provider is None:
-            return None
-        ref_text = _single_memory_ref(args.get("use_memory"), logger=self.logger)
-        parsed = _parse_memory_ref(ref_text) if ref_text is not None else None
-        if parsed is None or parsed[0] != MEMORY_REF_ARCHIVE:
-            return None
-        try:
-            used = {int(item) for item in self._used_archive_ids_provider() or ()}
-        except Exception as exc:
-            self.logger.warning(f"读本场已提过的档案行失败（这一句不拦复提）: {exc}", exc=True)
-            return None
-        return parsed[1] if parsed[1] in used else None
-
-    def _reply_player_name(self, args: Dict[str, Any], ctx: RoundContext) -> str:
-        """这句在回应游戏里的哪位玩家（口径见 :func:`answering_player`）；点名对不上时记一笔日志。"""
-        written = str(args.get("to_player") or "").strip()
-        # 本回合新到的加最近几分钟留着的都认：送礼常在上一窗入账、这一窗才谢
-        name = answering_player(
-            written, str(args.get("topic_summary") or ""), ctx.player_notes, self._recent_player_notes
-        )
-        if written and not name:
-            self.logger.info(f"to_player 写的「{written}」不在最近找她的玩家里，不填回应对象")
-        return name
-
-    def _reply_player_identity(self, to_player: str, answering_player: str, ctx: RoundContext) -> Tuple[str, str]:
-        """这句落库时记成在回应哪位玩家，(游戏, UUID)；记不下时两个空串。
-
-        Planner 在 ``to_player`` 点了名、对得上最近找过她的玩家：按他的条目记（她谢送礼的乙，同窗甲在游戏公屏
-        开口也记成回应乙，否则她接住乙的那句进不了玩家自述候选）；他的条目认不出是谁（没有 UUID）时不记。
-        没点名时，回应的正是本回合唯一在游戏公屏开口的那位才记。
-        """
-        if not answering_player:
-            return "", ""
-        if to_player.strip():
-            # 最近的条目在后：同名的取最新那条
-            for note in reversed((*self._recent_player_notes, *ctx.player_notes)):
-                if note.who == answering_player and note.uuid:
-                    return note.game, note.uuid
-            return "", ""
-        if answering_player == sole_speaker_name(ctx.player_notes):
-            return ctx.reply_player
-        return "", ""
-
-    def _answers_someone(self, line_id: int, answers_viewer: bool, answering_player: str, ctx: RoundContext) -> bool:
-        """提过的旧事这一句再接算不算在回人：三种情形任一成立就不退回。
-
-        回的是本场的一条观众弹幕（本回合的，或观众上一窗问、这一窗才回的）；这句在回应游戏里的一位玩家
-        （``to_player`` 点名、对得上最近找过她的人，或没点名时话题摘要提到本回合唯一开口的那位——玩家在游戏公屏
-        问起旧事、Planner 只在摘要里写了他，退回去她就换话题不答了）；这一条是本回合观众弹幕或玩家开口推上来
-        的记忆线索。只是本回合有弹幕、有玩家开口不算：热闹时段几乎每回合都有，按这个放行，冷场时主动复提就拦不住了。
-        """
-        return answers_viewer or bool(answering_player) or line_id in ctx.asked_archive_ids
-
-    async def _resolve_archive_ref(self, line_id: int, ctx: RoundContext) -> Tuple[str, List[str]]:
-        """点名一行档案：在本回合名单里、取得到这一行，台词拿到它的标题（不带编号与原话）。"""
-        if line_id not in ctx.archive_ids:
-            self.logger.info(f"use_memory 的档案行编号 {line_id} 不在本回合记忆摘要或本批线索里，忽略")
-            return "", []
-        if self._archive_lookup is None:
-            self.logger.debug("未注入档案行查询，use_memory 忽略")
-            return "", []
-        try:
-            line = await self._archive_lookup(line_id)
-        except Exception as exc:  # noqa: BLE001 - 取不到就当没填，台词照常生成
-            self.logger.warning(f"取档案行 {line_id} 失败，本轮不用旧事: {exc}", exc=True)
-            return "", []
-        if line is None:
-            self.logger.info(f"档案行 {line_id} 不在了，use_memory 忽略")
-            return "", []
-        spoken = render_spoken_archive(line)
-        return (spoken, [render_archive_number(line_id)]) if spoken else ("", [])
-
-    # ==================== 提示词与上下文 ====================
-
-    def _render_system_prompt(self) -> Tuple[Optional[str], Optional[str]]:
-        """渲染 ReAct 系统提示词，返回（提示词文本, 失败原因）。
-
-        成功时失败原因为 None；失败时提示词为 None，失败原因随 outcome.error
-        写进决策事件（本回合按 prompt_render_failed 静默收场）。
-        """
-        behavior_style_render = self._behavior_style or "（未配置行动准则，请依据直播间态势与对话历史自行决策）"
-        # 人设是全程不变的稳定段，放系统提示词里吃前缀缓存；没配性格时如实说明，不编一个
-        personality_render = self._personality or "（未配置性格描述，按直播间里她说过的话揣摩）"
-        try:
-            return (
-                self._prompt_service.render(
-                    self.TEMPLATE_NAME,
-                    bot_name=self._bot_name,
-                    personality=personality_render,
-                    behavior_style=behavior_style_render,
-                    boundaries_rule=self._boundaries_rule(),
-                    inside_jokes=self._inside_jokes_block(),
-                    game_rules=self._render_game_rules(),
-                    social_fact_step=_SOCIAL_FACT_RETRACTION_STEP if self._social_fact_tool_ready() else "",
-                ),
-                None,
-            )
-        except Exception as e:
-            self.logger.exception(f"渲染 Planner 系统提示词失败: {e}")
-            return None, f"prompt_render_failed: {e}"
-
-    def _social_fact_tool_ready(self) -> bool:
-        """社交事实工具注册了没有：提示词里点名它的两处（作废条款、主动窗行动选项）只在注册时出现。"""
-        return self._tool_registry is not None and self._tool_registry.has(SOCIAL_FACT_TOOL_NAME)
-
-    def _memory_correct_tool_ready(self) -> bool:
-        """场内记忆更正工具注册了没有：主动窗行动选项里只在注册时列出。"""
-        return self._tool_registry is not None and self._tool_registry.has(MEMORY_CORRECT_TOOL_NAME)
-
-    def _avatar_act_tool_ready(self) -> bool:
-        """形象动作工具注册了没有：主动窗行动选项与无游戏玩法段里只在注册时点名它。"""
-        return self._tool_registry is not None and self._tool_registry.has(AVATAR_ACT_TOOL_NAME)
-
-    def _no_game_rules(self) -> str:
-        """无游戏玩法段：基础句 + avatar_act 注册了才追加的形象动作分句。"""
-        if self._avatar_act_tool_ready():
-            return self.NO_GAME_RULES + self.NO_GAME_AVATAR_CLAUSE
-        return self.NO_GAME_RULES
-
     @property
     def last_overview_text(self) -> str:
         """最近一轮决策前读取到的现场速览文本（供场内记忆更正工具核对现场回执）。"""
         return self._last_overview_text
-
-    def _inside_jokes_block(self) -> str:
-        """人物设定档案与老梗栏渲染：都放进「她是谁」一节，整场不随表变化，与人设一起吃前缀缓存。"""
-        blocks: List[str] = []
-        if self._persona_profile:
-            blocks.append(
-                f"{self._persona_profile}\n\n"
-                "（以上设定档案是她自己的真实底子：自我介绍环节、相关话头展开、或观众问起她的来历/外形/身份时"
-                "自然拿来聊；平时聊别的事时不硬扯设定词。）"
-            )
-        text = self._inside_jokes.strip()
-        if text:
-            blocks.append("## 直播间老梗（运营者写的；观众提起时才接，别自己翻出来，冷场时也别拿来凑话）\n" + text)
-        return "\n\n".join(blocks)
-
-    def _boundaries_rule(self) -> str:
-        """「她是谁」一节末尾、AI 声明之后的边界栏一行（带前导空行）；人设里没写时为空串。
-
-        观众刷屏哄她许诺（"下次线下见""以后都叫你老公"）时，房管写发言要点也得替她守住：
-        人设里列了她不答应的事，就在 AI 声明旁边多一行"不答应的事：…"，并提醒发言要点里
-        别替她答应、碰到就让她婉拒。措辞与多行折成一行的规则归 persona_rules，三条说话
-        通路同源；没写（空串或只有空白）时整行省略，模板里不留空行。AI 声明写死在模板里，
-        不受这里影响。
-        """
-        line = boundaries_line(self._boundaries)
-        return f"\n\n{line}（发言要点里别替她答应这些事，碰到就让她婉拒）" if line else ""
-
-    def _brief_text(self) -> str:
-        """系统提示词末尾的记忆摘要（每决策回合按台账快照重渲；表没变时逐字节相同），没有可记的事时为空串。"""
-        if self._brief_provider is None:
-            return ""
-        try:
-            return (self._brief_provider() or "").strip()
-        except Exception as exc:
-            # 记忆摘要读不到只省这一段，不挡决策
-            self.logger.warning(f"读取记忆摘要失败，本场系统提示词省略记忆摘要: {exc}", exc=True)
-            return ""
-
-    _NON_GAME_GUIDE_PROVIDERS: Tuple[str, ...] = ("avatar", "talk", "streamer", "rundown", "memory", "maigo")
-
-    def _render_game_rules(self) -> str:
-        """拼装【当前游戏的玩法】：各工具面的使用说明 + 委派型游戏的守则。
-
-        说明来自注册表里对主播可见的各工具面（每个游戏 Agent 自己说这款游戏是
-        委派型还是遥控型、该调哪些工具）；框架的委派工具面只在有能接收委派的
-        Agent 时才给说明，这时再追加委派型游戏的完整守则（开始做事、补充要求、
-        完成口径）。没有任何游戏说明时明说舞台杂谈模式，仍保留形象等非游戏说明。
-        """
-        guides = self._visible_guides()
-        has_game = any(provider not in self._NON_GAME_GUIDE_PROVIDERS for provider, _text in guides)
-        lines: List[str] = []
-        if not has_game:
-            lines.append(self._no_game_rules())
-        lines.extend(f"- {text}" for _provider, text in guides)
-        # 游戏自主主控态下 framework guide 已切换为观众建议说明，不再追加委派强杀守则
-        if self._active_game_lead_agent() is None and any(provider == FRAMEWORK_PROVIDER for provider, _text in guides):
-            lines.append(self._prompt_service.render(self.DELEGATE_RULES_TEMPLATE))
-        return "\n".join(lines)
 
     def _build_source_dialogue(self, batch: List[Any], fresh_game_chat: Sequence[str]) -> List[Dict[str, Any]]:
         """拼随委派与补充要求附带的来源原话：本回合观众弹幕 + 近期与本回合游戏公屏原话（路点、坐标、物品名原样保留）。"""
@@ -1768,3 +1483,36 @@ class Planner:
             talk_cards_text=talk_cards_text,
             ctx=ctx,
         )
+
+    # 提示词区块方法搬至 PromptBlocks（planner_prompt_blocks.py），回复目标解析方法搬至
+    # ReplyResolver（planner_resolve.py）；同样保留同名薄委托入口。
+
+    def _render_system_prompt(self) -> Tuple[Optional[str], Optional[str]]:
+        return self._prompt_blocks._render_system_prompt()
+
+    def _render_game_rules(self) -> str:
+        return self._prompt_blocks._render_game_rules()
+
+    def _brief_text(self) -> str:
+        return self._prompt_blocks._brief_text()
+
+    def _collect_speech_history(self, history: Optional[List[Any]]) -> Optional[List[str]]:
+        return self._resolver._collect_speech_history(history)
+
+    async def _load_fresh_context(self, since_ms: int) -> Dict[str, Any]:
+        return await self._resolver._load_fresh_context(since_ms)
+
+    async def _resolve_use_memory(self, args: Dict[str, Any], ctx: RoundContext) -> Tuple[str, List[str]]:
+        return await self._resolver._resolve_use_memory(args, ctx)
+
+    def _repeated_archive_id(self, args: Dict[str, Any]) -> Optional[int]:
+        return self._resolver._repeated_archive_id(args)
+
+    def _reply_player_name(self, args: Dict[str, Any], ctx: RoundContext) -> str:
+        return self._resolver._reply_player_name(args, ctx)
+
+    def _reply_player_identity(self, to_player: str, answering_player: str, ctx: RoundContext) -> Tuple[str, str]:
+        return self._resolver._reply_player_identity(to_player, answering_player, ctx)
+
+    def _answers_someone(self, line_id: int, answers_viewer: bool, answering_player: str, ctx: RoundContext) -> bool:
+        return self._resolver._answers_someone(line_id, answers_viewer, answering_player, ctx)
