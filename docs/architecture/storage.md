@@ -178,7 +178,7 @@
 - [ADR-015：live_chat 单一事实源](../decisions/015-live-chat-single-source.md)
 - [ADR-029：观众身份复合键与货币口径](../decisions/029-viewer-identity-key-and-currency-unit.md)
 - [ADR-039：回看以诊断事件流为事实源](../decisions/039-event-replay-diagnostics-source.md)
-- [ADR-065：主播记忆改按承诺表与场次档案记录](../decisions/065-memory-ledger-shadow-run.md)
+- [ADR-065：主播记忆改按承诺表与场次档案记录](../decisions/065-memory-record-shadow-run.md)
 - [ADR-066：记忆注入切到记忆摘要](../decisions/066-memory-injection-switch.md)
 - [ADR-067：清掉旧记忆的存储遗留](../decisions/067-irreversible-memory-cleanup.md)
 - [ADR-068：观众数据可自行删除与保留期](../decisions/068-memory-privacy-retention-and-forget.md)

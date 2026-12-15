@@ -279,7 +279,7 @@ sequenceDiagram
 - [ADR-084：准备下播](../decisions/084-streamer-wrapup.md)：下播的执行权交给主播——状态位、结束工具、准备下播中不跑道别轮
 - [ADR-082 记忆摘要按决策回合重渲](../decisions/082-brief-re-render-per-decision-window.md)：每回合重渲记忆摘要的前提
 - [ADR-050 场次类型：正式场与彩排场](../decisions/050-session-kind-live-and-rehearsal.md)：场次为什么分类型
-- [ADR-035 升级账语义](../decisions/035-escalation-ledger-semantics.md)与[ADR-076 单件在手与切换结算](../decisions/076-delegation-one-in-hand-and-settle-on-switch.md)：委派记录的语义
+- [ADR-035 升级账语义](../decisions/035-escalation-record-semantics.md)与[ADR-076 单件在手与切换结算](../decisions/076-delegation-one-in-hand-and-settle-on-switch.md)：委派记录的语义
 
 ## 相关文档
 

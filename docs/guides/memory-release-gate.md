@@ -2,7 +2,7 @@
 
 把记忆重设计（承诺表、场次档案与旧记忆清理）发到真实直播间之前，由发布负责人**本人**执行本文全部步骤。任何一项没过：**不发版、直播机不升级**，把报告与差条样本留下，修提示词或代码后重跑。
 
-门槛的由来与取舍见 [ADR-065](../decisions/065-memory-ledger-shadow-run.md) 的状态行与 [ADR-067](../decisions/067-irreversible-memory-cleanup.md)；评测器的口径与样本格式见 [评测器说明](../../scripts/memory_eval/README.md)。
+门槛的由来与取舍见 [ADR-065](../decisions/065-memory-record-shadow-run.md) 的状态行与 [ADR-067](../decisions/067-irreversible-memory-cleanup.md)；评测器的口径与样本格式见 [评测器说明](../../scripts/memory_eval/README.md)。
 
 ## 1. 离线抽取评测（live 模式）
 

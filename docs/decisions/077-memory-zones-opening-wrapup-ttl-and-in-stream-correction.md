@@ -1,6 +1,6 @@
 # ADR-077：记忆摘要按种类分区、开播接上次收尾、承诺过期搁置与场内更正（部分取代 ADR-066 / ADR-071 的名额与轮播规则 / 整理逐调用断点续跑）
 
-- 状态：已采纳；部分取代 [ADR-066](066-memory-injection-switch.md) 的记忆摘要两块平铺与游戏承诺轮播规则、部分取代 [ADR-071](071-rolling-session-archive.md) 第 4 条（单一共享的 12 行上限与 8 行稳定名额）与第 7 条（"上一场 / 之前"两块渲染），扩展 [ADR-065](065-memory-ledger-shadow-run.md) 的整理执行与 [ADR-072](072-memory-hybrid-search-and-passive-recall.md) 的被动想起限频
+- 状态：已采纳；部分取代 [ADR-066](066-memory-injection-switch.md) 的记忆摘要两块平铺与游戏承诺轮播规则、部分取代 [ADR-071](071-rolling-session-archive.md) 第 4 条（单一共享的 12 行上限与 8 行稳定名额）与第 7 条（"上一场 / 之前"两块渲染），扩展 [ADR-065](065-memory-record-shadow-run.md) 的整理执行与 [ADR-072](072-memory-hybrid-search-and-passive-recall.md) 的被动想起限频
 - 日期：2026-11-13
 - 实现提交：`1ed16f5c`、`eb6e13e1`、`65936429`、`977ff41e`、`d5142527`、`9ef69d75`、`a8c7e147`、`9e40777e`、`db8e0aca`、`d2b4a55f`、`9d4a7887`、`48af41d3`、`b459c274`、`4c67f7d1`、`c5f8f157`、`0980207a`（完整提交链可查 `git log -- src/agents/streamer/memory/zones.py src/agents/streamer/memory/last_wrapup.py src/agents/streamer/memory/commitment_ttl.py` 与 `git log -- docs/decisions/077-memory-zones-opening-wrapup-ttl-and-in-stream-correction.md`）
 

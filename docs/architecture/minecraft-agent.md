@@ -327,7 +327,7 @@ Mod 加事件种类只加一行。
 - **硬取消 `cancel_task_now`**：先向游戏直连取消在跑目标，再了结委派记录；直连取消失败照实记日志——停手回执里写明哪个没停住，不静默
 - **MCP 断连恢复续跑**：私有 MCP 恢复循环装配成功后注入"连接已恢复"通知 + 解锁挂起态 + 唤醒；能力清单与事件游标按新连接重新读取
 
-入口设计见 [ADR-034](../decisions/034-agent-intervention-primitives.md)；escalation 记录状态语义见 [ADR-035](../decisions/035-escalation-ledger-semantics.md)。
+入口设计见 [ADR-034](../decisions/034-agent-intervention-primitives.md)；escalation 记录状态语义见 [ADR-035](../decisions/035-escalation-record-semantics.md)。
 
 ## 工具契约
 
@@ -467,7 +467,7 @@ max_validation_retries = 3         # 图纸被 Mod 校验拒绝后的重画上�
 - [使用指南](../guides/minecraft-agent.md) — 前置清单、配置与排障操作
 - [ADR-013](../decisions/013-async-task-infrastructure-and-delegation.md) — 委派基建
 - [ADR-034](../decisions/034-agent-intervention-primitives.md) — 干预入口
-- [ADR-035](../decisions/035-escalation-ledger-semantics.md) — escalation 记录状态语义
+- [ADR-035](../decisions/035-escalation-record-semantics.md) — escalation 记录状态语义
 - [ADR-043](../decisions/043-game-agent-interaction-shapes.md) — 交互形态
 - [ADR-076](../decisions/076-delegation-one-in-hand-and-settle-on-switch.md) — 换活结单契约
 - [ADR-081](../decisions/081-dynamic-lead-handover.md) — 动态主从移交

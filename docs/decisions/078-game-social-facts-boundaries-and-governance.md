@@ -1,6 +1,6 @@
 # ADR-078：游戏社交事实的定位、与三类记忆的分工边界及证据隐私治理（对齐 ADR-068 / ADR-074）
 
-- 状态：已采纳；补充立档游戏社交事实子系统（`game_social_facts`），对齐 [ADR-068](068-memory-privacy-retention-and-forget.md) 的话随人删口径与 [ADR-074](074-viewer-defined-memory-needs-approval.md) 的观众弹幕经人批准规则，划清与 [ADR-065](065-memory-ledger-shadow-run.md) / [ADR-071](071-rolling-session-archive.md) / [ADR-075](075-game-players-by-uuid.md) 的职责边界
+- 状态：已采纳；补充立档游戏社交事实子系统（`game_social_facts`），对齐 [ADR-068](068-memory-privacy-retention-and-forget.md) 的话随人删口径与 [ADR-074](074-viewer-defined-memory-needs-approval.md) 的观众弹幕经人批准规则，划清与 [ADR-065](065-memory-record-shadow-run.md) / [ADR-071](071-rolling-session-archive.md) / [ADR-075](075-game-players-by-uuid.md) 的职责边界
 - 日期：2026-11-13
 - 实现提交：`feca53db2b058a5c7d8ee1aa8b754791586c5f1e`（删观众删玩家清理社交事实原话与游戏工作文档）、`d8789b852b8a70104d773bdcbcb0cabfc62ca542`（弹幕改走待审候选、代号整词还原、无据归纳不常驻与陈旧事项降级）；存量表与基础链路见 `git log -- src/modules/storage/repos/social_facts.py src/agents/streamer/memory/settle_social.py` 与 `git log -- docs/decisions/078-game-social-facts-boundaries-and-governance.md`
 
@@ -10,7 +10,7 @@
 
 此前上线 `game_social_facts`（存储迁移 `v38`，含场内登记工具 `streamer_social_fact` 与下播整理第四次调用 `settle_social.py`）时没有同步立档 ADR，导致两类严重问题：
 
-1. **与既有三套跨场记忆职责重叠、缺少清晰边界**：`members`（成员关系）与 [ADR-075](075-game-players-by-uuid.md) 的游戏玩家档案、`works`（进行中的事）与 [ADR-065](065-memory-ledger-shadow-run.md) 的承诺表及当场委派、`her_role`（她的角色）与 [ADR-071](071-rolling-session-archive.md) 的场次档案稳定行各自有一套表、上限与注入段；`works` 没有陈旧降级机制，几场前别人随口提过的一句"在修刷铁机"会永久占据高优先级常驻名额。
+1. **与既有三套跨场记忆职责重叠、缺少清晰边界**：`members`（成员关系）与 [ADR-075](075-game-players-by-uuid.md) 的游戏玩家档案、`works`（进行中的事）与 [ADR-065](065-memory-record-shadow-run.md) 的承诺表及当场委派、`her_role`（她的角色）与 [ADR-071](071-rolling-session-archive.md) 的场次档案稳定行各自有一套表、上限与注入段；`works` 没有陈旧降级机制，几场前别人随口提过的一句"在修刷铁机"会永久占据高优先级常驻名额。
 2. **违反既有证据审核与隐私删除红线**：
    - 场内工具允许直接拿观众弹幕作证据写入现行 `game_social_facts`，绕过了 [ADR-074](074-viewer-defined-memory-needs-approval.md)"观众的话必须她当场接受且经人批准才进跨场记忆"的防投毒防线；
    - 下播整理允许模型不引任何原话凭空归纳 `her_role` 与 `open_questions`，归纳行不带任何未核实标记就跨场每轮常驻，且一场内跨多个存档发言时会误挂到最后一句公屏所在的存档上；

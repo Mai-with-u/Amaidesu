@@ -26,7 +26,7 @@ ADR 记录已经作出的决定，不替代实现文档，也不用于记录迁�
 
 ## 现有 ADR
 
-ADR 编号按创建时间递增，不因条目删除而重排——001~004 因对应系统（管道 / 三阶段输出）已移除而不再列出，从 005 起保留编号语义（被删除条目的编号空缺以避免交叉引用失锚）；030（观众画像系统）因被当时的主播记忆改造（场次档案 + 观众画像）取代而删除，编号空缺同理保留；042（场次档案 + 观众画像）、051（长期笔记 MEMORY.md）、058（长期记忆条目化与淡出）因被 [ADR-065](065-memory-ledger-shadow-run.md)、[ADR-066](066-memory-injection-switch.md)、[ADR-067](067-irreversible-memory-cleanup.md) 整篇取代而删除，编号空缺同理保留；059（与 MaiBot 共用长期笔记、正本放插件）因被 [ADR-063](063-maibot-interop-published-views.md) 整篇取代而删除，编号空缺同理保留。
+ADR 编号按创建时间递增，不因条目删除而重排——001~004 因对应系统（管道 / 三阶段输出）已移除而不再列出，从 005 起保留编号语义（被删除条目的编号空缺以避免交叉引用失锚）；030（观众画像系统）因被当时的主播记忆改造（场次档案 + 观众画像）取代而删除，编号空缺同理保留；042（场次档案 + 观众画像）、051（长期笔记 MEMORY.md）、058（长期记忆条目化与淡出）因被 [ADR-065](065-memory-record-shadow-run.md)、[ADR-066](066-memory-injection-switch.md)、[ADR-067](067-irreversible-memory-cleanup.md) 整篇取代而删除，编号空缺同理保留；059（与 MaiBot 共用长期笔记、正本放插件）因被 [ADR-063](063-maibot-interop-published-views.md) 整篇取代而删除，编号空缺同理保留。
 
 - [ADR-005：v2.0.0 采用 Agent + 工具 + 存储 + 编排架构](005-v2-agent-tool-architecture.md)
 - [ADR-006：LLM 模拟器是官方开发基础设施，mock 采集器仅承担确定性回放](006-simulator-is-dev-infrastructure.md)
@@ -57,7 +57,7 @@ ADR 编号按创建时间递增，不因条目删除而重排——001~004 因�
 - [ADR-032：LLM 运行时边界与入口收口（generate 双方法 / 绑定在代码 / 用途封闭）](032-llm-runtime-boundary-and-entry.md)
 - [ADR-033：LLM 思考强度控制三原则（设了才发 / 自由字符串 / 方言逃生舱）](033-llm-reasoning-effort-three-principles.md)
 - [ADR-034：Agent 干预原语三件套（递话/硬取消/运营直派，传输同路记录分开）](034-agent-intervention-primitives.md)
-- [ADR-035：escalation 记录状态语义修正（failed 终态改写 waiting_for_decision）](035-escalation-ledger-semantics.md)
+- [ADR-035：escalation 记录状态语义修正（failed 终态改写 waiting_for_decision）](035-escalation-record-semantics.md)
 - [ADR-036：Skill 系统——Agent 侧玩法经验文档（目录常驻 + 正文按需 + 环境门控）](036-skill-system.md)
 - [ADR-037：视觉直连——工具图像进对话观察（内部契约带图 / 翻译层拆分 / 能力协商按需 VLM）](037-vision-direct-tool-image-observation.md)
 - [ADR-038：Agent 附属采集器——只对某个 Agent 有意义的流随它一同开关](038-agent-companion-collectors.md)
@@ -83,7 +83,7 @@ ADR 编号按创建时间递增，不因条目删除而重排——001~004 因�
 - [ADR-062：拟人与账号运营归 MaiBot，Amaidesu 只管直播（按谁常驻划分 / 直播记忆留在 Amaidesu / 粉丝群消息由 QQ 麦麦挑了递给直播（已由 ADR-063 搁置） / 开播提示延迟确认）](062-persona-and-ops-belong-to-maibot.md)
 - [ADR-063：两个身体之间只交换发布出来的东西（取代 ADR-059：笔记正本留在 Amaidesu 本地 / 发布给 QQ 麦麦看的那份 / QQ 里的约定先进插件的待收清单 / 搁置 ADR-062 的粉丝群消息递给直播）](063-maibot-interop-published-views.md)
 - [ADR-064：按昵称关联观众默认关（部分取代 ADR-047 的自动关联默认：时限默认 0 / 同名一律转待确认 / 想要自动关联的人自己把天数调回来）](064-viewer-name-match-off-by-default.md)
-- [ADR-065：主播记忆改按承诺表与场次档案记录（下播整理三次调用 / 承诺与场次档案两张表 / 先只写不读跑一段）](065-memory-ledger-shadow-run.md)
+- [ADR-065：主播记忆改按承诺表与场次档案记录（下播整理三次调用 / 承诺与场次档案两张表 / 先只写不读跑一段）](065-memory-record-shadow-run.md)
 - [ADR-066：记忆注入切到记忆摘要（记忆摘要 + 线索推送 + memory_recall / 旧三份记忆停写并退出提示词）](066-memory-injection-switch.md)
 - [ADR-067：清掉旧记忆的存储遗留（删三处旧结构 / 把库文件旁的旧笔记目录移进迁移备份 / 复盘页可按句删除）](067-irreversible-memory-cleanup.md)
 - [ADR-068：观众数据可自行删除与保留期（忘了我命令 / 宽限删除 / 不记录名单 / 保留期默认不删）](068-memory-privacy-retention-and-forget.md)
