@@ -11,7 +11,7 @@
   :meth:`SceneTokenIssuer.invalidate` 作废当前令牌，下一次 :meth:`SceneTokenIssuer.issue`
   发出代表新场景周期的新令牌。
 - :class:`SceneToken` 是验牌面：``invalidated`` 查询是否已作废，并按
-  :class:`InvalidationSignal` 的观察接口供播放队列在失效时撤回尚未开播的合成。
+  :class:`InvalidationSignal` 的查询接口供播放队列在失效时撤回尚未开播的合成。
 
 失效信号的来源（哪些事件触发失效）不在本模块：上游按现状调用
 ``Mouth.end_danger``，由 Mouth 委托发放器作废令牌。
@@ -30,9 +30,9 @@ __all__ = [
 
 
 class InvalidationSignal(Protocol):
-    """场景失效信号的最小观察接口：查是否已失效、失效时收回调。
+    """场景失效信号的最小查询接口：查是否已失效、失效时收回调。
 
-    与 ``asyncio.Future`` 的观察接口同形——历史调用方直接传裸 ``Future``
+    与 ``asyncio.Future`` 的查询接口同形——历史调用方直接传裸 ``Future``
     仍然可用，消费方对两者一视同仁。
     """
 
@@ -65,7 +65,7 @@ class SceneToken:
         if not self._future.done():
             self._future.set_result(None)
 
-    # 以下三个方法是 InvalidationSignal 观察接口的实现：作废回调与失效查询
+    # 以下三个方法是 InvalidationSignal 查询接口的实现：作废回调与失效查询
     # 委托给内部 Future，回调触发时机与裸 Future 完全一致。
 
     def done(self) -> bool:
