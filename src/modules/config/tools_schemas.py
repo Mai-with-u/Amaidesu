@@ -157,7 +157,7 @@ class ToolsTasksConfig(BaseConfig):
         ge=1,
         title="停滞告警自动撤单阈值",
         description=(
-            "排队或停着等定夺的委派连续收到这么多次停滞告警仍无决断（无撤单/无改单/无账面变化）"
+            "排队或停着等定夺的委派连续收到这么多次停滞告警仍无决断（无撤单/无改单/无记录变化）"
             "时自动撤单；运行中的任务不受影响"
         ),
         json_schema_extra={"x-ui-advanced": True},

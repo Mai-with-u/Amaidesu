@@ -120,7 +120,7 @@ async def test_replay_skips_answered_chat_and_keeps_unanswered_tail(resume_bus: 
     t_open = t_now - 3 * _MINUTE_MS
     _write_record(events_dir, event_name=CoreEvents.CORE_STARTUP, ts_ms=t_now - 60 * _MINUTE_MS, data={})
     _chat(events_dir, t_now - 4 * _MINUTE_MS, "重启前已经回过的话")
-    # 台词播出过的一轮：开窗那一刻账本里的聊天都被取走，她开口回了
+    # 台词播出过的一轮：开窗那一刻时间线里的聊天都被取走，她开口回了
     _round(events_dir, t_open, "rnd_1", utterance_id="utt_1", aired=True)
     # 她回上一句的时候刚到、还没进那一窗的话：界线按开窗时刻算，这句要补
     _chat(events_dir, t_open + 2000, "她开口时刚到的话")

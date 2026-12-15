@@ -132,7 +132,7 @@ async def _seed_chat(
     sender_name: str | None = None,
     platform: str = "",
 ) -> None:
-    # 观众行先归到观众（与记账器一致），明细带上观众 ID
+    # 观众行先归到观众（与记录器一致），明细带上观众 ID
     viewer_id = None
     if role == "viewer" and sender_id:
         viewer_id = await seed_viewer(

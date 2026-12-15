@@ -2,7 +2,7 @@
 事件 Payload 定义：agents 域 / 控制面事实
 
 - ``agent.prompted``：递话受理事件（运营或跨 Agent 递话成功送达目标时发一条）。
-  递话不进任务账本（记账分家），本事件只做观测——前端时间线递话行与
+  递话不进委派记录（记录分家），本事件只做观测——前端时间线递话行与
   Agent 页"最近递话"的数据源。
 - ``agent.replied``：命令驱动型 Agent 的每步响应事实（中间工具调用步骤发一条，
   自然终止轮的正文走 game.report 交付卡）——前端时间线响应卡的数据源，
@@ -184,7 +184,7 @@ class AgentLeadSuggestionPayload(BasePayload):
     """
     非强杀建议转达事实 Payload（由 LeadCoordinator 在转达建议时发布）。
 
-    语义：一条非强杀建议已转达（含拒收）。建议不打断在跑目标、不建委派账本。
+    语义：一条非强杀建议已转达（含拒收）。建议不打断在跑目标、不建委派记录。
     发布者：LeadCoordinator（``send_suggestion``，content 非空时每条路径都发）。
     订阅者：直播控制台（建议卡：内容、来源、受理状态）。
 

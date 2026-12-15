@@ -414,7 +414,7 @@ class ReferenceAssembler:
             lines.append(speakers)
         state_facts = ctx.facts_text
         if state_facts:
-            # 状态跃迁事实块：只收本轮新入账批次里的死亡/重生/任务开始结束/交付类条目，
+            # 状态跃迁事实块：只收本轮新写入批次里的死亡/重生/任务开始结束/交付类条目，
             # 供客观核对——叙事讲经历，这里只列可核对的状态
             lines.append(f"【当前状态（客观事实）】\n{state_facts}")
         social_facts_text = render_social_facts(
@@ -428,7 +428,7 @@ class ReferenceAssembler:
             # 游戏社交事实：环境里人与人怎么相处的现行事实（登记下一轮可见）；
             # 游戏里接话、安排给谁做什么时照这里的现状说
             lines.append(social_facts_text)
-        # 现读任务账本看板并同步手头在做视图：已送达的进【我手头在游戏里做的事】，其余在【待办】
+        # 现读委派看板并同步手头在做视图：已送达的进【我手头在游戏里做的事】，其余在【待办】
         boards = self.workbench.sync_from_ledger()
         now_reading = self._read_game_now()
         doing_map = actual_doing_map(self.workbench.delegations, now_reading, current_ms)
@@ -443,7 +443,7 @@ class ReferenceAssembler:
             lines.append(f"【我手头在游戏里做的事】\n{work}")
         backlog = render_delegation_backlog(boards, current_ms)
         if backlog:
-            # 待办：现读账本看板，没送达过的写"还没开工"，先搁下的写"搁下了，做到：……"
+            # 待办：现读委派看板，没送达过的写"还没开工"，先搁下的写"搁下了，做到：……"
             lines.append(f"【待办】\n{backlog}")
         relays = render_recent_relays(self.workbench.recent_relays, current_ms)
         if relays:
@@ -524,7 +524,7 @@ class ReferenceAssembler:
         # 话题信息由 unread_summary（LLM 摘要）承载。
         # 未读摘要消费语义：本决策回合取走即清空，后台只在有新弹幕时才生成新摘要，
         # 同一段摘要在多轮请求里反复出现会诱导主播重复播报同一件事；
-        # 快照的热度/词频等记账面字段由 background 自行读取，决策面不再整快照
+        # 快照的热度/词频等统计面字段由 background 自行读取，决策面不再整快照
         env_block = EnvironmentBlock(
             minute_bucket_ms=(current_ms // 60000) * 60000,
             duration_so_far_ms=duration_so_far_ms,

@@ -81,13 +81,13 @@ class StreamerLifecycleMixin:
                 self._speech.add_spoken_listener(self._on_spoken_echo)
                 self._spoken_echo_registered = True
 
-        # 记账器把下播清理交给本 Agent 托管：那一刻不能清遮名、也不能删观众——
+        # 记录器把下播清理交给本 Agent 托管：那一刻不能清遮名、也不能删观众——
         # 道别句与下播整理都排在 live.ended 之后（收尾见 _finish_stream_end）
         if self._stream_ledger is not None:
             try:
                 self._stream_ledger.set_cleanup_on_live_ended(False)
             except Exception as exc:  # noqa: BLE001 - 接管失败只影响清理时序，不挡启动
-                self._logger.warning(f"记账器下播清理托管失败（记账器仍按自己的时机清理）: {exc}", exc=exc)
+                self._logger.warning(f"记录器下播清理托管失败（记录器仍按自己的时机清理）: {exc}", exc=exc)
 
         self._logger.info("StreamerAgent 已启动")
 
@@ -164,13 +164,13 @@ class StreamerLifecycleMixin:
         # 记忆整理含多次 LLM 调用：直接取消，不拖住停机
         await self._cancel_memory_tasks()
 
-        # 把下播清理还给记账器：Agent 停了就没人再跑 _finish_stream_end，
-        # 记账器在 live.ended 时按原时机清理；进程内的下一次启动清理也是兜底
+        # 把下播清理还给记录器：Agent 停了就没人再跑 _finish_stream_end，
+        # 记录器在 live.ended 时按原时机清理；进程内的下一次启动清理也是兜底
         if self._stream_ledger is not None:
             try:
                 self._stream_ledger.set_cleanup_on_live_ended(True)
             except Exception as exc:  # noqa: BLE001 - 交还失败不挡停机
-                self._logger.warning(f"记账器下播清理交还失败（下次启动的清理兜底）: {exc}", exc=exc)
+                self._logger.warning(f"记录器下播清理交还失败（下次启动的清理兜底）: {exc}", exc=exc)
 
         # 资源清理契约：摘除本 Agent 注册的 provider（reply / rundown / memory）
         removed = self.unregister_tool_providers()
@@ -206,7 +206,7 @@ class StreamerLifecycleMixin:
             self._logger.info(f"停止时取消了 {cancelled} 个记忆整理任务（没做完的整理下次启动从断点补完）")
 
     def _delegation_machine_status(self, task_id: str) -> Optional[Dict[str, Any]]:
-        """委派任务在任务账本里的机器状态（planner 委派渲染的保底事实源，只读查询）。
+        """委派任务在委派记录里的机器状态（planner 委派渲染的保底事实源，只读查询）。
 
         返回 ``None`` = 终态已移除或查不到（渲染侧以 LLM 交付语或"没有回音"为准）。
         """

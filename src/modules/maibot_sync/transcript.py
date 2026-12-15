@@ -8,7 +8,7 @@
 - ``super_chats`` 的醒目留言（带金额，写成"[醒目留言 ¥30] 正文"）。
 礼物不收：连击礼物量大而信息少，谁撑了场已经写在场次档案里。
 
-彩排场次（``kind="rehearsal"``：模拟、回放、调试）、还没结账的场次不出记录。
+彩排场次（``kind="rehearsal"``：模拟、回放、调试）、还没结算的场次不出记录。
 
 观众行的 ``user_id`` 用内部观众 ID（``viewer:<编号>``），不用收到时的外部 ID：
 同一位观众换了数据源（账号 uid / 开放平台 open_id）在 MaiBot 里仍是同一个人。
@@ -69,7 +69,7 @@ class StorageTranscriptSource:
         self._chat = chat
 
     async def load(self, live_session_id: int) -> Optional[Dict[str, Any]]:
-        """返回推给插件的整场记录；场次不存在、未结账、是彩排场次或没有任何对话时返回 None。"""
+        """返回推给插件的整场记录；场次不存在、未结算、是彩排场次或没有任何对话时返回 None。"""
 
         session_row = await self._sessions.get_live_session(live_session_id=int(live_session_id))
         if session_row is None:
@@ -107,7 +107,7 @@ class StorageTranscriptSource:
     async def list_catch_up_sessions(self, *, limit: int) -> List[TranscriptCandidate]:
         """最近若干正式场里"可补推"的候选：已结束、非彩排（是否已推由调用方的标记判断）。
 
-        按开播时间倒序返回，最多 ``limit`` 场；还没结账的进行中场次与彩排场不在候选里。
+        按开播时间倒序返回，最多 ``limit`` 场；还没结算的进行中场次与彩排场不在候选里。
         多取一行：同一时刻至多一场进行中，它占掉的名额由下一场补上。
         """
         wanted = max(1, int(limit))

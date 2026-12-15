@@ -8,7 +8,7 @@
 
 按契约：
 - ``utterance_id`` 为全链路关联键（编排层生成），串联 reply 记录、TTS 事件、
-  字幕、存储等通道，便于事后聚合与对账。
+  字幕、存储等通道，便于事后聚合与核对。
 - 各事件描述"开始出声 / 播放完成 / 失败"等状态点；
   ``tts.utterance.*`` 是终点广播，消费者不得触发新决策（防环约束）。
 - ``started`` 时机：流式引擎 = 合成开始前发布（首块 PCM 尚未在手，
@@ -86,7 +86,7 @@ class UtteranceFinishedPayload(BasePayload):
 
     发布者：TTS 工具自身在播放完成时刻发布（百毫秒级精度；声卡硬件缓冲残余
     不在信号内，因此 finished 事件不是播放端物理信号，而是工具回调信号）。
-    订阅者：编排层（句末再决策 / 释放锁）、存储（落 reply 耗时）、后台记账器。
+    订阅者：编排层（句末再决策 / 释放锁）、存储（落 reply 耗时）、后台记录器。
 
     Attributes:
         utterance_id: 一次发声实例的唯一 ID（与 started 事件一致，串联生命周期）。
@@ -119,7 +119,7 @@ class UtteranceFailedPayload(BasePayload):
 
     发布者：TTS 工具自身在合成或播放失败时发布（合成错误、WebSocket 断开、
     音频设备异常等任何阶段失败均触发）。
-    订阅者：编排层（错误兜底 / 重试决策）、存储（落失败记录）、后台记账器。
+    订阅者：编排层（错误兜底 / 重试决策）、存储（落失败记录）、后台记录器。
 
     Attributes:
         utterance_id: 一次发声实例的唯一 ID（与 started 事件对应；若失败发生在
@@ -128,7 +128,7 @@ class UtteranceFailedPayload(BasePayload):
             消费者在无声音时照常显示文本）。
         engine: TTS 引擎标识。
         error_message: 失败原因描述（异常 message / 错误码 / 阶段标记），
-            供编排层兜底决策与日志对账使用。
+            供编排层兜底决策与日志核对使用。
         live_session_id: 场次主键（发布方不填，由场次盖章拦截器注入；0=未归属）。
         timestamp_ms: 事件发布时间戳（Unix 毫秒），用于日志/排序。
     """
@@ -155,7 +155,7 @@ class UtteranceDroppedPayload(BasePayload):
     关停时清掉未轮到的队列条目（queue_stopped）、停机中拒绝入队（stopping_rejected）、
     段落被更高优先级插断后丢掉剩余句（segment_interrupted）、过期作废（expired）、
     跨来源低优句被高优抢占（priority_preempted）、二级硬打断掐断在播句（hard_interrupted）。
-    存储记账器据此在对应台词行写上 ``dropped_at_ms``（没送达标记），排除出"主播说过的话"。
+    存储记录器据此在对应台词行写上 ``dropped_at_ms``（没送达标记），排除出"主播说过的话"。
     """
 
     utterance_id: str = Field(..., description="一次发声实例的唯一 ID（与 streamer.speech 对应）")
@@ -189,7 +189,7 @@ class UtteranceSentenceBoundaryPayload(BasePayload):
     Attributes:
         utterance_id: 一次发声实例的唯一 ID（与 started 事件对应）。
         segment_index: 本次发声内检出的第几个间隙（从 1 起递增）；只作日志
-            对账辅助，消费方按"收到即切下一段"行事，不依赖该值。
+            核对辅助，消费方按"收到即切下一段"行事，不依赖该值。
         live_session_id: 场次主键（发布方不填，由场次盖章拦截器注入；0=未归属）。
         timestamp_ms: 事件发布时间戳（Unix 毫秒），用于日志/排序。
     """

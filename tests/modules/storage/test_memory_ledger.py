@@ -697,7 +697,7 @@ async def test_rerun_and_rehearsal_reopen_closures_made_by_that_session(store: S
     )
     assert first["closed"] == 1
 
-    # 重新整理这一轮不再认定那句台词做完了：上一轮的了结不能留在账上
+    # 重新整理这一轮不再认定那句台词做完了：上一轮的了结不能留在承诺表里
     assert await store.sessions.requeue_settlement(live_session_id=session_id)
     second = await store.sessions.apply_settlement(
         live_session_id=session_id,
@@ -790,9 +790,9 @@ async def test_set_live_session_kind_cleans_ledger_when_switched_to_rehearsal(st
 
 
 async def test_set_live_session_kind_requeues_migration_marker_when_back_to_live(store: SQLiteDatabase) -> None:
-    """v24 迁移把存量场次标成已整理（完成时刻 == 结账时刻）；改回正式场要重新排队。"""
+    """v24 迁移把存量场次标成已整理（完成时刻 == 结算时刻）；改回正式场要重新排队。"""
     session_id = await _ended_session(store, kind="rehearsal", started_at_ms=1_000)
-    # v24 迁移直接通过 SQL 将所有历史已结账场次刷成 settled_at_ms = ended_at_ms
+    # v24 迁移直接通过 SQL 将所有历史已结算场次刷成 settled_at_ms = ended_at_ms
     await store.execute("UPDATE live_sessions SET settled_at_ms=ended_at_ms WHERE id=?", (session_id,))
 
     result = await store.sessions.set_live_session_kind_with_ledger(
@@ -812,7 +812,7 @@ async def test_set_live_session_kind_keeps_real_settlement_and_rejects_ongoing(s
     result = await store.sessions.set_live_session_kind_with_ledger(
         live_session_id=session_id, kind="live", updated_at_ms=9_100
     )
-    # 类型本来就是正式：什么都不做（不算"已改"，也不触发任何账本联动）
+    # 类型本来就是正式：什么都不做（不算"已改"，也不触发任何记忆表联动）
     assert result == {"changed": 0, "unchanged": 1, "ledger_removed": 0, "reopened": 0, "requeued": 0}
     row = await store.sessions.get_live_session(live_session_id=session_id)
     assert row is not None and row.settled_at_ms == 9_000, "真正整理过的历史场次保持已整理"

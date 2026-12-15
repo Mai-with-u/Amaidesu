@@ -1,8 +1,8 @@
-"""前端 WS 事件词汇镜像对账（契约测试）。
+"""前端 WS 事件词汇镜像核对（契约测试）。
 
 ``dashboard/src/types/events.ts`` 的 EVENT 表是前端唯一事实源，镜像对象是
 broadcaster 的广播词汇（不是 EventBus 事件全集——未订阅的事件不进 WS）。
-本测试双向对账：
+本测试双向核对：
 
 - broadcaster 直通精确名 → 前端 EVENT 表必须逐一有值（后端新增广播事件时红，
   前端强制过目）；

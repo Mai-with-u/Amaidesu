@@ -1040,7 +1040,7 @@ def load_config_dir(
     # 不认识的条目"：静默剥离 = 用户数据丢失（段级丢失事故的字段级
     # 形态），统一当面拦下。聚合全部文件一次报全，用户一次清完；
     # 键改名/退役场景由迁移钩子在阶段②③先行搬走，走到这里的冗余
-    # 只可能是钩子欠账或手写笔误。
+    # 只可能是钩子漏登记或手写笔误。
     redundant_findings: list[str] = []
     for fname, (_instance, report) in validated.items():
         redundant_findings.extend(f"{fname}: {r}" for r in report.redundant)

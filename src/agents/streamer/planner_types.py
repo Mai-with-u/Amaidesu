@@ -72,7 +72,7 @@ class RoundContext:
 
     # 本回合说话档位（"play" / "talk"），开窗按环节与游戏态势刷新
     speech_mode: str = "play"
-    # 本轮新入账的游戏事件素材：状态跃迁事实块与回复器交接各用一份
+    # 本轮新写入的游戏事件素材：状态跃迁事实块与回复器交接各用一份
     facts_text: str = ""
     game_events: List[str] = field(default_factory=list)
     # 本回合游戏公屏只来自一位核对过的玩家时是 (游戏, UUID)：这一窗说的话落库时记成在回应他

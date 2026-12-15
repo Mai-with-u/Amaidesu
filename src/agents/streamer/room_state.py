@@ -1,4 +1,4 @@
-"""RoomState - 直播间态势规则层（后台记账职责）
+"""RoomState - 直播间态势规则层（后台记录职责）
 
 计算直播间的"态势快照"（态势 = heat + topics + SC 队列），供 Streamer Agent
 的 Planner 注入 prompt 使用。**纯规则、零 LLM 调用**。
@@ -10,7 +10,7 @@
 - **字符级词频**:中文无分词库依赖,按字符频次聚类即可得到粗粒度话题(够用即可,
   更精细的 NLP 留给 background.py 压缩 worker 中的 LLM 摘要)。
 - **持久化去耦合**:RoomState 不直接写数据库,纯内存滑动窗口 + 末次快照缓存;
-  后台记账由 background.py 周期读取 get_snapshot() → 写 ``live_sessions`` 表
+  后台记录由 background.py 周期读取 get_snapshot() → 写 ``live_sessions`` 表
   (双任务模型的轻循环)。
 
 热度阈值(基于弹幕速率 msg/s,窗口 60s):
@@ -536,7 +536,7 @@ class RoomState:
         )
 
     # ------------------------------------------------------------------
-    # 累计弹幕计数(供后台记账写入 live_sessions)
+    # 累计弹幕计数(供后台记录写入 live_sessions)
     # ------------------------------------------------------------------
 
     @property

@@ -7,7 +7,7 @@
 
 契约约定：
 - 不落 ``live_chat`` 等明细表（明细表是行为流事实源）；状态由订阅方
-  （RoomState）承接为内存快照，经后台记账写入 ``live_sessions``
+  （RoomState）承接为内存快照，经后台记录写入 ``live_sessions``
 - 时间字段统一毫秒（``timestamp_ms``）
 """
 
@@ -30,7 +30,7 @@ class RoomStateWatchedPayload(BasePayload):
     的真值；``live_sessions.viewer_count``（当前在线）暂无数据源，维持 0。
 
     发布者：直播接入层（B 站采集器，platform 为装配期常量）
-    订阅者：主播侧 RoomState（更新内存快照，供后台记账写 live_sessions）
+    订阅者：主播侧 RoomState（更新内存快照，供后台记录写 live_sessions）
 
     Attributes:
         platform: 平台标识（采集器作为装配期常量统一注入；空串表示未归属平台）

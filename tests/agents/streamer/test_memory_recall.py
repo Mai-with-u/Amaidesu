@@ -87,7 +87,7 @@ async def _streamer_says(
 
 
 async def _viewer_says(store: SQLiteDatabase, pk: int, *, user_id: str, name: str, text: str, ts: int) -> int:
-    """造一条观众弹幕：先归到观众并计数，再落带观众 ID 的 live_chat 行（与记账器同效果）。"""
+    """造一条观众弹幕：先归到观众并计数，再落带观众 ID 的 live_chat 行（与记录器同效果）。"""
     viewer_id = await seed_message(store.viewers, platform="bilibili", user_id=user_id, user_name=name, timestamp_ms=ts)
     return await store.chat.insert_live_chat(
         live_session_id=pk,

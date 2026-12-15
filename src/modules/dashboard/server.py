@@ -293,7 +293,7 @@ class DashboardServer:
         self.clipping_factory = clipping_factory
         # MaiGO 跨端记忆同步桥（[maigo_sync] 未启用时 None，「Maigo 同步」页端点按未启用降级）
         self.maigo_bridge = maigo_bridge
-        # 同步内容读取服务（出账/签入/接收留档；未装配时 None，内容页签端点按 available=false 降级）
+        # 同步内容读取服务（推发/签入/接收留档；未装配时 None，内容页签端点按 available=false 降级）
         self.maigo_content = maigo_content
         # 注入诊断落盘器让场次回看事件侧能读到 logs/events 诊断流；
         # 未注入（极简启动/测试）时回看事件侧只有内存环形缓冲
@@ -709,7 +709,7 @@ class DashboardServer:
             cleaned = await guard.run(self._shutdown_sequence)
         except BaseException as exc:
             # 即便清理链路抛出 CancelledError 或异常，也必须留证、释放单实例锁并退出，
-            # 严禁旧进程滞留成僵尸或后续误把续播场次结账
+            # 严禁旧进程滞留成僵尸或后续误把续播场次结算
             detail = f"{reason}清理中断（{type(exc).__name__}: {exc}）"
             self.logger.warning(f"{detail}，兜底释放锁并强制退出进程", exc=True)
             journal.record(detail)
@@ -761,7 +761,7 @@ class DashboardServer:
                     self.logger.warning(f"{label}.{method_name} 失败（继续其余收尾）: {exc}", exc=True)
 
     async def _settle_llm_before_storage_close(self) -> None:
-        """关闭共享 SQLite 前等待在途 LLM 调用与出账落库收敛，并清理 LLM 客户端。"""
+        """关闭共享 SQLite 前等待在途 LLM 调用与写入落库收敛，并清理 LLM 客户端。"""
         if self.llm_manager is None:
             return
         wait_fn = getattr(self.llm_manager, "wait_in_flight_settled", None)
@@ -769,7 +769,7 @@ class DashboardServer:
             try:
                 await wait_fn(timeout_s=5.0)
             except Exception as exc:  # noqa: BLE001
-                self.logger.warning(f"等待在途 LLM 出账落库收敛失败（继续关闭存储）: {exc}", exc=True)
+                self.logger.warning(f"等待在途 LLM 写入落库收敛失败（继续关闭存储）: {exc}", exc=True)
         cleanup_fn = getattr(self.llm_manager, "cleanup", None)
         if callable(cleanup_fn):
             try:

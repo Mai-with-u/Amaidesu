@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import AppLayout from '@/components/layout/AppLayout.vue';
 // 导演命令面板挂全局层：热键与浮层都不依赖具体页面（keep-alive 之外，切页不销毁）
 import CommandPalette from '@/components/dashboard/CommandPalette.vue';
-// 断线续播弹窗挂全局层：上次进程崩溃留下的未结账场次，用户落在任何页面都要能拍板
+// 断线续播弹窗挂全局层：上次进程崩溃留下的未结算场次，用户落在任何页面都要能拍板
 import ResidualSessionDialog from '@/components/live/ResidualSessionDialog.vue';
 import { liveSessionsApi } from '@/api';
 

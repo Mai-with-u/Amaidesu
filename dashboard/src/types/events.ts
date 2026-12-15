@@ -11,7 +11,7 @@
  * 具体事件名。
  *
  * 漂移守护：tests/dashboard/test_ws_event_vocabulary_contract.py 把本表与
- * broadcaster 订阅清单双向对账——后端新增/退役广播事件时该测试红，前端
+ * broadcaster 订阅清单双向核对——后端新增/退役广播事件时该测试红，前端
  * 在此表过目（补键或显式决定不接）。未进 broadcaster 订阅清单的 EventBus
  * 事件不广播到 WS，不属于本表范围。
  */

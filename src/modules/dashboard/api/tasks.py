@@ -1,7 +1,7 @@
 """任务卡只读快照端点
 
 游戏 Agent 委派任务的 WebUI 消费面：进行中读任务记录表（TaskLedger
-内存账本），已完结从事件历史环形缓冲聚合——``task.changed`` 不落库
+内存记录表），已完结从事件历史环形缓冲聚合——``task.changed`` 不落库
 （StorageLedger 无此订阅），故"历史"仅本次运行内成立，重启即清零；
 跨重启历史等回看事实持久化线定案后自然获得，本端点不臆造数据。
 
@@ -44,7 +44,7 @@ class TaskCard(BaseModel):
     # 任务归属 Agent（agent 型 = 执行 Agent；provider 型 = 发起 Agent）——
     # 只读观察者按它过滤"这个 Agent 的账"；executor 是执行侧标识，不表归属
     owner_agent: str = ""
-    summary: str = ""  # 最近一次变化摘要（仅事件聚合侧有；账本侧为空）
+    summary: str = ""  # 最近一次变化摘要（仅事件聚合侧有；记录侧为空）
     created_at_ms: int = 0
     updated_at_ms: int = 0
 
@@ -78,7 +78,7 @@ def _queued_summary(snapshot: Dict[str, Any]) -> str:
 
 
 def _card_from_record(record: Any) -> TaskCard:
-    """账本记录 → 进行中任务卡。"""
+    """委派记录 → 进行中任务卡。"""
     snapshot = record.snapshot if isinstance(record.snapshot, dict) else {}
     status = str(record.status)
     return TaskCard(
@@ -120,7 +120,7 @@ def _finished_cards_from_history(server: "DashboardServer") -> List[TaskCard]:
     for task_id, data in last_by_task.items():
         status = str(data.get("status", "") or "")
         if status not in TERMINAL_TASK_STATES:
-            continue  # 非终态属进行中——账本快照已覆盖，避免双份
+            continue  # 非终态属进行中——记录快照已覆盖，避免双份
         snapshot = data.get("snapshot") if isinstance(data.get("snapshot"), dict) else {}
         cards.append(
             TaskCard(
@@ -146,7 +146,7 @@ def _finished_cards_from_history(server: "DashboardServer") -> List[TaskCard]:
 async def get_tasks(server: ServerDep, tracker: TaskTrackerDep) -> TaskSnapshotResponse:
     """游戏 Agent 委派任务全景。
 
-    进行中 = 任务记录表当前账面（含 accepted/running/waiting_for_decision）；
+    进行中 = 任务记录表当前记录（含 accepted/running/waiting_for_decision）；
     已完结 = 事件历史环按 task_id 聚合的终态末次 payload——纯内存，诊断用，
     仅本次运行内成立。已完结按更新时间倒序。
     """

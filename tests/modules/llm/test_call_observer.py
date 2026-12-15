@@ -187,7 +187,7 @@ async def test_observer_price_table_stays_shared_across_setup() -> None:
     """观测器按引用持有价格表：setup（含重复调用）后与 manager 同表且内容跟随刷新。
 
     回归钉：setup 重置块曾把 ``_model_prices`` 重绑为新 dict，观测器持有的
-    旧引用从此是永久空表，费用计算恒 0（与落账模型名污染同类的计价失准）。
+    旧引用从此是永久空表，费用计算恒 0（与落库模型名污染同类的计价失准）。
     """
     config: Dict[str, Any] = {
         "llm_providers": [

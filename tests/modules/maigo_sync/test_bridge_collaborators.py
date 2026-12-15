@@ -77,7 +77,7 @@ def test_observability_coordinator_standalone_instantiation() -> None:
 
 
 async def test_pending_checkins_summary_cache_hit_and_invalidation(tmp_path: Path, monkeypatch: Any) -> None:
-    """待补推摘要派生缓存：同 (mtime_ns, size) 键命中不重派生；落盘追加后失效见新欠账。"""
+    """待补推摘要派生缓存：同 (mtime_ns, size) 键命中不重派生；落盘追加后失效见新条目。"""
     pending_path = tmp_path / "pending_checkins.jsonl"
     pending_log = PendingCheckinLog(pending_path)
     coordinator = ObservabilityCoordinator(

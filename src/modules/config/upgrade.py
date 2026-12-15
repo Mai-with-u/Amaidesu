@@ -1178,7 +1178,7 @@ _upgrade_maibot_sync_transcript_optional = swap_default("maibot_sync.send_transc
 # 生产钩子登记：infra.toml v2.0.44（[maibot_sync].send_transcript 默认改为关）
 register_file_hook("infra.toml", "maibot_sync_transcript_optional", "2.0.44", _upgrade_maibot_sync_transcript_optional)
 
-# agents.toml v2.0.51：删 [agents.streamer.memory] 整段。主播记忆改按账本记录
+# agents.toml v2.0.51：删 [agents.streamer.memory] 整段。主播记忆改按数据库表记录
 # （承诺与场次档案），场次档案 / 观众画像 / 长期笔记三个写入器都已停写、也不再注入，
 # 这 11 个键不再有任何消费者；整段删掉，免得用户还在改一堆没作用的开关。
 _drop_streamer_memory_section = drop_section("agents.streamer.memory")

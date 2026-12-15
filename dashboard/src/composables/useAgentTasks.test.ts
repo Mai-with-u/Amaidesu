@@ -163,7 +163,7 @@ describe('useAgentTasks', () => {
     expect(listTasksMock).toHaveBeenCalledTimes(2);
   });
 
-  it('cancelTask 调对 API 并刷新账面', async () => {
+  it('cancelTask 调对 API 并刷新任务列表', async () => {
     cancelAgentTaskMock.mockResolvedValue({ data: { cancelled: true } } as never);
     const target = ref<string | null>('minecraft');
     const composable = mount(target);

@@ -2,7 +2,7 @@
 
 消费场景：合成质量巡检（回放工具按场次/时间段读文件）与发声链路排障。
 每句一行（``finished`` / ``failed`` 终态；``started`` 不记——避免行数翻倍，
-started→finished 的间隔可经 ``timestamp_ms`` 与 playback 记录对账）。
+started→finished 的间隔可经 ``timestamp_ms`` 与 playback 记录核对）。
 
 订阅侧接法零侵入 TTS 模块：``tts.utterance.*`` 是终点广播，本记录器只读
 载荷不触发任何新决策（防环约束）。

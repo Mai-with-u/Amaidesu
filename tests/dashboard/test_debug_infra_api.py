@@ -20,7 +20,7 @@ from src.modules.events.payloads.utterance import (
 
 
 class FakeEventBus:
-    """订阅退订记账 + 暂存 handler；测试直接调用 handler 模拟事件到达。"""
+    """订阅退订记录 + 暂存 handler；测试直接调用 handler 模拟事件到达。"""
 
     def __init__(self) -> None:
         self.registered: Dict[str, Any] = {}

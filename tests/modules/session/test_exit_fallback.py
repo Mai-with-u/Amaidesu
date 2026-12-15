@@ -1,8 +1,8 @@
-"""进程退出兜底收工：活跃场次在退出路径上补账，正常下播流程之外的最后防线。
+"""进程退出兜底收工：活跃场次在退出路径上补结算，正常下播流程之外的最后防线。
 
 覆盖两层：
 - ``LiveSessionManager.close_session``（既有幂等收尾入口）在兜底 reason
-  下的落账 / 幂等衔接 / 无场次静默；
+  下的落库 / 幂等衔接 / 无场次静默；
 - ``main.fallback_close_active_session``（main() finally 位的兜底函数）
   的 None 静默与异常不阻断。
 """
@@ -64,7 +64,7 @@ class _EndedCollector:
 
 
 async def _open_session_with_detail(store: SQLiteDatabase, manager: LiveSessionManager) -> int:
-    """开启一个带明细行的活跃场次（避免空场次丢弃语义干扰落账断言）。"""
+    """开启一个带明细行的活跃场次（避免空场次丢弃语义干扰落库断言）。"""
     pk = await manager.open_session(kind="live", title="兜底收工测试场")
     await store.chat.insert_live_chat(
         live_session_id=pk,
@@ -77,7 +77,7 @@ async def _open_session_with_detail(store: SQLiteDatabase, manager: LiveSessionM
 
 
 async def test_exit_fallback_settles_active_session(store: SQLiteDatabase, bus: EventBus) -> None:
-    """兜底触发：活跃场次经 close_session 落账，ended_at_ms 写库 + live.ended 带 reason。"""
+    """兜底触发：活跃场次经 close_session 落库，ended_at_ms 写库 + live.ended 带 reason。"""
     manager = _make_manager(store, bus)
     collector = _EndedCollector(bus)
     await manager.start()
@@ -95,7 +95,7 @@ async def test_exit_fallback_settles_active_session(store: SQLiteDatabase, bus: 
 
 
 async def test_repeated_exit_does_not_settle_twice(store: SQLiteDatabase, bus: EventBus) -> None:
-    """重复退出（run_shutdown 常规结账后再触发兜底）不二次落账、不二次广播。"""
+    """重复退出（run_shutdown 常规结算后再触发兜底）不二次落库、不二次广播。"""
     manager = _make_manager(store, bus)
     collector = _EndedCollector(bus)
     await manager.start()
@@ -127,14 +127,14 @@ async def test_exit_fallback_silent_without_active_session(store: SQLiteDatabase
 
 
 async def test_close_session_idempotent_when_row_already_settled(store: SQLiteDatabase, bus: EventBus) -> None:
-    """幂等守卫：行已被外部结账（如上次收尾中断残留内存态）→ 复位静默返回，
+    """幂等守卫：行已被外部结算（如上次收尾中断残留内存态）→ 复位静默返回，
     不重复广播 live.ended、不误删行。"""
     manager = _make_manager(store, bus)
     collector = _EndedCollector(bus)
     await manager.start()
 
     pk = await _open_session_with_detail(store, manager)
-    # 绕过 manager 直接在仓储层结账：模拟上次收尾在事件广播前被打断
+    # 绕过 manager 直接在仓储层结算：模拟上次收尾在事件广播前被打断
     started = (await store.sessions.get_live_session(live_session_id=pk)).started_at_ms
     await store.sessions.close_live_session(live_session_id=pk, ended_at_ms=int(started) + 5_000)
     settled = await store.sessions.get_live_session(live_session_id=pk)
@@ -143,9 +143,9 @@ async def test_close_session_idempotent_when_row_already_settled(store: SQLiteDa
     assert await manager.close_session(reason=FALLBACK_REASON) is False
     await bus.wait_until_drained()
     row = await store.sessions.get_live_session(live_session_id=pk)
-    assert row is not None, "已结账行不得被兜底路径误删"
-    assert row.ended_at_ms == int(started) + 5_000, "已结账行不得被兜底路径改写"
-    assert collector.ended == [], "已结账行不得再次广播 live.ended"
+    assert row is not None, "已结算行不得被兜底路径误删"
+    assert row.ended_at_ms == int(started) + 5_000, "已结算行不得被兜底路径改写"
+    assert collector.ended == [], "已结算行不得再次广播 live.ended"
     assert manager.active_pk is None, "内存态应被复位"
 
 
@@ -202,10 +202,10 @@ class _StubRecorder:
 
 
 async def test_shutdown_settles_session_before_event_telemetry_goes_down(store: SQLiteDatabase, bus: EventBus) -> None:
-    """收尾链顺序：场次结账的 live.ended 必须在事件历史记录器停止之前发出。
+    """收尾链顺序：场次结算的 live.ended 必须在事件历史记录器停止之前发出。
 
-    结账若排在记录器/总线拆除之后（如兜底挂在 main() finally 位而常规
-    结账在总线 cleanup 之后），事件流里就缺下播标记，回看时间线断档。
+    结算若排在记录器/总线拆除之后（如兜底挂在 main() finally 位而常规
+    结算在总线 cleanup 之后），事件流里就缺下播标记，回看时间线断档。
     """
     collector = _EndedCollector(bus)
     recorder = _StubRecorder(collector, bus)
@@ -237,7 +237,7 @@ async def test_shutdown_settles_session_before_event_telemetry_goes_down(store: 
     assert collector.ended[0].live_session_id == pk
     assert recorder.ended_seen_at_stop, "live.ended 必须在事件历史记录器停止之前到达"
 
-    # 兜底幂等守卫仍在：常规结账后再触发兜底不重复广播
+    # 兜底幂等守卫仍在：常规结算后再触发兜底不重复广播
     await app_main.fallback_close_active_session(manager)
     await bus.wait_until_drained()
     assert len(collector.ended) == 1, "兜底不得产生第二条 live.ended"

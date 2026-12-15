@@ -8,7 +8,7 @@ live_sessions 一行里，"这一场现在算什么状态"过去由展示层各�
 状态全集（八档）：
 
 - ``active``：进行中；
-- ``residual``：异常退出留下的未结账场次（行存在但没有进行中的归属）；
+- ``residual``：异常退出留下的未结算场次（行存在但没有进行中的归属）；
 - ``rehearsal``：彩排场，从不整理；
 - ``settling``：已结束、还没整理完，自动重试尚未用尽（含排队、进行中、
   失败后等下次自动重试）；
@@ -49,7 +49,7 @@ SESSION_STATES: Tuple[SessionState, ...] = (
     "reviewed",
 )
 
-# 需要运营者处理的两档：整理重试用尽、异常退出未结账
+# 需要运营者处理的两档：整理重试用尽、异常退出未结算
 NEEDS_ATTENTION_STATES: Tuple[SessionState, ...] = ("retries_exhausted", "residual")
 
 # 下播整理的自动重试上限：用满后不再自动补跑，等运营者在 WebUI 点「重新整理」

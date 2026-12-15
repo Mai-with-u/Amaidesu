@@ -107,7 +107,7 @@ def test_viewer_defined_word_not_in_chat_is_rejected() -> None:
 
 
 def test_claimed_missing_pass_and_reject() -> None:
-    """她说欠着的：账上没有的建成候选；账上有同句证据的不列。"""
+    """她说欠着的：记录里没有的建成候选；记录里有同句证据的不列。"""
     line = _line(73, "上次答应过你们要把屋顶盖好", reply_content=None, reply_viewer_id=None, reply_chat_id=None)
     check = validate_claimed_missing(
         [

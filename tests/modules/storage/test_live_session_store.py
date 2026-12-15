@@ -1,4 +1,4 @@
-"""live_sessions 写链（一行 = 一场直播）：开行、心跳、结账、重命名、级联删除、列表筛选与后台心跳落库"""
+"""live_sessions 写链（一行 = 一场直播）：开行、心跳、结算、重命名、级联删除、列表筛选与后台心跳落库"""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ async def test_session_row_lifecycle(store: SQLiteDatabase) -> None:
     assert await sessions.update_live_session_stats(live_session_id=999_999, **stats) is False
     assert len(await store.execute("SELECT * FROM live_sessions")) == 1
 
-    # 结账幂等：重复结账不覆盖首次结束时间
+    # 结算幂等：重复结算不覆盖首次结束时间
     assert await sessions.close_live_session(live_session_id=pk, ended_at_ms=9_000) is True
     assert await sessions.close_live_session(live_session_id=pk, ended_at_ms=12_000) is False
     assert (await sessions.get_live_session(live_session_id=pk)).ended_at_ms == 9_000
@@ -275,7 +275,7 @@ async def test_background_tick_without_session_manager_creates_nothing(store: SQ
 
 
 async def test_set_kind_same_value_does_nothing(store: SQLiteDatabase) -> None:
-    """同值改类型守卫：目标类型与当前类型相同时不 UPDATE、不进账本联动分支。"""
+    """同值改类型守卫：目标类型与当前类型相同时不 UPDATE、不进记忆表联动分支。"""
     sessions = store.sessions
     pk = await sessions.insert_live_session(started_at_ms=1_000, kind="live")
     await sessions.close_live_session(live_session_id=pk, ended_at_ms=61_000)

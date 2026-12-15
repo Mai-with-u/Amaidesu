@@ -106,7 +106,7 @@ async def test_unopened_session_keeps_memory_turns_until_live_starts() -> None:
 
 
 async def test_live_start_keeps_delegations_the_ledger_still_runs() -> None:
-    """开播前调试派的、上一场没走下播留下的委派，账面还在做（含等定夺）就留着连同补充要求；
+    """开播前调试派的、上一场没走下播留下的委派，记录上还在做（含等定夺）就留着连同补充要求；
     已结算、查不到的清掉。已聊话题照旧清空。"""
     ledger = TaskLedger()
     ledger.register(
@@ -216,8 +216,8 @@ async def test_switching_save_forgets_only_that_games_work() -> None:
     [("running", True), ("waiting_for_decision", True), ("succeeded", False)],
 )
 async def test_switching_save_keeps_only_the_task_the_game_is_still_on(ledger_status: str, kept: bool) -> None:
-    """换存档时先问任务账本：MC 的委派还在做（含等定夺）就连同补充要求留着——游戏 Agent 会自己看
-    眼前再决定接着做还是上报；已结算（终态从账本移除）的清掉。"""
+    """换存档时先问委派记录：MC 的委派还在做（含等定夺）就连同补充要求留着——游戏 Agent 会自己看
+    眼前再决定接着做还是上报；已结算（终态从委派记录移除）的清掉。"""
     ledger = TaskLedger()
     ledger.register(
         task_id="d1", provider="minecraft", tool="delegate", initiator="streamer", executor="minecraft", source="agent"
@@ -656,7 +656,7 @@ def prompts():
 
 
 def test_delegation_rendering_merges_machine_status_and_stall_age() -> None:
-    """委派状态行合并机器账：在途按账本时间戳提示没有新进展，停滞打标直说，交付语仍在。"""
+    """委派状态行合并机器记录：在途按记录时间戳提示没有新进展，停滞打标直说，交付语仍在。"""
     now = now_ms()
     delegations = {
         "minecraft": Delegation(agent="minecraft", instruction="挖石料", task_id="deleg_1", at_ms=now - 60_000)
@@ -666,13 +666,13 @@ def test_delegation_rendering_merges_machine_status_and_stall_age() -> None:
         provider = (lambda task_id: record) if bind else None
         return render_delegations(delegations, provider, now)
 
-    # 账本已终态移除（撤单或下播结算后、交付语未到）：保底说已了结
-    assert "账面上已了结" in render(None)
+    # 记录已终态移除（撤单或下播结算后、交付语未到）：保底说已了结
+    assert "记录上已了结" in render(None)
 
-    # 账本在途、刚刷新：普通"还在做"
+    # 记录在途、刚刷新：普通"还在做"
     assert "还在做，还没做完" in render({"status": "running", "updated_at_ms": now - 30_000, "snapshot": {}})
 
-    # 账本 5 分钟没刷新：提示没有新进展（数据来自账本时间戳）
+    # 记录 5 分钟没刷新：提示没有新进展（数据来自记录时间戳）
     assert "没有新进展" in render({"status": "running", "updated_at_ms": now - 5 * 60_000, "snapshot": {}})
 
     # 游戏侧停滞打标：直说停着没动静
@@ -693,12 +693,12 @@ def test_delegation_rendering_merges_machine_status_and_stall_age() -> None:
     # 备注抬头的目标编号与能力名不进主播上下文
     assert "游戏目标" not in noted and "maicraft:design" not in noted
 
-    # 账本等定夺：渲染停着等主意
+    # 记录等定夺：渲染停着等主意
     assert "停着等我和观众拿主意" in render(
         {"status": "waiting_for_decision", "updated_at_ms": now - 60_000, "snapshot": {}}
     )
 
-    # LLM 交付语后到：仍以交付语显示（终态条目已从账本移除，机器账查不到）
+    # LLM 交付语后到：仍以交付语显示（终态条目已从委派记录移除，机器记录查不到）
     delegations["minecraft"].report_kind = "delivery"
     delegations["minecraft"].reported_ms = now - 10_000
     assert "做完" in render(None)

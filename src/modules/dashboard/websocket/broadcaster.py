@@ -7,7 +7,7 @@ WS 类型规则：``type = 事件名``（精确直通）；两个折叠例外—
 折叠为 ``room.message``（前端多处按此聚合过滤）、``room.state.watched_count``
 折叠为 ``room.state``（前端按族取最新值）。前端词汇镜像的契约测试见
 ``tests/dashboard/test_ws_event_vocabulary_contract.py``（与
-dashboard/src/types/events.ts 双向对账）。
+dashboard/src/types/events.ts 双向核对）。
 
 订阅清单：
 - ``room.message.danmaku / gift / super_chat / guard / enter`` → ``"room.message"``
@@ -189,7 +189,7 @@ class EventBroadcaster:
         # 游戏域事件流（通配订阅收到具体事件名后按该名直通，见 test_wildcard_*）
         CoreEvents.GAME_BODY_WILDCARD: (None, BodyEventPayload),
         CoreEvents.GAME_CHAT_WILDCARD: (None, GameChatPayload),
-        # 任务卡实时增量（进行中账本变化；已完结从事件环聚合）
+        # 任务卡实时增量（进行中委派记录变化；已完结从事件环聚合）
         CoreEvents.TASK_CHANGED: (None, TaskChangedPayload),
         # 后台任务可见性（底栏任务条/通知；终态事件前端摘行并弹提示）
         CoreEvents.BACKGROUND_TASK_CHANGED: (None, BackgroundTaskChangedPayload),

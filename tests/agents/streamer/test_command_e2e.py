@@ -42,7 +42,7 @@ class _MinecraftStubAgent(BaseAgent):
         super().__init__()
         self.received: List[tuple[str, str]] = []  # (task_id, instruction)
         self._cancelled: List[str] = []
-        self._ledger = ledger  # 与真实 minecraft 相同的账面契约：撤单负责写 cancelled 终态
+        self._ledger = ledger  # 与真实 minecraft 相同的记录契约：撤单负责写 cancelled 终态
 
     def list_tools(self):
         return []
@@ -52,7 +52,7 @@ class _MinecraftStubAgent(BaseAgent):
         return None
 
     def cancel_task(self, task_id: str, source: str = "") -> bool:
-        """对齐 minecraft 契约：登记过的委派可撤一次，撤单写账面 cancelled 终态。"""
+        """对齐 minecraft 契约：登记过的委派可撤一次，撤单写记录 cancelled 终态。"""
         if any(t == task_id for t, _ in self._cancelled) or not any(t == task_id for t, _ in self.received):
             return False
         self._cancelled.append((task_id, source))
@@ -179,7 +179,7 @@ async def test_unwhitelisted_and_rate_limited_commands_do_not_delegate(harness: 
     assert len({task_id for task_id, _ in harness.minecraft_stub.received}) == 3
     await harness.emit_danmaku("/sleep", user_id="u2")
     assert len(harness.minecraft_stub.received) == 4
-    assert len(harness.ledger) == 1  # 撤掉的 3 张终态移出账本，账上只剩在途的 sleep
+    assert len(harness.ledger) == 1  # 撤掉的 3 张终态移出委派记录，记录里只剩在途的 sleep
 
 
 async def test_minecraft_not_enabled_rejects_without_crash(loguru_capture) -> None:

@@ -1,4 +1,4 @@
-"""ProactiveTrigger：主播主动发言的纯规则判定器（总开关、各触发源的优先级与限流豁免、记账规则）"""
+"""ProactiveTrigger：主播主动发言的纯规则判定器（总开关、各触发源的优先级与限流豁免、统计规则）"""
 
 from __future__ import annotations
 
@@ -198,7 +198,7 @@ def test_reminder_is_blocked_only_by_the_anti_chain_interval() -> None:
 
 
 def test_content_driven_sources_do_not_use_up_the_hourly_budget() -> None:
-    """rundown/game/reminder 本就绕过 max_per_hour；照常记账的话，话痨期几十个流程单窗会把额度记满，冷场/定时此后一小时内全被扣死。"""
+    """rundown/game/reminder 本就绕过 max_per_hour；照常统计的话，话痨期几十个流程单窗会把额度记满，冷场/定时此后一小时内全被扣死。"""
     for reason in (TriggerKind.RUNDOWN, TriggerKind.GAME, TriggerKind.REMINDER):
         trigger = _trigger(max_per_hour=6)
         for i in range(5):
@@ -209,7 +209,7 @@ def test_content_driven_sources_do_not_use_up_the_hourly_budget() -> None:
     for reason in (TriggerKind.EXTERNAL, TriggerKind.SCHEDULE, TriggerKind.COLD):
         trigger = _trigger(max_per_hour=6)
         trigger.record_trigger(reason, now_ms=10_000_000)
-        assert len(trigger._trigger_history) == 1  # 受限源照旧记账
+        assert len(trigger._trigger_history) == 1  # 受限源照旧统计
 
     busy = _trigger(
         cold_timeout_ms=45_000, min_interval_ms=120_000, max_per_hour=6, topic_required=False, schedule_interval_ms=0
@@ -219,7 +219,7 @@ def test_content_driven_sources_do_not_use_up_the_hourly_budget() -> None:
     room = _Room(last_speech_ms=10_300_000, last_message_ms=10_300_000)
     assert (
         busy.should_trigger(room, now_ms=10_500_000) is TriggerKind.COLD
-    )  # 若 rundown 照旧记账，hourly 上限已满，这里会是 None（场次 21 教训）
+    )  # 若 rundown 照旧统计，hourly 上限已满，这里会是 None（场次 21 教训）
 
 
 def test_silent_round_cools_down_rundown_ready_instead_of_refiring_every_tick() -> None:

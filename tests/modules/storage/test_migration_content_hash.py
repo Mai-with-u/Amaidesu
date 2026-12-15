@@ -1,7 +1,7 @@
-"""迁移账本内容指纹：执行记账存指纹、启动校验拦"同版本号不同内容"。
+"""迁移记录表内容指纹：执行时存指纹、启动校验拦"同版本号不同内容"。
 
-覆盖：全新库记账含指纹；账本指纹与脚本不符硬错且点名版本；账本记录了
-注册表中已不存在的版本硬错；v46 回填后老账本（无指纹态）启动校验放行。
+覆盖：全新库建记录含指纹；记录指纹与脚本不符硬错且点名版本；记录表里有
+注册表中已不存在的版本硬错；v46 回填后老记录（无指纹态）启动校验放行。
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ async def _open(path: Path) -> SQLiteDatabase:
 
 
 def _make_legacy_ledger(db_path: Path) -> None:
-    """构造 v46 前的老账本：建库后版本记录回退到 44、指纹全空（无指纹时代的账本形态）。"""
+    """构造 v46 前的老记录表：建库后版本记录回退到 44、指纹全空（无指纹时代的记录形态）。"""
     raw = sqlite3.connect(db_path)
     try:
         raw.executescript(build_schema_sql())
@@ -55,7 +55,7 @@ async def test_fresh_db_records_hash_for_every_version(db_path: Path) -> None:
 
 
 async def test_tampered_ledger_hash_is_rejected_with_version_named(db_path: Path) -> None:
-    """账本指纹与脚本文件不符（等价于脚本执行后被改动）：硬错且消息点名版本号。"""
+    """记录指纹与脚本文件不符（等价于脚本执行后被改动）：硬错且消息点名版本号。"""
     store = await _open(db_path)
     await store.close()
 
@@ -75,7 +75,7 @@ async def test_tampered_ledger_hash_is_rejected_with_version_named(db_path: Path
 
 
 async def test_ledger_version_missing_from_registry_is_rejected(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """账本记录的版本在注册表中已无对应迁移：硬错且消息点名版本号。"""
+    """记录表里的版本在注册表中已无对应迁移：硬错且消息点名版本号。"""
     store = await _open(db_path)
     recorded = await store.execute("SELECT MAX(version) AS v FROM schema_migrations")
     highest = int(recorded[0]["v"])
@@ -90,7 +90,7 @@ async def test_ledger_version_missing_from_registry_is_rejected(db_path: Path, m
 
 
 async def test_legacy_ledger_without_hash_passes_after_backfill(tmp_path: Path) -> None:
-    """v46 前的老账本（版本 44 已记录、指纹全空）经回填迁移后启动校验通过、指纹齐全。"""
+    """v46 前的老记录表（版本 44 已记录、指纹全空）经回填迁移后启动校验通过、指纹齐全。"""
     db_path = tmp_path / "legacy.db"
     _make_legacy_ledger(db_path)
 

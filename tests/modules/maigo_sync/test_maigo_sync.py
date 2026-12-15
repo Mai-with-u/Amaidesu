@@ -1284,7 +1284,7 @@ async def test_backfill_l2_persists_cursor_per_batch_and_resumes_remaining_only(
     assert len(st2["completed_knowledge_interactions"]) == 2
     assert sid not in st2["completed_knowledge_sessions"]
 
-    # 第 3 次重跑恢复：仅补发剩余最后 1 条互动，场次完结入账；再跑第 4 次幂等返回 0
+    # 第 3 次重跑恢复：仅补发剩余最后 1 条互动，场次完结写入；再跑第 4 次幂等返回 0
     client.fail_knowledge_after = None
     client.fail_knowledge_error = None
     sent_final = await backfiller.run()
@@ -1786,7 +1786,7 @@ async def test_bridge_journals_checkout_signals_topic_used_and_sent_checkin(tmp_
         await bus2.wait_until_drained()
         assert await bridge2.push_settled_session(92, artifacts=SessionArtifacts()) is False
         assert sent_log2.read_all() == []
-        assert (tmp_path / "pending.jsonl").is_file()  # 欠账照旧落盘
+        assert (tmp_path / "pending.jsonl").is_file()  # 待补推条目照旧落盘
     finally:
         await bridge2.stop()
 

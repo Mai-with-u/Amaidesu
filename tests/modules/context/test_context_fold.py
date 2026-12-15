@@ -187,7 +187,7 @@ def test_apply_refuses_bad_requests_and_keeps_history(request_: FoldRequest, rea
 
 
 def test_apply_accepts_slightly_over_limit_summary_within_grace() -> None:
-    """轻微超限缓冲（第 66 场 3008 字超 3000 字上限 8 字）：落在缓冲内且净省充足时全文入账，不整单作废也不截断。"""
+    """轻微超限缓冲（第 66 场 3008 字超 3000 字上限 8 字）：落在缓冲内且净省充足时全文写入，不整单作废也不截断。"""
     folds = _folds()
     messages = _history(rounds=8, size=1100)
     folds.number(messages)

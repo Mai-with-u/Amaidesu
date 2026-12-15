@@ -1,6 +1,6 @@
 """断线续播窗：中断场次接回后，主播按本场历史接续对话、排一轮接回发言；普通开播不排。
 
-回归用真实的场次管理器、场次盖章拦截器与记账器串起来：残留场次经 ``resume_session``
+回归用真实的场次管理器、场次盖章拦截器与记录器串起来：残留场次经 ``resume_session``
 接回后 ``live.started`` 带 ``resumed=True``，主播回调不清场（断前的对话历史在库里按
 场次主键接着读）、流程单快照照常还原、再排一轮 RESUME 触发因的接回发言——接回句
 落进续播的那一场。普通开播（``open_session``）不排接回轮。
@@ -50,7 +50,7 @@ class _LiveStack:
 
 
 class _LedgerChatWrites:
-    """记账器用的聊天仓储：写库原样交给真实仓储，另记下每句主播台词写进了哪一场。"""
+    """记录器用的聊天仓储：写库原样交给真实仓储，另记下每句主播台词写进了哪一场。"""
 
     def __init__(self, chat: ChatRepo) -> None:
         self._chat = chat
@@ -68,7 +68,7 @@ class _LedgerChatWrites:
 
 @pytest.fixture
 async def live_stack(store: SQLiteDatabase) -> AsyncIterator[_LiveStack]:
-    """续播链路：场次管理器发 live.*，拦截器给事件补场次号，记账器把台词写进 live_chat。
+    """续播链路：场次管理器发 live.*，拦截器给事件补场次号，记录器把台词写进 live_chat。
 
     管理器不在 fixture 里启动：残留场次要先把行插进库，再 ``manager.start()``
     （进程启动期）检出待决——真实时序是"崩溃留下行 → 重启检出"。
@@ -117,7 +117,7 @@ def _routed_llm(planner_requests: List[str]) -> MagicMock:
 
 
 async def _interrupted_session_with_chat(store: SQLiteDatabase, kind: str = "live") -> int:
-    """一场崩溃时留下的进行中场次（未结账行 + 断前的观众弹幕）。"""
+    """一场崩溃时留下的进行中场次（未结算行 + 断前的观众弹幕）。"""
     pk = await store.sessions.insert_live_session(
         stream_id="room",
         platform="bilibili",
@@ -166,9 +166,9 @@ async def test_resume_round_reads_interrupted_history_and_lands_in_same_session(
     try:
         await stack.manager.resume_session(pk)
         await wait_until(lambda: len(stack.speeches) >= 1, what="接回发言的发言事件送达")
-        # 记账器与本测试的发言订阅并发处理同一条 streamer.speech：本测试的订阅只是记一笔，
-        # 记账器还要异步写库，看到发言事件时那一行未必已落库。先等写库落地再断言写进了哪一场
-        await wait_until(lambda: len(stack.writes.assistant_sessions) >= 1, what="记账器把接回句写库")
+        # 记录器与本测试的发言订阅并发处理同一条 streamer.speech：本测试的订阅只是记一笔，
+        # 记录器还要异步写库，看到发言事件时那一行未必已落库。先等写库落地再断言写进了哪一场
+        await wait_until(lambda: len(stack.writes.assistant_sessions) >= 1, what="记录器把接回句写库")
     finally:
         await agent.stop()
 
@@ -177,7 +177,7 @@ async def test_resume_round_reads_interrupted_history_and_lands_in_same_session(
     assert "刚才说到TNT阵还差最后一排" in planner_requests[0], "断前的对话原文进决策上下文（历史接上）"
     assert "断线续播" in planner_requests[0], "接回窗带 RESUME 情境标注"
     assert [speech.live_session_id for speech in stack.speeches] == [pk], "接回句带的是续播场的编号"
-    assert stack.writes.assistant_sessions == [pk], "记账器把接回句写进续播场"
+    assert stack.writes.assistant_sessions == [pk], "记录器把接回句写进续播场"
     row = await stack.store.sessions.get_live_session(live_session_id=pk)
     assert row is not None and row.ended_at_ms is None, "续播不写结束时间"
 

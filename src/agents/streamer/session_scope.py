@@ -1,8 +1,8 @@
 """场次作用域：以 live_session 为界的进程内状态与决策回合材料收集。
 
-「这一场主播记得什么」在此单点承载——游戏账本（出账与清场经本模块动词，
-入账动词见 :attr:`SessionScope.ledger`）、待入私聊行、未落库对话轮、时间线
-notes、本回合游戏批次。对外动词：开窗（``open_window``，出账先于读历史的顺序
+「这一场主播记得什么」在此单点承载——游戏事件时间线（落时间线与清场经本模块动词，
+写入动词见 :attr:`SessionScope.ledger`）、待入私聊行、未落库对话轮、时间线
+notes、本回合游戏批次。对外动词：开窗（``open_window``，落时间线先于读历史的顺序
 不变量内化其中）、读历史（``read_history``，纯读）、补记一轮
 （``remember_round``）、清场（``begin_session`` / ``end_session``）。
 live_chat 是已落库对话的事实源，本模块只读不写；跨场记忆（记忆摘要、承诺与
@@ -39,7 +39,7 @@ class ClosingSession:
     ``live_session_id`` 读、发言事件带这个编号、取场次类型取 ``kind``。
 
     场次行已删或将删时不构造本对象，道别那一轮照旧运行、道别句不落库：空场次（开播后一条
-    消息都没有，结账时整行丢弃），以及 Dashboard 删除进行中场次（结束后紧接着删行）。
+    消息都没有，结算时整行丢弃），以及 Dashboard 删除进行中场次（结束后紧接着删行）。
     """
 
     live_session_id: int
@@ -90,7 +90,7 @@ def _text_field(item: Any, name: str) -> str:
 
 
 class SessionScope:
-    """场次作用域状态 + 决策回合开窗（合并投影/出账/清场/补记的单一承载）。"""
+    """场次作用域状态 + 决策回合开窗（合并投影/落时间线/清场/补记的单一承载）。"""
 
     def __init__(
         self,
@@ -115,18 +115,18 @@ class SessionScope:
 
     @property
     def ledger(self) -> GameLedger:
-        """游戏账本。入账动词（record_event/record_encounter/record_chat）归账本
-        接口本身，本模块不复制；出账（drain）与清场（reset）走本模块动词。"""
+        """游戏事件时间线。写入动词（record_event/record_encounter/record_chat）归时间线
+        接口本身，本模块不复制；落时间线（drain）与清场（reset）走本模块动词。"""
         return self._ledger
 
-    # -- 入账便道 ------------------------------------------------------
+    # -- 写入便道 ------------------------------------------------------
 
     def record_private_chat(self, line: str) -> None:
         """私聊行入待入栈：不进时间线，随本回合批次交决策参考段（私下的话不当众说）。"""
         self._pending_private_chat.append(line)
 
     def note_delegation(self, agent_name: str, instruction: str) -> TimelineTurn:
-        """委派行：账本入账 + 直写时间线（不进决策回合批次，批次只收三类游戏事件通道）。"""
+        """委派行：时间线写入 + 直写时间线（不进决策回合批次，批次只收三类游戏事件通道）。"""
         turn = self._ledger.record_delegation(agent_name, instruction)
         self._timeline_notes.append(turn)
         return turn
@@ -138,7 +138,7 @@ class SessionScope:
         await self._reset()
 
     async def end_session(self) -> None:
-        """下播清场：与开播同一份实现——下播后的调试对话不混进已结账场次。"""
+        """下播清场：与开播同一份实现——下播后的调试对话不混进已结算场次。"""
         await self._reset()
 
     async def _reset(self) -> None:
@@ -151,7 +151,7 @@ class SessionScope:
     # -- 开窗与读取 ----------------------------------------------------
 
     def drain_window(self) -> GameEventBatch:
-        """决策回合出账半：账本整批出账，本批时间线条目落进时间线，批次行交决策链。
+        """决策回合的落时间线半：时间线整批写出（折叠成时间线行），本批条目落进时间线，批次行交决策链。
 
         收口只发生在窗边界恰好一处（``open_window`` 首步 / 测试显式驱动）；
         读历史（``read_history``）是纯读。折叠过多条的行附计数说明（"另 N 次
@@ -165,13 +165,13 @@ class SessionScope:
         return batch
 
     def current_window_batch(self) -> GameEventBatch:
-        """本回合新入账的游戏事件批次（出账半写入；无新事件为空批次）。"""
+        """本回合新写入的游戏事件批次（落时间线半写入；无新事件为空批次）。"""
         return self._window_game_batch
 
     async def open_window(self, *, scope_pk: Optional[int] = None) -> WindowMaterials:
-        """开一个决策回合：出账（先）→ 读历史（后）→ 附本回合批次与上场回顾。
+        """开一个决策回合：落时间线（先）→ 读历史（后）→ 附本回合批次与上场回顾。
 
-        "出账先于读取"的顺序不变量由本方法内化——调用方无法错序。``scope_pk``
+        "落时间线先于读取"的顺序不变量由本方法内化——调用方无法错序。``scope_pk``
         原样交给 :meth:`read_history`：收播道别那一轮传正在结束的那一场。
         """
         game_batch = self.drain_window()
@@ -185,7 +185,7 @@ class SessionScope:
     async def read_history(self, *, scope_pk: Optional[int] = None) -> Optional[List[Any]]:
         """读取当前对话并经时间线投影：前情提要各章 + 工作层原文，按主播看到的先后排列。
 
-        纯读，无副作用——出账见 ``drain_window``（``open_window`` 首步）。显式
+        纯读，无副作用——落时间线见 ``drain_window``（``open_window`` 首步）。显式
         场次进行中时，live_chat 是已落库对话的事实源；没开场次时的对话与调试
         注入的观众消息不会落库，由内存对话轮按发生时刻并入同一条时间线。读库
         失败返回 ``None``（宁可本轮无历史，也不拿残缺历史冒充完整对话）。

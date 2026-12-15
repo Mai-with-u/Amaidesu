@@ -112,7 +112,7 @@ _SHORT_TERM_PRIMARY_QUOTA = 2
 # 短期条目与已有记忆按归一化正文判重时的最小长度门槛（过短词组不做包含判重，避免误杀）
 _SHORT_TERM_CONTAINS_DEDUP_MIN_LEN = 8
 
-# 走混合检索的来源：精炼账本（档案、承诺）排在裸台词前，平分时优先给出带标题与存档注记的行
+# 走混合检索的来源：精炼记录（档案、承诺）排在裸台词前，平分时优先给出带标题与存档注记的行
 _RECALL_SOURCES: Tuple[IndexSource, ...] = ("archive", "commitment", "speech")
 _RECALL_SOURCES_WITH_EVENTS: Tuple[IndexSource, ...] = (*_RECALL_SOURCES, "event")
 # 社交事实六类在回忆结果里的叫法
@@ -858,7 +858,7 @@ class MemoryRecallService:
         last_ms: Mapping[int, int],
         context: _RecallContext,
     ) -> List[_CandidateRecord]:
-        """按融合相关度顺序组装结果，消除账本同源重复、邻句滑窗重复与跨场近似复读霸屏。"""
+        """按融合相关度顺序组装结果，消除记录同源重复、邻句滑窗重复与跨场近似复读霸屏。"""
         archive_by_chat: Dict[int, List[int]] = {}
         commitment_by_chat: Dict[int, List[int]] = {}
         for hit in found:

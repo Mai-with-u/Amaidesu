@@ -188,7 +188,7 @@ def test_platform_stamp_identity_guard_and_danmaku_message_id(collector: BiliDan
     ):
         payload = collector._create_payload(message)
         assert payload.platform == "bilibili"  # 装配期常量，全部类型统一盖章
-        # 开放平台 ID 标明种类与发出它的应用（配置的 app_id），记账器据此与账号 uid 区分
+        # 开放平台 ID 标明种类与发出它的应用（配置的 app_id），记录器据此与账号 uid 区分
         assert (payload.user.id_kind, payload.user.open_app_id) == ("open", "y")
 
     missing_id = _gift_raw()

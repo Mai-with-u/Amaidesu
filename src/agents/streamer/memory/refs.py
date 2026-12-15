@@ -171,7 +171,7 @@ def strip_numbers(text: str) -> Tuple[str, int]:
     """去掉文本里的记忆编号，返回（去掉后的文本，去掉了几处）；没有编号时原样返回、计数为 0。
 
     交给说话侧之前先洗一遍发言要点，说话侧生成台词后再洗一遍：编号念出来是“档井号四十一”，
-    观众听不懂，也暴露了后台的记账方式。
+    观众听不懂，也暴露了后台的记录方式。
     """
     cleaned, bracketed = _BRACKETED_NUMBER.subn("", text)
     cleaned, bare = _BARE_NUMBER.subn("", cleaned)

@@ -15,7 +15,7 @@
 - ``proactive_trigger`` - 主动发言纯规则触发器（主循环直接驱动）
 - ``room_state``        - 直播间态势规则层（纯规则，60s 滑动窗口）
 - ``message_buffer``    - 弹幕聚合缓冲（idle 补偿公式保留）
-- ``background``        - 后台双任务（轻循环记账 + 压缩 worker）
+- ``background``        - 后台双任务（轻循环记录 + 压缩 worker）
 - ``streamer_agent``    - BaseAgent 子类（装配根：生命周期 + 工具注册 + 事件订阅 + 输入 + 调度半）
 
 子包：

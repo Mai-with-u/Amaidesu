@@ -4,13 +4,13 @@ Agent 控制面 API（运行态观测 + 框架级控制端点）
 - GET  /api/v1/agents                  -> 已注册 Agent 列表（运行态 + enabled 配置态）
 - GET  /api/v1/agents/lead             -> 动态主从当前状态快照
 - POST /api/v1/agents/lead             -> 动态主从人工切换（auto / streamer / 候选游戏名）
-- POST /api/v1/agents/lead/suggest     -> 建议通道（向主控方转达非强杀建议，不建账本不打断）
+- POST /api/v1/agents/lead/suggest     -> 建议通道（向主控方转达非强杀建议，不建委派记录不打断）
 - GET  /api/v1/agents/{name}/state     -> 单个 Agent 运行状态
 - GET  /api/v1/agents/{name}/memo      -> Agent 备忘录/待办快照（纯只读观测）
 - POST /api/v1/agents/{name}/control   -> 框架级控制（pause/resume/shutdown/restart）
 - POST /api/v1/agents/{name}/prompt    -> 递话（运营提醒/插话：纯文本留言，不派新任务）
-- POST /api/v1/agents/{name}/delegate  -> 运营直派（派新任务，登记账本，任务卡可见）
-- POST /api/v1/agents/{name}/tasks/{task_id}/cancel -> 硬取消（先停手 + 强制清账 + 通知停手）
+- POST /api/v1/agents/{name}/delegate  -> 运营直派（派新任务，登记委派记录，任务卡可见）
+- POST /api/v1/agents/{name}/tasks/{task_id}/cancel -> 硬取消（先停手 + 强制清理 + 通知停手）
 - POST /api/v1/agents/{name}/stop   -> 急停（停掉所有在跑目标 + 注入叫停理由，默认不撤委派单）
 
 数据源：``DashboardServer.agent_control``（AgentControl 直调接口，构造时由
@@ -146,9 +146,9 @@ async def switch_lead_state(request: LeadSwitchRequest, coordinator: LeadCoordin
 
 @router.post("/lead/suggest", response_model=LeadSuggestResponse, summary="建议通道：向主控方转达一条非强杀建议")
 async def suggest_to_lead(request: LeadSuggestRequest, coordinator: LeadCoordinatorDep) -> LeadSuggestResponse:
-    """转达一条非强杀建议给当前主控方（不建委派账本、不打断在跑目标）。
+    """转达一条非强杀建议给当前主控方（不建委派记录、不打断在跑目标）。
 
-    与 ``POST /{name}/delegate`` 的区别：委派是派新任务并登记账本；建议只把内容
+    与 ``POST /{name}/delegate`` 的区别：委派是派新任务并登记委派记录；建议只把内容
     转达给当前主控方自行取舍，不强杀、不干预其执行。``target`` 缺省时转给当前
     主控游戏 Agent。业务结果（含 accepted=false 的拒收）一律 200 返回，由前端
     拿回执渲染；LeadCoordinator 未注入 503。
@@ -199,7 +199,7 @@ async def get_agent_memo(
     - minecraft：待办/工作笔记/近期上报三元组（``{notebook, todos, reports}``）
 
     AgentManager 未注入 503；Agent 不存在或该 Agent 不提供备忘录快照 404
-    （主播的记忆已改为数据库账本，不提供本快照）。
+    （主播的记忆已改为数据库记忆表，不提供本快照）。
     """
     agent = manager.get_agent_by_name(name)
     if agent is None:
@@ -297,7 +297,7 @@ async def control_agent(
 async def prompt_agent(
     name: str, request: AgentPromptRequest, server: ServerDep, control: AgentControlDep
 ) -> AgentPromptResponse:
-    """给指定 Agent 发纯文本留言（不派新任务、不进任务账本）。
+    """给指定 Agent 发纯文本留言（不派新任务、不进委派记录）。
 
     source 固定记 "operator"（运营通道）。目标执行中的任务下一步吸收，
     挂起中的被唤醒重新判断。Agent 不在名册 404；目标拒收（未实现消化
@@ -313,7 +313,7 @@ async def prompt_agent(
 @router.post(
     "/{name}/tasks/{task_id}/cancel",
     response_model=AgentCancelTaskResponse,
-    summary="硬取消 Agent 的任务（先停手 + 强制清账 + 通知停手）",
+    summary="硬取消 Agent 的任务（先停手 + 强制清理 + 通知停手）",
 )
 async def cancel_agent_task(
     name: str,
@@ -322,9 +322,9 @@ async def cancel_agent_task(
     control: AgentControlDep,
     request: Optional[AgentCancelTaskRequest] = None,
 ) -> AgentCancelTaskResponse:
-    """强制取消指定任务：先让执行 Agent 直连停手，再清委派追踪 + 账面写 cancelled + 注入停手通知。
+    """强制取消指定任务：先让执行 Agent 直连停手，再清委派追踪 + 记录写 cancelled + 注入停手通知。
 
-    取消经执行 Agent 写账（单写者规则）。``reason`` 非空时原文附进停手通知。
+    取消经执行 Agent 写记录（单写者规则）。``reason`` 非空时原文附进停手通知。
     source 固定记 "operator"。Agent 不在名册、任务未知或已终态 → 404。
     """
     reason = request.reason if request is not None else ""
@@ -357,14 +357,14 @@ async def stop_agent(
 @router.post(
     "/{name}/delegate",
     response_model=AgentDelegateResponse,
-    summary="运营直派任务（派新活，登记任务账本）",
+    summary="运营直派任务（派新活，登记委派记录）",
 )
 async def delegate_to_agent(
     name: str, request: AgentDelegateRequest, server: ServerDep, control: AgentControlDep
 ) -> AgentDelegateResponse:
-    """给指定 Agent 派一项新工作（与 LLM 工具委派同一张任务账本，任务卡可见）。
+    """给指定 Agent 派一项新工作（与 LLM 工具委派同一份委派记录，任务卡可见）。
 
-    发起方记 "operator"、source 记 "agent"（执行 Agent 是账面唯一写者）。
+    发起方记 "operator"、source 记 "agent"（执行 Agent 是记录的唯一写入点）。
     受理回执 200 {accepted, task_id, executor, queued, queue_position}（目标忙时排进
     委派队列，queued 为真）；Agent 不在名册 404；目标拒收或队列满员 409；任务基建未装配 503。
     """

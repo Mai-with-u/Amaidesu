@@ -9,7 +9,7 @@ import type { LiveSessionItem, SettleReport } from './index';
 /**
  * 场次状态（后端单点判定）：
  * - active：进行中（当前活动场次）
- * - residual：异常退出留下的未结账残留场次
+ * - residual：异常退出留下的未结算残留场次
  * - rehearsal：彩排场，不整理
  * - settling：已结束的正式场，下播整理排队 / 执行中（含自动重试等待）
  * - retries_exhausted：自动整理重试用尽，停在未整理，需要人工介入
@@ -27,7 +27,7 @@ export type SessionState =
   | 'migration_marked'
   | 'reviewed';
 
-/** 清单的状态筛选取值：八个状态之一，或一次选中所有需要处理的两档（重试用尽、残留未结账） */
+/** 清单的状态筛选取值：八个状态之一，或一次选中所有需要处理的两档（重试用尽、残留未结算） */
 export type SessionStateFilter = SessionState | 'needs_attention';
 
 /** 单场的事实计数（GET /live-sessions/{id}/record 的 counts） */

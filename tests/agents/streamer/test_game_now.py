@@ -47,7 +47,7 @@ def _delegation(**overrides: Any) -> Delegation:
 
 
 def _record(notes: List[str], status: str = "running", **snapshot: Any) -> Any:
-    """委派在任务账本里的机器状态：快照带游戏侧进展备注（另可带停滞标记等）。"""
+    """委派在委派记录里的机器状态：快照带游戏侧进展备注（另可带停滞标记等）。"""
     data = {"game_progress_notes": notes, **snapshot}
     return lambda _task_id: {"status": status, "updated_at_ms": _NOW, "snapshot": data}
 
@@ -134,7 +134,7 @@ def test_progress_note_purpose_tail_survives_scrub_and_clip() -> None:
 
 
 def test_state_matches_the_delegation_line_when_stuck_or_idle() -> None:
-    """卡住的活不写成"还在做"了事：停着没动静、账面多久没进展，和前段委派状态同一句，她才会去拿主意。"""
+    """卡住的活不写成"还在做"了事：停着没动静、记录多久没进展，和前段委派状态同一句，她才会去拿主意。"""
     stalled = _record([], stalled_goals={"g1": "找蒲公英"})
     text = render_game_now({"minecraft": _delegation()}, stalled, GameNow(), "", _NOW)
     assert "：还在做，但游戏说有的目标停着没动静（找蒲公英）。" in text
@@ -142,7 +142,7 @@ def test_state_matches_the_delegation_line_when_stuck_or_idle() -> None:
 
     idle = lambda _task_id: {"status": "running", "updated_at_ms": _NOW - 12 * _MINUTE, "snapshot": {}}  # noqa: E731
     text = render_game_now({"minecraft": _delegation()}, idle, GameNow(), "", _NOW)
-    assert "：还在做，账面已 12 分钟前没有新进展。" in text
+    assert "：还在做，记录已 12 分钟前没有新进展。" in text
     waiting = render_game_now(
         {"minecraft": _delegation()}, _record([], status="waiting_for_decision"), GameNow(), "", _NOW
     )
@@ -282,8 +282,8 @@ async def test_planner_puts_the_block_last_with_the_overview_inside() -> None:
 
 
 async def test_agent_feeds_step_judgement_and_self_chat_and_clears_them_at_live_start() -> None:
-    """主播 Agent 的读数：任务账本里游戏 Agent 自己发起、还在跑的最近一步的目的，它名下委派快照旁注里的
-    最近一句判断（每回合读账本，不订阅回复事件），她近 5 分钟的游戏公屏话；开播清掉上一场的游戏公屏话。"""
+    """主播 Agent 的读数：委派记录里游戏 Agent 自己发起、还在跑的最近一步的目的，它名下委派快照旁注里的
+    最近一句判断（每回合读记录，不订阅回复事件），她近 5 分钟的游戏公屏话；开播清掉上一场的游戏公屏话。"""
     ledger = TaskLedger()
     for task_id, purpose in (("goal_1", "挖石头"), ("goal_2", "去营地门口把门装上")):
         ledger.register(
@@ -332,12 +332,12 @@ async def test_agent_feeds_step_judgement_and_self_chat_and_clears_them_at_live_
     started = LiveStartedPayload(live_session_id=1, source="manual", started_at_ms=1)
     await agent._on_live_started("live.started", started, "test")
     after = agent._game_now(["minecraft"])
-    # 判断挂在那件委派上：委派还在账上就还在，渲染时只认这件事开始之后说的
+    # 判断挂在那件委派上：委派还在记录里就还在，渲染时只认这件事开始之后说的
     assert after.self_chat == ()
 
 
 async def test_agent_records_provider_goal_outcomes_across_delegations() -> None:
-    """A4 近期目标成败清单：provider 目标终态（成了/做了一半/没成）记入账本缓冲，委派终态移除后仍可供每回合查询核对。"""
+    """A4 近期目标成败清单：provider 目标终态（成了/做了一半/没成）记入记录缓冲，委派终态移除后仍可供每回合查询核对。"""
     ledger = TaskLedger()
     ledger.register(
         task_id="maicraft-goal-11",

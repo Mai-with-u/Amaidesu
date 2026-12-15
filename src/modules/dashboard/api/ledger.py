@@ -27,7 +27,7 @@
 人改过的行之后的整理不能去掉或替换，人放回、新增的行整理不挤掉；每次改动都记进改动记录。
 观众候选批准前对她完全不可见；弹幕原文里的已知观众昵称按回忆工具的口径遮成"某位观众"。
 
-账本是"她说过什么"的证据面：原话片段由整理时逐字校验过，删掉台词行也不影响阅读。
+承诺表是"她说过什么"的证据面：原话片段由整理时逐字校验过，删掉台词行也不影响阅读。
 本模块不做 SQL，读写全部经仓储；未注入仓储时端点返回 503。
 """
 
@@ -87,7 +87,7 @@ logger = get_logger("MemoryLedgerApi")
 
 router = APIRouter()
 
-# 组件访问声明：账本仓储未装配（极简启动 / 部分测试）时统一 503
+# 组件访问声明：承诺仓储未装配（极简启动 / 部分测试）时统一 503
 CommitmentRepoDep = Annotated[
     "CommitmentRepo", Depends(server_component("commitments_repo", missing_detail="承诺表不可用"))
 ]
@@ -110,7 +110,7 @@ _MASKED_VIEWER = "某位观众"
 
 # 列表筛选用：一次最多回多少条承诺
 _MAX_LIST_LIMIT = 500
-# "她说欠着的"候选旁至多列几条账上最接近的承诺；比对前去掉的空白与标点
+# "她说欠着的"候选旁至多列几条记录里最接近的承诺；比对前去掉的空白与标点
 _NEAREST_LIMIT = 3
 # 至少重合几个相邻两字才算沾边：只重合"大家""上次"这类一个常用词的不列
 _NEAREST_MIN_OVERLAP = 2
@@ -446,9 +446,9 @@ def _bigrams(text: str) -> Set[str]:
 
 
 def _nearest_commitments(text: str, rows: Sequence[Commitment]) -> List[NearCommitment]:
-    """账上和这句话字面最接近的几条承诺（相邻两字的重合度，从高到低，至多 3 条，不沾边的不列）。
+    """记录里和这句话字面最接近的几条承诺（相邻两字的重合度，从高到低，至多 3 条，不沾边的不列）。
 
-    只是给审的人看的参照：她说"上次答应过唱那首歌"，旁边摆着账上的"给大家唱歌"，就看得出是
+    只是给审的人看的参照：她说"上次答应过唱那首歌"，旁边摆着记录里的"给大家唱歌"，就看得出是
     漏登记还是同一件事换了说法；一条都不沾，多半是她顺着观众的话编的。
     """
     wanted = _bigrams(text)
@@ -493,7 +493,7 @@ def _candidate_item(
 
 
 async def _ledger_for_claims(rows: Sequence[ViewerCandidate], commitments: "CommitmentRepo") -> List[Commitment]:
-    """有待审的"她说欠着的"时取账上的未了结与已了结承诺（判误记的不算"账上有"）；读失败只少参照。"""
+    """有待审的"她说欠着的"时取记录里的未了结与已了结承诺（判误记的不算"记录里有"）；读失败只少参照。"""
     if not any(row.kind == "claimed_missing" and row.status == "pending" for row in rows):
         return []
     try:
@@ -521,7 +521,7 @@ async def list_candidates(
     commitments: CommitmentRepoDep,
     status: Annotated[str, Query(description="pending / approved / rejected / all")] = "pending",
 ) -> CandidateListResponse:
-    """观众候选列表（新的在前）与待审数；老观众近况附观众当前昵称，待审的"她说欠着的"附上账上最接近的几条承诺。"""
+    """观众候选列表（新的在前）与待审数；老观众近况附观众当前昵称，待审的"她说欠着的"附上记录里最接近的几条承诺。"""
     value = status.strip().lower()
     if value not in ("pending", "approved", "rejected", "all"):
         raise HTTPException(status_code=422, detail=f"未知的候选状态: {status}")
@@ -622,7 +622,7 @@ def _correction_repo(archive: ArchiveRepoDep) -> MemoryCorrectionRepo:
     """从同库档案仓储派生场内更正仓储；底层非 SQLite 连接管理器时回 503。"""
     cm = getattr(archive, "connection_manager", None)
     if cm is None:
-        raise HTTPException(status_code=503, detail="场内更正账本不可用")
+        raise HTTPException(status_code=503, detail="场内更正记录不可用")
     return MemoryCorrectionRepo(cm)
 
 

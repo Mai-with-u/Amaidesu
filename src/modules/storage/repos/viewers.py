@@ -2,7 +2,7 @@
 
 一行 = 某个平台上的一位观众，``viewers.id`` 是内部观众 ID。外部身份记在同一行：
 ``account_id``（平台账号 ID，B 站 uid）与 ``open_id`` + ``open_app_id``（开放平台
-发给某个应用的 ID）。记账器对每条观众消息先 ``resolve_viewer`` 归到一位观众，
+发给某个应用的 ID）。记录器对每条观众消息先 ``resolve_viewer`` 归到一位观众，
 再按观众 ID 记计数。
 
 **解析规则**（同一平台内）：
@@ -297,7 +297,7 @@ class ViewerRepo(BaseRepo):
         """把一条消息的外部身份归到一位观众（规则见模块说明），必要时新建观众。"""
 
         def _exec() -> ViewerResolution:
-            # 先查后建必须拿写锁再查：记账器并发处理同一位新观众的两条消息时，
+            # 先查后建必须拿写锁再查：记录器并发处理同一位新观众的两条消息时，
             # 后到的一条要等先到的建档提交后再查，才不会重复新建、撞唯一约束丢统计
             with self._manager.transaction(immediate=True) as conn:
                 # 先按 ID 找人：找到了就是他，顺带刷新昵称

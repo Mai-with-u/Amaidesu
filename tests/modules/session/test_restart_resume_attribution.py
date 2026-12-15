@@ -67,7 +67,7 @@ def _minimal_config(db_path: Path) -> Dict[str, Any]:
 
 
 async def _seed_ended_and_dangling_sessions(db_path: Path) -> tuple[int, int]:
-    """在库中预置前一场已结束场次（如 79）与当前未结账残留场次（如 80）。"""
+    """在库中预置前一场已结束场次（如 79）与当前未结算残留场次（如 80）。"""
     db = SQLiteDatabase(db_path)
     await db.initialize()
     try:

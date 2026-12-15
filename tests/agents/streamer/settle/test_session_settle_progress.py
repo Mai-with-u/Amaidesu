@@ -243,7 +243,7 @@ async def test_settle_resets_panel_to_step_label_after_each_call(
 
 
 class _CleanupSignalLedger:
-    """下播记账器观察替身：在 finish_stream_end 被调用时置位事件，用于确认外层整理等待已超时放行清理。"""
+    """下播记录器观察替身：在 finish_stream_end 被调用时置位事件，用于确认外层整理等待已超时放行清理。"""
 
     def __init__(self) -> None:
         self.cleaned = asyncio.Event()

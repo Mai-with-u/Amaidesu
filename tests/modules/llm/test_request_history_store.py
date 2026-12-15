@@ -1,4 +1,4 @@
-"""RequestHistoryManager 读面：llm_requests 分页筛选、统计、清理与无库退化；写侧经 observation 出账入口落库"""
+"""RequestHistoryManager 读面：llm_requests 分页筛选、统计、清理与无库退化；写侧经 observation 写入入口落库"""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ async def _record_outcome(
     profile_name: str = "planner",
     request_params: dict | None = None,
 ) -> None:
-    """经 observation 出账单一入口写一条请求明细（与引擎同路径）。"""
+    """经 observation 写入单一入口写一条请求明细（与引擎同路径）。"""
     usage = None
     if success:
         usage = {

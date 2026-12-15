@@ -136,7 +136,7 @@ class ActiveSessionStub:
     """场次管理器的最小替身：只给出进行中场次的主键与类型（``active_pk=None`` 即未开播）。
 
     主播 Agent 用 ``active_pk`` 把备忘录落进本场、回忆时排除本场；历史读取与后台心跳
-    走 ``resolve_pk``。测试直接改 ``active_pk`` 模拟开播与结账。
+    走 ``resolve_pk``。测试直接改 ``active_pk`` 模拟开播与结算。
     ``wrapup_active_pk`` 同理是准备下播状态的只读镜像（``None`` 即不在收尾），
     主播 Agent 的收尾门禁（结束工具可见性、交权冻结、收场落地校验）都读它。
     """

@@ -745,7 +745,7 @@ class CheckoutCoordinator:
                         except OSError as exc:
                             logger.warning(f"补推后登记回填断点失败（session={rec_sid}）: {_format_exc(exc)}")
                 except MaiGOAuthError as exc:
-                    # 鉴权失败保留当前及后续待补推记录，避免错误令牌清空整份历史欠账
+                    # 鉴权失败保留当前及后续待补推记录，避免错误令牌清空整份待补推历史
                     logger.warning(
                         f"MaiGO 补推签入鉴权失败（保留 {len(records) - idx} 条待令牌修正）: {_format_exc(exc)}"
                     )

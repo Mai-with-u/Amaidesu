@@ -1,6 +1,6 @@
 """SessionRepo —— live_sessions 场次表仓储。
 
-场次行由 LiveSessionManager 创建与结账：一行 = 一场直播（有开始/结束边界），
+场次行由 LiveSessionManager 创建与结算：一行 = 一场直播（有开始/结束边界），
 主键 AUTOINCREMENT；房间/频道是普通属性列。本仓储只提供行级领域方法，
 不持有"当前场次"状态。
 """
@@ -303,14 +303,14 @@ class SessionRepo(BaseRepo):
         kind: SessionKind,
         updated_at_ms: int,
     ) -> Dict[str, int]:
-        """更正已结账场次的类型，并在同一个事务里联动账本。
+        """更正已结算场次的类型，并在同一个事务里联动记忆表。
 
         改成彩排：删掉本场档案行与本场登记的承诺、把本场台词了结掉的旧承诺放回未了结、
-        清空整理进度——彩排场不整理，那一场留下的话不该进正式的账。改成正式场：只把「迁移时被标记为已整理、
+        清空整理进度——彩排场不整理，那一场留下的话不该进正式的承诺表。改成正式场：只把「迁移时被标记为已整理、
         其实从没真正整理过」的场次放回待整理队列。v24 迁移给存量已结束场次写的
-        整理完成时刻等于结账时刻；真实整理发生在结账之后，两者不会相等。真正的
+        整理完成时刻等于结算时刻；真实整理发生在结算之后，两者不会相等。真正的
         历史正式场保持已整理，不在升级后集中补跑。
-        目标类型与当前类型相同时什么都不做（不 UPDATE、不进任何账本联动分支），
+        目标类型与当前类型相同时什么都不做（不 UPDATE、不进任何记忆表联动分支），
         返回 ``unchanged`` = 1；进行中或不存在的场次返回全 0。
         """
 
@@ -335,7 +335,7 @@ class SessionRepo(BaseRepo):
                 result["changed"] = 1
                 if kind == SESSION_KIND_REHEARSAL:
                     # 本场写下的快照与档案行一起撤掉：档案行删掉后，后面几场快照里对它的引用由外键
-                    # 级联撤掉，彩排里的事不会留在正式的账上
+                    # 级联撤掉，彩排里的事不会留在正式的承诺表里
                     delete_snapshot(conn, live_session_id=int(live_session_id))
                     # 被本场社交事实取代的旧行先恢复现行：删掉本场行之后取代关系就认不出了
                     reopened_facts = reopen_social_facts_superseded_by_session(
@@ -385,7 +385,7 @@ class SessionRepo(BaseRepo):
         return await self._run_in_executor(_exec)
 
     async def list_dangling_live_sessions(self) -> List[LiveSession]:
-        """列出未结账的显式场次（ended_at_ms IS NULL）。
+        """列出未结算的显式场次（ended_at_ms IS NULL）。
 
         用于启动期收口：上次进程未正常退出的残留"进行中"场次。
         """
@@ -398,10 +398,10 @@ class SessionRepo(BaseRepo):
         return await self._run_in_executor(_exec)
 
     async def get_last_ended_live_session_id(self) -> Optional[int]:
-        """取最近一场已结束的场次主键（按结账时刻倒序）；一场都没有返回 None。
+        """取最近一场已结束的场次主键（按结算时刻倒序）；一场都没有返回 None。
 
         供场次归属回退用：场后发言（上一场已结束、本场未开）归到刚结束的那场。
-        空场次在结账时整行丢弃，库里没有它们的行，不会被选中。
+        空场次在结算时整行丢弃，库里没有它们的行，不会被选中。
         """
 
         def _exec() -> Optional[int]:
@@ -424,7 +424,7 @@ class SessionRepo(BaseRepo):
         """取最近一场已结束且时长达标的同类型场次（不论下播整理完没有）。
 
         供开播【上次收尾】与回忆"上一场"共用：开错马上重开的极短场次按 ``min_duration_ms`` 跳过；
-        上一场即使还在整理或整理失败，也能拿到它的账面记录拼出开场交接。
+        上一场即使还在整理或整理失败，也能拿到它的档案记录拼出开场交接。
         """
         threshold = max(0, int(min_duration_ms))
 
@@ -712,7 +712,7 @@ class SessionRepo(BaseRepo):
         看到已完成）；整理途中场次被改成彩排时，这里也写不进去。运营者重置进度后重跑
         时，同一事务里先删掉本场旧档案行（人批准的观众定下的事行留着）、把上一轮用本场台词了结的旧承诺
         放回未了结，再写，重跑整场替换：不会越堆越多，上一轮认定、这一轮不再认定的了结也不会留在
-        账上。本场登记的未了结承诺按原话那句台词对齐——这一轮还认定的保留原编号、原地
+        承诺表里。本场登记的未了结承诺按原话那句台词对齐——这一轮还认定的保留原编号、原地
         更新，不再认定的才删；运营者已了结或判误记的承诺不受影响。
 
         快照同一事务写：本场新写的行里 ``in_snapshot`` 的在前，``snapshot_kept`` 接住的旧行在后，

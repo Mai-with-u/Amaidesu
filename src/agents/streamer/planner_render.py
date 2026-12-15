@@ -66,11 +66,11 @@ __all__ = [
 ]
 
 #: 委派的机器状态查询：任务号 → {"status", "updated_at_ms", "snapshot"} 或
-#: None（终态已移除 / 查不到）。由装配方（StreamerAgent）绑定，读任务账本。
+#: None（终态已移除 / 查不到）。由装配方（StreamerAgent）绑定，读委派记录。
 DelegationStatusProvider = Callable[[str], Optional[Dict[str, Any]]]
 
-# 在途委派的账本多久没有刷新就向模型提示"没有新进展"：实测主播约 4 分钟就开始
-# 盲发重复指令，提示线压在这个节奏之前（数据源是任务账本的时间戳，渲染时现算）
+# 在途委派的记录多久没有刷新就向模型提示"没有新进展"：实测主播约 4 分钟就开始
+# 盲发重复指令，提示线压在这个节奏之前（数据源是委派记录的时间戳，渲染时现算）
 _DELEG_STALL_HINT_MS: int = 4 * 60 * 1000
 
 
@@ -241,11 +241,11 @@ def delegation_state_line(
     status_provider: Optional[DelegationStatusProvider],
     current_ms: int,
 ) -> str:
-    """委派的状态行：机器账（保底事实）与 LLM 交付语合并显示。
+    """委派的状态行：机器记录（保底事实）与 LLM 交付语合并显示。
 
-    机器状态查询式取自任务账本（``status_provider``；None = 已终态或查不到——
-    终态条目按账本约定移除，此时以 LLM 交付语或"没有回音"的保底说法为准）。
-    在途时按账本时间戳补"已 X 无进展"与游戏侧的停滞标记，主播据此不再把
+    机器状态查询式取自委派记录（``status_provider``；None = 已终态或查不到——
+    终态条目按记录约定移除，此时以 LLM 交付语或"没有回音"的保底说法为准）。
+    在途时按记录时间戳补"已 X 无进展"与游戏侧的停滞标记，主播据此不再把
     在途的活当成没派出去而重复派。
     """
     record = status_provider(delegation.task_id) if status_provider is not None and delegation.task_id else None
@@ -269,9 +269,9 @@ def delegation_state_line(
         )
     if record is None:
         if status_provider is None:
-            # 未绑定机器账查询（缺 task_ledger 的装配）：维持只有交付语的渲染
+            # 未绑定机器记录查询（缺 task_ledger 的装配）：维持只有交付语的渲染
             return "还在做，还没做完。"
-        return "账面上已了结这次委派，结果见游戏记录。"
+        return "记录上已了结这次委派，结果见游戏记录。"
     if snapshot_awaits_decision(record):
         return f"停着等我和观众拿主意（{age_text(current_ms - int(record.get('updated_at_ms') or 0))}前记的）。"
     stalled = (record.get("snapshot") or {}).get("stalled_goals") or {}
@@ -285,7 +285,7 @@ def delegation_state_line(
         return f"还在做，游戏那边有一步有结果了——{sanitize_internal_terms(str(progress_notes[-1]))}"
     idle_ms = current_ms - int(record.get("updated_at_ms") or 0)
     if idle_ms >= _DELEG_STALL_HINT_MS:
-        return f"还在做，账面已 {age_text(idle_ms)}没有新进展。"
+        return f"还在做，记录已 {age_text(idle_ms)}没有新进展。"
     return "还在做，还没做完。"
 
 
@@ -327,10 +327,10 @@ def render_delegations(
 
 
 def render_delegation_backlog(boards: Mapping[str, Board], current_ms: int) -> str:
-    """【待办】：现读任务账本看板里排着和先搁下的事项，带本场稳定的短编号（待办1、待办2……）。
+    """【待办】：现读委派看板里排着和先搁下的事项，带本场稳定的短编号（待办1、待办2……）。
 
     没送达过的明写"还没开工"，做过一段先搁下的明写"搁下了，做到：……"，
-    规划器与即时反应共用同一份账本真相，绝不把还没开工的待办误说成已经做完。
+    规划器与即时反应共用同一份记录真相，绝不把还没开工的待办误说成已经做完。
     """
     rows: List[str] = []
     for executor, board in boards.items():
@@ -704,7 +704,7 @@ def goal_lines(
             and delegation.task_id
             and status_provider(delegation.task_id) is None
         ):
-            # 账本上已终态移除且无游戏交付（如被撤单），不再当进行中的目标喂给即时反应
+            # 记录上已终态移除且无游戏交付（如被撤单），不再当进行中的目标喂给即时反应
             continue
         status: GoalStatus = "进行中"
         if delegation.report_kind == "delivery":

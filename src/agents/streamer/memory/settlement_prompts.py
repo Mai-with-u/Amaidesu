@@ -38,7 +38,7 @@ def _render_commitment_corrections(corrections: Sequence[MemoryCorrection]) -> s
 
 
 def close_user_prompt(material: SettleMaterial) -> str:
-    """了结那次调用的用户提示词：账上还没了结的承诺 + 本场承诺进展/结案记录 + 本场台词 + 一句问法。
+    """了结那次调用的用户提示词：记录里还没了结的承诺 + 本场承诺进展/结案记录 + 本场台词 + 一句问法。
 
     问法列全四种了结（做完了、不做了、坦白做不到、换个方式兑现），与了结系统提示词的口径一致：
     只问"做完或不做了"的话，她当众说"那个我真弄不来"之后这条承诺了结不了，会一直留在记忆摘要里，

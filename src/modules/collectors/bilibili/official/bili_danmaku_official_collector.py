@@ -346,7 +346,7 @@ class BiliDanmakuOfficialCollector(BaseCollector):
             return None
         timestamp_ms = int(bili_msg.timestamp * 1000) if bili_msg.timestamp else now_ms()
         # 开放平台只给 open_id（账号 uid 已废弃、恒为 0），并且 open_id 可能按应用划分：
-        # 标明 ID 种类与发出它的应用，记账器才能把它和账号 uid 区分开、换应用时不混淆
+        # 标明 ID 种类与发出它的应用，记录器才能把它和账号 uid 区分开、换应用时不混淆
         user = RoomMessageUser(id=user_id, name=user_name, id_kind="open", open_app_id=self.app_id)
 
         if isinstance(bili_msg, DanmakuMessage):

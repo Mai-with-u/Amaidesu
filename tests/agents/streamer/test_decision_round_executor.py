@@ -1,4 +1,4 @@
-"""DecisionRoundExecutor：决策结果视图、可观测事件顺序、失败与沉默分支的记账，以及原因码中文文案"""
+"""DecisionRoundExecutor：决策结果视图、可观测事件顺序、失败与沉默分支的记录，以及原因码中文文案"""
 
 from __future__ import annotations
 
@@ -94,7 +94,7 @@ def _make_executor(outcome, *, planner_error: bool = False) -> tuple[DecisionRou
 
 
 async def test_window_opener_runs_once_per_round():
-    """开窗器每轮恰好调用一次（出账先于读取的顺序不变量由 SessionScope.open_window 内化，在此只锁 executor 侧调用纪律）。"""
+    """开窗器每轮恰好调用一次（落时间线先于读取的顺序不变量由 SessionScope.open_window 内化，在此只锁 executor 侧调用纪律）。"""
     window_opener = AsyncMock(return_value=WindowMaterials(history=[], game_batch=GameEventBatch()))
 
     planner = MagicMock()
@@ -182,7 +182,7 @@ async def test_execute_full_round_emits_stage_and_decision():
         (CoreEvents.STREAMER_STAGE, "streamer_agent.stage"),
     ]
 
-    # 发言管线与记账
+    # 发言管线与记录
     deps["speech"].dispatch.assert_called_once()
     deps["room_state"].record_speech.assert_called_once()
     assert deps["stats"].total_replies == 1

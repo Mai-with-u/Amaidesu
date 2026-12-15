@@ -433,8 +433,8 @@ class ProcessAudioDeviceManager:
         """在子进程打开一次播放会话；返回不透明句柄（旧代码的"声卡流"位）。
 
         打开失败（子进程不可用 / 应答超时 / 子进程开流报错）直接上抛：吞成
-        None 会让调用方把整句静音走完并按正常完成入账；上抛后各 TTS 后端按
-        既有的语句失败路径入账（tts.utterance.failed）。
+        None 会让调用方把整句静音走完并按正常完成记录；上抛后各 TTS 后端按
+        既有的语句失败路径记录（tts.utterance.failed）。
         """
         try:
             self._request(

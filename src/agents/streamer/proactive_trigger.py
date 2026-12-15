@@ -370,7 +370,7 @@ class ProactiveTrigger:
         更新 ``_last_trigger_ms``；受限触发源（``external`` / ``schedule`` /
         ``cold``）还会在 hourly 窗口中追加 ``now_ms``。内容推进类触发源
         （``rundown`` / ``game`` / ``reminder``）只在 should_trigger 里绕过
-        ``max_per_hour``——它们照常记账的话，高频推进窗会把 hourly 账本记满，
+        ``max_per_hour``——它们照常统计的话，高频推进窗会把 hourly 额度记满，
         受限源此后一小时内全被 6 次上限扣死；自己绕过上限的来源不该占别人的
         额度，因此只更新时刻、不追加历史。
 

@@ -21,7 +21,7 @@ from tests.modules.storage.helpers import make_room_message
 
 @pytest.fixture()
 async def ledger_bus(store: SQLiteDatabase, event_bus: EventBus) -> AsyncGenerator[EventBus, None]:
-    """真实事件总线 + 真实记账器（写临时库），用例只经事件入口驱动。"""
+    """真实事件总线 + 真实记录器（写临时库），用例只经事件入口驱动。"""
     ledger = StorageLedger(event_bus, store.chat, store.viewers, store.events)
     await ledger.start()
     try:

@@ -5,8 +5,8 @@
 手头的事一段又看不到游戏那边此刻在做哪一步。这一块把此刻能核对的读数收到一处、放在参考段最后，
 每回合重建、不进对话历史，下一窗整块换掉。只给 Planner，回复器不看。
 
-读数各有来处：手上那件事的状态与前段【我手头在游戏里做的事】同一口径（委派状态行：停着、账面多久
-没进展都照写），委派原话只在前段写一遍；此刻那一步取任务账本里游戏 Agent 自己发起、还在跑的
+读数各有来处：手上那件事的状态与前段【我手头在游戏里做的事】同一口径（委派状态行：停着、记录多久
+没进展都照写），委派原话只在前段写一遍；此刻那一步取委派记录里游戏 Agent 自己发起、还在跑的
 最近一步的目的；最近几步结果取委派快照里游戏侧的进展备注；游戏那边的判断取游戏 Agent 每步说的
 最近一句（它自己的推理，不一定对）；她在游戏公屏说过的话取她自己打出去的那几句。
 
@@ -129,7 +129,7 @@ class GameSideLog:
     """游戏那边的流水：她自己在游戏公屏说的话。
 
     主播 Agent 的内部件：事件回调写入，决策回合开窗时读；场次边界（开播、下播）清空，换存档按游戏清空。
-    游戏 Agent 最近的判断与近期目标成败都不在这里：它们记在任务账本上，主播每回合决策前直接查账本。
+    游戏 Agent 最近的判断与近期目标成败都不在这里：它们记在委派记录里，主播每回合决策前直接查记录。
     """
 
     def __init__(self) -> None:
@@ -163,7 +163,7 @@ def goal_results_from_ledger(
     current_ms: int,
     exclude_initiator: str = "",
 ) -> Tuple[GoalResultLine, ...]:
-    """从任务账本查询最近 15 分钟内结束的游戏子目标成败结果（旧→新，跨委派保留）。"""
+    """从委派记录查询最近 15 分钟内结束的游戏子目标成败结果（旧→新，跨委派保留）。"""
     if ledger is None:
         return ()
     query = getattr(ledger, "recent_provider_outcomes", None)
@@ -270,7 +270,7 @@ def _delegation_rows(
     record = status_provider(delegation.task_id) if status_provider is not None and delegation.task_id else None
     game = f"在 {delegation.agent} 里" if delegation.agent else "在游戏里"
     notes = ((record or {}).get("snapshot") or {}).get("game_progress_notes") or []
-    # 状态与前段【我手头在游戏里做的事】同一句（停着没动静、账面多久没进展都照写），委派原话不再写第二遍；
+    # 状态与前段【我手头在游戏里做的事】同一句（停着没动静、记录多久没进展都照写），委派原话不再写第二遍；
     # 状态里带着的那一步结果下面"最近几步结果"一行另有，这里只留开头
     state = delegation_state_line(delegation, status_provider, current_ms)
     if notes and state.startswith(_PROGRESS_STATE_PREFIX):

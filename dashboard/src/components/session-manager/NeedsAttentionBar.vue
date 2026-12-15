@@ -60,7 +60,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   resettle: [item: LiveSessionItem];
   discard: [item: LiveSessionItem];
-  /** 看整理报告：跳记忆账本的整理页签 */
+  /** 看整理报告：跳记忆记录的整理页签 */
   openSettleReport: [];
 }>();
 
@@ -71,8 +71,8 @@ function exhaustedReason(item: LiveSessionItem): string {
   return `整理重试 ${item.settle_attempts} 次用尽，这一场的场次档案与承诺没有写进记忆。`;
 }
 
-/** 残留场次的原因句（异常退出留下的未结账场次） */
-const residualReason = '上次异常退出留下的未结账场次，没有正常下播。';
+/** 残留场次的原因句（异常退出留下的未结算场次） */
+const residualReason = '上次异常退出留下的未结算场次，没有正常下播。';
 
 function startedLabel(ms: number): string {
   return `${formatDateYMD(ms)} ${formatTimeHM(ms)}`;

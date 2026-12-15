@@ -107,7 +107,7 @@ export function useAgentTasks(target: Ref<string | null>) {
   /** 带确认的取消入口（Agent 任务板与直播控制台任务卡共用同一确认文案） */
   async function cancelTaskWithConfirm(task: TaskCard): Promise<void> {
     const ok = await confirmAction(
-      `确认取消任务 ${task.task_id}？将强制清账并通知该 Agent 停手`,
+      `确认取消任务 ${task.task_id}？将强制清理并通知该 Agent 停手`,
       '取消任务确认',
       {
         confirmButtonText: '确认取消',

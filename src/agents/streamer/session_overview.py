@@ -14,7 +14,7 @@
 什么"）与游戏里程碑事件（``game_events``）。这两样都不含观众昵称，因此不依赖
 遮名集合，可以排在下播清理之后跑。
 
-失败只记日志：概览缺了不影响任何账本，也不挡下一场的开场。
+失败只记日志：概览缺了不影响任何记忆表，也不挡下一场的开场。
 """
 
 from __future__ import annotations
@@ -198,7 +198,7 @@ class SessionOverviewWriter:
             if not written:
                 raise RuntimeError("场次行已不在，写概要没落处")
             await self._write_title(live_session_id, overview, events)
-        except Exception as exc:  # noqa: BLE001 - 概览失败只记日志，不牵连任何账本
+        except Exception as exc:  # noqa: BLE001 - 概览失败只记日志，不牵连任何记忆表
             if self._task_registry is not None:
                 await self._task_registry.finish(_task_id(live_session_id), success=False, failure_reason=str(exc))
             raise

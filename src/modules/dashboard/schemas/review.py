@@ -21,7 +21,7 @@ class ReviewSessionBrief(BaseModel):
     heat: int = 0
     viewer_count: int = 0
     audience_total: int = 0
-    """本场累计观看人次（UV 口径；room.state 记账写入，无推送的场次为 0）。"""
+    """本场累计观看人次（UV 口径；room.state 记录写入，无推送的场次为 0）。"""
 
 
 class ReviewChips(BaseModel):

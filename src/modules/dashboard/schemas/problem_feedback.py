@@ -92,6 +92,6 @@ class ProblemFeedbackIssueCreateRequest(BaseModel):
 
 
 class ProblemFeedbackIssueUrlRequest(BaseModel):
-    """贴回 issue 地址的请求体（人在 GitHub 网页自己开完 issue 后落账）。"""
+    """贴回 issue 地址的请求体（人在 GitHub 网页自己开完 issue 后登记）。"""
 
     issue_url: str = Field(description="开好的 issue 地址（https://github.com/owner/repo/issues/编号）")

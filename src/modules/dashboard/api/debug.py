@@ -70,7 +70,7 @@ async def inject_message(
         # user.name 用 source 承载昵称——前端注入的"来源标识"在直播间语境
         # 就是观众昵称，Agent 侧统一读 user_nickname。
         # 场次归属（live_session_id）由场次盖章拦截器统一注入；message_id
-        # 现场生成，与响应回传同一 ID（可对账"注入 → 决策 → 回复"链路）。
+        # 现场生成，与响应回传同一 ID（可核对"注入 → 决策 → 回复"链路）。
         message_id = str(uuid.uuid4())
         payload = RoomMessagePayload(
             message_id=message_id,

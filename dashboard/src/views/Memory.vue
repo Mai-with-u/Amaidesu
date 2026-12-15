@@ -3,7 +3,7 @@
     <!-- 页面头：身份 + 刷新                                               -->
     <header class="page-header">
       <div class="header-left">
-        <h1 class="page-title">记忆账本</h1>
+        <h1 class="page-title">记忆记录</h1>
         <p class="page-subtitle">
           她答应过的事，和每一场直播干了什么 · 下播后自动整理，这里只做查看与纠错
         </p>
@@ -13,7 +13,7 @@
       </div>
     </header>
 
-    <!-- 账本工作台：七个 tab 各装一个面板，惰性挂载，tab 名上的数字是待处理计数 -->
+    <!-- 记忆工作台：七个 tab 各装一个面板，惰性挂载，tab 名上的数字是待处理计数 -->
     <el-tabs v-model="activeTab" class="memory-tabs">
       <el-tab-pane name="commitment" :lazy="true">
         <template #label>
@@ -83,7 +83,7 @@
 
 <script setup lang="ts">
 /**
- * 记忆账本页 —— 她答应过的事与每场干了什么的查看 / 纠错入口
+ * 记忆记录页 —— 她答应过的事与每场干了什么的查看 / 纠错入口
  *
  * 页内七个 tab（承诺 / 观众候选 / 整理 / 档案 / 玩家 / 自述 / 公告），各装一个
  * 面板：惰性挂载（切到才挂、挂载时自己拉数据），挂过保留；面板都不含定时器 /

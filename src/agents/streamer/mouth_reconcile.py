@@ -1,4 +1,4 @@
-"""即时反应与规划器的对账件（Agent 内部件，代码直连，不注册为工具）。
+"""即时反应与规划器的核对件（Agent 内部件，代码直连，不注册为工具）。
 
 解决的问题：
 规划器从开窗读快照到真正出声通常隔十多秒，这期间"即时反应"可能已经对刚发生的游戏事件
@@ -8,7 +8,7 @@
 3. 相邻矛盾：决策开窗时还在旧现场（如掉线卡在门外、东西还没吃），出声前游戏已切入新世界
    且即时反应已说出"换到新世界站岸边了"，决策台词却接着说"还卡在门口进不去"。
 
-本模块维护本场口头流水（区分即时反应与规划器），并在决策台词出声前做对账：
+本模块维护本场口头流水（区分即时反应与规划器），并在决策台词出声前做核对：
 - 本场已欢迎过的人再次被欢迎时，确定性剥掉重复欢迎句（只剩欢迎则整条不说，后面还有新进展则只留新进展）；
 - 本轮开窗后即时反应没说过话时，不做任何模型调用，零额外时延放行；
 - 本轮开窗后即时反应说过话时，用独立核对档（verifier profile，缺省关思考、可换小模型）核对一次：
@@ -105,7 +105,7 @@ class SpokenEntry:
 
 @dataclass(frozen=True, slots=True)
 class ReconcileVerdict:
-    """台词出声前与即时反应对账的裁决结果。"""
+    """台词出声前与即时反应核对的裁决结果。"""
 
     action: ReconcileAction
     speech: str = ""
@@ -134,7 +134,7 @@ class SpokenLog:
         cleaned = (text or "").strip()
         if not cleaned:
             return
-        # 短时间内同一出口同文不重复记（发声分发器回调与即时反应内部多行跟读记账可能先后触达同一句）
+        # 短时间内同一出口同文不重复记（发声分发器回调与即时反应内部多行跟读记录可能先后触达同一句）
         for idx in range(len(self._entries) - 1, max(-1, len(self._entries) - 5), -1):
             existing = self._entries[idx]
             if existing.source == source and existing.text == cleaned and abs(at_ms - existing.at_ms) <= 2_000:
@@ -251,7 +251,7 @@ def strip_duplicate_greetings(
 
 
 def _parse_reconcile_output(raw: str, working_speech: str) -> Tuple[ReconcileAction, str, str]:
-    """解析对账模型的单行裁决输出，返回 ``(动作, 台词, 作废理由)``。
+    """解析核对模型的单行裁决输出，返回 ``(动作, 台词, 作废理由)``。
 
     契约三选一（放行 / 重复 / 作废：理由）；裁决只判不写，模型无改写分支。
     无法识别的输出保守放行。
@@ -266,7 +266,7 @@ def _parse_reconcile_output(raw: str, working_speech: str) -> Tuple[ReconcileAct
         return "contradicted", "", reason.strip() or "构思期间现场已变，原话与新事实矛盾"
     if first_line.startswith("作废"):
         return "contradicted", "", "构思期间现场已变，原话与新事实矛盾"
-    _LOGGER.warning(f"对账裁决输出不符合三选一契约，保守放行: raw={first_line!r}")
+    _LOGGER.warning(f"核对裁决输出不符合三选一契约，保守放行: raw={first_line!r}")
     return "pass", working_speech, ""
 
 
@@ -315,7 +315,7 @@ async def reconcile_with_mouth(
         _LOGGER.info(f"出声前命中与即时反应近逐字重复，本句不说: {working!r}")
         return ReconcileVerdict(action="duplicate", reason="与本轮即时反应刚说的话近逐字重复")
 
-    # 第三道（语义与事实对账）：只在即时反应确实插过话的少数轮次调一次轻量表达档核对
+    # 第三道（语义与事实核对）：只在即时反应确实插过话的少数轮次调一次轻量表达档核对
     if llm_service is None:
         if stripped_greeting:
             return ReconcileVerdict(action="trim", speech=working)
@@ -337,7 +337,7 @@ async def reconcile_with_mouth(
         "请给出核对结论（放行 / 重复 / 作废：理由）："
     )
     try:
-        # 出声前与即时反应对账仅做四态轻量判别，显式传低思考档位消除长思考带来的发声卡顿
+        # 出声前与即时反应核对仅做四态轻量判别，显式传低思考档位消除长思考带来的发声卡顿
         response = await llm_service.generate(
             [{"role": "user", "content": user_prompt}],
             system=_RECONCILE_SYSTEM,
@@ -345,13 +345,13 @@ async def reconcile_with_mouth(
             reasoning_effort="low",
         )
     except Exception as exc:  # noqa: BLE001 - 辅助核对异常不阻断正常说话
-        _LOGGER.warning(f"出声前与即时反应对账调用异常，保守放行: {exc}", exc=True)
+        _LOGGER.warning(f"出声前与即时反应核对调用异常，保守放行: {exc}", exc=True)
         return ReconcileVerdict(
             action="trim" if stripped_greeting else "pass",
             speech=working,
         )
     if not response.ok:
-        _LOGGER.warning(f"出声前与即时反应对账返回失败，保守放行: {response.error or 'unknown'}")
+        _LOGGER.warning(f"出声前与即时反应核对返回失败，保守放行: {response.error or 'unknown'}")
         return ReconcileVerdict(
             action="trim" if stripped_greeting else "pass",
             speech=working,
@@ -363,7 +363,7 @@ async def reconcile_with_mouth(
         return ReconcileVerdict(action="trim", speech=working, request_id=response.request_id or None)
     if action != "pass":
         _LOGGER.info(
-            f"出声前与即时反应对账裁决 {action}（{reason or '裁剪重复分句'}）: 原={text!r} -> 现={final_speech!r}"
+            f"出声前与即时反应核对裁决 {action}（{reason or '裁剪重复分句'}）: 原={text!r} -> 现={final_speech!r}"
         )
     return ReconcileVerdict(
         action=action,

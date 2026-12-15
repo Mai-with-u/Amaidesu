@@ -58,7 +58,7 @@ ServerDep = Annotated["DashboardServer", Depends(get_dashboard_server)]
 async def get_all_models_usage(server: ServerDep) -> Dict[str, LLMUsageStatsResponse]:
     """获取所有模型的用量统计（SQLite ``llm_usage`` 聚合）。
 
-    库空（冷启动）返回空对象而非报错；旧 JSON 账本历史不迁移，切换后从零计账。
+    库空（冷启动）返回空对象而非报错；旧 JSON 记录历史不迁移，切换后从零统计。
     """
     llm_repo = server.llm_repo
     if llm_repo is None:

@@ -203,7 +203,7 @@ def test_stop_stream_drains_short_utterance_below_prebuffer() -> None:
     """正常停流走 drain：预缓冲未达、声卡流从未开播的短句也强制开播排空播完。
 
     旧行为只发 EOS（只标记不排空）：流从未开播则无人结算，父进程超时后
-    abort 丢弃缓冲余量——整句静音且账面记正常完成（场 90 短首句丢段实证）。
+    abort 丢弃缓冲余量——整句静音且记录上写正常完成（场 90 短首句丢段实证）。
     """
     manager = _make_manager(prebuffer_seconds=2.5)
     try:
@@ -227,7 +227,7 @@ def test_stop_stream_drains_short_utterance_below_prebuffer() -> None:
 
 
 def test_open_output_stream_failure_raises() -> None:
-    """打开播放会话失败直接上抛，不再吞成 None（吞 None 曾让整句静音入账正常完成）。"""
+    """打开播放会话失败直接上抛，不再吞成 None（吞 None 曾让整句静音按正常完成记录）。"""
     manager = _make_manager()
     manager.close()  # 进入收尾态：子进程不可用，open 请求必然失败
     try:

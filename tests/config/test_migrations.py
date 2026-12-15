@@ -957,7 +957,7 @@ CASES = [
 ]
 
 
-# 钩子 → 用例对账表：升级注册表里每个钩子必须被 CASES 中的用例或某个具名测试函数覆盖，
+# 钩子 → 用例核对表：升级注册表里每个钩子必须被 CASES 中的用例或某个具名测试函数覆盖，
 # 否则该钩子的迁移行为（含幂等与写回）没有任何验证兜底。覆盖定位分两类：
 #   ("case", <Case.id>)     —— 覆盖体是本文件 CASES 用例表中的用例；
 #   ("test", "<文件名>#<测试函数名>") —— 覆盖体是 tests/config 下的具名测试函数。
@@ -1033,25 +1033,25 @@ HOOK_COVERAGE: dict[str, tuple[str, str]] = {
 
 
 def test_every_registered_upgrade_hook_is_covered_by_a_case_or_named_test() -> None:
-    """注册表每个钩子都在对账表里，对账表每项都指向真实存在的用例或测试函数。
+    """注册表每个钩子都在核对表里，核对表每项都指向真实存在的用例或测试函数。
 
-    新登记钩子而漏写对账 → 本测试红；删除钩子而漏清对账 → 同样红（防对账表腐烂）。
+    新登记钩子而漏写核对 → 本测试红；删除钩子而漏清核对 → 同样红（防核对表腐烂）。
     """
     registered = {hook.name for hooks in _FILE_HOOKS.values() for hook in hooks}
     assert registered == set(HOOK_COVERAGE), (
-        "升级钩子注册表与用例对账表不一致：\n"
-        f"  注册了但无覆盖记录（新钩子须补对账或补用例）: {sorted(registered - set(HOOK_COVERAGE))}\n"
-        f"  对账表里有但注册表已无（须清理陈旧条目）: {sorted(set(HOOK_COVERAGE) - registered)}"
+        "升级钩子注册表与用例核对表不一致：\n"
+        f"  注册了但无覆盖记录（新钩子须补核对或补用例）: {sorted(registered - set(HOOK_COVERAGE))}\n"
+        f"  核对表里有但注册表已无（须清理陈旧条目）: {sorted(set(HOOK_COVERAGE) - registered)}"
     )
     case_ids = {case.id for case in CASES}
     for name, (kind, locator) in HOOK_COVERAGE.items():
         if kind == "case":
-            assert locator in case_ids, f"钩子 {name} 对账指向不存在的用例 {locator!r}"
+            assert locator in case_ids, f"钩子 {name} 核对指向不存在的用例 {locator!r}"
         else:
             file_name, test_name = locator.split("#")
             path = Path(__file__).parent / file_name
             assert path.exists() and f"def {test_name}" in path.read_text(encoding="utf-8"), (
-                f"钩子 {name} 对账指向不存在的测试 {locator!r}"
+                f"钩子 {name} 核对指向不存在的测试 {locator!r}"
             )
 
 

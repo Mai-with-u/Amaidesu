@@ -119,7 +119,7 @@ class StreamerTalkModeMixin:
         cause = ROUND_TRIGGER_CAUSE.get()
         if cause is not None and cause.kind in (TriggerKind.SIGNOFF, TriggerKind.RESUME):
             return ""
-        # 边玩边说档：当前若有待定夺信号、由游戏急事触发本轮或账本内已有待入账突发遭遇事件，立即清空余温
+        # 边玩边说档：当前若有待定夺信号、由游戏急事触发本轮或时间线内已有待写突发遭遇事件，立即清空余温
         is_urgent = (
             urgent_game
             or self._proactive_signals.game_pending

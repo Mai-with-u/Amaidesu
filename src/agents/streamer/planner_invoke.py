@@ -1,7 +1,7 @@
 """回复调用族：ReAct 循环内 reply 工具与注册表工具的执行。
 
 从 planner.py 拆出的回复调用簇（ReplyInvoker）：streamer_reply 的退回规则
-（点名复提、游戏公屏先回字、嘴对账）、registry 工具调用与观察回灌、本轮游戏
+（点名复提、游戏公屏先回字、嘴部核对）、registry 工具调用与观察回灌、本轮游戏
 公屏已回结算。Provider 束沿用 PlannerEnv 原对象传入；工具表构建、玩家条目存储
 与回复目标解析由 Planner 接线注入，方法逻辑与拆分前逐字一致。
 """
@@ -113,7 +113,7 @@ def _missing_game_chat_error(player_name: str) -> str:
 
 
 class ReplyInvoker:
-    """回复调用执行器：reply 收尾（含退回规则与嘴对账）与注册表工具的统一调用。"""
+    """回复调用执行器：reply 收尾（含退回规则与嘴部核对）与注册表工具的统一调用。"""
 
     def __init__(
         self,

@@ -77,7 +77,7 @@ class _InterceptRule:
 
 
 class DelegationWorkbench:
-    """ "手头的事"状态机：委派受理、递话回执、最近打算的记账与拦截规则。
+    """ "手头的事"状态机：委派受理、递话回执、最近打算的记录与拦截规则。
 
     非线程安全；仅在 StreamerAgent 的单一 asyncio 事件循环内使用（随 Planner）。
     """
@@ -93,7 +93,7 @@ class DelegationWorkbench:
         delegation_boards_provider: Optional[Callable[[], Mapping[str, Board]]] = None,
     ) -> None:
         self._tool_registry = tool_registry
-        # 每个执行 Agent 当前在做（或刚了结且无新件接手）的那件委派：账本有在做时与账本严格同步，
+        # 每个执行 Agent 当前在做（或刚了结且无新件接手）的那件委派：委派记录有在做时与之严格同步，
         # 没有在做时保留刚了结那件及怎么了结的（交付/我认定完成/撤单/停了没交付/被打断）
         self._delegations: Dict[str, Delegation] = {}
         # 最近几轮自己说出口的打算（话题 + 指引）。对话历史里只有最终台词，看不出
@@ -114,10 +114,10 @@ class DelegationWorkbench:
         # 委派受理后把"我在哪个游戏里开始做什么"记进时间线（经 PlannerEnv 构造期注入）；
         # 参考段只留每个游戏最近一次委派，时间线里留下整场的先后
         self._action_recorder = action_recorder
-        # 委派的机器状态查询（读任务账本）：任务号 → {"status", "updated_at_ms",
+        # 委派的机器状态查询（读委派记录）：任务号 → {"status", "updated_at_ms",
         # "snapshot"} 或 None（终态已移除/查不到）
         self._delegation_status_provider = delegation_status_provider
-        # 任务账本看板现读入口（唯一事实源：每个执行者的在做与待办，不再维护本地排队镜像）
+        # 委派看板现读入口（唯一事实源：每个执行者的在做与待办，不再维护本地排队镜像）
         self._delegation_boards_provider = delegation_boards_provider
 
         # 拦截规则表：工具名 → 受理规则。新拦截名在此登记，handle/settle 不加分支
@@ -158,18 +158,18 @@ class DelegationWorkbench:
 
     @property
     def delegation_status_provider(self) -> Optional[Callable[[str], Optional[Dict[str, Any]]]]:
-        """委派的机器状态查询（渲染手头的事时合并任务账本事实）。"""
+        """委派的机器状态查询（渲染手头的事时合并委派记录事实）。"""
         return self._delegation_status_provider
 
     def boards(self) -> Dict[str, Board]:
-        """现读任务账本看板并同步手头在做视图（规划器与即时反应共用同一事实源）。"""
+        """现读委派看板并同步手头在做视图（规划器与即时反应共用同一事实源）。"""
         return self.sync_from_ledger()
 
     def handles(self, name: str) -> bool:
         """该工具名是否由工作台拦截受理（Planner 据此分派）。"""
         return name in self._rules
 
-    # ==================== 记账动词 ====================
+    # ==================== 记录动词 ====================
 
     def begin_round(self) -> None:
         """决策回合入口：清空本回合回执（委派/递话/打算是跨窗记忆，不清）。"""
@@ -180,13 +180,13 @@ class DelegationWorkbench:
 
         这几样大多只在一场之内有意义：上一场正常下播时游戏侧已经把委派结算掉，新场次的对话
         历史也从空白开始。留着它们，新的一场开头她会看到"两小时前在游戏里开始做某事"、把上一场
-        聊过的话题当成刚聊过。例外是任务账本上还在做（含停着等定夺）的委派——开播前调试时派的、
+        聊过的话题当成刚聊过。例外是委派记录上还在做（含停着等定夺）的委派——开播前调试时派的、
         上一场没走下播留下的，游戏那边可能还在做；清掉它她不知道手上有事，再派新的会被拒，
         开场先碰一次壁。原地删改而不是换新容器：渲染层持有的是活引用。
         """
         kept = {agent for agent, delegation in self._delegations.items() if self._in_flight(delegation)}
         for agent in sorted(kept):
-            self.logger.info(f"开播时 {agent} 手上的委派账面还在做，保留：{self._delegations[agent].instruction}")
+            self.logger.info(f"开播时 {agent} 手上的委派记录上还在做，保留：{self._delegations[agent].instruction}")
         touched = set(self._delegations) | {relay.agent for relay in self._recent_relays} | set(self._last_relay_ms)
         self._drop(touched - kept)
         self._recent_intents.clear()
@@ -197,12 +197,12 @@ class DelegationWorkbench:
         """某个游戏换了存档：这个游戏已了结的委派与补充过的要求是在旧世界里交代的，清掉。
 
         新世界里没有那座房子、那条矿道，留着它们她会接着催一件在眼前世界里无从做起的事。
-        账面还在做的委派保留：游戏 Agent 换存档时会自己看眼前再决定接着做还是上报，在那之前
+        记录上还在做的委派保留：游戏 Agent 换存档时会自己看眼前再决定接着做还是上报，在那之前
         身体手上确实还有这件事，清掉它她再派新的会被拒。已聊话题与本回合回执不分游戏，保留。
         """
         delegation = self._delegations.get(game)
         if delegation is not None and self._in_flight(delegation):
-            self.logger.info(f"{game} 换了存档，手上的委派账面还在做，保留：{delegation.instruction}")
+            self.logger.info(f"{game} 换了存档，手上的委派记录上还在做，保留：{delegation.instruction}")
             return
         self._drop({game})
 
@@ -263,12 +263,12 @@ class DelegationWorkbench:
         )
 
     def sync_from_ledger(self) -> Dict[str, Board]:
-        """从任务账本现读各执行者的看板，将手头在做视图对齐到账本唯一事实源。
+        """从委派记录现读各执行者的看板，将手头在做视图对齐到记录的唯一事实源。
 
-        - 账本上有在做（自动送达、提拔待办、回滚或运营直派）：立即更新 ``_delegations[agent]``，
+        - 记录上有在做（自动送达、提拔待办、回滚或运营直派）：立即更新 ``_delegations[agent]``，
           决策参考段与即时反应的事实快照读到的都是此刻真正正在做的这一件；
-        - 账本上没有在做，但原记录被搁回待办（shelved）：从手头在做移出，只在【待办】显示；
-        - 账本上没有在做且不在待办（已终态）：保留 ``_delegations[agent]`` 显示刚了结的那件及怎么了结的。
+        - 记录上没有在做，但原记录被搁回待办（shelved）：从手头在做移出，只在【待办】显示；
+        - 记录上没有在做且不在待办（已终态）：保留 ``_delegations[agent]`` 显示刚了结的那件及怎么了结的。
         未注入看板查询（单测降级装配）时返回空字典，不改动既有内存记录。
         """
         if self._delegation_boards_provider is None:
@@ -297,12 +297,12 @@ class DelegationWorkbench:
         return boards
 
     def current_goals(self) -> List[GoalLine]:
-        """手上的事（即时反应的事实快照用）：先与任务账本看板对齐，再输出当前在做或刚由游戏上报的目标。"""
+        """手上的事（即时反应的事实快照用）：先与委派看板对齐，再输出当前在做或刚由游戏上报的目标。"""
         self.sync_from_ledger()
         return goal_lines(self._delegations, self._delegation_status_provider)
 
     def _in_flight(self, delegation: Delegation) -> bool:
-        """任务账本上这件委派是否还在执行方手上做（受理、在跑、停着等定夺）；没装账本、查不到或已结算都不算。"""
+        """委派记录上这件委派是否还在执行方手上做（受理、在跑、停着等定夺）；没装记录、查不到或已结算都不算。"""
         if self._delegation_status_provider is None or not delegation.task_id:
             return False
         record = self._delegation_status_provider(delegation.task_id)
@@ -399,10 +399,10 @@ class DelegationWorkbench:
     def awaits_decision(self, agent: str) -> bool:
         """``agent`` 手上的委派此刻是否停着等我拿主意，而且这次求助之后我还没递达过答复。
 
-        顺序：她在游戏里试过几条路都不通 → 上报卡住、停手 → 账面记成等定夺 → 我这一窗补的要求就是答复，
+        顺序：她在游戏里试过几条路都不通 → 上报卡住、停手 → 记录记成等定夺 → 我这一窗补的要求就是答复，
         闸门放行；答复递达一次就算回应过了，后面的空窗照常拦，冷场窗不能借"还在等"反复递话。
-        "在等"有任务账本时以账面状态为准，没装账本时看身体有没有上报卡住；求助时刻取上报时刻，
-        没有上报记录时取账面最近一次变动。``agent`` 为空串时看手上任意一件委派。
+        "在等"有委派记录时以记录状态为准，没装记录时看身体有没有上报卡住；求助时刻取上报时刻，
+        没有上报记录时取记录最近一次变动。``agent`` 为空串时看手上任意一件委派。
         """
         self.sync_from_ledger()
         delegations = list(self._delegations.values()) if not agent else []
@@ -461,7 +461,7 @@ class DelegationWorkbench:
     # ----- 状态迁移（成功受理后） -----
 
     def _settle_delegate(self, args: Dict[str, Any], own_instruction: str, data: Dict[str, Any]) -> None:
-        """委派受理回执：送达为在做时更新手头目标并记进时间线；排进待办时只留账本看板，不顶掉当前在做。"""
+        """委派受理回执：送达为在做时更新手头目标并记进时间线；排进待办时只留委派看板，不顶掉当前在做。"""
         if not data.get("accepted") or data.get("queued"):
             return
         agent = str(data.get("executor") or args.get("agent") or "")
@@ -479,7 +479,7 @@ class DelegationWorkbench:
                 self.logger.warning(f"委派记录写入时间线失败：{exc}", exc=True)
 
     def _settle_task_settle(self, args: Dict[str, Any], _own_note: str, data: Dict[str, Any]) -> None:
-        """结单/搁下/撤单回执：对齐账本看板；若手上已无新件接手，记录刚了结那件是怎么收场的。"""
+        """结单/搁下/撤单回执：对齐委派看板；若手上已无新件接手，记录刚了结那件是怎么收场的。"""
         if not data.get("settled"):
             return
         agent = str(data.get("executor") or args.get("agent") or "")
@@ -506,7 +506,7 @@ class DelegationWorkbench:
         """递话回执：delivered 且原话非空才记——被拒收的没交代到，不能当成"已经说过"。
 
         手头那件正卡着等我拿主意时，这句递话就是我的回答（游戏 Agent 读到递话也按"有人答了"处理）：
-        卡住的标记清掉，回到"还在做"，之后交付或停了没交付照常更新；不清的话账面早已了结，她看到的
+        卡住的标记清掉，回到"还在做"，之后交付或停了没交付照常更新；不清的话记录早已了结，她看到的
         还是"正等我和观众一起定夺"，会一直说在等我们拿主意。上报时刻留着：卡住之前说的进展仍算被那次上报覆盖。
         """
         if not (data.get("delivered") and own_relay.strip()):

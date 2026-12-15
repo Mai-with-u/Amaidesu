@@ -1,6 +1,6 @@
-"""谁说的话、谁做的事交到回复器：玩家找她的条目从账本出账，Planner 留最近几分钟的随 reply 交给 Replyer。
+"""谁说的话、谁做的事交到回复器：玩家找她的条目从时间线落出，Planner 留最近几分钟的随 reply 交给 Replyer。
 
-复现的是第 58 场两处错：玩家扔来铁锭在上一窗入账、下一窗发言要点写成"凭空到手"，她说成天上掉的；
+复现的是第 58 场两处错：玩家扔来铁锭在上一窗写入、下一窗发言要点写成"凭空到手"，她说成天上掉的；
 玩家在游戏公屏说"我勒个"，她冲上一句刚点过名的女仆说。这里核对结构化的人和回应对象一路交到了回复器，
 模型会不会照着说由 scripts/replyer_eval/attribution.py 真调模型评测。
 """
@@ -35,7 +35,7 @@ def _ts(hour: int, minute: int) -> int:
     return int(datetime(2026, 1, 1, hour, minute).timestamp() * 1000)
 
 
-# 账本：玩家找她的条目
+# 时间线：玩家找她的条目
 
 
 def test_ledger_lists_player_chat_and_actions_with_names() -> None:
@@ -298,7 +298,7 @@ def _reply(target: Optional[str] = None, topic_summary: str = "接话") -> Respo
 
 
 async def test_gift_from_the_previous_window_reaches_the_replyer() -> None:
-    """第 58 场原样：铁锭在上一窗入账、那一窗没接；下一窗冷场开口时，回复器仍看得到是玩家甲扔来的。"""
+    """第 58 场原样：铁锭在上一窗写入、那一窗没接；下一窗冷场开口时，回复器仍看得到是玩家甲扔来的。"""
     replyer = _CaptureReplyer()
     planner = _planner(replyer, [Response(success=True, content="先不说"), _reply()])
     gift = PlayerNote(
@@ -342,7 +342,7 @@ async def test_sole_game_speaker_becomes_reply_to_unless_answering_danmaku(
     assert replyer.calls == [([chat.line], expected_reply_to)]
 
 
-# 第 58 场 00:08:56 那次回复器请求原样：账本 → Planner → 真实提示词渲染，名字换成占位
+# 第 58 场 00:08:56 那次回复器请求原样：时间线 → Planner → 真实提示词渲染，名字换成占位
 
 # 发言要点照抄当晚 Planner 写的（只换了名字）：话题摘要里的"她"指主播自己
 _S58_SUMMARY = (

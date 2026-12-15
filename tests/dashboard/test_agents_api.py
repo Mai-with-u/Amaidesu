@@ -198,7 +198,7 @@ def test_delegate_registers_ledger_and_busy_target_queues(client, manager: Agent
     record = ledger.get(task_id)
     assert (record.initiator, record.executor, record.snapshot["instruction"]) == ("operator", "sample_agent", "去挖矿")
 
-    # 目标忙（第一件在途）：普通件不再拒收，入委派队列排队（受理即入账）
+    # 目标忙（第一件在途）：普通件不再拒收，入委派队列排队（受理即登记）
     _agent(manager).accept_delegate = False
     queued = client.post("/api/v1/agents/sample_agent/delegate", json={"instruction": "再去挖矿"}).json()
     assert queued.get("queued") is True, queued

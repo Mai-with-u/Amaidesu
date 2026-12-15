@@ -260,7 +260,7 @@ async def test_game_chat_records_context_without_waking_streamer_in_game_lead(pr
         )
         await bus.wait_until_drained()
         assert agent._proactive_signals.game_pending is False
-        # 近况账本仍已记录，回答观众时知情
+        # 近况记录仍已保留，回答观众时知情
         drained = agent._scope.drain_window()
         assert any("我把铁矿放进箱子啦" in line for line in drained.events)
     finally:
@@ -1166,12 +1166,12 @@ async def test_game_lead_blocks_set_game_leaks_and_forwards_operator_prompt_as_s
         await agent.rundown_control("next", now_ms=clock())
         assert lead_coord.is_game_lead is True
 
-        # 嘴覆盖撤回路径：game_lead 下即使账本有新事件也不置位 game_pending
+        # 嘴覆盖撤回路径：game_lead 下即使时间线有新事件也不置位 game_pending
         agent._game_ledger.record_event("adventure", "milestone", "刚到达东岸码头", clock())
         agent._on_mouth_superseded()
         assert agent._proactive_signals.game_pending is False
 
-        # 任务停滞告警路径：game_lead 下记账但不置位 game_pending 唤醒 Planner
+        # 任务停滞告警路径：game_lead 下记录但不置位 game_pending 唤醒 Planner
         alert_payload = TaskChangedPayload(
             task_id="deleg_test_1",
             source="agent",

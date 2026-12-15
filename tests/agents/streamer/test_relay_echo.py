@@ -139,7 +139,7 @@ async def test_rundown_window_relays_when_game_waits_for_my_decision() -> None:
 
 
 async def test_task_ledger_decides_whether_game_waits() -> None:
-    """装了任务账本时 awaits_decision 以账面状态为准：等定夺为 True，答复一次后转为 False，回到在跑亦为 False。"""
+    """装了委派记录时 awaits_decision 以记录状态为准：等定夺为 True，答复一次后转为 False，回到在跑亦为 False。"""
     statuses = {"deleg_1": {"status": "waiting_for_decision"}}
     invoked: List[ToolInvocation] = []
     planner = _planner(
@@ -187,12 +187,12 @@ async def test_answer_is_remembered_after_other_relays_push_it_out() -> None:
     assert workbench.awaits_decision("minecraft") is False, "答复过的求助不能因为记录被挤掉又算成没答复"
 
 
-# 账面还在做的三种状态，与等主意闸门对没有新输入的补充要求是否放行：只有等定夺且没答复过才放行
+# 记录上还在做的三种状态，与等主意闸门对没有新输入的补充要求是否放行：只有等定夺且没答复过才放行
 _IN_FLIGHT_GATES = [("accepted", False), ("running", False), ("waiting_for_decision", True)]
 
 
 def _ledger_workbench(statuses: Dict[str, Dict[str, Any]], invoked: List[ToolInvocation]) -> DelegationWorkbench:
-    """装了任务账本（``statuses`` 按任务号给账面）的工作台，记下真正递到游戏侧的调用。"""
+    """装了委派记录（``statuses`` 按任务号给记录状态）的工作台，记下真正递到游戏侧的调用。"""
 
     async def _invoke(invocation: ToolInvocation) -> ToolExecutionResult:
         invoked.append(invocation)
@@ -219,7 +219,7 @@ async def _relay_without_input(workbench: DelegationWorkbench, invoked: List[Too
 
 @pytest.mark.parametrize(("status", "opens"), _IN_FLIGHT_GATES)
 async def test_delegation_kept_at_live_start_keeps_its_decision_gate(status: str, opens: bool) -> None:
-    """开播清场留下的委派（账面还在做），awaits_decision 状态与清场前一致，且拆闸后补充要求照常放行。"""
+    """开播清场留下的委派（记录上还在做），awaits_decision 状态与清场前一致，且拆闸后补充要求照常放行。"""
     statuses = {"deleg_minecraft": {"status": status, "updated_at_ms": 1}}
     invoked: List[ToolInvocation] = []
     workbench = _ledger_workbench(statuses, invoked)
@@ -234,7 +234,7 @@ async def test_delegation_kept_at_live_start_keeps_its_decision_gate(status: str
 
 @pytest.mark.parametrize(("status", "opens"), _IN_FLIGHT_GATES)
 async def test_delegation_kept_at_save_switch_keeps_its_decision_gate(status: str, opens: bool) -> None:
-    """换存档时留下的委派（账面还在做），awaits_decision 状态与换存档前一致，且拆闸后补充要求照常放行。"""
+    """换存档时留下的委派（记录上还在做），awaits_decision 状态与换存档前一致，且拆闸后补充要求照常放行。"""
     statuses = {"deleg_minecraft": {"status": status, "updated_at_ms": 1}}
     invoked: List[ToolInvocation] = []
     workbench = _ledger_workbench(statuses, invoked)
@@ -383,7 +383,7 @@ async def test_stuck_game_and_refused_delegate_no_longer_deadlock() -> None:
 
 
 async def test_cold_window_relays_with_or_without_fresh_game_chat_and_attaches_chat_source() -> None:
-    """拆闸后冷场窗允许补充要求；批次里带来本回合新入账的玩家原话时，来源对话逐字附带进递话。"""
+    """拆闸后冷场窗允许补充要求；批次里带来本回合新写入的玩家原话时，来源对话逐字附带进递话。"""
     invoked: List[ToolInvocation] = []
     planner = _planner([_relay("先核对下炉子状态"), Response(success=True, content="不说")], invoked)
     await planner.plan([], proactive=True, trigger_cause=TriggerCause(kind=TriggerKind.COLD))

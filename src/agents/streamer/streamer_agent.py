@@ -308,10 +308,10 @@ class StreamerAgent(
                 dashboard 侧 hub 实现）。``None`` 或配置关闭时思考流
                 整体短路——决策循环行为与无旁路完全一致。
             task_ledger: 可选任务记录表（``TaskLedger``，异步任务基建）。
-                ``None`` 时委派渲染不带机器账状态（planner 只显示 LLM 交付语）。
-            stream_ledger: 可选 ``StorageLedger``（记账器）。注入时它把下播清理交给本
+                ``None`` 时委派渲染不带机器记录状态（planner 只显示 LLM 交付语）。
+            stream_ledger: 可选 ``StorageLedger``（记录器）。注入时它把下播清理交给本
                 Agent 托管：等道别轮落库、队尾台词播完、本场整理跑完，再由本 Agent
-                调它执行到期清理与清空遮名。``None`` 时记账器按自己的时机清理，
+                调它执行到期清理与清空遮名。``None`` 时记录器按自己的时机清理，
                 行为与注入前一致。
             planner: 可选 ``Planner`` 替身（规划器）。``None`` 时按配置内建；
                 注入时决策轮执行器与 Agent 共用同一实例（测试替 LLM/规划器
@@ -322,7 +322,7 @@ class StreamerAgent(
             reply_provider: 可选 ``ReplyToolProvider`` 替身（reply 工具提供者）。
                 ``None`` 时启动期照常构造；注入时启动注册复用同一实例不重建。
             session_scope: 可选 ``SessionScope`` 替身（场次作用域）。``None`` 时
-                按内建依赖装配；注入时账本/时间线等以替身自带为准。
+                按内建依赖装配；注入时时间线/记忆表等以替身自带为准。
             mouth: 可选 ``Mouth`` 替身（即时反应）。``None`` 且配置关闭时不构造；
                 注入时忽略配置直接使用替身。
             memory_cues: 可选 ``MemoryCueProvider`` 替身（线索推送）。``None`` 时有承诺与对话仓储
@@ -391,7 +391,7 @@ class StreamerAgent(
         self._last_recorded_handover_summary: str = ""
         # 任务记录表引用：委派渲染的机器状态从这里查询（None 时 planner 降级只看交付语）
         self._task_ledger = task_ledger
-        # 记账器（可选）：注入时接管下播清理时序（见 _finish_stream_end）
+        # 记录器（可选）：注入时接管下播清理时序（见 _finish_stream_end）
         self._stream_ledger = stream_ledger
         # 本场游戏活动：游戏名 → 最后一次事件时刻，以及本场出现过事件的游戏。
         # 游戏承诺线索只认"正在玩"（见 _playing_games），下播整理取"本场玩过"（见 _session_game_names）
@@ -422,11 +422,11 @@ class StreamerAgent(
             if viewer_repo is not None and chat_repo is not None
             else None
         )
-        # 账本两仓储（承诺 + 场次档案）：下播整理写入，记忆摘要/记忆线索/回忆工具读取
+        # 记忆两仓储（承诺表 + 场次档案）：下播整理写入，记忆摘要/记忆线索/回忆工具读取
         self._commitments_repo = commitments_repo
         self._archive_repo = archive_repo
         self._game_player_repo = game_player_repo
-        # 场内记忆更正仓储：从已有 SQLite 账本仓储同库派生，供场内更正工具、运营常驻提醒与记忆摘要渲染共用
+        # 场内记忆更正仓储：从已有 SQLite 记忆仓储同库派生，供场内更正工具、运营常驻提醒与记忆摘要渲染共用
         _correction_cm = (
             archive_repo.connection_manager
             if isinstance(archive_repo, BaseRepo)
@@ -469,7 +469,7 @@ class StreamerAgent(
         # 强制触发判定就是一次集合归属判定（消息类型 ∈ 强制名单），直接持有
         # 名单内联判定，不再为它单设类
         self._force_message_types = frozenset(config.force.force_message_types)
-        # 房间态势（纯规则滑动窗口）与本场口头流水（区分即时反应与决策出口，出声前对账与事实快照共用）
+        # 房间态势（纯规则滑动窗口）与本场口头流水（区分即时反应与决策出口，出声前核对与事实快照共用）
         self._room_state = room_state or RoomState()
         self._spoken_log = SpokenLog()
 
@@ -554,9 +554,9 @@ class StreamerAgent(
                 social_facts_provider=self._load_social_facts if social_fact_repo is not None else None,
                 # 同一批的场次定位：行尾标"隔几场记的"，压住把旧场事实当现时对话叙述的虚构
                 social_facts_session_provider=self._social_facts_session if social_fact_repo is not None else None,
-                # 开播【上次收尾】：头两窗或第一件委派受理前从确定性账面拼装上一场收工实况
+                # 开播【上次收尾】：头两窗或第一件委派受理前从确定性记录拼装上一场收工实况
                 opening_wrapup_provider=self._consume_opening_wrapup if sessions_repo is not None else None,
-                # 即时反应与决策双向对账：回复器可见实时口头流水，出声前核对本轮即时反应说的话并在矛盾时补最新现场
+                # 即时反应与决策双向核对：回复器可见实时口头流水，出声前核对本轮即时反应说的话并在矛盾时补最新现场
                 recent_speeches_provider=self._spoken_log.recent_texts,
                 mouth_reconciler=self._reconcile_with_mouth,
                 fresh_context_since=self._fresh_context_since_open,
@@ -666,8 +666,8 @@ class StreamerAgent(
             # 总线都没装：注册不发事件也没有面板意义，登记口为 None
             task_registry = get_task_registry()
 
-        # 下播整理：每场正式直播结束后把承诺与场次档案写进账本（账本唯一写入入口）。
-        # 四个仓储或模型任一缺失就整体关闭，账本保持为空
+        # 下播整理：每场正式直播结束后把承诺与场次档案写进记忆表（记忆表唯一写入入口）。
+        # 四个仓储或模型任一缺失就整体关闭，记忆表保持为空
         self._settler: Optional[SessionSettler] = None
         if (
             commitments_repo is not None
@@ -850,10 +850,10 @@ class StreamerAgent(
             profiles=timeline_profiles,
             summary_profile=SUMMARY_PROFILE,
         )
-        # 场次作用域：这一场记得什么（游戏账本、私聊行、未落库轮、时间线 notes、
-        # 本回合批次、上场回顾快照）与决策回合开窗的单一承载。入账动词经 scope.ledger
-        # 直打账本接口；出账/清场/读历史/补记走 scope 自己的动词（见 session_scope.py）。
-        # 测试可注入替身（替身自带账本/时间线时以替身为准）
+        # 场次作用域：这一场记得什么（游戏事件时间线、私聊行、未落库轮、时间线 notes、
+        # 本回合批次、上场回顾快照）与决策回合开窗的单一承载。写入动词经 scope.ledger
+        # 直打时间线接口；落时间线/清场/读历史/补记走 scope 自己的动词（见 session_scope.py）。
+        # 测试可注入替身（替身自带时间线时以替身为准）
         self._scope = session_scope or SessionScope(
             ledger=GameLedger(),
             timeline=self._timeline,

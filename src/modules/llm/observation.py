@@ -1,11 +1,11 @@
-"""LLM 观测层 - 一次调用的出账单一入口与费用计算
+"""LLM 观测层 - 一次调用的写入单一入口与费用计算
 
 单一费用口径：按 ``model.toml`` ``[[llm_models]]`` 的定价字段
 （price_in / price_out，每百万 token）把一次调用的 token 消耗折算为费用。
 引擎装配期从同一来源构建价格表，经 ``calculate_cost`` 取价。
 
 本模块是 ``llm_usage`` 与 ``llm_requests`` 两表在 llm 模块内的**唯一写入者**：
-- ``record_call_outcome``：一次调用（成功或失败）的出账单一入口——内部完成
+- ``record_call_outcome``：一次调用（成功或失败）的写入单一入口——内部完成
   费用计算、列表摘要提取、两表同事务写入；失败行（success=False）与无
   usage 的成功行只写请求明细，走同一入口
 - ``record_call``：两表同事务写入的低层面（存储层迁移测试直接消费）
@@ -116,7 +116,7 @@ def calculate_cost(
     仅当价格表条目声明分段口径（``cache != "none"``）且 ``cache_price_in > 0``
     时启用——显式双条件防呆，缺一即整单退回全价，不会静默半生效。
     分段模式下端点未上报缓存字段时未命中按 prompt − hit 反推兜底
-    （退化为全价，不会按 0 记账）；OpenAI 风格单字段上报由 Client 层
+    （退化为全价，不会按 0 计入）；OpenAI 风格单字段上报由 Client 层
     反推 miss 后传 ``cache_miss_tokens``，DeepSeek 双字段直取两个值；
     调用方负责从 usage dict 取值传入。
 
@@ -209,14 +209,14 @@ async def record_call_outcome(
     usage: Optional[Dict[str, Any]] = None,
     live_session_id: Optional[int] = None,
 ) -> None:
-    """一次调用（成功或失败）的出账单一入口，``llm_requests`` 一调用一行。
+    """一次调用（成功或失败）的写入单一入口，``llm_requests`` 一调用一行。
 
     内部完成：费用计算（``calculate_cost`` 统一口径，成功与失败同价）、
     列表预览摘要与图像计数提取、落库。成功且带 usage 时聚合账
     （``llm_usage``）与请求明细在单个 SQLite 事务内原子写入；失败行
     （success=False）与未上报 usage 的成功调用只写请求明细——``llm_usage``
     只记产生 token 消耗的成功调用。任何异常向调用方传播，由调用方按
-    "记账旁路"语义吸收（告警、不阻断调用链）。
+    "记录旁路"语义吸收（告警、不阻断调用链）。
 
     Args:
         repo: 存储仓储

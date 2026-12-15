@@ -1,5 +1,5 @@
 """主播 Agent 游戏事件簇：game.* / game.body.* / game.chat.* / game.self.chatted 四条采集线入
-待入账队列、即时反应与待定夺信号联动、游戏那边此刻读数、出声前核对与口头流水记账。
+待写队列、即时反应与待定夺信号联动、游戏那边此刻读数、出声前核对与口头流水记录。
 """
 
 from __future__ import annotations
@@ -73,7 +73,7 @@ def self_mention_word(payload: GameChatPayload) -> str:
 def _game_chat_line(payload: GameChatPayload) -> str:
     """游戏里别人说的一句话写成给决策看的一行：发言人 + 标注 + 原话 + 截断/刷屏说明。
 
-    实时入账与续播重放共用这一份写法，私聊、归属说明（如"没有发言人凭据"）等标注两边逐字一致。
+    实时写入与续播重放共用这一份写法，私聊、归属说明（如"没有发言人凭据"）等标注两边逐字一致。
     """
     speaker = "系统消息" if payload.kind == "system" else f"玩家 {payload.sender or '（名字未知）'}"
     if payload.private:
@@ -94,7 +94,7 @@ def _game_chat_line(payload: GameChatPayload) -> str:
 
 
 class StreamerGameEventsMixin:
-    """游戏事件：采集线入账、即时反应联动与游戏读数。"""
+    """游戏事件：采集线写入、即时反应联动与游戏读数。"""
 
     async def _on_game_event(
         self,
@@ -102,7 +102,7 @@ class StreamerGameEventsMixin:
         payload: GamePayload,
         source: str,
     ) -> None:
-        """game.* 事件回调：事件行入待入账队列，下个决策回合边界批量追加进时间线。
+        """game.* 事件回调：事件行入待写队列，下个决策回合边界批量追加进时间线。
 
         行标签带事件类型（``游戏·<game>·<类型>``），规划器据此区分"剧情推进"
         （milestone）与"需要定夺"（report）；message 本体经术语脱敏（任务号/观测
@@ -152,7 +152,7 @@ class StreamerGameEventsMixin:
 
     @property
     def _game_ledger(self) -> GameLedger:
-        """游戏账本入账面（game.* 回调写入口；持有者见 ``SessionScope.ledger``）。"""
+        """游戏时间线写入面（game.* 回调写入口；持有者见 ``SessionScope.ledger``）。"""
         return self._scope.ledger
 
     def on_task_notification(self, payload: TaskChangedPayload) -> None:
@@ -160,11 +160,11 @@ class StreamerGameEventsMixin:
 
         数据面修复（场 65 实证）：基类默认只记日志，停滞告警进不了决策上下文，
         告警发了主播也做不出决断（全场 11 次告警零反应）。这里把 alert 类告警
-        （``payload.alert=True``）记进游戏账本当决策回合必读材料（委派原话、已停
+        （``payload.alert=True``）记进游戏时间线当决策回合必读材料（委派原话、已停
         多久、第几次告警，形态同遭遇 / 递话类注入）并置位待定夺信号唤醒决策；
         同一委派按决断兜底计数，排队 / 停着等定夺的第 N 次告警仍无决断时自动
         撤单并补一条场记事实（"这件事我喊停了"），主播下一窗顺带交代。非告警
-        的变化只喂给决断兜底对账（终态出册、真变化重置计数）。
+        的变化只喂给决断兜底核对（终态出册、真变化重置计数）。
         """
         if not getattr(payload, "alert", False):
             self._stall_watch.note_change(payload)
@@ -184,8 +184,8 @@ class StreamerGameEventsMixin:
                     "待会儿跟观众交代一下这件事",
                     now_ms(),
                 )
-        except Exception as exc:  # noqa: BLE001 - 入账失败不阻断撤单兜底
-            self._logger.warning(f"停滞告警材料入账失败（task_id={payload.task_id}）: {exc}", exc=exc)
+        except Exception as exc:  # noqa: BLE001 - 写入失败不阻断撤单兜底
+            self._logger.warning(f"停滞告警材料写入失败（task_id={payload.task_id}）: {exc}", exc=exc)
         # 游戏自主主控态下由前线游戏侧自主调度，不再通过停滞告警置位 game_pending 唤醒主播 Planner
         if not self._is_game_lead_active():
             self._proactive_signals.set_game()
@@ -212,7 +212,7 @@ class StreamerGameEventsMixin:
                     invoking_agent="streamer",
                 )
             )
-        except Exception as exc:  # noqa: BLE001 - 撤单失败只记日志，账面等下一轮告警重判
+        except Exception as exc:  # noqa: BLE001 - 撤单失败只记日志，记录等下一轮告警重判
             self._logger.warning(f"停滞决断兜底自动撤单失败（task_id={task_id}）: {exc}", exc=exc)
             return
         if result.success:
@@ -237,7 +237,7 @@ class StreamerGameEventsMixin:
         payload: BodyEventPayload,
         source: str,
     ) -> None:
-        """``game.body.*`` 回调：AI 玩家身体侧事件入待入账队列（标签 ``遭遇·<game>·<种类>``）。
+        """``game.body.*`` 回调：AI 玩家身体侧事件入待写队列（标签 ``遭遇·<game>·<种类>``）。
 
         与游戏进展（``game.*``）同走追加式历史，行标签区分两条线；同一件事两条线
         都报（任务中遭遇攻击）时，由提示词规定只讲一次、以带任务上下文的那条为准。
@@ -341,7 +341,7 @@ class StreamerGameEventsMixin:
         payload: GameChatPayload,
         source: str,
     ) -> None:
-        """``game.chat.*`` 回调：游戏里别人说的话入待入账队列；主播主控态下玩家搭话促发一轮决策。
+        """``game.chat.*`` 回调：游戏里别人说的话入待写队列；主播主控态下玩家搭话促发一轮决策。
 
         玩家聊天是有人在跟游戏里的我说话：主播主控态下置位待决策信号及时接住；
         游戏自主主控态下由游戏侧直接主导游戏公屏交流，主播侧仅记录近况供回答观众知情，
@@ -389,7 +389,7 @@ class StreamerGameEventsMixin:
             self._logger.warning(f"收集游戏聊天失败: {exc}", exc=True)
 
     async def _on_self_chatted(self, event_name: str, payload: GameSelfChattedPayload, source: str) -> None:
-        """``game.self.chatted`` 回调：她在游戏公屏说出去的一句入待入账队列，下个决策回合进时间线。
+        """``game.self.chatted`` 回调：她在游戏公屏说出去的一句入待写队列，下个决策回合进时间线。
 
         游戏那一面会自己找玩家搭话（第 58 场问人要蒲公英），不记下来的话玩家回一句"找到了"，
         她在直播里接不上。这是她自己的话：不促发决策、不交回复器当别人刚说的话。
@@ -421,10 +421,10 @@ class StreamerGameEventsMixin:
         )
 
     def _latest_game_step(self, agent: str) -> Tuple[str, int]:
-        """这个游戏 Agent 此刻在做的那一步：任务账本里它自己发起、还在跑的最近一步的目的与开始时刻。
+        """这个游戏 Agent 此刻在做的那一步：委派记录里它自己发起、还在跑的最近一步的目的与开始时刻。
 
         只认它自己发起、自己驱动的那几步（provider 型）；它接下的委派不是"一步"。目的取执行侧快照里约定的
-        ``purpose``（这一步要干什么），没写目的的那一步不报。没接任务账本或没有在跑的一步时为 ("", 0)。
+        ``purpose``（这一步要干什么），没写目的的那一步不报。没接委派记录或没有在跑的一步时为 ("", 0)。
         """
         if self._task_ledger is None:
             return "", 0
@@ -435,7 +435,7 @@ class StreamerGameEventsMixin:
                 continue
             if record.status not in IN_PROGRESS_TASK_STATES:
                 continue
-            # 同一毫秒登记的几步取后登记的那一步（账本按登记先后列）
+            # 同一毫秒登记的几步取后登记的那一步（记录按登记先后列）
             if latest is None or record.created_at_ms >= latest.created_at_ms:
                 latest = record
         if latest is None:
@@ -443,11 +443,11 @@ class StreamerGameEventsMixin:
         return str((latest.snapshot or {}).get("purpose") or "").strip(), latest.created_at_ms
 
     def _latest_game_judgement(self, agent: str) -> Tuple[str, int]:
-        """这个游戏 Agent 最近说的一句判断与时刻：任务账本里它名下在跑的委派快照的旁注，取最新的一句。
+        """这个游戏 Agent 最近说的一句判断与时刻：委派记录里它名下在跑的委派快照的旁注，取最新的一句。
 
         这是游戏那一面自己的推理（"门在左边，先拆一格墙出去"），可能看错，所以只进【游戏那边此刻】并标明
         不一定对；不进对话时间线、不促发决策。每回合决策前读一次，不订阅它的回复事件——Agent 只听输入与
-        基础设施事件。没接任务账本或没有时为 ("", 0)。
+        基础设施事件。没接委派记录或没有时为 ("", 0)。
         """
         if self._task_ledger is None:
             return "", 0
@@ -527,7 +527,7 @@ class StreamerGameEventsMixin:
         )
 
     async def _fresh_context_since_open(self, since_ms: int) -> Dict[str, Any]:
-        """决策台词因与即时反应或新现场矛盾退回重想时，附上本回合开窗后即时反应说的话、待入账新事件与最新一句话现场。"""
+        """决策台词因与即时反应或新现场矛盾退回重想时，附上本回合开窗后即时反应说的话、待写新事件与最新一句话现场。"""
         ctx: Dict[str, Any] = {
             "mouth_just_said": [entry.text for entry in self._spoken_log.mouth_since(since_ms)],
             "latest_game_events": self._game_ledger.pending_lines()[-8:],
@@ -538,7 +538,7 @@ class StreamerGameEventsMixin:
         return ctx
 
     def _on_mouth_superseded(self) -> None:
-        """出声前因现场已变撤回过时台词后：主播主控态且账本已有新游戏事件待出账时唤醒下一轮评估。"""
+        """出声前因现场已变撤回过时台词后：主播主控态且时间线已有新游戏事件待落时唤醒下一轮评估。"""
         # 游戏自主主控态下现场事件由前线游戏侧消化，不因主播侧撤回过时台词而置位 game_pending 唤醒 Planner
         if self._is_game_lead_active():
             return

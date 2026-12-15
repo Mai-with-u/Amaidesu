@@ -261,7 +261,7 @@ async def test_generate_audio_dispatches_with_voice_and_format() -> None:
     backend.generate_audio = AsyncMock(return_value=audio)
     manager = await _setup(_config({"omni": "qwen3-omni"}, {"tts": ["omni"], "summary": ["omni"]}), backend)
 
-    # 缺省走 tts 档位；音频字段经记账往返无损
+    # 缺省走 tts 档位；音频字段经记录往返无损
     result = await manager.generate_audio("你好", voice="Chelsie")
     assert (result.audio_base64, result.audio_format, result.content) == ("QUJD", "wav", "你好")
     kwargs = backend.generate_audio.await_args.kwargs

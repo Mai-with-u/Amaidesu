@@ -23,12 +23,12 @@
 
 ## 中断残留场次：待决，不自动收口
 
-进程未正常退出（崩溃 / kill / 断电）会在库里留下未结账的"进行中"场次行。
+进程未正常退出（崩溃 / kill / 断电）会在库里留下未结算的"进行中"场次行。
 启动期把它们标为**待决残留**（``pending_residual_pks``），不补结束时间也不
 广播事件——收口还是续播交用户拍板（WebUI 弹窗），无人拍板就一直保持待决：
 
 - **续播**（``resume_session``）：把该行接回为本进程的进行中场次（纯内存
-  操作，行本来就是未结账态），广播 ``live.started(resumed=True)``——归属
+  操作，行本来就是未结算态），广播 ``live.started(resumed=True)``——归属
   解析、落库、主播对话历史全部接上，同一场直播不被切断；
 - **收尾**（``discard_residual``）：沿用收口语义补结束时间为最后活动时刻，
   不广播事件（主播本进程从未在播这一场，不触发道别与收播整理）；
@@ -36,7 +36,7 @@
   "不续播"的票，残留行不该一直挂着。
 
 数据库零新增结构：待决态 = ``ended_at_ms IS NULL`` 的行 + 本进程内存中
-``_active_pk`` 尚未认领它，检测用现成的未结账查询。
+``_active_pk`` 尚未认领它，检测用现成的未结算查询。
 
 ## 场后发言归到最近一场已结束的场次
 
@@ -57,7 +57,7 @@
 
 每场开启时必须声明类型：正式（面向真实观众）或彩排（模拟、回放、调试）。
 类型随 ``live.started`` / ``live.ended`` 广播，订阅方据此分流——主播记忆
-只读同类场次的回顾，对外同步只认正式场。进行中的场次不改类型；已结账的
+只读同类场次的回顾，对外同步只认正式场。进行中的场次不改类型；已结算的
 场次可经 ``set_session_kind`` 更正（存量回填判错时人手改）。
 
 跨场次记忆由主播 Agent 的场次档案 / 观众画像承载（收播时整理），本模块不参与启动期补写。
@@ -111,7 +111,7 @@ class LiveSessionManager:
     不变量：
     - 至多一个显式进行中场次（开启新场次前自动结束旧场次）；
     - 场次类型开场时声明，进行中不改；
-    - 空显式场次在结账时整行丢弃；
+    - 空显式场次在结算时整行丢弃；
     - 无显式场次期间 ``resolve_pk()`` 返回 ``None``，不创建任何兜底行；
     - ``resolve_attribution_pk()`` 在没有进行中场次时回退最近一场已结束的
       场次（整行丢弃的空场次不在其列），一场都没有才返回 ``None``；
@@ -150,7 +150,7 @@ class LiveSessionManager:
             attribution_blocked_provider if attribution_blocked_provider is not None else (lambda: False)
         )
         self._lock = asyncio.Lock()
-        # 待决残留：上次进程未正常退出留下的未结账场次，等用户拍板续播或收尾。
+        # 待决残留：上次进程未正常退出留下的未结算场次，等用户拍板续播或收尾。
         # 生命周期：start() 检测填入 → resume_session/discard_residual/open_session
         # （自动收尾）逐个移出；行被 delete_session 删除时同步移除
         self._pending_residual_pks: List[int] = []
@@ -323,13 +323,13 @@ class LiveSessionManager:
 
     @property
     def pending_residual_pks(self) -> List[int]:
-        """待决残留场次主键（上次进程未正常退出留下的未结账场次），等用户拍板。"""
+        """待决残留场次主键（上次进程未正常退出留下的未结算场次），等用户拍板。"""
         return list(self._pending_residual_pks)
 
     async def resume_session(self, live_session_id: int, *, emit_event: bool = True) -> bool:
         """续播待决残留场次：接回为本进程的进行中场次，默认立即广播 ``live.started(resumed=True)``。
 
-        场次行本就是未结账态，接回是纯内存操作（``_active_pk`` 认领）——归属
+        场次行本就是未结算态，接回是纯内存操作（``_active_pk`` 认领）——归属
         解析、落库、主播对话历史全部接上，同一场直播不被切断。已有进行中场次
         时拒绝（不变量：至多一个显式进行中场次）；不是待决残留时返回 False。
 
@@ -443,9 +443,9 @@ class LiveSessionManager:
         告诉订阅方别再往这一场写东西。事件是后台派发，订阅方（如主播道别要等模型
         好几秒）处理时行多半已删；不带这个标记，道别句会被盖上已删场次的编号写成孤儿行。
 
-        幂等：目标行不存在或已结账（``ended_at_ms`` 非空）时只复位内存态
+        幂等：目标行不存在或已结算（``ended_at_ms`` 非空）时只复位内存态
         并返回 False，不重复结算、不重复广播 ``live.ended``、不误删行——
-        进程退出收尾链（``run_shutdown`` 常规结账 + 退出兜底）会对本方法
+        进程退出收尾链（``run_shutdown`` 常规结算 + 退出兜底）会对本方法
         发起多次调用，重复路径不得产生二次副作用。
         """
         assert self._active_pk is not None
@@ -461,9 +461,9 @@ class LiveSessionManager:
         started_at = int(row.started_at_ms)
         if ended_at_ms < started_at:
             # 结束早于开播（时钟回拨或开播时刻脏数据）：直写会撞库表 CHECK 约束
-            # 使整笔结账失败，钳到开播时刻封账（时长记 0）并留告警供核对
+            # 使整笔结算失败，钳到开播时刻结算（时长记 0）并留告警供核对
             logger.warning(
-                f"场次 {pk} 的结束时刻早于开播时刻（{ended_at_ms} < {started_at}，时钟回拨或脏数据），以开播时刻封账"
+                f"场次 {pk} 的结束时刻早于开播时刻（{ended_at_ms} < {started_at}，时钟回拨或脏数据），以开播时刻结算"
             )
             ended_at_ms = started_at
         await self._sessions.close_live_session(live_session_id=pk, ended_at_ms=ended_at_ms)
@@ -509,7 +509,7 @@ class LiveSessionManager:
         return True
 
     def _reset_active(self) -> None:
-        """清空进行中场次的内存态（结账、收口与幂等重入路径共用）。"""
+        """清空进行中场次的内存态（结算、收口与幂等重入路径共用）。"""
         self._active_pk = None
         self._active_source = ""
         self._active_kind = None
@@ -569,14 +569,14 @@ class LiveSessionManager:
     # -------------------- 类型更正 --------------------
 
     async def set_session_kind(self, live_session_id: int, kind: SessionKind) -> KindCorrectionOutcome:
-        """更正已结账场次的类型；账本联动与改类型在同一个事务里。
+        """更正已结算场次的类型；记忆表联动与改类型在同一个事务里。
 
-        返回三种结果之一：``"changed"``（类型已改，账本联动已执行）、
+        返回三种结果之一：``"changed"``（类型已改，记忆表联动已执行）、
         ``"unchanged"``（类型本来就是目标值，什么都没做）、``"blocked"``
         （进行中或不存在的场次，不能改）。
         进行中的场次不改：开播时主播已按类型读了对应的上场回顾、对外同步
         也已按类型决定推不推，中途改类型会让这一场前后两半分到两条记忆线。
-        改成彩排时删掉本场档案与承诺、清空整理进度，免得彩排时说的话进了正式的账；
+        改成彩排时删掉本场档案与承诺、清空整理进度，免得彩排时说的话进了正式的记忆表；
         改成正式场时，把迁移期标成「已整理」其实从没整理过的场次放回待整理队列。
         """
         if live_session_id == self._active_pk:
@@ -592,7 +592,7 @@ class LiveSessionManager:
         logger.info(f"场次类型已更正: id={live_session_id} kind={kind}")
         if kind == SESSION_KIND_REHEARSAL and (result["ledger_removed"] or result["reopened"]):
             logger.info(
-                f"场次 {live_session_id} 改为彩排，已清掉账本痕迹 {result['ledger_removed']} 条、"
+                f"场次 {live_session_id} 改为彩排，已清掉记忆表痕迹 {result['ledger_removed']} 条、"
                 f"放回未了结 {result['reopened']} 条"
             )
         if result["requeued"]:
@@ -645,7 +645,7 @@ class LiveSessionManager:
         if self._last_ended_loaded:
             return self._last_ended_pk
         async with self._attribution_lock:
-            # 装载期间可能有场次刚好结账或被删——锁内复查避免用旧结果覆盖新值
+            # 装载期间可能有场次刚好结算或被删——锁内复查避免用旧结果覆盖新值
             if self._last_ended_loaded:
                 return self._last_ended_pk
             live_session_id = await self._sessions.get_last_ended_live_session_id()
@@ -654,7 +654,7 @@ class LiveSessionManager:
             return live_session_id
 
     async def _remember_last_ended(self, live_session_id: int) -> None:
-        """记住刚结账且行留存的场次：其后到下一场开播之前的发言归它。"""
+        """记住刚结算且行留存的场次：其后到下一场开播之前的发言归它。"""
         async with self._attribution_lock:
             self._last_ended_pk = live_session_id
             self._last_ended_loaded = True

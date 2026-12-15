@@ -36,8 +36,8 @@ PLACE_EVENT_TYPES = tuple(f"{PLACE_EVENT_PREFIX}{kind}" for kind in ("remembered
 # 读游戏进展、按类型计数时排除地点动静的条件（类型名是代码内常量，不来自外部输入）
 _NOT_PLACE_EVENT = "event_type NOT IN (" + ", ".join(f"'{event_type}'" for event_type in PLACE_EVENT_TYPES) + ")"
 
-# 委派账落库时的类型前缀：delegation_accepted（受理）/ delegation_<终态>（succeeded、undelivered、
-# cancelled 等任务账本终态）/ delegation_interrupted（重启前没了结、续播时认领成被打断）
+# 委派记录落库时的类型前缀：delegation_accepted（受理）/ delegation_<终态>（succeeded、undelivered、
+# cancelled 等委派终态）/ delegation_interrupted（重启前没了结、续播时认领成被打断）
 DELEGATION_EVENT_PREFIX = "delegation_"
 DELEGATION_ACCEPTED = f"{DELEGATION_EVENT_PREFIX}accepted"
 DELEGATION_QUEUED = f"{DELEGATION_EVENT_PREFIX}queued"
@@ -391,7 +391,7 @@ class EventRepo(BaseRepo):
     ) -> List[DelegationRecord]:
         """进程启动时收尾：``accepted_before_ms`` 之前受理、到现在还没有终态的委派，各记一条被打断的终态。
 
-        任务账本只在内存里，进程一重启就空了，游戏那边也不会接着做原来的活：库里还挂着受理的委派
+        委派记录只在内存里，进程一重启就空了，游戏那边也不会接着做原来的活：库里还挂着受理的委派
         只可能是上一个进程留下的。不论这一场随后续播、直接开新场还是手动收尾残留场，它们都不会
         再有终态；不在这里了结，下播整理会一直当它还在做。被打断的那一行记在它受理的那一场里，
         返回记好之后的样子。查与写在同一个事务里，重复收尾不会重复记。

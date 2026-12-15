@@ -860,7 +860,7 @@ async def test_live_ended_event_clears_session_masks(event_bus: EventBus, store:
 async def test_live_ended_keeps_masks_when_streamer_agent_takes_over_cleanup(
     event_bus: EventBus, store: SQLiteDatabase, tmp_path
 ) -> None:
-    """主播 Agent 运行时接管（set_cleanup_on_live_ended(False)）：live.ended 只记账，不提前清遮名。"""
+    """主播 Agent 运行时接管（set_cleanup_on_live_ended(False)）：live.ended 只记录，不提前清遮名。"""
     privacy = PrivacyService(store.manager, db_path=store.db_path, key_path=tmp_path / "secrets" / "forget.key")
     ledger = StorageLedger(
         event_bus=event_bus,

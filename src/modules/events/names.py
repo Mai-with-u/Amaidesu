@@ -54,7 +54,7 @@ class CoreEvents:
     # ========== v2 语义域事件（room.state.* 直播间状态快照） ==========
     # 状态子层首个成员：房间统计类状态推送（非行为流——无发送者、无内容，
     # 值即当前状态）。发布者：B 站采集器（WATCHED_CHANGE 累计观看人次，
-    # 变化即推）；订阅者：主播侧 RoomState（更新快照供后台记账写 live_sessions）。
+    # 变化即推）；订阅者：主播侧 RoomState（更新快照供后台记录写 live_sessions）。
     # open-live 协议无"当前在线人数"推送，累计口径是与协议唯一对得上的真值。
     ROOM_STATE_WATCHED_COUNT = "room.state.watched_count"
 
@@ -160,7 +160,7 @@ class CoreEvents:
     TTS_UTTERANCE_DROPPED = "tts.utterance.dropped"
     # 播放音频里检出一句发声后的静音间隙（≥200ms，播放路径边播边检测）：
     # 字幕 follower 据此把上屏文本切到下一段。segment_index 是本次发声内
-    # 第几个间隙（从 1 起计），只作对账辅助——消费方按"收到即切下一段"行事。
+    # 第几个间隙（从 1 起计），只作核对辅助——消费方按"收到即切下一段"行事。
     TTS_UTTERANCE_SENTENCE_BOUNDARY = "tts.utterance.sentence_boundary"
     # 首个音频块写进声卡（真正出声）的时刻，由播放路径分接在首次递入时发布。
     # 流式引擎的 started 在合成前发布，从 started 到真正出声隔着整段合成首块
@@ -170,7 +170,7 @@ class CoreEvents:
 
     # ========== v2 语义域事件（streamer 主播发言业务事实） ==========
     # 主播 Agent 已生成一条发言的业务事实：与 TTS 启用与否正交，下游消费者
-    # （Simulator 节奏唤醒、存储记账落库、字幕器、未来回放）拿到
+    # （Simulator 节奏唤醒、存储记录落库、字幕器、未来回放）拿到
     # 同一份业务信号，不依赖声卡/TTS 引擎是否存在。
     # utterance_id 与 tts.utterance.* 共用同一关联键（编排层生成，全链路串联）。
     STREAMER_SPEECH = "streamer.speech"
@@ -182,7 +182,7 @@ class CoreEvents:
     # 上一进程窗口的递话补进提醒队列，重启不再吞掉运营留言。
     STREAMER_PROMPT_RECEIVED = "streamer.prompt_received"
     # 递话送进决策回合即发一条（决策执行器开窗取空提醒队列的那一刻，载荷是这一窗取走的
-    # 全部递话原文）。续播重放按"收到 − 已送达"对账，只补重启时还没送出去的那几条。
+    # 全部递话原文）。续播重放按"收到 − 已送达"核对，只补重启时还没送出去的那几条。
     STREAMER_PROMPT_DELIVERED = "streamer.prompt_delivered"
 
     # ========== v2 语义域事件（streamer 观众话题摘要更新） ==========
@@ -262,7 +262,7 @@ class CoreEvents:
 
     # ========== v2 语义域事件（agent 控制面事实） ==========
     # 递话受理即发一条（运营 REST 与跨 Agent 原语两条调用面同点收口）：
-    # 只读观察者据此渲染递话行与最近递话。递话不进任务账本（记账分家），
+    # 只读观察者据此渲染递话行与最近递话。递话不进委派记录（记录分家），
     # 本事件只做观测，不承载唤醒语义。
     AGENT_PROMPTED = "agent.prompted"
     # 命令驱动型 Agent 每步推理产生响应正文即发一条（中间工具调用步骤；
@@ -281,7 +281,7 @@ class CoreEvents:
     AGENT_LEAD_COMMENTARY = "agent.lead.commentary"
     # 非强杀建议转达事实：一条建议经 LeadCoordinator 转达并得到受理结果时发一条
     # （含拒收）。发起方可为游戏 Agent 或运营（REST 建议通道），供直播控制台观测
-    # 建议内容与受理结果；建议不打断在跑目标、不建委派账本，只做观测。
+    # 建议内容与受理结果；建议不打断在跑目标、不建委派记录，只做观测。
     AGENT_LEAD_SUGGESTION = "agent.lead.suggestion"
 
     @classmethod

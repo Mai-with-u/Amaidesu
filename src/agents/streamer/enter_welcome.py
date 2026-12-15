@@ -290,7 +290,7 @@ class StreamerEnterWelcomeMixin:
     ) -> None:
         """``room.state.watched_count`` 回调：更新 RoomState 累计观看快照。
 
-        仅记账数据源（background 轻循环经 get_snapshot 写 live_sessions），
+        仅记录数据源（background 轻循环经 get_snapshot 写 live_sessions），
         与决策链无关。
         """
         del event_name, source
@@ -592,9 +592,9 @@ class StreamerEnterWelcomeMixin:
         """拼装进房欢迎的当前游戏活动精简事实（无有效近期活动返回空串）。
 
         读取优先级：
-        1. 实时 ``glance`` 现场（当前维度/位置/手上目标）结合任务账本在跑步骤（``_latest_game_step``）；
+        1. 实时 ``glance`` 现场（当前维度/位置/手上目标）结合委派记录在跑步骤（``_latest_game_step``）；
            实时 ``glance`` 可用时绝不回退读历史解说摘要，避免播报过时计划；
-        2. 无实时 ``glance`` 时优先读当前主控或活跃游戏在任务账本里正在运行的最新一步目的；
+        2. 无实时 ``glance`` 时优先读当前主控或活跃游戏在委派记录里正在运行的最新一步目的；
         3. 其次仅在 45 秒保鲜窗内回退读最新游戏实况解说/里程碑摘要（维度切换或死亡会立即清空旧摘要）；
         4. 兜底读手头仍在进行中的委派原话。
         """

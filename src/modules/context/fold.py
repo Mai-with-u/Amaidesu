@@ -417,7 +417,7 @@ class ContextFolds:
         *,
         preserved_lines: Sequence[str] = (),
     ) -> Dict[str, Any]:
-        """拼装折叠替身消息：统一用于入账前的折后 token 预估与正式落块，保证两侧计量口径一致。"""
+        """拼装折叠替身消息：统一用于写入前的折后 token 预估与正式落块，保证两侧计量口径一致。"""
         span = start if start == end else f"{start}–{end}"
         body = f"[已折叠 {block_id} · {span} · 原文约 {before} token，{self._recall_hint}]\n{summary}"
         if preserved_lines:

@@ -635,7 +635,7 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
         await agent.rundown_control("next", now_ms=clock())
         assert lead_coord.is_game_lead is True
 
-        # 场景 1：游戏主控在任务账本中有正在运行的步骤（含坐标与内部编号）-> 脱敏后写入当前游戏活动事实
+        # 场景 1：游戏主控在委派记录中有正在运行的步骤（含坐标与内部编号）-> 脱敏后写入当前游戏活动事实
         task_ledger.register(
             task_id="step_1",
             provider=game.name,

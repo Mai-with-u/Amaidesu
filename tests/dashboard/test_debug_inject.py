@@ -3,7 +3,7 @@
 覆盖 ``POST /api/v1/debug/inject-message``：
 1. 注入成功 → 发布 room.message.danmaku，payload 恒带 ``simulated=True``
    （手动注入属模拟数据，不得以真实观众身份落库污染统计）
-2. source 承载观众昵称（user.id/user.name 同源），message_id 与响应一致可对账
+2. source 承载观众昵称（user.id/user.name 同源），message_id 与响应一致可核对
 3. event_bus 缺失时优雅降级（success=False，不抛 500）
 """
 
@@ -61,7 +61,7 @@ def test_inject_publishes_simulated_danmaku():
     assert payload.content == "测试弹幕"
     assert payload.user.id == "测试观众"
     assert payload.user.name == "测试观众"
-    # message_id 与响应回传同一 ID（"注入 → 决策 → 回复"可对账）
+    # message_id 与响应回传同一 ID（"注入 → 决策 → 回复"可核对）
     assert payload.message_id == body["message_id"]
     assert source == "dashboard.debug"
 

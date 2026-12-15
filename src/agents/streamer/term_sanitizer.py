@@ -29,7 +29,7 @@ _OBS_REF_PATTERN = re.compile(r"obs_[0-9a-f]{6,}(?:_[0-9a-f]{6,})*")
 _SIMULATED_PREFIX_PATTERN = re.compile(r"\bsimulated:")
 
 # 游戏侧进展备注的抬头（如"游戏目标 550（maicraft:design）done："）：目标编号和能力名是游戏那一面的
-# 记账地址，去掉；结果留着、换成中文——整段删掉的话，没做成、取消了的一步读起来就像做成了
+# 内部标识，去掉；结果留着、换成中文——整段删掉的话，没做成、取消了的一步读起来就像做成了
 _GOAL_HEADER_PATTERN = re.compile(r"游戏目标\s*\d+\s*[（(][^）)]*[）)]\s*(?P<status>[a-z_]+|结束)?\s*[：:]\s*")
 # 跟踪的目标查不到了（多半是换了世界）："游戏目标 12 不在了：原因"
 _GOAL_GONE_PATTERN = re.compile(r"游戏目标\s*\d+\s*不在了\s*[：:]\s*")

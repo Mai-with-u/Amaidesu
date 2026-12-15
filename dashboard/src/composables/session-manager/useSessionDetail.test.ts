@@ -187,7 +187,7 @@ describe('useSessionDetail', () => {
     expect(changedMock).toHaveBeenCalled();
   });
 
-  it('重新整理落在账本 resettle 端点', async () => {
+  it('重新整理落在记忆记录 resettle 端点', async () => {
     mockParams = { sessionId: '7' };
     const composable = mount();
     await vi.waitFor(() => expect(composable.record.value).not.toBeNull());

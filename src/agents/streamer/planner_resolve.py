@@ -1,7 +1,7 @@
 """回复目标解析：reply 调用的点名编号、回应对象与本回合已说台词的解析。
 
 从 planner.py 拆出的回复目标解析簇（ReplyResolver）：use_memory 点名的承诺与
-档案行、"这句在回应谁"的判定、嘴对账退回时的新现场补拉、本回合已说台词合成。
+档案行、"这句在回应谁"的判定、嘴部核对退回时的新现场补拉、本回合已说台词合成。
 Provider 束沿用 PlannerEnv 原对象传入；玩家条目与本回合线索称呼由 Planner 持有，
 经构造器注入只读访问器，方法逻辑与拆分前逐字一致。
 """
@@ -108,7 +108,7 @@ class ReplyResolver:
             data = await self._fresh_context_since(since_ms)
             return dict(data) if isinstance(data, dict) else {}
         except Exception as exc:  # noqa: BLE001 - 补拉新现场失败时不阻断退回本身
-            self.logger.warning(f"拉取对账最新现场失败: {exc}", exc=True)
+            self.logger.warning(f"拉取核对最新现场失败: {exc}", exc=True)
             return {}
 
     async def _resolve_use_memory(self, args: Dict[str, Any], ctx: RoundContext) -> Tuple[str, List[str]]:
@@ -168,7 +168,7 @@ class ReplyResolver:
     def _reply_player_name(self, args: Dict[str, Any], ctx: RoundContext) -> str:
         """这句在回应游戏里的哪位玩家（口径见 :func:`answering_player`）；点名对不上时记一笔日志。"""
         written = str(args.get("to_player") or "").strip()
-        # 本回合新到的加最近几分钟留着的都认：送礼常在上一窗入账、这一窗才谢
+        # 本回合新到的加最近几分钟留着的都认：送礼常在上一窗写入、这一窗才谢
         name = answering_player(
             written, str(args.get("topic_summary") or ""), ctx.player_notes, self._recent_player_notes
         )

@@ -43,7 +43,7 @@ def test_v24_callback_backfills_settled_and_is_idempotent() -> None:
 
 
 def test_v24_leaves_latest_real_live_session_for_settling() -> None:
-    """旧记忆在同一次升级里退役、新账本是空的：最近一场够长的正式场留着待整理，启动补整理从它长出
+    """旧记忆在同一次升级里退役、新记忆表是空的：最近一场够长的正式场留着待整理，启动补整理从它长出
     第一份档案与承诺。更早的正式场、彩排场、开错后马上重开的一两分钟照旧标成已整理。"""
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
@@ -82,7 +82,7 @@ def test_v24_callback_tolerates_missing_live_sessions_table() -> None:
 
 
 def test_schema_expected_tables_include_memory_ledger() -> None:
-    assert SCHEMA_VERSION >= 24  # 账本自 v24 起在位；后续版本只做旧存储清理
+    assert SCHEMA_VERSION >= 24  # 记忆表自 v24 起在位；后续版本只做旧存储清理
     tables = list_expected_tables()
     assert "commitments" in tables
     assert "archive_lines" in tables

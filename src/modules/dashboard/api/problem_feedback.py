@@ -9,7 +9,7 @@
 - POST /problem-feedback/{id}/deliveries 手动重发到开发群
 - GET /problem-feedback/{id}/issue-draft 生成 GitHub issue 草稿（玩家名已替换）
 - POST /problem-feedback/{id}/issue      经本机 gh 命令直接创建 GitHub issue
-- POST /problem-feedback/{id}/issue-url  人开完 issue 后贴回地址落账
+- POST /problem-feedback/{id}/issue-url  人开完 issue 后贴回地址登记
 """
 
 from __future__ import annotations
@@ -296,7 +296,7 @@ async def create_problem_feedback_issue(
 async def record_problem_feedback_issue_url(
     feedback_id: int, request: ProblemFeedbackIssueUrlRequest, push_service: PushServiceDep
 ) -> ProblemFeedbackDeliveryResponse:
-    """人开完 issue 后把地址贴回来落账，返回新写的结果行。"""
+    """人开完 issue 后把地址贴回来登记，返回新写的结果行。"""
     if _ISSUE_URL_PATTERN.fullmatch(request.issue_url) is None:
         raise HTTPException(
             status_code=422,

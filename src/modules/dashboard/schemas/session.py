@@ -64,7 +64,7 @@ class SessionListResponse(BaseModel):
 
 
 class SessionResidualResponse(BaseModel):
-    """待决残留场次响应（上次进程未正常退出留下的未结账场次，等用户续播或收尾）"""
+    """待决残留场次响应（上次进程未正常退出留下的未结算场次，等用户续播或收尾）"""
 
     items: List[SessionItem] = Field(default_factory=list, description="待决残留场次（含行详情供弹窗展示）")
 

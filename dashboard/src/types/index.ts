@@ -601,7 +601,7 @@ export interface TriggerProactiveResponse {
  * WebSocket 消息。
  *
  * `type` 字段是 WS 广播类型，词汇与折叠规则见 `./events`（前端唯一事实源，
- * 与后端 broadcaster 订阅清单对账）：直通事件的 type = 事件名；room.message.*
+ * 与后端 broadcaster 订阅清单核对）：直通事件的 type = 事件名；room.message.*
  * 与 room.state.* 折叠为族类型（成员由载荷字段判别）；通配族的 type 为
  * 具体事件名（如 `tool.result.<name>`）。
  */
@@ -1248,7 +1248,7 @@ export interface SessionSummaryResponse {
 
 /** 待决残留场次响应（GET /api/v1/live-sessions/residual） */
 export interface SessionResidualResponse {
-  /** 上次进程未正常退出留下的未结账场次（含行详情供续播弹窗展示） */
+  /** 上次进程未正常退出留下的未结算场次（含行详情供续播弹窗展示） */
   items: LiveSessionItem[];
 }
 
@@ -1723,7 +1723,7 @@ export interface ForgetListRemoveResponse {
   count: number;
 }
 
-// ===== 记忆账本（/api/v1/memory/commitments|archive|settle） =====
+// ===== 记忆记录（/api/v1/memory/commitments|archive|settle） =====
 
 /** 承诺状态：open 未了结 / closed 已了结 / void 判误记 */
 export type CommitmentStatus = 'open' | 'closed' | 'void';
@@ -1778,7 +1778,7 @@ export interface CommitmentClosePayload {
   close_quote?: string;
 }
 
-/** 账本写操作统一回执（标为了结 / 判误记 / 删除 / 删档案行 / 重新整理共用） */
+/** 承诺记录写操作统一回执（标为了结 / 判误记 / 删除 / 删档案行 / 重新整理共用） */
 export interface LedgerMutationResponse {
   success: boolean;
   detail: string;
@@ -1850,7 +1850,7 @@ export type CandidateKind = 'viewer_defined' | 'claimed_missing' | 'viewer_self'
 /** 观众候选状态：待审 / 已批 / 已驳回 */
 export type CandidateStatus = 'pending' | 'approved' | 'rejected';
 
-/** 账上和"她说欠着的"那件事字面最接近的一条承诺 */
+/** 记录里和"她说欠着的"那件事字面最接近的一条承诺 */
 export interface NearCommitment {
   id: number;
   what: string;
@@ -1877,7 +1877,7 @@ export interface CandidateItem {
   decided_at_ms: number | null;
   archive_line_id: number | null;
   commitment_id: number | null;
-  /** 她说欠着的一类（待审时）：账上未了结、已了结里最接近的至多 3 条 */
+  /** 她说欠着的一类（待审时）：记录里未了结、已了结里最接近的至多 3 条 */
   nearest_commitments?: NearCommitment[];
 }
 

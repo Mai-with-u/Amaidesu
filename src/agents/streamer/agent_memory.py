@@ -400,7 +400,7 @@ class StreamerMemoryMixin:
         """上一场 = 最近一个已整理、有档案行、时长够的同类型场次（与记忆摘要同口径）。
 
         承诺线索的时间词按它给：登记在上一场的写"上一场"，其余写"之前"。没有档案仓储
-        （账本没启用）或读不到时返回 None，承诺线索一律写"之前"。
+        （记忆表没启用）或读不到时返回 None，承诺线索一律写"之前"。
         """
         if self._archive_repo is None:
             return None
@@ -664,8 +664,8 @@ class StreamerMemoryMixin:
                     elif item.verdict in TERMINAL_CORRECTION_VERDICTS:
                         closed_summary_by_id.pop(cid, None)
                         closed_summary_by_id[cid] = cleaned or CORRECTION_VERDICT_LABELS.get(item.verdict, item.verdict)
-            except Exception as exc:  # noqa: BLE001 - 更正读不到不影响基础未了结账本
-                self._logger.warning(f"读本场承诺更正失败（账本暂不附进展与本场结案）: {exc}", exc=exc)
+            except Exception as exc:  # noqa: BLE001 - 更正读不到不影响基础未了结承诺表
+                self._logger.warning(f"读本场承诺更正失败（承诺表暂不附进展与本场结案）: {exc}", exc=exc)
 
         player_id_to_name: Dict[int, str] = {}
         if self._game_player_repo is not None and player_uuids:
@@ -904,17 +904,17 @@ class StreamerMemoryMixin:
             return {}
 
     async def _settle_ledger(self) -> None:
-        """整理待整理的场次，把承诺与场次档案写进账本；没启用时直接返回。
+        """整理待整理的场次，把承诺与场次档案写进记忆表；没启用时直接返回。
 
-        调度器自己挑场次、自己记账（失败原因进整理报告），这里只兜住意外异常：
-        下播回调与启动都不该因为账本整理崩掉。
+        调度器自己挑场次、自己记录（失败原因进整理报告），这里只兜住意外异常：
+        下播回调与启动都不该因为记忆整理崩掉。
         """
         if self._settler is None:
             return
         try:
             await self._settler.settle_pending()
-        except Exception as exc:  # noqa: BLE001 - 账本整理失败不能挡住收播与启动
-            self._logger.warning(f"下播整理账本出错: {exc}", exc=exc)
+        except Exception as exc:  # noqa: BLE001 - 记忆整理失败不能挡住收播与启动
+            self._logger.warning(f"下播整理记忆表出错: {exc}", exc=exc)
             return
         # 补整理写下的档案行与承诺同样马上补进索引
         self._request_index_run()

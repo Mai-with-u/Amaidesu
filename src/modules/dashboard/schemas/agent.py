@@ -107,7 +107,7 @@ class AgentStopResponse(BaseModel):
 
 
 class AgentDelegateRequest(BaseModel):
-    """运营直派任务请求体（自然语言指令，派新活有账本）"""
+    """运营直派任务请求体（自然语言指令，派新活有委派记录）"""
 
     instruction: str
 
@@ -192,7 +192,7 @@ class LeadSwitchRequest(BaseModel):
 class LeadSuggestRequest(BaseModel):
     """建议通道请求体（POST /api/v1/agents/lead/suggest）。
 
-    非强杀转达：建议不打断在跑目标、不建委派账本。``content`` 非空（空串
+    非强杀转达：建议不打断在跑目标、不建委派记录。``content`` 非空（空串
     由 pydantic 校验拒绝，422）；``target`` 缺省时转达给当前主控游戏 Agent。
     """
 

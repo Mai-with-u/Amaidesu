@@ -407,7 +407,7 @@ class PrivacyService:
         id_kind: str = "",
         external_id: str = "",
     ) -> bool:
-        """供规划器线索推送核对：本批某条撤回短语是否刚刚在记账侧完成了有效撤回。"""
+        """供规划器线索推送核对：本批某条撤回短语是否刚刚在记录侧完成了有效撤回。"""
         with self._state_lock:
             if message_id and message_id in self._session_retracted_msg_ids:
                 return True
@@ -415,7 +415,7 @@ class PrivacyService:
                 return True
             return False
 
-    # -------------------- 记账入口判定（判场次之前） --------------------
+    # -------------------- 记录入口判定（判场次之前） --------------------
 
     async def process_incoming_viewer_message(
         self,
@@ -431,7 +431,7 @@ class PrivacyService:
         simulated: bool = False,
         timestamp_ms: Optional[int] = None,
     ) -> IncomingDisposition:
-        """观众四类消息进入记账器时的第一步处理。"""
+        """观众四类消息进入记录器时的第一步处理。"""
         now = int(timestamp_ms) if timestamp_ms is not None else int(self._clock())
         disposition, schedule_timer = await run_in_executor(
             self._process_incoming_blocking,

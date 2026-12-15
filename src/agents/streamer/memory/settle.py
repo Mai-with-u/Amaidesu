@@ -21,7 +21,7 @@ live.ended 之后、道别句播完才排进后台，一次整理待整理的场
    快照逐行挑留、去掉（要本场证据）或替换（要本场原话），代码再按固定规则凑成本场快照
    （只引用原行、至多 12 行，见 ``rolling``）；
 2. 找新承诺：她的全部台词（附被回应的弹幕、回应的是哪位游戏玩家）、她在游戏公屏打的字加她能做的
-   事，找出当众答应过、还没兑现的事；顺带列出她说欠着、账上却找不到的事（只进待审区，人批准才登记），
+   事，找出当众答应过、还没兑现的事；顺带列出她说欠着、承诺记录里却找不到的事（只进待审区，人批准才登记），
    以及游戏玩家在游戏公屏说的关于他自己、她当场接住了的事（玩家自述，进另一张待审表）；
 3. 了结旧承诺：只在本场之前有未了结承诺时才调，判她说没说明白做完了或不做了；
 4. 更新游戏社交事实：只在接了社交事实仓储、本场有玩家游戏公屏、互动或现有事实时才调；原料是紧凑集
@@ -284,7 +284,7 @@ class SettleMaterial:
     players: PlayerChat = field(default_factory=PlayerChat)
     # 重新整理这一场时留下的观众定下的事行（人批准的观众候选）：模型看不到、动不了，代码接着带进快照
     carried: List[SnapshotLine] = field(default_factory=list)
-    # 已了结的旧承诺标题：找"她说欠着、账上却找不到的"时一并比对
+    # 已了结的旧承诺标题：找"她说欠着、承诺记录里却找不到的"时一并比对
     closed_titles: List[Tuple[int, str]] = field(default_factory=list)
     closed_text: str = ""
     # 本场游戏记录（交付了的委派、做成了的里程碑与上报，编了号）：档案写"做成了什么"、了结说"做完了"
@@ -809,7 +809,7 @@ class SessionSettler:
 
         try:
             speech = await self._chat.list_session_speech_for_settle(live_session_id=int(live_session_id))
-        except Exception as exc:  # noqa: BLE001 - 取料失败按整理失败记账
+        except Exception as exc:  # noqa: BLE001 - 取料失败按整理失败处理
             await self._record_failure(session, f"取本场台词失败：{exc}")
             return False
         delivered = [line for line in speech if line.dropped_at_ms is None]
@@ -830,7 +830,7 @@ class SessionSettler:
         except SettleError as exc:
             await self._record_failure(session, str(exc))
             return False
-        except Exception as exc:  # noqa: BLE001 - 取料或模型调用的意外异常同样按失败记账
+        except Exception as exc:  # noqa: BLE001 - 取料或模型调用的意外异常同样按失败处理
             logger.warning(f"场次 {live_session_id} 整理异常: {exc}", exc=exc)
             await self._record_failure(session, f"整理异常：{exc}")
             return False
@@ -882,13 +882,13 @@ class SessionSettler:
                 player_interactions=outcome.player_interactions,
                 mentioned_commitment_ids=outcome.mentioned_commitment_ids,
             )
-        except Exception as exc:  # noqa: BLE001 - 写入失败按整理失败记账，事务已回滚
+        except Exception as exc:  # noqa: BLE001 - 写入失败按整理失败处理，事务已回滚
             logger.warning(f"场次 {live_session_id} 整理写入失败: {exc}", exc=exc)
             await self._record_failure(session, f"写入整理结果失败：{exc}")
             return False
 
         if not int(written.get("claimed", 0)):
-            # 整理期间场次被改成彩排，或另一进程已先一步写完整理完成时刻：不算失败，也不清账
+            # 整理期间场次被改成彩排，或另一进程已先一步写完整理完成时刻：不算失败，也不清空整理进度
             logger.info(f"场次 {live_session_id} 的整理结果未写入（场次类型已改或已被别的整理抢先），不重复提交")
             if registry is not None:
                 await registry.finish(
@@ -991,7 +991,7 @@ class SessionSettler:
                 live_session_id=int(session.id),
                 settle_report=report.model_dump_json(),
             )
-        except Exception as exc:  # noqa: BLE001 - 记账失败也不该让调用方崩掉
+        except Exception as exc:  # noqa: BLE001 - 记录失败也不该让调用方崩掉
             logger.warning(f"场次 {session.id} 记录整理失败原因时出错: {exc}", exc=exc)
             return
         if attempts >= MAX_ATTEMPTS:
@@ -1290,7 +1290,7 @@ class SessionSettler:
         )
 
     async def _load_closed_titles(self, session: LiveSession) -> List[Tuple[int, str]]:
-        """最近已了结的承诺标题（旧的在前）：她说"上次答应过"时，账上了结过的也算对得上。"""
+        """最近已了结的承诺标题（旧的在前）：她说"上次答应过"时，记录里了结过的也算对得上。"""
         try:
             rows = await self._commitments.list_commitments(statuses=["closed"], limit=MAX_CLOSED_TITLES)
         except Exception as exc:  # noqa: BLE001 - 少一类比对原料：多列几条候选，人审时驳回即可

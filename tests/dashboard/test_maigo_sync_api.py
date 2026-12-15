@@ -180,7 +180,7 @@ async def test_maigo_content_endpoints_degrade_when_service_absent(api) -> None:
 
 
 async def test_maigo_content_endpoints_serve_backfill_state_and_journals(api, tmp_path) -> None:
-    """装配后：出账按断点文件枚举、签入/接收按旁路留档返回，分页与 kind 过滤生效。"""
+    """装配后：推发按断点文件枚举、签入/接收按旁路留档返回，分页与 kind 过滤生效。"""
 
     import json
 

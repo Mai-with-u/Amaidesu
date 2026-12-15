@@ -444,7 +444,7 @@ export const liveSessionsApi = {
   startWrapup: () => api.post<SessionActionResponse>('/live-sessions/wrapup'),
   // 取消准备下播，回到正常直播（重复取消后端按成功处理）
   cancelWrapup: () => api.post<SessionActionResponse>('/live-sessions/wrapup/cancel'),
-  // 待决残留场次（上次进程未正常退出留下的未结账场次，等用户续播或收尾）
+  // 待决残留场次（上次进程未正常退出留下的未结算场次，等用户续播或收尾）
   listResidual: () => api.get<SessionResidualResponse>('/live-sessions/residual'),
   resume: (id: number) => api.post<SessionActionResponse>(`/live-sessions/${id}/resume`),
   discardResidual: (id: number) => api.post<SessionActionResponse>(`/live-sessions/${id}/discard`),
@@ -690,7 +690,7 @@ export const talkCardsApi = {
     api.post<TalkCardMutateResponse>('/talk-cards/reset-used', ids ? { ids } : {}),
 };
 
-// 记忆账本（承诺 / 场次档案 / 下播整理状态）
+// 记忆记录（承诺 / 场次档案 / 下播整理状态）
 //
 // 每场正式场收播后，主播 Agent 把这一场整理成承诺表与场次档案；本组接口只做
 // 查看与人工纠错。承诺按状态（open / closed / void，空或 all 不过滤）、观众、游戏

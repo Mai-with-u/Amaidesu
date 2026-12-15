@@ -153,7 +153,7 @@ class MaigoBackfillResponse(BaseModel):
 
 
 class MaigoPendingCheckinItem(BaseModel):
-    """一条待补推的签入欠账（签入重试用尽后落盘）。"""
+    """一条待补推的签入条目（签入重试用尽后落盘）。"""
 
     checkout_id: str = Field(..., description="MaiGO 签出句柄（补推目标）")
     live_session_id: int = Field(default=0, description="本地场次主键；旧格式记录为 0")
@@ -172,7 +172,7 @@ class MaigoPendingCheckinItem(BaseModel):
 class MaigoPendingCheckinResponse(BaseModel):
     """待补推队列全量（就地 JSONL 队列的镜像）。"""
 
-    items: List[MaigoPendingCheckinItem] = Field(default_factory=list, description="按落盘先后排列的欠账")
+    items: List[MaigoPendingCheckinItem] = Field(default_factory=list, description="按落盘先后排列的待补推条目")
 
 
 class MaigoPushedL1Response(BaseModel):

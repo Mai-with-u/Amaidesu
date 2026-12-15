@@ -53,5 +53,5 @@ async def test_usage_live_session_attribution(tmp_path, resolver, expected) -> N
         rows = [tuple(r) for r in db.execute("SELECT live_session_id, total_tokens FROM llm_usage").fetchall()]
         detail = [tuple(r) for r in db.execute("SELECT request_id, success, total_tokens FROM llm_requests").fetchall()]
     assert rows == [(expected, 15)]
-    # 出账单一入口：聚合账之外同事务写请求明细行
+    # 写入单一入口：聚合用量之外同事务写请求明细行
     assert detail == [("r1", 1, 15)]

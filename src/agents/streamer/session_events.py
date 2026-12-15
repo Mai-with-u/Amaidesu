@@ -1,6 +1,6 @@
 """主播 Agent 场次事件簇：订阅事件族（room.message / room.state / game / live / core.startup）、
 开播与下播回调、断线续播重放（递话 / 玩家聊天 / 已聊话题 / 委派认领）、准备下播两相回调，
-以及下播收尾编排（等队尾播完 → 本场整理 → 记账器清理 → 概览与跨端签入）。
+以及下播收尾编排（等队尾播完 → 本场整理 → 记录器清理 → 概览与跨端签入）。
 """
 
 from __future__ import annotations
@@ -114,7 +114,7 @@ class StreamerSessionEventsMixin:
             model_class=RoomMessagePayload,
         )
         # 房间状态流（room.state.*）：观看数等统计推送只更新 RoomState 快照
-        # （后台记账数据源），不是对话消息——不进决策缓冲、不影响热度
+        # （后台记录数据源），不是对话消息——不进决策缓冲、不影响热度
         self._event_bus.on(
             CoreEvents.ROOM_STATE_WATCHED_COUNT,
             self._on_room_state_watched,
@@ -122,7 +122,7 @@ class StreamerSessionEventsMixin:
         )
         # 直播画面不在此订阅：决策回合挂帧查询式读图像暂存的 latest 槽位（见 _latest_live_frame）
         # 游戏事件（三通道）：游戏 Agent（如 MinecraftAgent）emit game.*
-        # → 主播侧入待入账队列，决策回合边界批量追加进对话时间线（按 payload.game
+        # → 主播侧入待写队列，决策回合边界批量追加进对话时间线（按 payload.game
         # 过滤可扩展到多游戏）
         self._event_bus.on(
             CoreEvents.GAME_MILESTONE,
@@ -421,7 +421,7 @@ class StreamerSessionEventsMixin:
     ) -> None:
         """续播重放递话：上一进程结束前收到、却没来得及送进决策回合的递话补回提醒队列。
 
-        对账口径是"收到 − 已送达"：按时间先后走一遍 streamer.prompt_received 与
+        核对口径是"收到 − 已送达"：按时间先后走一遍 streamer.prompt_received 与
         streamer.prompt_delivered，送达一条就划掉最早一条同文的收到记录，剩下的才是
         重启时还压在队列里的。只看上一进程结束前 ``_PROMPT_REPLAY_RECENT_MS`` 之内收到的；
         超过队列余量时留最新的几条，按收到先后入队；与当前队列或彼此同文的只补一次。
@@ -706,7 +706,7 @@ class StreamerSessionEventsMixin:
         """准备下播状态变更后刷新 streamer_end_session 的可见名单（进出工具面）。
 
         Provider 的 ``list_tools`` 现算可见性，注册表侧的快照经
-        ``refresh_provider_tools`` 重算入账；未注册工具面（预启动窗口）或
+        ``refresh_provider_tools`` 重算登记；未注册工具面（预启动窗口）或
         刷新失败不阻断状态变更主链。
         """
         if self._tool_registry is None or self._end_session_tool_provider is None:
@@ -847,7 +847,7 @@ class StreamerSessionEventsMixin:
         # 被新开的场次顶掉（如彩排直接转正式开播）不是真下播：紧接着就是下一场
         # 的开播，道别要好几秒才生成完，会落进新场次、在正式直播开头说"今天就到
         # 这儿"，所以不道别，直接收拾本场
-        # 场次行已删或马上要删的两种情形：空场次（一条消息都没有，结账时整行丢弃），以及
+        # 场次行已删或马上要删的两种情形：空场次（一条消息都没有，结算时整行丢弃），以及
         # Dashboard 删除进行中场次（场次管理器先结束这一场、发完 live.ended 紧接着删行）。
         # 这两种都不交场次上下文、不排收播整理，下面两处共用这一个判断
         session_row_gone = payload.empty_discarded or payload.deleted
@@ -883,7 +883,7 @@ class StreamerSessionEventsMixin:
         finally:
             self._closings_in_flight -= 1
         if self._session_epoch != epoch:
-            # 道别那几秒里已开了新场次：新场次的开播回调已清过一次场（对话轮、游戏账本、时间线
+            # 道别那几秒里已开了新场次：新场次的开播回调已清过一次场（对话轮、游戏事件时间线、时间线
             # 归零），也已把这一场的备忘录清掉；此刻内存里的东西都是新场次刚记下的，再清就会
             # 抹掉新场次的开场内容
             self._logger.info(
@@ -905,7 +905,7 @@ class StreamerSessionEventsMixin:
             self._talk_workbench.consume_interrupted_tail()
             if self._task_ledger is not None:
                 self._task_ledger.clear_provider_outcomes()
-        # 收播收尾：排进后台，依次是"等队尾台词播完 → 本场整理（有上限）→ 记账器清理"。
+        # 收播收尾：排进后台，依次是"等队尾台词播完 → 本场整理（有上限）→ 记录器清理"。
         # 场次行已删或将删时不整理（空场次没东西可整理，用户删掉的场次本意是清掉它），
         # 但后面的清理照跑：待删观众与保留期清理不依赖场次行。
         if self.state in (AgentState.STOPPING, AgentState.STOPPED):
@@ -944,7 +944,7 @@ class StreamerSessionEventsMixin:
             )
 
     async def _finish_stream_end(self, live_session_id: int, *, settle: bool, epoch: int) -> None:
-        """下播收尾：等队尾播完 → 本场整理（有上限）→ 记账器清理并清空遮名。
+        """下播收尾：等队尾播完 → 本场整理（有上限）→ 记录器清理并清空遮名。
 
         清理必须排在最后：道别句要在遮名集合还在时写库，下播整理要读得到本场台词、
         且不能读到已删的观众。``settle=False`` 表示这一场没有可整理的（场次行已删或没配
@@ -1011,7 +1011,7 @@ class StreamerSessionEventsMixin:
         return entries
 
     async def _write_session_overview(self, live_session_id: int) -> None:
-        """给这一场写概览（给人看的这场发生了什么）；失败只记日志，不牵连任何账本。"""
+        """给这一场写概览（给人看的这场发生了什么）；失败只记日志，不牵连任何记忆表。"""
         if self._overview_writer is None:
             return
         try:

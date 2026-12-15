@@ -13,7 +13,7 @@
   弹幕、或归一化后标题相同的不列；同一行台词只列一条；
 - 标题里模型写的观众代号（"观众3"）换成"观众"：代号只在这一场有意义。
 
-"她说欠着、账上却找不到的"（``claimed_missing``）走同一个待审区，口径见 ``validate_claimed_missing``。
+"她说欠着、承诺记录里却找不到的"（``claimed_missing``）走同一个待审区，口径见 ``validate_claimed_missing``。
 
 游戏玩家在游戏公屏说的关于他自己的事（玩家自述）进另一张待审表，口径见 ``validate_player_candidates``：
 个人信息、名字或梗词、去重与观众候选同一套，证据换成他那句游戏公屏和她回他的那句。
@@ -362,12 +362,12 @@ def validate_claimed_missing(
     rejected_reply_chats: Iterable[int],
     rejected_titles: Iterable[str],
 ) -> CandidateCheck:
-    """把模型列的"她说欠着、账上却找不到的"逐条核成待审候选，人批准才登记成承诺，代码从不自动登记。
+    """把模型列的"她说欠着、承诺记录里却找不到的"逐条核成待审候选，人批准才登记成承诺，代码从不自动登记。
 
-    她说"上次答应过你们……"，可能是账漏登记了，也可能是她顺着观众的话编的，代码分不出来，交给人判：
+    她说"上次答应过你们……"，可能是漏登记了，也可能是她顺着观众的话编的，代码分不出来，交给人判：
 
     - 引文必须是本场她播出那一行的逐字片段；
-    - 账上对得上的不列：归一化后与 ``ledger_titles``（未了结、已了结、本场新登记）任一条相同，或者那一行
+    - 记录里对得上的不列：归一化后与 ``ledger_titles``（未了结、已了结、本场新登记）任一条相同，或者那一行
       已经作了新承诺、了结的证据（``taken_lines``）；
     - 驳回过的同一句台词、同样的标题不再列；一行台词至多一条，一场至多三条；
     - 她当时在回一条真实观众弹幕的，候选挂上那条弹幕（删观众、忘了我时一起删）；弹幕里有个人信息时
@@ -404,7 +404,7 @@ def validate_claimed_missing(
             )
         key = normalize_title(title)
         if int(line.id) in lines_taken or key in titles:
-            # 账上有、驳回过、或同一行已经列过：不是"找不到"，不列
+            # 记录里有、驳回过、或同一行已经列过：不是"找不到"，不列
             return _RowResult(silent=True)
         lines_taken.add(int(line.id))
         titles.add(key)

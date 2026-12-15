@@ -2,14 +2,14 @@
 
 ``live_sessions`` 一行 = 一场直播（有开始/结束边界），主键自增；房间/频道
 是普通属性列。本文件是该表读取结果的持久化契约，被主播 Agent（场次档案）、
-session 管理器（残留收口/结账）、Dashboard 场次 API、复盘聚合与
+session 管理器（残留收口/结算）、Dashboard 场次 API、复盘聚合与
 maibot_sync 整场记录共同消费，依赖方向一律向下。
 
 ``LiveSessionListItem`` 是列表读面的派生行：在表行之上附加一条消息数
 聚合列（子查询 COUNT），只由 ``SessionRepo.list_live_sessions`` 产出。
 
 时间字段统一毫秒（Unix epoch 毫秒）；``ended_at_ms`` 为 ``None`` 即场次
-进行中（未结账）。
+进行中（未结算）。
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ class LiveSession(BaseModel):
     stream_id: str = Field(default="", description="房间/频道 ID")
     platform: str = Field(default="unknown", description="平台标识")
     started_at_ms: int = Field(..., description="开播时刻（Unix epoch 毫秒）")
-    ended_at_ms: Optional[int] = Field(default=None, description="结账时刻（Unix epoch 毫秒）；None 即进行中")
+    ended_at_ms: Optional[int] = Field(default=None, description="结算时刻（Unix epoch 毫秒）；None 即进行中")
     title: Optional[str] = Field(
         default=None,
         description="场次标题：开播时是开播时刻的默认时间，下播整理后由模型改写，运营者可改；None 即被清空",

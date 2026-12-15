@@ -19,7 +19,7 @@ OPEN_ID = "39b8fedb-60a5-4e29-ac75-b16955f7e632"
 async def _says(
     store: SQLiteDatabase, external_id: str, name: str, ts: int, *, kind: str = "account", **kw: Any
 ) -> int:
-    """模拟记账器收到一条弹幕：解析观众 → 落带观众 ID 的明细 → 计数，返回观众 ID。"""
+    """模拟记录器收到一条弹幕：解析观众 → 落带观众 ID 的明细 → 计数，返回观众 ID。"""
     result = await store.viewers.resolve_viewer(
         platform="bilibili",
         id_kind=kind,  # type: ignore[arg-type]

@@ -1,4 +1,4 @@
-"""即时反应与规划器对账（mouth_reconcile）：欢迎去重、口头流水与出声前四态裁决。"""
+"""即时反应与规划器核对（mouth_reconcile）：欢迎去重、口头流水与出声前四态裁决。"""
 
 from __future__ import annotations
 

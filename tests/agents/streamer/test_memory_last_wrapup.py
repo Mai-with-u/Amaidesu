@@ -1,4 +1,4 @@
-"""开播【上次收尾】（D2-2）：确定性账面拼装、未整理场次说明、头两窗与第一件委派受理收闸。"""
+"""开播【上次收尾】（D2-2）：确定性记录拼装、未整理场次说明、头两窗与第一件委派受理收闸。"""
 
 from __future__ import annotations
 
@@ -107,7 +107,7 @@ async def test_auto_close_states_classified_after_repo_roundtrip(store: SQLiteDa
             timestamp_ms=_NOW - 6_000_000 + offset * 1_000,
             initiator=PLANNER_CALL_SOURCE,
         )
-        # 搁下的单在搁下时放回待办（账面落一条 queued 行），下播结算时它停在排队
+        # 搁下的单在搁下时放回待办（记录落一条 queued 行），下播结算时它停在排队
         if task_id == "d_todo_shelved":
             await store.events.insert_delegation_event(
                 live_session_id=s_prev,

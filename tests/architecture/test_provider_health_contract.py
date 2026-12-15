@@ -82,7 +82,7 @@ def test_every_named_provider_subclass_is_accounted_for() -> None:
         if name not in expected_names and name not in PENDING_HEALTH_CHECK_PROVIDERS
     ]
     assert not unknown, (
-        "发现未接入探活契约对账的 BaseToolProvider 具名子类："
+        "发现未接入探活契约核对的 BaseToolProvider 具名子类："
         "维护外部连接的请实现真实 health_check 后并入 EXPECTED 清单，"
         "无连接语义或待接入的请加入 PENDING_HEALTH_CHECK_PROVIDERS 并注明原因：\n"
         + "\n".join(f"  - {item}" for item in unknown)

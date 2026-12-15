@@ -47,7 +47,7 @@ async def live_agent():
 
 
 async def test_game_lines_carry_event_type_and_only_report_sets_pending() -> None:
-    """game.* 事件先入待入账队列；读历史（决策回合边界）整批追加进时间线，行带类型标签。"""
+    """game.* 事件先入待写队列；读历史（决策回合边界）整批追加进时间线，行带类型标签。"""
     agent = make_streamer_agent()
     await agent._on_game_event(CoreEvents.GAME_MILESTONE, _report("milestone", "挖到钻石了！"), "Test")
     await agent._on_game_event(CoreEvents.GAME_REPORT, _report("report", "迷宫尽头有两个门：左或右？"), "Test")
@@ -64,7 +64,7 @@ async def test_game_lines_carry_event_type_and_only_report_sets_pending() -> Non
     assert "游戏·minecraft·report" in materials.timeline_notes[1].content
     assert len(batch.events) == 2 and len(batch.fresh_chat) == 0
 
-    # 已入账的条目不再出现在下一窗批次里（追加一次，不逐窗重放）
+    # 已写入的条目不再出现在下一窗批次里（追加一次，不逐窗重放）
     again = await agent._scope.open_window()
     assert again.game_batch.events == () and len(again.timeline_notes) == 2
 
@@ -136,7 +136,7 @@ async def test_body_events_append_with_own_label_and_only_death_wakes(live_agent
 
 
 async def test_only_combat_reflex_marks_danger_window(live_agent) -> None:
-    """睡觉等生存调度仍入账，但不写进进房欢迎的危急状态；自卫反射才进入 30 秒危急窗。"""
+    """睡觉等生存调度仍写入，但不写进进房欢迎的危急状态；自卫反射才进入 30 秒危急窗。"""
     agent, bus = live_agent
     await bus.emit(
         CoreEvents.GAME_BODY_REFLEX_STARTED,
@@ -165,7 +165,7 @@ async def test_only_combat_reflex_marks_danger_window(live_agent) -> None:
 
 
 async def test_identical_lines_within_fold_window_merge_with_count(live_agent) -> None:
-    """同摘要 90 秒窗内连发的相同条目入账时合并为一条带计数说明的行。"""
+    """同摘要 90 秒窗内连发的相同条目写入时合并为一条带计数说明的行。"""
     agent, bus = live_agent
     for _ in range(3):
         await bus.emit(CoreEvents.GAME_BODY_REFLEX_STARTED, _body("reflex_started", "紧急反应接管"), source="t")
@@ -288,7 +288,7 @@ async def test_game_chat_speakers_become_known_names_for_masking() -> None:
 
 
 async def test_game_chat_remembers_who_spoke_for_the_window(live_agent) -> None:
-    """玩家聊天入账时记下是谁说的：核对过的写 UUID，没核对过的写 "?"，系统消息不算；本回合出账时一并列出。"""
+    """玩家聊天写入时记下是谁说的：核对过的写 UUID，没核对过的写 "?"，系统消息不算；本回合落时间线时一并列出。"""
     agent, bus = live_agent
     for payload in (
         GameChatPayload(

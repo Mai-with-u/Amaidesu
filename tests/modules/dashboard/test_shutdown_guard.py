@@ -257,7 +257,7 @@ async def test_restart_passes_active_session_env_and_omits_when_idle(monkeypatch
 
 
 async def test_restart_shutdown_waits_for_in_flight_llm_before_closing_sqlite(monkeypatch: Any, tmp_path: Path) -> None:
-    """停机序：SQLite 必须晚于 Agent 停止与在途 LLM 出账落库收敛才关闭，绝不报连接管理器已关闭丢账。"""
+    """停机序：SQLite 必须晚于 Agent 停止与在途 LLM 写入落库收敛才关闭，绝不报连接管理器已关闭丢数据。"""
     db = SQLiteDatabase(tmp_path / "shutdown_llm.db")
     await db.initialize()
     bus = EventBus()
@@ -287,7 +287,7 @@ async def test_restart_shutdown_waits_for_in_flight_llm_before_closing_sqlite(mo
 
         async def stop_all(self) -> None:
             order.append("agent_stop_all")
-            # 模拟停机触发后在途 LLM 调用在短暂收尾后返回并落账
+            # 模拟停机触发后在途 LLM 调用在短暂收尾后返回并落库
             release_llm.set()
 
         async def cleanup_all(self) -> None:

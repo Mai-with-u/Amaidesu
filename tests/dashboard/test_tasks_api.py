@@ -1,4 +1,4 @@
-"""任务卡快照 API（GET /api/v1/tasks）：进行中取账本，已完结取事件环终态末次 payload，未装配 503"""
+"""任务卡快照 API（GET /api/v1/tasks）：进行中取委派记录，已完结取事件环终态末次 payload，未装配 503"""
 
 from __future__ import annotations
 
@@ -79,7 +79,7 @@ def test_finished_tasks_come_from_event_history_terminal_states_only(client, his
             snapshot={"instruction": "指令 deleg_done"},
         )
     )
-    history.record(_task_changed("deleg_live", "running"))  # 非终态由账本覆盖，不进完结区
+    history.record(_task_changed("deleg_live", "running"))  # 非终态由记录覆盖，不进完结区
 
     body = client.get("/api/v1/tasks").json()
     finished = {card["task_id"]: card for card in body["finished"]}
@@ -103,7 +103,7 @@ def test_goal_snapshot_falls_back_to_purpose_for_instruction(
 ) -> None:
     """游戏目标快照只有 purpose（Mod 契约键）：任务卡指令摘要回退显示 purpose。
 
-    两处投影都验：进行中取账本记录，已完结取事件环末态 payload；
+    两处投影都验：进行中取委派记录，已完结取事件环末态 payload；
     委派快照 instruction 在场时优先，不受回退影响。
     """
     ledger.register(

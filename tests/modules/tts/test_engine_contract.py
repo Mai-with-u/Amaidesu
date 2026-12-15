@@ -302,7 +302,7 @@ async def test_playback_warmup_builds_manager_and_setup_reuses_it(name: str, bui
     """装配期播放预热经注入工厂造播放器并保活；setup 已有播放器时直接复用不重造。
 
     背景（2026-12-07 场 90 事故）：播放子进程懒到第一句才拉起，冷启动数秒
-    撞首句 open 握手超时，整句静音且账面记正常完成。
+    撞首句 open 握手超时，整句静音且记录上写正常完成。
     """
     mgr = MagicMock()
     provider = build(mgr)
@@ -325,9 +325,9 @@ async def test_playback_warmup_builds_manager_and_setup_reuses_it(name: str, bui
 async def test_open_stream_failure_emits_failed_and_reraises(
     name: str, build: Callable[[Any], Any], event_bus: EventBus
 ) -> None:
-    """打开播放会话失败按语句失败入账（tts.utterance.failed）并上抛，不再静音走完整句。
+    """打开播放会话失败按语句失败记录（tts.utterance.failed）并上抛，不再静音走完整句。
 
-    旧行为 open 失败返回 None 时整句静音且账面记 finished（场 90 实证）。
+    旧行为 open 失败返回 None 时整句静音且记录写 finished（场 90 实证）。
     """
     captured = record_lifecycle(event_bus)
     mgr = MagicMock()

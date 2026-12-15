@@ -113,7 +113,7 @@ class ObservabilityCoordinator:
         return {"available": True, **runtime, "completed": completed}
 
     async def pending_checkins(self) -> List[Dict[str, Any]]:
-        """读取待补推队列（签入重试用尽后落盘的欠账），返回带失败上下文的摘要行。"""
+        """读取待补推队列（签入重试用尽后落盘的待补推条目），返回带失败上下文的摘要行。"""
         if not self._pending_log.enabled:
             return []
         async with self._file_lock:

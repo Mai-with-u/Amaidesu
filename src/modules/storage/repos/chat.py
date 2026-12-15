@@ -121,7 +121,7 @@ class ChatRepo(BaseRepo):
         return await self._run_in_executor(_exec)
 
     async def delete_speech_and_references(self, *, chat_id: int) -> Optional[SpeechDeleteResult]:
-        """删除一句主播台词，并清掉挂在它上面的账本引用（运营者从台词列表删句）。
+        """删除一句主播台词，并清掉挂在它上面的记录表引用（运营者从台词列表删句）。
 
         只处理 `sender_role='assistant'` 的行；观众弹幕的删除走隐私删除入口，不在这里。
         三张表在同一个事务里改完：场次档案行整行删除（它的唯一证据就是这句台词），承诺保留

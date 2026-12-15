@@ -6,13 +6,13 @@
 - Why 2 个不回 1 个：慢任务（LLM 秒级）不冻结快任务节拍
 - Why 不 N 个：快任务合并无成本、管理复杂度封顶
 - 生命周期：BackgroundMaintainer（非 Agent 无 LLM）统一 start/stop/cleanup
-- 后台 Loop 的角色是"记账者+提醒者"——不注入上下文，
+- 后台 Loop 的角色是"记录者+提醒者"——不注入上下文，
   只写状态（live_sessions）+发提醒；话题摘要从 live_chat 读观众弹幕
   （单一事实源，与写路径同源）
 
 职责：
 - **轻循环**（periodic tick ~5s）：
-  - 直播间状态记账（热度/统计 → 写 live_sessions 表）
+  - 直播间状态记录（热度/统计 → 写 live_sessions 表）
   - 话题增量聚合（关键词计数 O(1)，内存态）
   - 空转检测信号（由 ProactiveTrigger 承载；流程单超时提醒见 rundown_overdue 触发源）
   - 窗口滑动检查（事件量/时间阈值 → put 压缩队列）
@@ -201,7 +201,7 @@ class BackgroundMaintainer:
             raise
 
     async def _light_tick(self, *, now_ms: Optional[int] = None) -> None:
-        """单次轻 tick：记账 + 摘要门控 + 窗口滑动检查。"""
+        """单次轻 tick：记录 + 摘要门控 + 窗口滑动检查。"""
         ts = now_ms if now_ms is not None else _real_now_ms()
 
         # 写 live_sessions（热度/计数快照）
@@ -218,11 +218,11 @@ class BackgroundMaintainer:
             self._logger.warning(f"摘要门控失败: {exc}")
 
     async def _write_live_session(self, now_ms: int) -> None:
-        """把当前 RoomState 快照写入 live_sessions 表（后台记账，每轻 tick 一次心跳）。
+        """把当前 RoomState 快照写入 live_sessions 表（后台记录，每轻 tick 一次心跳）。
 
         场次归属经 ``LiveSessionManager.resolve_pk()`` 解析（显式场次进行中
         取其主键，否则默认场次）；管理器缺失时降级跳过——心跳不建行，
-        场次行的创建/结账归 LiveSessionManager。
+        场次行的创建/结算归 LiveSessionManager。
         """
         if self._sessions_repo is None or self._session_manager is None:
             return
@@ -233,7 +233,7 @@ class BackgroundMaintainer:
 
         try:
             live_pk = await self._session_manager.resolve_pk()
-        except Exception as exc:  # noqa: BLE001 记账降级，不阻断轻循环
+        except Exception as exc:  # noqa: BLE001 记录降级，不阻断轻循环
             self._logger.warning(f"场次归属解析失败，跳过本次心跳: {exc}")
             return
         await self._sessions_repo.update_live_session_stats(
@@ -414,7 +414,7 @@ class BackgroundMaintainer:
         self._summary_retry_after_ms = 0
         self._summary_retry_backoff_ms = _SUMMARY_RETRY_BASE_MS
         self._logger.debug(f"话题摘要已更新: {summary[:50]}")
-        # 摘要落地 → 存储写入，失败降级不阻断记账
+        # 摘要落地 → 存储写入，失败降级不阻断记录
         await self._persist_topic_snapshot(summary, now_ms=now_ms, previous_summary_ms=previous_summary_ms)
         # 落库成功后发事件（实时推送；失败只记日志，不影响摘要主链）
         await self._publish_topic_summary_event(live_session_id=live_pk, text=summary, now_ms=now_ms)
@@ -481,7 +481,7 @@ class BackgroundMaintainer:
           消费者读到的永远是当前话题状态（历史轨迹由 timeline_summary 承担）
         - 场次归属经 ``LiveSessionManager.resolve_pk()`` 解析；管理器缺失时降级跳过
 
-        异常降级：落库失败仅 warning，不阻断后台记账循环。
+        异常降级：落库失败仅 warning，不阻断后台记录循环。
         """
         if self._topic_repo is None or self._session_manager is None:
             return
@@ -512,5 +512,5 @@ class BackgroundMaintainer:
                     duration_ms=self._summary_interval_ms,
                     count=1,
                 )
-        except Exception as exc:  # noqa: BLE001 边界处吸收 + 日志，不阻断记账循环
+        except Exception as exc:  # noqa: BLE001 边界处吸收 + 日志，不阻断记录循环
             self._logger.warning(f"话题快照落库失败（timeline_summary/topics）: {exc}")

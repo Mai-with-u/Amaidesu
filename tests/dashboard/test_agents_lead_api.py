@@ -301,7 +301,7 @@ async def test_delegate_blocked_when_target_in_game_lead(api, initialized_config
     assert resp.status_code == 409
     body = resp.json()
     assert "自主主控" in body["detail"] and "建议" in body["detail"]
-    # 门禁拦截发生在登记账本之前：主控前的直派已登记，主控后的强杀指令不进账
+    # 门禁拦截发生在登记委派记录之前：主控前的直派已登记，主控后的强杀指令不进记录
     assert [ins for _, ins in game.delegations] == ["去挖矿"]
 
     await mgr.stop_all()

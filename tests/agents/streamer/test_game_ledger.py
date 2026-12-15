@@ -1,4 +1,4 @@
-"""游戏事件账本单元测试：标签构造、折叠窗口、事实渲染与观察工具回执。
+"""游戏事件时间线单元测试：标签构造、折叠窗口、事实渲染与观察工具回执。
 
 对照集取自旧提取器（``extract_state_facts``，已随反解析链路退役）的既有测试
 夹具，事实块的期望文本与其输出逐字节一致（重构时对照锁定）。行形态与时间线
@@ -21,7 +21,7 @@ def _ts(hour: int, minute: int) -> int:
     return int(datetime(2026, 1, 1, hour, minute).timestamp() * 1000)
 
 
-# 对照集：与旧提取器测试夹具同一批事件（乱序进入，事实块保持入账顺序）
+# 对照集：与旧提取器测试夹具同一批事件（乱序进入，事实块保持写入顺序）
 _FIXTURES: List[Dict[str, Any]] = [
     {"game": "minecraft", "type": "milestone", "msg": "采集完成：8 个橡木原木进了背包", "ts": _ts(20, 1)},
     {"game": "minecraft", "type": "report", "msg": "本次目标交付：蜂蜜胶已做好并收进背包", "ts": _ts(20, 10)},
@@ -46,7 +46,7 @@ _RECEIPT: Dict[str, Any] = {
 
 
 def _stage_fixture(ledger: GameLedger) -> None:
-    """把对照集事件按序喂给账本（只入账，不消费）。"""
+    """把对照集事件按序喂给时间线（只写入，不消费）。"""
     for item in _FIXTURES:
         if "kind" in item:
             ledger.record_encounter(item["game"], item["kind"], item["summary"], item["resolved"], item["ts"])
@@ -56,7 +56,7 @@ def _stage_fixture(ledger: GameLedger) -> None:
 
 
 def test_label_construction() -> None:
-    """三类行标签由账本统一构造，形态固定。"""
+    """三类行标签由时间线统一构造，形态固定。"""
     assert GameLedger.game_label("minecraft", "died") == "游戏·minecraft·died"
     assert GameLedger.encounter_label("minecraft", "attacked") == "遭遇·minecraft·attacked"
     assert GameLedger.delegation_label("minecraft") == "我在 minecraft 里开始做"
@@ -66,7 +66,7 @@ def test_label_construction() -> None:
 def test_facts_golden_text() -> None:
     """行为不变量：事实块文本与旧提取器在该夹具上的输出逐字节一致（对照锁定）。
 
-    期望文本为重构时旧 ``extract_state_facts`` 对同一批事件的实际输出：保持入账
+    期望文本为重构时旧 ``extract_state_facts`` 对同一批事件的实际输出：保持写入
     顺序（不按钟点排序），只收状态跃迁条目，钟点标记原样保留。
     """
     ledger = GameLedger()
@@ -151,7 +151,7 @@ def test_delegation_turn_not_in_batch() -> None:
 
 
 def test_throttle_drops_milestone_after_free_count() -> None:
-    """同类压制：milestone 前 2 条照常入账，第 3 条起丢弃且返回空串。"""
+    """同类压制：milestone 前 2 条照常写入，第 3 条起丢弃且返回空串。"""
     ledger = GameLedger()
     assert ledger.record_event("minecraft", "milestone", "采集完成：8 个橡木原木进了背包", 1000)
     assert ledger.record_event("minecraft", "milestone", "采集完成：4 个圆石进了背包", 2000)
@@ -162,7 +162,7 @@ def test_throttle_drops_milestone_after_free_count() -> None:
 
 
 def test_notable_milestone_never_throttled() -> None:
-    """高光里程碑不受同类压制：免费条数用完仍照常入账。"""
+    """高光里程碑不受同类压制：免费条数用完仍照常写入。"""
     ledger = GameLedger()
     ledger.record_event("minecraft", "milestone", "采集完成：8 个橡木原木", 1000)
     ledger.record_event("minecraft", "milestone", "采集完成：4 个圆石", 2000)
@@ -330,7 +330,7 @@ async def test_planner_hands_state_facts_to_reply_tool() -> None:
         env=PlannerEnv(reply_provider_factory=lambda: provider),
     )
 
-    # 批次由账本真实出账：事实文本随批次携带，planner 不再自己从行提取
+    # 批次由时间线真实落出：事实文本随批次携带，planner 不再自己从行提取
     ledger = GameLedger()
     ledger.record_event("minecraft", "report", "本次目标交付：蜂蜜胶已做好并收进背包", 0)
     batch = ledger.drain()
@@ -373,7 +373,7 @@ def test_chat_speakers_list_who_spoke_this_batch() -> None:
     batch = ledger.drain()
 
     assert batch.chat_speakers == (("minecraft", "uuid-a"), ("minecraft", "?"))
-    assert ledger.drain().chat_speakers == (), "出账后清空，下一窗只看新来的"
+    assert ledger.drain().chat_speakers == (), "落时间线后清空，下一窗只看新来的"
 
 
 def test_chat_mention_mark_reaches_decision_view_only() -> None:
@@ -435,7 +435,7 @@ def test_chat_mention_mark_follows_the_turn_into_the_timeline() -> None:
         mention="麦麦",
         message_id="a1",
     )
-    # 同文在同一折叠窗内再入账一次：并入第一条只记数，标注与消息号都带第一条的
+    # 同文在同一折叠窗内再写入一次：并入第一条只记数，标注与消息号都带第一条的
     ledger.record_chat(
         "minecraft",
         "玩家 Alex：麦麦来看看我",

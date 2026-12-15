@@ -6,7 +6,7 @@
   摘要（``response_content`` 为活跃写入的正文存档）。dashboard 历史页按
   时间倒序分页查询。
 - 两表经 ``request_id`` 连接；``insert_llm_call`` 把两表写入放进同一事务，
-  供调用方做"聚合账 + 请求明细"的原子记账。
+  供调用方把"聚合用量 + 请求明细"两处各记一份并保持原子。
 """
 
 from __future__ import annotations

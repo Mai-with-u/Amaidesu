@@ -56,7 +56,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
 });
 
-describe('alerts store 入账', () => {
+describe('alerts store 记录', () => {
   it('core.error → error 级条目，title 取 message，落到日志页', () => {
     const feed = feedFn();
     feed(event(EVENT.coreError, { message: 'B 站连接断开' }, BASE_MS));
@@ -73,7 +73,7 @@ describe('alerts store 入账', () => {
     expect(store.unreadCount).toBe(1);
   });
 
-  it('tts.utterance.failed / game.attention_required 入账，级别与页面各异', () => {
+  it('tts.utterance.failed / game.attention_required 记录，级别与页面各异', () => {
     const feed = feedFn();
     feed(event(EVENT.ttsUtteranceFailed, { reason: 'TTS 服务超时' }, BASE_MS));
     feed(event(EVENT.gameAttentionRequired, { message: '存档冲突' }, BASE_MS + 1));
@@ -83,7 +83,7 @@ describe('alerts store 入账', () => {
     expect(store.alerts[1]).toMatchObject({ level: 'warning', source_page: '/live' });
   });
 
-  it('非订阅事件与日志通道消息不入账', () => {
+  it('非订阅事件与日志通道消息不记录', () => {
     const feed = feedFn();
     feed(event(EVENT.roomMessage, { message: '弹幕不算告警' }, BASE_MS));
     feed({
@@ -96,7 +96,7 @@ describe('alerts store 入账', () => {
     expect(useAlertsStore().alerts).toHaveLength(0);
   });
 
-  it('message 与 reason 均缺失的告警载荷不入账（无可用文案的 core.error）', () => {
+  it('message 与 reason 均缺失的告警载荷不记录（无可用文案的 core.error）', () => {
     const feed = feedFn();
     feed(event(EVENT.coreError, { data: { collector: 'x' } }, BASE_MS));
     expect(useAlertsStore().alerts).toHaveLength(0);

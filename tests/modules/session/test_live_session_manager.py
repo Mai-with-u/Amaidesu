@@ -177,7 +177,7 @@ async def test_open_twice_auto_closes_previous(store: SQLiteDatabase, bus: Event
 
 
 async def test_rehearsal_kind_rides_both_lifecycle_events(store: SQLiteDatabase, bus: EventBus) -> None:
-    """彩排场：类型落库，并随 live.started / live.ended 一起广播；结账后内存态清空。"""
+    """彩排场：类型落库，并随 live.started / live.ended 一起广播；结算后内存态清空。"""
     manager = _make_manager(store, bus)
     collector = _Collector(bus)
     await manager.start()
@@ -198,7 +198,7 @@ async def test_rehearsal_kind_rides_both_lifecycle_events(store: SQLiteDatabase,
 
 
 async def test_set_session_kind_only_corrects_ended_sessions(store: SQLiteDatabase, bus: EventBus) -> None:
-    """更正类型：进行中的场次拒绝（开播时已按类型分流），已结账的场次可改，同值返回 unchanged。"""
+    """更正类型：进行中的场次拒绝（开播时已按类型分流），已结算的场次可改，同值返回 unchanged。"""
     manager = _make_manager(store, bus)
     await manager.start()
 
@@ -319,7 +319,7 @@ async def test_delete_session_cascades_detail_rows(store: SQLiteDatabase, bus: E
 async def test_startup_marks_dangling_sessions_pending(store: SQLiteDatabase, bus: EventBus) -> None:
     """上次进程未正常退出的"进行中"显式场次，启动时标为待决（不自动收口）。
 
-    收口还是续播交用户拍板：行保持未结账态、不广播事件；待决期间
+    收口还是续播交用户拍板：行保持未结算态、不广播事件；待决期间
     ``resolve_pk()`` 返回 None，下游落库路径照旧跳过。
     """
     dangling = await store.sessions.insert_live_session(started_at_ms=1_000, source="manual")
@@ -370,7 +370,7 @@ async def test_resume_pending_session_reactivates_it(store: SQLiteDatabase, bus:
 
 
 async def test_resume_then_close_settles_normally(store: SQLiteDatabase, bus: EventBus) -> None:
-    """续播后的场次走正常结账：close_session 补结束时间并广播 live.ended（真下播）。"""
+    """续播后的场次走正常结算：close_session 补结束时间并广播 live.ended（真下播）。"""
     dangling = await store.sessions.insert_live_session(started_at_ms=1_000, source="manual")
     await store.chat.insert_live_chat(
         live_session_id=dangling, timestamp_ms=2_000, sender_role="viewer", content="断前的弹幕", message_type="danmaku"
@@ -385,7 +385,7 @@ async def test_resume_then_close_settles_normally(store: SQLiteDatabase, bus: Ev
 
     assert manager.active_pk is None
     assert collector.ended and collector.ended[0].live_session_id == dangling
-    assert collector.ended[0].superseded is False, "续播后手动结账是真下播"
+    assert collector.ended[0].superseded is False, "续播后手动结算是真下播"
 
 
 async def test_resume_rejects_when_active_session_exists(store: SQLiteDatabase, bus: EventBus) -> None:
@@ -462,7 +462,7 @@ async def test_discard_clamps_end_time_when_last_activity_precedes_start(store: 
 
 
 async def test_close_after_resume_clamps_end_time_before_future_start(store: SQLiteDatabase, bus: EventBus) -> None:
-    """续播后结账的钳制：开播时刻在未来、当下时刻早于它时以开播时刻封账，时长记 0。"""
+    """续播后结算的钳制：开播时刻在未来、当下时刻早于它时以开播时刻结算，时长记 0。"""
     future_start = int(time.time() * 1000) + 3_600_000  # 真实时刻 +1 小时，保证测试运行时"当下早于开播"恒成立
     dangling = await store.sessions.insert_live_session(started_at_ms=future_start, source="manual")
     await store.chat.insert_live_chat(
@@ -529,7 +529,7 @@ async def test_resolve_pk_after_close_returns_none(store: SQLiteDatabase, bus: E
 
 
 async def _open_with_chat(store: SQLiteDatabase, manager: LiveSessionManager) -> int:
-    """开一场并写入一条明细（让结账时行留存，不被当空场次丢弃）。"""
+    """开一场并写入一条明细（让结算时行留存，不被当空场次丢弃）。"""
     pk = await manager.open_session(kind="live")
     await store.chat.insert_live_chat(
         live_session_id=pk,
@@ -707,7 +707,7 @@ async def test_set_session_kind_moves_ledger_in_the_same_call(store: SQLiteDatab
 
 
 async def test_set_session_kind_requeues_migrated_rehearsal(store: SQLiteDatabase, bus: EventBus) -> None:
-    """v24 把存量场次标成已整理（完成时刻 == 结账时刻）；改回正式场要重新排队。"""
+    """v24 把存量场次标成已整理（完成时刻 == 结算时刻）；改回正式场要重新排队。"""
     manager = _make_manager(store, bus)
     await manager.start()
     pk = await manager.open_session(kind="rehearsal")
@@ -730,13 +730,13 @@ async def test_set_session_kind_requeues_migrated_rehearsal(store: SQLiteDatabas
 async def test_attribution_does_not_fall_back_to_previous_ended_session_while_residual_pending(
     store: SQLiteDatabase, bus: EventBus
 ) -> None:
-    """存在待决残留场次（如重启恢复前场次 80 未结账）时，归属解析不得回退错贴前一场已结束场次 79。"""
+    """存在待决残留场次（如重启恢复前场次 80 未结算）时，归属解析不得回退错贴前一场已结束场次 79。"""
     old_manager = _make_manager(store, bus)
     await old_manager.start()
     prev_ended = await _open_with_chat(store, old_manager)
     await old_manager.close_session()
     dangling = await _open_with_chat(store, old_manager)
-    # 模拟进程未结账场次 80 即重启：新实例启动后 80 位于 pending_residual_pks
+    # 模拟进程未结算场次 80 即重启：新实例启动后 80 位于 pending_residual_pks
     restarted = _make_manager(store, bus)
     await restarted.start()
 

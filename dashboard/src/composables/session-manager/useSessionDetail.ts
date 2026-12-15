@@ -10,7 +10,7 @@
  * - 改标题 / 改备注：`PATCH /live-sessions/{id}`（空串=清除）
  * - 改类型（单场）：`PATCH /live-sessions/{id}/kind`
  * - 删除：`DELETE /live-sessions/{id}`；收尾残留：`POST /live-sessions/{id}/discard`
- * - 重新整理：`POST /memory/settle/{id}/resettle`（"标记已审"是记忆账本页审核动作的收尾，
+ * - 重新整理：`POST /memory/settle/{id}/resettle`（"标记已审"是记忆记录页审核动作的收尾，
  *   不在这页）
  * - 重新生成概览与标题：`POST /live-sessions/{id}/overview`（同步长请求，进行中场次拒绝）
  * - 批量改类型 / 批量删除：`POST /live-sessions/batch/set-kind|delete`，结果逐场回报
@@ -209,7 +209,7 @@ export function useSessionDetail(options: UseSessionDetailOptions) {
     await onChanged();
   }
 
-  /** 收尾残留场次：确认放弃续播后按未播处理（异常退出留下的未结账场次） */
+  /** 收尾残留场次：确认放弃续播后按未播处理（异常退出留下的未结算场次） */
   async function discardResidual(item: LiveSessionItem): Promise<void> {
     const confirmed = await ElMessageBox.confirm(
       `这场是上次异常退出留下的残留场次（没有正常下播）。确认收尾吗？收尾后这场按未播出处理，可以正常删除。`,

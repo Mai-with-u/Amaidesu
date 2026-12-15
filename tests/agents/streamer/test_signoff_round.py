@@ -1,6 +1,6 @@
 """收播道别窗与队尾：道别那一轮看得见、落得进正在结束的那一场；下播整理与停机前先等队尾播完。
 
-道别窗的回归用真实的场次管理器、场次盖章拦截器、记账器与 SQLite 临时库串起来：
+道别窗的回归用真实的场次管理器、场次盖章拦截器、记录器与 SQLite 临时库串起来：
 手动下播时场次先写成已结束、再发 ``live.ended``，道别那一轮必须按正在结束的那一场
 读历史、给道别句盖那一场的编号、按那一场的类型回忆；这一场只在道别那一轮自己的调用链里
 看得见，道别期间新开的场次与并发的常规轮次照常按进行中场次走。场次行已删或将删（空场次、
@@ -12,7 +12,7 @@ TTS 卡死的情形把播放队列的空闲等待（公开方法）换成立即�
 
 道别窗用例不用 ``EventBus.wait_until_drained`` 等派发落地：它在 Python 3.12 下遇到
 "任务已完成、移出回调还没轮到"的时刻会同步空转卡死整个事件循环（已另行上报），
-这里改等本轮决策事件、发言事件与记账器的写库记录（共享等待助手 ``wait_until``）。
+这里改等本轮决策事件、发言事件与记录器的写库记录（共享等待助手 ``wait_until``）。
 """
 
 from __future__ import annotations
@@ -57,14 +57,14 @@ _TTS_ON = {"enabled": True, "max_queue": 3, "render_timeout_ms": 60_000, "wait_p
 
 
 # ---------------------------------------------------------------------------
-# 道别窗：真实场次管理器 + 盖章拦截器 + 记账器
+# 道别窗：真实场次管理器 + 盖章拦截器 + 记录器
 # ---------------------------------------------------------------------------
 
 
 class _LedgerChatWrites:
-    """记账器用的聊天仓储：写库原样交给真实仓储，另记下每句主播台词写进了哪一场。
+    """记录器用的聊天仓储：写库原样交给真实仓储，另记下每句主播台词写进了哪一场。
 
-    记账器在自己的订阅任务里写库，测试拿不到那个任务；包这一层只为知道"这句已经写完"，
+    记录器在自己的订阅任务里写库，测试拿不到那个任务；包这一层只为知道"这句已经写完"，
     好用共享等待助手等它，写库本身仍走真实仓储。其余方法原样转给真实仓储。
     """
 
@@ -94,7 +94,7 @@ class _LiveStack:
 
 @pytest.fixture
 async def live_stack(store: SQLiteDatabase) -> AsyncIterator[_LiveStack]:
-    """手动下播链路：场次管理器发 live.*，拦截器给事件补场次号，记账器把台词写进 live_chat。"""
+    """手动下播链路：场次管理器发 live.*，拦截器给事件补场次号，记录器把台词写进 live_chat。"""
     bus = EventBus()
     manager = LiveSessionManager(store.sessions, store.chat, bus, platform="bilibili", room_id="room")
     await manager.start()
@@ -202,7 +202,7 @@ async def _started_signoff_agent(
         chat_repo=stack.store.chat,
         sessions_repo=stack.store.sessions if with_sessions else None,
         session_manager=stack.manager,
-        # 下播整理走账本（承诺与场次档案）：接上仓储才会在道别后起一次 summary 档位整理
+        # 下播整理走记忆表（承诺与场次档案）：接上仓储才会在道别后起一次 summary 档位整理
         commitments_repo=stack.store.commitments,
         archive_repo=stack.store.archive,
         # 回忆工具走混合检索：接上索引，并在启动前把已造好的档案补进索引（不和后台补算抢先后）
@@ -235,10 +235,10 @@ async def _viewer_says(store: SQLiteDatabase, pk: int, name: str, text: str) -> 
 
 
 async def _stored_assistant_lines(stack: _LiveStack, pk: int, *, expect: int) -> List[LiveChatMessage]:
-    """等记账器把 ``expect`` 句主播台词写进这一场，再从库里读出这一场的全部主播台词。"""
+    """等记录器把 ``expect`` 句主播台词写进这一场，再从库里读出这一场的全部主播台词。"""
     await wait_until(
         lambda: stack.writes.assistant_sessions.count(pk) >= expect,
-        what=f"记账器把 {expect} 句主播台词写进场次 {pk}",
+        what=f"记录器把 {expect} 句主播台词写进场次 {pk}",
     )
     return await stack.store.chat.list_recent_live_chat(live_session_id=pk, limit=None, sender_role="assistant")
 
@@ -295,7 +295,7 @@ async def test_signoff_round_reads_and_lands_in_the_ending_session(
     assert "TNT阵还差最后一排没铺完" in first and "下次一定要把它炸了" in first, "道别那一轮看得到本场最后的原文"
     assert recalled in second and other_line not in second, "道别那一轮按正在结束的场次类型回忆上一场"
     assert [speech.live_session_id for speech in live_stack.speeches] == [pk], "道别句带的是刚结束那一场的编号"
-    assert [row.content for row in stored] == [FAREWELL], "记账器把道别句落进刚结束的那一场"
+    assert [row.content for row in stored] == [FAREWELL], "记录器把道别句落进刚结束的那一场"
     # 道别那一轮跑完之后：记忆摘要仍是这一场开播时定的那份（整场不变，不会因为下播就换一份），
     # 回忆工具不按场次类型过滤，往场的档案照样查得到
     assert "正式那场挖到了钻石" in after_recall, "道别那一轮跑完，回忆工具照样能翻到往场的档案"
@@ -428,7 +428,7 @@ async def test_round_opened_before_live_end_stays_silent_after_signoff(live_stac
     try:
         live = await manager.open_session(kind="live", title="正式开播")
         await wait_until(agent.is_live_active, what="开播回调跑完")
-        # 场次里得有消息：空场次在结账时整行丢弃，道别句就不落库了
+        # 场次里得有消息：空场次在结算时整行丢弃，道别句就不落库了
         await _viewer_says(store, live, "小鱼", "炉子点了吗")
         regular = asyncio.create_task(agent.debug_test_decision(batch=[{"nickname": "小鱼", "text": "炉子点了吗"}]))
         await asyncio.wait_for(held.entered.wait(), timeout=10)  # 常规轮停在 Planner 等放行
@@ -641,7 +641,7 @@ async def test_signoff_schedules_no_settle_when_session_row_is_gone(
 
     这一场的行还在、有可整理的对话（模拟删除场次时 live.ended 先到、删行在后）：整理一旦
     排上就会调模型写回顾，所以"没有模型调用"就是"没排整理"。两种情形下道别那一轮都不交
-    场次上下文，道别句不带场次编号；记账器没有可归属的场次时跳过写入——库里不留这一场的
+    场次上下文，道别句不带场次编号；记录器没有可归属的场次时跳过写入——库里不留这一场的
     孤儿行，也不会写出一行主播放台词。
     """
     llm, planner = FakeLLMManager(), _farewell_planner()
@@ -678,7 +678,7 @@ async def test_signoff_schedules_no_settle_when_session_row_is_gone(
     planner.plan.assert_awaited_once()
     assert llm.calls == [], "场次行已删或将删：不排收播整理，不给这一场写回顾"
     assert [speech.live_session_id for speech in speeches] == [0], "不给道别句盖已删场次的编号"
-    assert writes.assistant_sessions == [], "记账器不写主播放台词行"
+    assert writes.assistant_sessions == [], "记录器不写主播放台词行"
     stored = await store.chat.list_recent_live_chat(live_session_id=pk, limit=None, sender_role="assistant")
     assert [row.content for row in stored] == ["最后一排明天再铺"], "道别句不落库：库里只留这一场原有的台词"
     orphan_rows = await store.execute("SELECT COUNT(*) AS n FROM live_chat WHERE content = ?", (FAREWELL,))

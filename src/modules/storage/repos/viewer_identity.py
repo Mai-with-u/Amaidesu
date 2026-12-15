@@ -14,7 +14,7 @@
   最近一场正式场，避免同一场再发言时把来访场次重复计一次。
 
 合并与拆分都跨 viewers / viewer_names / 明细四表与承诺表，在一个立即事务里完成，
-避免与记账器的并发写交错。
+避免与记录器的并发写交错。
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ _COUNT_COLUMNS = (
     "paid_amount",
     "sessions_count",
 )
-# 不计付费的币种：银瓜子（免费礼物）与空币种（调试数据），与记账器口径一致
+# 不计付费的币种：银瓜子（免费礼物）与空币种（调试数据），与记录器口径一致
 _UNPAID_CURRENCIES = ("bilibili_silver_coin", "")
 _ID_LABELS = {"account_id": "账号 ID", "open_id": "开放平台 ID"}
 
@@ -265,7 +265,7 @@ def _split_id(conn: sqlite3.Connection, row: Dict[str, Any], id_kind: IdKind, co
 
 
 def _detail_stats(conn: sqlite3.Connection, viewer_id: int) -> Dict[str, int]:
-    """按明细重算一位观众的计数，口径与记账器一致（发言只算弹幕，付费排除免费币种）。"""
+    """按明细重算一位观众的计数，口径与记录器一致（发言只算弹幕，付费排除免费币种）。"""
 
     def one(sql: str) -> int:
         return int(conn.execute(sql, (viewer_id,)).fetchone()[0] or 0)

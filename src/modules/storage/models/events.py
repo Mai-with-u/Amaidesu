@@ -60,7 +60,7 @@ class DelegationRecord(BaseModel):
     status: str = Field(
         default="accepted",
         description=(
-            "终态：accepted=还没了结；其余为任务账本终态（succeeded / undelivered / cancelled / failed / timeout）"
+            "终态：accepted=还没了结；其余为委派终态（succeeded / undelivered / cancelled / failed / timeout）"
             "或 interrupted（重启打断）"
         ),
     )

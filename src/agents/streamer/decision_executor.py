@@ -6,7 +6,7 @@
 → 产出送发言管线 → 发射 ``planner.decision`` 与 idle 状态。
 
 依赖全部构造期注入（不持 Agent 引用）；决策回合材料经 ``window_opener``
-一次取齐（出账与读取的顺序不变量内化在 SessionScope.open_window），
+一次取齐（落时间线与读取的顺序不变量内化在 SessionScope.open_window），
 流程单文本与运营提醒这两个非场次作用域项仍经 provider 回调自取。
 
 收播道别那一轮由调用方带上正在结束的场次（``ClosingSession``）：开窗按这一场
@@ -181,7 +181,7 @@ class DecisionRoundExecutor:
     ) -> None:
         """决策回合材料的取用契约：
 
-        - window_opener: 开一个决策回合，一次取齐场次作用域材料（出账先于读取，
+        - window_opener: 开一个决策回合，一次取齐场次作用域材料（落时间线先于读取，
           顺序不变量内化在 ``SessionScope.open_window``）。每轮以关键字
           ``scope_pk`` 调用：常规轮次为 None，收播道别那一轮为正在结束的场次号。
           返回的 ``WindowMaterials`` 字段语义见其类型注释——``history`` 的 ``None``
@@ -357,8 +357,8 @@ class DecisionRoundExecutor:
             "total_duration_ms": self._clock() - started_ms,
         }
 
-        # 开决策回合：出账 + 读历史 + 本回合批次 + 时间线 notes 一次取齐（顺序不变量
-        # 在 SessionScope.open_window 内化——出账的时间线行必先进本轮投影）
+        # 开决策回合：落时间线 + 读历史 + 本回合批次 + 时间线 notes 一次取齐（顺序不变量
+        # 在 SessionScope.open_window 内化——落进时间线的行必先进本轮投影）
         window_opened_ms = self._clock()
         open_input_version = self._current_input_version()
         materials = await self._window_opener(scope_pk=scope_pk)

@@ -355,9 +355,9 @@ async def test_new_viewer_and_pending_deletion_viewers_are_not_presence(store: S
 async def test_forget_command_gets_a_notice_and_enables_retraction(
     store: SQLiteDatabase, privacy: PrivacyService
 ) -> None:
-    """遗忘命令回执：忘了我即时回执；撤回短语只认记账侧确认已生效的那一次撤回。
+    """遗忘命令回执：忘了我即时回执；撤回短语只认记录侧确认已生效的那一次撤回。
 
-    线索侧自己不猜——没经过记账入口的撤回短语不回执，否则会答应一场并不会发生的撤回。
+    线索侧自己不猜——没经过记录入口的撤回短语不回执，否则会答应一场并不会发生的撤回。
     """
     session_id = await _session(store)
     await _viewer(store, external_id="u1", name="阿杰")
@@ -367,7 +367,7 @@ async def test_forget_command_gets_a_notice_and_enables_retraction(
     assert "【已按" in forget.text and "m815" in forget.text
 
     unhandled = await provider.collect(batch=[_message(content="开玩笑的", message_id="m821")])
-    assert unhandled.text == "", "记账侧没处理过的撤回短语不回执"
+    assert unhandled.text == "", "记录侧没处理过的撤回短语不回执"
 
     assert (
         await privacy.process_incoming_viewer_message(
@@ -849,7 +849,7 @@ async def _insert_danmaku_evidence(
 async def test_game_lead_intent_recalls_social_fact_and_archive_without_embedding(
     store: SQLiteDatabase, with_fts_index: bool
 ) -> None:
-    """游戏主控态不配向量模型时，按意图文本精准浮出被前 6 条截断的 works 事实与跨场档案，并遵守限频与记账。"""
+    """游戏主控态不配向量模型时，按意图文本精准浮出被前 6 条截断的 works 事实与跨场档案，并遵守限频与记录。"""
     old_session = await store.sessions.insert_live_session(started_at_ms=_NOW - 86_400_000)
     await store.sessions.close_live_session(live_session_id=old_session, ended_at_ms=_NOW - 80_000_000)
     current_session = await _session(store)

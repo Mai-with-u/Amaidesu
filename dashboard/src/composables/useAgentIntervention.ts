@@ -41,7 +41,7 @@ const MINECRAFT_PROMPT_MODE: AgentSendMode = {
 const MINECRAFT_DELEGATE_MODE: AgentSendMode = {
   key: 'delegate',
   label: '委派',
-  desc: '派一项新工作：登记任务账本并送达目标，受理回执任务号，任务卡在此可见',
+  desc: '派一项新工作：登记委派记录并送达目标，受理回执任务号，任务卡在此可见',
   placeholder: '工作指令（自然语言：目标与约束，不规定步骤）',
 };
 

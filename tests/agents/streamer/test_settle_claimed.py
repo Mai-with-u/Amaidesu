@@ -1,4 +1,4 @@
-"""下播整理列出"她说欠着、账上却找不到的"：只进待审区，账上对得上的不列，驳回过的不再列，从不自动登记。"""
+"""下播整理列出"她说欠着、承诺记录里却找不到的"：只进待审区，记录里对得上的不列，驳回过的不再列，从不自动登记。"""
 
 from __future__ import annotations
 
@@ -86,7 +86,7 @@ async def _danmaku(store: SQLiteDatabase, session: int, content: str, message_id
 async def test_claimed_missing_goes_to_review_and_is_never_registered(
     store: SQLiteDatabase, prompt_manager: PromptManager
 ) -> None:
-    """账上找不到的列成候选（挂上她回的那条弹幕）；账上已有、已了结、本场新登记的都不列。"""
+    """记录里找不到的列成候选（挂上她回的那条弹幕）；记录里已有、已了结、本场新登记的都不列。"""
     session = await _session(store)
     closed = await store.commitments.insert_commitment(what="给大家讲鬼故事", quote="下次讲鬼故事", now_ms_value=10)
     assert closed is not None and await store.commitments.close_commitment(commitment_id=closed)

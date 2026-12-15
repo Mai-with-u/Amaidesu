@@ -28,7 +28,7 @@ class StreamerToolRegistrationMixin:
     """工具面：对外声明与注册。"""
 
     def list_tools(self) -> Iterable[ToolSpec]:
-        """声明本 Agent 暴露的工具（审计对账口径，AgentManager.audit_tools）。
+        """声明本 Agent 暴露的工具（审计核对口径，AgentManager.audit_tools）。
 
         只有真工具进声明：``streamer_reply``（注册 + 名单 ["streamer"]）。
         should_speak_proactively / parse_command 是代码直连的内部件，不是工具、

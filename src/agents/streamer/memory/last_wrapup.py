@@ -1,10 +1,10 @@
-"""开播【上次收尾】（D2-2）：用确定性账面数据拼出上一正式场收工时的实况，不依赖下播整理。
+"""开播【上次收尾】（D2-2）：用确定性记录数据拼出上一正式场收工时的实况，不依赖下播整理。
 
 只在开播头两窗（或到本场第一件委派受理为止）注入参考段，不改动系统提示词前缀缓存：
 - 上一场最后在哪个存档（对比眼下所在存档）；
 - 下播时还在做、待办或搁下的委派及状态；
 - 下播前最后播出的几句台词；
-- 上一场已整理完成时，再附上那一场新登记的承诺；还没整理完则明确注明"上一场的事还没整理，下面只有账面记录"。
+- 上一场已整理完成时，再附上那一场新登记的承诺；还没整理完则明确注明"上一场的事还没整理，下面只有记录"。
 """
 
 from __future__ import annotations
@@ -59,8 +59,8 @@ _DELEGATION_CLIP_CHARS = 60
 # 上一场新登记承诺展示上限
 LAST_WRAPUP_MAX_COMMITMENTS = 5
 
-_WRAPUP_HEADER = "【上次收尾】（上一场结束时的账面实况，开场接话参考；做不做看眼前）"
-UNSETTLED_PREVIOUS_NOTE = "上一场的事还没整理，下面只有账面记录。"
+_WRAPUP_HEADER = "【上次收尾】（上一场结束时的记录实况，开场接话参考；做不做看眼前）"
+UNSETTLED_PREVIOUS_NOTE = "上一场的事还没整理，下面只有记录。"
 _AUTO_CLOSE_PREFIX = "下播自动收尾"
 _PLANNER_INITIATOR = "planner-react"
 
@@ -83,11 +83,11 @@ def _clip(text: str, limit: int) -> str:
 def classify_ending_delegation(record: DelegationRecord) -> Optional[str]:
     """判定一条委派在上一场结束时是否处于"在做 / 待办 / 搁下"，返回给人看的状态词；已结单返回 None。
 
-    覆盖三类账面落法：
+    覆盖三类记录落法：
     1. 下播结算写成 ``cancelled``：在做/待办的归类看 ``prior_status`` 字段（受理行记下的下播前状态），
        搁下做到哪一句只在中文摘要里有，按 Minecraft 包下播收尾摘要的措辞读回；
     2. 进程异常中断收尾写成 ``interrupted``；
-    3. 账面仍停在非终态（``accepted`` / ``running`` / ``waiting_for_decision`` / ``queued``）。
+    3. 记录仍停在非终态（``accepted`` / ``running`` / ``waiting_for_decision`` / ``queued``）。
     """
     status = (record.status or "").strip()
     summary = " ".join((record.summary or "").split())
@@ -229,7 +229,7 @@ class LastWrapupReader:
         live_session_id: Optional[int] = None,
         current_saves: Optional[Mapping[str, GameSave]] = None,
     ) -> LastWrapupResult:
-        """用确定性账面数据拼出上一场的【上次收尾】；没有上一场或无内容时返回空结果。"""
+        """用确定性记录数据拼出上一场的【上次收尾】；没有上一场或无内容时返回空结果。"""
         try:
             prev = await self._sessions_repo.latest_ended_session(
                 kind=kind,
@@ -287,7 +287,7 @@ class LastWrapupReader:
             except Exception as exc:  # noqa: BLE001
                 logger.warning(f"读上一场 #{prev_id} 新承诺失败（跳过承诺行）: {exc}", exc=exc)
 
-        # 若上一场已整理且四项确定性账面全空（如空场），整段省略不刷空抬头
+        # 若上一场已整理且四项确定性记录全空（如空场），整段省略不刷空抬头
         if settled and not body:
             return LastWrapupResult(previous_session_id=prev_id, settled=True)
 
@@ -310,7 +310,7 @@ async def build_last_wrapup(
     live_session_id: Optional[int] = None,
     current_saves: Optional[Mapping[str, GameSave]] = None,
 ) -> LastWrapupResult:
-    """用确定性账面数据拼出上一场的【上次收尾】；没有上一场或无内容时返回空结果。"""
+    """用确定性记录数据拼出上一场的【上次收尾】；没有上一场或无内容时返回空结果。"""
     reader = LastWrapupReader(
         sessions_repo=sessions_repo,
         chat_repo=chat_repo,

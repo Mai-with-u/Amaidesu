@@ -1,12 +1,12 @@
 /**
- * 「Maigo 同步」页数据面：核心三源（桥接器状态 / 回填进度 / 待补推欠账）+ 远端在线态。
+ * 「Maigo 同步」页数据面：核心三源（桥接器状态 / 回填进度 / 待补推队列）+ 远端在线态。
  *
  * 生命周期语义：页面在 keep-alive 内——首屏数据由 setup 里的 refresh(true) 拉取，
  * 周期保鲜交给 useKeepAlivePolling（激活态轮询、失活态停止、paused 可在激活态内
  * 挂起）；轮询为静默模式，失败只写 loadError 不弹消息。
  *
  * 轮询拆快慢两路：核心三源走 3s 快路；MaiGO 远端分支在线态是一次跨进程 HTTP 查询
- * （远端离线时还伴随超时等待），放快路会拖慢账目刷新频率，独立走 30s 慢路。
+ * （远端离线时还伴随超时等待），放快路会拖慢记录刷新频率，独立走 30s 慢路。
  */
 import { ref, type Ref } from 'vue';
 import { maigoSyncApi } from '@/api/maigoSync';
@@ -23,7 +23,7 @@ export const MAIGO_SYNC_POLL_INTERVAL_MS = 3_000;
 export const MAIGO_REMOTE_POLL_INTERVAL_MS = 30_000;
 
 export interface UseMaigoSyncOptions {
-  /** 激活态下的轮询暂停开关（如同步内容页签激活时挂起账目轮询）；不传则不暂停 */
+  /** 激活态下的轮询暂停开关（如同步内容页签激活时挂起记录轮询）；不传则不暂停 */
   paused?: Ref<boolean>;
 }
 

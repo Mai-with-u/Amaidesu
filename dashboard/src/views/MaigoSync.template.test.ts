@@ -4,15 +4,15 @@
 // （LLMHistory.template.test.ts）降级为源码结构断言。
 //
 // 守护的语义：
-// 1. 页签化后「同步账目」四区块与「同步内容」页签都要在页上，漏挂一个
+// 1. 页签化后「同步记录」四区块与「同步内容」页签都要在页上，漏挂一个
 //    就等于该内容从界面消失；
 // 2. 内容页签必须懒加载（tab-pane lazy + 首次激活 ensureLoaded），不能把
-//    五列表拉取挂到页面首屏——账目页签的 3s 轮询不该被放大成内容拉取；
+//    五列表拉取挂到页面首屏——记录页签的 3s 轮询不该被放大成内容拉取；
 // 3. 内容面板从组合式单实例 prop 接数据，禁止面板各自再建 useMaigoContent
 //    实例（会造成多份状态与重复拉取）；
 // 4. 内容浏览是主从分栏：左列内容源、右列条目流，不能退回成单列长清单
 //    （这是上一版被判定难用的原因）；
-// 5. 账目页签的账目信息结构：连接身份行、单行空态、回填进度分母、签出
+// 5. 记录页签的信息结构：连接身份行、单行空态、回填进度分母、签出
 //    历史折叠、首屏骨架、错误提示归属页签内。
 
 import { readFileSync } from 'node:fs';
@@ -32,15 +32,15 @@ const listSource = readFileSync(
   'utf-8',
 );
 
-// 账目页签内的模板片段（alert 归属、骨架、身份行都在这段内）
+// 记录页签内的模板片段（alert 归属、骨架、身份行都在这段内）
 const ledgerPaneSource = pageSource.slice(
-  pageSource.indexOf('label="同步账目"'),
+  pageSource.indexOf('label="同步记录"'),
   pageSource.indexOf('label="同步内容"'),
 );
 
 describe('MaigoSync 页签结构', () => {
-  it('同步账目与同步内容两页签都在，四区块挂账目页签', () => {
-    expect(pageSource).toContain('label="同步账目"');
+  it('同步记录与同步内容两页签都在，四区块挂记录页签', () => {
+    expect(pageSource).toContain('label="同步记录"');
     expect(pageSource).toContain('label="同步内容"');
     expect(pageSource).toContain('接入分支');
     expect(pageSource).toContain('本场同步');
@@ -89,12 +89,12 @@ describe('MaigoSync 页签结构', () => {
   });
 });
 
-describe('MaigoSync 账目页签结构', () => {
-  it('错误提示与首屏骨架都在账目页签内，不飘到页签外', () => {
+describe('MaigoSync 记录页签结构', () => {
+  it('错误提示与首屏骨架都在记录页签内，不飘到页签外', () => {
     expect(ledgerPaneSource).toContain('loadError');
     expect(ledgerPaneSource).toContain('el-skeleton');
     expect(ledgerPaneSource.indexOf('el-alert')).toBeGreaterThan(-1);
-    // 整页上不再有账目页签之外的 alert 挂点
+    // 整页上不再有记录页签之外的 alert 挂点
     expect(pageSource.indexOf('el-alert')).toBeGreaterThan(pageSource.indexOf('el-tabs'));
   });
 
@@ -130,7 +130,7 @@ describe('MaigoSync 账目页签结构', () => {
     expect(pageSource).toContain('recent-group-head');
   });
 
-  it('status 未到达时账目页签渲染骨架占位', () => {
+  it('status 未到达时记录页签渲染骨架占位', () => {
     expect(ledgerPaneSource).toMatch(/el-skeleton[^>]*v-else-if="!status"/);
   });
 });

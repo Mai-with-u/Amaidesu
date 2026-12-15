@@ -557,7 +557,7 @@ class LLMManager:
             model_index=self._models,
             model_prices=self._model_prices,
         )
-        # 在途 LLM 调用计数与收敛事件：停机清理在关闭 SQLite 前经此等待全部在途调用与出账收敛
+        # 在途 LLM 调用计数与收敛事件：停机清理在关闭 SQLite 前经此等待全部在途调用与写入收敛
         self._in_flight_calls: int = 0
         self._in_flight_idle = asyncio.Event()
         self._in_flight_idle.set()
@@ -1071,7 +1071,7 @@ class LLMManager:
                     update={
                         "request_id": request_id,
                         # 响应 model 是上游自报名（网关会回自己的渠道别名），统一
-                        # 归一为引用名，下游落账、展示与计价口径才不随上游漂移
+                        # 归一为引用名，下游落库、展示与计价口径才不随上游漂移
                         "model": resolved_model.model_name,
                         "reasoning_echo": _echo_reasoning(response, resolved_model),
                     }
@@ -1308,13 +1308,13 @@ class LLMManager:
 
     @property
     def in_flight_count(self) -> int:
-        """当前在途 LLM 调用数与在途出账落库数之和的上限观测值。"""
+        """当前在途 LLM 调用数与在途写入落库数之和的上限观测值。"""
         return self._in_flight_calls + self._observer.writes_in_flight
 
     async def wait_in_flight_settled(self, *, timeout_s: float = 5.0) -> bool:
-        """等待在途 LLM 调用与 CallObserver 出账落库全部收敛；全部收口返回 True，超时返回 False。
+        """等待在途 LLM 调用与 CallObserver 写入落库全部收敛；全部收口返回 True，超时返回 False。
 
-        停机清理在关闭 SQLite 连接管理器之前调用本方法，防止刚返回的在途调用写账撞到已关闭的库。
+        停机清理在关闭 SQLite 连接管理器之前调用本方法，防止刚返回的在途调用写库撞到已关闭的库。
         """
         budget = max(0.01, float(timeout_s))
         deadline = time.monotonic() + budget

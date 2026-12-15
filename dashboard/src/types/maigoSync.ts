@@ -90,7 +90,7 @@ export interface MaigoBackfillStatus {
   completed: MaigoBackfillCompleted;
 }
 
-/** 一条待补推的签入欠账 */
+/** 一条待补推的签入条目 */
 export interface MaigoPendingCheckinItem {
   checkout_id: string;
   live_session_id: number;
@@ -134,7 +134,7 @@ export interface MaigoRemoteOverview {
   recent_sessions: MaigoRemoteSessionItem[];
 }
 
-// ---- 同步内容页签（出账 = 按回填断点枚举；签入/接收 = 旁路留档） ----
+// ---- 同步内容页签（推发 = 按回填断点枚举；签入/接收 = 旁路留档） ----
 
 /** 同步内容类响应的公共降级位（available=false = 读取服务未装配） */
 export interface MaigoContentPageBase {

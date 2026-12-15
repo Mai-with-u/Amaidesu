@@ -136,7 +136,7 @@ class SettleListResponse(BaseModel):
 
 
 class NearCommitment(BaseModel):
-    """账上和"她说欠着的"那件事最接近的一条承诺：审的人据此判断是漏登记还是她编的。"""
+    """记录里和"她说欠着的"那件事最接近的一条承诺：审的人据此判断是漏登记还是她编的。"""
 
     id: int = Field(description="承诺主键")
     what: str = Field(description="动作标题")
@@ -161,7 +161,7 @@ class CandidateItem(BaseModel):
     archive_line_id: Optional[int] = Field(default=None, description="批准后生成的档案行")
     commitment_id: Optional[int] = Field(default=None, description="批准后登记的承诺")
     nearest_commitments: List[NearCommitment] = Field(
-        default_factory=list, description="她说欠着的一类：账上（未了结、已了结）字面最接近的至多 3 条"
+        default_factory=list, description="她说欠着的一类：记录里（未了结、已了结）字面最接近的至多 3 条"
     )
 
 
@@ -180,7 +180,7 @@ class CandidateApproveRequest(BaseModel):
 
 
 class LedgerMutationResponse(BaseModel):
-    """账本上的写操作统一回执。"""
+    """承诺记录上的写操作统一回执。"""
 
     success: bool = Field(description="是否改到了数据")
     detail: str = Field(default="", description="给页面看的说明")

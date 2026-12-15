@@ -36,7 +36,7 @@ class RoomMessageUser(BaseModel):
 
     同一平台可能有两种用户 ID：账号本身的 ID（B 站 uid）与开放平台发给某个
     应用的 ID（B 站 open_id）。``id_kind`` 说明 ``id`` 属于哪一种，由采集器
-    作为装配期常量写入；记账器据此把消息归到同一位观众身上。
+    作为装配期常量写入；记录器据此把消息归到同一位观众身上。
 
     Attributes:
         id: 用户外部 ID（种类见 ``id_kind``）
@@ -227,7 +227,7 @@ class RoomMessagePayload(BasePayload):
       非弹幕、非主播；落 live_chat 时 ``sender_role="partner"``，不计观众统计）
 
     发布者：直播接入层（弹幕/礼物/SC/进房接收 → 结构化）
-    订阅者：Planner（订 ``room.message.danmaku`` 高价值醒来）、后台记账器（订 ``room.*`` 写 live_sessions 状态）
+    订阅者：Planner（订 ``room.message.danmaku`` 高价值醒来）、后台记录器（订 ``room.*`` 写 live_sessions 状态）
 
     Attributes:
         live_session_id: 场次主键（live_sessions.id）。发布方（采集器/模拟器）不填，

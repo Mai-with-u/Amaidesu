@@ -16,7 +16,7 @@
 
 每 tick 的"读信号 → 折参 → 规则判定 → 确认消费"完整判定序由
 :meth:`ProactiveSignals.evaluate_tick` 单点承担——消费纪律与判定序
-同属信号账本一侧，调用方拿到判定结果只负责执行。
+同属信号记录一侧，调用方拿到判定结果只负责执行。
 """
 
 from __future__ import annotations

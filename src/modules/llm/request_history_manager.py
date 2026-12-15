@@ -1,7 +1,7 @@
 """LLM 请求历史读面（SQLite ``llm_requests`` 表之上的查询接口）
 
-写入侧已收敛到 :mod:`src.modules.llm.observation` 的出账单一入口（引擎在
-每次调用结束时一次落账）；本类只承担 Dashboard 的查询面：把仓储查询结果
+写入侧已收敛到 :mod:`src.modules.llm.observation` 的写入单一入口（引擎在
+每次调用结束时一次落库）；本类只承担 Dashboard 的查询面：把仓储查询结果
 映射为历史记录字典，查询签名与返回形状对下游保持稳定。
 
 生产装配由组合根注入 ``LLMRepo``（与引擎写侧同库同源）；未注入时查询

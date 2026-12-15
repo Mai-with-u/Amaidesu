@@ -1,6 +1,6 @@
 """room.state.watched_count 接线：事件订阅把累计观看人次写进主播侧 RoomState 快照。
 
-该事件是纯记账数据源（后台记账经 get_snapshot 写 live_sessions），不进决策缓冲。
+该事件是纯记录数据源（后台记录经 get_snapshot 写 live_sessions），不进决策缓冲。
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ async def test_watched_count_event_updates_room_state_snapshot() -> None:
 
 
 async def test_watched_count_event_does_not_enter_decision_buffer() -> None:
-    """房间状态推送是记账数据源：不进决策消息缓冲、不触发决策回合。"""
+    """房间状态推送是记录数据源：不进决策消息缓冲、不触发决策回合。"""
     bus = EventBus()
     plan = AsyncMock(return_value=None)
     planner = MagicMock()

@@ -86,7 +86,7 @@ def create_app() -> FastAPI:
     # 后台任务可见性（底栏任务条刷新恢复：进行中任务清单；实时变化走 background.task.changed 推送）
     app.include_router(background.router, prefix="/api/v1/background-tasks", tags=["BackgroundTasks"])
 
-    # MaiGO 同步观测（「Maigo 同步」页数据源：桥接器运行态 / 回填进度 / 待补推欠账 / 分支在线态）
+    # MaiGO 同步观测（「Maigo 同步」页数据源：桥接器运行态 / 回填进度 / 待补推队列 / 分支在线态）
     app.include_router(maigo_sync.router, prefix="/api/v1/maigo-sync", tags=["MaigoSync"])
 
     # 观众统计只读端点（viewers 表最小消费面）
@@ -103,7 +103,7 @@ def create_app() -> FastAPI:
     # 游戏里的人：玩家列表、观众对号确认与删玩家
     app.include_router(players.router, prefix="/api/v1/memory/players", tags=["Memory"])
 
-    # 任务卡快照（进行中账本 + 已完结事件聚合，游戏 Agent 委派任务消费面）
+    # 任务卡快照（进行中委派记录 + 已完结事件聚合，游戏 Agent 委派任务消费面）
     app.include_router(tasks.router, prefix="/api/v1/tasks", tags=["Tasks"])
 
     # 问题反馈只读端点（游戏 Agent 遇到问题时自己记下的问题，列表与单条详情）

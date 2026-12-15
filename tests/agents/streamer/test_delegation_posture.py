@@ -1,4 +1,4 @@
-"""委派处境判定（delegation_posture）：任务账本状态与存储委派账记录的处境归类、待办事实判定。"""
+"""委派处境判定（delegation_posture）：委派记录状态与存储委派记录的处境归类、待办事实判定。"""
 
 from __future__ import annotations
 
@@ -75,6 +75,6 @@ def test_was_queued_by_prior_status() -> None:
 
 
 def test_was_queued_falls_back_to_summary_sniff() -> None:
-    # 旧账面行没有 delegation_queued 受理行时，排队事实只写在终态摘要里
+    # 旧记录行没有 delegation_queued 受理行时，排队事实只写在终态摘要里
     assert was_queued(_record("cancelled", prior_status="accepted", summary="下播自动收尾（待办，还没开工）")) is True
     assert was_queued(_record("cancelled", prior_status="accepted", summary="下播自动收尾（当时在做）")) is False

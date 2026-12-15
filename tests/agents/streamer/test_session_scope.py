@@ -1,6 +1,6 @@
 """SessionScope：场次作用域状态与决策回合开窗的接口级测试。
 
-锁定的不变量：出账先于读取（open_window 内化的顺序契约）、读历史纯读、
+锁定的不变量：落时间线先于读取（open_window 内化的顺序契约）、读历史纯读、
 合并投影按发生时刻稳定排序、读库失败宁可无历史、清场五件套、补记的
 落库判定分支。时间线投影本体（project）有自己的测试，此处多用替身；
 "道别那一轮开窗不把时间线当作换场清空"要看真实时间线的章节是否还在，那一条用真件。
@@ -101,7 +101,7 @@ def _scope(
     )
 
 
-# 开窗：出账先于读取，且每回合恰好出账一次
+# 开窗：落时间线先于读取，且每回合恰好落一次
 
 
 async def test_open_window_drains_before_reading_history() -> None:
@@ -122,7 +122,7 @@ async def test_open_window_drains_before_reading_history() -> None:
     materials = await scope.open_window()
 
     assert isinstance(materials, WindowMaterials)
-    assert calls == ["drain", "project"], "出账先于读取——出账行才能进本轮投影"
+    assert calls == ["drain", "project"], "落时间线先于读取——落出的行才能进本轮投影"
 
 
 async def test_second_open_window_drains_empty_batch() -> None:
@@ -134,7 +134,7 @@ async def test_second_open_window_drains_empty_batch() -> None:
     second = await scope.open_window()
 
     assert first.game_batch.events != ()
-    assert second.game_batch.events == (), "账本已出账，第二窗不再重放"
+    assert second.game_batch.events == (), "时间线已落出，第二窗不再重放"
 
 
 async def test_read_history_is_pure_read() -> None:
@@ -143,8 +143,8 @@ async def test_read_history_is_pure_read() -> None:
     await scope.read_history()
 
     batch_before = scope.current_window_batch()
-    assert batch_before.events == (), "纯读不触发出账"
-    assert await scope.read_history() == [], "纯读不落时间线：待出账的事件行不进投影"
+    assert batch_before.events == (), "纯读不触发落时间线"
+    assert await scope.read_history() == [], "纯读不落时间线：待落的事件行不进投影"
 
 
 # 读历史：合并投影与失败语义

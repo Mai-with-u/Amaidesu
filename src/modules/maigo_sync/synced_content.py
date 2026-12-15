@@ -1,6 +1,6 @@
 """「Maigo 同步」页同步内容的读取与服务组合。
 
-出账（推给 MaiGO 的内容）以回填断点文件为本地事实源：解析其中"已完成 ID 集合"，
+推发（推给 MaiGO 的内容）以回填断点文件为本地事实源：解析其中"已完成 ID 集合"，
 回查本地 SQLite（只读）取原文展示；选材与格式化复用 ``selection.py``，与回填
 实际推送的内容逐字一致。签入载荷与直播期收到的内容以旁路留档文件为事实源
 （``sync_log.py``，只覆盖留档上线之后的同步）。
@@ -713,7 +713,7 @@ class SyncedContentReader:
 
 @dataclass
 class MaigoSyncContentService:
-    """同步内容页签的读取服务组合：出账读取器 + 签入留档 + 接收留档。"""
+    """同步内容页签的读取服务组合：推发读取器 + 签入留档 + 接收留档。"""
 
     reader: SyncedContentReader
     checkin_sent_log: CheckinSentLog

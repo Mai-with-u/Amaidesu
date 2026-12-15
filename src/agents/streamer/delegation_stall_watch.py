@@ -6,7 +6,7 @@
 
 - 每次告警一条决策回合必读材料行：委派原话、已停多久、第几次告警；
 - 停着等定夺（waiting_for_decision）的委派连续收到第 N 次
-  告警仍无决断（无撤单 / 无改单 / 无账面变化）→ 判自动撤单，由调用方经
+  告警仍无决断（无撤单 / 无改单 / 无记录变化）→ 判自动撤单，由调用方经
   ``framework_task_settle``（``outcome="drop"``）撤掉并补一条场记事实
   （"这件事我喊停了"），主播下一窗顺带交代。N 可配
   （``[tools.tasks].stall_auto_cancel_alerts``）。
@@ -15,12 +15,12 @@
 排队等待阶段不产生停滞告警材料、也不判自动撤单；running 不自动杀：运行中
 任务有自己的活动看门狗与目标停滞通路。
 
-计数与"有无决断"的判定方式：停滞告警本身会刷新账面 ``updated_at_ms``，时间
+计数与"有无决断"的判定方式：停滞告警本身会刷新记录的 ``updated_at_ms``，时间
 戳判不出决断；这里对每次告警比对（状态，过滤掉旁注键的快照）——旁注是执行
 侧随手记的一句判断、不算进展，过滤口径与委派受理核心的看门狗一致
 （instruction / own_words 是受理时落下的原文，也不随进展变化）。两次告警之
-间这份对比发生了变化，或收到非告警的账面变化（真状态迁移），都算有进展 /
-有决断，重新计数；账面走到终态（含被撤）即出册。
+间这份对比发生了变化，或收到非告警的记录变化（真状态迁移），都算有进展 /
+有决断，重新计数；记录走到终态（含被撤）即出册。
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ def _progress_view(snapshot: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
 class StallAlertOutcome:
     """一次停滞告警的处置结果：决策回合材料行与是否判自动撤单。
 
-    ``material`` 是未经脱敏的行原文（含委派原话），入账侧统一脱敏。
+    ``material`` 是未经脱敏的行原文（含委派原话），写入侧统一脱敏。
     """
 
     material: str
@@ -88,7 +88,7 @@ class DelegationStallWatch:
         """停滞告警计数：返回决策回合材料与是否判自动撤单；非委派告警返回 None。
 
         ``payload`` 是 ``TaskChangedPayload``（alert=True）。同一任务两次告警之间
-        账面对比没变 → 累计计数；变了 → 算有进展/决断，从这次重新数。
+        记录对比没变 → 累计计数；变了 → 算有进展/决断，从这次重新数。
         """
         task_id = str(payload.task_id)
         status = str(payload.status)
@@ -109,7 +109,7 @@ class DelegationStallWatch:
             )
             self._entries[task_id] = entry
         elif digest != entry.digest:
-            # 账面变了（决断或进展）：从这次告警重新计数
+            # 记录变了（决断或进展）：从这次告警重新计数
             entry.digest = digest
             entry.base_ms = int(payload.timestamp_ms or self._clock())
             entry.own_words = self._own_words(snapshot) or entry.own_words
@@ -133,7 +133,7 @@ class DelegationStallWatch:
         )
 
     def note_change(self, payload: Any) -> None:
-        """非告警的账面变化：终态出册；其余真变化算有进展/决断，重置计数基准。"""
+        """非告警的记录变化：终态出册；其余真变化算有进展/决断，重置计数基准。"""
         task_id = str(payload.task_id)
         entry = self._entries.get(task_id)
         if entry is None:

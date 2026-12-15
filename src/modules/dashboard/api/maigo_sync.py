@@ -1,7 +1,7 @@
 """MaiGO 同步观测端点（``/api/v1/maigo-sync``）。
 
-「Maigo 同步」页的数据源：桥接器运行态快照、历史回填进度、待补推欠账、MaiGO
-服务端各分支在线态，以及同步内容页签的出账/签入/接收留档明细。
+「Maigo 同步」页的数据源：桥接器运行态快照、历史回填进度、待补推队列、MaiGO
+服务端各分支在线态，以及同步内容页签的推发/签入/接收留档明细。
 ``[maigo_sync]`` 未启用时桥接器不装配——这是配置选择不是故障，全部端点一律按
 ``assembled=false`` / ``available=false`` / 空数据降级，不返回 503（区别于
 ``required=True`` 的业务组件端点）。
@@ -69,9 +69,9 @@ async def get_backfill_status(bridge: MaigoBridgeDep) -> MaigoBackfillResponse:
     return MaigoBackfillResponse(**await bridge.backfill_status())
 
 
-@router.get("/pending", response_model=MaigoPendingCheckinResponse, summary="待补推签入欠账清单")
+@router.get("/pending", response_model=MaigoPendingCheckinResponse, summary="待补推签入条目清单")
 async def list_pending_checkins(bridge: MaigoBridgeDep) -> MaigoPendingCheckinResponse:
-    """签入重试用尽后落盘的欠账（就地 JSONL 队列镜像）；未启用或队列为空时回空列表。"""
+    """签入重试用尽后落盘的待补推条目（就地 JSONL 队列镜像）；未启用或队列为空时回空列表。"""
     if bridge is None:
         return MaigoPendingCheckinResponse(items=[])
     rows = await bridge.pending_checkins()

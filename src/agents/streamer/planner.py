@@ -184,9 +184,9 @@ class PlannerEnv:
     opening_wrapup_provider: Optional[Callable[[], Awaitable[Optional[Any]]]] = None
     # 本场最近已说台词（含嘴与决策，旧→新）：补齐尚未落库或无库路径下的嘴台词，让回复器立即可见
     recent_speeches_provider: Optional[Callable[[], Sequence[str]]] = None
-    # 出声前与嘴对账（候选台词, 起始时刻 -> 裁决）：本轮开窗后嘴说过话或命中已欢迎名单时做核对
+    # 出声前与嘴核对（候选台词, 起始时刻 -> 裁决）：本轮开窗后嘴说过话或命中已欢迎名单时做核对
     mouth_reconciler: Optional[Callable[[str, int], Awaitable[ReconcileVerdict]]] = None
-    # 对账判定矛盾作废、需要退回 Planner 重想一步时，拉取本回合开窗后的最新事实快照（嘴说的话、新游戏事件、一句话现场）
+    # 核对判定矛盾作废、需要退回 Planner 重想一步时，拉取本回合开窗后的最新事实快照（嘴说的话、新游戏事件、一句话现场）
     fresh_context_since: Optional[Callable[[int], Awaitable[Dict[str, Any]]]] = None
     # 可注入时钟（缺省为真实毫秒时钟）
     clock: Callable[[], int] = now_ms
@@ -329,7 +329,7 @@ class Planner:
         self._frame_stale_warn_ms = env.frame_stale_warn_ms if env else 0
         self._last_stale_warn_ms = 0
         # "手头的事"工作台：委派受理、递话回执、最近打算的状态与拦截规则都在这里
-        # （Agent 内部件，不进工具注册表；本回合工具回执也在此记账）
+        # （Agent 内部件，不进工具注册表；本回合工具回执也在此记录）
         self.workbench = DelegationWorkbench(
             tool_registry,
             intents_max=self.typed_config.planner_recent_intents_max,
@@ -517,7 +517,7 @@ class Planner:
             history: 最近对话历史（可选；反重复用）。游戏事件不在此重放——它们在
                 决策回合边界批量追加进了历史的 game 条目，更早的细节查历史与游戏状态工具。
             rundown_text: 当前流程单渲染文本（可选）。
-            game_batch: 本轮新入账的游戏事件批次（决策回合边界批量追加进时间线的那一批；
+            game_batch: 本轮新写入的游戏事件批次（决策回合边界批量追加进时间线的那一批；
                 行文进状态事实块与新鲜语料，聊天原话随说话交给回复器，私聊只进本回合参考段）。
             reminders: 运营递话留言（【运营提醒】段注入参考块；消费即送达）。
             resume_replay: 续播重放的玩家游戏发言（【重启前可能还没回的话】段注入
@@ -539,7 +539,7 @@ class Planner:
         """
         # 上一窗没来得及看的截图属于旧画面，新的决策回合不带
         self._transient_images.drain()
-        # 本回合轮次上下文装配（本轮新入账批次；回执随 ReAct 循环逐步累积，reply 交接时取全量）
+        # 本回合轮次上下文装配（本轮新写入批次；回执随 ReAct 循环逐步累积，reply 交接时取全量）
         resolved_batch = game_batch or GameEventBatch()
         lead_agent = self._active_game_lead_agent() or ""
         in_game_lead = bool(lead_agent)
@@ -563,7 +563,7 @@ class Planner:
             social_facts_session=await self._load_social_facts_session(),
             started_ms=self._clock(),
             game_players=resolved_batch.addressed_players,
-            # 玩家扔来东西常在上一窗入账、这一窗才接话：回复器拿的是最近几分钟的，不只本回合
+            # 玩家扔来东西常在上一窗写入、这一窗才接话：回复器拿的是最近几分钟的，不只本回合
             player_notes=resolved_batch.player_notes,
             in_game_lead=in_game_lead,
             lead_agent=lead_agent,
@@ -604,7 +604,7 @@ class Planner:
         # 决策前自动读一次配置的只读参考工具（如游戏现场速览）：结果直接进参考段，
         # 不必先花一步请求去查再决定说什么。
         ctx.speech_mode = self._resolve_speech_mode()
-        # 本回合若由游戏待定夺唤醒、新入账突发遭遇/急事上报或有待回的游戏内聊天，按游戏急事通知工作台清空场外余温
+        # 本回合若由游戏待定夺唤醒、新写入突发遭遇/急事上报或有待回的游戏内聊天，按游戏急事通知工作台清空场外余温
         urgent_game = (
             (trigger_cause is not None and trigger_cause.kind is TriggerKind.GAME)
             or resolved_batch.has_urgent

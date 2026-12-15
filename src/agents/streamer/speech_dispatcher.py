@@ -162,7 +162,7 @@ class SpeechDispatcher:
         self._spoken_listener = listener
 
     def add_spoken_listener(self, listener: Callable[[str, int, str], None]) -> None:
-        """追加带出口来源（``"planner"`` / ``"mouth"`` / ``"game_commentary"``）的已发声回调，供对账流水与已欢迎表同步记账。"""
+        """追加带出口来源（``"planner"`` / ``"mouth"`` / ``"game_commentary"``）的已发声回调，供核对流水与已欢迎表同步记录。"""
         self._source_spoken_listeners.append(listener)
 
     def _notify_spoken(self, text: str, *, source: str = "planner") -> None:
@@ -362,7 +362,7 @@ class SpeechDispatcher:
 
         拆开后句与句之间按播放自然停顿，被更急的台词插进来时还没播的后半段随段落作废，
         作废的原文交给尾句去处。第一句沿用这句台词的 utterance_id（回弹幕确认、字幕、
-        记账都按它对上；后续派生编号在字幕跟随器里回退基编号显示同一引用气泡），
+        记录都按它对上；后续派生编号在字幕跟随器里回退基编号显示同一引用气泡），
         分段上限不超过队列容量，避免一段话自己把开头挤出队列。
         情绪与强度随段内每句透传给 TTS 引擎。
         """
@@ -461,9 +461,9 @@ class SpeechDispatcher:
             reply_player: 这句在回应游戏里的哪位玩家，(游戏, UUID)：Planner 点名回应的、或本回合唯一在游戏公屏
                 开口又正是她在回的那位；落库时记成在回应他，否则两个空串。
             live_session_id: 这句台词归属的场次主键。0（常规路径）= 交给场次
-                盖章拦截器按进行中场次补；收播道别那一轮场次已结账、拦截器解析
+                盖章拦截器按进行中场次补；收播道别那一轮场次已结算、拦截器解析
                 不到，由调用方给出刚结束那一场的编号——拦截器只补 0、不覆盖非 0
-                值，记账器按这个编号把道别句落进那一场。
+                值，记录器按这个编号把道别句落进那一场。
 
         Returns:
             ``(speech, emotion, utterance_id)`` 三元组（speech 为空或输入

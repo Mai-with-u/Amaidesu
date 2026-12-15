@@ -1,7 +1,7 @@
 """委派停滞告警的决断兜底：告警进决策回合材料、决断计数、第 N 次告警自动撤单。
 
 构成：``DelegationStallWatch`` 直测（计数 / 决断判定 / 状态映射，注入假时钟）+
-StreamerAgent 挂接测（``on_task_notification`` 把材料记进游戏账本、置位待定夺信
+StreamerAgent 挂接测（``on_task_notification`` 把材料记进游戏时间线、置位待定夺信
 号、撤单经 ``framework_task_settle`` 发出）。
 """
 
@@ -82,7 +82,7 @@ def test_progress_between_alerts_resets_the_count() -> None:
     watch, _ = _watch(threshold=3)
     watch.note_alert(_alert())
     watch.note_alert(_alert())
-    # 两次告警之间账面真变化（补了进展快照）：算有进展，重新计数
+    # 两次告警之间记录真变化（补了进展快照）：算有进展，重新计数
     changed = TaskChangedPayload(
         task_id="deleg_9",
         status="waiting_for_decision",
@@ -134,7 +134,7 @@ def test_terminal_change_drops_the_entry() -> None:
 
 
 async def test_streamer_routes_alerts_into_decision_material_and_cancels_on_threshold() -> None:
-    """挂接测：告警记进游戏账本必读材料、置位待定夺信号；到阈值的排队件经 framework_task_settle 撤掉。"""
+    """挂接测：告警记进游戏时间线必读材料、置位待定夺信号；到阈值的排队件经 framework_task_settle 撤掉。"""
     invokes: List[ToolInvocation] = []
 
     async def _invoke(invocation: ToolInvocation) -> ToolExecutionResult:
@@ -149,7 +149,7 @@ async def test_streamer_routes_alerts_into_decision_material_and_cancels_on_thre
     registry.invoke = AsyncMock(side_effect=_invoke)
     agent = make_streamer_agent(tool_registry=registry)
     try:
-        # 排队件即使收到告警也不入账本、不唤醒决策、不撤单
+        # 排队件即使收到告警也不写入时间线、不唤醒决策、不撤单
         agent.on_task_notification(_alert(task_id="deleg_queued", status="queued"))
         assert agent._proactive_signals.game_pending is False
         assert agent._game_ledger.pending_lines() == []
@@ -173,7 +173,7 @@ async def test_streamer_routes_alerts_into_decision_material_and_cancels_on_thre
             "撤单后补一条场记事实，主播下一窗顺带交代"
         )
 
-        # 非告警的终态变化：对账出册，不再重复撤单
+        # 非告警的终态变化：核对出册，不再重复撤单
         ended = TaskChangedPayload(
             task_id="deleg_9",
             status="cancelled",

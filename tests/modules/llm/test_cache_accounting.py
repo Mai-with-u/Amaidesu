@@ -1,4 +1,4 @@
-"""缓存 token 记账：客户端归一化厂商缓存字段 → 出账入口落 llm_usage（未上报落 0）→ 分段计价判据"""
+"""缓存 token 计费：客户端归一化厂商缓存字段 → 写入入口落 llm_usage（未上报落 0）→ 分段计价判据"""
 
 from __future__ import annotations
 
@@ -122,7 +122,7 @@ class GatewayAliasClient(BaseLLMClient):
 
 async def test_engine_records_reference_name_not_response_alias(conn_manager) -> None:
     """响应 model 是上游别名（如实测网关回 gemini-3.8-flash-n）：
-    落账键必须仍是引擎的模型引用名，否则计价查表与模型筛选口径被上游名字污染"""
+    落库键必须仍是引擎的模型引用名，否则计价查表与模型筛选口径被上游名字污染"""
     with patch.dict(_CLIENT_DISPATCH, {"cacheprobe": GatewayAliasClient}):
         manager = LLMManager(llm_repo=LLMRepo(conn_manager))
         await manager.setup(FAKE_CONFIG)

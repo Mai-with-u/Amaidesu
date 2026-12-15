@@ -228,7 +228,7 @@ class StreamerLeadModeMixin:
         """主控切换后刷新 rundown_control 的可见名单（环节推进归当场主控）。
 
         Provider 的 ``visible_to`` 在 ``list_tools`` 时按当前主控态现算，注册表
-        侧的快照经 ``refresh_provider_tools`` 重算入账；未注册工具面（预启动
+        侧的快照经 ``refresh_provider_tools`` 重算登记；未注册工具面（预启动
         窗口/未注入注册表）或刷新失败不阻断主控切换主链。
         """
         if self._tool_registry is None or self._rundown_tool_provider is None:
@@ -430,7 +430,7 @@ class StreamerLeadModeMixin:
         self._last_body_danger_reason = ""
 
     def _on_lead_changed(self, payload: AgentLeadChangedPayload) -> None:
-        """动态主从状态变更监听：记录进入时刻、落账收权摘要，并在游戏故障被动降级时唤醒主播圆场。"""
+        """动态主从状态变更监听：记录进入时刻、写入收权摘要，并在游戏故障被动降级时唤醒主播圆场。"""
         ts = payload.timestamp_ms or self._clock()
         # 环节推进与场内记忆更正工具跟随主控：名单切换（游戏主控态并入主控游戏 Agent、收权后移除）
         self._refresh_rundown_tool_visibility()
@@ -587,7 +587,7 @@ class StreamerLeadModeMixin:
                 self._logger.info(f"实况解说生成于角色死亡之前，已拦截防时间倒流: {summary[:40]!r}")
                 return CommentaryAck(accepted=True, spoken=False, reason="stale_before_death")
 
-            # 同轮二连发防抖：同一游戏推理轮次已播报过解说时，普通重复/延续解说不再入账也不触发 throttled_recorded；
+            # 同轮二连发防抖：同一游戏推理轮次已播报过解说时，普通重复/延续解说不再记录也不触发 throttled_recorded；
             # 高紧急度、显式纠偏、同轮新玩家互动（about_player）或明确状态转折（误拆澄清/放弃改道/故障定位）按上限豁免放行；
             # 未带 round_id 但仍在短防抖窗内重复提交与刚播报内容实质重复的普通解说，同样直接去重忽略
             used_normal_exempt = False
@@ -597,7 +597,7 @@ class StreamerLeadModeMixin:
                     summaries=[self._last_commentary_summary] if self._last_commentary_summary else [],
                 )
                 if not should_exempt_same_round_commentary(req, anchor):
-                    self._logger.debug(f"实况解说命中同轮二连发防抖（round_id={req_round_id}），跳过重复入账与播报")
+                    self._logger.debug(f"实况解说命中同轮二连发防抖（round_id={req_round_id}），跳过重复记录与播报")
                     return CommentaryAck(accepted=True, spoken=False, reason="same_round_deduped")
                 used_normal_exempt = True
             if (
@@ -788,7 +788,7 @@ class StreamerLeadModeMixin:
                     return CommentaryAck(accepted=True, spoken=False, reason="stale_before_death")
                 return CommentaryAck(accepted=True, spoken=False, reason="dispatch_empty")
 
-            # 先完成所有异步记账，再在零 await 原子段内完成未送达/代际核对、锚点置位与回执返回，
+            # 先完成所有异步记录，再在零 await 原子段内完成未送达/代际核对、锚点置位与回执返回，
             # 杜绝 remember_round 挂起期间收到 failed/dropped 或死亡事件后被旧解说事后锁死轮次
             await self._scope.remember_round([], speech=dispatched[0], batch_persisted=True)
 

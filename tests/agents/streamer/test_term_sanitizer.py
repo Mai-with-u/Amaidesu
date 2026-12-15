@@ -38,8 +38,8 @@ def test_sanitize_internal_terms(text: str, expected) -> None:
 
 
 async def test_game_event_line_sanitized_at_boundary() -> None:
-    """game.* 事件行进入待入账队列前脱敏：任务号不进主播上下文。"""
-    # 场次作用域注入替身：账本用真件（被测对象），时间线/日志用哑件
+    """game.* 事件行进入待写队列前脱敏：任务号不进主播上下文。"""
+    # 场次作用域注入替身：时间线用真件（被测对象），日志用哑件
     agent = make_streamer_agent(
         session_scope=SessionScope(ledger=GameLedger(), timeline=MagicMock(), logger=MagicMock()),
         planner=MagicMock(),

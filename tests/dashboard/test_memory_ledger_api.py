@@ -24,7 +24,7 @@ async def client(api, store: SQLiteDatabase):
 
 
 async def test_read_endpoints_answer_503_when_repos_are_not_wired(api) -> None:
-    """账本仓储未装配（极简启动/部分测试）时三个读端点统一 503，不返回空数据也不 500。"""
+    """承诺仓储未装配（极简启动/部分测试）时三个读端点统一 503，不返回空数据也不 500。"""
     client = await api()
     for path in ("/api/v1/memory/commitments", "/api/v1/memory/archive/1", "/api/v1/memory/settle"):
         resp = await client.get(path)
@@ -359,7 +359,7 @@ async def test_candidates_list_masks_known_names_and_approve_or_reject(client, s
 
 
 async def test_claimed_missing_candidates_come_with_the_nearest_ledger_entries(client, store: SQLiteDatabase) -> None:
-    """她说欠着的候选旁附账上最接近的几条（未了结、已了结；判误记的不算），一条不沾就是空列表。"""
+    """她说欠着的候选旁附记录里最接近的几条（未了结、已了结；判误记的不算），一条不沾就是空列表。"""
     session_id = await _ended_session(store)
     await _settled(store, session_id, [])
     sing = await store.commitments.insert_commitment(what="给大家唱小幸运", quote="下次唱小幸运", now_ms_value=10)

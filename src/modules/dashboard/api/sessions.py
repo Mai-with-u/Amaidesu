@@ -7,7 +7,7 @@
 - ``POST /sessions/open``      开启新场次（进行中场次先自动结束；可带组件期望运行全集做意图对齐）
 - ``POST /sessions/wrapup``          进入准备下播（主播自行收尾后自己结束场次；幂等）
 - ``POST /sessions/wrapup/cancel``   取消准备下播（恢复正常直播；幂等）
-- ``GET /sessions/residual``  待决残留场次列表（上次进程未正常退出留下的未结账场次）
+- ``GET /sessions/residual``  待决残留场次列表（上次进程未正常退出留下的未结算场次）
 - ``GET  /sessions/summary``   场次清单汇总（与列表同一套筛选算全集：场次数、时长、
   消息合计、类型来源分布、按开播日分布；清单页汇总行与日历的取数面）
 - ``GET  /sessions/{id}/record``      单场记录（条目 + 机械计数 + 整理报告一份齐）
@@ -197,7 +197,7 @@ async def list_sessions(
         Query(
             description=(
                 "状态筛选：active / residual / rehearsal / settling / retries_exhausted /"
-                " settled / migration_marked / reviewed，或 needs_attention（重试用尽 ∪ 残留未结账）"
+                " settled / migration_marked / reviewed，或 needs_attention（重试用尽 ∪ 残留未结算）"
             )
         ),
     ] = None,
@@ -471,7 +471,7 @@ async def list_residual_sessions(
     server: ServerDep,
     manager: SessionManagerDep,  # noqa: B008
 ) -> SessionResidualResponse:
-    """待决残留场次列表：上次进程未正常退出留下的未结账场次，等用户续播或收尾。
+    """待决残留场次列表：上次进程未正常退出留下的未结算场次，等用户续播或收尾。
 
     行详情（标题/开始时刻/消息数）随条目回传，供续播弹窗展示"要接回的是哪一场"。
     """
@@ -506,7 +506,7 @@ async def summarize_sessions(
         Query(
             description=(
                 "状态筛选：active / residual / rehearsal / settling / retries_exhausted /"
-                " settled / migration_marked / reviewed，或 needs_attention（重试用尽 ∪ 残留未结账）"
+                " settled / migration_marked / reviewed，或 needs_attention（重试用尽 ∪ 残留未结算）"
             )
         ),
     ] = None,
@@ -665,7 +665,7 @@ async def set_session_kind(
 
     进行中的场次 409：开播时主播已按类型读了上场回顾、对外同步也已按类型
     决定推不推，中途改会让一场前后分到两条记忆线。目标类型与当前类型相同
-    时不动任何数据（尤其不触发账本联动），按成功返回并说明"本来就是"。
+    时不动任何数据（尤其不触发记忆表联动），按成功返回并说明"本来就是"。
     """
     await _fetch_session_row(server, session_id)
     if manager.active_pk == session_id:
@@ -687,7 +687,7 @@ async def batch_set_session_kind(
 ) -> SessionBatchOpResponse:
     """批量更正场次类型：逐场执行、逐场给结果，一场失败不影响其它场。
 
-    目标类型与当前类型相同（unchanged）时不动任何数据，尤其不触发账本
+    目标类型与当前类型相同（unchanged）时不动任何数据，尤其不触发记忆表
     联动；进行中或不存在的场次该场记 failed。
     """
     label = "正式" if request.kind == SESSION_KIND_LIVE else "彩排"

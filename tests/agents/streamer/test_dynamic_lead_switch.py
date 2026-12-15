@@ -96,7 +96,7 @@ async def test_auto_lead_switch_follows_live_and_rundown_modes(prompts: Any) -> 
         assert not agent.is_game_lead_active
         assert game.yield_reasons == ["rundown_changed"]
 
-        # 验证收尾摘要已写入待入账游戏近况，主播下一窗衔接可见
+        # 验证收尾摘要已写入待落时间线的游戏近况，主播下一窗衔接可见
         window_batch = agent._scope.drain_window()
         assert any("刚修好风车并放好工具箱" in line for line in window_batch.events)
 

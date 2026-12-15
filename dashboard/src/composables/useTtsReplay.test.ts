@@ -185,7 +185,7 @@ describe('useTtsReplay', () => {
     });
   });
 
-  it('停止后不再发下一句：停止前已发出的那句照常记账', async () => {
+  it('停止后不再发下一句：停止前已发出的那句照常记录', async () => {
     const { state } = await loadLines(3);
     const deferreds = [deferred(), deferred(), deferred()];
     let call = 0;

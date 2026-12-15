@@ -176,7 +176,7 @@ async def test_placeholder_names_never_match(store: SQLiteDatabase) -> None:
 
 
 async def test_concurrent_messages_from_new_viewer_resolve_to_one_viewer(store: SQLiteDatabase) -> None:
-    # 记账器并发处理同一位新观众的几条消息：只建一位观众，都归到他身上
+    # 记录器并发处理同一位新观众的几条消息：只建一位观众，都归到他身上
     results = await asyncio.gather(*(_resolve(store.viewers, "3001", "并发观众", 1_000 + i) for i in range(5)))
     assert len({r.viewer_id for r in results}) == 1
     assert len(await store.execute("SELECT id FROM viewers WHERE account_id='3001'")) == 1

@@ -225,7 +225,7 @@ async def test_context_assembly_paths() -> None:
     prompt.render.assert_called_once()
     assert prompt.render.call_args.args[0] == "amaidesu_planner_react"
 
-    # forced 标注进参考段（序列尾）；本轮新入账的游戏事件不再重放进参考段——
+    # forced 标注进参考段（序列尾）；本轮新写入的游戏事件不再重放进参考段——
     # 它们已在决策回合边界追加进对话历史，只有状态跃迁事实块汇总进参考段；字符级 topics 不进 prompt
     planner, llm, _prompt = _make_planner([_resp()])
     planner._room_state.update(_msg("来个落地水"))
@@ -233,7 +233,7 @@ async def test_context_assembly_paths() -> None:
     await planner.plan(
         [_msg()],
         forced=True,
-        # 事实块随批次由账本携带（facts_text），planner 不再自己从行提取
+        # 事实块随批次由时间线携带（facts_text），planner 不再自己从行提取
         game_batch=GameEventBatch(
             events=("[20:01 游戏·minecraft·report] 刚挖到钻石",),
             facts_text="[20:01 游戏·minecraft·report] 刚挖到钻石",
@@ -552,7 +552,7 @@ async def test_reply_names_the_player_she_actually_answers_not_the_one_who_spoke
 
 
 async def test_thanks_in_a_later_window_is_recorded_for_the_named_player() -> None:
-    """乙的礼上一窗入账、这一窗才谢：点名乙时按最近几分钟留着的条目记成在回应乙；
+    """乙的礼上一窗写入、这一窗才谢：点名乙时按最近几分钟留着的条目记成在回应乙；
     乙认不出是谁（条目没有 UUID）时回应对象照填，落库不记。"""
     for uuid, recorded in (("uuid-乙", ("minecraft", "uuid-乙")), ("", ("", ""))):
         gift = PlayerNote(

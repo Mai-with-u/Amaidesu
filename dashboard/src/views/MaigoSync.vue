@@ -3,7 +3,7 @@
     <header class="page-header">
       <div class="header-left">
         <h1 class="page-title">Maigo 同步</h1>
-        <p class="page-subtitle">直播端与 Maigo 共享记忆服务的连接、本场同步与欠账</p>
+        <p class="page-subtitle">直播端与 Maigo 共享记忆服务的连接、本场同步与待补推</p>
       </div>
       <div class="header-actions">
         <div class="state-block">
@@ -18,8 +18,8 @@
     </header>
 
     <el-tabs v-model="activeTab" class="maigo-tabs">
-      <el-tab-pane label="同步账目" name="ledger">
-        <!-- 账目数据读取失败挂在页签内，不飘到内容页签上方 -->
+      <el-tab-pane label="同步记录" name="ledger">
+        <!-- 记录数据读取失败挂在页签内，不飘到内容页签上方 -->
         <el-alert
           v-if="loadError"
           class="page-alert"
@@ -31,7 +31,7 @@
         <!-- 首屏读取中的占位骨架，status 到达后按下方分支渲染 -->
         <el-skeleton v-else-if="!status" :rows="4" animated class="ledger-skeleton" />
         <template v-if="status?.assembled">
-          <!-- 连接身份行：本端与服务的对应关系，账目的记账主体 -->
+          <!-- 连接身份行：本端与服务的对应关系，记录的对应主体 -->
           <p class="identity-strip">
             Maigo <span class="mono-value">{{ status.base_url }}</span> · 本端分支
             <span class="mono-value">{{ status.branch_id }}</span> · 心跳间隔
@@ -258,11 +258,11 @@
             <p v-else class="empty-line">回填未装配（未开启自动回填或缺本地库）</p>
           </section>
 
-          <!-- 待补推队列：签入重试用尽后的欠账 -->
+          <!-- 待补推队列：签入重试用尽后的待补推条目 -->
           <section class="table-card">
             <div class="section-head">
               <h2>待补推队列</h2>
-              <span class="count-hint">签入失败后的欠账，下次启动自动补推</span>
+              <span class="count-hint">签入失败后待补推的条目，下次启动自动补推</span>
             </div>
             <ul v-if="pending.length" class="pending-list">
               <li v-for="item in pending" :key="item.checkout_id">
@@ -282,7 +282,7 @@
                 </p>
               </li>
             </ul>
-            <p v-else class="empty-line">没有欠账</p>
+            <p v-else class="empty-line">没有待补推条目</p>
           </section>
         </template>
 
@@ -325,8 +325,8 @@ const router = useRouter();
 
 const activeTab = ref<'ledger' | 'content'>('ledger');
 
-// 同步内容页签激活时挂起账目轮询（内容页签有自己的手动刷新，账目数据暂不可见）；
-// 切回账目页签立即静默刷新一次，消除轮询间隔（快路 3s / 远端 30s）造成的陈旧窗口
+// 同步内容页签激活时挂起记录轮询（内容页签有自己的手动刷新，记录数据暂不可见）；
+// 切回记录页签立即静默刷新一次，消除轮询间隔（快路 3s / 远端 30s）造成的陈旧窗口
 const ledgerPollPaused = computed(() => activeTab.value === 'content');
 const { status, backfill, pending, remote, loading, loadError, refresh } = useMaigoSync({
   paused: ledgerPollPaused,
@@ -565,7 +565,7 @@ function signalTag(status: string): { label: string; type: ElTagType } {
   font-size: var(--text-lg);
 }
 
-/* 账目页内需要等宽字体的取值文本；字体族来自全局 .mono 同源令牌，字号就地声明 */
+/* 记录页签内需要等宽字体的取值文本；字体族来自全局 .mono 同源令牌，字号就地声明 */
 .mono-value {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;

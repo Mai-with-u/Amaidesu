@@ -79,25 +79,25 @@ class CallObserver:
         self._model_index = model_index
         # 价格表（{model_identifier: {price_in, price_out, ...}}），费用计算唯一口径（按引用共享）
         self._model_prices = model_prices
-        # 在途出账落库计数与收敛事件：停机关闭 SQLite 前经此等待所有写库收口，避免提前关库丢账
+        # 在途写入落库计数与收敛事件：停机关闭 SQLite 前经此等待所有写库收口，避免提前关库丢数据
         self._writes_in_flight: int = 0
         self._writes_idle = asyncio.Event()
         self._writes_idle.set()
 
     @property
     def writes_in_flight(self) -> int:
-        """当前正在执行的出账落库操作数（只读观测）。"""
+        """当前正在执行的写入落库操作数（只读观测）。"""
         return self._writes_in_flight
 
     async def wait_writes_idle(self, *, timeout_s: float = 5.0) -> bool:
-        """等待当前所有在途的 LLM 出账落库完成；全部落完返回 True，超时返回 False。"""
+        """等待当前所有在途的 LLM 写入落库完成；全部落完返回 True，超时返回 False。"""
         if self._writes_in_flight == 0:
             return True
         try:
             await asyncio.wait_for(self._writes_idle.wait(), timeout=max(0.01, float(timeout_s)))
         except asyncio.TimeoutError:
             self.logger.warning(
-                f"等待 LLM 出账落库收敛超时（{timeout_s:.1f}s，仍有 {self._writes_in_flight} 笔在写），继续停机"
+                f"等待 LLM 写入落库收敛超时（{timeout_s:.1f}s，仍有 {self._writes_in_flight} 笔在写），继续停机"
             )
             return False
         return True
@@ -116,15 +116,15 @@ class CallObserver:
         """一次调用（成功或失败）的观测出库单一入口。
 
         成功调用先估算上下文分段占用（监控口径，失败返回 None 不阻断调用链）。
-        其后两账落账（经 observation ``record_call_outcome``：成功且带 usage 时
+        其后两表写入（经 observation ``record_call_outcome``：成功且带 usage 时
         ``llm_usage`` + ``llm_requests`` 同事务，失败行 success=False 与无
         usage 的成功调用只写请求明细）；诊断正文出库（成功/失败都写——失败
-        请求的上下文正是排障的第一手材料）。任何落账失败只告警，不阻断调用链。
+        请求的上下文正是排障的第一手材料）。任何落库失败只告警，不阻断调用链。
 
         Args:
             request_id: 请求标识（库行与诊断正文关联键）
             profile_name: LLM 用途 profile 名
-            model_name: 引擎侧模型引用名（落账键）
+            model_name: 引擎侧模型引用名（落库键）
             request_type: 调用入口（generate / generate_vision / generate_audio）
             result: 本次调用的响应（成功或失败）
             kwargs: 实际发起调用的参数（请求参数快照的唯一输入）
@@ -169,7 +169,7 @@ class CallObserver:
         start_time: float,
         breakdown: Optional[ContextBreakdown] = None,
     ) -> None:
-        """出账落库（经 observation 既有入口，不自行写表）+ 诊断正文出库。"""
+        """写入落库（经 observation 既有入口，不自行写表）+ 诊断正文出库。"""
         request_params = self._build_request_params(kwargs)
         if self._llm_repo is not None:
             try:
@@ -182,14 +182,14 @@ class CallObserver:
                 if self._live_session_resolver is not None:
                     try:
                         live_session_id = self._live_session_resolver()
-                    except Exception as exc:  # noqa: BLE001 - 归属解析失败不阻断落账
+                    except Exception as exc:  # noqa: BLE001 - 归属解析失败不阻断落库
                         self.logger.warning(f"llm_usage 场次归属解析失败（落 NULL）: {exc}")
                         live_session_id = None
                 await record_call_outcome(
                     self._llm_repo,
                     request_id=request_id,
                     profile_name=profile_name,
-                    # 落账键必须用引擎自己的模型引用名：上游/网关会在响应的 model
+                    # 落库键必须用引擎自己的模型引用名：上游/网关会在响应的 model
                     # 字段里回自己的别名（如实测 sheep 网关回 gemini-3.8-flash-n），
                     # 响应名一旦入库会污染计价查表、模型筛选与费用归因口径
                     model_name=model_name or "unknown",
@@ -204,8 +204,8 @@ class CallObserver:
                     usage=result.usage.model_dump() if result.usage is not None else None,
                     live_session_id=live_session_id,
                 )
-            except Exception as exc:  # noqa: BLE001 记账旁路：失败不阻断调用链
-                self.logger.warning(f"LLM 调用出账落库失败: {exc}", exc=True)
+            except Exception as exc:  # noqa: BLE001 记录旁路：失败不阻断调用链
+                self.logger.warning(f"LLM 调用写入落库失败: {exc}", exc=True)
         self._write_request_payload(
             request_id=request_id,
             profile_name=profile_name,

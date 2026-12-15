@@ -203,8 +203,8 @@ class LLMModelConfig(BaseConfig):
         default="none",
         title="缓存计费",
         description=(
-            "缓存计费方式：none = 缓存命中也按输入价（price_in）全价记账；"
-            "hit_discount = 分段记账（命中 token 按 cache_price_in，未命中按 price_in）。"
+            "缓存计费方式：none = 缓存命中也按输入价（price_in）全价计费；"
+            "hit_discount = 分段计费（命中 token 按 cache_price_in，未命中按 price_in）。"
             "用 DeepSeek 等缓存价差大的模型选 hit_discount 并填 cache_price_in"
         ),
         json_schema_extra={"x-ui-type": "select", "x-options": ["none", "hit_discount"]},

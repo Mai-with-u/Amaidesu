@@ -140,7 +140,7 @@ class StorageLedger:
 
         下播收尾用的时序口：清遮名与执行删除必须排在最后几句台词写库之后，否则
         道别句里的观众昵称会漏出、整理也会读到已删的观众。只等"已经在写"的处理，
-        不拦之后新到的事件（那时场次已经结账，事件归属不到场次、不会再写）。
+        不拦之后新到的事件（那时场次已经结算，事件归属不到场次、不会再写）。
         """
         if self._writes_in_flight == 0:
             return True
@@ -687,9 +687,9 @@ class StorageLedger:
         try:
             miss_count = self._dropped_miss_count
             self._dropped_miss_count = 0
-            logger.info(f"场次 #{payload.live_session_id} 收播记账统计: 没送达标记找不到台词行次数={miss_count}")
+            logger.info(f"场次 #{payload.live_session_id} 收播写入统计: 没送达标记找不到台词行次数={miss_count}")
             if not self._cleanup_on_live_ended:
-                logger.debug(f"场次 #{payload.live_session_id} 的下播清理由主播 Agent 接管，记账器不在此清理")
+                logger.debug(f"场次 #{payload.live_session_id} 的下播清理由主播 Agent 接管，记录器不在此清理")
                 return
             await self.finish_stream_end()
         except Exception as exc:  # noqa: BLE001
@@ -824,9 +824,9 @@ class StorageLedger:
         payload: TaskChangedPayload,
         source: str,
     ) -> None:
-        """``task.changed`` 回调：委派型任务落 ``delegation_*`` 账，provider 型终态成功落 ``task_succeeded`` 事实行。
+        """``task.changed`` 回调：委派型任务落 ``delegation_*`` 记录，provider 型终态成功落 ``task_succeeded`` 事实行。
 
-        受理行正文只存发起方自己的原话（受理时快照里的 own_words）：账面的全文附着来源对话，里面有
+        受理行正文只存发起方自己的原话（受理时快照里的 own_words）：委派记录的全文附着来源对话，里面有
         观众昵称、弹幕原话与玩家游戏公屏原话，落库后删观众、删玩家只换得掉名字、换不掉原话。终态行正文
         是终态摘要；每行都记发起方。停滞提醒、running 与等定夺这类过程变化不落。
         """

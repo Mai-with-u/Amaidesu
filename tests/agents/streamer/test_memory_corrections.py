@@ -653,11 +653,11 @@ async def test_memory_correct_progress_updates_brief_and_rejects_archive(tmp_pat
 
 
 async def test_streamer_agent_lead_syncs_memory_correct_visibility_and_commitment_ledger(tmp_path: Path) -> None:
-    """StreamerAgent 随主控切换刷新 streamer_memory_correct 可见性，并向 LeadCoordinator 暴露当前存档与在场玩家的权威承诺账本。"""
+    """StreamerAgent 随主控切换刷新 streamer_memory_correct 可见性，并向 LeadCoordinator 暴露当前存档与在场玩家的权威承诺表。"""
 
     class _LeadStubGame(BaseAgent):
         name = "demo_game"
-        description = "测主控承诺账本与更正工具开放"
+        description = "测主控承诺表与更正工具开放"
         supports_autonomous_lead = True
 
         def __init__(self) -> None:
@@ -776,7 +776,7 @@ async def test_streamer_agent_lead_syncs_memory_correct_visibility_and_commitmen
             )
             assert "streamer_memory_correct" in [s.full_name for s in registry.list_tools(for_agent="demo_game")]
 
-            # 3) 拉取权威承诺账本：含 PlayerA 承诺与同存档公开承诺，排除他档承诺与观众私向承诺
+            # 3) 拉取权威承诺表：含 PlayerA 承诺与同存档公开承诺，排除他档承诺与观众私向承诺
             ledger_1 = await coord.fetch_commitment_ledger(
                 game="demo_game", save_id="save-a", player_uuids=("uuid-pa",)
             )
@@ -786,7 +786,7 @@ async def test_streamer_agent_lead_syncs_memory_correct_visibility_and_commitmen
             assert ledger_1["open"][1]["target"] == "公共"
             assert ledger_1["closed_this_session"] == []
 
-            # 4) 记录分期进展 -> 账本 open 条目立即附带 progress
+            # 4) 记录分期进展 -> 承诺表 open 条目立即附带 progress
             await db.memory_corrections.insert_and_apply(
                 live_session_id=s2,
                 target_kind="commitment",
@@ -1090,7 +1090,7 @@ async def test_brief_closed_commitments_isolates_viewer_other_save_and_forgotten
 
 
 async def test_commitment_ledger_uses_player_display_label_with_aliases(tmp_path: Path) -> None:
-    """主控承诺账本的玩家目标名带常用称呼锚定；无别名玩家平滑退回原名。"""
+    """主控承诺表的玩家目标名带常用称呼锚定；无别名玩家平滑退回原名。"""
     db = SQLiteDatabase(tmp_path / "data" / "ledger_alias.db")
     await db.initialize()
     bus = EventBus(enable_stats=False)

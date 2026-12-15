@@ -377,7 +377,7 @@ async def test_open_requires_kind_and_kind_filter_and_correction(sessions_client
     assert (fixed.status_code, fixed.json()["detail"]) == (200, "场次已改为正式")
     assert (await store.sessions.get_live_session(live_session_id=pk)).kind == "live"
     same = await client.patch(f"/api/v1/live-sessions/{pk}/kind", json={"kind": "live"})
-    # 同值守卫：不触发账本联动，按成功返回并说明"本来就是"
+    # 同值守卫：不触发记忆表联动，按成功返回并说明"本来就是"
     assert (same.status_code, same.json()) == (200, {"success": True, "detail": "类型本来就是正式"})
     missing_row = await client.patch(f"/api/v1/live-sessions/{pk + 999}/kind", json={"kind": "live"})
     assert missing_row.status_code == 404
@@ -532,7 +532,7 @@ async def test_batch_set_kind_mixed_outcomes(api, event_bus, session_manager, st
     assert by_id[999_999]["outcome"] == "failed"
     assert [r["live_session_id"] for r in resp.json()["results"]] == [ended_live, rehearsal, active_pk, 999_999]
 
-    # 同值批量：全部 unchanged，账本零联动（正式场整理进度不被清掉）
+    # 同值批量：全部 unchanged，记忆表零联动（正式场整理进度不被清掉）
     await store.sessions.mark_settle_done(live_session_id=ended_live, settled_at_ms=5_000)
     resp2 = await client.post("/api/v1/live-sessions/batch/set-kind", json={"ids": [rehearsal], "kind": "rehearsal"})
     assert all(r["outcome"] == "unchanged" for r in resp2.json()["results"])
@@ -864,7 +864,7 @@ async def rundown_client(api, event_bus, session_manager, store):
 async def test_rundown_execution_endpoint(rundown_client, store) -> None:
     from src.modules.storage.models.rundown import RundownTransition
 
-    # 直接造已结束场次行（走 API 开场会是"现在"开播且空场次结账被整行丢弃）
+    # 直接造已结束场次行（走 API 开场会是"现在"开播且空场次结算被整行丢弃）
     pk = await store.sessions.insert_live_session(started_at_ms=BASE, title="执行回看场")
     started = BASE
     ended = BASE + 600_000

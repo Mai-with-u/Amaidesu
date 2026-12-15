@@ -1,5 +1,5 @@
 /**
- * 记忆账本的展示逻辑（承诺状态、对谁、整理状态文案）
+ * 记忆记录的展示逻辑（承诺状态、对谁、整理状态文案）
  *
  * 记忆页与场次复盘页共用：组件模板只消费这里的结果，筛选值到接口参数的换算
  * 也收在这里，行为由单元测试直接断言。
@@ -139,14 +139,14 @@ export function candidateStatusLabel(status: CandidateStatus): string {
   return labels[status] ?? status;
 }
 
-/** "她说欠着的"旁边那一行：账上最接近的几条（约#N「标题」已了结）；一条不沾时提醒可能是她编的 */
+/** "她说欠着的"旁边那一行：记录里最接近的几条（约#N「标题」已了结）；一条不沾时提醒可能是她编的 */
 export function nearestCommitmentsText(nearest: NearCommitment[] | undefined): string {
   if (!nearest || nearest.length === 0)
-    return '账上没有沾边的承诺：可能是漏登记，也可能是她顺着观众的话编的';
+    return '记录里没有沾边的承诺：可能是漏登记，也可能是她顺着观众的话编的';
   const items = nearest.map(
     item => `约#${item.id}「${item.what}」${item.status === 'closed' ? '（已了结）' : ''}`,
   );
-  return `账上最接近的：${items.join('、')}`;
+  return `记录里最接近的：${items.join('、')}`;
 }
 
 /** 整理报告里观众候选的一句话：列了几条（按类型）、因个人信息丢了几条；都没有返回 null */

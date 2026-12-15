@@ -77,7 +77,7 @@ class SchemaVersionDowngradeError(RuntimeError):
 
 
 class SchemaMigrationTamperedError(RuntimeError):
-    """迁移账本与迁移注册表不一致：已执行版本的脚本内容与账本指纹对不上，或版本已不在注册表内。
+    """迁移记录表与迁移注册表不一致：已执行版本的脚本内容与记录表里的指纹对不上，或版本已不在注册表内。
 
     迁移机制隐含契约"同一版本号内容不可变"：版本号一经执行记录就不再重跑，
     脚本事后被改动不会重放，差异会静默留在库里。
@@ -338,7 +338,7 @@ class SQLiteDatabase:
 
     def _apply_schema_blocking(self) -> None:
         """同步执行 schema 应用；由 ``initialize()`` 在 executor 内调度。"""
-        # 账本校验在 DDL 之前：库停在可疑状态时不继续改库
+        # 迁移记录校验在 DDL 之前：库停在可疑状态时不继续改库
         self._validate_migration_ledger_blocking()
 
         # 升版前先快照旧库（备份失败只告警，不阻塞迁移）
@@ -372,9 +372,9 @@ class SQLiteDatabase:
                 logger.debug(f"SQLiteDatabase schema 已是当前版本: {SCHEMA_VERSION}")
 
     def _validate_migration_ledger_blocking(self) -> None:
-        """DDL 前校验迁移账本：已记录版本的脚本指纹与当前文件比对，不一致即硬错。
+        """DDL 前校验迁移记录表：已记录版本的脚本指纹与当前文件比对，不一致即硬错。
 
-        账本指纹为空的记录（v46 回填前的老账本）视为"指纹未知"放行，由本轮迁移的
+        指纹为空的记录（v46 回填前的老记录）视为"指纹未知"放行，由本轮迁移的
         回填迁移补齐；高于 ``SCHEMA_VERSION`` 的记录交给降版检查处理，此处跳过。
         """
         if not self._db_path.exists():
@@ -393,7 +393,7 @@ class SQLiteDatabase:
             finally:
                 conn.close()
         except sqlite3.Error as exc:
-            logger.warning(f"读取迁移账本失败（跳过指纹校验）: {exc}")
+            logger.warning(f"读取迁移记录表失败（跳过指纹校验）: {exc}")
             return
 
         for version_raw, stored_hash in rows:
@@ -402,8 +402,8 @@ class SQLiteDatabase:
                 continue
             if version not in SCHEMA_MIGRATIONS:
                 raise SchemaMigrationTamperedError(
-                    f"迁移账本中记录了版本 {version}，但当前代码的迁移注册表里没有这个版本的迁移脚本。"
-                    f"这通常意味着脚本文件被删除或版本号被改动，账本与代码已对不上。"
+                    f"迁移记录表中记录了版本 {version}，但当前代码的迁移注册表里没有这个版本的迁移脚本。"
+                    f"这通常意味着脚本文件被删除或版本号被改动，记录表与代码已对不上。"
                     f"请恢复该版本对应的迁移脚本，或用升级前备份恢复数据库。"
                 )
             if stored_hash is None:
@@ -411,15 +411,15 @@ class SQLiteDatabase:
             current_hash = compute_content_hash(SCHEMA_MIGRATION_FILES[version])
             if current_hash != stored_hash:
                 raise SchemaMigrationTamperedError(
-                    f"迁移版本 {version} 的脚本在执行后被改动过：账本记录的指纹与当前脚本文件不一致。"
+                    f"迁移版本 {version} 的脚本在执行后被改动过：记录表中存的指纹与当前脚本文件不一致。"
                     f"已执行过的迁移不会重跑，改动内容不会落到库里。"
-                    f"若确认改动无害，请显式更新账本中该版本的指纹；否则请回退脚本改动。"
+                    f"若确认改动无害，请显式更新记录表中该版本的指纹；否则请回退脚本改动。"
                 )
 
     def _record_migration_blocking(self, conn: sqlite3.Connection, version: int) -> None:
-        """写入版本记录；账本已有指纹列时一并记入当前脚本文件的内容指纹。
+        """写入版本记录；记录表已有指纹列时一并记入当前脚本文件的内容指纹。
 
-        指纹列是否在位以 PRAGMA 为准：旧库升到 v46 之前账本还没有该列，
+        指纹列是否在位以 PRAGMA 为准：旧库升到 v46 之前记录表还没有该列，
         此时按两列写入，指纹由 v46 回填补齐。
         """
         applied_at_ms = int(time.time() * 1000)
