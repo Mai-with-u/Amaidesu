@@ -8,7 +8,7 @@
 
 LLM 运行时是全系统唯一"每个决策都经过"的热路径，但它的形状是历史层积：
 
-1. **糅合**：978 行 `manager.py` 一文件承载编排（选模型/超时/重试/failover）、装配（provider 池/模型索引）、profile 解析、费用记账、查询面——边界不可见。
+1. **糅合**：978 行 `manager.py` 一文件承载编排（选模型/超时/重试/failover）、装配（provider 池/模型索引）、profile 解析、费用记录、查询面——边界不可见。
 2. **入口泛滥**：`chat_messages` / `call_tools` / `chat` / `chat_vision` / `stream_chat` / `simple_chat` / `simple_vision` / `chat_fast` + 10 个查询方法——生产调用方实测只有 4 个方法被用，`stream_chat` 等零调用。
 3. **韧性语义三处含糊**：超时包哪段（单次尝试 vs 整轮）、按什么重试（400 参数错重试无意义）、流式半途失败能不能切模型——无一定论。
 4. **profile 绑定四处硬编码** + `legacy_map` 旧名兜底 + `getattr(config, "profile", "llm")` 静默兜底——乱，且已有 3 处配置死字段。
@@ -20,7 +20,7 @@ LLM 运行时是全系统唯一"每个决策都经过"的热路径，但它的�
 
 ### 模块边界
 
-`engine.py`（编排：selection/超时/重试/failover/中断）+ `clients/`（`Client` 接口 + OpenAIClient：错误产生与翻译、provider 级 socket 超时）+ `payload.py`（中立数据模型）+ `observation.py`（费用/命中记账）+ `bootstrap.py`（装配）。命名保留 `Client`（弃 Transport）；注册表收敛为极简 `client_type → Client` 调度。
+`engine.py`（编排：selection/超时/重试/failover/中断）+ `clients/`（`Client` 接口 + OpenAIClient：错误产生与翻译、provider 级 socket 超时）+ `payload.py`（中立数据模型）+ `observation.py`（费用/命中记录）+ `bootstrap.py`（装配）。命名保留 `Client`（弃 Transport）；注册表收敛为极简 `client_type → Client` 调度。
 
 ### 运行时韧性（Engine 职责）
 

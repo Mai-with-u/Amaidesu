@@ -8,8 +8,8 @@
 
 三分判据把 minecraft、text_adv、game_2048 都判为游戏 Agent（命令驱动），判据明确不要求 LLM。但主播与游戏之间其实存在两种交互形态：
 
-- **委派型**（minecraft）：主播用"目标"说话，分钟级；游戏侧自带 LLM 拆解动作。需要 `framework_delegate` / `framework_prompt` / 任务账本 / `game.report` 整套。
-- **遥控型**（text_adv、game_2048）：主播用"动作"说话，一次按键或一次选择；游戏侧零 LLM，只有规则引擎加可选的感知循环。只需要工具加事件，不需要账本。
+- **委派型**（minecraft）：主播用"目标"说话，分钟级；游戏侧自带 LLM 拆解动作。需要 `framework_delegate` / `framework_prompt` / 委派记录 / `game.report` 整套。
+- **遥控型**（text_adv、game_2048）：主播用"动作"说话，一次按键或一次选择；游戏侧零 LLM，只有规则引擎加可选的感知循环。只需要工具加事件，不需要委派记录。
 
 机制层本已两者都撑得住：BaseAgent 默认拒收委派、委派名册按是否覆写接收入口探测、工具可见名单、`game.*` 事件、【现场速览】按配置的工具名读取。但主播侧与框架接缝只认委派型：Planner 提示词通篇教 `framework_delegate`，没提直接调游戏工具；观众命令路由硬接 `framework_delegate`；留空目标在全体名册里解析，遥控型 Agent 同时启用会被算成歧义候选；没有任何地方告诉主播"这款游戏该怎么玩"。只启用 2048 时，模型会先去委派、被拒收后自己猜该调什么。
 

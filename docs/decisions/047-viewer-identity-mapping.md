@@ -53,7 +53,7 @@ ADR-029 把观众身份定为 `(platform, user_id)`：同一平台内，一个 `
 
 ### 解析与匹配
 
-解析由记账器（`StorageLedger`）在写入时完成，只对会更新观众统计的消息（弹幕、礼物、醒目留言、上舰）执行；进房事件不建观众。主播 Planner、观众画像整理、记忆工具这些读方，按 `platform` + 外部 ID 查观众，查不到就当新观众。
+解析由写入方 `StorageLedger` 在写入时完成，只对会更新观众统计的消息（弹幕、礼物、醒目留言、上舰）执行；进房事件不建观众。主播 Planner、观众画像整理、记忆工具这些读方，按 `platform` + 外部 ID 查观众，查不到就当新观众。
 
 一条消息到达时：
 
@@ -159,7 +159,7 @@ WebUI 提供"待确认观众"列表，处理方式参照 MaiBot 表达方式审�
 
 仿照场次归属拦截器，在事件分发链上解析身份并把 `viewer_id` 写进载荷，下游直接使用。
 
-**拒绝**。解析可能新建观众，等于在事件链上写库；而且没开场次时消息不落库，事件链上建观众会打破这一约定。改由记账器负责写，读方按外部 ID 查询。
+**拒绝**。解析可能新建观众，等于在事件链上写库；而且没开场次时消息不落库，事件链上建观众会打破这一约定。改由写入方 `StorageLedger` 负责写，读方按外部 ID 查询。
 
 ## 后果（Consequences）
 
@@ -167,7 +167,7 @@ WebUI 提供"待确认观众"列表，处理方式参照 MaiBot 表达方式审�
 - 事件契约变化：`RoomMessageUser` 增加 `id_kind`、`open_app_id`；各采集器（含模拟器、控制台）需写入。
 - 读方全部改为"外部 ID → 观众"再取数据：Planner 画像注入、常客画像整理、`memory_recall_viewer`（`user_id` 参数改为内部观众 ID）、WebUI 观众接口（`/viewers/{user_id}?platform=` 改为 `/viewers/{viewer_id}`）。
 - 同步给 MaiBot 的观众 ID 改用内部观众 ID，写成 `viewer:<编号>`（加前缀免得和同样是纯数字的 B 站 uid 撞号；没归到观众的旧明细回退原始外部 ID），MaiBot 那边已有的人物会在切换时断开一次；合并会让被并入的观众 ID 消失，MaiBot 侧对应人物不再更新。
-- 新观众的第一条消息：记账器和 Planner 并行消费同一事件，Planner 可能在关联完成前查询，这一条按新观众处理，后续消息正常。
+- 新观众的第一条消息：写入方 `StorageLedger` 和 Planner 并行消费同一事件，Planner 可能在关联完成前查询，这一条按新观众处理，后续消息正常。
 - 新增配置 `storage.toml` 的 `name_match_window_days`（纯新增字段，不需要升级钩子）；新增 WebUI 待确认页、观众合并与取消关联操作；新增昵称记录表 `viewer_names`，画像注入与 `memory_recall_viewer` 带出曾用名。
 - 仍有一种情况会自动关联错：观众改名时没被我们看到，旧名被别人拿走，这个人又恰好在时限内从另一种 ID 进来。这种情况很少见，出现后用取消关联修正；拆不回的只有已删除场次的计数和画像正文。
 - 模拟观众与真实观众分开匹配，同名也不会互相关联。
@@ -176,7 +176,7 @@ WebUI 提供"待确认观众"列表，处理方式参照 MaiBot 表达方式审�
 ## 关联
 
 - [ADR-029：观众身份复合键与平台虚拟货币口径](029-viewer-identity-key-and-currency-unit.md)——本决策取代其"身份键"一节
-- [ADR-065：主播记忆改按账本记录](065-memory-ledger-shadow-run.md)——账本里的承诺与对象观众改以内部观众 ID 定位
+- [ADR-065：主播记忆改按承诺表与场次档案记录](065-memory-ledger-shadow-run.md)——承诺表里的承诺与对象观众改以内部观众 ID 定位
 - [ADR-045：直播近况推给 MaiBot](045-live-status-sync-to-maibot.md)——同步给 MaiBot 的观众 ID 随之改变
 - [LAPLACE Event Bridge 弹幕接入](../guides/laplace-bridge.md)——"同一房间不要混用数据源"的限制在实现后可放宽
 - 表结构权威：`src/modules/storage/schema.py`

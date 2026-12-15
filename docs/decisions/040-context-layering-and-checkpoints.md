@@ -47,6 +47,6 @@
 
 - token 计量用 tiktoken cl100k 估算，对中文比 DeepSeek / MiniMax 偏多，预算偏保守；真实成本以 API usage 为准。
 - 主播时间线与章节、MC 历史均在内存，进程重启后从 `live_chat` 重建对话，但前情提要与游戏记录会丢失；从 `game_events` 回灌留待后续。
-- 主播委派的状态仍由 `game.report` 驱动：账本里主播委派的发起方记为调用场景名（`planner-react`）而非 Agent 名，BaseAgent 的任务唤醒对主播不生效；MC 也只在注入任务基建时才写账本。改为读账本前需先修正发起方命名。
+- 主播委派的状态仍由 `game.report` 驱动：委派记录里主播委派的发起方记为调用场景名（`planner-react`）而非 Agent 名，BaseAgent 的任务唤醒对主播不生效；MC 也只在注入任务基建时才写委派记录。改为读委派记录前需先修正发起方命名。
 - 配置迁移：`agents.toml` 与 `model.toml` 升 2.0.44（MC 字符预算换算、profile 历史预算删除）。
 - 关联：[ADR-015](015-live-chat-single-source.md)（live_chat 单一事实源）、[ADR-037](037-vision-direct-tool-image-observation.md)（视觉直连）。

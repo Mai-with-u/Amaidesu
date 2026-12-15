@@ -6,7 +6,7 @@
 
 ## 背景（Context）
 
-在既有架构下，主播 Agent（`StreamerAgent`）始终是全场唯一的自我驱动主体，重度游戏 Agent（如 `MinecraftAgent`）属于命令驱动的委派型执行者（见 [ADR-005](005-v2-agent-tool-architecture.md) 与 [ADR-043](043-game-agent-interaction-shapes.md)）。哪怕在 [ADR-076](076-delegation-one-in-hand-and-settle-on-switch.md) 收紧了任务账本与换活结单契约之后，第 71 场实机复盘仍暴露出两类无法靠局部修补消除的结构性矛盾：
+在既有架构下，主播 Agent（`StreamerAgent`）始终是全场唯一的自我驱动主体，重度游戏 Agent（如 `MinecraftAgent`）属于命令驱动的委派型执行者（见 [ADR-005](005-v2-agent-tool-architecture.md) 与 [ADR-043](043-game-agent-interaction-shapes.md)）。哪怕在 [ADR-076](076-delegation-one-in-hand-and-settle-on-switch.md) 收紧了委派记录与换活结单契约之后，第 71 场实机复盘仍暴露出两类无法靠局部修补消除的结构性矛盾：
 
 1. **双脑权责倒挂与成本倒挂**：
    - **成本倒挂**：游玩期间，并不掌握完整游戏场景的主播规划器（Planner）持续高频运行、反复根据压缩摘要发号施令；结果主播侧 Planner 单项模型支出达到 ¥4.17，反而超过承载全部游戏空间推理与施工执行的 `MinecraftAgent`（¥3.75）。
@@ -49,7 +49,7 @@
 | 7 | 直播间观众弹幕 / 礼物 / 醒目留言（SC）/ 上舰 | 游戏主控（直播间由主播承接） | 独享直播间输入，以 P2 优先级及时口播回复观众；观众提出游戏点菜或提醒时，调用 `framework_suggest` 非强杀转达 | 不直接读直播间弹幕；收到主播转达的建议后自行评估排期、采纳或口播回应 |
 | 8 | 游戏内突发极急事件（如非自选意外阵亡 / 紧急急停）或高光时刻 | 游戏主控 | 唯一发声管线执行分级打断（P3 可停播正在念的 P0 独白，绝不掐断 P2 观众回复），即时出声 | 身体/异常事件直接触发应急处置，并按紧急度提交高优解说或触发突发反应 |
 | 9 | 游戏执行长目标挂起等待（赶路 / 烧炼 / 长施工等） | 游戏主控 | 连续沉默达 45–60 秒时产出低频 P0 冷场暖场句（可被高优解说或观众回复抢占），对游戏零干预 | 保持挂起态零 LLM 唤醒，等待游戏目标推进或事件唤醒，不自醒闲聊 |
-| 10 | 游玩遥控型小游戏或传统委派型游戏 | 主播主控 | 沿用 [ADR-043](043-game-agent-interaction-shapes.md) 与 [ADR-076](076-delegation-one-in-hand-and-settle-on-switch.md) 既有工具面与委派账本 | （遥控型/委派型不声明自主领航，不参与移交） |
+| 10 | 游玩遥控型小游戏或传统委派型游戏 | 主播主控 | 沿用 [ADR-043](043-game-agent-interaction-shapes.md) 与 [ADR-076](076-delegation-one-in-hand-and-settle-on-switch.md) 既有工具面与委派记录 | （遥控型/委派型不声明自主领航，不参与移交） |
 | 11 | 游戏断连 / 不健康降级，或运营者在 Dashboard 手动收回 | 收权 → 主播主控 | 立即恢复完整主控权，接过收尾摘要自然圆场、陪观众聊天或等重连；`auto` 模式下待游戏恢复健康再交回 | 经 `yield_lead` 安全收手并尽量回报当前进度摘要，停止发起解说 |
 | 12 | 切回杂谈 / 收尾环节与下播整理 | 收权 → 主播主控 | 接过游戏收尾摘要完成总结与道别；下播后由 `settle.py` 照旧基于统一落库数据整理记忆 | 安全收手回报收尾摘要，持久化当前存档工作文档，退出主控态 |
 
@@ -87,7 +87,7 @@ flowchart LR
    - **状态变更事件 `agent.lead.changed`**：新增 `CoreEvents.AGENT_LEAD_CHANGED` 与 `AgentLeadChangedPayload`（含 `lead_agent`、`previous_lead`、`mode`、`reason`、`manual_override`、`handover_summary`、`live_session_id`、`timestamp_ms`），作为主控态切换的唯一观测事件。
    - **交权简报与收权摘要**：交权瞬间，主播侧通过绑定的构造回调一次性生成只读交接简报 `LeadHandoverContext`（当前流程单环节标题/目标/预期时长、当前存档名、该游戏/存档级精简常驻简报、运营备忘与最近几句已播台词）传给 `enter_lead`；收权时 `yield_lead` 返回简短收尾摘要（当前进度与未完事项），由主播接住话头。
    - **游戏 → 主播单向实况解说（`framework_commentary`）**：在框架工具提供者登记 `framework_commentary(summary, mood, urgency, about_player)`，仅对支持自主领航的游戏 Agent 可见，对 `streamer` 隐藏；调用时校验调用方确为当前主控者，经 `LeadCoordinator` 直通主播侧轻量 `Replyer` 按人设口语化润色并送入发言管线，**完全绕过重型 Planner**。
-   - **主播 → 游戏非强杀建议（`framework_suggest`）**：登记 `framework_suggest(content, agent?)`，仅对 `streamer` 可见且用于游戏主控态。调用不创建委派账本、不调用 `release_delegation`、不强杀任何在跑目标，只将观众建议（可附来源原话）送达游戏侧 `receive_suggestion`，由游戏代理自主安排。
+   - **主播 → 游戏非强杀建议（`framework_suggest`）**：登记 `framework_suggest(content, agent?)`，仅对 `streamer` 可见且用于游戏主控态。调用不创建委派记录、不调用 `release_delegation`、不强杀任何在跑目标，只将观众建议（可附来源原话）送达游戏侧 `receive_suggestion`，由游戏代理自主安排。
    - **游戏主控态工具隔离**：当某游戏处于主控态时，主播侧隐藏或执行期拒绝指向该游戏的 `framework_delegate`（含 `replace`）、`framework_task_settle` 及游戏直发公屏工具（如 `minecraft_chat_send`）；同时工具说明（`guide_for("streamer")`）自动由委派强杀守则切换为"游戏主控态观众建议守则"。
    - **主播 → 游戏零唤醒只读口播同步（`receive_spoken_echo`）**：主播每真正播出一句面向观众的话，`SpeechDispatcher` 经 `LeadCoordinator.publish_spoken_echo` 同步写入当前主控游戏侧的内存滚动缓冲，供游戏侧下次自然推理步顺带参考"主播刚才已经对观众说过什么"，绝不唤醒沉睡或挂起中的游戏模型。
 
@@ -109,7 +109,7 @@ flowchart LR
 5. **存储记忆与下播整理线（及 Dashboard 控制面）**：
    - **台词落库单轨不变**：无论来源是主播观众回复、冷场暖场还是游戏 `framework_commentary` 经 Replyer 润色后的实况解说，全部通过 `SpeechDispatcher` 发射 `streamer.speech` 落入 `live_chat`（保持 [ADR-015](015-live-chat-single-source.md) 单一事实源）。
    - **玩家与公屏落库单轨不变**：其他玩家公屏发言、角色自发公屏与玩家互动继续通过 `game.chat.received`、`game.self.chatted`、`game.player.interacted` 经 `GamePlayerLedger` 落库（保持 [ADR-075](075-game-players-by-uuid.md) 与 [ADR-078](078-game-social-facts-boundaries-and-governance.md) 边界不变）。
-   - **下播整理零断裂**：`settle.py` 继续统一消费 `live_chat`、游戏事件、玩家公屏与互动账本，生成场次档案、公开承诺与游戏社交事实，无需为两种主控态分拆两套整理逻辑。
+   - **下播整理零断裂**：`settle.py` 继续统一消费 `live_chat`、游戏事件、玩家公屏与玩家互动表，生成场次档案、公开承诺与游戏社交事实，无需为两种主控态分拆两套整理逻辑。
    - **Dashboard 运行态控制面**：新增 `GET /api/v1/agents/lead` 与 `POST /api/v1/agents/lead`，向运营者实时呈现当前主控模式、主控 Agent、覆盖状态、候选与就绪列表及最近切换原因，并支持一键在 `auto`（自动跟随流程单与健康态）、`streamer`（强制收回主播主控）及具体候选游戏名之间手动切换。
 
 ## 替代方案（Alternatives）
@@ -120,11 +120,11 @@ flowchart LR
 
 ### 方案二：让游戏 Agent 直连 TTS 引擎发声，绕过 `StreamerAgent`
 
-**拒绝**。双入口同时输出音频会引发抢麦撞车与优先级失控，破坏单一字幕源（[ADR-025](025-subtitle-single-source.md)）和面捕表情/口型联动（[ADR-052](052-avatar-tracking-synthesizer.md)）；游戏侧模型上下文以空间推理、物品账本与工具调用为主，直接生成口播极易偏离主播人设与口语习惯；更关键的是，绕过 `SpeechDispatcher` 会断开 `streamer.speech` → `live_chat` 的统一记账通道，导致下播整理丢失整段游玩期口播。
+**拒绝**。双入口同时输出音频会引发抢麦撞车与优先级失控，破坏单一字幕源（[ADR-025](025-subtitle-single-source.md)）和面捕表情/口型联动（[ADR-052](052-avatar-tracking-synthesizer.md)）；游戏侧模型上下文以空间推理、物品栏与工具调用为主，直接生成口播极易偏离主播人设与口语习惯；更关键的是，绕过 `SpeechDispatcher` 会断开 `streamer.speech` → `live_chat` 的统一记录通道，导致下播整理丢失整段游玩期口播。
 
 ### 方案三：维持主播常驻主控，继续通过叠加闸门与提示词守则修补
 
-**拒绝**。场次 71 的实机数据已经证伪了这条渐进修补路径：即便在 [ADR-076](076-delegation-one-in-hand-and-settle-on-switch.md) 收紧账本与结单契约后，只要决策权仍握在缺少现场一手细节的后座规划器手里，就必然持续产生双重决策成本倒挂（主播 Planner ¥4.17 超过执行侧 ¥3.75）、滞后误杀 `replace` 以及主播直发公屏导致的言行割裂。继续往提示词和闸门层叠规则只会扩大维护面并诱发新的补偿行为。
+**拒绝**。场次 71 的实机数据已经证伪了这条渐进修补路径：即便在 [ADR-076](076-delegation-one-in-hand-and-settle-on-switch.md) 收紧委派记录与结单契约后，只要决策权仍握在缺少现场一手细节的后座规划器手里，就必然持续产生双重决策成本倒挂（主播 Planner ¥4.17 超过执行侧 ¥3.75）、滞后误杀 `replace` 以及主播直发公屏导致的言行割裂。继续往提示词和闸门层叠规则只会扩大维护面并诱发新的补偿行为。
 
 ### 方案四：游戏侧在长目标挂起期间自己定时唤醒闲聊暖场
 
