@@ -30,7 +30,9 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 | `agent.py` | 组装点：`MinecraftAgent`（BaseAgent）类声明与构造装配，方法分布在下列混入模块 |
 | `agent_lifecycle.py` | 生命周期：启动与关闭、只读观察者、工具提供 |
 | `agent_lead.py` | 动态主从协议（领航态进入/退出与同步） |
-| `agent_react.py` | 命令驱动的任务批次 ReAct 循环（消息路由与唤醒） |
+| `agent_react.py` | 命令驱动的任务批次 ReAct 循环：步前装配、带恢复策略调用、响应路由三段（消息路由与唤醒） |
+| `batch_termination.py` | 批次终止策略：主控态与委派态两套终止语义的策略对象，循环按状态分派 |
+| `task_state.py` | 当前任务推进状态（已交付、挂起等定夺、本批已上报、交付提醒），跨批保留与批复位语义在此 |
 | `agent_tools.py` | 工具执行与结果吸收 |
 | `agent_goals.py` | 后台目标跟踪与认出存档 |
 | `agent_waiting.py` | 等待、任务状态与历史整理（尾部任务状态拼装） |
@@ -145,7 +147,7 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 
 ### 批次终止语义
 
-主控态与委派态共用一套批次循环，终止判定按是否在做委派分叉。
+主控态与委派态共用一套批次循环，终止判定按是否在做委派分叉；两个分支分别实现在 `batch_termination.py` 的两个策略对象里，循环按当前状态分派。
 
 **委派态**（主播主控下的委派任务）：
 
