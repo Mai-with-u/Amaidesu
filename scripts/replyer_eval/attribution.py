@@ -6,7 +6,7 @@
 用生产的 Replyer 渲染输入、真调模型出台词，再按用例的禁用说法判对错。
 
 每条用例给出聊天记录（她的台词、游戏条目、游戏聊天、玩家冲她做的动作、观众弹幕）、本回合
-新到的游戏聊天和发言要点。玩家说的话与动作经生产的游戏账本入账、出账，得到交给回复器的
+新到的游戏聊天和发言要点。玩家说的话与动作经生产的游戏事件时间线写入、再折叠成时间线行，得到交给回复器的
 "游戏里最近找你的人"与回应对象，和线上同一条路径。
 
 量的是误归因率：台词命中用例禁用说法（安错人、说成来路不明、把话里的事安到说话人头上）的
@@ -128,7 +128,7 @@ class PreparedCase:
 
 
 def _history_turn(item: dict[str, Any]) -> TimelineTurn:
-    """一条样本记录 → 与线上时间线同形的条目（游戏条目的标签、行文与生产入账一致）。"""
+    """一条样本记录 → 与线上时间线同形的条目（游戏条目的标签、行文与生产写入一致）。"""
     kind = item["kind"]
     text = str(item.get("text") or "")
     if kind == "speech":
@@ -144,7 +144,7 @@ def _history_turn(item: dict[str, Any]) -> TimelineTurn:
 
 
 def _people(case: AttributionCase) -> tuple[tuple[PlayerNote, ...], str]:
-    """玩家的话与动作经生产账本入账、出账：较早的与本回合新到的分两窗，按线上同一套规则留最近几条。"""
+    """玩家的话与动作经生产游戏事件时间线写入、再折叠成时间线行：较早的与本回合新到的分两窗，按线上同一套规则留最近几条。"""
     earlier, fresh = GameLedger(), GameLedger()
     for item in case.history:
         kind = item["kind"]

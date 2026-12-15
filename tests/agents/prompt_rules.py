@@ -326,7 +326,7 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
     PromptRule(
         rule_id="planner-env-change-check-own-record",
         incident='第 61 场 21:45"还有陷阱"+第 65 场 22:41"卡住了"：她反问在哪儿、硬顶说没卡住（原测试 test_planner_prompt_guards.py::test_a3_and_a4_pit_trap_checks_own_recent_digging_and_explosions_before_replying）',
-        summary="有人指出陷阱或卡住时先对照游戏记录对账再开口，不反问在哪儿、不硬顶。",
+        summary="有人指出陷阱或卡住时先对照游戏记录核对再开口，不反问在哪儿、不硬顶。",
         prompt="template:amaidesu_planner_react",
         required=(
             "有人说附近有陷阱、地上全是坑",

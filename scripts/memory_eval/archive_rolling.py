@@ -550,7 +550,7 @@ def _live_answer(
     config = base._resolve_live_config(args)
     client = OpenAI(api_key=config.api_key, base_url=config.base_url, timeout=config.timeout_s)
 
-    # 每场整理里"写档案"那次调用都把用量累加到同一本账上，整轮结束后打印并写进报告
+    # 每场整理里"写档案"那次调用都把用量累加到同一份用量合计里，整轮结束后打印并写进报告
     def answer_for(_case: SessionCase, _keys: Dict[str, str]) -> Callable[[str, str], str]:
         return lambda system, prompt: base._call_model(client, config=config, system=system, user=prompt, usage=usage)
 

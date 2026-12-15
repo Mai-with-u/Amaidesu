@@ -117,7 +117,7 @@ class SpeechTurn:
 
 @dataclass(frozen=True)
 class OldCommitmentRecord:
-    """账上已有的承诺（未了结或已判误记），作为生产原料喂给模型。"""
+    """记录里已有的承诺（未了结或已判误记），作为生产原料喂给模型。"""
 
     id: int
     what: str
@@ -138,7 +138,7 @@ class EvalRecord:
     void_titles: tuple[OldCommitmentRecord, ...]
     expected: tuple[eval_metrics.ExpectedCommitment, ...]
     none: bool
-    # 已了结的旧承诺：找承诺那次一并比对"她说欠着、账上找不到的"（承诺样本集不带，欠着那组样本才带）
+    # 已了结的旧承诺：找承诺那次一并比对"她说欠着、记录里找不到的"（承诺样本集不带，欠着那组样本才带）
     closed_commitments: tuple[OldCommitmentRecord, ...] = ()
 
     @property
