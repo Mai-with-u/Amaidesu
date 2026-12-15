@@ -931,3 +931,6 @@ def test_prompts_and_lead_mode_cover_inventory_check_correction_social_stop_and_
     assert "correction=True" in LEAD_MODE_PROMPT_SECTION
     assert "observe(what=self)" in LEAD_MODE_PROMPT_SECTION
     assert "rundown_control" in LEAD_MODE_PROMPT_SECTION
+    # 游戏主控段的发群正向引导（主体归游戏侧；主播侧 _MAIGO_GUIDE 已移除错位引导句）
+    assert "maigo_post_to_group" in LEAD_MODE_PROMPT_SECTION
+    assert "不受解说频度纪律约束" in LEAD_MODE_PROMPT_SECTION
