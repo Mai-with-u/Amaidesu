@@ -122,7 +122,7 @@ class _UtteranceItem:
             参数是作废的那几句拼起来的原文（同段作废几句只调一次）。
         invalidated: 这句所属场景的失效信号（scene_token 模块发出）：作废后轮到这句
             时跳过不播，已开始的合成也尝试撤回。历史上的调用方传裸 ``asyncio.Future``，
-            与令牌对象按同一观察面消费。
+            与令牌对象按同一观察接口消费。
     """
 
     utterance_id: str

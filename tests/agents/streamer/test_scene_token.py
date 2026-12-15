@@ -59,7 +59,7 @@ async def test_invalidation_callback_fires_once_token_invalidated() -> None:
     token.add_done_callback(on_invalidated)
     token.invalidate()
     assert fired == []
-    # Future 语义：回调经事件循环异步触发，参数是内部信号（Future 同形观察面）
+    # Future 语义：回调经事件循环异步触发，参数是内部信号（Future 同形观察接口）
     await _yield_once()
     assert len(fired) == 1
     token.invalidate()

@@ -244,7 +244,7 @@ class RoomState:
         for entry in self._window:
             for ch in entry.text:
                 # 只保留 CJK 汉字:过滤标点 / emoji / 数字 / 字母与停用词
-                # (实测日志中出现过 "？。！✨" 等高频噪声霸榜话题关键词)
+                # (实测日志中出现过 "？。！✨" 等高频噪声占据前排的话题关键词)
                 if ch.isspace() or not ("\u4e00" <= ch <= "\u9fff") or ch in _STOPWORDS:
                     continue
                 freq[ch] = freq.get(ch, 0) + 1

@@ -419,7 +419,7 @@ async def test_player_aliases_anchor_card_and_brief_known_players_table(store: S
         at_ms=_NOW - 80_000_000,
     )
 
-    # 1. 玩家线索卡抬头与正文同源带出常用称呼
+    # 1. 玩家线索抬头与正文同源带出常用称呼
     cues = await _provider(store, current, _Clock(), before).collect(
         batch=[], game_players=[("minecraft", "uuid-alpha")]
     )

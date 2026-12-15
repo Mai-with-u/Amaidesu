@@ -1,4 +1,4 @@
-"""LongMemEval 跨场召回与副作用评测：走生产检索链路，在临时库上量召回率与误召回/重复占坑。
+"""LongMemEval 跨场召回与副作用评测：走生产检索链路，在临时库上量召回率与误召回/重复入选。
 
 跑的是生产代码，不是近似模拟：
 - 写入用生产的 ``SessionRepo.insert_live_session`` / ``ChatRepo.insert_live_chat``
@@ -19,7 +19,7 @@
 正向指标与副作用指标成对输出：
 - 正向召回：口径 A（前 8 条含答案轮）、口径 B（第 1 条是答案轮）；另附口径 C（结果文本含金标准答案字符串，
   仅作措辞复现率对照，不代表检索能力）；
-- 副作用：同源重复占坑率（同一轮台词在单次结果里重复占掉的名额占比）、无答案题非空率与平均误塞条数、
+- 副作用：同源重复入选率（同一轮台词在单次结果里重复占掉的名额占比）、无答案题非空率与平均误塞条数、
   有答案题平均伴随无关条数。
 
 用法：
@@ -210,7 +210,7 @@ def _judge(
         slot_ids = _entry_covered_chat_ids(entry, archive_to_chat)
         if not slot_ids:
             continue
-        # 若当前坑位承载的全部台词都已被前面更靠前的坑位承载，记为重复占坑
+        # 若当前名额承载的全部台词都已被前面更靠前的名额承载，记为重复入选
         if slot_ids.issubset(seen_chat_ids):
             duplicate_entries += 1
         seen_chat_ids.update(slot_ids)
