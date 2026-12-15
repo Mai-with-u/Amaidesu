@@ -29,7 +29,8 @@ from src.modules.prompts import PromptManager
 from src.modules.storage.models.sessions import LiveSession
 from src.modules.storage.models.topics import TimelineSummaryEntry
 from src.modules.storage.repos.events import OVERVIEW_HIGH_SIGNAL_EVENT_TYPES, TASK_SUCCEEDED_EVENT, sample_game_events
-from src.modules.storage.task_summary import counted_receipt, split_task_summary
+from src.modules.storage.delivery_evidence import counted_receipt
+from src.modules.storage.task_summary import split_task_summary
 from src.modules.utils.time_utils import now_ms
 
 logger = get_logger("SessionOverviewWriter")

@@ -21,7 +21,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Deque, Dict, List, Mapping, Optional, Tuple
 
-from src.modules.storage.task_summary import result_unconfirmed
+from src.modules.storage.delivery_evidence import result_unconfirmed
 from src.modules.tools.tasks import TASK_CANCELLED, TASK_SUCCEEDED
 
 from .planner_context import age_text

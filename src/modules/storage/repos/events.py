@@ -26,8 +26,9 @@ from src.modules.storage.models.events import (
     GameSaveSpan,
     IndexedGameEvent,
 )
+from src.modules.storage.delivery_evidence import counted_receipt
 from src.modules.storage.repos._base import BaseRepo
-from src.modules.storage.task_summary import counted_receipt, split_task_summary
+from src.modules.storage.task_summary import split_task_summary
 
 # 地点动静落库时的类型前缀：place_remembered / place_forgotten / place_near / place_left
 PLACE_EVENT_PREFIX = "place_"

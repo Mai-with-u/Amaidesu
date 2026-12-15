@@ -21,8 +21,16 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, List, Optional, Sequence, Set, Tuple
 
+from src.modules.storage.delivery_evidence import (
+    UNVERIFIED_MARK,
+    counted_receipt,
+    has_failed_word,
+    mark_unverified,
+    result_unconfirmed,
+    unproven_status_text,
+)
 from src.modules.storage.repos.events import TASK_SUCCEEDED_EVENT
-from src.modules.storage.task_summary import counted_receipt, result_unconfirmed, split_task_summary
+from src.modules.storage.task_summary import split_task_summary
 
 __all__ = [
     "PROOF_GAME_EVENT_TYPES",
@@ -98,7 +106,7 @@ _NON_DONE_PREFIXES: Tuple[str, ...] = (
     "再建",
     "再搭",
 )
-# 部分完成、产量为 0 或结果未知的记录不能证明完成说法（判据见 task_summary.result_unconfirmed，直播侧共用）
+# 部分完成、产量为 0 或结果未知的记录不能证明完成说法（判据见 delivery_evidence.result_unconfirmed，跨包共用）
 # 连续同文单步完成记录合并窗口（毫秒）：3 分钟内连续多次相同完成摘要折叠为一条“共 N 次”
 _CONSECUTIVE_DEDUP_WINDOW_MS = 3 * 60 * 1000
 # 兜底语义核对清洗前剥离的宽泛地标、修饰前缀、通用动作与记录模板短语（按长短降序编译，避免靠宽泛前缀穿透匹配）
@@ -285,38 +293,9 @@ _RECORD_TEXT_CHARS = 50
 _INSTRUCTION_CHARS = 24
 # 记录时刻允许比她那句晚一点：上报落库与台词落库各走各的，同一刻发生的两件事时刻会差几十秒
 _LATE_SLACK_MS = 2 * 60 * 1000
-# 里程碑、上报里写着没做成的：撑不了"做成了"，不列
-_FAILED_WORDS = (
-    "没有完成",
-    "没完成",
-    "未完成",
-    "没做成",
-    "没成功",
-    "失败",
-    "失效",
-    "没交付",
-    "没有开始",
-    "没开始",
-    "取消了",
-    "停着没动",
-    "放弃",
-)
-# 委派没交付的几种终态怎么写（列出来让模型知道这件事没做成，但不能作证；主播单方结单而游戏那边没交付的也不算证据）
-_UNPROVEN_STATUS = {
-    "undelivered": "停了没交付",
-    "closed_by_initiator": "她认定做完了，游戏那边没交付",
-    "interrupted": "被重启打断，做到哪不确定",
-    "cancelled": "撤掉了",
-    "failed": "失败了",
-    "timeout": "超时了",
-}
 _RECORD_REF = re.compile(r"(?:记录)?#?(\d+)")
 # evidence 里几个编号之间的分隔（"记录#3、记录#5""#3 #5"），也可以是 JSON 列表
 _REF_SPLIT = re.compile(r"[、,，;；/\s]+|和|与|及")
-# 没核实到的完成说法写进档案时的标记：代码写的，整理报告按它数这一场有几条
-UNVERIFIED_MARK = "（游戏记录里没核实到）"
-# 档案标题里游戏名那一截（"Minecraft：……"）至多这么长，"她说"插在它后面
-_GAME_HEAD_CHARS = 12
 
 
 @dataclass(frozen=True)
@@ -394,17 +373,6 @@ def _clip(text: str, limit: int) -> str:
     return flat if len(flat) <= limit else f"{flat[:limit]}…"
 
 
-def mark_unverified(title: str) -> str:
-    """没核实到的完成说法写进档案的样子："Minecraft：她说门装好了（游戏记录里没核实到）"。
-
-    标题以游戏名开头时"她说"插在游戏名后面，读起来还是那个游戏里的一件事。
-    """
-    head, sep, body = title.partition("：")
-    if sep and body and len(head) <= _GAME_HEAD_CHARS:
-        return f"{head}：她说{body}{UNVERIFIED_MARK}"
-    return f"她说{title}{UNVERIFIED_MARK}"
-
-
 def game_records(events: Sequence[Any], delegations: Sequence[Any]) -> List[GameRecord]:
     """本场的里程碑、上报与了结了的委派 → 按时刻排好、编了号的游戏记录（全本场，不截条数）。
 
@@ -423,7 +391,7 @@ def game_records(events: Sequence[Any], delegations: Sequence[Any]) -> List[Game
             summary = summary.removeprefix("delivery:").strip()
             text = f"委派「{what}」交付了：{_clip(summary, _RECORD_TEXT_CHARS)}" if summary else f"委派「{what}」交付了"
         else:
-            text = f"委派「{what}」{_UNPROVEN_STATUS.get(status, status)}，不能作证"
+            text = f"委派「{what}」{unproven_status_text(status)}，不能作证"
         at_ms = int(getattr(delegation, "ended_ms", 0) or 0)
         staged.append(_Staged(at_ms, str(getattr(delegation, "game", "") or ""), "委派", text, status == "succeeded"))
     for event in events:
@@ -444,7 +412,7 @@ def game_records(events: Sequence[Any], delegations: Sequence[Any]) -> List[Game
                 purpose, _, message = message.partition("只做了一半：")
             else:
                 message = _STEP_PLAN.sub(r"\1，", message)
-        if kind is None or not message or any(word in message for word in _FAILED_WORDS):
+        if kind is None or not message or has_failed_word(message):
             continue
         # 只做了一半、部分拿到或产量为 0 的回执不是完成证据；保留原文并明确标注，供模型识别失败与矛盾
         proven = not result_unconfirmed(message)
