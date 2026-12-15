@@ -32,6 +32,7 @@ from .scene_card import brief_of
 from .speech_dispatcher import SPEECH_PRIORITY_NORMAL
 from .speech_guard import guard
 from .game_now import scrub_game_readings
+from .identity import build_call_name_index, is_forgotten, other_call_names, unique_call_name_match
 
 from .round_context import (
     _PROFILE_REPLYER,
@@ -77,29 +78,6 @@ _ENTER_WELCOME_HOSTILE_CLOSE_DISTANCE = 10.0
 _ENTER_WELCOME_LOW_HEALTH_THRESHOLD = 8.0
 
 
-def _aliases_for_matched_player(target_name: str, player: Any) -> List[str]:
-    """从唯一命中的熟人玩家对象提取可用于替代 ``target_name`` 的已登记称呼列表（保序去重）。"""
-    target_key = target_name.strip().lower()
-    candidates: List[str] = []
-    player_name = str(getattr(player, "name", "") or "").strip()
-    if player_name:
-        candidates.append(player_name)
-    effective_fn = getattr(player, "effective_aliases", None)
-    if callable(effective_fn):
-        candidates.extend(str(alias or "").strip() for alias in effective_fn())
-    result: List[str] = []
-    seen: set[str] = {target_key}
-    for item in candidates:
-        if not item:
-            continue
-        key = item.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        result.append(item)
-    return result
-
-
 def _extract_commentary_players(
     summary: str,
     about_player: str,
@@ -121,13 +99,12 @@ def _extract_commentary_players(
             canonical = str(getattr(player_obj, "name", "") or "").strip()
             if canonical:
                 matched_canonical_lower.add(canonical.lower())
-            aliases = _aliases_for_matched_player(display_name, player_obj)
+            aliases = other_call_names(display_name, player_obj)
             if aliases:
                 name_aliases[display_name] = aliases
 
     if clean_about:
-        about_hits = players_by_key.get(clean_about.lower(), ())
-        _record(clean_about, about_hits[0] if len(about_hits) == 1 else None)
+        _record(clean_about, unique_call_name_match(players_by_key, clean_about))
 
     clean_summary = (summary or "").strip()
     if clean_summary and players_by_key:
@@ -421,20 +398,19 @@ class StreamerEnterWelcomeMixin:
                 self._enter_welcome_task = None
 
     async def _load_active_players_by_key(self) -> Dict[str, List[Any]]:
-        """预加载当前存档且未申请遗忘的常驻游戏玩家，按账号名与常用称呼（小写）建立查询索引。"""
-        players_by_key: Dict[str, List[Any]] = {}
+        """预加载当前存档且未申请遗忘的常驻游戏玩家，按账号名与常用称呼（归一键）建立查询索引。"""
         if self._game_player_repo is None or not hasattr(self._game_player_repo, "list_players"):
-            return players_by_key
+            return {}
         try:
             rows = await self._game_player_repo.list_players(limit=200)
         except Exception as exc:  # noqa: BLE001 - 玩家表读不到不影响主链
             self._logger.warning(f"读取游戏玩家列表失败（已省略熟人别名）: {exc}", exc=exc)
-            return players_by_key
+            return {}
+        active_rows: List[Any] = []
         for player in rows:
             if getattr(player, "forget_requested_at_ms", None) is not None:
                 continue
-            player_name = str(getattr(player, "name", "") or "").strip()
-            if not player_name:
+            if not str(getattr(player, "name", "") or "").strip():
                 continue
             if self._current_saves:
                 active_save = self._current_saves.get(getattr(player, "game", ""))
@@ -450,16 +426,8 @@ class StreamerEnterWelcomeMixin:
                 except Exception as exc:  # noqa: BLE001 - 隐私核查失败时保守跳过
                     self._logger.warning(f"核对玩家 #{player.id} 遗忘名单失败（已跳过）: {exc}", exc=exc)
                     continue
-            keys = {player_name.lower()}
-            effective_fn = getattr(player, "effective_aliases", None)
-            aliases = list(effective_fn()) if callable(effective_fn) else []
-            for alias in aliases:
-                cleaned = str(alias or "").strip()
-                if cleaned:
-                    keys.add(cleaned.lower())
-            for key in keys:
-                players_by_key.setdefault(key, []).append(player)
-        return players_by_key
+            active_rows.append(player)
+        return build_call_name_index(active_rows)
 
     async def _lookup_player_aliases(self, names: Sequence[str]) -> Dict[str, List[str]]:
         """为一批观众/同伴名称查询唯一命中的未遗忘熟人别名表，供 Replyer 保名时识别亲切称呼。"""
@@ -471,10 +439,10 @@ class StreamerEnterWelcomeMixin:
             return {}
         alias_map: Dict[str, List[str]] = {}
         for name in cleaned_names:
-            matched_players = players_by_key.get(name.lower(), [])
-            if len(matched_players) != 1:
+            matched_player = unique_call_name_match(players_by_key, name)
+            if matched_player is None:
                 continue
-            aliases = _aliases_for_matched_player(name, matched_players[0])
+            aliases = other_call_names(name, matched_player)
             if aliases:
                 alias_map[name] = aliases
         return alias_map
@@ -497,17 +465,8 @@ class StreamerEnterWelcomeMixin:
                 continue
 
             # 隐私不记录名单先闸：命中遗忘名单的观众立即跳过全部身份附注，杜绝跨表穿透匹配游戏玩家
-            if uid and self._privacy_service is not None and hasattr(self._privacy_service, "is_external_id_forgotten"):
-                try:
-                    if await self._privacy_service.is_external_id_forgotten(
-                        id_kind="account", external_id=uid
-                    ) or await self._privacy_service.is_external_id_forgotten(id_kind="open", external_id=uid):
-                        continue
-                except Exception as exc:  # noqa: BLE001 - 查不了遗忘名单时保守跳过，避免误附注隐私身份
-                    self._logger.warning(
-                        f"轻量进房欢迎核对观众 {cleaned_name!r} 遗忘名单失败（已跳过附注）: {exc}", exc=exc
-                    )
-                    continue
+            if uid and await is_forgotten(self._privacy_service, external_id=uid):
+                continue
 
             facts: List[str] = []
 
@@ -536,16 +495,16 @@ class StreamerEnterWelcomeMixin:
                         facts.append("之前来过直播间的熟面孔")
 
             # 仅在唯一命中某位常驻游戏玩家的账号名或常用称呼时附注熟人身份并登记别名，避免重名误认
-            matched_players = players_by_key.get(cleaned_name.lower(), [])
-            if len(matched_players) == 1:
-                player = matched_players[0]
+            matched_player = unique_call_name_match(players_by_key, cleaned_name)
+            if matched_player is not None:
+                player = matched_player
                 effective_fn = getattr(player, "effective_aliases", None)
                 aliases = list(effective_fn()) if callable(effective_fn) else []
                 if aliases:
                     facts.append(f"游戏里的熟人（账号 {player.name}，常叫：{'、'.join(aliases)}）")
                 else:
                     facts.append(f"游戏里的熟人（账号 {player.name}）")
-                alt_names = _aliases_for_matched_player(cleaned_name, player)
+                alt_names = other_call_names(cleaned_name, player)
                 if alt_names:
                     name_aliases[cleaned_name] = alt_names
 

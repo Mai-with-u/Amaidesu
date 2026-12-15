@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -26,6 +25,8 @@ from src.modules.storage.models.game_players import (
     GameChatLine,
     GamePlayer,
 )
+
+from ..identity import attributable_names, mentions_player_name
 
 __all__ = [
     "CHAT_NUMBER_PREFIX",
@@ -48,10 +49,6 @@ FOLLOW_MAX_GAP_MS = 60_000
 REPLY_LOOKBACK_MS = 180_000
 # 游戏公屏段至多给模型看多少行（她打的字连同前面几句）：刷屏的场次只留最后这些
 MAX_CHAT_LINES = 120
-# 短于这个长度的名字不按点名认：单字名太容易撞上普通的字
-_MIN_NAME_CHARS = 2
-# 至少这么长的名字按子串认；更短的（两个字）要整词出现，"小鱼"不认"小鱼干"、"Bo"不认"Bob"
-_SUBSTRING_NAME_CHARS = 3
 
 
 @dataclass(frozen=True)
@@ -115,20 +112,6 @@ class PlayerChat:
         return found
 
 
-def _names_of(player: GamePlayer) -> List[str]:
-    """按点名认人用的名字：现在的名字、运营维护的常用称呼与以前用过的名字，太短的不算。"""
-    names = {player.name, *player.names, *player.effective_aliases()}
-    return [name for name in names if len(name.strip()) >= _MIN_NAME_CHARS]
-
-
-def _mentions(content: str, name: str) -> bool:
-    """她这句（已转小写）点没点这个名字：三个字以上按子串认，两个字的前后不能紧挨着字母、数字、下划线或汉字。"""
-    key = name.strip().lower()
-    if len(key) >= _SUBSTRING_NAME_CHARS:
-        return key in content
-    return re.search(rf"(?<!\w){re.escape(key)}(?!\w)", content) is not None
-
-
 def chat_targets(lines: Sequence[GameChatLine], players: Mapping[int, GamePlayer]) -> Dict[int, FrozenSet[int]]:
     """她在游戏公屏打的每一句能算作对谁说的：点了名的玩家，加上她紧接着回的那位。
 
@@ -140,11 +123,11 @@ def chat_targets(lines: Sequence[GameChatLine], players: Mapping[int, GamePlayer
     for index, line in enumerate(lines):
         if line.direction != GAME_CHAT_STREAMER:
             continue
-        content = (line.content or "").lower()
+        content = line.content or ""
         found: Set[int] = {
             player_id
             for player_id, player in players.items()
-            if any(_mentions(content, name) for name in _names_of(player))
+            if any(mentions_player_name(content, name) for name in attributable_names(player))
         }
         # 往前找她这句接着的是谁：跳过她自己的话，碰到第一句别人的话就停
         for back in range(index - 1, max(-1, index - FOLLOW_WINDOW - 1), -1):

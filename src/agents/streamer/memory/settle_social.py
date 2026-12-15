@@ -50,6 +50,7 @@ from src.modules.storage.models.social_facts import (
     select_social_facts_for_display,
 )
 
+from ..identity import build_player_name_index, resolve_player_ref
 from .saves import SaveTimeline
 from .settle_proof import GameRecord, shares_subject
 from .textmatch import verbatim_quote
@@ -341,44 +342,6 @@ def _parse_record_ref(raw_chat: Any, raw_record: Any) -> Tuple[bool, Optional[in
     return False, None
 
 
-def _build_player_name_index(player_names: Mapping[int, str]) -> Dict[str, Tuple[int, ...]]:
-    """构造忽略前后空格与大小写的玩家真名反查表（真名小写 → 候选玩家主键元组）。"""
-    grouped: Dict[str, List[int]] = {}
-    for player_id, name in player_names.items():
-        key = (name or "").strip().casefold()
-        if not key:
-            continue
-        bucket = grouped.setdefault(key, [])
-        pid = int(player_id)
-        if pid not in bucket:
-            bucket.append(pid)
-    return {key: tuple(ids) for key, ids in grouped.items()}
-
-
-def _resolve_interaction_player(
-    raw_player: Any,
-    *,
-    codes: Mapping[str, int],
-    names_by_lower: Mapping[str, Tuple[int, ...]],
-    line_player_id: Optional[int],
-) -> Optional[int]:
-    """解析互动条目指向的玩家主键：优先匹配“玩家N”代号，未命中时按玩家真名（容忍前后空格与大小写）反查。"""
-    trimmed = str(raw_player or "").strip()
-    if not trimmed:
-        return None
-    code_key = trimmed.replace(" ", "")
-    if code_key.isdigit():
-        code_key = f"{_PLAYER_PREFIX}{code_key}"
-    if code_key in codes:
-        return codes[code_key]
-    candidates = names_by_lower.get(trimmed.casefold(), ())
-    if len(candidates) == 1:
-        return candidates[0]
-    if len(candidates) > 1 and line_player_id is not None and int(line_player_id) in candidates:
-        return int(line_player_id)
-    return None
-
-
 def _miss(
     check: SocialCheck,
     what: str,
@@ -530,7 +493,7 @@ def validate_social_output(data: Mapping[str, Any], material: SocialMaterial, *,
         )
 
     codes = {code: player_id for player_id, code in material.player_codes.items()}
-    names_by_lower = _build_player_name_index(material.player_names)
+    names_by_lower = build_player_name_index(material.player_names)
     interactions = data.get("interactions")
     for raw in interactions if isinstance(interactions, list) else []:
         if not isinstance(raw, dict):
@@ -541,8 +504,9 @@ def validate_social_output(data: Mapping[str, Any], material: SocialMaterial, *,
         chat_number = _number(raw.get("chat"), _CHAT_PREFIX)
         line = material.chat_by_number.get(chat_number) if chat_number is not None else None
         # 既接受“玩家N”代号，也兼容按真名（忽略前后空格与大小写）反查，避免模型填真名被一律误杀
-        player_id = _resolve_interaction_player(
+        player_id = resolve_player_ref(
             raw.get("player"),
+            player_code_prefix=_PLAYER_PREFIX,
             codes=codes,
             names_by_lower=names_by_lower,
             line_player_id=line.player_id if line is not None else None,

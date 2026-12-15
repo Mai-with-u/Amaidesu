@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence,
 
 from src.modules.logging import get_logger
 
+from ..identity import is_forgotten
 from .cue_types import MIN_SESSIONS_FOR_PRESENCE, _Sender, _forgetting
 
 if TYPE_CHECKING:
@@ -225,15 +226,13 @@ class CueSenders:
         查不了名单时按在名单里处理：宁可这条弹幕不拿来想起旧事，也不把可能要求过遗忘的人的话
         发给嵌入服务。
         """
-        if self._privacy is None or not sender.external_id:
-            return False
-        try:
-            return bool(
-                await self._privacy.is_external_id_forgotten(id_kind=sender.id_kind, external_id=sender.external_id)
+        return bool(
+            await is_forgotten(
+                self._privacy,
+                external_id=sender.external_id,
+                id_kind=sender.id_kind or None,
             )
-        except Exception as exc:  # noqa: BLE001 - 查不了名单就当在名单里，这条弹幕不进查询
-            logger.warning(f"线索推送查不记录名单失败（这条弹幕不拿来想起旧事）: {exc}", exc=exc)
-            return True
+        )
 
     async def _replied_viewer_ids(self, session_id: int) -> Set[int]:
         """本场她回应过的观众。
