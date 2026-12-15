@@ -24,8 +24,8 @@
   ``neutral``、强度缺省 0.5 并 clamp 到 0–1，生产者保证必有值，故本事件
   的每条发言都携带完整情绪事实（17 枚举之一 + 强度）。
 - ``target_user_id`` 可选：代表"这条发言回复的观众 user_id"，
-  None 表示主动发言/无特定回复对象。下游存储记录器据此顺路维护
-  viewers 的 ``replied_count`` 写穿。
+  None 表示主动发言/无特定回复对象。下游存储记录器据此顺路直写维护
+  viewers 的 ``replied_count``。
 """
 
 from typing import List, Optional
@@ -70,8 +70,8 @@ class StreamerSpeechPayload(BasePayload):
             一次反应拆成几句、每句带自己的情绪时，后面几句发出时前一句还在播，
             立刻切表情会抢在声音前面；置 True 让形象按播放时刻对齐。
         target_user_id: 这条发言回复的观众 user_id（可选；主动发言/无特定
-            对象时为 ``None``）。下游落库组件可据此维护 viewers 的
-            ``replied_count`` 写穿。
+            对象时为 ``None``）。下游落库组件可据此直写维护 viewers 的
+            ``replied_count``。
         timestamp_ms: 事件发布时间戳（Unix 毫秒），用于日志/排序，
             与回复生成时刻解耦（防止事件总线异步分发时与实际发言时刻混用）。
         priority: 发言管线优先级（0=P0 常规…3=P3 极急，常量见

@@ -45,7 +45,7 @@ def test_connection_manager_enables_wal_and_foreign_keys(db_path: Path) -> None:
 def test_close_all_leaves_in_flight_transaction_to_finish_on_its_own_thread(db_path: Path) -> None:
     """关库请求撞上别的线程正在进行的事务：该连接不被关库方关掉，由持有线程收尾后自行关闭。
 
-    复现的是停机时后台写入（流程单快照写穿）还在线程池里执行、关库线程同时关掉全部连接
+    复现的是停机时后台写入（流程单快照直写）还在线程池里执行、关库线程同时关掉全部连接
     导致的进程级访问违例。用两个事件把时序钉死：工作线程写完第一句后停在事务中间，
     关库请求发出后再放行，继续写第二句（含嵌套事务）——关库方若直接关掉它的连接，
     第二句就会撞上已关闭的连接。

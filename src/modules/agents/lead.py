@@ -1,4 +1,4 @@
-"""动态主从协调器（LeadCoordinator）——主播与自主游戏 Agent 的主控权交接中枢。
+"""动态主从协调器（LeadCoordinator）——主播与自主游戏 Agent 的主控权交接。
 
 核心职责：
 - 维护当前主控态（主播主控 / 游戏自主主控）、人工覆盖策略（auto / streamer / 指定游戏）

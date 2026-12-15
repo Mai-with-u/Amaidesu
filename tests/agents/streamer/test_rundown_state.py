@@ -590,7 +590,7 @@ def test_armed_readonly_derivations_and_context_mark() -> None:
     assert "（未开播，待起算）" in text
     assert "剩 约 10 分钟" in text
 
-    # armed 不写穿：锚点为 None 无法落非空整型列，export_progress 返回空 dict
+    # armed 不直写：锚点为 None 无法落非空整型列，export_progress 返回空 dict
     assert state.export_progress() == {}
 
 
@@ -657,7 +657,7 @@ def test_append_idle_rejected_and_invalid_by_raises() -> None:
 
 
 # ---------------------------------------------------------------------------
-# restore（崩溃恢复）与 export_progress（实例写穿）
+# restore（崩溃恢复）与 export_progress（实例直写）
 # ---------------------------------------------------------------------------
 
 

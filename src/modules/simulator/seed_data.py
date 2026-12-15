@@ -2,7 +2,7 @@
 
 常驻人设与礼物目录是存储层运行时数据（sim_personas / sim_gifts 表），
 不使用配置文件：全新安装由本模块提供初始数据，之后一切增删改走
-SQLite（WebUI CRUD / 写穿），重启不丢。
+SQLite（WebUI CRUD / 直写），重启不丢。
 """
 
 from __future__ import annotations

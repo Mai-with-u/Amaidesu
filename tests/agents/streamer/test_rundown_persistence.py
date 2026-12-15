@@ -1,4 +1,4 @@
-"""流程单持久化接线：transitions 落行 / 实例写穿（桥）与崩溃恢复（coordinator.start）。
+"""流程单持久化接线：transitions 落行 / 实例直写（桥）与崩溃恢复（coordinator.start）。
 
 桩仓储只记录调用，验证"何时调、传什么"；SQL 语义由 storage 层测试守护。
 """
@@ -142,7 +142,7 @@ async def test_persist_skipped_without_active_session() -> None:
 
     agent.rundown_coordinator._emit_rundown_changed("rundown.changed", _payload("pause", seg_id="opening", index=0))
     await _drain(agent)
-    # 无活跃场次（resolve_pk None）：落行与写穿都跳过
+    # 无活跃场次（resolve_pk None）：落行与直写都跳过
     assert (len(instance_repo.snapshots), len(transition_repo.rows)) == before
 
 
@@ -176,7 +176,7 @@ async def test_persist_inserts_transition_and_upserts_instance() -> None:
     assert row.expected_ms == second_seg.expected_ms
     assert row.task_description is None
 
-    # 实例写穿：头字段来自 export_progress（起算后非空），环节行全量且带 mode 与 beats
+    # 实例直写：头字段来自 export_progress（起算后非空），环节行全量且带 mode 与 beats
     assert len(instance_repo.snapshots) == 1
     snap = instance_repo.snapshots[-1]
     assert (snap.live_session_id, snap.template_id, snap.seg_index) == (42, "default_first_stream", 1)
@@ -212,7 +212,7 @@ async def test_persist_failures_are_isolated_and_soft() -> None:
     agent = _make_agent(session_manager=session, instance_repo=instance_repo, transition_repo=transition_repo)
     agent.rundown_coordinator._state.load(DEFAULT_RUNDOWN, now_ms=1_000_000)
     await _drain(agent)
-    # 落行失败不影响写穿（各自独立 try/except）；armed 态不写实例快照
+    # 落行失败不影响直写（各自独立 try/except）；armed 态不写实例快照
     assert len(transition_repo.rows) == 0
     assert len(instance_repo.snapshots) == 0
 

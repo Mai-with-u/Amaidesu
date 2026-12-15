@@ -1,4 +1,4 @@
-"""PersonaPool（SQLite 持久化后端）：常驻人设加载与 hater 过滤、抽取与路人兜底、增删改写穿数据库"""
+"""PersonaPool（SQLite 持久化后端）：常驻人设加载与 hater 过滤、抽取与路人兜底、增删改直写数据库"""
 
 import pytest
 

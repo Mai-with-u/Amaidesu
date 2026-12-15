@@ -337,8 +337,8 @@ class ReportingMixin:
     async def _send_streamer_chat(self, text: str) -> Dict[str, Any]:
         """minecraft_chat_send 的执行器：主播直发游戏公屏，不经本 Agent 的 ReAct 决策循环。
 
-        与她自己说话共用同一条执行路径（``maicraft_execute`` 的 chat 能力，只动手脚、
-        大脑不醒）与同一落库口径：确认交出去后发 GAME_SELF_CHATTED，存储记进
+        与她自己说话共用同一条执行路径（``maicraft_execute`` 的 chat 能力，只执行动作、
+        推理循环不参与）与同一落库口径：确认交出去后发 GAME_SELF_CHATTED，存储记进
         游戏公屏（direction=streamer），主播下一轮上下文看得到自己说过什么。
         游戏侧没有回报交出去（没结束、被取消、打成了对某人的私聊）一律报错误，
         不当作已发送；以 ``/`` 开头是游戏命令，这个工具只发文本，直接拒绝。

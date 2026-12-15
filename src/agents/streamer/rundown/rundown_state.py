@@ -18,7 +18,7 @@
   ``RundownReject``（含可用 id 列表 / 剩余等待 ms）——调用方拿到后注入
   Agent 上下文自纠。
 - **可注入时钟**：方法 ``now_ms`` 参数 > ``clock()`` > 真实 ``now_ms``。
-- **纯内存状态机**：本类自身不直连数据库，运行进度快照与变更事实行由外层 ``RundownCoordinator`` 异步写穿持久化并支持崩溃恢复。
+- **纯内存状态机**：本类自身不直连数据库，运行进度快照与变更事实行由外层 ``RundownCoordinator`` 异步直写持久化并支持崩溃恢复。
 - **依赖注入**：``emit`` / ``on_changed`` / ``clock`` / ``remaining_beats_fn`` 均关键字参数可空，
   全部 fail-soft（None → no-op）；不依赖 ProactiveTrigger / 工具 / 配置 / Dashboard。
 
@@ -900,7 +900,7 @@ class RundownState:
         计时锚点取**绝对时刻语义**原样还原：恢复后 elapsed 自然包含宕机
         时间，超时闹钟照常报量，衔接决策归 Agent。``on_changed`` 照常置位
         proactive pending——Agent 醒来看到"第 N 环节 + 已超时 X 分钟"自行
-        衔接，不重说开场白。快照必然开播后写穿（armed 不落实例），锚点
+        衔接，不重说开场白。快照必然开播后才直写持久层（armed 不落实例），锚点
         非空，还原后直接是 running / paused / done，不会落回 armed。
         """
         now = self._resolve_now(now_ms)
@@ -927,12 +927,12 @@ class RundownState:
         return None
 
     def export_progress(self) -> Dict[str, Any]:
-        """导出实例写穿所需的进度头字段（只读快照，最小暴露面）。
+        """导出实例直写持久化所需的进度头字段（只读快照，最小暴露面）。
 
         返回 ``RundownInstance`` 头部对应的进度字段（不含 ``live_session_id``
         与 ``updated_at_ms``——前者由桥接层按场次补，后者由仓储层刷新）；
         未加载流程单或未起算（armed，锚点为 ``None`` 无法落非空整型列）
-        返回空 dict，调用方据此跳过写穿。
+        返回空 dict，调用方据此跳过直写持久化。
         """
         if self.rundown is None or self.rundown_started_at_ms is None:
             return {}

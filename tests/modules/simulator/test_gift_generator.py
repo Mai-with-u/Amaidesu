@@ -1,4 +1,4 @@
-"""GiftGenerator（SQLite 持久化后端）：礼物/SC 生成、SC 分类排除、目录增删改写穿数据库"""
+"""GiftGenerator（SQLite 持久化后端）：礼物/SC 生成、SC 分类排除、目录增删改直写数据库"""
 
 import pytest
 

@@ -2,7 +2,7 @@
  * 流程单库与编辑器：库列表（删除/复制/设为当前）+ 流程单编辑表单 +
  * 环节二级编辑弹窗。页面私有状态。
  *
- * 编辑保存（upsert）写入存储；保存的是直播运行中的那份流程单时，后端写穿
+ * 编辑保存（upsert）写入存储；保存的是直播运行中的那份流程单时，后端直写
  * 运行态（进度按环节 id 对齐），页面经既有 rundown.changed 防抖重拉机制
  * 自动刷新——保存后额外的静默 fetchState 只为保证非运行态也即时刷新。
  * 依赖注入：state 引用（读当前指向 id / 从运行快照预填新建）与
@@ -157,7 +157,7 @@ export function useRundownLibrary(options: UseRundownLibraryOptions) {
       }
       ElMessage.success(res.data.message || '已保存');
       editorOpen.value = false;
-      // 写穿后 rundown.changed 会触发防抖重拉；这里主动刷新保证非运行态也即时
+      // 直写后 rundown.changed 会触发防抖重拉；这里主动刷新保证非运行态也即时
       void fetchState({ silent: true });
       if (libraryOpen.value) await fetchLibrary();
     } catch (e) {

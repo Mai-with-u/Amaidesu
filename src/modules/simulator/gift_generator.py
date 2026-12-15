@@ -2,7 +2,7 @@
 
 加权随机选择礼物，SC 文本通过 LLM 生成。
 礼物目录持久化在 SQLite ``sim_gifts`` 表（运行时数据，WebUI 管理），
-首次启动由内置种子导入，本类持有内存缓存，增删改写穿 DB。
+首次启动由内置种子导入，本类持有内存缓存，增删改直写 DB。
 """
 
 from __future__ import annotations
@@ -85,7 +85,7 @@ class GiftGenerator:
         self._weights = [gift.weight for gift in self._gifts]
         self._logger.info(f"已加载 {len(self._gifts)} 个礼物")
 
-    # -------------------- 礼物目录 CRUD（写穿 DB + 刷新缓存） --------------------
+    # -------------------- 礼物目录 CRUD（直写 DB + 刷新缓存） --------------------
 
     def list_gifts(self) -> List[GiftItem]:
         """返回礼物目录的列表副本。"""

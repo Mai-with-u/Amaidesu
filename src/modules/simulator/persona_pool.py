@@ -15,7 +15,7 @@ class PersonaPool:
     """人设池管理：常驻 + 临时路人
 
     常驻人设持久化在 SQLite ``sim_personas`` 表（运行时数据，WebUI 管理），
-    本池持有内存缓存，增删改写穿 DB；临时路人是瞬时对象，仅存内存。
+    本池持有内存缓存，增删改直写 DB；临时路人是瞬时对象，仅存内存。
     """
 
     _PASSERBY_NAMES = [

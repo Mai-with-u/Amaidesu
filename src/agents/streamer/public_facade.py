@@ -61,7 +61,7 @@ class StreamerPublicFacadeMixin:
         return ok, message, view
 
     async def switch_rundown(self, rundown_id: str) -> tuple[bool, str, Optional[Dict[str, Any]]]:
-        """直播中热切换流程单（Dashboard activate 的运行态写穿）。"""
+        """直播中热切换流程单（Dashboard activate 的运行态直写持久化）。"""
         ok, message, view = await self._rundown_coord.switch(rundown_id)
         if ok:
             await self._sync_lead_mode(reason="rundown_changed")
@@ -71,7 +71,7 @@ class StreamerPublicFacadeMixin:
         self,
         definition: Dict[str, Any],
     ) -> tuple[bool, str, Optional[Dict[str, Any]]]:
-        """应用编辑后的流程单定义（Dashboard 保存时的运行态写穿）。"""
+        """应用编辑后的流程单定义（Dashboard 保存时的运行态直写持久化）。"""
         ok, message, view = await self._rundown_coord.apply_definition(definition)
         if ok:
             await self._sync_lead_mode(reason="rundown_changed")

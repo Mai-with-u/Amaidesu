@@ -1,4 +1,4 @@
-"""StorageLedger 集成测试：事件分发落库、观众统计写穿、场次归属与失败隔离"""
+"""StorageLedger 集成测试：事件分发落库、观众统计直写、场次归属与失败隔离"""
 
 from __future__ import annotations
 

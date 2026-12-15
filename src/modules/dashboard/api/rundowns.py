@@ -15,7 +15,7 @@ rundown.py（``/api/v1/rundown``），两者职责不同。
 数据来源与职责切分
 ------------------
 - 存储读写 → ``RundownRepo``（组合根注入 ``DashboardServer.rundown_repo``）；
-- 运行态写穿 → ``StreamerAgent.apply_rundown_definition`` 公开门面（保存的
+- 运行态直写持久化 → ``StreamerAgent.apply_rundown_definition`` 公开门面（保存的
   流程单正是直播运行中的那份时，经它同步运行态、进度按环节 id 对齐）；
 - 配置指向 → ``config_service.main_config["agents"]["streamer"]["rundown_id"]``
   （activate 经 config PATCH 统一管线落盘）。
@@ -102,9 +102,9 @@ async def _apply_to_runtime(
     server: "DashboardServer",
     definition: RundownDefinition,
 ) -> Optional[str]:
-    """运行态写穿：保存的是直播运行中的那份流程单时同步 Agent 运行态。
+    """运行态直写持久化：保存的是直播运行中的那份流程单时同步 Agent 运行态。
 
-    返回提示信息（None = 无需写穿或写穿成功）；Agent 缺席视为无需写穿。
+    返回提示信息（None = 无需直写或直写成功）；Agent 缺席视为无需直写。
     """
     agent = resolve_streamer_agent(server)
     if agent is None:
@@ -161,7 +161,7 @@ async def list_rundown_presets(server: ServerDep) -> RundownPresetsResponse:
 
 @router.post("", response_model=RundownMutateResponse)
 async def upsert_rundown(definition: RundownDefinition, server: ServerDep) -> RundownMutateResponse:
-    """新建或保存一份流程单（repo 落盘；运行中的同 id 单即时写穿）。
+    """新建或保存一份流程单（repo 落盘；运行中的同 id 单即时直写持久化）。
 
     - body 不带 id（空串/None）→ 新建：服务端生成 ``rundown_{uuid4().hex[:8]}``，
       主键撞号时重新生成重试（至多 3 次）再落库——ID 是机器标识，不进用户契约。

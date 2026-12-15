@@ -286,7 +286,7 @@ def get_logger(module_name: str) -> ModuleLogger:
 
 
 def silence_third_party_logger(name: str) -> None:
-    """让第三方库自带的标准库日志器闭嘴，由调用方用项目门面自行记录失败原因。
+    """静默第三方库自带的标准库日志器，由调用方用项目门面自行记录失败原因。
 
     用于两类第三方日志：会把敏感参数写进日志（如 obs-websocket-py 打印连接
     参数），或在可预期的失败上每次都打整段堆栈（目标服务没开时每次重试

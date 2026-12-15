@@ -1,7 +1,7 @@
 """付费数据链路 + 平台身份隔离端到端测试。
 
 链路：room.message.* 事件 → StorageLedger 落库（付费三表全字段 + viewers 统计
-写穿）→ (platform, user_id) 身份隔离。存储与事件总线走真实组件（临时 SQLite 库
+直写）→ (platform, user_id) 身份隔离。存储与事件总线走真实组件（临时 SQLite 库
 + 真实 EventBus），LLM 不在链内。
 """
 

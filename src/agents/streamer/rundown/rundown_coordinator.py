@@ -46,7 +46,7 @@ class RundownCoordinator:
 
     职责（全部原属 ``StreamerAgent`` 的流程单接线族）：
     - 装载与启动：配置 ``rundown_id`` 读取、崩溃恢复（实例快照还原进度）
-    - 变更旁路：``rundown.changed`` 事件发射 + transitions 落行 + 实例快照写穿；
+    - 变更旁路：``rundown.changed`` 事件发射 + transitions 落行 + 实例快照直写；
       宿主停止时等在途的广播与落库做完，此后不再落库
     - 情境供给：环节超时 / 供能判定、Planner/Replyer 的 ``$rundown`` 文本
     - 对外控制：Dashboard 的视图读取、手动控制、热切换、定义应用
@@ -77,7 +77,7 @@ class RundownCoordinator:
             config: ``StreamerConfig`` 实例（读取 ``rundown_id``）
             rundown_repo: 可选 ``RundownRepo``（流程单库；``None`` 时只加载内置默认）
             rundown_instance_repo: 可选 ``RundownInstanceRepo``；``None`` 时崩溃
-                恢复与实例写穿整体跳过
+                恢复与实例直写整体跳过
             rundown_transition_repo: 可选 ``RundownTransitionRepo``；``None`` 时
                 变更不落行
             session_manager: 可选 ``LiveSessionManager``（场次归属解析；``None``
@@ -331,7 +331,7 @@ class RundownCoordinator:
         self._logger.info(f"流程单变更: segment={segment_id!r}, by={by!r}")
 
     def _emit_rundown_changed(self, event_name: str, payload: Any) -> None:
-        """桥接 RundownState 的事件回调：EventBus 异步 emit + 场次持久化（落行/写穿）。
+        """桥接 RundownState 的事件回调：EventBus 异步 emit + 场次持久化（落行/直写）。
 
         协调器已停止时两样都不做：宿主停了，此时数据库与总线随时可能关闭。
         """
@@ -350,10 +350,10 @@ class RundownCoordinator:
         self._persist_rundown_change(payload)
 
     def _persist_rundown_change(self, payload: Any) -> None:
-        """流程单变更的持久化旁路：transitions 落行 + 实例快照写穿（fire-and-forget）。
+        """流程单变更的持久化旁路：transitions 落行 + 实例快照直写（fire-and-forget）。
 
         两仓储任一未注入则整体跳过（测试与降级场景）；无活跃场次
-        （``resolve_pk()`` 为 None）不落任何行。落行与写穿各自独立
+        （``resolve_pk()`` 为 None）不落任何行。落行与直写各自独立
         try/except——失败只 warning，不阻断状态机与事件链路，也不互相阻断。
         """
         if self._instance_repo is None and self._transition_repo is None:
@@ -397,7 +397,7 @@ class RundownCoordinator:
                 except Exception as exc:
                     self._logger.warning(f"rundown_transitions 落行失败（不阻断链路）: {exc}", exc=True)
 
-            # 实例快照写穿（头 + 环节行全量替换）
+            # 实例快照直写（头 + 环节行全量替换）
             if self._instance_repo is not None:
                 try:
                     progress = self._state.export_progress()
@@ -425,7 +425,7 @@ class RundownCoordinator:
                             )
                         )
                 except Exception as exc:
-                    self._logger.warning(f"rundown_instances 写穿失败（不阻断链路）: {exc}", exc=True)
+                    self._logger.warning(f"rundown_instances 直写失败（不阻断链路）: {exc}", exc=True)
 
         spawn_background_task(
             _run(),
@@ -461,7 +461,7 @@ class RundownCoordinator:
         return apply_rundown_control(self._state, action, segment_id=segment_id, payload=payload, now_ms=now_ms)
 
     async def switch(self, rundown_id: str) -> tuple[bool, str, Optional[Dict[str, Any]]]:
-        """直播中热切换流程单（Dashboard activate 的运行态写穿）。
+        """直播中热切换流程单（Dashboard activate 的运行态直写持久化）。
 
         从流程单库读取目标单后经 :meth:`RundownState.load` 换载——游标回到
         首环节、计时重置、开场白信号按既有 pending 链路触发，不与旧单做
@@ -483,7 +483,7 @@ class RundownCoordinator:
         return True, f"已切换至流程单「{rundown.title}」", self._state.get_snapshot()
 
     async def apply_definition(self, definition: Dict[str, Any]) -> tuple[bool, str, Optional[Dict[str, Any]]]:
-        """应用编辑后的流程单定义（Dashboard 保存时的运行态写穿）。
+        """应用编辑后的流程单定义（Dashboard 保存时的运行态直写持久化）。
 
         收 dict 由本方法内部校验转 ``Rundown``——Dashboard 不 import 本包
         模型，规避装配链循环 import。落盘由调用方负责，本方法只管运行态：

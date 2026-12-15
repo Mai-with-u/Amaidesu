@@ -253,7 +253,7 @@ class StreamerAgent(
                 Planner/Replyer 也从它读取 game 工具清单做动作选择）
             rundown_repo: 可选 ``RundownRepo``（流程单库；配置 rundown_id 时启动读取）
             rundown_instance_repo: 可选 ``RundownInstanceRepo``（实例快照仓储）。
-                ``None`` 时崩溃恢复与实例写穿整体跳过（保持可测试性）
+                ``None`` 时崩溃恢复与实例直写持久化整体跳过（保持可测试性）
             rundown_transition_repo: 可选 ``RundownTransitionRepo``（变更事实仓储）。
                 ``None`` 时变更不落行（保持可测试性）
             chat_repo: 可选 ``ChatRepo``（live_chat 会话历史读取，reply tool 历史源）

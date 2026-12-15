@@ -448,7 +448,7 @@
  *
  * 数据源：`/api/v1/simulator/*`（详见 src/modules/dashboard/api/simulator.py）。
  * 形态：Tabs 工作台（运行控制 / 常驻人设 / 礼物目录 / 配置说明）。
- * 人设与礼物 CRUD 写穿 SQLite；回放日期来自事件历史录制目录。
+ * 人设与礼物 CRUD 直写 SQLite；回放日期来自事件历史录制目录。
  * 未启用时提供一键启用（运行期装配，免重启）。
  */
 import { onMounted, reactive, ref, computed } from 'vue';

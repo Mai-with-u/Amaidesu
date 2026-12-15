@@ -24,7 +24,7 @@ Simulator API（观众模拟器控制面）
   注入的 ``simulator_factory`` 闭包现场装配（依赖与启动期装配同源），enabled 写盘
   持久化，免重启。
 - 人设/礼物 CRUD 走 ``SimulatorService`` 持有的 ``PersonaPool`` / ``GiftGenerator``
-  （DB 写穿 + 内存缓存刷新），Dashboard 不直接持有存储连接。
+  （DB 直写 + 内存缓存刷新），Dashboard 不直接持有存储连接。
 - 请求/响应契约定义在 ``schemas.simulator``，本模块只留路由与依赖注入。
 """
 
@@ -378,7 +378,7 @@ async def list_replay_dates(server: ServerDep) -> ReplayDatesResponse:
 
 
 # ------------------------------------------------------------------ #
-# 常驻人设 CRUD（经 PersonaPool 写穿 DB）                             #
+# 常驻人设 CRUD（经 PersonaPool 直写 DB）                             #
 # ------------------------------------------------------------------ #
 
 
@@ -468,7 +468,7 @@ async def delete_persona(server: ServerDep, user_id: str) -> SimulatorOperationR
 
 
 # ------------------------------------------------------------------ #
-# 礼物目录 CRUD（经 GiftGenerator 写穿 DB）                           #
+# 礼物目录 CRUD（经 GiftGenerator 直写 DB）                           #
 # ------------------------------------------------------------------ #
 
 
