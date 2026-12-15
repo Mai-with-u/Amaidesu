@@ -39,18 +39,18 @@ const cacheRateLabel = computed(() => {
       <span class="pill mono" title="当前场次已播时长">
         <span class="pill-label">时长</span>{{ durationLabel }}
       </span>
-      <span class="pill mono" title="本场主播发言条数（后端账目累计，约 15 秒刷新一次）">
+      <span class="pill mono" title="本场主播发言条数（后端计数累计，约 15 秒刷新一次）">
         <span class="pill-label">发言</span>{{ counts.speechCount }}
       </span>
       <span
         class="pill mono"
-        title="本场观众弹幕条数（后端账目累计，排除模拟注入；约 15 秒刷新一次）"
+        title="本场观众弹幕条数（后端计数累计，排除模拟注入；约 15 秒刷新一次）"
       >
         <span class="pill-label">弹幕</span>{{ counts.danmakuCount }}
       </span>
       <span
         class="pill mono"
-        title="本场付费礼物折算人民币，后端账目累计（金瓜子 1000=1 元，SC 同口径并入；银瓜子等免费币种不计入；无可折算付费显示 —）"
+        title="本场付费礼物折算人民币，后端计数累计（金瓜子 1000=1 元，SC 同口径并入；银瓜子等免费币种不计入；无可折算付费显示 —）"
       >
         <span class="pill-label">礼物</span>{{ giftLabel }}
       </span>

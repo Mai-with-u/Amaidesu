@@ -158,7 +158,7 @@ class TrackedGoalStart:
 
 
 class SoloPacingTracker:
-    """游戏自主主控期的无引导节奏监视器与在跑目标耗时台账。"""
+    """游戏自主主控期的无引导节奏监视器与在跑目标耗时记录。"""
 
     def __init__(
         self,
@@ -189,7 +189,7 @@ class SoloPacingTracker:
         # 近期目标终态样本（True=失败/取消/维护，False=正常推进）
         self._goal_outcomes: Deque[bool] = deque(maxlen=self._goal_window_size)
         self._seen_outcome_goals: Deque[int] = deque(maxlen=_SEEN_OUTCOME_GOAL_LIMIT)
-        # 在跑目标开始时刻台账（不限主控态，委派态同样可为长搜寻止损提供准确总耗时）
+        # 在跑目标开始时刻记录（不限主控态，委派态同样可为长搜寻止损提供准确总耗时）
         self._tracked_goals: Dict[int, TrackedGoalStart] = {}
 
     @property
@@ -264,7 +264,7 @@ class SoloPacingTracker:
         purpose: str = "",
         status: str = "",
     ) -> None:
-        """记录一次目标终态：清掉在跑台账，并在主控期按 goal_id 去重写入内耗/推进样本窗口。"""
+        """记录一次目标终态：清掉在跑记录，并在主控期按 goal_id 去重写入内耗/推进样本窗口。"""
         if goal_id is not None:
             self._tracked_goals.pop(goal_id, None)
         if not self._active:

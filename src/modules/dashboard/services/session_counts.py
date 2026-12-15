@@ -56,7 +56,7 @@ async def attach_active_feed_counts(
 ) -> None:
     """给进行中场次条目回填计分板三计数（发言/弹幕/礼物折算，本场累计口径）。
 
-    数据源为权威账目表（live_chat / gifts / super_chats 按场次聚合，见
+    数据源为权威统计表（live_chat / gifts / super_chats 按场次聚合，见
     ``ChatRepo.session_feed_totals``）；无进行中场次或仓储未装配（极简启动）
     时不动条目，字段保持 null。``gift_cny`` 经 ``to_cny`` 折算——银瓜子等
     免费币种不计入，全部不可折算时为 null（与"0 元"区分）。

@@ -1,4 +1,4 @@
-"""命令线端到端：弹幕事件 → 经 AgentManager 装配的 StreamerAgent → framework_delegate → 任务台账。
+"""命令线端到端：弹幕事件 → 经 AgentManager 装配的 StreamerAgent → framework_delegate → 委派记录。
 
 真实 EventBus / ToolRegistry / TaskRecords / AgentManager，只替换 LLM 与提示词；minecraft 用只登记委派的替身。
 """
@@ -130,7 +130,7 @@ async def harness():
 async def test_danmaku_command_delegates_and_registers_task(
     harness: _Harness, text: str, expected_instruction: str
 ) -> None:
-    """弹幕命令 → 委派受理 → 台账登记（initiator/executor/source/快照按契约）。"""
+    """弹幕命令 → 委派受理 → 委派记录登记（initiator/executor/source/快照按契约）。"""
     await harness.start_streamer()
 
     await harness.emit_danmaku(text)
@@ -145,7 +145,7 @@ async def test_danmaku_command_delegates_and_registers_task(
     assert (record.initiator, record.executor, record.source) == ("streamer", "minecraft", "agent")
     assert record.snapshot["instruction"] == expected_instruction
 
-    # 台账可通过 framework_task_status 查到（同一张表的完整链路）
+    # 委派记录可通过 framework_task_status 查到（同一张表的完整链路）
     q = await harness.registry.invoke(
         ToolInvocation(tool_name="framework_task_status", arguments={"task_id": task_id}, source="test")
     )

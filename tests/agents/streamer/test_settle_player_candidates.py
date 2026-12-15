@@ -242,7 +242,7 @@ async def test_decided_statements_are_not_listed_again_and_pending_ones_expire(
 
 
 class _BrokenDecidedKeys:
-    """审过的自述记录里读出坏行（标题清单是空值）：核对自述算到它就出错；其余照用真的玩家台账。"""
+    """审过的自述记录里读出坏行（标题清单是空值）：核对自述算到它就出错；其余照用真的玩家记录。"""
 
     def __init__(self, repo: Any, player_id: int) -> None:
         self._repo = repo

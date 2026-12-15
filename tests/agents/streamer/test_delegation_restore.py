@@ -1,8 +1,8 @@
 """续播恢复：上一进程在途委派重登记进任务记录表（轻量半补）。
 
-委派台账（TaskRecords）纯内存态，进程重启后整本清空；库里的委派账在启动期
+委派记录（TaskRecords）纯内存态，进程重启后整本清空；库里的委派记录在启动期
 把没等到终态的受理记成"被打断"（interrupted）。续播被选中的场次把这些行
-重登记回台账并标注来源，收尾时不做。
+重登记回委派记录并标注来源，收尾时不做。
 """
 
 from __future__ import annotations
@@ -81,7 +81,7 @@ async def test_resume_restores_interrupted_delegations_into_records(store) -> No
     await agent._restore_interrupted_delegations_to_task_records(session)
 
     restored: Dict[str, Any] = {tid: records.get(tid) for tid in ("deleg_a", "deleg_b")}
-    assert all(restored.values()), "被打断的在途委派应重登记进台账"
+    assert all(restored.values()), "被打断的在途委派应重登记进委派记录"
     for record in restored.values():
         assert record.executor == "minecraft"
         assert record.snapshot.get("restored") is True
@@ -177,7 +177,7 @@ async def test_resume_does_not_duplicate_existing_records_entries(store) -> None
     )
     agent = _agent(store, records)
     await agent._restore_interrupted_delegations_to_task_records(session)
-    # register 幂等（保留先登记），台账里仍是原登记而非恢复件
+    # register 幂等（保留先登记），记录里仍是原登记而非恢复件
     record = records.get("deleg_a")
     assert record is not None and record.snapshot.get("restored") is None
 

@@ -236,7 +236,7 @@
           </div>
         </section>
 
-        <!-- 环节横幅：当前段 + 本段要聊什么 + 时间账；点开是流程单时间轴 -->
+        <!-- 环节横幅：当前段 + 本段要聊什么 + 时间统计；点开是流程单时间轴 -->
         <RundownSlate
           :rows="rundownRows"
           :current-row="rundownCurrentRow"

@@ -106,7 +106,7 @@ async def test_repeated_exit_does_not_settle_twice(store: SQLiteDatabase, bus: E
     await bus.wait_until_drained()
     assert len(collector.ended) == 1
 
-    # 兜底再调一次：内存态已复位 → False 静默，账目不动
+    # 兜底再调一次：内存态已复位 → False 静默，计数不动
     assert await manager.close_session(reason=FALLBACK_REASON) is False
     await bus.wait_until_drained()
     row = await store.sessions.get_live_session(live_session_id=pk)

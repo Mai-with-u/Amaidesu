@@ -708,7 +708,7 @@ class MinecraftAgent(
             llm_getter=lambda: self._llm,
             emit=lambda message, scene=None: self._emit_game_event("attention_required", message, scene=scene or ""),
         )
-        # 挂在消息队列里、还没被模型读到的那条天色通知由 WakeQueue 簿记：新的天色来了就把它换掉，
+        # 挂在消息队列里、还没被模型读到的那条天色通知由 WakeQueue 记录：新的天色来了就把它换掉，
         # 队列里只留最新一条。
         self._task_reported = False
         # 这一批给过"还没交付"的提醒没有：自然停下先提醒一次，第二次还不交付才记停了没交付
@@ -721,7 +721,7 @@ class MinecraftAgent(
         # 挂起站桩的无进展监视：话轮结束仍有目标在跑时开始计时，超限叫醒重新评估
         self._wait_progress = WaitProgress(self._clock)
         self._stall_alerted = False
-        # 无外部引导期的自驱节奏监控（原地内耗逃逸阀）与在跑长搜寻目标耗时台账
+        # 无外部引导期的自驱节奏监控（原地内耗逃逸阀）与在跑长搜寻目标耗时记录
         self._solo_pacing = SoloPacingTracker(self._clock)
 
         # 平台暂停支持（AgentControl pause/resume 经 _on_pause/_on_resume 进入）

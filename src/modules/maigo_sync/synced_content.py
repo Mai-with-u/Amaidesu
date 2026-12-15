@@ -704,7 +704,7 @@ class SyncedContentReader:
         return sessions
 
     def _session_meta(self, conn: sqlite3.Connection, tables: Set[str], sid: int) -> Dict[str, Any]:
-        """单场元数据（L0 明细头）；场次行已不在时给最小占位，保证台账键仍可读。"""
+        """单场元数据（L0 明细头）；场次行已不在时给最小占位，保证记录键仍可读。"""
         sessions = self._sessions_by_id(conn, tables, {sid})
         if sid in sessions:
             return sessions[sid]

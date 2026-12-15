@@ -1,4 +1,4 @@
-// useLiveScoreboard.ts 的账目计数映射与 LLM 汇总派生测试
+// useLiveScoreboard.ts 的计数映射与 LLM 汇总派生测试
 //
 // 覆盖：本场累计三计数从场次列表接口回填（无回填字段时归零/置 null）、
 // 拉取失败静默保持上次值、token 汇总与 hit/prompt_tokens 缓存命中率。

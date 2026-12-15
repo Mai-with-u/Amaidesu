@@ -71,7 +71,7 @@ class StreamerMemoryMixin:
     def memory_brief_text(self) -> str:
         """本场记忆摘要的正文（空串 = 还没有可记的事）。
 
-        每个决策回合按台账表快照重渲：表没变时逐字节相同（系统提示词前缀缓存仍命中），
+        每个决策回合按记录表快照重渲：表没变时逐字节相同（系统提示词前缀缓存仍命中），
         直播中运营者纠错、上一场整理刚写完，下一个窗口就反映出来。
         """
         return self._memory_brief_text
@@ -444,7 +444,7 @@ class StreamerMemoryMixin:
         announce: bool = False,
         speaking_mode: Optional[str] = None,
     ) -> None:
-        """同步各游戏当前存档并按台账快照重渲记忆摘要（公开接缝，供决策回合与测试驱动重渲）。"""
+        """同步各游戏当前存档并按记录快照重渲记忆摘要（公开接缝，供决策回合与测试驱动重渲）。"""
         self._sync_current_saves()
         await self._refresh_memory_brief(kind=kind, announce=announce, speaking_mode=speaking_mode)
 
@@ -455,7 +455,7 @@ class StreamerMemoryMixin:
         announce: bool = False,
         speaking_mode: Optional[str] = None,
     ) -> None:
-        """按台账快照重渲记忆摘要（每决策回合一次，环节切换说话模式时亦触发）；仓储缺失时为空。
+        """按记录快照重渲记忆摘要（每决策回合一次，环节切换说话模式时亦触发）；仓储缺失时为空。
 
         渲染只依赖表快照与当前环节说话模式：表没变、说话模式没换时输出逐字节相同，Planner 系统提示词的
         前缀缓存仍命中；表变了（直播中纠错、上一场整理刚写完）或切进纯杂谈环节，下一窗就反映出来。

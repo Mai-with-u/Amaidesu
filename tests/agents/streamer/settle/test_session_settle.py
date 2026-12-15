@@ -1152,7 +1152,7 @@ async def test_archive_call_input_carries_open_commitment_store(
 ) -> None:
     """档案那笔调用的输入要带现行承诺表（open 承诺的原文与当初原话）。
 
-    场 67 实证：档案整理模型看不到台账，写了"当初答应的事兑现了"而台账里
+    场 67 实证：档案整理模型看不到承诺表，写了"当初答应的事兑现了"而承诺表里
     该承诺仍 open，自相矛盾落进结算报告。
     """
     session_id = await ended_session(store)

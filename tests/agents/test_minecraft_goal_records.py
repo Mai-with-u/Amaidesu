@@ -1,6 +1,6 @@
-"""目标账本直测：三簿记账与目标↔任务账/委派账联动，不建 Agent、不连游戏。
+"""目标账本直测：三份记录记账与目标↔任务账/委派账联动，不建 Agent、不连游戏。
 
-覆盖：受理登记（内存簿 + 任务账）、暂停簿进出、可行动目标查询、终态收账
+覆盖：受理登记（内存记录 + 任务账）、暂停记录进出、可行动目标查询、终态收账
 （含批级委派写游戏侧进展备注、不写终态）、查不到目标的失败收账、停滞标记、
 结束/暂停通知文案。
 """
@@ -64,7 +64,7 @@ def test_paused_book_and_actionable_query() -> None:
     records.track(_run(goal_id=4, state="running"))
 
     assert records.actionable_goal_ids() == [2, 3]
-    # 恢复（状态更新为 running）后移出暂停簿，不再可行动
+    # 恢复（状态更新为 running）后移出暂停记录，不再可行动
     records.note(_run(goal_id=3, state="running"))
     assert records.actionable_goal_ids() == [2]
 
@@ -263,7 +263,7 @@ def test_pause_notice_prefers_mod_reason_and_ignores_stale_urgent() -> None:
 
 
 def test_remember_finished_deduplicates_same_goal_id_keeping_latest() -> None:
-    """同一目标从回执与事件流两头都看到终态时，最近结束簿只留一条，不重复占位（第 65 场回归）。"""
+    """同一目标从回执与事件流两头都看到终态时，最近结束记录只留一条，不重复占位（第 65 场回归）。"""
     records = GoalRecords()
     for gid in (2142, 2143, 2144):
         first = _run(goal_id=gid, state="finished", result={"status": "done", "summary": f"目标 {gid} 回执终态"})

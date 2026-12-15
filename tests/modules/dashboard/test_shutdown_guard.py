@@ -357,7 +357,7 @@ async def test_restart_shutdown_waits_for_in_flight_llm_before_closing_sqlite(mo
     assert order.index("agent_stop_all") < order.index("llm_cleanup") < order.index("db_close")
     assert order.index("llm_returned") < order.index("db_close")
 
-    # 重新打开同一库文件，验证在途 LLM 账目已真实落库未丢
+    # 重新打开同一库文件，验证在途 LLM 记录已真实落库未丢
     verify_db = SQLiteDatabase(tmp_path / "shutdown_llm.db")
     await verify_db.initialize()
     try:

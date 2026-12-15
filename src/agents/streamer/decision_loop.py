@@ -285,7 +285,7 @@ class StreamerDecisionLoopMixin:
         )
         batch_names_token = _ROUND_BATCH_NAMES.set(batch_names)
         try:
-            # 回合开始前先看各游戏眼下在哪个存档（换了存档清掉那个游戏手头的事），再按台账快照重渲
+            # 回合开始前先看各游戏眼下在哪个存档（换了存档清掉那个游戏手头的事），再按记录快照重渲
             # 记忆摘要（直播中纠错下一窗生效；表没变、存档没换时逐字节相同，缓存不失效）
             self._sync_current_saves()
             await self._refresh_memory_brief()

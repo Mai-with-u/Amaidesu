@@ -88,7 +88,7 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 | `goal_records.py` | 目标三份记录（此刻样子/被暂停/最近结束）与目标↔委派记录联动文案 |
 | `delegation_records.py` | 委派记录：本 Agent 名下委派的批内追踪与唯一写入点 |
 | `wait_progress.py` | 挂起等待期间的进展监视（停滞看门狗）：无有效进展按指数退避唤醒核对 |
-| `furnace_wait.py` | 回炉计时簿记：装好炉先走不算停摆，到点 Mod 叫醒回去取 |
+| `furnace_wait.py` | 回炉计时记录：装好炉先走不算停摆，到点 Mod 叫醒回去取 |
 | `chosen_death.py` | 认出"自己选的死"（跑 `suicide` 回重生点），把死讯换成人能安心听的说法 |
 | `stop_receipt.py` | 急停/撤单回执：哪些目标停下了、哪个没停住、手上的活撤没撤，拼一句给主播 |
 

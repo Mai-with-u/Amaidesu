@@ -43,7 +43,7 @@ class ToolSpec:
         visible_to: 可见的 Agent 注册名列表或 ``["*"]``（全员）；None =
                     落注册表默认名单 ``DEFAULT_VISIBLE_TO``（仅主播，
                     fail-closed）。名单随 spec 声明，工具集刷新时天然
-                    对新工具生效；注册表据此现算可见性账目。
+                    对新工具生效；注册表据此现算可见性统计。
     """
 
     name: str

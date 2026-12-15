@@ -131,7 +131,7 @@ def test_mod_features_and_chain_mining_compact_formatting_and_do_not_crowd_brief
 
 
 def test_pits_and_chain_mining_in_goal_records_strip_coordinates() -> None:
-    """取材目标结果里的 details.pits 与 details.chain_mining 记入委派摘要与最近结束簿，并剥除坐标。"""
+    """取材目标结果里的 details.pits 与 details.chain_mining 记入委派摘要与最近结束记录，并剥除坐标。"""
     filled_pit = [
         {
             "at": {"x": -361, "y": 63, "z": 39, "dimension": "minecraft:overworld"},

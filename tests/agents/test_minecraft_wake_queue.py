@@ -73,7 +73,7 @@ def test_drop_sky_notice_removes_pending_sky_only() -> None:
 
 
 def test_clear_drops_everything_including_pending_sky() -> None:
-    """清空队列：天色簿记一并复位，之后替换不会试图撤已清掉的旧条目。"""
+    """清空队列：天色记录一并复位，之后替换不会试图撤已清掉的旧条目。"""
     queue = WakeQueue()
     queue.push_instruction("t1", "建房子")
     queue.replace_sky_notice("天黑了")

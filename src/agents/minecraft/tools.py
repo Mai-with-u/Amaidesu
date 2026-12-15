@@ -9,7 +9,7 @@ minecraft_chat_send / minecraft_context_fold / minecraft_context_recall）
 - 主播看一眼（minecraft_glance）= 主播经 ToolRegistry 调，只读——身体现状与周边的精简叙事视图，
   代替原始观察（原始观察的几何与证据是给游戏 Agent 规划用的）
 - 主播直发游戏公屏（minecraft_chat_send）= 主播经 ToolRegistry 调——把主播拟好的一句话
-  经本 Agent 的 chat 能力执行器直接发进游戏公屏（只动手脚，不进本 Agent 的
+  经本 Agent 的 chat 能力执行器直接发进游戏公屏（只执行动作，不进本 Agent 的
   ReAct 决策循环）；仅文本输出，永不扩展为身体动作
 - 跨 Agent 派活走框架委派原语（framework_delegate；原 minecraft_send_prompt
   已退役，职能并入 Agent 的接收委派入口）——主播是玩家 Agent 的用户：

@@ -153,7 +153,7 @@ class PlannerEnv:
     elapsed_live_provider: Optional[Callable[[], Optional[int]]] = None
     frame_provider: Optional[Callable[[], Optional[Any]]] = None
     frame_stale_warn_ms: int = 0
-    # 记忆摘要（每回合按台账快照重渲；空串 = 还没有可记的事）
+    # 记忆摘要（每回合按记录快照重渲；空串 = 还没有可记的事）
     brief_provider: Optional[Callable[[], str]] = None
     # 记忆摘要里出现的承诺编号（点名校验的合法名单之一）
     brief_ids_provider: Optional[Callable[[], Sequence[int]]] = None
@@ -583,7 +583,7 @@ class Planner:
         system_prompt, prompt_failure = self._render_system_prompt()
         if system_prompt is None:
             return replace(outcome, error=prompt_failure, silent_reason="prompt_render_failed")
-        # 记忆摘要每回合按台账快照重渲：接在系统提示词末尾，表没变时逐字节相同，
+        # 记忆摘要每回合按记录快照重渲：接在系统提示词末尾，表没变时逐字节相同，
         # 仍和人设一起吃前缀缓存（参考段在不断增长的对话历史之后，放那里每个决策回合都要重新计费）
         brief_text = self._brief_text()
         if brief_text:

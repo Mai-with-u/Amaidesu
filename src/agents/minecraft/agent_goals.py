@@ -354,7 +354,7 @@ class GoalTrackMixin:
 
         随本批下一步或下一次唤醒（目标结束、提问、暂停、主播新指令）带给模型；
         任务已交付时不挂：空闲的游戏 Agent 不会处理它，等到下个任务才读到只会是过时的天色，
-        还没被读到的上一条也一并撤下。替换与只留最新的簿记收在 WakeQueue。
+        还没被读到的上一条也一并撤下。替换与只留最新的记录收在 WakeQueue。
         """
         if not self._batch_active and self._task_finished:
             self._wake_queue.drop_sky_notice()

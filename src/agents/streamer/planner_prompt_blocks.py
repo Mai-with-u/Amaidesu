@@ -147,7 +147,7 @@ class PromptBlocks:
         return f"\n\n{line}（发言要点里别替她答应这些事，碰到就让她婉拒）" if line else ""
 
     def _brief_text(self) -> str:
-        """系统提示词末尾的记忆摘要（每决策回合按台账快照重渲；表没变时逐字节相同），没有可记的事时为空串。"""
+        """系统提示词末尾的记忆摘要（每决策回合按记录快照重渲；表没变时逐字节相同），没有可记的事时为空串。"""
         if self._brief_provider is None:
             return ""
         try:

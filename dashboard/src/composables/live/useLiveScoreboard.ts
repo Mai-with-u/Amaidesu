@@ -5,7 +5,7 @@
  * 数据源口径：
  * - 时长：进行中场次 started_at_ms → 当前时刻（共享秒级时钟刷新）；无进行
  *   中场次时为 null（胶囊显示占位）。
- * - 发言数/弹幕数/礼物折算：本场累计口径，读后端权威账目——场次列表接口
+ * - 发言数/弹幕数/礼物折算：本场累计口径，读后端权威统计——场次列表接口
  *   （GET /live-sessions）对进行中场次条目回填的 speech_count /
  *   danmaku_count / gift_cny（聚合自 SQLite live_chat / gifts /
  *   super_chats，弹幕排除模拟注入；无可折算付费时 gift_cny 为 null）。
@@ -19,7 +19,7 @@
  *   hit/(hit+miss) 会算出假满值）。
  *
  * 生命周期：轮询定时器按 keep-alive 激活态启停——onActivated 启动、
- * onDeactivated 停止、组件卸载兜底清理；激活时立即拉一次。账目计数 15s
+ * onDeactivated 停止、组件卸载兜底清理；激活时立即拉一次。计数 15s
  * 一轮（直播中计数至多 ~15 秒更新一次），token 汇总维持 30s 一轮。
  */
 import { computed, onActivated, onDeactivated, onScopeDispose, ref, type Ref } from 'vue';
@@ -27,13 +27,13 @@ import { llmApi, liveSessionsApi } from '@/api';
 import { useNowTick } from '@/composables/useNowTick';
 import type { LiveSessionItem } from '@/types';
 
-/** 账目计数轮询间隔：直播中计数至多 ~15 秒更新一次 */
+/** 计数轮询间隔：直播中计数至多 ~15 秒更新一次 */
 const FEED_POLL_MS = 15_000;
 
 /** summary 轮询间隔：token 汇总为低频运营指标，30s 足够 */
 const SUMMARY_POLL_MS = 30_000;
 
-/** 计分板账目计数快照（本场累计口径；来自场次列表接口的进行中场次条目） */
+/** 计分板计数快照（本场累计口径；来自场次列表接口的进行中场次条目） */
 export interface FeedCounts {
   speechCount: number;
   danmakuCount: number;
@@ -43,7 +43,7 @@ export interface FeedCounts {
 
 const EMPTY_COUNTS: FeedCounts = { speechCount: 0, danmakuCount: 0, giftCny: null };
 
-/** 进行中场次条目 → 计分板账目计数（纯函数；无进行中场次或字段未回填时归零/置 null） */
+/** 进行中场次条目 → 计分板计数（纯函数；无进行中场次或字段未回填时归零/置 null） */
 export function feedCountsOf(item: LiveSessionItem | null | undefined): FeedCounts {
   if (!item) return EMPTY_COUNTS;
   return {
@@ -79,7 +79,7 @@ export function llmTotalsOf(
 export function useLiveScoreboard(activeSession: Ref<LiveSessionItem | null>) {
   const nowTick = useNowTick();
 
-  /** 本场累计账目计数（轮询后端权威账目，非前端事件缓冲） */
+  /** 本场累计计数（轮询后端权威统计，非前端事件缓冲） */
   const counts = ref<FeedCounts>({ ...EMPTY_COUNTS });
 
   /** 拉取进行中场次的本场累计三计数（按状态筛选只取一场，响应轻量） */

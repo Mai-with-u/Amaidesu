@@ -73,7 +73,7 @@ class WakeQueue:
 
     @property
     def items(self) -> Deque[QueueItem]:
-        """队列本体（既有调用面与测试直接读；写入请走本类方法，天色替换的簿记在方法里）。"""
+        """队列本体（既有调用面与测试直接读；写入请走本类方法，天色替换的记录在方法里）。"""
         return self._items
 
     def __len__(self) -> int:

@@ -41,7 +41,7 @@ class PresetClients:
 
 @pytest.fixture
 def clients() -> PresetClients:
-    """装配替身登记簿：经 bind_mcp_tools 的 client_factory 参数注入，不替换模块属性。"""
+    """装配替身登记记录：经 bind_mcp_tools 的 client_factory 参数注入，不替换模块属性。"""
     return PresetClients()
 
 

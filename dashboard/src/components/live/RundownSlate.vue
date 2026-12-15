@@ -1,5 +1,5 @@
 <!--
-  直播控制台的"当前环节"横幅：当前段 + 本段要聊什么 + 时间账 + 进度段，
+  直播控制台的"当前环节"横幅：当前段 + 本段要聊什么 + 时间统计 + 进度段，
   点整条横幅弹出流程单时间轴（悬浮小窗，不是对话框），列出走过与还没到的环节。
 
   数据由 useRundownConsole 提供（执行事实 + 实时快照合成），本组件只做展示
@@ -394,7 +394,7 @@ function submitInsert(): void {
   flex-shrink: 0;
 }
 
-/* 右侧时间账的口径小标：区分横幅中段"接下来"环节的预计时长 */
+/* 右侧时间统计的口径小标：区分横幅中段"接下来"环节的预计时长 */
 .slate-time-cap {
   font-size: 10px;
   color: var(--text-placeholder);
@@ -435,7 +435,7 @@ function submitInsert(): void {
   flex-shrink: 0;
 }
 
-/* 超出预计时长：这段时间账不是正常节奏，标出来 */
+/* 超出预计时长：这段时间统计不是正常节奏，标出来 */
 .slate-time.is-over {
   color: var(--el-color-danger, #f56c6c);
   font-weight: 600;
