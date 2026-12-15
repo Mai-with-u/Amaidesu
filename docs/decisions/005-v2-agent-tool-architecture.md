@@ -4,7 +4,7 @@
 - 日期：2026-08-23（定案）/ 2026-08-25（实现落库）/ 2026-09-07（判据修正）
 - 实现提交：`22519a5c057b8675fdd83faca2e6e0ac0a070f1b`（feat(v2): 主播 Agent——planner/replyer 决策内核与 Agenda 子系统）；配套落地 `1012b31c3a029dbf9b9335867222707ea8fc2b0a`（采集器主动推事件）、`4187a544e57572d230ba8dce60e2170d216032b7`（webui 适配）
 
-> **完整叙事**（主体性判据推导、防换皮铁闸、全景与支撑系统）见 [v2-architecture.md](../architecture/v2-architecture.md)；本文仅保留决策记录的标准四段式。
+> **完整叙事**（主体性判据推导、防止退回插件形态的两道结构性约束、全景与支撑系统）见 [v2-architecture.md](../architecture/v2-architecture.md)；本文仅保留决策记录的标准四段式。
 
 ## 背景（Context）
 

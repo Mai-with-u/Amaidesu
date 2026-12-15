@@ -77,7 +77,7 @@ Pydantic BaseModel，`extra="forbid"`。
 模板元信息在 `rundowns`（一行一单），环节按"凡环节皆行"拆 `rundown_segments` 行表（`seq` 定序，`(rundown_id, seg_id)` 唯一）；DDL 权威在 `src/modules/storage/schema.py`，此处不复制。另有三张流程单域表随 v17 建立：`rundown_instances` / `rundown_instance_segments`（实例时点快照双表，崩溃恢复 + 防模板漂移）与 `rundown_transitions`（append-only 变更事实行）。
 
 - 环节列表经仓储行集组装读写（每单 3-10 环节），写路径事务内整单覆写。
-- 实例接线（写穿 / 恢复）由流程单运行时切片承担；建表先行。
+- 实例接线（实例行直写存储 / 崩溃恢复）由流程单运行时切片承担；建表先行。
 - TOML 无关：流程单没有文件格式，一律经 WebUI 建立。
 
 ## 运行时状态（`rundown_state.py`）
