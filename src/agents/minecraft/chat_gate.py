@@ -659,7 +659,7 @@ class MinecraftChatGate:
         *,
         timestamp_ms: int,
     ) -> None:
-        """维护近期游戏公屏滚动窗，淘汰过期记录并对紧邻相同文本刷新时间戳不重复占坑。"""
+        """维护近期游戏公屏滚动窗，淘汰过期记录；紧邻相同文本只刷新时间戳，不新增条目。"""
         self._prune_recent_chats(timestamp_ms)
         if (
             self._recent_chats

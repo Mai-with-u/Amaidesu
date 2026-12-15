@@ -593,7 +593,7 @@ class MaiGOBridge:
                 text = str(item.get("text") or "").strip()
                 if not text:
                     continue
-                # 跳过来自本地直播归档的条目，避免与 Amaidesu 本地混合检索重复占坑
+                # 跳过来自本地直播归档的条目，避免与 Amaidesu 本地混合检索重复注入同一条目
                 if "· 直播《" in text or "· 直播间" in text:
                     continue
                 results.append(

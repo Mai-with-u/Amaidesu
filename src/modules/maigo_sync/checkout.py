@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 
 logger = get_logger("MaiGOBridge")
 
-# 超时兜底阈值：单句发声若异常漏掉结束事件，45 秒后自动回收说话占坑
+# 超时兜底阈值：单句发声若异常漏掉结束事件，45 秒后自动清除该发声记录，结束说话状态
 _STALE_UTTERANCE_MS = 45_000
 # 候场预签出用的伪场次主键：开播前还没有 live_sessions 行，先以它承载签出态；
 # 正式开播时 ensure_checked_out 会把状态改挂到真实场次主键上
