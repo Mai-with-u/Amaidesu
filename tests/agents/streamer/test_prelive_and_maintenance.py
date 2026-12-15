@@ -52,7 +52,7 @@ async def test_prelive_drops_viewer_danmaku_and_enter_without_polluting_room_sta
 
         assert executor.calls == []
         # 候场结束后即使开播，候场期进房者也不得残留在进房欢迎名单里
-        assert agent._room_state.recent_unwelcomed_enters() == []
+        assert agent.room_state.recent_unwelcomed_enters() == []
         assert agent._buffer.is_empty
     finally:
         await agent.stop()

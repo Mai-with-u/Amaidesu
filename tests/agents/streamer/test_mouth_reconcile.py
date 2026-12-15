@@ -272,7 +272,7 @@ async def test_session65_game_join_duplicate_welcome_is_suppressed_or_trimmed_en
     )
     await bus.wait_until_drained()
     assert mouth_text == "诶，玩家甲也进来了？欢迎欢迎，来一起栽树苗呗！"
-    assert "玩家甲" in agent._room_state.welcomed_names
+    assert "玩家甲" in agent.room_state.welcomed_names
 
     result = await agent._rounds.execute(
         [],
@@ -434,13 +434,13 @@ async def test_playback_slot_before_emit_vetoes_stale_speech_when_mouth_spoke_du
         speech_config={"enabled": True, "wait_playback": True, "max_pending": 0},
     )
     agent._register_tools()
-    await agent._speech.start()
+    await agent.speech.start()
     try:
         await agent._on_live_started(
             CoreEvents.LIVE_STARTED, LiveStartedPayload(live_session_id=1, started_at_ms=1_000), "test"
         )
         # 先让前一句占住 TTS 播放队列
-        await agent._speech.dispatch({"speech": "上一句还在播放中。", "emotion": {"name": "neutral", "intensity": 0.5}})
+        await agent.speech.dispatch({"speech": "上一句还在播放中。", "emotion": {"name": "neutral", "intensity": 0.5}})
         await first_tts_started.wait()
 
         # 启动本轮决策：Replyer 生成完后卡在等前一句 TTS 播完的背压闸上
@@ -467,7 +467,7 @@ async def test_playback_slot_before_emit_vetoes_stale_speech_when_mouth_spoke_du
         result = await round_task
         await bus.wait_until_drained()
     finally:
-        await agent._speech.stop()
+        await agent.speech.stop()
 
     assert result["speech"] is None
     assert result["silent_reason"] == "mouth_superseded"
@@ -568,8 +568,8 @@ async def test_reconcile_protects_unwelcomed_viewer_in_same_clause_end_to_end() 
     clock_now = 10_000
     agent = make_streamer_agent({}, clock=lambda: clock_now)
     # 观众甲本场已欢迎，新人乙刚进房尚未欢迎
-    agent._room_state.mark_welcomed(user_id="u_old", user_name="观众甲")
-    agent._room_state.record_enter("u_new", "新人乙", now_ms=clock_now)
+    agent.room_state.mark_welcomed(user_id="u_old", user_name="观众甲")
+    agent.room_state.record_enter("u_new", "新人乙", now_ms=clock_now)
 
     # 同一分句同时点到新人乙与观众甲：因包含未欢迎的新人乙，整句保护放行
     same_clause = await agent._reconcile_with_mouth("欢迎新人乙和观众甲一起来玩！", since_ms=clock_now)
@@ -652,7 +652,7 @@ async def test_reply_greeting_to_welcomed_viewer_danmaku_is_not_stripped_end_to_
         "test",
     )
     # 模拟 5 秒前轻量进房欢迎已欢迎过观众甲
-    agent._room_state.mark_welcomed(user_id="viewer_a", user_name="观众甲")
+    agent.room_state.mark_welcomed(user_id="viewer_a", user_name="观众甲")
 
     res_hi = await agent._execute_round(
         [
@@ -739,7 +739,7 @@ async def test_enter_message_in_batch_does_not_relax_weak_greeting_stripping() -
         LiveStartedPayload(live_session_id=2, started_at_ms=clock_now),
         "test",
     )
-    agent._room_state.mark_welcomed(user_id="viewer_a", user_name="观众甲")
+    agent.room_state.mark_welcomed(user_id="viewer_a", user_name="观众甲")
 
     res = await agent._execute_round(
         [

@@ -115,7 +115,7 @@ async def test_game_lead_enter_welcome_batches_unwelcomed_viewers_via_replyer_wi
         assert lead_coord.is_game_lead is True
 
         # 刚发生过实况解说刷新 last_speech_ms，也不得饿死独立进房欢迎通道
-        agent._room_state.record_speech(clock())
+        agent.room_state.record_speech(clock())
 
         # 短合并窗内连续进入三位新观众
         for uid, uname in (("u1", "小明"), ("u2", "小红"), ("u3", "小蓝")):
@@ -149,9 +149,9 @@ async def test_game_lead_enter_welcome_batches_unwelcomed_viewers_via_replyer_wi
         assert speech_events[0].text == "欢迎小明和小红来直播间坐坐呀！"
 
         # 精准核销：点出名字的小明、小红记入已欢迎表，未点出名字的小蓝不得误标已欢迎
-        assert agent._room_state.is_welcomed(user_id="u1", user_name="小明") is True
-        assert agent._room_state.is_welcomed(user_id="u2", user_name="小红") is True
-        assert agent._room_state.is_welcomed(user_id="u3", user_name="小蓝") is False
+        assert agent.room_state.is_welcomed(user_id="u1", user_name="小明") is True
+        assert agent.room_state.is_welcomed(user_id="u2", user_name="小红") is True
+        assert agent.room_state.is_welcomed(user_id="u3", user_name="小蓝") is False
         # spoken echo 标记来源为 enter_welcome
         assert game.spoken_echoes[-1][1] == "enter_welcome"
 
@@ -261,7 +261,7 @@ async def test_enter_welcome_skips_duplicate_when_concurrent_round_welcomed_duri
         await asyncio.wait_for(gen_started.wait(), timeout=2.0)
 
         # 生成飞行期间并发路径已经欢迎过小明并核销已欢迎表
-        agent._room_state.note_spoken("欢迎小明来直播间呀！")
+        agent.room_state.note_spoken("欢迎小明来直播间呀！")
         release_gen.set()
         if agent._enter_welcome_task is not None:
             await agent._enter_welcome_task
@@ -550,7 +550,7 @@ async def test_enter_welcome_stays_neutral_for_unknown_and_annotates_verified_vi
         assert "游戏里的熟人" not in facts_neutral
 
         # 复位本批名字的已欢迎状态后再测未遗忘老观众与游戏玩家别名命中
-        agent._room_state.reset_session()
+        agent.room_state.reset_session()
         speech_emitted.clear()
         for uid, uname in (("u_old", "老友甲"), ("u_alias", "阿法"), ("u_fp", "小忘")):
             await bus.emit(
@@ -805,7 +805,7 @@ async def test_enter_welcome_real_replyer_respects_registered_alias_without_prep
 
         assert speeches == ["昵称甲来啦，快坐下一起看！"]
         assert "AccountAlpha" not in speeches[0]
-        assert agent._room_state.is_welcomed(user_id="u_alias_1", user_name="AccountAlpha") is True
+        assert agent.room_state.is_welcomed(user_id="u_alias_1", user_name="AccountAlpha") is True
     finally:
         await agent.stop()
         await game.stop()

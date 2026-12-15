@@ -521,7 +521,7 @@ async def test_speech_event_precedes_round_end_events() -> None:
 
 
 # 登记（只读穿透，合并时进底账）：Agent 侧接线断言读取发言管线槽位
-# （agent._speech 及其内部依赖句柄）；发言管线尚无公开只读观察者。
+# （agent.speech 及其内部依赖句柄）；发言管线尚无公开只读观察者。
 
 
 async def test_agent_decision_round_completes_with_tts_disabled() -> None:
@@ -549,7 +549,7 @@ async def test_agent_decision_round_completes_with_tts_disabled() -> None:
     result = await agent.debug_test_decision(batch=[{"nickname": "观众", "text": "你好"}])
     assert result["speech"] == "OK"
     assert agent.get_statistics()["total_replies"] == 1
-    assert agent._speech.utterance_queue is None
+    assert agent.speech.utterance_queue is None
 
 
 async def test_agent_wires_speech_dependencies_into_dispatcher() -> None:
@@ -557,7 +557,7 @@ async def test_agent_wires_speech_dependencies_into_dispatcher() -> None:
     agent = make_streamer_agent(event_bus=bus, tts_engine=engine, subtitle_service=subtitle, speech_config=_TTS_ON)
     await agent._on_start()
     try:
-        speech = agent._speech
+        speech = agent.speech
         assert (speech._event_bus, speech._tts_engine, speech._subtitle_service) == (bus, engine, subtitle)
         assert speech.tts_enabled is True and speech.utterance_queue is not None
     finally:

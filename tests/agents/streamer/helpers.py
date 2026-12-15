@@ -102,13 +102,19 @@ def make_streamer_agent(
     reply_provider: Any = None,
     session_scope: Any = None,
     mouth: Any = None,
+    rundown_coordinator: Any = None,
+    speech: Any = None,
+    room_state: Any = None,
     **kwargs: Any,
 ) -> StreamerAgent:
     """最小 StreamerAgent；其余构造参数（event_bus / tts_engine / chat_repo 等）原样透传。
 
     ``planner`` / ``round_executor`` / ``reply_provider`` / ``session_scope`` / ``mouth``
-    对应 StreamerAgent 的构造期替身注入面：传替身时 Agent 直接使用，不内建真件，
-    测试不必穿透私有组装链替换 LLM/规划器/决策执行半。
+    / ``rundown_coordinator`` / ``speech`` / ``room_state`` 对应 StreamerAgent 的
+    构造期替身注入面：传替身时 Agent 直接使用，不内建真件，测试不必穿透私有
+    组装链替换 LLM/规划器/决策执行半。注入的流程单协调器、发言管线与房间状态
+    经 Agent 的只读访问器 ``rundown_coordinator`` / ``speech`` / ``room_state``
+    触发与断言，不直取私有字段。
     """
     return StreamerAgent(
         config=streamer_config(sections),
@@ -119,6 +125,9 @@ def make_streamer_agent(
         reply_provider=reply_provider,
         session_scope=session_scope,
         mouth=mouth,
+        rundown_coordinator=rundown_coordinator,
+        speech=speech,
+        room_state=room_state,
         **kwargs,
     )
 

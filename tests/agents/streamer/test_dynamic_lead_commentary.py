@@ -349,7 +349,7 @@ async def test_game_commentary_direct_to_replyer_debounce_speech_emit_and_spoken
         assert len(speech_events) == 1
         assert speech_events[0].text == "哎呀挖到一片亮晶晶的蓝矿石啦！"
         assert speech_events[0].emotion == "excited"
-        assert agent._room_state.last_speech_ms == clock()
+        assert agent.room_state.last_speech_ms == clock()
         # spoken echo 零唤醒回传给主控游戏
         assert len(game.spoken_echoes) == 1
         assert game.spoken_echoes[0][0] == "哎呀挖到一片亮晶晶的蓝矿石啦！"
@@ -379,18 +379,18 @@ async def test_game_commentary_direct_to_replyer_debounce_speech_emit_and_spoken
         assert GAME_OPENING_TALK_RUNDOWN.segments[1].title not in prompt_text
         assert "（当前无流程单）" in prompt_text
         assert len(speech_events) == 2 and speech_events[1].emotion == "scared"
-        assert agent._room_state.last_speech_ms == clock()
+        assert agent.room_state.last_speech_ms == clock()
         # 解说播出复位了冷场兜底计时器：40s 后仍不触发冷场兜底
         assert (
             agent._proactive_trigger.should_trigger(
-                agent._room_state, clock() + 40_000, rundown_ready=True, in_game_lead=True
+                agent.room_state, clock() + 40_000, rundown_ready=True, in_game_lead=True
             )
             is None
         )
         # 满 50s 后才触发
         assert (
             agent._proactive_trigger.should_trigger(
-                agent._room_state, clock() + 50_000, rundown_ready=True, in_game_lead=True
+                agent.room_state, clock() + 50_000, rundown_ready=True, in_game_lead=True
             )
             is TriggerKind.GAME_LEAD_IDLE_FALLBACK
         )
@@ -1115,10 +1115,10 @@ async def test_game_lead_silence_nudge_triggers_after_threshold_respects_cooldow
         assert game.silence_nudges == [75_000, 150_000]
 
         # 任一出口新发言（如游戏解说/即时反应/欢迎）刷新 last_speech_ms 并清零静默提醒冷却
-        await agent._speech.dispatch(
+        await agent.speech.dispatch(
             {"speech": "这边刚把仓库屋顶补好啦！", "emotion": {"name": "happy", "intensity": 0.5}}
         )
-        agent._room_state.record_speech(clock())
+        agent.room_state.record_speech(clock())
         await bus.wait_until_drained()
         clock.advance(74_999)
         await agent._maybe_flush()
@@ -1716,11 +1716,11 @@ async def test_commentary_same_round_dedup_releases_on_dropped_failed_and_death(
         await asyncio.wait_for(first_started.wait(), timeout=2.0)
 
         engine_mode["mode"] = "ok"
-        assert agent._speech.utterance_queue is not None
-        hard_cut = await agent._speech.utterance_queue.hard_interrupt_playing(SPEECH_PRIORITY_EMERGENCY)
+        assert agent.speech.utterance_queue is not None
+        hard_cut = await agent.speech.utterance_queue.hard_interrupt_playing(SPEECH_PRIORITY_EMERGENCY)
         assert hard_cut is True
         await asyncio.wait_for(dropped_ready.wait(), timeout=2.0)
-        await agent._speech.wait_idle(timeout_ms=2_000)
+        await agent.speech.wait_idle(timeout_ms=2_000)
 
         clock.advance(9_000)
         ack1_retry = await lead_coord.submit_commentary(
@@ -1729,7 +1729,7 @@ async def test_commentary_same_round_dedup_releases_on_dropped_failed_and_death(
                 game=game.name, summary="刚过桥遇到状况补说一句", urgency="normal", round_id="mc_round_a"
             ),
         )
-        await agent._speech.wait_idle(timeout_ms=2_000)
+        await agent.speech.wait_idle(timeout_ms=2_000)
         assert ack1_retry.spoken is True and ack1_retry.reason == "dispatched"
 
         # 场景 2：上一句已正常完播且无死亡 → 同轮重复普通解说仍正常去重
@@ -1745,14 +1745,14 @@ async def test_commentary_same_round_dedup_releases_on_dropped_failed_and_death(
         # 场景 3：无关语音（非当前解说句）合成失败 → 不得误清空当前轮去重锚点
         engine_mode["mode"] = "fail_reported"
         fail_done.clear()
-        await agent._speech.dispatch(
+        await agent.speech.dispatch(
             {"speech": "无关旁白句", "emotion": {"name": "neutral", "intensity": 0.5}},
             round_id="unrelated_round",
             priority=SPEECH_PRIORITY_NORMAL,
             source="planner",
         )
         await asyncio.wait_for(fail_done.wait(), timeout=2.0)
-        await agent._speech.wait_idle(timeout_ms=2_000)
+        await agent.speech.wait_idle(timeout_ms=2_000)
         clock.advance(9_000)
         ack_still_deduped = await lead_coord.submit_commentary(
             game.name,
@@ -1770,7 +1770,7 @@ async def test_commentary_same_round_dedup_releases_on_dropped_failed_and_death(
         )
         assert ack2.spoken is True
         await asyncio.wait_for(fail_done.wait(), timeout=2.0)
-        await agent._speech.wait_idle(timeout_ms=2_000)
+        await agent.speech.wait_idle(timeout_ms=2_000)
 
         engine_mode["mode"] = "ok"
         clock.advance(9_000)
@@ -1778,7 +1778,7 @@ async def test_commentary_same_round_dedup_releases_on_dropped_failed_and_death(
             game.name,
             CommentaryRequest(game=game.name, summary="补报刚才矿洞脱险情况", urgency="normal", round_id="mc_round_b"),
         )
-        await agent._speech.wait_idle(timeout_ms=2_000)
+        await agent.speech.wait_idle(timeout_ms=2_000)
         assert ack2_after_fail.spoken is True and ack2_after_fail.reason == "dispatched"
 
         # 场景 5：本轮已正常完播过解说，随后收到角色死亡事件（CoreEvents.GAME_BODY_DIED）→ 释放同轮去重，死后说明放行
@@ -1802,7 +1802,7 @@ async def test_commentary_same_round_dedup_releases_on_dropped_failed_and_death(
                 game=game.name, summary="刚才掉进岩浆没了现在回营地复活", urgency="normal", round_id="mc_round_b"
             ),
         )
-        await agent._speech.wait_idle(timeout_ms=2_000)
+        await agent.speech.wait_idle(timeout_ms=2_000)
         assert ack_after_death.spoken is True and ack_after_death.reason == "dispatched"
         assert len(finished_ids) >= 3
     finally:
@@ -1910,7 +1910,7 @@ async def test_commentary_in_flight_remember_round_failure_and_death_do_not_lock
         )
         await asyncio.wait_for(remember_entered.wait(), timeout=2.0)
         await asyncio.wait_for(fail_done.wait(), timeout=2.0)
-        await agent._speech.wait_idle(timeout_ms=2_000)
+        await agent.speech.wait_idle(timeout_ms=2_000)
         remember_release.set()
 
         ack1 = await asyncio.wait_for(task1, timeout=2.0)
@@ -1922,7 +1922,7 @@ async def test_commentary_in_flight_remember_round_failure_and_death_do_not_lock
             game.name,
             CommentaryRequest(game=game.name, summary="同轮补救第二句", urgency="normal", round_id="mc_race_1"),
         )
-        await agent._speech.wait_idle(timeout_ms=2_000)
+        await agent.speech.wait_idle(timeout_ms=2_000)
         assert ack1_retry.spoken is True and ack1_retry.reason == "dispatched"
 
         # PoC 2：await remember_round 挂起期间收到 GAME_BODY_DIED → 旧解说放行后绝不事后锁死轮次，同轮死后说明放行
@@ -1952,7 +1952,7 @@ async def test_commentary_in_flight_remember_round_failure_and_death_do_not_lock
         remember_release.set()
 
         ack2 = await asyncio.wait_for(task2, timeout=2.0)
-        await agent._speech.wait_idle(timeout_ms=2_000)
+        await agent.speech.wait_idle(timeout_ms=2_000)
         assert ack2.spoken is True and ack2.reason == "dispatched"
 
         clock.advance(9_000)
@@ -1960,7 +1960,7 @@ async def test_commentary_in_flight_remember_round_failure_and_death_do_not_lock
             game.name,
             CommentaryRequest(game=game.name, summary="刚复活回营地说明一下", urgency="normal", round_id="mc_race_2"),
         )
-        await agent._speech.wait_idle(timeout_ms=2_000)
+        await agent.speech.wait_idle(timeout_ms=2_000)
         assert ack2_after_death.spoken is True and ack2_after_death.reason == "dispatched"
     finally:
         await agent.stop()
@@ -2074,7 +2074,7 @@ async def test_death_purges_pre_death_commentary_without_blocking_mouth_or_post_
         assert lead_coord.is_game_lead is True
 
         # 场景 1：先占住播放工位，再排入一条死前普通解说（停在队列等待合成），同时再发起一条正在润色的死前普通解说
-        await agent._speech.dispatch(
+        await agent.speech.dispatch(
             {"speech": "先回答一下观众问题", "emotion": {"name": "happy", "intensity": 0.5}},
             round_id="viewer_blocking",
             priority=SPEECH_PRIORITY_AUDIENCE,
@@ -2149,7 +2149,7 @@ async def test_death_purges_pre_death_commentary_without_blocking_mouth_or_post_
 
         # 场景 3：模拟 mouth 发出死亡急报，随即放开前一句 TTS 闸门（零真实等待）验证 mouth 急报不被死亡清理阻断并真实播出
         mouth_task = asyncio.create_task(
-            agent._speech.dispatch_reaction(
+            agent.speech.dispatch_reaction(
                 "哎呀人就没了！",
                 emotion="scared",
                 emotion_intensity=0.8,
@@ -2177,7 +2177,7 @@ async def test_death_purges_pre_death_commentary_without_blocking_mouth_or_post_
         assert ack_post_death.spoken is True and ack_post_death.reason == "dispatched"
 
         # 等待队列排空：验证死前排队的旧解说被清理未播出、死前在途解说未出口、mouth 急报与死后新解说均正常播出
-        assert await agent._speech.wait_idle(timeout_ms=2_000) is True
+        assert await agent.speech.wait_idle(timeout_ms=2_000) is True
         await bus.wait_until_drained()
 
         assert "口播：死前排队中的旧解说" not in tts_spoken

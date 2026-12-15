@@ -332,7 +332,7 @@ async def test_handover_context_assembles_rundown_save_memory_notes_and_recent_3
         # 写入运营备注与 4 句口播（交权简报应保留最近 3 句）
         assert agent.receive_prompt(content="今晚重点修好风车别跑太远", source="operator") is True
         for line in ("第一句旧台词", "第二句开场白", "第三句聊风车", "第四句准备进游戏"):
-            await agent._speech.dispatch({"speech": line, "emotion": {"name": "happy", "intensity": 0.5}})
+            await agent.speech.dispatch({"speech": line, "emotion": {"name": "happy", "intensity": 0.5}})
 
         # 切到 main_play 触发自动交权并校验简报内容
         ok, _, _ = await agent.rundown_control("next", now_ms=clock())
@@ -1413,8 +1413,8 @@ async def test_rundown_replace_definition_deleting_current_segment_does_not_emit
         ok, _, _ = await agent.apply_rundown_definition(edited_rundown.model_dump())
         assert ok is True
         await bus.wait_until_drained()
-        assert agent._rundown_coord.current_segment() is None
-        assert agent._rundown_coord.is_finished() is False
+        assert agent.rundown_coordinator.current_segment() is None
+        assert agent.rundown_coordinator.is_finished() is False
         # 绝不能向游戏主控误发 rundown_finished=True
         assert game.ext_updates == []
         assert agent._proactive_signals.rundown_pending is False

@@ -20,7 +20,7 @@ from src.modules.storage.models.rundown import (
 from tests.agents.streamer.helpers import make_streamer_agent
 
 # 登记（只读/驱动穿透，合并时进底账）：断言读取流程单状态机的内部态
-# （agent._rundown_coord._state / _bg_tasks），并直接驱动协调器的内部发布
+# （agent.rundown_coordinator._state / _bg_tasks），并直接驱动协调器的内部发布
 # 例程（_emit_rundown_changed）以编排变更事实；协调器尚无对应公开只读观察者。
 
 
@@ -109,14 +109,14 @@ def _make_agent(
 async def _make_restored_agent(**kwargs: Any) -> Any:
     """带流程单模板仓储构造并启动协调器（崩溃恢复路径，仓储经构造注入）。"""
     agent = _make_agent(rundown_repo=_StubRundownRepo(DEFAULT_RUNDOWN), **kwargs)
-    await agent._rundown_coord.start()
+    await agent.rundown_coordinator.start()
     return agent
 
 
 async def _drain(agent: Any) -> None:
     """等待 fire-and-forget 后台任务全部落定。"""
     for _ in range(20):
-        pending = [t for t in agent._rundown_coord._bg_tasks if not t.done()]
+        pending = [t for t in agent.rundown_coordinator._bg_tasks if not t.done()]
         if not pending:
             return
         await asyncio.gather(*pending)
@@ -126,8 +126,8 @@ def test_persist_skipped_without_repos_or_session() -> None:
     session = _StubSessionManager(None)
     agent = _make_agent(session_manager=session)
     # 两仓储都未注入：桥不做任何事（也不解析场次）
-    agent._rundown_coord._state.load(DEFAULT_RUNDOWN, now_ms=1_000_000)
-    agent._rundown_coord._emit_rundown_changed("rundown.changed", _payload("load", seg_id="opening"))
+    agent.rundown_coordinator._state.load(DEFAULT_RUNDOWN, now_ms=1_000_000)
+    agent.rundown_coordinator._emit_rundown_changed("rundown.changed", _payload("load", seg_id="opening"))
     assert session.calls == 0
 
 
@@ -136,11 +136,11 @@ async def test_persist_skipped_without_active_session() -> None:
     instance_repo = _StubInstanceRepo()
     transition_repo = _StubTransitionRepo()
     agent = _make_agent(session_manager=session, instance_repo=instance_repo, transition_repo=transition_repo)
-    agent._rundown_coord._state.load(DEFAULT_RUNDOWN, now_ms=1_000_000)
+    agent.rundown_coordinator._state.load(DEFAULT_RUNDOWN, now_ms=1_000_000)
     await _drain(agent)
     before = (len(instance_repo.snapshots), len(transition_repo.rows))
 
-    agent._rundown_coord._emit_rundown_changed("rundown.changed", _payload("pause", seg_id="opening", index=0))
+    agent.rundown_coordinator._emit_rundown_changed("rundown.changed", _payload("pause", seg_id="opening", index=0))
     await _drain(agent)
     # 无活跃场次（resolve_pk None）：落行与写穿都跳过
     assert (len(instance_repo.snapshots), len(transition_repo.rows)) == before
@@ -151,7 +151,7 @@ async def test_persist_inserts_transition_and_upserts_instance() -> None:
     instance_repo = _StubInstanceRepo()
     transition_repo = _StubTransitionRepo()
     agent = _make_agent(session_manager=session, instance_repo=instance_repo, transition_repo=transition_repo)
-    state = agent._rundown_coord._state
+    state = agent.rundown_coordinator._state
     state.load(DEFAULT_RUNDOWN, now_ms=1_000_000)
     await _drain(agent)
     # armed 态（load 只装载不起算）不写实例快照：锚点未起算无从落列
@@ -188,13 +188,13 @@ async def test_persist_append_row_carries_task_description() -> None:
     session = _StubSessionManager(42)
     transition_repo = _StubTransitionRepo()
     agent = _make_agent(session_manager=session, transition_repo=transition_repo)
-    state = agent._rundown_coord._state
+    state = agent.rundown_coordinator._state
     state.load(DEFAULT_RUNDOWN, now_ms=1_000_000)
     await _drain(agent)
 
     # append 行从 state 取新环节描述（payload.segment_id 指向 state 中的新环节）
     second_seg = DEFAULT_RUNDOWN.segments[1]
-    agent._rundown_coord._emit_rundown_changed(
+    agent.rundown_coordinator._emit_rundown_changed(
         "rundown.changed", _payload("append", seg_id=second_seg.id, index=1, by="agent")
     )
     await _drain(agent)
@@ -210,7 +210,7 @@ async def test_persist_failures_are_isolated_and_soft() -> None:
     transition_repo = _StubTransitionRepo()
     transition_repo.fail = True
     agent = _make_agent(session_manager=session, instance_repo=instance_repo, transition_repo=transition_repo)
-    agent._rundown_coord._state.load(DEFAULT_RUNDOWN, now_ms=1_000_000)
+    agent.rundown_coordinator._state.load(DEFAULT_RUNDOWN, now_ms=1_000_000)
     await _drain(agent)
     # 落行失败不影响写穿（各自独立 try/except）；armed 态不写实例快照
     assert len(transition_repo.rows) == 0
@@ -227,16 +227,16 @@ async def test_stop_waits_inflight_persist_then_drops_later_changes() -> None:
     )
     # 嘴停下时引起一次流程单变更：代表停止途中还在收尾的决策轮改了流程单
     mouth.stop = AsyncMock(
-        side_effect=lambda: agent._rundown_coord._emit_rundown_changed(
+        side_effect=lambda: agent.rundown_coordinator._emit_rundown_changed(
             "rundown.changed", _payload("next", seg_id=DEFAULT_RUNDOWN.segments[1].id, index=1)
         )
     )
-    agent._rundown_coord._state.load(DEFAULT_RUNDOWN, now_ms=1_000_000)
+    agent.rundown_coordinator._state.load(DEFAULT_RUNDOWN, now_ms=1_000_000)
     await _drain(agent)
 
     # 一次变更正在落库，写到一半停住
     transition_repo.gate = asyncio.Event()
-    agent._rundown_coord._emit_rundown_changed("rundown.changed", _payload("pause", seg_id="opening"))
+    agent.rundown_coordinator._emit_rundown_changed("rundown.changed", _payload("pause", seg_id="opening"))
     await transition_repo.gate_reached.wait()
 
     stop = asyncio.create_task(agent.stop())
@@ -252,8 +252,8 @@ async def test_stop_waits_inflight_persist_then_drops_later_changes() -> None:
 
     # 停止之后再来的变更：不派任务、不解析场次、不落行
     resolved = session.calls
-    agent._rundown_coord._emit_rundown_changed("rundown.changed", _payload("resume", seg_id="opening"))
-    assert not agent._rundown_coord._bg_tasks
+    agent.rundown_coordinator._emit_rundown_changed("rundown.changed", _payload("resume", seg_id="opening"))
+    assert not agent.rundown_coordinator._bg_tasks
     assert session.calls == resolved and len(transition_repo.rows) == 3
 
 
@@ -292,7 +292,7 @@ async def test_restore_recovers_cursor_from_snapshot() -> None:
     instance_repo.snapshots.append(_snapshot("default_first_stream", 2))
     agent = await _make_restored_agent(session_manager=session, instance_repo=instance_repo)
 
-    state = agent._rundown_coord._state
+    state = agent.rundown_coordinator._state
     assert (state.status, state.index, state.current_segment_id) == ("running", 2, DEFAULT_RUNDOWN.segments[2].id)
     # 恢复清单来自实例快照（防模板漂移），模板标题保留
     assert state.rundown.title == DEFAULT_RUNDOWN.title
@@ -328,7 +328,7 @@ async def test_restore_uses_snapshot_segments_including_appended() -> None:
     )
     agent = await _make_restored_agent(session_manager=session, instance_repo=instance_repo)
 
-    state = agent._rundown_coord._state
+    state = agent.rundown_coordinator._state
     # 快照含 Agent 追加环节且 seg_index 指向它 → 续命态还原
     assert (state.status, state.index, state.current_segment_id) == ("running", base_len, "bonus")
 
@@ -337,7 +337,7 @@ async def test_no_snapshot_falls_back_to_load() -> None:
     session = _StubSessionManager(42)
     instance_repo = _StubInstanceRepo()  # 无快照
     agent = await _make_restored_agent(session_manager=session, instance_repo=instance_repo)
-    assert (agent._rundown_coord._state.status, agent._rundown_coord._state.index) == ("armed", 0)
+    assert (agent.rundown_coordinator._state.status, agent.rundown_coordinator._state.index) == ("armed", 0)
 
 
 async def test_template_mismatch_and_corruption_fall_back_to_load() -> None:
@@ -346,13 +346,13 @@ async def test_template_mismatch_and_corruption_fall_back_to_load() -> None:
     instance_repo = _StubInstanceRepo()
     instance_repo.snapshots.append(_snapshot("other_rd", 2))
     agent = await _make_restored_agent(session_manager=session, instance_repo=instance_repo)
-    assert (agent._rundown_coord._state.status, agent._rundown_coord._state.index) == ("armed", 0)
+    assert (agent.rundown_coordinator._state.status, agent.rundown_coordinator._state.index) == ("armed", 0)
 
     # 快照损坏：游标越界
     corrupt_repo = _StubInstanceRepo()
     corrupt_repo.snapshots.append(_snapshot("default_first_stream", 99))
     agent2 = await _make_restored_agent(session_manager=session, instance_repo=corrupt_repo)
-    assert (agent2._rundown_coord._state.status, agent2._rundown_coord._state.index) == ("armed", 0)
+    assert (agent2.rundown_coordinator._state.status, agent2.rundown_coordinator._state.index) == ("armed", 0)
 
 
 async def test_no_active_session_falls_back_to_load() -> None:
@@ -360,7 +360,7 @@ async def test_no_active_session_falls_back_to_load() -> None:
     instance_repo = _StubInstanceRepo()
     instance_repo.snapshots.append(_snapshot("default_first_stream", 2))
     agent = await _make_restored_agent(session_manager=session, instance_repo=instance_repo)
-    assert (agent._rundown_coord._state.status, agent._rundown_coord._state.index) == ("armed", 0)
+    assert (agent.rundown_coordinator._state.status, agent.rundown_coordinator._state.index) == ("armed", 0)
 
 
 # ---------------------------------------------------------------------------
@@ -375,12 +375,12 @@ async def test_resume_restore_recovers_snapshot_after_start() -> None:
     instance_repo = _StubInstanceRepo()
     instance_repo.snapshots.append(_snapshot("default_first_stream", 2))
     agent = await _make_restored_agent(session_manager=session, instance_repo=instance_repo)
-    assert (agent._rundown_coord._state.status, agent._rundown_coord._state.index) == ("armed", 0)
+    assert (agent.rundown_coordinator._state.status, agent.rundown_coordinator._state.index) == ("armed", 0)
 
     session.pk = 42  # 场次接回（manager.resume_session 之后 resolve_pk 返回主键）
-    assert await agent._rundown_coord.resume_restore() is True
+    assert await agent.rundown_coordinator.resume_restore() is True
 
-    state = agent._rundown_coord._state
+    state = agent.rundown_coordinator._state
     assert (state.status, state.index, state.current_segment_id) == ("running", 2, DEFAULT_RUNDOWN.segments[2].id)
 
 
@@ -392,10 +392,10 @@ async def test_resume_restore_then_begin_is_rejected() -> None:
     agent = await _make_restored_agent(session_manager=session, instance_repo=instance_repo)
 
     session.pk = 42
-    assert await agent._rundown_coord.resume_restore() is True
-    reject = agent._rundown_coord.begin(by="system")
+    assert await agent.rundown_coordinator.resume_restore() is True
+    reject = agent.rundown_coordinator.begin(by="system")
     assert reject is not None and reject.reason == "already_begun", "快照已起算，不得重复起算"
-    assert (agent._rundown_coord._state.status, agent._rundown_coord._state.index) == ("running", 2)
+    assert (agent.rundown_coordinator._state.status, agent.rundown_coordinator._state.index) == ("running", 2)
 
 
 async def test_resume_restore_without_snapshot_keeps_armed() -> None:
@@ -405,6 +405,6 @@ async def test_resume_restore_without_snapshot_keeps_armed() -> None:
     agent = await _make_restored_agent(session_manager=session, instance_repo=instance_repo)
 
     session.pk = 42
-    assert await agent._rundown_coord.resume_restore() is False
-    assert (agent._rundown_coord._state.status, agent._rundown_coord._state.index) == ("armed", 0)
-    assert agent._rundown_coord.begin(by="system") is None, "无快照时 begin 正常起算（降级为从头跑）"
+    assert await agent.rundown_coordinator.resume_restore() is False
+    assert (agent.rundown_coordinator._state.status, agent.rundown_coordinator._state.index) == ("armed", 0)
+    assert agent.rundown_coordinator.begin(by="system") is None, "无快照时 begin 正常起算（降级为从头跑）"

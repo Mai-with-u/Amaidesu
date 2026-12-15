@@ -347,7 +347,7 @@ async def test_latency_is_logged_when_the_line_actually_starts_playing(prompts: 
 # ---------------- 接线 ----------------
 
 # 登记（只读穿透，合并时进底账）：断言读取即时反应的最近记录（agent._mouth._records）与
-# 发声分发器槽位（agent._speech.dispatch）；即时反应的最近记录暂无公开只读面。
+# 发声分发器槽位（agent.speech.dispatch）；即时反应的最近记录暂无公开只读面。
 
 
 def test_mouth_is_off_by_default() -> None:
@@ -471,7 +471,7 @@ async def test_viewer_messages_go_into_the_mouth_records() -> None:
 async def test_every_spoken_line_reaches_the_mouth_records_without_subscribing_to_speech() -> None:
     """她说过的每句话经发声分发器直连记进即时反应（Agent 不订阅自己的输出事件）：Planner 的回话也算。"""
     agent = make_streamer_agent({"mouth": {"enabled": True}})
-    await agent._speech.dispatch({"speech": "走走走，回家！", "emotion": {"name": "happy", "intensity": 0.5}})
+    await agent.speech.dispatch({"speech": "走走走，回家！", "emotion": {"name": "happy", "intensity": 0.5}})
     records = list(agent._mouth._records)  # type: ignore[union-attr]
     assert [(record.kind, record.text) for record in records] == [("speech", "走走走，回家！")]
 

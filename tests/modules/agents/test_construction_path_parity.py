@@ -122,10 +122,10 @@ def test_factory_forwards_streamer_infrastructure_and_repositories() -> None:
     )
     assert agent is not None
     assert agent._session_manager is session and agent._thinking_sink is sink
-    assert agent._speech._tts_engine is tts and agent._speech._subtitle_service is subtitle
-    assert agent._speech._speech_max_queue == 5
+    assert agent.speech._tts_engine is tts and agent.speech._subtitle_service is subtitle
+    assert agent.speech._speech_max_queue == 5
     # 仓储四件缺失时历史读取在入口守卫处整体短路，这里守住透传不回退
-    assert agent._rundown_coord._rundowns is repos["rundown_repo"] and agent._scope._chat is repos["chat_repo"]
+    assert agent.rundown_coordinator._rundowns is repos["rundown_repo"] and agent._scope._chat is repos["chat_repo"]
     assert (
         agent._background._sessions_repo is repos["sessions_repo"]
         and agent._background._topic_repo is repos["topic_repo"]

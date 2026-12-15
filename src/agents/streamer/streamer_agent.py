@@ -168,6 +168,26 @@ class StreamerAgent(
     # -----事件族声明（可选）-----
     emits_events = (CoreEvents.RUNDOWN_CHANGED,)
 
+    # -----具名协作器接缝（只读访问器，服务测试装配与调用方）-----
+    # 三个高集中度内部协作者（流程单协调器 / 发言管线 / 房间状态）经构造参数注入、
+    # 经下列只读属性访问；调用方与测试不再直取 agent._rundown_coord / agent._speech /
+    # agent._room_state 私有字段。它们仍是 Agent 内部件（不进工具表、无 ToolSpec）。
+
+    @property
+    def rundown_coordinator(self) -> RundownCoordinator:
+        """流程单协调器（备忘录 + 闹钟的推进粘合层）。"""
+        return self._rundown_coord
+
+    @property
+    def speech(self) -> SpeechDispatcher:
+        """发言管线分发器（台词 → TTS / 字幕）。"""
+        return self._speech
+
+    @property
+    def room_state(self) -> RoomState:
+        """房间态势（纯规则滑动窗口）。"""
+        return self._room_state
+
     def __init__(
         self,
         config: StreamerConfig,
@@ -217,6 +237,9 @@ class StreamerAgent(
         enter_welcome_debounce_ms: int = _GAME_LEAD_ENTER_WELCOME_DEBOUNCE_MS,
         enter_welcome_wait: Optional[Callable[[int], Awaitable[None]]] = None,
         clock: Callable[[], int] = now_ms,
+        rundown_coordinator: Optional[RundownCoordinator] = None,
+        speech: Optional[SpeechDispatcher] = None,
+        room_state: Optional[RoomState] = None,
     ) -> None:
         """初始化主播 Agent。
 
@@ -304,6 +327,15 @@ class StreamerAgent(
                 注入时忽略配置直接使用替身。
             memory_cues: 可选 ``MemoryCueProvider`` 替身（线索推送）。``None`` 时有承诺与对话仓储
                 就按内建依赖装配；注入时直接使用替身。
+            rundown_coordinator: 可选 ``RundownCoordinator`` 替身（流程单协调器）。``None`` 时
+                按内建依赖装配；注入时直接使用替身（须支持协调器的既有接缝，
+                含 ``set_remaining_beats_provider``）。经只读属性
+                ``rundown_coordinator`` 对外可见。
+            speech: 可选 ``SpeechDispatcher`` 替身（发言管线）。``None`` 时按配置内建；
+                注入时直接使用替身（须支持 Agent 侧的监听接线接口）。经只读属性
+                ``speech`` 对外可见。
+            room_state: 可选 ``RoomState`` 替身（房间状态）。``None`` 时内建；注入时
+                直接使用替身。经只读属性 ``room_state`` 对外可见。
         """
         super().__init__(event_bus=event_bus)
         self.typed_config = config
@@ -438,13 +470,13 @@ class StreamerAgent(
         # 名单内联判定，不再为它单设类
         self._force_message_types = frozenset(config.force.force_message_types)
         # 房间态势（纯规则滑动窗口）与本场口头流水（区分即时反应与决策出口，出声前对账与事实快照共用）
-        self._room_state = RoomState()
+        self._room_state = room_state or RoomState()
         self._spoken_log = SpokenLog()
 
         # 流程单（Rundown）子系统：备忘录 + 闹钟（推进权归 Agent）。
         # 状态机与仓储/总线/场次解析的粘合收拢在协调器内（依赖全构造注入，
         # 环节变更经回调置位宿主的 proactive pending）
-        self._rundown_coord = RundownCoordinator(
+        self._rundown_coord = rundown_coordinator or RundownCoordinator(
             config=config,
             rundown_repo=rundown_repo,
             rundown_instance_repo=rundown_instance_repo,
@@ -868,7 +900,7 @@ class StreamerAgent(
         # 队列生命周期由 dispatcher 自持（start/stop）；未启用时决策循环
         # 只读 result.success，不消费 result.content。情绪渲染由虚拟形象适配器
         # 订阅 streamer.speech 反射，不在本管线扇出。
-        self._speech = SpeechDispatcher(
+        self._speech = speech or SpeechDispatcher(
             event_bus=event_bus,
             subtitle_service=subtitle_service,
             tts_engine=tts_engine,

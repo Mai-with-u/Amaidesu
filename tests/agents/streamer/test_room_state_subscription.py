@@ -13,7 +13,7 @@ from src.modules.events.payloads.room_state import RoomStateWatchedPayload
 from tests.agents.streamer.helpers import make_streamer_agent
 
 # 登记（只读/驱动穿透，合并时进底账）：本文件断言读取 Agent 内部件 RoomState 的
-# 快照（agent._room_state.get_snapshot）以观察事件处理结果；RoomState 尚无经 Agent
+# 快照（agent.room_state.get_snapshot）以观察事件处理结果；RoomState 尚无经 Agent
 # 的公开只读出口，接缝补齐后即可清除。
 _PUSH_TS_MS = 1_700_000_000_000
 
@@ -33,7 +33,7 @@ async def test_watched_count_event_updates_room_state_snapshot() -> None:
         )
         await bus.wait_until_drained()
 
-        snapshot = agent._room_state.get_snapshot(now_ms=_PUSH_TS_MS)
+        snapshot = agent.room_state.get_snapshot(now_ms=_PUSH_TS_MS)
         assert (snapshot.audience_total, snapshot.audience_total_at_ms) == (1_234, _PUSH_TS_MS)
 
         # UV 口径只增不减：后续推送更新到新值与新的到达时刻
@@ -43,7 +43,7 @@ async def test_watched_count_event_updates_room_state_snapshot() -> None:
             source="test",
         )
         await bus.wait_until_drained()
-        snapshot = agent._room_state.get_snapshot(now_ms=_PUSH_TS_MS + 60_000)
+        snapshot = agent.room_state.get_snapshot(now_ms=_PUSH_TS_MS + 60_000)
         assert (snapshot.audience_total, snapshot.audience_total_at_ms) == (2_000, _PUSH_TS_MS + 60_000)
     finally:
         await bus.cleanup()

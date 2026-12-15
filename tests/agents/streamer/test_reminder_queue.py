@@ -61,7 +61,7 @@ async def test_reminder_gate_by_scenario(scenario: str) -> None:
     agent = _agent()
     if scenario == "just_spoke":
         agent._live_active = True
-        agent._room_state.record_speech(now_ms())
+        agent.room_state.record_speech(now_ms())
     agent.receive_prompt(content="插一句提醒", source="operator")
     await agent._maybe_flush()
 
@@ -108,7 +108,7 @@ async def test_reminder_round_immediate_while_batch_lingering() -> None:
         )
     )
     # 防接龙间隔先立住：递话轮只认"过间隔"的催醒
-    agent._room_state.record_speech(now_ms())
+    agent.room_state.record_speech(now_ms())
     agent.receive_prompt(content="批次没消化也先送这条", source="operator")
     await agent._maybe_flush()
 
@@ -116,7 +116,7 @@ async def test_reminder_round_immediate_while_batch_lingering() -> None:
     assert len(agent._reminder_queue) == 1, "队列保留待下一 tick 重试"
 
     # 过防接龙间隔（回拨最后发言时刻）后的下一 tick：递话轮立即执行
-    agent._room_state.record_speech(now_ms() - 10 * 60 * 1000)
+    agent.room_state.record_speech(now_ms() - 10 * 60 * 1000)
     await agent._maybe_flush()
     agent._rounds.execute.assert_awaited_once()
     call = agent._rounds.execute.call_args
@@ -180,7 +180,7 @@ async def test_pending_reminder_does_not_starve_due_batch(
             )
         )
     if anti_chain_blocks:
-        agent._room_state.record_speech(now_ms())  # 她刚开过口，防接龙间隔内
+        agent.room_state.record_speech(now_ms())  # 她刚开过口，防接龙间隔内
     agent.receive_prompt(content="提醒一下今晚的抽奖", source="operator")
     await agent._maybe_flush()
 
