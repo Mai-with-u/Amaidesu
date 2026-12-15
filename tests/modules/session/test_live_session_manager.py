@@ -568,30 +568,36 @@ async def test_attribution_falls_back_to_last_ended_session(store: SQLiteDatabas
 
 
 async def test_attribution_blocked_during_prelive(store: SQLiteDatabase, bus: EventBus) -> None:
-    """候场期间归属返回 None（不污染上一场），正式开播自动解除。
+    """候场谓词生效期间归属返回 None（不污染上一场），谓词解除即恢复。
 
     候场在正式场次开启之前：若此时弹幕采集器已启动，默认的"回退最近一场已结束"
-    会把候场弹幕写进上一场直播，所以必须有显式阻断。
+    会把候场弹幕写进上一场直播，所以必须有显式阻断。候场状态由 PreliveCoordinator
+    独家持有，manager 经装配点注入的谓词只读查询（这里用可变旗标模拟协调器）。
     """
-    manager = _make_manager(store, bus)
+    prelive_blocked = {"value": False}
+    manager = LiveSessionManager(
+        store.sessions,
+        store.chat,
+        bus,
+        platform="bilibili",
+        room_id="room-1",
+        attribution_blocked_provider=lambda: prelive_blocked["value"],
+    )
     await manager.start()
 
     last_pk = await _open_with_chat(store, manager)
     await manager.close_session()
     await bus.wait_until_drained()
 
-    manager.set_prelive_active(True)
+    prelive_blocked["value"] = True
     assert manager.prelive_active is True
     assert await manager.resolve_attribution_pk() is None
 
-    manager.set_prelive_active(False)
+    prelive_blocked["value"] = False
     assert await manager.resolve_attribution_pk() == last_pk
 
-    # 正式开播会清掉遗留的候场标记（外部直接开播也不从阻断态起步）
-    manager.set_prelive_active(True)
-    await manager.open_session(kind="live")
-    assert manager.prelive_active is False
 
+async def test_attribution_none_before_any_session(store: SQLiteDatabase, bus: EventBus) -> None:
     """一场都没结束过（第一次开播前）：没有可归属的场次，返回 None。"""
     manager = _make_manager(store, bus)
     await manager.start()

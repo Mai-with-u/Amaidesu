@@ -595,7 +595,15 @@ async def _assemble_app_components(
     # 启动不自动开新场次；无显式场次期间 ``resolve_pk()`` 返回 None，
     # 下游 StorageLedger 据此跳过落库。platform 是装配期常量（本项目生产
     # 平台为 B 站），主播发言行落库与 open_session 未显式指定时经此取值。
-    session_manager = LiveSessionManager(database.sessions, database.chat, event_bus, platform="bilibili")
+    # 候场归属阻断谓词晚接：PreliveCoordinator 在下方候场装配段才创建，
+    # manager 经此只读查询（未装配时视为不阻断）
+    session_manager = LiveSessionManager(
+        database.sessions,
+        database.chat,
+        event_bus,
+        platform="bilibili",
+        attribution_blocked_provider=lambda: bool(getattr(state.get("prelive_manager"), "attribution_blocked", False)),
+    )
     state["session_manager"] = session_manager
     if session_manager_auto_start:
         await session_manager.start()

@@ -17,6 +17,7 @@ import { getApiErrorMessage } from '@/utils/apiError';
 import { formatDateMD, formatTimeHM } from '@/utils/format';
 import { SESSION_FILTER_ALL, type SessionSource } from '@/utils/sessionManager';
 import type { LiveSessionItem, SessionKind } from '@/types';
+import { EVENT } from '@/types/events';
 
 /** 侧栏时钟/时长的时刻标签（事件→条目取值助手见 utils/liveFeed.ts） */
 function clockLabel(ms: number): string {
@@ -171,13 +172,13 @@ export function useLiveSessions() {
     for (let i = list.length - 1; i >= Math.max(0, list.length - 5); i -= 1) {
       const type = list[i].type;
       if (
-        type === 'live.started' ||
-        type === 'live.ended' ||
-        type === 'live.wrapup.started' ||
-        type === 'live.wrapup.cancelled' ||
-        type === 'live.prelive.changed' ||
-        type === 'live.maintenance.started' ||
-        type === 'live.maintenance.ended'
+        type === EVENT.liveStarted ||
+        type === EVENT.liveEnded ||
+        type === EVENT.liveWrapupStarted ||
+        type === EVENT.liveWrapupCancelled ||
+        type === EVENT.livePreliveChanged ||
+        type === EVENT.liveMaintenanceStarted ||
+        type === EVENT.liveMaintenanceEnded
       ) {
         void loadSessions();
         break;

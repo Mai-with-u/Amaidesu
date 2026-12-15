@@ -363,47 +363,29 @@ async def start_prelive(
     manager: SessionManagerDep,  # noqa: B008
     prelive: PreliveDep,  # noqa: B008
 ) -> PreliveStartResponse:
-    """进入开播前候场：校验前置、先置归属阻断再对齐组件、切倒计时场景并启动倒计时。"""
+    """进入开播前候场：控制器纯转发，归属封堵与组件对齐时序由协调器 start 自己保证。"""
     _ensure_tts_assembled(server)
-    if manager.active_pk is not None:
-        raise HTTPException(
-            status_code=409,
-            detail=f"已有进行中场次 {manager.active_pk}，先结束后再进入候场",
-        )
-    validate = getattr(prelive, "validate_start", None)
-    if callable(validate):
-        try:
-            validate(kind=request.kind, duration_ms=request.duration_ms)
-        except PreliveError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+    # 先封堵归属再启动弹幕组件，堵住组件启动到候场状态落地之间早到弹幕写进上一场的窗口；
+    # start 校验失败或组件对齐抛错时由协调器自行解除封堵，这里不做回滚
+    prelive.block_attribution()
+    plan_report: Optional[ComponentPlanReport] = None
 
-    # 先置位归属阻断再启动弹幕采集器，堵住组件刚启动到 prelive.start 之间早到弹幕写进上一场的窗口
-    pre_blocked = False
-    if not getattr(manager, "prelive_active", False) and hasattr(manager, "set_prelive_active"):
-        manager.set_prelive_active(True)
-        pre_blocked = True
+    async def align_components() -> None:
+        nonlocal plan_report
+        plan_report = await _apply_plan(server, request.component_plan)
 
     try:
-        plan_report = await _apply_plan(server, request.component_plan)
-        room_id = (request.room_id or "").strip() or _default_room_id(server, manager)
-        stream_url = (request.stream_url or "").strip() or _default_stream_url(server, manager)
-        platform = (request.platform or "").strip() or manager.platform
         status = await prelive.start(
             kind=request.kind,
             title=request.title or "",
-            stream_url=stream_url,
-            platform=platform,
-            room_id=room_id,
+            stream_url=(request.stream_url or "").strip() or _default_stream_url(server, manager),
+            platform=(request.platform or "").strip() or manager.platform,
+            room_id=(request.room_id or "").strip() or _default_room_id(server, manager),
             duration_ms=request.duration_ms,
+            align_components=align_components,
         )
     except PreliveError as exc:
-        if pre_blocked:
-            manager.set_prelive_active(False)
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except Exception:
-        if pre_blocked:
-            manager.set_prelive_active(False)
-        raise
     return PreliveStartResponse(**status, plan_report=plan_report)
 
 

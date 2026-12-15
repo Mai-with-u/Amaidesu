@@ -15,6 +15,7 @@ import { liveSessionsApi, studioApi, systemApi } from '@/api';
 import { maigoSyncApi } from '@/api/maigoSync';
 import { useComponentsStore, useEventsStore } from '@/stores';
 import type { ObsSceneState, PreliveGoLiveResponse, PreliveState, SystemHealthItem } from '@/types';
+import { EVENT } from '@/types/events';
 import { getApiErrorMessage } from '@/utils/apiError';
 
 const POLL_MS = 2_000;
@@ -385,11 +386,11 @@ export function usePreliveControl(): {
     for (let i = list.length - 1; i >= Math.max(0, list.length - 5); i -= 1) {
       const type = list[i].type;
       if (
-        type === 'live.prelive.changed' ||
-        type === 'live.maintenance.started' ||
-        type === 'live.maintenance.ended' ||
-        type === 'live.started' ||
-        type === 'live.ended'
+        type === EVENT.livePreliveChanged ||
+        type === EVENT.liveMaintenanceStarted ||
+        type === EVENT.liveMaintenanceEnded ||
+        type === EVENT.liveStarted ||
+        type === EVENT.liveEnded
       ) {
         void refresh();
         break;

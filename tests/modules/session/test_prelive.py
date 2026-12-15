@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+import pytest
+
 from src.modules.config.infra_schemas import PreliveConfigSchema
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
@@ -29,18 +31,19 @@ class _Clock:
 
 
 class _FakeSessionManager:
-    def __init__(self) -> None:
+    """模拟生产装配：manager 经 attribution_blocked_provider 只读协调器谓词。"""
+
+    def __init__(self, coordinator_ref: Optional[Dict[str, Any]] = None) -> None:
         self.active_pk: Optional[int] = None
-        self.prelive = False
+        # coordinator_ref["coordinator"] 装配后指向 PreliveCoordinator；未装配视为不阻断
+        self._coordinator_ref = coordinator_ref if coordinator_ref is not None else {}
         self.opened: List[Dict[str, Any]] = []
         self._next_pk = 100
 
     @property
     def prelive_active(self) -> bool:
-        return self.prelive
-
-    def set_prelive_active(self, active: bool) -> None:
-        self.prelive = bool(active)
+        coordinator = self._coordinator_ref.get("coordinator")
+        return bool(getattr(coordinator, "attribution_blocked", False)) if coordinator else False
 
     async def open_session(self, *, kind: str, title=None, room_id=None, platform=None, source="manual") -> int:
         pk = self._next_pk
@@ -90,9 +93,10 @@ def _make(
     maigo: Optional[_FakeMaigo] = None,
     obs: Optional[_Obs] = None,
     config: Optional[PreliveConfigSchema] = None,
+    coordinator_ref: Optional[Dict[str, Any]] = None,
 ) -> PreliveCoordinator:
     obs = obs or _Obs()
-    return PreliveCoordinator(
+    prelive = PreliveCoordinator(
         event_bus=bus,
         session_manager=manager,  # type: ignore[arg-type]
         config=config or PreliveConfigSchema(),
@@ -102,15 +106,21 @@ def _make(
         maigo_bridge=maigo,
         start_background=False,
     )
+    # 模拟生产装配：manager 的归属阻断谓词接到协调器
+    if coordinator_ref is not None:
+        coordinator_ref["coordinator"] = prelive
+        manager._coordinator_ref = coordinator_ref  # noqa: SLF001 - 测试装配注入
+    return prelive
 
 
 async def test_start_extend_and_go_live() -> None:
     bus = EventBus()
     clock = _Clock()
-    manager = _FakeSessionManager()
+    ref: Dict[str, Any] = {}
+    manager = _FakeSessionManager(coordinator_ref=ref)
     maigo = _FakeMaigo()
     obs = _Obs()
-    prelive = _make(bus, clock, manager, maigo=maigo, obs=obs)
+    prelive = _make(bus, clock, manager, maigo=maigo, obs=obs, coordinator_ref=ref)
     events: List[PreliveStatePayload] = []
 
     async def _on_changed(name: str, payload: PreliveStatePayload, source: str) -> None:
@@ -127,7 +137,7 @@ async def test_start_extend_and_go_live() -> None:
         duration_ms=300_000,
     )
     assert status["active"] is True and status["remaining_ms"] == 300_000
-    assert manager.prelive is True
+    assert manager.prelive_active is True
     assert obs.switched == ["候场场景"]
     assert maigo.began and maigo.began[0]["countdown_ends_at_ms"] == clock.now + 300_000
     await bus.wait_until_drained()
@@ -143,7 +153,7 @@ async def test_start_extend_and_go_live() -> None:
     pk = await prelive.go_live_now()
     assert pk == 100
     assert manager.opened[0]["kind"] == "live"
-    assert manager.prelive is False
+    assert manager.prelive_active is False
     assert obs.switched[-1] == "正式场景"
     assert prelive.status()["active"] is False
     await bus.wait_until_drained()
@@ -184,14 +194,15 @@ async def test_maintenance_pauses_and_resumes_countdown() -> None:
 async def test_cancel_aborts_prelive_checkout_without_opening_session() -> None:
     bus = EventBus()
     clock = _Clock()
-    manager = _FakeSessionManager()
+    ref: Dict[str, Any] = {}
+    manager = _FakeSessionManager(coordinator_ref=ref)
     maigo = _FakeMaigo()
-    prelive = _make(bus, clock, manager, maigo=maigo)
+    prelive = _make(bus, clock, manager, maigo=maigo, coordinator_ref=ref)
 
     await prelive.start(kind="live", duration_ms=300_000)
     await prelive.cancel()
 
-    assert manager.prelive is False
+    assert manager.prelive_active is False
     assert manager.opened == []
     assert maigo.aborted == 1
     assert prelive.status()["active"] is False
@@ -345,5 +356,64 @@ async def test_go_live_resets_prelive_state_before_live_started_fires() -> None:
     await bus.wait_until_drained()
     assert observed_during_started == [False]
     assert prelive.status()["active"] is False
+    await prelive.stop()
+    await bus.cleanup()
+
+
+async def test_attribution_block_lifecycle_is_coordinator_owned() -> None:
+    """归属阻断由协调器独家持有：提前封堵、校验失败自解、候场中保持、取消解除。"""
+    bus = EventBus()
+    clock = _Clock()
+    ref: Dict[str, Any] = {}
+    manager = _FakeSessionManager(coordinator_ref=ref)
+    prelive = _make(bus, clock, manager, coordinator_ref=ref)
+
+    # 提前封堵（模拟控制器在启动弹幕组件之前先封窗口），此时未进入候场
+    prelive.block_attribution()
+    assert manager.prelive_active is True
+
+    # start 校验失败由协调器自己解除封堵，控制器无须回滚
+    with pytest.raises(PreliveError):
+        await prelive.start(kind=SESSION_KIND_REHEARSAL, duration_ms=30_000)
+    assert manager.prelive_active is False
+
+    # 候场激活期间封堵保持，取消后解除
+    await prelive.start(kind="live", duration_ms=300_000)
+    assert manager.prelive_active is True
+    await prelive.cancel()
+    assert manager.prelive_active is False
+    await bus.cleanup()
+
+
+async def test_start_runs_component_alignment_under_block() -> None:
+    """组件对齐在归属封堵窗口内执行；对齐抛错时封堵解除、候场状态不落地。"""
+    bus = EventBus()
+    clock = _Clock()
+    ref: Dict[str, Any] = {}
+    manager = _FakeSessionManager(coordinator_ref=ref)
+    maigo = _FakeMaigo()
+    prelive = _make(bus, clock, manager, maigo=maigo, coordinator_ref=ref)
+    observed: List[bool] = []
+
+    async def align() -> None:
+        observed.append(prelive.attribution_blocked)
+        raise RuntimeError("组件对齐失败")
+
+    with pytest.raises(RuntimeError):
+        await prelive.start(kind="live", duration_ms=300_000, align_components=align)
+    assert observed == [True]
+    assert prelive.attribution_blocked is False
+    assert prelive.status()["active"] is False
+    assert manager.opened == []
+
+    # 对齐成功的路径：封堵在窗口内已生效，候场照常落地
+    aligned: List[bool] = []
+
+    async def align_ok() -> None:
+        aligned.append(prelive.attribution_blocked)
+
+    status = await prelive.start(kind="live", duration_ms=300_000, align_components=align_ok)
+    assert aligned == [True]
+    assert status["active"] is True and manager.prelive_active is True
     await prelive.stop()
     await bus.cleanup()

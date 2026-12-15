@@ -128,6 +128,7 @@ class LiveSessionManager:
         platform: str = "unknown",
         room_id: str = "",
         clock: Callable[[], int] = now_ms,
+        attribution_blocked_provider: Optional[Callable[[], bool]] = None,
     ) -> None:
         self._sessions = session_repo
         self._chat = chat_repo
@@ -143,8 +144,11 @@ class LiveSessionManager:
         self._wrapup_pk: Optional[int] = None
         # 候场倒计时中（不建正式场次，但已提前开始预热与预同步）：归属解析必须
         # 返回 None，否则候场期间早到的弹幕/进房会被回退写进上一场已结束的场次。
-        # 由 PreliveCoordinator 在进入/结束候场时置位与清零。
-        self._prelive_active: bool = False
+        # 候场状态由 PreliveCoordinator 独家持有（attribution_blocked 谓词），
+        # 本管理器只经装配点注入的谓词查询，不自己持有写权。
+        self._attribution_blocked_provider: Callable[[], bool] = (
+            attribution_blocked_provider if attribution_blocked_provider is not None else (lambda: False)
+        )
         self._lock = asyncio.Lock()
         # 待决残留：上次进程未正常退出留下的未结账场次，等用户拍板续播或收尾。
         # 生命周期：start() 检测填入 → resume_session/discard_residual/open_session
@@ -239,8 +243,6 @@ class LiveSessionManager:
             self._active_pk = pk
             self._active_source = source
             self._active_kind = kind
-            # 正式开播即候场结束：归属阻断随之解除（无论是候场流程转正式还是外部直接开播）
-            self._prelive_active = False
             # 新场开播：上一场留下的"行已不在、暂不做归属"解除——这一场结束
             # 之后，场后发言照旧归它
             self._attribution_blocked = False
@@ -626,8 +628,9 @@ class LiveSessionManager:
         """
         if self._active_pk is not None:
             return self._active_pk
-        # 候场期间无论有没有更早的已结束场次都不归属：候场弹幕不属于任何一场直播
-        if self._prelive_active:
+        # 候场期间（含组件对齐窗口）无论有没有更早的已结束场次都不归属：
+        # 候场弹幕不属于任何一场直播。谓词事实源在 PreliveCoordinator。
+        if self._attribution_blocked_provider():
             return None
         if self._attribution_blocked:
             return None
@@ -684,12 +687,11 @@ class LiveSessionManager:
 
     @property
     def prelive_active(self) -> bool:
-        """是否处于开播前候场倒计时（不建正式场次；期间归属解析返回 None）。"""
-        return self._prelive_active
+        """是否处于开播前候场倒计时（不建正式场次；期间归属解析返回 None）。
 
-    def set_prelive_active(self, active: bool) -> None:
-        """进入/退出候场时由 PreliveCoordinator 置位；退出时归属恢复原有解析。"""
-        self._prelive_active = bool(active)
+        只读视图：事实源是 PreliveCoordinator 的归属阻断谓词（装配点经构造器注入）。
+        """
+        return self._attribution_blocked_provider()
 
     @property
     def active_kind(self) -> Optional[SessionKind]:

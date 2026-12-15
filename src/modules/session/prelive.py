@@ -91,6 +91,22 @@ class PreliveCoordinator:
         self._events_bound = False
         # 区分自己转正式开播引发的 live.started 与外部直接开播（外部直接开播需自动撤掉候场）
         self._transitioning_to_live = False
+        # 候场归属阻断（状态机唯一写者）：候场激活与组件对齐期间所有事件归属必须
+        # 返回 None，否则组件启动到候场状态落地之间早到的弹幕会被写进上一场。
+        # LiveSessionManager 只经 attribution_blocked 谓词查询，不自己持有写权。
+        self._attribution_blocked = False
+
+    @property
+    def attribution_blocked(self) -> bool:
+        """候场归属阻断是否生效（含组件对齐窗口与候场维护暂停；直播中维护不在此列）。"""
+        return self._attribution_blocked
+
+    def block_attribution(self) -> None:
+        """提前封堵事件归属：在候场 start 之前启动弹幕组件时先调它堵住早到窗口。
+
+        若随后 start 校验失败或组件对齐抛错，start 会自行解除封堵，调用方无需回滚。
+        """
+        self._attribution_blocked = True
 
     def _current_config(self) -> PreliveConfigSchema:
         """读取最新配置（支持热读 config_service）；读不到时退回初始化静态配置。"""
@@ -170,11 +186,26 @@ class PreliveCoordinator:
         platform: str = "",
         room_id: str = "",
         duration_ms: Optional[int] = None,
+        align_components: Optional[Callable[[], Awaitable[Any]]] = None,
     ) -> Dict[str, Any]:
-        """进入候场倒计时：置归属阻断、切倒计时场景、MaiGO 预签出并启动计时。"""
+        """进入候场倒计时：封堵归属、对齐组件、切倒计时场景、MaiGO 预签出并启动计时。
+
+        ``align_components``（可选）：组件对齐工作（启动弹幕采集器等）在归属封堵
+        与候场状态落地之间执行，调用方无须自己维护封堵窗口；失败时本方法解除
+        封堵并把异常原样抛出。
+        """
         async with self._lock:
-            total = self.validate_start(kind=kind, duration_ms=duration_ms)
-            self.bind_events()
+            # 第一步先封堵归属：早到弹幕不属于任何一场直播，即使后续校验失败也由
+            # 本方法负责解除，调用方不感知封堵时序
+            self._attribution_blocked = True
+            try:
+                total = self.validate_start(kind=kind, duration_ms=duration_ms)
+                self.bind_events()
+                if align_components is not None:
+                    await align_components()
+            except Exception:
+                self._attribution_blocked = False
+                raise
             now = int(self._clock())
             self._state = PreliveState(
                 active=True,
@@ -187,11 +218,15 @@ class PreliveCoordinator:
                 ends_at_ms=now + total,
                 duration_ms=total,
             )
-            # 候场期间所有事件归属一律返回 None：不落库、不污染上一场
-            self._session_manager.set_prelive_active(True)
-            await self._switch_scene(_COUNTDOWN_ROLE)
-            await self._begin_maigo_prelive()
-            await self._emit_prelive("started")
+            try:
+                await self._switch_scene(_COUNTDOWN_ROLE)
+                await self._begin_maigo_prelive()
+                await self._emit_prelive("started")
+            except Exception:
+                # 状态已落地后的失败按未进入候场收口：清状态、解除封堵再上抛
+                self._state = PreliveState()
+                self._attribution_blocked = False
+                raise
             if self._start_background:
                 self._ensure_task()
             logger.info(f"进入候场倒计时：{total // 1000} 秒后正式开播（kind={kind}）")
@@ -247,7 +282,7 @@ class PreliveCoordinator:
         # 避免 live.started 订阅者读 prelive.status() 时仍看到 active=True
         self._transitioning_to_live = True
         self._reset_prelive_state()
-        self._session_manager.set_prelive_active(False)
+        self._attribution_blocked = False
         try:
             # 场景切换失败不阻挡开播：到点就该正常开，观众至少能看到正式画面
             await self._switch_scene(_LIVE_ROLE)
@@ -261,7 +296,7 @@ class PreliveCoordinator:
             )
         except Exception:
             self._state = state
-            self._session_manager.set_prelive_active(True)
+            self._attribution_blocked = True
             raise
         finally:
             self._transitioning_to_live = False
@@ -277,8 +312,10 @@ class PreliveCoordinator:
 
     async def _cancel_locked(self) -> Dict[str, Any]:
         if not self._state.active:
+            # 候场未激活时也解除可能残留的提前封堵（block_attribution 后未走完 start）
+            self._attribution_blocked = False
             return self.status()
-        self._session_manager.set_prelive_active(False)
+        self._attribution_blocked = False
         await self._abort_maigo_prelive()
         self._reset_prelive_state()
         await self._emit_prelive("cancelled")
@@ -363,8 +400,8 @@ class PreliveCoordinator:
         async with self._lock:
             self._cancel_task()
             if self._state.active:
-                self._session_manager.set_prelive_active(False)
                 await self._abort_maigo_prelive()
+            self._attribution_blocked = False
             self._state = PreliveState()
 
     async def tick(self) -> bool:

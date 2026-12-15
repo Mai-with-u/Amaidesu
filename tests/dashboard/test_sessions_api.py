@@ -1116,14 +1116,20 @@ async def test_regenerate_overview_success_no_material_and_failure(
     assert r.status_code == 502 and "模型调用失败" in r.json()["detail"]
 
 
-async def test_prelive_and_maintenance_api_lifecycle(
-    api, event_bus, session_manager, store, initialized_config
-) -> None:
+async def test_prelive_and_maintenance_api_lifecycle(api, event_bus, store, initialized_config) -> None:
     """候场与临时维护 7 个控制端点：查询 / 开始（含彩排 409）/ 延长 / 改时 / 维护切换 / 立即开播 / 取消。"""
     now_val = 2_000_000
+    # 候场归属阻断谓词按生产装配方式接入：manager 只读协调器
+    manager = LiveSessionManager(
+        store.sessions,
+        store.chat,
+        event_bus,
+        attribution_blocked_provider=lambda: prelive.attribution_blocked,
+    )
+    await manager.start()
     prelive = PreliveCoordinator(
         event_bus=event_bus,
-        session_manager=session_manager,
+        session_manager=manager,
         config=PreliveConfigSchema(enabled=True, default_duration_ms=300_000),
         clock=lambda: now_val,
         start_background=False,
@@ -1131,7 +1137,7 @@ async def test_prelive_and_maintenance_api_lifecycle(
     prelive.bind_events()
     client = await api(
         event_bus=event_bus,
-        session_manager=session_manager,
+        session_manager=manager,
         prelive_manager=prelive,
         session_repo=store.sessions,
         chat_repo=store.chat,
@@ -1144,9 +1150,10 @@ async def test_prelive_and_maintenance_api_lifecycle(
         s0 = await client.get("/api/v1/live-sessions/prelive")
         assert s0.status_code == 200 and s0.json()["active"] is False
 
-        # 2. 彩排不允许走候场：409
+        # 2. 彩排不允许走候场：409（控制器先封堵归属，校验失败由协调器 start 自行解除）
         bad = await client.post("/api/v1/live-sessions/prelive/start", json={"kind": "rehearsal"})
         assert bad.status_code == 409
+        assert manager.prelive_active is False
 
         # 3. 正常进入候场 -> 延长 -> 改时间 -> 切维护 -> 恢复 -> 取消
         started = await client.post(
@@ -1161,7 +1168,7 @@ async def test_prelive_and_maintenance_api_lifecycle(
         assert started.status_code == 200
         assert started.json()["active"] is True
         assert started.json()["remaining_ms"] == 180_000
-        assert session_manager.prelive_active is True
+        assert manager.prelive_active is True
 
         ext = await client.post("/api/v1/live-sessions/prelive/extend", json={"delta_ms": 60_000})
         assert ext.status_code == 200 and ext.json()["remaining_ms"] == 240_000
@@ -1179,14 +1186,14 @@ async def test_prelive_and_maintenance_api_lifecycle(
 
         cancelled = await client.post("/api/v1/live-sessions/prelive/cancel")
         assert cancelled.status_code == 200 and cancelled.json()["active"] is False
-        assert session_manager.active_pk is None
+        assert manager.active_pk is None
 
         # 4. 再次候场后立即开播 -> 播中切维护 / 结束维护
         await client.post("/api/v1/live-sessions/prelive/start", json={"kind": "live", "duration_ms": 120_000})
         live_res = await client.post("/api/v1/live-sessions/prelive/go-live")
         assert live_res.status_code == 200
         pk = live_res.json()["live_session_id"]
-        assert session_manager.active_pk == pk
+        assert manager.active_pk == pk
 
         live_m_on = await client.post("/api/v1/live-sessions/maintenance", json={"on": True})
         assert live_m_on.status_code == 200
@@ -1197,4 +1204,6 @@ async def test_prelive_and_maintenance_api_lifecycle(
         assert live_m_off.status_code == 200
         assert (await client.get("/api/v1/live-sessions/prelive")).json()["maintenance"] is False
     finally:
+        if manager.active_pk is not None:
+            await manager.close_session()
         await prelive.stop()
