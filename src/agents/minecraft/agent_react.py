@@ -209,11 +209,11 @@ class ReActMixin:
         self._logger.info(f"MinecraftAgent 任务已取消（task_id={task_id}, source={source or '未知'}）")
         return True
 
-    async def _cancel_tracked_goals(self, *, settle_ledger: bool = False) -> GoalStopOutcome:
+    async def _cancel_tracked_goals(self, *, settle_records: bool = False) -> GoalStopOutcome:
         """并发向游戏直连取消全部在跑目标：单目标超时或异常不阻塞其余目标停手。
 
         单个目标取消超时（``cancel_goal_timeout_s``）或失败（游戏没连上、目标已结束）记 warning 并计入
-        ``not_stopped``；``settle_ledger`` 为真（委派收手路径）时当场摘除跟踪并把目标在委派记录里结算掉，
+        ``not_stopped``；``settle_records`` 为真（委派收手路径）时当场摘除跟踪并把目标在委派记录里结算掉，
         不留僵尸运行目标；为假（急停原路径）时维持事件流回执收尾。
         返回每个目标停没停，叫停回执据此告诉主播哪个目标可能还在做；没停住的原因（Mod 原始报错）只进日志。
         """
@@ -248,12 +248,12 @@ class ReActMixin:
                 outcome.not_stopped.append(label)
                 continue
             outcome.stopped.append(label)
-            if settle_ledger:
+            if settle_records:
                 self._goals.untrack(goal.goal_id)
-                self._goal_ledger.forget(goal.goal_id)
+                self._goal_records.forget(goal.goal_id)
                 run = goal_run_of(reply.data) if isinstance(reply.data, dict) else None
                 if run is not None:
-                    self._goal_ledger.update_task_ledger(run)
+                    self._goal_records.update_task_records(run)
         return outcome
 
     async def cancel_task_now(self, task_id: str, source: str = "", reason: str = "") -> bool:
@@ -308,7 +308,7 @@ class ReActMixin:
             parts.append(f"已完成待办：{'、'.join(done_todos[:3])}")
         if open_todos:
             parts.append(f"未完待办：{'、'.join(open_todos[:3])}")
-        finished = self._goal_ledger.recent_finished()
+        finished = self._goal_records.recent_finished()
         if finished:
             last = finished[-1]
             summary = str(last.get("summary") or "").strip()
@@ -338,7 +338,7 @@ class ReActMixin:
         if progress.strip():
             lines.append(f"- 收手时进度：{progress.strip()[:220]}")
         # 摘取最近结束的若干目标结果（如放置设施、丢出物品、合成等）
-        recent_goals = self._goal_ledger.recent_finished()[-5:]
+        recent_goals = self._goal_records.recent_finished()[-5:]
         if recent_goals:
             goal_parts: List[str] = []
             for entry in recent_goals:
@@ -397,10 +397,10 @@ class ReActMixin:
         )
         tracked_ids = list(self._goals.tracked_ids())
         self._released_goal_ids.update(tracked_ids)
-        await self._cancel_tracked_goals(settle_ledger=True)
+        await self._cancel_tracked_goals(settle_records=True)
         for gid in tracked_ids:
             self._goals.untrack(gid)
-            self._goal_ledger.forget(gid)
+            self._goal_records.forget(gid)
             self._solo_pacing.forget_goal(gid)
         self._wait_progress.resume()
         self._wait_progress.clear_timers()
@@ -1016,10 +1016,10 @@ class ReActMixin:
                 late_ids = list(self._goals.tracked_ids())
                 if late_ids:
                     self._released_goal_ids.update(late_ids)
-                    await self._cancel_tracked_goals(settle_ledger=True)
+                    await self._cancel_tracked_goals(settle_records=True)
                     for gid in late_ids:
                         self._goals.untrack(gid)
-                        self._goal_ledger.forget(gid)
+                        self._goal_records.forget(gid)
                 if self._message_queue:
                     self._wake_event.set()
                 return result, _StepFlow.END_BATCH
@@ -1124,7 +1124,7 @@ class ReActMixin:
         if not self._in_lead_mode:
             # 委派模式开新任务清空上一单的阶段待办；自主主控开局保留当前存档已有待办，便于承接跨场进度
             self._mc_state.clear_todos_for_new_task()
-        self._goal_ledger.clear_finished()
+        self._goal_records.clear_finished()
         self._furnace_waits.clear()
         self._recent_chat_notices.clear()
         self._system_chat_throttle.clear()

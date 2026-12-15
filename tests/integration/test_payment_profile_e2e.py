@@ -1,6 +1,6 @@
 """付费数据链路 + 平台身份隔离端到端测试。
 
-链路：room.message.* 事件 → StorageLedger 落库（付费三表全字段 + viewers 统计
+链路：room.message.* 事件 → StorageRecorder 落库（付费三表全字段 + viewers 统计
 直写）→ (platform, user_id) 身份隔离。存储与事件总线走真实组件（临时 SQLite 库
 + 真实 EventBus），LLM 不在链内。
 """
@@ -15,19 +15,19 @@ from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.room import RoomMessagePayload, RoomMessageUser
 from src.modules.storage.database import SQLiteDatabase
-from src.modules.storage.storage_ledger import StorageLedger
+from src.modules.storage.storage_recorder import StorageRecorder
 from tests.modules.storage.helpers import make_room_message
 
 
 @pytest.fixture()
-async def ledger_bus(store: SQLiteDatabase, event_bus: EventBus) -> AsyncGenerator[EventBus, None]:
+async def recorder_bus(store: SQLiteDatabase, event_bus: EventBus) -> AsyncGenerator[EventBus, None]:
     """真实事件总线 + 真实记录器（写临时库），用例只经事件入口驱动。"""
-    ledger = StorageLedger(event_bus, store.chat, store.viewers, store.events)
-    await ledger.start()
+    recorder = StorageRecorder(event_bus, store.chat, store.viewers, store.events)
+    await recorder.start()
     try:
         yield event_bus
     finally:
-        await ledger.stop()
+        await recorder.stop()
 
 
 def _user(user_id: str, user_name: str) -> RoomMessageUser:
@@ -39,9 +39,9 @@ async def _emit(bus: EventBus, event_name: str, payload: RoomMessagePayload) -> 
     await bus.wait_until_drained()
 
 
-async def test_payment_flow_and_platform_isolation(store: SQLiteDatabase, ledger_bus: EventBus) -> None:
+async def test_payment_flow_and_platform_isolation(store: SQLiteDatabase, recorder_bus: EventBus) -> None:
     """付费三事件落全字段；B 站与 console 数据按身份键隔离；付费统计只计金瓜子。"""
-    bus = ledger_bus
+    bus = recorder_bus
 
     # B 站：弹幕 + 礼物（3×1000 金瓜子）+ SC（50 元 = 50000 金瓜子）+ 上舰
     await _emit(

@@ -190,10 +190,10 @@ class LeadMixin:
 
         tracked_ids = list(self._goals.tracked_ids())
         self._released_goal_ids.update(tracked_ids)
-        await self._cancel_tracked_goals(settle_ledger=True)
+        await self._cancel_tracked_goals(settle_records=True)
         for gid in tracked_ids:
             self._goals.untrack(gid)
-            self._goal_ledger.forget(gid)
+            self._goal_records.forget(gid)
 
         await self._save_work_docs()
         await self._cancel_chat_flush_task(await_done=True)
@@ -396,7 +396,7 @@ class LeadMixin:
         """提取当前进行中任务的紧凑进度摘要，供静默提醒附带给模型参考（无进行中事项返回空串）。"""
         parts: List[str] = []
         # 优先摘取正在执行的 Mod 后台目标及其最新进度说明
-        for note in self._goal_ledger.all_notes_sorted():
+        for note in self._goal_records.all_notes_sorted():
             if note.get("state") == "finished":
                 continue
             label = stop_goal_label(str(note.get("ability") or ""), str(note.get("purpose") or ""))

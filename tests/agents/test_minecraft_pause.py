@@ -6,7 +6,7 @@ import time
 from typing import Any, Dict, List
 
 
-from src.agents.minecraft.goal_ledger import pause_notice
+from src.agents.minecraft.goal_records import pause_notice
 from src.agents.minecraft.maicraft import goal_run_of
 from src.modules.llm.payload import Response
 

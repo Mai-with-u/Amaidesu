@@ -26,7 +26,7 @@ from src.modules.events.event_bus import EventBus
 from src.modules.llm.payload import Response
 from src.modules.prompts import get_prompt_manager, reset_prompt_manager
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import TaskLedger
+from src.modules.tools.tasks import TaskRecords
 from tests.agents.minecraft._wiring_helpers import StreamerPlaceholder
 from tests.agents.minecraft_v1_fakes import (
     FakeMaicraft,
@@ -118,7 +118,7 @@ async def test_consecutive_silence_nudges_escalate_with_task_summary_and_reset_a
 
     bus = EventBus(enable_stats=False)
     registry = ToolRegistry(event_bus=bus)
-    ledger = TaskLedger(event_bus=bus, clock=fake_clock.now_ms)
+    records = TaskRecords(event_bus=bus, clock=fake_clock.now_ms)
     manager = AgentManager()
     manager.register(StreamerPlaceholder())
     coordinator = LeadCoordinator(manager, event_bus=bus, clock=fake_clock.now_ms)
@@ -138,7 +138,7 @@ async def test_consecutive_silence_nudges_escalate_with_task_summary_and_reset_a
     manager.register(agent)
     control_provider = build_agent_control_provider(
         manager,
-        ledger,
+        records,
         event_bus=bus,
         clock=fake_clock.now_ms,
         lead_coordinator=coordinator,
@@ -234,7 +234,7 @@ async def test_silence_nudge_streak_not_reset_when_commentary_accepted_but_not_s
 
     bus = EventBus(enable_stats=False)
     registry = ToolRegistry(event_bus=bus)
-    ledger = TaskLedger(event_bus=bus, clock=fake_clock.now_ms)
+    records = TaskRecords(event_bus=bus, clock=fake_clock.now_ms)
     manager = AgentManager()
     manager.register(StreamerPlaceholder())
     coordinator = LeadCoordinator(manager, event_bus=bus, clock=fake_clock.now_ms)
@@ -254,7 +254,7 @@ async def test_silence_nudge_streak_not_reset_when_commentary_accepted_but_not_s
     manager.register(agent)
     control_provider = build_agent_control_provider(
         manager,
-        ledger,
+        records,
         event_bus=bus,
         clock=fake_clock.now_ms,
         lead_coordinator=coordinator,

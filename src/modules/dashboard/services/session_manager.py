@@ -177,7 +177,7 @@ def build_session_item(row: LiveSessionListItem, active_pk: Optional[int]) -> Se
     )
 
 
-class SessionLedgerPage(NamedTuple):
+class SessionRecordPage(NamedTuple):
     """场次清单的一页：条目（带状态）与筛选后总场次数。"""
 
     items: List[SessionItem]
@@ -208,7 +208,7 @@ class SessionSummaryStats(NamedTuple):
     daily: List[SessionDailyBucket]
 
 
-class SessionLedgerSummary(NamedTuple):
+class SessionRecordSummary(NamedTuple):
     """场次清单汇总：全集统计加上由它算出的平均时长。"""
 
     stats: SessionSummaryStats
@@ -239,7 +239,7 @@ class SessionFilteredReader:
         window = self.rows[max(0, offset) : max(0, offset) + max(1, limit)]
         return [build_session_item(row, self.active_pk) for row in window]
 
-    def summarize(self, now_ms: int) -> SessionLedgerSummary:
+    def summarize(self, now_ms: int) -> SessionRecordSummary:
         """对筛选后全集算汇总（进行中场次的时长截到 ``now_ms``）。"""
         total = 0
         total_duration_ms = 0
@@ -275,7 +275,7 @@ class SessionFilteredReader:
             daily=[by_day[date] for date in sorted(by_day)],
         )
         average = round(stats.total_duration_ms / stats.total) if stats.total else 0
-        return SessionLedgerSummary(stats=stats, average_duration_ms=average)
+        return SessionRecordSummary(stats=stats, average_duration_ms=average)
 
 
 class SessionReadModel:
@@ -293,12 +293,12 @@ class SessionReadModel:
         self._repo = session_repo
         self._active_pk_provider = active_pk_provider
 
-    async def list_page(self, query: SessionQuery) -> SessionLedgerPage:
+    async def list_page(self, query: SessionQuery) -> SessionRecordPage:
         """一页场次清单（筛选 + 分页，状态判定单一入口）。"""
         reader = await SessionFilteredReader.fetch(self._repo, self._active_pk_provider, query)
-        return SessionLedgerPage(items=reader.page_items(query.limit, query.offset), total=len(reader.rows))
+        return SessionRecordPage(items=reader.page_items(query.limit, query.offset), total=len(reader.rows))
 
-    async def summarize(self, query: SessionQuery, *, now_ms: int) -> SessionLedgerSummary:
+    async def summarize(self, query: SessionQuery, *, now_ms: int) -> SessionRecordSummary:
         """筛选条件命中的全集汇总（与 :meth:`list_page` 同一次读取与判定）。"""
         reader = await SessionFilteredReader.fetch(self._repo, self._active_pk_provider, query)
         return reader.summarize(now_ms=now_ms)
@@ -320,8 +320,8 @@ class SessionReadModel:
 __all__ = [
     "MAX_SETTLE_ATTEMPTS",
     "SessionFilteredReader",
-    "SessionLedgerPage",
-    "SessionLedgerSummary",
+    "SessionRecordPage",
+    "SessionRecordSummary",
     "SessionQuery",
     "SessionReadModel",
     "SessionSummaryStats",

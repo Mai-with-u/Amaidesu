@@ -100,10 +100,10 @@ LLM 请求完整发送消息与工具声明，宿主不设置生成 token 上限
 历史读取只有一条链，无内存副本、无二次写入：
 
 - **表**：SQLite `live_chat`（全量直播消息流，含 `sender_role` / `sender_name` / `content` / `message_type` / `message_id` / `simulated` 等列）。
-- **写入**：由 `StorageLedger` 订阅 `room.message.#` + `streamer.speech` 唯一写入。
+- **写入**：由 `StorageRecorder` 订阅 `room.message.#` + `streamer.speech` 唯一写入。
 - **索引**：`idx_live_chat_session_ts (live_session_id, timestamp_ms)`——按场次取最近窗口的组合索引。
 - **读取链**：Planner 决策回合 / reply 工具均经 `StreamerAgent._read_history()`，依次过三步：
-  1. `LiveSessionManager.resolve_pk()` 解析当前场次主键（与写路径 `StorageLedger` 落库同源）；
+  1. `LiveSessionManager.resolve_pk()` 解析当前场次主键（与写路径 `StorageRecorder` 落库同源）；
   2. `ChatRepo.list_recent_live_chat(live_session_id, limit=None)` 按时间正序返回当前场次完整对话；
   3. 时间线投影（见上节）。
 - **空读语义**：无显式场次（首场/未开播）或存储缺失时返回空列表，**不抛错**——首场首决定窗的空读是常态而非异常；读取异常记录 warning 并走各消费方自身的失败路径。

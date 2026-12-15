@@ -26,7 +26,7 @@ async def _open(path: Path) -> SQLiteDatabase:
     return store
 
 
-def _make_legacy_ledger(db_path: Path) -> None:
+def _make_legacy_records(db_path: Path) -> None:
     """构造 v46 前的老记录表：建库后版本记录回退到 44、指纹全空（无指纹时代的记录形态）。"""
     raw = sqlite3.connect(db_path)
     try:
@@ -54,7 +54,7 @@ async def test_fresh_db_records_hash_for_every_version(db_path: Path) -> None:
         await store.close()
 
 
-async def test_tampered_ledger_hash_is_rejected_with_version_named(db_path: Path) -> None:
+async def test_tampered_records_hash_is_rejected_with_version_named(db_path: Path) -> None:
     """记录指纹与脚本文件不符（等价于脚本执行后被改动）：硬错且消息点名版本号。"""
     store = await _open(db_path)
     await store.close()
@@ -74,7 +74,9 @@ async def test_tampered_ledger_hash_is_rejected_with_version_named(db_path: Path
     assert "指纹" in message
 
 
-async def test_ledger_version_missing_from_registry_is_rejected(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_records_version_missing_from_registry_is_rejected(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """记录表里的版本在注册表中已无对应迁移：硬错且消息点名版本号。"""
     store = await _open(db_path)
     recorded = await store.execute("SELECT MAX(version) AS v FROM schema_migrations")
@@ -89,10 +91,10 @@ async def test_ledger_version_missing_from_registry_is_rejected(db_path: Path, m
     assert str(highest) in str(exc_info.value)
 
 
-async def test_legacy_ledger_without_hash_passes_after_backfill(tmp_path: Path) -> None:
+async def test_legacy_records_without_hash_passes_after_backfill(tmp_path: Path) -> None:
     """v46 前的老记录表（版本 44 已记录、指纹全空）经回填迁移后启动校验通过、指纹齐全。"""
     db_path = tmp_path / "legacy.db"
-    _make_legacy_ledger(db_path)
+    _make_legacy_records(db_path)
 
     store = SQLiteDatabase(db_path)
     await store.initialize()

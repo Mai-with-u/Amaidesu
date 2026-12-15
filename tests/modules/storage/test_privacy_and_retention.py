@@ -25,7 +25,7 @@ from src.modules.storage.models.memory import KeptSnapshotLine, PendingArchiveLi
 from src.modules.storage.privacy import GRACE_DELETE_MAX_MS, PrivacyService, matches_phrase_table
 from src.modules.storage.bootstrap import build_privacy_and_retention
 from src.modules.storage.retention import RetentionService
-from src.modules.storage.storage_ledger import StorageLedger
+from src.modules.storage.storage_recorder import StorageRecorder
 from src.modules.utils.time_utils import now_ms
 from tests.helpers import FakeClock
 from tests.modules.storage.helpers import make_room_message
@@ -116,7 +116,7 @@ async def test_key_file_auto_generated_when_empty_and_refuses_boot_when_missing_
         await privacy2.initialize()
 
 
-async def test_ledger_speech_utterance_dropped_and_formal_visit_counts(
+async def test_recorder_speech_utterance_dropped_and_formal_visit_counts(
     store: SQLiteDatabase, event_bus: EventBus, tmp_path: Path, loguru_capture
 ) -> None:
     clock = FakeClock()
@@ -128,7 +128,7 @@ async def test_ledger_speech_utterance_dropped_and_formal_visit_counts(
     manager = LiveSessionManager(store.sessions, store.chat, event_bus, platform="bilibili", clock=clock.now_ms)
     await manager.start()
     event_bus.add_interceptor(SessionStampInterceptor(manager))
-    ledger = StorageLedger(
+    recorder = StorageRecorder(
         event_bus=event_bus,
         chat_repo=store.chat,
         viewer_repo=store.viewers,
@@ -137,7 +137,7 @@ async def test_ledger_speech_utterance_dropped_and_formal_visit_counts(
         privacy=privacy,
         retention=retention,
     )
-    await ledger.start()
+    await recorder.start()
     try:
         # 正式场 1：阿杰发两条真弹幕 + 一条模拟弹幕，只计 1 场
         s1 = await manager.open_session(kind="live")
@@ -226,7 +226,7 @@ async def test_ledger_speech_utterance_dropped_and_formal_visit_counts(
         assert s1 != s3
         assert any("没送达标记找不到台词行次数=1" in r["message"] for r in loguru_capture.records)
     finally:
-        await ledger.stop()
+        await recorder.stop()
         await privacy.close()
 
 
@@ -242,7 +242,7 @@ async def test_grace_deletion_retraction_masking_and_anonymized_payments(
     manager = LiveSessionManager(store.sessions, store.chat, event_bus, platform="bilibili", clock=clock.now_ms)
     await manager.start()
     event_bus.add_interceptor(SessionStampInterceptor(manager))
-    ledger = StorageLedger(
+    recorder = StorageRecorder(
         event_bus=event_bus,
         chat_repo=store.chat,
         viewer_repo=store.viewers,
@@ -251,7 +251,7 @@ async def test_grace_deletion_retraction_masking_and_anonymized_payments(
         privacy=privacy,
         retention=retention,
     )
-    await ledger.start()
+    await recorder.start()
     try:
         # 1. 开播前发"忘了我"（无进行中场次）：立即进不记录名单
         pre_user = RoomMessageUser(id="u_pre", name="前排哥")
@@ -406,7 +406,7 @@ async def test_grace_deletion_retraction_masking_and_anonymized_payments(
         await retention.run_cleanup()
         assert await store.execute("SELECT id FROM viewers WHERE account_id='u_ajie'") == []
     finally:
-        await ledger.stop()
+        await recorder.stop()
         await privacy.close()
 
 

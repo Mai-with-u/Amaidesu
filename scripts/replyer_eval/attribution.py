@@ -37,7 +37,7 @@ for _path in (PROJECT_ROOT, PROJECT_ROOT / "scripts" / "memory_eval"):
 
 from openai import OpenAI  # noqa: E402
 from src.agents.minecraft.player_body_language import spoken_line  # noqa: E402
-from src.agents.streamer.game_ledger import GameLedger, answering_player, keep_recent_notes  # noqa: E402
+from src.agents.streamer.game_timeline import GameTimeline, answering_player, keep_recent_notes  # noqa: E402
 from src.agents.streamer.plan import DecisionPlan  # noqa: E402
 from src.agents.streamer.replyer import Replyer  # noqa: E402
 from src.agents.streamer.timeline import PlayerNote, TimelineTurn, note_turn  # noqa: E402
@@ -145,18 +145,18 @@ def _history_turn(item: dict[str, Any]) -> TimelineTurn:
 
 def _people(case: AttributionCase) -> tuple[tuple[PlayerNote, ...], str]:
     """玩家的话与动作经生产游戏事件时间线写入、再折叠成时间线行：较早的与本回合新到的分两窗，按线上同一套规则留最近几条。"""
-    earlier, fresh = GameLedger(), GameLedger()
+    earlier, fresh = GameTimeline(), GameTimeline()
     for item in case.history:
         kind = item["kind"]
         if kind not in ("chat", "action"):
             continue
-        ledger = fresh if item.get("fresh") else earlier
+        timeline = fresh if item.get("fresh") else earlier
         at_ms = base._clock_to_ms(str(item["clock"]))
         who = str(item["who"])
         if kind == "chat":
-            ledger.record_chat(_GAME, f"玩家 {who}：{item['text']}", at_ms, speaker=who, who=who)
+            timeline.record_chat(_GAME, f"玩家 {who}：{item['text']}", at_ms, speaker=who, who=who)
         else:
-            ledger.record_encounter(
+            timeline.record_encounter(
                 _GAME, "player_body_language", spoken_line(str(item["text"])), True, at_ms, player=who, who=who
             )
     fresh_notes = fresh.drain().player_notes

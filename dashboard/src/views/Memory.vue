@@ -118,7 +118,7 @@ import ArchivePanel from '@/components/memory/ArchivePanel.vue';
 import PlayerPanel from '@/components/memory/PlayerPanel.vue';
 import PlayerCandidatePanel from '@/components/memory/PlayerCandidatePanel.vue';
 import { MEMORY_TAB_KEYS, resolveMemoryTab, type MemoryTabKey } from '@/components/memory/pageTabs';
-import { ledgerApi, playersApi } from '@/api';
+import { commitmentsApi, playersApi } from '@/api';
 
 const route = useRoute();
 const router = useRouter();
@@ -138,9 +138,9 @@ const badges = reactive({
 /** 拉五个待处理计数；单项失败只丢该项的这次更新（保留旧值），记日志不打断页面 */
 async function refreshBadges(): Promise<void> {
   const [commitments, candidates, settle, players, playerCandidates] = await Promise.allSettled([
-    ledgerApi.listCommitments({ limit: 1 }),
-    ledgerApi.listCandidates('pending'),
-    ledgerApi.getSettleState(),
+    commitmentsApi.listCommitments({ limit: 1 }),
+    commitmentsApi.listCandidates('pending'),
+    commitmentsApi.getSettleState(),
     playersApi.list(),
     playersApi.listCandidates('pending'),
   ]);

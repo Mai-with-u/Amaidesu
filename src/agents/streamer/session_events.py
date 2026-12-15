@@ -266,7 +266,7 @@ class StreamerSessionEventsMixin:
             # 保持 armed，begin 照常起算，退化为从头跑
             if resumed:
                 await self._rundown_coord.resume_restore()
-                await self._restore_interrupted_delegations_to_ledger(int(payload.live_session_id))
+                await self._restore_interrupted_delegations_to_task_records(int(payload.live_session_id))
             # 流程单开播起算：armed（已装载待开播）→ running，双锚点 = 开播时刻。
             # 已起算的场（崩溃恢复的进行中/已完成）被结构化拒绝，保持现态静默忽略；
             # begin 经 on_changed 置位 proactive pending——开场白信号在开播时刻才置
@@ -291,8 +291,8 @@ class StreamerSessionEventsMixin:
                 self._talk_workbench.sync_segment(None, [])
                 self._talk_workbench.clear_viewer_tangent()
                 self._talk_workbench.consume_interrupted_tail()
-                if self._task_ledger is not None:
-                    self._task_ledger.clear_provider_outcomes()
+                if self._task_records is not None:
+                    self._task_records.clear_provider_outcomes()
             # 按场次类型先拼第一份记忆摘要（正式场接正式场、彩排场接彩排场）；此后每回合按表快照重渲。
             # 上一场若还没整理完，补整理排到后台跑，不阻塞开播；跑完后的下一个决策回合自然重渲出
             # 新记忆摘要，这期间记忆摘要退化为更早一场的档案
@@ -903,8 +903,8 @@ class StreamerSessionEventsMixin:
             self._talk_workbench.sync_segment(None, [])
             self._talk_workbench.clear_viewer_tangent()
             self._talk_workbench.consume_interrupted_tail()
-            if self._task_ledger is not None:
-                self._task_ledger.clear_provider_outcomes()
+            if self._task_records is not None:
+                self._task_records.clear_provider_outcomes()
         # 收播收尾：排进后台，依次是"等队尾台词播完 → 本场整理（有上限）→ 记录器清理"。
         # 场次行已删或将删时不整理（空场次没东西可整理，用户删掉的场次本意是清掉它），
         # 但后面的清理照跑：待删观众与保留期清理不依赖场次行。
@@ -957,11 +957,11 @@ class StreamerSessionEventsMixin:
             self._logger.warning(f"下播收尾前等队尾出错（照常收尾）: {exc}", exc=exc)
         if settle:
             await self._settle_this_session(live_session_id)
-        if self._stream_ledger is not None:
+        if self._stream_recorder is not None:
             try:
-                await self._stream_ledger.wait_writes_idle(timeout_ms=_STREAM_END_WRITE_WAIT_MS)
+                await self._stream_recorder.wait_writes_idle(timeout_ms=_STREAM_END_WRITE_WAIT_MS)
                 # 道别期间已开新场次时不清遮名：新场次刚记下的遮名不能被旧场次的收尾抹掉
-                await self._stream_ledger.finish_stream_end(clear_masks=self._session_epoch == epoch)
+                await self._stream_recorder.finish_stream_end(clear_masks=self._session_epoch == epoch)
             except Exception as exc:  # noqa: BLE001 - 清理失败记日志，下次启动的清理兜底
                 self._logger.error(
                     f"场次 {live_session_id} 的下播清理失败（下次启动的清理与 24 小时兜底补上）: {exc}",

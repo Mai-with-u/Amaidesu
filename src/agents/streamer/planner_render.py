@@ -269,7 +269,7 @@ def delegation_state_line(
         )
     if record is None:
         if status_provider is None:
-            # 未绑定机器记录查询（缺 task_ledger 的装配）：维持只有交付语的渲染
+            # 未绑定机器记录查询（缺 task_records 的装配）：维持只有交付语的渲染
             return "还在做，还没做完。"
         return "记录上已了结这次委派，结果见游戏记录。"
     if snapshot_awaits_decision(record):

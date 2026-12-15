@@ -45,7 +45,7 @@ from src.modules.dashboard.services.session_manager import (
     parse_settle_report,
 )
 from src.modules.logging import get_logger
-from src.modules.dashboard.schemas.ledger import (
+from src.modules.dashboard.schemas.commitments import (
     ArchiveLastingRequest,
     ArchiveLineCreateRequest,
     ArchiveLineItem,
@@ -58,7 +58,7 @@ from src.modules.dashboard.schemas.ledger import (
     CommitmentCreateRequest,
     CommitmentItem,
     CommitmentListResponse,
-    LedgerMutationResponse,
+    CommitmentMutationResponse,
     MemoryCorrectionItem,
     MemoryCorrectionListResponse,
     NearCommitment,
@@ -83,7 +83,7 @@ if TYPE_CHECKING:
         ViewerRepo,
     )
 
-logger = get_logger("MemoryLedgerApi")
+logger = get_logger("MemoryCommitmentsApi")
 
 router = APIRouter()
 
@@ -212,36 +212,36 @@ async def create_commitment(
     return _to_item(created, names.get(int(created.viewer_id)) if created.viewer_id is not None else None)
 
 
-@router.post("/commitments/{commitment_id}/close", response_model=LedgerMutationResponse)
+@router.post("/commitments/{commitment_id}/close", response_model=CommitmentMutationResponse)
 async def close_commitment(
     commitment_id: int,
     commitments: CommitmentRepoDep,
     request: Optional[CommitmentCloseRequest] = None,
-) -> LedgerMutationResponse:
+) -> CommitmentMutationResponse:
     """标已了结（做完或放弃都算）；已了结或判误记的不再改。"""
     close_quote = (request.close_quote if request is not None else "").strip() or None
     changed = await commitments.close_commitment(commitment_id=commitment_id, close_quote=close_quote)
     if not changed:
         raise HTTPException(status_code=409, detail="这条承诺已经了结、被判误记或不存在")
-    return LedgerMutationResponse(success=True, detail="已标为完成")
+    return CommitmentMutationResponse(success=True, detail="已标为完成")
 
 
-@router.post("/commitments/{commitment_id}/void", response_model=LedgerMutationResponse)
-async def void_commitment(commitment_id: int, commitments: CommitmentRepoDep) -> LedgerMutationResponse:
+@router.post("/commitments/{commitment_id}/void", response_model=CommitmentMutationResponse)
+async def void_commitment(commitment_id: int, commitments: CommitmentRepoDep) -> CommitmentMutationResponse:
     """判误记：留一行墓碑，之后整理再遇到同一件事不会重新登记。"""
     changed = await commitments.void_commitment(commitment_id=commitment_id)
     if not changed:
         raise HTTPException(status_code=404, detail=f"承诺不存在: {commitment_id}")
-    return LedgerMutationResponse(success=True, detail="已判为误记")
+    return CommitmentMutationResponse(success=True, detail="已判为误记")
 
 
-@router.delete("/commitments/{commitment_id}", response_model=LedgerMutationResponse)
-async def delete_commitment(commitment_id: int, commitments: CommitmentRepoDep) -> LedgerMutationResponse:
+@router.delete("/commitments/{commitment_id}", response_model=CommitmentMutationResponse)
+async def delete_commitment(commitment_id: int, commitments: CommitmentRepoDep) -> CommitmentMutationResponse:
     """彻底删除一条承诺（连墓碑也不留）。"""
     changed = await commitments.delete_commitment(commitment_id=commitment_id)
     if not changed:
         raise HTTPException(status_code=404, detail=f"承诺不存在: {commitment_id}")
-    return LedgerMutationResponse(success=True, detail="已删除")
+    return CommitmentMutationResponse(success=True, detail="已删除")
 
 
 def _raise_review_error(exc: MemoryReviewError) -> NoReturn:
@@ -285,10 +285,10 @@ async def list_archive_lines(
     )
 
 
-@router.post("/archive/{live_session_id}/lines", response_model=LedgerMutationResponse)
+@router.post("/archive/{live_session_id}/lines", response_model=CommitmentMutationResponse)
 async def create_archive_line(
     live_session_id: int, request: ArchiveLineCreateRequest, review: ReviewRepoDep
-) -> LedgerMutationResponse:
+) -> CommitmentMutationResponse:
     """整理漏写的事：从这一场她播出的台词里截一段逐字原话、写标题，新增一行并放进最新快照。"""
     try:
         await review.add_line(
@@ -301,57 +301,57 @@ async def create_archive_line(
         )
     except MemoryReviewError as exc:
         _raise_review_error(exc)
-    return LedgerMutationResponse(success=True, detail="已新增这一行，下一场开播会记得")
+    return CommitmentMutationResponse(success=True, detail="已新增这一行，下一场开播会记得")
 
 
-@router.put("/archive/lines/{line_id}/title", response_model=LedgerMutationResponse)
+@router.put("/archive/lines/{line_id}/title", response_model=CommitmentMutationResponse)
 async def edit_archive_title(
     line_id: int, request: ArchiveTitleRequest, review: ReviewRepoDep
-) -> LedgerMutationResponse:
+) -> CommitmentMutationResponse:
     """改一行档案的标题；改过的行之后的整理不能去掉或替换（原话不变）。"""
     try:
         changed = await review.edit_title(line_id=int(line_id), text=request.text, at_ms=now_ms())
     except MemoryReviewError as exc:
         _raise_review_error(exc)
-    return LedgerMutationResponse(success=changed, detail="已改标题" if changed else "标题没变")
+    return CommitmentMutationResponse(success=changed, detail="已改标题" if changed else "标题没变")
 
 
-@router.put("/archive/lines/{line_id}/lasting", response_model=LedgerMutationResponse)
+@router.put("/archive/lines/{line_id}/lasting", response_model=CommitmentMutationResponse)
 async def set_archive_lasting(
     line_id: int, request: ArchiveLastingRequest, review: ReviewRepoDep
-) -> LedgerMutationResponse:
+) -> CommitmentMutationResponse:
     """标或取消最新快照里这一行是稳定的事；之后的整理按人标的算。"""
     try:
         await review.set_lasting(line_id=int(line_id), lasting=bool(request.lasting), at_ms=now_ms())
     except MemoryReviewError as exc:
         _raise_review_error(exc)
-    return LedgerMutationResponse(success=True, detail="已标为稳定的事" if request.lasting else "已取消稳定的事")
+    return CommitmentMutationResponse(success=True, detail="已标为稳定的事" if request.lasting else "已取消稳定的事")
 
 
-@router.post("/archive/lines/{line_id}/pin", response_model=LedgerMutationResponse)
-async def pin_archive_line(line_id: int, review: ReviewRepoDep) -> LedgerMutationResponse:
+@router.post("/archive/lines/{line_id}/pin", response_model=CommitmentMutationResponse)
+async def pin_archive_line(line_id: int, review: ReviewRepoDep) -> CommitmentMutationResponse:
     """把被挤出或被去掉的一行放回最新一份快照（排最前，整理不挤掉）。"""
     try:
         await review.pin_line(line_id=int(line_id), at_ms=now_ms())
     except MemoryReviewError as exc:
         _raise_review_error(exc)
-    return LedgerMutationResponse(success=True, detail="已放回快照，下一场开播会记得")
+    return CommitmentMutationResponse(success=True, detail="已放回快照，下一场开播会记得")
 
 
-@router.post("/archive/lines/{line_id}/unpin", response_model=LedgerMutationResponse)
-async def unpin_archive_line(line_id: int, review: ReviewRepoDep) -> LedgerMutationResponse:
+@router.post("/archive/lines/{line_id}/unpin", response_model=CommitmentMutationResponse)
+async def unpin_archive_line(line_id: int, review: ReviewRepoDep) -> CommitmentMutationResponse:
     """取消放回：这一行改回普通行，还在快照里；快照满 12 行时可能被挤出记忆摘要（仍在档案里，回忆查得到）。"""
     try:
         await review.unpin_line(line_id=int(line_id), at_ms=now_ms())
     except MemoryReviewError as exc:
         _raise_review_error(exc)
-    return LedgerMutationResponse(success=True, detail="已取消放回")
+    return CommitmentMutationResponse(success=True, detail="已取消放回")
 
 
-@router.delete("/archive/lines/{line_id}", response_model=LedgerMutationResponse)
+@router.delete("/archive/lines/{line_id}", response_model=CommitmentMutationResponse)
 async def delete_archive_line(
     line_id: int, archive: ArchiveRepoDep, review: OptionalReviewRepoDep
-) -> LedgerMutationResponse:
+) -> CommitmentMutationResponse:
     """删一行档案；场次复盘页与记忆页共用。装了审核仓储时连同改动记录一起写。"""
     if review is not None:
         changed = await review.delete_line(line_id=int(line_id), at_ms=now_ms())
@@ -359,7 +359,7 @@ async def delete_archive_line(
         changed = await archive.delete_line(line_id=int(line_id))
     if not changed:
         raise HTTPException(status_code=404, detail=f"档案行不存在: {line_id}")
-    return LedgerMutationResponse(success=True, detail="已删除这一行")
+    return CommitmentMutationResponse(success=True, detail="已删除这一行")
 
 
 @router.get("/settle", response_model=SettleListResponse)
@@ -403,20 +403,20 @@ async def list_settle_state(sessions: SessionRepoDep, archive: ArchiveRepoDep) -
     )
 
 
-@router.post("/settle/{live_session_id}/reviewed", response_model=LedgerMutationResponse)
-async def mark_session_reviewed(live_session_id: int, review: ReviewRepoDep) -> LedgerMutationResponse:
+@router.post("/settle/{live_session_id}/reviewed", response_model=CommitmentMutationResponse)
+async def mark_session_reviewed(live_session_id: int, review: ReviewRepoDep) -> CommitmentMutationResponse:
     """把一场标成已审（只是状态，不改记忆）；还没整理完的场次不能标。"""
     try:
         await review.mark_reviewed(live_session_id=int(live_session_id), at_ms=now_ms())
     except MemoryReviewError as exc:
         _raise_review_error(exc)
-    return LedgerMutationResponse(success=True, detail="已标为已审")
+    return CommitmentMutationResponse(success=True, detail="已标为已审")
 
 
-@router.post("/settle/{live_session_id}/resettle", response_model=LedgerMutationResponse)
+@router.post("/settle/{live_session_id}/resettle", response_model=CommitmentMutationResponse)
 async def resettle_session(
     live_session_id: int, sessions: SessionRepoDep, review: OptionalReviewRepoDep
-) -> LedgerMutationResponse:
+) -> CommitmentMutationResponse:
     """把一场重新排进整理队列：清掉整理完成时刻与重试次数（已整理过的场次也会真重跑）。
 
     失败场次与整理完但想重做的场次共用这一个出口；重跑时整场替换，不会写出重复行。
@@ -436,7 +436,7 @@ async def resettle_session(
     changed = await sessions.requeue_settlement(live_session_id=int(live_session_id))
     if not changed:
         raise HTTPException(status_code=409, detail="场次状态已变化，没能排进整理队列")
-    return LedgerMutationResponse(success=True, detail="已排进下一次整理")
+    return CommitmentMutationResponse(success=True, detail="已排进下一次整理")
 
 
 def _bigrams(text: str) -> Set[str]:
@@ -465,14 +465,14 @@ def _nearest_commitments(text: str, rows: Sequence[Commitment]) -> List[NearComm
 def _candidate_item(
     row: ViewerCandidate,
     names: List[str],
-    ledger: Sequence[Commitment] = (),
+    open_commitments: Sequence[Commitment] = (),
     *,
     viewer_name: Optional[str] = None,
 ) -> CandidateItem:
     """候选转响应行：弹幕原文里的已知观众昵称遮成"某位观众"；老观众近况附观众当前昵称；待审的"她说欠着的"附参照。"""
     nearest: List[NearCommitment] = []
     if row.kind == "claimed_missing" and row.status == "pending":
-        nearest = _nearest_commitments(f"{row.title} {row.reply_quote}", ledger)
+        nearest = _nearest_commitments(f"{row.title} {row.reply_quote}", open_commitments)
     return CandidateItem(
         id=row.id,
         live_session_id=row.live_session_id,
@@ -492,7 +492,7 @@ def _candidate_item(
     )
 
 
-async def _ledger_for_claims(rows: Sequence[ViewerCandidate], commitments: "CommitmentRepo") -> List[Commitment]:
+async def _commitments_for_claims(rows: Sequence[ViewerCandidate], commitments: "CommitmentRepo") -> List[Commitment]:
     """有待审的"她说欠着的"时取记录里的未了结与已了结承诺（判误记的不算"记录里有"）；读失败只少参照。"""
     if not any(row.kind == "claimed_missing" and row.status == "pending" for row in rows):
         return []
@@ -530,13 +530,13 @@ async def list_candidates(
     self_names = await _viewer_names(
         viewers, [int(row.viewer_id) for row in rows if row.kind == "viewer_self" and row.viewer_id is not None]
     )
-    ledger = await _ledger_for_claims(rows, commitments)
+    open_commitments = await _commitments_for_claims(rows, commitments)
     return CandidateListResponse(
         items=[
             _candidate_item(
                 row,
                 names,
-                ledger,
+                open_commitments,
                 viewer_name=self_names.get(int(row.viewer_id))
                 if (row.kind == "viewer_self" and row.viewer_id is not None)
                 else None,
@@ -575,14 +575,14 @@ async def approve_candidate(
     )
 
 
-@router.post("/candidates/{candidate_id}/reject", response_model=LedgerMutationResponse)
-async def reject_candidate(candidate_id: int, candidates: CandidateRepoDep) -> LedgerMutationResponse:
+@router.post("/candidates/{candidate_id}/reject", response_model=CommitmentMutationResponse)
+async def reject_candidate(candidate_id: int, candidates: CandidateRepoDep) -> CommitmentMutationResponse:
     """驳回：留着这一条，同一条弹幕或同样的标题以后不再列。"""
     try:
         await candidates.reject(candidate_id=int(candidate_id), at_ms=now_ms())
     except MemoryReviewError as exc:
         _raise_review_error(exc)
-    return LedgerMutationResponse(success=True, detail="已驳回，以后不再列这一条")
+    return CommitmentMutationResponse(success=True, detail="已驳回，以后不再列这一条")
 
 
 @router.post("/candidates/{candidate_id}/revoke", response_model=CandidateItem)
@@ -608,14 +608,14 @@ async def revoke_candidate(
     )
 
 
-@router.delete("/candidates/{candidate_id}", response_model=LedgerMutationResponse)
-async def delete_candidate(candidate_id: int, candidates: CandidateRepoDep) -> LedgerMutationResponse:
+@router.delete("/candidates/{candidate_id}", response_model=CommitmentMutationResponse)
+async def delete_candidate(candidate_id: int, candidates: CandidateRepoDep) -> CommitmentMutationResponse:
     """删除一条候选（任意状态皆可）。"""
     try:
         await candidates.delete_candidate(candidate_id=int(candidate_id), at_ms=now_ms())
     except MemoryReviewError as exc:
         _raise_review_error(exc)
-    return LedgerMutationResponse(success=True, detail="已删除这一条")
+    return CommitmentMutationResponse(success=True, detail="已删除这一条")
 
 
 def _correction_repo(archive: ArchiveRepoDep) -> MemoryCorrectionRepo:
@@ -663,16 +663,16 @@ async def list_corrections(
     )
 
 
-@router.post("/corrections/{correction_id}/revert", response_model=LedgerMutationResponse)
+@router.post("/corrections/{correction_id}/revert", response_model=CommitmentMutationResponse)
 async def revert_correction(
     correction_id: int,
     corrections: CorrectionRepoDep,
-) -> LedgerMutationResponse:
+) -> CommitmentMutationResponse:
     """人工撤回一条场内更正：若它当场关掉了某条承诺且未被后续另改，则还原回未了结并记入人工改动记录。"""
     reverted = await corrections.revert_correction(correction_id=int(correction_id), at_ms=now_ms())
     if not reverted:
         raise HTTPException(status_code=404, detail=f"更正 #{correction_id} 不存在或已撤回")
-    return LedgerMutationResponse(success=True, detail=f"已撤回更正 #{correction_id}")
+    return CommitmentMutationResponse(success=True, detail=f"已撤回更正 #{correction_id}")
 
 
 __all__ = ["router"]

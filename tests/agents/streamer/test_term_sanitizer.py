@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.agents.streamer.game_ledger import GameLedger
+from src.agents.streamer.game_timeline import GameTimeline
 from src.agents.streamer.planner_render import render_delegation_backlog
 from src.agents.streamer.planner import Planner, PlannerConfig, PlannerEnv
 from src.agents.streamer.room_state import RoomState
@@ -41,7 +41,7 @@ async def test_game_event_line_sanitized_at_boundary() -> None:
     """game.* 事件行进入待写队列前脱敏：任务号不进主播上下文。"""
     # 场次作用域注入替身：时间线用真件（被测对象），日志用哑件
     agent = make_streamer_agent(
-        session_scope=SessionScope(ledger=GameLedger(), timeline=MagicMock(), logger=MagicMock()),
+        session_scope=SessionScope(game_timeline=GameTimeline(), timeline=MagicMock(), logger=MagicMock()),
         planner=MagicMock(),
     )
 
@@ -53,7 +53,7 @@ async def test_game_event_line_sanitized_at_boundary() -> None:
     )
     await agent._on_game_event("game.report", payload, "test")
 
-    line = agent._scope.ledger.pending_lines()[0]
+    line = agent._scope.game_timeline.pending_lines()[0]
     assert "deleg_" not in line and "simulated:" not in line
     assert "一个游戏任务" in line and "chest" in line
 

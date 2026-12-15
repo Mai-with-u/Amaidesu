@@ -40,7 +40,7 @@ _logger = get_logger("AgentFactory")
 
 # StreamerAgent 形参与 AgentDeps 字段同名直传的依赖：构造参数从这份清单编程式派生，
 # 不再逐字段手抄 kwargs（deps 字段改名时这里同步改一处即可）。
-# 形参名不同的例外单独映射：deps.storage_ledger → 形参 stream_ledger。
+# 形参名不同的例外单独映射：deps.storage_recorder → 形参 stream_recorder。
 _STREAMER_DEPS_FIELDS: tuple[str, ...] = (
     "llm_manager",
     "prompt_manager",
@@ -70,7 +70,7 @@ _STREAMER_DEPS_FIELDS: tuple[str, ...] = (
     "subtitle_service",
     "session_manager",
     "thinking_sink",
-    "task_ledger",
+    "task_records",
     "stall_auto_cancel_alerts",
 )
 
@@ -109,7 +109,7 @@ def instantiate_agent(
       rundown_transition_repo / chat_repo / sessions_repo / topic_repo /
       viewer_repo / commitments_repo / archive_repo / social_fact_repo / memory_index_repo /
       embedding_setup / memory_cue_log_repo / event_repo /
-      context_assembler_config / task_ledger（委派渲染的机器状态查询源）。
+      context_assembler_config / task_records（委派渲染的机器状态查询源）。
       仓储为 None 时对应能力降级（chat_repo 缺失 = 对话历史读取整体短路，
       Planner/Replyer 无历史上下文；承诺/档案仓储缺失 = 承诺表读写整体关闭；
       索引仓储缺失 = 记忆检索索引不补算），
@@ -147,7 +147,7 @@ def instantiate_agent(
             f"background.light_tick_ms={cfg_obj.background.light_tick_ms}"
         )
         streamer_kwargs: dict[str, Any] = {field: getattr(deps, field) for field in _STREAMER_DEPS_FIELDS}
-        streamer_kwargs["stream_ledger"] = deps.storage_ledger
+        streamer_kwargs["stream_recorder"] = deps.storage_recorder
         streamer_kwargs["config"] = cfg_obj
         if _accepts_init_kwarg(StreamerAgent, "lead_coordinator"):
             streamer_kwargs["lead_coordinator"] = deps.lead_coordinator

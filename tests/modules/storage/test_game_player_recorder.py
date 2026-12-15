@@ -18,7 +18,7 @@ from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.game_chat import GameChatPayload, GameSelfChattedPayload
 from src.modules.events.payloads.game_player import GamePlayerInteractedPayload
 from src.modules.storage.database import SQLiteDatabase
-from src.modules.storage.game_player_ledger import GamePlayerLedger
+from src.modules.storage.game_player_recorder import GamePlayerRecorder
 from src.modules.storage.privacy import PrivacyService
 from src.modules.storage.retention import RetentionService
 
@@ -28,16 +28,16 @@ _ALEX = "0f0e0d0c-1111-2222-3333-444455556666"
 @pytest.fixture()
 async def wired(tmp_path: Path) -> AsyncIterator[Tuple[SQLiteDatabase, EventBus, int]]:
     """接好落库器的库与事件总线，外加一场已开播的场次。"""
-    store = SQLiteDatabase(tmp_path / "data" / "ledger.db")
+    store = SQLiteDatabase(tmp_path / "data" / "recorder.db")
     await store.initialize()
     bus = EventBus()
-    ledger = GamePlayerLedger(bus, store.game_players)
-    await ledger.start()
+    recorder = GamePlayerRecorder(bus, store.game_players)
+    await recorder.start()
     session_id = await store.sessions.insert_live_session(started_at_ms=1_000, kind="live")
     try:
         yield store, bus, session_id
     finally:
-        await ledger.stop()
+        await recorder.stop()
         await bus.cleanup()
         await store.close()
 

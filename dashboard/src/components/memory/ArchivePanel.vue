@@ -1,5 +1,5 @@
 <template>
-  <section id="ledger-archive" class="panel archive-panel" aria-label="场次档案">
+  <section id="memory-archive" class="panel archive-panel" aria-label="场次档案">
     <header class="panel-head">
       <div class="head-text">
         <p class="panel-hint">
@@ -115,8 +115,8 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useRoute } from 'vue-router';
 import type { AxiosResponse } from 'axios';
-import type { ArchiveLineItem, LedgerMutationResponse, LiveSessionItem } from '@/types';
-import { ledgerApi, liveSessionsApi } from '@/api';
+import type { ArchiveLineItem, CommitmentMutationResponse, LiveSessionItem } from '@/types';
+import { commitmentsApi, liveSessionsApi } from '@/api';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { confirmAction } from '@/utils/confirmAction';
 import { formatDateTimeCn } from '@/utils/format';
@@ -124,7 +124,7 @@ import { parseSessionDeepLink } from '@/utils/sessionDeepLink';
 import { useArchiveLines } from '@/composables/useArchiveLines';
 import ArchiveLineAddDialog from './ArchiveLineAddDialog.vue';
 import ArchiveLineList from './ArchiveLineList.vue';
-import { isPinFull, pinnedFullHint, reviewStateLabel, validateArchiveTitle } from './ledgerView';
+import { isPinFull, pinnedFullHint, reviewStateLabel, validateArchiveTitle } from './memoryView';
 
 const { lines, summary, loading, error, load } = useArchiveLines();
 const addOpen = ref(false);
@@ -215,7 +215,7 @@ async function removeLine(line: ArchiveLineItem): Promise<void> {
   busyLineId.value = line.id;
   actionError.value = '';
   try {
-    await ledgerApi.deleteArchiveLine(line.id);
+    await commitmentsApi.deleteArchiveLine(line.id);
     ElMessage.success('已删除这一行');
     await load(target, { clearLines: false });
   } catch (err) {
@@ -228,7 +228,7 @@ async function removeLine(line: ArchiveLineItem): Promise<void> {
 /** 对一行做一次审核改动：转圈只转那一行，成功提示后端给的说明并重拉，失败把原因放到面板顶部 */
 async function mutateLine(
   line: ArchiveLineItem,
-  action: () => Promise<AxiosResponse<LedgerMutationResponse>>,
+  action: () => Promise<AxiosResponse<CommitmentMutationResponse>>,
   fallback: string,
 ): Promise<void> {
   const target = selectedId.value;
@@ -263,20 +263,20 @@ async function editTitle(line: ArchiveLineItem): Promise<void> {
   } catch {
     return;
   }
-  await mutateLine(line, () => ledgerApi.editArchiveTitle(line.id, text), '改标题失败');
+  await mutateLine(line, () => commitmentsApi.editArchiveTitle(line.id, text), '改标题失败');
 }
 
 async function toggleLasting(line: ArchiveLineItem): Promise<void> {
-  await mutateLine(line, () => ledgerApi.setArchiveLasting(line.id, !line.lasting), '标稳定失败');
+  await mutateLine(line, () => commitmentsApi.setArchiveLasting(line.id, !line.lasting), '标稳定失败');
 }
 
 async function pinLine(line: ArchiveLineItem): Promise<void> {
-  await mutateLine(line, () => ledgerApi.pinArchiveLine(line.id), '放回快照失败');
+  await mutateLine(line, () => commitmentsApi.pinArchiveLine(line.id), '放回快照失败');
 }
 
 /** 取消放回：这一行还在快照里，之后按规则取舍，快照满了可能被挤出记忆摘要 */
 async function unpinLine(line: ArchiveLineItem): Promise<void> {
-  await mutateLine(line, () => ledgerApi.unpinArchiveLine(line.id), '取消放回失败');
+  await mutateLine(line, () => commitmentsApi.unpinArchiveLine(line.id), '取消放回失败');
 }
 
 async function markReviewed(): Promise<void> {
@@ -285,7 +285,7 @@ async function markReviewed(): Promise<void> {
   reviewing.value = true;
   actionError.value = '';
   try {
-    await ledgerApi.markReviewed(target);
+    await commitmentsApi.markReviewed(target);
     ElMessage.success('已标为已审');
     await load(target, { clearLines: false });
   } catch (err) {

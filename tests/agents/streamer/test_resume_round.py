@@ -28,7 +28,7 @@ from src.modules.llm.payload import Response, ToolCall
 from src.modules.session.manager import LiveSessionManager
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.repos import ChatRepo
-from src.modules.storage.storage_ledger import StorageLedger
+from src.modules.storage.storage_recorder import StorageRecorder
 from src.modules.tools import ToolRegistry
 from tests.agents.streamer.helpers import FakeRoundExecutor, make_streamer_agent, stub_prompt
 from tests.config.helpers import wait_until
@@ -45,11 +45,11 @@ class _LiveStack:
     store: SQLiteDatabase
     bus: EventBus
     manager: LiveSessionManager
-    writes: _LedgerChatWrites
+    writes: _RecorderChatWrites
     speeches: List[StreamerSpeechPayload] = field(default_factory=list)
 
 
-class _LedgerChatWrites:
+class _RecorderChatWrites:
     """记录器用的聊天仓储：写库原样交给真实仓储，另记下每句主播台词写进了哪一场。"""
 
     def __init__(self, chat: ChatRepo) -> None:
@@ -76,9 +76,9 @@ async def live_stack(store: SQLiteDatabase) -> AsyncIterator[_LiveStack]:
     bus = EventBus()
     manager = LiveSessionManager(store.sessions, store.chat, bus, platform="bilibili", room_id="room")
     bus.add_interceptor(SessionStampInterceptor(manager))
-    writes = _LedgerChatWrites(store.chat)
-    ledger = StorageLedger(bus, writes, store.viewers, store.events, session_manager=manager)  # type: ignore[arg-type]
-    await ledger.start()
+    writes = _RecorderChatWrites(store.chat)
+    recorder = StorageRecorder(bus, writes, store.viewers, store.events, session_manager=manager)  # type: ignore[arg-type]
+    await recorder.start()
     stack = _LiveStack(store=store, bus=bus, manager=manager, writes=writes)
 
     async def _on_speech(event_name: str, payload: StreamerSpeechPayload, source: str) -> None:
@@ -88,7 +88,7 @@ async def live_stack(store: SQLiteDatabase) -> AsyncIterator[_LiveStack]:
     try:
         yield stack
     finally:
-        await ledger.stop()
+        await recorder.stop()
         await bus.cleanup()
 
 

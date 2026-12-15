@@ -11,7 +11,7 @@
   - 主播发声 → 游戏回声：``publish_spoken_echo``（同步直转，零唤醒）
   - 主播/观众 → 游戏非强杀建议：``send_suggestion``
   - 交权记忆摘要按需构建：``bind_handover_builder``
-  - 权威承诺表只读拉取：``set_commitment_ledger_provider`` + ``fetch_commitment_ledger``
+  - 权威承诺表只读拉取：``set_commitment_store`` + ``fetch_commitments``
 """
 
 from __future__ import annotations
@@ -300,7 +300,7 @@ class PassiveCueProvider(Protocol):
     ) -> Union[Awaitable[Sequence[str]], Sequence[str]]: ...
 
 
-class CommitmentLedgerProvider(Protocol):
+class CommitmentStore(Protocol):
     """跨场权威承诺表只读提供回调协议（由记忆持有方注册，供主控游戏按需拉取当前存档与在场玩家的承诺表）。"""
 
     def __call__(
@@ -350,7 +350,7 @@ class LeadCoordinator:
         self._commentary_handler: Optional[CommentaryHandler] = None
         self._handover_builder: Optional[HandoverBuilder] = None
         self._passive_cue_provider: Optional[PassiveCueProvider] = None
-        self._commitment_ledger_provider: Optional[CommitmentLedgerProvider] = None
+        self._commitment_store: Optional[CommitmentStore] = None
         self._lead_changed_listeners: List[LeadChangedListener] = []
         self._ready_listeners: List[AgentReadyListener] = []
         # 流程单超时提醒节流状态（上次推送时刻与对应环节 id；切段或主控变更时自动清零）
@@ -496,9 +496,9 @@ class LeadCoordinator:
         """绑定跨场被动记忆线索提供回调（供自主游戏 Agent 在主控态按需只读拉取；传 None 解绑）。"""
         self._passive_cue_provider = callback
 
-    def set_commitment_ledger_provider(self, provider: Optional[CommitmentLedgerProvider]) -> None:
+    def set_commitment_store(self, provider: Optional[CommitmentStore]) -> None:
         """绑定跨场权威承诺表只读提供回调（供自主游戏 Agent 在主控态按需拉取；传 None 解绑）。"""
-        self._commitment_ledger_provider = provider
+        self._commitment_store = provider
 
     def bind_lead_changed_listener(self, listener: LeadChangedListener) -> None:
         """注册主控切换监听器（重复注册自动去重）。"""
@@ -1382,7 +1382,7 @@ class LeadCoordinator:
                 break
         return result
 
-    async def fetch_commitment_ledger(
+    async def fetch_commitments(
         self,
         *,
         game: str,
@@ -1397,7 +1397,7 @@ class LeadCoordinator:
         对返回结果按紧凑结构归一化（``open`` 与 ``closed_this_session``）；两者皆空或回调异常时
         一律返回 ``{}``，避免向尾部状态输出空结构浪费上下文。
         """
-        provider = self._commitment_ledger_provider
+        provider = self._commitment_store
         normalized_game = (game or "").strip()
         effective_limit = int(limit)
         if provider is None or not normalized_game or effective_limit <= 0:
@@ -1474,6 +1474,6 @@ __all__ = [
     "LeadChangedListener",
     "AgentReadyListener",
     "PassiveCueProvider",
-    "CommitmentLedgerProvider",
+    "CommitmentStore",
     "LeadCoordinator",
 ]

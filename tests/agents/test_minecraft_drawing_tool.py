@@ -172,11 +172,11 @@ async def test_drawing_failure_notifies_with_fallback_hint() -> None:
 async def test_release_cancels_pending_drawing_silently() -> None:
     """委派收手：生成被取消，不注入任何通知。
 
-    装配带 TaskTracker（委派账本的 framework ledger 来源）：无账本时 mark_running
+    装配带 TaskTracker（委派账本的 framework records 来源）：无账本时 mark_running
     不入终态追踪清单，cancel_task 找不到在办单——那是测试装配形态，非生产行为。
     """
     from src.modules.tools.registry import ToolRegistry
-    from src.modules.tools.tasks import TaskLedger, TaskTracker
+    from src.modules.tools.tasks import TaskRecords, TaskTracker
 
     server = FakeMaicraft()
 
@@ -187,7 +187,7 @@ async def test_release_cancels_pending_drawing_silently() -> None:
             return _resp("等图纸通知")
         return _resp(calls=[_call("minecraft_drawing", {"purpose": "画个仓库"})])
 
-    tracker = TaskTracker(ToolRegistry(), TaskLedger())
+    tracker = TaskTracker(ToolRegistry(), TaskRecords())
     agent, llm, bus = await make_minecraft_agent(server, script, tracker=tracker)
     gate = install_gate(agent)
     agent.receive_delegation(instruction="画个仓库", task_id="d-1")

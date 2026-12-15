@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.agents.streamer.game_ledger import PlayerNote
+from src.agents.streamer.game_timeline import PlayerNote
 from src.agents.streamer.plan import DecisionPlan, ReplyRoundAttachment
 from src.agents.streamer.replyer import Replyer
 from src.agents.streamer.speech_guard import WordFilter

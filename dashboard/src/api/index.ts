@@ -70,7 +70,7 @@ import type {
   LLMRequestHistory,
   LLMRequestImagesResponse,
   LLMRequestStatsBatch,
-  LedgerMutationResponse,
+  CommitmentMutationResponse,
   ToolsView,
   ToolCategoriesView,
   ToolInvokeResult,
@@ -698,7 +698,7 @@ export const talkCardsApi = {
 // 一个端点。档案按场次读取，可删单行。整理状态返回最近正式场（失败原因与未登记
 // 清单在这里给页面看），resettle 把重试次数清零让下一次调度重新整理该场（重跑会替换该场
 // 档案行与本场未了结的承诺，运营者已了结或判误记的保留）。
-export const ledgerApi = {
+export const commitmentsApi = {
   listCommitments: (params?: {
     status?: CommitmentStatus | 'all';
     viewer_id?: number;
@@ -710,44 +710,44 @@ export const ledgerApi = {
     api.post<CommitmentItem>('/memory/commitments', payload),
   // 标为了结：已了结或判误记的承诺返回 409（行内提示，不影响其余列表）
   closeCommitment: (id: number, payload: CommitmentClosePayload = {}) =>
-    api.post<LedgerMutationResponse>(`/memory/commitments/${id}/close`, payload),
+    api.post<CommitmentMutationResponse>(`/memory/commitments/${id}/close`, payload),
   // 判误记：留一行墓碑，之后整理再遇到同一件事不会重新登记
   voidCommitment: (id: number) =>
-    api.post<LedgerMutationResponse>(`/memory/commitments/${id}/void`),
-  deleteCommitment: (id: number) => api.delete<LedgerMutationResponse>(`/memory/commitments/${id}`),
+    api.post<CommitmentMutationResponse>(`/memory/commitments/${id}/void`),
+  deleteCommitment: (id: number) => api.delete<CommitmentMutationResponse>(`/memory/commitments/${id}`),
   listArchive: (liveSessionId: number) =>
     api.get<ArchiveListResponse>(`/memory/archive/${liveSessionId}`),
   deleteArchiveLine: (lineId: number) =>
-    api.delete<LedgerMutationResponse>(`/memory/archive/lines/${lineId}`),
+    api.delete<CommitmentMutationResponse>(`/memory/archive/lines/${lineId}`),
   // 记忆页审核：改标题、标稳定会锁住这一行（之后的整理只能保留）；放回、新增进最新一份快照
   editArchiveTitle: (lineId: number, text: string) =>
-    api.put<LedgerMutationResponse>(`/memory/archive/lines/${lineId}/title`, { text }),
+    api.put<CommitmentMutationResponse>(`/memory/archive/lines/${lineId}/title`, { text }),
   setArchiveLasting: (lineId: number, lasting: boolean) =>
-    api.put<LedgerMutationResponse>(`/memory/archive/lines/${lineId}/lasting`, { lasting }),
+    api.put<CommitmentMutationResponse>(`/memory/archive/lines/${lineId}/lasting`, { lasting }),
   pinArchiveLine: (lineId: number) =>
-    api.post<LedgerMutationResponse>(`/memory/archive/lines/${lineId}/pin`),
+    api.post<CommitmentMutationResponse>(`/memory/archive/lines/${lineId}/pin`),
   // 取消放回：改回普通行，还在快照里，之后按规则取舍
   unpinArchiveLine: (lineId: number) =>
-    api.post<LedgerMutationResponse>(`/memory/archive/lines/${lineId}/unpin`),
+    api.post<CommitmentMutationResponse>(`/memory/archive/lines/${lineId}/unpin`),
   createArchiveLine: (liveSessionId: number, payload: ArchiveLineCreatePayload) =>
-    api.post<LedgerMutationResponse>(`/memory/archive/${liveSessionId}/lines`, payload),
+    api.post<CommitmentMutationResponse>(`/memory/archive/${liveSessionId}/lines`, payload),
   markReviewed: (liveSessionId: number) =>
-    api.post<LedgerMutationResponse>(`/memory/settle/${liveSessionId}/reviewed`),
+    api.post<CommitmentMutationResponse>(`/memory/settle/${liveSessionId}/reviewed`),
   // 观众候选审核区：批准前对她不可见；批准观众定下的写成档案行，她说欠着的登记成承诺
   listCandidates: (status: CandidateStatus | 'all' = 'pending') =>
     api.get<CandidateListResponse>('/memory/candidates', { params: { status } }),
   approveCandidate: (candidateId: number, payload: CandidateApprovePayload = {}) =>
     api.post<CandidateItem>(`/memory/candidates/${candidateId}/approve`, payload),
   rejectCandidate: (candidateId: number) =>
-    api.post<LedgerMutationResponse>(`/memory/candidates/${candidateId}/reject`),
+    api.post<CommitmentMutationResponse>(`/memory/candidates/${candidateId}/reject`),
   revokeCandidate: (candidateId: number) =>
     api.post<CandidateItem>(`/memory/candidates/${candidateId}/revoke`),
   deleteCandidate: (candidateId: number) =>
-    api.delete<LedgerMutationResponse>(`/memory/candidates/${candidateId}`),
+    api.delete<CommitmentMutationResponse>(`/memory/candidates/${candidateId}`),
   getSettleState: () => api.get<SettleListResponse>('/memory/settle'),
   // 重新整理：重试次数清零并清掉上次失败原因，下一次调度会再挑到这一场
   resettle: (liveSessionId: number) =>
-    api.post<LedgerMutationResponse>(`/memory/settle/${liveSessionId}/resettle`),
+    api.post<CommitmentMutationResponse>(`/memory/settle/${liveSessionId}/resettle`),
 };
 
 // 游戏里的人（记忆页）
@@ -760,23 +760,23 @@ export const playersApi = {
   updateAliases: (playerId: number, payload: PlayerAliasesUpdatePayload) =>
     api.patch<PlayerAliasesResponse>(`/memory/players/${playerId}/aliases`, payload),
   linkViewer: (playerId: number, payload: PlayerLinkPayload) =>
-    api.post<LedgerMutationResponse>(`/memory/players/${playerId}/links`, payload),
+    api.post<CommitmentMutationResponse>(`/memory/players/${playerId}/links`, payload),
   unlinkViewer: (playerId: number, viewerId: number) =>
-    api.delete<LedgerMutationResponse>(`/memory/players/${playerId}/links/${viewerId}`),
+    api.delete<CommitmentMutationResponse>(`/memory/players/${playerId}/links/${viewerId}`),
   deletePlayer: (playerId: number) =>
-    api.delete<LedgerMutationResponse>(`/memory/players/${playerId}`),
+    api.delete<CommitmentMutationResponse>(`/memory/players/${playerId}`),
   // 玩家自述审核：批准前她看不到；批准后只进这位玩家的玩家线索，不进开播记忆摘要
   listCandidates: (status: CandidateStatus | 'all' = 'pending') =>
     api.get<PlayerCandidateListResponse>('/memory/players/candidates', { params: { status } }),
   approveCandidate: (candidateId: number, payload: { title?: string } = {}) =>
     api.post<PlayerCandidateItem>(`/memory/players/candidates/${candidateId}/approve`, payload),
   rejectCandidate: (candidateId: number) =>
-    api.post<LedgerMutationResponse>(`/memory/players/candidates/${candidateId}/reject`),
+    api.post<CommitmentMutationResponse>(`/memory/players/candidates/${candidateId}/reject`),
   // 批错了：撤销批准回到待审，或整条删掉
   revokeCandidate: (candidateId: number) =>
     api.post<PlayerCandidateItem>(`/memory/players/candidates/${candidateId}/revoke`),
   deleteCandidate: (candidateId: number) =>
-    api.delete<LedgerMutationResponse>(`/memory/players/candidates/${candidateId}`),
+    api.delete<CommitmentMutationResponse>(`/memory/players/candidates/${candidateId}`),
 };
 
 // 场次复盘（只读聚合 + 本场台词 + 数据包导出）

@@ -109,8 +109,8 @@ class WaitingMixin:
             "original_instructions": list(self._task_instructions),
             "todo": self._mc_state.todo_doc()["todos"],
             "notebook": self._mc_state.notebook,
-            "background_goals": [deepcopy(note) for note in self._goal_ledger.all_notes_sorted()],
-            "recently_finished_goals": self._goal_ledger.recent_finished(),
+            "background_goals": [deepcopy(note) for note in self._goal_records.all_notes_sorted()],
+            "recently_finished_goals": self._goal_records.recent_finished(),
             "reasoning_steps_used": self._task_steps,
         }
         named = self._creatures.named_view()
@@ -225,12 +225,12 @@ class WaitingMixin:
         closed_items = [dict(item) for item in (raw.get("closed_this_session") or []) if isinstance(item, Mapping)]
         if not open_items and not closed_items:
             return {}
-        ledger: Dict[str, Any] = {}
+        commitments: Dict[str, Any] = {}
         if open_items:
-            ledger["open"] = open_items
+            commitments["open"] = open_items
         if closed_items:
-            ledger["closed_this_session"] = closed_items
-        return ledger
+            commitments["closed_this_session"] = closed_items
+        return commitments
 
     async def _refresh_commitment_ledger(self) -> Dict[str, Any]:
         """主控活跃态经协调器拉取当前存档与在场/近期交互玩家的权威承诺表（短超时保护，异常降级）。"""
@@ -238,7 +238,7 @@ class WaitingMixin:
         if not (self._in_lead_mode and self._live_active) or self._lead_coordinator is None:
             self._commitment_ledger_cache.clear()
             return {}
-        fetcher = getattr(self._lead_coordinator, "fetch_commitment_ledger", None)
+        fetcher = getattr(self._lead_coordinator, "fetch_commitments", None)
         if not callable(fetcher):
             self._commitment_ledger_cache.clear()
             return {}
@@ -308,10 +308,10 @@ class WaitingMixin:
         if not self._in_lead_mode:
             return
         payload: Dict[str, Any] = {}
-        ledger_updated: Optional[Dict[str, Any]] = None
+        commitments_updated: Optional[Dict[str, Any]] = None
         if self._commitment_ledger_cache and self._commitment_ledger_cache != self._shown_commitment_ledger:
-            ledger_updated = deepcopy(self._commitment_ledger_cache)
-            payload["commitment_ledger"] = ledger_updated
+            commitments_updated = deepcopy(self._commitment_ledger_cache)
+            payload["commitment_ledger"] = commitments_updated
         places_updated: Optional[Dict[str, Any]] = None
         if self._known_places_cache and self._known_places_cache != self._shown_known_places:
             places_updated = deepcopy(self._known_places_cache)
@@ -325,10 +325,10 @@ class WaitingMixin:
                 STATE_KEY: True,
             }
         )
-        if ledger_updated is not None:
-            self._shown_commitment_ledger = deepcopy(ledger_updated)
+        if commitments_updated is not None:
+            self._shown_commitment_ledger = deepcopy(commitments_updated)
             if self._shown_context:
-                self._shown_context["commitment_ledger"] = deepcopy(ledger_updated)
+                self._shown_context["commitment_ledger"] = deepcopy(commitments_updated)
         if places_updated is not None:
             self._shown_known_places = deepcopy(places_updated)
             if self._shown_context:

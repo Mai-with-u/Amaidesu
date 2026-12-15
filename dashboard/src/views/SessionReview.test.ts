@@ -36,7 +36,7 @@ const api = vi.hoisted(() => ({
     listCues: vi.fn(),
     exportUrl: vi.fn((ids: number[]) => `/api/v1/review/export?ids=${ids.join(',')}`),
   },
-  ledgerApi: {
+  commitmentsApi: {
     listArchive: vi.fn(),
     deleteArchiveLine: vi.fn(),
   },
@@ -210,7 +210,7 @@ async function mountInKeepAlive(
 beforeEach(() => {
   vi.resetAllMocks();
   api.liveSessionsApi.rundownExecution.mockRejectedValue(new Error('no rundown'));
-  api.ledgerApi.listArchive.mockResolvedValue({ data: { items: [] } });
+  api.commitmentsApi.listArchive.mockResolvedValue({ data: { items: [] } });
   api.reviewApi.listSpeech.mockResolvedValue({ data: { items: [] } });
   api.reviewApi.listCues.mockResolvedValue({ data: { items: [] } });
   api.reviewApi.get.mockImplementation(async (ids?: number[]) => ({

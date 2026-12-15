@@ -198,7 +198,7 @@
  */
 import { computed, nextTick, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
-import { ledgerApi, liveSessionsApi, reviewApi } from '@/api';
+import { commitmentsApi, liveSessionsApi, reviewApi } from '@/api';
 import type {
   ArchiveLineItem,
   ReviewSessionBrief,
@@ -366,7 +366,7 @@ async function removeArchiveLine(line: ArchiveLineItem): Promise<void> {
   archiveBusyLineId.value = line.id;
   archiveActionError.value = '';
   try {
-    await ledgerApi.deleteArchiveLine(line.id);
+    await commitmentsApi.deleteArchiveLine(line.id);
     await loadArchive(archiveSessionId.value, { clearLines: false });
   } catch (error) {
     archiveActionError.value = getApiErrorMessage(error, '删除档案行失败');

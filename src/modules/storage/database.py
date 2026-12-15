@@ -339,7 +339,7 @@ class SQLiteDatabase:
     def _apply_schema_blocking(self) -> None:
         """同步执行 schema 应用；由 ``initialize()`` 在 executor 内调度。"""
         # 迁移记录校验在 DDL 之前：库停在可疑状态时不继续改库
-        self._validate_migration_ledger_blocking()
+        self._validate_migration_records_blocking()
 
         # 升版前先快照旧库（备份失败只告警，不阻塞迁移）
         pre_version = self._peek_pre_migration_version_blocking()
@@ -371,7 +371,7 @@ class SQLiteDatabase:
             else:
                 logger.debug(f"SQLiteDatabase schema 已是当前版本: {SCHEMA_VERSION}")
 
-    def _validate_migration_ledger_blocking(self) -> None:
+    def _validate_migration_records_blocking(self) -> None:
         """DDL 前校验迁移记录表：已记录版本的脚本指纹与当前文件比对，不一致即硬错。
 
         指纹为空的记录（v46 回填前的老记录）视为"指纹未知"放行，由本轮迁移的

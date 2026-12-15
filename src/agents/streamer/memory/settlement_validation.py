@@ -943,7 +943,7 @@ async def _check_claimed(
         line_of=lambda raw: _line_of(raw, material),
         game_of=lambda raw: _game_of(raw, material),
         saves=material.saves,
-        ledger_titles=[
+        commitment_titles=[
             *(row.what for row in material.open_commitments),
             *(what for _commitment_id, what in material.closed_titles),
             *(item.what for item in commitments),

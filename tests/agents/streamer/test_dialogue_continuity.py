@@ -34,7 +34,7 @@ from src.modules.prompts import get_prompt_manager, reset_prompt_manager
 from src.modules.tools.models import ToolExecutionResult, ToolInvocation, ToolSpec
 from src.modules.tools.provider import make_provider_from_specs
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import TaskLedger
+from src.modules.tools.tasks import TaskRecords
 from src.modules.utils.time_utils import now_ms
 from src.modules.types.game_save import GameSave
 from tests.agents.streamer.helpers import FakeRoundExecutor, make_streamer_agent
@@ -105,14 +105,14 @@ async def test_unopened_session_keeps_memory_turns_until_live_starts() -> None:
     assert await _history(agent) == [], "开播清场：调试注入的未落库轮不再进历史"
 
 
-async def test_live_start_keeps_delegations_the_ledger_still_runs() -> None:
+async def test_live_start_keeps_delegations_the_records_still_runs() -> None:
     """开播前调试派的、上一场没走下播留下的委派，记录上还在做（含等定夺）就留着连同补充要求；
     已结算、查不到的清掉。已聊话题照旧清空。"""
-    ledger = TaskLedger()
-    ledger.register(
+    records = TaskRecords()
+    records.register(
         task_id="d1", provider="minecraft", tool="delegate", initiator="streamer", executor="minecraft", source="agent"
     )
-    ledger.register(
+    records.register(
         task_id="d2",
         provider="text_adv",
         tool="delegate",
@@ -121,7 +121,7 @@ async def test_live_start_keeps_delegations_the_ledger_still_runs() -> None:
         status="waiting_for_decision",
         source="agent",
     )
-    agent = make_streamer_agent(task_ledger=ledger, round_executor=FakeRoundExecutor({"speech": "好"}))
+    agent = make_streamer_agent(task_records=records, round_executor=FakeRoundExecutor({"speech": "好"}))
     workbench = agent._planner.workbench
     workbench.delegations["minecraft"] = Delegation(agent="minecraft", instruction="把屋顶封上", task_id="d1", at_ms=1)
     workbench.delegations["text_adv"] = Delegation(agent="text_adv", instruction="去塔顶", task_id="d2", at_ms=1)
@@ -212,22 +212,22 @@ async def test_switching_save_forgets_only_that_games_work() -> None:
 
 
 @pytest.mark.parametrize(
-    ("ledger_status", "kept"),
+    ("records_status", "kept"),
     [("running", True), ("waiting_for_decision", True), ("succeeded", False)],
 )
-async def test_switching_save_keeps_only_the_task_the_game_is_still_on(ledger_status: str, kept: bool) -> None:
+async def test_switching_save_keeps_only_the_task_the_game_is_still_on(records_status: str, kept: bool) -> None:
     """换存档时先问委派记录：MC 的委派还在做（含等定夺）就连同补充要求留着——游戏 Agent 会自己看
     眼前再决定接着做还是上报；已结算（终态从委派记录移除）的清掉。"""
-    ledger = TaskLedger()
-    ledger.register(
+    records = TaskRecords()
+    records.register(
         task_id="d1", provider="minecraft", tool="delegate", initiator="streamer", executor="minecraft", source="agent"
     )
-    ledger.update("d1", ledger_status)
+    records.update("d1", records_status)
     registry = ToolRegistry()
     game = SavedGameProvider("minecraft", GameSave(id="a", name="老档"))
     registry.register_provider(game)
     agent = make_streamer_agent(
-        tool_registry=registry, task_ledger=ledger, round_executor=FakeRoundExecutor({"speech": "好"})
+        tool_registry=registry, task_records=records, round_executor=FakeRoundExecutor({"speech": "好"})
     )
     workbench = agent._planner.workbench
     agent._sync_current_saves()
@@ -703,5 +703,5 @@ def test_delegation_rendering_merges_machine_status_and_stall_age() -> None:
     delegations["minecraft"].reported_ms = now - 10_000
     assert "做完" in render(None)
 
-    # 未绑定状态查询（缺 task_ledger）：降级回只有交付语的渲染
+    # 未绑定状态查询（缺 task_records）：降级回只有交付语的渲染
     assert "做完" in render(None, bind=False)

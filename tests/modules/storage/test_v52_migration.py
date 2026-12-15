@@ -12,7 +12,7 @@ import pytest
 
 from src.modules.events.event_bus import EventBus
 from src.modules.storage.database import SQLiteDatabase
-from src.modules.storage.game_player_ledger import GamePlayerLedger
+from src.modules.storage.game_player_recorder import GamePlayerRecorder
 from src.modules.storage.migrations.v52_game_player_aliases import migrate as v52_migrate
 from src.modules.storage.models.game_players import (
     MAX_PLAYER_ALIAS_CHARS,
@@ -178,7 +178,7 @@ def test_normalize_and_format_player_display(
     assert format_player_display(display_name, raw_aliases) == expected_display
 
 
-async def test_set_aliases_validation_isolation_and_ledger_entry(tmp_path: Path) -> None:
+async def test_set_aliases_validation_isolation_and_recorder_entry(tmp_path: Path) -> None:
     """仓储与落库器更新别名：校验边界、不触碰 viewer_player_links、改名不丢别名。"""
     db = SQLiteDatabase(tmp_path / "aliases_repo.db")
     await db.initialize()
@@ -188,9 +188,9 @@ async def test_set_aliases_validation_isolation_and_ledger_entry(tmp_path: Path)
             game="minecraft", uuid="uuid-alpha", name="AlphaPlayer", live_session_id=session, at_ms=1_100
         )
         bus = EventBus()
-        ledger = GamePlayerLedger(bus, db.game_players)
+        recorder = GamePlayerRecorder(bus, db.game_players)
 
-        updated = await ledger.update_aliases(player_id=alpha.id, aliases=[" 小阿尔 ", "小贝替身", "AlphaPlayer"])
+        updated = await recorder.update_aliases(player_id=alpha.id, aliases=[" 小阿尔 ", "小贝替身", "AlphaPlayer"])
         assert updated.aliases == ["小阿尔", "小贝替身"]
         # 绝不触碰隐私隔离表 viewer_player_links
         assert await db.game_players.list_links() == []

@@ -471,7 +471,7 @@ class SpeechDispatcher:
 
         行为契约：
         - 非 dict 输入 → WARN 日志 + 直接返回（决策循环不受影响）
-        - TTS 未启用 → 仍发布 ``streamer.speech`` 业务事件（存储落库由 StorageLedger 订阅完成）
+        - TTS 未启用 → 仍发布 ``streamer.speech`` 业务事件（存储落库由 StorageRecorder 订阅完成）
           （TTS 启用与否与主播发言业务事实正交；下游消费者仅依赖业务事件）
         - speech 非空 → 生成 utterance_id + 发布业务事件 + 写入历史；TTS 启用时
           复用同一 utterance_id 入 TTS 队列（与 ``tts.utterance.*`` 共用关联键）

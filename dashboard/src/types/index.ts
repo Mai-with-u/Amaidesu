@@ -1779,7 +1779,7 @@ export interface CommitmentClosePayload {
 }
 
 /** 承诺记录写操作统一回执（标为了结 / 判误记 / 删除 / 删档案行 / 重新整理共用） */
-export interface LedgerMutationResponse {
+export interface CommitmentMutationResponse {
   success: boolean;
   detail: string;
 }

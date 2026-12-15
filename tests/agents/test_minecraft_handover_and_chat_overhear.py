@@ -11,7 +11,7 @@ from src.modules.agents.control import DelegationCore
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.game_chat import GameChatMention, GameChatPayload, GameSelfChattedPayload
-from src.modules.tools.tasks import TaskLedger
+from src.modules.tools.tasks import TaskRecords
 from tests.agents.minecraft_v1_fakes import FakeMaicraft, _wait_until, make_minecraft_agent
 
 
@@ -21,7 +21,7 @@ def _seed_in_flight_work(agent: Any, task_id: str) -> None:
     agent._task_finished = False
     agent._task_instructions.append("把 4k 存储元件装进 ME 驱动器")
     agent._mc_state.todos = [TodoItem(content="放漏斗指向驱动器", status="done")]
-    agent._goal_ledger.remember_finished(
+    agent._goal_records.remember_finished(
         GoalRun(
             goal_id=4050,
             ability="drop",
@@ -42,10 +42,10 @@ async def test_replace_release_preserves_handover_summary_while_settle_starts_cl
     agent, _llm, _bus = await make_minecraft_agent(FakeMaicraft(), bus=bus, live=True)
     try:
         await agent.pause()
-        ledger = TaskLedger()
+        records = TaskRecords()
         manager = MagicMock()
         manager.get_agent_by_name = MagicMock(return_value=agent)
-        core = DelegationCore(manager, ledger, event_bus=bus)
+        core = DelegationCore(manager, records, event_bus=bus)
 
         # 1. 经框架 DelegationCore 走 when_busy="replace" 换活（handover=True）→ 保留紧凑 [交接摘要]
         first = await core.accept(agent, "把 4k 存储元件装进 ME 驱动器", "planner-react")

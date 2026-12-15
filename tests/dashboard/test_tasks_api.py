@@ -7,12 +7,12 @@ import pytest
 from src.modules.events.event_history import EventHistoryService, EventRecord
 from src.modules.events.names import CoreEvents
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import TaskLedger, TaskTracker
+from src.modules.tools.tasks import TaskRecords, TaskTracker
 
 
 @pytest.fixture
-def ledger() -> TaskLedger:
-    return TaskLedger(event_bus=None)
+def records() -> TaskRecords:
+    return TaskRecords(event_bus=None)
 
 
 @pytest.fixture
@@ -21,8 +21,8 @@ def history() -> EventHistoryService:
 
 
 @pytest.fixture
-def client(mount, initialized_config, ledger: TaskLedger, history: EventHistoryService):
-    tracker = TaskTracker(ToolRegistry(), ledger)
+def client(mount, initialized_config, records: TaskRecords, history: EventHistoryService):
+    tracker = TaskTracker(ToolRegistry(), records)
     return mount(config_service=initialized_config, task_tracker=tracker, event_history=history)
 
 
@@ -30,15 +30,15 @@ def _task_changed(task_id: str, status: str, **extra) -> EventRecord:
     return EventRecord(
         type=CoreEvents.TASK_CHANGED,
         event_name=CoreEvents.TASK_CHANGED,
-        source="TaskLedger",
+        source="TaskRecords",
         data={"task_id": task_id, "status": status, "timestamp_ms": 1_760_000_000_000, **extra},
     )
 
 
-def test_running_tasks_come_from_ledger_with_derived_owner(client, ledger: TaskLedger) -> None:
+def test_running_tasks_come_from_records_with_derived_owner(client, records: TaskRecords) -> None:
     def register(task_id: str, tool: str, initiator: str, executor: str, status: str, source: str, snapshot: dict):
         provider = "framework" if source == "agent" else executor
-        ledger.register(
+        records.register(
             task_id=task_id, provider=provider, tool=tool, initiator=initiator, executor=executor,
             status=status, source=source, snapshot=snapshot,
         )  # fmt: skip
@@ -99,14 +99,14 @@ def test_tasks_503_without_tracker(mount, initialized_config) -> None:
 
 
 def test_goal_snapshot_falls_back_to_purpose_for_instruction(
-    client, ledger: TaskLedger, history: EventHistoryService
+    client, records: TaskRecords, history: EventHistoryService
 ) -> None:
     """游戏目标快照只有 purpose（Mod 契约键）：任务卡指令摘要回退显示 purpose。
 
     两处投影都验：进行中取委派记录，已完结取事件环末态 payload；
     委派快照 instruction 在场时优先，不受回退影响。
     """
-    ledger.register(
+    records.register(
         task_id="goal_run_1", provider="maicraft", tool="maicraft_execute",
         initiator="minecraft", executor="maicraft", status="running", source="provider",
         snapshot={"purpose": "烤三块海带"},  # 游戏目标快照无 instruction 键
@@ -143,10 +143,10 @@ def test_goal_snapshot_falls_back_to_purpose_for_instruction(
 
 
 def test_delegation_cards_prefer_own_words_and_distinguish_queued_and_initiator_closed(
-    client, ledger: TaskLedger, history: EventHistoryService
+    client, records: TaskRecords, history: EventHistoryService
 ) -> None:
     """委派卡片优先展示 own_words（不把附带来源对话整段搬上看板），待办区分未开工与搁下，主播结单进已完结区。"""
-    ledger.register(
+    records.register(
         task_id="deleg_q1",
         provider="framework",
         tool="framework_delegate",
@@ -156,7 +156,7 @@ def test_delegation_cards_prefer_own_words_and_distinguish_queued_and_initiator_
         source="agent",
         snapshot={"instruction": "[本次目标]\n开一块菜地\n\n[来源对话：…]", "own_words": "开一块菜地"},
     )
-    ledger.register(
+    records.register(
         task_id="deleg_q2",
         provider="framework",
         tool="framework_delegate",

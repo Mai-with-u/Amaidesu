@@ -39,7 +39,7 @@ from src.modules.session.manager import LiveSessionManager
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.models.chat import LiveChatMessage
 from src.modules.storage.repos import ChatRepo
-from src.modules.storage.storage_ledger import StorageLedger
+from src.modules.storage.storage_recorder import StorageRecorder
 from src.modules.tools import ToolRegistry
 from src.modules.types.session_kind import SessionKind
 from src.modules.utils.time_utils import now_ms
@@ -61,7 +61,7 @@ _TTS_ON = {"enabled": True, "max_queue": 3, "render_timeout_ms": 60_000, "wait_p
 # ---------------------------------------------------------------------------
 
 
-class _LedgerChatWrites:
+class _RecorderChatWrites:
     """记录器用的聊天仓储：写库原样交给真实仓储，另记下每句主播台词写进了哪一场。
 
     记录器在自己的订阅任务里写库，测试拿不到那个任务；包这一层只为知道"这句已经写完"，
@@ -87,7 +87,7 @@ class _LiveStack:
     store: SQLiteDatabase
     bus: EventBus
     manager: LiveSessionManager
-    writes: _LedgerChatWrites
+    writes: _RecorderChatWrites
     speeches: List[StreamerSpeechPayload] = field(default_factory=list)
     decided: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -99,9 +99,9 @@ async def live_stack(store: SQLiteDatabase) -> AsyncIterator[_LiveStack]:
     manager = LiveSessionManager(store.sessions, store.chat, bus, platform="bilibili", room_id="room")
     await manager.start()
     bus.add_interceptor(SessionStampInterceptor(manager))
-    writes = _LedgerChatWrites(store.chat)
-    ledger = StorageLedger(bus, writes, store.viewers, store.events, session_manager=manager)  # type: ignore[arg-type]
-    await ledger.start()
+    writes = _RecorderChatWrites(store.chat)
+    recorder = StorageRecorder(bus, writes, store.viewers, store.events, session_manager=manager)  # type: ignore[arg-type]
+    await recorder.start()
     stack = _LiveStack(store=store, bus=bus, manager=manager, writes=writes)
 
     async def _on_speech(event_name: str, payload: StreamerSpeechPayload, source: str) -> None:
@@ -115,7 +115,7 @@ async def live_stack(store: SQLiteDatabase) -> AsyncIterator[_LiveStack]:
     try:
         yield stack
     finally:
-        await ledger.stop()
+        await recorder.stop()
         await bus.cleanup()
 
 
@@ -646,9 +646,9 @@ async def test_signoff_schedules_no_settle_when_session_row_is_gone(
     """
     llm, planner = FakeLLMManager(), _farewell_planner()
     bus = EventBus()
-    writes = _LedgerChatWrites(store.chat)
-    ledger = StorageLedger(bus, writes, store.viewers, store.events)  # type: ignore[arg-type]
-    await ledger.start()
+    writes = _RecorderChatWrites(store.chat)
+    recorder = StorageRecorder(bus, writes, store.viewers, store.events)  # type: ignore[arg-type]
+    await recorder.start()
     speeches: List[StreamerSpeechPayload] = []
 
     async def _on_speech(event_name: str, payload: StreamerSpeechPayload, source: str) -> None:
@@ -673,7 +673,7 @@ async def test_signoff_schedules_no_settle_when_session_row_is_gone(
         await wait_until(lambda: len(speeches) == 1, what="道别句的发言事件送达")
     finally:
         await agent.stop()
-        await ledger.stop()
+        await recorder.stop()
 
     planner.plan.assert_awaited_once()
     assert llm.calls == [], "场次行已删或将删：不排收播整理，不给这一场写回顾"

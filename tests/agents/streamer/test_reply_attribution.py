@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.agents.streamer.game_ledger import GameLedger, keep_recent_notes, sole_speaker_name
+from src.agents.streamer.game_timeline import GameTimeline, keep_recent_notes, sole_speaker_name
 from src.agents.streamer.plan import DecisionPlan
 from src.agents.streamer.planner import Planner, PlannerConfig, PlannerEnv
 from src.agents.streamer.replyer import Replyer
@@ -38,17 +38,17 @@ def _ts(hour: int, minute: int) -> int:
 # 时间线：玩家找她的条目
 
 
-def test_ledger_lists_player_chat_and_actions_with_names() -> None:
+def test_timeline_lists_player_chat_and_actions_with_names() -> None:
     """玩家的游戏公屏话与冲她做的动作列进本批的玩家条目；动作只留事实，不带后面怎么接的口径；系统消息不列。"""
-    ledger = GameLedger()
-    ledger.record_encounter(
+    timeline = GameTimeline()
+    timeline.record_encounter(
         "minecraft", "player_body_language", _GIFT, True, _ts(23, 19), player="uuid-甲", who="玩家甲"
     )
-    ledger.record_chat("minecraft", "系统消息：玩家甲被杀死了", _ts(23, 20))
-    ledger.record_chat("minecraft", "玩家 玩家甲：我勒个", _ts(23, 21), speaker="uuid-甲", who="玩家甲")
-    ledger.record_encounter("minecraft", "attacked", "被僵尸打了一下", True, _ts(23, 22))
+    timeline.record_chat("minecraft", "系统消息：玩家甲被杀死了", _ts(23, 20))
+    timeline.record_chat("minecraft", "玩家 玩家甲：我勒个", _ts(23, 21), speaker="uuid-甲", who="玩家甲")
+    timeline.record_encounter("minecraft", "attacked", "被僵尸打了一下", True, _ts(23, 22))
 
-    notes = ledger.drain().player_notes
+    notes = timeline.drain().player_notes
 
     assert [note.line for note in notes] == [
         "[23:19 minecraft 动作] 玩家 玩家甲 朝我扔了 1 个铁锭，落在我脚边，朝我扔了 1 个铁锭，落在我脚边",
@@ -61,21 +61,21 @@ def test_ledger_lists_player_chat_and_actions_with_names() -> None:
 
 def test_player_note_without_a_verified_uuid_carries_no_identity() -> None:
     """认不出是谁的玩家（UUID 写 "?"）：条目照列，但不带身份，落库不记成在回应谁。"""
-    ledger = GameLedger()
-    ledger.record_chat("minecraft", "玩家 玩家丙：hi", _ts(20, 1), speaker="?", who="玩家丙")
+    timeline = GameTimeline()
+    timeline.record_chat("minecraft", "玩家 玩家丙：hi", _ts(20, 1), speaker="?", who="玩家丙")
 
-    (note,) = ledger.drain().player_notes
+    (note,) = timeline.drain().player_notes
 
     assert (note.who, note.game, note.uuid) == ("玩家丙", "", "")
 
 
 def test_repeated_player_chat_folds_into_one_note_with_count() -> None:
     """同一句连发折叠成一条时，玩家条目也带计数，不占好几个位置。"""
-    ledger = GameLedger()
+    timeline = GameTimeline()
     for _ in range(3):
-        ledger.record_chat("minecraft", "玩家 玩家乙：在吗", _ts(20, 1), speaker="uuid-乙", who="玩家乙")
+        timeline.record_chat("minecraft", "玩家 玩家乙：在吗", _ts(20, 1), speaker="uuid-乙", who="玩家乙")
 
-    (note,) = ledger.drain().player_notes
+    (note,) = timeline.drain().player_notes
     assert note.line == "[20:01 minecraft 游戏公屏] 玩家 玩家乙：在吗（另 2 次相同）"
 
 
@@ -379,8 +379,8 @@ async def test_s58_wolege_request_names_the_player_and_the_reply_target(prompts:
     回应对象写明是玩家甲；刚点过名的女仆既不是说话人，也不是回应对象。
     """
     now = now_ms()
-    ledger = GameLedger()
-    ledger.record_encounter(
+    timeline = GameTimeline()
+    timeline.record_encounter(
         "minecraft",
         "player_body_language",
         "玩家 玩家甲 看着我空出手，朝我扔了 8 个卷心菜，落在我脚边，朝我扔了 17 个卷心菜种子，落在我脚边。" + _HINT,
@@ -389,7 +389,7 @@ async def test_s58_wolege_request_names_the_player_and_the_reply_target(prompts:
         player="uuid-甲",
         who="玩家甲",
     )
-    ledger.record_encounter(
+    timeline.record_encounter(
         "minecraft",
         "player_body_language",
         f"玩家 玩家甲 看着我原地跳了 2 下。{_HINT}",
@@ -398,8 +398,8 @@ async def test_s58_wolege_request_names_the_player_and_the_reply_target(prompts:
         player="uuid-甲",
         who="玩家甲",
     )
-    ledger.record_chat("minecraft", "玩家 玩家甲：我勒个", now - 20_000, speaker="uuid-甲", who="玩家甲")
-    batch = ledger.drain()
+    timeline.record_chat("minecraft", "玩家 玩家甲：我勒个", now - 20_000, speaker="uuid-甲", who="玩家甲")
+    batch = timeline.drain()
 
     # Planner 当晚没填 target（面向全体）：本回合只有玩家甲在游戏公屏开口，回应对象就是他
     capture = _NoteCapture()

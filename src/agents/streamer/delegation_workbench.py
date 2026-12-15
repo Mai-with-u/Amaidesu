@@ -163,7 +163,7 @@ class DelegationWorkbench:
 
     def boards(self) -> Dict[str, Board]:
         """现读委派看板并同步手头在做视图（规划器与即时反应共用同一事实源）。"""
-        return self.sync_from_ledger()
+        return self.sync_from_delegation_records()
 
     def handles(self, name: str) -> bool:
         """该工具名是否由工作台拦截受理（Planner 据此分派）。"""
@@ -262,7 +262,7 @@ class DelegationWorkbench:
             reported_ms=now_ms(),
         )
 
-    def sync_from_ledger(self) -> Dict[str, Board]:
+    def sync_from_delegation_records(self) -> Dict[str, Board]:
         """从委派记录现读各执行者的看板，将手头在做视图对齐到记录的唯一事实源。
 
         - 记录上有在做（自动送达、提拔待办、回滚或运营直派）：立即更新 ``_delegations[agent]``，
@@ -298,7 +298,7 @@ class DelegationWorkbench:
 
     def current_goals(self) -> List[GoalLine]:
         """手上的事（即时反应的事实快照用）：先与委派看板对齐，再输出当前在做或刚由游戏上报的目标。"""
-        self.sync_from_ledger()
+        self.sync_from_delegation_records()
         return goal_lines(self._delegations, self._delegation_status_provider)
 
     def _in_flight(self, delegation: Delegation) -> bool:
@@ -404,7 +404,7 @@ class DelegationWorkbench:
         "在等"有委派记录时以记录状态为准，没装记录时看身体有没有上报卡住；求助时刻取上报时刻，
         没有上报记录时取记录最近一次变动。``agent`` 为空串时看手上任意一件委派。
         """
-        self.sync_from_ledger()
+        self.sync_from_delegation_records()
         delegations = list(self._delegations.values()) if not agent else []
         if agent in self._delegations:
             delegations = [self._delegations[agent]]
@@ -485,10 +485,10 @@ class DelegationWorkbench:
         agent = str(data.get("executor") or args.get("agent") or "")
         settled_id = str(data.get("task_id") or "")
         outcome = str(data.get("outcome") or "")
-        boards = self.sync_from_ledger()
+        boards = self.sync_from_delegation_records()
         board = boards.get(agent)
         if board is not None and board.in_hand is not None:
-            # 待办里下一件已自动接手成为在做，sync_from_ledger 已更新 _delegations[agent]
+            # 待办里下一件已自动接手成为在做，sync_from_delegation_records 已更新 _delegations[agent]
             return
         current = self._delegations.get(agent)
         if current is None or (settled_id and current.task_id and current.task_id != settled_id):

@@ -135,9 +135,9 @@ class StreamerMemoryMixin:
         非游戏工具清单不会混进游戏承诺线索。
         """
         playing: set[str] = set()
-        if self._task_ledger is not None:
-            for task_id in self._task_ledger.active_task_ids():
-                record = self._task_ledger.get(task_id)
+        if self._task_records is not None:
+            for task_id in self._task_records.active_task_ids():
+                record = self._task_records.get(task_id)
                 if record is None or record.status not in IN_PROGRESS_TASK_STATES:
                     continue
                 executor = str(record.executor or "").strip()
@@ -238,16 +238,16 @@ class StreamerMemoryMixin:
         except Exception as emit_exc:  # noqa: BLE001 - 告警是旁路，不阻断决策
             self._logger.warning(f"发布社交事实读取告警失败（已忽略）: {emit_exc}")
 
-    async def _restore_interrupted_delegations_to_ledger(self, live_session_id: int) -> None:
+    async def _restore_interrupted_delegations_to_task_records(self, live_session_id: int) -> None:
         """续播恢复：上一进程在途的委派重登记进任务记录表（轻量半补）。
 
         与 ``_restore_interrupted_delegations``（续播认领，记回手头的事）分工：
         认领管规划器的"她手头有事"，本方法管任务记录表（看板与只读观察者展示的委派账）。
         记录表只在内存里，进程重启后整本清空；库里的委派账在启动期把上一进程
-        没等到终态的受理统一记成"被打断"（StorageLedger 启动收尾），这些被打断
+        没等到终态的受理统一记成"被打断"（StorageRecorder 启动收尾），这些被打断
         的行就是要恢复的集合。重登记标注来源，不伪造终态。失败只记日志，不挡续播。
         """
-        if self._task_ledger is None or self._event_repo is None:
+        if self._task_records is None or self._event_repo is None:
             return
         try:
             records = await self._event_repo.list_session_delegations(live_session_id=int(live_session_id))
@@ -258,8 +258,8 @@ class StreamerMemoryMixin:
         restored_queued = 0
         next_backlog_no: Dict[str, int] = {}
         next_seq = 0
-        for task_id in self._task_ledger.active_task_ids():
-            existing_rec = self._task_ledger.get(task_id)
+        for task_id in self._task_records.active_task_ids():
+            existing_rec = self._task_records.get(task_id)
             if existing_rec is not None:
                 seq_val = int(existing_rec.snapshot.get(BACKLOG_SEQ_KEY) or 0)
                 if seq_val > next_seq:
@@ -271,7 +271,7 @@ class StreamerMemoryMixin:
             if record_posture is DelegationPosture.QUEUED and record.started_ms >= self._startup_ms:
                 continue
             executor = record.game
-            board = read_board(self._task_ledger, executor)
+            board = read_board(self._task_records, executor)
             # 原本在待办排队（或同执行者名下已有在做单时排在后面的存量记录）保留 queued 排队次序，绝不提前按 accepted 激活
             queued_before_restart = was_queued(record) or board.in_hand is not None
             own = own_words_of(record.instruction)
@@ -283,7 +283,7 @@ class StreamerMemoryMixin:
                 no = cur_max + 1
                 next_backlog_no[executor] = no
                 next_seq += 1
-                self._task_ledger.register(
+                self._task_records.register(
                     task_id=record.task_id,
                     provider="framework",
                     tool="framework_delegate",
@@ -306,7 +306,7 @@ class StreamerMemoryMixin:
                 )
                 restored_queued += 1
             else:
-                self._task_ledger.register(
+                self._task_records.register(
                     task_id=record.task_id,
                     provider="framework",
                     tool="framework_delegate",
@@ -364,8 +364,8 @@ class StreamerMemoryMixin:
                 self._last_death_ms = 0
                 self._last_body_danger_ms = 0
                 self._last_body_danger_reason = ""
-                if self._task_ledger is not None:
-                    self._task_ledger.clear_provider_outcomes(initiator=game)
+                if self._task_records is not None:
+                    self._task_records.clear_provider_outcomes(initiator=game)
                 self._logger.info(f"{game} 从存档「{before.label}」换到「{save.label}」：清掉手头这个游戏的事")
             self._known_saves[game] = save
         self._current_saves = dict(saves)
@@ -415,7 +415,7 @@ class StreamerMemoryMixin:
 
     async def _bootstrap_recaps(self) -> None:
         """启动善后：补完上次退出时没整理完的场次，再拼好记忆摘要。"""
-        await self._settle_ledger()
+        await self._settle_sessions()
         self._sync_current_saves()
         await self._refresh_memory_brief(announce=True)
 
@@ -431,7 +431,7 @@ class StreamerMemoryMixin:
         if self._settler is None:
             return
         spawn_background_task(
-            self._settle_ledger(),
+            self._settle_sessions(),
             logger=self._logger,
             tasks=self._memory_tasks,
             label="StreamerAgent.settle_catchup",
@@ -886,7 +886,7 @@ class StreamerMemoryMixin:
 
     def _game_tasks(self) -> Dict[str, str]:
         """各游戏手上还在做的委派（她交代的原话）：游戏情境查询用，换了委派就是情境变了。"""
-        self._planner.workbench.sync_from_ledger()
+        self._planner.workbench.sync_from_delegation_records()
         return {
             agent: delegation.instruction
             for agent, delegation in self._planner.workbench.delegations.items()
@@ -903,7 +903,7 @@ class StreamerMemoryMixin:
             self._logger.warning(f"读各游戏眼下的情境失败（这一批不判地点到达）: {exc}", exc=exc)
             return {}
 
-    async def _settle_ledger(self) -> None:
+    async def _settle_sessions(self) -> None:
         """整理待整理的场次，把承诺与场次档案写进记忆表；没启用时直接返回。
 
         调度器自己挑场次、自己记录（失败原因进整理报告），这里只兜住意外异常：

@@ -282,7 +282,7 @@ async def test_set_kind_same_value_does_nothing(store: SQLiteDatabase) -> None:
     await sessions.mark_settle_done(live_session_id=pk, settled_at_ms=6_000, settle_report='{"failure_reason":null}')
     await store.archive.insert_line(live_session_id=pk, text="档案行", quote="档案行", evidence_chat_id=1)
 
-    result = await sessions.set_live_session_kind_with_ledger(live_session_id=pk, kind="live", updated_at_ms=9_000)
+    result = await sessions.set_live_session_kind_with_memory_sync(live_session_id=pk, kind="live", updated_at_ms=9_000)
     assert result["unchanged"] == 1 and result["changed"] == 0
 
     # 零联动：整理进度原样保留（未清空）、档案行未删、updated_at_ms 未动

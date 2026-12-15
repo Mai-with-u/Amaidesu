@@ -177,7 +177,7 @@ async def test_switching_a_session_to_rehearsal_drops_its_speech_and_event_index
         await store.memory_index.write_full_text(source=source, items=[(doc, _tokens(doc.document)) for doc in docs])
         await store.memory_index.write_vectors(source=source, model_key="m", items=[(doc, [1.0]) for doc in docs])
 
-    await store.sessions.set_live_session_kind_with_ledger(
+    await store.sessions.set_live_session_kind_with_memory_sync(
         live_session_id=switched, kind="rehearsal", updated_at_ms=NOW_MS
     )
 
@@ -195,7 +195,9 @@ async def test_switching_a_session_to_rehearsal_drops_its_speech_and_event_index
         assert [row[0] for row in vector_sessions] == [other]
 
     # 改回正式场：那一场的行重新变成该收的，由索引任务补回来
-    await store.sessions.set_live_session_kind_with_ledger(live_session_id=switched, kind="live", updated_at_ms=NOW_MS)
+    await store.sessions.set_live_session_kind_with_memory_sync(
+        live_session_id=switched, kind="live", updated_at_ms=NOW_MS
+    )
     pending = await store.memory_index.pending_full_text(source="speech", now_ms=NOW_MS, limit=50)
     assert [doc.document for doc in pending] == [f"第 {switched} 场的台词"]
 
@@ -308,7 +310,9 @@ async def test_stored_vector_matrix_caches_normalized_matrix_and_invalidates_on_
     assert store.memory_index.vector_cache_loads == 2
 
     # 场次改彩排走 delete_session_index_rows 清索引：精准失效，不再返回该场向量
-    await store.sessions.set_live_session_kind_with_ledger(live_session_id=s1, kind="rehearsal", updated_at_ms=NOW_MS)
+    await store.sessions.set_live_session_kind_with_memory_sync(
+        live_session_id=s1, kind="rehearsal", updated_at_ms=NOW_MS
+    )
     after_rehearsal = await store.memory_index.stored_vector_matrix(source="speech", model_key="m")
     assert after_rehearsal.source_ids == (c2, c3)
     assert store.memory_index.vector_cache_loads == 3

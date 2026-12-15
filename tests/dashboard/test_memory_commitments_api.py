@@ -358,7 +358,9 @@ async def test_candidates_list_masks_known_names_and_approve_or_reject(client, s
     assert sorted(item["status"] for item in after["items"]) == ["approved", "rejected"]
 
 
-async def test_claimed_missing_candidates_come_with_the_nearest_ledger_entries(client, store: SQLiteDatabase) -> None:
+async def test_claimed_missing_candidates_come_with_the_nearest_commitment_entries(
+    client, store: SQLiteDatabase
+) -> None:
     """她说欠着的候选旁附记录里最接近的几条（未了结、已了结；判误记的不算），一条不沾就是空列表。"""
     session_id = await _ended_session(store)
     await _settled(store, session_id, [])

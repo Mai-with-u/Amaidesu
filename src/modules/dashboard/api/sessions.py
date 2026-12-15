@@ -528,14 +528,14 @@ async def summarize_sessions(
         started_before_ms=started_before_ms,
         state=_parse_state_filter(state),
     )
-    ledger = await _read_model(server, manager).summarize(
+    summary = await _read_model(server, manager).summarize(
         query, now_ms=now_ms if now_ms is not None else server_now_ms()
     )
-    stats = ledger.stats
+    stats = summary.stats
     return SessionSummaryResponse(
         total=stats.total,
         total_duration_ms=stats.total_duration_ms,
-        average_duration_ms=ledger.average_duration_ms,
+        average_duration_ms=summary.average_duration_ms,
         longest_duration_ms=stats.longest_duration_ms,
         message_total=stats.message_total,
         kind_counts=stats.kind_counts,

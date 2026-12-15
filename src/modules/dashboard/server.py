@@ -175,7 +175,7 @@ class DashboardServer:
         self.event_bus = event_bus
         self.collector_manager = collector_manager
         self.agent_manager = agent_manager
-        # 任务跟踪器：任务卡快照（GET /api/v1/tasks）读 ledger，运营委派经
+        # 任务跟踪器：任务卡快照（GET /api/v1/tasks）读任务记录表，运营委派经
         # AgentControl 登记任务；未注入（极简启动/测试）时相关端点返回 503。
         self.task_tracker = task_tracker
         # 动态主从协调器：/api/v1/agents/lead 读写端点的数据源；未注入时返回 503。
@@ -186,7 +186,7 @@ class DashboardServer:
         self.agent_control: Optional[AgentControl] = (
             AgentControl(
                 agent_manager,
-                task_tracker.ledger if task_tracker is not None else None,
+                task_tracker.task_records if task_tracker is not None else None,
                 event_bus=event_bus,
                 delegation_core=delegation_core,
                 lead_coordinator=lead_coordinator,

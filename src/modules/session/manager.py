@@ -5,7 +5,7 @@
 
 - 行级写入经 ``SessionRepo`` 的 live_sessions 领域方法（主键 AUTOINCREMENT）；
 - 生命周期广播 ``live.started`` / ``live.ended`` 事件；
-- 对下游（StorageLedger / 场次盖章拦截器 / 模拟器 / Dashboard API）暴露
+- 对下游（StorageRecorder / 场次盖章拦截器 / 模拟器 / Dashboard API）暴露
   ``resolve_pk()``——显式场次进行中返回其主键，否则返回 ``None``；归属解析
   另有 ``resolve_attribution_pk()``（场后发言归到最近一场已结束的场次）。
 
@@ -14,7 +14,7 @@
 把"开场次"从进程启动的副作用变为**显式业务动作**：
 
 - 进程启动**不**自动开新场次；
-- 无显式场次期间 ``resolve_pk()`` 返回 ``None``——下游 StorageLedger 等落库
+- 无显式场次期间 ``resolve_pk()`` 返回 ``None``——下游 StorageRecorder 等落库
   路径据此跳过；事件总线分发、WebUI 显示、Agent 决策链路照常工作（消息仅
   在内存流转，不写入 live_chat / gifts / super_chats）；
 - 显式场次由手动开关或模拟器开启；结束时若无任何明细行则整行丢弃
@@ -582,7 +582,7 @@ class LiveSessionManager:
         if live_session_id == self._active_pk:
             logger.info(f"场次 {live_session_id} 进行中，不更正类型")
             return "blocked"
-        result = await self._sessions.set_live_session_kind_with_ledger(
+        result = await self._sessions.set_live_session_kind_with_memory_sync(
             live_session_id=live_session_id, kind=kind, updated_at_ms=self._clock()
         )
         if result["unchanged"]:
@@ -590,9 +590,9 @@ class LiveSessionManager:
         if not result["changed"]:
             return "blocked"
         logger.info(f"场次类型已更正: id={live_session_id} kind={kind}")
-        if kind == SESSION_KIND_REHEARSAL and (result["ledger_removed"] or result["reopened"]):
+        if kind == SESSION_KIND_REHEARSAL and (result["memory_removed"] or result["reopened"]):
             logger.info(
-                f"场次 {live_session_id} 改为彩排，已清掉记忆表痕迹 {result['ledger_removed']} 条、"
+                f"场次 {live_session_id} 改为彩排，已清掉记忆表痕迹 {result['memory_removed']} 条、"
                 f"放回未了结 {result['reopened']} 条"
             )
         if result["requeued"]:
@@ -604,7 +604,7 @@ class LiveSessionManager:
     async def resolve_pk(self) -> Optional[int]:
         """解析"当前场次"主键：显式场次进行中返回其主键，否则返回 ``None``。
 
-        下游（StorageLedger 写明细 / 场次盖章拦截器 / 模拟器世界窗口）统一
+        下游（StorageRecorder 写明细 / 场次盖章拦截器 / 模拟器世界窗口）统一
         经此归属，不再各自维护场次语义。返回 ``None`` 时表示无进行中场次
         ——落库路径据此跳过，事件分发链路照常运行。
         """

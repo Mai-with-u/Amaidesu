@@ -11,10 +11,10 @@
 设计决策：
 - **不经过 Input Pipeline**：模拟器自带节奏控制（``CadenceGenerator``）和人设管理，
   Input Pipeline 的限流/去重对模拟器冗余且有损，故直接 ``emit`` 到 EventBus。
-- **世界状态唯一事实源**：观众上下文不内存自存——弹幕经 StorageLedger 落
+- **世界状态唯一事实源**：观众上下文不内存自存——弹幕经 StorageRecorder 落
   ``live_chat``，主播发言经 ``streamer.speech`` 落同一张表，生成前按 persona
   窗口大小读取最近公共流（含真实+模拟混合场）。重启不丢上下文。
-- **回放消息刷新时间戳**：StorageLedger 按 ``payload.timestamp_ms`` 落库，
+- **回放消息刷新时间戳**：StorageRecorder 按 ``payload.timestamp_ms`` 落库，
   回放 emit 时把录制时的时间戳刷成当前时间，保证回放内容进入"最近窗口"
   查询语义；原始时刻保留在录制文件与日志中。
 - **采集器形态注入，正式场是唯一禁区**：模拟器像采集器一样向事件流

@@ -242,7 +242,7 @@ async def test_settle_resets_panel_to_step_label_after_each_call(
     assert all(payload.output_chars == 0 and payload.output_tail == "" for payload in reset_payloads)
 
 
-class _CleanupSignalLedger:
+class _CleanupSignalRecorder:
     """下播记录器观察替身：在 finish_stream_end 被调用时置位事件，用于确认外层整理等待已超时放行清理。"""
 
     def __init__(self) -> None:
@@ -298,7 +298,7 @@ async def test_settle_timeout_wakes_memory_indexer_when_shielded_task_commits(
         gate=gate,
     )
     bus = EventBus()
-    ledger_probe = _CleanupSignalLedger()
+    recorder_probe = _CleanupSignalRecorder()
     index_probe = _ArchiveIndexSignalRepo(store.memory_index)
     agent = make_streamer_agent(
         {"background": {"enabled": False}, "mouth": {"enabled": False}},
@@ -311,7 +311,7 @@ async def test_settle_timeout_wakes_memory_indexer_when_shielded_task_commits(
         commitments_repo=store.commitments,
         archive_repo=store.archive,
         memory_index_repo=index_probe,
-        stream_ledger=ledger_probe,
+        stream_recorder=recorder_probe,
         settle_wait_ms=0,
     )
     await agent.start()
@@ -326,7 +326,7 @@ async def test_settle_timeout_wakes_memory_indexer_when_shielded_task_commits(
             ),
             "test",
         )
-        await asyncio.wait_for(ledger_probe.cleaned.wait(), timeout=5.0)
+        await asyncio.wait_for(recorder_probe.cleaned.wait(), timeout=5.0)
         await asyncio.wait_for(llm.gate_reached.wait(), timeout=5.0)
         assert index_probe.archive_indexed.is_set() is False
 

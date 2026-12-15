@@ -12,7 +12,7 @@ from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.tasks import TaskChangedPayload
 from src.modules.tools import ToolInvocation, ToolProvider, ToolRegistry
 from src.modules.tools.models import ToolExecutionResult, ToolSpec
-from src.modules.tools.tasks import TaskLedger
+from src.modules.tools.tasks import TaskRecords
 
 
 class _SampleAgent(BaseAgent):
@@ -245,7 +245,7 @@ async def test_delegate_to_unknown_agent_fails_without_raising(sample_agent: _Sa
     mgr.register(sample_agent)
     mgr.register(_ReceivingAgent())  # 让 delegate 工具进入工具清单（名册非空）
     reg = ToolRegistry()
-    reg.register_provider(build_agent_control_provider(mgr, task_ledger=TaskLedger()))
+    reg.register_provider(build_agent_control_provider(mgr, task_records=TaskRecords()))
 
     res = await reg.invoke(
         ToolInvocation(tool_name="framework_delegate", arguments={"agent": "absent", "instruction": "干活"})
@@ -268,7 +268,7 @@ async def test_task_changed_wakes_only_the_initiator_and_stop_unsubscribes() -> 
 
     async def fire(initiator: str, task_id: str) -> None:
         payload = TaskChangedPayload(task_id=task_id, status="running", initiator=initiator, executor="minecraft")
-        await bus.emit(CoreEvents.TASK_CHANGED, payload, source="TaskLedger")
+        await bus.emit(CoreEvents.TASK_CHANGED, payload, source="TaskRecords")
 
     try:
         await fire("sample_agent", "t-mine")

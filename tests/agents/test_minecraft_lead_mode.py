@@ -53,7 +53,7 @@ from src.modules.llm.payload import Response
 from src.modules.mcp.config import McpServerConfig
 from src.modules.tools.models import ToolInvocation, ToolSpec
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import TaskLedger
+from src.modules.tools.tasks import TaskRecords
 
 from .minecraft_v1_fakes import (
     FakeMaicraft,
@@ -114,14 +114,14 @@ def _make_lead_env(
     """同步构造测试环境句柄（由协程内启动 agent 与 manager）。"""
     bus = EventBus(enable_stats=False)
     registry = ToolRegistry(event_bus=bus)
-    ledger = TaskLedger(event_bus=bus, clock=fake_clock.now_ms)
+    records = TaskRecords(event_bus=bus, clock=fake_clock.now_ms)
     manager = AgentManager()
     manager.register(_StreamerStub())
     coordinator = LeadCoordinator(manager, event_bus=bus, clock=fake_clock.now_ms)
     return {
         "bus": bus,
         "registry": registry,
-        "ledger": ledger,
+        "records": records,
         "manager": manager,
         "coordinator": coordinator,
         "server": server,
@@ -168,7 +168,7 @@ async def _start_lead_env(
     env["manager"].register(agent)
     control_provider = build_agent_control_provider(
         env["manager"],
-        env["ledger"],
+        env["records"],
         event_bus=env["bus"],
         clock=clock.now_ms,
         lead_coordinator=env["coordinator"],
@@ -887,7 +887,7 @@ async def test_receive_suggestion_is_non_destructive_and_preserves_running_goal(
         # 在跑目标完好无损，绝不被强杀
         assert server.goals[goal_id]["state"] == "running"
         assert goal_id in agent.tracked_goal_ids
-        assert len(env["ledger"]) == 0
+        assert len(env["records"]) == 0
 
         latest_text = _texts(llm.seen[-1])
         assert "[直播间建议]" in latest_text

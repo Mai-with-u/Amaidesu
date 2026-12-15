@@ -10,7 +10,7 @@ import asyncio
 import base64
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from src.agents.minecraft.goal_ledger import (
+from src.agents.minecraft.goal_records import (
     use_air_misuse_hint,
 )
 from src.agents.minecraft.wait_progress import self_coords
@@ -590,7 +590,7 @@ class ToolAbsorbMixin:
             for item in data.get("goals") or []:
                 listed = goal_run_of(item) if isinstance(item, dict) else None
                 if listed is not None and not listed.finished and self._goals.tracking(listed.goal_id):
-                    self._goal_ledger.note(listed)
+                    self._goal_records.note(listed)
             return
         run = goal_run_of(data)
         if run is None:
@@ -618,8 +618,8 @@ class ToolAbsorbMixin:
                         self._queue_place_mark(change)
                 # 当场完成的目标（记地点、只读分析、瞬发失败）没有后台过程，结果已经在回复里；
                 # 记录仍要写：先登记再写终态，直接写会因条目不存在而落空（终态变化广播不出来）。
-                self._goal_ledger.remember_finished(run)
-                self._goal_ledger.register_and_settle(run)
+                self._goal_records.remember_finished(run)
+                self._goal_records.register_and_settle(run)
                 self._solo_pacing.note_goal_finished(run.goal_id, run.ability, run.purpose, run.result_status)
                 self._mining_facts.absorb_goal_result(self._mining_world_key(), run.result)
                 misuse_hint = use_air_misuse_hint(run)
@@ -655,9 +655,9 @@ class ToolAbsorbMixin:
             ):
                 self._mark_known_places_dirty()
             self._goals.untrack(run.goal_id)
-            self._goal_ledger.forget(run.goal_id)
-            self._goal_ledger.remember_finished(run)
-            self._goal_ledger.update_task_ledger(run)
+            self._goal_records.forget(run.goal_id)
+            self._goal_records.remember_finished(run)
+            self._goal_records.update_task_records(run)
             self._solo_pacing.note_goal_finished(
                 run.goal_id,
                 run.ability,
@@ -683,8 +683,8 @@ class ToolAbsorbMixin:
             self._track_goal(run)
             return
         if self._goals.tracking(run.goal_id):
-            self._goal_ledger.note(run)
-            self._goal_ledger.update_task_ledger(run)
+            self._goal_records.note(run)
+            self._goal_records.update_task_records(run)
 
     def _call_is_read_only(self, name: str, arguments: Dict[str, Any]) -> bool:
         """这次调用只读取信息、不推进任务（纯读轮判定用）。
@@ -713,7 +713,7 @@ class ToolAbsorbMixin:
         if arguments.get("path"):
             return False
         tracked = self._goals.tracked_ids()
-        if not tracked or self._goal_ledger.actionable_goal_ids():
+        if not tracked or self._goal_records.actionable_goal_ids():
             return False
         goal_id = arguments.get("goal_id")
         return arguments.get("operation") == "list" or goal_id in tracked

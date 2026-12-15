@@ -16,7 +16,7 @@ from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.models.game_creatures import GameCreatureRecord
 from src.modules.tools.models import ToolInvocation
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import TaskLedger
+from src.modules.tools.tasks import TaskRecords
 from src.modules.types.game_save import GameSave
 from tests.agents.streamer.helpers import ActiveSessionStub, make_streamer_agent
 from tests.config.helpers import wait_until
@@ -91,10 +91,10 @@ async def test_memories_follow_the_save_through_a_round_trip(tmp_path: Path) -> 
         server.scene_view = scene_with_maid()
         registry = ToolRegistry()
         mc, _, _ = await make_minecraft_agent(server, registry=registry, creature_repo=db.game_creatures)
-        ledger = TaskLedger()
+        records = TaskRecords()
         streamer = make_streamer_agent(
             tool_registry=registry,
-            task_ledger=ledger,
+            task_records=records,
             session_manager=live,
             chat_repo=db.chat,
             sessions_repo=db.sessions,
@@ -128,7 +128,7 @@ async def test_memories_follow_the_save_through_a_round_trip(tmp_path: Path) -> 
             ],
         )
         # 主播在老家交代给 MC 的一件事（手头的事里的一条），任务账本上在跑
-        ledger.register(
+        records.register(
             task_id="d1",
             provider="minecraft",
             tool="delegate",
@@ -136,7 +136,7 @@ async def test_memories_follow_the_save_through_a_round_trip(tmp_path: Path) -> 
             executor="minecraft",
             source="agent",
         )
-        ledger.update("d1", "running")
+        records.update("d1", "running")
         streamer._planner.workbench.delegations["minecraft"] = Delegation(
             agent="minecraft", instruction="把桥修完", task_id="d1", at_ms=1
         )
@@ -160,7 +160,7 @@ async def test_memories_follow_the_save_through_a_round_trip(tmp_path: Path) -> 
         assert "阿缕" not in (await mc._glance())["brief"]
         assert "minecraft" in streamer._planner.workbench.delegations
         # 主播在新世界里叫停了那件事，账面结算
-        ledger.update("d1", "cancelled")
+        records.update("d1", "cancelled")
 
         # 下一场回老家：笔记、名册、简报都回到老家的；已结算的那件委派随这次换存档清掉
         live.active_pk = await db.sessions.insert_live_session(

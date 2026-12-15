@@ -27,7 +27,7 @@ from src.modules.events.payloads.live import LiveStartedPayload
 from src.modules.llm.context_meter import get_encoding
 from src.modules.llm.payload import Response
 from src.modules.tools.models import ToolExecutionResult, ToolInvocation
-from src.modules.tools.tasks import TaskLedger
+from src.modules.tools.tasks import TaskRecords
 from src.modules.utils.time_utils import now_ms
 from tests.agents.streamer.helpers import FakeRoundExecutor, make_streamer_agent
 
@@ -284,9 +284,9 @@ async def test_planner_puts_the_block_last_with_the_overview_inside() -> None:
 async def test_agent_feeds_step_judgement_and_self_chat_and_clears_them_at_live_start() -> None:
     """主播 Agent 的读数：委派记录里游戏 Agent 自己发起、还在跑的最近一步的目的，它名下委派快照旁注里的
     最近一句判断（每回合读记录，不订阅回复事件），她近 5 分钟的游戏公屏话；开播清掉上一场的游戏公屏话。"""
-    ledger = TaskLedger()
+    records = TaskRecords()
     for task_id, purpose in (("goal_1", "挖石头"), ("goal_2", "去营地门口把门装上")):
-        ledger.register(
+        records.register(
             task_id=task_id,
             provider="maicraft",
             tool="maicraft_execute",
@@ -296,7 +296,7 @@ async def test_agent_feeds_step_judgement_and_self_chat_and_clears_them_at_live_
             snapshot={"purpose": purpose},
         )
     # 它接下的委派不是"一步"
-    ledger.register(
+    records.register(
         task_id="deleg_1",
         provider="minecraft",
         tool="delegate",
@@ -305,7 +305,7 @@ async def test_agent_feeds_step_judgement_and_self_chat_and_clears_them_at_live_
         source="agent",
     )
     # 别的游戏 Agent 名下的委派旁注不算它的
-    ledger.register(
+    records.register(
         task_id="deleg_2",
         provider="other",
         tool="delegate",
@@ -313,9 +313,9 @@ async def test_agent_feeds_step_judgement_and_self_chat_and_clears_them_at_live_
         executor="other_game",
         source="agent",
     )
-    ledger.annotate("deleg_1", {"latest_reply": "门框差一格木板", "latest_reply_at_ms": 20})
-    ledger.annotate("deleg_2", {"latest_reply": "别的游戏的话", "latest_reply_at_ms": 30})
-    agent = make_streamer_agent(task_ledger=ledger, round_executor=FakeRoundExecutor({"speech": "好"}))
+    records.annotate("deleg_1", {"latest_reply": "门框差一格木板", "latest_reply_at_ms": 20})
+    records.annotate("deleg_2", {"latest_reply": "别的游戏的话", "latest_reply_at_ms": 30})
+    agent = make_streamer_agent(task_records=records, round_executor=FakeRoundExecutor({"speech": "好"}))
 
     await agent._on_self_chatted(
         "game.self.chatted", GameSelfChattedPayload(game="minecraft", message="门马上就好"), "test"
@@ -338,8 +338,8 @@ async def test_agent_feeds_step_judgement_and_self_chat_and_clears_them_at_live_
 
 async def test_agent_records_provider_goal_outcomes_across_delegations() -> None:
     """A4 近期目标成败清单：provider 目标终态（成了/做了一半/没成）记入记录缓冲，委派终态移除后仍可供每回合查询核对。"""
-    ledger = TaskLedger()
-    ledger.register(
+    records = TaskRecords()
+    records.register(
         task_id="maicraft-goal-11",
         provider="maicraft",
         tool="maicraft_execute",
@@ -348,13 +348,13 @@ async def test_agent_records_provider_goal_outcomes_across_delegations() -> None
         source="provider",
         snapshot={"purpose": "平地取土"},
     )
-    ledger.update(
+    records.update(
         "maicraft-goal-11",
         "succeeded",
         snapshot={"purpose": "平地取土", "result_status": "done"},
         summary="在营地旁挖了 12 块泥土",
     )
-    ledger.register(
+    records.register(
         task_id="maicraft-goal-12",
         provider="maicraft",
         tool="maicraft_execute",
@@ -363,13 +363,13 @@ async def test_agent_records_provider_goal_outcomes_across_delegations() -> None
         source="provider",
         snapshot={"purpose": "前往树场"},
     )
-    ledger.update(
+    records.update(
         "maicraft-goal-12",
         "failed",
         snapshot={"purpose": "前往树场", "result_status": "failed"},
         summary="走不到目标 (-350, 64, 58)",
     )
-    ledger.register(
+    records.register(
         task_id="maicraft-goal-13",
         provider="maicraft",
         tool="maicraft_execute",
@@ -378,14 +378,14 @@ async def test_agent_records_provider_goal_outcomes_across_delegations() -> None
         source="provider",
         snapshot={"purpose": "让灌注机出钢粉"},
     )
-    ledger.update(
+    records.update(
         "maicraft-goal-13",
         "succeeded",
         snapshot={"purpose": "让灌注机出钢粉", "result_status": "done"},
         summary="冶金灌注机出口观察到新增 0 / 10 件 mekanism:dust_steel，实际产量未知，可能已被转运",
     )
 
-    agent = make_streamer_agent(task_ledger=ledger, round_executor=FakeRoundExecutor({"speech": "好"}))
+    agent = make_streamer_agent(task_records=records, round_executor=FakeRoundExecutor({"speech": "好"}))
     t0 = now_ms()
     now = agent._game_now([])
     rendered = render_game_now({}, None, now, "", t0)

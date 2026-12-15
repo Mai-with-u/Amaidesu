@@ -48,7 +48,7 @@ from src.modules.tools.models import (
 from src.modules.types.game_save import GameSave
 from src.modules.types.game_situation import GameSituation
 
-from .maicraft import GOAL, MaicraftReply, goal_id_of_ledger, goal_run_of, ledger_status_of
+from .maicraft import GOAL, MaicraftReply, goal_id_of_task, goal_run_of, goal_status_of
 from .problem_feedback import INTENT_MAX_CHARS, OBSERVED_MAX_CHARS, VALID_KINDS
 from .skill_support import (
     LEARNED_SKILL_MAX_CONTENT_CHARS,
@@ -708,7 +708,7 @@ class MaicraftMcpProvider(McpToolProvider):
         连接失败、目标查不到或回复读不懂一律返回 ``None``（跟踪循环按无新事实
         处理，不据此改账）。
         """
-        goal_id = goal_id_of_ledger(task_id)
+        goal_id = goal_id_of_task(task_id)
         if goal_id is None:
             return None
         reply = await self._goal_lookup(GOAL, {"operation": "get", "goal_id": goal_id})
@@ -717,7 +717,7 @@ class MaicraftMcpProvider(McpToolProvider):
         run = goal_run_of(reply.data)
         if run is None:
             return None
-        return {"status": ledger_status_of(run), "snapshot": run.data, "summary": run.summary}
+        return {"status": goal_status_of(run), "snapshot": run.data, "summary": run.summary}
 
 
 @dataclass(slots=True)

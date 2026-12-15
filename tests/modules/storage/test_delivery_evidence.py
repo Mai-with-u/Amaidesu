@@ -31,6 +31,6 @@ def test_mark_unverified_inserts_she_said_after_game_head() -> None:
 
 
 def test_task_summary_reexports_point_at_the_single_source() -> None:
-    """goal_ledger 等既有调用点经 task_summary 引用判定，两者必须是同一份实现。"""
+    """goal_records 等既有调用点经 task_summary 引用判定，两者必须是同一份实现。"""
     assert task_summary.result_unconfirmed is delivery_evidence.result_unconfirmed
     assert task_summary.counted_receipt is delivery_evidence.counted_receipt

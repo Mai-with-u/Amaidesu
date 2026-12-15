@@ -421,7 +421,7 @@ async def test_routine_hurt_and_sky_stay_silent_while_rare_sighting_reacts_and_w
     ]
     assert agent._proactive_signals.game_pending is True
     assert agent._flush_kick.is_set() is True
-    assert agent._game_ledger.has_pending_urgent() is True
+    assert agent._game_timeline.has_pending_urgent() is True
 
 
 async def test_only_notable_milestone_triggers_mouth_while_routine_events_stay_background() -> None:

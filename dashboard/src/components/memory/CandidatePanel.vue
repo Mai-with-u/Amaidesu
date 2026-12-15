@@ -127,7 +127,7 @@
 import { onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import type { CandidateItem, CandidateStatus } from '@/types';
-import { ledgerApi } from '@/api';
+import { commitmentsApi } from '@/api';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { confirmAction } from '@/utils/confirmAction';
 import { formatDateTimeCn } from '@/utils/format';
@@ -138,7 +138,7 @@ import {
   candidateStatusLabel,
   nearestCommitmentsText,
   validateArchiveTitle,
-} from './ledgerView';
+} from './memoryView';
 
 const emit = defineEmits<{ changed: [] }>();
 
@@ -157,7 +157,7 @@ async function reload(): Promise<void> {
   loading.value = true;
   loadError.value = '';
   try {
-    const { data } = await ledgerApi.listCandidates(status.value);
+    const { data } = await commitmentsApi.listCandidates(status.value);
     items.value = data.items;
     pendingCount.value = data.pending_count;
     for (const item of data.items) {
@@ -183,7 +183,7 @@ async function approve(item: CandidateItem): Promise<void> {
   await mutate(
     item,
     () =>
-      ledgerApi.approveCandidate(item.id, {
+      commitmentsApi.approveCandidate(item.id, {
         title,
         lasting: item.kind === 'viewer_defined' ? (lasting[item.id] ?? false) : false,
       }),
@@ -195,7 +195,7 @@ async function approve(item: CandidateItem): Promise<void> {
 async function reject(item: CandidateItem): Promise<void> {
   await mutate(
     item,
-    () => ledgerApi.rejectCandidate(item.id),
+    () => commitmentsApi.rejectCandidate(item.id),
     '已驳回，以后不再列这一条',
     '驳回失败',
   );
@@ -205,7 +205,7 @@ async function revoke(item: CandidateItem): Promise<void> {
   const who = item.viewer_name || '这位老观众';
   const warning = `撤销后「${item.title}」从 ${who} 的老观众线索上撤下，回到待审，可以改了标题再批或驳回。`;
   if (!(await confirmAction(warning, '撤销批准', { type: 'warning' }))) return;
-  await mutate(item, () => ledgerApi.revokeCandidate(item.id), '已撤销，回到待审', '撤销失败');
+  await mutate(item, () => commitmentsApi.revokeCandidate(item.id), '已撤销，回到待审', '撤销失败');
 }
 
 async function remove(item: CandidateItem): Promise<void> {
@@ -214,7 +214,7 @@ async function remove(item: CandidateItem): Promise<void> {
       ? `删掉「${item.title}」：删了以后同一句话下次整理可能再被列出。`
       : `删掉「${item.title}」：批准过的会从老观众线索上撤下，删了不能恢复。`;
   if (!(await confirmAction(warning, '删除这一条', { type: 'warning' }))) return;
-  await mutate(item, () => ledgerApi.deleteCandidate(item.id), '已删掉', '删除失败');
+  await mutate(item, () => commitmentsApi.deleteCandidate(item.id), '已删掉', '删除失败');
 }
 
 async function mutate(

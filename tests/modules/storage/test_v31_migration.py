@@ -229,7 +229,7 @@ async def test_rehearsal_drops_candidates_and_retention_keeps_approved_messages(
     # 保留期只清工作数据：批准进记忆的那条弹幕留着，档案行跟着留着；待审候选挂的是同一条，也还在
     assert (_count(store, "archive_lines"), _count(store, "viewer_candidates")) == (1, 1)
 
-    await store.sessions.set_live_session_kind_with_ledger(
+    await store.sessions.set_live_session_kind_with_memory_sync(
         live_session_id=session_id, kind="rehearsal", updated_at_ms=3_000
     )
     assert (_count(store, "archive_lines"), _count(store, "viewer_candidates")) == (0, 0)

@@ -168,7 +168,7 @@ import { computed, onMounted, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Delete } from '@element-plus/icons-vue';
 import type { CommitmentCreatePayload, CommitmentItem } from '@/types';
-import { ledgerApi } from '@/api';
+import { commitmentsApi } from '@/api';
 import ViewerPicker from '@/components/viewers/ViewerPicker.vue';
 import { confirmAction } from '@/utils/confirmAction';
 import { getApiErrorMessage, getApiErrorStatus } from '@/utils/apiError';
@@ -182,7 +182,7 @@ import {
   gameSaveLabel,
   validateCloseQuote,
   type CommitmentStatusFilter,
-} from './ledgerView';
+} from './memoryView';
 
 const emit = defineEmits<{ changed: [] }>();
 
@@ -261,7 +261,7 @@ async function reload(options: ReloadOptions = {}): Promise<void> {
   loadError.value = '';
   if (!options.keepRowErrors) rowErrors.value = {};
   try {
-    const response = await ledgerApi.listCommitments({
+    const response = await commitmentsApi.listCommitments({
       status: commitmentStatusQuery(statusFilter.value),
       limit: options.limit ?? PAGE_SIZE,
       offset: 0,
@@ -286,7 +286,7 @@ async function loadMore(): Promise<void> {
   const offset = items.value.length;
   loadingMore.value = true;
   try {
-    const response = await ledgerApi.listCommitments({
+    const response = await commitmentsApi.listCommitments({
       status: commitmentStatusQuery(statusFilter.value),
       limit: PAGE_SIZE,
       offset,
@@ -362,7 +362,7 @@ async function markClosed(item: CommitmentItem): Promise<void> {
   }
   await mutate(
     item,
-    () => ledgerApi.closeCommitment(item.id, { close_quote: closeQuote || undefined }),
+    () => commitmentsApi.closeCommitment(item.id, { close_quote: closeQuote || undefined }),
     '已标为了结',
   );
 }
@@ -376,7 +376,7 @@ async function markVoid(item: CommitmentItem): Promise<void> {
   ) {
     return;
   }
-  await mutate(item, () => ledgerApi.voidCommitment(item.id), '已判为误记');
+  await mutate(item, () => commitmentsApi.voidCommitment(item.id), '已判为误记');
 }
 
 async function remove(item: CommitmentItem): Promise<void> {
@@ -388,7 +388,7 @@ async function remove(item: CommitmentItem): Promise<void> {
   ) {
     return;
   }
-  await mutate(item, () => ledgerApi.deleteCommitment(item.id), '已删除承诺');
+  await mutate(item, () => commitmentsApi.deleteCommitment(item.id), '已删除承诺');
 }
 
 // ===== 手工登记 =====
@@ -424,7 +424,7 @@ async function submitCreate(): Promise<void> {
   creating.value = true;
   createError.value = '';
   try {
-    await ledgerApi.createCommitment(payload);
+    await commitmentsApi.createCommitment(payload);
     ElMessage.success('已登记');
     emit('changed');
     createVisible.value = false;

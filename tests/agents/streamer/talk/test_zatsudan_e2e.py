@@ -31,7 +31,7 @@ from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.models.rundown import Rundown, RundownSegment
 from src.modules.storage.models.talk_card import NewTalkCard
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import TaskLedger
+from src.modules.tools.tasks import TaskRecords
 from tests.modules.llm.fakes import FakeLLMManager
 
 
@@ -230,7 +230,7 @@ async def test_pure_zatsudan_debut_rehearsal_end_to_end(tmp_path: Path, prompts:
 
     bus = EventBus(enable_stats=False)
     registry = ToolRegistry(event_bus=bus)
-    ledger = TaskLedger(event_bus=bus)
+    records = TaskRecords(event_bus=bus)
     session_mgr = _StubSessionManager(pk=101)
     tts_engine = _GatedTTSEngine()
     tts_engine.hold_phrase = "头顶这两片绿叶"
@@ -246,7 +246,7 @@ async def test_pure_zatsudan_debut_rehearsal_end_to_end(tmp_path: Path, prompts:
         viewer_repo=db.viewers,
         talk_card_repo=db.talk_cards,
     )
-    registry.register_provider(build_agent_control_provider(manager, ledger))
+    registry.register_provider(build_agent_control_provider(manager, records))
 
     try:
         enabled = await manager.enable_agent(
@@ -272,7 +272,7 @@ async def test_pure_zatsudan_debut_rehearsal_end_to_end(tmp_path: Path, prompts:
                 tts_engine=tts_engine,
                 speech_config={"enabled": True, "max_queue": 3, "render_timeout_ms": 2000, "wait_playback": True},
                 session_manager=session_mgr,
-                task_ledger=ledger,
+                task_records=records,
             ),
         )
         assert enabled is True

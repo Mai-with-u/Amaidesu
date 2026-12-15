@@ -22,7 +22,7 @@ from src.modules.config.agents_schemas import AgentsConfig
 from src.modules.llm.payload import Response, ToolCall
 from src.modules.prompts import get_prompt_manager, reset_prompt_manager
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import REPLY_NOTE_KEY, TaskLedger, TaskTracker
+from src.modules.tools.tasks import REPLY_NOTE_KEY, TaskRecords, TaskTracker
 
 from .minecraft_v1_fakes import FakeMaicraft, _call, _resp, _wait_until, assemble_minecraft_agent, make_minecraft_agent
 
@@ -561,9 +561,9 @@ def test_supplement_instructions_keep_original_plus_recent_and_prune_sent_chat()
 async def test_mid_task_supplements_are_not_pinned_as_instruction_barriers_and_world_switch_clears_notes() -> None:
     """中途递话不打 INSTRUCTION_KEY 固定层钉子；换存档时同步清空旧世界的推理旁注与目标终态。"""
     registry = ToolRegistry()
-    ledger = TaskLedger()
-    tracker = TaskTracker(registry, ledger=ledger)
-    ledger.register(
+    records = TaskRecords()
+    tracker = TaskTracker(registry, records=records)
+    records.register(
         task_id="deleg_1",
         source="agent",
         provider="framework",
@@ -589,7 +589,7 @@ async def test_mid_task_supplements_are_not_pinned_as_instruction_barriers_and_w
     )
     agent.receive_delegation(instruction="把营地的树苗栽好", task_id="deleg_1")
     await _wait_until(lambda: agent.tracked_goal_ids == [1] and agent.batch_active is False)
-    record = ledger.get("deleg_1")
+    record = records.get("deleg_1")
     assert record is not None and record.snapshot.get(REPLY_NOTE_KEY) == "岩浆池已记成地点。"
 
     agent.receive_prompt(content="顺便把门口填平", source="planner-react")
@@ -600,7 +600,7 @@ async def test_mid_task_supplements_are_not_pinned_as_instruction_barriers_and_w
     # 存档从「新的世界」切回「麦窝」：旧世界的推理判断旁注清空
     server.enter_world("w-home", "麦窝")
     await _wait_until(
-        lambda: (ledger.get("deleg_1") is not None) and ledger.get("deleg_1").snapshot.get(REPLY_NOTE_KEY) == ""
+        lambda: (records.get("deleg_1") is not None) and records.get("deleg_1").snapshot.get(REPLY_NOTE_KEY) == ""
     )
     await agent.stop()
 

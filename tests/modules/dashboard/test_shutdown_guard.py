@@ -329,7 +329,7 @@ async def test_restart_shutdown_waits_for_in_flight_llm_before_closing_sqlite(mo
         agent_manager=_SpyAgentManager(),  # type: ignore[arg-type]
         simulator_service=None,
         database=_TrackingDatabase(db),  # type: ignore[arg-type]
-        storage_ledger=None,
+        storage_recorder=None,
         session_manager=None,  # type: ignore[arg-type]
         tool_registry=None,
         health_monitor=None,
@@ -515,7 +515,7 @@ async def test_run_shutdown_distinguishes_external_cancel_from_internal_componen
         agent_manager=None,
         simulator_service=None,
         database=_SpyDB(),  # type: ignore[arg-type]
-        storage_ledger=None,
+        storage_recorder=None,
         session_manager=None,  # type: ignore[arg-type]
         tool_registry=None,
         health_monitor=None,
@@ -554,7 +554,7 @@ async def test_run_shutdown_distinguishes_external_cancel_from_internal_componen
         agent_manager=_CancellingAgentManager(),  # type: ignore[arg-type]
         simulator_service=None,
         database=_SpyDB(),  # type: ignore[arg-type]
-        storage_ledger=None,
+        storage_recorder=None,
         session_manager=None,  # type: ignore[arg-type]
         tool_registry=None,
         health_monitor=None,

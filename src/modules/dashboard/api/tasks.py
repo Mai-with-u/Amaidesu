@@ -1,8 +1,8 @@
 """任务卡只读快照端点
 
-游戏 Agent 委派任务的 WebUI 消费面：进行中读任务记录表（TaskLedger
+游戏 Agent 委派任务的 WebUI 消费面：进行中读任务记录表（TaskRecords
 内存记录表），已完结从事件历史环形缓冲聚合——``task.changed`` 不落库
-（StorageLedger 无此订阅），故"历史"仅本次运行内成立，重启即清零；
+（StorageRecorder 无此订阅），故"历史"仅本次运行内成立，重启即清零；
 跨重启历史等回看事实持久化线定案后自然获得，本端点不臆造数据。
 
 - ``GET /tasks``  全量快照（进行中 + 已完结）
@@ -65,7 +65,7 @@ TaskTrackerDep = Annotated[
 def _instruction_summary(snapshot: Dict[str, Any]) -> str:
     """任务卡指令摘要：委派快照优先用发起方原话 own_words（不含附带的来源对话），
     无则回退 instruction；游戏目标快照只有 purpose（Mod 契约键，目的原文，
-    见 src/agents/minecraft/goal_ledger.py 的 snapshot=run.data）。"""
+    见 src/agents/minecraft/goal_records.py 的 snapshot=run.data）。"""
     return str(snapshot.get("own_words") or snapshot.get("instruction") or snapshot.get("purpose") or "")
 
 
@@ -150,8 +150,8 @@ async def get_tasks(server: ServerDep, tracker: TaskTrackerDep) -> TaskSnapshotR
     已完结 = 事件历史环按 task_id 聚合的终态末次 payload——纯内存，诊断用，
     仅本次运行内成立。已完结按更新时间倒序。
     """
-    ledger = tracker.ledger
-    running = [_card_from_record(ledger.get(task_id)) for task_id in ledger.active_task_ids()]
+    records = tracker.task_records
+    running = [_card_from_record(records.get(task_id)) for task_id in records.active_task_ids()]
     running = [card for card in running if card is not None]
     finished = _finished_cards_from_history(server)
     return TaskSnapshotResponse(running=running, finished=finished)

@@ -87,7 +87,7 @@ class AgentManager:
         work_docs_repo: Optional[Any] = None,
         problem_feedback_repo: Optional[Any] = None,
         privacy_service: Optional[Any] = None,
-        storage_ledger: Optional[Any] = None,
+        storage_recorder: Optional[Any] = None,
         lead_coordinator: Optional[Any] = None,
         maigo_bridge: Optional[Any] = None,
         supervisor_config: Optional[AgentSupervisorConfig] = None,
@@ -117,7 +117,7 @@ class AgentManager:
         self._work_docs_repo = work_docs_repo
         self._problem_feedback_repo = problem_feedback_repo
         self._privacy_service = privacy_service
-        self._storage_ledger = storage_ledger
+        self._storage_recorder = storage_recorder
         self._lead_coordinator = lead_coordinator
         self._maigo_bridge = maigo_bridge
         self._lock = asyncio.Lock()
@@ -304,7 +304,7 @@ class AgentManager:
                 d.problem_feedback_repo if d.problem_feedback_repo is not None else self._problem_feedback_repo
             ),
             privacy_service=d.privacy_service if d.privacy_service is not None else self._privacy_service,
-            storage_ledger=d.storage_ledger if d.storage_ledger is not None else self._storage_ledger,
+            storage_recorder=d.storage_recorder if d.storage_recorder is not None else self._storage_recorder,
             lead_coordinator=d.lead_coordinator if d.lead_coordinator is not None else self._lead_coordinator,
             maigo_bridge=d.maigo_bridge if d.maigo_bridge is not None else self._maigo_bridge,
         )

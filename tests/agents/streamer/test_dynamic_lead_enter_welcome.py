@@ -30,7 +30,7 @@ from src.modules.storage.repos.viewers import ViewerPresenceStats
 from src.modules.tools.models import ToolExecutionResult, ToolInvocation, ToolSpec
 from src.modules.tools.provider import BaseToolProvider
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import TaskLedger
+from src.modules.tools.tasks import TaskRecords
 from tests.agents.streamer.helpers import (
     FakeAutonomousGameAgent,
     FakeClock,
@@ -608,7 +608,7 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
                 return {"speech": f"欢迎{names}来直播间呀！", "llm_request_id": f"req_act_{len(replyer_calls)}"}
             return {"speech": "刚回到地面准备整理仓库啦！", "llm_request_id": f"req_comm_{len(replyer_calls)}"}
 
-    task_ledger = TaskLedger()
+    task_records = TaskRecords()
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
     agent = make_streamer_agent(
         {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "proactive": {"enabled": True}},
@@ -616,7 +616,7 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
         replyer=_RecordingReplyer(),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
-        task_ledger=task_ledger,
+        task_records=task_records,
         lead_coordinator=lead_coord,
         rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
         enter_welcome_debounce_ms=0,
@@ -636,7 +636,7 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
         assert lead_coord.is_game_lead is True
 
         # 场景 1：游戏主控在委派记录中有正在运行的步骤（含坐标与内部编号）-> 脱敏后写入当前游戏活动事实
-        task_ledger.register(
+        task_records.register(
             task_id="step_1",
             provider=game.name,
             tool="move",
@@ -667,7 +667,7 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
         assert "未给出时只做欢迎不补充活动细节" in facts_step
 
         # 场景 2：在跑步骤结束，但刚收到一条近期实况解说 -> 回退到近期实况解说摘要
-        task_ledger.update("step_1", "succeeded")
+        task_records.update("step_1", "succeeded")
         clock.advance(5_000)
         ack = await lead_coord.submit_commentary(
             game.name,
@@ -875,7 +875,7 @@ async def test_enter_welcome_prefers_live_glance_and_suppresses_activity_during_
                 return {"speech": f"欢迎{names}来直播间！", "llm_request_id": f"req_w_{len(replyer_calls)}"}
             return {"speech": "翻出钻石镐啦，正打算重新下界！", "llm_request_id": f"req_c_{len(replyer_calls)}"}
 
-    task_ledger = TaskLedger()
+    task_records = TaskRecords()
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
     agent = make_streamer_agent(
         {
@@ -888,7 +888,7 @@ async def test_enter_welcome_prefers_live_glance_and_suppresses_activity_during_
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         tool_registry=registry,
-        task_ledger=task_ledger,
+        task_records=task_records,
         lead_coordinator=lead_coord,
         rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
         enter_welcome_debounce_ms=0,
@@ -919,7 +919,7 @@ async def test_enter_welcome_prefers_live_glance_and_suppresses_activity_during_
         )
         await bus.wait_until_drained()
         clock.advance(65_000)
-        task_ledger.register(
+        task_records.register(
             task_id="step_nether",
             provider=game.name,
             tool="explore",
@@ -1117,7 +1117,7 @@ async def test_enter_welcome_danger_boundaries_and_stale_summary_fallback(prompt
     manager.register(game)
     await game.start()
 
-    # 场景前半段：不配 reference_tools 且无 TaskLedger 在跑步骤，验证轻摔伤/主动寻死与过期摘要落入在跑委派兜底
+    # 场景前半段：不配 reference_tools 且无 TaskRecords 在跑步骤，验证轻摔伤/主动寻死与过期摘要落入在跑委派兜底
     replyer_calls: List[Dict[str, Any]] = []
 
     class _RecordingReplyer:
@@ -1142,7 +1142,7 @@ async def test_enter_welcome_danger_boundaries_and_stale_summary_fallback(prompt
         replyer=_RecordingReplyer(),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
-        task_ledger=TaskLedger(),
+        task_records=TaskRecords(),
         lead_coordinator=lead_coord,
         rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
         enter_welcome_debounce_ms=0,
@@ -1316,7 +1316,7 @@ async def test_enter_welcome_danger_boundaries_and_stale_summary_fallback(prompt
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         tool_registry=registry_brief,
-        task_ledger=TaskLedger(),
+        task_records=TaskRecords(),
         lead_coordinator=lead_coord_2,
         rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
         enter_welcome_debounce_ms=0,
@@ -1429,7 +1429,7 @@ async def test_enter_welcome_places_active_step_before_long_glance_so_step_is_ne
             names = "、".join(kwargs.get("keep_names") or ())
             return {"speech": f"欢迎{names}来直播间！", "llm_request_id": f"req_{len(replyer_calls)}"}
 
-    task_ledger = TaskLedger()
+    task_records = TaskRecords()
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
     agent = make_streamer_agent(
         {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "reference_tools": ["adventure_glance"]},
@@ -1438,7 +1438,7 @@ async def test_enter_welcome_places_active_step_before_long_glance_so_step_is_ne
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         tool_registry=registry,
-        task_ledger=task_ledger,
+        task_records=task_records,
         lead_coordinator=lead_coord,
         rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
         enter_welcome_debounce_ms=0,
@@ -1456,7 +1456,7 @@ async def test_enter_welcome_places_active_step_before_long_glance_so_step_is_ne
         await agent.rundown_control("next", now_ms=clock())
         assert lead_coord.is_game_lead is True
 
-        task_ledger.register(
+        task_records.register(
             task_id="step_priority_1",
             provider=game.name,
             tool="build",

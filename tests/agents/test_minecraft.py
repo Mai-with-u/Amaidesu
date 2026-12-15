@@ -27,7 +27,7 @@ from src.modules.tools.models import ResultBlock, ToolExecutionResult, ToolInvoc
 from src.modules.tools.provider import BaseToolProvider
 from src.modules.tools.operations import ToolOperations
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import TaskLedger, TaskTracker
+from src.modules.tools.tasks import TaskRecords, TaskTracker
 from src.modules.vision.image_store import VisionImageStore, set_image_store
 
 from .minecraft_v1_fakes import (
@@ -219,9 +219,9 @@ async def test_natural_termination_settles_delegation_as_undelivered_not_succeed
     """委派的活没交付就停了：先提醒一次交付或报卡住，再停才记"停了没交付"、不记成功；
     模型停下前那句只进账面摘要，不转给主播。"""
 
-    ledger_bus = SimpleNamespace(emit=AsyncMock())
-    ledger = TaskLedger(event_bus=ledger_bus)
-    ledger.register(
+    records_bus = SimpleNamespace(emit=AsyncMock())
+    records = TaskRecords(event_bus=records_bus)
+    records.register(
         task_id="d-1",
         provider="framework",
         tool="framework_delegate",
@@ -231,18 +231,18 @@ async def test_natural_termination_settles_delegation_as_undelivered_not_succeed
         snapshot={"instruction": "把门装上"},
     )
     agent, llm, bus = await make_minecraft_agent(
-        FakeMaicraft(), lambda _messages: v1_resp("门装好了吧应该"), tracker=TaskTracker(ToolRegistry(), ledger)
+        FakeMaicraft(), lambda _messages: v1_resp("门装好了吧应该"), tracker=TaskTracker(ToolRegistry(), records)
     )
     assert agent.receive_delegation(instruction="把门装上", task_id="d-1") is None
-    await _wait_until(lambda: "d-1" not in ledger)
+    await _wait_until(lambda: "d-1" not in records)
     # 账本变化事件是后台发的：等到了结那条发出来再看
     await _wait_until(
-        lambda: ledger_bus.emit.await_count >= 1 and ledger_bus.emit.await_args.args[1].status == "undelivered"
+        lambda: records_bus.emit.await_count >= 1 and records_bus.emit.await_args.args[1].status == "undelivered"
     )
 
     assert len(llm.seen) == 2 and _reminded(llm.seen[1]) and not _reminded(llm.seen[0]), "停下先提醒一次再记"
 
-    ended = ledger_bus.emit.await_args_list[-1].args[1]
+    ended = records_bus.emit.await_args_list[-1].args[1]
     assert (ended.task_id, ended.status) == ("d-1", "undelivered")
     assert ended.summary == "停了但没交付结果；停下前最后一句：门装好了吧应该"
     [report] = _game_events(bus, "report")
@@ -258,9 +258,9 @@ def _reminded(messages: List[Dict[str, Any]]) -> bool:
 
 async def test_delivery_reminder_lets_the_task_deliver_itself() -> None:
     """委派的活做完却只说了句话就停：提醒一次后模型自己交付，账面记成功，不代发"停了没交付"。"""
-    ledger_bus = SimpleNamespace(emit=AsyncMock())
-    ledger = TaskLedger(event_bus=ledger_bus)
-    ledger.register(
+    records_bus = SimpleNamespace(emit=AsyncMock())
+    records = TaskRecords(event_bus=records_bus)
+    records.register(
         task_id="d-1",
         provider="framework",
         tool="framework_delegate",
@@ -276,13 +276,13 @@ async def test_delivery_reminder_lets_the_task_deliver_itself() -> None:
             return v1_resp(calls=[_tool_call("minecraft_report", {"kind": "delivery", "content": "门装好了"})])
         return v1_resp("门装好了")
 
-    agent, llm, bus = await make_minecraft_agent(FakeMaicraft(), script, tracker=TaskTracker(ToolRegistry(), ledger))
+    agent, llm, bus = await make_minecraft_agent(FakeMaicraft(), script, tracker=TaskTracker(ToolRegistry(), records))
     assert agent.receive_delegation(instruction="把门装上", task_id="d-1") is None
     # 账本变化事件是后台发的：等到了结那条发出来再看
     await _wait_until(
-        lambda: "d-1" not in ledger
-        and ledger_bus.emit.await_count >= 1
-        and ledger_bus.emit.await_args.args[1].status == "succeeded"
+        lambda: "d-1" not in records
+        and records_bus.emit.await_count >= 1
+        and records_bus.emit.await_args.args[1].status == "succeeded"
     )
 
     assert [report.report_kind for report in _game_events(bus, "report")] == ["delivery"]
@@ -292,8 +292,8 @@ async def test_delivery_reminder_lets_the_task_deliver_itself() -> None:
 
 async def test_intermediate_reply_is_noted_on_the_running_delegation() -> None:
     """委派在跑时中间步骤说的话记成这件委派的旁注：主播每回合决策前从任务账本读，不订阅回复事件。"""
-    ledger = TaskLedger(event_bus=SimpleNamespace(emit=AsyncMock()))
-    ledger.register(
+    records = TaskRecords(event_bus=SimpleNamespace(emit=AsyncMock()))
+    records.register(
         task_id="d-1",
         provider="framework",
         tool="framework_delegate",
@@ -305,17 +305,17 @@ async def test_intermediate_reply_is_noted_on_the_running_delegation() -> None:
     seen: list[dict] = []
 
     def script(messages: list[dict]) -> Response:
-        record = ledger.get("d-1")
+        record = records.get("d-1")
         seen.append(dict(record.snapshot) if record is not None else {})
         if len(seen) == 1:
             return v1_resp("门框左边差一格木板，先补上", [_tool_call("minecraft_todo", {"action": "read"})])
         return v1_resp("门装好了吧应该")
 
     agent, _llm_fake, _bus = await make_minecraft_agent(
-        FakeMaicraft(), script, tracker=TaskTracker(ToolRegistry(), ledger)
+        FakeMaicraft(), script, tracker=TaskTracker(ToolRegistry(), records)
     )
     assert agent.receive_delegation(instruction="把门装上", task_id="d-1") is None
-    await _wait_until(lambda: "d-1" not in ledger)
+    await _wait_until(lambda: "d-1" not in records)
 
     assert "latest_reply" not in seen[0]
     assert seen[1]["latest_reply"] == "门框左边差一格木板，先补上" and seen[1]["latest_reply_at_ms"] > 0

@@ -9,10 +9,10 @@
 刚结束的那场；一场都没结束过则保持 0）；不声明该字段的事件不碰。因此新增
 payload 声明 ``live_session_id`` 字段即自动进入盖章范围，无需在此维护事件域名单。
 
-事件经过拦截器后，下游所有消费者（StorageLedger 落库 / EventHistoryRecorder
+事件经过拦截器后，下游所有消费者（StorageRecorder 落库 / EventHistoryRecorder
 记录 / Dashboard WS 广播）看到同一份已归属的场次 ID——单点注入，
 全链一致。无可归属场次期间消息仅在事件总线/WebUI/Agent 链路流转，落库路径
-依据 0 值由 StorageLedger 跳过。
+依据 0 值由 StorageRecorder 跳过。
 """
 
 from typing import TYPE_CHECKING, Any, Dict, Optional

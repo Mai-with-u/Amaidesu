@@ -3,7 +3,7 @@
  *
  * 清单与汇总走 api/index.ts 的 `liveSessionsApi`（同一个端点只有一份客户端）；
  * 逐场处置（改名 / 备注 / 改类型 / 删除 / 收尾残留 / 重新整理）也用既有的
- * `liveSessionsApi` 与 `ledgerApi`，这里放本页新增的端点。
+ * `liveSessionsApi` 与 `commitmentsApi`，这里放本页新增的端点。
  */
 import api from '@/api';
 import type { SessionKind } from '@/types';

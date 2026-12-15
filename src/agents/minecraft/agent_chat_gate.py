@@ -717,7 +717,7 @@ class ChatGateMixin:
             work["fatal_fault"] = True
         goals = [
             {key: note[key] for key in ("ability", "purpose", "state", "doing") if key in note}
-            for note in self._goal_ledger.all_notes_sorted()
+            for note in self._goal_records.all_notes_sorted()
         ]
         if goals:
             work["goals"] = goals

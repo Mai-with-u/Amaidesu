@@ -106,7 +106,7 @@ import { playersApi } from '@/api';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { confirmAction } from '@/utils/confirmAction';
 import { formatDateTimeCn } from '@/utils/format';
-import { ARCHIVE_TITLE_MAX_LENGTH, candidateStatusLabel, validateArchiveTitle } from './ledgerView';
+import { ARCHIVE_TITLE_MAX_LENGTH, candidateStatusLabel, validateArchiveTitle } from './memoryView';
 import { playerReplyWhere } from './playersView';
 
 const status = ref<CandidateStatus>('pending');

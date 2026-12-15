@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from src.agents.minecraft.attention_collector import MaicraftAttentionCollector
-from src.agents.minecraft.goal_ledger import finish_notice, goal_failure_line, is_use_on_air_misuse
+from src.agents.minecraft.goal_records import finish_notice, goal_failure_line, is_use_on_air_misuse
 from src.agents.minecraft.maicraft import goal_run_of
 from src.agents.minecraft.others_things import OTHERS_THINGS_TOUCHED, OthersThingsLog, others_things_of, spoken_line
 from src.agents.minecraft.tools import build_report_spec

@@ -1,4 +1,4 @@
-"""StorageLedger 集成测试：事件分发落库、观众统计直写、场次归属与失败隔离"""
+"""StorageRecorder 集成测试：事件分发落库、观众统计直写、场次归属与失败隔离"""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from src.modules.events.payloads.tasks import TaskChangedPayload
 from src.modules.session import LiveSessionManager
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.privacy import PrivacyService
-from src.modules.storage.storage_ledger import StorageLedger
+from src.modules.storage.storage_recorder import StorageRecorder
 from tests.modules.session.fakes import FakeSessionManager
 from tests.modules.storage.helpers import make_room_message
 
@@ -29,11 +29,11 @@ _TABLES = ("live_chat", "gifts", "super_chats", "game_events")
 
 
 @pytest.fixture
-async def make_ledger(event_bus: EventBus, store: SQLiteDatabase):
-    created: list[StorageLedger] = []
+async def make_recorder(event_bus: EventBus, store: SQLiteDatabase):
+    created: list[StorageRecorder] = []
 
-    def _make(pk: Optional[int] = _FAKE_PK, name_match_window_ms: Optional[int] = None) -> StorageLedger:
-        ledger = StorageLedger(
+    def _make(pk: Optional[int] = _FAKE_PK, name_match_window_ms: Optional[int] = None) -> StorageRecorder:
+        recorder = StorageRecorder(
             event_bus=event_bus,
             chat_repo=store.chat,
             viewer_repo=store.viewers,
@@ -41,19 +41,19 @@ async def make_ledger(event_bus: EventBus, store: SQLiteDatabase):
             session_manager=FakeSessionManager(active_pk=pk),
             name_match_window_ms=name_match_window_ms,
         )
-        created.append(ledger)
-        return ledger
+        created.append(recorder)
+        return recorder
 
     yield _make
-    for ledger in created:
-        await ledger.stop()
+    for recorder in created:
+        await recorder.stop()
 
 
 @pytest.fixture
-async def ledger(make_ledger) -> StorageLedger:
-    ledger = make_ledger()
-    await ledger.start()
-    return ledger
+async def recorder(make_recorder) -> StorageRecorder:
+    recorder = make_recorder()
+    await recorder.start()
+    return recorder
 
 
 async def _emit(bus: EventBus, event: str, payload: Any) -> None:
@@ -112,7 +112,7 @@ async def _counts(store: SQLiteDatabase) -> dict[str, int]:
     ],
 )
 async def test_room_message_lands_only_in_its_table(
-    ledger, store: SQLiteDatabase, event_bus: EventBus, event, payload_kwargs, table, expected
+    recorder, store: SQLiteDatabase, event_bus: EventBus, event, payload_kwargs, table, expected
 ) -> None:
     await _emit(event_bus, event, make_room_message(**payload_kwargs))
 
@@ -125,7 +125,7 @@ async def test_room_message_lands_only_in_its_table(
         assert await store.execute("SELECT * FROM viewers") == [], "联动对象发言不计观众统计"
 
 
-async def test_simulated_flag_flows_to_column(ledger, store: SQLiteDatabase, event_bus: EventBus) -> None:
+async def test_simulated_flag_flows_to_column(recorder, store: SQLiteDatabase, event_bus: EventBus) -> None:
     for content, simulated in (("真弹幕", False), ("假弹幕", True)):
         msg = make_room_message(content=content, simulated=simulated)
         await _emit(event_bus, CoreEvents.ROOM_MESSAGE_DANMAKU, msg)
@@ -158,7 +158,7 @@ async def test_simulated_flag_flows_to_column(ledger, store: SQLiteDatabase, eve
     ],
 )
 async def test_room_message_upserts_viewer_stats(
-    ledger, store: SQLiteDatabase, event_bus: EventBus, event, payload_kwargs, expected
+    recorder, store: SQLiteDatabase, event_bus: EventBus, event, payload_kwargs, expected
 ) -> None:
     user = RoomMessageUser(id="v1", name="观众甲")
     await _emit(event_bus, event, make_room_message(user=user, timestamp_ms=1_700_000_000_001, **payload_kwargs))
@@ -173,7 +173,7 @@ async def test_room_message_upserts_viewer_stats(
 
 
 async def test_streamer_speech_persists_reply_link_and_replied_stat(
-    ledger, store: SQLiteDatabase, event_bus: EventBus
+    recorder, store: SQLiteDatabase, event_bus: EventBus
 ) -> None:
     question = make_room_message(content="主播玩什么游戏？", message_id="msg_viewer_1")
     await _emit(event_bus, CoreEvents.ROOM_MESSAGE_DANMAKU, question)
@@ -204,7 +204,7 @@ async def test_streamer_speech_records_which_player_it_answers(event_bus: EventB
     alex = await store.game_players.meet_player(
         game="minecraft", uuid="uuid-a", name="Alex", live_session_id=session_id, at_ms=1_100
     )
-    ledger = StorageLedger(
+    recorder = StorageRecorder(
         event_bus=event_bus,
         chat_repo=store.chat,
         viewer_repo=store.viewers,
@@ -212,7 +212,7 @@ async def test_streamer_speech_records_which_player_it_answers(event_bus: EventB
         session_manager=FakeSessionManager(active_pk=session_id),
         game_player_repo=store.game_players,
     )
-    await ledger.start()
+    await recorder.start()
     try:
         await _emit(
             event_bus,
@@ -226,7 +226,7 @@ async def test_streamer_speech_records_which_player_it_answers(event_bus: EventB
         )
         await _emit(event_bus, CoreEvents.STREAMER_SPEECH, _speech("大家好"))
     finally:
-        await ledger.stop()
+        await recorder.stop()
 
     rows = await store.execute("SELECT content, reply_player_id FROM live_chat ORDER BY id")
     assert [(row["content"], row["reply_player_id"]) for row in rows] == [
@@ -237,10 +237,10 @@ async def test_streamer_speech_records_which_player_it_answers(event_bus: EventB
 
 
 async def test_streamer_speech_insert_failure_is_swallowed(
-    ledger, store: SQLiteDatabase, event_bus: EventBus, monkeypatch: pytest.MonkeyPatch
+    recorder, store: SQLiteDatabase, event_bus: EventBus, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = 0
-    original_insert = ledger.chat_repo.insert_live_chat
+    original_insert = recorder.chat_repo.insert_live_chat
 
     async def flaky_insert(*args, **kwargs):
         nonlocal calls
@@ -249,7 +249,7 @@ async def test_streamer_speech_insert_failure_is_swallowed(
             raise RuntimeError("模拟 SQLite 写失败")
         return await original_insert(*args, **kwargs)
 
-    monkeypatch.setattr(ledger.chat_repo, "insert_live_chat", flaky_insert)
+    monkeypatch.setattr(recorder.chat_repo, "insert_live_chat", flaky_insert)
     await _emit(event_bus, CoreEvents.STREAMER_SPEECH, _speech("第一次会失败"))
     await _emit(event_bus, CoreEvents.STREAMER_SPEECH, _speech("第二次应落库"))
 
@@ -267,12 +267,12 @@ async def test_streamer_speech_insert_failure_is_swallowed(
     ],
 )
 async def test_viewer_upsert_failure_keeps_main_row(
-    ledger, store: SQLiteDatabase, event_bus: EventBus, monkeypatch: pytest.MonkeyPatch, method, event, payload
+    recorder, store: SQLiteDatabase, event_bus: EventBus, monkeypatch: pytest.MonkeyPatch, method, event, payload
 ) -> None:
     async def boom(*args, **kwargs):
         raise RuntimeError("模拟 viewers upsert 失败")
 
-    monkeypatch.setattr(ledger.viewer_repo, method, boom)
+    monkeypatch.setattr(recorder.viewer_repo, method, boom)
     await _emit(event_bus, event, payload)
 
     assert len(await store.execute("SELECT * FROM live_chat WHERE content='upsert 会炸'")) == 1
@@ -284,7 +284,7 @@ _OPEN_USER = RoomMessageUser(id="39b8fedb-60a5-4e29-ac75-b16955f7e632", name="�
 
 
 async def test_switching_source_by_default_splits_and_suggests_merge(
-    ledger, store: SQLiteDatabase, event_bus: EventBus
+    recorder, store: SQLiteDatabase, event_bus: EventBus
 ) -> None:
     """默认配置不按昵称自动关联：换源后同名的新 ID 先成为另一位观众，挂一条并入建议等运营者确认。"""
     await _emit(event_bus, CoreEvents.ROOM_MESSAGE_DANMAKU, make_room_message(user=_UID_USER, content="一"))
@@ -301,11 +301,11 @@ async def test_switching_source_by_default_splits_and_suggests_merge(
 
 
 async def test_switching_source_keeps_one_viewer_by_name_when_enabled(
-    make_ledger, store: SQLiteDatabase, event_bus: EventBus
+    make_recorder, store: SQLiteDatabase, event_bus: EventBus
 ) -> None:
     """使用者打开了按昵称关联（填了时限）：LAPLACE 源给账号 uid，换到官方开放平台源后只有 open_id，
     同名、时限内 → 仍是同一位观众。"""
-    await make_ledger(name_match_window_ms=90 * 86_400_000).start()
+    await make_recorder(name_match_window_ms=90 * 86_400_000).start()
     uid_user, open_user = _UID_USER, _OPEN_USER
     await _emit(event_bus, CoreEvents.ROOM_MESSAGE_DANMAKU, make_room_message(user=uid_user, content="一"))
     await _emit(event_bus, CoreEvents.ROOM_MESSAGE_DANMAKU, make_room_message(user=open_user, content="二"))
@@ -319,7 +319,7 @@ async def test_switching_source_keeps_one_viewer_by_name_when_enabled(
     ]
 
 
-async def test_broken_gift_does_not_block_next_write(ledger, store: SQLiteDatabase, event_bus: EventBus) -> None:
+async def test_broken_gift_does_not_block_next_write(recorder, store: SQLiteDatabase, event_bus: EventBus) -> None:
     broken = RoomMessagePayload(
         live_session_id=0,
         message_type="gift",  # type: ignore[arg-type]
@@ -334,7 +334,7 @@ async def test_broken_gift_does_not_block_next_write(ledger, store: SQLiteDataba
     assert "Y" in {r["gift_name"] for r in await store.execute("SELECT gift_name FROM gifts")}
 
 
-async def test_game_events_persist_with_null_empty_scene(ledger, store: SQLiteDatabase, event_bus: EventBus) -> None:
+async def test_game_events_persist_with_null_empty_scene(recorder, store: SQLiteDatabase, event_bus: EventBus) -> None:
     milestone = _game("milestone", "挖到钻石了！", scene="y=-12", timestamp_ms=1_700_000_000_020)
     await _emit(event_bus, "game.milestone", milestone)
     await _emit(event_bus, "game.attention_required", _game("attention_required"))
@@ -349,7 +349,7 @@ async def test_game_events_persist_with_null_empty_scene(ledger, store: SQLiteDa
     assert rows[1]["scene"] is None
 
 
-async def test_game_events_keep_save_reported_by_publisher(ledger, store: SQLiteDatabase, event_bus: EventBus) -> None:
+async def test_game_events_keep_save_reported_by_publisher(recorder, store: SQLiteDatabase, event_bus: EventBus) -> None:
     """发布方填的存档原样落库；不分存档的游戏不填，落空串。"""
     await _emit(event_bus, "game.milestone", _game("milestone", save_id="ab12", save_name="新的世界"))
     await _emit(event_bus, "game.milestone", _game("milestone"))
@@ -359,7 +359,7 @@ async def test_game_events_keep_save_reported_by_publisher(ledger, store: SQLite
 
 
 async def test_place_marks_land_as_place_rows_and_stay_out_of_game_progress(
-    ledger, store: SQLiteDatabase, event_bus: EventBus
+    recorder, store: SQLiteDatabase, event_bus: EventBus
 ) -> None:
     """地点动静落成 place_* 行，只给下播整理认地点；按场读游戏进展、按类型计数都不含它们。"""
     await _emit(event_bus, "game.milestone", _game("milestone", "灯塔盖好了", timestamp_ms=1_000))
@@ -389,7 +389,7 @@ def _task(task_id: str, status: str, **kwargs: Any) -> TaskChangedPayload:
 
 
 async def test_delegation_accept_and_end_land_as_paired_rows_outside_game_progress(
-    ledger, store: SQLiteDatabase, event_bus: EventBus
+    recorder, store: SQLiteDatabase, event_bus: EventBus
 ) -> None:
     """委派的受理与终态各落一行、按任务号配成一条账，记下发起方；受理行只存发起方原话，附带的来源对话
     （观众昵称、弹幕原话）不落库；过程变化、停滞提醒与 provider 型任务不落；
@@ -439,7 +439,7 @@ async def test_delegation_accept_and_end_land_as_paired_rows_outside_game_progre
     assert not any("观众甲" in message for message in stored), "来源对话不落库"
 
 
-async def test_startup_marks_leftover_open_delegations_interrupted(make_ledger, store: SQLiteDatabase) -> None:
+async def test_startup_marks_leftover_open_delegations_interrupted(make_recorder, store: SQLiteDatabase) -> None:
     """上一个进程留下的、还挂着受理的委派：落库器一启动就记成被打断（续播、开新场、收尾残留场都一样）。"""
     await store.events.insert_delegation_event(
         live_session_id=_FAKE_PK,
@@ -450,15 +450,15 @@ async def test_startup_marks_leftover_open_delegations_interrupted(make_ledger, 
         timestamp_ms=1_000,
         initiator="planner-react",
     )
-    ledger = make_ledger()
-    await ledger.start()
+    recorder = make_recorder()
+    await recorder.start()
 
     [record] = await store.events.list_session_delegations(live_session_id=_FAKE_PK)
     assert (record.status, record.summary) == ("interrupted", "重启前在做，被打断了，做到哪不确定")
 
 
-async def test_undelivered_report_is_left_to_the_delegation_ledger(
-    ledger, store: SQLiteDatabase, event_bus: EventBus
+async def test_undelivered_report_is_left_to_the_delegation_recorder(
+    recorder, store: SQLiteDatabase, event_bus: EventBus
 ) -> None:
     """ "停了没交付"的代发上报不落成游戏事件行（委派账里有终态行）；交付与卡住的上报照常落。"""
     await _emit(event_bus, "game.report", _game("report", "游戏那边停了，没交付结果", report_kind="undelivered"))
@@ -469,12 +469,12 @@ async def test_undelivered_report_is_left_to_the_delegation_ledger(
 
 
 async def test_game_event_write_failure_is_swallowed(
-    ledger, store: SQLiteDatabase, event_bus: EventBus, monkeypatch: pytest.MonkeyPatch
+    recorder, store: SQLiteDatabase, event_bus: EventBus, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def boom(**kwargs):
         raise RuntimeError("db locked")
 
-    monkeypatch.setattr(ledger.event_repo, "insert_game_event", boom)
+    monkeypatch.setattr(recorder.event_repo, "insert_game_event", boom)
     await _emit(event_bus, "game.error", _game("error", "写入会炸"))
     assert (await _counts(store))["game_events"] == 0
 
@@ -487,14 +487,14 @@ _ALL_EVENTS = [
 ]
 
 
-async def test_enter_event_is_not_persisted(ledger, store: SQLiteDatabase, event_bus: EventBus) -> None:
+async def test_enter_event_is_not_persisted(recorder, store: SQLiteDatabase, event_bus: EventBus) -> None:
     await _emit(event_bus, CoreEvents.ROOM_MESSAGE_ENTER, make_room_message(message_type="enter"))
     assert set((await _counts(store)).values()) == {0}
 
 
-async def test_nothing_persists_without_any_attributable_session(make_ledger, store: SQLiteDatabase, event_bus) -> None:
+async def test_nothing_persists_without_any_attributable_session(make_recorder, store: SQLiteDatabase, event_bus) -> None:
     """一场都没结束过（没有可归属的场次）：消息只在内存流转，全部类型都不落库。"""
-    await make_ledger(pk=None).start()
+    await make_recorder(pk=None).start()
     for event, payload in _ALL_EVENTS:
         await _emit(event_bus, event, payload)
     assert set((await _counts(store)).values()) == {0}
@@ -503,20 +503,20 @@ async def test_nothing_persists_without_any_attributable_session(make_ledger, st
 async def test_post_session_speech_lands_in_last_ended_session(store: SQLiteDatabase, event_bus: EventBus) -> None:
     """场后发言（上一场已结束、本场未开）落进刚结束的那一场，不再凭空消失。
 
-    走真实装配：盖章拦截器 + StorageLedger + LiveSessionManager——收播道别
+    走真实装配：盖章拦截器 + StorageRecorder + LiveSessionManager——收播道别
     与场后观众消息记成 0 时会被落库路径整体跳过，统计里凭空少一段。
     """
     manager = LiveSessionManager(store.sessions, store.chat, event_bus, platform="bilibili")
     await manager.start()
     event_bus.add_interceptor(SessionStampInterceptor(manager))
-    ledger = StorageLedger(
+    recorder = StorageRecorder(
         event_bus=event_bus,
         chat_repo=store.chat,
         viewer_repo=store.viewers,
         event_repo=store.events,
         session_manager=manager,
     )
-    await ledger.start()
+    await recorder.start()
     try:
         pk = await manager.open_session(kind="live")
         await _emit(event_bus, CoreEvents.ROOM_MESSAGE_DANMAKU, make_room_message(content="播中弹幕"))
@@ -534,21 +534,21 @@ async def test_post_session_speech_lands_in_last_ended_session(store: SQLiteData
         chat = await store.execute("SELECT live_session_id, content FROM live_chat WHERE message_type='danmaku'")
         assert [(r["live_session_id"], r["content"]) for r in chat] == [(pk, "播中弹幕")]
     finally:
-        await ledger.stop()
+        await recorder.stop()
 
 
-async def test_repeated_start_then_stop_unsubscribes_everything(make_ledger, store: SQLiteDatabase, event_bus) -> None:
-    ledger = make_ledger()
-    await ledger.start()
-    await ledger.start()
-    await ledger.stop()
+async def test_repeated_start_then_stop_unsubscribes_everything(make_recorder, store: SQLiteDatabase, event_bus) -> None:
+    recorder = make_recorder()
+    await recorder.start()
+    await recorder.start()
+    await recorder.stop()
     for event, payload in _ALL_EVENTS:
         await _emit(event_bus, event, payload)
     assert set((await _counts(store)).values()) == {0}
 
 
 async def test_dimension_changed_body_event_persists_to_game_events(
-    ledger: StorageLedger,
+    recorder: StorageRecorder,
     store: SQLiteDatabase,
     event_bus: EventBus,
 ) -> None:
@@ -575,7 +575,7 @@ async def test_dimension_changed_body_event_persists_to_game_events(
 
 
 async def test_others_things_stored_and_items_tossed_persist_as_item_delivery(
-    ledger: StorageLedger,
+    recorder: StorageRecorder,
     store: SQLiteDatabase,
     event_bus: EventBus,
 ) -> None:
@@ -669,14 +669,14 @@ async def test_others_things_stored_and_items_tossed_persist_as_item_delivery(
 
 
 async def test_stop_unsubscribes_item_delivery_body_events(
-    make_ledger,
+    make_recorder,
     store: SQLiteDatabase,
     event_bus: EventBus,
 ) -> None:
     """stop() 成对清理两个物品交付身体事件订阅，停机后再发事件不写库。"""
-    ledger = make_ledger()
-    await ledger.start()
-    await ledger.stop()
+    recorder = make_recorder()
+    await recorder.start()
+    await recorder.stop()
     await _emit(
         event_bus,
         CoreEvents.GAME_BODY_OTHERS_THINGS_TOUCHED,
@@ -700,7 +700,7 @@ async def test_stop_unsubscribes_item_delivery_body_events(
 
 
 async def test_provider_task_succeeded_persists_deduped_and_skips_noise(
-    ledger: StorageLedger,
+    recorder: StorageRecorder,
     store: SQLiteDatabase,
     event_bus: EventBus,
 ) -> None:
@@ -765,7 +765,7 @@ async def test_provider_task_succeeded_persists_deduped_and_skips_noise(
             timestamp_ms=25_000,
         ),
     )
-    # 噪声与非游戏归属过滤：空摘要、TaskLedger 占位文案、非 succeeded、alert=True 与 streamer 归属均不落库
+    # 噪声与非游戏归属过滤：空摘要、TaskRecords 占位文案、非 succeeded、alert=True 与 streamer 归属均不落库
     for noisy in (
         TaskChangedPayload(
             task_id="g-empty",
@@ -835,7 +835,7 @@ async def _masked_speech_rows(store: SQLiteDatabase) -> list[str]:
 async def test_live_ended_event_clears_session_masks(event_bus: EventBus, store: SQLiteDatabase, tmp_path) -> None:
     """live.ended 经总线到达：默认下播清遮名，之后的台词里同一昵称不再被遮成"一位观众"。"""
     privacy = PrivacyService(store.manager, db_path=store.db_path, key_path=tmp_path / "secrets" / "forget.key")
-    ledger = StorageLedger(
+    recorder = StorageRecorder(
         event_bus=event_bus,
         chat_repo=store.chat,
         viewer_repo=store.viewers,
@@ -843,7 +843,7 @@ async def test_live_ended_event_clears_session_masks(event_bus: EventBus, store:
         session_manager=FakeSessionManager(active_pk=_FAKE_PK),
         privacy=privacy,
     )
-    await ledger.start()
+    await recorder.start()
     try:
         privacy.add_masked_name("观众甲")
         await _emit(event_bus, CoreEvents.STREAMER_SPEECH, _speech("谢谢观众甲的陪伴"))
@@ -852,7 +852,7 @@ async def test_live_ended_event_clears_session_masks(event_bus: EventBus, store:
         await _emit(event_bus, CoreEvents.LIVE_ENDED, LiveEndedPayload(live_session_id=_FAKE_PK))
         await _emit(event_bus, CoreEvents.STREAMER_SPEECH, _speech("下场再见观众甲"))
     finally:
-        await ledger.stop()
+        await recorder.stop()
 
     assert await _masked_speech_rows(store) == ["谢谢一位观众的陪伴", "下场再见观众甲"]
 
@@ -862,7 +862,7 @@ async def test_live_ended_keeps_masks_when_streamer_agent_takes_over_cleanup(
 ) -> None:
     """主播 Agent 运行时接管（set_cleanup_on_live_ended(False)）：live.ended 只记录，不提前清遮名。"""
     privacy = PrivacyService(store.manager, db_path=store.db_path, key_path=tmp_path / "secrets" / "forget.key")
-    ledger = StorageLedger(
+    recorder = StorageRecorder(
         event_bus=event_bus,
         chat_repo=store.chat,
         viewer_repo=store.viewers,
@@ -870,8 +870,8 @@ async def test_live_ended_keeps_masks_when_streamer_agent_takes_over_cleanup(
         session_manager=FakeSessionManager(active_pk=_FAKE_PK),
         privacy=privacy,
     )
-    ledger.set_cleanup_on_live_ended(False)
-    await ledger.start()
+    recorder.set_cleanup_on_live_ended(False)
+    await recorder.start()
     try:
         privacy.add_masked_name("观众甲")
         await _emit(event_bus, CoreEvents.STREAMER_SPEECH, _speech("谢谢观众甲的陪伴"))
@@ -880,7 +880,7 @@ async def test_live_ended_keeps_masks_when_streamer_agent_takes_over_cleanup(
         await _emit(event_bus, CoreEvents.LIVE_ENDED, LiveEndedPayload(live_session_id=_FAKE_PK))
         await _emit(event_bus, CoreEvents.STREAMER_SPEECH, _speech("下场再见观众甲"))
     finally:
-        await ledger.stop()
+        await recorder.stop()
 
     # 接管模式下遮名要留到最后一句台词落库之后，由主播 Agent 自己调 finish_stream_end 清
     assert await _masked_speech_rows(store) == ["谢谢一位观众的陪伴", "下场再见一位观众"]

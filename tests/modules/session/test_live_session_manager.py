@@ -685,7 +685,7 @@ async def test_attribution_loads_last_ended_from_db_after_restart(store: SQLiteD
     assert await restarted.resolve_attribution_pk() == pk
 
 
-async def test_set_session_kind_moves_ledger_in_the_same_call(store: SQLiteDatabase, bus: EventBus) -> None:
+async def test_set_session_kind_syncs_memory_in_the_same_call(store: SQLiteDatabase, bus: EventBus) -> None:
     """正式场改成彩排：类型、档案行、本场承诺与整理进度在同一次调用里一起处理。"""
     manager = _make_manager(store, bus)
     await manager.start()

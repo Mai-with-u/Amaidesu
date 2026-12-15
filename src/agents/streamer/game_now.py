@@ -34,7 +34,7 @@ __all__ = [
     "GameSideLog",
     "GoalResultLine",
     "actual_doing_map",
-    "goal_results_from_ledger",
+    "goal_results_from_tasks",
     "render_game_now",
     "scrub_game_readings",
 ]
@@ -157,16 +157,16 @@ class GameSideLog:
         self._self_chat.clear()
 
 
-def goal_results_from_ledger(
-    ledger: Any,
+def goal_results_from_tasks(
+    records: Any,
     *,
     current_ms: int,
     exclude_initiator: str = "",
 ) -> Tuple[GoalResultLine, ...]:
     """从委派记录查询最近 15 分钟内结束的游戏子目标成败结果（旧→新，跨委派保留）。"""
-    if ledger is None:
+    if records is None:
         return ()
-    query = getattr(ledger, "recent_provider_outcomes", None)
+    query = getattr(records, "recent_provider_outcomes", None)
     if not callable(query):
         return ()
     floor = current_ms - _GOAL_RESULTS_WINDOW_MS

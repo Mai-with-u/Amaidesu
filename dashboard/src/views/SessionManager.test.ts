@@ -22,7 +22,7 @@ const api = vi.hoisted(() => ({
     remove: vi.fn(),
     discardResidual: vi.fn(),
   },
-  ledgerApi: { resettle: vi.fn() },
+  commitmentsApi: { resettle: vi.fn() },
   reviewApi: {
     exportUrl: vi.fn((ids: number[]) => `/api/v1/review/export?ids=${ids.join(',')}`),
   },

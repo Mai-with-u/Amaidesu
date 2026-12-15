@@ -18,7 +18,7 @@ from src.modules.storage.models.memory import (
 
 @pytest.fixture()
 async def store(tmp_path: Path):
-    db = SQLiteDatabase(tmp_path / "ledger.db")
+    db = SQLiteDatabase(tmp_path / "memory.db")
     await db.initialize()
     try:
         yield db
@@ -241,7 +241,9 @@ async def test_deleting_a_row_removes_it_from_every_snapshot(store: SQLiteDataba
     snapshot = await store.archive.get_snapshot(live_session_id=second)
     assert [item.line.text for item in snapshot.lines] == ["丙", "乙"]
 
-    await store.sessions.set_live_session_kind_with_ledger(live_session_id=first, kind="rehearsal", updated_at_ms=1)
+    await store.sessions.set_live_session_kind_with_memory_sync(
+        live_session_id=first, kind="rehearsal", updated_at_ms=1
+    )
     snapshot = await store.archive.get_snapshot(live_session_id=second)
     assert [item.line.text for item in snapshot.lines] == ["丙"]
     assert await store.archive.get_snapshot(live_session_id=first) is None
@@ -723,7 +725,7 @@ async def test_rerun_and_rehearsal_reopen_closures_made_by_that_session(store: S
         settled_at_ms=11_000,
         now_ms_value=11_000,
     )
-    result = await store.sessions.set_live_session_kind_with_ledger(
+    result = await store.sessions.set_live_session_kind_with_memory_sync(
         live_session_id=session_id, kind="rehearsal", updated_at_ms=12_000
     )
     assert result["reopened"] == 1
@@ -770,7 +772,7 @@ async def test_requeue_settlement_rejects_rehearsal_session(store: SQLiteDatabas
     assert await store.sessions.requeue_settlement(live_session_id=formal)
 
 
-async def test_set_live_session_kind_cleans_ledger_when_switched_to_rehearsal(store: SQLiteDatabase) -> None:
+async def test_set_live_session_kind_cleans_memory_when_switched_to_rehearsal(store: SQLiteDatabase) -> None:
     session_id = await _ended_session(store)
     await store.archive.insert_line(
         live_session_id=session_id, text="正式场档案", quote="正式场档案", evidence_chat_id=1
@@ -778,11 +780,11 @@ async def test_set_live_session_kind_cleans_ledger_when_switched_to_rehearsal(st
     await store.commitments.insert_commitment(what="正式场承诺", created_session_id=session_id)
     await store.sessions.mark_settle_done(live_session_id=session_id, settled_at_ms=6_000)
 
-    result = await store.sessions.set_live_session_kind_with_ledger(
+    result = await store.sessions.set_live_session_kind_with_memory_sync(
         live_session_id=session_id, kind="rehearsal", updated_at_ms=7_000
     )
 
-    assert result == {"changed": 1, "unchanged": 0, "ledger_removed": 2, "reopened": 0, "requeued": 0}
+    assert result == {"changed": 1, "unchanged": 0, "memory_removed": 2, "reopened": 0, "requeued": 0}
     row = await store.sessions.get_live_session(live_session_id=session_id)
     assert row is not None and row.kind == "rehearsal" and row.settled_at_ms is None
     assert await store.archive.list_lines(live_session_id=session_id) == []
@@ -795,11 +797,11 @@ async def test_set_live_session_kind_requeues_migration_marker_when_back_to_live
     # v24 迁移直接通过 SQL 将所有历史已结算场次刷成 settled_at_ms = ended_at_ms
     await store.execute("UPDATE live_sessions SET settled_at_ms=ended_at_ms WHERE id=?", (session_id,))
 
-    result = await store.sessions.set_live_session_kind_with_ledger(
+    result = await store.sessions.set_live_session_kind_with_memory_sync(
         live_session_id=session_id, kind="live", updated_at_ms=2_000
     )
 
-    assert result == {"changed": 1, "unchanged": 0, "ledger_removed": 0, "reopened": 0, "requeued": 1}
+    assert result == {"changed": 1, "unchanged": 0, "memory_removed": 0, "reopened": 0, "requeued": 1}
     row = await store.sessions.get_live_session(live_session_id=session_id)
     assert row is not None and row.kind == "live" and row.settled_at_ms is None and row.settle_attempts == 0
     pending = await store.sessions.list_sessions_pending_settle(limit=10)
@@ -809,16 +811,16 @@ async def test_set_live_session_kind_requeues_migration_marker_when_back_to_live
 async def test_set_live_session_kind_keeps_real_settlement_and_rejects_ongoing(store: SQLiteDatabase) -> None:
     session_id = await _ended_session(store)
     await store.sessions.mark_settle_done(live_session_id=session_id, settled_at_ms=9_000)
-    result = await store.sessions.set_live_session_kind_with_ledger(
+    result = await store.sessions.set_live_session_kind_with_memory_sync(
         live_session_id=session_id, kind="live", updated_at_ms=9_100
     )
     # 类型本来就是正式：什么都不做（不算"已改"，也不触发任何记忆表联动）
-    assert result == {"changed": 0, "unchanged": 1, "ledger_removed": 0, "reopened": 0, "requeued": 0}
+    assert result == {"changed": 0, "unchanged": 1, "memory_removed": 0, "reopened": 0, "requeued": 0}
     row = await store.sessions.get_live_session(live_session_id=session_id)
     assert row is not None and row.settled_at_ms == 9_000, "真正整理过的历史场次保持已整理"
 
     ongoing = await store.sessions.insert_live_session(started_at_ms=20_000)
-    result = await store.sessions.set_live_session_kind_with_ledger(
+    result = await store.sessions.set_live_session_kind_with_memory_sync(
         live_session_id=ongoing, kind="rehearsal", updated_at_ms=20_100
     )
-    assert result == {"changed": 0, "unchanged": 0, "ledger_removed": 0, "reopened": 0, "requeued": 0}
+    assert result == {"changed": 0, "unchanged": 0, "memory_removed": 0, "reopened": 0, "requeued": 0}

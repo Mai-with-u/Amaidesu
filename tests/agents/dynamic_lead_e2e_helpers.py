@@ -21,7 +21,7 @@ from src.modules.events.payloads.speech import StreamerSpeechPayload
 from src.modules.llm.payload import Response
 from src.modules.storage.models.rundown import Rundown, RundownSegment
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import TaskLedger
+from src.modules.tools.tasks import TaskRecords
 from tests.agents.minecraft_v1_fakes import (
     FakeMaicraft,
     LlmScript,
@@ -132,7 +132,7 @@ class DualAgentRig:
 
     bus: EventBus
     registry: ToolRegistry
-    ledger: TaskLedger
+    records: TaskRecords
     manager: AgentManager
     coordinator: LeadCoordinator
     server: FakeMaicraft
@@ -171,7 +171,7 @@ async def start_dual_agent_rig(
     register_core_events()
     bus = EventBus(enable_stats=False)
     registry = ToolRegistry(event_bus=bus)
-    ledger = TaskLedger(event_bus=bus, clock=fake_clock.now_ms)
+    records = TaskRecords(event_bus=bus, clock=fake_clock.now_ms)
     manager = AgentManager(tool_registry=registry)
     coordinator = LeadCoordinator(manager, event_bus=bus, clock=fake_clock.now_ms)
     manager.set_lead_coordinator(coordinator)
@@ -191,7 +191,7 @@ async def start_dual_agent_rig(
     # 注册真实框架工具提供者（含 framework_delegate / framework_suggest / framework_commentary 等）
     control_provider = build_agent_control_provider(
         manager,
-        ledger,
+        records,
         event_bus=bus,
         clock=fake_clock.now_ms,
         lead_coordinator=coordinator,
@@ -233,7 +233,7 @@ async def start_dual_agent_rig(
         event_bus=bus,
         tool_registry=registry,
         rundown_repo=FakeRundownRepo(effective_rundown),
-        task_ledger=ledger,
+        task_records=records,
         lead_coordinator=coordinator,
         clock=fake_clock.now_ms,
         **(streamer_extra_kwargs or {}),
@@ -246,7 +246,7 @@ async def start_dual_agent_rig(
         llm=mc_llm,
         bus=bus,
         registry=registry,
-        tracker=ledger,
+        tracker=records,
         live=None,
         mcp_client=SimpleNamespace(connected=True),
         mcp_provider=server,
@@ -277,7 +277,7 @@ async def start_dual_agent_rig(
     return DualAgentRig(
         bus=bus,
         registry=registry,
-        ledger=ledger,
+        records=records,
         manager=manager,
         coordinator=coordinator,
         server=server,

@@ -17,7 +17,7 @@ from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.agents import AgentLeadChangedPayload
 from src.modules.tools.models import ToolSpec
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import TaskLedger, TaskTracker
+from src.modules.tools.tasks import TaskRecords, TaskTracker
 
 
 class _StreamerStub(BaseAgent):
@@ -285,8 +285,8 @@ async def test_delegate_blocked_when_target_in_game_lead(api, initialized_config
     await mgr.start_all()
 
     coord = LeadCoordinator(mgr)
-    ledger = TaskLedger(event_bus=None)
-    tracker = TaskTracker(ToolRegistry(), ledger)
+    records = TaskRecords(event_bus=None)
+    tracker = TaskTracker(ToolRegistry(), records)
     client = await api(
         config_service=initialized_config, agent_manager=mgr, task_tracker=tracker, lead_coordinator=coord
     )

@@ -40,7 +40,7 @@ const panelStubs = vi.hoisted(() => ({
 }));
 
 const api = vi.hoisted(() => ({
-  ledgerApi: {
+  commitmentsApi: {
     listCommitments: vi.fn(),
     listCandidates: vi.fn(),
     getSettleState: vi.fn(),
@@ -160,7 +160,7 @@ function loadCounts(): Record<MemoryTabKey, number> {
 
 /** 徽标计数到目前为止被刷新的次数（每次刷新读一次整理状态） */
 function badgeRefreshCount(): number {
-  return api.ledgerApi.getSettleState.mock.calls.length;
+  return api.commitmentsApi.getSettleState.mock.calls.length;
 }
 
 beforeEach(() => {
@@ -168,9 +168,9 @@ beforeEach(() => {
   for (const reload of Object.values(panelStubs.reloads)) {
     reload.mockImplementation(async (): Promise<void> => undefined);
   }
-  api.ledgerApi.listCommitments.mockResolvedValue({ data: { open_count: 0 } });
-  api.ledgerApi.listCandidates.mockResolvedValue({ data: { pending_count: 0 } });
-  api.ledgerApi.getSettleState.mockResolvedValue({ data: { pending_count: 0 } });
+  api.commitmentsApi.listCommitments.mockResolvedValue({ data: { open_count: 0 } });
+  api.commitmentsApi.listCandidates.mockResolvedValue({ data: { pending_count: 0 } });
+  api.commitmentsApi.getSettleState.mockResolvedValue({ data: { pending_count: 0 } });
   api.playersApi.list.mockResolvedValue({ data: { items: [] } });
   api.playersApi.listCandidates.mockResolvedValue({ data: { pending_count: 0 } });
 });

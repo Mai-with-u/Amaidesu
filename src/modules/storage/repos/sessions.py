@@ -296,7 +296,7 @@ class SessionRepo(BaseRepo):
 
         return await self._run_in_executor(_exec)
 
-    async def set_live_session_kind_with_ledger(
+    async def set_live_session_kind_with_memory_sync(
         self,
         *,
         live_session_id: int,
@@ -315,7 +315,7 @@ class SessionRepo(BaseRepo):
         """
 
         def _exec() -> Dict[str, int]:
-            result = {"changed": 0, "unchanged": 0, "ledger_removed": 0, "reopened": 0, "requeued": 0}
+            result = {"changed": 0, "unchanged": 0, "memory_removed": 0, "reopened": 0, "requeued": 0}
             with self._manager.transaction(immediate=True) as conn:
                 row = conn.execute(
                     "SELECT kind, ended_at_ms, settled_at_ms FROM live_sessions WHERE id=?",
@@ -341,7 +341,7 @@ class SessionRepo(BaseRepo):
                     reopened_facts = reopen_social_facts_superseded_by_session(
                         conn, live_session_id=int(live_session_id), updated_at_ms=int(updated_at_ms)
                     )
-                    result["ledger_removed"] = (
+                    result["memory_removed"] = (
                         delete_archive_lines_by_session(conn, live_session_id=int(live_session_id))
                         + delete_commitments_by_session(conn, live_session_id=int(live_session_id))
                         + delete_social_facts_by_session(conn, live_session_id=int(live_session_id))

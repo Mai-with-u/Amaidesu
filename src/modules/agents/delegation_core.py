@@ -40,7 +40,7 @@ from src.modules.tools.tasks import (
     REPLY_NOTE_AT_KEY,
     REPLY_NOTE_KEY,
     TERMINAL_TASK_STATES,
-    TaskLedger,
+    TaskRecords,
     TaskRecord,
 )
 from src.modules.utils.time_utils import now_ms
@@ -178,7 +178,7 @@ class DelegationCore:
     def __init__(
         self,
         manager: AgentManager,
-        task_ledger: Optional[TaskLedger],
+        task_records: Optional[TaskRecords],
         event_bus: Optional[Any] = None,
         clock: Optional[Callable[[], int]] = None,
         *,
@@ -186,7 +186,7 @@ class DelegationCore:
         watchdog_interval_ms: int = _DELEGATION_WATCHDOG_INTERVAL_MS,
     ) -> None:
         self._manager = manager
-        self._task_ledger = task_ledger
+        self._task_records = task_records
         self._event_bus = event_bus
         self._clock = clock or now_ms
         self._watchdog_timeout_ms = watchdog_timeout_ms
@@ -203,7 +203,7 @@ class DelegationCore:
         self._watchdog_task: Optional[asyncio.Task[None]] = None
         self._stopping = False
         self._subscribed = False
-        if event_bus is not None and task_ledger is not None:
+        if event_bus is not None and task_records is not None:
             event_bus.on(CoreEvents.TASK_CHANGED, self._on_task_changed, model_class=TaskChangedPayload)
             event_bus.on(CoreEvents.TOOL_RESULT_WILDCARD, self._on_tool_result, model_class=ToolResultPayload)
             self._subscribed = True
@@ -212,7 +212,7 @@ class DelegationCore:
 
     def start(self) -> None:
         """启动看门狗低频定时检查循环（幂等；无记录表或间隔 ≤0 时跳过）。"""
-        if self._task_ledger is None or self._watchdog_interval_ms <= 0:
+        if self._task_records is None or self._watchdog_interval_ms <= 0:
             return
         if self._watchdog_task is not None and not self._watchdog_task.done():
             return
@@ -299,10 +299,10 @@ class DelegationCore:
 
     def _has_active_provider_goals(self, executor: str) -> bool:
         """执行者名下此刻是否有正在跑的后台子目标（provider 型任务，如长距离出行、采集、建造）。"""
-        if self._task_ledger is None:
+        if self._task_records is None:
             return False
-        for task_id in self._task_ledger.active_task_ids():
-            record = self._task_ledger.get(task_id)
+        for task_id in self._task_records.active_task_ids():
+            record = self._task_records.get(task_id)
             if (
                 record is not None
                 and record.source == "provider"
@@ -318,16 +318,16 @@ class DelegationCore:
 
     def check_watchdog(self) -> None:
         """巡检全部执行者手上的【在做】委派：无在跑子目标且超时无工具/任务活动时提醒发起方定夺。"""
-        if self._task_ledger is None or self._watchdog_timeout_ms <= 0:
+        if self._task_records is None or self._watchdog_timeout_ms <= 0:
             return
         now = self._clock()
         executors = set(self._watchdog)
-        for task_id in self._task_ledger.active_task_ids():
-            rec = self._task_ledger.get(task_id)
+        for task_id in self._task_records.active_task_ids():
+            rec = self._task_records.get(task_id)
             if rec is not None and rec.source == "agent" and rec.tool == "framework_delegate":
                 executors.add(rec.executor)
         for executor in sorted(executors):
-            board = read_board(self._task_ledger, executor)
+            board = read_board(self._task_records, executor)
             in_hand = board.in_hand
             if in_hand is None:
                 self._watchdog.pop(executor, None)
@@ -401,16 +401,16 @@ class DelegationCore:
             f"委派无活动提醒降级为记录告警（发起方 '{record.initiator}' 无可用递话入口或拒收）: "
             f"task_id={record.task_id}，已 {waited_min} 分钟无活动"
         )
-        if self._task_ledger is not None:
-            self._task_ledger.alert_stall(record.task_id, summary=summary)
+        if self._task_records is not None:
+            self._task_records.alert_stall(record.task_id, summary=summary)
 
     # -------------------- 看板辅助与序号分配 --------------------
 
     def _alloc_backlog_no(self, executor: str, existing: int = 0) -> int:
         # 续播恢复可能已把上一进程的待办单直接写回委派记录，分配前先与记录里既有最大短编号对齐以免撞号
         floor = self._backlog_nos.get(executor, 0)
-        if self._task_ledger is not None:
-            for item in read_board(self._task_ledger, executor).backlog:
+        if self._task_records is not None:
+            for item in read_board(self._task_records, executor).backlog:
                 if item.backlog_no > floor:
                     floor = item.backlog_no
         if existing > 0:
@@ -423,9 +423,9 @@ class DelegationCore:
         return nxt
 
     def _next_tail_seq(self) -> int:
-        if self._task_ledger is not None:
-            for task_id in self._task_ledger.active_task_ids():
-                rec = self._task_ledger.get(task_id)
+        if self._task_records is not None:
+            for task_id in self._task_records.active_task_ids():
+                rec = self._task_records.get(task_id)
                 if rec is not None:
                     seq = int(rec.snapshot.get(BACKLOG_SEQ_KEY) or 0)
                     if seq > self._tail_seq:
@@ -434,9 +434,9 @@ class DelegationCore:
         return self._tail_seq
 
     def _next_head_seq(self) -> int:
-        if self._task_ledger is not None:
-            for task_id in self._task_ledger.active_task_ids():
-                rec = self._task_ledger.get(task_id)
+        if self._task_records is not None:
+            for task_id in self._task_records.active_task_ids():
+                rec = self._task_records.get(task_id)
                 if rec is not None:
                     seq = int(rec.snapshot.get(BACKLOG_SEQ_KEY) or 0)
                     if seq < self._head_seq:
@@ -452,17 +452,17 @@ class DelegationCore:
 
     def board_of(self, executor: str) -> Board:
         """读取 ``executor`` 当前的委派看板（在做 + 待办；只读）。"""
-        return read_board(self._task_ledger, executor)
+        return read_board(self._task_records, executor)
 
     def _clear_held_flags(self, executor: str, *, except_task_id: str = "") -> None:
         """有新委派送达执行者后，清掉同执行者待办件上的 held 标记，使搁下的件后续能正常轮到。"""
-        if self._task_ledger is None:
+        if self._task_records is None:
             return
-        board = read_board(self._task_ledger, executor)
+        board = read_board(self._task_records, executor)
         for item in board.backlog:
             if item.task_id != except_task_id and item.held:
                 updated = {**item.snapshot, HELD_KEY: False}
-                self._task_ledger.update(item.task_id, "queued", snapshot=updated)
+                self._task_records.update(item.task_id, "queued", snapshot=updated)
 
     def _board_summary_lines(self, executor: str, board: Board) -> List[str]:
         current_ms = self._clock()
@@ -571,10 +571,10 @@ class DelegationCore:
 
     async def _drain_unlocked(self, executor: str) -> None:
         """执行者手上空着时，把待办里排最前且未标 held 的那件送达（搁下过的件带进度按新任务送达）。"""
-        if self._task_ledger is None:
+        if self._task_records is None:
             return
         while True:
-            board = read_board(self._task_ledger, executor)
+            board = read_board(self._task_records, executor)
             if board.in_hand is not None:
                 return
             nxt = board.next_ready()
@@ -582,7 +582,7 @@ class DelegationCore:
                 return
             target = self._manager.get_agent_by_name(executor)
             if target is None:
-                self._task_ledger.update(nxt.task_id, "failed", summary=f"送达失败：执行者 '{executor}' 不在名册")
+                self._task_records.update(nxt.task_id, "failed", summary=f"送达失败：执行者 '{executor}' 不在名册")
                 continue
             text = self._delivery_text(
                 nxt.instruction, was_shelved=nxt.shelved or nxt.deliveries > 0, progress=nxt.shelved_progress
@@ -590,7 +590,7 @@ class DelegationCore:
             rejected = self._call_receive(target, instruction=text, task_id=nxt.task_id)
             if rejected:
                 logger.info(f"待办件送达被拒（task_id={nxt.task_id}, executor={executor}）：{rejected}")
-                self._task_ledger.update(nxt.task_id, "failed", summary=f"送达被目标拒收：{rejected}")
+                self._task_records.update(nxt.task_id, "failed", summary=f"送达被目标拒收：{rejected}")
                 continue
             ts = self._clock()
             snap = {
@@ -600,7 +600,7 @@ class DelegationCore:
                 HELD_KEY: False,
             }
             summary = "搁下的事重新送达执行" if nxt.shelved else "轮到执行，已送达目标"
-            self._task_ledger.update(nxt.task_id, "accepted", snapshot=snap, summary=summary)
+            self._task_records.update(nxt.task_id, "accepted", snapshot=snap, summary=summary)
             self._clear_held_flags(executor, except_task_id=nxt.task_id)
             self._watchdog_track(executor, nxt.task_id, ts)
             logger.info(f"待办件送达: {nxt.record.initiator} -> {executor}（task_id={nxt.task_id}，{summary}）")
@@ -608,7 +608,7 @@ class DelegationCore:
 
     def _deliver_fresh(self, target: BaseAgent, instruction: str, initiator: str) -> _DelegationOutcome:
         """直接送达一件全新委派并登记为【在做】。"""
-        assert self._task_ledger is not None
+        assert self._task_records is not None
         executor = target.name
         task_id = _generate_task_id()
         rejected = self._call_receive(target, instruction=instruction, task_id=task_id)
@@ -623,7 +623,7 @@ class DelegationCore:
             DELIVERIES_KEY: 1,
             DELIVERED_AT_KEY: ts,
         }
-        self._task_ledger.register(
+        self._task_records.register(
             task_id=task_id,
             provider="framework",
             tool="framework_delegate",
@@ -642,7 +642,7 @@ class DelegationCore:
 
     def _deliver_backlog_item(self, target: BaseAgent, picked: BoardItem) -> _DelegationOutcome:
         """把待办里选中的 ``picked`` 送达执行者并转为【在做】。"""
-        assert self._task_ledger is not None
+        assert self._task_records is not None
         executor = target.name
         text = self._delivery_text(
             picked.instruction,
@@ -662,7 +662,7 @@ class DelegationCore:
             DELIVERED_AT_KEY: ts,
             HELD_KEY: False,
         }
-        self._task_ledger.update(picked.task_id, "accepted", snapshot=snap, summary="从待办提上来开始做")
+        self._task_records.update(picked.task_id, "accepted", snapshot=snap, summary="从待办提上来开始做")
         self._clear_held_flags(executor, except_task_id=picked.task_id)
         self._watchdog_track(executor, picked.task_id, ts)
         logger.info(f"待办提拔为在做: {executor}（task_id={picked.task_id}）")
@@ -674,7 +674,7 @@ class DelegationCore:
         self, target: BaseAgent, instruction: str, initiator: str, *, front: bool = False
     ) -> _DelegationOutcome:
         """把一件新委派排进待办（front=True 排到最前，否则排到末尾）。"""
-        assert self._task_ledger is not None
+        assert self._task_records is not None
         executor = target.name
         task_id = _generate_task_id()
         ts = self._clock()
@@ -688,10 +688,10 @@ class DelegationCore:
             DELIVERIES_KEY: 0,
         }
         queued_snapshot = {**base_snapshot, QUEUED_AT_KEY: ts}
-        board_preview = read_board(self._task_ledger, executor)
+        board_preview = read_board(self._task_records, executor)
         position = 1 if front else len(board_preview.backlog) + 1
         # 新排入待办的委派直接按 queued 状态写入广播，避免先伪造 accepted 导致落库误把排队单记成已在做
-        self._task_ledger.register(
+        self._task_records.register(
             task_id=task_id,
             provider="framework",
             tool="framework_delegate",
@@ -702,7 +702,7 @@ class DelegationCore:
             snapshot=queued_snapshot,
             summary=f"目标手上有事，排进待办（待办{no}，第 {position} 位）",
         )
-        board_after = read_board(self._task_ledger, executor)
+        board_after = read_board(self._task_records, executor)
         actual_pos = next((idx for idx, b in enumerate(board_after.backlog, start=1) if b.task_id == task_id), position)
         label = f"{BACKLOG_LABEL_PREFIX}{no}"
         logger.info(f"委派入待办: {initiator} -> {executor}（task_id={task_id}, {label}, 第 {actual_pos} 位）")
@@ -718,7 +718,7 @@ class DelegationCore:
 
     def _shelve_record(self, item: BoardItem, *, progress: str, held: bool) -> str:
         """把一件在做单放回待办最前，保留做到哪了；返回它的待办短编号。"""
-        assert self._task_ledger is not None
+        assert self._task_records is not None
         executor = item.record.executor
         ts = self._clock()
         no = self._alloc_backlog_no(executor, existing=item.backlog_no)
@@ -733,24 +733,24 @@ class DelegationCore:
             HELD_KEY: held,
         }
         note = progress or "未记具体进展"
-        self._task_ledger.update(item.task_id, "queued", snapshot=snap, summary=f"先搁下回待办，做到：{note}")
+        self._task_records.update(item.task_id, "queued", snapshot=snap, summary=f"先搁下回待办，做到：{note}")
         return f"{BACKLOG_LABEL_PREFIX}{no}"
 
     def _settle_old_in_hand(self, item: BoardItem, *, current: str, progress: str, held_if_shelved: bool) -> None:
         """按 ``current``（done / shelve / drop）把已收手的旧在做单写入。"""
-        assert self._task_ledger is not None
+        assert self._task_records is not None
         if current == "done":
             detail = f"：{progress}" if progress else ""
-            self._task_ledger.update(item.task_id, "closed_by_initiator", summary=f"发起方认定已完成结单{detail}")
+            self._task_records.update(item.task_id, "closed_by_initiator", summary=f"发起方认定已完成结单{detail}")
         elif current == "drop":
             detail = f"：{progress}" if progress else ""
-            self._task_ledger.update(item.task_id, "cancelled", summary=f"换活作废不做了{detail}")
+            self._task_records.update(item.task_id, "cancelled", summary=f"换活作废不做了{detail}")
         else:
             self._shelve_record(item, progress=progress, held=held_if_shelved)
 
     def _rollback_in_hand(self, target: BaseAgent, old_item: BoardItem, progress: str, reject_reason: str) -> str:
         """新件送达被拒收时，把刚收手的旧件连同收手进度一并送回执行者；连送回都被拒则搁回待办最前保底不丢。"""
-        assert self._task_ledger is not None
+        assert self._task_records is not None
         executor = target.name
         # 旧件在第 1 步已经调过 release_delegation 清了在途目标和历史：不论进度是否为空，
         # 一律按重送达格式把"做到哪了"与核对现场提示拼进指令，不让执行侧从零盲做
@@ -765,7 +765,7 @@ class DelegationCore:
             }
             if progress:
                 snap[SHELVED_PROGRESS_KEY] = progress
-            self._task_ledger.update(old_item.task_id, "accepted", snapshot=snap, summary="新件被拒，恢复原在做委派")
+            self._task_records.update(old_item.task_id, "accepted", snapshot=snap, summary="新件被拒，恢复原在做委派")
             self._watchdog_track(executor, old_item.task_id, ts)
             logger.info(f"新件被拒收，已将原委派 {old_item.task_id} 送回 '{executor}' 继续做")
             return f"受理失败：目标 '{executor}' 拒收新委派（{reject_reason}）；原【{IN_HAND_LABEL}】「{old_item.own_words}」已送回继续执行。"
@@ -794,9 +794,9 @@ class DelegationCore:
         urgent: bool = False,
     ) -> _DelegationOutcome:
         """接单主入口（按执行者加锁串行）：闲时直派 / 忙时排待办 / 忙时收手结旧换新。"""
-        if self._task_ledger is None:
+        if self._task_records is None:
             return _DelegationOutcome(
-                ok=False, error="no_ledger", message="任务基建未装配（task_ledger 未注入），委派不可用"
+                ok=False, error="no_task_records", message="任务基建未装配（task_records 未注入），委派不可用"
             )
         executor = target.name
         # 兼容 urgent=True：等价于换成这件 + 在做的先搁下
@@ -816,7 +816,7 @@ class DelegationCore:
 
         self.check_watchdog()
         async with self._lock_of(executor):
-            board = read_board(self._task_ledger, executor)
+            board = read_board(self._task_records, executor)
             picked: Optional[BoardItem] = None
             if item_ref.strip():
                 picked = find_item(board, item_ref)
@@ -855,7 +855,7 @@ class DelegationCore:
             if mode == "queue":
                 if picked is not None:
                     snap = {**picked.snapshot, BACKLOG_SEQ_KEY: self._next_head_seq(), HELD_KEY: False}
-                    self._task_ledger.update(picked.task_id, "queued", snapshot=snap, summary="提到待办最前")
+                    self._task_records.update(picked.task_id, "queued", snapshot=snap, summary="提到待办最前")
                     return _DelegationOutcome(
                         ok=True,
                         task_id=picked.task_id,
@@ -894,7 +894,7 @@ class DelegationCore:
                 if old_outcome == "shelve":
                     if picked is not None:
                         snap = {**picked.snapshot, BACKLOG_SEQ_KEY: self._next_head_seq(), HELD_KEY: False}
-                        self._task_ledger.update(
+                        self._task_records.update(
                             picked.task_id, "queued", snapshot=snap, summary="目标不支持收手，提到待办最前"
                         )
                         return _DelegationOutcome(
@@ -948,11 +948,11 @@ class DelegationCore:
                     DELIVERED_AT_KEY: ts,
                     HELD_KEY: False,
                 }
-                self._task_ledger.update(
+                self._task_records.update(
                     picked.task_id, "accepted", snapshot=snap, summary="替换原任务，从待办提为在做"
                 )
             else:
-                self._task_ledger.register(
+                self._task_records.register(
                     task_id=new_task_id,
                     provider="framework",
                     tool="framework_delegate",
@@ -992,9 +992,9 @@ class DelegationCore:
         invoking_agent: str = "",
     ) -> _DelegationOutcome:
         """受理一次委派（完整前置序列）：基建在位 → 解析目标 → 接单。"""
-        if self._task_ledger is None:
+        if self._task_records is None:
             return _DelegationOutcome(
-                ok=False, error="no_ledger", message="任务基建未装配（task_ledger 未注入），委派不可用"
+                ok=False, error="no_task_records", message="任务基建未装配（task_records 未注入），委派不可用"
             )
         target, failure = self.resolve_target(target_name, caller, roster, invoking_agent=invoking_agent)
         if failure is not None:
@@ -1023,9 +1023,9 @@ class DelegationCore:
         invoking_agent: str = "",
     ) -> _SettleOutcome:
         """按短编号（'在做' / '待办N'）或内部任务号结单、搁下或撤单。"""
-        if self._task_ledger is None:
+        if self._task_records is None:
             return _SettleOutcome(
-                ok=False, error="no_ledger", message="任务基建未装配（task_ledger 未注入），结单不可用"
+                ok=False, error="no_task_records", message="任务基建未装配（task_records 未注入），结单不可用"
             )
         ref = item_ref.strip()
         if not ref:
@@ -1058,7 +1058,7 @@ class DelegationCore:
 
         resolved_target = target_name.strip()
         if not resolved_target and ref.startswith("deleg_"):
-            rec = self._task_ledger.get(ref)
+            rec = self._task_records.get(ref)
             if rec is not None and rec.source == "agent":
                 resolved_target = rec.executor
             else:
@@ -1074,7 +1074,7 @@ class DelegationCore:
         executor = target.name
 
         async with self._lock_of(executor):
-            board = read_board(self._task_ledger, executor)
+            board = read_board(self._task_records, executor)
             found = find_item(board, ref)
             if found is None:
                 if ref.startswith("deleg_"):
@@ -1095,7 +1095,7 @@ class DelegationCore:
                 if action == "shelve":
                     if found.shelved and progress.strip():
                         snap = {**found.snapshot, SHELVED_PROGRESS_KEY: progress.strip()}
-                        self._task_ledger.update(found.task_id, "queued", snapshot=snap)
+                        self._task_records.update(found.task_id, "queued", snapshot=snap)
                         return _SettleOutcome(
                             ok=True,
                             task_id=found.task_id,
@@ -1118,7 +1118,7 @@ class DelegationCore:
                     if action == "done"
                     else f"待办中被撤（还没送到执行方，source={caller or '未知'}{f'，{progress}' if progress else ''}）"
                 )
-                self._task_ledger.update(found.task_id, status, summary=summary)
+                self._task_records.update(found.task_id, status, summary=summary)
                 logger.info(f"待办件已结单: {found.task_id} ({found.label}) -> {status}")
                 return _SettleOutcome(
                     ok=True,
@@ -1171,7 +1171,7 @@ class DelegationCore:
                 )
 
             status = "closed_by_initiator" if action == "done" else "cancelled"
-            if self._task_ledger.get(found.task_id) is not None:
+            if self._task_records.get(found.task_id) is not None:
                 summary = (
                     f"发起方认定已完成：{merged}"
                     if action == "done" and merged
@@ -1181,7 +1181,7 @@ class DelegationCore:
                         else (f"发起方撤单不做了（source={caller or '未知'}{f'，{progress}' if progress else ''}）")
                     )
                 )
-                self._task_ledger.update(found.task_id, status, summary=summary)
+                self._task_records.update(found.task_id, status, summary=summary)
             self._watchdog.pop(executor, None)
             await self._drain_unlocked(executor)
             logger.info(f"在做委派已结单: {found.task_id} -> {status}（{executor}）")

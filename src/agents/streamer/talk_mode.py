@@ -52,11 +52,11 @@ class StreamerTalkModeMixin:
 
     def _is_game_waiting(self) -> bool:
         """在途游戏委派是否全部处于停滞或等待定夺（游戏暂时没法推进时切杂谈档撑场）。"""
-        if self._task_ledger is None:
+        if self._task_records is None:
             return False
         has_active = False
-        for task_id in self._task_ledger.active_task_ids():
-            record = self._task_ledger.get(task_id)
+        for task_id in self._task_records.active_task_ids():
+            record = self._task_records.get(task_id)
             if record is None or record.status not in IN_PROGRESS_TASK_STATES:
                 continue
             has_active = True
@@ -124,7 +124,7 @@ class StreamerTalkModeMixin:
             urgent_game
             or self._proactive_signals.game_pending
             or (cause is not None and cause.kind is TriggerKind.GAME)
-            or self._game_ledger.has_pending_urgent()
+            or self._game_timeline.has_pending_urgent()
         )
         rendered = self._talk_workbench.render_play_window(
             now_ms=self._clock(),

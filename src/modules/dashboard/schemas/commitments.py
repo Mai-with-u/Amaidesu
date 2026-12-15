@@ -179,7 +179,7 @@ class CandidateApproveRequest(BaseModel):
     lasting: bool = Field(default=False, description="是不是名字、住处、关系这类稳定的事（只对观众定下的有用）")
 
 
-class LedgerMutationResponse(BaseModel):
+class CommitmentMutationResponse(BaseModel):
     """承诺记录上的写操作统一回执。"""
 
     success: bool = Field(description="是否改到了数据")

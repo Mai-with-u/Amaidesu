@@ -88,7 +88,7 @@
  * 放回按钮置灰，要先取消一条。
  */
 import type { ArchiveLineItem } from '@/types';
-import { archiveLineTags, gameSaveLabel } from './ledgerView';
+import { archiveLineTags, gameSaveLabel } from './memoryView';
 
 withDefaults(
   defineProps<{

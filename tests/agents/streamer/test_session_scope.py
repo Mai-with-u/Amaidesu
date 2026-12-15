@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.agents.streamer.config import StreamerContextConfig
-from src.agents.streamer.game_ledger import GameLedger
+from src.agents.streamer.game_timeline import GameTimeline
 from src.agents.streamer.session_scope import LiveChatTurn, SessionScope, WindowMaterials
 from src.agents.streamer.timeline import (
     CHAPTER_MESSAGE_TYPE,
@@ -87,13 +87,13 @@ def _msg(text: str, ts: int) -> RoomMessagePayload:
 
 def _scope(
     *,
-    ledger: Any = None,
+    game_timeline: Any = None,
     chat: Any = None,
     session_manager: Any = None,
     timeline: Any = None,
 ) -> SessionScope:
     return SessionScope(
-        ledger=ledger if ledger is not None else GameLedger(),
+        game_timeline=game_timeline if game_timeline is not None else GameTimeline(),
         timeline=timeline if timeline is not None else _FakeTimeline(),
         chat=chat,
         session_manager=session_manager,
@@ -107,7 +107,7 @@ def _scope(
 async def test_open_window_drains_before_reading_history() -> None:
     calls: List[str] = []
 
-    class _SpyLedger(GameLedger):
+    class _SpyGameTimeline(GameTimeline):
         def drain(self, private_chat: Any = ()) -> GameEventBatch:  # noqa: ANN001 - 签名随基类
             calls.append("drain")
             return super().drain(private_chat=private_chat)
@@ -117,7 +117,7 @@ async def test_open_window_drains_before_reading_history() -> None:
             calls.append("project")
             return list(turns)
 
-    scope = _scope(ledger=_SpyLedger(), timeline=_SpyTimeline())
+    scope = _scope(game_timeline=_SpyGameTimeline(), timeline=_SpyTimeline())
 
     materials = await scope.open_window()
 
@@ -127,8 +127,8 @@ async def test_open_window_drains_before_reading_history() -> None:
 
 async def test_second_open_window_drains_empty_batch() -> None:
     scope = _scope()
-    ledger = scope.ledger
-    ledger.record_event("minecraft", "milestone", "挖到钻石", 1000)
+    timeline = scope.game_timeline
+    timeline.record_event("minecraft", "milestone", "挖到钻石", 1000)
 
     first = await scope.open_window()
     second = await scope.open_window()
@@ -139,7 +139,7 @@ async def test_second_open_window_drains_empty_batch() -> None:
 
 async def test_read_history_is_pure_read() -> None:
     scope = _scope()
-    scope.ledger.record_event("minecraft", "milestone", "挖到钻石", 1000)
+    scope.game_timeline.record_event("minecraft", "milestone", "挖到钻石", 1000)
     await scope.read_history()
 
     batch_before = scope.current_window_batch()
@@ -266,7 +266,7 @@ async def test_closing_round_speech_is_not_kept_as_unpersisted_turn() -> None:
 async def test_begin_and_end_session_reset_all_session_state() -> None:
     timeline = _FakeTimeline()
     scope = _scope(timeline=timeline)
-    scope.ledger.record_event("minecraft", "milestone", "挖到钻石", 1000)
+    scope.game_timeline.record_event("minecraft", "milestone", "挖到钻石", 1000)
     scope.record_private_chat("[minecraft] 玩家（私聊，只发给我）：悄悄说")
     scope._unpersisted_turns.append(_turn("未落库", 1))
     scope._timeline_notes.append(
@@ -332,7 +332,7 @@ async def test_private_chat_travels_with_window_batch_once() -> None:
 
 async def test_note_delegation_writes_timeline_note_without_window_batch() -> None:
     scope = _scope()
-    ledger = scope.ledger
+    timeline_rec = scope.game_timeline
 
     scope.note_delegation("minecraft", "去挖石头")
 
@@ -340,4 +340,4 @@ async def test_note_delegation_writes_timeline_note_without_window_batch() -> No
     assert len(materials.timeline_notes) == 1
     batch = scope.drain_window()
     assert batch.events == (), "委派行不进决策回合批次"
-    assert ledger is scope.ledger
+    assert timeline_rec is scope.game_timeline

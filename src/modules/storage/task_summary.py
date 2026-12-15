@@ -2,7 +2,7 @@
 
 本模块只管记录正文的行格式（写入与拆读），不判定记录能不能当作交付证据；
 判定与终态文案在 ``delivery_evidence``。``result_unconfirmed`` / ``counted_receipt``
-从这里转出，是给既有调用点（如 minecraft 的 goal_ledger）保留的引用入口，判定本体只有一份。
+从这里转出，是给既有调用点（如 minecraft 的 goal_records）保留的引用入口，判定本体只有一份。
 """
 
 from __future__ import annotations

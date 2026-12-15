@@ -1,6 +1,6 @@
 """续播恢复：上一进程在途委派重登记进任务记录表（轻量半补）。
 
-委派台账（TaskLedger）纯内存态，进程重启后整本清空；库里的委派账在启动期
+委派台账（TaskRecords）纯内存态，进程重启后整本清空；库里的委派账在启动期
 把没等到终态的受理记成"被打断"（interrupted）。续播被选中的场次把这些行
 重登记回台账并标注来源，收尾时不做。
 """
@@ -13,7 +13,7 @@ from typing import Any, Dict
 import pytest
 
 from src.modules.storage.database import SQLiteDatabase
-from src.modules.tools.tasks import TaskLedger
+from src.modules.tools.tasks import TaskRecords
 from tests.agents.streamer.helpers import make_streamer_agent
 
 
@@ -27,8 +27,8 @@ async def store(tmp_path: Path):
         await db.close()
 
 
-def _agent(store: SQLiteDatabase, ledger: TaskLedger):
-    return make_streamer_agent(task_ledger=ledger, event_repo=store.events)
+def _agent(store: SQLiteDatabase, records: TaskRecords):
+    return make_streamer_agent(task_records=records, event_repo=store.events)
 
 
 async def _seed_interrupted(store: SQLiteDatabase, session_id: int, task_id: str, *, instruction: str) -> None:
@@ -52,7 +52,7 @@ async def _seed_interrupted(store: SQLiteDatabase, session_id: int, task_id: str
     )
 
 
-async def test_resume_restores_interrupted_delegations_into_ledger(store) -> None:
+async def test_resume_restores_interrupted_delegations_into_records(store) -> None:
     session = await store.sessions.insert_live_session(started_at_ms=1_000, kind="live")
     await _seed_interrupted(store, session, "deleg_a", instruction="修一下刷铁机")
     await _seed_interrupted(store, session, "deleg_b", instruction="给苦力怕盖棚")
@@ -76,18 +76,18 @@ async def test_resume_restores_interrupted_delegations_into_ledger(store) -> Non
         initiator="streamer",
     )
 
-    ledger = TaskLedger()
-    agent = _agent(store, ledger)
-    await agent._restore_interrupted_delegations_to_ledger(session)
+    records = TaskRecords()
+    agent = _agent(store, records)
+    await agent._restore_interrupted_delegations_to_task_records(session)
 
-    restored: Dict[str, Any] = {tid: ledger.get(tid) for tid in ("deleg_a", "deleg_b")}
+    restored: Dict[str, Any] = {tid: records.get(tid) for tid in ("deleg_a", "deleg_b")}
     assert all(restored.values()), "被打断的在途委派应重登记进台账"
     for record in restored.values():
         assert record.executor == "minecraft"
         assert record.snapshot.get("restored") is True
         assert record.snapshot.get("note") == "恢复自上一进程（重启中断）"
         assert record.snapshot.get("instruction")
-    assert ledger.get("deleg_done") is None, "已有终态的委派不重登记"
+    assert records.get("deleg_done") is None, "已有终态的委派不重登记"
     # 同一执行者下最早那件恢复为在做（accepted），排在后面的恢复为待办（queued），不把排队单提前激活
     assert restored["deleg_a"].status == "accepted"
     assert restored["deleg_b"].status == "queued"
@@ -142,15 +142,15 @@ async def test_resume_preserves_explicit_queued_delegations_in_order_without_act
         accepted_before_ms=3_000,
     )
 
-    ledger = TaskLedger()
-    agent = _agent(store, ledger)
-    await agent._restore_interrupted_delegations_to_ledger(session)
+    records = TaskRecords()
+    agent = _agent(store, records)
+    await agent._restore_interrupted_delegations_to_task_records(session)
     await agent._restore_interrupted_delegations(session)
 
-    run_rec = ledger.get("deleg_run")
-    q1_rec = ledger.get("deleg_q1")
-    q2_rec = ledger.get("deleg_q2")
-    only_q_rec = ledger.get("deleg_only_queued")
+    run_rec = records.get("deleg_run")
+    q1_rec = records.get("deleg_q1")
+    q2_rec = records.get("deleg_q2")
+    only_q_rec = records.get("deleg_only_queued")
     assert run_rec is not None and run_rec.status == "accepted"
     assert q1_rec is not None and q1_rec.status == "queued" and q1_rec.snapshot["backlog_no"] == 1
     assert q2_rec is not None and q2_rec.status == "queued" and q2_rec.snapshot["backlog_no"] == 2
@@ -162,12 +162,12 @@ async def test_resume_preserves_explicit_queued_delegations_in_order_without_act
     assert in_hand_delegations["minecraft"].task_id == "deleg_run"
 
 
-async def test_resume_does_not_duplicate_existing_ledger_entries(store) -> None:
+async def test_resume_does_not_duplicate_existing_records_entries(store) -> None:
     session = await store.sessions.insert_live_session(started_at_ms=1_000, kind="live")
     await _seed_interrupted(store, session, "deleg_a", instruction="修一下刷铁机")
 
-    ledger = TaskLedger()
-    ledger.register(
+    records = TaskRecords()
+    records.register(
         task_id="deleg_a",
         provider="minecraft",
         tool="do_thing",
@@ -175,15 +175,15 @@ async def test_resume_does_not_duplicate_existing_ledger_entries(store) -> None:
         executor="minecraft",
         source="agent",
     )
-    agent = _agent(store, ledger)
-    await agent._restore_interrupted_delegations_to_ledger(session)
+    agent = _agent(store, records)
+    await agent._restore_interrupted_delegations_to_task_records(session)
     # register 幂等（保留先登记），台账里仍是原登记而非恢复件
-    record = ledger.get("deleg_a")
+    record = records.get("deleg_a")
     assert record is not None and record.snapshot.get("restored") is None
 
 
-async def test_restore_skipped_without_ledger_or_repo(store) -> None:
+async def test_restore_skipped_without_records_or_repo(store) -> None:
     session = await store.sessions.insert_live_session(started_at_ms=1_000, kind="live")
     await _seed_interrupted(store, session, "deleg_a", instruction="修一下刷铁机")
-    agent = make_streamer_agent(task_ledger=None, event_repo=store.events)
-    await agent._restore_interrupted_delegations_to_ledger(session)  # 不抛即通过
+    agent = make_streamer_agent(task_records=None, event_repo=store.events)
+    await agent._restore_interrupted_delegations_to_task_records(session)  # 不抛即通过

@@ -40,7 +40,7 @@ import { onScopeDispose } from 'vue';
 import { formatElapsedMs, truncateText } from '@/utils/format';
 import { ElNotification } from 'element-plus';
 import { useWebSocketStore } from '@/stores';
-import { ledgerApi } from '@/api';
+import { commitmentsApi } from '@/api';
 import { deliveryChannelLabel } from '@/components/problem-feedback/problemFeedbackDisplay';
 import { EVENT } from '@/types/events';
 import type {
@@ -122,7 +122,7 @@ export function useSystemNotifications(
    */
   async function checkPendingSettle(): Promise<void> {
     try {
-      const response = await ledgerApi.getSettleState();
+      const response = await commitmentsApi.getSettleState();
       const pending = response.data.pending_count;
       if (pending > 0) {
         notify(

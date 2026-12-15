@@ -27,7 +27,7 @@ import {
   unregisteredKindLabel,
   validateArchiveTitle,
   validateCloseQuote,
-} from './ledgerView';
+} from './memoryView';
 
 describe('承诺状态展示', () => {
   it('三种状态各有中文标签与对应颜色档', () => {

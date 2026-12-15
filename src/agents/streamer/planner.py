@@ -60,8 +60,8 @@ from src.agents.streamer.planner_render import (
 from src.agents.streamer.planner_types import PLANNER_PROFILE, RoundContext, RoundOutcome
 from src.agents.streamer.game_now import GameNow
 from src.modules.agents.delegation_board import Board
-from src.agents.streamer.game_ledger import (
-    GameLedger,
+from src.agents.streamer.game_timeline import (
+    GameTimeline,
     keep_recent_notes,
     sole_chat_player,
 )
@@ -608,7 +608,7 @@ class Planner:
         urgent_game = (
             (trigger_cause is not None and trigger_cause.kind is TriggerKind.GAME)
             or resolved_batch.has_urgent
-            or GameLedger.has_urgent_events(resolved_batch.events)
+            or GameTimeline.has_urgent_events(resolved_batch.events)
             or bool(private_game_chat)
             or any(note.said and not note.answered for note in resolved_batch.player_notes)
         )

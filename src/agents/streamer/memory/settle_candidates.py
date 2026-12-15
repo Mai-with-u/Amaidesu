@@ -357,7 +357,7 @@ def validate_claimed_missing(
     line_of: Callable[[Any], Optional[SettleSpeechLine]],
     game_of: Callable[[Any], Optional[str]],
     saves: SaveTimeline,
-    ledger_titles: Iterable[str],
+    commitment_titles: Iterable[str],
     taken_lines: Iterable[int],
     rejected_reply_chats: Iterable[int],
     rejected_titles: Iterable[str],
@@ -367,7 +367,7 @@ def validate_claimed_missing(
     她说"上次答应过你们……"，可能是漏登记了，也可能是她顺着观众的话编的，代码分不出来，交给人判：
 
     - 引文必须是本场她播出那一行的逐字片段；
-    - 记录里对得上的不列：归一化后与 ``ledger_titles``（未了结、已了结、本场新登记）任一条相同，或者那一行
+    - 记录里对得上的不列：归一化后与 ``commitment_titles``（未了结、已了结、本场新登记）任一条相同，或者那一行
       已经作了新承诺、了结的证据（``taken_lines``）；
     - 驳回过的同一句台词、同样的标题不再列；一行台词至多一条，一场至多三条；
     - 她当时在回一条真实观众弹幕的，候选挂上那条弹幕（删观众、忘了我时一起删）；弹幕里有个人信息时
@@ -375,7 +375,7 @@ def validate_claimed_missing(
     """
     check = CandidateCheck()
     lines_taken: Set[int] = {int(item) for item in taken_lines} | {int(item) for item in rejected_reply_chats}
-    titles: Set[str] = {normalize_title(item) for item in ledger_titles} | {
+    titles: Set[str] = {normalize_title(item) for item in commitment_titles} | {
         normalize_title(item) for item in rejected_titles
     }
     titles.discard("")

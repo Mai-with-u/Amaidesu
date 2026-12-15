@@ -32,7 +32,7 @@ from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.models.memory import KeptSnapshotLine, PendingArchiveLine
 from src.modules.storage.models.rundown import GAME_OPENING_TALK_RUNDOWN
 from src.modules.storage.repos import ChatRepo
-from src.modules.storage.storage_ledger import StorageLedger
+from src.modules.storage.storage_recorder import StorageRecorder
 from src.modules.tools import ToolRegistry
 from src.modules.types.game_save import GameSave
 from src.modules.utils.time_utils import now_ms
@@ -257,7 +257,7 @@ async def test_next_brief_reflects_operator_corrections(store: SQLiteDatabase) -
     assert "答应你画头像" not in second and "回头再说" not in second, "删掉/判误记的行下一份简报不再出现"
 
 
-async def test_brief_rerender_is_byte_identical_when_ledger_unchanged(store: SQLiteDatabase) -> None:
+async def test_brief_rerender_is_byte_identical_when_recorder_unchanged(store: SQLiteDatabase) -> None:
     """每个决策回合都按表快照重渲简报：表里简报用到的部分没变时，前后两份逐字节相同。
 
     简报在 Planner 系统提示词的前段，逐字节相同前缀缓存才命中。简报不取的那些行（对某位
@@ -297,7 +297,7 @@ async def test_brief_rerender_is_byte_identical_when_ledger_unchanged(store: SQL
     assert agent.memory_brief_text != first and "下次教你们搭电梯" in agent.memory_brief_text
 
 
-async def test_brief_is_empty_without_ledger_material(store: SQLiteDatabase) -> None:
+async def test_brief_is_empty_without_recorder_material(store: SQLiteDatabase) -> None:
     agent = _build_agent(store, FakeLLMManager())
     await agent._refresh_memory_brief()
     assert agent.memory_brief_text == "" and agent.memory_brief_commitment_ids == ()
@@ -489,8 +489,8 @@ async def test_use_memory_lands_with_the_line_and_stops_the_card(store: SQLiteDa
     await manager.start()
     bus.add_interceptor(SessionStampInterceptor(manager))
     writes = _AssistantWrites(store.chat)
-    ledger = StorageLedger(bus, writes, store.viewers, store.events, session_manager=manager)  # type: ignore[arg-type]
-    await ledger.start()
+    recorder = StorageRecorder(bus, writes, store.viewers, store.events, session_manager=manager)  # type: ignore[arg-type]
+    await recorder.start()
     speeches: List[StreamerSpeechPayload] = []
 
     async def _on_speech(event_name: str, payload: StreamerSpeechPayload, source: str) -> None:
@@ -567,7 +567,7 @@ async def test_use_memory_lands_with_the_line_and_stops_the_card(store: SQLiteDa
         await wait_until(lambda: writes.assistant_lines >= 1, what="点名的那句台词写进库")
     finally:
         await agent.stop()
-        await ledger.stop()
+        await recorder.stop()
         await bus.cleanup()
 
     planner_requests = [

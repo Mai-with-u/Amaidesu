@@ -141,7 +141,7 @@ export function isMinecraftGoalEntry(entry: ShowEntry): boolean {
   return entry.kind === 'tool' && entry.actor === 'maicraft_goal';
 }
 
-/** maicraft_execute 卡携带的 goal_id：结果载荷 result.data.goal_id（后端 ledger_task_id
+/** maicraft_execute 卡携带的 goal_id：结果载荷 result.data.goal_id（后端 task_id_of_goal
  *  即 `maicraft-goal-<goal_id>` 的配对键）。缺失或非数字为 null */
 export function minecraftExecuteGoalId(entry: ShowEntry): number | null {
   if (!isMinecraftExecuteEntry(entry)) return null;

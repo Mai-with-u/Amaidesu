@@ -18,7 +18,7 @@ from src.agents.minecraft.context import (
     json_text,
 )
 from src.agents.minecraft.furnace_wait import TIMER_DUE
-from src.agents.minecraft.goal_ledger import (
+from src.agents.minecraft.goal_records import (
     finish_notice,
     goal_failure_line,
     goal_label,
@@ -32,7 +32,7 @@ from src.agents.minecraft.maicraft import (
     PAUSED,
     GOAL,
     GoalRun,
-    goal_id_of_ledger,
+    goal_id_of_task,
     goal_run_of,
     reply_of,
 )
@@ -72,7 +72,7 @@ class GoalTrackMixin:
 
     def _track_goal(self, run: GoalRun) -> None:
         self._goals.track(run)
-        self._goal_ledger.track(run)
+        self._goal_records.track(run)
         self._solo_pacing.note_goal_started(run.goal_id, run.ability, run.purpose)
         self._logger.info(f"开始跟踪目标 {run.goal_id}（{run.ability}）：{run.state}")
 
@@ -91,12 +91,12 @@ class GoalTrackMixin:
             # 收手已直连取消过的旧任务目标：迟到的事件流回执静默收尾，不注入新任务对话
             if run.finished:
                 self._released_goal_ids.discard(run.goal_id)
-                self._goal_ledger.forget(run.goal_id)
-                self._goal_ledger.update_task_ledger(run)
+                self._goal_records.forget(run.goal_id)
+                self._goal_records.update_task_records(run)
             return
         if not stalled:
             self._wait_progress.note_progress()
-        before = self._goal_ledger.note_of(run.goal_id)
+        before = self._goal_records.note_of(run.goal_id)
         if run.finished:
             # 后台施工/建机/存盘勘察目标成功完工时失效设施短目录缓存，下一步尾部状态自动反映新设施
             tracked_mutating = run.goal_id in self._known_places_mutating_goals
@@ -105,7 +105,7 @@ class GoalTrackMixin:
                 self._mark_known_places_dirty()
             # 目标结束时角色可能已走远，旧坐标不再给后续新目标充当站桩基线
             self._last_self_coords = None
-            self._goal_ledger.settle_finished(run)
+            self._goal_records.settle_finished(run)
             self._solo_pacing.note_goal_finished(run.goal_id, run.ability, run.purpose, run.result_status)
             self._mining_facts.absorb_goal_result(self._mining_world_key(), run.result)
             # obtain 装好炉先走（partial + WRONG_TIME）不是做不成：记下回炉计时，等它响之前结束一轮算在等炉子
@@ -129,25 +129,25 @@ class GoalTrackMixin:
             await self._emit_spar_interaction(run)
             await self._emit_self_chat(run)
             return
-        self._goal_ledger.note(run)
+        self._goal_records.note(run)
         if stalled:
-            self._goal_ledger.note_stalled(run)
+            self._goal_records.note_stalled(run)
             await self._emit_game_event(
                 "attention_required",
                 f"有目标停着没动静：目标 {run.goal_id}（{goal_label(run)}）很长时间没有新事件，还没结束。",
             )
             return
-        self._goal_ledger.update_task_ledger(run)
+        self._goal_records.update_task_records(run)
         if run.state == AWAITING_ANSWER and before.get("question") != run.question:
             self._inject_wakeup_message(
                 f"[系统] 目标 {run.goal_id}（{goal_label(run)}）在等你回答：{json_text(run.question)}。"
                 f"用 maicraft_goal(operation=answer, goal_id={run.goal_id}, answer=选项编号) 回答。"
             )
-        elif run.state == PAUSED and not self._goal_ledger.pause_notice_sent(run.goal_id):
+        elif run.state == PAUSED and not self._goal_records.pause_notice_sent(run.goal_id):
             # 急事用一次就清掉，不拿去解释之后别的暂停；是否新鲜由通知函数按当下时刻判定。
             # 发没发过通知按通知列表判，不按记录状态——批内的目标查询会先把 paused 记上
             # （看门狗叫醒的批读一眼目标），随后才到的暂停事件不能因此被吞。
-            self._goal_ledger.mark_pause_notified(run.goal_id)
+            self._goal_records.mark_pause_notified(run.goal_id)
             urgent, self._urgent_before_pause = self._urgent_before_pause, None
             self._inject_wakeup_message(pause_notice(run, after_world_change, urgent, self._clock()))
 
@@ -167,7 +167,7 @@ class GoalTrackMixin:
     async def _on_goal_gone(self, goal_id: int, reason: str) -> None:
         """在跟踪的目标查不到了（多半是换了世界）：如实告诉任务，不让它挂着等不来的结果。"""
         self._wait_progress.note_progress()
-        note = self._goal_ledger.mark_gone(goal_id, reason)
+        note = self._goal_records.mark_gone(goal_id, reason)
         self._solo_pacing.note_goal_finished(
             goal_id,
             str(note.get("ability") or ""),
@@ -204,7 +204,7 @@ class GoalTrackMixin:
                 notice_message = others_things_line(entry)
         if kind == "items_tossed":
             # 朝玩家确认扔出物品后记录交互对象 UUID，并复用注意流同源剥离口径生成交付回执，
-            # 与 StorageLedger 落库的 game_events(item_delivery).message 逐字一致
+            # 与 StorageRecorder 落库的 game_events(item_delivery).message 逐字一致
             tossed_summary, tossed_facts = items_tossed_line(event)
             notice_message = tossed_summary
             tossed_uuid = str(tossed_facts.get("to_uuid") or "").strip()
@@ -363,7 +363,7 @@ class GoalTrackMixin:
 
     def on_task_notification(self, payload: TaskChangedPayload) -> None:
         """记录的变化回到这里：目标的成败已经由事件流直接送达，记录只补"长时间没进展"的告警。"""
-        goal_id = goal_id_of_ledger(payload.task_id)
+        goal_id = goal_id_of_task(payload.task_id)
         if goal_id is None or not getattr(payload, "alert", False) or not self._goals.tracking(goal_id):
             return
         self._inject_wakeup_message(
@@ -400,7 +400,7 @@ class GoalTrackMixin:
         ids = list(goal_ids) if goal_ids is not None else self._goals.tracked_ids()
         doings: Dict[int, str] = {}
         for gid in ids:
-            note = self._goal_ledger.note_of(gid)
+            note = self._goal_records.note_of(gid)
             doing = str(note.get("doing") or "").strip()
             if note.get("state") == PAUSED and "已暂停" not in doing:
                 doing = f"{doing}（已暂停）" if doing else "已暂停"
@@ -441,13 +441,13 @@ class GoalTrackMixin:
                 run = goal_run_of(item) if isinstance(item, dict) else None
                 if run is None or run.goal_id not in tracked:
                     continue
-                prev_state = self._goal_ledger.note_of(run.goal_id).get("state")
+                prev_state = self._goal_records.note_of(run.goal_id).get("state")
                 if run.finished or run.state == AWAITING_ANSWER or (prev_state is not None and run.state != prev_state):
                     # 目标刚结束、挂出提问或切换了暂停态，事件流下一页即送达：先记一次进展礼让事件流，
                     # 不抢先覆盖记录上的 state，免得吞掉 _on_goal_changed 的状态边沿通知（如 pause_notice）
                     self._wait_progress.note_progress()
                 else:
-                    self._goal_ledger.note(run)
+                    self._goal_records.note(run)
         doings = self._tracked_goal_doings(self._wait_progress.goal_ids)
         self._wait_progress.observe_state(coords, doings)
         return doings
@@ -554,7 +554,7 @@ class GoalTrackMixin:
             after_label=after,
         ):
             self._prefix_guard.expect_rewrite("换存档作废旧摘要")
-        self._goal_ledger.clear_finished()
+        self._goal_records.clear_finished()
         self._delegations.clear_reply_notes()
         if not self._task_finished:
             self._inject_wakeup_message(

@@ -15,7 +15,7 @@ import pytest
 from src.modules.events import EventBus
 from src.modules.events.payloads.core import CoreErrorPayload
 from src.modules.storage.database import SQLiteDatabase
-from src.modules.tools.tasks import TaskLedger
+from src.modules.tools.tasks import TaskRecords
 from tests.agents.streamer.helpers import ActiveSessionStub, make_streamer_agent
 
 
@@ -32,8 +32,8 @@ async def store(tmp_path: Path):
 async def _agent_with_live_game(store: SQLiteDatabase, **kwargs: Any):
     """在册一场 + 一个进行中的 minecraft 委派（使 _playing_games 判定在玩）。"""
     session = await store.sessions.insert_live_session(started_at_ms=1_000, kind="live")
-    ledger = TaskLedger()
-    ledger.register(
+    records = TaskRecords()
+    records.register(
         task_id="t1",
         provider="minecraft",
         tool="do_thing",
@@ -45,7 +45,7 @@ async def _agent_with_live_game(store: SQLiteDatabase, **kwargs: Any):
         social_fact_repo=store.social_facts,
         archive_repo=store.archive,
         session_manager=ActiveSessionStub(active_pk=session),
-        task_ledger=ledger,
+        task_records=records,
         **kwargs,
     )
     return agent
@@ -75,8 +75,8 @@ async def test_read_failure_emits_core_error_only_once(store) -> None:
             raise RuntimeError("库炸了")
 
     session = await store.sessions.insert_live_session(started_at_ms=1_000, kind="live")
-    ledger = TaskLedger()
-    ledger.register(
+    records = TaskRecords()
+    records.register(
         task_id="t1",
         provider="minecraft",
         tool="do_thing",
@@ -87,7 +87,7 @@ async def test_read_failure_emits_core_error_only_once(store) -> None:
     agent = make_streamer_agent(
         social_fact_repo=_BrokenRepo(),
         session_manager=ActiveSessionStub(active_pk=session),
-        task_ledger=ledger,
+        task_records=records,
         event_bus=bus,
     )
     try:

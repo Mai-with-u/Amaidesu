@@ -195,10 +195,10 @@ async def test_rehearsal_kind_change_removes_facts_and_reopens_superseded(store)
     )
     assert new_id is not None
 
-    result = await store.sessions.set_live_session_kind_with_ledger(
+    result = await store.sessions.set_live_session_kind_with_memory_sync(
         live_session_id=rehearsal, kind="rehearsal", updated_at_ms=9999
     )
-    assert result["ledger_removed"] >= 1
+    assert result["memory_removed"] >= 1
     assert await store.social_facts.get_fact(fact_id=new_id) is None
     old = await store.social_facts.get_fact(fact_id=old_id)
     assert old is not None

@@ -78,7 +78,7 @@ class LeadBatchTermination:
         pending = host._goals.tracked_ids()
         cooking = host._furnace_waits.waiting()
         active_timers = host._wait_progress.active_timers()
-        actionable = host._goal_ledger.actionable_goal_ids()
+        actionable = host._goal_records.actionable_goal_ids()
         if pending:
             await host._stand_for_goals(pending)
             host._lead_empty_turns = 0
@@ -115,7 +115,7 @@ class LeadBatchTermination:
                         "推进下一项待办或更新待办清单；若确实需要等待外部条件再直接结束本轮。\n"
                         + json_text(
                             {
-                                "goals_needing_you": host._goal_ledger.notes_for(actionable),
+                                "goals_needing_you": host._goal_records.notes_for(actionable),
                                 "open_todos": [t.content for t in host._mc_state.todos if t.status != "done"],
                             }
                         ),
@@ -173,7 +173,7 @@ class DelegationBatchTermination:
         # 这时不调工具结束一轮和后台目标在跑一样是在等——不催、不挂起上报主播，也不代发成"停了没交付"
         cooking = host._furnace_waits.waiting()
         active_timers = host._wait_progress.active_timers()
-        actionable = host._goal_ledger.actionable_goal_ids()
+        actionable = host._goal_records.actionable_goal_ids()
         if actionable or (not pending and not cooking and not active_timers and host._unfinished_todos()):
             return await self._continue_after_no_progress(
                 host, messages, reminded, "仍有目标在等你回答或被暂停，或还有未完成待办"
@@ -245,7 +245,7 @@ class DelegationBatchTermination:
                 + reason
                 + "。回答目标提出的问题、继续或取消被暂停的目标、推进下一项待办；确实无法推进时用 escalation 上报。\n"
                 + json_text(
-                    {"goals_needing_you": host._goal_ledger.notes_for(host._goal_ledger.actionable_goal_ids())}
+                    {"goals_needing_you": host._goal_records.notes_for(host._goal_records.actionable_goal_ids())}
                 ),
             }
         )
@@ -264,7 +264,7 @@ class DelegationBatchTermination:
         终态那一刻：目标刚收尾时不知道模型是否还要下达下一个目标，收口时点上的"全部终
         态"才是这一批真的做完了。目标里有 cancelled 的不自动收账：取消是执行方自己的
         决断，整单成败它最清楚，交给交付 / 报卡住 / 停了没交付的既有路径收场。LLM 的
-        交付上报保留且幂等：记录已终态时 ``DelegationBook.finish`` 空清单即空操作，先
+        交付上报保留且幂等：记录已终态时 ``DelegationRecords.finish`` 空清单即空操作，先
         于本兜底发生的交付照常写终态、发上报，晚到的交付不重复写、叙述通路照常。
         """
         if host._task_reported or host._task_suspended:
@@ -276,7 +276,7 @@ class DelegationBatchTermination:
         finished = host._delegations.finished_ids
         if not finished:
             return
-        results = host._goal_ledger.recent_finished()
+        results = host._goal_records.recent_finished()
         if not results:
             return
         statuses = {str(entry.get("status")) for entry in results}

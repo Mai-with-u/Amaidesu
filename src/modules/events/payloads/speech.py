@@ -46,7 +46,7 @@ class StreamerSpeechPayload(BasePayload):
     事件名：``streamer.speech`` —— 主播 Agent 已生成一条发言。
 
     发布者：StreamerAgent（``_dispatch_speech_and_emotion``）。
-    订阅者：SimulatorService（节奏唤醒）、StorageLedger（落 live_chat）、
+    订阅者：SimulatorService（节奏唤醒）、StorageRecorder（落 live_chat）、
     字幕器、未来回放/字幕存档等。
 
     Attributes:

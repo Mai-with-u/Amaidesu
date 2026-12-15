@@ -9,7 +9,7 @@
 - DashboardServer：WebUI（仅作为 observer，不参与决策/执行数据流）
 - LogStreamer + EventHistoryRecorder：日志 + 事件历史
 
-关闭顺序：CollectorManager.stop_all → SimulatorService.stop → AgentManager.stop_all → EventRecorder.stop → StorageLedger.stop → EventBus.cleanup → LLMManager.cleanup
+关闭顺序：CollectorManager.stop_all → SimulatorService.stop → AgentManager.stop_all → EventRecorder.stop → StorageRecorder.stop → EventBus.cleanup → LLMManager.cleanup
 """
 
 from __future__ import annotations
@@ -111,8 +111,8 @@ from src.modules.storage.retention import RetentionService
 from src.modules.subtitle import build_subtitle_infrastructure
 from src.modules.subtitle.backends import DashboardBackend
 from src.modules.tts import TTSProvider, TtsEngineMissingAlert, build_tts_infrastructure
-from src.modules.storage.storage_ledger import StorageLedger
-from src.modules.tools import TaskLedger, TaskTracker, ToolHealthMonitor, ToolOperations, ToolRegistry
+from src.modules.storage.storage_recorder import StorageRecorder
+from src.modules.tools import TaskRecords, TaskTracker, ToolHealthMonitor, ToolOperations, ToolRegistry
 from src.modules.tools.tasks import resolve_tasks_config
 from src.modules.tools.bootstrap import bind_core_tools
 from src.modules.vision.look_at_screen import LookAtScreenProvider
@@ -356,7 +356,7 @@ class AppComponents:
     agent_manager: Optional["AgentManager"]
     simulator_service: Optional["SimulatorService"]
     database: "SQLiteDatabase"
-    storage_ledger: Optional["StorageLedger"]
+    storage_recorder: Optional["StorageRecorder"]
     session_manager: "LiveSessionManager"
     tool_registry: Optional[ToolRegistry]
     health_monitor: Optional[ToolHealthMonitor]
@@ -391,7 +391,7 @@ async def create_app_components(
     config_service: ConfigService,
     dev_webui: bool = False,
     *,
-    storage_ledger_auto_start: bool = True,
+    storage_recorder_auto_start: bool = True,
     session_manager_auto_start: bool = True,
     providers_auto_start: bool = True,
     log_streamer_persist: bool = True,
@@ -404,7 +404,7 @@ async def create_app_components(
 
     装配分两段（契约）：
     - 第 ① 段 构造 + 接线：LLM 为基座，再装存储与记忆、EventBus 与拦截器与
-      场次管理、EventHistoryRecorder + StorageLedger（溯源链收口）、Collector、
+      场次管理、EventHistoryRecorder + StorageRecorder（溯源链收口）、Collector、
       ToolRegistry L2/L1 接线与审计——所有 ``event_bus.on`` 在此段就位；
       本段不触发业务运行态（不得发 live.started 之类的边界事件）。
     - 第 ② 段 启动/触发：``agent_manager.start_all()``（Agent 订阅生效）先行，
@@ -415,7 +415,7 @@ async def create_app_components(
         config: 完整配置字典
         config_service: 配置服务实例
         dev_webui: 是否启用 WebUI 开发模式
-        storage_ledger_auto_start: 是否启动 StorageLedger 订阅。
+        storage_recorder_auto_start: 是否启动 StorageRecorder 订阅。
             ``--dry`` 模式传 False，避免组合根冒烟时事件被处理（写入数据库）。
             关闭链（``run_shutdown``）无论如何都会 ``stop()`` 一次，幂等安全。
         session_manager_auto_start: 是否启动 LiveSessionManager（残留场次收口）。
@@ -430,7 +430,7 @@ async def create_app_components(
     Returns:
         AppComponents：字段依次为 event_bus / llm_service / dashboard_server /
         event_recorder / collector_manager / agent_manager / simulator_service /
-        database / storage_ledger / session_manager / tool_registry /
+        database / storage_recorder / session_manager / tool_registry /
         health_monitor / task_tracker / tts_diagnostics_recorder /
         maibot_sync_reporter
     """
@@ -464,7 +464,7 @@ async def create_app_components(
     llm_service: Optional[LLMManager] = None
     event_recorder: Optional[EventHistoryRecorder] = None
     tts_diagnostics_recorder: Optional[TtsDiagnosticsRecorder] = None
-    storage_ledger: Optional[StorageLedger] = None
+    storage_recorder: Optional[StorageRecorder] = None
     maibot_sync_reporter: Optional[LiveStatusReporter] = None
     maigo_bridge: Optional[MaiGOBridge] = None
     clipping_service: Optional[ClippingService] = None
@@ -484,7 +484,7 @@ async def create_app_components(
             config=config,
             config_service=config_service,
             dev_webui=dev_webui,
-            storage_ledger_auto_start=storage_ledger_auto_start,
+            storage_recorder_auto_start=storage_recorder_auto_start,
             session_manager_auto_start=session_manager_auto_start,
             providers_auto_start=providers_auto_start,
             log_streamer_persist=log_streamer_persist,
@@ -503,7 +503,7 @@ async def create_app_components(
                     "llm_service": llm_service,
                     "event_recorder": event_recorder,
                     "tts_diagnostics_recorder": tts_diagnostics_recorder,
-                    "storage_ledger": storage_ledger,
+                    "storage_recorder": storage_recorder,
                     "maibot_sync_reporter": maibot_sync_reporter,
                     "maigo_bridge": maigo_bridge,
                     "clipping_service": clipping_service,
@@ -535,7 +535,7 @@ async def create_app_components(
             agent_manager=state["agent_manager"],
             simulator_service=state["simulator_service"],
             database=state["database"],  # type: ignore[arg-type]
-            storage_ledger=state["storage_ledger"],
+            storage_recorder=state["storage_recorder"],
             session_manager=state["session_manager"],  # type: ignore[arg-type]
             tool_registry=state["tool_registry"],
             health_monitor=state["health_monitor"],
@@ -559,7 +559,7 @@ async def _assemble_app_components(
     config: Dict[str, Any],
     config_service: ConfigService,
     dev_webui: bool,
-    storage_ledger_auto_start: bool,
+    storage_recorder_auto_start: bool,
     session_manager_auto_start: bool,
     providers_auto_start: bool,
     log_streamer_persist: bool,
@@ -593,7 +593,7 @@ async def _assemble_app_components(
 
     # LiveSessionManager：场次唯一事实源（开启/结束/删除/归属解析）。
     # 启动不自动开新场次；无显式场次期间 ``resolve_pk()`` 返回 None，
-    # 下游 StorageLedger 据此跳过落库。platform 是装配期常量（本项目生产
+    # 下游 StorageRecorder 据此跳过落库。platform 是装配期常量（本项目生产
     # 平台为 B 站），主播发言行落库与 open_session 未显式指定时经此取值。
     # 候场归属阻断谓词晚接：PreliveCoordinator 在下方候场装配段才创建，
     # manager 经此只读查询（未装配时视为不阻断）
@@ -672,19 +672,19 @@ async def _assemble_app_components(
         state["tts_diagnostics_recorder"] = tts_diagnostics_recorder
         logger.info("TTS 合成诊断记录已启动")
 
-    # --- StorageLedger（订阅 room.message.# 落业务表）---
+    # --- StorageRecorder（订阅 room.message.# 落业务表）---
     # storage.toml [viewers]：新出现的观众 ID 按昵称自动关联老观众的时限
     viewer_identity_config = ViewerIdentityConfig.from_dict(config.get("viewers") or {})
-    storage_ledger: Optional[StorageLedger] = await _start_storage_ledger(
+    storage_recorder: Optional[StorageRecorder] = await _start_storage_recorder(
         event_bus,
         database,
-        auto_start=storage_ledger_auto_start,
+        auto_start=storage_recorder_auto_start,
         session_manager=session_manager,
         name_match_window_ms=viewer_identity_config.name_match_window_days * 86_400_000,
         privacy=privacy_service,
         retention=retention_service,
     )
-    state["storage_ledger"] = storage_ledger
+    state["storage_recorder"] = storage_recorder
 
     # --- 直播近况与整场记录同步给 MaiBot（[maibot_sync]）---
     # 第 ① 段只接线订阅：心跳随 live.started 才起，第 ② 段 Agent 启动补写回顾发出的
@@ -855,7 +855,7 @@ async def _assemble_app_components(
             # 删除/遮名服务：回忆工具与线索推送按它遮名、核对遗忘命令
             privacy_service=privacy_service,
             # 存储账本：下播收尾由主播 Agent 编排（等道别与整理落库后再做清理）
-            storage_ledger=storage_ledger,
+            storage_recorder=storage_recorder,
             # 生物名册与工作文档（Minecraft Agent 跨场次记得主播起的名字、谁死了，以及各存档的笔记与待办）
             creature_repo=database.game_creatures,
             work_docs_repo=database.game_work_docs,
@@ -961,13 +961,13 @@ async def _assemble_app_components(
         # --- 通用任务基建（[tools.tasks] 段读取，缺省用默认节拍；支撑跨轮委托的异步任务跟踪）---
         # 记录表挂事件总线（task.changed 广播）；跟踪循环与 Agent 生命周期同步启停。
         _tools_cfg_tmp = (config.get("tools") or {}) if isinstance(config, dict) else {}
-        task_ledger = TaskLedger(event_bus=event_bus)
+        task_records = TaskRecords(event_bus=event_bus)
         tasks_poll_ms, tasks_wait_ms, stall_auto_cancel_alerts = resolve_tasks_config(
             _tools_cfg_tmp if isinstance(_tools_cfg_tmp, dict) else None,
         )
         task_tracker = TaskTracker(
             tool_registry,
-            task_ledger,
+            task_records,
             poll_interval_ms=tasks_poll_ms,
             wait_timeout_ms=tasks_wait_ms,
         )
@@ -1033,14 +1033,14 @@ async def _assemble_app_components(
                 # 删除/遮名服务：回忆工具与线索推送按它遮名、核对遗忘命令
                 privacy_service=privacy_service,
                 # 存储账本：主播 Agent 据此编排下播收尾
-                storage_ledger=storage_ledger,
+                storage_recorder=storage_recorder,
                 creature_repo=database.game_creatures,
                 work_docs_repo=database.game_work_docs,
                 problem_feedback_repo=database.game_problem_feedback,
                 # 组合根无独立 context 组装配置来源：显式 None（Planner 走内置默认）
                 context_assembler_config=None,
                 task_tracker=task_tracker,
-                task_ledger=task_ledger,
+                task_records=task_records,
                 lead_coordinator=lead_coordinator,
                 maigo_bridge=maigo_bridge,
             ),
@@ -1243,7 +1243,7 @@ async def _assemble_app_components(
         # --- 框架 Agent 控制与委派原语（provider=framework；组合根单例 DelegationCore 供工具面与控制面共享）---
         from src.modules.agents.control import DelegationCore, build_agent_control_provider
 
-        delegation_core = DelegationCore(agent_manager, task_ledger, event_bus=event_bus)
+        delegation_core = DelegationCore(agent_manager, task_records, event_bus=event_bus)
 
         def _wrapup_active() -> bool:
             # 解说收尾闸的状态事实源：场次管理器的 wrapup_active_pk（非空整数 = 正在准备下播）；
@@ -1253,7 +1253,7 @@ async def _assemble_app_components(
         if tool_registry is not None:
             framework_provider = build_agent_control_provider(
                 agent_manager,
-                task_ledger,
+                task_records,
                 event_bus=event_bus,
                 delegation_core=delegation_core,
                 lead_coordinator=lead_coordinator,
@@ -1437,7 +1437,7 @@ async def _assemble_app_components(
         agent_manager=agent_manager,
         simulator_service=simulator_service,
         database=database,
-        storage_ledger=storage_ledger,
+        storage_recorder=storage_recorder,
         session_manager=session_manager,
         tool_registry=tool_registry if agents_config else None,
         health_monitor=health_monitor if agents_config else None,
@@ -1453,7 +1453,7 @@ async def _assemble_app_components(
         instance_lock=instance_lock,
     )
     # 绑定热重启完整停机回调：走与正常退出相同的反向清理链（停采集器/Agent → 停控制台 →
-    # 等 StorageLedger/EventBus/在途 LLM 出账收敛 → 关 SQLite → 释放单实例锁），
+    # 等 StorageRecorder/EventBus/在途 LLM 出账收敛 → 关 SQLite → 释放单实例锁），
     # 仅跳过 close_session 以保留进行中场次供新进程前置续播
     if dashboard_server is not None:
         set_shutdown_cb = getattr(dashboard_server, "set_shutdown_callback", None)
@@ -1493,7 +1493,7 @@ async def _start_event_recorder(
         return None
 
 
-async def _start_storage_ledger(
+async def _start_storage_recorder(
     event_bus: EventBus,
     database: SQLiteDatabase,
     *,
@@ -1502,8 +1502,8 @@ async def _start_storage_ledger(
     name_match_window_ms: Optional[int] = None,
     privacy: Optional[PrivacyService] = None,
     retention: Optional[RetentionService] = None,
-) -> Optional[StorageLedger]:
-    """构造 StorageLedger 并按 ``auto_start`` 决定是否订阅。
+) -> Optional[StorageRecorder]:
+    """构造 StorageRecorder 并按 ``auto_start`` 决定是否订阅。
 
     ``--dry`` 模式传 ``auto_start=False`` 仅构造不订阅，避免组合根冒烟
     时落无关测试数据；``run_shutdown`` 仍然 stop 一次（leader 幂等）。
@@ -1514,7 +1514,7 @@ async def _start_storage_ledger(
     按昵称自动关联老观众的时限，不传取默认值。
     """
     try:
-        ledger = StorageLedger(
+        recorder = StorageRecorder(
             event_bus=event_bus,
             chat_repo=database.chat,
             viewer_repo=database.viewers,
@@ -1527,14 +1527,14 @@ async def _start_storage_ledger(
             game_player_repo=database.game_players,
         )
         if auto_start:
-            await ledger.start()
+            await recorder.start()
         logger.info(
-            f"StorageLedger 已构造（auto_start={auto_start}；场次归属经 LiveSessionManager 解析；"
+            f"StorageRecorder 已构造（auto_start={auto_start}；场次归属经 LiveSessionManager 解析；"
             "订阅 room.message.# → 业务表 + streamer.speech → live_chat.assistant）"
         )
-        return ledger
+        return recorder
     except Exception as exc:
-        logger.warning(f"StorageLedger 构造/启动失败: {exc}")
+        logger.warning(f"StorageRecorder 构造/启动失败: {exc}")
         return None
 
 
@@ -2110,7 +2110,7 @@ async def run_shutdown(
     settle_active_session: bool = True,
     reraise_cancelled: bool = True,
 ) -> None:
-    """按依赖关系反向关闭：先停数据生产者 CollectorManager，再停 SimulatorService 与 AgentManager，然后 Dashboard；场次结账（热重启时跳过以保留续播场次）在事件历史/总线拆除之前（live.ended 要被记录）；随后事件历史/StorageLedger（先等在途写入落库再解绑），再依次停 ToolHealthMonitor、关闭 MCP stdio 子进程、清理 EventBus，等待在途 LLM 调用与出账落库收敛后清理 LLMManager、冲刷诊断落盘线程，最后关闭 SQLiteDatabase 并释放单实例锁。"""
+    """按依赖关系反向关闭：先停数据生产者 CollectorManager，再停 SimulatorService 与 AgentManager，然后 Dashboard；场次结账（热重启时跳过以保留续播场次）在事件历史/总线拆除之前（live.ended 要被记录）；随后事件历史/StorageRecorder（先等在途写入落库再解绑），再依次停 ToolHealthMonitor、关闭 MCP stdio 子进程、清理 EventBus，等待在途 LLM 调用与出账落库收敛后清理 LLMManager、冲刷诊断落盘线程，最后关闭 SQLiteDatabase 并释放单实例锁。"""
     event_bus = components.event_bus
     llm_service = components.llm_service
     dashboard_server = components.dashboard_server
@@ -2119,7 +2119,7 @@ async def run_shutdown(
     agent_manager = components.agent_manager
     simulator_service = components.simulator_service
     database: Optional["SQLiteDatabase"] = components.database
-    storage_ledger: Optional["StorageLedger"] = components.storage_ledger
+    storage_recorder: Optional["StorageRecorder"] = components.storage_recorder
     session_manager: Optional["LiveSessionManager"] = components.session_manager
     tool_registry: Optional[ToolRegistry] = components.tool_registry
     health_monitor: Optional[ToolHealthMonitor] = components.health_monitor
@@ -2230,13 +2230,13 @@ async def run_shutdown(
     if diagnostics_writer is None and event_recorder is not None:
         diagnostics_writer = event_recorder.diagnostics_writer
 
-    if storage_ledger is not None:
-        logger.info("正在停止 StorageLedger...")
-        wait_writes_fn = getattr(storage_ledger, "wait_writes_idle", None)
+    if storage_recorder is not None:
+        logger.info("正在停止 StorageRecorder...")
+        wait_writes_fn = getattr(storage_recorder, "wait_writes_idle", None)
         if callable(wait_writes_fn):
-            await safe_log(wait_writes_fn(timeout_ms=5_000), "StorageLedger.wait_writes_idle")
-        await safe_log(storage_ledger.stop(), "StorageLedger")
-        logger.info("StorageLedger 已停止")
+            await safe_log(wait_writes_fn(timeout_ms=5_000), "StorageRecorder.wait_writes_idle")
+        await safe_log(storage_recorder.stop(), "StorageRecorder")
+        logger.info("StorageRecorder 已停止")
 
     # 工具熔断器探活：先停 monitor 循环（不再触发新的 recover_tool），
     # 再关闭 MCP stdio 子进程（停机收尾：``close_mcp_providers`` 负责关闭
@@ -2295,7 +2295,7 @@ async def run_shutdown(
     if components.privacy_service is not None:
         await safe_log(components.privacy_service.close(), "PrivacyService.close")
 
-    # 最后才关闭 SQLite 连接管理器，确保全部 Agent、事件、StorageLedger 与在途 LLM 出账均已落库
+    # 最后才关闭 SQLite 连接管理器，确保全部 Agent、事件、StorageRecorder 与在途 LLM 出账均已落库
     if database is not None:
         logger.info("正在关闭 SQLiteDatabase...")
         await safe_log(database.close(), "SQLiteDatabase.close")
@@ -2340,7 +2340,7 @@ async def main() -> None:
             config,
             config_service,
             dev_webui=args.dev_webui,
-            storage_ledger_auto_start=not args.dry,
+            storage_recorder_auto_start=not args.dry,
             session_manager_auto_start=not args.dry,
             providers_auto_start=not args.dry,
             log_streamer_persist=not args.dry,

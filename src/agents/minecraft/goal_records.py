@@ -11,7 +11,7 @@
 （快照 ``game_progress_notes``，状态不动——委派终态只由交付上报 / 撤单 /
 下播兜底写）``task_tracker`` 缺省 None = 只记内存簿，不写框架记录（无任务基建
 的装配降级）。批级委派的任务号清单经构造注入的 ``finished_ids`` 供给现取
-（即 :class:`DelegationBook.finished_ids`）：批的生命周期归 Agent，记录只读
+（即 :class:`DelegationRecords.finished_ids`）：批的生命周期归 Agent，记录只读
 快照、不持它。
 
 通知路由（结束/暂停/提问时唤醒哪个队列）留在 Agent；本模块只出文案：
@@ -30,12 +30,12 @@ from src.modules.storage.task_summary import result_unconfirmed
 from src.modules.tools.tasks import TERMINAL_TASK_STATES
 
 from .context import json_text
-from .maicraft import AWAITING_ANSWER, EXECUTE, PROVIDER, PAUSED, GoalRun, ledger_status_of, ledger_task_id
+from .maicraft import AWAITING_ANSWER, EXECUTE, PROVIDER, PAUSED, GoalRun, goal_status_of, task_id_of_goal
 from .mod_facts import goal_mining_and_pits_notes
 from .stop_receipt import stop_goal_label
 
 __all__ = [
-    "GoalLedger",
+    "GoalRecords",
     "finish_notice",
     "goal_failure_line",
     "goal_label",
@@ -44,7 +44,7 @@ __all__ = [
     "use_air_misuse_hint",
 ]
 
-logger = get_logger("MinecraftGoalLedger")
+logger = get_logger("MinecraftGoalRecords")
 
 # 最近结束的目标保留条数：新任务开始时清空，恢复与集中整理带上看
 _RECENT_FINISHED_GOALS = 6
@@ -214,7 +214,7 @@ def _no_batch_task_ids() -> Sequence[str]:
     return ()
 
 
-class GoalLedger:
+class GoalRecords:
     """目标三簿与目标↔任务记录/委派记录的登记联动。非线程安全；仅在 Agent 事件循环内使用。"""
 
     def __init__(
@@ -228,7 +228,7 @@ class GoalLedger:
         task_tracker: 框架侧任务记录（缺省 None = 只记内存簿的装配降级）
         agent_name: 发起方注册名（任务记录登记的 initiator）
         finished_ids: 本批已写入、待联动结算的委派任务号供给（即
-            :class:`DelegationBook.finished_ids` 的只读快照）；缺省 None =
+            :class:`DelegationRecords.finished_ids` 的只读快照）；缺省 None =
             批级联动无任务号（无委派基建的装配降级）
         """
         self._task_tracker = task_tracker
@@ -301,16 +301,16 @@ class GoalLedger:
         """目标结束的完整收账：清此刻的样子与暂停标记、进最近结束簿、写任务账终态。"""
         self.forget(run.goal_id)
         self.remember_finished(run)
-        self.update_task_ledger(run)
+        self.update_task_records(run)
 
     def mark_gone(self, goal_id: int, reason: str) -> Dict[str, Any]:
         """在跟踪的目标查不到了（多半是换了世界）：按失败收账，返回它最后的样子。"""
         note = self._notes.pop(goal_id, {"goal_id": goal_id})
         self._paused.discard(goal_id)
         self._append_finished_deduped({**note, "status": "gone", "summary": reason})
-        ledger = self._framework_ledger()
-        if ledger is not None:
-            ledger.update(ledger_task_id(goal_id), "failed", summary=reason)
+        records = self._framework_task_records()
+        if records is not None:
+            records.update(task_id_of_goal(goal_id), "failed", summary=reason)
         self._note_batch_progress(f"游戏目标 {goal_id} 不在了：{reason}")
         return note
 
@@ -345,7 +345,7 @@ class GoalLedger:
         self.note(run)
         if self._task_tracker is not None:
             self._task_tracker.track(
-                task_id=ledger_task_id(run.goal_id),
+                task_id=task_id_of_goal(run.goal_id),
                 provider=PROVIDER,
                 tool=EXECUTE,
                 initiator=self._agent_name,
@@ -356,38 +356,38 @@ class GoalLedger:
         """execute 当场返回终态的目标补写记录：先按受理登记、再写终态，记录才广播得出这次变化。"""
         if self._task_tracker is not None:
             self._task_tracker.track(
-                task_id=ledger_task_id(run.goal_id),
+                task_id=task_id_of_goal(run.goal_id),
                 provider=PROVIDER,
                 tool=EXECUTE,
                 initiator=self._agent_name,
                 snapshot=run.data,
             )
-        self.update_task_ledger(run)
+        self.update_task_records(run)
 
-    def update_task_ledger(self, run: GoalRun, summary: str = "") -> None:
+    def update_task_records(self, run: GoalRun, summary: str = "") -> None:
         """目标进度/终态写任务记录；终态时给本批吸收的委派写游戏侧进展备注。"""
-        ledger = self._framework_ledger()
-        if ledger is None:
+        records = self._framework_task_records()
+        if records is None:
             return
-        status = ledger_status_of(run)
-        ledger.update(ledger_task_id(run.goal_id), status, snapshot=run.data, summary=summary or run.summary)
+        status = goal_status_of(run)
+        records.update(task_id_of_goal(run.goal_id), status, snapshot=run.data, summary=summary or run.summary)
         if status in TERMINAL_TASK_STATES:
             self._note_batch_progress(_dry_goal_summary(run))
 
     def note_stalled(self, run: GoalRun) -> None:
         """Mod 报告目标停着没动静的记录中间态：快照带停滞标记，本批委派记录同步打标。"""
-        ledger = self._framework_ledger()
-        if ledger is not None:
-            ledger.update(
-                ledger_task_id(run.goal_id),
-                ledger_status_of(run),
+        records = self._framework_task_records()
+        if records is not None:
+            records.update(
+                task_id_of_goal(run.goal_id),
+                goal_status_of(run),
                 snapshot={**run.data, "stalled": True},
                 summary=f"Mod 报告目标长时间没有新事件，仍未结束：{run.doing or run.ability}",
             )
         self._flag_batch_stalled(run.goal_id, run.ability)
 
-    def _framework_ledger(self) -> Optional[Any]:
-        return getattr(self._task_tracker, "ledger", None)
+    def _framework_task_records(self) -> Optional[Any]:
+        return getattr(self._task_tracker, "task_records", None)
 
     def _note_batch_progress(self, summary: str) -> None:
         """批级关联：批内目标收尾一步，给本批吸收的委派写一条游戏侧进展备注。
@@ -398,16 +398,16 @@ class GoalLedger:
         终态只由交付上报、撤单、下播兜底写。任务号经构造注入的
         ``finished_ids`` 供给现取；条目不在册（已被终态移除）的跳过。
         """
-        ledger = self._framework_ledger()
-        if ledger is None:
+        records = self._framework_task_records()
+        if records is None:
             return
         for task_id in self._finished_ids():
-            record = ledger.get(task_id)
+            record = records.get(task_id)
             if record is None:
                 continue
             notes = list(record.snapshot.get("game_progress_notes") or [])
             notes.append(summary)
-            ledger.update(
+            records.update(
                 task_id,
                 record.status,
                 snapshot={**record.snapshot, "game_progress_notes": notes[-_GAME_PROGRESS_NOTES_MAX:]},
@@ -418,13 +418,13 @@ class GoalLedger:
 
         目标随后恢复有动静时由常规进度写入覆盖掉这份标记。
         """
-        ledger = self._framework_ledger()
-        if ledger is None:
+        records = self._framework_task_records()
+        if records is None:
             return
         for task_id in self._finished_ids():
-            record = ledger.get(task_id)
+            record = records.get(task_id)
             if record is None:
                 continue
             stalled = dict(record.snapshot.get("stalled_goals") or {})
             stalled[str(goal_id)] = ability
-            ledger.update(task_id, "running", snapshot={**record.snapshot, "stalled_goals": stalled})
+            records.update(task_id, "running", snapshot={**record.snapshot, "stalled_goals": stalled})

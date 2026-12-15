@@ -141,7 +141,7 @@ export function sessionStateLabel(
  * 算出（``GET /live-sessions/summary``），组合式把响应映射成这个形状——
  * kindCounts 补齐两个键的零值，页面不必判缺。
  */
-export interface SessionLedgerSummary {
+export interface SessionRecordSummary {
   /** 命中的场次数 */
   count: number;
   /** 总时长（毫秒；进行中的场次按请求时刻截算） */

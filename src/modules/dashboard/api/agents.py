@@ -370,7 +370,7 @@ async def delegate_to_agent(
     """
     result = await control.delegate(name, request.instruction)
     if not result["ok"]:
-        code = {"not_found": 404, "refused": 409, "no_ledger": 503, "game_in_lead": 409}.get(result["error"], 500)
+        code = {"not_found": 404, "refused": 409, "no_task_records": 503, "game_in_lead": 409}.get(result["error"], 500)
         raise HTTPException(status_code=code, detail=result["message"])
     return AgentDelegateResponse(
         accepted=bool(result["accepted"]),

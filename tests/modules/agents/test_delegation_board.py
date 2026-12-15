@@ -21,13 +21,13 @@ from src.modules.agents.delegation_text import (
     mark_prompt,
     own_words_of,
 )
-from src.modules.tools.tasks import TaskLedger
+from src.modules.tools.tasks import TaskRecords
 
 
 def test_read_board_orders_backlog_and_resolves_short_labels() -> None:
     """在做至多一件；待办按 backlog_seq 升序排列，短编号按各自 backlog_no 保持稳定、不因顺序调整改号。"""
-    ledger = TaskLedger()
-    ledger.register(
+    records = TaskRecords()
+    records.register(
         task_id="deleg_active",
         provider="framework",
         tool="framework_delegate",
@@ -37,7 +37,7 @@ def test_read_board_orders_backlog_and_resolves_short_labels() -> None:
         source="agent",
         snapshot={"own_words": "造刷铁机", DELIVERIES_KEY: 1, DELIVERED_AT_KEY: 2000},
     )
-    ledger.register(
+    records.register(
         task_id="deleg_fresh",
         provider="framework",
         tool="framework_delegate",
@@ -48,7 +48,7 @@ def test_read_board_orders_backlog_and_resolves_short_labels() -> None:
         snapshot={"own_words": "开菜地", BACKLOG_NO_KEY: 1, BACKLOG_SEQ_KEY: 10, DELIVERIES_KEY: 0},
     )
     # 编号 2 是后来搁下放回待办最前的（seq=-1 < 10）：排在队首，但短编号仍叫"待办2"
-    ledger.register(
+    records.register(
         task_id="deleg_shelved",
         provider="framework",
         tool="framework_delegate",
@@ -66,7 +66,7 @@ def test_read_board_orders_backlog_and_resolves_short_labels() -> None:
         },
     )
 
-    board = read_board(ledger, "minecraft")
+    board = read_board(records, "minecraft")
     assert board.in_hand is not None and board.in_hand.task_id == "deleg_active"
     assert board.in_hand.label == "在做"
     assert [item.task_id for item in board.backlog] == ["deleg_shelved", "deleg_fresh"]
@@ -83,8 +83,8 @@ def test_read_board_orders_backlog_and_resolves_short_labels() -> None:
 
 def test_next_ready_skips_held_shelved_item() -> None:
     """单独搁下且标了 held 的待办件不会被立即自动送回，排在后面的就绪件先轮到。"""
-    ledger = TaskLedger()
-    ledger.register(
+    records = TaskRecords()
+    records.register(
         task_id="deleg_held",
         provider="framework",
         tool="framework_delegate",
@@ -94,7 +94,7 @@ def test_next_ready_skips_held_shelved_item() -> None:
         source="agent",
         snapshot={"own_words": "先停下的活", BACKLOG_NO_KEY: 1, BACKLOG_SEQ_KEY: -1, HELD_KEY: True},
     )
-    ledger.register(
+    records.register(
         task_id="deleg_ready",
         provider="framework",
         tool="framework_delegate",
@@ -104,7 +104,7 @@ def test_next_ready_skips_held_shelved_item() -> None:
         source="agent",
         snapshot={"own_words": "后面排着的活", BACKLOG_NO_KEY: 2, BACKLOG_SEQ_KEY: 1, HELD_KEY: False},
     )
-    board = read_board(ledger, "minecraft")
+    board = read_board(records, "minecraft")
     ready = board.next_ready()
     assert ready is not None and ready.task_id == "deleg_ready"
 

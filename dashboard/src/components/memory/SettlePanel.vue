@@ -188,7 +188,7 @@
 import { onMounted, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import type { SettleListResponse, SettleSessionItem } from '@/types';
-import { ledgerApi } from '@/api';
+import { commitmentsApi } from '@/api';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { confirmAction } from '@/utils/confirmAction';
 import { formatDateTimeCn, formatRangeEnd } from '@/utils/format';
@@ -202,7 +202,7 @@ import {
   sideEffectText,
   snapshotChangeLabel,
   unregisteredKindLabel,
-} from './ledgerView';
+} from './memoryView';
 
 const emit = defineEmits<{ 'view-archive': [liveSessionId: number]; changed: [] }>();
 
@@ -219,7 +219,7 @@ async function reload(): Promise<void> {
   loading.value = true;
   loadError.value = '';
   try {
-    state.value = (await ledgerApi.getSettleState()).data;
+    state.value = (await commitmentsApi.getSettleState()).data;
   } catch (error) {
     loadError.value = getApiErrorMessage(error, '整理状态加载失败');
   } finally {
@@ -247,7 +247,7 @@ async function resettle(row: SettleSessionItem): Promise<void> {
   }
   resettlingId.value = row.live_session_id;
   try {
-    const response = await ledgerApi.resettle(row.live_session_id);
+    const response = await commitmentsApi.resettle(row.live_session_id);
     ElMessage.success(response.data.detail || '已排进下一次整理');
     emit('changed');
     await reload();

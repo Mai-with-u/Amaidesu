@@ -18,7 +18,7 @@
     </header>
 
     <el-tabs v-model="activeTab" class="maigo-tabs">
-      <el-tab-pane label="同步记录" name="ledger">
+      <el-tab-pane label="同步记录" name="records">
         <!-- 记录数据读取失败挂在页签内，不飘到内容页签上方 -->
         <el-alert
           v-if="loadError"
@@ -29,7 +29,7 @@
           show-icon
         />
         <!-- 首屏读取中的占位骨架，status 到达后按下方分支渲染 -->
-        <el-skeleton v-else-if="!status" :rows="4" animated class="ledger-skeleton" />
+        <el-skeleton v-else-if="!status" :rows="4" animated class="records-skeleton" />
         <template v-if="status?.assembled">
           <!-- 连接身份行：本端与服务的对应关系，记录的对应主体 -->
           <p class="identity-strip">
@@ -323,13 +323,13 @@ import { formatDateTime, formatNumber, relativeAge } from '@/utils/format';
 
 const router = useRouter();
 
-const activeTab = ref<'ledger' | 'content'>('ledger');
+const activeTab = ref<'records' | 'content'>('records');
 
 // 同步内容页签激活时挂起记录轮询（内容页签有自己的手动刷新，记录数据暂不可见）；
 // 切回记录页签立即静默刷新一次，消除轮询间隔（快路 3s / 远端 30s）造成的陈旧窗口
-const ledgerPollPaused = computed(() => activeTab.value === 'content');
+const recordsPollPaused = computed(() => activeTab.value === 'content');
 const { status, backfill, pending, remote, loading, loadError, refresh } = useMaigoSync({
-  paused: ledgerPollPaused,
+  paused: recordsPollPaused,
 });
 
 // 同步内容页签：懒加载（页签首次激活才拉数据），之后靠手动刷新，不自动轮询
@@ -578,7 +578,7 @@ function signalTag(status: string): { label: string; type: ElTagType } {
   color: var(--text-secondary);
 }
 
-.ledger-skeleton {
+.records-skeleton {
   padding: var(--spacing-md) 0;
 }
 

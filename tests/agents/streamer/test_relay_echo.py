@@ -138,7 +138,7 @@ async def test_rundown_window_relays_when_game_waits_for_my_decision() -> None:
     assert [call.tool_name for call in invoked] == ["framework_prompt"]
 
 
-async def test_task_ledger_decides_whether_game_waits() -> None:
+async def test_task_records_decides_whether_game_waits() -> None:
     """装了委派记录时 awaits_decision 以记录状态为准：等定夺为 True，答复一次后转为 False，回到在跑亦为 False。"""
     statuses = {"deleg_1": {"status": "waiting_for_decision"}}
     invoked: List[ToolInvocation] = []
@@ -191,7 +191,7 @@ async def test_answer_is_remembered_after_other_relays_push_it_out() -> None:
 _IN_FLIGHT_GATES = [("accepted", False), ("running", False), ("waiting_for_decision", True)]
 
 
-def _ledger_workbench(statuses: Dict[str, Dict[str, Any]], invoked: List[ToolInvocation]) -> DelegationWorkbench:
+def _records_workbench(statuses: Dict[str, Dict[str, Any]], invoked: List[ToolInvocation]) -> DelegationWorkbench:
     """装了委派记录（``statuses`` 按任务号给记录状态）的工作台，记下真正递到游戏侧的调用。"""
 
     async def _invoke(invocation: ToolInvocation) -> ToolExecutionResult:
@@ -222,7 +222,7 @@ async def test_delegation_kept_at_live_start_keeps_its_decision_gate(status: str
     """开播清场留下的委派（记录上还在做），awaits_decision 状态与清场前一致，且拆闸后补充要求照常放行。"""
     statuses = {"deleg_minecraft": {"status": status, "updated_at_ms": 1}}
     invoked: List[ToolInvocation] = []
-    workbench = _ledger_workbench(statuses, invoked)
+    workbench = _records_workbench(statuses, invoked)
     await workbench.handle("framework_delegate", {"agent": "minecraft", "instruction": "把女仆救回来"})
 
     workbench.reset()
@@ -237,7 +237,7 @@ async def test_delegation_kept_at_save_switch_keeps_its_decision_gate(status: st
     """换存档时留下的委派（记录上还在做），awaits_decision 状态与换存档前一致，且拆闸后补充要求照常放行。"""
     statuses = {"deleg_minecraft": {"status": status, "updated_at_ms": 1}}
     invoked: List[ToolInvocation] = []
-    workbench = _ledger_workbench(statuses, invoked)
+    workbench = _records_workbench(statuses, invoked)
     await workbench.handle("framework_delegate", {"agent": "minecraft", "instruction": "把女仆救回来"})
 
     workbench.forget_game("minecraft")
@@ -452,7 +452,7 @@ def test_prompts_name_relay_channel_and_runtime_markers() -> None:
 async def test_duplicate_relay_dedup_scopes_by_kind() -> None:
     """15 秒同文去重纳入 kind 通道：同通道同文拦截，换通道（requirement vs chat）重发同文放行。"""
     invoked: List[ToolInvocation] = []
-    workbench = _ledger_workbench({}, invoked)
+    workbench = _records_workbench({}, invoked)
     await workbench.handle("framework_delegate", {"agent": "minecraft", "instruction": "看看熔炉"})
     invoked.clear()
 

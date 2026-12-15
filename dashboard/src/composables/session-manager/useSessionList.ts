@@ -23,7 +23,7 @@ import { getApiErrorMessage } from '@/utils/apiError';
 import {
   SESSION_FILTER_ALL,
   type HeatmapDay,
-  type SessionLedgerSummary,
+  type SessionRecordSummary,
 } from '@/utils/sessionManager';
 import type { LiveSessionItem, SessionKind } from '@/types';
 import type { SessionStateFilter } from '@/types/session';
@@ -75,7 +75,7 @@ export interface SessionFilterParams {
 }
 
 /** 未筛选汇总的视图形状（数值由服务端对全集算出，kindCounts 补齐零值） */
-const EMPTY_SUMMARY: SessionLedgerSummary = {
+const EMPTY_SUMMARY: SessionRecordSummary = {
   count: 0,
   totalDurationMs: 0,
   averageDurationMs: 0,
@@ -170,7 +170,7 @@ export function useSessionList() {
 
   // -------------------- 未筛选汇总与按日分布 --------------------
 
-  const summary = ref<SessionLedgerSummary>({ ...EMPTY_SUMMARY });
+  const summary = ref<SessionRecordSummary>({ ...EMPTY_SUMMARY });
   const dailyBuckets = ref<HeatmapDay[]>([]);
 
   async function loadSummary(): Promise<void> {

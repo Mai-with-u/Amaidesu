@@ -66,7 +66,7 @@ class ReplayEngine:
         for row in rows:
             try:
                 payload = RoomMessagePayload(
-                    # 行序还原：业务列 → payload 字段（写入映射见 storage_ledger）
+                    # 行序还原：业务列 → payload 字段（写入映射见 storage_recorder）
                     message_type="danmaku",
                     user=RoomMessageUser(id=row.sender_id or "", name=row.sender_name or ""),
                     content=row.content,

@@ -5,7 +5,7 @@
 跨 Agent 委派。六件套：
 
 1. 受理约定：结构化结果 ``accepted=true + task_id``（回合不阻塞）
-2. 任务记录表（``TaskLedger``）：内存 dict；终态移除条目
+2. 任务记录表（``TaskRecords``）：内存 dict；终态移除条目
 3. 查询适配器（``BaseToolProvider.query_task`` 可选钩子）：向事实源查询
    任务快照（MCP = 调 server 的任务查询工具）
 4. 通知适配器（``BaseToolProvider.subscribe_task_notifications`` 可选钩子）：
@@ -146,7 +146,7 @@ def owner_agent_of(*, source: str, initiator: str, executor: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-class TaskLedger:
+class TaskRecords:
     """任务记录表（内存 dict；核对副本——事实源在执行侧）。
 
     写入规则（``update``）：
@@ -405,7 +405,7 @@ class TaskLedger:
     async def _emit_async(self, payload: TaskChangedPayload) -> None:
         """异步广播（异常为观测旁路，不上抛）。"""
         try:
-            await self._event_bus.emit(CoreEvents.TASK_CHANGED, payload, source="TaskLedger")  # type: ignore[arg-type]
+            await self._event_bus.emit(CoreEvents.TASK_CHANGED, payload, source="TaskRecords")  # type: ignore[arg-type]
         except Exception as exc:  # noqa: BLE001 - 观测旁路
             logger.warning(f"task.changed 广播失败（task_id={payload.task_id}）: {exc}")
 
@@ -438,14 +438,14 @@ class TaskTracker:
     def __init__(
         self,
         registry: "ToolRegistry",
-        ledger: TaskLedger,
+        records: TaskRecords,
         *,
         poll_interval_ms: int = 2000,
         wait_timeout_ms: int = 1_800_000,
         clock: Optional[Callable[[], int]] = None,
     ) -> None:
         self._registry = registry
-        self._ledger = ledger
+        self._records = records
         self._poll_interval_ms = poll_interval_ms
         self._wait_timeout_ms = wait_timeout_ms
         self._clock = clock or now_ms
@@ -462,9 +462,9 @@ class TaskTracker:
         return self._poll_interval_ms
 
     @property
-    def ledger(self) -> TaskLedger:
+    def task_records(self) -> TaskRecords:
         """记录表引用（Agent 侧查询自己名下任务用；写入仍走单写者规则）。"""
-        return self._ledger
+        return self._records
 
     def start(self) -> None:
         """启动跟踪循环（非阻塞；已启动则跳过）。无进行中任务时靠周期兜底节拍。"""
@@ -501,7 +501,7 @@ class TaskTracker:
 
         执行者缺省 = 提供者名（provider 型任务的执行侧就是该提供者）。
         """
-        self._ledger.register(
+        self._records.register(
             task_id=task_id,
             provider=provider,
             tool=tool,
@@ -547,13 +547,13 @@ class TaskTracker:
         拆出供测试直接驱动；无任务时为空操作。
         """
         active_providers: Dict[str, int] = {}
-        for task_id in self._ledger.active_task_ids():
-            record = self._ledger.get(task_id)
+        for task_id in self._records.active_task_ids():
+            record = self._records.get(task_id)
             if record is None:
                 continue
             if record.source == "provider":
                 await self._verify_one(record)
-                if self._ledger.get(task_id) is not None:  # 终态核实后条目已移除
+                if self._records.get(task_id) is not None:  # 终态核实后条目已移除
                     active_providers[record.provider] = active_providers.get(record.provider, 0) + 1
                 else:
                     self._stall_alerted_at.pop(task_id, None)  # 任务收尾清告警记录
@@ -585,7 +585,7 @@ class TaskTracker:
         if last_alert_ms >= record.updated_at_ms and now - last_alert_ms < self._wait_timeout_ms:
             return  # 本周期已告警过（顺延语义）
         self._stall_alerted_at[record.task_id] = now
-        self._ledger.alert_stall(
+        self._records.alert_stall(
             record.task_id,
             summary=(
                 f"后台任务 {record.task_id} 已 {self._wait_timeout_ms // 1000}s 无进展（告警不终止任务，请检查或等待）"
@@ -616,7 +616,7 @@ class TaskTracker:
             logger.debug(f"任务 {record.task_id} 查询返回未知状态 {new_status!r}，忽略")
             return
         snapshot = result.get("snapshot")
-        self._ledger.update(
+        self._records.update(
             record.task_id,
             new_status,
             snapshot=snapshot if isinstance(snapshot, dict) else None,
@@ -699,7 +699,7 @@ __all__ = [
     "TaskSource",
     "ProviderTaskOutcome",
     "TaskRecord",
-    "TaskLedger",
+    "TaskRecords",
     "TaskTracker",
     "resolve_tasks_config",
 ]

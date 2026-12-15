@@ -22,7 +22,7 @@ from src.agents.minecraft.agent import SUPPLEMENT_DELIVERY_REMINDER, MinecraftAg
 from src.agents.minecraft.config import MinecraftConfig
 from src.modules.agents.base import BaseAgent
 from src.modules.agents.control import AgentControl, DelegationCore, build_agent_control_provider
-from src.agents.minecraft.delegation_book import DelegationBook
+from src.agents.minecraft.delegation_records import DelegationRecords
 from src.modules.agents.delegation_board import read_board
 from src.modules.agents.delegation_text import DELEGATE_DIALOGUE_HEAD, DELEGATE_HEAD
 from src.modules.agents.manager import AgentManager
@@ -33,7 +33,7 @@ from src.modules.events.payloads.tool_result import ToolResultPayload
 from src.modules.mcp.config import McpServerConfig
 from src.modules.tools.models import ToolInvocation
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import REPLY_NOTE_AT_KEY, REPLY_NOTE_KEY, TaskLedger, TaskTracker
+from src.modules.tools.tasks import REPLY_NOTE_AT_KEY, REPLY_NOTE_KEY, TaskRecords, TaskTracker
 
 
 def _inv(tool: str, args: dict, source: str = "agent_a") -> ToolInvocation:
@@ -73,10 +73,10 @@ class _StubAgent(BaseAgent):
             return True
         return False
 
-    def finish_latest(self, ledger: TaskLedger, *, failed: bool = False) -> None:
+    def finish_latest(self, records: TaskRecords, *, failed: bool = False) -> None:
         task_id, _ = self.received[-1]
-        ledger.update(task_id, "running", summary="开始执行")
-        ledger.update(task_id, "failed" if failed else "succeeded", summary="执行失败" if failed else "全部完成")
+        records.update(task_id, "running", summary="开始执行")
+        records.update(task_id, "failed" if failed else "succeeded", summary="执行失败" if failed else "全部完成")
 
 
 class _ReleasableAgent(_StubAgent):
@@ -103,15 +103,15 @@ class _Rig:
     def __init__(self, *agents: BaseAgent, clock: Callable[[], int] | None = None) -> None:
         self.bus = EventBus(enable_stats=False)
         self.registry = ToolRegistry(event_bus=self.bus)
-        self.ledger = TaskLedger(event_bus=self.bus)
+        self.task_records = TaskRecords(event_bus=self.bus)
         self.manager = AgentManager()
         for agent in agents:
             self.manager.register(agent)
-        self.core = DelegationCore(self.manager, self.ledger, event_bus=self.bus, clock=clock)
-        self.control = AgentControl(self.manager, self.ledger, event_bus=self.bus, delegation_core=self.core)
+        self.core = DelegationCore(self.manager, self.task_records, event_bus=self.bus, clock=clock)
+        self.control = AgentControl(self.manager, self.task_records, event_bus=self.bus, delegation_core=self.core)
         self.registry.register_provider(
             build_agent_control_provider(
-                self.manager, self.ledger, event_bus=self.bus, clock=clock, delegation_core=self.core
+                self.manager, self.task_records, event_bus=self.bus, clock=clock, delegation_core=self.core
             )
         )
 
@@ -159,17 +159,17 @@ async def test_delegation_full_chain_and_status_query_by_short_label(rig: _Rig) 
     assert by_item.success and by_item.structured_content["task_id"] == task_id
     assert by_item.structured_content["item"] == "在做"
 
-    _agent(rig, "agent_b").finish_latest(rig.ledger)
+    _agent(rig, "agent_b").finish_latest(rig.task_records)
     await _wait_until(lambda: any(p.status == "succeeded" for p in received))
-    assert rig.ledger.get(task_id) is None
+    assert rig.task_records.get(task_id) is None
 
 
 async def test_execution_failure_ends_in_failed_terminal(rig: _Rig) -> None:
     res = await rig.call("framework_delegate", {"agent": "agent_b", "instruction": "不可能完成的活"})
     task_id = res.structured_content["task_id"]
-    _agent(rig, "agent_b").finish_latest(rig.ledger, failed=True)
+    _agent(rig, "agent_b").finish_latest(rig.task_records, failed=True)
     await rig.bus.wait_until_drained()
-    assert rig.ledger.get(task_id) is None
+    assert rig.task_records.get(task_id) is None
 
 
 @pytest.mark.parametrize(
@@ -184,7 +184,7 @@ async def test_execution_failure_ends_in_failed_terminal(rig: _Rig) -> None:
 async def test_acceptance_failures_do_not_register(args: dict, needle: str) -> None:
     local = _Rig(_StubAgent("agent_a"), _StubAgent("agent_b", refuse="忙不过来"))
     res = await local.call("framework_delegate", args)
-    assert res.success is False and needle in res.error_message and len(local.ledger) == 0
+    assert res.success is False and needle in res.error_message and len(local.task_records) == 0
     assert res.failure_kind == "business"
 
 
@@ -196,7 +196,7 @@ async def test_business_rejection_does_not_trip_the_tool() -> None:
     assert not local.registry.is_tripped("framework_delegate")
 
 
-async def test_missing_task_ledger_stays_an_execution_failure() -> None:
+async def test_missing_task_records_stays_an_execution_failure() -> None:
     bus = EventBus(enable_stats=False)
     registry = ToolRegistry(event_bus=bus)
     manager = AgentManager()
@@ -213,10 +213,10 @@ async def test_empty_target_resolves_sole_game_agent_or_demands_a_name(rig: _Rig
 
     ambiguous = _Rig(_StubAgent("agent_a"), _StubAgent("agent_b"), _StubAgent("agent_c"))
     res = await ambiguous.call("framework_delegate", {"agent": "", "instruction": "去挖矿"})
-    assert res.success is False and "点名" in res.error_message and len(ambiguous.ledger) == 0
+    assert res.success is False and "点名" in res.error_message and len(ambiguous.task_records) == 0
 
 
-async def test_prompt_marks_chat_kind_and_does_not_touch_ledger(rig: _Rig) -> None:
+async def test_prompt_marks_chat_kind_and_does_not_touch_task_records(rig: _Rig) -> None:
     prompted: List[AgentPromptedPayload] = []
 
     async def on_prompted(name: str, payload: AgentPromptedPayload, source: str) -> None:
@@ -225,7 +225,7 @@ async def test_prompt_marks_chat_kind_and_does_not_touch_ledger(rig: _Rig) -> No
     rig.bus.on(CoreEvents.AGENT_PROMPTED, on_prompted, model_class=AgentPromptedPayload)
     res = await rig.call("framework_prompt", {"agent": "agent_b", "content": "回玩家甲：「来了」", "kind": "chat"})
     await _wait_until(lambda: len(prompted) == 1)
-    assert res.success and len(rig.ledger) == 0
+    assert res.success and len(rig.task_records) == 0
     assert _agent(rig, "agent_b").prompts_received[-1][0].startswith("[聊天回话]\n")
 
 
@@ -241,10 +241,10 @@ async def test_busy_target_queues_with_stable_backlog_numbers_and_delivers_on_te
     # 撤掉待办1，待办2 的短编号不重排，仍叫"待办2"
     settled = await rig.call("framework_task_settle", {"item": "待办1", "outcome": "drop"})
     assert settled.success and settled.structured_content["status"] == "cancelled"
-    board = read_board(rig.ledger, "agent_b")
+    board = read_board(rig.task_records, "agent_b")
     assert [item.label for item in board.backlog] == ["待办2"]
 
-    b.finish_latest(rig.ledger)
+    b.finish_latest(rig.task_records)
     await _wait_until(lambda: len(b.received) == 2)
     assert b.received[-1][1] == "开一块菜地"
 
@@ -268,7 +268,7 @@ async def test_replace_requires_current_outcome_and_distinguishes_done_shelve_dr
         "framework_delegate", {"agent": "agent_b", "instruction": "造刷铁机", "when_busy": "replace"}
     )
     assert missing.success is False and "current" in missing.error_message
-    assert local.ledger.get(first) is not None and target.released == []
+    assert local.task_records.get(first) is not None and target.released == []
 
     # 换活且交代原件 done：原件记 closed_by_initiator（不是 succeeded），新件成为唯一在做
     replaced = await local.call(
@@ -278,8 +278,8 @@ async def test_replace_requires_current_outcome_and_distinguishes_done_shelve_dr
     assert replaced.success and not replaced.structured_content.get("queued")
     second = replaced.structured_content["task_id"]
     await _wait_until(lambda: any(p.task_id == first and p.status == "closed_by_initiator" for p in changed))
-    assert local.ledger.get(first) is None
-    assert read_board(local.ledger, "agent_b").in_hand.task_id == second
+    assert local.task_records.get(first) is None
+    assert read_board(local.task_records, "agent_b").in_hand.task_id == second
 
     # 再来急事（when_busy=replace + current=shelve）：刷铁机搁回待办最前，保留进度；急事办完后按新任务重送达
     target.progress_note = "水车已立好"
@@ -289,13 +289,13 @@ async def test_replace_requires_current_outcome_and_distinguishes_done_shelve_dr
             {"agent": "agent_b", "instruction": "跟玩家去看新家", "when_busy": "replace", "current": "shelve"},
         )
     ).structured_content["task_id"]
-    board = read_board(local.ledger, "agent_b")
+    board = read_board(local.task_records, "agent_b")
     assert board.in_hand.task_id == urgent
     assert len(board.backlog) == 1 and board.backlog[0].task_id == second
     assert board.backlog[0].shelved is True and "水车已立好" in board.backlog[0].shelved_progress
-    assert local.ledger.get(second).status == "queued"  # 不存在 suspended 状态
+    assert local.task_records.get(second).status == "queued"  # 不存在 suspended 状态
 
-    target.finish_latest(local.ledger)
+    target.finish_latest(local.task_records)
     await _wait_until(lambda: len(target.received) == 4)
     redelivered_id, redelivered_text = target.received[-1]
     assert redelivered_id == second
@@ -315,7 +315,7 @@ async def test_replace_rolls_back_with_progress_when_new_delegation_is_refused()
         {"agent": "agent_b", "instruction": "违禁指令", "when_busy": "replace", "current": "shelve"},
     )
     assert refused.success is False and "已送回继续执行" in refused.error_message
-    board = read_board(local.ledger, "agent_b")
+    board = read_board(local.task_records, "agent_b")
     assert board.in_hand is not None and board.in_hand.task_id == first
     assert board.backlog == ()
     restored_id, restored_text = target.received[-1]
@@ -340,8 +340,8 @@ async def test_promote_backlog_item_replaces_finished_in_hand_without_duplicatin
     )
     assert promoted.success and promoted.structured_content["task_id"] == iron_id
     assert not promoted.structured_content.get("queued")
-    assert local.ledger.get(sapling_id) is None
-    board = read_board(local.ledger, "agent_b")
+    assert local.task_records.get(sapling_id) is None
+    board = read_board(local.task_records, "agent_b")
     assert board.in_hand is not None and board.in_hand.task_id == iron_id
     assert board.backlog == ()
 
@@ -362,7 +362,9 @@ async def test_queue_full_refusal_lists_only_own_words_and_hides_raw_reasoning(r
     first = (await rig.call("framework_delegate", {"agent": "agent_b", "instruction": instruction})).structured_content[
         "task_id"
     ]
-    rig.ledger.annotate(first, {REPLY_NOTE_KEY: "先 maicraft_place(12, 64, -30)", REPLY_NOTE_AT_KEY: 1793977796538})
+    rig.task_records.annotate(
+        first, {REPLY_NOTE_KEY: "先 maicraft_place(12, 64, -30)", REPLY_NOTE_AT_KEY: 1793977796538}
+    )
     for idx in range(5):
         await rig.call("framework_delegate", {"agent": "agent_b", "instruction": f"待办凑数{idx}"})
 
@@ -386,10 +388,10 @@ async def test_watchdog_monitors_running_delegation_and_respects_active_goals_an
         "framework_delegate", {"agent": "minecraft", "instruction": "捡一朵蒲公英"}, source="planner-react"
     )
     task_id = res.structured_content["task_id"]
-    local.ledger.update(task_id, "running", summary="执行中")
+    local.task_records.update(task_id, "running", summary="执行中")
 
     # 挂一个在跑的 provider 子目标：过 10 分钟也不该误叫
-    local.ledger.register(
+    local.task_records.register(
         task_id="maicraft-goal-1",
         provider="maicraft",
         tool="maicraft_execute",
@@ -403,7 +405,7 @@ async def test_watchdog_monitors_running_delegation_and_respects_active_goals_an
     assert initiator.prompts_received == []
 
     # 子目标结束，开始无活动计时；3 分钟时来一次工具调用刷新活动基准
-    local.ledger.update("maicraft-goal-1", "succeeded", summary="走到了")
+    local.task_records.update("maicraft-goal-1", "succeeded", summary="走到了")
     await local.bus.wait_until_drained()
     fake_clock.tick(3 * 60_000)
     await local.bus.emit(
@@ -432,7 +434,7 @@ class _McRig(_Rig):
     def __init__(self, *, live_active: bool = True) -> None:
         bus = EventBus(enable_stats=False)
         registry = ToolRegistry(event_bus=bus)
-        ledger = TaskLedger(event_bus=bus)
+        records = TaskRecords(event_bus=bus)
         llm = MagicMock()
         llm.is_profile_visual = MagicMock(return_value=False)
         self.minecraft = MinecraftAgent(
@@ -440,17 +442,17 @@ class _McRig(_Rig):
             llm_manager=llm,
             event_bus=bus,
             tool_registry=registry,
-            task_tracker=TaskTracker(registry, ledger, poll_interval_ms=20),
+            task_tracker=TaskTracker(registry, records, poll_interval_ms=20),
             mcp_provider=SimpleNamespace(list_tools=lambda: ["maicraft_observe"]),
             live_active=live_active,
         )
-        self.bus, self.registry, self.ledger = bus, registry, ledger
+        self.bus, self.registry, self.task_records = bus, registry, records
         self.manager = AgentManager()
         self.manager.register(self.minecraft)
-        self.core = DelegationCore(self.manager, ledger, event_bus=bus)
-        self.control = AgentControl(self.manager, ledger, event_bus=bus, delegation_core=self.core)
+        self.core = DelegationCore(self.manager, records, event_bus=bus)
+        self.control = AgentControl(self.manager, records, event_bus=bus, delegation_core=self.core)
         registry.register_provider(
-            build_agent_control_provider(self.manager, ledger, event_bus=bus, delegation_core=self.core)
+            build_agent_control_provider(self.manager, records, event_bus=bus, delegation_core=self.core)
         )
 
 
@@ -513,12 +515,12 @@ async def test_live_ended_records_distinct_summaries_for_in_hand_and_backlog() -
     )
     await _wait_until(lambda: sum(1 for p in changed if p.status == "cancelled") == 3)
     await mc.bus.wait_until_drained()
-    assert len(mc.ledger) == 0
+    assert len(mc.task_records) == 0
     cancelled_summaries = [p.summary for p in changed if p.status == "cancelled"]
     assert any("当时在做" in s for s in cancelled_summaries)
     assert any("还没开工" in s for s in cancelled_summaries)
     assert any("搁下了，做到：" in s and "墙砌好" in s for s in cancelled_summaries)
-    assert mc.ledger.get(first) is None
+    assert mc.task_records.get(first) is None
 
 
 async def test_invoking_agent_enables_unique_candidate_auto_accept(rig_named) -> None:
@@ -544,20 +546,20 @@ async def test_queued_delegation_skips_1800s_stall_alert_until_dequeued_to_execu
     baseline_tasks = set(asyncio.all_tasks())
     bus = EventBus(enable_stats=False)
     registry = ToolRegistry(event_bus=bus)
-    ledger = TaskLedger(event_bus=bus, clock=fake_clock.now_ms)
-    tracker = TaskTracker(registry, ledger, wait_timeout_ms=1_800_000, clock=fake_clock.now_ms)
+    records = TaskRecords(event_bus=bus, clock=fake_clock.now_ms)
+    tracker = TaskTracker(registry, records, wait_timeout_ms=1_800_000, clock=fake_clock.now_ms)
     manager = AgentManager()
     initiator = _StubAgent("streamer")
     executor = _StubAgent("minecraft")
     manager.register(initiator)
     manager.register(executor)
-    core = DelegationCore(manager, ledger, event_bus=bus, clock=fake_clock.now_ms)
+    core = DelegationCore(manager, records, event_bus=bus, clock=fake_clock.now_ms)
     registry.register_provider(
-        build_agent_control_provider(manager, ledger, event_bus=bus, clock=fake_clock.now_ms, delegation_core=core)
+        build_agent_control_provider(manager, records, event_bus=bus, clock=fake_clock.now_ms, delegation_core=core)
     )
 
     async def _flush_emits() -> None:
-        # TaskLedger 经 create_task 异步投递 task.changed，先等本用例新派生的后台广播任务进入并跑完再排空总线
+        # TaskRecords 经 create_task 异步投递 task.changed，先等本用例新派生的后台广播任务进入并跑完再排空总线
         deadline = asyncio.get_running_loop().time() + 2.0
         while True:
             pending = [t for t in asyncio.all_tasks() if t not in baseline_tasks and not t.done()]
@@ -586,21 +588,21 @@ async def test_queued_delegation_skips_1800s_stall_alert_until_dequeued_to_execu
     await _flush_emits()
     first_id = first_res.structured_content["task_id"]
     second_id = second_res.structured_content["task_id"]
-    assert ledger.get(second_id) is not None and ledger.get(second_id).status == "queued"
+    assert records.get(second_id) is not None and records.get(second_id).status == "queued"
 
     # 前序建造任务持续推进（每 10 分钟刷新一次进展），总耗时 40 分钟（2400s > 1800s）
     for step_idx in range(1, 5):
         fake_clock.tick(600_000)
-        ledger.update(first_id, "running", snapshot={"instruction": "盖一座三层石堡", "floor": step_idx})
+        records.update(first_id, "running", snapshot={"instruction": "盖一座三层石堡", "floor": step_idx})
         await tracker.step()
         await _flush_emits()
 
     assert [a.task_id for a in alerts] == [], "queued 待办在排队等待的 2400s 内绝不误报 1800s 无进展"
 
     # 前序任务完工，第 2 件真正出队送达执行者（queued -> accepted）
-    executor.finish_latest(ledger)
+    executor.finish_latest(records)
     await _flush_emits()
-    assert ledger.get(second_id) is not None and ledger.get(second_id).status == "accepted"
+    assert records.get(second_id) is not None and records.get(second_id).status == "accepted"
 
     # 出队后 1700s 内尚未满 1800s 执行超时，不应告警；再过 200s（共 1900s）才首次触发无进展告警
     fake_clock.tick(1_700_000)
@@ -644,12 +646,12 @@ async def test_watchdog_after_restart_baselines_from_now_not_delivery_time(fake_
     local = _Rig(initiator, executor, clock=fake_clock.now_ms)
     res = await local.call("framework_delegate", {"agent": "minecraft", "instruction": "捡一朵蒲公英"})
     task_id = res.structured_content["task_id"]
-    local.ledger.update(task_id, "running", summary="执行中")
+    local.task_records.update(task_id, "running", summary="执行中")
 
     # 模拟控制面重启：新 DelegationCore 共享同一委派记录，内存活动记录与看门狗表已清零；
     # 交付时刻在 10 分钟前，恢复后立刻巡检
     fake_clock.tick(10 * 60_000)
-    fresh_core = DelegationCore(local.manager, local.ledger, clock=fake_clock.now_ms)
+    fresh_core = DelegationCore(local.manager, local.task_records, clock=fake_clock.now_ms)
     fresh_core.check_watchdog()
     assert initiator.prompts_received == []
 
@@ -676,17 +678,17 @@ async def test_settle_in_hand_idempotent_when_executor_already_settled(settled_s
     )
     if settled_status == "succeeded":
         assert result.structured_content["status"] == "closed_by_initiator"
-        assert read_board(local.ledger, "agent_b").in_hand is None
+        assert read_board(local.task_records, "agent_b").in_hand is None
     else:
         assert result.success is False
         assert "不在" in result.error_message and "追踪范围" in result.error_message
 
 
-def test_delegation_book_retains_settled_status_for_idempotent_query() -> None:
-    """DelegationBook 关账即留存终态：finish → succeeded、cancel → cancelled；未关账返回 None。"""
+def test_delegation_records_retains_settled_status_for_idempotent_query() -> None:
+    """DelegationRecords 关账即留存终态：finish → succeeded、cancel → cancelled；未关账返回 None。"""
     bus = EventBus(enable_stats=False)
-    ledger = TaskLedger(event_bus=bus)
-    ledger.register(
+    records = TaskRecords(event_bus=bus)
+    records.register(
         task_id="deleg_t1",
         provider="framework",
         tool="framework_delegate",
@@ -696,7 +698,7 @@ def test_delegation_book_retains_settled_status_for_idempotent_query() -> None:
         source="agent",
         snapshot={},
     )
-    book = DelegationBook(task_tracker=SimpleNamespace(ledger=ledger), agent_name="agent_b")
+    book = DelegationRecords(task_tracker=SimpleNamespace(task_records=records), agent_name="agent_b")
     assert book.settled_status("deleg_t1") is None  # 仍在追踪未关账
 
     book.absorb("deleg_t1")
@@ -704,7 +706,7 @@ def test_delegation_book_retains_settled_status_for_idempotent_query() -> None:
     book.finish("succeeded", summary="全部完成")
     assert book.settled_status("deleg_t1") == "succeeded"
 
-    ledger.register(
+    records.register(
         task_id="deleg_t2",
         provider="framework",
         tool="framework_delegate",

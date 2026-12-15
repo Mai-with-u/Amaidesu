@@ -197,7 +197,7 @@ import { useSystemStore, useEventsStore } from '@/stores';
 import {
   rundownApi,
   componentApi,
-  ledgerApi,
+  commitmentsApi,
   liveSessionsApi,
   llmApi,
   playersApi,
@@ -484,8 +484,8 @@ async function refreshSnapshot(): Promise<void> {
 
   // 记忆台账与候选待办计数（未装配返回 503 时静默略过，不影响首页）
   const [settleRes, viewerCandRes, playerCandRes] = await Promise.allSettled([
-    ledgerApi.getSettleState(),
-    ledgerApi.listCandidates('pending'),
+    commitmentsApi.getSettleState(),
+    commitmentsApi.listCandidates('pending'),
     playersApi.listCandidates('pending'),
   ]);
   if (settleRes.status === 'fulfilled') {

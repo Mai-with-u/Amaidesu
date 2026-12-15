@@ -35,7 +35,7 @@ from src.modules.dashboard.schemas import (
     config as config_schemas,
     debug as debug_schemas,
     event as event_schemas,
-    ledger as ledger_schemas,
+    commitments as commitments_schemas,
     llm as llm_schemas,
     logs as logs_schemas,
     players as players_schemas,
@@ -549,8 +549,8 @@ REST_CONTRACT: list[tuple[str, type[BaseModel], tuple[str, ...]]] = [
         ),
     ),
     (
-        "ledgerApi.listCommitments → GET /memory/commitments",
-        ledger_schemas.CommitmentListResponse,
+        "commitmentsApi.listCommitments → GET /memory/commitments",
+        commitments_schemas.CommitmentListResponse,
         (
             "items.id",
             "items.what",
@@ -569,8 +569,8 @@ REST_CONTRACT: list[tuple[str, type[BaseModel], tuple[str, ...]]] = [
         ),
     ),
     (
-        "ledgerApi.listArchive → GET /memory/archive/{liveSessionId}",
-        ledger_schemas.ArchiveListResponse,
+        "commitmentsApi.listArchive → GET /memory/archive/{liveSessionId}",
+        commitments_schemas.ArchiveListResponse,
         (
             "live_session_id",
             "items.id",
@@ -590,8 +590,8 @@ REST_CONTRACT: list[tuple[str, type[BaseModel], tuple[str, ...]]] = [
         ),
     ),
     (
-        "ledgerApi.getSettleState → GET /memory/settle",
-        ledger_schemas.SettleListResponse,
+        "commitmentsApi.getSettleState → GET /memory/settle",
+        commitments_schemas.SettleListResponse,
         (
             "pending_count",
             "max_attempts",
@@ -611,8 +611,8 @@ REST_CONTRACT: list[tuple[str, type[BaseModel], tuple[str, ...]]] = [
         ),
     ),
     (
-        "ledgerApi.listCandidates → GET /memory/candidates",
-        ledger_schemas.CandidateListResponse,
+        "commitmentsApi.listCandidates → GET /memory/candidates",
+        commitments_schemas.CandidateListResponse,
         (
             "items.id",
             "items.kind",

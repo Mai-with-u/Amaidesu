@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
 
 from src.modules.agents.delegation_text import own_words_of
-from src.modules.tools.tasks import DELIVERED_TASK_STATES, TaskLedger, TaskRecord
+from src.modules.tools.tasks import DELIVERED_TASK_STATES, TaskRecords, TaskRecord
 
 __all__ = [
     "BACKLOG_LABEL_PREFIX",
@@ -147,18 +147,18 @@ def _is_delegation(record: Optional[TaskRecord]) -> bool:
     return record is not None and record.source == "agent" and record.tool == DELEGATE_TOOL
 
 
-def read_boards(ledger: Optional[TaskLedger]) -> Dict[str, Board]:
+def read_boards(records: Optional[TaskRecords]) -> Dict[str, Board]:
     """从委派记录读出每个执行者的看板（名下没有未了结委派的执行者不出现）。
 
     在做的若因故不止一件（不变量被破坏时），取最早送达的那件当在做，其余不丢、排到待办最前，
     让发起方看得见、能点名处置。
     """
-    if ledger is None:
+    if records is None:
         return {}
     in_hand: Dict[str, list[TaskRecord]] = {}
     backlog: Dict[str, list[TaskRecord]] = {}
-    for task_id in ledger.active_task_ids():
-        record = ledger.get(task_id)
+    for task_id in records.active_task_ids():
+        record = records.get(task_id)
         if not _is_delegation(record):
             continue
         assert record is not None  # _is_delegation 已排除 None（类型收窄）
@@ -181,9 +181,9 @@ def read_boards(ledger: Optional[TaskLedger]) -> Dict[str, Board]:
     return boards
 
 
-def read_board(ledger: Optional[TaskLedger], executor: str) -> Board:
+def read_board(records: Optional[TaskRecords], executor: str) -> Board:
     """从委派记录读出 ``executor`` 的看板；名下没有未了结的委派时是一张空看板。"""
-    return read_boards(ledger).get(executor, Board())
+    return read_boards(records).get(executor, Board())
 
 
 def find_item(board: Board, ref: str) -> Optional[BoardItem]:

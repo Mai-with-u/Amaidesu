@@ -5,7 +5,7 @@
 
 import { effectScope, type EffectScope } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ledgerApi, liveSessionsApi } from '@/api';
+import { commitmentsApi, liveSessionsApi } from '@/api';
 import { sessionsApi } from '@/api/sessions';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useSessionDetail } from '@/composables/session-manager/useSessionDetail';
@@ -28,7 +28,7 @@ vi.mock('@/api', async importOriginal => ({
     remove: vi.fn(),
     discardResidual: vi.fn(),
   },
-  ledgerApi: { resettle: vi.fn() },
+  commitmentsApi: { resettle: vi.fn() },
   reviewApi: {
     exportUrl: vi.fn((ids: number[]) => `/api/v1/review/export?ids=${ids.join(',')}`),
   },
@@ -104,7 +104,7 @@ const updateMock = vi.mocked(liveSessionsApi.update);
 const setKindMock = vi.mocked(liveSessionsApi.setKind);
 const removeMock = vi.mocked(liveSessionsApi.remove);
 const discardMock = vi.mocked(liveSessionsApi.discardResidual);
-const resettleMock = vi.mocked(ledgerApi.resettle);
+const resettleMock = vi.mocked(commitmentsApi.resettle);
 const confirmMock = vi.mocked(ElMessageBox.confirm);
 const changedMock = vi.fn();
 

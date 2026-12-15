@@ -17,7 +17,7 @@ from src.modules.events.event_bus import EventBus
 from src.modules.llm.payload import Response
 from src.modules.prompts import get_prompt_manager, reset_prompt_manager
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import TaskLedger
+from src.modules.tools.tasks import TaskRecords
 
 
 class _ReleasableGameAgent(BaseAgent):
@@ -50,12 +50,12 @@ class _ReleasableGameAgent(BaseAgent):
 def _build_streamer_delegation_rig(game_now: GameNow | None = None):
     bus = EventBus(enable_stats=False)
     registry = ToolRegistry(event_bus=bus)
-    ledger = TaskLedger(event_bus=bus)
+    records = TaskRecords(event_bus=bus)
     manager = AgentManager()
     game = _ReleasableGameAgent()
     manager.register(game)
-    core = DelegationCore(manager, ledger, event_bus=bus)
-    registry.register_provider(build_agent_control_provider(manager, ledger, event_bus=bus, delegation_core=core))
+    core = DelegationCore(manager, records, event_bus=bus)
+    registry.register_provider(build_agent_control_provider(manager, records, event_bus=bus, delegation_core=core))
 
     recorded_actions: List[tuple[str, str]] = []
     references: List[str] = []
@@ -70,7 +70,7 @@ def _build_streamer_delegation_rig(game_now: GameNow | None = None):
     prompt.render = MagicMock(return_value="SYSTEM")
 
     def _status(task_id: str) -> Dict[str, Any] | None:
-        rec = ledger.get(task_id)
+        rec = records.get(task_id)
         if rec is None:
             return None
         return {"status": rec.status, "updated_at_ms": rec.updated_at_ms, "snapshot": dict(rec.snapshot)}
@@ -85,11 +85,11 @@ def _build_streamer_delegation_rig(game_now: GameNow | None = None):
             reply_provider_factory=lambda: MagicMock(),
             action_recorder=lambda a, text: recorded_actions.append((a, text)),
             delegation_status_provider=_status,
-            delegation_boards_provider=lambda: read_boards(ledger),
+            delegation_boards_provider=lambda: read_boards(records),
             game_now_provider=(lambda _agents: game_now) if game_now is not None else None,
         ),
     )
-    return planner, ledger, bus, game, references, recorded_actions
+    return planner, records, bus, game, references, recorded_actions
 
 
 async def test_session65_2158_close_planting_promotes_iron_farm_and_keeps_plot_unstarted() -> None:
@@ -98,7 +98,7 @@ async def test_session65_2158_close_planting_promotes_iron_farm_and_keeps_plot_u
     调 framework_delegate(item='待办1', when_busy='replace', current='done') ->
     栽树苗记 closed_by_initiator 结单，刷铁机成为唯一【在做】，即时反应同步看到刷铁机，
     排在后面的开菜地渲染为'还没开工'，绝不会误当'种子都下地了'。"""
-    planner, ledger, bus, _game, references, recorded = _build_streamer_delegation_rig()
+    planner, records, bus, _game, references, recorded = _build_streamer_delegation_rig()
     wb = planner.workbench
 
     await wb.handle("framework_delegate", {"agent": "minecraft", "instruction": "把树场四格栽满树苗"})
@@ -133,14 +133,14 @@ async def test_session65_2158_close_planting_promotes_iron_farm_and_keeps_plot_u
     goals = wb.current_goals()
     assert [(g.instruction, g.status) for g in goals] == [("给刷铁机加压锭工序", "进行中")]
     assert ("minecraft", "给刷铁机加压锭工序") in recorded
-    assert len(ledger) == 2
+    assert len(records) == 2
 
 
 async def test_session63_2328_drop_dandelion_delivers_next_and_clears_mouth_stale_goal() -> None:
     """第 63 场 23:28 & 23:53 时间线核验：
     蒲公英单在做，补种树苗排在待办1 -> 按短编号'在做'撤掉作废的蒲公英单（outcome='drop'）->
     不需要内部任务号即可撤掉，补种树苗立即自动送达成为【在做】，即时反应的事实快照再也不会出现蒲公英。"""
-    planner, ledger, bus, game, references, _recorded = _build_streamer_delegation_rig()
+    planner, records, bus, game, references, _recorded = _build_streamer_delegation_rig()
     wb = planner.workbench
 
     await wb.handle("framework_delegate", {"agent": "minecraft", "instruction": "去采一朵蒲公英"})
@@ -156,14 +156,14 @@ async def test_session63_2328_drop_dandelion_delivers_next_and_clears_mouth_stal
     assert "回树场补种橡树苗" in ref and "去采一朵蒲公英" not in ref
     assert "【待办】" not in ref
     assert [(g.instruction, g.status) for g in wb.current_goals()] == [("回树场补种橡树苗", "进行中")]
-    assert len(ledger) == 1
+    assert len(records) == 1
 
 
 async def test_in_hand_renders_own_words_duration_and_actual_game_doing_side_by_side() -> None:
     """D1 第 4 条机械兜底：【我手头在游戏里做的事】同时列出短编号、委派原话、已做时长和游戏那边此刻实际在做什么。"""
     now_ms_val = 100 * 60_000
     game_now = GameNow(agents={"minecraft": AgentNow(step="在刷铁机旁放置动力辊压机", step_at_ms=now_ms_val - 60_000)})
-    planner, ledger, _bus, _game, _refs, _rec = _build_streamer_delegation_rig(game_now=game_now)
+    planner, records, _bus, _game, _refs, _rec = _build_streamer_delegation_rig(game_now=game_now)
     await planner.workbench.handle("framework_delegate", {"agent": "minecraft", "instruction": "把树场四格栽满树苗"})
     # 把开始时刻拨到 54 分钟前模拟长拖单
     planner.workbench.delegations["minecraft"].at_ms = now_ms_val - 54 * 60_000
@@ -172,7 +172,7 @@ async def test_in_hand_renders_own_words_duration_and_actual_game_doing_side_by_
     rendered = render_delegations(
         planner.workbench.delegations,
         lambda tid: {"status": "running", "updated_at_ms": now_ms_val - 30_000, "snapshot": {}}
-        if ledger.get(tid)
+        if records.get(tid)
         else None,
         now_ms_val,
         actual_doing=doing,
@@ -185,7 +185,7 @@ async def test_in_hand_renders_own_words_duration_and_actual_game_doing_side_by_
 
 async def test_backlog_rendering_distinguishes_unstarted_and_shelved_with_progress() -> None:
     """D1 第 7 条渲染口径：没送达过的写'还没开工'，搁下的写'搁下了，做到：……'，均不露内部任务号。"""
-    planner, ledger, _bus, game, _refs, _rec = _build_streamer_delegation_rig()
+    planner, records, _bus, game, _refs, _rec = _build_streamer_delegation_rig()
     wb = planner.workbench
     game.progress_note = "地基铺好一半"
 
@@ -196,7 +196,7 @@ async def test_backlog_rendering_distinguishes_unstarted_and_shelved_with_progre
         {"agent": "minecraft", "instruction": "跟玩家甲去看新家", "when_busy": "replace", "current": "shelve"},
     )
 
-    text = render_delegation_backlog(read_boards(ledger), 10 * 60_000)
+    text = render_delegation_backlog(read_boards(records), 10 * 60_000)
     lines = text.splitlines()
     assert len(lines) == 2
     assert "[待办2]" in lines[0] and "盖一座木屋" in lines[0] and "搁下了，做到：地基铺好一半" in lines[0]

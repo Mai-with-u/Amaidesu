@@ -5,12 +5,12 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ledgerApi } from '@/api';
+import { commitmentsApi } from '@/api';
 import { useArchiveLines } from './useArchiveLines';
 
-vi.mock('@/api', () => ({ ledgerApi: { listArchive: vi.fn() } }));
+vi.mock('@/api', () => ({ commitmentsApi: { listArchive: vi.fn() } }));
 
-const listArchiveMock = vi.mocked(ledgerApi.listArchive);
+const listArchiveMock = vi.mocked(commitmentsApi.listArchive);
 
 function line(id: number) {
   return {

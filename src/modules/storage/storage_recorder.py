@@ -1,9 +1,9 @@
 """
-StorageLedger —— 直播间消息流落库器
+StorageRecorder —— 直播间消息流落库器
 
 与 EventHistoryRecorder 同类（订阅事件→处理），但写目标不同：
 - EventHistoryRecorder → 事件历史服务（dashboard 用）
-- StorageLedger       → SQLite 业务表（live chat 行业标准数据平面）
+- StorageRecorder       → SQLite 业务表（live chat 行业标准数据平面）
 
 ## 职责
 - 订阅 ``room.message.#``（MQTT 风格通配），按 payload.message_type 分发。
@@ -46,7 +46,7 @@ from src.modules.events.payloads.speech import StreamerSpeechPayload
 from src.modules.events.payloads.tasks import TaskChangedPayload
 from src.modules.events.payloads.utterance import UtteranceDroppedPayload
 from src.modules.logging import get_logger
-from src.modules.storage.game_player_ledger import GamePlayerLedger
+from src.modules.storage.game_player_recorder import GamePlayerRecorder
 from src.modules.storage.privacy import PrivacyService
 from src.modules.storage.repos import ChatRepo, EventRepo, GamePlayerRepo, ViewerRepo
 from src.modules.storage.repos.events import TASK_SUCCEEDED_EVENT
@@ -60,7 +60,7 @@ if TYPE_CHECKING:
     from src.modules.session.manager import LiveSessionManager
 
 
-logger = get_logger("StorageLedger")
+logger = get_logger("StorageRecorder")
 
 
 _ROOM_MESSAGE_WILDCARD = CoreEvents.ROOM_MESSAGE_WILDCARD
@@ -72,13 +72,13 @@ _INTERRUPTED_DELEGATION_SUMMARY = "重启前在做，被打断了，做到哪不
 # provider 型任务终态成功落库时的短窗去重时长（毫秒）与去重表容量上限
 _PROVIDER_SUCCESS_DEDUP_MS = 10_000
 _PROVIDER_DEDUP_CACHE_MAX = 64
-# TaskLedger 在调用方未提供 summary 时自动合成的占位前缀，不算有效行为事实
+# TaskRecords 在调用方未提供 summary 时自动合成的占位前缀，不算有效行为事实
 _SYNTHETIC_STATUS_PREFIX = "状态变化 "
 # 非游戏 Agent 归属名单：其 provider 异步任务不属于游戏内行为事实，不写入 game_events
 _NON_GAME_AGENT_OWNERS = frozenset({"streamer"})
 
 
-class StorageLedger:
+class StorageRecorder:
     """直播间行为流落库器。"""
 
     def __init__(
@@ -111,7 +111,7 @@ class StorageLedger:
         # 游戏里的人：游戏公屏、她在游戏公屏说的话、玩家互动落玩家表与游戏公屏表（随本落库器一起起停）
         # 游戏里的人：不记录名单里的玩家再出现也不记，名单查询走隐私服务
         self._game_players = (
-            GamePlayerLedger(event_bus, game_player_repo, privacy) if game_player_repo is not None else None
+            GamePlayerRecorder(event_bus, game_player_repo, privacy) if game_player_repo is not None else None
         )
         self._game_player_repo = game_player_repo
         self._dropped_miss_count = 0
@@ -183,7 +183,7 @@ class StorageLedger:
     async def start(self) -> None:
         """订阅行为流、发言、丢弃、游戏与下播事件。"""
         if self._started:
-            logger.debug("StorageLedger 已启动，跳过重复订阅")
+            logger.debug("StorageRecorder 已启动，跳过重复订阅")
             return
         handler = self._tracked(self._on_room_message)
         self.event_bus.on(
@@ -278,7 +278,7 @@ class StorageLedger:
 
         self._started = True
         logger.info(
-            f"StorageLedger 已订阅 {_ROOM_MESSAGE_WILDCARD}"
+            f"StorageRecorder 已订阅 {_ROOM_MESSAGE_WILDCARD}"
             f" + {CoreEvents.STREAMER_SPEECH}"
             f" + {CoreEvents.TTS_UTTERANCE_DROPPED}"
             f" + {_GAME_EVENT_WILDCARD}"
@@ -301,14 +301,14 @@ class StorageLedger:
         if self._game_players is not None:
             await self._game_players.stop()
         self._started = False
-        logger.info("StorageLedger 已停止")
+        logger.info("StorageRecorder 已停止")
 
     _SILVER_CURRENCIES = frozenset({"bilibili_silver_coin"})
 
     @staticmethod
     def _is_paid_currency(currency: str) -> bool:
         """币种是否计付费：银瓜子（免费礼物）与空币种（调试数据）不计。"""
-        return bool(currency) and currency not in StorageLedger._SILVER_CURRENCIES
+        return bool(currency) and currency not in StorageRecorder._SILVER_CURRENCIES
 
     async def _on_room_message(
         self,
@@ -503,7 +503,7 @@ class StorageLedger:
             logger.warning(f"未知 message_type={msg_type!r}（event={event_name}），跳过")
         except Exception as exc:  # noqa: BLE001 边界处吸收 + 日志
             logger.error(
-                f"StorageLedger 写入失败（event={event_name}, message_type={getattr(payload, 'message_type', '?')}, "
+                f"StorageRecorder 写入失败（event={event_name}, message_type={getattr(payload, 'message_type', '?')}, "
                 f"simulated={getattr(payload, 'simulated', '?')}): {exc}",
                 exc=True,
             )
@@ -623,7 +623,7 @@ class StorageLedger:
                         await self.viewer_repo.record_replied(viewer_id=viewer_id, timestamp_ms=payload.timestamp_ms)
         except Exception as exc:  # noqa: BLE001 边界处吸收 + 日志
             logger.error(
-                f"StorageLedger 写入主播发言失败（event={event_name}, "
+                f"StorageRecorder 写入主播发言失败（event={event_name}, "
                 f"utterance_id={getattr(payload, 'utterance_id', '?')}）：{exc}",
                 exc=True,
             )
@@ -668,7 +668,7 @@ class StorageLedger:
                 )
         except Exception as exc:  # noqa: BLE001
             logger.error(
-                f"StorageLedger 写入没送达标记失败（utterance_id={payload.utterance_id}）: {exc}",
+                f"StorageRecorder 写入没送达标记失败（utterance_id={payload.utterance_id}）: {exc}",
                 exc=True,
             )
 
@@ -693,7 +693,7 @@ class StorageLedger:
                 return
             await self.finish_stream_end()
         except Exception as exc:  # noqa: BLE001
-            logger.error(f"StorageLedger 下播收尾失败（session={payload.live_session_id}）: {exc}", exc=True)
+            logger.error(f"StorageRecorder 下播收尾失败（session={payload.live_session_id}）: {exc}", exc=True)
 
     async def _on_game_event(
         self,
@@ -722,7 +722,7 @@ class StorageLedger:
             )
         except Exception as exc:  # noqa: BLE001 边界处吸收 + 日志
             logger.error(
-                f"StorageLedger 写入游戏事件失败（event={event_name}, "
+                f"StorageRecorder 写入游戏事件失败（event={event_name}, "
                 f"event_type={getattr(payload, 'event_type', '?')}）：{exc}",
                 exc=True,
             )
@@ -738,7 +738,7 @@ class StorageLedger:
                 text=_INTERRUPTED_DELEGATION_SUMMARY, timestamp_ms=current, accepted_before_ms=current
             )
         except Exception as exc:  # noqa: BLE001 边界处吸收 + 日志
-            logger.error(f"StorageLedger 启动收尾没了结的委派失败：{exc}", exc=True)
+            logger.error(f"StorageRecorder 启动收尾没了结的委派失败：{exc}", exc=True)
             return
         if settled:
             names = "、".join(f"{record.task_id}（场次 {record.live_session_id}）" for record in settled)
@@ -814,7 +814,7 @@ class StorageLedger:
             self._recent_provider_success[dedup_key] = ts
         except Exception as exc:  # noqa: BLE001 边界处吸收 + 日志
             logger.error(
-                f"StorageLedger 写入 provider 任务成功事件失败（task_id={payload.task_id}）：{exc}",
+                f"StorageRecorder 写入 provider 任务成功事件失败（task_id={payload.task_id}）：{exc}",
                 exc=True,
             )
 
@@ -861,7 +861,7 @@ class StorageLedger:
             )
         except Exception as exc:  # noqa: BLE001 边界处吸收 + 日志
             logger.error(
-                f"StorageLedger 写入委派账失败（task_id={payload.task_id}, status={payload.status}）：{exc}",
+                f"StorageRecorder 写入委派账失败（task_id={payload.task_id}, status={payload.status}）：{exc}",
                 exc=True,
             )
 
@@ -888,7 +888,7 @@ class StorageLedger:
                 save_name=payload.save_name,
             )
         except Exception as exc:  # noqa: BLE001 边界处吸收 + 日志
-            logger.error(f"StorageLedger 写入地点动静失败（kind={getattr(payload, 'kind', '?')}）：{exc}", exc=True)
+            logger.error(f"StorageRecorder 写入地点动静失败（kind={getattr(payload, 'kind', '?')}）：{exc}", exc=True)
 
     async def _on_dimension_changed(
         self,
@@ -913,7 +913,7 @@ class StorageLedger:
             )
         except Exception as exc:  # noqa: BLE001 边界处吸收 + 日志
             logger.error(
-                f"StorageLedger 写入跨维度事件失败（event={event_name}, game={getattr(payload, 'game', '?')}）：{exc}",
+                f"StorageRecorder 写入跨维度事件失败（event={event_name}, game={getattr(payload, 'game', '?')}）：{exc}",
                 exc=True,
             )
 
@@ -958,7 +958,7 @@ class StorageLedger:
             )
         except Exception as exc:  # noqa: BLE001 边界处吸收 + 日志
             logger.error(
-                f"StorageLedger 写入容器交付事件失败（event={event_name}, game={getattr(payload, 'game', '?')}）：{exc}",
+                f"StorageRecorder 写入容器交付事件失败（event={event_name}, game={getattr(payload, 'game', '?')}）：{exc}",
                 exc=True,
             )
 
@@ -987,7 +987,7 @@ class StorageLedger:
             )
         except Exception as exc:  # noqa: BLE001 边界处吸收 + 日志
             logger.error(
-                f"StorageLedger 写入扔物交付事件失败（event={event_name}, game={getattr(payload, 'game', '?')}）：{exc}",
+                f"StorageRecorder 写入扔物交付事件失败（event={event_name}, game={getattr(payload, 'game', '?')}）：{exc}",
                 exc=True,
             )
 
@@ -1039,4 +1039,4 @@ class StorageLedger:
             return None
 
 
-__all__ = ["StorageLedger"]
+__all__ = ["StorageRecorder"]

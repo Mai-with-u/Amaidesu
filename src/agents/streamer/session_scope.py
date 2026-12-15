@@ -1,7 +1,7 @@
 """场次作用域：以 live_session 为界的进程内状态与决策回合材料收集。
 
 「这一场主播记得什么」在此单点承载——游戏事件时间线（落时间线与清场经本模块动词，
-写入动词见 :attr:`SessionScope.ledger`）、待入私聊行、未落库对话轮、时间线
+写入动词见 :attr:`SessionScope.game_timeline`）、待入私聊行、未落库对话轮、时间线
 notes、本回合游戏批次。对外动词：开窗（``open_window``，落时间线先于读历史的顺序
 不变量内化其中）、读历史（``read_history``，纯读）、补记一轮
 （``remember_round``）、清场（``begin_session`` / ``end_session``）。
@@ -20,7 +20,7 @@ from src.modules.logging import ModuleLogger, get_logger
 from src.modules.types.session_kind import SessionKind
 from src.modules.utils.time_utils import now_ms
 
-from .game_ledger import GameLedger
+from .game_timeline import GameTimeline
 from .timeline import GameEventBatch, StreamerTimeline, TimelineTurn
 
 __all__ = ["ClosingSession", "LiveChatTurn", "SessionScope", "WindowMaterials"]
@@ -95,13 +95,13 @@ class SessionScope:
     def __init__(
         self,
         *,
-        ledger: GameLedger,
+        game_timeline: GameTimeline,
         timeline: StreamerTimeline,
         chat: Any = None,
         session_manager: Any = None,
         logger: Optional[ModuleLogger] = None,
     ) -> None:
-        self._ledger = ledger
+        self._game_timeline = game_timeline
         self._timeline = timeline
         self._chat = chat
         self._session_manager = session_manager
@@ -114,10 +114,10 @@ class SessionScope:
     # -- 状态便道 ------------------------------------------------------
 
     @property
-    def ledger(self) -> GameLedger:
+    def game_timeline(self) -> GameTimeline:
         """游戏事件时间线。写入动词（record_event/record_encounter/record_chat）归时间线
         接口本身，本模块不复制；落时间线（drain）与清场（reset）走本模块动词。"""
-        return self._ledger
+        return self._game_timeline
 
     # -- 写入便道 ------------------------------------------------------
 
@@ -127,7 +127,7 @@ class SessionScope:
 
     def note_delegation(self, agent_name: str, instruction: str) -> TimelineTurn:
         """委派行：时间线写入 + 直写时间线（不进决策回合批次，批次只收三类游戏事件通道）。"""
-        turn = self._ledger.record_delegation(agent_name, instruction)
+        turn = self._game_timeline.record_delegation(agent_name, instruction)
         self._timeline_notes.append(turn)
         return turn
 
@@ -143,7 +143,7 @@ class SessionScope:
 
     async def _reset(self) -> None:
         self._unpersisted_turns.clear()
-        self._ledger.reset()
+        self._game_timeline.reset()
         self._pending_private_chat.clear()
         self._timeline_notes.clear()
         await self._timeline.reset()
@@ -158,7 +158,7 @@ class SessionScope:
         相同"）后再入时间线；时间线条目只追加不改写，相邻窗口的历史前缀逐字
         一致。私聊行不进时间线，单独随批次交本回合决策参考段。
         """
-        batch = self._ledger.drain(private_chat=self._pending_private_chat)
+        batch = self._game_timeline.drain(private_chat=self._pending_private_chat)
         self._pending_private_chat.clear()
         self._timeline_notes.extend(batch.timeline_turns)
         self._window_game_batch = batch
@@ -261,7 +261,7 @@ class SessionScope:
                         timestamp_ms=timestamp if isinstance(timestamp, int) and timestamp > 0 else now_ms(),
                     )
                 )
-        # 开着场次时主播发言由 StorageLedger 写进 live_chat，这里只补没有落库的那一份
+        # 开着场次时主播发言由 StorageRecorder 写进 live_chat，这里只补没有落库的那一份
         if speech and not chat_persisted:
             self._unpersisted_turns.append(
                 LiveChatTurn(

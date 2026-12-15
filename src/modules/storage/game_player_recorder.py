@@ -38,10 +38,10 @@ if TYPE_CHECKING:
     from src.modules.events.event_bus import EventBus
     from src.modules.storage.privacy import PrivacyService
 
-logger = get_logger("GamePlayerLedger")
+logger = get_logger("GamePlayerRecorder")
 
 
-class GamePlayerLedger:
+class GamePlayerRecorder:
     """游戏里的人落库器（订阅游戏公屏、她的游戏公屏说话与玩家互动三条事件）。"""
 
     def __init__(
@@ -65,7 +65,7 @@ class GamePlayerLedger:
             self.event_bus.on(event_name, handler, model_class=model)
             self._subscriptions[event_name] = handler
         logger.info(
-            f"GamePlayerLedger 已订阅 {CoreEvents.GAME_CHAT_RECEIVED} + {CoreEvents.GAME_SELF_CHATTED}"
+            f"GamePlayerRecorder 已订阅 {CoreEvents.GAME_CHAT_RECEIVED} + {CoreEvents.GAME_SELF_CHATTED}"
             f" + {CoreEvents.GAME_PLAYER_INTERACTED}"
         )
 
@@ -234,4 +234,4 @@ class GamePlayerLedger:
             return False
 
 
-__all__ = ["GamePlayerLedger", "format_player_display", "normalize_player_aliases"]
+__all__ = ["GamePlayerRecorder", "format_player_display", "normalize_player_aliases"]

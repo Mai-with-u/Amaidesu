@@ -13,7 +13,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { ElNotification } from 'element-plus';
 import { useSystemNotifications } from '@/composables/useSystemNotifications';
 import { useWebSocketStore } from '@/stores';
-import { ledgerApi } from '@/api';
+import { commitmentsApi } from '@/api';
 import type { WebSocketMessage, WsMessageType } from '@/types';
 
 vi.mock('@/api/websocket', () => ({
@@ -30,7 +30,7 @@ vi.mock('@/api/websocket', () => ({
 }));
 
 vi.mock('@/api', () => ({
-  ledgerApi: {
+  commitmentsApi: {
     getSettleState: vi.fn(),
   },
 }));
@@ -79,8 +79,8 @@ function event(type: string, data: Record<string, unknown>): WebSocketMessage {
 beforeEach(() => {
   vi.useFakeTimers();
   notifyMock.mockClear();
-  vi.mocked(ledgerApi.getSettleState).mockReset();
-  vi.mocked(ledgerApi.getSettleState).mockResolvedValue({
+  vi.mocked(commitmentsApi.getSettleState).mockReset();
+  vi.mocked(commitmentsApi.getSettleState).mockResolvedValue({
     data: { pending_count: 0, max_attempts: 3, review_pending_count: 0, items: [] },
   } as never);
 });
@@ -209,7 +209,7 @@ describe('useSystemNotifications', () => {
   });
 
   it('live.started 且有待整理场次 → warning 通知，说明主播记忆是旧一场的', async () => {
-    vi.mocked(ledgerApi.getSettleState).mockResolvedValue({
+    vi.mocked(commitmentsApi.getSettleState).mockResolvedValue({
       data: { pending_count: 2, max_attempts: 3, review_pending_count: 0, items: [] },
     } as never);
     const { feed } = mountComposable();

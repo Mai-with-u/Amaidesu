@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
-from src.agents.streamer.game_ledger import answering_player, sole_speaker_name
+from src.agents.streamer.game_timeline import answering_player, sole_speaker_name
 from src.agents.streamer.memory.refs import (
     ARCHIVE as MEMORY_REF_ARCHIVE,
     parse_loose as _parse_memory_ref,

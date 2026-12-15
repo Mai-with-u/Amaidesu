@@ -4,8 +4,8 @@ provider="framework"（框架内置提供，非独立源；可见名单默认仅
 
 LLM 工具清单注册方式（framework provider 含 delegate/prompt/task_status/task_settle 四个 spec）：
 ```python
-core = DelegationCore(manager, task_ledger, event_bus=event_bus)
-provider = build_agent_control_provider(manager, task_ledger, event_bus=event_bus, delegation_core=core)
+core = DelegationCore(manager, task_records, event_bus=event_bus)
+provider = build_agent_control_provider(manager, task_records, event_bus=event_bus, delegation_core=core)
 tool_registry.register_provider(provider)
 ```
 """
@@ -25,7 +25,7 @@ from src.modules.agents.manager import AgentManager
 from src.modules.logging import get_logger
 from src.modules.tools.models import ToolCallAttachment, ToolExecutionResult, ToolInvocation, ToolSpec
 from src.modules.tools.provider import BaseToolProvider
-from src.modules.tools.tasks import TaskLedger, TaskRecord
+from src.modules.tools.tasks import TaskRecords, TaskRecord
 from src.modules.types.emotion_vocab import Emotion
 from src.modules.utils.time_utils import now_ms
 
@@ -147,7 +147,7 @@ class AgentControlProvider(BaseToolProvider):
     """把 framework LLM 工具清单（delegate / prompt / task_status / task_settle 及动态主从工具）注册到 ToolRegistry。"""
 
     manager: AgentManager
-    task_ledger: Optional[TaskLedger] = None
+    task_records: Optional[TaskRecords] = None
     event_bus: Optional[Any] = None
     clock: Optional[Callable[[], int]] = None
     delegation_core: Optional[DelegationCore] = None
@@ -164,10 +164,10 @@ class AgentControlProvider(BaseToolProvider):
     def __post_init__(self) -> None:
         if self.delegation_core is not None:
             self._delegation = self.delegation_core
-            if self.task_ledger is None:
-                self.task_ledger = self.delegation_core._task_ledger
+            if self.task_records is None:
+                self.task_records = self.delegation_core._task_records
         else:
-            self._delegation = DelegationCore(self.manager, self.task_ledger, self.event_bus, self.clock)
+            self._delegation = DelegationCore(self.manager, self.task_records, self.event_bus, self.clock)
 
     def _now_ms(self) -> int:
         """统一取当前毫秒时间戳（优先走注入的假时钟，便于确定性测试）。"""
@@ -498,8 +498,8 @@ class AgentControlProvider(BaseToolProvider):
             return None
 
         resolved = target_name.strip()
-        if not resolved and item_ref.startswith("deleg_") and self.task_ledger is not None:
-            rec = self.task_ledger.get(item_ref)
+        if not resolved and item_ref.startswith("deleg_") and self.task_records is not None:
+            rec = self.task_records.get(item_ref)
             if rec is not None and rec.source == "agent":
                 resolved = rec.executor
         if not resolved:
@@ -588,7 +588,7 @@ class AgentControlProvider(BaseToolProvider):
                 success=True,
                 structured_content=receipt,
             )
-        if outcome.error == "no_ledger":
+        if outcome.error == "no_task_records":
             return ToolExecutionResult(
                 tool_name="framework_delegate",
                 success=False,
@@ -668,7 +668,7 @@ class AgentControlProvider(BaseToolProvider):
                     "executor": settled.executor,
                 },
             )
-        if settled.error == "no_ledger":
+        if settled.error == "no_task_records":
             return ToolExecutionResult(tool_name=tool_name, success=False, error_message=settled.message)
         return business_fail_result(tool_name, started_ms, settled.message)
 
@@ -849,11 +849,11 @@ class AgentControlProvider(BaseToolProvider):
 
     def _invoke_task_status(self, args: Dict[str, Any], *, caller: str) -> ToolExecutionResult:
         started_ms = now_ms()
-        if self.task_ledger is None:
+        if self.task_records is None:
             return ToolExecutionResult(
                 tool_name="framework_task_status",
                 success=False,
-                error_message="任务基建未装配（task_ledger 未注入），查状态不可用",
+                error_message="任务基建未装配（task_records 未注入），查状态不可用",
             )
         task_id = str(args.get("task_id", "") or "").strip()
         item_ref = str(args.get("item", "") or "").strip()
@@ -866,7 +866,7 @@ class AgentControlProvider(BaseToolProvider):
         record: Optional[TaskRecord] = None
         label = ""
         if task_id:
-            record = self.task_ledger.get(task_id)
+            record = self.task_records.get(task_id)
         else:
             target, failure = self._delegation.resolve_target(
                 str(args.get("agent", "") or ""), caller, self._roster("receive_delegation")
@@ -874,7 +874,7 @@ class AgentControlProvider(BaseToolProvider):
             if failure is not None:
                 return business_fail_result("framework_task_status", started_ms, failure.message)
             assert target is not None
-            found = find_item(read_board(self.task_ledger, target.name), item_ref)
+            found = find_item(read_board(self.task_records, target.name), item_ref)
             if found is not None:
                 record = found.record
                 label = found.label
@@ -904,7 +904,7 @@ class AgentControlProvider(BaseToolProvider):
 
 def build_agent_control_provider(
     manager: AgentManager,
-    task_ledger: Optional[TaskLedger] = None,
+    task_records: Optional[TaskRecords] = None,
     event_bus: Optional[Any] = None,
     clock: Optional[Callable[[], int]] = None,
     *,
@@ -915,7 +915,7 @@ def build_agent_control_provider(
     """工厂：构造 AgentControlProvider；传入 ``delegation_core`` 与 ``lead_coordinator`` 时与控制面共享单例。"""
     return AgentControlProvider(
         manager=manager,
-        task_ledger=task_ledger,
+        task_records=task_records,
         event_bus=event_bus,
         clock=clock,
         delegation_core=delegation_core,

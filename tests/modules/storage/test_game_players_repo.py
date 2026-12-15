@@ -225,7 +225,7 @@ async def test_turning_a_session_into_rehearsal_drops_its_interactions(store: SQ
             " reply_quote, created_at_ms) VALUES (?, ?, '他是这服服主', ?, '我是这服服主', '好的', 1400)",
             (session_id, alex.id, said),
         )
-    await store.sessions.set_live_session_kind_with_ledger(
+    await store.sessions.set_live_session_kind_with_memory_sync(
         live_session_id=session_id, kind="rehearsal", updated_at_ms=9_000
     )
     # 彩排里的互动与待审自述不进正式的记忆；人还认得，游戏公屏作为原始记录照旧留着

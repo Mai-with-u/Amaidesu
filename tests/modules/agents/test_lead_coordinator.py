@@ -41,7 +41,7 @@ from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.agents import AgentLeadChangedPayload
 from src.modules.tools.models import ToolInvocation, ToolSpec
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import TaskLedger
+from src.modules.tools.tasks import TaskRecords
 from src.modules.types.emotion_vocab import Emotion
 
 
@@ -498,11 +498,13 @@ async def test_framework_tools_visibility_guide_and_delegation_guard(fake_clock:
     mgr.register(game)
     await mgr.start_all()
 
-    ledger = TaskLedger(event_bus=bus, clock=fake_clock.now_ms)
+    records = TaskRecords(event_bus=bus, clock=fake_clock.now_ms)
     coord = LeadCoordinator(mgr, event_bus=bus, clock=fake_clock.now_ms)
     registry = ToolRegistry(event_bus=bus)
-    provider = build_agent_control_provider(mgr, ledger, event_bus=bus, clock=fake_clock.now_ms, lead_coordinator=coord)
-    control = AgentControl(mgr, ledger, event_bus=bus, lead_coordinator=coord)
+    provider = build_agent_control_provider(
+        mgr, records, event_bus=bus, clock=fake_clock.now_ms, lead_coordinator=coord
+    )
+    control = AgentControl(mgr, records, event_bus=bus, lead_coordinator=coord)
     assert control.lead_coordinator is coord
     assert registry.register_provider(provider) == 6
 
@@ -599,7 +601,7 @@ async def test_framework_tools_visibility_guide_and_delegation_guard(fake_clock:
         "lead_agent": "solo_game",
         "reason": "",
     }
-    assert len(ledger) == 0 and game.delegations == []
+    assert len(records) == 0 and game.delegations == []
     assert game.suggestions[-1][0] == "观众说可以跟村民换点面包"
 
     # streamer 意外调 framework_delegate / framework_task_settle 指向正在主控的游戏 → 结构化业务拒绝且不熔断
@@ -617,7 +619,7 @@ async def test_framework_tools_visibility_guide_and_delegation_guard(fake_clock:
         assert blocked_del.structured_content["error"] == "game_in_lead"
         assert blocked_del.structured_content["suggested_tool"] == "framework_suggest"
     assert registry.is_tripped("framework_delegate") is False
-    assert len(ledger) == 0 and game.delegations == []
+    assert len(records) == 0 and game.delegations == []
 
     blocked_settle = await registry.invoke(
         ToolInvocation(
@@ -780,14 +782,16 @@ async def test_dynamic_enable_and_disable_autonomous_agent_refreshes_framework_t
 
     bus = EventBus(enable_stats=False)
     registry = ToolRegistry(event_bus=bus)
-    ledger = TaskLedger(event_bus=bus, clock=fake_clock.now_ms)
+    records = TaskRecords(event_bus=bus, clock=fake_clock.now_ms)
     mgr = AgentManager(tool_registry=registry)
     coord = LeadCoordinator(mgr, event_bus=bus, clock=fake_clock.now_ms)
     mgr.set_lead_coordinator(coord)
 
     # 启动期只有主播：保持"无候选时不暴露主从两工具"的契约
     mgr.register(_StreamerStub())
-    provider = build_agent_control_provider(mgr, ledger, event_bus=bus, clock=fake_clock.now_ms, lead_coordinator=coord)
+    provider = build_agent_control_provider(
+        mgr, records, event_bus=bus, clock=fake_clock.now_ms, lead_coordinator=coord
+    )
     assert registry.register_provider(provider) == 4
     assert not registry.has("framework_commentary")
     assert not registry.has("framework_suggest")
@@ -1292,17 +1296,17 @@ async def test_publish_rundown_nudge_throttles_per_segment_and_resets_on_update(
     await mgr.stop_all()
 
 
-async def test_fetch_commitment_ledger_normalizes_and_isolates_errors() -> None:
-    """fetch_commitment_ledger 按紧凑结构归一化、去重 player_uuids、全空或异常一律返回空字典。"""
+async def test_fetch_commitments_normalizes_and_isolates_errors() -> None:
+    """fetch_commitments 按紧凑结构归一化、去重 player_uuids、全空或异常一律返回空字典。"""
     mgr = AgentManager()
     coord = LeadCoordinator(mgr)
 
     # 未注册回调时返回空字典
-    assert await coord.fetch_commitment_ledger(game="beta_game", save_id="s1", player_uuids=("u1",)) == {}
+    assert await coord.fetch_commitments(game="beta_game", save_id="s1", player_uuids=("u1",)) == {}
 
     seen_calls: List[Dict[str, Any]] = []
 
-    async def _ledger_cb(
+    async def _fetch_commitments_cb(
         *,
         game: str,
         save_id: str = "",
@@ -1321,8 +1325,8 @@ async def test_fetch_commitment_ledger_normalizes_and_isolates_errors() -> None:
             ],
         }
 
-    coord.set_commitment_ledger_provider(_ledger_cb)
-    ledger = await coord.fetch_commitment_ledger(
+    coord.set_commitment_store(_fetch_commitments_cb)
+    commitments = await coord.fetch_commitments(
         game="beta_game",
         save_id="save-1",
         player_uuids=("uuid-a", "uuid-a", " ", "uuid-b"),
@@ -1334,7 +1338,7 @@ async def test_fetch_commitment_ledger_normalizes_and_isolates_errors() -> None:
         "player_uuids": ("uuid-a", "uuid-b"),
         "limit": 2,
     }
-    assert ledger == {
+    assert commitments == {
         "open": [
             {"id": "约#43", "target": "PlayerA", "what": "补还 3 颗钻石", "progress": "已还 2 颗，还欠 1 颗"},
             {"id": "约#44", "target": "公共", "what": "修好河边木桥"},
@@ -1345,19 +1349,19 @@ async def test_fetch_commitment_ledger_normalizes_and_isolates_errors() -> None:
     }
 
     # 两者皆空时返回 {}（避免尾部状态输出空结构）
-    coord.set_commitment_ledger_provider(lambda **_kwargs: {"open": [], "closed_this_session": []})
-    assert await coord.fetch_commitment_ledger(game="beta_game", save_id="save-1") == {}
+    coord.set_commitment_store(lambda **_kwargs: {"open": [], "closed_this_session": []})
+    assert await coord.fetch_commitments(game="beta_game", save_id="save-1") == {}
 
     # 回调抛异常安全降级返回 {}
-    async def _boom_ledger(**_kwargs: Any) -> Dict[str, Any]:
-        raise RuntimeError("ledger boom")
+    async def _boom_fetch_commitments(**_kwargs: Any) -> Dict[str, Any]:
+        raise RuntimeError("commitments boom")
 
-    coord.set_commitment_ledger_provider(_boom_ledger)
-    assert await coord.fetch_commitment_ledger(game="beta_game", save_id="save-1") == {}
+    coord.set_commitment_store(_boom_fetch_commitments)
+    assert await coord.fetch_commitments(game="beta_game", save_id="save-1") == {}
 
     # 解绑后返回 {}
-    coord.set_commitment_ledger_provider(None)
-    assert await coord.fetch_commitment_ledger(game="beta_game", save_id="save-1") == {}
+    coord.set_commitment_store(None)
+    assert await coord.fetch_commitments(game="beta_game", save_id="save-1") == {}
 
 
 async def test_fetch_passive_cues_forwards_exclude_texts_and_keeps_legacy_compat() -> None:
@@ -1857,13 +1861,13 @@ async def test_commentary_rejected_during_wrapup_gate(fake_clock: Any) -> None:
     mgr.register(game)
     await mgr.start_all()
 
-    ledger = TaskLedger(event_bus=bus, clock=fake_clock.now_ms)
+    records = TaskRecords(event_bus=bus, clock=fake_clock.now_ms)
     coord = LeadCoordinator(mgr, event_bus=bus, clock=fake_clock.now_ms)
     registry = ToolRegistry(event_bus=bus)
     wrapup = {"active": True}
     provider = build_agent_control_provider(
         mgr,
-        ledger,
+        records,
         event_bus=bus,
         clock=fake_clock.now_ms,
         lead_coordinator=coord,

@@ -429,7 +429,7 @@ class ReferenceAssembler:
             # 游戏里接话、安排给谁做什么时照这里的现状说
             lines.append(social_facts_text)
         # 现读委派看板并同步手头在做视图：已送达的进【我手头在游戏里做的事】，其余在【待办】
-        boards = self.workbench.sync_from_ledger()
+        boards = self.workbench.sync_from_delegation_records()
         now_reading = self._read_game_now()
         doing_map = actual_doing_map(self.workbench.delegations, now_reading, current_ms)
         work = render_delegations(

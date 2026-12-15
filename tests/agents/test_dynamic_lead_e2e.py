@@ -34,7 +34,7 @@ from src.modules.llm.payload import Response, ToolCall
 from src.modules.prompts import get_prompt_manager, reset_prompt_manager
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.models.rundown import Rundown, RundownSegment
-from src.modules.storage.storage_ledger import StorageLedger
+from src.modules.storage.storage_recorder import StorageRecorder
 from src.modules.tools.models import ToolInvocation
 from tests.agents.dynamic_lead_e2e_helpers import (
     DualAgentRig,
@@ -370,8 +370,8 @@ async def test_e2e_viewer_danmaku_suggest_preserves_coords_and_blocks_delegation
         assert rig.server.goals[running_goal_id]["state"] == "running"
         assert running_goal_id in rig.minecraft.tracked_goal_ids
         assert all(
-            (rec := rig.ledger.get(tid)) is not None and rec.tool != "framework_delegate"
-            for tid in rig.ledger.active_task_ids()
+            (rec := rig.records.get(tid)) is not None and rec.tool != "framework_delegate"
+            for tid in rig.records.active_task_ids()
         )
 
         # 3) 即使绕过工具列表直调 framework_delegate 与 minecraft_chat_send，注册表执行层也返回结构化业务拒绝
@@ -1274,7 +1274,7 @@ async def test_e2e_live_commitment_ledger_delivery_progress_and_done_closure(
     fake_clock: Any,
     tmp_path: Any,
 ) -> None:
-    """双真 Agent + 真实 SQLite + 真实 StorageLedger：对 PlayerA 的 open 承诺经交付落库 -> progress -> done 全链路即时同步。"""
+    """双真 Agent + 真实 SQLite + 真实 StorageRecorder：对 PlayerA 的 open 承诺经交付落库 -> progress -> done 全链路即时同步。"""
     db = SQLiteDatabase(tmp_path / "e2e_live_commitments.db")
     await db.initialize()
     try:
@@ -1324,7 +1324,7 @@ async def test_e2e_live_commitment_ledger_delivery_progress_and_done_closure(
         def _mc_script(messages: List[Dict[str, Any]]) -> Response:
             joined = _texts(messages)
             # 模型直接原封不动摘录游戏侧 [交付回执] / [身体] 中的句子传给 streamer_memory_correct，
-            # 实证与 MaicraftAttentionCollector -> StorageLedger 落库的 game_events.message 逐字同源
+            # 实证与 MaicraftAttentionCollector -> StorageRecorder 落库的 game_events.message 逐字同源
             toss_match = re.search(r"\[交付回执\]\s*([^。]+)。", joined)
             if toss_match is not None and not progress_called[0]:
                 progress_called[0] = True
@@ -1386,19 +1386,19 @@ async def test_e2e_live_commitment_ledger_delivery_progress_and_done_closure(
             },
         )
 
-        class _LedgerSessionStub:
+        class _CommitmentsSessionStub:
             async def resolve_attribution_pk(self) -> int:
                 return int(live_sid)
 
-        storage_ledger = StorageLedger(
+        storage_recorder = StorageRecorder(
             rig.bus,
             db.chat,
             db.viewers,
             db.events,
-            session_manager=_LedgerSessionStub(),
+            session_manager=_CommitmentsSessionStub(),
             game_player_repo=db.game_players,
         )
-        await storage_ledger.start()
+        await storage_recorder.start()
         # 装配真实 MaicraftAttentionCollector，让带观察编号与括号坐标的真实 Mod 原始事件经同一采集路径转发落库
         collector = MaicraftAttentionCollector(
             config={},
@@ -1443,7 +1443,7 @@ async def test_e2e_live_commitment_ledger_delivery_progress_and_done_closure(
             assert "补还 3 颗钻石" in first_text
 
             # 2) 用真实 Mod 形态带观察编号 (e4) 与括号坐标 (12, 64, -8) 的 items_tossed 原始事件：
-            #    MaicraftAttentionCollector 转发 -> StorageLedger 落库 game_events(item_delivery)，
+            #    MaicraftAttentionCollector 转发 -> StorageRecorder 落库 game_events(item_delivery)，
             #    同一原始事件同时送给 MinecraftAgent._on_body_event -> 模型直接照抄 [交付回执] 调 progress
             turns_before_progress = len(rig.minecraft_llm.seen)
             raw_toss_message = "朝 PlayerA（e4）扔出了 2 个 minecraft:diamond（12, 64, -8）"
@@ -1484,7 +1484,7 @@ async def test_e2e_live_commitment_ledger_delivery_progress_and_done_closure(
             )
             await rig.bus.wait_until_drained()
 
-            # 模型原样摘录的回执与 StorageLedger 落库文案逐字一致，已成功通过 verbatim_quote 核验并保持 open
+            # 模型原样摘录的回执与 StorageRecorder 落库文案逐字一致，已成功通过 verbatim_quote 核验并保持 open
             assert captured_quotes["progress"] == "朝 PlayerA 扔出了 2 个 minecraft:diamond"
             after_progress_row = await db.commitments.get_commitment(commitment_id=commitment_id)
             assert after_progress_row is not None and after_progress_row.status == "open"
@@ -1506,7 +1506,7 @@ async def test_e2e_live_commitment_ledger_delivery_progress_and_done_closure(
             assert "本场进展：已当面扔还 2 颗钻石，还欠 1 颗" in mid_cues_text
 
             # 3) 用真实 Mod 形态带括号坐标 (10, 64, 5) 的 others_things_touched(stored) 原始事件：
-            #    MaicraftAttentionCollector 转发 -> StorageLedger 落库第二条 item_delivery，
+            #    MaicraftAttentionCollector 转发 -> StorageRecorder 落库第二条 item_delivery，
             #    同一原始事件送给 MinecraftAgent._on_body_event -> 模型直接照抄 [身体] 调 done 立即结案
             turns_before_done = len(rig.minecraft_llm.seen)
             raw_stored_message = "往 PlayerA 放的木桶（10, 64, 5）存进了 1 个 minecraft:diamond"
@@ -1602,7 +1602,7 @@ async def test_e2e_live_commitment_ledger_delivery_progress_and_done_closure(
             assert ref not in rechat_tail
         finally:
             await collector._teardown()
-            await storage_ledger.stop()
+            await storage_recorder.stop()
             await rig.stop()
     finally:
         await db.close()

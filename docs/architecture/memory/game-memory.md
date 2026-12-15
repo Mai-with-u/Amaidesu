@@ -4,7 +4,7 @@
 
 ## 游戏里的人
 
-代码在 `src/modules/storage/game_player_ledger.py`（写库）、`memory/cues.py`（玩家线索）、`memory/settle_players.py`（承诺对象核对）。
+代码在 `src/modules/storage/game_player_recorder.py`（写库）、`memory/cues.py`（玩家线索）、`memory/settle_players.py`（承诺对象核对）。
 
 - **认人与记录**：写库那一侧订阅游戏公屏与 `game.player.interacted`，只给带 UUID、核对过在线的发言人建档。记打招呼（一场一行）、送东西、切磋。游戏公屏落 `game_chat`（认不出是谁的一句只存占位、不存原话），私聊不写库。改彩排时撤掉本场互动。
 - **见过他的存档**连同那台服务器验不验正版账号（`online_mode`：on / off / unknown）一起记，报了的按最新的写，没报的不抹掉已知的。记忆页"游戏里的人"列出这些存档，离线模式的标明"按名字认人，改名算新人，冒名认不出"。

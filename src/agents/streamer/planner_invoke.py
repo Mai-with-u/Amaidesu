@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping,
 
 from src.agents.streamer import canonical
 from src.agents.streamer.delegation_workbench import DelegationWorkbench, observation_data
-from src.agents.streamer.game_ledger import GameLedger, mark_answered
+from src.agents.streamer.game_timeline import GameTimeline, mark_answered
 from src.agents.streamer.memory.render import render_archive_number
 from src.agents.streamer.plan import ReplyRoundAttachment
 from src.agents.streamer.planner_render import Intent, render_observation
@@ -254,7 +254,7 @@ class ReplyInvoker:
                 # 游戏里有人搭话促发的一轮弹幕批是空的，原话同样交给回复器
                 game_chat=list(game_chat or []),
                 # 状态跃迁事实块：回复器的客观事实底稿（含本轮观察工具回执要点）
-                state_facts=GameLedger.compose_facts(ctx.facts_text, self.workbench.round_receipts),
+                state_facts=GameTimeline.compose_facts(ctx.facts_text, self.workbench.round_receipts),
                 # 她本回合开始前说过的台词：回复器据此看见自己刚说过什么（None = 本回合无历史可查）
                 speech_history=speech_history,
                 # 最近几分钟玩家找她的条目：谁在游戏公屏说了什么、谁冲她扔了什么，台词照这个归到人头上

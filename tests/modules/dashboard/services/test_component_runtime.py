@@ -210,7 +210,7 @@ def test_restart_agent_passes_fresh_config_and_shared_managers() -> None:
 
 def test_dynamic_enable_passes_the_task_tracker_like_startup() -> None:
     """看板里启用、重建的 Agent 和配置启动的一样拿到任务跟踪器与它的记录表：游戏 Agent 才追踪委派任务号。"""
-    tracker = SimpleNamespace(ledger=object())
+    tracker = SimpleNamespace(task_records=object())
     server = SimpleNamespace(agent_manager=_FakeAgentManager(), task_tracker=tracker)
     ctx = ComponentRuntimeContext.from_server(server)
     assert ctx.task_tracker is tracker
@@ -220,7 +220,7 @@ def test_dynamic_enable_passes_the_task_tracker_like_startup() -> None:
 
     assert result.success and result.created
     deps = ctx.agent_manager.enable_calls[0]["deps"]
-    assert deps.task_tracker is tracker and deps.task_ledger is tracker.ledger
+    assert deps.task_tracker is tracker and deps.task_records is tracker.task_records
 
 
 def test_restart_reports_stop_failure_and_keeps_old_instance() -> None:

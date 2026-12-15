@@ -24,7 +24,7 @@ from src.modules.utils.time_utils import now_ms
 from .term_sanitizer import sanitize_internal_terms
 from .timeline import GameEventBatch, PlayerNote, TimelineTurn, note_turn
 
-__all__ = ["GameLedger", "keep_recent_notes", "sole_speaker_name"]
+__all__ = ["GameTimeline", "keep_recent_notes", "sole_speaker_name"]
 
 # 游戏事件同摘要折叠窗（毫秒）：待写队列里连续到达、内容相同的条目并入一条只记数。
 # 覆盖游戏/身体侧按重试节奏连发同一失败摘要的典型间隔（秒级到一分多钟）
@@ -169,7 +169,7 @@ def sole_chat_player(speakers: Sequence[Tuple[str, str]]) -> Tuple[str, str]:
     return speakers[0]
 
 
-class GameLedger:
+class GameTimeline:
     """单个 StreamerAgent 持有的游戏事件时间线（非线程安全）。
 
     写入方法返回脱敏后的文本，供回调处的嘴部喂料复用同一份脱敏值；委派记录只

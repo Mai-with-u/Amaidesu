@@ -10,8 +10,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
-from src.agents.minecraft.delegation_book import DelegationBook
-from src.modules.tools.tasks import TaskLedger
+from src.agents.minecraft.delegation_records import DelegationRecords
+from src.modules.tools.tasks import TaskRecords
 
 
 class _FakeRecord:
@@ -24,7 +24,7 @@ class _FakeRecord:
         self.snapshot = snapshot or {}
 
 
-class _FakeLedger:
+class _FakeTaskRecords:
     """框架任务账替身：记录 update 调用；active_task_ids/get 按登记表返回。"""
 
     def __init__(self) -> None:
@@ -43,21 +43,21 @@ class _FakeLedger:
 
 
 class _FakeTracker:
-    def __init__(self, ledger: _FakeLedger) -> None:
-        self.ledger = ledger
+    def __init__(self, records: _FakeTaskRecords) -> None:
+        self.task_records = records
 
 
-def _book(ledger: Optional[_FakeLedger] = None) -> DelegationBook:
-    tracker = _FakeTracker(ledger) if ledger is not None else None
-    return DelegationBook(task_tracker=tracker, agent_name="minecraft")
+def _book(records: Optional[_FakeTaskRecords] = None) -> DelegationRecords:
+    tracker = _FakeTracker(records) if records is not None else None
+    return DelegationRecords(task_tracker=tracker, agent_name="minecraft")
 
 
 def test_reply_is_noted_on_running_delegations_without_counting_as_progress() -> None:
     """这一步说的话记成名下在跑的委派的旁注（最近一句盖掉上一句、带时刻），不刷新进展计时；
     还没开跑的、空话不记；没接任务基建时什么都不做。"""
-    ledger = TaskLedger()
+    records = TaskRecords()
     for task_id in ("d-1", "d-2"):
-        ledger.register(
+        records.register(
             task_id=task_id,
             provider="framework",
             tool="framework_delegate",
@@ -66,39 +66,39 @@ def test_reply_is_noted_on_running_delegations_without_counting_as_progress() ->
             source="agent",
             snapshot={"instruction": "把门装上"},
         )
-    book = DelegationBook(task_tracker=SimpleNamespace(ledger=ledger), agent_name="minecraft")
+    book = DelegationRecords(task_tracker=SimpleNamespace(task_records=records), agent_name="minecraft")
     book.absorb("d-1")
     book.mark_running()
     book.absorb("d-2")
-    before = ledger.get("d-1").updated_at_ms
+    before = records.get("d-1").updated_at_ms
 
     book.note_reply("先补木板", 100)
     book.note_reply("  门框左边差一格木板 ", 200)
     book.note_reply("   ", 300)
 
-    record = ledger.get("d-1")
+    record = records.get("d-1")
     assert record.snapshot == {
         "instruction": "把门装上",
         "latest_reply": "门框左边差一格木板",
         "latest_reply_at_ms": 200,
     }
     assert record.updated_at_ms == before
-    assert "latest_reply" not in ledger.get("d-2").snapshot, "还没开跑的委派不记"
+    assert "latest_reply" not in records.get("d-2").snapshot, "还没开跑的委派不记"
     _book().note_reply("没接任务基建", 1)
 
 
 def test_absorb_then_mark_running_writes_running_and_tracks_for_finish() -> None:
     """受理 → 批次开跑：写 running（两种措辞：新开始与恢复）并入终态追踪清单。"""
-    ledger = _FakeLedger()
-    book = _book(ledger)
+    records = _FakeTaskRecords()
+    book = _book(records)
 
     book.absorb("d-1")
     book.absorb("d-2")
-    assert ledger.updates == [], "absorb 只登记清单，不写账"
+    assert records.updates == [], "absorb 只登记清单，不写账"
     assert book.finished_ids == ()
 
     book.mark_running()
-    assert [(u["task_id"], u["status"], u["summary"]) for u in ledger.updates] == [
+    assert [(u["task_id"], u["status"], u["summary"]) for u in records.updates] == [
         ("d-1", "running", "执行 Agent 已开始处理"),
         ("d-2", "running", "执行 Agent 已开始处理"),
     ]
@@ -107,45 +107,45 @@ def test_absorb_then_mark_running_writes_running_and_tracks_for_finish() -> None
 
 def test_mark_running_resumes_held_tasks_from_previous_batch() -> None:
     """挂起保留的清单在下一批 mark_running 时重写 running（主播回话续做）。"""
-    ledger = _FakeLedger()
-    book = _book(ledger)
+    records = _FakeTaskRecords()
+    book = _book(records)
     book.absorb("d-1")
     book.mark_running()
     book.hold("escalation: 等主播")
-    ledger.updates.clear()
+    records.updates.clear()
 
     book.mark_running()
-    assert [(u["task_id"], u["status"], u["summary"]) for u in ledger.updates] == [
+    assert [(u["task_id"], u["status"], u["summary"]) for u in records.updates] == [
         ("d-1", "running", "执行 Agent 已恢复原任务")
     ]
 
 
 def test_finish_writes_terminal_status_and_clears_tracking() -> None:
-    ledger = _FakeLedger()
-    book = _book(ledger)
+    records = _FakeTaskRecords()
+    book = _book(records)
     book.absorb("d-1")
     book.mark_running()
 
     book.finish("succeeded", summary="delivery: 做完了")
-    assert ledger.updates[-1] == {
+    assert records.updates[-1] == {
         "task_id": "d-1",
         "status": "succeeded",
         "summary": "delivery: 做完了",
     }
     assert book.finished_ids == ()
     book.finish("succeeded", summary="再交付一次")  # 清空后是 no-op
-    assert len(ledger.updates) == 2
+    assert len(records.updates) == 2
 
 
 def test_hold_keeps_tracking_and_writes_waiting_snapshot() -> None:
-    ledger = _FakeLedger()
-    book = _book(ledger)
+    records = _FakeTaskRecords()
+    book = _book(records)
     book.absorb("d-1")
     book.mark_running()
-    ledger.updates.clear()
+    records.updates.clear()
 
     book.hold("escalation: 缺木头")
-    assert ledger.updates == [
+    assert records.updates == [
         {
             "task_id": "d-1",
             "status": "waiting_for_decision",
@@ -158,16 +158,16 @@ def test_hold_keeps_tracking_and_writes_waiting_snapshot() -> None:
 
 def test_hold_merges_snapshot_and_keeps_instruction() -> None:
     """待定夺快照在既有快照上合并：受理时写入的 instruction 摘要不被冲掉。"""
-    ledger = _FakeLedger()
-    book = _book(ledger)
+    records = _FakeTaskRecords()
+    book = _book(records)
     book.absorb("d-1")
     book.mark_running()
-    ledger.active["d-1"] = _FakeRecord(source="agent", executor="minecraft")
-    ledger.active["d-1"].snapshot = {"instruction": "建一座木头房子"}
-    ledger.updates.clear()
+    records.active["d-1"] = _FakeRecord(source="agent", executor="minecraft")
+    records.active["d-1"].snapshot = {"instruction": "建一座木头房子"}
+    records.updates.clear()
 
     book.hold("escalation: 等主播定夺")
-    snapshot = ledger.updates[-1]["snapshot"]
+    snapshot = records.updates[-1]["snapshot"]
     assert snapshot == {
         "instruction": "建一座木头房子",
         "waiting_for_instruction": True,
@@ -175,33 +175,33 @@ def test_hold_merges_snapshot_and_keeps_instruction() -> None:
     }
 
 
-def test_hold_without_ledger_record_does_not_raise() -> None:
+def test_hold_without_records_record_does_not_raise() -> None:
     """账面记录已不在（终态移除）时挂起不炸：按空快照起底只写本次标记。"""
-    ledger = _FakeLedger()  # active 为空，get 返回 None
-    book = _book(ledger)
+    records = _FakeTaskRecords()  # active 为空，get 返回 None
+    book = _book(records)
     book.absorb("d-1")
     book.mark_running()
-    ledger.updates.clear()
+    records.updates.clear()
 
     book.hold("escalation: 等主播")
-    assert ledger.updates[-1]["snapshot"] == {
+    assert records.updates[-1]["snapshot"] == {
         "waiting_for_instruction": True,
         "reason": "escalation: 等主播",
     }
 
 
 def test_cancel_removes_from_tracking_and_writes_cancelled() -> None:
-    ledger = _FakeLedger()
-    book = _book(ledger)
+    records = _FakeTaskRecords()
+    book = _book(records)
     book.absorb("d-1")
     book.mark_running()
     book.absorb("d-2")  # 本批新吸收、还没标 running
-    ledger.updates.clear()
+    records.updates.clear()
 
     assert book.cancel("d-1", summary="被取消（source=planner）") is True
     assert book.cancel("d-2", summary="被取消（source=planner）") is True
     assert book.cancel("d-1", summary="再撤") is False, "不在追踪清单返回 False"
-    assert [(u["task_id"], u["status"]) for u in ledger.updates] == [
+    assert [(u["task_id"], u["status"]) for u in records.updates] == [
         ("d-1", "cancelled"),
         ("d-2", "cancelled"),
     ]
@@ -210,35 +210,35 @@ def test_cancel_removes_from_tracking_and_writes_cancelled() -> None:
 
 def test_reject_writes_cancelled_without_tracking() -> None:
     """未受理拒收（收工态 / 排队中被撤）：账面直写，不进追踪清单。"""
-    ledger = _FakeLedger()
-    book = _book(ledger)
+    records = _FakeTaskRecords()
+    book = _book(records)
 
     book.reject("d-9", summary="收工态拒收（下播即收工）")
-    assert ledger.updates == [{"task_id": "d-9", "status": "cancelled", "summary": "收工态拒收（下播即收工）"}]
+    assert records.updates == [{"task_id": "d-9", "status": "cancelled", "summary": "收工态拒收（下播即收工）"}]
     assert book.finished_ids == ()
     assert book.cancel("d-9", summary="x") is False, "拒收过的任务不在追踪清单"
 
 
 def test_settle_on_live_end_cancels_own_agent_tasks_and_clears_lists() -> None:
-    ledger = _FakeLedger()
-    ledger.active["d-1"] = _FakeRecord(source="agent", executor="minecraft", status="running")
-    ledger.active["d-q-fresh"] = _FakeRecord(source="agent", executor="minecraft", status="queued")
-    ledger.active["d-q-shelved"] = _FakeRecord(
+    records = _FakeTaskRecords()
+    records.active["d-1"] = _FakeRecord(source="agent", executor="minecraft", status="running")
+    records.active["d-q-fresh"] = _FakeRecord(source="agent", executor="minecraft", status="queued")
+    records.active["d-q-shelved"] = _FakeRecord(
         source="agent",
         executor="minecraft",
         status="queued",
         snapshot={"shelved_at_ms": 1234, "shelved_progress": "地基铺好"},
     )
-    ledger.active["d-2"] = _FakeRecord(source="agent", executor="text_adv")  # 别的 Agent 的
-    ledger.active["d-3"] = _FakeRecord(source="tool", executor="minecraft")  # 工具型的不动
-    book = _book(ledger)
+    records.active["d-2"] = _FakeRecord(source="agent", executor="text_adv")  # 别的 Agent 的
+    records.active["d-3"] = _FakeRecord(source="tool", executor="minecraft")  # 工具型的不动
+    book = _book(records)
     book.absorb("d-4")
     book.mark_running()
-    ledger.updates.clear()
+    records.updates.clear()
 
     settled = book.settle_on_live_end()
     assert settled == 3
-    assert [(u["task_id"], u["status"], u["summary"]) for u in ledger.updates] == [
+    assert [(u["task_id"], u["status"], u["summary"]) for u in records.updates] == [
         ("d-1", "cancelled", "下播自动收尾（当时在做）"),
         ("d-q-fresh", "cancelled", "下播自动收尾（待办，还没开工）"),
         ("d-q-shelved", "cancelled", "下播自动收尾（待办，搁下了，做到：地基铺好）"),
@@ -246,20 +246,20 @@ def test_settle_on_live_end_cancels_own_agent_tasks_and_clears_lists() -> None:
     assert book.finished_ids == () and book.cancel("d-4", summary="x") is False, "追踪清单随账面清空"
 
 
-def test_release_removes_from_batch_and_finished_without_touching_ledger() -> None:
+def test_release_removes_from_batch_and_finished_without_touching_records() -> None:
     """收手移出只清本 Agent 追踪清单，不写任务账本（账面由受理核心按结单选项统一落账）。"""
-    ledger = _FakeLedger()
-    book = _book(ledger)
+    records = _FakeTaskRecords()
+    book = _book(records)
     book.absorb("d-running")
     book.mark_running()
     book.absorb("d-pending")
-    ledger.updates.clear()
+    records.updates.clear()
 
     assert book.release("d-running") is True
     assert book.release("d-pending") is True
     assert book.release("d-absent") is False
     assert book.tracked_ids() == ()
-    assert ledger.updates == []
+    assert records.updates == []
 
 
 def test_no_tracker_degrades_to_no_op_and_keeps_lists_empty() -> None:

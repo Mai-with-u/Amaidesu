@@ -4,7 +4,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { reactive } from 'vue';
-import { ledgerApi, liveSessionsApi } from '@/api';
+import { commitmentsApi, liveSessionsApi } from '@/api';
 import type { LiveSessionItem } from '@/types';
 import ArchivePanel from './ArchivePanel.vue';
 
@@ -16,7 +16,7 @@ vi.mock('vue-router', () => ({
 
 vi.mock('@/api', () => ({
   liveSessionsApi: { list: vi.fn() },
-  ledgerApi: { listArchive: vi.fn() },
+  commitmentsApi: { listArchive: vi.fn() },
 }));
 
 function session(id: number): LiveSessionItem {
@@ -71,7 +71,7 @@ beforeEach(() => {
       max_settle_attempts: 3,
     },
   } as never);
-  vi.mocked(ledgerApi.listArchive).mockResolvedValue({ data: { items: [] } } as never);
+  vi.mocked(commitmentsApi.listArchive).mockResolvedValue({ data: { items: [] } } as never);
 });
 
 afterEach(() => {
@@ -81,33 +81,33 @@ afterEach(() => {
 describe('ArchivePanel 地址栏 ?session= 深链', () => {
   it('没有深链：默认停在清单里的第一场', async () => {
     await mountPanel();
-    expect(ledgerApi.listArchive).toHaveBeenCalledWith(7);
+    expect(commitmentsApi.listArchive).toHaveBeenCalledWith(7);
   });
 
   it('地址指着清单里的某一场：选中那一场，且只为它发一次加载', async () => {
     mockQuery.session = '42';
     await mountPanel();
-    expect(ledgerApi.listArchive).toHaveBeenCalledTimes(1);
-    expect(ledgerApi.listArchive).toHaveBeenCalledWith(42);
+    expect(commitmentsApi.listArchive).toHaveBeenCalledTimes(1);
+    expect(commitmentsApi.listArchive).toHaveBeenCalledWith(42);
   });
 
   it('地址指向清单里没有的场次：当作没指，落回第一场', async () => {
     mockQuery.session = '999';
     await mountPanel();
-    expect(ledgerApi.listArchive).toHaveBeenCalledWith(7);
+    expect(commitmentsApi.listArchive).toHaveBeenCalledWith(7);
   });
 
   it('页面存活期间地址换了场次：跟过去；换回同一条不再重复加载', async () => {
     await mountPanel();
-    expect(ledgerApi.listArchive).toHaveBeenLastCalledWith(7);
+    expect(commitmentsApi.listArchive).toHaveBeenLastCalledWith(7);
 
     mockQuery.session = '42';
     await flushPromises();
-    expect(ledgerApi.listArchive).toHaveBeenLastCalledWith(42);
+    expect(commitmentsApi.listArchive).toHaveBeenLastCalledWith(42);
 
-    const callsAfterApply = vi.mocked(ledgerApi.listArchive).mock.calls.length;
+    const callsAfterApply = vi.mocked(commitmentsApi.listArchive).mock.calls.length;
     mockQuery.session = '42';
     await flushPromises();
-    expect(ledgerApi.listArchive).toHaveBeenCalledTimes(callsAfterApply);
+    expect(commitmentsApi.listArchive).toHaveBeenCalledTimes(callsAfterApply);
   });
 });

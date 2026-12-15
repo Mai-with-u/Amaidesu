@@ -13,7 +13,7 @@
 
 ``finished_ids`` 只读视图供目标记录联动写进展备注：批内目标收尾一步时，
 本批吸收的委派在快照里记一条游戏侧进展（状态不动，见
-``GoalLedger._note_batch_progress``）。消息队列与停手通知的注入留在
+``GoalRecords._note_batch_progress``）。消息队列与停手通知的注入留在
 Agent——那是消息路由的事，记录只管记录。
 """
 
@@ -26,12 +26,12 @@ from src.modules.logging import get_logger
 from src.modules.tools.tasks import REPLY_NOTE_AT_KEY, REPLY_NOTE_KEY
 
 __all__ = [
-    "DelegationBook",
+    "DelegationRecords",
     "LIVE_END_NOT_STARTED_TEXT",
     "LIVE_END_SHELVED_PROGRESS_MARK",
 ]
 
-logger = get_logger("MinecraftDelegationBook")
+logger = get_logger("MinecraftDelegationRecords")
 
 # 下播自动收尾摘要里待办两种形态的措辞；主播包开播【上次收尾】按同一措辞读回搁下进展（跨包共享的纯常量）
 LIVE_END_SHELVED_PROGRESS_MARK = "待办，搁下了，做到："
@@ -50,7 +50,7 @@ def _live_end_summary(record: Any) -> str:
     return "下播自动收尾（当时在做）"
 
 
-class DelegationBook:
+class DelegationRecords:
     """委派任务的批内追踪与记录写入。非线程安全；仅在 Agent 事件循环内使用。"""
 
     def __init__(self, *, task_tracker: Optional[Any] = None, agent_name: str = "") -> None:
@@ -62,8 +62,8 @@ class DelegationBook:
         # 供"发起方结单撞不在追踪范围"时幂等关账查询（delegation_settled_status）
         self._settled_statuses: Dict[str, str] = {}
 
-    def _framework_ledger(self) -> Optional[Any]:
-        return getattr(self._task_tracker, "ledger", None)
+    def _framework_task_records(self) -> Optional[Any]:
+        return getattr(self._task_tracker, "task_records", None)
 
     # ----- 受理与批内生命周期 -----
 
@@ -101,14 +101,14 @@ class DelegationBook:
 
     def mark_running(self) -> None:
         """批次开跑：本批吸收的委派写 running 并入终态追踪清单；上批留下的待定夺任务恢复 running。"""
-        ledger = self._framework_ledger()
-        if ledger is None:
+        records = self._framework_task_records()
+        if records is None:
             self._batch_ids.clear()
             return
         for task_id in self._finished_ids:
-            ledger.update(task_id, "running", summary="执行 Agent 已恢复原任务")
+            records.update(task_id, "running", summary="执行 Agent 已恢复原任务")
         for task_id in self._batch_ids:
-            ledger.update(task_id, "running", summary="执行 Agent 已开始处理")
+            records.update(task_id, "running", summary="执行 Agent 已开始处理")
             if task_id not in self._finished_ids:
                 self._finished_ids.append(task_id)
         self._batch_ids.clear()
@@ -118,30 +118,30 @@ class DelegationBook:
 
         走记录旁注，不算进展：每步推理都刷新进展的话，原地打转时停滞告警永远不响。
         """
-        ledger = self._framework_ledger()
+        records = self._framework_task_records()
         content = text.strip()
-        if ledger is None or not content:
+        if records is None or not content:
             return
         for task_id in self._finished_ids:
-            ledger.annotate(task_id, {REPLY_NOTE_KEY: content, REPLY_NOTE_AT_KEY: at_ms})
+            records.annotate(task_id, {REPLY_NOTE_KEY: content, REPLY_NOTE_AT_KEY: at_ms})
 
     def clear_reply_notes(self) -> None:
         """换存档时清空名下委派的推理旁注：旧存档里说的判断在新存档里不再成立。"""
-        ledger = self._framework_ledger()
-        if ledger is None:
+        records = self._framework_task_records()
+        if records is None:
             return
         for task_id in self._finished_ids:
-            ledger.annotate(task_id, {REPLY_NOTE_KEY: "", REPLY_NOTE_AT_KEY: 0})
+            records.annotate(task_id, {REPLY_NOTE_KEY: "", REPLY_NOTE_AT_KEY: 0})
 
     # ----- 终态与中间态 -----
 
     def finish(self, status: str, *, summary: str) -> None:
         """批终态：追踪清单整体写终态并清空；终态留存供幂等关账查询。"""
-        ledger = self._framework_ledger()
-        if ledger is None:
+        records = self._framework_task_records()
+        if records is None:
             return
         for task_id in self._finished_ids:
-            ledger.update(task_id, status, summary=summary)
+            records.update(task_id, status, summary=summary)
             self._settled_statuses[task_id] = status
         self._finished_ids.clear()
 
@@ -152,13 +152,13 @@ class DelegationBook:
 
     def hold(self, reason: str) -> None:
         """委派停在待定夺：记录 ``waiting_for_decision``，追踪清单保留（批次重启时重写 running）。"""
-        ledger = self._framework_ledger()
-        if ledger is None:
+        records = self._framework_task_records()
+        if records is None:
             return
         for task_id in self._finished_ids:
-            record = ledger.get(task_id)
+            record = records.get(task_id)
             current_snapshot = dict(record.snapshot) if record is not None and isinstance(record.snapshot, dict) else {}
-            ledger.update(
+            records.update(
                 task_id,
                 "waiting_for_decision",
                 summary=reason,
@@ -167,9 +167,9 @@ class DelegationBook:
 
     def reject(self, task_id: str, *, summary: str) -> None:
         """未受理即拒收（收工态 / 队列中被撤）：记录直接写 cancelled，不进追踪清单。"""
-        ledger = self._framework_ledger()
-        if ledger is not None:
-            ledger.update(task_id, "cancelled", summary=summary)
+        records = self._framework_task_records()
+        if records is not None:
+            records.update(task_id, "cancelled", summary=summary)
 
     def cancel(self, task_id: str, *, summary: str) -> bool:
         """撤单：在追踪清单内则移除并写记录 cancelled；不在清单（未被本 Agent 吸收）返回 False。"""
@@ -180,22 +180,22 @@ class DelegationBook:
         if task_id in self._finished_ids:
             self._finished_ids.remove(task_id)
         self._settled_statuses[task_id] = "cancelled"
-        ledger = self._framework_ledger()
-        if ledger is not None:
-            ledger.update(task_id, "cancelled", summary=summary)
+        records = self._framework_task_records()
+        if records is not None:
+            records.update(task_id, "cancelled", summary=summary)
         return True
 
     def settle_on_live_end(self) -> int:
         """下播强制结算：名下所有非终态 agent 任务置 cancelled，摘要区分当时是在做、没开工还是搁下。"""
-        ledger = self._framework_ledger()
-        if ledger is None:
+        records = self._framework_task_records()
+        if records is None:
             return 0
         settled = 0
-        for task_id in ledger.active_task_ids():
-            record = ledger.get(task_id)
+        for task_id in records.active_task_ids():
+            record = records.get(task_id)
             if record is None or record.source != "agent" or record.executor != self._agent_name:
                 continue
-            if ledger.update(task_id, "cancelled", summary=_live_end_summary(record)) is not None:
+            if records.update(task_id, "cancelled", summary=_live_end_summary(record)) is not None:
                 settled += 1
             else:
                 logger.debug(f"下播结算跳过任务 {task_id}（幂等或已终态移除）")

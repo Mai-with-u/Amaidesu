@@ -29,7 +29,7 @@ from src.modules.storage.schema import (
 )
 from src.modules.storage.privacy import PrivacyService
 from src.modules.storage.retention import RetentionService
-from src.modules.storage.storage_ledger import StorageLedger
+from src.modules.storage.storage_recorder import StorageRecorder
 
 __all__ = [
     "ManagedSQLiteConnection",
@@ -49,5 +49,5 @@ __all__ = [
     "sqlite_database",
     "PrivacyService",
     "RetentionService",
-    "StorageLedger",
+    "StorageRecorder",
 ]

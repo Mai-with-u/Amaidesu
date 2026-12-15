@@ -12,7 +12,7 @@ from src.agents.minecraft.agent import DELIVERY_REMINDER, DELIVERY_REMINDER_WHIL
 from src.modules.events.payloads.game import GamePayload
 from src.modules.llm.payload import Response
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import TaskLedger, TaskTracker
+from src.modules.tools.tasks import TaskRecords, TaskTracker
 
 from .minecraft_v1_fakes import (
     FakeMaicraft,
@@ -107,9 +107,9 @@ async def test_a_due_timer_wakes_an_idle_agent_as_a_new_task() -> None:
 async def test_a_task_woken_after_delivery_that_stops_unreported_leaves_the_delivery_alone() -> None:
     """交付后计时到点开的新任务，模型取完东西只说了句话就停：这一批不在做委派，不代发"停了没交付"，
     已经交付的那件委派账面不被改写。"""
-    ledger_bus = SimpleNamespace(emit=AsyncMock())
-    ledger = TaskLedger(event_bus=ledger_bus)
-    ledger.register(
+    records_bus = SimpleNamespace(emit=AsyncMock())
+    records = TaskRecords(event_bus=records_bus)
+    records.register(
         task_id="d-1",
         provider="framework",
         tool="framework_delegate",
@@ -126,21 +126,21 @@ async def test_a_task_woken_after_delivery_that_stops_unreported_leaves_the_deli
             return _resp("铁锭拿到了")
         return _resp(calls=[_call("minecraft_report", {"kind": "delivery", "content": "铁锭在炉子里烧着"})])
 
-    agent, llm, bus = await make_minecraft_agent(server, script, tracker=TaskTracker(ToolRegistry(), ledger))
+    agent, llm, bus = await make_minecraft_agent(server, script, tracker=TaskTracker(ToolRegistry(), records))
     agent.receive_delegation(instruction="烧点铁锭", task_id="d-1")
     await _wait_until(
-        lambda: "d-1" not in ledger
+        lambda: "d-1" not in records
         and agent.batch_active is False
-        and _ledger_statuses(ledger_bus)[-1:] == ["succeeded"]
+        and _records_statuses(records_bus)[-1:] == ["succeeded"]
     )
-    settled = _ledger_statuses(ledger_bus)
+    settled = _records_statuses(records_bus)
 
     server.body_event("timer_due", _TIMER_DUE)
     await _wait_until(lambda: len(llm.seen) == 2 and agent.batch_active is False)
 
     [delivery] = _reports(bus)
     assert (delivery.report_kind, delivery.delegation_ids) == ("delivery", ["d-1"])
-    assert [call.args[1].status for call in ledger_bus.emit.await_args_list] == settled, "交付过的委派账面不再改"
+    assert [call.args[1].status for call in records_bus.emit.await_args_list] == settled, "交付过的委派账面不再改"
     assert agent.observation()["task_finished"]
     await agent.stop()
 
@@ -195,16 +195,16 @@ async def test_a_due_timer_resumes_a_task_suspended_for_the_streamer() -> None:
     await agent.stop()
 
 
-def _ledger_statuses(ledger_bus: Any) -> List[str]:
+def _records_statuses(records_bus: Any) -> List[str]:
     """已发出的账本变化事件里的状态，按发出先后。账本是在后台发这些事件的，断言前先等到想要的那条发出来。"""
-    return [call.args[1].status for call in ledger_bus.emit.await_args_list]
+    return [call.args[1].status for call in records_bus.emit.await_args_list]
 
 
-def _escalated_ledger() -> tuple[TaskLedger, Any]:
+def _escalated_records() -> tuple[TaskRecords, Any]:
     """登记一件她派的委派（d-1），返回账本与收 task.changed 的替身总线。"""
-    ledger_bus = SimpleNamespace(emit=AsyncMock())
-    ledger = TaskLedger(event_bus=ledger_bus)
-    ledger.register(
+    records_bus = SimpleNamespace(emit=AsyncMock())
+    records = TaskRecords(event_bus=records_bus)
+    records.register(
         task_id="d-1",
         provider="framework",
         tool="framework_delegate",
@@ -213,13 +213,13 @@ def _escalated_ledger() -> tuple[TaskLedger, Any]:
         source="agent",
         snapshot={"instruction": "烧点铁锭"},
     )
-    return ledger, ledger_bus
+    return records, records_bus
 
 
 async def test_a_timer_after_escalation_that_stops_unreported_goes_back_to_waiting() -> None:
     """报卡住后计时到点、接着做的这一批提醒过还是没交付就停：问她的问题还没人答，重新挂回等定夺，
     账面回到 waiting_for_decision、不记 undelivered，也不再发上报（问题她已经收到过）。"""
-    ledger, ledger_bus = _escalated_ledger()
+    records, records_bus = _escalated_records()
     server = FakeMaicraft()
 
     def script(messages: List[Dict[str, Any]]) -> Response:
@@ -228,7 +228,7 @@ async def test_a_timer_after_escalation_that_stops_unreported_goes_back_to_waiti
             return _resp("炉子还在烧")
         return _resp(calls=[_call("minecraft_report", {"kind": "escalation", "content": "缺燃料，要不要去砍树"})])
 
-    agent, llm, bus = await make_minecraft_agent(server, script, tracker=TaskTracker(ToolRegistry(), ledger))
+    agent, llm, bus = await make_minecraft_agent(server, script, tracker=TaskTracker(ToolRegistry(), records))
     agent.receive_delegation(instruction="烧点铁锭", task_id="d-1")
     await _wait_until(lambda: agent.observation()["task_suspended"] and agent.batch_active is False)
 
@@ -236,15 +236,15 @@ async def test_a_timer_after_escalation_that_stops_unreported_goes_back_to_waiti
     await _wait_until(
         lambda: len(llm.seen) == 3
         and agent.batch_active is False
-        and _ledger_statuses(ledger_bus)[-2:] == ["running", "waiting_for_decision"]
+        and _records_statuses(records_bus)[-2:] == ["running", "waiting_for_decision"]
     )
 
     assert DELIVERY_REMINDER_WHILE_WAITING in _texts(llm.seen[-1]), "提醒里说明还在等回答就直接停"
     assert [report.report_kind for report in _reports(bus)] == ["escalation"], "不代发停了没交付，也不重报卡住"
-    record = ledger.get("d-1")
+    record = records.get("d-1")
     assert record is not None and record.status == "waiting_for_decision"
     assert record.snapshot["reason"] == "escalation: 缺燃料，要不要去砍树", "等的还是原来那个问题"
-    last = ledger_bus.emit.await_args_list[-1].args[1]
+    last = records_bus.emit.await_args_list[-1].args[1]
     assert (last.status, last.summary) == ("waiting_for_decision", "escalation: 缺燃料，要不要去砍树")
     assert agent.observation()["task_suspended"]
     await agent.stop()
@@ -253,7 +253,7 @@ async def test_a_timer_after_escalation_that_stops_unreported_goes_back_to_waiti
 async def test_timers_stop_resuming_after_the_same_question_is_held_twice() -> None:
     """同一个问题没人答、接着做又挂回等定夺满两次后：计时到点不再续原任务（不再调模型），这条到点留在队列里，
     主播回答时一起读到。"""
-    ledger, _ledger_bus = _escalated_ledger()
+    records, _records_bus = _escalated_records()
     server = FakeMaicraft()
 
     def script(messages: List[Dict[str, Any]]) -> Response:
@@ -264,7 +264,7 @@ async def test_timers_stop_resuming_after_the_same_question_is_held_twice() -> N
             return _resp("炉子还在烧")
         return _resp(calls=[_call("minecraft_report", {"kind": "escalation", "content": "缺燃料，要不要去砍树"})])
 
-    agent, llm, bus = await make_minecraft_agent(server, script, tracker=TaskTracker(ToolRegistry(), ledger))
+    agent, llm, bus = await make_minecraft_agent(server, script, tracker=TaskTracker(ToolRegistry(), records))
     agent.receive_delegation(instruction="烧点铁锭", task_id="d-1")
     await _wait_until(lambda: agent.observation()["task_suspended"] and agent.batch_active is False)
     for calls in (3, 5):
@@ -280,7 +280,7 @@ async def test_timers_stop_resuming_after_the_same_question_is_held_twice() -> N
     assert len(llm.seen) == 5 and agent.batch_active is False, "第三次到点不再续原任务"
 
     agent.receive_prompt(content="去砍树吧", source="test")
-    await _wait_until(lambda: "d-1" not in ledger)
+    await _wait_until(lambda: "d-1" not in records)
     assert "计时 4 到点" in _texts(llm.seen[-1]), "到点那条随主播的回答一起读到"
     assert [report.report_kind for report in _reports(bus)] == ["escalation", "delivery"]
     await agent.stop()
@@ -288,7 +288,7 @@ async def test_timers_stop_resuming_after_the_same_question_is_held_twice() -> N
 
 async def test_a_task_stopping_after_my_answer_is_undelivered_not_waiting() -> None:
     """报卡住后我回答了（递话），接着做的这一批提醒过还是没交付就停：问题已经答过，记停了没交付。"""
-    ledger, _ledger_bus = _escalated_ledger()
+    records, _records_bus = _escalated_records()
     server = FakeMaicraft()
 
     def script(messages: List[Dict[str, Any]]) -> Response:
@@ -296,12 +296,12 @@ async def test_a_task_stopping_after_my_answer_is_undelivered_not_waiting() -> N
             return _resp("好的")
         return _resp(calls=[_call("minecraft_report", {"kind": "escalation", "content": "缺燃料，要不要去砍树"})])
 
-    agent, llm, bus = await make_minecraft_agent(server, script, tracker=TaskTracker(ToolRegistry(), ledger))
+    agent, llm, bus = await make_minecraft_agent(server, script, tracker=TaskTracker(ToolRegistry(), records))
     agent.receive_delegation(instruction="烧点铁锭", task_id="d-1")
     await _wait_until(lambda: agent.observation()["task_suspended"] and agent.batch_active is False)
 
     agent.receive_prompt(content="去砍树吧", source="test")
-    await _wait_until(lambda: "d-1" not in ledger)
+    await _wait_until(lambda: "d-1" not in records)
 
     assert DELIVERY_REMINDER in _texts(llm.seen[-1])
     assert [report.report_kind for report in _reports(bus)] == ["escalation", "undelivered"]

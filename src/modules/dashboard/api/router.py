@@ -17,7 +17,7 @@ from src.modules.dashboard.api import (
     config,
     debug,
     events,
-    ledger,
+    commitments,
     llm,
     logs,
     maigo_sync,
@@ -99,7 +99,7 @@ def create_app() -> FastAPI:
     app.include_router(skills.router, prefix="/api/v1", tags=["Skills"])
 
     # 承诺表：承诺与场次档案的查看、纠错与整理状态（旧画像与长期记忆端点不再存在）
-    app.include_router(ledger.router, prefix="/api/v1/memory", tags=["Memory"])
+    app.include_router(commitments.router, prefix="/api/v1/memory", tags=["Memory"])
     # 游戏里的人：玩家列表、观众对号确认与删玩家
     app.include_router(players.router, prefix="/api/v1/memory/players", tags=["Memory"])
 

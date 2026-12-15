@@ -70,7 +70,7 @@
 import { ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import type { ReviewSpeechLine } from '@/types';
-import { ledgerApi, reviewApi } from '@/api';
+import { commitmentsApi, reviewApi } from '@/api';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { formatTimeHMS } from '@/utils/format';
 import {
@@ -78,7 +78,7 @@ import {
   ARCHIVE_TITLE_MAX_LENGTH,
   quoteFitsSpeech,
   validateArchiveTitle,
-} from './ledgerView';
+} from './memoryView';
 
 const props = defineProps<{ modelValue: boolean; liveSessionId: number | null }>();
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; created: [] }>();
@@ -138,7 +138,7 @@ async function submit(): Promise<void> {
   saving.value = true;
   formError.value = '';
   try {
-    await ledgerApi.createArchiveLine(props.liveSessionId, {
+    await commitmentsApi.createArchiveLine(props.liveSessionId, {
       evidence_chat_id: chosen.value.chat_id,
       quote: quoteText,
       text: title.value.trim(),

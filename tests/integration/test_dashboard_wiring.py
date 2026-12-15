@@ -92,7 +92,7 @@ async def test_dashboard_receives_viewer_repos(tmp_path: Path, agents: Dict[str,
             if server.kwargs.get("log_streamer") is not None:
                 await server.kwargs["log_streamer"].stop()
         # 组合根启动的后台循环逐个停掉，避免测试结束后还在写日志
-        for component in (result.task_tracker, result.health_monitor, result.session_manager, result.storage_ledger):
+        for component in (result.task_tracker, result.health_monitor, result.session_manager, result.storage_recorder):
             if component is not None:
                 await component.stop()
         if result.agent_manager is not None:

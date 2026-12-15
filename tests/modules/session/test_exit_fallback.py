@@ -223,7 +223,7 @@ async def test_shutdown_settles_session_before_event_telemetry_goes_down(store: 
             agent_manager=None,
             simulator_service=None,
             database=store,
-            storage_ledger=None,
+            storage_recorder=None,
             session_manager=manager,
             tool_registry=None,
             health_monitor=None,

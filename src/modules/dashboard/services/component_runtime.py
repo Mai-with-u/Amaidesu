@@ -180,7 +180,7 @@ async def start_instance(
                 event_bus=ctx.event_bus,
                 # 与启动装配一致：跟踪器和它的记录表一起给，记录表就是跟踪器那一份
                 task_tracker=ctx.task_tracker,
-                task_ledger=ctx.task_tracker.ledger if ctx.task_tracker is not None else None,
+                task_records=ctx.task_tracker.task_records if ctx.task_tracker is not None else None,
                 lead_coordinator=ctx.lead_coordinator,
             ),
         )

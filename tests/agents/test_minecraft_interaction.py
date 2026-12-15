@@ -97,7 +97,7 @@ async def test_reporting_is_refused_and_a_silent_turn_ends_quietly_while_only_an
     await agent.stop()
 
 
-class _RecordingLedger:
+class _RecordingTaskRecords:
     """框架任务账替身：记下每次写入，查条目一律查不到。"""
 
     def __init__(self) -> None:
@@ -114,8 +114,8 @@ class _RecordingLedger:
 async def test_a_squat_while_waiting_for_the_streamer_keeps_the_task_waiting() -> None:
     """上报后等主播定夺时有人冲她蹲起：回一个动作，任务仍在等定夺，委派账不被改回进行中，也不续原任务。"""
     server = FakeMaicraft()
-    ledger = _RecordingLedger()
-    tracker = SimpleNamespace(ledger=ledger, track=lambda **kwargs: None)
+    records = _RecordingTaskRecords()
+    tracker = SimpleNamespace(task_records=records, track=lambda **kwargs: None)
 
     def script(messages: List[Dict[str, Any]]) -> Response:
         if "[互动]" in _texts(messages):
@@ -125,14 +125,14 @@ async def test_a_squat_while_waiting_for_the_streamer_keeps_the_task_waiting() -
     agent, llm, bus = await make_minecraft_agent(server, script, tracker=tracker)
     agent.receive_delegation(instruction="烧点铁锭", task_id="d-1")
     await _wait_until(lambda: agent.observation()["task_suspended"] and agent.batch_active is False)
-    waiting = [update["status"] for update in ledger.updates if update["task_id"] == "d-1"]
+    waiting = [update["status"] for update in records.updates if update["task_id"] == "d-1"]
     assert waiting[-1] == "waiting_for_decision"
 
     server.body_event("player_body_language", _SQUAT)
     await _wait_until(lambda: agent.tracked_goal_ids == [1] and agent.batch_active is False and len(llm.seen) == 3)
 
     assert "[继续原游戏任务]" not in _texts(llm.seen[1]), "只回应互动，不把原任务再摊开一遍"
-    assert [update["status"] for update in ledger.updates if update["task_id"] == "d-1"] == waiting
+    assert [update["status"] for update in records.updates if update["task_id"] == "d-1"] == waiting
     observed = agent.observation()
     assert observed["task_suspended"] is True and observed["task_instructions"] == ["烧点铁锭"]
     assert [report.report_kind for report in _reports(bus)] == ["escalation"], "没有多出交付或上报"

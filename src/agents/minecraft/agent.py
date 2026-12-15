@@ -35,11 +35,11 @@ from src.agents.minecraft.context_fold import (
     FoldProposal,
 )
 from src.agents.minecraft.creature_book import CreatureBook
-from src.agents.minecraft.delegation_book import DelegationBook
+from src.agents.minecraft.delegation_records import DelegationRecords
 from src.agents.minecraft.drawing import DrawingBuilder
 from src.agents.minecraft.furnace_wait import FurnaceWaits
-from src.agents.minecraft.goal_ledger import (
-    GoalLedger,
+from src.agents.minecraft.goal_records import (
+    GoalRecords,
 )
 from src.agents.minecraft.wait_progress import ActiveTimer, Coords, WaitProgress
 from src.agents.minecraft.glance import (
@@ -640,12 +640,12 @@ class MinecraftAgent(
         self._prefix_guard = PrefixGuard("MinecraftAgent")
         # 委派记录：批内追踪（两份任务号清单）与记录写入的单一管辖；批任务号
         # 只读视图供目标记录联动结算。批生命周期由本 Agent 驱动，记录只管登记
-        self._delegations = DelegationBook(task_tracker=task_tracker, agent_name=self.name)
+        self._delegations = DelegationRecords(task_tracker=task_tracker, agent_name=self.name)
 
         # 后台目标记录：在跟踪的目标此刻的样子、最近结束的目标、被暂停的目标，
         # 以及目标 ↔ 任务记录/委派记录的写入联动（通知路由留在 Agent）。
         # 批任务号供给在此一次注入：联动结算的写方法内部自取，不会出现漏传
-        self._goal_ledger = GoalLedger(
+        self._goal_records = GoalRecords(
             task_tracker=task_tracker, agent_name=self.name, finished_ids=lambda: self._delegations.finished_ids
         )
         # 最近一条身体急事收尾的那句话与收到的时刻：紧接着到的暂停通知带上它，说清主任务为什么停在半路。

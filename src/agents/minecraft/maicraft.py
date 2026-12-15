@@ -145,7 +145,7 @@ def goal_run_of(data: Dict[str, Any]) -> Optional[GoalRun]:
     )
 
 
-def ledger_status_of(run: GoalRun) -> str:
+def goal_status_of(run: GoalRun) -> str:
     """目标运行在通用任务记录里的状态：等回答是决策点，结束按结果定终态，其余算进行中。
 
     暂停不在记录词表里：记录仍是进行中，"身体停着"由 Agent 自己另外记下并处理。
@@ -157,12 +157,12 @@ def ledger_status_of(run: GoalRun) -> str:
     return "running"
 
 
-def ledger_task_id(goal_id: int) -> str:
+def task_id_of_goal(goal_id: int) -> str:
     """目标在通用任务记录里的编号：和主播委派的任务号分开，一眼看出是游戏里的目标。"""
     return f"maicraft-goal-{goal_id}"
 
 
-def goal_id_of_ledger(task_id: str) -> Optional[int]:
+def goal_id_of_task(task_id: str) -> Optional[int]:
     """记录编号还原成目标编号；不是本模块登记的目标时为 None。"""
     prefix = "maicraft-goal-"
     if not task_id.startswith(prefix):
@@ -221,9 +221,9 @@ __all__ = [
     "GOAL",
     "envelope_of",
     "events_page_of",
-    "goal_id_of_ledger",
+    "goal_id_of_task",
     "goal_run_of",
-    "ledger_status_of",
-    "ledger_task_id",
+    "goal_status_of",
+    "task_id_of_goal",
     "reply_of",
 ]

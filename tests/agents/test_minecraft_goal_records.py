@@ -10,11 +10,11 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 from unittest.mock import MagicMock
 
-from src.agents.minecraft.goal_ledger import GoalLedger, finish_notice, goal_failure_line, goal_label, pause_notice
+from src.agents.minecraft.goal_records import GoalRecords, finish_notice, goal_failure_line, goal_label, pause_notice
 from src.agents.minecraft.maicraft import goal_run_of
 
 
-class _FakeLedger:
+class _FakeTaskRecords:
     """框架任务账替身：记录 update 调用；get 按登记表返回。"""
 
     def __init__(self) -> None:
@@ -31,9 +31,9 @@ class _FakeLedger:
         return self.records.get(task_id)
 
 
-def _tracker(ledger: Optional[_FakeLedger] = None) -> MagicMock:
+def _tracker(records: Optional[_FakeTaskRecords] = None) -> MagicMock:
     tracker = MagicMock()
-    tracker.ledger = ledger
+    tracker.task_records = records
     return tracker
 
 
@@ -45,12 +45,12 @@ def _run(**overrides: Any) -> Any:
     return run
 
 
-def test_track_registers_note_and_task_ledger() -> None:
-    tracker = _tracker(_FakeLedger())
-    ledger = GoalLedger(task_tracker=tracker, agent_name="minecraft")
-    ledger.track(_run(state="running", doing="走向树"))
+def test_track_registers_note_and_task_records() -> None:
+    tracker = _tracker(_FakeTaskRecords())
+    records = GoalRecords(task_tracker=tracker, agent_name="minecraft")
+    records.track(_run(state="running", doing="走向树"))
 
-    assert ledger.note_of(1)["doing"] == "走向树"
+    assert records.note_of(1)["doing"] == "走向树"
     # 任务账登记走注入的 tracker：编号带 maicraft-goal- 前缀、发起方是 Agent 注册名
     tracker.track.assert_called_once()
     kwargs = tracker.track.call_args.kwargs
@@ -58,30 +58,30 @@ def test_track_registers_note_and_task_ledger() -> None:
 
 
 def test_paused_book_and_actionable_query() -> None:
-    ledger = GoalLedger()
-    ledger.track(_run(goal_id=2, state="awaiting_answer", question={"text": "往哪边走？"}))
-    ledger.track(_run(goal_id=3, state="paused"))
-    ledger.track(_run(goal_id=4, state="running"))
+    records = GoalRecords()
+    records.track(_run(goal_id=2, state="awaiting_answer", question={"text": "往哪边走？"}))
+    records.track(_run(goal_id=3, state="paused"))
+    records.track(_run(goal_id=4, state="running"))
 
-    assert ledger.actionable_goal_ids() == [2, 3]
+    assert records.actionable_goal_ids() == [2, 3]
     # 恢复（状态更新为 running）后移出暂停簿，不再可行动
-    ledger.note(_run(goal_id=3, state="running"))
-    assert ledger.actionable_goal_ids() == [2]
+    records.note(_run(goal_id=3, state="running"))
+    assert records.actionable_goal_ids() == [2]
 
 
 def test_settle_finished_notes_batch_delegations_without_settling() -> None:
-    book = _FakeLedger()
+    book = _FakeTaskRecords()
     book.records["deleg-9"] = MagicMock(status="running", snapshot={})
     tracker = _tracker(book)
-    ledger = GoalLedger(task_tracker=tracker, agent_name="minecraft", finished_ids=lambda: ("deleg-9", "deleg-gone"))
-    ledger.track(_run(state="running"))
-    ledger.note(_run(goal_id=1, state="running"))
+    records = GoalRecords(task_tracker=tracker, agent_name="minecraft", finished_ids=lambda: ("deleg-9", "deleg-gone"))
+    records.track(_run(state="running"))
+    records.note(_run(goal_id=1, state="running"))
 
     finished = _run(state="finished", result={"status": "done", "summary": "砍了 5 块原木"})
-    ledger.settle_finished(finished)
+    records.settle_finished(finished)
 
-    assert ledger.note_of(1) == {} and ledger.actionable_goal_ids() == []
-    assert ledger.recent_finished()[-1]["status"] == "done"
+    assert records.note_of(1) == {} and records.actionable_goal_ids() == []
+    assert records.recent_finished()[-1]["status"] == "done"
     statuses = {u["task_id"]: u["status"] for u in book.updates}
     assert statuses["maicraft-goal-1"] == "succeeded"
     # 目标终态不给委派写终态：委派还在途，只在快照记一条游戏侧进展
@@ -94,16 +94,16 @@ def test_settle_finished_notes_batch_delegations_without_settling() -> None:
 
 def test_finished_note_appends_purpose_tail() -> None:
     """终态备注拼上目标 purpose 截短的"这一步"尾巴：摘要"找到 8 个"不带宾语时，主播能知道这一步在干嘛。"""
-    book = _FakeLedger()
+    book = _FakeTaskRecords()
     book.records["deleg-9"] = MagicMock(status="running", snapshot={})
-    ledger = GoalLedger(task_tracker=_tracker(book), agent_name="minecraft", finished_ids=lambda: ("deleg-9",))
+    records = GoalRecords(task_tracker=_tracker(book), agent_name="minecraft", finished_ids=lambda: ("deleg-9",))
 
     finished = _run(
         state="finished",
         purpose="看看身边最近的橡树叶子在哪，好直接上手砍",
         result={"status": "done", "summary": "找到 8 个"},
     )
-    ledger.settle_finished(finished)
+    records.settle_finished(finished)
 
     deleg_updates = [u for u in book.updates if u["task_id"] == "deleg-9"]
     assert deleg_updates[-1]["snapshot"]["game_progress_notes"] == [
@@ -112,16 +112,16 @@ def test_finished_note_appends_purpose_tail() -> None:
 
 
 def test_finished_note_purpose_tail_is_folded_and_clipped() -> None:
-    book = _FakeLedger()
+    book = _FakeTaskRecords()
     book.records["deleg-9"] = MagicMock(status="running", snapshot={})
-    ledger = GoalLedger(task_tracker=_tracker(book), agent_name="minecraft", finished_ids=lambda: ("deleg-9",))
+    records = GoalRecords(task_tracker=_tracker(book), agent_name="minecraft", finished_ids=lambda: ("deleg-9",))
 
     finished = _run(
         state="finished",
         purpose="看看身边的橡树\n叶子集中在哪一片区域",
         result={"status": "done", "summary": "找到 8 个"},
     )
-    ledger.settle_finished(finished)
+    records.settle_finished(finished)
 
     deleg_updates = [u for u in book.updates if u["task_id"] == "deleg-9"]
     note = deleg_updates[-1]["snapshot"]["game_progress_notes"][-1]
@@ -129,26 +129,26 @@ def test_finished_note_purpose_tail_is_folded_and_clipped() -> None:
 
 
 def test_finished_note_without_purpose_has_no_tail() -> None:
-    book = _FakeLedger()
+    book = _FakeTaskRecords()
     book.records["deleg-9"] = MagicMock(status="running", snapshot={})
-    ledger = GoalLedger(task_tracker=_tracker(book), agent_name="minecraft", finished_ids=lambda: ("deleg-9",))
+    records = GoalRecords(task_tracker=_tracker(book), agent_name="minecraft", finished_ids=lambda: ("deleg-9",))
 
     finished = _run(state="finished", result={"status": "done", "summary": "砍了 5 块原木"})
-    ledger.settle_finished(finished)
+    records.settle_finished(finished)
 
     deleg_updates = [u for u in book.updates if u["task_id"] == "deleg-9"]
     assert deleg_updates[-1]["snapshot"]["game_progress_notes"] == ["游戏目标 1（maicraft:gather）done：砍了 5 块原木"]
 
 
 def test_batch_progress_notes_skip_removed_delegations_and_cap_history() -> None:
-    book = _FakeLedger()
+    book = _FakeTaskRecords()
     book.records["deleg-1"] = MagicMock(status="running", snapshot={})
     tracker = _tracker(book)
-    ledger = GoalLedger(task_tracker=tracker, agent_name="minecraft", finished_ids=lambda: ("deleg-1", "deleg-gone"))
+    records = GoalRecords(task_tracker=tracker, agent_name="minecraft", finished_ids=lambda: ("deleg-1", "deleg-gone"))
 
     for goal_id in range(1, 8):
         finished = _run(goal_id=goal_id, state="finished", result={"status": "done", "summary": f"第 {goal_id} 步"})
-        ledger.settle_finished(finished)
+        records.settle_finished(finished)
 
     updates = [u for u in book.updates if u["task_id"] == "deleg-1"]
     # 只留最近几条备注，快照不随目标数无限膨胀
@@ -158,23 +158,23 @@ def test_batch_progress_notes_skip_removed_delegations_and_cap_history() -> None
 
 
 def test_mark_gone_records_failure_and_returns_last_note() -> None:
-    book = _FakeLedger()
-    ledger = GoalLedger(task_tracker=_tracker(book), agent_name="minecraft")
-    ledger.track(_run(goal_id=7, state="running", doing="挖到一半"))
+    book = _FakeTaskRecords()
+    records = GoalRecords(task_tracker=_tracker(book), agent_name="minecraft")
+    records.track(_run(goal_id=7, state="running", doing="挖到一半"))
 
-    note = ledger.mark_gone(7, "换了世界")
+    note = records.mark_gone(7, "换了世界")
     assert note["doing"] == "挖到一半"
-    assert ledger.recent_finished()[-1]["status"] == "gone"
+    assert records.recent_finished()[-1]["status"] == "gone"
     assert book.updates[-1]["task_id"] == "maicraft-goal-7" and book.updates[-1]["status"] == "failed"
 
 
 def test_stalled_note_stamps_task_and_batch_snapshots() -> None:
-    book = _FakeLedger()
+    book = _FakeTaskRecords()
     book.records["deleg-1"] = MagicMock(snapshot={"progress": 1})
-    ledger = GoalLedger(task_tracker=_tracker(book), agent_name="minecraft", finished_ids=lambda: ("deleg-1",))
-    ledger.track(_run(goal_id=5, state="running"))
+    records = GoalRecords(task_tracker=_tracker(book), agent_name="minecraft", finished_ids=lambda: ("deleg-1",))
+    records.track(_run(goal_id=5, state="running"))
 
-    ledger.note_stalled(_run(goal_id=5, state="running", doing="挖石料"))
+    records.note_stalled(_run(goal_id=5, state="running", doing="挖石料"))
 
     goal_update = next(u for u in book.updates if u["task_id"] == "maicraft-goal-5")
     assert goal_update["snapshot"]["stalled"] is True
@@ -264,14 +264,14 @@ def test_pause_notice_prefers_mod_reason_and_ignores_stale_urgent() -> None:
 
 def test_remember_finished_deduplicates_same_goal_id_keeping_latest() -> None:
     """同一目标从回执与事件流两头都看到终态时，最近结束簿只留一条，不重复占位（第 65 场回归）。"""
-    ledger = GoalLedger()
+    records = GoalRecords()
     for gid in (2142, 2143, 2144):
         first = _run(goal_id=gid, state="finished", result={"status": "done", "summary": f"目标 {gid} 回执终态"})
         second = _run(goal_id=gid, state="finished", result={"status": "done", "summary": f"目标 {gid} 事件终态"})
-        ledger.remember_finished(first)
-        ledger.settle_finished(second)
+        records.remember_finished(first)
+        records.settle_finished(second)
 
-    recent = ledger.recent_finished()
+    recent = records.recent_finished()
     assert [item["goal_id"] for item in recent] == [2142, 2143, 2144]
     assert [item["summary"] for item in recent] == [
         "目标 2142 事件终态",

@@ -121,7 +121,7 @@ async def test_body_events_append_with_own_label_and_only_death_wakes(live_agent
         _body("attack_ended", "摆脱了僵尸的攻击（共命中 2 次）", resolved=True),
         source="maicraft_attention",
     )
-    await _wait_until(lambda: len(agent._game_ledger._pending) == 2)
+    await _wait_until(lambda: len(agent._game_timeline._pending) == 2)
 
     batch = agent._scope.drain_window()
     text = "\n".join(batch.events)
@@ -143,7 +143,7 @@ async def test_only_combat_reflex_marks_danger_window(live_agent) -> None:
         _body("reflex_started", "睡觉", reflex_in_danger=False),
         source="maicraft_attention",
     )
-    await _wait_until(lambda: len(agent._game_ledger._pending) == 1)
+    await _wait_until(lambda: len(agent._game_timeline._pending) == 1)
     assert agent._last_body_danger_ms == 0
 
     await bus.emit(
@@ -151,7 +151,7 @@ async def test_only_combat_reflex_marks_danger_window(live_agent) -> None:
         _body("reflex_started", "自卫", reflex_in_danger=True),
         source="maicraft_attention",
     )
-    await _wait_until(lambda: len(agent._game_ledger._pending) == 2)
+    await _wait_until(lambda: len(agent._game_timeline._pending) == 2)
     assert agent._last_body_danger_ms == 1_000
     assert agent._last_body_danger_reason == "reflex"
 
@@ -160,7 +160,7 @@ async def test_only_combat_reflex_marks_danger_window(live_agent) -> None:
         _body("reflex_finished", "紧急反应结束", resolved=True, reflex_in_danger=False),
         source="maicraft_attention",
     )
-    await _wait_until(lambda: len(agent._game_ledger._pending) == 3)
+    await _wait_until(lambda: len(agent._game_timeline._pending) == 3)
     assert agent._last_body_danger_ms == 1_000
 
 
@@ -169,7 +169,7 @@ async def test_identical_lines_within_fold_window_merge_with_count(live_agent) -
     agent, bus = live_agent
     for _ in range(3):
         await bus.emit(CoreEvents.GAME_BODY_REFLEX_STARTED, _body("reflex_started", "紧急反应接管"), source="t")
-    await _wait_until(lambda: len(agent._game_ledger._pending) == 1)
+    await _wait_until(lambda: len(agent._game_timeline._pending) == 1)
 
     materials = await agent._scope.open_window()
     assert len(materials.game_batch.events) == 1 and "另 2 次相同" in materials.game_batch.events[0]
@@ -180,7 +180,7 @@ async def test_game_chat_appends_and_player_wakes_and_fresh_lines_hand_to_replye
     agent, bus = live_agent
     system = GameChatPayload(game="minecraft", kind="system", content="Alex 请求传送到你这里", timestamp_ms=1_000)
     await bus.emit(CoreEvents.GAME_CHAT_RECEIVED, system, source="maicraft_chat")
-    await _wait_until(lambda: len(agent._game_ledger._pending) == 1)
+    await _wait_until(lambda: len(agent._game_timeline._pending) == 1)
     # 系统消息只作参考，不单独唤醒
     assert agent._proactive_signals.game_pending is False
 
@@ -188,7 +188,7 @@ async def test_game_chat_appends_and_player_wakes_and_fresh_lines_hand_to_replye
         game="minecraft", kind="player", sender="Steve", content="麦麦你在干嘛呀", suppressed=2, timestamp_ms=1_000
     )
     await bus.emit(CoreEvents.GAME_CHAT_RECEIVED, player, source="maicraft_chat")
-    await _wait_until(lambda: len(agent._game_ledger._pending) == 2)
+    await _wait_until(lambda: len(agent._game_timeline._pending) == 2)
     # 玩家是在跟游戏里的我说话：像弹幕一样值得及时接住
     assert agent._proactive_signals.game_pending is True
 
@@ -213,7 +213,7 @@ async def test_game_chat_mention_mark_lands_on_decision_line(live_agent) -> None
     plain = GameChatPayload(game="minecraft", kind="player", sender="Alex", content="这谁挖的坑", timestamp_ms=1_001)
     await bus.emit(CoreEvents.GAME_CHAT_RECEIVED, mentioned, source="maicraft_chat")
     await bus.emit(CoreEvents.GAME_CHAT_RECEIVED, plain, source="maicraft_chat")
-    await _wait_until(lambda: len(agent._game_ledger._pending) == 2)
+    await _wait_until(lambda: len(agent._game_timeline._pending) == 2)
 
     batch = agent._scope.drain_window()
     assert batch.events[0].endswith("麦麦一号树场的瓜熟了 [提及麦麦]")
@@ -232,7 +232,7 @@ async def test_game_chat_note_follows_the_speaker(live_agent) -> None:
         timestamp_ms=1_000,
     )
     await bus.emit(CoreEvents.GAME_CHAT_RECEIVED, machine, source="maicraft_chat")
-    await _wait_until(lambda: len(agent._game_ledger._pending) == 1)
+    await _wait_until(lambda: len(agent._game_timeline._pending) == 1)
     assert agent._proactive_signals.game_pending is False, "机器消息不是有人在跟我说话，不唤醒决策"
     line = agent._scope.drain_window().events[0]
     assert '系统消息（模组借你的名义发的消息，不是谁说的话）：[name:"winefox_momo"' in line

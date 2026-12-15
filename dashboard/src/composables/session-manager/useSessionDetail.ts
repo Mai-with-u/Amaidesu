@@ -23,7 +23,7 @@
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { ledgerApi, liveSessionsApi, reviewApi } from '@/api';
+import { commitmentsApi, liveSessionsApi, reviewApi } from '@/api';
 import { sessionsApi } from '@/api/sessions';
 import { getApiErrorMessage, getApiErrorStatus } from '@/utils/apiError';
 import { kindLabel } from '@/utils/sessionManager';
@@ -232,7 +232,7 @@ export function useSessionDetail(options: UseSessionDetailOptions) {
   /** 重新整理：把这场放回待整理队列（整理产物要重跑），直接执行不确认 */
   async function resettle(item: LiveSessionItem): Promise<void> {
     try {
-      await ledgerApi.resettle(item.live_session_id);
+      await commitmentsApi.resettle(item.live_session_id);
       ElMessage.success('已排回待整理');
     } catch (error) {
       ElMessage.error(getApiErrorMessage(error, '重新整理失败'));

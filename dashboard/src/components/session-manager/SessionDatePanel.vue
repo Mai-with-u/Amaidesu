@@ -149,7 +149,7 @@ import {
   heatmapLevel,
   type HeatmapDay,
   type MonthGridCell,
-  type SessionLedgerSummary,
+  type SessionRecordSummary,
 } from '@/utils/sessionManager';
 import { formatElapsedMs, formatNumber } from '@/utils/format';
 
@@ -157,7 +157,7 @@ const props = defineProps<{
   /** 按开播日的场次数与时长（同一份未筛选汇总响应） */
   dailyBuckets: HeatmapDay[];
   /** 未筛选汇总（全集口径） */
-  summary: SessionLedgerSummary;
+  summary: SessionRecordSummary;
   /** 当前时刻（共享时钟，毫秒） */
   nowMs: number;
   /** 当天筛中的日期（yyyy-MM-DD）；null = 没有按天筛 */

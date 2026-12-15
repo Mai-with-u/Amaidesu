@@ -96,7 +96,7 @@ from .replyer import Replyer
 from .room_state import RoomState
 from .speech_dispatcher import SpeechDispatcher
 from .speech_guard import WordFilter
-from .game_ledger import GameLedger
+from .game_timeline import GameTimeline
 from .game_now import GameSideLog
 from .stats import StreamerStats
 from .talk.deck import TopicDeck
@@ -220,9 +220,9 @@ class StreamerAgent(
         subtitle_service: Optional["SubtitleService"] = None,
         session_manager: Optional[Any] = None,
         thinking_sink: Optional[Any] = None,
-        task_ledger: Optional[Any] = None,
+        task_records: Optional[Any] = None,
         stall_auto_cancel_alerts: int = 3,
-        stream_ledger: Optional[Any] = None,
+        stream_recorder: Optional[Any] = None,
         planner: Optional[Planner] = None,
         replyer: Optional[Any] = None,
         round_executor: Optional[DecisionRoundExecutor] = None,
@@ -307,9 +307,9 @@ class StreamerAgent(
             thinking_sink: 可选思考流旁路出口（``ThinkingStreamSink`` 结构契约，
                 dashboard 侧 hub 实现）。``None`` 或配置关闭时思考流
                 整体短路——决策循环行为与无旁路完全一致。
-            task_ledger: 可选任务记录表（``TaskLedger``，异步任务基建）。
+            task_records: 可选任务记录表（``TaskRecords``，异步任务基建）。
                 ``None`` 时委派渲染不带机器记录状态（planner 只显示 LLM 交付语）。
-            stream_ledger: 可选 ``StorageLedger``（记录器）。注入时它把下播清理交给本
+            stream_recorder: 可选 ``StorageRecorder``（记录器）。注入时它把下播清理交给本
                 Agent 托管：等道别轮落库、队尾台词播完、本场整理跑完，再由本 Agent
                 调它执行到期清理与清空遮名。``None`` 时记录器按自己的时机清理，
                 行为与注入前一致。
@@ -390,9 +390,9 @@ class StreamerAgent(
         self._last_lead_sync_attempt_ms: int = 0
         self._last_recorded_handover_summary: str = ""
         # 任务记录表引用：委派渲染的机器状态从这里查询（None 时 planner 降级只看交付语）
-        self._task_ledger = task_ledger
+        self._task_records = task_records
         # 记录器（可选）：注入时接管下播清理时序（见 _finish_stream_end）
-        self._stream_ledger = stream_ledger
+        self._stream_recorder = stream_recorder
         # 本场游戏活动：游戏名 → 最后一次事件时刻，以及本场出现过事件的游戏。
         # 游戏承诺线索只认"正在玩"（见 _playing_games），下播整理取"本场玩过"（见 _session_game_names）
         self._game_activity_ms: Dict[str, int] = {}
@@ -541,9 +541,9 @@ class StreamerAgent(
                 memory_cues_provider=self._collect_memory_cues,
                 open_games_provider=self._playing_games,
                 action_recorder=self._record_delegation,
-                delegation_status_provider=self._delegation_machine_status if task_ledger is not None else None,
-                delegation_boards_provider=(lambda: read_boards(self._task_ledger))
-                if task_ledger is not None
+                delegation_status_provider=self._delegation_machine_status if task_records is not None else None,
+                delegation_boards_provider=(lambda: read_boards(self._task_records))
+                if task_records is not None
                 else None,
                 game_now_provider=self._game_now,
                 # 付费史标注：查本批观众在付费三表有无记录，给规划器的消息行加「（付费观众）」
@@ -851,11 +851,11 @@ class StreamerAgent(
             summary_profile=SUMMARY_PROFILE,
         )
         # 场次作用域：这一场记得什么（游戏事件时间线、私聊行、未落库轮、时间线 notes、
-        # 本回合批次、上场回顾快照）与决策回合开窗的单一承载。写入动词经 scope.ledger
+        # 本回合批次、上场回顾快照）与决策回合开窗的单一承载。写入动词经 scope.game_timeline
         # 直打时间线接口；落时间线/清场/读历史/补记走 scope 自己的动词（见 session_scope.py）。
         # 测试可注入替身（替身自带时间线时以替身为准）
         self._scope = session_scope or SessionScope(
-            ledger=GameLedger(),
+            game_timeline=GameTimeline(),
             timeline=self._timeline,
             chat=chat_repo,
             session_manager=session_manager,

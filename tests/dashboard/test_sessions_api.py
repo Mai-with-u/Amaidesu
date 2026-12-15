@@ -242,7 +242,7 @@ async def test_update_session_notes(sessions_client) -> None:
     assert (await client.patch(f"/api/v1/live-sessions/{pk + 99999}", json={"notes": "x"})).status_code == 404
 
 
-async def test_session_list_carries_ledger_columns(sessions_client, store) -> None:
+async def test_session_list_carries_memory_columns(sessions_client, store) -> None:
     """清单页要的列：分页总数、开播区间筛选、话题标签与整理状态列。"""
     client = sessions_client
     # 直接造两场已结束场次（走 API 开场是"现在"开播，开播时刻与空场次丢弃都不便断言）

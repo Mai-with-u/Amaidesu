@@ -235,7 +235,7 @@ reply 走注册表后三事件都发——观测冗余是**有意接受**的（�
 共用一套基建（`src/modules/tools/tasks.py`）：
 
 - **受理约定**：结构化结果 `accepted=true + task_id`（回合不阻塞）
-- **任务记录表**（`TaskLedger`，内存）：任务号 → 状态/快照/发起方/执行者；
+- **任务记录表**（`TaskRecords`，内存）：任务号 → 状态/快照/发起方/执行者；
   终态移除；`accepted↔running` 组内迁移静默（不唤醒），决策点与终态才发
   `task.changed`
 - **跟踪循环**（`TaskTracker`，照 ToolHealthMonitor）：通知触发 + 周期兜底；

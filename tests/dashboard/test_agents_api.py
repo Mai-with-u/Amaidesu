@@ -13,7 +13,7 @@ from src.modules.agents import AgentManager, AgentState, BaseAgent
 from src.modules.config.core_schemas import AgentSupervisorConfig
 from src.modules.tools.models import ToolSpec
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import TaskLedger, TaskTracker
+from src.modules.tools.tasks import TaskRecords, TaskTracker
 
 
 class _SampleAgent(BaseAgent):
@@ -80,13 +80,13 @@ async def manager(monkeypatch: pytest.MonkeyPatch) -> AsyncGenerator[AgentManage
 
 
 @pytest.fixture
-def ledger() -> TaskLedger:
-    return TaskLedger(event_bus=None)
+def records() -> TaskRecords:
+    return TaskRecords(event_bus=None)
 
 
 @pytest.fixture
-def client(mount, initialized_config, manager: AgentManager, ledger: TaskLedger):
-    tracker = TaskTracker(ToolRegistry(), ledger)
+def client(mount, initialized_config, manager: AgentManager, records: TaskRecords):
+    tracker = TaskTracker(ToolRegistry(), records)
     return mount(config_service=initialized_config, agent_manager=manager, task_tracker=tracker)
 
 
@@ -190,12 +190,12 @@ def test_stop_agent_with_optional_reason(client, manager: AgentManager) -> None:
     assert ghost.status_code == 404 and "ghost" in ghost.json()["detail"]
 
 
-def test_delegate_registers_ledger_and_busy_target_queues(client, manager: AgentManager, ledger: TaskLedger) -> None:
+def test_delegate_registers_records_and_busy_target_queues(client, manager: AgentManager, records: TaskRecords) -> None:
     body = client.post("/api/v1/agents/sample_agent/delegate", json={"instruction": "去挖矿"}).json()
     assert (body["accepted"], body["executor"]) == (True, "sample_agent")
     task_id = body["task_id"]
     assert _agent(manager).delegated == [(task_id, "去挖矿")]
-    record = ledger.get(task_id)
+    record = records.get(task_id)
     assert (record.initiator, record.executor, record.snapshot["instruction"]) == ("operator", "sample_agent", "去挖矿")
 
     # 目标忙（第一件在途）：普通件不再拒收，入委派队列排队（受理即登记）
@@ -203,13 +203,13 @@ def test_delegate_registers_ledger_and_busy_target_queues(client, manager: Agent
     queued = client.post("/api/v1/agents/sample_agent/delegate", json={"instruction": "再去挖矿"}).json()
     assert queued.get("queued") is True, queued
     queued_id = queued["task_id"]
-    record2 = ledger.get(queued_id)
+    record2 = records.get(queued_id)
     assert (record2.initiator, record2.executor, record2.snapshot["instruction"]) == (
         "operator",
         "sample_agent",
         "再去挖矿",
     )
-    assert ledger.active_task_ids() == [task_id, queued_id], "排队件与在途件同账进行中"
+    assert records.active_task_ids() == [task_id, queued_id], "排队件与在途件同账进行中"
 
 
 def test_endpoints_return_503_without_agent_manager(mount, initialized_config) -> None:

@@ -247,7 +247,7 @@ def test_agent_passes_recall_limits_to_planner() -> None:
     assert (agent._planner.workbench.recent_intents.maxlen, agent._planner.workbench.recent_relays.maxlen) == (3, 1)
 
 
-def _delegation_book() -> dict:
+def _delegation_records() -> dict:
     return {}
 
 
@@ -271,7 +271,7 @@ def test_tagged_intents_merge_into_one_line() -> None:
         ),
     ]
 
-    text = render_recent_intents(intents, _delegation_book(), current_ms)
+    text = render_recent_intents(intents, _delegation_records(), current_ms)
 
     assert text == "- 照明进度（3 轮，17 分钟前–2 分钟前）：（当时）门已装好，还差夜里验收"
 
@@ -289,7 +289,7 @@ def test_different_tags_render_as_separate_lines() -> None:
         ),
     ]
 
-    lines = render_recent_intents(intents, _delegation_book(), current_ms).splitlines()
+    lines = render_recent_intents(intents, _delegation_records(), current_ms).splitlines()
 
     assert lines == [
         "- 照明进度（1 轮，7 分钟前–7 分钟前）：（当时）开始找羊",
@@ -305,7 +305,7 @@ def test_untagged_intents_render_verbatim() -> None:
         Intent(at_ms=current_ms - 1 * 60 * 1000, topic_summary="还是满血", reply_guidance=""),
     ]
 
-    text = render_recent_intents(intents, _delegation_book(), current_ms)
+    text = render_recent_intents(intents, _delegation_records(), current_ms)
 
     assert text == "- 3 分钟前：（当时）报平安：满血了\n- 1 分钟前：（当时）还是满血"
 
@@ -318,7 +318,7 @@ def test_mixed_tagged_and_untagged_keep_every_topic() -> None:
         Intent(at_ms=current_ms - 2 * 60 * 1000, topic_summary="第一轮进展", reply_guidance="", topic_tag="照明进度"),
     ]
 
-    lines = render_recent_intents(intents, _delegation_book(), current_ms).splitlines()
+    lines = render_recent_intents(intents, _delegation_records(), current_ms).splitlines()
 
     assert lines == [
         "- 4 分钟前：（当时）旧数据没短名",
@@ -388,7 +388,7 @@ def test_topics_that_slid_out_stay_listed_by_name() -> None:
     intents = [Intent(at_ms=current_ms - 60_000, topic_summary="门装好了", reply_guidance="", topic_tag="装门")]
     earlier = {"拴绳没用上": 3, "智能板折腾": 1, "装门": 2}
 
-    lines = render_recent_intents(intents, _delegation_book(), current_ms, earlier_topics=earlier).splitlines()
+    lines = render_recent_intents(intents, _delegation_records(), current_ms, earlier_topics=earlier).splitlines()
 
     assert lines == [
         "- 更早聊过（只剩话题名）：拴绳没用上（3 轮）、智能板折腾",

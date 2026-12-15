@@ -71,10 +71,10 @@ class AgentDeps:
     # 游戏问题反馈仓储（Minecraft Agent 的问题反馈工具读写）
     problem_feedback_repo: Optional[Any] = None
     privacy_service: Optional[Any] = None
-    storage_ledger: Optional[Any] = None
+    storage_recorder: Optional[Any] = None
     context_assembler_config: Optional[Any] = None
     task_tracker: Optional[Any] = None
-    task_ledger: Optional[Any] = None
+    task_records: Optional[Any] = None
     # 动态主从协调器（组合根单例；主播与支持自主领航的游戏 Agent 按需接收并绑定回调）
     lead_coordinator: Optional[Any] = None
     # MaiGO 跨端记忆交换桥（可选；enabled=false 或未配地址时为 None，单机照常运行）

@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 
 from src.agents.minecraft.agent import MinecraftAgent
-from src.agents.minecraft.maicraft import GoalRun, MaicraftReply, goal_run_of, ledger_task_id, reply_of
+from src.agents.minecraft.maicraft import GoalRun, MaicraftReply, goal_run_of, task_id_of_goal, reply_of
 from src.agents.minecraft.tools import MaicraftMcpProvider
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
@@ -18,7 +18,7 @@ from src.modules.events.payloads.tasks import TaskChangedPayload
 from src.modules.llm.payload import Response
 from src.modules.tools.models import ToolInvocation, ToolSpec
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import TaskLedger, TaskTracker
+from src.modules.tools.tasks import TaskRecords, TaskTracker
 
 from .minecraft_v1_fakes import (
     FakeMaicraft,
@@ -239,11 +239,11 @@ async def test_read_only_streak_without_tracked_goals_does_not_yield() -> None:
     await agent.stop()
 
 
-async def test_goals_are_mirrored_into_the_shared_task_ledger() -> None:
+async def test_goals_are_mirrored_into_the_shared_task_records() -> None:
     """后台目标同时记进通用账本：主播查任务看得到，结束时写终态。"""
     server = FakeMaicraft()
-    ledger = TaskLedger()
-    tracker = TaskTracker(ToolRegistry(), ledger)
+    records = TaskRecords()
+    tracker = TaskTracker(ToolRegistry(), records)
 
     def script(messages: List[Dict[str, Any]]) -> Response:
         if "结束了" in _texts(messages):
@@ -254,26 +254,26 @@ async def test_goals_are_mirrored_into_the_shared_task_ledger() -> None:
 
     agent, llm, bus = await make_minecraft_agent(server, script, tracker=tracker)
     agent.receive_delegation(instruction="去砍点木头", task_id="d-1")
-    await _wait_until(lambda: "maicraft-goal-1" in ledger)
-    assert ledger.get("maicraft-goal-1").initiator == "minecraft"
+    await _wait_until(lambda: "maicraft-goal-1" in records)
+    assert records.get("maicraft-goal-1").initiator == "minecraft"
 
     server.finish(1, status="partial", summary="只砍到 2 块")
     await _wait_until(lambda: len(_reports(bus)) == 1)
-    assert "maicraft-goal-1" not in ledger, "结束后账本条目移除"
+    assert "maicraft-goal-1" not in records, "结束后账本条目移除"
     await agent.stop()
 
 
-async def test_execute_finishing_inline_still_lands_in_the_ledger() -> None:
+async def test_execute_finishing_inline_still_lands_in_the_records() -> None:
     """execute 当场返回终态的目标也要记账：先登记再写终态，终态变化广播得出来。
 
     回归形态（场次40 goal-489/490）：当场完成的路径过去只记进最近结束清单，
     账本从未登记，终态写入落空，主播与任务面看不到任何 task.changed。
     """
     server = FakeMaicraft()
-    ledger = TaskLedger()
-    ledger_bus = SimpleNamespace(emit=AsyncMock())
-    ledger._event_bus = ledger_bus
-    tracker = TaskTracker(ToolRegistry(), ledger)
+    records = TaskRecords()
+    records_bus = SimpleNamespace(emit=AsyncMock())
+    records._event_bus = records_bus
+    tracker = TaskTracker(ToolRegistry(), records)
 
     def script(messages: List[Dict[str, Any]]) -> Response:
         if any(message.get("role") == "tool" and "记住了" in str(message.get("content")) for message in messages):
@@ -283,13 +283,13 @@ async def test_execute_finishing_inline_still_lands_in_the_ledger() -> None:
     agent, llm, bus = await make_minecraft_agent(server, script, tracker=tracker)
     agent.receive_delegation(instruction="记一下家", task_id="d-1")
     await _wait_until(lambda: len(_reports(bus)) == 1)
-    assert "maicraft-goal-1" not in ledger, "终态条目已按约定移除"
+    assert "maicraft-goal-1" not in records, "终态条目已按约定移除"
 
     # 账本变化事件通过后台任务发出：等两条事件（accepted + succeeded）真正到达再断言
     def _goal_events() -> List[Any]:
         return [
             call.args[1]
-            for call in ledger_bus.emit.await_args_list
+            for call in records_bus.emit.await_args_list
             if call.args and getattr(call.args[1], "task_id", "") == "maicraft-goal-1"
         ]
 
@@ -311,7 +311,7 @@ def _goal_lookup_of(server: FakeMaicraft) -> Callable[[str, Dict[str, Any]], Awa
     return lookup
 
 
-async def test_goal_query_adapter_maps_goal_get_to_ledger_shapes() -> None:
+async def test_goal_query_adapter_maps_goal_get_to_records_shapes() -> None:
     """查询适配器：goal(get) 的运行状态映射成账本词表；不是目标编号或查不到时无新事实。"""
     server = FakeMaicraft()
     await server.invoke(ToolInvocation(tool_name="maicraft_execute", arguments={"goal": {"ability": "gather"}}))
@@ -357,9 +357,9 @@ async def test_tracker_fallback_verification_uses_the_goal_query_adapter() -> No
     provider.mark_connected()
     registry = ToolRegistry()
     registry.register_provider(provider)
-    ledger = TaskLedger()
-    tracker = TaskTracker(registry, ledger)
-    ledger.register(
+    records = TaskRecords()
+    tracker = TaskTracker(registry, records)
+    records.register(
         task_id="maicraft-goal-1",
         provider="maicraft",
         tool="maicraft_execute",
@@ -369,20 +369,20 @@ async def test_tracker_fallback_verification_uses_the_goal_query_adapter() -> No
     )
 
     await tracker.step()
-    assert ledger.get("maicraft-goal-1").status == "running"
+    assert records.get("maicraft-goal-1").status == "running"
 
     server.finish(1, status="done", summary="砍了 5 块原木")
     await tracker.step()
-    assert "maicraft-goal-1" not in ledger, "周期兜底核实出终态，条目移除"
+    assert "maicraft-goal-1" not in records, "周期兜底核实出终态，条目移除"
 
 
 async def test_a_failed_goal_notes_the_batch_delegations_without_settling() -> None:
     """批级关联：批内目标终态只给本批委派写游戏侧进展备注（状态不动），交付上报才结账。"""
     server = FakeMaicraft()
-    ledger = TaskLedger()
-    ledger_bus = SimpleNamespace(emit=AsyncMock())
-    ledger._event_bus = ledger_bus
-    tracker = TaskTracker(ToolRegistry(), ledger)
+    records = TaskRecords()
+    records_bus = SimpleNamespace(emit=AsyncMock())
+    records._event_bus = records_bus
+    tracker = TaskTracker(ToolRegistry(), records)
 
     def script(messages: List[Dict[str, Any]]) -> Response:
         text = _texts(messages)
@@ -400,7 +400,7 @@ async def test_a_failed_goal_notes_the_batch_delegations_without_settling() -> N
 
     agent, llm, bus = await make_minecraft_agent(server, script, tracker=tracker)
     # 委派单由框架受理时登记（framework provider 的职责），这里按生产形态预登记
-    ledger.register(
+    records.register(
         task_id="d-1",
         provider="framework",
         tool="framework_delegate",
@@ -409,49 +409,51 @@ async def test_a_failed_goal_notes_the_batch_delegations_without_settling() -> N
         source="agent",
     )
     agent.receive_delegation(instruction="去挖坑壁后面的矿", task_id="d-1")
-    await _wait_until(lambda: "maicraft-goal-1" in ledger)
+    await _wait_until(lambda: "maicraft-goal-1" in records)
     await _wait_until(
-        lambda: ledger.get("d-1") is not None and ledger.get("d-1").status == "running" and agent.batch_active is False
+        lambda: records.get("d-1") is not None
+        and records.get("d-1").status == "running"
+        and agent.batch_active is False
     )
 
     server.finish(1, status="failed", summary="坑壁有缺口，够不着")
-    await _wait_until(lambda: "maicraft-goal-2" in ledger, timeout=15.0)
+    await _wait_until(lambda: "maicraft-goal-2" in records, timeout=15.0)
     await _wait_until(
-        lambda: ledger.get("d-1") is not None
-        and bool((ledger.get("d-1").snapshot or {}).get("game_progress_notes"))
+        lambda: records.get("d-1") is not None
+        and bool((records.get("d-1").snapshot or {}).get("game_progress_notes"))
         and agent.batch_active is False
     )
     # 目标终态不结账：委派还在途，快照带游戏侧进展备注
-    record = ledger.get("d-1")
+    record = records.get("d-1")
     assert record is not None and record.status == "running"
     assert any("游戏目标 1（maicraft:gather）failed" in note for note in record.snapshot["game_progress_notes"])
 
     # LLM 的交付上报是四条终态路径之一：此时才结账 succeeded（等后台 task.changed 发出再断言）
     server.finish(2, status="done", summary="补挖完成")
     await _wait_until(
-        lambda: ledger.get("d-1") is None
+        lambda: records.get("d-1") is None
         and any(
             call.args
             and getattr(call.args[1], "task_id", "") == "d-1"
             and getattr(call.args[1], "status", "") == "succeeded"
-            for call in ledger_bus.emit.await_args_list
+            for call in records_bus.emit.await_args_list
         ),
         timeout=15.0,
     )
     changed = [
         call.args[1]
-        for call in ledger_bus.emit.await_args_list
+        for call in records_bus.emit.await_args_list
         if call.args and getattr(call.args[1], "task_id", "") == "d-1"
     ]
     assert changed and changed[-1].status == "succeeded"
     await agent.stop()
 
 
-async def test_a_stalled_goal_lands_in_ledgers_and_reaches_the_streamer() -> None:
+async def test_a_stalled_goal_lands_in_recordss_and_reaches_the_streamer() -> None:
     """STALLED 消费：账本中间态（快照带停滞标记）+ 委派账打标 + 叙事转发；不唤醒模型。"""
     server = FakeMaicraft()
-    ledger = TaskLedger()
-    tracker = TaskTracker(ToolRegistry(), ledger)
+    records = TaskRecords()
+    tracker = TaskTracker(ToolRegistry(), records)
 
     def script(messages: List[Dict[str, Any]]) -> Response:
         if any(message.get("role") == "tool" and "running" in str(message.get("content")) for message in messages):
@@ -459,7 +461,7 @@ async def test_a_stalled_goal_lands_in_ledgers_and_reaches_the_streamer() -> Non
         return _resp(calls=[_call("maicraft_execute", {"goal": {"ability": "gather"}})])
 
     agent, llm, bus = await make_minecraft_agent(server, script, tracker=tracker)
-    ledger.register(
+    records.register(
         task_id="d-1",
         provider="framework",
         tool="framework_delegate",
@@ -468,7 +470,7 @@ async def test_a_stalled_goal_lands_in_ledgers_and_reaches_the_streamer() -> Non
         source="agent",
     )
     agent.receive_delegation(instruction="去砍点木头", task_id="d-1")
-    await _wait_until(lambda: "maicraft-goal-1" in ledger and ledger.get("d-1") is not None)
+    await _wait_until(lambda: "maicraft-goal-1" in records and records.get("d-1") is not None)
 
     server._append("stalled", 1, "目标很久没有新事件")
     await _wait_until(
@@ -484,10 +486,10 @@ async def test_a_stalled_goal_lands_in_ledgers_and_reaches_the_streamer() -> Non
     ][-1]
     assert "停着没动静" in attention.message
 
-    goal_record = ledger.get("maicraft-goal-1")
+    goal_record = records.get("maicraft-goal-1")
     assert goal_record is not None and goal_record.status == "running", "停滞是中间态不是终态"
     assert goal_record.snapshot.get("stalled") is True
-    assert ledger.get("d-1").snapshot.get("stalled_goals", {}).get("1") == "maicraft:gather", "批级委派账同步打标"
+    assert records.get("d-1").snapshot.get("stalled_goals", {}).get("1") == "maicraft:gather", "批级委派账同步打标"
     queued = "".join(str(item[-1]) for item in agent.queued_messages)
     assert "停着没动静" not in queued and "结束了" not in queued, "停滞不唤醒模型（模型侧由账本停滞告警兜底）"
     await agent.stop()
@@ -520,13 +522,13 @@ async def test_stall_alert_through_task_changed_wakes_tracked_goal() -> None:
         await bus.emit(
             CoreEvents.TASK_CHANGED,
             TaskChangedPayload(
-                task_id=ledger_task_id(7),
+                task_id=task_id_of_goal(7),
                 status="running",
                 initiator="minecraft",
                 summary="很久没挪窝了",
                 alert=True,
             ),
-            source="TaskLedger",
+            source="TaskRecords",
         )
         await _wait_until(lambda: bool(agent.queued_messages))
         injected = list(agent.queued_messages)
@@ -549,16 +551,16 @@ async def test_task_changed_without_alert_or_from_other_initiator_stays_silent()
         # 自己的目标、但不是告警（普通状态变化走事件流送达，不重复叫醒）
         await bus.emit(
             CoreEvents.TASK_CHANGED,
-            TaskChangedPayload(task_id=ledger_task_id(7), status="running", initiator="minecraft", alert=False),
-            source="TaskLedger",
+            TaskChangedPayload(task_id=task_id_of_goal(7), status="running", initiator="minecraft", alert=False),
+            source="TaskRecords",
         )
         # 告警、但发起方是别人（只唤醒发起方）
         await bus.emit(
             CoreEvents.TASK_CHANGED,
             TaskChangedPayload(
-                task_id=ledger_task_id(7), status="running", initiator="streamer", summary="很久没挪窝了", alert=True
+                task_id=task_id_of_goal(7), status="running", initiator="streamer", summary="很久没挪窝了", alert=True
             ),
-            source="TaskLedger",
+            source="TaskRecords",
         )
         await bus.wait_until_drained()
         assert not agent.queued_messages, "两种情形都不注入"
@@ -576,10 +578,10 @@ async def test_all_batch_goals_terminal_settles_delegation_without_delivery() ->
     晚到的交付幂等（不重复写终态、上报照发）。
     """
     server = FakeMaicraft()
-    ledger = TaskLedger()
-    ledger_bus = SimpleNamespace(emit=AsyncMock())
-    ledger._event_bus = ledger_bus
-    tracker = TaskTracker(ToolRegistry(), ledger)
+    records = TaskRecords()
+    records_bus = SimpleNamespace(emit=AsyncMock())
+    records._event_bus = records_bus
+    tracker = TaskTracker(ToolRegistry(), records)
 
     def script(messages: List[Dict[str, Any]]) -> Response:
         if any(message.get("role") == "tool" and "running" in str(message.get("content")) for message in messages):
@@ -587,7 +589,7 @@ async def test_all_batch_goals_terminal_settles_delegation_without_delivery() ->
         return _resp(calls=[_call("maicraft_execute", {"goal": {"ability": "gather"}})])
 
     agent, llm, bus = await make_minecraft_agent(server, script, tracker=tracker)
-    ledger.register(
+    records.register(
         task_id="d-1",
         provider="framework",
         tool="framework_delegate",
@@ -597,24 +599,24 @@ async def test_all_batch_goals_terminal_settles_delegation_without_delivery() ->
         snapshot={"instruction": "去砍点木头"},
     )
     agent.receive_delegation(instruction="去砍点木头", task_id="d-1")
-    await _wait_until(lambda: "maicraft-goal-1" in ledger)
+    await _wait_until(lambda: "maicraft-goal-1" in records)
     await _wait_until(lambda: agent.batch_active is False)
 
     server.finish(1, status="done", summary="砍了 5 块原木")
     # 账本终态通知走后台任务发出：等到 d-1 终态事件落到总线后再断言
     await _wait_until(
-        lambda: "d-1" not in ledger
+        lambda: "d-1" not in records
         and any(
             call.args
             and getattr(call.args[1], "task_id", "") == "d-1"
             and getattr(call.args[1], "status", "") == "succeeded"
-            for call in ledger_bus.emit.await_args_list
+            for call in records_bus.emit.await_args_list
         ),
         timeout=15.0,
     )
     changed = [
         call.args[1]
-        for call in ledger_bus.emit.await_args_list
+        for call in records_bus.emit.await_args_list
         if call.args and getattr(call.args[1], "task_id", "") == "d-1"
     ]
     assert changed and changed[-1].status == "succeeded"
@@ -626,10 +628,10 @@ async def test_all_batch_goals_terminal_settles_delegation_without_delivery() ->
 async def test_a_failed_goal_in_the_batch_settles_the_delegation_as_failed() -> None:
     """粗粒度映射：批内任一目标没做成（failed/partial/gone）→ 委派自动记 failed。"""
     server = FakeMaicraft()
-    ledger = TaskLedger()
-    ledger_bus = SimpleNamespace(emit=AsyncMock())
-    ledger._event_bus = ledger_bus
-    tracker = TaskTracker(ToolRegistry(), ledger)
+    records = TaskRecords()
+    records_bus = SimpleNamespace(emit=AsyncMock())
+    records._event_bus = records_bus
+    tracker = TaskTracker(ToolRegistry(), records)
 
     def script(messages: List[Dict[str, Any]]) -> Response:
         if any(message.get("role") == "tool" and "running" in str(message.get("content")) for message in messages):
@@ -637,7 +639,7 @@ async def test_a_failed_goal_in_the_batch_settles_the_delegation_as_failed() -> 
         return _resp(calls=[_call("maicraft_execute", {"goal": {"ability": "gather"}})])
 
     agent, llm, bus = await make_minecraft_agent(server, script, tracker=tracker)
-    ledger.register(
+    records.register(
         task_id="d-1",
         provider="framework",
         tool="framework_delegate",
@@ -646,23 +648,23 @@ async def test_a_failed_goal_in_the_batch_settles_the_delegation_as_failed() -> 
         source="agent",
     )
     agent.receive_delegation(instruction="去砍点木头", task_id="d-1")
-    await _wait_until(lambda: "maicraft-goal-1" in ledger)
+    await _wait_until(lambda: "maicraft-goal-1" in records)
     await _wait_until(lambda: agent.batch_active is False)
 
     server.finish(1, status="partial", summary="只砍到 2 块")
     await _wait_until(
-        lambda: "d-1" not in ledger
+        lambda: "d-1" not in records
         and any(
             call.args
             and getattr(call.args[1], "task_id", "") == "d-1"
             and getattr(call.args[1], "status", "") == "failed"
-            for call in ledger_bus.emit.await_args_list
+            for call in records_bus.emit.await_args_list
         ),
         timeout=15.0,
     )
     changed = [
         call.args[1]
-        for call in ledger_bus.emit.await_args_list
+        for call in records_bus.emit.await_args_list
         if call.args and getattr(call.args[1], "task_id", "") == "d-1"
     ]
     assert changed and changed[-1].status == "failed"
@@ -672,10 +674,10 @@ async def test_a_failed_goal_in_the_batch_settles_the_delegation_as_failed() -> 
 async def test_a_cancelled_goal_leaves_the_settlement_to_the_existing_paths() -> None:
     """批内目标有 cancelled 的不自动收账：取消是执行方自己的决断，成败交给既有路径收场。"""
     server = FakeMaicraft()
-    ledger = TaskLedger()
-    ledger_bus = SimpleNamespace(emit=AsyncMock())
-    ledger._event_bus = ledger_bus
-    tracker = TaskTracker(ToolRegistry(), ledger)
+    records = TaskRecords()
+    records_bus = SimpleNamespace(emit=AsyncMock())
+    records._event_bus = records_bus
+    tracker = TaskTracker(ToolRegistry(), records)
 
     def script(messages: List[Dict[str, Any]]) -> Response:
         if any(message.get("role") == "tool" and "running" in str(message.get("content")) for message in messages):
@@ -683,7 +685,7 @@ async def test_a_cancelled_goal_leaves_the_settlement_to_the_existing_paths() ->
         return _resp(calls=[_call("maicraft_execute", {"goal": {"ability": "gather"}})])
 
     agent, llm, bus = await make_minecraft_agent(server, script, tracker=tracker)
-    ledger.register(
+    records.register(
         task_id="d-1",
         provider="framework",
         tool="framework_delegate",
@@ -692,25 +694,25 @@ async def test_a_cancelled_goal_leaves_the_settlement_to_the_existing_paths() ->
         source="agent",
     )
     agent.receive_delegation(instruction="去砍点木头", task_id="d-1")
-    await _wait_until(lambda: "maicraft-goal-1" in ledger)
+    await _wait_until(lambda: "maicraft-goal-1" in records)
     await _wait_until(lambda: agent.batch_active is False)
 
     server.finish(1, status="cancelled", summary="不砍了")
-    await _wait_until(lambda: "maicraft-goal-1" not in ledger, timeout=15.0)
+    await _wait_until(lambda: "maicraft-goal-1" not in records, timeout=15.0)
     # 不自动收账：走"停了没交付"的既有路径收场（不记成成功或失败）；等后台终态事件到达再断言
     await _wait_until(
-        lambda: "d-1" not in ledger
+        lambda: "d-1" not in records
         and any(
             call.args
             and getattr(call.args[1], "task_id", "") == "d-1"
             and getattr(call.args[1], "status", "") == "undelivered"
-            for call in ledger_bus.emit.await_args_list
+            for call in records_bus.emit.await_args_list
         ),
         timeout=15.0,
     )
     changed = [
         call.args[1]
-        for call in ledger_bus.emit.await_args_list
+        for call in records_bus.emit.await_args_list
         if call.args and getattr(call.args[1], "task_id", "") == "d-1"
     ]
     assert changed and changed[-1].status == "undelivered"
@@ -720,10 +722,10 @@ async def test_a_cancelled_goal_leaves_the_settlement_to_the_existing_paths() ->
 async def test_unfinished_todos_block_the_auto_settlement() -> None:
     """批内还有未完成待办不算做完：不自动收账，走挂起等定夺的既有路径。"""
     server = FakeMaicraft()
-    ledger = TaskLedger()
-    ledger_bus = SimpleNamespace(emit=AsyncMock())
-    ledger._event_bus = ledger_bus
-    tracker = TaskTracker(ToolRegistry(), ledger)
+    records = TaskRecords()
+    records_bus = SimpleNamespace(emit=AsyncMock())
+    records._event_bus = records_bus
+    tracker = TaskTracker(ToolRegistry(), records)
 
     def script(messages: List[Dict[str, Any]]) -> Response:
         if _called(messages, "minecraft_todo"):
@@ -738,7 +740,7 @@ async def test_unfinished_todos_block_the_auto_settlement() -> None:
         )
 
     agent, llm, bus = await make_minecraft_agent(server, script, tracker=tracker)
-    ledger.register(
+    records.register(
         task_id="d-1",
         provider="framework",
         tool="framework_delegate",
@@ -747,12 +749,12 @@ async def test_unfinished_todos_block_the_auto_settlement() -> None:
         source="agent",
     )
     agent.receive_delegation(instruction="去砍点木头", task_id="d-1")
-    await _wait_until(lambda: "maicraft-goal-1" in ledger)
+    await _wait_until(lambda: "maicraft-goal-1" in records)
     await _wait_until(lambda: agent.batch_active is False)
 
     server.finish(1, status="done", summary="砍了 5 块原木")
     # 目标终态但待办没做完：不自动收账，挂起等主播定夺（账面不动终态）
     await _wait_until(
-        lambda: ledger.get("d-1") is not None and ledger.get("d-1").status == "waiting_for_decision", timeout=15.0
+        lambda: records.get("d-1") is not None and records.get("d-1").status == "waiting_for_decision", timeout=15.0
     )
     await agent.stop()

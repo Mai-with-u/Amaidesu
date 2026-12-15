@@ -944,7 +944,7 @@ async def test_type_change_during_settle_discards_result(store: SQLiteDatabase, 
 
     task = asyncio.create_task(settler.settle_session(session_id))
     await llm.gate_reached.wait()
-    await store.sessions.set_live_session_kind_with_ledger(
+    await store.sessions.set_live_session_kind_with_memory_sync(
         live_session_id=session_id, kind="rehearsal", updated_at_ms=2_000
     )
     gate.set()
@@ -1147,7 +1147,7 @@ async def test_cancel_inflight_stops_shielded_settlement_tasks(
 # ---------------------------------------------------------------------------
 
 
-async def test_archive_call_input_carries_open_commitment_ledger(
+async def test_archive_call_input_carries_open_commitment_store(
     store: SQLiteDatabase, prompt_manager: PromptManager
 ) -> None:
     """档案那笔调用的输入要带现行承诺表（open 承诺的原文与当初原话）。

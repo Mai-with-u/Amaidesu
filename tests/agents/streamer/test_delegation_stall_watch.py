@@ -152,11 +152,11 @@ async def test_streamer_routes_alerts_into_decision_material_and_cancels_on_thre
         # 排队件即使收到告警也不写入时间线、不唤醒决策、不撤单
         agent.on_task_notification(_alert(task_id="deleg_queued", status="queued"))
         assert agent._proactive_signals.game_pending is False
-        assert agent._game_ledger.pending_lines() == []
+        assert agent._game_timeline.pending_lines() == []
 
         agent.on_task_notification(_alert())
         assert agent._proactive_signals.game_pending is True, "告警置位待定夺信号唤醒决策"
-        lines = agent._game_ledger.pending_lines()
+        lines = agent._game_timeline.pending_lines()
         assert any("task_alert" in line and "帮我栽一批树苗" in line for line in lines), "告警进决策回合必读材料"
         assert not invokes, "未到阈值不撤单"
 
@@ -169,7 +169,7 @@ async def test_streamer_routes_alerts_into_decision_material_and_cancels_on_thre
             "item": "deleg_9",
             "outcome": "drop",
         }
-        assert any("auto_cancel" in line and "喊停" in line for line in agent._game_ledger.pending_lines()), (
+        assert any("auto_cancel" in line and "喊停" in line for line in agent._game_timeline.pending_lines()), (
             "撤单后补一条场记事实，主播下一窗顺带交代"
         )
 

@@ -884,7 +884,7 @@ async def test_commitment_ledger_injected_at_tail_only_omitted_when_empty_and_ke
     coord = LeadCoordinator(manager, event_bus=bus, clock=clock.now_ms)
 
     server = FakeMaicraft()
-    server.enter_world("save_ledger_1", "联机承诺测试档")
+    server.enter_world("save_commitments_1", "联机承诺测试档")
     server.scene_view["entities"] = [
         {
             "id": "e1",
@@ -895,17 +895,17 @@ async def test_commitment_ledger_injected_at_tail_only_omitted_when_empty_and_ke
         }
     ]
 
-    ledger_calls: List[Dict[str, Any]] = []
-    ledger_state: Dict[str, Any] = {"value": {}}
+    fetch_calls: List[Dict[str, Any]] = []
+    commitments_state: Dict[str, Any] = {"value": {}}
 
-    async def _ledger_provider(
+    async def _commitments_provider(
         *,
         game: str,
         save_id: str = "",
         player_uuids: Any = (),
         limit: int = 8,
     ) -> Dict[str, Any]:
-        ledger_calls.append(
+        fetch_calls.append(
             {
                 "game": game,
                 "save_id": save_id,
@@ -913,9 +913,9 @@ async def test_commitment_ledger_injected_at_tail_only_omitted_when_empty_and_ke
                 "limit": limit,
             }
         )
-        return dict(ledger_state["value"])
+        return dict(commitments_state["value"])
 
-    coord.set_commitment_ledger_provider(_ledger_provider)
+    coord.set_commitment_store(_commitments_provider)
 
     agent, llm, _ = await make_minecraft_agent(
         server,
@@ -941,13 +941,13 @@ async def test_commitment_ledger_injected_at_tail_only_omitted_when_empty_and_ke
         msg0_before = dict(first_seen[0])
         assert "commitment_ledger" not in _texts(first_seen)
         assert "约#43" not in str(msg0_before.get("content") or "")
-        assert ledger_calls
-        assert ledger_calls[-1]["game"] == "minecraft"
-        assert ledger_calls[-1]["save_id"] == "save_ledger_1"
-        assert "uuid-player-a" in ledger_calls[-1]["player_uuids"]
+        assert fetch_calls
+        assert fetch_calls[-1]["game"] == "minecraft"
+        assert fetch_calls[-1]["save_id"] == "save_commitments_1"
+        assert "uuid-player-a" in fetch_calls[-1]["player_uuids"]
 
         # 2) 承诺表变为非空且 PlayerB 在游戏公屏发言唤醒：尾部任务状态出现 commitment_ledger，同时携带视野 PlayerA 与游戏公屏 PlayerB UUID，msg[0] 纹丝不动
-        ledger_state["value"] = {
+        commitments_state["value"] = {
             "open": [{"id": "约#43", "target": "PlayerA", "what": "补还 3 颗钻石"}],
             "closed_this_session": [],
         }
@@ -977,8 +977,8 @@ async def test_commitment_ledger_injected_at_tail_only_omitted_when_empty_and_ke
         assert "约#43" in joined
         assert "补还 3 颗钻石" in joined
         assert "closed_this_session" not in joined
-        assert "uuid-player-a" in ledger_calls[-1]["player_uuids"]
-        assert "uuid-player-b" in ledger_calls[-1]["player_uuids"]
+        assert "uuid-player-a" in fetch_calls[-1]["player_uuids"]
+        assert "uuid-player-b" in fetch_calls[-1]["player_uuids"]
     finally:
         await agent.stop()
         await bus.cleanup()
@@ -997,7 +997,7 @@ async def test_game_lead_sees_and_invokes_streamer_memory_correct_and_receives_i
     coord = LeadCoordinator(manager, event_bus=bus, clock=clock.now_ms)
 
     invocations: List[Dict[str, Any]] = []
-    ledger_state: Dict[str, Any] = {
+    commitments_state: Dict[str, Any] = {
         "open": [{"id": "约#12", "target": "PlayerA", "what": "还 2 颗钻石"}],
         "closed_this_session": [],
     }
@@ -1020,8 +1020,8 @@ async def test_game_lead_sees_and_invokes_streamer_memory_correct_and_receives_i
 
         async def invoke(self, invocation: ToolInvocation) -> ToolExecutionResult:
             invocations.append(dict(invocation.arguments))
-            ledger_state["open"] = []
-            ledger_state["closed_this_session"] = [
+            commitments_state["open"] = []
+            commitments_state["closed_this_session"] = [
                 {"id": "约#12", "what": "还 2 颗钻石", "summary": "已当面扔还 2 颗钻石"}
             ]
             return ToolExecutionResult(
@@ -1032,7 +1032,7 @@ async def test_game_lead_sees_and_invokes_streamer_memory_correct_and_receives_i
 
     registry.register_provider(_FakeMemoryCorrectProvider())
 
-    async def _ledger_provider(
+    async def _commitments_provider(
         *,
         game: str,
         save_id: str = "",
@@ -1040,9 +1040,9 @@ async def test_game_lead_sees_and_invokes_streamer_memory_correct_and_receives_i
         limit: int = 8,
     ) -> Dict[str, Any]:
         del game, save_id, player_uuids, limit
-        return dict(ledger_state)
+        return dict(commitments_state)
 
-    coord.set_commitment_ledger_provider(_ledger_provider)
+    coord.set_commitment_store(_commitments_provider)
 
     server = FakeMaicraft()
     server.enter_world("save_toss_1", "交付回执测试档")

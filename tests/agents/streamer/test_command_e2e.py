@@ -1,6 +1,6 @@
 """命令线端到端：弹幕事件 → 经 AgentManager 装配的 StreamerAgent → framework_delegate → 任务台账。
 
-真实 EventBus / ToolRegistry / TaskLedger / AgentManager，只替换 LLM 与提示词；minecraft 用只登记委派的替身。
+真实 EventBus / ToolRegistry / TaskRecords / AgentManager，只替换 LLM 与提示词；minecraft 用只登记委派的替身。
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from src.modules.events.payloads.room import RoomMessagePayload, RoomMessageUser
 from src.modules.utils.time_utils import now_ms
 from src.modules.tools.models import ToolInvocation
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import TaskLedger
+from src.modules.tools.tasks import TaskRecords
 from tests.agents.streamer.helpers import stub_llm, stub_prompt
 
 # 与 [agents.streamer.command] 生产起步配置一致的映射语义
@@ -33,7 +33,7 @@ class _MinecraftStubAgent(BaseAgent):
     name = "minecraft"
     description = "minecraft stub"
 
-    def __init__(self, ledger: TaskLedger) -> None:
+    def __init__(self, records: TaskRecords) -> None:
         self.__class__ = type(
             "_MinecraftStubAgent_instance",
             (type(self),),
@@ -42,7 +42,7 @@ class _MinecraftStubAgent(BaseAgent):
         super().__init__()
         self.received: List[tuple[str, str]] = []  # (task_id, instruction)
         self._cancelled: List[str] = []
-        self._ledger = ledger  # 与真实 minecraft 相同的记录契约：撤单负责写 cancelled 终态
+        self._records = records  # 与真实 minecraft 相同的记录契约：撤单负责写 cancelled 终态
 
     def list_tools(self):
         return []
@@ -56,22 +56,22 @@ class _MinecraftStubAgent(BaseAgent):
         if any(t == task_id for t, _ in self._cancelled) or not any(t == task_id for t, _ in self.received):
             return False
         self._cancelled.append((task_id, source))
-        self._ledger.update(task_id, "cancelled", summary=f"被取消（source={source or '未知'}）")
+        self._records.update(task_id, "cancelled", summary=f"被取消（source={source or '未知'}）")
         return True
 
 
 class _Harness:
-    """一次端到端装配：真实 bus/registry/ledger/manager + 替身 LLM/Prompt。"""
+    """一次端到端装配：真实 bus/registry/records/manager + 替身 LLM/Prompt。"""
 
     def __init__(self, *, with_minecraft: bool = True) -> None:
         self.bus = EventBus(enable_stats=False)
         self.registry = ToolRegistry(event_bus=self.bus)
-        self.ledger = TaskLedger(event_bus=self.bus)
+        self.task_records = TaskRecords(event_bus=self.bus)
         self.manager = AgentManager()
-        self.registry.register_provider(build_agent_control_provider(self.manager, self.ledger))
+        self.registry.register_provider(build_agent_control_provider(self.manager, self.task_records))
         self.minecraft_stub: Optional[_MinecraftStubAgent] = None
         if with_minecraft:
-            self.minecraft_stub = _MinecraftStubAgent(self.ledger)
+            self.minecraft_stub = _MinecraftStubAgent(self.task_records)
             self.manager.register(self.minecraft_stub)
 
     async def start_streamer(self) -> None:
@@ -106,8 +106,8 @@ class _Harness:
         for name in list(self.manager.list_agents()):
             self.manager.unregister(name)
 
-    def ledger_task_ids(self) -> List[str]:
-        return list(self.ledger.active_task_ids())
+    def task_id_of_goals(self) -> List[str]:
+        return list(self.task_records.active_task_ids())
 
 
 @pytest.fixture
@@ -140,7 +140,7 @@ async def test_danmaku_command_delegates_and_registers_task(
     task_id, instruction = harness.minecraft_stub.received[0]
     assert instruction == expected_instruction
 
-    record = harness.ledger.get(task_id)
+    record = harness.task_records.get(task_id)
     assert (record.provider, record.tool, record.status) == ("framework", "framework_delegate", "accepted")
     assert (record.initiator, record.executor, record.source) == ("streamer", "minecraft", "agent")
     assert record.snapshot["instruction"] == expected_instruction
@@ -161,11 +161,11 @@ async def test_unwhitelisted_and_rate_limited_commands_do_not_delegate(harness: 
     """
     await harness.start_streamer()
     await harness.emit_danmaku("/admin all")
-    assert harness.minecraft_stub.received == [] and len(harness.ledger) == 0
+    assert harness.minecraft_stub.received == [] and len(harness.task_records) == 0
 
     for _ in range(4):
         await harness.emit_danmaku("/come", user_id="u1")
-        in_flight = harness.ledger_task_ids()
+        in_flight = harness.task_id_of_goals()
         if not in_flight:
             continue  # 第 4 条被限流拒收，没有在途单可撤
         cancel = await harness.registry.invoke(
@@ -179,7 +179,7 @@ async def test_unwhitelisted_and_rate_limited_commands_do_not_delegate(harness: 
     assert len({task_id for task_id, _ in harness.minecraft_stub.received}) == 3
     await harness.emit_danmaku("/sleep", user_id="u2")
     assert len(harness.minecraft_stub.received) == 4
-    assert len(harness.ledger) == 1  # 撤掉的 3 张终态移出委派记录，记录里只剩在途的 sleep
+    assert len(harness.task_records) == 1  # 撤掉的 3 张终态移出委派记录，记录里只剩在途的 sleep
 
 
 async def test_minecraft_not_enabled_rejects_without_crash(loguru_capture) -> None:
@@ -187,7 +187,7 @@ async def test_minecraft_not_enabled_rejects_without_crash(loguru_capture) -> No
     try:
         await h.start_streamer()
         await h.emit_danmaku("/come")
-        assert len(h.ledger) == 0
+        assert len(h.task_records) == 0
         assert any("受理失败" in r["message"] for r in loguru_capture.records)
     finally:
         await h.teardown()

@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from src.agents.minecraft.delegation_book import (
+from src.agents.minecraft.delegation_records import (
     LIVE_END_NOT_STARTED_TEXT,
     LIVE_END_SHELVED_PROGRESS_MARK,
 )

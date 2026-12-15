@@ -41,8 +41,8 @@ from .mouth_reconcile import (
     reconcile_with_mouth,
 )
 from .scene_card import brief_of
-from .game_ledger import GameLedger
-from .game_now import AgentNow, GameNow, goal_results_from_ledger, scrub_game_readings
+from .game_timeline import GameTimeline
+from .game_now import AgentNow, GameNow, goal_results_from_tasks, scrub_game_readings
 
 if TYPE_CHECKING:
     from src.modules.events.payloads.tasks import TaskChangedPayload
@@ -113,7 +113,7 @@ class StreamerGameEventsMixin:
         try:
             self._note_game_activity(payload.game)
             event_ts = payload.timestamp_ms or self._clock()
-            message = self._game_ledger.record_event(
+            message = self._game_timeline.record_event(
                 payload.game,
                 payload.event_type,
                 payload.message,
@@ -151,9 +151,9 @@ class StreamerGameEventsMixin:
         self._flush_kick.set()
 
     @property
-    def _game_ledger(self) -> GameLedger:
-        """游戏时间线写入面（game.* 回调写入口；持有者见 ``SessionScope.ledger``）。"""
-        return self._scope.ledger
+    def _game_timeline(self) -> GameTimeline:
+        """游戏时间线写入面（game.* 回调写入口；持有者见 ``SessionScope.game_timeline``）。"""
+        return self._scope.game_timeline
 
     def on_task_notification(self, payload: TaskChangedPayload) -> None:
         """任务变化通知（``task.changed``，仅发起方是自己时被调）：停滞告警送进决策回合并履行决断义务。
@@ -173,11 +173,11 @@ class StreamerGameEventsMixin:
         if outcome is None:
             return
         try:
-            self._game_ledger.record_event(
+            self._game_timeline.record_event(
                 outcome.executor, "task_alert", outcome.material, payload.timestamp_ms or now_ms()
             )
             if outcome.auto_cancel:
-                self._game_ledger.record_event(
+                self._game_timeline.record_event(
                     outcome.executor,
                     "auto_cancel",
                     f"派去 {outcome.executor} 的委派「{outcome.own_words}」一直没进展也没人撤，我把它喊停了，"
@@ -280,7 +280,7 @@ class StreamerGameEventsMixin:
                 # 只有战斗/自卫类本能接管视为危急态；睡觉、吃饭等生存调度不压制正常进房欢迎
                 self._last_body_danger_ms = max(self._last_body_danger_ms, event_ts)
                 self._last_body_danger_reason = "reflex"
-            summary = self._game_ledger.record_encounter(
+            summary = self._game_timeline.record_encounter(
                 payload.game,
                 payload.kind,
                 payload.summary,
@@ -356,7 +356,7 @@ class StreamerGameEventsMixin:
             else:
                 # 记下这句是谁说的：本回合只有一位核对过的玩家开口时，她这一窗的话落库时记成在回应他
                 # 带上玩家名：回复器据此分清这句是哪位玩家说的，不安到刚点过名的女仆、宠物头上
-                self._game_ledger.record_chat(
+                self._game_timeline.record_chat(
                     payload.game,
                     body,
                     payload.timestamp_ms or now_ms(),
@@ -398,7 +398,7 @@ class StreamerGameEventsMixin:
         try:
             self._note_game_activity(payload.game)
             at_ms = payload.timestamp_ms or now_ms()
-            self._game_ledger.record_self_chat(payload.game, payload.message, at_ms)
+            self._game_timeline.record_self_chat(payload.game, payload.message, at_ms)
             # 同一句也记进游戏那边的流水：【游戏那边此刻】列她近五分钟在游戏公屏说过什么
             self._game_side.note_self_chat(payload.game, payload.message, at_ms)
         except Exception as exc:  # noqa: BLE001 - 收集失败不阻断
@@ -417,7 +417,7 @@ class StreamerGameEventsMixin:
         return GameNow(
             agents=readings,
             self_chat=self._game_side.recent_self_chat(current),
-            goal_results=goal_results_from_ledger(self._task_ledger, current_ms=current, exclude_initiator=self.name),
+            goal_results=goal_results_from_tasks(self._task_records, current_ms=current, exclude_initiator=self.name),
         )
 
     def _latest_game_step(self, agent: str) -> Tuple[str, int]:
@@ -426,11 +426,11 @@ class StreamerGameEventsMixin:
         只认它自己发起、自己驱动的那几步（provider 型）；它接下的委派不是"一步"。目的取执行侧快照里约定的
         ``purpose``（这一步要干什么），没写目的的那一步不报。没接委派记录或没有在跑的一步时为 ("", 0)。
         """
-        if self._task_ledger is None:
+        if self._task_records is None:
             return "", 0
         latest = None
-        for task_id in self._task_ledger.active_task_ids():
-            record = self._task_ledger.get(task_id)
+        for task_id in self._task_records.active_task_ids():
+            record = self._task_records.get(task_id)
             if record is None or record.source != "provider" or record.initiator != agent:
                 continue
             if record.status not in IN_PROGRESS_TASK_STATES:
@@ -449,11 +449,11 @@ class StreamerGameEventsMixin:
         不一定对；不进对话时间线、不促发决策。每回合决策前读一次，不订阅它的回复事件——Agent 只听输入与
         基础设施事件。没接委派记录或没有时为 ("", 0)。
         """
-        if self._task_ledger is None:
+        if self._task_records is None:
             return "", 0
         latest: Tuple[str, int] = ("", 0)
-        for task_id in self._task_ledger.active_task_ids():
-            record = self._task_ledger.get(task_id)
+        for task_id in self._task_records.active_task_ids():
+            record = self._task_records.get(task_id)
             if record is None or record.source != "agent" or record.executor != agent:
                 continue
             snapshot = record.snapshot or {}
@@ -518,7 +518,7 @@ class StreamerGameEventsMixin:
         return await reconcile_with_mouth(
             candidate,
             mouth_entries=self._spoken_log.mouth_since(since_ms),
-            new_game_lines=self._game_ledger.pending_lines(),
+            new_game_lines=self._game_timeline.pending_lines(),
             welcomed_names=self._room_state.welcomed_names,
             unwelcomed_names=unwelcomed,
             replying_names=active_replying,
@@ -530,7 +530,7 @@ class StreamerGameEventsMixin:
         """决策台词因与即时反应或新现场矛盾退回重想时，附上本回合开窗后即时反应说的话、待写新事件与最新一句话现场。"""
         ctx: Dict[str, Any] = {
             "mouth_just_said": [entry.text for entry in self._spoken_log.mouth_since(since_ms)],
-            "latest_game_events": self._game_ledger.pending_lines()[-8:],
+            "latest_game_events": self._game_timeline.pending_lines()[-8:],
         }
         scene = await self._read_scene_brief()
         if scene:
@@ -542,7 +542,7 @@ class StreamerGameEventsMixin:
         # 游戏自主主控态下现场事件由前线游戏侧消化，不因主播侧撤回过时台词而置位 game_pending 唤醒 Planner
         if self._is_game_lead_active():
             return
-        if self._game_ledger.pending_lines():
+        if self._game_timeline.pending_lines():
             self._proactive_signals.set_game()
             self._flush_kick.set()
 

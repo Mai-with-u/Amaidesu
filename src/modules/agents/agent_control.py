@@ -12,7 +12,7 @@ from src.modules.agents.delegation_core import DelegationCore, _emit_prompted
 from src.modules.agents.lead import LeadCoordinator
 from src.modules.agents.manager import AgentManager
 from src.modules.logging import get_logger
-from src.modules.tools.tasks import TaskLedger
+from src.modules.tools.tasks import TaskRecords
 
 logger = get_logger("AgentControl")
 
@@ -23,7 +23,7 @@ class AgentControl:
     def __init__(
         self,
         manager: AgentManager,
-        task_ledger: Optional[TaskLedger] = None,
+        task_records: Optional[TaskRecords] = None,
         event_bus: Optional[Any] = None,
         clock: Optional[Callable[[], int]] = None,
         *,
@@ -31,13 +31,13 @@ class AgentControl:
         lead_coordinator: Optional[LeadCoordinator] = None,
     ) -> None:
         self._manager = manager
-        self._task_ledger = (
-            task_ledger
-            if task_ledger is not None
-            else (delegation_core._task_ledger if delegation_core is not None else None)
+        self._task_records = (
+            task_records
+            if task_records is not None
+            else (delegation_core._task_records if delegation_core is not None else None)
         )
         self._event_bus = event_bus
-        self._delegation = delegation_core or DelegationCore(manager, self._task_ledger, event_bus, clock)
+        self._delegation = delegation_core or DelegationCore(manager, self._task_records, event_bus, clock)
         self._lead_coordinator = lead_coordinator
 
     @property
@@ -97,8 +97,8 @@ class AgentControl:
         if agent is None:
             logger.warning(f"cancel_task: 未找到 Agent '{name}'")
             return {"ok": False, "error": "agent_not_found", "message": f"Agent 不存在: {name}"}
-        if self._task_ledger is not None:
-            rec = self._task_ledger.get(task_id)
+        if self._task_records is not None:
+            rec = self._task_records.get(task_id)
             if rec is not None and rec.source == "agent" and rec.tool == "framework_delegate":
                 settled = await self._delegation.settle(
                     target_name=name, item_ref=task_id, outcome="drop", caller=source, progress=reason

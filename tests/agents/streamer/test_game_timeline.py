@@ -13,7 +13,7 @@ from typing import Any, Dict, List
 import pytest
 
 from src.agents.streamer import canonical
-from src.agents.streamer.game_ledger import GameLedger, sole_chat_player
+from src.agents.streamer.game_timeline import GameTimeline, sole_chat_player
 
 
 def _ts(hour: int, minute: int) -> int:
@@ -45,22 +45,22 @@ _RECEIPT: Dict[str, Any] = {
 }
 
 
-def _stage_fixture(ledger: GameLedger) -> None:
+def _stage_fixture(timeline: GameTimeline) -> None:
     """把对照集事件按序喂给时间线（只写入，不消费）。"""
     for item in _FIXTURES:
         if "kind" in item:
-            ledger.record_encounter(item["game"], item["kind"], item["summary"], item["resolved"], item["ts"])
+            timeline.record_encounter(item["game"], item["kind"], item["summary"], item["resolved"], item["ts"])
         else:
-            ledger.record_event(item["game"], item["type"], item["msg"], item["ts"])
-    ledger.record_chat("minecraft", "玩家 Steve：你们服务器几点天亮", _ts(20, 9))
+            timeline.record_event(item["game"], item["type"], item["msg"], item["ts"])
+    timeline.record_chat("minecraft", "玩家 Steve：你们服务器几点天亮", _ts(20, 9))
 
 
 def test_label_construction() -> None:
     """三类行标签由时间线统一构造，形态固定。"""
-    assert GameLedger.game_label("minecraft", "died") == "游戏·minecraft·died"
-    assert GameLedger.encounter_label("minecraft", "attacked") == "遭遇·minecraft·attacked"
-    assert GameLedger.delegation_label("minecraft") == "我在 minecraft 里开始做"
-    assert GameLedger.delegation_label("") == "我在游戏里开始做"
+    assert GameTimeline.game_label("minecraft", "died") == "游戏·minecraft·died"
+    assert GameTimeline.encounter_label("minecraft", "attacked") == "遭遇·minecraft·attacked"
+    assert GameTimeline.delegation_label("minecraft") == "我在 minecraft 里开始做"
+    assert GameTimeline.delegation_label("") == "我在游戏里开始做"
 
 
 def test_facts_golden_text() -> None:
@@ -69,8 +69,8 @@ def test_facts_golden_text() -> None:
     期望文本为重构时旧 ``extract_state_facts`` 对同一批事件的实际输出：保持写入
     顺序（不按钟点排序），只收状态跃迁条目，钟点标记原样保留。
     """
-    ledger = GameLedger()
-    _stage_fixture(ledger)
+    timeline = GameTimeline()
+    _stage_fixture(timeline)
     expected = "\n".join(
         [
             f"[{_ts_label(_ts(20, 1))} 游戏·minecraft·milestone] 采集完成：8 个橡木原木进了背包",
@@ -79,7 +79,7 @@ def test_facts_golden_text() -> None:
             f"[{_ts_label(_ts(20, 8))} 遭遇·minecraft·respawned] 角色在床边重生",
         ]
     )
-    assert ledger.drain().facts_text == expected
+    assert timeline.drain().facts_text == expected
 
 
 def _ts_label(ts_ms: int) -> str:
@@ -88,9 +88,9 @@ def _ts_label(ts_ms: int) -> str:
 
 def test_facts_select_state_lines_and_skip_noise() -> None:
     """事实块只收状态跃迁条目：交付/死亡/重生/关键词行进块；挨打、游荡、聊天行跳过。"""
-    ledger = GameLedger()
-    _stage_fixture(ledger)
-    batch = ledger.drain()
+    timeline = GameTimeline()
+    _stage_fixture(timeline)
+    batch = timeline.drain()
     lines = batch.facts_text.splitlines()
     assert any("交付：蜂蜜胶已做好" in line for line in lines)
     assert any("角色倒下了" in line and "（已结束）" in line for line in lines)
@@ -104,19 +104,19 @@ def test_facts_select_state_lines_and_skip_noise() -> None:
 
 def test_no_state_events_yields_empty_facts() -> None:
     """无状态事件：只有非状态条目时事实块为空串（调用方整段省略）。"""
-    ledger = GameLedger()
-    ledger.record_event("minecraft", "attention_required", "附近有苦力怕在游荡", _ts(20, 5))
-    ledger.record_encounter("minecraft", "attacked", "身体挨了一阵打", False, _ts(20, 3))
-    assert ledger.drain().facts_text == ""
+    timeline = GameTimeline()
+    timeline.record_event("minecraft", "attention_required", "附近有苦力怕在游荡", _ts(20, 5))
+    timeline.record_encounter("minecraft", "attacked", "身体挨了一阵打", False, _ts(20, 3))
+    assert timeline.drain().facts_text == ""
 
 
 def test_fold_same_summary_within_window() -> None:
     """折叠窗内同摘要连发：并入最近一条只记数（"另 N 次相同"）。"""
-    ledger = GameLedger()
-    ledger.record_event("minecraft", "report", "交付 1 号", 1000)
-    ledger.record_event("minecraft", "report", "交付 1 号", 2000)
-    ledger.record_event("minecraft", "report", "交付 1 号", 3000)
-    batch = ledger.drain()
+    timeline = GameTimeline()
+    timeline.record_event("minecraft", "report", "交付 1 号", 1000)
+    timeline.record_event("minecraft", "report", "交付 1 号", 2000)
+    timeline.record_event("minecraft", "report", "交付 1 号", 3000)
+    batch = timeline.drain()
     assert len(batch.events) == 1
     assert "另 2 次相同" in batch.events[0]
     assert batch.facts_text == batch.events[0]
@@ -124,81 +124,81 @@ def test_fold_same_summary_within_window() -> None:
 
 def test_different_summaries_not_folded() -> None:
     """不同摘要不折叠：各成一条。"""
-    ledger = GameLedger()
-    ledger.record_event("minecraft", "report", "交付 1 号", 1000)
-    ledger.record_event("minecraft", "report", "交付 2 号", 2000)
-    assert len(ledger.drain().events) == 2
+    timeline = GameTimeline()
+    timeline.record_event("minecraft", "report", "交付 1 号", 1000)
+    timeline.record_event("minecraft", "report", "交付 2 号", 2000)
+    assert len(timeline.drain().events) == 2
 
 
 def test_state_lines_cap_keeps_most_recent() -> None:
     """状态行超上限时只留最近的 8 条。"""
-    ledger = GameLedger()
+    timeline = GameTimeline()
     for i in range(12):
-        ledger.record_event("minecraft", "report", f"交付 {i} 号", _ts(20, i % 60))
-    facts = ledger.drain().facts_text
+        timeline.record_event("minecraft", "report", f"交付 {i} 号", _ts(20, i % 60))
+    facts = timeline.drain().facts_text
     assert len(facts.splitlines()) == 8
     assert "交付 11 号" in facts and "交付 0 号" not in facts
 
 
 def test_delegation_turn_not_in_batch() -> None:
     """委派行只构造时间线行（直写时间线用），不进决策回合批次。"""
-    ledger = GameLedger()
-    turn = ledger.record_delegation("minecraft", "做一个蜂蜜胶")
+    timeline = GameTimeline()
+    turn = timeline.record_delegation("minecraft", "做一个蜂蜜胶")
     assert "我在 minecraft 里开始做" in turn.content
     assert "做一个蜂蜜胶" in turn.content
-    batch = ledger.drain()
+    batch = timeline.drain()
     assert batch.events == () and batch.facts_text == ""
 
 
 def test_throttle_drops_milestone_after_free_count() -> None:
     """同类压制：milestone 前 2 条照常写入，第 3 条起丢弃且返回空串。"""
-    ledger = GameLedger()
-    assert ledger.record_event("minecraft", "milestone", "采集完成：8 个橡木原木进了背包", 1000)
-    assert ledger.record_event("minecraft", "milestone", "采集完成：4 个圆石进了背包", 2000)
-    assert ledger.record_event("minecraft", "milestone", "采集完成：2 个铁矿进了背包", 3000) == ""
-    batch = ledger.drain()
+    timeline = GameTimeline()
+    assert timeline.record_event("minecraft", "milestone", "采集完成：8 个橡木原木进了背包", 1000)
+    assert timeline.record_event("minecraft", "milestone", "采集完成：4 个圆石进了背包", 2000)
+    assert timeline.record_event("minecraft", "milestone", "采集完成：2 个铁矿进了背包", 3000) == ""
+    batch = timeline.drain()
     assert len(batch.events) == 2
     assert "铁矿" not in batch.events[0] + batch.events[1]
 
 
 def test_notable_milestone_never_throttled() -> None:
     """高光里程碑不受同类压制：免费条数用完仍照常写入。"""
-    ledger = GameLedger()
-    ledger.record_event("minecraft", "milestone", "采集完成：8 个橡木原木", 1000)
-    ledger.record_event("minecraft", "milestone", "采集完成：4 个圆石", 2000)
-    assert ledger.record_event("minecraft", "milestone", "开箱发现附魔金苹果", 3000, notable=True)
-    assert len(ledger.drain().events) == 3
+    timeline = GameTimeline()
+    timeline.record_event("minecraft", "milestone", "采集完成：8 个橡木原木", 1000)
+    timeline.record_event("minecraft", "milestone", "采集完成：4 个圆石", 2000)
+    assert timeline.record_event("minecraft", "milestone", "开箱发现附魔金苹果", 3000, notable=True)
+    assert len(timeline.drain().events) == 3
 
 
 def test_throttle_exempt_types_not_counted() -> None:
     """压制只及名单内类型：report 连发多条不丢、也不占 milestone 的免费条数。"""
-    ledger = GameLedger()
+    timeline = GameTimeline()
     for i in range(5):
-        assert ledger.record_event("minecraft", "report", f"交付 {i} 号", 1000 + i)
-    assert len(ledger.drain().events) == 5
+        assert timeline.record_event("minecraft", "report", f"交付 {i} 号", 1000 + i)
+    assert len(timeline.drain().events) == 5
 
 
 def test_throttle_counts_reset_on_session_boundary() -> None:
     """场次边界清零重计：reset 后同类型重新享有免费条数。"""
-    ledger = GameLedger()
-    ledger.record_event("minecraft", "milestone", "采集完成：8 个橡木原木", 1000)
-    ledger.record_event("minecraft", "milestone", "采集完成：4 个圆石", 2000)
-    assert ledger.record_event("minecraft", "milestone", "采集完成：2 个铁矿", 3000) == ""
-    ledger.reset()
-    assert ledger.record_event("minecraft", "milestone", "采集完成：6 个煤矿", 4000)
-    assert ledger.record_event("minecraft", "milestone", "采集完成：3 个金矿", 5000)
-    assert ledger.record_event("minecraft", "milestone", "采集完成：1 个钻石", 6000) == ""
+    timeline = GameTimeline()
+    timeline.record_event("minecraft", "milestone", "采集完成：8 个橡木原木", 1000)
+    timeline.record_event("minecraft", "milestone", "采集完成：4 个圆石", 2000)
+    assert timeline.record_event("minecraft", "milestone", "采集完成：2 个铁矿", 3000) == ""
+    timeline.reset()
+    assert timeline.record_event("minecraft", "milestone", "采集完成：6 个煤矿", 4000)
+    assert timeline.record_event("minecraft", "milestone", "采集完成：3 个金矿", 5000)
+    assert timeline.record_event("minecraft", "milestone", "采集完成：1 个钻石", 6000) == ""
 
 
 def test_throttle_independent_per_type_and_game() -> None:
     """压制计数按行标签独立：不同类型、不同游戏互不占对方的免费条数。"""
-    ledger = GameLedger()
-    assert ledger.record_event("minecraft", "milestone", "采集完成：8 个橡木原木", 1000)
-    assert ledger.record_event("minecraft", "milestone", "采集完成：4 个圆石", 2000)
-    assert ledger.record_event("factorio", "milestone", "组装机完工", 3000)
-    assert ledger.record_event("minecraft", "milestone", "采集完成：2 个铁矿", 4000) == ""
-    assert ledger.record_event("factorio", "milestone", "传送带铺好", 5000)
-    batch = ledger.drain()
+    timeline = GameTimeline()
+    assert timeline.record_event("minecraft", "milestone", "采集完成：8 个橡木原木", 1000)
+    assert timeline.record_event("minecraft", "milestone", "采集完成：4 个圆石", 2000)
+    assert timeline.record_event("factorio", "milestone", "组装机完工", 3000)
+    assert timeline.record_event("minecraft", "milestone", "采集完成：2 个铁矿", 4000) == ""
+    assert timeline.record_event("factorio", "milestone", "传送带铺好", 5000)
+    batch = timeline.drain()
     assert len(batch.events) == 4
     assert any("铁矿" not in event and "橡木" in event for event in batch.events)
     assert sum("factorio" in event for event in batch.events) == 2
@@ -206,17 +206,17 @@ def test_throttle_independent_per_type_and_game() -> None:
 
 def test_fold_still_works_within_free_count() -> None:
     """压制与同摘要折叠共存：免费条数内同摘要连发照旧并入只记数。"""
-    ledger = GameLedger()
-    ledger.record_event("minecraft", "milestone", "采集完成：8 个橡木原木进了背包", 1000)
-    ledger.record_event("minecraft", "milestone", "采集完成：8 个橡木原木进了背包", 2000)
-    batch = ledger.drain()
+    timeline = GameTimeline()
+    timeline.record_event("minecraft", "milestone", "采集完成：8 个橡木原木进了背包", 1000)
+    timeline.record_event("minecraft", "milestone", "采集完成：8 个橡木原木进了背包", 2000)
+    batch = timeline.drain()
     assert len(batch.events) == 1
     assert "另 1 次相同" in batch.events[0]
 
 
 def test_tool_receipt_key_fields_appended() -> None:
     """带工具回执：glance 形态回执的身体/背包/工作要点各成一行；场景列表不进。"""
-    facts = GameLedger.compose_facts("", [("glance", _RECEIPT)])
+    facts = GameTimeline.compose_facts("", [("glance", _RECEIPT)])
     assert "[glance回执]" in facts
     assert '身体：dimension="minecraft:overworld"，health=20.0，food=18，held="铁镐"' in facts
     assert "当前背包：橡木原木 ×8、床 ×1、铁锭 ×3" in facts
@@ -226,15 +226,15 @@ def test_tool_receipt_key_fields_appended() -> None:
 
 def test_receipt_non_glance_shape_skipped() -> None:
     """非速览形态回执不进块。"""
-    assert GameLedger.compose_facts("", [("streamer_reply", {"ok": True})]) == ""
+    assert GameTimeline.compose_facts("", [("streamer_reply", {"ok": True})]) == ""
 
 
 def test_compose_facts_receipts_follow_event_lines() -> None:
     """完整事实文本 = 事实行在前、回执行在后（与旧提取器的拼接顺序一致）。"""
-    ledger = GameLedger()
-    ledger.record_event("minecraft", "report", "交付完成", _ts(20, 10))
-    batch = ledger.drain()
-    composed = GameLedger.compose_facts(batch.facts_text, [("glance", _RECEIPT)])
+    timeline = GameTimeline()
+    timeline.record_event("minecraft", "report", "交付完成", _ts(20, 10))
+    batch = timeline.drain()
+    composed = GameTimeline.compose_facts(batch.facts_text, [("glance", _RECEIPT)])
     assert composed.splitlines()[0].startswith("[20:10")
     assert "[glance回执]" in composed.splitlines()[-1]
 
@@ -331,9 +331,9 @@ async def test_planner_hands_state_facts_to_reply_tool() -> None:
     )
 
     # 批次由时间线真实落出：事实文本随批次携带，planner 不再自己从行提取
-    ledger = GameLedger()
-    ledger.record_event("minecraft", "report", "本次目标交付：蜂蜜胶已做好并收进背包", 0)
-    batch = ledger.drain()
+    timeline = GameTimeline()
+    timeline.record_event("minecraft", "report", "本次目标交付：蜂蜜胶已做好并收进背包", 0)
+    batch = timeline.drain()
 
     outcome = await planner.plan([], proactive=True, game_batch=batch)
 
@@ -347,16 +347,16 @@ async def test_planner_hands_state_facts_to_reply_tool() -> None:
 
 def test_addressed_players_are_those_who_spoke_or_did_something_to_her() -> None:
     """本回合找过她的玩家：游戏公屏开口的、冲她做动作的，认得出是谁的才算；按先后去重。"""
-    ledger = GameLedger()
-    ledger.record_encounter(
+    timeline = GameTimeline()
+    timeline.record_encounter(
         "minecraft", "player_body_language", "玩家 Steve 看着我蹲起 2 下", True, _ts(20, 1), player="uuid-s"
     )
-    ledger.record_chat("minecraft", "玩家 Alex：来切磋", _ts(20, 2), speaker="uuid-a")
-    ledger.record_chat("minecraft", "玩家 Server（没有发言人凭据）：重启", _ts(20, 3), speaker="?")
-    ledger.record_encounter("minecraft", "attacked", "被僵尸打了 2 下", False, _ts(20, 4))
-    ledger.record_chat("minecraft", "玩家 Steve：嗨", _ts(20, 5), speaker="uuid-s")
+    timeline.record_chat("minecraft", "玩家 Alex：来切磋", _ts(20, 2), speaker="uuid-a")
+    timeline.record_chat("minecraft", "玩家 Server（没有发言人凭据）：重启", _ts(20, 3), speaker="?")
+    timeline.record_encounter("minecraft", "attacked", "被僵尸打了 2 下", False, _ts(20, 4))
+    timeline.record_chat("minecraft", "玩家 Steve：嗨", _ts(20, 5), speaker="uuid-s")
 
-    batch = ledger.drain()
+    batch = timeline.drain()
 
     assert batch.addressed_players == (("minecraft", "uuid-s"), ("minecraft", "uuid-a"))
     assert batch.chat_speakers == (("minecraft", "uuid-a"), ("minecraft", "?"), ("minecraft", "uuid-s"))
@@ -364,25 +364,25 @@ def test_addressed_players_are_those_who_spoke_or_did_something_to_her() -> None
 
 def test_chat_speakers_list_who_spoke_this_batch() -> None:
     """本批游戏公屏是谁说的：按先后去重；系统消息不算，认不出是谁的写 "?"。"""
-    ledger = GameLedger()
-    ledger.record_chat("minecraft", "玩家 Alex：来切磋", _ts(20, 1), speaker="uuid-a")
-    ledger.record_chat("minecraft", "系统消息：Steve 加入了游戏", _ts(20, 2))
-    ledger.record_chat("minecraft", "玩家 Alex：快点", _ts(20, 3), speaker="uuid-a")
-    ledger.record_chat("minecraft", "玩家 Server（没有发言人凭据）：重启", _ts(20, 4), speaker="?")
+    timeline = GameTimeline()
+    timeline.record_chat("minecraft", "玩家 Alex：来切磋", _ts(20, 1), speaker="uuid-a")
+    timeline.record_chat("minecraft", "系统消息：Steve 加入了游戏", _ts(20, 2))
+    timeline.record_chat("minecraft", "玩家 Alex：快点", _ts(20, 3), speaker="uuid-a")
+    timeline.record_chat("minecraft", "玩家 Server（没有发言人凭据）：重启", _ts(20, 4), speaker="?")
 
-    batch = ledger.drain()
+    batch = timeline.drain()
 
     assert batch.chat_speakers == (("minecraft", "uuid-a"), ("minecraft", "?"))
-    assert ledger.drain().chat_speakers == (), "落时间线后清空，下一窗只看新来的"
+    assert timeline.drain().chat_speakers == (), "落时间线后清空，下一窗只看新来的"
 
 
 def test_chat_mention_mark_reaches_decision_view_only() -> None:
     """提及标注挂在规划器看的事件行尾；交给回复器的原话与玩家条目不带标注。"""
-    ledger = GameLedger()
-    ledger.record_chat("minecraft", "玩家 Alex：麦麦来看看我", _ts(20, 1), speaker="uuid-a", who="Alex", mention="麦麦")
-    ledger.record_chat("minecraft", "玩家 Steve：这谁挖的坑", _ts(20, 2), speaker="uuid-s", who="Steve")
+    timeline = GameTimeline()
+    timeline.record_chat("minecraft", "玩家 Alex：麦麦来看看我", _ts(20, 1), speaker="uuid-a", who="Alex", mention="麦麦")
+    timeline.record_chat("minecraft", "玩家 Steve：这谁挖的坑", _ts(20, 2), speaker="uuid-s", who="Steve")
 
-    batch = ledger.drain()
+    batch = timeline.drain()
 
     assert batch.events[0].endswith("麦麦来看看我 [提及麦麦]")
     assert "[提及" not in batch.events[1]
@@ -408,11 +408,11 @@ def test_sole_chat_player_only_when_one_checked_player_spoke(speakers: tuple, ex
 
 def test_chat_message_id_only_reaches_decision_view() -> None:
     """游戏公屏消息号挂在规划器看的时间线行末尾（折叠行带第一条的号）；交给回复器的原话不带号。"""
-    ledger = GameLedger()
-    ledger.record_chat("minecraft", "玩家 Alex：来切磋", _ts(20, 1), speaker="uuid-a", who="Alex", message_id="a1b2")
-    ledger.record_chat("minecraft", "玩家 Alex：来切磋", _ts(20, 1), speaker="uuid-a", who="Alex", message_id="c3d4")
+    timeline = GameTimeline()
+    timeline.record_chat("minecraft", "玩家 Alex：来切磋", _ts(20, 1), speaker="uuid-a", who="Alex", message_id="a1b2")
+    timeline.record_chat("minecraft", "玩家 Alex：来切磋", _ts(20, 1), speaker="uuid-a", who="Alex", message_id="c3d4")
 
-    batch = ledger.drain()
+    batch = timeline.drain()
 
     (turn,) = batch.timeline_turns
     assert turn.message_id == "a1b2"
@@ -425,8 +425,8 @@ def test_chat_message_id_only_reaches_decision_view() -> None:
 def test_chat_mention_mark_follows_the_turn_into_the_timeline() -> None:
     """提及标注记在时间线行上：canonical 规划器行尾（消息号之后）挂 [提及…]，折叠行带第一条的标注；
     事件行与 canonical 决策行同构，交给回复器的原话不带标注。"""
-    ledger = GameLedger()
-    ledger.record_chat(
+    timeline = GameTimeline()
+    timeline.record_chat(
         "minecraft",
         "玩家 Alex：麦麦来看看我",
         _ts(20, 1),
@@ -436,7 +436,7 @@ def test_chat_mention_mark_follows_the_turn_into_the_timeline() -> None:
         message_id="a1",
     )
     # 同文在同一折叠窗内再写入一次：并入第一条只记数，标注与消息号都带第一条的
-    ledger.record_chat(
+    timeline.record_chat(
         "minecraft",
         "玩家 Alex：麦麦来看看我",
         _ts(20, 1),
@@ -446,7 +446,7 @@ def test_chat_mention_mark_follows_the_turn_into_the_timeline() -> None:
         message_id="a2",
     )
 
-    batch = ledger.drain()
+    batch = timeline.drain()
 
     (turn,) = batch.timeline_turns
     assert (turn.message_id, turn.mention) == ("a1", "麦麦")
@@ -461,9 +461,9 @@ def test_replyer_dialogue_strips_game_chat_message_id() -> None:
     """回复器聊天记录里的游戏公屏行与弹幕行同一办法剥掉消息号。"""
     from src.agents.streamer.replyer import _history_entry, _strip_id_tag
 
-    ledger = GameLedger()
-    ledger.record_chat("minecraft", "玩家 Alex：嗨", _ts(20, 1), speaker="uuid-a", who="Alex", message_id="e5f6")
-    (turn,) = ledger.drain().timeline_turns
+    timeline = GameTimeline()
+    timeline.record_chat("minecraft", "玩家 Alex：嗨", _ts(20, 1), speaker="uuid-a", who="Alex", message_id="e5f6")
+    (turn,) = timeline.drain().timeline_turns
     entry = _history_entry(turn)
     assert "[id:e5f6]" in entry.content
     assert "[id:" not in _strip_id_tag(entry.content, entry.message_id)

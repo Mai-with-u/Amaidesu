@@ -74,8 +74,8 @@ class StreamerLifecycleMixin:
                 self._lead_coordinator.bind_ready_listener(self._on_lead_agent_ready)
             if self._memory_cues is not None and hasattr(self._lead_coordinator, "set_passive_cue_provider"):
                 self._lead_coordinator.set_passive_cue_provider(self._fetch_passive_cues_for_game_lead)
-            if self._commitments_repo is not None and hasattr(self._lead_coordinator, "set_commitment_ledger_provider"):
-                self._lead_coordinator.set_commitment_ledger_provider(self._build_game_commitment_ledger)
+            if self._commitments_repo is not None and hasattr(self._lead_coordinator, "set_commitment_store"):
+                self._lead_coordinator.set_commitment_store(self._build_game_commitment_ledger)
             self._lead_hooks_bound = True
             if not self._spoken_echo_registered:
                 self._speech.add_spoken_listener(self._on_spoken_echo)
@@ -83,9 +83,9 @@ class StreamerLifecycleMixin:
 
         # 记录器把下播清理交给本 Agent 托管：那一刻不能清遮名、也不能删观众——
         # 道别句与下播整理都排在 live.ended 之后（收尾见 _finish_stream_end）
-        if self._stream_ledger is not None:
+        if self._stream_recorder is not None:
             try:
-                self._stream_ledger.set_cleanup_on_live_ended(False)
+                self._stream_recorder.set_cleanup_on_live_ended(False)
             except Exception as exc:  # noqa: BLE001 - 接管失败只影响清理时序，不挡启动
                 self._logger.warning(f"记录器下播清理托管失败（记录器仍按自己的时机清理）: {exc}", exc=exc)
 
@@ -114,8 +114,8 @@ class StreamerLifecycleMixin:
                 self._lead_coordinator.unbind_ready_listener(self._on_lead_agent_ready)
             if hasattr(self._lead_coordinator, "set_passive_cue_provider"):
                 self._lead_coordinator.set_passive_cue_provider(None)
-            if hasattr(self._lead_coordinator, "set_commitment_ledger_provider"):
-                self._lead_coordinator.set_commitment_ledger_provider(None)
+            if hasattr(self._lead_coordinator, "set_commitment_store"):
+                self._lead_coordinator.set_commitment_store(None)
             if self._lead_coordinator.is_game_lead:
                 try:
                     await self._lead_coordinator.reclaim_streamer_lead(reason="streamer_stop")
@@ -166,9 +166,9 @@ class StreamerLifecycleMixin:
 
         # 把下播清理还给记录器：Agent 停了就没人再跑 _finish_stream_end，
         # 记录器在 live.ended 时按原时机清理；进程内的下一次启动清理也是兜底
-        if self._stream_ledger is not None:
+        if self._stream_recorder is not None:
             try:
-                self._stream_ledger.set_cleanup_on_live_ended(True)
+                self._stream_recorder.set_cleanup_on_live_ended(True)
             except Exception as exc:  # noqa: BLE001 - 交还失败不挡停机
                 self._logger.warning(f"记录器下播清理交还失败（下次启动的清理兜底）: {exc}", exc=exc)
 
@@ -210,9 +210,9 @@ class StreamerLifecycleMixin:
 
         返回 ``None`` = 终态已移除或查不到（渲染侧以 LLM 交付语或"没有回音"为准）。
         """
-        if self._task_ledger is None:
+        if self._task_records is None:
             return None
-        record = self._task_ledger.get(task_id)
+        record = self._task_records.get(task_id)
         if record is None:
             return None
         return {"status": record.status, "updated_at_ms": record.updated_at_ms, "snapshot": dict(record.snapshot)}

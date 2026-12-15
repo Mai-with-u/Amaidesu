@@ -1,6 +1,6 @@
 """EventRepo —— 游戏事件记录仓储（game_events）。
 
-``game_events``：游戏里程碑/安全阀/异常（StorageLedger 从 ``game.*``
+``game_events``：游戏里程碑/安全阀/异常（StorageRecorder 从 ``game.*``
 事件落库），以及地点动静（``game.place.noted`` 落成 ``place_*`` 类型的行）。
 事件流的持久观察由业务表承担（消息流落 live_chat 等），本仓储不再承接事件历史副本。
 

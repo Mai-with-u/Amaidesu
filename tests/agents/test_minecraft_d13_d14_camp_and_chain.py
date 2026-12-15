@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from src.agents.minecraft.glance import glance_brief, glance_self
-from src.agents.minecraft.goal_ledger import GoalLedger, _dry_goal_summary
+from src.agents.minecraft.goal_records import GoalRecords, _dry_goal_summary
 from src.agents.minecraft.maicraft import MaicraftReply, goal_run_of
 from src.agents.minecraft.mod_facts import (
     WorldMiningFacts,
@@ -130,7 +130,7 @@ def test_mod_features_and_chain_mining_compact_formatting_and_do_not_crowd_brief
     assert "最近挖掘：单挖 16 格，未触发连锁（选区紧挨水或岩浆）" in snapshot
 
 
-def test_pits_and_chain_mining_in_goal_ledger_strip_coordinates() -> None:
+def test_pits_and_chain_mining_in_goal_records_strip_coordinates() -> None:
     """取材目标结果里的 details.pits 与 details.chain_mining 记入委派摘要与最近结束簿，并剥除坐标。"""
     filled_pit = [
         {
@@ -180,9 +180,9 @@ def test_pits_and_chain_mining_in_goal_ledger_strip_coordinates() -> None:
     assert "顺手回填留坑 1 处" in dry
     assert "-361" not in dry
 
-    ledger = GoalLedger()
-    ledger.remember_finished(run)
-    [entry] = ledger.recent_finished()
+    records = GoalRecords()
+    records.remember_finished(run)
+    [entry] = records.recent_finished()
     assert entry["chain_mining"] == "连锁 4 批共 30 格、单挖 2 格"
     assert "顺手回填留坑 1 处" in entry["pits"]
 

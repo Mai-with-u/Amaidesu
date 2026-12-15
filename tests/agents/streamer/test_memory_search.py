@@ -239,7 +239,7 @@ async def test_semantic_search_reuses_cached_vector_matrix_and_drops_rehearsal_i
     assert store.memory_index.vector_cache_loads == 1, "连续语义查与单场筛选应直接复用同一份归一化矩阵缓存"
 
     # 第一场改成彩排后，语义检索立即看不到第一场内容
-    await store.sessions.set_live_session_kind_with_ledger(
+    await store.sessions.set_live_session_kind_with_memory_sync(
         live_session_id=s1, kind="rehearsal", updated_at_ms=clock.now_ms()
     )
     after_rehearsal = await search.search("猫咪", sources=("speech",), wait_vector_ms=5_000)

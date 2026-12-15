@@ -15,7 +15,7 @@ import pytest
 
 from src.agents.streamer.config import StreamerMouthConfig
 from src.agents.streamer.decision_executor import DecisionRoundExecutor
-from src.agents.streamer.game_ledger import GameLedger
+from src.agents.streamer.game_timeline import GameTimeline
 from src.agents.streamer.mouth import HIGH_RISK_ATTACKED_KEY, Mouth, Trigger
 from src.agents.streamer.planner import Planner, PlannerConfig, PlannerEnv, RoundOutcome
 from src.agents.streamer.replyer import TARGET_EXTRA_CHARS, Replyer
@@ -1167,7 +1167,7 @@ async def test_game_lead_blocks_set_game_leaks_and_forwards_operator_prompt_as_s
         assert lead_coord.is_game_lead is True
 
         # 嘴覆盖撤回路径：game_lead 下即使时间线有新事件也不置位 game_pending
-        agent._game_ledger.record_event("adventure", "milestone", "刚到达东岸码头", clock())
+        agent._game_timeline.record_event("adventure", "milestone", "刚到达东岸码头", clock())
         agent._on_mouth_superseded()
         assert agent._proactive_signals.game_pending is False
 
@@ -1864,7 +1864,7 @@ async def test_commentary_in_flight_remember_round_failure_and_death_do_not_lock
                 "llm_request_id": f"req_r_{reply_idx['n']}",
             }
 
-    scope = _PausingSessionScope(ledger=GameLedger(), timeline=MagicMock(), chat=None, session_manager=None)
+    scope = _PausingSessionScope(game_timeline=GameTimeline(), timeline=MagicMock(), chat=None, session_manager=None)
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
     agent = make_streamer_agent(
         {

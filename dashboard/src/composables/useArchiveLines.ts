@@ -11,7 +11,7 @@
  */
 import { ref } from 'vue';
 import type { ArchiveLineItem, ArchiveListResponse } from '@/types';
-import { ledgerApi } from '@/api';
+import { commitmentsApi } from '@/api';
 import { getApiErrorMessage } from '@/utils/apiError';
 
 export interface ArchiveLinesLoadOptions {
@@ -44,7 +44,7 @@ export function useArchiveLines() {
     }
     loading.value = true;
     try {
-      const response = await ledgerApi.listArchive(liveSessionId);
+      const response = await commitmentsApi.listArchive(liveSessionId);
       if (seq !== requestSeq) return;
       const { items, ...rest } = response.data;
       lines.value = items;

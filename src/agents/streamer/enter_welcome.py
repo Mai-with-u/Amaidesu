@@ -602,7 +602,7 @@ class StreamerEnterWelcomeMixin:
         glance_text = " ".join((live_glance or "").split()).strip()
         active_step = ""
 
-        # 读取主控或活跃游戏此刻在跑的步骤目的（纯内存查 TaskLedger）
+        # 读取主控或活跃游戏此刻在跑的步骤目的（纯内存查 TaskRecords）
         active_lead = self._active_game_lead_agent()
         probe_games: List[str] = [active_lead] if active_lead else self._playing_games()
         for game_name in probe_games:

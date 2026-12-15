@@ -220,7 +220,7 @@ class StreamerLeadModeMixin:
             return
         self._last_recorded_handover_summary = cleaned
         ts = self._clock()
-        self._game_ledger.record_event(prev_lead, "lead_handover", f"游戏交回主控收尾摘要：{cleaned}", ts)
+        self._game_timeline.record_event(prev_lead, "lead_handover", f"游戏交回主控收尾摘要：{cleaned}", ts)
         if self._mouth is not None:
             self._mouth.note_game(f"游戏收尾：{cleaned}")
 
@@ -470,7 +470,7 @@ class StreamerLeadModeMixin:
             summary = (payload.handover_summary or "").strip()
             if summary:
                 self._last_recorded_handover_summary = summary
-                self._game_ledger.record_event(
+                self._game_timeline.record_event(
                     payload.previous_lead,
                     "lead_handover",
                     f"游戏交回主控收尾摘要：{summary}",
@@ -481,7 +481,7 @@ class StreamerLeadModeMixin:
             reason = (payload.reason or "").strip()
             is_intentional = reason in _INTENTIONAL_RECLAIM_REASONS or reason.startswith("manual")
             if self._live_active and not is_intentional:
-                self._game_ledger.record_event(
+                self._game_timeline.record_event(
                     payload.previous_lead,
                     "lead_fallback",
                     f"游戏 {payload.previous_lead} 暂时不可用（{reason or 'game_unavailable'}），"
@@ -614,7 +614,7 @@ class StreamerLeadModeMixin:
                 return CommentaryAck(accepted=True, spoken=False, reason="same_round_deduped")
 
             commentary_ts = req.timestamp_ms or now
-            self._game_ledger.record_event(game_name, "commentary", summary, commentary_ts)
+            self._game_timeline.record_event(game_name, "commentary", summary, commentary_ts)
             self._note_latest_game_activity(summary, at_ms=commentary_ts)
             if self._mouth is not None:
                 self._mouth.note_game(summary)

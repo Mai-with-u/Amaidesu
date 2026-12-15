@@ -652,7 +652,7 @@ async def test_memory_correct_progress_updates_brief_and_rejects_archive(tmp_pat
         await db.close()
 
 
-async def test_streamer_agent_lead_syncs_memory_correct_visibility_and_commitment_ledger(tmp_path: Path) -> None:
+async def test_streamer_agent_lead_syncs_memory_correct_visibility_and_commitment_store(tmp_path: Path) -> None:
     """StreamerAgent 随主控切换刷新 streamer_memory_correct 可见性，并向 LeadCoordinator 暴露当前存档与在场玩家的权威承诺表。"""
 
     class _LeadStubGame(BaseAgent):
@@ -677,7 +677,7 @@ async def test_streamer_agent_lead_syncs_memory_correct_visibility_and_commitmen
             del reason
             return ""
 
-    db = SQLiteDatabase(tmp_path / "lead_ledger.db")
+    db = SQLiteDatabase(tmp_path / "lead_commitments.db")
     await db.initialize()
     bus = EventBus()
     registry = ToolRegistry()
@@ -777,14 +777,12 @@ async def test_streamer_agent_lead_syncs_memory_correct_visibility_and_commitmen
             assert "streamer_memory_correct" in [s.full_name for s in registry.list_tools(for_agent="demo_game")]
 
             # 3) 拉取权威承诺表：含 PlayerA 承诺与同存档公开承诺，排除他档承诺与观众私向承诺
-            ledger_1 = await coord.fetch_commitment_ledger(
-                game="demo_game", save_id="save-a", player_uuids=("uuid-pa",)
-            )
-            open_ids = [item["id"] for item in ledger_1["open"]]
+            commitments_1 = await coord.fetch_commitments(game="demo_game", save_id="save-a", player_uuids=("uuid-pa",))
+            open_ids = [item["id"] for item in commitments_1["open"]]
             assert open_ids == [f"约#{c_player}", f"约#{c_public}"]
-            assert ledger_1["open"][0]["target"] == "PlayerA"
-            assert ledger_1["open"][1]["target"] == "公共"
-            assert ledger_1["closed_this_session"] == []
+            assert commitments_1["open"][0]["target"] == "PlayerA"
+            assert commitments_1["open"][1]["target"] == "公共"
+            assert commitments_1["closed_this_session"] == []
 
             # 4) 记录分期进展 -> 承诺表 open 条目立即附带 progress
             await db.memory_corrections.insert_and_apply(
@@ -796,10 +794,8 @@ async def test_streamer_agent_lead_syncs_memory_correct_visibility_and_commitmen
                 evidence_kind="self_seen",
                 created_at_ms=10_010_000,
             )
-            ledger_2 = await coord.fetch_commitment_ledger(
-                game="demo_game", save_id="save-a", player_uuids=("uuid-pa",)
-            )
-            assert ledger_2["open"][0]["progress"] == "已还 2 颗，还欠 1 颗"
+            commitments_2 = await coord.fetch_commitments(game="demo_game", save_id="save-a", player_uuids=("uuid-pa",))
+            assert commitments_2["open"][0]["progress"] == "已还 2 颗，还欠 1 颗"
 
             # 5) 标 done 结案 -> 退出 open，进入 closed_this_session
             await db.memory_corrections.insert_and_apply(
@@ -811,11 +807,9 @@ async def test_streamer_agent_lead_syncs_memory_correct_visibility_and_commitmen
                 evidence_kind="self_seen",
                 created_at_ms=10_020_000,
             )
-            ledger_3 = await coord.fetch_commitment_ledger(
-                game="demo_game", save_id="save-a", player_uuids=("uuid-pa",)
-            )
-            assert [item["id"] for item in ledger_3["open"]] == [f"约#{c_public}"]
-            assert ledger_3["closed_this_session"] == [
+            commitments_3 = await coord.fetch_commitments(game="demo_game", save_id="save-a", player_uuids=("uuid-pa",))
+            assert [item["id"] for item in commitments_3["open"]] == [f"约#{c_public}"]
+            assert commitments_3["closed_this_session"] == [
                 {"id": f"约#{c_player}", "what": "补还 3 颗钻石", "summary": "已还清 3 颗钻石"}
             ]
 
@@ -830,9 +824,9 @@ async def test_streamer_agent_lead_syncs_memory_correct_visibility_and_commitmen
         await db.close()
 
 
-async def test_commitment_ledger_filters_forgotten_players_with_real_privacy_service(tmp_path: Path) -> None:
+async def test_commitment_store_filters_forgotten_players_with_real_privacy_service(tmp_path: Path) -> None:
     """真实 PrivacyService 下：写入 forget_list 或标记 forget_requested_at_ms 的玩家承诺在 open 与 closed_this_session 均严格隔离。"""
-    db = SQLiteDatabase(tmp_path / "data" / "ledger_privacy.db")
+    db = SQLiteDatabase(tmp_path / "data" / "commitments_privacy.db")
     await db.initialize()
     privacy = PrivacyService(db.manager, db_path=db.db_path, key_path=tmp_path / "secrets" / "forget.key")
     await privacy.initialize()
@@ -928,13 +922,13 @@ async def test_commitment_ledger_filters_forgotten_players_with_real_privacy_ser
         )
         await agent.start()
         try:
-            ledger = await coord.fetch_commitment_ledger(
+            commitments = await coord.fetch_commitments(
                 game="demo_game",
                 save_id="save-a",
                 player_uuids=("uuid-pa", "uuid-pb", "uuid-pc"),
             )
-            assert [item["id"] for item in ledger["open"]] == [f"约#{pa_open}"]
-            assert [item["id"] for item in ledger["closed_this_session"]] == [f"约#{pa_done}"]
+            assert [item["id"] for item in commitments["open"]] == [f"约#{pa_open}"]
+            assert [item["id"] for item in commitments["closed_this_session"]] == [f"约#{pa_done}"]
         finally:
             await agent.cleanup()
     finally:
@@ -1089,9 +1083,9 @@ async def test_brief_closed_commitments_isolates_viewer_other_save_and_forgotten
         await db.close()
 
 
-async def test_commitment_ledger_uses_player_display_label_with_aliases(tmp_path: Path) -> None:
+async def test_commitment_store_uses_player_display_label_with_aliases(tmp_path: Path) -> None:
     """主控承诺表的玩家目标名带常用称呼锚定；无别名玩家平滑退回原名。"""
-    db = SQLiteDatabase(tmp_path / "data" / "ledger_alias.db")
+    db = SQLiteDatabase(tmp_path / "data" / "commitments_alias.db")
     await db.initialize()
     bus = EventBus(enable_stats=False)
     registry = ToolRegistry(event_bus=bus)
@@ -1152,12 +1146,12 @@ async def test_commitment_ledger_uses_player_display_label_with_aliases(tmp_path
         )
         await agent.start()
         try:
-            ledger = await coord.fetch_commitment_ledger(
+            commitments = await coord.fetch_commitments(
                 game="minecraft",
                 save_id="save-a",
                 player_uuids=("uuid-alpha", "uuid-plain"),
             )
-            by_id = {item["id"]: item["target"] for item in ledger["open"]}
+            by_id = {item["id"]: item["target"] for item in commitments["open"]}
             assert by_id[f"约#{c_alpha}"] == "PlayerAlpha（常叫：阿甲）"
             assert by_id[f"约#{c_plain}"] == "PlayerPlain"
         finally:

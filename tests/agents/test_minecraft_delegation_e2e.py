@@ -1,4 +1,4 @@
-"""D1 第 9 条：MinecraftAgent 端到端委派状态机测试（真实 MinecraftAgent worker + FakeMaicraft 假 Mod + TaskLedger + DelegationCore）。
+"""D1 第 9 条：MinecraftAgent 端到端委派状态机测试（真实 MinecraftAgent worker + FakeMaicraft 假 Mod + TaskRecords + DelegationCore）。
 
 覆盖清单要求的四个端到端场景：
 1. 在做 X → 换成 U 且 X 先搁下 → U 交付 → X 按新任务带进度重新送达并做到终态 → 待办下一件 Y 送达；
@@ -20,7 +20,7 @@ from src.modules.events.payloads.tasks import TaskChangedPayload
 from src.modules.llm.payload import Response
 from src.modules.tools.models import ToolInvocation
 from src.modules.tools.registry import ToolRegistry
-from src.modules.tools.tasks import TaskLedger, TaskTracker
+from src.modules.tools.tasks import TaskRecords, TaskTracker
 
 from .minecraft_v1_fakes import (
     FakeMaicraft,
@@ -35,11 +35,11 @@ from .minecraft_v1_fakes import (
 
 async def _setup_e2e(
     server: FakeMaicraft, script: Any
-) -> Tuple[Any, ToolRegistry, TaskLedger, EventBus, List[TaskChangedPayload]]:
+) -> Tuple[Any, ToolRegistry, TaskRecords, EventBus, List[TaskChangedPayload]]:
     bus = EventBus(enable_stats=False)
     registry = ToolRegistry(event_bus=bus)
-    ledger = TaskLedger(event_bus=bus)
-    tracker = TaskTracker(registry, ledger, poll_interval_ms=20)
+    records = TaskRecords(event_bus=bus)
+    tracker = TaskTracker(registry, records, poll_interval_ms=20)
     changed: List[TaskChangedPayload] = []
 
     async def _on_changed(name: str, payload: TaskChangedPayload, source: str) -> None:
@@ -57,9 +57,9 @@ async def _setup_e2e(
     )
     manager = AgentManager()
     manager.register(agent)
-    core = DelegationCore(manager, ledger, event_bus=bus)
-    registry.register_provider(build_agent_control_provider(manager, ledger, event_bus=bus, delegation_core=core))
-    return agent, registry, ledger, bus, changed
+    core = DelegationCore(manager, records, event_bus=bus)
+    registry.register_provider(build_agent_control_provider(manager, records, event_bus=bus, delegation_core=core))
+    return agent, registry, records, bus, changed
 
 
 async def _invoke(registry: ToolRegistry, tool: str, args: Dict[str, Any]) -> Any:
@@ -112,7 +112,7 @@ async def test_e2e_shelve_in_hand_for_urgent_then_redeliver_to_completion_and_dr
             return _resp(calls=[_call("maicraft_execute", {"goal": {"ability": "build", "purpose": "砌木屋四面墙"}})])
         return _resp("等砌墙目标完成")
 
-    agent, registry, ledger, bus, changed = await make_minecraft_agent_e2e(server, script)
+    agent, registry, records, bus, changed = await make_minecraft_agent_e2e(server, script)
     try:
         # 1. 派 X「盖一座木屋」，等它记完待办并挂起后台目标 1
         res_x = await _invoke(registry, "framework_delegate", {"instruction": "盖一座木屋"})
@@ -136,7 +136,7 @@ async def test_e2e_shelve_in_hand_for_urgent_then_redeliver_to_completion_and_dr
 
         # 断言：X 的在跑目标 1 已被直连取消，X 在待办最前且带已完成待办进度，Y 仍在待办后面
         assert {"operation": "cancel", "goal_id": 1} in server.calls_to("goal")
-        board_mid = read_board(ledger, "minecraft")
+        board_mid = read_board(records, "minecraft")
         assert board_mid.in_hand is not None and board_mid.in_hand.task_id == id_u
         assert [item.task_id for item in board_mid.backlog] == [id_x, id_y]
         assert board_mid.backlog[0].shelved is True
@@ -157,7 +157,7 @@ async def test_e2e_shelve_in_hand_for_urgent_then_redeliver_to_completion_and_dr
         # 6. X 终态后，待办里的 Y「开一块菜地」自动送达并做到 succeeded
         await _wait_until(lambda: any(p.task_id == id_y and p.status == "succeeded" for p in changed))
         await bus.wait_until_drained()
-        assert len(ledger) == 0
+        assert len(records) == 0
     finally:
         await agent.stop()
 
@@ -179,7 +179,7 @@ async def test_e2e_rollback_when_replacement_delegation_is_refused() -> None:
             return _resp("等目标")
         return _resp(calls=[_call("maicraft_execute", {"goal": {"ability": "gather", "purpose": "砍橡木"}})])
 
-    agent, registry, ledger, _bus, changed = await _setup_e2e(server, script)
+    agent, registry, records, _bus, changed = await _setup_e2e(server, script)
     try:
         res_x = await _invoke(registry, "framework_delegate", {"instruction": "收集十根橡木"})
         id_x = res_x.structured_content["task_id"]
@@ -200,7 +200,7 @@ async def test_e2e_rollback_when_replacement_delegation_is_refused() -> None:
             {"instruction": "坏单", "when_busy": "replace", "current": "shelve"},
         )
         assert refused.success is False and "已送回继续执行" in refused.error_message
-        board = read_board(ledger, "minecraft")
+        board = read_board(records, "minecraft")
         assert board.in_hand is not None and board.in_hand.task_id == id_x
 
         # 回滚重送达的 X 带着「收手时停下：砍橡木」继续跑完并交付
@@ -220,7 +220,7 @@ async def test_e2e_cancelling_backlog_item_does_not_stop_in_hand_goals() -> None
             return _resp("等挖矿目标")
         return _resp(calls=[_call("maicraft_execute", {"goal": {"ability": "mine", "purpose": "挖铁矿"}})])
 
-    agent, registry, ledger, _bus, changed = await _setup_e2e(server, script)
+    agent, registry, records, _bus, changed = await _setup_e2e(server, script)
     try:
         res_x = await _invoke(registry, "framework_delegate", {"instruction": "去矿洞挖铁矿"})
         id_x = res_x.structured_content["task_id"]
@@ -240,7 +240,7 @@ async def test_e2e_cancelling_backlog_item_does_not_stop_in_hand_goals() -> None
 
         server.finish(1, summary="挖到 12 块铁矿")
         await _wait_until(lambda: any(p.task_id == id_x and p.status == "succeeded" for p in changed))
-        assert len(ledger) == 0
+        assert len(records) == 0
     finally:
         await agent.stop()
 
@@ -256,7 +256,7 @@ async def test_e2e_unstarted_delegation_is_never_swept_into_replacement_succeede
             return _resp(calls=[_call("minecraft_report", {"kind": "delivery", "content": "火扑灭了"})])
         return _resp(calls=[_call("minecraft_report", {"kind": "delivery", "content": "慢活也做完了"})])
 
-    agent, registry, ledger, _bus, changed = await _setup_e2e(server, script)
+    agent, registry, records, _bus, changed = await _setup_e2e(server, script)
     try:
         # 先暂停 Agent 让 X 停在消息队列里尚未被 worker 吸收开跑
         await agent.pause()
@@ -270,7 +270,7 @@ async def test_e2e_unstarted_delegation_is_never_swept_into_replacement_succeede
         )
         id_u = res_u.structured_content["task_id"]
         # 此时 U 在做，X 在待办1（还没开跑），绝未混在一起
-        board = read_board(ledger, "minecraft")
+        board = read_board(records, "minecraft")
         assert board.in_hand is not None and board.in_hand.task_id == id_u
         assert [b.task_id for b in board.backlog] == [id_x]
 

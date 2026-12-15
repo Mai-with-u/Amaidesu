@@ -11,7 +11,7 @@ from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.game_chat import GameChatPayload, GameSelfChattedPayload
 from src.modules.storage.database import SQLiteDatabase
-from src.modules.storage.game_player_ledger import GamePlayerLedger
+from src.modules.storage.game_player_recorder import GamePlayerRecorder
 from src.modules.storage.privacy import PrivacyService
 
 _ALEX = "uuid-alex"
@@ -88,8 +88,8 @@ async def test_deleting_a_player_scrubs_him_and_keeps_him_forgotten(
 
     # 他再出现：落库器不再给他建档，他那句只占一行位置
     bus = EventBus()
-    ledger = GamePlayerLedger(bus, store.game_players, privacy)
-    await ledger.start()
+    recorder = GamePlayerRecorder(bus, store.game_players, privacy)
+    await recorder.start()
     try:
         await bus.emit(
             CoreEvents.GAME_CHAT_RECEIVED,
@@ -106,7 +106,7 @@ async def test_deleting_a_player_scrubs_him_and_keeps_him_forgotten(
         )
         await bus.wait_until_drained()
     finally:
-        await ledger.stop()
+        await recorder.stop()
         await bus.cleanup()
     assert await store.game_players.find_player(game="minecraft", uuid=_ALEX) is None
     lines = await store.game_players.list_session_game_chat(live_session_id=ids["session"])
@@ -163,8 +163,8 @@ async def test_forget_me_typed_in_game_chat_has_the_same_grace_and_takes_linked_
     store, privacy = wired
     ids = await _alex_scene(store)
     bus = EventBus()
-    ledger = GamePlayerLedger(bus, store.game_players, privacy)
-    await ledger.start()
+    recorder = GamePlayerRecorder(bus, store.game_players, privacy)
+    await recorder.start()
     try:
         await _say(bus, ids["session"], "忘了我", 5_000)
         alex = await store.game_players.get_player(player_id=ids["alex"])
@@ -196,7 +196,7 @@ async def test_forget_me_typed_in_game_chat_has_the_same_grace_and_takes_linked_
         await store.game_players.link_viewer(viewer_id=viewer.viewer_id, player_id=ids["alex"], at_ms=6_000)
         await _say(bus, ids["session"], "忘了我吧", 6_100)
     finally:
-        await ledger.stop()
+        await recorder.stop()
         await bus.cleanup()
 
     assert await privacy.execute_due_forget_deletions(now_ms=6_200) == 0, "还没下播、没满 24 小时：不删"
@@ -233,13 +233,13 @@ async def test_her_public_chat_drops_a_deleted_player_everywhere_and_stays_maske
 
     later = await store.sessions.insert_live_session(started_at_ms=9_000, kind="live")
     bus = EventBus()
-    ledger = GamePlayerLedger(bus, store.game_players, privacy)
-    await ledger.start()
+    recorder = GamePlayerRecorder(bus, store.game_players, privacy)
+    await recorder.start()
     try:
         await _say(bus, later, "我又回来了", 9_010)
         await _she_types(bus, later, "Alex 你怎么又来了", 9_020)
     finally:
-        await ledger.stop()
+        await recorder.stop()
         await bus.cleanup()
     lines = await store.game_players.list_session_game_chat(live_session_id=later)
     assert [(line.direction, line.content) for line in lines] == [
@@ -255,8 +255,8 @@ async def test_forget_me_as_his_first_line_masks_her_chat_and_can_still_be_retra
     store, privacy = wired
     session = await store.sessions.insert_live_session(started_at_ms=1_000, kind="live")
     bus = EventBus()
-    ledger = GamePlayerLedger(bus, store.game_players, privacy)
-    await ledger.start()
+    recorder = GamePlayerRecorder(bus, store.game_players, privacy)
+    await recorder.start()
     try:
         await _say(bus, session, "忘了我", 1_100)
         await _she_types(bus, session, "好的 Alex，不记你", 1_200)
@@ -264,7 +264,7 @@ async def test_forget_me_as_his_first_line_masks_her_chat_and_can_still_be_retra
         await _say(bus, session, "算了", 1_300)
         await _say(bus, session, "还是记着吧", 1_400)
     finally:
-        await ledger.stop()
+        await recorder.stop()
         await bus.cleanup()
     assert await privacy.is_player_forgotten(game="minecraft", uuid=_ALEX) is False
     lines = await store.game_players.list_session_game_chat(live_session_id=session)

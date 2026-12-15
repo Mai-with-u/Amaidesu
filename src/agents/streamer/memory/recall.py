@@ -875,7 +875,7 @@ class MemoryRecallService:
                             bucket.append(int(hit.source_id))
 
         query_terms = set(content_tokens(query)) or set(recall_query_tokens(query))
-        ledger_chat_ids: Set[int] = set(archive_by_chat) | set(commitment_by_chat)
+        commitment_chat_ids: Set[int] = set(archive_by_chat) | set(commitment_by_chat)
         emitted_archives: Set[int] = set()
         emitted_commitments: Set[int] = set()
         covered_chats: Set[int] = set()
@@ -925,7 +925,7 @@ class MemoryRecallService:
                 )
             )
 
-        def _emit_linked_ledger(target_chat_id: int, trigger_hit: SearchHit) -> bool:
+        def _emit_linked_hit(target_chat_id: int, trigger_hit: SearchHit) -> bool:
             linked_archives = archive_by_chat.get(target_chat_id, [])
             linked_commitments = commitment_by_chat.get(target_chat_id, [])
             if not linked_archives and not linked_commitments:
@@ -951,11 +951,11 @@ class MemoryRecallService:
                     curr_own = set(bigram_tokens(row.content or "")) & query_terms
                     prev_own = set(bigram_tokens(prev_msg.content or "")) & query_terms
                     if not curr_own and prev_own:
-                        if prev_id in covered_chats or _emit_linked_ledger(prev_id, hit):
+                        if prev_id in covered_chats or _emit_linked_hit(prev_id, hit):
                             covered_chats.add(chat_id)
                             continue
 
-                if _emit_linked_ledger(chat_id, hit):
+                if _emit_linked_hit(chat_id, hit):
                     continue
 
                 if not self._accept_speech_near_duplicate(row.content or "", speech_clusters):
@@ -963,7 +963,7 @@ class MemoryRecallService:
                     continue
 
                 # 已被展示过、或本轮自有档案行/承诺单独承载的邻句不再重复拼进当前引号
-                excluded_neighbors = covered_chats | ledger_chat_ids
+                excluded_neighbors = covered_chats | commitment_chat_ids
                 avail_prev = prev_msg if (prev_msg is not None and int(prev_msg.id) not in excluded_neighbors) else None
                 avail_next = next_msg if (next_msg is not None and int(next_msg.id) not in excluded_neighbors) else None
                 entry, raw_window = self._speech_hit(row, (avail_prev, avail_next), notes, context)

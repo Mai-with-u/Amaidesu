@@ -33,7 +33,7 @@ const listSource = readFileSync(
 );
 
 // 记录页签内的模板片段（alert 归属、骨架、身份行都在这段内）
-const ledgerPaneSource = pageSource.slice(
+const recordsPaneSource = pageSource.slice(
   pageSource.indexOf('label="同步记录"'),
   pageSource.indexOf('label="同步内容"'),
 );
@@ -91,20 +91,20 @@ describe('MaigoSync 页签结构', () => {
 
 describe('MaigoSync 记录页签结构', () => {
   it('错误提示与首屏骨架都在记录页签内，不飘到页签外', () => {
-    expect(ledgerPaneSource).toContain('loadError');
-    expect(ledgerPaneSource).toContain('el-skeleton');
-    expect(ledgerPaneSource.indexOf('el-alert')).toBeGreaterThan(-1);
+    expect(recordsPaneSource).toContain('loadError');
+    expect(recordsPaneSource).toContain('el-skeleton');
+    expect(recordsPaneSource.indexOf('el-alert')).toBeGreaterThan(-1);
     // 整页上不再有记录页签之外的 alert 挂点
     expect(pageSource.indexOf('el-alert')).toBeGreaterThan(pageSource.indexOf('el-tabs'));
   });
 
   it('连接身份行展示服务地址、本端分支与心跳间隔', () => {
-    expect(ledgerPaneSource).toContain('identity-strip');
-    expect(ledgerPaneSource).toContain('status.base_url');
-    expect(ledgerPaneSource).toContain('status.branch_id');
-    expect(ledgerPaneSource).toContain('heartbeatIntervalSeconds');
-    expect(ledgerPaneSource).toContain('本端分支');
-    expect(ledgerPaneSource).toContain('心跳间隔');
+    expect(recordsPaneSource).toContain('identity-strip');
+    expect(recordsPaneSource).toContain('status.base_url');
+    expect(recordsPaneSource).toContain('status.branch_id');
+    expect(recordsPaneSource).toContain('heartbeatIntervalSeconds');
+    expect(recordsPaneSource).toContain('本端分支');
+    expect(recordsPaneSource).toContain('心跳间隔');
   });
 
   it('本场空态为单行文案，签出失败在页签内以警告色可见', () => {
@@ -131,6 +131,6 @@ describe('MaigoSync 记录页签结构', () => {
   });
 
   it('status 未到达时记录页签渲染骨架占位', () => {
-    expect(ledgerPaneSource).toMatch(/el-skeleton[^>]*v-else-if="!status"/);
+    expect(recordsPaneSource).toMatch(/el-skeleton[^>]*v-else-if="!status"/);
   });
 });
