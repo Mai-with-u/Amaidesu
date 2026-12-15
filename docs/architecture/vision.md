@@ -37,7 +37,7 @@ Planner 在每个决策回合的第一次请求尾部挂一张最新帧（同一
 
 判定宁可保守——判错的代价只是多一次 VLM 转述，不会让请求失败。
 
-## 配置面
+## 配置入口
 
 - `tools.toml` 的 `[tools.vision]`：`enabled` + 抓屏参数（`monitor_index` / `default_region` / `default_max_width`）。
 - `collectors.toml` 的 `[live_frame]`：`source`（obs / screen）、OBS 连接、采样间隔与变化阈值等；键全集以采集器包内 ConfigSchema 为准。

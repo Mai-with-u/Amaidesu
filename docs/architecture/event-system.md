@@ -177,7 +177,7 @@ event_bus.reset_stats(event_name=None)
 **`game.body.*`**（判别字段 `kind`：attacked / attack_ended / died / respawned / reflex_started / reflex_finished / dimension_changed / need_unhandled / unknown）
 
 - 发布方是 `maicraft_attention` 采集器：它常驻长轮询 Mod 的任务事件流，**分类**后只把"值得向观众叙述的遭遇"转成事件——血量数值、坐标、游标这类遥测留在上游（主播要时用工具直读）。分类表与摘要生成在 `src/agents/minecraft/attention_matrix.py`
-- 未知上游类型归 `unknown` 并保留 `source_event_type`，所以事件面不随上游漂移
+- 未知上游类型归 `unknown` 并保留 `source_event_type`，所以事件名不随上游漂移
 - 订阅方用 `CoreEvents.GAME_BODY_WILDCARD`（`game.body.#`）一站式监听
 - 事件说到某位玩家时带 `player_uuid` / `player_name`：肢体动作是冲它做动作的人，主播据此推他的玩家线索；跟随状况是它跟着的人，只透传，主播不推线索
 
@@ -194,19 +194,19 @@ event_bus.reset_stats(event_name=None)
 **`game.place.noted`**（`kind` = `remembered` / `forgotten` / `near` / `left`）：游戏里一个记住的地点的动静——记住、忘掉（世界记忆改了），速览时走近、离开（角色眼下在哪，走近带水平距离）
 
 - 发布方是游戏 Agent（Minecraft：记地点、忘掉地点成功时，速览读到位置时）
-- 唯一订阅方是存储台账：落成 `game_events` 里 `place_*` 类型的行，只给下播整理认"这句话是在哪个地点说的"；按场读游戏进展、复盘页按类型计数都不含这几类
+- 唯一订阅方是存储记录：落成 `game_events` 里 `place_*` 类型的行，只给下播整理认"这句话是在哪个地点说的"；按场读游戏进展、复盘页按类型计数都不含这几类
 - 主播**不订阅**：不进对话时间线、不促发决策，免得她念叨"我记住了某某地方"
 
 **`game.player.interacted`**（`kind` = `greet` / `gift` / `spar`）：别的玩家和 AI 玩家的一次互动——打招呼（冲它蹲起、挥手、拍一下，带做了哪几种动作）、送东西（朝它扔东西，事实是那半句话）、切磋（谁赢、各打中几下）
 
 - 发布方是 `maicraft_attention` 采集器（肢体动作事件带玩家 UUID 时，叙事那条发完再发）与 Minecraft 游戏 Agent（切磋收手时：按结果里 Mod 认出的对手 UUID，按观察编号点的对手也认得出；旧版 Mod 不带对手时只有下令点的名字）
-- 唯一订阅方是存储台账：按 UUID 认人、记进玩家表与互动表，只有名字时按本场见过的同名玩家去对
+- 唯一订阅方是存储记录：按 UUID 认人、记进玩家表与互动表，只有名字时按本场见过的同名玩家去对
 - 主播**不订阅**：同一个动作她已从 `game.body` 的肢体动作事件知道了，不进对话时间线、不促发决策
 
 **`game.self.chatted`**：AI 玩家自己在游戏公屏打出去的一句话
 
 - 发布方是 Minecraft 游戏 Agent：游戏公屏说话的目标结束、结果细节 `submitted=true` 时发一次（对生物说的、游戏命令、没交出去的不发），原话取自结果细节的 `message`，不靠 Mod 回显
-- 存储台账订阅它：记进游戏公屏，用来认她在回应哪位玩家、下播时找她在游戏公屏答应玩家的事
+- 存储记录订阅它：记进游戏公屏，用来认她在回应哪位玩家、下播时找她在游戏公屏答应玩家的事
 - 主播也订阅它：记成 `[HH:MM 我在 <game> 游戏公屏说]` 进对话时间线——游戏那一面会自己找玩家搭话，不记下来她在直播里不知道自己刚问过什么；这是她自己的话，不促发决策、不交回复器当别人刚说的话
 - 不放在主播订阅的 `game.chat.#` 下，免得被当成别人的聊天
 

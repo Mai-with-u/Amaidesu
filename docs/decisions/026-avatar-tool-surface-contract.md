@@ -1,4 +1,4 @@
-# ADR-026：虚拟形象工具面契约——语义参数、发现协议与结构类型规范
+# ADR-026：虚拟形象工具清单契约——语义参数、发现协议与结构类型规范
 
 - 状态：已采纳（2026-09-20）
 - 日期：2026-09-20
@@ -12,7 +12,7 @@
 
 ## 决策（Decision）
 
-**工具面收敛为 11 个语义化工具（28 → 11），同语义跨后端同名 + 同参数形状，契约由结构类型 Protocol + 契约测试承载。**
+**工具清单收敛为 11 个语义化工具（28 → 11），同语义跨后端同名 + 同参数形状，契约由结构类型 Protocol + 契约测试承载。**
 
 - **终态清单**：VTS `vts_set_expression` / `vts_list_preset_actions` / `vts_trigger_preset_action` / `vts_set_idle_enabled`；Warudo `warudo_set_expression` / `warudo_list_preset_actions` / `warudo_trigger_preset_action` / `warudo_set_sight`；VRChat `vrchat_set_expression` / `vrchat_list_preset_actions` / `vrchat_trigger_preset_action`。平台前缀保留（`streamer_reply` 同款既有约定）。
 - **语义参数**：`set_expression(emotion: 17 枚举值, intensity: 0~1)`——LLM 说意图不说设备键；`set_sight(target: camera/danmu/phone)` 语义化且不给强度（程度由适配器定）。
@@ -31,6 +31,6 @@
 
 ## 后果（Consequences）
 
-- LLM 工具面从 28 减到 11，schema 全语义化；情绪词表 17 值全覆盖（VTS 映射用足面部参数，Warudo 走 blendshape 状态件，VRChat 情绪面诚实返回未应用）。
+- LLM 工具清单从 28 减到 11，schema 全语义化；情绪词表 17 值全覆盖（VTS 映射用足面部参数，Warudo 走 blendshape 状态件，VRChat 情绪面诚实返回未应用）。
 - 动作目录改走工具结果，注册期快照缺陷（`list_tools` 依赖运行期状态、启动不刷新）对目录可达性不再必要修；缺陷本身登记备查——若将来再出现同类 provider，修 `start_providers` 后刷新。
-- 新增虚拟形象后端的验收集：实现 `AvatarProvider` 契约成员 + 通过契约测试 + 工具面逐字对齐终态清单。
+- 新增虚拟形象后端的验收集：实现 `AvatarProvider` 契约成员 + 通过契约测试 + 工具清单逐字对齐终态清单。

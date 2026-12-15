@@ -2,7 +2,7 @@
 
 `text_adv` 是一个**游戏 Agent**（命令驱动），用于直播文字冒险 / 视觉小说类游戏：它观察游戏画面，把剧情推进和待决策的选项上报给主播 Agent，由主播定夺后驱动游戏。它**绝不替主播做选择**——感知与上报是它的全部主动行为。
 
-它为什么是 Agent 而不是工具：`set_auto(true)` 后它自己拉起并持有观察循环（`asyncio.Task`），有自己的内部状态（剧情环缓冲、auto 标志）和循环内自主决策（何时降频省 VLM、护栏失败如何收场）；工具面只是主播遥控它的命令入口。归类判据见[组件开发指南](component/README.md#判据组件该做成哪一类)。
+它为什么是 Agent 而不是工具：`set_auto(true)` 后它自己拉起并持有观察循环（`asyncio.Task`），有自己的内部状态（剧情环缓冲、auto 标志）和循环内自主决策（何时降频省 VLM、护栏失败如何收场）；工具清单只是主播遥控它的命令入口。归类判据见[组件开发指南](component/README.md#判据组件该做成哪一类)。
 
 ## 工作原理
 
@@ -83,7 +83,7 @@ enabled = true
 
 ### 4. 观众命令与委派
 
-text_adv 是**遥控型**游戏 Agent：不接收 `framework_delegate` 委派，主播直接调它的四个工具；主播提示词里的【当前游戏的玩法】由它的工具面说明自动拼出，换游戏不用改提示词（两种形态的定案见 [ADR-043：游戏 Agent 交互形态](../decisions/043-game-agent-interaction-shapes.md)）。观众命令要直接驱动它时，在 `[agents.streamer.command]` 的 `tool_mappings` 里把命令映射为一次固定的工具调用：
+text_adv 是**遥控型**游戏 Agent：不接收 `framework_delegate` 委派，主播直接调它的四个工具；主播提示词里的【当前游戏的玩法】由它的工具清单说明自动拼出，换游戏不用改提示词（两种形态的定案见 [ADR-043：游戏 Agent 交互形态](../decisions/043-game-agent-interaction-shapes.md)）。观众命令要直接驱动它时，在 `[agents.streamer.command]` 的 `tool_mappings` 里把命令映射为一次固定的工具调用：
 
 ```toml
 [[agents.streamer.command.tool_mappings]]
@@ -93,7 +93,7 @@ tool = "text_adv_advance"
 
 `mappings` 里的自然语言指令只给委派型游戏（如 minecraft）；两种游戏同时启用时各走各的表，委派的留空目标也只在能接收委派的 Agent 里解析。
 
-## 工具面（仅主播可见）
+## 工具清单（仅主播可见）
 
 | 全名 | 作用 | 备注 |
 |------|------|------|
@@ -131,7 +131,7 @@ tool = "text_adv_advance"
 
 - `agent.py` — Agent 主体：auto 标志、观察循环、`game.*` 上报
 - `vlm.py` — 识别契约：问句构造、VLM 回复结构化解析、`RegistryVisionReader`
-- `tools.py` — 工具面四件套与可见名单
+- `tools.py` — 工具清单四件套与可见名单
 - `screen.py` / `window.py` / `input.py` — 稳定判定、窗口护栏、键鼠注入后端
 - `state.py` / `config.py` — 内部状态、配置 Schema
 

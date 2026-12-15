@@ -42,7 +42,7 @@ pm.load_all()
 
 | 模板键 | 位置 | 用途 |
 |--------|------|------|
-| `amaidesu_planner_react` | `src/agents/streamer/prompts/` | Planner ReAct 循环系统提示词（行为准则，工具面经 LLM 请求注入，不在模板内） |
+| `amaidesu_planner_react` | `src/agents/streamer/prompts/` | Planner ReAct 循环系统提示词（行为准则，工具清单经 LLM 请求注入，不在模板内） |
 | `amaidesu_planner_delegate_rules` | `src/agents/streamer/prompts/` | Planner 委派守则（游戏委派的受理与推进约束） |
 | `amaidesu_replyer` | `src/agents/streamer/prompts/` | Replyer 回复生成的 user 段输入模板（只产出台词，无工具调用契约） |
 | `amaidesu_replyer_system` | `src/agents/streamer/prompts/` | Replyer 的 system 稳定段（人设与表达契约，构造期渲染） |
@@ -115,7 +115,7 @@ prompt = pm.render("amaidesu_replyer_system", bot_name="麦麦", personality="�
 - **加载期声明核对**：`load_all` 完成后核对每个模板的 frontmatter
   `variables` 声明与正文 `$占位符`——不一致记录 `logger.warning`（列出未声明
   与声明未使用的差异），不阻断启动。声明漂移不影响严格渲染的正确性，但会
-  误导维护者对模板变量面的判断。
+  误导维护者对模板变量清单的判断。
 - **解析/加载失败 fail-fast**：frontmatter 解析失败、单文件加载异常、模板键
   冲突均在 `load_all` 阶段抛出——坏模板让启动失败，而不是带着残缺提示词运行。
 - **中央目录不存在 → 跳过**：`src/modules/prompts/templates/` 不存在时记

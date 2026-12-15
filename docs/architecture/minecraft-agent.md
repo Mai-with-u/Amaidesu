@@ -73,7 +73,7 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 | `chat_gate.py` | 游戏公屏门控：分级唤醒判定、短合并窗、防刷屏冷却、远处旁听滑窗 |
 | `interaction_throttle.py` | 玩家肢体动作的按人叫醒节流 |
 | `player_body_language.py` | 肢体动作事件读成给主播的一句话与给游戏 Agent 的通知 |
-| `player_interactions.py` | 肢体动作与切磋结果读成结构化台账条目（只落库，`game.player.interacted`） |
+| `player_interactions.py` | 肢体动作与切磋结果读成结构化记录条目（只落库，`game.player.interacted`） |
 | `sparring.py` | 切磋收手结果汇总成给主播的一句话 |
 | `creature_book.py` | 生物名册：自家的、起过名的生物是谁、在不在身边、死没死（死讯与墓碑认领） |
 | `social_rules.py` | 按存档筛选与缓存多人世界公共社交规矩（只放行有游戏公屏引文依据或人工锁定的行） |
@@ -278,7 +278,7 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 - 闲着时只为回应互动开的那批不算数，防"一直蹲就一直调模型"
 - 切磋（`fight(spar=true)`）收手时按怎么收的手、各打中几下汇总一句给主播；切磋是玩，输赢都俏皮带过
 - 从别人家拿吃的、动别人放的东西：Mod 事件两处各记一份——主播拿回应口径（问起来坦然认下），游戏侧按世界记最近几笔放进任务事实对号
-- 结构化互动台账（`player_interactions`）只落库 `game.player.interacted`：打招呼、送东西、切磋对手，供游戏玩家档案跨场使用；主播不订阅这条（当场叙事已从肢体动作那条拿到）
+- 结构化互动记录（`player_interactions`）只落库 `game.player.interacted`：打招呼、送东西、切磋对手，供游戏玩家档案跨场使用；主播不订阅这条（当场叙事已从肢体动作那条拿到）
 
 ### 公共社交规矩与生物名册
 
@@ -317,7 +317,7 @@ Mod 加事件种类只加一行。
 - 唤醒只是请模型核对现场，长途赶路仍属正常推进时不替它取消目标
 - **回炉等待**（`furnace_wait`）：obtain 装好炉先走、挂回炉计时当场以 partial 收场——东西在烧、到点 Mod 叫醒回去取，不算停摆也不代发停了没交付；计时到点、timer 结果与换存档各自划掉对应计时
 - **认存档**（`world_identity`）：每页事件与 `observe(self)` 的 `world{id, name}` 喂给三态判定（旧版 Mod / 不明 / 认出）；"换了存档"只认上一个认出的编号被另一个取代
-- 认出后：工具面 `current_save()` 报给主播、待办/笔记/近期上报按存档分开（切换只经 `switch_world`）、换档时手上有任务就告知任务是旧存档里接的、生物名册按世界编号分册
+- 认出后：工具侧 `current_save()` 报给主播、待办/笔记/近期上报按存档分开（切换只经 `switch_world`）、换档时手上有任务就告知任务是旧存档里接的、生物名册按世界编号分册
 - 决策依据见 [ADR-069](../decisions/069-game-memory-per-save.md)
 - **任务登记镜像**：目标同时记进通用任务登记，主播任务查询看得到；长时间无进展告警回到 Agent 注入提醒
 

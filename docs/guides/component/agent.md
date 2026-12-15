@@ -11,7 +11,7 @@
 典型用例：
 
 - **业务 Agent**（如 `streamer`）——主播规划器
-- **游戏 Agent**（如 `text_adv` / `minecraft`）——感知游戏画面 → 推进剧情/操作。与主播的交互分两种形态：委派型（主播交代目标，覆写 `receive_delegation`）与遥控型（主播直接调它的工具，不接委派）；形态由它的工具面说明（`guide_for`）告诉主播，见 [ADR-043：游戏 Agent 交互形态](../../decisions/043-game-agent-interaction-shapes.md)
+- **游戏 Agent**（如 `text_adv` / `minecraft`）——感知游戏画面 → 推进剧情/操作。与主播的交互分两种形态：委派型（主播交代目标，覆写 `receive_delegation`）与遥控型（主播直接调它的工具，不接委派）；形态由它的工具清单说明（`guide_for`）告诉主播，见 [ADR-043：游戏 Agent 交互形态](../../decisions/043-game-agent-interaction-shapes.md)
 - **自定义 Agent**（如 `custom`）——任何不归属业务/游戏的特殊决策体
 
 ### 协议六项（最小契约）

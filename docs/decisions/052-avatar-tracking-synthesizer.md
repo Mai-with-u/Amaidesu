@@ -50,7 +50,7 @@ ADR-023 让每个平台适配器订阅 `streamer.speech`，把每句话的情绪
   - 连接与换模时读一次输入范围，按范围钳制，只发 VTS 认识的输入；
   - 连接改用自带客户端，后台按 `requestID` 对回复，逐帧注入发完就走，pyvts 依赖移除；
   - 待机微动、常驻微笑基线、情绪表、口型渲染器随之退役；`avatar.toml` 升 2.0.42，"关过待机微动"这一意图迁移为 `[tracking].head_wander_enabled = false`。
-- **工具面不变**：`vts_set_expression` 交给合成器，保持配置时长后回落；`vts_set_idle_enabled` 开关头部漫步；调试台写参数改为临时覆盖 3 秒。
+- **工具清单不变**：`vts_set_expression` 交给合成器，保持配置时长后回落；`vts_set_idle_enabled` 开关头部漫步；调试台写参数改为临时覆盖 3 秒。
 - **其他平台暂缓**：Warudo、VRChat、表情差分图仍走 ADR-023 的情绪订阅，等有可用模型再移植。
 - **主播包零改动**：主播 Agent 仍只发事实事件，对平台零感知的验收照旧。
 

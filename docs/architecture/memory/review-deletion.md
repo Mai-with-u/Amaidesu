@@ -1,6 +1,6 @@
 # 审核与删除
 
-> 人对记忆的三类干预：事后审核整理结果、批准观众定下的事、删除与遗忘。保留期与删除函数的存储面见[存储 - 隐私与保留期](../storage.md)。全局规则见[总览](README.md)。
+> 人对记忆的三类干预：事后审核整理结果、批准观众定下的事、删除与遗忘。保留期与删除函数的存储侧实现见[存储 - 隐私与保留期](../storage.md)。全局规则见[总览](README.md)。
 
 ## 人工审核
 
@@ -91,7 +91,7 @@
 ## 相关决策
 
 - [ADR-047：观众身份映射](../../decisions/047-viewer-identity-mapping.md)
-- [ADR-067：清掉旧记忆的存储面](../../decisions/067-irreversible-memory-cleanup.md)
+- [ADR-067：清掉旧记忆的存储遗留](../../decisions/067-irreversible-memory-cleanup.md)
 - [ADR-068：观众数据可自行删除与保留期](../../decisions/068-memory-privacy-retention-and-forget.md)
 - [ADR-073：整理结果的人工审核](../../decisions/073-settlement-human-review.md)
 - [ADR-074：观众定下的事经人批准](../../decisions/074-viewer-defined-memory-needs-approval.md)

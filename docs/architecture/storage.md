@@ -88,7 +88,7 @@
 
 - `rundowns` / `rundown_segments`：流程单模板与环节行。
 - `rundown_instances` / `rundown_instance_segments`：每场实例快照（崩溃恢复的游标与计时锚点存这里）。
-- `rundown_transitions`：只增不改的变更事实行（"实际停留 vs 预期停留"的分析面）。
+- `rundown_transitions`：只增不改的变更事实行（"实际停留 vs 预期停留"的分析视角）。
 
 **游戏与诊断**
 
@@ -115,7 +115,7 @@
 - **存在不可逆的清理版本**：记忆改按承诺表与场次档案记录之后，删除旧表（`session_recaps`、`viewer_profiles`）与场次表的备忘录列，并把库文件同级的 `memory/` 目录（旧长期笔记与历史留底）整目录移入 `backups/` 下的 `memory-pre-v25-<时间戳>/`。
     - 移走后不再被任何代码读取，内容留在备份目录里，可手工取回。
     - 这一版之后旧版本二进制无法正确回退（它会把旧表按建库语句重建出来）；退路是升级前自动留下的整库备份与这次移入备份目录的旧记忆目录，升级前请确认备份可用。
-    - 设计见 [ADR-067：清掉旧记忆的存储面](../decisions/067-irreversible-memory-cleanup.md)。
+    - 设计见 [ADR-067：清掉旧记忆的存储遗留](../decisions/067-irreversible-memory-cleanup.md)。
 
 ## 访问层
 
@@ -180,7 +180,7 @@
 - [ADR-039：回看以诊断事件流为事实源](../decisions/039-event-replay-diagnostics-source.md)
 - [ADR-065：主播记忆改按承诺表与场次档案记录](../decisions/065-memory-ledger-shadow-run.md)
 - [ADR-066：记忆注入切到记忆摘要](../decisions/066-memory-injection-switch.md)
-- [ADR-067：清掉旧记忆的存储面](../decisions/067-irreversible-memory-cleanup.md)
+- [ADR-067：清掉旧记忆的存储遗留](../decisions/067-irreversible-memory-cleanup.md)
 - [ADR-068：观众数据可自行删除与保留期](../decisions/068-memory-privacy-retention-and-forget.md)
 - [ADR-047：观众身份映射](../decisions/047-viewer-identity-mapping.md)
 - [ADR-072：混合检索与被动想起](../decisions/072-memory-hybrid-search-and-passive-recall.md)

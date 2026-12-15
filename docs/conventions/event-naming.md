@@ -119,7 +119,7 @@
 
 | ✅ 单事件 + action | ❌ 拆多事件 |
 |---|---|
-| `room.control` + `action: Literal["set_title", "ban_user", "mute"]`（假设） | `room.set_title` / `room.ban_user` / `room.mute`（拆碎接口面膨胀） |
+| `room.control` + `action: Literal["set_title", "ban_user", "mute"]`（假设） | `room.set_title` / `room.ban_user` / `room.mute`（拆碎接口膨胀） |
 
 **判定**：
 
@@ -217,7 +217,7 @@ class CoreEvents:
 3. **动作是过去时吗**？事件已发生。（❌ 别用 request / will / 将来式 / 未来时）
 4. **概念名统一吗**？查术语表，是否已有概念？（❌ 别同一概念两个名字，如 Rundown / Agenda 混用）
 5. **动词具体吗**？能否从事件名猜出发生了什么？（❌ 别用 updated / data / generic 这种泛词）
-6. **要拆多事件吗**？同类命令能否合并成单事件 + action 判别？（❌ 别拆碎接口面）
+6. **要拆多事件吗**？同类命令能否合并成单事件 + action 判别？（❌ 别拆碎接口）
 7. **是工具结果吗**？是则归 `tool.result.#`，别散落到域
 
 7 条全过 → 命名安全，**先更新 [事件事实表](../architecture/event-system.md#事件事实表与拓扑) 再写代码**。

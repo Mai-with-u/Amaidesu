@@ -71,7 +71,7 @@ Replyer 产出 speech
 
 协议中性，TTS 域不知道 avatar 的存在（见 [ADR-024：口型帧级通道](../decisions/024-lipsync-frame-channel.md)）。
 
-## 配置面
+## 配置入口
 
 `infra.toml` 的 `[tts]`：`enabled` 总开关、`provider` 单选、队列与超时参数、`wait_playback`，以及七个引擎同名子段。
 

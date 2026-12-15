@@ -1,4 +1,4 @@
-# ADR-025：字幕单一源——装配期择流 + Warudo 字幕面退役
+# ADR-025：字幕单一源——装配期择流 + Warudo 字幕显示位置退役
 
 - 状态：已采纳（2026-09-20）
 - 日期：2026-09-20
@@ -20,7 +20,7 @@
   - **无引擎** → 编排层派发直出（现状行为）。
   - 两种模式互斥，非两套源同时跑。
 - **运行期逐句降级**：引擎建出但某句合成失败（`tts.utterance.failed`）→ 该句**照常显示文本**——无声音也要给文本，原文由 `speech_text` 必选字段承载（事件契约同批收紧）。
-- **删除 Warudo 8766 字幕面**：`WarudoSubtitleManager`（含子包）、`WarudoProvider.push_subtitle`、`warudo_set_subtitle` 工具注册与 `[tools.avatar.warudo].config` 的 `subtitle_enabled` / `subtitle_port` / `subtitle_show_status` 三键（升 2.0.37 + 删键钩子 + 迁移测试）。少一个常驻服务器、少一个 LLM 工具。
+- **删除 Warudo 8766 字幕显示位置**：`WarudoSubtitleManager`（含子包）、`WarudoProvider.push_subtitle`、`warudo_set_subtitle` 工具注册与 `[tools.avatar.warudo].config` 的 `subtitle_enabled` / `subtitle_port` / `subtitle_show_status` 三键（升 2.0.37 + 删键钩子 + 迁移测试）。少一个常驻服务器、少一个 LLM 工具。
 
 ## 替代方案（Alternatives）
 

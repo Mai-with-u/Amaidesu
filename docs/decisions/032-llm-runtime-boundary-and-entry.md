@@ -8,7 +8,7 @@
 
 LLM 运行时是全系统唯一"每个决策都经过"的热路径，但它的形状是历史层积：
 
-1. **糅合**：978 行 `manager.py` 一文件承载编排（选模型/超时/重试/failover）、装配（provider 池/模型索引）、profile 解析、费用记录、查询面——边界不可见。
+1. **糅合**：978 行 `manager.py` 一文件承载编排（选模型/超时/重试/failover）、装配（provider 池/模型索引）、profile 解析、费用记录、查询接口——边界不可见。
 2. **入口泛滥**：`chat_messages` / `call_tools` / `chat` / `chat_vision` / `stream_chat` / `simple_chat` / `simple_vision` / `chat_fast` + 10 个查询方法——生产调用方实测只有 4 个方法被用，`stream_chat` 等零调用。
 3. **韧性语义三处含糊**：超时包哪段（单次尝试 vs 整轮）、按什么重试（400 参数错重试无意义）、流式半途失败能不能切模型——无一定论。
 4. **profile 绑定四处硬编码** + `legacy_map` 旧名兜底 + `getattr(config, "profile", "llm")` 静默兜底——乱，且已有 3 处配置死字段。
@@ -30,7 +30,7 @@ LLM 运行时是全系统唯一"每个决策都经过"的热路径，但它的�
 
 ### 入口收口
 
-对外仅两方法：`generate(input, *, profile, system, tools, temperature, max_tokens, on_delta, interrupt)` 与 `generate_vision(prompt, images, *, profile, system, interrupt)`。`input` 收 `str | list[消息]`，Engine 归一化到 payload；流式经 `on_delta` 回调；删 `stream_chat` / `simple_*` / `chat_fast` / 查询面 10 方法（生产零调用方，将来需要再加）。6 个消费方调用点一次性迁移。
+对外仅两方法：`generate(input, *, profile, system, tools, temperature, max_tokens, on_delta, interrupt)` 与 `generate_vision(prompt, images, *, profile, system, interrupt)`。`input` 收 `str | list[消息]`，Engine 归一化到 payload；流式经 `on_delta` 回调；删 `stream_chat` / `simple_*` / `chat_fast` / 查询接口 10 方法（生产零调用方，将来需要再加）。6 个消费方调用点一次性迁移。
 
 ### profile 绑定与用途集合
 
@@ -61,7 +61,7 @@ LLM 运行时是全系统唯一"每个决策都经过"的热路径，但它的�
 
 - 6 个消费方调用点一次性迁移（重构本就要动调用点，净成本低）；`stream_chat` 的流式诉求由 `on_delta` 承载。
 - 思考强度（reasoning effort）控制面暂不归一——跨厂商语义差异大，将来按需单开议题。
-- "绑定在代码"让换用途要走代码改动——这是有意取舍：重绑定罕见，而为它开配置面会制造第 4 处死字段温床。
+- "绑定在代码"让换用途要走代码改动——这是有意取舍：重绑定罕见，而为它开配置入口会制造第 4 处死字段温床。
 - 缓存命中归一只覆盖读取面；新厂商接入时在 client 层补字段映射，Engine 与调用方零改动。
 
 ## 关联
