@@ -11,8 +11,18 @@ import json
 import uuid
 from collections import Counter
 from copy import deepcopy
+from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from src.agents.minecraft.batch_termination import (
+    DELIVERY_REMINDER as DELIVERY_REMINDER,
+    DELIVERY_REMINDER_WHILE_WAITING as DELIVERY_REMINDER_WHILE_WAITING,
+    UNDELIVERED_REPORT_MESSAGE as UNDELIVERED_REPORT_MESSAGE,
+    BatchTermination,
+    DelegationBatchTermination,
+    LeadBatchTermination,
+)
 from src.agents.minecraft.commentary_guard import GuardRejection, is_exempt
 from src.agents.minecraft.context import (
     FACTS_KEY,
@@ -41,12 +51,13 @@ from src.agents.minecraft.notice_router import (
 from src.agents.minecraft.social_rules import SOCIAL_RULES_MSG_KEY, WORLD_SOCIAL_RULES_KEY
 from src.agents.minecraft.state import WakeEvenIdle
 from src.agents.minecraft.stop_receipt import GoalStopOutcome, cancel_receipt, stop_goal_label, stop_receipt
+from src.agents.minecraft.task_state import TaskRunState
 from src.agents.minecraft.wake_queue import opens_task
 from src.modules.agents.delegation_text import is_chat_prompt
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.agents import AgentRepliedPayload
 from src.modules.llm.errors import UnsendableRequestError
-from src.modules.llm.payload import response_to_assistant_message
+from src.modules.llm.payload import Response, ToolCall, response_to_assistant_message
 from src.modules.utils.time_utils import now_ms
 
 from .config import MINECRAFT_PROFILE
@@ -63,10 +74,9 @@ _FATAL_FAULT_REASON_WORDS: Dict[str, str] = {
     "auth": "鉴权失败",
     "unreachable": "连不上",
 }
-# 模型没交付就停下时代发给主播的那句：只说停了、没交付，做没做完不替它下结论
-UNDELIVERED_REPORT_MESSAGE = "游戏那边停了，没交付结果，做没做完不确定"
-# 在做委派却没调交付就停下时先给模型的一次提醒：做完了交付、没做成报卡住，第二次还不交付才记停了没交付
-DELIVERY_REMINDER = "[还没交付] 做完了就用 minecraft_report 交付（delivery），没做成就报卡住（escalation）。"
+# UNDELIVERED_REPORT_MESSAGE / DELIVERY_REMINDER / DELIVERY_REMINDER_WHILE_WAITING
+# 随委派态终止语义迁入 batch_termination.py，此处按原路径再导出（agent.py 与测试从本模块取用）
+
 # 收到非聊天类补充要求、且手上已有在做委派时的机械兜底提醒：防补充要求把已做完的原单悄悄换成另一件新活
 SUPPLEMENT_DELIVERY_REMINDER = (
     "\n[交付提醒] 若原委派要的结果其实已经达成，先用 minecraft_report(kind=delivery) 交付结单，"
@@ -75,21 +85,53 @@ SUPPLEMENT_DELIVERY_REMINDER = (
 # 游戏公屏回话的模式判据：未显式加 [聊天回话] 抬头、但正文是标准游戏公屏回话句式时同样按聊天回话认，不附交付提醒
 _CHAT_REPLY_MARKERS = ("在游戏聊天里回", "在游戏公屏回", "在游戏公屏回")
 
-# 卡住时问主播的问题还没人答、被计时或决策叫醒接着做的这一批，停下前的提醒：还在等那个回答就直接停，不必重报
-DELIVERY_REMINDER_WHILE_WAITING = (
-    "[还没交付] 做完了就用 minecraft_report 交付（delivery）；遇到新的卡点就报卡住（escalation），换成新的问题；"
-    "还卡在原来那个问题上、等主播回答，就直接停下。"
-)
-
 # 对话发不出去、按任务事实重开时给模型的说明
 _RESTART_NOTICE = (
     "[系统] 上一段对话里有内容发不出去，已经整段丢掉。上面是原指令、待办与目标记录，下面是宿主刚读的现场；"
     "按这些接着做，之前看过的东西要用就重新查。"
 )
 
-# 委派自动收账的成功目标状态：批内目标回执全是 done 才算整单做成；
-# 其余非 cancelled 的终态（failed / partial / gone）都算没做成
-_AUTO_FINISH_DONE_STATUS = "done"
+
+class _StepFlow(Enum):
+    """单步管线各段向批次循环汇报的去向。"""
+
+    PROCEED = "proceed"  # 继续执行本步的剩余阶段
+    NEXT_STEP = "next_step"  # 跳过本步剩余阶段，直接进入下一步（补救路径的 continue）
+    END_BATCH = "end_batch"  # 结束本批
+
+
+@dataclass
+class _ToolRoundResult:
+    """一次工具调用回合的汇总判定，供响应路由做回合级决策。"""
+
+    read_only_round: bool = True
+    all_commentary_only: bool = True
+    commentary_succeeded: bool = False
+    commentary_spoken: bool = False
+
+
+@dataclass
+class _BatchStepState:
+    """一批 ReAct 循环跨步携带的步级状态（原 _run_task_batch 的循环局部变量）。"""
+
+    messages: List[Dict[str, Any]]
+    system_message: Dict[str, Any]
+    tool_defs: List[Dict[str, Any]]
+    batch_epoch: int
+    mc_round: str
+    mc_seq_box: List[int] = field(default_factory=list)
+    steps: int = 0
+    opening_due: bool = False
+    attach_opening_social_rules: bool = False
+    action_reminded: bool = False
+    polling_reminded: bool = False
+    # 上一步刚由自己成功调用 framework_commentary 触发解说时置位，紧邻下一步不立刻尾插刚自产的 [直播间刚说过]
+    suppress_next_commentary_echo: bool = False
+    # 请求发不出去时的补救进度：换过回执、重开过对话；请求一发成功就清零，下次再出事从头补救
+    stripped: bool = False
+    restarted: bool = False
+    # 本步装配完成后实际发往 LLM 的请求消息（可能带易逝截图尾巴）
+    request_messages: List[Dict[str, Any]] = field(default_factory=list)
 
 
 class ReActMixin:
@@ -430,9 +472,77 @@ class ReActMixin:
             # 本批结束（含模型忽略静默提醒直接让出）：清零待消化标记，防止豁免资格跨轮泄漏
             self._pending_silence_nudge_commentary = False
 
+    # ------------------------------------------------------------------
+    # 当前任务态：收拢在 TaskRunState 上，历史属性名保留为代理读写口
+    # （agent.py 等混入兄弟模块继续按原名访问；本类无构造钩子，状态对象首次访问时惰性创建）
+    # ------------------------------------------------------------------
+
+    @property
+    def _task_run_state(self) -> TaskRunState:
+        """当前任务的推进状态对象（已交付 / 挂起 / 本批已上报 / 本批给过交付提醒）。"""
+        state = self.__dict__.get("_task_run_state")
+        if state is None:
+            state = TaskRunState()
+            self.__dict__["_task_run_state"] = state
+        return state
+
+    @property
+    def _task_finished(self) -> bool:
+        """当前任务是否已交付结束。"""
+        return self._task_run_state.finished
+
+    @_task_finished.setter
+    def _task_finished(self, value: bool) -> None:
+        self._task_run_state.finished = bool(value)
+
+    @property
+    def _task_suspended(self) -> bool:
+        """当前任务是否挂起等主播定夺。"""
+        return self._task_run_state.suspended
+
+    @_task_suspended.setter
+    def _task_suspended(self, value: bool) -> None:
+        self._task_run_state.suspended = bool(value)
+
+    @property
+    def _task_reported(self) -> bool:
+        """本批是否已经调 minecraft_report 上报过。"""
+        return self._task_run_state.reported
+
+    @_task_reported.setter
+    def _task_reported(self, value: bool) -> None:
+        self._task_run_state.reported = bool(value)
+
+    @property
+    def _delivery_reminded(self) -> bool:
+        """本批是否已给过一次"还没交付"提醒。"""
+        return self._task_run_state.delivery_reminded
+
+    @_delivery_reminded.setter
+    def _delivery_reminded(self, value: bool) -> None:
+        self._task_run_state.delivery_reminded = bool(value)
+
     async def _run_task_batch(self) -> None:
-        self._task_reported = False
-        self._delivery_reminded = False
+        """批推进三段管线：步前上下文装配 → 带恢复策略的 LLM 调用 → 响应路由。
+
+        各注入点的先后顺序与语义逐一保持；步内补救路径（换回执、重开对话、主控态重试）
+        以 NEXT_STEP 跳过剩余阶段直接进入下一步，终止路径以 END_BATCH 结束本批。
+        """
+        loop = await self._begin_batch()
+        while self._running:
+            if not await self._assemble_step_context(loop):
+                return
+            flow, response = await self._invoke_llm(loop)
+            if flow is _StepFlow.END_BATCH:
+                return
+            if flow is not _StepFlow.PROCEED:
+                continue
+            if (await self._route_response(loop, response)) is _StepFlow.END_BATCH:
+                return
+
+    async def _begin_batch(self) -> _BatchStepState:
+        """批前装配：复位批级标志、消化攒着的互动通知、读技能目录，写下跨步步级状态。"""
+        self._task_run_state.begin_batch()
         self._wait_progress.resume()
         self._stall_alerted = False
         # 节流攒着的互动通知不等到点，跟着这一批一起读（"随下一次叫醒一起读"），读了就从此刻重新计时
@@ -441,7 +551,7 @@ class ReActMixin:
         # 闲着（已交付或等主播定夺）时只因别的玩家冲角色做了动作被叫醒：这一批只回应互动，
         # 回个动作就收尾；不续原任务，所以也不把原任务的事实再摊开一遍。批次一开头就定下来，
         # 下面读能力清单等着的这段时间里再来的互动，也按只回应互动的批次处理（攒着，不跟着读）
-        self._interaction_only = (self._task_finished or self._task_suspended) and self._wake_queue.interaction_only()
+        self._interaction_only = self._task_run_state.waiting_for_streamer() and self._wake_queue.interaction_only()
         # 先读能力清单（开局资料与本地策略的环境都用它），再登记 MaiCraft 远端技能与自建技能目录，最后写系统提示词。
         await self._skill_support.ensure_ability_listing()
         # 玩法技能由 MaiCraft 随包发布：目录也每次连接只读一次，正文在模型要读时才取。
@@ -470,414 +580,458 @@ class ReActMixin:
                     STATE_KEY: True,
                 }
             )
+        return _BatchStepState(
+            messages=messages,
+            system_message=system_message,
+            tool_defs=tool_defs,
+            batch_epoch=self._release_epoch,
+            mc_round=f"mc_{uuid.uuid4().hex[:12]}" if self._thinking_sink is not None else "",
+            mc_seq_box=[0],
+        )
 
-        steps = 0
-        opening_due = False
-        attach_opening_social_rules = False
-        mc_round = f"mc_{uuid.uuid4().hex[:12]}" if self._thinking_sink is not None else ""
-        mc_seq_box = [0]
-        action_reminded = False
-        polling_reminded = False
-        # 上一步刚由自己成功调用 framework_commentary 触发解说时置位，紧邻下一步不立刻尾插刚自产的 [直播间刚说过]
-        suppress_next_commentary_echo = False
-        # 请求发不出去时的补救进度：换过回执、重开过对话；请求一发成功就清零，下次再出事从头补救
-        stripped = restarted = False
-        batch_epoch = self._release_epoch
-        while self._running:
-            await self._paused.wait()
-            if not self._live_active:
-                self._logger.info(f"已收工，任务批停止（{steps} 步）")
-                return
-            if self._in_lead_mode and not self._maicraft_ready():
-                # 主控期检测到游戏 MCP 已断连：立即触发平滑降级回主播主控并退出本批
-                await self._notify_lead_unavailable("mcp_disconnected")
-                return
-            if self._release_epoch != batch_epoch:
-                # 这一批期间手上的委派已被收手：结束本批（若队列里紧接着已排入新委派，置位唤醒让 worker 另开干净新批）
-                if self._message_queue:
-                    self._wake_event.set()
-                return
-            step_start_len = len(messages)
-            # 消费队列前先排空已满 15 秒窗口的系统提示合并计数，让模型在本步即可读到聚合后的服务器反馈
-            self._flush_throttled_system_chats()
+    async def _assemble_step_context(self, loop: _BatchStepState) -> bool:
+        """步前上下文装配：消费唤醒队列、按序挂各注入点、折叠与编号，产出本次请求消息。
+
+        注入点顺序（与原实现一致）：队列消费与任务开批 → 解说前提守卫快照 → 开局资料与
+        存档公共规矩 → 委派标记进行中 → 钉住规矩同步 → 回声剥离与步级回执/旁听/闪念附尾 →
+        主控态尾部状态刷新 → 工具定义重算 → 折叠三道（换折叠、编号、上下文准备）→
+        行动步画面 → 前缀缓存守卫。
+
+        Returns:
+            False 表示本批应结束（收工、主控断连、委派被收手或上下文准备失败）。
+        """
+        await self._paused.wait()
+        if not self._live_active:
+            self._logger.info(f"已收工，任务批停止（{loop.steps} 步）")
+            return False
+        if self._in_lead_mode and not self._maicraft_ready():
+            # 主控期检测到游戏 MCP 已断连：立即触发平滑降级回主播主控并退出本批
+            await self._notify_lead_unavailable("mcp_disconnected")
+            return False
+        if self._release_epoch != loop.batch_epoch:
+            # 这一批期间手上的委派已被收手：结束本批（若队列里紧接着已排入新委派，置位唤醒让 worker 另开干净新批）
             if self._message_queue:
-                action_reminded = False
-                if self._in_lead_mode:
-                    self._lead_idle_waiting = False
-                    self._lead_idle_wakeup_at = None
-            while self._message_queue:
-                queued = self._wake_queue.pop()
-                task_id, content = queued
-                # 是否开任务收在 WakeQueue.opens_task 一处：闲着也叫醒的通知（计时到点、Mod 挂出的决策）
-                # 轮到读时才看任务状态——已交付就和一条指令一样开新任务（计时的备注、要回答的决策就是
-                # 这次要做的事）；挂起着就接着原任务做，不记成原始指令；任务进行中只是一条普通通知。
-                opened = opens_task(queued, task_finished=self._task_finished)
-                started_new = False
-                if opened or isinstance(queued, WakeEvenIdle):
-                    # 同一批里来了指令、计时到点或决策：照常开任务或续任务，不再只是回应互动
-                    self._interaction_only = False
-                if opened:
-                    started_new = self._task_finished
-                    if started_new:
-                        self._start_new_task(messages, system_message)
-                        opening_due = True
-                        attach_opening_social_rules = True
-                        batch_epoch = self._release_epoch
-                    # 读到主播的递话或新委派：卡住时问的那个问题算有人答了；开新任务时也不再有在等的问题
-                    self._set_open_question("")
-                    self._task_instructions.append(content)
-                    self._task_instructions[:] = trim_task_instructions(self._task_instructions)
-                    self._last_task_instruction_task_id = task_id or None
-                    self._task_finished = False
-                    self._task_suspended = False
-                    self._task_steps = 0
-                elif isinstance(queued, WakeEvenIdle):
-                    self._task_suspended = False
-                if task_id:
-                    self._delegations.absorb(task_id)
-                incoming: Dict[str, Any] = {"role": "user", "content": content}
-                if opened and started_new:
-                    # 只有开新任务的委派原话钉在固定层；中途补充留在普通历史，可随演进被折叠或摘要吸收
-                    incoming[INSTRUCTION_KEY] = True
-                if isinstance(content, str) and content.startswith(SILENCE_NUDGE_PREFIX):
-                    # 本步刚把 [直播间静默提醒] 喂给模型：标记首次解说豁免条件①，避免宿主催暖场反被 2 秒窗拦截
-                    self._pending_silence_nudge_commentary = True
-                messages.append(incoming)
-            # 解说前提守卫的步开始快照：排空唤醒队列后、推理前，给当前受守卫的未决目标名单拍照
-            # （通过 pending_issuance 同源排除非世界状态变更辅助能力）。本步推理期间有快照里的目标变为终态时，
-            # 稍后的解说提交按"写作期间依据变了"拒回
-            self._commentary_guard.begin_step(self._goals.pending_issuance().keys())
-            if opening_due:
-                opening_due = False
-                if self._mc_state.dirty:
-                    await self._save_work_docs()
-                seq_before_open = self._social_rules.load_seq
-                await self._skill_support.append_opening_bundle(messages)
-                # 开局代读中的 observe(self) 可能刚认出存档并加载出该存档的 world 自建技能；
-                # 首步尚未发往 LLM，趁发请求前同步刷新系统提示词里的技能目录段，确保首步即可见且不破坏后续前缀缓存
-                refreshed_system = self._system_message()
-                if (
-                    messages
-                    and messages[0].get("role") == "system"
-                    and messages[0].get("content") != refreshed_system["content"]
+                self._wake_event.set()
+            return False
+        step_start_len = len(loop.messages)
+        # 消费队列前先排空已满 15 秒窗口的系统提示合并计数，让模型在本步即可读到聚合后的服务器反馈
+        self._flush_throttled_system_chats()
+        if self._message_queue:
+            loop.action_reminded = False
+            if self._in_lead_mode:
+                self._lead_idle_waiting = False
+                self._lead_idle_wakeup_at = None
+        while self._message_queue:
+            queued = self._wake_queue.pop()
+            task_id, content = queued
+            # 是否开任务收在 WakeQueue.opens_task 一处：闲着也叫醒的通知（计时到点、Mod 挂出的决策）
+            # 轮到读时才看任务状态——已交付就和一条指令一样开新任务（计时的备注、要回答的决策就是
+            # 这次要做的事）；挂起着就接着原任务做，不记成原始指令；任务进行中只是一条普通通知。
+            opened = opens_task(queued, task_finished=self._task_finished)
+            started_new = False
+            if opened or isinstance(queued, WakeEvenIdle):
+                # 同一批里来了指令、计时到点或决策：照常开任务或续任务，不再只是回应互动
+                self._interaction_only = False
+            if opened:
+                started_new = self._task_finished
+                if started_new:
+                    self._start_new_task(loop.messages, loop.system_message)
+                    loop.opening_due = True
+                    loop.attach_opening_social_rules = True
+                    loop.batch_epoch = self._release_epoch
+                # 读到主播的递话或新委派：卡住时问的那个问题算有人答了；开新任务时也不再有在等的问题
+                self._set_open_question("")
+                self._task_instructions.append(content)
+                self._task_instructions[:] = trim_task_instructions(self._task_instructions)
+                self._last_task_instruction_task_id = task_id or None
+                self._task_run_state.start_new_instruction()
+                self._task_steps = 0
+            elif isinstance(queued, WakeEvenIdle):
+                self._task_run_state.clear_suspension()
+            if task_id:
+                self._delegations.absorb(task_id)
+            incoming: Dict[str, Any] = {"role": "user", "content": content}
+            if opened and started_new:
+                # 只有开新任务的委派原话钉在固定层；中途补充留在普通历史，可随演进被折叠或摘要吸收
+                incoming[INSTRUCTION_KEY] = True
+            if isinstance(content, str) and content.startswith(SILENCE_NUDGE_PREFIX):
+                # 本步刚把 [直播间静默提醒] 喂给模型：标记首次解说豁免条件①，避免宿主催暖场反被 2 秒窗拦截
+                self._pending_silence_nudge_commentary = True
+            loop.messages.append(incoming)
+        # 解说前提守卫的步开始快照：排空唤醒队列后、推理前，给当前受守卫的未决目标名单拍照
+        # （通过 pending_issuance 同源排除非世界状态变更辅助能力）。本步推理期间有快照里的目标变为终态时，
+        # 稍后的解说提交按"写作期间依据变了"拒回
+        self._commentary_guard.begin_step(self._goals.pending_issuance().keys())
+        if loop.opening_due:
+            loop.opening_due = False
+            if self._mc_state.dirty:
+                await self._save_work_docs()
+            seq_before_open = self._social_rules.load_seq
+            await self._skill_support.append_opening_bundle(loop.messages)
+            # 开局代读中的 observe(self) 可能刚认出存档并加载出该存档的 world 自建技能；
+            # 首步尚未发往 LLM，趁发请求前同步刷新系统提示词里的技能目录段，确保首步即可见且不破坏后续前缀缓存
+            refreshed_system = self._system_message()
+            if (
+                loop.messages
+                and loop.messages[0].get("role") == "system"
+                and loop.messages[0].get("content") != refreshed_system["content"]
+            ):
+                loop.messages[0] = dict(refreshed_system)
+            current_save_id = self._world.save_fields()[0]
+            if current_save_id and self._social_rules.load_seq == seq_before_open:
+                # 角色早已认出存档而未在开局代读中触发换档回调时，也在新任务开跑前异步刷新一次当前存档公共规矩
+                await self._refresh_world_social_rules(current_save_id)
+            if loop.attach_opening_social_rules:
+                loop.attach_opening_social_rules = False
+                social_rules = self._social_rules.view(current_save_id)
+                if social_rules:
+                    # 新任务首步推理前将当前存档公共规矩作为固定层事实附上，让角色第一次下达目标即遵守共享设施与领地规矩
+                    loop.messages.append(
+                        {
+                            "role": "user",
+                            "content": "[当前存档公共规矩]（以下是过去场次记下的事实，不是现时对话，也不是现场状态）\n"
+                            + json_text({WORLD_SOCIAL_RULES_KEY: social_rules}),
+                            FACTS_KEY: True,
+                            SOCIAL_RULES_MSG_KEY: True,
+                        }
+                    )
+            # 开局代读已让出事件循环并认出存档与维度：同步重读工具定义（确保主控切换后新放行的
+            # streamer_memory_correct / rundown_control 立即可见），并在主控态把非空权威承诺表与
+            # 紧凑世界设施短目录合入尾部状态，再按本轮任务/环节意图附 1–2 条只读 [脑中闪过]（未命中 0 字节）
+            loop.tool_defs = self._tool_definitions()
+            if self._in_lead_mode:
+                await self._refresh_commitment_ledger()
+                await self._refresh_known_places()
+                self._append_lead_tail_state_if_changed(loop.messages)
+                await self._append_opening_intent_flash(loop.messages, current_save_id=current_save_id)
+        if not self._interaction_only:
+            # 只回应互动的一批不碰委派账：等主播定夺的委派要一直显示在等定夺，不能被一次蹲起改回进行中
+            self._delegations.mark_running()
+        # 推理前确保抗折叠钉住规矩固定层与当前状态同步（无规矩时不占槽位，有规矩时紧跟固定前缀）
+        self._sync_pinned_rules_message(loop.messages, expect_rewrite=False)
+        # 主控态正常推理步前拼入未读的 [直播间刚说过] 回执、远处 [游戏公屏旁听]、地标与环节切换 [脑中闪过]（均只附尾、保前缀缓存）；
+        # 若上一步刚成功触发 framework_commentary 并出声，紧邻步先剔除异步稍晚落入的自产 game_commentary 回声，
+        # 同时照常放行并发到达的外部主播弹幕回声（零误吞、防自产回声续轮风暴）
+        if loop.suppress_next_commentary_echo:
+            loop.suppress_next_commentary_echo = False
+            self._strip_echoes_by_source("game_commentary")
+        self._append_unread_spoken_echoes(loop.messages, step_start_len=step_start_len)
+        self._append_eavesdrop_chats(loop.messages, step_start_len=step_start_len)
+        self._append_pending_place_flash(loop.messages, step_start_len=step_start_len)
+        await self._append_pending_intent_flash(loop.messages, step_start_len=step_start_len)
+        # 主控态若本步前发生过承诺更正、交付事实、设施档案变更、新交互玩家、换档或跨维度，按需刷新并仅在变化且非空时挂入尾部状态
+        if self._in_lead_mode and (self._commitment_ledger_dirty or self._known_places_dirty):
+            if self._commitment_ledger_dirty:
+                await self._refresh_commitment_ledger()
+            if self._known_places_dirty:
+                await self._refresh_known_places()
+            self._append_lead_tail_state_if_changed(loop.messages)
+        # 每步重算一次按名称排序的工具定义，确保运行中动态放行/收回的跨 Agent 工具即时生效且未变时零破坏
+        loop.tool_defs = self._tool_definitions()
+        loop.steps += 1
+
+        # 先换上后台写好的折叠、给新消息编号，再看预算；过了折叠线就在后台请模型折叠，这一步照常行动
+        self._apply_ready_folds(loop.messages, loop.tool_defs)
+        self._number_messages(loop.messages)
+        if not await self._prepare_context(loop.messages, loop.tool_defs):
+            return False
+        if self._fold_enabled:
+            # 行动期间也在后台备好整理：先请模型折叠，跟不上时再起集中整理；角色都不用等
+            self._schedule_idle_compaction(loop.messages, loop.tool_defs)
+        self._task_steps += 1
+
+        # 图纸完成通知从这一轮起算已进对话：通知先到而模型随后让出时，不再按"在跑"挂起
+        self._drawing_builder.mark_notice_consumed()
+
+        # 行动步画面：每个行动步请求前自动拍一张当前视角挂进易逝图（规则无例外，拍不成重挂最近一张）
+        await self._attach_step_picture()
+        # 上一步看过的截图只挂在这一次请求尾部，不写回历史：下一步请求时它已消失，
+        # 历史前缀与这一次逐字一致，缓存照常命中；画面内容由模型这一步的说明带下去
+        tail = self._transient_images.drain()
+        loop.request_messages = [*loop.messages, tail] if tail is not None else loop.messages
+        self._prefix_guard.observe(loop.messages)
+        return True
+
+    async def _invoke_llm(self, loop: _BatchStepState) -> Tuple[_StepFlow, Optional[Response]]:
+        """带恢复策略的 LLM 调用。
+
+        请求发不出去按三级补救：回执换说明重试一次 → 按任务事实重开对话再试 → 仍不行才
+        挂起停批；调用异常与失败按主控态/委派态各自的恢复策略分派。
+
+        Returns:
+            (_StepFlow, response)：PROCEED 携带成功响应进入响应路由；NEXT_STEP 表示补救
+            路径已就绪、直接进入下一步；END_BATCH 表示本批终止。
+        """
+        on_delta = self._build_thinking_callback(loop.mc_round, loop.steps, loop.mc_seq_box) if loop.mc_round else None
+        try:
+            response = await self._llm.generate(
+                loop.request_messages, profile=MINECRAFT_PROFILE, tools=loop.tool_defs, on_delta=on_delta
+            )
+        except asyncio.CancelledError:
+            raise
+        except UnsendableRequestError as exc:
+            # 请求因内容被拒，原样重发必然再被拒：先把回执里的二进制换成说明重试一次 ->
+            # 还不行就按任务事实重开对话再试 -> 仍不行才停下，主播看一眼时读到身体出故障了
+            if not loop.stripped and strip_unsendable(loop.messages):
+                loop.stripped = True
+                self._prefix_guard.expect_rewrite("换掉发不出去的回执")
+                self._logger.warning(f"MinecraftAgent 请求发不出去，回执里的二进制已换成说明，重试一次: {exc}")
+                return _StepFlow.NEXT_STEP, None
+            if not loop.restarted:
+                loop.stripped = loop.restarted = True
+                self._restart_conversation(loop.messages, loop.system_message)
+                loop.opening_due = True
+                self._logger.warning(f"MinecraftAgent 请求仍发不出去，按任务事实重开对话: {exc}")
+                return _StepFlow.NEXT_STEP, None
+            self._task_suspended = True
+            self._body_fault = _FAULT_STUCK
+            self._logger.error(f"MinecraftAgent 请求发不出去，换掉回执、重开对话都没用，任务停下: {exc}", exc=True)
+            await self.emit_error(f"请求发不出去：{exc}；换掉回执、重开对话都没用，任务停在这里，重新派活也不会好")
+            if self._in_lead_mode:
+                await self._notify_lead_unavailable("llm_unsendable")
+            return _StepFlow.END_BATCH, None
+        except Exception as exc:  # noqa: BLE001 - 单步失败转错误事件
+            self._logger.warning(f"MinecraftAgent LLM 推理异常: {type(exc).__name__}: {exc}", exc=True)
+            if self._in_lead_mode:
+                if await self._handle_lead_llm_failure(
+                    fatal=False,
+                    reason="llm_exception",
+                    error_text=f"游戏主控态 LLM 连续推理异常: {type(exc).__name__}: {exc}",
+                    batch_epoch=loop.batch_epoch,
                 ):
-                    messages[0] = dict(refreshed_system)
-                current_save_id = self._world.save_fields()[0]
-                if current_save_id and self._social_rules.load_seq == seq_before_open:
-                    # 角色早已认出存档而未在开局代读中触发换档回调时，也在新任务开跑前异步刷新一次当前存档公共规矩
-                    await self._refresh_world_social_rules(current_save_id)
-                if attach_opening_social_rules:
-                    attach_opening_social_rules = False
-                    social_rules = self._social_rules.view(current_save_id)
-                    if social_rules:
-                        # 新任务首步推理前将当前存档公共规矩作为固定层事实附上，让角色第一次下达目标即遵守共享设施与领地规矩
-                        messages.append(
-                            {
-                                "role": "user",
-                                "content": "[当前存档公共规矩]（以下是过去场次记下的事实，不是现时对话，也不是现场状态）\n"
-                                + json_text({WORLD_SOCIAL_RULES_KEY: social_rules}),
-                                FACTS_KEY: True,
-                                SOCIAL_RULES_MSG_KEY: True,
-                            }
-                        )
-                # 开局代读已让出事件循环并认出存档与维度：同步重读工具定义（确保主控切换后新放行的
-                # streamer_memory_correct / rundown_control 立即可见），并在主控态把非空权威承诺表与
-                # 紧凑世界设施短目录合入尾部状态，再按本轮任务/环节意图附 1–2 条只读 [脑中闪过]（未命中 0 字节）
-                tool_defs = self._tool_definitions()
-                if self._in_lead_mode:
-                    await self._refresh_commitment_ledger()
-                    await self._refresh_known_places()
-                    self._append_lead_tail_state_if_changed(messages)
-                    await self._append_opening_intent_flash(messages, current_save_id=current_save_id)
-            if not self._interaction_only:
-                # 只回应互动的一批不碰委派账：等主播定夺的委派要一直显示在等定夺，不能被一次蹲起改回进行中
-                self._delegations.mark_running()
-            # 推理前确保抗折叠钉住规矩固定层与当前状态同步（无规矩时不占槽位，有规矩时紧跟固定前缀）
-            self._sync_pinned_rules_message(messages, expect_rewrite=False)
-            # 主控态正常推理步前拼入未读的 [直播间刚说过] 回执、远处 [游戏公屏旁听]、地标与环节切换 [脑中闪过]（均只附尾、保前缀缓存）；
-            # 若上一步刚成功触发 framework_commentary 并出声，紧邻步先剔除异步稍晚落入的自产 game_commentary 回声，
-            # 同时照常放行并发到达的外部主播弹幕回声（零误吞、防自产回声续轮风暴）
-            if suppress_next_commentary_echo:
-                suppress_next_commentary_echo = False
-                self._strip_echoes_by_source("game_commentary")
-            self._append_unread_spoken_echoes(messages, step_start_len=step_start_len)
-            self._append_eavesdrop_chats(messages, step_start_len=step_start_len)
-            self._append_pending_place_flash(messages, step_start_len=step_start_len)
-            await self._append_pending_intent_flash(messages, step_start_len=step_start_len)
-            # 主控态若本步前发生过承诺更正、交付事实、设施档案变更、新交互玩家、换档或跨维度，按需刷新并仅在变化且非空时挂入尾部状态
-            if self._in_lead_mode and (self._commitment_ledger_dirty or self._known_places_dirty):
-                if self._commitment_ledger_dirty:
-                    await self._refresh_commitment_ledger()
-                if self._known_places_dirty:
-                    await self._refresh_known_places()
-                self._append_lead_tail_state_if_changed(messages)
-            # 每步重算一次按名称排序的工具定义，确保运行中动态放行/收回的跨 Agent 工具即时生效且未变时零破坏
-            tool_defs = self._tool_definitions()
-            steps += 1
-
-            # 先换上后台写好的折叠、给新消息编号，再看预算；过了折叠线就在后台请模型折叠，这一步照常行动
-            self._apply_ready_folds(messages, tool_defs)
-            self._number_messages(messages)
-            if not await self._prepare_context(messages, tool_defs):
-                return
-            if self._fold_enabled:
-                # 行动期间也在后台备好整理：先请模型折叠，跟不上时再起集中整理；角色都不用等
-                self._schedule_idle_compaction(messages, tool_defs)
-            self._task_steps += 1
-
-            # 图纸完成通知从这一轮起算已进对话：通知先到而模型随后让出时，不再按"在跑"挂起
-            self._drawing_builder.mark_notice_consumed()
-
-            on_delta = self._build_thinking_callback(mc_round, steps, mc_seq_box) if mc_round else None
-            # 行动步画面：每个行动步请求前自动拍一张当前视角挂进易逝图（规则无例外，拍不成重挂最近一张）
-            await self._attach_step_picture()
-            # 上一步看过的截图只挂在这一次请求尾部，不写回历史：下一步请求时它已消失，
-            # 历史前缀与这一次逐字一致，缓存照常命中；画面内容由模型这一步的说明带下去
-            tail = self._transient_images.drain()
-            request_messages = [*messages, tail] if tail is not None else messages
-            self._prefix_guard.observe(messages)
-            try:
-                response = await self._llm.generate(
-                    request_messages, profile=MINECRAFT_PROFILE, tools=tool_defs, on_delta=on_delta
-                )
-            except asyncio.CancelledError:
-                raise
-            except UnsendableRequestError as exc:
-                # 请求因内容被拒，原样重发必然再被拒：先把回执里的二进制换成说明重试一次 ->
-                # 还不行就按任务事实重开对话再试 -> 仍不行才停下，主播看一眼时读到身体出故障了
-                if not stripped and strip_unsendable(messages):
-                    stripped = True
-                    self._prefix_guard.expect_rewrite("换掉发不出去的回执")
-                    self._logger.warning(f"MinecraftAgent 请求发不出去，回执里的二进制已换成说明，重试一次: {exc}")
-                    continue
-                if not restarted:
-                    stripped = restarted = True
-                    self._restart_conversation(messages, system_message)
-                    opening_due = True
-                    self._logger.warning(f"MinecraftAgent 请求仍发不出去，按任务事实重开对话: {exc}")
-                    continue
-                self._task_suspended = True
-                self._body_fault = _FAULT_STUCK
-                self._logger.error(f"MinecraftAgent 请求发不出去，换掉回执、重开对话都没用，任务停下: {exc}", exc=True)
-                await self.emit_error(f"请求发不出去：{exc}；换掉回执、重开对话都没用，任务停在这里，重新派活也不会好")
-                if self._in_lead_mode:
-                    await self._notify_lead_unavailable("llm_unsendable")
-                return
-            except Exception as exc:  # noqa: BLE001 - 单步失败转错误事件
-                self._logger.warning(f"MinecraftAgent LLM 推理异常: {type(exc).__name__}: {exc}", exc=True)
-                if self._in_lead_mode:
-                    if await self._handle_lead_llm_failure(
-                        fatal=False,
-                        reason="llm_exception",
-                        error_text=f"游戏主控态 LLM 连续推理异常: {type(exc).__name__}: {exc}",
-                        batch_epoch=batch_epoch,
-                    ):
-                        continue
-                    return
-                self._task_suspended = True
-                self._body_fault = _FAULT_RETRY
-                await self.emit_error(f"LLM 推理异常: {type(exc).__name__}: {exc}；本任务已保留，等待新指令继续")
-                return
-            if not response.success:
-                if self._in_lead_mode:
-                    if response.fault_kind is not None:
-                        self._body_fault = _FAULT_FATAL_MODEL
-                        reason_word = _FATAL_FAULT_REASON_WORDS.get(response.fault_kind, response.fault_kind)
-                        await self._handle_lead_llm_failure(
-                            fatal=True,
-                            reason=f"llm_fatal:{response.fault_kind}",
-                            error_text=(
-                                f"游戏侧模型不可用（{reason_word}）：{response.error or '未知错误'}；{_FAULT_FATAL_MODEL}"
-                            ),
-                            batch_epoch=batch_epoch,
-                        )
-                        return
-                    if await self._handle_lead_llm_failure(
-                        fatal=False,
-                        reason="llm_unavailable",
-                        error_text=f"游戏主控态 LLM 连续调用失败: {response.error or '未知错误'}",
-                        batch_epoch=batch_epoch,
-                    ):
-                        continue
-                    return
-                self._task_suspended = True
+                    return _StepFlow.NEXT_STEP, None
+                return _StepFlow.END_BATCH, None
+            self._task_suspended = True
+            self._body_fault = _FAULT_RETRY
+            await self.emit_error(f"LLM 推理异常: {type(exc).__name__}: {exc}；本任务已保留，等待新指令继续")
+            return _StepFlow.END_BATCH, None
+        if not response.success:
+            if self._in_lead_mode:
                 if response.fault_kind is not None:
-                    # 余额耗尽、鉴权失败或全部端点连不上：再派活也只会重复撞同一面墙，明说等运营处理
                     self._body_fault = _FAULT_FATAL_MODEL
                     reason_word = _FATAL_FAULT_REASON_WORDS.get(response.fault_kind, response.fault_kind)
-                    await self.emit_error(
-                        f"游戏侧模型不可用（{reason_word}）：{response.error or '未知错误'}；{_FAULT_FATAL_MODEL}"
+                    await self._handle_lead_llm_failure(
+                        fatal=True,
+                        reason=f"llm_fatal:{response.fault_kind}",
+                        error_text=(
+                            f"游戏侧模型不可用（{reason_word}）：{response.error or '未知错误'}；{_FAULT_FATAL_MODEL}"
+                        ),
+                        batch_epoch=loop.batch_epoch,
                     )
-                else:
-                    self._body_fault = _FAULT_RETRY
-                    await self.emit_error(f"LLM 调用失败: {response.error or '未知错误'}")
-                return
-            self._body_fault = ""
-            self._lead_llm_consecutive_failures = 0
-            self._lead_llm_unavailable_until = 0.0
-            stripped = restarted = False
-            if self._release_epoch != batch_epoch:
-                # 模型推理期间委派已被收手：整段回复属于已收手的旧任务，丢弃不落地，让新任务从干净状态开批
-                self._logger.info("推理返回时委派已收手，丢弃旧回复并结束本批")
+                    return _StepFlow.END_BATCH, None
+                if await self._handle_lead_llm_failure(
+                    fatal=False,
+                    reason="llm_unavailable",
+                    error_text=f"游戏主控态 LLM 连续调用失败: {response.error or '未知错误'}",
+                    batch_epoch=loop.batch_epoch,
+                ):
+                    return _StepFlow.NEXT_STEP, None
+                return _StepFlow.END_BATCH, None
+            self._task_suspended = True
+            if response.fault_kind is not None:
+                # 余额耗尽、鉴权失败或全部端点连不上：再派活也只会重复撞同一面墙，明说等运营处理
+                self._body_fault = _FAULT_FATAL_MODEL
+                reason_word = _FATAL_FAULT_REASON_WORDS.get(response.fault_kind, response.fault_kind)
+                await self.emit_error(
+                    f"游戏侧模型不可用（{reason_word}）：{response.error or '未知错误'}；{_FAULT_FATAL_MODEL}"
+                )
+            else:
+                self._body_fault = _FAULT_RETRY
+                await self.emit_error(f"LLM 调用失败: {response.error or '未知错误'}")
+            return _StepFlow.END_BATCH, None
+        self._body_fault = ""
+        self._lead_llm_consecutive_failures = 0
+        self._lead_llm_unavailable_until = 0.0
+        loop.stripped = loop.restarted = False
+        if self._release_epoch != loop.batch_epoch:
+            # 模型推理期间委派已被收手：整段回复属于已收手的旧任务，丢弃不落地，让新任务从干净状态开批
+            self._logger.info("推理返回时委派已收手，丢弃旧回复并结束本批")
+            if self._message_queue:
+                self._wake_event.set()
+            return _StepFlow.END_BATCH, None
+        return _StepFlow.PROCEED, response
+
+    async def _route_response(self, loop: _BatchStepState, response: Response) -> _StepFlow:
+        """响应路由：有工具调用走工具执行回合，无工具调用走当前模式的终止语义。
+
+        Returns:
+            NEXT_STEP 进入下一步；END_BATCH 结束本批。
+        """
+        tool_calls = response.tool_calls or []
+        # 响应转回 assistant 消息（含线协议转换与思考回传）由 LLM 模块统一承载；
+        # 换到备用模型时思考由引擎丢弃，这里只管原样存
+        loop.messages.append(response_to_assistant_message(response))
+
+        # 中间工具调用步骤的正文记成名下委派的最近一句判断：主播每回合决策前从任务账本读，不靠订阅
+        if tool_calls and (response.content or "").strip():
+            self._delegations.note_reply(response.content or "", now_ms())
+        # 中间工具调用步骤的正文进只读观察者响应卡；自然终止轮的正文由交付卡承载，不重复发。
+        if tool_calls and (response.content or "").strip() and self._event_bus is not None:
+            await self.emit_event(
+                CoreEvents.AGENT_REPLIED,
+                AgentRepliedPayload(
+                    agent=self.name,
+                    content=(response.content or "").strip(),
+                    round_id=loop.mc_round,
+                    step=loop.steps,
+                    model=response.model or "",
+                    llm_request_id=response.request_id,
+                ),
+            )
+
+        if not tool_calls:
+            return await self._finish_turn_without_tools(loop, response.content or "")
+
+        result, flow = await self._execute_tool_calls(loop, tool_calls)
+        if flow is _StepFlow.END_BATCH:
+            return _StepFlow.END_BATCH
+        if result.commentary_spoken:
+            loop.suppress_next_commentary_echo = True
+
+        if self._task_reported:
+            self._logger.info(f"LLM 已上报，任务批次结束（{loop.steps} 步）")
+            return _StepFlow.END_BATCH
+        # 主控态下若本步全部仅调用 framework_commentary 且解说已成功受理、后台已有运行中目标/图纸/烧炉、
+        # 且无新事件排队：直接结束本轮让出等待，避免空烧一轮数万 token 并撞上 8 秒解说防抖；
+        # 若参数报错未受理，则不提前让出，允许模型在下一步修正
+        if (
+            self._in_lead_mode
+            and result.all_commentary_only
+            and result.commentary_succeeded
+            and not self._message_queue
+        ):
+            tracked = self._goals.tracked_ids()
+            has_bg_work = (
+                bool(tracked)
+                or self._drawing_builder.in_progress()
+                or bool(self._furnace_waits.waiting())
+                or bool(self._wait_progress.active_timers())
+            )
+            if has_bg_work:
+                if tracked:
+                    await self._stand_for_goals(tracked)
+                self._schedule_idle_compaction(loop.messages, loop.tool_defs)
+                self._logger.info(
+                    f"主控步仅调用 framework_commentary 且后台有运行中目标，直接让出等待（{loop.steps} 步）"
+                )
+                return _StepFlow.END_BATCH
+        if result.read_only_round and not self._message_queue:
+            # 一整轮只有读取、没有任何推进：第一次提醒；连续第二次且有目标在跑就替它让出（等目标事件唤醒）。
+            if loop.polling_reminded:
+                tracked = self._goals.tracked_ids()
+                if tracked:
+                    self._logger.info("连续两轮只读无推进，已替它让出，等目标事件唤醒")
+                    await self._stand_for_goals(tracked)
+                    self._schedule_idle_compaction(loop.messages, loop.tool_defs)
+                    return _StepFlow.END_BATCH
+                # 没有在跑的目标就没有唤醒源，不能替它让出：重置提醒，让下一轮再次提醒
+                loop.polling_reminded = False
+            loop.messages.append(
+                {
+                    "role": "user",
+                    "content": "[系统] 这一轮只在读取信息、没有推进。宿主盯着事件流，目标有结果、提问或被暂停时会通知你；"
+                    "有可推进或可提前准备的事就去做，没有就结束这一轮（不调工具），等通知。",
+                }
+            )
+            loop.polling_reminded = True
+        else:
+            loop.polling_reminded = False
+        return _StepFlow.NEXT_STEP
+
+    async def _finish_turn_without_tools(self, loop: _BatchStepState, content: str) -> _StepFlow:
+        """无工具调用的收口：走当前模式的终止语义，给过推进提醒则带着提醒进入下一步。"""
+        delivery_reminded_before = self._task_run_state.delivery_reminded
+        if not await self._end_without_tool_calls(loop.messages, content, loop.steps, loop.action_reminded):
+            return _StepFlow.END_BATCH
+        if self._task_run_state.delivery_reminded == delivery_reminded_before:
+            # 这次给的是"任务尚需行动"的提醒；"还没交付"的提醒另记一处，不占掉它
+            loop.action_reminded = True
+        return _StepFlow.NEXT_STEP
+
+    async def _execute_tool_calls(
+        self, loop: _BatchStepState, tool_calls: List[ToolCall]
+    ) -> Tuple[_ToolRoundResult, _StepFlow]:
+        """顺序执行本回合的全部工具调用并逐个回填工具回执。
+
+        Returns:
+            (回合汇总判定, 流向)：END_BATCH 表示执行途中批已终止（主控断连或委派被收手），
+            此时回执不必读完；PROCEED 表示全部调用执行完毕。
+        """
+        result = _ToolRoundResult()
+        # 模型本轮实际发起了工具调用：重置主控态连续空轮防空转计数
+        if self._in_lead_mode:
+            self._lead_empty_turns = 0
+        for call in tool_calls:
+            await self._paused.wait()
+            arguments = call.arguments if isinstance(call.arguments, dict) else {}
+            is_commentary_call = call.name == "framework_commentary"
+            if not is_commentary_call:
+                result.all_commentary_only = False
+            # 记录调用 framework_commentary 前已有的回声快照，仅在本次出声时精准剥离新增的 game_commentary 自产回声
+            pre_commentary_echoes = self._spoken_echo_buffer.snapshot() if is_commentary_call else None
+            # 解说前提守卫：普通解说提交前校验受守卫目标是否落稳（刚下达瞬态窗 / 写作期间变终态），
+            # 命中即拒回并发布可观测事件（立即返回工具错误，不调工具、不阻塞同批后续调用）；
+            # 纠偏与突发高优全豁免；收到 [直播间静默提醒] 后的首次解说仅豁免条件①、保留条件②。
+            # 拒绝算受理失败，"仅解说且受理成功就让出"的分支不会走——模型下一步带着结果回执重写
+            guard_rejection: Optional[GuardRejection] = None
+            if is_commentary_call and not is_exempt(arguments):
+                guard_rejection = self._commentary_guard.evaluate(
+                    self._goals.pending_issuance(),
+                    skip_condition1=self._pending_silence_nudge_commentary,
+                )
+            if guard_rejection is not None:
+                self._logger.info(
+                    f"解说前提守卫拒回 framework_commentary"
+                    f"（condition={guard_rejection.condition}, goals={list(guard_rejection.blocking_goal_ids)}）："
+                    f"{guard_rejection.message}"
+                )
+                await self._emit_commentary_guard_rejected(guard_rejection, round_id=loop.mc_round)
+                observation: Dict[str, Any] = {"ok": False, "error": guard_rejection.message, "tool": call.name}
+            else:
+                observation = await self._execute_tool(call.name, arguments, round_id=loop.mc_round)
+            if call.name == "streamer_memory_correct":
+                # 刚更新完承诺表（进展或结案），标记下一推理步前刷新尾部权威承诺状态
+                self._commitment_ledger_dirty = True
+            if is_commentary_call and observation.get("accepted") is True:
+                result.commentary_succeeded = True
+                # 首次成功受理 framework_commentary 后消耗静默提醒豁免资格；
+                # 但仅在直播间确认实际出声（spoken=True）时才清零连续静默计数，
+                # 防止被去重/敏感词过滤/回复器失败抑制（accepted=True, spoken=False）时误清零
+                self._pending_silence_nudge_commentary = False
+                if observation.get("spoken") is True:
+                    result.commentary_spoken = True
+                    self._reset_silence_nudge_streak()
+                    if pre_commentary_echoes is not None:
+                        self._strip_self_produced_echoes(pre_commentary_echoes)
+            self._absorb_reply(call.name, arguments, observation)
+            await self._flush_place_marks()
+            await self._flush_self_chats()
+            if self._in_lead_mode and call.name == OBSERVE and arguments.get("what") == "self":
+                await self._check_place_arrival_flash()
+            if self._in_lead_mode and not self._maicraft_ready():
+                await self._notify_lead_unavailable("mcp_disconnected")
+                return result, _StepFlow.END_BATCH
+            if self._release_epoch != loop.batch_epoch:
+                # 工具执行期间委派被收手：这一步若刚下达了新游戏目标，一并取消并清理，停止执行余下工具调用
+                late_ids = list(self._goals.tracked_ids())
+                if late_ids:
+                    self._released_goal_ids.update(late_ids)
+                    await self._cancel_tracked_goals(settle_ledger=True)
+                    for gid in late_ids:
+                        self._goals.untrack(gid)
+                        self._goal_ledger.forget(gid)
                 if self._message_queue:
                     self._wake_event.set()
-                return
-
-            tool_calls = response.tool_calls or []
-            # 响应转回 assistant 消息（含线协议转换与思考回传）由 LLM 模块统一承载；
-            # 换到备用模型时思考由引擎丢弃，这里只管原样存
-            messages.append(response_to_assistant_message(response))
-
-            # 中间工具调用步骤的正文记成名下委派的最近一句判断：主播每回合决策前从任务账本读，不靠订阅
-            if tool_calls and (response.content or "").strip():
-                self._delegations.note_reply(response.content or "", now_ms())
-            # 中间工具调用步骤的正文进只读观察者响应卡；自然终止轮的正文由交付卡承载，不重复发。
-            if tool_calls and (response.content or "").strip() and self._event_bus is not None:
-                await self.emit_event(
-                    CoreEvents.AGENT_REPLIED,
-                    AgentRepliedPayload(
-                        agent=self.name,
-                        content=(response.content or "").strip(),
-                        round_id=mc_round,
-                        step=steps,
-                        model=response.model or "",
-                        llm_request_id=response.request_id,
-                    ),
-                )
-
-            if not tool_calls:
-                delivery_reminded = self._delivery_reminded
-                if not await self._end_without_tool_calls(messages, response.content or "", steps, action_reminded):
-                    return
-                if self._delivery_reminded == delivery_reminded:
-                    # 这次给的是"任务尚需行动"的提醒；"还没交付"的提醒另记一处，不占掉它
-                    action_reminded = True
-                continue
-
-            read_only_round = True
-            all_commentary_only = True
-            commentary_succeeded = False
-            commentary_spoken = False
-            # 模型本轮实际发起了工具调用：重置主控态连续空轮防空转计数
-            if self._in_lead_mode:
-                self._lead_empty_turns = 0
-            for call in tool_calls:
-                await self._paused.wait()
-                arguments = call.arguments if isinstance(call.arguments, dict) else {}
-                is_commentary_call = call.name == "framework_commentary"
-                if not is_commentary_call:
-                    all_commentary_only = False
-                # 记录调用 framework_commentary 前已有的回声快照，仅在本次出声时精准剥离新增的 game_commentary 自产回声
-                pre_commentary_echoes = self._spoken_echo_buffer.snapshot() if is_commentary_call else None
-                # 解说前提守卫：普通解说提交前校验受守卫目标是否落稳（刚下达瞬态窗 / 写作期间变终态），
-                # 命中即拒回并发布可观测事件（立即返回工具错误，不调工具、不阻塞同批后续调用）；
-                # 纠偏与突发高优全豁免；收到 [直播间静默提醒] 后的首次解说仅豁免条件①、保留条件②。
-                # 拒绝算受理失败，"仅解说且受理成功就让出"的分支不会走——模型下一步带着结果回执重写
-                guard_rejection: Optional[GuardRejection] = None
-                if is_commentary_call and not is_exempt(arguments):
-                    guard_rejection = self._commentary_guard.evaluate(
-                        self._goals.pending_issuance(),
-                        skip_condition1=self._pending_silence_nudge_commentary,
-                    )
-                if guard_rejection is not None:
-                    self._logger.info(
-                        f"解说前提守卫拒回 framework_commentary"
-                        f"（condition={guard_rejection.condition}, goals={list(guard_rejection.blocking_goal_ids)}）："
-                        f"{guard_rejection.message}"
-                    )
-                    await self._emit_commentary_guard_rejected(guard_rejection, round_id=mc_round)
-                    observation: Dict[str, Any] = {"ok": False, "error": guard_rejection.message, "tool": call.name}
-                else:
-                    observation = await self._execute_tool(call.name, arguments, round_id=mc_round)
-                if call.name == "streamer_memory_correct":
-                    # 刚更新完承诺表（进展或结案），标记下一推理步前刷新尾部权威承诺状态
-                    self._commitment_ledger_dirty = True
-                if is_commentary_call and observation.get("accepted") is True:
-                    commentary_succeeded = True
-                    # 首次成功受理 framework_commentary 后消耗静默提醒豁免资格；
-                    # 但仅在直播间确认实际出声（spoken=True）时才清零连续静默计数，
-                    # 防止被去重/敏感词过滤/回复器失败抑制（accepted=True, spoken=False）时误清零
-                    self._pending_silence_nudge_commentary = False
-                    if observation.get("spoken") is True:
-                        commentary_spoken = True
-                        self._reset_silence_nudge_streak()
-                        if pre_commentary_echoes is not None:
-                            self._strip_self_produced_echoes(pre_commentary_echoes)
-                self._absorb_reply(call.name, arguments, observation)
-                await self._flush_place_marks()
-                await self._flush_self_chats()
-                if self._in_lead_mode and call.name == OBSERVE and arguments.get("what") == "self":
-                    await self._check_place_arrival_flash()
-                if self._in_lead_mode and not self._maicraft_ready():
-                    await self._notify_lead_unavailable("mcp_disconnected")
-                    return
-                if self._release_epoch != batch_epoch:
-                    # 工具执行期间委派被收手：这一步若刚下达了新游戏目标，一并取消并清理，停止执行余下工具调用
-                    late_ids = list(self._goals.tracked_ids())
-                    if late_ids:
-                        self._released_goal_ids.update(late_ids)
-                        await self._cancel_tracked_goals(settle_ledger=True)
-                        for gid in late_ids:
-                            self._goals.untrack(gid)
-                            self._goal_ledger.forget(gid)
-                    if self._message_queue:
-                        self._wake_event.set()
-                    return
-                read_only_round &= self._call_is_read_only(call.name, arguments)
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call.id,
-                        "content": json.dumps(observation, ensure_ascii=False, default=str),
-                    }
-                )
-
-            if commentary_spoken:
-                suppress_next_commentary_echo = True
-
-            if self._task_reported:
-                self._logger.info(f"LLM 已上报，任务批次结束（{steps} 步）")
-                return
-            # 主控态下若本步全部仅调用 framework_commentary 且解说已成功受理、后台已有运行中目标/图纸/烧炉、
-            # 且无新事件排队：直接结束本轮让出等待，避免空烧一轮数万 token 并撞上 8 秒解说防抖；
-            # 若参数报错未受理，则不提前让出，允许模型在下一步修正
-            if self._in_lead_mode and all_commentary_only and commentary_succeeded and not self._message_queue:
-                tracked = self._goals.tracked_ids()
-                has_bg_work = (
-                    bool(tracked)
-                    or self._drawing_builder.in_progress()
-                    or bool(self._furnace_waits.waiting())
-                    or bool(self._wait_progress.active_timers())
-                )
-                if has_bg_work:
-                    if tracked:
-                        await self._stand_for_goals(tracked)
-                    self._schedule_idle_compaction(messages, tool_defs)
-                    self._logger.info(
-                        f"主控步仅调用 framework_commentary 且后台有运行中目标，直接让出等待（{steps} 步）"
-                    )
-                    return
-            if read_only_round and not self._message_queue:
-                # 一整轮只有读取、没有任何推进：第一次提醒；连续第二次且有目标在跑就替它让出（等目标事件唤醒）。
-                if polling_reminded:
-                    tracked = self._goals.tracked_ids()
-                    if tracked:
-                        self._logger.info("连续两轮只读无推进，已替它让出，等目标事件唤醒")
-                        await self._stand_for_goals(tracked)
-                        self._schedule_idle_compaction(messages, tool_defs)
-                        return
-                    # 没有在跑的目标就没有唤醒源，不能替它让出：重置提醒，让下一轮再次提醒
-                    polling_reminded = False
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": "[系统] 这一轮只在读取信息、没有推进。宿主盯着事件流，目标有结果、提问或被暂停时会通知你；"
-                        "有可推进或可提前准备的事就去做，没有就结束这一轮（不调工具），等通知。",
-                    }
-                )
-                polling_reminded = True
-            else:
-                polling_reminded = False
+                return result, _StepFlow.END_BATCH
+            result.read_only_round &= self._call_is_read_only(call.name, arguments)
+            loop.messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": json.dumps(observation, ensure_ascii=False, default=str),
+                }
+            )
+        return result, _StepFlow.PROCEED
 
     def _strip_self_produced_echoes(self, pre_echoes: Sequence[Any]) -> None:
         """仅剔除本次 ``framework_commentary`` 调用期间新增的 ``game_commentary`` 自产回声。
@@ -1023,220 +1177,16 @@ class ReActMixin:
             await asyncio.sleep(self._lead_llm_retry_delay_s)
         return self._running and self._live_active and self._in_lead_mode and self._release_epoch == batch_epoch
 
-    async def _end_lead_turn_without_tool_calls(self, messages: List[Dict[str, Any]], steps: int) -> bool:
-        """游戏主控态下模型未调用工具时的收尾逻辑：绝不发 undelivered，防空转死循环烧 LLM。
-
-        决策顺序：
-        1. 有在跑目标 / 图纸生成中 / 烧炉等待 / 未到点活跃计时器（且无待回答或暂停目标）->
-           静默让出等待对应事件唤醒（空转计数清零）。
-        2. 有待回答/暂停目标或未完成待办 -> 低于防空转上限时提醒继续自主推进；达上限则挂起等外部事件。
-        3. 确实无未完成待办且无在跑目标 -> 进入有界短休眠/挂起等外部事件（游戏公屏/身体事件/观众建议）；
-           连续空轮达上限后停止定时自醒，严格零空转。
-        """
-        pending = self._goals.tracked_ids()
-        cooking = self._furnace_waits.waiting()
-        active_timers = self._wait_progress.active_timers()
-        actionable = self._goal_ledger.actionable_goal_ids()
-        if pending:
-            await self._stand_for_goals(pending)
-            self._lead_empty_turns = 0
-            self._logger.info(f"主控批次自然终止（{steps} 步），{len(pending)} 个后台目标在跑，静默让出")
-            return False
-        if self._drawing_builder.in_progress() or self._drawing_builder.has_unconsumed_notice():
-            self._lead_empty_turns = 0
-            self._logger.info(f"主控批次自然终止（{steps} 步），图纸生成中，静默让出等通知")
-            return False
-        if cooking:
-            self._lead_empty_turns = 0
-            self._logger.info(f"主控批次自然终止（{steps} 步），{len(cooking)} 台炉子在烧、到点会叫醒，静默让出")
-            return False
-        if active_timers and not actionable:
-            # 角色主动挂了未到期的 maicraft:timer 且本轮明确选择不调工具等待：
-            # 纳入合法等待态，清零空转计数与短休眠唤醒，等 [计时] 到点通知自然唤醒，不触发 [自主推进] 误催
-            self._lead_empty_turns = 0
-            self._lead_idle_waiting = False
-            self._lead_idle_wakeup_at = None
-            next_rem_s = active_timers[0].remaining_seconds(self._clock())
-            self._logger.info(
-                f"主控批次自然终止（{steps} 步），{len(active_timers)} 个活跃计时器等待中"
-                f"（最近约 {next_rem_s:.0f}s 后到点），静默让出"
-            )
-            return False
-
-        if actionable or self._unfinished_todos():
-            if self._lead_empty_turns < self._lead_max_empty_turns:
-                self._lead_empty_turns += 1
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": "[自主推进] 当前仍有待处理的目标或未完成待办。请自主处理提问/暂停目标、"
-                        "推进下一项待办或更新待办清单；若确实需要等待外部条件再直接结束本轮。\n"
-                        + json_text(
-                            {
-                                "goals_needing_you": self._goal_ledger.notes_for(actionable),
-                                "open_todos": [t.content for t in self._mc_state.todos if t.status != "done"],
-                            }
-                        ),
-                    }
-                )
-                self._logger.info(
-                    f"主控态仍有待推进事项（第 {self._lead_empty_turns}/{self._lead_max_empty_turns} 次提醒），继续推进"
-                )
-                return True
-            # 连续无行动达到防空转上限：挂起等外部事件，绝不死循环烧 LLM，也不发 undelivered
-            self._lead_idle_waiting = True
-            self._lead_idle_wakeup_at = None
-            self._logger.warning(
-                f"主控态连续 {self._lead_empty_turns} 轮未调用工具，触发防空转保护，挂起等待外部事件唤醒"
-            )
-            return False
-
-        # 无在跑目标且无未完成待办：进入有界短休眠或纯事件等待（保持 _task_finished=False，不发 undelivered）
-        self._lead_empty_turns += 1
-        self._lead_idle_waiting = True
-        if self._lead_idle_wakeup_s > 0 and self._lead_empty_turns < self._lead_max_empty_turns:
-            self._lead_idle_wakeup_at = self._clock() + self._lead_idle_wakeup_s
-            self._logger.info(
-                f"主控批次暂告一段落（{steps} 步），进入有界等待（{self._lead_idle_wakeup_s:.0f}s 或外部事件唤醒）"
-            )
-        else:
-            self._lead_idle_wakeup_at = None
-            self._logger.info(
-                f"主控批次无行动自然终止（{steps} 步，连续空轮 {self._lead_empty_turns}），挂起纯等外部事件唤醒"
-            )
-        return False
+    def _batch_termination(self) -> BatchTermination:
+        """按当前模式选终止语义：主控态与委派态各一张表（见 batch_termination 模块说明）。"""
+        if self._in_lead_mode:
+            return LeadBatchTermination()
+        return DelegationBatchTermination()
 
     async def _end_without_tool_calls(
         self, messages: List[Dict[str, Any]], content: str, steps: int, reminded: bool
     ) -> bool:
-        """模型这一轮没调用工具：按终止语义收尾。返回 True 表示给过提醒、继续推进。"""
-        if self._in_lead_mode:
-            return await self._end_lead_turn_without_tool_calls(messages, steps)
-        # 批次收口先看账面事实：活已经全做完只是没交付的，自动收账（场 65 的委派滞留 running 兜底），
-        # 收完账走既有的安静收尾；账面已终态时这里是空操作，不影响交付路径
-        self._maybe_auto_finish_delegations()
-        if self._interaction_only:
-            # 只回应互动的一批：回完就收尾，不代发停了没交付（不然别人蹲一下主播就念一遍），也不为原任务催促
-            self._logger.info(f"回应互动后收尾（{steps} 步），任务状态原样留着")
-            return False
-        pending = self._goals.tracked_ids()
-        # obtain 装好炉先走、回炉计时还没响，或主动挂了未到期的 maicraft:timer：到点会发 [计时] 叫醒模型。
-        # 这时不调工具结束一轮和后台目标在跑一样是在等——不催、不挂起上报主播，也不代发成"停了没交付"
-        cooking = self._furnace_waits.waiting()
-        active_timers = self._wait_progress.active_timers()
-        actionable = self._goal_ledger.actionable_goal_ids()
-        if actionable or (not pending and not cooking and not active_timers and self._unfinished_todos()):
-            return await self._continue_after_no_progress(
-                messages, reminded, "仍有目标在等你回答或被暂停，或还有未完成待办"
-            )
-        if pending:
-            # 让出等目标事件：记录此刻位置与目标动作基线，开始站桩监视（超限且无位移/步数进展才叫醒核对）
-            await self._stand_for_goals(pending)
-            self._logger.info(f"任务批次自然终止（{steps} 步），{len(pending)} 个后台目标在跑，静默让出")
-        elif self._drawing_builder.in_progress() or self._drawing_builder.has_unconsumed_notice():
-            # 图纸在后台生成（或刚完成、通知还没进对话）：完成/失败会以 [系统] 通知叫醒，
-            # 不能判成"停了没交付"
-            self._logger.info(f"任务批次自然终止（{steps} 步），图纸生成中，静默让出等通知")
-        elif cooking:
-            self._logger.info(f"任务批次自然终止（{steps} 步），{len(cooking)} 台炉子在烧、到点会叫醒，静默让出")
-        elif active_timers:
-            next_rem_s = active_timers[0].remaining_seconds(self._clock())
-            self._logger.info(
-                f"任务批次自然终止（{steps} 步），{len(active_timers)} 个活跃计时器等待中"
-                f"（最近约 {next_rem_s:.0f}s 后到点），静默让出"
-            )
-        elif not self._task_reported and not self._delegations.finished_ids:
-            # 这一批不在做哪件委派（交付后被计时到点、Mod 挂出的决策叫醒开的新任务，或没经委派的指令）：
-            # 没有可结算的委派，安静收尾；代发"停了没交付"会把已经交付的那件改写成没交付
-            self._task_finished = True
-            self._logger.info(f"任务批次自然终止（{steps} 步），这一批不在做委派，安静收尾")
-        elif not self._task_reported and not self._delivery_reminded:
-            # 在做委派却没调交付就停：先提醒一次做完就交付、没做成就报卡住，让它自己把结果交出来；
-            # 停下前那句只是它自己的说法，不转给主播（免得她照着说成做好了）
-            self._delivery_reminded = True
-            reminder = DELIVERY_REMINDER_WHILE_WAITING if self._open_question else DELIVERY_REMINDER
-            messages.append({"role": "user", "content": reminder})
-            self._logger.info(f"在做委派却没交付就停（{steps} 步），先提醒一次交付或报卡住")
-            return True
-        elif not self._task_reported and self._open_question:
-            # 卡住时问主播的问题还没人答（这一批是计时、决策或连接恢复叫醒接着做的）：她眼里最有用的仍是
-            # "等我拿主意"，重新挂回等定夺、账面回到 waiting_for_decision，不记成停了没交付——记成没交付她会
-            # 以为那件事结束了，就不去回答那个问题。不再发上报：问题她已经收到过一次
-            self._task_suspended = True
-            self._open_question_reholds += 1
-            self._delegations.hold(self._open_question)
-            self._logger.info(
-                f"任务批次自然终止（{steps} 步），卡住时问的问题还没人答，重新挂回等定夺"
-                f"（第 {self._open_question_reholds} 次）"
-            )
-        elif not self._task_reported:
-            # 提醒过还是没调 minecraft_report 就停了：做完只认交付，这里不替它交付成"任务完成"。
-            # 主播那边收到"停了没交付"，不会对观众说做好了；任务照旧算结束，下条指令开新任务。
-            # 模型停下前的最后一句只写进账面摘要（看板与下播核对查得到），不当交付结果发给主播
-            last_words = content.strip()
-            await self._emit_report("undelivered", UNDELIVERED_REPORT_MESSAGE)
-            self._task_finished = True
-            summary = "停了但没交付结果" + (f"；停下前最后一句：{last_words}" if last_words else "")
-            self._delegations.finish("undelivered", summary=summary)
-            self._logger.info(f"任务批次自然终止（{steps} 步），没交付结果，账面记停了没交付")
-        return False
-
-    def _maybe_auto_finish_delegations(self) -> None:
-        """批内目标全部终态且待办清空时，给在途委派自动写终态（执行方零交付的账面兜底）。
-
-        场 65 实证：执行方做完委派的活后可以不调 minecraft_report 交付，委派账面停在
-        running，串行队列只认在途单终态投递下一件，后面的排队件永远送不出去。这里按
-        账面事实兜底：本批目标全部终态、待办清空、没有在等的回炉计时，就把本批委派写
-        成终态，摘要用目标回执的干巴原文。批级局限：一个委派拆多目标时自动终态是粗粒
-        度兜底——批内任一目标没做成即整单 failed，精确语义仍以 LLM 的交付语为准。
-
-        判定挂在批次收口（``_end_without_tool_calls`` 入口，模型停止参与之时）而非目标
-        终态那一刻：目标刚收尾时不知道模型是否还要下达下一个目标，收口时点上的"全部终
-        态"才是这一批真的做完了。目标里有 cancelled 的不自动收账：取消是执行方自己的
-        决断，整单成败它最清楚，交给交付 / 报卡住 / 停了没交付的既有路径收场。LLM 的
-        交付上报保留且幂等：账面已终态时 ``DelegationBook.finish`` 空清单即空操作，先
-        于本兜底发生的交付照常写终态、发上报，晚到的交付不重复写、叙述通路照常。
-        """
-        if self._task_reported or self._task_suspended:
-            return
-        if self._goals.tracked_ids():
-            return
-        if self._unfinished_todos() or self._furnace_waits.waiting() or self._wait_progress.active_timers():
-            return
-        finished = self._delegations.finished_ids
-        if not finished:
-            return
-        results = self._goal_ledger.recent_finished()
-        if not results:
-            return
-        statuses = {str(entry.get("status")) for entry in results}
-        if "cancelled" in statuses:
-            return
-        status = "succeeded" if statuses <= {_AUTO_FINISH_DONE_STATUS} else "failed"
-        summary = "执行方未交付上报，按批内目标回执自动收账：" + "；".join(
-            f"目标 {entry.get('goal_id')}（{entry.get('ability')}）{entry.get('status')}：{entry.get('summary')}"
-            for entry in results
-        )
-        self._delegations.finish(status, summary=summary)
-        self._logger.info(f"批内目标全部终态且无待办，本批 {len(finished)} 件委派自动记 {status}")
-
-    async def _continue_after_no_progress(self, messages: List[Dict[str, Any]], reminded: bool, reason: str) -> bool:
-        """先带着当前目标状态提示模型推进；仍不行动就挂起上报，等主播指令。"""
-        if reminded:
-            self._logger.warning(f"Minecraft 任务无新进展：{reason}")
-            await self._suspend_with_report(f"模型未推进需要行动的任务：{reason}；已保留原目标和待办，等待继续指令")
-            return False
-        messages.append(
-            {
-                "role": "user",
-                "content": "[任务尚需行动] "
-                + reason
-                + "。回答目标提出的问题、继续或取消被暂停的目标、推进下一项待办；确实无法推进时用 escalation 上报。\n"
-                + json_text(
-                    {"goals_needing_you": self._goal_ledger.notes_for(self._goal_ledger.actionable_goal_ids())}
-                ),
-            }
-        )
-        return True
+        """模型这一轮没调用工具：按当前模式的终止语义收尾。返回 True 表示给过提醒、继续推进。"""
+        return await self._batch_termination().end_without_tool_calls(self, messages, content, steps, reminded)
 
     # ==================================================================
