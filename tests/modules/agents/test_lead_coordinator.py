@@ -583,7 +583,7 @@ async def test_framework_tools_visibility_guide_and_delegation_guard(fake_clock:
     assert received_commentary[0].urgency == "high"
     assert received_commentary[0].about_player == "小羊"
 
-    # streamer 调 framework_suggest 成功，且不建委派账本、不触发 receive_delegation
+    # streamer 调 framework_suggest 成功，且不建委派记录、不触发 receive_delegation
     ok_sug = await registry.invoke(
         ToolInvocation(
             tool_name="framework_suggest",

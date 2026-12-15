@@ -646,7 +646,7 @@ async def test_watchdog_after_restart_baselines_from_now_not_delivery_time(fake_
     task_id = res.structured_content["task_id"]
     local.ledger.update(task_id, "running", summary="执行中")
 
-    # 模拟控制面重启：新 DelegationCore 共享同一账本，内存活动记录与看门狗表已清零；
+    # 模拟控制面重启：新 DelegationCore 共享同一委派记录，内存活动记录与看门狗表已清零；
     # 交付时刻在 10 分钟前，恢复后立刻巡检
     fake_clock.tick(10 * 60_000)
     fresh_core = DelegationCore(local.manager, local.ledger, clock=fake_clock.now_ms)
@@ -661,7 +661,7 @@ async def test_watchdog_after_restart_baselines_from_now_not_delivery_time(fake_
 
 @pytest.mark.parametrize("settled_status", ["succeeded", "failed", None], ids=["succeeded", "failed", "unknown"])
 async def test_settle_in_hand_idempotent_when_executor_already_settled(settled_status: str | None) -> None:
-    """执行者侧已按成功关账的在制件结单走幂等落账；failed/未知号保持报错。
+    """执行者侧已按成功关账的在制件结单走幂等写入；failed/未知号保持报错。
 
     旧实现 release 与急取消都失败即报"不在追踪范围"，执行者已终态的在制件
     没有任何关账路径（场 90 19:43:19 实证：围栏单滞留【在做】）。

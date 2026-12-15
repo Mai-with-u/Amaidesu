@@ -35,7 +35,7 @@ AWAITING_ANSWER = "awaiting_answer"
 PAUSED = "paused"
 FINISHED = "finished"
 
-# 结果的达成情况 → 通用任务账本的终态。账本没有"部分完成"，记成失败并在摘要里写明部分完成。
+# 结果的达成情况 → 通用任务记录的终态。记录没有"部分完成"，记成失败并在摘要里写明部分完成。
 _LEDGER_TERMINAL = {"done": "succeeded", "partial": "failed", "failed": "failed", "cancelled": "cancelled"}
 
 
@@ -146,9 +146,9 @@ def goal_run_of(data: Dict[str, Any]) -> Optional[GoalRun]:
 
 
 def ledger_status_of(run: GoalRun) -> str:
-    """目标运行在通用任务账本里的状态：等回答是决策点，结束按结果定终态，其余算进行中。
+    """目标运行在通用任务记录里的状态：等回答是决策点，结束按结果定终态，其余算进行中。
 
-    暂停不在账本词表里：账面仍是进行中，"身体停着"由 Agent 自己另外记下并处理。
+    暂停不在记录词表里：记录仍是进行中，"身体停着"由 Agent 自己另外记下并处理。
     """
     if run.finished:
         return _LEDGER_TERMINAL.get(run.result_status, "failed")
@@ -158,12 +158,12 @@ def ledger_status_of(run: GoalRun) -> str:
 
 
 def ledger_task_id(goal_id: int) -> str:
-    """目标在通用任务账本里的编号：和主播委派的任务号分开，一眼看出是游戏里的目标。"""
+    """目标在通用任务记录里的编号：和主播委派的任务号分开，一眼看出是游戏里的目标。"""
     return f"maicraft-goal-{goal_id}"
 
 
 def goal_id_of_ledger(task_id: str) -> Optional[int]:
-    """账本编号还原成目标编号；不是本模块登记的目标时为 None。"""
+    """记录编号还原成目标编号；不是本模块登记的目标时为 None。"""
     prefix = "maicraft-goal-"
     if not task_id.startswith(prefix):
         return None

@@ -3,7 +3,7 @@
 终止语义在 docs/architecture/minecraft-agent.md 里本来就是两张表，历史上的两套逻辑
 分叉在 agent_react.py 的函数内 if 里，这里提成两个策略对象，批次循环按当前模式选择：
 
-- 委派态（DelegationBatchTermination）：收口先看账面事实——活全做完没交付的自动收账；
+- 委派态（DelegationBatchTermination）：收口先看记录事实——活全做完没交付的自动收账；
   有目标在跑/炉子在烧/计时器等待就静默让出；仍有待办或待答目标先提醒推进、再不动就挂起
   上报；在做委派却没调交付就停，先提醒一次交付，第二次才记"停了没交付"。
 - 主控态（LeadBatchTermination）：绝不发 undelivered，防空转死循环烧 LLM——只有
@@ -150,7 +150,7 @@ class LeadBatchTermination:
 
 
 class DelegationBatchTermination:
-    """委派态终止语义：按委派账面事实收口（自动收账、交付提醒、停了没交付）。"""
+    """委派态终止语义：按委派记录事实收口（自动收账、交付提醒、停了没交付）。"""
 
     async def end_without_tool_calls(
         self,
@@ -161,8 +161,8 @@ class DelegationBatchTermination:
         reminded: bool,
     ) -> bool:
         """模型这一轮没调用工具：按委派态终止语义收尾。返回 True 表示给过提醒、继续推进。"""
-        # 批次收口先看账面事实：活已经全做完只是没交付的，自动收账（场 65 的委派滞留 running 兜底），
-        # 收完账走既有的安静收尾；账面已终态时这里是空操作，不影响交付路径
+        # 批次收口先看记录事实：活已经全做完只是没交付的，自动收账（场 65 的委派滞留 running 兜底），
+        # 收完账走既有的安静收尾；记录已终态时这里是空操作，不影响交付路径
         self._maybe_auto_finish_delegations(host)
         if host._interaction_only:
             # 只回应互动的一批：回完就收尾，不代发停了没交付（不然别人蹲一下主播就念一遍），也不为原任务催促
@@ -209,7 +209,7 @@ class DelegationBatchTermination:
             return True
         elif not host._task_reported and host._open_question:
             # 卡住时问主播的问题还没人答（这一批是计时、决策或连接恢复叫醒接着做的）：她眼里最有用的仍是
-            # "等我拿主意"，重新挂回等定夺、账面回到 waiting_for_decision，不记成停了没交付——记成没交付她会
+            # "等我拿主意"，重新挂回等定夺、记录回到 waiting_for_decision，不记成停了没交付——记成没交付她会
             # 以为那件事结束了，就不去回答那个问题。不再发上报：问题她已经收到过一次
             host._task_suspended = True
             host._open_question_reholds += 1
@@ -221,13 +221,13 @@ class DelegationBatchTermination:
         elif not host._task_reported:
             # 提醒过还是没调 minecraft_report 就停了：做完只认交付，这里不替它交付成"任务完成"。
             # 主播那边收到"停了没交付"，不会对观众说做好了；任务照旧算结束，下条指令开新任务。
-            # 模型停下前的最后一句只写进账面摘要（看板与下播核对查得到），不当交付结果发给主播
+            # 模型停下前的最后一句只写进记录摘要（看板与下播核对查得到），不当交付结果发给主播
             last_words = content.strip()
             await host._emit_report("undelivered", UNDELIVERED_REPORT_MESSAGE)
             host._task_finished = True
             summary = "停了但没交付结果" + (f"；停下前最后一句：{last_words}" if last_words else "")
             host._delegations.finish("undelivered", summary=summary)
-            host._logger.info(f"任务批次自然终止（{steps} 步），没交付结果，账面记停了没交付")
+            host._logger.info(f"任务批次自然终止（{steps} 步），没交付结果，记录记停了没交付")
         return False
 
     async def _continue_after_no_progress(
@@ -252,11 +252,11 @@ class DelegationBatchTermination:
         return True
 
     def _maybe_auto_finish_delegations(self, host: "MinecraftAgent") -> None:
-        """批内目标全部终态且待办清空时，给在途委派自动写终态（执行方零交付的账面兜底）。
+        """批内目标全部终态且待办清空时，给在途委派自动写终态（执行方零交付的记录兜底）。
 
-        场 65 实证：执行方做完委派的活后可以不调 minecraft_report 交付，委派账面停在
+        场 65 实证：执行方做完委派的活后可以不调 minecraft_report 交付，委派记录停在
         running，串行队列只认在途单终态投递下一件，后面的排队件永远送不出去。这里按
-        账面事实兜底：本批目标全部终态、待办清空、没有在等的回炉计时，就把本批委派写
+        记录事实兜底：本批目标全部终态、待办清空、没有在等的回炉计时，就把本批委派写
         成终态，摘要用目标回执的干巴原文。批级局限：一个委派拆多目标时自动终态是粗粒
         度兜底——批内任一目标没做成即整单 failed，精确语义仍以 LLM 的交付语为准。
 
@@ -264,7 +264,7 @@ class DelegationBatchTermination:
         终态那一刻：目标刚收尾时不知道模型是否还要下达下一个目标，收口时点上的"全部终
         态"才是这一批真的做完了。目标里有 cancelled 的不自动收账：取消是执行方自己的
         决断，整单成败它最清楚，交给交付 / 报卡住 / 停了没交付的既有路径收场。LLM 的
-        交付上报保留且幂等：账面已终态时 ``DelegationBook.finish`` 空清单即空操作，先
+        交付上报保留且幂等：记录已终态时 ``DelegationBook.finish`` 空清单即空操作，先
         于本兜底发生的交付照常写终态、发上报，晚到的交付不重复写、叙述通路照常。
         """
         if host._task_reported or host._task_suspended:

@@ -111,7 +111,7 @@ def instantiate_agent(
       embedding_setup / memory_cue_log_repo / event_repo /
       context_assembler_config / task_ledger（委派渲染的机器状态查询源）。
       仓储为 None 时对应能力降级（chat_repo 缺失 = 对话历史读取整体短路，
-      Planner/Replyer 无历史上下文；承诺/档案仓储缺失 = 账本读写整体关闭；
+      Planner/Replyer 无历史上下文；承诺/档案仓储缺失 = 承诺表读写整体关闭；
       索引仓储缺失 = 记忆检索索引不补算），
       组合根必须传入
     - minecraft：thinking_sink / task_tracker / creature_repo（缺失 = 生物名册只在

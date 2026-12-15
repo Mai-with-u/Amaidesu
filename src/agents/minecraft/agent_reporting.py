@@ -44,7 +44,7 @@ from .agent_chat_gate import _CHAT_SUBMITTED_ATTEMPT_TRIED
 # 每次叫醒至少两次模型调用，模型每批都给自己挂计时的话会一直周期性空转
 MAX_REHOLDS_PER_QUESTION = 2
 
-# 已记账 sequence 目标的去重保留上限（防止回复与事件流两头重复提取同一 sequence 的公屏发言）
+# 已登记 sequence 目标的去重保留上限（防止回复与事件流两头重复提取同一 sequence 的公屏发言）
 _MAX_ANNOUNCED_SEQUENCE_CHATS = 64
 # 翻页读回被折叠 /attempts 证据时的安全页数上限
 _MAX_FOLDED_ATTEMPTS_PAGES = 20
@@ -243,7 +243,7 @@ class ReportingMixin:
             return []
         if run.goal_id in self._seen_sequence_chat_goals:
             return []
-        # 同步回执里若 attempts 被折叠进 folded，暂不提前标已处理，留给异步 _emit_self_chat 翻页取回后再记账
+        # 同步回执里若 attempts 被折叠进 folded，暂不提前标已处理，留给异步 _emit_self_chat 翻页取回后再登记
         if extra_attempts is None and _has_folded_attempts(run.result):
             return []
         messages = _extract_sequence_self_chats(run, extra_attempts=extra_attempts)
@@ -276,7 +276,7 @@ class ReportingMixin:
         return collected
 
     async def _emit_self_chat(self, run: GoalRun) -> None:
-        """游戏公屏说话目标（含 sequence 内嵌 chat 步骤）结束且已交出：逐条记账并广播给存储、对话窗与主播时间线。"""
+        """游戏公屏说话目标（含 sequence 内嵌 chat 步骤）结束且已交出：逐条登记并广播给存储、对话窗与主播时间线。"""
         extra_attempts: Optional[List[Any]] = None
         if (
             run.finished
@@ -302,7 +302,7 @@ class ReportingMixin:
             self._pending_self_chats.append(message)
 
     async def _flush_self_chats(self) -> None:
-        """把回复记账时排下的游戏公屏说话发出去（含需异步读回折叠 /attempts 的已结束 sequence）。"""
+        """把回复登记时排下的游戏公屏说话发出去（含需异步读回折叠 /attempts 的已结束 sequence）。"""
         while self._pending_folded_self_chat_runs:
             await self._emit_self_chat(self._pending_folded_self_chat_runs.pop(0))
         while self._pending_self_chats:
@@ -406,7 +406,7 @@ class ReportingMixin:
         return None
 
     async def _emit_spar_interaction(self, run: GoalRun) -> None:
-        """切磋收手：按结果里 Mod 认出的对手（旧版 Mod 退回下令时点的名字）发一条玩家互动，只给存储记账，主播不订阅。"""
+        """切磋收手：按结果里 Mod 认出的对手（旧版 Mod 退回下令时点的名字）发一条玩家互动，只给存储登记，主播不订阅。"""
         named = self._spar_opponents.pop(run.goal_id)
         if self._event_bus is None:
             return

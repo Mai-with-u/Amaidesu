@@ -32,7 +32,7 @@ __all__ = ["FurnaceWait", "FurnaceWaits", "TIMER_ABILITY", "TIMER_DUE"]
 #: 计时到点的身体事件种类
 TIMER_DUE = "timer_due"
 
-#: 计时能力在目标运行里的 ID：它的结果带着此刻还挂着的全部计时，拿来对账
+#: 计时能力在目标运行里的 ID：它的结果带着此刻还挂着的全部计时，拿来核对
 TIMER_ABILITY = "maicraft:timer"
 
 #: 装好炉先走时 Mod 写的问题种类（"时间不对"：现在拿不到，过一阵再来）
@@ -78,11 +78,11 @@ class FurnaceWaits:
     def __init__(self, clock: Callable[[], float]) -> None:
         self._clock = clock
         self._waits: Dict[int, FurnaceWait] = {}
-        # 已经响过或对账划掉的计时：模型回头再读那个结束了的 obtain 目标时，不把它当成还在等重新记上
+        # 已经响过或核对划掉的计时：模型回头再读那个结束了的 obtain 目标时，不把它当成还在等重新记上
         self._closed: Set[int] = set()
 
     def absorb(self, run: GoalRun) -> None:
-        """看一个结束了的目标：装好炉先走的 obtain 记下回炉计时，timer 能力按它带回的挂着的计时对账。"""
+        """看一个结束了的目标：装好炉先走的 obtain 记下回炉计时，timer 能力按它带回的挂着的计时核对。"""
         result = run.result or {}
         details = result.get("details") if isinstance(result.get("details"), dict) else {}
         if run.ability == TIMER_ABILITY and isinstance(details.get("pending"), list):

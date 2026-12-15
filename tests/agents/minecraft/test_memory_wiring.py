@@ -875,7 +875,7 @@ async def test_streamer_chat_send_does_not_double_record_when_player_chat_interl
 
 
 async def test_commitment_ledger_injected_at_tail_only_omitted_when_empty_and_keeps_msg0_prefix() -> None:
-    """权威承诺账本仅挂在尾部任务状态，空时省略键，绝不修改 msg[0] 前缀，且透传视野与近期游戏公屏在线玩家 UUID。"""
+    """权威承诺表仅挂在尾部任务状态，空时省略键，绝不修改 msg[0] 前缀，且透传视野与近期游戏公屏在线玩家 UUID。"""
     clock = FakeClock(6_000_000)
     bus = EventBus(enable_stats=False)
     registry = ToolRegistry(event_bus=bus)
@@ -930,9 +930,9 @@ async def test_commitment_ledger_injected_at_tail_only_omitted_when_empty_and_ke
     )
     manager.register(agent)
     try:
-        # 1) 账本为空时开局：尾部完全不出现 commitment_ledger，零多余 token
+        # 1) 承诺表为空时开局：尾部完全不出现 commitment_ledger，零多余 token
         assert (
-            await coord.request_game_lead(LeadHandoverContext(segment_title="账本测试"), target="minecraft")
+            await coord.request_game_lead(LeadHandoverContext(segment_title="承诺表测试"), target="minecraft")
             == "minecraft"
         )
         await _wait_until(lambda: len(llm.seen) >= 1 and not agent.batch_active)
@@ -946,7 +946,7 @@ async def test_commitment_ledger_injected_at_tail_only_omitted_when_empty_and_ke
         assert ledger_calls[-1]["save_id"] == "save_ledger_1"
         assert "uuid-player-a" in ledger_calls[-1]["player_uuids"]
 
-        # 2) 账本变为非空且 PlayerB 在游戏公屏发言唤醒：尾部任务状态出现 commitment_ledger，同时携带视野 PlayerA 与游戏公屏 PlayerB UUID，msg[0] 纹丝不动
+        # 2) 承诺表变为非空且 PlayerB 在游戏公屏发言唤醒：尾部任务状态出现 commitment_ledger，同时携带视野 PlayerA 与游戏公屏 PlayerB UUID，msg[0] 纹丝不动
         ledger_state["value"] = {
             "open": [{"id": "约#43", "target": "PlayerA", "what": "补还 3 颗钻石"}],
             "closed_this_session": [],
@@ -970,7 +970,7 @@ async def test_commitment_ledger_injected_at_tail_only_omitted_when_empty_and_ke
         await _wait_until(lambda: len(llm.seen) > turns_before and not agent.batch_active)
 
         second_seen = llm.seen[-1]
-        assert second_seen[0] == msg0_before, "权威承诺账本绝不能改写 msg[0] 系统提示词前缀"
+        assert second_seen[0] == msg0_before, "权威承诺表绝不能改写 msg[0] 系统提示词前缀"
         assert "约#43" not in str(second_seen[0].get("content") or "")
         joined = _texts(second_seen)
         assert "commitment_ledger" in joined
@@ -985,7 +985,7 @@ async def test_commitment_ledger_injected_at_tail_only_omitted_when_empty_and_ke
 
 
 async def test_game_lead_sees_and_invokes_streamer_memory_correct_and_receives_items_tossed_receipt() -> None:
-    """游戏主控态可见并可调用 streamer_memory_correct，收到 items_tossed 时上下文给简明 [交付回执] 并刷新尾部账本。"""
+    """游戏主控态可见并可调用 streamer_memory_correct，收到 items_tossed 时上下文给简明 [交付回执] 并刷新尾部承诺表。"""
     from src.modules.tools.models import ToolExecutionResult, ToolSpec
     from src.modules.tools.provider import BaseToolProvider
 
@@ -1012,7 +1012,7 @@ async def test_game_lead_sees_and_invokes_streamer_memory_correct_and_receives_i
                 ToolSpec(
                     name="memory_correct",
                     provider="streamer",
-                    description="更新本场记忆或承诺账本",
+                    description="更新本场记忆或承诺表",
                     parameters_schema={"type": "object", "properties": {}},
                     visible_to=["streamer", "minecraft"],
                 )

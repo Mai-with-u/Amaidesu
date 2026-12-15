@@ -79,12 +79,12 @@ class GoalTrackMixin:
     async def _on_goal_changed(
         self, run: GoalRun, after_world_change: bool = False, self_brief: str = "", stalled: bool = False
     ) -> None:
-        """事件流说目标变了：记账，并在需要模型处理时带着结果唤醒任务。
+        """事件流说目标变了：记录，并在需要模型处理时带着结果唤醒任务。
 
         ``after_world_change``：事件流换了编号（重进世界或游戏重启）后重新核对时查到的样子。
         ``self_brief``：结束事件带来的结束那一刻角色的一行自身摘要，没有时为空串。
-        ``stalled``：Mod 侧停滞判定引来（目标长时间没有新事件仍未结束）——记账本中间态
-        并转发"有目标停着没动静"给主播；不另唤醒模型（Mod 节流过，模型侧由任务账本
+        ``stalled``：Mod 侧停滞判定引来（目标长时间没有新事件仍未结束）——记录本中间态
+        并转发"有目标停着没动静"给主播；不另唤醒模型（Mod 节流过，模型侧由任务记录
         的停滞告警兜底）。
         """
         if run.goal_id in self._released_goal_ids:
@@ -145,7 +145,7 @@ class GoalTrackMixin:
             )
         elif run.state == PAUSED and not self._goal_ledger.pause_notice_sent(run.goal_id):
             # 急事用一次就清掉，不拿去解释之后别的暂停；是否新鲜由通知函数按当下时刻判定。
-            # 发没发过通知按通知簿判，不按账本状态——批内的目标查询会先把 paused 记上账
+            # 发没发过通知按通知簿判，不按记录状态——批内的目标查询会先把 paused 记上
             # （看门狗叫醒的批读一眼目标），随后才到的暂停事件不能因此被吞。
             self._goal_ledger.mark_pause_notified(run.goal_id)
             urgent, self._urgent_before_pause = self._urgent_before_pause, None
@@ -154,7 +154,7 @@ class GoalTrackMixin:
     async def _on_decision_asked(self, run: GoalRun) -> None:
         """Mod 自己挂出的决策（死亡恢复）在等回答：带着问题与选项叫醒模型，让它按问题里给的选项选。
 
-        决策不是本 Agent 下达的目标：不进跟踪名单、不记任务账本。
+        决策不是本 Agent 下达的目标：不进跟踪名单、不写任务记录。
         闲着、挂起、任务进行中都要叫醒：没人回答，角色就一直停在死亡屏幕。普通通知在交付或挂起后不开批，
         所以和计时到点一样排成闲着也叫醒的通知：交付过就由这条决策开一个新任务，挂起着就接着原任务做，
         进行中只是一条普通通知。
@@ -193,7 +193,7 @@ class GoalTrackMixin:
             # 闲着时也要记：主人多半是过一阵才来问，那时候模型得从任务事实里认出是自己拿的
             self._food_taken.record(self._creatures.world_key, food_taken_of(event, now_ms()))
         if kind == OTHERS_THINGS_TOUCHED:
-            # 闲着时（如生存临时任务）动了别人放的容器或方块同样入账，后续任务或认账都能查到
+            # 闲着时（如生存临时任务）动了别人放的容器或方块同样登记，后续任务或认账都能查到
             entry = others_things_of(event, now_ms())
             self._others_things.record(self._creatures.world_key, entry)
             if entry.owner_uuid:
@@ -362,7 +362,7 @@ class GoalTrackMixin:
         self._wake_queue.replace_sky_notice(content)
 
     def on_task_notification(self, payload: TaskChangedPayload) -> None:
-        """账本的变化回到这里：目标的成败已经由事件流直接送达，账本只补"长时间没进展"的告警。"""
+        """记录的变化回到这里：目标的成败已经由事件流直接送达，记录只补"长时间没进展"的告警。"""
         goal_id = goal_id_of_ledger(payload.task_id)
         if goal_id is None or not getattr(payload, "alert", False) or not self._goals.tracking(goal_id):
             return
@@ -444,7 +444,7 @@ class GoalTrackMixin:
                 prev_state = self._goal_ledger.note_of(run.goal_id).get("state")
                 if run.finished or run.state == AWAITING_ANSWER or (prev_state is not None and run.state != prev_state):
                     # 目标刚结束、挂出提问或切换了暂停态，事件流下一页即送达：先记一次进展礼让事件流，
-                    # 不抢先覆盖账面 state，免得吞掉 _on_goal_changed 的状态边沿通知（如 pause_notice）
+                    # 不抢先覆盖记录上的 state，免得吞掉 _on_goal_changed 的状态边沿通知（如 pause_notice）
                     self._wait_progress.note_progress()
                 else:
                     self._goal_ledger.note(run)

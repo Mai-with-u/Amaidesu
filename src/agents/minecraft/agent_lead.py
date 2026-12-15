@@ -247,7 +247,7 @@ class LeadMixin:
         self._chat_gate.record_streamer_suggestion(text, source=source)
         # 收到直播间观众建议属于有效外部引导，重置无引导原地内耗计时
         self._solo_pacing.note_external_interaction()
-        # 用普通通知入队：不建委派账本、不触发新任务清历史、不取消当前在跑目标
+        # 用普通通知入队：不建委派记录、不触发新任务清历史、不取消当前在跑目标
         self._wake_queue.push_notice(wrapped)
         self._reset_lead_idle_state()
         if not self._task_suspended:

@@ -89,7 +89,7 @@ TASK_CANCELLED: TaskStatus = "cancelled"
 TASK_TIMEOUT: TaskStatus = "timeout"
 TASK_UNDELIVERED: TaskStatus = "undelivered"
 
-# 执行 Agent 最近说的一句判断与时刻（账本旁注，见 annotate）：发起方每回合决策前读它当参考；
+# 执行 Agent 最近说的一句判断与时刻（记录旁注，见 annotate）：发起方每回合决策前读它当参考；
 # 它是没脱敏的推理原文（坐标、工具名都在里面），不算进展，也不进拒受理与队列清单理由
 REPLY_NOTE_KEY = "latest_reply"
 REPLY_NOTE_AT_KEY = "latest_reply_at_ms"
@@ -147,7 +147,7 @@ def owner_agent_of(*, source: str, initiator: str, executor: str) -> str:
 
 
 class TaskLedger:
-    """任务记录表（内存 dict；对账副本——事实源在执行侧）。
+    """任务记录表（内存 dict；核对副本——事实源在执行侧）。
 
     写入规则（``update``）：
     - 终态粘滞：已终态的任务忽略后续写入（记录已移除，按未知任务处理）
@@ -367,7 +367,7 @@ class TaskLedger:
         """发停滞告警（状态不变；``payload.alert=True`` 标记唤醒类通知）。
 
         无进展提醒语义：不杀任务、不改进度——把"该看看了"送给发起方；
-        刷新 ``updated_at_ms``（告警周期顺延由调用方的间隔记账控制）。
+        刷新 ``updated_at_ms``（告警周期顺延由调用方的间隔记录控制）。
         """
         record = self._records.get(task_id)
         if record is None:
@@ -452,7 +452,7 @@ class TaskTracker:
         self._wakeup = asyncio.Event()
         # 订阅按提供者复用（非每任务）：provider 名 → 退订句柄
         self._subscriptions: Dict[str, Unsubscribe] = {}
-        # 停滞告警间隔记账（告警后顺延一个 wait_timeout 周期）
+        # 停滞告警间隔记录（告警后顺延一个 wait_timeout 周期）
         self._stall_alerted_at: Dict[str, int] = {}
         self._task: Optional[asyncio.Task[None]] = None
         self._stopping = False
@@ -556,7 +556,7 @@ class TaskTracker:
                 if self._ledger.get(task_id) is not None:  # 终态核实后条目已移除
                     active_providers[record.provider] = active_providers.get(record.provider, 0) + 1
                 else:
-                    self._stall_alerted_at.pop(task_id, None)  # 任务收尾清告警记账
+                    self._stall_alerted_at.pop(task_id, None)  # 任务收尾清告警记录
                     continue
             self._check_stall(record)
         # 订阅按提供者复用：名下无进行中任务的提供者退订
@@ -574,7 +574,7 @@ class TaskTracker:
         """
         if self._wait_timeout_ms <= 0:
             return
-        # 还在待办队列等待前序任务释放执行通道时未开工，清除旧记账并跳过无进展巡检
+        # 还在待办队列等待前序任务释放执行通道时未开工，清除旧记录并跳过无进展巡检
         if record.status == "queued":
             self._stall_alerted_at.pop(record.task_id, None)
             return

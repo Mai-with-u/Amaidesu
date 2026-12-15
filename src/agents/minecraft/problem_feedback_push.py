@@ -217,9 +217,9 @@ class ProblemFeedbackPushService:
     async def record_issue_url(
         self, feedback_id: int, *, issue_url: str
     ) -> Optional[GameProblemFeedbackDeliveryRecord]:
-        """人为开完 issue 后贴回地址的落账入口，返回新写的结果行；记录不存在时返回 None。
+        """人为开完 issue 后贴回地址的写入入口，返回新写的结果行；记录不存在时返回 None。
 
-        与自动落账同一机制：写一行 GitHub 渠道的成功结果并发结束事件。
+        与自动写入同一机制：写一行 GitHub 渠道的成功结果并发结束事件。
         """
         record = await self._feedback_repo.get_feedback(feedback_id)
         if record is None:

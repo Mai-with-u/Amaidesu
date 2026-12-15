@@ -1,17 +1,17 @@
-"""目标账本：MinecraftAgent 下达给 MaiCraft 的目标的三簿记账与目标↔账本联动。
+"""目标记录：MinecraftAgent 下达给 MaiCraft 的目标的三簿记录与目标↔记录联动。
 
-三簿是纯内存记账，可独立构造断言（不需要建 Agent）：
+三簿是纯内存记录，可独立构造断言（不需要建 Agent）：
 - 目标此刻的样子（``note``：任务状态 / 提问 / 正在做的事）——任务状态提示、
   看一眼与交付门禁都读它；
 - 被暂停的目标（提问与暂停都算"要模型动手才会往下走"）；
 - 最近结束的目标（新任务开始时清空，恢复与集中整理带上看）。
 
-任务账与批级委派账联动：经注入的 ``task_tracker`` 写框架侧账本（受理登记 /
+任务记录与批级委派记录联动：经注入的 ``task_tracker`` 写框架侧记录（受理登记 /
 进度 / 终态 / 停滞标记），目标到终态时给本批吸收的委派写一条游戏侧进展备注
 （快照 ``game_progress_notes``，状态不动——委派终态只由交付上报 / 撤单 /
-下播兜底写）``task_tracker`` 缺省 None = 只记内存簿，不写框架账（无任务基建
+下播兜底写）``task_tracker`` 缺省 None = 只记内存簿，不写框架记录（无任务基建
 的装配降级）。批级委派的任务号清单经构造注入的 ``finished_ids`` 供给现取
-（即 :class:`DelegationBook.finished_ids`）：批的生命周期归 Agent，账本只读
+（即 :class:`DelegationBook.finished_ids`）：批的生命周期归 Agent，记录只读
 快照、不持它。
 
 通知路由（结束/暂停/提问时唤醒哪个队列）留在 Agent；本模块只出文案：
@@ -215,7 +215,7 @@ def _no_batch_task_ids() -> Sequence[str]:
 
 
 class GoalLedger:
-    """目标三簿与目标↔任务账/委派账的记账。非线程安全；仅在 Agent 事件循环内使用。"""
+    """目标三簿与目标↔任务记录/委派记录的登记联动。非线程安全；仅在 Agent 事件循环内使用。"""
 
     def __init__(
         self,
@@ -225,9 +225,9 @@ class GoalLedger:
         finished_ids: Optional[Callable[[], Sequence[str]]] = None,
     ) -> None:
         """Args:
-        task_tracker: 框架侧任务账（缺省 None = 只记内存簿的装配降级）
-        agent_name: 发起方注册名（任务账登记的 initiator）
-        finished_ids: 本批已入账、待联动结算的委派任务号供给（即
+        task_tracker: 框架侧任务记录（缺省 None = 只记内存簿的装配降级）
+        agent_name: 发起方注册名（任务记录登记的 initiator）
+        finished_ids: 本批已写入、待联动结算的委派任务号供给（即
             :class:`DelegationBook.finished_ids` 的只读快照）；缺省 None =
             批级联动无任务号（无委派基建的装配降级）
         """
@@ -242,10 +242,10 @@ class GoalLedger:
     # ----- 三簿：目标此刻的样子 / 被暂停 / 最近结束 -----
 
     def pause_notice_sent(self, goal_id: int) -> bool:
-        """这个目标的暂停是否已经给模型发过通知：判定只看通知簿，不看账本状态。
+        """这个目标的暂停是否已经给模型发过通知：判定只看通知簿，不看记录状态。
 
-        账本的暂停态可能被批内的目标查询先记上（看门狗叫醒的批读一眼目标就把
-        paused 记了账），随后事件流才送来暂停事件——按账本判会把第一次通知吞掉。
+        记录的暂停态可能被批内的目标查询先记上（看门狗叫醒的批读一眼目标就把
+        paused 记上），随后事件流才送来暂停事件——按记录判会把第一次通知吞掉。
         """
         return goal_id in self._pause_notified
 
@@ -353,7 +353,7 @@ class GoalLedger:
             )
 
     def register_and_settle(self, run: GoalRun) -> None:
-        """execute 当场返回终态的目标补记账：先按受理登记、再写终态，账本才广播得出这次变化。"""
+        """execute 当场返回终态的目标补写记录：先按受理登记、再写终态，记录才广播得出这次变化。"""
         if self._task_tracker is not None:
             self._task_tracker.track(
                 task_id=ledger_task_id(run.goal_id),
@@ -365,7 +365,7 @@ class GoalLedger:
         self.update_task_ledger(run)
 
     def update_task_ledger(self, run: GoalRun, summary: str = "") -> None:
-        """目标进度/终态写任务账；终态时给本批吸收的委派写游戏侧进展备注。"""
+        """目标进度/终态写任务记录；终态时给本批吸收的委派写游戏侧进展备注。"""
         ledger = self._framework_ledger()
         if ledger is None:
             return
@@ -375,7 +375,7 @@ class GoalLedger:
             self._note_batch_progress(_dry_goal_summary(run))
 
     def note_stalled(self, run: GoalRun) -> None:
-        """Mod 报告目标停着没动静的账面中间态：快照带停滞标记，本批委派账同步打标。"""
+        """Mod 报告目标停着没动静的记录中间态：快照带停滞标记，本批委派记录同步打标。"""
         ledger = self._framework_ledger()
         if ledger is not None:
             ledger.update(

@@ -6,7 +6,7 @@ AgentManager 仓储 / tool_registry 回退逻辑测试。
 - ``enable_agent(name)`` 不传仓储 → 回退到成员（Dashboard 动态启用场景）
 - ``enable_agent(name, deps=AgentDeps(commitments_repo=explicit))`` → 显式值覆盖成员
 - ``tool_registry`` 同样的回退逻辑
-- ``instantiate_agent`` 签名接受账本两仓储、游戏事件仓储与删除/遮名服务
+- ``instantiate_agent`` 签名接受委派记录两仓储、游戏事件仓储与删除/遮名服务
 
 通过 ``unittest.mock.patch`` stub ``factory.instantiate_agent``，避免真实构造
 ``StreamerAgent``。
@@ -50,7 +50,7 @@ def stub_factory():
 
 @pytest.fixture
 async def manager_with_repos(stub_factory) -> AsyncGenerator[tuple[AgentManager, list], None]:
-    """构造带账本仓储 + tool_registry 的 AgentManager；patch 工厂以记录调用。"""
+    """构造带委派记录仓储 + tool_registry 的 AgentManager；patch 工厂以记录调用。"""
     patcher, calls = stub_factory
     mgr = AgentManager(
         tool_registry=ToolRegistry(),
@@ -129,7 +129,7 @@ async def test_enable_agent_without_members_passes_none(stub_factory) -> None:
 
 
 def test_factory_signature_takes_single_deps_value_object() -> None:
-    """``instantiate_agent`` 的基建签名收敛为单一 ``deps`` 值对象；账本仓储与删除服务在 AgentDeps 字段里。"""
+    """``instantiate_agent`` 的基建签名收敛为单一 ``deps`` 值对象；委派记录仓储与删除服务在 AgentDeps 字段里。"""
     from src.modules.agents.deps import AgentDeps as DepsClass
     from src.modules.agents.factory import instantiate_agent
 

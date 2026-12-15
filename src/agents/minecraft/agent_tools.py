@@ -617,7 +617,7 @@ class ToolAbsorbMixin:
                     if change is not None:
                         self._queue_place_mark(change)
                 # 当场完成的目标（记地点、只读分析、瞬发失败）没有后台过程，结果已经在回复里；
-                # 账面仍要记：先登记再写终态，直接写会因条目不存在而落空（终态变化广播不出来）。
+                # 记录仍要写：先登记再写终态，直接写会因条目不存在而落空（终态变化广播不出来）。
                 self._goal_ledger.remember_finished(run)
                 self._goal_ledger.register_and_settle(run)
                 self._solo_pacing.note_goal_finished(run.goal_id, run.ability, run.purpose, run.result_status)
@@ -665,7 +665,7 @@ class ToolAbsorbMixin:
                 run.result_status or ("cancelled" if arguments.get("operation") == "cancel" else ""),
             )
             self._mining_facts.absorb_goal_result(self._mining_world_key(), run.result)
-            # 模型先于结束事件读到结束的 obtain/timer：同步回炉计时与活跃计时器对账
+            # 模型先于结束事件读到结束的 obtain/timer：同步回炉计时与活跃计时器核对
             self._furnace_waits.absorb(run)
             self._wait_progress.absorb_timer(run)
             if run.finished:

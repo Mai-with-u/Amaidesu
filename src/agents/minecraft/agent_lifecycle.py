@@ -172,7 +172,7 @@ class LifecycleMixin:
         except Exception as exc:  # noqa: BLE001 - 注册异常兜底
             self._logger.warning(f"Agent 私有 MCP 注册失败: {type(exc).__name__}: {exc}")
             return
-        # 登记进注册表之后再挂连接态回调：初次 setup 已由上面 register_tool_provider 入账；
+        # 登记进注册表之后再挂连接态回调：初次 setup 已由上面 register_tool_provider 写入；
         # 此后无论启动期失败后的首次后台恢复、中途断线重连还是手动重连，连上都走 refresh 换血补注册
         prov.on_connection_changed = self._on_mcp_connection_changed
         self.register_mcp_client(client)

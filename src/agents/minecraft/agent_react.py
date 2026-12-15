@@ -142,7 +142,7 @@ class ReActMixin:
     # ==================================================================
 
     def receive_prompt(self, *, content: str, source: str = "") -> bool:
-        """接收递话（纯文本留言，不派任务、不进账本）：入队 + 唤醒；收工态拒收。
+        """接收递话（纯文本留言，不派任务、不进委派记录）：入队 + 唤醒；收工态拒收。
 
         主播或运营发来非聊天类的补充要求、且手上已有在做委派时，自动附上一次交付提醒：
         原委派要是已经做完，先交付结单再接着做，防止把换活塞进同一张旧单里。
@@ -168,8 +168,8 @@ class ReActMixin:
         """接收委派（framework_delegate）：指令入队（带任务号）+ 唤醒。
 
         拒收一律回一句人话理由（不返回 None）：调用方把 None 当"受理成功"，
-        拒收却不给理由就会留下一条账面已受理、执行侧从没收到的僵尸任务。
-        收工态拒收并如实记账；游戏没连上时拒收并说明原因。
+        拒收却不给理由就会留下一条记录上已受理、执行侧从没收到的僵尸任务。
+        收工态拒收并如实记录；游戏没连上时拒收并说明原因。
         """
         if not self._live_active:
             self._logger.warning(f"收工态拒收委派（task_id={task_id}）：{instruction[:60]}")
@@ -186,9 +186,9 @@ class ReActMixin:
         return None
 
     def cancel_task(self, task_id: str, source: str = "", reason: str = "") -> bool:
-        """硬取消：清委派追踪清单 + 账面 cancelled + 注入停手通知（不打断当前工具调用）。
+        """硬取消：清委派追踪清单 + 记录写 cancelled + 注入停手通知（不打断当前工具调用）。
 
-        还排在消息队列里、没被任何批次吸收的委派单同样可撤：直接出队并记账，
+        还排在消息队列里、没被任何批次吸收的委派单同样可撤：直接出队并记录，
         不注入停手通知（模型根本没见过这条指令，无需停手）。
         ``reason`` 非空时原文附进停手通知，供下一轮读到取消原因。
         """
@@ -213,7 +213,7 @@ class ReActMixin:
         """并发向游戏直连取消全部在跑目标：单目标超时或异常不阻塞其余目标停手。
 
         单个目标取消超时（``cancel_goal_timeout_s``）或失败（游戏没连上、目标已结束）记 warning 并计入
-        ``not_stopped``；``settle_ledger`` 为真（委派收手路径）时当场摘除跟踪并把目标在任务账本里结算掉，
+        ``not_stopped``；``settle_ledger`` 为真（委派收手路径）时当场摘除跟踪并把目标在委派记录里结算掉，
         不留僵尸运行目标；为假（急停原路径）时维持事件流回执收尾。
         返回每个目标停没停，叫停回执据此告诉主播哪个目标可能还在做；没停住的原因（Mod 原始报错）只进日志。
         """
@@ -259,8 +259,8 @@ class ReActMixin:
     async def cancel_task_now(self, task_id: str, source: str = "", reason: str = "") -> bool:
         """急取消（运营 REST 与撤单兜底用）：先确认该单确实在队列或本 Agent 追踪清单里，再叫停在跑目标。
 
-        只对还在队列里没开跑的单直接撤队记账，不去停其它单正在跑的目标；只有本 Agent 正在办的在途单
-        才直连取消在跑目标并记账发回执，避免撤一件误伤另一件的目标。
+        只对还在队列里没开跑的单直接撤队并记录，不去停其它单正在跑的目标；只有本 Agent 正在办的在途单
+        才直连取消在跑目标并记录、发回执，避免撤一件误伤另一件的目标。
         """
         if self._wake_queue.drop_task(task_id):
             self._delegations.reject(task_id, summary=f"被取消（source={source or '未知'}）")
@@ -280,9 +280,9 @@ class ReActMixin:
     async def stop_actions(self, reason: str = "", *, cancel_delegations: bool = False) -> bool:
         """急停：直连取消所有在跑游戏目标并注入叫停理由，游戏 Agent 下一轮读到后调整。
 
-        默认不撤委派单（角色停手但任务账不动）；``cancel_delegations`` 为真时
-        连名下委派单一起撤（复用 cancel_task 的记账与通知路径）。
-        做完照旧的停手与记账后发一条回执给主播：哪些目标停下了、哪个没停下、手上的活撤没撤。
+        默认不撤委派单（角色停手但任务记录不动）；``cancel_delegations`` 为真时
+        连名下委派单一起撤（复用 cancel_task 的记录与通知路径）。
+        做完照旧的停手与记录后发一条回执给主播：哪些目标停下了、哪个没停下、手上的活撤没撤。
         """
         outcome = await self._cancel_tracked_goals()
         held = self._delegations.tracked_ids()
@@ -374,12 +374,12 @@ class ReActMixin:
         """对正在做的委派收手（换活、先搁下或发起方结单时由委派受理核心调用）。
 
         按顺序执行：
-        1. 若指令还在消息队列里没被任何批次读到，直接从队列撤除并返回"尚未开跑"——不动账本，
+        1. 若指令还在消息队列里没被任何批次读到，直接从队列撤除并返回"尚未开跑"——不动记录，
            后续也不会跟着新任务一起被吸收成 succeeded。
         2. 若已吸收进批次：推进收手纪元（在跑的 ReAct 批在当前 await 返回后立即停步）→
            提取当前进度摘要，仅在 ``handover=True``（``when_busy="replace"`` 换活）时生成紧凑交接摘要，
            其余结单/撤单/搁下分支一律清空旧摘要防污染下次新任务 → 直连取消在跑游戏目标并清理跟踪 →
-           从委派账摘除该单（不写账本）→ 复位任务完成态。
+           从委派记录摘除该单（不写记录）→ 复位任务完成态。
         """
         if self._wake_queue.drop_task(task_id):
             self._delegations.release(task_id)
@@ -416,7 +416,7 @@ class ReActMixin:
     async def _emit_stop_receipt(self, receipt: str) -> None:
         """叫停回执作为 attention_required 发给主播：只是叫停的结果，不带本批路上碰到的身体事件。
 
-        回执发不出去只记日志：停手与记账已经做完，不能因为回执失败让撤单或急停报错。
+        回执发不出去只记日志：停手与记录已经做完，不能因为回执失败让撤单或急停报错。
         """
         try:
             await self._emit_game_event("attention_required", receipt, include_body_events=False)
@@ -862,7 +862,7 @@ class ReActMixin:
         # 换到备用模型时思考由引擎丢弃，这里只管原样存
         loop.messages.append(response_to_assistant_message(response))
 
-        # 中间工具调用步骤的正文记成名下委派的最近一句判断：主播每回合决策前从任务账本读，不靠订阅
+        # 中间工具调用步骤的正文记成名下委派的最近一句判断：主播每回合决策前从委派记录读，不靠订阅
         if tool_calls and (response.content or "").strip():
             self._delegations.note_reply(response.content or "", now_ms())
         # 中间工具调用步骤的正文进只读观察者响应卡；自然终止轮的正文由交付卡承载，不重复发。

@@ -196,7 +196,7 @@ class WaitingMixin:
             self._commitment_ledger_dirty = True
 
     def _note_active_player_uuid(self, player_uuid: str) -> None:
-        """记录本场近期游戏公屏或肢体/交付互动过的在线玩家 UUID（有界去重，新见时标记刷新账本）。"""
+        """记录本场近期游戏公屏或肢体/交付互动过的在线玩家 UUID（有界去重，新见时标记刷新记录）。"""
         uid = (player_uuid or "").strip()
         if not uid:
             return

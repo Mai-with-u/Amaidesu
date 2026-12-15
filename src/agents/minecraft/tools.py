@@ -677,7 +677,7 @@ class MaicraftMcpProvider(McpToolProvider):
 
     通用 MCP 查询适配器按"server 侧有任务查询工具"的形态约定（``task_query_tool``
     + ``task_status_map``）声明；MaiCraft v1 没有那种工具，任务快照经
-    ``goal(get)`` 读、账本编号要先还原成目标编号——形态对不上，所以在绑定处
+    ``goal(get)`` 读、记录编号要先还原成目标编号——形态对不上，所以在绑定处
     用子类就地适配：``goal_lookup`` 由 Agent 注入（即宿主自己的 MaiCraft 读取通道）。
 
     可见名单：全部工具只给 minecraft 自己（主播看游戏走 minecraft_glance 精简
@@ -703,7 +703,7 @@ class MaicraftMcpProvider(McpToolProvider):
         self._goal_lookup = goal_lookup
 
     async def query_task(self, task_id: str) -> Optional[dict]:
-        """按账本编号查目标快照：``maicraft-goal-N`` 还原成目标编号后调 ``goal(get)``。
+        """按记录编号查目标快照：``maicraft-goal-N`` 还原成目标编号后调 ``goal(get)``。
 
         连接失败、目标查不到或回复读不懂一律返回 ``None``（跟踪循环按无新事实
         处理，不据此改账）。

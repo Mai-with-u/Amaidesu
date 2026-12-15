@@ -1206,7 +1206,7 @@ class LeadCoordinator:
         source: str = STREAMER_AGENT_NAME,
         source_dialogue: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        """向当前主控游戏 Agent 转达观众建议或提醒（非强杀、不建委派账本）。
+        """向当前主控游戏 Agent 转达观众建议或提醒（非强杀、不建委派记录）。
 
         content 非空时每条退出路径都发布 ``agent.lead.suggestion`` 观测事件（含拒收）；
         content 为空直接返回、不发事件。

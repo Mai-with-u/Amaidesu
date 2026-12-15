@@ -346,7 +346,7 @@ class MinecraftAgent(
             tool_registry: 可选 ToolRegistry（注册 Agent 专属工具 + 动态发现 MCP 工具）
             thinking_sink: 可选思考流旁路出口（鸭子类型：任何带
                 ``on_thinking_delta(round_id, phase, step, seq, text_delta)`` 方法的对象）。
-            task_tracker: 通用任务基建。委派任务的账面由本 Agent 写；后台目标同时记进账本，
+            task_tracker: 通用任务基建。委派任务的记录由本 Agent 写；后台目标同时记进记录，
                 主播的任务查询与长时间无进展告警复用它。
             skill_library: 技能库。注入时系统提示词附技能目录，并提供
                 ``minecraft_skill`` 按名读正文；本地是直播策略，玩法技能从 MaiCraft 的
@@ -442,11 +442,11 @@ class MinecraftAgent(
         self._mining_facts = WorldMiningFacts()
         # 速览里记住的地点：最多 5 分钟真读一次世界记忆；记地点成功、换存档、连接变化时提前作废
         self._remembered_places = RememberedPlacesCache(self._clock)
-        # 按名字点了对手的切磋：下令时记下名字，收手时连同输赢发一条玩家互动给存储记账（不改怎么打）
+        # 按名字点了对手的切磋：下令时记下名字，收手时连同输赢发一条玩家互动给存储登记（不改怎么打）
         self._spar_opponents = SparOpponents()
         # 她在游戏公屏打出去的话：交出去了就发一条给存储记进游戏公屏（认她在回应哪位玩家），不改怎么说
         self._self_chats = SelfChatLog()
-        # 已完成自发公屏提取的 sequence 目标编号去重表（防止 execute/goal/events 多路重复记账）
+        # 已完成自发公屏提取的 sequence 目标编号去重表（防止 execute/goal/events 多路重复登记）
         self._seen_sequence_chat_goals: Dict[int, None] = {}
         # 最近一次速览看自己读到的（维度, x, z）与读到的时刻：主播要游戏情境时拿它和地点清单现算距离，不另读游戏
         self._last_position: Optional[Tuple[Tuple[str, float, float], float]] = None
@@ -476,9 +476,9 @@ class MinecraftAgent(
         # 记地点成功是在同步的回执处理里认出来的，先连同当时的存档与时刻排进待发队列，回到异步处再发
         self._near_places = NearPlaceTracker(self._clock)
         self._pending_place_marks: List[GamePlacePayload] = []
-        # 当场就结束的游戏公屏说话排在这里，回复记账之后发出（记账是同步的，发事件要等）
+        # 当场就结束的游戏公屏说话排在这里，回复登记之后发出（登记是同步的，发事件要等）
         self._pending_self_chats: List[str] = []
-        # 同步回复里发现 /attempts 被折叠进 result.folded 的已结束 sequence，留待异步 flush 阶段按路径读回后记账
+        # 同步回复里发现 /attempts 被折叠进 result.folded 的已结束 sequence，留待异步 flush 阶段按路径读回后登记
         self._pending_folded_self_chat_runs: List[GoalRun] = []
         # obtain 装好炉先走时自动挂的回炉计时：没响之前模型结束一轮算在等炉子，不催、不上报、不代发停了没交付
         self._furnace_waits = FurnaceWaits(self._clock)
@@ -638,12 +638,12 @@ class MinecraftAgent(
         self._seen_photograph_paths: Deque[str] = deque(maxlen=16)
         # 相邻两次推理请求的历史只该在尾部追加；集中整理与开新任务之外的改写记告警
         self._prefix_guard = PrefixGuard("MinecraftAgent")
-        # 委派账：批内追踪（两份任务号清单）与账面写入的单一管辖；批任务号
-        # 只读视图供目标账本联动结算。批生命周期由本 Agent 驱动，账只管记账
+        # 委派记录：批内追踪（两份任务号清单）与记录写入的单一管辖；批任务号
+        # 只读视图供目标记录联动结算。批生命周期由本 Agent 驱动，记录只管登记
         self._delegations = DelegationBook(task_tracker=task_tracker, agent_name=self.name)
 
-        # 后台目标账本：在跟踪的目标此刻的样子、最近结束的目标、被暂停的目标，
-        # 以及目标 ↔ 任务账/委派账的记账联动（通知路由留在 Agent）。
+        # 后台目标记录：在跟踪的目标此刻的样子、最近结束的目标、被暂停的目标，
+        # 以及目标 ↔ 任务记录/委派记录的写入联动（通知路由留在 Agent）。
         # 批任务号供给在此一次注入：联动结算的写方法内部自取，不会出现漏传
         self._goal_ledger = GoalLedger(
             task_tracker=task_tracker, agent_name=self.name, finished_ids=lambda: self._delegations.finished_ids

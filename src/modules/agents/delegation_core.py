@@ -1,4 +1,4 @@
-"""委派受理核心（DelegationCore）：跨 Agent 委派受理与结单的任务账本唯一事实源。
+"""委派受理核心（DelegationCore）：跨 Agent 委派受理与结单的委派记录唯一事实源。
 
 LLM 工具面（AgentControlProvider）与运营控制面（AgentControl）共用同一
 DelegationCore 单例；各类语义见 DelegationCore 的 docstring。
@@ -163,11 +163,11 @@ class _WatchdogEntry:
 
 
 class DelegationCore:
-    """委派受理与结单核心：任务账本唯一事实源，组合根单例供 LLM 工具面与运营控制面共用。
+    """委派受理与结单核心：委派记录唯一事实源，组合根单例供 LLM 工具面与运营控制面共用。
 
     不变量：
-    1. 每个执行者任何时刻至多一件【在做】（账面 accepted / running / waiting_for_decision），
-       其余未了结的委派都在【待办】（账面 queued：未开工或先搁下）。
+    1. 每个执行者任何时刻至多一件【在做】（记录上 accepted / running / waiting_for_decision），
+       其余未了结的委派都在【待办】（记录上 queued：未开工或先搁下）。
     2. 换活必须结单：目标手上有【在做】且选 ``when_busy="replace"`` 时，按顺序让执行者收手 →
        送达新件 → 结掉或搁下旧件；新件被目标拒收时立即把旧件原样送回执行者（送回也失败则搁回待办最前）。
     3. 发起方认定完成记 ``closed_by_initiator``，与执行方主动交付的 ``succeeded`` 严格区分。
@@ -211,7 +211,7 @@ class DelegationCore:
     # -------------------- 生命周期与后台定时巡检 --------------------
 
     def start(self) -> None:
-        """启动看门狗低频定时检查循环（幂等；无账本或间隔 ≤0 时跳过）。"""
+        """启动看门狗低频定时检查循环（幂等；无记录表或间隔 ≤0 时跳过）。"""
         if self._task_ledger is None or self._watchdog_interval_ms <= 0:
             return
         if self._watchdog_task is not None and not self._watchdog_task.done():
@@ -398,7 +398,7 @@ class DelegationCore:
             )
             return
         logger.warning(
-            f"委派无活动提醒降级账本告警（发起方 '{record.initiator}' 无可用递话入口或拒收）: "
+            f"委派无活动提醒降级为记录告警（发起方 '{record.initiator}' 无可用递话入口或拒收）: "
             f"task_id={record.task_id}，已 {waited_min} 分钟无活动"
         )
         if self._task_ledger is not None:
@@ -407,7 +407,7 @@ class DelegationCore:
     # -------------------- 看板辅助与序号分配 --------------------
 
     def _alloc_backlog_no(self, executor: str, existing: int = 0) -> int:
-        # 续播恢复可能已把上一进程的待办单直接写回任务账本，分配前先与账本既有最大短编号对齐以免撞号
+        # 续播恢复可能已把上一进程的待办单直接写回委派记录，分配前先与记录里既有最大短编号对齐以免撞号
         floor = self._backlog_nos.get(executor, 0)
         if self._task_ledger is not None:
             for item in read_board(self._task_ledger, executor).backlog:
@@ -690,7 +690,7 @@ class DelegationCore:
         queued_snapshot = {**base_snapshot, QUEUED_AT_KEY: ts}
         board_preview = read_board(self._task_ledger, executor)
         position = 1 if front else len(board_preview.backlog) + 1
-        # 新排入待办的委派直接按 queued 状态入账广播，避免先伪造 accepted 导致落库误把排队单记成已在做
+        # 新排入待办的委派直接按 queued 状态写入广播，避免先伪造 accepted 导致落库误把排队单记成已在做
         self._task_ledger.register(
             task_id=task_id,
             provider="framework",
@@ -737,7 +737,7 @@ class DelegationCore:
         return f"{BACKLOG_LABEL_PREFIX}{no}"
 
     def _settle_old_in_hand(self, item: BoardItem, *, current: str, progress: str, held_if_shelved: bool) -> None:
-        """按 ``current``（done / shelve / drop）把已收手的旧在做单落账。"""
+        """按 ``current``（done / shelve / drop）把已收手的旧在做单写入。"""
         assert self._task_ledger is not None
         if current == "done":
             detail = f"：{progress}" if progress else ""
@@ -938,7 +938,7 @@ class DelegationCore:
                 msg = self._rollback_in_hand(target, in_hand, merged_progress, rejected)
                 return _DelegationOutcome(ok=False, error="refused", message=msg)
 
-            # 新件已送达：先按 current 结掉或搁下旧件，再把新件落账为唯一【在做】
+            # 新件已送达：先按 current 结掉或搁下旧件，再把新件写入为唯一【在做】
             self._settle_old_in_hand(in_hand, current=old_outcome, progress=merged_progress, held_if_shelved=False)
             ts = self._clock()
             if picked is not None:
@@ -1129,7 +1129,7 @@ class DelegationCore:
                     status=status,
                 )
 
-            # 情况 2：处置的是【在做】那件——先让执行者收手，再落账并自动送达下一件就绪待办
+            # 情况 2：处置的是【在做】那件——先让执行者收手，再写入并自动送达下一件就绪待办
             released = await self._release_in_hand(target, found, reason=progress or action)
             if released is None:
                 if action == "shelve":

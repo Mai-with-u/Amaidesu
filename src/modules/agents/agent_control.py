@@ -1,7 +1,7 @@
 """框架级 Agent 控制面（AgentControl）：pause / resume / 停机 / 递话 / 运营直派 / 急停等直接调用接口。
 
 不进 ToolRegistry、不暴露给 LLM 工具面，由 Dashboard 控制面（REST）直调；
-委派与递话经 delegation_core 的 DelegationCore 单例受理，与工具面共享同一账本。
+委派与递话经 delegation_core 的 DelegationCore 单例受理，与工具面共享同一委派记录。
 """
 
 from __future__ import annotations
@@ -89,9 +89,9 @@ class AgentControl:
     async def cancel_task(self, name: str, task_id: str, *, source: str = "operator", reason: str = "") -> dict:
         """硬取消指定 Agent 的任务（控制面直调，供运营 REST）。
 
-        账本在位且该任务是委派单时走统一 ``DelegationCore.settle(outcome='drop')``：
+        委派记录在位且该任务是委派单时走统一 ``DelegationCore.settle(outcome='drop')``：
         待办件直接移除不碰执行者，在做件收手后自动送达下一件待办；
-        无账本或非委派任务走执行 Agent 的 ``cancel_task_now``。
+        无委派记录或非委派任务走执行 Agent 的 ``cancel_task_now``。
         """
         agent = self._manager.get_agent_by_name(name)
         if agent is None:

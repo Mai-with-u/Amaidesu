@@ -12,7 +12,7 @@ ToolRegistry —— 工具注册中心
   （``src/modules/tools/tool_health_monitor.py``）
 - 可见名单：每个 ``ToolSpec`` 自带 ``visible_to`` 字段声明可见给哪些 Agent
   （None = 默认 ``DEFAULT_VISIBLE_TO``，仅主播；fail-closed）；注册/刷新时
-  注册表一律从 spec 现算名单入账，``list_tools(for_agent=...)`` 按 Agent
+  注册表一律从 spec 现算名单写入，``list_tools(for_agent=...)`` 按 Agent
   计算工具列表。名单只约束可见性，``invoke()`` 不校验。
 
 接口约定（窄面）：register（去重保留先注册）/ register_provider（注册键 = 派生
@@ -134,7 +134,7 @@ class ToolRegistry:
         # 可选事件总线：挂载后每次调用完成 emit tool.result.<name>
         # 熔断/恢复时额外 emit tool.health.<name>
         self._event_bus = event_bus
-        # 单工具熔断器（仅在 invoke 触发失败/成功后由其记账；熔断/恢复
+        # 单工具熔断器（仅在 invoke 触发失败/成功后由其记录；熔断/恢复
         # 跃迁事件经其挂载的事件总线广播）
         self._health = ToolCircuitBreaker(event_bus=event_bus, failure_threshold=failure_threshold)
         # 注册名 → 所属 BaseToolProvider 实例（register_provider 时记录；
@@ -231,7 +231,7 @@ class ToolRegistry:
             )
         self._providers.append(provider)
         category = getattr(provider, "category", "") or ""
-        # 分类在登记期就落账（0 工具降级登记也要可见于分类目录；显式接管时允许覆盖旧分类）
+        # 分类在登记期就写入（0 工具降级登记也要可见于分类目录；显式接管时允许覆盖旧分类）
         self._record_category(provider.name, category, replace=replace_existing)
         new_count = 0
         for spec in specs:
@@ -357,7 +357,7 @@ class ToolRegistry:
         （工具 / 归属 / 可见名单；消失的工具连带清除熔断状态，存续工具保留
         "熔断待探活复位"），按 provider 当前 ``list_tools()`` 结果重新登记。
         Provider 对象与其分类记录保留（``_providers`` 不动）。
-        可见名单随 spec 声明：新工具集逐 spec 现算名单入账，无需注册期快照
+        可见名单随 spec 声明：新工具集逐 spec 现算名单写入，无需注册期快照
         或重派策略。
 
         前提：provider 自身的 specs 缓存已先行刷新（如 ``McpToolProvider``.
@@ -391,7 +391,7 @@ class ToolRegistry:
                 # 熔断历史只随工具消失而清除；存续工具保留"待探活复位"状态，
                 # 不能借刷新把"熔断待核实"洗成"健康"（reconnect 流程随后探活）
                 self._health.discard(name)
-        # 分类落账保鲜（0 工具换血也不丢分类归属）
+        # 分类写入保鲜（0 工具换血也不丢分类归属）
         category = getattr(provider, "category", "") or ""
         self._record_category(provider.name, category)
         # added 语义 = 新旧集合差（不是注册器去重计数——换血路径旧条目已摘除，

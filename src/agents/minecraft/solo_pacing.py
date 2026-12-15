@@ -93,7 +93,7 @@ _MAINTENANCE_PURPOSE_KEYWORDS = (
     "换装备",
     "丢垃圾",
 )
-# 已记录目标终态的去重容量：避免同一 goal_id 从 execute 回执与事件流重复记账
+# 已记录目标终态的去重容量：避免同一 goal_id 从 execute 回执与事件流重复登记
 _SEEN_OUTCOME_GOAL_LIMIT = 64
 # 位置样本环形缓冲上限
 _MAX_POSITION_SAMPLES = 64

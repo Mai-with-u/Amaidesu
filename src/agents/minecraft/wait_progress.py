@@ -217,7 +217,7 @@ class WaitProgress:
     def absorb_timer(self, run: GoalRun, arguments: Optional[Mapping[str, Any]] = None) -> None:
         """吸收一次 ``maicraft:timer`` 执行结果，同步当前挂着的自设计时器预计到期时刻。
 
-        优先使用 Mod 回执里权威的 ``details.pending`` 全量对账（覆盖 set/cancel/list 与回炉计时）；
+        优先使用 Mod 回执里权威的 ``details.pending`` 全量核对（覆盖 set/cancel/list 与回炉计时）；
         老版本或无 ``pending`` 时回退按调用参数（兼容 ``goal.parameters`` 与顶层 ``goal`` 快捷字段）登记或核销。
         """
         if run.ability != TIMER_ABILITY or run.result_status not in ("done", ""):

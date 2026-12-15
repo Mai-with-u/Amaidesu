@@ -1,9 +1,9 @@
-"""委派账：MinecraftAgent 名下委派任务的批内追踪与账面写入的单一管辖。
+"""委派记录：MinecraftAgent 名下委派任务的批内追踪与记录写入的单一管辖。
 
 委派从受理到终态是一条完整生命周期：受理入批 → 批次开跑重写 running →
-交付写终态 / 挂起写待定夺 / 收手移出由受理核心落账 / 撤单出账 / 下播强制结算。
-账面写入走注入的 ``task_tracker``（框架侧任务账本）；``task_tracker`` 缺省 None =
-不写框架账（无任务基建的装配降级），此时追踪清单也保持为空。
+交付写终态 / 挂起写待定夺 / 收手移出由受理核心写入 / 撤单移除 / 下播强制结算。
+记录写入走注入的 ``task_tracker``（框架侧委派记录）；``task_tracker`` 缺省 None =
+不写框架记录（无任务基建的装配降级），此时追踪清单也保持为空。
 
 两份清单是批的生命周期状态，时序契约在此锁定：
 - 本批已吸收、还没标 running 的任务号（``absorb`` 进来）；
@@ -11,10 +11,10 @@
 任何时刻每个执行者至多一件【在做】，不再有急件暂放清单（搁下统一由委派受理核心先让本 Agent
 收手，再放回待办最前，轮到时按新任务重送达）。
 
-``finished_ids`` 只读视图供目标账本联动写进展备注：批内目标收尾一步时，
+``finished_ids`` 只读视图供目标记录联动写进展备注：批内目标收尾一步时，
 本批吸收的委派在快照里记一条游戏侧进展（状态不动，见
 ``GoalLedger._note_batch_progress``）。消息队列与停手通知的注入留在
-Agent——那是消息路由的事，账只管账。
+Agent——那是消息路由的事，记录只管记录。
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ def _live_end_summary(record: Any) -> str:
 
 
 class DelegationBook:
-    """委派任务的批内追踪与账面写入。非线程安全；仅在 Agent 事件循环内使用。"""
+    """委派任务的批内追踪与记录写入。非线程安全；仅在 Agent 事件循环内使用。"""
 
     def __init__(self, *, task_tracker: Optional[Any] = None, agent_name: str = "") -> None:
         self._task_tracker = task_tracker
@@ -74,17 +74,17 @@ class DelegationBook:
 
     @property
     def finished_ids(self) -> Tuple[str, ...]:
-        """已入账 running、待本批写终态的任务号（只读快照，目标账本联动结算用）。"""
+        """已写入 running、待本批写终态的任务号（只读快照，目标记录联动结算用）。"""
         return tuple(self._finished_ids)
 
     def tracked_ids(self) -> Tuple[str, ...]:
-        """名下仍在追踪的委派任务号（待开跑 + 已入账 running；只读快照，收手/急停/撤单用）。"""
+        """名下仍在追踪的委派任务号（待开跑 + 已写入 running；只读快照，收手/急停/撤单用）。"""
         return tuple(self._batch_ids) + tuple(self._finished_ids)
 
     def release(self, task_id: str) -> bool:
-        """收手移出：把 ``task_id`` 从本 Agent 的待开跑与在办追踪清单里摘除，**不写任务账本**。
+        """收手移出：把 ``task_id`` 从本 Agent 的待开跑与在办追踪清单里摘除，**不写委派记录**。
 
-        供委派受理核心换活、先搁下或发起方结单时调用：账面后续写成认定完成、放回待办或回滚恢复，
+        供委派受理核心换活、先搁下或发起方结单时调用：记录后续写成认定完成、放回待办或回滚恢复，
         统一由受理核心写；从追踪清单摘除后，本批后续收尾不会把已收手的旧单误写成终态。
         返回该任务原本是否在本账追踪范围内。
         """
@@ -116,7 +116,7 @@ class DelegationBook:
     def note_reply(self, text: str, at_ms: int) -> None:
         """这一步说的话记成名下在跑的委派的旁注（只留最近一句，带时刻）：主播每回合决策前读，标明不一定对。
 
-        走账本旁注，不算进展：每步推理都刷新进展的话，原地打转时停滞告警永远不响。
+        走记录旁注，不算进展：每步推理都刷新进展的话，原地打转时停滞告警永远不响。
         """
         ledger = self._framework_ledger()
         content = text.strip()
@@ -151,7 +151,7 @@ class DelegationBook:
         return str(status) if status else None
 
     def hold(self, reason: str) -> None:
-        """委派停在待定夺：账面 ``waiting_for_decision``，追踪清单保留（批次重启时重写 running）。"""
+        """委派停在待定夺：记录 ``waiting_for_decision``，追踪清单保留（批次重启时重写 running）。"""
         ledger = self._framework_ledger()
         if ledger is None:
             return
@@ -166,13 +166,13 @@ class DelegationBook:
             )
 
     def reject(self, task_id: str, *, summary: str) -> None:
-        """未受理即拒收（收工态 / 队列中被撤）：账面直接写 cancelled，不进追踪清单。"""
+        """未受理即拒收（收工态 / 队列中被撤）：记录直接写 cancelled，不进追踪清单。"""
         ledger = self._framework_ledger()
         if ledger is not None:
             ledger.update(task_id, "cancelled", summary=summary)
 
     def cancel(self, task_id: str, *, summary: str) -> bool:
-        """撤单：在追踪清单内则移除并账面 cancelled；不在清单（未被本 Agent 吸收）返回 False。"""
+        """撤单：在追踪清单内则移除并写记录 cancelled；不在清单（未被本 Agent 吸收）返回 False。"""
         if task_id not in self._batch_ids and task_id not in self._finished_ids:
             return False
         if task_id in self._batch_ids:

@@ -248,7 +248,7 @@ class MaicraftAttentionCollector(MaicraftEventsCollector):
         )
         await self.emit_event(KIND_TO_EVENT[PLAYER_BODY_LANGUAGE], payload, source=self.name)
         self.logger.info(f"[身体事件] {payload.summary}（{PLAYER_BODY_LANGUAGE}）")
-        # 叙事发完再按事件上的玩家 UUID 记一笔互动（打招呼，扔给她东西的另记送东西）：只给存储记账，
+        # 叙事发完再按事件上的玩家 UUID 记一笔互动（打招呼，扔给她东西的另记送东西）：只给存储登记，
         # 主播不订阅，她当场说什么不变；没带 UUID 的认不出是谁，不记
         world = self._page_world
         for interaction in body_language_interactions(

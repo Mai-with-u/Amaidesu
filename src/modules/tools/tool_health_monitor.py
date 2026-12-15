@@ -2,7 +2,7 @@
 工具健康子系统：熔断器状态（``ToolCircuitBreaker``）+ 探活恢复循环（``ToolHealthMonitor``）
 
 熔断器由 ``ToolRegistry`` 构造时创建并持有，registry 的 invoke 主路径把每次
-执行结果交给它记账：连续失败计数达阈值则摘除工具（tripped），并通过事件总线
+执行结果交给它记录：连续失败计数达阈值则摘除工具（tripped），并通过事件总线
 广播 ``tool.health.<name>`` 跃迁（open/closed）。
 
 探活循环按 ``[tools.health].probe_interval_ms`` 节拍扫描 ``ToolRegistry.tripped_tools``，
@@ -52,7 +52,7 @@ class ToolHealthState:
     字段全部为零值起步；invocation 完成后由 ``record`` 维护；外部仅通过
     ``state_of``（只读本体）/ ``tool_health_snapshot`` / ``is_tripped`` /
     ``recover`` 触达。``provider``
-    在首次记账时落账（结果总是携带 spec），快照与恢复事件由此取归属提供者，
+    在首次记录时写入（结果总是携带 spec），快照与恢复事件由此取归属提供者，
     不回查注册表。
     """
 
@@ -86,7 +86,7 @@ class ToolCircuitBreaker:
         self._event_bus = event_bus
         self._failure_threshold = failure_threshold
 
-    # -------------------- 记账（invoke 主路径委托） --------------------
+    # -------------------- 记录（invoke 主路径委托） --------------------
 
     def state(self, name: str) -> ToolHealthState:
         """取单工具健康状态（懒初始化：首次失败/恢复前不存在）。"""
@@ -99,7 +99,7 @@ class ToolCircuitBreaker:
     def state_of(self, name: str) -> Optional[ToolHealthState]:
         """取单工具健康状态本体（只读；不存在返回 None，不懒初始化）。
 
-        与 ``state`` 的分工：``state`` 是记账路径的懒初始化取用，本方法给
+        与 ``state`` 的分工：``state`` 是记录路径的懒初始化取用，本方法给
         ``ToolHealthMonitor`` 等消费方一条只读通道——探活循环据此读
         ``tripped_at_ms`` 等类型化字段，不经过 ``tool_health_snapshot`` 的
         dashboard dict 形状（那是渲染协议，不是内部协议）。

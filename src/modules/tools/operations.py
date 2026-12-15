@@ -10,8 +10,8 @@ Dashboard 工具页与运维动作消费的"运营面"摘到本类：
 - 手动重连编排（``reconnect_provider``：重连 → 工具集刷新 → 探活复位熔断；
   失败报告携带机器可读的 ``reason`` 枚举，供 HTTP 层映射状态码）
 
-只读依赖：构造注入 ``ToolRegistry``，不持有登记账目。依赖协议是**同包
-内部协议**——本类与 ``ToolRegistry`` 同包，允许读其私有登记账目
+只读依赖：构造注入 ``ToolRegistry``，不持有登记数据。依赖协议是**同包
+内部协议**——本类与 ``ToolRegistry`` 同包，允许读其私有登记数据
 （``_providers`` / ``_tools`` / ``_tool_owner`` / ``_visible_to`` /
 ``_categories`` / ``_health``），只读不写；写路径（注册/换血/停用）仍归
 registry，重连编排内的工具集刷新与探活复位也经 registry 的公开方法
@@ -37,7 +37,7 @@ class ToolOperations:
     """工具运营面视图与重连编排（``ToolRegistry`` 的只读伴生对象）。
 
     Attributes:
-        registry: 只读依赖的工具注册表（构造注入；本类不修改其登记账目）
+        registry: 只读依赖的工具注册表（构造注入；本类不修改其登记数据）
     """
 
     def __init__(self, registry: "ToolRegistry") -> None:

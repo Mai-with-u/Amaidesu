@@ -250,7 +250,7 @@ class BaseAgent(abc.ABC):
     def receive_prompt(self, *, content: str, source: str = "") -> bool:
         """接收递话入口（纯文本留言：插话纠正/补充/提醒；**默认拒收**）。
 
-        与委派并列的原语——不派新任务、不进任务账本；source 仅用于日志
+        与委派并列的原语——不派新任务、不进委派记录；source 仅用于日志
         （如 "streamer" / "operator"）。子类按需实现：典型做法是文本入队
         或拼进下一轮决策参考块，消化方式由各 Agent 自定。
         """
@@ -259,13 +259,13 @@ class BaseAgent(abc.ABC):
         return False
 
     def cancel_task(self, task_id: str, source: str = "") -> bool:
-        """硬取消入口（运营/发起方强制清账；**默认拒收**）。
+        """硬取消入口（运营/发起方强制了结；**默认拒收**）。
 
         与 receive_delegation / receive_prompt 并列三件套。语义：从执行
-        Agent 的委派追踪清单移除该任务 + 账面写 cancelled 终态 + 通知执行
-        循环停手——单写者规则不动（取消经执行 Agent，框架不代写账面）。
+        Agent 的委派追踪清单移除该任务 + 记录写 cancelled 终态 + 通知执行
+        循环停手——单写者规则不动（取消经执行 Agent，框架不代写记录）。
         任务不在本 Agent 追踪范围（未知号/已终态）时返回 False。
-        source 仅用于日志与账面摘要。
+        source 仅用于日志与记录摘要。
         """
         del task_id, source
         logger.debug(f"Agent '{self.name or type(self).__name__}' 拒收取消（未实现取消入口）")
@@ -274,7 +274,7 @@ class BaseAgent(abc.ABC):
     async def cancel_task_now(self, task_id: str, source: str = "", reason: str = "") -> bool:
         """急取消入口（控制面异步直调）：默认与 ``cancel_task`` 同义。
 
-        能在撤单记账前让外部执行体（如游戏 Mod）立刻停手的 Agent 覆写本方法，
+        能在撤单记录前让外部执行体（如游戏 Mod）立刻停手的 Agent 覆写本方法，
         先停手再走 ``cancel_task``；默认实现直接转发同步取消。``reason`` 仅
         用于随停手通知转给执行循环，默认实现忽略。
         """
@@ -307,7 +307,7 @@ class BaseAgent(abc.ABC):
         """对正在做的委派收手（换活、先搁下或发起方结单时调用；**默认不支持**，返回 None）。
 
         语义：停掉本任务正在跑的外部动作，把 ``task_id`` 从本 Agent 的未读队列与在办追踪清单里摘除，
-        **不写任务账本终态**——账面接下来记认定完成、放回待办还是作废取消，或新件被拒收时把旧件
+        **不写委派记录终态**——记录接下来记认定完成、放回待办还是作废取消，或新件被拒收时把旧件
         原样送回，统一由委派受理核心写。``handover=True`` 仅在 ``when_busy="replace"`` 立即换活时
         由受理核心传入，表示允许子类为紧接着的新任务保留一份紧凑交接摘要；普通结单/撤单/搁下均为
         ``False``，新任务应保持干净开局。返回一句简短的"做到哪了"（空串表示还没做出可见进展）；
@@ -441,7 +441,7 @@ class BaseAgent(abc.ABC):
         source: str = "streamer",
         source_dialogue: Optional[List[str]] = None,
     ) -> bool:
-        """接收非强杀建议（观众点菜/善意提醒，不建委派账本、不打断当前行动）。
+        """接收非强杀建议（观众点菜/善意提醒，不建委派记录、不打断当前行动）。
 
         支持自主主控的子类应覆写本方法以按自身节奏吸收建议；未覆写时回退到
         ``receive_prompt``（未覆写 ``receive_prompt`` 的基类默认拒收返回 False）。
