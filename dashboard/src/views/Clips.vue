@@ -141,7 +141,7 @@ const sessionEndMs = computed(() => {
   return selectedSession.value.ended_at_ms ?? Date.now();
 });
 
-// ---- 本场记录（合并视图数据面）：记录流 + 整场搜索 ----
+// ---- 本场记录（合并视图数据来源）：记录流 + 整场搜索 ----
 const {
   records,
   loading: recordsLoading,

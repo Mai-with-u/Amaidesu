@@ -13,7 +13,7 @@
 <script setup lang="ts">
 // 流式点亮文本：lit 之前的段落实色加粗（已出声），其余灰（还没出声）。
 // 分段按句末标点近似引擎内部分句，粒度对齐 tts.utterance.sentence_boundary
-// 的段计数；lit 随 WS 进度事件增长（数据面在 useTtsReplay）。
+// 的段计数；lit 随 WS 进度事件增长（数据来源在 useTtsReplay）。
 import { computed } from 'vue';
 import { splitSpokenSegments } from '@/composables/useTtsReplay';
 

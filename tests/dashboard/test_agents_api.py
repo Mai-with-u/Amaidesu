@@ -1,4 +1,4 @@
-"""Agent 控制面 API（/api/v1/agents）：列表与状态、控制动作（高风险需 confirm）、递话、取消、直派
+"""Agent 控制 API（/api/v1/agents）：列表与状态、控制动作（高风险需 confirm）、递话、取消、直派
 
 AgentManager 用真实实例 + monkeypatch 工厂产出轻量替身 Agent，与 tests/modules/agents/test_supervisor.py 同一基建。
 """

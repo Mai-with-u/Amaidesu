@@ -42,7 +42,7 @@ REJECTION_MARKERS = (
 def http_json(
     method: str, url: str, body: Optional[Dict[str, Any]] = None, headers: Optional[Dict[str, str]] = None
 ) -> Any:
-    """发一次 JSON 请求；HTTP 错误连同响应正文一起抛出，便于看清控制面拒绝的原因。"""
+    """发一次 JSON 请求；HTTP 错误连同响应正文一起抛出，便于看清控制接口拒绝的原因。"""
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
     request = urllib.request.Request(url, data=data, method=method)
     request.add_header("Content-Type", "application/json")

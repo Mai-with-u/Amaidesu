@@ -46,7 +46,7 @@ AGENT_ALLOWED_PREFIXES = (
     "tool.result.",
     "core.startup",
 )
-# Agent 域输出事件（决策 / 流程 / 发言 / 任务 / 控制面事实）——Tool 域不得订阅
+# Agent 域输出事件（决策 / 流程 / 发言 / 任务 / 控制类事实）——Tool 域不得订阅
 DECISION_EVENTS = {
     "rundown.changed",
     "planner.decision",

@@ -1,4 +1,4 @@
-"""单场明细行打平（回看时间线与内容检索的数据面）。
+"""单场明细行打平（回看时间线与内容检索的数据来源）。
 
 把 live_chat + gifts + super_chats 三张明细表拉平为带 kind 的条目流：
 消息行带 message_id / reply_to_message_id 关联键；``before_timestamp_ms``

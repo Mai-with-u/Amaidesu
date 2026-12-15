@@ -46,7 +46,7 @@ export interface DecisionRoundDurations {
   totalMs?: number;
 }
 
-/** 一轮决策的卡片视图模型（主播视图"一次决定一张卡"的数据面） */
+/** 一轮决策的卡片视图模型（主播视图"一次决定一张卡"的数据来源） */
 export interface DecisionRoundCard {
   roundId: string;
   timestampMs: number;

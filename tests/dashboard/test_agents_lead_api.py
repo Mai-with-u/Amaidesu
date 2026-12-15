@@ -1,4 +1,4 @@
-"""Dashboard 动态主从控制面 REST API（GET / POST /api/v1/agents/lead、建议通道）测试。"""
+"""Dashboard 动态主从控制 REST API（GET / POST /api/v1/agents/lead、建议通道）测试。"""
 
 from __future__ import annotations
 

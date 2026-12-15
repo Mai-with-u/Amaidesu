@@ -376,7 +376,7 @@ class AgentManager:
         return True
 
     async def rebuild(self, name: str) -> bool:
-        """重建 Agent（控制面 restart / 心跳自愈复用）：完整清理 → 同路径重建 → 启动。
+        """重建 Agent（控制接口 restart / 心跳自愈复用）：完整清理 → 同路径重建 → 启动。
 
         前置：该 Agent 此前经 ``enable_agent`` 启用（构造入参已记住）。流程：
         ``disable_agent``（stop + 摘 provider + 关 MCP + unregister）→ 按

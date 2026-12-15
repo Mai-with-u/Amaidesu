@@ -1,7 +1,7 @@
 /**
  * 动态主从（主播主控 / 游戏主控）状态观测与导演人工切权组合式。
  *
- * 数据面：
+ * 查询接口：
  * - 首屏与手动刷新走 `GET /api/v1/agents/lead`（LeadCoordinator 未注入时 503 静默降级为不可用）；
  * - 实时刷新订阅 WebSocket 的 `agent.lead.changed` 事件：先按事件载荷就地更新主控状态，
  *   再经短防抖静默重拉全量快照以同步候选就绪清单（candidates / ready_candidates）；

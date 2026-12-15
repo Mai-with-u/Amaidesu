@@ -1,5 +1,5 @@
 """AgentControl 域的兼容入口：实现按职责拆分在 delegation_core（委派受理核心）、
-agent_control（框架控制面）与 agent_control_provider（LLM 工具清单与装配工厂），此文件只做再导出。
+agent_control（框架控制接口）与 agent_control_provider（LLM 工具清单与装配工厂），此文件只做再导出。
 既有 ``from src.modules.agents.control import ...`` 写法的消费方无需改动。
 """
 

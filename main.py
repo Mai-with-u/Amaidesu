@@ -1240,7 +1240,7 @@ async def _assemble_app_components(
         else:
             logger.info("[tools.health].enabled=false：仅保留 ToolRegistry 熔断判定，跳过探活循环")
 
-        # --- 框架 Agent 控制与委派原语（provider=framework；组合根单例 DelegationCore 供工具面与控制面共享）---
+        # --- 框架 Agent 控制与委派原语（provider=framework；组合根单例 DelegationCore 供工具面与控制接口共享）---
         from src.modules.agents.control import DelegationCore, build_agent_control_provider
 
         delegation_core = DelegationCore(agent_manager, task_records, event_bus=event_bus)

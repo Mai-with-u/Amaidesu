@@ -249,7 +249,7 @@ class ViewerRepo(BaseRepo):
         return await self._run_in_executor(_exec)
 
     async def viewer_insight_buckets(self) -> Dict[str, int]:
-        """观众活跃分桶与互动覆盖计数（互动分析页数据面）。
+        """观众活跃分桶与互动覆盖计数（互动分析页查询接口）。
 
         分桶互斥：``active_today``（本地时区今日零点后活跃）、``active_week``
         （近 7 天但非今日）、``active_month``（近 30 天但非近 7 天）、

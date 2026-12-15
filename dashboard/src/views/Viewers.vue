@@ -202,7 +202,7 @@
 /**
  * 观众列表 —— 跨场次观众统计的检索入口
  *
- * 数据面：GET /viewers（viewers 表，StorageRecorder 直写的跨场计数）。
+ * 读取接口：GET /viewers（viewers 表，StorageRecorder 直写的跨场计数）。
  * 搜索 250ms 防抖走服务端 LIKE（外部 ID / 昵称）；活跃时段过滤（今日零点后 /
  * 近 7 天）与排序（列 + 方向）都由服务端完成，排序取后端白名单列；点行按内部
  * 观众 ID 进入 /viewers/:viewerId 档案页（外部 ID 列只作展示：同一位观众可能

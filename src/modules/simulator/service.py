@@ -779,7 +779,7 @@ class SimulatorService:
         return self._replay_engine
 
     def config_snapshot(self) -> Optional[Dict[str, Any]]:
-        """当前生效配置的快照（setup 后可用；Dashboard 控制面只读展示用）。
+        """当前生效配置的快照（setup 后可用；Dashboard 控制接口只读展示用）。
 
         返回 ``SimulatorConfigSchema`` 校验后的字段集，未完成 setup 时返回 None。
         """

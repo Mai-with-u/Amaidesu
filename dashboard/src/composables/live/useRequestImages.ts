@@ -1,5 +1,5 @@
 /**
- * LLM 请求挂载图片的懒取缓存（时间线卡片"图片 N"入口的数据面）。
+ * LLM 请求挂载图片的懒取缓存（时间线卡片"图片 N"入口的查询接口）。
  *
  * 入口胶囊的数字来自批量统计（useRoundTokenStats 的 image_count），点击弹出
  * 弹层时才按 request_id 取实际图片（GET /llm/history/{id}/images，data URL

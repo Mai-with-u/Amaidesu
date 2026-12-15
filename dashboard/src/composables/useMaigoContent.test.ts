@@ -1,4 +1,4 @@
-// useMaigoContent.ts 同步内容页签数据面的测试
+// useMaigoContent.ts 同步内容页签查询接口的测试
 //
 // 覆盖：ensureLoaded 只在首次拉全量、refresh 重拉、单源失败写 loadError 其余源落位、
 // 内容源按场次与存档级分桶、场次源条目按类型分流、L0 明细懒取缓存、

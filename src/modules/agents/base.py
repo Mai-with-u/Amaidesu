@@ -272,7 +272,7 @@ class BaseAgent(abc.ABC):
         return False
 
     async def cancel_task_now(self, task_id: str, source: str = "", reason: str = "") -> bool:
-        """急取消入口（控制面异步直调）：默认与 ``cancel_task`` 同义。
+        """急取消入口（控制接口异步直调）：默认与 ``cancel_task`` 同义。
 
         能在撤单记录前让外部执行体（如游戏 Mod）立刻停手的 Agent 覆写本方法，
         先停手再走 ``cancel_task``；默认实现直接转发同步取消。``reason`` 仅
@@ -284,7 +284,7 @@ class BaseAgent(abc.ABC):
     def delegation_settled_status(self, task_id: str) -> Optional[str]:
         """查询执行者侧已关账委派的终态（如 succeeded / cancelled）。
 
-        发起方结单撞"不在追踪范围"（收手与急取消都失败）时，控制面用它判断
+        发起方结单撞"不在追踪范围"（收手与急取消都失败）时，控制接口用它判断
         能否幂等补记：执行者已按成功关账的在制件按"已正常完成"结单，不再报
         "未知号或已终态"。未关过账（仍在追踪、从未吸收或实现不支持查询）返回
         None——默认实现不支持查询，恒返回 None。
@@ -293,11 +293,11 @@ class BaseAgent(abc.ABC):
         return None
 
     async def stop_actions(self, reason: str = "", *, cancel_delegations: bool = False) -> bool:
-        """急停入口（控制面异步直调；**默认拒收**）。
+        """急停入口（控制接口异步直调；**默认拒收**）。
 
         语义：停掉本 Agent 当前所有在跑目标并注入一条叫停理由（含原文，
         供决策循环下一轮读到），默认不撤委派单；``cancel_delegations`` 为真时
-        连名下委派单一起撤。不支持急停的 Agent 返回 False（控制面映射 409）。
+        连名下委派单一起撤。不支持急停的 Agent 返回 False（控制接口映射 409）。
         """
         del reason, cancel_delegations
         logger.debug(f"Agent '{self.name or type(self).__name__}' 拒收急停（未实现急停入口）")

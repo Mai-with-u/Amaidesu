@@ -180,7 +180,7 @@ class DashboardServer:
         self.task_tracker = task_tracker
         # 动态主从协调器：/api/v1/agents/lead 读写端点的数据源；未注入时返回 503。
         self.lead_coordinator = lead_coordinator
-        # AgentControl 是 /api/v1/agents 控制面（pause/resume/shutdown/state）的
+        # AgentControl 是 /api/v1/agents 控制端点（pause/resume/shutdown/state）的
         # 直接调用接口；agent_manager 未注入（极简启动/测试）时保持 None，
         # 相关端点返回 503。
         self.agent_control: Optional[AgentControl] = (
@@ -207,14 +207,14 @@ class DashboardServer:
         )
         self.prompt_manager = prompt_manager
         self.config_service = config_service
-        # 注入 SimulatorService 让 `/api/v1/simulator/*` 控制面可用。
+        # 注入 SimulatorService 让 `/api/v1/simulator/*` 控制端点可用。
         # 未注入（如默认生产配置 enabled=false）时相关端点仍可调用（返回 is_available=false）。
         self.simulator_service = simulator_service
         # 运行期装配工厂：`/simulator/enable` 经此在免重启前提下构造 + setup
         # SimulatorService（组合根闭包，依赖与启动期装配同源）；未注入时
         # enable 端点返回失败指引。
         self.simulator_factory = simulator_factory
-        # 注入 LiveSessionManager 让 `/api/v1/sessions/*` 控制面可用（场次开启/结束/删除）。
+        # 注入 LiveSessionManager 让 `/api/v1/sessions/*` 控制端点可用（场次开启/结束/删除）。
         # 未注入时相关端点返回 is_available=false，不影响其余 API。
         self.session_manager = session_manager
         # 候场倒计时与临时维护协调器（未装配为 None：相关端点 503）

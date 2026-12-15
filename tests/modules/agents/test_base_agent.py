@@ -219,7 +219,7 @@ async def test_agent_control_provider_exposes_roster_only_for_receiving_agents(s
     reg = ToolRegistry()
     assert reg.register_provider(provider) == 4
 
-    # 6 个控制工具已移出 LLM 工具清单（控制面经 DashboardServer 直调 AgentControl）
+    # 6 个控制工具已移出 LLM 工具清单（控制接口经 DashboardServer 直调 AgentControl）
     removed = {
         f"framework_{n}"
         for n in ("pause_agent", "resume_agent", "shutdown_agent", "restart_agent", "list_agents", "agent_state")

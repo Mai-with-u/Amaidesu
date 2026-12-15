@@ -1,6 +1,6 @@
 """RundownTransitionRepo —— 流程单变更事实仓储（rundown_transitions，append-only）。
 
-每次环节变更一行事实，只插不改不删（分析"实际停留 vs 预期停留"的数据面）；
+每次环节变更一行事实，只插不改不删（分析"实际停留 vs 预期停留"的数据来源）；
 ``(live_session_id, at_ms)`` 索引支撑按场次的时间窗读取。
 """
 

@@ -214,7 +214,7 @@
 /**
  * 观众详情 —— 单观众档案：统计徽章 + 身份卡 + 对话交织 + 贡献明细 + 参与场次
  *
- * 按内部观众 ID 定位（路由 /viewers/:viewerId）。数据面：
+ * 按内部观众 ID 定位（路由 /viewers/:viewerId）。读取接口：
  * - GET /viewers/{viewerId}：档案聚合（统计行 + 外部 ID + 用过的昵称 + 三表边界 + 贡献汇总 + 场次数）
  * - GET /viewers/{viewerId}/messages：对话批次——观众消息与主播回复按时间交织，
  *   "加载更早"以 next_before 游标向前翻，跨批按后端行 id 去重

@@ -351,7 +351,7 @@ async def get_request_by_id(request_id: str, server: ServerDep) -> Optional[LLMR
 
 @router.post("/models/test", response_model=LLMModelTestResponse)
 async def test_model(request: LLMModelTestRequest, server: ServerDep) -> LLMModelTestResponse:
-    """模型连通性测试（模型注册表"测试"按钮数据面）。
+    """模型连通性测试（模型注册表"测试"按钮查询接口）。
 
     前端只报提供商名 + 模型标识（非敏感字符串）；连接参数与密钥按名从
     已保存配置解析（改完先保存再测试），密钥全程不出服务端。提供商未

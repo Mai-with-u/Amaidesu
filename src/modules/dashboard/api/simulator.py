@@ -1,5 +1,5 @@
 """
-Simulator API（观众模拟器控制面）
+Simulator API（观众模拟器控制 API）
 
 暴露 ``SimulatorService`` 的状态查询、启停控制、运行期装配与运行时数据 CRUD：
 - ``GET    /api/v1/simulator/status``       —— enabled / running / mode + 回放进度 + 配置摘要
@@ -20,7 +20,7 @@ Simulator API（观众模拟器控制面）
 设计取舍（与本仓库其它 API 端点对齐）：
 - 仅在 ``[simulator].enabled=true`` 时组合根会装配 ``SimulatorService``；此处允许
   注入为 None（如默认生产模式），端点返回 ``{enabled: false, is_available: false}``
-  而不是 404 —— 控制面要与"未启用"区分清楚。运行期启用走 ``/enable``：经组合根
+  而不是 404 —— 控制端点要与"未启用"区分清楚。运行期启用走 ``/enable``：经组合根
   注入的 ``simulator_factory`` 闭包现场装配（依赖与启动期装配同源），enabled 写盘
   持久化，免重启。
 - 人设/礼物 CRUD 走 ``SimulatorService`` 持有的 ``PersonaPool`` / ``GiftGenerator``
@@ -115,7 +115,7 @@ def _config_summary(server: "DashboardServer") -> Dict[str, Any]:
     return {k: section.get(k) for k in _CONFIG_SUMMARY_KEYS if k in section}
 
 
-# 控制面只展示的关键配置项（避免泄露完整原始 dict；其余字段在面板不消费）
+# 控制端点只展示的关键配置项（避免泄露完整原始 dict；其余字段在面板不消费）
 _CONFIG_SUMMARY_KEYS = (
     "enabled",
     "mode",

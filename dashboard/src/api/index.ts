@@ -219,7 +219,7 @@ export const debugApi = {
   // timeoutMs 可覆盖默认超时：整场回放的台词可能远长于手输单句，播放+合成耗时会超出默认值
   testTts: (request: TtsTestRequest, timeoutMs = 60000) =>
     api.post<TtsTestResponse>('/debug/tts/test', request, { timeout: timeoutMs }),
-  // 台前重播：同文本重合成（发言卡"重播"按钮数据面），走 handle_speech 完整生产链路
+  // 台前重播：同文本重合成（发言卡"重播"按钮查询接口），走 handle_speech 完整生产链路
   sayTts: (request: TtsSayRequest) =>
     api.post<TtsSayResponse>('/debug/tts/say', request, { timeout: 60000 }),
   getTtsStatus: () => api.get<TtsStatusResponse>('/debug/tts/status'),
@@ -293,7 +293,7 @@ export const skillsApi = {
     api.get<SkillBodyResponse>(`/skills/${encodeURIComponent(name)}/body`),
 };
 
-// Agent 控制面（运行态观测 + 框架级控制）
+// Agent 控制 API（运行态观测 + 框架级控制）
 //
 // `GET /agents`：已注册 Agent 的运行状态列表（state / heartbeat_ms / is_alive /
 // restart_count / enabled）。`POST /agents/{name}/control`：pause / resume
@@ -342,7 +342,7 @@ export const tasksApi = {
   listTasks: () => api.get<TaskSnapshotResponse>('/tasks'),
 };
 
-// 后台任务（底栏数据面：后端进程内在跑长任务的只读快照）
+// 后台任务（底栏数据来源：后端进程内在跑长任务的只读快照）
 //
 // `GET /background-tasks`：返回注册表当前全部任务行（终态任务已从注册表
 // 移除，不会出现在响应里）；运行中变化经 `background.task.changed` WS 事件
@@ -351,7 +351,7 @@ export const backgroundTasksApi = {
   list: () => api.get<BackgroundTask[]>('/background-tasks'),
 };
 
-// Simulator 控制面（观众模拟器：generate 生成 / replay 回放）
+// Simulator 控制 API（观众模拟器：generate 生成 / replay 回放）
 //
 // 控制 SimulatorService 的装配/启停与状态查询，以及运行时数据（常驻人设 /
 // 礼物目录 CRUD、回放日期选择）。enabled=false 时 status 仍返回（不抛
@@ -509,7 +509,7 @@ export const logsApi = {
 // `GET /viewers`：观众列表（搜索/排序/分页，total 为命中搜索的全计数，
 // 首页"观众总数"也取 total）。
 // `GET /viewers/insights`：活跃分桶 + 回复覆盖 + 按天弹幕量（互动分析页）。
-// `GET /viewers/{viewerId}...`：单观众档案与明细聚合（详情页三 tab 的数据面），
+// `GET /viewers/{viewerId}...`：单观众档案与明细聚合（详情页三 tab 的读取接口），
 // 按内部观众 ID 定位——同一位观众可能有账号 ID 与开放平台 ID 两种外部 ID。
 // `GET /viewers/pending` + `POST /viewers/{viewerId}/merge|keep|unlink`：
 // 与老观众同名、待人工确认的观众，及合并 / 保持新建 / 取消关联。

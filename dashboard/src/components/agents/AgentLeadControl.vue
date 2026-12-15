@@ -12,7 +12,7 @@
       v-if="!available"
       class="lead-chip is-unavailable"
       :class="{ 'is-block': block }"
-      title="后端未装配主控协调器，动态主从控制面不可用"
+      title="后端未装配主控协调器，动态主从控制接口不可用"
     >
       主控 · 不可用
     </span>

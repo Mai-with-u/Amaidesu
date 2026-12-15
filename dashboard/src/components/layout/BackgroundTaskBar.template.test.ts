@@ -41,7 +41,7 @@ describe('后台任务底栏挂载关系', () => {
     expect(sfcSource).toContain('trigger="click"');
   });
 
-  it('数据面在 useBackgroundTasks（组件不做订阅细节）', () => {
+  it('数据来源在 useBackgroundTasks（组件不做订阅细节）', () => {
     expect(sfcSource).toContain('useBackgroundTasks');
     expect(sfcSource).not.toMatch(/subscribe\(/);
   });

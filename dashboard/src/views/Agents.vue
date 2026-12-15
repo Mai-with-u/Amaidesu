@@ -454,7 +454,7 @@ const decisionCards = computed(() => groupDecisionRounds(events.value));
 /** 深链定位的轮次（任务 7 接管：/agents?agent=&round= 命中时置值并高亮） */
 const highlightedRoundId = ref('');
 
-// Agent 控制面（/api/v1/agents）：运行状态 + pause/resume/shutdown
+// Agent 控制 API（/api/v1/agents）：运行状态 + pause/resume/shutdown
 
 // 运行状态表：name → AgentInfo（进页面拉一次，此后轮询 + 操作后刷新）
 const agentStates = ref<Record<string, AgentInfo>>({});

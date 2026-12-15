@@ -155,7 +155,7 @@ export interface ComponentPlanReport {
   config_error: string;
 }
 
-// Agent 控制面
+// Agent 控制 API
 
 /**
  * Agent 运行状态列表条目（`GET /api/v1/agents`）。
@@ -836,7 +836,7 @@ export interface ToolReconnectResponse {
   refreshed?: { added: string[]; removed: string[]; count: number } | null;
 }
 
-// Simulator 控制面
+// Simulator 控制 API
 
 /**
  * SimulatorService 实时状态（`/api/v1/simulator/status` 响应）。

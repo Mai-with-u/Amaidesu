@@ -1,6 +1,6 @@
 """委派受理核心（DelegationCore）：跨 Agent 委派受理与结单的委派记录唯一事实源。
 
-LLM 工具清单（AgentControlProvider）与运营控制面（AgentControl）共用同一
+LLM 工具清单（AgentControlProvider）与运营控制接口（AgentControl）共用同一
 DelegationCore 单例；各类语义见 DelegationCore 的 docstring。
 """
 
@@ -121,7 +121,7 @@ def _generate_task_id() -> str:
     return f"deleg_{now_ms()}_{_task_id_seq}"
 
 
-# -------------------- 委派受理核心（工具清单与控制面单例共享） --------------------
+# -------------------- 委派受理核心（工具清单与控制接口单例共享） --------------------
 
 
 @dataclass(slots=True)
@@ -163,7 +163,7 @@ class _WatchdogEntry:
 
 
 class DelegationCore:
-    """委派受理与结单核心：委派记录唯一事实源，组合根单例供 LLM 工具清单与运营控制面共用。
+    """委派受理与结单核心：委派记录唯一事实源，组合根单例供 LLM 工具清单与运营控制接口共用。
 
     不变量：
     1. 每个执行者任何时刻至多一件【在做】（记录上 accepted / running / waiting_for_decision），

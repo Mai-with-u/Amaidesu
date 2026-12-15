@@ -1,6 +1,6 @@
-"""框架级 Agent 控制面（AgentControl）：pause / resume / 停机 / 递话 / 运营直派 / 急停等直接调用接口。
+"""框架级 Agent 控制接口（AgentControl）：pause / resume / 停机 / 递话 / 运营直派 / 急停等直接调用接口。
 
-不进 ToolRegistry、不暴露给 LLM 工具清单，由 Dashboard 控制面（REST）直调；
+不进 ToolRegistry、不暴露给 LLM 工具清单，由 Dashboard 控制端点（REST）直调；
 委派与递话经 delegation_core 的 DelegationCore 单例受理，与工具清单共享同一委派记录。
 """
 
@@ -18,7 +18,7 @@ logger = get_logger("AgentControl")
 
 
 class AgentControl:
-    """框架级控制——直接调用接口（不进 ToolRegistry，供 Dashboard REST 控制面使用）。"""
+    """框架级控制——直接调用接口（不进 ToolRegistry，供 Dashboard REST 控制接口使用）。"""
 
     def __init__(
         self,
@@ -74,7 +74,7 @@ class AgentControl:
         return True
 
     async def prompt(self, name: str, content: str, *, source: str = "operator") -> dict:
-        """向指定 Agent 递话（控制面直调，供运营 REST）。"""
+        """向指定 Agent 递话（控制接口直调，供运营 REST）。"""
         agent = self._manager.get_agent_by_name(name)
         if agent is None:
             logger.warning(f"prompt: 未找到 Agent '{name}'")
@@ -87,7 +87,7 @@ class AgentControl:
         return {"ok": True, "delivered": True, "executor": name}
 
     async def cancel_task(self, name: str, task_id: str, *, source: str = "operator", reason: str = "") -> dict:
-        """硬取消指定 Agent 的任务（控制面直调，供运营 REST）。
+        """硬取消指定 Agent 的任务（控制接口直调，供运营 REST）。
 
         委派记录在位且该任务是委派单时走统一 ``DelegationCore.settle(outcome='drop')``：
         待办件直接移除不碰执行者，在做件收手后自动送达下一件待办；
@@ -117,7 +117,7 @@ class AgentControl:
         return {"ok": True, "cancelled": True}
 
     async def stop_actions(self, name: str, reason: str = "", *, cancel_delegations: bool = False) -> dict:
-        """急停指定 Agent（控制面直调，供运营 REST）。"""
+        """急停指定 Agent（控制接口直调，供运营 REST）。"""
         agent = self._manager.get_agent_by_name(name)
         if agent is None:
             logger.warning(f"stop_actions: 未找到 Agent '{name}'")
@@ -139,7 +139,7 @@ class AgentControl:
         current: str = "",
         progress: str = "",
     ) -> dict:
-        """运营直派任务（控制面直调，供 REST）：与主播委派共用同一个 ``DelegationCore``。
+        """运营直派任务（控制接口直调，供 REST）：与主播委派共用同一个 ``DelegationCore``。
 
         门禁：目标正处于游戏自主主控态时返回 ``game_in_lead`` 业务拒绝（口径与工具路径
         门禁 ``_guard_target_in_game_lead`` 一致）——不接受直派强杀，请走建议通道。

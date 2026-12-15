@@ -1,6 +1,6 @@
 """模拟器 API Schema
 
-定义世界模拟器控制面端点的请求/响应模型；字段形状对照
+定义世界模拟器控制端点的请求/响应模型；字段形状对照
 ``SimulatorService`` / ``PersonaPool`` / ``GiftGenerator`` 的实际产出。
 """
 

@@ -912,7 +912,7 @@ def build_agent_control_provider(
     lead_coordinator: Optional[LeadCoordinator] = None,
     wrapup_active_provider: Optional[Callable[[], bool]] = None,
 ) -> AgentControlProvider:
-    """工厂：构造 AgentControlProvider；传入 ``delegation_core`` 与 ``lead_coordinator`` 时与控制面共享单例。"""
+    """工厂：构造 AgentControlProvider；传入 ``delegation_core`` 与 ``lead_coordinator`` 时与控制接口共享单例。"""
     return AgentControlProvider(
         manager=manager,
         task_records=task_records,

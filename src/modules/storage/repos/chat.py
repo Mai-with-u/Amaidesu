@@ -67,10 +67,10 @@ class ChatRepo(BaseRepo):
         """插入一条 live_chat 行，返回 lastrowid。
 
         ``message_id``（观众行）/ ``reply_to_message_id``（主播行）构成
-        "主播发言回复了哪条弹幕"的关联键（互动分析数据面）。观众行带
+        "主播发言回复了哪条弹幕"的关联键（互动分析数据来源）。观众行带
         ``viewer_id``（内部观众 ID）与 ``id_kind``（``sender_id`` 的 ID 种类）。
         ``emotion`` / ``emotion_intensity`` 仅主播发言行写入（回放按句复现
-        情绪合成的数据面），观众行保持默认 NULL。
+        情绪合成的数据来源），观众行保持默认 NULL。
         """
 
         def _exec() -> int:

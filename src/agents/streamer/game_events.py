@@ -158,7 +158,7 @@ class StreamerGameEventsMixin:
     def on_task_notification(self, payload: TaskChangedPayload) -> None:
         """任务变化通知（``task.changed``，仅发起方是自己时被调）：停滞告警送进决策回合并履行决断义务。
 
-        数据面修复（场 65 实证）：基类默认只记日志，停滞告警进不了决策上下文，
+        数据接入修复（场 65 实证）：基类默认只记日志，停滞告警进不了决策上下文，
         告警发了主播也做不出决断（全场 11 次告警零反应）。这里把 alert 类告警
         （``payload.alert=True``）记进游戏时间线当决策回合必读材料（委派原话、已停
         多久、第几次告警，形态同遭遇 / 递话类注入）并置位待定夺信号唤醒决策；

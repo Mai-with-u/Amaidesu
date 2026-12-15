@@ -59,7 +59,7 @@
  * 带并行子步骤的任务（如下播整理的几笔模型调用）在任务行下堆叠子步骤行，
  * 每行一步、各带自己的阶段与输出预览。下播整理的任务行另给一个「查看模型调用」
  * 入口，跳到按 settle 档位筛选的模型调用历史。任务收到终态事件即从列表消失
- * （完成/失败的提醒走右上角通知，见 useSystemNotifications）。数据面
+ * （完成/失败的提醒走右上角通知，见 useSystemNotifications）。数据来源
  * （订阅 background.task.changed + 挂载恢复）在 useBackgroundTasks；本组件只做呈现。
  */
 import { computed } from 'vue';

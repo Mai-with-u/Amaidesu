@@ -257,7 +257,7 @@ class EmbeddingStatusResponse(BaseModel):
 
 
 class LLMModelTestRequest(BaseModel):
-    """模型连通性测试请求（模型注册表"测试"按钮数据面）
+    """模型连通性测试请求（模型注册表"测试"按钮查询接口）
 
     前端只报名字：provider 名 + 模型标识都是非敏感字符串；连接参数与
     密钥由服务端按名从已保存配置解析（改完先保存再测试），密钥全程不出

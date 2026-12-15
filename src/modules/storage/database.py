@@ -156,7 +156,7 @@ class SQLiteDatabase:
         self.learned_skills = LearnedSkillRepo(self._manager)
         self.llm = LLMRepo(self._manager)
         self.rundowns = RundownRepo(self._manager)
-        # 流程单实例快照与变更事实（崩溃恢复 / 分析数据面；接线由流程单切片承担）
+        # 流程单实例快照与变更事实（崩溃恢复 / 分析数据来源；接线由流程单切片承担）
         self.rundown_instances = RundownInstanceRepo(self._manager)
         self.rundown_transitions = RundownTransitionRepo(self._manager)
         self.topics = TopicRepo(self._manager)

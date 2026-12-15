@@ -1,5 +1,5 @@
 """
-Agent 控制面 API（运行态观测 + 框架级控制端点）
+Agent 控制 API（运行态观测 + 框架级控制端点）
 
 - GET  /api/v1/agents                  -> 已注册 Agent 列表（运行态 + enabled 配置态）
 - GET  /api/v1/agents/lead             -> 动态主从当前状态快照
@@ -70,15 +70,16 @@ ServerDep = Annotated["DashboardServer", Depends(get_dashboard_server)]
 # 高风险动作（停机 / 重建）：缺显式确认时拒绝执行。
 _RISKY_ACTIONS = (AgentControlAction.SHUTDOWN, AgentControlAction.RESTART)
 
-# 组件访问声明：控制面必需 AgentControl；AgentManager 仅备忘录/重建需要
+# 组件访问声明：控制接口必需 AgentControl；AgentManager 仅备忘录/重建需要
 # （descriptions 与 rebuild 数据源），名册列表缺失时按空描述降级
 AgentControlDep = Annotated[
-    "AgentControl", Depends(server_component("agent_control", missing_detail="AgentManager 未注入，Agent 控制面不可用"))
+    "AgentControl",
+    Depends(server_component("agent_control", missing_detail="AgentManager 未注入，Agent 控制 API 不可用")),
 ]
 AgentManagerDep = Annotated[Optional["AgentManager"], Depends(server_component("agent_manager", required=False))]
 LeadCoordinatorDep = Annotated[
     "LeadCoordinator",
-    Depends(server_component("lead_coordinator", missing_detail="LeadCoordinator 未注入，动态主从控制面不可用")),
+    Depends(server_component("lead_coordinator", missing_detail="LeadCoordinator 未注入，动态主从控制接口不可用")),
 ]
 
 

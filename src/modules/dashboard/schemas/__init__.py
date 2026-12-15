@@ -139,7 +139,7 @@ __all__ = [
     "ProviderCard",
     "ToolCatalogCategory",
     "ToolCatalogResponse",
-    # Agent 控制面
+    # Agent 控制 API
     "AgentControlAction",
     "AgentControlRequest",
     "AgentControlResponse",

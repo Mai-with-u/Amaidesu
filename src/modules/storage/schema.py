@@ -22,7 +22,7 @@
   整理出的场次档案不是一回事）；``live_sessions.overview`` 是模型写的这场概览
   （"这场发生了什么"，给人回看与查找用；不进任何记忆表）
 - ``live_chat.message_id`` 与 ``live_chat.reply_to_message_id`` 构成"主播发言
-  回复了哪条观众弹幕"的关联键（互动分析数据面）
+  回复了哪条观众弹幕"的关联键（互动分析数据来源）
 - ``live_chat.sender_role`` 取值：``viewer``（观众弹幕）/ ``assistant``（主播
   发言）/ ``partner``（联动对象发言——不计观众统计）
 - ``live_chat`` / ``gifts`` / ``super_chats`` / ``guards`` 表加 ``simulated``
@@ -680,7 +680,7 @@ CREATE TABLE IF NOT EXISTS rundown_instance_segments (
 
 # --- rundown_transitions —— 流程单变更事实行（append-only）---
 # 每次环节变更（load/append/goto/next/renew/pause/resume/finish/restore…）
-# 一行事实：分析"实际停留 vs 预期停留"的数据面。``expected_ms`` 每行都填
+# 一行事实：分析"实际停留 vs 预期停留"的数据来源。``expected_ms`` 每行都填
 # （当前环节预期时长，实际停留统计免 JOIN 模板表）；``task_description``
 # 仅 append 行填（append 后模板行可能被改写，事实行存当时的描述）。
 

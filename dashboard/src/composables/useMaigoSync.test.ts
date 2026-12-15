@@ -1,5 +1,5 @@
 /* @vitest-environment happy-dom */
-// useMaigoSync.ts 同步页数据面的测试
+// useMaigoSync.ts 同步页查询接口的测试
 //
 // 覆盖：挂载即拉四源并聚合、单源失败写 loadError 其余源照常落位、
 // 显式 refresh(false) 置 loading（轮询静默路径不置）、远端失败走 remote.ok=false

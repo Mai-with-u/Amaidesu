@@ -2,7 +2,7 @@
 //
 // 遵循项目 .template.test.ts 惯例（无 SFC 编译环境下用源码结构断言守护关键契约）：
 // - 直播控制台（LiveObserver.vue）与 Agent 控制页（Agents.vue）均挂载 AgentLeadControl；
-// - 组件经 useAgentLead 消费数据面与 WS 订阅，不直接手写 instanceof 错误分支；
+// - 组件经 useAgentLead 消费查询接口与 WS 订阅，不直接手写 instanceof 错误分支；
 // - 展示固定主播主控（streamer_only）提示、当前主控徽章与导演一键切权控件。
 
 import { readFileSync } from 'node:fs';

@@ -71,10 +71,10 @@ def create_app() -> FastAPI:
     app.include_router(talk_cards.router, prefix="/api/v1/talk-cards", tags=["Rundown"])
     app.include_router(streamer.router, prefix="/api/v1/streamer", tags=["Streamer"])
 
-    # 模拟器控制面（generate / replay 三模式工作台）
+    # 模拟器控制 API（generate / replay 三模式工作台）
     app.include_router(simulator.router, prefix="/api/v1/simulator", tags=["Simulator"])
 
-    # 直播场次控制面（列表 / 开启 / 结束 / 删除，LiveSessionManager 承载）
+    # 直播场次控制 API（列表 / 开启 / 结束 / 删除，LiveSessionManager 承载）
     app.include_router(sessions.router, prefix="/api/v1/live-sessions", tags=["Sessions"])
 
     # 场次复盘只读聚合 + 数据包导出（services.session_review 承载口径）
@@ -92,7 +92,7 @@ def create_app() -> FastAPI:
     # 观众统计只读端点（viewers 表最小消费面）
     app.include_router(viewers.router, prefix="/api/v1/viewers", tags=["Viewers"])
 
-    # Agent 控制面（运行态观测 + 框架级控制）
+    # Agent 控制 API（运行态观测 + 框架级控制）
     app.include_router(agents.router, prefix="/api/v1/agents", tags=["Agents"])
 
     # 技能检视（本地 + 远端玩法技能目录与登记状态，纯只读）

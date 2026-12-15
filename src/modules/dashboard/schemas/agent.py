@@ -1,7 +1,7 @@
 """
-Agent 控制面 Schema
+Agent 控制 API Schema
 
-定义 /api/v1/agents 控制面端点的请求与响应数据模型。
+定义 /api/v1/agents 控制端点的请求与响应数据模型。
 """
 
 from enum import Enum
