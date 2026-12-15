@@ -1,12 +1,12 @@
-# ADR-082：常驻简报按表快照逐决策窗重渲
+# ADR-082：记忆摘要按表快照逐决策窗重渲
 
-- 状态：已采纳；取代 [ADR-066](066-memory-injection-switch.md) 第 1 条里"常驻简报系统提示词末尾、开播拼一次、整场不变"的说法；与 [ADR-077](077-memory-zones-opening-wrapup-ttl-and-in-stream-correction.md) 的场内更正机制配套
+- 状态：已采纳；取代 [ADR-066](066-memory-injection-switch.md) 第 1 条里"记忆摘要系统提示词末尾、开播拼一次、整场不变"的说法；与 [ADR-077](077-memory-zones-opening-wrapup-ttl-and-in-stream-correction.md) 的场内更正机制配套
 - 日期：2026-11-22
 - 实现提交：与本 ADR 同批交付，按路径检索：`git log -- docs/decisions/082-brief-re-render-per-decision-window.md`
 
 ## 背景（Context）
 
-[ADR-066](066-memory-injection-switch.md) 定下三个读出口时，常驻简报的形态是"系统提示词末尾、开播拼一次、整场不变"，理由写得很直接：拼好整场不重算，前缀缓存才命中。此后陆续落地的几件事与这个形态冲突：
+[ADR-066](066-memory-injection-switch.md) 定下三个读出口时，记忆摘要的形态是"系统提示词末尾、开播拼一次、整场不变"，理由写得很直接：拼好整场不重算，前缀缓存才命中。此后陆续落地的几件事与这个形态冲突：
 
 1. **场内纠错要当场生效**。[ADR-077](077-memory-zones-opening-wrapup-ttl-and-in-stream-correction.md) 引入 `streamer_memory_correct` 与承诺当场结单：运营者在直播中发现旧档案或旧承诺记错，当场改完，这场直播剩下的时间她看到的仍是错的那一行。
 2. **承诺状态会自己变**。运营者可以在 WebUI 记忆页了结或判误记一条承诺，不必等到下一场开播。
@@ -16,7 +16,7 @@
 
 ## 决策（Decision）
 
-1. **常驻简报每个决策窗重渲一次。** 渲染只依赖表快照，不含时刻、随机数或计数等易变值；表没变时每窗输出与上一窗逐字节相同，Planner 系统提示词的前缀缓存照常命中。表变了（场内更正、运营者判误记、了结、删一行，或上一场整理刚写完）下一窗就反映出来。
+1. **记忆摘要每个决策窗重渲一次。** 渲染只依赖表快照，不含时刻、随机数或计数等易变值；表没变时每窗输出与上一窗逐字节相同，Planner 系统提示词的前缀缓存照常命中。表变了（场内更正、运营者判误记、了结、删一行，或上一场整理刚写完）下一窗就反映出来。
 2. **重渲的三个时机**：每个决策窗开窗前（先同步各游戏眼下在哪个存档，再重渲）；场内更正写库后立即刷新；开播时按场次类型拼第一份（正式场接正式场、彩排场接彩排场），此后的重渲走同一路径。
 3. **"表没变则逐字节相同"是硬约束**，由 `tests/agents/streamer/test_streamer_memory.py` 里的 `test_brief_rerender_is_byte_identical_when_ledger_unchanged` 守护。
 

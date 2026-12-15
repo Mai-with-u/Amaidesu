@@ -39,7 +39,7 @@ class ThinkingStreamContext:
 
     持有轮级 seq 计数，把 LLM 层形态的增量回调（kind, text_delta）组装为
     sink 契约形态（round_id, phase, step, seq, text_delta）。只转发
-    reasoning 增量，content 增量丢弃（播出面不消费正文流）。
+    reasoning 增量，content 增量丢弃（播出侧不消费正文流）。
 
     重试语义：LLM 调用失败重试时各次尝试的思考会连续追加（seq 持续递增），
     真实反映"失败 → 再想"的过程，不做去重。

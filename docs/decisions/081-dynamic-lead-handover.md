@@ -85,7 +85,7 @@ flowchart LR
 2. **主控交接与协作线**：
    - **框架中枢 `LeadCoordinator` 单例**：装配于组合根，持有 `AgentManager` 与 `EventBus`，对具体游戏名零感知。通过 `BaseAgent` 新增协议成员（`supports_autonomous_lead`、`can_take_lead()`、`enter_lead(context)`、`yield_lead(reason)`、`receive_suggestion(...)`、`receive_spoken_echo(...)`）完成探测与切换；未覆写这些成员的既有 Agent 默认不支持自主领航，100% 向下兼容。
    - **状态变更事件 `agent.lead.changed`**：新增 `CoreEvents.AGENT_LEAD_CHANGED` 与 `AgentLeadChangedPayload`（含 `lead_agent`、`previous_lead`、`mode`、`reason`、`manual_override`、`handover_summary`、`live_session_id`、`timestamp_ms`），作为主控态切换的唯一观测事件。
-   - **交权简报与收权摘要**：交权瞬间，主播侧通过绑定的构造回调一次性生成只读交接简报 `LeadHandoverContext`（当前流程单环节标题/目标/预期时长、当前存档名、该游戏/存档级精简常驻简报、运营备忘与最近几句已播台词）传给 `enter_lead`；收权时 `yield_lead` 返回简短收尾摘要（当前进度与未完事项），由主播接住话头。
+   - **交权简报与收权摘要**：交权瞬间，主播侧通过绑定的构造回调一次性生成只读交接简报 `LeadHandoverContext`（当前流程单环节标题/目标/预期时长、当前存档名、该游戏/存档级精简记忆摘要、运营备忘与最近几句已播台词）传给 `enter_lead`；收权时 `yield_lead` 返回简短收尾摘要（当前进度与未完事项），由主播接住话头。
    - **游戏 → 主播单向实况解说（`framework_commentary`）**：在框架工具提供者登记 `framework_commentary(summary, mood, urgency, about_player)`，仅对支持自主领航的游戏 Agent 可见，对 `streamer` 隐藏；调用时校验调用方确为当前主控者，经 `LeadCoordinator` 直通主播侧轻量 `Replyer` 按人设口语化润色并送入发言管线，**完全绕过重型 Planner**。
    - **主播 → 游戏非强杀建议（`framework_suggest`）**：登记 `framework_suggest(content, agent?)`，仅对 `streamer` 可见且用于游戏主控态。调用不创建委派记录、不调用 `release_delegation`、不强杀任何在跑目标，只将观众建议（可附来源原话）送达游戏侧 `receive_suggestion`，由游戏代理自主安排。
    - **游戏主控态工具隔离**：当某游戏处于主控态时，主播侧隐藏或执行期拒绝指向该游戏的 `framework_delegate`（含 `replace`）、`framework_task_settle` 及游戏直发公屏工具（如 `minecraft_chat_send`）；同时工具说明（`guide_for("streamer")`）自动由委派强杀守则切换为"游戏主控态观众建议守则"。
