@@ -204,7 +204,7 @@ function refreshCurrent(): void {
 async function removeLine(line: ArchiveLineItem): Promise<void> {
   if (
     !(await confirmAction(
-      `删除档案行「${line.text}」？删掉后这一行不会再出现在下一场开播的回忆里，也不影响承诺账本。`,
+      `删除档案行「${line.text}」？删掉后这一行不会再出现在下一场开播的回忆里，也不影响承诺表。`,
       '删除档案行',
     ))
   ) {

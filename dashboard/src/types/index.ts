@@ -1728,7 +1728,7 @@ export interface ForgetListRemoveResponse {
 /** 承诺状态：open 未了结 / closed 已了结 / void 判误记 */
 export type CommitmentStatus = 'open' | 'closed' | 'void';
 
-/** 承诺账本一行（GET /api/v1/memory/commitments） */
+/** 承诺表一行（GET /api/v1/memory/commitments） */
 export interface CommitmentItem {
   id: number;
   /** 动作标题（1..60 字） */

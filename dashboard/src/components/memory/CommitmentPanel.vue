@@ -1,5 +1,5 @@
 <template>
-  <section class="panel commitment-panel" aria-label="承诺账本">
+  <section class="panel commitment-panel" aria-label="承诺表">
     <header class="panel-head">
       <p class="panel-hint">
         她在直播里当众答应过的事。整理时逐字校验原话；指定了观众的会写“对谁”，没写的对全场。
@@ -154,7 +154,7 @@
 
 <script setup lang="ts">
 /**
- * 承诺账本面板 —— 她答应过的事（未了结 / 已了结 / 误记）的查看与人工纠错
+ * 承诺表面板 —— 她答应过的事（未了结 / 已了结 / 误记）的查看与人工纠错
  *
  * 默认筛"未了结"（这是运营者的工作集，已了结是档案），列表按页续拉（加载更多）。
  * 行级操作只有 open 态才给"标为了结""判误记"，删除任何状态都能做且必须二次确认。
