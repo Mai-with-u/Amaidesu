@@ -12,7 +12,7 @@ from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.room_state import RoomStateWatchedPayload
 from tests.agents.streamer.helpers import make_streamer_agent
 
-# 登记（只读/驱动穿透，合并时进底账）：本文件断言读取 Agent 内部件 RoomState 的
+# 登记（只读/驱动穿透，合并时进存量记录）：本文件断言读取 Agent 内部件 RoomState 的
 # 快照（agent.room_state.get_snapshot）以观察事件处理结果；RoomState 尚无经 Agent
 # 的公开只读出口，接缝补齐后即可清除。
 _PUSH_TS_MS = 1_700_000_000_000

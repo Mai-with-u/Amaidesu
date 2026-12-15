@@ -326,7 +326,7 @@ class StreamerSessionEventsMixin:
                 # 续播重放玩家聊天：上一进程最后一轮决策之后玩家在游戏里说的话她还没接，
                 # 随重启丢了；回读后暂存一次性缓冲，下个决策轮注入参考段（消费后不重复）
                 self._load_resume_chat_replay(previous_window, end_ms=replay_cutoff_ms)
-                # 续播接回已聊话题：本场前面几个进程里说出口的那几轮按先后重新记进打算账，
+                # 续播接回已聊话题：本场前面几个进程里说出口的那几轮按先后重新记进打算列表，
                 # 早先讲过的段子（"更早聊过"）不随重启忘掉
                 self._restore_spoken_topics(payload.live_session_id, payload.started_at_ms, end_ms=replay_cutoff_ms)
                 # 续播认领委派：这一场重启前我派的、没交付完的那件记回手头的事并标成被打断，接回那一轮就看得到
@@ -357,7 +357,7 @@ class StreamerSessionEventsMixin:
         重启后内存里的手头的事是空的，游戏那边也不会接着做原来的活：不记回来，她以为手上没事，
         观众问起答不上；记回来，【我手头在游戏里做的事】写着"重启前在做这件事，被打断了，做到哪
         不确定"，并明示重启后还没重新委派、游戏那边没有这件活，让她重新委派或用结单结掉这件。
-        只读委派账：库里那件记成被打断由存储落库器在启动时写，这里不写库。两边不分先后：
+        只读委派记录：库里那件记成被打断由存储落库器在启动时写，这里不写库。两边不分先后：
         库里已记成被打断的、还挂着受理的（落库器还没收尾）都算。只认我自己派的（运营在 WebUI
         直派的调试指令不是她手头的事），也只看这一场（别的场次的事不带进来）。
         认领失败只省掉这一步，不挡续播。
@@ -367,7 +367,7 @@ class StreamerSessionEventsMixin:
         try:
             records = await self._event_repo.list_session_delegations(live_session_id=live_session_id)
         except Exception as exc:  # noqa: BLE001 - 认领失败只少一条手头的事，不挡续播
-            self._logger.warning(f"续播读委派账失败（手头的事不标被打断）: {exc}", exc=exc)
+            self._logger.warning(f"续播读委派记录失败（手头的事不标被打断）: {exc}", exc=exc)
             return
         # 按受理先后筛选我派出的在途单：原本处于待办排队的单留在待办看板，不覆盖真正重启前在做的主任务；
         # 同一游戏若存在多条未标排队的存量中断行，取最早处于在做的第一条而非后面排队的待办
@@ -479,7 +479,7 @@ class StreamerSessionEventsMixin:
         *,
         end_ms: Optional[int] = None,
     ) -> None:
-        """续播接回已聊话题：本场在前面几个进程里说出口的那几轮，按先后重新记进打算账。
+        """续播接回已聊话题：本场在前面几个进程里说出口的那几轮，按先后重新记进打算列表。
 
         已聊话题（最近几轮与"更早聊过"）只在内存里，程序重启后整份没了，续播场她会把这一场
         早先讲过的段子又当新话题讲。本场每轮决策都写进了诊断事件流（planner.decision，带话题短名、
@@ -516,7 +516,7 @@ class StreamerSessionEventsMixin:
             )
             restored += 1
         if restored:
-            self._logger.info(f"续播接回已聊话题：本场前面说出口的 {restored} 轮重新记进打算账")
+            self._logger.info(f"续播接回已聊话题：本场前面说出口的 {restored} 轮重新记进打算列表")
 
     def _is_resume_replay_chat_relevant(self, payload: GameChatPayload) -> bool:
         """判定一条重启前玩家游戏公屏发言是否值得在续播时补给规划器。

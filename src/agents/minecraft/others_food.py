@@ -129,7 +129,7 @@ def _fact_from_fields(entry: FoodTaken) -> str:
 
 
 class FoodTakenLog:
-    """按世界记最近几次拿了别人家的吃的；看的时候只给当前世界的，换了存档不把别处的账算到这里。"""
+    """按世界记最近几次拿了别人家的吃的；看的时候只给当前世界的，换了存档不把别处的记录算到这里。"""
 
     def __init__(self, keep_per_world: int = _KEEP_PER_WORLD) -> None:
         self._keep = keep_per_world

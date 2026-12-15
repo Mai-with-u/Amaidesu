@@ -520,7 +520,7 @@ async def test_speech_event_precedes_round_end_events() -> None:
     assert order == ["stage", "speech", "decision", "stage"]
 
 
-# 登记（只读穿透，合并时进底账）：Agent 侧接线断言读取发言管线槽位
+# 登记（只读穿透，合并时进存量记录）：Agent 侧接线断言读取发言管线槽位
 # （agent.speech 及其内部依赖句柄）；发言管线尚无公开只读观察者。
 
 

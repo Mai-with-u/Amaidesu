@@ -18,7 +18,7 @@ from src.modules.tools.models import ToolExecutionResult, ToolInvocation
 from src.modules.tools.tasks import TaskRecord
 from tests.agents.streamer.helpers import make_streamer_agent
 
-# 登记（驱动穿透，合并时进底账）：agent._on_game_event 是事件订阅绑定的处理器，
+# 登记（驱动穿透，合并时进存量记录）：agent._on_game_event 是事件订阅绑定的处理器，
 # 测试以直接调用驱动；planner._read_reference_tools / planner._assemble_reference
 # 为既存穿透（范围外测试同以私有名依赖，本线不单方改名）。
 

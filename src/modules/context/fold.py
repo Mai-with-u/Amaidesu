@@ -150,7 +150,7 @@ class FoldPacer:
 
 
 class ContextFolds:
-    """一个 Agent 的折叠账：消息编号、块库与就地改写（单个 Agent 持有，非线程安全）。
+    """一个 Agent 的折叠记录：消息编号、块库与就地改写（单个 Agent 持有，非线程安全）。
 
     ``is_pinned`` 判定固定层消息（不编号、不能折、不能收起）；``recall_hint`` 是替身
     消息里告诉模型怎么取回原文的一句话（含取回工具名，工具名属于 Agent）。

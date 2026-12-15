@@ -225,7 +225,7 @@ class LLMRepo(BaseRepo):
     ) -> int:
         """同事务写入 ``llm_usage`` 与 ``llm_requests`` 两行，返回 usage 行 rowid。
 
-        连接键由调用方保证：两载荷填同一个 ``request_id`` 时聚合账与请求
+        连接键由调用方保证：两载荷填同一个 ``request_id`` 时聚合记录与请求
         明细可 join。第二步失败（如约束/触发器报错）整体回滚，两表均无新行。
         """
 

@@ -173,7 +173,7 @@ async def test_fallback_helper_swallows_exception() -> None:
 
 
 async def test_fallback_helper_settles_via_real_manager(store: SQLiteDatabase, bus: EventBus) -> None:
-    """兜底函数经真实管理器走完整链路：活跃场次被补账。"""
+    """兜底函数经真实管理器走完整链路：活跃场次被补登。"""
     manager = _make_manager(store, bus)
     await manager.start()
     pk = await _open_session_with_detail(store, manager)

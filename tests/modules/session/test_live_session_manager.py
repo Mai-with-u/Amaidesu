@@ -440,7 +440,7 @@ async def test_discard_unknown_residual_returns_false(store: SQLiteDatabase, bus
 
 
 async def test_discard_clamps_end_time_when_last_activity_precedes_start(store: SQLiteDatabase, bus: EventBus) -> None:
-    """收尾钳制：残留行的最后活动时刻早于开播时刻（时钟回拨/脏数据）时以开播时刻封账。
+    """收尾钳制：残留行的最后活动时刻早于开播时刻（时钟回拨/脏数据）时以开播时刻封场。
 
     直写会撞库表 CHECK 约束（ended_at_ms >= started_at_ms）使整笔收尾 500。
     """

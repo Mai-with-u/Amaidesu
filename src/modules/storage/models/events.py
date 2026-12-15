@@ -42,7 +42,7 @@ class GameEventRecord(BaseModel):
 
 
 class DelegationRecord(BaseModel):
-    """一件委派从受理到了结的账（``game_events`` 里 ``delegation_*`` 行按任务号配对）。
+    """一件委派从受理到了结的记录（``game_events`` 里 ``delegation_*`` 行按任务号配对）。
 
     下播整理拿它核对"她说做好了"：只有 ``status=succeeded`` 是游戏侧正式交付过的；
     ``undelivered`` 是停了没交付，``interrupted`` 是重启打断、做到哪不确定。

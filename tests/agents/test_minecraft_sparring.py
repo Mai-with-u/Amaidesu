@@ -121,7 +121,7 @@ async def test_the_streamer_hears_how_the_spar_went_when_it_ends() -> None:
     assert _milestones(bus) == [
         "切磋了一场：他先到了停手线，算我赢了；我打中他 5 下，他打中我 3 下。切磋是玩，输赢都俏皮带过，开心优先，不提血量"
     ]
-    # 下令时点名的对手连同输赢发一条玩家互动，只给存储记账
+    # 下令时点名的对手连同输赢发一条玩家互动，只写入存储
     (spar,) = _interactions(bus)
     assert (spar.kind, spar.player_name, spar.fact) == (
         "spar",

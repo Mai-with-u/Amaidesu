@@ -7,7 +7,7 @@
      删了它档案行或已批近况会随外键级联消失——保留期只清工作数据，不清记忆）；游戏公屏游戏聊天同一口径，删到期场次里
      玩家说的与认不出是谁的占位行，她自己在游戏公屏说的留着
   2. 清空付费三表（``gifts`` / ``super_chats`` / ``guards``）到期行的观众身份、昵称、留言与原始消息，保留金额、类型、时刻
-  3. 删除到期场次的话题与时间线摘要（``topics`` / ``timeline_summary``），以及委派账（``game_events`` 里
+  3. 删除到期场次的话题与时间线摘要（``topics`` / ``timeline_summary``），以及委派记录（``game_events`` 里
      ``delegation_*`` 类型的行：她的原话与终态摘要，只给下播核对与续播认领用）
   4. 清空 ``llm_requests`` 到期行的响应正文与预览（保留 token/耗时/费用统计列）
   5. 删除 ``<db目录>/backups/`` 下最后修改时间早于截止时刻的整库备份文件与迁移前移入的
@@ -41,7 +41,7 @@ class _CleanupRule:
 
     模板里的 ``{expired_sessions}`` / ``{orphan_sessions}`` 展开为到期场次判定子查询；
     ``cutoff_slots`` 是模板中按序填入截止时刻参数的占位符个数；``prefix_params`` 是排在
-    截止时刻参数之前的固定参数（如委派账的类型前缀）。
+    截止时刻参数之前的固定参数（如委派记录的类型前缀）。
     """
 
     table: str
@@ -63,7 +63,7 @@ _EXPIRED_SESSIONS_SQL = "SELECT id FROM live_sessions WHERE ended_at_ms IS NOT N
 _ORPHAN_SESSIONS_SQL = "SELECT id FROM live_sessions"
 
 # 保留期清理的逐表声明：删到期观众弹幕与游戏公屏玩家聊天（批准进记忆/玩家线索挂着的行除外）、
-# 清空付费三表身份与留言、删到期话题与时间线摘要、删到期委派账、清空到期请求正文。
+# 清空付费三表身份与留言、删到期话题与时间线摘要、删到期委派记录、清空到期请求正文。
 # 各条的范围与豁免条件和逐条手写时期保持一致
 _CLEANUP_RULES: Tuple[_CleanupRule, ...] = (
     _CleanupRule(
@@ -143,7 +143,7 @@ _CLEANUP_RULES: Tuple[_CleanupRule, ...] = (
         sql=("DELETE FROM timeline_summary WHERE live_session_id IN ({expired_sessions}) OR end_ms <= ?"),
         cutoff_slots=2,
     ),
-    # 委派账是工作数据：下播整理核对完、续播认领过就不再要，到期场次的随话题一起删
+    # 委派记录是工作数据：下播整理核对完、续播认领过就不再要，到期场次的随话题一起删
     _CleanupRule(
         table="game_events",
         counter=_COUNTER_DELEGATIONS,
@@ -254,7 +254,7 @@ class RetentionService:
         )
         if any((chat_del, pay_scrub, sum_del, deleg_del, llm_scrub, backups_del, absent_del)):
             logger.info(
-                f"保留期清理完成: 弹幕={chat_del}, 付费脱敏={pay_scrub}, 话题摘要={sum_del}, 委派账={deleg_del}, "
+                f"保留期清理完成: 弹幕={chat_del}, 付费脱敏={pay_scrub}, 话题摘要={sum_del}, 委派记录={deleg_del}, "
                 f"请求正文={llm_scrub}, 备份={backups_del}, 缺席观众={absent_del}"
             )
         return result

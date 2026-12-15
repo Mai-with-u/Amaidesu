@@ -17,7 +17,7 @@ from src.modules.llm.payload import Response, ToolCall
 from src.modules.utils.time_utils import now_ms
 
 
-# 登记（只读穿透，合并时进底账）：接线断言读取内建 Planner 工作台的回看队列容量
+# 登记（只读穿透，合并时进存量记录）：接线断言读取内建 Planner 工作台的回看队列容量
 # （agent._planner.workbench.recent_intents/relays.maxlen）；容量接线暂无公开只读观察者。
 from src.modules.tools.models import ToolExecutionResult, ToolSpec
 from src.modules.tools.provider import make_provider_from_specs
@@ -327,7 +327,7 @@ def test_mixed_tagged_and_untagged_keep_every_topic() -> None:
 
 
 async def test_reply_topic_tag_flows_into_intent() -> None:
-    """reply 参数里的 topic_tag 跟着话题一起记进打算账：同话题合并成一行。"""
+    """reply 参数里的 topic_tag 跟着话题一起记进打算列表：同话题合并成一行。"""
     calls = [
         Response(
             success=True,

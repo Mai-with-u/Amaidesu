@@ -825,7 +825,7 @@ class DiagnosticsConfig(BaseConfig):
 
     落盘根固定为 ``logs/`` 平铺子目录（``logs/<kind>/...``），本段只管
     保留期与总开关。诊断正文是场次回看的事件侧事实源，默认长期保留；
-    统计事实永远在 SQLite，删正文不伤账。
+    统计事实永远在 SQLite，删正文不伤统计。
     """
 
     enabled: bool = Field(

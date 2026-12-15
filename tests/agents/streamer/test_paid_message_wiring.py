@@ -13,7 +13,7 @@ from src.modules.events.payloads.room import RoomMessagePayload, RoomMessageUser
 from src.modules.utils.time_utils import now_ms
 from tests.agents.streamer.helpers import make_streamer_agent
 
-# 登记（只读/驱动穿透，合并时进底账）：本文件断言读取 Agent 内部件 MessageBuffer
+# 登记（只读/驱动穿透，合并时进存量记录）：本文件断言读取 Agent 内部件 MessageBuffer
 # 的缓冲状态（agent._buffer.size / agent._buffer.force），并直接驱动内部调度环节
 # （agent._subscribe_events / agent._maybe_flush）以确定性地走"缓冲→强制→flush"链路；
 # 公开只读观察者尚未覆盖这些点位，接缝补齐后即可清除。

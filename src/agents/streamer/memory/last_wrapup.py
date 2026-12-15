@@ -259,7 +259,7 @@ class LastWrapupReader:
                 delegations = await self._event_repo.list_session_delegations(live_session_id=prev_id)
                 body.extend(_render_ending_delegations(delegations))
             except Exception as exc:  # noqa: BLE001
-                logger.warning(f"读上一场 #{prev_id} 委派账失败（跳过委派行）: {exc}", exc=exc)
+                logger.warning(f"读上一场 #{prev_id} 委派记录失败（跳过委派行）: {exc}", exc=exc)
 
         if self._chat_repo is not None:
             try:

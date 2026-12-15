@@ -33,7 +33,7 @@ from src.modules.tools import ToolRegistry
 from tests.agents.streamer.helpers import FakeRoundExecutor, make_streamer_agent, stub_prompt
 from tests.config.helpers import wait_until
 
-# 登记（驱动/只读穿透，合并时进底账）：无。本文件全部经公开事件与返回值驱动与观测。
+# 登记（驱动/只读穿透，合并时进存量记录）：无。本文件全部经公开事件与返回值驱动与观测。
 
 RESUME_LINE = "信号回来了，我们接着聊！"
 
@@ -185,7 +185,7 @@ async def test_resume_round_reads_interrupted_history_and_lands_in_same_session(
 @pytest.mark.parametrize("kind", ["live", "rehearsal"])
 async def test_resume_restores_only_my_unfinished_delegation_of_this_session(live_stack: _LiveStack, kind: str) -> None:
     """续播认领（正式场与彩排场一样）：这一场重启前我派的、没交付完的那件记回手头的事，写着被打断了、
-    做到哪不确定；运营直派的调试指令、别的场次的委派、已经交付的都不记回来。主播侧只读委派账，不写库。"""
+    做到哪不确定；运营直派的调试指令、别的场次的委派、已经交付的都不记回来。主播侧只读委派记录，不写库。"""
     planner_requests: List[str] = []
     stack = live_stack
     earlier = await stack.store.sessions.insert_live_session(stream_id="room", platform="bilibili", started_at_ms=500)
@@ -216,7 +216,7 @@ async def test_resume_restores_only_my_unfinished_delegation_of_this_session(liv
     assert "运营调试" not in work and "2048" not in work and "搭个棚子" not in work
     statuses = {r.task_id: r.status for r in await stack.store.events.list_session_delegations(live_session_id=pk)}
     assert statuses == {"deleg_done": "succeeded", "deleg_open": "accepted", "deleg_debug": "accepted"}, (
-        "主播侧不写委派账：被打断的终态由存储落库器在启动时记"
+        "主播侧不写委派记录：被打断的终态由存储落库器在启动时记"
     )
 
 

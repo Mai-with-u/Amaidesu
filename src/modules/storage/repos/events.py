@@ -7,7 +7,7 @@
 地点动静只给下播整理认地点用：按场读游戏进展、按类型计数（复盘页）都不含它们，
 免得记地点、走近地点挤掉真正的游戏进展。
 
-委派账（``task.changed`` 里委派型任务的受理与终态）落成 ``delegation_*`` 类型的行：受理行正文是
+委派记录（``task.changed`` 里委派型任务的受理与终态）落成 ``delegation_*`` 类型的行：受理行正文是
 发起方自己的原话（附带的来源对话不存），终态行正文是终态摘要，两行的场景列都写任务号、按它配对，
 发起方列写是谁派的。下播整理据此核对"她说做好了"，
 续播时据此认出重启前还没了结的委派。它们同样不算游戏进展、不进按类型计数，也不进记忆检索
@@ -45,7 +45,7 @@ DELEGATION_INTERRUPTED = f"{DELEGATION_EVENT_PREFIX}interrupted"
 _QUEUED_INTERRUPTED_SUMMARY = "重启前在待办排队，被打断了，还没轮到开工"
 # 按前缀认委派行：前缀是代码内常量；不用 LIKE，下划线在 LIKE 里是通配符
 _IS_DELEGATION_EVENT = f"substr(event_type, 1, {len(DELEGATION_EVENT_PREFIX)}) = '{DELEGATION_EVENT_PREFIX}'"
-# 读游戏进展、按类型计数只看真正的游戏事件：地点动静与委派账都不算
+# 读游戏进展、按类型计数只看真正的游戏事件：地点动静与委派记录都不算
 _GAME_PROGRESS_EVENT = f"{_NOT_PLACE_EVENT} AND NOT ({_IS_DELEGATION_EVENT})"
 # 单步/外部工具任务终态成功事件类型（由 task.changed 的 provider 型 succeeded 终态去重降噪落库）
 TASK_SUCCEEDED_EVENT = "task_succeeded"
@@ -213,7 +213,7 @@ class EventRepo(BaseRepo):
         initiator: str = "",
     ) -> int:
         """插入一条 game_events 行，返回 lastrowid；``save_id`` 空串 = 不分存档或存档不明；
-        ``initiator`` 只有委派账行填（发起方），其余为空串。"""
+        ``initiator`` 只有委派记录行填（发起方），其余为空串。"""
 
         def _exec() -> int:
             with self._manager.transaction() as conn:
@@ -243,7 +243,7 @@ class EventRepo(BaseRepo):
         limit: int = 60,
         event_types: Optional[Sequence[str]] = None,
     ) -> List[GameEventRecord]:
-        """取指定场次的游戏事件（时间正序，最多 ``limit`` 条最近的）——场次档案的游戏进展原料；不含地点动静与委派账。
+        """取指定场次的游戏事件（时间正序，最多 ``limit`` 条最近的）——场次档案的游戏进展原料；不含地点动静与委派记录。
 
         传入 ``event_types`` 时只查询指定白名单事件类型，避免高频异常或告警事件挤掉下播核验所需的成功记录。
         """
@@ -276,7 +276,7 @@ class EventRepo(BaseRepo):
         limit: int = 120,
         high_signal_types: Sequence[str] = OVERVIEW_HIGH_SIGNAL_EVENT_TYPES,
     ) -> List[GameEventRecord]:
-        """按时间正序跨全时段分阶段抽样指定场次的游戏事件（不含地点动静与委派账）。
+        """按时间正序跨全时段分阶段抽样指定场次的游戏事件（不含地点动静与委派记录）。
 
         相比 ``list_session_game_events`` 只取末尾 ``limit`` 条，本读口按时间正序扫描全本场进展事件
         并在超限时均匀分桶抽样，优先保留 ``dimension_changed`` / ``died`` / ``report`` / ``milestone``
@@ -361,7 +361,7 @@ class EventRepo(BaseRepo):
         timestamp_ms: int,
         initiator: str = "",
     ) -> int:
-        """记一条委派账：类型 ``delegation_<kind>``，正文是发起方原话（受理）或终态摘要，场景列写任务号，
+        """记一条委派记录：类型 ``delegation_<kind>``，正文是发起方原话（受理）或终态摘要，场景列写任务号，
         发起方列写是谁派的。"""
         return await self.insert_game_event(
             live_session_id=live_session_id,
@@ -483,7 +483,7 @@ class EventRepo(BaseRepo):
         return await self._run_in_executor(_exec)
 
     async def count_game_events_by_type(self, *, live_session_ids: List[int]) -> List[GameEventTypeCount]:
-        """按类型计数场次游戏事件（多场 IN 合并，复盘页游戏侧指标数据源）；不含地点动静与委派账。"""
+        """按类型计数场次游戏事件（多场 IN 合并，复盘页游戏侧指标数据源）；不含地点动静与委派记录。"""
 
         def _exec() -> List[GameEventTypeCount]:
             placeholders = ",".join("?" for _ in live_session_ids)
@@ -525,8 +525,8 @@ class EventRepo(BaseRepo):
 def _delegations_of(conn: Any, *, live_session_id: Optional[int]) -> List[DelegationRecord]:
     """按任务号把受理行与终态行配成一条委派（同一连接内读，供读取与启动收尾共用）。
 
-    ``live_session_id`` 给了只取这一场经手过的任务号，None 取库里全部委派账（启动收尾用：
-    委派账行不多，一次扫完在内存里配对，比逐条关联子查询省）。终态取最早写下的那一行：
+    ``live_session_id`` 给了只取这一场经手过的任务号，None 取库里全部委派记录（启动收尾用：
+    委派记录行不多，一次扫完在内存里配对，比逐条关联子查询省）。终态取最早写下的那一行：
     终态粘滞，之后再有（如启动收尾与迟到的终态撞上）也以先到的为准。
     """
     columns = "SELECT live_session_id, game, event_type, message, scene, timestamp_ms, initiator FROM game_events"

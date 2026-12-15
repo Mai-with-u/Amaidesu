@@ -172,7 +172,7 @@ async def test_drawing_failure_notifies_with_fallback_hint() -> None:
 async def test_release_cancels_pending_drawing_silently() -> None:
     """委派收手：生成被取消，不注入任何通知。
 
-    装配带 TaskTracker（委派账本的 framework records 来源）：无账本时 mark_running
+    装配带 TaskTracker（委派记录的 framework records 来源）：无记录表时 mark_running
     不入终态追踪清单，cancel_task 找不到在办单——那是测试装配形态，非生产行为。
     """
     from src.modules.tools.registry import ToolRegistry

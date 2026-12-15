@@ -118,7 +118,7 @@ def test_others_things_log_isolates_by_world_and_builds_fallback_fact() -> None:
 
 
 async def test_agent_records_others_things_touched_even_when_idle_and_injects_into_next_task() -> None:
-    """闲着时收到动了别人东西事件也入账，下一件委派一开工就附带 [动过别人放的东西] 供认账。"""
+    """闲着时收到动了别人东西事件也登记，下一件委派一开工就附带 [动过别人放的东西] 供认账。"""
     server = FakeMaicraft()
 
     def script(_messages: List[Dict[str, Any]]) -> Response:

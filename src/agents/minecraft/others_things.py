@@ -125,7 +125,7 @@ def spoken_line(entry: OthersThingsTouched) -> str:
 
 
 class OthersThingsLog:
-    """按世界记最近几次动了别人放的东西；换存档不串账。"""
+    """按世界记最近几次动了别人放的东西；换存档不混用记录。"""
 
     def __init__(self, keep_per_world: int = _KEEP_PER_WORLD) -> None:
         self._keep = keep_per_world

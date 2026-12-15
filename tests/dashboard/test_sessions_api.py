@@ -127,7 +127,7 @@ async def test_list_feed_counts_attached_to_active_session(
         chat_repo=store.chat,
     )
     pk = await _open(client, "计分场")
-    # 造账：主播发言 2 条、真实弹幕 1 条、模拟弹幕 1 条（不计）、金瓜子礼物 1000 + SC 30000（共 31 元）
+    # 造数据：主播发言 2 条、真实弹幕 1 条、模拟弹幕 1 条（不计）、金瓜子礼物 1000 + SC 30000（共 31 元）
     await store.chat.insert_live_chat(
         live_session_id=pk, timestamp_ms=BASE, sender_role="assistant", content="开场", message_type="speak"
     )

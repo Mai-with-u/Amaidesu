@@ -450,7 +450,7 @@ async def test_agent_injects_wrapup_for_at_most_two_windows_or_until_first_deleg
         assert "【上次收尾】" in refs[1]
         assert "【上次收尾】" not in refs[2]
 
-        # 先结束当前场次再新开下一场：第 1 窗注入，紧接着本场落下一条委派账后，第 2 窗立即停注
+        # 先结束当前场次再新开下一场：第 1 窗注入，紧接着本场落下一条委派记录后，第 2 窗立即停注
         await bus.emit(
             CoreEvents.LIVE_ENDED,
             LiveEndedPayload(

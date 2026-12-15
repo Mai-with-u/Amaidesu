@@ -482,7 +482,7 @@ class LLMManager:
     - 按 profile.model_list 调度模型选择（sequential / balance / random）
     - 实现故障切换（当前模型失败切下一个）与慢调用告警
     - 内置重试（仅在同一模型上重试，不跨模型）
-    - 观测出库（两账落库 / 诊断正文出库 / 上下文水位快照）委托
+    - 观测出库（两表写入 / 诊断正文出库 / 上下文水位快照）委托
       :class:`~src.modules.llm.call_observer.CallObserver`，成功/失败出口各调一次
 
     provider 池/模型索引/profile 解析快照的构建委托给 bootstrap 模块。
@@ -548,7 +548,7 @@ class LLMManager:
         # 上下文窗口（{model_identifier: token 总量}）；0 = 未配置（dashboard 隐藏）
         self._model_context_windows: Dict[str, int] = {}
         self._retry_config = RetryConfig()
-        # 观测出库器（两账落库 / 诊断正文出库 / 上下文水位快照），依赖全部注入；
+        # 观测出库器（两表写入 / 诊断正文出库 / 上下文水位快照），依赖全部注入；
         # 模型索引与价格表按引用共享——setup 重建表时原地更新，观测器引用始终有效
         self._observer = CallObserver(
             llm_repo=llm_repo,

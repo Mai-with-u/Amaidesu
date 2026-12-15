@@ -849,7 +849,7 @@ async def test_lead_mode_directly_handles_player_chat_even_casual_banter(fake_cl
 
 
 async def test_receive_suggestion_is_non_destructive_and_preserves_running_goal(fake_clock: Any) -> None:
-    """观众建议经 receive_suggestion 入队唤醒但不取消在跑目标、不建委派账本。"""
+    """观众建议经 receive_suggestion 入队唤醒但不取消在跑目标、不建委派记录。"""
     server = FakeMaicraft()
     started_goal = [False]
 

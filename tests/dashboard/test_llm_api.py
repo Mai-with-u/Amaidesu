@@ -54,7 +54,7 @@ async def _seed_call(
     profile_name: str = "streamer",
     **request_extra: Any,
 ) -> None:
-    """一次带缓存用量的调用：聚合账 + 请求明细同事务写入。"""
+    """一次带缓存用量的调用：聚合记录 + 请求明细同事务写入。"""
     tokens = {"prompt_tokens": prompt, "completion_tokens": 50, "total_tokens": prompt + 50}
     cache = {"cache_hit_tokens": cache_hit, "cache_miss_tokens": cache_miss}
     await store.llm.insert_llm_call(

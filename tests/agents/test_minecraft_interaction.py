@@ -3,7 +3,7 @@
 覆盖：
 - 交付后闲着：照样叫醒，但不开新任务、不兜底交付；回的动作做完也不再叫醒
 - 闲着时这一批里上报会被拒，不调工具也安静收尾
-- 上报后等主播定夺：叫醒回应，等定夺的状态和委派账原样留着，不注入"继续原游戏任务"
+- 上报后等主播定夺：叫醒回应，等定夺的状态和委派记录原样留着，不注入"继续原游戏任务"
 - 任务进行中：插进原任务的历史，原任务照常交付
 - 收工态不叫醒；肢体动作不记进随上报带给主播的身体事件
 - 按人节流：同一个人 20 秒内第二条不叫醒、到点合成一条再叫醒一次；两个人各计各的；
@@ -98,7 +98,7 @@ async def test_reporting_is_refused_and_a_silent_turn_ends_quietly_while_only_an
 
 
 class _RecordingTaskRecords:
-    """框架任务账替身：记下每次写入，查条目一律查不到。"""
+    """框架任务记录替身：记下每次写入，查条目一律查不到。"""
 
     def __init__(self) -> None:
         self.updates: List[Dict[str, Any]] = []
@@ -112,7 +112,7 @@ class _RecordingTaskRecords:
 
 
 async def test_a_squat_while_waiting_for_the_streamer_keeps_the_task_waiting() -> None:
-    """上报后等主播定夺时有人冲她蹲起：回一个动作，任务仍在等定夺，委派账不被改回进行中，也不续原任务。"""
+    """上报后等主播定夺时有人冲她蹲起：回一个动作，任务仍在等定夺，委派记录不被改回进行中，也不续原任务。"""
     server = FakeMaicraft()
     records = _RecordingTaskRecords()
     tracker = SimpleNamespace(task_records=records, track=lambda **kwargs: None)

@@ -23,8 +23,8 @@ StorageRecorder —— 直播间消息流落库器
 - 订阅 ``task.changed``，委派型任务的受理与终态写成 game_events 里 ``delegation_*`` 类型的行（发起方、
   发起方原话、终态摘要、时刻，按任务号配对）：下播整理拿它核对"她说做好了"，续播时据此认领重启前没了结的委派。
 - 启动时把库里还挂着受理的委派一律记成被打断（上一个进程留下的，不会再有终态）：续播、直接开新场、
-  手动收尾残留场都一样，下播整理不会把它们当成还在做。委派账只由本落库器写，主播侧只读。
-- 游戏 Agent 代发的"停了没交付"上报（``report_kind=undelivered``）不落成游戏事件行：同一件事委派账里
+  手动收尾残留场都一样，下播整理不会把它们当成还在做。委派记录只由本落库器写，主播侧只读。
+- 游戏 Agent 代发的"停了没交付"上报（``report_kind=undelivered``）不落成游戏事件行：同一件事委派记录里
   已有终态行，固定的那句落成阶段汇报会越积越多、进记忆检索污染回忆。
 - 写入异常降级：单条失败 try/except 记 error 日志，不抛出、不影响主循环。
 """
@@ -254,7 +254,7 @@ class StorageRecorder:
         )
         self._subscriptions[CoreEvents.GAME_BODY_ITEMS_TOSSED] = items_tossed_handler
 
-        # 委派账：受理与终态各落一行，进度变化（running / 等定夺）不落
+        # 委派记录：受理与终态各落一行，进度变化（running / 等定夺）不落
         task_handler = self._on_task_changed
         self.event_bus.on(
             CoreEvents.TASK_CHANGED,
@@ -703,7 +703,7 @@ class StorageRecorder:
     ) -> None:
         """``game.*`` 通配回调：游戏里程碑/安全阀/异常写入 game_events 表。"""
         if payload.event_type == "report" and payload.report_kind == "undelivered":
-            # 停了没交付：委派账里已有这件委派的终态行；固定那句落成阶段汇报会越积越多、污染回忆
+            # 停了没交付：委派记录里已有这件委派的终态行；固定那句落成阶段汇报会越积越多、污染回忆
             return
         try:
             live_pk = await self._resolve_live_pk(payload.live_session_id)
@@ -848,7 +848,7 @@ class StorageRecorder:
         try:
             live_pk = await self._resolve_live_pk(payload.live_session_id)
             if live_pk is None:
-                logger.debug(f"委派账无法归属场次，跳过落库（task_id={payload.task_id}, status={payload.status}）")
+                logger.debug(f"委派记录无法归属场次，跳过落库（task_id={payload.task_id}, status={payload.status}）")
                 return
             await self.event_repo.insert_delegation_event(
                 live_session_id=live_pk,
@@ -861,7 +861,7 @@ class StorageRecorder:
             )
         except Exception as exc:  # noqa: BLE001 边界处吸收 + 日志
             logger.error(
-                f"StorageRecorder 写入委派账失败（task_id={payload.task_id}, status={payload.status}）：{exc}",
+                f"StorageRecorder 写入委派记录失败（task_id={payload.task_id}, status={payload.status}）：{exc}",
                 exc=True,
             )
 

@@ -196,7 +196,7 @@ def _short_purpose(purpose: str) -> str:
 
 
 def _dry_goal_summary(run: GoalRun) -> str:
-    """目标终态给委派账的干巴机器摘要：只陈述结果，话术语义留给 LLM 的交付语。
+    """目标终态给委派记录的干巴机器摘要：只陈述结果，话术语义留给 LLM 的交付语。
 
     摘要常不带宾语（如"找到 8 个"），脱敏后主播只看到"做完了：找到 8 个"就自己脑补了对象；
     目标 purpose 非空时截短拼在后面，让备注自带"这一步在干嘛"。不拼进抬头括号——抬头整个会被
@@ -298,13 +298,13 @@ class GoalRecords:
         self._append_finished_deduped(entry)
 
     def settle_finished(self, run: GoalRun) -> None:
-        """目标结束的完整收账：清此刻的样子与暂停标记、进最近结束记录、写任务账终态。"""
+        """目标结束的完整了结：清此刻的样子与暂停标记、进最近结束记录、写任务记录终态。"""
         self.forget(run.goal_id)
         self.remember_finished(run)
         self.update_task_records(run)
 
     def mark_gone(self, goal_id: int, reason: str) -> Dict[str, Any]:
-        """在跟踪的目标查不到了（多半是换了世界）：按失败收账，返回它最后的样子。"""
+        """在跟踪的目标查不到了（多半是换了世界）：按失败了结，返回它最后的样子。"""
         note = self._notes.pop(goal_id, {"goal_id": goal_id})
         self._paused.discard(goal_id)
         self._append_finished_deduped({**note, "status": "gone", "summary": reason})
@@ -338,10 +338,10 @@ class GoalRecords:
         """新任务开始：上个任务的目标终态记录不再带看。"""
         self._finished.clear()
 
-    # ----- 任务账与批级委派账联动 -----
+    # ----- 任务记录与批级委派记录联动 -----
 
     def track(self, run: GoalRun) -> None:
-        """受理登记：内存记录记下此刻的样子，任务账登记条目供后续跟踪。"""
+        """受理登记：内存记录记下此刻的样子，任务记录登记条目供后续跟踪。"""
         self.note(run)
         if self._task_tracker is not None:
             self._task_tracker.track(
@@ -414,7 +414,7 @@ class GoalRecords:
             )
 
     def _flag_batch_stalled(self, goal_id: int, ability: str) -> None:
-        """STALLED 打进本批委派账的快照（中间态）：主播侧渲染看得到"停着没动静"。
+        """STALLED 打进本批委派记录的快照（中间态）：主播侧渲染看得到"停着没动静"。
 
         目标随后恢复有动静时由常规进度写入覆盖掉这份标记。
         """

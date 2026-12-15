@@ -418,7 +418,7 @@ class LiveSessionManager:
         if ended != int(row.updated_at_ms or started_at):
             logger.warning(
                 f"残留场次 {live_session_id} 的最后活动时刻早于开播时刻"
-                f"（{row.updated_at_ms} < {started_at}，时钟回拨或脏数据），以开播时刻封账"
+                f"（{row.updated_at_ms} < {started_at}，时钟回拨或脏数据），以开播时刻封场"
             )
         await self._sessions.close_live_session(live_session_id=live_session_id, ended_at_ms=ended)
         self._pending_residual_pks.remove(live_session_id)

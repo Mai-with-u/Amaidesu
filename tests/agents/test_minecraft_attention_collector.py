@@ -698,7 +698,7 @@ async def test_follow_status_passes_the_followed_player_through() -> None:
 
 
 async def test_body_language_with_a_player_uuid_also_records_the_interaction() -> None:
-    """带玩家 UUID 的肢体动作：叙事照发，后面再发打招呼与送东西两条玩家互动（只给存储记账）。"""
+    """带玩家 UUID 的肢体动作：叙事照发，后面再发打招呼与送东西两条玩家互动（只写入存储）。"""
     collector, client, bus = await make_primed_collector(MaicraftAttentionCollector)
     event = _event(
         6, "player_body_language", "玩家 Alex（e4）朝你扔了 3 个面包（e9），落在你左侧 1 格；他在你左前方 2 格"

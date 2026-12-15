@@ -122,7 +122,7 @@ def test_claimed_missing_pass_and_reject() -> None:
         rejected_reply_chats=(),
         rejected_titles=(),
     )
-    assert check.candidates == [], "那一行已作过新承诺的证据，不是账漏"
+    assert check.candidates == [], "那一行已作过新承诺的证据，不是漏记"
     assert len(check.missed) == 1  # 去重命中静默跳过；第二行引用对不上台词行，打回
     check2 = validate_claimed_missing(
         [{"what": "答应盖屋顶", "quote": "上次答应过你们要把屋顶盖好", "line": 1}],

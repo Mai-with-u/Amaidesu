@@ -24,7 +24,7 @@
 状态词表：受理 ``accepted`` → 进行中 ``running``（含子态
 ``waiting_for_decision``，决策点等待）→ 终态 ``{succeeded / closed_by_initiator /
 failed / cancelled / timeout / undelivered}``。委派另有一个进行中状态 ``queued``：目标
-手上有在做的事，这件在待办里（从没送达过还没开工的，或做过一段后先搁下放回的），占账且必须走到终态。
+手上有在做的事，这件在待办里（从没送达过还没开工的，或做过一段后先搁下放回的），占一条记录且必须走到终态。
 ``undelivered`` 是执行 Agent 自己停了却没交付结果：委派只有走过交付才记 ``succeeded``，
 停下不等于做完。``closed_by_initiator`` 是发起方认定这件做完了、执行 Agent 并没有交付：
 和 ``succeeded`` 分开记，事后核对"说做完了"的凭据时分得出是谁认定的。
@@ -132,7 +132,7 @@ class TaskRecord:
 
 
 def owner_agent_of(*, source: str, initiator: str, executor: str) -> str:
-    """任务归属 Agent（只读观察者按它过滤"这个 Agent 的账"）。
+    """任务归属 Agent（只读观察者按它过滤"这个 Agent 的任务记录"）。
 
     executor 是执行侧标识（provider 型 = 提供者名，路由/通知用），不表归属：
     - agent 型（委派）：活归执行的 Agent → executor

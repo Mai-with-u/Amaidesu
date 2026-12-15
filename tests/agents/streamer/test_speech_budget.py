@@ -20,7 +20,7 @@ from src.agents.streamer.tools.reply_tool import ReplyToolProvider
 from src.modules.tools.models import ToolInvocation
 
 
-# 登记（只读穿透，合并时进底账）：接线断言读取内建 Replyer 的台词长度预算
+# 登记（只读穿透，合并时进存量记录）：接线断言读取内建 Replyer 的台词长度预算
 # （agent._replyer._speech_max_chars）；"配置确实传到了回复器"暂无公开只读观察者。
 from src.modules.events.payloads.room import RoomMessagePayload, RoomMessageUser
 from src.modules.llm.payload import Response

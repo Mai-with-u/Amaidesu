@@ -620,7 +620,7 @@ async def test_queued_delegation_skips_1800s_stall_alert_until_dequeued_to_execu
 
 
 class _UntrackableAgent(_StubAgent):
-    """收手不支持、急取消失败、可配置执行者侧已关账终态的执行 Agent 桩。"""
+    """收手不支持、急取消失败、可配置执行者侧已落终态的执行 Agent 桩。"""
 
     def __init__(self, name: str, *, settled_status: str | None = None) -> None:
         super().__init__(name)
@@ -663,10 +663,10 @@ async def test_watchdog_after_restart_baselines_from_now_not_delivery_time(fake_
 
 @pytest.mark.parametrize("settled_status", ["succeeded", "failed", None], ids=["succeeded", "failed", "unknown"])
 async def test_settle_in_hand_idempotent_when_executor_already_settled(settled_status: str | None) -> None:
-    """执行者侧已按成功关账的在制件结单走幂等写入；failed/未知号保持报错。
+    """执行者侧已按成功落终态的在制件结单走幂等写入；failed/未知号保持报错。
 
     旧实现 release 与急取消都失败即报"不在追踪范围"，执行者已终态的在制件
-    没有任何关账路径（场 90 19:43:19 实证：围栏单滞留【在做】）。
+    没有任何幂等补记路径（场 90 19:43:19 实证：围栏单滞留【在做】）。
     """
     initiator = _StubAgent("agent_a")
     executor = _UntrackableAgent("agent_b", settled_status=settled_status)
@@ -685,7 +685,7 @@ async def test_settle_in_hand_idempotent_when_executor_already_settled(settled_s
 
 
 def test_delegation_records_retains_settled_status_for_idempotent_query() -> None:
-    """DelegationRecords 关账即留存终态：finish → succeeded、cancel → cancelled；未关账返回 None。"""
+    """DelegationRecords 落终态即留存结果：finish → succeeded、cancel → cancelled；未落终态返回 None。"""
     bus = EventBus(enable_stats=False)
     records = TaskRecords(event_bus=bus)
     records.register(
@@ -699,7 +699,7 @@ def test_delegation_records_retains_settled_status_for_idempotent_query() -> Non
         snapshot={},
     )
     book = DelegationRecords(task_tracker=SimpleNamespace(task_records=records), agent_name="agent_b")
-    assert book.settled_status("deleg_t1") is None  # 仍在追踪未关账
+    assert book.settled_status("deleg_t1") is None  # 仍在追踪未落终态
 
     book.absorb("deleg_t1")
     book.mark_running()

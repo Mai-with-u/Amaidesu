@@ -33,7 +33,7 @@ _SIMULATED_PREFIX_PATTERN = re.compile(r"\bsimulated:")
 _GOAL_HEADER_PATTERN = re.compile(r"游戏目标\s*\d+\s*[（(][^）)]*[）)]\s*(?P<status>[a-z_]+|结束)?\s*[：:]\s*")
 # 跟踪的目标查不到了（多半是换了世界）："游戏目标 12 不在了：原因"
 _GOAL_GONE_PATTERN = re.compile(r"游戏目标\s*\d+\s*不在了\s*[：:]\s*")
-# 目标结果 → 她看得懂的说法；Mod 的 done / partial / failed / cancelled 与委派账的 succeeded / stalled，
+# 目标结果 → 她看得懂的说法；Mod 的 done / partial / failed / cancelled 与委派记录的 succeeded / stalled，
 # 没写结果（游戏那边记成"结束"）或不认识的一律说"结束了"
 _GOAL_RESULT_WORDS = {
     "done": "做完了",

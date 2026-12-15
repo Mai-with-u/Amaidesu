@@ -29,7 +29,7 @@ def _receipts(bus: Any) -> List[GamePayload]:
 
 
 async def test_cancel_task_now_stops_tracked_goals_at_the_mod_first() -> None:
-    """急取消：逐个向游戏直连发目标取消（Mod 立刻停手），随后账面写 cancelled + 注入停手通知。"""
+    """急取消：逐个向游戏直连发目标取消（Mod 立刻停手），随后记录写 cancelled + 注入停手通知。"""
     server = FakeMaicraft()
     agent, _llm, bus = await make_minecraft_agent(server, _script_good)
     for goal_id, purpose in ((1, "砍树"), (2, "")):
@@ -68,7 +68,7 @@ async def test_cancel_task_now_tolerates_single_goal_failure() -> None:
 
     assert await agent.cancel_task_now("deleg_1", source="operator") is True
     # 目标跟踪循环（GoalWatch）启动后的首次事件读取会对在跟踪目标逐个发 goal(get) 重新核对，
-    # 与取消动作共用 fake 的同一个记账口，这里只数 cancel——get 是状态读取，不是取消动作
+    # 与取消动作共用 fake 的同一个登记口，这里只数 cancel——get 是状态读取，不是取消动作
     cancels = [call for call in server.calls_to("goal") if call.get("operation") == "cancel"]
     assert len(cancels) == 2, "两个目标都尝试过直连取消"
     receipt = _receipts(bus)[-1].message
@@ -110,7 +110,7 @@ async def test_stop_actions_without_reason_uses_plain_notice() -> None:
 
 
 async def test_stop_actions_with_cancel_delegations_revokes_tracked_delegations() -> None:
-    """急停带撤单开关：名下委派单一并撤（账面 cancelled + 出追踪清单）。"""
+    """急停带撤单开关：名下委派单一并撤（记录写 cancelled + 出追踪清单）。"""
     server = FakeMaicraft()
     agent, _llm, bus = await make_minecraft_agent(server, _script_good)
     agent._delegations.absorb("deleg_9")

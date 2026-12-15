@@ -242,8 +242,8 @@ class StreamerMemoryMixin:
         """续播恢复：上一进程在途的委派重登记进任务记录表（轻量半补）。
 
         与 ``_restore_interrupted_delegations``（续播认领，记回手头的事）分工：
-        认领管规划器的"她手头有事"，本方法管任务记录表（看板与只读观察者展示的委派账）。
-        记录表只在内存里，进程重启后整本清空；库里的委派账在启动期把上一进程
+        认领管规划器的"她手头有事"，本方法管任务记录表（看板与只读观察者展示的委派记录）。
+        记录表只在内存里，进程重启后整本清空；库里的委派记录在启动期把上一进程
         没等到终态的受理统一记成"被打断"（StorageRecorder 启动收尾），这些被打断
         的行就是要恢复的集合。重登记标注来源，不伪造终态。失败只记日志，不挡续播。
         """
@@ -251,8 +251,8 @@ class StreamerMemoryMixin:
             return
         try:
             records = await self._event_repo.list_session_delegations(live_session_id=int(live_session_id))
-        except Exception as exc:  # noqa: BLE001 - 读不到账就跳过恢复，不挡续播
-            self._logger.warning(f"续播恢复：读本场委派账失败（跳过重登记）: {exc}", exc=True)
+        except Exception as exc:  # noqa: BLE001 - 读不到记录就跳过恢复，不挡续播
+            self._logger.warning(f"续播恢复：读本场委派记录失败（跳过重登记）: {exc}", exc=True)
             return
         restored_in_hand = 0
         restored_queued = 0
@@ -931,7 +931,7 @@ class StreamerMemoryMixin:
             try:
                 current_delegations = await self._event_repo.list_session_delegations(live_session_id=int(session_pk))
             except Exception as exc:  # noqa: BLE001 - 查不到本场委派时照常按窗口计数决定
-                self._logger.warning(f"核对本场委派账失败（按窗口计数继续注入【上次收尾】）: {exc}", exc=exc)
+                self._logger.warning(f"核对本场委派记录失败（按窗口计数继续注入【上次收尾】）: {exc}", exc=exc)
                 current_delegations = []
             if current_delegations:
                 self._opening_wrapup_active = False

@@ -209,7 +209,7 @@ def test_delegate_registers_records_and_busy_target_queues(client, manager: Agen
         "sample_agent",
         "再去挖矿",
     )
-    assert records.active_task_ids() == [task_id, queued_id], "排队件与在途件同账进行中"
+    assert records.active_task_ids() == [task_id, queued_id], "排队件与在途件同一记录下进行中"
 
 
 def test_endpoints_return_503_without_agent_manager(mount, initialized_config) -> None:

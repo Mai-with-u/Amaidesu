@@ -1140,9 +1140,9 @@ class DelegationCore:
                     )
                 cancelled = await target.cancel_task_now(found.task_id, source=caller or "unknown", reason=progress)
                 if not cancelled:
-                    # cancel 失败有两种可能：未知号/已终态，其中"执行者侧已按成功关账"的
-                    # 在制件此前没有任何幂等关账路径，结单死路（场 90 实证：围栏单滞留
-                    # 【在做】）。先查执行者侧终态：已按成功关账则幂等补记发起方认定，
+                    # cancel 失败有两种可能：未知号/已终态，其中"执行者侧已按成功落终态"的
+                    # 在制件此前没有任何幂等补记路径，结单死路（场 90 实证：围栏单滞留
+                    # 【在做】）。先查执行者侧终态：已按成功落终态则幂等补记发起方认定，
                     # 其余（failed/cancelled/未知号）保持报错。
                     settled_status_fn = getattr(target, "delegation_settled_status", None)
                     executor_status = settled_status_fn(found.task_id) if callable(settled_status_fn) else None
@@ -1152,7 +1152,7 @@ class DelegationCore:
                             error="not_found",
                             message=f"结单失败：任务 '{found.task_id}' 不在执行者 '{executor}' 的追踪范围（未知号或已终态）",
                         )
-                    logger.info(f"执行者侧已按成功关账，幂等结单: {found.task_id}（{executor}）")
+                    logger.info(f"执行者侧已按成功落终态，幂等结单: {found.task_id}（{executor}）")
                 released = ""
 
             merged = _merge_progress(progress, released)

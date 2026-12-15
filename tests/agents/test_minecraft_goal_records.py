@@ -1,7 +1,7 @@
-"""目标账本直测：三份记录记账与目标↔任务账/委派账联动，不建 Agent、不连游戏。
+"""目标记录直测：三份记录写入与目标↔任务记录/委派记录联动，不建 Agent、不连游戏。
 
-覆盖：受理登记（内存记录 + 任务账）、暂停记录进出、可行动目标查询、终态收账
-（含批级委派写游戏侧进展备注、不写终态）、查不到目标的失败收账、停滞标记、
+覆盖：受理登记（内存记录 + 任务记录）、暂停记录进出、可行动目标查询、终态了结
+（含批级委派写游戏侧进展备注、不写终态）、查不到目标的失败了结、停滞标记、
 结束/暂停通知文案。
 """
 
@@ -15,7 +15,7 @@ from src.agents.minecraft.maicraft import goal_run_of
 
 
 class _FakeTaskRecords:
-    """框架任务账替身：记录 update 调用；get 按登记表返回。"""
+    """框架任务记录替身：记录 update 调用；get 按登记表返回。"""
 
     def __init__(self) -> None:
         self.updates: list[Dict[str, Any]] = []
@@ -51,7 +51,7 @@ def test_track_registers_note_and_task_records() -> None:
     records.track(_run(state="running", doing="走向树"))
 
     assert records.note_of(1)["doing"] == "走向树"
-    # 任务账登记走注入的 tracker：编号带 maicraft-goal- 前缀、发起方是 Agent 注册名
+    # 任务记录登记走注入的 tracker：编号带 maicraft-goal- 前缀、发起方是 Agent 注册名
     tracker.track.assert_called_once()
     kwargs = tracker.track.call_args.kwargs
     assert kwargs["task_id"] == "maicraft-goal-1" and kwargs["initiator"] == "minecraft"

@@ -106,7 +106,7 @@ async def test_a_due_timer_wakes_an_idle_agent_as_a_new_task() -> None:
 
 async def test_a_task_woken_after_delivery_that_stops_unreported_leaves_the_delivery_alone() -> None:
     """交付后计时到点开的新任务，模型取完东西只说了句话就停：这一批不在做委派，不代发"停了没交付"，
-    已经交付的那件委派账面不被改写。"""
+    已经交付的那件委派记录不被改写。"""
     records_bus = SimpleNamespace(emit=AsyncMock())
     records = TaskRecords(event_bus=records_bus)
     records.register(
@@ -140,7 +140,7 @@ async def test_a_task_woken_after_delivery_that_stops_unreported_leaves_the_deli
 
     [delivery] = _reports(bus)
     assert (delivery.report_kind, delivery.delegation_ids) == ("delivery", ["d-1"])
-    assert [call.args[1].status for call in records_bus.emit.await_args_list] == settled, "交付过的委派账面不再改"
+    assert [call.args[1].status for call in records_bus.emit.await_args_list] == settled, "交付过的委派记录不再改"
     assert agent.observation()["task_finished"]
     await agent.stop()
 
@@ -196,12 +196,12 @@ async def test_a_due_timer_resumes_a_task_suspended_for_the_streamer() -> None:
 
 
 def _records_statuses(records_bus: Any) -> List[str]:
-    """已发出的账本变化事件里的状态，按发出先后。账本是在后台发这些事件的，断言前先等到想要的那条发出来。"""
+    """已发出的记录变化事件里的状态，按发出先后。任务记录是在后台发这些事件的，断言前先等到想要的那条发出来。"""
     return [call.args[1].status for call in records_bus.emit.await_args_list]
 
 
 def _escalated_records() -> tuple[TaskRecords, Any]:
-    """登记一件她派的委派（d-1），返回账本与收 task.changed 的替身总线。"""
+    """登记一件她派的委派（d-1），返回任务记录与收 task.changed 的替身总线。"""
     records_bus = SimpleNamespace(emit=AsyncMock())
     records = TaskRecords(event_bus=records_bus)
     records.register(
@@ -218,7 +218,7 @@ def _escalated_records() -> tuple[TaskRecords, Any]:
 
 async def test_a_timer_after_escalation_that_stops_unreported_goes_back_to_waiting() -> None:
     """报卡住后计时到点、接着做的这一批提醒过还是没交付就停：问她的问题还没人答，重新挂回等定夺，
-    账面回到 waiting_for_decision、不记 undelivered，也不再发上报（问题她已经收到过）。"""
+    记录回到 waiting_for_decision、不记 undelivered，也不再发上报（问题她已经收到过）。"""
     records, records_bus = _escalated_records()
     server = FakeMaicraft()
 

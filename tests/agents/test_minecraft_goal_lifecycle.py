@@ -1,4 +1,4 @@
-"""本文件测 MinecraftAgent 的目标生命周期与账本主题：后台目标唤醒与折叠证据、轮询并入等待、提问唤醒、目标镜像进共享任务账本、查询适配器、批次委派账与停滞告警。"""
+"""本文件测 MinecraftAgent 的目标生命周期与记录主题：后台目标唤醒与折叠证据、轮询并入等待、提问唤醒、目标镜像进共享任务记录、查询适配器、批次委派记录与停滞告警。"""
 
 from __future__ import annotations
 
@@ -240,7 +240,7 @@ async def test_read_only_streak_without_tracked_goals_does_not_yield() -> None:
 
 
 async def test_goals_are_mirrored_into_the_shared_task_records() -> None:
-    """后台目标同时记进通用账本：主播查任务看得到，结束时写终态。"""
+    """后台目标同时记进通用任务记录：主播查任务看得到，结束时写终态。"""
     server = FakeMaicraft()
     records = TaskRecords()
     tracker = TaskTracker(ToolRegistry(), records)
@@ -259,15 +259,15 @@ async def test_goals_are_mirrored_into_the_shared_task_records() -> None:
 
     server.finish(1, status="partial", summary="只砍到 2 块")
     await _wait_until(lambda: len(_reports(bus)) == 1)
-    assert "maicraft-goal-1" not in records, "结束后账本条目移除"
+    assert "maicraft-goal-1" not in records, "结束后记录条目移除"
     await agent.stop()
 
 
 async def test_execute_finishing_inline_still_lands_in_the_records() -> None:
-    """execute 当场返回终态的目标也要记账：先登记再写终态，终态变化广播得出来。
+    """execute 当场返回终态的目标也要登记：先登记再写终态，终态变化广播得出来。
 
     回归形态（场次40 goal-489/490）：当场完成的路径过去只记进最近结束清单，
-    账本从未登记，终态写入落空，主播与任务面看不到任何 task.changed。
+    任务记录从未登记，终态写入落空，主播与任务面看不到任何 task.changed。
     """
     server = FakeMaicraft()
     records = TaskRecords()
@@ -285,7 +285,7 @@ async def test_execute_finishing_inline_still_lands_in_the_records() -> None:
     await _wait_until(lambda: len(_reports(bus)) == 1)
     assert "maicraft-goal-1" not in records, "终态条目已按约定移除"
 
-    # 账本变化事件通过后台任务发出：等两条事件（accepted + succeeded）真正到达再断言
+    # 记录变化事件通过后台任务发出：等两条事件（accepted + succeeded）真正到达再断言
     def _goal_events() -> List[Any]:
         return [
             call.args[1]
@@ -312,7 +312,7 @@ def _goal_lookup_of(server: FakeMaicraft) -> Callable[[str, Dict[str, Any]], Awa
 
 
 async def test_goal_query_adapter_maps_goal_get_to_records_shapes() -> None:
-    """查询适配器：goal(get) 的运行状态映射成账本词表；不是目标编号或查不到时无新事实。"""
+    """查询适配器：goal(get) 的运行状态映射成记录词表；不是目标编号或查不到时无新事实。"""
     server = FakeMaicraft()
     await server.invoke(ToolInvocation(tool_name="maicraft_execute", arguments={"goal": {"ability": "gather"}}))
     provider = MaicraftMcpProvider(
@@ -328,7 +328,7 @@ async def test_goal_query_adapter_maps_goal_get_to_records_shapes() -> None:
 
     server.finish(1, status="partial", summary="只砍到 2 块")
     finished = await provider.query_task("maicraft-goal-1")
-    assert finished is not None and finished["status"] == "failed", "部分完成按账本词表记失败"
+    assert finished is not None and finished["status"] == "failed", "部分完成按记录词表记失败"
     assert finished["summary"] == "只砍到 2 块"
     assert finished["snapshot"]["goal_id"] == 1
 
@@ -337,7 +337,7 @@ async def test_goal_query_adapter_maps_goal_get_to_records_shapes() -> None:
 
 
 async def test_tracker_fallback_verification_uses_the_goal_query_adapter() -> None:
-    """跟踪循环的周期兜底：经适配器核实目标状态并写账，事件流通知缺了也能对上账。"""
+    """跟踪循环的周期兜底：经适配器核实目标状态并写记录，事件流通知缺了也能核对上。"""
     server = FakeMaicraft()
     await server.invoke(ToolInvocation(tool_name="maicraft_execute", arguments={"goal": {"ability": "gather"}}))
     provider = MaicraftMcpProvider(
@@ -377,7 +377,7 @@ async def test_tracker_fallback_verification_uses_the_goal_query_adapter() -> No
 
 
 async def test_a_failed_goal_notes_the_batch_delegations_without_settling() -> None:
-    """批级关联：批内目标终态只给本批委派写游戏侧进展备注（状态不动），交付上报才结账。"""
+    """批级关联：批内目标终态只给本批委派写游戏侧进展备注（状态不动），交付上报才了结。"""
     server = FakeMaicraft()
     records = TaskRecords()
     records_bus = SimpleNamespace(emit=AsyncMock())
@@ -423,12 +423,12 @@ async def test_a_failed_goal_notes_the_batch_delegations_without_settling() -> N
         and bool((records.get("d-1").snapshot or {}).get("game_progress_notes"))
         and agent.batch_active is False
     )
-    # 目标终态不结账：委派还在途，快照带游戏侧进展备注
+    # 目标终态不写委派终态：委派还在途，快照带游戏侧进展备注
     record = records.get("d-1")
     assert record is not None and record.status == "running"
     assert any("游戏目标 1（maicraft:gather）failed" in note for note in record.snapshot["game_progress_notes"])
 
-    # LLM 的交付上报是四条终态路径之一：此时才结账 succeeded（等后台 task.changed 发出再断言）
+    # LLM 的交付上报是四条终态路径之一：此时才把委派写成 succeeded（等后台 task.changed 发出再断言）
     server.finish(2, status="done", summary="补挖完成")
     await _wait_until(
         lambda: records.get("d-1") is None
@@ -450,7 +450,7 @@ async def test_a_failed_goal_notes_the_batch_delegations_without_settling() -> N
 
 
 async def test_a_stalled_goal_lands_in_recordss_and_reaches_the_streamer() -> None:
-    """STALLED 消费：账本中间态（快照带停滞标记）+ 委派账打标 + 叙事转发；不唤醒模型。"""
+    """STALLED 消费：记录中间态（快照带停滞标记）+ 委派记录打标 + 叙事转发；不唤醒模型。"""
     server = FakeMaicraft()
     records = TaskRecords()
     tracker = TaskTracker(ToolRegistry(), records)
@@ -489,9 +489,9 @@ async def test_a_stalled_goal_lands_in_recordss_and_reaches_the_streamer() -> No
     goal_record = records.get("maicraft-goal-1")
     assert goal_record is not None and goal_record.status == "running", "停滞是中间态不是终态"
     assert goal_record.snapshot.get("stalled") is True
-    assert records.get("d-1").snapshot.get("stalled_goals", {}).get("1") == "maicraft:gather", "批级委派账同步打标"
+    assert records.get("d-1").snapshot.get("stalled_goals", {}).get("1") == "maicraft:gather", "批级委派记录同步打标"
     queued = "".join(str(item[-1]) for item in agent.queued_messages)
-    assert "停着没动静" not in queued and "结束了" not in queued, "停滞不唤醒模型（模型侧由账本停滞告警兜底）"
+    assert "停着没动静" not in queued and "结束了" not in queued, "停滞不唤醒模型（模型侧由记录停滞告警兜底）"
     await agent.stop()
 
 
@@ -571,7 +571,7 @@ async def test_task_changed_without_alert_or_from_other_initiator_stays_silent()
 
 
 async def test_all_batch_goals_terminal_settles_delegation_without_delivery() -> None:
-    """场 65 兜底：执行方做完没交付，批内目标全部终态且待办清空 → 委派账自动写终态。
+    """场 65 兜底：执行方做完没交付，批内目标全部终态且待办清空 → 委派记录自动写终态。
 
     串行队列只认在途单终态才投递下一件：委派滞留 running 时后面的排队件永远送不出去。
     自动终态用目标回执的干巴原文当摘要；LLM 的交付上报是第一语义，先于它发生时
@@ -603,7 +603,7 @@ async def test_all_batch_goals_terminal_settles_delegation_without_delivery() ->
     await _wait_until(lambda: agent.batch_active is False)
 
     server.finish(1, status="done", summary="砍了 5 块原木")
-    # 账本终态通知走后台任务发出：等到 d-1 终态事件落到总线后再断言
+    # 记录终态通知走后台任务发出：等到 d-1 终态事件落到总线后再断言
     await _wait_until(
         lambda: "d-1" not in records
         and any(
@@ -621,7 +621,7 @@ async def test_all_batch_goals_terminal_settles_delegation_without_delivery() ->
     ]
     assert changed and changed[-1].status == "succeeded"
     assert "砍了 5 块原木" in changed[-1].summary, "摘要用目标回执原文"
-    assert _reports(bus) == [], "自动收账不代发交付上报，LLM 没说过交付"
+    assert _reports(bus) == [], "自动了结不代发交付上报，LLM 没说过交付"
     await agent.stop()
 
 
@@ -672,7 +672,7 @@ async def test_a_failed_goal_in_the_batch_settles_the_delegation_as_failed() -> 
 
 
 async def test_a_cancelled_goal_leaves_the_settlement_to_the_existing_paths() -> None:
-    """批内目标有 cancelled 的不自动收账：取消是执行方自己的决断，成败交给既有路径收场。"""
+    """批内目标有 cancelled 的不自动了结：取消是执行方自己的决断，成败交给既有路径收场。"""
     server = FakeMaicraft()
     records = TaskRecords()
     records_bus = SimpleNamespace(emit=AsyncMock())
@@ -699,7 +699,7 @@ async def test_a_cancelled_goal_leaves_the_settlement_to_the_existing_paths() ->
 
     server.finish(1, status="cancelled", summary="不砍了")
     await _wait_until(lambda: "maicraft-goal-1" not in records, timeout=15.0)
-    # 不自动收账：走"停了没交付"的既有路径收场（不记成成功或失败）；等后台终态事件到达再断言
+    # 不自动了结：走"停了没交付"的既有路径收场（不记成成功或失败）；等后台终态事件到达再断言
     await _wait_until(
         lambda: "d-1" not in records
         and any(
@@ -720,7 +720,7 @@ async def test_a_cancelled_goal_leaves_the_settlement_to_the_existing_paths() ->
 
 
 async def test_unfinished_todos_block_the_auto_settlement() -> None:
-    """批内还有未完成待办不算做完：不自动收账，走挂起等定夺的既有路径。"""
+    """批内还有未完成待办不算做完：不自动了结，走挂起等定夺的既有路径。"""
     server = FakeMaicraft()
     records = TaskRecords()
     records_bus = SimpleNamespace(emit=AsyncMock())
@@ -753,7 +753,7 @@ async def test_unfinished_todos_block_the_auto_settlement() -> None:
     await _wait_until(lambda: agent.batch_active is False)
 
     server.finish(1, status="done", summary="砍了 5 块原木")
-    # 目标终态但待办没做完：不自动收账，挂起等主播定夺（账面不动终态）
+    # 目标终态但待办没做完：不自动了结，挂起等主播定夺（记录不落终态）
     await _wait_until(
         lambda: records.get("d-1") is not None and records.get("d-1").status == "waiting_for_decision", timeout=15.0
     )

@@ -1,6 +1,6 @@
 """LLM 调用观测出库 - 一次调用的旁路观测编排
 
-一次 LLM 调用（成功或失败）的观测出库：上下文分段估算 + 两账落库
+一次 LLM 调用（成功或失败）的观测出库：上下文分段估算 + 两表写入
 （``llm_usage`` / ``llm_requests``，经 observation 模块既有入口）+ 请求
 正文出库到诊断文件 + 每模型上下文水位快照。全部是旁路观测——任何
 落库/出库失败只告警，不阻断调用链。
@@ -49,7 +49,7 @@ def _tool_calls_to_protocol(tool_calls: List[ToolCall]) -> List[Dict[str, Any]]:
 
 
 class CallObserver:
-    """一次 LLM 调用的观测出库：两账落库 + 诊断正文出库 + 上下文水位快照。
+    """一次 LLM 调用的观测出库：两表写入 + 诊断正文出库 + 上下文水位快照。
 
     依赖全部构造器注入：仓储（llm_usage/llm_requests 落库）、场次解析器、
     诊断写侧（logs/llm_requests/ 小时流与 llm_context 快照）、模型索引
@@ -68,7 +68,7 @@ class CallObserver:
         self.logger = get_logger("CallObserver")
         # 注入后每次成功调用旁路写一条 llm_usage（失败降级不阻断调用）；None 时不落库
         self._llm_repo = llm_repo
-        # 注入后每次落库解析当前直播场次主键，两账（llm_usage 与 llm_requests）
+        # 注入后每次落库解析当前直播场次主键，两表（llm_usage 与 llm_requests）
         # 的 live_session_id 同源同写；None（未注入或无进行中场次）落 NULL =
         # 场间消耗。解析失败只告警
         self._live_session_resolver = live_session_resolver
@@ -217,7 +217,7 @@ class CallObserver:
 
     @staticmethod
     def _build_request_params(kwargs: Dict[str, Any]) -> Dict[str, Any]:
-        """从调用 kwargs 提取请求参数快照（两账落库与请求历史共用）。
+        """从调用 kwargs 提取请求参数快照（两表写入与请求历史共用）。
 
         请求参数快照是下游观测（预览摘要 / 图像计数 / 诊断正文）的唯一
         输入，因此这里产出**唯一归一化形状**：messages 恒为中立 payload

@@ -42,7 +42,7 @@ class TaskCard(BaseModel):
     initiator: str = ""
     executor: str = ""
     # 任务归属 Agent（agent 型 = 执行 Agent；provider 型 = 发起 Agent）——
-    # 只读观察者按它过滤"这个 Agent 的账"；executor 是执行侧标识，不表归属
+    # 只读观察者按它过滤"这个 Agent 的任务记录"；executor 是执行侧标识，不表归属
     owner_agent: str = ""
     summary: str = ""  # 最近一次变化摘要（仅事件聚合侧有；记录侧为空）
     created_at_ms: int = 0

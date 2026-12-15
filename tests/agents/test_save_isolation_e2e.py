@@ -127,7 +127,7 @@ async def test_memories_follow_the_save_through_a_round_trip(tmp_path: Path) -> 
                 )
             ],
         )
-        # 主播在老家交代给 MC 的一件事（手头的事里的一条），任务账本上在跑
+        # 主播在老家交代给 MC 的一件事（手头的事里的一条），任务记录上在跑
         records.register(
             task_id="d1",
             provider="minecraft",
@@ -149,7 +149,7 @@ async def test_memories_follow_the_save_through_a_round_trip(tmp_path: Path) -> 
         assert "minecraft" in streamer._planner.workbench.delegations
 
         # 新的世界：新世界的事照列、老家的折起来；MC 笔记是空的、名册里没有阿缕；
-        # 老家交代的那件事账面还在跑，先留着——MC 会看眼前再决定接着做还是上报
+        # 老家交代的那件事记录里还在跑，先留着——MC 会看眼前再决定接着做还是上报
         await _enter(server, registry, new)
         brief, cards = await _streamer_view(streamer)
         assert "眼下 minecraft 开着存档「新的世界」。" in brief and "出生点旁边就有村子" in brief
@@ -159,7 +159,7 @@ async def test_memories_follow_the_save_through_a_round_trip(tmp_path: Path) -> 
         assert (await _work_log(registry))["notebook"].startswith("【当前状态快照】")
         assert "阿缕" not in (await mc._glance())["brief"]
         assert "minecraft" in streamer._planner.workbench.delegations
-        # 主播在新世界里叫停了那件事，账面结算
+        # 主播在新世界里叫停了那件事，记录落终态
         records.update("d1", "cancelled")
 
         # 下一场回老家：笔记、名册、简报都回到老家的；已结算的那件委派随这次换存档清掉

@@ -1,6 +1,6 @@
-"""委派账直测：批内追踪清单与账面写入的生命周期，不建 Agent、不连游戏。
+"""委派记录直测：批内追踪清单与记录写入的生命周期，不建 Agent、不连游戏。
 
-覆盖：受理入批 → mark_running 归拢、批终态清空、挂起保留、撤单出账、
+覆盖：受理入批 → mark_running 归拢、批终态清空、挂起保留、撤单出批、
 未受理拒收直写、下播强制结算（按执行者过滤 + 清单清空）、无任务基建
 降级（清单保持为空、写入口全部 no-op）、finished_ids 只读视图。
 """
@@ -25,7 +25,7 @@ class _FakeRecord:
 
 
 class _FakeTaskRecords:
-    """框架任务账替身：记录 update 调用；active_task_ids/get 按登记表返回。"""
+    """框架任务记录替身：记录 update 调用；active_task_ids/get 按登记表返回。"""
 
     def __init__(self) -> None:
         self.updates: List[Dict[str, Any]] = []
@@ -94,7 +94,7 @@ def test_absorb_then_mark_running_writes_running_and_tracks_for_finish() -> None
 
     book.absorb("d-1")
     book.absorb("d-2")
-    assert records.updates == [], "absorb 只登记清单，不写账"
+    assert records.updates == [], "absorb 只登记清单，不写记录"
     assert book.finished_ids == ()
 
     book.mark_running()
@@ -176,7 +176,7 @@ def test_hold_merges_snapshot_and_keeps_instruction() -> None:
 
 
 def test_hold_without_records_record_does_not_raise() -> None:
-    """账面记录已不在（终态移除）时挂起不炸：按空快照起底只写本次标记。"""
+    """记录已不在（终态移除）时挂起不炸：按空快照起底只写本次标记。"""
     records = _FakeTaskRecords()  # active 为空，get 返回 None
     book = _book(records)
     book.absorb("d-1")
@@ -209,7 +209,7 @@ def test_cancel_removes_from_tracking_and_writes_cancelled() -> None:
 
 
 def test_reject_writes_cancelled_without_tracking() -> None:
-    """未受理拒收（收工态 / 排队中被撤）：账面直写，不进追踪清单。"""
+    """未受理拒收（收工态 / 排队中被撤）：记录直写，不进追踪清单。"""
     records = _FakeTaskRecords()
     book = _book(records)
 
@@ -243,11 +243,11 @@ def test_settle_on_live_end_cancels_own_agent_tasks_and_clears_lists() -> None:
         ("d-q-fresh", "cancelled", "下播自动收尾（待办，还没开工）"),
         ("d-q-shelved", "cancelled", "下播自动收尾（待办，搁下了，做到：地基铺好）"),
     ]
-    assert book.finished_ids == () and book.cancel("d-4", summary="x") is False, "追踪清单随账面清空"
+    assert book.finished_ids == () and book.cancel("d-4", summary="x") is False, "追踪清单随记录清空"
 
 
 def test_release_removes_from_batch_and_finished_without_touching_records() -> None:
-    """收手移出只清本 Agent 追踪清单，不写任务账本（账面由受理核心按结单选项统一落账）。"""
+    """收手移出只清本 Agent 追踪清单，不写任务记录（记录由受理核心按结单选项统一写入）。"""
     records = _FakeTaskRecords()
     book = _book(records)
     book.absorb("d-running")

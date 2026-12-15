@@ -44,7 +44,7 @@ def player_key_of(event: Dict[str, Any]) -> str:
 
 @dataclass
 class _Bucket:
-    """一个人的节流账：上次交给模型的时刻，和之后攒着还没交出去的 Mod 原话（按先后）。"""
+    """一个人的节流记录：上次交给模型的时刻，和之后攒着还没交出去的 Mod 原话（按先后）。"""
 
     delivered_at: float
     held: List[str] = field(default_factory=list)

@@ -101,7 +101,7 @@ _HOURLY_WINDOW_MS: int = 3_600_000
 
 # 内容推进类触发源：在 should_trigger 里本来就绕过 max_per_hour，记录时不占
 # hourly 额度——自己绕过上限的来源不该占别人的额度（否则话痨期几十个流程单
-# 窗把账记满，冷场/定时触发在此后一小时内全被上限扣死）。
+# 窗把额度用满，冷场/定时触发在此后一小时内全被上限扣死）。
 _UNCAPPED_KINDS = frozenset(
     {TriggerKind.RUNDOWN, TriggerKind.GAME, TriggerKind.REMINDER, TriggerKind.GAME_LEAD_IDLE_FALLBACK}
 )

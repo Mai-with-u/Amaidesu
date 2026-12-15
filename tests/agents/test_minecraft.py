@@ -217,7 +217,7 @@ async def test_natural_termination_without_a_delegation_ends_quietly(start_agent
 
 async def test_natural_termination_settles_delegation_as_undelivered_not_succeeded() -> None:
     """委派的活没交付就停了：先提醒一次交付或报卡住，再停才记"停了没交付"、不记成功；
-    模型停下前那句只进账面摘要，不转给主播。"""
+    模型停下前那句只进状态摘要，不转给主播。"""
 
     records_bus = SimpleNamespace(emit=AsyncMock())
     records = TaskRecords(event_bus=records_bus)
@@ -235,7 +235,7 @@ async def test_natural_termination_settles_delegation_as_undelivered_not_succeed
     )
     assert agent.receive_delegation(instruction="把门装上", task_id="d-1") is None
     await _wait_until(lambda: "d-1" not in records)
-    # 账本变化事件是后台发的：等到了结那条发出来再看
+    # 记录变化事件是后台发的：等到了结那条发出来再看
     await _wait_until(
         lambda: records_bus.emit.await_count >= 1 and records_bus.emit.await_args.args[1].status == "undelivered"
     )
@@ -257,7 +257,7 @@ def _reminded(messages: List[Dict[str, Any]]) -> bool:
 
 
 async def test_delivery_reminder_lets_the_task_deliver_itself() -> None:
-    """委派的活做完却只说了句话就停：提醒一次后模型自己交付，账面记成功，不代发"停了没交付"。"""
+    """委派的活做完却只说了句话就停：提醒一次后模型自己交付，记录记成功，不代发"停了没交付"。"""
     records_bus = SimpleNamespace(emit=AsyncMock())
     records = TaskRecords(event_bus=records_bus)
     records.register(
@@ -278,7 +278,7 @@ async def test_delivery_reminder_lets_the_task_deliver_itself() -> None:
 
     agent, llm, bus = await make_minecraft_agent(FakeMaicraft(), script, tracker=TaskTracker(ToolRegistry(), records))
     assert agent.receive_delegation(instruction="把门装上", task_id="d-1") is None
-    # 账本变化事件是后台发的：等到了结那条发出来再看
+    # 记录变化事件是后台发的：等到了结那条发出来再看
     await _wait_until(
         lambda: "d-1" not in records
         and records_bus.emit.await_count >= 1
@@ -291,7 +291,7 @@ async def test_delivery_reminder_lets_the_task_deliver_itself() -> None:
 
 
 async def test_intermediate_reply_is_noted_on_the_running_delegation() -> None:
-    """委派在跑时中间步骤说的话记成这件委派的旁注：主播每回合决策前从任务账本读，不订阅回复事件。"""
+    """委派在跑时中间步骤说的话记成这件委派的旁注：主播每回合决策前从任务记录读，不订阅回复事件。"""
     records = TaskRecords(event_bus=SimpleNamespace(emit=AsyncMock()))
     records.register(
         task_id="d-1",

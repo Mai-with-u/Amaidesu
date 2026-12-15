@@ -212,7 +212,7 @@ async def record_call_outcome(
     """一次调用（成功或失败）的写入单一入口，``llm_requests`` 一调用一行。
 
     内部完成：费用计算（``calculate_cost`` 统一口径，成功与失败同价）、
-    列表预览摘要与图像计数提取、落库。成功且带 usage 时聚合账
+    列表预览摘要与图像计数提取、落库。成功且带 usage 时聚合记录
     （``llm_usage``）与请求明细在单个 SQLite 事务内原子写入；失败行
     （success=False）与未上报 usage 的成功调用只写请求明细——``llm_usage``
     只记产生 token 消耗的成功调用。任何异常向调用方传播，由调用方按
@@ -224,7 +224,7 @@ async def record_call_outcome(
         profile_name: LLM 用途 profile 名（planner / replyer / ...）
         model_name: 实际调用的 API 模型标识（费用计算键）
         request_type: 调用入口（generate / generate_vision / generate_audio）
-        provider_name: provider 注册名（聚合账归属；未知填 unknown）
+        provider_name: provider 注册名（聚合记录归属；未知填 unknown）
         model_prices: 价格表（{model_identifier: {price_in, price_out, ...}}）
         success: 本次调用是否成功（失败行 success=False，同路径落库）
         error: 失败原因（成功为 None）
@@ -307,7 +307,7 @@ async def record_call(
     usage: LLMUsageInsert,
     request: LLMRequestInsert,
 ) -> int:
-    """一次调用的两账同事务落库（``llm_usage`` + ``llm_requests`` 原子写入）。
+    """一次调用的两表同事务写入（``llm_usage`` + ``llm_requests`` 原子写入）。
 
     两载荷应填同一个 ``request_id`` 构成连接键；第二步写入失败整体回滚，
     两表均不产生新行。返回 usage 行 rowid。

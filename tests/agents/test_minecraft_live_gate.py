@@ -103,7 +103,7 @@ async def test_offline_refusal_returns_a_reason_instead_of_none() -> None:
     """收工态拒收回一句人话理由：框架把 None 当"受理成功"。
 
     无理由的 None 会让框架登记一条"已受理"的委派单，而执行侧从没收到这条指令——
-    账面有、没人做、也不报错（僵尸委派任务）。
+    记录里有、没人做、也不报错（僵尸委派任务）。
     """
     agent, _llm = _agent(mcp_provider=FakeMaicraft())
     await agent._on_start()

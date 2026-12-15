@@ -12,7 +12,7 @@
    [直播间建议] 包含原弹幕坐标来源原话且不取消在跑目标；同时验证游戏主控态下 framework_delegate 与 minecraft_chat_send 隔离/拒收；
 4. 游戏主控态下玩家游戏公屏（game.chat.received, kind="player"）直接唤醒真实 MinecraftAgent 且不触发 StreamerAgent Planner；
 5. 流程单切回 mode="talk" 与 live.ended 两种收权路径：真实 MinecraftAgent.yield_lead 取消在跑目标并返回客观摘要，
-   StreamerAgent 收权落账并恢复主播主控。
+   StreamerAgent 收权落记录并恢复主播主控。
 """
 
 from __future__ import annotations
@@ -360,7 +360,7 @@ async def test_e2e_viewer_danmaku_suggest_preserves_coords_and_blocks_delegation
             planner_tool_names
         )
 
-        # 2) 验证真实 MinecraftAgent 收到的 [直播间建议] 包含来源原话、精确坐标与物品名，且未取消在跑目标、未建委派账本
+        # 2) 验证真实 MinecraftAgent 收到的 [直播间建议] 包含来源原话、精确坐标与物品名，且未取消在跑目标、未建委派记录
         mc_latest = _texts(rig.minecraft_llm.seen[-1])
         assert "[直播间建议]" in mc_latest
         assert "建议内容：观众建议顺路去北边遗迹找下界合金块" in mc_latest
@@ -485,7 +485,7 @@ async def test_e2e_game_player_chat_wakes_minecraft_without_waking_streamer_plan
 
 
 async def test_e2e_reclaim_on_rundown_talk_and_live_ended(prompts: Any, fake_clock: Any) -> None:
-    """切回 talk 与下播两种收权：真实 MinecraftAgent.yield_lead 取消在跑目标并返回摘要，StreamerAgent 收权落账并恢复主控。"""
+    """切回 talk 与下播两种收权：真实 MinecraftAgent.yield_lead 取消在跑目标并返回摘要，StreamerAgent 收权落记录并恢复主控。"""
     enter_goal_seq = [0]
 
     def _mc_script(messages: List[Dict[str, Any]]) -> Response:
@@ -564,7 +564,7 @@ async def test_e2e_reclaim_on_rundown_talk_and_live_ended(prompts: Any, fake_clo
         assert "整理营地工具箱" in reclaim_talk_event.handover_summary
         assert "砍橡木搭屋顶" in reclaim_talk_event.handover_summary
 
-        # 触发一次主播决策验证：收权摘要已落账进主播上下文，且委派与游戏公屏工具恢复可用
+        # 触发一次主播决策验证：收权摘要已记进主播上下文，且委派与游戏公屏工具恢复可用
         debug_res = await rig.streamer.debug_test_decision(batch=[{"nickname": "小星", "text": "刚才游戏里忙到哪啦？"}])
         assert debug_res["success"] is True
         assert len(rig.streamer_llm.planner_calls) >= 1
@@ -1265,7 +1265,7 @@ async def test_e2e_game_lead_rundown_overdue_nudge_silenced_when_next_segment_is
 
 
 # ---------------------------------------------------------------------------
-# 链路 12：双真 Agent 活承诺账本端到端闭环（items_tossed / stored -> progress -> done -> 双向即时同步）
+# 链路 12：双真 Agent 活承诺记录端到端闭环（items_tossed / stored -> progress -> done -> 双向即时同步）
 # ---------------------------------------------------------------------------
 
 
@@ -1411,7 +1411,7 @@ async def test_e2e_live_commitment_ledger_delivery_progress_and_done_closure(
         collector_client.pages.append(_collector_page([], cursor=5))
         await collector.drain_once()
         try:
-            # 让视野中存在 PlayerA（带 UUID），使开局即可按在场玩家拉取权威承诺账本
+            # 让视野中存在 PlayerA（带 UUID），使开局即可按在场玩家拉取权威承诺记录
             rig.server.scene_view["entities"] = [
                 {
                     "id": "e1",
@@ -1433,7 +1433,7 @@ async def test_e2e_live_commitment_ledger_delivery_progress_and_done_closure(
             )
             await _wait_until(lambda: not rig.minecraft.batch_active)
 
-            # 1) 游戏侧在尾部状态看见约#N，且 msg[0] 前缀绝不含承诺账本
+            # 1) 游戏侧在尾部状态看见约#N，且 msg[0] 前缀绝不含承诺记录
             first_seen = rig.minecraft_llm.seen[0]
             fixed_msg0 = dict(first_seen[0])
             assert ref not in str(fixed_msg0.get("content") or "")

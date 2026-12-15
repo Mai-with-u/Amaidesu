@@ -706,7 +706,7 @@ class MaicraftMcpProvider(McpToolProvider):
         """按记录编号查目标快照：``maicraft-goal-N`` 还原成目标编号后调 ``goal(get)``。
 
         连接失败、目标查不到或回复读不懂一律返回 ``None``（跟踪循环按无新事实
-        处理，不据此改账）。
+        处理，不据此改记录）。
         """
         goal_id = goal_id_of_task(task_id)
         if goal_id is None:

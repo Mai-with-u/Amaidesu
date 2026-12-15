@@ -1,9 +1,9 @@
-"""拿了别人家的吃的：others_food_taken 事件读成条目、给主播的一句话与按世界的记账。
+"""拿了别人家的吃的：others_food_taken 事件读成条目、给主播的一句话与按世界的记录。
 
 覆盖：
 - 给主播的话：知道主人的点名，区域按区域名对号，说不清是谁的按地方对号；坐标去掉，回应口径带上
 - 结构化字段缺失或写错时按说不清是谁的算，只留原话
-- 记账按世界分开，每个世界只留最近几笔
+- 记录按世界分开，每个世界只留最近几笔
 - 游戏 Agent 闲着时也记下，放进任务事实，主人来问时对得上号
 """
 
@@ -76,7 +76,7 @@ def test_fields_are_kept_only_where_they_belong() -> None:
 
 
 def test_log_keeps_recent_takes_per_world() -> None:
-    """每个世界只看自己的账，换了存档不把别处的算进来；每个世界只留最近几笔。"""
+    """每个世界只看自己的记录，换了存档不把别处的算进来；每个世界只留最近几笔。"""
     log = FoodTakenLog(keep_per_world=2)
     for owner in ("Alex", "Steve", "Alex"):
         log.record("world-a", food_taken_of(_player_take(owner), at_ms=1))

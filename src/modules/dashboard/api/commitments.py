@@ -499,7 +499,7 @@ async def _commitments_for_claims(rows: Sequence[ViewerCandidate], commitments: 
     try:
         return await commitments.list_commitments(statuses=["open", "closed"], limit=_MAX_LIST_LIMIT)
     except Exception as exc:  # noqa: BLE001 - 参照读不到时候选照常列
-        logger.warning(f"读承诺账给「她说欠着的」候选作参照失败: {exc}", exc=exc)
+        logger.warning(f"读承诺记录给「她说欠着的」候选作参照失败: {exc}", exc=exc)
         return []
 
 

@@ -15,7 +15,7 @@ from tests.helpers import llm_response
 from tests.agents.streamer.helpers import make_streamer_agent
 
 
-# 登记（只读穿透，合并时进底账）：接线断言读取 Agent 内建 Planner 的画面依赖槽位
+# 登记（只读穿透，合并时进存量记录）：接线断言读取 Agent 内建 Planner 的画面依赖槽位
 # （agent._planner._frame_provider）；接线正确性暂无公开只读观察者可查。
 
 

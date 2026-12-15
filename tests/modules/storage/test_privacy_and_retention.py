@@ -652,7 +652,7 @@ async def test_retention_cleanup_respects_zero_defaults_and_cleans_expired_items
             " VALUES (?, '过期话题_EXPIRED_TOPIC', 'llm', 1.0, 0.0, 1000, 1)",
             (s_old,),
         )
-        # 委派账：到期场次的删掉，近期场次的留着；别的游戏事件不归保留期管
+        # 委派记录：到期场次的删掉，近期场次的留着；别的游戏事件不归保留期管
         for sid, text in ((s_old, "过期委派原话_EXPIRED_DELEG"), (s_new, "近期委派原话")):
             await store.events.insert_delegation_event(
                 live_session_id=sid,
@@ -1184,7 +1184,7 @@ async def test_delete_viewer_scrubs_game_creature_and_event_text(tmp_path: Path)
             " VALUES (?, 'minecraft', 'milestone', ?, 55000)",
             (other_session, f"{nickname}（猫）出门了"),
         )
-        # 委派账存的是她自己的原话，原话里点到 ta 的名字同样换掉
+        # 委派记录存的是她自己的原话，原话里点到 ta 的名字同样换掉
         await store.events.insert_delegation_event(
             live_session_id=session_id,
             game="minecraft",

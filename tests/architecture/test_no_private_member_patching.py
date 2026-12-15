@@ -27,7 +27,7 @@ from tests.architecture._ast_cache import TESTS_ROOT as TESTS, parsed_py_files
 
 # 允许名单："相对路径:行号 → 棘轮键（被 patch 目标的规范表示）→ 理由"
 # 行号随代码漂移会使条目失效（本测试红），届时按新位置更新或随存量清理删除。
-# 名单为当前 dev 分支持有的存量底账；并行清理线（LLM / Minecraft 等）清掉对应存量后，
+# 名单为当前 dev 分支持有的存量记录；并行清理线（LLM / Minecraft 等）清掉对应存量后，
 # 条目会因"调用消失"而红，由合并者删除条目转绿——预期协作方式。
 ALLOWED_PRIVATE_PATCHES: dict[str, str] = {
     # dashboard/test_system_api_v2.py：系统信息装配的内部聚合项与 changelog 路径常量

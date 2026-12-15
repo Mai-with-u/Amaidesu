@@ -10,7 +10,7 @@
 - 每模型最新快照（上下文水位）：``logs/llm_context/latest.json`` 原子覆写，不过期
 
 生命周期：正文文件按保留期滚动清理（默认 14 天，启动时 + 每天首次写入触发），
-统计事实永远在 SQLite（``llm_usage`` / ``llm_requests`` 统计列），删正文不伤账。
+统计事实永远在 SQLite（``llm_usage`` / ``llm_requests`` 统计列），删正文不伤统计。
 
 写入为 fire-and-forget：后台线程串行落盘，队列满丢弃并计数告警，主调用链
 零阻塞。进程正常停机经 ``stop()`` 冲刷队列；异常退出丢尾部属预期（best-effort

@@ -342,7 +342,7 @@ class CommitmentRepo(BaseRepo):
     async def delete_by_session(self, *, live_session_id: int) -> int:
         """删除某一场登记的全部承诺，返回删除条数。
 
-        场次类型从正式场改回彩排时用：那一场的话不该进正式的账。重新整理会重新登记。
+        场次类型从正式场改回彩排时用：那一场的话不该进正式记录。重新整理会重新登记。
         """
 
         def _exec() -> int:

@@ -274,7 +274,7 @@ class ReActMixin:
         return cancelled
 
     def delegation_settled_status(self, task_id: str) -> Optional[str]:
-        """查询本 Agent 已关账委派的终态（发起方结单撞"不在追踪范围"时幂等关账用）。"""
+        """查询本 Agent 已落终态委派的结果状态（发起方结单撞"不在追踪范围"时幂等补记用）。"""
         return self._delegations.settled_status(task_id)
 
     async def stop_actions(self, reason: str = "", *, cancel_delegations: bool = False) -> bool:
@@ -705,7 +705,7 @@ class ReActMixin:
                 self._append_lead_tail_state_if_changed(loop.messages)
                 await self._append_opening_intent_flash(loop.messages, current_save_id=current_save_id)
         if not self._interaction_only:
-            # 只回应互动的一批不碰委派账：等主播定夺的委派要一直显示在等定夺，不能被一次蹲起改回进行中
+            # 只回应互动的一批不碰委派记录：等主播定夺的委派要一直显示在等定夺，不能被一次蹲起改回进行中
             self._delegations.mark_running()
         # 推理前确保抗折叠钉住规矩固定层与当前状态同步（无规矩时不占槽位，有规矩时紧跟固定前缀）
         self._sync_pinned_rules_message(loop.messages, expect_rewrite=False)

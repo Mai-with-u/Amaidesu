@@ -391,9 +391,9 @@ def _task(task_id: str, status: str, **kwargs: Any) -> TaskChangedPayload:
 async def test_delegation_accept_and_end_land_as_paired_rows_outside_game_progress(
     recorder, store: SQLiteDatabase, event_bus: EventBus
 ) -> None:
-    """委派的受理与终态各落一行、按任务号配成一条账，记下发起方；受理行只存发起方原话，附带的来源对话
+    """委派的受理与终态各落一行、按任务号配成一条记录，记下发起方；受理行只存发起方原话，附带的来源对话
     （观众昵称、弹幕原话）不落库；过程变化、停滞提醒与 provider 型任务不落；
-    委派账不算游戏进展、不进按类型计数（不进记忆检索见记忆索引的白名单测试）。"""
+    委派记录不算游戏进展、不进按类型计数（不进记忆检索见记忆索引的白名单测试）。"""
     own = "把营地的门装好" + "，门外垫平" * 60
     instruction = f'[本次目标]\n{own}\n\n[来源对话：逐字引用]\n[{{"content": "观众甲: 要橡木门"}}]'
     await _emit(
@@ -460,7 +460,7 @@ async def test_startup_marks_leftover_open_delegations_interrupted(make_recorder
 async def test_undelivered_report_is_left_to_the_delegation_recorder(
     recorder, store: SQLiteDatabase, event_bus: EventBus
 ) -> None:
-    """ "停了没交付"的代发上报不落成游戏事件行（委派账里有终态行）；交付与卡住的上报照常落。"""
+    """ "停了没交付"的代发上报不落成游戏事件行（委派记录里有终态行）；交付与卡住的上报照常落。"""
     await _emit(event_bus, "game.report", _game("report", "游戏那边停了，没交付结果", report_kind="undelivered"))
     await _emit(event_bus, "game.report", _game("report", "门装好了", report_kind="delivery"))
 

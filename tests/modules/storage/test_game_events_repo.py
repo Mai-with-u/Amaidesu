@@ -172,7 +172,7 @@ async def test_list_session_game_events_sampled_covers_full_span_and_prioritizes
             message=f"后半场事件 #{idx}",
             timestamp_ms=1_000_000 + 100 * minute + idx * 30_000,
         )
-    # 地点动静与委派账仍须排除
+    # 地点动静与委派记录仍须排除
     await store.events.insert_place_mark(
         live_session_id=sid, game="minecraft", kind="near", place="基地", timestamp_ms=1_000_000 + 5 * minute
     )

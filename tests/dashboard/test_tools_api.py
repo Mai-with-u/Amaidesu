@@ -137,7 +137,7 @@ def _default_specs() -> list[ToolSpec]:
 
 
 def _default_categories() -> dict[str, str]:
-    # 键 = provider 名（分类按 provider 归账）
+    # 键 = provider 名（分类按 provider 归属）
     return {"vts": "avatar", "streamer": "streamer", "framework": "framework"}
 
 

@@ -7,7 +7,7 @@
 
 两份清单是批的生命周期状态，时序契约在此锁定：
 - 本批已吸收、还没标 running 的任务号（``absorb`` 进来）；
-- 已在账 running、批结束时等着写终态的任务号（``mark_running`` 归拢）。
+- 已标 running、批结束时等着写终态的任务号（``mark_running`` 归拢）。
 任何时刻每个执行者至多一件【在做】，不再有急件暂放清单（搁下统一由委派受理核心先让本 Agent
 收手，再放回待办最前，轮到时按新任务重送达）。
 
@@ -58,8 +58,8 @@ class DelegationRecords:
         self._agent_name = agent_name
         self._batch_ids: List[str] = []
         self._finished_ids: List[str] = []
-        # 已关账委派的终态留存（task_id → 终态）：关账即移出追踪清单，留一份终态
-        # 供"发起方结单撞不在追踪范围"时幂等关账查询（delegation_settled_status）
+        # 已落终态委派的结果留存（task_id → 终态）：落终态即移出追踪清单，留一份终态
+        # 供"发起方结单撞不在追踪范围"时幂等补记查询（delegation_settled_status）
         self._settled_statuses: Dict[str, str] = {}
 
     def _framework_task_records(self) -> Optional[Any]:
@@ -86,7 +86,7 @@ class DelegationRecords:
 
         供委派受理核心换活、先搁下或发起方结单时调用：记录后续写成认定完成、放回待办或回滚恢复，
         统一由受理核心写；从追踪清单摘除后，本批后续收尾不会把已收手的旧单误写成终态。
-        返回该任务原本是否在本账追踪范围内。
+        返回该任务原本是否在本批追踪范围内。
         """
         found = False
         if task_id in self._batch_ids:
@@ -136,7 +136,7 @@ class DelegationRecords:
     # ----- 终态与中间态 -----
 
     def finish(self, status: str, *, summary: str) -> None:
-        """批终态：追踪清单整体写终态并清空；终态留存供幂等关账查询。"""
+        """批终态：追踪清单整体写终态并清空；终态留存供幂等补记查询。"""
         records = self._framework_task_records()
         if records is None:
             return
@@ -146,7 +146,7 @@ class DelegationRecords:
         self._finished_ids.clear()
 
     def settled_status(self, task_id: str) -> Optional[str]:
-        """查已关账委派的终态（succeeded/failed/cancelled）；未关过账或仍在追踪返回 None。"""
+        """查已落终态委派的结果（succeeded/failed/cancelled）；未落过终态或仍在追踪返回 None。"""
         status = self._settled_statuses.get(task_id)
         return str(status) if status else None
 

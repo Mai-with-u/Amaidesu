@@ -346,7 +346,7 @@ async def test_latency_is_logged_when_the_line_actually_starts_playing(prompts: 
 
 # ---------------- 接线 ----------------
 
-# 登记（只读穿透，合并时进底账）：断言读取即时反应的最近记录（agent._mouth._records）与
+# 登记（只读穿透，合并时进存量记录）：断言读取即时反应的最近记录（agent._mouth._records）与
 # 发声分发器槽位（agent.speech.dispatch）；即时反应的最近记录暂无公开只读面。
 
 

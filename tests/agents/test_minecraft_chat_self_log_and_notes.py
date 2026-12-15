@@ -1,6 +1,6 @@
 """测试 MinecraftAgent 的两项公屏链路行为：
 
-- sequence 内嵌 chat 的本方公屏记账：已执行步骤进 game.self.chatted 与 [你回过]，
+- sequence 内嵌 chat 的本方公屏记录：已执行步骤进 game.self.chatted 与 [你回过]，
   未执行到被中断、命令与对生物说话不误记，折叠 /attempts 翻页读回，同一 goal_id 仅记一次；
 - maicraft_execute 公屏消息超软上限的非阻断轻提醒：不拦截不报错，只在 notes 附温和提示，
   兼容直接 chat 与 sequence 内嵌 chat，跳过 dry_run、命令/私聊与对生物说话。
@@ -81,7 +81,7 @@ def _tool_observations(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 # ======================================================================
-# sequence 内嵌 chat 本方公屏提取与全链路记账
+# sequence 内嵌 chat 本方公屏提取与全链路登记
 # ======================================================================
 
 
@@ -133,7 +133,7 @@ def test_extract_sequence_self_chats_reads_only_submitted_public_chats() -> None
 
 
 async def test_sequence_embedded_chat_emits_self_chatted_and_records_dialogue_without_unexecuted_steps() -> None:
-    """端到端：sequence 内嵌 2 步 chat，第 1 步执行完、第 2 步中断未执行；只对已执行的第 1 步记账并进 [你回过]。"""
+    """端到端：sequence 内嵌 2 步 chat，第 1 步执行完、第 2 步中断未执行；只对已执行的第 1 步登记并进 [你回过]。"""
     clock = FakeClock()
     server = FakeMaicraft()
     bus = EventBus(enable_stats=False)
@@ -191,7 +191,7 @@ async def test_sequence_embedded_chat_emits_self_chatted_and_records_dialogue_wi
     manager.register(agent)
     try:
         assert (
-            await coord.request_game_lead(LeadHandoverContext(segment_title="sequence 公屏记账"), target="minecraft")
+            await coord.request_game_lead(LeadHandoverContext(segment_title="sequence 公屏记录"), target="minecraft")
             == "minecraft"
         )
         await _wait_until(lambda: dispatched[0] and not agent.batch_active)
@@ -218,7 +218,7 @@ async def test_sequence_embedded_chat_emits_self_chatted_and_records_dialogue_wi
         await _wait_until(lambda: len(emitted) == 1 and len(llm.seen) >= 2 and not agent.batch_active)
         await settle(bus)
 
-        # 只有实际执行的第 1 步入账，未执行到的第 3 步绝不误记
+        # 只有实际执行的第 1 步登记，未执行到的第 3 步绝不误记
         assert emitted == ["我这就去采点圆石"]
         hits = await agent.query_short_term_memory("我这就去采点圆石")
         assert any("我这就去采点圆石" in item["text"] for item in hits)
@@ -233,7 +233,7 @@ async def test_sequence_embedded_chat_emits_self_chatted_and_records_dialogue_wi
 
 
 async def test_sequence_with_folded_attempts_reads_back_and_emits_once() -> None:
-    """当 sequence 结束结果的 /attempts 因体积过大折进 result.folded 时，异步按路径读回并准确记账。"""
+    """当 sequence 结束结果的 /attempts 因体积过大折进 result.folded 时，异步按路径读回并准确登记。"""
     clock = FakeClock()
     server = FakeMaicraft()
     bus = EventBus(enable_stats=False)
@@ -507,7 +507,7 @@ def test_append_observation_note_preserves_existing_notes_and_deduplicates() -> 
 
 
 async def test_goal_get_reading_finished_sequence_records_self_chat_once_without_duplicate() -> None:
-    """模型先于事件流通过 maicraft_goal(operation=get) 读到已结束 sequence，同样触发记账且不因后续事件重复。"""
+    """模型先于事件流通过 maicraft_goal(operation=get) 读到已结束 sequence，同样触发登记且不因后续事件重复。"""
     clock = FakeClock()
     server = FakeMaicraft()
     bus = EventBus(enable_stats=False)
@@ -578,7 +578,7 @@ async def test_goal_get_reading_finished_sequence_records_self_chat_once_without
         )
         await _wait_until(lambda: turn[0] >= 3 and not agent.batch_active)
         await settle(bus)
-        # 再补推一条迟到的 finished 事件，验证同一 goal_id 绝不重复记账
+        # 再补推一条迟到的 finished 事件，验证同一 goal_id 绝不重复登记
         gid = next(iter(server.goals))
         server._append("finished", gid, "按顺序做完了全部 1 步", status="done")
         await settle(bus)
