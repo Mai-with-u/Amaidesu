@@ -5,7 +5,7 @@
 drawing JSON → 发 Mod design create 校验收档（报错拼回重画）→ 成功/失败都以
 [系统] 通知注入唤醒主模型。
 
-边界（设计定案见 .omo/drafts/minecraft-builder-tool.md）：
+边界：
 - 串行上限：同一时间最多一个生成任务，第二个调用当场拒绝；
 - 委派收手（release epoch 变化）时取消生成，结果静默丢弃——没有消费者；
 - 不进通用任务账本：可见性=工具回执+系统通知+日志；
