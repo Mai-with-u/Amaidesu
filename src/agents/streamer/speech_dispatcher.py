@@ -30,6 +30,7 @@ from src.modules.subtitle.playback_follower import bind_playback_subtitle, unbin
 from src.modules.subtitle.protocol import ReplyQuote
 from src.modules.utils.time_utils import now_ms
 
+from .scene_token import SceneToken
 from .speech_guard import normalize_spoken_punctuation
 from .talk.speech_mode import split_talk_paragraph
 from .utterance_queue import (
@@ -572,7 +573,7 @@ class SpeechDispatcher:
         round_id: str = "",
         llm_request_id: Optional[str] = None,
         on_started: Optional[Callable[[], None]] = None,
-        invalidated: Optional[asyncio.Future[None]] = None,
+        scene_token: Optional[SceneToken] = None,
         follow_ups: Sequence[Tuple[str, str]] = (),
     ) -> Optional[str]:
         """嘴的发声方式：前面还有话没播完时最多等 ``wait_ms``，等不到整句作废；能出声的插到其他待播台词前面。
@@ -583,7 +584,7 @@ class SpeechDispatcher:
         Planner 那句占了，就在剩下的时间里接着等。``wait_ms`` 从调用时算起，总共只等这么久。
 
         ``on_started`` 在这句轮到播放、交给 TTS 的那一刻调用（TTS 关着时就是发出的那一刻），
-        即时反应用它记录延迟。若等待期间收到 invalidated 信号，整句不再派发。
+        即时反应用它记录延迟。若等待期间 ``scene_token`` 已作废（现场已变），整句不再派发。
 
         ``follow_ups`` 是紧跟在后面的几句 ``(台词, 情绪)``：情绪在一次反应里转了，就拆成几句、
         每句带自己的情绪。它们和第一句同一个段落号排在后面，各发一条发言事件并标
@@ -596,7 +597,7 @@ class SpeechDispatcher:
         """
         # 书面标点规范化：嘴的突发反应与 Planner 发言同走这一出口，出声与字幕统一无书面标点
         text = normalize_spoken_punctuation(speech.strip())
-        if not text or (invalidated is not None and invalidated.done()):
+        if not text or (scene_token is not None and scene_token.invalidated):
             return None
         queue = self._utterance_queue
         playing = self._tts_enabled and queue is not None
@@ -620,7 +621,7 @@ class SpeechDispatcher:
                 self._logger.info(f"反应等不到前一句播完（>{wait_ms}ms），整句作废: {text[:30]}")
                 return None
         try:
-            if invalidated is not None and invalidated.done():
+            if scene_token is not None and scene_token.invalidated:
                 self._logger.info("等前一句播完期间现场已变，撤回即时反应")
                 return None
             utterance_id = self._next_utterance_id()
@@ -639,7 +640,7 @@ class SpeechDispatcher:
             self._notify_spoken(text, source="mouth")
             if playing:
                 assert queue is not None  # noqa: S101 playing 已判定
-                # 整段共用失效信号，入队后才换场时，未播的余句也能随之撤回。
+                # 整段共用同一个场景失效令牌，入队后才换场时，未播的余句也能随之撤回。
                 segment = utterance_id if follow else ""
                 await queue.enqueue(
                     utterance_id,
@@ -647,7 +648,7 @@ class SpeechDispatcher:
                     priority=priority,
                     segment=segment,
                     on_start=on_started,
-                    invalidated=invalidated,
+                    invalidated=scene_token,
                     source="mouth",
                 )
                 for line, mood in follow:
@@ -665,7 +666,7 @@ class SpeechDispatcher:
                     )
                     self._notify_spoken(line, source="mouth")
                     await queue.enqueue(
-                        follow_id, line, priority=priority, segment=segment, source="mouth", invalidated=invalidated
+                        follow_id, line, priority=priority, segment=segment, source="mouth", invalidated=scene_token
                     )
             elif on_started is not None:
                 on_started()

@@ -35,6 +35,7 @@ from .config import StreamerMouthConfig
 from .mouth_reconcile import strip_duplicate_greetings
 from .persona_rules import boundaries_line
 from .scene_card import GoalLine, SceneInputs, build_scene_card
+from .scene_token import SceneToken, SceneTokenIssuer
 from .speech_dispatcher import SPEECH_PRIORITY_EMERGENCY, SPEECH_PRIORITY_HIGHLIGHT
 from .speech_guard import VerbatimRepeat, WordFilter, find_verbatim_repeat, fit_to_budget, guard
 from .tools.reply_tool import coerce_emotion
@@ -405,8 +406,8 @@ class Mouth:
         # 单独保留近期玩家游戏公屏发言：高频本能/系统日志刷满 _records 时仍保底进入事实快照
         self._player_chats: Deque[Tuple[int, str]] = deque(maxlen=6)
         self._pending: List[Trigger] = []
-        # 同一游戏的危险反应从生成到音频首块共用一个失效信号。
-        self._danger_ended: Dict[str, asyncio.Future[None]] = {}
+        # 同一游戏的危险反应从生成到音频首块共用一个场景失效令牌；发放与作废收拢在 scene_token
+        self._scene_tokens = SceneTokenIssuer()
         self._wake = asyncio.Event()
         self._task: Optional[asyncio.Task[None]] = None
         # 每类由头上次反应（或决定不说）的时刻：冷却期内同类只记进事实快照
@@ -493,9 +494,7 @@ class Mouth:
     def end_danger(self, game: str) -> None:
         """角色换场时撤回旧的受击反应，保留死亡播报、目击和其他游戏的反应。"""
         self._pending = [t for t in self._pending if t.key != HIGH_RISK_ATTACKED_KEY or t.game != game]
-        signal = self._danger_ended.pop(game, None)
-        if signal is not None:
-            signal.set_result(None)
+        if self._scene_tokens.invalidate(game):
             self._last_reacted.pop(HIGH_RISK_ATTACKED_KEY, None)
         self._scene_brief, self._scene_at_ms = "", 0
 
@@ -505,8 +504,7 @@ class Mouth:
         self._speeches.clear()
         self._player_chats.clear()
         self._pending.clear()
-        for game in list(self._danger_ended):
-            self.end_danger(game)
+        self._scene_tokens.invalidate_all()
         self._last_reacted.clear()
         self._scene_brief, self._scene_at_ms = "", 0
 
@@ -571,23 +569,20 @@ class Mouth:
             self._last_reacted[trigger.key] = now
 
         danger = next((t for t in fresh if t.key == HIGH_RISK_ATTACKED_KEY), None)
-        invalidated = None
+        scene_token: Optional[SceneToken] = None
         priority, allow_hard_interrupt = _reaction_dispatch_level(fresh)
         if danger is not None and not allow_hard_interrupt:
-            invalidated = self._danger_ended.get(danger.game)
-            if invalidated is None:
-                invalidated = asyncio.get_running_loop().create_future()
-                self._danger_ended[danger.game] = invalidated
+            scene_token = self._scene_tokens.issue(danger.game)
 
         await self._refresh_scene(force=any(trigger.refresh_scene for trigger in fresh))
-        if invalidated is not None and invalidated.done():
+        if scene_token is not None and scene_token.invalidated:
             return None
         started = self._clock()
         messages = self._messages(fresh)
         system_prompt = self._system_prompt()
         response = await self._llm.generate(messages, system=system_prompt, profile=self._profile)
         generated = self._clock()
-        if invalidated is not None and invalidated.done():
+        if scene_token is not None and scene_token.invalidated:
             self._logger.info("现场已变，放弃生成中的受击反应")
             return None
         if not response.ok:
@@ -626,7 +621,7 @@ class Mouth:
         on_started = partial(
             self._log_started, text, self._trigger_text(fresh), generated - started, event_at, self._clock()
         )
-        if invalidated is not None and invalidated.done():
+        if scene_token is not None and scene_token.invalidated:
             return None
         utterance_id = await self._speech.dispatch_reaction(
             first_text,
@@ -639,7 +634,7 @@ class Mouth:
             round_id=f"mouth_{started}",
             llm_request_id=response.request_id or None,
             on_started=on_started,
-            invalidated=invalidated,
+            scene_token=scene_token,
             follow_ups=[(line, emotion.value) for emotion, line in rest],
         )
         if utterance_id is None:
