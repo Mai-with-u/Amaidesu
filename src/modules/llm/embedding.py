@@ -29,7 +29,7 @@ logger = get_logger("EmbeddingClient")
 # 嵌入失败后的退避：从 30 秒起翻倍，封顶 10 分钟
 BACKOFF_BASE_MS = 30_000
 BACKOFF_MAX_MS = 600_000
-# 送往远端嵌入接口的单段字符上限：防止超长文本撑破模型上下文上限（如 8192 token）变成永久卡住退避队列的毒丸行
+# 送往远端嵌入接口的单段字符上限：防止超长文本撑破模型上下文上限（如 8192 token）后卡死退避队列
 MAX_EMBED_INPUT_CHARS = 6_000
 # 传输或超时类故障（坏掉的 HTTP 连接池需关闭重建，业务 4xx/5xx APIStatusError 不重建客户端）
 _TRANSPORT_ERRORS = (APIConnectionError, APITimeoutError, httpx.HTTPError, TimeoutError, OSError)

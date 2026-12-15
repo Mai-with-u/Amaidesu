@@ -152,7 +152,7 @@ class AgentControlProvider(BaseToolProvider):
     clock: Optional[Callable[[], int]] = None
     delegation_core: Optional[DelegationCore] = None
     lead_coordinator: Optional[LeadCoordinator] = None
-    # 收尾状态查询（True = 直播正处准备下播）：收尾闸的事实源注入面（构造注入，
+    # 收尾状态查询（True = 直播正处准备下播）：收尾守卫的事实源注入面（构造注入，
     # 生产组合根接场次管理器的 wrapup_active_pk）；缺席时视为不在收尾（不拦）
     wrapup_active_provider: Optional[Callable[[], bool]] = None
     _delegation: DelegationCore = field(init=False, repr=False)
@@ -689,7 +689,7 @@ class AgentControlProvider(BaseToolProvider):
                 success=False,
                 error_message="动态主从协调器未装配，解说通道不可用",
             )
-        # 收尾闸：准备下播激活期间游戏侧解说一律拒回——主播侧收尾强制决策轮已在出
+        # 收尾守卫：准备下播激活期间游戏侧解说一律拒回——主播侧收尾强制决策轮已在出
         # 告别词，游戏侧再交解说会背靠背双告别（场 90 实证）；收尾交代改入笔记
         wrapup_active_fn = self.wrapup_active_provider
         if callable(wrapup_active_fn):

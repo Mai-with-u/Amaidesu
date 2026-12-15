@@ -1246,7 +1246,7 @@ async def _assemble_app_components(
         delegation_core = DelegationCore(agent_manager, task_records, event_bus=event_bus)
 
         def _wrapup_active() -> bool:
-            # 解说收尾闸的状态事实源：场次管理器的 wrapup_active_pk（非空整数 = 正在准备下播）；
+            # 解说收尾守卫的状态事实源：场次管理器的 wrapup_active_pk（非空整数 = 正在准备下播）；
             # 场次管理器缺席（极简装配）时视为不在收尾
             return isinstance(getattr(session_manager, "wrapup_active_pk", None), int)
 

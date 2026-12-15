@@ -10,7 +10,7 @@
 
 ## 决策（Decision）
 
-准备下播激活期间，游戏侧经 `framework_commentary` 提交的解说一律由框架侧收尾闸拒回（拒回文案引导"收尾安排请用 minecraft_notebook 记录"），不再转述给观众；`[直播间收尾]` 通知与主控期提示词同步改为"把手头目标收束到安全的停止点，此后停手待命，不再新开目标（含短目标）；收尾安排用 minecraft_notebook 记下来"。收尾状态事实源仍是 `LiveSessionManager.wrapup_active_pk`（ADR-084 决策 1 不变），闸以构造注入的查询接口接进 `framework_commentary` 受理点，状态源缺席时视为不在收尾。
+准备下播激活期间，游戏侧经 `framework_commentary` 提交的解说一律由框架侧收尾守卫拒回（拒回文案引导"收尾安排请用 minecraft_notebook 记录"），不再转述给观众；`[直播间收尾]` 通知与主控期提示词同步改为"把手头目标收束到安全的停止点，此后停手待命，不再新开目标（含短目标）；收尾安排用 minecraft_notebook 记下来"。收尾状态事实源仍是 `LiveSessionManager.wrapup_active_pk`（ADR-084 决策 1 不变），守卫以构造注入的查询接口接进 `framework_commentary` 受理点，状态源缺席时视为不在收尾。
 
 ## 替代方案（Alternatives）
 

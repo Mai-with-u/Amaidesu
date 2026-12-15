@@ -1849,7 +1849,7 @@ async def test_publish_wrapup_notice_forwards_only_in_game_lead_and_isolates_err
 
 
 async def test_commentary_rejected_during_wrapup_gate(fake_clock: Any) -> None:
-    """收尾闸：准备下播激活期间游戏侧解说一律拒回（纠偏也不例外）；不在收尾照常受理。
+    """收尾守卫：准备下播激活期间游戏侧解说一律拒回（纠偏也不例外）；不在收尾照常受理。
 
     主播侧收尾强制决策轮已在出告别词，游戏侧再交解说会背靠背双告别（场 90
     实证）；拒回文案引导收尾安排改入笔记。

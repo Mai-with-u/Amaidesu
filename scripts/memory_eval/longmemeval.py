@@ -290,7 +290,7 @@ class _VectorDiskCache:
 
     @staticmethod
     def _normalize(text: str) -> str:
-        # 送往远端嵌入前截到安全长度，防超长单轮触发 400 毒丸；空串兜底单空格避免中断整轮
+        # 送往远端嵌入前截到安全长度，防超长单轮触发 400 错误中断整轮；空串兜底单空格
         trimmed = text.strip()[:MAX_EMBED_INPUT_CHARS]
         return trimmed if trimmed else " "
 
