@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from src.modules.logging import get_logger
 
-__all__ = ["CheckinSentLog", "ReceivedItemLog"]
+__all__ = ["CheckinSentLog", "JsonlLog", "ReceivedItemLog"]
 
 logger = get_logger("MaiGOSyncLog")
 
@@ -25,12 +25,19 @@ _MAX_CHECKIN_ENTRIES = 100
 _MAX_RECEIVED_ENTRIES = 500
 
 
-class _BoundedJsonlLog:
-    """带条数上限的 JSONL 追加留档基类（追加/读取/超限裁最旧）。"""
+class JsonlLog:
+    """JSONL 追加留档基类（追加一行 / 读全文件逐行解析并吞坏行 / 全量重写）。
 
-    def __init__(self, path: Optional[Path], *, max_entries: int) -> None:
+    ``max_entries=None`` 表示不设条数上限；传正整数时每次追加后超限即原子重写
+    裁最旧。写失败只记警告、绝不阻断直播链路。
+    """
+
+    # 日志与警告消息里的文件族称呼，子类可换成自己的叫法（如待补推队列）
+    log_label: str = "MaiGO 留档"
+
+    def __init__(self, path: Optional[Path], *, max_entries: Optional[int] = None) -> None:
         self._path = Path(path) if path is not None else None
-        self._max_entries = max(1, int(max_entries))
+        self._max_entries = max(1, int(max_entries)) if max_entries is not None else None
         # 读缓存：文件 (mtime_ns, size) 键 → 解析行列表；追加/重写必改 size，键自然失效
         self._read_cache_key: Optional[Tuple[int, int]] = None
         self._read_cache: List[Dict[str, Any]] = []
@@ -40,42 +47,19 @@ class _BoundedJsonlLog:
         """是否已配置磁盘留档路径。"""
         return self._path is not None
 
-    def _append_record(self, record: Dict[str, Any]) -> None:
-        if self._path is None:
-            return
-        try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            line = json.dumps(record, ensure_ascii=False) + "\n"
-            with self._path.open("a+b") as handle:
-                handle.seek(0, os.SEEK_END)
-                if handle.tell() > 0:
-                    handle.seek(-1, os.SEEK_END)
-                    if handle.read(1) != b"\n":
-                        line = "\n" + line
-                handle.write(line.encode("utf-8"))
-            self._trim_if_exceeded()
-        except OSError as exc:
-            logger.warning(f"写入 MaiGO 留档失败（忽略，不影响同步）: {exc}", exc=exc)
+    def stamp(self) -> Optional[Tuple[int, int]]:
+        """落盘文件的 ``(mtime_ns, size)`` 缓存键；未配置路径或文件缺席时为 None。
 
-    def _trim_if_exceeded(self) -> None:
+        供观测面以同键缓存派生摘要——统计须与 ``read_all`` 针对同一文件、同一时刻
+        取键，放在本类内而不是让调用方摸私有路径属性。
+        """
         if self._path is None:
-            return
-        records = self.read_all()
-        if len(records) <= self._max_entries:
-            return
-        self._rewrite(records[-self._max_entries :])
-
-    def _rewrite(self, records: Sequence[Dict[str, Any]]) -> None:
-        if self._path is None:
-            return
+            return None
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            text = "\n".join(json.dumps(item, ensure_ascii=False) for item in records) + "\n"
-            tmp = self._path.with_suffix(".tmp")
-            tmp.write_text(text, encoding="utf-8")
-            os.replace(tmp, self._path)
-        except OSError as exc:
-            logger.warning(f"重写 MaiGO 留档失败（忽略，不影响同步）: {exc}", exc=exc)
+            stat = self._path.stat()
+        except OSError:
+            return None
+        return (stat.st_mtime_ns, stat.st_size)
 
     def read_all(self) -> List[Dict[str, Any]]:
         """读取全部留档行（自动跳过损坏 JSON 行并记录警告）。
@@ -87,15 +71,58 @@ class _BoundedJsonlLog:
         """
         if self._path is None:
             return []
-        try:
-            stat = self._path.stat()
-        except OSError:
+        stamp = self.stamp()
+        if stamp is None:
             return []
-        stamp = (stat.st_mtime_ns, stat.st_size)
         if stamp != self._read_cache_key:
             self._read_cache = self._parse_file()
             self._read_cache_key = stamp
         return list(self._read_cache)
+
+    def _append_raw(self, record: Dict[str, Any]) -> None:
+        """追加一行 JSONL（处理半行结尾并创建父目录）；OSError 交调用方处置。"""
+        if self._path is None:
+            return
+        self._path.parent.mkdir(parents=True, exist_ok=True)  # type: ignore[union-attr]
+        line = json.dumps(record, ensure_ascii=False) + "\n"
+        with self._path.open("a+b") as handle:  # type: ignore[union-attr]
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() > 0:
+                handle.seek(-1, os.SEEK_END)
+                if handle.read(1) != b"\n":
+                    line = "\n" + line
+            handle.write(line.encode("utf-8"))
+
+    def _append_record(self, record: Dict[str, Any]) -> None:
+        """追加一行留档；写失败只记警告，不向直播链路抛出。"""
+        if self._path is None:
+            return
+        try:
+            self._append_raw(record)
+            self._trim_if_exceeded()
+        except OSError as exc:
+            logger.warning(f"写入 {self.log_label} 失败（忽略，不影响同步）: {exc}", exc=exc)
+
+    def _trim_if_exceeded(self) -> None:
+        if self._max_entries is None or self._path is None:
+            return
+        records = self.read_all()
+        if len(records) <= self._max_entries:
+            return
+        self._rewrite(records[-self._max_entries :])
+
+    def _rewrite(self, records: Sequence[Dict[str, Any]]) -> None:
+        """原子重写整个留档文件；写失败只记警告，保留旧文件内容。"""
+        if self._path is None:
+            return
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            text = "\n".join(json.dumps(item, ensure_ascii=False) for item in records) + "\n"
+            tmp = self._path.with_suffix(".tmp")
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, self._path)
+        except OSError as exc:
+            logger.warning(f"重写 {self.log_label} 失败（忽略，不影响同步）: {exc}", exc=exc)
 
     def _parse_file(self) -> List[Dict[str, Any]]:
         try:
@@ -103,7 +130,7 @@ class _BoundedJsonlLog:
         except FileNotFoundError:
             return []
         except OSError as exc:
-            logger.warning(f"读取 MaiGO 留档失败: {exc}", exc=exc)
+            logger.warning(f"读取 {self.log_label} 失败: {exc}", exc=exc)
             return []
         records: List[Dict[str, Any]] = []
         for line in raw.splitlines():
@@ -113,14 +140,14 @@ class _BoundedJsonlLog:
             try:
                 item = json.loads(stripped)
             except json.JSONDecodeError:
-                logger.warning(f"跳过损坏的 MaiGO 留档行: {stripped[:80]}")
+                logger.warning(f"跳过损坏的 {self.log_label} 行: {stripped[:80]}")
                 continue
             if isinstance(item, dict):
                 records.append(item)
         return records
 
 
-class CheckinSentLog(_BoundedJsonlLog):
+class CheckinSentLog(JsonlLog):
     """下播签入提交成功后的实际载荷留档（每场一条，丢弃场也留标记）。"""
 
     def __init__(self, path: Optional[Path], *, max_entries: int = _MAX_CHECKIN_ENTRIES) -> None:
@@ -149,7 +176,7 @@ class CheckinSentLog(_BoundedJsonlLog):
         )
 
 
-class ReceivedItemLog(_BoundedJsonlLog):
+class ReceivedItemLog(JsonlLog):
     """直播期从 MaiGO 收到内容的留档（开播简报 / 跨端便条 / 话头选用）。"""
 
     def __init__(self, path: Optional[Path], *, max_entries: int = _MAX_RECEIVED_ENTRIES) -> None:
