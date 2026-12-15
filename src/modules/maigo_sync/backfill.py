@@ -32,11 +32,22 @@ from src.modules.maigo_sync.selection import (
 )
 from src.modules.utils.time_utils import now_ms
 
-__all__ = ["BackfillRuntime", "StartupHistoryBackfiller", "read_backfill_state"]
+__all__ = ["BackfillRuntime", "StartupHistoryBackfiller", "open_readonly_connection", "read_backfill_state"]
 
 logger = get_logger("MaiGOBackfill")
 
 _STATE_VERSION = 2
+
+
+def open_readonly_connection(db_path: Path) -> sqlite3.Connection:
+    """打开本地库的只读连接（SQLite URI ``mode=ro``），读侧共用：历史回填采集与同步内容读取。
+
+    读取方对这些表只有读需求，连接层面只读以杜绝误写。
+    """
+    conn = sqlite3.connect(f"file:{db_path.resolve().as_posix()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
 
 # 断点文件解析缓存：文件路径 → ((mtime_ns, size) → 解析结果)；写入方必改 size，键自然失效
 _STATE_PARSE_CACHE: Dict[str, Tuple[Tuple[int, int], Dict[str, Any]]] = {}
@@ -300,8 +311,7 @@ class StartupHistoryBackfiller:
         now_val = int(self._clock_ms())
         cutoff_ms = now_val - self._since_days * 86_400_000 if self._since_days > 0 else 0
 
-        conn = sqlite3.connect(f"file:{self._db_path.resolve().as_posix()}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
+        conn = open_readonly_connection(self._db_path)
 
         # L1 附带归属场次与承诺编号，便于每批上传成功后即时推进断点游标
         l1_entries: List[Tuple[Dict[str, Any], Optional[int], Optional[int]]] = []

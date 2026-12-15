@@ -169,22 +169,22 @@ async def test_reader_lists_backfilled_content_matching_push(tmp_path: Path) -> 
 
     # L1：档案行与公开承诺在列，私人承诺与彩排场不在
     l1 = reader.list_l1_entries()
-    summaries = {item["summary"] for item in l1["items"]}
+    summaries = {item.summary for item in l1["items"]}
     assert "在海边建成高炉仓库" in summaries
     assert "周末继续铺设铁路" in summaries
     assert "私下答应某观众的悄悄话" not in summaries
-    assert all(item["missing"] is False for item in l1["items"])
-    commitment = next(item for item in l1["items"] if item["source"] == "commitment")
-    assert commitment["promise_action"] == "open"
+    assert all(item.missing is False for item in l1["items"])
+    commitment = next(item for item in l1["items"] if item.source == "commitment")
+    assert commitment.promise_action == "open"
 
     # L0：场次清单只有正式场；原件明细含台词（遮名）/游戏事件/分段实录/档案行
     l0 = reader.list_l0_sessions()
-    assert l0["total"] == 1 and l0["items"][0]["id"] == live_sid
+    assert l0["total"] == 1 and l0["items"][0].id == live_sid
     detail = reader.list_l0_records(live_sid)
     assert detail["in_backfill"] is True and detail["total"] >= 4
     # 场次清单带 record_count（档案行/游戏事件/分段实录/台词四表合计），
     # 供前端左列与右栏头用同一口径计数
-    assert l0["items"][0]["record_count"] == detail["total"]
+    assert l0["items"][0].record_count == detail["total"]
     by_type: Dict[str, list[Dict[str, Any]]] = {}
     for record in detail["records"]:
         by_type.setdefault(record["record_type"], []).append(record)
@@ -196,13 +196,13 @@ async def test_reader_lists_backfilled_content_matching_push(tmp_path: Path) -> 
     # L2：互动 / 社交事实 / 世界记录三桶齐全；推送侧已跳过遗忘玩家
     l2 = reader.list_l2_entries()
     assert l2["interactions"]["total"] == 1
-    assert l2["interactions"]["items"][0]["player_name"] == "好友甲"
-    assert "面包" in l2["interactions"]["items"][0]["fact_text"]
-    assert l2["social_facts"]["total"] == 1 and "海岸农场" in l2["social_facts"]["items"][0]["text"]
-    world_types = {item["record_type"] for item in l2["world"]["items"]}
+    assert l2["interactions"]["items"][0].player_name == "好友甲"
+    assert "面包" in l2["interactions"]["items"][0].fact_text
+    assert l2["social_facts"]["total"] == 1 and "海岸农场" in l2["social_facts"]["items"][0].text
+    world_types = {item.record_type for item in l2["world"]["items"]}
     assert world_types == {"work_doc", "creature"}
-    creature = next(item for item in l2["world"]["items"] if item["record_type"] == "creature")
-    assert "小花" in creature["content"] and creature["metadata"]["died"] is False
+    creature = next(item for item in l2["world"]["items"] if item.record_type == "creature")
+    assert "小花" in creature.content and creature.metadata["died"] is False
 
 
 async def test_reader_hides_interaction_for_player_forget_requested_after_push(tmp_path: Path) -> None:
@@ -299,23 +299,23 @@ async def test_reader_marks_rows_missing_without_failing(tmp_path: Path) -> None
     reader = SyncedContentReader(db_path=db_file, state_path=state_file)
 
     l1 = reader.list_l1_entries()
-    missing_items = [item for item in l1["items"] if item["missing"]]
+    missing_items = [item for item in l1["items"] if item.missing]
     assert len(missing_items) == 3  # 三类来源的缺行都给占位条目
-    assert all(item["summary"] for item in missing_items)  # 占位条目带说明文案
+    assert all(item.summary for item in missing_items)  # 占位条目带说明文案
 
     l0 = reader.list_l0_sessions()
     assert l0["total"] == 2
-    titles = {item["id"]: item["title"] for item in l0["items"]}
+    titles = {item.id: item.title for item in l0["items"]}
     assert "占位场" in titles[sid] and "已不在" in titles[424242]
     # 真实场计四表行数（这里只有 1 条档案行），本地记录已删的场给 0
-    counts = {item["id"]: item["record_count"] for item in l0["items"]}
+    counts = {item.id: item.record_count for item in l0["items"]}
     assert counts[sid] == 1 and counts[424242] == 0
     detail = reader.list_l0_records(sid)
     assert detail["in_backfill"] is True and detail["total"] == 1
     assert reader.list_l0_records(999)["in_backfill"] is False  # 未回填过的场次
 
     l2 = reader.list_l2_entries()
-    assert l2["world"]["total"] == 2 and all(item["missing"] for item in l2["world"]["items"])
+    assert l2["world"]["total"] == 2 and all(item.missing for item in l2["world"]["items"])
 
 
 async def test_reader_pagination_and_empty_state(tmp_path: Path) -> None:
@@ -360,7 +360,7 @@ async def test_reader_pagination_and_empty_state(tmp_path: Path) -> None:
     page_two = reader.list_l1_entries(limit=2, offset=2)
     assert page_one["total"] == 3 and len(page_one["items"]) == 2
     assert len(page_two["items"]) == 1
-    assert {item["summary"] for item in page_one["items"]}.isdisjoint({item["summary"] for item in page_two["items"]})
+    assert {item.summary for item in page_one["items"]}.isdisjoint({item.summary for item in page_two["items"]})
 
     empty_reader = SyncedContentReader(db_path=db_file, state_path=tmp_path / "not_exist.json")
     assert empty_reader.list_l1_entries()["total"] == 0
@@ -447,14 +447,14 @@ async def test_l1_two_phase_pagination_matches_full_resolution_order(tmp_path: P
     ]
     full = reader.list_l1_entries(limit=200, offset=0)
     assert full["total"] == 9
-    assert [item["idempotency_key"] for item in full["items"]] == expected_keys
+    assert [item.idempotency_key for item in full["items"]] == expected_keys
 
     # 逐页（页宽 3）拼回与全量口径逐条一致；total 每页不变
     paged_keys: List[str] = []
     for offset in (0, 3, 6):
         page = reader.list_l1_entries(limit=3, offset=offset)
         assert page["total"] == 9
-        paged_keys.extend(item["idempotency_key"] for item in page["items"])
+        paged_keys.extend(item.idempotency_key for item in page["items"])
         for item, baseline in zip(page["items"], full["items"][offset : offset + 3], strict=True):
             assert item == baseline
     assert paged_keys == expected_keys
@@ -462,8 +462,8 @@ async def test_l1_two_phase_pagination_matches_full_resolution_order(tmp_path: P
     # 页宽 2 的第 1/2 页内容不同且不重叠
     page_one = reader.list_l1_entries(limit=2, offset=0)
     page_two = reader.list_l1_entries(limit=2, offset=2)
-    keys_one = {item["idempotency_key"] for item in page_one["items"]}
-    keys_two = {item["idempotency_key"] for item in page_two["items"]}
+    keys_one = {item.idempotency_key for item in page_one["items"]}
+    keys_two = {item.idempotency_key for item in page_two["items"]}
     assert keys_one == {f"backfill-amaidesu-commitment-{cid}", "backfill-amaidesu-summary-1"}
     assert keys_two == {"backfill-amaidesu-archive-4", "backfill-amaidesu-archive-3"}
     assert keys_one.isdisjoint(keys_two)
@@ -516,17 +516,17 @@ async def test_l2_world_bucket_pages_across_many_keys(tmp_path: Path) -> None:
 
     full = reader.list_l2_entries(limit=100, offset=0)["world"]
     assert full["total"] == 6
-    assert [item["occurred_at_ms"] for item in full["items"]] == [t + 999, t + 500, t + 400, t + 300, t + 200, t + 100]
-    assert full["items"][0]["missing"] is True  # 最新键匹配不到行，占位条目仍按断点键时刻参与排序
+    assert [item.occurred_at_ms for item in full["items"]] == [t + 999, t + 500, t + 400, t + 300, t + 200, t + 100]
+    assert full["items"][0].missing is True  # 最新键匹配不到行，占位条目仍按断点键时刻参与排序
 
     paged_keys: List[Any] = []
     for offset in (0, 2, 4):
         page = reader.list_l2_entries(limit=2, offset=offset)["world"]
         assert page["total"] == 6
-        paged_keys.extend(item["idempotency_key"] for item in page["items"])
+        paged_keys.extend(item.idempotency_key for item in page["items"])
         for item, baseline in zip(page["items"], full["items"][offset : offset + 2], strict=True):
             assert item == baseline
-    assert paged_keys == [item["idempotency_key"] for item in full["items"]]
+    assert paged_keys == [item.idempotency_key for item in full["items"]]
 
 
 async def test_service_list_cache_invalidation_on_append(tmp_path: Path, monkeypatch: Any) -> None:
@@ -681,7 +681,7 @@ async def test_l0_record_count_survives_missing_tables(tmp_path: Path) -> None:
     )
     reader = SyncedContentReader(db_path=db_file, state_path=state_file)
     l0 = reader.list_l0_sessions()
-    assert l0["items"][0]["record_count"] == 2
+    assert l0["items"][0].record_count == 2
 
 
 async def test_l0_record_count_matches_rendered_detail_not_raw_table_rows(tmp_path: Path) -> None:
@@ -741,8 +741,8 @@ async def test_l0_record_count_matches_rendered_detail_not_raw_table_rows(tmp_pa
     reader = SyncedContentReader(db_path=db_file, state_path=state_file)
     l0 = reader.list_l0_sessions()
     # 裸表行数是 6（1 档案 + 5 聊天），渲染数只有档案行 1 + 合格台词 1
-    assert l0["items"][0]["record_count"] == 2
-    assert l0["items"][0]["record_count"] == reader.list_l0_records(sid)["total"]
+    assert l0["items"][0].record_count == 2
+    assert l0["items"][0].record_count == reader.list_l0_records(sid)["total"]
 
 
 def test_key_construction_parse_roundtrip() -> None:

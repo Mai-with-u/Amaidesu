@@ -3,6 +3,9 @@
 ``[maigo_sync]`` 未启用时桥接器不装配，status 端点只回 ``assembled=false``；
 其余字段全部带缺省值，前端按"未启用"整段降级。同步内容类端点以
 ``available=false`` 表示读取服务未装配，空列表表示确实没有内容。
+
+同步内容条目的字段定义单一来源是 ``SyncedContentReader`` 输出的 typed entry
+（``src/modules/maigo_sync/synced_content.py``），本模块经别名复用，不再重述形状。
 """
 
 from __future__ import annotations
@@ -10,6 +13,14 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from src.modules.maigo_sync.synced_content import (
+    MaigoL0SessionItem,
+    MaigoL2InteractionItem,
+    MaigoL2SocialFactItem,
+    MaigoPushedL1Item,
+    MaigoWorldRecordItem,
+)
 
 __all__ = [
     "MaigoBackfillCompleted",
@@ -164,39 +175,12 @@ class MaigoPendingCheckinResponse(BaseModel):
     items: List[MaigoPendingCheckinItem] = Field(default_factory=list, description="按落盘先后排列的欠账")
 
 
-class MaigoPushedL1Item(BaseModel):
-    """一条已回填给 MaiGO 的 L1 主线事件（按断点键回查本地原行）。"""
-
-    idempotency_key: str = Field(..., description="回填事件幂等键（断点集合的键）")
-    source: str = Field(default="", description="来源（archive_line / commitment / timeline_summary）")
-    kind: str = Field(default="", description="事件类型（milestone / promise_update）")
-    occurred_at_ms: int = Field(default=0, description="事件发生时刻（Unix 毫秒）")
-    summary: str = Field(default="", description="事件摘要（与推送给 MaiGO 的 summary 一致）")
-    verbatim: str = Field(default="", description="原文引用（与推送的 verbatim 一致）")
-    save_id: Optional[str] = Field(default=None, description="关联游戏存档标识")
-    live_session_id: Optional[int] = Field(default=None, description="归属场次；承诺类可为空")
-    highlight: bool = Field(default=False, description="是否高亮档案行")
-    promise_action: Optional[str] = Field(default=None, description="承诺动作（open/closed/void；仅承诺类）")
-    missing: bool = Field(default=False, description="本地原行已不在，无法展示原文")
-
-
 class MaigoPushedL1Response(BaseModel):
     """已回填 L1 事件分页清单。"""
 
     available: bool = Field(default=True, description="同步内容读取服务是否装配")
     items: List[MaigoPushedL1Item] = Field(default_factory=list, description="条目（按发生时刻倒序）")
     total: int = Field(default=0, description="集合内全部条数")
-
-
-class MaigoL0SessionItem(BaseModel):
-    """一场已回填进 L0 原件书库的直播场次。"""
-
-    id: int = Field(..., description="本地场次主键")
-    title: str = Field(default="", description="场次标题")
-    platform: str = Field(default="", description="直播平台")
-    started_at_ms: int = Field(default=0, description="开播时刻（Unix 毫秒）")
-    ended_at_ms: Optional[int] = Field(default=None, description="收播时刻（Unix 毫秒）")
-    record_count: int = Field(default=0, description="该场 L0 原件明细条数（四表合计）")
 
 
 class MaigoL0SessionsResponse(BaseModel):
@@ -230,48 +214,6 @@ class MaigoL0RecordsResponse(BaseModel):
     session: Optional[MaigoL0SessionItem] = Field(default=None, description="场次元数据")
     records: List[MaigoL0RecordItem] = Field(default_factory=list, description="原件记录（按发生时刻正序）")
     total: int = Field(default=0, description="本场记录条数")
-
-
-class MaigoL2InteractionItem(BaseModel):
-    """一条已回填的玩家互动（L2 图谱关系）。"""
-
-    interaction_id: int = Field(..., description="本地互动记录主键")
-    live_session_id: int = Field(default=0, description="归属场次")
-    player_name: str = Field(default="", description="玩家显示名")
-    game: str = Field(default="", description="游戏名")
-    kind: str = Field(default="", description="互动类型")
-    fact_text: str = Field(default="", description="可读事实句（与推送一致）")
-    occurred_at_ms: int = Field(default=0, description="发生时刻（Unix 毫秒）")
-    save_id: Optional[str] = Field(default=None, description="关联游戏存档标识")
-    missing: bool = Field(default=False, description="本地原行已不在或已申请遗忘，无法展示")
-
-
-class MaigoL2SocialFactItem(BaseModel):
-    """一条已回填的现行社交事实。"""
-
-    fact_id: int = Field(..., description="本地社交事实主键")
-    game: str = Field(default="", description="游戏名")
-    save_id: Optional[str] = Field(default=None, description="关联游戏存档标识")
-    save_name: str = Field(default="", description="存档显示名")
-    kind: str = Field(default="", description="事实类别")
-    text: str = Field(default="", description="事实内容")
-    quote: str = Field(default="", description="原文引用")
-    status: str = Field(default="", description="当前状态（推送时为 active；此后可能已变化）")
-    occurred_at_ms: int = Field(default=0, description="最后更新时刻（Unix 毫秒）")
-    missing: bool = Field(default=False, description="本地原行已不在，无法展示原文")
-
-
-class MaigoWorldRecordItem(BaseModel):
-    """一条已回填的世界笔记或同伴名册记录。"""
-
-    idempotency_key: str = Field(default="", description="记录幂等键")
-    record_type: str = Field(default="", description="记录类型（work_doc / creature）")
-    occurred_at_ms: int = Field(default=0, description="内容更新时刻（Unix 毫秒）")
-    title: str = Field(default="", description="标题")
-    content: str = Field(default="", description="内容")
-    save_id: Optional[str] = Field(default=None, description="关联游戏存档/世界标识")
-    metadata: Dict[str, Any] = Field(default_factory=dict, description="附加元数据")
-    missing: bool = Field(default=False, description="该版本已被更新覆盖或删除，无法展示推送时原文")
 
 
 class MaigoL2Response(BaseModel):

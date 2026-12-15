@@ -13,8 +13,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from pydantic import BaseModel, Field
+
 from src.modules.logging import get_logger
-from src.modules.maigo_sync.backfill import read_backfill_state
+from src.modules.maigo_sync.backfill import open_readonly_connection, read_backfill_state
 from src.modules.maigo_sync.checkin_payload import format_interaction_fact
 from src.modules.maigo_sync.selection import (
     L1_ARCHIVE_KEY_PREFIX,
@@ -37,12 +39,126 @@ from src.modules.maigo_sync.selection import (
 )
 from src.modules.maigo_sync.sync_log import CheckinSentLog, ReceivedItemLog
 
-__all__ = ["MaigoSyncContentService", "SyncedContentReader"]
+__all__ = [
+    "MaigoL0SessionItem",
+    "MaigoL2InteractionItem",
+    "MaigoL2SocialFactItem",
+    "MaigoPushedL1Item",
+    "MaigoSyncContentService",
+    "MaigoWorldRecordItem",
+    "SyncedContentReader",
+]
 
 logger = get_logger("MaiGOSyncedContent")
 
 _MAX_LIMIT = 200
 _MISSING_TEXT = "本地记录已不在，无法展示推送时的原文"
+
+
+class MaigoPushedL1Item(BaseModel):
+    """一条已推给 MaiGO 的 L1 主线事件（按断点键回查本地原行）。
+
+    ``missing=True`` 表示本地原行已不在、只能展示占位说明，此时除
+    ``idempotency_key`` / ``source`` / ``kind`` / ``summary``（占位文案）外均取缺省值。
+    """
+
+    idempotency_key: str = Field(..., description="回填事件幂等键（断点集合的键）")
+    source: str = Field(default="", description="来源（archive_line / commitment / timeline_summary）")
+    kind: str = Field(default="", description="事件类型（milestone / promise_update）")
+    occurred_at_ms: int = Field(default=0, description="事件发生时刻（Unix 毫秒）")
+    summary: str = Field(default="", description="事件摘要（与推送给 MaiGO 的 summary 一致）")
+    verbatim: str = Field(default="", description="原文引用（与推送的 verbatim 一致）")
+    save_id: Optional[str] = Field(default=None, description="关联游戏存档标识")
+    live_session_id: Optional[int] = Field(default=None, description="归属场次；承诺类可为空")
+    highlight: bool = Field(default=False, description="是否高亮档案行")
+    promise_action: Optional[str] = Field(default=None, description="承诺动作（open/closed/void；仅承诺类）")
+    missing: bool = Field(default=False, description="本地原行已不在，无法展示原文")
+
+    @classmethod
+    def missing_placeholder(cls, *, key: str, kind: str, source: str) -> "MaigoPushedL1Item":
+        """本地原行已不在时的占位条目：保留键与来源，说明文案顶替摘要。"""
+        return cls(idempotency_key=key, source=source, kind=kind, summary=_MISSING_TEXT, missing=True)
+
+
+class MaigoL0SessionItem(BaseModel):
+    """一场已回填进 L0 原件书库的直播场次。
+
+    本地场次行已不在时没有 ``missing`` 判别字段（对外契约如此）：占位场次以
+    标题后缀「（本地记录已不在）」表达缺失。
+    """
+
+    id: int = Field(..., description="本地场次主键")
+    title: str = Field(default="", description="场次标题")
+    platform: str = Field(default="", description="直播平台")
+    started_at_ms: int = Field(default=0, description="开播时刻（Unix 毫秒）")
+    ended_at_ms: Optional[int] = Field(default=None, description="收播时刻（Unix 毫秒）")
+    record_count: int = Field(default=0, description="该场 L0 原件明细条数（四表合计）")
+
+    @classmethod
+    def missing_placeholder(cls, sid: int) -> "MaigoL0SessionItem":
+        """本地场次行已不在时的占位场次：标题带缺失说明，其余字段取缺省值。"""
+        return cls(id=sid, title=f"场次 {sid}（本地记录已不在）")
+
+
+class MaigoL2InteractionItem(BaseModel):
+    """一条已回填的玩家互动（L2 图谱关系）。"""
+
+    interaction_id: int = Field(..., description="本地互动记录主键")
+    live_session_id: int = Field(default=0, description="归属场次")
+    player_name: str = Field(default="", description="玩家显示名")
+    game: str = Field(default="", description="游戏名")
+    kind: str = Field(default="", description="互动类型")
+    fact_text: str = Field(default="", description="可读事实句（与推送一致）")
+    occurred_at_ms: int = Field(default=0, description="发生时刻（Unix 毫秒）")
+    save_id: Optional[str] = Field(default=None, description="关联游戏存档标识")
+    missing: bool = Field(default=False, description="本地原行已不在或已申请遗忘，无法展示")
+
+
+class MaigoL2SocialFactItem(BaseModel):
+    """一条已回填的现行社交事实。"""
+
+    fact_id: int = Field(..., description="本地社交事实主键")
+    game: str = Field(default="", description="游戏名")
+    save_id: Optional[str] = Field(default=None, description="关联游戏存档标识")
+    save_name: str = Field(default="", description="存档显示名")
+    kind: str = Field(default="", description="事实类别")
+    text: str = Field(default="", description="事实内容")
+    quote: str = Field(default="", description="原文引用")
+    status: str = Field(default="", description="当前状态（推送时为 active；此后可能已变化）")
+    occurred_at_ms: int = Field(default=0, description="最后更新时刻（Unix 毫秒）")
+    missing: bool = Field(default=False, description="本地原行已不在，无法展示原文")
+
+    @classmethod
+    def missing_placeholder(cls, fact_id: int) -> "MaigoL2SocialFactItem":
+        """本地原行已不在时的占位条目：说明文案顶替事实内容。"""
+        return cls(fact_id=fact_id, text=_MISSING_TEXT, missing=True)
+
+
+class MaigoWorldRecordItem(BaseModel):
+    """一条已回填的世界笔记或同伴名册记录。"""
+
+    idempotency_key: str = Field(default="", description="记录幂等键")
+    record_type: str = Field(default="", description="记录类型（work_doc / creature）")
+    occurred_at_ms: int = Field(default=0, description="内容更新时刻（Unix 毫秒）")
+    title: str = Field(default="", description="标题")
+    content: str = Field(default="", description="内容")
+    save_id: Optional[str] = Field(default=None, description="关联游戏存档/世界标识")
+    metadata: Dict[str, Any] = Field(default_factory=dict, description="附加元数据")
+    missing: bool = Field(default=False, description="该版本已被更新覆盖或删除，无法展示推送时原文")
+
+    @classmethod
+    def missing_placeholder(cls, record_type: str, game: str, key_part: str, updated_ms: int) -> "MaigoWorldRecordItem":
+        """断点键匹配不到行时的占位条目：幂等键由断点键拼出，说明文案顶替内容。"""
+        return cls(
+            idempotency_key=f"backfill-{record_type}:{game}:{key_part}:{updated_ms}",
+            record_type=record_type,
+            occurred_at_ms=updated_ms,
+            title="存档工作笔记（已更新）" if record_type == "work_doc" else "同伴名册（已更新）",
+            content=_MISSING_TEXT,
+            save_id=key_part if record_type == "work_doc" else None,
+            metadata={"game": game},
+            missing=True,
+        )
 
 
 def _page_of(items: List[Any], limit: int, offset: int) -> List[Any]:
@@ -106,11 +222,11 @@ class SyncedContentReader:
                 conn, tables, self._collect_sids(archive_rows, commitment_rows, summary_rows)
             )
 
-            entries: List[Dict[str, Any]] = []
+            entries: List[MaigoPushedL1Item] = []
             entries.extend(self._archive_entries(page_archive, archive_rows, sessions))
             entries.extend(self._commitment_entries(page_commitment, commitment_rows))
             entries.extend(self._summary_entries(page_summary, summary_rows))
-            entries.sort(key=lambda item: (int(item["occurred_at_ms"]), item["idempotency_key"]), reverse=True)
+            entries.sort(key=lambda item: (item.occurred_at_ms, item.idempotency_key), reverse=True)
             return {"items": entries, "total": total}
         finally:
             conn.close()
@@ -186,40 +302,39 @@ class SyncedContentReader:
         ids: List[int],
         rows: Dict[int, sqlite3.Row],
         sessions: Dict[int, Dict[str, Any]],
-    ) -> List[Dict[str, Any]]:
-        items: List[Dict[str, Any]] = []
+    ) -> List[MaigoPushedL1Item]:
+        items: List[MaigoPushedL1Item] = []
         for row_id in ids:
             key = l1_archive_key(row_id)
             row = rows.get(row_id)
             if row is None:
-                items.append(self._missing_item(key, "milestone", source="archive_line"))
+                items.append(MaigoPushedL1Item.missing_placeholder(key=key, kind="milestone", source="archive_line"))
                 continue
             cols = set(row.keys())
             sid = int(row["live_session_id"])
             started = sessions.get(sid, {}).get("started_at_ms", 0)
             items.append(
-                {
-                    "idempotency_key": key,
-                    "source": "archive_line",
-                    "kind": "milestone",
-                    "occurred_at_ms": int(row_val(row, cols, "created_at_ms") or started),
-                    "summary": clean_text(row_val(row, cols, "text"), max_len=360),
-                    "verbatim": clean_text(row_val(row, cols, "quote"), max_len=1000),
-                    "save_id": str(row_val(row, cols, "save_id") or "").strip() or None,
-                    "live_session_id": sid,
-                    "highlight": bool(row_val(row, cols, "highlight", False)),
-                    "missing": False,
-                }
+                MaigoPushedL1Item(
+                    idempotency_key=key,
+                    source="archive_line",
+                    kind="milestone",
+                    occurred_at_ms=int(row_val(row, cols, "created_at_ms") or started),
+                    summary=clean_text(row_val(row, cols, "text"), max_len=360),
+                    verbatim=clean_text(row_val(row, cols, "quote"), max_len=1000),
+                    save_id=str(row_val(row, cols, "save_id") or "").strip() or None,
+                    live_session_id=sid,
+                    highlight=bool(row_val(row, cols, "highlight", False)),
+                )
             )
         return items
 
-    def _commitment_entries(self, ids: List[int], rows: Dict[int, sqlite3.Row]) -> List[Dict[str, Any]]:
-        items: List[Dict[str, Any]] = []
+    def _commitment_entries(self, ids: List[int], rows: Dict[int, sqlite3.Row]) -> List[MaigoPushedL1Item]:
+        items: List[MaigoPushedL1Item] = []
         for cid in ids:
             key = l1_commitment_key(cid)
             row = rows.get(cid)
             if row is None:
-                items.append(self._missing_item(key, "promise_update", source="commitment"))
+                items.append(MaigoPushedL1Item.missing_placeholder(key=key, kind="promise_update", source="commitment"))
                 continue
             cols = set(row.keys())
             status = str(row_val(row, cols, "status") or "open").strip().lower()
@@ -227,47 +342,41 @@ class SyncedContentReader:
                 status = "open"
             csid = row_val(row, cols, "created_session_id")
             items.append(
-                {
-                    "idempotency_key": key,
-                    "source": "commitment",
-                    "kind": "promise_update",
-                    "occurred_at_ms": int(
-                        row_val(row, cols, "updated_at_ms") or row_val(row, cols, "created_at_ms") or 0
-                    ),
-                    "summary": clean_text(row_val(row, cols, "what"), max_len=320),
-                    "verbatim": clean_text(
-                        row_val(row, cols, "close_quote") or row_val(row, cols, "quote"), max_len=1000
-                    ),
-                    "save_id": str(row_val(row, cols, "save_id") or "").strip() or None,
-                    "live_session_id": int(csid) if csid is not None else None,
-                    "promise_action": status,
-                    "missing": False,
-                }
+                MaigoPushedL1Item(
+                    idempotency_key=key,
+                    source="commitment",
+                    kind="promise_update",
+                    occurred_at_ms=int(row_val(row, cols, "updated_at_ms") or row_val(row, cols, "created_at_ms") or 0),
+                    summary=clean_text(row_val(row, cols, "what"), max_len=320),
+                    verbatim=clean_text(row_val(row, cols, "close_quote") or row_val(row, cols, "quote"), max_len=1000),
+                    save_id=str(row_val(row, cols, "save_id") or "").strip() or None,
+                    live_session_id=int(csid) if csid is not None else None,
+                    promise_action=status,
+                )
             )
         return items
 
-    def _summary_entries(self, ids: List[int], rows: Dict[int, sqlite3.Row]) -> List[Dict[str, Any]]:
-        items: List[Dict[str, Any]] = []
+    def _summary_entries(self, ids: List[int], rows: Dict[int, sqlite3.Row]) -> List[MaigoPushedL1Item]:
+        items: List[MaigoPushedL1Item] = []
         for tid in ids:
             key = l1_summary_key(tid)
             row = rows.get(tid)
             if row is None:
-                items.append(self._missing_item(key, "milestone", source="timeline_summary"))
+                items.append(
+                    MaigoPushedL1Item.missing_placeholder(key=key, kind="milestone", source="timeline_summary")
+                )
                 continue
             cols = set(row.keys())
             sid = int(row["live_session_id"])
             items.append(
-                {
-                    "idempotency_key": key,
-                    "source": "timeline_summary",
-                    "kind": "milestone",
-                    "occurred_at_ms": int(row_val(row, cols, "end_ms") or row_val(row, cols, "start_ms") or 0),
-                    "summary": clean_text(row_val(row, cols, "summary"), max_len=360),
-                    "verbatim": "",
-                    "save_id": None,
-                    "live_session_id": sid,
-                    "missing": False,
-                }
+                MaigoPushedL1Item(
+                    idempotency_key=key,
+                    source="timeline_summary",
+                    kind="milestone",
+                    occurred_at_ms=int(row_val(row, cols, "end_ms") or row_val(row, cols, "start_ms") or 0),
+                    summary=clean_text(row_val(row, cols, "summary"), max_len=360),
+                    live_session_id=sid,
+                )
             )
         return items
 
@@ -286,8 +395,10 @@ class SyncedContentReader:
             conn.close()
         items = []
         for sid in page_sids:
-            item = sessions.get(sid) or self._missing_session(sid)
-            item["record_count"] = record_counts.get(sid, 0)
+            item = (
+                MaigoL0SessionItem(**sessions[sid]) if sid in sessions else MaigoL0SessionItem.missing_placeholder(sid)
+            )
+            item.record_count = record_counts.get(sid, 0)
             items.append(item)
         return {"items": items, "total": len(sids)}
 
@@ -323,7 +434,7 @@ class SyncedContentReader:
         finally:
             conn.close()
         records.sort(key=lambda item: int(item["occurred_at_ms"]))
-        return {"session": meta, "records": records, "total": len(records), "in_backfill": True}
+        return {"session": MaigoL0SessionItem(**meta), "records": records, "total": len(records), "in_backfill": True}
 
     # ---- L2 实体关系图谱 ----
 
@@ -349,7 +460,7 @@ class SyncedContentReader:
 
     def _resolve_world_items(
         self, world_keys: Set[str], *, limit: int, offset: int
-    ) -> Tuple[List[Dict[str, Any]], int]:
+    ) -> Tuple[List[MaigoWorldRecordItem], int]:
         """世界桶两阶段分页：每表一条查询取全行做内存键匹配与排序，切页后只格式化页内行。
 
         这两张表规模小（键随内容更新累积），整表各取一次比按复合键逐键查询省去 N+1
@@ -394,21 +505,33 @@ class SyncedContentReader:
             total = len(ranked)
             page = _page_of(ranked, limit, offset)
 
-            items: List[Dict[str, Any]] = []
+            items: List[MaigoWorldRecordItem] = []
             for _occurred, record_type, parts, row in page:
                 if record_type == "work_doc":
                     if row is None:
-                        items.append(self._missing_world_item("work_doc", parts.game, parts.primary, parts.updated_ms))
+                        items.append(
+                            MaigoWorldRecordItem.missing_placeholder(
+                                "work_doc", parts.game, parts.primary, parts.updated_ms
+                            )
+                        )
                         continue
                     cols = table_columns(conn, "game_work_docs")
                     record = format_work_doc_record(
                         row, cols, game=parts.game, save_id=parts.primary, updated_ms=parts.updated_ms
                     )
                     items.append(
-                        record or self._missing_world_item("work_doc", parts.game, parts.primary, parts.updated_ms)
+                        MaigoWorldRecordItem.model_validate(record)
+                        if record
+                        else MaigoWorldRecordItem.missing_placeholder(
+                            "work_doc", parts.game, parts.primary, parts.updated_ms
+                        )
                     )
                 elif row is None:
-                    items.append(self._missing_world_item("creature", parts.game, parts.primary, parts.updated_ms))
+                    items.append(
+                        MaigoWorldRecordItem.missing_placeholder(
+                            "creature", parts.game, parts.primary, parts.updated_ms
+                        )
+                    )
                 else:
                     cols = table_columns(conn, "game_creatures")
                     record = format_creature_record(
@@ -420,13 +543,17 @@ class SyncedContentReader:
                         updated_ms=parts.updated_ms,
                     )
                     items.append(
-                        record or self._missing_world_item("creature", parts.game, parts.primary, parts.updated_ms)
+                        MaigoWorldRecordItem.model_validate(record)
+                        if record
+                        else MaigoWorldRecordItem.missing_placeholder(
+                            "creature", parts.game, parts.primary, parts.updated_ms
+                        )
                     )
             return items, total
         finally:
             conn.close()
 
-    def _interaction_page(self, conn: sqlite3.Connection, ids: List[int]) -> List[Dict[str, Any]]:
+    def _interaction_page(self, conn: sqlite3.Connection, ids: List[int]) -> List[MaigoL2InteractionItem]:
         if not ids:
             return []
         ph = ",".join("?" for _ in ids)
@@ -438,7 +565,7 @@ class SyncedContentReader:
             tuple(ids),
         ).fetchall()
         by_id = {int(r["id"]): r for r in rows}
-        items: List[Dict[str, Any]] = []
+        items: List[MaigoL2InteractionItem] = []
         for inter_id in ids:  # 按 id 倒序逐个取，保持与场次清单一致的翻页顺序
             row = by_id.get(inter_id)
             if row is None:
@@ -449,65 +576,52 @@ class SyncedContentReader:
             name = clean_text(row["p_name"] or "玩家", max_len=48)
             kind = str(row_val(row, cols, "kind") or "interaction").strip()
             items.append(
-                {
-                    "interaction_id": inter_id,
-                    "live_session_id": int(row["live_session_id"]),
-                    "player_name": name,
-                    "game": str(row["p_game"] or "minecraft").strip() or "minecraft",
-                    "kind": kind,
-                    "fact_text": format_interaction_fact(name, kind, row_val(row, cols, "fact")),
-                    "occurred_at_ms": int(row_val(row, cols, "at_ms") or 0),
-                    "save_id": str(row_val(row, cols, "save_id") or "").strip() or None,
-                    "missing": False,
-                }
+                MaigoL2InteractionItem(
+                    interaction_id=inter_id,
+                    live_session_id=int(row["live_session_id"]),
+                    player_name=name,
+                    game=str(row["p_game"] or "minecraft").strip() or "minecraft",
+                    kind=kind,
+                    fact_text=format_interaction_fact(name, kind, row_val(row, cols, "fact")),
+                    occurred_at_ms=int(row_val(row, cols, "at_ms") or 0),
+                    save_id=str(row_val(row, cols, "save_id") or "").strip() or None,
+                )
             )
         return items
 
-    def _social_fact_page(self, conn: sqlite3.Connection, ids: List[int]) -> List[Dict[str, Any]]:
+    def _social_fact_page(self, conn: sqlite3.Connection, ids: List[int]) -> List[MaigoL2SocialFactItem]:
         if not ids:
             return []
         ph = ",".join("?" for _ in ids)
         rows = conn.execute(f"SELECT * FROM game_social_facts WHERE id IN ({ph})", tuple(ids)).fetchall()
         by_id = {int(r["id"]): r for r in rows}
-        items: List[Dict[str, Any]] = []
+        items: List[MaigoL2SocialFactItem] = []
         for fid in ids:
             row = by_id.get(fid)
             if row is None:
-                items.append(
-                    {
-                        "fact_id": fid,
-                        "missing": True,
-                        "text": _MISSING_TEXT,
-                        "occurred_at_ms": 0,
-                    }
-                )
+                items.append(MaigoL2SocialFactItem.missing_placeholder(fid))
                 continue
             cols = set(row.keys())
             save_id = str(row_val(row, cols, "save_id") or "").strip() or None
             items.append(
-                {
-                    "fact_id": fid,
-                    "game": str(row_val(row, cols, "game") or "minecraft").strip() or "minecraft",
-                    "save_id": save_id,
-                    "save_name": clean_text(row_val(row, cols, "save_name"), max_len=80) or save_id,
-                    "kind": str(row_val(row, cols, "kind") or "social_fact").strip(),
-                    "text": clean_text(row_val(row, cols, "text"), max_len=800),
-                    "quote": clean_text(row_val(row, cols, "quote"), max_len=600),
-                    "status": str(row_val(row, cols, "status") or "").strip(),
-                    "occurred_at_ms": int(
-                        row_val(row, cols, "updated_at_ms") or row_val(row, cols, "created_at_ms") or 0
-                    ),
-                    "missing": False,
-                }
+                MaigoL2SocialFactItem(
+                    fact_id=fid,
+                    game=str(row_val(row, cols, "game") or "minecraft").strip() or "minecraft",
+                    save_id=save_id,
+                    save_name=clean_text(row_val(row, cols, "save_name"), max_len=80) or save_id,
+                    kind=str(row_val(row, cols, "kind") or "social_fact").strip(),
+                    text=clean_text(row_val(row, cols, "text"), max_len=800),
+                    quote=clean_text(row_val(row, cols, "quote"), max_len=600),
+                    status=str(row_val(row, cols, "status") or "").strip(),
+                    occurred_at_ms=int(row_val(row, cols, "updated_at_ms") or row_val(row, cols, "created_at_ms") or 0),
+                )
             )
         return items
 
     # ---- 公共查询辅助 ----
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(f"file:{self._db_path.resolve().as_posix()}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        return conn
+        return open_readonly_connection(self._db_path)
 
     @staticmethod
     def _rows_by_ids(conn: sqlite3.Connection, table: str, ids: List[int]) -> Dict[int, sqlite3.Row]:
@@ -595,44 +709,6 @@ class SyncedContentReader:
         if sid in sessions:
             return sessions[sid]
         return {"id": sid, "title": f"场次 {sid}", "platform": "", "started_at_ms": 0, "ended_at_ms": None}
-
-    @staticmethod
-    def _missing_item(key: str, kind: str, *, source: str) -> Dict[str, Any]:
-        return {
-            "idempotency_key": key,
-            "source": source,
-            "kind": kind,
-            "occurred_at_ms": 0,
-            "summary": _MISSING_TEXT,
-            "verbatim": "",
-            "save_id": None,
-            "live_session_id": None,
-            "missing": True,
-        }
-
-    @staticmethod
-    def _missing_session(sid: int) -> Dict[str, Any]:
-        return {
-            "id": sid,
-            "title": f"场次 {sid}（本地记录已不在）",
-            "platform": "",
-            "started_at_ms": 0,
-            "ended_at_ms": None,
-            "record_count": 0,
-        }
-
-    @staticmethod
-    def _missing_world_item(record_type: str, game: str, key_part: str, updated_ms: int) -> Dict[str, Any]:
-        return {
-            "idempotency_key": f"backfill-{record_type}:{game}:{key_part}:{updated_ms}",
-            "record_type": record_type,
-            "occurred_at_ms": updated_ms,
-            "title": "存档工作笔记（已更新）" if record_type == "work_doc" else "同伴名册（已更新）",
-            "content": _MISSING_TEXT,
-            "save_id": key_part if record_type == "work_doc" else None,
-            "metadata": {"game": game},
-            "missing": True,
-        }
 
 
 @dataclass
