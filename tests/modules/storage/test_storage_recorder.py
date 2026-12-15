@@ -349,7 +349,9 @@ async def test_game_events_persist_with_null_empty_scene(recorder, store: SQLite
     assert rows[1]["scene"] is None
 
 
-async def test_game_events_keep_save_reported_by_publisher(recorder, store: SQLiteDatabase, event_bus: EventBus) -> None:
+async def test_game_events_keep_save_reported_by_publisher(
+    recorder, store: SQLiteDatabase, event_bus: EventBus
+) -> None:
     """发布方填的存档原样落库；不分存档的游戏不填，落空串。"""
     await _emit(event_bus, "game.milestone", _game("milestone", save_id="ab12", save_name="新的世界"))
     await _emit(event_bus, "game.milestone", _game("milestone"))
@@ -492,7 +494,9 @@ async def test_enter_event_is_not_persisted(recorder, store: SQLiteDatabase, eve
     assert set((await _counts(store)).values()) == {0}
 
 
-async def test_nothing_persists_without_any_attributable_session(make_recorder, store: SQLiteDatabase, event_bus) -> None:
+async def test_nothing_persists_without_any_attributable_session(
+    make_recorder, store: SQLiteDatabase, event_bus
+) -> None:
     """一场都没结束过（没有可归属的场次）：消息只在内存流转，全部类型都不落库。"""
     await make_recorder(pk=None).start()
     for event, payload in _ALL_EVENTS:
@@ -537,7 +541,9 @@ async def test_post_session_speech_lands_in_last_ended_session(store: SQLiteData
         await recorder.stop()
 
 
-async def test_repeated_start_then_stop_unsubscribes_everything(make_recorder, store: SQLiteDatabase, event_bus) -> None:
+async def test_repeated_start_then_stop_unsubscribes_everything(
+    make_recorder, store: SQLiteDatabase, event_bus
+) -> None:
     recorder = make_recorder()
     await recorder.start()
     await recorder.start()

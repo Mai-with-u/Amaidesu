@@ -379,7 +379,9 @@ def test_chat_speakers_list_who_spoke_this_batch() -> None:
 def test_chat_mention_mark_reaches_decision_view_only() -> None:
     """提及标注挂在规划器看的事件行尾；交给回复器的原话与玩家条目不带标注。"""
     timeline = GameTimeline()
-    timeline.record_chat("minecraft", "玩家 Alex：麦麦来看看我", _ts(20, 1), speaker="uuid-a", who="Alex", mention="麦麦")
+    timeline.record_chat(
+        "minecraft", "玩家 Alex：麦麦来看看我", _ts(20, 1), speaker="uuid-a", who="Alex", mention="麦麦"
+    )
     timeline.record_chat("minecraft", "玩家 Steve：这谁挖的坑", _ts(20, 2), speaker="uuid-s", who="Steve")
 
     batch = timeline.drain()
