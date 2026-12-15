@@ -1,4 +1,4 @@
-"""第二批决策与提示词接缝：去口癖词表、收窄静默禁问、无游戏干净工具面、解开冷场死锁与话头参数透传。"""
+"""第二批决策与提示词接缝：去口癖词表、收窄静默禁问、无游戏时干净的工具清单、解开冷场死锁与话头参数透传。"""
 
 from __future__ import annotations
 
@@ -334,7 +334,7 @@ def _play_agent_with_fake_clock(
     rundown_repo: Any = None,
     rundown_id: str = "rd_play",
 ) -> tuple[Any, FakeLLMManager, EventBus]:
-    """装配挂有游戏工具面（处于 play 档）并注入假时钟的真实 StreamerAgent。"""
+    """装配挂有游戏工具清单（处于 play 档）并注入假时钟的真实 StreamerAgent。"""
     bus = EventBus(enable_stats=False)
     mgr = AgentManager()
     mgr.register(_StreamerStubAgent())

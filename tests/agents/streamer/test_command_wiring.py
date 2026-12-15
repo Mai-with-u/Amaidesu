@@ -1,4 +1,4 @@
-"""观众命令在 StreamerAgent 上的接线：命令被消费不进决策缓冲，配置即白名单，命令解析不进工具面"""
+"""观众命令在 StreamerAgent 上的接线：命令被消费不进决策缓冲，配置即白名单，命令解析不进工具清单"""
 
 from __future__ import annotations
 
@@ -81,7 +81,7 @@ def test_command_parsing_is_not_an_llm_tool() -> None:
     registry = ToolRegistry()
     agent, _ = _agent(registry=registry)
     agent._register_tools()
-    # 工具全集 = reply + note + rundown_control（主播 Agent 随启用的固定内部工具面）
+    # 工具全集 = reply + note + rundown_control（主播 Agent 随启用的固定内部工具清单）
     names = [spec.name for spec in registry.list_tools()]
     assert sorted(names) == ["control", "note", "reply"] and not any("command" in name for name in names)
 

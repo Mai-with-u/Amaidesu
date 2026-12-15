@@ -151,7 +151,7 @@ class ReferenceAssembler:
         try:
             return list(self._tool_registry.guides(for_agent="streamer"))
         except Exception as exc:
-            self.logger.warning(f"读取工具面使用说明失败（本轮按没有游戏处理）: {exc}", exc=True)
+            self.logger.warning(f"读取工具清单使用说明失败（本轮按没有游戏处理）: {exc}", exc=True)
             return []
 
     def _active_game_lead_agent(self) -> Optional[str]:
@@ -183,13 +183,13 @@ class ReferenceAssembler:
         return cause.wrapup_phase
 
     def _has_delegable_game(self) -> bool:
-        """是否存在能接收委派的游戏工具面（游戏自主主控态下返回 False，不走委派路径）。"""
+        """是否存在能接收委派的游戏工具清单（游戏自主主控态下返回 False，不走委派路径）。"""
         if self._active_game_lead_agent() is not None:
             return False
         return any(provider == FRAMEWORK_PROVIDER for provider, _text in self._visible_guides())
 
     def _has_any_game(self) -> bool:
-        """是否启用了任何游戏工具面（形象、话题卡等舞台工具不算游戏）。"""
+        """是否启用了任何游戏工具清单（形象、话题卡等舞台工具不算游戏）。"""
         return any(provider not in self._NON_GAME_GUIDE_PROVIDERS for provider, _text in self._visible_guides())
 
     def _resolve_speech_mode(self) -> str:
@@ -524,7 +524,7 @@ class ReferenceAssembler:
         # 话题信息由 unread_summary（LLM 摘要）承载。
         # 未读摘要消费语义：本决策回合取走即清空，后台只在有新弹幕时才生成新摘要，
         # 同一段摘要在多轮请求里反复出现会诱导主播重复播报同一件事；
-        # 快照的热度/词频等统计面字段由 background 自行读取，决策面不再整快照
+        # 快照的热度/词频等统计字段由 background 自行读取，规划器侧不再整快照
         env_block = EnvironmentBlock(
             minute_bucket_ms=(current_ms // 60000) * 60000,
             duration_so_far_ms=duration_so_far_ms,

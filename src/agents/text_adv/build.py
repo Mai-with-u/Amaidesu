@@ -27,7 +27,7 @@ def build(config: TextAdvConfig, deps: AgentDeps) -> TextAdvGameAgent:
 
     感知与动作四后端在此选型装配：读屏走 ToolRegistry 的
     ``vision_look_at_screen``（registry 未装配时调用期按感知失败降级）；
-    ``tool_registry`` 同时透传给 Agent 供启动期自注册工具面。
+    ``tool_registry`` 同时透传给 Agent 供启动期自注册工具清单。
 
     Args:
         config: 已解析的 TextAdvConfig 实例

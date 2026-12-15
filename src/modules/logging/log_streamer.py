@@ -194,7 +194,7 @@ class LogStreamer:
 
     @property
     def persist_dir(self) -> Optional[Path]:
-        """落盘目录（未启用落盘时 None）——日志历史查询面据此降级。"""
+        """落盘目录（未启用落盘时 None）——日志历史查询接口据此降级。"""
         return self._persist_dir
 
     def set_ws_handler(self, ws_handler: "WebSocketHandler") -> None:

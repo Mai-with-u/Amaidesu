@@ -126,7 +126,7 @@ class SimulatorService:
         self._subscribed_streamer_speech: bool = False
         # 正式场开播即停：运行期间订阅 live.started（同样防重复订阅）
         self._subscribed_live_started: bool = False
-        # 生成循环的最后一次致命故障描述（FatalError 等，启动时清零；Dashboard 状态面展示）
+        # 生成循环的最后一次致命故障描述（FatalError 等，启动时清零；Dashboard 状态接口展示）
         self._last_error: Optional[str] = None
         # 主播最近一句话的情绪（streamer.speech 事件带来；未收到前为 None，提示词里写未知）
         self._streamer_emotion: Optional[str] = None

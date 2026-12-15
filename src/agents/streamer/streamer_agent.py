@@ -397,7 +397,7 @@ class StreamerAgent(
         # 游戏承诺线索只认"正在玩"（见 _playing_games），下播整理取"本场玩过"（见 _session_game_names）
         self._game_activity_ms: Dict[str, int] = {}
         self._session_games: set[str] = set()
-        # 分存档的游戏眼下所在的存档（每个决策回合回合开始前从工具面拉一次），与每个游戏上一次
+        # 分存档的游戏眼下所在的存档（每个决策回合回合开始前从工具侧拉一次），与每个游戏上一次
         # 认出的存档：记忆摘要、记忆线索、回忆按前者分存档；换存档按后者认（中间回过主菜单也认得出）
         self._current_saves: Dict[str, GameSave] = {}
         self._known_saves: Dict[str, GameSave] = {}
@@ -684,7 +684,7 @@ class StreamerAgent(
                 archive_repo=archive_repo,
                 llm_service=llm_manager,
                 prompt_manager=prompt_manager,
-                # 「她能做的事」是能力清单：启用的游戏 Agent 名，不含形象等非游戏工具面
+                # 「她能做的事」是能力清单：启用的游戏 Agent 名，不含形象等非游戏工具清单
                 game_names_provider=self._enabled_game_names,
                 # 旧场次现拼基底时数"时长够的场次"，与记忆摘要的"上一场"同一个下限
                 min_session_ms=self.typed_config.memory_brief_min_session_ms,

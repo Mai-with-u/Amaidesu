@@ -58,7 +58,7 @@ async def test_replyer_renders_config_persona_and_never_the_planner_only_behavio
     """system 稳定段承载全程不变的人设：bot_name/personality 原样注入，说话风格（style_constraints）
     渲染成人设块里的"说话风格：…"一段，不再进本轮输入模板；behavior_style 只进 Planner。
     audience_salutation 已随模板硬编码退役：Schema 不再承载，配置传入即加载期未知字段硬错。"""
-    # Schema 已无此字段：字段在即视为回退（配置契约面不应再出现该键）
+    # Schema 已无此字段：字段在即视为回退（配置契约不应再出现该键）
     assert "audience_salutation" not in StreamerPersonaConfig.model_fields
     agent, llm, prompt = streamer
     llm.generate = AsyncMock(return_value=Response(success=True, content="测试回复"))  # 纯文本契约：正文即台词

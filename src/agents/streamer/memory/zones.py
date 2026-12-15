@@ -300,7 +300,7 @@ def select_gameplay_highlight_items(ctx: BriefRenderContext) -> List[SnapshotLin
         if int(line.id) in shown_ids or is_from_session(line, ctx.archive_session_id):
             continue
         place = place_of(line.game, line.save_id, ctx.current_saves)
-        # 工具面报了该游戏的当前存档状态时，必须精确匹配当前存档；未分存档时允许按同游戏展示
+        # 工具侧报了该游戏的当前存档状态时，必须精确匹配当前存档；未分存档时允许按同游戏展示
         if line.game in ctx.current_saves:
             if place is not SavePlace.SAME:
                 continue

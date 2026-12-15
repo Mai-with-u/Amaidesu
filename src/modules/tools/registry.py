@@ -839,7 +839,7 @@ class ToolRegistry:
         复用 ``_tool_owner`` 反向索引：O(N) 单次扫描，未额外维护反向表——
         注册表量级（数百）下单次扫描成本可忽略，避免给热路径加状态。
         用于 ``ToolOperations.reconnect_provider`` 在重连成功后遍历归属工具
-        做探活 + 熔断复位（同包内部协议，非公开查询面）。
+        做探活 + 熔断复位（同包内部协议，非公开查询接口）。
         """
         return [name for name, owner in self._tool_owner.items() if owner is provider]
 

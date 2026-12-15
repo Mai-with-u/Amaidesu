@@ -68,22 +68,22 @@ class CoreEvents:
     GAME_REPORT = "game.report"
 
     # 进程内游戏状态高频快照（首个发布者：game_2048 每步落子）。
-    # 刻意用三层名：``game.*`` 是单层通配（存储台账借它落 game_events 低频表），
+    # 刻意用三层名：``game.*`` 是单层通配（存储记录器借它落 game_events 低频表），
     # 三层名天然不被它接住——高频快照是呈现流（widget 桥 → 透明页），不进存储；
     # 同款先例见上方 game.body.* 族。
     GAME_STATE_CHANGED = "game.state.changed"
 
     # 游戏里一个记住的地点的动静：记住、忘掉（世界记忆改了），速览时走近、离开（角色眼下在哪）。
-    # 只给下播整理认"这句话是在哪个地点说的"：存储台账显式订阅后落 game_events；主播不订阅——
+    # 只给下播整理认"这句话是在哪个地点说的"：存储记录器显式订阅后落 game_events；主播不订阅——
     # 不进对话时间线、不促发决策，免得她念叨"我记住了某某地方"。三层名避开 game.* 单层通配。
     GAME_PLACE_NOTED = "game.place.noted"
 
     # 别的玩家和 AI 玩家的一次互动（打招呼、送东西、切磋），按游戏给的 UUID 认人。只给记忆落库：
-    # 存储台账显式订阅后记进玩家表与互动表；主播不订阅——同一个动作她已从肢体动作那条叙事知道了，
+    # 存储记录器显式订阅后记进玩家表与互动表；主播不订阅——同一个动作她已从肢体动作那条叙事知道了，
     # 不进对话时间线、不促发决策。三层名避开 game.* 单层通配，也不放在主播订阅的 game.chat.# 下。
     GAME_PLAYER_INTERACTED = "game.player.interacted"
 
-    # AI 玩家自己在游戏公屏打出去的一句话（交出去了的才算）。存储台账记进游戏公屏，用来认"她在回应
+    # AI 玩家自己在游戏公屏打出去的一句话（交出去了的才算）。存储记录器记进游戏公屏，用来认"她在回应
     # 哪位玩家"、找她在游戏公屏答应玩家的事；主播记成"我在某游戏公屏说"进对话时间线（游戏那一面会自己找
     # 玩家搭话，她得知道自己刚问过什么），不促发决策。不放在主播订阅的 game.chat.# 下，免得被当成别人的聊天。
     GAME_SELF_CHATTED = "game.self.chatted"
@@ -170,7 +170,7 @@ class CoreEvents:
 
     # ========== v2 语义域事件（streamer 主播发言业务事实） ==========
     # 主播 Agent 已生成一条发言的业务事实：与 TTS 启用与否正交，下游消费者
-    # （Simulator 节奏唤醒、存储记录落库、字幕器、未来回放）拿到
+    # （Simulator 节奏唤醒、存储记录器落库、字幕器、未来回放）拿到
     # 同一份业务信号，不依赖声卡/TTS 引擎是否存在。
     # utterance_id 与 tts.utterance.* 共用同一关联键（编排层生成，全链路串联）。
     STREAMER_SPEECH = "streamer.speech"
@@ -216,7 +216,7 @@ class CoreEvents:
     # 上游是 MaiCraft 的任务事件流，由 maicraft_attention 采集器分类：
     # 只把"值得向观众叙述的遭遇"转成下面 14 个事件，遥测（血量/坐标/游标）不入事件。
     # kind 是判别字段（与事件名末段一致），未知上游类型归 game.body.unknown 并留
-    # source_event_type——所以事件面不随上游漂移。
+    # source_event_type——所以事件类型集合不随上游漂移。
     # 用三层名而非 "game.*"：单层通配是游戏 Agent 的低频里程碑通道（落 game_events、
     # 进主播叙事缓冲），身体事件是流，不与之混层。
     GAME_BODY_ATTACKED = "game.body.attacked"
@@ -244,7 +244,7 @@ class CoreEvents:
     GAME_BODY_OTHERS_THINGS_TOUCHED = "game.body.others_things_touched"
     # 角色在眼前视野里亲眼撞见罕见目标（Boss 级强敌或露出的天然稀有矿脉）
     GAME_BODY_RARE_SIGHTED = "game.body.rare_sighted"
-    # 角色朝目标玩家或地面扔出物品（物品交付事实：存储台账落 game_events 供回执与下播核对，不混入低频里程碑通配）
+    # 角色朝目标玩家或地面扔出物品（物品交付事实：存储记录器落 game_events 供回执与下播核对，不混入低频里程碑通配）
     GAME_BODY_ITEMS_TOSSED = "game.body.items_tossed"
 
     # ========== v2 语义域事件（game.body.* 通配订阅模式） ==========

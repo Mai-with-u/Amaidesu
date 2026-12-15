@@ -140,7 +140,7 @@ def test_malformed_lines_are_skipped(tmp_path: Path) -> None:
 
 
 class _StubLogStreamer:
-    """最小 LogStreamer 替身：仅暴露查询面读取的 persist_dir。"""
+    """最小 LogStreamer 替身：仅暴露查询接口读取的 persist_dir。"""
 
     def __init__(self, persist_dir: Optional[Path]) -> None:
         self._persist_dir = persist_dir

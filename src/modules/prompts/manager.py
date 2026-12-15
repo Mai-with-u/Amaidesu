@@ -285,7 +285,7 @@ class PromptManager:
         """核对每个模板的 frontmatter variables 声明与正文占位符
 
         声明与使用不一致即启动期硬错（fail-fast）：漂移会让维护者对模板
-        变量面产生误判，且在 load_all 时就拦截，不留到运行期。
+        变量清单产生误判，且在 load_all 时就拦截，不留到运行期。
         """
         for name, template in sorted(self._templates.items()):
             declared = set(template.metadata.variables)

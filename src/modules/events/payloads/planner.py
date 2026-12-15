@@ -54,7 +54,7 @@ class PlannerDecisionPayload(BasePayload):
         forced: 是否强制回应轮（SC/礼物/上舰）
         batch: 本轮弹幕批次摘要（主动发言轮为空列表）
         should_reply: 决策结论：是否发言
-        target: 决策面向的对象（用户名 / "all"）
+        target: 回应对象（用户名 / "all"）
         topic_summary: 话题摘要
         topic_tag: 话题短名（3–8 字；已聊话题清单按它聚合，空=模型未填）
         reply_guidance: 给 Replyer 的方向性指引
@@ -83,7 +83,7 @@ class PlannerDecisionPayload(BasePayload):
     forced: bool = Field(default=False, description="是否强制回应轮")
     batch: List[PlannerBatchItem] = Field(default_factory=list, description="本轮弹幕批次摘要")
     should_reply: bool = Field(default=False, description="决策结论：是否发言")
-    target: Optional[str] = Field(default=None, description="决策面向的对象")
+    target: Optional[str] = Field(default=None, description="回应对象")
     topic_summary: str = Field(default="", description="话题摘要")
     topic_tag: str = Field(default="", description="话题短名（已聊话题清单的聚合键；空=模型未填）")
     reply_guidance: str = Field(default="", description="给 Replyer 的方向性指引")
@@ -165,7 +165,7 @@ class PlannerVerdictPayload(BasePayload):
         live_session_id: 场次主键（发布方不填，由场次盖章拦截器注入；0=未归属）
         topic_summary: 话题摘要（Planner 的 reply 调用参数）
         reply_guidance: 给 Replyer 的方向性指引
-        target: 决策面向的对象
+        target: 回应对象
         timestamp_ms: 事件发布时间戳（Unix 毫秒）
     """
 
@@ -176,7 +176,7 @@ class PlannerVerdictPayload(BasePayload):
     )
     topic_summary: str = Field(default="", description="话题摘要")
     reply_guidance: str = Field(default="", description="给 Replyer 的方向性指引")
-    target: Optional[str] = Field(default=None, description="决策面向的对象")
+    target: Optional[str] = Field(default=None, description="回应对象")
     timestamp_ms: int = Field(
         default_factory=lambda: now_ms(),
         description="事件发布时间戳（Unix 毫秒）",

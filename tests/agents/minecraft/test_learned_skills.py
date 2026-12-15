@@ -295,7 +295,7 @@ async def test_minecraft_agent_auto_derives_learned_skill_repo_from_work_docs_re
             work_docs_repo=db.game_work_docs,
         )
         try:
-            # 经工具面读一次自己。这里直接调工具注册表，不经过 Agent 自己的工具执行入口，
+            # 经工具侧读一次自己。这里直接调工具注册表，不经过 Agent 自己的工具执行入口，
             # 所以不会让 Agent 认出存档
             res = await registry2.invoke(
                 ToolInvocation(

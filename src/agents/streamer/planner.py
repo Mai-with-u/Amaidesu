@@ -167,7 +167,7 @@ class PlannerEnv:
     archive_lookup: Optional[Callable[[int], Any]] = None
     # 线索推送：按本批弹幕与当前开着的游戏算这一批想起来的事（异步）
     memory_cues_provider: Optional[Callable[[List[Any], Sequence[str], Sequence[Tuple[str, str]]], Any]] = None
-    # 已启用的游戏工具面（提示行只在这些游戏里取承诺线索；不表示主播正在玩哪一个）
+    # 已启用的游戏工具清单（提示行只在这些游戏里取承诺线索；不表示主播正在玩哪一个）
     open_games_provider: Optional[Callable[[], Sequence[str]]] = None
     action_recorder: Optional[Callable[[str, str], None]] = None
     delegation_status_provider: Optional[Callable[[str], Optional[Dict[str, Any]]]] = None

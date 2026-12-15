@@ -1,4 +1,4 @@
-"""主播 Agent 工具面簇：对外声明工具清单（审计口径）与启动期把 reply / 流程单 / 回忆 /
+"""主播 Agent 工具簇：对外声明工具清单（审计口径）与启动期把 reply / 流程单 / 回忆 /
 社交事实 / 更正 / 话题卡等 Provider 注册进 ToolRegistry。
 """
 
@@ -25,7 +25,7 @@ from .tools.working_note import WorkingNoteToolProvider, build_working_note_tool
 
 
 class StreamerToolRegistrationMixin:
-    """工具面：对外声明与注册。"""
+    """工具清单：对外声明与注册。"""
 
     def list_tools(self) -> Iterable[ToolSpec]:
         """声明本 Agent 暴露的工具（审计核对口径，AgentManager.audit_tools）。
@@ -68,7 +68,7 @@ class StreamerToolRegistrationMixin:
           进 ToolRegistry，与其他工具同一路径被 Planner 调用；主控切换回调处
           经 ``refresh_provider_tools`` 刷新名单。
         - ``memory_recall``：回忆工具（provider="memory"，名单 ``["streamer"]``），
-          台词/承诺/档案三个仓储都注入时才注册；没注册时工具面里没有它，
+          台词/承诺/档案三个仓储都注入时才注册；没注册时工具清单里没有它，
           提示词里关于回忆工具的条款照常渲染。
         - ``streamer_social_fact``：登记游戏社交事实（provider="streamer"，名单 ``["streamer"]``），
           社交事实仓储注入时才注册；没注册时 Planner 的工具列表里没有它。

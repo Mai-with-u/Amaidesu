@@ -1,7 +1,7 @@
 """框架级 Agent 控制面（AgentControl）：pause / resume / 停机 / 递话 / 运营直派 / 急停等直接调用接口。
 
-不进 ToolRegistry、不暴露给 LLM 工具面，由 Dashboard 控制面（REST）直调；
-委派与递话经 delegation_core 的 DelegationCore 单例受理，与工具面共享同一委派记录。
+不进 ToolRegistry、不暴露给 LLM 工具清单，由 Dashboard 控制面（REST）直调；
+委派与递话经 delegation_core 的 DelegationCore 单例受理，与工具清单共享同一委派记录。
 """
 
 from __future__ import annotations

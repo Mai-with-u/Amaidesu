@@ -1150,7 +1150,7 @@ async def test_cancel_inflight_stops_shielded_settlement_tasks(
 async def test_archive_call_input_carries_open_commitment_ledger(
     store: SQLiteDatabase, prompt_manager: PromptManager
 ) -> None:
-    """档案那笔调用的输入要带现行承诺台账（open 承诺的原文与当初原话）。
+    """档案那笔调用的输入要带现行承诺表（open 承诺的原文与当初原话）。
 
     场 67 实证：档案整理模型看不到台账，写了"当初答应的事兑现了"而台账里
     该承诺仍 open，自相矛盾落进结算报告。
@@ -1165,7 +1165,7 @@ async def test_archive_call_input_carries_open_commitment_ledger(
 
     assert await settler.settle_session(session_id) is True
     archive_prompt = llm.calls[0]["input"]
-    assert "【现行承诺台账】" in archive_prompt
+    assert "【现行承诺表】" in archive_prompt
     assert f"#{old} 「画生日贺图」" in archive_prompt
     assert "下播给你画张生日贺图" in archive_prompt
 

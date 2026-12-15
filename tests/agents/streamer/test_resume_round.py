@@ -33,7 +33,7 @@ from src.modules.tools import ToolRegistry
 from tests.agents.streamer.helpers import FakeRoundExecutor, make_streamer_agent, stub_prompt
 from tests.config.helpers import wait_until
 
-# 登记（驱动/只读穿透，合并时进底账）：无。本文件全部经公开事件面与返回值驱动与观测。
+# 登记（驱动/只读穿透，合并时进底账）：无。本文件全部经公开事件与返回值驱动与观测。
 
 RESUME_LINE = "信号回来了，我们接着聊！"
 

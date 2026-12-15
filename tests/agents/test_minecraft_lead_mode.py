@@ -7,7 +7,7 @@
 - 直接主导游戏公屏（普通玩家闲聊立即唤醒并用 chat 回应）；
 - 非强杀观众建议 receive_suggestion（不取消在跑目标、来源原话去重）；
 - 只读台词回执 receive_spoken_echo（严格零唤醒、有界去重截断、下步拼接）；
-- 工具面与提示词切换（framework_commentary 可见、minecraft_report 隐藏、主播侧 minecraft_chat_send 业务拒绝与 guide_for 切换）；
+- 工具清单与提示词切换（framework_commentary 可见、minecraft_report 隐藏、主播侧 minecraft_chat_send 业务拒绝与 guide_for 切换）；
 - 运行态保护（MCP 断连与 LLM 连续失败/致命故障平滑降级回主播主控，重连恢复不乱自启）。
 """
 
@@ -440,12 +440,12 @@ async def test_enter_lead_probes_world_presence_before_first_takeover(fake_clock
 
 
 # ======================================================================
-# 3. 交权进入、工具面与提示词切换、解说调用、收权退出与 live.ended 复位
+# 3. 交权进入、工具清单与提示词切换、解说调用、收权退出与 live.ended 复位
 # ======================================================================
 
 
 async def test_enter_lead_commentary_and_yield_lead_full_lifecycle(fake_clock: Any) -> None:
-    """完整主控生命周期：交接简报 + 开局资料 + 动态工具面 + 解说提交 + 收权取消目标与摘要。"""
+    """完整主控生命周期：交接简报 + 开局资料 + 动态工具清单 + 解说提交 + 收权取消目标与摘要。"""
     server = FakeMaicraft()
     server.enter_world("save-survival", "生存周目")
     commentaries: List[CommentaryRequest] = []
@@ -568,7 +568,7 @@ async def test_enter_lead_commentary_and_yield_lead_full_lifecycle(fake_clock: A
         assert "framework_commentary" in report_res.structured_content["error"]
         assert report_events == []
 
-        # 收权退出：取消在跑目标、返回客观收尾摘要、清空临时状态、恢复工具面
+        # 收权退出：取消在跑目标、返回客观收尾摘要、清空临时状态、恢复工具清单
         summary = await coord.reclaim_streamer_lead(reason="segment_ended")
         await env["bus"].wait_until_drained()
         assert agent.in_lead_mode is False

@@ -5,7 +5,7 @@
 - 换活必须结单（when_busy="replace" + current 三选一：done -> closed_by_initiator / shelve -> 回待办最前 / drop -> cancelled）；
 - 新件被拒收时原在做件连同收手进度一并送回执行者回滚；
 - 按短编号（"在做" / "待办N"）结单与提拔待办，不暴露内部任务号给模型；
-- 组合根单例 DelegationCore 供 LLM 工具面与运营 REST 控制面共享同一份队列与看板；
+- 组合根单例 DelegationCore 供 LLM 工具清单与运营 REST 控制面共享同一份队列与看板；
 - 看门狗盯实际活动（有在跑 provider 子目标不误叫，工具/目标活动刷新计时，无活动超时带"在做"提醒定夺）。
 """
 

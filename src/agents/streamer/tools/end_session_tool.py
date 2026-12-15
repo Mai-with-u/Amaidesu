@@ -9,7 +9,7 @@
   准备下播中或场次已结束时执行体返回结构化拒绝，Agent 读到原因后自纠。
 
 注册形态：provider="streamer"、声明名 end_session → 全名 ``streamer_end_session``。
-可见名单 ``["streamer"]``；不在准备下播中时 ``list_tools`` 返回空——工具面
+可见名单 ``["streamer"]``；不在准备下播中时 ``list_tools`` 返回空——工具清单
 随状态进出，模型在常规回合看不到它。
 """
 
@@ -88,7 +88,7 @@ class EndSessionToolProvider(BaseToolProvider):
             return False
 
     def list_tools(self) -> Iterable[ToolSpec]:
-        """列出工具规格：只在准备下播中对主播可见，其余时候工具面里没有它。"""
+        """列出工具规格：只在准备下播中对主播可见，其余时候工具清单里没有它。"""
         if not self._wrapup_active():
             return []
         visible: List[str] = ["streamer"]

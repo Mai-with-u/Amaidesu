@@ -66,7 +66,7 @@ async def test_generate_returns_speech_with_request_id_and_binds_the_replyer_pro
     assert result["speech"] == "好耶！" and result["llm_request_id"] == "req_1"
     kwargs = llm.generate.await_args.kwargs
     assert kwargs["profile"] == "replyer"  # 代码显式常量，与 Planner 的 planner 分离
-    assert kwargs["system"] == "PROMPT" and "tools" not in kwargs  # 稳定段走 system，回复器不发工具面
+    assert kwargs["system"] == "PROMPT" and "tools" not in kwargs  # 稳定段走 system，回复器不发工具清单
     assert kwargs["on_delta"] is on_delta  # 流式回调透传
 
 

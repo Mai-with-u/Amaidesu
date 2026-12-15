@@ -53,7 +53,7 @@ class TextAdvGameAgent(BaseAgent):
     - auto 标志由本 Agent 持有；观察循环是 Agent 自身生命周期的一部分，
       工具侧只经 ``set_auto`` 翻标志，绝不持有循环
     - 感知依赖构造注入并收拢进 ``ScreenSession``（读屏/帧采集/窗口后端）；
-      本 Agent 与工具面共享同一会话实例，采集语义只有一份
+      本 Agent 与工具侧共享同一会话实例，采集语义只有一份
     - 事件上报走基类 ``emit_event``（event_bus 为 None 时静默跳过）
     """
 
@@ -86,14 +86,14 @@ class TextAdvGameAgent(BaseAgent):
             vision_reader: 读屏后端（读一屏返回结构化结果）
             window_backend: 窗口后端（查找/夺焦/前台/几何）
             capture: 帧采集后端（稳定判定与帧级去重的数据源）
-            input_backend: 键鼠注入后端（工具面动作出口的触达通道）
-            tool_registry: 可选 ToolRegistry（启动期注册工具面；
-                未注入时工具面不注册，调用期按注册缺失降级）
+            input_backend: 键鼠注入后端（工具侧动作出口的触达通道）
+            tool_registry: 可选 ToolRegistry（启动期注册工具清单；
+                未注入时工具清单不注册，调用期按注册缺失降级）
             event_bus: 可选 EventBus（game.* 事件发射）
         """
         super().__init__(event_bus=event_bus)
         self.typed_config = config
-        # 采集语义单点：观察循环与工具面共享同一会话（各自定处置）
+        # 采集语义单点：观察循环与工具侧共享同一会话（各自定处置）
         self._session = ScreenSession(
             config, window_backend=window_backend, capture=capture, vision_reader=vision_reader
         )
@@ -121,7 +121,7 @@ class TextAdvGameAgent(BaseAgent):
 
     @property
     def session(self) -> ScreenSession:
-        """观察会话（工具面经它做采集；与观察循环共享同一实例）。"""
+        """观察会话（工具侧经它做采集；与观察循环共享同一实例）。"""
         return self._session
 
     async def set_auto(self, on: bool) -> None:
@@ -298,11 +298,11 @@ class TextAdvGameAgent(BaseAgent):
         await emit_game_error(self.emit_event, self.name, message)
 
     # ==================================================================
-    # 协议六项：工具提供（工具面由同包 tools 重写任务接入）
+    # 协议六项：工具提供（工具清单由同包 tools 重写任务接入）
     # ==================================================================
 
     def list_tools(self) -> List[ToolSpec]:
-        """声明工具面（provider="text_adv" 的四工具）。"""
+        """声明工具清单（provider="text_adv" 的四工具）。"""
         return list(self._tool_provider.list_tools())
 
     # ==================================================================
@@ -310,15 +310,15 @@ class TextAdvGameAgent(BaseAgent):
     # ==================================================================
 
     async def _on_start(self) -> None:
-        """启动钩子：注册工具面并置位运行标记；观察循环由 set_auto 命令拉起（空闲零消耗）。"""
+        """启动钩子：注册工具清单并置位运行标记；观察循环由 set_auto 命令拉起（空闲零消耗）。"""
         count = self.register_tool_provider(
             self._tool_provider,
             registry=self._tool_registry,
         )
-        self._logger.info(f"TextAdvGameAgent 已启动（工具面注册 {count} 个；等待 set_auto 命令）")
+        self._logger.info(f"TextAdvGameAgent 已启动（工具清单注册 {count} 个；等待 set_auto 命令）")
 
     async def _on_stop(self) -> None:
-        """停止钩子：取消观察循环（若有）并摘除本 Agent 注册的工具面。"""
+        """停止钩子：取消观察循环（若有）并摘除本 Agent 注册的工具清单。"""
         await self.set_auto(False)
         removed = self.unregister_tool_providers()
         if removed:
@@ -329,7 +329,7 @@ class TextAdvGameAgent(BaseAgent):
     # ==================================================================
 
     def record_screen(self, text: str, options: Optional[List[Option]] = None) -> None:
-        """记录一次识别结果到游戏状态（观察循环与工具面共用的唯一入口）。"""
+        """记录一次识别结果到游戏状态（观察循环与工具侧共用的唯一入口）。"""
         self._game_state.record_screen(text, options)
 
     def get_state_snapshot(self) -> Dict[str, Any]:
@@ -360,7 +360,7 @@ def build_text_adv_agent(
         window_backend: 窗口后端（如 PyGetWindowBackend）
         capture: 帧采集后端（与屏幕线 ScreenCapture 协议同形）
         input_backend: 键鼠注入后端（如 Win32InputBackend）
-        tool_registry: 可选 ToolRegistry（启动期注册工具面）
+        tool_registry: 可选 ToolRegistry（启动期注册工具清单）
         event_bus: 可选 EventBus（game.* 事件发射）
 
     Returns:

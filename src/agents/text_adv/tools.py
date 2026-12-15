@@ -1,4 +1,4 @@
-"""文字冒险 Agent 工具面（text_adv_advance / choose / set_auto / get_state）
+"""文字冒险 Agent 工具清单（text_adv_advance / choose / set_auto / get_state）
 
 主播与游戏之间的全部接口，名单全部 ``["streamer"]``（各 spec 的
 ``visible_to`` 字段声明）。
@@ -55,7 +55,7 @@ logger = get_logger("TextAdvTools")
 # 提供者标识统一来源（ToolSpec.provider / 追溯用），避免字面量重复
 PROVIDER_NAME = "text_adv"
 
-# 工具面使用说明（给主播的玩法）：文字冒险是遥控型游戏——推进与选择都由主播直接
+# 工具清单使用说明（给主播的玩法）：文字冒险是遥控型游戏——推进与选择都由主播直接
 # 用工具做，观察循环只负责把新剧情与待选项上报；没有委派，也没有任务号。
 STREAMER_GUIDE = (
     "文字冒险（视觉小说）是遥控型游戏：剧情由主播自己推进、选项由她自己点——"
@@ -191,7 +191,7 @@ def build_get_state_spec() -> ToolSpec:
 
 
 class TextAdvToolHost(Protocol):
-    """工具面对 Agent 的依赖切片（领域面）：观察会话 + 运行配置 + auto 命令 + 状态出口。
+    """工具清单对 Agent 的依赖切片（领域面）：观察会话 + 运行配置 + auto 命令 + 状态出口。
 
     工具层只依赖本协议声明的成员（采集经会话、动作出口经键鼠后端、
     观察循环启停只经 ``set_auto``、快照与识别记录经两个出口方法），不

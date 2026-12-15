@@ -164,7 +164,7 @@ async def upsert_rundown(definition: RundownDefinition, server: ServerDep) -> Ru
     """新建或保存一份流程单（repo 落盘；运行中的同 id 单即时写穿）。
 
     - body 不带 id（空串/None）→ 新建：服务端生成 ``rundown_{uuid4().hex[:8]}``，
-      主键撞号时重新生成重试（至多 3 次）再落库——ID 是机器标识，不进用户契约面。
+      主键撞号时重新生成重试（至多 3 次）再落库——ID 是机器标识，不进用户契约。
     - body 带 id → 视为"保存这份单"（id 不可变）：该 id 必须已存在，
       根治"改 ID 静默覆盖另一份单"的数据丢失路径。
     """

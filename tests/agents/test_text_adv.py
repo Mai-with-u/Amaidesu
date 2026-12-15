@@ -248,7 +248,7 @@ async def test_look_at_screen_capture_failure_degrades_without_game_error() -> N
     assert "capture_failed" in str(result.structured_content.get("error") or "")
 
 
-# 工具面：text_adv_advance / choose / set_auto / get_state
+# 工具清单：text_adv_advance / choose / set_auto / get_state
 
 
 def make_tools(*, reader=None, window=None, capture=None, config=None, geom: MonitorGeometry | None = None):
@@ -373,7 +373,7 @@ async def test_advance_presses_records_the_screen_and_fails_softly() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 工具面使用说明：告诉主播这是遥控型游戏
+# 工具清单使用说明：告诉主播这是遥控型游戏
 # ---------------------------------------------------------------------------
 
 

@@ -47,7 +47,7 @@ class StreamerTalkModeMixin:
         return self._current_speaking_mode()
 
     def _has_enabled_game(self) -> bool:
-        """本场是否挂有游戏（启用了游戏工具面，或本场已出现过游戏动静/在途委派）。"""
+        """本场是否挂有游戏（启用了游戏工具清单，或本场已出现过游戏动静/在途委派）。"""
         return bool(self._enabled_game_names() or self._session_games or self._playing_games())
 
     def _is_game_waiting(self) -> bool:

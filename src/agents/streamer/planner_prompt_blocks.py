@@ -1,7 +1,7 @@
 """提示词区块：Planner 系统提示词与各区块（玩法段、老梗栏、边界栏、记忆摘要）的渲染。
 
 从 planner.py 拆出的提示词区块簇（PromptBlocks）：系统提示词整体渲染 +
-注册就绪检查（工具注册了才在文案里点名它）。工具面清单与主控状态查询经
+注册就绪检查（工具注册了才在文案里点名它）。工具清单与主控状态查询经
 构造器注入（来源是 ReferenceAssembler 的同名方法），方法逻辑与拆分前逐字一致。
 """
 
@@ -35,7 +35,7 @@ class PromptBlocks:
     TEMPLATE_NAME: str = "amaidesu_planner_react"
     #: 委派型游戏守则模板名：有能接收委派的 Agent 时追加进【当前游戏的玩法】
     DELEGATE_RULES_TEMPLATE: str = "amaidesu_planner_delegate_rules"
-    #: 没有任何游戏工具面时的玩法段基础句：明说舞台杂谈语境，模型不对不存在的游戏工具硬凑动作
+    #: 没有任何游戏工具清单时的玩法段基础句：明说舞台杂谈语境，模型不对不存在的游戏工具硬凑动作
     NO_GAME_RULES: str = (
         "当前没有启用任何游戏（舞台杂谈模式）：她在镜头前用虚拟形象和观众面对面聊天，没有游戏工具可用，"
         "不要安排她在游戏里动手，下文涉及游戏内行动、现场速览、背包与建筑的规则本场不适用；"
@@ -60,7 +60,7 @@ class PromptBlocks:
         active_game_lead_agent: Callable[[], Optional[str]],
         non_game_guide_providers: Tuple[str, ...],
     ) -> None:
-        """装配渲染所需的显式依赖；工具面清单与主控状态查询由 Planner 接线到参考装配模块。"""
+        """装配渲染所需的显式依赖；工具清单与主控状态查询由 Planner 接线到参考装配模块。"""
         self._prompt_service = prompt_service
         self._tool_registry = tool_registry
         self._behavior_style = behavior_style or ""
@@ -158,10 +158,10 @@ class PromptBlocks:
             return ""
 
     def _render_game_rules(self) -> str:
-        """拼装【当前游戏的玩法】：各工具面的使用说明 + 委派型游戏的守则。
+        """拼装【当前游戏的玩法】：各工具清单的使用说明 + 委派型游戏的守则。
 
-        说明来自注册表里对主播可见的各工具面（每个游戏 Agent 自己说这款游戏是
-        委派型还是遥控型、该调哪些工具）；框架的委派工具面只在有能接收委派的
+        说明来自注册表里对主播可见的各工具清单（每个游戏 Agent 自己说这款游戏是
+        委派型还是遥控型、该调哪些工具）；框架的委派工具清单只在有能接收委派的
         Agent 时才给说明，这时再追加委派型游戏的完整守则（开始做事、补充要求、
         完成口径）。没有任何游戏说明时明说舞台杂谈模式，仍保留形象等非游戏说明。
         """

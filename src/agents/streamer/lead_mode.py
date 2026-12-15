@@ -228,7 +228,7 @@ class StreamerLeadModeMixin:
         """主控切换后刷新 rundown_control 的可见名单（环节推进归当场主控）。
 
         Provider 的 ``visible_to`` 在 ``list_tools`` 时按当前主控态现算，注册表
-        侧的快照经 ``refresh_provider_tools`` 重算登记；未注册工具面（预启动
+        侧的快照经 ``refresh_provider_tools`` 重算登记；未注册工具清单（预启动
         窗口/未注入注册表）或刷新失败不阻断主控切换主链。
         """
         if self._tool_registry is None or self._rundown_tool_provider is None:

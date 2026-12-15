@@ -109,8 +109,8 @@ class StreamerMemoryMixin:
     def _enabled_game_names(self) -> List[str]:
         """启用了的游戏 Agent 名（能力清单：这一场她玩得了哪些游戏）。
 
-        取"注册表里有使用说明的工具面"与"Agent 登记表里的游戏 Agent"的交集：
-        形象这类带说明但不是 Agent 的工具面不在交集里。与 ``_playing_games`` 的分工——
+        取"注册表里有使用说明的工具清单"与"Agent 登记表里的游戏 Agent"的交集：
+        形象这类带说明但不是 Agent 的工具清单不在交集里。与 ``_playing_games`` 的分工——
         这一份是能力（没玩过的游戏也能承诺下次玩），那一份是当下是否正在玩。
         """
         if self._tool_registry is None:
@@ -131,8 +131,8 @@ class StreamerMemoryMixin:
 
         判据按优先级：任务记录表里有 executor 是它、状态未终了的任务 → 算正在玩；
         否则才看游戏事件（game.* / body / chat）的最近时刻是否落在 ``_GAME_ACTIVE_WINDOW_MS`` 内。
-        两条都不满足 → 不算在玩。只看事件与任务，不看工具面是否可见，所以形象等
-        非游戏工具面不会混进游戏承诺线索。
+        两条都不满足 → 不算在玩。只看事件与任务，不看工具清单是否可见，所以形象等
+        非游戏工具清单不会混进游戏承诺线索。
         """
         playing: set[str] = set()
         if self._task_ledger is not None:
@@ -339,7 +339,7 @@ class StreamerMemoryMixin:
             self._memory_indexer.request_run()
 
     def _sync_current_saves(self) -> None:
-        """从游戏工具面拉一次各游戏眼下所在的存档（只读，不触发游戏里的任何动作）。
+        """从游戏工具侧拉一次各游戏眼下所在的存档（只读，不触发游戏里的任何动作）。
 
         某个游戏从一个认出的存档换到了另一个（中间回过主菜单也算）：手头在这个游戏里的事是在
         旧世界里交代的，清掉这个游戏的委派与补充要求。换存档这件事本身由游戏自己发的里程碑进

@@ -145,7 +145,7 @@ class GoalTrackMixin:
             )
         elif run.state == PAUSED and not self._goal_ledger.pause_notice_sent(run.goal_id):
             # 急事用一次就清掉，不拿去解释之后别的暂停；是否新鲜由通知函数按当下时刻判定。
-            # 发没发过通知按通知簿判，不按记录状态——批内的目标查询会先把 paused 记上
+            # 发没发过通知按通知列表判，不按记录状态——批内的目标查询会先把 paused 记上
             # （看门狗叫醒的批读一眼目标），随后才到的暂停事件不能因此被吞。
             self._goal_ledger.mark_pause_notified(run.goal_id)
             urgent, self._urgent_before_pause = self._urgent_before_pause, None

@@ -8,7 +8,7 @@
 - :func:`build_game_2048_agent` — 便捷构造函数（依赖显式传参）
 - :class:`Game2048Config` — Agent 配置 Schema（Pydantic；包内单一权威）
 - :class:`Board2048` — 2048 规则引擎（纯逻辑，随机源构造注入）
-- :class:`Game2048ToolProvider` — 工具面 Provider（press/get_state）
+- :class:`Game2048ToolProvider` — 工具清单 Provider（press/get_state）
 """
 
 from src.agents.game_2048.agent import Game2048Agent, build_game_2048_agent
@@ -30,6 +30,6 @@ __all__ = [
     # 规则引擎
     "Board2048",
     "MoveDirection",
-    # 工具面
+    # 工具清单
     "Game2048ToolProvider",
 ]

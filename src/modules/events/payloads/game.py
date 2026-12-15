@@ -12,7 +12,7 @@
 - ``report_kind`` 仅 report 事件使用：delivery=交付总结 / escalation=升级决策 /
   undelivered=游戏侧自己停了、没交付结果（系统代发，不算做完）
 - GameBoardStatePayload 每步落子即发，事件名 ``game.state.changed``（三层名
-  避开存储台账的 ``game.*`` 单层通配），订阅者是 widget 呈现桥
+  避开存储记录器的 ``game.*`` 单层通配），订阅者是 widget 呈现桥
 """
 
 from typing import Any, ClassVar, Dict, List, Literal, Optional

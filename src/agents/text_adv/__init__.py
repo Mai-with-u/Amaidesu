@@ -8,7 +8,7 @@
 - :func:`build_text_adv_agent` — 便捷构造函数（依赖显式传参）
 - :class:`TextAdvConfig` — Agent 配置 Schema（Pydantic；包内单一权威）
 - :class:`TextAdvGameAgentState` — 游戏内部状态（内存态 + 环缓冲 + 快照导出）
-- :class:`TextAdvToolProvider` — 工具面 Provider（advance/choose/set_auto/get_state）
+- :class:`TextAdvToolProvider` — 工具清单 Provider（advance/choose/set_auto/get_state）
 - :class:`ScreenSession` — 观察会话（屏幕感知链采集语义的单点）
 - :class:`MonitorGeometry` — 监视器虚拟桌面几何（session 模块承载）
 - :class:`Option` / :class:`ScreenReading` — 识别契约的数据模型（vlm 模块承载）
@@ -41,7 +41,7 @@ __all__ = [
     # 观察会话
     "MonitorGeometry",
     "ScreenSession",
-    # 工具面
+    # 工具清单
     "TextAdvToolProvider",
     "build_advance_spec",
     "build_choose_spec",

@@ -94,7 +94,7 @@ export function useRundownLibrary(options: UseRundownLibraryOptions) {
         return;
       }
       fillEditorForm(res.data.definition);
-      // id 不进用户契约面：新建不带 id，服务端生成
+      // id 不进用户契约：新建不带 id，服务端生成
       editorForm.rundown_id = '';
       editorOriginalId.value = '';
       editorOpen.value = true;

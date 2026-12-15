@@ -29,7 +29,7 @@ class GamePlacePayload(BasePayload):
     """游戏里一个记住的地点的动静。
 
     发布者：游戏 Agent（Minecraft：记地点、忘掉地点成功时；速览读到位置时）
-    订阅者：存储台账（落 ``game_events``，供下播整理认地点）
+    订阅者：存储记录器（落 ``game_events``，供下播整理认地点）
 
     Attributes:
         live_session_id: 场次主键；发布方不填，由场次盖章拦截器注入（0 = 未归属）

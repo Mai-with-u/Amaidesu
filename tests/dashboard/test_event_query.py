@@ -1,4 +1,4 @@
-"""事件查询面（EventQueryReader）测试：内存环形 ∪ 诊断文件合并。
+"""事件查询接口（EventQueryReader）测试：内存环形 ∪ 诊断文件合并。
 
 覆盖：环形-only 翻页、文件年代补扫、take=oldest 反向取页、before 游标
 跨文件→环形边界、天目录缺失降级信号（files_pruned）、坏行跳过、

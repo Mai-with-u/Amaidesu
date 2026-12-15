@@ -219,7 +219,7 @@ async def test_agent_control_provider_exposes_roster_only_for_receiving_agents(s
     reg = ToolRegistry()
     assert reg.register_provider(provider) == 4
 
-    # 6 个控制工具已移出 LLM 工具面（控制面经 DashboardServer 直调 AgentControl）
+    # 6 个控制工具已移出 LLM 工具清单（控制面经 DashboardServer 直调 AgentControl）
     removed = {
         f"framework_{n}"
         for n in ("pause_agent", "resume_agent", "shutdown_agent", "restart_agent", "list_agents", "agent_state")
@@ -243,7 +243,7 @@ async def test_agent_control_provider_exposes_roster_only_for_receiving_agents(s
 async def test_delegate_to_unknown_agent_fails_without_raising(sample_agent: _SampleAgent) -> None:
     mgr = AgentManager()
     mgr.register(sample_agent)
-    mgr.register(_ReceivingAgent())  # 让 delegate 工具进入工具面（名册非空）
+    mgr.register(_ReceivingAgent())  # 让 delegate 工具进入工具清单（名册非空）
     reg = ToolRegistry()
     reg.register_provider(build_agent_control_provider(mgr, task_ledger=TaskLedger()))
 

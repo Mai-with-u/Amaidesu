@@ -11,7 +11,7 @@ SQLiteDatabase —— 存储装配入口（组合根）
   ``commitments`` / ``archive`` / ``sim`` / ``events`` / ``llm`` / ``rundowns`` /
   ``rundown_instances`` / ``rundown_transitions`` / ``topics`` 等域仓储（见 ``repos/``）。
   业务消费者按需注入仓储，不经过本类做领域读写
-- **原始执行面**：``execute`` 系列保留给运维脚本、自检与测试；业务表读写一律走仓储
+- **原始执行侧**：``execute`` 系列保留给运维脚本、自检与测试；业务表读写一律走仓储
 
 ## 重要不变量
 - 一个进程一个 ``SQLiteDatabase`` 单例（管理多线程连接；推荐复用
@@ -114,7 +114,7 @@ class SQLiteDatabase:
         await db.initialize()
         # 领域读写经仓储（组合根按消费者需要分发）
         rows = await db.chat.list_recent_live_chat(live_session_id=1)
-        # 运维/自检的原始执行面
+        # 运维/自检的原始执行侧
         rows = await db.execute("SELECT * FROM viewers WHERE user_id = ?", ("123",))
         await db.close()
 
@@ -264,7 +264,7 @@ class SQLiteDatabase:
             return 0
         return int(rows[0]["version"])
 
-    # -------------------- 原始执行面（async 包装） --------------------
+    # -------------------- 原始执行侧（async 包装） --------------------
     # 仅供运维脚本、自检与测试使用；业务表读写一律走 repos/ 的域仓储。
 
     async def execute(

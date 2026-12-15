@@ -336,7 +336,7 @@ class StreamerSessionEventsMixin:
             if resumed:
                 # 断线续播的接回发言窗：说一句"信号回来了，接着继续"（TriggerKind.RESUME
                 # 情境文案管内容），不打断流程单、不重新开场。await 形态同道别窗：本回调
-                # 由事件总线的后台任务驱动，保证这一轮赶在事件面存活的窗口内完整走完
+                # 由事件总线的后台任务驱动，保证这一轮赶在事件订阅存活的窗口内完整走完
                 try:
                     await self._execute_round(
                         [],
@@ -703,10 +703,10 @@ class StreamerSessionEventsMixin:
         _ROUND_WRAPUP_END_REQUESTED.set(True)
 
     def _refresh_end_session_tool_visibility(self) -> None:
-        """准备下播状态变更后刷新 streamer_end_session 的可见名单（进出工具面）。
+        """准备下播状态变更后刷新 streamer_end_session 的可见名单（进出工具清单）。
 
         Provider 的 ``list_tools`` 现算可见性，注册表侧的快照经
-        ``refresh_provider_tools`` 重算登记；未注册工具面（预启动窗口）或
+        ``refresh_provider_tools`` 重算登记；未注册工具清单（预启动窗口）或
         刷新失败不阻断状态变更主链。
         """
         if self._tool_registry is None or self._end_session_tool_provider is None:
@@ -842,7 +842,7 @@ class StreamerSessionEventsMixin:
         # _running 已为 False，进程退出时的道别无意义，不触发。forced 豁免
         # 重复闸：道别话题常与收尾环节的发言字面重合，被误抑制就永远说不出再见。
         # await 形态：本回调由事件总线的后台任务驱动，await 不阻塞发布方，
-        # 且保证道别决策回合赶在事件面仍在、发言管线未停的窗口内完整走完
+        # 且保证道别决策回合赶在事件订阅仍在、发言管线未停的窗口内完整走完
         # （说完再见再做收播整理与记忆清理）。
         # 被新开的场次顶掉（如彩排直接转正式开播）不是真下播：紧接着就是下一场
         # 的开播，道别要好几秒才生成完，会落进新场次、在正式直播开头说"今天就到

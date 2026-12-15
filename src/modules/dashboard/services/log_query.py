@@ -1,4 +1,4 @@
-"""日志落盘查询面：``logs/webui`` 按天 JSONL 的时间窗检索。
+"""日志落盘查询接口：``logs/webui`` 按天 JSONL 的时间窗检索。
 
 日志查看器"加载更早 / 时间跳转 / 服务端搜索"的数据源。落盘文件由
 LogStreamer 按天写（``logs/webui/YYYY-MM-DD.jsonl``，默认仅 INFO 及以上

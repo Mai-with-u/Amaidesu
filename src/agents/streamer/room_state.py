@@ -270,7 +270,7 @@ class RoomState:
         self._topic_summary_at_ms = ts
 
     def consume_topic_summary(self) -> str:
-        """取出并清空当前话题摘要(决策面消费语义:读过即已读,不重复注入)
+        """取出并清空当前话题摘要(规划器侧消费语义:读过即已读,不重复注入)
 
         摘要被一次决策回合取走后即清空;后台摘要循环只在有新弹幕时才生成新摘要,
         因此同一段"观众问好并表达惊喜"不会在多轮请求里反复出现。需要整体快照
@@ -522,7 +522,7 @@ class RoomState:
             now_ms: 快照时刻(Unix 毫秒);None 时使用真实时钟
 
         Returns:
-            RoomStateSnapshot(供决策面只读消费)
+            RoomStateSnapshot(供规划器侧只读消费)
         """
         ts = self._resolve_now(now_ms)
         return RoomStateSnapshot(

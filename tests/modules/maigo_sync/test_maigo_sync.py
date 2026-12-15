@@ -961,7 +961,7 @@ async def test_backfill_exception_warnings_include_class_name_without_trailing_c
 
 @pytest.mark.asyncio
 async def test_realtime_signals_live_activity_and_maigo_tool_provider() -> None:
-    """验证播中实时信令收发、游戏里程碑近况同步与工具面动态可见名单。"""
+    """验证播中实时信令收发、游戏里程碑近况同步与工具清单动态可见名单。"""
     from src.modules.events.payloads.game import GamePayload
     from src.modules.maigo_sync import LiveSignalEntry, MaiGOToolProvider
     from src.modules.tools.models import ToolInvocation

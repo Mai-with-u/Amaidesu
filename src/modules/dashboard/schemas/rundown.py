@@ -34,7 +34,7 @@ class RundownInsertPayload(BaseModel):
     """``action="insert"`` 的一次性应急话题内容（冷场时插在当前环节之后）。
 
     只收最小集：标题必填、内容可选；环节 id 与预期时长由服务端生成，
-    不进用户契约面。
+    不进用户契约。
     """
 
     title: str = Field(..., min_length=1, description="话题标题（非空）")

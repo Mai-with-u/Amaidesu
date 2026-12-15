@@ -582,7 +582,7 @@ async def test_use_memory_lands_with_the_line_and_stops_the_card(store: SQLiteDa
 
 
 async def test_brief_follows_the_save_the_game_reports(store: SQLiteDatabase) -> None:
-    """工具面报眼下在新档：简报开头写明，上一场老档里的事折成一行；回主菜单时提醒别当成眼前的事。"""
+    """工具侧报眼下在新档：简报开头写明，上一场老档里的事折成一行；回主菜单时提醒别当成眼前的事。"""
     previous_pk = await _ended_session(store, started=1_000)
     await store.events.insert_game_event(
         live_session_id=previous_pk,

@@ -19,7 +19,7 @@ def _invocation() -> ToolInvocation:
 
 
 async def test_visibility_and_execution_gating_follow_wrapup_state() -> None:
-    """不在准备下播中：工具面里没有它、执行返回结构化拒绝；进入后可见且登记结束请求。"""
+    """不在准备下播中：工具清单里没有它、执行返回结构化拒绝；进入后可见且登记结束请求。"""
     state: Dict[str, bool] = {"active": False}
     requested: List[bool] = []
     provider = EndSessionToolProvider(
@@ -29,7 +29,7 @@ async def test_visibility_and_execution_gating_follow_wrapup_state() -> None:
     registry = ToolRegistry()
     registry.register_provider(provider)
 
-    # 不在准备下播中：list_tools 为空（工具面里没有它）；直调执行体返回结构化拒绝
+    # 不在准备下播中：list_tools 为空（工具清单里没有它）；直调执行体返回结构化拒绝
     assert list(provider.list_tools()) == []
     result = await provider.invoke(_invocation())
     assert result.structured_content is not None

@@ -181,7 +181,7 @@ def bind_core_tools(
             tts.utterance.*；组合根透传，None 时适配器只剩工具调用能力）
         lipsync_analyzer: 共享口型分析器（avatar 域渲染器接线；组合根透传，
             None = 不渲染口型；统一装配签名，studio 域忽略）
-        subtitle_service: 字幕服务（平台自带的字幕显示面登记为它的后端，如 VRChat
+        subtitle_service: 字幕服务（平台自带的字幕显示区域登记为它的后端，如 VRChat
             头顶聊天框；组合根透传，None = 不接；统一装配签名，其余成员忽略）
         avatar_tracking: 面捕合成器运行时（avatar 域共享件，只传给 avatar 平台成员，
             由平台把自己的面捕驱动挂上去；None = 形象不被逐帧驱动）

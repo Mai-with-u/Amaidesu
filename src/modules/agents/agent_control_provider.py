@@ -1,8 +1,8 @@
-"""framework LLM 工具面提供者（AgentControlProvider）：把委派/递话/状态/结单与动态主从工具注册进 ToolRegistry。
+"""framework LLM 工具清单提供者（AgentControlProvider）：把委派/递话/状态/结单与动态主从工具注册进 ToolRegistry。
 
 provider="framework"（框架内置提供，非独立源；可见名单默认仅主播侧）。
 
-LLM 工具面注册方式（framework provider 含 delegate/prompt/task_status/task_settle 四个 spec）：
+LLM 工具清单注册方式（framework provider 含 delegate/prompt/task_status/task_settle 四个 spec）：
 ```python
 core = DelegationCore(manager, task_ledger, event_bus=event_bus)
 provider = build_agent_control_provider(manager, task_ledger, event_bus=event_bus, delegation_core=core)
@@ -32,7 +32,7 @@ from src.modules.utils.time_utils import now_ms
 logger = get_logger("AgentControl")
 
 
-# 提供者标识统一来源（ToolSpec.provider / 注册名前缀；主播 Planner 据此识别委派工具面）
+# 提供者标识统一来源（ToolSpec.provider / 注册名前缀；主播 Planner 据此识别委派工具清单）
 PROVIDER_NAME = "framework"
 
 
@@ -144,7 +144,7 @@ class SuggestAttachment(ToolCallAttachment):
 
 @dataclass(slots=True)
 class AgentControlProvider(BaseToolProvider):
-    """把 framework LLM 工具面（delegate / prompt / task_status / task_settle 及动态主从工具）注册到 ToolRegistry。"""
+    """把 framework LLM 工具清单（delegate / prompt / task_status / task_settle 及动态主从工具）注册到 ToolRegistry。"""
 
     manager: AgentManager
     task_ledger: Optional[TaskLedger] = None
@@ -253,7 +253,7 @@ class AgentControlProvider(BaseToolProvider):
         )
 
     def guide_for(self, agent_name: str) -> str:
-        """framework 工具面的使用说明：随动态主从状态自动切换，主播主控态保持原样。"""
+        """framework 工具清单的使用说明：随动态主从状态自动切换，主播主控态保持原样。"""
         if self.lead_coordinator is not None and self.lead_coordinator.is_game_lead:
             lead_name = self.lead_coordinator.active_lead_agent or ""
             if agent_name == lead_name:

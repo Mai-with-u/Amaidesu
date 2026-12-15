@@ -40,7 +40,7 @@ def test_unknown_platform_name_or_leftover_section_hard_fails_with_the_valid_lis
         lambda c: c.replace('enabled = ["vts", "vst"]', 'enabled = ["vts"]')
         + "\n[platform.retired_platform]\nsome_key = 1\n",
     )
-    with pytest.raises(ConfigValidationError) as exc_info:  # 未注册平台残留段：avatar.toml 同为契约面，当面拦下
+    with pytest.raises(ConfigValidationError) as exc_info:  # 未注册平台残留段：avatar.toml 同为契约，当面拦下
         _validate_file("avatar.toml", _raw(avatar_path))
     assert "retired_platform" in str(exc_info.value) and "warudo" in str(exc_info.value)
 

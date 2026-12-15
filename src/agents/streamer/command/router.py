@@ -6,7 +6,7 @@ StreamerAgent 的命令接线（6 个属性 + 分支方法）集中为本组件�
 白名单外 / 限频超限 → 静默丢弃（同样短路，不进决策链）；
 未激活或非命令文本 → 返回 False 走原路径。
 
-红线口径：本组件是代码直连的内部件——不是 LLM 可调工具、不进工具面。
+红线口径：本组件是代码直连的内部件——不是 LLM 可调工具、不进工具清单。
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ class CommandRouter:
         logger: Optional[ModuleLogger] = None,
     ) -> None:
         """``tool_registry`` 为鸭子注解（仅调 ``invoke``）——命令接线
-        消费工具面但不属于工具面，不引入该类型依赖。"""
+        消费工具清单但不属于工具清单，不引入该类型依赖。"""
         self._logger = logger or get_logger("StreamerAgent.CommandRouter")
         self._tool_registry = tool_registry
         self._parser = CommandParser(command_prefix=config.prefix)

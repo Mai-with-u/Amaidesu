@@ -290,7 +290,7 @@ async def trigger_avatar_debug(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
                 f"平台 '{request.platform}' 不支持参数直调"
-                f"（参数微旋钮已撤出工具面，支持平台：{', '.join(PARAMETER_CAPABLE_PLATFORMS)}）"
+                f"（参数微旋钮已撤出工具清单，支持平台：{', '.join(PARAMETER_CAPABLE_PLATFORMS)}）"
             ),
         )
 

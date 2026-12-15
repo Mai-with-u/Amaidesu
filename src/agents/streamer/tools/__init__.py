@@ -2,7 +2,7 @@
 
 - ``reply_tool``        - ``streamer_reply`` 工具入口（包装 Replyer 回复器；
   注册进 ToolRegistry，名单 ["streamer"]）
-- ``rundown_tool``      - ``rundown_control`` 工具（provider="rundown"；决策面
+- ``rundown_tool``      - ``rundown_control`` 工具（provider="rundown"；规划器侧
   按流程单激活状态条件追加）
 
 should_speak_proactively / parse_command 是代码直连的内部件（不是工具，

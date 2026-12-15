@@ -32,7 +32,7 @@ __all__ = [
     "dispatch_rundown_control",
 ]
 
-#: 插入的一次性应急环节的默认预期时长（5 分钟；用户契约面不收时长字段，
+#: 插入的一次性应急环节的默认预期时长（5 分钟；用户契约不收时长字段，
 #: 只为进度显示与超时提醒给一个合理量）
 INSERT_DEFAULT_EXPECTED_MS: int = 300_000
 
@@ -84,7 +84,7 @@ def _param_error(error_code: str, error_detail: str = "") -> DispatchOutcome:
 def _build_insert_segment(payload: Any) -> Optional[RundownSegment]:
     """把 insert 的 ``payload`` dict 装成一次性环节；缺非空标题返回 ``None``。
 
-    环节 id 由服务端生成（随机短 id，用户契约面只给 title/content）；内容映射到
+    环节 id 由服务端生成（随机短 id，用户契约只给 title/content）；内容映射到
     ``task_description``（注入 Agent 情境的目标指引）。
     """
     if not isinstance(payload, dict):

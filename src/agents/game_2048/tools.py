@@ -1,4 +1,4 @@
-"""2048 Agent 工具面（game_2048_press / get_state）
+"""2048 Agent 工具清单（game_2048_press / get_state）
 
 主播与游戏之间的全部接口，名单全部 ``["streamer"]``（各 spec 的
 ``visible_to`` 字段声明）。
@@ -37,7 +37,7 @@ PROVIDER_NAME = "game_2048"
 # press.key 的合法取值（四个方向 + 重开）
 PRESS_KEYS: tuple[str, ...] = ("up", "down", "left", "right", "restart")
 
-# 工具面使用说明（给主播的玩法）：2048 是遥控型游戏——每一步都是主播自己按出来的，
+# 工具清单使用说明（给主播的玩法）：2048 是遥控型游戏——每一步都是主播自己按出来的，
 # 没有后台任务，也就没有委派、补充要求、任务号这些事。主播的 Planner 把它拼进
 # 【当前游戏的玩法】，据此知道该直接调 press 而不是 framework_delegate。
 STREAMER_GUIDE = (
@@ -122,7 +122,7 @@ def build_get_state_spec() -> ToolSpec:
 
 
 class Game2048ToolHost(Protocol):
-    """工具面对 Agent 的依赖切片（等价方法值）：落子/重开动作 + 快照与渲染出口。
+    """工具清单对 Agent 的依赖切片（等价方法值）：落子/重开动作 + 快照与渲染出口。
 
     工具层只依赖本协议声明的四个方法，不感知 Agent 的其余接口（事件
     上报、里程碑等仍归 Agent 的落子路径）；Agent 本体结构性满足本协议，

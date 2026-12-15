@@ -62,7 +62,7 @@ def test_topic_summary_is_consumed_once_until_the_background_writes_a_new_one() 
     snap = room.get_snapshot(now_ms=1_000)
     assert (snap.topic_summary, snap.topic_summary_at_ms) == ("观众在聊游戏", 1_000)
 
-    assert room.consume_topic_summary() == "观众在聊游戏"  # 决策面取走即清空，同一段摘要不在多轮请求里重复注入
+    assert room.consume_topic_summary() == "观众在聊游戏"  # 规划器侧取走即清空，同一段摘要不在多轮请求里重复注入
     assert room.consume_topic_summary() == ""
     snap = room.get_snapshot(now_ms=2_000)
     assert (snap.topic_summary, snap.topic_summary_at_ms) == ("", 0)

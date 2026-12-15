@@ -280,7 +280,7 @@ async def test_pure_zatsudan_debut_rehearsal_end_to_end(tmp_path: Path, prompts:
         assert isinstance(agent, StreamerAgent)
         assert agent.current_speech_mode == "talk"
 
-        # 纯杂谈场工具面核对：有 rundown_control 与 talk_draw_cards，没有委派四件
+        # 纯杂谈场工具清单核对：有 rundown_control 与 talk_draw_cards，没有委派四件
         visible_tools = {spec.full_name for spec in registry.list_tools(for_agent="streamer")}
         assert {"streamer_reply", "rundown_control", "talk_draw_cards"} <= visible_tools
         assert "framework_delegate" not in visible_tools

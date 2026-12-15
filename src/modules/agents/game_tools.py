@@ -1,6 +1,6 @@
 """游戏工具 Provider 公共执行管道。
 
-三个游戏 Agent 的工具面（minecraft / text_adv / game_2048）共用同一条
+三个游戏 Agent 的工具清单（minecraft / text_adv / game_2048）共用同一条
 执行管道：按工具全名等值分发、毫秒计时、异常转 :class:`ToolExecutionResult`
 （永不外抛）、快照/失败/感知失败结果的构造口径。管道收在这里一处，
 各包 Provider 只声明工具规格（list_tools）与处理器表（tool_handlers）。

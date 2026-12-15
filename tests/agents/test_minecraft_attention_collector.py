@@ -54,7 +54,7 @@ async def _advance_cursor(collector: MaicraftAttentionCollector, client: _FakeCl
     assert await collector.drain_once() is True
 
 
-# 契约面
+# 契约
 
 
 def test_collector_metadata_and_registration() -> None:
@@ -83,7 +83,7 @@ def test_classification_keeps_body_encounters_and_drops_goal_progress() -> None:
         assert classify(goal_kind) is None, f"{goal_kind} 是游戏 Agent 的任务通道"
     # 步进完成是主播可讲的进展，转 game.milestone 通道
     assert classify("step_finished") == "milestone"
-    assert classify("something_new") == "unknown", "上游新增种类不丢，但事件面保持封闭"
+    assert classify("something_new") == "unknown", "上游新增种类不丢，但事件类型集合保持封闭"
     assert classify("") is None
 
 
@@ -860,7 +860,7 @@ async def test_items_tossed_falls_back_to_structured_fields_when_message_is_blan
 
 
 async def test_others_things_stored_forwards_save_and_action_details() -> None:
-    """往他人容器存物时，others_things_touched 携带 save_id/save_name 与 action='stored' 供存储台账记 item_delivery。"""
+    """往他人容器存物时，others_things_touched 携带 save_id/save_name 与 action='stored' 供存储记录写 item_delivery。"""
     bus = _FakeEventBus()
     collector, client, bus = await make_primed_collector(MaicraftAttentionCollector, clock=lambda: 1_795_000_300_000)
     detail = {

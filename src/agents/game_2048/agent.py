@@ -77,8 +77,8 @@ class Game2048Agent(BaseAgent):
 
         Args:
             config: Game2048Config 实例（里程碑档位等运行参数）
-            tool_registry: 可选 ToolRegistry（启动期注册工具面；未注入时
-                工具面不注册）
+            tool_registry: 可选 ToolRegistry（启动期注册工具清单；未注入时
+                工具清单不注册）
             event_bus: 可选 EventBus（game.* 事件发射）
             rng: 棋盘随机源（新块生成）；注入固定种子实例可复现整局
         """
@@ -199,7 +199,7 @@ class Game2048Agent(BaseAgent):
     # ==================================================================
 
     def list_tools(self) -> List[ToolSpec]:
-        """声明工具面（provider="game_2048" 的两工具）。"""
+        """声明工具清单（provider="game_2048" 的两工具）。"""
         return list(self._tool_provider.list_tools())
 
     # ==================================================================
@@ -207,17 +207,17 @@ class Game2048Agent(BaseAgent):
     # ==================================================================
 
     async def _on_start(self) -> None:
-        """启动钩子：注册工具面（按键驱动，无后台循环）。"""
+        """启动钩子：注册工具清单（按键驱动，无后台循环）。"""
         # 函数内 import：tools 模块反向引用本模块（循环 import 规避）
 
         count = self.register_tool_provider(
             self._tool_provider,
             registry=self._tool_registry,
         )
-        self._logger.info(f"Game2048Agent 已启动（工具面注册 {count} 个；等待主播按键）")
+        self._logger.info(f"Game2048Agent 已启动（工具清单注册 {count} 个；等待主播按键）")
 
     async def _on_stop(self) -> None:
-        """停止钩子：摘除本 Agent 注册的工具面。"""
+        """停止钩子：摘除本 Agent 注册的工具清单。"""
         removed = self.unregister_tool_providers()
         if removed:
             self._logger.info(f"Game2048Agent 已停止（摘除 {removed} 个工具）")

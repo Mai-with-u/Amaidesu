@@ -26,7 +26,7 @@ MaiCraft v1 的事件流里大部分是目标运行的处境变化（开始、�
 ## 契约
 
 - `classify()` 返回 `None` = 这条事件不进入叙事通道（目标运行的处境变化、提醒、计时到点）；
-- 未知事件种类归 `unknown` 且保留 `source_event_type`，所以**上游加新事件种类不会让本系统的事件面漂移**；
+- 未知事件种类归 `unknown` 且保留 `source_event_type`，所以**上游加新事件种类不会让本系统的事件类型集合漂移**；
 - `summarize()` 只陈述事件里有的事实，并写成观众听得懂的白话：Mod 那句话是写给游戏 Agent 的
   （"插入自卫""回到打点""位移 1 格"），主播照念观众听不懂，所以内部说法换成白话或去掉，
   坐标、血量、格数这些数字一律不进叙事通道（数量限定换成"附近"这类说法，范围限定不丢）。
@@ -462,7 +462,7 @@ def items_tossed_line(event: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
 
     角色用 ``body_language(operation="toss")`` 朝某玩家确认扔出物品后，Mod 发出该事实事件：
     剥除括号坐标与观察编号，保留对方名字、数量与物品标识，只陈述“朝谁扔出了什么几件”，
-    不虚构对方已拾取或已收下，供存储台账落库 ``item_delivery`` 与场内承诺核验。
+    不虚构对方已拾取或已收下，供存储记录落库 ``item_delivery`` 与场内承诺核验。
     """
     raw_facts = event.get("items_tossed")
     facts: Dict[str, Any] = {}

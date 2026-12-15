@@ -136,7 +136,7 @@ class MaicraftAttentionCollector(MaicraftEventsCollector):
             intentional=intentional,
         )
         await self.emit_event(KIND_TO_EVENT[kind], payload, source=self.name)
-        # 与日志同处落一条：事件面给程序看，日志给人复盘看。
+        # 与日志同处落一条：事件流给程序看，日志给人复盘看。
         self.logger.info(f"[身体事件] {payload.summary}（{payload.source_event_type}）")
         return True
 
@@ -176,7 +176,7 @@ class MaicraftAttentionCollector(MaicraftEventsCollector):
         entry = others_things_of(event, self._clock())
         owner_name = "" if entry.owner == "一位不在线的玩家" else entry.owner
         world = self._page_world
-        # 往他人容器存物时，存储台账据此落库 game_events(item_delivery)，供场内承诺核验与下播校对
+        # 往他人容器存物时，存储记录据此落库 game_events(item_delivery)，供场内承诺核验与下播校对
         raw_detail = event.get("others_things")
         details: Dict[str, Any] = {"action": entry.action}
         if isinstance(raw_detail, dict):
@@ -199,7 +199,7 @@ class MaicraftAttentionCollector(MaicraftEventsCollector):
         return True
 
     async def _forward_items_tossed(self, event: Dict[str, Any]) -> bool:
-        """朝玩家确认扔出物品后，转发 ``game.body.items_tossed`` 供存储台账记录物品交付凭证。"""
+        """朝玩家确认扔出物品后，转发 ``game.body.items_tossed`` 供存储记录落库物品交付凭证。"""
         summary, facts = items_tossed_line(event)
         fallback_uuid, fallback_name = player_of(event)
         player_uuid = str(facts.get("to_uuid") or "").strip() or fallback_uuid

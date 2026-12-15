@@ -322,12 +322,12 @@ async def test_brief_omitted_when_absent_or_unreadable() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 当前游戏的玩法：按工具面说明拼装，经 game_rules 注入系统提示词
+# 当前游戏的玩法：按工具清单说明拼装，经 game_rules 注入系统提示词
 # ---------------------------------------------------------------------------
 
 
 class _GuideProvider:
-    """最小工具面桩：一个对主播可见的工具 + 一段使用说明。"""
+    """最小工具桩：一个对主播可见的工具 + 一段使用说明。"""
 
     category = "game"
 
@@ -351,7 +351,7 @@ class _GuideProvider:
 
 
 def test_game_rules_without_guides_says_no_game() -> None:
-    """没有任何游戏工具面：玩法段明说没有游戏，模型不对不存在的游戏工具硬凑动作。"""
+    """没有任何游戏工具清单：玩法段明说没有游戏，模型不对不存在的游戏工具硬凑动作。"""
     planner, _llm, _prompt = _make_planner()
 
     assert planner._render_game_rules() == PromptBlocks.NO_GAME_RULES
@@ -370,7 +370,7 @@ def test_game_rules_lists_remote_game_guide_without_delegate_rules() -> None:
 
 
 def test_game_rules_appends_delegate_rules_when_framework_guide_present() -> None:
-    """framework 工具面给出说明（有能接收委派的 Agent）：玩法段追加委派守则子模板。"""
+    """framework 工具清单给出说明（有能接收委派的 Agent）：玩法段追加委派守则子模板。"""
     reg = ToolRegistry()
     reg.register_provider(_GuideProvider("framework", "委派型游戏：mc=...", visible_to=["*"]))
     reg.register_provider(_GuideProvider("mc", "Minecraft 走委派"))

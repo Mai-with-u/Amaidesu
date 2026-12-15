@@ -366,7 +366,7 @@ def build_tool_catalog(
             entry["enabled"] = bool(value) if value is not None else True
             entry["in_config"] = value is not None
             entry["notice"] = (
-                "停用只卸载工具面；独立装配的身体事件采集器仍会连接此 server（见采集器页）"
+                "停用只卸载工具清单；独立装配的身体事件采集器仍会连接此 server（见采集器页）"
                 if switch.get("file") == "agents.toml"
                 else ""
             )

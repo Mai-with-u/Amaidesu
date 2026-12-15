@@ -204,7 +204,7 @@ async def test_fold_preserves_human_lines_and_context_recall_falls_back_to_seman
         assert "[本段人类原话保留]" in all_seen
         assert "记得给那只猫留条鱼干" in all_seen
 
-        # 2) 等待后台嵌入任务真实处理完含折叠摘要的请求后，经工具面调用 minecraft_context_recall：
+        # 2) 等待后台嵌入任务真实处理完含折叠摘要的请求后，经工具侧调用 minecraft_context_recall：
         #    字面“橘猫”0 命中 -> 自动返回 semantic_blocks 含 b1
         await _wait_until(lambda: any("河边" in text for batch in emb_server.requests for text in batch))
         await settle(bus, turns=5)
