@@ -16,7 +16,7 @@
 
 代码在 `src/agents/streamer/tools/social_fact.py`、`memory/settle_social.py` 与 `repos/social_facts.py`。
 
-多人联机存档里"谁和谁是什么关系、什么机器大家公用、眼下服务器里谁在牵头忙什么、她平时扮演什么分工"归 `game_social_facts` 表，按 `(game, save_id)` 分账。
+多人联机存档里"谁和谁是什么关系、什么机器大家公用、眼下服务器里谁在牵头忙什么、她平时扮演什么分工"归 `game_social_facts` 表，按 `(game, save_id)` 分行存放。
 
 - **封闭类别**：`setting` 环境形态、`members` 成员关系、`sharing` 共享惯例、`works` 进行中的事、`her_role` 她的角色、`open_questions` 待弄清。每类每存档有现行条数上限，每次注入有总条数上限。
 - **分工边界**：她自己亲历的事件归场次档案，她当众答应的待办归承诺表，单个玩家与她的一对一履历归玩家互动表。

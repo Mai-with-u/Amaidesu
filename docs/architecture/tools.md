@@ -88,7 +88,7 @@ flowchart TB
 ## 注册
 
 - `register_provider(provider)` 注册一个提供者的全部工具。重复全名保留先注册者；提供者名与声明不符直接报错（注册期暴露，不进运行期）。
-- 提供者自声明的归属分类（category）在登记期落账——0 个工具的提供者也照常登记，保证工具页可见（连接失败的 MCP server 就处于这个状态，见 [MCP 集成](#mcp-集成)）。
+- 提供者自声明的归属分类（category）在登记期写入——0 个工具的提供者也照常登记，保证工具页可见（连接失败的 MCP server 就处于这个状态，见 [MCP 集成](#mcp-集成)）。
 - `unregister_provider` 摘除提供者及其名下全部工具，连带清掉可见名单与熔断状态，不留悬挂条目。
 - 生命周期批量启停：组合根在全部装配完成后调 `start_providers`，逐个调用维护外部连接的提供者的 `setup()`（建立连接、启动后台循环）；声明自管理生命周期的提供者（MCP）跳过，避免同一连接被建立两次。
 - `register(spec, impl)` 直注册裸实现仅限测试兼容；生产代码一律走 `register_provider`。
@@ -153,7 +153,7 @@ flowchart TB
 | 熔断 | 运行期连续失败计数 | 摘出模型工具表 + 调用短路 | 探活通过或手动复位 |
 | 断连 | 外部连接断开 | 该提供者工具整体摘出（工具集刷新） | 重连后补注册 |
 
-熔断器由注册表持有（`ToolCircuitBreaker`，代码在 `src/modules/tools/tool_health_monitor.py`），在 `invoke` 主路径上记账：
+熔断器由注册表持有（`ToolCircuitBreaker`，代码在 `src/modules/tools/tool_health_monitor.py`），在 `invoke` 主路径上记录：
 
 - 调用成功、或服务明确返回业务拒绝 → 连续失败计数清零。业务拒绝说明服务本身正常应答，参数填错不算服务故障，不让调用方传错参数把工具误摘。
 - 执行故障（实现抛异常或未分类失败）→ 计数递增并记录最近错误。
@@ -203,7 +203,7 @@ Dashboard 工具页可对提供者触发手动重连，编排集中在 `ToolOper
 
 这套"受理—跟踪—通知"基建的代码在 `src/modules/tools/tasks.py`。委派原语的决策依据见 [ADR-013：异步任务基建与 Agent 委派原语](../decisions/013-async-task-infrastructure-and-delegation.md)与 [ADR-076：委派改为一件在做、其余待办](../decisions/076-delegation-one-in-hand-and-settle-on-switch.md)。
 
-**受理约定**：回执型工具的成功结果携带结构化字段 `accepted=true` 与 `task_id`，调用回合不阻塞。任务的真实进展在执行侧（外部系统或执行 Agent），工具层只做三件事：登记账目、核实进展、把变化通知发起方。
+**受理约定**：回执型工具的成功结果携带结构化字段 `accepted=true` 与 `task_id`，调用回合不阻塞。任务的真实进展在执行侧（外部系统或执行 Agent），工具层只做三件事：登记任务、核实进展、把变化通知发起方。
 
 状态词表：
 
@@ -212,7 +212,7 @@ Dashboard 工具页可对提供者触发手动重连，编排集中在 `ToolOper
 | `accepted` | 已受理，执行侧尚未开工 |
 | `running` | 执行中 |
 | `waiting_for_decision` | 停在决策点等人定夺 |
-| `queued` | 委派排队：执行者手上有在做的事，这件在待办里占账 |
+| `queued` | 委派排队：执行者手上有在做的事，这件在待办里记了一条 |
 | `succeeded` | 终态：执行侧主动交付，做完了 |
 | `closed_by_initiator` | 终态：发起方认定做完，执行侧并未交付 |
 | `failed` / `cancelled` / `timeout` | 终态：失败 / 撤销 / 超时 |
@@ -220,9 +220,9 @@ Dashboard 工具页可对提供者触发手动重连，编排集中在 `ToolOper
 
 `closed_by_initiator` 与 `succeeded` 分开记，事后核对"说做完了"的凭据时区分得出是谁认定的。
 
-**单写者规则**——事实源在谁那边，谁写账：provider 型（真相在外部系统，如游戏 MCP）由跟踪循环唯一写入，执行 Agent 只被通知；agent 型（委派，真相在执行 Agent 的状态）由执行 Agent 唯一写入，跟踪循环不代写。
+**单写者规则**——事实源在谁那边，谁写入：provider 型（真相在外部系统，如游戏 MCP）由跟踪循环唯一写入，执行 Agent 只被通知；agent 型（委派，真相在执行 Agent 的状态）由执行 Agent 唯一写入，跟踪循环不代写。
 
-任务记录表（`TaskLedger`）是内存中的对账副本，事实源始终在执行侧。写入规则：
+任务记录表（`TaskLedger`）是内存中的核对副本，事实源始终在执行侧。写入规则：
 
 - 终态粘滞：已终态的任务忽略后续写入（条目已移除）。
 - 同状态重复写入幂等：只有快照**内容**变化才算新进展。
@@ -270,7 +270,7 @@ MCP（Model Context Protocol，模型上下文协议）是连接外部工具服�
   - 工具清单在**连接时预拉缓存**——协议的清单接口是异步的，提供者的清单接口是同步的，缓存是两者的衔接点。
 - MCP 调用是请求-响应语义，映射出的工具一律 `sync`。
 
-失败分两类，与熔断记账联动：
+失败分两类，与熔断计数联动：
 
 | 情形 | 分类 | 语义 |
 |---|---|---|

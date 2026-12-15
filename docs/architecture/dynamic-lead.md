@@ -159,7 +159,7 @@ sequenceDiagram
 
 流程单在游戏主控期切段时，主播侧经 `publish_rundown_update` 把新环节同步过去，游戏侧原地刷新固定层简报并追加一条 `[流程单切换]` 通知，长场次不沿用开场旧环节描述。
 
-**收尾摘要**：收权时 `yield_lead` 在取消在跑目标之前提取当前进度与未完事项（`MinecraftAgent.yield_lead` → `_summarize_current_progress`），随返回值交给协调器，再经 `agent.lead.changed` 的 `handover_summary` 与监听器回调两条路送到主播侧入账。
+**收尾摘要**：收权时 `yield_lead` 在取消在跑目标之前提取当前进度与未完事项（`MinecraftAgent.yield_lead` → `_summarize_current_progress`），随返回值交给协调器，再经 `agent.lead.changed` 的 `handover_summary` 与监听器回调两条路送到主播侧登记。
 
 ## 五束单向契约
 
@@ -215,7 +215,7 @@ flowchart LR
 - **谁发起**：主播规划器（观众点菜、提醒）或运营者（Dashboard 建议通道 `POST /api/v1/agents/lead/suggest`）。
 - **通道**：工具执行体 `_invoke_suggest` → `LeadCoordinator.send_suggestion` → 主控游戏 `receive_suggestion`。
 - **语义**：
-  - 不创建委派账本、不调结单、不取消游戏在跑目标——只是把建议（可附来源观众原话，经宿主附件透传）送达游戏侧，由它自主决定立即执行、排进待办或搁置。
+  - 不创建委派记录、不调结单、不取消游戏在跑目标——只是把建议（可附来源观众原话，经宿主附件透传）送达游戏侧，由它自主决定立即执行、排进待办或搁置。
   - 游戏侧包装成 `[直播间建议]` 通知入队唤醒，且仅在主控态或有活跃任务时受理（`MinecraftAgent.receive_suggestion`）。
 - **门禁与失败**：
   - 当前非游戏主控态 → `not_in_game_lead`（提示改用常规委派）；指定目标非主控方 → `target_not_leading`；游戏侧拒收 → `refused`。
@@ -253,7 +253,7 @@ flowchart LR
 
 框架工具的使用说明（`guide_for`）随主控态自动换文：主控游戏收到"用 framework_commentary 提交要点"的守则；主播收到"不要委派/强杀主控游戏、用 framework_suggest 转达"的守则（若还有非主控的委派型游戏，附常规委派守则）。
 
-主播规划器在游戏主控期还会跳过游戏相关参考段与游戏主动唤醒——普通游戏事件只入账、不进规划器（例外：高光里程碑仍交即时反应当场惊呼）。
+主播规划器在游戏主控期还会跳过游戏相关参考段与游戏主动唤醒——普通游戏事件只写入、不进规划器（例外：高光里程碑仍交即时反应当场惊呼）。
 
 ## 四档发声优先级与两级语音打断
 

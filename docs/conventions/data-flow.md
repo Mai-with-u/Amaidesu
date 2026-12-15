@@ -167,7 +167,7 @@ v2 不再有"插件系统"。所有新功能通过 Agent 包内聚实现，框�
   `vision_look_at_screen`（截图感知，返回当前画面）是工具，因为它被 LLM 决策时才看一眼。
   弹幕持续进入（`bili_danmaku` 持续推 `room.message.danmaku`）才是采集器，因为它推"新消息"事件流。
   判别口诀："谁驱动谁"——能自我维持状态/轮询/心跳的是 Agent，只在被调用时执行的是 Tool。
-- **存储侧合规例外**：存储记账层可按配置的短语表（`[privacy]`）识别观众对**本人**数据的删除声明（"忘了我"）及其宽限期撤回。
+- **存储侧合规例外**：存储写入层可按配置的短语表（`[privacy]`）识别观众对**本人**数据的删除声明（"忘了我"）及其宽限期撤回。
   用途是在不依赖主播 Agent 是否运行的前提下立即停止记录并排期删除发令者本人的数据。
   该判定只改变发命令者本人的记录与删除状态，不写入任何业务内容。
 
@@ -284,7 +284,7 @@ v2 中不同数据走不同通道，不要混用：
 
 - **帧级通道已建**：口型同步经播放器分接（AudioSink 协议）承接——播放器把音频复制递入共享口型分析器，各平台渲染器把口型信号翻译为本平台参数。
   通道设计见 [ADR-024：口型帧级通道](../decisions/024-lipsync-frame-channel.md)，它承接了 [ADR-007：TTS 作为配置驱动基础设施](../decisions/007-tts-infrastructure-pipeline.md) 为帧级消费预留的出口。
-- **事件通道是终点广播**：消费者不得基于 `tts.utterance.*` 触发新一轮决策（"TTS→决策→TTS"会成环）；可做的记账 / 释放锁 / 字幕对齐不构成新决策。
+- **事件通道是终点广播**：消费者不得基于 `tts.utterance.*` 触发新一轮决策（"TTS→决策→TTS"会成环）；可做的写入 / 释放锁 / 字幕对齐不构成新决策。
 - **直接 invoke 由 Agent 包内完成**：StreamerAgent 解析 `reply.result.content` 后按字段分发。
   speech 走 UtteranceQueue → 注入的 `tts_engine.handle_speech`（装配期直连，零 ToolRegistry）。
   emotion 随 `streamer.speech` 发布、由虚拟形象侧订阅（主播包对平台零感知）。

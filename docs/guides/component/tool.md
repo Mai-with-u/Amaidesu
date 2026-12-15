@@ -58,7 +58,7 @@ LLM 工具面 = 全部注册工具 − 名单停用 − 熔断中 − 归属限�
 3. `make_provider_from_specs` 组装 Provider，装配处一行
    `registry.register_provider(provider, visible_to=...)` 注册
 
-样板：`src/agents/streamer/memory/recall.py`（主播回忆工具——无连接、无状态，按键读账本、档案与台词）。
+样板：`src/agents/streamer/memory/recall.py`（主播回忆工具——无连接、无状态，按键读承诺表、档案与台词）。
 
 **升级为手写 Provider 类的判据**（出现任一条才升级）：需要连接重连
 （覆写 `connect`/`health_check`）/ 共享状态 / 动态工具表 / 任务适配器
@@ -68,7 +68,7 @@ LLM 工具面 = 全部注册工具 − 名单停用 − 熔断中 − 归属限�
 
 ### 最小骨架代码（正典路径）
 
-参考样板：`src/agents/streamer/memory/recall.py`（主播回忆工具——无连接、无状态，按键读账本、档案与台词）。
+参考样板：`src/agents/streamer/memory/recall.py`（主播回忆工具——无连接、无状态，按键读承诺表、档案与台词）。
 
 ```python
 # my_tool.py —— 简单工具正典路径样板
@@ -134,7 +134,7 @@ registry.register_provider(
 
 - **Agent 专属工具**：Agent 子类 `_register_tools()` 方法（参考 `StreamerAgent._register_tools`、`TextAdvGameAgent._register_tools`）。在 Agent `_on_start` 阶段调用。
 - **公用域工具**：装配根按域装配——avatar 平台经 `bind_core_tools(..., avatar_section=...)` 按 avatar.toml 启用名单注册、studio 分类按 `[tools.<域>.<键>].enabled` 开关注册，vision（`vision_look_at_screen`）由组合根注入 mss 抓屏 + VLM 文本读取后端后注册。
-- **工具注册聚合**：生产路径下不存在任何 manager 级聚合函数——Agent 子类在 `_register_tools()` 中自己 `registry.register_provider(provider, visible_to=...)`；avatar/studio 分类工具由 `main.py` 的 `bind_core_tools(..., avatar_section=...)` 按平台名单与域开关装配；启动结束后 `audit_tools(registry)` 只做只读审计（声明与注册按派生全名对账），不参与注入。
+- **工具注册聚合**：生产路径下不存在任何 manager 级聚合函数——Agent 子类在 `_register_tools()` 中自己 `registry.register_provider(provider, visible_to=...)`；avatar/studio 分类工具由 `main.py` 的 `bind_core_tools(..., avatar_section=...)` 按平台名单与域开关装配；启动结束后 `audit_tools(registry)` 只做只读审计（声明与注册按派生全名核对），不参与注入。
 
 **工具面说明（可选）**：Provider 覆写 `guide_for(agent_name) -> str` 给出"这组工具合起来怎么用"的协议级说明（粒度粗于单个 `ToolSpec.description`）；调用方经 `ToolRegistry.guides(for_agent=...)` 按可见名单收集。主播的 Planner 用它拼装【当前游戏的玩法】——游戏 Agent 的工具面必须写（说明自己是委派型还是遥控型、该调哪些工具），其他公用工具一般不需要。
 
