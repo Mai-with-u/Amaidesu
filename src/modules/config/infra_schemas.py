@@ -153,7 +153,7 @@ class InfraRootConfig(BaseConfig):
     maigo_sync: MaiGOSyncConfigSchema = Field(
         default_factory=MaiGOSyncConfigSchema,
         title="MaiGO 跨端同步",
-        description="连接 MaiGO 跨端记忆中心，开播签出简报/话头/熟人映射，下播回推整理成品",
+        description="连接 MaiGO（跨端记忆与消息中转服务），开播签出简报/话头/熟人映射，下播回推整理成品",
     )
     prelive: PreliveConfigSchema = Field(
         default_factory=PreliveConfigSchema,

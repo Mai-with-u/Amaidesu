@@ -268,7 +268,7 @@ export function useSessionDetail(options: UseSessionDetailOptions) {
       return;
     }
     const confirmed = await ElMessageBox.confirm(
-      `把选中的 ${ids.length} 场都改为${kindLabel(kind)}？改类型会动到这场登记的账本（改成彩排会清掉本场档案与承诺）。`,
+      `把选中的 ${ids.length} 场都改为${kindLabel(kind)}？改类型会动到这场已登记的记录（改成彩排会清掉本场档案与承诺）。`,
       '批量改类型',
       { confirmButtonText: '确定', cancelButtonText: '取消', type: 'warning' },
     )

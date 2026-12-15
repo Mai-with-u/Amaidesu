@@ -68,7 +68,7 @@
     />
     <el-alert
       v-else-if="review?.degraded"
-      title="部分诊断事件天目录缺失（被清理或从未落盘），决策侧指标按现存数据降级"
+      title="部分诊断事件天目录缺失（被清理或从未落盘），决策回合指标按现存数据降级"
       type="warning"
       show-icon
       :closable="false"
@@ -357,7 +357,7 @@ async function loadRundown(): Promise<void> {
 async function removeArchiveLine(line: ArchiveLineItem): Promise<void> {
   if (
     !(await confirmAction(
-      `删除档案行「${line.text}」？删掉后这一行不会再出现在下一场开播的回忆里，也不影响承诺账本。`,
+      `删除档案行「${line.text}」？删掉后这一行不会再出现在下一场开播的回忆里，也不影响承诺表。`,
       '删除档案行',
     ))
   ) {
