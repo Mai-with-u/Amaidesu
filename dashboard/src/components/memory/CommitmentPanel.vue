@@ -370,7 +370,7 @@ async function markClosed(item: CommitmentItem): Promise<void> {
 async function markVoid(item: CommitmentItem): Promise<void> {
   if (
     !(await confirmAction(
-      `把「${item.what}」判为误记？会留一行墓碑，之后整理再遇到同一件事不会重新登记；误记不能改回未了结。`,
+      `把「${item.what}」判为误记？会留一行误记标记行，之后整理再遇到同一件事不会重新登记；误记不能改回未了结。`,
       '判为误记',
     ))
   ) {
@@ -382,7 +382,7 @@ async function markVoid(item: CommitmentItem): Promise<void> {
 async function remove(item: CommitmentItem): Promise<void> {
   if (
     !(await confirmAction(
-      `彻底删除承诺「${item.what}」？连墓碑也不留，之后整理若再提到会重新登记。此操作不可恢复。`,
+      `彻底删除承诺「${item.what}」？连误记标记行也不留，之后整理若再提到会重新登记。此操作不可恢复。`,
       '删除承诺',
     ))
   ) {

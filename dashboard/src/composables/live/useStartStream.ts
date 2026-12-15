@@ -8,7 +8,7 @@
  * 配置契约）。场次类型（正式 / 彩排）每次开播都要明确：默认跟随弹幕接入——
  * 接了 B 站弹幕算正式，没接算彩排；手动选过就以手动为准，且不存进上次意图，
  * 免得一次彩排让下次正式开播默认成彩排。TTS 开播期可见性：弹窗打开时经
- * 配置快照 + 健康墙 tts 域做一次探针（服务不可达只提示不拦开播）；引导里
+ * 配置快照 + 健康墙 tts 域做一次健康检查（服务不可达只提示不拦开播）；引导里
  * 的 TTS 开关写 infra.toml；infra 段变更不走组件对齐，两个方向都要重启进程
  * 才生效——打开后引擎未装配则拦开播，关闭后引擎仍在装配则提示重启前她仍会
  * 出声。不含定时器/订阅/WebSocket，无 keep-alive 生命周期语义。
@@ -127,7 +127,7 @@ export function useStartStream() {
   const ttsEnabled = ref(true);
   /** 当前进程语音引擎是否已装配（健康墙 tts 域有 ok/offline 条目即装配在位） */
   const ttsEngineReady = ref(false);
-  /** TTS 探针/开关的提示文案（只提示不拦开播；空串=无提示） */
+  /** TTS 健康检查/开关的提示文案（只提示不拦开播；空串=无提示） */
   const ttsNotice = ref('');
   /** 引导里打开 TTS 后引擎仍未装配 → 拦开播（infra 段变更需重启进程） */
   const ttsRestartBlock = ref(false);
@@ -235,7 +235,7 @@ export function useStartStream() {
     return (DANMAKU_VARIANTS as readonly string[]).includes(name);
   }
 
-  /** 弹窗打开时拉取数据（组件清单为主，流程单库失败不阻塞）；顺带做 TTS 探针 */
+  /** 弹窗打开时拉取数据（组件清单为主，流程单库失败不阻塞）；顺带做 TTS 健康检查 */
   async function load(activeSessionExists: boolean): Promise<void> {
     loading.value = true;
     loadError.value = '';
@@ -284,7 +284,7 @@ export function useStartStream() {
     obsScenes.value = res?.data ?? null;
   }
 
-  /** TTS 探针与候场/OBS 预探测：开关与地址取配置快照，连接态取健康墙与 OBS 场景接口。 */
+  /** TTS 健康检查与候场/OBS 预探测：开关与地址取配置快照，连接态取健康墙与 OBS 场景接口。 */
   async function probeTts(): Promise<void> {
     const [configRes, healthRes, obsRes] = await Promise.all([
       configApi.getConfig().catch(() => null),

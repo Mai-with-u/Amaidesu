@@ -711,7 +711,7 @@ export const commitmentsApi = {
   // 标为了结：已了结或判误记的承诺返回 409（行内提示，不影响其余列表）
   closeCommitment: (id: number, payload: CommitmentClosePayload = {}) =>
     api.post<CommitmentMutationResponse>(`/memory/commitments/${id}/close`, payload),
-  // 判误记：留一行墓碑，之后整理再遇到同一件事不会重新登记
+  // 判误记：留一行误记标记行，之后整理再遇到同一件事不会重新登记
   voidCommitment: (id: number) =>
     api.post<CommitmentMutationResponse>(`/memory/commitments/${id}/void`),
   deleteCommitment: (id: number) => api.delete<CommitmentMutationResponse>(`/memory/commitments/${id}`),

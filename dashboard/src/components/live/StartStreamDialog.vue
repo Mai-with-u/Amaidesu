@@ -75,7 +75,7 @@
         </div>
       </div>
 
-      <!-- TTS 开播期可见性：探针失败只提示不拦开播；引导里打开开关且引擎未装配则拦开播 -->
+      <!-- TTS 开播期可见性：健康检查失败只提示不拦开播；引导里打开开关且引擎未装配则拦开播 -->
       <div class="ss-group">
         <div class="ss-group-title">语音合成（TTS）</div>
         <div class="ss-row">

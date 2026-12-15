@@ -6,7 +6,7 @@
 - GET    /memory/commitments                  承诺列表（按状态 / 对象 / 游戏筛选）
 - POST   /memory/commitments                  手建一条承诺
 - POST   /memory/commitments/{id}/close       标已了结（做完或放弃）
-- POST   /memory/commitments/{id}/void        判误记（留墓碑，之后不再重复登记）
+- POST   /memory/commitments/{id}/void        判误记（留误记标记行，之后不再重复登记）
 - DELETE /memory/commitments/{id}             彻底删除
 - GET    /memory/archive/{session_id}         某一场的档案行（连同审核状态、每行在不在最新快照里）
 - POST   /memory/archive/{session_id}/lines   从这一场她的台词里截原话新增一行（锁住、放进最新快照）
@@ -228,7 +228,7 @@ async def close_commitment(
 
 @router.post("/commitments/{commitment_id}/void", response_model=CommitmentMutationResponse)
 async def void_commitment(commitment_id: int, commitments: CommitmentRepoDep) -> CommitmentMutationResponse:
-    """判误记：留一行墓碑，之后整理再遇到同一件事不会重新登记。"""
+    """判误记：留一行误记标记行，之后整理再遇到同一件事不会重新登记。"""
     changed = await commitments.void_commitment(commitment_id=commitment_id)
     if not changed:
         raise HTTPException(status_code=404, detail=f"承诺不存在: {commitment_id}")
@@ -237,7 +237,7 @@ async def void_commitment(commitment_id: int, commitments: CommitmentRepoDep) ->
 
 @router.delete("/commitments/{commitment_id}", response_model=CommitmentMutationResponse)
 async def delete_commitment(commitment_id: int, commitments: CommitmentRepoDep) -> CommitmentMutationResponse:
-    """彻底删除一条承诺（连墓碑也不留）。"""
+    """彻底删除一条承诺（连误记标记行也不留）。"""
     changed = await commitments.delete_commitment(commitment_id=commitment_id)
     if not changed:
         raise HTTPException(status_code=404, detail=f"承诺不存在: {commitment_id}")

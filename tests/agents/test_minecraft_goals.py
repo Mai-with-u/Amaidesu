@@ -346,7 +346,7 @@ async def test_a_death_recovery_question_is_handed_over_without_tracking_it() ->
 
 
 async def test_a_stalled_event_refreshes_the_goal_and_flags_the_callback() -> None:
-    """Mod 的停滞判定：目标还在跟踪、查询刷新后带 stalled 旗标交给回调。"""
+    """Mod 的停滞判定：目标还在跟踪、查询刷新后带 stalled 标志位交给回调。"""
     server, recorder = FakeMaicraft(), _Recorder()
     watch = _watch(server, recorder)
     await watch.step()
@@ -356,7 +356,7 @@ async def test_a_stalled_event_refreshes_the_goal_and_flags_the_callback() -> No
     await watch.step()
 
     assert [run.state for run in recorder.changed] == ["running"]
-    assert recorder.stalled == [True], "停滞旗标随查询结果一起交给回调"
+    assert recorder.stalled == [True], "停滞标志位随查询结果一起交给回调"
     assert watch.tracking(goal_id), "停滞不是结束，目标继续跟踪"
 
 

@@ -146,7 +146,7 @@ class ToolRegistry:
         # 直调是已知边界）。工具集刷新按当前 spec 重算，新工具天然携带
         # 自身的名单声明，不依赖注册期快照。
         self._visible_to: Dict[str, List[str]] = {}
-        # 生命周期批量启停的一次性旗标（start_providers/stop_providers 幂等守卫）
+        # 生命周期批量启停的一次性标志位（start_providers/stop_providers 幂等守卫）
         self._providers_started: bool = False
 
     # -------------------- 注册 --------------------

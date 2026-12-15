@@ -572,7 +572,7 @@ async def test_attribution_blocked_during_prelive(store: SQLiteDatabase, bus: Ev
 
     候场在正式场次开启之前：若此时弹幕采集器已启动，默认的"回退最近一场已结束"
     会把候场弹幕写进上一场直播，所以必须有显式阻断。候场状态由 PreliveCoordinator
-    独家持有，manager 经装配点注入的谓词只读查询（这里用可变旗标模拟协调器）。
+    独家持有，manager 经装配点注入的谓词只读查询（这里用可变标志位模拟协调器）。
     """
     prelive_blocked = {"value": False}
     manager = LiveSessionManager(

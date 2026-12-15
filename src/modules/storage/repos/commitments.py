@@ -276,7 +276,7 @@ class CommitmentRepo(BaseRepo):
         close_source: str = "human",
         updated_at_ms: Optional[int] = None,
     ) -> bool:
-        """运营者（或场内更正）判误记：转 void 留一行墓碑（保住「别再登记回来」的判据）。
+        """运营者（或场内更正）判误记：转 void 留一行误记标记（保住「别再登记回来」的判据）。
 
         同一事务里清掉该行的全文与向量派生索引行（判 void 后不再该收）。
         """
@@ -330,7 +330,7 @@ class CommitmentRepo(BaseRepo):
         return await self._run_in_executor(_exec)
 
     async def delete_commitment(self, *, commitment_id: int) -> bool:
-        """运营者删除一条承诺（彻底清掉，连墓碑也不留）。"""
+        """运营者删除一条承诺（彻底清掉，连误记标记行也不留）。"""
 
         def _exec() -> bool:
             with self._manager.transaction() as conn:

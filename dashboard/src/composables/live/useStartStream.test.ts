@@ -369,7 +369,7 @@ describe('useStartStream', () => {
     expect(stream.kind.value).toBe(stream.danmaku.value ? 'live' : 'rehearsal');
   });
 
-  it('TTS 探针：服务不可达只落提示不拦开播；配置或健康面读不到按缺席降级', async () => {
+  it('TTS 健康检查：服务不可达只落提示不拦开播；配置或健康面读不到按缺席降级', async () => {
     storageStub();
     healthMock.mockResolvedValue({
       data: {
