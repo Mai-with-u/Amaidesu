@@ -470,7 +470,7 @@ class LLMProfilesConfig(BaseConfig):
     def seed_verifier_models(cls, data: Any) -> Any:
         """已有安装新增核对器用途时沿用表达档模型引用，避免引用不存在的 default 模型。
 
-        ADR-080：核对器独立档的缺省口径是"沿用现模型引用但关思考"；既有配置
+        核对器独立档的缺省口径是"沿用现模型引用但关思考"；既有配置
         在封闭集扩员后照常加载，用户可随后把 verifier.model_list 换成更小的模型。
         """
         if not isinstance(data, dict) or "verifier" in data:

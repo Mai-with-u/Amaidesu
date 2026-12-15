@@ -398,7 +398,7 @@ class ProactiveTrigger:
         return self._last_silent_ms is not None
 
     def should_pace_speech(self, kind: TriggerKind) -> bool:
-        """本轮触发源的发言放行是否限速（ADR-080 发言侧节拍的适用范围）。
+        """本轮触发源的发言放行是否限速（发言侧节拍的适用范围）。
 
         自主找话说的源限速：``rundown_ready``（环节内持续产出）、``schedule``、
         ``cold``。即时信号不限速——环节切换开场白 / 超时提醒 / 运营递话 /
@@ -412,9 +412,9 @@ class ProactiveTrigger:
     def speech_release_wait_ms(self, last_speech_ms: Optional[int], now_ms: int) -> int:
         """发言放行侧的节拍：距上次开口还差多少毫秒满环节节奏间隔；0 = 已可放行。
 
-        ADR-080：防抖从开窗侧移除后，``rundown_ready_interval_ms`` 的防抖职责
-        保留原值移到发言放行时刻执行——只管"这句几时能说"，不再管"几时开始
-        想"。纯函数判定（无 I/O、无 asyncio），等待由调用方执行。
+        ``rundown_ready_interval_ms`` 的防抖职责在发言放行时刻执行（原值
+        保留）——只管"这句几时能说"，不管"几时开始想"。纯函数判定（无 I/O、
+        无 asyncio），等待由调用方执行。
         """
         if last_speech_ms is None or self._rundown_ready_interval_ms <= 0:
             return 0

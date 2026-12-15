@@ -221,7 +221,7 @@ async def enable_simulator(server: ServerDep) -> SimulatorAssemblyResponse:
 
     服务未装配时经组合根注入的 ``simulator_factory`` 现场装配（构造 +
     setup），``[simulator].enabled`` 写入 infra.toml 使下次启动保持启用。
-    启用与生成分离（ADR-050 决策 3 机制修订）：装配后待命，生成循环由
+    启用与生成分离：装配后待命，生成循环由
     ``/start`` 显式发起。
     """
     service = server.simulator_service

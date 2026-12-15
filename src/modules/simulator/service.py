@@ -17,12 +17,12 @@
 - **回放消息刷新时间戳**：StorageLedger 按 ``payload.timestamp_ms`` 落库，
   回放 emit 时把录制时的时间戳刷成当前时间，保证回放内容进入"最近窗口"
   查询语义；原始时刻保留在录制文件与日志中。
-- **采集器形态注入，正式场是唯一禁区**（ADR-050 决策 3 机制修订）：模拟器像采集器一样向事件流
+- **采集器形态注入，正式场是唯一禁区**：模拟器像采集器一样向事件流
   注入，不依附场次——未开播（无场次）时照常注入但不落库（调试语义，落库器对
   无归属消息本就跳过）；彩排场进行中注入并落库，进彩排线；正式场进行中拒绝
   启动、运行中遇正式场开播自动停下——真实观众会听到主播回应不存在的弹幕。
   场次归属用户，模拟器不代开也不代关。
-- **启用与生成分离**（ADR-050 决策 3 机制修订）：``[simulator].enabled`` 只管装配（组合根启动
+- **启用与生成分离**：``[simulator].enabled`` 只管装配（组合根启动
   时装配待命，也可在模拟器页运行期启用），生成循环永远由 ``start()`` 显式
   发起，重启后不自动恢复。
 - **独立生命周期**：模拟器的启停与 ``collectors.enabled`` 列表无关，
@@ -243,7 +243,7 @@ class SimulatorService:
         if mode == "off":
             self.logger.info("模拟器 mode=off，不启动世界循环")
             return "配置 mode=off，启动被拒绝"
-        # 正式场是唯一禁区（ADR-050 决策 3）：模拟器按采集器形态注入，正式场进行中拒绝——
+        # 正式场是唯一禁区：模拟器按采集器形态注入，正式场进行中拒绝——
         # 真实观众会听到主播回应不存在的弹幕
         if getattr(self._session_manager, "active_kind", None) == SESSION_KIND_LIVE:
             self.logger.warning("正式场次进行中，模拟器拒绝启动（模拟观众让路正式场）")
@@ -319,7 +319,7 @@ class SimulatorService:
         self._subscribed_live_started = False
 
     async def _on_live_started(self, event_name: str, payload: LiveStartedPayload, source: str) -> None:
-        """正式场开播 → 停下模拟器：开播是人的明确意图，模拟观众让路（唯一禁区，ADR-050 决策 3）。"""
+        """正式场开播 → 停下模拟器：开播是人的明确意图，模拟观众让路（唯一禁区）。"""
         del event_name, source
         if payload.kind != SESSION_KIND_LIVE or not self._is_started:
             return

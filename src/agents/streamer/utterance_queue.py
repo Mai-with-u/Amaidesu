@@ -669,7 +669,7 @@ class UtteranceQueue:
     async def wait_pending_capacity(self, max_pending: int, timeout_ms: Optional[int] = None) -> bool:
         """阻塞等待未播积压降到 ``max_pending`` 及以内（只看队列深度，不等当前句播完）。
 
-        供发言管线的"欠一句"放行谓词（ADR-080）：播放中允许最多 ``max_pending``
+        供发言管线的"欠一句"放行谓词：播放中允许最多 ``max_pending``
         句先排队，规划器不必等嘴念完才有资格出声；0 等价于只等队列排空（当前句
         是否在播不看——那是 ``wait_idle`` 的语义）。超时返回 ``False`` 不抛异常。
         """

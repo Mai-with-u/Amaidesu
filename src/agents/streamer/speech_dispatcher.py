@@ -88,8 +88,8 @@ class SpeechDispatcher:
             speech_cfg.get("wait_playback_timeout_ms", DEFAULT_WAIT_PLAYBACK_TIMEOUT_MS)
         )
         # 未播积压上限（句）：放行条件从"队列排空"放宽为"未播的话 ≤ max_pending"——
-        # 播放中允许下一句先排队，决策不必等嘴念完才有资格出声（ADR-080 想与说
-        # 节拍解耦的出口保险）；0 = 旧行为（等队列排空）。
+        # 播放中允许下一句先排队，决策不必等嘴念完才有资格出声（想与说节拍
+        # 解耦的出口保险）；0 = 旧行为（等队列排空）。
         self._speech_max_pending: int = int(speech_cfg.get("max_pending", DEFAULT_MAX_PENDING))
         self._tts_engine = tts_engine
         self._subtitle_service = subtitle_service
@@ -692,7 +692,7 @@ class SpeechDispatcher:
         （占位那路的台词入队后队列变忙，后到的那路再等这一句播完）。``gap_ms``：等过前一句时再空
         这么久才开口，空完重新判定一次。``timeout_ms=None`` 表示不限时。
 
-        ``max_pending``：放行谓词（ADR-080 "欠一句"）——未播积压 ≤ ``max_pending`` 即视为有空档，
+        ``max_pending``：放行谓词（"欠一句"）——未播积压 ≤ ``max_pending`` 即视为有空档，
         当前句在播不算占用；None = 旧语义（等嘴完全空，队列排空且当前句播完）。
         """
         deadline = None if timeout_ms is None else now_ms() + timeout_ms
@@ -737,8 +737,8 @@ class SpeechDispatcher:
     async def _wait_for_playback_slot(self) -> bool:
         """背压闸：未播的话不超过 ``max_pending``（0 = 旧行为等队列排空）才放行本次发言。
 
-        ADR-080 前放行条件是"队列排空"——发言节奏完全跟随语音播放，决策循
-        环单点串行（``_flush_lock``），该等待把整个"想"的节奏限到"说"的节奏。
+        放行条件不要求队列排空：若要求排空，发言节奏将完全跟随语音播放，
+        决策循环单点串行（``_flush_lock``），该等待会把整个"想"的节奏限到"说"的节奏。
         放行条件放宽为"未播的话 ≤ max_pending"（默认 1）：播放期间允许下一句
         先排队，决策不必等嘴念完才有资格出声；限住"想到就说"的过时上界，
         burst 时队满即暂停放行。放行条件任一即跳过等待：开关关闭、TTS
