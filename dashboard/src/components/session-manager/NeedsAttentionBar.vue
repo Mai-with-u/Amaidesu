@@ -60,7 +60,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   resettle: [item: LiveSessionItem];
   discard: [item: LiveSessionItem];
-  /** 看整理报告：跳记忆记录的整理页签 */
+  /** 看整理报告：跳记忆页的整理页签 */
   openSettleReport: [];
 }>();
 

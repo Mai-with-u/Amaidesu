@@ -96,7 +96,7 @@
  * 数据流与分工：清单侧（筛选 / 加载更多 / 多选 / 需处理清单 / 未筛选汇总）在
  * useSessionList，单场侧（深链选中 / 记录 / 各处置动作）在 useSessionDetail，
  * 显示口径在 utils/sessionManager——页面只做装配。"标记已审"不在这页（它是
- * 记忆记录审核动作的收尾）。
+ * 记忆页审核动作的收尾）。
  *
  * keep-alive 生命周期语义：页面被 keep-alive 缓存；onActivated 时刷新清单与
  * 需处理清单（记录由路由参数 watch 驱动自会跟上）。窄屏监听 matchMedia，

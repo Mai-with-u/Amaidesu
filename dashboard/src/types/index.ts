@@ -1723,7 +1723,7 @@ export interface ForgetListRemoveResponse {
   count: number;
 }
 
-// ===== 记忆记录（/api/v1/memory/commitments|archive|settle） =====
+// ===== 记忆数据（/api/v1/memory/commitments|archive|settle） =====
 
 /** 承诺状态：open 未了结 / closed 已了结 / void 判误记 */
 export type CommitmentStatus = 'open' | 'closed' | 'void';

@@ -73,7 +73,7 @@
       :class="`is-${memoryReminder.tone}`"
       aria-label="记忆待办提醒"
     >
-      <span class="memory-reminder-tag">记忆记录</span>
+      <span class="memory-reminder-tag">记忆</span>
       <span class="memory-reminder-text">{{ memoryReminder.text }}</span>
       <span class="grow" />
       <a class="card-link" href="/memory" @click.prevent="router.push('/memory')">去记忆页处理</a>
@@ -482,7 +482,7 @@ async function refreshSnapshot(): Promise<void> {
     // 观众接口失败时保留旧值（显示 0）
   }
 
-  // 记忆记录与候选待办计数（未装配返回 503 时静默略过，不影响首页）
+  // 记忆与候选待办计数（未装配返回 503 时静默略过，不影响首页）
   const [settleRes, viewerCandRes, playerCandRes] = await Promise.allSettled([
     commitmentsApi.getSettleState(),
     commitmentsApi.listCandidates('pending'),
