@@ -106,11 +106,11 @@ flowchart LR
    - 自主领航型游戏 Agent 接管主控后，以按存档分桶的待办清单与工作笔记（`todo` / `notebook`）驱动持续执行，自主拆解任务、读写告示牌、在游戏公屏与其他玩家交流，不再因完成单个子目标就停工等待外部发单。
    - 当游戏内长耗时目标挂起等待时，游戏 Agent 保持挂起零唤醒，不为了填补直播冷场而唤醒自身重上下文；冷场暖场由轻从侧主播按 45–60 秒低频兜底，且主播不对游戏执行做任何干预。
 
-5. **存储记忆与下播整理线（及 Dashboard 控制面）**：
+5. **存储记忆与下播整理线（及 Dashboard 控制接口）**：
    - **台词落库单轨不变**：无论来源是主播观众回复、冷场暖场还是游戏 `framework_commentary` 经 Replyer 润色后的实况解说，全部通过 `SpeechDispatcher` 发射 `streamer.speech` 落入 `live_chat`（保持 [ADR-015](015-live-chat-single-source.md) 单一事实源）。
    - **玩家与公屏落库单轨不变**：其他玩家公屏发言、角色自发公屏与玩家互动继续通过 `game.chat.received`、`game.self.chatted`、`game.player.interacted` 经 `GamePlayerLedger` 落库（保持 [ADR-075](075-game-players-by-uuid.md) 与 [ADR-078](078-game-social-facts-boundaries-and-governance.md) 边界不变）。
    - **下播整理零断裂**：`settle.py` 继续统一消费 `live_chat`、游戏事件、玩家公屏与玩家互动表，生成场次档案、公开承诺与游戏社交事实，无需为两种主控态分拆两套整理逻辑。
-   - **Dashboard 运行态控制面**：新增 `GET /api/v1/agents/lead` 与 `POST /api/v1/agents/lead`，向运营者实时呈现当前主控模式、主控 Agent、覆盖状态、候选与就绪列表及最近切换原因，并支持一键在 `auto`（自动跟随流程单与健康态）、`streamer`（强制收回主播主控）及具体候选游戏名之间手动切换。
+   - **Dashboard 运行态控制接口**：新增 `GET /api/v1/agents/lead` 与 `POST /api/v1/agents/lead`，向运营者实时呈现当前主控模式、主控 Agent、覆盖状态、候选与就绪列表及最近切换原因，并支持一键在 `auto`（自动跟随流程单与健康态）、`streamer`（强制收回主播主控）及具体候选游戏名之间手动切换。
 
 ## 替代方案（Alternatives）
 

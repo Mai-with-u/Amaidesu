@@ -35,7 +35,7 @@
 事件名第一段回答"**这件事是谁的事实**"——即拥有该事实的来源子系统。两类来源都合法：
 
 - **世界接入**：直播平台接入（弹幕/礼物/SC → `room`）、场次管理（`live`）、游戏 Agent（`game`）——它们感知外部世界发生的事实；
-- **内部组件**：Planner（`planner`）、主播 Agent（`streamer`）、TTS（`tts`）、流程单（`rundown`）、任务记录表（`task`）、Agent 控制面（`agent`）、系统核心（`core`）——它们是内部业务事实的归属方。
+- **内部组件**：Planner（`planner`）、主播 Agent（`streamer`）、TTS（`tts`）、流程单（`rundown`）、任务记录表（`task`）、Agent 控制接口（`agent`）、系统核心（`core`）——它们是内部业务事实的归属方。
 
 **放置规则**：新事件归属于"事实发生时谁拥有它"，而不是"谁消费它"或"它发生在哪个处理阶段"。归属拿不准时，问"这件事的原始记录写给谁的名下"。
 
@@ -53,7 +53,7 @@
 | **tts** | 一次发声实例的生命周期（开始 / 完成 / 失败），`utterance_id` 全链路串联；**终点广播**，消费者不得触发新决策 | `tts.utterance.started` / `tts.utterance.finished` / `tts.utterance.failed` |
 | **task** | 异步任务生命周期（受理 → 进行中含决策点 → 终态）。发起方订阅按 `payload.initiator` 过滤唤醒；**通知是提示、查询是事实源**（记录表是事实源） | `task.changed` |
 | **tool**（通配前缀） | 异步工具结果 / 工具健康切换。**通配 pattern**：`tool.result.#` / `tool.health.#` 一站式监听；emit 时用具体名 `tool.result.<tool_name>` | `tool.result.speak` / `tool.health.maicraft_speak` |
-| **agent** | Agent 控制面事实：Agent 收到提示（`agent.prompted`）与回复投递（`agent.replied`） | `agent.prompted` / `agent.replied` |
+| **agent** | Agent 控制接口事实：Agent 收到提示（`agent.prompted`）与回复投递（`agent.replied`） | `agent.prompted` / `agent.replied` |
 
 **`live_session_id` 注入**：room / game 事件携带 `live_session_id`（int 场次主键），发布方不填，由场次盖章拦截器注入。
 

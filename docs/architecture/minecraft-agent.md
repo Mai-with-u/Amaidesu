@@ -461,7 +461,7 @@ max_validation_retries = 3         # 图纸被 Mod 校验拒绝后的重画上�
 
 - 组件图与目录结构以代码为唯一事实源（`src/`、`ToolRegistry`）
 - [架构叙事](v2-architecture.md) — Agent/Tool 判据推导
-- [主从移交](dynamic-lead.md) — LeadCoordinator 状态机、12 时刻职责矩阵与 Dashboard 控制面
+- [主从移交](dynamic-lead.md) — LeadCoordinator 状态机、12 时刻职责矩阵与 Dashboard 控制接口
 - [事件系统](event-system.md) — game.* 事件语义单一事实源
 - [组件开发指南](../guides/component/README.md) — 游戏 Agent 范式
 - [使用指南](../guides/minecraft-agent.md) — 前置清单、配置与排障操作

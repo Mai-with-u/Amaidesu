@@ -23,7 +23,7 @@ v1 时代模拟直播间曾是功能巅峰（LLM 驱动观众生成、人设池�
    - **仿真（simulation）**：LLM 驱动的生成式虚拟直播间，服务开发期 Agent 行为锻炼与暴露——**恢复**。
 3. **mock 采集器移除 simulator 半吊子模式**（简化泊松 + 硬编码模板 + 双模式字段），"模拟"语义收敛到唯一承载者；修正 `mock_collector.py:229` 的错误注释。
 4. **simulator 包清理**：删除 stub（`simulator.py`）与零引用装饰器（`registry.py`）；修复 `service.py` 两处静默吞 `CancelledError`；其余 8 个实现类激活并保留其全部测试。
-5. **数据治理与基础设施地位正交**：模拟产生的数据在数据面永远是二等（`simulated` 溯源标记贯穿 payload → 存储贯穿列；所有统计查询排除——详见 [模拟器指南 - simulated 溯源定案](../guides/simulator.md) 节），但模拟器作为工具在开发面是一等（受支持、可装配、可测试）。两者不矛盾。
+5. **数据治理与基础设施地位正交**：模拟产生的数据在数据读取层面永远是二等（`simulated` 溯源标记贯穿 payload → 存储贯穿列；所有统计查询排除——详见 [模拟器指南 - simulated 溯源定案](../guides/simulator.md) 节），但模拟器作为工具在开发面是一等（受支持、可装配、可测试）。两者不矛盾。
 
 ## 理由（Rationale）
 
@@ -58,4 +58,4 @@ v1 时代模拟直播间曾是功能巅峰（LLM 驱动观众生成、人设池�
 
 **对本文的再审判**：原决策 1（开发基础设施定位）、4（清理与激活）保留；原决策 2 的"互补共存"表述、决策 3（mock 职责纯化保留）被本修订取代——确定性回放能力保留，承载者从采集器变为模拟器的 replay 模式。"模拟一词收敛到唯一承载者"的目标以更彻底的方式达成。
 
-**后果更新**：`collectors/mock/` 目录删除（含 /api/v1/mock/* 控制面与前端孤儿类型）；Dashboard 模拟器页扩为工作台（模式/回放/人设/礼物）；组合根向 SimulatorService 注入 SQLiteStore。
+**后果更新**：`collectors/mock/` 目录删除（含 /api/v1/mock/* 控制接口与前端孤儿类型）；Dashboard 模拟器页扩为工作台（模式/回放/人设/礼物）；组合根向 SimulatorService 注入 SQLiteStore。
