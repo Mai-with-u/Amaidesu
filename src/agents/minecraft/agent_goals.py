@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Optional
 
 from src.agents.minecraft.attention_matrix import items_tossed_line
-from src.agents.minecraft.chosen_death import is_suicide_ability
+from src.agents.minecraft.chosen_death import is_chosen_death
 from src.agents.minecraft.context import (
     FACTS_KEY,
     STATE_KEY,
@@ -225,10 +225,10 @@ class GoalTrackMixin:
             if len(self._batch_body_events) > MAX_BATCH_BODY_EVENTS:
                 self._batch_body_events = self._batch_body_events[-MAX_BATCH_BODY_EVENTS:]
         # 优先认事件流里实际开始的步骤。旧版没有步骤开始事件，仍可从独立目标和死亡原文认出回城。
-        chosen_death = kind == "character_died" and (
-            event.get("intentional") is True
-            or any(is_suicide_ability(ability) for ability in self._goals.tracked_abilities())
-            or "寻死" in message
+        chosen_death = kind == "character_died" and is_chosen_death(
+            intentional=event.get("intentional"),
+            tracked_abilities=self._goals.tracked_abilities(),
+            message=message,
         )
         route = route_body_event(kind, chosen_death=chosen_death)
         if route.urgent_marker:

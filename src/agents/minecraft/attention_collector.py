@@ -31,7 +31,7 @@ from src.agents.minecraft.attention_matrix import (
     summarize,
     without_coordinates,
 )
-from src.agents.minecraft.chosen_death import CHOSEN_DEATH_LINE, SuicideWatch
+from src.agents.minecraft.chosen_death import CHOSEN_DEATH_LINE, SuicideWatch, is_chosen_death
 from src.agents.minecraft.events_collector import MaicraftEventsCollector
 from src.agents.minecraft.others_food import OTHERS_FOOD_TAKEN, food_taken_of, spoken_line
 from src.agents.minecraft.others_things import (
@@ -113,8 +113,8 @@ class MaicraftAttentionCollector(MaicraftEventsCollector):
             return True
         summary = summarize(kind, source_type, str(event.get("message") or ""))
         # Mod 执行寻死命令时的死亡原文自带"寻死"标识；sequence 包着的寻死可能没有可盯的独立寻死目标事件，
-        # 白话摘要里认出这个标识同样按自己选的死讲
-        intentional = kind == "died" and (self._suicides.chosen() or "寻死" in summary)
+        # 白话摘要里认出这个标识同样按自己选的死讲——判定统一走 is_chosen_death
+        intentional = kind == "died" and is_chosen_death(message=summary, watch_chosen=self._suicides.chosen())
         if intentional:
             # 寻死跑着的时候死的：开着死亡不掉落回重生点，是回家的办法，主播轻松带过，不当事故讲、不当伤心事记
             summary = CHOSEN_DEATH_LINE

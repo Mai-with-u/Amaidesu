@@ -19,13 +19,14 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Optional, Set
+from typing import Any, Callable, Dict, Optional, Sequence, Set
 
 __all__ = [
     "CHOSEN_DEATH_LINE",
     "CHOSEN_DEATH_NOTICE",
     "SuicideWatch",
     "ability_of",
+    "is_chosen_death",
     "is_suicide_ability",
     "suicide_goal_of",
 ]
@@ -61,6 +62,33 @@ def is_suicide_ability(ability: str) -> bool:
     """能力名是不是寻死：``suicide``，或带命名空间的 ``maicraft:suicide``。"""
     name = str(ability or "").strip()
     return name == "suicide" or name.endswith(":suicide")
+
+
+#: 死亡原文里 Mod 自带的寻死标识（"死了：被杀死了，等重生，寻死，发寻死命令"）
+CHOSEN_DEATH_TEXT_MARKER = "寻死"
+
+
+def is_chosen_death(
+    *,
+    intentional: Any = None,
+    watch_chosen: bool = False,
+    tracked_abilities: Sequence[str] = (),
+    message: str = "",
+) -> bool:
+    """这条死亡是不是自己选的寻死（回重生点）。四个来源任一成立即认：
+
+    - 事件自带 ``intentional`` 标识（上游观察点已认出并标好的）；
+    - ``watch_chosen``：SuicideWatch 判定此刻有寻死在跑、或死亡落在刚结束后的宽限窗内；
+    - 跟踪名单里还有寻死目标（本 Agent 自己下的 ``suicide`` 目标还没结束）；
+    - 死亡原文带 Mod 的"寻死"标识（旧版 Mod 包在 sequence 里的寻死没有独立目标事件可盯）。
+    """
+    if intentional is True:
+        return True
+    if watch_chosen:
+        return True
+    if any(is_suicide_ability(ability) for ability in tracked_abilities):
+        return True
+    return CHOSEN_DEATH_TEXT_MARKER in message
 
 
 def ability_of(event: Dict[str, Any]) -> Optional[str]:

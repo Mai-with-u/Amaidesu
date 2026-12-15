@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional
 from src.modules.logging import get_logger
 from src.modules.utils.time_utils import now_ms
 
-from .chosen_death import SuicideWatch
+from .chosen_death import SuicideWatch, is_chosen_death
 from .commentary_guard import is_guarded_ability
 from .maicraft import AWAITING_ANSWER, EVENTS, GOAL, EventsPage, GoalRun, MaicraftReply, events_page_of, goal_run_of
 
@@ -275,7 +275,9 @@ class GoalWatch:
         if isinstance(goal_id, int) and goal_id in self._goals:
             self._chosen_death.observe(event)
         if kind in _BODY_EVENT_KINDS:
-            if kind == "character_died" and self._chosen_death.chosen():
+            # 只有 watch 判定在本侧标 intentional；其余来源（intentional 标识、跟踪名单、原文兜底）
+            # 交给下游按同一判定函数自认（判定统一走 is_chosen_death）
+            if kind == "character_died" and is_chosen_death(watch_chosen=self._chosen_death.chosen()):
                 event = {**event, "intentional": True}
             await self._on_body_event(event)
             return
