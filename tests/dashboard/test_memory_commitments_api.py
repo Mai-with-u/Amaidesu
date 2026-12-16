@@ -10,16 +10,20 @@ from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.models.memory import KeptSnapshotLine, PendingArchiveLine, PendingViewerCandidate
 from src.modules.storage.repos.viewer_candidates import replace_session_candidates
 
+from tests.dashboard.fakes import database_stub
+
 
 @pytest.fixture
 async def client(api, store: SQLiteDatabase):
     return await api(
-        session_repo=store.sessions,
-        viewer_repo=store.viewers,
-        commitments_repo=store.commitments,
-        archive_repo=store.archive,
-        memory_review_repo=store.memory_review,
-        viewer_candidate_repo=store.viewer_candidates,
+        database=database_stub(
+            sessions=store.sessions,
+            viewers=store.viewers,
+            commitments=store.commitments,
+            archive=store.archive,
+            memory_review=store.memory_review,
+            viewer_candidates=store.viewer_candidates,
+        ),
     )
 
 
@@ -264,7 +268,9 @@ async def test_resettle_refuses_a_session_with_human_edits(client, store: SQLite
 
 async def test_review_writes_answer_503_without_the_review_repo(api, store: SQLiteDatabase) -> None:
     """没装审核仓储：改动端点 503；档案列表照常返回，只是不带审核状态。"""
-    client = await api(session_repo=store.sessions, archive_repo=store.archive)
+    client = await api(
+        database=database_stub(sessions=store.sessions, archive=store.archive),
+    )
     session_id = await _ended_session(store)
     line_id = await store.archive.insert_line(live_session_id=session_id, text="档案", quote="档案", evidence_chat_id=1)
 

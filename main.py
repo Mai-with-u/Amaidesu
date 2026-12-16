@@ -881,13 +881,13 @@ async def _assemble_app_components(
         return AgentManager(
             tool_registry=built["tool_registry"],
             database=built["database"],
-            embedding_setup=built["embedding_setup"],
+            embedding_setup=built.get("embedding_setup"),
             # 删除/遮名服务：回忆工具与线索推送按它遮名、核对遗忘命令
-            privacy_service=built["privacy_service"],
+            privacy_service=built.get("privacy_service"),
             # 存储账本：下播收尾由主播 Agent 编排（等道别与整理落库后再做清理）
             storage_recorder=built["storage_recorder"],
             lead_coordinator=None,
-            maigo_bridge=built["maigo_bridge"],
+            maigo_bridge=built.get("maigo_bridge"),
             supervisor_config=supervisor_config,
         )
 
@@ -1064,23 +1064,23 @@ async def _assemble_app_components(
                 stall_auto_cancel_alerts=built["stall_auto_cancel_alerts"],
                 tts_engine=built["tts_engine"],
                 # 字幕服务永远传入；跟随播放 vs 直出由 SpeechDispatcher 构造期择流
-                subtitle_service=built["subtitle_service"],
+                subtitle_service=built.get("subtitle_service"),
                 session_manager=built["session_manager"],
                 # 按域仓储门面（对话历史/流程单/场次/话题/承诺/档案/记忆/
                 # 游戏名册等统一从这里拆）；database 缺失 = StreamerAgent
                 # 历史读取等仓储能力整体短路
                 database=built["database"],
-                embedding_setup=built["embedding_setup"],
+                embedding_setup=built.get("embedding_setup"),
                 # 删除/遮名服务：回忆工具与线索推送按它遮名、核对遗忘命令
-                privacy_service=built["privacy_service"],
+                privacy_service=built.get("privacy_service"),
                 # 存储账本：主播 Agent 据此编排下播收尾
                 storage_recorder=built["storage_recorder"],
                 # 组合根无独立 context 组装配置来源：显式 None（Planner 走内置默认）
                 context_assembler_config=None,
-                task_tracker=built["task_tracker"],
+                task_tracker=built.get("task_tracker"),
                 task_records=built["task_records"],
-                lead_coordinator=built["lead_coordinator"],
-                maigo_bridge=built["maigo_bridge"],
+                lead_coordinator=built.get("lead_coordinator"),
+                maigo_bridge=built.get("maigo_bridge"),
             ),
         )
 
@@ -1107,7 +1107,7 @@ async def _assemble_app_components(
             lipsync_analyzer=built["lipsync_analyzer"],
             avatar_platform=avatar_platform,
             # 平台自带的字幕显示面（VRChat 头顶聊天框）登记为同一个字幕服务的后端，跟随已选定的字幕源
-            subtitle_service=built["subtitle_service"],
+            subtitle_service=built.get("subtitle_service"),
             avatar_tracking=built["avatar_tracking"],
         )
         from src.modules.tools.bootstrap import CORE_MEMBER_COUNT, FAILED
@@ -1168,7 +1168,7 @@ async def _assemble_app_components(
             config=prelive_config,
             obs_switch_scene=_prelive_switch_scene,
             obs_scene_names=_prelive_scene_names,
-            maigo_bridge=built["maigo_bridge"],
+            maigo_bridge=built.get("maigo_bridge"),
             config_provider=_prelive_config_snapshot,
         )
         prelive_manager.bind_events()
@@ -1343,7 +1343,7 @@ async def _assemble_app_components(
                 built["task_records"],
                 event_bus=built["event_bus"],
                 delegation_core=delegation_core,
-                lead_coordinator=built["lead_coordinator"],
+                lead_coordinator=built.get("lead_coordinator"),
                 wrapup_active_provider=_wrapup_active,
             )
             framework_count = built["tool_registry"].register_provider(framework_provider)
@@ -1444,83 +1444,13 @@ async def _assemble_app_components(
             persist=log_streamer_persist,
             persist_dir=log_streamer_persist_dir,
         )
+        # 先登记再启动：装配期异常收口靠产物表里的 log_streamer 兜底停止
         built["log_streamer"] = log_streamer
         return await _start_dashboard(
-            dashboard_config,
-            dev_webui,
-            built["event_bus"],
-            config_service,
-            built["collector_manager"],
-            built["agent_manager"],
-            built.get("tool_operations"),
-            built["llm_service"],
-            log_streamer,
-            built["simulator_service"],
-            built["event_recorder"],
-            built["session_manager"],
-            session_repo=built["database"].sessions,
-            # 候场协调器仅在配置含 agents 段时装配（登记进 built），此处按 built 安全读取，
-            # 极简配置（无 agents 段）下为 None，dashboard 以无候场能力形态正常启动
-            prelive_manager=built.get("prelive_manager"),
-            llm_repo=built["database"].llm,
-            rundown_repo=built["database"].rundowns,
-            # 场次复盘聚合/导出的数据源：game_events 计数与 db 快照副本路径
-            event_repo=built["database"].events,
-            storage_db_path=built["database"].db_path,
-            # 直播切片编排（WebUI 切片页业务面）
-            clipping_service=built["clipping_service"],
-            # 复盘总结面板读 session_recaps；流程单执行面板读变更事实行
-            # 承诺表：承诺与场次档案（下播整理写入；WebUI 查看与纠错）
-            commitments_repo=built["database"].commitments,
-            archive_repo=built["database"].archive,
-            # 复盘页「本场记忆线索」：被动想起推了什么、用上没有
-            memory_cue_log_repo=built["database"].memory_cue_log,
-            # 记忆页人工审核：改标题、标稳定、放回快照、新增一行、标已审
-            memory_review_repo=built["database"].memory_review,
-            # 记忆页观众候选审核区：批准才进记忆
-            viewer_candidate_repo=built["database"].viewer_candidates,
-            # 记忆页"游戏里的人"：玩家列表、观众对号确认
-            game_player_repo=built["database"].game_players,
-            # 模型页语义检索区：嵌入客户端建没建起来、是不是在退避
-            embedding_setup=built["embedding_setup"],
-            # 主播记忆页查看与编辑长期记忆文件（MEMORY.md）
-            rundown_transition_repo=built["database"].rundown_transitions,
-            # 流程单执行视图补"还没走到"的计划环节（该场实例快照）
-            rundown_instance_repo=built["database"].rundown_instances,
-            # 编排页提问箱：运营塞的话题卡，主播杂谈冷场时抽来开话头
-            talk_card_repo=built["database"].talk_cards,
-            # 游戏问题反馈（WebUI 查看、推送重发与 issue 落账）
-            problem_feedback_repo=built["database"].game_problem_feedback,
-            problem_feedback_delivery_repo=built["database"].game_problem_feedback_delivery,
-            # 观众域查询接口：列表 / 档案 / 对话 / 贡献聚合直查存储层
-            viewer_repo=built["database"].viewers,
-            chat_repo=built["database"].chat,
-            # 话题快照仓储：控制台话题行首屏回填端点直查 timeline_summary
-            topic_repo=built["database"].topics,
-            # 模拟域仓储：模拟器页"启用"按钮运行期装配 SimulatorService 的数据源
-            sim_repo=built["database"].sim,
-            # 切片运行期装配工厂需要完整库门面（多仓储同源）
-            database=built["database"],
-            # MaiGO 跨端记忆同步桥：控制台同步页与健康墙的数据源
-            maigo_bridge=built["maigo_bridge"],
-            # 问题反馈推送服务（开发群渠道）：自动推送与接口重发共用同一个实例
-            problem_feedback_push_service=built["problem_feedback_push_service"],
-            # 同步内容读取服务：「Maigo 同步」页内容页签的出账/签入/接收留档数据源
-            maigo_content=built.get("maigo_content"),
-            # 观众画像仓储：/api/v1/memory/* 管理接口与主播 Agent 共用同一张表
-            # 观众身份人工处理：待确认页、合并与取消关联
-            viewer_identity_repo=built["database"].viewer_identity,
-            privacy_service=built["privacy_service"],
-            # 任务卡快照与运营委派的数据源（通用任务基建 + 组合根单例委派受理核心 + 动态主从协调器）
-            task_tracker=built["task_tracker"],
-            delegation_core=built.get("delegation_core"),
-            lead_coordinator=built["lead_coordinator"],
-            # 请求历史管理器：与引擎写入侧同源的共享实例
-            request_history_manager=built["request_history_manager"],
-            # 基础设施直测面：/api/v1/debug/subtitle|tts 端点的数据源
-            subtitle_service=built["subtitle_service"],
-            tts_engine=built.get("tts_engine"),
-            avatar_tracking=built.get("avatar_tracking"),
+            built,
+            dashboard_config=dashboard_config,
+            dev_webui=dev_webui,
+            config_service=config_service,
             instance_lock=instance_lock,
         )
 
@@ -1963,57 +1893,25 @@ async def _register_agents_from_config(
 
 
 async def _start_dashboard(
+    built: Dict[str, Any],
+    *,
     dashboard_config: Dict[str, Any],
     dev_webui: bool,
-    event_bus: EventBus,
     config_service: ConfigService,
-    collector_manager: Optional["CollectorManager"] = None,
-    agent_manager: Optional["AgentManager"] = None,
-    tool_operations: Optional["ToolOperations"] = None,
-    llm_service=None,
-    log_streamer=None,
-    simulator_service: Optional["SimulatorService"] = None,
-    event_recorder: Optional["EventHistoryRecorder"] = None,
-    session_manager: Optional["LiveSessionManager"] = None,
-    prelive_manager: Optional["PreliveCoordinator"] = None,
-    session_repo=None,
-    llm_repo=None,
-    rundown_repo=None,
-    viewer_repo=None,
-    chat_repo=None,
-    topic_repo=None,
-    viewer_identity_repo=None,
-    privacy_service=None,
-    event_repo=None,
-    commitments_repo=None,
-    archive_repo=None,
-    memory_cue_log_repo=None,
-    memory_review_repo=None,
-    viewer_candidate_repo=None,
-    game_player_repo=None,
-    embedding_setup=None,
-    rundown_transition_repo=None,
-    rundown_instance_repo=None,
-    talk_card_repo=None,
-    problem_feedback_repo=None,
-    problem_feedback_delivery_repo=None,
-    problem_feedback_push_service: Optional[ProblemFeedbackPushService] = None,
-    storage_db_path=None,
-    task_tracker=None,
-    delegation_core=None,
-    lead_coordinator=None,
-    subtitle_service=None,
-    tts_engine=None,
-    request_history_manager=None,
-    avatar_tracking: Optional[TrackingRuntime] = None,
-    sim_repo=None,
-    clipping_service=None,
-    maigo_bridge: Optional[MaiGOBridge] = None,
-    maigo_content: Optional[MaigoSyncContentService] = None,
-    database=None,
     instance_lock: Optional[SingleInstanceLock] = None,
-):
-    """启动 DashboardServer（仅作为 WebUI observer，不参与决策数据流）。"""
+) -> Optional["DashboardServer"]:
+    """启动 DashboardServer（仅作为 WebUI observer，不参与决策数据流）。
+
+    组件依赖统一从装配产物表 ``built``（组合根装配条目的产物，含 Dashboard
+    消费的装配中间件）按条目名取用；仓储不再逐个透传，DashboardServer 直接
+    收 ``database`` 存储门面，api 层经 ``server.repo(<门面属性名>)`` 按需取用。
+    """
+    log_streamer = built.get("log_streamer")
+    database = built.get("database")
+    event_bus = built.get("event_bus")
+    llm_service = built.get("llm_service")
+    event_recorder = built.get("event_recorder")
+    session_manager = built.get("session_manager")
     try:
         dashboard_config = dict(dashboard_config)
         dashboard_config["dev_mode"] = dev_webui
@@ -2026,8 +1924,8 @@ async def _start_dashboard(
         async def _assemble_simulator() -> "SimulatorService":
             service = SimulatorService(
                 event_bus=event_bus,
-                sim_repo=sim_repo,
-                chat_repo=chat_repo,
+                sim_repo=database.sim if database is not None else None,
+                chat_repo=database.chat if database is not None else None,
                 services_by_type={type(llm_service): llm_service} if llm_service is not None else {},
                 session_manager=session_manager,
             )
@@ -2040,7 +1938,7 @@ async def _start_dashboard(
             raw = config_service.get_section("clipping", {}) or {}
             fresh_config = ClippingConfigSchema(**raw) if isinstance(raw, dict) else ClippingConfigSchema()
             if database is None:
-                raise RuntimeError("切片运行期装配缺数据库门面（_start_dashboard 未注入 database）")
+                raise RuntimeError("切片运行期装配缺数据库门面（装配产物表未登记 database）")
             rebuilt = ClippingService(
                 event_bus=event_bus,
                 database=database,
@@ -2055,66 +1953,42 @@ async def _start_dashboard(
             event_bus=event_bus,
             config_service=config_service,
             dashboard_config=typed_dashboard_config,
-            collector_manager=collector_manager,
-            agent_manager=agent_manager,
-            tool_registry=(agent_manager.tool_registry if agent_manager else None),
-            tool_operations=tool_operations,
+            collector_manager=built.get("collector_manager"),
+            agent_manager=built.get("agent_manager"),
+            tool_registry=(built["agent_manager"].tool_registry if built.get("agent_manager") else None),
+            tool_operations=built.get("tool_operations"),
             llm_manager=llm_service,
-            request_history_manager=request_history_manager,
+            request_history_manager=built.get("request_history_manager"),
             # 直播切片编排（WebUI 切片页的业务面；未启用为 None，端点 503）
-            clipping_service=clipping_service,
+            clipping_service=built.get("clipping_service"),
             clipping_factory=_assemble_clipping,
             # MaiGO 跨端记忆同步桥（「Maigo 同步」页与健康墙 maigo 域的数据源；未启用为 None）
-            maigo_bridge=maigo_bridge,
+            maigo_bridge=built.get("maigo_bridge"),
             # 同步内容读取服务（「Maigo 同步」页内容页签的数据源；未装配为 None）
-            maigo_content=maigo_content,
+            maigo_content=built.get("maigo_content"),
             prompt_manager=get_prompt_manager(),
             log_streamer=log_streamer,
-            simulator_service=simulator_service,
+            simulator_service=built.get("simulator_service"),
             simulator_factory=_assemble_simulator,
             session_manager=session_manager,
             # 候场倒计时与临时维护协调器（未装配为 None，相关端点 503）
-            prelive_manager=prelive_manager,
-            # 场次行读面：回看端点直查 live_sessions（与场次管理器写面分离）
-            session_repo=session_repo,
-            llm_repo=llm_repo,
-            # 流程单库仓库：Dashboard 编排页 CRUD 与主播 Agent 共用同一 SQLite 表
-            rundown_repo=rundown_repo,
-            # 观众域仓储：统计表（viewers）与明细三表（live_chat 族）
-            viewer_repo=viewer_repo,
-            chat_repo=chat_repo,
-            # 话题快照仓储：控制台话题行首屏回填端点直查 timeline_summary
-            topic_repo=topic_repo,
-            # 观众身份人工处理：待确认页、合并与取消关联（/api/v1/viewers/pending|merge|keep|unlink）
-            viewer_identity_repo=viewer_identity_repo,
-            privacy_service=privacy_service,
-            # 场次复盘面：game_events 计数仓储与 db 快照路径（/api/v1/review*）
-            event_repo=event_repo,
-            # 承诺表：承诺与场次档案的查看、纠错与整理状态
-            commitments_repo=commitments_repo,
-            archive_repo=archive_repo,
-            memory_cue_log_repo=memory_cue_log_repo,
-            memory_review_repo=memory_review_repo,
-            viewer_candidate_repo=viewer_candidate_repo,
-            game_player_repo=game_player_repo,
-            embedding_setup=embedding_setup,
-            # 流程单执行面板读变更事实行
-            rundown_transition_repo=rundown_transition_repo,
-            rundown_instance_repo=rundown_instance_repo,
-            talk_card_repo=talk_card_repo,
-            problem_feedback_repo=problem_feedback_repo,
-            problem_feedback_delivery_repo=problem_feedback_delivery_repo,
-            problem_feedback_push_service=problem_feedback_push_service,
-            storage_db_path=storage_db_path,
+            prelive_manager=built.get("prelive_manager"),
+            # 存储门面：回看/观众/流程单/用量/记忆/提问箱/问题反馈等读面经
+            # server.repo(<门面属性名>) 按需取仓储
+            database=database,
+            privacy_service=built.get("privacy_service"),
+            problem_feedback_push_service=built.get("problem_feedback_push_service"),
+            # 嵌入装配结果：/api/v1/llm/embedding 报语义检索实际开没开
+            embedding_setup=built.get("embedding_setup"),
             # 任务跟踪器：任务卡快照（GET /api/v1/tasks）与运营委派的数据源（共享同一个 DelegationCore 与 LeadCoordinator）
-            task_tracker=task_tracker,
-            delegation_core=delegation_core,
-            lead_coordinator=lead_coordinator,
+            task_tracker=built.get("task_tracker"),
+            delegation_core=built.get("delegation_core"),
+            lead_coordinator=built.get("lead_coordinator"),
             # 字幕服务与 TTS 引擎：/api/v1/debug 直测端点经此驱动真实基础设施
-            subtitle_service=subtitle_service,
-            tts_engine=tts_engine,
+            subtitle_service=built.get("subtitle_service"),
+            tts_engine=built.get("tts_engine"),
             # 形象调校页的数据源：实时调面捕合成器并写回 avatar.toml
-            avatar_tracking=avatar_tracking,
+            avatar_tracking=built.get("avatar_tracking"),
             # 诊断落盘器：场次回看事件侧读 logs/events 诊断流的目录来源
             # （所有权在 EventHistoryRecorder，这里共享引用）
             diagnostics_writer=(event_recorder.diagnostics_writer if event_recorder else None),

@@ -38,7 +38,7 @@ class RepoUnavailableError(RuntimeError):
 
 def require_viewer_repo(server: "DashboardServer") -> Any:
     """取观众统计仓储，未装配时抛 :class:`RepoUnavailableError`。"""
-    repo = server.viewer_repo
+    repo = server.repo("viewers")
     if repo is None:
         raise RepoUnavailableError("观众统计仓储不可用")
     return repo
@@ -46,7 +46,7 @@ def require_viewer_repo(server: "DashboardServer") -> Any:
 
 def require_identity_repo(server: "DashboardServer") -> Any:
     """取观众身份人工处理仓储，未装配时抛 :class:`RepoUnavailableError`。"""
-    repo = server.viewer_identity_repo
+    repo = server.repo("viewer_identity")
     if repo is None:
         raise RepoUnavailableError("观众身份仓储不可用")
     return repo
@@ -54,7 +54,7 @@ def require_identity_repo(server: "DashboardServer") -> Any:
 
 def require_chat_repo(server: "DashboardServer") -> Any:
     """取直播明细仓储，未装配时抛 :class:`RepoUnavailableError`。"""
-    repo = server.chat_repo
+    repo = server.repo("chat")
     if repo is None:
         raise RepoUnavailableError("直播明细仓储不可用")
     return repo

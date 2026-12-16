@@ -118,7 +118,7 @@ PreliveDep = Annotated[
 
 async def _fetch_session_row(server: "DashboardServer", session_id: int) -> LiveSession:
     """直查 live_sessions 行；场次行仓储未装配 503，行不存在 404。"""
-    session_repo = server.session_repo
+    session_repo = server.repo("sessions")
     if session_repo is None:
         raise HTTPException(status_code=503, detail="SessionRepo 未装配")
     row = await session_repo.get_live_session(live_session_id=session_id)
@@ -133,7 +133,7 @@ async def _planned_segments_of(server: "DashboardServer", session_id: int) -> Li
     实例快照是一场直播一份的环节全量，模板后来被改写也不回溯影响该场口径；
     仓储未装配或该场没有实例行时返回空列表（不影响执行视图本身）。
     """
-    repo = server.rundown_instance_repo
+    repo = server.repo("rundown_instances")
     if repo is None:
         return []
     instance = await repo.get_by_session(session_id)
@@ -157,7 +157,7 @@ async def _planned_segments_of(server: "DashboardServer", session_id: int) -> Li
 
 def _read_model(server: "DashboardServer", manager: "LiveSessionManager") -> SessionReadModel:
     """场次读取模型：行仓储 + 进行中归属（管理器是场次归属的唯一事实源）。"""
-    session_repo = server.session_repo
+    session_repo = server.repo("sessions")
     if session_repo is None:
         raise HTTPException(status_code=503, detail="SessionRepo 未装配")
     return SessionReadModel(session_repo, lambda: manager.active_pk)
@@ -475,10 +475,10 @@ async def list_residual_sessions(
 
     行详情（标题/开始时刻/消息数）随条目回传，供续播弹窗展示"要接回的是哪一场"。
     """
-    session_repo = server.session_repo
+    session_repo = server.repo("sessions")
     if session_repo is None:
         raise HTTPException(status_code=503, detail="SessionRepo 未装配")
-    chat_repo = server.chat_repo
+    chat_repo = server.repo("chat")
     items: List[SessionItem] = []
     for pk in manager.pending_residual_pks:
         row = await session_repo.get_live_session(live_session_id=pk)
@@ -648,7 +648,7 @@ async def regenerate_session_overview(
         raise HTTPException(status_code=502, detail=f"概览生成失败: {exc}") from exc
     if not written:
         raise HTTPException(status_code=409, detail="这场没有留下可概括的记录（话题摘要、游戏事件与委派记录均为空）")
-    fresh = await server.session_repo.get_live_session(live_session_id=session_id)
+    fresh = await server.repo("sessions").get_live_session(live_session_id=session_id)
     if fresh is None:
         raise HTTPException(status_code=404, detail=f"场次不存在: {session_id}")
     return SessionOverviewRegenerateResponse(overview=str(fresh.overview or ""), title=fresh.title)
@@ -785,7 +785,7 @@ async def session_record(
 
 async def _with_message_count(server: "DashboardServer", row: LiveSession) -> LiveSessionListItem:
     """补上单行的消息数聚合列（列表读模型行才有这一列，单行查询要自己补）。"""
-    chat_repo = server.chat_repo
+    chat_repo = server.repo("chat")
     details = await chat_repo.count_session_details(live_session_id=row.id) if chat_repo is not None else 0
     return LiveSessionListItem(**row.model_dump(), message_count=details)
 
@@ -815,7 +815,7 @@ async def session_timeline(
     """
     row = await _fetch_session_row(server, session_id)
 
-    chat_repo = server.chat_repo
+    chat_repo = server.repo("chat")
     if chat_repo is None:
         raise HTTPException(status_code=503, detail="ChatRepo 未装配")
     detail_rows = await list_session_details(
@@ -875,7 +875,7 @@ async def session_search(
         raise HTTPException(status_code=422, detail="关键词不能为空")
     row = await _fetch_session_row(server, session_id)
 
-    chat_repo = server.chat_repo
+    chat_repo = server.repo("chat")
     if chat_repo is None:
         raise HTTPException(status_code=503, detail="ChatRepo 未装配")
     detail_rows = await search_session_details(chat_repo, session_id, keyword=keyword, limit=limit)
@@ -911,7 +911,7 @@ async def session_rundown_execution(
     附上该场实例快照里的计划环节全量（含尚未到达的），执行视图与计划列表
     合起来才是这场直播的完整流程单。
     """
-    repo = server.rundown_transition_repo
+    repo = server.repo("rundown_transitions")
     if repo is None:
         raise HTTPException(status_code=503, detail="RundownTransitionRepo 未装配")
     row = await _fetch_session_row(server, session_id)

@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Annotated, Dict, List, NoReturn, Optional, Seq
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from src.modules.background import get_registry as get_task_registry
-from src.modules.dashboard.dependencies import server_component
+from src.modules.dashboard.dependencies import database_repo
 from src.modules.dashboard.services.session_manager import (
     SessionReadModel,
     count_settle_states,
@@ -88,22 +88,16 @@ logger = get_logger("MemoryCommitmentsApi")
 router = APIRouter()
 
 # 组件访问声明：承诺仓储未装配（极简启动 / 部分测试）时统一 503
-CommitmentRepoDep = Annotated[
-    "CommitmentRepo", Depends(server_component("commitments_repo", missing_detail="承诺表不可用"))
-]
-ArchiveRepoDep = Annotated["ArchiveRepo", Depends(server_component("archive_repo", missing_detail="场次档案不可用"))]
-SessionRepoDep = Annotated["SessionRepo", Depends(server_component("session_repo", missing_detail="场次表不可用"))]
+CommitmentRepoDep = Annotated["CommitmentRepo", Depends(database_repo("commitments", missing_detail="承诺表不可用"))]
+ArchiveRepoDep = Annotated["ArchiveRepo", Depends(database_repo("archive", missing_detail="场次档案不可用"))]
+SessionRepoDep = Annotated["SessionRepo", Depends(database_repo("sessions", missing_detail="场次表不可用"))]
 # 观众昵称是展示用的加项：没有观众仓储时列表照常返回，只是不显示昵称
-ViewerRepoDep = Annotated[Optional["ViewerRepo"], Depends(server_component("viewer_repo", required=False))]
+ViewerRepoDep = Annotated[Optional["ViewerRepo"], Depends(database_repo("viewers", required=False))]
 # 记忆页人工审核：改动端点缺了它 503；档案列表缺了它只是不带审核状态
-ReviewRepoDep = Annotated[
-    "MemoryReviewRepo", Depends(server_component("memory_review_repo", missing_detail="记忆审核不可用"))
-]
-OptionalReviewRepoDep = Annotated[
-    Optional["MemoryReviewRepo"], Depends(server_component("memory_review_repo", required=False))
-]
+ReviewRepoDep = Annotated["MemoryReviewRepo", Depends(database_repo("memory_review", missing_detail="记忆审核不可用"))]
+OptionalReviewRepoDep = Annotated[Optional["MemoryReviewRepo"], Depends(database_repo("memory_review", required=False))]
 CandidateRepoDep = Annotated[
-    "ViewerCandidateRepo", Depends(server_component("viewer_candidate_repo", missing_detail="观众候选不可用"))
+    "ViewerCandidateRepo", Depends(database_repo("viewer_candidates", missing_detail="观众候选不可用"))
 ]
 # 候选列表遮名的称呼：和回忆工具跨场遮名同一个说法
 _MASKED_VIEWER = "某位观众"

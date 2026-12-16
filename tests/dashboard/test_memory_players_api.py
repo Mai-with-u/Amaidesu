@@ -9,6 +9,8 @@ import pytest
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.privacy import PrivacyService
 
+from tests.dashboard.fakes import database_stub
+
 
 @pytest.fixture
 async def privacy(store: SQLiteDatabase, tmp_path: Path):
@@ -20,7 +22,9 @@ async def privacy(store: SQLiteDatabase, tmp_path: Path):
 
 @pytest.fixture
 async def client(api, store: SQLiteDatabase, privacy: PrivacyService):
-    return await api(viewer_repo=store.viewers, game_player_repo=store.game_players, privacy_service=privacy)
+    return await api(
+        database=database_stub(viewers=store.viewers, game_players=store.game_players), privacy_service=privacy
+    )
 
 
 async def test_players_answer_503_when_not_wired(api) -> None:
@@ -32,7 +36,8 @@ async def test_players_answer_503_when_not_wired(api) -> None:
 async def test_viewer_detail_names_the_linked_players(api, store: SQLiteDatabase, privacy: PrivacyService) -> None:
     """观众详情带上确认过关联的游戏玩家：删除对话框据此点名会一并删掉谁。"""
     client = await api(
-        viewer_repo=store.viewers, chat_repo=store.chat, game_player_repo=store.game_players, privacy_service=privacy
+        database=database_stub(viewers=store.viewers, chat=store.chat, game_players=store.game_players),
+        privacy_service=privacy,
     )
     session = await store.sessions.insert_live_session(started_at_ms=1_000, kind="live")
     alex = await store.game_players.meet_player(

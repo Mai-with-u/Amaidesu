@@ -60,7 +60,7 @@ async def get_all_models_usage(server: ServerDep) -> Dict[str, LLMUsageStatsResp
 
     库空（冷启动）返回空对象而非报错；旧 JSON 记录历史不迁移，切换后从零统计。
     """
-    llm_repo = server.llm_repo
+    llm_repo = server.repo("llm")
     if llm_repo is None:
         return {}
 
@@ -140,7 +140,7 @@ async def get_context_breakdown_by_request(request_id: str, server: ServerDep) -
     （估算不可用的行）或行不存在一律返回 null（前端按空态渲染，不报错）；
     窗口上限同口径取 LLMManager 装配索引。
     """
-    llm_repo = server.llm_repo
+    llm_repo = server.repo("llm")
     if llm_repo is None:
         return None
 
@@ -205,13 +205,13 @@ async def get_usage_trends(
 
     日期对齐、缺失日期补零与聚合在 ``services.llm_stats.build_usage_trends``。
     """
-    return await build_usage_trends(server.llm_repo, days)
+    return await build_usage_trends(server.repo("llm"), days)
 
 
 @router.get("/usage/summary", response_model=LLMUsageSummaryResponse)
 async def get_usage_summary(server: ServerDep) -> LLMUsageSummaryResponse:
     """获取总费用摘要（SQLite ``llm_usage`` 聚合；库空返回全零）。"""
-    llm_repo = server.llm_repo
+    llm_repo = server.repo("llm")
     if llm_repo is None:
         return LLMUsageSummaryResponse()
 
@@ -391,7 +391,7 @@ async def get_request_images(request_id: str, server: ServerDep) -> LLMRequestIm
     原样透传。请求行不存在返回 404；正文文件缺失/被清理（诊断保留期外）
     同样 404，前端弹层原样展示该文案。文件回查线性扫描小时文件，挪线程池。
     """
-    llm_repo = server.llm_repo
+    llm_repo = server.repo("llm")
     if llm_repo is None:
         raise HTTPException(status_code=404, detail="请求不存在")
     row = await llm_repo.get_llm_request_by_id(request_id)

@@ -84,8 +84,10 @@ async def test_dashboard_receives_viewer_repos(tmp_path: Path, agents: Dict[str,
     )
     try:
         (server,) = _FakeDashboardServer.instances
-        for name in ("viewer_repo", "chat_repo", "viewer_identity_repo", "commitments_repo", "archive_repo"):
-            assert server.kwargs.get(name) is not None, f"DashboardServer 没收到 {name}"
+        database = server.kwargs.get("database")
+        assert database is not None, "DashboardServer 没收到存储门面"
+        for attr in ("viewers", "chat", "viewer_identity", "commitments", "archive"):
+            assert getattr(database, attr, None) is not None, f"存储门面没挂 {attr}"
     finally:
         # 日志流在全局日志上挂了 sink，替身服务器不会去停它：这里摘掉，免得污染后续的日志测试
         for server in _FakeDashboardServer.instances:

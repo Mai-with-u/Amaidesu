@@ -13,6 +13,8 @@ from src.modules.events.event_history import EventHistoryService, EventRecord
 from src.modules.session import LiveSessionManager
 from src.modules.session.prelive import PreliveCoordinator
 
+from tests.dashboard.fakes import database_stub
+
 BASE = 1_700_000_000_000
 
 
@@ -27,8 +29,7 @@ async def sessions_client(api, event_bus, session_manager, event_history, store)
         event_bus=event_bus,
         session_manager=session_manager,
         event_history=event_history,
-        session_repo=store.sessions,
-        chat_repo=store.chat,
+        database=database_stub(sessions=store.sessions, chat=store.chat),
     )
 
 
@@ -60,8 +61,7 @@ async def test_residual_resume_discard_and_conflict(api, event_bus, event_histor
         event_bus=event_bus,
         session_manager=manager,
         event_history=event_history,
-        session_repo=store.sessions,
-        chat_repo=store.chat,
+        database=database_stub(sessions=store.sessions, chat=store.chat),
     )
 
     async def residual_ids() -> list:
@@ -123,8 +123,7 @@ async def test_list_feed_counts_attached_to_active_session(
         event_bus=event_bus,
         session_manager=session_manager,
         event_history=event_history,
-        session_repo=store.sessions,
-        chat_repo=store.chat,
+        database=database_stub(sessions=store.sessions, chat=store.chat),
     )
     pk = await _open(client, "计分场")
     # 造数据：主播发言 2 条、真实弹幕 1 条、模拟弹幕 1 条（不计）、金瓜子礼物 1000 + SC 30000（共 31 元）
@@ -433,11 +432,13 @@ async def test_record_endpoint_counts_and_404(api, event_bus, session_manager, s
     client = await api(
         event_bus=event_bus,
         session_manager=session_manager,
-        session_repo=store.sessions,
-        chat_repo=store.chat,
-        archive_repo=store.archive,
-        commitments_repo=store.commitments,
-        llm_repo=store.llm,
+        database=database_stub(
+            sessions=store.sessions,
+            chat=store.chat,
+            archive=store.archive,
+            commitments=store.commitments,
+            llm=store.llm,
+        ),
     )
     pk = await store.sessions.insert_live_session(started_at_ms=1_000, title="记录场")
     await store.sessions.close_live_session(live_session_id=pk, ended_at_ms=61_000)
@@ -501,8 +502,7 @@ async def test_batch_set_kind_mixed_outcomes(api, event_bus, session_manager, st
     client = await api(
         event_bus=event_bus,
         session_manager=session_manager,
-        session_repo=store.sessions,
-        chat_repo=store.chat,
+        database=database_stub(sessions=store.sessions, chat=store.chat),
     )
     ended_live = await store.sessions.insert_live_session(started_at_ms=1_000, title="正式场", kind="live")
     await store.chat.insert_live_chat(
@@ -544,8 +544,7 @@ async def test_batch_delete_mixed_outcomes(api, event_bus, session_manager, stor
     client = await api(
         event_bus=event_bus,
         session_manager=session_manager,
-        session_repo=store.sessions,
-        chat_repo=store.chat,
+        database=database_stub(sessions=store.sessions, chat=store.chat),
     )
     first = await store.sessions.insert_live_session(started_at_ms=1_000)
     await store.chat.insert_live_chat(
@@ -577,8 +576,7 @@ async def test_batch_endpoints_keep_going_when_one_session_raises(
     client = await api(
         event_bus=event_bus,
         session_manager=session_manager,
-        session_repo=store.sessions,
-        chat_repo=store.chat,
+        database=database_stub(sessions=store.sessions, chat=store.chat),
     )
     first = await store.sessions.insert_live_session(started_at_ms=1_000)
     await store.sessions.close_live_session(live_session_id=first, ended_at_ms=61_000)
@@ -855,9 +853,11 @@ async def rundown_client(api, event_bus, session_manager, store):
     return await api(
         event_bus=event_bus,
         session_manager=session_manager,
-        session_repo=store.sessions,
-        rundown_transition_repo=store.rundown_transitions,
-        rundown_instance_repo=store.rundown_instances,
+        database=database_stub(
+            sessions=store.sessions,
+            rundown_transitions=store.rundown_transitions,
+            rundown_instances=store.rundown_instances,
+        ),
     )
 
 
@@ -1021,8 +1021,7 @@ async def test_regenerate_overview_rejects_active_and_missing_agent(
         event_bus=event_bus,
         session_manager=session_manager,
         event_history=event_history,
-        session_repo=store.sessions,
-        chat_repo=store.chat,
+        database=database_stub(sessions=store.sessions, chat=store.chat),
         agent_manager=_StubAgentManager(agent),
     )
     pk = await _open(client, "进行中")
@@ -1039,8 +1038,7 @@ async def test_regenerate_overview_rejects_active_and_missing_agent(
         event_bus=event_bus,
         session_manager=session_manager,
         event_history=event_history,
-        session_repo=store.sessions,
-        chat_repo=store.chat,
+        database=database_stub(sessions=store.sessions, chat=store.chat),
     )
     await bare.post(f"/api/v1/live-sessions/{pk}/close")
     r = await bare.post(f"/api/v1/live-sessions/{pk}/overview")
@@ -1067,8 +1065,7 @@ async def test_regenerate_overview_success_no_material_and_failure(
         event_bus=event_bus,
         session_manager=session_manager,
         event_history=event_history,
-        session_repo=store.sessions,
-        chat_repo=store.chat,
+        database=database_stub(sessions=store.sessions, chat=store.chat),
         agent_manager=_StubAgentManager(agent),
     )
     pk = await _open(client, "晚间场")
@@ -1092,8 +1089,7 @@ async def test_regenerate_overview_success_no_material_and_failure(
         event_bus=event_bus,
         session_manager=session_manager,
         event_history=event_history,
-        session_repo=store.sessions,
-        chat_repo=store.chat,
+        database=database_stub(sessions=store.sessions, chat=store.chat),
         agent_manager=_StubAgentManager(empty),
     )
     r = await empty_client.post(f"/api/v1/live-sessions/{pk}/overview")
@@ -1108,8 +1104,7 @@ async def test_regenerate_overview_success_no_material_and_failure(
         event_bus=event_bus,
         session_manager=session_manager,
         event_history=event_history,
-        session_repo=store.sessions,
-        chat_repo=store.chat,
+        database=database_stub(sessions=store.sessions, chat=store.chat),
         agent_manager=_StubAgentManager(failing),
     )
     r = await failing_client.post(f"/api/v1/live-sessions/{pk}/overview")
@@ -1139,8 +1134,7 @@ async def test_prelive_and_maintenance_api_lifecycle(api, event_bus, store, init
         event_bus=event_bus,
         session_manager=manager,
         prelive_manager=prelive,
-        session_repo=store.sessions,
-        chat_repo=store.chat,
+        database=database_stub(sessions=store.sessions, chat=store.chat),
         config_service=initialized_config,
         tts_engine=object(),
     )

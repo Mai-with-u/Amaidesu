@@ -28,6 +28,8 @@ from src.modules.llm.payload import Response, Usage
 from src.modules.logging.log_streamer import LogStreamer
 from src.modules.storage.database import SQLiteDatabase
 
+from tests.dashboard.fakes import database_stub
+
 
 # --------------------------------------------------------------------- #
 # 停机现场日志                                                          #
@@ -186,10 +188,7 @@ async def test_restart_closes_every_injected_repository(monkeypatch: Any, tmp_pa
         dashboard_config=DashboardConfig(),
         exit_func=lambda code: None,
         shutdown_journal=ShutdownJournal(directory=tmp_path),
-        viewer_repo=repos[0],
-        chat_repo=repos[1],
-        llm_repo=repos[2],
-        rundown_repo=repos[3],
+        database=database_stub(viewers=repos[0], chat=repos[1], llm=repos[2], rundowns=repos[3]),
     )
     await server.graceful_restart()
 
@@ -209,8 +208,7 @@ async def test_restart_closes_remaining_repositories_when_one_fails(monkeypatch:
         dashboard_config=DashboardConfig(),
         exit_func=lambda code: None,
         shutdown_journal=ShutdownJournal(directory=tmp_path),
-        viewer_repo=failing,
-        chat_repo=healthy,
+        database=database_stub(viewers=failing, chat=healthy),
     )
     await server.graceful_restart()
 
@@ -405,7 +403,7 @@ async def test_standalone_dashboard_shutdown_stops_agents_and_waits_llm_before_c
         dashboard_config=DashboardConfig(),
         agent_manager=_StubAgentManager(),
         llm_manager=_StubLLM(),
-        llm_repo=_OrderedRepo(),
+        database=database_stub(llm=_OrderedRepo()),
         exit_func=lambda _code: None,
         shutdown_journal=ShutdownJournal(directory=tmp_path),
     )

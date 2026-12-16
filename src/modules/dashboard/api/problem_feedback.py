@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Annotated, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from src.agents.minecraft.problem_feedback_issue import build_issue_draft
-from src.modules.dashboard.dependencies import server_component
+from src.modules.dashboard.dependencies import database_repo, server_component
 from src.modules.dashboard.schemas.problem_feedback import (
     ProblemFeedbackCloseRequest,
     ProblemFeedbackDeliveryListResponse,
@@ -49,7 +49,7 @@ router = APIRouter()
 # 组件访问声明：问题反馈仓储未装配（极简启动 / 部分测试）时 503
 ProblemFeedbackRepoDep = Annotated[
     "GameProblemFeedbackRepo",
-    Depends(server_component("problem_feedback_repo", missing_detail="存储未就绪，问题反馈不可用")),
+    Depends(database_repo("game_problem_feedback", missing_detail="存储未就绪，问题反馈不可用")),
 ]
 
 # 推送服务未装配（极简启动 / 部分测试）时 503
@@ -61,13 +61,13 @@ PushServiceDep = Annotated[
 # 推送结果仓储未装配时 503（deliveries 列表读 game_problem_feedback_delivery 表）
 DeliveryRepoDep = Annotated[
     "GameProblemFeedbackDeliveryRepo",
-    Depends(server_component("problem_feedback_delivery_repo", missing_detail="存储未就绪，问题反馈不可用")),
+    Depends(database_repo("game_problem_feedback_delivery", missing_detail="存储未就绪，问题反馈不可用")),
 ]
 
 # 玩家名仓储未装配时 503（issue 草稿需要玩家名清单做名字替换）
 GamePlayerRepoDep = Annotated[
     "GamePlayerRepo",
-    Depends(server_component("game_player_repo", missing_detail="存储未就绪，问题反馈不可用")),
+    Depends(database_repo("game_players", missing_detail="存储未就绪，问题反馈不可用")),
 ]
 
 # 人贴回的 issue 地址只认 github.com 的 https 形态

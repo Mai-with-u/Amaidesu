@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 async def record_counts(server: "DashboardServer", session_id: int, row: LiveSession) -> SessionRecordCounts:
     """单场记录的机械计数（各仓储未装配时该计数为 0）。"""
     counts = SessionRecordCounts()
-    chat_repo = server.chat_repo
+    chat_repo = server.repo("chat")
     if chat_repo is not None:
         summary = await chat_repo.summarize_sessions(live_session_ids=[session_id])
         counts.danmaku = int(summary.get("danmaku_count") or 0)
@@ -29,10 +29,10 @@ async def record_counts(server: "DashboardServer", session_id: int, row: LiveSes
         counts.gift_total_cny = cny_total(dict(summary.get("gift_total_by_currency") or {}))
         moments = await chat_repo.list_assistant_speech_by_session(live_session_ids=[session_id])
         counts.speech = len(moments)
-    archive_repo = server.archive_repo
+    archive_repo = server.repo("archive")
     if archive_repo is not None:
         counts.archive_lines = len(await archive_repo.list_lines(live_session_id=session_id))
-    commitments_repo = server.commitments_repo
+    commitments_repo = server.repo("commitments")
     if commitments_repo is not None:
         counts.commitments = await commitments_repo.count_by_created_session(live_session_id=session_id)
     clipping = server.clipping_service
@@ -41,7 +41,7 @@ async def record_counts(server: "DashboardServer", session_id: int, row: LiveSes
         per_session = by_status.get(session_id, {})
         counts.clip_segments = sum(int(n) for n in per_session.values())
         counts.clip_done = int(per_session.get("done", 0))
-    llm_repo = server.llm_repo
+    llm_repo = server.repo("llm")
     if llm_repo is not None:
         usage = await llm_repo.summarize_usage_by_session(live_session_id=session_id)
         counts.llm_calls = int(usage.get("calls") or 0)
@@ -63,7 +63,7 @@ async def attach_active_feed_counts(
     """
     if active_pk is None:
         return
-    chat_repo = server.chat_repo
+    chat_repo = server.repo("chat")
     if chat_repo is None:
         return
     totals = await chat_repo.session_feed_totals(live_session_id=active_pk)

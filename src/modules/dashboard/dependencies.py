@@ -34,6 +34,7 @@ def server_component(
     *,
     missing_detail: str = "",
     required: bool = True,
+    getter: Optional[Callable[[Any, str], Any]] = None,
 ) -> Callable[..., Any]:
     """组件访问点工厂：api 端点声明"要哪个组件、缺了怎么办"，缺失语义一处定义。
 
@@ -53,10 +54,12 @@ def server_component(
         attr: ``DashboardServer`` 上的组件属性名。
         missing_detail: required 缺失时的 503 detail 文案。
         required: 是否必需组件（见上）。
+        getter: 取值方式可替换（默认按属性名直取）；存储门面取仓储经此
+            换成 ``DashboardServer.repo``，缺失判定不变。
     """
 
     def _resolve(server: "DashboardServer" = Depends(get_dashboard_server)) -> Any:  # noqa: B008 - FastAPI 依赖注入模式
-        value = getattr(server, attr, None)
+        value = getter(server, attr) if getter is not None else getattr(server, attr, None)
         if value is not None:
             return value
         if required:
@@ -64,3 +67,21 @@ def server_component(
         return None
 
     return _resolve
+
+
+def database_repo(
+    attr: str,
+    *,
+    missing_detail: str = "",
+    required: bool = True,
+) -> Callable[..., Any]:
+    """从 ``DashboardServer.database`` 存储门面按属性名取仓储的依赖注入点。
+
+    缺失语义与 :func:`server_component` 一致：门面未注入或仓储取不到时，
+    ``required=True`` 返回 503 + ``missing_detail``，``required=False`` 返回 None。
+    """
+    return server_component(attr, missing_detail=missing_detail, required=required, getter=_database_repo_value)
+
+
+def _database_repo_value(server: "DashboardServer", attr: str) -> Any:
+    return server.repo(attr)

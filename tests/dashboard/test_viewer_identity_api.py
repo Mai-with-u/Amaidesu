@@ -6,6 +6,8 @@ import pytest
 
 from src.modules.storage.database import SQLiteDatabase
 
+from tests.dashboard.fakes import database_stub
+
 DAY = 86_400_000
 WINDOW = 90 * DAY
 OPEN_ID = "39b8fedb-60a5-4e29-ac75-b16955f7e632"
@@ -15,9 +17,7 @@ OPEN_ID = "39b8fedb-60a5-4e29-ac75-b16955f7e632"
 async def client(api, store: SQLiteDatabase, event_bus):
     return await api(
         event_bus=event_bus,
-        viewer_repo=store.viewers,
-        chat_repo=store.chat,
-        viewer_identity_repo=store.viewer_identity,
+        database=database_stub(viewers=store.viewers, chat=store.chat, viewer_identity=store.viewer_identity),
     )
 
 

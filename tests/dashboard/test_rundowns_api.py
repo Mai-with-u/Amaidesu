@@ -16,6 +16,8 @@ from src.modules.config.multi_file_loader import generate_default_configs, updat
 from src.modules.config.service import ConfigService
 from src.modules.storage.models.rundown import Rundown
 
+from tests.dashboard.fakes import database_stub
+
 
 class FakeRundownRepo:
     def __init__(self) -> None:
@@ -127,7 +129,7 @@ def make_client(mount, config_dir: Path, repo: FakeRundownRepo):
         return mount(
             config_service=service,
             agent_manager=_FakeAgentManager(agent),
-            rundown_repo=repo if with_repo else None,
+            database=database_stub(rundowns=repo if with_repo else None),
         )
 
     return _make

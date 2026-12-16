@@ -11,6 +11,8 @@ import pytest
 
 from src.modules.storage.database import SQLiteDatabase
 
+from tests.dashboard.fakes import database_stub
+
 
 @pytest.fixture
 async def database(tmp_path: Path):
@@ -31,7 +33,7 @@ async def test_degrades_without_repo(api) -> None:
 
 
 async def test_create_list_update_delete(api, database: SQLiteDatabase) -> None:
-    client = await api(talk_card_repo=database.talk_cards)
+    client = await api(database=database_stub(talk_cards=database.talk_cards))
     created = (
         await client.post("/api/v1/talk-cards", json={"kind": "marshmallow", "title": "旋钮能拧吗", "asker": "观众甲"})
     ).json()
@@ -52,7 +54,7 @@ async def test_create_list_update_delete(api, database: SQLiteDatabase) -> None:
 
 
 async def test_import_validates_and_reset_restores_used(api, database: SQLiteDatabase) -> None:
-    client = await api(talk_card_repo=database.talk_cards)
+    client = await api(database=database_stub(talk_cards=database.talk_cards))
     bad = await client.post("/api/v1/talk-cards/import", json={"cards": [{"kind": "opinion", "title": "  "}]})
     assert bad.status_code == 422  # 空标题被请求校验拦下，整批不进
 

@@ -263,11 +263,10 @@ async def test_start_dashboard_reraises_port_in_use_instead_of_swallowing(
     try:
         with pytest.raises(type(start_error)):
             await app_main._start_dashboard(
-                {"enabled": True, "auto_open_browser": False},
-                True,
-                bus,
-                _StubConfigService(cfg),  # type: ignore[arg-type]
-                log_streamer=log_streamer,
+                {"event_bus": bus, "log_streamer": log_streamer},
+                dashboard_config={"enabled": True, "auto_open_browser": False},
+                dev_webui=True,
+                config_service=_StubConfigService(cfg),  # type: ignore[arg-type]
             )
         assert log_streamer.stopped is True
     finally:
@@ -291,10 +290,10 @@ async def test_start_dashboard_degrades_on_non_port_runtime_error(
     cfg = _minimal_config(tmp_path / "broken.db")
     try:
         server = await app_main._start_dashboard(
-            {"enabled": True, "auto_open_browser": False},
-            False,
-            bus,
-            _StubConfigService(cfg),  # type: ignore[arg-type]
+            {"event_bus": bus},
+            dashboard_config={"enabled": True, "auto_open_browser": False},
+            dev_webui=False,
+            config_service=_StubConfigService(cfg),  # type: ignore[arg-type]
         )
         assert server is None
     finally:
@@ -324,11 +323,10 @@ async def test_start_dashboard_handles_windows_10048_chained_cause(
     try:
         with pytest.raises(RuntimeError, match="端口绑定失败"):
             await app_main._start_dashboard(
-                {"enabled": True, "auto_open_browser": False},
-                True,
-                bus,
-                _StubConfigService(cfg),  # type: ignore[arg-type]
-                log_streamer=log_streamer,
+                {"event_bus": bus, "log_streamer": log_streamer},
+                dashboard_config={"enabled": True, "auto_open_browser": False},
+                dev_webui=True,
+                config_service=_StubConfigService(cfg),  # type: ignore[arg-type]
             )
         assert log_streamer.stopped is True
     finally:

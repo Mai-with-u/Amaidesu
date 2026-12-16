@@ -2,7 +2,17 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
+
+
+def database_stub(**repos: Any) -> SimpleNamespace:
+    """存储门面替身：属性名与 SQLiteDatabase 门面一致（sessions / viewers / chat / ...）。
+
+    ``DashboardServer(database=database_stub(...))`` 的测试装配入口；
+    api 层经 ``server.repo(<属性名>)`` 取到对应替身仓储。
+    """
+    return SimpleNamespace(**repos)
 
 
 class FakeClipSelector:

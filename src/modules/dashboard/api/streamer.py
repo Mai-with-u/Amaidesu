@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Dict, Optional, Protocol, cast
 from fastapi import APIRouter, Depends, HTTPException
 
 from src.modules.dashboard.api.common import resolve_streamer_agent
-from src.modules.dashboard.dependencies import get_dashboard_server, server_component
+from src.modules.dashboard.dependencies import database_repo, get_dashboard_server
 from src.modules.dashboard.schemas.streamer import (
     ProactiveToggleRequest,
     ProactiveToggleResponse,
@@ -48,7 +48,7 @@ logger = get_logger("StreamerAPI")
 
 ServerDep = Annotated["DashboardServer", Depends(get_dashboard_server)]
 # 话题快照仓储（timeline_summary / topics 两表）；未装配 503（装配缺失是环境问题）
-TopicRepoDep = Annotated["TopicRepo", Depends(server_component("topic_repo", missing_detail="话题仓储不可用"))]
+TopicRepoDep = Annotated["TopicRepo", Depends(database_repo("topics", missing_detail="话题仓储不可用"))]
 
 
 class _DebugTestDecisionCallable(Protocol):

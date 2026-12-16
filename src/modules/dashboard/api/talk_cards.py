@@ -9,7 +9,7 @@
 - ``DELETE /api/v1/talk-cards/{id}``        — 删除
 - ``POST   /api/v1/talk-cards/reset-used``  — 清空已用标记（彩排后复原）
 
-存储读写走组合根注入的 ``DashboardServer.talk_card_repo``；未注入时一律
+存储读写走组合根注入的存储门面（``DashboardServer.repo("talk_cards")``）；未注入时一律
 ``success=false`` 降级。错误约定同流程单库：不抛 HTTPException，``{success, message}`` 包络。
 """
 
@@ -42,7 +42,7 @@ _REPO_MISSING = "存储未就绪，话题卡不可用"
 
 
 def _repo(server: "DashboardServer") -> Optional[Any]:
-    return getattr(server, "talk_card_repo", None)
+    return server.repo("talk_cards")
 
 
 @router.get("", response_model=TalkCardListResponse)

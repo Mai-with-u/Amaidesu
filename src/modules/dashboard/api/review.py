@@ -88,7 +88,7 @@ async def _resolve_sessions(server: "DashboardServer", ids: List[int]) -> List[D
     manager = server.session_manager
     if manager is None:
         raise HTTPException(status_code=503, detail="LiveSessionManager 未装配")
-    session_repo = server.session_repo
+    session_repo = server.repo("sessions")
     if session_repo is None:
         raise HTTPException(status_code=503, detail="SessionRepo 未装配")
 
@@ -131,9 +131,9 @@ def _build_aggregator(server: "DashboardServer") -> SessionReviewAggregator:
         events_dir=events_dir_of(server),
     )
     return SessionReviewAggregator(
-        chat_repo=server.chat_repo,
-        llm_repo=server.llm_repo,
-        event_repo=server.event_repo,
+        chat_repo=server.repo("chat"),
+        llm_repo=server.repo("llm"),
+        event_repo=server.repo("events"),
         event_reader=reader,
         slow_thresholds=_slow_thresholds(server),
         reviews_dir=_reviews_dir_of(server),
@@ -179,7 +179,7 @@ async def session_speech(
     session_id: Annotated[int, Query(gt=0, description="场次 id（live_sessions 主键）")],
 ) -> ReviewSpeechItems:
     """单场逐句台词（时间正序），供运营者按句删除。"""
-    chat_repo = server.chat_repo
+    chat_repo = server.repo("chat")
     if chat_repo is None:
         raise HTTPException(status_code=503, detail="对话历史仓储未装配")
     rows = await chat_repo.list_session_speech_for_settle(live_session_id=session_id)
@@ -205,7 +205,7 @@ async def session_cues(
     session_id: Annotated[int, Query(gt=0, description="场次 id（live_sessions 主键）")],
 ) -> ReviewCueItems:
     """单场推过的记忆线索（按推送先后）：被动想起与承诺线索推了什么、谁触发的、她用上没有。"""
-    repo = server.memory_cue_log_repo
+    repo = server.repo("memory_cue_log")
     if repo is None:
         raise HTTPException(status_code=503, detail="记忆线索记录仓储未装配")
     entries = [
@@ -284,19 +284,21 @@ def _cue_detail(card_kind: str, stored: Dict[str, Any], line: Optional[Any]) -> 
 async def _archive_lines(server: Any, ids: List[Optional[int]]) -> Dict[int, Any]:
     """记忆线索指向的档案行（标题、触发词、地点现查用）；没装配档案仓储时为空（面板只显示编号）。"""
     wanted = [int(item) for item in ids if item is not None]
-    if not wanted or server.archive_repo is None:
+    archive_repo = server.repo("archive")
+    if not wanted or archive_repo is None:
         return {}
-    lines = await server.archive_repo.list_lines_by_ids(line_ids=wanted)
+    lines = await archive_repo.list_lines_by_ids(line_ids=wanted)
     return {int(line.id): line for line in lines}
 
 
 async def _commitment_titles(server: Any, ids: List[Optional[int]]) -> Dict[int, str]:
     """记忆线索指向的承诺动作标题；没装配承诺仓储时为空（面板只显示编号）。"""
     titles: Dict[int, str] = {}
-    if server.commitments_repo is None:
+    commitments_repo = server.repo("commitments")
+    if commitments_repo is None:
         return titles
     for commitment_id in dict.fromkeys(int(item) for item in ids if item is not None):
-        commitment = await server.commitments_repo.get_commitment(commitment_id=commitment_id)
+        commitment = await commitments_repo.get_commitment(commitment_id=commitment_id)
         if commitment is not None:
             titles[commitment_id] = commitment.what
     return titles
@@ -305,7 +307,7 @@ async def _commitment_titles(server: Any, ids: List[Optional[int]]) -> Dict[int,
 @router.delete("/speech/{chat_id}", response_model=SpeechDeleteResponse)
 async def delete_session_speech(server: ServerDep, chat_id: int) -> SpeechDeleteResponse:
     """删一句台词：引用它的档案行一并删除，对它的承诺保留并清空原话。"""
-    chat_repo = server.chat_repo
+    chat_repo = server.repo("chat")
     if chat_repo is None:
         raise HTTPException(status_code=503, detail="对话历史仓储未装配")
     result = await chat_repo.delete_speech_and_references(chat_id=chat_id)

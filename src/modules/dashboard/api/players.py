@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Annotated, Dict, List, NoReturn, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from src.modules.dashboard.dependencies import server_component
+from src.modules.dashboard.dependencies import database_repo, server_component
 from src.modules.dashboard.schemas.players import (
     LinkedViewer,
     PlayerAliasesResponse,
@@ -51,12 +51,10 @@ logger = get_logger("MemoryPlayersApi")
 router = APIRouter()
 
 # 组件访问声明：玩家仓储或隐私服务未装配（极简启动 / 部分测试）时 503
-PlayerRepoDep = Annotated[
-    "GamePlayerRepo", Depends(server_component("game_player_repo", missing_detail="游戏玩家记录不可用"))
-]
+PlayerRepoDep = Annotated["GamePlayerRepo", Depends(database_repo("game_players", missing_detail="游戏玩家记录不可用"))]
 PrivacyDep = Annotated["PrivacyService", Depends(server_component("privacy_service", missing_detail="隐私服务不可用"))]
 # 关联观众的昵称是展示用的加项：没有观众仓储时只列编号
-ViewerRepoDep = Annotated[Optional["ViewerRepo"], Depends(server_component("viewer_repo", required=False))]
+ViewerRepoDep = Annotated[Optional["ViewerRepo"], Depends(database_repo("viewers", required=False))]
 
 # 列表一次至多回多少位玩家
 _MAX_PLAYERS = 500

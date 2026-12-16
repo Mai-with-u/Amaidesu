@@ -126,11 +126,12 @@ class _FakeIdentityRepo:
 
 
 class _BareServer:
-    """极简启动形态：仓储属性全部存在且为 None（与 DashboardServer 声明属性一致）。"""
+    """极简启动形态：与 DashboardServer 相同的存储门面取用接口，database 缺省为 None。"""
 
-    viewer_repo = None
-    viewer_identity_repo = None
-    chat_repo = None
+    database = None
+
+    def repo(self, attr: str):
+        return getattr(self.database, attr, None) if self.database is not None else None
 
 
 # require_*：仓储不可用
@@ -146,7 +147,7 @@ def test_仓储未装配时抛领域异常() -> None:
 def test_仓储已装配时原样返回() -> None:
     repo = object()
     server = _BareServer()
-    server.viewer_repo = repo  # type: ignore[attr-defined]
+    server.database = SimpleNamespace(viewers=repo)
     assert require_viewer_repo(server) is repo
 
 

@@ -14,7 +14,7 @@ rundown.py（``/api/v1/rundown``），两者职责不同。
 
 数据来源与职责切分
 ------------------
-- 存储读写 → ``RundownRepo``（组合根注入 ``DashboardServer.rundown_repo``）；
+- 存储读写 → ``RundownRepo``（组合根注入存储门面，``DashboardServer.repo("rundowns")`` 取）；
 - 运行态直写持久化 → ``StreamerAgent.apply_rundown_definition`` 公开门面（保存的
   流程单正是直播运行中的那份时，经它同步运行态、进度按环节 id 对齐）；
 - 配置指向 → ``config_service.main_config["agents"]["streamer"]["rundown_id"]``
@@ -125,7 +125,7 @@ async def _apply_to_runtime(
 @router.get("", response_model=RundownListResponse)
 async def list_rundowns(server: ServerDep) -> RundownListResponse:
     """流程单库列表（完整定义；每单 3-10 环节，全量返回无分页负担）。"""
-    repo = server.rundown_repo
+    repo = server.repo("rundowns")
     if repo is None:
         return RundownListResponse(success=False, message="流程单存储未就绪")
     try:
@@ -168,7 +168,7 @@ async def upsert_rundown(definition: RundownDefinition, server: ServerDep) -> Ru
     - body 带 id → 视为"保存这份单"（id 不可变）：该 id 必须已存在，
       根治"改 ID 静默覆盖另一份单"的数据丢失路径。
     """
-    repo = server.rundown_repo
+    repo = server.repo("rundowns")
     if repo is None:
         return RundownMutateResponse(success=False, message="流程单存储未就绪")
 
@@ -213,7 +213,7 @@ async def upsert_rundown(definition: RundownDefinition, server: ServerDep) -> Ru
 @router.delete("/{rundown_id}", response_model=RundownMutateResponse)
 async def delete_rundown(rundown_id: str, server: ServerDep) -> RundownMutateResponse:
     """删除流程单（运行态不动：Agent 内存副本继续用，重启后按回退语义走默认单）。"""
-    repo = server.rundown_repo
+    repo = server.repo("rundowns")
     if repo is None:
         return RundownMutateResponse(success=False, message="流程单存储未就绪")
     try:
@@ -232,7 +232,7 @@ async def delete_rundown(rundown_id: str, server: ServerDep) -> RundownMutateRes
 @router.post("/{rundown_id}/duplicate", response_model=RundownMutateResponse)
 async def duplicate_rundown(rundown_id: str, server: ServerDep) -> RundownMutateResponse:
     """复制一份流程单（新 id 自动生成，标题追加"副本"）。"""
-    repo = server.rundown_repo
+    repo = server.repo("rundowns")
     if repo is None:
         return RundownMutateResponse(success=False, message="流程单存储未就绪")
     try:
@@ -260,7 +260,7 @@ async def activate_rundown(rundown_id: str, server: ServerDep) -> RundownMutateR
     （配置已指向，重启主播 Agent 后生效）。Agent 未启用/无可切换门面时
     维持"只写配置"的降级语义。
     """
-    repo = server.rundown_repo
+    repo = server.repo("rundowns")
     if repo is None:
         return RundownMutateResponse(success=False, message="流程单存储未就绪")
     try:

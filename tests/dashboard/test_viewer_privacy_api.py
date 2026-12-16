@@ -9,6 +9,8 @@ import pytest
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.privacy import GRACE_DELETE_MAX_MS, PrivacyService
 
+from tests.dashboard.fakes import database_stub
+
 
 @pytest.fixture
 async def privacy(store: SQLiteDatabase, tmp_path: Path) -> PrivacyService:
@@ -22,9 +24,7 @@ async def privacy(store: SQLiteDatabase, tmp_path: Path) -> PrivacyService:
 async def client(api, store: SQLiteDatabase, event_bus, privacy: PrivacyService):
     return await api(
         event_bus=event_bus,
-        viewer_repo=store.viewers,
-        chat_repo=store.chat,
-        viewer_identity_repo=store.viewer_identity,
+        database=database_stub(viewers=store.viewers, chat=store.chat, viewer_identity=store.viewer_identity),
         privacy_service=privacy,
     )
 
@@ -94,7 +94,10 @@ async def test_retract_pending_forget_and_detail_exposes_deadline(
 
 
 async def test_privacy_endpoints_require_service(api, event_bus, store: SQLiteDatabase) -> None:
-    client = await api(event_bus=event_bus, viewer_repo=store.viewers, chat_repo=store.chat)
+    client = await api(
+        event_bus=event_bus,
+        database=database_stub(viewers=store.viewers, chat=store.chat),
+    )
     assert (await client.get("/api/v1/viewers/forget-list")).status_code == 503
     assert (await client.delete("/api/v1/viewers/1")).status_code == 503
     assert (await client.post("/api/v1/viewers/1/retract-forget")).status_code == 503

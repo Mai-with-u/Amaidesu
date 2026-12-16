@@ -15,6 +15,8 @@ import pytest
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.models.game_problem_feedback_delivery import GameProblemFeedbackDeliveryRecord
 
+from tests.dashboard.fakes import database_stub
+
 
 @pytest.fixture
 async def database(tmp_path: Path):
@@ -107,7 +109,7 @@ async def _seed(db: SQLiteDatabase) -> List[int]:
 
 
 async def test_list_newest_first_and_total(api, database: SQLiteDatabase) -> None:
-    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    client = await api(database=database_stub(game_problem_feedback=database.game_problem_feedback))
     ids, session_11, _ = await _seed(database)
     body = (await client.get("/api/v1/problem-feedback")).json()
     assert body["total"] == 4
@@ -121,7 +123,7 @@ async def test_list_newest_first_and_total(api, database: SQLiteDatabase) -> Non
 
 
 async def test_list_filters(api, database: SQLiteDatabase) -> None:
-    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    client = await api(database=database_stub(game_problem_feedback=database.game_problem_feedback))
     ids, session_11, _ = await _seed(database)
 
     by_session = (await client.get("/api/v1/problem-feedback", params={"live_session_id": session_11})).json()
@@ -152,7 +154,7 @@ async def test_list_filters(api, database: SQLiteDatabase) -> None:
 
 
 async def test_list_pagination(api, database: SQLiteDatabase) -> None:
-    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    client = await api(database=database_stub(game_problem_feedback=database.game_problem_feedback))
     ids, session_11, _ = await _seed(database)
     page = (await client.get("/api/v1/problem-feedback", params={"limit": 2, "offset": 1})).json()
     assert page["total"] == 4
@@ -167,7 +169,7 @@ async def test_list_pagination(api, database: SQLiteDatabase) -> None:
 
 
 async def test_detail_includes_evidence(api, database: SQLiteDatabase) -> None:
-    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    client = await api(database=database_stub(game_problem_feedback=database.game_problem_feedback))
     ids, session_11, _ = await _seed(database)
     body = (await client.get(f"/api/v1/problem-feedback/{ids[0]}")).json()
     assert body["id"] == ids[0]
@@ -187,7 +189,7 @@ async def test_detail_includes_evidence(api, database: SQLiteDatabase) -> None:
 
 
 async def test_detail_404_when_missing(api, database: SQLiteDatabase) -> None:
-    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    client = await api(database=database_stub(game_problem_feedback=database.game_problem_feedback))
     resp = await client.get("/api/v1/problem-feedback/9999")
     assert resp.status_code == 404
     assert resp.json()["detail"] == "问题反馈不存在: #9999"
@@ -211,14 +213,14 @@ async def test_503_when_repo_not_wired(api) -> None:
     ],
 )
 async def test_query_validation_422(api, database: SQLiteDatabase, params: dict, field: str) -> None:
-    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    client = await api(database=database_stub(game_problem_feedback=database.game_problem_feedback))
     resp = await client.get("/api/v1/problem-feedback", params=params)
     assert resp.status_code == 422
     assert field in resp.json()["detail"][0]["loc"]
 
 
 async def test_has_snapshot_true_only_with_snapshot_entry(api, database: SQLiteDatabase) -> None:
-    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    client = await api(database=database_stub(game_problem_feedback=database.game_problem_feedback))
     ids, session_11, _ = await _seed(database)
     listed = (await client.get("/api/v1/problem-feedback")).json()
     flags = {item["id"]: item["has_snapshot"] for item in listed["items"]}
@@ -233,7 +235,7 @@ async def test_snapshot_endpoint_returns_jpeg_bytes(api, database: SQLiteDatabas
     """有画面：200、content-type image/jpeg、字节与文件一致。"""
     from tests.modules.storage.helpers import make_jpeg_bytes
 
-    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    client = await api(database=database_stub(game_problem_feedback=database.game_problem_feedback))
     image = make_jpeg_bytes(width=5, height=3)
     feedback_id = await database.game_problem_feedback.create_feedback(
         game="minecraft",
@@ -260,7 +262,7 @@ async def test_snapshot_endpoint_returns_jpeg_bytes(api, database: SQLiteDatabas
     ],
 )
 async def test_snapshot_endpoint_404_cases(api, database: SQLiteDatabase, feedback_id: Any, detail: str) -> None:
-    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    client = await api(database=database_stub(game_problem_feedback=database.game_problem_feedback))
     ids, _session_11, _session_22 = await _seed(database)
     target = ids[1] if feedback_id == "no-snapshot" else (ids[0] if feedback_id == "file-missing" else feedback_id)
     # ids[0] 的证据带 snapshot 条目但文件从未落盘（种子数据不写文件），ids[1] 的证据没有 snapshot 条目
@@ -342,8 +344,10 @@ class FakePlayerRepo:
 
 async def test_deliveries_list_shape_and_404(api, database: SQLiteDatabase) -> None:
     client = await api(
-        problem_feedback_repo=database.game_problem_feedback,
-        problem_feedback_delivery_repo=database.game_problem_feedback_delivery,
+        database=database_stub(
+            game_problem_feedback=database.game_problem_feedback,
+            game_problem_feedback_delivery=database.game_problem_feedback_delivery,
+        ),
     )
     ids, _session_11, _session_22 = await _seed(database)
     target = ids[0]
@@ -373,7 +377,10 @@ async def test_deliveries_list_shape_and_404(api, database: SQLiteDatabase) -> N
 async def test_resend_endpoint_calls_service_with_manual_and_503(api, database: SQLiteDatabase) -> None:
     ids, _session_11, _session_22 = await _seed(database)
     service = FakePushService()
-    client = await api(problem_feedback_repo=database.game_problem_feedback, problem_feedback_push_service=service)
+    client = await api(
+        database=database_stub(game_problem_feedback=database.game_problem_feedback),
+        problem_feedback_push_service=service,
+    )
 
     resp = await client.post(f"/api/v1/problem-feedback/{ids[0]}/deliveries", json={"channel": "maigo_group"})
     assert resp.status_code == 200
@@ -387,7 +394,7 @@ async def test_resend_endpoint_calls_service_with_manual_and_503(api, database: 
 
 
 async def test_resend_endpoint_503_when_service_missing(api, database: SQLiteDatabase) -> None:
-    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    client = await api(database=database_stub(game_problem_feedback=database.game_problem_feedback))
     resp = await client.post("/api/v1/problem-feedback/1/deliveries", json={"channel": "maigo_group"})
     assert resp.status_code == 503
     assert resp.json()["detail"] == "推送服务未就绪，问题反馈推送不可用"
@@ -404,8 +411,9 @@ async def test_issue_draft_masks_player_names(api, database: SQLiteDatabase) -> 
     )
     players = [SimpleNamespace(name="Steve", aliases=["斯蒂夫"])]
     client = await api(
-        problem_feedback_repo=database.game_problem_feedback,
-        game_player_repo=FakePlayerRepo(players),
+        database=database_stub(
+            game_problem_feedback=database.game_problem_feedback, game_players=FakePlayerRepo(players)
+        ),
     )
 
     resp = await client.get(f"/api/v1/problem-feedback/{feedback_id}/issue-draft")
@@ -420,7 +428,10 @@ async def test_issue_draft_masks_player_names(api, database: SQLiteDatabase) -> 
 async def test_issue_endpoint_422_and_success(api, database: SQLiteDatabase) -> None:
     ids, _session_11, _session_22 = await _seed(database)
     service = FakePushService(issue_error=ValueError("repo 必须是 owner/repo 形态，收到 'just-name'"))
-    client = await api(problem_feedback_repo=database.game_problem_feedback, problem_feedback_push_service=service)
+    client = await api(
+        database=database_stub(game_problem_feedback=database.game_problem_feedback),
+        problem_feedback_push_service=service,
+    )
 
     bad = await client.post(
         f"/api/v1/problem-feedback/{ids[0]}/issue", json={"repo": "just-name", "title": "标题", "body": "正文"}
@@ -429,7 +440,8 @@ async def test_issue_endpoint_422_and_success(api, database: SQLiteDatabase) -> 
     assert "owner/repo" in bad.json()["detail"]
 
     good_client = await api(
-        problem_feedback_repo=database.game_problem_feedback, problem_feedback_push_service=FakePushService()
+        database=database_stub(game_problem_feedback=database.game_problem_feedback),
+        problem_feedback_push_service=FakePushService(),
     )
     good = await good_client.post(
         f"/api/v1/problem-feedback/{ids[0]}/issue",
@@ -444,7 +456,10 @@ async def test_issue_endpoint_422_and_success(api, database: SQLiteDatabase) -> 
 async def test_issue_url_endpoint_422_and_success(api, database: SQLiteDatabase) -> None:
     ids, _session_11, _session_22 = await _seed(database)
     service = FakePushService()
-    client = await api(problem_feedback_repo=database.game_problem_feedback, problem_feedback_push_service=service)
+    client = await api(
+        database=database_stub(game_problem_feedback=database.game_problem_feedback),
+        problem_feedback_push_service=service,
+    )
 
     bad = await client.post(
         f"/api/v1/problem-feedback/{ids[0]}/issue-url", json={"issue_url": "http://github.com/owner/repo/issues/1"}
@@ -465,7 +480,7 @@ async def test_issue_url_endpoint_422_and_success(api, database: SQLiteDatabase)
 
 
 async def test_close_endpoint_returns_updated_detail(api, database: SQLiteDatabase) -> None:
-    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    client = await api(database=database_stub(game_problem_feedback=database.game_problem_feedback))
     ids, _session_11, _session_22 = await _seed(database)
     resp = await client.post(f"/api/v1/problem-feedback/{ids[0]}/close", json={"reason": "resolved"})
     assert resp.status_code == 200
@@ -481,7 +496,7 @@ async def test_close_endpoint_returns_updated_detail(api, database: SQLiteDataba
 
 async def test_close_endpoint_422_on_invalid_reason(api, database: SQLiteDatabase) -> None:
     ids, _session_11, _session_22 = await _seed(database)
-    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    client = await api(database=database_stub(game_problem_feedback=database.game_problem_feedback))
     resp = await client.post(f"/api/v1/problem-feedback/{ids[0]}/close", json={"reason": "whatever"})
     assert resp.status_code == 422
     # 请求模型的 Literal 挡下的：detail 是 pydantic 校验错误列表
@@ -491,14 +506,14 @@ async def test_close_endpoint_422_on_invalid_reason(api, database: SQLiteDatabas
 
 
 async def test_close_endpoint_404_on_missing_record(api, database: SQLiteDatabase) -> None:
-    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    client = await api(database=database_stub(game_problem_feedback=database.game_problem_feedback))
     resp = await client.post("/api/v1/problem-feedback/9999/close", json={"reason": "duplicate"})
     assert resp.status_code == 404
     assert resp.json()["detail"] == "问题反馈不存在: #9999"
 
 
 async def test_reopen_endpoint_clears_resolution(api, database: SQLiteDatabase) -> None:
-    client = await api(problem_feedback_repo=database.game_problem_feedback)
+    client = await api(database=database_stub(game_problem_feedback=database.game_problem_feedback))
     ids, _session_11, _session_22 = await _seed(database)
     await database.game_problem_feedback.mark_closed(ids[0], close_reason="not_planned", closed_at_ms=1_000)
 

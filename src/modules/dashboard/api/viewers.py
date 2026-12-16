@@ -170,7 +170,7 @@ async def get_viewer(viewer_id: int, server: ServerDep) -> ViewerDetailResponse:
 
 async def _linked_players(server: "DashboardServer", viewer_id: int) -> List[ViewerLinkedPlayer]:
     """这位观众确认过关联的游戏玩家；没装配玩家记录或读失败时为空（详情照常返回，删除仍会连带删）。"""
-    repo = getattr(server, "game_player_repo", None)
+    repo = server.repo("game_players")
     if repo is None:
         return []
     try:

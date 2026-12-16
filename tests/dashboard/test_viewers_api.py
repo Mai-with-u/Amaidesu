@@ -12,6 +12,8 @@ import pytest
 from src.modules.storage.database import SQLiteDatabase
 from tests.modules.storage.viewer_seed import seed_gift, seed_message
 
+from tests.dashboard.fakes import database_stub
+
 BASE = 1_700_000_000_000
 
 LIST_ITEM_KEYS = {
@@ -23,7 +25,10 @@ LIST_ITEM_KEYS = {
 
 @pytest.fixture
 async def viewers_client(api, store: SQLiteDatabase, event_bus):
-    return await api(event_bus=event_bus, viewer_repo=store.viewers, chat_repo=store.chat)
+    return await api(
+        event_bus=event_bus,
+        database=database_stub(viewers=store.viewers, chat=store.chat),
+    )
 
 
 async def _message(store: SQLiteDatabase, user_id: str, name: str, ts: int) -> int:

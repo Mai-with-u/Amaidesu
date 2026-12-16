@@ -10,6 +10,8 @@ from typing import Any, Optional
 
 from src.modules.storage.repos.topics import TopicRepo
 
+from tests.dashboard.fakes import database_stub
+
 
 class _FakeSessionManager:
     """场次主键解析替身：返回预设主键或 None（无进行中场次）。"""
@@ -33,7 +35,7 @@ async def test_returns_latest_summary_of_active_session(api, store, initialized_
     await _seed_summary(store, live_session_id=7, summary="观众在聊新皮肤", end_ms=1_800_000)
     client = await api(
         config_service=initialized_config,
-        topic_repo=store.topics,
+        database=database_stub(topics=store.topics),
         session_manager=_FakeSessionManager(7),
     )
 
@@ -52,7 +54,7 @@ async def test_explicit_session_id_overrides_active_resolution(api, store, initi
     await _seed_summary(store, live_session_id=3, summary="历史场的摘要", end_ms=1_000_000)
     client = await api(
         config_service=initialized_config,
-        topic_repo=store.topics,
+        database=database_stub(topics=store.topics),
         session_manager=_FakeSessionManager(None),
     )
 
@@ -71,7 +73,7 @@ async def test_explicit_session_id_overrides_active_resolution(api, store, initi
 async def test_no_active_session_returns_empty_state(api, store, initialized_config) -> None:
     client = await api(
         config_service=initialized_config,
-        topic_repo=store.topics,
+        database=database_stub(topics=store.topics),
         session_manager=_FakeSessionManager(None),
     )
 
@@ -90,7 +92,7 @@ async def test_session_without_summary_returns_empty_state(api, store, initializ
     """进行中场次还没有任何摘要历史：场次 id 带回、has_summary=false。"""
     client = await api(
         config_service=initialized_config,
-        topic_repo=store.topics,
+        database=database_stub(topics=store.topics),
         session_manager=_FakeSessionManager(9),
     )
 

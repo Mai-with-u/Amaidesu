@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from src.modules.events.event_bus import EventBus
     from src.modules.events.event_history import EventHistoryService
     from src.modules.simulator.service import SimulatorService
+    from src.modules.storage.database import SQLiteDatabase
 
     # 运行期装配模拟器的异步工厂：组合根提供的闭包，调用一次返回装配
     # （构造 + setup）完成的 SimulatorService
@@ -131,29 +132,10 @@ class DashboardServer:
         simulator_factory: Optional["SimulatorFactory"] = None,
         session_manager: Optional[Any] = None,
         prelive_manager: Optional[Any] = None,
-        session_repo: Optional[Any] = None,
-        viewer_repo: Optional[Any] = None,
-        chat_repo: Optional[Any] = None,
-        topic_repo: Optional[Any] = None,
-        llm_repo: Optional[Any] = None,
-        rundown_repo: Optional[Any] = None,
-        viewer_identity_repo: Optional[Any] = None,
+        database: Optional["SQLiteDatabase"] = None,
         privacy_service: Optional[Any] = None,
-        event_repo: Optional[Any] = None,
-        commitments_repo: Optional[Any] = None,
-        archive_repo: Optional[Any] = None,
-        memory_cue_log_repo: Optional[Any] = None,
-        memory_review_repo: Optional[Any] = None,
-        viewer_candidate_repo: Optional[Any] = None,
-        game_player_repo: Optional[Any] = None,
         embedding_setup: Optional[Any] = None,
-        rundown_transition_repo: Optional[Any] = None,
-        rundown_instance_repo: Optional[Any] = None,
-        talk_card_repo: Optional[Any] = None,
-        problem_feedback_repo: Optional[Any] = None,
-        problem_feedback_delivery_repo: Optional[Any] = None,
         problem_feedback_push_service: Optional[Any] = None,
-        storage_db_path: Optional[Path] = None,
         task_tracker: Optional[Any] = None,
         delegation_core: Optional[Any] = None,
         lead_coordinator: Optional[Any] = None,
@@ -219,66 +201,24 @@ class DashboardServer:
         self.session_manager = session_manager
         # 候场倒计时与临时维护协调器（未装配为 None：相关端点 503）
         self.prelive_manager = prelive_manager
-        # 注入 SessionRepo 让回看面（单场时间线 / 流程单执行 / 复盘）直查
-        # live_sessions 行；与场次管理器的写面分离，未注入（极简启动/测试）
-        # 时相关端点返回 503
-        self.session_repo = session_repo
-        self.viewer_repo = viewer_repo
-        # 注入 ChatRepo 让 `/api/v1/viewers/*` 的观众明细聚合（对话交织 /
-        # 贡献 / 参与场次）直查 live_chat 三表；未注入时相关端点返回 503
-        self.chat_repo = chat_repo
-        # 注入 TopicRepo 让 `/api/v1/streamer/audience-topic-summary` 读 timeline_summary
-        # 最新一条摘要（直播控制台话题行首屏回填）；未注入（极简启动/测试）时该端点返回 503
-        self.topic_repo = topic_repo
-        # 注入 LLMRepo 让 `/api/v1/llm/usage*` 从 SQLite 聚合用量；未注入时相关端点返回空数据
-        self.llm_repo = llm_repo
+        # 存储门面（SQLiteDatabase）：回看面直查 live_sessions（与场次管理器写面分离）、
+        # 观众明细聚合、话题摘要、LLM 用量聚合、流程单库 CRUD 与变更事实行、观众身份
+        # 人工处理、游戏事件计数、承诺表与场次档案、记忆线索/审核/候选、玩家名册、
+        # 提问箱、问题反馈及推送结果行——api 层经 ``repo(<门面属性名>)`` 按需取用；
+        # 未注入（极简启动/测试）时相关端点按缺失降级（503 / success=false / 空数据）
+        self.database = database
+        # /api/v1/review/export 打包 db 一致性快照副本的源路径；取自门面实况
+        self.storage_db_path = getattr(database, "db_path", None) if database is not None else None
         # 请求历史管理器（与 LLMManager 写入侧同源，组合根传同一实例）；
         # 未注入（极简启动/测试）时自建仅内存缓存的实例，历史查询返回空数据
         self.request_history_manager: RequestHistoryManager = (
             request_history_manager if request_history_manager is not None else RequestHistoryManager()
         )
-        # 注入 RundownRepo 让 `/api/v1/rundowns*` 承载流程单库 CRUD；
-        # 未注入（极简启动/测试）时相关端点降级 success=false
-        self.rundown_repo = rundown_repo
-        # 注入 ViewerIdentityRepo 让 `/api/v1/viewers/pending|merge|keep|unlink` 承载观众身份的
-        # 人工处理（待确认、合并、取消关联）；未注入（极简启动/测试）时相关端点返回 503
-        self.viewer_identity_repo = viewer_identity_repo
         self.privacy_service = privacy_service
-        # 注入 EventRepo 让 /api/v1/review 的游戏事件计数直查 game_events；
-        # storage_db_path 供 /api/v1/review/export 打包 db 一致性快照副本；
-        # 未注入时相应分节/打包项按缺数据降级
-        self.event_repo = event_repo
-        self.storage_db_path = storage_db_path
-        # 注入承诺表与场次档案仓储让 /api/v1/memory/commitments|archive 查看与纠错；
-        # 未注入（极简启动/测试）时这些端点返回 503
-        self.commitments_repo = commitments_repo
-        self.archive_repo = archive_repo
-        # 注入记忆线索记录仓储让 /api/v1/review/cues 列出本场推过的记忆线索；未注入时该端点返回 503
-        self.memory_cue_log_repo = memory_cue_log_repo
-        # 记忆页人工审核：改标题、标稳定、放回、新增、标已审（未注入时这些端点返回 503）
-        self.memory_review_repo = memory_review_repo
-        # 记忆页观众候选审核区：待审列表、批准、驳回（未注入时这些端点返回 503）
-        self.viewer_candidate_repo = viewer_candidate_repo
-        # 记忆页"游戏里的人"：玩家列表、观众对号确认（删玩家走隐私服务；未注入时这些端点返回 503）
-        self.game_player_repo = game_player_repo
         # 注入嵌入服务的装配结果让 /api/v1/llm/embedding 报语义检索实际开没开；未注入时报"没有装配"
         self.embedding_setup = embedding_setup
-        # 注入 RundownTransitionRepo 让 /live-sessions/{id}/rundown-execution
-        # 读流程单变更事实行；未注入（极简启动/测试）时该端点返回 503
-        self.rundown_transition_repo = rundown_transition_repo
-        # 注入 RundownInstanceRepo 让 /live-sessions/{id}/rundown-execution 补上
-        # "还没走到"的计划环节（实例快照 = 该场当时的环节全量）；未注入时该部分为空
-        self.rundown_instance_repo = rundown_instance_repo
-        # 注入 TalkCardRepo 让 `/api/v1/talk-cards*` 承载编排页提问箱；未注入时相关端点降级 success=false
-        self.talk_card_repo = talk_card_repo
-        # 注入 GameProblemFeedbackRepo 让 /api/v1/problem-feedback* 列出与查看
-        # 游戏 Agent 记下的问题反馈；未注入（极简启动/测试）时相关端点返回 503
-        self.problem_feedback_repo = problem_feedback_repo
         # 注入 ProblemFeedbackPushService 让问题反馈推送接口（重发等）与自动推送
         # 共用同一实例；未注入（极简启动/测试）时相关端点返回 503
-        # 注入 GameProblemFeedbackDeliveryRepo 让 /problem-feedback/{id}/deliveries
-        # 列出一条记录的推送结果行；未注入（极简启动/测试）时相关端点返回 503
-        self.problem_feedback_delivery_repo = problem_feedback_delivery_repo
         self.problem_feedback_push_service = problem_feedback_push_service
         # 注入字幕服务与 TTS 引擎让 `/api/v1/debug/subtitle|tts` 直测端点
         # 可用；未注入（极简启动/测试）时相关端点返回 503
@@ -342,6 +282,10 @@ class DashboardServer:
     def set_shutdown_callback(self, callback: Optional[Callable[[], Awaitable[None]]]) -> None:
         """注入热重启完整停机回调（供组合根在全量组件就绪后回填）。"""
         self._shutdown_callback = callback
+
+    def repo(self, attr: str) -> Optional[Any]:
+        """按属性名取存储门面上的仓储（如 ``repo("sessions")``）；门面未注入时返回 None。"""
+        return getattr(self.database, attr, None) if self.database is not None else None
 
     async def start(self) -> None:
         """启动 Dashboard 服务器"""
@@ -783,7 +727,12 @@ class DashboardServer:
         各仓储构造时注入同一连接管理器，``close_all`` 幂等，逐个关闭安全；
         不依赖"共享同一管理器"这个前提——哪个仓储持有独立连接都能被关掉。
         """
-        repos = (self.viewer_repo, self.chat_repo, self.llm_repo, self.rundown_repo)
+        repos = (
+            self.repo("viewers"),
+            self.repo("chat"),
+            self.repo("llm"),
+            self.repo("rundowns"),
+        )
         closed = 0
         for repo in repos:
             if repo is None:

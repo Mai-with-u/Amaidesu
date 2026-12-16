@@ -26,6 +26,8 @@ from src.modules.dashboard.services.session_review import (
 from src.modules.storage.database import SQLiteDatabase
 from tests.modules.storage.viewer_seed import seed_viewer
 
+from tests.dashboard.fakes import database_stub
+
 BASE = 1_700_000_000_000
 
 
@@ -370,11 +372,9 @@ async def review_client(api, event_bus, store, tmp_path: Path) -> AsyncGenerator
     try:
         client = await api(
             session_manager=manager,
-            session_repo=store.sessions,
-            chat_repo=store.chat,
-            llm_repo=store.llm,
-            event_repo=store.events,
-            storage_db_path=store.db_path,
+            database=database_stub(
+                sessions=store.sessions, chat=store.chat, llm=store.llm, events=store.events, db_path=store.db_path
+            ),
             diagnostics_writer=SimpleNamespace(base_dir=tmp_path / "logs"),
         )
         client.tmp_path = tmp_path  # type: ignore[attr-defined]
@@ -637,7 +637,9 @@ async def test_cues_endpoint_lists_cards_with_titles_and_scores(api, store) -> N
     await store.memory_cue_log.mark_used(live_session_id=pk, archive_line_ids=[line], used_at_ms=BASE + 5_000)
     await store.archive.delete_line(line_id=gone)
     client = await api(
-        memory_cue_log_repo=store.memory_cue_log, archive_repo=store.archive, commitments_repo=store.commitments
+        database=database_stub(
+            memory_cue_log=store.memory_cue_log, archive=store.archive, commitments=store.commitments
+        ),
     )
 
     resp = await client.get("/api/v1/review/cues", params={"session_id": pk})

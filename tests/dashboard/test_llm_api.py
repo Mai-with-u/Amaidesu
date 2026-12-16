@@ -18,6 +18,8 @@ from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.repos.llm import LLMRequestInsert, LLMUsageInsert
 from tests.modules.llm.fakes import FakeEmbeddingServer, FakeLLMManager
 
+from tests.dashboard.fakes import database_stub
+
 MODEL_A = "test-model-a"
 MODEL_B = "test-model-b"
 
@@ -36,7 +38,7 @@ async def llm_client(api, store: SQLiteDatabase, event_bus):
         extra: Dict[str, Any] = {"request_history_manager": RequestHistoryManager(llm_repo=store.llm)}
         if windows:
             extra["llm_manager"] = FakeLLMManager(context_windows=windows)
-        return await api(event_bus=event_bus, llm_repo=store.llm, **extra)
+        return await api(event_bus=event_bus, database=database_stub(llm=store.llm), **extra)
 
     yield _make
 
