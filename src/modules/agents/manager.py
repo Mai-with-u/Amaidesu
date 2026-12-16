@@ -24,6 +24,7 @@ from src.modules.agents.base import AgentState, BaseAgent
 from src.modules.agents.deps import AgentDeps
 from src.modules.config.core_schemas import AgentSupervisorConfig
 from src.modules.logging import get_logger
+from src.modules.storage.database import SQLiteDatabase
 from src.modules.utils.time_utils import now_ms
 from src.modules.tools.registry import ToolRegistry
 
@@ -48,18 +49,13 @@ class AgentManager:
         tool_registry: 构造时注入的默认 ``ToolRegistry``；传给
             ``enable_agent`` 时如未显式覆盖则用此成员（Dashboard 动态启停
             场景可能不传 tool_registry，回退到成员避免 Agent 拿 None）。
-        rundown_repo / chat_repo / sessions_repo / topic_repo / viewer_repo /
-        commitments_repo / archive_repo / memory_index_repo / event_repo: 构造时注入的默认仓储
-        （直播对话历史的单一事实源在 live_chat 表，StreamerAgent 的历史
-        读取 / 后台维护 / 收播整理依赖它们。回退语义同 tool_registry
-        ——Dashboard 动态启用不传时回退成员，避免 Agent 拿 None 降级）。
+        database: 构造时注入的默认按域仓储门面（``SQLiteDatabase``）——直播
+            对话历史、话题、承诺、档案、记忆索引、游戏名册等各域仓储统一
+            从它的属性取（直播对话历史的单一事实源在 live_chat 表，
+            StreamerAgent 的历史读取 / 后台维护 / 收播整理依赖它们）。
+            回退语义同 tool_registry——Dashboard 动态启用不传时回退成员，
+            避免 Agent 拿 None 降级。
         embedding_setup: 嵌入服务装配结果（主播的记忆索引任务用；动态启用时同样回退到它）
-        memory_cue_log_repo: 记忆线索记录仓储（主播的被动想起写；动态启用时同样回退到它）
-        game_player_repo: 游戏里的人仓储（主播的玩家线索读；动态启用时同样回退到它）
-        social_fact_repo: 游戏社交事实仓储（主播的社交事实工具、参考段与回忆；动态启用时同样回退到它）
-        creature_repo: 构造时注入的默认生物名册仓储（Minecraft Agent 跨场次记得同伴）
-        work_docs_repo: 构造时注入的默认游戏工作文档仓储（Minecraft Agent 跨重启按存档保留笔记与待办）
-        problem_feedback_repo: 构造时注入的默认游戏问题反馈仓储（Minecraft Agent 的问题反馈工具读写；动态启用时同样回退到它）
         privacy_service: 删除/遮蔽服务（回忆工具与线索推送按它遮名、核对遗忘命令）
     """
 
@@ -67,25 +63,8 @@ class AgentManager:
         self,
         *,
         tool_registry: Optional[ToolRegistry] = None,
-        rundown_repo: Optional[Any] = None,
-        rundown_instance_repo: Optional[Any] = None,
-        rundown_transition_repo: Optional[Any] = None,
-        chat_repo: Optional[Any] = None,
-        sessions_repo: Optional[Any] = None,
-        topic_repo: Optional[Any] = None,
-        viewer_repo: Optional[Any] = None,
-        commitments_repo: Optional[Any] = None,
-        archive_repo: Optional[Any] = None,
-        memory_index_repo: Optional[Any] = None,
+        database: Optional[SQLiteDatabase] = None,
         embedding_setup: Optional[Any] = None,
-        memory_cue_log_repo: Optional[Any] = None,
-        game_player_repo: Optional[Any] = None,
-        social_fact_repo: Optional[Any] = None,
-        talk_card_repo: Optional[Any] = None,
-        event_repo: Optional[Any] = None,
-        creature_repo: Optional[Any] = None,
-        work_docs_repo: Optional[Any] = None,
-        problem_feedback_repo: Optional[Any] = None,
         privacy_service: Optional[Any] = None,
         storage_recorder: Optional[Any] = None,
         lead_coordinator: Optional[Any] = None,
@@ -97,25 +76,8 @@ class AgentManager:
         # rebuild 按它经同一构造路径重建实例
         self._enable_args: Dict[str, Dict[str, Any]] = {}
         self._tool_registry = tool_registry
-        self._rundown_repo = rundown_repo
-        self._rundown_instance_repo = rundown_instance_repo
-        self._rundown_transition_repo = rundown_transition_repo
-        self._chat_repo = chat_repo
-        self._sessions_repo = sessions_repo
-        self._topic_repo = topic_repo
-        self._viewer_repo = viewer_repo
-        self._commitments_repo = commitments_repo
-        self._archive_repo = archive_repo
-        self._memory_index_repo = memory_index_repo
+        self._database = database
         self._embedding_setup = embedding_setup
-        self._memory_cue_log_repo = memory_cue_log_repo
-        self._game_player_repo = game_player_repo
-        self._social_fact_repo = social_fact_repo
-        self._talk_card_repo = talk_card_repo
-        self._event_repo = event_repo
-        self._creature_repo = creature_repo
-        self._work_docs_repo = work_docs_repo
-        self._problem_feedback_repo = problem_feedback_repo
         self._privacy_service = privacy_service
         self._storage_recorder = storage_recorder
         self._lead_coordinator = lead_coordinator
@@ -276,33 +238,8 @@ class AgentManager:
         return replace(
             d,
             tool_registry=d.tool_registry if d.tool_registry is not None else self._tool_registry,
-            rundown_repo=d.rundown_repo if d.rundown_repo is not None else self._rundown_repo,
-            rundown_instance_repo=(
-                d.rundown_instance_repo if d.rundown_instance_repo is not None else self._rundown_instance_repo
-            ),
-            rundown_transition_repo=(
-                d.rundown_transition_repo if d.rundown_transition_repo is not None else self._rundown_transition_repo
-            ),
-            chat_repo=d.chat_repo if d.chat_repo is not None else self._chat_repo,
-            sessions_repo=d.sessions_repo if d.sessions_repo is not None else self._sessions_repo,
-            topic_repo=d.topic_repo if d.topic_repo is not None else self._topic_repo,
-            viewer_repo=d.viewer_repo if d.viewer_repo is not None else self._viewer_repo,
-            commitments_repo=(d.commitments_repo if d.commitments_repo is not None else self._commitments_repo),
-            archive_repo=d.archive_repo if d.archive_repo is not None else self._archive_repo,
-            memory_index_repo=(d.memory_index_repo if d.memory_index_repo is not None else self._memory_index_repo),
+            database=d.database if d.database is not None else self._database,
             embedding_setup=d.embedding_setup if d.embedding_setup is not None else self._embedding_setup,
-            memory_cue_log_repo=(
-                d.memory_cue_log_repo if d.memory_cue_log_repo is not None else self._memory_cue_log_repo
-            ),
-            game_player_repo=d.game_player_repo if d.game_player_repo is not None else self._game_player_repo,
-            social_fact_repo=d.social_fact_repo if d.social_fact_repo is not None else self._social_fact_repo,
-            talk_card_repo=d.talk_card_repo if d.talk_card_repo is not None else self._talk_card_repo,
-            event_repo=d.event_repo if d.event_repo is not None else self._event_repo,
-            creature_repo=d.creature_repo if d.creature_repo is not None else self._creature_repo,
-            work_docs_repo=d.work_docs_repo if d.work_docs_repo is not None else self._work_docs_repo,
-            problem_feedback_repo=(
-                d.problem_feedback_repo if d.problem_feedback_repo is not None else self._problem_feedback_repo
-            ),
             privacy_service=d.privacy_service if d.privacy_service is not None else self._privacy_service,
             storage_recorder=d.storage_recorder if d.storage_recorder is not None else self._storage_recorder,
             lead_coordinator=d.lead_coordinator if d.lead_coordinator is not None else self._lead_coordinator,

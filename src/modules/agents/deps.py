@@ -10,8 +10,8 @@ factory 与调用方不再各自抄写签名。
   注册表类字段由 ``AgentManager`` 回退到构造时注入的成员默认（显式
   传参覆盖、未传回落默认）。
 - 工厂侧（``factory.instantiate_agent``）：收到的是已解析的有效值，
-  None = 该基建确实未装配，Agent 按各自降级语义处理（如 chat_repo
-  缺失 = 对话历史读取整体短路）。
+  None = 该基建确实未装配，Agent 按各自降级语义处理（如 database
+  缺失 = 对话历史读取等仓储能力整体短路）。
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
+from src.modules.storage.database import SQLiteDatabase
 from src.modules.tools.registry import ToolRegistry
 
 __all__ = ["AgentDeps"]
@@ -45,31 +46,11 @@ class AgentDeps:
     tts_engine: Optional[Any] = None
     subtitle_service: Optional[Any] = None
     session_manager: Optional[Any] = None
-    rundown_repo: Optional[Any] = None
-    rundown_instance_repo: Optional[Any] = None
-    rundown_transition_repo: Optional[Any] = None
-    chat_repo: Optional[Any] = None
-    sessions_repo: Optional[Any] = None
-    topic_repo: Optional[Any] = None
-    viewer_repo: Optional[Any] = None
-    commitments_repo: Optional[Any] = None
-    archive_repo: Optional[Any] = None
-    # 记忆检索的派生索引仓储与嵌入服务装配结果（没配嵌入时客户端为空，只补全文索引）
-    memory_index_repo: Optional[Any] = None
+    # 按域仓储门面（SQLiteDatabase）：rundown/对话历史/话题/承诺/档案/记忆索引/
+    # 记忆线索/游戏玩家/社交事实/话题卡/事件/生物名册/工作文档/问题反馈等
+    # 各域仓储统一从它的属性取（factory 按各 Agent 需要拆出传入）
+    database: Optional[SQLiteDatabase] = None
     embedding_setup: Optional[Any] = None
-    # 记忆线索记录仓储（被动想起每推一张卡记一行）
-    memory_cue_log_repo: Optional[Any] = None
-    # 游戏里的人（主播的玩家线索读：玩家在游戏里开口或冲她做动作时，这位是谁、和她有过什么）
-    game_player_repo: Optional[Any] = None
-    # 游戏社交事实（主播的社交事实工具、参考段与回忆读写）
-    social_fact_repo: Optional[Any] = None
-    # 自备话题匣与提问箱仓储（主播杂谈档预摆卡片与 talk_draw_cards 工具读写）
-    talk_card_repo: Optional[Any] = None
-    event_repo: Optional[Any] = None
-    creature_repo: Optional[Any] = None
-    work_docs_repo: Optional[Any] = None
-    # 游戏问题反馈仓储（Minecraft Agent 的问题反馈工具读写）
-    problem_feedback_repo: Optional[Any] = None
     privacy_service: Optional[Any] = None
     storage_recorder: Optional[Any] = None
     context_assembler_config: Optional[Any] = None

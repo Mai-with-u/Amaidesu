@@ -19,6 +19,39 @@ from src.modules.agents.factory import SUPPORTED_AGENTS, instantiate_agent
 from src.modules.agents.manager import AgentManager
 from src.modules.tools.registry import ToolRegistry
 
+
+class _FakeDatabase:
+    """仓储门面替身：只提供测试关心的按域仓储属性（属性名与 SQLiteDatabase 一致）。"""
+
+    def __init__(self, **repos: Any) -> None:
+        for name, repo in repos.items():
+            setattr(self, name, repo)
+
+
+def _full_database() -> _FakeDatabase:
+    """全属性替身：等价性测试里两路径各拿到同一实例即可，属性名与 SQLiteDatabase 对齐。"""
+    return _FakeDatabase(
+        rundowns=object(),
+        rundown_instances=object(),
+        rundown_transitions=object(),
+        chat=object(),
+        sessions=object(),
+        topics=object(),
+        viewers=object(),
+        commitments=object(),
+        archive=object(),
+        memory_index=object(),
+        memory_cue_log=object(),
+        game_players=object(),
+        social_facts=object(),
+        talk_cards=object(),
+        events=object(),
+        game_creatures=object(),
+        game_work_docs=object(),
+        game_problem_feedback=object(),
+    )
+
+
 # 两路径共用的服务面（值本身不重要，等价性比较的是依赖对象内容）
 SPEECH = {"enabled": False, "max_queue": 3, "render_timeout_ms": 60000}
 SERVICES: dict[str, Any] = {
@@ -31,18 +64,8 @@ SERVICES: dict[str, Any] = {
     "tts_engine": object(),
     "subtitle_service": object(),
     "session_manager": object(),
-    "rundown_repo": object(),
-    "chat_repo": object(),
-    "sessions_repo": object(),
-    "topic_repo": object(),
-    "viewer_repo": object(),
-    "commitments_repo": object(),
-    "archive_repo": object(),
-    "event_repo": object(),
+    "database": _full_database(),
     "privacy_service": object(),
-    "creature_repo": object(),
-    "work_docs_repo": object(),
-    "problem_feedback_repo": object(),
     "context_assembler_config": None,
     "task_tracker": object(),
 }
@@ -100,11 +123,8 @@ def test_decision_profile_is_decided_by_the_agent_class_not_the_factory() -> Non
 
 
 def test_factory_forwards_streamer_infrastructure_and_repositories() -> None:
-    session, tts, subtitle, sink, work_docs = object(), object(), object(), object(), object()
-    repos = {
-        name: object()
-        for name in ("rundown_repo", "chat_repo", "sessions_repo", "topic_repo", "commitments_repo", "archive_repo")
-    }
+    session, tts, subtitle, sink = object(), object(), object(), object()
+    database = _full_database()
     agent = instantiate_agent(
         "streamer",
         {},
@@ -116,56 +136,39 @@ def test_factory_forwards_streamer_infrastructure_and_repositories() -> None:
             subtitle_service=subtitle,
             session_manager=session,
             thinking_sink=sink,
-            work_docs_repo=work_docs,
-            **repos,
+            database=database,
         ),
     )
     assert agent is not None
     assert agent._session_manager is session and agent._thinking_sink is sink
     assert agent.speech._tts_engine is tts and agent.speech._subtitle_service is subtitle
     assert agent.speech._speech_max_queue == 5
-    # 仓储四件缺失时历史读取在入口守卫处整体短路，这里守住透传不回退
-    assert agent.rundown_coordinator._rundowns is repos["rundown_repo"] and agent._scope._chat is repos["chat_repo"]
-    assert (
-        agent._background._sessions_repo is repos["sessions_repo"]
-        and agent._background._topic_repo is repos["topic_repo"]
-    )
-    assert agent._memory_recall is not None and agent._memory_recall._work_docs_repo is work_docs
+    # 仓储四件缺失时历史读取在入口守卫处整体短路，这里守住从 database 门面拆出透传不回退
+    assert agent.rundown_coordinator._rundowns is database.rundowns and agent._scope._chat is database.chat
+    assert agent._background._sessions_repo is database.sessions and agent._background._topic_repo is database.topics
+    assert agent._memory_recall is not None and agent._memory_recall._work_docs_repo is database.game_work_docs
 
 
 def test_minecraft_gets_the_creature_roster_repository() -> None:
-    """生物名册、工作文档、问题反馈与游戏玩家仓储经工厂交给 Minecraft Agent；Dashboard 动态启用不传时回落管理器成员。"""
-    repo = object()
-    docs_repo = object()
-    feedback_repo = object()
-    player_repo = object()
+    """生物名册、工作文档、问题反馈与游戏玩家仓储经工厂从 database 门面拆出交给 Minecraft Agent；动态启用不传时回落管理器成员。"""
+    database = _full_database()
     agent = instantiate_agent(
         "minecraft",
         {},
         deps=AgentDeps(
             llm_manager=MagicMock(),
-            creature_repo=repo,
-            work_docs_repo=docs_repo,
-            problem_feedback_repo=feedback_repo,
-            game_player_repo=player_repo,
+            database=database,
         ),
     )
     assert (
         isinstance(agent, MinecraftAgent)
-        and agent._creature_repo is repo
-        and agent._work_docs_repo is docs_repo
-        and agent._game_player_repo is player_repo
-        and getattr(agent, "_problem_feedback_repo", None) is feedback_repo
+        and agent._creature_repo is database.game_creatures
+        and agent._work_docs_repo is database.game_work_docs
+        and agent._game_player_repo is database.game_players
+        and getattr(agent, "_problem_feedback_repo", None) is database.game_problem_feedback
     )
-    resolved = AgentManager(
-        creature_repo=repo, work_docs_repo=docs_repo, problem_feedback_repo=feedback_repo, game_player_repo=player_repo
-    )._resolve_deps(None)
-    assert (
-        resolved.creature_repo is repo
-        and resolved.work_docs_repo is docs_repo
-        and resolved.problem_feedback_repo is feedback_repo
-        and resolved.game_player_repo is player_repo
-    )
+    resolved = AgentManager(database=database)._resolve_deps(None)
+    assert resolved.database is database
 
 
 async def test_enable_agent_falls_back_to_the_manager_repositories() -> None:
@@ -175,12 +178,10 @@ async def test_enable_agent_falls_back_to_the_manager_repositories() -> None:
         calls.append({"deps": deps})
         return _stub_agent(name)
 
+    database = _full_database()
     manager = AgentManager(
         tool_registry=ToolRegistry(),
-        rundown_repo=object(),
-        chat_repo=object(),
-        sessions_repo=object(),
-        topic_repo=object(),
+        database=database,
     )
     with patch("src.modules.agents.factory.instantiate_agent", side_effect=fake):
         assert await manager.enable_agent(
@@ -188,11 +189,5 @@ async def test_enable_agent_falls_back_to_the_manager_repositories() -> None:
         )  # Dashboard 动态启用路径
     assert calls
     resolved = calls[0]["deps"]
-    for field, member in (
-        ("rundown_repo", "_rundown_repo"),
-        ("chat_repo", "_chat_repo"),
-        ("sessions_repo", "_sessions_repo"),
-        ("topic_repo", "_topic_repo"),
-        ("tool_registry", "_tool_registry"),
-    ):
-        assert getattr(resolved, field) is getattr(manager, member)
+    assert resolved.database is manager._database
+    assert resolved.tool_registry is manager._tool_registry

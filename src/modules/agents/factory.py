@@ -46,23 +46,7 @@ _STREAMER_DEPS_FIELDS: tuple[str, ...] = (
     "prompt_manager",
     "event_bus",
     "tool_registry",
-    "rundown_repo",
-    "rundown_instance_repo",
-    "rundown_transition_repo",
-    "chat_repo",
-    "sessions_repo",
-    "topic_repo",
-    "viewer_repo",
-    "commitments_repo",
-    "archive_repo",
-    "memory_index_repo",
     "embedding_setup",
-    "memory_cue_log_repo",
-    "game_player_repo",
-    "social_fact_repo",
-    "work_docs_repo",
-    "talk_card_repo",
-    "event_repo",
     "privacy_service",
     "context_assembler_config",
     "speech_config",
@@ -73,6 +57,38 @@ _STREAMER_DEPS_FIELDS: tuple[str, ...] = (
     "task_records",
     "stall_auto_cancel_alerts",
 )
+
+# 各 Agent 仍按窄依赖收单个仓储形参（形参名不变）；这里登记 Agent 构造形参名
+# → SQLiteDatabase 仓储属性名的映射，factory 统一从 deps.database 拆出传入。
+# deps.database 为 None 时对应形参传 None，由 Agent 按各自降级语义处理。
+_DATABASE_REPO_FIELDS: dict[str, str] = {
+    "rundown_repo": "rundowns",
+    "rundown_instance_repo": "rundown_instances",
+    "rundown_transition_repo": "rundown_transitions",
+    "chat_repo": "chat",
+    "sessions_repo": "sessions",
+    "topic_repo": "topics",
+    "viewer_repo": "viewers",
+    "commitments_repo": "commitments",
+    "archive_repo": "archive",
+    "memory_index_repo": "memory_index",
+    "memory_cue_log_repo": "memory_cue_log",
+    "game_player_repo": "game_players",
+    "social_fact_repo": "social_facts",
+    "talk_card_repo": "talk_cards",
+    "event_repo": "events",
+    "creature_repo": "game_creatures",
+    "work_docs_repo": "game_work_docs",
+    "problem_feedback_repo": "game_problem_feedback",
+}
+
+
+def _resolve_database_repos(deps: AgentDeps, fields: tuple[str, ...] | list[str]) -> dict[str, Any]:
+    """按形参名清单从 ``deps.database`` 拆出各域仓储（database 缺失时全部传 None）。"""
+    database = deps.database
+    if database is None:
+        return {field: None for field in fields}
+    return {field: getattr(database, _DATABASE_REPO_FIELDS[field]) for field in fields}
 
 
 def _parse_game_config(model_cls: type, config: Optional[dict[str, Any]], label: str) -> Any:
@@ -105,18 +121,19 @@ def instantiate_agent(
 
     依赖按各 Agent 实际需要取用（其余字段忽略）：
     - streamer：thinking_sink / speech_config / tts_engine / subtitle_service /
-      session_manager / rundown_repo / rundown_instance_repo /
-      rundown_transition_repo / chat_repo / sessions_repo / topic_repo /
-      viewer_repo / commitments_repo / archive_repo / social_fact_repo / memory_index_repo /
-      embedding_setup / memory_cue_log_repo / event_repo /
-      context_assembler_config / task_records（委派渲染的机器状态查询源）。
-      仓储为 None 时对应能力降级（chat_repo 缺失 = 对话历史读取整体短路，
-      Planner/Replyer 无历史上下文；承诺/档案仓储缺失 = 承诺表读写整体关闭；
-      索引仓储缺失 = 记忆检索索引不补算），
+      session_manager / database（各域仓储统一从它的属性拆出：rundown /
+      对话历史 chat / sessions / topics / viewers / commitments / archive /
+      social_facts / memory_index / memory_cue_log / events 等）/
+      embedding_setup / context_assembler_config / task_records（委派渲染的
+      机器状态查询源）。database 为 None 时对应能力降级（缺失 = 对话历史
+      读取整体短路，Planner/Replyer 无历史上下文；承诺/档案仓储缺失 =
+      承诺表读写整体关闭；索引仓储缺失 = 记忆检索索引不补算），
       组合根必须传入
-    - minecraft：thinking_sink / task_tracker / creature_repo（缺失 = 生物名册只在
-      内存里，不跨场次）/ work_docs_repo / social_fact_repo（缺失 = 不注入存档公共
-      社交规矩）/ game_player_repo（缺失 = 游戏公屏发言人仅按原名显示）/ embedding_setup（可选，
+    - minecraft：thinking_sink / task_tracker / database（从它拆出
+      game_creatures / game_work_docs / social_facts / game_players /
+      game_problem_feedback：名册缺失 = 生物名册只在内存里不跨场次；
+      社交事实缺失 = 不注入存档公共社交规矩；玩家仓储缺失 = 游戏公屏
+      发言人仅按原名显示）/ embedding_setup（可选，
       缺失时本场短期记忆降级为关键词检索）；llm_profile 使用 Agent
       类默认值（``[llm_profiles.minecraft]`` 段）；技能库在工厂内取全局单例注入
     - text_adv / game_2048：工厂只做"名字 → 包内 build"——配置解析后交给
@@ -147,6 +164,29 @@ def instantiate_agent(
             f"background.light_tick_ms={cfg_obj.background.light_tick_ms}"
         )
         streamer_kwargs: dict[str, Any] = {field: getattr(deps, field) for field in _STREAMER_DEPS_FIELDS}
+        streamer_kwargs.update(
+            _resolve_database_repos(
+                deps,
+                (
+                    "rundown_repo",
+                    "rundown_instance_repo",
+                    "rundown_transition_repo",
+                    "chat_repo",
+                    "sessions_repo",
+                    "topic_repo",
+                    "viewer_repo",
+                    "commitments_repo",
+                    "archive_repo",
+                    "memory_index_repo",
+                    "memory_cue_log_repo",
+                    "game_player_repo",
+                    "social_fact_repo",
+                    "work_docs_repo",
+                    "talk_card_repo",
+                    "event_repo",
+                ),
+            )
+        )
         streamer_kwargs["stream_recorder"] = deps.storage_recorder
         streamer_kwargs["config"] = cfg_obj
         if _accepts_init_kwarg(StreamerAgent, "lead_coordinator"):
@@ -174,11 +214,16 @@ def instantiate_agent(
             "thinking_sink": deps.thinking_sink,
             "task_tracker": deps.task_tracker,
             "skill_library": get_skill_library(),
-            "creature_repo": deps.creature_repo,
-            "work_docs_repo": deps.work_docs_repo,
-            "problem_feedback_repo": deps.problem_feedback_repo,
-            "social_fact_repo": deps.social_fact_repo,
-            "game_player_repo": deps.game_player_repo,
+            **_resolve_database_repos(
+                deps,
+                (
+                    "creature_repo",
+                    "work_docs_repo",
+                    "problem_feedback_repo",
+                    "social_fact_repo",
+                    "game_player_repo",
+                ),
+            ),
         }
         if _accepts_init_kwarg(MinecraftAgent, "lead_coordinator"):
             minecraft_kwargs["lead_coordinator"] = deps.lead_coordinator

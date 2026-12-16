@@ -825,42 +825,17 @@ async def _assemble_app_components(
         if not isinstance(supervisor_section, dict):
             supervisor_section = {}
         supervisor_config = AgentSupervisorConfig.from_dict(supervisor_section)
-        # 仓储随构造注入成员：Dashboard 动态启用 Agent 时 enable_agent
-        # 回退到这些成员（与 tool_registry 同一回退模式），
+        # 仓储门面随构造注入成员：Dashboard 动态启用 Agent 时 enable_agent
+        # 回退到这个成员（与 tool_registry 同一回退模式），
         # 保证动态启用的 StreamerAgent 与启动装配拿到同一批仓储
         agent_manager = AgentManager(
             tool_registry=tool_registry,
-            rundown_repo=database.rundowns,
-            # 流程单持久化两仓储（崩溃恢复 + 变更事实）
-            rundown_instance_repo=database.rundown_instances,
-            rundown_transition_repo=database.rundown_transitions,
-            chat_repo=database.chat,
-            sessions_repo=database.sessions,
-            topic_repo=database.topics,
-            viewer_repo=database.viewers,
-            # 承诺表两仓储（承诺与场次档案）：下播整理写入，WebUI 查看与纠错
-            commitments_repo=database.commitments,
-            archive_repo=database.archive,
-            # 记忆检索索引：主播的索引任务后台补算；嵌入没配时只补全文
-            memory_index_repo=database.memory_index,
+            database=database,
             embedding_setup=embedding_setup,
-            memory_cue_log_repo=database.memory_cue_log,
-            # 游戏里的人：玩家在游戏里开口或冲她做动作时推他的玩家线索
-            game_player_repo=database.game_players,
-            # 游戏社交事实：主播场内登记、参考段常驻、下播整理归纳
-            social_fact_repo=database.social_facts,
-            # 自备话题匣与提问箱：主播杂谈档预摆未用卡片与主动抽卡
-            talk_card_repo=database.talk_cards,
-            event_repo=database.events,
             # 删除/遮名服务：回忆工具与线索推送按它遮名、核对遗忘命令
             privacy_service=privacy_service,
             # 存储账本：下播收尾由主播 Agent 编排（等道别与整理落库后再做清理）
             storage_recorder=storage_recorder,
-            # 生物名册与工作文档（Minecraft Agent 跨场次记得主播起的名字、谁死了，以及各存档的笔记与待办）
-            creature_repo=database.game_creatures,
-            work_docs_repo=database.game_work_docs,
-            # 游戏问题反馈（Minecraft Agent 的问题反馈工具读写）
-            problem_feedback_repo=database.game_problem_feedback,
             lead_coordinator=None,
             maigo_bridge=maigo_bridge,
             supervisor_config=supervisor_config,
@@ -1009,34 +984,15 @@ async def _assemble_app_components(
                 # 字幕服务永远传入；跟随播放 vs 直出由 SpeechDispatcher 构造期择流
                 subtitle_service=subtitle_service,
                 session_manager=session_manager,
-                # 仓储四件（对话历史/流程单/场次状态/话题快照的读侧面）；
-                # chat_repo 缺失 = StreamerAgent 历史读取整体短路
-                rundown_repo=database.rundowns,
-                rundown_instance_repo=database.rundown_instances,
-                rundown_transition_repo=database.rundown_transitions,
-                chat_repo=database.chat,
-                sessions_repo=database.sessions,
-                topic_repo=database.topics,
-                viewer_repo=database.viewers,
-                # 承诺表两仓储 + 游戏事件查询（场次档案的游戏进展原料）
-                commitments_repo=database.commitments,
-                archive_repo=database.archive,
-                memory_index_repo=database.memory_index,
+                # 按域仓储门面（对话历史/流程单/场次/话题/承诺/档案/记忆/
+                # 游戏名册等统一从这里拆）；database 缺失 = StreamerAgent
+                # 历史读取等仓储能力整体短路
+                database=database,
                 embedding_setup=embedding_setup,
-                memory_cue_log_repo=database.memory_cue_log,
-                # 游戏里的人：玩家在游戏里开口或冲她做动作时推他的玩家线索
-                game_player_repo=database.game_players,
-                # 游戏社交事实：主播场内登记、参考段常驻、下播整理归纳
-                social_fact_repo=database.social_facts,
-                talk_card_repo=database.talk_cards,
-                event_repo=database.events,
                 # 删除/遮名服务：回忆工具与线索推送按它遮名、核对遗忘命令
                 privacy_service=privacy_service,
                 # 存储账本：主播 Agent 据此编排下播收尾
                 storage_recorder=storage_recorder,
-                creature_repo=database.game_creatures,
-                work_docs_repo=database.game_work_docs,
-                problem_feedback_repo=database.game_problem_feedback,
                 # 组合根无独立 context 组装配置来源：显式 None（Planner 走内置默认）
                 context_assembler_config=None,
                 task_tracker=task_tracker,

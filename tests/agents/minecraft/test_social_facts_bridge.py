@@ -522,7 +522,7 @@ async def test_priority_cap_truncation_factory_wiring_and_prompt_constraint(db_p
     assert all(len(line) <= MAX_SOCIAL_RULE_CHARS and "\n" not in line for line in selected)
     assert selected[0].endswith("…") and len(selected[0]) == MAX_SOCIAL_RULE_CHARS
 
-    # 验证 instantiate_agent("minecraft", ...) 透传 social_fact_repo（通过认出存档后的公开上下文行为断言）
+    # 验证 instantiate_agent("minecraft", ...) 从 database 门面拆出 social_fact_repo 透传（通过认出存档后的公开上下文行为断言）
     db = SQLiteDatabase(db_path)
     await db.initialize()
     try:
@@ -539,7 +539,7 @@ async def test_priority_cap_truncation_factory_wiring_and_prompt_constraint(db_p
         built = instantiate_agent(
             "minecraft",
             {"mcp": {"enabled": False, "url": "http://127.0.0.1:8766/mcp"}},
-            deps=AgentDeps(llm_manager=ScriptLlm(lambda _m: _resp()), social_fact_repo=db.social_facts),
+            deps=AgentDeps(llm_manager=ScriptLlm(lambda _m: _resp()), database=db),
         )
         assert isinstance(built, MinecraftAgent)
         await built._refresh_world_social_rules("save-factory")

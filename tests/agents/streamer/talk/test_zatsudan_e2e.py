@@ -237,14 +237,7 @@ async def test_pure_zatsudan_debut_rehearsal_end_to_end(tmp_path: Path, prompts:
 
     manager = AgentManager(
         tool_registry=registry,
-        rundown_repo=db.rundowns,
-        rundown_instance_repo=db.rundown_instances,
-        rundown_transition_repo=db.rundown_transitions,
-        chat_repo=db.chat,
-        sessions_repo=db.sessions,
-        topic_repo=db.topics,
-        viewer_repo=db.viewers,
-        talk_card_repo=db.talk_cards,
+        database=db,
     )
     registry.register_provider(build_agent_control_provider(manager, records))
 
