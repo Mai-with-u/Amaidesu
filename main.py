@@ -18,13 +18,14 @@ import webbrowser
 import argparse
 import asyncio
 import contextlib
+import inspect
 import os
 import signal
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from loguru import logger as loguru_logger
 
@@ -80,7 +81,7 @@ from src.modules.events.interceptors import (
 from src.modules.clipping import ClippingConfigSchema, ClippingService
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads import CoreShutdownPayload, CoreStartupPayload
-from src.modules.llm.embedding import build_embedding_client
+from src.modules.llm.embedding import EmbeddingSetup, build_embedding_client
 from src.modules.llm.engine import LLMManager
 from src.modules.llm.request_history_manager import RequestHistoryManager
 from src.modules.logging import configure_from_config, get_logger
@@ -375,6 +376,48 @@ class AppComponents:
     instance_lock: Optional[SingleInstanceLock] = None
 
 
+@dataclass
+class AssemblyBinding:
+    """组合根装配条目：``build`` 是构造该组件的闭包（同步或异步均可），产物按 ``name`` 记入装配产物表。
+
+    条目只承载"构造"，不承载"停机"：完整停机顺序（跨组件先后、诊断冲刷与数据库收尾位置）
+    由 ``run_shutdown`` 统一承载——构造序不是停机序的严格逆序（如 Agent 在 Collector 之后停），
+    逐条目携带 close 会让停机顺序知识出现第二份拷贝。装配期异常时从装配产物表
+    派生部分装配产物交给 ``run_shutdown`` 反向收口。
+    """
+
+    name: str
+    build: Callable[[], Any]
+
+
+def _components_from_built(built: Dict[str, Any], *, instance_lock: Optional[SingleInstanceLock]) -> AppComponents:
+    """从装配产物表派生 AppComponents：正常收尾与装配期异常收口共用同一字段来源。"""
+    return AppComponents(
+        event_bus=built.get("event_bus"),  # type: ignore[arg-type]
+        llm_service=built.get("llm_service"),  # type: ignore[arg-type]
+        dashboard_server=built.get("dashboard_server"),
+        event_recorder=built.get("event_recorder"),
+        collector_manager=built.get("collector_manager"),
+        agent_manager=built.get("agent_manager"),
+        simulator_service=built.get("simulator_service"),
+        database=built.get("database"),  # type: ignore[arg-type]
+        storage_recorder=built.get("storage_recorder"),
+        session_manager=built.get("session_manager"),  # type: ignore[arg-type]
+        tool_registry=built.get("tool_registry"),
+        health_monitor=built.get("health_monitor"),
+        task_tracker=built.get("task_tracker"),
+        tts_diagnostics_recorder=built.get("tts_diagnostics_recorder"),
+        maibot_sync_reporter=built.get("maibot_sync_reporter"),
+        maigo_bridge=built.get("maigo_bridge"),
+        clipping_service=built.get("clipping_service"),
+        avatar_tracking=built.get("avatar_tracking"),
+        privacy_service=built.get("privacy_service"),
+        retention_service=built.get("retention_service"),
+        lead_coordinator=built.get("lead_coordinator"),
+        instance_lock=instance_lock,
+    )
+
+
 def _parse_positive_session_id(raw: Optional[str]) -> Optional[int]:
     """解析热重启交接透传的正整数场次主键；缺失或非法格式返回 None。"""
     if not raw:
@@ -453,31 +496,10 @@ async def create_app_components(
             raise
         logger.info(f"单实例进程锁已获取: {lock_path}")
 
-    # 预置各阶段组件引用：若装配中途（如 Dashboard 端口冲突）抛出致命异常，
-    # 由下方 except 分支统一经 run_shutdown 收口清理已启动的采集器、Agent、MCP 子进程与数据库连接
-    database: Optional[SQLiteDatabase] = None
-    privacy_service: Optional[PrivacyService] = None
-    retention_service: Optional[RetentionService] = None
-    event_bus: Optional[EventBus] = None
-    session_manager: Optional[LiveSessionManager] = None
-    diagnostics_writer: Optional[DiagnosticsWriter] = None
-    llm_service: Optional[LLMManager] = None
-    event_recorder: Optional[EventHistoryRecorder] = None
-    tts_diagnostics_recorder: Optional[TtsDiagnosticsRecorder] = None
-    storage_recorder: Optional[StorageRecorder] = None
-    maibot_sync_reporter: Optional[LiveStatusReporter] = None
-    maigo_bridge: Optional[MaiGOBridge] = None
-    clipping_service: Optional[ClippingService] = None
-    collector_manager: Optional[CollectorManager] = None
-    simulator_service: Optional[SimulatorService] = None
-    agent_manager: Optional[AgentManager] = None
-    tool_registry: Optional[ToolRegistry] = None
-    health_monitor: Optional[ToolHealthMonitor] = None
-    task_tracker: Optional[TaskTracker] = None
-    avatar_tracking: Optional[TrackingRuntime] = None
-    lead_coordinator: Optional[LeadCoordinator] = None
-    dashboard_server: Optional[DashboardServer] = None
-    log_streamer: Optional[LogStreamer] = None
+    # 装配产物表：条目名 → 构造产物（含不进 AppComponents 的装配中间件）。
+    # 若装配中途（如 Dashboard 端口冲突）抛出致命异常，由下方 except 分支从该表
+    # 派生部分装配产物，统一经 run_shutdown 收口清理已启动的采集器、Agent、MCP 子进程与数据库连接
+    built: Dict[str, Any] = {}
 
     try:
         return await _assemble_app_components(
@@ -492,65 +514,16 @@ async def create_app_components(
             startup_effects=startup_effects,
             instance_lock=instance_lock,
             resume_session_id=effective_resume_session_id,
-            state=(
-                state := {
-                    "database": database,
-                    "privacy_service": privacy_service,
-                    "retention_service": retention_service,
-                    "event_bus": event_bus,
-                    "session_manager": session_manager,
-                    "diagnostics_writer": diagnostics_writer,
-                    "llm_service": llm_service,
-                    "event_recorder": event_recorder,
-                    "tts_diagnostics_recorder": tts_diagnostics_recorder,
-                    "storage_recorder": storage_recorder,
-                    "maibot_sync_reporter": maibot_sync_reporter,
-                    "maigo_bridge": maigo_bridge,
-                    "clipping_service": clipping_service,
-                    "collector_manager": collector_manager,
-                    "simulator_service": simulator_service,
-                    "agent_manager": agent_manager,
-                    "tool_registry": tool_registry,
-                    "health_monitor": health_monitor,
-                    "task_tracker": task_tracker,
-                    "avatar_tracking": avatar_tracking,
-                    "lead_coordinator": lead_coordinator,
-                    "dashboard_server": dashboard_server,
-                    "log_streamer": log_streamer,
-                }
-            ),
+            built=built,
         )
     except BaseException:
         # 装配期异常收口：反向关闭已启动组件并释放单实例锁，避免残留采集器/子进程或死锁
-        pending_log_streamer = state.get("log_streamer")
-        if pending_log_streamer is not None and state.get("dashboard_server") is None:
+        pending_log_streamer = built.get("log_streamer")
+        if pending_log_streamer is not None and built.get("dashboard_server") is None:
             with contextlib.suppress(Exception):
                 await pending_log_streamer.stop()
-        partial = AppComponents(
-            event_bus=state["event_bus"],  # type: ignore[arg-type]
-            llm_service=state["llm_service"],  # type: ignore[arg-type]
-            dashboard_server=state["dashboard_server"],
-            event_recorder=state["event_recorder"],
-            collector_manager=state["collector_manager"],
-            agent_manager=state["agent_manager"],
-            simulator_service=state["simulator_service"],
-            database=state["database"],  # type: ignore[arg-type]
-            storage_recorder=state["storage_recorder"],
-            session_manager=state["session_manager"],  # type: ignore[arg-type]
-            tool_registry=state["tool_registry"],
-            health_monitor=state["health_monitor"],
-            task_tracker=state["task_tracker"],
-            tts_diagnostics_recorder=state["tts_diagnostics_recorder"],
-            maibot_sync_reporter=state["maibot_sync_reporter"],
-            maigo_bridge=state["maigo_bridge"],
-            clipping_service=state["clipping_service"],
-            avatar_tracking=state["avatar_tracking"],
-            privacy_service=state["privacy_service"],
-            retention_service=state["retention_service"],
-            lead_coordinator=state["lead_coordinator"],
-            instance_lock=instance_lock,
-        )
-        await run_shutdown(partial, diagnostics_writer=state.get("diagnostics_writer"))
+        partial = _components_from_built(built, instance_lock=instance_lock)
+        await run_shutdown(partial, diagnostics_writer=built.get("diagnostics_writer"))
         raise
 
 
@@ -567,89 +540,124 @@ async def _assemble_app_components(
     startup_effects: bool,
     instance_lock: Optional[SingleInstanceLock],
     resume_session_id: Optional[int],
-    state: Dict[str, Any],
+    built: Dict[str, Any],
 ) -> AppComponents:
-    """组合根实际装配体；每步就绪后同步登记到 ``state`` 供异常路径统一清理。"""
+    """组合根实际装配体：按执行顺序登记装配条目，再逐条构造。
+
+    每个条目的 ``build`` 闭包内聚该组件的构造与接线语句（含条件装配分支），前序产物经
+    ``built`` 按条目名取用；产物除 AppComponents 字段外，还包括 Dashboard 与多个条目
+    共享的装配中间件（字幕服务、请求历史管理器、思考流 hub 等）。构造顺序即登记顺序，
+    装配期异常时 ``create_app_components`` 从 ``built`` 派生部分装配产物统一收口。
+    """
+    entries: List[AssemblyBinding] = []
+
+    def _entry(name: str, build: Callable[[], Any]) -> None:
+        """按执行顺序登记一条装配条目；构造在下方循环中统一执行。"""
+        entries.append(AssemblyBinding(name=name, build=build))
+
     # --- 存储（SQLiteDatabase：建表 + 迁移 + 自检）---
     # 必须先于 LLMManager 构造：LLMManager 需要注入 store 做 llm_usage 落库
-    logger.info("初始化存储（SQLiteDatabase）...")
-    # 问题反馈截图是诊断产物，放诊断落盘根目录下的 problem_feedback/（随诊断保留期清理）；
-    # 截图存取不随 [diagnostics].enabled 开关——落盘根目录本身是固定常量
-    database = await build_database(config, snapshot_root=DEFAULT_BASE_DIR / "problem_feedback")
-    state["database"] = database
-    privacy_service, retention_service = await build_privacy_and_retention(
-        config, database, startup_effects=startup_effects
-    )
-    state["privacy_service"] = privacy_service
-    state["retention_service"] = retention_service
-    logger.info(f"存储已就绪（db={database.db_path}）")
+    async def _binding_database() -> "SQLiteDatabase":
+        logger.info("初始化存储（SQLiteDatabase）...")
+        # 问题反馈截图是诊断产物，放诊断落盘根目录下的 problem_feedback/（随诊断保留期清理）；
+        # 截图存取不随 [diagnostics].enabled 开关——落盘根目录本身是固定常量
+        return await build_database(config, snapshot_root=DEFAULT_BASE_DIR / "problem_feedback")
+
+    _entry("database", _binding_database)
+
+    async def _binding_privacy_service() -> PrivacyService:
+        privacy_service, retention_service = await build_privacy_and_retention(
+            config, built["database"], startup_effects=startup_effects
+        )
+        built["retention_service"] = retention_service
+        logger.info(f"存储已就绪（db={built['database'].db_path}）")
+        return privacy_service
+
+    _entry("privacy_service", _binding_privacy_service)
 
     # --- EventBus（先于 LLMManager：水位事件经构造器注入引擎）---
-    logger.info("初始化事件总线...")
-    event_bus = EventBus()
-    state["event_bus"] = event_bus
+    async def _binding_event_bus() -> EventBus:
+        logger.info("初始化事件总线...")
+        return EventBus()
+
+    _entry("event_bus", _binding_event_bus)
 
     # --- 场次管理（先于 LLMManager：llm_usage 场次归属经构造器注入解析器）---
 
-    # LiveSessionManager：场次唯一事实源（开启/结束/删除/归属解析）。
-    # 启动不自动开新场次；无显式场次期间 ``resolve_pk()`` 返回 None，
-    # 下游 StorageRecorder 据此跳过落库。platform 是装配期常量（本项目生产
-    # 平台为 B 站），主播发言行落库与 open_session 未显式指定时经此取值。
-    # 候场归属阻断谓词晚接：PreliveCoordinator 在下方候场装配段才创建，
-    # manager 经此只读查询（未装配时视为不阻断）
-    session_manager = LiveSessionManager(
-        database.sessions,
-        database.chat,
-        event_bus,
-        platform="bilibili",
-        attribution_blocked_provider=lambda: bool(getattr(state.get("prelive_manager"), "attribution_blocked", False)),
-    )
-    state["session_manager"] = session_manager
-    if session_manager_auto_start:
-        await session_manager.start()
-        # 热重启续播前置挂接：在拦截器注册、流程单加载与采集器/Agent 启动之前先行认领活跃场次，
-        # 确保启动期产生的首个事件（rundown.changed、早到游戏事件、首批 LLM 用量）即归属恢复场次，
-        # 边界事件 live.started(resumed=True) 留待下方全部订阅方就位后统一广播
-        if resume_session_id is not None:
-            attached = await session_manager.resume_session(resume_session_id, emit_event=False)
-            if not attached:
-                logger.warning(f"热重启透传的待续播场次 #{resume_session_id} 不在待决残留列表中，跳过自动挂接")
+    async def _binding_session_manager() -> "LiveSessionManager":
+        # LiveSessionManager：场次唯一事实源（开启/结束/删除/归属解析）。
+        # 启动不自动开新场次；无显式场次期间 ``resolve_pk()`` 返回 None，
+        # 下游 StorageRecorder 据此跳过落库。platform 是装配期常量（本项目生产
+        # 平台为 B 站），主播发言行落库与 open_session 未显式指定时经此取值。
+        # 候场归属阻断谓词晚接：PreliveCoordinator 在下方候场装配条目才创建，
+        # manager 经此只读查询（未装配时视为不阻断）
+        session_manager = LiveSessionManager(
+            built["database"].sessions,
+            built["database"].chat,
+            built["event_bus"],
+            platform="bilibili",
+            attribution_blocked_provider=lambda: bool(
+                getattr(built.get("prelive_manager"), "attribution_blocked", False)
+            ),
+        )
+        if session_manager_auto_start:
+            await session_manager.start()
+            # 热重启续播前置挂接：在拦截器注册、流程单加载与采集器/Agent 启动之前先行认领活跃场次，
+            # 确保启动期产生的首个事件（rundown.changed、早到游戏事件、首批 LLM 用量）即归属恢复场次，
+            # 边界事件 live.started(resumed=True) 留待下方全部订阅方就位后统一广播
+            if resume_session_id is not None:
+                attached = await session_manager.resume_session(resume_session_id, emit_event=False)
+                if not attached:
+                    logger.warning(f"热重启透传的待续播场次 #{resume_session_id} 不在待决残留列表中，跳过自动挂接")
+        return session_manager
+
+    _entry("session_manager", _binding_session_manager)
 
     # --- 本地诊断记录落盘（LLM 正文/事件流/TTS 记录 → logs/ 平铺子目录）---
-    diagnostics_cfg_raw = config.get("diagnostics", {}) if isinstance(config, dict) else {}
-    diagnostics_config = (
-        DiagnosticsConfig(**diagnostics_cfg_raw) if isinstance(diagnostics_cfg_raw, dict) else DiagnosticsConfig()
-    )
-    diagnostics_writer: Optional[DiagnosticsWriter] = None
-    if diagnostics_config.enabled:
-        diagnostics_writer = DiagnosticsWriter(retention_days=diagnostics_config.retention_days)
-        diagnostics_writer.start()
-        state["diagnostics_writer"] = diagnostics_writer
-    else:
+    async def _binding_diagnostics_writer() -> Optional[DiagnosticsWriter]:
+        diagnostics_cfg_raw = config.get("diagnostics", {}) if isinstance(config, dict) else {}
+        diagnostics_config = (
+            DiagnosticsConfig(**diagnostics_cfg_raw) if isinstance(diagnostics_cfg_raw, dict) else DiagnosticsConfig()
+        )
+        if diagnostics_config.enabled:
+            diagnostics_writer = DiagnosticsWriter(retention_days=diagnostics_config.retention_days)
+            diagnostics_writer.start()
+            return diagnostics_writer
         logger.info("[diagnostics].enabled=false，诊断正文不落盘（统计落库不受影响）")
+        return None
+
+    _entry("diagnostics_writer", _binding_diagnostics_writer)
 
     # --- LLM 服务 ---
-    logger.info("初始化 LLM 服务...")
-    # 场次归属解析器：落库时取当前显式场次主键（无场次 → NULL = 场间消耗）
-    # 请求历史管理器：一份带 llm_repo 的共享实例传给 Dashboard（读）；引擎出账
-    # 走 observation 单入口，不再经它写库
-    request_history_manager = RequestHistoryManager(llm_repo=database.llm)
-    llm_service = LLMManager(
-        llm_repo=database.llm,
-        live_session_resolver=lambda: session_manager.active_pk,
-        diagnostics_writer=diagnostics_writer,
-    )
-    state["llm_service"] = llm_service
-    await llm_service.setup(config)
-    logger.info("已创建 LLM 服务实例")
+    async def _binding_llm_service() -> LLMManager:
+        logger.info("初始化 LLM 服务...")
+        # 场次归属解析器：落库时取当前显式场次主键（无场次 → NULL = 场间消耗）
+        # 请求历史管理器：一份带 llm_repo 的共享实例传给 Dashboard（读）；引擎出账
+        # 走 observation 单入口，不再经它写库
+        request_history_manager = RequestHistoryManager(llm_repo=built["database"].llm)
+        built["request_history_manager"] = request_history_manager
+        llm_service = LLMManager(
+            llm_repo=built["database"].llm,
+            live_session_resolver=lambda: built["session_manager"].active_pk,
+            diagnostics_writer=built.get("diagnostics_writer"),
+        )
+        await llm_service.setup(config)
+        logger.info("已创建 LLM 服务实例")
+        return llm_service
+
+    _entry("llm_service", _binding_llm_service)
 
     # --- 嵌入服务（主播记忆的语义检索）：配置了才开，没配时只走关键词与规则并写进日志 ---
-    embedding_setup = build_embedding_client(
-        EmbeddingConfig.model_validate(config.get("embedding") or {}),
-        [LLMProviderConfig.model_validate(item) for item in config.get("llm_providers") or []],
-    )
-    if embedding_setup.client is None:
-        logger.info(embedding_setup.note)
+    def _binding_embedding_setup() -> EmbeddingSetup:
+        embedding_setup = build_embedding_client(
+            EmbeddingConfig.model_validate(config.get("embedding") or {}),
+            [LLMProviderConfig.model_validate(item) for item in config.get("llm_providers") or []],
+        )
+        if embedding_setup.client is None:
+            logger.info(embedding_setup.note)
+        return embedding_setup
+
+    _entry("embedding_setup", _binding_embedding_setup)
 
     # --- 上下文组装器配置归位至 [agents.streamer.context]；下游组装路径直接读 cfg.context ---
     # CoreService 构造走内置默认。
@@ -658,156 +666,189 @@ async def _assemble_app_components(
     # 跨场次记忆由主播 Agent 的场次档案 / 观众画像承载，不在组合根做 live_chat 重新写入。
     # 无显式场次期间消息仅在内存流转，落库路径依据 0 值跳过。
 
-    register_event_interceptors(event_bus, config, session_manager=session_manager)
-    logger.info("事件总线已初始化，事件拦截器已挂载")
+    def _binding_event_interceptors() -> None:
+        register_event_interceptors(built["event_bus"], config, session_manager=built["session_manager"])
+        logger.info("事件总线已初始化，事件拦截器已挂载")
+
+    _entry("event_interceptors", _binding_event_interceptors)
 
     # --- 事件历史（系统级）+ TTS 合成诊断记录 ---
-    event_recorder = await _start_event_recorder(event_bus, config, diagnostics_writer=diagnostics_writer)
-    state["event_recorder"] = event_recorder
-    logger.info("事件历史记录器已启动")
-    tts_diagnostics_recorder: Optional[TtsDiagnosticsRecorder] = None
-    if diagnostics_writer is not None:
-        tts_diagnostics_recorder = TtsDiagnosticsRecorder(event_bus=event_bus, writer=diagnostics_writer)
+    async def _binding_event_recorder() -> Optional["EventHistoryRecorder"]:
+        event_recorder = await _start_event_recorder(
+            built["event_bus"], config, diagnostics_writer=built.get("diagnostics_writer")
+        )
+        logger.info("事件历史记录器已启动")
+        return event_recorder
+
+    _entry("event_recorder", _binding_event_recorder)
+
+    async def _binding_tts_diagnostics_recorder() -> Optional[TtsDiagnosticsRecorder]:
+        if built.get("diagnostics_writer") is None:
+            return None
+        tts_diagnostics_recorder = TtsDiagnosticsRecorder(
+            event_bus=built["event_bus"], writer=built["diagnostics_writer"]
+        )
         await tts_diagnostics_recorder.start()
-        state["tts_diagnostics_recorder"] = tts_diagnostics_recorder
         logger.info("TTS 合成诊断记录已启动")
+        return tts_diagnostics_recorder
+
+    _entry("tts_diagnostics_recorder", _binding_tts_diagnostics_recorder)
 
     # --- StorageRecorder（订阅 room.message.# 落业务表）---
     # storage.toml [viewers]：新出现的观众 ID 按昵称自动关联老观众的时限
-    viewer_identity_config = ViewerIdentityConfig.from_dict(config.get("viewers") or {})
-    storage_recorder: Optional[StorageRecorder] = await _start_storage_recorder(
-        event_bus,
-        database,
-        auto_start=storage_recorder_auto_start,
-        session_manager=session_manager,
-        name_match_window_ms=viewer_identity_config.name_match_window_days * 86_400_000,
-        privacy=privacy_service,
-        retention=retention_service,
-    )
-    state["storage_recorder"] = storage_recorder
+    async def _binding_storage_recorder() -> Optional["StorageRecorder"]:
+        viewer_identity_config = ViewerIdentityConfig.from_dict(config.get("viewers") or {})
+        return await _start_storage_recorder(
+            built["event_bus"],
+            built["database"],
+            auto_start=storage_recorder_auto_start,
+            session_manager=built["session_manager"],
+            name_match_window_ms=viewer_identity_config.name_match_window_days * 86_400_000,
+            privacy=built.get("privacy_service"),
+            retention=built.get("retention_service"),
+        )
+
+    _entry("storage_recorder", _binding_storage_recorder)
 
     # --- 直播近况与整场记录同步给 MaiBot（[maibot_sync]）---
     # 第 ① 段只接线订阅：心跳随 live.started 才起，第 ② 段 Agent 启动补写回顾发出的
     # streamer.recap.written 也能接住（整场记录随回顾一起补推）
-    maibot_sync_reporter = _build_maibot_sync_reporter(event_bus, config, database=database)
-    state["maibot_sync_reporter"] = maibot_sync_reporter
-    # --- 跨端记忆与生活流交换（[maigo_sync]）---
-    maigo_checkin_sent_log, maigo_received_log = _build_maigo_sync_logs(database=database)
-    maigo_bridge = _build_maigo_bridge(
-        event_bus,
-        config,
-        database=database,
-        checkin_sent_log=maigo_checkin_sent_log,
-        received_log=maigo_received_log,
-    )
-    state["maigo_bridge"] = maigo_bridge
-    # 同步内容读取服务（「Maigo 同步」页内容页签）：出账按回填断点枚举、签入/接收按
-    # 旁路留档读取；与桥是否装配无关——关掉同步后仍可浏览留档上线期间的内容
-    maigo_content = _build_maigo_content(
-        database=database,
-        checkin_sent_log=maigo_checkin_sent_log,
-        received_log=maigo_received_log,
+    _entry(
+        "maibot_sync_reporter",
+        lambda: _build_maibot_sync_reporter(built["event_bus"], config, database=built["database"]),
     )
 
+    # --- 跨端记忆与生活流交换（[maigo_sync]）---
+    def _binding_maigo_bridge() -> MaiGOBridge:
+        maigo_checkin_sent_log, maigo_received_log = _build_maigo_sync_logs(database=built["database"])
+        maigo_bridge = _build_maigo_bridge(
+            built["event_bus"],
+            config,
+            database=built["database"],
+            checkin_sent_log=maigo_checkin_sent_log,
+            received_log=maigo_received_log,
+        )
+        # 同步内容读取服务（「Maigo 同步」页内容页签）：出账按回填断点枚举、签入/接收按
+        # 旁路留档读取；与桥是否装配无关——关掉同步后仍可浏览留档上线期间的内容
+        built["maigo_content"] = _build_maigo_content(
+            database=built["database"],
+            checkin_sent_log=maigo_checkin_sent_log,
+            received_log=maigo_received_log,
+        )
+        return maigo_bridge
+
+    _entry("maigo_bridge", _binding_maigo_bridge)
+
     # --- 直播切片（[clipping]）：AI 选段 + ffmpeg 切割（enabled 且配了录播目录才订阅下播事件）---
-    clipping_service = _build_clipping_service(
-        event_bus=event_bus,
-        config=config,
-        database=database,
-        llm_service=llm_service,
-        diagnostics_writer=diagnostics_writer,
+    _entry(
+        "clipping_service",
+        lambda: _build_clipping_service(
+            event_bus=built["event_bus"],
+            config=config,
+            database=built["database"],
+            llm_service=built["llm_service"],
+            diagnostics_writer=built.get("diagnostics_writer"),
+        ),
     )
-    state["clipping_service"] = clipping_service
 
     # --- CollectorManager ---
     # 采集器配置位于 collectors.toml：根键 = enabled 名单 + 各采集器同名子段
     # （该文件没有 [collectors] 包裹表，拍平视图里取不到"这一个文件的这一段"，
     #  故按文件名取原始命名空间——用 get_section("collectors") 会拿到空 dict，
     #  采集器一个都不会装配）
-    collector_manager: Optional["CollectorManager"] = None
-    collectors_config = config_service.get_file_section("collectors")
-    agents_for_companions = config.get("agents", {}) if isinstance(config, dict) else {}
-    if collectors_config or _enabled_agents_with_companions(agents_for_companions):
+    async def _binding_collector_manager() -> Optional["CollectorManager"]:
+        collectors_config = config_service.get_file_section("collectors")
+        agents_for_companions = config.get("agents", {}) if isinstance(config, dict) else {}
+        if not collectors_config and not _enabled_agents_with_companions(agents_for_companions):
+            return None
         logger.info("初始化 CollectorManager（src/modules/collectors/）...")
         collector_manager = CollectorManager()
-        state["collector_manager"] = collector_manager
         await _register_collectors_from_config(
             collector_manager,
             collectors_config or {},
             config_service,
-            event_bus,
-            llm_service=llm_service,
+            built["event_bus"],
+            llm_service=built["llm_service"],
         )
         # 启用的 Agent 带的附属采集器（例如 Minecraft 的身体事件流、聊天流）随 Agent 一同装上，
         # 具体启动放在第 ② 段（Agent 订阅与前置续播挂接就位后）统一执行，避免早到事件无订阅方接住
-        _register_companion_collectors(collector_manager, agents_for_companions, event_bus)
+        _register_companion_collectors(collector_manager, agents_for_companions, built["event_bus"])
+        return collector_manager
+
+    _entry("collector_manager", _binding_collector_manager)
 
     # --- SimulatorService（开发基础设施；第 ① 段只构造，setup 在第 ② 段）---
     # 默认 enabled=false 生产零装配；构造需存储仓储（人设/礼物/世界窗口）
     # + LLMManager（generate 模式）+ EventBus + 场次管理。
     # setup/启动推迟到第 ② 段（Agent 订阅之后）：replay 模式 start() 经
     # open_session 发 live.started，属业务运行态触发，第 ① 段不得做。
-    simulator_service: Optional["SimulatorService"] = None
-    simulator_cfg = config.get("simulator", {}) if isinstance(config, dict) else {}
-    if isinstance(simulator_cfg, dict) and simulator_cfg.get("enabled", False):
+    async def _binding_simulator_service() -> Optional["SimulatorService"]:
+        simulator_cfg = config.get("simulator", {}) if isinstance(config, dict) else {}
+        if not (isinstance(simulator_cfg, dict) and simulator_cfg.get("enabled", False)):
+            logger.debug("[simulator].enabled=false，零装配 SimulatorService")
+            return None
         logger.info("构造 SimulatorService（src/modules/simulator/，启动在第 ② 段）...")
-        simulator_service = SimulatorService(
-            event_bus=event_bus,
-            sim_repo=database.sim,
-            chat_repo=database.chat,
-            services_by_type={type(llm_service): llm_service},
-            session_manager=session_manager,
+        return SimulatorService(
+            event_bus=built["event_bus"],
+            sim_repo=built["database"].sim,
+            chat_repo=built["database"].chat,
+            services_by_type={type(built["llm_service"]): built["llm_service"]},
+            session_manager=built["session_manager"],
         )
-        state["simulator_service"] = simulator_service
-    else:
-        logger.debug("[simulator].enabled=false，零装配 SimulatorService")
+
+    _entry("simulator_service", _binding_simulator_service)
 
     # --- 核心配置预读：TTS 基础设施段 [tts] ---
     #  AgentManager 注册 StreamerAgent 时需要 speech_config（max_queue /
     #  render_timeout_ms / enabled），TTS 引擎装配由 build_tts_infrastructure
     #  按 [tts].provider 选择；两处都消费同一段，提前预读避免重复取值。
-    tts_section = config.get("tts", {}) if isinstance(config, dict) else {}
-    if not isinstance(tts_section, dict):
-        tts_section = {}
-    tts_enabled = bool(tts_section.get("enabled", False))
-    tts_provider = str(tts_section.get("provider", "edge_tts") or "edge_tts")
-    # TTS 引擎缺席告警器：配置说开启、引擎却没造出来时发 core.error 进运营
-    # 告警通道（同来源同类 5 分钟窗内一条，节流状态随实例跨调用保留）
-    tts_engine_missing_alert = TtsEngineMissingAlert(event_bus=event_bus)
-    if tts_enabled:
-        logger.info(f"[tts] 基础设施启用：provider='{tts_provider}'（引擎将直接注入 StreamerAgent）")
-    else:
-        logger.info("[tts] 基础设施关闭：TTS 引擎不构造")
+    def _binding_tts_infra_config() -> None:
+        tts_section = config.get("tts", {}) if isinstance(config, dict) else {}
+        if not isinstance(tts_section, dict):
+            tts_section = {}
+        tts_enabled = bool(tts_section.get("enabled", False))
+        tts_provider = str(tts_section.get("provider", "edge_tts") or "edge_tts")
+        # TTS 引擎缺席告警器：配置说开启、引擎却没造出来时发 core.error 进运营
+        # 告警通道（同来源同类 5 分钟窗内一条，节流状态随实例跨调用保留）
+        tts_engine_missing_alert = TtsEngineMissingAlert(event_bus=built["event_bus"])
+        if tts_enabled:
+            logger.info(f"[tts] 基础设施启用：provider='{tts_provider}'（引擎将直接注入 StreamerAgent）")
+        else:
+            logger.info("[tts] 基础设施关闭：TTS 引擎不构造")
+        built["tts_section"] = tts_section
+        built["tts_enabled"] = tts_enabled
+        built["tts_provider"] = tts_provider
+        built["tts_engine_missing_alert"] = tts_engine_missing_alert
+
+    _entry("tts_infra_config", _binding_tts_infra_config)
 
     # --- 核心配置预读：字幕基础设施段 [subtitle] ---
     #  AgentManager 注册 StreamerAgent 时需要 subtitle_service（注入后
     #  编排层驱动字幕显示）；配置源为 infra.toml [subtitle]。
-    subtitle_section = config.get("subtitle", {}) if isinstance(config, dict) else {}
-    if not isinstance(subtitle_section, dict):
-        subtitle_section = {}
-    logger.info(
-        f"[subtitle] 基础设施段预读完毕（keys={list(subtitle_section.keys()) if subtitle_section else '<空，使用默认>'}）"
-    )
+    def _binding_subtitle_service() -> Any:
+        subtitle_section = config.get("subtitle", {}) if isinstance(config, dict) else {}
+        if not isinstance(subtitle_section, dict):
+            subtitle_section = {}
+        logger.info(
+            f"[subtitle] 基础设施段预读完毕（keys={list(subtitle_section.keys()) if subtitle_section else '<空，使用默认>'}）"
+        )
+        # 字幕基础设施实例——提到 agents_config 分支之外构建，Dashboard
+        # 也消费同一引用（widget 字幕由 DashboardBackend 桥接），保证
+        # 两处指向同一可变对象。
+        built["subtitle_section"] = subtitle_section
+        return build_subtitle_infrastructure(subtitle_section)
 
-    # 字幕基础设施实例——提到 agents_config 分支之外构建，Dashboard
-    # 也消费同一引用（widget 字幕由 DashboardBackend 桥接），保证
-    # 两处指向同一可变对象。
-    subtitle_service = build_subtitle_infrastructure(subtitle_section)
+    _entry("subtitle_service", _binding_subtitle_service)
 
     # --- AgentManager + StreamerAgent ---
-    agent_manager: Optional["AgentManager"] = None
-    # 无 [agents] 段时不进装配分支，但后续 provider 启动段仍会引用，须预置
-    tool_registry: Optional[ToolRegistry] = None
-    tool_operations: Optional[ToolOperations] = None
-    thinking_hub: Optional[StreamPreviewHub] = None
-    # Dashboard 装配段同样引用任务跟踪器、委派受理核心与动态主从协调器：无 [agents] 段时都不构造，以 None 交给 Dashboard
-    task_tracker: Optional[TaskTracker] = None
-    delegation_core: Optional[Any] = None
-    lead_coordinator: Optional[LeadCoordinator] = None
-    tts_engine: Optional[TTSProvider] = None
-    avatar_tracking: Optional[TrackingRuntime] = None
-    agents_config = config.get("agents", {}) if isinstance(config, dict) else {}
-    if agents_config:
+    # 以下条目按 [agents] 段是否配置整体门控：无 [agents] 段时全部返回 None，
+    # 但条目与产物键仍然就位，后续 provider 启动段与 Dashboard 装配段按 None 安全引用。
+    def _agents_enabled() -> Dict[str, Any]:
+        return config.get("agents", {}) if isinstance(config, dict) else {}
+
+    async def _binding_tool_registry() -> Optional[ToolRegistry]:
+        if not _agents_enabled():
+            return None
         logger.info("初始化 AgentManager（src/agents/）...")
         # 挂载 EventBus：工具调用完成后广播 tool.result.<name>（Dashboard 溯源消费）；
         # 熔断器连续失败阈值由 [tools.health].failure_threshold 控制（<=0 关闭熔断）
@@ -816,10 +857,18 @@ async def _assemble_app_components(
             tools_health_cfg = {}
         # 注意不可用 `or 3` 兜底：会把用户显式配置的 0（关闭熔断）吞成 3
         failure_threshold = int(tools_health_cfg.get("failure_threshold", 3))
-        tool_registry = ToolRegistry(event_bus=event_bus, failure_threshold=failure_threshold)
-        state["tool_registry"] = tool_registry
+        tool_registry = ToolRegistry(event_bus=built["event_bus"], failure_threshold=failure_threshold)
         # 工具运营面（提供者目录视图 / 健康快照 / 重连编排）：只读伴生对象，随 registry 一并交给 Dashboard
-        tool_operations = ToolOperations(tool_registry)
+        built["tools_health_cfg"] = tools_health_cfg
+        built["tools_failure_threshold"] = failure_threshold
+        built["tool_operations"] = ToolOperations(tool_registry)
+        return tool_registry
+
+    _entry("tool_registry", _binding_tool_registry)
+
+    async def _binding_agent_manager() -> Optional["AgentManager"]:
+        if not _agents_enabled():
+            return None
         # Agent 守护（心跳巡检 + 自动重建）：配置来自 [agent_supervisor] 段（infra.toml）
         supervisor_section = config.get("agent_supervisor", {}) if isinstance(config, dict) else {}
         if not isinstance(supervisor_section, dict):
@@ -828,20 +877,24 @@ async def _assemble_app_components(
         # 仓储门面随构造注入成员：Dashboard 动态启用 Agent 时 enable_agent
         # 回退到这个成员（与 tool_registry 同一回退模式），
         # 保证动态启用的 StreamerAgent 与启动装配拿到同一批仓储
-        agent_manager = AgentManager(
-            tool_registry=tool_registry,
-            database=database,
-            embedding_setup=embedding_setup,
+        return AgentManager(
+            tool_registry=built["tool_registry"],
+            database=built["database"],
+            embedding_setup=built["embedding_setup"],
             # 删除/遮名服务：回忆工具与线索推送按它遮名、核对遗忘命令
-            privacy_service=privacy_service,
+            privacy_service=built["privacy_service"],
             # 存储账本：下播收尾由主播 Agent 编排（等道别与整理落库后再做清理）
-            storage_recorder=storage_recorder,
+            storage_recorder=built["storage_recorder"],
             lead_coordinator=None,
-            maigo_bridge=maigo_bridge,
+            maigo_bridge=built["maigo_bridge"],
             supervisor_config=supervisor_config,
         )
-        state["agent_manager"] = agent_manager
 
+    _entry("agent_manager", _binding_agent_manager)
+
+    async def _binding_tts_engine() -> Optional["TTSProvider"]:
+        if not _agents_enabled():
+            return None
         # 口型分析器（avatar 共享件，调参 [avatar.lipsync]；拍平后顶层键 lipsync）：
         # 在 TTS 装配前构造，
         # 作为音频分接经构造链注入播放器；enabled=False / 配置非法时为 None（不分接）。
@@ -862,7 +915,7 @@ async def _assemble_app_components(
         try:
             from src.modules.tts.silence_watch import SentenceBoundarySink
 
-            sentence_boundary_sink = SentenceBoundarySink(event_bus)
+            sentence_boundary_sink = SentenceBoundarySink(built["event_bus"])
             logger.info("句间隙检测分接已构造（字幕拆句信号源）")
         except Exception as exc:
             logger.warning(f"句间隙检测分接构造失败（字幕不拆句）: {type(exc).__name__}: {exc}")
@@ -877,7 +930,7 @@ async def _assemble_app_components(
         # 构造链注入播放器（播放器对所有 sink 调用 fail-soft）；
         # LLMManager 经签名透传（仅 omni_tts 引擎消费）。
         tts_engine = build_tts_infrastructure(
-            tts_section, event_bus=event_bus, audio_sink=audio_sink, llm_service=llm_service
+            built["tts_section"], event_bus=built["event_bus"], audio_sink=audio_sink, llm_service=built["llm_service"]
         )
         # 播放子进程随装配预热，不等第一句：冷启动（解释器与音频库加载数秒）
         # 会让首句 open 握手撞 5 秒应答超时，整句静音且账面记正常完成
@@ -893,67 +946,89 @@ async def _assemble_app_components(
         # 有字幕没有声音，而字幕照常出字，运营者从直播画面上看不出来。发
         # core.error 进运营告警通道（WebUI 通知与告警收件箱）。有意关闭
         # （配置 enabled=false）不是矛盾态，不报。
-        await tts_engine_missing_alert.report_missing_engine(
-            config_enabled=tts_enabled,
+        await built["tts_engine_missing_alert"].report_missing_engine(
+            config_enabled=built["tts_enabled"],
             engine=tts_engine,
-            provider=tts_provider,
+            provider=built["tts_provider"],
         )
+        built["lipsync_analyzer"] = lipsync_analyzer
+        return tts_engine
 
+    _entry("tts_engine", _binding_tts_engine)
+
+    async def _binding_avatar_tracking() -> Optional[TrackingRuntime]:
+        if not _agents_enabled():
+            return None
         # 面捕合成器（avatar 共享件，调参 [avatar.tracking]；拍平后顶层键 tracking）：
         # 订阅发言与播放事件、接上口型信号，逐帧算出形象姿态；各平台在 avatar 装配时
         # 把自己的面捕驱动挂上来。是否装配了 TTS 决定表情等"开始播放"还是发言即上脸。
         tracking_cfg = config.get("tracking", {}) if isinstance(config, dict) else {}
         tracking_cfg = tracking_cfg if isinstance(tracking_cfg, dict) else {}
-        if tracking_cfg.get("enabled", True):
-            try:
-                avatar_tracking = TrackingRuntime(
-                    TrackingConfig.from_dict(dict(tracking_cfg)),
-                    event_bus=event_bus,
-                    lipsync_analyzer=lipsync_analyzer,
-                    tts_enabled=tts_engine is not None,
-                )
-                await avatar_tracking.start()
-                state["avatar_tracking"] = avatar_tracking
-            except Exception as exc:
-                logger.warning(f"面捕合成器构造失败（形象不被逐帧驱动）: {type(exc).__name__}: {exc}")
-                avatar_tracking = None
+        if not tracking_cfg.get("enabled", True):
+            return None
+        try:
+            avatar_tracking = TrackingRuntime(
+                TrackingConfig.from_dict(dict(tracking_cfg)),
+                event_bus=built["event_bus"],
+                lipsync_analyzer=built["lipsync_analyzer"],
+                tts_enabled=built["tts_engine"] is not None,
+            )
+            await avatar_tracking.start()
+            return avatar_tracking
+        except Exception as exc:
+            logger.warning(f"面捕合成器构造失败（形象不被逐帧驱动）: {type(exc).__name__}: {exc}")
+            return None
 
-        # 字幕源择流收在 SpeechDispatcher 内部：以注入的
-        # tts_engine 是否在位为判据，跟随播放事件 / 派发直出两模式互斥，
-        # 组合根永远传入 subtitle_service，不做参数塑形。
+    _entry("avatar_tracking", _binding_avatar_tracking)
 
+    def _binding_thinking_hub() -> Optional["StreamPreviewHub"]:
+        if not _agents_enabled():
+            return None
         # 思考流旁路 hub（只读观察者专用：只读通道，把 Agent 思考流增量推给 dashboard
         # 展示，不参与决策回路）：Agent 装配先于 dashboard 启动，
         # ws 通道延迟绑定（dashboard 就绪后 attach_ws）；未绑定期间 delta 丢弃。
         # 配置从 [agents.streamer.thinking_stream] 子段读取（嵌套结构）。
+        agents_config = _agents_enabled()
         _streamer_sub = agents_config.get("streamer", {}) if isinstance(agents_config, dict) else {}
         _thinking_sub = _streamer_sub.get("thinking_stream", {}) if isinstance(_streamer_sub, dict) else {}
-        thinking_hub = StreamPreviewHub(
+        return StreamPreviewHub(
             flush_interval_ms=int(_thinking_sub.get("flush_interval_ms", 100) or 100),
             buffer_max=int(_thinking_sub.get("buffer_max", 400) or 400),
         )
 
+    _entry("thinking_hub", _binding_thinking_hub)
+
+    async def _binding_task_tracker() -> Optional["TaskTracker"]:
+        if not _agents_enabled():
+            return None
         # --- 通用任务基建（[tools.tasks] 段读取，缺省用默认节拍；支撑跨轮委托的异步任务跟踪）---
         # 记录表挂事件总线（task.changed 广播）；跟踪循环与 Agent 生命周期同步启停。
         _tools_cfg_tmp = (config.get("tools") or {}) if isinstance(config, dict) else {}
-        task_records = TaskRecords(event_bus=event_bus)
+        task_records = TaskRecords(event_bus=built["event_bus"])
         tasks_poll_ms, tasks_wait_ms, stall_auto_cancel_alerts = resolve_tasks_config(
             _tools_cfg_tmp if isinstance(_tools_cfg_tmp, dict) else None,
         )
         task_tracker = TaskTracker(
-            tool_registry,
+            built["tool_registry"],
             task_records,
             poll_interval_ms=tasks_poll_ms,
             wait_timeout_ms=tasks_wait_ms,
         )
         task_tracker.start()
-        state["task_tracker"] = task_tracker
+        built["task_records"] = task_records
+        built["stall_auto_cancel_alerts"] = stall_auto_cancel_alerts
         logger.info(f"任务跟踪循环已启动（poll_interval_ms={tasks_poll_ms}, wait_timeout_ms={tasks_wait_ms}）")
+        return task_tracker
 
+    _entry("task_tracker", _binding_task_tracker)
+
+    async def _binding_lead_coordinator() -> Optional["LeadCoordinator"]:
+        if not _agents_enabled():
+            return None
         # speech_config 推导（组合根职责）：兜底与 Schema 默认一致
         # （render_timeout_ms 防引擎卡死的上限语义；wait_playback* 发言等
         # 播放的背压语义，0 = 不限时的约定同上）
-        _tts = tts_section if isinstance(tts_section, dict) else {}
+        _tts = built["tts_section"] if isinstance(built["tts_section"], dict) else {}
         _speech_cfg = {
             "enabled": bool(_tts.get("enabled", False)),
             "max_queue": int(_tts.get("max_queue", 3) or 3),
@@ -962,66 +1037,77 @@ async def _assemble_app_components(
             "wait_playback_timeout_ms": int(_tts.get("wait_playback_timeout_ms", 60000) or 0),
             "max_pending": int(_tts.get("max_pending", 1)),
         }
+        built["speech_config"] = _speech_cfg
         # 动态主从协调器（组合根唯一单例）：先于 Agent 注册构造并回填到 AgentManager，
         # 确保启动装配与后续动态启用/热重启均注入同一协调器实例
-        lead_coordinator = LeadCoordinator(agent_manager, event_bus=event_bus)
-        state["lead_coordinator"] = lead_coordinator
-        agent_manager.set_lead_coordinator(lead_coordinator)
+        lead_coordinator = LeadCoordinator(built["agent_manager"], event_bus=built["event_bus"])
+        built["agent_manager"].set_lead_coordinator(lead_coordinator)
+        return lead_coordinator
 
+    _entry("lead_coordinator", _binding_lead_coordinator)
+
+    async def _binding_agent_registration() -> None:
+        if not _agents_enabled():
+            return None
         await _register_agents_from_config(
-            agent_manager,
-            agents_config,
+            built["agent_manager"],
+            _agents_enabled(),
             config_service,
             deps=AgentDeps(
-                llm_manager=llm_service,
+                llm_manager=built["llm_service"],
                 prompt_manager=get_prompt_manager(),
-                event_bus=event_bus,
-                tool_registry=tool_registry,
-                thinking_sink=thinking_hub,
-                speech_config=_speech_cfg,
-                stall_auto_cancel_alerts=stall_auto_cancel_alerts,
-                tts_engine=tts_engine,
+                event_bus=built["event_bus"],
+                tool_registry=built["tool_registry"],
+                thinking_sink=built["thinking_hub"],
+                speech_config=built["speech_config"],
+                stall_auto_cancel_alerts=built["stall_auto_cancel_alerts"],
+                tts_engine=built["tts_engine"],
                 # 字幕服务永远传入；跟随播放 vs 直出由 SpeechDispatcher 构造期择流
-                subtitle_service=subtitle_service,
-                session_manager=session_manager,
+                subtitle_service=built["subtitle_service"],
+                session_manager=built["session_manager"],
                 # 按域仓储门面（对话历史/流程单/场次/话题/承诺/档案/记忆/
                 # 游戏名册等统一从这里拆）；database 缺失 = StreamerAgent
                 # 历史读取等仓储能力整体短路
-                database=database,
-                embedding_setup=embedding_setup,
+                database=built["database"],
+                embedding_setup=built["embedding_setup"],
                 # 删除/遮名服务：回忆工具与线索推送按它遮名、核对遗忘命令
-                privacy_service=privacy_service,
+                privacy_service=built["privacy_service"],
                 # 存储账本：主播 Agent 据此编排下播收尾
-                storage_recorder=storage_recorder,
+                storage_recorder=built["storage_recorder"],
                 # 组合根无独立 context 组装配置来源：显式 None（Planner 走内置默认）
                 context_assembler_config=None,
-                task_tracker=task_tracker,
-                task_records=task_records,
-                lead_coordinator=lead_coordinator,
-                maigo_bridge=maigo_bridge,
+                task_tracker=built["task_tracker"],
+                task_records=built["task_records"],
+                lead_coordinator=built["lead_coordinator"],
+                maigo_bridge=built["maigo_bridge"],
             ),
         )
 
+    _entry("agent_registration", _binding_agent_registration)
+
+    async def _binding_core_tools() -> None:
+        if not _agents_enabled():
+            return None
         # --- 核心域工具（avatar 平台名单 / studio 域开关，L2 Provider）---
         # 在 agent_manager.start_all() 之前完成 → StreamerAgent._on_start()
         # 调用 _register_tools() 时 registry 已就绪，可与 L2 工具同台。
         # 配置：bind_core_tools 读取 [tools] 段的域开关（studio.obs 等）与
         # avatar.toml 的平台启用名单（[avatar.platform].enabled），名单/开关
         # 命中才装配该提供者。TTS/字幕装配由核心 [tts]/[subtitle] 段驱动
-        # （见各自 build 入口），不在本段。
+        # （见各自 build 入口），不在本条目。
         tools_cfg = (config.get("tools") or {}) if isinstance(config, dict) else {}
         tools_section = tools_cfg if isinstance(tools_cfg, dict) else {}
         avatar_platform = (config.get("platform") or {}) if isinstance(config, dict) else {}
 
         core_report = bind_core_tools(
-            tool_registry,
+            built["tool_registry"],
             tools_section,
-            event_bus=event_bus,
-            lipsync_analyzer=lipsync_analyzer,
+            event_bus=built["event_bus"],
+            lipsync_analyzer=built["lipsync_analyzer"],
             avatar_platform=avatar_platform,
             # 平台自带的字幕显示面（VRChat 头顶聊天框）登记为同一个字幕服务的后端，跟随已选定的字幕源
-            subtitle_service=subtitle_service,
-            avatar_tracking=avatar_tracking,
+            subtitle_service=built["subtitle_service"],
+            avatar_tracking=built["avatar_tracking"],
         )
         from src.modules.tools.bootstrap import CORE_MEMBER_COUNT, FAILED
 
@@ -1035,6 +1121,12 @@ async def _assemble_app_components(
             f"核心工具包已绑定: 成功 {core_succeeded}/{len(core_report)}（尝试装配数）"
             f"{skipped_note}，合计新增 {sum(max(c, 0) for c in core_report.values())} 个工具" + failed_note
         )
+
+    _entry("core_tools", _binding_core_tools)
+
+    async def _binding_prelive_manager() -> Optional["PreliveCoordinator"]:
+        if not _agents_enabled():
+            return None
 
         # --- 候场倒计时与临时维护协调器 ---
         # 候场不建正式场次（不落库、主播静默），只预热组件、预同步 MaiGO 并切 OBS
@@ -1050,9 +1142,9 @@ async def _assemble_app_components(
         prelive_config = _prelive_config_snapshot()
 
         def _prelive_obs_provider() -> Optional[Any]:
-            if tool_registry is None:
+            if built["tool_registry"] is None:
                 return None
-            return next((p for p in tool_registry.providers() if getattr(p, "name", None) == "obs"), None)
+            return next((p for p in built["tool_registry"].providers() if getattr(p, "name", None) == "obs"), None)
 
         async def _prelive_switch_scene(scene_name: str) -> bool:
             provider = _prelive_obs_provider()
@@ -1070,53 +1162,72 @@ async def _assemble_app_components(
             }
 
         prelive_manager = PreliveCoordinator(
-            event_bus=event_bus,
-            session_manager=session_manager,
+            event_bus=built["event_bus"],
+            session_manager=built["session_manager"],
             config=prelive_config,
             obs_switch_scene=_prelive_switch_scene,
             obs_scene_names=_prelive_scene_names,
-            maigo_bridge=maigo_bridge,
+            maigo_bridge=built["maigo_bridge"],
             config_provider=_prelive_config_snapshot,
         )
         prelive_manager.bind_events()
-        state["prelive_manager"] = prelive_manager
         logger.info(
             f"候场倒计时协调器已装配（启用={prelive_config.enabled}，"
             f"默认时长={prelive_config.default_duration_ms // 1000}秒）"
         )
+        return prelive_manager
 
+    _entry("prelive_manager", _binding_prelive_manager)
+
+    def _binding_avatar_act_tools() -> None:
+        if not _agents_enabled():
+            return None
         # --- 形象动作工具（avatar_act：主播有意发起身体动作的唯一入口，委托面捕合成器）---
         # 组合根直接注册（无外部连接）；跟随 [avatar.platform].enabled 名单语义——
         # 名单为空即皮套整体未启用，工具也从列表消失，避免动作写入无人承接的
         # 合成器时间线却回 success
+        avatar_platform = (config.get("platform") or {}) if isinstance(config, dict) else {}
         avatar_platform_enabled = avatar_platform.get("enabled", []) if isinstance(avatar_platform, dict) else []
         avatar_platform_enabled = avatar_platform_enabled if isinstance(avatar_platform_enabled, list) else []
-        if avatar_tracking is not None and avatar_platform_enabled:
-            register_avatar_act_tools(tool_registry, avatar_tracking)
-        elif avatar_tracking is not None:
+        if built["avatar_tracking"] is not None and avatar_platform_enabled:
+            register_avatar_act_tools(built["tool_registry"], built["avatar_tracking"])
+        elif built["avatar_tracking"] is not None:
             logger.info("皮套平台未启用，avatar_act 工具不注册")
 
+    _entry("avatar_act_tools", _binding_avatar_act_tools)
+
+    def _binding_vision_tools() -> None:
+        if not _agents_enabled():
+            return None
         # --- 视觉基础模块工具 look_at_screen（L2 DI：组合根注入 mss 截屏后端）---
         # bootstrap 明文不接管 DI 工具（见 bootstrap.py 注释），由组合根按 [tools.vision] 开关装配
+        tools_cfg = (config.get("tools") or {}) if isinstance(config, dict) else {}
+        tools_section = tools_cfg if isinstance(tools_cfg, dict) else {}
         vision_cfg = tools_section.get("vision", {}) if isinstance(tools_section, dict) else {}
-        if isinstance(vision_cfg, dict) and vision_cfg.get("enabled", False):
-            vision_config = vision_cfg.get("config", {}) if isinstance(vision_cfg.get("config"), dict) else {}
-            # 读屏是公共工具（text_adv 的观察循环经 RegistryVisionReader 调用），
-            # 可见名单 ["*"] 由 ToolSpec 自行声明（见 look_at_screen 模块），
-            # 不吃"默认仅主播"的 fail-closed 名单
-            tool_registry.register_provider(
-                LookAtScreenProvider(
-                    config=vision_config,
-                    screen_capture=MssScreenCapture(),
-                    text_reader=LlmVisionTextReader(
-                        llm_manager=llm_service,
-                        prompt_manager=get_prompt_manager(),
-                    ),
-                    llm_manager=llm_service,
+        if not (isinstance(vision_cfg, dict) and vision_cfg.get("enabled", False)):
+            return None
+        vision_config = vision_cfg.get("config", {}) if isinstance(vision_cfg.get("config"), dict) else {}
+        # 读屏是公共工具（text_adv 的观察循环经 RegistryVisionReader 调用），
+        # 可见名单 ["*"] 由 ToolSpec 自行声明（见 look_at_screen 模块），
+        # 不吃"默认仅主播"的 fail-closed 名单
+        built["tool_registry"].register_provider(
+            LookAtScreenProvider(
+                config=vision_config,
+                screen_capture=MssScreenCapture(),
+                text_reader=LlmVisionTextReader(
+                    llm_manager=built["llm_service"],
+                    prompt_manager=get_prompt_manager(),
                 ),
-            )
-            logger.info("look_at_screen 已注册（mss 截屏后端 + VLM reader，视觉调用方按需跳过 VLM）")
+                llm_manager=built["llm_service"],
+            ),
+        )
+        logger.info("look_at_screen 已注册（mss 截屏后端 + VLM reader，视觉调用方按需跳过 VLM）")
 
+    _entry("vision_tools", _binding_vision_tools)
+
+    async def _binding_mcp_tools() -> None:
+        if not _agents_enabled():
+            return None
         agents_section = (config.get("agents") or {}) if isinstance(config, dict) else {}
         agents_enabled = (agents_section.get("enabled") or []) if isinstance(agents_section, dict) else []
         reserved_mcp_servers: set[str] = set()
@@ -1133,6 +1244,8 @@ async def _assemble_app_components(
         # 需看到已注册的 MCP 工具。配置示例：
         #   [tools.mcp]  enabled = true
         #   [tools.mcp.config.servers.my_server]  url = "http://127.0.0.1:8766/mcp"
+        tools_cfg = (config.get("tools") or {}) if isinstance(config, dict) else {}
+        tools_section = tools_cfg if isinstance(tools_cfg, dict) else {}
         mcp_pack = tools_section.get("mcp", {}) if isinstance(tools_section, dict) else {}
         if isinstance(mcp_pack, dict) and mcp_pack.get("enabled", False):
             mcp_cfg = mcp_pack.get("config", {}) if isinstance(mcp_pack.get("config"), dict) else {}
@@ -1141,7 +1254,7 @@ async def _assemble_app_components(
                 from src.modules.mcp import bind_mcp_tools
 
                 mcp_report = await bind_mcp_tools(
-                    tool_registry,
+                    built["tool_registry"],
                     mcp_cfg,
                     reserved_server_names=reserved_mcp_servers,
                 )
@@ -1156,10 +1269,17 @@ async def _assemble_app_components(
         elif isinstance(mcp_pack, dict) and "servers" in (mcp_pack.get("config") or {}):
             logger.warning("[tools.mcp].enabled=false 但配置了 servers —— MCP 工具未装配")
 
-        if "text_adv" in agents_enabled:
+    _entry("mcp_tools", _binding_mcp_tools)
+
+    def _binding_tools_finalize() -> None:
+        if not _agents_enabled():
+            return None
+        tools_cfg = (config.get("tools") or {}) if isinstance(config, dict) else {}
+        tools_section = tools_cfg if isinstance(tools_cfg, dict) else {}
+        if "text_adv" in ((config.get("agents") or {}).get("enabled") or []):
             # 感知能力装配检查：读屏依赖 vision_look_at_screen 注册，帧采集依赖 mss 可用；
             # 缺任一环则观察循环与工具的感知都走空快照降级路径
-            if "vision_look_at_screen" not in tool_registry:
+            if "vision_look_at_screen" not in built["tool_registry"]:
                 logger.warning(
                     "文字冒险 Agent 已启用但感知读屏未装配"
                     "（vision_look_at_screen 未注册，[tools.vision].enabled=false？）"
@@ -1173,251 +1293,291 @@ async def _assemble_app_components(
         disabled_raw = tools_section.get("disabled_tools") if isinstance(tools_section, dict) else []
         disabled_names = [n for n in disabled_raw if isinstance(n, str)] if isinstance(disabled_raw, list) else []
         if disabled_names:
-            applied = tool_registry.apply_disabled(disabled_names)
+            applied = built["tool_registry"].apply_disabled(disabled_names)
             logger.info(f"已按 [tools].disabled_tools 停用 {applied} 个工具（重启前配置为唯一事实源）")
 
+    _entry("tools_finalize", _binding_tools_finalize)
+
+    async def _binding_health_monitor() -> Optional["ToolHealthMonitor"]:
+        if not _agents_enabled():
+            return None
         # --- 工具熔断器探活（[tools.health]；装配期启动 monitor，shutdown 关闭）---
         # monitor 必须先于 agents 启动：agents 已经在跑的情况下熔断工具的恢复不能
         # 滞后；started=True 后在 [agents] 任何使用 registry 的调用都能看到探活结果。
-        health_monitor: Optional[ToolHealthMonitor] = None
-        if bool(tools_health_cfg.get("enabled", True)):
-            probe_interval_ms = int(tools_health_cfg.get("probe_interval_ms", 30000) or 30000)
-            health_monitor = ToolHealthMonitor(
-                tool_registry,
-                event_bus,
-                probe_interval_ms=probe_interval_ms,
-            )
-            health_monitor.start()
-            state["health_monitor"] = health_monitor
-            logger.info(
-                f"ToolHealthMonitor 已启动（probe_interval_ms={probe_interval_ms}, "
-                f"failure_threshold={failure_threshold}）"
-            )
-        else:
+        tools_health_cfg = built["tools_health_cfg"]
+        if not bool(tools_health_cfg.get("enabled", True)):
             logger.info("[tools.health].enabled=false：仅保留 ToolRegistry 熔断判定，跳过探活循环")
+            return None
+        probe_interval_ms = int(tools_health_cfg.get("probe_interval_ms", 30000) or 30000)
+        health_monitor = ToolHealthMonitor(
+            built["tool_registry"],
+            built["event_bus"],
+            probe_interval_ms=probe_interval_ms,
+        )
+        health_monitor.start()
+        logger.info(
+            f"ToolHealthMonitor 已启动（probe_interval_ms={probe_interval_ms}, "
+            f"failure_threshold={built['tools_failure_threshold']}）"
+        )
+        return health_monitor
 
+    _entry("health_monitor", _binding_health_monitor)
+
+    async def _binding_delegation_core() -> Optional[Any]:
+        if not _agents_enabled():
+            return None
         # --- 框架 Agent 控制与委派原语（provider=framework；组合根单例 DelegationCore 供工具面与控制接口共享）---
         from src.modules.agents.control import DelegationCore, build_agent_control_provider
 
-        delegation_core = DelegationCore(agent_manager, task_records, event_bus=event_bus)
+        delegation_core = DelegationCore(built["agent_manager"], built["task_records"], event_bus=built["event_bus"])
 
         def _wrapup_active() -> bool:
             # 解说收尾守卫的状态事实源：场次管理器的 wrapup_active_pk（非空整数 = 正在准备下播）；
             # 场次管理器缺席（极简装配）时视为不在收尾
-            return isinstance(getattr(session_manager, "wrapup_active_pk", None), int)
+            return isinstance(getattr(built["session_manager"], "wrapup_active_pk", None), int)
 
-        if tool_registry is not None:
+        if built["tool_registry"] is not None:
             framework_provider = build_agent_control_provider(
-                agent_manager,
-                task_records,
-                event_bus=event_bus,
+                built["agent_manager"],
+                built["task_records"],
+                event_bus=built["event_bus"],
                 delegation_core=delegation_core,
-                lead_coordinator=lead_coordinator,
+                lead_coordinator=built["lead_coordinator"],
                 wrapup_active_provider=_wrapup_active,
             )
-            framework_count = tool_registry.register_provider(framework_provider)
+            framework_count = built["tool_registry"].register_provider(framework_provider)
             logger.info(f"framework 工具已注册（控制+委派，新增 {framework_count} 个）")
+        return delegation_core
 
+    _entry("delegation_core", _binding_delegation_core)
+
+    async def _binding_agent_startup() -> None:
+        agent_manager = built.get("agent_manager")
+        if agent_manager is None:
+            return None
         await agent_manager.start_all()
         # 守护循环在所有 Agent 启动后开启（巡检只看活跃 Agent）
         agent_manager.start_supervisor()
         logger.info(f"AgentManager 已启动（{len(agent_manager)} 个 Agent）")
 
+    _entry("agent_startup", _binding_agent_startup)
+
     # --- 装配第 ② 段：启动/触发（进入本段前所有 event_bus.on 与热重启续播场次挂接已就位）---
     # 契约：第 ① 段只构造与接线，不改变业务运行态；触发类组件在此段启动，
     # 保证边界事件（live.started 等）与采集器早到事件发出时订阅方和场次归属均已就位。
-    if session_manager_auto_start:
-        await session_manager.emit_deferred_resume()
+    async def _binding_resume_emit() -> None:
+        if session_manager_auto_start:
+            await built["session_manager"].emit_deferred_resume()
 
-    if collector_manager is not None:
-        await collector_manager.start_all()
-        logger.info(f"CollectorManager 已启动（{len(collector_manager)} 个 Collector）")
+    _entry("resume_emit", _binding_resume_emit)
 
-    # SimulatorService 只装配不启动（启用与生成分离，生成循环由
-    # 用户在 WebUI 显式发起，重启后不自动恢复）。
-    if simulator_service is not None:
-        await simulator_service.setup(config_service)
-        logger.info("SimulatorService 已装配待命（[simulator].enabled=true；生成循环由 WebUI 显式启动）")
+    async def _binding_collector_start() -> None:
+        if built["collector_manager"] is not None:
+            await built["collector_manager"].start_all()
+            logger.info(f"CollectorManager 已启动（{len(built['collector_manager'])} 个 Collector）")
 
-    # --- ToolRegistry 工具审计：所有 Agent 声明的工具是否都已注册实现 ---
-    if agent_manager is not None and agent_manager.tool_registry is not None:
-        registry = agent_manager.tool_registry
-        logger.info(f"ToolRegistry 就绪（{len(registry)} 个工具已注册）")
-        missing = agent_manager.audit_tools(registry)
-        if missing:
-            logger.warning(f"审计发现 {len(missing)} 个已声明但缺失实现的工具: {missing}")
-        else:
-            logger.info("工具审计通过：所有 Agent 声明的工具均已在 ToolRegistry 中找到实现")
+    _entry("collector_start", _binding_collector_start)
 
-    # --- Provider 生命周期启动（连接型 Provider 建立外部连接）---
-    # 逐个调用 setup（VTS 建连 + 断线重连循环 + idle 动画等）；MCP 等自管理
-    # 生命周期者由 registry 内部跳过。dry 模式仅构造不启动（与其余
-    # auto_start 参数语义一致）。单 Provider 失败已隔离，不阻断启动。
-    if tool_registry is not None and providers_auto_start:
-        await tool_registry.start_providers()
+    async def _binding_simulator_setup() -> None:
+        # SimulatorService 只装配不启动（启用与生成分离，生成循环由
+        # 用户在 WebUI 显式发起，重启后不自动恢复）。
+        if built["simulator_service"] is not None:
+            await built["simulator_service"].setup(config_service)
+            logger.info("SimulatorService 已装配待命（[simulator].enabled=true；生成循环由 WebUI 显式启动）")
+
+    _entry("simulator_setup", _binding_simulator_setup)
+
+    def _binding_tool_audit() -> None:
+        # --- ToolRegistry 工具审计：所有 Agent 声明的工具是否都已注册实现 ---
+        agent_manager = built["agent_manager"]
+        if agent_manager is not None and agent_manager.tool_registry is not None:
+            registry = agent_manager.tool_registry
+            logger.info(f"ToolRegistry 就绪（{len(registry)} 个工具已注册）")
+            missing = agent_manager.audit_tools(registry)
+            if missing:
+                logger.warning(f"审计发现 {len(missing)} 个已声明但缺失实现的工具: {missing}")
+            else:
+                logger.info("工具审计通过：所有 Agent 声明的工具均已在 ToolRegistry 中找到实现")
+
+    _entry("tool_audit", _binding_tool_audit)
+
+    async def _binding_providers_start() -> None:
+        # --- Provider 生命周期启动（连接型 Provider 建立外部连接）---
+        # 逐个调用 setup（VTS 建连 + 断线重连循环 + idle 动画等）；MCP 等自管理
+        # 生命周期者由 registry 内部跳过。dry 模式仅构造不启动（与其余
+        # auto_start 参数语义一致）。单 Provider 失败已隔离，不阻断启动。
+        if built["tool_registry"] is not None and providers_auto_start:
+            await built["tool_registry"].start_providers()
+
+    _entry("providers_start", _binding_providers_start)
 
     # --- DashboardServer ---
     # LogStreamer 仅在有消费者（Dashboard 日志页）时装配：dashboard 关闭时
     # 它只剩落盘副作用（无 WS 广播出口），照建不误正是测试污染 logs/webui 的
     # 入口之一。persist 开关与落盘目录由调用方决定（--dry/测试装配传 False）。
-    dashboard_server: Optional["DashboardServer"] = None
-    log_streamer: Optional[LogStreamer] = None
-    # 问题反馈推送服务（开发群渠道）：记录落库事件到达即往开发群推一条；
-    # 频道别名取自 [agents.minecraft.problem_feedback.push]；
-    # 没启用 MaiGO 同步时服务照常构造（poster 为 None），配了别名会记一行没推成
-    minecraft_section = agents_config.get("minecraft") if isinstance(agents_config, dict) else None
-    push_section = (
-        minecraft_section.get("problem_feedback", {}).get("push", {}) if isinstance(minecraft_section, dict) else {}
-    )
-    maigo_group_channel = str(push_section.get("maigo_group", "") or "")
-    problem_feedback_push_service = ProblemFeedbackPushService(
-        event_bus=event_bus,
-        delivery_repo=database.game_problem_feedback_delivery,
-        feedback_repo=database.game_problem_feedback,
-        poster=maigo_bridge,
-        maigo_group_channel=maigo_group_channel,
-    )
-    dashboard_config = config.get("dashboard", {}) if isinstance(config, dict) else {}
-    if dashboard_config.get("enabled", True):
+    def _binding_problem_feedback_push() -> ProblemFeedbackPushService:
+        # 问题反馈推送服务（开发群渠道）：记录落库事件到达即往开发群推一条；
+        # 频道别名取自 [agents.minecraft.problem_feedback.push]；
+        # 没启用 MaiGO 同步时服务照常构造（poster 为 None），配了别名会记一行没推成
+        agents_config = _agents_enabled()
+        minecraft_section = agents_config.get("minecraft") if isinstance(agents_config, dict) else None
+        push_section = (
+            minecraft_section.get("problem_feedback", {}).get("push", {}) if isinstance(minecraft_section, dict) else {}
+        )
+        maigo_group_channel = str(push_section.get("maigo_group", "") or "")
+        return ProblemFeedbackPushService(
+            event_bus=built["event_bus"],
+            delivery_repo=built["database"].game_problem_feedback_delivery,
+            feedback_repo=built["database"].game_problem_feedback,
+            poster=built["maigo_bridge"],
+            maigo_group_channel=maigo_group_channel,
+        )
+
+    _entry("problem_feedback_push_service", _binding_problem_feedback_push)
+
+    async def _binding_dashboard_server() -> Optional["DashboardServer"]:
+        dashboard_config = config.get("dashboard", {}) if isinstance(config, dict) else {}
+        if not dashboard_config.get("enabled", True):
+            return None
         log_streamer = await _start_log_streamer(
             persist=log_streamer_persist,
             persist_dir=log_streamer_persist_dir,
         )
-        state["log_streamer"] = log_streamer
-        dashboard_server = await _start_dashboard(
+        built["log_streamer"] = log_streamer
+        return await _start_dashboard(
             dashboard_config,
             dev_webui,
-            event_bus,
+            built["event_bus"],
             config_service,
-            collector_manager,
-            agent_manager,
-            tool_operations,
-            llm_service,
+            built["collector_manager"],
+            built["agent_manager"],
+            built.get("tool_operations"),
+            built["llm_service"],
             log_streamer,
-            simulator_service,
-            event_recorder,
-            session_manager,
-            session_repo=database.sessions,
-            # 候场协调器仅在配置含 agents 段时装配（登记进 state），此处按 state 安全读取，
+            built["simulator_service"],
+            built["event_recorder"],
+            built["session_manager"],
+            session_repo=built["database"].sessions,
+            # 候场协调器仅在配置含 agents 段时装配（登记进 built），此处按 built 安全读取，
             # 极简配置（无 agents 段）下为 None，dashboard 以无候场能力形态正常启动
-            prelive_manager=state.get("prelive_manager"),
-            llm_repo=database.llm,
-            rundown_repo=database.rundowns,
+            prelive_manager=built.get("prelive_manager"),
+            llm_repo=built["database"].llm,
+            rundown_repo=built["database"].rundowns,
             # 场次复盘聚合/导出的数据源：game_events 计数与 db 快照副本路径
-            event_repo=database.events,
-            storage_db_path=database.db_path,
+            event_repo=built["database"].events,
+            storage_db_path=built["database"].db_path,
             # 直播切片编排（WebUI 切片页业务面）
-            clipping_service=clipping_service,
+            clipping_service=built["clipping_service"],
             # 复盘总结面板读 session_recaps；流程单执行面板读变更事实行
             # 承诺表：承诺与场次档案（下播整理写入；WebUI 查看与纠错）
-            commitments_repo=database.commitments,
-            archive_repo=database.archive,
+            commitments_repo=built["database"].commitments,
+            archive_repo=built["database"].archive,
             # 复盘页「本场记忆线索」：被动想起推了什么、用上没有
-            memory_cue_log_repo=database.memory_cue_log,
+            memory_cue_log_repo=built["database"].memory_cue_log,
             # 记忆页人工审核：改标题、标稳定、放回快照、新增一行、标已审
-            memory_review_repo=database.memory_review,
+            memory_review_repo=built["database"].memory_review,
             # 记忆页观众候选审核区：批准才进记忆
-            viewer_candidate_repo=database.viewer_candidates,
+            viewer_candidate_repo=built["database"].viewer_candidates,
             # 记忆页"游戏里的人"：玩家列表、观众对号确认
-            game_player_repo=database.game_players,
+            game_player_repo=built["database"].game_players,
             # 模型页语义检索区：嵌入客户端建没建起来、是不是在退避
-            embedding_setup=embedding_setup,
+            embedding_setup=built["embedding_setup"],
             # 主播记忆页查看与编辑长期记忆文件（MEMORY.md）
-            rundown_transition_repo=database.rundown_transitions,
+            rundown_transition_repo=built["database"].rundown_transitions,
             # 流程单执行视图补"还没走到"的计划环节（该场实例快照）
-            rundown_instance_repo=database.rundown_instances,
+            rundown_instance_repo=built["database"].rundown_instances,
             # 编排页提问箱：运营塞的话题卡，主播杂谈冷场时抽来开话头
-            talk_card_repo=database.talk_cards,
+            talk_card_repo=built["database"].talk_cards,
             # 游戏问题反馈（WebUI 查看、推送重发与 issue 落账）
-            problem_feedback_repo=database.game_problem_feedback,
-            problem_feedback_delivery_repo=database.game_problem_feedback_delivery,
+            problem_feedback_repo=built["database"].game_problem_feedback,
+            problem_feedback_delivery_repo=built["database"].game_problem_feedback_delivery,
             # 观众域查询接口：列表 / 档案 / 对话 / 贡献聚合直查存储层
-            viewer_repo=database.viewers,
-            chat_repo=database.chat,
+            viewer_repo=built["database"].viewers,
+            chat_repo=built["database"].chat,
             # 话题快照仓储：控制台话题行首屏回填端点直查 timeline_summary
-            topic_repo=database.topics,
+            topic_repo=built["database"].topics,
             # 模拟域仓储：模拟器页"启用"按钮运行期装配 SimulatorService 的数据源
-            sim_repo=database.sim,
+            sim_repo=built["database"].sim,
             # 切片运行期装配工厂需要完整库门面（多仓储同源）
-            database=database,
+            database=built["database"],
             # MaiGO 跨端记忆同步桥：控制台同步页与健康墙的数据源
-            maigo_bridge=maigo_bridge,
+            maigo_bridge=built["maigo_bridge"],
             # 问题反馈推送服务（开发群渠道）：自动推送与接口重发共用同一个实例
-            problem_feedback_push_service=problem_feedback_push_service,
+            problem_feedback_push_service=built["problem_feedback_push_service"],
             # 同步内容读取服务：「Maigo 同步」页内容页签的出账/签入/接收留档数据源
-            maigo_content=maigo_content,
+            maigo_content=built.get("maigo_content"),
             # 观众画像仓储：/api/v1/memory/* 管理接口与主播 Agent 共用同一张表
             # 观众身份人工处理：待确认页、合并与取消关联
-            viewer_identity_repo=database.viewer_identity,
-            privacy_service=privacy_service,
+            viewer_identity_repo=built["database"].viewer_identity,
+            privacy_service=built["privacy_service"],
             # 任务卡快照与运营委派的数据源（通用任务基建 + 组合根单例委派受理核心 + 动态主从协调器）
-            task_tracker=task_tracker,
-            delegation_core=delegation_core,
-            lead_coordinator=lead_coordinator,
+            task_tracker=built["task_tracker"],
+            delegation_core=built.get("delegation_core"),
+            lead_coordinator=built["lead_coordinator"],
             # 请求历史管理器：与引擎写入侧同源的共享实例
-            request_history_manager=request_history_manager,
+            request_history_manager=built["request_history_manager"],
             # 基础设施直测面：/api/v1/debug/subtitle|tts 端点的数据源
-            subtitle_service=subtitle_service,
-            tts_engine=tts_engine,
-            avatar_tracking=avatar_tracking,
+            subtitle_service=built["subtitle_service"],
+            tts_engine=built.get("tts_engine"),
+            avatar_tracking=built.get("avatar_tracking"),
             instance_lock=instance_lock,
         )
-        state["dashboard_server"] = dashboard_server
 
-    # Dashboard 字幕后端注册：StreamerAgent 与 Dashboard 共享同一
-    # subtitle_service 引用，新 Backend 注册后 show/clear 自动广播到 widget。
-    # 仅当 [subtitle].backends 显式包含 "dashboard" 时注册——纯 tk_gui
-    # 配置不应拉起 Dashboard 广播链路。
-    if dashboard_server is not None and dashboard_server.widget_service is not None:
+    _entry("dashboard_server", _binding_dashboard_server)
+
+    def _binding_subtitle_backend() -> None:
+        # Dashboard 字幕后端注册：StreamerAgent 与 Dashboard 共享同一
+        # subtitle_service 引用，新 Backend 注册后 show/clear 自动广播到 widget。
+        # 仅当 [subtitle].backends 显式包含 "dashboard" 时注册——纯 tk_gui
+        # 配置不应拉起 Dashboard 广播链路。
+        dashboard_server = built.get("dashboard_server")
+        if dashboard_server is None or dashboard_server.widget_service is None:
+            return None
+        subtitle_section = built["subtitle_section"]
         subtitle_backends = (
             subtitle_section.get("backends", ["tk_gui"]) if isinstance(subtitle_section, dict) else ["tk_gui"]
         )
         if not isinstance(subtitle_backends, list):
             subtitle_backends = ["tk_gui"]
         if "dashboard" in subtitle_backends:
-            subtitle_service.register_backend(DashboardBackend(dashboard_server.widget_service))
+            built["subtitle_service"].register_backend(DashboardBackend(dashboard_server.widget_service))
             logger.info("DashboardBackend 已注册到 subtitle_service")
 
-    # 思考流旁路 hub 绑定 WS 通道（Agent 装配先于 dashboard 启动，见构造处）
-    if thinking_hub is not None and dashboard_server is not None and dashboard_server.ws_handler is not None:
-        thinking_hub.attach_ws(dashboard_server.ws_handler)
-        logger.info("StreamPreviewHub 已绑定 dashboard WS 通道")
+    _entry("subtitle_backend", _binding_subtitle_backend)
+
+    def _binding_thinking_attach() -> None:
+        # 思考流旁路 hub 绑定 WS 通道（Agent 装配先于 dashboard 启动，见构造处）
+        dashboard_server = built.get("dashboard_server")
+        if (
+            built["thinking_hub"] is not None
+            and dashboard_server is not None
+            and dashboard_server.ws_handler is not None
+        ):
+            built["thinking_hub"].attach_ws(dashboard_server.ws_handler)
+            logger.info("StreamPreviewHub 已绑定 dashboard WS 通道")
+
+    _entry("thinking_attach", _binding_thinking_attach)
+
+    # --- 逐条构造：按登记顺序执行，产物按条目名记入 built（同步闭包直接取返回值）---
+    for entry in entries:
+        product = entry.build()
+        if inspect.isawaitable(product):
+            product = await product
+        built[entry.name] = product
 
     # --- 组件装配完成 ---
-    components = AppComponents(
-        event_bus=event_bus,
-        llm_service=llm_service,
-        dashboard_server=dashboard_server,
-        event_recorder=event_recorder,
-        collector_manager=collector_manager,
-        agent_manager=agent_manager,
-        simulator_service=simulator_service,
-        database=database,
-        storage_recorder=storage_recorder,
-        session_manager=session_manager,
-        tool_registry=tool_registry if agents_config else None,
-        health_monitor=health_monitor if agents_config else None,
-        task_tracker=task_tracker if agents_config else None,
-        tts_diagnostics_recorder=tts_diagnostics_recorder,
-        maibot_sync_reporter=maibot_sync_reporter,
-        maigo_bridge=maigo_bridge,
-        clipping_service=clipping_service,
-        avatar_tracking=avatar_tracking,
-        privacy_service=privacy_service,
-        retention_service=retention_service,
-        lead_coordinator=lead_coordinator,
-        instance_lock=instance_lock,
-    )
+    components = _components_from_built(built, instance_lock=instance_lock)
     # 绑定热重启完整停机回调：走与正常退出相同的反向清理链（停采集器/Agent → 停控制台 →
     # 等 StorageRecorder/EventBus/在途 LLM 出账收敛 → 关 SQLite → 释放单实例锁），
     # 仅跳过 close_session 以保留进行中场次供新进程前置续播
+    dashboard_server = built["dashboard_server"]
     if dashboard_server is not None:
         set_shutdown_cb = getattr(dashboard_server, "set_shutdown_callback", None)
         if callable(set_shutdown_cb):
             set_shutdown_cb(
                 lambda: run_shutdown(
                     components,
-                    diagnostics_writer=state.get("diagnostics_writer"),
+                    diagnostics_writer=built.get("diagnostics_writer"),
                     settle_active_session=False,
                     reraise_cancelled=False,
                 )
