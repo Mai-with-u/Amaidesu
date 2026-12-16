@@ -409,6 +409,7 @@ def _components_from_built(built: Dict[str, Any], *, instance_lock: Optional[Sin
         tts_diagnostics_recorder=built.get("tts_diagnostics_recorder"),
         maibot_sync_reporter=built.get("maibot_sync_reporter"),
         maigo_bridge=built.get("maigo_bridge"),
+        prelive_manager=built.get("prelive_manager"),
         clipping_service=built.get("clipping_service"),
         avatar_tracking=built.get("avatar_tracking"),
         privacy_service=built.get("privacy_service"),
