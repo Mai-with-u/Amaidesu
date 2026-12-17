@@ -27,6 +27,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Dict, List, Optional, Sequence
 
+from src.modules.storage.migrations._common import table_exists
 from src.modules.storage.models.social_facts import (
     QUOTE_OPTIONAL_KINDS,
     SOCIAL_FACT_KINDS,
@@ -35,7 +36,7 @@ from src.modules.storage.models.social_facts import (
     SocialFact,
     can_supersede_social_fact_kind,
 )
-from src.modules.storage.repos._base import BaseRepo
+from src.modules.storage.repos._base import BaseRepo, like_contains as _like_contains
 from src.modules.storage.repos.memory_index import purge_source_index_rows
 from src.modules.utils.time_utils import now_ms
 
@@ -382,6 +383,92 @@ class SocialFactRepo(BaseRepo):
                 return int(cur.lastrowid or 0)
 
         return await self._run_in_executor(_exec)
+
+
+# -------------------- 隐私擦除（在调用方事务内执行） --------------------
+
+
+def scrub_delete_evidence_from_player_game_chats(conn: sqlite3.Connection, *, player_id: int) -> int:
+    """删掉由这位玩家的游戏公屏话作证的社交事实行，返回删除行数。
+
+    必须在删 game_players 级联删掉 game_chat 之前调：evidence_game_chat_id 外键是
+    SET NULL，级联后行还在、原话成无主残留。
+    """
+    if not table_exists(conn, "game_social_facts") or not table_exists(conn, "game_chat"):
+        return 0
+    cur = conn.execute(
+        "DELETE FROM game_social_facts WHERE evidence_game_chat_id IN (SELECT id FROM game_chat WHERE player_id = ?)",
+        (player_id,),
+    )
+    return int(cur.rowcount or 0)
+
+
+def scrub_delete_evidence_from_viewer_chats(
+    conn: sqlite3.Connection, *, viewer_ids: Sequence[int], external_ids: Sequence[str]
+) -> int:
+    """删掉由这些观众的弹幕作证的社交事实行（删观众时在删 live_chat 前调），返回删除行数。
+
+    按观众 ID 与外部 ID 两个口径删：外键 evidence_chat_id 是 SET NULL，删弹幕后
+    社交事实行还在、原话成无主残留。
+    """
+    if not table_exists(conn, "game_social_facts") or not table_exists(conn, "live_chat"):
+        return 0
+    deleted = 0
+    if viewer_ids:
+        vid_ph = ",".join("?" for _ in viewer_ids)
+        cur = conn.execute(
+            "DELETE FROM game_social_facts WHERE evidence_chat_id IN"  # noqa: S608 占位符由代码生成
+            f" (SELECT id FROM live_chat WHERE sender_role = 'viewer' AND viewer_id IN ({vid_ph}))",
+            list(viewer_ids),
+        )
+        deleted += int(cur.rowcount or 0)
+    if external_ids:
+        ext_ph = ",".join("?" for _ in external_ids)
+        cur = conn.execute(
+            "DELETE FROM game_social_facts WHERE evidence_chat_id IN"  # noqa: S608 占位符由代码生成
+            f" (SELECT id FROM live_chat WHERE sender_role = 'viewer' AND sender_id IN ({ext_ph}))",
+            list(external_ids),
+        )
+        deleted += int(cur.rowcount or 0)
+    return deleted
+
+
+def scrub_replace_nickname_in_social_facts(
+    conn: sqlite3.Connection, *, nickname: str, label: str, session_ids: Optional[Sequence[int]] = None
+) -> int:
+    """社交事实正文与引用里出现该昵称的子串换成代称，返回受影响行数。
+
+    ``session_ids`` 给了按创建/更新场次限定（没有场次归属的行——外来作证——也纳入）；
+    给 ``None`` 按全表处理（玩家删除流程用：她在别的场次也可能点到他的名）。
+    """
+    if not nickname or not table_exists(conn, "game_social_facts"):
+        return 0
+    like_group = "(text LIKE ? ESCAPE '\\' OR quote LIKE ? ESCAPE '\\')"
+    if session_ids is None:
+        cur = conn.execute(
+            f"UPDATE game_social_facts SET text = REPLACE(text, ?, ?), quote = REPLACE(quote, ?, ?) WHERE {like_group}",  # noqa: S608 占位符由代码生成
+            [nickname, label, nickname, label, _like_contains(nickname), _like_contains(nickname)],
+        )
+        return int(cur.rowcount or 0)
+    if not session_ids:
+        return 0
+    sid_ph = ",".join("?" for _ in session_ids)
+    cur = conn.execute(
+        "UPDATE game_social_facts SET text = REPLACE(text, ?, ?), quote = REPLACE(quote, ?, ?)"
+        " WHERE ((created_session_id IN ({sid_ph}) OR updated_session_id IN ({sid_ph})"
+        "         OR created_session_id IS NULL) AND {like_group})".format(sid_ph=sid_ph, like_group=like_group),
+        [
+            nickname,
+            label,
+            nickname,
+            label,
+            *session_ids,
+            *session_ids,
+            _like_contains(nickname),
+            _like_contains(nickname),
+        ],
+    )
+    return int(cur.rowcount or 0)
 
 
 def supersede_social_fact_row(

@@ -8,10 +8,12 @@
 
 from __future__ import annotations
 
+import sqlite3
 from typing import List, Sequence
 
+from src.modules.storage.migrations._common import table_exists
 from src.modules.storage.models.game_creatures import GameCreatureRecord
-from src.modules.storage.repos._base import BaseRepo
+from src.modules.storage.repos._base import BaseRepo, like_contains as _like_contains
 from src.modules.utils.time_utils import now_ms
 
 _RECORD_COLUMNS = (
@@ -115,6 +117,24 @@ class GameCreatureRepo(BaseRepo):
                 return int(cur.rowcount or 0)
 
         return await self._run_in_executor(_exec)
+
+
+# -------------------- 隐私擦除（在调用方事务内执行） --------------------
+
+
+def scrub_replace_nickname_in_death_notes(
+    conn: sqlite3.Connection, *, nickname: str, label: str, session_ids: Sequence[int]
+) -> int:
+    """在这些场次死亡的生物的死亡说明（death_note）里出现该昵称的子串换成代称。"""
+    if not nickname or not session_ids or not table_exists(conn, "game_creatures"):
+        return 0
+    sid_ph = ",".join("?" for _ in session_ids)
+    cur = conn.execute(
+        "UPDATE game_creatures SET death_note = REPLACE(death_note, ?, ?)"
+        f" WHERE (died_session_id IN ({sid_ph})) AND (death_note LIKE ? ESCAPE '\\')".format(sid_ph=sid_ph),
+        [nickname, label, *session_ids, _like_contains(nickname)],
+    )
+    return int(cur.rowcount or 0)
 
 
 __all__ = ["GameCreatureRepo"]

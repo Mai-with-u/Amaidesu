@@ -16,8 +16,10 @@
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, TypeVar
 
+from src.modules.storage.migrations._common import table_exists
 from src.modules.storage.models.events import (
     DelegationRecord,
     GameEventRecord,
@@ -27,7 +29,7 @@ from src.modules.storage.models.events import (
     IndexedGameEvent,
 )
 from src.modules.storage.delivery_evidence import counted_receipt
-from src.modules.storage.repos._base import BaseRepo
+from src.modules.storage.repos._base import BaseRepo, like_contains as _like_contains
 from src.modules.storage.task_summary import split_task_summary
 
 # 地点动静落库时的类型前缀：place_remembered / place_forgotten / place_near / place_left
@@ -520,6 +522,24 @@ class EventRepo(BaseRepo):
             return games
 
         return await self._run_in_executor(_exec)
+
+
+# -------------------- 隐私擦除（在调用方事务内执行） --------------------
+
+
+def scrub_replace_nickname_in_game_events(
+    conn: sqlite3.Connection, *, nickname: str, label: str, session_ids: Sequence[int]
+) -> int:
+    """指定场次游戏事件正文（message）里出现该昵称的子串换成代称，返回受影响行数。"""
+    if not nickname or not session_ids or not table_exists(conn, "game_events"):
+        return 0
+    sid_ph = ",".join("?" for _ in session_ids)
+    cur = conn.execute(
+        "UPDATE game_events SET message = REPLACE(message, ?, ?)"
+        f" WHERE (live_session_id IN ({sid_ph})) AND (message LIKE ? ESCAPE '\\')".format(sid_ph=sid_ph),
+        [nickname, label, *session_ids, _like_contains(nickname)],
+    )
+    return int(cur.rowcount or 0)
 
 
 def _delegations_of(conn: Any, *, live_session_id: Optional[int]) -> List[DelegationRecord]:

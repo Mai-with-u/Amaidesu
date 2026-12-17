@@ -7,10 +7,12 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from src.modules.storage.migrations._common import table_exists
 from src.modules.storage.models.game_work_docs import GameWorkDocRecord
-from src.modules.storage.repos._base import BaseRepo
+from src.modules.storage.repos._base import BaseRepo, like_contains as _like_contains
 from src.modules.utils.time_utils import now_ms
 
 __all__ = ["GameWorkDocsRepo"]
@@ -177,3 +179,47 @@ class GameWorkDocsRepo(BaseRepo):
                 return int(cur.rowcount or 0)
 
         return await self._run_in_executor(_exec)
+
+
+# -------------------- 隐私擦除（在调用方事务内执行） --------------------
+
+
+def scrub_replace_nickname_in_work_docs(conn: sqlite3.Connection, *, nickname: str, label: str, game: str = "") -> int:
+    """按存档持久化的游戏工作文档（notebook 与 todos JSON 的 content）中出现的名字换成代称。
+
+    ``game`` 给了只处理该游戏的工作文档，空串按全表处理。返回改写的文档行数。
+    """
+    if not nickname or not table_exists(conn, "game_work_docs"):
+        return 0
+    pattern = _like_contains(nickname)
+    where = " WHERE (notebook LIKE ? ESCAPE '\\' OR todos LIKE ? ESCAPE '\\')"
+    params: List[object] = [pattern, pattern]
+    if game:
+        where += " AND game = ?"
+        params.append(game)
+    rows = conn.execute(
+        f"SELECT game, save_id, notebook, todos FROM game_work_docs{where}",  # noqa: S608 常量表名与列名
+        params,
+    ).fetchall()
+    changed = 0
+    for row in rows:
+        new_notebook = str(row["notebook"] or "").replace(nickname, label)
+        raw_todos = str(row["todos"] or "[]")
+        try:
+            parsed = json.loads(raw_todos)
+        except (TypeError, ValueError):
+            new_todos = raw_todos.replace(nickname, label)
+        else:
+            if isinstance(parsed, list):
+                for item in parsed:
+                    if isinstance(item, dict) and isinstance(item.get("content"), str):
+                        item["content"] = item["content"].replace(nickname, label)
+                new_todos = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+            else:
+                new_todos = raw_todos.replace(nickname, label)
+        conn.execute(
+            "UPDATE game_work_docs SET notebook = ?, todos = ? WHERE game = ? AND save_id = ?",
+            (new_notebook, new_todos, str(row["game"]), str(row["save_id"])),
+        )
+        changed += 1
+    return changed

@@ -718,6 +718,65 @@ class ViewerRepo(BaseRepo):
         return await self._run_in_executor(_exec)
 
 
+# -------------------- 隐私擦除（在调用方事务内执行） --------------------
+
+
+def scrub_mark_viewer_forget_requested(conn: sqlite3.Connection, *, viewer_id: int, at_ms: int) -> int:
+    """观众发"忘了我"时在观众行记下宽限删除时刻；已有时刻不覆盖，返回受影响行数。"""
+    cur = conn.execute(
+        "UPDATE viewers SET forget_requested_at_ms = COALESCE(forget_requested_at_ms, ?) WHERE id = ?",
+        (at_ms, viewer_id),
+    )
+    return int(cur.rowcount or 0)
+
+
+def scrub_clear_viewer_forget_requested(conn: sqlite3.Connection, *, viewer_id: int) -> int:
+    """撤回遗忘请求时清掉观众行上的宽限删除时刻，返回受影响行数。"""
+    cur = conn.execute("UPDATE viewers SET forget_requested_at_ms = NULL WHERE id = ?", (viewer_id,))
+    return int(cur.rowcount or 0)
+
+
+def scrub_clear_viewer_forget_requested_by_external(conn: sqlite3.Connection, *, id_kind: str, external_id: str) -> int:
+    """按外部 ID 种类（account/open）清宽限删除时刻，返回受影响行数；列名取自封闭集合。"""
+    col = "account_id" if id_kind == "account" else "open_id"
+    cur = conn.execute(
+        f"UPDATE viewers SET forget_requested_at_ms = NULL WHERE {col} = ?",  # noqa: S608 常量列名
+        (external_id,),
+    )
+    return int(cur.rowcount or 0)
+
+
+def scrub_confirm_viewer_links(conn: sqlite3.Connection, *, viewer_ids: Sequence[int]) -> int:
+    """被删观众曾被提议关联的观众行改为已确认（去掉指向已删 ID 的待确认关联），返回受影响行数。"""
+    if not viewer_ids:
+        return 0
+    placeholders = ",".join("?" for _ in viewer_ids)
+    cur = conn.execute(
+        f"UPDATE viewers SET link_status = 'confirmed', link_candidate_id = NULL"  # noqa: S608 占位符由代码生成
+        f" WHERE link_candidate_id IN ({placeholders})",
+        list(viewer_ids),
+    )
+    return int(cur.rowcount or 0)
+
+
+def scrub_delete_viewer_names(conn: sqlite3.Connection, *, viewer_ids: Sequence[int]) -> int:
+    """删除这些观众的曾用名记录，返回删除行数。"""
+    if not viewer_ids:
+        return 0
+    placeholders = ",".join("?" for _ in viewer_ids)
+    cur = conn.execute(f"DELETE FROM viewer_names WHERE viewer_id IN ({placeholders})", list(viewer_ids))  # noqa: S608 占位符由代码生成
+    return int(cur.rowcount or 0)
+
+
+def scrub_delete_viewers(conn: sqlite3.Connection, *, viewer_ids: Sequence[int]) -> int:
+    """删除观众行（本人与模拟回放副本），返回删除行数。"""
+    if not viewer_ids:
+        return 0
+    placeholders = ",".join("?" for _ in viewer_ids)
+    cur = conn.execute(f"DELETE FROM viewers WHERE id IN ({placeholders})", list(viewer_ids))  # noqa: S608 占位符由代码生成
+    return int(cur.rowcount or 0)
+
+
 # -------------------- 解析用的同步小步骤（在调用方事务内执行） --------------------
 
 

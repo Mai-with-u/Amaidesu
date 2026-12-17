@@ -7,6 +7,12 @@ from src.modules.storage.run_in_executor import run_in_executor
 from typing import Any, Callable
 
 
+def like_contains(text: str) -> str:
+    """LIKE 的"包含这段字"模式，配 ``ESCAPE '\\'`` 用：``%``、``_``、``\\`` 按原字比，不当通配符。"""
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 class BaseRepo:
     """域仓储基类。
 
@@ -38,4 +44,4 @@ class BaseRepo:
         await self._run_in_executor(self._manager.close_all)
 
 
-__all__ = ["BaseRepo"]
+__all__ = ["BaseRepo", "like_contains"]

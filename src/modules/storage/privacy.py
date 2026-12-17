@@ -37,7 +37,57 @@ from src.modules.config.storage_schemas import DEFAULT_FORGET_PHRASES, DEFAULT_R
 from src.modules.logging import get_logger
 from src.modules.storage.connection import SQLiteConnectionManager
 from src.modules.storage.migrations._common import column_exists, table_exists
+from src.modules.storage.repos.archive import (
+    scrub_remove_nickname_from_archive_cues,
+    scrub_replace_nickname_in_archive_texts,
+)
+from src.modules.storage.repos.chat import (
+    scrub_delete_simulated_chats,
+    scrub_delete_unlinked_real_chats,
+    scrub_delete_viewer_chats,
+    scrub_payment_identity,
+    scrub_replace_nickname_in_assistant_chats,
+)
+from src.modules.storage.repos.commitments import (
+    scrub_delete_commitments_of_viewers,
+    scrub_replace_nickname_in_commitments,
+)
+from src.modules.storage.repos.events import scrub_replace_nickname_in_game_events
+from src.modules.storage.repos.game_creatures import scrub_replace_nickname_in_death_notes
+from src.modules.storage.repos.game_players import (
+    scrub_clear_player_forget_requested,
+    scrub_delete_player,
+    scrub_mark_player_forget_requested,
+    scrub_replace_nickname_in_player_candidates,
+    scrub_replace_nickname_in_streamer_game_chats,
+)
+from src.modules.storage.repos.game_problem_feedback import scrub_replace_nickname_in_problem_feedback
+from src.modules.storage.repos.game_work_docs import scrub_replace_nickname_in_work_docs
+from src.modules.storage.repos.memory_corrections import scrub_replace_nickname_in_memory_corrections
+from src.modules.storage.repos.memory_review import scrub_clear_edits_containing_nickname
+from src.modules.storage.repos.sessions import (
+    scrub_delete_checkpoints_containing_nickname,
+    scrub_replace_nickname_in_settle_reports,
+)
+from src.modules.storage.repos.social_facts import (
+    scrub_delete_evidence_from_player_game_chats,
+    scrub_delete_evidence_from_viewer_chats,
+    scrub_replace_nickname_in_social_facts,
+)
+from src.modules.storage.repos.topics import (
+    scrub_replace_nickname_in_timeline_summary,
+    scrub_replace_nickname_in_topics,
+)
+from src.modules.storage.repos.viewer_candidates import scrub_replace_nickname_in_viewer_candidates
 from src.modules.storage.repos.viewers import IdKind, is_placeholder_name
+from src.modules.storage.repos.viewers import (
+    scrub_clear_viewer_forget_requested,
+    scrub_clear_viewer_forget_requested_by_external,
+    scrub_confirm_viewer_links,
+    scrub_delete_viewer_names,
+    scrub_delete_viewers,
+    scrub_mark_viewer_forget_requested,
+)
 from src.modules.storage.run_in_executor import run_in_executor
 from src.modules.utils.time_utils import now_ms
 
@@ -480,11 +530,7 @@ class PrivacyService:
                             pairs.add(("account", str(viewer["account_id"])))
                         if viewer["open_id"]:
                             pairs.add(("open", str(viewer["open_id"])))
-                        conn.execute(
-                            "UPDATE viewers SET forget_requested_at_ms = COALESCE(forget_requested_at_ms, ?)"
-                            " WHERE id = ?",
-                            (now_val, int(viewer["id"])),
-                        )
+                        scrub_mark_viewer_forget_requested(conn, viewer_id=int(viewer["id"]), at_ms=now_val)
                     for k, ext in pairs:
                         digest = compute_forget_hash(secret_key, k, ext)
                         conn.execute(
@@ -514,10 +560,7 @@ class PrivacyService:
                         for k, ext in pairs_to_remove:
                             digest = compute_forget_hash(secret_key, k, ext)
                             conn.execute("DELETE FROM forget_list WHERE id_hash = ?", (sqlite3.Binary(digest),))
-                        conn.execute(
-                            "UPDATE viewers SET forget_requested_at_ms = NULL WHERE id = ?",
-                            (int(viewer["id"]),),
-                        )
+                        scrub_clear_viewer_forget_requested(conn, viewer_id=int(viewer["id"]))
                         with self._state_lock:
                             self._retractions += 1
                             ret_total = self._retractions
@@ -673,7 +716,7 @@ class PrivacyService:
             if row["open_id"]:
                 digest = compute_forget_hash(secret_key, "open", str(row["open_id"]))
                 conn.execute("DELETE FROM forget_list WHERE id_hash = ?", (sqlite3.Binary(digest),))
-            conn.execute("UPDATE viewers SET forget_requested_at_ms = NULL WHERE id = ?", (viewer_id,))
+            scrub_clear_viewer_forget_requested(conn, viewer_id=viewer_id)
         with self._state_lock:
             self._retractions += 1
         logger.info(f"已撤回待执行的观众遗忘请求: viewer_id={viewer_id}")
@@ -700,11 +743,7 @@ class PrivacyService:
             digest = compute_forget_hash(secret_key, id_kind, ext)
             with self._manager.transaction(immediate=True) as conn:
                 cur = conn.execute("DELETE FROM forget_list WHERE id_hash = ?", (sqlite3.Binary(digest),))
-                col = "account_id" if id_kind == "account" else "open_id"
-                conn.execute(
-                    f"UPDATE viewers SET forget_requested_at_ms = NULL WHERE {col} = ?",  # noqa: S608 常量列名
-                    (ext,),
-                )
+                scrub_clear_viewer_forget_requested_by_external(conn, id_kind=id_kind, external_id=ext)
                 return cur.rowcount > 0
 
         removed = await run_in_executor(_exec)
@@ -740,31 +779,23 @@ class PrivacyService:
                     " ON CONFLICT(id_hash) DO UPDATE SET at_ms = excluded.at_ms",
                     (digest, at_ms),
                 )
-                marked = conn.execute(
-                    "UPDATE game_players SET forget_requested_at_ms = COALESCE(forget_requested_at_ms, ?)"
-                    " WHERE game = ? AND uuid = ?",
-                    (at_ms, game, uuid),
-                )
+                marked = scrub_mark_player_forget_requested(conn, game=game, uuid=uuid, at_ms=at_ms)
             # 她这一场之后的台词与游戏公屏话里再提到他，落库前遮成"一位玩家"
             self.add_masked_player_name(name)
             with self._state_lock:
                 self._forget_requests += 1
-                if marked.rowcount == 0:
+                if marked == 0:
                     # 开口第一句就是"忘了我"：没有玩家行可以记时刻，记在内存里，宽限期内照样能撤回
                     self._rowless_player_forgets[bytes(digest)] = at_ms
             logger.info("已受理游戏玩家的遗忘命令（立即停止记录，下播后或 24h 内删除）")
-            return "forget_command", marked.rowcount > 0
+            return "forget_command", marked > 0
         if self.is_retract_command(content):
             with self._manager.transaction(immediate=True) as conn:
-                cur = conn.execute(
-                    "UPDATE game_players SET forget_requested_at_ms = NULL"
-                    " WHERE game = ? AND uuid = ? AND forget_requested_at_ms IS NOT NULL",
-                    (game, uuid),
-                )
-                rowless = cur.rowcount == 0 and self._rowless_forget_pending(conn, bytes(digest), at_ms)
-                if cur.rowcount > 0 or rowless:
+                cleared = scrub_clear_player_forget_requested(conn, game=game, uuid=uuid)
+                rowless = cleared == 0 and self._rowless_forget_pending(conn, bytes(digest), at_ms)
+                if cleared > 0 or rowless:
                     conn.execute("DELETE FROM forget_list WHERE id_hash = ?", (digest,))
-            if cur.rowcount > 0 or rowless:
+            if cleared > 0 or rowless:
                 with self._state_lock:
                     self._retractions += 1
                     self._rowless_player_forgets.pop(bytes(digest), None)
@@ -952,52 +983,32 @@ class PrivacyService:
                     first_ms=first_ms,
                     last_ms=last_ms,
                 )
-                if session_ids:
-                    _apply_session_nickname_erase(conn, session_ids=session_ids, nickname=uname)
-                _replace_name_in_work_docs(conn, nickname=uname, label=MASKED_VIEWER_LABEL)
-                _replace_name_in_problem_feedback(conn, nickname=uname, label=MASKED_VIEWER_LABEL)
+                _erase_nickname_in_sessions(conn, session_ids=session_ids, nickname=uname, label=MASKED_VIEWER_LABEL)
+                scrub_replace_nickname_in_work_docs(conn, nickname=uname, label=MASKED_VIEWER_LABEL)
+                scrub_replace_nickname_in_problem_feedback(conn, nickname=uname, label=MASKED_VIEWER_LABEL)
 
             # 必须在删 live_chat 之前按 evidence_chat_id 删掉由该观众弹幕作证的社交事实（否则外键置 NULL 后留原话）
-            _delete_viewer_evidenced_social_facts(conn, viewer_ids=all_viewer_ids, external_ids=list(ext_ids))
+            scrub_delete_evidence_from_viewer_chats(conn, viewer_ids=all_viewer_ids, external_ids=list(ext_ids))
 
-            conn.execute(
-                f"DELETE FROM live_chat WHERE sender_role = 'viewer' AND viewer_id IN ({vid_placeholders})",  # noqa: S608
-                all_viewer_ids,
-            )
+            scrub_delete_viewer_chats(conn, viewer_ids=all_viewer_ids)
             if ext_ids:
-                ext_ph = ",".join("?" for _ in ext_ids)
                 # 兜底：v18 回填按 (platform, sender_id) 精确匹配，平台不一致的历史行 viewer_id 仍为空。
                 # 这些真实弹幕按外部 ID 再删一遍，否则 ta 的弹幕与昵称会留在库里
-                conn.execute(
-                    f"DELETE FROM live_chat WHERE sender_role = 'viewer' AND simulated = 0"  # noqa: S608
-                    f" AND viewer_id IS NULL AND sender_id IN ({ext_ph})",
-                    list(ext_ids),
-                )
-                conn.execute(
-                    f"DELETE FROM live_chat WHERE sender_role = 'viewer' AND simulated = 1 AND sender_id IN ({ext_ph})",  # noqa: S608
-                    list(ext_ids),
-                )
+                scrub_delete_unlinked_real_chats(conn, external_ids=list(ext_ids))
+                scrub_delete_simulated_chats(conn, external_ids=list(ext_ids))
 
-            _scrub_payment_tables_for_viewer(conn, viewer_ids=all_viewer_ids, external_ids=list(ext_ids))
+            scrub_payment_identity(conn, viewer_ids=all_viewer_ids, external_ids=list(ext_ids))
 
             # 运营者确认过"这位观众就是游戏里的某某"的，那位玩家一并删：他在游戏里的互动、游戏公屏、
             # 对他的承诺随之级联；加不加进不记录名单跟这位观众一致
             for player_id in _linked_player_ids(conn, all_viewer_ids):
                 _delete_player_rows(conn, player_id=player_id, secret_key=secret_key, at_ms=at_ms)
 
-            if table_exists(conn, "commitments"):
-                conn.execute(
-                    f"DELETE FROM commitments WHERE viewer_id IN ({vid_placeholders})",  # noqa: S608
-                    all_viewer_ids,
-                )
+            scrub_delete_commitments_of_viewers(conn, viewer_ids=all_viewer_ids)
 
-            conn.execute(
-                f"UPDATE viewers SET link_status = 'confirmed', link_candidate_id = NULL"  # noqa: S608
-                f" WHERE link_candidate_id IN ({vid_placeholders})",
-                all_viewer_ids,
-            )
-            conn.execute(f"DELETE FROM viewer_names WHERE viewer_id IN ({vid_placeholders})", all_viewer_ids)  # noqa: S608
-            conn.execute(f"DELETE FROM viewers WHERE id IN ({vid_placeholders})", all_viewer_ids)  # noqa: S608
+            scrub_confirm_viewer_links(conn, viewer_ids=all_viewer_ids)
+            scrub_delete_viewer_names(conn, viewer_ids=all_viewer_ids)
+            scrub_delete_viewers(conn, viewer_ids=all_viewer_ids)
 
         self._truncate_wal("删除观众")
         return True
@@ -1092,22 +1103,17 @@ def _delete_player_rows(conn: sqlite3.Connection, *, player_id: int, secret_key:
     }
     session_ids = _player_sessions(conn, player_id)
     # 必须在删 game_players 级联删掉 game_chat 之前删掉本人游戏公屏作证的社交事实（evidence_game_chat_id 为 SET NULL）
-    if table_exists(conn, "game_social_facts") and table_exists(conn, "game_chat"):
-        conn.execute(
-            "DELETE FROM game_social_facts WHERE evidence_game_chat_id IN"
-            " (SELECT id FROM game_chat WHERE player_id = ?)",
-            (player_id,),
-        )
+    scrub_delete_evidence_from_player_game_chats(conn, player_id=player_id)
     for name in sorted((name for name in names if len(name) >= MIN_MASK_NAME_LEN), key=len, reverse=True):
         if session_ids:
-            _apply_session_nickname_erase(conn, session_ids=session_ids, nickname=name, label=MASKED_PLAYER_LABEL)
+            _erase_nickname_in_sessions(conn, session_ids=session_ids, nickname=name, label=MASKED_PLAYER_LABEL)
         # 她在游戏公屏打出去的话与他人作证的社交事实：所有场次都换，不只他留过记录的那几场
-        _apply_global_nickname_erase(conn, nickname=name, label=MASKED_PLAYER_LABEL)
-        # 跨重启工作文档：按长到短换成代称
-        _replace_name_in_work_docs(conn, nickname=name, label=MASKED_PLAYER_LABEL, game=str(row["game"] or ""))
+        _erase_nickname_globally(conn, nickname=name, label=MASKED_PLAYER_LABEL)
+        # 跨重启工作文档：按长到短换成代称（只处理该游戏的文档）
+        scrub_replace_nickname_in_work_docs(conn, nickname=name, label=MASKED_PLAYER_LABEL, game=str(row["game"] or ""))
         # 游戏问题反馈记录不按场次限定（没场次的记录也要覆盖）：按全表换成代称
-        _replace_name_in_problem_feedback(conn, nickname=name, label=MASKED_PLAYER_LABEL)
-    conn.execute("DELETE FROM game_players WHERE id = ?", (player_id,))
+        scrub_replace_nickname_in_problem_feedback(conn, nickname=name, label=MASKED_PLAYER_LABEL)
+    scrub_delete_player(conn, player_id=player_id)
     return True
 
 
@@ -1164,444 +1170,56 @@ def _find_sessions_for_nickname(
     return sorted(sids)
 
 
-def _delete_viewer_evidenced_social_facts(
-    conn: sqlite3.Connection,
-    *,
-    viewer_ids: Sequence[int],
-    external_ids: Sequence[str],
-) -> None:
-    """删观众时在删 live_chat 前删掉由该观众弹幕作证的社交事实行，避免外键置空后残留原话。"""
-    if not viewer_ids or not table_exists(conn, "game_social_facts") or not table_exists(conn, "live_chat"):
-        return
-    vid_ph = ",".join("?" for _ in viewer_ids)
-    conn.execute(
-        "DELETE FROM game_social_facts WHERE evidence_chat_id IN"  # noqa: S608 占位符由代码生成
-        f" (SELECT id FROM live_chat WHERE sender_role = 'viewer' AND viewer_id IN ({vid_ph}))",
-        list(viewer_ids),
-    )
-    if external_ids:
-        ext_ph = ",".join("?" for _ in external_ids)
-        conn.execute(
-            "DELETE FROM game_social_facts WHERE evidence_chat_id IN"  # noqa: S608 占位符由代码生成
-            f" (SELECT id FROM live_chat WHERE sender_role = 'viewer' AND sender_id IN ({ext_ph}))",
-            list(external_ids),
-        )
+# -------------------- 昵称擦除编排 --------------------
 
 
-# -------------------- 昵称擦除规则表 --------------------
-
-# 四种处理动作：把昵称子串换成代称、命中文本整段清空、含昵称整行删除、
-# JSON 文本逐字段替换（后两种 JSON 动作的实现见 _scrub_archive_cues / _replace_nickname_in_settle_reports）
-_ERASE_REPLACE = "replace"
-_ERASE_CLEAR = "clear"
-_ERASE_DELETE = "delete"
-_ERASE_ARCHIVE_CUES = "archive_cues"
-_ERASE_SETTLE_REPORT = "settle_report"
-
-
-@dataclass(frozen=True)
-class _NicknameEraseRule:
-    """单张表的昵称擦除规则：表名、涉及列、处理动作与场次范围限定。
-
-    ``session_where`` 里的 ``{sid_ph}`` 展开为场次 ID 占位符串，空串表示不按场次限定
-    （按昵称全表处理，仅玩家删除流程使用）；``sid_param_repeat`` 是 ``{sid_ph}`` 在
-    条件里出现的次数（决定场次参数重复几遍）。``extra_where`` 是与昵称无关的固定
-    条件（如只处理主播台词行）。``column_guard`` 给出时按"该列是否存在"放行
-    （整理报告列由迁移补齐，旧库可能没有）；否则按表是否存在放行。
-    """
-
-    table: str
-    columns: Tuple[str, ...]
-    action: str
-    session_where: str = "live_session_id IN ({sid_ph})"
-    sid_param_repeat: int = 1
-    extra_where: str = ""
-    column_guard: str = ""
-
-
-# 场次范围限定内的逐表规则：删观众与删玩家共用，各表的列取舍与限定条件与逐表手写时期一致
-_SESSION_NICKNAME_ERASE_RULES: Tuple[_NicknameEraseRule, ...] = (
-    _NicknameEraseRule(
-        table="live_chat",
-        columns=("content",),
-        action=_ERASE_REPLACE,
-        extra_where="sender_role = 'assistant'",
-    ),
-    _NicknameEraseRule(table="topics", columns=("label",), action=_ERASE_REPLACE),
-    _NicknameEraseRule(table="timeline_summary", columns=("summary",), action=_ERASE_REPLACE),
-    _NicknameEraseRule(
-        table="archive_lines",
-        columns=("text", "quote", "viewer_word"),
-        action=_ERASE_REPLACE,
-    ),
-    # 触发词与地点名不换代称（换了会被日常弹幕误触发、也对不上游戏地名）：含昵称的整个去掉
-    _NicknameEraseRule(table="archive_lines", columns=("keywords", "place"), action=_ERASE_ARCHIVE_CUES),
-    _NicknameEraseRule(
-        table="commitments",
-        columns=("what", "quote", "close_quote"),
-        action=_ERASE_REPLACE,
-        session_where=(
-            "created_session_id IN ({sid_ph})"
-            " OR close_chat_id IN (SELECT id FROM live_chat WHERE live_session_id IN ({sid_ph}))"
-        ),
-        sid_param_repeat=2,
-    ),
-    # 改动记录只用于审计，不做替换、整段清空；改的是这些场次档案行的记录也在范围内
-    _NicknameEraseRule(
-        table="memory_edits",
-        columns=("before_text", "after_text"),
-        action=_ERASE_CLEAR,
-        session_where=(
-            "live_session_id IN ({sid_ph})"
-            " OR archive_line_id IN (SELECT id FROM archive_lines WHERE live_session_id IN ({sid_ph}))"
-        ),
-        sid_param_repeat=2,
-    ),
-    # 待审区挂在别人弹幕上、只是提到这个名字的候选只换名字，候选本身留着
-    _NicknameEraseRule(
-        table="player_candidates",
-        columns=("title", "player_quote", "reply_quote"),
-        action=_ERASE_REPLACE,
-    ),
-    _NicknameEraseRule(
-        table="viewer_candidates",
-        columns=("title", "viewer_quote", "reply_quote", "word"),
-        action=_ERASE_REPLACE,
-    ),
-    # 场内社交事实按创建/更新场次限定，没有场次归属的行（外来作证）也纳入
-    _NicknameEraseRule(
-        table="game_social_facts",
-        columns=("text", "quote"),
-        action=_ERASE_REPLACE,
-        session_where=(
-            "created_session_id IN ({sid_ph}) OR updated_session_id IN ({sid_ph}) OR created_session_id IS NULL"
-        ),
-        sid_param_repeat=2,
-    ),
-    _NicknameEraseRule(
-        table="memory_corrections",
-        columns=("summary", "evidence_quote"),
-        action=_ERASE_REPLACE,
-    ),
-    # 含该名字的未完结整理断点整行丢弃
-    _NicknameEraseRule(table="settle_checkpoints", columns=("output_json",), action=_ERASE_DELETE),
-    _NicknameEraseRule(
-        table="live_sessions",
-        columns=(),
-        action=_ERASE_SETTLE_REPORT,
-        session_where="id IN ({sid_ph})",
-        column_guard="settle_report",
-    ),
-    _NicknameEraseRule(
-        table="game_creatures",
-        columns=("death_note",),
-        action=_ERASE_REPLACE,
-        session_where="died_session_id IN ({sid_ph})",
-    ),
-    _NicknameEraseRule(table="game_events", columns=("message",), action=_ERASE_REPLACE),
-    _NicknameEraseRule(
-        table="game_chat",
-        columns=("content",),
-        action=_ERASE_REPLACE,
-        extra_where="direction = 'streamer'",
-    ),
+# 场次范围昵称擦除步骤：(表名, 该表的擦除函数)，顺序即执行顺序，与迁移前逐表手写的顺序一致。
+# 各表的 SQL（涉及列、场次限定条件、特殊 JSON 处理）下沉在对应 repo 的隐私擦除函数里；
+# privacy 只持有"删实体时按什么顺序擦哪些表"。表名供覆盖面核对测试检索。
+_SESSION_NICKNAME_ERASE_STEPS: Tuple[Tuple[str, Callable[..., Any]], ...] = (
+    ("live_chat", scrub_replace_nickname_in_assistant_chats),
+    ("topics", scrub_replace_nickname_in_topics),
+    ("timeline_summary", scrub_replace_nickname_in_timeline_summary),
+    ("archive_lines", scrub_replace_nickname_in_archive_texts),
+    ("archive_lines", scrub_remove_nickname_from_archive_cues),
+    ("commitments", scrub_replace_nickname_in_commitments),
+    ("memory_edits", scrub_clear_edits_containing_nickname),
+    ("player_candidates", scrub_replace_nickname_in_player_candidates),
+    ("viewer_candidates", scrub_replace_nickname_in_viewer_candidates),
+    ("game_social_facts", scrub_replace_nickname_in_social_facts),
+    ("memory_corrections", scrub_replace_nickname_in_memory_corrections),
+    ("settle_checkpoints", scrub_delete_checkpoints_containing_nickname),
+    ("live_sessions", scrub_replace_nickname_in_settle_reports),
+    ("game_creatures", scrub_replace_nickname_in_death_notes),
+    ("game_events", scrub_replace_nickname_in_game_events),
+    ("game_chat", scrub_replace_nickname_in_streamer_game_chats),
 )
 
-# 玩家删除流程专用的全表规则：她在游戏公屏打出去的话与游戏社交事实不按场次限定
-# （她可能在他没开口的场次里点他的名；玩家说的游戏公屏行随玩家行级联删，不在这里）
-_GLOBAL_NICKNAME_ERASE_RULES: Tuple[_NicknameEraseRule, ...] = (
-    _NicknameEraseRule(
-        table="game_chat",
-        columns=("content",),
-        action=_ERASE_REPLACE,
-        session_where="",
-        extra_where="direction = 'streamer'",
-    ),
-    _NicknameEraseRule(
-        table="game_social_facts",
-        columns=("text", "quote"),
-        action=_ERASE_REPLACE,
-        session_where="",
-    ),
+# 玩家删除流程专用的全表擦除步骤：她在游戏公屏打出去的话与游戏社交事实不按场次限定
+# （她可能在他没开口的场次里点他的名；玩家说的游戏公屏行随玩家行级联删，不在这里）。
+# 函数以 session_ids=None 调用，repo 函数对 None 的处理就是不做场次过滤。
+_GLOBAL_NICKNAME_ERASE_STEPS: Tuple[Tuple[str, Callable[..., Any]], ...] = (
+    ("game_chat", scrub_replace_nickname_in_streamer_game_chats),
+    ("game_social_facts", scrub_replace_nickname_in_social_facts),
 )
 
 
-def _apply_nickname_erase_rule(
-    conn: sqlite3.Connection,
-    rule: _NicknameEraseRule,
-    *,
-    session_ids: Sequence[int],
-    nickname: str,
-    label: str = MASKED_VIEWER_LABEL,
+def _erase_nickname_in_sessions(
+    conn: sqlite3.Connection, *, session_ids: Sequence[int], nickname: str, label: str = MASKED_VIEWER_LABEL
 ) -> None:
-    """执行单条昵称擦除规则；表或守卫列不存在时跳过。"""
-    if rule.column_guard:
-        if not column_exists(conn, rule.table, rule.column_guard):
-            return
-    elif not table_exists(conn, rule.table):
-        return
-    if rule.action == _ERASE_ARCHIVE_CUES:
-        _scrub_archive_cues(conn, session_ids=session_ids, nickname=nickname)
-        return
-    if rule.action == _ERASE_SETTLE_REPORT:
-        _replace_nickname_in_settle_reports(conn, session_ids=session_ids, nickname=nickname, label=label)
-        return
-
-    where_parts: List[str] = []
-    where_params: List[object] = []
-    if rule.session_where:
-        sid_ph = ",".join("?" for _ in session_ids)
-        # 场次条件整体加括号：条件里可能有 OR，不加括号会与后面的 LIKE 条件错误结合
-        where_parts.append(f"({rule.session_where.format(sid_ph=sid_ph)})")
-        where_params.extend(session_ids * rule.sid_param_repeat)
-    if rule.extra_where:
-        where_parts.append(rule.extra_where)
-    like_group = " OR ".join(f"{col} LIKE ? ESCAPE '\\'" for col in rule.columns)
-    pattern = _like_contains(nickname)
-    condition = " AND ".join((*where_parts, f"({like_group})"))
-
-    if rule.action == _ERASE_REPLACE:
-        set_sql = ", ".join(f"{col} = REPLACE({col}, ?, ?)" for col in rule.columns)
-        params: List[object] = []
-        for _ in rule.columns:
-            params.extend((nickname, label))
-        params.extend(where_params)
-        params.extend([pattern] * len(rule.columns))
-        conn.execute(
-            f"UPDATE {rule.table} SET {set_sql} WHERE {condition}",  # noqa: S608 表名列名来自规则表常量
-            params,
-        )
-    elif rule.action == _ERASE_CLEAR:
-        set_sql = ", ".join(f"{col} = ''" for col in rule.columns)
-        conn.execute(
-            f"UPDATE {rule.table} SET {set_sql} WHERE {condition}",  # noqa: S608 表名列名来自规则表常量
-            [*where_params, *[pattern] * len(rule.columns)],
-        )
-    elif rule.action == _ERASE_DELETE:
-        conn.execute(
-            f"DELETE FROM {rule.table} WHERE {condition}",  # noqa: S608 表名列名来自规则表常量
-            [*where_params, *[pattern] * len(rule.columns)],
-        )
-
-
-def _apply_session_nickname_erase(
-    conn: sqlite3.Connection,
-    *,
-    session_ids: Sequence[int],
-    nickname: str,
-    label: str = MASKED_VIEWER_LABEL,
-) -> None:
-    """在指定场次集合内按规则表把各表文本里的名字换成代称（整理报告 JSON 逐字段替换，保持可解析）。"""
+    """在指定场次集合内按步骤表把各表文本里的名字换成代称（整理报告 JSON 逐字段替换，保持可解析）。"""
     if not nickname or not session_ids:
         return
-    for rule in _SESSION_NICKNAME_ERASE_RULES:
-        _apply_nickname_erase_rule(conn, rule, session_ids=session_ids, nickname=nickname, label=label)
+    for _table, erase in _SESSION_NICKNAME_ERASE_STEPS:
+        erase(conn, nickname=nickname, label=label, session_ids=session_ids)
 
 
-def _apply_global_nickname_erase(conn: sqlite3.Connection, *, nickname: str, label: str = MASKED_VIEWER_LABEL) -> None:
-    """按全表规则把不限于场次的文本（她的游戏公屏话、游戏社交事实）里的名字换成代称。"""
+def _erase_nickname_globally(conn: sqlite3.Connection, *, nickname: str, label: str = MASKED_VIEWER_LABEL) -> None:
+    """按全表步骤把不限于场次的文本（她的游戏公屏话、游戏社交事实）里的名字换成代称。"""
     if not nickname:
         return
-    for rule in _GLOBAL_NICKNAME_ERASE_RULES:
-        _apply_nickname_erase_rule(conn, rule, session_ids=(), nickname=nickname, label=label)
-
-
-def _replace_name_in_problem_feedback(conn: sqlite3.Connection, *, nickname: str, label: str) -> None:
-    """清理游戏问题反馈记录（intent、observed 与 evidence JSON 各字符串值）中出现的名字。
-
-    不按场次限定：不在开播中记下的记录没有场次（live_session_id 为空），只按场次筛会漏掉它们，
-    故按全表处理。evidence 是 JSON 文本，解开后递归替换每个字符串值再写回（ensure_ascii=False，
-    否则非 ASCII 的昵称被转义成 \\uXXXX 而替换不到）；读不懂时退回对整段文本替换，至少不残留明文。
-    """
-    if not nickname or not table_exists(conn, "game_problem_feedback"):
-        return
-    pattern = _like_contains(nickname)
-    rows = conn.execute(
-        "SELECT id, intent, observed, evidence FROM game_problem_feedback"
-        " WHERE (intent LIKE ? ESCAPE '\\' OR observed LIKE ? ESCAPE '\\' OR evidence LIKE ? ESCAPE '\\')",
-        (pattern, pattern, pattern),
-    ).fetchall()
-    for row in rows:
-        new_intent = str(row["intent"] or "").replace(nickname, label)
-        new_observed = str(row["observed"] or "").replace(nickname, label)
-        raw_evidence = str(row["evidence"] or "[]")
-
-        def _replace_in_value(value: Any) -> Any:
-            if isinstance(value, str):
-                return value.replace(nickname, label)
-            if isinstance(value, list):
-                return [_replace_in_value(item) for item in value]
-            if isinstance(value, dict):
-                return {key: _replace_in_value(item) for key, item in value.items()}
-            return value
-
-        try:
-            parsed = json.loads(raw_evidence)
-        except (TypeError, ValueError):
-            new_evidence = raw_evidence.replace(nickname, label)
-        else:
-            new_evidence = json.dumps(_replace_in_value(parsed), ensure_ascii=False, separators=(",", ":"))
-        conn.execute(
-            "UPDATE game_problem_feedback SET intent = ?, observed = ?, evidence = ? WHERE id = ?",
-            (new_intent, new_observed, new_evidence, int(row["id"])),
-        )
-
-
-def _replace_name_in_work_docs(conn: sqlite3.Connection, *, nickname: str, label: str, game: str = "") -> None:
-    """清理按存档持久化的游戏工作文档（notebook 与 todos JSON 的 content）中出现的名字。"""
-    if not nickname or not table_exists(conn, "game_work_docs"):
-        return
-    pattern = _like_contains(nickname)
-    where = " WHERE (notebook LIKE ? ESCAPE '\\' OR todos LIKE ? ESCAPE '\\')"
-    params: List[object] = [pattern, pattern]
-    if game:
-        where += " AND game = ?"
-        params.append(game)
-    rows = conn.execute(
-        f"SELECT game, save_id, notebook, todos FROM game_work_docs{where}",  # noqa: S608 常量表名与列名
-        params,
-    ).fetchall()
-    for row in rows:
-        new_notebook = str(row["notebook"] or "").replace(nickname, label)
-        raw_todos = str(row["todos"] or "[]")
-        try:
-            parsed = json.loads(raw_todos)
-        except (TypeError, ValueError):
-            new_todos = raw_todos.replace(nickname, label)
-        else:
-            if isinstance(parsed, list):
-                for item in parsed:
-                    if isinstance(item, dict) and isinstance(item.get("content"), str):
-                        item["content"] = item["content"].replace(nickname, label)
-                new_todos = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
-            else:
-                new_todos = raw_todos.replace(nickname, label)
-        conn.execute(
-            "UPDATE game_work_docs SET notebook = ?, todos = ? WHERE game = ? AND save_id = ?",
-            (new_notebook, new_todos, str(row["game"]), str(row["save_id"])),
-        )
-
-
-def _scrub_archive_cues(conn: sqlite3.Connection, *, session_ids: Sequence[int], nickname: str) -> None:
-    """档案行的触发词与地点名里出现这个昵称的：触发词整个去掉，地点名清空。
-
-    不替换成代称：触发词换成"某位观众"会被日常弹幕误触发，地点名改了也对不上游戏里记的名字，
-    留着只剩泄露。触发词列是 JSON 文本（引号等会被转义），所以解开后逐个比对，不靠 LIKE 判断。
-    """
-    if not nickname or not session_ids:
-        return
-    sid_ph = ",".join("?" for _ in session_ids)
-    rows = conn.execute(
-        f"SELECT id, keywords, place FROM archive_lines WHERE live_session_id IN ({sid_ph})"  # noqa: S608
-        " AND (keywords <> '[]' OR place <> '')",
-        [*session_ids],
-    ).fetchall()
-    for row in rows:
-        try:
-            words = json.loads(row["keywords"] or "[]")
-        except json.JSONDecodeError as exc:
-            logger.warning(f"档案行 {row['id']} 的触发词不是合法 JSON，整列清空：{exc}")
-            words = []
-        words = [str(word) for word in words] if isinstance(words, list) else []
-        kept = [word for word in words if nickname not in word]
-        place = "" if nickname in str(row["place"] or "") else str(row["place"] or "")
-        if kept == words and place == str(row["place"] or ""):
-            continue
-        conn.execute(
-            "UPDATE archive_lines SET keywords = ?, place = ? WHERE id = ?",
-            (json.dumps(kept, ensure_ascii=False), place, int(row["id"])),
-        )
-
-
-def _like_contains(text: str) -> str:
-    """LIKE 的"包含这段字"模式，配 ``ESCAPE '\\'`` 用：名字里的 ``%``、``_`` 按原字比，不当通配符。"""
-    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
-
-
-def _replace_nickname_in_settle_reports(
-    conn: sqlite3.Connection,
-    *,
-    session_ids: Sequence[int],
-    nickname: str,
-    label: str = MASKED_VIEWER_LABEL,
-) -> None:
-    """把场次整理报告 JSON 里的昵称换成代称，报告仍保持可解析。
-
-    报告的未登记清单存着模型给的原话与标题，失败原因也可能回显模型输出，都可能夹着
-    观众昵称；按字段替换而不是整段文本替换，避免破坏 JSON 结构导致 WebUI 读不出报告。
-    """
-    if not column_exists(conn, "live_sessions", "settle_report"):
-        return
-    sid_ph = ",".join("?" for _ in session_ids)
-    like_pat = _like_contains(nickname)
-    rows = conn.execute(
-        f"SELECT id, settle_report FROM live_sessions"  # noqa: S608 常量列名
-        f" WHERE id IN ({sid_ph}) AND settle_report IS NOT NULL AND settle_report LIKE ? ESCAPE '\\'",
-        [*session_ids, like_pat],
-    ).fetchall()
-    for row in rows:
-        cleaned = _replace_nickname_in_report_json(str(row["settle_report"]), nickname, label)
-        conn.execute("UPDATE live_sessions SET settle_report=? WHERE id=?", (cleaned, int(row["id"])))
-
-
-def _replace_nickname_in_report_json(raw: str, nickname: str, label: str = MASKED_VIEWER_LABEL) -> str:
-    """整理报告 JSON 的文本字段逐个替换昵称；读不懂时退回原文替换（至少不残留明文）。"""
-    try:
-        data = json.loads(raw)
-    except (TypeError, ValueError):
-        return raw.replace(nickname, label)
-    if not isinstance(data, dict):
-        return raw.replace(nickname, label)
-    for key in ("failure_reason", "input_note"):
-        value = data.get(key)
-        if isinstance(value, str):
-            data[key] = value.replace(nickname, label)
-    # 未登记清单与档案快照改动清单的条目都带标题、原话与理由
-    for list_key in ("unregistered", "snapshot_changes"):
-        items = data.get(list_key)
-        if not isinstance(items, list):
-            continue
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            for key in ("what", "quote", "reason"):
-                value = item.get(key)
-                if isinstance(value, str):
-                    item[key] = value.replace(nickname, label)
-    return json.dumps(data, ensure_ascii=False)
-
-
-def _scrub_payment_tables_for_viewer(
-    conn: sqlite3.Connection,
-    *,
-    viewer_ids: Sequence[int],
-    external_ids: Sequence[str],
-) -> None:
-    vid_ph = ",".join("?" for _ in viewer_ids)
-    ext_clause = ""
-    ext_params: List[object] = []
-    if external_ids:
-        ext_ph = ",".join("?" for _ in external_ids)
-        ext_clause = f" OR user_id IN ({ext_ph})"
-        ext_params = list(external_ids)
-
-    params: List[object] = [*viewer_ids, *ext_params]
-    conn.execute(
-        f"UPDATE gifts SET viewer_id = NULL, user_id = '', user_name = '', id_kind = '',"  # noqa: S608
-        f" fans_medal_name = '', raw_data = NULL WHERE viewer_id IN ({vid_ph}){ext_clause}",
-        params,
-    )
-    conn.execute(
-        f"UPDATE super_chats SET viewer_id = NULL, user_id = '', user_name = '', id_kind = '',"  # noqa: S608
-        f" message = '', fans_medal_name = '', raw_data = NULL WHERE viewer_id IN ({vid_ph}){ext_clause}",
-        params,
-    )
-    conn.execute(
-        f"UPDATE guards SET viewer_id = NULL, user_id = '', user_name = '', id_kind = '',"  # noqa: S608
-        f" fans_medal_name = '', raw_data = NULL WHERE viewer_id IN ({vid_ph}){ext_clause}",
-        params,
-    )
+    for _table, erase in _GLOBAL_NICKNAME_ERASE_STEPS:
+        erase(conn, nickname=nickname, label=label, session_ids=None)
 
 
 __all__ = [

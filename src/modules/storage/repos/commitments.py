@@ -16,7 +16,8 @@ import sqlite3
 from typing import List, Optional, Sequence
 
 from src.modules.storage.models.memory import Commitment
-from src.modules.storage.repos._base import BaseRepo
+from src.modules.storage.migrations._common import table_exists
+from src.modules.storage.repos._base import BaseRepo, like_contains as _like_contains
 from src.modules.storage.repos.memory_index import purge_source_index_rows
 from src.modules.utils.time_utils import now_ms
 
@@ -417,6 +418,53 @@ class CommitmentRepo(BaseRepo):
                 return int(row[0]) if row else 0
 
         return await self._run_in_executor(_exec)
+
+
+# -------------------- 隐私擦除（在调用方事务内执行） --------------------
+
+
+def scrub_delete_commitments_of_viewers(conn: sqlite3.Connection, *, viewer_ids: Sequence[int]) -> int:
+    """删除对这些观众（含模拟副本）的承诺行，返回删除行数；表不存在时跳过。"""
+    if not viewer_ids or not table_exists(conn, "commitments"):
+        return 0
+    placeholders = ",".join("?" for _ in viewer_ids)
+    cur = conn.execute(f"DELETE FROM commitments WHERE viewer_id IN ({placeholders})", list(viewer_ids))  # noqa: S608 占位符由代码生成
+    return int(cur.rowcount or 0)
+
+
+def scrub_replace_nickname_in_commitments(
+    conn: sqlite3.Connection, *, nickname: str, label: str, session_ids: Sequence[int]
+) -> int:
+    """指定场次范围内（创建场次，或结清弹幕落在这些场次）的承诺文本里把昵称换成代称。
+
+    ``what`` / ``quote`` / ``close_quote`` 三列逐列替换，返回受影响行数。
+    """
+    if not nickname or not session_ids:
+        return 0
+    sid_ph = ",".join("?" for _ in session_ids)
+    cur = conn.execute(
+        "UPDATE commitments SET what = REPLACE(what, ?, ?), quote = REPLACE(quote, ?, ?),"
+        " close_quote = REPLACE(close_quote, ?, ?)"
+        " WHERE ((created_session_id IN ({sid_ph})"
+        "         OR close_chat_id IN (SELECT id FROM live_chat WHERE live_session_id IN ({sid_ph})))"
+        "       AND (what LIKE ? ESCAPE '\\' OR quote LIKE ? ESCAPE '\\' OR close_quote LIKE ? ESCAPE '\\'))".format(
+            sid_ph=sid_ph
+        ),
+        [
+            nickname,
+            label,
+            nickname,
+            label,
+            nickname,
+            label,
+            *session_ids,
+            *session_ids,
+            _like_contains(nickname),
+            _like_contains(nickname),
+            _like_contains(nickname),
+        ],
+    )
+    return int(cur.rowcount or 0)
 
 
 __all__ = [

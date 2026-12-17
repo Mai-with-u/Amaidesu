@@ -20,8 +20,9 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from src.modules.logging import get_logger
+from src.modules.storage.migrations._common import table_exists
 from src.modules.storage.models.memory import ArchiveLine, ArchiveSnapshot, SnapshotLine
-from src.modules.storage.repos._base import BaseRepo
+from src.modules.storage.repos._base import BaseRepo, like_contains as _like_contains
 from src.modules.types.session_kind import SESSION_KIND_LIVE, SessionKind
 
 logger = get_logger("ArchiveRepo")
@@ -599,6 +600,76 @@ class ArchiveRepo(BaseRepo):
                 return delete_archive_lines_by_session(conn, live_session_id=int(live_session_id))
 
         return await self._run_in_executor(_exec)
+
+
+# -------------------- 隐私擦除（在调用方事务内执行） --------------------
+
+
+def scrub_replace_nickname_in_archive_texts(
+    conn: sqlite3.Connection, *, nickname: str, label: str, session_ids: Sequence[int]
+) -> int:
+    """指定场次档案行的正文、引用与观众原话里出现该昵称的子串换成代称，返回受影响行数。"""
+    if not nickname or not session_ids or not table_exists(conn, "archive_lines"):
+        return 0
+    sid_ph = ",".join("?" for _ in session_ids)
+    cur = conn.execute(
+        "UPDATE archive_lines SET text = REPLACE(text, ?, ?), quote = REPLACE(quote, ?, ?),"
+        " viewer_word = REPLACE(viewer_word, ?, ?)"
+        f" WHERE (live_session_id IN ({sid_ph}))"
+        " AND (text LIKE ? ESCAPE '\\' OR quote LIKE ? ESCAPE '\\' OR viewer_word LIKE ? ESCAPE '\\')".format(
+            sid_ph=sid_ph
+        ),
+        [
+            nickname,
+            label,
+            nickname,
+            label,
+            nickname,
+            label,
+            *session_ids,
+            _like_contains(nickname),
+            _like_contains(nickname),
+            _like_contains(nickname),
+        ],
+    )
+    return int(cur.rowcount or 0)
+
+
+def scrub_remove_nickname_from_archive_cues(
+    conn: sqlite3.Connection, *, nickname: str, label: str = "", session_ids: Sequence[int] = ()
+) -> int:
+    """档案行的触发词与地点名里出现这个昵称的：触发词整个去掉，地点名清空，返回改写的行数。
+
+    不替换成代称：触发词换成"某位观众"会被日常弹幕误触发，地点名改了也对不上游戏里记的名字，
+    留着只剩泄露。触发词列是 JSON 文本（引号等会被转义），所以解开后逐个比对，不靠 LIKE 判断。
+    ``label`` 收下不用：与其它昵称擦除函数保持同一调用形状（编排步骤统一传参）。
+    """
+    if not nickname or not session_ids or not table_exists(conn, "archive_lines"):
+        return 0
+    sid_ph = ",".join("?" for _ in session_ids)
+    rows = conn.execute(
+        f"SELECT id, keywords, place FROM archive_lines WHERE live_session_id IN ({sid_ph})"  # noqa: S608 占位符由代码生成
+        " AND (keywords <> '[]' OR place <> '')",
+        [*session_ids],
+    ).fetchall()
+    changed = 0
+    for row in rows:
+        try:
+            words = json.loads(row["keywords"] or "[]")
+        except json.JSONDecodeError as exc:
+            logger.warning(f"档案行 {row['id']} 的触发词不是合法 JSON，整列清空：{exc}")
+            words = []
+        words = [str(word) for word in words] if isinstance(words, list) else []
+        kept = [word for word in words if nickname not in word]
+        place = "" if nickname in str(row["place"] or "") else str(row["place"] or "")
+        if kept == words and place == str(row["place"] or ""):
+            continue
+        conn.execute(
+            "UPDATE archive_lines SET keywords = ?, place = ? WHERE id = ?",
+            (json.dumps(kept, ensure_ascii=False), place, int(row["id"])),
+        )
+        changed += 1
+    return changed
 
 
 __all__ = [

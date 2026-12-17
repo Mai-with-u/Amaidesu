@@ -26,7 +26,8 @@ from src.modules.storage.models.memory import (
     PendingViewerCandidate,
 )
 from src.modules.storage.models.sessions import LiveSession, LiveSessionListItem
-from src.modules.storage.repos._base import BaseRepo
+from src.modules.storage.migrations._common import column_exists, table_exists
+from src.modules.storage.repos._base import BaseRepo, like_contains as _like_contains
 from src.modules.storage.repos.archive import (
     delete_archive_lines_by_session,
     delete_snapshot,
@@ -1056,6 +1057,80 @@ class SessionRepo(BaseRepo):
                 return [LiveSessionListItem.model_validate(dict(row)) for row in rows]
 
         return await self._run_in_executor(_exec)
+
+
+# -------------------- 隐私擦除（在调用方事务内执行） --------------------
+
+
+def scrub_delete_checkpoints_containing_nickname(
+    conn: sqlite3.Connection, *, nickname: str, label: str = "", session_ids: Sequence[int] = ()
+) -> int:
+    """含该昵称的未完结整理断点（settle_checkpoints.output_json）整行丢弃，返回删除行数。
+
+    ``label`` 收下不用：与其它昵称擦除函数保持同一调用形状（编排步骤统一传参）。
+    """
+    if not nickname or not session_ids or not table_exists(conn, "settle_checkpoints"):
+        return 0
+    sid_ph = ",".join("?" for _ in session_ids)
+    cur = conn.execute(
+        f"DELETE FROM settle_checkpoints WHERE (live_session_id IN ({sid_ph}))"
+        " AND (output_json LIKE ? ESCAPE '\\')".format(sid_ph=sid_ph),
+        [*session_ids, _like_contains(nickname)],
+    )
+    return int(cur.rowcount or 0)
+
+
+def _replace_nickname_in_report_json(raw: str, nickname: str, label: str) -> str:
+    """整理报告 JSON 的文本字段逐个替换昵称；读不懂时退回原文替换（至少不残留明文）。"""
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return raw.replace(nickname, label)
+    if not isinstance(data, dict):
+        return raw.replace(nickname, label)
+    for key in ("failure_reason", "input_note"):
+        value = data.get(key)
+        if isinstance(value, str):
+            data[key] = value.replace(nickname, label)
+    # 未登记清单与档案快照改动清单的条目都带标题、原话与理由
+    for list_key in ("unregistered", "snapshot_changes"):
+        items = data.get(list_key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            for key in ("what", "quote", "reason"):
+                value = item.get(key)
+                if isinstance(value, str):
+                    item[key] = value.replace(nickname, label)
+    return json.dumps(data, ensure_ascii=False)
+
+
+def scrub_replace_nickname_in_settle_reports(
+    conn: sqlite3.Connection, *, nickname: str, label: str, session_ids: Sequence[int]
+) -> int:
+    """把指定场次整理报告 JSON 里的昵称换成代称，报告仍保持可解析，返回改写的场次行数。
+
+    报告的未登记清单存着模型给的原话与标题，失败原因也可能回显模型输出，都可能夹着
+    观众昵称；按字段替换而不是整段文本替换，避免破坏 JSON 结构导致 WebUI 读不出报告。
+    旧库可能没有 settle_report 列（由迁移补齐），缺列时跳过。
+    """
+    if not nickname or not session_ids or not column_exists(conn, "live_sessions", "settle_report"):
+        return 0
+    sid_ph = ",".join("?" for _ in session_ids)
+    like_pat = _like_contains(nickname)
+    rows = conn.execute(
+        f"SELECT id, settle_report FROM live_sessions"  # noqa: S608 常量列名
+        f" WHERE id IN ({sid_ph}) AND settle_report IS NOT NULL AND settle_report LIKE ? ESCAPE '\\'",
+        [*session_ids, like_pat],
+    ).fetchall()
+    changed = 0
+    for row in rows:
+        cleaned = _replace_nickname_in_report_json(str(row["settle_report"]), nickname, label)
+        conn.execute("UPDATE live_sessions SET settle_report=? WHERE id=?", (cleaned, int(row["id"])))
+        changed += 1
+    return changed
 
 
 __all__ = ["SessionRepo"]

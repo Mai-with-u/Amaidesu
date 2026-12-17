@@ -16,13 +16,14 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from PIL import Image
 
+from src.modules.storage.migrations._common import table_exists
 from src.modules.storage.models.game_problem_feedback import (
     FEEDBACK_CLOSE_REASONS,
     FEEDBACK_STATUS_CLOSED,
     FEEDBACK_STATUS_OPEN,
     GameProblemFeedbackRecord,
 )
-from src.modules.storage.repos._base import BaseRepo
+from src.modules.storage.repos._base import BaseRepo, like_contains as _like_contains
 from src.modules.utils.time_utils import now_ms
 
 __all__ = ["GameProblemFeedbackRepo", "feedback_snapshot_paths"]
@@ -347,3 +348,54 @@ class GameProblemFeedbackRepo(BaseRepo):
                 return _record_from_row(updated)
 
         return await self._run_in_executor(_exec)
+
+
+# -------------------- 隐私擦除（在调用方事务内执行） --------------------
+
+
+def _replace_in_value(value: Any, nickname: str, label: str) -> Any:
+    """递归替换 JSON 结构里每个字符串值中出现的昵称。"""
+    if isinstance(value, str):
+        return value.replace(nickname, label)
+    if isinstance(value, list):
+        return [_replace_in_value(item, nickname, label) for item in value]
+    if isinstance(value, dict):
+        return {key: _replace_in_value(item, nickname, label) for key, item in value.items()}
+    return value
+
+
+def scrub_replace_nickname_in_problem_feedback(conn: sqlite3.Connection, *, nickname: str, label: str) -> int:
+    """游戏问题反馈记录（intent、observed 与 evidence JSON 各字符串值）中出现的名字换成代称。
+
+    不按场次限定：不在开播中记下的记录没有场次（live_session_id 为空），只按场次筛会漏掉
+    它们，故按全表处理。evidence 是 JSON 文本，解开后递归替换每个字符串值再写回
+    （ensure_ascii=False，否则非 ASCII 的昵称被转义成 \\uXXXX 而替换不到）；读不懂时退回
+    对整段文本替换，至少不残留明文。返回改写的记录行数。
+    """
+    if not nickname or not table_exists(conn, "game_problem_feedback"):
+        return 0
+    pattern = _like_contains(nickname)
+    rows = conn.execute(
+        "SELECT id, intent, observed, evidence FROM game_problem_feedback"
+        " WHERE (intent LIKE ? ESCAPE '\\' OR observed LIKE ? ESCAPE '\\' OR evidence LIKE ? ESCAPE '\\')",
+        (pattern, pattern, pattern),
+    ).fetchall()
+    changed = 0
+    for row in rows:
+        new_intent = str(row["intent"] or "").replace(nickname, label)
+        new_observed = str(row["observed"] or "").replace(nickname, label)
+        raw_evidence = str(row["evidence"] or "[]")
+        try:
+            parsed = json.loads(raw_evidence)
+        except (TypeError, ValueError):
+            new_evidence = raw_evidence.replace(nickname, label)
+        else:
+            new_evidence = json.dumps(
+                _replace_in_value(parsed, nickname, label), ensure_ascii=False, separators=(",", ":")
+            )
+        conn.execute(
+            "UPDATE game_problem_feedback SET intent = ?, observed = ?, evidence = ? WHERE id = ?",
+            (new_intent, new_observed, new_evidence, int(row["id"])),
+        )
+        changed += 1
+    return changed

@@ -7,10 +7,12 @@
 
 from __future__ import annotations
 
-from typing import List, Optional
+import sqlite3
+from typing import List, Optional, Sequence
 
+from src.modules.storage.migrations._common import table_exists
 from src.modules.storage.models.topics import TimelineSummaryEntry
-from src.modules.storage.repos._base import BaseRepo
+from src.modules.storage.repos._base import BaseRepo, like_contains as _like_contains
 
 
 class TopicRepo(BaseRepo):
@@ -98,6 +100,39 @@ class TopicRepo(BaseRepo):
                 return TimelineSummaryEntry.model_validate(dict(row)) if row is not None else None
 
         return await self._run_in_executor(_exec)
+
+
+# -------------------- 隐私擦除（在调用方事务内执行） --------------------
+
+
+def scrub_replace_nickname_in_topics(
+    conn: sqlite3.Connection, *, nickname: str, label: str, session_ids: Sequence[int]
+) -> int:
+    """指定场次的话题快照标题里出现该昵称的子串换成代称，返回受影响行数。"""
+    if not nickname or not session_ids or not table_exists(conn, "topics"):
+        return 0
+    sid_ph = ",".join("?" for _ in session_ids)
+    cur = conn.execute(
+        f"UPDATE topics SET label = REPLACE(label, ?, ?)"
+        f" WHERE (live_session_id IN ({sid_ph})) AND (label LIKE ? ESCAPE '\\')",  # noqa: S608 占位符由代码生成
+        [nickname, label, *session_ids, _like_contains(nickname)],
+    )
+    return int(cur.rowcount or 0)
+
+
+def scrub_replace_nickname_in_timeline_summary(
+    conn: sqlite3.Connection, *, nickname: str, label: str, session_ids: Sequence[int]
+) -> int:
+    """指定场次的摘要历史文本里出现该昵称的子串换成代称，返回受影响行数。"""
+    if not nickname or not session_ids or not table_exists(conn, "timeline_summary"):
+        return 0
+    sid_ph = ",".join("?" for _ in session_ids)
+    cur = conn.execute(
+        f"UPDATE timeline_summary SET summary = REPLACE(summary, ?, ?)"
+        f" WHERE (live_session_id IN ({sid_ph})) AND (summary LIKE ? ESCAPE '\\')",  # noqa: S608 占位符由代码生成
+        [nickname, label, *session_ids, _like_contains(nickname)],
+    )
+    return int(cur.rowcount or 0)
 
 
 __all__ = ["TopicRepo"]

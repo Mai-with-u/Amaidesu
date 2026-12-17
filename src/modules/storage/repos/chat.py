@@ -12,6 +12,7 @@ RoomMessagePayload → 表的写入入口与常见读路径；表结构权威在
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime, time as dt_time, timedelta
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -1298,6 +1299,97 @@ class ChatRepo(BaseRepo):
                 return [(int(row["live_session_id"]), int(row["last_ms"])) for row in rows]
 
         return await self._run_in_executor(_exec)
+
+
+# -------------------- 隐私擦除（在调用方事务内执行） --------------------
+
+
+def scrub_delete_viewer_chats(conn: sqlite3.Connection, *, viewer_ids: Sequence[int]) -> int:
+    """删除这些观众（本人与模拟回放副本）发出的观众弹幕行，返回删除行数。"""
+    if not viewer_ids:
+        return 0
+    placeholders = ",".join("?" for _ in viewer_ids)
+    cur = conn.execute(
+        f"DELETE FROM live_chat WHERE sender_role = 'viewer' AND viewer_id IN ({placeholders})",  # noqa: S608 占位符由代码生成
+        list(viewer_ids),
+    )
+    return int(cur.rowcount or 0)
+
+
+def scrub_delete_unlinked_real_chats(conn: sqlite3.Connection, *, external_ids: Sequence[str]) -> int:
+    """按外部 ID 兜底删除 viewer_id 为空的真实弹幕行，返回删除行数。
+
+    v18 回填按 (platform, sender_id) 精确匹配，平台不一致的历史行 viewer_id 仍为空；
+    删观众时这些真实弹幕按外部 ID 再删一遍，否则 ta 的弹幕与昵称会留在库里。
+    """
+    if not external_ids:
+        return 0
+    placeholders = ",".join("?" for _ in external_ids)
+    cur = conn.execute(
+        f"DELETE FROM live_chat WHERE sender_role = 'viewer' AND simulated = 0"  # noqa: S608 占位符由代码生成
+        f" AND viewer_id IS NULL AND sender_id IN ({placeholders})",
+        list(external_ids),
+    )
+    return int(cur.rowcount or 0)
+
+
+def scrub_delete_simulated_chats(conn: sqlite3.Connection, *, external_ids: Sequence[str]) -> int:
+    """删除与这些外部 ID 相同的模拟回放弹幕行（模拟观众建档前的回放副本），返回删除行数。"""
+    if not external_ids:
+        return 0
+    placeholders = ",".join("?" for _ in external_ids)
+    cur = conn.execute(
+        f"DELETE FROM live_chat WHERE sender_role = 'viewer' AND simulated = 1 AND sender_id IN ({placeholders})",  # noqa: S608 占位符由代码生成
+        list(external_ids),
+    )
+    return int(cur.rowcount or 0)
+
+
+def scrub_replace_nickname_in_assistant_chats(
+    conn: sqlite3.Connection, *, nickname: str, label: str, session_ids: Sequence[int]
+) -> int:
+    """指定场次里主播台词正文出现该昵称的子串换成代称，返回受影响行数。"""
+    if not nickname or not session_ids:
+        return 0
+    sid_ph = ",".join("?" for _ in session_ids)
+    cur = conn.execute(
+        "UPDATE live_chat SET content = REPLACE(content, ?, ?)"
+        f" WHERE (live_session_id IN ({sid_ph})) AND sender_role = 'assistant'"
+        " AND (content LIKE ? ESCAPE '\\')",
+        [nickname, label, *session_ids, _like_contains(nickname)],
+    )
+    return int(cur.rowcount or 0)
+
+
+def scrub_payment_identity(conn: sqlite3.Connection, *, viewer_ids: Sequence[int], external_ids: Sequence[str]) -> None:
+    """清空付费三表（gifts / super_chats / guards）的身份、昵称、留言与原始消息。
+
+    金额与时刻保留（收入统计仍成立）；命中范围 = 观众 ID 命中或外部 ID 命中。
+    """
+    vid_ph = ",".join("?" for _ in viewer_ids)
+    ext_clause = ""
+    ext_params: List[object] = []
+    if external_ids:
+        ext_ph = ",".join("?" for _ in external_ids)
+        ext_clause = f" OR user_id IN ({ext_ph})"
+        ext_params = list(external_ids)
+
+    params: List[object] = [*viewer_ids, *ext_params]
+    conn.execute(
+        f"UPDATE gifts SET viewer_id = NULL, user_id = '', user_name = '', id_kind = '',"  # noqa: S608
+        f" fans_medal_name = '', raw_data = NULL WHERE viewer_id IN ({vid_ph}){ext_clause}",
+        params,
+    )
+    conn.execute(
+        f"UPDATE super_chats SET viewer_id = NULL, user_id = '', user_name = '', id_kind = '',"  # noqa: S608
+        f" message = '', fans_medal_name = '', raw_data = NULL WHERE viewer_id IN ({vid_ph}){ext_clause}",
+        params,
+    )
+    conn.execute(
+        f"UPDATE guards SET viewer_id = NULL, user_id = '', user_name = '', id_kind = '',"  # noqa: S608
+        f" fans_medal_name = '', raw_data = NULL WHERE viewer_id IN ({vid_ph}){ext_clause}",
+        params,
+    )
 
 
 __all__ = ["ChatRepo"]

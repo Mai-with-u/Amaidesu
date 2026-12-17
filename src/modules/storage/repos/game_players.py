@@ -39,7 +39,8 @@ from src.modules.storage.models.game_players import (
     ViewerPlayerLink,
     normalize_player_aliases,
 )
-from src.modules.storage.repos._base import BaseRepo
+from src.modules.storage.migrations._common import table_exists
+from src.modules.storage.repos._base import BaseRepo, like_contains as _like_contains
 from src.modules.storage.repos.memory_review import MAX_REVIEW_TITLE_CHARS, MemoryReviewError, record_edit
 from src.modules.storage.repos.viewer_candidates import CANDIDATE_EXPIRE_MS
 from src.modules.types.game_save import OnlineMode, online_mode_of
@@ -770,6 +771,95 @@ class GamePlayerRepo(BaseRepo):
                 return [ViewerPlayerLink.model_validate(dict(row)) for row in rows]
 
         return await self._run_in_executor(_exec)
+
+
+# -------------------- 隐私擦除（在调用方事务内执行） --------------------
+
+
+def scrub_mark_player_forget_requested(conn: sqlite3.Connection, *, game: str, uuid: str, at_ms: int) -> int:
+    """玩家发"忘了我"时在他的玩家行记下宽限删除时刻；已有时刻不覆盖，返回受影响行数。"""
+    cur = conn.execute(
+        "UPDATE game_players SET forget_requested_at_ms = COALESCE(forget_requested_at_ms, ?)"
+        " WHERE game = ? AND uuid = ?",
+        (at_ms, game, uuid),
+    )
+    return int(cur.rowcount or 0)
+
+
+def scrub_clear_player_forget_requested(conn: sqlite3.Connection, *, game: str, uuid: str) -> int:
+    """玩家在宽限期内撤回遗忘请求时清掉他的宽限删除时刻，返回受影响行数。"""
+    cur = conn.execute(
+        "UPDATE game_players SET forget_requested_at_ms = NULL"
+        " WHERE game = ? AND uuid = ? AND forget_requested_at_ms IS NOT NULL",
+        (game, uuid),
+    )
+    return int(cur.rowcount or 0)
+
+
+def scrub_delete_player(conn: sqlite3.Connection, *, player_id: int) -> int:
+    """删除玩家行；他的互动、游戏公屏、对他的承诺、待审自述随外键级联删掉。返回删除行数。"""
+    cur = conn.execute("DELETE FROM game_players WHERE id = ?", (player_id,))
+    return int(cur.rowcount or 0)
+
+
+def scrub_replace_nickname_in_player_candidates(
+    conn: sqlite3.Connection, *, nickname: str, label: str, session_ids: Sequence[int]
+) -> int:
+    """待审玩家候选的标题、原话与回应话里出现该昵称的子串换成代称。
+
+    候选挂在别人弹幕上、只是提到这个名字的候选只换名字，候选本身留着。返回受影响行数。
+    """
+    if not nickname or not session_ids or not table_exists(conn, "player_candidates"):
+        return 0
+    sid_ph = ",".join("?" for _ in session_ids)
+    cur = conn.execute(
+        "UPDATE player_candidates SET title = REPLACE(title, ?, ?), player_quote = REPLACE(player_quote, ?, ?),"
+        " reply_quote = REPLACE(reply_quote, ?, ?)"
+        f" WHERE (live_session_id IN ({sid_ph}))"
+        " AND (title LIKE ? ESCAPE '\\' OR player_quote LIKE ? ESCAPE '\\'"
+        "      OR reply_quote LIKE ? ESCAPE '\\')".format(sid_ph=sid_ph),
+        [
+            nickname,
+            label,
+            nickname,
+            label,
+            nickname,
+            label,
+            *session_ids,
+            _like_contains(nickname),
+            _like_contains(nickname),
+            _like_contains(nickname),
+        ],
+    )
+    return int(cur.rowcount or 0)
+
+
+def scrub_replace_nickname_in_streamer_game_chats(
+    conn: sqlite3.Connection, *, nickname: str, label: str, session_ids: Optional[Sequence[int]] = None
+) -> int:
+    """主播在游戏公屏打出的话（direction='streamer'）里出现该昵称的子串换成代称。
+
+    ``session_ids`` 给了按场次限定；给 ``None`` 按全表处理——玩家删除流程用：
+    她可能在他没开口的场次里点他的名。返回受影响行数。
+    """
+    if not nickname or not table_exists(conn, "game_chat"):
+        return 0
+    like_group = "(content LIKE ? ESCAPE '\\')"
+    if session_ids is None:
+        cur = conn.execute(
+            f"UPDATE game_chat SET content = REPLACE(content, ?, ?) WHERE direction = 'streamer' AND {like_group}",  # noqa: S608 占位符由代码生成
+            [nickname, label, _like_contains(nickname)],
+        )
+        return int(cur.rowcount or 0)
+    if not session_ids:
+        return 0
+    sid_ph = ",".join("?" for _ in session_ids)
+    cur = conn.execute(
+        f"UPDATE game_chat SET content = REPLACE(content, ?, ?)"
+        f" WHERE (live_session_id IN ({sid_ph})) AND direction = 'streamer' AND {like_group}",  # noqa: S608 占位符由代码生成
+        [nickname, label, *session_ids, _like_contains(nickname)],
+    )
+    return int(cur.rowcount or 0)
 
 
 __all__ = ["GamePlayerRepo", "replace_session_player_candidates"]

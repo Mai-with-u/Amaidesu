@@ -28,9 +28,10 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence
 
-from src.modules.storage.repos._base import BaseRepo
+from src.modules.storage.migrations._common import table_exists
+from src.modules.storage.repos._base import BaseRepo, like_contains as _like_contains
 from src.modules.storage.repos.archive import newest_snapshot_owner
 from src.modules.types.session_kind import SESSION_KIND_LIVE
 
@@ -490,6 +491,30 @@ class MemoryReviewRepo(BaseRepo):
                 return int(row[0] or 0) if row else 0
 
         return await self._run_in_executor(_exec)
+
+
+# -------------------- 隐私擦除（在调用方事务内执行） --------------------
+
+
+def scrub_clear_edits_containing_nickname(
+    conn: sqlite3.Connection, *, nickname: str, label: str = "", session_ids: Sequence[int] = ()
+) -> int:
+    """改动记录（memory_edits）里改前/改后文本含该昵称的整段清空，返回受影响行数。
+
+    改动记录只用于审计，不做替换；范围 = 这些场次的改动行，或改的是这些场次档案行的记录。
+    ``label`` 收下不用：与其它昵称擦除函数保持同一调用形状（编排步骤统一传参）。
+    """
+    if not nickname or not session_ids or not table_exists(conn, "memory_edits"):
+        return 0
+    sid_ph = ",".join("?" for _ in session_ids)
+    cur = conn.execute(
+        "UPDATE memory_edits SET before_text = '', after_text = ''"
+        " WHERE ((live_session_id IN ({sid_ph})"
+        "         OR archive_line_id IN (SELECT id FROM archive_lines WHERE live_session_id IN ({sid_ph})))"
+        "       AND (before_text LIKE ? ESCAPE '\\' OR after_text LIKE ? ESCAPE '\\'))".format(sid_ph=sid_ph),
+        [*session_ids, *session_ids, _like_contains(nickname), _like_contains(nickname)],
+    )
+    return int(cur.rowcount or 0)
 
 
 __all__ = [

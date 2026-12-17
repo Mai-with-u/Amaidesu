@@ -6,10 +6,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Literal, Mapping, Optional
+import sqlite3
+from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence
 
+from src.modules.storage.migrations._common import table_exists
 from src.modules.storage.models.memory import MemoryCorrection
-from src.modules.storage.repos._base import BaseRepo
+from src.modules.storage.repos._base import BaseRepo, like_contains as _like_contains
 from src.modules.storage.repos.memory_review import record_edit
 from src.modules.utils.time_utils import now_ms
 
@@ -339,3 +341,23 @@ class MemoryCorrectionRepo(BaseRepo):
             return changed
 
         return await self._run_in_executor(_exec)
+
+
+# -------------------- 隐私擦除（在调用方事务内执行） --------------------
+
+
+def scrub_replace_nickname_in_memory_corrections(
+    conn: sqlite3.Connection, *, nickname: str, label: str, session_ids: Sequence[int]
+) -> int:
+    """指定场次的记忆更正记录（summary 与 evidence_quote）里出现该昵称的子串换成代称。"""
+    if not nickname or not session_ids or not table_exists(conn, "memory_corrections"):
+        return 0
+    sid_ph = ",".join("?" for _ in session_ids)
+    cur = conn.execute(
+        "UPDATE memory_corrections SET summary = REPLACE(summary, ?, ?),"
+        " evidence_quote = REPLACE(evidence_quote, ?, ?)"
+        f" WHERE (live_session_id IN ({sid_ph}))"
+        " AND (summary LIKE ? ESCAPE '\\' OR evidence_quote LIKE ? ESCAPE '\\')".format(sid_ph=sid_ph),
+        [nickname, label, nickname, label, *session_ids, _like_contains(nickname), _like_contains(nickname)],
+    )
+    return int(cur.rowcount or 0)

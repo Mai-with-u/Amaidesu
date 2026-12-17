@@ -22,8 +22,9 @@ from __future__ import annotations
 import sqlite3
 from typing import Any, List, Optional, Sequence, Tuple
 
+from src.modules.storage.migrations._common import table_exists
 from src.modules.storage.models.memory import PendingViewerCandidate, ViewerCandidate
-from src.modules.storage.repos._base import BaseRepo
+from src.modules.storage.repos._base import BaseRepo, like_contains as _like_contains
 from src.modules.storage.repos.memory_review import (
     MAX_REVIEW_TITLE_CHARS,
     MemoryReviewError,
@@ -347,6 +348,44 @@ class ViewerCandidateRepo(BaseRepo):
             return int(cur.rowcount or 0)
 
         return await self._run_in_executor(_exec)
+
+
+# -------------------- 隐私擦除（在调用方事务内执行） --------------------
+
+
+def scrub_replace_nickname_in_viewer_candidates(
+    conn: sqlite3.Connection, *, nickname: str, label: str, session_ids: Sequence[int]
+) -> int:
+    """待审观众候选的标题、原话、回应话与提及词里出现该昵称的子串换成代称。
+
+    候选挂在别人弹幕上、只是提到这个名字的候选只换名字，候选本身留着。返回受影响行数。
+    """
+    if not nickname or not session_ids or not table_exists(conn, "viewer_candidates"):
+        return 0
+    sid_ph = ",".join("?" for _ in session_ids)
+    cur = conn.execute(
+        "UPDATE viewer_candidates SET title = REPLACE(title, ?, ?), viewer_quote = REPLACE(viewer_quote, ?, ?),"
+        " reply_quote = REPLACE(reply_quote, ?, ?), word = REPLACE(word, ?, ?)"
+        f" WHERE (live_session_id IN ({sid_ph}))"
+        " AND (title LIKE ? ESCAPE '\\' OR viewer_quote LIKE ? ESCAPE '\\'"
+        "      OR reply_quote LIKE ? ESCAPE '\\' OR word LIKE ? ESCAPE '\\')".format(sid_ph=sid_ph),
+        [
+            nickname,
+            label,
+            nickname,
+            label,
+            nickname,
+            label,
+            nickname,
+            label,
+            *session_ids,
+            _like_contains(nickname),
+            _like_contains(nickname),
+            _like_contains(nickname),
+            _like_contains(nickname),
+        ],
+    )
+    return int(cur.rowcount or 0)
 
 
 __all__ = [
