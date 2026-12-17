@@ -1208,7 +1208,7 @@ onBeforeUnmount(() => {
                       <el-button size="small" text @click="openMatcher(file)">替换</el-button>
                       <el-dropdown
                         trigger="click"
-                        @command="command => onFileMoreCommand(file, command)"
+                        @command="(command: string) => onFileMoreCommand(file, command)"
                       >
                         <el-button size="small" text aria-label="更多操作">⋯</el-button>
                         <template #dropdown>

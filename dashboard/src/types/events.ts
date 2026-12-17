@@ -245,3 +245,55 @@ export function isLiveFamilyEvent(type: WsMessageType): boolean {
 export function isCoreFamilyEvent(type: WsMessageType): boolean {
   return type === EVENT.coreStartup || type === EVENT.coreShutdown || type === EVENT.coreError;
 }
+// WebSocket
+
+/**
+ * WebSocket 消息。
+ *
+ * `type` 字段是 WS 广播类型，词汇与折叠规则见本文件（前端唯一事实源，
+ * 与后端 broadcaster 订阅清单核对）：直通事件的 type = 事件名；room.message.*
+ * 与 room.state.* 折叠为族类型（成员由载荷字段判别）；通配族的 type 为
+ * 具体事件名（如 `tool.result.<name>`）。
+ */
+export interface WebSocketMessage {
+  /** 消息类别："event"=事件广播（缺省，进事件缓冲）；"stream"=观测流；"log"=日志通道；"transport"=握手心跳（后两者不入事件通道） */
+  kind?: WsKind;
+  type: WsMessageType;
+  /** 消息时刻（Unix 毫秒） */
+  timestamp_ms: number;
+  data: Record<string, unknown>;
+  /** 事件唯一 ID（前端幂等去重依据） */
+  id?: string;
+}
+
+/** 思考流单条增量（WS kind="stream" / type="thinking.delta" 的 data.deltas 元素） */
+export interface ThinkingDelta {
+  round_id: string;
+  /** "planner"（主播 ReAct）| "replyer"（表达生成）| "minecraft"（游戏 Agent ReAct） */
+  phase: string;
+  step: number;
+  seq: number;
+  text_delta: string;
+}
+
+/** 思考流结束帧（WS kind="stream" / type="thinking.end" 的 data）：标记一段思考接收结束 */
+export interface ThinkingStreamEnd {
+  round_id: string;
+  phase: string;
+  step: number;
+}
+
+export interface SubscribeRequest {
+  action: 'subscribe' | 'unsubscribe';
+  events: string[];
+}
+
+// 事件历史（GET /events，游标续传 + 落盘扩容）
+
+/** 事件历史查询响应：断线/刷新后补缺口（since_id）与时间窗查询共用 */
+export interface EventListResponse {
+  events: WebSocketMessage[];
+  total: number;
+  has_more: boolean;
+  has_more_newer?: boolean;
+}

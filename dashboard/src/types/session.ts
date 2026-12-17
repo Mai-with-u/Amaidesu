@@ -4,7 +4,8 @@
  * 场次状态由后端单点判定（`GET /live-sessions` 的 `state` 字段），前端只显示、
  * 不推导——前端自己从整理三列推导状态的旧口径已删，避免两处判定漂移。
  */
-import type { LiveSessionItem, SettleReport } from './index';
+import type { LiveSessionItem } from './liveSessions';
+import type { SettleReport } from './memory';
 
 /**
  * 场次状态（后端单点判定）：
