@@ -22,8 +22,9 @@
  * onDeactivated 停止、组件卸载兜底清理；激活时立即拉一次。计数 15s
  * 一轮（直播中计数至多 ~15 秒更新一次），token 汇总维持 30s 一轮。
  */
-import { computed, onActivated, onDeactivated, onScopeDispose, ref, type Ref } from 'vue';
+import { computed, ref, type Ref } from 'vue';
 import { llmApi, liveSessionsApi } from '@/api';
+import { useKeepAlivePolling } from '@/composables/useKeepAlivePolling';
 import { useNowTick } from '@/composables/useNowTick';
 import type { LiveSessionItem } from '@/types';
 
@@ -115,36 +116,16 @@ export function useLiveScoreboard(activeSession: Ref<LiveSessionItem | null>) {
     }
   }
 
-  // 轮询按 keep-alive 激活态启停；激活即拉一次保证切回页面数据新鲜
-  let feedTimer: ReturnType<typeof setInterval> | null = null;
-  let pollTimer: ReturnType<typeof setInterval> | null = null;
-
-  function startPolling(): void {
-    if (!feedTimer) {
-      void refreshCounts();
-      feedTimer = setInterval(() => void refreshCounts(), FEED_POLL_MS);
-    }
-    if (!pollTimer) {
-      void refreshSummary();
-      pollTimer = setInterval(() => void refreshSummary(), SUMMARY_POLL_MS);
-    }
-  }
-
-  function stopPolling(): void {
-    if (feedTimer) {
-      clearInterval(feedTimer);
-      feedTimer = null;
-    }
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
-  }
-
-  onActivated(startPolling);
-  onDeactivated(stopPolling);
-  // 非 keep-alive 消费方（测试/直挂）兜底：作用域销毁即停
-  onScopeDispose(stopPolling);
+  // 轮询按 keep-alive 激活态启停；激活即各拉一次保证切回页面数据新鲜
+  // （fireOnActivate），非 keep-alive 消费方（测试/直挂）由 stopOnDispose 兜底
+  useKeepAlivePolling(() => refreshCounts(), FEED_POLL_MS, {
+    fireOnActivate: true,
+    stopOnDispose: true,
+  });
+  useKeepAlivePolling(() => refreshSummary(), SUMMARY_POLL_MS, {
+    fireOnActivate: true,
+    stopOnDispose: true,
+  });
 
   return { counts, durationMs, llmTotals, refreshCounts, refreshSummary };
 }

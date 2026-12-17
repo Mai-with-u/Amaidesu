@@ -1,13 +1,24 @@
+// @vitest-environment happy-dom
 // useLiveScoreboard.ts 的计数映射与 LLM 汇总派生测试
 //
 // 覆盖：本场累计三计数从场次列表接口回填（无回填字段时归零/置 null）、
-// 拉取失败静默保持上次值、token 汇总与 hit/prompt_tokens 缓存命中率。
+// 拉取失败静默保持上次值、token 汇总与 hit/prompt_tokens 缓存命中率、
+// keep-alive 激活态下的轮询接线（激活即拉一次、周期保鲜、失活停止）。
 // 礼物折算口径（金瓜子 1000=1 元、SC 并入）已收敛到后端 to_cny /
 // cny_total，前端不再折算。
 
 import { ref } from 'vue';
-import { effectScope, type EffectScope } from 'vue';
+import {
+  defineComponent,
+  effectScope,
+  h,
+  KeepAlive,
+  nextTick,
+  type EffectScope,
+  type Ref,
+} from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
+import { mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { llmApi, liveSessionsApi } from '@/api';
@@ -36,6 +47,13 @@ vi.mock('@/api', async importOriginal => ({
 
 const getUsageSummaryMock = vi.mocked(llmApi.getUsageSummary);
 const listSessionsMock = vi.mocked(liveSessionsApi.list);
+
+/** 轮询任务为发后不管的异步函数：把微任务与组件更新排干后再断言 */
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await nextTick();
+}
 
 function sessionItem(partial: Partial<LiveSessionItem> = {}): LiveSessionItem {
   return {
@@ -157,5 +175,89 @@ describe('useLiveScoreboard（接口接线）', () => {
     getUsageSummaryMock.mockRejectedValue(new Error('down'));
     await refreshSummary();
     expect(llmTotals.value).toEqual({ totalTokens: 2000, cacheHitRate: 0.5 });
+  });
+});
+
+describe('useLiveScoreboard（keep-alive 轮询接线）', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    useWebSocketStore();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  /** 消费组件挂在 <KeepAlive> 内，动态显隐触发激活/失活钩子 */
+  function mountInKeepAlive(activeSession: Ref<LiveSessionItem | null>) {
+    let apiRef!: ReturnType<typeof useLiveScoreboard>;
+    const Child = defineComponent({
+      setup() {
+        apiRef = useLiveScoreboard(activeSession);
+        return () => h('div');
+      },
+    });
+    const Host = defineComponent({
+      props: { show: { type: Boolean, default: true } },
+      setup(props) {
+        return () => h(KeepAlive, () => (props.show ? h(Child) : null));
+      },
+    });
+    const wrapper = mount(Host);
+    return {
+      api: apiRef,
+      setActive: async (show: boolean) => {
+        await wrapper.setProps({ show });
+      },
+      unmount: () => wrapper.unmount(),
+    };
+  }
+
+  it('激活即各拉一次计数与汇总，之后按 15s/30s 周期保鲜', async () => {
+    listSessionsMock.mockResolvedValue({
+      data: listResponse([sessionItem({ speech_count: 3, danmaku_count: 9, gift_cny: 12.5 })]),
+    } as never);
+    getUsageSummaryMock.mockResolvedValue({
+      data: { total_tokens: 2000, total_prompt_tokens: 1000, cache_hit_tokens: 500 },
+    } as never);
+
+    const { api, unmount } = mountInKeepAlive(ref(null));
+    // keep-alive 首次挂载即激活：两路立即各拉一次（不依赖定时器推进）
+    await flushMicrotasks();
+    expect(listSessionsMock).toHaveBeenCalledTimes(1);
+    expect(getUsageSummaryMock).toHaveBeenCalledTimes(1);
+    expect(api.counts.value).toEqual({ speechCount: 3, danmakuCount: 9, giftCny: 12.5 });
+    expect(api.llmTotals.value).toEqual({ totalTokens: 2000, cacheHitRate: 0.5 });
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    await flushMicrotasks();
+    expect(listSessionsMock).toHaveBeenCalledTimes(2);
+    expect(getUsageSummaryMock).toHaveBeenCalledTimes(1); // 30s 周期未到
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    await flushMicrotasks();
+    expect(listSessionsMock).toHaveBeenCalledTimes(3);
+    expect(getUsageSummaryMock).toHaveBeenCalledTimes(2);
+
+    unmount();
+  });
+
+  it('失活后两路轮询都停止', async () => {
+    listSessionsMock.mockResolvedValue({ data: listResponse([]) } as never);
+    getUsageSummaryMock.mockResolvedValue({ data: {} } as never);
+
+    const { setActive, unmount } = mountInKeepAlive(ref(null));
+    await flushMicrotasks();
+    await setActive(false);
+    const listCalls = listSessionsMock.mock.calls.length;
+    const summaryCalls = getUsageSummaryMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await flushMicrotasks();
+    expect(listSessionsMock.mock.calls.length).toBe(listCalls);
+    expect(getUsageSummaryMock.mock.calls.length).toBe(summaryCalls);
+
+    unmount();
   });
 });

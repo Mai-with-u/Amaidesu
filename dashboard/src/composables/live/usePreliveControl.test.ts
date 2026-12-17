@@ -232,6 +232,29 @@ describe('usePreliveControl', () => {
     unmount();
   });
 
+  it('激活即拉一次候场状态，之后按 2s 周期；失活后自检轮询不再发出', async () => {
+    preliveMock.mockResolvedValue({ data: basePrelive() } as never);
+
+    const { deactivate, unmount } = mountInKeepAlive();
+    // keep-alive 首次挂载即激活：状态轮询立即执行一次（不依赖定时器推进）
+    await flushMicrotasks();
+    expect(preliveMock).toHaveBeenCalledTimes(1);
+
+    // 一个轮询周期后再拉一次
+    vi.advanceTimersByTime(2_000);
+    await flushMicrotasks();
+    expect(preliveMock).toHaveBeenCalledTimes(2);
+
+    // 失活后状态轮询停止
+    const callsBefore = preliveMock.mock.calls.length;
+    await deactivate();
+    vi.advanceTimersByTime(6_000);
+    await flushMicrotasks();
+    expect(preliveMock.mock.calls.length).toBe(callsBefore);
+
+    unmount();
+  });
+
   it('LiveObserver 候场加时按钮按分钟传参（1 / 3），不按秒误传 60 / 180', () => {
     const here = dirname(fileURLToPath(import.meta.url));
     const vueText = readFileSync(resolve(here, '../../views/LiveObserver.vue'), 'utf-8');

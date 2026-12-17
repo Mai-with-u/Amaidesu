@@ -8,8 +8,10 @@
  * 非激活页面不产生请求。
  */
 
-import { computed, onActivated, onDeactivated, onScopeDispose, ref, watch, type Ref } from 'vue';
+import { computed, onActivated, onDeactivated, ref, watch, type Ref } from 'vue';
 import { storeToRefs } from 'pinia';
+
+import { useKeepAlivePolling } from '@/composables/useKeepAlivePolling';
 
 import { liveSessionsApi, studioApi, systemApi } from '@/api';
 import { maigoSyncApi } from '@/api/maigoSync';
@@ -375,9 +377,8 @@ export function usePreliveControl(): {
     }
   }
 
-  let pollTimer: ReturnType<typeof setInterval> | null = null;
-  let tickTimer: ReturnType<typeof setInterval> | null = null;
-  let checkTimer: ReturnType<typeof setInterval> | null = null;
+  // WebSocket 实时事件驱动的刷新只在激活态生效；激活态标记与三路轮询
+  // （useKeepAlivePolling）各自通过 onActivated/onDeactivated 维护
   let activated = false;
 
   // WebSocket 实时事件驱动：候场状态变更、维护切入/退出或场次开播/下播时立即刷新
@@ -398,38 +399,31 @@ export function usePreliveControl(): {
     }
   });
 
-  function start(): void {
-    activated = true;
-    if (pollTimer) return;
-    void refresh();
-    pollTimer = setInterval(() => void refresh(), POLL_MS);
-    tickTimer = setInterval(() => {
+  // 三路周期任务按 keep-alive 激活态启停，启停时机与迁移前一致：
+  // 状态轮询激活即拉一次（fireOnActivate）；倒计时 tick 与自检轮询只建周期
+  // （自检任务内部按候场激活态自行跳过）
+  useKeepAlivePolling(() => refresh(), POLL_MS, { fireOnActivate: true, stopOnDispose: true });
+  useKeepAlivePolling(
+    () => {
       nowTick.value = Date.now();
-    }, TICK_MS);
-    checkTimer = setInterval(() => {
+    },
+    TICK_MS,
+    { stopOnDispose: true },
+  );
+  useKeepAlivePolling(
+    () => {
       if (active.value) void refreshChecklist();
-    }, CHECKLIST_POLL_MS);
-  }
+    },
+    CHECKLIST_POLL_MS,
+    { stopOnDispose: true },
+  );
 
-  function stop(): void {
+  onActivated(() => {
+    activated = true;
+  });
+  onDeactivated(() => {
     activated = false;
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
-    if (tickTimer) {
-      clearInterval(tickTimer);
-      tickTimer = null;
-    }
-    if (checkTimer) {
-      clearInterval(checkTimer);
-      checkTimer = null;
-    }
-  }
-
-  onActivated(start);
-  onDeactivated(stop);
-  onScopeDispose(stop);
+  });
 
   return {
     state,

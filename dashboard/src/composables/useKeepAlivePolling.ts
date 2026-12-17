@@ -27,6 +27,13 @@ export interface UseKeepAlivePollingOptions {
    * 暂停只在激活态内生效（用于页内页签切换时挂起与本页签无关的轮询）。
    */
   paused?: Ref<boolean>;
+  /**
+   * 每次激活时立即执行一次 task（先于首个周期触发）。供"切回页面即拉一次
+   * 保证数据新鲜"的既有消费形态（候场状态轮询、计分板计数/汇总）；默认
+   * 不执行，与原视图先例一致——首屏数据由 setup/onMounted 的显式拉取负责。
+   * 只挂在 activated 回调上，startOnSetup 不会触发，避免非 keep-alive 场景重复首启。
+   */
+  fireOnActivate?: boolean;
 }
 
 /**
@@ -65,6 +72,9 @@ export function useKeepAlivePolling<F extends (...args: never[]) => unknown>(
   onActivated(() => {
     activated = true;
     applyState();
+    if (options.fireOnActivate) {
+      void task(...((options.args ?? []) as Parameters<F>));
+    }
   });
   onDeactivated(() => {
     activated = false;

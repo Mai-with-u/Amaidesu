@@ -118,6 +118,30 @@ describe('useKeepAlivePolling（KeepAlive 内消费）', () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(task).toHaveBeenCalledTimes(1);
   });
+
+  it('fireOnActivate 每次激活立即执行一次，随后周期照常', async () => {
+    wrapper = mountInKeepAlive(() => task(), 1000, { fireOnActivate: true });
+    // keep-alive 首次挂载即激活：立即执行一次 + 1 秒后周期一次
+    expect(task).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(task).toHaveBeenCalledTimes(2);
+
+    // 失活不触发，再激活又立即执行一次
+    await wrapper.setProps({ show: false });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(task).toHaveBeenCalledTimes(2);
+    await wrapper.setProps({ show: true });
+    expect(task).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(task).toHaveBeenCalledTimes(4);
+  });
+
+  it('未开 fireOnActivate 时激活不立即执行（默认行为不变）', async () => {
+    wrapper = mountInKeepAlive(() => task(), 1000);
+    expect(task).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(task).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('useKeepAlivePolling（KeepAlive 外消费选项）', () => {
@@ -157,5 +181,11 @@ describe('useKeepAlivePolling（KeepAlive 外消费选项）', () => {
     scope.stop();
     await vi.advanceTimersByTimeAsync(5000);
     expect(task).toHaveBeenCalledTimes(1);
+  });
+
+  it('fireOnActivate 只挂 activated 回调：KeepAlive 外 setup 启动不触发立即执行', async () => {
+    const task = run({ startOnSetup: true, fireOnActivate: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(task).toHaveBeenCalledTimes(1); // 仅周期触发，无额外的立即执行
   });
 });

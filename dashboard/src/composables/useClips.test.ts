@@ -2,8 +2,11 @@
  * useClips 组合式测试：经真实 pinia + mock 的 api 驱动，验证加载/写操作/错误路径
  * 的状态流转（对齐 useBackgroundTasks.test.ts 的形态）。
  */
+// @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
+import { defineComponent, h, KeepAlive } from 'vue';
+import { mount } from '@vue/test-utils';
 
 const mocks = vi.hoisted(() => ({
   clipsApi: {
@@ -22,6 +25,8 @@ const mocks = vi.hoisted(() => ({
     detachRecording: vi.fn(),
     restoreRecording: vi.fn(),
     recordingsCatalog: vi.fn(),
+    previewStatus: vi.fn(),
+    preparePreviews: vi.fn(),
   },
   ElMessage: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }));
@@ -44,6 +49,28 @@ vi.mock('@/api/websocket', () => ({
 
 import { useClips } from '@/composables/useClips';
 import { getApiErrorMessage } from '@/utils/apiError';
+
+/**
+ * 在 keep-alive 内挂载消费组件后取组合式实例。就绪轮询按 keep-alive 激活态
+ * 启停（useKeepAlivePolling），脱离组件上下文时激活态恒为假、轮询不启动，
+ * 轮询相关用例必须走此入口。
+ */
+function mountClipsInKeepAlive(): { api: ReturnType<typeof useClips>; unmount: () => void } {
+  let apiRef!: ReturnType<typeof useClips>;
+  const Child = defineComponent({
+    setup() {
+      apiRef = useClips();
+      return () => h('div');
+    },
+  });
+  const Host = defineComponent({
+    setup() {
+      return () => h(KeepAlive, () => h(Child));
+    },
+  });
+  const wrapper = mount(Host);
+  return { api: apiRef, unmount: () => wrapper.unmount() };
+}
 
 function ok<T>(data: T) {
   return Promise.resolve({ data });
@@ -229,5 +256,76 @@ describe('useClips', () => {
     mocks.clipsApi.saveConfig.mockRejectedValue(new Error('写盘失败'));
     expect(await clips.saveConfig(state.config)).toBe(false);
     expect(mocks.ElMessage.error).toHaveBeenCalled();
+  });
+
+  it('整段素材预览未就绪时按 2s 轮询等整场转换，就绪即产出整场预览并自停', async () => {
+    vi.useFakeTimers();
+    try {
+      const { api: clips, unmount } = mountClipsInKeepAlive();
+      // 首次查询（openPreview 入口）未就绪，之后的轮询查询返回就绪
+      mocks.clipsApi.previewStatus
+        .mockReturnValueOnce(ok({ ready: false, progress: 0.4 }))
+        .mockReturnValue(ok({ ready: true, progress: 1 }));
+
+      await clips.openPreview({
+        sourcePath: 'E:/rec/a.mkv',
+        title: '一场',
+        seekWallMs: 5000,
+        durationMs: null,
+        wallStartMs: 1000,
+      });
+      expect(clips.previewConverting.value).toBe(true);
+      expect(clips.preview.value).toBeNull();
+
+      // 首个轮询周期在 2 秒后：查到就绪，产出整场预览并停止转换态
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(clips.previewConverting.value).toBe(false);
+      expect(clips.preview.value).toMatchObject({
+        src: '/api/v1/clips/preview?path=' + encodeURIComponent('E:/rec/a.mkv'),
+        // 未 openSession：找不到场次文件条目，wallStartMs 回退 0、seekS 用墙钟原值
+        seekS: 5,
+        durationS: null,
+        wallStartMs: 0,
+        wholeFile: true,
+      });
+
+      // 就绪自停：再推进多个周期不再发查询
+      const calls = mocks.clipsApi.previewStatus.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(mocks.clipsApi.previewStatus.mock.calls.length).toBe(calls);
+
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closePreview 关闭就绪轮询：转换中关闭后不再发查询', async () => {
+    vi.useFakeTimers();
+    try {
+      const { api: clips, unmount } = mountClipsInKeepAlive();
+      mocks.clipsApi.previewStatus.mockReturnValue(ok({ ready: false, progress: 0.1 }));
+
+      await clips.openPreview({
+        sourcePath: 'E:/rec/b.mkv',
+        title: '一场',
+        seekWallMs: 5000,
+        durationMs: null,
+        wallStartMs: 1000,
+      });
+      expect(clips.previewConverting.value).toBe(true);
+
+      clips.closePreview();
+      expect(clips.previewConverting.value).toBe(false);
+      expect(clips.preview.value).toBeNull();
+
+      const calls = mocks.clipsApi.previewStatus.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(mocks.clipsApi.previewStatus.mock.calls.length).toBe(calls);
+
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

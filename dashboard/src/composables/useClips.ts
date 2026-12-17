@@ -6,13 +6,15 @@
  * 预览整场优先：整场缓存就绪直接播整场（可自由拖动全场）；未就绪走段级端点
  * 秒开起播点附近一段（带前后余量，播放头照常映射回时间轴）。仅"整段素材预览
  * 且源未转换"才有 2 秒间隔的整场就绪轮询。
- * 生命周期语义：页面在 keep-alive 内，订阅与轮询按激活态启停——onActivated
- * 订阅、onDeactivated 退订并停轮询、作用域销毁兜底；切割进行中切页则暂停
- * 回读，回页时段状态以下次进入/手动刷新为准。
+ * 生命周期语义：页面在 keep-alive 内，订阅与整场就绪轮询按激活态启停——
+ * onActivated 订阅、onDeactivated 退订并停轮询（轮询启停由 useKeepAlivePolling
+ * 统一承载）、作用域销毁兜底；切割进行中切页则暂停回读，回页时段状态以
+ * 下次进入/手动刷新为准。
  */
-import { onActivated, onDeactivated, onScopeDispose, ref } from 'vue';
+import { computed, onActivated, onDeactivated, onScopeDispose, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { clipsApi } from '@/api/clips';
+import { useKeepAlivePolling } from '@/composables/useKeepAlivePolling';
 import { useWebSocketStore } from '@/stores';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { EVENT } from '@/types/events';
@@ -249,14 +251,17 @@ export function useClips() {
   // 现转窗口同样带前后余量，播放头经 wallStartMs 映射回场次时间轴。
   const preview = ref<ClipPreviewState | null>(null);
   const previewConverting = ref(false);
-  let previewPollTimer: ReturnType<typeof setInterval> | null = null;
 
-  function stopPreviewPoll(): void {
-    if (previewPollTimer !== null) {
-      clearInterval(previewPollTimer);
-      previewPollTimer = null;
-    }
+  // 整场就绪轮询的自终止状态：非 null 表示有一场在等转换就绪；置 null 即停
+  // （经 paused 开关驱动 useKeepAlivePolling 启停，激活态启停也由它接管）
+  interface PreviewPollParams {
+    sourcePath: string;
+    title: string;
+    wallStartMs: number;
+    seekS: number;
   }
+  const previewPollParams = ref<PreviewPollParams | null>(null);
+  const previewPollPaused = computed(() => previewPollParams.value === null);
 
   function previewFileUrl(sourcePath: string): string {
     return `/api/v1/clips/preview?path=${encodeURIComponent(sourcePath)}`;
@@ -273,7 +278,7 @@ export function useClips() {
     return path.toLowerCase().endsWith('.mp4');
   }
 
-  /** 等整场转换就绪的轮询（仅"整段素材预览且源未转换"时使用） */
+  /** 等整场转换就绪的轮询（仅"整段素材预览且源未转换"时使用）；就绪即自停 */
   function pollUntilReady(params: {
     sourcePath: string;
     title: string;
@@ -282,29 +287,37 @@ export function useClips() {
   }): void {
     preview.value = null;
     previewConverting.value = true;
-    previewPollTimer = setInterval(() => {
-      void (async () => {
-        try {
-          const check = await clipsApi.previewStatus(params.sourcePath);
-          if (check.data.ready) {
-            stopPreviewPoll();
-            previewConverting.value = false;
-            preview.value = {
-              src: previewFileUrl(params.sourcePath),
-              title: params.title,
-              seekS: params.seekS,
-              durationS: null,
-              wallStartMs: params.wallStartMs,
-              sourcePath: params.sourcePath,
-              wholeFile: true,
-            };
-          }
-        } catch {
-          /* 单次轮询失败静默，下个周期再试 */
-        }
-      })();
-    }, 2000);
+    previewPollParams.value = { ...params };
   }
+
+  // 整场就绪轮询：转换中运行（首个周期在 2 秒后，与迁移前一致），查到就绪
+  // 即产出整场预览并自停；失活态与作用域销毁由 useKeepAlivePolling 兜底停止
+  useKeepAlivePolling(
+    async () => {
+      const params = previewPollParams.value;
+      if (params === null) return;
+      try {
+        const check = await clipsApi.previewStatus(params.sourcePath);
+        if (check.data.ready) {
+          previewPollParams.value = null;
+          previewConverting.value = false;
+          preview.value = {
+            src: previewFileUrl(params.sourcePath),
+            title: params.title,
+            seekS: params.seekS,
+            durationS: null,
+            wallStartMs: params.wallStartMs,
+            sourcePath: params.sourcePath,
+            wholeFile: true,
+          };
+        }
+      } catch {
+        /* 单次轮询失败静默，下个周期再试 */
+      }
+    },
+    2000,
+    { paused: previewPollPaused, stopOnDispose: true },
+  );
 
   /**
    * 打开预览。统一入口：整场就绪（或源本就是 mp4）→ 整场直服自由浏览；
@@ -323,7 +336,7 @@ export function useClips() {
     /** 独立文件（如产物）视频 t=0 的墙钟映射；整场与现转由本函数推导 */
     wallStartMs?: number;
   }): Promise<void> {
-    stopPreviewPoll();
+    previewPollParams.value = null; // 打开新预览前停掉上一场的就绪轮询
     const contextMs = params.contextMs ?? 0;
     try {
       const { data } = await clipsApi.previewStatus(params.sourcePath);
@@ -390,7 +403,7 @@ export function useClips() {
   }
 
   function closePreview(): void {
-    stopPreviewPoll();
+    previewPollParams.value = null;
     previewConverting.value = false;
     preview.value = null;
   }
@@ -531,14 +544,8 @@ export function useClips() {
 
   const wsStore = useWebSocketStore();
   onActivated(() => wsStore.subscribe(handleTaskChanged));
-  onDeactivated(() => {
-    wsStore.unsubscribe(handleTaskChanged);
-    stopPreviewPoll();
-  });
-  onScopeDispose(() => {
-    wsStore.unsubscribe(handleTaskChanged);
-    stopPreviewPoll();
-  });
+  onDeactivated(() => wsStore.unsubscribe(handleTaskChanged));
+  onScopeDispose(() => wsStore.unsubscribe(handleTaskChanged));
 
   return {
     sessions,
