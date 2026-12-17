@@ -35,7 +35,9 @@
 - ``("started",)`` 声卡流实际开播（预缓冲攒够或句尾短句开播）
 - ``("status", stats_tuple, buffered_frames)`` 会话状态周期上报（统计快照）
 - ``("played", chunk)`` 刚播出的音频块（主进程分接/口型通路的数据源）
-- ``("finished", stats_tuple, driver_statuses, aborted)`` 会话结算
+- ``("finished", stats_tuple, driver_statuses, aborted, session_token)`` 会话结算
+  （``session_token`` 是主进程打开会话时下发的会话代号，供主进程识别并
+  忽略迟到/已被接管的旧会话结算，防止误清新会话状态）
 """
 
 from __future__ import annotations
@@ -67,11 +69,12 @@ class _CallbackStop(Exception):
 class _ChildSession:
     """子进程侧一次播放会话的运行期状态。"""
 
-    def __init__(self, buffer: PcmStreamBuffer, stream: Any) -> None:
+    def __init__(self, buffer: PcmStreamBuffer, stream: Any, token: int = 0) -> None:
         self.buffer = buffer
         self.stream = stream
         self.started = False
         self.closed = False
+        self.token = token
 
 
 class _NullOutputStream:
@@ -154,6 +157,8 @@ class _ChildContext:
         self.device_name: Optional[str] = None
         self.device_index: Optional[int] = None
         self.backend = "sounddevice"
+        # 当前会话代号：主进程 open 时下发，随 finished 回传供其对账
+        self.session_token = 0
         # 全量播放声卡句柄（sounddevice 的 play/stop 全局态）
         self.playing_req_id: Optional[int] = None
         # 回调已播数据的子进程内部转发队列与泵线程（每会话一套）
@@ -185,14 +190,15 @@ def _make_stream(ctx: _ChildContext, buffer: PcmStreamBuffer) -> Any:
         return _audio_callback
 
     def _on_stream_finished() -> None:
-        # 句尾自然排空（EOS 且非中止）时由回调路径直接结算回传；abort/drain
-        # 路径已结算过的会话经 closed 标记幂等跳过
+        # 只标记"流已停"事件，结算交还给 drain/abort 的消息循环线程做。
+        # 结算里的 stream.stop/close 与泵收尾若在驱动回调线程内嵌套执行，
+        # Windows 驱动会让该嵌套流操作阻塞约 2 秒（真机探针实测），'finished'
+        # 消息随之整体迟到，主进程排空等待的余量被无谓吃掉
         session = ctx.session
-        if session is None or session.closed or session.buffer.is_aborted or not session.buffer.is_eos:
+        if session is not None:
+            session.buffer.mark_stream_finished()
+        else:
             buffer.mark_stream_finished()
-            return
-        session.buffer.mark_stream_finished()
-        _settle(ctx, session, aborted=False)
 
     if ctx.backend == "null":
         return _NullOutputStream(
@@ -289,7 +295,7 @@ def _settle(ctx: _ChildContext, session: _ChildSession, *, aborted: bool) -> Non
         ctx.logger.warning(f"子进程已播回传队列溢出，丢弃 {ctx.played_dropped} 块已播音频")
     ctx.session = None
     ctx.status_stop.set()
-    ctx.send(("finished", _stats_tuple(stats), statuses, aborted))
+    ctx.send(("finished", _stats_tuple(stats), statuses, aborted, session.token))
 
 
 def _maybe_start_stream(ctx: _ChildContext, session: _ChildSession, *, force: bool) -> None:
@@ -337,6 +343,7 @@ def _handle_open(ctx: _ChildContext, req_id: int, cfg: Dict[str, Any]) -> None:
     ctx.prebuffer_seconds = float(cfg.get("prebuffer_seconds", 2.5))
     ctx.backend = str(cfg.get("backend", "sounddevice"))
     ctx.device_index = cfg.get("device_index")
+    ctx.session_token = int(cfg.get("session_token", 0))
 
     played_queue_holder: "queue.Queue[Optional[np.ndarray]]" = queue.Queue(maxsize=_PLAYED_QUEUE_MAXSIZE)
     ctx.played_queue = played_queue_holder
@@ -361,7 +368,7 @@ def _handle_open(ctx: _ChildContext, req_id: int, cfg: Dict[str, Any]) -> None:
         ctx.send(("error", req_id, f"打开声卡输出流失败: {e}"))
         return
 
-    ctx.session = _ChildSession(buffer=buffer, stream=stream)
+    ctx.session = _ChildSession(buffer=buffer, stream=stream, token=ctx.session_token)
     _start_played_pump_from(ctx, played_queue_holder)
     _start_status_loop(ctx)
     ctx.send(("ok", req_id, None))

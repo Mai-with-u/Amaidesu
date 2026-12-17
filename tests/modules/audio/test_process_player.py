@@ -296,3 +296,86 @@ def test_sounddevice_backend_stops_with_library_callback_stop(monkeypatch) -> No
         raised = exc
     assert isinstance(raised, FakeCallbackStop)
     assert not isinstance(raised, pp._CallbackStop)
+
+
+class _RecordingConn:
+    """记录子进程外发消息的管道替身（按发送顺序保存完整元组）。"""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple] = []
+
+    def send(self, msg: tuple) -> None:
+        self.sent.append(msg)
+
+
+def test_stream_finished_callback_only_marks_event_and_defers_settle() -> None:
+    """驱动回调线程只标记"流已停"事件，结算必须交还消息循环线程。
+
+    结算里的 stream.stop/close 与泵收尾若在驱动回调线程内嵌套执行，Windows
+    驱动会让该嵌套流操作阻塞约 2 秒（真机探针实测），'finished' 消息整体
+    迟到，主进程排空等待的余量被无谓吃掉。
+    """
+    from src.modules.audio import player_process as pp
+
+    conn = _RecordingConn()
+    ctx = pp._ChildContext(conn=conn)
+    ctx.backend = "null"
+    buffer = pp.PcmStreamBuffer(sample_rate=SAMPLE_RATE, channels=1, dtype=np.int16)
+    buffer.push(np.zeros((SAMPLE_RATE // 5, 1), dtype=np.int16))
+    stream = pp._make_stream(ctx, buffer)
+    session = pp._ChildSession(buffer=buffer, stream=stream, token=7)
+    ctx.session = session
+
+    stream.finished_callback()
+
+    # 回调只标记事件：会话未结算、无外发消息
+    assert ctx.session is session
+    assert not session.closed
+    assert buffer.wait_finished(timeout=0) is True
+    assert conn.sent == []
+
+    # 排空路径在消息循环线程完成结算并回传，'finished' 带会话代号
+    pp._handle_drain(ctx)
+    assert ctx.session is None
+    finished_msgs = [msg for msg in conn.sent if msg[0] == "finished"]
+    assert finished_msgs, "排空路径应回传 'finished' 结算"
+    assert finished_msgs[-1][4] == 7
+
+
+def test_stale_finished_from_previous_session_is_ignored() -> None:
+    """旧会话的迟到结算不得清当前会话状态或预先置位排空等待事件。
+
+    上一句被中止后其 'finished' 才送达时，若被误认为当前会话的结算，下一句
+    的 stop_stream 排空等待会立即返回、状态被清零，后续写入被丢弃——整句
+    无声。旧结算按会话代号对账忽略。
+    """
+    manager = _make_manager()
+    try:
+        manager._session_token = 2
+        manager._active_handle = object()
+        stats_tuple = (0, 0, 0, SAMPLE_RATE, SAMPLE_RATE)
+
+        manager._on_finished(stats_tuple, [], False, session_token=1)
+        assert not manager._session_finished.is_set()
+        assert manager._active_handle is not None
+
+        manager._on_finished(stats_tuple, [], False, session_token=2)
+        assert manager._session_finished.is_set()
+    finally:
+        manager.close()
+
+
+def test_open_output_stream_issues_increasing_session_token() -> None:
+    """每次打开会话递增会话代号并随 open 下发，供迟到结算对账。"""
+    manager = _make_manager()
+    try:
+        first = manager.open_output_stream()
+        assert first is not None
+        token_after_first = manager._session_token
+        assert token_after_first > 0
+        manager.stop_stream(discard_pending=True)
+        second = manager.open_output_stream()
+        assert second is not None
+        assert manager._session_token == token_after_first + 1
+    finally:
+        manager.close()

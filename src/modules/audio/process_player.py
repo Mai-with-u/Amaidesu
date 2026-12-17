@@ -119,6 +119,8 @@ class ProcessAudioDeviceManager:
         self._cached_buffered_at: float = 0.0
         # 声卡流真正开播时的可选通知（TTS 侧据此记录真实开口延迟；与句尾事件无关）
         self._playback_started_callback: Optional[Callable[[str], None]] = None
+        # 当前会话代号：open 时递增下发给子进程，用于识别旧会话的迟到结算
+        self._session_token = 0
 
         # 分接泵：子进程回传的已播数据 → 注入的 sink（口型等装饰性通路）
         self._sink_queue: Optional["queue.Queue[Optional[np.ndarray]]"] = queue.Queue() if sink is not None else None
@@ -213,7 +215,7 @@ class ProcessAudioDeviceManager:
             elif kind == "played":
                 self._on_played_chunk(msg[1])
             elif kind == "finished":
-                self._on_finished(msg[1], msg[2], msg[3])
+                self._on_finished(msg[1], msg[2], msg[3], msg[4])
             else:
                 self.logger.debug(f"忽略子进程未知消息类型: {kind}")
 
@@ -233,12 +235,17 @@ class ProcessAudioDeviceManager:
         except queue.Full:
             self.logger.warning("分接已播队列已满，丢弃一块已播音频（口型通路降级）")
 
-    def _on_finished(self, stats_tuple: tuple, driver_statuses: List[str], aborted: bool) -> None:
+    def _on_finished(self, stats_tuple: tuple, driver_statuses: List[str], aborted: bool, session_token: int) -> None:
         stats = UnderrunStats(*stats_tuple)
         with self._state_lock:
             self._last_stats = stats
             self._last_driver_statuses = list(driver_statuses)
             has_active_session = self._active_handle is not None
+            # 旧会话的迟到结算（上一句被中止/接管后才送达）不得清当前会话状态，
+            # 否则下一句的排空等待被预先置位、状态被清零，播放链路被误断
+            if has_active_session and session_token != self._session_token:
+                self.logger.debug(f"忽略旧会话的迟到结算（token={session_token}，会话已被接管）")
+                return
             if has_active_session:
                 self._cached_buffered_frames = 0
                 self._stream_started = False
@@ -455,6 +462,9 @@ class ProcessAudioDeviceManager:
         None 会让调用方把整句静音走完并按正常完成记录；上抛后各 TTS 后端按
         既有的语句失败路径记录（tts.utterance.failed）。
         """
+        with self._state_lock:
+            self._session_token += 1
+            session_token = self._session_token
         try:
             self._request(
                 (
@@ -466,6 +476,7 @@ class ProcessAudioDeviceManager:
                         "prebuffer_seconds": self.prebuffer_seconds,
                         "backend": self.backend,
                         "device_index": self.output_device_index,
+                        "session_token": session_token,
                     },
                 )
             )
