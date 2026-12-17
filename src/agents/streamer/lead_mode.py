@@ -82,21 +82,21 @@ class StreamerLeadModeMixin:
         确保交权记忆摘要必定包含最新流程单与记忆摘要，且全路径严守 live_active/lead_mode/override/in_talk/in_closing 门禁。
         """
         del agent_name
-        if not self._running or not self._lead_hooks_bound or self._live_start_in_progress:
+        if not self._running or not self._lead_hooks_bound or self._live_guard.is_live_starting:
             return
         await self._sync_lead_mode(reason=reason)
 
     async def _maybe_periodic_lead_sync(self) -> None:
         """周期巡检健康恢复与状态对齐：检测到应切换时按防抖节奏调用 ``_sync_lead_mode``。"""
         # 未运行、动态主从回调尚未绑定或开播初始化仍在进行中时禁止抢跑交权
-        if not self._running or not self._lead_hooks_bound or self._live_start_in_progress:
+        if not self._running or not self._lead_hooks_bound or self._live_guard.is_live_starting:
             return
         coord = self._lead_coordinator
         if coord is None:
             return
         dynamic_enabled = self.typed_config.lead_mode == "dynamic"
         in_talk = self._rundown_coord.current_segment_mode() == "talk"
-        in_closing = self._closings_in_flight > 0
+        in_closing = self._live_guard.is_closing
         override = coord.override
 
         should_reclaim = (
@@ -155,7 +155,7 @@ class StreamerLeadModeMixin:
             coord.set_enabled(dynamic_enabled)
 
         in_talk = self._rundown_coord.current_segment_mode() == "talk"
-        in_closing = self._closings_in_flight > 0
+        in_closing = self._live_guard.is_closing
         override = coord.override
 
         # 任一前提不满足时收回主播主控（人工锁定具体游戏时允许跨越 talk 环节，但下播/道别/禁用仍必收权）

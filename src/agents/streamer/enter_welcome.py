@@ -328,7 +328,7 @@ class StreamerEnterWelcomeMixin:
             and self._live_active
             and not self._maintenance_active
             and not self._is_prelive_active()
-            and self._closings_in_flight == 0
+            and not self._live_guard.is_closing
             and self._is_game_lead_active()
         )
 

@@ -244,12 +244,12 @@ class StreamerSessionEventsMixin:
         # 防止后续 await 期间 core.startup 到达推进 _startup_ms 把本进程新事件混入上一进程重放窗口
         replay_cutoff_ms = min(self._startup_ms, self._clock())
         # 标记开播初始化进行中：避免并发到达的候选游戏就绪通知抢在流程单恢复与记忆摘要刷新前触发半成品交权
-        self._live_start_in_progress = True
+        self._live_guard.begin_live_start()
         # 新场开播时维护位归零：上一场若停在维护态，新场不从维护态起步
         self._maintenance_active = False
         try:
             # 开播计数先加：上一场的下播回调若还在等道别那一轮，跑完后据此知道已经换场、不再清场
-            self._session_epoch += 1
+            self._live_guard.advance_epoch()
             self._live_active = True
             # 新开场开启【上次收尾】头两窗闸门，放在第一个 await 之前，避免开窗循环抢在初始化前读到旧状态；
             # 断线续播是同一场接回，不作为新开场重复灌上一场收尾
@@ -347,7 +347,7 @@ class StreamerSessionEventsMixin:
                 except Exception as exc:  # noqa: BLE001 - 接回发言失败不挡续播链路
                     self._logger.exception(f"场次 {payload.live_session_id} 的续播接回那一轮出错: {exc}")
         finally:
-            self._live_start_in_progress = False
+            self._live_guard.end_live_start()
         # 开播且流程单与记忆摘要就绪后评估动态主从（如首段即为游玩环节且游戏就绪则自动交权）
         await self._sync_lead_mode(reason="live_started")
 
@@ -853,8 +853,7 @@ class StreamerSessionEventsMixin:
         session_row_gone = payload.empty_discarded or payload.deleted
         # 记下道别前的开播计数，并登记"有一场正在收尾"：道别那一轮要等模型好几秒，期间新开的
         # 场次由它自己的开播回调接管对话与备忘录，道别跑完后据此决定这里还清不清场
-        epoch = self._session_epoch
-        self._closings_in_flight += 1
+        epoch = self._live_guard.enter_close()
         try:
             # 准备下播中结束的场（in_wrapup=True）：她已自行说过收尾的话，不跑道别轮，
             # 清场与收播整理照常；为假（运营手动下播等）时一切照旧
@@ -881,8 +880,8 @@ class StreamerSessionEventsMixin:
                         f"场次 {payload.live_session_id} 的道别那一轮出错，照常清场与收播整理: {exc}"
                     )
         finally:
-            self._closings_in_flight -= 1
-        if self._session_epoch != epoch:
+            self._live_guard.leave_close()
+        if self._live_guard.is_epoch_stale(epoch):
             # 道别那几秒里已开了新场次：新场次的开播回调已清过一次场（对话轮、游戏事件时间线、时间线
             # 归零），也已把这一场的备忘录清掉；此刻内存里的东西都是新场次刚记下的，再清就会
             # 抹掉新场次的开场内容
@@ -961,7 +960,7 @@ class StreamerSessionEventsMixin:
             try:
                 await self._stream_recorder.wait_writes_idle(timeout_ms=_STREAM_END_WRITE_WAIT_MS)
                 # 道别期间已开新场次时不清遮名：新场次刚记下的遮名不能被旧场次的收尾抹掉
-                await self._stream_recorder.finish_stream_end(clear_masks=self._session_epoch == epoch)
+                await self._stream_recorder.finish_stream_end(clear_masks=self._live_guard.is_epoch_current(epoch))
             except Exception as exc:  # noqa: BLE001 - 清理失败记日志，下次启动的清理兜底
                 self._logger.error(
                     f"场次 {live_session_id} 的下播清理失败（下次启动的清理与 24 小时兜底补上）: {exc}",

@@ -108,6 +108,7 @@ from .commentary_gate import CommentaryGate
 from .enter_welcome_coordinator import EnterWelcomeCoordinator
 from .config import StreamerConfig
 from .event_log_reader import EventLogFileReader
+from .live_epoch_guard import LiveEpochGuard
 
 if TYPE_CHECKING:
     from src.modules.subtitle import SubtitleService
@@ -355,8 +356,11 @@ class StreamerAgent(
         self._maigo_lifecycle: Optional[Any] = maigo_lifecycle
         self._maigo_agent_view: Optional[Any] = maigo_agent_view
         self._lead_hooks_bound: bool = False
-        self._live_start_in_progress: bool = False
         self._spoken_echo_registered: bool = False
+        # 场次生命周期守护：开播计数、在途收尾数与开播初始化位全部内聚于属主，
+        # 竞态场景（下播清场 vs 新场开播、收尾期交权、开播初始化抢跑）的判定语义
+        # 见 live_epoch_guard.py
+        self._live_guard = LiveEpochGuard()
         # 实况解说闸门：同轮/短间隔防抖锚点、死亡代际拦截与受理串行锁全部内聚于闸门属主，
         # 判定语义与各闸锚点状态见 commentary_gate.py（避免短时间内两笔解说同时调 Replyer 撞词）
         self._commentary_gate = CommentaryGate(
@@ -812,13 +816,6 @@ class StreamerAgent(
         # 暂停决策与即时反应（观众弹幕仍由落库链路留档，但不进待回复缓冲），
         # 维护结束再触发一轮恢复发言。
         self._maintenance_active: bool = False
-        # 开播计数：每收到一次 live.started 加一。下播回调要等道别那一轮跑完（等模型好几秒）
-        # 才清场，这期间若已开了新场次，新场次的开播回调已经清过一次场、对话与备忘录都归
-        # 新场次了；下播回调比对道别前后的计数，变了就不再清，免得把新场次刚记下的东西抹掉
-        self._session_epoch: int = 0
-        # 正在收尾的下播回调数（进回调加一、道别跑完减一）。开播回调据此判断内存里那份
-        # 备忘录是开播前写下的（带进新场次），还是上一场还没来得及清掉的（不带）
-        self._closings_in_flight: int = 0
         # 一次性主动触发信号（外部点播/流程单环节/游戏待定夺）：状态与
         # 消费纪律一处声明（game/rundown 确认消费、external 读即消费）
         self._proactive_signals = ProactiveSignals()

@@ -127,7 +127,7 @@ class StreamerMessageIntakeMixin:
             return
         # 开播初始化进行中（_on_live_started 正在同步存档与刷新记忆摘要）不得抢跑派发后台切权，
         # 避免将旧“未进存档”记忆摘要提前交权给游戏侧；交权由 _on_live_started 末尾统一执行
-        if self._live_start_in_progress:
+        if self._live_guard.is_live_starting:
             return
         if self._lead_coordinator is not None:
             spawn_background_task(

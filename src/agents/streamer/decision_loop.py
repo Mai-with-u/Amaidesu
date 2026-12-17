@@ -119,7 +119,7 @@ class StreamerDecisionLoopMixin:
 
     def _can_mutate_rundown(self) -> bool:
         """流程单控制工具写操作闸门：仅直播进行中且非收播道别期允许变更流程单。"""
-        return self._live_active and self._closings_in_flight == 0
+        return self._live_active and not self._live_guard.is_closing
 
     def _maybe_publish_game_lead_rundown_nudge(self) -> None:
         """游戏自主主控期流程单超时提醒：仅在后续仍有游戏阶段可切时节流推送给当前主控游戏 Agent。
@@ -128,7 +128,7 @@ class StreamerDecisionLoopMixin:
         不通过超时闹钟催促游戏 Agent 自动推进到收尾段，保持游玩流畅并把收尾切段权留给运营者或下播流程。
         """
         coord = self._lead_coordinator
-        if coord is None or not self._running or not self._live_active or self._closings_in_flight > 0:
+        if coord is None or not self._running or not self._live_active or self._live_guard.is_closing:
             return
         if not self._is_game_lead_active():
             return
@@ -153,7 +153,7 @@ class StreamerDecisionLoopMixin:
     def _maybe_publish_game_lead_silence_nudge(self) -> None:
         """游戏自主主控态静默暖场提醒：全场连续无声满阈值且过冷却时通知前线游戏侧按需解说。"""
         coord = self._lead_coordinator
-        if coord is None or not self._running or not self._live_active or self._closings_in_flight > 0:
+        if coord is None or not self._running or not self._live_active or self._live_guard.is_closing:
             return
         if not self._is_game_lead_active():
             return
@@ -202,7 +202,7 @@ class StreamerDecisionLoopMixin:
         有没有真的执行（调用方据此决定本 tick 还要不要看弹幕批次）。
         """
         # 开播初始化进行中（流程单恢复、存档同步、记忆摘要刷新与首次切权尚未完成）不得抢跑触发主动发言
-        if self._live_start_in_progress:
+        if self._live_guard.is_live_starting:
             return False
         # 临时维护期间保持静默，恢复由维护结束事件单独触发一轮
         if self._maintenance_active:
@@ -267,7 +267,9 @@ class StreamerDecisionLoopMixin:
         # 开窗时在直播的常规轮记下这一场的开播计数，说完出声前再比对一次（见 _ROUND_LIVE_EPOCH）；
         # 道别轮不记：它就是下播后那唯一一句
         is_signoff = trigger_cause.kind is TriggerKind.SIGNOFF
-        live_token = _ROUND_LIVE_EPOCH.set(self._session_epoch if self._live_active and not is_signoff else None)
+        live_token = _ROUND_LIVE_EPOCH.set(
+            self._live_guard.session_epoch if self._live_active and not is_signoff else None
+        )
         cause_token = ROUND_TRIGGER_CAUSE.set(trigger_cause)
         # 结束请求登记位先清零：只有本轮自己的结束工具回调能置位，轮尾也只由本轮消费
         # （见 _ROUND_WRAPUP_END_REQUESTED）；准备下播触发轮的相位（进入/取消）在
@@ -331,7 +333,7 @@ class StreamerDecisionLoopMixin:
         if self._maintenance_active or self._is_prelive_active():
             return False
         epoch = _ROUND_LIVE_EPOCH.get()
-        return epoch is None or (self._live_active and self._session_epoch == epoch)
+        return epoch is None or (self._live_active and self._live_guard.is_epoch_current(epoch))
 
     def _estimate_avg_interval_ms(self) -> Optional[float]:
         """估算缓冲内消息平均间隔（供 idle 补偿公式使用）。"""
