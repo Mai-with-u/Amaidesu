@@ -629,6 +629,25 @@ const previewBgClass = computed(() => {
   --sparkle-4: #ffe57f;
   --sparkle-5: #9a7ef0;
 
+  /* 外观样式层结构变量：共用结构选择器读取这些值，各样式只覆写有差异的项。
+     5 套外观（capsule/console/ticket/cloud/window）各有一张覆写表，
+     新增外观时补一张变量表即可，无需复制结构选择器。 */
+  --shell-rotate: 0deg;
+  --digit-size: 76px;
+  --ribbon-wrap-margin-top: 0px;
+  --ribbon-wrap-margin-right: 0px;
+  --ribbon-wrap-rotate: 0deg;
+  --ribbon-gap: 9px;
+  --ribbon-plate-padding: 6px 20px 7px 20px;
+  --ribbon-plate-radius: 12px;
+  --ribbon-plate-shadow: 4px 5px 0 var(--ink);
+  --ribbon-text-size: 23px;
+  --deco-tr-top: -35px;
+  --deco-tr-right: -20px;
+  --deco-tr-size: 80px;
+  --deco-bl-left: -26px;
+  --deco-bl-bottom: 12px;
+
   box-sizing: border-box;
   width: 100%;
   height: 100vh;
@@ -885,6 +904,74 @@ const previewBgClass = computed(() => {
   --sparkle-5: #b58cff;
 }
 
+/* 各外观样式的结构变量覆写表（window 的铭牌飘带整体隐藏，不需要飘带变量） */
+.pop-countdown-viewport[data-sticker-style='capsule'] {
+  --shell-rotate: -3.2deg;
+  --ribbon-wrap-margin-top: -22px;
+  --ribbon-wrap-rotate: 2.3deg;
+  --ribbon-gap: 10px;
+  --ribbon-plate-padding: 7px 23px 8px 23px;
+  --ribbon-plate-radius: 18px;
+  --ribbon-plate-shadow:
+    inset 0 2.5px 0 rgba(255, 255, 255, 0.2), inset 0 -3px 0 rgba(0, 0, 0, 0.34);
+}
+
+.pop-countdown-viewport[data-sticker-style='console'] {
+  --shell-rotate: -2.2deg;
+  --digit-size: 68px;
+  --ribbon-wrap-margin-top: -16px;
+  --ribbon-wrap-rotate: 1.6deg;
+  --ribbon-gap: 8px;
+  --ribbon-plate-padding: 5px 18px 6px 18px;
+  --ribbon-plate-radius: 999px;
+  --ribbon-plate-shadow: 3px 4px 0 var(--ink);
+  --ribbon-text-size: 19px;
+  --deco-tr-top: -38px;
+  --deco-tr-right: -28px;
+  --deco-bl-left: -30px;
+  --deco-bl-bottom: 24px;
+}
+
+.pop-countdown-viewport[data-sticker-style='ticket'] {
+  --shell-rotate: -2.8deg;
+  --digit-size: 70px;
+  --ribbon-wrap-margin-top: -18px;
+  --ribbon-wrap-margin-right: 42px;
+  --ribbon-wrap-rotate: 1.8deg;
+  --ribbon-plate-padding: 6px 20px 7px 20px;
+  --ribbon-plate-radius: 12px;
+  --ribbon-text-size: 20px;
+  --deco-tr-top: -36px;
+  --deco-tr-right: -18px;
+  --deco-bl-left: -26px;
+  --deco-bl-bottom: -6px;
+}
+
+.pop-countdown-viewport[data-sticker-style='cloud'] {
+  --shell-rotate: -1.8deg;
+  --digit-size: 74px;
+  --ribbon-wrap-margin-top: -12px;
+  --ribbon-wrap-rotate: 2.6deg;
+  --ribbon-plate-padding: 7px 24px 8px 24px;
+  --ribbon-plate-radius: 999px;
+  --ribbon-plate-shadow: 0 5px 0 var(--ink), inset 0 2.5px 0 rgba(255, 255, 255, 0.22);
+  --ribbon-text-size: 21px;
+  --deco-tr-top: -44px;
+  --deco-tr-right: -30px;
+  --deco-bl-left: -40px;
+  --deco-bl-bottom: 4px;
+}
+
+.pop-countdown-viewport[data-sticker-style='window'] {
+  --shell-rotate: -2deg;
+  --digit-size: 74px;
+  --deco-tr-top: -48px;
+  --deco-tr-right: -36px;
+  --deco-tr-size: 70px;
+  --deco-bl-left: -30px;
+  --deco-bl-bottom: -16px;
+}
+
 /* 极简纯字样式 */
 .minimal-stack {
   text-align: center;
@@ -994,10 +1081,11 @@ const previewBgClass = computed(() => {
   display: flex;
 }
 
-/* 公共数字与装饰 */
+/* 公共数字与装饰（结构差异全部经上方外观样式变量表注入） */
 .main-shell {
   position: relative;
   z-index: 5;
+  transform: rotate(var(--shell-rotate));
 }
 
 .time-display {
@@ -1018,7 +1106,7 @@ const previewBgClass = computed(() => {
   justify-content: center;
   width: 0.64em;
   height: 1.06em;
-  font-size: 76px;
+  font-size: var(--digit-size);
   font-weight: 700;
   --tilt: 0deg;
   --dy: 0px;
@@ -1164,10 +1252,10 @@ const previewBgClass = computed(() => {
 
 .deco-tr {
   position: absolute;
-  top: -35px;
-  right: -20px;
-  width: 80px;
-  height: 80px;
+  top: var(--deco-tr-top);
+  right: var(--deco-tr-right);
+  width: var(--deco-tr-size);
+  height: var(--deco-tr-size);
   z-index: 22;
   pointer-events: none;
   transform-origin: 48% 68%;
@@ -1195,8 +1283,8 @@ const previewBgClass = computed(() => {
 
 .deco-bl {
   position: absolute;
-  left: -26px;
-  bottom: 12px;
+  left: var(--deco-bl-left);
+  bottom: var(--deco-bl-bottom);
   width: 52px;
   height: 52px;
   z-index: 22;
@@ -1344,7 +1432,7 @@ const previewBgClass = computed(() => {
   display: inline-flex;
   align-items: baseline;
   gap: 0.28em;
-  font-size: 23px;
+  font-size: var(--ribbon-text-size);
   font-weight: 700;
   letter-spacing: 0.08em;
   line-height: 1.15;
@@ -1403,10 +1491,6 @@ const previewBgClass = computed(() => {
 /* ========================================================
    样式 1：capsule（波普胶囊）
    ======================================================== */
-.pop-countdown-viewport[data-sticker-style='capsule'] .main-shell {
-  transform: rotate(-3.2deg);
-}
-
 .capsule-offset-layer {
   position: absolute;
   inset: 0;
@@ -1459,11 +1543,13 @@ const previewBgClass = computed(() => {
   z-index: 3;
 }
 
-.pop-countdown-viewport[data-sticker-style='capsule'] .ribbon-wrap {
+/* 底部铭牌飘带的共用容器与铭牌：几何差异走外观样式变量；window 样式整体隐藏 */
+.ribbon-wrap {
   position: relative;
   z-index: 18;
-  margin-top: -22px;
-  transform: rotate(2.3deg);
+  margin-top: var(--ribbon-wrap-margin-top);
+  margin-right: var(--ribbon-wrap-margin-right);
+  transform: rotate(var(--ribbon-wrap-rotate));
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1499,20 +1585,22 @@ const previewBgClass = computed(() => {
   pointer-events: none;
 }
 
-.pop-countdown-viewport[data-sticker-style='capsule'] .ribbon-plate {
+.ribbon-plate {
   position: relative;
   z-index: 2;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  padding: 7px 23px 8px 23px;
-  border-radius: 18px;
+  gap: var(--ribbon-gap);
+  padding: var(--ribbon-plate-padding);
+  border-radius: var(--ribbon-plate-radius);
   background: var(--ribbon-bg);
   border: 4.5px solid var(--ink);
-  box-shadow:
-    inset 0 2.5px 0 rgba(255, 255, 255, 0.2),
-    inset 0 -3px 0 rgba(0, 0, 0, 0.34);
+  box-shadow: var(--ribbon-plate-shadow);
+}
+
+/* 归零切换欢庆底色时 capsule 的铭牌颜色做平滑过渡 */
+.pop-countdown-viewport[data-sticker-style='capsule'] .ribbon-plate {
   transition: background 0.35s ease;
 }
 
@@ -1528,10 +1616,6 @@ const previewBgClass = computed(() => {
 /* ========================================================
    样式 2：console（复古小掌机）
    ======================================================== */
-.pop-countdown-viewport[data-sticker-style='console'] .main-shell {
-  transform: rotate(-2.2deg);
-}
-
 .console-antenna {
   position: absolute;
   top: -28px;
@@ -1659,10 +1743,6 @@ const previewBgClass = computed(() => {
   pointer-events: none;
 }
 
-.pop-countdown-viewport[data-sticker-style='console'] .digit-slot {
-  font-size: 68px;
-}
-
 .console-controls {
   align-items: center;
   justify-content: space-between;
@@ -1703,44 +1783,6 @@ const previewBgClass = computed(() => {
   transform: translateY(-5px);
 }
 
-.pop-countdown-viewport[data-sticker-style='console'] .ribbon-wrap {
-  position: relative;
-  z-index: 18;
-  margin-top: -16px;
-  transform: rotate(1.6deg);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.pop-countdown-viewport[data-sticker-style='console'] .ribbon-plate {
-  position: relative;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 5px 18px 6px 18px;
-  border-radius: 999px;
-  background: var(--ribbon-bg);
-  border: 4.5px solid var(--ink);
-  box-shadow: 3px 4px 0 var(--ink);
-}
-
-.pop-countdown-viewport[data-sticker-style='console'] .ribbon-text {
-  font-size: 19px;
-}
-
-.pop-countdown-viewport[data-sticker-style='console'] .deco-tr {
-  top: -38px;
-  right: -28px;
-}
-
-.pop-countdown-viewport[data-sticker-style='console'] .deco-bl {
-  left: -30px;
-  bottom: 24px;
-}
-
 .pop-countdown-viewport[data-sticker-style='console'] .sparkle--1 {
   top: -36px;
   left: -26px;
@@ -1754,10 +1796,6 @@ const previewBgClass = computed(() => {
 /* ========================================================
    样式 3：ticket（演出入场券）
    ======================================================== */
-.pop-countdown-viewport[data-sticker-style='ticket'] .main-shell {
-  transform: rotate(-2.8deg);
-}
-
 .ticket-svg-bg {
   position: absolute;
   inset: -6px;
@@ -1802,10 +1840,6 @@ const previewBgClass = computed(() => {
   paint-order: stroke fill;
 }
 
-.pop-countdown-viewport[data-sticker-style='ticket'] .digit-slot {
-  font-size: 70px;
-}
-
 .ticket-stub {
   flex-direction: column;
   align-items: center;
@@ -1832,45 +1866,6 @@ const previewBgClass = computed(() => {
   height: 54px;
 }
 
-.pop-countdown-viewport[data-sticker-style='ticket'] .ribbon-wrap {
-  position: relative;
-  z-index: 18;
-  margin-top: -18px;
-  margin-right: 42px;
-  transform: rotate(1.8deg);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.pop-countdown-viewport[data-sticker-style='ticket'] .ribbon-plate {
-  position: relative;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 9px;
-  padding: 6px 20px 7px 20px;
-  border-radius: 12px;
-  background: var(--ribbon-bg);
-  border: 4.5px solid var(--ink);
-  box-shadow: 4px 5px 0 var(--ink);
-}
-
-.pop-countdown-viewport[data-sticker-style='ticket'] .ribbon-text {
-  font-size: 20px;
-}
-
-.pop-countdown-viewport[data-sticker-style='ticket'] .deco-tr {
-  top: -36px;
-  right: -18px;
-}
-
-.pop-countdown-viewport[data-sticker-style='ticket'] .deco-bl {
-  left: -26px;
-  bottom: -6px;
-}
-
 .pop-countdown-viewport[data-sticker-style='ticket'] .sparkle--3 {
   left: -32px;
   bottom: -24px;
@@ -1879,10 +1874,6 @@ const previewBgClass = computed(() => {
 /* ========================================================
    样式 4：cloud（蓬松大云朵）
    ======================================================== */
-.pop-countdown-viewport[data-sticker-style='cloud'] .main-shell {
-  transform: rotate(-1.8deg);
-}
-
 .cloud-svg-bg {
   position: absolute;
   inset: -34px -38px -30px -38px;
@@ -1901,50 +1892,6 @@ const previewBgClass = computed(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-}
-
-.pop-countdown-viewport[data-sticker-style='cloud'] .digit-slot {
-  font-size: 74px;
-}
-
-.pop-countdown-viewport[data-sticker-style='cloud'] .ribbon-wrap {
-  position: relative;
-  z-index: 18;
-  margin-top: -12px;
-  transform: rotate(2.6deg);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.pop-countdown-viewport[data-sticker-style='cloud'] .ribbon-plate {
-  position: relative;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 9px;
-  padding: 7px 24px 8px 24px;
-  border-radius: 999px;
-  background: var(--ribbon-bg);
-  border: 4.5px solid var(--ink);
-  box-shadow:
-    0 5px 0 var(--ink),
-    inset 0 2.5px 0 rgba(255, 255, 255, 0.22);
-}
-
-.pop-countdown-viewport[data-sticker-style='cloud'] .ribbon-text {
-  font-size: 21px;
-}
-
-.pop-countdown-viewport[data-sticker-style='cloud'] .deco-tr {
-  top: -44px;
-  right: -30px;
-}
-
-.pop-countdown-viewport[data-sticker-style='cloud'] .deco-bl {
-  left: -40px;
-  bottom: 4px;
 }
 
 .pop-countdown-viewport[data-sticker-style='cloud'] .sparkle--1 {
@@ -1970,10 +1917,6 @@ const previewBgClass = computed(() => {
 /* ========================================================
    样式 5：window（千禧可爱弹窗）
    ======================================================== */
-.pop-countdown-viewport[data-sticker-style='window'] .main-shell {
-  transform: rotate(-2deg);
-}
-
 .pop-countdown-viewport[data-sticker-style='window'] .sticker-diecut {
   align-items: stretch;
 }
@@ -2077,10 +2020,6 @@ const previewBgClass = computed(() => {
   justify-content: center;
 }
 
-.pop-countdown-viewport[data-sticker-style='window'] .digit-slot {
-  font-size: 74px;
-}
-
 .window-progress-row {
   align-items: center;
   gap: 10px;
@@ -2114,20 +2053,9 @@ const previewBgClass = computed(() => {
   text-align: right;
 }
 
+/* window 样式把文案置顶到标题栏，底部铭牌飘带整体隐藏 */
 .pop-countdown-viewport[data-sticker-style='window'] .ribbon-wrap {
   display: none;
-}
-
-.pop-countdown-viewport[data-sticker-style='window'] .deco-tr {
-  top: -48px;
-  right: -36px;
-  width: 70px;
-  height: 70px;
-}
-
-.pop-countdown-viewport[data-sticker-style='window'] .deco-bl {
-  left: -30px;
-  bottom: -16px;
 }
 
 /* 归零欢庆态 */
