@@ -201,7 +201,7 @@ CYCLE_RESET_ROWS: Tuple[ResetRow, ...] = (
     ResetRow(
         "静默提醒解说豁免标记",
         lambda host: setattr(host, "_pending_silence_nudge_commentary", False),
-        frozenset({RESET_SCOPE_LEAD_TAKE, RESET_SCOPE_LEAD_GIVE}),
+        frozenset({RESET_SCOPE_LEAD_TAKE, RESET_SCOPE_LEAD_GIVE, RESET_SCOPE_RELEASE}),
     ),
     ResetRow(
         "连续静默提醒计数",
