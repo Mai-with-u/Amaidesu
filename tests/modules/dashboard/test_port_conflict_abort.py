@@ -444,9 +444,14 @@ async def test_create_app_components_consumes_restart_handoff_env_and_wires_lock
             # 与真实 DashboardServer 的约定一致：组合根交进来的日志流由服务在 stop 时停掉。
             # 替身不接管的话，组装函数启动的真日志流会一直留在测试进程里，干扰同进程后面的测试
             self.log_streamer = kwargs.get("log_streamer")
+            self.shutdown_callbacks: List[Any] = []
 
         async def start(self) -> None:
             return None
+
+        def set_shutdown_callback(self, callback: Any) -> None:
+            # 组合根热重启会把完整停机回调挂到服务器上；替身只记录不执行
+            self.shutdown_callbacks.append(callback)
 
         async def stop(self) -> None:
             if self.log_streamer is not None:

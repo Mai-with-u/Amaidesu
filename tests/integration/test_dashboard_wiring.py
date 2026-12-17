@@ -26,9 +26,17 @@ class _FakeDashboardServer:
         self.kwargs = kwargs
         self.widget_service = None
         self.ws_handler = None
+        self.shutdown_callbacks: List[Any] = []
         _FakeDashboardServer.instances.append(self)
 
     async def start(self) -> None:
+        return None
+
+    def set_shutdown_callback(self, callback: Any) -> None:
+        """组合根热重启会把完整停机回调挂到服务器上，这里记录供断言。"""
+        self.shutdown_callbacks.append(callback)
+
+    async def stop(self) -> None:
         return None
 
     def get_url(self) -> str:
