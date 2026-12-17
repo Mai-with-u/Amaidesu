@@ -1,11 +1,7 @@
 /** 配置 API 客户端：合并视图读取、重启/关停触发、批量原子写回。 */
 
 import api from './client';
-import type {
-  ConfigBatchSaveResponse,
-  ConfigGetResponse,
-  ConfigUpdateResponse,
-} from '@/types';
+import type { ConfigBatchSaveResponse, ConfigGetResponse, ConfigUpdateResponse } from '@/types';
 
 // 配置
 //

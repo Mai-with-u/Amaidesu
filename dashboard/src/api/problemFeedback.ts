@@ -58,7 +58,10 @@ export const problemFeedbackApi = {
     ),
 
   /** 手动重发开发群（目前只有这一渠道提供重发）；返回这次推送的结果行 */
-  redeliver: (feedbackId: number, channel: Extract<ProblemFeedbackDeliveryChannel, 'maigo_group'>) =>
+  redeliver: (
+    feedbackId: number,
+    channel: Extract<ProblemFeedbackDeliveryChannel, 'maigo_group'>,
+  ) =>
     api.post<ProblemFeedbackDelivery>(
       `/problem-feedback/${encodeURIComponent(feedbackId)}/deliveries`,
       { channel },

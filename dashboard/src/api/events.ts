@@ -1,9 +1,7 @@
 /** 事件历史 API 客户端（游标续传；断线补缺口与时间窗查询共用）。 */
 
 import api from './client';
-import type {
-  EventListResponse,
-} from '@/types';
+import type { EventListResponse } from '@/types';
 
 // 事件历史（游标续传；历史范围由内存缓冲扩展到落盘文件）
 //

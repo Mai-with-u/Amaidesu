@@ -267,7 +267,11 @@ async function editTitle(line: ArchiveLineItem): Promise<void> {
 }
 
 async function toggleLasting(line: ArchiveLineItem): Promise<void> {
-  await mutateLine(line, () => commitmentsApi.setArchiveLasting(line.id, !line.lasting), '标稳定失败');
+  await mutateLine(
+    line,
+    () => commitmentsApi.setArchiveLasting(line.id, !line.lasting),
+    '标稳定失败',
+  );
 }
 
 async function pinLine(line: ArchiveLineItem): Promise<void> {

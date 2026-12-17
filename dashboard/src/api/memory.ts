@@ -41,7 +41,8 @@ export const commitmentsApi = {
   // 判误记：留一行误记标记行，之后整理再遇到同一件事不会重新登记
   voidCommitment: (id: number) =>
     api.post<CommitmentMutationResponse>(`/memory/commitments/${id}/void`),
-  deleteCommitment: (id: number) => api.delete<CommitmentMutationResponse>(`/memory/commitments/${id}`),
+  deleteCommitment: (id: number) =>
+    api.delete<CommitmentMutationResponse>(`/memory/commitments/${id}`),
   listArchive: (liveSessionId: number) =>
     api.get<ArchiveListResponse>(`/memory/archive/${liveSessionId}`),
   deleteArchiveLine: (lineId: number) =>

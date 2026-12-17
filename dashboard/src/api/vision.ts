@@ -1,10 +1,7 @@
 /** 视觉捕获 API 客户端（显示器枚举 + 预览叠框）。 */
 
 import api from './client';
-import type {
-  VisionMonitorsResponse,
-  VisionPreviewResponse,
-} from '@/types';
+import type { VisionMonitorsResponse, VisionPreviewResponse } from '@/types';
 
 // Vision（视觉捕获：显示器枚举 + 预览叠框）
 //

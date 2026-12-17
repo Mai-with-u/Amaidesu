@@ -1,9 +1,7 @@
 /** 日志落盘历史 API 客户端（日志查看器"加载更早 / 时间跳转 / 服务端搜索"数据源）。 */
 
 import api from './client';
-import type {
-  LogsQueryResponse,
-} from '@/types';
+import type { LogsQueryResponse } from '@/types';
 
 // 日志落盘历史（日志查看器"加载更早/时间跳转/服务端搜索"数据源）
 //

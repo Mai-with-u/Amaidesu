@@ -1,10 +1,7 @@
 /** 技能检视 API 客户端（纯只读：目录 + 远端登记状态）。 */
 
 import api from './client';
-import type {
-  SkillBodyResponse,
-  SkillsSnapshotResponse,
-} from '@/types';
+import type { SkillBodyResponse, SkillsSnapshotResponse } from '@/types';
 
 // 技能检视（纯只读：目录 + 远端登记状态）
 //
