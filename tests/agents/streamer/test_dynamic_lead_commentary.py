@@ -2435,23 +2435,23 @@ async def test_game_commentary_infers_player_aliases_and_guards_misattribution(p
                 ),
             ]
 
-    replyer_calls: List[Dict[str, Any]] = []
+    llm_calls: List[Dict[str, Any]] = []
     canned = iter(
         [
             # 1) 场景 A：about_player=""，summary 提到 PlayerAlpha -> 自动推断并接受别称「阿法」
-            {"speech": "刚看到阿法把铁砧搬进工坊啦", "llm_request_id": "req_infer_ok"},
-            # 2) 场景 B：summary 提到 PlayerAlpha，首稿错说成无关玩家乙宝，重调清空 recent_speeches 后改回阿法
-            {"speech": "刚才乙宝帮忙送来了好多原木", "llm_request_id": "req_misattr_1"},
-            {"speech": "刚才阿法帮忙送来了好多原木", "llm_request_id": "req_misattr_retry_ok"},
-            # 3) 场景 C：首稿与重试稿都错说成 PlayerBeta，安全丢弃不进 TTS
-            {"speech": "谢谢PlayerBeta今天帮着看家", "llm_request_id": "req_still_wrong_1"},
-            {"speech": "谢谢乙宝今天帮着看家", "llm_request_id": "req_still_wrong_2"},
+            Response(success=True, content="刚看到阿法把铁砧搬进工坊啦", request_id="req_infer_ok"),
+            # 2) 场景 B：summary 提到 PlayerAlpha，首稿错说成无关玩家乙宝，解说通路内部纠偏重调后改回阿法
+            Response(success=True, content="刚才乙宝帮忙送来了好多原木", request_id="req_misattr_1"),
+            Response(success=True, content="刚才阿法帮忙送来了好多原木", request_id="req_misattr_retry_ok"),
+            # 3) 场景 C：首稿与重试稿都错说成 PlayerBeta，重试仍错则安全丢弃不进 TTS
+            Response(success=True, content="谢谢PlayerBeta今天帮着看家", request_id="req_still_wrong_1"),
+            Response(success=True, content="谢谢乙宝今天帮着看家", request_id="req_still_wrong_2"),
         ]
     )
 
-    class _CapturingReplyer:
-        async def generate(self, **kwargs: Any) -> Dict[str, Any]:
-            replyer_calls.append(dict(kwargs))
+    class _ScriptedLLM:
+        async def generate(self, messages: List[Dict[str, Any]], **kwargs: Any) -> Response:
+            llm_calls.append({"user": messages[-1]["content"], **kwargs})
             return next(canned)
 
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
@@ -2461,7 +2461,7 @@ async def test_game_commentary_infers_player_aliases_and_guards_misattribution(p
             "game_lead_commentary_min_interval_ms": 0,
         },
         prompt=prompts,
-        replyer=_CapturingReplyer(),
+        replyer=Replyer(config={}, llm_service=_ScriptedLLM(), prompt_service=prompts),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         lead_coordinator=lead_coord,
@@ -2489,20 +2489,21 @@ async def test_game_commentary_infers_player_aliases_and_guards_misattribution(p
         )
         await bus.wait_until_drained()
         assert ack1.accepted is True and ack1.spoken is True
-        assert replyer_calls[0]["reply_to"] == "PlayerAlpha"
-        assert replyer_calls[0]["name_aliases"] == {"PlayerAlpha": ["阿法"]}
+        assert len(llm_calls) == 1
+        assert "PlayerAlpha" in llm_calls[0]["user"]
 
-        # 场景 B：首稿误喊成乙宝 -> 重调清空 recent_speeches 后纠正并播出
+        # 场景 B：首稿误喊成乙宝 -> 解说通路内部隔绝近期口播重调纠偏后播出
         ack2 = await lead_coord.submit_commentary(
             game.name,
             CommentaryRequest(game=game.name, summary="PlayerAlpha 往仓库送来几组原木", mood="happy"),
         )
         await bus.wait_until_drained()
         assert ack2.accepted is True and ack2.spoken is True
-        assert len(replyer_calls) == 3
-        assert len(replyer_calls[1]["recent_speeches"]) >= 1
-        assert replyer_calls[2]["recent_speeches"] == ()
-        assert "不要套用近期别的同伴名称" in replyer_calls[2]["plan"].reply_guidance
+        assert len(llm_calls) == 3
+        # 首调带最近口播防复读上下文；纠偏重调隔绝近期口播并强调准确称呼
+        assert "刚看到阿法把铁砧搬进工坊啦" in llm_calls[1]["user"]
+        assert "刚看到阿法把铁砧搬进工坊啦" not in llm_calls[2]["user"]
+        assert "不要套用近期别的同伴名称" in llm_calls[2]["user"]
         assert [e.text for e in speech_events] == [
             "刚看到阿法把铁砧搬进工坊啦",
             "刚才阿法帮忙送来了好多原木",
@@ -2521,7 +2522,7 @@ async def test_game_commentary_infers_player_aliases_and_guards_misattribution(p
         await bus.wait_until_drained()
         assert ack3.accepted is True and ack3.spoken is False
         assert ack3.reason == "player_name_mismatch"
-        assert len(replyer_calls) == 5
+        assert len(llm_calls) == 5
         assert len(speech_events) == 2
     finally:
         await agent.stop()

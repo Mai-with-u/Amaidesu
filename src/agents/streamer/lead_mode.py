@@ -23,9 +23,10 @@ from src.modules.utils.task_utils import spawn_background_task
 from src.modules.storage.models.social_facts import is_social_fact_resident
 from src.modules.types.game_save import GameSave
 
-from .enter_welcome import _extract_commentary_players, _find_misattributed_players
+from .enter_welcome import _extract_commentary_players
 from .plan import DecisionPlan
 from .planner_context import age_text
+from .replyer import CommentaryNameGuard
 from .speech_dispatcher import SPEECH_PRIORITY_HIGHLIGHT, SPEECH_PRIORITY_NORMAL
 from .planner_render import render_social_facts
 from .tools.reply_tool import coerce_emotion
@@ -587,9 +588,21 @@ class StreamerLeadModeMixin:
             reply_to, mentioned_names, name_aliases = _extract_commentary_players(summary, raw_reply_to, players_by_key)
             recent_speeches = self._spoken_log.recent_texts(limit=8)
 
+            # 同伴称呼保护名单：要点涉及的同伴、已登记别名与活跃同伴表交给 Replyer 解说通路，
+            # 张冠李戴检测与重试决策在 Replyer 内统一执行，本层不再自带重试循环
+            name_guard = (
+                CommentaryNameGuard(
+                    summary=summary,
+                    mentioned_names=tuple(mentioned_names),
+                    name_aliases=name_aliases,
+                    players_by_key=players_by_key,
+                )
+                if mentioned_names
+                else None
+            )
+
             # 净化盲人回复器输入面：只给本轮这一条干净解说要点 + 防复读最近口播（及必要的 reply_to），
             # 剥离过时流程单文本与陈旧节流堆积，避免盲人回复器被陈旧上下文带偏
-            extra_generate_kwargs: Dict[str, Any] = {"name_aliases": name_aliases} if name_aliases else {}
             try:
                 generated = await self._replyer.generate(
                     plan=plan,
@@ -601,7 +614,7 @@ class StreamerLeadModeMixin:
                     reply_to=reply_to,
                     speech_mode="play",
                     commentary=True,
-                    **extra_generate_kwargs,
+                    name_guard=name_guard,
                 )
             except Exception as exc:  # noqa: BLE001 - 解说润色异常隔离，不反噬主控游戏循环
                 self._logger.exception(f"实况解说调用 Replyer 异常: {exc}")
@@ -615,61 +628,13 @@ class StreamerLeadModeMixin:
             if not generated or not isinstance(generated, dict):
                 return CommentaryAck(accepted=True, spoken=False, reason="replyer_empty_or_filtered")
 
+            # 张冠李戴重试后仍错：Replyer 已在解说通路内重调一次并安全丢弃，本层只翻译丢弃回执原因
+            if generated.get("name_guard_dropped"):
+                return CommentaryAck(accepted=True, spoken=False, reason="player_name_mismatch")
+
             raw_speech = str(generated.get("speech") or "").strip()
             if not raw_speech:
                 return CommentaryAck(accepted=True, spoken=False, reason="empty_speech")
-
-            misattributed = _find_misattributed_players(
-                raw_speech, summary, mentioned_names, name_aliases, players_by_key
-            )
-            if misattributed:
-                self._logger.warning(
-                    f"实况解说台词疑发生人名张冠李戴（要点涉及 {mentioned_names}，台词误提 {misattributed}），"
-                    "隔绝近期口播上下文重调 Replyer 纠偏"
-                )
-                retry_plan = plan.model_copy(
-                    update={
-                        "reply_guidance": (
-                            f"{plan.reply_guidance}；注意准确叫出要点涉及的游戏同伴（{'、'.join(mentioned_names)}），"
-                            "不要套用近期别的同伴名称"
-                        )
-                    }
-                )
-                try:
-                    retry_generated = await self._replyer.generate(
-                        plan=retry_plan,
-                        batch=[],
-                        history=[],
-                        rundown=None,
-                        state_facts="",
-                        recent_speeches=(),
-                        reply_to=reply_to,
-                        speech_mode="play",
-                        commentary=True,
-                        **extra_generate_kwargs,
-                    )
-                except Exception as exc:  # noqa: BLE001 - 重试润色异常隔离，不反噬主控游戏循环
-                    self._logger.exception(f"实况解说张冠李戴重试调用 Replyer 异常: {exc}")
-                    return CommentaryAck(accepted=True, spoken=False, reason=f"replyer_error: {type(exc).__name__}")
-
-                if not bypass_debounce and admission.died_since_entry():
-                    self._logger.info(f"实况解说重试润色期间角色已死亡，拦截死前过时台词不出口: {summary[:40]!r}")
-                    return CommentaryAck(accepted=True, spoken=False, reason="stale_before_death")
-
-                if not retry_generated or not isinstance(retry_generated, dict):
-                    return CommentaryAck(accepted=True, spoken=False, reason="replyer_empty_or_filtered")
-                generated = retry_generated
-                raw_speech = str(generated.get("speech") or "").strip()
-                if not raw_speech:
-                    return CommentaryAck(accepted=True, spoken=False, reason="empty_speech")
-                retry_misattributed = _find_misattributed_players(
-                    raw_speech, summary, mentioned_names, name_aliases, players_by_key
-                )
-                if retry_misattributed:
-                    self._logger.warning(
-                        f"实况解说重试后仍将同伴称呼张冠李戴（期望 {mentioned_names}，误提 {retry_misattributed}），安全丢弃"
-                    )
-                    return CommentaryAck(accepted=True, spoken=False, reason="player_name_mismatch")
 
             if self._maintenance_active or self._is_prelive_active():
                 self._logger.info(f"实况解说润色期间进入候场/维护，拦截出口: {summary[:40]!r}")

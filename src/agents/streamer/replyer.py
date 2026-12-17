@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from src.modules.logging import get_logger
 
 from . import canonical
 from .canonical import strip_assistant_channel_prefix
+from .name_mentions import find_name_pos, mentions_name
 from .persona_rules import boundaries_line
 from .plan import DecisionPlan, assistant_speech_lines
 from .speech_guard import (
@@ -197,6 +198,23 @@ class _SeenMessages:
             self._ids.add(entry.message_id)
 
 
+@dataclass(frozen=True)
+class CommentaryNameGuard:
+    """解说通路的同伴称呼保护参数：上层（实况解说调用方）只提供名单与活跃同伴事实，
+    张冠李戴检测与重试决策由 Replyer 的解说通路统一执行。
+
+    ``summary`` 是本轮实况解说要点原文（判定"谁在要点里"用）；
+    ``mentioned_names`` 是要点涉及的同伴称呼名单（名字来源由调用方解析好）；
+    ``name_aliases`` 是各同伴已登记熟人别名表（原账号名 → 别名列表）；
+    ``players_by_key`` 是当前活跃游戏同伴的按键分组名单（识别"错叫成另一位同伴"需要全名单）。
+    """
+
+    summary: str = ""
+    mentioned_names: Tuple[str, ...] = ()
+    name_aliases: Mapping[str, Sequence[str]] = field(default_factory=dict)
+    players_by_key: Mapping[str, Sequence[Any]] = field(default_factory=dict)
+
+
 class Replyer:
     """消费决策与对话上下文，只生成台词，不决定情绪或调用工具。"""
 
@@ -268,6 +286,7 @@ class Replyer:
         keep_names: Sequence[str] = (),
         name_aliases: Optional[Mapping[str, Sequence[str]]] = None,
         commentary: bool = False,
+        name_guard: Optional[CommentaryNameGuard] = None,
     ) -> Optional[Dict[str, Any]]:
         """按一条 system 与一条 user 的复古布局请求纯文本台词。
 
@@ -284,6 +303,9 @@ class Replyer:
         以"当前状态（客观事实）"分节进 user；空串时占位为"（无）"。
         ``game_people`` 是最近几分钟游戏里玩家找她的条目，``reply_to`` 是这一句回应的玩家名
         （没有特定玩家时为空），台词据此把话和举动归到对的人头上。
+        ``name_guard`` 是解说通路的同伴称呼保护参数（见 :class:`CommentaryNameGuard`）：
+        传入时台词出口前做张冠李戴检测，误叫成另一位活跃同伴时隔绝近期口播重调一次纠偏，
+        重试仍错则返回带 ``name_guard_dropped`` 标记的空台词结果，由上层翻译成丢弃回执。
         返回台词与请求历史指针，供上层组装发声数据；失败或空台词返回 None。
         """
         # 防御：Planner 已裁决 should_reply=True 才会进入此处；False 直接放弃。
@@ -298,8 +320,11 @@ class Replyer:
         explicit_keep_names = _collect_keep_names("", [*keep_names, *paid_names])
         # 汇总本轮必须硬保的观众/玩家称呼（支持多位进房观众合并称呼如 "A、B" 与显式 keep_names）
         required_names = _collect_keep_names(reply_to, explicit_keep_names)
-        # 归一化目标用户已登记别名表：初稿或截断后若已用任一别名点名，不再句首机械补拼原账号名
-        normalized_aliases = _normalize_name_aliases(name_aliases)
+        # 归一化目标用户已登记别名表：初稿或截断后若已用任一别名点名，不再句首机械补拼原账号名；
+        # 解说通路传入 name_guard 时别名表以保护参数携带的为准（调用方不再单独传 name_aliases）
+        normalized_aliases = _normalize_name_aliases(
+            name_guard.name_aliases if name_guard is not None else name_aliases
+        )
         has_target = bool(plan.target or reply_to or required_names)
         budget = self._budget_for(mode, has_target=has_target)
         system_prompt = self._render_system_prompt(mode)
@@ -320,10 +345,127 @@ class Replyer:
             keep_names=explicit_keep_names,
             commentary=commentary,
         )
+
+        draft = await self._generate_and_guard_draft(
+            system_prompt=system_prompt,
+            turn_input=turn_input,
+            budget=budget,
+            required_names=required_names,
+            explicit_keep_names=explicit_keep_names,
+            normalized_aliases=normalized_aliases,
+            recent_speeches=recent_speeches,
+            history=history,
+            on_delta=on_delta,
+        )
+        if draft is None:
+            return None
+        speech, request_id = draft
+
+        # 解说通路同伴称呼保护：初稿若漏叫要点涉及的同伴、反而错叫成另一位活跃同伴，
+        # 隔绝近期口播上下文并强调准确称呼后重调一次纠偏；重试仍错则整句安全丢弃
+        # （name_guard_dropped 标记由上层翻译成具体丢弃回执原因）
+        if name_guard is not None:
+            misattributed = _find_misattributed_players(
+                speech,
+                name_guard.summary,
+                name_guard.mentioned_names,
+                name_guard.name_aliases,
+                name_guard.players_by_key,
+            )
+            if misattributed:
+                self.logger.warning(
+                    f"解说台词疑将同伴称呼张冠李戴（要点涉及 {list(name_guard.mentioned_names)}，"
+                    f"台词误提 {misattributed}），隔绝近期口播上下文重调纠偏"
+                )
+                retry_plan = plan.model_copy(
+                    update={
+                        "reply_guidance": (
+                            f"{plan.reply_guidance}；注意准确叫出要点涉及的游戏同伴"
+                            f"（{'、'.join(name_guard.mentioned_names)}），不要套用近期别的同伴名称"
+                        )
+                    }
+                )
+                retry_turn_input = self._render_turn_input(
+                    retry_plan,
+                    batch,
+                    rundown,
+                    history=[],
+                    game_chat=game_chat,
+                    state_facts=state_facts,
+                    recent_speeches=(),
+                    remembered=remembered,
+                    game_people=game_people,
+                    reply_to=reply_to,
+                    mode=mode,
+                    budget=budget,
+                    target_familiarity=target_familiarity,
+                    keep_names=explicit_keep_names,
+                    commentary=commentary,
+                )
+                retry_draft = await self._generate_and_guard_draft(
+                    system_prompt=system_prompt,
+                    turn_input=retry_turn_input,
+                    budget=budget,
+                    required_names=required_names,
+                    explicit_keep_names=explicit_keep_names,
+                    normalized_aliases=normalized_aliases,
+                    recent_speeches=(),
+                    history=[],
+                    on_delta=None,
+                )
+                if retry_draft is None:
+                    return None
+                speech, request_id = retry_draft
+                retry_misattributed = _find_misattributed_players(
+                    speech,
+                    name_guard.summary,
+                    name_guard.mentioned_names,
+                    name_guard.name_aliases,
+                    name_guard.players_by_key,
+                )
+                if retry_misattributed:
+                    self.logger.warning(
+                        f"解说重试后仍将同伴称呼张冠李戴（期望 {list(name_guard.mentioned_names)}，"
+                        f"误提 {retry_misattributed}），安全丢弃"
+                    )
+                    return {"speech": "", "llm_request_id": request_id, "name_guard_dropped": True}
+
+        result = {
+            "speech": speech,
+            "llm_request_id": request_id,
+        }
+
+        # 敏感词净化只影响台词
+        result = self._apply_word_filter(result)
+        if result is None:
+            self.logger.warning("Replyer 输出被 word filter 丢弃（drop_on_match=True）")
+            return None
+
+        self.logger.info(f"Replyer 生成回复: speech={result.get('speech', '')[:50]!r}")
+        return result
+
+    async def _generate_and_guard_draft(
+        self,
+        *,
+        system_prompt: str,
+        turn_input: str,
+        budget: int,
+        required_names: Sequence[str],
+        explicit_keep_names: Sequence[str],
+        normalized_aliases: Mapping[str, Sequence[str]],
+        recent_speeches: Optional[Sequence[str]],
+        history: Optional[List[Any]],
+        on_delta: Optional[Any],
+    ) -> Optional[Tuple[str, Optional[str]]]:
+        """发起一次台词生成并完成出口前的常规保护管线（熔断截短、保名补回、近逐字复读重说）。
+
+        返回 ``(台词, 请求历史指针)``；LLM 失败、空台词或重说仍撞车时返回 ``None``。
+        解说通路的张冠李戴检测与重试决策不在此处（见 ``generate`` 的 ``name_guard``）。
+        """
         messages: List[Dict[str, Any]] = [{"role": "user", "content": turn_input}]
 
         try:
-            self.logger.info(f"Replyer 生成回复中 (plan.target={plan.target!r}, client={self.profile})")
+            self.logger.info(f"Replyer 生成回复中 (client={self.profile})")
             response = await self._llm_service.generate(
                 messages,
                 system=system_prompt,
@@ -401,19 +543,7 @@ class Replyer:
                 return None
             speech = rephrased
 
-        result = {
-            "speech": speech,
-            "llm_request_id": request_id,
-        }
-
-        # 敏感词净化只影响台词
-        result = self._apply_word_filter(result)
-        if result is None:
-            self.logger.warning("Replyer 输出被 word filter 丢弃（drop_on_match=True）")
-            return None
-
-        self.logger.info(f"Replyer 生成回复: speech={result.get('speech', '')[:50]!r}")
-        return result
+        return speech, request_id
 
     async def _rephrase_verbatim(
         self,
@@ -948,6 +1078,72 @@ def _truncate_with_names(
         keep_names=keep_names,
         name_aliases=name_aliases,
     )
+
+
+def _find_misattributed_players(
+    speech: str,
+    summary: str,
+    mentioned_names: Sequence[str],
+    name_aliases: Mapping[str, Sequence[str]],
+    players_by_key: Mapping[str, Sequence[Any]],
+) -> List[str]:
+    """检查台词是否遗漏了要点涉及的同伴，反而错叫成未出现在要点里的另一位活跃同伴。
+
+    仅当要点涉及名单里至少一位同伴（含已登记别名）在台词中完全缺席时才继续判定；
+    随后收集"要点涉及的同伴"全集（显示名、canonical 名与要点原文命中的同伴），
+    台词中点到却不在此全集里的活跃同伴即张冠李戴嫌疑名单。
+    """
+    clean_speech = (speech or "").strip()
+    if not clean_speech or not mentioned_names or not players_by_key:
+        return []
+    alias_lookup = {k.strip().lower(): tuple(v) for k, v in name_aliases.items() if k and v}
+    omitted_any = False
+    for target in mentioned_names:
+        target_clean = (target or "").strip()
+        if not target_clean:
+            continue
+        forms = (target_clean, *alias_lookup.get(target_clean.lower(), ()))
+        if not any(mentions_name(form, clean_speech) for form in forms):
+            omitted_any = True
+            break
+    if not omitted_any:
+        return []
+
+    expected_canonicals: set[str] = set()
+    expected_display: set[str] = set()
+    for target in mentioned_names:
+        t_low = (target or "").strip().lower()
+        if not t_low:
+            continue
+        expected_display.add(t_low)
+        for player_obj in players_by_key.get(t_low, ()):
+            canon = str(getattr(player_obj, "name", "") or "").strip().lower()
+            if canon:
+                expected_canonicals.add(canon)
+    clean_summary = (summary or "").strip()
+    if clean_summary:
+        for key, group in players_by_key.items():
+            if len(group) == 1 and find_name_pos(key, clean_summary) >= 0:
+                canon = str(getattr(group[0], "name", "") or "").strip().lower()
+                if canon:
+                    expected_canonicals.add(canon)
+
+    misattributed: List[str] = []
+    seen_wrong: set[str] = set()
+    for key, group in players_by_key.items():
+        if len(group) != 1:
+            continue
+        player_obj = group[0]
+        canon = str(getattr(player_obj, "name", "") or "").strip()
+        canon_low = canon.lower()
+        if not canon or canon_low in expected_canonicals or canon_low in expected_display or key in expected_display:
+            continue
+        if find_name_pos(key, clean_speech) < 0:
+            continue
+        if key not in seen_wrong:
+            seen_wrong.add(key)
+            misattributed.append(key)
+    return misattributed
 
 
 def _length_rule(budget: int, mode: str, *, has_target: bool = False) -> str:

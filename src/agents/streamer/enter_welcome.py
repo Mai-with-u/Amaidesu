@@ -1,6 +1,6 @@
 """主播 Agent 进房欢迎簇：游戏主控态下的轻量合批秒迎通道（进房名单 → 短合并窗 →
 身份事实与熟人别名核查 → 实时现场与危急态判定 → 直通 Replyer 一句点名欢迎）。
-纯函数的玩家别名 / 张冠李戴 / 危急态判定 helpers 在模块层，供解说与本簇共用。
+纯函数的玩家别名 / 危急态判定 helpers 在模块层，供解说与本簇共用；张冠李戴检测已下沉 Replyer 解说通路。
 """
 
 from __future__ import annotations
@@ -130,67 +130,6 @@ def _extract_commentary_players(
 
     effective_reply_to = clean_about or "、".join(mentioned_names)
     return effective_reply_to, mentioned_names, name_aliases
-
-
-def _find_misattributed_players(
-    speech: str,
-    summary: str,
-    mentioned_names: Sequence[str],
-    name_aliases: Mapping[str, Sequence[str]],
-    players_by_key: Mapping[str, Sequence[Any]],
-) -> List[str]:
-    """检查台词是否遗漏了要点涉及的同伴，反而错叫成未出现在要点里的另一位活跃同伴。"""
-    clean_speech = (speech or "").strip()
-    if not clean_speech or not mentioned_names or not players_by_key:
-        return []
-    alias_lookup = {k.strip().lower(): tuple(v) for k, v in name_aliases.items() if k and v}
-    omitted_any = False
-    for target in mentioned_names:
-        target_clean = (target or "").strip()
-        if not target_clean:
-            continue
-        forms = (target_clean, *alias_lookup.get(target_clean.lower(), ()))
-        if not any(mentions_name(form, clean_speech) for form in forms):
-            omitted_any = True
-            break
-    if not omitted_any:
-        return []
-
-    expected_canonicals: set[str] = set()
-    expected_display: set[str] = set()
-    for target in mentioned_names:
-        t_low = (target or "").strip().lower()
-        if not t_low:
-            continue
-        expected_display.add(t_low)
-        for player_obj in players_by_key.get(t_low, ()):
-            canon = str(getattr(player_obj, "name", "") or "").strip().lower()
-            if canon:
-                expected_canonicals.add(canon)
-    clean_summary = (summary or "").strip()
-    if clean_summary:
-        for key, group in players_by_key.items():
-            if len(group) == 1 and find_name_pos(key, clean_summary) >= 0:
-                canon = str(getattr(group[0], "name", "") or "").strip().lower()
-                if canon:
-                    expected_canonicals.add(canon)
-
-    misattributed: List[str] = []
-    seen_wrong: set[str] = set()
-    for key, group in players_by_key.items():
-        if len(group) != 1:
-            continue
-        player_obj = group[0]
-        canon = str(getattr(player_obj, "name", "") or "").strip()
-        canon_low = canon.lower()
-        if not canon or canon_low in expected_canonicals or canon_low in expected_display or key in expected_display:
-            continue
-        if find_name_pos(key, clean_speech) < 0:
-            continue
-        if key not in seen_wrong:
-            seen_wrong.add(key)
-            misattributed.append(key)
-    return misattributed
 
 
 def _clean_glance_brief_for_welcome(brief: str) -> str:
@@ -638,7 +577,6 @@ class StreamerEnterWelcomeMixin:
                 intensity=welcome_intensity,
             )
             recent_speeches = self._spoken_log.recent_texts(limit=8)
-            extra_generate_kwargs: Dict[str, Any] = {"name_aliases": name_aliases} if name_aliases else {}
             try:
                 # 进房欢迎对象是直播间观众而非游戏同伴：必须置 reply_to=""、通过 keep_names 保留观众昵称，
                 # 同时透传已登记熟人别名，避免初稿亲切喊别名时被机械补拼原账号名
@@ -652,7 +590,7 @@ class StreamerEnterWelcomeMixin:
                     reply_to="",
                     keep_names=names,
                     speech_mode="play",
-                    **extra_generate_kwargs,
+                    name_aliases=name_aliases,
                 )
             except Exception as exc:  # noqa: BLE001 - Replyer 异常隔离，保留未欢迎状态待下次进房补迎
                 self._logger.exception(f"轻量进房欢迎调用 Replyer 异常（names={joined_names}）: {exc}")
