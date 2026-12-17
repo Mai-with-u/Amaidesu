@@ -21,12 +21,15 @@ from typing import Deque, List, Optional, Sequence
 from src.modules.agents.lead import LeadHandoverContext
 
 __all__ = [
+    "LEAD_HANDOVER_BRIEF_PREFIX",
     "LEAD_MODE_PROMPT_SECTION",
     "MAX_SPOKEN_ARCHIVE",
     "MAX_SPOKEN_ECHOES",
     "MAX_SPOKEN_ECHO_CHARS",
     "PROLONGED_SILENCE_MS",
     "PROLONGED_SILENCE_NUDGE_COUNT",
+    "PACING_NUDGE_PREFIX",
+    "RUNDOWN_NUDGE_PREFIX",
     "SILENCE_NUDGE_PREFIX",
     "WRAPUP_CANCELLED_NOTICE_PREFIX",
     "WRAPUP_NOTICE_PREFIX",
@@ -43,6 +46,12 @@ __all__ = [
 
 # 直播间静默暖场提醒的消息前缀（入队去重、出队识别与守卫条件①首句豁免共用）
 SILENCE_NUDGE_PREFIX = "[直播间静默提醒]"
+# 主控交接简报的消息前缀（入队标签、队列原地替换与固定层识别共用）
+LEAD_HANDOVER_BRIEF_PREFIX = "[主控交接简报]"
+# 流程单环节临近到期/超时提醒的消息前缀（格式化与队列原地替换共用）
+RUNDOWN_NUDGE_PREFIX = "[流程单超时提醒]"
+# 无外部引导原地内耗软提醒的消息前缀（格式化与队列原地替换共用）
+PACING_NUDGE_PREFIX = "[节奏提醒]"
 # 准备下播通知（进入/取消）的消息前缀（入队与出队识别共用）
 WRAPUP_NOTICE_PREFIX = "[直播间收尾]"
 WRAPUP_CANCELLED_NOTICE_PREFIX = "[直播间收尾取消]"
@@ -267,11 +276,11 @@ def format_lead_handover_brief(
     is_finished = bool(rundown_finished) if rundown_finished is not None else bool(context.rundown_finished)
     if is_finished:
         lines: List[str] = [
-            "[主控交接简报] 本场流程单已结束，进入自由游玩阶段（无收尾总结或点名感谢要求），由你自主规划并推进接下来的游玩内容；"
+            f"{LEAD_HANDOVER_BRIEF_PREFIX} 本场流程单已结束，进入自由游玩阶段（无收尾总结或点名感谢要求），由你自主规划并推进接下来的游玩内容；"
             "下播时刻由运营者决定，等待下播期间照常安排游玩与互动、照常向观众说现场进展，不必宣布收播："
         ]
     else:
-        lines = ["[主控交接简报] 现在由你进入游戏自主领航模式，自主规划并推进本段游玩内容："]
+        lines = [f"{LEAD_HANDOVER_BRIEF_PREFIX} 现在由你进入游戏自主领航模式，自主规划并推进本段游玩内容："]
         title = (context.segment_title or "").strip()
         goal = (context.segment_goal or "").strip()
         duration = _format_expected_duration(context.expected_ms)
@@ -354,7 +363,7 @@ def format_rundown_nudge_notice(
     elapsed_text = _format_expected_duration(max(0, int(elapsed_ms or 0))) or "0 秒"
     expected_text = _format_expected_duration(max(0, int(expected_ms or 0)))
     timing = f"已进行{elapsed_text}，预计时长{expected_text}" if expected_text else f"已进行{elapsed_text}"
-    parts = [f"[流程单超时提醒] 当前环节「{title}」{timing}"]
+    parts = [f"{RUNDOWN_NUDGE_PREFIX} 当前环节「{title}」{timing}"]
     next_title = (next_segment_title or "").strip()
     next_id = (next_segment_id or "").strip()
     if next_title or next_id:

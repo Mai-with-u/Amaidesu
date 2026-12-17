@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 from collections import deque
-from typing import Deque, Iterator, NamedTuple, Optional, Tuple, Union
+from typing import Deque, Dict, Iterator, NamedTuple, Optional, Tuple, Union
 
 from src.agents.minecraft.state import InteractionNotice, MinecraftInstruction, WakeEvenIdle
 
@@ -68,6 +68,8 @@ class WakeQueue:
         self._items: Deque[QueueItem] = deque()
         # 还排在队列里、没被模型读到的最新天色通知；用它持有引用，替换按对象身份撤下
         self._sky_notice: Optional[SkyNotice] = None
+        # 类别标签 -> 还排在队列里的那条带标签队列项；替换按对象身份定位，条目被消费后即除名
+        self._tagged_items: Dict[str, QueueItem] = {}
 
     # ---- 只读面 ----
 
@@ -116,16 +118,35 @@ class WakeQueue:
         """排一条互动通知（别的玩家冲角色做了肢体动作）：闲着也叫醒，但不开任务。"""
         self._items.append(InteractionNotice("", content))
 
+    def push_tagged_notice(self, tag: str, content: str) -> None:
+        """排一条带类别标签的普通通知：同标签的未读通知已还在队列时直接原地替换，不堆积两条。"""
+        if self.replace_latest(tag, content):
+            return
+        item: QueueItem = ("", content)
+        self._tagged_items[tag] = item
+        self._items.append(item)
+
+    def push_tagged_instruction(self, tag: str, task_id: str, content: str) -> None:
+        """排一条带类别标签的玩家指令：同标签的未读指令还在队列时直接原地替换，不堆积两条。"""
+        if self.replace_latest(tag, content):
+            return
+        item: QueueItem = MinecraftInstruction(task_id, content)
+        self._tagged_items[tag] = item
+        self._items.append(item)
+
     # ---- 消费 ----
 
     def pop(self) -> QueueItem:
         """出队最早的一条（消费方只在本类判定函数的配合下分流）。"""
-        return self._items.popleft()
+        item = self._items.popleft()
+        self._forget_tagged(item)
+        return item
 
     def clear(self) -> None:
         """清空全部未处理消息（收工即停时用）。"""
         self._items.clear()
         self._sky_notice = None
+        self._tagged_items.clear()
 
     # ---- 撤单与天色替换 ----
 
@@ -165,3 +186,36 @@ class WakeQueue:
             if item is stale:
                 del self._items[index]
                 return
+
+    # ---- 按类别标签替换 ----
+
+    def has_pending(self, tag: str) -> bool:
+        """该类别标签对应的队列项是否还在队列里没被消费（被消费后即除名，返回 False）。"""
+        item = self._tagged_items.get(tag)
+        return item is not None and any(pending is item for pending in self._items)
+
+    def replace_latest(self, tag: str, content: str) -> bool:
+        """把该类别标签在队列里的那条未读条目原地替换为新正文，返回是否替换到。
+
+        元素形态保持不变（玩家指令维持 ``MinecraftInstruction`` 与原任务号，普通通知维持二元组）；
+        标签对应的条目已被消费时返回 False，由调用方改为新投递。按对象身份定位，正文相同也能替换。
+        """
+        pending = self._tagged_items.get(tag)
+        if pending is None:
+            return False
+        for index, item in enumerate(self._items):
+            if item is pending:
+                if isinstance(pending, MinecraftInstruction):
+                    replacement: QueueItem = MinecraftInstruction(pending.task_id, content)
+                else:
+                    replacement = (pending[0], content)
+                self._tagged_items[tag] = replacement
+                self._items[index] = replacement
+                return True
+        return False
+
+    def _forget_tagged(self, item: QueueItem) -> None:
+        """条目被消费后除名对应的类别标签记录，避免残留引用挡住下一次同类投递的替换判定。"""
+        for tag, tagged in list(self._tagged_items.items()):
+            if tagged is item:
+                del self._tagged_items[tag]

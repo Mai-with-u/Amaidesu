@@ -23,6 +23,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Deque, Dict, Optional, Sequence, Tuple
 
+from src.agents.minecraft.lead_mode import PACING_NUDGE_PREFIX
 from src.agents.minecraft.wait_progress import Coords
 
 __all__ = [
@@ -303,7 +304,7 @@ class SoloPacingTracker:
             reasons.append(f"最近 {len(self._goal_outcomes)} 个目标中有 {churn_count} 个属于失败、取消或维护类杂活")
         reason_text = "，且".join(reasons)
         return (
-            f"[节奏提醒] 已经连续约 {idle_minutes} 分钟没有收到外部玩家或直播间引导，且{reason_text}。"
+            f"{PACING_NUDGE_PREFIX} 已经连续约 {idle_minutes} 分钟没有收到外部玩家或直播间引导，且{reason_text}。"
             "不必把整段时间都耗在原地反复收拾或重复杂活上；可以结合当前存档里的 FTB 未完成任务、"
             "周边尚未探索的群系或建筑结构，或是可用的联动机器，自主挑选一件新鲜有趣的小项目换换口味"
             "（若眼下有正在收尾的关键工序，做完再换即可）。"

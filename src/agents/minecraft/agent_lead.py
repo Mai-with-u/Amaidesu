@@ -15,6 +15,9 @@ from src.agents.minecraft.context import (
     STATE_KEY,
 )
 from src.agents.minecraft.lead_mode import (
+    LEAD_HANDOVER_BRIEF_PREFIX,
+    PACING_NUDGE_PREFIX,
+    RUNDOWN_NUDGE_PREFIX,
     SILENCE_NUDGE_PREFIX,
     WRAPUP_CANCELLED_NOTICE_PREFIX,
     WRAPUP_NOTICE_PREFIX,
@@ -29,7 +32,6 @@ from src.agents.minecraft.lead_mode import (
 from src.agents.minecraft.maicraft import (
     OBSERVE,
 )
-from src.agents.minecraft.state import MinecraftInstruction
 from src.agents.minecraft.stop_receipt import stop_goal_label
 from src.modules.agents.lead import (
     LeadHandoverContext,
@@ -169,7 +171,7 @@ class LeadMixin:
             normalized_context,
             fallback_save_name=fallback_save,
         )
-        self._wake_queue.push_instruction("", brief)
+        self._wake_queue.push_tagged_instruction(LEAD_HANDOVER_BRIEF_PREFIX, "", brief)
         self._wake_event.set()
         self._logger.info(
             f"MinecraftAgent 进入游戏自主主控态（segment={context.segment_title or '未命名'}, reason={context.reason or '未标注'}）"
@@ -338,21 +340,15 @@ class LeadMixin:
         )
 
         # 若初始交接简报仍停在待消费队列中，直接原地替换该入队简报，避免重复推送过时开场信息
-        replaced_in_queue = False
-        queue_items = self._wake_queue.items
-        for idx, item in enumerate(queue_items):
-            if isinstance(item, MinecraftInstruction) and str(item.content).startswith("[主控交接简报]"):
-                queue_items[idx] = MinecraftInstruction(item.task_id, updated_brief)
-                replaced_in_queue = True
-                break
+        replaced_in_queue = self._wake_queue.replace_latest(LEAD_HANDOVER_BRIEF_PREFIX, updated_brief)
 
         # 刷新固定层与任务指令列表里的主控交接简报，防止后台折叠与集中整理沿用旧环节描述
-        if self._task_instructions and self._task_instructions[0].startswith("[主控交接简报]"):
+        if self._task_instructions and self._task_instructions[0].startswith(LEAD_HANDOVER_BRIEF_PREFIX):
             self._task_instructions[0] = updated_brief
         refreshed_fixed = False
         for msg in self._messages:
             if msg.get(INSTRUCTION_KEY) and isinstance(msg.get("content"), str):
-                if msg["content"].startswith("[主控交接简报]"):
+                if msg["content"].startswith(LEAD_HANDOVER_BRIEF_PREFIX):
                     msg["content"] = updated_brief
                     refreshed_fixed = True
                     break
@@ -433,14 +429,10 @@ class LeadMixin:
         if not (self._in_lead_mode and self._live_active):
             return
         now_s = self._clock()
-        queue_items = self._wake_queue.items
-        pending_idx: Optional[int] = None
-        for idx, item in enumerate(queue_items):
-            if isinstance(item, tuple) and len(item) == 2 and str(item[1]).startswith(SILENCE_NUDGE_PREFIX):
-                pending_idx = idx
-                break
+        # 队列里已有未读提醒说明上一条还没被消费，本轮原地替换不重复计数
+        had_pending = self._wake_queue.has_pending(SILENCE_NUDGE_PREFIX)
         # 队列无未读提醒时说明上一轮提醒已被消费但仍未开口，累计次数加一；原地替换不重复计数
-        if pending_idx is None:
+        if not had_pending:
             self._consecutive_silence_nudges += 1
             if self._silence_nudge_first_at is None:
                 self._silence_nudge_first_at = now_s
@@ -458,10 +450,8 @@ class LeadMixin:
             elapsed_since_first_ms=elapsed_since_first_ms,
             active_task_summary=self._active_task_summary_for_silence_nudge(),
         )
-        if pending_idx is not None:
-            queue_items[pending_idx] = ("", notice)
-        else:
-            self._wake_queue.push_notice(notice)
+        # 未读的同类提醒还在队列时由入队方法原地替换，不堆积两条
+        self._wake_queue.push_tagged_notice(SILENCE_NUDGE_PREFIX, notice)
         self._reset_lead_idle_state()
         if not self._task_suspended:
             self._wake_event.set()
@@ -496,15 +486,8 @@ class LeadMixin:
             next_segment_id=next_segment_id,
             next_segment_title=next_segment_title,
         )
-        queue_items = self._wake_queue.items
-        replaced = False
-        for idx, item in enumerate(queue_items):
-            if isinstance(item, tuple) and len(item) == 2 and str(item[1]).startswith("[流程单超时提醒]"):
-                queue_items[idx] = ("", notice)
-                replaced = True
-                break
-        if not replaced:
-            self._wake_queue.push_notice(notice)
+        # 未读的同类提醒还在队列时由入队方法原地替换，不堆积两条
+        self._wake_queue.push_tagged_notice(RUNDOWN_NUDGE_PREFIX, notice)
         self._reset_lead_idle_state()
         if not self._task_suspended:
             self._wake_event.set()
@@ -625,15 +608,7 @@ class LeadMixin:
         if not nudge:
             return
         # 未读的 [节奏提醒] 原地替换避免堆积，不取消也不打断当前在跑后台目标
-        queue_items = self._wake_queue.items
-        replaced = False
-        for idx, item in enumerate(queue_items):
-            if isinstance(item, tuple) and len(item) == 2 and str(item[1]).startswith("[节奏提醒]"):
-                queue_items[idx] = ("", nudge)
-                replaced = True
-                break
-        if not replaced:
-            self._wake_queue.push_notice(nudge)
+        self._wake_queue.push_tagged_notice(PACING_NUDGE_PREFIX, nudge)
         self._reset_lead_idle_state()
         self._wake_event.set()
         self._logger.info("无外部引导期触发原地内耗逃逸提醒，已投递开放式换口味软提醒")
@@ -674,7 +649,7 @@ class LeadMixin:
         """提取新任务开局或切入主控时的意图文本（主控交接仅取结构化环节标题/目标/运营提醒，全空时返回空列表避免回落模板原文）。"""
         texts: List[str] = []
         latest_instr = self._task_instructions[-1].strip() if self._task_instructions else ""
-        if latest_instr and not latest_instr.startswith("[主控交接简报]"):
+        if latest_instr and not latest_instr.startswith(LEAD_HANDOVER_BRIEF_PREFIX):
             texts.append(latest_instr)
             return texts
         ctx = self._lead_handover_context

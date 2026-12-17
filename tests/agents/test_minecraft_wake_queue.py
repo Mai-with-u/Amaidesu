@@ -117,3 +117,59 @@ def test_interaction_only_holds_while_no_instruction_or_timer_is_queued() -> Non
     with_instruction.push_interaction("[互动] 玩家 Alex 看着你蹲起 4 下")
     with_instruction.push_instruction("t1", "建房子")
     assert not with_instruction.interaction_only()
+
+
+def test_replace_latest_swaps_pending_notice_and_keeps_position() -> None:
+    """按标签替换普通通知：同一条目的位置不动、只换正文，返回是否替换到。"""
+    queue = WakeQueue()
+    queue.push_notice("目标结束了")
+    queue.push_tagged_notice("[流程单超时提醒]", "已进行 5 分钟")
+    queue.push_wake_even_idle("计时到点")
+    assert queue.has_pending("[流程单超时提醒]")
+    assert queue.replace_latest("[流程单超时提醒]", "已进行 10 分钟")
+    assert [item[-1] for item in queue] == ["目标结束了", "已进行 10 分钟", "计时到点"]
+    assert not queue.has_pending("没有这个标签")
+
+
+def test_replace_latest_reports_false_after_item_consumed() -> None:
+    """标签对应的条目被消费后即除名：再替换返回 False，has_pending 也不再到。"""
+    queue = WakeQueue()
+    queue.push_tagged_notice("[直播间静默提醒]", "静默 30 秒")
+    queue.pop()
+    assert not queue.has_pending("[直播间静默提醒]")
+    assert not queue.replace_latest("[直播间静默提醒]", "静默 60 秒")
+    assert len(queue) == 0
+
+
+def test_replace_latest_keeps_instruction_shape_and_task_id() -> None:
+    """按标签替换玩家指令：元素形态维持 MinecraftInstruction，任务号原样保留。"""
+    queue = WakeQueue()
+    queue.push_tagged_instruction("[主控交接简报]", "t9", "旧简报")
+    assert queue.replace_latest("[主控交接简报]", "新简报")
+    replaced = queue.items[0]
+    assert isinstance(replaced, MinecraftInstruction)
+    assert replaced.task_id == "t9" and replaced.content == "新简报"
+
+
+def test_repush_same_tag_replaces_pending_item_in_place() -> None:
+    """同标签连续投递：未读的上一条被原地替换（位置不动），正文逐字相同也按对象身份替换，不误伤其他条目。"""
+    queue = WakeQueue()
+    queue.push_notice("目标结束了")
+    queue.push_tagged_notice("[节奏提醒]", "换个口味")
+    queue.push_tagged_notice("[节奏提醒]", "换个口味")  # 正文逐字相同也只留一条
+    assert [item[-1] for item in queue] == ["目标结束了", "换个口味"]
+    queue.push_tagged_notice("[节奏提醒]", "换个口味的最新版")
+    assert [item[-1] for item in queue] == ["目标结束了", "换个口味的最新版"], "原地替换不堆积"
+    assert len(queue) == 2
+
+
+def test_clear_and_drop_task_remove_tagged_records() -> None:
+    """清空与撤单后标签记录同步清掉：清空后 has_pending 不再到；撤单不误撤空任务号的带标签条目。"""
+    queue = WakeQueue()
+    queue.push_tagged_notice("[流程单超时提醒]", "已进行 5 分钟")
+    queue.push_instruction("t1", "建房子")
+    assert queue.drop_task("t1")
+    assert queue.has_pending("[流程单超时提醒]"), "带标签通知任务号为空，不参与按任务号撤单"
+    queue.clear()
+    assert not queue.has_pending("[流程单超时提醒]")
+    assert not queue.replace_latest("[流程单超时提醒]", "已进行 10 分钟")
