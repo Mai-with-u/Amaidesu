@@ -260,6 +260,7 @@ async def test_landmark_arrival_attaches_passive_flash_at_tail_without_rewriting
         players: Any = (),
         situation: Any = None,
         arrived_places: Any = (),
+        exclude_texts: Any = (),
         limit: int = 2,
     ) -> List[str]:
         cue_calls.append(
@@ -269,6 +270,7 @@ async def test_landmark_arrival_attaches_passive_flash_at_tail_without_rewriting
                 "players": players,
                 "situation": situation,
                 "arrived_places": arrived_places,
+                "exclude_texts": exclude_texts,
                 "limit": limit,
             }
         )
@@ -351,6 +353,7 @@ async def test_private_chat_never_sent_to_passive_cues_or_embedding_and_marks_fo
         players: Any = (),
         situation: Any = None,
         arrived_places: Any = (),
+        exclude_texts: Any = (),
         limit: int = 2,
     ) -> List[str]:
         cue_calls.append({"game": game, "texts": texts, "players": players, "arrived_places": arrived_places})

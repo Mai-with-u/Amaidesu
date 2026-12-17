@@ -375,6 +375,18 @@ def test_engine_conforms_to_observation_protocol(provider: Any) -> None:
     assert isinstance(provider, TtsObservation)
 
 
+@pytest.mark.parametrize("provider", _instances(), ids=lambda p: type(p).__name__)
+def test_playback_warmup_capability_only_on_player_backends(provider: Any) -> None:
+    """播放预热能力契约：带本地播放子进程的引擎（GPT-SoVITS/MiniMax/OpenAI/IndexTTS）
+    满足 PlaybackWarmup，纯合成型引擎（Edge/Voicebox/Omni）不满足。"""
+    from src.modules.tts.protocol import PlaybackWarmup
+
+    has_player_backend = isinstance(
+        provider, (GPTSoVITSProvider, MiniMaxTTSProvider, OpenAITTSProvider, IndexTTSProvider)
+    )
+    assert isinstance(provider, PlaybackWarmup) is has_player_backend
+
+
 def test_protocol_rejects_incomplete_objects_and_has_one_public_identity() -> None:
     class MissingHandleSpeech:  # 补齐其他成员以隔离单点缺失
         PROVIDER_NAME = "fake"

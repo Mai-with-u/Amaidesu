@@ -174,6 +174,8 @@ class _AutonomousGameAgent(BaseAgent):
         segment_title: str = "",
         segment_goal: str = "",
         expected_ms: int = 0,
+        segment_notes: str = "",
+        rundown_finished: bool = False,
     ) -> None:
         if self.raise_on_rundown_update:
             raise RuntimeError("rundown boom")
@@ -1149,6 +1151,7 @@ async def test_short_term_memory_and_passive_cue_bridges_isolate_errors(fake_clo
         players: Any = (),
         situation: Any = None,
         arrived_places: Any = (),
+        exclude_texts: Any = (),
         limit: int = 2,
     ) -> List[str]:
         seen_calls.append(
@@ -1364,8 +1367,8 @@ async def test_fetch_commitments_normalizes_and_isolates_errors() -> None:
     assert await coord.fetch_commitments(game="beta_game", save_id="save-1") == {}
 
 
-async def test_fetch_passive_cues_forwards_exclude_texts_and_keeps_legacy_compat() -> None:
-    """fetch_passive_cues 清洗并透传 exclude_texts，同时向后兼容未声明该参数的旧回调签名。"""
+async def test_fetch_passive_cues_forwards_exclude_texts_and_arrived_places() -> None:
+    """fetch_passive_cues 清洗并透传 exclude_texts 与 arrived_places（协议正式参数，全量透传）。"""
     mgr = AgentManager()
     coord = LeadCoordinator(mgr)
 
@@ -1404,47 +1407,9 @@ async def test_fetch_passive_cues_forwards_exclude_texts_and_keeps_legacy_compat
     )
     assert result == ["[存档记忆·记着的事] 营地本来就有一座现成的下界门"]
     assert new_calls[-1]["exclude_texts"] == ("共享惯例：公共箱子随便拿", "环境形态：多人共建生存服")
+    assert new_calls[-1]["arrived_places"] == ()
 
-    # 2. 旧签名回调（未声明 exclude_texts 也未声明 arrived_places / **kwargs）：向后兼容零报错
-    legacy_calls: List[Dict[str, Any]] = []
-
-    def _legacy_cb(
-        *,
-        game: str,
-        texts: Any = (),
-        players: Any = (),
-        situation: Any = None,
-        limit: int = 2,
-    ) -> List[str]:
-        legacy_calls.append(
-            {
-                "game": game,
-                "texts": texts,
-                "players": players,
-                "situation": situation,
-                "limit": limit,
-            }
-        )
-        return ["旧回调线索"]
-
-    coord.set_passive_cue_provider(_legacy_cb)
-    legacy_res = await coord.fetch_passive_cues(
-        game="sandbox_game",
-        texts=("提到木桥",),
-        arrived_places=("北边木桥",),
-        exclude_texts=("共享惯例：公共箱子随便拿",),
-        limit=1,
-    )
-    assert legacy_res == ["旧回调线索"]
-    assert legacy_calls[-1] == {
-        "game": "sandbox_game",
-        "texts": ("提到木桥",),
-        "players": (),
-        "situation": None,
-        "limit": 1,
-    }
-
-    # 3. 接收 **kwargs 的回调同样收到 exclude_texts
+    # 2. 接收 **kwargs 的回调同样收到 exclude_texts
     kwargs_seen: List[Dict[str, Any]] = []
 
     async def _kwargs_cb(**kwargs: Any) -> List[str]:
@@ -1598,12 +1563,12 @@ async def test_cross_game_switch_refusal_fallback_clears_commentary_round_dedup(
         await bus.cleanup()
 
 
-async def test_publish_rundown_update_supports_notes_finish_and_legacy_signature(fake_clock: Any) -> None:
-    """publish_rundown_update 兼容旧签名子类，同时向新签名子类透传 segment_notes 与 rundown_finished 并重置超时节流。"""
+async def test_publish_rundown_update_forwards_notes_finish_and_resets_nudge_throttle(fake_clock: Any) -> None:
+    """publish_rundown_update 向主控 Agent 全量透传 segment_notes 与 rundown_finished 并重置超时节流。"""
     mgr = AgentManager()
     mgr.register(_StreamerStub())
 
-    # 1) 旧签名自主游戏 Agent（仅声明 4 个旧参数，不接收 segment_notes / rundown_finished）
+    # 1) 普通自主游戏 Agent（只关心前 4 个参数，其余按默认实现忽略）
     legacy_game = _AutonomousGameAgent("legacy_game")
 
     # 2) 新签名自主游戏 Agent（接收完整扩展参数并记录超时提醒）
@@ -1649,7 +1614,7 @@ async def test_publish_rundown_update_supports_notes_finish_and_legacy_signature
         assert default_ctx.segment_notes == ""
         assert default_ctx.rundown_finished is False
 
-        # 旧签名目标：传 segment_notes / rundown_finished 时按签名探测降级，不抛 TypeError
+        # segment_notes / rundown_finished 是正式可选参数，全量透传不抛 TypeError
         assert (
             await coord.request_game_lead(LeadHandoverContext(segment_id="s1"), target="legacy_game") == "legacy_game"
         )

@@ -246,6 +246,8 @@ class FakeAutonomousGameAgent(BaseAgent):
         segment_title: str = "",
         segment_goal: str = "",
         expected_ms: int = 0,
+        segment_notes: str = "",
+        rundown_finished: bool = False,
     ) -> None:
         self.rundown_updates.append((segment_id, segment_title, segment_goal, expected_ms))
 

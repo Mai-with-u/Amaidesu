@@ -42,8 +42,8 @@ class _ReleasableGameAgent(BaseAgent):
         del content, source
         return True
 
-    async def release_delegation(self, task_id: str, *, reason: str = "") -> str | None:
-        del task_id, reason
+    async def release_delegation(self, task_id: str, *, reason: str = "", handover: bool = False) -> str | None:
+        del task_id, reason, handover
         return self.progress_note
 
 

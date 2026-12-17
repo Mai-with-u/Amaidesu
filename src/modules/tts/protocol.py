@@ -150,4 +150,19 @@ class TtsObservation(Protocol):
         ...
 
 
-__all__ = ["TTSProvider", "TtsObservation"]
+@runtime_checkable
+class PlaybackWarmup(Protocol):
+    """TTS 播放预热能力协议（结构类型，``@runtime_checkable``）。
+
+    只有自带播放子进程、需要提前加载解释器与音频库的引擎（GPT-SoVITS /
+    MiniMax / OpenAI / IndexTTS）实现 ``warmup_playback``；纯合成型引擎
+    （Edge TTS / Voicebox / OmniTTS）没有本地播放预热，不满足本协议。
+    消费方（装配根）用 ``isinstance`` 探测后按需调用，预热失败只告警。
+    """
+
+    def warmup_playback(self) -> None:
+        """预热播放子进程（不等第一句合成，失败由调用方按首句重试路径兜底）。"""
+        ...
+
+
+__all__ = ["PlaybackWarmup", "TTSProvider", "TtsObservation"]

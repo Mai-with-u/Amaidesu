@@ -191,6 +191,12 @@ def test_llm_tools_hidden_by_default(fake_obs: type[_FakeObsClient]) -> None:
     assert list(provider.list_tools()) == []
 
 
+def test_scene_roles_returns_configured_names_with_empty_defaults(fake_obs: type[_FakeObsClient]) -> None:
+    """scene_roles 返回候场/正式/维护场景名；未配置的角色为空串。"""
+    provider = _provider(countdown_scene="候场倒计时", live_scene="游戏场景", maintenance_scene="")
+    assert provider.scene_roles() == {"countdown": "候场倒计时", "live": "游戏场景", "maintenance": ""}
+
+
 async def test_switch_scene_to_missing_scene_explains_name_mismatch(
     fake_obs: type[_FakeObsClient], loguru_capture: Any
 ) -> None:

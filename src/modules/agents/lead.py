@@ -1065,35 +1065,22 @@ class LeadCoordinator:
         segment_notes: str = "",
         rundown_finished: bool = False,
     ) -> None:
-        """把最新流程单环节或结束通知同步转发给当前主控游戏 Agent（异常隔离、零硬编码游戏名）。
-
-        转发前通过 ``inspect.signature`` 探测接收方法签名，仅在目标声明接收对应可选参数
-        或 ``**kwargs`` 时透传 ``segment_notes`` 与 ``rundown_finished``，兼容旧签名自定义子类或假对象。
-        """
+        """把最新流程单环节或结束通知同步转发给当前主控游戏 Agent（异常隔离、零硬编码游戏名）。"""
         if not self.is_game_lead or self._active_lead_agent is None:
             return
         agent: Optional[BaseAgent] = self._agent_manager.get_agent_by_name(self._active_lead_agent)
         if agent is None:
             return
+        # segment_notes / rundown_finished 是 BaseAgent.receive_rundown_update 的正式可选参数，
+        # 全量透传，由接收方默认实现自行忽略
         kwargs: Dict[str, Any] = {
             "segment_id": (segment_id or "").strip(),
             "segment_title": (segment_title or "").strip(),
             "segment_goal": (segment_goal or "").strip(),
             "expected_ms": max(0, int(expected_ms)),
+            "segment_notes": (segment_notes or "").strip(),
+            "rundown_finished": bool(rundown_finished),
         }
-        # 检测接收方法签名，仅向声明接收新可选参数或 **kwargs 的目标透传，保持对旧签名子类的向后兼容
-        try:
-            params = inspect.signature(agent.receive_rundown_update).parameters
-            has_var_kw = any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
-            accepts_notes = "segment_notes" in params or has_var_kw
-            accepts_finished = "rundown_finished" in params or has_var_kw
-        except (TypeError, ValueError):
-            accepts_notes = True
-            accepts_finished = True
-        if accepts_notes:
-            kwargs["segment_notes"] = (segment_notes or "").strip()
-        if accepts_finished:
-            kwargs["rundown_finished"] = bool(rundown_finished)
         try:
             agent.receive_rundown_update(**kwargs)
             # 流程单切段、续期或结束刷新后重置超时提醒节流状态，避免旧锚点干扰后续提醒
@@ -1343,26 +1330,16 @@ class LeadCoordinator:
             return []
         clean_places = tuple(p for raw in (arrived_places or ()) if (p := str(raw or "").strip()))
         clean_excludes = tuple(t for raw in (exclude_texts or ()) if (t := str(raw or "").strip()))
+        # arrived_places / exclude_texts 是 PassiveCueProvider 协议的正式可选参数，全量透传
         kwargs: Dict[str, Any] = {
             "game": normalized_game,
             "texts": tuple(texts or ()),
             "players": tuple(players or ()),
             "situation": situation,
+            "arrived_places": clean_places,
+            "exclude_texts": clean_excludes,
             "limit": int(limit),
         }
-        # 检测回调签名，仅向声明接收对应可选参数或 **kwargs 的回调透传，保持对旧签名回调向后兼容
-        try:
-            params = inspect.signature(provider).parameters
-            has_var_kw = any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
-            accepts_arrived = "arrived_places" in params or has_var_kw
-            accepts_excludes = "exclude_texts" in params or has_var_kw
-        except (TypeError, ValueError):
-            accepts_arrived = True
-            accepts_excludes = True
-        if accepts_arrived:
-            kwargs["arrived_places"] = clean_places
-        if accepts_excludes:
-            kwargs["exclude_texts"] = clean_excludes
         try:
             raw = provider(**kwargs)
             if inspect.isawaitable(raw):

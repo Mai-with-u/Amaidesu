@@ -111,7 +111,7 @@ from src.modules.storage.privacy import PrivacyService
 from src.modules.storage.retention import RetentionService
 from src.modules.subtitle import build_subtitle_infrastructure
 from src.modules.subtitle.backends import DashboardBackend
-from src.modules.tts import TTSProvider, TtsEngineMissingAlert, build_tts_infrastructure
+from src.modules.tts import PlaybackWarmup, TTSProvider, TtsEngineMissingAlert, build_tts_infrastructure
 from src.modules.storage.storage_recorder import StorageRecorder
 from src.modules.tools import TaskRecords, TaskTracker, ToolHealthMonitor, ToolOperations, ToolRegistry
 from src.modules.tools.tasks import resolve_tasks_config
@@ -937,13 +937,13 @@ async def _assemble_app_components(
         # 播放子进程随装配预热，不等第一句：冷启动（解释器与音频库加载数秒）
         # 会让首句 open 握手撞 5 秒应答超时，整句静音且账面记正常完成
         # （2026-12-07 场 90 实证）。预热失败只告警，首句播放时按原路径重试。
-        if tts_engine is not None:
-            warmup_playback = getattr(tts_engine, "warmup_playback", None)
-            if callable(warmup_playback):
-                try:
-                    warmup_playback()
-                except Exception as exc:
-                    logger.warning(f"TTS 播放预热失败（首句播放时将重试）: {exc}")
+        if tts_engine is not None and isinstance(tts_engine, PlaybackWarmup):
+            # PlaybackWarmup 是带本地播放子进程引擎（GPT-SoVITS/MiniMax/OpenAI/IndexTTS）的
+            # 显式能力协议；纯合成型引擎不满足协议，天然跳过预热
+            try:
+                tts_engine.warmup_playback()
+            except Exception as exc:
+                logger.warning(f"TTS 播放预热失败（首句播放时将重试）: {exc}")
         # 配置说开启语音、引擎却没造出来 = 配置与实际不一致：这场直播全程只
         # 有字幕没有声音，而字幕照常出字，运营者从直播画面上看不出来。发
         # core.error 进运营告警通道（WebUI 通知与告警收件箱）。有意关闭
@@ -1157,12 +1157,9 @@ async def _assemble_app_components(
 
         def _prelive_scene_names() -> Dict[str, str]:
             provider = _prelive_obs_provider()
-            typed = getattr(provider, "typed_config", None)
-            return {
-                "countdown": str(getattr(typed, "countdown_scene", "") or ""),
-                "live": str(getattr(typed, "live_scene", "") or ""),
-                "maintenance": str(getattr(typed, "maintenance_scene", "") or ""),
-            }
+            if provider is None:
+                return {"countdown": "", "live": "", "maintenance": ""}
+            return dict(provider.scene_roles())
 
         prelive_manager = PreliveCoordinator(
             event_bus=built["event_bus"],
@@ -1335,9 +1332,9 @@ async def _assemble_app_components(
         delegation_core = DelegationCore(built["agent_manager"], built["task_records"], event_bus=built["event_bus"])
 
         def _wrapup_active() -> bool:
-            # 解说收尾守卫的状态事实源：场次管理器的 wrapup_active_pk（非空整数 = 正在准备下播）；
-            # 场次管理器缺席（极简装配）时视为不在收尾
-            return isinstance(getattr(built["session_manager"], "wrapup_active_pk", None), int)
+            # 解说收尾守卫的状态事实源：场次管理器的 wrapup_active_pk（非空整数 = 正在准备下播；
+            # 属性为 Optional[int]，None 时 isinstance 判 False 即不在收尾）
+            return isinstance(built["session_manager"].wrapup_active_pk, int)
 
         if built["tool_registry"] is not None:
             framework_provider = build_agent_control_provider(
@@ -1505,16 +1502,14 @@ async def _assemble_app_components(
     # 仅跳过 close_session 以保留进行中场次供新进程前置续播
     dashboard_server = built["dashboard_server"]
     if dashboard_server is not None:
-        set_shutdown_cb = getattr(dashboard_server, "set_shutdown_callback", None)
-        if callable(set_shutdown_cb):
-            set_shutdown_cb(
-                lambda: run_shutdown(
-                    components,
-                    diagnostics_writer=built.get("diagnostics_writer"),
-                    settle_active_session=False,
-                    reraise_cancelled=False,
-                )
+        dashboard_server.set_shutdown_callback(
+            lambda: run_shutdown(
+                components,
+                diagnostics_writer=built.get("diagnostics_writer"),
+                settle_active_session=False,
+                reraise_cancelled=False,
             )
+        )
     return components
 
 
@@ -2231,9 +2226,7 @@ async def run_shutdown(
 
     if storage_recorder is not None:
         logger.info("正在停止 StorageRecorder...")
-        wait_writes_fn = getattr(storage_recorder, "wait_writes_idle", None)
-        if callable(wait_writes_fn):
-            await safe_log(wait_writes_fn(timeout_ms=5_000), "StorageRecorder.wait_writes_idle")
+        await safe_log(storage_recorder.wait_writes_idle(timeout_ms=5_000), "StorageRecorder.wait_writes_idle")
         await safe_log(storage_recorder.stop(), "StorageRecorder")
         logger.info("StorageRecorder 已停止")
 
@@ -2280,9 +2273,7 @@ async def run_shutdown(
         await safe_log(clipping_service.stop_async(), "ClippingService.stop")
     logger.info("等待在途 LLM 调用出账收敛并清理 LLMManager...")
     if llm_service is not None:
-        wait_settled_fn = getattr(llm_service, "wait_in_flight_settled", None)
-        if callable(wait_settled_fn):
-            await safe_log(wait_settled_fn(timeout_s=5.0), "LLMManager.wait_in_flight_settled")
+        await safe_log(llm_service.wait_in_flight_settled(timeout_s=5.0), "LLMManager.wait_in_flight_settled")
         await safe_log(llm_service.cleanup(), "LLMManager.cleanup")
     logger.info("核心服务已关闭")
 

@@ -412,6 +412,14 @@ class OBSProvider(ConnectionToolProvider):
             f"live={self.typed_config.live_scene!r}, maintenance={self.typed_config.maintenance_scene!r}"
         )
 
+    def scene_roles(self) -> Dict[str, str]:
+        """读取当前配置的候场/正式/维护场景名（键 countdown/live/maintenance，未配置为空串）。"""
+        return {
+            "countdown": str(self.typed_config.countdown_scene or ""),
+            "live": str(self.typed_config.live_scene or ""),
+            "maintenance": str(self.typed_config.maintenance_scene or ""),
+        }
+
     async def set_source_visibility(self, source_name: str, visible: bool) -> bool:
         if not self._connected or not self.obs_connection:
             self.logger.warning("OBS 未连接，无法设置源可见性")

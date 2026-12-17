@@ -93,8 +93,8 @@ class _ReleasableAgent(_StubAgent):
             return f"做不了：{self.refuse_when}"
         return super().receive_delegation(instruction=instruction, task_id=task_id)
 
-    async def release_delegation(self, task_id: str, *, reason: str = "") -> str | None:
-        del reason
+    async def release_delegation(self, task_id: str, *, reason: str = "", handover: bool = False) -> str | None:
+        del reason, handover
         self.released.append(task_id)
         return self.progress_note
 

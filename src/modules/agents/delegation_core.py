@@ -7,7 +7,6 @@ DelegationCore 单例；各类语义见 DelegationCore 的 docstring。
 from __future__ import annotations
 
 import asyncio
-import inspect
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
@@ -29,6 +28,7 @@ from src.modules.agents.delegation_board import (
     read_board,
 )
 from src.modules.agents.delegation_text import compose_redelivery, own_words_of
+from src.modules.agents.lead import STREAMER_AGENT_NAME
 from src.modules.agents.manager import AgentManager
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.agents import AgentPromptedPayload
@@ -364,20 +364,15 @@ class DelegationCore:
         """定位接收看门狗提醒的发起方 Agent。
 
         直接按名查名册优先；若发起方标识是内部调用源（如主播工作台的 ``planner-react`` 或运营 ``operator``）
-        不在名册，则回退到名册中除执行者外唯一覆写了 ``receive_prompt`` 的 Agent（生产环境即主播 Agent），
-        保证看门狗提醒不会因调用源别名而漏送。
+        不在名册，则回退到显式登记的主播 Agent（``STREAMER_AGENT_NAME``），保证看门狗提醒
+        不会因调用源别名而漏送；主播自身是执行者、或主播未装配时返回 None（无接收方，仅记日志）。
         """
         direct = self._manager.get_agent_by_name(initiator)
         if direct is not None:
             return direct
-        candidates: List[BaseAgent] = []
-        for name in self._manager.list_agents():
-            if name == executor:
-                continue
-            agent = self._manager.get_agent_by_name(name)
-            if agent is not None and getattr(type(agent), "receive_prompt", None) is not BaseAgent.receive_prompt:
-                candidates.append(agent)
-        return candidates[0] if len(candidates) == 1 else None
+        if executor == STREAMER_AGENT_NAME:
+            return None
+        return self._manager.get_agent_by_name(STREAMER_AGENT_NAME)
 
     def _watchdog_escalate(self, record: TaskRecord, escalations: int, waited_ms: int) -> None:
         """向发起方递话提醒：带【在做】短编号、原话与三种定夺出口，不念内部任务号。"""
@@ -553,14 +548,9 @@ class DelegationCore:
         保留紧凑交接摘要；普通结单/撤单/搁下不保留交接摘要，确保空闲后开新任务保持干净。
         """
         try:
-            release_fn = target.release_delegation
-            # 探测是否支持 handover 关键字，兼容只实现 (task_id, *, reason=...) 的旧签名子类或测试替身
-            sig = inspect.signature(release_fn)
-            if "handover" in sig.parameters or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-            ):
-                return await release_fn(item.task_id, reason=reason, handover=handover)
-            return await release_fn(item.task_id, reason=reason)
+            # handover 是 BaseAgent.release_delegation 的正式可选参数，全量透传，
+            # 由不需要交接摘要的默认实现与子类自行忽略
+            return await target.release_delegation(item.task_id, reason=reason, handover=handover)
         except Exception as exc:  # noqa: BLE001 - 收手异常不崩受理链路
             logger.warning(f"目标 '{target.name}' 收手异常（task_id={item.task_id}）: {exc}", exc=True)
             return None

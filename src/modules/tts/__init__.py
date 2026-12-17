@@ -41,7 +41,7 @@ from .backends.index_tts.provider import IndexTTSProvider, create_index_tts_prov
 from .backends.minimax.provider import MiniMaxTTSProvider, create_minimax_tts_provider
 from .backends.omni.provider import OmniTTSProvider, create_omni_tts_provider
 from .backends.openai.provider import OpenAITTSProvider, create_openai_tts_provider
-from .protocol import TTSProvider, TtsObservation
+from .protocol import PlaybackWarmup, TTSProvider, TtsObservation
 from .backends.voicebox.provider import VoiceboxProvider, create_voicebox_provider
 from .engine_missing_alert import TtsEngineMissingAlert
 from .wav_decoder import decode_wav_chunk, extract_pcm_from_wav
@@ -57,6 +57,7 @@ __all__ = [
     "VoiceboxProvider",
     "TTSProvider",
     "TtsObservation",
+    "PlaybackWarmup",
     # 工厂函数
     "create_edge_tts_provider",
     "create_gptsovits_provider",

@@ -233,9 +233,10 @@ async def test_chat_flush_timer_concurrent_reschedule_yield_cleanup_and_mid_awai
         players: Any = (),
         situation: Any = None,
         arrived_places: Any = (),
+        exclude_texts: Any = (),
         limit: int = 2,
     ) -> List[str]:
-        del game, texts, players, situation, arrived_places, limit
+        del game, texts, players, situation, arrived_places, exclude_texts, limit
         cue_round["n"] += 1
         if cue_round["n"] == 1:
             enter_first_cue.set()
