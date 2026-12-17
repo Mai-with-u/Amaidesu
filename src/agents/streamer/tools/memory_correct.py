@@ -517,7 +517,7 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
         on_written: Optional[Callable[[], Awaitable[None]]] = None,
         lead_agent_provider: Optional[Callable[[], str]] = None,
         archive_repo: Optional["ArchiveRepo"] = None,
-        maigo_bridge: Optional[Any] = None,
+        maigo_agent_view: Optional[Any] = None,
     ) -> None:
         self._repo = correction_repo
         self._session_provider = session_provider
@@ -530,7 +530,7 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
         self._on_written = on_written
         self._lead_agent_provider = lead_agent_provider
         self._archive = archive_repo
-        self._maigo_bridge = maigo_bridge
+        self._maigo_agent_view = maigo_agent_view
         self._logger = get_logger("MemoryCorrectionTool")
 
     @property
@@ -595,7 +595,7 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
 
         raw_target = str(args.get("target") or "").strip()
         if "跨端" in raw_target:
-            if self._maigo_bridge is None:
+            if self._maigo_agent_view is None:
                 return self._bounce(
                     tool_name,
                     "跨端约#N 来自其他分支同步记录，不在本端本地承诺表内，不能用 streamer_memory_correct 结案；请核对本端【还惦记的事】中的 约#N",
@@ -664,7 +664,7 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
                     target_title_text = archive_rows[0].text
                     target_quote_text = archive_rows[0].quote
         elif target_kind == "cross_promise":
-            prom = self._maigo_bridge.get_open_promise(target_id)
+            prom = self._maigo_agent_view.get_open_promise(target_id)
             if prom is None:
                 return self._bounce(tool_name, f"跨端约#{target_id} 不在本场未了结跨端约定清单中或已结案，无需重复更正")
             target_title_text = prom.content
@@ -732,7 +732,7 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
         if target_kind == "cross_promise":
             remote_status = "closed" if verdict == "done" else "void"
             note_text = f"{summary}（{verified_quote}）" if verified_quote else summary
-            resolved = await self._maigo_bridge.resolve_promise_now(
+            resolved = await self._maigo_agent_view.resolve_promise_now(
                 target_id,
                 status=remote_status,
                 note=note_text,
@@ -847,8 +847,8 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
             candidates.extend(d.summary for d in delegations if d.summary)
             candidates.extend(d.instruction for d in delegations if d.instruction)
         # 本场 MaiGO 发群、便条结单与留言板发送回执同样纳入 game_receipt 核对候选，避免依赖模型切换 self_seen。
-        if self._maigo_bridge is not None:
-            getter = getattr(self._maigo_bridge, "session_receipts", None)
+        if self._maigo_agent_view is not None:
+            getter = getattr(self._maigo_agent_view, "session_receipts", None)
             if callable(getter):
                 try:
                     receipts = getter()

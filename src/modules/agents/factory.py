@@ -191,8 +191,10 @@ def instantiate_agent(
         streamer_kwargs["config"] = cfg_obj
         if _accepts_init_kwarg(StreamerAgent, "lead_coordinator"):
             streamer_kwargs["lead_coordinator"] = deps.lead_coordinator
-        if _accepts_init_kwarg(StreamerAgent, "maigo_bridge"):
-            streamer_kwargs["maigo_bridge"] = deps.maigo_bridge
+        if _accepts_init_kwarg(StreamerAgent, "maigo_lifecycle"):
+            streamer_kwargs["maigo_lifecycle"] = deps.maigo_lifecycle
+        if _accepts_init_kwarg(StreamerAgent, "maigo_agent_view"):
+            streamer_kwargs["maigo_agent_view"] = deps.maigo_agent_view
         return StreamerAgent(**streamer_kwargs)
 
     if name == "minecraft":
@@ -229,9 +231,11 @@ def instantiate_agent(
             minecraft_kwargs["lead_coordinator"] = deps.lead_coordinator
         if _accepts_init_kwarg(MinecraftAgent, "embedding_setup"):
             minecraft_kwargs["embedding_setup"] = deps.embedding_setup
-        # 将 MaiGOBridge 的干净截图缓存池（PhotoSink 协议的桥上属性）透传给 MinecraftAgent；未启用 [maigo_sync] 时自然为 None
+        # 将播中视图的干净截图缓存池（PhotoSink 协议的视图上属性）透传给 MinecraftAgent；未启用 [maigo_sync] 时自然为 None
         if _accepts_init_kwarg(MinecraftAgent, "photo_buffer"):
-            minecraft_kwargs["photo_buffer"] = getattr(deps.maigo_bridge, "photo_buffer", None)
+            minecraft_kwargs["photo_buffer"] = (
+                deps.maigo_agent_view.photo_buffer if deps.maigo_agent_view is not None else None
+            )
         return MinecraftAgent(**minecraft_kwargs)
 
     if name == "text_adv":

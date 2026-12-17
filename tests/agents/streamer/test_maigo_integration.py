@@ -101,7 +101,7 @@ async def test_topic_deck_merges_and_consumes_virtual_maigo_cards() -> None:
     bus = EventBus()
     client = _FakeMaiGOClient()
     bridge = MaiGOBridge(event_bus=bus, client=client, retry_delays_ms=())
-    assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=1, kind=SESSION_KIND_LIVE))
+    assert await bridge.lifecycle.ensure_checked_out(LiveStartedPayload(live_session_id=1, kind=SESSION_KIND_LIVE))
 
     local_store = _LocalMemoryCardStore(
         [TalkCard(id=2, kind="episode", title="本地往场趣事", created_at_ms=1, updated_at_ms=1)]
@@ -110,8 +110,8 @@ async def test_topic_deck_merges_and_consumes_virtual_maigo_cards() -> None:
         local_store,
         session_id_fn=lambda: 1,
         clock=lambda: 1_000,
-        extra_cards_provider=bridge.virtual_cards,
-        on_extra_card_used=bridge.mark_card_used,
+        extra_cards_provider=bridge.agent_view.virtual_cards,
+        on_extra_card_used=bridge.agent_view.mark_card_used,
     )
     preset = await deck.refresh(should_preset=True)
     # 负数编号的跨端话头排在正数本地 episode 卡前面
@@ -123,9 +123,9 @@ async def test_topic_deck_merges_and_consumes_virtual_maigo_cards() -> None:
     assert chosen is not None and chosen.id == -33
     assert local_store.mark_used_calls == []
     assert [c.id for c in deck.preset_cards()] == [2]
-    assert await bridge.flush_heartbeat() is True
+    assert await bridge.agent_view.flush_heartbeat() is True
     assert client.heartbeats[0]["consumed_seed_ids"] == [33]
-    await bridge.stop()
+    await bridge.lifecycle.stop()
 
 
 async def test_memory_cues_cross_channel_person_and_forgetting_guard(tmp_path: Path) -> None:
@@ -140,7 +140,7 @@ async def test_memory_cues_cross_channel_person_and_forgetting_guard(tmp_path: P
 
     try:
         sid = await db.sessions.insert_live_session(started_at_ms=now_value)
-        assert await bridge.ensure_checked_out(
+        assert await bridge.lifecycle.ensure_checked_out(
             LiveStartedPayload(live_session_id=sid, kind=SESSION_KIND_LIVE, started_at_ms=now_value)
         )
         provider = MemoryCueProvider(
@@ -150,7 +150,7 @@ async def test_memory_cues_cross_channel_person_and_forgetting_guard(tmp_path: P
             game_player_repo=db.game_players,
             privacy_service=privacy,
             current_session_provider=lambda: sid,
-            cross_channel_person_lookup=bridge.lookup_person_cue,
+            cross_channel_person_lookup=bridge.agent_view.lookup_person_cue,
             clock=lambda: now_value,
         )
 
@@ -203,7 +203,7 @@ async def test_memory_cues_cross_channel_person_and_forgetting_guard(tmp_path: P
             game_player_repo=db.game_players,
             privacy_service=privacy,
             current_session_provider=lambda: sid2,
-            cross_channel_person_lookup=bridge.lookup_person_cue,
+            cross_channel_person_lookup=bridge.agent_view.lookup_person_cue,
             clock=lambda: now_value,
         )
         blocked = await provider_forget.collect(
@@ -212,7 +212,7 @@ async def test_memory_cues_cross_channel_person_and_forgetting_guard(tmp_path: P
         )
         assert blocked.card_count == 0
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
         await privacy.close()
         await db.close()
 

@@ -297,9 +297,9 @@ class StreamerSessionEventsMixin:
             # 上一场若还没整理完，补整理排到后台跑，不阻塞开播；跑完后的下一个决策回合自然重渲出
             # 新记忆摘要，这期间记忆摘要退化为更早一场的档案
             self._sync_current_saves()
-            if self._maigo_bridge is not None:
+            if self._maigo_lifecycle is not None:
                 try:
-                    await self._maigo_bridge.ensure_checked_out(payload, save_id=self._primary_save_id())
+                    await self._maigo_lifecycle.ensure_checked_out(payload, save_id=self._primary_save_id())
                 except Exception as exc:  # noqa: BLE001 - 跨端签出失败不阻断开播主链路
                     self._logger.warning(f"MaiGO 开播签出异常（降级为单机记忆）: {exc}", exc=exc)
             await self._refresh_memory_brief(kind=payload.kind, announce=True)
@@ -969,7 +969,7 @@ class StreamerSessionEventsMixin:
                 )
         # 概览排在清理之后：它的原料（话题摘要、游戏事件）不含观众昵称，不依赖遮名集合
         await self._write_session_overview(live_session_id)
-        if settle and self._maigo_bridge is not None:
+        if settle and self._maigo_lifecycle is not None:
             artifacts = SessionArtifacts(
                 archive_repo=self._archive_repo,
                 commitments_repo=self._commitments_repo,
@@ -982,7 +982,7 @@ class StreamerSessionEventsMixin:
                 work_docs_repo=self._work_docs_repo,
             )
             try:
-                await self._maigo_bridge.push_settled_session(
+                await self._maigo_lifecycle.push_settled_session(
                     live_session_id,
                     artifacts=artifacts,
                     save_id=self._primary_save_id(),
@@ -992,9 +992,9 @@ class StreamerSessionEventsMixin:
 
     async def _query_cross_branch_recall(self, query: str, limit: int) -> List[RecallEntry]:
         """场中联邦回忆回调：向 MaiGO 短超时拉取其他分支（QQ群/B站/X等）的高置信度记录。"""
-        if self._maigo_bridge is None:
+        if self._maigo_agent_view is None:
             return []
-        hits = await self._maigo_bridge.recall_cross_branch(query, limit=limit)
+        hits = await self._maigo_agent_view.recall_cross_branch(query, limit=limit)
         entries: List[RecallEntry] = []
         for idx, hit in enumerate(hits):
             text = str(hit.get("text") or "").strip()

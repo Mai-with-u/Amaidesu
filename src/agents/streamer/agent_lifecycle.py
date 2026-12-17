@@ -25,10 +25,12 @@ class StreamerLifecycleMixin:
         self._register_tools()
 
         # 绑定 MaiGO 播中跨端实时信令投递回调（开启 [maigo_sync] 且桥接器支持时生效）
-        if self._maigo_bridge is not None and callable(getattr(self._maigo_bridge, "bind_signal_handler", None)):
-            self._maigo_bridge.bind_signal_handler(self._on_maigo_live_signal)
-        if self._maigo_bridge is not None and callable(getattr(self._maigo_bridge, "bind_board_message_handler", None)):
-            self._maigo_bridge.bind_board_message_handler(self._on_maigo_board_messages)
+        if self._maigo_lifecycle is not None and callable(getattr(self._maigo_lifecycle, "bind_signal_handler", None)):
+            self._maigo_lifecycle.bind_signal_handler(self._on_maigo_live_signal)
+        if self._maigo_lifecycle is not None and callable(
+            getattr(self._maigo_lifecycle, "bind_board_message_handler", None)
+        ):
+            self._maigo_lifecycle.bind_board_message_handler(self._on_maigo_board_messages)
 
         # 订阅 room.message.*（collectors emit 的语义域事件）
         if self._event_bus is not None:
@@ -96,10 +98,12 @@ class StreamerLifecycleMixin:
         self._running = False
 
         # 解绑 MaiGO 实时信令回调，防止停机期间再投递提醒
-        if self._maigo_bridge is not None and callable(getattr(self._maigo_bridge, "bind_signal_handler", None)):
-            self._maigo_bridge.bind_signal_handler(None)
-        if self._maigo_bridge is not None and callable(getattr(self._maigo_bridge, "bind_board_message_handler", None)):
-            self._maigo_bridge.bind_board_message_handler(None)
+        if self._maigo_lifecycle is not None and callable(getattr(self._maigo_lifecycle, "bind_signal_handler", None)):
+            self._maigo_lifecycle.bind_signal_handler(None)
+        if self._maigo_lifecycle is not None and callable(
+            getattr(self._maigo_lifecycle, "bind_board_message_handler", None)
+        ):
+            self._maigo_lifecycle.bind_board_message_handler(None)
 
         # 先取消未跑完的轻量进房欢迎任务，防止停机途中继续向发声管线塞台词
         await self._cancel_enter_welcome_task()

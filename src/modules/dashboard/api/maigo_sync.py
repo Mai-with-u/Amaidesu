@@ -31,15 +31,15 @@ from src.modules.dashboard.schemas.maigo_sync import (
 )
 
 if TYPE_CHECKING:
-    from src.modules.maigo_sync.bridge import MaiGOBridge
+    from src.modules.maigo_sync.sync_status import MaiGOSyncStatus
     from src.modules.maigo_sync.synced_content import MaigoSyncContentService
 
 router = APIRouter()
 
-# 桥接器按可选组件注入：未启用时为 None，端点各自降级（见模块 docstring）
-MaigoBridgeDep = Annotated[
-    Optional["MaiGOBridge"],
-    Depends(server_component("maigo_bridge", required=False)),
+# 同步观测面按可选组件注入：未启用时为 None，端点各自降级（见模块 docstring）
+MaigoSyncStatusDep = Annotated[
+    Optional["MaiGOSyncStatus"],
+    Depends(server_component("maigo_sync_status", required=False)),
 ]
 MaigoContentDep = Annotated[
     Optional["MaigoSyncContentService"],
@@ -54,36 +54,36 @@ def _page_args(limit: int, offset: int) -> tuple[int, int]:
 
 
 @router.get("/status", response_model=MaigoSyncStatusResponse, summary="同步桥接器运行态快照")
-async def get_sync_status(bridge: MaigoBridgeDep) -> MaigoSyncStatusResponse:
+async def get_sync_status(status_facet: MaigoSyncStatusDep) -> MaigoSyncStatusResponse:
     """本场签出状态、心跳健康、话头与便条计数；未启用时只回 assembled=false。"""
-    if bridge is None:
+    if status_facet is None:
         return MaigoSyncStatusResponse(assembled=False)
-    return MaigoSyncStatusResponse(assembled=True, **bridge.snapshot())
+    return MaigoSyncStatusResponse(assembled=True, **status_facet.snapshot())
 
 
 @router.get("/backfill", response_model=MaigoBackfillResponse, summary="历史回填运行态与断点计数")
-async def get_backfill_status(bridge: MaigoBridgeDep) -> MaigoBackfillResponse:
+async def get_backfill_status(status_facet: MaigoSyncStatusDep) -> MaigoBackfillResponse:
     """本轮回填跑到哪、断点推进到哪；回填器未装配时 available=false。"""
-    if bridge is None:
+    if status_facet is None:
         return MaigoBackfillResponse(available=False)
-    return MaigoBackfillResponse(**await bridge.backfill_status())
+    return MaigoBackfillResponse(**await status_facet.backfill_status())
 
 
 @router.get("/pending", response_model=MaigoPendingCheckinResponse, summary="待补推签入条目清单")
-async def list_pending_checkins(bridge: MaigoBridgeDep) -> MaigoPendingCheckinResponse:
+async def list_pending_checkins(status_facet: MaigoSyncStatusDep) -> MaigoPendingCheckinResponse:
     """签入重试用尽后落盘的待补推条目（就地 JSONL 队列镜像）；未启用或队列为空时回空列表。"""
-    if bridge is None:
+    if status_facet is None:
         return MaigoPendingCheckinResponse(items=[])
-    rows = await bridge.pending_checkins()
+    rows = await status_facet.pending_checkins()
     return MaigoPendingCheckinResponse(items=[MaigoPendingCheckinItem(**row) for row in rows])
 
 
 @router.get("/remote-overview", response_model=MaigoRemoteOverviewResponse, summary="MaiGO 各分支在线态")
-async def get_remote_overview(bridge: MaigoBridgeDep) -> MaigoRemoteOverviewResponse:
+async def get_remote_overview(status_facet: MaigoSyncStatusDep) -> MaigoRemoteOverviewResponse:
     """MaiGO 服务端视角的各接入分支在线态与近期签出场次；查询失败按 ok=false 降级。"""
-    if bridge is None:
+    if status_facet is None:
         return MaigoRemoteOverviewResponse(ok=False, error="MaiGO 同步未启用")
-    return MaigoRemoteOverviewResponse(**await bridge.remote_overview())
+    return MaigoRemoteOverviewResponse(**await status_facet.remote_overview())
 
 
 @router.get("/content/backfill/l1", response_model=MaigoPushedL1Response, summary="已回填 L1 主线事件清单")

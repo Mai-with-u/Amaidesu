@@ -132,7 +132,7 @@ async def test_checkout_cache_rehearsal_skip_and_heartbeat_consumption() -> None
     bus = EventBus()
     client = StubMaiGOClient()
     bridge = MaiGOBridge(event_bus=bus, client=client, heartbeat_interval_ms=60_000, retry_delays_ms=())
-    bridge.setup()
+    bridge.lifecycle.setup()
     try:
         # 彩排场完全跳过，不发起任何远端请求
         await bus.emit(
@@ -142,7 +142,7 @@ async def test_checkout_cache_rehearsal_skip_and_heartbeat_consumption() -> None
         )
         await bus.wait_until_drained()
         assert len(client.checkouts) == 0
-        assert bridge.render_brief_extension() == ""
+        assert bridge.agent_view.render_brief_extension() == ""
 
         # 正式场开播签出并冻结扩展简报，多次读取逐字节一致
         await bus.emit(
@@ -159,24 +159,24 @@ async def test_checkout_cache_rehearsal_skip_and_heartbeat_consumption() -> None
         )
         await bus.wait_until_drained()
         assert len(client.checkouts) == 1
-        assert bridge.checkout_id == "chk-101"
-        ext1 = bridge.render_brief_extension()
-        ext2 = bridge.render_brief_extension()
+        assert bridge.agent_view.checkout_id == "chk-101"
+        ext1 = bridge.agent_view.render_brief_extension()
+        ext2 = bridge.agent_view.render_brief_extension()
         assert ext1 == ext2
         assert "粘土捏鱼" in ext1 and "新灯塔" in ext1 and "save-ocean-1" in ext1
 
-        cards = bridge.virtual_cards()
+        cards = bridge.agent_view.virtual_cards()
         assert len(cards) == 1 and cards[0].id == -21 and "[今日见闻]" in cards[0].title
-        assert bridge.lookup_person_cue("bilibili", "20002") == (
+        assert bridge.agent_view.lookup_person_cue("bilibili", "20002") == (
             7,
             "老熟人甲：在群里聊过下午的手工视频，刚在游戏里见过。",
         )
         # Minecraft UUID 不区分大小写命中
-        assert bridge.lookup_person_cue("minecraft", "00000000-0000-0000-0000-000000000001") is not None
+        assert bridge.agent_view.lookup_person_cue("minecraft", "00000000-0000-0000-0000-000000000001") is not None
 
         # 选用负数虚拟卡后从可用列表移除，并随下一次心跳上报 consumed_seed_ids
-        bridge.mark_card_used(-21)
-        assert bridge.virtual_cards() == []
+        bridge.agent_view.mark_card_used(-21)
+        assert bridge.agent_view.virtual_cards() == []
         await bus.emit(
             CoreEvents.RUNDOWN_CHANGED,
             RundownChangedPayload(rundown_id="r1", segment_id="talk", segment_title="自由杂谈", index=0, total=2),
@@ -190,11 +190,11 @@ async def test_checkout_cache_rehearsal_skip_and_heartbeat_consumption() -> None
         assert hb_body["consumed_seed_ids"] == [21]
 
         # 再次发送心跳不再重复上传已送出的 seed_id
-        assert await bridge.flush_heartbeat(save_id="save-ocean-1") is True
+        assert await bridge.agent_view.flush_heartbeat(save_id="save-ocean-1") is True
         assert client.heartbeats[1][1]["consumed_seed_ids"] == []
         assert client.heartbeats[1][1]["save_id"] == "save-ocean-1"
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
     assert client.closed is True
 
 
@@ -278,14 +278,14 @@ async def test_push_settled_session_filters_forgetting_players_and_replays_pendi
             retry_delays_ms=(0,),
             clock_ms=lambda: 1_025_000,
         )
-        bridge.setup()
+        bridge.lifecycle.setup()
         await bus.emit(
             CoreEvents.LIVE_STARTED,
             LiveStartedPayload(live_session_id=sid, kind=SESSION_KIND_LIVE, started_at_ms=1_000_000),
             source="test",
         )
         await bus.wait_until_drained()
-        bridge.mark_promise_resolved(9, status="closed")
+        bridge.agent_view.mark_promise_resolved(9, status="closed")
 
         await bus.emit(
             CoreEvents.LIVE_ENDED,
@@ -294,7 +294,7 @@ async def test_push_settled_session_filters_forgetting_players_and_replays_pendi
         )
         await bus.wait_until_drained()
 
-        ok = await bridge.push_settled_session(
+        ok = await bridge.lifecycle.push_settled_session(
             sid,
             artifacts=SessionArtifacts(
                 archive_repo=db.archive,
@@ -308,7 +308,7 @@ async def test_push_settled_session_filters_forgetting_players_and_replays_pendi
         assert pending_path.exists()
 
         # 服务端恢复后调用 replay_pending_checkins 补推成功并清理队列文件
-        replayed = await bridge.replay_pending_checkins()
+        replayed = await bridge.lifecycle.replay_pending_checkins()
         assert replayed == 1
         assert not pending_path.exists()
 
@@ -323,7 +323,7 @@ async def test_push_settled_session_filters_forgetting_players_and_replays_pendi
         # 仅保留未请求遗忘的玩家互动，遗忘玩家绝不外泄
         assert len(sent_payload["interactions"]) == 1
         assert sent_payload["interactions"][0]["display_name"] == "老熟人甲"
-        await bridge.stop()
+        await bridge.lifecycle.stop()
     finally:
         await db.close()
 
@@ -333,7 +333,7 @@ async def test_offline_degrades_gracefully_without_exceptions(tmp_path: Path) ->
     client = StubMaiGOClient()
     client.fail_checkout = ConnectionError("connection refused")
     bridge = MaiGOBridge(event_bus=bus, client=client, retry_delays_ms=())
-    bridge.setup()
+    bridge.lifecycle.setup()
     try:
         await bus.emit(
             CoreEvents.LIVE_STARTED,
@@ -341,14 +341,14 @@ async def test_offline_degrades_gracefully_without_exceptions(tmp_path: Path) ->
             source="test",
         )
         await bus.wait_until_drained()
-        assert bridge.checkout_id == ""
-        assert bridge.render_brief_extension() == ""
-        assert bridge.virtual_cards() == []
-        assert bridge.lookup_person_cue("bilibili", "20002") is None
-        assert await bridge.flush_heartbeat() is False
-        assert await bridge.push_settled_session(99, artifacts=SessionArtifacts()) is False
+        assert bridge.agent_view.checkout_id == ""
+        assert bridge.agent_view.render_brief_extension() == ""
+        assert bridge.agent_view.virtual_cards() == []
+        assert bridge.agent_view.lookup_person_cue("bilibili", "20002") is None
+        assert await bridge.agent_view.flush_heartbeat() is False
+        assert await bridge.lifecycle.push_settled_session(99, artifacts=SessionArtifacts()) is False
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_main_wiring_builds_optional_bridge(tmp_path: Path) -> None:
@@ -364,7 +364,7 @@ async def test_main_wiring_builds_optional_bridge(tmp_path: Path) -> None:
             database=db,
         )
         assert bridge is not None
-        await bridge.stop()
+        await bridge.lifecycle.stop()
     finally:
         await db.close()
 
@@ -511,11 +511,11 @@ async def test_startup_backfill_high_signal_idempotent_and_resumable(tmp_path: P
         clock_ms=lambda: now_val,
     )
     # 首次服务端离线：失败后不写完成状态，留待下次重启续传
-    assert await bridge.run_startup_backfill() == 0
+    assert await bridge.lifecycle.run_startup_backfill() == 0
     assert not state_file.exists()
 
     client.fail_post_after = None
-    sent = await bridge.run_startup_backfill()
+    sent = await bridge.lifecycle.run_startup_backfill()
     assert sent >= 6
     assert state_file.exists()
 
@@ -547,7 +547,7 @@ async def test_startup_backfill_high_signal_idempotent_and_resumable(tmp_path: P
     assert not any("遗忘玩家" in f for f in facts)
 
     # 再次运行保持幂等，不再重复推送已标记完成的场次、原件与关系
-    assert await bridge.run_startup_backfill() == 0
+    assert await bridge.lifecycle.run_startup_backfill() == 0
 
     # 验证场中跨端联邦回忆：保留 QQ群/B站 命中并剔除本地直播间回声
     client.recall_response = {
@@ -568,10 +568,10 @@ async def test_startup_backfill_high_signal_idempotent_and_resumable(tmp_path: P
             },
         ],
     }
-    fed_hits = await bridge.recall_cross_branch("灯塔", limit=3)
+    fed_hits = await bridge.agent_view.recall_cross_branch("灯塔", limit=3)
     assert len(fed_hits) == 1
     assert "QQ群" in fed_hits[0]["text"]
-    await bridge.stop()
+    await bridge.lifecycle.stop()
 
 
 async def test_startup_backfill_chunked_archive_binds_external_episode_id(tmp_path: Path) -> None:
@@ -666,7 +666,7 @@ async def test_bridge_exception_warnings_include_class_name_without_trailing_col
         # 1) 开播签出失败
         client.fail_checkout = exc_factory()
         assert (
-            await bridge.ensure_checked_out(
+            await bridge.lifecycle.ensure_checked_out(
                 LiveStartedPayload(live_session_id=88, kind=SESSION_KIND_LIVE, started_at_ms=10_000)
             )
             is False
@@ -679,14 +679,14 @@ async def test_bridge_exception_warnings_include_class_name_without_trailing_col
         warnings.clear()
         client.fail_checkout = None
         assert (
-            await bridge.ensure_checked_out(
+            await bridge.lifecycle.ensure_checked_out(
                 LiveStartedPayload(live_session_id=89, kind=SESSION_KIND_LIVE, started_at_ms=11_000)
             )
             is True
         )
 
         client.fail_heartbeat = exc_factory()
-        assert await bridge.flush_heartbeat() is False
+        assert await bridge.agent_view.flush_heartbeat() is False
         assert any("MaiGO 心跳上报失败" in line and line.endswith(f": {expected_suffix}") for line in warnings), (
             warnings
         )
@@ -694,7 +694,7 @@ async def test_bridge_exception_warnings_include_class_name_without_trailing_col
         warnings.clear()
         client.fail_checkin_times = 1
         client.checkin_error = exc_factory()
-        assert await bridge.push_settled_session(89, artifacts=SessionArtifacts()) is False
+        assert await bridge.lifecycle.push_settled_session(89, artifacts=SessionArtifacts()) is False
         assert any(
             "MaiGO 下播签入失败（checkout=chk-101）" in line and line.endswith(f": {expected_suffix}")
             for line in warnings
@@ -704,12 +704,12 @@ async def test_bridge_exception_warnings_include_class_name_without_trailing_col
         warnings.clear()
         client.fail_checkin_times = 1
         client.checkin_error = exc_factory()
-        assert await bridge.replay_pending_checkins() == 0
+        assert await bridge.lifecycle.replay_pending_checkins() == 0
         assert any("MaiGO 补推签入失败" in line and line.endswith(f": {expected_suffix}") for line in warnings), (
             warnings
         )
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 def test_format_brief_extension_rewrites_promise_tags_and_deduplicates_self_branch_echoes() -> None:
@@ -822,24 +822,26 @@ async def test_bridge_filters_self_branch_promises_in_brief_but_retains_anchor_f
         bridge = MaiGOBridge(event_bus=bus, client=client, retry_delays_ms=(), clock_ms=lambda: 2_020_000)
         try:
             assert (
-                await bridge.ensure_checked_out(
+                await bridge.lifecycle.ensure_checked_out(
                     LiveStartedPayload(live_session_id=sid, kind=SESSION_KIND_LIVE, started_at_ms=2_000_000)
                 )
                 is True
             )
-            ext = bridge.render_brief_extension()
+            ext = bridge.agent_view.render_brief_extension()
             assert "整理树场苗槽" not in ext
             assert "[跨端约#32]" in ext
             assert ext.count("周末在群里发新歌单") == 1
 
             assert (
-                await bridge.push_settled_session(sid, artifacts=SessionArtifacts(commitments_repo=db.commitments))
+                await bridge.lifecycle.push_settled_session(
+                    sid, artifacts=SessionArtifacts(commitments_repo=db.commitments)
+                )
                 is True
             )
             _, payload = client.checkins[-1]
             assert any(p["anchor_id"] == 15 and p["status"] == "closed" for p in payload["promises"])
         finally:
-            await bridge.stop()
+            await bridge.lifecycle.stop()
     finally:
         await db.close()
 
@@ -977,7 +979,7 @@ async def test_realtime_signals_live_activity_and_maigo_tool_provider() -> None:
         sse_enabled=False,
         clock_ms=lambda: now_val,
     )
-    bridge.setup()
+    bridge.lifecycle.setup()
 
     received: List[LiveSignalEntry] = []
 
@@ -985,7 +987,7 @@ async def test_realtime_signals_live_activity_and_maigo_tool_provider() -> None:
         received.append(entry)
         return True
 
-    bridge.bind_signal_handler(_handler)
+    bridge.lifecycle.bind_signal_handler(_handler)
 
     try:
         started = LiveStartedPayload(
@@ -996,7 +998,7 @@ async def test_realtime_signals_live_activity_and_maigo_tool_provider() -> None:
             room_id="9001",
             started_at_ms=now_val,
         )
-        assert await bridge.ensure_checked_out(started, save_id="save-demo-1") is True
+        assert await bridge.lifecycle.ensure_checked_out(started, save_id="save-demo-1") is True
 
         # 1. 收到副屏托付：通过心跳增量拉回、触发回调、去重并回写 delivered
         client.pending_signals = [
@@ -1010,13 +1012,13 @@ async def test_realtime_signals_live_activity_and_maigo_tool_provider() -> None:
                 "created_at_ms": now_val + 1_000,
             }
         ]
-        assert await bridge.flush_heartbeat() is True
+        assert await bridge.agent_view.flush_heartbeat() is True
         assert len(received) == 1
         assert received[0].id == 12 and received[0].requester == "群友乙"
         assert client.signal_patches[-1] == ("chk-101", 12, {"status": "delivered"})
 
         # 再次心跳带上游标 last_signal_id=12，不重复投递
-        assert await bridge.flush_heartbeat() is True
+        assert await bridge.agent_view.flush_heartbeat() is True
         assert len(received) == 1
         assert client.heartbeats[-1][1]["last_signal_id"] == 12
 
@@ -1039,7 +1041,7 @@ async def test_realtime_signals_live_activity_and_maigo_tool_provider() -> None:
 
         # 3. MaiGOToolProvider 动态跟随当前主控 Agent，并打通结单、主动发群与查看副屏动态
         current_lead: List[Optional[str]] = [None]
-        provider = MaiGOToolProvider(bridge, lead_agent_provider=lambda: current_lead[0])
+        provider = MaiGOToolProvider(bridge.agent_view, lead_agent_provider=lambda: current_lead[0])
         specs_streamer = list(provider.list_tools())
         assert {s.full_name for s in specs_streamer} == {
             "maigo_update_note",
@@ -1063,7 +1065,7 @@ async def test_realtime_signals_live_activity_and_maigo_tool_provider() -> None:
         )
         assert upd_res.success is True
         assert client.signal_patches[-1] == ("chk-101", 12, {"status": "done", "reply_note": "水放进终端啦"})
-        assert bridge.open_live_signals() == []
+        assert bridge.agent_view.open_live_signals() == []
 
         # 调用 maigo_post_to_group 主动向副屏群聊说话：未登记频道名录时不该暴露 group 参数，发往默认主互通群
         post_spec = next(s for s in specs_game if s.name == "post_to_group")
@@ -1083,7 +1085,7 @@ async def test_realtime_signals_live_activity_and_maigo_tool_provider() -> None:
         assert chk_res.success is True
         assert "新建筑计划" in chk_res.content
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 class _RecordingResponse:
@@ -1401,10 +1403,10 @@ async def test_observation_snapshot_pending_checkins_and_remote_overview(tmp_pat
         retry_delays_ms=(),
         clock_ms=lambda: 5_000,
     )
-    bridge.setup()
+    bridge.lifecycle.setup()
     try:
         # 未开播快照：基线值；base_url 取协议声明字段（替身默认空串）
-        snap = bridge.snapshot()
+        snap = bridge.sync_status.snapshot()
         assert snap["live"] is False and snap["live_session_id"] is None
         assert snap["checkout_id"] == "" and snap["checkout_failed_sessions"] == []
         assert snap["base_url"] == ""
@@ -1418,7 +1420,7 @@ async def test_observation_snapshot_pending_checkins_and_remote_overview(tmp_pat
             source="test",
         )
         await bus.wait_until_drained()
-        snap = bridge.snapshot()
+        snap = bridge.sync_status.snapshot()
         assert snap["live"] is False and snap["checkout_failed_sessions"] == [71]
 
         # 正常签出：话头卡计数、选用计数、心跳成功时刻与循环存活可见
@@ -1429,9 +1431,9 @@ async def test_observation_snapshot_pending_checkins_and_remote_overview(tmp_pat
             source="test",
         )
         await bus.wait_until_drained()
-        bridge.mark_card_used(-21)
-        assert await bridge.flush_heartbeat() is True
-        snap = bridge.snapshot()
+        bridge.agent_view.mark_card_used(-21)
+        assert await bridge.agent_view.flush_heartbeat() is True
+        snap = bridge.sync_status.snapshot()
         assert snap["live"] is True and snap["live_session_id"] == 72
         assert snap["session_title"] == "观测场" and snap["checkout_id"] == "chk-101"
         assert snap["topic_cards"] == {"total": 1, "used": 1}
@@ -1451,8 +1453,8 @@ async def test_observation_snapshot_pending_checkins_and_remote_overview(tmp_pat
                 "created_at_ms": 4_000,
             }
         ]
-        assert await bridge.flush_heartbeat() is True
-        signals = bridge.snapshot()["open_signals"]
+        assert await bridge.agent_view.flush_heartbeat() is True
+        signals = bridge.sync_status.snapshot()["open_signals"]
         assert len(signals) == 1
         assert signals[0] == {
             "signal_id": 33,
@@ -1482,7 +1484,7 @@ async def test_observation_snapshot_pending_checkins_and_remote_overview(tmp_pat
                 }
             ],
         }
-        overview = await bridge.remote_overview()
+        overview = await bridge.sync_status.remote_overview()
         assert overview["ok"] is True
         assert overview["branches"][0]["branch_id"] == "amaidesu"
         assert overview["recent_sessions"][0]["active"] is True
@@ -1495,8 +1497,8 @@ async def test_observation_snapshot_pending_checkins_and_remote_overview(tmp_pat
             source="test",
         )
         await bus.wait_until_drained()
-        assert await bridge.push_settled_session(72, artifacts=SessionArtifacts()) is False
-        rows = await bridge.pending_checkins()
+        assert await bridge.lifecycle.push_settled_session(72, artifacts=SessionArtifacts()) is False
+        rows = await bridge.sync_status.pending_checkins()
         assert len(rows) == 1
         row = rows[0]
         assert row["checkout_id"] == "chk-101"
@@ -1504,9 +1506,9 @@ async def test_observation_snapshot_pending_checkins_and_remote_overview(tmp_pat
         assert row["failed_at_ms"] == 5_000
         assert "RuntimeError" in row["error_text"]
         # 待签入场次从快照可见（已出 _sessions 前依赖落盘，此处已落盘故为空）
-        assert bridge.snapshot()["sessions_pending_checkin"] == []
+        assert bridge.sync_status.snapshot()["sessions_pending_checkin"] == []
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
     assert client.closed is True
 
 
@@ -1515,9 +1517,9 @@ async def test_client_missing_protocol_method_fails_loudly() -> None:
     bridge = MaiGOBridge(event_bus=EventBus(), client=SimpleNamespace(), retry_delays_ms=())
     try:
         with pytest.raises(AttributeError):
-            await bridge.remote_overview()
+            await bridge.sync_status.remote_overview()
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_backfill_runtime_snapshot_and_completed_counts(tmp_path: Path) -> None:
@@ -1644,9 +1646,11 @@ async def test_photo_buffer_ttl_dedup_upload_and_idea_signal_isolation() -> None
         delivered.append(sig)
         return True
 
-    bridge.bind_signal_handler(_handler)
+    bridge.lifecycle.bind_signal_handler(_handler)
     try:
-        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=202, kind=SESSION_KIND_LIVE))
+        assert await bridge.lifecycle.ensure_checked_out(
+            LiveStartedPayload(live_session_id=202, kind=SESSION_KIND_LIVE)
+        )
         # 开播签出会清空上一场遗留截图，重新放入本场刚拍的两张干净截图
         assert buf.get("photo_1") is None
         pid_post = buf.stash(jpeg_bytes, summary="飞艇外景", saved_path="/tmp/live-1.jpg")
@@ -1674,12 +1678,12 @@ async def test_photo_buffer_ttl_dedup_upload_and_idea_signal_isolation() -> None
                 "created_at_ms": now_val + 1,
             },
         ]
-        assert await bridge.pull_pending_signals() == 2
+        assert await bridge.agent_view.pull_pending_signals() == 2
         assert [s.kind for s in delivered] == ["idea", "action"]
         # idea 绝不进入本场必须履约结案的 open_live_signals 清单，只留 action
-        assert [s.id for s in bridge.open_live_signals()] == [32]
+        assert [s.id for s in bridge.agent_view.open_live_signals()] == [32]
 
-        provider = MaiGOToolProvider(bridge, lead_agent_provider=lambda: "minecraft")
+        provider = MaiGOToolProvider(bridge.agent_view, lead_agent_provider=lambda: "minecraft")
         # 晒图发群：先上传拿 media_id，再附带在 from_live post 信令里
         post_res = await provider.invoke(
             ToolInvocation(
@@ -1713,7 +1717,7 @@ async def test_photo_buffer_ttl_dedup_upload_and_idea_signal_isolation() -> None
         assert expired_res.success is False
         assert "过期" in (expired_res.error_message or "")
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_bridge_journals_checkout_signals_topic_used_and_sent_checkin(tmp_path: Path) -> None:
@@ -1730,7 +1734,7 @@ async def test_bridge_journals_checkout_signals_topic_used_and_sent_checkin(tmp_
         checkin_sent_log=sent_log,
         received_log=received_log,
     )
-    bridge.setup()
+    bridge.lifecycle.setup()
     try:
         # 开播签出 → checkout_brief 留档（简报/话头卡/承诺随行）
         await bus.emit(
@@ -1744,7 +1748,7 @@ async def test_bridge_journals_checkout_signals_topic_used_and_sent_checkin(tmp_
         assert received[0]["topic_cards"][0]["title"] == "粘土手工甲鱼视频"
 
         # 选用跨端话头 → topic_used 留档
-        bridge.mark_card_used(-21)
+        bridge.agent_view.mark_card_used(-21)
         received = received_log.read_all()
         assert received[-1]["kind"] == "topic_used" and received[-1]["title"] == "粘土手工甲鱼视频"
 
@@ -1752,16 +1756,16 @@ async def test_bridge_journals_checkout_signals_topic_used_and_sent_checkin(tmp_
         client.pending_signals = [
             {"id": 12, "kind": "action", "requester": "憧憬少", "content": "帮我带杯水", "status": "pending"}
         ]
-        assert await bridge.flush_heartbeat() is True
+        assert await bridge.agent_view.flush_heartbeat() is True
         received = received_log.read_all()
         assert any(r["kind"] == "signal" and r["content"] == "帮我带杯水" for r in received)
 
         # 签入成功 → 留档当次实际载荷
-        assert await bridge.push_settled_session(91, artifacts=SessionArtifacts()) is True
+        assert await bridge.lifecycle.push_settled_session(91, artifacts=SessionArtifacts()) is True
         (sent,) = sent_log.read_all()
         assert sent["live_session_id"] == 91 and sent["payload"]["discarded"] is False
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
     # 第二座桥：签入持续失败 → 只落待补推队列，不写签入留档
     bus2 = EventBus()
@@ -1776,7 +1780,7 @@ async def test_bridge_journals_checkout_signals_topic_used_and_sent_checkin(tmp_
         checkin_sent_log=sent_log2,
         pending_log_path=tmp_path / "pending.jsonl",
     )
-    bridge2.setup()
+    bridge2.lifecycle.setup()
     try:
         await bus2.emit(
             CoreEvents.LIVE_STARTED,
@@ -1784,11 +1788,11 @@ async def test_bridge_journals_checkout_signals_topic_used_and_sent_checkin(tmp_
             source="test",
         )
         await bus2.wait_until_drained()
-        assert await bridge2.push_settled_session(92, artifacts=SessionArtifacts()) is False
+        assert await bridge2.lifecycle.push_settled_session(92, artifacts=SessionArtifacts()) is False
         assert sent_log2.read_all() == []
         assert (tmp_path / "pending.jsonl").is_file()  # 待补推条目照旧落盘
     finally:
-        await bridge2.stop()
+        await bridge2.lifecycle.stop()
 
 
 async def test_resolve_promise_http_immediate_and_offline_fallback(tmp_path: Path) -> None:
@@ -1833,29 +1837,31 @@ async def test_resolve_promise_http_immediate_and_offline_fallback(tmp_path: Pat
     )
     bridge = MaiGOBridge(event_bus=bus, client=client, sse_enabled=False, retry_delays_ms=())
     try:
-        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=301, kind=SESSION_KIND_LIVE))
-        ext_before = bridge.render_brief_extension()
+        assert await bridge.lifecycle.ensure_checked_out(
+            LiveStartedPayload(live_session_id=301, kind=SESSION_KIND_LIVE)
+        )
+        ext_before = bridge.agent_view.render_brief_extension()
         assert "跨端约#82" in ext_before and "跨端约#84" in ext_before
 
         # 1) 在线即时结案：HTTP 调用成功，且从扩展简报立即摘除
-        r1 = await bridge.resolve_promise_now(82, status="closed", note="已放回箱子")
+        r1 = await bridge.agent_view.resolve_promise_now(82, status="closed", note="已放回箱子")
         assert r1["ok"] is True and r1["synced_now"] is True and r1["queued_for_checkin"] is False
-        assert bridge.get_open_promise(82) is None
-        assert "跨端约#82" not in bridge.render_brief_extension()
-        assert "跨端约#83" in bridge.render_brief_extension()
+        assert bridge.agent_view.get_open_promise(82) is None
+        assert "跨端约#82" not in bridge.agent_view.render_brief_extension()
+        assert "跨端约#83" in bridge.agent_view.render_brief_extension()
 
         # 2) 服务端暂时断连时降级兜底：记入下播签入待推列表并同样立即摘除简报
         client.fail_resolve_error = ConnectionError("temporary offline")
-        r2 = await bridge.resolve_promise_now(84, status="void", note="条件已失效")
+        r2 = await bridge.agent_view.resolve_promise_now(84, status="void", note="条件已失效")
         assert r2["ok"] is True and r2["synced_now"] is False and r2["queued_for_checkin"] is True
-        assert "跨端约#84" not in bridge.render_brief_extension()
+        assert "跨端约#84" not in bridge.agent_view.render_brief_extension()
 
         # 4xx 拒收绝不静默伪造成功
         client.fail_resolve_error = MaiGORejected("HTTP 404: not found")
-        r3 = await bridge.resolve_promise_now(83, status="closed", note="试试")
-        assert r3["ok"] is False and bridge.get_open_promise(83) is not None
+        r3 = await bridge.agent_view.resolve_promise_now(83, status="closed", note="试试")
+        assert r3["ok"] is False and bridge.agent_view.get_open_promise(83) is not None
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_submit_checkin_cancelled_error_flushes_pending_log_immediately(tmp_path: Path) -> None:
@@ -1881,9 +1887,11 @@ async def test_submit_checkin_cancelled_error_flushes_pending_log_immediately(tm
         clock_ms=lambda: 99_000,
     )
     try:
-        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=401, kind=SESSION_KIND_LIVE))
+        assert await bridge.lifecycle.ensure_checked_out(
+            LiveStartedPayload(live_session_id=401, kind=SESSION_KIND_LIVE)
+        )
         task = asyncio.create_task(
-            bridge.push_settled_session(401, artifacts=SessionArtifacts(), save_id="save-cancel-1")
+            bridge.lifecycle.push_settled_session(401, artifacts=SessionArtifacts(), save_id="save-cancel-1")
         )
         await entered.wait()
         task.cancel()
@@ -1891,12 +1899,12 @@ async def test_submit_checkin_cancelled_error_flushes_pending_log_immediately(tm
             await task
 
         assert pending_path.exists()
-        saved = await bridge.pending_checkins()
+        saved = await bridge.sync_status.pending_checkins()
         assert len(saved) == 1
         assert saved[0]["checkout_id"] == "chk-101"
         assert saved[0]["error_text"] == "cancelled_during_shutdown"
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
     # 下一次启动使用正常客户端可从 pending_log 完整重放
     replay_client = StubMaiGOClient()
@@ -1908,11 +1916,11 @@ async def test_submit_checkin_cancelled_error_flushes_pending_log_immediately(tm
         retry_delays_ms=(),
     )
     try:
-        assert await replay_bridge.replay_pending_checkins() == 1
+        assert await replay_bridge.lifecycle.replay_pending_checkins() == 1
         assert not pending_path.exists()
         assert replay_client.checkins[-1][1]["save_id"] == "save-cancel-1"
     finally:
-        await replay_bridge.stop()
+        await replay_bridge.lifecycle.stop()
 
 
 async def test_maigo_tool_provider_dispatches_prefixed_names_through_tool_registry(tmp_path: Path) -> None:
@@ -1929,9 +1937,11 @@ async def test_maigo_tool_provider_dispatches_prefixed_names_through_tool_regist
         retry_delays_ms=(),
         clock_ms=lambda: 88_000,
     )
-    bridge.setup()
+    bridge.lifecycle.setup()
     try:
-        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=501, kind=SESSION_KIND_LIVE))
+        assert await bridge.lifecycle.ensure_checked_out(
+            LiveStartedPayload(live_session_id=501, kind=SESSION_KIND_LIVE)
+        )
         client.pending_signals = [
             {
                 "id": 77,
@@ -1943,10 +1953,10 @@ async def test_maigo_tool_provider_dispatches_prefixed_names_through_tool_regist
                 "created_at_ms": 87_500,
             }
         ]
-        assert await bridge.flush_heartbeat() is True
+        assert await bridge.agent_view.flush_heartbeat() is True
 
         registry = ToolRegistry()
-        registry.register_provider(MaiGOToolProvider(bridge, lead_agent_provider=lambda: "minecraft"))
+        registry.register_provider(MaiGOToolProvider(bridge.agent_view, lead_agent_provider=lambda: "minecraft"))
 
         chk_res = await registry.invoke(ToolInvocation(tool_name="maigo_check_messages", arguments={}))
         assert chk_res.success is True
@@ -1972,9 +1982,9 @@ async def test_maigo_tool_provider_dispatches_prefixed_names_through_tool_regist
         assert upd_res.success is True
         assert upd_res.tool_name == "maigo_update_note"
         assert client.signal_patches[-1] == ("chk-101", 77, {"status": "done", "reply_note": "门口轨道已修好"})
-        assert bridge.open_live_signals() == []
+        assert bridge.agent_view.open_live_signals() == []
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_post_to_group_resolves_channel_alias_and_rejects_unknown(tmp_path: Path) -> None:
@@ -1996,10 +2006,12 @@ async def test_post_to_group_resolves_channel_alias_and_rejects_unknown(tmp_path
             GroupChannelConfig(id="fans", target="B" * 32, purpose="日常晒图"),
         ],
     )
-    bridge.setup()
+    bridge.lifecycle.setup()
     try:
-        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=502, kind=SESSION_KIND_LIVE))
-        provider = MaiGOToolProvider(bridge, lead_agent_provider=lambda: "minecraft")
+        assert await bridge.lifecycle.ensure_checked_out(
+            LiveStartedPayload(live_session_id=502, kind=SESSION_KIND_LIVE)
+        )
+        provider = MaiGOToolProvider(bridge.agent_view, lead_agent_provider=lambda: "minecraft")
 
         spec = next(s for s in provider.list_tools() if s.name == "post_to_group")
         group_schema = spec.parameters_schema["properties"]["group"]
@@ -2023,7 +2035,7 @@ async def test_post_to_group_resolves_channel_alias_and_rejects_unknown(tmp_path
         assert "dev" in (bad_res.error_message or "") and "fans" in (bad_res.error_message or "")
         assert len(client.posted_signals) == 1
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_backfill_auth_error_aborts_without_advancing_cursor(tmp_path: Path) -> None:
@@ -2098,7 +2110,9 @@ async def test_checkin_marks_session_synced_prevents_backfill_double_write(tmp_p
         clock_ms=lambda: 30_000,
     )
     try:
-        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=sid, kind=SESSION_KIND_LIVE))
+        assert await bridge.lifecycle.ensure_checked_out(
+            LiveStartedPayload(live_session_id=sid, kind=SESSION_KIND_LIVE)
+        )
         artifacts = SessionArtifacts(
             sessions_repo=db.sessions,
             archive_repo=db.archive,
@@ -2108,13 +2122,13 @@ async def test_checkin_marks_session_synced_prevents_backfill_double_write(tmp_p
             game_player_repo=db.game_players,
             social_fact_repo=db.social_facts,
         )
-        assert await bridge.push_settled_session(sid, artifacts=artifacts) is True
+        assert await bridge.lifecycle.push_settled_session(sid, artifacts=artifacts) is True
         # 签入成功后，启动回填不得再次上传该场的 L1/L0 数据
-        assert await bridge.run_startup_backfill() == 0
+        assert await bridge.lifecycle.run_startup_backfill() == 0
         assert client.posted_batches == []
         assert client.archive_batches == []
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
         await db.close()
 
 
@@ -2138,10 +2152,12 @@ async def test_post_to_group_multi_channel_requires_group_and_guards_spam(tmp_pa
             GroupChannelConfig(id="fans", target="B" * 32, purpose="粉丝日常"),
         ],
     )
-    bridge.setup()
+    bridge.lifecycle.setup()
     try:
-        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=503, kind=SESSION_KIND_LIVE))
-        provider = MaiGOToolProvider(bridge, lead_agent_provider=lambda: "minecraft")
+        assert await bridge.lifecycle.ensure_checked_out(
+            LiveStartedPayload(live_session_id=503, kind=SESSION_KIND_LIVE)
+        )
+        provider = MaiGOToolProvider(bridge.agent_view, lead_agent_provider=lambda: "minecraft")
         spec = next(s for s in provider.list_tools() if s.name == "post_to_group")
         assert "group" in spec.parameters_schema["required"]
 
@@ -2190,7 +2206,7 @@ async def test_post_to_group_multi_channel_requires_group_and_guards_spam(tmp_pa
         assert ok2.success is True
         assert len(client.posted_signals) == 3
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 # ---- 留言板：解析/渲染、签出解析与留档、SSE 拉取投递、check 工具回执、贴留言、端名册与工具 ----
@@ -2261,9 +2277,9 @@ async def test_prelive_checkout_is_adopted_by_formal_session(tmp_path: Path) -> 
         retry_delays_ms=(),
         received_log=received_log,
     )
-    bridge.setup()
+    bridge.lifecycle.setup()
     try:
-        ok = await bridge.begin_prelive(
+        ok = await bridge.lifecycle.begin_prelive(
             kind="live",
             title="周五晚间杂谈",
             platform="bilibili",
@@ -2276,10 +2292,10 @@ async def test_prelive_checkout_is_adopted_by_formal_session(tmp_path: Path) -> 
         assert client.checkouts[0]["phase"] == "prelive"
         assert client.checkouts[0]["stream_url"] == "https://live.bilibili.com/12345678"
         assert client.checkouts[0]["countdown_ends_at_ms"] == 2_000_000
-        assert bridge.checkout_id == "chk-101"
-        assert bridge.snapshot()["heartbeat_loop_alive"] is True
+        assert bridge.agent_view.checkout_id == "chk-101"
+        assert bridge.sync_status.snapshot()["heartbeat_loop_alive"] is True
         # 候场保活心跳：只发阶段与倒计时保活，不附带播中活动也不提前消费话题卡
-        assert await bridge.flush_heartbeat() is True
+        assert await bridge.agent_view.flush_heartbeat() is True
         assert client.heartbeats[-1][1]["phase"] == "prelive"
         assert client.heartbeats[-1][1]["countdown_ends_at_ms"] == 2_000_000
         assert "live_activity" not in client.heartbeats[-1][1]
@@ -2306,13 +2322,13 @@ async def test_prelive_checkout_is_adopted_by_formal_session(tmp_path: Path) -> 
         assert hb_body["external_session_id"] == "42"
         assert hb_body["started_at_ms"] == 2_000_000
         assert hb_body["countdown_ends_at_ms"] == 0
-        assert bridge.checkout_id == "chk-101"
+        assert bridge.agent_view.checkout_id == "chk-101"
         # 认领后本地接收留档已补写简报与留言板记录
         entries = received_log.read_all()
         assert any(e["kind"] == "checkout_brief" and e["live_session_id"] == 42 for e in entries)
         assert any(e["kind"] == "board_message" and e["live_session_id"] == 42 for e in entries)
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_maigo_sync_phase_pushes_maintenance_and_restores_live() -> None:
@@ -2320,25 +2336,25 @@ async def test_maigo_sync_phase_pushes_maintenance_and_restores_live() -> None:
     bus = EventBus()
     client = StubMaiGOClient()
     bridge = MaiGOBridge(event_bus=bus, client=client, heartbeat_interval_ms=60_000, retry_delays_ms=())
-    bridge.setup()
+    bridge.lifecycle.setup()
     try:
         assert (
-            await bridge.ensure_checked_out(
+            await bridge.lifecycle.ensure_checked_out(
                 LiveStartedPayload(live_session_id=77, kind=SESSION_KIND_LIVE, title="测试", started_at_ms=1_000_000)
             )
             is True
         )
-        assert await bridge.sync_phase(phase="maintenance") is True
+        assert await bridge.lifecycle.sync_phase(phase="maintenance") is True
         assert client.heartbeats[-1][1]["phase"] == "maintenance"
 
-        assert await bridge.flush_heartbeat() is True
+        assert await bridge.agent_view.flush_heartbeat() is True
         assert client.heartbeats[-1][1]["phase"] == "maintenance"
 
-        assert await bridge.sync_phase(phase="live", countdown_ends_at_ms=0) is True
+        assert await bridge.lifecycle.sync_phase(phase="live", countdown_ends_at_ms=0) is True
         assert client.heartbeats[-1][1]["phase"] == "live"
         assert client.heartbeats[-1][1]["countdown_ends_at_ms"] == 0
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_prelive_abort_discards_checkout_without_leftover_session() -> None:
@@ -2346,20 +2362,20 @@ async def test_prelive_abort_discards_checkout_without_leftover_session() -> Non
     bus = EventBus()
     client = StubMaiGOClient()
     bridge = MaiGOBridge(event_bus=bus, client=client, heartbeat_interval_ms=60_000, retry_delays_ms=())
-    bridge.setup()
+    bridge.lifecycle.setup()
     try:
-        await bridge.begin_prelive(kind="live", title="取消测试", platform="bilibili", room_id="9001")
-        assert bridge.checkout_id == "chk-101"
+        await bridge.lifecycle.begin_prelive(kind="live", title="取消测试", platform="bilibili", room_id="9001")
+        assert bridge.agent_view.checkout_id == "chk-101"
 
-        assert await bridge.abort_prelive() is True
+        assert await bridge.lifecycle.abort_prelive() is True
         assert len(client.checkins) == 1
         ci_id, ci_body = client.checkins[0]
         assert ci_id == "chk-101"
         assert ci_body["discarded"] is True
-        assert bridge.checkout_id == ""
-        assert bridge.is_live is False
+        assert bridge.agent_view.checkout_id == ""
+        assert bridge.agent_view.is_live is False
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_checkout_parses_board_messages_into_extension_and_received_log(tmp_path: Path) -> None:
@@ -2377,8 +2393,8 @@ async def test_checkout_parses_board_messages_into_extension_and_received_log(tm
         clock_ms=lambda: now_val,
     )
     try:
-        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=61, kind=SESSION_KIND_LIVE))
-        extension = bridge.render_brief_extension()
+        assert await bridge.lifecycle.ensure_checked_out(LiveStartedPayload(live_session_id=61, kind=SESSION_KIND_LIVE))
+        extension = bridge.agent_view.render_brief_extension()
         assert "【留言板留言】" in extension
         assert "- #12（来自maibot）：群里聊过粘土手工视频" in extension
         assert "（附图）" in extension and "对方备注：想顺带聊聊翻车经历" in extension
@@ -2390,7 +2406,7 @@ async def test_checkout_parses_board_messages_into_extension_and_received_log(tm
         assert rows[0]["received_at_ms"] == now_val
         assert rows[0]["materials"][1]["material_id"] == 3
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_board_section_survives_promise_resolve_recalc() -> None:
@@ -2400,12 +2416,12 @@ async def test_board_section_survives_promise_resolve_recalc() -> None:
     client.checkout_response["board_messages"] = _BOARD_RAW_MESSAGES
     bridge = MaiGOBridge(event_bus=bus, client=client, branch_id="amaidesu", sse_enabled=False)
     try:
-        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=62, kind=SESSION_KIND_LIVE))
-        assert (await bridge.resolve_promise_now(9))["ok"] is True  # 签出默认含 maibot 的约#9
-        assert "【留言板留言】" in bridge.render_brief_extension()
-        assert "- #12（来自maibot）" in bridge.render_brief_extension()
+        assert await bridge.lifecycle.ensure_checked_out(LiveStartedPayload(live_session_id=62, kind=SESSION_KIND_LIVE))
+        assert (await bridge.agent_view.resolve_promise_now(9))["ok"] is True  # 签出默认含 maibot 的约#9
+        assert "【留言板留言】" in bridge.agent_view.render_brief_extension()
+        assert "- #12（来自maibot）" in bridge.agent_view.render_brief_extension()
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_check_cross_branch_messages_returns_and_logs_board_messages(tmp_path: Path) -> None:
@@ -2423,8 +2439,8 @@ async def test_check_cross_branch_messages_returns_and_logs_board_messages(tmp_p
         clock_ms=lambda: now_val,
     )
     try:
-        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=63, kind=SESSION_KIND_LIVE))
-        res = await bridge.check_cross_branch_messages()
+        assert await bridge.lifecycle.ensure_checked_out(LiveStartedPayload(live_session_id=63, kind=SESSION_KIND_LIVE))
+        res = await bridge.agent_view.check_cross_branch_messages()
         assert res["ok"] is True
         assert [m["id"] for m in res["board_messages"]] == [12, 13]
         assert res["board_messages"][0]["materials"][0]["kind"] == "link"
@@ -2433,7 +2449,7 @@ async def test_check_cross_branch_messages_returns_and_logs_board_messages(tmp_p
         assert [r["message_id"] for r in rows] == [12, 13]
         assert all(r["received_via"] == "check_tool" for r in rows)
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_sse_board_message_pulls_and_delivers(tmp_path: Path) -> None:
@@ -2458,19 +2474,19 @@ async def test_sse_board_message_pulls_and_delivers(tmp_path: Path) -> None:
         delivered.set()
         return True
 
-    bridge.bind_board_message_handler(_handler)
+    bridge.lifecycle.bind_board_message_handler(_handler)
     client.notification_frames = [
         ("board_message", {"message_id": 12, "source_branch": "maibot", "targets": ["amaidesu"], "ts_ms": 1})
     ]
     try:
-        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=64, kind=SESSION_KIND_LIVE))
+        assert await bridge.lifecycle.ensure_checked_out(LiveStartedPayload(live_session_id=64, kind=SESSION_KIND_LIVE))
         await asyncio.wait_for(delivered.wait(), timeout=2.0)
         assert [e.id for e in got] == [12, 13]
 
         rows = [r for r in received_log.read_all() if r["kind"] == "board_message"]
         assert rows and all(r["received_via"] == "live" for r in rows)
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_post_board_message_payload_and_rejections(tmp_path: Path) -> None:
@@ -2489,17 +2505,17 @@ async def test_post_board_message_payload_and_rejections(tmp_path: Path) -> None
         clock_ms=lambda: now_val,
     )
     current_lead: List[Optional[str]] = [None]
-    provider = MaiGOToolProvider(bridge, lead_agent_provider=lambda: current_lead[0])
+    provider = MaiGOToolProvider(bridge.agent_view, lead_agent_provider=lambda: current_lead[0])
     try:
         # 未签出时门面与工具都拒收
-        res = await bridge.post_board_message(content="hi", targets=["maibot"])
+        res = await bridge.agent_view.post_board_message(content="hi", targets=["maibot"])
         assert res["ok"] is False
         no_session = await provider.invoke(
             ToolInvocation(tool_name="post_board_message", arguments={"content": "hi", "to": ["maibot"]})
         )
         assert no_session.success is False
 
-        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=65, kind=SESSION_KIND_LIVE))
+        assert await bridge.lifecycle.ensure_checked_out(LiveStartedPayload(live_session_id=65, kind=SESSION_KIND_LIVE))
 
         # 名册未拉到时工具 spec 不带 enum，description 提示常见端标识
         spec = next(s for s in provider.list_tools() if s.name == "post_board_message")
@@ -2507,7 +2523,7 @@ async def test_post_board_message_payload_and_rejections(tmp_path: Path) -> None
         assert "enum" not in spec.parameters_schema["properties"]["to"]
 
         # 成功路径：payload 形状与去自己/去重/去空
-        res = await bridge.post_board_message(
+        res = await bridge.agent_view.post_board_message(
             content="今天挖到钻石了",
             targets=["AMAIDESU", "maibot", "", "maibot"],
             link_url="https://example.com/v",
@@ -2522,18 +2538,20 @@ async def test_post_board_message_payload_and_rejections(tmp_path: Path) -> None
         assert payload["materials"] == [{"kind": "link", "url": "https://example.com/v", "title": "钻石点位"}]
 
         # 无效照片编号 → 如实拒回，不发留言
-        fail_photo = await bridge.post_board_message(content="看这个", targets=["maibot"], photo_id="photo-nope")
+        fail_photo = await bridge.agent_view.post_board_message(
+            content="看这个", targets=["maibot"], photo_id="photo-nope"
+        )
         assert fail_photo["ok"] is False and "photo-nope" in fail_photo["error"]
         assert len(client.posted_board_messages) == 1
 
         # 服务端异常 → 如实拒回
         client.fail_board_error = RuntimeError("MaiGO 离线")
-        fail_net = await bridge.post_board_message(content="看这个", targets=["maibot"])
+        fail_net = await bridge.agent_view.post_board_message(content="看这个", targets=["maibot"])
         assert fail_net["ok"] is False and "MaiGO 离线" in fail_net["error"]
         client.fail_board_error = None
 
         # 全是自提及/空串 → 拒收
-        fail_self = await bridge.post_board_message(content="hi", targets=["amaidesu", "  "])
+        fail_self = await bridge.agent_view.post_board_message(content="hi", targets=["amaidesu", "  "])
         assert fail_self["ok"] is False
 
         # 工具路径：拉到名册后 enum 出现、未知端拒回、自提及拒回
@@ -2544,8 +2562,8 @@ async def test_post_board_message_payload_and_rejections(tmp_path: Path) -> None
                 {"branch_id": "bilibili_ops", "label": "B站运营"},
             ]
         }
-        await bridge.refresh_branch_roster()
-        assert bridge.board_roster() == [("maibot", "副屏记忆端"), ("bilibili_ops", "B站运营")]
+        await bridge.agent_view.refresh_branch_roster()
+        assert bridge.agent_view.board_roster() == [("maibot", "副屏记忆端"), ("bilibili_ops", "B站运营")]
 
         spec2 = next(s for s in provider.list_tools() if s.name == "post_board_message")
         to_schema = spec2.parameters_schema["properties"]["to"]
@@ -2576,7 +2594,7 @@ async def test_post_board_message_payload_and_rejections(tmp_path: Path) -> None
         )
         assert bad_photo_tool.success is False and "photo-nope" in bad_photo_tool.error_message
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_board_roster_refresh_filters_self_and_tolerates_failure() -> None:
@@ -2584,7 +2602,7 @@ async def test_board_roster_refresh_filters_self_and_tolerates_failure() -> None
     client = StubMaiGOClient()
     bridge = MaiGOBridge(event_bus=bus, client=client, branch_id="amaidesu", sse_enabled=False)
     try:
-        assert bridge.board_roster() == []
+        assert bridge.agent_view.board_roster() == []
 
         client.branches_response = {
             "known_branches": [
@@ -2594,14 +2612,14 @@ async def test_board_roster_refresh_filters_self_and_tolerates_failure() -> None
                 "junk",
             ]
         }
-        await bridge.refresh_branch_roster()
-        assert bridge.board_roster() == [("maibot", "副屏记忆端")]
+        await bridge.agent_view.refresh_branch_roster()
+        assert bridge.agent_view.board_roster() == [("maibot", "副屏记忆端")]
 
         client.fail_list_branches_error = RuntimeError("MaiGO 离线")
-        await bridge.refresh_branch_roster()
-        assert bridge.board_roster() == [("maibot", "副屏记忆端")]  # 失败保留上次名册
+        await bridge.agent_view.refresh_branch_roster()
+        assert bridge.agent_view.board_roster() == [("maibot", "副屏记忆端")]  # 失败保留上次名册
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 def test_received_board_messages_log_records_three_vias(tmp_path: Path) -> None:
@@ -2635,7 +2653,7 @@ async def test_embodied_load_tracking_through_utterance_and_game_task_events() -
         retry_delays_ms=(),
         clock_ms=lambda: now_val,
     )
-    bridge.setup()
+    bridge.lifecycle.setup()
     try:
         await bus.emit(
             CoreEvents.LIVE_STARTED,
@@ -2697,7 +2715,7 @@ async def test_embodied_load_tracking_through_utterance_and_game_task_events() -
         await bus.wait_until_drained()
         assert len(client.heartbeats) == count_before_end + 1
         now_val += 6_000
-        assert await bridge.flush_heartbeat() is True
+        assert await bridge.agent_view.flush_heartbeat() is True
         act3 = client.heartbeats[-1][1]["live_activity"]
         assert act3["speaking"] is False
         assert act3["hands_busy"] is False
@@ -2714,7 +2732,7 @@ async def test_embodied_load_tracking_through_utterance_and_game_task_events() -
         assert client.heartbeats[-1][1]["live_activity"]["speaking"] is True
 
         now_val += 46_000
-        assert await bridge.flush_heartbeat() is True
+        assert await bridge.agent_view.flush_heartbeat() is True
         act4 = client.heartbeats[-1][1]["live_activity"]
         assert act4["speaking"] is False
         assert act4["attention_load"] == "low"
@@ -2736,7 +2754,7 @@ async def test_embodied_load_tracking_through_utterance_and_game_task_events() -
         await bus.wait_until_drained()
         assert client.heartbeats[-1][1]["live_activity"]["speaking"] is False
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_heartbeat_hotplugs_group_topics_into_virtual_cards() -> None:
@@ -2752,12 +2770,12 @@ async def test_heartbeat_hotplugs_group_topics_into_virtual_cards() -> None:
         retry_delays_ms=(),
         clock_ms=lambda: now_val,
     )
-    bridge.setup()
+    bridge.lifecycle.setup()
     try:
-        assert await bridge.ensure_checked_out(
+        assert await bridge.lifecycle.ensure_checked_out(
             LiveStartedPayload(live_session_id=72, kind=SESSION_KIND_LIVE, title="夜间聊天", started_at_ms=now_val)
         )
-        initial_ids = [c.id for c in bridge.virtual_cards()]
+        initial_ids = [c.id for c in bridge.agent_view.virtual_cards()]
         assert initial_ids == [-21]
 
         # 播中 QQ 群聊热议生成一条公共见闻（编号大于开播时最大编号 21）
@@ -2771,24 +2789,24 @@ async def test_heartbeat_hotplugs_group_topics_into_virtual_cards() -> None:
                 "transition_hint": "",
             }
         ]
-        assert await bridge.flush_heartbeat() is True
+        assert await bridge.agent_view.flush_heartbeat() is True
         hb_req = client.heartbeats[-1][1]
         assert hb_req["include_fresh_topics"] is True
         assert hb_req["last_topic_id"] == 21
 
-        cards = {c.id: c for c in bridge.virtual_cards()}
+        cards = {c.id: c for c in bridge.agent_view.virtual_cards()}
         assert -35 in cards
         assert cards[-35].title == "[群里刚在聊] 群里刚聊的开源端侧模型"
 
         # 选用该虚拟卡后，再次心跳推进游标且不重复插卡
-        bridge.mark_card_used(-35)
-        assert await bridge.flush_heartbeat() is True
+        bridge.agent_view.mark_card_used(-35)
+        assert await bridge.agent_view.flush_heartbeat() is True
         hb_req2 = client.heartbeats[-1][1]
         assert hb_req2["consumed_seed_ids"] == [35]
         assert hb_req2["last_topic_id"] == 35
-        assert -35 not in [c.id for c in bridge.virtual_cards()]
+        assert -35 not in [c.id for c in bridge.agent_view.virtual_cards()]
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_game_progress_skips_failure_milestone_and_undelivered_escalation_reports() -> None:
@@ -2804,9 +2822,9 @@ async def test_game_progress_skips_failure_milestone_and_undelivered_escalation_
         retry_delays_ms=(),
         clock_ms=lambda: now_val,
     )
-    bridge.setup()
+    bridge.lifecycle.setup()
     try:
-        assert await bridge.ensure_checked_out(
+        assert await bridge.lifecycle.ensure_checked_out(
             LiveStartedPayload(live_session_id=91, kind=SESSION_KIND_LIVE, title="夜间探险", started_at_ms=now_val)
         )
         hb_before = len(client.heartbeats)
@@ -2840,7 +2858,7 @@ async def test_game_progress_skips_failure_milestone_and_undelivered_escalation_
         await bus.wait_until_drained()
         assert len(client.heartbeats) == hb_before
 
-        assert await bridge.flush_heartbeat() is True
+        assert await bridge.agent_view.flush_heartbeat() is True
         act = client.heartbeats[-1][1]["live_activity"]
         assert act["recent_highlights"] == []
         assert act["current_activity"] == ""
@@ -2869,7 +2887,7 @@ async def test_game_progress_skips_failure_milestone_and_undelivered_escalation_
         assert act_ok["recent_highlights"] == ["挖到 3 颗钻石", "铁矿已经放进熔炉箱"]
         assert act_ok["current_activity"] == "铁矿已经放进熔炉箱"
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_session_receipts_record_post_update_board_and_reset_on_new_checkout() -> None:
@@ -2885,22 +2903,22 @@ async def test_session_receipts_record_post_update_board_and_reset_on_new_checko
         retry_delays_ms=(),
         clock_ms=lambda: now_val,
     )
-    bridge.setup()
+    bridge.lifecycle.setup()
     try:
-        assert await bridge.ensure_checked_out(
+        assert await bridge.lifecycle.ensure_checked_out(
             LiveStartedPayload(live_session_id=92, kind=SESSION_KIND_LIVE, title="建筑直播", started_at_ms=now_val)
         )
         long_post = "今天准备把仓库东侧墙体全部翻修一遍，" + "测试补充文本" * 16 + "并且顺便留个尾巴关键字"
-        res_post = await bridge.post_to_group(content=long_post)
+        res_post = await bridge.agent_view.post_to_group(content=long_post)
         assert res_post["ok"] is True
 
-        res_note = await bridge.update_live_signal(12, status="done", result="合金锭已放进工坊箱")
+        res_note = await bridge.agent_view.update_live_signal(12, status="done", result="合金锭已放进工坊箱")
         assert res_note["ok"] is True
 
-        res_board = await bridge.post_board_message(content="今晚把东门墙修好了", targets=["maibot"])
+        res_board = await bridge.agent_view.post_board_message(content="今晚把东门墙修好了", targets=["maibot"])
         assert res_board["ok"] is True
 
-        receipts = bridge.session_receipts()
+        receipts = bridge.agent_view.session_receipts()
         joined = "\n".join(receipts)
         assert "并且顺便留个尾巴关键字" in joined
         assert "便条 #12 已更新为 done" in joined
@@ -2908,15 +2926,15 @@ async def test_session_receipts_record_post_update_board_and_reset_on_new_checko
         assert "已贴到留言板并提及 maibot：今晚把东门墙修好了" in joined
 
         # 结束本场并开始新场签出时，上一场的回执清空不串场
-        await bridge.stop()
-        assert await bridge.ensure_checked_out(
+        await bridge.lifecycle.stop()
+        assert await bridge.lifecycle.ensure_checked_out(
             LiveStartedPayload(
                 live_session_id=93, kind=SESSION_KIND_LIVE, title="下一场", started_at_ms=now_val + 60_000
             )
         )
-        assert bridge.session_receipts() == []
+        assert bridge.agent_view.session_receipts() == []
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_read_backfill_state_cache_hit_and_invalidation(tmp_path: Path, monkeypatch: Any) -> None:

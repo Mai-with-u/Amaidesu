@@ -350,9 +350,9 @@ class StreamerLeadModeMixin:
 
     async def _forward_open_maigo_signals_to_game_lead(self) -> None:
         """切入游戏自主主控态时，把本场尚未结案的跨端便条带给新领航的游戏 Agent，防切权丢单。"""
-        if self._maigo_bridge is None or self._lead_coordinator is None or not self._is_game_lead_active():
+        if self._maigo_agent_view is None or self._lead_coordinator is None or not self._is_game_lead_active():
             return
-        open_fn = getattr(self._maigo_bridge, "open_live_signals", None)
+        open_fn = getattr(self._maigo_agent_view, "open_live_signals", None)
         if not callable(open_fn):
             return
         open_sigs = list(open_fn() or ())
@@ -393,7 +393,7 @@ class StreamerLeadModeMixin:
             # 游戏自主接管本环节后，清掉切环节瞬间挂起的旧 rundown/game 主动信号，避免未来被动降级时误触发旧开场白
             self._proactive_signals.clear_superseded_by_game_lead()
             # 若本场还有未结案的跨端便条，异步同步给刚接手领航的游戏 Agent 防切权失忆
-            if self._maigo_bridge is not None:
+            if self._maigo_agent_view is not None:
                 try:
                     asyncio.get_running_loop()
                 except RuntimeError:

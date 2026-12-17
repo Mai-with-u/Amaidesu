@@ -103,7 +103,7 @@ def _make(
         clock=clock,
         obs_switch_scene=obs.switch,
         obs_scene_names=obs.scene_names,
-        maigo_bridge=maigo,
+        maigo_lifecycle=maigo,
         start_background=False,
     )
     # 模拟生产装配：manager 的归属阻断谓词接到协调器

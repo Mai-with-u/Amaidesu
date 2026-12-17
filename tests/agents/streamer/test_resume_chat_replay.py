@@ -324,17 +324,8 @@ async def test_resume_replay_locks_cutoff_before_await_when_core_startup_advance
     async def _on_startup_seen(_name: str, _payload: CoreStartupPayload, _source: str) -> None:
         startup_seen.set()
 
-    class _StartupRaceMaigoBridge:
-        """在 _on_live_started 的 await 期间模拟 core.startup 并发到达并写入本进程新事件。"""
-
-        inject_topic_cards = False
-        inject_person_cues = False
-
-        def update_save_id(self, save_id: object) -> None:
-            del save_id
-
-        def render_brief_extension(self) -> str:
-            return ""
+    class _StartupRaceMaigoLifecycle:
+        """模拟 MaiGO 生命周期入口：开播签出回调里注入 core.startup 并发场景。"""
 
         async def ensure_checked_out(self, payload: object, *, save_id: object = None) -> None:
             nonlocal clock_now
@@ -369,6 +360,18 @@ async def test_resume_replay_locks_cutoff_before_await_when_core_startup_advance
             # 当前正处在 live.started 回调内，不能调用 bus.wait_until_drained() 自等；改等后注册的观测回调落位
             await asyncio.wait_for(startup_seen.wait(), timeout=2.0)
 
+    class _StartupRaceMaigoView:
+        """模拟 MaiGO 播中视图：不注入话头卡与熟人线索，读侧全部为空。"""
+
+        inject_topic_cards = False
+        inject_person_cues = False
+
+        def update_save_id(self, save_id: object) -> None:
+            del save_id
+
+        def render_brief_extension(self) -> str:
+            return ""
+
     executor = FakeRoundExecutor()
     executor.drain_reminders = True
     agent = make_streamer_agent(
@@ -377,7 +380,8 @@ async def test_resume_replay_locks_cutoff_before_await_when_core_startup_advance
         events_dir=events_dir,
         round_executor=executor,
         tool_registry=ToolRegistry(),
-        maigo_bridge=_StartupRaceMaigoBridge(),
+        maigo_lifecycle=_StartupRaceMaigoLifecycle(),
+        maigo_agent_view=_StartupRaceMaigoView(),
         clock=_clock,
     )
     await agent.start()

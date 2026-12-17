@@ -68,7 +68,8 @@ class AgentManager:
         privacy_service: Optional[Any] = None,
         storage_recorder: Optional[Any] = None,
         lead_coordinator: Optional[Any] = None,
-        maigo_bridge: Optional[Any] = None,
+        maigo_lifecycle: Optional[Any] = None,
+        maigo_agent_view: Optional[Any] = None,
         supervisor_config: Optional[AgentSupervisorConfig] = None,
     ) -> None:
         self._agents: Dict[str, AgentRegistration] = {}
@@ -81,7 +82,8 @@ class AgentManager:
         self._privacy_service = privacy_service
         self._storage_recorder = storage_recorder
         self._lead_coordinator = lead_coordinator
-        self._maigo_bridge = maigo_bridge
+        self._maigo_lifecycle = maigo_lifecycle
+        self._maigo_agent_view = maigo_agent_view
         self._lock = asyncio.Lock()
         # ----- 守护（心跳巡检 + 自动重建 + 风暴保护）-----
         self._supervisor_config = supervisor_config if supervisor_config is not None else AgentSupervisorConfig()
@@ -243,7 +245,8 @@ class AgentManager:
             privacy_service=d.privacy_service if d.privacy_service is not None else self._privacy_service,
             storage_recorder=d.storage_recorder if d.storage_recorder is not None else self._storage_recorder,
             lead_coordinator=d.lead_coordinator if d.lead_coordinator is not None else self._lead_coordinator,
-            maigo_bridge=d.maigo_bridge if d.maigo_bridge is not None else self._maigo_bridge,
+            maigo_lifecycle=d.maigo_lifecycle if d.maigo_lifecycle is not None else self._maigo_lifecycle,
+            maigo_agent_view=d.maigo_agent_view if d.maigo_agent_view is not None else self._maigo_agent_view,
         )
 
     async def enable_agent(

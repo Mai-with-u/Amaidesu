@@ -1434,7 +1434,7 @@ async def test_memory_correct_rejects_cross_branch_id_and_guards_archive_mismatc
 
 
 async def test_memory_correct_resolves_cross_branch_promise_when_bridge_attached(tmp_path: Path) -> None:
-    """接入 maigo_bridge 后，streamer_memory_correct 支持跨端约#N 的 done/invalid/wrong 结案，并沿用证据与语义护栏。"""
+    """接入 MaiGO 播中视图（maigo_agent_view）后，streamer_memory_correct 支持跨端约#N 的 done/invalid/wrong 结案，并沿用证据与语义护栏。"""
     db = SQLiteDatabase(tmp_path / "cross_live_resolve.db")
     await db.initialize()
     bridge: MaiGOBridge | None = None
@@ -1486,7 +1486,7 @@ async def test_memory_correct_resolves_cross_branch_promise_when_bridge_attached
             }
         )
         bridge = MaiGOBridge(event_bus=EventBus(), client=client, sse_enabled=False, retry_delays_ms=())
-        assert await bridge.ensure_checked_out(
+        assert await bridge.lifecycle.ensure_checked_out(
             LiveStartedPayload(live_session_id=curr_session, kind=SESSION_KIND_LIVE, started_at_ms=2_000_000)
         )
 
@@ -1505,7 +1505,7 @@ async def test_memory_correct_resolves_cross_branch_promise_when_bridge_attached
             event_repo=db.events,
             chat_repo=db.chat,
             on_written=_on_written,
-            maigo_bridge=bridge,
+            maigo_agent_view=bridge.agent_view,
         )
 
         # 1) 跨端约#N 不支持 progress
@@ -1591,7 +1591,7 @@ async def test_memory_correct_resolves_cross_branch_promise_when_bridge_attached
         assert client.resolved_promises == [
             (82, {"status": "closed", "note": "铁水桶已经放回公用箱（水桶已放入箱子）", "branch_id": "amaidesu"})
         ]
-        assert "跨端约#82" not in bridge.render_brief_extension()
+        assert "跨端约#82" not in bridge.agent_view.render_brief_extension()
         assert refreshed == 1
 
         # 4.5) 结案成功写本地留痕：memory_corrections 多一行 cross_promise 记录（只记录，不挂本地行）
@@ -1619,7 +1619,7 @@ async def test_memory_correct_resolves_cross_branch_promise_when_bridge_attached
             )
         )
         assert r_inv.success, r_inv.error_message
-        assert "跨端约#85" not in bridge.render_brief_extension()
+        assert "跨端约#85" not in bridge.agent_view.render_brief_extension()
         assert refreshed == 2
 
         # 5.5) 兜底队列路径（synced_now=False）同样写本地留痕
@@ -1630,7 +1630,7 @@ async def test_memory_correct_resolves_cross_branch_promise_when_bridge_attached
         ]
     finally:
         if bridge is not None:
-            await bridge.stop()
+            await bridge.lifecycle.stop()
         await db.close()
 
 
@@ -1686,13 +1686,15 @@ async def test_memory_correct_accepts_maigo_session_receipts_as_game_receipt(tmp
     bus = EventBus()
     client = StubMaiGOClient()
     bridge = MaiGOBridge(event_bus=bus, client=client, sse_enabled=False, retry_delays_ms=())
-    bridge.setup()
+    bridge.lifecycle.setup()
     try:
         ids = await _seed_prev_and_current_sessions(db)
         curr_session = ids["curr_session"]
-        assert await bridge.ensure_checked_out(LiveStartedPayload(live_session_id=curr_session, kind=SESSION_KIND_LIVE))
+        assert await bridge.lifecycle.ensure_checked_out(
+            LiveStartedPayload(live_session_id=curr_session, kind=SESSION_KIND_LIVE)
+        )
 
-        sent = await bridge.post_to_group(content="营地东门已经封顶并把照片发进群啦")
+        sent = await bridge.agent_view.post_to_group(content="营地东门已经封顶并把照片发进群啦")
         assert sent["ok"] is True
 
         provider = MemoryCorrectionToolProvider(
@@ -1703,7 +1705,7 @@ async def test_memory_correct_accepts_maigo_session_receipts_as_game_receipt(tmp
             archive_repo=db.archive,
             event_repo=db.events,
             chat_repo=db.chat,
-            maigo_bridge=bridge,
+            maigo_agent_view=bridge.agent_view,
         )
         res = await provider.invoke(
             ToolInvocation(
@@ -1719,5 +1721,5 @@ async def test_memory_correct_accepts_maigo_session_receipts_as_game_receipt(tmp
         )
         assert res.success, res.error_message
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
         await db.close()

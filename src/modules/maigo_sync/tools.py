@@ -13,7 +13,7 @@ import json
 from typing import Callable, ClassVar, Iterable, List, Optional, Sequence, Tuple
 
 from src.modules.logging import get_logger
-from src.modules.maigo_sync.bridge import MaiGOBridge
+from src.modules.maigo_sync.agent_view import MaiGOAgentView
 from src.modules.maigo_sync.config_schema import GroupChannelConfig
 from src.modules.maigo_sync.photo_buffer import format_photo_id
 from src.modules.tools.models import ToolExecutionResult, ToolInvocation, ToolSpec
@@ -212,21 +212,21 @@ def _fail_result(tool_name: str, message: str, *, business: bool = True) -> Tool
 
 
 class MaiGOToolProvider(BaseToolProvider):
-    """挂接在 ``MaiGOBridge`` 之上的播中跨端实时工具提供者（动态跟随当前主控 Agent）。"""
+    """挂接在 ``MaiGOAgentView``（播中视图）之上的播中跨端实时工具提供者（动态跟随当前主控 Agent）。"""
 
     category: ClassVar[str] = "memory"
     manages_own_lifecycle: ClassVar[bool] = True
 
     def __init__(
         self,
-        bridge: MaiGOBridge,
+        agent_view: MaiGOAgentView,
         *,
         lead_agent_provider: Optional[Callable[[], Optional[str]]] = None,
     ) -> None:
-        self._bridge = bridge
+        self._agent_view = agent_view
         self._lead_agent_provider = lead_agent_provider
         # 频道名录在装配时定稿：播中改配置要重启才生效，这里不追动态刷新
-        self._post_to_group_spec = _build_post_to_group_spec(bridge.group_channels)
+        self._post_to_group_spec = _build_post_to_group_spec(agent_view.group_channels)
 
     @property
     def name(self) -> str:
@@ -248,7 +248,7 @@ class MaiGOToolProvider(BaseToolProvider):
     def list_tools(self) -> Iterable[ToolSpec]:
         visible = self._visible_agents()
         # 留言板端名册在每次枚举时现读：启动后台拉到的名册能出现在下一次枚举里
-        post_board_spec = _build_post_board_message_spec(self._bridge.board_roster())
+        post_board_spec = _build_post_board_message_spec(self._agent_view.board_roster())
         return [
             replace(_UPDATE_NOTE_SPEC, visible_to=list(visible)),
             replace(self._post_to_group_spec, visible_to=list(visible)),
@@ -278,7 +278,7 @@ class MaiGOToolProvider(BaseToolProvider):
                     return _fail_result(tool_name, "status 仅支持 accepted / done / deferred")
                 result_text = str(args.get("result") or "").strip()
                 photo_id = str(args.get("photo_id") or "").strip()
-                res = await self._bridge.update_live_signal(
+                res = await self._agent_view.update_live_signal(
                     sig_id, status=status, result=result_text, photo_id=photo_id
                 )
                 if not res.get("ok"):
@@ -291,11 +291,11 @@ class MaiGOToolProvider(BaseToolProvider):
                     return _fail_result(tool_name, "content 不能为空")
                 photo_id = str(args.get("photo_id") or "").strip()
                 channel_id = str(args.get("group") or "").strip()
-                channels = self._bridge.group_channels
+                channels = self._agent_view.group_channels
                 group_target = ""
                 if channel_id:
                     # 频道别名由名录换成真实群标识；查不到就当场拒收，不能让它以为发出去了
-                    group_target = self._bridge.resolve_group_target(channel_id) or ""
+                    group_target = self._agent_view.resolve_group_target(channel_id) or ""
                     if not group_target:
                         known = "、".join(c.id for c in channels) or "（未登记任何频道）"
                         return _fail_result(
@@ -311,7 +311,9 @@ class MaiGOToolProvider(BaseToolProvider):
                     )
                 elif len(channels) == 1:
                     group_target = channels[0].target
-                res = await self._bridge.post_to_group(content=content, group_target=group_target, photo_id=photo_id)
+                res = await self._agent_view.post_to_group(
+                    content=content, group_target=group_target, photo_id=photo_id
+                )
                 if not res.get("ok"):
                     return _fail_result(
                         tool_name,
@@ -321,7 +323,7 @@ class MaiGOToolProvider(BaseToolProvider):
                 return _ok_result(tool_name, res)
 
             if action_name == "check_messages":
-                res = await self._bridge.check_cross_branch_messages()
+                res = await self._agent_view.check_cross_branch_messages()
                 if not res.get("ok"):
                     return _fail_result(tool_name, str(res.get("error") or "查看副屏动态失败"), business=False)
                 return _ok_result(tool_name, res)
@@ -335,10 +337,10 @@ class MaiGOToolProvider(BaseToolProvider):
                 to_list = [item for item in to_list if item]
                 if not to_list:
                     return _fail_result(tool_name, "to 必须是非空的端标识数组")
-                own_branch = self._bridge.branch_id
+                own_branch = self._agent_view.branch_id
                 if own_branch and any(item.lower() == own_branch for item in to_list):
                     return _fail_result(tool_name, "留言不能提及自己，请只填其他端的标识")
-                roster = dict(self._bridge.board_roster())
+                roster = dict(self._agent_view.board_roster())
                 if roster:
                     unknown = [item for item in to_list if item.lower() not in roster]
                     if unknown:
@@ -347,7 +349,7 @@ class MaiGOToolProvider(BaseToolProvider):
                             tool_name,
                             f"没有登记为 {('、'.join(unknown))} 的端，已登记的端：{known}",
                         )
-                res = await self._bridge.post_board_message(
+                res = await self._agent_view.post_board_message(
                     content=content,
                     targets=to_list,
                     link_url=str(args.get("link_url") or "").strip(),

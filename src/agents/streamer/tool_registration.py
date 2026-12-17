@@ -147,7 +147,7 @@ class StreamerToolRegistrationMixin:
                     overview_provider=lambda: getattr(self._planner, "last_overview_text", ""),
                     on_written=self._refresh_memory_brief,
                     lead_agent_provider=self._active_game_lead_agent,
-                    maigo_bridge=self._maigo_bridge,
+                    maigo_agent_view=self._maigo_agent_view,
                 )
                 self.register_tool_provider(
                     self._memory_correct_tool_provider,
@@ -160,11 +160,11 @@ class StreamerToolRegistrationMixin:
                     registry=self._tool_registry,
                 )
                 registered += " / talk_draw_cards"
-            if self._maigo_bridge is not None and bool(getattr(self._maigo_bridge, "expose_tools", False)):
+            if self._maigo_agent_view is not None and bool(getattr(self._maigo_agent_view, "expose_tools", False)):
                 from src.modules.maigo_sync.tools import MaiGOToolProvider
 
                 self._maigo_tool_provider = MaiGOToolProvider(
-                    self._maigo_bridge,
+                    self._maigo_agent_view,
                     lead_agent_provider=self._active_game_lead_agent,
                 )
                 self.register_tool_provider(self._maigo_tool_provider, registry=self._tool_registry)

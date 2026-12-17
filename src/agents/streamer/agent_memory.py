@@ -367,8 +367,8 @@ class StreamerMemoryMixin:
                 self._logger.info(f"{game} 从存档「{before.label}」换到「{save.label}」：清掉手头这个游戏的事")
             self._known_saves[game] = save
         self._current_saves = dict(saves)
-        if self._maigo_bridge is not None:
-            self._maigo_bridge.update_save_id(self._primary_save_id())
+        if self._maigo_agent_view is not None:
+            self._maigo_agent_view.update_save_id(self._primary_save_id())
 
     def _primary_save_id(self) -> Optional[str]:
         """返回当前已知的第一个游戏存档标识，用于跨端签出、心跳与签入关联同一存档。"""
@@ -459,7 +459,9 @@ class StreamerMemoryMixin:
         前缀缓存仍命中；表变了（直播中纠错、上一场整理刚写完）或切进纯杂谈环节，下一窗就反映出来。
         ``announce`` 只在开播与启动善后打开：那条 info 日志带"上一场编号与播出台词数"，供运营者核对注入内容。
         """
-        extension = self._maigo_bridge.render_brief_extension().strip() if self._maigo_bridge is not None else ""
+        extension = (
+            self._maigo_agent_view.render_brief_extension().strip() if self._maigo_agent_view is not None else ""
+        )
         if self._commitments_repo is None or self._archive_repo is None:
             self._memory_brief_text = extension
             self._memory_brief_ids = ()

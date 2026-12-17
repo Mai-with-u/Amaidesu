@@ -74,8 +74,20 @@ _Avoid_: 承诺账本, 记忆账本
 独立部署的常驻共享记忆服务（独立仓库，非 MaiBot 本体）：直播端 Amaidesu 与 QQ 端 MaiBot 各自经 HTTP 连它，靠它做跨端记忆与消息中转。对应包 `src/modules/maigo_sync/`、配置段 `[maigo_sync]`、WebUI「Maigo 同步」页（路由 `/maigo-sync`，页签「同步记录 / 同步内容」）。
 _Avoid_: 跨端记忆中心, 共享记忆中心
 
+**MaiGO 生命周期入口**:
+MaiGO 同步桥按消费角色拆出的三个对外接口之一：组合根与场次编排用——事件接线、启停、候场预签出、开播签出、下播签入回推与信令回调绑定。对应代码 `src/modules/maigo_sync/lifecycle.py` 的 `MaiGOLifecycle`，经 `MaiGOBridge.lifecycle` 访问。
+_Avoid_: 生命周期 facet
+
+**MaiGO 播中视图**:
+三个对外接口之二：主播 Agent 与跨端工具在直播期间读取签出内容（冻结简报、虚拟话头卡、熟人映射、未了结约定）、上报播中心跳、调用发群/便条/留言板能力的入口；播中心跳泵与留言板端名册也在此。对应代码 `src/modules/maigo_sync/agent_view.py` 的 `MaiGOAgentView`，经 `MaiGOBridge.agent_view` 访问。
+_Avoid_: Agent 读侧, 读侧 facet
+
+**MaiGO 同步观测面**:
+三个对外接口之三：Dashboard「Maigo 同步」页与健康墙 maigo 域用的只读查询——快照、历史回填观测、待补推清单、远端分支概览。对应代码 `src/modules/maigo_sync/sync_status.py` 的 `MaiGOSyncStatus`，经 `MaiGOBridge.sync_status` 访问。
+_Avoid_: 观测 facet
+
 **签出**:
-正式场开播时直播端向 MaiGO 声明"我在播"，一次取走本场要用的跨端简报、话头卡与熟人映射。对应方法 `MaiGOBridge.ensure_checked_out()`、服务端接口 `sessions/checkout`。
+正式场开播时直播端向 MaiGO 声明"我在播"，一次取走本场要用的跨端简报、话头卡与熟人映射。对应方法 `MaiGOLifecycle.ensure_checked_out()`、服务端接口 `sessions/checkout`。
 _Avoid_: 检出
 
 **签入**:

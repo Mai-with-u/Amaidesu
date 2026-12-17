@@ -887,7 +887,8 @@ async def _assemble_app_components(
             # 存储账本：下播收尾由主播 Agent 编排（等道别与整理落库后再做清理）
             storage_recorder=built["storage_recorder"],
             lead_coordinator=None,
-            maigo_bridge=built.get("maigo_bridge"),
+            maigo_lifecycle=_maigo_facet(built, "lifecycle"),
+            maigo_agent_view=_maigo_facet(built, "agent_view"),
             supervisor_config=supervisor_config,
         )
 
@@ -1080,7 +1081,8 @@ async def _assemble_app_components(
                 task_tracker=built.get("task_tracker"),
                 task_records=built["task_records"],
                 lead_coordinator=built.get("lead_coordinator"),
-                maigo_bridge=built.get("maigo_bridge"),
+                maigo_lifecycle=_maigo_facet(built, "lifecycle"),
+                maigo_agent_view=_maigo_facet(built, "agent_view"),
             ),
         )
 
@@ -1168,7 +1170,7 @@ async def _assemble_app_components(
             config=prelive_config,
             obs_switch_scene=_prelive_switch_scene,
             obs_scene_names=_prelive_scene_names,
-            maigo_bridge=built.get("maigo_bridge"),
+            maigo_lifecycle=_maigo_facet(built, "lifecycle"),
             config_provider=_prelive_config_snapshot,
         )
         prelive_manager.bind_events()
@@ -1430,7 +1432,7 @@ async def _assemble_app_components(
             event_bus=built["event_bus"],
             delivery_repo=built["database"].game_problem_feedback_delivery,
             feedback_repo=built["database"].game_problem_feedback,
-            poster=built["maigo_bridge"],
+            poster=_maigo_facet(built, "agent_view"),
             maigo_group_channel=maigo_group_channel,
         )
 
@@ -1635,6 +1637,12 @@ def _build_maibot_sync_reporter(
 
 
 # 下播签入失败待补推队列、签入成功留档、接收内容留档与回填断点文件名（放在库文件旁）
+def _maigo_facet(built: Dict[str, Any], facet: str) -> Any:
+    """从已装配的 MaiGO 桥组装器取一个接口面（lifecycle/agent_view/sync_status）；未装配同步时返回 None。"""
+    bridge = built.get("maigo_bridge")
+    return getattr(bridge, facet) if bridge is not None else None
+
+
 _MAIGO_PENDING_CHECKIN_LOG = "maigo_checkin_pending.jsonl"
 _MAIGO_CHECKIN_SENT_LOG = "maigo_checkin_sent.jsonl"
 _MAIGO_RECEIVED_LOG = "maigo_received.jsonl"
@@ -1694,7 +1702,7 @@ def _build_maigo_bridge(
         backfill_days=sync_config.backfill_days,
         group_channels=sync_config.channels,
     )
-    bridge.setup()
+    bridge.lifecycle.setup()
     logger.info(f"MaiGO 跨端记忆同步桥已接线: branch={sync_config.branch_id} -> {sync_config.url}")
     return bridge
 
@@ -1962,8 +1970,8 @@ async def _start_dashboard(
             # 直播切片编排（WebUI 切片页的业务面；未启用为 None，端点 503）
             clipping_service=built.get("clipping_service"),
             clipping_factory=_assemble_clipping,
-            # MaiGO 跨端记忆同步桥（「Maigo 同步」页与健康墙 maigo 域的数据源；未启用为 None）
-            maigo_bridge=built.get("maigo_bridge"),
+            # MaiGO 同步观测面（「Maigo 同步」页与健康墙 maigo 域的数据源；未启用为 None）
+            maigo_sync_status=_maigo_facet(built, "sync_status"),
             # 同步内容读取服务（「Maigo 同步」页内容页签的数据源；未装配为 None）
             maigo_content=built.get("maigo_content"),
             prompt_manager=get_prompt_manager(),
@@ -2117,7 +2125,7 @@ async def run_shutdown(
     task_tracker: Optional[TaskTracker] = components.task_tracker
     tts_diagnostics_recorder: Optional[TtsDiagnosticsRecorder] = components.tts_diagnostics_recorder
     maibot_sync_reporter: Optional[LiveStatusReporter] = components.maibot_sync_reporter
-    maigo_bridge: Optional[MaiGOBridge] = components.maigo_bridge
+    maigo_lifecycle = components.maigo_bridge.lifecycle if components.maigo_bridge is not None else None
     prelive_manager: Optional["PreliveCoordinator"] = components.prelive_manager
     clipping_service: Optional["ClippingService"] = components.clipping_service
 
@@ -2265,8 +2273,8 @@ async def run_shutdown(
     # live.ended 由总线等到处理完，再退订、停心跳、关连接
     if maibot_sync_reporter is not None:
         await safe_log(maibot_sync_reporter.stop(), "LiveStatusReporter.stop")
-    if maigo_bridge is not None:
-        await safe_log(maigo_bridge.stop(), "MaiGOBridge.stop")
+    if maigo_lifecycle is not None:
+        await safe_log(maigo_lifecycle.stop(), "MaiGOBridge.stop")
     # 切片编排：摘除下播事件订阅（EventBus.off 幂等；在途切割任务随进程收口终止）
     if clipping_service is not None:
         await safe_log(clipping_service.stop_async(), "ClippingService.stop")

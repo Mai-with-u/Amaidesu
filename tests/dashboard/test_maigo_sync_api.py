@@ -17,7 +17,7 @@ from tests.modules.maigo_sync.fakes import StubMaiGOClient
 def _make_bridge(bus: EventBus, client: StubMaiGOClient) -> MaiGOBridge:
     """观测面测试用的桥接器：无落盘、退避为空、心跳间隔拉满避免真实定时器驱动。"""
     bridge = MaiGOBridge(event_bus=bus, client=client, retry_delays_ms=(), heartbeat_interval_ms=60_000)
-    bridge.setup()
+    bridge.lifecycle.setup()
     return bridge
 
 
@@ -71,7 +71,7 @@ async def test_maigo_sync_status_passes_bridge_snapshot_and_remote_overview(api)
         "recent_sessions": [],
     }
     bridge = _make_bridge(bus, client_stub)
-    client = await api(maigo_bridge=bridge)
+    client = await api(maigo_sync_status=bridge.sync_status)
     try:
         body = (await client.get("/api/v1/maigo-sync/status")).json()
         assert body["assembled"] is True and body["base_url"] == "http://127.0.0.1:8768"
@@ -93,7 +93,7 @@ async def test_maigo_sync_status_passes_bridge_snapshot_and_remote_overview(api)
         assert body["ok"] is True
         assert body["branches"][0]["branch_id"] == "amaidesu"
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_health_wall_maigo_domain_states(api) -> None:
@@ -106,7 +106,7 @@ async def test_health_wall_maigo_domain_states(api) -> None:
     bus = EventBus()
     stub = StubMaiGOClient()
     bridge = _make_bridge(bus, stub)
-    client = await api(maigo_bridge=bridge)
+    client = await api(maigo_sync_status=bridge.sync_status)
     try:
         # 已装配、未开播 → unknown（跨端连接在开播签出时才建立）
         body = (await client.get("/api/v1/system/health")).json()
@@ -123,13 +123,13 @@ async def test_health_wall_maigo_domain_states(api) -> None:
         assert body["domains"]["maigo"][0]["state"] == "unknown"
 
         # 心跳成功 → ok
-        assert await bridge.flush_heartbeat() is True
+        assert await bridge.agent_view.flush_heartbeat() is True
         body = (await client.get("/api/v1/system/health")).json()
         assert body["domains"]["maigo"][0]["state"] == "ok"
 
         # 成功过后失败 → degraded（待下一次心跳确认恢复）
         stub.fail_heartbeat = RuntimeError("MaiGO 离线")
-        assert await bridge.flush_heartbeat() is False
+        assert await bridge.agent_view.flush_heartbeat() is False
         body = (await client.get("/api/v1/system/health")).json()
         assert body["domains"]["maigo"][0]["state"] == "degraded"
 
@@ -142,7 +142,7 @@ async def test_health_wall_maigo_domain_states(api) -> None:
         )
         await bus.wait_until_drained()
         stub.fail_heartbeat = RuntimeError("MaiGO 离线")
-        assert await bridge.flush_heartbeat() is False
+        assert await bridge.agent_view.flush_heartbeat() is False
         body = (await client.get("/api/v1/system/health")).json()
         assert body["domains"]["maigo"][0]["state"] == "offline"
 
@@ -158,7 +158,7 @@ async def test_health_wall_maigo_domain_states(api) -> None:
         assert body["domains"]["maigo"][0]["state"] == "degraded"
         assert "单机" in body["domains"]["maigo"][0]["detail"]
     finally:
-        await bridge.stop()
+        await bridge.lifecycle.stop()
 
 
 async def test_maigo_content_endpoints_degrade_when_service_absent(api) -> None:

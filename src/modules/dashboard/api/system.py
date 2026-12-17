@@ -368,8 +368,8 @@ def _build_maigo_items(server: "DashboardServer") -> list[DomainHealthItem]:
     直播中心跳从未成功 → offline；直播中有失败摘要 → degraded（待下次心跳确认）；
     直播中心跳正常 → ok；未开播 → unknown（跨端连接在开播签出时才建立）。
     """
-    bridge = server.maigo_bridge
-    if bridge is None:
+    status_facet = server.maigo_sync_status
+    if status_facet is None:
         return [
             DomainHealthItem(
                 name="maigo_sync",
@@ -377,7 +377,7 @@ def _build_maigo_items(server: "DashboardServer") -> list[DomainHealthItem]:
                 detail="未启用（[maigo_sync].enabled=false 或服务端地址未配）",
             )
         ]
-    snap = bridge.snapshot()
+    snap = status_facet.snapshot()
     name = "maigo_sync"
     if snap["checkout_failed_sessions"]:
         return [

@@ -230,7 +230,8 @@ class StreamerAgent(
         mouth: Optional[Mouth] = None,
         memory_cues: Optional[MemoryCueProvider] = None,
         lead_coordinator: Optional[LeadCoordinator] = None,
-        maigo_bridge: Optional[Any] = None,
+        maigo_lifecycle: Optional[Any] = None,
+        maigo_agent_view: Optional[Any] = None,
         events_dir: Optional[Path] = None,
         settle_wait_ms: int = _STREAM_END_SETTLE_WAIT_MS,
         enter_welcome_debounce_ms: int = _GAME_LEAD_ENTER_WELCOME_DEBOUNCE_MS,
@@ -350,8 +351,9 @@ class StreamerAgent(
         self._tool_registry = tool_registry
         # 动态主从协调器（可选；由组合根注入，未注入时保持传统主播常驻主控行为）
         self._lead_coordinator: Optional[LeadCoordinator] = lead_coordinator
-        # MaiGO 跨端记忆交换桥（可选；未注入或关闭时保持原有单机记忆链路）
-        self._maigo_bridge: Optional[Any] = maigo_bridge
+        # MaiGO 生命周期入口（签出/签入、信令回调绑定）与播中视图（读侧），未注入或关闭时保持原有单机记忆链路
+        self._maigo_lifecycle: Optional[Any] = maigo_lifecycle
+        self._maigo_agent_view: Optional[Any] = maigo_agent_view
         self._lead_hooks_bound: bool = False
         self._live_start_in_progress: bool = False
         self._spoken_echo_registered: bool = False
@@ -487,15 +489,19 @@ class StreamerAgent(
         self._rundown_coord.set_remaining_beats_provider(self._talk_workbench.remaining_beats)
         # 3) 自备话题匣：有本地话题卡仓储或跨端同步注入时按场次挑未用卡片预摆或供主动抽卡
         has_topic_source = talk_card_repo is not None or (
-            self._maigo_bridge is not None and bool(getattr(self._maigo_bridge, "inject_topic_cards", False))
+            self._maigo_agent_view is not None and bool(getattr(self._maigo_agent_view, "inject_topic_cards", False))
         )
         self._topic_deck: Optional[TopicDeck] = (
             TopicDeck(
                 talk_card_repo,
                 session_id_fn=self._current_session_pk,
                 clock=self._clock,
-                extra_cards_provider=(self._maigo_bridge.virtual_cards if self._maigo_bridge is not None else None),
-                on_extra_card_used=(self._maigo_bridge.mark_card_used if self._maigo_bridge is not None else None),
+                extra_cards_provider=(
+                    self._maigo_agent_view.virtual_cards if self._maigo_agent_view is not None else None
+                ),
+                on_extra_card_used=(
+                    self._maigo_agent_view.mark_card_used if self._maigo_agent_view is not None else None
+                ),
             )
             if has_topic_source
             else None
@@ -745,8 +751,9 @@ class StreamerAgent(
         self._memory_cues: Optional[MemoryCueProvider] = memory_cues
         if memory_cues is None and commitments_repo is not None and chat_repo is not None:
             cross_lookup = (
-                self._maigo_bridge.lookup_person_cue
-                if self._maigo_bridge is not None and bool(getattr(self._maigo_bridge, "inject_person_cues", False))
+                self._maigo_agent_view.lookup_person_cue
+                if self._maigo_agent_view is not None
+                and bool(getattr(self._maigo_agent_view, "inject_person_cues", False))
                 else None
             )
             self._memory_cues = MemoryCueProvider(
@@ -784,7 +791,7 @@ class StreamerAgent(
                 social_fact_repo=social_fact_repo,
                 work_docs_repo=work_docs_repo,
                 short_term_recall=self._query_active_short_term_recall if self._lead_coordinator is not None else None,
-                cross_branch_recall=self._query_cross_branch_recall if self._maigo_bridge is not None else None,
+                cross_branch_recall=self._query_cross_branch_recall if self._maigo_agent_view is not None else None,
             )
         # 后台 flush 循环（Agent 主循环）
         self._flush_task: Optional[asyncio.Task] = None

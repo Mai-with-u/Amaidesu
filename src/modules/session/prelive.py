@@ -72,7 +72,7 @@ class PreliveCoordinator:
         clock: Callable[[], int] = now_ms,
         obs_switch_scene: Optional[Callable[[str], Awaitable[bool]]] = None,
         obs_scene_names: Optional[Callable[[], Dict[str, str]]] = None,
-        maigo_bridge: Optional[Any] = None,
+        maigo_lifecycle: Optional[Any] = None,
         start_background: bool = True,
         config_provider: Optional[Callable[[], PreliveConfigSchema]] = None,
     ) -> None:
@@ -83,7 +83,7 @@ class PreliveCoordinator:
         self._clock = clock
         self._obs_switch_scene = obs_switch_scene
         self._obs_scene_names = obs_scene_names
-        self._maigo_bridge = maigo_bridge
+        self._maigo_lifecycle = maigo_lifecycle
         self._start_background = start_background
         self._state = PreliveState()
         self._task: Optional[asyncio.Task[None]] = None
@@ -532,9 +532,9 @@ class PreliveCoordinator:
         )
 
     async def _begin_maigo_prelive(self) -> None:
-        if self._maigo_bridge is None:
+        if self._maigo_lifecycle is None:
             return
-        begin = getattr(self._maigo_bridge, "begin_prelive", None)
+        begin = getattr(self._maigo_lifecycle, "begin_prelive", None)
         if not callable(begin):
             return
         try:
@@ -550,9 +550,9 @@ class PreliveCoordinator:
             logger.warning(f"MaiGO 候场预签出失败（降级为单机候场）: {type(exc).__name__}: {exc}")
 
     async def _sync_maigo_phase(self, phase: str, *, countdown_ends_at_ms: Optional[int] = None) -> None:
-        if self._maigo_bridge is None:
+        if self._maigo_lifecycle is None:
             return
-        sync_fn = getattr(self._maigo_bridge, "sync_phase", None)
+        sync_fn = getattr(self._maigo_lifecycle, "sync_phase", None)
         if not callable(sync_fn):
             return
         try:
@@ -561,9 +561,9 @@ class PreliveCoordinator:
             logger.warning(f"MaiGO 阶段同步失败（继续本地状态）: {type(exc).__name__}: {exc}")
 
     async def _abort_maigo_prelive(self) -> None:
-        if self._maigo_bridge is None:
+        if self._maigo_lifecycle is None:
             return
-        abort = getattr(self._maigo_bridge, "abort_prelive", None)
+        abort = getattr(self._maigo_lifecycle, "abort_prelive", None)
         if not callable(abort):
             return
         try:
