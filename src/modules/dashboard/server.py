@@ -279,6 +279,11 @@ class DashboardServer:
         # 当前存活的 /ws 连接句柄集合：停机时主动发送关闭帧唤醒 receive_text，避免阻断 uvicorn 优雅退出
         self._active_ws_sockets: set[WebSocket] = set()
 
+    @property
+    def is_running(self) -> bool:
+        """Dashboard 服务器是否已启动（供状态接口等外部读取，不暴露私有成员）。"""
+        return self._is_running
+
     def set_shutdown_callback(self, callback: Optional[Callable[[], Awaitable[None]]]) -> None:
         """注入热重启完整停机回调（供组合根在全量组件就绪后回填）。"""
         self._shutdown_callback = callback
@@ -380,7 +385,7 @@ class DashboardServer:
             if self._external_log_streamer:
                 self._external_log_streamer.ws_handler = self.ws_handler
                 self.log_streamer = self._external_log_streamer
-                if not hasattr(self.log_streamer, "_is_running") or not self.log_streamer._is_running:
+                if not self.log_streamer.is_running:
                     await self.log_streamer.start()
             else:
                 self.log_streamer = LogStreamer(ws_handler=self.ws_handler, min_level="DEBUG")

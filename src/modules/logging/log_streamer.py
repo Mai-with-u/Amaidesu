@@ -193,6 +193,11 @@ class LogStreamer:
     # ------------------------------------------------------------------ #
 
     @property
+    def is_running(self) -> bool:
+        """日志流是否已启动。"""
+        return self._is_running
+
+    @property
     def persist_dir(self) -> Optional[Path]:
         """落盘目录（未启用落盘时 None）——日志历史查询接口据此降级。"""
         return self._persist_dir

@@ -72,7 +72,7 @@ async def get_system_status(server: ServerDep) -> SystemStatusResponse:
     event_bus_stats = _build_event_bus_stats(server)
 
     return SystemStatusResponse(
-        running=server._is_running,
+        running=server.is_running,
         uptime_ms=uptime_ms,
         version=_get_app_version(),
         python_version=f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
