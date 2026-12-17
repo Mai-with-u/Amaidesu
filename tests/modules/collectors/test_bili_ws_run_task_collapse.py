@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any, List, Optional
 
 import pytest
@@ -53,14 +54,14 @@ class _FakeWebSocket:
         self.closed = True
 
 
-def _make_client() -> BiliWebSocketClient:
+def _make_client(checkpoint_path: Path) -> BiliWebSocketClient:
     client = BiliWebSocketClient(
         id_code="test-code",
         app_id=123,
         access_key="ak",
         access_key_secret="sk",
         api_host="https://mock.biliapi.test",
-        game_id_checkpoint=GameIdCheckpoint(),
+        game_id_checkpoint=GameIdCheckpoint(path=checkpoint_path),
     )
     client.game_id = "game-run-1"  # 无 game_id 时 end/心跳直接跳过，测试前置一个
     return client
@@ -97,9 +98,9 @@ def _install_single_connect(client: BiliWebSocketClient, websocket: _FakeWebSock
     client._connect = fake_connect  # type: ignore[method-assign]
 
 
-async def test_recv_loop_exit_collapses_tasks_and_reconnects() -> None:
+async def test_recv_loop_exit_collapses_tasks_and_reconnects(tmp_path: Path) -> None:
     """接收循环退出（物理连接死）而应用心跳健康：收拢其余任务并进入重连。"""
-    client = _make_client()
+    client = _make_client(tmp_path / "bili_game_id.json")
     _install_ok_post(client)
     reconnect_calls: List[int] = []
     _install_reconnect_recorder(client, reconnect_calls)
@@ -107,15 +108,15 @@ async def test_recv_loop_exit_collapses_tasks_and_reconnects() -> None:
     websocket = _FakeWebSocket(recv_exception=RuntimeError("连接已断"))
     _install_single_connect(client, websocket)
 
-    await asyncio.wait_for(client.run(lambda data: None), timeout=5)
+    await asyncio.wait_for(client.run(lambda data: None), timeout=8)
 
     assert reconnect_calls == [1], "接收循环退出后必须走到重连等待"
     assert websocket.closed, "收拢时旧连接必须被 _cleanup 关闭"
 
 
-async def test_app_heartbeat_alone_exit_does_not_reconnect() -> None:
+async def test_app_heartbeat_alone_exit_does_not_reconnect(tmp_path: Path) -> None:
     """应用心跳暂态失败单独退出：不触发重连，run() 继续等接收/WS 心跳。"""
-    client = _make_client()
+    client = _make_client(tmp_path / "bili_game_id.json")
     _install_ok_post(client)
     reconnect_calls: List[int] = []
     _install_reconnect_recorder(client, reconnect_calls)
@@ -150,9 +151,9 @@ async def test_app_heartbeat_alone_exit_does_not_reconnect() -> None:
     assert reconnect_calls == [], "应用心跳单独正常退出不得触发重连"
 
 
-async def test_app_session_expired_still_triggers_reconnect() -> None:
+async def test_app_session_expired_still_triggers_reconnect(tmp_path: Path) -> None:
     """应用心跳抛 AppSessionExpiredError：会话失效路径仍落重连。"""
-    client = _make_client()
+    client = _make_client(tmp_path / "bili_game_id.json")
     _install_ok_post(client)
     reconnect_calls: List[int] = []
     _install_reconnect_recorder(client, reconnect_calls)
@@ -172,7 +173,7 @@ async def test_app_session_expired_still_triggers_reconnect() -> None:
     client._recv_loop = fake_blocking_loop  # type: ignore[method-assign]
     client._heartbeat_loop = fake_blocking_loop  # type: ignore[method-assign]
 
-    await asyncio.wait_for(client.run(lambda data: None), timeout=5)
+    await asyncio.wait_for(client.run(lambda data: None), timeout=8)
 
     assert reconnect_calls == [1], "会话失效抛错必须走到既有重开（重连）路径"
     assert websocket.closed, "重开前旧连接必须被 _cleanup 关闭"

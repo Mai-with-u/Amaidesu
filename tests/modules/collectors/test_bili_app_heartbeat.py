@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from typing import Any, List
 
 import pytest
@@ -36,14 +37,14 @@ class _FakeResponse:
         return None
 
 
-def _make_client(reopen: bool = True) -> BiliWebSocketClient:
+def _make_client(checkpoint_path: Path, reopen: bool = True) -> BiliWebSocketClient:
     client = BiliWebSocketClient(
         id_code="test-code",
         app_id=123,
         access_key="ak",
         access_key_secret="sk",
         api_host="https://mock.biliapi.test",
-        game_id_checkpoint=GameIdCheckpoint(),
+        game_id_checkpoint=GameIdCheckpoint(path=checkpoint_path),
         reopen_on_session_expired=reopen,
     )
     client.game_id = "game-hb-1"  # 无 game_id 时心跳直接跳过，测试前置一个
@@ -68,9 +69,9 @@ def _records(loguru_capture: Any, level: str, keyword: str) -> list[Any]:
     return [r for r in loguru_capture.records if r["level"] == level and keyword in r["message"]]
 
 
-async def test_consecutive_failures_warn_once_then_debug_and_recover(loguru_capture: Any) -> None:
+async def test_consecutive_failures_warn_once_then_debug_and_recover(loguru_capture: Any, tmp_path: Path) -> None:
     """连续同因失败只 warning 一次，重复降 debug；恢复成功记 info 并复位状态。"""
-    client = _make_client()
+    client = _make_client(tmp_path / "bili_game_id.json")
     _install_responses(client, [{"code": 500, "message": "server busy"}])
 
     for _ in range(5):
@@ -88,9 +89,9 @@ async def test_consecutive_failures_warn_once_then_debug_and_recover(loguru_capt
     assert client._app_hb_fail_streak == 0 and client._app_hb_fail_reason == ""
 
 
-async def test_reason_change_rewarns(loguru_capture: Any) -> None:
+async def test_reason_change_rewarns(loguru_capture: Any, tmp_path: Path) -> None:
     """失败原因变化（含瞬时网络异常形态）视为新因，重新 warning。"""
-    client = _make_client()
+    client = _make_client(tmp_path / "bili_game_id.json")
     _install_responses(client, [{"code": 500, "message": "server busy"}])
     await client._send_app_heartbeat()
     await client._send_app_heartbeat()
@@ -111,9 +112,11 @@ async def test_reason_change_rewarns(loguru_capture: Any) -> None:
     ],
     ids=["code-7003", "message-expired"],
 )
-async def test_session_expired_raises_to_trigger_reopen(loguru_capture: Any, payload: dict[str, Any]) -> None:
+async def test_session_expired_raises_to_trigger_reopen(
+    loguru_capture: Any, tmp_path: Path, payload: dict[str, Any]
+) -> None:
     """自动重开开启：会话级失效抛 AppSessionExpiredError，穿出任务组触发既有重连路径。"""
-    client = _make_client(reopen=True)
+    client = _make_client(tmp_path / "bili_game_id.json", reopen=True)
     _install_responses(client, [payload])
 
     with pytest.raises(AppSessionExpiredError):
@@ -124,9 +127,9 @@ async def test_session_expired_raises_to_trigger_reopen(loguru_capture: Any, pay
     assert _records(loguru_capture, "WARNING", "应用心跳失败") == []
 
 
-async def test_session_expired_without_reopen_only_throttles(loguru_capture: Any) -> None:
+async def test_session_expired_without_reopen_only_throttles(loguru_capture: Any, tmp_path: Path) -> None:
     """自动重开关闭：会话级失效按普通失败节流告警，不抛错。"""
-    client = _make_client(reopen=False)
+    client = _make_client(tmp_path / "bili_game_id.json", reopen=False)
     _install_responses(client, [{"code": 7003, "message": "心跳过期或GameId错误"}])
 
     for _ in range(3):
@@ -136,9 +139,9 @@ async def test_session_expired_without_reopen_only_throttles(loguru_capture: Any
     assert len(_records(loguru_capture, "DEBUG", "仍失败（同因")) == 2
 
 
-async def test_heartbeat_interval_backs_off_on_failures(loguru_capture: Any) -> None:
+async def test_heartbeat_interval_backs_off_on_failures(loguru_capture: Any, tmp_path: Path) -> None:
     """失败期间心跳间隔指数退避（封顶 120s），恢复后回到正常节奏。"""
-    client = _make_client()
+    client = _make_client(tmp_path / "bili_game_id.json")
     _install_responses(
         client,
         [
