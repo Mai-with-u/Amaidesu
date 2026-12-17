@@ -332,7 +332,7 @@
                   <div class="section-header-left">
                     <div class="section-icon-wrapper">
                       <el-icon class="section-icon"
-                        ><component :is="getIcon(section.icon)"
+                        ><component :is="getGroupIcon(section.icon)"
                       /></el-icon>
                     </div>
                     <div class="section-title-area">
@@ -454,23 +454,6 @@ import { ElMessage } from 'element-plus';
 import { confirmAction } from '@/utils/confirmAction';
 import { Check, RefreshLeft, Loading, Search } from '@element-plus/icons-vue';
 import {
-  Setting,
-  User,
-  Monitor,
-  Document,
-  ChatDotRound,
-  Microphone,
-  Headset,
-  VideoCamera,
-  Picture,
-  Film,
-  Notification,
-  Cpu,
-  DataAnalysis,
-  Tools,
-  Key,
-  Connection,
-  Management,
   WarningFilled,
   ArrowDownBold,
   ArrowUpBold,
@@ -482,6 +465,7 @@ import {
   ArrowRight,
 } from '@element-plus/icons-vue';
 import { loadPinnedEntries, savePinnedEntries, type PinnedEntry } from '@/utils/settingsPins';
+import { FILE_TABS, getGroupIcon, getFileTabLabel } from '@/utils/settingsNav';
 import { useSettingsStore } from '@/stores/settings';
 import { useAppRestartStore } from '@/stores/appRestart';
 import type { ConfigFieldSchema, ConfigGroupSchema } from '@/types/settings';
@@ -507,73 +491,6 @@ import {
   parseModelEntityKey,
   profileName,
 } from '@/utils/modelConfig';
-
-// ── 文件导航定义（v2：7 文件配置树） ──────────────────────
-// 列表为前端硬编码（此处顺序即展示顺序）；后端 /config/schema 的 groups
-// 自带 file_name/file_label，仅用于把分组归位到对应文件（groupsByFile），
-// 文件列表本身不从 schema 动态推断。
-const FALLBACK_FILE_TABS = [
-  {
-    key: 'agents.toml',
-    label: '业务 Agent',
-    icon: Monitor,
-    desc: '主播 Agent / 游戏 Agent / 文本_adv',
-    restart: true,
-  },
-  {
-    key: 'collectors.toml',
-    label: '采集器',
-    icon: Microphone,
-    desc: '弹幕 / 语音 / 屏幕采集',
-    restart: true,
-  },
-  { key: 'tools.toml', label: '工具包', icon: Tools, desc: '工具域开关与提供者', restart: true },
-  {
-    key: 'avatar.toml',
-    label: '虚拟形象',
-    icon: Picture,
-    desc: '虚拟形象平台 / 口型同步',
-    restart: true,
-  },
-  {
-    key: 'model.toml',
-    label: '模型',
-    icon: Cpu,
-    desc: 'Provider / 模型 / 用途 Profile',
-    restart: true,
-  },
-  { key: 'storage.toml', label: '存储', icon: Document, desc: 'SQLite / 记忆后端', restart: true },
-  {
-    key: 'infra.toml',
-    label: '基础设施',
-    icon: Setting,
-    desc: 'TTS / 字幕 / Dashboard / 日志',
-    restart: false,
-  },
-];
-
-const FILE_TABS = FALLBACK_FILE_TABS;
-
-// 简化图标映射（按使用频率排序，只保留用到的）
-const iconMap: Record<string, unknown> = {
-  Setting,
-  User,
-  Monitor,
-  Document,
-  ChatDotRound,
-  Microphone,
-  Headset,
-  VideoCamera,
-  Picture,
-  Film,
-  Notification,
-  Cpu,
-  DataAnalysis,
-  Tools,
-  Key,
-  Connection,
-  Management,
-};
 
 // ── 状态 ──────────────────────────────────────────────────
 const settingsStore = useSettingsStore();
@@ -1123,19 +1040,6 @@ function searchHitPath(hit: SearchHit): string {
 function selectHit(hit: SearchHit) {
   searchQuery.value = '';
   jumpToField(hit.field.key);
-}
-
-// ── 图标 ──────────────────────────────────────────────────
-function getIcon(iconName?: string) {
-  if (!iconName) return Setting;
-  return iconMap[iconName] || Setting;
-}
-
-// 文件名 → 导航标签：用于搜索结果行展示命中所属的真实文件
-function getFileTabLabel(fileName?: string): string {
-  if (!fileName) return '';
-  const tab = FILE_TABS.find(t => t.key === fileName);
-  return tab?.label ?? fileName;
 }
 
 // ── 离开防护 ──────────────────────────────────────────────
