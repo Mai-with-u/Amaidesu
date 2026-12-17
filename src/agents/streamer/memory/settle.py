@@ -40,9 +40,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
-import inspect
-import json
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import (
@@ -55,7 +52,6 @@ from typing import (
     List,
     Mapping,
     Optional,
-    Protocol,
     Sequence,
     Set,
     Tuple,
@@ -110,6 +106,22 @@ from src.agents.streamer.memory.settle_proof import (
     render_records,
 )
 from src.agents.streamer.memory.settle_cues import remembered_places, render_places
+from src.agents.streamer.memory.settlement_checkpoint import (
+    _checkpoint_fingerprint,
+    _load_checkpoint_json,
+    _save_checkpoint_json,
+)
+from src.agents.streamer.memory.settlement_liveness import (
+    ProgressReporter,
+    _LivenessState,
+    _ParallelLivenessState,
+    _call_with_liveness,
+    _format_parallel_headline,
+    _make_delta_recorder,
+    _supports_kwarg,
+    _tick_liveness,
+    _tick_parallel_liveness,
+)
 from src.agents.streamer.memory.settlement_parse import (
     _list_field,
     _parse_commitment_step,
@@ -233,11 +245,6 @@ _MATERIAL_STEPS: Tuple[str, ...] = (
 # 单步取料超过这个毫秒数就记一条告警：这一步可能卡住（表锁、大表扫描、远端存储慢），
 # 面板文案只能报"正在做第几步"，步骤名与已等待时长由日志给出
 _SLOW_MATERIAL_STEP_MS = 60_000
-# 模型整理阶段刷新面板进度文案的间隔（秒）：文案只报已过秒数、已输出字数与最近一次输出的时刻，
-# 不报百分比——模型不给进度，报百分比就是编的
-_LIVENESS_REFRESH_INTERVAL_S = 2.0
-# 浮层实时输出预览带的文字尾巴长度（字符）：最近输出过长的正文只留末端，预览滚动刷新
-_OUTPUT_TAIL_CHARS = 80
 
 T = TypeVar("T")
 
@@ -329,65 +336,6 @@ class SettleOutcome:
     mentioned_commitment_ids: List[int] = field(default_factory=list)
     # 场内更正的整理结果映射（更正主键 → applied / unhandled）
     correction_dispositions: Dict[int, str] = field(default_factory=dict)
-
-
-class ProgressReporter(Protocol):
-    """整理进度上报口（后台任务面板用）：text 必带；模型调用期间另带输出信号。
-
-    output_chars / output_tail 只由模型调用的刷新协程填（流式正文字数与文字尾巴），
-    其余上报点走默认值，把上一次调用留下的尾巴清掉。
-    """
-
-    async def __call__(self, text: str, *, output_chars: int = 0, output_tail: str = "") -> None: ...
-
-
-@dataclass
-class _LivenessState:
-    """一次模型调用期间的活性记录：最近一次收到输出增量的时刻（毫秒；0 表示还没收到）。
-
-    reasoning_chars / content_chars 分别累计思考与正文的流式增量字数，content_tail 滚动
-    保留正文末端若干字符——字数与尾巴是模型不给总量时仅有的真实进度信号。
-    """
-
-    last_activity_ms: int = 0
-    reasoning_chars: int = 0
-    content_chars: int = 0
-    content_tail: str = ""
-
-
-@dataclass
-class _ParallelLivenessState:
-    """并发模型调用期间的聚合活性状态：记录整体完成数、仍在跑的步骤名与汇总吐字活性。"""
-
-    total_calls: int
-    done_calls: int = 0
-    active_labels: List[str] = field(default_factory=list)
-    liveness: _LivenessState = field(default_factory=_LivenessState)
-
-
-def _format_parallel_headline(active_labels: Sequence[str], done_calls: int, total_calls: int) -> str:
-    """生成并发整理阶段的顶部进度文案：反映当前仍在跑的步骤与整体已完成笔数。"""
-    if not active_labels:
-        return f"模型整理已完成（{done_calls}/{total_calls}）"
-    lead = active_labels[0]
-    if total_calls > 1:
-        return f"{lead}等 {total_calls} 笔并行中（已完成 {done_calls}/{total_calls}）"
-    return f"{lead}（已完成 {done_calls}/{total_calls}）"
-
-
-def _supports_kwarg(fn: Any, kwarg_name: str) -> bool:
-    """探测目标可调用对象是否接受指定关键字参数（含 ``**kwargs``），避免给窄签名测试替身传参报错。"""
-    try:
-        signature = inspect.signature(fn)
-    except (TypeError, ValueError):
-        return False
-    for param in signature.parameters.values():
-        if param.kind == inspect.Parameter.VAR_KEYWORD or (
-            param.name == kwarg_name
-            and param.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
-        ):
-            return True
-    return False
 
 
 @dataclass(frozen=True)
@@ -1741,84 +1689,20 @@ class SessionSettler:
         live: bool,
         call: Callable[[Optional[Callable[[str, str], None]]], Awaitable[T]],
     ) -> T:
-        """跑一次模型调用，调用期间持续刷新面板进度文案。
-
-        ``call`` 收到增量回调（可能为 None）后发起调用。模型不给总量，只给"还在跑"、
-        "最近一次输出是什么时候"与"已输出多少字"三件事，文案因此写成
-        "第 N 笔/共 M 笔：步骤 · 模型输出中（已 N 字，最后活动 Xs 前）"的形态，
-        不给百分比——报了也是编的。调用结束后把文案还原成纯步骤标签：字数与
-        输出尾巴只属于调用期间，不能留着一句不再刷新的活性时间戳冒充还在跑。
-        """
-        if not live:
-            return await call(None)
-        state = _LivenessState()
-        ticker = asyncio.create_task(self._tick_liveness(state, progress, label))
-        try:
-            return await call(self._delta_recorder(state))
-        finally:
-            ticker.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await ticker
-            await progress(label)
+        """跑一次模型调用，调用期间持续刷新面板进度文案（机制在 settlement_liveness）。"""
+        return await _call_with_liveness(label=label, progress=progress, live=live, call=call, clock=self._clock)
 
     def _delta_recorder(self, state: _LivenessState) -> Callable[[str, str], None]:
         """模型输出增量回调：记下"刚刚出过字"与累计字数、正文尾巴，文案由刷新协程写。"""
-
-        def _on_delta(kind: str, text_delta: str) -> None:
-            if not text_delta:
-                return
-            state.last_activity_ms = int(self._clock())
-            if kind == "content":
-                state.content_chars += len(text_delta)
-                state.content_tail = (state.content_tail + text_delta)[-_OUTPUT_TAIL_CHARS:]
-            elif kind == "reasoning":
-                state.reasoning_chars += len(text_delta)
-
-        return _on_delta
+        return _make_delta_recorder(state, self._clock)
 
     async def _tick_parallel_liveness(self, parallel_state: _ParallelLivenessState, progress: ProgressReporter) -> None:
-        """周期刷新并发模型整理阶段的整体进度文案：并发摘要打头，汇总活性信号跟后。"""
-        started_ms = int(self._clock())
-        state = parallel_state.liveness
-        while True:
-            now_ms = int(self._clock())
-            idle_s = max(0, (now_ms - state.last_activity_ms) // 1000) if state.last_activity_ms else 0
-            if state.content_chars:
-                phase = f"模型输出中（已 {state.content_chars} 字，最后活动 {idle_s}s 前）"
-            elif state.reasoning_chars:
-                phase = f"模型思考中（已 {state.reasoning_chars} 字，最后活动 {idle_s}s 前）"
-            else:
-                elapsed_s = max(0, (now_ms - started_ms) // 1000)
-                phase = f"模型整理中（已 {elapsed_s} 秒）"
-            tail = " ".join(state.content_tail.split())
-            headline = _format_parallel_headline(
-                parallel_state.active_labels, parallel_state.done_calls, parallel_state.total_calls
-            )
-            await progress(f"{headline} · {phase}", output_chars=state.content_chars, output_tail=tail)
-            await asyncio.sleep(_LIVENESS_REFRESH_INTERVAL_S)
+        """周期刷新并发模型整理阶段的整体进度文案（机制在 settlement_liveness）。"""
+        await _tick_parallel_liveness(parallel_state, progress, self._clock)
 
     async def _tick_liveness(self, state: _LivenessState, progress: ProgressReporter, label: str) -> None:
-        """周期刷新单步模型整理阶段的进度文案：步骤标签打头，模型阶段与真实信号跟后。
-
-        阶段文案按收到的增量分流：出过正文报"模型输出中（已 N 字）"，只出过思考报
-        "模型思考中（已 N 字）"，什么都没出报"模型整理中（已 N 秒）"。刷新节奏按真实
-        时间走（面板要看的是"过了多久"），文案里的秒数按注入时钟算，这样测试能把
-        时间流逝握在手里。
-        """
-        started_ms = int(self._clock())
-        while True:
-            now_ms = int(self._clock())
-            idle_s = max(0, (now_ms - state.last_activity_ms) // 1000) if state.last_activity_ms else 0
-            if state.content_chars:
-                phase = f"模型输出中（已 {state.content_chars} 字，最后活动 {idle_s}s 前）"
-            elif state.reasoning_chars:
-                phase = f"模型思考中（已 {state.reasoning_chars} 字，最后活动 {idle_s}s 前）"
-            else:
-                elapsed_s = max(0, (now_ms - started_ms) // 1000)
-                phase = f"模型整理中（已 {elapsed_s} 秒）"
-            tail = " ".join(state.content_tail.split())
-            await progress(f"{label} · {phase}", output_chars=state.content_chars, output_tail=tail)
-            await asyncio.sleep(_LIVENESS_REFRESH_INTERVAL_S)
+        """周期刷新单步模型整理阶段的进度文案（机制在 settlement_liveness）。"""
+        await _tick_liveness(state, progress, label, self._clock)
 
     async def _ask_for_list(
         self, *, template: str, prompt: str, key: str, on_delta: Optional[Callable[[str, str], None]] = None
@@ -1884,14 +1768,13 @@ class SessionSettler:
         return str(content)
 
     # ------------------------------------------------------------------
-    # 断点（同一步模型输入指纹对应的续跑缓存；产出的代码校验在 settlement_validation）
+    # 断点（同一步模型输入指纹对应的续跑缓存；机制在 settlement_checkpoint）
     # ------------------------------------------------------------------
 
     @staticmethod
     def _checkpoint_fingerprint(template: str, prompt: str) -> str:
-        """计算某一步模型输入（模板名 + 用户提示词）的 SHA-256 指纹：输入变化时自动使旧断点失效重跑。"""
-        payload = f"{template}\n{prompt}".encode("utf-8")
-        return hashlib.sha256(payload).hexdigest()
+        """计算某一步模型输入（模板名 + 用户提示词）的 SHA-256 指纹。"""
+        return _checkpoint_fingerprint(template, prompt)
 
     async def _load_checkpoint_json(
         self,
@@ -1900,24 +1783,9 @@ class SessionSettler:
         fingerprint: str,
     ) -> Optional[Any]:
         """读取并校验某一步的整理断点；桩仓储未实现或指纹不一致时返回 None 正常调模型。"""
-        if not isinstance(self._sessions, BaseRepo):
-            return None
-        try:
-            saved = await self._sessions.get_settle_checkpoint(live_session_id=int(live_session_id), step=step)
-        except Exception as exc:  # noqa: BLE001 - 断点读失败不挡正常调模型
-            logger.debug(f"场次 {live_session_id} 读取断点 {step} 失败（改为重新调用模型）: {exc}", exc=exc)
-            return None
-        if saved is None:
-            return None
-        saved_fp, output_json = saved
-        if saved_fp != fingerprint:
-            return None
-        try:
-            loaded = json.loads(output_json)
-        except json.JSONDecodeError:
-            return None
-        logger.info(f"场次 {live_session_id} 下播整理命中 {step} 步断点，跳过重复模型调用")
-        return loaded
+        return await _load_checkpoint_json(
+            sessions=self._sessions, live_session_id=live_session_id, step=step, fingerprint=fingerprint
+        )
 
     async def _save_checkpoint_json(
         self,
@@ -1926,18 +1794,13 @@ class SessionSettler:
         fingerprint: str,
         payload: Any,
     ) -> None:
-        """完成单步模型调用与结构校验后立即带锁落库断点，避免并发写库冲突，异常只记日志不中断后续步骤。"""
-        if not isinstance(self._sessions, BaseRepo):
-            return
-        try:
-            # 4 笔提取并发返回时经实例锁串行落断点，防止 SQLite 写事务互锁
-            async with self._checkpoint_lock:
-                await self._sessions.save_settle_checkpoint(
-                    live_session_id=int(live_session_id),
-                    step=step,
-                    fingerprint=fingerprint,
-                    output_json=json.dumps(payload, ensure_ascii=False),
-                    saved_at_ms=int(self._clock()),
-                )
-        except Exception as exc:  # noqa: BLE001 - 断点保存失败不影响当次继续跑完
-            logger.warning(f"场次 {live_session_id} 保存断点 {step} 失败: {exc}", exc=exc)
+        """完成单步模型调用与结构校验后立即带锁落库断点，异常只记日志不中断后续步骤。"""
+        await _save_checkpoint_json(
+            sessions=self._sessions,
+            checkpoint_lock=self._checkpoint_lock,
+            clock=self._clock,
+            live_session_id=live_session_id,
+            step=step,
+            fingerprint=fingerprint,
+            payload=payload,
+        )
