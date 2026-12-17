@@ -2,7 +2,7 @@
  * 决策/发言卡的批量 token 统计与模型上下文窗口缓存（FeedTimeline 拆出）。
  *
  * token 统计：planner.decision 只带请求指针不带 token 数，统计按可见指针合批
- * 懒取（POST /llm/history/stats，仅统计列）；speech 带的是 Replyer 表达请求
+ * 懒取（POST /llm/history/stats，仅统计列）；speech 带的是 Replier 表达请求
  * 指针，同一套懒取。缓存口径取 hit/prompt_tokens 而非聚合的
  * hit/(hit+miss)：OpenAI 风格只上报 cached_tokens 不上报 miss，后者会算出假
  * 100%；命中为 0（含上游未上报）不渲染缓存徽标。
@@ -15,7 +15,7 @@ import { onScopeDispose, ref, watch, type Ref } from 'vue';
 import { llmApi } from '@/api';
 import type { ShowEntry } from '@/utils/liveFeed';
 
-/** 本轮 Planner/Replyer 请求的统计徽标数据 */
+/** 本轮 Planner/Replier 请求的统计徽标数据 */
 export interface RoundTokenStats {
   promptTokens: number;
   completionTokens: number;
@@ -27,7 +27,7 @@ export interface RoundTokenStats {
 /** 可见条目携带的 LLM 请求指针集合（懒取与缓存收缩的统一口径）。
  * 真实流程里 decision 轮末会合并进先到的 verdict 卡（llmRequestId 一并回填），
  * 独立 decision 卡只出现在无裁决的失败/静默轮，两种都要取数；
- * speech 卡带的是 Replyer 表达请求的指针（与决策卡的 Planner 请求互补），同样取数；
+ * speech 卡带的是 Replier 表达请求的指针（与决策卡的 Planner 请求互补），同样取数；
  * agent_reply 响应卡带本步请求指针，同一套懒取 */
 export function visibleRequestIdsOf(entries: ShowEntry[]): Set<string> {
   const visible = new Set<string>();

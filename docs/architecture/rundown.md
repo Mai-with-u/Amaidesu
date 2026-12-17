@@ -27,7 +27,7 @@
 flowchart LR
     subgraph StreamerAgent
         Planner[Planner 决策循环]
-        Replyer[Replyer 表达]
+        Replier[Replier 表达]
         Tool[RundownControlProvider]
     end
     DB[(SQLite rundowns)] -->|load| State[RundownState<br/>游标+计时·唯一变更边界]
@@ -115,7 +115,7 @@ Pydantic BaseModel，`extra="forbid"`。
 - `goto(segment_id)`：跳到指定环节（不限方向；情境中列出后续环节供选择）
 - `pause` / `resume`：暂停/恢复计时
 
-约束在变更边界执行（`min_duration_ms` 拒绝、id 存在性拒绝）。成功切换后的新环节开场发言由正常决策链（proactive 信号 → Planner/Replyer）现场生成——没有预生成话术。
+约束在变更边界执行（`min_duration_ms` 拒绝、id 存在性拒绝）。成功切换后的新环节开场发言由正常决策链（proactive 信号 → Planner/Replier）现场生成——没有预生成话术。
 
 ## 超时闹钟（并入 `proactive_trigger.py`）
 
@@ -138,7 +138,7 @@ Pydantic BaseModel，`extra="forbid"`。
 | 组件 | 关系 |
 |------|------|
 | `StreamerAgent` | 装配者：setup 时 `rundown_id` → repo 加载（空/缺失回退 `DEFAULT_RUNDOWN`，fail-soft）→ `state.load`；cleanup 无需停任何循环 |
-| `Planner` / `Replyer` | 每轮获得情境注入：当前环节 n/N、目标、要点、notes、剩余时间、整场进度、后续环节列表 |
+| `Planner` / `Replier` | 每轮获得情境注入：当前环节 n/N、目标、要点、notes、剩余时间、整场进度、后续环节列表 |
 | `ProactiveTrigger` | 承载超时闹钟触发源；`rundown_pending` 信号由 rundown.changed 回调置位（工具/仪表盘等变更来源），闹钟另置 `rundown_overdue` 超时信号 |
 | `Dashboard` | 编排页：流程单库（列表/复制/删除）+ 编辑器（环节卡片排序+表单）+ 直播控制台（当前环节/进度/手动切换/插入环节）；直播中编辑界面直写 DB |
 | 存储 | `rundowns` 表 CRUD（`src/modules/storage/`） |

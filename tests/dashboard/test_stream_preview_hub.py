@@ -25,7 +25,7 @@ async def test_deltas_batched_into_single_stream_message():
     hub, ws = _make_hub(flush_interval_ms=20)
     hub.on_thinking_delta(**_delta(seq=1, text="想"))
     hub.on_thinking_delta(**_delta(seq=2, text="了"))
-    hub.on_thinking_delta(**_delta(phase="replyer", step=1, seq=3, text="说"))
+    hub.on_thinking_delta(**_delta(phase="replier", step=1, seq=3, text="说"))
 
     # 轮询到 flush 循环完成一次推送这一确定性信号
     await wait_until(lambda: ws.broadcast_stream.await_count == 1, what="flush 循环合帧推送")
@@ -111,13 +111,13 @@ async def test_end_flushes_deltas_first_then_end_frame():
 async def test_end_alone_starts_flush_loop():
     """结束标记自身能拉起 flush 循环（可能没有后续增量）。"""
     hub, ws = _make_hub(flush_interval_ms=20)
-    hub.on_thinking_end(round_id="round_1", phase="replyer", step=1)
+    hub.on_thinking_end(round_id="round_1", phase="replier", step=1)
 
     # end 前没有积累增量：不推空 delta 帧，只单独推 end 帧
     await wait_until(lambda: ws.broadcast_stream.await_count == 1, what="end 独立拉起的推送")
     stream_type, data = ws.broadcast_stream.await_args.args
     assert stream_type == "thinking.end"
-    assert data == {"round_id": "round_1", "phase": "replyer", "step": 1}
+    assert data == {"round_id": "round_1", "phase": "replier", "step": 1}
     await hub.stop()
 
 

@@ -1,6 +1,6 @@
 """动态主从：游戏主控期的解说、语音打断与推促。
 
-覆盖实况解说直通 Replyer 与防抖/同轮去重、字数预算兜底、四档语音优先级、
+覆盖实况解说直通 Replier 与防抖/同轮去重、字数预算兜底、四档语音优先级、
 mouth 触发、弹幕静默窗、冷场与流程单超期推促、观众来源建议透传。
 """
 
@@ -18,7 +18,7 @@ from src.agents.streamer.decision_executor import DecisionRoundExecutor
 from src.agents.streamer.game_timeline import GameTimeline
 from src.agents.streamer.mouth import HIGH_RISK_ATTACKED_KEY, Mouth, Trigger
 from src.agents.streamer.planner import Planner, PlannerConfig, PlannerEnv, RoundOutcome
-from src.agents.streamer.replyer import TARGET_EXTRA_CHARS, Replyer
+from src.agents.streamer.replier import TARGET_EXTRA_CHARS, Replier
 from src.agents.streamer.room_state import RoomState
 from src.agents.streamer.scene_card import GoalLine
 from src.agents.streamer.session_scope import SessionScope, WindowMaterials
@@ -269,12 +269,12 @@ async def test_game_chat_records_context_without_waking_streamer_in_game_lead(pr
 
 
 # ---------------------------------------------------------------------------
-# 6 & 7. 实况解说直通 Replyer + 防抖合并 + 落库 + 复位冷场 + spoken echo 零唤醒回传
+# 6 & 7. 实况解说直通 Replier + 防抖合并 + 落库 + 复位冷场 + spoken echo 零唤醒回传
 # ---------------------------------------------------------------------------
 
 
-async def test_game_commentary_direct_to_replyer_debounce_speech_emit_and_spoken_echo(prompts: Any) -> None:
-    """实况解说严禁走 Planner，直通轻量 Replyer，支持防抖合并、high 绕过、落库、复位冷场并回传 spoken echo。"""
+async def test_game_commentary_direct_to_replier_debounce_speech_emit_and_spoken_echo(prompts: Any) -> None:
+    """实况解说严禁走 Planner，直通轻量 Replier，支持防抖合并、high 绕过、落库、复位冷场并回传 spoken echo。"""
     clock = FakeClock()
     bus = EventBus()
     speech_events: List[StreamerSpeechPayload] = []
@@ -335,7 +335,7 @@ async def test_game_commentary_direct_to_replyer_debounce_speech_emit_and_spoken
         await agent.rundown_control("next", now_ms=clock())
         assert lead_coord.is_game_lead is True
 
-        # 1) 首次普通解说：直通 Replyer，发射 streamer.speech，复位 last_speech_ms，回传 spoken echo
+        # 1) 首次普通解说：直通 Replier，发射 streamer.speech，复位 last_speech_ms，回传 spoken echo
         ack1 = await lead_coord.submit_commentary(
             "adventure",
             CommentaryRequest(
@@ -345,7 +345,7 @@ async def test_game_commentary_direct_to_replyer_debounce_speech_emit_and_spoken
         await bus.wait_until_drained()
         assert ack1.accepted is True and ack1.spoken is True and ack1.reason == "dispatched"
         assert planner_stub.plan.await_count == 0
-        assert len(llm_calls) == 1 and llm_calls[0]["profile"] == "replyer"
+        assert len(llm_calls) == 1 and llm_calls[0]["profile"] == "replier"
         assert len(speech_events) == 1
         assert speech_events[0].text == "哎呀挖到一片亮晶晶的蓝矿石啦！"
         assert speech_events[0].emotion == "excited"
@@ -364,7 +364,7 @@ async def test_game_commentary_direct_to_replyer_debounce_speech_emit_and_spoken
         assert ack2.accepted is True and ack2.spoken is False and ack2.reason == "throttled_recorded"
         assert len(llm_calls) == 1
 
-        # 3) 1 秒后发 high 紧急解说：绕过防抖立刻播出；送入 Replyer 的输入面已净化（不含陈旧节流堆积与过时流程单）
+        # 3) 1 秒后发 high 紧急解说：绕过防抖立刻播出；送入 Replier 的输入面已净化（不含陈旧节流堆积与过时流程单）
         clock.advance(1_000)
         ack3 = await lead_coord.submit_commentary(
             "adventure",
@@ -463,7 +463,7 @@ async def test_game_commentary_word_filter_and_serial_lock(prompts: Any) -> None
             )
         )
         await asyncio.sleep(0)
-        assert max_in_flight == 1, "并发解说必须串行调用 Replyer"
+        assert max_in_flight == 1, "并发解说必须串行调用 Replier"
         release.set()
         ack1, ack2 = await asyncio.gather(t1, t2)
         assert ack1.accepted is True and ack1.spoken is False
@@ -742,19 +742,19 @@ async def test_body_event_passes_kind_to_mouth_and_suppresses_planner_wake_in_ga
 # ---------------------------------------------------------------------------
 
 
-def test_replyer_budget_for_public_api_matches_mode_and_target(prompts: Any) -> None:
-    """Replyer.budget_for 公开只读接口与内部长度预算保持单一事实源（0 表示不限字数）。"""
-    replyer = Replyer(
+def test_replier_budget_for_public_api_matches_mode_and_target(prompts: Any) -> None:
+    """Replier.budget_for 公开只读接口与内部长度预算保持单一事实源（0 表示不限字数）。"""
+    replier = Replier(
         config={"speech_max_chars": 30, "talk_speech_max_chars": 150},
         llm_service=FakeLLMManager(),
         prompt_service=prompts,
     )
-    assert replyer.budget_for("play", has_target=False) == 30
-    assert replyer.budget_for("play", has_target=True) == 30 + TARGET_EXTRA_CHARS
-    assert replyer.budget_for("talk", has_target=False) == 150
-    assert replyer.budget_for("talk", has_target=True) == 150 + TARGET_EXTRA_CHARS
+    assert replier.budget_for("play", has_target=False) == 30
+    assert replier.budget_for("play", has_target=True) == 30 + TARGET_EXTRA_CHARS
+    assert replier.budget_for("talk", has_target=False) == 150
+    assert replier.budget_for("talk", has_target=True) == 150 + TARGET_EXTRA_CHARS
 
-    unlimited = Replyer(
+    unlimited = Replier(
         config={"speech_max_chars": 0, "talk_speech_max_chars": 0},
         llm_service=FakeLLMManager(),
         prompt_service=prompts,
@@ -779,7 +779,7 @@ async def test_game_commentary_with_about_player_enforces_target_budget_guard(pr
     manager.register(game)
     await game.start()
 
-    # 简易假 Replyer（故意不实现 budget_for 也不做内层截短）：专门检验 _handle_game_commentary 的外层极端长文熔断兜底
+    # 简易假 Replier（故意不实现 budget_for 也不做内层截短）：专门检验 _handle_game_commentary 的外层极端长文熔断兜底
     canned_speeches = iter(
         [
             # 1) 超过熔断阈值（budget=70, runaway_limit=140）的多句失控长文：应由外层熔断截到 <= 70 字（> 30）
@@ -791,10 +791,10 @@ async def test_game_commentary_with_about_player_enforces_target_budget_guard(pr
         ]
     )
 
-    class _SimpleFakeReplyer:
+    class _SimpleFakeReplier:
         async def generate(self, **kwargs: Any) -> Dict[str, Any]:
             del kwargs
-            return {"speech": next(canned_speeches), "llm_request_id": "req_fake_replyer"}
+            return {"speech": next(canned_speeches), "llm_request_id": "req_fake_replier"}
 
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
     agent = make_streamer_agent(
@@ -804,7 +804,7 @@ async def test_game_commentary_with_about_player_enforces_target_budget_guard(pr
             "game_lead_commentary_min_interval_ms": 0,
         },
         prompt=prompts,
-        replyer=_SimpleFakeReplyer(),
+        replier=_SimpleFakeReplier(),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         lead_coordinator=lead_coord,
@@ -943,7 +943,7 @@ async def test_game_commentary_correction_bypasses_min_interval_debounce(prompts
 
     lines = iter(["刚才看到一块亮晶晶的钻石矿！", "哎呀看花眼啦，凑近一看其实是铁矿石！"])
 
-    class _SeqReplyer:
+    class _SeqReplier:
         def budget_for(self, mode: str, *, has_target: bool) -> int:
             del mode, has_target
             return 60
@@ -959,7 +959,7 @@ async def test_game_commentary_correction_bypasses_min_interval_debounce(prompts
             "game_lead_commentary_min_interval_ms": 8_000,
         },
         prompt=prompts,
-        replyer=_SeqReplyer(),
+        replier=_SeqReplier(),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         lead_coordinator=lead_coord,
@@ -1018,25 +1018,25 @@ async def test_game_commentary_correction_bypasses_min_interval_debounce(prompts
 # ---------------------------------------------------------------------------
 
 
-async def test_outer_guard_preserves_real_replyer_names_without_secondary_truncation(prompts: Any) -> None:
-    """真实 Replyer 补名后若总长略超外层预算，外层兜底不得二次切句把第二句里的观众称呼切丢。"""
+async def test_outer_guard_preserves_real_replier_names_without_secondary_truncation(prompts: Any) -> None:
+    """真实 Replier 补名后若总长略超外层预算，外层兜底不得二次切句把第二句里的观众称呼切丢。"""
     clock = FakeClock()
-    # 构造真实 Replyer 实例（budget_for("play", has_target=True) == 30 + 40 == 70）
+    # 构造真实 Replier 实例（budget_for("play", has_target=True) == 30 + 40 == 70）
     agent = make_streamer_agent(
         {"speech_max_chars": 30},
         prompt=prompts,
         clock=clock,
     )
-    assert isinstance(agent._replyer, Replyer)
+    assert isinstance(agent._replier, Replier)
 
-    # 模拟真实 Replyer 补名后总长超过 70 字（两句分别含“小明”与“小红”，若外层按 70 字二次截句会切掉第二句导致丢掉“小红”）
+    # 模拟真实 Replier 补名后总长超过 70 字（两句分别含“小明”与“小红”，若外层按 70 字二次截句会切掉第二句导致丢掉“小红”）
     restored_speech = (
         "欢迎小明来到直播间一起看咱们慢慢玩呀，今天正在河边把营地外墙、储物仓库、工作台和照明火把一并收拾整齐顺便再看看附近有没有新矿脉！"
         "也欢迎小红进来坐坐呀！"
     )
     assert len(restored_speech) > 70
 
-    guarded = agent._guard_replyer_speech(
+    guarded = agent._guard_replier_speech(
         restored_speech,
         reply_to="小明、小红",
         required_names=["小明", "小红"],
@@ -1432,7 +1432,7 @@ async def test_framework_commentary_same_round_dedupes_without_blocking_cross_ro
     manager.register(game)
     await game.start()
 
-    replyer_calls: List[Dict[str, Any]] = []
+    replier_calls: List[Dict[str, Any]] = []
     speeches = iter(
         [
             "先把矿车轨道铺到矿洞门口啦！",
@@ -1441,14 +1441,14 @@ async def test_framework_commentary_same_round_dedupes_without_blocking_cross_ro
         ]
     )
 
-    class _CountingReplyer:
+    class _CountingReplier:
         def budget_for(self, mode: str, *, has_target: bool) -> int:
             del mode, has_target
             return 60
 
         async def generate(self, **kwargs: Any) -> Dict[str, Any]:
-            replyer_calls.append(dict(kwargs))
-            return {"speech": next(speeches), "llm_request_id": f"req_c_{len(replyer_calls)}"}
+            replier_calls.append(dict(kwargs))
+            return {"speech": next(speeches), "llm_request_id": f"req_c_{len(replier_calls)}"}
 
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
     agent = make_streamer_agent(
@@ -1457,7 +1457,7 @@ async def test_framework_commentary_same_round_dedupes_without_blocking_cross_ro
             "game_lead_commentary_min_interval_ms": 8_000,
         },
         prompt=prompts,
-        replyer=_CountingReplyer(),
+        replier=_CountingReplier(),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         lead_coordinator=lead_coord,
@@ -1486,9 +1486,9 @@ async def test_framework_commentary_same_round_dedupes_without_blocking_cross_ro
         )
         await bus.wait_until_drained()
         assert ack1.accepted is True and ack1.spoken is True and ack1.reason == "dispatched"
-        assert len(replyer_calls) == 1
+        assert len(replier_calls) == 1
 
-        # 2) 3 秒后同轮二连发普通解说 → 直接同轮去重，不调 Replyer，不产出 throttled_recorded
+        # 2) 3 秒后同轮二连发普通解说 → 直接同轮去重，不调 Replier，不产出 throttled_recorded
         clock.advance(3_000)
         ack2 = await lead_coord.submit_commentary(
             "adventure",
@@ -1497,7 +1497,7 @@ async def test_framework_commentary_same_round_dedupes_without_blocking_cross_ro
             ),
         )
         assert ack2.accepted is True and ack2.spoken is False and ack2.reason == "same_round_deduped"
-        assert len(replyer_calls) == 1
+        assert len(replier_calls) == 1
 
         # 3) 即使已超过 8 秒间隔，同轮普通解说仍防抖拦截；但同轮 high 紧急度穿透播报
         clock.advance(10_000)
@@ -1506,7 +1506,7 @@ async def test_framework_commentary_same_round_dedupes_without_blocking_cross_ro
             CommentaryRequest(game="adventure", summary="还在同一轮补充一句", urgency="normal", round_id="mc_round_1"),
         )
         assert ack3.accepted is True and ack3.spoken is False and ack3.reason == "same_round_deduped"
-        assert len(replyer_calls) == 1
+        assert len(replier_calls) == 1
 
         ack_high = await lead_coord.submit_commentary(
             "adventure",
@@ -1516,7 +1516,7 @@ async def test_framework_commentary_same_round_dedupes_without_blocking_cross_ro
         )
         await bus.wait_until_drained()
         assert ack_high.accepted is True and ack_high.spoken is True and ack_high.reason == "dispatched"
-        assert len(replyer_calls) == 2
+        assert len(replier_calls) == 2
 
         # 4) 跨轮新 round_id 且过间隔 → 正常播出；随后短间隔内无 round_id 重复摘要亦去重不积压缓冲
         clock.advance(9_000)
@@ -1528,7 +1528,7 @@ async def test_framework_commentary_same_round_dedupes_without_blocking_cross_ro
         )
         await bus.wait_until_drained()
         assert ack_next_round.accepted is True and ack_next_round.spoken is True
-        assert len(replyer_calls) == 3
+        assert len(replier_calls) == 3
 
         clock.advance(3_000)
         ack_dup_text = await lead_coord.submit_commentary(
@@ -1668,7 +1668,7 @@ async def test_commentary_same_round_dedup_releases_on_dropped_failed_and_death(
 
     reply_idx = {"n": 0}
 
-    class _SeqReplyer:
+    class _SeqReplier:
         def budget_for(self, mode: str, *, has_target: bool) -> int:
             del mode, has_target
             return 60
@@ -1685,7 +1685,7 @@ async def test_commentary_same_round_dedup_releases_on_dropped_failed_and_death(
             "game_lead_commentary_min_interval_ms": 8_000,
         },
         prompt=prompts,
-        replyer=_SeqReplyer(),
+        replier=_SeqReplier(),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         lead_coordinator=lead_coord,
@@ -1851,7 +1851,7 @@ async def test_commentary_in_flight_remember_round_failure_and_death_do_not_lock
 
     reply_idx = {"n": 0}
 
-    class _RaceReplyer:
+    class _RaceReplier:
         def budget_for(self, mode: str, *, has_target: bool) -> int:
             del mode, has_target
             return 60
@@ -1872,7 +1872,7 @@ async def test_commentary_in_flight_remember_round_failure_and_death_do_not_lock
             "game_lead_commentary_min_interval_ms": 8_000,
         },
         prompt=prompts,
-        replyer=_RaceReplyer(),
+        replier=_RaceReplier(),
         round_executor=FakeRoundExecutor(),
         session_scope=scope,
         event_bus=bus,
@@ -2026,12 +2026,12 @@ async def test_death_purges_pre_death_commentary_without_blocking_mouth_or_post_
             tts_spoken.append(text)
             del utterance_id
 
-    # 可控 Replyer：可在润色期间暂停以模拟死前解说正在润色时收到 GAME_BODY_DIED
+    # 可控 Replier：可在润色期间暂停以模拟死前解说正在润色时收到 GAME_BODY_DIED
     gen_entered = asyncio.Event()
     gen_release = asyncio.Event()
     pause_next_gen = {"active": False}
 
-    class _PausableReplyer:
+    class _PausableReplier:
         def budget_for(self, mode: str, *, has_target: bool) -> int:
             del mode, has_target
             return 60
@@ -2051,7 +2051,7 @@ async def test_death_purges_pre_death_commentary_without_blocking_mouth_or_post_
             "game_lead_commentary_min_interval_ms": 8_000,
         },
         prompt=prompts,
-        replyer=_PausableReplyer(),
+        replier=_PausableReplier(),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         lead_coordinator=lead_coord,
@@ -2094,7 +2094,7 @@ async def test_death_purges_pre_death_commentary_without_blocking_mouth_or_post_
         )
         assert ack_queued.spoken is True
 
-        # 再发起一条跨轮普通解说，停在 Replyer 润色阶段（复现 #198 死前生成、死后才出口）
+        # 再发起一条跨轮普通解说，停在 Replier 润色阶段（复现 #198 死前生成、死后才出口）
         clock.advance(9_000)
         pause_next_gen["active"] = True
         inflight_task = asyncio.create_task(
@@ -2213,7 +2213,7 @@ async def test_same_round_dedup_exempts_high_value_clarification_and_player_inte
     manager.register(game)
     await game.start()
 
-    class _EchoReplyer:
+    class _EchoReplier:
         def budget_for(self, mode: str, *, has_target: bool) -> int:
             del mode, has_target
             return 60
@@ -2229,7 +2229,7 @@ async def test_same_round_dedup_exempts_high_value_clarification_and_player_inte
             "game_lead_commentary_min_interval_ms": 8_000,
         },
         prompt=prompts,
-        replyer=_EchoReplyer(),
+        replier=_EchoReplier(),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         lead_coordinator=lead_coord,
@@ -2319,7 +2319,7 @@ async def test_same_round_dedup_exempts_high_value_clarification_and_player_inte
 
 
 async def test_game_commentary_blocks_when_not_live_and_after_live_ended(prompts: Any) -> None:
-    """未开播或已下播时收到游戏实况解说须以 not_live 拦截，绝不调用 Replyer。"""
+    """未开播或已下播时收到游戏实况解说须以 not_live 拦截，绝不调用 Replier。"""
     clock = FakeClock()
     bus = EventBus()
     manager = AgentManager()
@@ -2327,22 +2327,22 @@ async def test_game_commentary_blocks_when_not_live_and_after_live_ended(prompts
     manager.register(game)
     await game.start()
 
-    replyer_calls: List[Dict[str, Any]] = []
+    replier_calls: List[Dict[str, Any]] = []
 
-    class _SpyReplyer:
+    class _SpyReplier:
         def budget_for(self, mode: str, *, has_target: bool) -> int:
             del mode, has_target
             return 30
 
         async def generate(self, **kwargs: Any) -> Dict[str, Any]:
-            replyer_calls.append(dict(kwargs))
+            replier_calls.append(dict(kwargs))
             return {"speech": "不应播出", "llm_request_id": "req_unused"}
 
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
     agent = make_streamer_agent(
         {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id},
         prompt=prompts,
-        replyer=_SpyReplyer(),
+        replier=_SpyReplier(),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         lead_coordinator=lead_coord,
@@ -2359,7 +2359,7 @@ async def test_game_commentary_blocks_when_not_live_and_after_live_ended(prompts
             CommentaryRequest(game=game.name, summary="开播前测试走动一下", urgency="high"),
         )
         assert ack_before.accepted is False and ack_before.spoken is False and ack_before.reason == "not_live"
-        assert replyer_calls == []
+        assert replier_calls == []
 
         # 2) 开播再下播（LIVE_ENDED）后同样彻底拦下迟到解说
         await bus.emit(
@@ -2380,7 +2380,7 @@ async def test_game_commentary_blocks_when_not_live_and_after_live_ended(prompts
             CommentaryRequest(game=game.name, summary="下播后滞留解说", urgency="high"),
         )
         assert ack_after.accepted is False and ack_after.spoken is False and ack_after.reason == "not_live"
-        assert replyer_calls == []
+        assert replier_calls == []
     finally:
         await agent.stop()
         await game.stop()
@@ -2461,7 +2461,7 @@ async def test_game_commentary_infers_player_aliases_and_guards_misattribution(p
             "game_lead_commentary_min_interval_ms": 0,
         },
         prompt=prompts,
-        replyer=Replyer(config={}, llm_service=_ScriptedLLM(), prompt_service=prompts),
+        replier=Replier(config={}, llm_service=_ScriptedLLM(), prompt_service=prompts),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         lead_coordinator=lead_coord,

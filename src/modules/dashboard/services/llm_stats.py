@@ -172,7 +172,7 @@ def _preview(text: Any) -> str:
 def _tool_calls_preview(tool_calls: Any) -> str:
     """工具调用型响应的列表预览：首个调用的「[调用 函数名] 参数摘要」。
 
-    Planner/Replyer 的响应以 tool_calls 承载（response_content 为空），
+    Planner/Replier 的响应以 tool_calls 承载（response_content 为空），
     只看 response_content 会整列显示为空。
     """
     if not isinstance(tool_calls, list):

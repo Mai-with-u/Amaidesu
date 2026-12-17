@@ -103,7 +103,7 @@ _COMMENTARY_GAME_TURN_RULES = (
     "要点里的「我/我的」指主播本人，保持第一人称，不把主播自己的处境和主语改成他/她；"
     "面向直播间观众用第三人称指代游戏内同伴本人，只按这条现场要点用自然口语讲给观众听，不额外发挥。\n"
 )
-# 聊天记录只带最近这么多条原文（与 StreamerConfig.replyer_history_items 默认值对齐）；0 = 带整份历史
+# 聊天记录只带最近这么多条原文（与 StreamerConfig.replier_history_items 默认值对齐）；0 = 带整份历史
 _DEFAULT_HISTORY_ITEMS = 14
 
 # "更早一点你说过的话"最多从这么多句里挑：与本回合历史同一份语料，取最近的几句，
@@ -149,12 +149,12 @@ _NO_TARGET = "（无特定目标，面向全体观众）"
 _GAME_NOTE_MAX_CHARS = 80
 
 # 复古消息布局：稳定人设放进 system，历史与本轮要求合并进单条 user。
-_REPLYER_SYSTEM_TEMPLATE = "amaidesu_replyer_system"
-_REPLYER_TEMPLATE = "amaidesu_replyer"
+_REPLIER_SYSTEM_TEMPLATE = "amaidesu_replier_system"
+_REPLIER_TEMPLATE = "amaidesu_replier"
 
-# Replyer 绑定的 LLM profile（封闭六成员之一）。绑定由代码显式声明，
-# 配置不承载绑定、无静默兜底——回复器固定走 replyer 档位。
-REPLYER_PROFILE = "replyer"
+# Replier 绑定的 LLM profile（封闭六成员之一）。绑定由代码显式声明，
+# 配置不承载绑定、无静默兜底——回复器固定走 replier 档位。
+REPLIER_PROFILE = "replier"
 
 
 @dataclass(frozen=True)
@@ -201,7 +201,7 @@ class _SeenMessages:
 @dataclass(frozen=True)
 class CommentaryNameGuard:
     """解说通路的同伴称呼保护参数：上层（实况解说调用方）只提供名单与活跃同伴事实，
-    张冠李戴检测与重试决策由 Replyer 的解说通路统一执行。
+    张冠李戴检测与重试决策由 Replier 的解说通路统一执行。
 
     ``summary`` 是本轮实况解说要点原文（判定"谁在要点里"用）；
     ``mentioned_names`` 是要点涉及的同伴称呼名单（名字来源由调用方解析好）；
@@ -215,7 +215,7 @@ class CommentaryNameGuard:
     players_by_key: Mapping[str, Sequence[Any]] = field(default_factory=dict)
 
 
-class Replyer:
+class Replier:
     """消费决策与对话上下文，只生成台词，不决定情绪或调用工具。"""
 
     def __init__(
@@ -225,7 +225,7 @@ class Replyer:
         prompt_service: Any,
         word_filter: Optional["WordFilter"] = None,
     ) -> None:
-        """初始化 Replyer。
+        """初始化 Replier。
 
         Args:
             config: 配置字典（兼容 StreamerConfig 的子集字段），读取人设
@@ -233,16 +233,16 @@ class Replyer:
                     （由 StreamerAgent 构造期从 [agents.streamer.persona] 注入）、
                     speech_max_chars（一句台词的字数上限）与 history_items
                     （聊天记录带最近几条原文，0 = 带整份历史）；
-                    LLM profile 绑定不读配置，固定 REPLYER_PROFILE 常量。
+                    LLM profile 绑定不读配置，固定 REPLIER_PROFILE 常量。
             llm_service: LLM 管理器（使用 profile 指定的高质量客户端）。
-            prompt_service: 提示词管理器（渲染 amaidesu_replyer_system /
-                    amaidesu_replyer 两个模板，分别承载 system 稳定段与本轮变化段）。
+            prompt_service: 提示词管理器（渲染 amaidesu_replier_system /
+                    amaidesu_replier 两个模板，分别承载 system 稳定段与本轮变化段）。
             word_filter: 敏感词过滤器（输出端净化入口；None 表示不净化）。
         """
         self._config: Dict[str, Any] = config or {}
-        # LLM profile 绑定是模块级显式常量（REPLYER_PROFILE），不读配置、无兜底；
+        # LLM profile 绑定是模块级显式常量（REPLIER_PROFILE），不读配置、无兜底；
         # 保留为实例属性以兼容日志输出（仅展示用）。
-        self.profile: str = REPLYER_PROFILE
+        self.profile: str = REPLIER_PROFILE
         self._bot_name: str = self._config.get("bot_name", _DEFAULT_BOT_NAME)
         self._personality: str = self._config.get("personality", _DEFAULT_PERSONALITY)
         self._speech_max_chars: int = int(self._config.get("speech_max_chars", _DEFAULT_SPEECH_MAX_CHARS))
@@ -266,7 +266,7 @@ class Replyer:
         self._llm_service = llm_service
         self._prompt_service = prompt_service
         self._word_filter = word_filter
-        self.logger = get_logger("Replyer")
+        self.logger = get_logger("Replier")
 
     async def generate(
         self,
@@ -310,7 +310,7 @@ class Replyer:
         """
         # 防御：Planner 已裁决 should_reply=True 才会进入此处；False 直接放弃。
         if not plan.should_reply:
-            self.logger.debug("DecisionPlan.should_reply=False，Replyer 跳过生成")
+            self.logger.debug("DecisionPlan.should_reply=False，Replier 跳过生成")
             return None
 
         mode = "talk" if speech_mode == "talk" else "play"
@@ -438,10 +438,10 @@ class Replyer:
         # 敏感词净化只影响台词
         result = self._apply_word_filter(result)
         if result is None:
-            self.logger.warning("Replyer 输出被 word filter 丢弃（drop_on_match=True）")
+            self.logger.warning("Replier 输出被 word filter 丢弃（drop_on_match=True）")
             return None
 
-        self.logger.info(f"Replyer 生成回复: speech={result.get('speech', '')[:50]!r}")
+        self.logger.info(f"Replier 生成回复: speech={result.get('speech', '')[:50]!r}")
         return result
 
     async def _generate_and_guard_draft(
@@ -465,7 +465,7 @@ class Replyer:
         messages: List[Dict[str, Any]] = [{"role": "user", "content": turn_input}]
 
         try:
-            self.logger.info(f"Replyer 生成回复中 (client={self.profile})")
+            self.logger.info(f"Replier 生成回复中 (client={self.profile})")
             response = await self._llm_service.generate(
                 messages,
                 system=system_prompt,
@@ -473,20 +473,20 @@ class Replyer:
                 on_delta=on_delta,
             )
         except Exception as e:
-            self.logger.exception(f"Replyer LLM 调用异常: {e}")
+            self.logger.exception(f"Replier LLM 调用异常: {e}")
             return None
 
         if not response.ok:
-            self.logger.warning(f"Replyer LLM 返回失败: {response.error or 'unknown'}, silent 降级")
+            self.logger.warning(f"Replier LLM 返回失败: {response.error or 'unknown'}, silent 降级")
             return None
 
         speech = _plain_text_speech(response.content)
         # 发言要点里的编号已经洗过，她仍写出 档#N、约#N 说明有别的漏口：去掉并记警告，念出来观众听不懂
         speech, numbers = strip_memory_numbers(speech)
         if numbers:
-            self.logger.warning(f"Replyer 台词里出现 {numbers} 处记忆编号，已去掉: {speech[:50]!r}")
+            self.logger.warning(f"Replier 台词里出现 {numbers} 处记忆编号，已去掉: {speech[:50]!r}")
         if not speech:
-            self.logger.warning("Replyer 返回空台词，本轮不发声")
+            self.logger.warning("Replier 返回空台词，本轮不发声")
             return None
         request_id = response.request_id or None
 
@@ -559,7 +559,7 @@ class Replyer:
         name_aliases: Optional[Mapping[str, Sequence[str]]] = None,
     ) -> Tuple[str, Optional[str]]:
         """初稿命中近逐字复读时，带着本轮输入与撞车初稿让表达模型换个说法重说一次。"""
-        self.logger.info(f"Replyer 初稿命中近逐字复读（重合度 {repeat.ratio:.2f}），打回重说: {repeat.sentence!r}")
+        self.logger.info(f"Replier 初稿命中近逐字复读（重合度 {repeat.ratio:.2f}），打回重说: {repeat.sentence!r}")
         names = _collect_keep_names("", keep_names)
         budget_note = f"，不超过 {budget} 字" if budget > 0 else ""
         names_note = f"以下称呼必须完整保留：{'、'.join(names)}。" if names else ""
@@ -576,15 +576,15 @@ class Replyer:
         try:
             response = await self._llm_service.generate(retry_messages, system=system_prompt, profile=self.profile)
         except Exception as exc:
-            self.logger.warning(f"Replyer 近逐字重说异常，放弃本句: {exc}", exc=True)
+            self.logger.warning(f"Replier 近逐字重说异常，放弃本句: {exc}", exc=True)
             return "", request_id
         if not response.ok:
-            self.logger.warning(f"Replyer 近逐字重说失败，放弃本句: {response.error or 'unknown'}")
+            self.logger.warning(f"Replier 近逐字重说失败，放弃本句: {response.error or 'unknown'}")
             return "", request_id
         request_id = response.request_id or request_id
         rephrased, _ = strip_memory_numbers(_plain_text_speech(response.content))
         if not rephrased:
-            self.logger.warning("Replyer 近逐字重说返回空台词，放弃本句")
+            self.logger.warning("Replier 近逐字重说返回空台词，放弃本句")
             return "", request_id
         if is_runaway_speech(rephrased, budget):
             rephrased = fit_to_budget(rephrased, budget)
@@ -601,7 +601,7 @@ class Replyer:
         still_repeat = find_verbatim_repeat(rephrased, earlier_lines)
         if still_repeat is not None:
             self.logger.info(
-                f"Replyer 重说后仍近逐字复读（重合度 {still_repeat.ratio:.2f}），退回规划器: {still_repeat.sentence!r}"
+                f"Replier 重说后仍近逐字复读（重合度 {still_repeat.ratio:.2f}），退回规划器: {still_repeat.sentence!r}"
             )
             return "", request_id
         return rephrased, request_id
@@ -639,7 +639,7 @@ class Replyer:
         """
         # 说话档位只换规矩里的一条，人设块整段不变，同一档位内仍逐字一致
         return self._prompt_service.render(
-            _REPLYER_SYSTEM_TEMPLATE,
+            _REPLIER_SYSTEM_TEMPLATE,
             bot_name=self._bot_name,
             personality=self._personality,
             style_section=self._style_section,
@@ -681,7 +681,7 @@ class Replyer:
         if commentary:
             # 实况解说输入净化：剥离过时流程单、无关历史与游戏公屏碎片，只留最近口播防复读 + 本轮单条干净解说要点
             return self._prompt_service.render(
-                _REPLYER_TEMPLATE,
+                _REPLIER_TEMPLATE,
                 plan=_render_plan_text(
                     plan,
                     target_text="",
@@ -747,7 +747,7 @@ class Replyer:
             strip_assistant_channel_prefix(entry.content).strip() for entry in entries if entry.role == "assistant"
         ]
         return self._prompt_service.render(
-            _REPLYER_TEMPLATE,
+            _REPLIER_TEMPLATE,
             plan=_render_plan_text(
                 plan,
                 target_text=target_text,
@@ -850,7 +850,7 @@ class Replyer:
         self,
         result: Optional[Dict[str, Any]],
     ) -> Optional[Dict[str, Any]]:
-        """敏感词净化（Replyer 回复器内部净化；判定与词表收拢在 speech_guard）。
+        """敏感词净化（Replier 回复器内部净化；判定与词表收拢在 speech_guard）。
 
         Args:
             result: 待净化的台词 dict（含 speech 与请求历史指针）

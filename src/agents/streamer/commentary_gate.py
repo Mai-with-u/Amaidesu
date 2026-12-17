@@ -173,7 +173,7 @@ class CommentaryGate:
         self._last_death_ms: int = 0
         # 记录近期未实际完播（dropped / failed）的 utterance_id，防止同步或在途抢跑导致刚丢弃的解说仍锁定同轮去重
         self._undelivered_utterance_ids: deque[str] = deque(maxlen=16)
-        # 解说受理串行锁：避免短时间内两笔解说同时调 Replyer 撞词
+        # 解说受理串行锁：避免短时间内两笔解说同时调 Replier 撞词
         self._lock = asyncio.Lock()
 
     @property
@@ -253,7 +253,7 @@ class CommentaryGate:
     async def admit(self) -> AsyncIterator["CommentaryAdmission"]:
         """受理一笔解说：进锁前捕获死亡代际号，串行锁内发出受理凭据。
 
-        锁保证同一时刻只有一笔解说在做闸门判定与调 Replyer；死亡代际号在
+        锁保证同一时刻只有一笔解说在做闸门判定与调 Replier；死亡代际号在
         进锁前捕获，等锁期间到达的死亡同样能被入口闸拦下。
         """
         entry_death_epoch = self._death_epoch

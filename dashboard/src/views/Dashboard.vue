@@ -343,7 +343,7 @@ const stats = computed(() => {
     replies: s.total_replies ?? 0,
     proactive: s.total_proactive ?? 0,
     plannerFailures: s.planner_failures ?? 0,
-    replyerFailures: s.replyer_failures ?? 0,
+    replierFailures: s.replier_failures ?? 0,
   };
 });
 
@@ -361,7 +361,7 @@ const funnelSteps = computed(() => [
 
 const failItems = computed(() => [
   { key: 'planner', label: '决策失败', value: stats.value.plannerFailures },
-  { key: 'replyer', label: '生成失败', value: stats.value.replyerFailures },
+  { key: 'replier', label: '生成失败', value: stats.value.replierFailures },
 ]);
 
 const heartbeat = computed(() => heartbeatOf(eventsStore.events, Date.now()));

@@ -4,7 +4,7 @@
 
 - ``GET  /api/v1/streamer/status``         主播 Agent 状态 + 运行统计 + 配置摘要
 - ``GET  /api/v1/streamer/audience-topic-summary`` 当前场次最新一条观众话题摘要（控制台话题行首屏回填）
-- ``POST /api/v1/streamer/test-decision``  手动驱动一次两阶段决策（Planner → Replyer）
+- ``POST /api/v1/streamer/test-decision``  手动驱动一次两阶段决策（Planner → Replier）
 - ``POST /api/v1/streamer/trigger-proactive`` 真实限流链路的外部主动发言触发
 
 数据来源与边界
@@ -71,8 +71,8 @@ def _read_streamer_config(server: "DashboardServer") -> Dict[str, Any]:
     """从 main_config 读 agents.streamer 关键字段；缺字段用默认值。
 
     字段从嵌套子段读取：[agents.streamer.proactive].enabled、
-    [agents.streamer.batch].batch_window_ms 等。planner/replyer LLM profile
-    是消费端硬编码用途名（"planner"/"replyer"/"summary"），不对外透出。
+    [agents.streamer.batch].batch_window_ms 等。planner/replier LLM profile
+    是消费端硬编码用途名（"planner"/"replier"/"summary"），不对外透出。
     """
     main_config = server.config_service.main_config if server.config_service else {}
     streamer_cfg = ((main_config or {}).get("agents") or {}).get("streamer") or {}

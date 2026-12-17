@@ -4,7 +4,7 @@
 
 > **范式说明**：项目的组件只有三类——**采集器 + Agent + 工具**：
 > - **采集器** = 持续流型采集器（外部 → 系统入口，主动推 `room.message.*` 事件）
-> - **Agent** = 决策主体（订阅事件 → 内部编排 Planner/Replyer → 调工具 → 出回复）
+> - **Agent** = 决策主体（订阅事件 → 内部编排 Planner/Replier → 调工具 → 出回复）
 > - **工具** = 单一能力契约（被 Agent 调，可被任意 Agent 复用）
 >
 > 组件不使用"Input / Decision / Output 三阶段 + Decider / OutputHandler 装饰器"式的写法，不存在 `InputCollector / Decider / OutputHandler / Intent / @pipeline` 这些类。
@@ -82,7 +82,7 @@ Q3（数据源型并行判据）
          ↓ Planner 循环内直连 _reply_provider.invoke（局部工具，不进 ToolRegistry）
 9. ReplyToolProvider.invoke(invocation)
          ↓ 注入依赖：history / rundown / game_chat / state_facts / recent_speeches（人设经 system 模板构造期渲染）
-10. Replyer.generate(plan, batch, history=…, rundown=…, game_chat=…, state_facts=…, recent_speeches=…)
+10. Replier.generate(plan, batch, history=…, rundown=…, game_chat=…, state_facts=…, recent_speeches=…)
          ↓ LLM（llm profile，高质量模型）+ 人设 prompt + 敏感词净化；LLM 只见 reply
 11. ToolExecutionResult{success=True, structured_content={speech, emotion, metadata}}
          ↓
@@ -107,7 +107,7 @@ Q3（数据源型并行判据）
 | 弹幕聚合 | `src/agents/streamer/message_buffer.py` + `timing_gate.py` | 批窗口 / 强制响应规则 |
 | Planner ReAct 决策 | `src/agents/streamer/planner.py` | `planner_llm`（默认 llm 高质量模型）；工具列表=registry 全量+reply；`planner_max_steps=8` |
 | Reply 工具 | `src/agents/streamer/tools/reply_tool.py` | 局部工具（不进 ToolRegistry）；Planner 循环内直连 invoke |
-| Replyer 表达 | `src/agents/streamer/replyer.py` | 调 `replyer` profile + WordFilter；复古提示词生成纯文本，不发送工具；情绪由 Planner 提供 |
+| Replier 表达 | `src/agents/streamer/replier.py` | 调 `replier` profile + WordFilter；复古提示词生成纯文本，不发送工具；情绪由 Planner 提供 |
 | 发声队列 | `src/agents/streamer/utterance_queue.py` | FIFO 串行；满时丢最旧；单条 render_timeout_ms 看门狗；构造期注入 `speak` 适配器（绑定 `tts_engine.handle_speech`） |
 | TTS 播出 | `src/modules/tts/` 基础模块（4 引擎 Provider）+ `build_tts_infrastructure` 装配入口 | 引擎（`handle_speech`）发 `tts.utterance.*` 事件；详见 [ADR-007：TTS 基础设施管线](../../decisions/007-tts-infrastructure-pipeline.md) |
 

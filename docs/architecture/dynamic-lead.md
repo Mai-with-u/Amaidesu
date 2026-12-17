@@ -171,7 +171,7 @@ flowchart LR
         G[自主规划与游戏公屏执行]
     end
     subgraph Streamer["StreamerAgent（轻从侧）"]
-        RP["回复器 Replyer<br/>（不走规划器）"]
+        RP["回复器 Replier<br/>（不走规划器）"]
         SD["SpeechDispatcher"]
     end
     LC["LeadCoordinator"]

@@ -63,7 +63,7 @@ async def test_setup_builds_one_client_per_provider_and_price_table() -> None:
             "free": "free-model-id",
             "paid": {"model_identifier": "paid-model-id", "price_in": 1.0, "price_out": 2.0},
         },
-        {"planner": ["paid"], "replyer": ["free"], "vision": ["free"]},
+        {"planner": ["paid"], "replier": ["free"], "vision": ["free"]},
         api_key="custom-key",
         base_url="https://custom.api.com/v1",
     )
@@ -78,7 +78,7 @@ async def test_setup_builds_one_client_per_provider_and_price_table() -> None:
     assert (client_config["api_key"], client_config["base_url"]) == ("custom-key", "https://custom.api.com/v1")
     assert "model" not in client_config
     assert list(manager._providers) == ["p1"] and len(manager._models) == 2
-    assert set(manager._profiles) == {"planner", "replyer", "vision"}
+    assert set(manager._profiles) == {"planner", "replier", "vision"}
     assert set(manager._model_prices) == {"paid-model-id"}
     assert manager._model_prices["paid-model-id"]["price_in"] == 1.0
 
@@ -152,14 +152,14 @@ async def test_sequential_and_balance_selection() -> None:
         {"m1": "id-m1", "m2": "id-m2"},
         {
             "planner": {"model_list": ["m1", "m2"], "selection_strategy": {"name": "sequential"}},
-            "replyer": {"model_list": ["m1", "m2"], "selection_strategy": {"name": "balance"}},
+            "replier": {"model_list": ["m1", "m2"], "selection_strategy": {"name": "balance"}},
         },
     )
     manager = await _setup(config, backend)
     for _ in range(3):
         await manager.generate("Test", profile="planner")
     for _ in range(2):
-        await manager.generate("Test", profile="replyer")
+        await manager.generate("Test", profile="replier")
 
     used = [c.kwargs["model"] for c in backend.generate.call_args_list]
     # sequential 始终取首位；balance 取调用最少者，并列时取靠前的
@@ -205,7 +205,7 @@ async def test_failover_advances_to_next_model_and_reports_all_failures() -> Non
 
 async def test_cleanup_dedups_shared_clients_and_isolates_errors() -> None:
     shared = _backend()
-    manager = await _setup(_config({"m1": "id1"}, {"planner": ["m1"], "replyer": ["m1"]}), shared)
+    manager = await _setup(_config({"m1": "id1"}, {"planner": ["m1"], "replier": ["m1"]}), shared)
     assert manager._provider_clients["p1"] is shared
     await manager.cleanup()
     assert shared.cleanup.await_count == 1
@@ -214,7 +214,7 @@ async def test_cleanup_dedups_shared_clients_and_isolates_errors() -> None:
     failing.cleanup = AsyncMock(side_effect=Exception("Cleanup error"))
     config = _config(
         {"m1": "id1", "m2": {"model_identifier": "id2", "api_provider": "p2"}},
-        {"planner": ["m1"], "replyer": ["m2"]},
+        {"planner": ["m1"], "replier": ["m2"]},
         providers=("p1", "p2"),
     )
     manager = await _setup(config, failing, ok)
@@ -227,7 +227,7 @@ async def test_cleanup_dedups_shared_clients_and_isolates_errors() -> None:
 def test_profile_names_closed_set() -> None:
     assert KNOWN_PROFILE_NAMES == {
         ProfileNames.PLANNER,
-        ProfileNames.REPLYER,
+        ProfileNames.REPLIER,
         ProfileNames.SUMMARY,
         ProfileNames.SETTLE,
         ProfileNames.MINECRAFT,
@@ -285,14 +285,14 @@ async def test_profile_capabilities_visual_and_context_window() -> None:
         },
         {
             "planner": ["vision-model", "small", "unknown"],
-            "replyer": ["unknown", "vision-model"],
+            "replier": ["unknown", "vision-model"],
             "summary": ["unknown"],
         },
     )
     manager = await _setup(config, _backend())
 
-    assert [manager.is_profile_visual(p) for p in ("planner", "replyer", "no-such")] == [True, False, False]
-    windows = [manager.get_profile_context_window(p) for p in ("planner", "replyer", "summary", "no-such")]
+    assert [manager.is_profile_visual(p) for p in ("planner", "replier", "no-such")] == [True, False, False]
+    windows = [manager.get_profile_context_window(p) for p in ("planner", "replier", "summary", "no-such")]
     assert windows == [128_000, 1_000_000, 0, 0]
 
 

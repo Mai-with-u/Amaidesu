@@ -107,7 +107,7 @@ MODEL_FILES: Dict[str, Dict[str, Any]] = {
     "model": {
         "llm_profiles": {
             "planner": {"model_list": ["ds-main", "ds-backup"]},
-            "replyer": {"model_list": ["kimi-main"]},
+            "replier": {"model_list": ["kimi-main"]},
         },
         "llm_models": [
             {"name": "ds-main", "api_provider": "deepseek", "visual": True},
@@ -264,8 +264,8 @@ def test_llm_domain_states_per_profile() -> None:
     by_name = {item.name: item for item in _build_llm_items(server)}
     # planner：主备都注册且密钥已填 → ok
     assert by_name["planner"].state == "ok"
-    # replyer：主模型密钥未配置 → disabled（配置上就没开）
-    assert by_name["replyer"].state == "disabled"
+    # replier：主模型密钥未配置 → disabled（配置上就没开）
+    assert by_name["replier"].state == "disabled"
 
 
 def test_llm_domain_offline_when_primary_model_unregistered() -> None:

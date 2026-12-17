@@ -27,7 +27,7 @@ from src.modules.skills import get_skill_library
 # 组合根注册 Agent 时从这里取描述，spec_provider 恒等于注册名（取值域是
 # 封闭枚举："framework" / Agent 名 / "mcp" 预留），不在登记表逐条复述。
 AGENT_BINDINGS: dict[str, str] = {
-    "streamer": "直播主播决策主体：聚合弹幕 → Planner 决策 → Replyer 表达",
+    "streamer": "直播主播决策主体：聚合弹幕 → Planner 决策 → Replier 表达",
     "minecraft": "游戏 AI 玩家代理（Minecraft / MaiCraftMod）",
     "text_adv": "文字冒险游戏 Agent（视觉小说观察与上报）",
     "game_2048": "2048 游戏 Agent（棋局宿主，主播按键驱动，无自动走子）",
@@ -126,7 +126,7 @@ def instantiate_agent(
       social_facts / memory_index / memory_cue_log / events 等）/
       embedding_setup / context_assembler_config / task_records（委派渲染的
       机器状态查询源）。database 为 None 时对应能力降级（缺失 = 对话历史
-      读取整体短路，Planner/Replyer 无历史上下文；承诺/档案仓储缺失 =
+      读取整体短路，Planner/Replier 无历史上下文；承诺/档案仓储缺失 =
       承诺表读写整体关闭；索引仓储缺失 = 记忆检索索引不补算），
       组合根必须传入
     - minecraft：thinking_sink / task_tracker / database（从它拆出

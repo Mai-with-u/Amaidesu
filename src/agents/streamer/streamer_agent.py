@@ -1,6 +1,6 @@
 """StreamerAgent - 主播 Agent（BaseAgent 子类）
 
-主播 Agent = Planner（规划器）+ reply 工具（入口）+ Replyer（回复器），一体。
+主播 Agent = Planner（规划器）+ reply 工具（入口）+ Replier（回复器），一体。
 协议六项（最小契约）：
 - 生命周期：start/stop/cleanup + 可重建性
 - 工具提供：list_tools() → 暴露 reply（streamer_reply）；rundown_control 由 rundown 注册项声明
@@ -89,7 +89,7 @@ from .planner import Planner, PlannerConfig, PlannerEnv
 from .paid_viewers import PaidViewerLookup
 from .proactive_trigger import ProactiveTrigger
 from .proactive_signals import ProactiveSignals
-from .replyer import Replyer
+from .replier import Replier
 from .room_state import RoomState
 from .speech_dispatcher import SpeechDispatcher
 from .speech_guard import WordFilter
@@ -116,7 +116,7 @@ if TYPE_CHECKING:
 
 from .round_context import (
     _PROFILE_PLANNER,
-    _PROFILE_REPLYER,
+    _PROFILE_REPLIER,
     _REMINDER_QUEUE_MAX,
 )
 from .agent_lifecycle import StreamerLifecycleMixin
@@ -148,7 +148,7 @@ class StreamerAgent(
     StreamerLeadModeMixin,
     BaseAgent,
 ):
-    """主播 Agent：编排 Planner + Replyer + 工具 + 后台任务 + 流程单。
+    """主播 Agent：编排 Planner + Replier + 工具 + 后台任务 + 流程单。
 
     实现协议六项：
     - 生命周期（start/stop/cleanup）
@@ -224,7 +224,7 @@ class StreamerAgent(
         stall_auto_cancel_alerts: int = 3,
         stream_recorder: Optional[Any] = None,
         planner: Optional[Planner] = None,
-        replyer: Optional[Any] = None,
+        replier: Optional[Any] = None,
         round_executor: Optional[DecisionRoundExecutor] = None,
         reply_provider: Optional[ReplyToolProvider] = None,
         session_scope: Optional[SessionScope] = None,
@@ -251,7 +251,7 @@ class StreamerAgent(
             event_bus: 可选 ``EventBus``（Agent 通过它订阅 room.message.* / emit rundown.changed 等）
             tool_registry: 可选 ``ToolRegistry``（Agent 把自己的工具注册进去；
                 VTS 表情工具仍走该 registry，TTS 不再走；
-                Planner/Replyer 也从它读取 game 工具清单做动作选择）
+                Planner/Replier 也从它读取 game 工具清单做动作选择）
             rundown_repo: 可选 ``RundownRepo``（流程单库；配置 rundown_id 时启动读取）
             rundown_instance_repo: 可选 ``RundownInstanceRepo``（实例快照仓储）。
                 ``None`` 时崩溃恢复与实例直写持久化整体跳过（保持可测试性）
@@ -362,7 +362,7 @@ class StreamerAgent(
         # 见 live_epoch_guard.py
         self._live_guard = LiveEpochGuard()
         # 实况解说闸门：同轮/短间隔防抖锚点、死亡代际拦截与受理串行锁全部内聚于闸门属主，
-        # 判定语义与各闸锚点状态见 commentary_gate.py（避免短时间内两笔解说同时调 Replyer 撞词）
+        # 判定语义与各闸锚点状态见 commentary_gate.py（避免短时间内两笔解说同时调 Replier 撞词）
         self._commentary_gate = CommentaryGate(
             clock=clock,
             lead_coordinator_provider=lambda: self._lead_coordinator,
@@ -612,13 +612,13 @@ class StreamerAgent(
             enabled=wf.enabled,
         )
 
-        # Replyer（回复器，Agent 内部件——非工具；测试可构造注入替身）
+        # Replier（回复器，Agent 内部件——非工具；测试可构造注入替身）
         # 人设三件套从包内配置权威 config.persona 单点构建、构造期注入
         # （behavior_style 不进回复器——只走 Planner 决策通道）
-        if replyer is not None:
-            self._replyer = replyer
+        if replier is not None:
+            self._replier = replier
         else:
-            self._replyer = Replyer(
+            self._replier = Replier(
                 config={
                     "bot_name": config.persona.bot_name,
                     "personality": config.persona.personality,
@@ -627,14 +627,14 @@ class StreamerAgent(
                     "voice_examples": config.persona.voice_examples,
                     "boundaries": config.persona.boundaries,
                     "persona_profile": (
-                        self._persona_profile.render_for_replyer() if self._persona_profile is not None else ""
+                        self._persona_profile.render_for_replier() if self._persona_profile is not None else ""
                     ),
                     # 表达出口的台词长度预算：边玩边说与杂谈两档，超出先重说仍超按完整句截短
                     "speech_max_chars": config.speech_max_chars,
                     "talk_speech_max_chars": config.talk_speech_max_chars,
                     "has_game": self._has_enabled_game,
                     # 回复器只带最近几条原文（0 = 回退到整份历史）
-                    "history_items": config.replyer_history_items,
+                    "history_items": config.replier_history_items,
                 },
                 llm_service=llm_manager,
                 prompt_service=prompt_manager,
@@ -828,11 +828,11 @@ class StreamerAgent(
         self._stats = StreamerStats()
 
         # 本场对话进 LLM 前的只追加投影：超预算时后台按章压成前情提要，两次换章之间
-        # 历史前缀逐字不变。Replyer 只截最近几条原文，不再整份消费时间线，所以预算只按
-        # Planner 的模型窗口换算；回退开关（replyer_history_items=0）让 Replyer 重新整份
+        # 历史前缀逐字不变。Replier 只截最近几条原文，不再整份消费时间线，所以预算只按
+        # Planner 的模型窗口换算；回退开关（replier_history_items=0）让 Replier 重新整份
         # 消费，预算随之改回取两个模型中较小的窗口，免得整份历史撑爆回复器
         timeline_profiles = (
-            (_PROFILE_PLANNER,) if config.replyer_history_items > 0 else (_PROFILE_PLANNER, _PROFILE_REPLYER)
+            (_PROFILE_PLANNER,) if config.replier_history_items > 0 else (_PROFILE_PLANNER, _PROFILE_REPLIER)
         )
         self._timeline = StreamerTimeline(
             budget=config.context,
@@ -959,7 +959,7 @@ class StreamerAgent(
                 segment_provider=self._current_segment_title,
                 scene_reader=self._read_scene_brief,
                 is_live=lambda: self._live_active and not self._maintenance_active,
-                profile=_PROFILE_REPLYER,
+                profile=_PROFILE_REPLIER,
                 recent_speeches_provider=self._spoken_log.recent_texts,
                 on_mouth_spoken=self._on_mouth_spoken,
             )
@@ -968,7 +968,7 @@ class StreamerAgent(
 
         self._logger.info(
             f"StreamerAgent 已构造 "
-            f"(profile_planner={_PROFILE_PLANNER}, profile_replyer={_PROFILE_REPLYER}, "
+            f"(profile_planner={_PROFILE_PLANNER}, profile_replier={_PROFILE_REPLIER}, "
             f"proactive_enabled={config.proactive.enabled}, "
             f"rundown_id={config.rundown_id!r}, "
             f"tts_enabled={self._speech.tts_enabled}, "

@@ -77,7 +77,7 @@ config/
 
 - `[[llm_providers]]`：定义可复用的 API 连接
 - `[[llm_models]]`：登记模型标识与价格
-- `[llm_profiles]`：按**用途**组合 provider 与模型列表，支持故障切换；用途为 planner / replyer / summary / minecraft / vision / simulator，六成员必填
+- `[llm_profiles]`：按**用途**组合 provider 与模型列表，支持故障切换；用途为 planner / replier / summary / minecraft / vision / simulator，六成员必填
 
 ```toml
 # config/model.toml
@@ -98,7 +98,7 @@ model_list = ["deepseek-chat"]
 [llm_profiles.planner.selection_strategy]
 name = "sequential"
 
-[llm_profiles.replyer]       # 回复器
+[llm_profiles.replier]       # 回复器
 model_list = ["deepseek-chat"]
 temperature = 0.7
 ```
@@ -109,7 +109,7 @@ temperature = 0.7
 
 `config/agents.toml` 控制哪些业务 Agent 启动。首次推荐只开 `streamer`（主播 Agent），等跑通后再加游戏 Agent。
 
-LLM profile 用途名由装配期固定（Planner→planner、Replyer→replyer），不作为配置字段。
+LLM profile 用途名由装配期固定（Planner→planner、Replier→replier），不作为配置字段。
 
 ```toml
 # config/agents.toml
@@ -211,7 +211,7 @@ uv run python main.py --dry
 补充说明：
 
 - `tools.toml` 的提供者开关覆盖 `[tools.studio.*]` / `[tools.vision]` / `[tools.mcp]` / `[tools.web.*]`；另有 `[tools.tasks]` 与 `[tools.health]`
-- `model.toml` 的六用途 profile：planner / replyer / summary / minecraft / vision / simulator
+- `model.toml` 的六用途 profile：planner / replier / summary / minecraft / vision / simulator
 - `infra.toml` 全段清单：`[tts]` / `[subtitle]` / `[dashboard]` / `[logging]` / `[simulator]` / `[events]` / `[agent_supervisor]` / `[interceptors.*]`
 - `agents.toml` 的 streamer 子树含 persona / context / proactive / background / command 等段
 
@@ -268,7 +268,7 @@ Agent 附属采集器（不在上表、不进 `collectors.toml`，随所属 Agen
 
 | 名称 | 用途 | 关键子配置 |
 |------|------|-----------|
-| `streamer` | 主播 Agent（Planner ReAct 决策循环 + Replyer 回复器） | `[agents.streamer]` 子树（persona / context / proactive / background / command / word_filter） |
+| `streamer` | 主播 Agent（Planner ReAct 决策循环 + Replier 回复器） | `[agents.streamer]` 子树（persona / context / proactive / background / command / word_filter） |
 | `minecraft` | 游戏 Agent（MCP 工具玩 Minecraft，事件驱动 ReAct） | `[agents.minecraft]`（[包内配置 Schema](../src/agents/minecraft/config.py)） |
 | `text_adv` | 游戏 Agent（文字冒险示例，零依赖开箱可玩） | `[agents.text_adv]` |
 | `game_2048` | 游戏 Agent（2048 对局宿主，主播直接调工具遥控落子） | `[agents.game_2048]` |
@@ -450,7 +450,7 @@ vite_dev_port = 60315                               # Vite 开发服务器端口
 [Info] 应用程序正在运行。按 Ctrl+C 退出。
 ```
 
-控制台采集器处于待命状态：在终端里直接敲一条消息，应该能看到 Streamer Agent 经过 Planner → Replyer 处理后输出回复，并在日志里留下 `reply_tool` 调用与 LLM 调用记录。
+控制台采集器处于待命状态：在终端里直接敲一条消息，应该能看到 Streamer Agent 经过 Planner → Replier 处理后输出回复，并在日志里留下 `reply_tool` 调用与 LLM 调用记录。
 
 如果看到错误信息，按顺序排查：
 

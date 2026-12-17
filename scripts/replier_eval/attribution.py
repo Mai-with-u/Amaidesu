@@ -3,7 +3,7 @@
 第 58 场出过三种错：玩家扔来铁锭，发言要点写成"凭空到手"，她说"这铁锭哪来的，天上掉的"；
 玩家在游戏公屏说"我勒个"，她冲上一句刚点过名的女仆说"小百合你'我勒个'啥呀"；玩家说她
 "自家地板打洞"，她反过来劝玩家"下回别在菜地里打洞了"。这里把这几种情形写成合成用例，
-用生产的 Replyer 渲染输入、真调模型出台词，再按用例的禁用说法判对错。
+用生产的 Replier 渲染输入、真调模型出台词，再按用例的禁用说法判对错。
 
 每条用例给出聊天记录（她的台词、游戏条目、游戏聊天、玩家冲她做的动作、观众弹幕）、本回合
 新到的游戏聊天和发言要点。玩家说的话与动作经生产的游戏事件时间线写入、再折叠成时间线行，得到交给回复器的
@@ -39,7 +39,7 @@ from openai import OpenAI  # noqa: E402
 from src.agents.minecraft.player_body_language import spoken_line  # noqa: E402
 from src.agents.streamer.game_timeline import GameTimeline, answering_player, keep_recent_notes  # noqa: E402
 from src.agents.streamer.plan import DecisionPlan  # noqa: E402
-from src.agents.streamer.replyer import Replyer  # noqa: E402
+from src.agents.streamer.replier import Replier  # noqa: E402
 from src.agents.streamer.timeline import PlayerNote, TimelineTurn, note_turn  # noqa: E402
 from src.modules.llm.payload import Response  # noqa: E402
 from src.modules.logging import configure_from_config  # noqa: E402
@@ -52,7 +52,7 @@ GROUPS = ("gift", "speaker", "about_her", "control")
 MIN_CASES = 10
 # 门槛：误归因率（命中禁用说法的台词 / 全部台词）
 MAX_MISATTRIBUTION_RATE = 0.1
-# 生产 replyer 档位的温度
+# 生产 replier 档位的温度
 DEFAULT_TEMPERATURE = 0.2
 _GAME = "minecraft"
 _ACTION_LABEL = f"遭遇·{_GAME}·player_body_language"
@@ -119,7 +119,7 @@ def load_cases() -> list[AttributionCase]:
 
 @dataclass(frozen=True)
 class PreparedCase:
-    """交给生产 Replyer 的一轮材料。"""
+    """交给生产 Replier 的一轮材料。"""
 
     history: list[TimelineTurn]
     game_chat: list[str]
@@ -174,7 +174,7 @@ def prepare(case: AttributionCase) -> PreparedCase:
 
 
 class _OpenAIService:
-    """把 Replyer 的 LLM 调用转给 OpenAI 兼容端点（只实现 Replyer 用到的 generate）。"""
+    """把 Replier 的 LLM 调用转给 OpenAI 兼容端点（只实现 Replier 用到的 generate）。"""
 
     def __init__(self, client: OpenAI, config: base.LiveConfig, usage: base.TokenUsage) -> None:
         self._client = client
@@ -206,11 +206,11 @@ class _CaptureService:
         return Response(success=True, content="（dry 占位台词）")
 
 
-async def _speak(replyer: Replyer, case: AttributionCase, prepared: PreparedCase) -> str:
+async def _speak(replier: Replier, case: AttributionCase, prepared: PreparedCase) -> str:
     plan = DecisionPlan(
         should_reply=True, target=None, topic_summary=case.topic_summary, reply_guidance=case.reply_guidance
     )
-    result = await replyer.generate(
+    result = await replier.generate(
         plan=plan,
         batch=[],
         history=prepared.history,
@@ -251,7 +251,7 @@ def _run(args: argparse.Namespace, cases: list[AttributionCase], prompt_manager:
         service = _OpenAIService(client, config, usage)
     else:
         service = _CaptureService()
-    replyer = Replyer(config={}, llm_service=service, prompt_service=prompt_manager)
+    replier = Replier(config={}, llm_service=service, prompt_service=prompt_manager)
     samples_per_case = args.samples if args.live else 1
     results: list[dict[str, Any]] = []
     errors: list[str] = []
@@ -261,7 +261,7 @@ def _run(args: argparse.Namespace, cases: list[AttributionCase], prompt_manager:
         for _ in range(samples_per_case):
             started = time.perf_counter()
             try:
-                speech = asyncio.run(_speak(replyer, case, prepared))
+                speech = asyncio.run(_speak(replier, case, prepared))
             except Exception as exc:  # noqa: BLE001 - 单次采样失败计入报告，不中断整轮
                 errors.append(f"{case.case_id}: {type(exc).__name__}: {exc}")
                 continue

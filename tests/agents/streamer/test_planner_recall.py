@@ -50,7 +50,7 @@ def _planner(
             tool_name="streamer_reply",
             success=reply_ok,
             structured_content={"speech": speech, "emotion": {"name": "happy"}, "metadata": {}} if reply_ok else None,
-            error_message=None if reply_ok else "Replyer 返回 None",
+            error_message=None if reply_ok else "Replier 返回 None",
         )
 
     spec = ToolSpec(name="reply", description="主播发言出口", kind="sync", provider="streamer")

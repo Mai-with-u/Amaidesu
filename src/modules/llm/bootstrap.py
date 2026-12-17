@@ -44,7 +44,7 @@ class ProfileNames:
     """
 
     PLANNER = "planner"
-    REPLYER = "replyer"
+    REPLIER = "replier"
     SUMMARY = "summary"
     SETTLE = "settle"
     MINECRAFT = "minecraft"
@@ -65,7 +65,7 @@ KNOWN_PROFILE_NAMES: frozenset[str] = frozenset(LLMProfilesConfig.model_fields)
 def validate_profile_binding(profile_name: str) -> None:
     """校验组件声明的 profile 存在于封闭集合；未知 profile 硬错。
 
-    消费方（planner / replyer 等）声明自己绑定的 profile 时调用本函数，
+    消费方（planner / replier 等）声明自己绑定的 profile 时调用本函数，
     声明错误在装配期暴露，不允许静默兜底。
     """
     if profile_name not in KNOWN_PROFILE_NAMES:

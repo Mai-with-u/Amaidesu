@@ -914,17 +914,17 @@ async def test_lead_switch_clears_streamer_commentary_debounce_anchors(prompts: 
     await game_a.start()
     await game_b.start()
 
-    replyer_calls: List[Dict[str, Any]] = []
+    replier_calls: List[Dict[str, Any]] = []
 
-    class _RecordingReplyer:
+    class _RecordingReplier:
         def budget_for(self, mode: str, *, has_target: bool) -> int:
             del mode, has_target
             return 60
 
         async def generate(self, **kwargs: Any) -> Dict[str, Any]:
-            replyer_calls.append(dict(kwargs))
+            replier_calls.append(dict(kwargs))
             plan = kwargs["plan"]
-            return {"speech": f"播报：{plan.topic_summary}", "llm_request_id": f"req_sw_{len(replyer_calls)}"}
+            return {"speech": f"播报：{plan.topic_summary}", "llm_request_id": f"req_sw_{len(replier_calls)}"}
 
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
     agent = make_streamer_agent(
@@ -933,7 +933,7 @@ async def test_lead_switch_clears_streamer_commentary_debounce_anchors(prompts: 
             "game_lead_commentary_min_interval_ms": 8_000,
         },
         prompt=prompts,
-        replyer=_RecordingReplyer(),
+        replier=_RecordingReplier(),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         lead_coordinator=lead_coord,
@@ -989,10 +989,10 @@ async def test_lead_switch_clears_streamer_commentary_debounce_anchors(prompts: 
         )
         await bus.wait_until_drained()
         assert ack_b_high.spoken is True
-        assert replyer_calls[-1]["plan"].topic_summary == "乙号突发高光时刻"
-        assert replyer_calls[-1]["state_facts"] == ""
-        assert replyer_calls[-1]["rundown"] is None
-        assert "甲号滞留缓冲旧要点" not in replyer_calls[-1]["plan"].topic_summary
+        assert replier_calls[-1]["plan"].topic_summary == "乙号突发高光时刻"
+        assert replier_calls[-1]["state_facts"] == ""
+        assert replier_calls[-1]["rundown"] is None
+        assert "甲号滞留缓冲旧要点" not in replier_calls[-1]["plan"].topic_summary
 
         # 2) 同轮锚点已清：过最小间隔后乙游戏使用与甲游戏相同的 round_id="round_1" 不被误拦
         clock.advance(9_000)

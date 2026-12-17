@@ -1,8 +1,8 @@
 # 主播回复器离线评测
 
-评的是主播的回复器（Replyer）：拿到发言要点和聊天记录后说出来的那一句台词。生产源文件是
-`src/agents/streamer/replyer.py` 与 `src/agents/streamer/prompts/amaidesu_replyer*.md`。
-评测器用生产的 `Replyer` 渲染输入、真调模型，不复制提示词和渲染规则。
+评的是主播的回复器（Replier）：拿到发言要点和聊天记录后说出来的那一句台词。生产源文件是
+`src/agents/streamer/replier.py` 与 `src/agents/streamer/prompts/amaidesu_replier*.md`。
+评测器用生产的 `Replier` 渲染输入、真调模型，不复制提示词和渲染规则。
 
 ## 「谁说的、谁做的」（attribution.py）
 
@@ -27,21 +27,21 @@
 
 ### 模型
 
-线上回复器用哪个模型以直播机的 `config/model.toml` 的 replyer 档位为准。这组用例在不同模型上
+线上回复器用哪个模型以直播机的 `config/model.toml` 的 replier 档位为准。这组用例在不同模型上
 差别很大：强一些的模型不给结构化的人和回应对象也很少说错，复现线上错误要用线上同款模型。
 报告记下了实际用的模型和温度，比较改动前后时两次要用同一个模型。
 
 ### 怎么跑
 
 ```bash
-uv run python scripts/replyer_eval/attribution.py
+uv run python scripts/replier_eval/attribution.py
 ```
 
 dry（默认）不调模型，只用生产代码把每条用例的输入渲染一遍，检查样本完整。
 
 ```bash
-uv run python scripts/replyer_eval/attribution.py --live --out <报告.json> --model <模型名> --api-key <密钥> --base-url <端点>
+uv run python scripts/replier_eval/attribution.py --live --out <报告.json> --model <模型名> --api-key <密钥> --base-url <端点>
 ```
 
-`--samples` 每条用例采样几次（默认 3），`--temperature` 默认 0.2，和生产 replyer 档位一致。连接参数也可以用
+`--samples` 每条用例采样几次（默认 3），`--temperature` 默认 0.2，和生产 replier 档位一致。连接参数也可以用
 环境变量 `LLM_MODEL`、`LLM_API_KEY`、`LLM_BASE_URL` 给出；密钥不写进报告。

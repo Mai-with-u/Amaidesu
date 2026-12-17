@@ -28,7 +28,7 @@ def _base_model_raw() -> dict:
         "embedding": {"enabled": False},
         "llm_profiles": {
             name: {"model_list": ["m1"]}
-            for name in ("planner", "replyer", "summary", "minecraft", "vision", "simulator")
+            for name in ("planner", "replier", "summary", "minecraft", "vision", "simulator")
         },
     }
 
@@ -36,7 +36,7 @@ def _base_model_raw() -> dict:
 def test_profile_set_is_closed_and_unknown_keys_fail_with_the_key_name() -> None:
     assert set(LLMProfilesConfig().model_dump()) == {  # 缺省种子含独立建造用途，设计预算不再影响游戏决策
         "planner",
-        "replyer",
+        "replier",
         "summary",
         "settle",
         "minecraft",

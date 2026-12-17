@@ -1034,11 +1034,11 @@ class RundownState:
         return list(self._transitions)
 
     # ------------------------------------------------------------------
-    # 情境注入（Planner / Replyer 提示词）
+    # 情境注入（Planner / Replier 提示词）
     # ------------------------------------------------------------------
 
     def build_context_text(self, *, now_ms: Optional[int] = None) -> Optional[str]:
-        """渲染注入 Planner / Replyer 的流程单情境文本。
+        """渲染注入 Planner / Replier 的流程单情境文本。
 
         内容：当前环节位置与计时、目标、要点、备注、后续环节列表（Agent
         据此用 ``rundown_control`` 自主切换）。流程单未激活（未加载或未

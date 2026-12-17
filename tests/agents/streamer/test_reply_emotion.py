@@ -14,7 +14,7 @@ from src.agents.streamer.tools.reply_tool import ReplyToolProvider
 from src.modules.tools.models import ToolExecutionResult, ToolInvocation
 
 
-class _Replyer:
+class _Replier:
     """回复器桩：固定返回一句台词。"""
 
     async def generate(self, **kwargs: Any) -> dict[str, Any]:
@@ -22,7 +22,7 @@ class _Replyer:
 
 
 async def _reply(emotion: Any, intensity: float = 0.6) -> ToolExecutionResult:
-    provider = ReplyToolProvider(replyer=_Replyer())
+    provider = ReplyToolProvider(replier=_Replier())
     arguments = {"topic_summary": "主播掉进河里", "is_novel": True, "emotion": emotion, "intensity": intensity}
     return await provider.invoke(
         ToolInvocation(tool_name="streamer_reply", arguments=arguments, source="planner-react")

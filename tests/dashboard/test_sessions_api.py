@@ -474,7 +474,7 @@ async def test_record_endpoint_counts_and_404(api, event_bus, session_manager, s
     await store.llm.insert_llm_request(
         request_id=f"req-fail-{pk}",
         timestamp_ms=1_600,
-        profile_name="replyer",
+        profile_name="replier",
         model_name="m",
         success=False,
         error="upstream 500",

@@ -1,12 +1,12 @@
-"""DecisionPlan - reply_tool 与 Replyer 之间的表达意图契约。
+"""DecisionPlan - reply_tool 与 Replier 之间的表达意图契约。
 
 设计原则：
 - 这是主播 Agent **内部**数据结构，不跨 Agent 共享，因此放在
   ``src/agents/streamer/`` 下，而不是 ``src/modules/types/``。
 - Planner（决策主体）的 ReAct 循环实际以 dict 形式流转决策产物
   （见 ``planner.py`` 的 outcome dict）；DecisionPlan 只在 reply_tool
-  ↔ Replyer 边界构造——``tools/reply_tool.py`` 把工具调用参数适配为
-  DecisionPlan，作为 ``Replyer.generate`` 的接口形态。
+  ↔ Replier 边界构造——``tools/reply_tool.py`` 把工具调用参数适配为
+  DecisionPlan，作为 ``Replier.generate`` 的接口形态。
 - 字段集最小化：只保留表达阶段真正需要的决策信息，不加投机性未来字段。
 - ``extra="forbid"``：与代码库其他 Pydantic 模型一致，严格拒绝未知字段。
 
@@ -14,7 +14,7 @@
 - ``should_reply``: 是否参与回复
 - ``target``: 要回应的弹幕 message_id 或片段（None 表示无特定目标）
 - ``topic_summary``: 当前话题摘要（来自态势缓存，给表达阶段提供上下文）
-- ``reply_guidance``: 给 Replyer 的回复指引（语气、重点等）
+- ``reply_guidance``: 给 Replier 的回复指引（语气、重点等）
 - ``emotion`` / ``intensity``: Planner 决定的情绪与强度，上层组装发声数据使用
 """
 
@@ -56,11 +56,11 @@ class ReplyRoundAttachment(ToolCallAttachment):
     Planner（宿主代码）在每次 reply 调用前构造、随 ``ToolInvocation.attachment``
     传入 reply 工具；生命周期 = 单次调用，不经 LLM、模型不可伪造。
     与本文件 ``DecisionPlan`` 的分工：DecisionPlan 是 LLM 决策产物的契约形态，
-    本类是宿主随调用单附带的材料，两者在 reply_tool ↔ Replyer 边界汇合。
+    本类是宿主随调用单附带的材料，两者在 reply_tool ↔ Replier 边界汇合。
     字段沿用原槽位语义，全部带默认值 = "无本回合材料"。
 
     Attributes:
-        thinking_callback: 本轮 replyer 阶段的思考流回调（LLM 层形态 ``on_delta``）
+        thinking_callback: 本轮 replier 阶段的思考流回调（LLM 层形态 ``on_delta``）
         round_batch: 本轮弹幕批——回复器据此看到观众原话，回应弹幕时不会被
             当成"本批无弹幕"的主动发言
         game_chat: 本回合新到的游戏聊天原话——玩家在游戏里搭话促发的一轮弹幕批

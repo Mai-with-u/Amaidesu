@@ -36,7 +36,7 @@ logger = get_logger("SessionEventReader")
 # 还原同一卡面；对齐由派生机制保证，新增订阅漂移即自动补齐。派生输出锁定
 # 见 tests/modules/dashboard/services/test_session_events.py。
 # 消息/礼物/SC 由明细行承载，不重复收录；发言是双源特例——事件侧收录以承载
-# 富卡语义（情绪/Replyer 统计/轮次关联），装配处与明细行按同文本同时刻一对
+# 富卡语义（情绪/Replier 统计/轮次关联），装配处与明细行按同文本同时刻一对
 # 一去重，诊断流缺失时明细行兜底为裸卡。
 
 # 通配订阅键 → 回看收录前缀（订阅键是 MQTT 风格通配，不是落盘的具体事件名；

@@ -16,7 +16,12 @@
 import { MINECRAFT_AGENT_NAME } from './agentNames';
 import { summarizeEvent } from './eventSummary';
 import { bool, isRecord, num, str } from './guards';
-import { formatLeadReasonLabel, formatLeadRoleLabel, handoverBriefOf, STAGE_LABEL } from './leadLabels';
+import {
+  formatLeadReasonLabel,
+  formatLeadRoleLabel,
+  handoverBriefOf,
+  STAGE_LABEL,
+} from './leadLabels';
 import { summarizeToolArgs, toolArgPills, type ToolArgPill } from './toolPills';
 import type { LeadHandoverBrief, WebSocketMessage } from '@/types';
 import {
@@ -505,7 +510,7 @@ function fromToolResult(event: FeedEvent, data: Record<string, unknown>): ShowEn
 }
 
 /** 主播发言：streamer.speech（StreamerSpeechPayload）。
- * llm_request_id 指向表达生成的 Replyer 请求（与决策卡上的 Planner 请求互补），
+ * llm_request_id 指向表达生成的 Replier 请求（与决策卡上的 Planner 请求互补），
  * 回应卡据此懒取 Token/缓存/模型统计 */
 function fromSpeech(event: FeedEvent, data: Record<string, unknown>): ShowEntry {
   const emotion = str(data.emotion);
@@ -1160,9 +1165,9 @@ export function buildLiveEntries(events: FeedEvent[], hiddenIds: Set<string>): S
 export interface ThinkingSegmentInput {
   /** 决策轮次 ID */
   roundId: string;
-  /** 段归属：planner（按 ReAct 步分段）/ replyer（表达生成，恒一段）/ minecraft */
+  /** 段归属：planner（按 ReAct 步分段）/ replier（表达生成，恒一段）/ minecraft */
   phase: string;
-  /** 段号：planner 为步号；replyer 恒 1 */
+  /** 段号：planner 为步号；replier 恒 1 */
   step: number;
   /** 段首增量到达时刻（Unix 毫秒） */
   tsMs: number;
@@ -1176,7 +1181,7 @@ export interface ThinkingSegmentInput {
  * 同 id 原地刷新文本，不产生新行 */
 export function buildThinkingRow(seg: ThinkingSegmentInput): ShowEntry {
   const label =
-    seg.phase === 'replyer'
+    seg.phase === 'replier'
       ? '生成思考'
       : seg.phase === 'minecraft'
         ? '游戏 Agent · 思考'

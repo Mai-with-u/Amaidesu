@@ -176,7 +176,7 @@ async def test_identical_lines_within_fold_window_merge_with_count(live_agent) -
     assert len(materials.timeline_notes) == 1
 
 
-async def test_game_chat_appends_and_player_wakes_and_fresh_lines_hand_to_replyer(live_agent) -> None:
+async def test_game_chat_appends_and_player_wakes_and_fresh_lines_hand_to_replier(live_agent) -> None:
     agent, bus = live_agent
     system = GameChatPayload(game="minecraft", kind="system", content="Alex 请求传送到你这里", timestamp_ms=1_000)
     await bus.emit(CoreEvents.GAME_CHAT_RECEIVED, system, source="maicraft_chat")

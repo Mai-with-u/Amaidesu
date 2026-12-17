@@ -64,7 +64,7 @@ def prompt_template_for(message_type: str) -> str:
     return PROMPT_TEMPLATES.get(message_type or "danmaku", PROMPT_TEMPLATES["danmaku"])
 
 
-#: 文本视图的角色标签（Replyer / 后台摘要复用的标签式历史渲染）。
+#: 文本视图的角色标签（Replier / 后台摘要复用的标签式历史渲染）。
 ROLE_LABELS: Dict[str, str] = {
     "user": "观众",
     "assistant": "主播",
@@ -372,7 +372,7 @@ def find_target_message(target: Optional[str], batch: List[Any], history: List[A
 
 
 def to_text_view(messages: List[Any]) -> str:
-    """消息数组 → 标签式文本视图（Replyer 历史注入 / 后台摘要复用）。
+    """消息数组 → 标签式文本视图（Replier 历史注入 / 后台摘要复用）。
 
     - 观众行渲染为 canonical content 本身（已含"昵称: 内容"）
     - 主播行加"主播:"前缀；主动发言占位（系统元数据）标"[系统]"避免误读

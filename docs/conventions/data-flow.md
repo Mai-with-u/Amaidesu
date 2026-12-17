@@ -55,7 +55,7 @@ flowchart TB
 subgraph StreamerAgent["StreamerAgent src/agents/streamer/"]
         MB["MessageBuffer 弹幕聚合缓冲"]
         Planner["Planner ReAct 决策循环<br/>profile = planner<br/>携带注册表工具列表"]
-        Reply["Replyer 回复器<br/>profile = replyer<br/>人设 + 敏感词过滤"]
+        Reply["Replier 回复器<br/>profile = replier<br/>人设 + 敏感词过滤"]
         Rundown["Rundown 流程单子系统<br/>备忘录 + 闹钟"]
         UQ["UtteranceQueue<br/>FIFO 串行播放队列<br/>丢最旧 / 单 worker<br/>注入 speak 适配器"]
     end
@@ -111,7 +111,7 @@ subgraph StreamerAgent["StreamerAgent src/agents/streamer/"]
 - **工具异步结果走 `tool.result.<tool_name>`，不得回流到任何采集器**。
   `tool.result.choose_option` 之类的结果事件由需要它的 Agent（如 Planner）订阅以驱动后续动作；任何采集器订阅 `tool.result.#` = 禁止。
 - **同步工具调用的返回值天然单向**。`await ToolRegistry.invoke(name, args)` 的返回值由调用方持有，工具实现不感知调用方后续动作，也不得反过来通过事件重新写入。
-- **Agent 内部子组件不跨子组件发"决策完成""输出完成"之类胶水事件**。Planner→Replyer 是同 Agent 内部直接 await，不经事件中转。
+- **Agent 内部子组件不跨子组件发"决策完成""输出完成"之类胶水事件**。Planner→Replier 是同 Agent 内部直接 await，不经事件中转。
 
 这条守护的是**防环**：一旦工具结果或 Agent 内部产物能重新写入触发新决策，就会形成"输出→决策→输出"的无限循环。
 
@@ -155,8 +155,8 @@ subgraph StreamerAgent["StreamerAgent src/agents/streamer/"]
 
 v2 不再有"插件系统"。所有新功能通过 Agent 包内聚实现，框架零改动。具体规则：
 
-- **Planner/Replyer 是 StreamerAgent 的内部部件，不得注册为工具**。
-  它们是 Agent 的规划器与回复器（`planner.py` / `replyer.py` 同处 `src/agents/streamer/`），内部直接 await，不经 ToolRegistry 中转。
+- **Planner/Replier 是 StreamerAgent 的内部部件，不得注册为工具**。
+  它们是 Agent 的规划器与回复器（`planner.py` / `replier.py` 同处 `src/agents/streamer/`），内部直接 await，不经 ToolRegistry 中转。
   "把 Planner 注册成工具"就是插件换皮的典型形态——把 Agent 内部件拆出来假装是工具。
 - **内容特有逻辑全部内聚到 `src/agents/<name>/` 包内**（目录名 = Agent 注册名）。
   例：新增"MC Agent" → 在 `src/agents/minecraft/` 建包，内含 `agent.py`（继承 `BaseAgent`）、`tools.py`（自有工具 spec）、`state.py` 等。
@@ -177,7 +177,7 @@ v2 不再有"插件系统"。所有新功能通过 Agent 包内聚实现，框�
 
 | 禁止模式 | 原因 | 替代方案 |
 |---------|------|---------|
-| 把 Agent 内部件注册为工具（如 Planner/Replyer） | 插件换皮 | 内部件留在 Agent 包内；LLM 可调的自有工具经 `BaseAgent.list_tools()` 声明并注册进 ToolRegistry |
+| 把 Agent 内部件注册为工具（如 Planner/Replier） | 插件换皮 | 内部件留在 Agent 包内；LLM 可调的自有工具经 `BaseAgent.list_tools()` 声明并注册进 ToolRegistry |
 | 内容逻辑写进框架层（`src/modules/`） | 破坏"加包不加框架"红线 | `src/agents/<name>/` 自包含包；框架只保留协议、抽象、跨组件基础设施 |
 | 采集器订阅 Agent/工具结果事件（如 `tool.result.#` / `planner.decision`） | 防环；采集器角色定位为"数据生产者" | 采集器只 emit `room.message.*`，订阅交给 Agent 与 Observer |
 | Agent import 具体工具实现类 | 耦合到具体实现 | 经 `ToolRegistry.invoke(name, args)` 调用；能力发现走 `ToolRegistry.list_tools()` 或只读 Protocol |
@@ -223,11 +223,11 @@ v2 不再有"插件系统"。所有新功能通过 Agent 包内聚实现，框�
    └─ 循环：LLM 调注册表工具 → 经 registry.invoke 执行 → 观察以 tool 消息写回 → 再生成
       （有界：planner_max_steps 防失控；自然终止 = LLM 无工具调用 = 本轮不说话）
    └─ 调 streamer_reply → registry.invoke 收尾（ReplyToolProvider 执行）
-      └─ Replyer.generate(plan, batch, history, rundown_text)   (replyer.py)
-         └─ llm_service.generate(tools=[reply 函数定义], profile="replyer")——LLM 只见 reply
+      └─ Replier.generate(plan, batch, history, rundown_text)   (replier.py)
+         └─ llm_service.generate(tools=[reply 函数定义], profile="replier")——LLM 只见 reply
          └─ 解析 {speech, emotion, actions} 三元组
          └─ 敏感词净化（替换/丢弃/放行三策略）
-   └─ 说与不说由 ReAct 循环内的工具调用行为直接表达（reply_tool 与 Replyer 之间经 `DecisionPlan` 契约传递表达意图）
+   └─ 说与不说由 ReAct 循环内的工具调用行为直接表达（reply_tool 与 Replier 之间经 `DecisionPlan` 契约传递表达意图）
 
 6. 结果落库 + 发言管线分发
    └─ ToolExecutionResult.success=True，structured_content 为 dict（`{speech, emotion, actions, metadata}`）
@@ -238,12 +238,12 @@ v2 不再有"插件系统"。所有新功能通过 Agent 包内聚实现，框�
       │  └─ `tts_engine` 是装配期由 `build_tts_infrastructure(infra.toml [tts], event_bus)` 按 `[tts].provider` 选中的唯一引擎实例（edge_tts / gptsovits / voicebox / omni_tts），构造期直接注入 StreamerAgent
       │     └─ 引擎播放时按 `tts.utterance.*` 三事件发布生命周期（started / finished / failed）；事件是终点广播，消费者不得触发新决策
       └─ emotion 随 `streamer.speech` 业务事件发出（不入 UtteranceQueue）：虚拟形象侧订阅它——面捕合成器（VTS）等这句话 `tts.utterance.started` 才让表情浮现，尚未移植的平台适配器收到即写
-      └─ actions 列表：逐条经 registry.invoke fire-and-forget 执行（Replyer 输出的动作类工具调用，失败仅记日志不影响决策循环）
+      └─ actions 列表：逐条经 registry.invoke fire-and-forget 执行（Replier 输出的动作类工具调用，失败仅记日志不影响决策循环）
 ```
 
 链路关键性质：
 
-- **每一步都是单向流动**。控制台输入 → EventBus → StreamerAgent → 工具调用 → 返回值，全程无环。Planner→Replyer 是同 Agent 内 await（经 registry 调用而非事件中转）。
+- **每一步都是单向流动**。控制台输入 → EventBus → StreamerAgent → 工具调用 → 返回值，全程无环。Planner→Replier 是同 Agent 内 await（经 registry 调用而非事件中转）。
 - **拦截器层是全局单点**。RateLimit/SimilarFilter 作用于 `room.message.*`，所有订阅者共享净化后的结果。
   - 场次盖章（session_stamp）按字段驱动、不限域：payload 声明 `live_session_id` 字段即盖章。
   - `live.*` 事件自带非 0 主键，过盖章拦截器但不被覆写。

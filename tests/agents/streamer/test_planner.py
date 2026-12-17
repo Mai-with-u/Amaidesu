@@ -941,7 +941,7 @@ def _reply_player_args(player_name: str = "玩家甲", summary: str = "回应玩
     }
 
 
-async def test_game_chat_reply_bounces_once_before_replyer_then_marks_answered_after_chat_send() -> None:
+async def test_game_chat_reply_bounces_once_before_replier_then_marks_answered_after_chat_send() -> None:
     """玩家游戏公屏发问时首次仅调 streamer_reply 会在进回复器前退回一次；补调 minecraft_chat_send 成功后放行并标已回。"""
     provider = MagicMock()
     provider.invoke = AsyncMock(return_value=_REPLY_RESULT)

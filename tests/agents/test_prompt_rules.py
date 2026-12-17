@@ -28,7 +28,7 @@ DEFAULT_RENDER_VARS: dict[str, dict[str, str]] = {
         "game_rules": "",
         "social_fact_step": "",
     },
-    "amaidesu_replyer_system": {
+    "amaidesu_replier_system": {
         "bot_name": "麦麦",
         "personality": "活泼",
         "style_section": "",
@@ -38,7 +38,7 @@ DEFAULT_RENDER_VARS: dict[str, dict[str, str]] = {
         "speech_style_rule": "",
         "game_rule_line": "",
     },
-    "amaidesu_replyer": {
+    "amaidesu_replier": {
         "plan": "",
         "turn_context": "",
         "game_chat": "",

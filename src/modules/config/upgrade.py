@@ -1110,14 +1110,14 @@ def advance_file_versions(raw_docs: Dict[str, Dict[str, Any]]) -> Dict[str, List
 # agents.toml v2.0.45：style_constraints 默认值去掉"适当使用emoji"尾缀（与回复器
 # 统一禁 emoji 的模板指令矛盾）。仅值等于旧默认时改写为新默认，用户显式
 # 设置的其他值不动。
-_upgrade_replyer_style_drop_emoji = swap_default(
+_upgrade_replier_style_drop_emoji = swap_default(
     "agents.streamer.persona.style_constraints",
     "口语化，使用网络流行语，避免机械式回复，适当使用emoji",
     "口语化，使用网络流行语，避免机械式回复",
     annotate=False,
 )
 
-register_file_hook("agents.toml", "replyer_style_drop_emoji", "2.0.45", _upgrade_replyer_style_drop_emoji)
+register_file_hook("agents.toml", "replier_style_drop_emoji", "2.0.45", _upgrade_replier_style_drop_emoji)
 
 # agents.toml v2.0.46：``[agents.streamer.live_frame]`` 的两道挂帧节流键退役。
 # 决策回合改为每回合必挂暂存里的最新帧，``max_age_ms`` / ``min_interval_ms`` 失去
@@ -1152,7 +1152,7 @@ _drop_background_cold_timeout = drop_section_keys("agents.streamer.background", 
 register_file_hook("agents.toml", "drop_background_cold_timeout", "2.0.49", _drop_background_cold_timeout)
 
 # agents.toml v2.0.50：删 ``[agents.streamer.persona].audience_salutation``。
-# Replyer 的称呼模板变量已退役（模板正文硬编码统一称呼），该键读入后无任何
+# Replier 的称呼模板变量已退役（模板正文硬编码统一称呼），该键读入后无任何
 # 消费点；留在文件里即属未知字段硬错，原地删除。
 _drop_persona_audience_salutation = drop_section_keys("agents.streamer.persona", ("audience_salutation",))
 
@@ -1236,6 +1236,21 @@ _shorten_commentary_guard_window = swap_default("agents.minecraft.commentary_gua
 
 # 生产钩子登记：agents.toml v2.0.54（[agents.minecraft].commentary_guard_window_ms 默认 8s → 2s）
 register_file_hook("agents.toml", "shorten_commentary_guard_window", "2.0.54", _shorten_commentary_guard_window)
+
+
+# model.toml v2.0.49：用途 profile 键 replyer 改名为规范英语拼法 replier（replyer 是
+# replier 的旧式拼法）。键改名值原样搬迁，对已迁移数据零变更（幂等）。
+_rename_replier_profile = rename_key("llm_profiles", "replyer", "replier")
+
+# 生产钩子登记：model.toml v2.0.49（[llm_profiles] 键 replyer → replier）
+register_file_hook("model.toml", "rename_replier_profile", "2.0.49", _rename_replier_profile)
+
+# agents.toml v2.0.55：``[agents.streamer].replyer_history_items`` 键随组件正名改为
+# replier_history_items（值原样搬迁）。对已迁移数据零变更（幂等）。
+_rename_replier_history_items = rename_key("agents.streamer", "replyer_history_items", "replier_history_items")
+
+# 生产钩子登记：agents.toml v2.0.55（[agents.streamer] 键 replyer_history_items → replier_history_items）
+register_file_hook("agents.toml", "rename_replier_history_items", "2.0.55", _rename_replier_history_items)
 
 
 __all__ = [

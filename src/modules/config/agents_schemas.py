@@ -43,7 +43,7 @@ from src.modules.config.schemas.base import BaseConfig
 # 顶级 Agent 注册名（enabled 取值空间与 WebUI 候选名单的唯一来源；
 # 与 factory.SUPPORTED_AGENTS 的一致性由 tests/config/test_agents_schema.py 守住）。
 AgentType = Literal[
-    "streamer",  # 主播 Agent（Planner+Replyer）
+    "streamer",  # 主播 Agent（Planner+Replier）
     "minecraft",  # Minecraft 游戏 Agent
     "text_adv",  # 文字冒险游戏 Agent
     "game_2048",  # 2048 游戏 Agent
@@ -84,7 +84,7 @@ class AgentsConfig(BaseConfig):
     streamer: Optional[StreamerConfig] = Field(
         default_factory=StreamerConfig,
         title="主播 Agent",
-        description="主播 Agent（Planner+Replyer）配置",
+        description="主播 Agent（Planner+Replier）配置",
         json_schema_extra={"x-ui-type": "object"},
     )
     minecraft: Optional[MinecraftConfig] = Field(

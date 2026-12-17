@@ -20,7 +20,7 @@ def _make_breakdown(
 ) -> ContextBreakdown:
     return estimate_breakdown(
         request_id="req_test",
-        profile_name="replyer",
+        profile_name="replier",
         model_name="test-model",
         system=system,
         messages=messages if messages is not None else [{"role": "user", "parts": ["你好"]}],

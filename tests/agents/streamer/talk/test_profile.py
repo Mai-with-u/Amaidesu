@@ -101,17 +101,17 @@ class TestRenderAndLoadProfile:
         profile = parse_persona_profile_markdown(SAMPLE_MARKDOWN_PROFILE, active_outfit="vts_2_0")
 
         planner_text = profile.render_for_planner()
-        replyer_text = profile.render_for_replyer()
+        replier_text = profile.render_for_replier()
 
         assert len(planner_text) <= MAX_PROFILE_CHARS
-        assert len(replyer_text) <= MAX_PROFILE_CHARS
+        assert len(replier_text) <= MAX_PROFILE_CHARS
         assert "观众此刻看到的她：2.0 舞台形象" in planner_text
-        assert "观众眼里的你：2.0 舞台形象" in replyer_text
+        assert "观众眼里的你：2.0 舞台形象" in replier_text
         assert "真实底子" in planner_text
-        assert "真实底子" in replyer_text
+        assert "真实底子" in replier_text
         # 连续两次渲染完全一致，保证整场前缀缓存命中
         assert profile.render_for_planner() == planner_text
-        assert profile.render_for_replyer() == replyer_text
+        assert profile.render_for_replier() == replier_text
 
     def test_oversized_profile_is_strictly_capped_at_max_chars(self) -> None:
         huge_md = "\n\n".join(
@@ -126,10 +126,10 @@ class TestRenderAndLoadProfile:
         profile = parse_persona_profile_markdown(huge_md, active_outfit="vts_2_0")
 
         planner_rendered = profile.render_for_planner()
-        replyer_rendered = profile.render_for_replyer()
+        replier_rendered = profile.render_for_replier()
 
         assert 0 < len(planner_rendered) <= MAX_PROFILE_CHARS
-        assert 0 < len(replyer_rendered) <= MAX_PROFILE_CHARS
+        assert 0 < len(replier_rendered) <= MAX_PROFILE_CHARS
         assert "真实底子" in planner_rendered
         assert "身份与来历" in planner_rendered
 

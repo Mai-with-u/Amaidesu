@@ -355,7 +355,7 @@ Mod 加事件种类只加一行。
 - **看画面**（`observe(what="picture")`）：文字块当观察进历史；图按额度挂在下一次请求尾部看一次，不能看图的模型经视觉模型转文字。每任务次数与两次最小间隔的额度在 `[agents.minecraft.picture]` 配置段，超了不调 Mod
 - `maicraft_events` 只给宿主读；截桌面的 `vision_look_at_screen` 不交给游戏 Agent 的模型（截的是整块显示器，看游戏画面用 picture 视图）
 
-**主控期动态放行的跨 Agent 工具**：`framework_commentary`（提交解说意图，经协调器直通主播轻量 Replyer 润色播出，完全绕过重型规划器）、`rundown_control`（环节 `next`/`renew` 推进流程单）、`streamer_memory_correct`（更正权威承诺表）。三者仅主控态可见，每步重算工具定义即时生效。
+**主控期动态放行的跨 Agent 工具**：`framework_commentary`（提交解说意图，经协调器直通主播轻量 Replier 润色播出，完全绕过重型规划器）、`rundown_control`（环节 `next`/`renew` 推进流程单）、`streamer_memory_correct`（更正权威承诺表）。三者仅主控态可见，每步重算工具定义即时生效。
 
 ### 对外工具（经 ToolRegistry 注册、主播工具列表可见，不进玩家 LLM 工具列表）
 

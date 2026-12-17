@@ -97,7 +97,7 @@ def _planner_reply(
     return Response(success=True, content="", tool_calls=calls, request_id=f"req_{call_id}")
 
 
-def _replyer_line(req_id: str, text: str) -> Response:
+def _replier_line(req_id: str, text: str) -> Response:
     return Response(success=True, content=text, request_id=req_id)
 
 
@@ -165,7 +165,7 @@ async def test_pure_zatsudan_debut_rehearsal_end_to_end(tmp_path: Path, prompts:
     )
     first_card_id = created_cards[0].id
 
-    # 按调用顺序排好 Planner 与 Replyer 的应答序列：
+    # 按调用顺序排好 Planner 与 Replier 的应答序列：
     # 轮 1（零弹幕主动）：试图提前 next（被未完提纲拦下）+ 讲完第 1 个要点（beat_done=True）
     # 轮 2（零弹幕主动）：讲第 2 个要点，吐出三句杂谈台词（第 1 句播放时门控挂起）
     # 轮 3（观众甲插话）：在第一句播放期间收到弹幕，回观众甲带称呼与反问钩子，收住第 2、3 句记入尾句
@@ -173,39 +173,39 @@ async def test_pure_zatsudan_debut_rehearsal_end_to_end(tmp_path: Path, prompts:
     # 轮 5（零弹幕主动，qna）：第 1 步调 talk_draw_cards，第 2 步传 use_card_id 回答提问箱并标已用
     llm = FakeLLMManager(
         responses=[
-            # 轮 1：Planner -> Replyer
+            # 轮 1：Planner -> Replier
             _planner_reply(
                 "r1",
                 topic_summary="出道开场向全场打招呼并介绍四亿年古鱼与柑橘来历",
                 beat_done=True,
                 extra_calls=[ToolCall(id=" premature_next", name="rundown_control", arguments={"action": "next"})],
             ),
-            _replyer_line("rep_1", "大家晚上好呀，我是刚上台的麦麦！四亿年前和柑橘混在一块才活到今天呢。"),
-            # 轮 2：Planner -> Replyer（三句杂谈段落，测试连播与中途插话打断）
+            _replier_line("rep_1", "大家晚上好呀，我是刚上台的麦麦！四亿年前和柑橘混在一块才活到今天呢。"),
+            # 轮 2：Planner -> Replier（三句杂谈段落，测试连播与中途插话打断）
             _planner_reply(
                 "r2",
                 topic_summary="展示二代舞台形象头顶的两片绿叶与腰间的参数调节旋钮",
                 beat_done=True,
             ),
-            _replyer_line(
+            _replier_line(
                 "rep_2",
                 "你们看我头顶这两片绿叶还会晃呢。腰间这颗参数旋钮可是关键机关！千万别趁我不注意乱拧它~",
             ),
-            # 轮 3（观众甲弹幕插话）：Planner -> Replyer
+            # 轮 3（观众甲弹幕插话）：Planner -> Replier
             _planner_reply(
                 "r3",
                 topic_summary="观众甲询问腰间旋钮能不能拧，解释拧动效果并顺势反问观众甲",
                 target="debug_观众甲",
             ),
-            _replyer_line("rep_3", "观众甲眼好尖呀，问腰上旋钮能不能拧——拧歪了我会开始胡说八道，你真想试一下吗？"),
-            # 轮 4（零弹幕主动接回尾句并切进 qna）：Planner -> Replyer
+            _replier_line("rep_3", "观众甲眼好尖呀，问腰上旋钮能不能拧——拧歪了我会开始胡说八道，你真想试一下吗？"),
+            # 轮 4（零弹幕主动接回尾句并切进 qna）：Planner -> Replier
             _planner_reply(
                 "r4",
                 topic_summary="顺嘴补完刚才被打断的腰间旋钮话题，收束形象导览并进入棉花糖提问箱环节",
                 extra_calls=[ToolCall(id="go_qna", name="rundown_control", arguments={"action": "next"})],
             ),
-            _replyer_line("rep_4", "刚才说到腰间那颗旋钮千万别乱拧嘛，好啦形象看完，咱们来开棉花糖提问箱吧！"),
-            # 轮 5（qna 抽提问箱）：Planner step 1 (talk_draw_cards) -> Planner step 2 (reply with use_card_id) -> Replyer
+            _replier_line("rep_4", "刚才说到腰间那颗旋钮千万别乱拧嘛，好啦形象看完，咱们来开棉花糖提问箱吧！"),
+            # 轮 5（qna 抽提问箱）：Planner step 1 (talk_draw_cards) -> Planner step 2 (reply with use_card_id) -> Replier
             Response(
                 success=True,
                 content="",
@@ -224,7 +224,7 @@ async def test_pure_zatsudan_debut_rehearsal_end_to_end(tmp_path: Path, prompts:
                 use_card_id=first_card_id,
                 beat_done=True,
             ),
-            _replyer_line("rep_5", "抽到匿名观众塞的棉花糖啦，问最爱吃什么水果——那当然是甜橙，苹果可排不上号！"),
+            _replier_line("rep_5", "抽到匿名观众塞的棉花糖啦，问最爱吃什么水果——那当然是甜橙，苹果可排不上号！"),
         ]
     )
 
@@ -293,10 +293,10 @@ async def test_pure_zatsudan_debut_rehearsal_end_to_end(tmp_path: Path, prompts:
         assert agent.talk_workbench.beat_statuses() == ["done", "pending"]
 
         planner_calls = [c for c in llm.calls if c.get("profile") == "planner"]
-        replyer_calls = [c for c in llm.calls if c.get("profile") == "replyer"]
+        replier_calls = [c for c in llm.calls if c.get("profile") == "replier"]
         assert "舞台杂谈模式" in planner_calls[0]["input"][0]["content"]
-        assert "二代舞台形象" in replyer_calls[0]["system"]
-        assert "游戏里刚有人说的话" not in replyer_calls[0]["input"][0]["content"]
+        assert "二代舞台形象" in replier_calls[0]["system"]
+        assert "游戏里刚有人说的话" not in replier_calls[0]["input"][0]["content"]
 
         # ---- 轮 2：零弹幕讲第 2 个要点（拆成 3 句入播放队列，第 1 句门控挂起）----
         r2 = await agent.debug_test_decision(proactive=True)

@@ -446,7 +446,7 @@ class SpeechDispatcher:
             reply_payload: ``ToolExecutionResult.structured_content``（dict），
                 形态 ``{speech, emotion}``；emotion 为
                 ``{"name": str, "intensity": float}``（name 必为合法枚举值、
-                intensity 已 clamp，由 replyer 保证）。
+                intensity 已 clamp，由 replier 保证）。
             target_user_id: 本次回复的观众 user_id（可选；透传到
                 ``streamer.speech`` 业务事件，None 表示主动发言/无特定对象）。
             reply_to_message_id: 本次回复所指向弹幕的 message_id（可选；
@@ -492,7 +492,7 @@ class SpeechDispatcher:
 
         # 书面标点规范化：无论回复器写了什么，出声、字幕与落库文本统一在此换成口语标点
         cleaned_speech = normalize_spoken_punctuation(speech.strip()) if isinstance(speech, str) else ""
-        # 情绪契约：replyer 保证 emotion 为 {name, intensity} 且 name 已降级为
+        # 情绪契约：replier 保证 emotion 为 {name, intensity} 且 name 已降级为
         # 合法枚举值（缺失→neutral）、intensity 已 clamp——此处规范化后透传，
         # 使 ``streamer.speech`` 事件的 emotion/emotion_intensity 必有值；
         # 键缺失时按生产者同款语义取 neutral / 0.5（dispatch 永不抛异常边界）。

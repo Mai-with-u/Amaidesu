@@ -5,7 +5,7 @@
 ## 前置清单
 
 1. **Minecraft + MaiCraftMod 就绪**：安装 [MaiCraftMod](https://github.com/Mai-with-u/MaiCraftMod) 并进入世界。Mod 内置 MCP 服务端，本机默认端点 `http://127.0.0.1:8766/mcp`。
-2. **填决策模型**：`config/model.toml` 的 `minecraft` 档位填入模型——这是 AI 玩家自己的决策档位（与主播的 `planner` / `replyer` 同理，用途名由代码固定）。不填的话委派下去无法推理。
+2. **填决策模型**：`config/model.toml` 的 `minecraft` 档位填入模型——这是 AI 玩家自己的决策档位（与主播的 `planner` / `replier` 同理，用途名由代码固定）。不填的话委派下去无法推理。
 3. **启用 Agent**：`config/agents.toml`：
 
    ```toml

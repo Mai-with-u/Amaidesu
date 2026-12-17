@@ -49,7 +49,7 @@ __all__ = ["BackgroundMaintainer"]
 # ---------------------------------------------------------------------------
 
 # 摘要 LLM 绑定：由代码显式声明（配置不承载绑定；封闭 profile 六成员之一，
-# 与 Planner / Replyer 隔离，对应 model.toml [llm_profiles.summary]）
+# 与 Planner / Replier 隔离，对应 model.toml [llm_profiles.summary]）
 SUMMARY_PROFILE = "summary"
 
 # 摘要系统提示词模板键（正文见 src/agents/streamer/prompts/summary_system.md，

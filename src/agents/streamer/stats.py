@@ -24,7 +24,7 @@ class StreamerStats:
     total_no_action: int = 0
     total_proactive: int = 0
     planner_failures: int = 0
-    replyer_failures: int = 0
+    replier_failures: int = 0
 
     def as_dict(self) -> Dict[str, Any]:
         """导出统计 dict（key 名与历史 ``get_statistics`` 契约一致）。"""
@@ -35,5 +35,5 @@ class StreamerStats:
             "total_no_action": self.total_no_action,
             "total_proactive": self.total_proactive,
             "planner_failures": self.planner_failures,
-            "replyer_failures": self.replyer_failures,
+            "replier_failures": self.replier_failures,
         }

@@ -1,7 +1,7 @@
-"""StreamerAgent 决策循环（Planner ReAct + Replyer）：弹幕到发言、静默、主动发言的开播闸、可观测事件与统计口径
+"""StreamerAgent 决策循环（Planner ReAct + Replier）：弹幕到发言、静默、主动发言的开播闸、可观测事件与统计口径
 
 LLM mock 按 profile 分流：planner 响应是中立 ToolCall（空 tool_calls = 自然终止 = 静默），
-replyer 响应正文即台词（纯文本契约）。
+replier 响应正文即台词（纯文本契约）。
 """
 
 from __future__ import annotations
@@ -48,17 +48,17 @@ def _reply_call(target: str = "u1", topic: str = "主播好可爱", call_id: str
 
 
 class _Rig:
-    """装配好的 Agent + 总线 + 分流 LLM；planner 响应从队列取，replyer 返回固定响应或失败。"""
+    """装配好的 Agent + 总线 + 分流 LLM；planner 响应从队列取，replier 返回固定响应或失败。"""
 
     def __init__(
         self,
         planner_steps: list | Exception | None = None,
-        replyer: Response | None = None,
+        replier: Response | None = None,
         agent_kwargs: dict | None = None,
         **sections: Any,
     ):
         self.planner_steps = [_planner_step(_reply_call())] if planner_steps is None else planner_steps
-        self.replyer = replyer or Response(success=True, content="谢谢支持！")
+        self.replier = replier or Response(success=True, content="谢谢支持！")
         self.llm = MagicMock()
         self.llm.generate = AsyncMock(side_effect=self._dispatch)
         self.bus = EventBus()
@@ -85,7 +85,7 @@ class _Rig:
             if isinstance(self.planner_steps, Exception):
                 raise self.planner_steps
             return self.planner_steps.pop(0)
-        return self.replyer
+        return self.replier
 
     def calls(self, profile: str) -> list:
         return [c for c in self.llm.generate.await_args_list if c.kwargs.get("profile") == profile]
@@ -114,7 +114,7 @@ async def rig_factory():
         await rig.bus.cleanup()
 
 
-async def test_danmaku_flows_through_planner_reply_and_replyer(rig_factory) -> None:
+async def test_danmaku_flows_through_planner_reply_and_replier(rig_factory) -> None:
     rig = await rig_factory()
     spec_names = {spec.name for spec in rig.agent.list_tools()}
     registered = {spec.full_name for spec in rig.registry.list_tools()}
@@ -125,7 +125,7 @@ async def test_danmaku_flows_through_planner_reply_and_replyer(rig_factory) -> N
     await rig.emit("主播好可爱！")
     decision = await rig.wait_decision()
 
-    assert len(rig.calls("planner")) >= 1 and len(rig.calls("replyer")) >= 1
+    assert len(rig.calls("planner")) >= 1 and len(rig.calls("replier")) >= 1
     stats = rig.agent.get_statistics()
     assert stats["total_messages"] >= 1 and stats["total_replies"] >= 1
     assert decision.should_reply is True and decision.error is None and decision.silent_reason is None
@@ -133,11 +133,11 @@ async def test_danmaku_flows_through_planner_reply_and_replyer(rig_factory) -> N
     assert [b.user_name for b in decision.batch] == ["观众A"]
 
 
-async def test_natural_termination_is_silence_without_replyer(rig_factory) -> None:
+async def test_natural_termination_is_silence_without_replier(rig_factory) -> None:
     rig = await rig_factory([_planner_step()])
     await rig.emit("test")
     await rig.wait_decision()
-    assert len(rig.calls("planner")) == 1 and len(rig.calls("replyer")) == 0
+    assert len(rig.calls("planner")) == 1 and len(rig.calls("replier")) == 0
     assert rig.agent.get_statistics()["total_no_action"] >= 1
 
 
@@ -358,26 +358,26 @@ async def test_reply_duration_is_measured_on_successful_reply(rig_factory) -> No
     rig = await rig_factory()
     inner = rig.llm.generate.side_effect
 
-    async def slow_replyer(*args: Any, **kwargs: Any) -> Response:
-        if kwargs.get("profile") == "replyer":
+    async def slow_replier(*args: Any, **kwargs: Any) -> Response:
+        if kwargs.get("profile") == "replier":
             await asyncio.sleep(0.05)  # Windows time.time 粒度粗，注入延迟保证实测 > 0
         return await inner(*args, **kwargs)
 
-    rig.llm.generate = AsyncMock(side_effect=slow_replyer)
+    rig.llm.generate = AsyncMock(side_effect=slow_replier)
     result = await rig.agent.debug_test_decision(batch=[{"user": "观众A", "text": "主播好可爱"}])
     assert result["speech"] == "谢谢支持！" and result["reply_duration_ms"] > 0
-    assert rig.agent.get_statistics()["replyer_failures"] == 0
+    assert rig.agent.get_statistics()["replier_failures"] == 0
 
 
-async def test_replyer_failures_count_without_touching_planner_failures(rig_factory) -> None:
-    """reply 工具失败（Replyer LLM 失败）→ 记 replyer_failures；总轮数 = 回复 + 无动作，口径自洽。"""
+async def test_replier_failures_count_without_touching_planner_failures(rig_factory) -> None:
+    """reply 工具失败（Replier LLM 失败）→ 记 replier_failures；总轮数 = 回复 + 无动作，口径自洽。"""
     failing = Response(success=False, content=None, error="llm down")
     steps = [_planner_step(_reply_call(topic="t")), _planner_step(_reply_call(topic="t"))] + [_planner_step()] * 3
-    rig = await rig_factory(steps, replyer=failing)
+    rig = await rig_factory(steps, replier=failing)
 
     results = [await rig.agent.debug_test_decision(batch=[{"user": "观众A", "text": t}]) for t in ("hi", "hi2")]
 
     assert all(r["speech"] is None and r["reply_duration_ms"] >= 0 for r in results)
     stats = rig.agent.get_statistics()
-    assert (stats["replyer_failures"], stats["planner_failures"]) == (2, 0)
+    assert (stats["replier_failures"], stats["planner_failures"]) == (2, 0)
     assert (stats["total_replies"], stats["total_no_action"]) == (0, 2)

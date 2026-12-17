@@ -1,6 +1,6 @@
 """即时反应：游戏里出现高光目击、稀罕发现或意外阵亡时不经 Planner、几秒内当场出一句短反应（Agent 内部件，代码直连，不是工具）。
 
-为什么拆出来：平时每句话都要走一整轮 Planner 加 Replyer，眼前撞见强敌或稀有矿藏、意外开出宝物、
+为什么拆出来：平时每句话都要走一整轮 Planner 加 Replier，眼前撞见强敌或稀有矿藏、意外开出宝物、
 或角色突然阵亡这类高光瞬间只能事后讲段子。把这类第一时间的惊叹反应交给一条即时反应通路，日常轻微掉血、摔伤、
 天色变换只留进现场背景而不出声大惊小怪，同时由主播 Agent 在高光目击与意外阵亡时同步唤醒 Planner 下发任务：
 
@@ -374,7 +374,7 @@ class Mouth:
         segment_provider: Callable[[], str],
         scene_reader: Callable[[], Awaitable[str]],
         is_live: Callable[[], bool],
-        profile: str = "replyer",
+        profile: str = "replier",
         clock: Callable[[], int] = now_ms,
         recent_speeches_provider: Optional[Callable[[], Sequence[str]]] = None,
         on_mouth_spoken: Optional[Callable[[str, int, str], None]] = None,
@@ -675,7 +675,7 @@ class Mouth:
     def _boundaries_rule(self) -> str:
         """把人设里的边界栏接成规矩列表里的一行；人设里没写（空串或只有空白）时整行省略，不留空行。
 
-        措辞与多行折成一行的规则都归 ``persona_rules``，三条说话通路（Planner、Replyer、即时反应）同源，
+        措辞与多行折成一行的规则都归 ``persona_rules``，三条说话通路（Planner、Replier、即时反应）同源，
         这里只补规矩列表自己的格式：开头的换行加列表记号。模板把返回值直接接在上一条规矩的句末，
         所以空串时那条规矩后面什么都不多，非空时多出一条独立的规矩行。
         """

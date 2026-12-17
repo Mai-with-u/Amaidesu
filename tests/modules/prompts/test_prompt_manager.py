@@ -133,8 +133,8 @@ def test_singleton_is_shared_resettable_auto_scans_and_loads_exactly_the_declare
         assert set(first.list_templates()) == {  # 全仓声明式键全集，防漂移回归网
             "amaidesu_planner_react",
             "amaidesu_planner_delegate_rules",
-            "amaidesu_replyer_system",
-            "amaidesu_replyer",
+            "amaidesu_replier_system",
+            "amaidesu_replier",
             "amaidesu_mouth",
             "viewer_message",
             "sc_message",

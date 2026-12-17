@@ -174,7 +174,7 @@ describe('verdictOf 结论条状态机', () => {
         detail: 'HTTP 401',
       },
       {
-        profile: 'replyer',
+        profile: 'replier',
         kind: 'unreachable',
         kind_label: '连不上',
         since_ms: sinceMs,
@@ -185,7 +185,7 @@ describe('verdictOf 结论条状态机', () => {
     expect(alerts.map(a => a.summary)).toEqual([
       'minecraft 模型余额不足（从 22:01 开始）',
       'planner 模型鉴权失败（从 22:01 开始）',
-      'replyer 模型连不上（从 22:01 开始）',
+      'replier 模型连不上（从 22:01 开始）',
     ]);
     expect(buildFatalFaultAlerts([])).toEqual([]);
     expect(buildFatalFaultAlerts(undefined)).toEqual([]);

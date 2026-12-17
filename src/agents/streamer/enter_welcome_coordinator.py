@@ -2,7 +2,7 @@
 
 进房欢迎从观众进房到出声要经一条独立于重型 Planner 的轻量通道：进房消息去重
 进待迎队列、首人拉起合批循环、循环内等短合并窗（防抖）后取一批未欢迎观众、
-批量欢迎全程持串行锁防两批同时调 Replyer 撞词。这条通道的状态——待迎队列、
+批量欢迎全程持串行锁防两批同时调 Replier 撞词。这条通道的状态——待迎队列、
 在途循环任务、防抖窗与等待注入、串行锁——加上欢迎话术要用的两组跨域供数状态
 （近 30 秒受击/死亡危急时刻、最近一条游戏进展/解说活动摘要）过去全散在主播
 Agent 构造器里声明、在进房回调、身体侧事件、主控切换、换存档各处读写。本模块
@@ -17,7 +17,7 @@ Agent 构造器里声明、在进房回调、身体侧事件、主控切换、�
 
 欢迎门禁（运行中 + 开播中 + 非维护非候场 + 非收尾 + 游戏主控）读的是主播 Agent
 的流程状态，不属本模块：构造时以 ``should_welcome`` 可调用注入，循环在防抖前后
-各查一次。欢迎话术的生成与播报（身份核查、实时现场、Replyer 调用）在主播 Agent
+各查一次。欢迎话术的生成与播报（身份核查、实时现场、Replier 调用）在主播 Agent
 侧的 enter_welcome 簇，循环经 ``is_welcomed`` 与 ``speak_batch`` 可调用回调。
 """
 
@@ -60,7 +60,7 @@ class EnterWelcomeCoordinator:
         self._pending: List[Tuple[str, str]] = []
         # 在途合批欢迎循环任务（无人排队时为 None，退出或取消时自清）
         self._task: Optional[asyncio.Task[None]] = None
-        # 批量欢迎串行锁：避免短时间内两批欢迎同时调 Replyer 撞词
+        # 批量欢迎串行锁：避免短时间内两批欢迎同时调 Replier 撞词
         self._lock = asyncio.Lock()
         # 最近受击/战斗/急救/死亡危急态时刻与来源：供欢迎话术在危急窗内切为极简纯打招呼
         self._last_danger_ms: int = 0
@@ -76,7 +76,7 @@ class EnterWelcomeCoordinator:
 
     @property
     def batch_lock(self) -> asyncio.Lock:
-        """批量欢迎串行锁：批量话术生成与播报全程持锁，防两批同时调 Replyer 撞词。"""
+        """批量欢迎串行锁：批量话术生成与播报全程持锁，防两批同时调 Replier 撞词。"""
         return self._lock
 
     @property

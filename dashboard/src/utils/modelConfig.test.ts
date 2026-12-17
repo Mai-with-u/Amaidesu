@@ -117,7 +117,7 @@ describe('改名引用方计算', () => {
   it('modelNameReferences 返回 model_list 含旧模型名的 profile key', () => {
     const entries = [
       { key: 'model.llm_profiles.planner', modelList: ['a', 'b'] },
-      { key: 'model.llm_profiles.replyer', modelList: ['c'] },
+      { key: 'model.llm_profiles.replier', modelList: ['c'] },
     ];
     expect(modelNameReferences(entries, 'a')).toEqual(['model.llm_profiles.planner']);
     expect(modelNameReferences(entries, 'zzz')).toEqual([]);
@@ -140,13 +140,13 @@ describe('改名级联', () => {
   it('applyModelRenameToProfileLists 只返回受影响 profile 的新名单', () => {
     const entries = [
       { key: 'model.llm_profiles.planner', modelList: ['a', 'b'] },
-      { key: 'model.llm_profiles.replyer', modelList: ['b'] },
+      { key: 'model.llm_profiles.replier', modelList: ['b'] },
       { key: 'model.llm_profiles.summary', modelList: ['c'] },
     ];
     const changed = applyModelRenameToProfileLists(entries, 'b', 'bb');
     expect(changed).toEqual([
       { key: 'model.llm_profiles.planner', modelList: ['a', 'bb'] },
-      { key: 'model.llm_profiles.replyer', modelList: ['bb'] },
+      { key: 'model.llm_profiles.replier', modelList: ['bb'] },
     ]);
     // 原名单不被原地修改
     expect(entries[0].modelList).toEqual(['a', 'b']);
@@ -190,11 +190,11 @@ describe('profileName', () => {
 describe('modelUsageChips / danglingModelRefs / apiKeySet / formatPrice', () => {
   const entries = [
     { key: 'model.llm_profiles.planner', modelList: ['a', 'b'] },
-    { key: 'model.llm_profiles.replyer', modelList: ['a'] },
+    { key: 'model.llm_profiles.replier', modelList: ['a'] },
   ];
 
   it('modelUsageChips 主模型显示用途名，备选追加·备选后缀', () => {
-    expect(modelUsageChips(entries, 'a')).toEqual(['planner', 'replyer']);
+    expect(modelUsageChips(entries, 'a')).toEqual(['planner', 'replier']);
     expect(modelUsageChips(entries, 'b')).toEqual(['planner·备选']);
     expect(modelUsageChips(entries, 'c')).toEqual([]);
   });

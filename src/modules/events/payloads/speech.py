@@ -128,7 +128,7 @@ class StreamerSpeechPayload(BasePayload):
     )
     llm_request_id: Optional[str] = Field(
         default=None,
-        description="本次表达生成的 Replyer LLM 请求历史 ID（完整请求指针）；未进入生成阶段或上游未上报为 None",
+        description="本次表达生成的 Replier LLM 请求历史 ID（完整请求指针）；未进入生成阶段或上游未上报为 None",
     )
     memory_refs: Optional[List[str]] = Field(
         default=None,

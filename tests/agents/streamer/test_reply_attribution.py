@@ -1,8 +1,8 @@
-"""谁说的话、谁做的事交到回复器：玩家找她的条目从时间线落出，Planner 留最近几分钟的随 reply 交给 Replyer。
+"""谁说的话、谁做的事交到回复器：玩家找她的条目从时间线落出，Planner 留最近几分钟的随 reply 交给 Replier。
 
 复现的是第 58 场两处错：玩家扔来铁锭在上一窗写入、下一窗发言要点写成"凭空到手"，她说成天上掉的；
 玩家在游戏公屏说"我勒个"，她冲上一句刚点过名的女仆说。这里核对结构化的人和回应对象一路交到了回复器，
-模型会不会照着说由 scripts/replyer_eval/attribution.py 真调模型评测。
+模型会不会照着说由 scripts/replier_eval/attribution.py 真调模型评测。
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import pytest
 from src.agents.streamer.game_timeline import GameTimeline, keep_recent_notes, sole_speaker_name
 from src.agents.streamer.plan import DecisionPlan
 from src.agents.streamer.planner import Planner, PlannerConfig, PlannerEnv
-from src.agents.streamer.replyer import Replyer
+from src.agents.streamer.replier import Replier
 from src.agents.streamer.room_state import RoomState
 from src.agents.streamer.timeline import GameEventBatch, PlayerNote, TimelineTurn
 from src.agents.streamer.tools.reply_tool import ReplyToolProvider
@@ -111,24 +111,24 @@ def test_sole_speaker_name(notes: Tuple[PlayerNote, ...], expected: str) -> None
     assert sole_speaker_name(notes) == expected
 
 
-# Replyer：发言要点里的回应对象与玩家条目段
+# Replier：发言要点里的回应对象与玩家条目段
 
 
-def _replyer() -> Tuple[Replyer, MagicMock]:
+def _replier() -> Tuple[Replier, MagicMock]:
     llm = MagicMock()
     llm.generate = AsyncMock(return_value=Response(success=True, content="好"))
     prompt = MagicMock()
     prompt.render = MagicMock(return_value="PROMPT")
-    return Replyer(config={}, llm_service=llm, prompt_service=prompt), prompt
+    return Replier(config={}, llm_service=llm, prompt_service=prompt), prompt
 
 
 def _turn_kwargs(prompt: MagicMock) -> Dict[str, Any]:
-    return {call.args[0]: call.kwargs for call in prompt.render.call_args_list}["amaidesu_replyer"]
+    return {call.args[0]: call.kwargs for call in prompt.render.call_args_list}["amaidesu_replier"]
 
 
 async def test_reply_to_player_replaces_the_no_target_line() -> None:
     """没在回弹幕、有回应对象时，target 一行换成是哪位玩家；玩家条目逐行给出，较早的长条目只截名字之后的那件事。"""
-    replyer, prompt = _replyer()
+    replier, prompt = _replier()
     gift = PlayerNote(
         who="玩家甲",
         said=False,
@@ -137,7 +137,7 @@ async def test_reply_to_player_replaces_the_no_target_line() -> None:
     chat = PlayerNote(who="玩家甲", said=True, line="[00:08 minecraft 游戏公屏] 玩家 玩家甲：我勒个")
     plan = DecisionPlan(should_reply=True, topic_summary="玩家甲在游戏公屏发了一句「我勒个」")
 
-    await replyer.generate(plan, [], game_people=[gift, chat], reply_to="玩家甲")
+    await replier.generate(plan, [], game_people=[gift, chat], reply_to="玩家甲")
 
     turn = _turn_kwargs(prompt)
     assert turn["plan"].startswith(
@@ -152,7 +152,7 @@ async def test_reply_to_player_replaces_the_no_target_line() -> None:
 
 async def test_own_first_person_is_anchored_while_talking_about_a_game_player() -> None:
     """第 95 场回归：要点写“我房子旁边”、对象是玩家 ChangingSelf 时，输入必须把“我”锚定为主播、并保留玩家原话。"""
-    replyer, prompt = _replyer()
+    replier, prompt = _replier()
     original = "你的烧烤摊可以搬到你房子旁边，不要在机器区域占空间"
     note = PlayerNote(
         who="ChangingSelf",
@@ -165,14 +165,14 @@ async def test_own_first_person_is_anchored_while_talking_about_a_game_player() 
         reply_guidance="自然回应玩家建议",
     )
 
-    await replyer.generate(
+    await replier.generate(
         plan, [], game_chat=[f"[minecraft] 玩家 ChangingSelf：{original}"], game_people=[note], reply_to="ChangingSelf"
     )
     turn = _turn_kwargs(prompt)
     assert "人称: 发言要点里的「我/我的」指你自己，保持第一人称" in turn["plan"]
     assert original in turn["game_people_section"]
 
-    await replyer.generate(plan, [], reply_to="ChangingSelf", commentary=True)
+    await replier.generate(plan, [], reply_to="ChangingSelf", commentary=True)
     commentary_turn = _turn_kwargs(prompt)
     assert "要点里的「我/我的」指主播本人，保持第一人称" in commentary_turn["game_turn_rules"]
     assert "面向直播间观众用第三人称指代游戏内同伴本人" in commentary_turn["game_turn_rules"]
@@ -181,7 +181,7 @@ async def test_own_first_person_is_anchored_while_talking_about_a_game_player() 
 async def test_people_section_keeps_the_latest_three_and_moves_fresh_chat_out_of_game_chat() -> None:
     """玩家条目只留最近 3 条：本回合刚在游戏公屏说的那句全文照给，游戏聊天一段不再重复（整段挪走时写"见下一段"，
     不写"无"）；更早的长游戏公屏话截到名字之后 18 个字。"""
-    replyer, prompt = _replyer()
+    replier, prompt = _replier()
     said = "我刚在你家门口放了一箱子东西你记得去拿啊里面有铁锭有面包"
     older = [
         PlayerNote(who=name, said=True, line=f"[00:0{index} minecraft 游戏公屏] 玩家 {name}：{said}")
@@ -190,7 +190,7 @@ async def test_people_section_keeps_the_latest_three_and_moves_fresh_chat_out_of
     fresh = PlayerNote(who="玩家戊", said=True, line=f"[00:09 minecraft 游戏公屏] 玩家 玩家戊：{said}")
     plan = DecisionPlan(should_reply=True, topic_summary="接玩家戊在游戏公屏说的话")
 
-    await replyer.generate(
+    await replier.generate(
         plan, [], game_chat=[f"[minecraft] 玩家 玩家戊：{said}"], game_people=[*older, fresh], reply_to="玩家戊"
     )
 
@@ -206,30 +206,30 @@ async def test_people_section_keeps_the_latest_three_and_moves_fresh_chat_out_of
 
 async def test_answered_notes_are_marked_and_get_one_more_rule() -> None:
     """她已经回应过的条目截得更短、行尾标"已接过"，规矩多一句别再说一遍；没有已接过的条目时不多这一句。"""
-    replyer, prompt = _replyer()
+    replier, prompt = _replier()
     gift = PlayerNote(
         who="玩家乙", said=False, line="[00:10 minecraft 动作] 玩家 玩家乙 朝我扔了 3 个钻石，落在我脚边", answered=True
     )
     hello = PlayerNote(who="玩家甲", said=True, line="[00:11 minecraft 游戏公屏] 玩家 玩家甲：晚上好")
     plan = DecisionPlan(should_reply=True, topic_summary="聊挖矿")
 
-    await replyer.generate(plan, [], game_people=[gift, hello])
+    await replier.generate(plan, [], game_people=[gift, hello])
     section = _turn_kwargs(prompt)["game_people_section"]
     assert "[00:10 minecraft 动作] 玩家 玩家乙 朝我扔了 3 个钻石…（已接过）\n" in section
     assert f"{hello.line}\n" in section and "标着已接过的你回过了" in section
 
-    await replyer.generate(plan, [], game_people=[hello])
+    await replier.generate(plan, [], game_people=[hello])
     assert "已接过" not in _turn_kwargs(prompt)["game_people_section"]
 
 
 async def test_reply_to_keeps_the_planner_target_and_says_how_he_found_her() -> None:
     """回应对象写在前面，Planner 另填的 target（游戏公屏原话片段）照旧跟着；只冲她做了事、没开口的玩家
     不说成"在游戏公屏跟你说话"。"""
-    replyer, prompt = _replyer()
+    replier, prompt = _replier()
     gift = PlayerNote(who="玩家乙", said=False, line="[00:10 minecraft 动作] 玩家 玩家乙 朝我扔了 3 个钻石")
     plan = DecisionPlan(should_reply=True, target="钻石那事", topic_summary="谢玩家乙扔来的钻石")
 
-    await replyer.generate(plan, [], game_people=[gift], reply_to="玩家乙")
+    await replier.generate(plan, [], game_people=[gift], reply_to="玩家乙")
 
     turn = _turn_kwargs(prompt)
     assert turn["plan"].startswith(
@@ -239,7 +239,7 @@ async def test_reply_to_keeps_the_planner_target_and_says_how_he_found_her() -> 
 
 async def test_danmaku_target_wins_over_reply_to_and_people_section_omitted() -> None:
     """要回应的弹幕查到了：照旧给弹幕原文；没有玩家条目时整段省略，平常的决策回合不多占输入。"""
-    replyer, prompt = _replyer()
+    replier, prompt = _replier()
     batch = [
         RoomMessagePayload(
             message_type="danmaku", user=RoomMessageUser(id="u1", name="观众甲"), content="几点下播", message_id="m1"
@@ -247,7 +247,7 @@ async def test_danmaku_target_wins_over_reply_to_and_people_section_omitted() ->
     ]
     plan = DecisionPlan(should_reply=True, target="[id:m1]", topic_summary="观众问下播时间")
 
-    await replyer.generate(plan, batch, reply_to="玩家甲")
+    await replier.generate(plan, batch, reply_to="玩家甲")
 
     turn = _turn_kwargs(prompt)
     assert turn["plan"].startswith("target 原文: 观众甲: 几点下播\n")
@@ -258,7 +258,7 @@ async def test_danmaku_target_wins_over_reply_to_and_people_section_omitted() ->
 # Planner：玩家条目跨窗留着，随 reply 交到回复器
 
 
-class _CaptureReplyer:
+class _CaptureReplier:
     """回复器桩：记下每次交来的玩家条目与回应对象。"""
 
     def __init__(self) -> None:
@@ -269,8 +269,8 @@ class _CaptureReplyer:
         return {"speech": "收到啦", "emotion": {"name": "happy", "intensity": 0.5}, "metadata": {}}
 
 
-def _planner(replyer: _CaptureReplyer, responses: List[Response]) -> Planner:
-    provider = ReplyToolProvider(replyer=replyer)  # type: ignore[arg-type]
+def _planner(replier: _CaptureReplier, responses: List[Response]) -> Planner:
+    provider = ReplyToolProvider(replier=replier)  # type: ignore[arg-type]
     registry = MagicMock()
     registry.list_tools = MagicMock(return_value=[])
     registry.invoke = AsyncMock(side_effect=provider.invoke)
@@ -297,10 +297,10 @@ def _reply(target: Optional[str] = None, topic_summary: str = "接话") -> Respo
     )
 
 
-async def test_gift_from_the_previous_window_reaches_the_replyer() -> None:
+async def test_gift_from_the_previous_window_reaches_the_replier() -> None:
     """第 58 场原样：铁锭在上一窗写入、那一窗没接；下一窗冷场开口时，回复器仍看得到是玩家甲扔来的。"""
-    replyer = _CaptureReplyer()
-    planner = _planner(replyer, [Response(success=True, content="先不说"), _reply()])
+    replier = _CaptureReplier()
+    planner = _planner(replier, [Response(success=True, content="先不说"), _reply()])
     gift = PlayerNote(
         who="玩家甲", said=False, line="[23:19 minecraft 动作] 玩家 玩家甲 朝我扔了铁锭", timestamp_ms=now_ms()
     )
@@ -310,7 +310,7 @@ async def test_gift_from_the_previous_window_reaches_the_replyer() -> None:
 
     assert outcome.replied is True
     # 下一窗没有人开口：没有回应对象，但扔铁锭的那条还在
-    assert replyer.calls == [([gift.line], "")]
+    assert replier.calls == [([gift.line], "")]
 
 
 @pytest.mark.parametrize(
@@ -326,8 +326,8 @@ async def test_gift_from_the_previous_window_reaches_the_replyer() -> None:
 async def test_sole_game_speaker_becomes_reply_to_unless_answering_danmaku(
     target: Optional[str], expected_reply_to: str
 ) -> None:
-    replyer = _CaptureReplyer()
-    planner = _planner(replyer, [_reply(target, topic_summary="玩家甲在游戏公屏感叹了一句")])
+    replier = _CaptureReplier()
+    planner = _planner(replier, [_reply(target, topic_summary="玩家甲在游戏公屏感叹了一句")])
     chat = PlayerNote(
         who="玩家甲", said=True, line="[00:08 minecraft 游戏公屏] 玩家 玩家甲：我勒个", timestamp_ms=now_ms()
     )
@@ -339,7 +339,7 @@ async def test_sole_game_speaker_becomes_reply_to_unless_answering_danmaku(
 
     await planner.plan(batch, game_batch=GameEventBatch(player_notes=(chat,)))
 
-    assert replyer.calls == [([chat.line], expected_reply_to)]
+    assert replier.calls == [([chat.line], expected_reply_to)]
 
 
 # 第 58 场 00:08:56 那次回复器请求原样：时间线 → Planner → 真实提示词渲染，名字换成占位
@@ -354,7 +354,7 @@ _S58_GUIDANCE = "让她被这句没头没尾的感叹勾住，带着好奇去追
 _S58_MAID_LINE = "哎小白你可算挪开了，画面终于清爽了……不过你走远了我还怪不习惯的，回来点？"
 
 
-class _NoteCapture(_CaptureReplyer):
+class _NoteCapture(_CaptureReplier):
     """回复器桩：留下 Planner 交来的玩家条目原件，再交给真实的回复器渲染。"""
 
     def __init__(self) -> None:
@@ -408,14 +408,14 @@ async def test_s58_wolege_request_names_the_player_and_the_reply_target(prompts:
     assert capture.calls and capture.calls[-1][1] == "玩家甲"
 
     llm = FakeLLMManager(Response(success=True, content="好耶", request_id="r"))
-    replyer = Replyer(config={"bot_name": "麦麦"}, llm_service=llm, prompt_service=prompts)
+    replier = Replier(config={"bot_name": "麦麦"}, llm_service=llm, prompt_service=prompts)
     history = [
         TimelineTurn(role="assistant", content="门都做了三扇了，墙上一格没凿开，木板倒攒了一大堆，我这毛病真是。"),
         *batch.timeline_turns,
         TimelineTurn(role="assistant", content=_S58_MAID_LINE),
     ]
     plan = DecisionPlan(should_reply=True, topic_summary=_S58_SUMMARY, reply_guidance=_S58_GUIDANCE)
-    await replyer.generate(
+    await replier.generate(
         plan,
         [],
         history=history,
@@ -460,13 +460,13 @@ async def test_paid_event_without_message_id_answers_viewer_never_binds_game_pla
             Response(success=True, content="非常感谢大家的支持呀，继续修水车！", request_id="r_short"),
         ]
     )
-    real_replyer = Replyer(
+    real_replier = Replier(
         config={"bot_name": "麦麦", "speech_max_chars": 25},
         llm_service=llm_reply,
         prompt_service=prompts,
     )
     planner = _planner(
-        real_replyer,
+        real_replier,
         [_reply(target=None, topic_summary="感谢ViewerGift送的礼物，顺便提一下刚跟PlayerAlpha在矿洞挖矿")],
     )
     player_chat = PlayerNote(
@@ -495,7 +495,7 @@ async def test_paid_event_without_message_id_answers_viewer_never_binds_game_pla
     assert outcome.replied is True
     # 绝不回退绑定游戏玩家 UUID
     assert outcome.reply_player == ("", "")
-    # Replyer 输入不得出现游戏同伴归因行，且缩句后必须保留送礼观众昵称、不硬插游戏玩家名
+    # Replier 输入不得出现游戏同伴归因行，且缩句后必须保留送礼观众昵称、不硬插游戏玩家名
     initial_user_text = llm_reply.calls[0]["input"][0]["content"]
     assert "提及的游戏同伴: PlayerAlpha" not in initial_user_text
     assert outcome.speech is not None

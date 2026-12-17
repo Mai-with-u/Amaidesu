@@ -536,9 +536,9 @@ async def test_agent_decision_round_completes_with_tts_disabled() -> None:
             reply_payload=reply,
         )
     )
-    replyer = MagicMock()
-    replyer.generate = AsyncMock(return_value=reply)
-    provider = ReplyToolProvider(replyer=replyer, history_provider=None)
+    replier = MagicMock()
+    replier.generate = AsyncMock(return_value=reply)
+    provider = ReplyToolProvider(replier=replier, history_provider=None)
     agent = make_streamer_agent(
         tool_registry=ToolRegistry(),
         speech_config={"enabled": False},

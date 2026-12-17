@@ -16,7 +16,7 @@ from src.agents.streamer.session_scope import WindowMaterials
 from src.agents.streamer.timeline import GameEventBatch
 from src.agents.streamer.plan import DecisionPlan, ReplyRoundAttachment
 from src.agents.streamer.planner import Planner, PlannerEnv
-from src.agents.streamer.replyer import Replyer
+from src.agents.streamer.replier import Replier
 from src.agents.streamer.room_state import RoomState
 from src.agents.streamer.stats import StreamerStats
 from src.agents.streamer.tools.reply_tool import ReplyToolProvider
@@ -64,10 +64,10 @@ def test_find_target_prefers_batch_then_recent_history() -> None:
     assert canonical.find_target_message(None, batch, history) == ""
 
 
-# Replyer 本轮输入
+# Replier 本轮输入
 
 
-def _replyer() -> tuple[Replyer, MagicMock]:
+def _replier() -> tuple[Replier, MagicMock]:
     llm = MagicMock()
     llm.generate = AsyncMock(
         return_value=Response(
@@ -76,11 +76,11 @@ def _replyer() -> tuple[Replyer, MagicMock]:
     )
     prompt = MagicMock()
     prompt.render = MagicMock(return_value="PROMPT")
-    return Replyer(config={}, llm_service=llm, prompt_service=prompt), prompt
+    return Replier(config={}, llm_service=llm, prompt_service=prompt), prompt
 
 
 def _turn_kwargs(prompt: MagicMock) -> Dict[str, Any]:
-    return {call.args[0]: call.kwargs for call in prompt.render.call_args_list}["amaidesu_replyer"]
+    return {call.args[0]: call.kwargs for call in prompt.render.call_args_list}["amaidesu_replier"]
 
 
 @pytest.mark.parametrize(
@@ -99,9 +99,9 @@ def _turn_kwargs(prompt: MagicMock) -> Dict[str, Any]:
     ids=["found-by-id", "nickname-kept", "unknown-bracket-id", "unknown-bare-prefix-id", "no-target"],
 )
 async def test_plan_carries_target_original_text(target: str, expected_line: str) -> None:
-    replyer, prompt = _replyer()
+    replier, prompt = _replier()
     batch = [_msg("今天玩什么", "m1", "观众A"), _msg("锯子修好了吗", "m2", "观众B")]
-    await replyer.generate(DecisionPlan(should_reply=True, target=target, topic_summary="锯子"), batch)
+    await replier.generate(DecisionPlan(should_reply=True, target=target, topic_summary="锯子"), batch)
 
     plan_text = _turn_kwargs(prompt)["plan"]
     assert plan_text.startswith(expected_line) and "[id:" not in plan_text
@@ -110,10 +110,10 @@ async def test_plan_carries_target_original_text(target: str, expected_line: str
 
 async def test_target_found_in_the_whole_session_not_just_the_recent_window() -> None:
     """要回应的那条弹幕已滑出最近几条：原话按整份历史查回来，截取不影响找目标。"""
-    replyer, prompt = _replyer()
+    replier, prompt = _replier()
     history = [FakeTurn(role="user", content="开场那个梦后来呢", sender_name="观众C", message_id="h0")]
     history += [FakeTurn(role="user", content=f"刷屏{i}", sender_name="路人", message_id=f"h{i}") for i in range(1, 40)]
-    await replyer.generate(DecisionPlan(should_reply=True, target="h0", topic_summary="接着讲梦"), [], history=history)
+    await replier.generate(DecisionPlan(should_reply=True, target="h0", topic_summary="接着讲梦"), [], history=history)
 
     turn = _turn_kwargs(prompt)
     assert turn["plan"].startswith("target 原文: 观众C: 开场那个梦后来呢\n")
@@ -122,14 +122,14 @@ async def test_target_found_in_the_whole_session_not_just_the_recent_window() ->
 
 async def test_game_chat_rendered_or_placeholder() -> None:
     """本回合新到的游戏聊天逐行给出；没有时用占位，模板不会出现字面变量。"""
-    replyer, prompt = _replyer()
+    replier, prompt = _replier()
     plan = DecisionPlan(should_reply=True, topic_summary="游戏里有人问")
 
-    await replyer.generate(plan, [], game_chat=["[minecraft] 玩家 Steve：麦麦你在干嘛呀"])
+    await replier.generate(plan, [], game_chat=["[minecraft] 玩家 Steve：麦麦你在干嘛呀"])
     assert _turn_kwargs(prompt)["game_chat"] == "[minecraft] 玩家 Steve：麦麦你在干嘛呀"
 
     prompt.render.reset_mock()
-    await replyer.generate(plan, [])
+    await replier.generate(plan, [])
     assert _turn_kwargs(prompt)["game_chat"] == "（无）"
 
 
@@ -139,14 +139,14 @@ async def test_game_chat_rendered_or_placeholder() -> None:
 async def test_planner_hands_fresh_game_chat_to_reply_tool() -> None:
     """玩家搭话促发的一轮（弹幕批为空）：原话随 reply 交给回复器，调用后槽位清空。"""
     seen: List[List[str]] = []
-    replyer = MagicMock()
+    replier = MagicMock()
 
     async def _generate(*, game_chat: List[str], **_: Any) -> Dict[str, Any]:
         seen.append(list(game_chat))
         return {"speech": "刚有人在游戏里叫我", "emotion": {"name": "happy", "intensity": 0.5}, "metadata": {}}
 
-    replyer.generate = AsyncMock(side_effect=_generate)
-    provider = ReplyToolProvider(replyer=replyer)
+    replier.generate = AsyncMock(side_effect=_generate)
+    provider = ReplyToolProvider(replier=replier)
     registry = MagicMock()
     registry.list_tools = MagicMock(return_value=[])
     registry.invoke = AsyncMock(side_effect=provider.invoke)
@@ -186,7 +186,7 @@ async def test_planner_hands_fresh_game_chat_to_reply_tool() -> None:
     assert not hasattr(provider, "_round_game_chat")
 
 
-class _RecordingReplyer:
+class _RecordingReplier:
     """回复器桩：记下 reply 工具交来的已说台词，固定回一句新台词。"""
 
     def __init__(self) -> None:
@@ -211,13 +211,13 @@ class _RecordingReplyer:
     ],
     ids=["planner-attachment", "bare-call"],
 )
-async def test_reply_tool_hands_recent_speeches_to_the_replyer(
+async def test_reply_tool_hands_recent_speeches_to_the_replier(
     attachment: Optional[ReplyRoundAttachment], history: Optional[List[Any]], expected: List[str]
 ) -> None:
     """她刚说过的话和发言闸查重用同一份语料：先交回复器列出来，生成后再拿来查重。"""
-    replyer = _RecordingReplyer()
+    replier = _RecordingReplier()
     provider = ReplyToolProvider(
-        replyer=cast(Replyer, replyer), history_provider=(lambda: history) if history is not None else None
+        replier=cast(Replier, replier), history_provider=(lambda: history) if history is not None else None
     )
     result = await provider.invoke(
         ToolInvocation(
@@ -228,7 +228,7 @@ async def test_reply_tool_hands_recent_speeches_to_the_replyer(
         )
     )
     assert result.success is True
-    assert replyer.recent_speeches == [expected]
+    assert replier.recent_speeches == [expected]
 
 
 async def test_executor_splits_game_chat_view() -> None:
@@ -263,7 +263,7 @@ async def test_executor_splits_game_chat_view() -> None:
     assert kwargs["game_batch"].fresh_chat == ("[20:01 minecraft] 玩家 Steve：在吗",)
 
 
-class _PlanRecordingReplyer:
+class _PlanRecordingReplier:
     """回复器桩：记下 reply 工具交来的发言要点。"""
 
     def __init__(self) -> None:
@@ -276,8 +276,8 @@ class _PlanRecordingReplyer:
 
 async def test_reply_tool_strips_memory_numbers_from_the_handoff() -> None:
     """房管照抄记忆摘要里的编号写进发言要点：交给说话侧之前去掉，她看不到就不会念出来。"""
-    replyer = _PlanRecordingReplyer()
-    provider = ReplyToolProvider(replyer=cast(Replyer, replyer))
+    replier = _PlanRecordingReplier()
+    provider = ReplyToolProvider(replier=cast(Replier, replier))
     arguments = {
         "topic_summary": "[档#12·上一场] 倒立洗头",
         "reply_guidance": "顺着档#12和约#3提一句，别展开",
@@ -290,6 +290,6 @@ async def test_reply_tool_strips_memory_numbers_from_the_handoff() -> None:
         ToolInvocation(tool_name="streamer_reply", arguments=arguments, source="planner-react")
     )
     assert result.success is True
-    (plan,) = replyer.plans
+    (plan,) = replier.plans
     assert (plan.topic_summary, plan.reply_guidance, plan.target) == ("倒立洗头", "顺着和提一句，别展开", "的那位")
     assert "#" not in str(result.structured_content["metadata"])

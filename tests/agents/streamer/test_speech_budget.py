@@ -8,9 +8,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.agents.streamer.plan import DecisionPlan, ReplyRoundAttachment
-from src.agents.streamer.replyer import (
+from src.agents.streamer.replier import (
     RUNAWAY_SPEECH_FLOOR_CHARS,
-    Replyer,
+    Replier,
     _restore_names_budget_safe,
     is_runaway_speech,
     runaway_limit_for,
@@ -20,8 +20,8 @@ from src.agents.streamer.tools.reply_tool import ReplyToolProvider
 from src.modules.tools.models import ToolInvocation
 
 
-# 登记（只读穿透，合并时进存量记录）：接线断言读取内建 Replyer 的台词长度预算
-# （agent._replyer._speech_max_chars）；"配置确实传到了回复器"暂无公开只读观察者。
+# 登记（只读穿透，合并时进存量记录）：接线断言读取内建 Replier 的台词长度预算
+# （agent._replier._speech_max_chars）；"配置确实传到了回复器"暂无公开只读观察者。
 from src.modules.events.payloads.room import RoomMessagePayload, RoomMessageUser
 from src.modules.llm.payload import Response
 from tests.agents.streamer.helpers import make_streamer_agent
@@ -52,13 +52,13 @@ def testfit_to_budget_keeps_whole_sentences(speech: str, budget: int, expected: 
     assert fit_to_budget(speech, budget) == expected
 
 
-def _replyer(*responses: Response, speech_max_chars: Optional[int] = 40) -> tuple[Replyer, MagicMock]:
+def _replier(*responses: Response, speech_max_chars: Optional[int] = 40) -> tuple[Replier, MagicMock]:
     llm = MagicMock()
     llm.generate = AsyncMock(side_effect=list(responses))
     prompt = MagicMock()
     prompt.render = MagicMock(return_value="PROMPT")
     config: dict[str, Any] = {} if speech_max_chars is None else {"speech_max_chars": speech_max_chars}
-    return Replyer(config=config, llm_service=llm, prompt_service=prompt), llm
+    return Replier(config=config, llm_service=llm, prompt_service=prompt), llm
 
 
 def _plan() -> DecisionPlan:
@@ -80,22 +80,22 @@ async def test_normal_two_sentence_speech_above_soft_budget_passes_with_single_l
     """正常一两句无换行口播略超软预算但未触达极端熔断阈值时，直接原样保留，绝不发起二次 LLM 缩句。"""
     natural_two_sentences = "我刚从水里爬上岸啦！顺手还捞到一块安山岩，待会儿回去把水车传动轴接上！"
     assert 30 < len(natural_two_sentences) < RUNAWAY_SPEECH_FLOOR_CHARS
-    replyer, llm = _replyer(
+    replier, llm = _replier(
         Response(success=True, content=natural_two_sentences, request_id="req_natural"),
         speech_max_chars=30,
     )
-    result = await replyer.generate(_plan(), [])
+    result = await replier.generate(_plan(), [])
     assert result == {"speech": natural_two_sentences, "llm_request_id": "req_natural"}
     assert llm.generate.await_count == 1
 
 
 async def test_multiline_overflow_is_deterministically_truncated_without_second_llm_call() -> None:
     """含分段换行且超软预算：纯确定性按完整句截断，零额外 LLM 推理调用，保留原请求号。"""
-    replyer, llm = _replyer(
+    replier, llm = _replier(
         Response(success=True, content=_LONG_MULTILINE, request_id="req_long"),
         speech_max_chars=40,
     )
-    result = await replyer.generate(_plan(), [])
+    result = await replier.generate(_plan(), [])
     assert result == {
         "speech": "呼，总算爬上来了，整个人湿得跟落汤鸡似的……不过你们看，我手里这块安山岩！",
         "llm_request_id": "req_long",
@@ -112,11 +112,11 @@ async def test_runaway_single_paragraph_is_deterministically_truncated_without_s
         "晚上再去北边山坡插满火把，顺便检查一下水车转速够不够带起整套粉碎机和合成台！"
     )
     assert len(runaway) > RUNAWAY_SPEECH_FLOOR_CHARS
-    replyer, llm = _replyer(
+    replier, llm = _replier(
         Response(success=True, content=runaway, request_id="req_runaway"),
         speech_max_chars=40,
     )
-    result = await replyer.generate(_plan(), [])
+    result = await replier.generate(_plan(), [])
     assert result == {
         "speech": "先说说这波上岸的惊险操作吧！",
         "llm_request_id": "req_runaway",
@@ -126,33 +126,33 @@ async def test_runaway_single_paragraph_is_deterministically_truncated_without_s
 
 async def test_budget_zero_leaves_speech_untouched() -> None:
     """预算为 0 = 不限制：只调一次模型，台词原样。"""
-    replyer, llm = _replyer(Response(success=True, content=_LONG_MULTILINE, request_id="req_long"), speech_max_chars=0)
-    result = await replyer.generate(_plan(), [])
+    replier, llm = _replier(Response(success=True, content=_LONG_MULTILINE, request_id="req_long"), speech_max_chars=0)
+    result = await replier.generate(_plan(), [])
     assert result is not None and result["speech"] == _LONG_MULTILINE and llm.generate.await_count == 1
 
 
 async def test_turn_prompt_states_the_budget() -> None:
     """软预算先写进本轮要求，多数台词一次就落在预算内。"""
-    replyer, _ = _replyer(Response(success=True, content="好耶", request_id="r"))
-    await replyer.generate(_plan(), [])
-    turn_kwargs = {call.args[0]: call.kwargs for call in replyer._prompt_service.render.call_args_list}[
-        "amaidesu_replyer"
+    replier, _ = _replier(Response(success=True, content="好耶", request_id="r"))
+    await replier.generate(_plan(), [])
+    turn_kwargs = {call.args[0]: call.kwargs for call in replier._prompt_service.render.call_args_list}[
+        "amaidesu_replier"
     ]
     assert turn_kwargs["length_rule"] == "不超过 40 字，可以是一两句。"
 
 
-def test_streamer_wires_speech_budget_into_replyer() -> None:
+def test_streamer_wires_speech_budget_into_replier() -> None:
     """装配期把 speech_max_chars 交给回复器。"""
     agent = make_streamer_agent({"speech_max_chars": 30})
-    assert agent._replyer._speech_max_chars == 30
+    assert agent._replier._speech_max_chars == 30
 
 
-def _modal_replyer(*responses: Response, **config: Any) -> tuple[Replyer, MagicMock, MagicMock]:
+def _modal_replier(*responses: Response, **config: Any) -> tuple[Replier, MagicMock, MagicMock]:
     llm = MagicMock()
     llm.generate = AsyncMock(side_effect=list(responses))
     prompt = MagicMock()
     prompt.render = MagicMock(return_value="PROMPT")
-    return Replyer(config=config, llm_service=llm, prompt_service=prompt), llm, prompt
+    return Replier(config=config, llm_service=llm, prompt_service=prompt), llm, prompt
 
 
 def _rendered(prompt: MagicMock, template: str) -> dict[str, Any]:
@@ -178,15 +178,15 @@ async def test_budget_follows_speech_mode_and_target(
     expected_rule: str,
 ) -> None:
     """边玩边说 60 字、杂谈 150 字；接某位观众或玩家时两档都多给 40 字，容纳起手亮话头且不挤掉正事。"""
-    replyer, _, prompt = _modal_replyer(
+    replier, _, prompt = _modal_replier(
         Response(success=True, content="好耶", request_id="r"), speech_max_chars=60, talk_speech_max_chars=150
     )
-    assert replyer.budget_for(mode, has_target=bool(target or reply_to)) == expected_budget
+    assert replier.budget_for(mode, has_target=bool(target or reply_to)) == expected_budget
     plan = DecisionPlan(should_reply=True, topic_summary="话头", target=target)
-    await replyer.generate(plan, [], reply_to=reply_to, speech_mode=mode)
-    turn = _rendered(prompt, "amaidesu_replyer")
+    await replier.generate(plan, [], reply_to=reply_to, speech_mode=mode)
+    turn = _rendered(prompt, "amaidesu_replier")
     assert turn["length_rule"] == expected_rule
-    system = _rendered(prompt, "amaidesu_replyer_system")
+    system = _rendered(prompt, "amaidesu_replier_system")
     if mode == "talk":
         assert "两三句" in system["speech_style_rule"] and "两三个短句" in turn["pace_rule"]
     else:
@@ -196,10 +196,10 @@ async def test_budget_follows_speech_mode_and_target(
 
 async def test_no_game_omits_game_rules_and_section() -> None:
     """没启用游戏：游戏第一人称规矩、游戏聊天一节、游戏读数要求整段省略。"""
-    replyer, _, prompt = _modal_replyer(Response(success=True, content="好耶", request_id="r"), has_game=False)
-    await replyer.generate(_plan(), [], game_chat=["玩家甲: 你好"], speech_mode="talk")
-    system = _rendered(prompt, "amaidesu_replyer_system")
-    turn = _rendered(prompt, "amaidesu_replyer")
+    replier, _, prompt = _modal_replier(Response(success=True, content="好耶", request_id="r"), has_game=False)
+    await replier.generate(_plan(), [], game_chat=["玩家甲: 你好"], speech_mode="talk")
+    system = _rendered(prompt, "amaidesu_replier_system")
+    turn = _rendered(prompt, "amaidesu_replier")
     assert system["game_rule_line"] == ""
     assert (turn["game_heading"], turn["game_chat"], turn["game_turn_rules"], turn["game_people_section"]) == (
         "",
@@ -210,11 +210,11 @@ async def test_no_game_omits_game_rules_and_section() -> None:
 
 
 async def test_persona_profile_is_appended_with_usage_note() -> None:
-    replyer, _, prompt = _modal_replyer(
+    replier, _, prompt = _modal_replier(
         Response(success=True, content="好耶", request_id="r"), persona_profile="身份与来历：测试设定"
     )
-    await replyer.generate(_plan(), [])
-    section = _rendered(prompt, "amaidesu_replyer_system")["persona_profile_section"]
+    await replier.generate(_plan(), [])
+    section = _rendered(prompt, "amaidesu_replier_system")["persona_profile_section"]
     assert section.startswith("\n\n身份与来历：测试设定\n") and "聊别的事时不硬扯" in section
 
 
@@ -226,11 +226,11 @@ async def test_runaway_truncation_keeps_first_sentence_with_merged_reply_to_name
         "待会儿还要继续沿着东边矿洞往下探查矿脉，顺便把工坊里的储物箱、漏斗和传送带全部重新规划整理一遍，晚上再去北边山坡插满火把防刷怪，大家快坐下来一起看看吧！"
     )
     assert len(runaway_welcome) > runaway_limit_for(30 + 40)
-    replyer, llm, _ = _modal_replyer(
+    replier, llm, _ = _modal_replier(
         Response(success=True, content=runaway_welcome, request_id="req_orig"),
         speech_max_chars=30,
     )
-    result = await replyer.generate(
+    result = await replier.generate(
         DecisionPlan(should_reply=True, topic_summary="欢迎进房观众星辰、小橘"),
         [],
         reply_to="星辰、小橘",
@@ -256,11 +256,11 @@ async def test_runaway_truncation_restores_missing_keep_names_and_survives_outer
         "也欢迎小橘和阿杰进来一起看呀！"
     )
     assert len(runaway_welcome) > runaway_limit_for(55)
-    replyer, llm, _ = _modal_replyer(
+    replier, llm, _ = _modal_replier(
         Response(success=True, content=runaway_welcome, request_id="req_orig"),
         speech_max_chars=15,
     )
-    result = await replyer.generate(
+    result = await replier.generate(
         DecisionPlan(should_reply=True, topic_summary="欢迎星辰、小橘、阿杰进房"),
         [],
         keep_names=("星辰", "小橘", "阿杰"),
@@ -276,11 +276,11 @@ async def test_runaway_truncation_restores_missing_keep_names_and_survives_outer
 
 async def test_keep_names_without_reply_to_omits_game_companion_and_guards_short_draft() -> None:
     """仅传 keep_names 而 reply_to 为空时，提示词绝不渲染「提及的游戏同伴」，且初稿漏名亦自动补回。"""
-    replyer, llm, prompt = _modal_replyer(
+    replier, llm, prompt = _modal_replier(
         Response(success=True, content="欢迎ViewerA来到直播间一起玩呀！", request_id="req_short_draft"),
         speech_max_chars=30,
     )
-    result = await replyer.generate(
+    result = await replier.generate(
         DecisionPlan(should_reply=True, topic_summary="欢迎观众ViewerA、ViewerB"),
         [],
         reply_to="",
@@ -303,7 +303,7 @@ async def test_paid_event_batch_keeps_viewer_name_on_runaway_cut_without_game_co
         "等会儿继续沿着河岸往东边看看矿洞里还有没有新的矿脉，顺便把门口的农场也一起扩建起来吧！\n"
         "再次谢谢大家的支持呀！"
     )
-    replyer, llm, prompt = _modal_replyer(
+    replier, llm, prompt = _modal_replier(
         Response(success=True, content=runaway_thanks, request_id="req_gift_orig"),
         speech_max_chars=25,
     )
@@ -313,7 +313,7 @@ async def test_paid_event_batch_keeps_viewer_name_on_runaway_cut_without_game_co
         user=RoomMessageUser(id="v_gift_1", name="ViewerAlpha"),
         content="送出 小心心 x1",
     )
-    result = await replyer.generate(
+    result = await replier.generate(
         DecisionPlan(should_reply=True, topic_summary="感谢ViewerAlpha送的小心心"),
         [gift_msg],
         reply_to="",
@@ -333,11 +333,11 @@ async def test_commentary_purifies_turn_input_and_preserves_item_spec_names() ->
         "等会儿装好了就能把背包里的零件全归位啦！"
     )
     assert 30 < len(natural_commentary) < RUNAWAY_SPEECH_FLOOR_CHARS
-    replyer, llm, prompt = _modal_replyer(
+    replier, llm, prompt = _modal_replier(
         Response(success=True, content=natural_commentary, request_id="req_comm"),
         speech_max_chars=30,
     )
-    result = await replyer.generate(
+    result = await replier.generate(
         DecisionPlan(should_reply=True, topic_summary="准备把工作区里的专有规格储物设备装到墙上"),
         batch=[
             RoomMessagePayload(
@@ -356,7 +356,7 @@ async def test_commentary_purifies_turn_input_and_preserves_item_spec_names() ->
     )
     assert result == {"speech": natural_commentary, "llm_request_id": "req_comm"}
     assert llm.generate.await_count == 1
-    turn = _rendered(prompt, "amaidesu_replyer")
+    turn = _rendered(prompt, "amaidesu_replier")
     assert turn["rundown"] == "（当前无流程单）"
     assert "过时流程单" not in turn["rundown"]
     assert turn["dialogue_prompt"] == "（暂无聊天记录）"
@@ -373,9 +373,9 @@ async def test_commentary_purifies_turn_input_and_preserves_item_spec_names() ->
 
 async def test_regular_game_turn_rules_distinguish_telemetry_from_item_spec_names() -> None:
     """常规游戏轮次的 _GAME_TURN_RULES 明确区分原始游戏状态读数与自带规格/型号的物品专有名称。"""
-    replyer, _, prompt = _modal_replyer(Response(success=True, content="收到啦！", request_id="req_reg"))
-    await replyer.generate(_plan(), [], speech_mode="play", commentary=False)
-    rules = _rendered(prompt, "amaidesu_replyer")["game_turn_rules"]
+    replier, _, prompt = _modal_replier(Response(success=True, content="收到啦！", request_id="req_reg"))
+    await replier.generate(_plan(), [], speech_mode="play", commentary=False)
+    rules = _rendered(prompt, "amaidesu_replier")["game_turn_rules"]
     assert "原始游戏状态读数" in rules
     assert "专有名称必须原样保留" in rules
     assert "不要改写或换算其中的数字" in rules
@@ -411,18 +411,18 @@ async def test_regular_game_turn_rules_distinguish_telemetry_from_item_spec_name
         "multi-user-partial-alias",
     ],
 )
-async def test_replyer_alias_hit_avoids_prepending_account_name(
+async def test_replier_alias_hit_avoids_prepending_account_name(
     draft: str,
     keep_names: tuple[str, ...],
     aliases: dict[str, tuple[str, ...]],
     expected: str,
 ) -> None:
     """目标用户的回复稿已包含其已登记熟人别名时视为已点名，避免句首机械硬拼成「账号名，别名！」。"""
-    replyer, llm, _ = _modal_replyer(
+    replier, llm, _ = _modal_replier(
         Response(success=True, content=draft, request_id="req_alias"),
         speech_max_chars=30,
     )
-    result = await replyer.generate(
+    result = await replier.generate(
         DecisionPlan(should_reply=True, topic_summary="欢迎熟人进房"),
         [],
         reply_to="",
@@ -459,12 +459,12 @@ def test_restore_names_budget_safe_respects_registered_aliases() -> None:
 
 async def test_reply_tool_passes_registered_aliases_for_paid_viewer_without_prepending() -> None:
     """经 ReplyToolProvider 致谢付费熟人时，透传 name_aliases_provider 查到的别名，初稿喊别名不被硬拼原账号名。"""
-    replyer, _, _ = _modal_replyer(
+    replier, _, _ = _modal_replier(
         Response(success=True, content="谢谢昵称甲送的小心心呀！", request_id="req_paid_alias"),
         speech_max_chars=30,
     )
     provider = ReplyToolProvider(
-        replyer=replyer,
+        replier=replier,
         name_aliases_provider=lambda names: {"user_a": ["昵称甲"]} if "user_a" in names else {},
     )
     gift_msg = RoomMessagePayload(
@@ -500,7 +500,7 @@ async def test_reply_tool_splits_multi_person_reply_to_for_alias_lookup() -> Non
         "今天咱们沿着东边河岸挖了一堆安山岩和铁矿，回来还补了好多齿轮箱、传动轴、漏斗和火把，"
         "待会儿再去仓库把所有的木板和石砖分门别类码整齐，晚上就可以直接扩建二楼温室大棚啦！"
     )
-    replyer, _, _ = _modal_replyer(
+    replier, _, _ = _modal_replier(
         Response(success=True, content=runaway_speech, request_id="req_multi_alias"),
         speech_max_chars=25,
     )
@@ -510,7 +510,7 @@ async def test_reply_tool_splits_multi_person_reply_to_for_alias_lookup() -> Non
         mapping = {"AccountAlpha": ["昵称甲"], "AccountBeta": ["昵称乙"]}
         return {n: mapping[n] for n in names if n in mapping}
 
-    provider = ReplyToolProvider(replyer=replyer, name_aliases_provider=_lookup)
+    provider = ReplyToolProvider(replier=replier, name_aliases_provider=_lookup)
     exec_result = await provider.invoke(
         ToolInvocation(
             tool_name="streamer_reply",

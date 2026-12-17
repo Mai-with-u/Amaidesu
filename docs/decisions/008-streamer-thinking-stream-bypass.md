@@ -10,7 +10,7 @@
 
 为发言（speech）做流式存在三重约束，经排查均不可绕：
 
-1. **输出协议**：Replyer 使用复古提示词直接生成纯文本台词，情绪由 Planner 的 `reply` 工具参数提供。提供商支持 SSE 时控制台侧仍接收内容增量；`supports_streaming=false` 的兼容端点使用非流式请求，只返回最终整段内容。
+1. **输出协议**：Replier 使用复古提示词直接生成纯文本台词，情绪由 Planner 的 `reply` 工具参数提供。提供商支持 SSE 时控制台侧仍接收内容增量；`supports_streaming=false` 的兼容端点使用非流式请求，只返回最终整段内容。
 2. **净化约束**：敏感词净化在整段 speech 上做（含 `drop_on_match` 整条丢弃），流式上屏后无法撤回——直播公开画面"说出的话收不回"。
 3. **下游整段语义**：TTS 入队、字幕、落库、`streamer.speech` 业务事件全部按整段设计。
 
@@ -27,7 +27,7 @@
 三分结构，依赖方向干净：
 
 ```
-Planner / Replyer（Agent 侧）
+Planner / Replier（Agent 侧）
     │ 同步直调（构造器注入的 Protocol）
     ▼
 ThinkingStreamSink.on_thinking_delta(...)        ← agents/streamer 定义 Protocol
@@ -59,19 +59,19 @@ class ThinkingStreamSink(Protocol):
     ) -> None: ...
 ```
 
-`phase` 取值 `planner` / `replyer`；`step` 为 Planner ReAct 循环步号（Replyer 恒为 1）。`round_id` 复用决策轮现有关联键——现状已在轮开始处生成（`StreamerAgent` 决策入口 `_next_round_id()`，先于 `_decide_round`），无需改动。
+`phase` 取值 `planner` / `replier`；`step` 为 Planner ReAct 循环步号（Replier 恒为 1）。`round_id` 复用决策轮现有关联键——现状已在轮开始处生成（`StreamerAgent` 决策入口 `_next_round_id()`，先于 `_decide_round`），无需改动。
 
 Agent 侧组装：sink 注入 Agent 构造器一次，LLM 调用时以回调参数传递（`on_delta` 闭包捕获 round_id/phase/step/sink），不在中间层穿透。
 
 ### 3. LLM 层增量回调（双入口统一）
 
-- `LLMManager.generate` 统一透传 `on_delta`，Planner 与 Replyer 均使用该入口；提供商可通过 `supports_streaming` 关闭不兼容的 SSE 传输。
+- `LLMManager.generate` 统一透传 `on_delta`，Planner 与 Replier 均使用该入口；提供商可通过 `supports_streaming` 关闭不兼容的 SSE 传输。
 - 流式消费分离三类增量：`reasoning_delta`（外发 sink）/ `content_delta`（现状行为不变）/ tool call arguments 碎片（**Agent 侧直接丢弃**，不转发）
 - **中断能力剥离出本期**（YAGNI）："手动停止生成"涉及决策循环半截流取消语义，另立项
 
 ### 4. 播出侧保持整段台词
 
-Replyer 返回纯文本，情绪由上层 `reply` 工具组装；**播出侧不做 speech 实时预览**——字幕、TTS 与发言卡片消费净化后的整段台词。控制台侧可以显示增量，但不把未净化正文提前送去发声。
+Replier 返回纯文本，情绪由上层 `reply` 工具组装；**播出侧不做 speech 实时预览**——字幕、TTS 与发言卡片消费净化后的整段台词。控制台侧可以显示增量，但不把未净化正文提前送去发声。
 
 ### 5. WS 流消息独立信封
 

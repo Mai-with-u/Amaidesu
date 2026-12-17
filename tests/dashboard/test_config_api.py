@@ -81,11 +81,11 @@ def test_get_config_merged_view_masks_secrets_and_hides_retired_limits(mount, co
         ),
         # dict[str, 子模型] 动态键路径可下钻
         (
-            "model.llm_profiles.replyer.temperature",
+            "model.llm_profiles.replier.temperature",
             0.7,
             "model.toml",
             True,
-            lambda d: d["llm_profiles"]["replyer"]["temperature"],
+            lambda d: d["llm_profiles"]["replier"]["temperature"],
         ),
     ],
 )

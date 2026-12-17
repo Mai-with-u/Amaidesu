@@ -17,7 +17,7 @@ MaiBot 7×24 常驻 QQ，Amaidesu 开播时才启动。两边定位为"一个身
 1. **新增 `streamer.recap.written`**：由 `SessionRecapWriter` 在回顾落库后发出（收播整理与启动补写共用 `write_recap`，两条路径都发），载荷带场次主键、起止时刻与回顾全文。场次主键由发布方显式填写——补写的是过去的场次，不能交给按"当前场次"盖章的拦截器。
 2. **出站上报器 `src/modules/maibot_sync/`**：订阅上述四个事件，经 HTTP POST 推给插件（与 MCP 服务同一端口、同一令牌，路径 `/live-status`）。按组件判据它不是工具（不被调用）、不是 Agent（不持有办事过程）、也不是采集器（不采集数据），是与 StorageLedger 同形态的出站基础设施；放在 modules 下，与 VTS / Warudo / B 站等外部平台对接同位。配置为 infra.toml `[maibot_sync]`，默认关闭。
 3. **推完整快照，不推增量**：每次都发"是否在播 + 场次信息 + 当前环节"的全量；直播期间按心跳间隔重发。插件错过任何一次都会被下一次补齐，也据心跳判断直播是否仍在进行。回顾单独推，失败按 5s / 30s / 2min 重试三次。模拟器回放场次不对外同步。
-4. **插件侧**：缓存最近近况与若干场回顾并落盘；在 `maisaka.planner.before_request` 与 `maisaka.replyer.before_request` 两个钩子里，只在"正在直播 / 近期刚播完（时长可配置）/ 状态不明"时插入一段近况，位置在请求末尾每轮信息处，只写绝对时刻（不写"已播 N 分钟"），以免破坏前缀缓存；另提供查询直播近况的工具，Amaidesu 不在线也能答。
+4. **插件侧**：缓存最近近况与若干场回顾并落盘；在 `maisaka.planner.before_request` 与 `maisaka.replier.before_request` 两个钩子里，只在"正在直播 / 近期刚播完（时长可配置）/ 状态不明"时插入一段近况，位置在请求末尾每轮信息处，只写绝对时刻（不写"已播 N 分钟"），以免破坏前缀缓存；另提供查询直播近况的工具，Amaidesu 不在线也能答。
 
 ## 替代方案（Alternatives）
 

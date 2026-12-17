@@ -1,5 +1,5 @@
 ---
-name: amaidesu_replyer
+name: amaidesu_replier
 version: "6.2"
 description: "复古表达输入：最近几条聊天记录与新弹幕合并在同一段，前面另附聊天记录里已经看不到的、她更早说过的话，后面是发言要点与状态材料，模型只输出台词。recent_speech_section 由代码渲染成前后各带一个空行的整段，没有要单列的台词时为空串、整段省略。game_people_section 是最近几分钟游戏里玩家找她的条目（游戏公屏说的话、冲她做的动作；至多 3 条，本回合刚在游戏公屏说的话不再列在 game_chat 里，其中她要接的那一句至多 40 字、其余截短；她已回应过的行尾标已接过）连同归因规矩，由代码渲染成前面带一个空行的整段，没有条目时为空串、整段省略。game_chat 有条目时只报没列出的句数，没有条目时至多 3 句、每句截短；发言要点 target 指着的那句游戏公屏话一定列出，回应对象的条目一定在。game_heading 是游戏聊天一节的标题（前带空行），game_turn_rules 是游戏搭话与读数两条要求（整行带换行）；没启用游戏时二者与游戏聊天、玩家条目一并为空串，整节省略。pace_rule 是按说话档位（边玩边说 / 杂谈）渲染的篇幅节奏。"
 variables:
@@ -18,7 +18,7 @@ variables:
   - game_turn_rules
   - pace_rule
 author: Amaidesu
-tags: [decision, live, vtuber, replyer, retro]
+tags: [decision, live, vtuber, replier, retro]
 ---
 
 你正在直播间和观众聊天。$recent_speech_section

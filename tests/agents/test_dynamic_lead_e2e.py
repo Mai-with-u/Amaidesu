@@ -7,7 +7,7 @@
 覆盖 5 条核心端到端链路：
 1. live.started 并发乱序（StreamerAgent 先跑、MinecraftAgent 后跑）仍零等待自动交权并广播 agent.lead.changed；
 2. 真实 MinecraftAgent 调 framework_commentary(about_player=...) -> 真实 StreamerAgent._handle_game_commentary
-   -> 真实 Replyer（70 字预算）-> 真实 SpeechDispatcher -> streamer.speech -> spoken echo 零唤醒回传并在下步拼入 [直播间刚说过]；
+   -> 真实 Replier（70 字预算）-> 真实 SpeechDispatcher -> streamer.speech -> spoken echo 零唤醒回传并在下步拼入 [直播间刚说过]；
 3. 真实 StreamerAgent 收到含精确坐标的观众弹幕 -> Planner 调 framework_suggest -> 到达真实 MinecraftAgent 的
    [直播间建议] 包含原弹幕坐标来源原话且不取消在跑目标；同时验证游戏主控态下 framework_delegate 与 minecraft_chat_send 隔离/拒收；
 4. 游戏主控态下玩家游戏公屏（game.chat.received, kind="player"）直接唤醒真实 MinecraftAgent 且不触发 StreamerAgent Planner；
@@ -127,7 +127,7 @@ async def test_e2e_live_started_out_of_order_hands_over_zero_wait(prompts: Any, 
 
 
 async def test_e2e_commentary_budget_speech_and_zero_wakeup_spoken_echo(prompts: Any, fake_clock: Any) -> None:
-    """MinecraftAgent 调 framework_commentary(about_player) -> Replyer 70 字预算 -> 发声 -> spoken echo 零唤醒写入并在下步可见。"""
+    """MinecraftAgent 调 framework_commentary(about_player) -> Replier 70 字预算 -> 发声 -> spoken echo 零唤醒写入并在下步可见。"""
     commentary_sent = [False]
 
     def _mc_script(messages: List[Dict[str, Any]]) -> Response:
@@ -150,14 +150,14 @@ async def test_e2e_commentary_budget_speech_and_zero_wakeup_spoken_echo(prompts:
             )
         return _resp("收到，继续推进手头进度")
 
-    # 真实 Replyer 调用链：
+    # 真实 Replier 调用链：
     # 第 1 次（解说首稿）返回触发极端长文熔断的多句长文（含 PartnerA），确定性截断至 70 字内、零二次 LLM 呼叫；
     # 第 2 次（观众弹幕回复）返回一句简短口播，验证 MinecraftAgent 空闲态收到 spoken echo 严格零唤醒
-    replyer_turn = [0]
+    replier_turn = [0]
 
-    def _replyer_handler(_messages: List[Dict[str, Any]], _system: str) -> Response:
-        replyer_turn[0] += 1
-        if replyer_turn[0] == 1:
+    def _replier_handler(_messages: List[Dict[str, Any]], _system: str) -> Response:
+        replier_turn[0] += 1
+        if replier_turn[0] == 1:
             return Response(
                 success=True,
                 content=(
@@ -200,7 +200,7 @@ async def test_e2e_commentary_budget_speech_and_zero_wakeup_spoken_echo(prompts:
         fake_clock=fake_clock,
         mc_script=_mc_script,
         planner_handler=_planner_handler,
-        replyer_handler=_replyer_handler,
+        replier_handler=_replier_handler,
     )
     try:
         await rig.bus.emit(
@@ -212,7 +212,7 @@ async def test_e2e_commentary_budget_speech_and_zero_wakeup_spoken_echo(prompts:
         await _wait_until(lambda: len(rig.minecraft_llm.seen) == 2 and not rig.minecraft.batch_active)
         await rig.bus.wait_until_drained()
 
-        # 1) 解说直通真实 Replyer（零 Planner 调用）并按 about_player 70 字预算截断（> 30 且 <= 70）
+        # 1) 解说直通真实 Replier（零 Planner 调用）并按 about_player 70 字预算截断（> 30 且 <= 70）
         assert len(rig.streamer_llm.planner_calls) == 0
         assert len(rig.speech_events) == 1
         commentary_text = rig.speech_events[0].text
@@ -722,7 +722,7 @@ async def test_e2e_silence_nudge_wakes_minecraft_commentary_with_zero_planner_wa
         prompts=prompts,
         fake_clock=fake_clock,
         mc_script=_mc_script,
-        replyer_handler=lambda _m, _s: Response(
+        replier_handler=lambda _m, _s: Response(
             success=True,
             content="正在深层矿洞挖铁矿呢，已经挖到半组准备回去烧铁啦！",
             request_id="rep_silence_nudge",

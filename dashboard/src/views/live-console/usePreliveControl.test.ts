@@ -142,7 +142,7 @@ describe('usePreliveControl', () => {
           ],
           llm: [
             {
-              name: 'replyer',
+              name: 'replier',
               state: 'ok',
               detail: '主 model',
               last_error: '',

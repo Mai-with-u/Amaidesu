@@ -30,6 +30,34 @@ from src.modules.config.upgrade import (
 from tests.config.helpers import materialize_default_configs, read_doc, rewind_and_append, tail_version, write_doc
 
 
+def _seed_replier_profile_rename(d: Path) -> None:
+    doc = _rewound(d, "model.toml", "2.0.48")
+    profiles = doc["llm_profiles"]
+    profiles["replyer"] = profiles["replier"]
+    del profiles["replier"]
+    write_doc(d, "model.toml", doc)
+
+
+def _check_replier_profile_rename(d: Path) -> None:
+    profiles = read_doc(d, "model.toml")["llm_profiles"]
+    assert "replyer" not in profiles and "replier" in profiles  # 键改名值原样搬迁
+    assert profiles["replier"]["temperature"] == 0.2  # 值原样保留
+
+
+def _seed_replier_history_items_rename(d: Path) -> None:
+    doc = _rewound(d, "agents.toml", "2.0.54")
+    streamer = doc["agents"]["streamer"]
+    streamer["replyer_history_items"] = streamer["replier_history_items"]
+    del streamer["replier_history_items"]
+    write_doc(d, "agents.toml", doc)
+
+
+def _check_replier_history_items_rename(d: Path) -> None:
+    streamer = read_doc(d, "agents.toml")["agents"]["streamer"]
+    assert "replyer_history_items" not in streamer and "replier_history_items" in streamer  # 键改名值原样搬迁
+    assert isinstance(streamer["replier_history_items"], int)
+
+
 @dataclass
 class Case:
     id: str
@@ -93,7 +121,7 @@ def _check_window_threshold(d: Path) -> None:
     assert "window_event_threshold" not in read_doc(d, "agents.toml")["agents"]["streamer"]["background"]
 
 
-def _seed_replyer_style(value: str) -> Callable[[Path], None]:
+def _seed_replier_style(value: str) -> Callable[[Path], None]:
     def seed(d: Path) -> None:
         doc = _rewound(d, "agents.toml", "2.0.44")
         doc["agents"]["streamer"]["persona"]["style_constraints"] = value
@@ -102,7 +130,7 @@ def _seed_replyer_style(value: str) -> Callable[[Path], None]:
     return seed
 
 
-def _check_replyer_style(expected: str) -> Callable[[Path], None]:
+def _check_replier_style(expected: str) -> Callable[[Path], None]:
     def check(d: Path) -> None:
         assert read_doc(d, "agents.toml")["agents"]["streamer"]["persona"]["style_constraints"] == expected
 
@@ -443,7 +471,7 @@ def _check_logging_directory(expected: str) -> Callable[[Path], None]:
 
 def _seed_profile_history_budget(d: Path) -> None:
     doc = _rewound(d, "model.toml", "2.0.43")
-    for name, budget in (("planner", 8000), ("replyer", 128000), ("minecraft", 0)):
+    for name, budget in (("planner", 8000), ("replier", 128000), ("minecraft", 0)):
         doc["llm_profiles"][name]["history_token_budget"] = budget
     doc["llm_profiles"]["planner"]["temperature"] = 0.9
     write_doc(d, "model.toml", doc)
@@ -451,15 +479,19 @@ def _seed_profile_history_budget(d: Path) -> None:
 
 def _seed_profile_give_up(d: Path) -> None:
     doc = _rewound(d, "model.toml", "2.0.44")
-    for profile in doc["llm_profiles"].values():
+    # 2.0.44 时代 profile 键还是旧拼法 replyer（v2.0.49 才正名 replier），先拨回旧键名
+    profiles = doc["llm_profiles"]
+    profiles["replyer"] = profiles["replier"]
+    del profiles["replier"]
+    for profile in profiles.values():
         profile.pop("give_up_ms", None)
-    doc["llm_profiles"]["planner"]["give_up_ms"] = 0  # 用户显式写过的值（包括一直等）不动
+    profiles["planner"]["give_up_ms"] = 0  # 用户显式写过的值（包括一直等）不动
     write_doc(d, "model.toml", doc)
 
 
 def _check_profile_give_up(d: Path) -> None:
     profiles = read_doc(d, "model.toml")["llm_profiles"]
-    assert profiles["replyer"]["give_up_ms"] == 60_000  # 直播台词卡住不再冷场
+    assert profiles["replier"]["give_up_ms"] == 60_000  # 直播台词卡住不再冷场
     assert profiles["planner"]["give_up_ms"] == 0
     assert profiles["summary"]["give_up_ms"] == 0  # 其余用途由漂移写回补通用默认：一直等
 
@@ -863,16 +895,16 @@ CASES = [
     Case("name-match-missing-key", ("storage.toml",), _seed_name_match_window(None), _check_name_match_window(0)),
     # 收口自单钩子迁移微文件：保持全量写回与幂等双检
     Case(
-        "replyer-style-emoji-old-default",
+        "replier-style-emoji-old-default",
         ("agents.toml",),
-        _seed_replyer_style("口语化，使用网络流行语，避免机械式回复，适当使用emoji"),
-        _check_replyer_style("口语化，使用网络流行语，避免机械式回复"),
+        _seed_replier_style("口语化，使用网络流行语，避免机械式回复，适当使用emoji"),
+        _check_replier_style("口语化，使用网络流行语，避免机械式回复"),
     ),
     Case(
-        "replyer-style-emoji-user-kept",
+        "replier-style-emoji-user-kept",
         ("agents.toml",),
-        _seed_replyer_style("简短、犀利，带点方言味"),
-        _check_replyer_style("简短、犀利，带点方言味"),
+        _seed_replier_style("简短、犀利，带点方言味"),
+        _check_replier_style("简短、犀利，带点方言味"),
     ),
     Case("live-frame-gates-retire", ("agents.toml",), _seed_live_frame_gates, _check_live_frame_gates),
     Case(
@@ -954,6 +986,13 @@ CASES = [
         _seed_legacy_maicraft_mcp,
         _check_legacy_maicraft_mcp,
     ),
+    Case("replier-profile-key-rename", ("model.toml",), _seed_replier_profile_rename, _check_replier_profile_rename),
+    Case(
+        "replier-history-items-key-rename",
+        ("agents.toml",),
+        _seed_replier_history_items_rename,
+        _check_replier_history_items_rename,
+    ),
 ]
 
 
@@ -990,7 +1029,7 @@ HOOK_COVERAGE: dict[str, tuple[str, str]] = {
     "drop_tools_memory_section": ("case", "tools-memory-section-retire"),
     "web_search_bing_entry_default_swap": ("case", "web-search-bing-entry-old-default"),
     "drop_legacy_maicraft_mcp_server": ("case", "drop-legacy-maicraft-mcp-server"),
-    "replyer_style_drop_emoji": ("case", "replyer-style-emoji-old-default"),
+    "replier_style_drop_emoji": ("case", "replier-style-emoji-old-default"),
     "retire_live_frame_gates": ("case", "live-frame-gates-retire"),
     "widen_recent_intents_window": ("case", "recent-intents-window-old-default"),
     "retire_streamer_narrative": ("case", "streamer-narrative-retire"),
@@ -1001,6 +1040,8 @@ HOOK_COVERAGE: dict[str, tuple[str, str]] = {
     "retire_speech_gate_and_widen_budget": ("case", "speech-gate-retire-old-default"),
     "disable_game_lead_idle_fallback": ("case", "game-lead-idle-fallback-old-default"),
     "shorten_commentary_guard_window": ("case", "commentary-guard-window-old-default"),
+    "rename_replier_profile": ("case", "replier-profile-key-rename"),
+    "rename_replier_history_items": ("case", "replier-history-items-key-rename"),
     "widen_tts_max_queue": ("case", "tts-max-queue-old-default"),
     "widen_clipping_max_segment": ("case", "clipping-max-segment-old-default"),
     # 具名测试函数覆盖

@@ -167,7 +167,7 @@ export type ElTagType = 'primary' | 'success' | 'warning' | 'info' | 'danger';
 export function getProfileNameTag(profileName: string): ElTagType {
   const tagMap: Record<string, ElTagType> = {
     planner: 'primary',
-    replyer: 'success',
+    replier: 'success',
     summary: 'warning',
     vision: 'danger',
     minecraft: 'info',

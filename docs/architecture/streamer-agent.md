@@ -22,7 +22,7 @@
 | 组件 | 模块 | 一句话 |
 |------|------|--------|
 | 规划器 | `planner.py` | 每批新弹幕进来后想一遍该说什么的模型，跑有界 ReAct 循环 |
-| 回复器 | `replyer.py` | 把规划器定下的发言要点变成她开口的台词 |
+| 回复器 | `replier.py` | 把规划器定下的发言要点变成她开口的台词 |
 | 即时反应 | `mouth.py` | 游戏里出突发状况时不经规划器、几秒内当场出一句短反应 |
 | 发言分发器 | `speech_dispatcher.py` | 决策与即时反应共用的出声出口：业务事件 + TTS 队列 + 字幕 |
 | 后台维护器 | `background.py` | 直播间实时状态写入与话题摘要的双任务后台循环 |
@@ -65,7 +65,7 @@ graph LR
 - **发言要点点名校验**：reply 参数里点名记忆编号（档#N / 约#N）时，规划器在 `_resolve_use_memory` / `_resolve_archive_ref` 里核对编号是否在本回合合法名单内。
   - 没人问起时的档案复提被拦下（`_repeated_archive_id`），游戏公屏没回的玩家搭话被要求先回（`_missing_game_chat_error`）。
 
-## 回复器（replyer.py）
+## 回复器（replier.py）
 
 回复器把规划器定下的发言要点变成纯文本台词。模型只负责措辞，不接收工具；情绪与强度由上层 reply 调用组装（`tools/reply_tool.py`，工具名 `streamer_reply`）。
 
@@ -100,7 +100,7 @@ sequenceDiagram
     participant 执行 as DecisionRoundExecutor
     participant 窗 as SessionScope
     participant 规划 as Planner
-    participant 回复 as Replyer
+    participant 回复 as Replier
     participant 管线 as SpeechDispatcher
 
     输入->>缓冲: 入批（强制类型打标记）
@@ -235,7 +235,7 @@ sequenceDiagram
 | `game_now.py` | 【游戏那边此刻】参考块：每回合重建游戏侧现况读数 |
 | `event_log_reader.py` | 诊断事件流文件的窗口读取器（续播重放数据源） |
 | `paid_viewers.py` | 付费观众标注：本批消息行加「（付费观众）」 |
-| `replyer.py` | 回复器：按复古提示词格式生成纯文本台词 |
+| `replier.py` | 回复器：按复古提示词格式生成纯文本台词 |
 | `speech_guard.py` | 台词出口守卫：长度预算与敏感词净化裁决规则单点 |
 | `persona_rules.py` | 人设边界栏的统一渲染（三条说话通路共用） |
 | `speech_dispatcher.py` | 发言管线：`streamer.speech` 事件 + TTS 队列 + 字幕扇出 |

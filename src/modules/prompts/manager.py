@@ -102,7 +102,7 @@ class PromptManager:
         prompt_manager.load_all()
 
         # 渲染模板（键来自模板 frontmatter 的 name 字段）
-        result = prompt_manager.render("amaidesu_replyer", text="你好")
+        result = prompt_manager.render("amaidesu_replier", text="你好")
         ```
     """
 

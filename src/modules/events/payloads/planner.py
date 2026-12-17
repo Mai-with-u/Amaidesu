@@ -57,7 +57,7 @@ class PlannerDecisionPayload(BasePayload):
         target: 回应对象（用户名 / "all"）
         topic_summary: 话题摘要
         topic_tag: 话题短名（3–8 字；已聊话题清单按它聚合，空=模型未填）
-        reply_guidance: 给 Replyer 的方向性指引
+        reply_guidance: 给 Replier 的方向性指引
         reply_to_message_id: 决策所回复弹幕的 message_id（Planner 输出；互动分析关联键）
         silent_reason: 静默原因标记（natural=自然终止 / max_steps=超步 /
             llm_error=LLM 调用异常等）；None=已发言。
@@ -68,7 +68,7 @@ class PlannerDecisionPayload(BasePayload):
         planner_raw: Planner LLM 原始返回文本；请求详情经 llm_request_id 查询
         llm_request_id: 本轮 Planner LLM 调用的请求历史 ID（跳转完整请求的指针）
         planner_duration_ms: Planner 阶段耗时（毫秒）
-        reply_duration_ms: Replyer 阶段耗时（毫秒；未进入回复阶段为 0）
+        reply_duration_ms: Replier 阶段耗时（毫秒；未进入回复阶段为 0）
         total_duration_ms: 本轮总耗时（毫秒）
         timestamp_ms: 事件发布时间戳（Unix 毫秒）
     """
@@ -86,7 +86,7 @@ class PlannerDecisionPayload(BasePayload):
     target: Optional[str] = Field(default=None, description="回应对象")
     topic_summary: str = Field(default="", description="话题摘要")
     topic_tag: str = Field(default="", description="话题短名（已聊话题清单的聚合键；空=模型未填）")
-    reply_guidance: str = Field(default="", description="给 Replyer 的方向性指引")
+    reply_guidance: str = Field(default="", description="给 Replier 的方向性指引")
     reply_to_message_id: Optional[str] = Field(
         default=None,
         description="决策所回复弹幕的 message_id（互动分析关联键）",
@@ -105,7 +105,7 @@ class PlannerDecisionPayload(BasePayload):
         description="本轮 Planner LLM 调用的请求历史 ID（完整请求指针）",
     )
     planner_duration_ms: int = Field(default=0, ge=0, description="Planner 阶段耗时（毫秒）")
-    reply_duration_ms: int = Field(default=0, ge=0, description="Replyer 阶段耗时（毫秒）")
+    reply_duration_ms: int = Field(default=0, ge=0, description="Replier 阶段耗时（毫秒）")
     total_duration_ms: int = Field(default=0, ge=0, description="本轮总耗时（毫秒）")
     timestamp_ms: int = Field(
         default_factory=lambda: now_ms(),
@@ -164,7 +164,7 @@ class PlannerVerdictPayload(BasePayload):
         round_id: 决策轮次 ID（与 decision/发言/工具结果共用关联键）
         live_session_id: 场次主键（发布方不填，由场次盖章拦截器注入；0=未归属）
         topic_summary: 话题摘要（Planner 的 reply 调用参数）
-        reply_guidance: 给 Replyer 的方向性指引
+        reply_guidance: 给 Replier 的方向性指引
         target: 回应对象
         timestamp_ms: 事件发布时间戳（Unix 毫秒）
     """
@@ -175,7 +175,7 @@ class PlannerVerdictPayload(BasePayload):
         description="场次主键（live_sessions.id）；发布方不填，由场次盖章拦截器注入；0=未归属",
     )
     topic_summary: str = Field(default="", description="话题摘要")
-    reply_guidance: str = Field(default="", description="给 Replyer 的方向性指引")
+    reply_guidance: str = Field(default="", description="给 Replier 的方向性指引")
     target: Optional[str] = Field(default=None, description="回应对象")
     timestamp_ms: int = Field(
         default_factory=lambda: now_ms(),

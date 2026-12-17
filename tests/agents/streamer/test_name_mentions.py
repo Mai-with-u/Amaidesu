@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 from src.agents.streamer.enter_welcome import _extract_commentary_players
 from src.agents.streamer.name_mentions import find_name_pos, mentions_name
-from src.agents.streamer.replyer import _find_misattributed_players
+from src.agents.streamer.replier import _find_misattributed_players
 
 
 def test_mentions_name_matches_shortened_prefix() -> None:

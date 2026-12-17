@@ -62,7 +62,7 @@ def test_golden_long_message_is_complete() -> None:
     assert out == "小明: " + long_text + " [id:m1]"
 
 
-# golden：文本视图（replyer 历史注入 / 后台摘要共用 to_text_view）
+# golden：文本视图（replier 历史注入 / 后台摘要共用 to_text_view）
 
 
 def test_golden_text_view_bytes() -> None:
@@ -92,7 +92,7 @@ def test_golden_text_view_assistant_placeholder_not_annotated() -> None:
     assert canonical.to_text_view(messages) == "主播: [直播间] （主动发言，主题：测试）"
 
 
-# golden：批渲染（MessageBuffer / replyer 包装）
+# golden：批渲染（MessageBuffer / replier 包装）
 
 
 def test_golden_render_batch_text_bytes() -> None:

@@ -11,7 +11,7 @@
         planner_recent_intents_max,
         planner_recent_relays_max,
     )
-    speech_max_chars, talk_speech_max_chars, replyer_history_items
+    speech_max_chars, talk_speech_max_chars, replier_history_items
 
     [agents.streamer.persona]
     (
@@ -84,7 +84,7 @@
 
 设计原则：
 - 组件包内单一权威：所有字段以嵌套子模型承载；中央树仅引用本类。
-- LLM profile 用途名硬编码为 ``planner`` / ``replyer`` / ``summary``，
+- LLM profile 用途名硬编码为 ``planner`` / ``replier`` / ``summary``，
   不随 model 块 LLMManager 的 profile 池结构联动；两者对齐是待办事项。
 """
 
@@ -106,29 +106,29 @@ from src.modules.context import ContextBudgetConfig
 class StreamerPersonaConfig(BaseConfig):
     """[agents.streamer.persona] 段
 
-    主播人设。bot_name/personality/style_constraints/voice_examples 注入 Replyer 回复器，
+    主播人设。bot_name/personality/style_constraints/voice_examples 注入 Replier 回复器，
     behavior_style 注入 Planner 规划器，inside_jokes（老梗栏）只进 Planner 系统提示词；
-    boundaries（她不答应的事）三条说话通路（Planner、Replyer、即时反应）都带。"被问到时不否认自己是 AI"是法规要求，写死在三份
+    boundaries（她不答应的事）三条说话通路（Planner、Replier、即时反应）都带。"被问到时不否认自己是 AI"是法规要求，写死在三份
     提示词模板里，不放进人设——运营者怎么改人设都删不掉它。
     """
 
-    bot_name: str = Field(title="VTuber 名字", default="麦麦", description="VTuber 名字（注入 Replyer 回复器）")
+    bot_name: str = Field(title="VTuber 名字", default="麦麦", description="VTuber 名字（注入 Replier 回复器）")
     personality: str = Field(
         title="性格描述",
         default="活泼开朗，有些调皮，好奇心重，爱接梗。遇到游戏里的破事反应很大，会当场叫出来；偶尔会突然较真，较真起来一板一眼。",
-        description="性格描述（注入 Replyer 回复器）",
+        description="性格描述（注入 Replier 回复器）",
     )
     style_constraints: str = Field(
         title="说话风格约束",
         default="口语化，短句为主，偶尔玩个梗",
-        description="说话风格约束（注入 Replyer 回复器）",
+        description="说话风格约束（注入 Replier 回复器）",
     )
     behavior_style: str = Field(
         title="行动准则",
         default="积极与观众互动，收到礼物和SC及时致谢，冷场时主动开新话题，遇到争议保持风度不纠缠",
         description="Planner 行动准则（注入 Planner 规划器）",
     )
-    # 口吻示例：Replyer 系统提示词的人设块里带几句她平时会说的话，让后半场说话仍像她；
+    # 口吻示例：Replier 系统提示词的人设块里带几句她平时会说的话，让后半场说话仍像她；
     # 提示词写明"只学口吻、不照搬句子"，空串时整段省略
     voice_examples: str = Field(
         title="口吻示例",
@@ -139,7 +139,7 @@ class StreamerPersonaConfig(BaseConfig):
     # 三条通路渲染成"不答应的事：<这里的文字>"，所以默认写成并列短语；内容照搬原先
     # 写死的规矩。运营者想让她接受观众起的外号，删掉"以后怎么称呼某人"即可
     # 老梗栏：运营者手写的直播间老梗，观众提起时 Planner 才有根据接；整场不变，
-    # 与人设一起吃前缀缓存。只进 Planner——Replyer 与即时反应若各自玩梗会反复出现
+    # 与人设一起吃前缀缓存。只进 Planner——Replier 与即时反应若各自玩梗会反复出现
     inside_jokes: str = Field(
         title="老梗栏",
         default="",
@@ -684,14 +684,14 @@ class StreamerConfig(BaseConfig):
         description="杂谈档一轮台词最多多少字（两三句自然口语）；接某位观众的话时再多给 25 字（0 = 不限制）",
         json_schema_extra={"x-ui-advanced": True},
     )
-    # 回复器只看最近几条：Replyer 背着整场历史开口，后半场历史挤掉人设、说话像换了个人；
+    # 回复器只看最近几条：Replier 背着整场历史开口，后半场历史挤掉人设、说话像换了个人；
     # 改为最近 N 条原文 + 她刚说过的几句 + 发言要点。设 0 是回退开关：带回整份历史，
-    # 时间线预算也改回按 Planner 与 Replyer 两个模型中较小的窗口算
-    replyer_history_items: int = Field(
+    # 时间线预算也改回按 Planner 与 Replier 两个模型中较小的窗口算
+    replier_history_items: int = Field(
         title="回复器带几条最近记录",
         default=14,
         ge=0,
-        description="Replyer 每次看到的最近记录条数（弹幕、她说过的话、游戏条目），另附她刚说过的几句与发言要点；"
+        description="Replier 每次看到的最近记录条数（弹幕、她说过的话、游戏条目），另附她刚说过的几句与发言要点；"
         "0 = 带整份对话历史，时间线预算也改回按决策、表达两个模型中较小的窗口算",
         json_schema_extra={"x-ui-advanced": True},
     )

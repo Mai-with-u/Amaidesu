@@ -68,8 +68,8 @@ flowchart LR
     Lead["LeadCoordinator 框架单例"] <-->|"交权简报 / 收权摘要 / agent.lead.changed"| Streamer
     Lead <-->|"enter_lead / yield_lead"| Game
 
-    Game -->|"framework_commentary 单向意图"| Replyer["轻量 Replyer 不走 Planner"]
-    Replyer --> Mouth["SpeechDispatcher + UtteranceQueue 四档两级打断"]
+    Game -->|"framework_commentary 单向意图"| Replier["轻量 Replier 不走 Planner"]
+    Replier --> Mouth["SpeechDispatcher + UtteranceQueue 四档两级打断"]
     Streamer --> Mouth
     Streamer -->|"framework_suggest 非强杀建议"| Game
     Mouth -.->|"receive_spoken_echo 零唤醒只读同步"| Game
@@ -86,7 +86,7 @@ flowchart LR
    - **框架中枢 `LeadCoordinator` 单例**：装配于组合根，持有 `AgentManager` 与 `EventBus`，对具体游戏名零感知。通过 `BaseAgent` 新增协议成员（`supports_autonomous_lead`、`can_take_lead()`、`enter_lead(context)`、`yield_lead(reason)`、`receive_suggestion(...)`、`receive_spoken_echo(...)`）完成探测与切换；未覆写这些成员的既有 Agent 默认不支持自主领航，100% 向下兼容。
    - **状态变更事件 `agent.lead.changed`**：新增 `CoreEvents.AGENT_LEAD_CHANGED` 与 `AgentLeadChangedPayload`（含 `lead_agent`、`previous_lead`、`mode`、`reason`、`manual_override`、`handover_summary`、`live_session_id`、`timestamp_ms`），作为主控态切换的唯一观测事件。
    - **交权简报与收权摘要**：交权瞬间，主播侧通过绑定的构造回调一次性生成只读交接简报 `LeadHandoverContext`（当前流程单环节标题/目标/预期时长、当前存档名、该游戏/存档级精简记忆摘要、运营备忘与最近几句已播台词）传给 `enter_lead`；收权时 `yield_lead` 返回简短收尾摘要（当前进度与未完事项），由主播接住话头。
-   - **游戏 → 主播单向实况解说（`framework_commentary`）**：在框架工具提供者登记 `framework_commentary(summary, mood, urgency, about_player)`，仅对支持自主领航的游戏 Agent 可见，对 `streamer` 隐藏；调用时校验调用方确为当前主控者，经 `LeadCoordinator` 直通主播侧轻量 `Replyer` 按人设口语化润色并送入发言管线，**完全绕过重型 Planner**。
+   - **游戏 → 主播单向实况解说（`framework_commentary`）**：在框架工具提供者登记 `framework_commentary(summary, mood, urgency, about_player)`，仅对支持自主领航的游戏 Agent 可见，对 `streamer` 隐藏；调用时校验调用方确为当前主控者，经 `LeadCoordinator` 直通主播侧轻量 `Replier` 按人设口语化润色并送入发言管线，**完全绕过重型 Planner**。
    - **主播 → 游戏非强杀建议（`framework_suggest`）**：登记 `framework_suggest(content, agent?)`，仅对 `streamer` 可见且用于游戏主控态。调用不创建委派记录、不调用 `release_delegation`、不强杀任何在跑目标，只将观众建议（可附来源原话）送达游戏侧 `receive_suggestion`，由游戏代理自主安排。
    - **游戏主控态工具隔离**：当某游戏处于主控态时，主播侧隐藏或执行期拒绝指向该游戏的 `framework_delegate`（含 `replace`）、`framework_task_settle` 及游戏直发公屏工具（如 `minecraft_chat_send`）；同时工具说明（`guide_for("streamer")`）自动由委派强杀守则切换为"游戏主控态观众建议守则"。
    - **主播 → 游戏零唤醒只读口播同步（`receive_spoken_echo`）**：主播每真正播出一句面向观众的话，`SpeechDispatcher` 经 `LeadCoordinator.publish_spoken_echo` 同步写入当前主控游戏侧的内存滚动缓冲，供游戏侧下次自然推理步顺带参考"主播刚才已经对观众说过什么"，绝不唤醒沉睡或挂起中的游戏模型。
@@ -107,7 +107,7 @@ flowchart LR
    - 当游戏内长耗时目标挂起等待时，游戏 Agent 保持挂起零唤醒，不为了填补直播冷场而唤醒自身重上下文；冷场暖场由轻从侧主播按 45–60 秒低频兜底，且主播不对游戏执行做任何干预。
 
 5. **存储记忆与下播整理线（及 Dashboard 控制接口）**：
-   - **台词落库单轨不变**：无论来源是主播观众回复、冷场暖场还是游戏 `framework_commentary` 经 Replyer 润色后的实况解说，全部通过 `SpeechDispatcher` 发射 `streamer.speech` 落入 `live_chat`（保持 [ADR-015](015-live-chat-single-source.md) 单一事实源）。
+   - **台词落库单轨不变**：无论来源是主播观众回复、冷场暖场还是游戏 `framework_commentary` 经 Replier 润色后的实况解说，全部通过 `SpeechDispatcher` 发射 `streamer.speech` 落入 `live_chat`（保持 [ADR-015](015-live-chat-single-source.md) 单一事实源）。
    - **玩家与公屏落库单轨不变**：其他玩家公屏发言、角色自发公屏与玩家互动继续通过 `game.chat.received`、`game.self.chatted`、`game.player.interacted` 经 `GamePlayerLedger` 落库（保持 [ADR-075](075-game-players-by-uuid.md) 与 [ADR-078](078-game-social-facts-boundaries-and-governance.md) 边界不变）。
    - **下播整理零断裂**：`settle.py` 继续统一消费 `live_chat`、游戏事件、玩家公屏与玩家互动表，生成场次档案、公开承诺与游戏社交事实，无需为两种主控态分拆两套整理逻辑。
    - **Dashboard 运行态控制接口**：新增 `GET /api/v1/agents/lead` 与 `POST /api/v1/agents/lead`，向运营者实时呈现当前主控模式、主控 Agent、覆盖状态、候选与就绪列表及最近切换原因，并支持一键在 `auto`（自动跟随流程单与健康态）、`streamer`（强制收回主播主控）及具体候选游戏名之间手动切换。
@@ -135,7 +135,7 @@ flowchart LR
 ### 收益
 
 - **权责归一，终结双脑割裂**：游玩期由掌握一手游戏现场的游戏 Agent 统一负责规划、行动与公屏交流，由掌握直播间全局的 `StreamerAgent` 负责观众互动与唯一口播出口，从根源消除后座盲区强杀、公屏瞎承诺与告示牌双脑分裂。
-- **成本结构显著改善**：游玩期常规游戏推进不再驱动主播重型 Planner，实况解说走 `framework_commentary` → 轻量 `Replyer` 直通，显著压低主播侧 token 支出，把算力集中到真正需要深度推理的游戏执行侧。
+- **成本结构显著改善**：游玩期常规游戏推进不再驱动主播重型 Planner，实况解说走 `framework_commentary` → 轻量 `Replier` 直通，显著压低主播侧 token 支出，把算力集中到真正需要深度推理的游戏执行侧。
 - **紧急反应实时可达**：四档优先级与两级语音打断使极急事件可在毫秒级停播正在播放的 P0 普通独白并立刻出声，同时确保正在回复观众的 P2 发言不被腰斩。
 - **扩展性与兼容性兼得**：框架层零游戏名特判（[ADR-018](018-game-agnostic-boundary.md)），未来接入其他重度游戏只需实现 `BaseAgent` 自主领航协议；遥控型与传统委派型游戏零破坏，且可通过 `lead_mode = "streamer_only"` 一键回退。
 

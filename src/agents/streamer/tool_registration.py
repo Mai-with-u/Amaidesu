@@ -77,7 +77,7 @@ class StreamerToolRegistrationMixin:
         # reply tool（构造注入的替身复用不重建；缺省时构造——注册与 Planner 侧引用共用同一实例）
         if self._reply_provider is None:
             self._reply_provider = ReplyToolProvider(
-                replyer=self._replyer,
+                replier=self._replier,
                 # 没有聊天仓储时历史仍由内存对话轮承载，回复器照样知道上一句说了什么
                 history_provider=self._read_history_sync,
                 rundown_text_provider=self._rundown_coord.build_text_sync,

@@ -1,5 +1,5 @@
-<!-- 主播发言（streamer.speech）：表达语义 + Replyer 统计回看。
-     统计胶囊取 Replyer 表达请求（决策卡上是 Planner 请求，二者互补）；
+<!-- 主播发言（streamer.speech）：表达语义 + Replier 统计回看。
+     统计胶囊取 Replier 表达请求（决策卡上是 Planner 请求，二者互补）；
      无指针的旧事件不渲染统计行 -->
 <script setup lang="ts">
 import { ref } from 'vue';

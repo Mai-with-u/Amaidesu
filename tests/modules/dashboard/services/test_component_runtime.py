@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
-from src.agents.streamer.replyer import Replyer
+from src.agents.streamer.replier import Replier
 from src.modules.dashboard.services.component_runtime import (
     ComponentRuntimeContext,
     affected_components,
@@ -480,7 +480,7 @@ def test_plan_without_managers_records_failed_items(tmp_path: Path) -> None:
 def test_agent_rebuild_with_same_prompt_manager_renders_new_persona() -> None:
     """共享 PromptManager 不阻碍人设生效：person 存配置字典而非模板缓存。
 
-    Replyer 在构造期从 config 读取人设四件套、渲染期作为变量注入模板；
+    Replier 在构造期从 config 读取人设四件套、渲染期作为变量注入模板；
     PromptManager 单例只缓存代码侧 .md 模板（配置页不可编辑）。因此
     "同一 prompt_manager + 新 config 重建实例"渲染结果跟随新配置——
     保存热应用重建 Agent 即可让人设变更生效。
@@ -490,19 +490,19 @@ def test_agent_rebuild_with_same_prompt_manager_renders_new_persona() -> None:
     prompts.load_all()
     old_llm, new_llm = object(), object()
 
-    old_replyer = Replyer(
+    old_replier = Replier(
         config={"bot_name": "旧名字", "personality": "旧人设"},
         llm_service=old_llm,
         prompt_service=prompts,
     )
     # 模拟保存热应用的重建：共享 prompt_manager 不变，仅换新配置重新实例化
-    new_replyer = Replyer(
+    new_replier = Replier(
         config={"bot_name": "新名字", "personality": "新人设"},
         llm_service=new_llm,
         prompt_service=prompts,
     )
 
-    assert "旧人设" in old_replyer._render_system_prompt()
-    new_system = new_replyer._render_system_prompt()
+    assert "旧人设" in old_replier._render_system_prompt()
+    new_system = new_replier._render_system_prompt()
     assert "新名字" in new_system and "新人设" in new_system
     assert "旧人设" not in new_system and "旧名字" not in new_system  # 旧人设不残留——缓存的是模板，不是人设值

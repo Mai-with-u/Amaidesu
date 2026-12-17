@@ -298,7 +298,7 @@ event_bus.get_interceptor_names()            # 已挂载拦截器（按执行顺
 
 注册入口在 `main.py` 的 `register_event_interceptors()`，配置来自 `infra.toml` 的 `[interceptors.<name>]`。
 
-> 敏感词净化不在拦截器层，主播发言统一出口在 Replyer 的 ProfanityFilter。
+> 敏感词净化不在拦截器层，主播发言统一出口在 Replier 的 ProfanityFilter。
 
 ---
 
@@ -314,7 +314,7 @@ event_bus.get_interceptor_names()            # 已挂载拦截器（按执行顺
 
 **谁可以订阅**
 
-- Agent 订阅语义域事件驱动决策（如 `StreamerAgent` 订阅 `room.message.danmaku`）；Agent 内部的 Planner / Replyer 本体代码直连，不经事件订阅
+- Agent 订阅语义域事件驱动决策（如 `StreamerAgent` 订阅 `room.message.danmaku`）；Agent 内部的 Planner / Replier 本体代码直连，不经事件订阅
 - 只读观察者（记录器 / Broadcaster / Widget）订阅只读，不得反向触发表演类副作用
 
 **防环约束**

@@ -244,7 +244,7 @@ class StreamerMessageIntakeMixin:
           防接龙间隔 / 每小时上限 / 话题要求）——测试"主播主动开口"不受配置卡死；
           测限流本身请走 ``trigger_external_proactive``（真实链路）；
 
-        与真实链路的一致性（核心承诺）：Planner / Replyer / 发言管线 /
+        与真实链路的一致性（核心承诺）：Planner / Replier / 发言管线 /
         RoomState / 限流统计全部走同一份代码——本方法不复制任何决策编排逻辑，
         仅持有 ``_flush_lock`` 防止与后台 flush 循环并发决策。
 

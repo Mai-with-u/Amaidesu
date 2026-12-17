@@ -1,5 +1,5 @@
 """主播 Agent 动态主从簇：主控权幂等评估与切换、周期巡检、交权记忆摘要组装、实况解说
-直通 Replyer（防抖 / 同轮去重 / 死亡代际拦截）、跨端信令分流与工具可见名单跟随。
+直通 Replier（防抖 / 同轮去重 / 死亡代际拦截）、跨端信令分流与工具可见名单跟随。
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from src.modules.types.game_save import GameSave
 from .enter_welcome import _extract_commentary_players
 from .plan import DecisionPlan
 from .planner_context import age_text
-from .replyer import CommentaryNameGuard
+from .replier import CommentaryNameGuard
 from .speech_dispatcher import SPEECH_PRIORITY_HIGHLIGHT, SPEECH_PRIORITY_NORMAL
 from .planner_render import render_social_facts
 from .tools.reply_tool import coerce_emotion
@@ -498,12 +498,12 @@ class StreamerLeadModeMixin:
             return ""
 
     async def _handle_game_commentary(self, req: CommentaryRequest) -> CommentaryAck:
-        """受理主控游戏侧发来的实况解说素材，直通轻量 Replyer 润色并送入统一发言管线（严禁走重型 Planner）。
+        """受理主控游戏侧发来的实况解说素材，直通轻量 Replier 润色并送入统一发言管线（严禁走重型 Planner）。
 
         本方法只做编排：候场/维护与直播态的前置拦截在方法头，其余全部闸门判定
         （死亡代际拦截、同轮二连发防抖、短间隔重复摘要防抖、最小出声间隔防抖）
         内聚在解说闸门 ``_commentary_gate`` 的受理凭据上，本方法按凭据的放行
-        结论调 Replyer 润色并经 SpeechDispatcher.dispatch 出声。
+        结论调 Replier 润色并经 SpeechDispatcher.dispatch 出声。
         """
         summary = (req.summary or "").strip()
         if not summary:
@@ -588,8 +588,8 @@ class StreamerLeadModeMixin:
             reply_to, mentioned_names, name_aliases = _extract_commentary_players(summary, raw_reply_to, players_by_key)
             recent_speeches = self._spoken_log.recent_texts(limit=8)
 
-            # 同伴称呼保护名单：要点涉及的同伴、已登记别名与活跃同伴表交给 Replyer 解说通路，
-            # 张冠李戴检测与重试决策在 Replyer 内统一执行，本层不再自带重试循环
+            # 同伴称呼保护名单：要点涉及的同伴、已登记别名与活跃同伴表交给 Replier 解说通路，
+            # 张冠李戴检测与重试决策在 Replier 内统一执行，本层不再自带重试循环
             name_guard = (
                 CommentaryNameGuard(
                     summary=summary,
@@ -604,7 +604,7 @@ class StreamerLeadModeMixin:
             # 净化盲人回复器输入面：只给本轮这一条干净解说要点 + 防复读最近口播（及必要的 reply_to），
             # 剥离过时流程单文本与陈旧节流堆积，避免盲人回复器被陈旧上下文带偏
             try:
-                generated = await self._replyer.generate(
+                generated = await self._replier.generate(
                     plan=plan,
                     batch=[],
                     history=[],
@@ -617,8 +617,8 @@ class StreamerLeadModeMixin:
                     name_guard=name_guard,
                 )
             except Exception as exc:  # noqa: BLE001 - 解说润色异常隔离，不反噬主控游戏循环
-                self._logger.exception(f"实况解说调用 Replyer 异常: {exc}")
-                return CommentaryAck(accepted=True, spoken=False, reason=f"replyer_error: {type(exc).__name__}")
+                self._logger.exception(f"实况解说调用 Replier 异常: {exc}")
+                return CommentaryAck(accepted=True, spoken=False, reason=f"replier_error: {type(exc).__name__}")
 
             # 死前普通解说拦截（润色后闸）：润色挂起期间若角色死亡，整句作废不出口也不入 TTS 队列
             if not bypass_debounce and admission.died_since_entry():
@@ -626,9 +626,9 @@ class StreamerLeadModeMixin:
                 return CommentaryAck(accepted=True, spoken=False, reason="stale_before_death")
 
             if not generated or not isinstance(generated, dict):
-                return CommentaryAck(accepted=True, spoken=False, reason="replyer_empty_or_filtered")
+                return CommentaryAck(accepted=True, spoken=False, reason="replier_empty_or_filtered")
 
-            # 张冠李戴重试后仍错：Replyer 已在解说通路内重调一次并安全丢弃，本层只翻译丢弃回执原因
+            # 张冠李戴重试后仍错：Replier 已在解说通路内重调一次并安全丢弃，本层只翻译丢弃回执原因
             if generated.get("name_guard_dropped"):
                 return CommentaryAck(accepted=True, spoken=False, reason="player_name_mismatch")
 
@@ -640,9 +640,9 @@ class StreamerLeadModeMixin:
                 self._logger.info(f"实况解说润色期间进入候场/维护，拦截出口: {summary[:40]!r}")
                 return CommentaryAck(accepted=True, spoken=False, reason="maintenance_or_prelive")
 
-            # 外层极端长文熔断与敏感词兜底：与 Replyer 复用同一熔断口径，保护同伴称呼（含已登记别名）不被二次裁句误丢
+            # 外层极端长文熔断与敏感词兜底：与 Replier 复用同一熔断口径，保护同伴称呼（含已登记别名）不被二次裁句误丢
             required_names = list(mentioned_names)
-            final_speech = self._guard_replyer_speech(
+            final_speech = self._guard_replier_speech(
                 raw_speech,
                 reply_to=reply_to,
                 required_names=required_names,

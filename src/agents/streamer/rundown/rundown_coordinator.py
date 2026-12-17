@@ -48,7 +48,7 @@ class RundownCoordinator:
     - 装载与启动：配置 ``rundown_id`` 读取、崩溃恢复（实例快照还原进度）
     - 变更旁路：``rundown.changed`` 事件发射 + transitions 落行 + 实例快照直写；
       宿主停止时等在途的广播与落库做完，此后不再落库
-    - 情境供给：环节超时 / 供能判定、Planner/Replyer 的 ``$rundown`` 文本
+    - 情境供给：环节超时 / 供能判定、Planner/Replier 的 ``$rundown`` 文本
     - 对外控制：Dashboard 的视图读取、手动控制、热切换、定义应用
 
     宿主消费的三个入口：宿主动词（``begin`` / ``current_segment_title`` /
@@ -192,7 +192,7 @@ class RundownCoordinator:
         return self._state.status in ("running", "done")
 
     def build_text(self) -> Optional[str]:
-        """拼装流程单情境文本（注入 Planner/Replyer $rundown 变量）。"""
+        """拼装流程单情境文本（注入 Planner/Replier $rundown 变量）。"""
         return self._state.build_context_text()
 
     def build_text_sync(self) -> Optional[str]:

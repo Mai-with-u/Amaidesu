@@ -246,7 +246,7 @@ class ReplyInvoker:
             remembered, memory_ids = await self._resolve_use_memory(args, ctx)
             attachment = ReplyRoundAttachment(
                 # 思考流回调只在调用单上活一次，不经 LLM、模型不可伪造
-                thinking_callback=thinking.callback_for("replyer", 1) if thinking else None,
+                thinking_callback=thinking.callback_for("replier", 1) if thinking else None,
                 # 点名的那条旧事（回复器档写法）：回复器只有它，没有编号与原话
                 remembered=remembered,
                 # 回复器要看到观众原话才能接上话

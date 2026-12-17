@@ -36,7 +36,7 @@ const TICKER_INTERVAL_MS = 1_000;
 
 /** 每决策轮的思考聚合：planner 与 minecraft 共用按步分段（与工具卡时间交织），
  *  段携带自身 phase——两边步骤号各自从头计数，只按步号查找会互相踩段；
- *  replyer 独立一段 */
+ *  replier 独立一段 */
 interface ThinkingStepSeg extends ThinkingStep {
   /** 段归属：planner（主播 ReAct）/ minecraft（游戏 Agent ReAct） */
   phase: string;
@@ -48,13 +48,13 @@ interface ThinkingStepSeg extends ThinkingStep {
 
 interface ThinkingRound {
   steps: ThinkingStepSeg[];
-  replyerText: string;
-  /** replyer 段首增量到达时刻（Unix 毫秒；0 = 尚未开始） */
-  replyerTsMs: number;
-  /** replyer 段最近一次增量到达时刻（0 = 尚未开始） */
-  replyerLastDeltaMs: number;
-  /** replyer 段是否已收到结束信号（重开语义与分段段相同） */
-  replyerEnded: boolean;
+  replierText: string;
+  /** replier 段首增量到达时刻（Unix 毫秒；0 = 尚未开始） */
+  replierTsMs: number;
+  /** replier 段最近一次增量到达时刻（0 = 尚未开始） */
+  replierLastDeltaMs: number;
+  /** replier 段是否已收到结束信号（重开语义与分段段相同） */
+  replierEnded: boolean;
 }
 
 // ==== 模块级单例状态（跨页面共享，生命周期与应用一致）====
@@ -86,7 +86,7 @@ let tickerTimer: ReturnType<typeof setInterval> | null = null;
 
 function hasOpenSegments(): boolean {
   for (const round of thinkingRounds.values()) {
-    if (round.replyerText && !round.replyerEnded) return true;
+    if (round.replierText && !round.replierEnded) return true;
     for (const step of round.steps) {
       if (!step.ended) return true;
     }
@@ -105,11 +105,11 @@ function tickerTick(): void {
   nowMs.value = Date.now();
   for (const round of thinkingRounds.values()) {
     if (
-      !round.replyerEnded &&
-      round.replyerLastDeltaMs > 0 &&
-      nowMs.value - round.replyerLastDeltaMs > QUIET_WINDOW_MS
+      !round.replierEnded &&
+      round.replierLastDeltaMs > 0 &&
+      nowMs.value - round.replierLastDeltaMs > QUIET_WINDOW_MS
     ) {
-      round.replyerEnded = true;
+      round.replierEnded = true;
     }
     for (const step of round.steps) {
       if (!step.ended && nowMs.value - step.lastDeltaMs > QUIET_WINDOW_MS) {
@@ -150,8 +150,8 @@ function handleThinkingMessage(message: WebSocketMessage): void {
 function markSegmentEnded(end: ThinkingStreamEnd): void {
   const round = thinkingRounds.get(end.round_id);
   if (!round) return;
-  if (end.phase === 'replyer') {
-    if (round.replyerText) round.replyerEnded = true;
+  if (end.phase === 'replier') {
+    if (round.replierText) round.replierEnded = true;
     return;
   }
   const seg = round.steps.find(s => s.phase === end.phase && s.step === end.step);
@@ -171,10 +171,10 @@ function applyThinkingItems(batch: PendingThinkingItem[]): void {
     if (!round) {
       round = reactive({
         steps: [],
-        replyerText: '',
-        replyerTsMs: 0,
-        replyerLastDeltaMs: 0,
-        replyerEnded: false,
+        replierText: '',
+        replierTsMs: 0,
+        replierLastDeltaMs: 0,
+        replierEnded: false,
       });
       thinkingRounds.set(delta.round_id, round);
       // 上限保尾：只保留最近 N 轮供时间线回看，更早的文本随轮淘汰
@@ -184,12 +184,12 @@ function applyThinkingItems(batch: PendingThinkingItem[]): void {
         thinkingRounds.delete(oldest);
       }
     }
-    if (delta.phase === 'replyer') {
-      if (!round.replyerTsMs) round.replyerTsMs = tsMs;
+    if (delta.phase === 'replier') {
+      if (!round.replierTsMs) round.replierTsMs = tsMs;
       // 结束后再收到增量 = LLM 失败重试的连续追加：重新打开接收中状态
-      round.replyerEnded = false;
-      round.replyerLastDeltaMs = tsMs;
-      round.replyerText += delta.text_delta;
+      round.replierEnded = false;
+      round.replierLastDeltaMs = tsMs;
+      round.replierText += delta.text_delta;
     } else {
       // planner 与 minecraft 各按 (phase, step) 分段累积：步骤号两边独立计数，
       // 段归属（含时间线分组与行标签）随 phase 一路传递
@@ -235,14 +235,14 @@ const liveThinkingRows = computed<ShowEntry[]>(() => {
         ended: step.ended,
       });
     }
-    if (round.replyerText && round.replyerTsMs > watermark) {
+    if (round.replierText && round.replierTsMs > watermark) {
       segments.push({
         roundId,
-        phase: 'replyer',
+        phase: 'replier',
         step: 1,
-        tsMs: round.replyerTsMs,
-        text: round.replyerText,
-        ended: round.replyerEnded,
+        tsMs: round.replierTsMs,
+        text: round.replierText,
+        ended: round.replierEnded,
       });
     }
   }

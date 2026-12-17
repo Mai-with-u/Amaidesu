@@ -10,7 +10,7 @@ v2 主体性架构确立后，Amaidesu 已形成 Agent + 工具 + 存储 + 编�
 
 1. **reply → TTS 断链为 v2 设计遗漏**。`reply` 工具通过 ToolRegistry 返回 `ToolExecutionResult`（含 `success`），StreamerAgent 原本只读 `result.success` 推进决策；`result.content`（`{speech, emotion, action}` 三元组 JSON）从未被下游消费。[数据流规则 - 端到端链路示例](../conventions/data-flow.md) 节曾写"回复文本就绪 → 如需 TTS 渲染，需另行 await edge_tts_synthesize 工具"——但"另行"的调用方从未定案，是文档描述了一个不存在的接线。
 2. **四引擎注册但零调用**。`src/modules/tools/output/tts/` 下四个 Provider（EdgeTTS / GPTSoVITS / Voicebox / OmniTTS）已实现并暴露 `register_*_tools(registry, config)`，但组合根 `main.py` 没有任何调用点（架构总览"已知缺口"第 1 条），导致 ToolRegistry 中查无 TTS 工具；OmniTTS 历史 bug：HTTP 流式响应解码后从未 `play_audio`，即注册了也不出声。
-3. **`emotion` / `action` 三元组死字段**。`replyer.py` 生成 `{speech, emotion, action}` 三元组后，emotion 与 action 两字段没有任何下游消费者，沦为日志条目。
+3. **`emotion` / `action` 三元组死字段**。`replier.py` 生成 `{speech, emotion, action}` 三元组后，emotion 与 action 两字段没有任何下游消费者，沦为日志条目。
 
 数据流图的虚线箭头（`RT -.->|invoke 后再渲染| TTS`）曾暗示这条路存在，实际代码从未实现——文档替死人说话。
 

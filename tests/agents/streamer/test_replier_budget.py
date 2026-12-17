@@ -1,4 +1,4 @@
-"""Replyer 输入预算：系统提示词以人设为主、规矩精简，整份输入有上限且不随场长增长。
+"""Replier 输入预算：系统提示词以人设为主、规矩精简，整份输入有上限且不随场长增长。
 
 旧做法里回复器背着整场历史开口：90 分钟时输入上万 token，名字和性格只占系统提示词的 3%，
 后半场她说话像换了个人。这里用真实模板把几条预算钉住：系统提示词 ≤2,400、规矩块 ≤850、
@@ -20,7 +20,7 @@ import pytest
 
 from src.agents.streamer.config import StreamerBatchConfig, StreamerPersonaConfig
 from src.agents.streamer.plan import DecisionPlan, assistant_speech_lines
-from src.agents.streamer.replyer import _RECENT_SPEECH_FLOOR, Replyer
+from src.agents.streamer.replier import _RECENT_SPEECH_FLOOR, Replier
 from src.agents.streamer.timeline import CHAPTER_MESSAGE_TYPE, PlayerNote, TimelineTurn, note_turn
 from src.modules.events.payloads.room import RoomMessageUser
 from src.modules.llm.context_meter import get_encoding
@@ -171,13 +171,13 @@ def prompts() -> Iterator[Any]:
     reset_prompt_manager()
 
 
-def _replyer(prompts: Any, **config: Any) -> Tuple[Replyer, FakeLLMManager]:
+def _replier(prompts: Any, **config: Any) -> Tuple[Replier, FakeLLMManager]:
     llm = FakeLLMManager(Response(success=True, content="好耶", request_id="r"))
-    return Replyer(config={**_PERSONA, **config}, llm_service=llm, prompt_service=prompts), llm
+    return Replier(config={**_PERSONA, **config}, llm_service=llm, prompt_service=prompts), llm
 
 
 async def _request(
-    replyer: Replyer,
+    replier: Replier,
     llm: FakeLLMManager,
     history: List[Any],
     batch: List[Any],
@@ -197,7 +197,7 @@ async def _request(
         topic_summary="阿杰问她今天能不能挖到钻石；她已经挖到深板岩层，旁边有岩浆湖",
         reply_guidance="嘴硬说今天一定挖到，带点心虚",
     )
-    await replyer.generate(
+    await replier.generate(
         plan,
         batch,
         history=history,
@@ -214,8 +214,8 @@ async def _request(
     return call["system"], call["input"][0]["content"]
 
 
-async def _session_request(replyer: Replyer, llm: FakeLLMManager, length: int) -> Tuple[str, str]:
-    return await _request(replyer, llm, _session(length), _small_batch(length))
+async def _session_request(replier: Replier, llm: FakeLLMManager, length: int) -> Tuple[str, str]:
+    return await _request(replier, llm, _session(length), _small_batch(length))
 
 
 @pytest.mark.parametrize("unit", list(_COUNTERS), ids=["cl100k", "char-estimate"])
@@ -228,8 +228,8 @@ async def test_system_prompt_is_persona_first_and_within_budget(prompts: Any, un
     字符估算 302 中的 78（25.8%），不要求达标：运营者补上口吻示例和两三句性格后才到四成。
     """
     count = _COUNTERS[unit]
-    replyer, llm = _replyer(prompts)
-    system, _ = await _session_request(replyer, llm, 50)
+    replier, llm = _replier(prompts)
+    system, _ = await _session_request(replier, llm, 50)
 
     persona, heading, rules = system.partition(_RULES_HEADING)
     total = count(system)
@@ -241,8 +241,8 @@ async def test_system_prompt_is_persona_first_and_within_budget(prompts: Any, un
 async def test_persona_block_holds_identity_and_behavior_lives_in_rules(prompts: Any) -> None:
     """人设块只写她是谁（名字、直播身份、角色定位、性格、说话风格、口吻示例、设定档案）；称呼、读弹幕转场、
     冷场照常说、要有自己的态度这些行为句都在规矩块，占比不靠把规矩挪进人设块凑。"""
-    replyer, llm = _replyer(prompts)
-    system, _ = await _session_request(replyer, llm, 50)
+    replier, llm = _replier(prompts)
+    system, _ = await _session_request(replier, llm, 50)
 
     persona, _, rules = system.partition(_RULES_HEADING)
     assert "你叫 麦麦" in persona and "你是这场直播的中心，撑场子、带话题本来就是你的工作" in persona
@@ -254,8 +254,8 @@ async def test_whole_input_is_capped_and_flat_over_session_length(prompts: Any) 
     """整份输入（system + user，cl100k 口径）≤3,300，50 条历史和 500 条历史一样多：后半场不再被历史挤掉人设。"""
     totals = []
     for length in (50, 500):
-        replyer, llm = _replyer(prompts)
-        system, user = await _session_request(replyer, llm, length)
+        replier, llm = _replier(prompts)
+        system, user = await _session_request(replier, llm, length)
         totals.append(_cl100k_tokens(system) + _cl100k_tokens(user))
         # 要回应的开场弹幕早已滑出最近几条，原话照样按整场查回来
         assert "target 原文: 阿杰: 主播今天打算挖到钻石吗" in user
@@ -273,8 +273,8 @@ async def test_full_batch_stays_within_budget(prompts: Any, stored: bool) -> Non
     history, batch = _full_batch(stored)
     assert all(len(item.content) == 40 for item in batch)
 
-    replyer, llm = _replyer(prompts)
-    system, user = await _request(replyer, llm, history, batch)
+    replier, llm = _replier(prompts)
+    system, user = await _request(replier, llm, history, batch)
 
     assert _cl100k_tokens(system) + _cl100k_tokens(user) <= _INPUT_MAX
     dialogue = user.partition("请注意区分：\n")[2].partition("\n\n## 游戏里刚有人说的话")[0]
@@ -316,9 +316,9 @@ async def test_full_batch_with_player_notes_stays_within_budget(prompts: Any, co
     newest_in_game_chat = case == "newest-in-game-chat"
     newest_chat = f"[minecraft] 玩家 玩家{count - 1}：{_LONG_PLAYER_CHAT}"
 
-    replyer, llm = _replyer(prompts)
+    replier, llm = _replier(prompts)
     system, user = await _request(
-        replyer, llm, history, batch, game_people=notes, game_chat=[newest_chat] if newest_in_game_chat else None
+        replier, llm, history, batch, game_people=notes, game_chat=[newest_chat] if newest_in_game_chat else None
     )
 
     assert _cl100k_tokens(system) + _cl100k_tokens(user) <= _INPUT_MAX
@@ -355,8 +355,8 @@ async def test_full_batch_with_several_players_speaking_in_one_window_stays_with
     ]
     chat = [f"[minecraft] 玩家 玩家{index}：{_LONG_PLAYER_CHAT}" for index in range(6)]
 
-    replyer, llm = _replyer(prompts)
-    system, user = await _request(replyer, llm, history, batch, game_people=notes, game_chat=chat, reply_to=reply_to)
+    replier, llm = _replier(prompts)
+    system, user = await _request(replier, llm, history, batch, game_people=notes, game_chat=chat, reply_to=reply_to)
     assert _cl100k_tokens(system) + _cl100k_tokens(user) <= _INPUT_MAX
     people = user.partition("## 游戏里最近找你的人")[2].partition("\n\n## ")[0]
     long_lines = [line for line in people.splitlines() if f"：{_LONG_PLAYER_CHAT[:40]}…" in line]
@@ -392,10 +392,10 @@ async def test_player_she_is_told_to_answer_is_listed_even_when_crowded_out(prom
     他那句给到 40 字，满批仍 ≤3,300。原先他只剩一个句数，回复器看不到他说了什么。"""
     history, batch = _full_batch(stored=True)
     notes, chat = _six_players()
-    replyer, llm = _replyer(prompts)
+    replier, llm = _replier(prompts)
 
     system, user = await _request(
-        replyer, llm, history, batch, game_people=notes, game_chat=chat, reply_to="玩家0", target=""
+        replier, llm, history, batch, game_people=notes, game_chat=chat, reply_to="玩家0", target=""
     )
 
     assert _cl100k_tokens(system) + _cl100k_tokens(user) <= _INPUT_MAX
@@ -410,10 +410,10 @@ async def test_game_chat_line_the_target_points_at_is_listed_in_full(prompts: An
     history, batch = _full_batch(stored=True)
     notes, chat = _six_players()
     stranger = f"[minecraft] 玩家 路人：{_STRANGER_CHAT}"
-    replyer, llm = _replyer(prompts)
+    replier, llm = _replier(prompts)
 
     system, user = await _request(
-        replyer, llm, history, batch, game_people=notes, game_chat=[stranger, *chat], target=_STRANGER_CHAT[:8]
+        replier, llm, history, batch, game_people=notes, game_chat=[stranger, *chat], target=_STRANGER_CHAT[:8]
     )
 
     assert _cl100k_tokens(system) + _cl100k_tokens(user) <= _INPUT_MAX
@@ -424,8 +424,8 @@ async def test_game_chat_line_the_target_points_at_is_listed_in_full(prompts: An
     ]
     assert f"：{_LONG_PLAYER_CHAT[:40]}" not in user, "她要接的是路人那句，条目都截短"
 
-    replyer, llm = _replyer(prompts)
-    system, user = await _request(replyer, llm, history, batch, game_chat=chat, target="玩家0")
+    replier, llm = _replier(prompts)
+    system, user = await _request(replier, llm, history, batch, game_chat=chat, target="玩家0")
     assert _cl100k_tokens(system) + _cl100k_tokens(user) <= _INPUT_MAX
     shown = _section(user, "## 游戏里刚有人说的话").splitlines()
     assert len(shown) == 3 and "玩家 玩家0：" in shown[0] and "玩家 玩家5：" in shown[-1]
@@ -436,8 +436,8 @@ async def test_full_batch_with_long_game_chat_and_no_player_notes_stays_within_b
     整份输入仍 ≤3,300。"""
     history, batch = _full_batch(stored=True)
     chat = [f"[minecraft] 玩家 玩家{index}：{_LONG_PLAYER_CHAT}" for index in range(6)]
-    replyer, llm = _replyer(prompts)
-    system, user = await _request(replyer, llm, history, batch, game_chat=chat)
+    replier, llm = _replier(prompts)
+    system, user = await _request(replier, llm, history, batch, game_chat=chat)
     assert _cl100k_tokens(system) + _cl100k_tokens(user) <= _INPUT_MAX
     assert user.count(f"：{_LONG_PLAYER_CHAT[:30]}…") == 3 and "玩家 玩家2：" not in user
     speech = user.partition("## 更早一点你说过的话")[2].partition("下面是之前的聊天记录")[0]
@@ -448,8 +448,8 @@ async def test_fallback_switch_brings_back_the_whole_history(prompts: Any) -> No
     """回退开关（history_items=0）：聊天记录回到整份历史，输入随场长增长；其余改动不随开关回退。"""
     totals = []
     for length in (50, 500):
-        replyer, llm = _replyer(prompts, history_items=0)
-        system, user = await _session_request(replyer, llm, length)
+        replier, llm = _replier(prompts, history_items=0)
+        system, user = await _session_request(replier, llm, length)
         totals.append(_cl100k_tokens(user))
         assert "[id:" not in user and "更早一点你说过的话" not in user  # 她的话全在记录里，不再单列
         assert _AI_DISCLOSURE in system
@@ -458,16 +458,16 @@ async def test_fallback_switch_brings_back_the_whole_history(prompts: Any) -> No
 
 async def test_system_prompt_is_byte_identical_across_turns(prompts: Any) -> None:
     """稳定段每轮逐字一致：请求前缀缓存靠它命中。"""
-    replyer, llm = _replyer(prompts)
-    first, _ = await _session_request(replyer, llm, 50)
-    second, _ = await _session_request(replyer, llm, 500)
+    replier, llm = _replier(prompts)
+    first, _ = await _session_request(replier, llm, 50)
+    second, _ = await _session_request(replier, llm, 500)
     assert first == second
 
 
 async def test_persona_block_lists_voice_examples_as_tone_only(prompts: Any) -> None:
     """口吻示例前写明只学口吻、不照搬句子，然后一行一句列出；示例与说话风格都在规矩块之前。"""
-    replyer, llm = _replyer(prompts)
-    system, _ = await _session_request(replyer, llm, 50)
+    replier, llm = _replier(prompts)
+    system, _ = await _session_request(replier, llm, 50)
     persona = system.partition(_RULES_HEADING)[0]
     assert "说话风格：口语化，短句为主" in persona
     assert "下面几句只学口吻，不照搬句子：\n- 诶等一下，这谁家的羊跑我这来了？\n- 行吧行吧" in persona
@@ -495,8 +495,8 @@ async def test_ai_disclosure_is_fixed_and_boundaries_line_is_optional(
     prompts: Any, boundaries: Any, expected_last_line: str
 ) -> None:
     config = {} if boundaries is None else {"boundaries": boundaries}
-    replyer, llm = _replyer(prompts, **config)
-    system, _ = await _session_request(replyer, llm, 50)
+    replier, llm = _replier(prompts, **config)
+    system, _ = await _session_request(replier, llm, 50)
 
     rules = system.partition(_RULES_HEADING)[2]
     assert _AI_DISCLOSURE in rules
@@ -507,8 +507,8 @@ async def test_ai_disclosure_is_fixed_and_boundaries_line_is_optional(
 
 async def test_unset_voice_examples_and_style_leave_no_gap(prompts: Any) -> None:
     """没写口吻示例和说话风格：两段整段省略，人设块里不出现"只学口吻"，也不留连串空行。"""
-    replyer, llm = _replyer(prompts, voice_examples="", style_constraints="")
-    system, _ = await _session_request(replyer, llm, 50)
+    replier, llm = _replier(prompts, voice_examples="", style_constraints="")
+    system, _ = await _session_request(replier, llm, 50)
     assert "只学口吻" not in system and "说话风格" not in system
     assert "\n\n\n" not in system
 
@@ -534,6 +534,6 @@ async def test_unset_voice_examples_and_style_leave_no_gap(prompts: Any) -> None
 async def test_rules_block_keeps_the_distilled_rules(prompts: Any, rule: str) -> None:
     """规矩块提炼后仍保留这几条：说话方式、事实出处、第一人称、不编旧事、记不清就承认、
     弹幕与付费的安全边界——防注入写死在规矩里，不依赖运营者可以清空的边界栏。"""
-    replyer, llm = _replyer(prompts, boundaries="")
-    system, _ = await _session_request(replyer, llm, 50)
+    replier, llm = _replier(prompts, boundaries="")
+    system, _ = await _session_request(replier, llm, 50)
     assert rule in system.partition(_RULES_HEADING)[2]

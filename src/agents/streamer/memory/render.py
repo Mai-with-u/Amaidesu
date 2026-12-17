@@ -2,7 +2,7 @@
 
 所有通路共用一个渲染函数，两档的差别只有三处：
 
-| 成分 | 规划器档 | 回复器档（Replyer） |
+| 成分 | 规划器档 | 回复器档（Replier） |
 |---|---|---|
 | 编号 | 承诺（约#7）与档案行（档#41）都有，用于点名；别的存档折成的一行不带 | 没有 |
 | 时间 | 跨场只用"上一场""之前" | 跨场只用"上次""之前" |
@@ -1163,7 +1163,7 @@ def render_cue_block(
 
 
 def render_spoken_archive(line: ArchiveLine, *, is_previous: bool = False) -> str:
-    """回复器档：Planner 点名的那一行档案，交到 Replyer 手里（只给标题，不含编号与原话）。"""
+    """回复器档：Planner 点名的那一行档案，交到 Replier 手里（只给标题，不含编号与原话）。"""
     # 观众定下的事所在行：标题里那位观众的名字换成"那位观众"
     title, _ = _line_texts(line)
     if not title:
@@ -1175,7 +1175,7 @@ def render_spoken_archive(line: ArchiveLine, *, is_previous: bool = False) -> st
 
 
 def render_spoken_memory(*, target_label: str, commitment: Commitment, is_previous: bool = False) -> str:
-    """回复器档：Planner 点名的那一条，交到 Replyer 手里（至多一条，不含编号与原话）。"""
+    """回复器档：Planner 点名的那一条，交到 Replier 手里（至多一条，不含编号与原话）。"""
     what = render_commitment_text(commitment, spoken=True)
     if not what:
         return ""

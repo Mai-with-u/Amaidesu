@@ -14,7 +14,7 @@
     prompt_mgr = get_prompt_manager()
 
     # 渲染模板（键来自 frontmatter 的 name）
-    result = prompt_mgr.render("amaidesu_replyer", text="你好")
+    result = prompt_mgr.render("amaidesu_replier", text="你好")
     ```
 """
 

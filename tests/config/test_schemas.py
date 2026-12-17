@@ -55,7 +55,7 @@ def test_streamer_persona_and_context_defaults() -> None:
     assert persona.personality == (
         "活泼开朗，有些调皮，好奇心重，爱接梗。遇到游戏里的破事反应很大，会当场叫出来；偶尔会突然较真，较真起来一板一眼。"
     )
-    # v2.0.45 迁移钩子后旧默认（含"适当使用emoji"）已改写，见 replyer_style_drop_emoji
+    # v2.0.45 迁移钩子后旧默认（含"适当使用emoji"）已改写，见 replier_style_drop_emoji
     assert persona.style_constraints == "口语化，短句为主，偶尔玩个梗"
     assert persona.behavior_style.startswith("积极与观众互动")  # Planner 规划器注入契约，必须非空
 
@@ -79,7 +79,7 @@ def test_model_config_three_layer_defaults() -> None:
     )  # 决策稳、表达活
     assert tuple(LLMProfilesConfig.model_fields) == (
         "planner",
-        "replyer",
+        "replier",
         "summary",
         "settle",
         "minecraft",

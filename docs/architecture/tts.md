@@ -50,7 +50,7 @@ GSV 的服务部署、参考音频与多音字维护见 [GPT-SoVITS 语音服务
 ## 播放链
 
 ```
-Replyer 产出 speech
+Replier 产出 speech
   → SpeechDispatcher 生成 utterance_id（utt_<毫秒时间戳>_<序号>）
   → UtteranceQueue（FIFO 单 worker 串行；入队即返回，不阻塞决策循环）
   → 引擎合成 + 声卡播放

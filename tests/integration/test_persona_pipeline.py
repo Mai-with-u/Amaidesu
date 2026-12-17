@@ -1,7 +1,7 @@
 """人设供应链端到端防回退（配置→提示词）。
 
 人设唯一来源是 agents.toml ``[agents.streamer.persona]``：
-  1. 回复器：StreamerAgent 构造期把 bot_name/personality/style_constraints 注入 Replyer，
+  1. 回复器：StreamerAgent 构造期把 bot_name/personality/style_constraints 注入 Replier，
      prompt 渲染 kwargs 必须等于配置值（非 _DEFAULT_* 硬编码兜底）；说话风格属于人设，进 system 人设块。
   2. 规划器：behavior_style 仅注入 Planner 且原文不动；bot_name/personality 同时注入 Planner（房管据此替她
      挑话题、定态度），边界栏（boundaries）作为独立变量进 Planner，不拼进行动准则；style_constraints
@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.agents.minecraft.config import MinecraftConfig
-from src.agents.streamer import replyer
+from src.agents.streamer import replier
 from src.agents.streamer.config import StreamerConfig, StreamerPersonaConfig
 from src.agents.streamer.persona_rules import boundaries_line
 from src.agents.streamer.plan import DecisionPlan
@@ -54,7 +54,7 @@ def streamer() -> tuple[Any, MagicMock, MagicMock]:
     return agent, llm, prompt
 
 
-async def test_replyer_renders_config_persona_and_never_the_planner_only_behavior_style(streamer) -> None:
+async def test_replier_renders_config_persona_and_never_the_planner_only_behavior_style(streamer) -> None:
     """system 稳定段承载全程不变的人设：bot_name/personality 原样注入，说话风格（style_constraints）
     渲染成人设块里的"说话风格：…"一段，不再进本轮输入模板；behavior_style 只进 Planner。
     audience_salutation 已随模板硬编码退役：Schema 不再承载，配置传入即加载期未知字段硬错。"""
@@ -64,16 +64,16 @@ async def test_replyer_renders_config_persona_and_never_the_planner_only_behavio
     llm.generate = AsyncMock(return_value=Response(success=True, content="测试回复"))  # 纯文本契约：正文即台词
     plan = DecisionPlan(should_reply=True, target="all", topic_summary="测试话题", reply_guidance="按配置 persona 回答")
 
-    assert await agent._replyer.generate(plan, []) is not None
+    assert await agent._replier.generate(plan, []) is not None
 
     by_template = {call.args[0]: call.kwargs for call in prompt.render.call_args_list}
-    system_kwargs = by_template["amaidesu_replyer_system"]
+    system_kwargs = by_template["amaidesu_replier_system"]
     assert {f: system_kwargs.get(f) for f in ("bot_name", "personality")} == {
         f: _PERSONA[f] for f in ("bot_name", "personality")
     }
     assert "audience_salutation" not in system_kwargs  # 变量已退役：模板正文硬编码，传参即渲染期硬错
     assert _PERSONA["style_constraints"] in system_kwargs["style_section"]  # 说话风格属人设，进 system 人设块
-    assert "style_constraints" not in by_template["amaidesu_replyer"]  # 本轮输入模板不再带风格
+    assert "style_constraints" not in by_template["amaidesu_replier"]  # 本轮输入模板不再带风格
     assert all("behavior_style" not in kwargs for kwargs in by_template.values())  # 决策/回复器分离契约
 
 
@@ -102,7 +102,7 @@ async def test_planner_gets_behavior_style_only_and_none_of_the_expression_side_
     boundaries_rule = kwargs.get("boundaries_rule") or ""
     assert boundaries_line(StreamerPersonaConfig().boundaries) in boundaries_rule
     assert "发言要点里别替她答应" in boundaries_rule
-    # 房管也要知道她是谁：名字与性格进规划器；措辞风格仍只归 Replyer 回复器
+    # 房管也要知道她是谁：名字与性格进规划器；措辞风格仍只归 Replier 回复器
     assert (kwargs.get("bot_name"), kwargs.get("personality")) == (_PERSONA["bot_name"], _PERSONA["personality"])
     assert "style_constraints" not in kwargs
 
@@ -112,7 +112,7 @@ def test_default_bot_name_is_maimai_everywhere_and_the_legacy_name_is_gone() -> 
         "StreamerPersonaConfig": StreamerPersonaConfig().bot_name,
         "StreamerConfig.persona": StreamerConfig().persona.bot_name,
         "AgentsConfig.streamer.persona": AgentsConfig().streamer.persona.bot_name,
-        "replyer._DEFAULT_BOT_NAME": replyer._DEFAULT_BOT_NAME,
+        "replier._DEFAULT_BOT_NAME": replier._DEFAULT_BOT_NAME,
     }
 
     assert defaults == dict.fromkeys(defaults, "麦麦")  # 任何一处出现历史默认值 "爱德丝" 即回归

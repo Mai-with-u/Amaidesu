@@ -48,7 +48,7 @@ if TYPE_CHECKING:
     from src.modules.events.payloads.tasks import TaskChangedPayload
 
 from .round_context import (
-    _PROFILE_REPLYER,
+    _PROFILE_REPLIER,
     _PROFILE_VERIFIER,
     _ROUND_BATCH_NAMES,
 )
@@ -472,7 +472,7 @@ class StreamerGameEventsMixin:
                         tool_name=name,
                         arguments={},
                         source="mouth-scene",
-                        caller_profile=_PROFILE_REPLYER,
+                        caller_profile=_PROFILE_REPLIER,
                         invoking_agent="streamer",
                     )
                 )

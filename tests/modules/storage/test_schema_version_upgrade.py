@@ -347,7 +347,7 @@ def test_v12_to_v13_adds_breakdown_column() -> None:
     conn.executescript(_V12_LLM_REQUESTS_SQL)
     conn.execute(
         "INSERT INTO llm_requests(request_id, timestamp_ms, profile_name, model_name, prompt_tokens)"
-        " VALUES ('r_old', 1000, 'replyer', 'model-a', 100)"
+        " VALUES ('r_old', 1000, 'replier', 'model-a', 100)"
     )
     for _ in range(2):
         v13_migrate(conn)

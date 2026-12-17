@@ -221,7 +221,7 @@ async def record_call_outcome(
     Args:
         repo: 存储仓储
         request_id: 请求标识（两表连接键）
-        profile_name: LLM 用途 profile 名（planner / replyer / ...）
+        profile_name: LLM 用途 profile 名（planner / replier / ...）
         model_name: 实际调用的 API 模型标识（费用计算键）
         request_type: 调用入口（generate / generate_vision / generate_audio）
         provider_name: provider 注册名（聚合记录归属；未知填 unknown）

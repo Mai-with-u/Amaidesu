@@ -340,7 +340,7 @@ _FIELD_ROW_LAYOUT: dict[str, tuple[str, str]] = {
     "agents.agents.streamer.planner_recent_relays_max": ("planner-recall", "上下文回看"),
     "agents.agents.streamer.speech_max_chars": ("speech-budget", "台词预算"),
     "agents.agents.streamer.talk_speech_max_chars": ("speech-budget", "台词预算"),
-    "agents.agents.streamer.replyer_history_items": ("speech-budget", "台词预算"),
+    "agents.agents.streamer.replier_history_items": ("speech-budget", "台词预算"),
     "agents.agents.streamer.memory_passive_recall_enabled": ("passive-recall", "被动想起"),
     "agents.agents.streamer.memory_passive_recall_vector_enabled": ("passive-recall", "被动想起"),
     # 主播 Agent：上下文预算与水位线
@@ -685,7 +685,7 @@ for _profile_name in (
     "minecraft",
     "minecraft_builder",
     "planner",
-    "replyer",
+    "replier",
     "settle",
     "simulator",
     "summary",

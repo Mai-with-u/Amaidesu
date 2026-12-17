@@ -1,4 +1,4 @@
-"""replyer 模板工具守护测试。
+"""replier 模板工具守护测试。
 
 锁定契约：模板不再承诺"动作工具"（动作执行归 Planner ReAct 循环的 registry
 工具调用）；回复器已无工具清单（自训练模型纯文本契约）。提示词散文本身
@@ -9,12 +9,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from src.agents.streamer import replyer as replyer_module
+from src.agents.streamer import replier as replier_module
 
-_PROMPTS_DIR = Path(replyer_module.__file__).parent / "prompts"
+_PROMPTS_DIR = Path(replier_module.__file__).parent / "prompts"
 _TEMPLATE_PATHS = [
-    _PROMPTS_DIR / "amaidesu_replyer_system.md",
-    _PROMPTS_DIR / "amaidesu_replyer.md",
+    _PROMPTS_DIR / "amaidesu_replier_system.md",
+    _PROMPTS_DIR / "amaidesu_replier.md",
 ]
 
 

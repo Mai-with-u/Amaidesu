@@ -182,7 +182,7 @@ Agent 内部件处置轴（AGENTS.md 同款表述）；组件顶层定类见[判
 | 类别 | 处置 | 例子 |
 |------|------|------|
 | LLM 可调的内部工具 | **注册 + 名单隔离**（名单填自己或指定受众） | `streamer_reply`、`minecraft_todo` |
-| Planner / Replyer 类本体 | **留在 Agent 内部，不进表**（Agent 的决策/表达部件，代码直连） | Planner、Replyer |
+| Planner / Replier 类本体 | **留在 Agent 内部，不进表**（Agent 的决策/表达部件，代码直连） | Planner、Replier |
 | 代码直连的内部件 | **不是工具、不进表**（无 ToolSpec，被调才干活的纯代码部件） | ProactiveTrigger、命令解析原语 |
 
 ### 可见名单机制

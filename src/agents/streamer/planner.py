@@ -11,7 +11,7 @@
 1. **人设行为准则注入**：系统提示词注入 ``$behavior_style``（行动准则：
    何时参与聊天、如何观察局面、何时保持安静）——来自 [persona].behavior_style。
 2. **人设分工**：Planner 注入 ``$bot_name`` / ``$personality``——知道她是谁，才能替她挑话题、
-   在回复指引里定下她对这件事的态度；措辞风格 ``$style_constraints`` 仍只注入 Replyer。
+   在回复指引里定下她对这件事的态度；措辞风格 ``$style_constraints`` 仍只注入 Replier。
    身份仍是房管：发言要点的事实部分保持客观可核对，态度与语气只写在回复指引里。
 3. **高质量模型**：Planner profile 默认 ``planner``（StreamerAgent 装配期硬编码
    传入 `_PROFILE_PLANNER`）——ReAct 规划器做工具编排与表达意图构思，
@@ -121,7 +121,7 @@ class PlannerConfig(BaseConfig):
     仅声明 Planner 直接使用的字段；装配方把 StreamerConfig 上的对应值
     （含从 proactive.cold_timeout_ms 折算的冷场阈值）抄录成构造参数，
     Planner 不再感知完整 Agent 配置形状。LLM profile 用途名
-    （"planner"/"replyer"/"summary"）由 StreamerAgent 装配期硬编码，
+    （"planner"/"replier"/"summary"）由 StreamerAgent 装配期硬编码，
     不作为配置字段透传。
     """
 

@@ -14,7 +14,7 @@ from .session_scope import ClosingSession
 
 # LLM profile 用途名（与 [llm_profiles.<name>] 三层结构对齐；model.toml 必填 6 成员）
 _PROFILE_PLANNER = "planner"
-_PROFILE_REPLYER = "replyer"
+_PROFILE_REPLIER = "replier"
 # 出声前核对器独立档：缺省引用与表达档相同的模型但不下发思考强度，用户可在 model.toml 换小模型
 _PROFILE_VERIFIER = "verifier"
 

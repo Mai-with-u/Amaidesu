@@ -791,14 +791,14 @@ describe('思考行合成与归并', () => {
       source: '',
     });
 
-    const replyer = buildThinkingRow({
+    const replier = buildThinkingRow({
       roundId: 'r1',
-      phase: 'replyer',
+      phase: 'replier',
       step: 1,
       tsMs: 100,
       text: 't',
     });
-    expect(replyer.actor).toBe('生成思考');
+    expect(replier.actor).toBe('生成思考');
 
     const minecraft = buildThinkingRow({
       roundId: 'r1',
@@ -826,9 +826,9 @@ describe('思考行合成与归并', () => {
   it('mergeEntriesByTime：同毫秒思考行先于事件（思考先于同刻落地的事件）', () => {
     const entries = [makeEntry({ id: 'e1', kind: 'danmaku', tsMs: 1000, text: '' })];
     const rows = [
-      buildThinkingRow({ roundId: 'r', phase: 'replyer', step: 1, tsMs: 1000, text: '' }),
+      buildThinkingRow({ roundId: 'r', phase: 'replier', step: 1, tsMs: 1000, text: '' }),
     ];
-    expect(mergeEntriesByTime(entries, rows).map(e => e.id)).toEqual(['think:r:replyer:1', 'e1']);
+    expect(mergeEntriesByTime(entries, rows).map(e => e.id)).toEqual(['think:r:replier:1', 'e1']);
   });
 });
 

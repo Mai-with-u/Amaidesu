@@ -1,15 +1,15 @@
 """reply_tool - 主播表达工具（Planner ReAct 循环的出口）
 
 **真工具**——注册到 ToolRegistry 供 LLM 调用；底层执行器是
-``Replyer`` 回复器（Agent 内部件，**不**注册为工具）。
+``Replier`` 回复器（Agent 内部件，**不**注册为工具）。
 
 调用链（Planner ReAct 架构）：
 - Planner（决策主体，ReAct 循环）决定说话时调用 reply 工具
-- reply 工具 invoke → Replyer.generate（复古提示词渲染 + 纯文本台词 + 敏感词净化）
+- reply 工具 invoke → Replier.generate（复古提示词渲染 + 纯文本台词 + 敏感词净化）
 - 返回 {speech, emotion, metadata}——由 StreamerAgent 送发言队列（TTS/字幕/虚拟形象）
 
 工具契约：
-- kind: ``"sync"``（gather 等齐结果；Replyer 是一次性 LLM 调用，不是 fire-and-forget）
+- kind: ``"sync"``（gather 等齐结果；Replier 是一次性 LLM 调用，不是 fire-and-forget）
 - provider: ``"streamer"``（主播 Agent 自有工具；全名 streamer_reply）
 - arguments: ``{topic_summary, emotion, intensity, is_novel, reply_guidance?, topic_tag?, target?}``
 - 新颖自检：``is_novel=false`` 或未如实申报布尔值立即打回——她说出的内容有没有新东西，
@@ -34,7 +34,7 @@ from src.modules.types.emotion_vocab import EMOTION_CN_ALIASES, Emotion
 
 from .. import canonical
 from ..plan import DecisionPlan, ReplyRoundAttachment, assistant_speech_lines
-from ..replyer import Replyer, collect_keep_names
+from ..replier import Replier, collect_keep_names
 
 __all__ = [
     "build_reply_tool_spec",
@@ -107,7 +107,7 @@ def known_emotion_label(raw: Any) -> bool:
 _REPLY_TOOL_NAME = "reply"
 _REPLY_TOOL_DESCRIPTION = (
     "主播发言：消费 Planner 决策（topic_summary / reply_guidance / target），"
-    "由 Planner 提供情绪与强度，Replyer 只生成纯文本台词。"
+    "由 Planner 提供情绪与强度，Replier 只生成纯文本台词。"
     "仅在 Planner 明确 should_reply=true 时调用；否则 LLM 应保持沉默。"
     "返回 {speech, emotion, metadata}，由发声管线消费。"
 )
@@ -257,7 +257,7 @@ class ReplyToolProvider(BaseToolProvider):
     """reply 工具的 Provider（满足 ``ToolProvider`` 协议）。
 
     StreamerAgent 直接 ``registry.register_provider(reply_tool_provider)`` 注册。
-    实现 ``invoke`` 时按 ``invocation.tool_name == 全名（streamer_reply）`` 分发到 ``Replyer``。
+    实现 ``invoke`` 时按 ``invocation.tool_name == 全名（streamer_reply）`` 分发到 ``Replier``。
     """
 
     # 工具分类（provider=提供者名、category=分组、tools.toml 段=配置地址，三者正交）：
@@ -267,13 +267,13 @@ class ReplyToolProvider(BaseToolProvider):
     def __init__(
         self,
         *,
-        replyer: Replyer,
+        replier: Replier,
         history_provider: Optional[Any] = None,
         rundown_text_provider: Optional[Any] = None,
         name_aliases_provider: Optional[Any] = None,
         event_bus: Optional[Any] = None,
     ) -> None:
-        self._replyer = replyer
+        self._replier = replier
         self._history_provider = history_provider
         self._rundown_text_provider = rundown_text_provider
         self._name_aliases_provider = name_aliases_provider
@@ -356,8 +356,8 @@ class ReplyToolProvider(BaseToolProvider):
         - 本回合发言要点（思考流回调/弹幕批/游戏聊天/状态事实块/闸豁免）从
           ``invocation.attachment`` 取（``ReplyRoundAttachment``；None 按空材料处理，
           attachment 为其他类型属编程错误，返回失败结果暴露）
-        - 把意图参数适配为 DecisionPlan(should_reply=True)（Replyer.generate 接口形态）
-        - 调用 Replyer.generate
+        - 把意图参数适配为 DecisionPlan(should_reply=True)（Replier.generate 接口形态）
+        - 调用 Replier.generate
         - 返回 ToolExecutionResult（成功时 structured_content 为结果 dict，失败时 error_message 非空）
         """
         if invocation.tool_name != _REPLY_TOOL_FULL_NAME:
@@ -490,7 +490,7 @@ class ReplyToolProvider(BaseToolProvider):
         name_aliases = await self._resolve_name_aliases(alias_lookup_names)
         extra_generate_kwargs: Dict[str, Any] = {"name_aliases": name_aliases} if name_aliases else {}
         try:
-            result = await self._replyer.generate(
+            result = await self._replier.generate(
                 plan=plan,
                 batch=batch,
                 history=history,
@@ -507,18 +507,18 @@ class ReplyToolProvider(BaseToolProvider):
                 **extra_generate_kwargs,
             )
         except Exception as exc:
-            self._logger.exception(f"reply_tool: Replyer.generate 抛出未捕获异常: {exc}")
+            self._logger.exception(f"reply_tool: Replier.generate 抛出未捕获异常: {exc}")
             return ToolExecutionResult(
                 tool_name=invocation.tool_name,
                 success=False,
-                error_message=f"Replyer.generate 异常: {type(exc).__name__}: {exc}",
+                error_message=f"Replier.generate 异常: {type(exc).__name__}: {exc}",
             )
 
         if result is None:
             return ToolExecutionResult(
                 tool_name=invocation.tool_name,
                 success=False,
-                error_message="Replyer 返回 None（LLM 失败 / 空台词 / word_filter 丢弃）",
+                error_message="Replier 返回 None（LLM 失败 / 空台词 / word_filter 丢弃）",
             )
 
         metadata: Dict[str, Any] = {

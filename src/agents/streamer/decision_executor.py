@@ -430,7 +430,7 @@ class DecisionRoundExecutor:
         # 未说话（自然终止/超步/LLM 失败/reply 工具失败）——静默收场
         if not outcome.replied:
             self._stats.total_no_action += 1
-            self._stats.replyer_failures += outcome.reply_failures
+            self._stats.replier_failures += outcome.reply_failures
             if outcome.error:
                 self._stats.planner_failures += 1
                 result["error"] = f"planner_failed: {outcome.error}"

@@ -150,7 +150,7 @@ export interface LLMRequestHistorySummary {
   request_id: string;
   /** 请求时刻（Unix 毫秒） */
   timestamp_ms: number;
-  /** LLM 用途 profile 名（planner/replyer/vision/minecraft/simulator/...） */
+  /** LLM 用途 profile 名（planner/replier/vision/minecraft/simulator/...） */
   profile_name: string;
   model_name: string;
   prompt_preview: string;
@@ -176,7 +176,7 @@ export interface LLMRequestHistory {
   request_id: string;
   /** 请求时刻（Unix 毫秒） */
   timestamp_ms: number;
-  /** LLM 用途 profile 名（planner/replyer/vision/minecraft/simulator/...） */
+  /** LLM 用途 profile 名（planner/replier/vision/minecraft/simulator/...） */
   profile_name: string;
   model_name: string;
   request_params: Record<string, unknown>;

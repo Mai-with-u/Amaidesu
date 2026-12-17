@@ -1,6 +1,6 @@
 // useThinkingStream.ts 思考流视图层合成的测试
 //
-// 覆盖：WS 消息过滤、增量合批落状态、段累积（planner/minecraft/replyer）、
+// 覆盖：WS 消息过滤、增量合批落状态、段累积（planner/minecraft/replier）、
 // 轮数/步数上限保尾、隐藏水位过滤、单例语义（重复调用状态保留）。
 //
 // 状态是模块级单例（切页保留）——每个用例用 vi.resetModules + 动态 import
@@ -121,13 +121,13 @@ describe('useThinkingStream', () => {
     expect(liveThinkingRows.value[0]).toMatchObject({ id: 'think:r1:planner:1', text: 'AB' });
   });
 
-  it('replyer 段独立累积；planner 与 minecraft 按 (phase, step) 各自成段', () => {
+  it('replier 段独立累积；planner 与 minecraft 按 (phase, step) 各自成段', () => {
     const { liveThinkingRows } = mount();
     handler(
       streamMessage([
         { round_id: 'r1', phase: 'planner', step: 2, text_delta: '规划' },
         { round_id: 'r1', phase: 'minecraft', step: 1, text_delta: '挖矿' },
-        { round_id: 'r1', phase: 'replyer', step: 1, text_delta: '回复' },
+        { round_id: 'r1', phase: 'replier', step: 1, text_delta: '回复' },
       ]),
     );
     vi.advanceTimersByTime(150);
@@ -220,11 +220,11 @@ describe('useThinkingStream', () => {
     expect(liveThinkingRows.value[0].streaming).toBe(false);
   });
 
-  it('replyer 段同样接收结束帧翻已结束', () => {
+  it('replier 段同样接收结束帧翻已结束', () => {
     const { liveThinkingRows } = mount();
-    handler(streamMessage([{ round_id: 'r1', phase: 'replyer', step: 1, text_delta: '说' }]));
+    handler(streamMessage([{ round_id: 'r1', phase: 'replier', step: 1, text_delta: '说' }]));
     vi.advanceTimersByTime(150);
-    handler(endMessage('r1', 'replyer', 1));
+    handler(endMessage('r1', 'replier', 1));
     vi.advanceTimersByTime(150);
     expect(liveThinkingRows.value[0].streaming).toBe(false);
   });

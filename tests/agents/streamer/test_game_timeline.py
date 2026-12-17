@@ -245,11 +245,11 @@ def test_compose_facts_receipts_follow_event_lines() -> None:
 
 
 async def _capture_turn_input(state_facts: str) -> str:
-    """用固定渲染桩驱动 Replyer，返回模板收到的 state_facts 值。"""
+    """用固定渲染桩驱动 Replier，返回模板收到的 state_facts 值。"""
     from unittest.mock import MagicMock
 
     from src.agents.streamer.plan import DecisionPlan
-    from src.agents.streamer.replyer import Replyer
+    from src.agents.streamer.replier import Replier
     from tests.helpers import llm_response
 
     prompt = MagicMock()
@@ -261,14 +261,14 @@ async def _capture_turn_input(state_facts: str) -> str:
         return llm_response(success=True, content="好的")
 
     llm.generate = _generate
-    replyer = Replyer({}, llm, prompt)
+    replier = Replier({}, llm, prompt)
     plan = DecisionPlan(should_reply=True, topic_summary="状态同步")
-    await replyer.generate(plan, [], state_facts=state_facts)
+    await replier.generate(plan, [], state_facts=state_facts)
     return prompt.render.call_args.kwargs["state_facts"]
 
 
 @pytest.mark.asyncio
-async def test_replyer_renders_state_facts_or_placeholder() -> None:
+async def test_replier_renders_state_facts_or_placeholder() -> None:
     """事实块原样进"当前状态（客观事实）"分节；空块占位为"（无）"。"""
     line = "[20:10 游戏·minecraft·report] 交付完成"
     assert await _capture_turn_input(line) == line
@@ -287,14 +287,14 @@ async def test_planner_hands_state_facts_to_reply_tool() -> None:
     from src.modules.tools.models import ToolExecutionResult
 
     seen: List[str] = []
-    replyer = MagicMock()
+    replier = MagicMock()
 
     async def _generate(**kwargs: Any) -> Dict[str, Any]:
         seen.append(kwargs["state_facts"])
         return {"speech": "刚做完一件事", "emotion": {"name": "happy", "intensity": 0.5}, "metadata": {}}
 
-    replyer.generate = AsyncMock(side_effect=_generate)
-    provider = ReplyToolProvider(replyer=replyer)
+    replier.generate = AsyncMock(side_effect=_generate)
+    provider = ReplyToolProvider(replier=replier)
     registry = MagicMock()
     registry.list_tools = MagicMock(return_value=[])
 
@@ -459,9 +459,9 @@ def test_chat_mention_mark_follows_the_turn_into_the_timeline() -> None:
     assert all("[id:" not in note.line for note in batch.player_notes)
 
 
-def test_replyer_dialogue_strips_game_chat_message_id() -> None:
+def test_replier_dialogue_strips_game_chat_message_id() -> None:
     """回复器聊天记录里的游戏公屏行与弹幕行同一办法剥掉消息号。"""
-    from src.agents.streamer.replyer import _history_entry, _strip_id_tag
+    from src.agents.streamer.replier import _history_entry, _strip_id_tag
 
     timeline = GameTimeline()
     timeline.record_chat("minecraft", "玩家 Alex：嗨", _ts(20, 1), speaker="uuid-a", who="Alex", message_id="e5f6")

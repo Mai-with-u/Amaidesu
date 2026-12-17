@@ -1,4 +1,4 @@
-"""思考流旁路通道：上下文只转发 reasoning 增量，Planner/Replyer 拿到回调，观测失败不反噬 reply"""
+"""思考流旁路通道：上下文只转发 reasoning 增量，Planner/Replier 拿到回调，观测失败不反噬 reply"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from src.agents.streamer.plan import ReplyRoundAttachment
 from src.agents.streamer.planner import PlannerConfig, Planner
-from src.agents.streamer.replyer import Replyer
+from src.agents.streamer.replier import Replier
 from src.agents.streamer.thinking_stream import ThinkingStreamContext
 from src.agents.streamer.tools.reply_tool import ReplyToolProvider
 from src.modules.llm.payload import Response
@@ -36,12 +36,12 @@ def test_context_forwards_reasoning_only_with_increasing_seq():
     planner_cb("content", "正文增量")
     planner_cb("reasoning", "")
     planner_cb("reasoning", "想二")
-    ctx.callback_for("replyer", 1)("reasoning", "回复器思考")
+    ctx.callback_for("replier", 1)("reasoning", "回复器思考")
 
     assert [(c["phase"], c["step"], c["seq"], c["text_delta"]) for c in sink.calls] == [
         ("planner", 1, 1, "想一"),
         ("planner", 1, 2, "想二"),
-        ("replyer", 1, 3, "回复器思考"),
+        ("replier", 1, 3, "回复器思考"),
     ]
     assert {c["round_id"] for c in sink.calls} == {"round_1"}
 
@@ -62,7 +62,7 @@ def test_context_stream_end_per_retry_attempt():
     """重试语义：失败收尾 → 再想 → 再次收尾，两段流各发一次 end，增量连续追加。"""
     sink = _RecordingSink()
     ctx = ThinkingStreamContext(sink, round_id="round_1")
-    cb = ctx.callback_for("replyer", 1)
+    cb = ctx.callback_for("replier", 1)
     cb("reasoning", "第一次")
     cb("stream_end", "")
     cb("reasoning", "第二次")
@@ -114,10 +114,10 @@ async def test_planner_passes_thinking_callback_to_llm():
 # ReplyToolProvider：思考回调随 attachment 传入
 
 
-def _make_provider_with_replyer_capture() -> tuple[ReplyToolProvider, Dict[str, Any]]:
+def _make_provider_with_replier_capture() -> tuple[ReplyToolProvider, Dict[str, Any]]:
     captured: Dict[str, Any] = {}
 
-    class _Replyer:
+    class _Replier:
         async def generate(self, **kwargs):
             captured.update(kwargs)
             if kwargs.get("on_delta") is not None:
@@ -125,16 +125,16 @@ def _make_provider_with_replyer_capture() -> tuple[ReplyToolProvider, Dict[str, 
             return {"speech": "台词", "emotion": {"name": "neutral", "intensity": 0.5}, "actions": []}
 
     provider = ReplyToolProvider(
-        replyer=cast(Replyer, _Replyer()),
+        replier=cast(Replier, _Replier()),
     )
     return provider, captured
 
 
 async def test_provider_passes_thinking_callback_via_attachment():
-    provider, captured = _make_provider_with_replyer_capture()
+    provider, captured = _make_provider_with_replier_capture()
     sink = _RecordingSink()
     ctx = ThinkingStreamContext(sink, round_id="round_1")
-    callback = ctx.callback_for("replyer", 1)
+    callback = ctx.callback_for("replier", 1)
 
     result = await provider.invoke(
         ToolInvocation(
@@ -157,12 +157,12 @@ async def test_provider_emit_verdict_failure_does_not_block_invoke():
     """观测旁路失败不应反噬调用方：emit 抛异常时 invoke 仍正常返回结果。
 
     锁定的行为：``_emit_verdict`` 把 ``event_bus.emit`` 放进 ``try/except``；
-    即便 ``emit`` 抛 ``RuntimeError``，``invoke`` 主路径（``Replyer.generate``
+    即便 ``emit`` 抛 ``RuntimeError``，``invoke`` 主路径（``Replier.generate``
     调用 + 返回 ``ToolExecutionResult(success=True, structured_content=...)``）
     必须不受影响。覆盖同步转异步 + 删除 ``create_task`` 后的回归面。
     """
 
-    class _Replyer:
+    class _Replier:
         async def generate(self, **kwargs):
             return {"speech": "台词", "llm_request_id": None}
 
@@ -171,7 +171,7 @@ async def test_provider_emit_verdict_failure_does_not_block_invoke():
     failing_bus.emit = AsyncMock(side_effect=RuntimeError("emit downstream boom"))
 
     provider = ReplyToolProvider(
-        replyer=cast(Replyer, _Replyer()),
+        replier=cast(Replier, _Replier()),
         event_bus=failing_bus,
     )
 
@@ -186,7 +186,7 @@ async def test_provider_emit_verdict_failure_does_not_block_invoke():
     assert failing_bus.emit.await_count == 1
     assert result.success is True
     assert result.error_message == ""
-    # 纯文本契约：Replyer 只出台词，emotion/metadata 由 reply_tool 按 Planner 参数组装
+    # 纯文本契约：Replier 只出台词，emotion/metadata 由 reply_tool 按 Planner 参数组装
     assert result.structured_content == {
         "speech": "台词",
         "emotion": {"name": "neutral", "intensity": 0.5},

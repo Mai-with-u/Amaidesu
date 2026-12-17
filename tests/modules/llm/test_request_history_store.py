@@ -56,7 +56,7 @@ async def _record_outcome(
 async def test_records_persist_and_query_with_paging_filters_and_detail(store, manager) -> None:
     await _record_outcome(store, "req-0", ts_ms=1_000)
     await _record_outcome(store, "req-1", ts_ms=2_000, success=False)
-    await _record_outcome(store, "req-2", ts_ms=3_000, model="glm-y", profile_name="replyer")
+    await _record_outcome(store, "req-2", ts_ms=3_000, model="glm-y", profile_name="replier")
 
     row = (await store.execute("SELECT * FROM llm_requests WHERE request_id='req-0'"))[0]
     assert (row["total_tokens"], row["success"]) == (15, 1)
@@ -75,7 +75,7 @@ async def test_records_persist_and_query_with_paging_filters_and_detail(store, m
 
     assert ids(await manager.get_history(success_only=True)) == ["req-2", "req-0"]
     assert ids(await manager.get_history(model_name="glm-x")) == ["req-1", "req-0"]
-    assert ids(await manager.get_history(profile_name="replyer")) == ["req-2"]
+    assert ids(await manager.get_history(profile_name="replier")) == ["req-2"]
     assert (await manager.get_request_by_id("req-0"))["request_id"] == "req-0"
     assert await manager.get_request_by_id("missing") is None
 

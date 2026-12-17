@@ -16,7 +16,7 @@ import type {
 //
 // `GET /streamer/status`：主播 Agent 状态 + 运行统计 + 配置摘要（agent 未注册时
 // available=false，前端按空态渲染）。
-// `POST /streamer/test-decision`：手动驱动一次两阶段决策（Planner → Replyer），
+// `POST /streamer/test-decision`：手动驱动一次两阶段决策（Planner → Replier），
 // 同步长请求（两段 LLM，典型 10~30s），单独放宽 timeout 至 120s。
 // `POST /streamer/trigger-proactive`：真实限流链路的外部主动发言触发（置位语义，
 // 下个 flush tick 经限流判定后才可能开口）。

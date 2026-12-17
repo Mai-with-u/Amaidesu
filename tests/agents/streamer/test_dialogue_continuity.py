@@ -395,9 +395,9 @@ async def test_reply_runs_last_and_holds_round_batch() -> None:
         seen_batches.append([m.content for m in batch])
         return {"speech": "下一个环节！", "emotion": {"name": "happy", "intensity": 0.5}, "metadata": {}}
 
-    replyer = MagicMock()
-    replyer.generate = AsyncMock(side_effect=_generate_reply)
-    provider = ReplyToolProvider(replyer=replyer)
+    replier = MagicMock()
+    replier.generate = AsyncMock(side_effect=_generate_reply)
+    provider = ReplyToolProvider(replier=replier)
 
     async def _invoke(invocation: ToolInvocation) -> ToolExecutionResult:
         invoked.append(invocation.tool_name)
@@ -569,7 +569,7 @@ async def test_my_answer_clears_the_stuck_mark_so_later_reports_update_it() -> N
 def test_planner_prompt_hands_over_objective_brief_not_draft() -> None:
     """发言交接契约：topic_summary/reply_guidance 是任务书不是台词草稿——客观状态 + 方向与她的态度；示例不在场。
 
-    实测虚构剧情根因：planner 以主播身份写出带腔调的台词草稿，replyer 退化为扩写草稿——所以事实部分
+    实测虚构剧情根因：planner 以主播身份写出带腔调的台词草稿，replier 退化为扩写草稿——所以事实部分
     仍须客观、两段都禁第一人称与台词草稿。线上回放里有人味的台词又几乎都来自指引里写的态度
     （"带点疲惫的自嘲"），所以态度与语气正式归回复指引，但只针对已有事实、不夹带新事实。
     去原文示例（2026-11-05 拍板）：正误对照保留形态描述，成品句不进场——实测成品句会被逐字

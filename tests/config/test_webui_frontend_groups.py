@@ -19,7 +19,7 @@ PROFILE_NAMES = [
     "minecraft",
     "minecraft_builder",
     "planner",
-    "replyer",
+    "replier",
     "settle",
     "simulator",
     "summary",

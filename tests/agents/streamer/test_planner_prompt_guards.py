@@ -25,7 +25,7 @@ from src.modules.tools.registry import ToolRegistry
 from src.modules.utils.time_utils import now_ms
 from tests.modules.llm.fakes import FakeLLMManager
 
-#: 三条说话通路（Planner、Replyer、嘴）共用的 AI 声明口径，Planner 这条接在它后面补"发言要点要让她这样答"
+#: 三条说话通路（Planner、Replier、嘴）共用的 AI 声明口径，Planner 这条接在它后面补"发言要点要让她这样答"
 _AI_DECLARATION = "被问到是不是真人时，坦白自己是 AI 主播，可以俏皮，但不能否认"
 
 #: 「她是谁」一节的结尾：AI 声明那一段的最后一句，边界栏一行接在它后面

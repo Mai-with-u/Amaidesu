@@ -487,7 +487,7 @@ class ToolRegistry:
             category: 可选过滤（提供者自声明的分类，如 "avatar" /
                 "studio" / "game"）；None 不按分类过滤。
             include_disabled: True 时包含已停用工具（工具页展示全集用）；
-                LLM 可见性（Planner / Replyer / llm_defs.to_llm_definitions）走默认
+                LLM 可见性（Planner / Replier / llm_defs.to_llm_definitions）走默认
                 排除路径。
             include_tripped: True 时包含熔断中的工具（Dashboard 工具页展示全集用）。
                 默认排除以避免 LLM 看见已被摘除的工具。

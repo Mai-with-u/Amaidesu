@@ -1,4 +1,4 @@
-"""人设边界栏的统一写法：三条说话通路（Planner、Replyer、嘴）共用一份渲染。
+"""人设边界栏的统一写法：三条说话通路（Planner、Replier、嘴）共用一份渲染。
 
 边界栏是运营者在人设里写的"她不答应的事"（``[agents.streamer.persona].boundaries``）。
 三条通路各自把它放进规矩，但措辞与折行规则只在这里定义一次：运营者在 WebUI 里写成

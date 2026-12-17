@@ -92,19 +92,19 @@ class FakeRundownRepo:
 
 
 class ProfileRoutedFakeLLM(FakeLLMManager):
-    """基于统一 FakeLLMManager 的按 profile 分流剧本替身（区分 planner 与 replyer 调用）。"""
+    """基于统一 FakeLLMManager 的按 profile 分流剧本替身（区分 planner 与 replier 调用）。"""
 
     def __init__(
         self,
         *,
         planner_handler: Optional[Callable[[List[Dict[str, Any]], List[Dict[str, Any]]], Response]] = None,
-        replyer_handler: Optional[Callable[[List[Dict[str, Any]], str], Response]] = None,
+        replier_handler: Optional[Callable[[List[Dict[str, Any]], str], Response]] = None,
     ) -> None:
         super().__init__()
         self._planner_handler = planner_handler
-        self._replyer_handler = replyer_handler
+        self._replier_handler = replier_handler
         self.planner_calls: List[Dict[str, Any]] = []
-        self.replyer_calls: List[Dict[str, Any]] = []
+        self.replier_calls: List[Dict[str, Any]] = []
 
     async def generate(self, input: Any, **kwargs: Any) -> Response:
         profile = str(kwargs.get("profile") or "")
@@ -118,11 +118,11 @@ class ProfileRoutedFakeLLM(FakeLLMManager):
             if self._planner_handler is not None:
                 return self._planner_handler(messages, tools)
             return Response(success=True, content="", request_id=f"plan_{len(self.planner_calls)}")
-        if profile == "replyer":
-            self.replyer_calls.append(record)
-            if self._replyer_handler is not None:
-                return self._replyer_handler(messages, system)
-            return Response(success=True, content="好的收到啦！", request_id=f"rep_{len(self.replyer_calls)}")
+        if profile == "replier":
+            self.replier_calls.append(record)
+            if self._replier_handler is not None:
+                return self._replier_handler(messages, system)
+            return Response(success=True, content="好的收到啦！", request_id=f"rep_{len(self.replier_calls)}")
         return Response(success=True, content="", request_id=f"other_{len(self.calls)}")
 
 
@@ -155,7 +155,7 @@ async def start_dual_agent_rig(
     fake_clock: Any,
     mc_script: LlmScript,
     planner_handler: Optional[Callable[[List[Dict[str, Any]], List[Dict[str, Any]]], Response]] = None,
-    replyer_handler: Optional[Callable[[List[Dict[str, Any]], str], Response]] = None,
+    replier_handler: Optional[Callable[[List[Dict[str, Any]], str], Response]] = None,
     streamer_sections: Optional[Dict[str, Any]] = None,
     rundown: Optional[Rundown] = None,
     start_streamer_first: bool = True,
@@ -203,11 +203,11 @@ async def start_dual_agent_rig(
     server.enter_world("save_e2e_1", "联机冒险二周目")
     registry.register_provider(server)
 
-    # 装配真实 StreamerAgent（真实 Planner + 真实 Replyer + 真实 DecisionRoundExecutor + 真实 SpeechDispatcher）
+    # 装配真实 StreamerAgent（真实 Planner + 真实 Replier + 真实 DecisionRoundExecutor + 真实 SpeechDispatcher）
     effective_rundown = rundown or play_then_talk_rundown()
     streamer_llm = ProfileRoutedFakeLLM(
         planner_handler=planner_handler,
-        replyer_handler=replyer_handler,
+        replier_handler=replier_handler,
     )
     merged_sections: Dict[str, Any] = {
         "rundown_id": effective_rundown.rundown_id,

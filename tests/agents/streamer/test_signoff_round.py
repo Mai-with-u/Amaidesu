@@ -177,7 +177,7 @@ def _planner_requests(llm: MagicMock) -> List[str]:
     return [str(call.args[0]) for call in llm.generate.await_args_list if call.kwargs.get("profile") == "planner"]
 
 
-def _replyer_dialogues(prompt: MagicMock) -> List[str]:
+def _replier_dialogues(prompt: MagicMock) -> List[str]:
     """回复器每次渲染本轮输入时交进去的聊天记录（按渲染先后；只有回复器模板带这一项）。"""
     return [
         str(call.kwargs["dialogue_prompt"]) for call in prompt.render.call_args_list if "dialogue_prompt" in call.kwargs
@@ -187,7 +187,7 @@ def _replyer_dialogues(prompt: MagicMock) -> List[str]:
 async def _started_signoff_agent(
     stack: _LiveStack, llm: MagicMock, prompt: Optional[MagicMock] = None, *, with_sessions: bool = False
 ) -> StreamerAgent:
-    """真实 Planner + Replyer；只接聊天仓储与回顾、印象两张表（回忆工具要用），不起收播整理。
+    """真实 Planner + Replier；只接聊天仓储与回顾、印象两张表（回忆工具要用），不起收播整理。
 
     ``with_sessions`` 再接上场次表：备忘录每次写入落进场次行，用例才看得到哪一场存了什么；
     同时收播整理也会起（下播后后台用 summary 档位写一次回顾）。默认不接——接上后开播时会把
@@ -370,7 +370,7 @@ async def test_signoff_during_new_session_does_not_leak_into_concurrent_round(li
         await agent.stop()
 
     signoff_plan, regular_plan, regular_recall = _planner_requests(llm)
-    regular_reply, signoff_reply = _replyer_dialogues(prompt)
+    regular_reply, signoff_reply = _replier_dialogues(prompt)
     assert "彩排一下TNT阵" in signoff_plan
     assert "正式场终于开了" in regular_plan and "彩排一下TNT阵" not in regular_plan
     assert "正式那场挖到了钻石" in regular_recall and "彩排那场试了新皮肤" not in regular_recall, (

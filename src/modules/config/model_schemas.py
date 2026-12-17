@@ -4,7 +4,7 @@
 
 - ``[[llm_providers]]``：API 提供商（连接信息 / 鉴权 / 重试参数）
 - ``[[llm_models]]``：模型注册表（model_identifier / api_provider / 价格）
-- ``[llm_profiles.<name>]``：用途 profile（planner / replyer / summary /
+- ``[llm_profiles.<name>]``：用途 profile（planner / replier / summary /
   minecraft / minecraft_builder / vision / simulator）；引用 model_list，由 LLMManager 做选择
   与故障切换
 - ``[embedding]``：主播记忆语义检索用的嵌入服务（引用一个 provider；没填模型名就不开）
@@ -333,7 +333,7 @@ class LLMProfileConfig(BaseConfig):
 #: 上限各留几倍余量，只拦真正卡住的请求
 _PROFILE_PRESETS: dict[str, dict[str, Any]] = {
     "planner": {"slow_threshold_ms": 15_000, "give_up_ms": 120_000, "temperature": 0.7},
-    "replyer": {"slow_threshold_ms": 8_000, "give_up_ms": 60_000, "temperature": 0.2},
+    "replier": {"slow_threshold_ms": 8_000, "give_up_ms": 60_000, "temperature": 0.2},
     "summary": {"slow_threshold_ms": 30_000, "temperature": 0.3},
     "settle": {"slow_threshold_ms": 30_000, "temperature": 0.3},
     "minecraft": {"slow_threshold_ms": 15_000, "give_up_ms": 120_000, "temperature": 0.2},
@@ -369,9 +369,9 @@ class LLMProfilesConfig(BaseConfig):
         default_factory=lambda: _seed_profile("planner"),
         description="planner：思考与工具编排，温度偏高",
     )
-    replyer: LLMProfileConfig = Field(
-        default_factory=lambda: _seed_profile("replyer"),
-        description="replyer：主播回复生成，低温稳定",
+    replier: LLMProfileConfig = Field(
+        default_factory=lambda: _seed_profile("replier"),
+        description="replier：主播回复生成，低温稳定",
     )
     summary: LLMProfileConfig = Field(
         default_factory=lambda: _seed_profile("summary"),
@@ -475,16 +475,16 @@ class LLMProfilesConfig(BaseConfig):
         """
         if not isinstance(data, dict) or "verifier" in data:
             return data
-        replyer = data.get("replyer", {})
-        if isinstance(replyer, LLMProfileConfig):
-            replyer = replyer.model_dump()
-        if not isinstance(replyer, dict) or not isinstance(replyer.get("model_list"), list):
+        replier = data.get("replier", {})
+        if isinstance(replier, LLMProfileConfig):
+            replier = replier.model_dump()
+        if not isinstance(replier, dict) or not isinstance(replier.get("model_list"), list):
             return data
         return {
             **data,
             "verifier": {
                 **_PROFILE_PRESETS["verifier"],
-                "model_list": list(replyer["model_list"]),
+                "model_list": list(replier["model_list"]),
             },
         }
 
@@ -559,7 +559,7 @@ class ModelRootConfig(BaseConfig):
     对应 ``config/model.toml`` 文件，三层结构：
     - ``llm_providers``：provider 列表（API 连接共享）
     - ``llm_models``：模型注册表（model_identifier + 价格）
-    - ``llm_profiles``：用途 profile 字典（planner / replyer / summary /
+    - ``llm_profiles``：用途 profile 字典（planner / replier / summary /
       minecraft / minecraft_builder / vision / simulator）；成员由用途 Schema 定义
     """
 

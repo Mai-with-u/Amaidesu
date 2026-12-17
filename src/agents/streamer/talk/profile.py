@@ -27,7 +27,7 @@ _PLANNER_GUARDRAIL = (
     "以上设定是关于她自己的真实底子：自我介绍环节、相关话头展开或观众问起来历、外形与 AI 身份时"
     "自然拿出来聊；平时聊其他话题时不强行往设定词上扯，档案与记忆里都没写的现实生活经历一律不编。"
 )
-_REPLYER_GUARDRAIL = (
+_REPLIER_GUARDRAIL = (
     "以上是你自己的真实底子：自我介绍、聊到相关话头或观众问起你的来历、身上的细节与 AI 身份时"
     "自然讲出来；平时聊别的事不用每句往设定上靠，档案和发言要点里没写的现实生活经历不编。"
 )
@@ -116,7 +116,7 @@ class PersonaProfile(BaseModel):
         ]
         return _render_bounded(sections, guardrail=_PLANNER_GUARDRAIL, heading_prefix="##", max_chars=max_chars)
 
-    def render_for_replyer(self, *, max_chars: int = MAX_PROFILE_CHARS) -> str:
+    def render_for_replier(self, *, max_chars: int = MAX_PROFILE_CHARS) -> str:
         """渲染拼入回复器系统提示词「你是谁」末尾的结构化设定文本。"""
         outfit_heading = (
             f"当前舞台形象（观众眼里的你：{self.active_outfit_name}）"
@@ -130,7 +130,7 @@ class PersonaProfile(BaseModel):
             ("喜好与执念", self.likes_and_quirks),
             ("身边的人与直播日常", self.companions_and_routine),
         ]
-        return _render_bounded(sections, guardrail=_REPLYER_GUARDRAIL, heading_prefix="##", max_chars=max_chars)
+        return _render_bounded(sections, guardrail=_REPLIER_GUARDRAIL, heading_prefix="##", max_chars=max_chars)
 
 
 def _normalize_block(text: str) -> str:

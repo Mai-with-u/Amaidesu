@@ -84,7 +84,7 @@ def _last_user_text(call: Dict[str, Any]) -> str:
     return [m["content"] for m in call["input"] if m["role"] == "user"][-1]
 
 
-class _EchoReplyer:
+class _EchoReplier:
     """记录 generate 入参并回传纯文本台词的回复器替身。"""
 
     def __init__(self) -> None:
@@ -224,9 +224,9 @@ async def test_play_mode_unlocks_cold_material_after_one_silent_proactive_round(
 
 async def test_planner_passes_talk_mode_and_collects_beat_done_and_card_id(prompts: Any) -> None:
     """Planner 在杂谈档把 speech_mode=talk 传给回复器，并在 RoundOutcome 收回 beat_done 与 use_card_id。"""
-    replyer = _EchoReplyer()
+    replier = _EchoReplier()
     reg = ToolRegistry()
-    reg.register_provider(ReplyToolProvider(replyer=replyer))
+    reg.register_provider(ReplyToolProvider(replier=replier))
 
     llm = FakeLLMManager(
         responses=[
@@ -261,7 +261,7 @@ async def test_planner_passes_talk_mode_and_collects_beat_done_and_card_id(promp
 
     outcome = await planner.plan([], proactive=True)
     assert outcome.replied is True
-    assert replyer.calls[0]["speech_mode"] == "talk"
+    assert replier.calls[0]["speech_mode"] == "talk"
     assert outcome.reply_payload is not None and outcome.reply_payload.get("speech_mode") == "talk"
     assert outcome.beat_done is True
     assert outcome.use_card_id == 7

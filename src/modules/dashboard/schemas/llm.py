@@ -93,7 +93,7 @@ class LLMRequestHistoryResponse(BaseModel):
 
     request_id: str
     timestamp_ms: int
-    # LLM 用途 profile 名（planner/replyer/vision/minecraft/simulator/...）；
+    # LLM 用途 profile 名（planner/replier/vision/minecraft/simulator/...）；
     # 与 LLMProviderConfig.client_type（客户端实现标识）概念不同
     profile_name: str
     model_name: str

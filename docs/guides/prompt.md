@@ -44,8 +44,8 @@ pm.load_all()
 |--------|------|------|
 | `amaidesu_planner_react` | `src/agents/streamer/prompts/` | Planner ReAct 循环系统提示词（行为准则，工具清单经 LLM 请求注入，不在模板内） |
 | `amaidesu_planner_delegate_rules` | `src/agents/streamer/prompts/` | Planner 委派守则（游戏委派的受理与推进约束） |
-| `amaidesu_replyer` | `src/agents/streamer/prompts/` | Replyer 回复生成的 user 段输入模板（只产出台词，无工具调用契约） |
-| `amaidesu_replyer_system` | `src/agents/streamer/prompts/` | Replyer 的 system 稳定段（人设与表达契约，构造期渲染） |
+| `amaidesu_replier` | `src/agents/streamer/prompts/` | Replier 回复生成的 user 段输入模板（只产出台词，无工具调用契约） |
+| `amaidesu_replier_system` | `src/agents/streamer/prompts/` | Replier 的 system 稳定段（人设与表达契约，构造期渲染） |
 | `summary_system` | `src/agents/streamer/prompts/` | 后台维护者话题摘要的系统提示词 |
 | `chapter_system` | `src/agents/streamer/prompts/` | 按章压缩的系统提示词（上下文检查点） |
 | `memory_archive_system` | `src/agents/streamer/prompts/` | 下播整理·场次档案（写这场干了什么，供下一场回忆） |
@@ -70,10 +70,10 @@ pm.load_all()
 
 ```yaml
 ---
-name: amaidesu_replyer_system
+name: amaidesu_replier_system
 description: "主播回复器的系统提示词"
 author: Amaidesu
-tags: [live, vtuber, replyer, persona]
+tags: [live, vtuber, replier, persona]
 variables:
   - bot_name
   - personality
@@ -105,7 +105,7 @@ variables:
 
 ```python
 # 渲染模板，缺失变量抛出 KeyError（这里少给了 style_section 等三个变量）
-prompt = pm.render("amaidesu_replyer_system", bot_name="麦麦", personality="活泼开朗")
+prompt = pm.render("amaidesu_replier_system", bot_name="麦麦", personality="活泼开朗")
 ```
 
 契约语义：
@@ -136,7 +136,7 @@ class MyComponent:
     def build_prompt(self) -> str:
         # 渲染模板（键 = 模板 frontmatter 的 name）
         return self._prompt_mgr.render(
-            "amaidesu_replyer_system",
+            "amaidesu_replier_system",
             bot_name="麦麦",
             personality="活泼开朗",
             style_section="",

@@ -247,7 +247,7 @@ async def test_session65_game_join_duplicate_welcome_is_suppressed_or_trimmed_en
         Response(success=True, content="happy：诶，玩家甲也进来了？欢迎欢迎，来一起栽树苗呗！", request_id="r_m1"),
         # 2) Planner ReAct 调 streamer_reply
         Response(success=True, content="", tool_calls=[_reply_tool_call("c1", "玩家甲加入游戏并看树苗")]),
-        # 3) Replyer 生成初稿
+        # 3) Replier 生成初稿
         Response(success=True, content=planner_draft, request_id="r_rep1"),
     ]
     if expected_planner_speech is not None:
@@ -370,7 +370,7 @@ async def test_session65_2105_contradiction_bounces_planner_to_rethink_with_fres
 
 
 async def test_playback_slot_before_emit_vetoes_stale_speech_when_mouth_spoke_during_slot_wait() -> None:
-    """毫秒时序回归（关口二）：Replyer 生成完时尚无即时反应插话，但在等前一句 TTS 播放空档期间即时反应先回应了新事件，
+    """毫秒时序回归（关口二）：Replier 生成完时尚无即时反应插话，但在等前一句 TTS 播放空档期间即时反应先回应了新事件，
     占住播放槽位后出声前 before_emit 拦下过时台词，记 mouth_superseded 并唤醒下一拍重评。"""
     bus = EventBus()
     spoken_events: List[str] = []
@@ -388,7 +388,7 @@ async def test_playback_slot_before_emit_vetoes_stale_speech_when_mouth_spoke_du
 
     first_tts_started = asyncio.Event()
     release_first_tts = asyncio.Event()
-    replyer_generated = asyncio.Event()
+    replier_generated = asyncio.Event()
 
     class _GatedTTS:
         async def handle_speech(
@@ -407,7 +407,7 @@ async def test_playback_slot_before_emit_vetoes_stale_speech_when_mouth_spoke_du
         responses=[
             # 1) Planner 调 streamer_reply
             Response(success=True, content="", tool_calls=[_reply_tool_call("c1", "门外等重连")]),
-            # 2) Replyer 生成完毕（此时即时反应尚未说话，关口一零模型调用直接通过）
+            # 2) Replier 生成完毕（此时即时反应尚未说话，关口一零模型调用直接通过）
             Response(success=True, content="怎么还在门外转圈圈进不去呀。", request_id="r_rep"),
             # 3) 等播放槽位后出声前关口二检测到这期间即时反应刚开口，核对判定作废
             Response(success=True, content="作废：已进入新世界出生点，不再在门外转圈", request_id="r_rec_slot"),
@@ -418,7 +418,7 @@ async def test_playback_slot_before_emit_vetoes_stale_speech_when_mouth_spoke_du
     async def _tracked_generate(input_data: Any, **kwargs: Any) -> Response:
         resp = await orig_generate(input_data, **kwargs)
         if resp.request_id == "r_rep":
-            replyer_generated.set()
+            replier_generated.set()
         return resp
 
     llm.generate = _tracked_generate  # type: ignore[method-assign]
@@ -443,7 +443,7 @@ async def test_playback_slot_before_emit_vetoes_stale_speech_when_mouth_spoke_du
         await agent.speech.dispatch({"speech": "上一句还在播放中。", "emotion": {"name": "neutral", "intensity": 0.5}})
         await first_tts_started.wait()
 
-        # 启动本轮决策：Replyer 生成完后卡在等前一句 TTS 播完的背压闸上
+        # 启动本轮决策：Replier 生成完后卡在等前一句 TTS 播完的背压闸上
         round_task = asyncio.create_task(
             agent._rounds.execute(
                 [],
@@ -452,7 +452,7 @@ async def test_playback_slot_before_emit_vetoes_stale_speech_when_mouth_spoke_du
                 proactive=True,
             )
         )
-        await replyer_generated.wait()
+        await replier_generated.wait()
         await asyncio.sleep(0)
 
         # 等播放槽位期间，新世界里程碑到达且即时反应说出了新世界反应，随后释放前一句播放完毕

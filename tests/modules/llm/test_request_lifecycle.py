@@ -151,7 +151,7 @@ class _ManualTimer:
 
 
 async def _give_up_manager(hang: set[str], timer: _ManualTimer, *, give_up_ms: int) -> tuple[LLMManager, dict]:
-    """两个模型的 replyer：``hang`` 里的模型一直不返回（直到被收回）；返回管理器与调用记录。"""
+    """两个模型的 replier：``hang`` 里的模型一直不返回（直到被收回）；返回管理器与调用记录。"""
     record: dict = {"calls": [], "reaped": []}
 
     class HangingClient(BaseLLMClient):
@@ -182,7 +182,7 @@ async def _give_up_manager(hang: set[str], timer: _ManualTimer, *, give_up_ms: i
                     {"name": "m1", "model_identifier": "m1", "api_provider": "p"},
                     {"name": "m2", "model_identifier": "m2", "api_provider": "p"},
                 ],
-                "llm_profiles": {"replyer": {"model_list": ["m1", "m2"], "give_up_ms": give_up_ms}},
+                "llm_profiles": {"replier": {"model_list": ["m1", "m2"], "give_up_ms": give_up_ms}},
             }
         )
     return manager, record
@@ -192,7 +192,7 @@ async def test_stuck_model_is_given_up_and_next_model_answers() -> None:
     """直播台词这类晚了就没用的调用：卡住的模型到点就收回请求，切名单里的下一个。"""
     timer = _ManualTimer()
     manager, record = await _give_up_manager({"m1"}, timer, give_up_ms=60_000)
-    task = asyncio.create_task(manager.generate("说句话", profile="replyer"))
+    task = asyncio.create_task(manager.generate("说句话", profile="replier"))
     await wait_until(lambda: record["calls"] == ["m1"], what="第一个模型开始生成")
     timer.fire.set()
     response = await asyncio.wait_for(task, 1)
@@ -205,7 +205,7 @@ async def test_all_stuck_models_given_up_returns_failure() -> None:
     timer = _ManualTimer()
     timer.fire.set()
     manager, record = await _give_up_manager({"m1", "m2"}, timer, give_up_ms=60_000)
-    response = await asyncio.wait_for(manager.generate("说句话", profile="replyer"), 1)
+    response = await asyncio.wait_for(manager.generate("说句话", profile="replier"), 1)
     assert not response.success and "已放弃" in (response.error or "")
     assert record["reaped"] == ["m1", "m2"]
 
@@ -215,7 +215,7 @@ async def test_zero_give_up_waits_without_a_timer() -> None:
     timer = _ManualTimer()
     timer.fire.set()
     manager, record = await _give_up_manager(set(), timer, give_up_ms=0)
-    response = await asyncio.wait_for(manager.generate("说句话", profile="replyer"), 1)
+    response = await asyncio.wait_for(manager.generate("说句话", profile="replier"), 1)
     assert response.content == "m1 的台词" and timer.started == []
 
 
@@ -251,10 +251,10 @@ async def test_give_up_error_carries_partial_output_counts() -> None:
                     {"name": "m1", "model_identifier": "m1", "api_provider": "p"},
                     {"name": "m2", "model_identifier": "m2", "api_provider": "p"},
                 ],
-                "llm_profiles": {"replyer": {"model_list": ["m1", "m2"], "give_up_ms": 60_000}},
+                "llm_profiles": {"replier": {"model_list": ["m1", "m2"], "give_up_ms": 60_000}},
             }
         )
-        task = asyncio.create_task(manager.generate("说句话", profile="replyer", on_delta=lambda kind, delta: None))
+        task = asyncio.create_task(manager.generate("说句话", profile="replier", on_delta=lambda kind, delta: None))
         await wait_until(emitted.is_set, what="第一个模型已吐出部分增量")
         timer.fire.set()
         response = await asyncio.wait_for(task, 1)

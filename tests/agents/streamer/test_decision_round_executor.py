@@ -223,7 +223,7 @@ async def test_planner_exception_short_circuits_with_error_prefix():
 
 
 @pytest.mark.parametrize(
-    ("outcome", "error", "planner_failures", "replyer_failures"),
+    ("outcome", "error", "planner_failures", "replier_failures"),
     [
         (RoundOutcome(silent_reason="max_steps", reply_failures=2), None, 0, 2),
         (
@@ -235,17 +235,17 @@ async def test_planner_exception_short_circuits_with_error_prefix():
     ],
     ids=["silent", "silent_with_error"],
 )
-async def test_no_reply_outcomes_count_no_action(outcome, error, planner_failures, replyer_failures):
+async def test_no_reply_outcomes_count_no_action(outcome, error, planner_failures, replier_failures):
     executor, deps = _make_executor(outcome)
     result = await executor.execute([], forced=False, trigger_cause=TriggerCause(kind=TriggerKind.BATCH_FULL))
 
     assert result["plan"]["should_reply"] is False and result["error"] == error
     assert result["silent_reason"] == outcome.silent_reason
     stats = deps["stats"]
-    assert (stats.total_no_action, stats.planner_failures, stats.replyer_failures) == (
+    assert (stats.total_no_action, stats.planner_failures, stats.replier_failures) == (
         1,
         planner_failures,
-        replyer_failures,
+        replier_failures,
     )
     deps["speech"].dispatch.assert_not_called()
 

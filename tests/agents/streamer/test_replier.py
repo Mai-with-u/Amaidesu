@@ -1,7 +1,7 @@
-"""Replyer（纯文本台词契约）：正文即台词、人设与本轮数据分模板渲染、system 稳定以保缓存、
+"""Replier（纯文本台词契约）：正文即台词、人设与本轮数据分模板渲染、system 稳定以保缓存、
 聊天记录只带最近几条原文、静默降级、敏感词净化
 
-自训练模型适配后 Replyer 不接收工具、不解析情绪：模型以正文直接输出台词，
+自训练模型适配后 Replier 不接收工具、不解析情绪：模型以正文直接输出台词，
 情绪与强度由 Planner 经 reply 工具参数决定，由 reply_tool 组装发声数据。
 """
 
@@ -15,7 +15,7 @@ import pytest
 
 from src.agents.streamer.game_timeline import PlayerNote
 from src.agents.streamer.plan import DecisionPlan, ReplyRoundAttachment
-from src.agents.streamer.replyer import Replyer
+from src.agents.streamer.replier import Replier
 from src.agents.streamer.speech_guard import WordFilter
 from src.agents.streamer.timeline import CHAPTER_MESSAGE_TYPE, TimelineTurn, note_turn
 from src.agents.streamer.tools.reply_tool import ReplyToolProvider
@@ -45,8 +45,8 @@ def _plan(should_reply: bool = True, target: str = "m1", topic_summary: str = "�
     )
 
 
-def _replyer(content: str = "好耶！", *, response: Response | None = None, error: Exception | None = None, **kwargs):
-    """构造 Replyer 与 mock LLM / 提示词服务；返回 (replyer, llm, prompt)。"""
+def _replier(content: str = "好耶！", *, response: Response | None = None, error: Exception | None = None, **kwargs):
+    """构造 Replier 与 mock LLM / 提示词服务；返回 (replier, llm, prompt)。"""
     llm = MagicMock()
     if error is not None:
         llm.generate = AsyncMock(side_effect=error)
@@ -54,25 +54,25 @@ def _replyer(content: str = "好耶！", *, response: Response | None = None, er
         llm.generate = AsyncMock(return_value=response or Response(success=True, content=content, request_id=""))
     prompt = MagicMock()
     prompt.render = MagicMock(return_value="PROMPT")
-    config = {"replyer_llm": "llm", **kwargs.pop("config", {})}
-    return Replyer(config=config, llm_service=llm, prompt_service=prompt, **kwargs), llm, prompt
+    config = {"replier_llm": "llm", **kwargs.pop("config", {})}
+    return Replier(config=config, llm_service=llm, prompt_service=prompt, **kwargs), llm, prompt
 
 
-async def test_generate_returns_speech_with_request_id_and_binds_the_replyer_profile() -> None:
-    replyer, llm, _ = _replyer(response=Response(success=True, content="好耶！", request_id="req_1"))
+async def test_generate_returns_speech_with_request_id_and_binds_the_replier_profile() -> None:
+    replier, llm, _ = _replier(response=Response(success=True, content="好耶！", request_id="req_1"))
     on_delta = MagicMock()
-    result = await replyer.generate(_plan(), [], on_delta=on_delta)
+    result = await replier.generate(_plan(), [], on_delta=on_delta)
 
     assert result["speech"] == "好耶！" and result["llm_request_id"] == "req_1"
     kwargs = llm.generate.await_args.kwargs
-    assert kwargs["profile"] == "replyer"  # 代码显式常量，与 Planner 的 planner 分离
+    assert kwargs["profile"] == "replier"  # 代码显式常量，与 Planner 的 planner 分离
     assert kwargs["system"] == "PROMPT" and "tools" not in kwargs  # 稳定段走 system，回复器不发工具清单
     assert kwargs["on_delta"] is on_delta  # 流式回调透传
 
 
 async def test_persona_goes_into_system_template_and_turn_data_into_the_turn_template() -> None:
     """人设整块进 system（说话风格从 user 挪回来、口吻示例一行一句、边界栏一行），user 只放本轮数据。"""
-    replyer, _, prompt = _replyer(
+    replier, _, prompt = _replier(
         config={
             "bot_name": "麦麦",
             "personality": "活泼开朗，有些调皮",
@@ -82,10 +82,10 @@ async def test_persona_goes_into_system_template_and_turn_data_into_the_turn_tem
             "boundaries": "线下见面",
         }
     )
-    await replyer.generate(_plan(), [])
+    await replier.generate(_plan(), [])
 
     by_template = {call.args[0]: call.kwargs for call in prompt.render.call_args_list}
-    assert by_template["amaidesu_replyer_system"] == {  # 全程稳定的人设块与规矩块可选段
+    assert by_template["amaidesu_replier_system"] == {  # 全程稳定的人设块与规矩块可选段
         "bot_name": "麦麦",
         "personality": "活泼开朗，有些调皮",
         "style_section": "\n\n说话风格：口语化、简短",
@@ -102,7 +102,7 @@ async def test_persona_goes_into_system_template_and_turn_data_into_the_turn_tem
         "game_rule_line": ("- 干活的是自己，用第一人称；同伴听不见直播，提他们用第三人称。别提派活这类幕后词。\n"),
     }
 
-    turn = by_template["amaidesu_replyer"]  # 每轮变化的决策与弹幕；风格与备忘录都不在这里
+    turn = by_template["amaidesu_replier"]  # 每轮变化的决策与弹幕；风格与备忘录都不在这里
     assert turn["plan"] is not None and turn["bot_name"] == "麦麦"
     assert turn["rundown"] == "（当前无流程单）"
     assert {"personality", "style_constraints", "notebook_section"}.isdisjoint(turn)
@@ -111,15 +111,15 @@ async def test_persona_goes_into_system_template_and_turn_data_into_the_turn_tem
 @pytest.mark.parametrize("blank", ["", "  \n "])
 async def test_unset_persona_parts_leave_no_section(blank: str) -> None:
     """说话风格、口吻示例、边界栏没写时对应段为空串：模板里整段（整行）省略，不留空行。"""
-    replyer, _, prompt = _replyer(config={"style_constraints": blank, "voice_examples": blank, "boundaries": blank})
-    await replyer.generate(_plan(), [])
+    replier, _, prompt = _replier(config={"style_constraints": blank, "voice_examples": blank, "boundaries": blank})
+    await replier.generate(_plan(), [])
 
-    system = {call.args[0]: call.kwargs for call in prompt.render.call_args_list}["amaidesu_replyer_system"]
+    system = {call.args[0]: call.kwargs for call in prompt.render.call_args_list}["amaidesu_replier_system"]
     assert (system["style_section"], system["voice_examples_section"], system["boundaries_rule"]) == ("", "", "")
 
 
 async def test_history_is_merged_into_one_user_turn_and_system_stays_byte_identical() -> None:
-    replyer, llm, prompt = _replyer()
+    replier, llm, prompt = _replier()
     prompt.render = MagicMock(
         side_effect=lambda name, **kwargs: "SYSTEM-STABLE"
         if name.endswith("_system")
@@ -129,8 +129,8 @@ async def test_history_is_merged_into_one_user_turn_and_system_stays_byte_identi
         FakeTurn(role="user", content="大家好呀", sender_name="小明", message_id="m1"),
         FakeTurn(role="assistant", content="晚上好", message_type="speak", message_id="m2"),
     ]
-    await replyer.generate(_plan(topic_summary="聊吉他"), [], history=history)
-    await replyer.generate(_plan(target="m9", topic_summary="聊晚饭"), [], history=history)
+    await replier.generate(_plan(topic_summary="聊吉他"), [], history=history)
+    await replier.generate(_plan(target="m9", topic_summary="聊晚饭"), [], history=history)
 
     first, second = llm.generate.await_args_list
     assert [m["role"] for m in first.args[0]] == ["user"]  # 历史与本轮要求合并进单条 user
@@ -152,11 +152,11 @@ def _danmaku(index: int) -> TimelineTurn:
     return TimelineTurn(role="user", content=f"第{index}条", sender_name="观众", message_id=f"m{index}")
 
 
-async def _turn_kwargs(replyer: Replyer, prompt: MagicMock, **generate_kwargs: Any) -> Dict[str, Any]:
+async def _turn_kwargs(replier: Replier, prompt: MagicMock, **generate_kwargs: Any) -> Dict[str, Any]:
     """跑一轮生成，取本轮 user 模板收到的渲染参数。"""
     batch = generate_kwargs.pop("batch", [])
-    await replyer.generate(_plan(), batch, **generate_kwargs)
-    return {call.args[0]: call.kwargs for call in prompt.render.call_args_list}["amaidesu_replyer"]
+    await replier.generate(_plan(), batch, **generate_kwargs)
+    return {call.args[0]: call.kwargs for call in prompt.render.call_args_list}["amaidesu_replier"]
 
 
 _CHAPTER = TimelineTurn(role="user", content="[前情提要·第 1 章]\n开场聊了梦", message_type=CHAPTER_MESSAGE_TYPE)
@@ -173,8 +173,8 @@ _CHAPTER = TimelineTurn(role="user", content="[前情提要·第 1 章]\n开场�
     ids=["latest-originals", "fallback-whole-history"],
 )
 async def test_dialogue_keeps_only_the_latest_originals(history_items: int, expected: List[str]) -> None:
-    replyer, _, prompt = _replyer(config={"history_items": history_items})
-    turn = await _turn_kwargs(replyer, prompt, history=[_CHAPTER, *[_danmaku(i) for i in range(10)]])
+    replier, _, prompt = _replier(config={"history_items": history_items})
+    turn = await _turn_kwargs(replier, prompt, history=[_CHAPTER, *[_danmaku(i) for i in range(10)]])
     assert turn["dialogue_prompt"] == "\n".join(expected)
 
 
@@ -182,8 +182,8 @@ async def test_game_reports_are_clipped_and_kept_verbatim() -> None:
     """游戏长汇报只留 80 字正文（行首的时刻与标签保留），短的原样成行，不拆成"某人说"。"""
     report = "交付：" + "木" * 120
     history = [note_turn("游戏·minecraft·report", report, 0), note_turn("游戏·minecraft·里程碑", "做好了床", 0)]
-    replyer, _, prompt = _replyer()
-    turn = await _turn_kwargs(replyer, prompt, history=history)
+    replier, _, prompt = _replier()
+    turn = await _turn_kwargs(replier, prompt, history=history)
     assert turn["dialogue_prompt"] == (f"[游戏·minecraft·report] {report[:80]}…\n[游戏·minecraft·里程碑] 做好了床")
 
 
@@ -199,12 +199,12 @@ async def test_mention_annotation_stays_out_of_the_expression_side() -> None:
             timestamp_ms=1_000,
         )
     ]
-    replyer, llm, prompt = _replyer()
+    replier, llm, prompt = _replier()
     prompt.render = MagicMock(
         side_effect=lambda name, **kwargs: f"{kwargs.get('dialogue_prompt', '')}|{kwargs.get('target_text', '')}"
     )
     # Planner 按消息号指认这句游戏公屏发言：聊天记录行与回应原话两处都不得带标注
-    await replyer.generate(_plan(target="g1"), [], history=history)
+    await replier.generate(_plan(target="g1"), [], history=history)
 
     content = llm.generate.await_args.args[0][0]["content"]
     assert "麦麦，你现在准备做啥" in content
@@ -237,8 +237,8 @@ async def test_batch_messages_take_window_slots_and_stay_visible_in_order(
         make_room_message(message_id=message_id, content=stored.get(message_id, f"刚到的{message_id}"), user=viewer)
         for message_id in batch_ids
     ]
-    replyer, _, prompt = _replyer(config={"history_items": 3})
-    turn = await _turn_kwargs(replyer, prompt, batch=batch, history=[_danmaku(i) for i in range(10)])
+    replier, _, prompt = _replier(config={"history_items": 3})
+    turn = await _turn_kwargs(replier, prompt, batch=batch, history=[_danmaku(i) for i in range(10)])
     assert turn["dialogue_prompt"].splitlines() == [f"观众说：{text}" for text in expected]
 
 
@@ -260,23 +260,23 @@ _EARLIER_SPEECH = "\n\n## 更早一点你说过的话（比下面的聊天记录
     ids=["skip-visible", "last-six", "all-visible", "none"],
 )
 async def test_recent_speeches_list_what_the_window_does_not_show(recent: Optional[List[str]], expected: str) -> None:
-    replyer, _, prompt = _replyer()
+    replier, _, prompt = _replier()
     history = [TimelineTurn(role="assistant", content="刚说的"), TimelineTurn(role="assistant", content="最新一句")]
-    turn = await _turn_kwargs(replyer, prompt, history=history, recent_speeches=recent)
+    turn = await _turn_kwargs(replier, prompt, history=history, recent_speeches=recent)
     assert turn["recent_speech_section"] == expected
 
 
 @pytest.mark.asyncio
 async def test_recent_speeches_keep_a_floor_when_people_notes_squeeze_the_budget() -> None:
     """玩家条目把"更早说过的话"的预算挤光时，她的原话保底留两句：防逐字复读的原料在最忙的窗口也不能归零。"""
-    replyer, _, prompt = _replyer()
+    replier, _, prompt = _replier()
     notes = (
         PlayerNote(who="玩家甲", said=True, line="[22:44 minecraft 游戏公屏] 玩家 玩家甲：那你有皮革吗"),
         PlayerNote(who="玩家甲", said=True, line="[22:44 minecraft 游戏公屏] 玩家 玩家甲：要做书"),
         PlayerNote(who="玩家乙", said=False, line="[22:44 minecraft 动作] 玩家 玩家乙 看着我蹲起 2 下"),
     )
     turn = await _turn_kwargs(
-        replyer,
+        replier,
         prompt,
         history=[],
         recent_speeches=["更早一句", "再早一句", "更早的第三句"],
@@ -302,8 +302,8 @@ async def test_recent_speeches_keep_a_floor_when_people_notes_squeeze_the_budget
     ],
 )
 async def test_content_becomes_speech_verbatim_or_silence(content: str, speech: str | None) -> None:
-    replyer, _, _ = _replyer(content)
-    result = await replyer.generate(_plan(), [])
+    replier, _, _ = _replier(content)
+    result = await replier.generate(_plan(), [])
     assert (result["speech"] if result else None) == speech
 
 
@@ -316,13 +316,13 @@ async def test_content_becomes_speech_verbatim_or_silence(content: str, speech: 
     ids=["exception", "unsuccessful-response"],
 )
 async def test_llm_failures_degrade_to_silence(kwargs: dict) -> None:
-    replyer, _, _ = _replyer(**kwargs)
-    assert await replyer.generate(_plan(), []) is None
+    replier, _, _ = _replier(**kwargs)
+    assert await replier.generate(_plan(), []) is None
 
 
 async def test_should_reply_false_never_calls_the_llm() -> None:
-    replyer, llm, _ = _replyer()
-    assert await replyer.generate(_plan(should_reply=False), []) is None
+    replier, llm, _ = _replier()
+    assert await replier.generate(_plan(should_reply=False), []) is None
     llm.generate.assert_not_called()
 
 
@@ -337,29 +337,29 @@ def test_word_filter_replaces_drops_and_ignores_case() -> None:
 
 
 @pytest.mark.parametrize(("drop_on_match", "speech"), [(True, None), (False, "这是***测试")])
-async def test_word_filter_inside_the_replyer_drops_the_whole_line_or_keeps_the_cleaned_one(
+async def test_word_filter_inside_the_replier_drops_the_whole_line_or_keeps_the_cleaned_one(
     drop_on_match, speech
 ) -> None:
     word_filter = WordFilter(words=["脏话"], replacement="***", drop_on_match=drop_on_match)
-    replyer, _, _ = _replyer("这是脏话测试", word_filter=word_filter)
-    result = await replyer.generate(_plan(), [])
+    replier, _, _ = _replier("这是脏话测试", word_filter=word_filter)
+    result = await replier.generate(_plan(), [])
     assert (result["speech"] if result else None) == speech
 
 
 async def test_memory_numbers_in_speech_are_removed_with_a_warning(loguru_capture: Any) -> None:
     """发言要点洗过以后她仍写出 档#N、约#N：台词里去掉再出声，并记一条警告方便追查漏口。"""
-    replyer, _, _ = _replyer("上次说好的倒立洗头[档#12]，还有约#3那个猫窝")
-    result = await replyer.generate(_plan(), [])
+    replier, _, _ = _replier("上次说好的倒立洗头[档#12]，还有约#3那个猫窝")
+    result = await replier.generate(_plan(), [])
     assert result["speech"] == "上次说好的倒立洗头，还有那个猫窝"
     assert any("记忆编号" in record["message"] for record in loguru_capture.records if record["level"] == "WARNING")
 
 
 async def test_speech_that_is_only_a_memory_number_becomes_silence() -> None:
-    replyer, _, _ = _replyer("[档#12]")
-    assert await replyer.generate(_plan(), []) is None
+    replier, _, _ = _replier("[档#12]")
+    assert await replier.generate(_plan(), []) is None
 
 
-async def test_replyer_verbatim_repeat_rephrases_once_and_delivers_new_wording() -> None:
+async def test_replier_verbatim_repeat_rephrases_once_and_delivers_new_wording() -> None:
     """第 63 场 23:44:08 回归：初稿与更早台词近逐字重合时，打回让回复器重说一次，不丢整句。"""
     earlier = "嘴上说不坐船，手倒是很诚实，橡木船都快拼一半了，我这不是打自己脸嘛。"
     fresh = "这工作台怎么在水边死活摆不下去，看来船还真没那么好搓。"
@@ -372,9 +372,9 @@ async def test_replyer_verbatim_repeat_rephrases_once_and_delivers_new_wording()
     )
     prompt = MagicMock()
     prompt.render = MagicMock(return_value="PROMPT")
-    replyer = Replyer(config={"speech_max_chars": 60}, llm_service=llm, prompt_service=prompt)
+    replier = Replier(config={"speech_max_chars": 60}, llm_service=llm, prompt_service=prompt)
 
-    result = await replyer.generate(_plan(), [], recent_speeches=[earlier])
+    result = await replier.generate(_plan(), [], recent_speeches=[earlier])
 
     assert result == {"speech": fresh, "llm_request_id": "req_rephrase"}
     assert llm.generate.await_count == 2
@@ -389,17 +389,17 @@ async def test_replyer_verbatim_repeat_rephrases_once_and_delivers_new_wording()
     ],
     ids=["close", "regular", "unfamiliar"],
 )
-async def test_reply_tool_passes_target_familiarity_into_replyer_plan_text(
+async def test_reply_tool_passes_target_familiarity_into_replier_plan_text(
     tier: str, expected_snippet: Optional[str]
 ) -> None:
-    """ReplyToolProvider 按 target 解析出消息 ID 并把老观众档位透传给 Replyer，紧跟 target 原文渲染发言人关系。"""
-    replyer, _, prompt = _replyer("来啦来啦")
+    """ReplyToolProvider 按 target 解析出消息 ID 并把老观众档位透传给 Replier，紧跟 target 原文渲染发言人关系。"""
+    replier, _, prompt = _replier("来啦来啦")
     msg = make_room_message(
         message_id="m_ajie",
         content="今天还继续搭桥吗",
         user=RoomMessageUser(id="u_ajie", name="阿杰"),
     )
-    provider = ReplyToolProvider(replyer=replyer, history_provider=lambda: [], rundown_text_provider=lambda: "")
+    provider = ReplyToolProvider(replier=replier, history_provider=lambda: [], rundown_text_provider=lambda: "")
     attachment = ReplyRoundAttachment(
         round_batch=[msg],
         familiarity_by_message_id={"m_ajie": tier} if tier else {},
@@ -421,7 +421,7 @@ async def test_reply_tool_passes_target_familiarity_into_replyer_plan_text(
     exec_result = await provider.invoke(invocation)
     assert exec_result.success is True
 
-    turn_kwargs = {call.args[0]: call.kwargs for call in prompt.render.call_args_list}["amaidesu_replyer"]
+    turn_kwargs = {call.args[0]: call.kwargs for call in prompt.render.call_args_list}["amaidesu_replier"]
     plan_text = str(turn_kwargs["plan"])
     assert "target 原文: 阿杰: 今天还继续搭桥吗\n" in plan_text
     if expected_snippet is None:

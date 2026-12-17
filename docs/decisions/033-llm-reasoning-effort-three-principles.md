@@ -6,7 +6,7 @@
 
 ## 背景（Context）
 
-用户需要按用途控制模型思考深度（planner 深想、replyer/simulator 快出）。行业现状：各家 API 的思考强度参数名、取值集合、语义机制三重分裂（OpenAI `reasoning_effort` 七档模型相关、Anthropic `output_config.effort`、Gemini `thinking_level`/`thinkingBudget`、Qwen `enable_thinking`+整数预算、GLM/DeepSeek `thinking.type` 开关），且档位词汇随模型代际漂移（`minimal`/`xhigh`/`none` 增删频繁）；同名档位在不同厂商有五种物理行为（直传/译成预算/逐 token 兑现/收下忽略照常计费/直接 400）。本项目只接 OpenAI 兼容端点。ADR-032 曾裁决思考强度这类控制参数"暂不归一，将来按需单开议题"——真实需求现已出现，本篇兑现该搁置项。
+用户需要按用途控制模型思考深度（planner 深想、replier/simulator 快出）。行业现状：各家 API 的思考强度参数名、取值集合、语义机制三重分裂（OpenAI `reasoning_effort` 七档模型相关、Anthropic `output_config.effort`、Gemini `thinking_level`/`thinkingBudget`、Qwen `enable_thinking`+整数预算、GLM/DeepSeek `thinking.type` 开关），且档位词汇随模型代际漂移（`minimal`/`xhigh`/`none` 增删频繁）；同名档位在不同厂商有五种物理行为（直传/译成预算/逐 token 兑现/收下忽略照常计费/直接 400）。本项目只接 OpenAI 兼容端点。ADR-032 曾裁决思考强度这类控制参数"暂不归一，将来按需单开议题"——真实需求现已出现，本篇兑现该搁置项。
 
 ## 决策（Decision）
 

@@ -1,6 +1,6 @@
 """主播 Agent 进房欢迎簇：游戏主控态下的轻量合批秒迎通道（进房名单 → 短合并窗 →
-身份事实与熟人别名核查 → 实时现场与危急态判定 → 直通 Replyer 一句点名欢迎）。
-纯函数的玩家别名 / 危急态判定 helpers 在模块层，供解说与本簇共用；张冠李戴检测已下沉 Replyer 解说通路。
+身份事实与熟人别名核查 → 实时现场与危急态判定 → 直通 Replier 一句点名欢迎）。
+纯函数的玩家别名 / 危急态判定 helpers 在模块层，供解说与本簇共用；张冠李戴检测已下沉 Replier 解说通路。
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from .mouth_reconcile import (
 )
 from .name_mentions import find_name_pos, mentions_name
 from .plan import DecisionPlan
-from .replyer import TARGET_EXTRA_CHARS, Replyer, is_runaway_speech
+from .replier import TARGET_EXTRA_CHARS, Replier, is_runaway_speech
 from .scene_card import brief_of
 from .speech_dispatcher import SPEECH_PRIORITY_NORMAL
 from .speech_guard import guard
@@ -34,10 +34,10 @@ from .game_now import scrub_game_readings
 from .identity import build_call_name_index, is_forgotten, other_call_names, unique_call_name_match
 
 from .round_context import (
-    _PROFILE_REPLYER,
+    _PROFILE_REPLIER,
 )
 
-# 游戏主控态下独立进房欢迎通道的短合并窗口（毫秒）：将数秒内同时进房的新观众合为一句由 Replyer 轻量秒迎
+# 游戏主控态下独立进房欢迎通道的短合并窗口（毫秒）：将数秒内同时进房的新观众合为一句由 Replier 轻量秒迎
 _GAME_LEAD_ENTER_WELCOME_DEBOUNCE_MS = 7_000
 
 # 轻量进房欢迎附带当前游戏活动事实的字符上限：容纳实时现场位置与在跑目标，避免欢迎退化成长篇复述
@@ -244,7 +244,7 @@ class StreamerEnterWelcomeMixin:
 
         观众进房名单经【房间活跃度】行进决策上下文，供欢迎话术顺口点名。
         游戏自主主控期间，常规主动发言已降频为 90 秒冷场兜底且易被解说复位计时器，
-        因此在此处为新进房且尚未被欢迎的观众启用独立短合并窗（默认 7 秒），直通轻量 Replyer
+        因此在此处为新进房且尚未被欢迎的观众启用独立短合并窗（默认 7 秒），直通轻量 Replier
         合并为一句热情点名欢迎，不唤醒重型 Planner。
         """
         del event_name, source
@@ -312,7 +312,7 @@ class StreamerEnterWelcomeMixin:
         return build_call_name_index(active_rows)
 
     async def _lookup_player_aliases(self, names: Sequence[str]) -> Dict[str, List[str]]:
-        """为一批观众/同伴名称查询唯一命中的未遗忘熟人别名表，供 Replyer 保名时识别亲切称呼。"""
+        """为一批观众/同伴名称查询唯一命中的未遗忘熟人别名表，供 Replier 保名时识别亲切称呼。"""
         cleaned_names = [str(name or "").strip() for name in names if isinstance(name, str) and name.strip()]
         if not cleaned_names:
             return {}
@@ -427,7 +427,7 @@ class StreamerEnterWelcomeMixin:
                                 tool_name=tool_name,
                                 arguments={},
                                 source="enter_welcome",
-                                caller_profile=_PROFILE_REPLYER,
+                                caller_profile=_PROFILE_REPLIER,
                                 invoking_agent="streamer",
                             )
                         ),
@@ -530,7 +530,7 @@ class StreamerEnterWelcomeMixin:
         return f"{flat[:_ENTER_WELCOME_ACTIVITY_MAX_CHARS]}…"
 
     async def _speak_enter_welcome_batch(self, entries: Sequence[Tuple[str, str]]) -> None:
-        """把一批刚进房的未欢迎观众直通 Replyer 生成一句点名欢迎并播报，播后仅核销确实点到名的观众。"""
+        """把一批刚进房的未欢迎观众直通 Replier 生成一句点名欢迎并播报，播后仅核销确实点到名的观众。"""
         names = [uname for _uid, uname in entries if uname]
         if not names:
             return
@@ -580,7 +580,7 @@ class StreamerEnterWelcomeMixin:
             try:
                 # 进房欢迎对象是直播间观众而非游戏同伴：必须置 reply_to=""、通过 keep_names 保留观众昵称，
                 # 同时透传已登记熟人别名，避免初稿亲切喊别名时被机械补拼原账号名
-                generated = await self._replyer.generate(
+                generated = await self._replier.generate(
                     plan=plan,
                     batch=[],
                     history=[],
@@ -592,8 +592,8 @@ class StreamerEnterWelcomeMixin:
                     speech_mode="play",
                     name_aliases=name_aliases,
                 )
-            except Exception as exc:  # noqa: BLE001 - Replyer 异常隔离，保留未欢迎状态待下次进房补迎
-                self._logger.exception(f"轻量进房欢迎调用 Replyer 异常（names={joined_names}）: {exc}")
+            except Exception as exc:  # noqa: BLE001 - Replier 异常隔离，保留未欢迎状态待下次进房补迎
+                self._logger.exception(f"轻量进房欢迎调用 Replier 异常（names={joined_names}）: {exc}")
                 return
 
             if not generated or not isinstance(generated, dict):
@@ -602,7 +602,7 @@ class StreamerEnterWelcomeMixin:
             if not raw_speech:
                 return
 
-            final_speech = self._guard_replyer_speech(
+            final_speech = self._guard_replier_speech(
                 raw_speech,
                 reply_to="",
                 required_names=names,
@@ -614,7 +614,7 @@ class StreamerEnterWelcomeMixin:
             if not final_speech or not self._should_use_game_lead_enter_welcome():
                 return
 
-            # 并发飞行窗口复核：Replyer 生成期间若并发决策轮已欢迎了本批观众，剥除重复欢迎分句，剥空则跳过不播
+            # 并发飞行窗口复核：Replier 生成期间若并发决策轮已欢迎了本批观众，剥除重复欢迎分句，剥空则跳过不播
             still_unwelcomed = [
                 uname
                 for uid, uname in entries
@@ -659,7 +659,7 @@ class StreamerEnterWelcomeMixin:
             self._last_silence_nudge_ms = None
             await self._scope.remember_round([], speech=spoken_text, batch_persisted=True)
 
-    def _guard_replyer_speech(
+    def _guard_replier_speech(
         self,
         raw_speech: str,
         *,
@@ -668,9 +668,9 @@ class StreamerEnterWelcomeMixin:
         name_aliases: Optional[Mapping[str, Sequence[str]]] = None,
         log_label: str,
     ) -> Optional[str]:
-        """对直通 Replyer 的输出做外层极端长文熔断与敏感词兜底；常规短话直接放行、不硬裁。"""
+        """对直通 Replier 的输出做外层极端长文熔断与敏感词兜底；常规短话直接放行、不硬裁。"""
         has_target = bool(reply_to or required_names)
-        budget_fn = getattr(self._replyer, "budget_for", None)
+        budget_fn = getattr(self._replier, "budget_for", None)
         if callable(budget_fn):
             budget = int(budget_fn("play", has_target=has_target))
         else:
@@ -682,7 +682,7 @@ class StreamerEnterWelcomeMixin:
             else:
                 budget = base_budget
 
-        # 与 Replyer 内层复用同一极端长文熔断判据：正常一两句不硬裁，仅失控长文或超预算分段时截到 budget 内
+        # 与 Replier 内层复用同一极端长文熔断判据：正常一两句不硬裁，仅失控长文或超预算分段时截到 budget 内
         cut_limit = budget if is_runaway_speech(raw_speech, budget) else 0
         verdict = guard(raw_speech, speech_max_chars=cut_limit, word_filter=self._word_filter)
         if verdict.text is None:
@@ -690,7 +690,7 @@ class StreamerEnterWelcomeMixin:
             return None
         candidate = verdict.text.strip()
 
-        # 真实 Replyer 内层已完成熔断与保名补回：若外层截句把原本保住的称呼（含已登记别名）切丢，
+        # 真实 Replier 内层已完成熔断与保名补回：若外层截句把原本保住的称呼（含已登记别名）切丢，
         # 仅保留敏感词净化后的完整保名句，避免多观众欢迎或带同伴解说被二次截断丢名
         alias_lookup = {k.strip().lower(): tuple(v) for k, v in (name_aliases or {}).items() if k and v}
 
@@ -700,7 +700,7 @@ class StreamerEnterWelcomeMixin:
             return any(mentions_name(alias, text) for alias in alias_lookup.get(name.strip().lower(), ()))
 
         if (
-            isinstance(self._replyer, Replyer)
+            isinstance(self._replier, Replier)
             and required_names
             and candidate != raw_speech.strip()
             and any(

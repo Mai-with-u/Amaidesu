@@ -144,7 +144,7 @@ describe('getLatencyClass', () => {
 describe('profile 名映射', () => {
   it('已知 profile 映射到 el-tag 类型色', () => {
     expect(getProfileNameTag('planner')).toBe('primary');
-    expect(getProfileNameTag('replyer')).toBe('success');
+    expect(getProfileNameTag('replier')).toBe('success');
     expect(getProfileNameTag('summary')).toBe('warning');
     expect(getProfileNameTag('vision')).toBe('danger');
     expect(getProfileNameTag('minecraft')).toBe('info');

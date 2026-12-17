@@ -1,7 +1,7 @@
 """人设边界栏接线：配置里的 persona.boundaries 经 Agent 装配，Planner 与嘴发给模型的系统提示词里都带它。
 
 各通路自己的模板渲染另有测试；这里验模板之外的一环：Agent 装配时是否真把配置里的边界栏
-递给了 Planner 和嘴（Replyer 通路在它自己的测试里验）。用真实提示词模板和假 LLM，
+递给了 Planner 和嘴（Replier 通路在它自己的测试里验）。用真实提示词模板和假 LLM，
 从 Agent 的公开入口驱动：决策走调试门面，嘴走总线上的游戏事件；只断言假 LLM 记下的请求里
 有没有"不答应的事：…"这一行，不依赖它在提示词里的位置。
 """
@@ -27,7 +27,7 @@ from tests.modules.llm.fakes import FakeLLMManager
 #: 嘴生成反应、决策轮收到这句都不会再调工具：决策自然收束为静默，嘴念出一句台词
 _REPLY = "happy：好家伙"
 
-#: 三条说话通路（Planner、Replyer、嘴）共用的 AI 声明口径
+#: 三条说话通路（Planner、Replier、嘴）共用的 AI 声明口径
 _AI_DECLARATION = "被问到是不是真人时，坦白自己是 AI 主播，可以俏皮，但不能否认"
 
 #: 等嘴开口的安全上限；正常几百毫秒就够，只在出问题时才会等满（事件触发，不是轮询）
@@ -79,7 +79,7 @@ async def _system_prompts_sent(prompts: Any, boundaries: Optional[str]) -> Tuple
         await bus.cleanup()
 
     planner = [_planner_system(call) for call in llm.calls if call.get("profile") == "planner"]
-    mouth = [call["system"] for call in llm.calls if call.get("profile") == "replyer" and "system" in call]
+    mouth = [call["system"] for call in llm.calls if call.get("profile") == "replier" and "system" in call]
     return planner, mouth
 
 

@@ -84,7 +84,7 @@ async def _seed_call(
     )
 
 
-def _breakdown_payload(request_id: str, model_name: str, prompt: int, profile_name: str = "replyer") -> Dict[str, Any]:
+def _breakdown_payload(request_id: str, model_name: str, prompt: int, profile_name: str = "replier") -> Dict[str, Any]:
     """一份上下文分段占用解剖（诊断文件数据形态）。"""
     return {
         "request_id": request_id,
@@ -106,7 +106,7 @@ async def _seed_breakdown(
     store: SQLiteDatabase, request_id: str, model_name: str, timestamp_ms: int, prompt: int = 100, **kwargs: Any
 ) -> None:
     """带上下文分段解剖的请求明细（库行只存统计；分段占用经诊断文件回查）。"""
-    profile_name = kwargs.get("profile_name", "replyer")
+    profile_name = kwargs.get("profile_name", "replier")
     await store.llm.insert_llm_request(
         request_id=request_id,
         timestamp_ms=timestamp_ms,
@@ -317,7 +317,7 @@ async def test_history_filters_by_latency_floor(llm_client, store) -> None:
         await store.llm.insert_llm_request(
             request_id=f"lat-{i}",
             timestamp_ms=base + i * 1_000,
-            profile_name="replyer",
+            profile_name="replier",
             model_name=MODEL_A,
             prompt_tokens=100,
             latency_ms=latency,
@@ -338,14 +338,14 @@ async def test_history_filters_by_live_session(llm_client, store) -> None:
     await store.llm.insert_llm_request(
         request_id="in-s1",
         timestamp_ms=base,
-        profile_name="replyer",
+        profile_name="replier",
         model_name=MODEL_A,
         live_session_id=1,
     )
     await store.llm.insert_llm_request(
         request_id="fail-s1",
         timestamp_ms=base + 1_000,
-        profile_name="replyer",
+        profile_name="replier",
         model_name=MODEL_A,
         success=False,
         error="upstream 500",
@@ -354,14 +354,14 @@ async def test_history_filters_by_live_session(llm_client, store) -> None:
     await store.llm.insert_llm_request(
         request_id="in-s2",
         timestamp_ms=base + 2_000,
-        profile_name="replyer",
+        profile_name="replier",
         model_name=MODEL_A,
         live_session_id=2,
     )
     await store.llm.insert_llm_request(
         request_id="between-sessions",
         timestamp_ms=base + 3_000,
-        profile_name="replyer",
+        profile_name="replier",
         model_name=MODEL_A,
     )
 

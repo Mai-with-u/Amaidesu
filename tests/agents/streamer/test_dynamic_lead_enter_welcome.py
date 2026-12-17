@@ -1,6 +1,6 @@
 """动态主从：游戏主控期的进房秒迎通道。
 
-覆盖观众合批迎新、零 Planner 直通 Replyer、重复迎新取消保护、
+覆盖观众合批迎新、零 Planner 直通 Replier、重复迎新取消保护、
 观众身份核验与事实标注、危险压制与实地速览拼装。
 """
 
@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 from src.agents.streamer.planner_render import Delegation
-from src.agents.streamer.replyer import Replyer
+from src.agents.streamer.replier import Replier
 from src.modules.agents.lead import (
     CommentaryRequest,
     LeadCoordinator,
@@ -41,8 +41,8 @@ from tests.agents.streamer.helpers import (
 from tests.modules.llm.fakes import FakeLLMManager
 
 
-async def test_game_lead_enter_welcome_batches_unwelcomed_viewers_via_replyer_without_planner(prompts: Any) -> None:
-    """game_lead 下多位未欢迎观众进房经短合并窗直通 Replyer 合为一句欢迎，不受解说刷新计时饿死且精准核销。"""
+async def test_game_lead_enter_welcome_batches_unwelcomed_viewers_via_replier_without_planner(prompts: Any) -> None:
+    """game_lead 下多位未欢迎观众进房经短合并窗直通 Replier 合为一句欢迎，不受解说刷新计时饿死且精准核销。"""
     clock = FakeClock()
     bus = EventBus()
     speech_events: List[StreamerSpeechPayload] = []
@@ -59,16 +59,16 @@ async def test_game_lead_enter_welcome_batches_unwelcomed_viewers_via_replyer_wi
     manager.register(game)
     await game.start()
 
-    # 假 Replyer 记录入参：只点名“小明”和“小红”，故意漏掉“小蓝”以验证不会误标未点名者为已欢迎
-    replyer_calls: List[Dict[str, Any]] = []
+    # 假 Replier 记录入参：只点名“小明”和“小红”，故意漏掉“小蓝”以验证不会误标未点名者为已欢迎
+    replier_calls: List[Dict[str, Any]] = []
 
-    class _RecordingReplyer:
+    class _RecordingReplier:
         def budget_for(self, mode: str, *, has_target: bool) -> int:
             del mode
             return 70 if has_target else 30
 
         async def generate(self, **kwargs: Any) -> Dict[str, Any]:
-            replyer_calls.append(dict(kwargs))
+            replier_calls.append(dict(kwargs))
             return {"speech": "欢迎小明和小红来直播间坐坐呀！", "llm_request_id": "req_welcome_1"}
 
     planner_stub = MagicMock()
@@ -92,7 +92,7 @@ async def test_game_lead_enter_welcome_batches_unwelcomed_viewers_via_replyer_wi
         {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "proactive": {"enabled": True}},
         prompt=prompts,
         planner=planner_stub,
-        replyer=_RecordingReplyer(),
+        replier=_RecordingReplier(),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         lead_coordinator=lead_coord,
@@ -134,17 +134,17 @@ async def test_game_lead_enter_welcome_batches_unwelcomed_viewers_via_replyer_wi
         await asyncio.wait_for(wait_started.wait(), timeout=2.0)
         assert wait_delays == [7_000]
 
-        # 放行短合并窗，三位观众合为一次轻量 Replyer 调用
+        # 放行短合并窗，三位观众合为一次轻量 Replier 调用
         release_wait.set()
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
         assert planner_stub.plan.await_count == 0
-        assert len(replyer_calls) == 1
-        assert replyer_calls[0]["reply_to"] == ""
-        assert list(replyer_calls[0]["keep_names"]) == ["小明", "小红", "小蓝"]
-        assert "刚进直播间待欢迎的观众：小明、小红、小蓝" in replyer_calls[0]["state_facts"]
-        assert "新观众" not in replyer_calls[0]["state_facts"]
+        assert len(replier_calls) == 1
+        assert replier_calls[0]["reply_to"] == ""
+        assert list(replier_calls[0]["keep_names"]) == ["小明", "小红", "小蓝"]
+        assert "刚进直播间待欢迎的观众：小明、小红、小蓝" in replier_calls[0]["state_facts"]
+        assert "新观众" not in replier_calls[0]["state_facts"]
         assert len(speech_events) == 1
         assert speech_events[0].text == "欢迎小明和小红来直播间坐坐呀！"
 
@@ -179,7 +179,7 @@ async def test_game_lead_enter_welcome_batches_unwelcomed_viewers_via_replyer_wi
             source="test",
         )
         await bus.wait_until_drained()
-        assert len(replyer_calls) == 1
+        assert len(replier_calls) == 1
     finally:
         release_wait.set()
         await agent.stop()
@@ -192,7 +192,7 @@ async def test_game_lead_enter_welcome_batches_unwelcomed_viewers_via_replyer_wi
 
 
 async def test_enter_welcome_skips_duplicate_when_concurrent_round_welcomed_during_generation(prompts: Any) -> None:
-    """enter_welcome 在 Replyer 生成飞行期间若并发轮次已欢迎同批观众，播报前须剥除重复欢迎避免双迎。"""
+    """enter_welcome 在 Replier 生成飞行期间若并发轮次已欢迎同批观众，播报前须剥除重复欢迎避免双迎。"""
     clock = FakeClock()
     bus = EventBus()
     speech_events: List[StreamerSpeechPayload] = []
@@ -210,7 +210,7 @@ async def test_enter_welcome_skips_duplicate_when_concurrent_round_welcomed_duri
     gen_started = asyncio.Event()
     release_gen = asyncio.Event()
 
-    class _GatedWelcomeReplyer:
+    class _GatedWelcomeReplier:
         def budget_for(self, mode: str, *, has_target: bool) -> int:
             del mode
             return 70 if has_target else 30
@@ -225,7 +225,7 @@ async def test_enter_welcome_skips_duplicate_when_concurrent_round_welcomed_duri
     agent = make_streamer_agent(
         {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id},
         prompt=prompts,
-        replyer=_GatedWelcomeReplyer(),
+        replier=_GatedWelcomeReplier(),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         lead_coordinator=lead_coord,
@@ -275,10 +275,10 @@ async def test_enter_welcome_skips_duplicate_when_concurrent_round_welcomed_duri
         await game.stop()
 
 
-async def test_enter_welcome_with_real_replyer_never_renders_game_companion_and_preserves_names(
+async def test_enter_welcome_with_real_replier_never_renders_game_companion_and_preserves_names(
     prompts: Any,
 ) -> None:
-    """轻量进房欢迎接入真实 Replyer 时，绝不渲染「提及的游戏同伴」，且初稿与缩句重试均必保观众昵称。"""
+    """轻量进房欢迎接入真实 Replier 时，绝不渲染「提及的游戏同伴」，且初稿与缩句重试均必保观众昵称。"""
     clock = FakeClock()
     bus = EventBus()
     speech_events: List[StreamerSpeechPayload] = []
@@ -314,7 +314,7 @@ async def test_enter_welcome_with_real_replyer_never_renders_game_companion_and_
             llm_calls.append({"messages": input, **kwargs})
             return next(responses)
 
-    real_replyer = Replyer(
+    real_replier = Replier(
         config={"bot_name": "麦麦", "speech_max_chars": 25},
         llm_service=_InspectLLM(),
         prompt_service=prompts,
@@ -323,7 +323,7 @@ async def test_enter_welcome_with_real_replyer_never_renders_game_companion_and_
     agent = make_streamer_agent(
         {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "speech_max_chars": 25},
         prompt=prompts,
-        replyer=real_replyer,
+        replier=real_replier,
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         lead_coordinator=lead_coord,
@@ -393,17 +393,17 @@ async def test_enter_welcome_stays_neutral_for_unknown_and_annotates_verified_vi
     manager.register(game)
     await game.start()
 
-    replyer_calls: List[Dict[str, Any]] = []
+    replier_calls: List[Dict[str, Any]] = []
 
-    class _RecordingReplyer:
+    class _RecordingReplier:
         def budget_for(self, mode: str, *, has_target: bool) -> int:
             del mode
             return 70 if has_target else 30
 
         async def generate(self, **kwargs: Any) -> Dict[str, Any]:
-            replyer_calls.append(dict(kwargs))
+            replier_calls.append(dict(kwargs))
             names = "、".join(kwargs.get("keep_names") or ())
-            return {"speech": f"欢迎{names}来直播间坐坐呀！", "llm_request_id": f"req_ev_{len(replyer_calls)}"}
+            return {"speech": f"欢迎{names}来直播间坐坐呀！", "llm_request_id": f"req_ev_{len(replier_calls)}"}
 
     class _FakeViewerRepo:
         def __init__(self, stats_by_id: Dict[str, ViewerPresenceStats]) -> None:
@@ -497,7 +497,7 @@ async def test_enter_welcome_stays_neutral_for_unknown_and_annotates_verified_vi
     agent = make_streamer_agent(
         {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "proactive": {"enabled": True}},
         prompt=prompts,
-        replyer=_RecordingReplyer(),
+        replier=_RecordingReplier(),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         lead_coordinator=lead_coord,
@@ -543,7 +543,7 @@ async def test_enter_welcome_stays_neutral_for_unknown_and_annotates_verified_vi
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
-        facts_neutral = replyer_calls[-1]["state_facts"]
+        facts_neutral = replier_calls[-1]["state_facts"]
         assert "刚进直播间待欢迎的观众：路人丙、已忘乙、PlayerAlpha、阿法" in facts_neutral
         assert "新观众" not in facts_neutral
         assert "已核实的观众身份事实" not in facts_neutral
@@ -568,7 +568,7 @@ async def test_enter_welcome_stays_neutral_for_unknown_and_annotates_verified_vi
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
-        facts_verified = replyer_calls[-1]["state_facts"]
+        facts_verified = replier_calls[-1]["state_facts"]
         assert "新观众" not in facts_verified
         assert "老友甲：来过多次的老观众" in facts_verified
         assert "阿法：游戏里的熟人（账号 PlayerAlpha，常叫：阿法）" in facts_verified
@@ -594,26 +594,26 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
     manager.register(game)
     await game.start()
 
-    replyer_calls: List[Dict[str, Any]] = []
+    replier_calls: List[Dict[str, Any]] = []
 
-    class _RecordingReplyer:
+    class _RecordingReplier:
         def budget_for(self, mode: str, *, has_target: bool) -> int:
             del mode
             return 70 if has_target else 30
 
         async def generate(self, **kwargs: Any) -> Dict[str, Any]:
-            replyer_calls.append(dict(kwargs))
+            replier_calls.append(dict(kwargs))
             names = "、".join(kwargs.get("keep_names") or ())
             if names:
-                return {"speech": f"欢迎{names}来直播间呀！", "llm_request_id": f"req_act_{len(replyer_calls)}"}
-            return {"speech": "刚回到地面准备整理仓库啦！", "llm_request_id": f"req_comm_{len(replyer_calls)}"}
+                return {"speech": f"欢迎{names}来直播间呀！", "llm_request_id": f"req_act_{len(replier_calls)}"}
+            return {"speech": "刚回到地面准备整理仓库啦！", "llm_request_id": f"req_comm_{len(replier_calls)}"}
 
     task_records = TaskRecords()
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
     agent = make_streamer_agent(
         {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "proactive": {"enabled": True}},
         prompt=prompts,
-        replyer=_RecordingReplyer(),
+        replier=_RecordingReplier(),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         task_records=task_records,
@@ -661,7 +661,7 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
-        facts_step = replyer_calls[-1]["state_facts"]
+        facts_step = replier_calls[-1]["state_facts"]
         assert "当前游戏活动：前往那里整理仓库箱子" in facts_step
         assert "(-120, 64, 88)" not in facts_step and "goal_id" not in facts_step
         assert "未给出时只做欢迎不补充活动细节" in facts_step
@@ -697,7 +697,7 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
-        facts_commentary = replyer_calls[-1]["state_facts"]
+        facts_commentary = replier_calls[-1]["state_facts"]
         assert "当前游戏活动：刚回到地面营地准备扩建温室" in facts_commentary
 
         # 场景 3：13 分钟后没有新的在跑步骤也没有新的近期活动 -> 省略过期旧活动，仅保留防编造边界
@@ -718,7 +718,7 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
-        facts_stale = replyer_calls[-1]["state_facts"]
+        facts_stale = replier_calls[-1]["state_facts"]
         assert "当前游戏活动：" not in facts_stale
         assert "扩建温室" not in facts_stale
         assert "未给出时只做欢迎不补充活动细节" in facts_stale
@@ -727,8 +727,8 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
         await game.stop()
 
 
-async def test_enter_welcome_real_replyer_respects_registered_alias_without_prepending(prompts: Any) -> None:
-    """进房欢迎端到端：真实 Replyer 喊出熟人已登记别名时不再句首硬拼原账号名，且正确核销已欢迎表。"""
+async def test_enter_welcome_real_replier_respects_registered_alias_without_prepending(prompts: Any) -> None:
+    """进房欢迎端到端：真实 Replier 喊出熟人已登记别名时不再句首硬拼原账号名，且正确核销已欢迎表。"""
     clock = FakeClock()
     bus = EventBus()
     speeches: List[str] = []
@@ -861,19 +861,19 @@ async def test_enter_welcome_prefers_live_glance_and_suppresses_activity_during_
     registry = ToolRegistry()
     registry.register_provider(_FakeGlanceProvider())
 
-    replyer_calls: List[Dict[str, Any]] = []
+    replier_calls: List[Dict[str, Any]] = []
 
-    class _RecordingReplyer:
+    class _RecordingReplier:
         def budget_for(self, mode: str, *, has_target: bool) -> int:
             del mode
             return 70 if has_target else 30
 
         async def generate(self, **kwargs: Any) -> Dict[str, Any]:
-            replyer_calls.append(dict(kwargs))
+            replier_calls.append(dict(kwargs))
             names = "、".join(kwargs.get("keep_names") or ())
             if names:
-                return {"speech": f"欢迎{names}来直播间！", "llm_request_id": f"req_w_{len(replyer_calls)}"}
-            return {"speech": "翻出钻石镐啦，正打算重新下界！", "llm_request_id": f"req_c_{len(replyer_calls)}"}
+                return {"speech": f"欢迎{names}来直播间！", "llm_request_id": f"req_w_{len(replier_calls)}"}
+            return {"speech": "翻出钻石镐啦，正打算重新下界！", "llm_request_id": f"req_c_{len(replier_calls)}"}
 
     task_records = TaskRecords()
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
@@ -884,7 +884,7 @@ async def test_enter_welcome_prefers_live_glance_and_suppresses_activity_during_
             "reference_tools": ["adventure_glance"],
         },
         prompt=prompts,
-        replyer=_RecordingReplyer(),
+        replier=_RecordingReplier(),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         tool_registry=registry,
@@ -945,7 +945,7 @@ async def test_enter_welcome_prefers_live_glance_and_suppresses_activity_during_
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
-        facts_live = replyer_calls[-1]["state_facts"]
+        facts_live = replier_calls[-1]["state_facts"]
         assert "当前游戏活动：" in facts_live
         assert "在下界的绯红森林" in facts_live
         assert "沿廊桥收集烈焰棒" in facts_live
@@ -988,7 +988,7 @@ async def test_enter_welcome_prefers_live_glance_and_suppresses_activity_during_
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
-        call_danger = replyer_calls[-1]
+        call_danger = replier_calls[-1]
         assert glance_calls["count"] == calls_before_danger_welcome
         assert "当前游戏活动：" not in call_danger["state_facts"]
         assert "极简" in call_danger["state_facts"]
@@ -1020,8 +1020,8 @@ async def test_enter_welcome_prefers_live_glance_and_suppresses_activity_during_
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
-        assert "当前游戏活动：" in replyer_calls[-1]["state_facts"]
-        assert replyer_calls[-1]["plan"].emotion.value == "happy"
+        assert "当前游戏活动：" in replier_calls[-1]["state_facts"]
+        assert replier_calls[-1]["plan"].emotion.value == "happy"
 
         # 3b) 近身敌对怪（distance <= 10）-> 触发危急态，切为极简纯打招呼
         clock.advance(2_000)
@@ -1042,11 +1042,11 @@ async def test_enter_welcome_prefers_live_glance_and_suppresses_activity_during_
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
-        assert "当前游戏活动：" not in replyer_calls[-1]["state_facts"]
-        assert replyer_calls[-1]["rundown"] is None
+        assert "当前游戏活动：" not in replier_calls[-1]["state_facts"]
+        assert replier_calls[-1]["rundown"] is None
 
         # 近处有怪还不能证明已经交战。核对回复器实际收到的事实和发言指引。
-        welcome = replyer_calls[-1]
+        welcome = replier_calls[-1]
         context = welcome["state_facts"] + welcome["plan"].reply_guidance
         assert "观众丙" in context
         assert all(event not in context for event in ("受击", "战斗", "阵亡", "突发状况"))
@@ -1070,8 +1070,8 @@ async def test_enter_welcome_prefers_live_glance_and_suppresses_activity_during_
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
-        assert "当前游戏活动：" not in replyer_calls[-1]["state_facts"]
-        assert replyer_calls[-1]["rundown"] is None
+        assert "当前游戏活动：" not in replier_calls[-1]["state_facts"]
+        assert replier_calls[-1]["rundown"] is None
 
         # 4) 危险解除（glance 无敌对且距受击 > 30 秒）-> 恢复正常迎新并准确带出当前实时活动
         glance_state["brief"] = "你是测试角色。在下界的绯红森林。血量健康。手上拿着钻石镐。手上在探索下界堡垒。"
@@ -1093,9 +1093,9 @@ async def test_enter_welcome_prefers_live_glance_and_suppresses_activity_during_
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
-        assert "当前游戏活动：" in replyer_calls[-1]["state_facts"]
-        assert "在下界的绯红森林" in replyer_calls[-1]["state_facts"]
-        assert replyer_calls[-1]["plan"].emotion.value == "happy"
+        assert "当前游戏活动：" in replier_calls[-1]["state_facts"]
+        assert "在下界的绯红森林" in replier_calls[-1]["state_facts"]
+        assert replier_calls[-1]["plan"].emotion.value == "happy"
     finally:
         await agent.stop()
         await game.stop()
@@ -1118,19 +1118,19 @@ async def test_enter_welcome_danger_boundaries_and_stale_summary_fallback(prompt
     await game.start()
 
     # 场景前半段：不配 reference_tools 且无 TaskRecords 在跑步骤，验证轻摔伤/主动寻死与过期摘要落入在跑委派兜底
-    replyer_calls: List[Dict[str, Any]] = []
+    replier_calls: List[Dict[str, Any]] = []
 
-    class _RecordingReplyer:
+    class _RecordingReplier:
         def budget_for(self, mode: str, *, has_target: bool) -> int:
             del mode
             return 70 if has_target else 30
 
         async def generate(self, **kwargs: Any) -> Dict[str, Any]:
-            replyer_calls.append(dict(kwargs))
+            replier_calls.append(dict(kwargs))
             names = "、".join(kwargs.get("keep_names") or ())
             if names:
-                return {"speech": f"欢迎{names}！", "llm_request_id": f"req_wb_{len(replyer_calls)}"}
-            return {"speech": "先收一下庄稼！", "llm_request_id": f"req_cb_{len(replyer_calls)}"}
+                return {"speech": f"欢迎{names}！", "llm_request_id": f"req_wb_{len(replier_calls)}"}
+            return {"speech": "先收一下庄稼！", "llm_request_id": f"req_cb_{len(replier_calls)}"}
 
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
     agent = make_streamer_agent(
@@ -1139,7 +1139,7 @@ async def test_enter_welcome_danger_boundaries_and_stale_summary_fallback(prompt
             "proactive": {"enabled": True},
         },
         prompt=prompts,
-        replyer=_RecordingReplyer(),
+        replier=_RecordingReplier(),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         task_records=TaskRecords(),
@@ -1213,11 +1213,11 @@ async def test_enter_welcome_danger_boundaries_and_stale_summary_fallback(prompt
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
-        facts_fall = replyer_calls[-1]["state_facts"]
+        facts_fall = replier_calls[-1]["state_facts"]
         assert "当前游戏活动：" in facts_fall
         assert "修整农场栅栏" in facts_fall
         assert "准备去河边收小麦" not in facts_fall
-        assert replyer_calls[-1]["plan"].emotion.value == "happy"
+        assert replier_calls[-1]["plan"].emotion.value == "happy"
 
         # 2) 主动寻死回家（intentional=True）清空旧活动摘要，但不应写入 30 秒战斗危急窗
         await lead_coord.submit_commentary(
@@ -1262,11 +1262,11 @@ async def test_enter_welcome_danger_boundaries_and_stale_summary_fallback(prompt
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
-        facts_intent = replyer_calls[-1]["state_facts"]
+        facts_intent = replier_calls[-1]["state_facts"]
         assert "极简" not in facts_intent
         assert "准备寻死回家" not in facts_intent
         assert "修整农场栅栏" in facts_intent
-        assert replyer_calls[-1]["plan"].emotion.value == "happy"
+        assert replier_calls[-1]["plan"].emotion.value == "happy"
     finally:
         await agent.stop()
 
@@ -1304,7 +1304,7 @@ async def test_enter_welcome_danger_boundaries_and_stale_summary_fallback(prompt
     registry_brief = ToolRegistry()
     registry_brief.register_provider(_BriefOnlyGlanceProvider())
     lead_coord_2 = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    replyer_calls.clear()
+    replier_calls.clear()
     agent_brief = make_streamer_agent(
         {
             "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
@@ -1312,7 +1312,7 @@ async def test_enter_welcome_danger_boundaries_and_stale_summary_fallback(prompt
             "reference_tools": ["adventure_glance"],
         },
         prompt=prompts,
-        replyer=_RecordingReplyer(),
+        replier=_RecordingReplier(),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         tool_registry=registry_brief,
@@ -1351,8 +1351,8 @@ async def test_enter_welcome_danger_boundaries_and_stale_summary_fallback(prompt
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
-        assert "当前游戏活动：" in replyer_calls[-1]["state_facts"]
-        assert replyer_calls[-1]["plan"].emotion.value == "happy"
+        assert "当前游戏活动：" in replier_calls[-1]["state_facts"]
+        assert replier_calls[-1]["plan"].emotion.value == "happy"
 
         # 纯文本降级真危急态：自身血快没了 -> 正确拦截切极简打招呼
         brief_only_state["brief"] = "你是测试角色。在下界的玄武岩三角洲。血快没了。身上着火了。"
@@ -1373,9 +1373,9 @@ async def test_enter_welcome_danger_boundaries_and_stale_summary_fallback(prompt
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
-        assert "当前游戏活动：" not in replyer_calls[-1]["state_facts"]
-        assert "极简" in replyer_calls[-1]["state_facts"]
-        assert replyer_calls[-1]["rundown"] is None
+        assert "当前游戏活动：" not in replier_calls[-1]["state_facts"]
+        assert "极简" in replier_calls[-1]["state_facts"]
+        assert replier_calls[-1]["rundown"] is None
     finally:
         await agent_brief.stop()
         await game.stop()
@@ -1417,24 +1417,24 @@ async def test_enter_welcome_places_active_step_before_long_glance_so_step_is_ne
 
     registry = ToolRegistry()
     registry.register_provider(_LongGlanceProvider())
-    replyer_calls: List[Dict[str, Any]] = []
+    replier_calls: List[Dict[str, Any]] = []
 
-    class _Replyer:
+    class _Replier:
         def budget_for(self, mode: str, *, has_target: bool) -> int:
             del mode
             return 70 if has_target else 30
 
         async def generate(self, **kwargs: Any) -> Dict[str, Any]:
-            replyer_calls.append(dict(kwargs))
+            replier_calls.append(dict(kwargs))
             names = "、".join(kwargs.get("keep_names") or ())
-            return {"speech": f"欢迎{names}来直播间！", "llm_request_id": f"req_{len(replyer_calls)}"}
+            return {"speech": f"欢迎{names}来直播间！", "llm_request_id": f"req_{len(replier_calls)}"}
 
     task_records = TaskRecords()
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
     agent = make_streamer_agent(
         {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "reference_tools": ["adventure_glance"]},
         prompt=prompts,
-        replyer=_Replyer(),
+        replier=_Replier(),
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         tool_registry=registry,
@@ -1481,7 +1481,7 @@ async def test_enter_welcome_places_active_step_before_long_glance_so_step_is_ne
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
-        facts = replyer_calls[-1]["state_facts"]
+        facts = replier_calls[-1]["state_facts"]
         assert "当前游戏活动：正在铺设过峡谷防滑石桥；" in facts
     finally:
         await agent.stop()

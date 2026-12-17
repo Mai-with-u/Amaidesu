@@ -1,6 +1,6 @@
 """主播时间线：本场直播记录的只追加投影，超预算时按章压成前情提要。
 
-Planner 与 Replyer 每个决策回合都要带上本场对话。对话事实源仍是 ``live_chat``
+Planner 与 Replier 每个决策回合都要带上本场对话。对话事实源仍是 ``live_chat``
 （加上没落库的调试对话），时间线只是它进 LLM 前的投影，负责两件事：
 
 - **只追加**：记录按主播第一次看到的先后进入时间线，进去后不再挪动、不再改写。
@@ -248,7 +248,7 @@ class StreamerTimeline:
             budget: 历史预算策略（``[agents.streamer.context]``）。
             llm_service: 查模型窗口与生成前情提要。
             prompt_service: 渲染前情提要的系统提示词。
-            profiles: 消费时间线的档位（planner / replyer）；预算按其中最小的窗口换算。
+            profiles: 消费时间线的档位（planner / replier）；预算按其中最小的窗口换算。
             summary_profile: 生成前情提要的档位。
         """
         self._budget = budget

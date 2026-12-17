@@ -75,7 +75,7 @@ export interface StreamerStatusResponse {
     rundown_id?: string;
     batch_window_ms?: number;
     planner_llm?: string;
-    replyer_llm?: string;
+    replier_llm?: string;
   };
   statistics: Record<string, number>;
 }

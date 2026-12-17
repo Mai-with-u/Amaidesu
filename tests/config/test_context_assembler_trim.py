@@ -1,7 +1,7 @@
 """已删除字段在旧用户文件里的处置：冗余键全域硬错，加载期当面拦下（不静默剥离），保留字段的用户值不被覆盖
 
 - [agents.streamer.context] 的 memory_recall_viewers / cache_ttl_ms（无召回后端载体；纯函数组装器下无正确缓存语义）
-- [agents.streamer] 的死开关 enable_action_selection（Replyer 从不读取）
+- [agents.streamer] 的死开关 enable_action_selection（Replier 从不读取）
 """
 
 from __future__ import annotations

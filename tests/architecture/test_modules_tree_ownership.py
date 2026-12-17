@@ -23,7 +23,7 @@ ALLOWED_AGENT_FIXTURE_FILES: dict[str, str] = {
     "modules/agents/test_construction_path_parity.py": "工厂装配一致性测试，真实 Agent 验证构造路径",
     "modules/llm/test_capabilities.py": "LLM 能力校验协议测试，MinecraftHistoryCompactor 作真实消费者夹具",
     "modules/storage/test_live_session_store.py": "storage 写链测试，BackgroundMaintainer/RoomState 作真实写方夹具",
-    "modules/dashboard/services/test_component_runtime.py": "组件运行时服务测试，Replyer 作重建样例组件",
+    "modules/dashboard/services/test_component_runtime.py": "组件运行时服务测试，Replier 作重建样例组件",
 }
 
 
