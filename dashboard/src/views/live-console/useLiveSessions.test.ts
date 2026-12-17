@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { liveSessionsApi } from '@/api';
 import { ElMessage } from 'element-plus';
 import { useEventsStore, useWebSocketStore } from '@/stores';
-import { useLiveSessions } from '@/composables/live/useLiveSessions';
+import { useLiveSessions } from '@/views/live-console/useLiveSessions';
 import { SESSION_FILTER_ALL } from '@/utils/sessionManager';
 import { formatDateMD, formatTimeHM } from '@/utils/format';
 import type { LiveSessionItem } from '@/types';

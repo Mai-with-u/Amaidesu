@@ -11,7 +11,7 @@ import { defineComponent, h, nextTick, onMounted, ref, type Component, type Ref 
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { vi, describe, expect, it, beforeEach, afterEach } from 'vitest';
 
-import { useTimelineScroll } from '@/composables/live/useTimelineScroll';
+import { useTimelineScroll } from '@/views/live-console/useTimelineScroll';
 import type { ShowEntry } from '@/utils/liveFeed';
 
 class ResizeObserverStub {

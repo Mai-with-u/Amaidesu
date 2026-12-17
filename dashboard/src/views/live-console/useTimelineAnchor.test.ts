@@ -10,7 +10,7 @@ import { defineComponent, h, nextTick, ref, type Component, type Ref } from 'vue
 import { mount } from '@vue/test-utils';
 import { vi, describe, expect, it, beforeEach } from 'vitest';
 
-import { useTimelineAnchor } from '@/composables/live/useTimelineAnchor';
+import { useTimelineAnchor } from '@/views/live-console/useTimelineAnchor';
 import type { ShowEntry } from '@/utils/liveFeed';
 
 const messageInfo = vi.fn();

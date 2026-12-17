@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { liveSessionsApi } from '@/api';
 import { ElMessage } from 'element-plus';
 import { useEventsStore, useWebSocketStore } from '@/stores';
-import { useLiveTimeline } from '@/composables/live/useLiveTimeline';
+import { useLiveTimeline } from '@/views/live-console/useLiveTimeline';
 import { makeEntry, type ShowEntry } from '@/utils/liveFeed';
 import type { LiveSessionItem, WebSocketMessage, WsMessageType } from '@/types';
 

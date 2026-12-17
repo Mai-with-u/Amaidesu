@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { liveSessionsApi, studioApi, systemApi } from '@/api';
 import { maigoSyncApi } from '@/api/maigoSync';
-import { usePreliveControl } from '@/composables/live/usePreliveControl';
+import { usePreliveControl } from '@/views/live-console/usePreliveControl';
 import { useComponentsStore } from '@/stores';
 
 vi.mock('@/api/websocket', () => ({
@@ -257,7 +257,7 @@ describe('usePreliveControl', () => {
 
   it('LiveObserver 候场加时按钮按分钟传参（1 / 3），不按秒误传 60 / 180', () => {
     const here = dirname(fileURLToPath(import.meta.url));
-    const vueText = readFileSync(resolve(here, '../../views/LiveObserver.vue'), 'utf-8');
+    const vueText = readFileSync(resolve(here, '../LiveObserver.vue'), 'utf-8');
     expect(vueText).toContain('onExtendPrelive(1)');
     expect(vueText).toContain('onExtendPrelive(3)');
     expect(vueText).not.toContain('onExtendPrelive(60)');

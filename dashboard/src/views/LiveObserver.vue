@@ -567,10 +567,11 @@
  * 一条记录，右侧详情栏看单行完整内容。运营操作件（开播/下播、干预输入条、
  * 任务条、暂停清空）常驻，不再有独立的「完整/简洁」档位开关。
  *
- * 页面私有逻辑按块拆在 composables/live/：场次侧边栏（useLiveSessions）、
- * 思考流（useThinkingStream）、时间线内容合成（useLiveTimeline）、顶栏/环节
- * 徽章（useLiveStatus）、干预输入条（useInterventionBar）、滚动跟随的页面侧
- * 组装（useTimelineScroll）。全局共享态（events 流、WS 连接）仍在 Pinia store。
+ * 仅本页消费的组合式拆在 views/live-console/：场次侧边栏（useLiveSessions）、
+ * 时间线内容合成（useLiveTimeline）、滚动跟随的页面侧组装（useTimelineScroll）；
+ * 仍被共享组件引用的组合式留在 composables/live/：思考流（useThinkingStream，
+ * ThinkingCard 消费）、顶栏/环节徽章（useLiveStatus，utils/leadLabels 消费）、
+ * 干预输入条（useInterventionBar）。全局共享态（events 流、WS 连接）仍在 Pinia store。
  * 本组件只做装配与跨块的少量编排（清空时间线联动未读计数）。
  */
 import {
@@ -592,8 +593,8 @@ import InterventionInput from '@/components/dashboard/InterventionInput.vue';
 import StartStreamDialog from '@/components/live/StartStreamDialog.vue';
 import ObsSceneMappingDialog from '@/components/live/ObsSceneMappingDialog.vue';
 import { useNowTick } from '@/composables/useNowTick';
-import { useLiveSessions } from '@/composables/live/useLiveSessions';
-import { usePreliveControl } from '@/composables/live/usePreliveControl';
+import { useLiveSessions } from '@/views/live-console/useLiveSessions';
+import { usePreliveControl } from '@/views/live-console/usePreliveControl';
 import {
   SESSION_FILTER_ALL,
   SESSION_SOURCE_OPTIONS,
@@ -603,9 +604,9 @@ import {
   sourceLabel,
 } from '@/utils/sessionManager';
 import { useThinkingStream } from '@/composables/live/useThinkingStream';
-import { useLiveTimeline } from '@/composables/live/useLiveTimeline';
+import { useLiveTimeline } from '@/views/live-console/useLiveTimeline';
 import { useLiveStatus } from '@/composables/live/useLiveStatus';
-import { useRundownConsole } from '@/composables/live/useRundownConsole';
+import { useRundownConsole } from '@/views/live-console/useRundownConsole';
 import {
   MINECRAFT_AGENT_NAME,
   STREAMER_AGENT_NAME,
@@ -615,10 +616,10 @@ import { agentRoundLocation } from '@/composables/useAgentDeepLink';
 import { useAgentLead } from '@/composables/useAgentLead';
 import { useAgentTasks } from '@/composables/useAgentTasks';
 import { useAgentMemo } from '@/composables/useAgentMemo';
-import { useTimelineScroll } from '@/composables/live/useTimelineScroll';
-import { useTimelineAnchor } from '@/composables/live/useTimelineAnchor';
+import { useTimelineScroll } from '@/views/live-console/useTimelineScroll';
+import { useTimelineAnchor } from '@/views/live-console/useTimelineAnchor';
 import { useTimelineReplay } from '@/composables/live/useTimelineReplay';
-import { useLiveSearch } from '@/composables/live/useLiveSearch';
+import { useLiveSearch } from '@/views/live-console/useLiveSearch';
 import ReplayControlBar from '@/components/live/ReplayControlBar.vue';
 import LiveSearchBar from '@/components/live/LiveSearchBar.vue';
 import { confirmAction } from '@/utils/confirmAction';
