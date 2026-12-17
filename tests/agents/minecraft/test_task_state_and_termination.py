@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
 
 from src.agents.minecraft.agent import MinecraftAgent
 from src.agents.minecraft.batch_termination import DelegationBatchTermination, LeadBatchTermination
@@ -47,26 +46,6 @@ def test_task_run_state_begin_batch_resets_batch_scoped_flags_only() -> None:
     assert state.reported is False
     assert state.delivery_reminded is False
     assert state.finished is False
-
-
-@pytest.mark.parametrize(
-    ("attr", "state_attr"),
-    [
-        ("_task_finished", "finished"),
-        ("_task_suspended", "suspended"),
-        ("_task_reported", "reported"),
-        ("_delivery_reminded", "delivery_reminded"),
-    ],
-)
-def test_agent_private_flags_proxy_to_task_run_state(attr: str, state_attr: str) -> None:
-    agent = _agent()
-    state = agent._task_run_state
-    # 四个历史属性名读写都落到同一个 TaskRunState 对象上
-    assert getattr(state, state_attr) == getattr(agent, attr)
-    # 经属性名写入（与历史代码与既有测试的用法一致）
-    setattr(agent, attr, True)
-    assert getattr(state, state_attr) is True
-    assert agent._task_run_state is state
 
 
 def test_batch_termination_selected_by_mode() -> None:

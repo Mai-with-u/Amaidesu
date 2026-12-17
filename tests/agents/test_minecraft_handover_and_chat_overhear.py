@@ -18,7 +18,7 @@ from tests.agents.minecraft_v1_fakes import FakeMaicraft, _wait_until, make_mine
 def _seed_in_flight_work(agent: Any, task_id: str) -> None:
     """在 Agent 中写入一条进行中的委派进度与操作记忆，供检验收手后的交接行为。"""
     agent._delegations.absorb(task_id)
-    agent._task_finished = False
+    agent._task_run_state.finished = False
     agent._task_instructions.append("把 4k 存储元件装进 ME 驱动器")
     agent._mc_state.todos = [TodoItem(content="放漏斗指向驱动器", status="done")]
     agent._goal_records.remember_finished(
@@ -62,10 +62,10 @@ async def test_replace_release_preserves_handover_summary_while_settle_starts_cl
             current="drop",
         )
         assert replaced.ok is True
-        assert agent._task_finished is True
+        assert agent._task_run_state.finished is True
 
         new_messages: List[dict[str, Any]] = []
-        agent._start_new_task(new_messages, {"role": "system", "content": "SYS"})
+        await agent._start_new_task(new_messages, {"role": "system", "content": "SYS"})
         handover_msgs = [m for m in new_messages if "[交接摘要]" in str(m.get("content", ""))]
         assert len(handover_msgs) == 1
         handover_text = handover_msgs[0]["content"]
@@ -87,7 +87,7 @@ async def test_replace_release_preserves_handover_summary_while_settle_starts_cl
         assert outcome.ok is True
 
         clean_messages: List[dict[str, Any]] = []
-        agent._start_new_task(clean_messages, {"role": "system", "content": "SYS"})
+        await agent._start_new_task(clean_messages, {"role": "system", "content": "SYS"})
         assert all("[交接摘要]" not in str(m.get("content", "")) for m in clean_messages)
     finally:
         await agent.stop()
@@ -98,7 +98,7 @@ async def test_game_chat_and_streamer_self_chat_overheard_only_during_active_tas
     bus = EventBus()
     agent, llm, _bus = await make_minecraft_agent(bus=bus, live=True)
     try:
-        # 1. 空闲态（_task_finished=True）：玩家游戏公屏与主播替发游戏公屏都不入队、不唤醒、不调模型
+        # 1. 空闲态（_task_run_state.finished=True）：玩家游戏公屏与主播替发游戏公屏都不入队、不唤醒、不调模型
         agent._wake_event.clear()
         await bus.emit(
             CoreEvents.GAME_CHAT_RECEIVED,
@@ -116,10 +116,10 @@ async def test_game_chat_and_streamer_self_chat_overheard_only_during_active_tas
         assert len(llm.seen) == 0
 
         # 2. 活跃任务态：检验精确入队与去重，再恢复验证模型上下文
-        agent._task_finished = False
-        agent._task_suspended = False
+        agent._task_run_state.finished = False
+        agent._task_run_state.suspended = False
         await agent.pause()
-        agent._task_suspended = True
+        agent._task_run_state.suspended = True
         agent._wake_event.clear()
         await bus.emit(
             CoreEvents.GAME_CHAT_RECEIVED,
@@ -148,7 +148,7 @@ async def test_game_chat_and_streamer_self_chat_overheard_only_during_active_tas
         ]
 
         # 3. 活跃等待中收到喊停/点名游戏公屏与主播替发游戏公屏会立即唤醒 worker 并将 [游戏公屏] 送进 LLM
-        agent._task_suspended = False
+        agent._task_run_state.suspended = False
         await agent.resume()
         await bus.emit(
             CoreEvents.GAME_CHAT_RECEIVED,
@@ -178,8 +178,8 @@ async def test_overhear_chat_dedup_expires_after_window_and_resets_on_new_task()
     bus = EventBus()
     agent, llm, _bus = await make_minecraft_agent(FakeMaicraft(), bus=bus, live=True, clock=lambda: now_s[0])
     try:
-        agent._task_finished = False
-        agent._task_suspended = False
+        agent._task_run_state.finished = False
+        agent._task_run_state.suspended = False
 
         payload = GameChatPayload(game="minecraft", kind="player", sender="同伴甲", content="过来")
         await bus.emit(CoreEvents.GAME_CHAT_RECEIVED, payload, source="test")
@@ -189,7 +189,7 @@ async def test_overhear_chat_dedup_expires_after_window_and_resets_on_new_task()
 
         # 1 秒后（5 秒短窗内）重复同文：去重跳过，不入队也不再次唤醒
         now_s[0] += 1.0
-        agent._task_finished = False
+        agent._task_run_state.finished = False
         await bus.emit(CoreEvents.GAME_CHAT_RECEIVED, payload, source="test")
         await bus.wait_until_drained()
         assert len(agent._message_queue) == 0
@@ -202,8 +202,8 @@ async def test_overhear_chat_dedup_expires_after_window_and_resets_on_new_task()
         await _wait_until(lambda: len(llm.seen) == 2)
 
         # 切到新任务后即使不足 5 秒，去重表已清空，再喊“过来”立即入队并唤醒
-        agent._start_new_task([], {"role": "system", "content": "SYS"})
-        agent._task_finished = False
+        await agent._start_new_task([], {"role": "system", "content": "SYS"})
+        agent._task_run_state.finished = False
         now_s[0] += 0.5
         await bus.emit(CoreEvents.GAME_CHAT_RECEIVED, payload, source="test")
         await bus.wait_until_drained()

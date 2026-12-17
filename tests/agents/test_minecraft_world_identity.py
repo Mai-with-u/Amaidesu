@@ -234,7 +234,7 @@ async def test_agent_switches_docs_notifies_task_and_announces_switch() -> None:
     await agent._emit_game_event("milestone", "屋子盖好了")
     assert (_milestones(bus)[-1].save_id, _milestones(bus)[-1].save_name) == ("aaa", "老家")
 
-    agent._task_finished = False  # 手上有个在老家接的任务
+    agent._task_run_state.finished = False  # 手上有个在老家接的任务
     await agent._on_events_page(_page({"world": None}))  # 回主菜单
     assert agent._tool_provider.current_save() == GameSave()
     await agent._on_events_page(_page(_world("bbb", "新的世界")))

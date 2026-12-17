@@ -563,8 +563,8 @@ class MinecraftAgent(
         # 最近一条任务指令所带的委派任务号；没有（自主领航、非委派指令）则为 None
         self._last_task_instruction_task_id: Optional[str] = None
         self._task_steps = 0
-        self._task_finished = True
-        self._task_suspended = False
+        self._task_run_state.finished = True
+        self._task_run_state.suspended = False
         # 这一批是不是闲着时只因别的玩家冲角色做了动作被叫醒：是的话只回应互动，不开任务、不续任务、
         # 回完安静收尾（不代发停了没交付、不催促、不许上报），已交付或等定夺的状态原样留着
         self._interaction_only = False
@@ -714,9 +714,9 @@ class MinecraftAgent(
         )
         # 挂在消息队列里、还没被模型读到的那条天色通知由 WakeQueue 记录：新的天色来了就把它换掉，
         # 队列里只留最新一条。
-        self._task_reported = False
+        self._task_run_state.reported = False
         # 这一批给过"还没交付"的提醒没有：自然停下先提醒一次，第二次还不交付才记停了没交付
-        self._delivery_reminded = False
+        self._task_run_state.delivery_reminded = False
         # 卡住时问主播的问题（等定夺的理由）；她的回答（递话或新委派）读到之前一直留着，空串 = 没有在等的问题。
         # 计时到点、Mod 决策、连接恢复叫醒接着做的那一批没交付就停时，凭它重新挂回等定夺，不记成停了没交付
         self._open_question = ""
@@ -780,8 +780,8 @@ class MinecraftAgent(
             "lead_idle_waiting": self._lead_idle_waiting,
             "active_timer_count": len(self._wait_progress.active_timers()),
             "spoken_echo_count": len(self._spoken_echo_buffer),
-            "task_finished": self._task_finished,
-            "task_suspended": self._task_suspended,
+            "task_finished": self._task_run_state.finished,
+            "task_suspended": self._task_run_state.suspended,
             "task_instructions": list(self._task_instructions),
             "body_fault": self._body_fault,
             "batch_body_events": [dict(record) for record in self._batch_body_events],

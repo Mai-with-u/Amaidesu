@@ -33,6 +33,7 @@ from src.agents.minecraft.context import (
     strip_unsendable,
     trim_task_instructions,
 )
+from src.agents.minecraft.cycle_reset import ENTRY_SCOPES, apply_cycle_reset
 from src.agents.minecraft.lead_mode import (
     SILENCE_NUDGE_PREFIX,
 )
@@ -402,12 +403,8 @@ class ReActMixin:
             self._goals.untrack(gid)
             self._goal_records.forget(gid)
             self._solo_pacing.forget_goal(gid)
-        self._wait_progress.resume()
-        self._wait_progress.clear_timers()
-        self._furnace_waits.clear()
-        self._set_open_question("")
-        self._task_finished = True
-        self._task_suspended = False
+        # 按复位登记表（收手档）清等待类状态并把任务推进状态回空闲（清理项清单见 cycle_reset.py 登记表）
+        await apply_cycle_reset(self, ENTRY_SCOPES["release_delegation"])
         self._logger.info(
             f"MinecraftAgent 委派收手完成：task_id={task_id}，停下 {len(tracked_ids)} 个目标，进度={progress or '无'}"
         )
@@ -434,7 +431,7 @@ class ReActMixin:
             # 等主播新指令，后台通知只补充已知状态，闲着也叫醒的通知由 WakeQueue.can_wake 放行）
             if (
                 not self._in_lead_mode
-                and (self._task_finished or self._task_suspended)
+                and (self._task_run_state.finished or self._task_run_state.suspended)
                 and not self._wake_queue.can_wake()
             ):
                 continue
@@ -473,8 +470,7 @@ class ReActMixin:
             self._pending_silence_nudge_commentary = False
 
     # ------------------------------------------------------------------
-    # 当前任务态：收拢在 TaskRunState 上，历史属性名保留为代理读写口
-    # （agent.py 等混入兄弟模块继续按原名访问；本类无构造钩子，状态对象首次访问时惰性创建）
+    # 当前任务态：收拢在 TaskRunState 上（本类无构造钩子，状态对象首次访问时惰性创建）
     # ------------------------------------------------------------------
 
     @property
@@ -485,42 +481,6 @@ class ReActMixin:
             state = TaskRunState()
             self.__dict__["_task_run_state"] = state
         return state
-
-    @property
-    def _task_finished(self) -> bool:
-        """当前任务是否已交付结束。"""
-        return self._task_run_state.finished
-
-    @_task_finished.setter
-    def _task_finished(self, value: bool) -> None:
-        self._task_run_state.finished = bool(value)
-
-    @property
-    def _task_suspended(self) -> bool:
-        """当前任务是否挂起等主播定夺。"""
-        return self._task_run_state.suspended
-
-    @_task_suspended.setter
-    def _task_suspended(self, value: bool) -> None:
-        self._task_run_state.suspended = bool(value)
-
-    @property
-    def _task_reported(self) -> bool:
-        """本批是否已经调 minecraft_report 上报过。"""
-        return self._task_run_state.reported
-
-    @_task_reported.setter
-    def _task_reported(self, value: bool) -> None:
-        self._task_run_state.reported = bool(value)
-
-    @property
-    def _delivery_reminded(self) -> bool:
-        """本批是否已给过一次"还没交付"提醒。"""
-        return self._task_run_state.delivery_reminded
-
-    @_delivery_reminded.setter
-    def _delivery_reminded(self, value: bool) -> None:
-        self._task_run_state.delivery_reminded = bool(value)
 
     async def _run_task_batch(self) -> None:
         """批推进三段管线：步前上下文装配 → 带恢复策略的 LLM 调用 → 响应路由。
@@ -565,7 +525,7 @@ class ReActMixin:
             self._messages.append(dict(system_message))
         messages = self._messages
         close_interrupted_calls(messages)
-        if not self._interaction_only and not self._task_finished and self._task_instructions:
+        if not self._interaction_only and not self._task_run_state.finished and self._task_instructions:
             # 主控态续做前刷新权威承诺表与世界设施短目录（仅放尾部任务状态，绝不改写 msg[0] 前缀）
             if self._in_lead_mode:
                 await self._refresh_commitment_ledger()
@@ -627,15 +587,15 @@ class ReActMixin:
             # 是否开任务收在 WakeQueue.opens_task 一处：闲着也叫醒的通知（计时到点、Mod 挂出的决策）
             # 轮到读时才看任务状态——已交付就和一条指令一样开新任务（计时的备注、要回答的决策就是
             # 这次要做的事）；挂起着就接着原任务做，不记成原始指令；任务进行中只是一条普通通知。
-            opened = opens_task(queued, task_finished=self._task_finished)
+            opened = opens_task(queued, task_finished=self._task_run_state.finished)
             started_new = False
             if opened or isinstance(queued, WakeEvenIdle):
                 # 同一批里来了指令、计时到点或决策：照常开任务或续任务，不再只是回应互动
                 self._interaction_only = False
             if opened:
-                started_new = self._task_finished
+                started_new = self._task_run_state.finished
                 if started_new:
-                    self._start_new_task(loop.messages, loop.system_message)
+                    await self._start_new_task(loop.messages, loop.system_message)
                     loop.opening_due = True
                     loop.attach_opening_social_rules = True
                     loop.batch_epoch = self._release_epoch
@@ -783,7 +743,7 @@ class ReActMixin:
                 loop.opening_due = True
                 self._logger.warning(f"MinecraftAgent 请求仍发不出去，按任务事实重开对话: {exc}")
                 return _StepFlow.NEXT_STEP, None
-            self._task_suspended = True
+            self._task_run_state.suspended = True
             self._body_fault = _FAULT_STUCK
             self._logger.error(f"MinecraftAgent 请求发不出去，换掉回执、重开对话都没用，任务停下: {exc}", exc=True)
             await self.emit_error(f"请求发不出去：{exc}；换掉回执、重开对话都没用，任务停在这里，重新派活也不会好")
@@ -801,7 +761,7 @@ class ReActMixin:
                 ):
                     return _StepFlow.NEXT_STEP, None
                 return _StepFlow.END_BATCH, None
-            self._task_suspended = True
+            self._task_run_state.suspended = True
             self._body_fault = _FAULT_RETRY
             await self.emit_error(f"LLM 推理异常: {type(exc).__name__}: {exc}；本任务已保留，等待新指令继续")
             return _StepFlow.END_BATCH, None
@@ -827,7 +787,7 @@ class ReActMixin:
                 ):
                     return _StepFlow.NEXT_STEP, None
                 return _StepFlow.END_BATCH, None
-            self._task_suspended = True
+            self._task_run_state.suspended = True
             if response.fault_kind is not None:
                 # 余额耗尽、鉴权失败或全部端点连不上：再派活也只会重复撞同一面墙，明说等运营处理
                 self._body_fault = _FAULT_FATAL_MODEL
@@ -888,7 +848,7 @@ class ReActMixin:
         if result.commentary_spoken:
             loop.suppress_next_commentary_echo = True
 
-        if self._task_reported:
+        if self._task_run_state.reported:
             self._logger.info(f"LLM 已上报，任务批次结束（{loop.steps} 步）")
             return _StepFlow.END_BATCH
         # 主控态下若本步全部仅调用 framework_commentary 且解说已成功受理、后台已有运行中目标/图纸/烧炉、
@@ -1096,7 +1056,7 @@ class ReActMixin:
         self._idle_prep.abandon()
         self._prefix_guard.expect_rewrite("对话发不出去，按任务事实重开")
 
-    def _start_new_task(self, messages: List[Dict[str, Any]], system_message: Dict[str, Any]) -> None:
+    async def _start_new_task(self, messages: List[Dict[str, Any]], system_message: Dict[str, Any]) -> None:
         """上一个任务已交付，新指令开新任务：历史、待办与目标记录重新开始。"""
         self._task_instructions.clear()
         self._last_task_instruction_task_id = None
@@ -1116,19 +1076,8 @@ class ReActMixin:
         self._fold_job.abandon()
         self._idle_prep.abandon()
         self._shown_context = {}
-        self._commitment_ledger_cache.clear()
-        self._shown_commitment_ledger.clear()
-        self._commitment_ledger_dirty = False
-        self._clear_known_places_state()
-        self._pending_intent_texts.clear()
-        if not self._in_lead_mode:
-            # 委派模式开新任务清空上一单的阶段待办；自主主控开局保留当前存档已有待办，便于承接跨场进度
-            self._mc_state.clear_todos_for_new_task()
-        self._goal_records.clear_finished()
-        self._furnace_waits.clear()
-        self._recent_chat_notices.clear()
-        self._system_chat_throttle.clear()
-        self._wait_progress.reset()
+        # 按复位登记表（开新任务档）清上一单的记录与节流痕迹（清理项清单见 cycle_reset.py 登记表）
+        await apply_cycle_reset(self, ENTRY_SCOPES["start_new_task"])
         # 新任务只带系统说明和新指令：若是 replace 替换上一件未完成任务，先附上紧凑 [交接摘要] 保留近期动作记忆；
         # 另附这个世界里拿过别人家的吃的、动过别人放的东西，主人来问时一开工就认得出
         if self._pending_handover_summary:
@@ -1156,7 +1105,7 @@ class ReActMixin:
         """
         if fatal:
             self._lead_llm_unavailable_until = self._clock() + self._lead_llm_cooldown_s
-            self._task_suspended = True
+            self._task_run_state.suspended = True
             await self.emit_error(error_text)
             await self._notify_lead_unavailable(reason)
             return False
@@ -1165,7 +1114,7 @@ class ReActMixin:
         if self._lead_llm_consecutive_failures >= self._lead_llm_failure_threshold:
             self._body_fault = _FAULT_RETRY
             self._lead_llm_unavailable_until = self._clock() + self._lead_llm_cooldown_s
-            self._task_suspended = True
+            self._task_run_state.suspended = True
             await self.emit_error(error_text)
             await self._notify_lead_unavailable(reason)
             return False

@@ -194,12 +194,12 @@ class DelegationBatchTermination:
                 f"任务批次自然终止（{steps} 步），{len(active_timers)} 个活跃计时器等待中"
                 f"（最近约 {next_rem_s:.0f}s 后到点），静默让出"
             )
-        elif not host._task_reported and not host._delegations.finished_ids:
+        elif not host._task_run_state.reported and not host._delegations.finished_ids:
             # 这一批不在做哪件委派（交付后被计时到点、Mod 挂出的决策叫醒开的新任务，或没经委派的指令）：
             # 没有可结算的委派，安静收尾；代发"停了没交付"会把已经交付的那件改写成没交付
-            host._task_finished = True
+            host._task_run_state.finished = True
             host._logger.info(f"任务批次自然终止（{steps} 步），这一批不在做委派，安静收尾")
-        elif not host._task_reported and not host._delivery_reminded:
+        elif not host._task_run_state.reported and not host._task_run_state.delivery_reminded:
             # 在做委派却没调交付就停：先提醒一次做完就交付、没做成就报卡住，让它自己把结果交出来；
             # 停下前那句只是它自己的说法，不转给主播（免得她照着说成做好了）
             host._task_run_state.note_delivery_reminder()
@@ -207,24 +207,24 @@ class DelegationBatchTermination:
             messages.append({"role": "user", "content": reminder})
             host._logger.info(f"在做委派却没交付就停（{steps} 步），先提醒一次交付或报卡住")
             return True
-        elif not host._task_reported and host._open_question:
+        elif not host._task_run_state.reported and host._open_question:
             # 卡住时问主播的问题还没人答（这一批是计时、决策或连接恢复叫醒接着做的）：她眼里最有用的仍是
             # "等我拿主意"，重新挂回等定夺、记录回到 waiting_for_decision，不记成停了没交付——记成没交付她会
             # 以为那件事结束了，就不去回答那个问题。不再发上报：问题她已经收到过一次
-            host._task_suspended = True
+            host._task_run_state.suspended = True
             host._open_question_reholds += 1
             host._delegations.hold(host._open_question)
             host._logger.info(
                 f"任务批次自然终止（{steps} 步），卡住时问的问题还没人答，重新挂回等定夺"
                 f"（第 {host._open_question_reholds} 次）"
             )
-        elif not host._task_reported:
+        elif not host._task_run_state.reported:
             # 提醒过还是没调 minecraft_report 就停了：做完只认交付，这里不替它交付成"任务完成"。
             # 主播那边收到"停了没交付"，不会对观众说做好了；任务照旧算结束，下条指令开新任务。
             # 模型停下前的最后一句只写进记录摘要（看板与下播核对查得到），不当交付结果发给主播
             last_words = content.strip()
             await host._emit_report("undelivered", UNDELIVERED_REPORT_MESSAGE)
-            host._task_finished = True
+            host._task_run_state.finished = True
             summary = "停了但没交付结果" + (f"；停下前最后一句：{last_words}" if last_words else "")
             host._delegations.finish("undelivered", summary=summary)
             host._logger.info(f"任务批次自然终止（{steps} 步），没交付结果，记录记停了没交付")
@@ -267,7 +267,7 @@ class DelegationBatchTermination:
         交付上报保留且幂等：记录已终态时 ``DelegationRecords.finish`` 空清单即空操作，先
         于本兜底发生的交付照常写终态、发上报，晚到的交付不重复写、叙述通路照常。
         """
-        if host._task_reported or host._task_suspended:
+        if host._task_run_state.reported or host._task_run_state.suspended:
             return
         if host._goals.tracked_ids():
             return

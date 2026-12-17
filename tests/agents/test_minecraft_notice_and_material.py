@@ -246,7 +246,7 @@ def _attention_payloads(bus: MagicMock) -> List[GamePayload]:
 
 def _capture_injections(agent: MinecraftAgent) -> Callable[[], List[str]]:
     captured: List[str] = []
-    agent._task_finished = False
+    agent._task_run_state.finished = False
 
     def collect() -> List[str]:
         while agent.queued_messages:

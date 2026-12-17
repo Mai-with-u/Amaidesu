@@ -225,7 +225,7 @@ class LifecycleMixin:
         self._inject_wakeup_message(
             "[系统] Minecraft 连接已恢复，maicraft 工具重新可用。若此前因连接失败受阻，请评估现场并继续原任务。"
         )
-        self._task_suspended = False
+        self._task_run_state.suspended = False
         self._wake_event.set()
         # 直播中 MCP 重连恢复且具备自主领航条件时，仅向协调器发送就绪通知，由主播侧按流程单与人工覆盖策略幂等重评（绝不自行抢权）
         if self._live_active and self._lead_coordinator is not None and self.can_take_lead():
@@ -354,7 +354,7 @@ class LifecycleMixin:
         挂起但没挂着问题的路径（LLM 故障停任务等）不算——那些已在错误事件里
         透出，不进"等定夺"告警。
         """
-        if not (self._task_suspended and self._open_question):
+        if not (self._task_run_state.suspended and self._open_question):
             return None
         question = self._open_question
         prefix = "escalation: "

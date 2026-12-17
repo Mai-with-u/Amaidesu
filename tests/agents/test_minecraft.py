@@ -400,10 +400,10 @@ async def test_continues_past_fifty_steps_until_delivery(start_agent) -> None:
     bus = fake_bus()
     agent = await start_agent(llm, bus=bus, registry=ToolRegistry())
     agent.receive_prompt(content="完成施工并验收", source="test")
-    await _wait_until(lambda: llm.generate.await_count == 61 and agent._task_finished)
+    await _wait_until(lambda: llm.generate.await_count == 61 and agent._task_run_state.finished)
 
     assert _game_events(bus, "attention_required") == []
-    assert agent._task_steps == 61 and not agent._task_suspended
+    assert agent._task_steps == 61 and not agent._task_run_state.suspended
     assert agent.get_state_snapshot()["notebook"] == "施工进展 60"
     assert [r.report_kind for r in _game_events(bus, "report")] == ["delivery"]
 
@@ -600,7 +600,7 @@ async def test_multi_tool_calls_execute_without_false_delivery(start_agent) -> N
     assert snapshot["todo"] == [{"content": "任务 B", "status": "in_progress"}]
     # 仍有施工待办：可以上报阻塞，但不能虚报交付
     assert all(report["kind"] == "escalation" for report in snapshot["recent_reports"])
-    assert not agent._task_finished
+    assert not agent._task_run_state.finished
 
 
 async def test_prompt_during_task_reaches_next_inference(start_agent) -> None:
@@ -624,15 +624,15 @@ async def test_unfinished_todos_block_natural_and_explicit_delivery(start_agent)
     script = [_resp(tool_calls=[_tool_call("minecraft_todo", in_progress)]), _resp("完成了"), _resp("仍然没有实际动作")]
     agent = await start_agent(_llm(AsyncMock(side_effect=script)), registry=ToolRegistry())
     agent.receive_prompt(content="建好房屋", source="test")
-    await _wait_until(lambda: agent._task_suspended)
+    await _wait_until(lambda: agent._task_run_state.suspended)
 
     reports = agent.get_state_snapshot()["recent_reports"]
     assert reports and all(report["kind"] == "escalation" for report in reports)
-    assert not agent._task_finished
+    assert not agent._task_run_state.finished
     assert "未完成待办" in await agent._handle_report("delivery", "已建好", "")
     agent._mc_state.set_todos([{"content": "施工", "status": "done"}])
     assert await agent._handle_report("delivery", "施工已验证完成", "") is None
-    assert agent._task_finished
+    assert agent._task_run_state.finished
 
 
 # 装配
@@ -786,7 +786,7 @@ async def _run_capture_task(start_agent, fake: Any, sink: Any, bus: Any = None) 
     llm = _llm(AsyncMock(side_effect=fake))
     agent = await start_agent(llm, bus=bus, registry=registry, thinking_sink=sink)
     agent.receive_prompt(content="两步", source="test")
-    await _wait_until(lambda: llm.generate.await_count == 2 and agent._task_finished)
+    await _wait_until(lambda: llm.generate.await_count == 2 and agent._task_run_state.finished)
     return cap
 
 

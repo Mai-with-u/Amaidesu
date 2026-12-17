@@ -840,7 +840,7 @@ async def test_streamer_chat_send_does_not_double_record_when_player_chat_interl
     )
     manager.register(agent)
     try:
-        # 委派一个后台长任务（非主控态且任务活跃：_task_finished=False），主播可通过 minecraft_chat_send 代发游戏公屏
+        # 委派一个后台长任务（非主控态且任务活跃：_task_run_state.finished=False），主播可通过 minecraft_chat_send 代发游戏公屏
         agent.receive_delegation(instruction="去营地西边砍一点木头", task_id="d-chat-send")
         await _wait_until(lambda: len(agent.tracked_goal_ids) == 1 and not agent.batch_active)
 

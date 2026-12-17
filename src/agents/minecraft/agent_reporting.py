@@ -131,14 +131,14 @@ class ReportingMixin:
     def _only_waiting_for_answer(self) -> bool:
         """同一个问题没人答、已挂回等定夺满上限：这时计时到点不再续原任务，只等主播回答。"""
         return (
-            self._task_suspended
+            self._task_run_state.suspended
             and bool(self._open_question)
             and self._open_question_reholds >= MAX_REHOLDS_PER_QUESTION
         )
 
     async def _suspend_with_report(self, reason: str) -> None:
         """角色已停止自动行动：主动上报待定夺，并保留原委派。"""
-        self._task_suspended = True
+        self._task_run_state.suspended = True
         self._set_open_question(reason)
         self._delegations.hold(reason)
         await self._emit_report("escalation", reason)
@@ -165,9 +165,9 @@ class ReportingMixin:
         if kind == "delivery" and self._unfinished_todos():
             return "仍有未完成待办，不能交付；继续推进，确实受阻时使用 escalation"
         await self._emit_report(kind, content, scene=scene)
-        self._task_reported = True
-        self._task_finished = kind == "delivery"
-        self._task_suspended = kind == "escalation"
+        self._task_run_state.reported = True
+        self._task_run_state.finished = kind == "delivery"
+        self._task_run_state.suspended = kind == "escalation"
         if kind == "delivery":
             # 交付了：卡住时问过的问题与本单遗留计时器随这件事一起了结
             self._set_open_question("")

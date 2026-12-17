@@ -29,7 +29,7 @@ def _capture_injections(agent: MinecraftAgent) -> Callable[[], List[str]]:
     （开批判定收在 Agent 内，无公开入口——这处私有写保留，理由见测试报告登记）。
     """
     captured: List[str] = []
-    agent._task_finished = False
+    agent._task_run_state.finished = False
 
     def collect() -> List[str]:
         while agent.queued_messages:

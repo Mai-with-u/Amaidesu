@@ -4,8 +4,8 @@
 本批是否已上报、本批是否给过交付提醒——收拢为一个对象，由批次循环与终止策略共同读写。
 委派记录、在跑目标等其他任务相关状态不在此处（各归其主）。
 
-历史代码（agent.py、agent_lead.py、agent_reporting.py 等）经 ReActMixin 上的同名
-私有属性读写，属性代理到本对象；本对象是新代码（批次管线与终止策略）的直接读写面。
+读写面统一经 ReActMixin 的 ``_task_run_state`` 属性取本对象（该属性惰性创建），
+批次管线、终止策略与各混入模块都直接读写本对象的字段。
 """
 
 from __future__ import annotations

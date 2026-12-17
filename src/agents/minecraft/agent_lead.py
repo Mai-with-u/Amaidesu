@@ -14,6 +14,7 @@ from src.agents.minecraft.context import (
     INSTRUCTION_KEY,
     STATE_KEY,
 )
+from src.agents.minecraft.cycle_reset import ENTRY_SCOPES, apply_cycle_reset
 from src.agents.minecraft.lead_mode import (
     LEAD_HANDOVER_BRIEF_PREFIX,
     PACING_NUDGE_PREFIX,
@@ -136,35 +137,11 @@ class LeadMixin:
         if not await self._verify_world_presence_for_lead():
             return False
 
-        # 切入主控前推进收手纪元、终止残留合批定时器并清理旧门控待发/旁听窗口，让自主循环以干净开局启动
+        # 切入主控前终止残留合批定时器，换上新交接上下文，再按复位登记表（接主控档）清干净旧周期状态，
+        # 让自主循环以干净开局启动（清理项清单见 cycle_reset.py 登记表，接主控命中的行即原手写清单）
         await self._cancel_chat_flush_task(await_done=True)
-        self._chat_gate.clear_pending_windows()
-        self._player_alias_cache_at = None
-        self._pending_chat_texts.clear()
-        self._pending_chat_players.clear()
-        self._pending_chat_senders.clear()
-        self._pending_place_flash = None
-        self._pending_intent_texts.clear()
-        self._commitment_ledger_cache.clear()
-        self._shown_commitment_ledger.clear()
-        self._commitment_ledger_dirty = False
-        self._clear_known_places_state()
-        self._wait_progress.clear_timers()
-        self._release_epoch += 1
-        self._wake_queue.clear()
-        self._spoken_echo_buffer.clear()
-        self._pending_silence_nudge_commentary = False
-        self._reset_silence_nudge_streak()
-        self._in_lead_mode = True
         self._lead_handover_context = normalized_context
-        self._solo_pacing.enter_lead()
-        self._lead_llm_consecutive_failures = 0
-        self._lead_unavailable_notified = False
-        self._reset_lead_idle_state()
-        self._set_open_question("")
-        self._task_finished = True
-        self._task_suspended = False
-        self._pending_handover_summary = ""
+        await apply_cycle_reset(self, ENTRY_SCOPES["enter_lead"])
 
         fallback_save = self._world.save_fields()[1]
         brief = format_lead_handover_brief(
@@ -199,28 +176,8 @@ class LeadMixin:
 
         await self._save_work_docs()
         await self._cancel_chat_flush_task(await_done=True)
-        self._chat_gate.clear_pending_windows()
-        self._pending_chat_texts.clear()
-        self._pending_chat_players.clear()
-        self._pending_chat_senders.clear()
-        self._pending_place_flash = None
-        self._pending_intent_texts.clear()
-        self._commitment_ledger_cache.clear()
-        self._shown_commitment_ledger.clear()
-        self._commitment_ledger_dirty = False
-        self._clear_known_places_state()
-        self._wait_progress.resume()
-        self._wait_progress.clear_timers()
-        self._furnace_waits.clear()
-        self._set_open_question("")
-        self._wake_queue.clear()
-        self._spoken_echo_buffer.clear()
-        self._pending_silence_nudge_commentary = False
-        self._reset_silence_nudge_streak()
-        self._reset_lead_idle_state()
-        self._pending_handover_summary = ""
-        self._task_finished = True
-        self._task_suspended = False
+        # 按复位登记表（交主控 + 收手档）清干净主控期状态与在办任务状态（清理项清单见 cycle_reset.py 登记表）
+        await apply_cycle_reset(self, ENTRY_SCOPES["yield_lead"])
         self._logger.info(
             f"MinecraftAgent 退出游戏自主主控态（reason={reason or '未标注'}，停下 {len(tracked_ids)} 个目标，摘要={progress or '无'}）"
         )
@@ -240,7 +197,7 @@ class LeadMixin:
         if not self._live_active:
             self._logger.warning(f"收工态拒收直播间建议（source={source}）：{text[:60]}")
             return False
-        if not (self._in_lead_mode or not self._task_finished):
+        if not (self._in_lead_mode or not self._task_run_state.finished):
             self._logger.debug(f"空闲非主控态拒收直播间建议（source={source}）：{text[:60]}")
             return False
 
@@ -252,7 +209,7 @@ class LeadMixin:
         # 用普通通知入队：不建委派记录、不触发新任务清历史、不取消当前在跑目标
         self._wake_queue.push_notice(wrapped)
         self._reset_lead_idle_state()
-        if not self._task_suspended:
+        if not self._task_run_state.suspended:
             self._wake_event.set()
         self._logger.info(f"MinecraftAgent 收到直播间建议（source={source}）：{text[:60]}")
         return True
@@ -373,7 +330,7 @@ class LeadMixin:
                 rundown_finished=finished,
             )
             self._wake_queue.push_notice(notice)
-            if self._live_active and not self._task_suspended:
+            if self._live_active and not self._task_run_state.suspended:
                 self._reset_lead_idle_state()
                 self._wake_event.set()
         if finished:
@@ -453,7 +410,7 @@ class LeadMixin:
         # 未读的同类提醒还在队列时由入队方法原地替换，不堆积两条
         self._wake_queue.push_tagged_notice(SILENCE_NUDGE_PREFIX, notice)
         self._reset_lead_idle_state()
-        if not self._task_suspended:
+        if not self._task_run_state.suspended:
             self._wake_event.set()
         self._logger.debug(
             f"MinecraftAgent 收到直播间静默提醒（silent_ms={effective_silent_ms}, "
@@ -489,7 +446,7 @@ class LeadMixin:
         # 未读的同类提醒还在队列时由入队方法原地替换，不堆积两条
         self._wake_queue.push_tagged_notice(RUNDOWN_NUDGE_PREFIX, notice)
         self._reset_lead_idle_state()
-        if not self._task_suspended:
+        if not self._task_run_state.suspended:
             self._wake_event.set()
         self._logger.debug(
             f"MinecraftAgent 收到流程单超时提醒（segment_id={segment_id or '未标'}, title={segment_title or '未命名'}, "
@@ -509,7 +466,7 @@ class LeadMixin:
         notice = format_wrapup_notice(cancelled=bool(cancelled))
         self._wake_queue.push_notice(notice)
         self._reset_lead_idle_state()
-        if not self._task_suspended:
+        if not self._task_run_state.suspended:
             self._wake_event.set()
         self._logger.debug(
             f"MinecraftAgent 收到直播间准备下播通知（cancelled={bool(cancelled)}，前缀="
@@ -602,7 +559,7 @@ class LeadMixin:
         """事件页巡检：主控期长时间无外部引导且陷入原地内耗时，按冷却投递开放式换口味软提醒。"""
         if not (self._in_lead_mode and self._live_active):
             return
-        if self._batch_active or self._task_suspended:
+        if self._batch_active or self._task_run_state.suspended:
             return
         nudge = self._solo_pacing.maybe_build_nudge()
         if not nudge:

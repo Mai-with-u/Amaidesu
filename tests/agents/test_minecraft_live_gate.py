@@ -180,7 +180,7 @@ async def test_inflight_batch_settles_then_stops() -> None:
     registry.register_provider(_LiveCutProvider())
     agent, llm = _agent(live=True, registry=registry)
     agent_box["agent"] = agent
-    agent._task_finished = False
+    agent._task_run_state.finished = False
     agent._task_instructions = ["建房子"]
     llm.generate = AsyncMock(side_effect=[_tool_call_response(), _tool_call_response()])
 

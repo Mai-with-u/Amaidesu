@@ -270,7 +270,7 @@ class ChatGateMixin:
         self._wake_queue.push_notice(notice)
         if batch.should_wake:
             self._reset_lead_idle_state()
-            if not self._task_suspended:
+            if not self._task_run_state.suspended:
                 self._wake_event.set()
         return True
 
@@ -569,7 +569,7 @@ class ChatGateMixin:
 
         # 服务器系统消息与未命中生物名册的死亡播报（如在线玩家死讯）：
         # 仅在开播且处于游戏主控态或活跃委派任务期间放行并走去重节流，空闲态严格零消耗忽略
-        if not (self._live_active and (self._in_lead_mode or not self._task_finished)):
+        if not (self._live_active and (self._in_lead_mode or not self._task_run_state.finished)):
             return
         content = " ".join((payload.content or "").split())
         if not content or _is_system_join_leave_noise(content, payload.message_key):
@@ -609,7 +609,7 @@ class ChatGateMixin:
         except ValueError:
             pass
         # 外部通道替角色发出的游戏公屏话：在开播活跃期同步记入双向近期游戏公屏与本场短期记忆（统一使用本 Agent 单调时钟域）
-        if not already_recorded and self._live_active and (self._in_lead_mode or not self._task_finished):
+        if not already_recorded and self._live_active and (self._in_lead_mode or not self._task_run_state.finished):
             now_tick_ms = self._clock_ms()
             self._chat_gate.record_self_chat(message, now_ms=now_tick_ms)
             self._short_term_memory.record_self_chat(message, timestamp_ms=now_tick_ms)
@@ -706,9 +706,9 @@ class ChatGateMixin:
             state = self._body_fault
         elif self._in_lead_mode:
             state = "自主游玩中"
-        elif self._task_suspended:
+        elif self._task_run_state.suspended:
             state = "卡住了，正等我拿主意"
-        elif not self._task_finished:
+        elif not self._task_run_state.finished:
             state = "正在做手上的事"
         else:
             state = "空闲"

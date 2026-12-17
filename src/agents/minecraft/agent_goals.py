@@ -17,6 +17,7 @@ from src.agents.minecraft.context import (
     is_pinned_message,
     json_text,
 )
+from src.agents.minecraft.cycle_reset import ENTRY_SCOPES, apply_cycle_reset
 from src.agents.minecraft.furnace_wait import TIMER_DUE
 from src.agents.minecraft.goal_records import (
     finish_notice,
@@ -249,7 +250,7 @@ class GoalTrackMixin:
         elif route.channel == "wake_for_interaction":
             self._offer_interaction(event, message)
         elif route.channel == "inject_if_busy":
-            if self._batch_active or self._in_lead_mode or not self._task_finished:
+            if self._batch_active or self._in_lead_mode or not self._task_run_state.finished:
                 self._inject_wakeup_message(
                     body_notice_content(route, notice_message, history=self._messages, queue=self._message_queue)
                 )
@@ -340,7 +341,7 @@ class GoalTrackMixin:
         if not overdue:
             return
         notes = "；".join(wait.note for wait in overdue)
-        if self._task_finished or self._task_suspended or not self._live_active:
+        if self._task_run_state.finished or self._task_run_state.suspended or not self._live_active:
             self._logger.info(f"回炉计时过了期限还没响，任务不在等它，只划掉：{notes}")
             return
         self._logger.warning(f"回炉计时过了期限还没响，叫醒模型去看一眼：{notes}")
@@ -356,7 +357,7 @@ class GoalTrackMixin:
         任务已交付时不挂：空闲的游戏 Agent 不会处理它，等到下个任务才读到只会是过时的天色，
         还没被读到的上一条也一并撤下。替换与只留最新的记录收在 WakeQueue。
         """
-        if not self._batch_active and self._task_finished:
+        if not self._batch_active and self._task_run_state.finished:
             self._wake_queue.drop_sky_notice()
             return
         self._wake_queue.replace_sky_notice(content)
@@ -500,18 +501,9 @@ class GoalTrackMixin:
         if change.switched and change.before is not None and self._mc_state.dirty:
             await self._save_work_docs_for(change.before.id, change.before.name)
         if change.switched:
-            # 检测到角色切换到另一个存档时，先立即清空旧存档公共规矩、承诺表、上次位置与世界设施短目录缓存，防止旧世界维度与状态串进新世界
-            self._social_rules.clear()
-            self._commitment_ledger_cache.clear()
-            self._shown_commitment_ledger.clear()
-            self._clear_known_places_state()
-            self._last_position = None
-            self._last_dimension = ""
-            self._pending_intent_texts.clear()
-            self._nearby_players = ()
-            self._online_players = ()
-            self._nearby_player_uuids = ()
-            self._recent_player_uuids.clear()
+            # 检测到角色切换到另一个存档时，先按复位登记表（换存档档）清空旧存档公共规矩、承诺表、
+            # 上次位置与附近玩家等旧世界状态，防止旧世界维度与状态串进新世界（清理项清单见 cycle_reset.py 登记表）
+            await apply_cycle_reset(self, ENTRY_SCOPES["world_identified"])
         self._commitment_ledger_dirty = True
         self._known_places_dirty = True
         self._mc_state.switch_world(change.after.id)
@@ -556,7 +548,7 @@ class GoalTrackMixin:
             self._prefix_guard.expect_rewrite("换存档作废旧摘要")
         self._goal_records.clear_finished()
         self._delegations.clear_reply_notes()
-        if not self._task_finished:
+        if not self._task_run_state.finished:
             self._inject_wakeup_message(
                 f"[系统] 角色进了另一个世界「{after}」（原来在「{before}」）。在「{before}」记的待办和工作笔记已经收起，"
                 f"回到「{before}」会还原；手上这个任务是在「{before}」里接的，先看看眼前再决定继续做还是用 escalation 上报。"
@@ -584,7 +576,7 @@ class GoalTrackMixin:
                     todos=record.todos,
                     pinned_rules=record.pinned_rules,
                     from_last_session=from_last_session,
-                    keep_active_todos=not self._task_finished,
+                    keep_active_todos=not self._task_run_state.finished,
                 )
             else:
                 self._mc_state.loaded_from_repo = True

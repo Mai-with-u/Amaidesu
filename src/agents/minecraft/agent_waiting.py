@@ -581,7 +581,7 @@ class WaitingMixin:
         """
         if self._state_texts(messages) == before:
             return
-        if self._interaction_only or self._task_finished or not self._task_instructions:
+        if self._interaction_only or self._task_run_state.finished or not self._task_instructions:
             self._shown_context = {}
             return
         facts = self._current_task_context()
@@ -784,7 +784,7 @@ class WaitingMixin:
 
     def _has_active_delegation_task(self) -> bool:
         """当前是否处于正在执行委派/游戏任务的活跃态（空闲时恒为 False，保证空闲零消耗）。"""
-        return bool(self._live_active and not self._task_finished)
+        return bool(self._live_active and not self._task_run_state.finished)
 
     @staticmethod
     def _chat_should_wake_waiting_task(payload: GameChatPayload, content: str) -> bool:
@@ -815,7 +815,7 @@ class WaitingMixin:
         self._recent_chat_notices[dedup_key] = now_s
         self._wake_queue.push_notice(notice)
         # 任务活跃且未处于挂起等主播定夺状态时，按需立即唤醒正在等后台目标的循环
-        if wake_if_waiting and not self._task_suspended:
+        if wake_if_waiting and not self._task_run_state.suspended:
             self._wake_event.set()
 
     def _enqueue_system_chat_notice(
@@ -866,7 +866,7 @@ class WaitingMixin:
         if not self._system_chat_throttle:
             return
         current_s = float(self._clock()) if now_s is None else float(now_s)
-        active = bool(self._live_active and (self._in_lead_mode or not self._task_finished))
+        active = bool(self._live_active and (self._in_lead_mode or not self._task_run_state.finished))
         for key, entry in list(self._system_chat_throttle.items()):
             if key == skip_key:
                 continue
