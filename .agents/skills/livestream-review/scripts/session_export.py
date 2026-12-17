@@ -66,6 +66,8 @@ TASK_EVENT = "task.changed"
 MILESTONE_EVENTS = ("game.milestone", "game.attention_required", "game.place.noted")
 SUSPEND_EVENT = "game.suspend.no_progress"
 TTS_EVENT_SUFFIXES = ("started", "playback_started", "finished", "failed", "dropped")
+# 长句拆段续播时，续播段的 utterance_id 在主 ID 末尾追加 _pN（如 utt_1_2_p3）；统计按主句归并
+TTS_SEGMENT_SUFFIX_PATTERN = re.compile(r"_p\d+$")
 NEGATIVE_EVENT_NAMES = ("game.body.attacked", "game.body.died", "game.body.gear_broken", "game.body.need_unhandled")
 # 游戏公屏里进退、进度、传送类的系统播报不是负面事件；其余的系统播报按他人状态播报计
 BENIGN_BROADCAST_PATTERN = re.compile(
@@ -464,7 +466,7 @@ def _collect(events: list[dict[str, Any]]) -> Bundle:
         if name.startswith("tts.utterance."):
             suffix = name.removeprefix("tts.utterance.")
             if suffix in TTS_EVENT_SUFFIXES:
-                uid = str(_field(data, "utterance_id", name))
+                uid = TTS_SEGMENT_SUFFIX_PATTERN.sub("", str(_field(data, "utterance_id", name)))
                 bundle.tts.setdefault(uid, {})[suffix] = _row_time(row)
     return bundle
 
