@@ -13,7 +13,7 @@ import { storeToRefs } from 'pinia';
 import { useEventsStore } from '@/stores';
 import { simulatorApi } from '@/api';
 import { bool, isRecord, str } from '@/utils/guards';
-import { STAGE_LABEL } from '@/utils/liveFeed';
+import { STAGE_LABEL } from '@/utils/leadLabels';
 
 export function useLiveStatus() {
   const { events } = storeToRefs(useEventsStore());

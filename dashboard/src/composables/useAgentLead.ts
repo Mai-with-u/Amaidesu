@@ -29,7 +29,7 @@ import { EVENT } from '@/types/events';
 import type { LeadStateResponse, WebSocketMessage } from '@/types';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { isRecord, str } from '@/utils/guards';
-import { formatLeadReasonLabel, formatLeadRoleLabel } from '@/utils/liveFeed';
+import { formatLeadReasonLabel, formatLeadRoleLabel } from '@/utils/leadLabels';
 import { useKeepAlivePolling } from './useKeepAlivePolling';
 import { confirmAction } from '@/utils/confirmAction';
 

@@ -8,7 +8,8 @@
 // 这里只做结构，不做渲染：卡片视角与紧凑调试视角都从同一份 RequestRecord 渲染，
 // 差异只在于每行显示多少内容，不各自解析事件（否则两套判据迟早不一致）。
 
-import { decisionDetail, isSilentDecision, pickToolText, summarizeToolArgs } from './liveFeed';
+import { decisionDetail, isSilentDecision, pickToolText } from './liveFeed';
+import { summarizeToolArgs } from './toolPills';
 import { str } from './guards';
 import type { ShowEntry } from './liveFeed';
 

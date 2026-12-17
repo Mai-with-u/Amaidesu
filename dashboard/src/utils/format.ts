@@ -2,7 +2,6 @@
  * 展示格式化工具（多页面共享的单一事实源）
  *
  * 从 llm-history 两组件、观众页与 Agents/Collectors 的本地复刻收敛而来。
- * 事件短标签（相对时间）在 utils/liveFeed.ts（relativeTime，毫秒入参）。
  */
 
 // ==================== 时间与时长 ====================
@@ -17,6 +16,14 @@ export function formatDurationShort(diffSec: number): string {
   if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m 前`;
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h 前`;
   return `${Math.floor(diffSec / 86400)}d 前`;
+}
+
+/**
+ * 时刻 → 相对时间戳（如"刚刚/12s 前/3m 前/2h 前/1d 前"）。
+ * 调用方传入当前 Unix 毫秒时刻（FeedTimeline 内部 1s tick 维护）即可。
+ */
+export function relativeTime(nowMs: number, tsMs: number): string {
+  return formatDurationShort(Math.max(0, Math.floor((nowMs - tsMs) / 1000)));
 }
 
 /**

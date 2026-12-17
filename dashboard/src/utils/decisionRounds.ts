@@ -14,7 +14,8 @@
 import type { WebSocketMessage } from '@/types';
 import { EVENT, EVENT_FAMILY, isToolResultEvent } from '@/types/events';
 import { bool, isRecord, num, str } from './guards';
-import { pickToolText, summarizeToolArgs } from './liveFeed';
+import { pickToolText } from './liveFeed';
+import { summarizeToolArgs } from './toolPills';
 
 /** 事件输入形状：与 events store 条目一致（WS 消息 + 去重 id） */
 export type DecisionEvent = WebSocketMessage & { id: string };

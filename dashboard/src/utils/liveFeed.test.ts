@@ -18,11 +18,8 @@ import {
   callerSourceLabel,
   decisionDetail,
   formatAmount,
-  formatLeadReasonLabel,
-  formatLeadRoleLabel,
   fromDecision,
   guidanceOf,
-  handoverBriefOf,
   isAudienceEntry,
   isConversationEntry,
   isRoundLinkable,
@@ -32,12 +29,9 @@ import {
   pickToolText,
   plannerMsOf,
   rawOf,
-  relativeTime,
   replyMsOf,
-  summarizeToolArgs,
   toEntry,
   toGameEntry,
-  toolArgPills,
   userLabel,
   type EntryKind,
   type ShowEntry,
@@ -64,46 +58,6 @@ describe('通用取值助手', () => {
     expect(pickToolText({ summary: '兜底' })).toBe('兜底');
     expect(pickToolText({ unrelated: 1 })).toBe('');
     expect(pickToolText('not-a-record')).toBe('');
-  });
-});
-
-describe('summarizeToolArgs / toolArgPills', () => {
-  it('紧凑摘要 key="value" 逗号连接，字符串带引号', () => {
-    expect(summarizeToolArgs({ text: '你好', n: 2 })).toBe('text="你好", n=2');
-  });
-
-  it('对象值压 JSON 片段', () => {
-    expect(summarizeToolArgs({ opts: { a: 1 } })).toBe('opts={"a":1}');
-  });
-
-  it('字符串值超 48 字截断补省略号', () => {
-    const text = summarizeToolArgs({ long: 'x'.repeat(60) });
-    expect(text).toBe(`long="${'x'.repeat(48)}…"`);
-  });
-
-  it('总长超 200 截断补省略号（单值先按 48 字截断，需多键堆过阈值）', () => {
-    const args: Record<string, string> = {};
-    for (let i = 0; i < 10; i += 1) args[`k${i}`] = 'x'.repeat(60);
-    const text = summarizeToolArgs(args);
-    expect(text.length).toBe(201);
-    expect(text.endsWith('…')).toBe(true);
-  });
-
-  it('非对象入参回空串', () => {
-    expect(summarizeToolArgs('text')).toBe('');
-    expect(summarizeToolArgs(null)).toBe('');
-  });
-
-  it('药丸上限 6 枚，超出合并为计数药丸', () => {
-    const args = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 };
-    const pills = toolArgPills(args);
-    expect(pills).toHaveLength(7);
-    expect(pills[6]).toEqual({ key: '+2', value: '其余参数见折叠面板' });
-  });
-
-  it('6 枚以内不产生计数药丸；非对象入参无药丸', () => {
-    expect(toolArgPills({ a: 1 })).toEqual([{ key: 'a', value: '1' }]);
-    expect(toolArgPills('text')).toEqual([]);
   });
 });
 
@@ -820,17 +774,6 @@ describe('buildLiveEntries 折叠规则', () => {
   });
 });
 
-describe('relativeTime', () => {
-  it('秒差换算为短标签', () => {
-    expect(relativeTime(10_000, 4_000)).toBe('6s 前');
-    expect(relativeTime(120_000, 60_000)).toBe('1m 前');
-  });
-
-  it('未来时间戳钳到 0，显示"刚刚"', () => {
-    expect(relativeTime(1_000, 9_000)).toBe('刚刚');
-  });
-});
-
 describe('思考行合成与归并', () => {
   it('id 由轮次/段归属/段号派生且稳定；三种 phase 各有标签', () => {
     const planner = buildThinkingRow({
@@ -1281,53 +1224,6 @@ describe('tts.utterance.started/finished → 发言行播报态回填', () => {
 });
 
 describe('agent.lead.changed（动态主从切权事件）', () => {
-  it('formatLeadRoleLabel：streamer 与空串映射为主播主控，游戏名带括号标注', () => {
-    expect(formatLeadRoleLabel('streamer')).toBe('主播主控');
-    expect(formatLeadRoleLabel('')).toBe('主播主控');
-    expect(formatLeadRoleLabel('minecraft')).toBe('游戏主控（minecraft）');
-  });
-
-  it('formatLeadReasonLabel：覆盖后端真实固定原因码、前缀动态码与自定义说明透传', () => {
-    // 调度与生命周期原因码
-    expect(formatLeadReasonLabel('initial')).toBe('初始主播主控');
-    expect(formatLeadReasonLabel('manual_override')).toBe('导演手动切换');
-    expect(formatLeadReasonLabel('live_started')).toBe('开播同步主控');
-    expect(formatLeadReasonLabel('live_ended')).toBe('直播场次结束');
-    expect(formatLeadReasonLabel('rundown_changed')).toBe('流程单环节切换');
-    expect(formatLeadReasonLabel('periodic_sync')).toBe('状态周期同步');
-    expect(formatLeadReasonLabel('streamer_stop')).toBe('主播 Agent 停止');
-    expect(formatLeadReasonLabel('lead_mode_streamer_only')).toBe('已设为固定主播主控');
-
-    // 游戏侧故障、恢复与停止原因码
-    expect(formatLeadReasonLabel('mcp_disconnected')).toBe('游戏连接断开，自动收回');
-    expect(formatLeadReasonLabel('mcp_reconnected')).toBe('游戏连接恢复，重新评估主控');
-    expect(formatLeadReasonLabel('agent_ready')).toBe('游戏 Agent 就绪，重新评估主控');
-    expect(formatLeadReasonLabel('llm_unavailable')).toBe('模型不可用，自动收回');
-    expect(formatLeadReasonLabel('llm_unsendable')).toBe('模型请求无法发送，自动收回');
-    expect(formatLeadReasonLabel('llm_exception')).toBe('模型连续异常，自动收回');
-    expect(formatLeadReasonLabel('agent_stopped')).toBe('游戏 Agent 已停止，自动收回');
-    expect(formatLeadReasonLabel('game_unavailable')).toBe('游戏 Agent 不可用，自动收回');
-
-    // 带前缀动态原因码：llm_fatal:<detail> 与 fallback_after_refuse:<detail>
-    expect(formatLeadReasonLabel('llm_fatal:balance')).toBe('模型致命故障（余额不足），自动收回');
-    expect(formatLeadReasonLabel('llm_fatal:auth')).toBe('模型致命故障（鉴权失败），自动收回');
-    expect(formatLeadReasonLabel('llm_fatal:unreachable')).toBe(
-      '模型致命故障（服务不可达），自动收回',
-    );
-    expect(formatLeadReasonLabel('llm_fatal:quota_exceeded')).toBe(
-      '模型致命故障（quota_exceeded），自动收回',
-    );
-    expect(formatLeadReasonLabel('llm_fatal:')).toBe('模型致命故障，自动收回');
-    expect(formatLeadReasonLabel('fallback_after_refuse:minecraft')).toBe(
-      '目标拒收（minecraft），退回主播主控',
-    );
-    expect(formatLeadReasonLabel('fallback_after_refuse:')).toBe('目标拒收，退回主播主控');
-
-    // 自定义说明原样透传，空白返回空串
-    expect(formatLeadReasonLabel('玩家断线重试')).toBe('玩家断线重试');
-    expect(formatLeadReasonLabel('   ')).toBe('');
-  });
-
   it('主播主控 → 游戏主控（自动跟随）：中文展示切换方向、原因与交接摘要', () => {
     const entry = toEntry(
       evt(
@@ -1431,35 +1327,6 @@ describe('agent.lead.changed 交接记忆摘要（handover_brief）', () => {
       }),
     );
     expect(entry!.brief).toBeNull();
-  });
-
-  it('缺省防御：字段缺失 / 脏形状 / 全空记忆摘要都安全回退 null，不炸', () => {
-    // 旧事件没有 handover_brief
-    expect(toEntry(evt('agent.lead.changed', { lead_agent: 'streamer' }))!.brief).toBeNull();
-    // 非对象记忆摘要
-    expect(handoverBriefOf('oops')).toBeNull();
-    expect(handoverBriefOf([1, 2])).toBeNull();
-    // 脏字段：数字变字符串、数组混脏项
-    expect(
-      handoverBriefOf({
-        segment_title: '  建房  ',
-        expected_ms: 'not-a-number',
-        operator_notes: ['ok', 42, null, '   '],
-        recent_speech: 'not-an-array',
-      }),
-    ).toEqual({
-      segment_id: '',
-      segment_title: '建房',
-      segment_goal: '',
-      expected_ms: 0,
-      save_name: '',
-      memory_brief: '',
-      operator_notes: ['ok'],
-      recent_speech: [],
-    });
-    // 全空记忆摘要按无记忆摘要处理（segment_id 只有机器标识、无可读内容时不弹展开入口）
-    expect(handoverBriefOf({ operator_notes: [] })).toBeNull();
-    expect(handoverBriefOf({})).toBeNull();
   });
 });
 

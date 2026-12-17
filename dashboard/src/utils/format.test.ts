@@ -23,8 +23,20 @@ import {
   getLatencyClass,
   getProfileNameTag,
   relativeAge,
+  relativeTime,
   truncateText,
 } from './format';
+
+describe('relativeTime', () => {
+  it('秒差换算为短标签', () => {
+    expect(relativeTime(10_000, 4_000)).toBe('6s 前');
+    expect(relativeTime(120_000, 60_000)).toBe('1m 前');
+  });
+
+  it('未来时间戳钳到 0，显示"刚刚"', () => {
+    expect(relativeTime(1_000, 9_000)).toBe('刚刚');
+  });
+});
 
 describe('formatDurationShort', () => {
   it.each([

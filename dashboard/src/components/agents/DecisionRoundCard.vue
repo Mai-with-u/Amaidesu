@@ -90,7 +90,7 @@ import {
   type DecisionRoundCard as CardModel,
   type DecisionRoundToolItem,
 } from '@/utils/decisionRounds';
-import { relativeTime } from '@/utils/liveFeed';
+import { relativeTime } from '@/utils/format';
 import { useNowTick } from '@/composables/useNowTick';
 
 const props = withDefaults(

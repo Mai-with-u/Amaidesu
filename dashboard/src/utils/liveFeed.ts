@@ -11,11 +11,13 @@
 //   - 首页可直接复用 FeedTimeline 组件，传入 buildLiveEntries 的输出
 //
 // 注意：所有时间戳以 Unix 毫秒为内部单位（与后端 timestamp_ms 一致）；
-// 调用方如需展示相对时间请使用 relativeTime。
+// 调用方如需展示相对时间请使用 utils/format.ts 的 relativeTime。
 
 import { MINECRAFT_AGENT_NAME } from './agentNames';
 import { summarizeEvent } from './eventSummary';
 import { bool, isRecord, num, str } from './guards';
+import { formatLeadReasonLabel, formatLeadRoleLabel, handoverBriefOf, STAGE_LABEL } from './leadLabels';
+import { summarizeToolArgs, toolArgPills, type ToolArgPill } from './toolPills';
 import type { LeadHandoverBrief, WebSocketMessage } from '@/types';
 import {
   EVENT,
@@ -26,7 +28,6 @@ import {
   isToolHealthEvent,
   isToolResultEvent,
 } from '@/types/events';
-import { formatDurationShort } from '@/utils/format';
 import { KIND_LABELS } from '@/components/problem-feedback/problemFeedbackDisplay';
 import type { ProblemFeedbackKind } from '@/types/problemFeedback';
 
@@ -42,12 +43,6 @@ export const TOOL_TEXT_KEYS = [
   'message',
   'summary',
 ] as const;
-
-export const STAGE_LABEL: Record<string, string> = {
-  planning: '决策中',
-  replying: '生成中',
-  idle: '空闲',
-};
 
 // 类型
 
@@ -187,12 +182,6 @@ export interface ThinkingStep {
   tsMs: number;
 }
 
-/** 工具卡参数药丸（view-ready：键 + 截断后的值文本） */
-export interface ToolArgPill {
-  key: string;
-  value: string;
-}
-
 export function formatAmount(amount: number): string {
   return Number.isInteger(amount) ? String(amount) : amount.toFixed(2);
 }
@@ -204,44 +193,6 @@ export function pickToolText(result: unknown): string {
     if (text) return text;
   }
   return '';
-}
-
-/** 入参值文本：字符串超长省略，对象/数组压 JSON 片段，其余原样 */
-function argValueText(value: unknown): string {
-  if (typeof value === 'string') {
-    return value.length > 48 ? `${value.slice(0, 48)}…` : value;
-  }
-  if (value === null || typeof value === 'object') {
-    const json = JSON.stringify(value) ?? 'null';
-    return json.length > 80 ? `${json.slice(0, 80)}…` : json;
-  }
-  return String(value);
-}
-
-/** 入参单值渲染（文本摘要用）：字符串带引号 */
-function renderArgValue(value: unknown): string {
-  const text = argValueText(value);
-  return typeof value === 'string' ? `"${text}"` : text;
-}
-
-/** 入参紧凑摘要（key="value" 逗号连接）——无药丸时的正文回退，完整 JSON 留给折叠面板 */
-export function summarizeToolArgs(args: unknown): string {
-  if (!isRecord(args)) return '';
-  const joined = Object.entries(args)
-    .map(([key, value]) => `${key}=${renderArgValue(value)}`)
-    .join(', ');
-  return joined.length > 200 ? `${joined.slice(0, 200)}…` : joined;
-}
-
-/** 参数药丸（上限 6 枚，超出合并为计数药丸）——入参轮廓一眼可扫，全文留给折叠面板 */
-export function toolArgPills(args: unknown): ToolArgPill[] {
-  if (!isRecord(args)) return [];
-  const entries = Object.entries(args);
-  const pills = entries.slice(0, 6).map(([key, value]) => ({ key, value: argValueText(value) }));
-  if (entries.length > 6) {
-    pills.push({ key: `+${entries.length - 6}`, value: '其余参数见折叠面板' });
-  }
-  return pills;
 }
 
 /** RoomMessageUser → 展示名（与 summarizeEvent 的取名口径一致） */
@@ -969,63 +920,6 @@ function fromToolHealth(event: FeedEvent, data: Record<string, unknown>): ShowEn
   });
 }
 
-/** 主控方名称 → 中文主控角色标签（streamer 固定为「主播主控」，其余为「游戏主控（<agent>）」） */
-export function formatLeadRoleLabel(agent: string): string {
-  const normalized = agent.trim();
-  if (!normalized || normalized === 'streamer') return '主播主控';
-  return `游戏主控（${normalized}）`;
-}
-
-/** 动态主从切权原因码 → 中文说明（对照后端 LeadCoordinator / StreamerAgent / MinecraftAgent 实际发出的原因码） */
-const LEAD_REASON_LABELS: Record<string, string> = {
-  initial: '初始主播主控',
-  manual_override: '导演手动切换',
-  request_game_lead: '请求游戏主控',
-  reclaim_streamer_lead: '收回主播主控',
-  live_started: '开播同步主控',
-  live_ended: '直播场次结束',
-  rundown_changed: '流程单环节切换',
-  periodic_sync: '状态周期同步',
-  streamer_stop: '主播 Agent 停止',
-  lead_mode_streamer_only: '已设为固定主播主控',
-  mcp_disconnected: '游戏连接断开，自动收回',
-  mcp_reconnected: '游戏连接恢复，重新评估主控',
-  agent_ready: '游戏 Agent 就绪，重新评估主控',
-  llm_unavailable: '模型不可用，自动收回',
-  llm_unsendable: '模型请求无法发送，自动收回',
-  llm_exception: '模型连续异常，自动收回',
-  agent_stopped: '游戏 Agent 已停止，自动收回',
-  game_unavailable: '游戏 Agent 不可用，自动收回',
-};
-
-/** LLM 致命故障类型 → 中文短名（用于 llm_fatal:<detail> 前缀原因码的友好展示） */
-const LEAD_LLM_FATAL_KIND_LABELS: Record<string, string> = {
-  balance: '余额不足',
-  auth: '鉴权失败',
-  unreachable: '服务不可达',
-};
-
-const LEAD_LLM_FATAL_PREFIX = 'llm_fatal:';
-const LEAD_FALLBACK_REFUSE_PREFIX = 'fallback_after_refuse:';
-
-/** 动态主从切权原因码 → 中文说明；覆盖固定原因码与动态前缀码，未知非空文案原样透传 */
-export function formatLeadReasonLabel(reason: string): string {
-  const trimmed = reason.trim();
-  if (!trimmed) return '';
-  if (trimmed in LEAD_REASON_LABELS) return LEAD_REASON_LABELS[trimmed];
-  if (trimmed.startsWith(LEAD_LLM_FATAL_PREFIX)) {
-    const detail = trimmed.slice(LEAD_LLM_FATAL_PREFIX.length).trim();
-    if (!detail) return '模型致命故障，自动收回';
-    const detailLabel = LEAD_LLM_FATAL_KIND_LABELS[detail] ?? detail;
-    return `模型致命故障（${detailLabel}），自动收回`;
-  }
-  if (trimmed.startsWith(LEAD_FALLBACK_REFUSE_PREFIX)) {
-    const detail = trimmed.slice(LEAD_FALLBACK_REFUSE_PREFIX.length).trim();
-    return detail ? `目标拒收（${detail}），退回主播主控` : '目标拒收，退回主播主控';
-  }
-  return trimmed;
-}
-
 /** 主控权切换：agent.lead.changed（AgentLeadChangedPayload）。
  *  中文展示切换方向（如「主控权切换：主播主控 → 游戏主控（minecraft）」）、触发方式与原因/交接摘要 */
 function fromLeadChanged(event: FeedEvent, data: Record<string, unknown>): ShowEntry {
@@ -1049,35 +943,6 @@ function fromLeadChanged(event: FeedEvent, data: Record<string, unknown>): ShowE
     detail: data,
     brief: handoverBriefOf(data.handover_brief),
   });
-}
-
-/** agent.lead.changed 载荷的 handover_brief → 交接记忆摘要对象（契约字段全部防御解析：
- *  字符串守卫去空白、数组守卫逐项过滤、数字守卫兜 null）。null 或全空字段返回
- *  null——切换卡据此不渲染展开入口 */
-export function handoverBriefOf(raw: unknown): LeadHandoverBrief | null {
-  if (!isRecord(raw)) return null;
-  const stringList = (value: unknown): string[] =>
-    Array.isArray(value) ? value.map(item => str(item)).filter(item => item.length > 0) : [];
-  const brief: LeadHandoverBrief = {
-    segment_id: str(raw.segment_id),
-    segment_title: str(raw.segment_title),
-    segment_goal: str(raw.segment_goal),
-    expected_ms: num(raw.expected_ms) ?? 0,
-    save_name: str(raw.save_name),
-    memory_brief: str(raw.memory_brief),
-    operator_notes: stringList(raw.operator_notes),
-    recent_speech: stringList(raw.recent_speech),
-  };
-  const allEmpty =
-    !brief.segment_id &&
-    !brief.segment_title &&
-    !brief.segment_goal &&
-    brief.expected_ms === 0 &&
-    !brief.save_name &&
-    !brief.memory_brief &&
-    brief.operator_notes.length === 0 &&
-    brief.recent_speech.length === 0;
-  return allEmpty ? null : brief;
 }
 
 /** 非强杀建议转达回执：agent.lead.suggestion（运营提醒转给自主主控的游戏
@@ -1362,14 +1227,4 @@ export function countAddedEntries(next: ShowEntry[], prev: ShowEntry[]): number 
   if (!anchor) return next.length;
   const index = next.findIndex(entry => entry.id === anchor);
   return index === -1 ? next.length : next.length - 1 - index;
-}
-
-// 相对时间标签
-
-/**
- * 时间线条目的相对时间戳（如"刚刚/12s 前/3m 前/2h 前/1d 前"）。
- * 调用方传入当前 Unix 毫秒时刻（FeedTimeline 内部 1s tick 维护）即可。
- */
-export function relativeTime(nowMs: number, tsMs: number): string {
-  return formatDurationShort(Math.max(0, Math.floor((nowMs - tsMs) / 1000)));
 }

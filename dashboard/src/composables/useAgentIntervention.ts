@@ -13,7 +13,7 @@ import { computed, ref, type ComputedRef } from 'vue';
 import { ElMessage } from 'element-plus';
 import { agentsApi } from '@/api';
 import { getApiErrorMessage } from '@/utils/apiError';
-import { formatLeadReasonLabel } from '@/utils/liveFeed';
+import { formatLeadReasonLabel } from '@/utils/leadLabels';
 import { MINECRAFT_AGENT_NAME, STREAMER_AGENT_NAME } from '@/utils/agentNames';
 import { useInterventionBar } from '@/composables/live/useInterventionBar';
 

@@ -175,7 +175,7 @@ import DetailHeader from '@/components/master-detail/DetailHeader.vue';
 import StatChipBar from '@/components/master-detail/StatChipBar.vue';
 import type { StatChip } from '@/components/master-detail/StatChipBar.vue';
 import { summarizeEvent } from '@/utils/eventSummary';
-import { relativeTime as relativeTimeLabel } from '@/utils/liveFeed';
+import { relativeTime as relativeTimeLabel } from '@/utils/format';
 import { collectorStreamAttribution, matchesCollectorStream } from '@/utils/collectorStream';
 import '@/styles/component-master-detail.css';
 

@@ -393,7 +393,7 @@ import { groupDecisionRounds } from '@/utils/decisionRounds';
 import { waitFor } from '@/utils/waitFor';
 import type { AgentControlActionType, AgentInfo } from '@/types';
 import { isRecord, str } from '@/utils/guards';
-import { relativeTime as relativeTimeLabel } from '@/utils/liveFeed';
+import { relativeTime as relativeTimeLabel } from '@/utils/format';
 import { formatDurationShort } from '@/utils/format';
 import '@/styles/component-master-detail.css';
 
