@@ -296,22 +296,7 @@ class LeadMixin:
             fallback_save_name=fallback_save,
         )
 
-        # 若初始交接简报仍停在待消费队列中，直接原地替换该入队简报，避免重复推送过时开场信息
-        replaced_in_queue = self._wake_queue.replace_latest(LEAD_HANDOVER_BRIEF_PREFIX, updated_brief)
-
-        # 刷新固定层与任务指令列表里的主控交接简报，防止后台折叠与集中整理沿用旧环节描述
-        if self._task_instructions and self._task_instructions[0].startswith(LEAD_HANDOVER_BRIEF_PREFIX):
-            self._task_instructions[0] = updated_brief
-        refreshed_fixed = False
-        for msg in self._messages:
-            if msg.get(INSTRUCTION_KEY) and isinstance(msg.get("content"), str):
-                if msg["content"].startswith(LEAD_HANDOVER_BRIEF_PREFIX):
-                    msg["content"] = updated_brief
-                    refreshed_fixed = True
-                    break
-        if refreshed_fixed:
-            rewrite_reason = "流程单结束清空交接简报" if finished else "流程单切段刷新交接简报"
-            self._prefix_guard.expect_rewrite(rewrite_reason)
+        replaced_in_queue = self._refresh_handover_brief_mirrors(updated_brief, finished=finished)
 
         # 初始简报已进入对话历史后，再追加一条紧凑 [流程单切换] 通知提醒模型转向最新状态
         if not replaced_in_queue:
@@ -339,6 +324,31 @@ class LeadMixin:
             self._logger.info(
                 f"MinecraftAgent 收到流程单切段更新（segment_id={seg_id or '未标'}, title={title or '未命名'}）"
             )
+
+    def _refresh_handover_brief_mirrors(self, updated_brief: str, *, finished: bool) -> bool:
+        """把主控交接简报的最新正文同步刷新到它的全部镜像，返回唤醒队列里是否还有未读入队简报被替换。
+
+        简报存在三份镜像，必须在此一处同步，漏任何一份都会让模型或下游读到过时的环节描述：
+        1. 唤醒队列的未读入队简报（初始交接还没被消费时原地替换，避免重复推送过时开场信息）；
+        2. 任务指令列表首条（``_task_instructions[0]``，仅当它仍是简报开头文案时改写）；
+        3. 对话历史固定层里钉住（带 ``INSTRUCTION_KEY`` 标记且以简报前缀开头）的那条消息，
+           改写后向前缀守卫登记预期改写，防止下一步前缀校验把刷新误判成历史被意外篡改。
+        队列替换返回 False 表示简报已进入对话历史，调用方改为追加一条紧凑通知。
+        """
+        replaced_in_queue = self._wake_queue.replace_latest(LEAD_HANDOVER_BRIEF_PREFIX, updated_brief)
+        if self._task_instructions and self._task_instructions[0].startswith(LEAD_HANDOVER_BRIEF_PREFIX):
+            self._task_instructions[0] = updated_brief
+        refreshed_fixed = False
+        for msg in self._messages:
+            if msg.get(INSTRUCTION_KEY) and isinstance(msg.get("content"), str):
+                if msg["content"].startswith(LEAD_HANDOVER_BRIEF_PREFIX):
+                    msg["content"] = updated_brief
+                    refreshed_fixed = True
+                    break
+        if refreshed_fixed:
+            rewrite_reason = "流程单结束清空交接简报" if finished else "流程单切段刷新交接简报"
+            self._prefix_guard.expect_rewrite(rewrite_reason)
+        return replaced_in_queue
 
     def _reset_silence_nudge_streak(self) -> None:
         """清零连续静默提醒次数与起始时刻（实际开口、切换主控或下播时调用）。"""
