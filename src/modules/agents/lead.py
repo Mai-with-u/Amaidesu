@@ -8,6 +8,7 @@
 - 在主控权真实发生变化时发布 ``agent.lead.changed`` 事件并通知已注册监听器。
 - 提供跨 Agent 零耦合桥接：
   - 游戏主控 → 主播解说：``bind_commentary_handler`` + ``submit_commentary``
+    （同轮豁免判据经 ``bind_same_round_exempt_predicate`` 由主播侧注入，协调器不内置）
   - 主播发声 → 游戏回声：``publish_spoken_echo``（同步直转，零唤醒）
   - 主播/观众 → 游戏非强杀建议：``send_suggestion``
   - 交权记忆摘要按需构建：``bind_handover_builder``
@@ -59,58 +60,9 @@ STREAMER_AGENT_NAME = "streamer"
 # 游戏主控期流程单超时提醒默认节流间隔（毫秒）：每 5 分钟至多推送 1 次，避免刷屏干扰推理
 DEFAULT_RUNDOWN_NUDGE_INTERVAL_MS = 300_000
 
-# 同一游戏推理轮次内，普通解说因“新玩家互动 / 澄清误操作 / 放弃改道 / 故障定位”获豁免放行的次数上限；
-# 高紧急度（urgency="high"）与显式纠偏（correction=True）不计入本上限，仍始终穿透
-SAME_ROUND_NORMAL_EXEMPT_MAX = 2
-
-# 同轮高价值状态转折与澄清线索（不含日常延续/复读）：用于识别单轮长任务中途的误拆澄清、放弃改道、故障定位与致谢
-_SAME_ROUND_TURN_CUES: Tuple[str, ...] = (
-    "误拆",
-    "拆错",
-    "弄错",
-    "搞错",
-    "看错",
-    "说错",
-    "澄清",
-    "抱歉",
-    "不好意思",
-    "误会",
-    "其实不是",
-    "原来不是",
-    "不是故意",
-    "放弃",
-    "不补了",
-    "不修了",
-    "不做了",
-    "算了",
-    "先撤",
-    "改去",
-    "改做",
-    "换方案",
-    "转去",
-    "停手",
-    "定位到",
-    "找到原因",
-    "查明",
-    "故障",
-    "问题出在",
-    "原因在于",
-    "原来是",
-    "卡死了",
-    "卡住",
-    "转速不够",
-    "过载",
-    "接反",
-    "断电",
-    "缺料",
-    "材料不够",
-    "没材料",
-    "没法继续",
-    "谢谢",
-    "多亏",
-    "感谢",
-    "帮了大忙",
-)
+# 同轮解说豁免谓词的注入说明：协调器只保留轮次锚点记账，"哪些同轮解说可豁免"属主播侧业务判据，
+# 经 ``bind_same_round_exempt_predicate`` 注入（主播侧默认实现见 src/agents/streamer/commentary_gate.py）；
+# 未注入时同轮普通解说一律防抖拦截（高紧急度与显式纠偏仍无条件穿透）。
 
 
 @dataclass
@@ -121,51 +73,6 @@ class RoundCommentaryAnchor:
     summaries: List[str] = field(default_factory=list)
     about_players: set[str] = field(default_factory=set)
     normal_exempt_count: int = 0
-
-
-def commentary_summaries_duplicate(incoming: str, reference: str) -> bool:
-    """判断两条解说摘要是否属于实质重复（归一化相等、互相包含或双字切分重合度达到阈值）。"""
-    left = "".join(ch for ch in (incoming or "").lower() if ch.isalnum())
-    right = "".join(ch for ch in (reference or "").lower() if ch.isalnum())
-    if not left or not right:
-        return False
-    if left == right or left in right or right in left:
-        return True
-    if len(left) < 4 or len(right) < 4:
-        return False
-    left_bg = {left[i : i + 2] for i in range(len(left) - 1)}
-    right_bg = {right[i : i + 2] for i in range(len(right) - 1)}
-    smaller = min(len(left_bg), len(right_bg))
-    return smaller > 0 and (len(left_bg & right_bg) / smaller) >= 0.6
-
-
-def should_exempt_same_round_commentary(
-    req: "CommentaryRequest",
-    anchor: Optional[RoundCommentaryAnchor],
-) -> bool:
-    """判定同轮后续解说是否满足高价值转折/澄清/玩家互动豁免条件。
-
-    判定顺序（兼顾防复读与不误吞关键澄清）：
-    1. ``urgency == "high"`` 或 ``correction=True`` 无条件放行；
-    2. 其余普通解说须受单轮放行上限 ``SAME_ROUND_NORMAL_EXEMPT_MAX`` 约束，且摘要不得与同轮已播报内容实质重复；
-    3. 满足其一即豁免：携带同轮尚未覆盖过的新 ``about_player``（玩家互动/致谢/澄清），或摘要体现明确的状态转折
-       （误拆澄清、放弃改道、故障根因定位或致谢补救）；普通同轮续说/重复唠叨仍被拦截。
-    """
-    if req.urgency == "high" or req.correction:
-        return True
-    if anchor is None:
-        return True
-    if anchor.normal_exempt_count >= SAME_ROUND_NORMAL_EXEMPT_MAX:
-        return False
-    summary = (req.summary or "").strip()
-    if not summary:
-        return False
-    if any(commentary_summaries_duplicate(summary, prev) for prev in anchor.summaries):
-        return False
-    about_key = (req.about_player or "").strip().lower()
-    if about_key and about_key not in anchor.about_players:
-        return True
-    return any(cue in summary for cue in _SAME_ROUND_TURN_CUES)
 
 
 def record_spoken_commentary_anchor(
@@ -279,6 +186,8 @@ class LeadStateSnapshot(BaseModel):
 
 
 CommentaryHandler = Callable[[CommentaryRequest], Awaitable[CommentaryAck]]
+# 同轮解说豁免谓词：由主播侧在绑定期注入，判据（关键词表/重复相似度阈值/单轮豁免上限）属主播业务策略
+SameRoundExemptPredicate = Callable[[CommentaryRequest, RoundCommentaryAnchor], bool]
 HandoverBuilder = Callable[[str], Union[Awaitable[LeadHandoverContext], LeadHandoverContext]]
 LeadChangedListener = Callable[[AgentLeadChangedPayload], Union[Awaitable[None], None]]
 AgentReadyListener = Callable[[str, str], Union[Awaitable[None], None]]
@@ -348,6 +257,8 @@ class LeadCoordinator:
 
         # 跨 Agent 零耦合回调槽（由主播等参与方在启动期绑定）
         self._commentary_handler: Optional[CommentaryHandler] = None
+        # 同轮解说豁免谓词（主播侧业务判据；未注入时同轮普通解说一律防抖拦截）
+        self._same_round_exempt_predicate: Optional[SameRoundExemptPredicate] = None
         self._handover_builder: Optional[HandoverBuilder] = None
         self._passive_cue_provider: Optional[PassiveCueProvider] = None
         self._commitment_store: Optional[CommitmentStore] = None
@@ -487,6 +398,13 @@ class LeadCoordinator:
     def bind_commentary_handler(self, handler: Optional[CommentaryHandler]) -> None:
         """绑定主播侧解说处理器（传 None 解绑）。"""
         self._commentary_handler = handler
+
+    def bind_same_round_exempt_predicate(self, predicate: Optional[SameRoundExemptPredicate]) -> None:
+        """绑定同轮解说豁免谓词（传 None 解绑后回落为同轮普通解说一律防抖拦截）。
+
+        谓词只回答"这条同轮解说是否值得豁免放行"；轮次锚点记账与放行计数仍由协调器持有。
+        """
+        self._same_round_exempt_predicate = predicate
 
     def bind_handover_builder(self, builder: Optional[HandoverBuilder]) -> None:
         """绑定交权记忆摘要构建器（手动切到游戏主控且未显式传入构建器时调用；传 None 解绑）。"""
@@ -983,10 +901,11 @@ class LeadCoordinator:
         same_round_hit = bool(round_id and self._last_spoken_commentary_round.get(caller_name) == round_id)
         used_normal_exempt = False
         # 同轮二连发防抖：同一游戏推理轮次已播报过解说时，普通重复/延续解说不再进入主播解说管线；
-        # 高紧急度、显式纠偏（correction=True）、新玩家互动/澄清（about_player）或明确状态转折（误拆澄清/放弃改道/故障定位）放行
+        # 是否豁免放行由注入的主播侧谓词判定（高紧急度与显式纠偏在此前已无条件穿透）
         if same_round_hit and not bypass_round_guard:
             anchor = self._last_spoken_commentary_anchors.get(caller_name) or RoundCommentaryAnchor(round_id=round_id)
-            if not should_exempt_same_round_commentary(req, anchor):
+            predicate = self._same_round_exempt_predicate
+            if predicate is None or not predicate(req, anchor):
                 logger.debug(f"主控游戏 '{caller_name}' 同轮重复提交普通解说（round_id={round_id}），已防抖忽略")
                 ack = CommentaryAck(accepted=True, spoken=False, reason="same_round_deduped")
                 await self._emit_commentary_event(caller_name, req, ack)
@@ -1432,21 +1351,19 @@ class LeadCoordinator:
 __all__ = [
     "STREAMER_AGENT_NAME",
     "DEFAULT_RUNDOWN_NUDGE_INTERVAL_MS",
-    "SAME_ROUND_NORMAL_EXEMPT_MAX",
     "LeadMode",
     "LeadOverride",
     "LeadHandoverContext",
     "CommentaryRequest",
     "CommentaryAck",
     "RoundCommentaryAnchor",
-    "commentary_summaries_duplicate",
-    "should_exempt_same_round_commentary",
     "record_spoken_commentary_anchor",
     "LeadStateSnapshot",
     "LeadReadinessItem",
     "LeadReadiness",
     "CandidateLeadReadiness",
     "CommentaryHandler",
+    "SameRoundExemptPredicate",
     "HandoverBuilder",
     "LeadChangedListener",
     "AgentReadyListener",

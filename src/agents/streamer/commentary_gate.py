@@ -31,13 +31,119 @@ from typing import Any, AsyncIterator, Callable, Optional, Tuple
 from src.modules.agents.lead import (
     CommentaryRequest,
     RoundCommentaryAnchor,
-    commentary_summaries_duplicate,
     record_spoken_commentary_anchor,
-    should_exempt_same_round_commentary,
 )
 from src.modules.logging import get_logger
 
-__all__ = ["CommentaryAdmission", "CommentaryGate"]
+__all__ = [
+    "SAME_ROUND_NORMAL_EXEMPT_MAX",
+    "CommentaryAdmission",
+    "CommentaryGate",
+    "commentary_summaries_duplicate",
+    "should_exempt_same_round_commentary",
+]
+
+# 同一游戏推理轮次内，普通解说因“新玩家互动 / 澄清误操作 / 放弃改道 / 故障定位”获豁免放行的次数上限；
+# 高紧急度（urgency="high"）与显式纠偏（correction=True）不计入本上限，仍始终穿透
+SAME_ROUND_NORMAL_EXEMPT_MAX = 2
+
+# 同轮高价值状态转折与澄清线索（不含日常延续/复读）：用于识别单轮长任务中途的误拆澄清、放弃改道、故障定位与致谢。
+# 属主播侧解说策略词表，经绑定向 LeadCoordinator 注入，通用协调器不内置
+_SAME_ROUND_TURN_CUES: Tuple[str, ...] = (
+    "误拆",
+    "拆错",
+    "弄错",
+    "搞错",
+    "看错",
+    "说错",
+    "澄清",
+    "抱歉",
+    "不好意思",
+    "误会",
+    "其实不是",
+    "原来不是",
+    "不是故意",
+    "放弃",
+    "不补了",
+    "不修了",
+    "不做了",
+    "算了",
+    "先撤",
+    "改去",
+    "改做",
+    "换方案",
+    "转去",
+    "停手",
+    "定位到",
+    "找到原因",
+    "查明",
+    "故障",
+    "问题出在",
+    "原因在于",
+    "原来是",
+    "卡死了",
+    "卡住",
+    "转速不够",
+    "过载",
+    "接反",
+    "断电",
+    "缺料",
+    "材料不够",
+    "没材料",
+    "没法继续",
+    "谢谢",
+    "多亏",
+    "感谢",
+    "帮了大忙",
+)
+
+
+def commentary_summaries_duplicate(incoming: str, reference: str) -> bool:
+    """判断两条解说摘要是否属于实质重复（归一化相等、互相包含或双字切分重合度达到阈值）。"""
+    left = "".join(ch for ch in (incoming or "").lower() if ch.isalnum())
+    right = "".join(ch for ch in (reference or "").lower() if ch.isalnum())
+    if not left or not right:
+        return False
+    if left == right or left in right or right in left:
+        return True
+    if len(left) < 4 or len(right) < 4:
+        return False
+    left_bg = {left[i : i + 2] for i in range(len(left) - 1)}
+    right_bg = {right[i : i + 2] for i in range(len(right) - 1)}
+    smaller = min(len(left_bg), len(right_bg))
+    return smaller > 0 and (len(left_bg & right_bg) / smaller) >= 0.6
+
+
+def should_exempt_same_round_commentary(
+    req: CommentaryRequest,
+    anchor: Optional[RoundCommentaryAnchor],
+) -> bool:
+    """判定同轮后续解说是否满足高价值转折/澄清/玩家互动豁免条件。
+
+    判定顺序（兼顾防复读与不误吞关键澄清）：
+    1. ``urgency == "high"`` 或 ``correction=True`` 无条件放行；
+    2. 其余普通解说须受单轮放行上限 ``SAME_ROUND_NORMAL_EXEMPT_MAX`` 约束，且摘要不得与同轮已播报内容实质重复；
+    3. 满足其一即豁免：携带同轮尚未覆盖过的新 ``about_player``（玩家互动/致谢/澄清），或摘要体现明确的状态转折
+       （误拆澄清、放弃改道、故障根因定位或致谢补救）；普通同轮续说/重复唠叨仍被拦截。
+
+    属主播侧默认策略：经 ``LeadCoordinator.bind_same_round_exempt_predicate`` 注入协调器，
+    使词表与阈值的调整不触碰通用协调层。
+    """
+    if req.urgency == "high" or req.correction:
+        return True
+    if anchor is None:
+        return True
+    if anchor.normal_exempt_count >= SAME_ROUND_NORMAL_EXEMPT_MAX:
+        return False
+    summary = (req.summary or "").strip()
+    if not summary:
+        return False
+    if any(commentary_summaries_duplicate(summary, prev) for prev in anchor.summaries):
+        return False
+    about_key = (req.about_player or "").strip().lower()
+    if about_key and about_key not in anchor.about_players:
+        return True
+    return any(cue in summary for cue in _SAME_ROUND_TURN_CUES)
 
 
 class CommentaryGate:

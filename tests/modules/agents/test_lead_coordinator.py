@@ -17,6 +17,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 import pytest
 
+from src.agents.streamer.commentary_gate import should_exempt_same_round_commentary
 from src.modules.agents import (
     AgentControl,
     AgentManager,
@@ -1692,6 +1693,8 @@ async def test_same_round_commentary_exempts_clarification_and_new_player_while_
         return CommentaryAck(accepted=True, spoken=True, reason="dispatched")
 
     coord.bind_commentary_handler(_handler)
+    # 豁免判据已迁主播侧：协调器只收注入的谓词（这里绑主播侧默认策略实现）
+    coord.bind_same_round_exempt_predicate(should_exempt_same_round_commentary)
     try:
         assert (
             await coord.request_game_lead(LeadHandoverContext(segment_title="建造"), target="demo_game") == "demo_game"

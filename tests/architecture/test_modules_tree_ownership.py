@@ -19,6 +19,7 @@ ALLOWED_AGENT_FIXTURE_FILES: dict[str, str] = {
     "modules/agents/test_companions.py": "Agent 框架 companions 组装测试，真实采集器作被组装夹具",
     "modules/agents/test_stop_cleanup.py": "Agent 框架停止链路测试，真实 MinecraftAgent 作被停对象",
     "modules/agents/test_delegation.py": "Agent 框架委派测试，真实 MinecraftAgent 仅作桩",
+    "modules/agents/test_lead_coordinator.py": "动态主从框架测试，同轮豁免用例注入主播侧默认谓词实现",
     "modules/agents/test_construction_path_parity.py": "工厂装配一致性测试，真实 Agent 验证构造路径",
     "modules/llm/test_capabilities.py": "LLM 能力校验协议测试，MinecraftHistoryCompactor 作真实消费者夹具",
     "modules/storage/test_live_session_store.py": "storage 写链测试，BackgroundMaintainer/RoomState 作真实写方夹具",

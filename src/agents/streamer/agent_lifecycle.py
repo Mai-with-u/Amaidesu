@@ -13,6 +13,8 @@ from typing import (
 
 from src.modules.utils.task_utils import spawn_background_task
 
+from .commentary_gate import should_exempt_same_round_commentary
+
 
 class StreamerLifecycleMixin:
     """生命周期：启动、停止与记忆整理任务收尾。"""
@@ -70,6 +72,8 @@ class StreamerLifecycleMixin:
             if hasattr(self._lead_coordinator, "set_enabled"):
                 self._lead_coordinator.set_enabled(self.typed_config.lead_mode == "dynamic")
             self._lead_coordinator.bind_commentary_handler(self._handle_game_commentary)
+            # 注入主播侧同轮解说豁免判据（词表/阈值属主播业务策略，协调器只管轮次锚点记账）
+            self._lead_coordinator.bind_same_round_exempt_predicate(should_exempt_same_round_commentary)
             self._lead_coordinator.bind_handover_builder(self._build_lead_handover_context)
             self._lead_coordinator.bind_lead_changed_listener(self._on_lead_changed)
             if hasattr(self._lead_coordinator, "bind_ready_listener"):
@@ -112,6 +116,7 @@ class StreamerLifecycleMixin:
         if self._lead_coordinator is not None:
             self._lead_hooks_bound = False
             self._lead_coordinator.bind_commentary_handler(None)
+            self._lead_coordinator.bind_same_round_exempt_predicate(None)
             self._lead_coordinator.bind_handover_builder(None)
             self._lead_coordinator.unbind_lead_changed_listener(self._on_lead_changed)
             if hasattr(self._lead_coordinator, "unbind_ready_listener"):
