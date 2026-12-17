@@ -133,6 +133,21 @@ CYCLE_RESET_ROWS: Tuple[ResetRow, ...] = (
         frozenset({RESET_SCOPE_LEAD_TAKE, RESET_SCOPE_LEAD_GIVE, RESET_SCOPE_NEW_TASK}),
     ),
     ResetRow(
+        "背包读数缓存",
+        lambda host: host._inventory_readings_cache.clear(),
+        frozenset({RESET_SCOPE_LEAD_TAKE, RESET_SCOPE_LEAD_GIVE, RESET_SCOPE_NEW_TASK, RESET_SCOPE_WORLD_SWITCH}),
+    ),
+    ResetRow(
+        "已展示背包读数",
+        lambda host: host._shown_inventory_readings.clear(),
+        frozenset({RESET_SCOPE_LEAD_TAKE, RESET_SCOPE_LEAD_GIVE, RESET_SCOPE_NEW_TASK, RESET_SCOPE_WORLD_SWITCH}),
+    ),
+    ResetRow(
+        "背包读数脏标记",
+        lambda host: setattr(host, "_inventory_readings_dirty", False),
+        frozenset({RESET_SCOPE_LEAD_TAKE, RESET_SCOPE_LEAD_GIVE, RESET_SCOPE_NEW_TASK}),
+    ),
+    ResetRow(
         "世界设施短目录",
         lambda host: host._clear_known_places_state(),
         frozenset({RESET_SCOPE_LEAD_TAKE, RESET_SCOPE_LEAD_GIVE, RESET_SCOPE_NEW_TASK, RESET_SCOPE_WORLD_SWITCH}),

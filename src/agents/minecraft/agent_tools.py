@@ -546,6 +546,7 @@ class ToolAbsorbMixin:
         data = observation.get("data") if isinstance(observation.get("data"), dict) else {}
         if name == OBSERVE and arguments.get("what") == "self":
             self._mining_facts.absorb_self(self._mining_world_key(data), data)
+            self._note_inventory_readings(data)
             coords = self_coords(data)
             if coords is not None:
                 self._last_self_coords = coords

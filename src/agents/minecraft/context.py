@@ -55,6 +55,10 @@ MAX_RECENT_SUPPLEMENTS = 4
 STATE_KEY = "_minecraft_task_state"
 
 _OPENING_HEADER = "[开局资料] 宿主已代为读取下面几项，这些不是你发起的调用；仍有效时直接使用，不重复读取。"
+_OPENING_FRESHNESS_NOTE = (
+    "[时效说明] 以上是开播时刻代读的现场快照；物品数量、位置等会随之后的行动变化，"
+    "以最新的任务状态消息与实时观察结果为准。"
+)
 _OPENING_OMITTED = "这项开局资料太长，摘要不收原文；决策模型当时已经读过，后面要用就重新调用"
 # 请求发不出去时换下二进制的说明：写清原来有多少、为什么没送到、要用怎么办
 _UNSENDABLE_NOTE = (
@@ -180,6 +184,8 @@ def opening_message(reads: list[tuple[str, dict[str, Any], dict[str, Any]]]) -> 
     parts = [{"type": "text", "text": _OPENING_HEADER}]
     for name, arguments, observation in reads:
         parts.append({"type": "text", "text": f"\n\n### {name} {json_text(arguments)}\n{json_text(observation)}"})
+    # 时效标注在消息生成时一次写入，之后绝不再改写这条消息（改写前部会砸掉前缀缓存）
+    parts.append({"type": "text", "text": _OPENING_FRESHNESS_NOTE})
     return {"role": "user", "content": parts, OPENING_KEY: True}
 
 

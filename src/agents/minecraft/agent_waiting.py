@@ -303,8 +303,28 @@ class WaitingMixin:
             self._shown_known_places.clear()
         return deepcopy(catalog)
 
+    def _note_inventory_readings(self, data: Mapping[str, Any]) -> None:
+        """记录最近一次 ``observe(self)`` 读到的背包读数（物品→数量），读数较已展示变化时标记下一步刷新尾部状态。
+
+        只取物品名与数量，不带耐久后缀：耐久随每次使用变动，带进变化检测会让尾部状态刷个不停。
+        """
+        raw = data.get("inventory")
+        if not isinstance(raw, list):
+            return
+        readings: Dict[str, Any] = {}
+        for entry in raw:
+            if isinstance(entry, Mapping) and entry.get("item"):
+                readings[str(entry["item"])] = entry.get("count", "?")
+        self._inventory_readings_cache = readings
+        self._inventory_readings_dirty = readings != self._shown_inventory_readings
+
+    def _seed_shown_inventory_readings(self) -> None:
+        """开局代读后把已展示背包读数对齐到刚读到的读数：开局资料里已带全量背包，之后只在变化时追加尾部状态。"""
+        self._shown_inventory_readings = deepcopy(self._inventory_readings_cache)
+        self._inventory_readings_dirty = False
+
     def _append_lead_tail_state_if_changed(self, messages: List[Dict[str, Any]]) -> None:
-        """权威承诺表或世界设施短目录非空且较上次展示发生变化时，合入一条尾部 ``[当前任务状态]``（绝不改写 msg[0] 前缀）。"""
+        """权威承诺表、世界设施短目录或背包读数非空且较上次展示发生变化时，合入一条尾部 ``[当前任务状态]``（绝不改写 msg[0] 前缀）。"""
         if not self._in_lead_mode:
             return
         payload: Dict[str, Any] = {}
@@ -316,6 +336,14 @@ class WaitingMixin:
         if self._known_places_cache and self._known_places_cache != self._shown_known_places:
             places_updated = deepcopy(self._known_places_cache)
             payload[KNOWN_PLACES_KEY] = places_updated
+        inventory_updated: Optional[Dict[str, Any]] = None
+        if (
+            self._inventory_readings_dirty
+            and self._inventory_readings_cache
+            and self._inventory_readings_cache != self._shown_inventory_readings
+        ):
+            inventory_updated = deepcopy(self._inventory_readings_cache)
+            payload["inventory"] = inventory_updated
         if not payload:
             return
         messages.append(
@@ -333,6 +361,9 @@ class WaitingMixin:
             self._shown_known_places = deepcopy(places_updated)
             if self._shown_context:
                 self._shown_context[KNOWN_PLACES_KEY] = deepcopy(places_updated)
+        if inventory_updated is not None:
+            self._shown_inventory_readings = deepcopy(inventory_updated)
+            self._inventory_readings_dirty = False
 
     def _schedule_idle_compaction(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> None:
         """让出等待时若历史已过提前整理线，就在后台整理；身体此刻本来就在等游戏结果。

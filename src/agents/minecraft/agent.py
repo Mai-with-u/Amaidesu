@@ -472,6 +472,11 @@ class MinecraftAgent(
         self._known_places_cache: Dict[str, Any] = {}
         self._shown_known_places: Dict[str, Any] = {}
         self._known_places_dirty: bool = False
+        # 背包读数（物品→数量）的尾部状态缓存：绝不写入 msg[0] 系统提示词前缀，只在尾部
+        # [当前任务状态] 读数较已展示变化时动态挂出；开局资料里已带全量背包，平时不占消息
+        self._inventory_readings_cache: Dict[str, Any] = {}
+        self._shown_inventory_readings: Dict[str, Any] = {}
+        self._inventory_readings_dirty: bool = False
         # 异步在跑且完成后会改写世界设施档案的目标号集合（如带 save_archive 的 design / machine_inspect）
         self._known_places_mutating_goals: set[int] = set()
         # 最近一次 observe(self) 观测到的维度（用于识别跨维度切换并按新维度重排目录）

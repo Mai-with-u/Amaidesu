@@ -142,6 +142,9 @@ class ChatGateMixin:
         self._commitment_ledger_cache.clear()
         self._shown_commitment_ledger.clear()
         self._commitment_ledger_dirty = False
+        self._inventory_readings_cache.clear()
+        self._shown_inventory_readings.clear()
+        self._inventory_readings_dirty = False
         self._clear_known_places_state()
 
     def _note_chat_partners_for_messages(self, messages: Sequence[str]) -> None:
