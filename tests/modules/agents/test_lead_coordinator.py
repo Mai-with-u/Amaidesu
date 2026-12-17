@@ -1893,7 +1893,18 @@ async def test_commentary_rejected_during_wrapup_gate(fake_clock: Any) -> None:
 
     blocked = await registry.invoke(_commentary_invocation())
     assert blocked.success is False and blocked.failure_kind == "business"
-    assert "收尾" in blocked.error_message and "minecraft_notebook" in blocked.error_message
+    # 拒回文案的记笔记指引由调用方 Agent 供给；未覆写的 Agent 退回基类默认文案（不含具体游戏工具名）
+    assert "收尾" in blocked.error_message and "笔记工具" in blocked.error_message
+    assert "minecraft_notebook" not in blocked.error_message
+
+    # 调用方覆写拒收提示后，拒回文案跟随其供给的指引
+    game.wrapup_note_hint = lambda: "收尾安排请用测试笔记工具记录"  # type: ignore[method-assign]
+    try:
+        overridden = await registry.invoke(_commentary_invocation())
+        assert overridden.success is False
+        assert "收尾安排请用测试笔记工具记录" in overridden.error_message
+    finally:
+        del game.wrapup_note_hint
 
     # 收尾取消（或状态查询缺席）后解说照常受理
     wrapup["active"] = False

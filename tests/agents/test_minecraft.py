@@ -1176,3 +1176,13 @@ async def test_mcp_connect_primes_remote_skills_eagerly() -> None:
         assert remote is not None and remote.uri.endswith("maid_getting_started/SKILL.md")
     finally:
         await agent.stop()
+
+
+def test_refusal_hints_point_to_own_tools() -> None:
+    """MinecraftAgent 覆写拒收提示指向自己的具体工具：框架层拒收文案改由执行方供给后指引效果逐字保持。
+
+    基类默认文案不含具体游戏工具名（框架层不出现游戏名）；这两个类属性是
+    结单拒收（maicraft_goal 的 cancel）与收尾守卫拒回（minecraft_notebook）的实际文案。
+    """
+    assert MinecraftAgent.SETTLEMENT_REFUSAL_HINT == "让执行方用它自己的目标工具（如 maicraft_goal 的 cancel）收场"
+    assert MinecraftAgent.WRAPUP_NOTE_HINT == "收尾安排请用 minecraft_notebook 记录"

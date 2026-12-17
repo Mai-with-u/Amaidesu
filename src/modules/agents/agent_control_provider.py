@@ -691,6 +691,7 @@ class AgentControlProvider(BaseToolProvider):
             )
         # 收尾守卫：准备下播激活期间游戏侧解说一律拒回——主播侧收尾强制决策轮已在出
         # 告别词，游戏侧再交解说会背靠背双告别（场 90 实证）；收尾交代改入笔记
+        caller_agent = (invoking_agent or "").strip() or (caller or "").strip().removesuffix("-react")
         wrapup_active_fn = self.wrapup_active_provider
         if callable(wrapup_active_fn):
             try:
@@ -699,10 +700,16 @@ class AgentControlProvider(BaseToolProvider):
                 logger.warning(f"收尾状态查询失败（按不在收尾放行）: {exc}")
                 in_wrapup = False
             if in_wrapup:
+                # 记笔记的指引由调用方（游戏侧）Agent 供给（MinecraftAgent 等子类覆写指向自己的笔记工具）；
+                # 调用方不在名册时退回基类默认文案（不含游戏工具名）
+                note_hint_agent = self.manager.get_agent_by_name(caller_agent)
+                note_hint = (
+                    note_hint_agent.wrapup_note_hint() if note_hint_agent is not None else BaseAgent.WRAPUP_NOTE_HINT
+                )
                 return business_fail_result(
                     tool_name,
                     started_ms,
-                    "直播已进入收尾，解说不再转述给观众；收尾安排请用 minecraft_notebook 记录",
+                    f"直播已进入收尾，解说不再转述给观众；{note_hint}",
                 )
         summary = str(args.get("summary", "") or "").strip()
         if not summary:
@@ -721,7 +728,6 @@ class AgentControlProvider(BaseToolProvider):
             correction = raw_correction.strip().lower() in ("true", "1", "yes")
         else:
             correction = bool(raw_correction)
-        caller_agent = (invoking_agent or "").strip() or (caller or "").strip().removesuffix("-react")
 
         # 透传调用轮次标识 round_id，使主从协调器可在同轮内过滤重复普通解说
         req = CommentaryRequest(

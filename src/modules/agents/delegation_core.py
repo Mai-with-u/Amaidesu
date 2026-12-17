@@ -1047,12 +1047,20 @@ class DelegationCore:
             and int(ref.removeprefix(BACKLOG_LABEL_PREFIX).strip()) > 0
         )
         if not is_short_label and not ref.startswith("deleg_"):
+            # 收场指引由执行方 Agent 供给（MinecraftAgent 等子类覆写带具体工具名）；
+            # 执行方解析不出来（未点名且候选不为唯一）时退回基类默认文案（不含游戏工具名）
+            hint_target, _hint_failure = self.resolve_target(
+                target_name.strip(), caller, roster, invoking_agent=invoking_agent
+            )
+            goal_hint = (
+                hint_target.settlement_refusal_hint() if hint_target is not None else BaseAgent.SETTLEMENT_REFUSAL_HINT
+            )
             return _SettleOutcome(
                 ok=False,
                 error="refused",
                 message=(
                     f"只能处置委派单（填 '{IN_HAND_LABEL}'、'{BACKLOG_LABEL_PREFIX}1' 等短编号），'{ref}' 是执行方内部目标号，"
-                    "不归这里管——让执行方用它自己的目标工具（如 maicraft_goal 的 cancel）收场"
+                    f"不归这里管——{goal_hint}"
                 ),
             )
 

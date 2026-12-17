@@ -291,6 +291,10 @@ class MinecraftAgent(
     # ----- 动态主从协议声明：支持游玩期接管游戏自主领航 -----
     supports_autonomous_lead: ClassVar[bool] = True
 
+    # ----- 拒收提示覆写：指向本 Agent 的具体工具（基类默认文案不含游戏工具名）-----
+    SETTLEMENT_REFUSAL_HINT: ClassVar[str] = "让执行方用它自己的目标工具（如 maicraft_goal 的 cancel）收场"
+    WRAPUP_NOTE_HINT: ClassVar[str] = "收尾安排请用 minecraft_notebook 记录"
+
     # ----- 事件族声明 -----
     emits_events = (
         CoreEvents.GAME_MILESTONE,

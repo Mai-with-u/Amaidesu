@@ -282,3 +282,15 @@ async def test_task_changed_wakes_only_the_initiator_and_stop_unsubscribes() -> 
     await bus.wait_until_drained()
     assert agent.notified == ["t-mine"]
     await bus.cleanup()
+
+
+def test_refusal_hints_default_to_neutral_text(sample_agent: _SampleAgent) -> None:
+    """基类默认拒收提示不含具体游戏工具名：接新游戏时框架层文案无需改动。
+
+    具体游戏工具名（如 maicraft_goal / minecraft_notebook）由游戏 Agent 子类
+    覆写拒收提示供给，框架层（结单拒收、收尾守卫拒回）只拼钩子结果。
+    """
+    assert sample_agent.settlement_refusal_hint() == "让执行方用它自己的目标管理工具收场"
+    assert sample_agent.wrapup_note_hint() == "收尾安排请记进你自己的笔记工具"
+    assert "maicraft" not in sample_agent.settlement_refusal_hint()
+    assert "minecraft_notebook" not in sample_agent.wrapup_note_hint()

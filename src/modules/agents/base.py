@@ -104,6 +104,20 @@ class BaseAgent(abc.ABC):
     # ----- 动态主从协议（可选能力：默认不支持自主领航）-----
     supports_autonomous_lead: ClassVar[bool] = False
 
+    # ----- 面向 LLM 的拒收提示文案（默认不含具体游戏工具名，框架层不出现游戏名；子类覆写指向自己的工具）-----
+    # 结单拒收：调用方填了执行方内部目标号时，指引它让执行方用什么收场
+    SETTLEMENT_REFUSAL_HINT: ClassVar[str] = "让执行方用它自己的目标管理工具收场"
+    # 收尾守卫拒回解说时，指引游戏侧把收尾安排记到哪里
+    WRAPUP_NOTE_HINT: ClassVar[str] = "收尾安排请记进你自己的笔记工具"
+
+    def settlement_refusal_hint(self) -> str:
+        """结单拒收提示：指引调用方改用执行方自己的目标工具收场（默认不含具体工具名）。"""
+        return self.SETTLEMENT_REFUSAL_HINT
+
+    def wrapup_note_hint(self) -> str:
+        """收尾守卫拒回提示：指引游戏侧把收尾安排记进自己的笔记工具（默认不含具体工具名）。"""
+        return self.WRAPUP_NOTE_HINT
+
     # ----- 内部状态 -----
     def __init__(
         self,
