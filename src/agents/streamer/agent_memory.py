@@ -359,11 +359,9 @@ class StreamerMemoryMixin:
             if before is not None and before.id != save.id:
                 self._planner.workbench.forget_game(game)
                 self._game_side.forget_game(game)
-                self._latest_game_activity_summary = ""
-                self._latest_game_activity_ms = 0
+                self._enter_welcome.clear_activity()
                 self._commentary_gate.clear_death_time()
-                self._last_body_danger_ms = 0
-                self._last_body_danger_reason = ""
+                self._enter_welcome.clear_danger()
                 if self._task_records is not None:
                     self._task_records.clear_provider_outcomes(initiator=game)
                 self._logger.info(f"{game} 从存档「{before.label}」换到「{save.label}」：清掉手头这个游戏的事")

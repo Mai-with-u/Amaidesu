@@ -40,9 +40,7 @@ from typing import (
     Awaitable,
     Callable,
     Dict,
-    List,
     Optional,
-    Tuple,
 )
 
 from src.modules.agents.base import BaseAgent
@@ -107,6 +105,7 @@ from .tools.reply_tool import ReplyToolProvider
 from .tools.working_note import WorkingNoteStore
 from .command.router import CommandRouter
 from .commentary_gate import CommentaryGate
+from .enter_welcome_coordinator import EnterWelcomeCoordinator
 from .config import StreamerConfig
 from .event_log_reader import EventLogFileReader
 
@@ -362,18 +361,16 @@ class StreamerAgent(
             clock=clock,
             lead_coordinator_provider=lambda: self._lead_coordinator,
         )
-        # 最近受击/战斗/急救/死亡危急态时刻与来源：供进房欢迎在 30 秒危急窗内自动切为极简纯打招呼
-        self._last_body_danger_ms: int = 0
-        self._last_body_danger_reason: str = ""
-        # 零 I/O 当前游戏活动只读快照（记录最近一条非报错游戏进展或实况解说摘要及时间，供轻量进房欢迎对齐当下活动）
-        self._latest_game_activity_summary: str = ""
-        self._latest_game_activity_ms: int = 0
-        # 游戏主控态独立轻量进房欢迎通道（短合并窗防抖 + 串行生成锁 + 待迎队列 + 在途任务）
-        self._enter_welcome_debounce_ms: int = max(0, int(enter_welcome_debounce_ms))
-        self._enter_welcome_wait: Optional[Callable[[int], Awaitable[None]]] = enter_welcome_wait
-        self._enter_welcome_lock = asyncio.Lock()
-        self._enter_welcome_task: Optional[asyncio.Task[None]] = None
-        self._pending_enter_welcomes: List[Tuple[str, str]] = []
+        # 进房欢迎协调器：待迎队列、合批循环、防抖窗、串行锁与危急/活动供数状态全部内聚于属主，
+        # 见 enter_welcome_coordinator.py（欢迎门禁与批量欢迎回调此后注入，room_state 稍后构造不影响惰性求值）
+        self._enter_welcome = EnterWelcomeCoordinator(
+            clock=clock,
+            debounce_ms=enter_welcome_debounce_ms,
+            wait=enter_welcome_wait,
+            should_welcome=lambda: self._should_use_game_lead_enter_welcome(),
+            is_welcomed=lambda uid, uname: self._room_state.is_welcomed(user_id=uid, user_name=uname),
+            speak_batch=self._speak_enter_welcome_batch,
+        )
         # 进入游戏主控态的时刻（未开口前的冷场兜底/静默提醒基线）、静默提醒冷却时刻与周期切权防抖时刻
         self._game_lead_entered_ms: Optional[int] = None
         self._last_silence_nudge_ms: Optional[int] = None

@@ -372,12 +372,10 @@ class StreamerLeadModeMixin:
             self._logger.warning(f"切主控同步未结案跨端便条失败（忽略）: {exc}", exc=True)
 
     def _reset_commentary_state(self) -> None:
-        """清空主播侧实况解说闸门锚点及近期活动快照，供开播、下播及主控切换共用。"""
+        """清空主播侧实况解说闸门锚点及进房欢迎的近期活动快照，供开播、下播及主控切换共用。"""
         self._commentary_gate.reset()
-        self._latest_game_activity_summary = ""
-        self._latest_game_activity_ms = 0
-        self._last_body_danger_ms = 0
-        self._last_body_danger_reason = ""
+        self._enter_welcome.clear_activity()
+        self._enter_welcome.clear_danger()
 
     def _on_lead_changed(self, payload: AgentLeadChangedPayload) -> None:
         """动态主从状态变更监听：记录进入时刻、写入收权摘要，并在游戏故障被动降级时唤醒主播圆场。"""
@@ -550,7 +548,7 @@ class StreamerLeadModeMixin:
 
             commentary_ts = req.timestamp_ms or now
             self._game_timeline.record_event(game_name, "commentary", summary, commentary_ts)
-            self._note_latest_game_activity(summary, at_ms=commentary_ts)
+            self._enter_welcome.note_activity(summary, at_ms=commentary_ts)
             if self._mouth is not None:
                 self._mouth.note_game(summary)
 

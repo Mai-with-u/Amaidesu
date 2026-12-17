@@ -263,8 +263,8 @@ async def test_enter_welcome_skips_duplicate_when_concurrent_round_welcomed_duri
         # 生成飞行期间并发路径已经欢迎过小明并核销已欢迎表
         agent.room_state.note_spoken("欢迎小明来直播间呀！")
         release_gen.set()
-        if agent._enter_welcome_task is not None:
-            await agent._enter_welcome_task
+        if agent._enter_welcome.task is not None:
+            await agent._enter_welcome.task
         await bus.wait_until_drained()
 
         # 飞行期间已被覆盖，不再重复播报第二句欢迎

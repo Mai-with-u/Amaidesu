@@ -144,7 +144,7 @@ async def test_only_combat_reflex_marks_danger_window(live_agent) -> None:
         source="maicraft_attention",
     )
     await _wait_until(lambda: len(agent._game_timeline._pending) == 1)
-    assert agent._last_body_danger_ms == 0
+    assert agent._enter_welcome.last_danger_ms == 0
 
     await bus.emit(
         CoreEvents.GAME_BODY_REFLEX_STARTED,
@@ -152,8 +152,8 @@ async def test_only_combat_reflex_marks_danger_window(live_agent) -> None:
         source="maicraft_attention",
     )
     await _wait_until(lambda: len(agent._game_timeline._pending) == 2)
-    assert agent._last_body_danger_ms == 1_000
-    assert agent._last_body_danger_reason == "reflex"
+    assert agent._enter_welcome.last_danger_ms == 1_000
+    assert agent._enter_welcome.last_danger_reason == "reflex"
 
     await bus.emit(
         CoreEvents.GAME_BODY_REFLEX_FINISHED,
@@ -161,7 +161,7 @@ async def test_only_combat_reflex_marks_danger_window(live_agent) -> None:
         source="maicraft_attention",
     )
     await _wait_until(lambda: len(agent._game_timeline._pending) == 3)
-    assert agent._last_body_danger_ms == 1_000
+    assert agent._enter_welcome.last_danger_ms == 1_000
 
 
 async def test_identical_lines_within_fold_window_merge_with_count(live_agent) -> None:

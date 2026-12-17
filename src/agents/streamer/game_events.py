@@ -42,7 +42,7 @@ from .mouth_reconcile import (
 )
 from .scene_card import brief_of
 from .game_timeline import GameTimeline
-from .game_now import AgentNow, GameNow, goal_results_from_tasks, scrub_game_readings
+from .game_now import AgentNow, GameNow, goal_results_from_tasks
 
 if TYPE_CHECKING:
     from src.modules.events.payloads.tasks import TaskChangedPayload
@@ -122,7 +122,7 @@ class StreamerGameEventsMixin:
                 notable=payload.notable or payload.is_failure,
             )
             if payload.event_type in ("milestone", "report") and message:
-                self._note_latest_game_activity(message, at_ms=event_ts)
+                self._enter_welcome.note_activity(message, at_ms=event_ts)
             if self._mouth is not None and payload.event_type != "error" and message:
                 # 非报错的游戏进展与交付留进即时反应的近期背景，使事实快照知道刚做成什么；
                 # 只有高光里程碑（如开箱发现稀罕宝物）才让即时反应当场惊呼一句（P1 高光优先级）
@@ -256,16 +256,13 @@ class StreamerGameEventsMixin:
             if event_name == CoreEvents.GAME_BODY_DIED or payload.kind == "died":
                 self._commentary_gate.note_death(event_ts)
                 if not payload.intentional:
-                    self._last_body_danger_ms = max(self._last_body_danger_ms, event_ts)
-                    self._last_body_danger_reason = "died"
-                self._latest_game_activity_summary = ""
-                self._latest_game_activity_ms = 0
+                    self._enter_welcome.note_danger(event_ts, "died")
+                self._enter_welcome.clear_activity()
                 self._commentary_gate.release_round(reason="body_died", game=payload.game)
                 await self._speech.purge_stale_commentary(reason="death_stale_commentary")
             elif payload.kind == "dimension_changed":
                 # 切换维度后，先前维度里缓存的旧活动/计划摘要立即失效，防止进房欢迎仍复述过时打算
-                self._latest_game_activity_summary = ""
-                self._latest_game_activity_ms = 0
+                self._enter_welcome.clear_activity()
             elif payload.kind == "attacked" and is_high_risk_attacked(
                 payload.summary,
                 attacker=payload.attacker,
@@ -273,12 +270,10 @@ class StreamerGameEventsMixin:
             ):
                 # 仅高危受击/战斗态（有敌对攻击者、多连击或高危环境/重伤）写入 30 秒危急窗，
                 # 与下方即时反应高危受击口径保持一致，避免普通轻微摔伤误压制进房欢迎
-                self._last_body_danger_ms = max(self._last_body_danger_ms, event_ts)
-                self._last_body_danger_reason = "attacked"
+                self._enter_welcome.note_danger(event_ts, "attacked")
             elif payload.kind == "reflex_started" and payload.reflex_in_danger:
                 # 只有战斗/自卫类本能接管视为危急态；睡觉、吃饭等生存调度不压制正常进房欢迎
-                self._last_body_danger_ms = max(self._last_body_danger_ms, event_ts)
-                self._last_body_danger_reason = "reflex"
+                self._enter_welcome.note_danger(event_ts, "reflex")
             summary = self._game_timeline.record_encounter(
                 payload.game,
                 payload.kind,
@@ -548,12 +543,3 @@ class StreamerGameEventsMixin:
     def _latest_live_frame(self) -> Optional[Any]:
         """最新一帧直播画面（图像暂存 latest 槽位快照；从未采样过为 None）。"""
         return get_image_store().latest()
-
-    def _note_latest_game_activity(self, summary: str, *, at_ms: int) -> None:
-        """零 I/O 记录最近一条游戏进展或实况解说摘要及时间，供轻量进房欢迎对齐当下活动。"""
-        cleaned = scrub_game_readings(summary).strip()
-        if not cleaned:
-            return
-        if at_ms >= self._latest_game_activity_ms:
-            self._latest_game_activity_summary = cleaned
-            self._latest_game_activity_ms = at_ms

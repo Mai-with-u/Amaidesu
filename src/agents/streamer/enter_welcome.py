@@ -27,7 +27,6 @@ from .mouth_reconcile import (
 from .name_mentions import find_name_pos, mentions_name
 from .plan import DecisionPlan
 from .replyer import TARGET_EXTRA_CHARS, Replyer, is_runaway_speech
-from .room_state import ENTER_RENDER_CAP
 from .scene_card import brief_of
 from .speech_dispatcher import SPEECH_PRIORITY_NORMAL
 from .speech_guard import guard
@@ -320,14 +319,7 @@ class StreamerEnterWelcomeMixin:
         if not recorded or not user_name or not self._should_use_game_lead_enter_welcome():
             return
         # 按用户去重加入待合批队列，首人触发短合并窗口任务，避免连续进房重复排队
-        key = user_id or user_name.lower()
-        if not any((uid or uname.lower()) == key for uid, uname in self._pending_enter_welcomes):
-            self._pending_enter_welcomes.append((user_id, user_name))
-        if self._enter_welcome_task is None or self._enter_welcome_task.done():
-            self._enter_welcome_task = asyncio.create_task(
-                self._run_enter_welcome_loop(),
-                name="StreamerAgent.enter_welcome",
-            )
+        self._enter_welcome.queue_enter(user_id, user_name)
 
     def _should_use_game_lead_enter_welcome(self) -> bool:
         """是否满足游戏主控态独立轻量进房欢迎门禁：运行中 + 开播中 + 非维护非候场 + 非收尾态 + 处于游戏主控。"""
@@ -342,60 +334,11 @@ class StreamerEnterWelcomeMixin:
 
     def _cancel_enter_welcome_sync(self) -> None:
         """同步取消在途进房欢迎任务并清空待迎缓冲（供同步状态切换回调调用）。"""
-        self._pending_enter_welcomes.clear()
-        task = self._enter_welcome_task
-        self._enter_welcome_task = None
-        if task is not None and not task.done():
-            task.cancel()
+        self._enter_welcome.cancel_sync()
 
     async def _cancel_enter_welcome_task(self) -> None:
         """取消在途进房欢迎任务并等待退出（停机、下播或新开场清场时调用，幂等）。"""
-        self._pending_enter_welcomes.clear()
-        task = self._enter_welcome_task
-        self._enter_welcome_task = None
-        if task is None or task.done():
-            return
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-
-    async def _run_enter_welcome_loop(self) -> None:
-        """游戏主控态进房合批欢迎循环：等待短合并窗后将同批刚进房观众交由 Replyer 合为一句播报。"""
-        current_task = asyncio.current_task()
-        try:
-            while self._pending_enter_welcomes and self._should_use_game_lead_enter_welcome():
-                if self._enter_welcome_debounce_ms > 0:
-                    if self._enter_welcome_wait is not None:
-                        await self._enter_welcome_wait(self._enter_welcome_debounce_ms)
-                    else:
-                        await asyncio.sleep(self._enter_welcome_debounce_ms / 1000.0)
-                if not self._should_use_game_lead_enter_welcome():
-                    self._pending_enter_welcomes.clear()
-                    return
-                # 取出本批尚未被其他路径欢迎的观众，单批最多 ENTER_RENDER_CAP 位防点名过长
-                batch_entries: List[Tuple[str, str]] = []
-                seen_keys: set[str] = set()
-                while self._pending_enter_welcomes and len(batch_entries) < ENTER_RENDER_CAP:
-                    uid, uname = self._pending_enter_welcomes.pop(0)
-                    if not uname or self._room_state.is_welcomed(user_id=uid, user_name=uname):
-                        continue
-                    key = uid or uname.lower()
-                    if key in seen_keys:
-                        continue
-                    seen_keys.add(key)
-                    batch_entries.append((uid, uname))
-                if not batch_entries:
-                    continue
-                await self._speak_enter_welcome_batch(batch_entries)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - 轻量欢迎异常隔离，绝不阻断事件循环
-            self._logger.exception(f"游戏主控轻量进房欢迎循环异常: {exc}")
-        finally:
-            if self._enter_welcome_task is current_task:
-                self._enter_welcome_task = None
+        await self._enter_welcome.cancel_and_wait()
 
     async def _load_active_players_by_key(self) -> Dict[str, List[Any]]:
         """预加载当前存档且未申请遗忘的常驻游戏玩家，按账号名与常用称呼（归一键）建立查询索引。"""
@@ -529,9 +472,8 @@ class StreamerEnterWelcomeMixin:
            实时 glance 可用时绝不回退读陈旧解说摘要。
         """
         now = self._clock()
-        in_danger = (
-            self._last_body_danger_ms > 0 and (now - self._last_body_danger_ms) <= _ENTER_WELCOME_DANGER_WINDOW_MS
-        )
+        last_danger_ms = self._enter_welcome.last_danger_ms
+        in_danger = last_danger_ms > 0 and (now - last_danger_ms) <= _ENTER_WELCOME_DANGER_WINDOW_MS
         # 已处于近 30 秒身体侧危急窗内时直接短路切极简纯打招呼，避免危急态仍调用参考工具增加延迟
         if in_danger:
             return "", True
@@ -624,11 +566,11 @@ class StreamerEnterWelcomeMixin:
             candidate = active_step
         # 3) 仅在短保鲜窗内兜底使用近期解说/里程碑摘要；已过期时自然落入第 4 级活跃委派兜底
         elif (
-            self._latest_game_activity_summary
-            and self._latest_game_activity_ms > 0
-            and (now - self._latest_game_activity_ms) <= _ENTER_WELCOME_ACTIVITY_FRESH_MS
+            self._enter_welcome.latest_activity_summary
+            and self._enter_welcome.latest_activity_ms > 0
+            and (now - self._enter_welcome.latest_activity_ms) <= _ENTER_WELCOME_ACTIVITY_FRESH_MS
         ):
-            candidate = self._latest_game_activity_summary
+            candidate = self._enter_welcome.latest_activity_summary
         # 4) 兜底读手头仍在进行中的委派原话
         else:
             workbench = getattr(self._planner, "workbench", None)
@@ -653,7 +595,7 @@ class StreamerEnterWelcomeMixin:
         names = [uname for _uid, uname in entries if uname]
         if not names:
             return
-        async with self._enter_welcome_lock:
+        async with self._enter_welcome.batch_lock:
             if not self._should_use_game_lead_enter_welcome():
                 return
             joined_names = "、".join(names)
