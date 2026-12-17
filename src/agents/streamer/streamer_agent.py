@@ -51,7 +51,6 @@ from src.modules.agents.delegation_board import (
 )
 from src.modules.agents.lead import (
     LeadCoordinator,
-    RoundCommentaryAnchor,
 )
 from src.modules.background import get_registry as get_task_registry
 from src.modules.background import setup_registry as setup_task_registry
@@ -107,6 +106,7 @@ from .tools.memory_correct import MemoryCorrectionToolProvider
 from .tools.reply_tool import ReplyToolProvider
 from .tools.working_note import WorkingNoteStore
 from .command.router import CommandRouter
+from .commentary_gate import CommentaryGate
 from .config import StreamerConfig
 from .event_log_reader import EventLogFileReader
 
@@ -356,25 +356,15 @@ class StreamerAgent(
         self._lead_hooks_bound: bool = False
         self._live_start_in_progress: bool = False
         self._spoken_echo_registered: bool = False
-        # 实况解说串行锁与同轮/短间隔防抖锚点（避免短时间内两笔解说同时调 Replyer 撞词）
-        self._commentary_lock = asyncio.Lock()
-        self._last_commentary_round_id: str = ""
-        self._last_commentary_utterance_id: str = ""
-        self._last_commentary_summary: str = ""
-        self._last_commentary_spoken_ms: Optional[int] = None
-        self._last_commentary_anchor: Optional[RoundCommentaryAnchor] = None
-        # 同轮去重代际号：每次释放同轮锚点（死亡转折、未送达、切主控、重置）单调递增，
-        # 用于阻断在途解说（generate / dispatch / remember_round 挂起期间）事后锁死轮次
-        self._commentary_dedup_epoch: int = 0
-        # 死亡时间线代际号与最近死亡时刻：收到角色死亡事件时递增并记时刻，
-        # 用于拦截生成于死前、尚未完成润色/出口的普通实况解说，杜绝死后时间倒流播报死前险情
-        self._death_epoch: int = 0
-        self._last_death_ms: int = 0
+        # 实况解说闸门：同轮/短间隔防抖锚点、死亡代际拦截与受理串行锁全部内聚于闸门属主，
+        # 判定语义与各闸锚点状态见 commentary_gate.py（避免短时间内两笔解说同时调 Replyer 撞词）
+        self._commentary_gate = CommentaryGate(
+            clock=clock,
+            lead_coordinator_provider=lambda: self._lead_coordinator,
+        )
         # 最近受击/战斗/急救/死亡危急态时刻与来源：供进房欢迎在 30 秒危急窗内自动切为极简纯打招呼
         self._last_body_danger_ms: int = 0
         self._last_body_danger_reason: str = ""
-        # 记录近期未实际完播（dropped / failed）的 utterance_id，防止同步或在途抢跑导致刚丢弃的解说仍锁定同轮去重
-        self._undelivered_utterance_ids: deque[str] = deque(maxlen=16)
         # 零 I/O 当前游戏活动只读快照（记录最近一条非报错游戏进展或实况解说摘要及时间，供轻量进房欢迎对齐当下活动）
         self._latest_game_activity_summary: str = ""
         self._latest_game_activity_ms: int = 0
@@ -910,7 +900,7 @@ class StreamerAgent(
         # 杂谈档连播段落被插话打断时，未播出的尾句交给话头工作台记下，下一轮空闲窗由她决定是否补完
         self._speech.bind_interrupted_tail_listener(self._talk_workbench.note_interrupted_tail)
         # 实况解说语音被硬打断（dropped）或合成失败（failed）未实际完播时，精确释放同轮去重锚点
-        self._speech.bind_undelivered_listener(self._on_utterance_undelivered)
+        self._speech.bind_undelivered_listener(self._commentary_gate.note_undelivered_utterance)
         # 决策执行器（两阶段决策的执行半；调度半留 Agent）。测试可注入替身，
         # 契约 = ``execute(batch, *, forced, trigger_cause, proactive, closing_session)``；
         # 注入方经 ``set_reminders_provider`` 接上递话取空动词（内建构造路径

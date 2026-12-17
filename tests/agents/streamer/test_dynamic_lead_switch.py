@@ -1040,9 +1040,9 @@ async def test_lead_switch_clears_streamer_commentary_debounce_anchors(prompts: 
 
         await lead_coord.reclaim_streamer_lead(reason="rundown_changed")
         await bus.wait_until_drained()
-        assert agent._last_commentary_round_id == ""
-        assert agent._last_commentary_summary == ""
-        assert agent._last_commentary_spoken_ms is None
+        assert agent._commentary_gate.last_commentary_round_id == ""
+        assert agent._commentary_gate.last_commentary_summary == ""
+        assert agent._commentary_gate.last_commentary_spoken_ms is None
     finally:
         await agent.stop()
         await game_a.stop()

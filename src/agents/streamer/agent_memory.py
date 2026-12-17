@@ -361,7 +361,7 @@ class StreamerMemoryMixin:
                 self._game_side.forget_game(game)
                 self._latest_game_activity_summary = ""
                 self._latest_game_activity_ms = 0
-                self._last_death_ms = 0
+                self._commentary_gate.clear_death_time()
                 self._last_body_danger_ms = 0
                 self._last_body_danger_reason = ""
                 if self._task_records is not None:

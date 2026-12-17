@@ -17,10 +17,6 @@ from src.modules.agents.lead import (
     CommentaryAck,
     CommentaryRequest,
     LeadHandoverContext,
-    RoundCommentaryAnchor,
-    commentary_summaries_duplicate,
-    record_spoken_commentary_anchor,
-    should_exempt_same_round_commentary,
 )
 from src.modules.events.payloads.agents import AgentLeadChangedPayload
 from src.modules.utils.task_utils import spawn_background_task
@@ -375,57 +371,11 @@ class StreamerLeadModeMixin:
         except Exception as exc:  # noqa: BLE001
             self._logger.warning(f"切主控同步未结案跨端便条失败（忽略）: {exc}", exc=True)
 
-    def _release_commentary_round_dedup(self, *, reason: str, game: str = "") -> None:
-        """释放实况解说的同轮去重与短间隔防抖锚点（含协调器层同轮记录），允许后续补救或转折解说放行。"""
-        # 无论本地锚点此刻是否已写，均递增代际号以阻断在途解说（generate / dispatch / remember_round 挂起期间）事后锁轮
-        self._commentary_dedup_epoch += 1
-        prev_round_id = self._last_commentary_round_id
-        prev_utterance_id = self._last_commentary_utterance_id
-        has_local = bool(
-            prev_round_id
-            or prev_utterance_id
-            or self._last_commentary_summary
-            or self._last_commentary_spoken_ms is not None
-        )
-        if has_local:
-            self._logger.debug(
-                f"释放实况解说同轮去重锚点（reason={reason}, round_id={prev_round_id!r}, "
-                f"utterance_id={prev_utterance_id!r}）"
-            )
-            self._last_commentary_round_id = ""
-            self._last_commentary_utterance_id = ""
-            self._last_commentary_summary = ""
-            self._last_commentary_spoken_ms = None
-            self._last_commentary_anchor = None
-        # 同步释放 LeadCoordinator 层的同轮去重记录，防止游戏侧再次提交同轮解说时被协调器前置门禁拦截
-        coord = self._lead_coordinator
-        release_fn = getattr(coord, "release_commentary_round", None) if coord is not None else None
-        if callable(release_fn) and (prev_round_id or game):
-            release_fn(game=game, round_id=prev_round_id)
-
-    def _on_utterance_undelivered(self, utterance_id: str, status: str) -> None:
-        """播放队列直连回调：当该轮最近一次已派发解说语音被硬打断（dropped）或失败（failed）未实际完播时释放同轮去重。"""
-        uid = (utterance_id or "").strip()
-        if not uid:
-            return
-        if self._last_commentary_utterance_id and uid == self._last_commentary_utterance_id:
-            self._release_commentary_round_dedup(reason=f"utterance_{status}")
-            return
-        # 记录未完播编号，防止 dispatch / remember_round 在途期间已丢弃/失败时仍误锁同轮去重；无关旧句绝不清现行锚点
-        self._undelivered_utterance_ids.append(uid)
-
     def _reset_commentary_state(self) -> None:
-        """清空主播侧实况解说同轮与短间隔防抖锚点及近期活动快照，供开播、下播及主控切换共用。"""
-        self._commentary_dedup_epoch += 1
-        self._last_commentary_round_id = ""
-        self._last_commentary_utterance_id = ""
-        self._last_commentary_summary = ""
-        self._last_commentary_spoken_ms = None
-        self._last_commentary_anchor = None
-        self._undelivered_utterance_ids.clear()
+        """清空主播侧实况解说闸门锚点及近期活动快照，供开播、下播及主控切换共用。"""
+        self._commentary_gate.reset()
         self._latest_game_activity_summary = ""
         self._latest_game_activity_ms = 0
-        self._last_death_ms = 0
         self._last_body_danger_ms = 0
         self._last_body_danger_reason = ""
 
@@ -551,11 +501,10 @@ class StreamerLeadModeMixin:
     async def _handle_game_commentary(self, req: CommentaryRequest) -> CommentaryAck:
         """受理主控游戏侧发来的实况解说素材，直通轻量 Replyer 润色并送入统一发言管线（严禁走重型 Planner）。
 
-        执行顺序：校验摘要 -> 进锁前锁定死亡代际号 -> 串行锁保护 -> 死前过时普通解说拦截
-        -> 同轮二连发（含高价值转折/澄清/新玩家互动豁免）与短间隔重复摘要防抖 -> 记入游戏近况
-        -> normal 档按最小出声间隔防抖仅记录不积压 -> 间隔满足或豁免时以单条干净要点直通 Replyer
-        -> 润色后与出声前再次核对死亡代际拦截死前过时解说 -> 外层熔断与敏感词守卫 -> SpeechDispatcher.dispatch
-        -> 刷新 RoomState.last_speech_ms 复位冷场兜底计时器并更新同轮防抖锚点。
+        本方法只做编排：候场/维护与直播态的前置拦截在方法头，其余全部闸门判定
+        （死亡代际拦截、同轮二连发防抖、短间隔重复摘要防抖、最小出声间隔防抖）
+        内聚在解说闸门 ``_commentary_gate`` 的受理凭据上，本方法按凭据的放行
+        结论调 Replyer 润色并经 SpeechDispatcher.dispatch 出声。
         """
         summary = (req.summary or "").strip()
         if not summary:
@@ -567,12 +516,8 @@ class StreamerLeadModeMixin:
             self._logger.debug(f"处于候场或临时维护中，已拦截游戏实况解说: {summary[:40]!r}")
             return CommentaryAck(accepted=False, spoken=False, reason="maintenance_or_prelive")
 
-        # 进串行锁前捕获死亡代际号：若本条普通解说在等锁、润色或等播期间角色死亡，立即拦截防时间倒流
-        entry_death_epoch = self._death_epoch
         bypass_debounce = req.urgency == "high" or req.correction
-
-        async with self._commentary_lock:
-            dedup_epoch_before = self._commentary_dedup_epoch
+        async with self._commentary_gate.admit() as admission:
             now = self._clock()
             game_name = (req.game or "").strip() or "game"
             self._note_game_activity(game_name)
@@ -580,10 +525,7 @@ class StreamerLeadModeMixin:
             req_round_id = (req.round_id or "").strip()
 
             # 死前普通解说拦截（入口闸）：生成于死亡时刻之前或在等锁期间遇死亡的普通解说直接丢弃，不污染近况也不播报
-            if not bypass_debounce and (
-                self._death_epoch != entry_death_epoch
-                or (self._last_death_ms > 0 and req.timestamp_ms > 0 and req.timestamp_ms < self._last_death_ms)
-            ):
+            if not bypass_debounce and admission.stale_before_death(req.timestamp_ms):
                 self._logger.info(f"实况解说生成于角色死亡之前，已拦截防时间倒流: {summary[:40]!r}")
                 return CommentaryAck(accepted=True, spoken=False, reason="stale_before_death")
 
@@ -591,25 +533,18 @@ class StreamerLeadModeMixin:
             # 高紧急度、显式纠偏、同轮新玩家互动（about_player）或明确状态转折（误拆澄清/放弃改道/故障定位）按上限豁免放行；
             # 未带 round_id 但仍在短防抖窗内重复提交与刚播报内容实质重复的普通解说，同样直接去重忽略
             used_normal_exempt = False
-            if not bypass_debounce and req_round_id and req_round_id == self._last_commentary_round_id:
-                anchor = self._last_commentary_anchor or RoundCommentaryAnchor(
-                    round_id=req_round_id,
-                    summaries=[self._last_commentary_summary] if self._last_commentary_summary else [],
-                )
-                if not should_exempt_same_round_commentary(req, anchor):
+            if not bypass_debounce and req_round_id:
+                same_round_blocked, used_normal_exempt = admission.same_round_hit(req_round_id, req)
+                if same_round_blocked:
                     self._logger.debug(f"实况解说命中同轮二连发防抖（round_id={req_round_id}），跳过重复记录与播报")
                     return CommentaryAck(accepted=True, spoken=False, reason="same_round_deduped")
-                used_normal_exempt = True
             if (
                 not bypass_debounce
                 and not used_normal_exempt
-                and min_interval_ms > 0
-                and self._last_commentary_spoken_ms is not None
-                and (now - self._last_commentary_spoken_ms) < min_interval_ms
-                and commentary_summaries_duplicate(summary, self._last_commentary_summary)
+                and admission.duplicate_recent_summary(summary, now, min_interval_ms)
             ):
                 self._logger.debug(
-                    f"实况解说命中短间隔重复摘要防抖（{now - self._last_commentary_spoken_ms}ms < {min_interval_ms}ms），已去重忽略"
+                    f"实况解说命中短间隔重复摘要防抖（{now - admission.last_spoken_ms}ms < {min_interval_ms}ms），已去重忽略"
                 )
                 return CommentaryAck(accepted=True, spoken=False, reason="same_round_deduped")
 
@@ -675,7 +610,7 @@ class StreamerLeadModeMixin:
                 return CommentaryAck(accepted=True, spoken=False, reason=f"replyer_error: {type(exc).__name__}")
 
             # 死前普通解说拦截（润色后闸）：润色挂起期间若角色死亡，整句作废不出口也不入 TTS 队列
-            if not bypass_debounce and self._death_epoch != entry_death_epoch:
+            if not bypass_debounce and admission.died_since_entry():
                 self._logger.info(f"实况解说润色期间角色已死亡，拦截死前过时台词不出口: {summary[:40]!r}")
                 return CommentaryAck(accepted=True, spoken=False, reason="stale_before_death")
 
@@ -719,7 +654,7 @@ class StreamerLeadModeMixin:
                     self._logger.exception(f"实况解说张冠李戴重试调用 Replyer 异常: {exc}")
                     return CommentaryAck(accepted=True, spoken=False, reason=f"replyer_error: {type(exc).__name__}")
 
-                if not bypass_debounce and self._death_epoch != entry_death_epoch:
+                if not bypass_debounce and admission.died_since_entry():
                     self._logger.info(f"实况解说重试润色期间角色已死亡，拦截死前过时台词不出口: {summary[:40]!r}")
                     return CommentaryAck(accepted=True, spoken=False, reason="stale_before_death")
 
@@ -768,7 +703,7 @@ class StreamerLeadModeMixin:
                 if self._maintenance_active or self._is_prelive_active():
                     self._logger.info(f"处于候场或临时维护中，出口前拦截游戏实况解说: {candidate[:40]!r}")
                     return None
-                if not bypass_debounce and self._death_epoch != entry_death_epoch:
+                if not bypass_debounce and admission.died_since_entry():
                     self._logger.info(f"实况解说等待出口期间角色已死亡，拦截死前过时台词: {candidate[:40]!r}")
                     return None
                 return candidate
@@ -784,7 +719,7 @@ class StreamerLeadModeMixin:
             if dispatched is None:
                 if self._maintenance_active or self._is_prelive_active():
                     return CommentaryAck(accepted=True, spoken=False, reason="maintenance_or_prelive")
-                if not bypass_debounce and self._death_epoch != entry_death_epoch:
+                if not bypass_debounce and admission.died_since_entry():
                     return CommentaryAck(accepted=True, spoken=False, reason="stale_before_death")
                 return CommentaryAck(accepted=True, spoken=False, reason="dispatch_empty")
 
@@ -796,25 +731,18 @@ class StreamerLeadModeMixin:
             dispatched_utterance_id = dispatched[2]
             self._room_state.record_speech(spoken_at)
             self._last_silence_nudge_ms = None
-            if dispatched_utterance_id in self._undelivered_utterance_ids:
-                self._undelivered_utterance_ids.remove(dispatched_utterance_id)
-                self._release_commentary_round_dedup(reason="utterance_undelivered_in_flight", game=game_name)
+            if admission.undelivered_in_flight(dispatched_utterance_id):
+                self._commentary_gate.release_round(reason="utterance_undelivered_in_flight", game=game_name)
                 return CommentaryAck(accepted=True, spoken=False, reason="utterance_undelivered")
-            if self._commentary_dedup_epoch != dedup_epoch_before:
+            if admission.dedup_epoch_changed():
                 # 在途期间已发生死亡转折/主控切换/重置等释放事件：本句不锁定同轮去重，同步通知协调器防事后锁轮
-                coord = self._lead_coordinator
-                release_fn = getattr(coord, "release_commentary_round", None) if coord is not None else None
-                if callable(release_fn):
-                    release_fn(game=game_name, round_id=req_round_id)
+                admission.notify_coordinator_round_released(game=game_name, round_id=req_round_id)
                 return CommentaryAck(accepted=True, spoken=True, reason="dispatched")
-            self._last_commentary_spoken_ms = spoken_at
-            self._last_commentary_summary = summary
-            self._last_commentary_utterance_id = dispatched_utterance_id
-            if req_round_id:
-                self._last_commentary_round_id = req_round_id
-                self._last_commentary_anchor = record_spoken_commentary_anchor(
-                    self._last_commentary_anchor,
-                    req,
-                    used_normal_exempt=used_normal_exempt,
-                )
+            admission.record_spoken(
+                spoken_at_ms=spoken_at,
+                summary=summary,
+                utterance_id=dispatched_utterance_id,
+                req=req,
+                used_normal_exempt=used_normal_exempt,
+            )
             return CommentaryAck(accepted=True, spoken=True, reason="dispatched")

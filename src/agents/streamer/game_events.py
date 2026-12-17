@@ -254,14 +254,13 @@ class StreamerGameEventsMixin:
             # 清空已失效的死前活动摘要并释放同轮去重锚点（绝不触碰 mouth 死亡播报与死后新解说）；
             # 仅非自选的意外死亡写入 30 秒危急窗，主动寻死回家不压制正常进房欢迎
             if event_name == CoreEvents.GAME_BODY_DIED or payload.kind == "died":
-                self._death_epoch += 1
-                self._last_death_ms = max(self._last_death_ms, event_ts)
+                self._commentary_gate.note_death(event_ts)
                 if not payload.intentional:
                     self._last_body_danger_ms = max(self._last_body_danger_ms, event_ts)
                     self._last_body_danger_reason = "died"
                 self._latest_game_activity_summary = ""
                 self._latest_game_activity_ms = 0
-                self._release_commentary_round_dedup(reason="body_died", game=payload.game)
+                self._commentary_gate.release_round(reason="body_died", game=payload.game)
                 await self._speech.purge_stale_commentary(reason="death_stale_commentary")
             elif payload.kind == "dimension_changed":
                 # 切换维度后，先前维度里缓存的旧活动/计划摘要立即失效，防止进房欢迎仍复述过时打算
