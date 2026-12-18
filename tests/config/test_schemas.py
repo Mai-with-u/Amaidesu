@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from src.agents.streamer.config import StreamerContextConfig, StreamerPersonaConfig
+from src.modules.config.core_schemas import StreamingPlaybackParams
 from src.modules.config.infra_schemas import InfraRootConfig
 from src.modules.config.model_schemas import LLMProfilesConfig, ModelConfig
 from src.modules.config.tools_schemas import (
@@ -111,6 +112,40 @@ def test_tts_engine_sections_are_typed_with_dotted_drift_paths() -> None:
         8,
         1.0,
     )  # 用户值保留，缺失键补默认
+
+
+def test_openai_tts_playback_defaults_and_adaptive_override() -> None:
+    """流式起播参数默认 fixed+2500ms，Breeze 可显式切 adaptive 并调整超时策略。"""
+    instance, _ = _infra(tts={"provider": "openai_tts"})
+    playback = instance.tts.openai_tts.playback
+    assert playback.mode == "fixed"
+    assert playback.fixed_prebuffer_ms == 2500
+    assert playback.max_wait_ms == 5000
+    assert playback.degrade_policy == "wait_full"
+    assert playback.safety_margin_ms == 500
+    assert playback.initial_chars_per_second == 4.0
+    assert playback.initial_first_packet_ms == 1000
+    assert playback.initial_rtf == 1.5
+
+    custom, _ = _infra(
+        tts={
+            "provider": "openai_tts",
+            "openai_tts": {
+                "playback": {
+                    "mode": "adaptive",
+                    "max_wait_ms": 4000,
+                    "degrade_policy": "start_now",
+                    "initial_rtf": 1.7,
+                }
+            },
+        }
+    )
+    assert custom.tts.openai_tts.playback.mode == "adaptive"
+    assert custom.tts.openai_tts.playback.max_wait_ms == 4000
+    assert custom.tts.openai_tts.playback.degrade_policy == "start_now"
+    assert custom.tts.openai_tts.playback.initial_rtf == 1.7
+    with pytest.raises(ValidationError):
+        StreamingPlaybackParams(mode="unknown")  # type: ignore[arg-type]
 
 
 def test_subtitle_tk_gui_section_is_typed() -> None:
