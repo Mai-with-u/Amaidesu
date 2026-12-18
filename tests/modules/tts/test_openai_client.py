@@ -46,9 +46,9 @@ def test_payload_requests_sse_stream_by_default() -> None:
     assert make_client()._build_payload("你好")["stream_format"] == "sse"
 
 
-def test_payload_omits_stream_format_when_audio_selected() -> None:
-    """audio 是接口缺省形态，显式配置该形态时不携带该字段。"""
-    assert "stream_format" not in make_client(stream_format="audio")._build_payload("你好")
+def test_payload_sends_explicit_audio_stream_format() -> None:
+    """必须显式发送 audio：部分网关（Breeze）不传该字段会退回完整音频响应。"""
+    assert make_client(stream_format="audio")._build_payload("你好")["stream_format"] == "audio"
 
 
 def test_payload_omits_empty_instructions() -> None:

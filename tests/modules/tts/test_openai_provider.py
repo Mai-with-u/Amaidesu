@@ -86,8 +86,8 @@ async def test_stream_lifecycle_start_then_writes_then_stop() -> None:
     await _started(provider, _stream_client(b"\x01\x02", b"\x03\x04", b"\x05\x06"), mgr)
     await provider.handle_speech("x", utterance_id="utt_order")
 
-    # 先打开声卡（工作线程里），再用打开的流开始这一句，然后逐块写、收尾
-    assert log == ["open", "start:声卡流:utt_order", "write:1", "write:1", "write:1", "stop"]
+    # 默认 fixed 模式把 3 个样本攒在门控里，到 EOS 合并成一个批次放行，再由播放器开播排空
+    assert log == ["open", "start:声卡流:utt_order", "write:3", "stop"]
 
 
 async def test_finished_duration_ms_computed_from_pcm_samples(event_bus) -> None:
@@ -249,8 +249,9 @@ async def test_odd_length_chunks_are_stitched_not_dropped(event_bus) -> None:
     await event_bus.cleanup()
 
     written = [call.args[0] for call in mgr.write_chunk.call_args_list]
-    # 首块 2401 字节 → 写 1200 个样本、留 1 字节；第二块拼上后写 1200 个
-    assert [int(chunk.size) for chunk in written] == [1200, 1200]
+    # 首块 2401 字节 → 拼出 1200 个样本、留 1 字节；第二块拼上后共 2400 个样本，
+    # 门控到 EOS 合并成一个批次写入
+    assert [int(chunk.size) for chunk in written] == [2400]
     (finished,) = [p for name, p in captured if name == CoreEvents.TTS_UTTERANCE_FINISHED]
     assert isinstance(finished, UtteranceFinishedPayload) and finished.duration_ms == 100
 
@@ -362,7 +363,11 @@ async def test_server_disconnect_retries_once_before_playback(
 ) -> None:
     """服务端断开时只补试还没出声的句子，重试沿用同一个发言编号。"""
     sleep = AsyncMock()
-    provider = OpenAITTSProvider(config=dict(CONFIGURED), event_bus=event_bus, sleep_fn=sleep)
+    provider_config = dict(CONFIGURED)
+    if outcome == "already_playing":
+        # 首块到达即放行提交给播放器，之后断连才属于“已开始播放不可重试”
+        provider_config["playback"] = {"mode": "none"}
+    provider = OpenAITTSProvider(config=provider_config, event_bus=event_bus, sleep_fn=sleep)
     captured = record_lifecycle(event_bus)
     error = OpenAITTSApiError("连接中断")
     if received_headers:
@@ -416,13 +421,17 @@ async def test_non_503_api_error_does_not_retry(event_bus, status_code: int | No
 
 
 async def test_http_503_after_first_pcm_chunk_does_not_retry(event_bus) -> None:
-    """已向声卡写出首块 PCM（total_samples > 0）后遇 503 不得重试，防止重复播开头叠音。"""
+    """已放行提交给播放器的首块 PCM 之后遇 503 不得重试，防止重复播开头叠音。"""
     sleeps: list[float] = []
 
     async def fake_sleep(seconds: float) -> None:
         sleeps.append(seconds)
 
-    provider = OpenAITTSProvider(config=dict(CONFIGURED), event_bus=event_bus, sleep_fn=fake_sleep)
+    provider = OpenAITTSProvider(
+        config={**CONFIGURED, "playback": {"mode": "none"}},
+        event_bus=event_bus,
+        sleep_fn=fake_sleep,
+    )
     captured = record_lifecycle(event_bus)
     client = _sequenced_client(
         [
