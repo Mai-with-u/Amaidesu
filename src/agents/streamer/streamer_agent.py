@@ -898,8 +898,6 @@ class StreamerAgent(
             speech_config=speech_config,
             logger=self._logger,
         )
-        # 杂谈档连播段落被插话打断时，未播出的尾句交给话头工作台记下，下一轮空闲窗由她决定是否补完
-        self._speech.bind_interrupted_tail_listener(self._talk_workbench.note_interrupted_tail)
         # 实况解说语音被硬打断（dropped）或合成失败（failed）未实际完播时，精确释放同轮去重锚点
         self._speech.bind_undelivered_listener(self._commentary_gate.note_undelivered_utterance)
         # 决策执行器（两阶段决策的执行半；调度半留 Agent）。测试可注入替身，

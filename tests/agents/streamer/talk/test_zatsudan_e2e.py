@@ -4,8 +4,7 @@
 StreamerAgent 全链路驱动（只把 LLM 与 TTS 换成可编排替身），逐项核对：
 1. 无游戏装配时委派四件工具对主播隐藏，主动窗与回复器不出现游戏残留；
 2. 零弹幕场景按提纲要点（beats）推进，要点未完时提前调用 rundown_control(next) 被护栏拦下；
-3. 杂谈档多句台词拆成子句共用段落号连播；播完第一句前观众发弹幕插话会收住后半句并记下尾句，
-   下一轮空闲窗参考段出现"上一轮被打断没说完"提醒后顺利接回并切入提问箱环节；
+3. 杂谈档多句台词整段交给 TTS 合成播放，不再按句拆分；观众插话按正常队列顺序接在后面；
 4. 提问箱环节自动预摆未用卡片，支持 talk_draw_cards 抽取与 use_card_id 落库标已用。
 """
 
@@ -24,7 +23,6 @@ from src.modules.agents.manager import AgentManager
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.live import LiveStartedPayload
-from src.modules.events.payloads.utterance import UtteranceDroppedPayload
 from src.modules.llm.payload import Response, ToolCall
 from src.modules.prompts import get_prompt_manager, reset_prompt_manager
 from src.modules.storage.database import SQLiteDatabase
@@ -46,13 +44,14 @@ class _StubSessionManager:
 
 
 class _GatedTTSEngine:
-    """首句可门控挂起、其余句即刻完成的 TTS 引擎替身：编排"讲到第一句时观众插话打断后半段"。"""
+    """指定台词可门控挂起、其余句即刻完成的 TTS 引擎替身。"""
 
     def __init__(self) -> None:
         self.spoken: List[str] = []
         self.hold_phrase: str = ""
         self.first_clause_started = asyncio.Event()
         self.release_first_clause = asyncio.Event()
+        self.first_clause_done = asyncio.Event()
         self.second_clause_spoken = asyncio.Event()
 
     async def handle_speech(
@@ -66,6 +65,7 @@ class _GatedTTSEngine:
         if self.hold_phrase and self.hold_phrase in text:
             self.first_clause_started.set()
             await self.release_first_clause.wait()
+            self.first_clause_done.set()
         elif self.first_clause_started.is_set():
             self.second_clause_spoken.set()
 
@@ -167,9 +167,9 @@ async def test_pure_zatsudan_debut_rehearsal_end_to_end(tmp_path: Path, prompts:
 
     # 按调用顺序排好 Planner 与 Replier 的应答序列：
     # 轮 1（零弹幕主动）：试图提前 next（被未完提纲拦下）+ 讲完第 1 个要点（beat_done=True）
-    # 轮 2（零弹幕主动）：讲第 2 个要点，吐出三句杂谈台词（第 1 句播放时门控挂起）
-    # 轮 3（观众甲插话）：在第一句播放期间收到弹幕，回观众甲带称呼与反问钩子，收住第 2、3 句记入尾句
-    # 轮 4（零弹幕主动）：看到"上一轮被打断没说完"把旋钮补完，且提纲全完顺利 next 切进 qna 环节
+    # 轮 2（零弹幕主动）：讲第 2 个要点，整段杂谈台词播放时门控挂起
+    # 轮 3（观众甲插话）：观众弹幕在整段台词播完后接上，回观众甲带称呼与反问钩子
+    # 轮 4（零弹幕主动）：补完腰间旋钮话题，且提纲全完顺利 next 切进 qna 环节
     # 轮 5（零弹幕主动，qna）：第 1 步调 talk_draw_cards，第 2 步传 use_card_id 回答提问箱并标已用
     llm = FakeLLMManager(
         responses=[
@@ -298,43 +298,33 @@ async def test_pure_zatsudan_debut_rehearsal_end_to_end(tmp_path: Path, prompts:
         assert "二代舞台形象" in replier_calls[0]["system"]
         assert "游戏里刚有人说的话" not in replier_calls[0]["input"][0]["content"]
 
-        # ---- 轮 2：零弹幕讲第 2 个要点（拆成 3 句入播放队列，第 1 句门控挂起）----
+        # ---- 轮 2：零弹幕讲第 2 个要点（整段入播放队列，播放时门控挂起）----
         r2 = await agent.debug_test_decision(proactive=True)
         assert "腰间这颗参数旋钮" in r2["speech"]
         assert agent.talk_workbench.beat_statuses() == ["done", "done"]
         await asyncio.wait_for(tts_engine.first_clause_started.wait(), timeout=2.0)
-
-        # ---- 轮 3：第 1 句尚在播放时观众甲插话 → 后两句作废进尾句，等第 1 句放行后立刻接观众甲 ----
-        segment_cut = asyncio.Event()
-
-        async def _on_dropped(_name: str, payload: UtteranceDroppedPayload, _src: Optional[str] = None) -> None:
-            if payload.reason == "segment_interrupted":
-                segment_cut.set()
-
-        bus.on(CoreEvents.TTS_UTTERANCE_DROPPED, _on_dropped, model_class=UtteranceDroppedPayload)
-        r3_task = asyncio.create_task(
-            agent.debug_test_decision(batch=[{"nickname": "观众甲", "text": "腰上那个旋钮能拧吗？"}])
-        )
-        await asyncio.wait_for(segment_cut.wait(), timeout=2.0)
         tts_engine.release_first_clause.set()
-        r3 = await asyncio.wait_for(r3_task, timeout=2.0)
+        await asyncio.wait_for(tts_engine.first_clause_done.wait(), timeout=2.0)
+
+        # ---- 轮 3：观众甲插话 → 整段台词播完后按队列顺序回应观众甲 ----
+        r3 = await agent.debug_test_decision(batch=[{"nickname": "观众甲", "text": "腰上那个旋钮能拧吗？"}])
         assert r3["speech"].startswith("观众甲")
         await asyncio.wait_for(tts_engine.second_clause_spoken.wait(), timeout=2.0)
 
-        # 验证第 2、3 句已被插话收住，从未送进 TTS 合成播放
-        assert tts_engine.spoken[:3] == [
-            "大家晚上好呀，我是刚上台的麦麦！",
-            "四亿年前和柑橘混在一块才活到今天呢。",
-            "你们看我头顶这两片绿叶还会晃呢。",
+        # 验证杂谈档台词整段只送一次 TTS，不再拆成 _p2/_p3 子句
+        assert tts_engine.spoken[:2] == [
+            "大家晚上好呀，我是刚上台的麦麦！四亿年前和柑橘混在一块才活到今天呢。",
+            "你们看我头顶这两片绿叶还会晃呢。腰间这颗参数旋钮可是关键机关！千万别趁我不注意乱拧它~",
         ]
-        assert tts_engine.spoken[3].startswith("观众甲眼好尖呀")
+        assert len(tts_engine.spoken) == 3
+        assert tts_engine.spoken[2].startswith("观众甲眼好尖呀")
 
-        # ---- 轮 4：空闲主动窗看到"上一轮被打断没说完"尾句提醒，补完并切进 qna 环节 ----
+        # ---- 轮 4：空闲主动窗继续补完并切进 qna 环节 ----
         tts_engine.hold_phrase = ""
         r4 = await agent.debug_test_decision(proactive=True)
         assert "刚才说到腰间那颗旋钮" in r4["speech"]
         planner_r4_ref = _last_user_content([c for c in llm.calls if c.get("profile") == "planner"][3])
-        assert "上一轮被打断没说完：腰间这颗参数旋钮可是关键机关！千万别趁我不注意乱拧它~" in planner_r4_ref
+        assert "上一轮被打断没说完" not in planner_r4_ref
         view_after_r4 = agent.get_rundown_view()
         assert view_after_r4 is not None and view_after_r4["snapshot"]["current"]["id"] == "qna"
 

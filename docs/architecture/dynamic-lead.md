@@ -271,7 +271,7 @@ flowchart LR
 两级打断（实现与语义在 `utterance_queue.py` / `speech_dispatcher.py`）：
 
 - **一级软打断（清待播）**：任何 `priority > P0` 的发言入队前，`interrupt_lower_priority` 移除队列中尚未开始播放且优先级更低的条目——P2 清待播 P0/P1，P1 清待播 P0。
-  - 正在播段落的余句沿用 `tts.utterance.dropped(reason="segment_interrupted")` 并保留尾句回调；跨来源低优独立句发 `reason="priority_preempted"`。
+  - 正在播段落的余句沿用 `tts.utterance.dropped(reason="segment_interrupted")`；跨来源低优独立句发 `reason="priority_preempted"`。
 - **二级硬打断（停正在播的 P0）**：仅当调用方显式开启 `allow_hard_interrupt=True` 且优先级到 P3 时，`hard_interrupt_playing` 先清低优待播，再仅当正在播放条目优先级不高于 P0 时取消该句播放子任务并立即停播声卡音频。
   - 此时发 `tts.utterance.dropped(reason="hard_interrupted")`（不计渲染超时、不终止队列循环）。
   - 正在播放的 P1 高光与 P2 观众回复绝不被硬打断。

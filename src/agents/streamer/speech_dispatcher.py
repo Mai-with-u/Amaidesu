@@ -32,7 +32,6 @@ from src.modules.utils.time_utils import now_ms
 
 from .scene_token import SceneToken
 from .speech_guard import normalize_spoken_punctuation
-from .talk.speech_mode import split_talk_paragraph
 from .utterance_queue import (
     DEFAULT_MAX_PENDING,
     DEFAULT_MAX_QUEUE,
@@ -126,8 +125,6 @@ class SpeechDispatcher:
         self._slot_claimed = False
         self._slot_free = asyncio.Event()
         self._slot_free.set()
-        # 杂谈档段落被插断时，没播的后半段原文交给这里（话头工作台记尾句；未接线为 None）
-        self._interrupted_tail_listener: Optional[Callable[[str], None]] = None
         # 单条语音未实际完播（dropped / failed）时的代码直连回调（参数：utterance_id, status）
         self._undelivered_listener: Optional[Callable[[str, str], None]] = None
 
@@ -309,10 +306,6 @@ class SpeechDispatcher:
         self._utterance_seq += 1
         return f"utt_{now_ms()}_{self._utterance_seq}"
 
-    def bind_interrupted_tail_listener(self, listener: Optional[Callable[[str], None]]) -> None:
-        """接线杂谈档段落被插断时的尾句去处（话头工作台记下她没说完的后半段）。"""
-        self._interrupted_tail_listener = listener
-
     def bind_undelivered_listener(self, listener: Optional[Callable[[str, str], None]]) -> None:
         """接线语音未实际完播（``dropped`` / ``failed``）的直连回调；传 None 摘掉。"""
         self._undelivered_listener = listener
@@ -352,48 +345,23 @@ class SpeechDispatcher:
         utterance_id: str,
         text: str,
         *,
-        talk: bool,
         priority: int = 0,
         emotion: Optional[str] = None,
         emotion_intensity: Optional[float] = None,
         source: str = "",
     ) -> None:
-        """决策台词入播放队列：杂谈档长段或有观众回复目标的多句评论回复拆成两三句、共用段落号依次入队，其余整句入队。
-
-        拆开后句与句之间按播放自然停顿，被更急的台词插进来时还没播的后半段随段落作废，
-        作废的原文交给尾句去处。第一句沿用这句台词的 utterance_id（回弹幕确认、字幕、
-        记录都按它对上；后续派生编号在字幕跟随器里回退基编号显示同一引用气泡），
-        分段上限不超过队列容量，避免一段话自己把开头挤出队列。
-        情绪与强度随段内每句透传给 TTS 引擎。
-        """
+        """决策台词整段入播放队列（不做句内拆分，由 TTS 引擎按一次请求处理）。"""
         queue = self._utterance_queue
         if queue is None:
             return
-        max_parts = min(3, max(1, self._speech_max_queue))
-        parts = split_talk_paragraph(text, max_parts=max_parts) if talk else [text]
-        if len(parts) <= 1:
-            await queue.enqueue(
-                utterance_id,
-                text,
-                priority=priority,
-                emotion=emotion,
-                emotion_intensity=emotion_intensity,
-                source=source,
-            )
-            return
-        for index, part in enumerate(parts):
-            part_id = utterance_id if index == 0 else f"{utterance_id}_p{index + 1}"
-            await queue.enqueue(
-                part_id,
-                part,
-                priority=priority,
-                segment=utterance_id,
-                emotion=emotion,
-                emotion_intensity=emotion_intensity,
-                # 每句都挂尾句去处：插断时开头那句往往已经播了，作废的是后面几句，队列只通知一次
-                on_interrupted=self._interrupted_tail_listener,
-                source=source,
-            )
+        await queue.enqueue(
+            utterance_id,
+            text,
+            priority=priority,
+            emotion=emotion,
+            emotion_intensity=emotion_intensity,
+            source=source,
+        )
 
     async def _preempt_queue(
         self,
@@ -408,7 +376,7 @@ class SpeechDispatcher:
           时触发，掐断当前正在播放的 P0 低优条目（绝不硬打断 P1 高光或 P2 观众回复）；触发成功后
           内部已顺带清理待播低优队列，未触发则继续走一级打断；
         - 一级打断：只要 ``priority > SPEECH_PRIORITY_NORMAL``，清理所有尚未开播且优先级低于本次
-          发言的待播条目（在播段落余句走 ``segment_interrupted`` + 尾句回调，其余走 ``priority_preempted``）。
+          发言的待播条目（在播段落余句走 ``segment_interrupted``，其余走 ``priority_preempted``）。
 
         Returns:
             是否实际执行了二级硬打断（调用方据此跳过句间留白 ``gap_ms``，立刻接播极急台词）。
@@ -541,13 +509,9 @@ class SpeechDispatcher:
                 self._schedule_subtitle_show(cleaned_speech, utterance_id, reply_quote=reply_quote)
                 self._notify_spoken(cleaned_speech, source=source)
                 if self._tts_enabled and self._utterance_queue is not None:
-                    # 处于杂谈档或本句有观众回复目标时传 talk=True：单句仍单句入队，2～3 句的回应按句拆段连播且保留引用气泡
-                    has_viewer_target = bool(target_user_id or reply_to_message_id)
-                    talk = reply_payload.get("speech_mode") == "talk" or has_viewer_target
                     await self._enqueue_paragraph(
                         utterance_id,
                         cleaned_speech,
-                        talk=talk,
                         priority=priority,
                         emotion=cleaned_emotion,
                         emotion_intensity=cleaned_emotion_intensity,
