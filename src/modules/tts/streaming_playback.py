@@ -397,7 +397,11 @@ class StreamingPlaybackController:
                             await self._on_deadline()
                             continue
                     else:
-                        await next_task
+                        # 不能直接 await 任务：流正常结束时 __anext__ 抛出的
+                        # StopAsyncIteration 会在这里提前冒泡，绕过下面的统一收尾，
+                        # 把已经播完的句子误判成渲染失败。wait 只等完成，结果统一由
+                        # result() 取并在这里吞掉 StopAsyncIteration。
+                        await asyncio.wait({next_task})
                 try:
                     chunk = next_task.result()
                 except StopAsyncIteration:

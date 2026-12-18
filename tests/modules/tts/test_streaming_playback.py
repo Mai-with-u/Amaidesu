@@ -311,3 +311,19 @@ async def test_cancellation_while_waiting_does_not_write_pcm() -> None:
     report = controller.finalize("cancelled")
     assert written == []
     assert report.status == "cancelled"
+
+
+async def test_delayed_eos_after_gate_opened_finishes_without_stop_iteration() -> None:
+    """门控已放行后流在后台异步结束：EOS 必须走正常收尾，不能冒泡 StopAsyncIteration。"""
+    fake_clock = FakeClock(start_ms=0)
+    controller, written = _make_controller(fake_clock, mode="none")
+
+    async def delayed_eos() -> AsyncIterator[np.ndarray]:
+        yield np.zeros(2400, dtype=np.int16)
+        # 让读取任务在下一轮循环仍处于 pending，复现网络流延迟到达 EOF 的形态
+        await asyncio.sleep(0)
+
+    await controller.play_stream(delayed_eos())
+    report = controller.finalize("ok")
+    assert report.status == "ok"
+    assert [size for _, size in written] == [2400]
