@@ -117,6 +117,8 @@ class ProcessAudioDeviceManager:
         self._session_finished = threading.Event()
         self._cached_buffered_frames = 0
         self._cached_buffered_at: float = 0.0
+        # 声卡流真正开播时的可选通知（TTS 侧据此记录真实开口延迟；与句尾事件无关）
+        self._playback_started_callback: Optional[Callable[[str], None]] = None
 
         # 分接泵：子进程回传的已播数据 → 注入的 sink（口型等装饰性通路）
         self._sink_queue: Optional["queue.Queue[Optional[np.ndarray]]"] = queue.Queue() if sink is not None else None
@@ -204,6 +206,8 @@ class ProcessAudioDeviceManager:
                 with self._state_lock:
                     self._stream_started = True
                     self._playback_begun = True
+                    utterance_id = self._session_utterance_id
+                self._notify_playback_started(utterance_id)
             elif kind == "status":
                 self._on_status(msg[1], msg[2])
             elif kind == "played":
@@ -309,6 +313,21 @@ class ProcessAudioDeviceManager:
         self.logger.info("音频播放子进程已退出")
 
     # -----分接（主进程侧：子进程回传的已播数据递给注入的 sink）-----
+
+    def set_playback_started_callback(self, callback: Optional[Callable[[str], None]]) -> None:
+        """设置声卡流实际开播回调；回调参数是本会话的 utterance_id。"""
+        with self._state_lock:
+            self._playback_started_callback = callback
+
+    def _notify_playback_started(self, utterance_id: str) -> None:
+        with self._state_lock:
+            callback = self._playback_started_callback
+        if callback is None:
+            return
+        try:
+            callback(utterance_id or "")
+        except Exception as e:  # noqa: BLE001 - 通知是旁路，不得影响播放主链路
+            self.logger.warning(f"播放开播回调异常（已忽略）: utterance_id={utterance_id or '-'}, err={e}")
 
     def _sink_start(self, utterance_id: str = "") -> None:
         if self._sink is None:

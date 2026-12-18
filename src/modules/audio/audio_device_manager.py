@@ -125,6 +125,8 @@ class AudioDeviceManager:
         self._prepared_sessions: Dict[int, _StreamSession] = {}
         self._active_session: Optional[_StreamSession] = None
         self._last_underrun_stats: Optional[UnderrunStats] = None
+        # 声卡流真正开播时的可选通知（TTS 侧据此记录真实开口延迟；与句尾事件无关）
+        self._playback_started_callback: Optional[Callable[[str], None]] = None
 
         # 供给块间诊断与断流巡检：用实时缓冲余量替代旧写阻塞扣除，
         # 数据充裕时不误报断流，真停供耗尽后照常告警
@@ -184,6 +186,21 @@ class AudioDeviceManager:
             sink_queue.join()
 
     # -----分接（复制音频给注入的 sink；装饰性路径 fail-soft）-----
+
+    def set_playback_started_callback(self, callback: Optional[Callable[[str], None]]) -> None:
+        """设置声卡流实际开播回调；回调参数是本会话的 utterance_id。"""
+        with self._state_lock:
+            self._playback_started_callback = callback
+
+    def _notify_playback_started(self, utterance_id: str) -> None:
+        with self._state_lock:
+            callback = self._playback_started_callback
+        if callback is None:
+            return
+        try:
+            callback(utterance_id or "")
+        except Exception as e:  # noqa: BLE001 - 通知是旁路，不得影响播放主链路
+            self.logger.warning(f"播放开播回调异常（已忽略）: utterance_id={utterance_id or '-'}, err={e}")
 
     def _sink_start(self, utterance_id: str = "") -> None:
         if self._sink is None:
@@ -671,6 +688,7 @@ class AudioDeviceManager:
                 if self._active_session is session:
                     self._stream_started = True
                     self._playback_begun = True
+            self._notify_playback_started(session.utterance_id)
 
     def write_chunk(self, chunk: np.ndarray) -> None:
         """向流式播放缓冲非阻塞写入一个音频块。

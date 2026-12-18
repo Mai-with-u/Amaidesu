@@ -23,13 +23,17 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any, Awaitable, Callable, Dict, Optional, Sequence, Tuple
 
 import numpy as np
 
 from src.modules.config.core_schemas import OpenAITTSParams
 from src.modules.events.event_bus import EventBus
+from src.modules.events.names import CoreEvents
+from src.modules.events.payloads.speech import StreamerSpeechPayload
 from src.modules.logging import get_logger
+from src.modules.utils.time_utils import now_ms
 from ...common import (
     build_stats_dict,
     compute_duration_ms,
@@ -38,14 +42,21 @@ from ...common import (
     emit_utterance_started,
     prepare_speech_text,
 )
+from ...streaming_playback import (
+    Pcm16Framer,
+    PlaybackStartTimeoutError,
+    StreamingPlaybackController,
+    StreamingPlaybackHistories,
+    StreamingPlaybackReport,
+    estimate_text_features,
+    iter_aligned_pcm16,
+)
 from .client import OpenAITTSApiError, OpenAITTSClient
 
 # speech 端点的 pcm 封装固定为 24kHz / int16 / 单声道（接口无采样率参数）
 SAMPLE_RATE = 24000
 CHANNELS = 1
 DTYPE = np.int16
-# 单个样本的字节数：传输块边界可能切在半个样本之间，拼接残字节时用它对齐
-_SAMPLE_BYTES = np.dtype(DTYPE).itemsize
 # 远端单并发推理机硬打断交接期返回 HTTP 503 时的默认阶梯退避重试间隔（毫秒）：
 # 旧句剩余同步推理释放单并发槽位通常需 1.5–4s，5 步阶梯退避合计 5.25s 覆盖交接窗口
 DEFAULT_BUSY_RETRY_DELAYS_MS: Tuple[int, ...] = (250, 500, 1000, 1500, 2000)
@@ -75,6 +86,8 @@ class OpenAITTSProvider:
         busy_retry_delays_ms: Sequence[int] = DEFAULT_BUSY_RETRY_DELAYS_MS,
         sleep_fn: Optional[Callable[[float], Awaitable[None]]] = None,
         audio_manager_factory: Optional[Callable[[], Any]] = None,
+        clock: Optional[Callable[[], float]] = None,
+        wall_clock_ms: Optional[Callable[[], int]] = None,
     ) -> None:
         self.config = config
         self.event_bus = event_bus
@@ -99,6 +112,15 @@ class OpenAITTSProvider:
         self.audio_manager: Any = None
         # 播放器构造入口（可注入替身，测试不拉真实播放子进程）；None 用内建构造
         self._audio_manager_factory = audio_manager_factory
+        # 时间入口可注入：测试用假时钟复现 Breeze chunk 时间线
+        self._clock: Callable[[], float] = clock if clock is not None else time.monotonic
+        self._wall_clock_ms: Callable[[], int] = wall_clock_ms if wall_clock_ms is not None else now_ms
+        self._playback_histories = StreamingPlaybackHistories(self.typed_config.playback)
+        self._last_playback_report: Optional[StreamingPlaybackReport] = None
+        self._active_controller: Optional[StreamingPlaybackController] = None
+        # streamer.speech 紧邻 queue.enqueue，其时间戳用作发言入队锚点（不改队列）
+        self._speech_dispatch_ms: Dict[str, int] = {}
+        self._speech_listener_registered = False
         self.render_count = 0
         self.error_count = 0
         self._is_connected = False
@@ -128,7 +150,39 @@ class OpenAITTSProvider:
             channels=CHANNELS,
             dtype=DTYPE,
             sink=self.audio_sink,
+            # 起播时机由 StreamingPlaybackController 决定，播放器收到首批 PCM 即开播
+            prebuffer_seconds=0.0,
         )
+
+    def _bind_audio_callbacks(self) -> None:
+        """把声卡流实际开播通知接到当前控制器，用于记录真实开口延迟。"""
+        if self.audio_manager is None:
+            return
+        setter = getattr(self.audio_manager, "set_playback_started_callback", None)
+        if callable(setter):
+            setter(self._on_audio_playback_started)
+
+    def _on_audio_playback_started(self, utterance_id: str) -> None:
+        controller = self._active_controller
+        if controller is None:
+            return
+        if utterance_id and controller.utterance_id != utterance_id:
+            return
+        controller.mark_playback_started()
+
+    async def _on_streamer_speech(self, event_name: str, payload: StreamerSpeechPayload, source: str) -> None:
+        """记录发言派发时刻（紧邻入队），供统计“入队到实际出声”延迟。"""
+        _ = (event_name, source)
+        utterance_id = payload.utterance_id
+        if not utterance_id:
+            return
+        timestamp_ms = int(payload.timestamp_ms)
+        self._speech_dispatch_ms[utterance_id] = timestamp_ms
+        while len(self._speech_dispatch_ms) > 64:
+            self._speech_dispatch_ms.pop(next(iter(self._speech_dispatch_ms)))
+        controller = self._active_controller
+        if controller is not None and controller.utterance_id == utterance_id:
+            controller.set_enqueue_anchor_ms(timestamp_ms)
 
     def warmup_playback(self) -> None:
         """装配期播放预热：提前拉起播放子进程，不等第一句。
@@ -145,6 +199,7 @@ class OpenAITTSProvider:
             except Exception as e:  # noqa: BLE001 - 预热失败不影响装配，首句播放时按原路径重试
                 self.logger.warning(f"播放预热未完成（首句播放时将重试）: {e}")
                 return
+        self._bind_audio_callbacks()
         self.audio_manager.warmup()
 
     async def setup(self) -> None:
@@ -173,12 +228,19 @@ class OpenAITTSProvider:
         # 装配期已播放预热（warmup_playback）时播放器已在，直接复用
         if self.audio_manager is None:
             self.audio_manager = await asyncio.to_thread(self._build_audio_manager)
+        self._bind_audio_callbacks()
+        if self.event_bus is not None and not self._speech_listener_registered:
+            self.event_bus.on(CoreEvents.STREAMER_SPEECH, self._on_streamer_speech, StreamerSpeechPayload)
+            self._speech_listener_registered = True
 
         self._has_started = True
         self._is_connected = True
         self.logger.info(f"OpenAITTSProvider 设置完成（model={self.model}, voice={self.voice}）")
 
     async def cleanup(self) -> None:
+        if self._speech_listener_registered and self.event_bus is not None:
+            self.event_bus.off(CoreEvents.STREAMER_SPEECH, self._on_streamer_speech)
+            self._speech_listener_registered = False
         if not self._has_started:
             return
         self.logger.info("OpenAITTSProvider 清理中...")
@@ -229,50 +291,61 @@ class OpenAITTSProvider:
 
         lock_acquired = False
         in_flight_task: Optional[asyncio.Task[Any]] = None
+        controller: Optional[StreamingPlaybackController] = None
+        playback_status = "failed"
         try:
             async with self.tts_lock:
                 lock_acquired = True
                 self._awaiting_audio = utterance_id
+                request_started_at = self._clock()
                 # 打开声卡输出流放工作线程（在事件循环里同步打开，每句开口形象都顿一两百毫秒）；
                 # 开始这一句仍在事件循环上做：口型分析器要在循环里起后台任务
                 stream = await asyncio.to_thread(self.audio_manager.open_output_stream)
                 self.audio_manager.start_prepared_stream(stream, utterance_id=utterance_id)
 
-                # 累计写往声卡的 PCM 样本数（单声道：ndarray.size 即样本数），
-                # finished 事件的 duration_ms 由"样本数 ÷ 采样率"精确计算
-                total_samples = 0
+                async def _write_chunk(chunk: np.ndarray) -> None:
+                    nonlocal in_flight_task
+                    # 与提交写入之间不让出事件循环，避免撤回已经开始播放的句子。
+                    self._awaiting_audio = None
+                    in_flight_task = asyncio.create_task(asyncio.to_thread(self.audio_manager.write_chunk, chunk))
+                    await in_flight_task
+
+                controller = StreamingPlaybackController(
+                    config=self.typed_config.playback,
+                    sample_rate=SAMPLE_RATE,
+                    text_features=estimate_text_features(final_text),
+                    history=self._playback_histories.for_instructions(self.instructions),
+                    audio_manager=self.audio_manager,
+                    utterance_id=utterance_id,
+                    request_started_at=request_started_at,
+                    write_chunk=_write_chunk,
+                    clock=self._clock,
+                    wall_clock_ms=self._wall_clock_ms,
+                )
+                if utterance_id:
+                    controller.set_enqueue_anchor_ms(self._speech_dispatch_ms.pop(utterance_id, None))
+                self._active_controller = controller
+
                 attempt = 0
                 retried_disconnect = False
                 while True:
-                    # 传输块边界不保证按样本对齐（一个 int16 样本占 2 字节，块可能切在
-                    # 半个样本之间）：不足一个样本的尾字节留到下一块拼，不能直接丢——
-                    # 丢了会让相邻样本错位，听感上是持续的杂音；每次重试尝试重置残字节
-                    leftover = b""
+                    # 每次尝试重置样本对齐器；起播前失败重试不会重置总请求起点和最大等待。
+                    framer = Pcm16Framer(DTYPE)
                     retry_delay_ms: Optional[int] = None
                     synth_stream = self.client.stream_synthesize(final_text)  # type: ignore[union-attr]
                     try:
-                        async for pcm_bytes in synth_stream:
-                            data = leftover + pcm_bytes
-                            usable = len(data) - len(data) % _SAMPLE_BYTES
-                            leftover = data[usable:]
-                            chunk = np.frombuffer(data[:usable], dtype=DTYPE)
-                            if chunk.size == 0:
-                                continue
-                            # 与提交写入之间不让出事件循环，避免撤回已经开始播放的句子。
-                            self._awaiting_audio = None
-                            in_flight_task = asyncio.create_task(
-                                asyncio.to_thread(self.audio_manager.write_chunk, chunk)
-                            )
-                            await in_flight_task
-                            total_samples += int(chunk.size)
-                        if leftover:
+                        await controller.play_stream(iter_aligned_pcm16(synth_stream, framer))
+                        if framer.leftover_bytes:
                             # 流结束仍剩半个样本：接口实现异常，丢弃并留痕（不值得为半个
                             # 样本失败整句，但静默丢字节会让音频问题无从追查）
-                            self.logger.warning(f"流结束时残留半个样本（{len(leftover)} 字节，已丢弃）")
+                            self.logger.warning(f"流结束时残留半个样本（{framer.leftover_bytes} 字节，已丢弃）")
                         break
+                    except PlaybackStartTimeoutError:
+                        raise
                     except OpenAITTSApiError as exc:
-                        # 重发会从头合成整句。已经写过声卡就不能重发，避免重复播出开头。
-                        if total_samples or attempt >= len(self._busy_retry_delays_ms):
+                        # 重发会从头合成整句。已经交给播放器（已放行）就不能重发，避免重复播出；
+                        # 仍停留在上层门控缓冲、尚未提交给播放器的音频可以清掉后安全重试。
+                        if controller.has_submitted_audio or attempt >= len(self._busy_retry_delays_ms):
                             raise
                         if exc.server_disconnected and not retried_disconnect:
                             # 复用连接可能恰好被远端关闭，只补试一次，和繁忙重试共用总次数。
@@ -305,11 +378,14 @@ class OpenAITTSProvider:
                     if retry_delay_ms is not None:
                         # 先释放旧流再进入短退避；期间收到 CancelledError 直接向外传播至取消分支，绝不吞取消也不再重试
                         await self._sleep_fn(retry_delay_ms / 1000.0)
+                        controller.reset_for_retry()
 
                 # 收尾放工作线程等待回调流播完余量，期间被取消则由取消分支立即 abort 唤醒
                 in_flight_task = asyncio.create_task(asyncio.to_thread(self.audio_manager.stop_stream))
                 await in_flight_task
 
+            self._last_playback_report = controller.finalize("ok")
+            playback_status = "ok"
             self.logger.debug(f"TTS 播放完成: '{final_text[:30]}...'")
             self.render_count += 1
 
@@ -317,7 +393,7 @@ class OpenAITTSProvider:
                 self.event_bus,
                 utterance_id=utterance_id,
                 engine=self.PROVIDER_NAME,
-                duration_ms=compute_duration_ms(total_samples, SAMPLE_RATE),
+                duration_ms=compute_duration_ms(controller.submitted_samples, SAMPLE_RATE),
             )
 
         except asyncio.CancelledError:
@@ -329,13 +405,36 @@ class OpenAITTSProvider:
                         await asyncio.wait_for(asyncio.shield(in_flight_task), timeout=1.0)
                     except Exception as exc:  # noqa: BLE001 — 流已关闭的在途任务收尾异常属预期
                         self.logger.debug(f"取消路径在途写/收尾收敛等待失败（流已关闭，属预期）: {exc}", exc=True)
+            if controller is not None:
+                self._last_playback_report = controller.finalize("cancelled")
+            playback_status = "cancelled"
             self.logger.warning(f"TTS 渲染被取消（已截断播放）: utterance_id={utterance_id}")
+            raise
+        except PlaybackStartTimeoutError as e:
+            if lock_acquired:
+                self.audio_manager.stop_stream(discard_pending=True)
+            if controller is not None:
+                self._last_playback_report = controller.finalize("failed")
+            playback_status = "failed"
+            self.error_count += 1
+            self.logger.warning(f"TTS 起播超时: {e}（本条放弃，等待服务恢复）")
+            await emit_utterance_failed(
+                self.event_bus,
+                utterance_id=utterance_id,
+                speech_text=text,
+                engine=self.PROVIDER_NAME,
+                error_message=str(e),
+                cause=e,
+            )
             raise
         except OpenAITTSApiError as e:
             # 接口不可达 / 请求被拒是预期内的环境故障：简短告警即可，不打全量 traceback。
             # 错误路径仅在持锁时关流并丢弃预缓冲（失败半句不冲播）
             if lock_acquired:
                 self.audio_manager.stop_stream(discard_pending=True)
+            if controller is not None:
+                self._last_playback_report = controller.finalize("failed")
+            playback_status = "failed"
             self.error_count += 1
             self.logger.warning(f"TTS 渲染失败: {e}（本条放弃，等待服务恢复）")
             await emit_utterance_failed(
@@ -350,6 +449,9 @@ class OpenAITTSProvider:
         except Exception as e:
             if lock_acquired:
                 self.audio_manager.stop_stream(discard_pending=True)
+            if controller is not None:
+                self._last_playback_report = controller.finalize("failed")
+            playback_status = "failed"
             self.error_count += 1
             self.logger.exception(f"TTS 渲染失败: {e}")
             # 先发 failed 让字幕出字再上抛；cause=e 给异常打"已报告"标记，队列兜底不再补发第二条
@@ -363,16 +465,35 @@ class OpenAITTSProvider:
             )
             raise
         finally:
+            if controller is not None:
+                try:
+                    self._last_playback_report = controller.finalize(playback_status)
+                except Exception as exc:  # noqa: BLE001 - 指标结算只留痕，不覆盖原异常/取消
+                    self.logger.warning(f"流式播放指标结算异常（已忽略）: {exc}", exc=True)
+            if self._active_controller is controller:
+                self._active_controller = None
             if lock_acquired and self._awaiting_audio == utterance_id:
                 self._awaiting_audio = None
 
     def get_stats(self) -> Dict[str, Any]:
+        report = self._last_playback_report
         return build_stats_dict(
             name=self.__class__.__name__,
             is_connected=self._is_connected,
             render_count=self.render_count,
             error_count=self.error_count,
-            extra={"model": self.model, "voice": self.voice},
+            extra={
+                "model": self.model,
+                "voice": self.voice,
+                "streaming_playback": {
+                    "mode": self.typed_config.playback.mode,
+                    "degrade_policy": self.typed_config.playback.degrade_policy,
+                    "max_wait_ms": self.typed_config.playback.max_wait_ms,
+                    "safety_margin_ms": self.typed_config.playback.safety_margin_ms,
+                    "histories": self._playback_histories.snapshot(),
+                    "last_report": report.as_dict() if report is not None else None,
+                },
+            },
         )
 
 

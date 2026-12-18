@@ -9,11 +9,10 @@
 - 封装固定 ``pcm``：服务端返回裸 PCM（24kHz、16-bit signed、little-endian、
   无封装头），解码与逐块写出都无需解析容器；mp3/opus 等封装形态在流式
   逐块播放时另有帧边界问题。采样率由接口固定，不可配
-- 流式形态显式发送 ``stream_format=sse``：``sse`` 是事件流（每块 base64
-  音频装在 JSON 事件里），``audio`` 是连续音频字节流。两者在服务端都是边
-  合成边下发，但经反向代理/网关转发时 ``audio`` 的二进制 body 常被整体
-  缓冲（首字节要等整句合成完，实测 15 秒级），``sse`` 则被逐行透传——
-  所以默认走 ``sse``，配置可退回 ``audio``
+- 流式形态始终显式发送配置的 ``stream_format``：``sse`` 是事件流（每块
+  base64 音频装在 JSON 事件里），``audio`` 是连续音频字节流。部分网关
+  （Breeze）把“不传该字段”解释为完整音频响应，只有显式传 ``audio`` 才
+  返回 raw chunked；``sse`` 则被逐行透传。默认走 ``sse``，配置可切到 ``audio``
 - 事件 schema 按官方 ``SpeechAudioDeltaEvent`` 走：``type=speech.audio.delta``，
   音频在 ``audio`` 字段（base64）。自建网关曾用 Realtime API 的 ``delta``
   命名，两个字段都认；两者皆空视为 schema 不符，直接报错而不是丢弃音频
@@ -149,14 +148,14 @@ class OpenAITTSClient:
             "input": text,
             "voice": self.voice,
             "response_format": _RESPONSE_FORMAT,
+            # 必须显式携带：部分网关以字段缺席区分完整音频响应，省略会让
+            # audio 模式退化成等整句合成完；响应仍按 Content-Type 分流兜底。
+            "stream_format": self.stream_format,
             "speed": self.speed,
         }
         # 空提示不携带：该字段对 tts-1 系列无效，发了只会被静默忽略
         if self.instructions:
             payload["instructions"] = self.instructions
-        # audio 是接口缺省形态，不必显式声明；只有 sse 需要点名
-        if self.stream_format == _STREAM_FORMAT_SSE:
-            payload["stream_format"] = _STREAM_FORMAT_SSE
         return payload
 
     # ----- 会话与合成 -----

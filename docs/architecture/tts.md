@@ -65,6 +65,15 @@ Replier 产出 speech
   - `tts.utterance.dropped`（这句确知没送到观众面前——关停清队、停机拒收、段落插断、过期作废，且未出过字幕）
 - 字幕跟随 `tts.utterance.*` 生命周期事件分段上屏（出声前不出字），见[字幕](subtitle.md)。
 
+## 流式起播门控
+
+`openai_tts` 的流式音频先进入共享的 `StreamingPlaybackController`（`src/modules/tts/streaming_playback.py`），由它决定何时把 PCM 交给播放器；播放器预缓冲设为 0，放行时把已攒 PCM 合并成一批写入，后续块继续流式写入。播放器仍负责环形缓冲、欠载补零、恢复与取消。
+
+- 模式：`none`（首块即播）、`fixed`（攒够 `fixed_prebuffer_ms` 或到 EOS）、`adaptive`（按文本单位与标点停顿、历史时长/首包/RTF、当前句时间窗口生成速度动态预测起播）、`full`（等 EOS）。
+- `adaptive` 起播条件为 `当前缓冲 ≥ max(0, 剩余音频 × (预测 RTF − 1)) + 安全余量`；预测对时长与 RTF 乘保守系数，生成速度按时间窗口估算，不依赖单个 HTTP 块间隔。历史按是否带 `instructions` 分开维护。
+- 到达 `max_wait_ms` 仍不满足时按 `degrade_policy` 处理并记录日志：`start_now`（立即开口，可能欠载）、`wait_full`（等整句生成完再播）、`fail`（放弃本句走失败事件）。重试沿用同一请求起点与最大等待，不重置用户可感知等待。
+- 每句结算日志与 `get_stats()` 记录实际开口延迟（Provider 请求起算与入队起算）、RTF、欠载次数/时长、预测误差与降级状态；声卡流真正开播通过音频管理器的可选开播回调获取。
+
 ## 口型分接
 
 播放器把合成音频复制递入 AudioSink（`src/modules/audio/sink.py`），虚拟形象域的共享口型分析器消费同一份流。
@@ -76,7 +85,7 @@ Replier 产出 speech
 `infra.toml` 的 `[tts]`：`enabled` 总开关、`provider` 单选、队列与超时参数、`wait_playback`，以及七个引擎同名子段。
 
 引擎子段要点：gptsovits 的合成调参；omni 的 `llm_profile` 与必填 `voice`；minimax 的 `api_key`/`group_id`/`voice_id`；
-openai 的 `api_key`/`model`/`voice`/`instructions`/`stream_format`；index_tts 的 `host`/`port`/`seg_tokens`/`emo_vector` 等。
+openai 的 `api_key`/`model`/`voice`/`instructions`/`stream_format`/`playback`；index_tts 的 `host`/`port`/`seg_tokens`/`emo_vector` 等。
 键全集以 `core_schemas.py` 的 TTS schema 为准。
 
 ## 相关决策
