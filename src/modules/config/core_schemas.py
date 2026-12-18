@@ -494,6 +494,78 @@ class MiniMaxTTSParams(BaseConfig):
     )
 
 
+class StreamingPlaybackParams(BaseConfig):
+    """流式 TTS 起播门控参数（可复用于各流式引擎的 ``playback`` 子段）"""
+
+    mode: Literal["none", "fixed", "adaptive", "full"] = Field(
+        default="fixed",
+        title="预缓冲模式",
+        description=(
+            "none=首块到达即播；fixed=攒够 fixed_prebuffer_ms 或到句尾；"
+            "adaptive=按文本长度、历史时长、首包延迟与 RTF 动态预测起播时机；"
+            "full=等整句生成完再播放。默认 fixed+2500ms 保持原有行为"
+        ),
+    )
+    fixed_prebuffer_ms: int = Field(
+        default=2500,
+        ge=0,
+        le=60000,
+        title="固定预缓冲",
+        description="fixed 模式的音频预缓冲时长（毫秒）；默认 2500 与原有播放器阈值一致",
+        json_schema_extra={"x-ui-advanced": True},
+    )
+    max_wait_ms: int = Field(
+        default=5000,
+        ge=100,
+        le=120000,
+        title="最大开口等待",
+        description=(
+            "adaptive 模式的开口等待上限（毫秒，从 Provider 发起合成请求起算，含重试）；"
+            "到期仍无法保证连续播放时按降级策略处理，并明确记录超时日志"
+        ),
+    )
+    safety_margin_ms: int = Field(
+        default=500,
+        ge=0,
+        le=10000,
+        title="安全缓冲余量",
+        description="adaptive 预测连续播放时额外保留的音频缓冲（毫秒）",
+        json_schema_extra={"x-ui-advanced": True},
+    )
+    degrade_policy: Literal["start_now", "wait_full", "fail"] = Field(
+        default="wait_full",
+        title="超时降级策略",
+        description=(
+            "到达最大等待仍无法保证连续播放时：start_now=立即用现有音频开口（可能欠载）；"
+            "wait_full=改为等整句生成完再连续播放；fail=放弃本句并按失败处理"
+        ),
+    )
+    initial_chars_per_second: float = Field(
+        default=4.0,
+        ge=0.5,
+        le=30.0,
+        title="初始语速",
+        description="冷启动文本时长先验（每秒发声单位数）；之后由历史实际时长学习",
+        json_schema_extra={"x-ui-advanced": True},
+    )
+    initial_first_packet_ms: int = Field(
+        default=1000,
+        ge=0,
+        le=60000,
+        title="初始首包延迟",
+        description="冷启动首包延迟先验（毫秒）；之后由历史实测更新",
+        json_schema_extra={"x-ui-advanced": True},
+    )
+    initial_rtf: float = Field(
+        default=1.5,
+        ge=0.1,
+        le=10.0,
+        title="初始 RTF",
+        description="冷启动稳态 RTF 先验（生成一秒音频所需墙钟秒数）；之后由历史实测更新",
+        json_schema_extra={"x-ui-advanced": True},
+    )
+
+
 class OpenAITTSParams(BaseConfig):
     """OpenAI 语音合成引擎参数（``[tts.openai_tts]`` 段；``/v1/audio/speech`` 端点）"""
 
@@ -538,10 +610,17 @@ class OpenAITTSParams(BaseConfig):
         default="sse",
         title="流式形态",
         description="sse=事件流（每块音频装在 JSON 事件里，经网关逐行透传）；"
-        "audio=连续音频字节流（部分网关会把整个响应缓冲到合成结束，首字节延迟到整句时长）。"
+        "audio=连续音频字节流（显式发送 stream_format=audio，部分网关会逐块转发；"
+        "不传该字段时 Breeze 返回完整音频而非分块流）。"
         "响应实际形态以 Content-Type 为准，两者都能正确解析。"
         "注意：官方 tts-1 / tts-1-hd 不支持 sse，用这两个模型须改回 audio",
         json_schema_extra={"x-ui-advanced": True},
+    )
+    playback: StreamingPlaybackParams = Field(
+        default_factory=StreamingPlaybackParams,
+        title="流式播放预缓冲",
+        description="流式起播门控参数（仅 openai_tts 生效；默认 fixed+2500ms 保持原行为）",
+        json_schema_extra={"x-ui-type": "object"},
     )
 
 
