@@ -101,7 +101,13 @@ afterEach(() => {
 describe('useBackgroundTasks', () => {
   it('挂载时经查询口恢复：在跑任务进列表，终态行不收', async () => {
     listMock.mockResolvedValue({
-      data: [taskRow(), taskRow({ task_id: 'gone', state: 'finished' })],
+      data: {
+        tasks: [
+          taskRow(),
+          taskRow({ task_id: 'gone', state: 'finished' }),
+          taskRow({ task_id: 'broken', state: 'failed', failure_reason: '模型调用超时' }),
+        ],
+      },
     });
     const { tasksRef } = await mount();
     expect(tasksRef.tasks.value.map(t => t.task_id)).toEqual(['settle-58']);
@@ -118,7 +124,7 @@ describe('useBackgroundTasks', () => {
   });
 
   it('running 事件登记新任务并覆盖同任务进度', async () => {
-    listMock.mockResolvedValue({ data: [] });
+    listMock.mockResolvedValue({ data: { tasks: [] } });
     const { tasksRef, feed } = await mount();
     feed(taskEvent(taskRow({ progress_text: '并行模型整理中（已完成 0/3 笔）' })));
     expect(tasksRef.tasks.value.map(t => t.task_id)).toEqual(['settle-58']);
@@ -155,7 +161,7 @@ describe('useBackgroundTasks', () => {
   });
 
   it('并行子步骤进度行（progress_lines）随载荷原样透传', async () => {
-    listMock.mockResolvedValue({ data: [] });
+    listMock.mockResolvedValue({ data: { tasks: [] } });
     const { tasksRef, feed } = await mount();
     feed(
       taskEvent(
@@ -187,7 +193,7 @@ describe('useBackgroundTasks', () => {
   });
 
   it('终态事件把任务移出列表', async () => {
-    listMock.mockResolvedValue({ data: [] });
+    listMock.mockResolvedValue({ data: { tasks: [] } });
     const { tasksRef, feed } = await mount();
     feed(taskEvent(taskRow()));
     expect(tasksRef.tasks.value).toHaveLength(1);
@@ -198,7 +204,7 @@ describe('useBackgroundTasks', () => {
   });
 
   it('非 background.task.changed 事件不处理', async () => {
-    listMock.mockResolvedValue({ data: [] });
+    listMock.mockResolvedValue({ data: { tasks: [] } });
     const { tasksRef, feed } = await mount();
     feed({
       type: 'core.error' as WsMessageType,
@@ -215,7 +221,7 @@ describe('useBackgroundTasks', () => {
   });
 
   it('作用域销毁后退订', async () => {
-    listMock.mockResolvedValue({ data: [] });
+    listMock.mockResolvedValue({ data: { tasks: [] } });
     const { scope, unsubscribed } = await mount();
     scope.stop();
     expect(unsubscribed).toHaveLength(1);

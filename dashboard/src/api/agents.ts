@@ -73,5 +73,6 @@ export const tasksApi = {
 // 移除，不会出现在响应里）；运行中变化经 `background.task.changed` WS 事件
 // 增量推送，本查询口只在页面加载时恢复状态用。
 export const backgroundTasksApi = {
-  list: () => api.get<BackgroundTask[]>('/background-tasks'),
+  // 响应是包裹对象：任务行在 tasks 字段里（对应后端 BackgroundTaskListResponse）
+  list: () => api.get<{ tasks: BackgroundTask[] }>('/background-tasks'),
 };

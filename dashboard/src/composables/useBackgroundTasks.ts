@@ -46,7 +46,8 @@ export function useBackgroundTasks() {
     try {
       const { data } = await backgroundTasksApi.list();
       const next: Record<string, BackgroundTask> = {};
-      for (const task of data) {
+      // 后端返回包裹对象 { tasks: [...] }，任务行在 tasks 字段里
+      for (const task of data.tasks) {
         if (task.state === 'running') next[task.task_id] = task;
       }
       tasksById.value = next;
