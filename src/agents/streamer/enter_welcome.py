@@ -555,15 +555,15 @@ class StreamerEnterWelcomeMixin:
             else:
                 fact_lines = [
                     f"刚进直播间待欢迎的观众：{joined_names}",
-                    "请用自然热情的口语逐一点名欢迎以上每一位观众，不要漏掉任何人的昵称，不要展开讲游戏操作。",
+                    "每一位观众都要点到名字，一个都不落下；不讲游戏操作。",
                     "未附注身份说明的观众只按刚进直播间自然招呼，不凭空猜测对方是不是第一次来。",
-                    "只围绕这里给出的事实自然欢迎；若顺口提及当下在做什么，仅限下面给出的当前游戏活动，未给出时只做欢迎不补充活动细节。",
+                    "招呼怎么说由当下的情景和人数自己定，不落在固定的句式上；只围绕这里给出的事实，顺口提及当下在做什么时仅限下面给出的当前游戏活动，未给出时打完招呼就停。",
                 ]
                 if activity_fact:
                     fact_lines.append(f"当前游戏活动：{activity_fact}")
                 if viewer_notes:
                     fact_lines.append("已核实的观众身份事实：" + "；".join(viewer_notes))
-                reply_guidance = f"顺口逐一点名欢迎刚进直播间的观众（{joined_names}），一两句热情自然的短话就好"
+                reply_guidance = f"顺口跟刚进直播间的观众（{joined_names}）逐个打招呼，一两句自然的短话就好"
                 welcome_emotion = Emotion.HAPPY
                 welcome_intensity = 0.5
                 rundown_text = self._rundown_coord.build_text_sync()

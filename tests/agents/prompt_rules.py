@@ -519,7 +519,7 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         summary="一句话可以只是反应本身、说一半、没有结论；写稿腔与说话对照在场。",
         prompt="template:amaidesu_replier",
         required=(
-            "先有自己的内容，反应和态度要讲出来",
+            "先有自己的内容：反应和态度融进要说的话本身",
             "一句话可以只是对这件事的反应本身",
             "✗ 写稿",
             "✓ 说话",
@@ -839,5 +839,34 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         summary="解说要点写的做法与本步实际提交的目标是同一件事时才照写；本步换了做法，要点按选定做法写。",
         prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
         required=("本步推理换了做法", "不把放弃的计划当接下来的计划讲"),
+    ),
+    # === 场次 99 口播 AI 味修复（欢迎定式 / 润色层叹词 / 内部编号念出口） ===
+    PromptRule(
+        rule_id="planner-welcome-open-phrasing",
+        incident="场次 99：12 条进房欢迎全部同构「来啦，欢迎欢迎」——欢迎提示词与欢迎通道措辞反复点名「欢迎」一词，把叠词定式诱发出来",
+        summary="进房欢迎的句式由当时情景与人数自定，不落在固定句式上。",
+        prompt="template:amaidesu_planner_react",
+        required=("招呼怎么说由当时的情景和一次进房的人数自己定", "不落在固定的句式上"),
+    ),
+    PromptRule(
+        rule_id="replier-attitude-in-wording",
+        incident="场次 99：6/140 条润色时给口播凭空加起手语气词——「反应和态度要讲出来」被执行成每句先表态再开口",
+        summary="主动发言的反应和态度融进所说的话本身，靠用词与语气带出，不加起头语气词、不每句另表态。",
+        prompt="template:amaidesu_replier",
+        required=("反应和态度融进要说的话本身", "不必加起头的语气词", "不必每句另说一遍自己怎么看"),
+    ),
+    PromptRule(
+        rule_id="replier-codes-not-spoken",
+        incident="场次 99：解说要点里的实体观察编号被原样念进口播 2 次",
+        summary="发言要点里残留的编号代号，润色时换成名字或自然指代再出口。",
+        prompt="template:amaidesu_replier",
+        required=("要点里若残留对象的编号代号", "编号不念给观众"),
+    ),
+    PromptRule(
+        rule_id="lead-mode-no-observation-codes-in-commentary",
+        incident="场次 99：解说要点把实体观察编号原样写下传给润色层，编号念出口 2 次",
+        summary="解说要点提到游戏对象用名字或眼前指代，对对象与实体的观察编号留给自己。",
+        prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
+        required=("对游戏里对象与实体的观察编号", "编号代号只留在自己的判断里"),
     ),
 )

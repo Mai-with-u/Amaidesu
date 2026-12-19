@@ -566,7 +566,7 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
         facts_step = replier.generate_calls[-1]["state_facts"]
         assert "当前游戏活动：前往那里整理仓库箱子" in facts_step
         assert "(-120, 64, 88)" not in facts_step and "goal_id" not in facts_step
-        assert "未给出时只做欢迎不补充活动细节" in facts_step
+        assert "未给出时打完招呼就停" in facts_step
 
         # 场景 2：在跑步骤结束，但刚收到一条近期实况解说 -> 回退到近期实况解说摘要
         task_records.update("step_1", "succeeded")
@@ -623,7 +623,7 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
         facts_stale = replier.generate_calls[-1]["state_facts"]
         assert "当前游戏活动：" not in facts_stale
         assert "扩建温室" not in facts_stale
-        assert "未给出时只做欢迎不补充活动细节" in facts_stale
+        assert "未给出时打完招呼就停" in facts_stale
     finally:
         await stop_streamer_lead_env(env)
 
