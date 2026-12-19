@@ -190,7 +190,6 @@ describe('buildLaneSections', () => {
     expect(sections).toHaveLength(1);
     expect(sections[0]!.title).toBe('打怪');
   });
-
 });
 
 /** framework_delegate 派活卡条目：detail 里带线上形状的入参/结果（result.task_id 是收活配对键） */

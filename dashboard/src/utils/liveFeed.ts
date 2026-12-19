@@ -13,7 +13,8 @@
 // 注意：所有时间戳以 Unix 毫秒为内部单位（与后端 timestamp_ms 一致）；
 // 调用方如需展示相对时间请使用 utils/format.ts 的 relativeTime。
 
-import { MINECRAFT_AGENT_NAME } from './agentNames';
+// 归属元数据表（agentGroupOf / 可见性集合 / isPromptToGameAgent 的单一事实源）
+import { ENTRY_KINDS, entryMetaOf, isPromptToGameAgent } from './entryMeta';
 import { summarizeEvent } from './eventSummary';
 import { bool, isRecord, num, str } from './guards';
 import {
@@ -35,6 +36,9 @@ import {
 } from '@/types/events';
 import { KIND_LABELS } from '@/components/problem-feedback/problemFeedbackDisplay';
 import type { ProblemFeedbackKind } from '@/types/problemFeedback';
+
+// 递话判据的单一事实源在 entryMeta（归属元数据表同处），此处保留既有导出签名
+export { isPromptToGameAgent };
 
 // 常量
 
@@ -214,74 +218,29 @@ function initialOf(actor: string): string {
   return chars.length > 0 ? chars[0].toUpperCase() : '?';
 }
 
-/** 递话条目是否递给游戏 Agent：目标（agent.prompted 的 target）=minecraft 归游戏侧，
- *  其余目标（主播、未知）留主播侧。双轨分侧与来源筛选共用此判据 */
-export function isPromptToGameAgent(entry: ShowEntry): boolean {
-  return entry.kind === 'prompt' && str(entry.detail?.target) === MINECRAFT_AGENT_NAME;
-}
-
 /** 时间线条目归到三类 Agent 组之一：'streamer' 主播管线 / 'game' 游戏 Agent / 'room' 房间事件。
- *  工具条目按 source 归类：主播决策→streamer，游戏 Agent→game，其他有值 source 按前缀 minecraft 判 game 否则 streamer；
- *  递话按送达目标归类：给游戏 Agent 的留言是它看到的输入→game，其余目标→streamer；
- *  speech/decision/verdict/stage→streamer；thinking 按来源归类（minecraft 段→game，主播段→streamer）；其余 kind→room */
+ *  归属判据（工具按 source、递话按送达目标等）集中在 utils/entryMeta 的元数据表，
+ *  本函数从表推导，不再维护一份逐 kind 的手工清单 */
 export type AgentGroup = 'streamer' | 'game' | 'room';
 
 export function agentGroupOf(entry: ShowEntry): AgentGroup {
-  if (entry.kind === 'game') return 'game';
-  if (entry.kind === 'problem_feedback') return 'game';
-  if (entry.kind === 'agent_reply') return 'game';
-  if (entry.kind === 'prompt') return isPromptToGameAgent(entry) ? 'game' : 'streamer';
-  // 游戏域事件流：身体事件、叙事小卡与游戏内聊天都是游戏 Agent 采集的游戏世界事实
-  if (entry.kind === 'game_body') return 'game';
-  if (entry.kind === 'others_things') return 'game';
-  if (entry.kind === 'game_chat') return 'game';
-  if (entry.kind === 'thinking') {
-    return entry.source === '游戏 Agent' ? 'game' : 'streamer';
-  }
-  if (
-    entry.kind === 'speech' ||
-    entry.kind === 'decision' ||
-    entry.kind === 'verdict' ||
-    entry.kind === 'stage' ||
-    entry.kind === 'tts'
-  ) {
-    return 'streamer';
-  }
-  if (entry.kind === 'tool') {
-    if (entry.source === '主播决策') return 'streamer';
-    if (entry.source === '游戏 Agent') return 'game';
-    if (entry.source && entry.source.startsWith('minecraft')) return 'game';
-    return 'streamer';
-  }
-  return 'room';
+  const group = entryMetaOf(entry.kind).group;
+  return typeof group === 'function' ? group(entry) : group;
 }
 
-/** 可深链到 Agent 页决策轮的行：四类带轮次 ID 的行（决策/裁决/工具/发言）。
- *  stage 不带 round_id、game 行无轮次可跳，均不在列 */
+/** 可深链到 Agent 页决策轮的行：带轮次 ID 且种类在元数据表标记可深链
+ *  （决策/裁决/工具/发言四类）。stage 不带 round_id、game 行无轮次可跳，均不在列 */
 export function isRoundLinkable(entry: ShowEntry): boolean {
-  return (
-    Boolean(entry.roundId) &&
-    (entry.kind === 'decision' ||
-      entry.kind === 'verdict' ||
-      entry.kind === 'tool' ||
-      entry.kind === 'speech')
-  );
+  return Boolean(entry.roundId) && entryMetaOf(entry.kind).roundLinkable;
 }
 
 /** 简洁档（观众视角）可见的条目类型：对话内容本身 + 给阅读分段的结构行。
  *  工具/决策/裁决/阶段/思考/游戏上报/里程碑等管线与诊断卡整卡排除——观众在
- *  直播里看不到它们（实测游戏场次里程碑可达数十张，放进简洁档即淹没对话） */
-export const CONVERSATION_KINDS: ReadonlySet<EntryKind> = new Set([
-  'speech',
-  'danmaku',
-  'gift',
-  'super_chat',
-  // 上舰是付费行为，与礼物/SC 同级——观众视角应与付费消息同样可见
-  'guard',
-  'boundary',
-  // 系统事件是运营事件（错误 / 服务启停），不豁免进"简洁也要看"集合就等于看不到
-  'system',
-]);
+ *  直播里看不到它们（实测游戏场次里程碑可达数十张，放进简洁档即淹没对话）。
+ *  逐种类的可见标记在 utils/entryMeta 元数据表，此集合由表推导 */
+export const CONVERSATION_KINDS: ReadonlySet<EntryKind> = new Set(
+  ENTRY_KINDS.filter(kind => entryMetaOf(kind).conversation),
+);
 
 /** 简洁档过滤判定（控制台简洁档 / 未来观众面复用同一口径） */
 export function isConversationEntry(entry: ShowEntry): boolean {
@@ -296,18 +255,9 @@ export function isConversationEntry(entry: ShowEntry): boolean {
  * 工具调用、决策、思考、阶段推进、给游戏 Agent 的指令、世界事件流水（game/game_body）
  * 都只发生在后台。世界事件在观众眼里就是画面与她复述的那句话，不需要再发一条卡。
  */
-export const AUDIENCE_KINDS: ReadonlySet<EntryKind> = new Set([
-  'speech',
-  'danmaku',
-  'gift',
-  'super_chat',
-  'guard',
-  'enter',
-  'game_chat',
-  'milestone',
-  'rundown',
-  'boundary',
-]);
+export const AUDIENCE_KINDS: ReadonlySet<EntryKind> = new Set(
+  ENTRY_KINDS.filter(kind => entryMetaOf(kind).audience),
+);
 
 /** 观众视角判定：后台过程（工具/决策/思考/阶段）与游戏内私聊不进这条流 */
 export function isAudienceEntry(entry: ShowEntry): boolean {

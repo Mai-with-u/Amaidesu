@@ -11,7 +11,8 @@
 //
 // 两条轨道都用同一套卡片渲染（LiveLanes），因此这里产出的是 ShowEntry[]。
 
-import { isPromptToGameAgent, makeEntry, type ShowEntry } from '@/utils/liveFeed';
+import { entryMetaOf } from '@/utils/entryMeta';
+import { makeEntry, type ShowEntry } from '@/utils/liveFeed';
 import {
   frameworkDelegateInstruction,
   frameworkDelegateTaskId,
@@ -55,29 +56,19 @@ export interface SegmentBoundary {
   endMs: number | null;
 }
 
-/** 游戏侧工具：工具条目没有独立通道字段，只能看调用来源（游戏 Agent 命名下发）。
- *  双轨归属与搜索分类共用同一判据，改动需同步两处消费方 */
+/** 游戏侧工具：工具与思考行没有独立通道字段，只能看调用来源（游戏 Agent 命名下发）。
+ *  判据收在 utils/entryMeta 元数据表（仅 tool / thinking 有 gameSourceOf 字段），
+ *  双轨归属与搜索分类共用同一判据，改动只需改表 */
 export function isGameTool(entry: ShowEntry): boolean {
-  if (entry.kind !== 'tool' && entry.kind !== 'thinking') return false;
-  return entry.source === '游戏 Agent';
+  return entryMetaOf(entry.kind).gameSourceOf?.(entry) ?? false;
 }
 
-/** 条目归属的轨道（游戏侧 = 游戏 Agent 产生的条目 + 它的世界事件） */
+/** 条目归属的轨道（游戏侧 = 游戏 Agent 产生的条目 + 它的世界事件）。
+ *  逐种类的泳道标记与按条目判定（递话按送达目标、工具/思考按来源）
+ *  都在 utils/entryMeta 元数据表，本函数从表推导 */
 export function laneOf(entry: ShowEntry): LaneId {
-  if (
-    entry.kind === 'game' ||
-    entry.kind === 'game_body' ||
-    entry.kind === 'others_things' ||
-    entry.kind === 'game_chat' ||
-    entry.kind === 'agent_reply' ||
-    entry.kind === 'problem_feedback' ||
-    entry.kind === 'delegate_receipt'
-  ) {
-    return 'game';
-  }
-  // 递话按送达目标分侧（与来源筛选同一判据）：给游戏 Agent 的留言是它看到的输入
-  if (isPromptToGameAgent(entry)) return 'game';
-  return isGameTool(entry) ? 'game' : 'stage';
+  const lane = entryMetaOf(entry.kind).lane;
+  return typeof lane === 'function' ? lane(entry) : lane;
 }
 
 /**
@@ -95,10 +86,7 @@ export function laneOf(entry: ShowEntry): LaneId {
  *   边界（开播前的候场内容）用「开场前」；查不到（晚于全部边界等边缘）用
  *   中性文案「更早内容」。
  */
-function headTitleOf(
-  boundaries: SegmentBoundary[] | undefined,
-  windowStartMs: number,
-): string {
+function headTitleOf(boundaries: SegmentBoundary[] | undefined, windowStartMs: number): string {
   if (boundaries === undefined) return '开场前';
   if (windowStartMs < boundaries[0]?.startMs) return '开场前';
   const hit = boundaries
