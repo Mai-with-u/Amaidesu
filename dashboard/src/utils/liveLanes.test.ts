@@ -120,14 +120,61 @@ describe('buildLaneSections', () => {
     expect(section.game.map(entry => entry.id)).toEqual(['g1']);
   });
 
-  it('窗口里有流程单条目时头桶沿用"开场前"（向后兼容）', () => {
+  it('回看时窗口起点落在某环节内，头桶用该环节名，不因窗口里有流程单条目而标"开场前"', () => {
     const entries = [
       entryOf({ id: 'd1', tsMs: 1_000, kind: 'danmaku', actor: '观众甲', text: '在吗' }),
       entryOf({ id: 'r1', tsMs: 2_000, kind: 'rundown', actor: '流程单', text: '打怪' }),
     ];
-    const sections = buildLaneSections(entries, [{ title: '打怪', startMs: 500, endMs: 9_000 }]);
+    const sections = buildLaneSections(entries, [
+      { title: '开场交代', startMs: 0, endMs: 5_000 },
+      { title: '打怪', startMs: 5_000, endMs: null },
+    ]);
 
-    expect(sections.map(section => section.title)).toEqual(['开场前', '打怪']);
+    expect(sections[0]!.title).toBe('开场交代');
+  });
+
+  it('回看时窗口起点早于全部环节边界（开播前候场内容），头桶沿用"开场前"', () => {
+    const entries = [
+      entryOf({ id: 'd1', tsMs: 1_000, kind: 'danmaku', actor: '观众甲', text: '在吗' }),
+      entryOf({ id: 'r1', tsMs: 2_000, kind: 'rundown', actor: '流程单', text: '打怪' }),
+    ];
+    const sections = buildLaneSections(entries, [{ title: '打怪', startMs: 5_000, endMs: null }]);
+
+    expect(sections[0]!.title).toBe('开场前');
+  });
+
+  it('实时模式（无环节边界）窗口里有流程单条目，头桶沿用"开场前"', () => {
+    const entries = [
+      entryOf({ id: 'd1', tsMs: 1_000, kind: 'danmaku', actor: '观众甲', text: '在吗' }),
+      entryOf({ id: 'r1', tsMs: 2_000, kind: 'rundown', actor: '流程单', text: '打怪' }),
+    ];
+    expect(buildLaneSections(entries)[0]!.title).toBe('开场前');
+  });
+
+  it('实时模式（无环节边界）窗口里没有流程单条目，头桶沿用"开场前"', () => {
+    const entries = [entryOf({ id: 's1', tsMs: 3_000, kind: 'speech', actor: '主播', text: '话' })];
+    expect(buildLaneSections(entries)[0]!.title).toBe('开场前');
+  });
+
+  it('回看时窗口里没有流程单条目，头桶按窗口起点所在环节取名', () => {
+    const entries = [
+      entryOf({ id: 's1', tsMs: 3_000, kind: 'speech', actor: '主播', text: '话' }),
+      entryOf({ id: 's2', tsMs: 4_000, kind: 'speech', actor: '主播', text: '话' }),
+    ];
+    const sections = buildLaneSections(entries, [
+      { title: '开场交代', startMs: 0, endMs: 2_000 },
+      { title: '打怪', startMs: 2_000, endMs: null },
+    ]);
+
+    expect(sections).toHaveLength(1);
+    expect(sections[0]!.title).toBe('打怪');
+  });
+
+  it('回看时窗口起点晚于全部环节边界，头桶用中性文案"更早内容"', () => {
+    const entries = [entryOf({ id: 's1', tsMs: 9_000, kind: 'speech', actor: '主播', text: '话' })];
+    const sections = buildLaneSections(entries, [{ title: '打怪', startMs: 0, endMs: 5_000 }]);
+
+    expect(sections[0]!.title).toBe('更早内容');
   });
 
   it('窗口里没有流程单条目时按窗口起点所在环节取名', () => {
@@ -144,12 +191,6 @@ describe('buildLaneSections', () => {
     expect(sections[0]!.title).toBe('打怪');
   });
 
-  it('查不到环节边界时用中性文案"更早内容"（实时模式无边界信息渠道时沿用"开场前"）', () => {
-    const entries = [entryOf({ id: 's1', tsMs: 3_000, kind: 'speech', actor: '主播', text: '话' })];
-
-    expect(buildLaneSections(entries, [])[0]!.title).toBe('更早内容');
-    expect(buildLaneSections(entries)[0]!.title).toBe('开场前');
-  });
 });
 
 /** framework_delegate 派活卡条目：detail 里带线上形状的入参/结果（result.task_id 是收活配对键） */

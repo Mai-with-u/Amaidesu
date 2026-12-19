@@ -84,25 +84,23 @@ export function laneOf(entry: ShowEntry): LaneId {
  * 头桶（首个流程单条目之前的桶）的标题。
  *
  * 头桶是"窗口起点到首个流程单条目之前"的那段内容，它属于哪个环节，看窗口起点
- * 落在哪个环节里：
+ * 落在哪个环节里。判定优先看环节边界而不是看窗口里有没有流程单条目：回看时
+ * 加载窗口常锚在场次末尾，窗口起点落在上一环节中间，此时头桶装的是该环节的
+ * 内容，不能因为窗口里恰好有流程单条目就一律叫「开场前」——环节边界（回看
+ * 按场次查到的环节执行事实）才是这段内容的真实归属依据。
  *
- * - 窗口里有流程单条目：这段内容确实在窗口内第一个环节切换之前，沿用旧文案
- *   「开场前」；
- * - 窗口里没有流程单条目（回看锚点落在最后一次切换之后，整段内容都堆在头桶
- *   里），但查得到环节边界（回看按场次查到的环节执行事实）：落在某个环节内
- *   就用该环节名；
- * - 查不到环节边界（回看查过但本场没有环节事实）：用中性文案「更早内容」。
- *
- * `boundaries` 为 undefined 表示"没有环节边界这个信息渠道"（实时模式），沿用旧
- * 文案「开场前」。
+ * - `boundaries` 为 undefined（实时模式，没有环节边界这个信息渠道）：无从查
+ *   环节，沿用旧文案「开场前」（无论窗口里有没有流程单条目）；
+ * - 有环节边界：按窗口起点查所在环节，命中就用该环节名；窗口起点早于全部
+ *   边界（开播前的候场内容）用「开场前」；查不到（晚于全部边界等边缘）用
+ *   中性文案「更早内容」。
  */
 function headTitleOf(
-  entries: ShowEntry[],
   boundaries: SegmentBoundary[] | undefined,
   windowStartMs: number,
 ): string {
-  if (entries.some(entry => entry.kind === 'rundown')) return '开场前';
   if (boundaries === undefined) return '开场前';
+  if (windowStartMs < boundaries[0]?.startMs) return '开场前';
   const hit = boundaries
     .filter(
       item => item.startMs <= windowStartMs && (item.endMs === null || windowStartMs <= item.endMs),
@@ -134,7 +132,7 @@ export function buildLaneSections(
   const windowStartMs = entries[0]?.tsMs ?? 0;
   let current: LaneSection = {
     key: 'head',
-    title: headTitleOf(entries, boundaries, windowStartMs),
+    title: headTitleOf(boundaries, windowStartMs),
     note: '',
     startMs: windowStartMs,
     endMs: windowStartMs,
