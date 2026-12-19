@@ -397,6 +397,10 @@ pnpm run dev                     # → Vite 启动在 http://localhost:60315
 - 修改后端 Python (`src/**/*.py`) 或配置文件 (`config/*.toml`) 需要重启主程序
 - 只跑 `pnpm run dev` 而不跑主程序，WebSocket/API 会无法连接
 
+**安全提示**
+
+WebUI 是管理面（开播、收播、删场次、重启等操作），无鉴权层，安全只靠网络绑定。生产模式后端默认只绑本机回环（`config/infra.toml` 的 `[dashboard].host = "127.0.0.1"`）；开发模式的前端由 Vite 拉起，`dashboard/vite.config.ts` 里 `server.host = true` 监听全部网卡——局域网设备可达，且它经 `/api`、`/ws` 代理把后端一并暴露出去。请只在本机或可信局域网内使用，需要调整绑定地址时改上述两处配置。
+
 #### 配置选项（`config/infra.toml`）
 
 ```toml
