@@ -135,10 +135,6 @@ def test_split_subtitle_segments(text: str, expected: list) -> None:
 # ---------------- 分段跟随：假事件总线 + 注入时钟 + 假定时器 ----------------
 
 
-def _boundary(utterance_id: str, segment_index: int) -> UtteranceSentenceBoundaryPayload:
-    return UtteranceSentenceBoundaryPayload(utterance_id=utterance_id, segment_index=segment_index)
-
-
 def _playback_started(utterance_id: str) -> UtterancePlaybackStartedPayload:
     return UtterancePlaybackStartedPayload(utterance_id=utterance_id)
 
@@ -171,8 +167,8 @@ async def test_first_segment_shows_at_playback_started_not_started() -> None:
     clock.tick(3000)  # 合成首块延迟 3s，音频此刻才真正出声
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     svc.show.assert_awaited_once_with("第一段", "utt_p1", None)
-    # 估算此刻才起跑："第二段" 3 字 × 250ms = 750ms，抬到最短段显示时长；兜底定时已撤
-    assert sched.delays() == [_FIRST_SHOW_FALLBACK_MS, 800]
+    # 估算此刻才起跑："第二段" 3 字 × 160ms = 480ms + 停顿余量 1000ms
+    assert sched.delays() == [_FIRST_SHOW_FALLBACK_MS, 1480]
     assert len(sched.pending()) == 1
 
 
@@ -204,7 +200,8 @@ async def test_late_playback_started_after_fallback_does_not_double_show() -> No
     clock.tick(1000)  # 出声信号迟到 1s
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     assert svc.show.await_count == 1  # 迟到出声信号不重复显示首段
-    assert sched.delays() == [_FIRST_SHOW_FALLBACK_MS, 800]  # 估算定时此刻起跑
+    # 估算定时此刻起跑：3 字 × 160ms = 480ms（距兜底出字已超最短显示时长，无闪切风险）
+    assert sched.delays() == [_FIRST_SHOW_FALLBACK_MS, 1480]
 
 
 async def test_boundary_event_switches_segment_and_cancels_timer() -> None:
@@ -215,15 +212,16 @@ async def test_boundary_event_switches_segment_and_cancels_timer() -> None:
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     clock.tick(1000)  # 段上屏已足最短时长：边界正常切
     svc.show.reset_mock()
-    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary("utt_p1", 1))
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1))
     svc.show.assert_awaited_once_with("第二段", "utt_p1", None)
-    # 事件先到：兜底定时被取消并按剩余段重排；3 字 × 250ms = 750ms 但不低于最短段显示时长
-    assert sched.pending()[0]["delay_ms"] == 800
+    # 事件先到：兜底定时被取消并按剩余段重排；3 字不足校准起算字数，语速
+    # 仍为先验 160ms/字 → 3 × 160 + 停顿余量 1000ms
+    assert sched.pending()[0]["delay_ms"] == 1480
     # 文本段耗尽后多余边界事件被忽略（reset_mock 后列表从第二段起计）
     clock.tick(1000)
-    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary("utt_p1", 2))
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 2))
     clock.tick(1000)
-    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary("utt_p1", 3))
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 3))
     calls = [call.args[0] for call in svc.show.await_args_list]
     assert calls == ["第二段", "第三段"]
 
@@ -237,25 +235,31 @@ async def test_early_boundary_within_min_show_is_ignored() -> None:
     await _start(bus, "大家晚上好，今天我们聊聊最近发生的一些事。好的")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     clock.tick(600)  # 出声后 600ms：不足最短段显示时长
-    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary("utt_p1", 1))
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1))
     svc.show.assert_awaited_once_with("大家晚上好", "utt_p1", None)  # 仍停在首段
     clock.tick(400)  # 距上屏已 1000ms：早到的边界放行
-    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary("utt_p1", 1))
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1))
     calls = [call.args[0] for call in svc.show.await_args_list]
     assert calls == ["大家晚上好", "今天我们聊聊最近发生的一些事"]
 
 
-def _boundary_at(clock: FakeClock, utterance_id: str, segment_index: int) -> UtteranceSentenceBoundaryPayload:
-    """带假钟时间戳的边界载荷：估算下限闸门比对检测时刻，须与本会话时钟同源。"""
+def _boundary_at(
+    clock: FakeClock, utterance_id: str, segment_index: int, gap_duration_ms: int = 0
+) -> UtteranceSentenceBoundaryPayload:
+    """带假钟时间戳的边界载荷：说话量闸门比对事件时刻，须与本会话时钟同源。"""
     return UtteranceSentenceBoundaryPayload(
-        utterance_id=utterance_id, segment_index=segment_index, timestamp_ms=clock.now_ms()
+        utterance_id=utterance_id,
+        segment_index=segment_index,
+        gap_duration_ms=gap_duration_ms,
+        timestamp_ms=clock.now_ms(),
     )
 
 
-async def test_extra_dense_pauses_are_gated_by_estimate() -> None:
-    # 缺陷场景：GSV 等分块合成引擎的音频停顿数多于文本段数（顿号处、凑块处
-    # 也停），按序硬配把文本段提前耗尽、字幕跑在语音前面。闸门：早于估算切
-    # 换时刻超过容差的碎停顿不耗段，估算定时到点照切
+async def test_extra_dense_pauses_are_gated_by_spoken_amount() -> None:
+    # 缺陷场景：分块合成引擎的音频停顿数多于文本段数（凑块处也停），按序
+    # 硬配把文本段提前耗尽、字幕跑在语音前面。闸门改说话量口径：当前段已
+    # 说话量（事件时刻 − 段锚 − 期间停顿）不足预计说话量减容差的碎停顿不
+    # 耗段，估算定时到点照切
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
     bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
@@ -263,55 +267,83 @@ async def test_extra_dense_pauses_are_gated_by_estimate() -> None:
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     svc.show.reset_mock()
 
-    clock.tick(900)  # 首段讲完的真实停顿@900ms：估算切换时刻 1000ms，容差内采纳
-    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1))
+    clock.tick(1200)  # 首段讲完的停顿@1200ms，停顿 300ms：首边界豁免闸门，采纳
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1, 300))
     svc.show.assert_awaited_once_with("先去麦窝把小木屋整利索", "utt_p1", None)
-    assert sched.pending()[0]["delay_ms"] == 2750  # 估算第二段讲完：900 + 11 字 × 250ms
+    # 已说话量 900ms（1200 − 300 停顿）但首段只有 4 字，不足校准起算字数：
+    # 语速保持先验 160ms/字 → 第二段预计说话量 11 × 160 + 停顿余量 1000ms
+    assert sched.pending()[0]["delay_ms"] == 2760
     svc.show.reset_mock()
 
-    clock.tick(1200)  # 碎停顿@2100ms：比估算时刻（3650ms）早 1550ms
-    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 2))
-    svc.show.assert_not_awaited()  # 段不被提前消耗，估算定时保持
-    assert sched.pending()[0]["delay_ms"] == 2750
-
-    clock.tick(2000)  # 真实停顿@4100ms：晚于估算时刻，采纳
-    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 2))
+    clock.tick(2300)  # 第二段讲完@3500ms，停顿 400ms：已说话量 1900 ≥ 2475 − 800，采纳
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 2, 400))
     svc.show.assert_awaited_once_with("门窗户全装好", "utt_p1", None)
+    # 校准语速 (900+1900)/(4+11) ≈ 187ms/字；第三段预计 6 × 187 + 停顿余量 1000ms
+    assert sched.pending()[0]["delay_ms"] == 2120
     svc.show.reset_mock()
 
-    clock.tick(1600)  # 真实停顿@5700ms：晚于校准后估算（4100 + 6 字 × 3200ms/15字 ≈ 5380ms）
-    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 3))
+    clock.tick(1000)  # 凑块停顿@4500ms，停顿 700ms：第三段已说话量 300 < 1120 − 800，拒绝
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 3, 700))
+    svc.show.assert_not_awaited()  # 段不被提前消耗，估算定时保持
+    assert len(sched.pending()) == 1
+
+    clock.tick(2500)  # 真实停顿@7000ms，停顿 300ms：第三段已说话量 2700 ≥ 320，采纳
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 3, 300))
     calls = [call.args[0] for call in svc.show.await_args_list]
     assert calls == ["收尾一句"]
 
 
-async def test_gate_applies_to_duration_proportional_estimate() -> None:
-    # 全量引擎（duration_ms 可用）：闸门按出声窗口的字数占比估算同样生效
+async def test_gate_applies_with_duration_engines_too() -> None:
+    # 全量引擎（duration_ms 可用）：段切换估算同为说话量口径（字数 × 语速），
+    # 说话量闸门同样生效
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
     bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
-    await _start(bus, "一二三，四五六七。八九十", duration_ms=9000)
+    await _start(bus, "这句有十个整字啊朋友，第二段话也更长一些。收尾", duration_ms=8000)
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     svc.show.reset_mock()
 
-    clock.tick(1500)  # 停顿@1500ms：估算切换时刻 2700ms（窗口 9000 × 3/10 字），早 1200ms
-    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1))
+    clock.tick(1500)  # 首段讲完@1500ms，停顿 100ms：首边界豁免闸门，采纳
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1, 100))
+    svc.show.assert_awaited_once_with("第二段话也更长一些", "utt_p1", None)
+    svc.show.reset_mock()
+
+    clock.tick(800)  # 凑块停顿@2300ms，停顿 400ms：第二段已说话量 400 < 9 × 140 − 800，拒绝
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 2, 400))
     svc.show.assert_not_awaited()
 
-    clock.tick(1200)  # 停顿@2700ms：与估算时刻一致，采纳
-    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1))
-    svc.show.assert_awaited_once_with("四五六七", "utt_p1", None)
+    clock.tick(900)  # 真实停顿@3200ms，停顿 100ms：已说话量 1200 ≥ 460，采纳
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 2, 100))
+    svc.show.assert_awaited_once_with("收尾", "utt_p1", None)
 
 
-async def test_fallback_delay_uses_current_segment_length() -> None:
-    # 切换延时按"正在讲的这段"的字数估算；旧实现误用下一段字数，长短段
-    # 不均时定时会切早/切晚一个段长
+async def test_first_boundary_is_exempt_from_spoken_amount_gate() -> None:
+    # 首边界豁免：校准前语速先验不可信，短首段（1 字 × 160ms = 160ms）的
+    # 真停顿不被估算闸拒掉——拒真首边界会整句连锁错位
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
     bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
-    await _start(bus, "一二三。四。五六", duration_ms=3000)
+    await _start(bus, "好，今天我们聊聊最近的一些安排和打算。收尾")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
-    assert sched.pending()[0]["delay_ms"] == 1500  # 窗口 3000 × 首段 3/6 字（旧实现按第二段 1 字给 500）
+    svc.show.reset_mock()
+
+    clock.tick(850)  # 首段（1 字）讲完@850ms：已说话量远不足先验估算，仍采纳
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1))
+    svc.show.assert_awaited_once_with("今天我们聊聊最近的一些安排和打算", "utt_p1", None)
+
+
+async def test_fallback_delay_uses_current_segment_length() -> None:
+    # 切换延时按"正在讲的这段"的预计说话量估算，并抬到最短显示剩余量；
+    # 旧实现误用下一段字数，长短段不均时定时会切早/切晚一个段长
+    clock, sched = FakeClock(), FakeScheduler()
+    bus, svc = EventBus(), _service()
+    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    await _start(bus, "一二三四五六。七。八")
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
+    assert sched.pending()[0]["delay_ms"] == 1960  # 首段 6 字 × 160ms + 停顿余量 1000ms
+    clock.tick(1000)
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1))
+    assert sched.pending()[0]["delay_ms"] == 1166  # 第二段 1 字 × 校准 167ms + 停顿余量 1000ms
 
 
 async def test_comma_level_segments_flow_with_boundaries_and_timer() -> None:
@@ -323,7 +355,7 @@ async def test_comma_level_segments_flow_with_boundaries_and_timer() -> None:
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     clock.tick(1000)
     for index in range(1, 4):  # 三个边界把前三个逗号段依次切完
-        await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary("utt_p1", index))
+        await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", index))
         clock.tick(1000)
     calls = [call.args[0] for call in svc.show.await_args_list]
     assert calls == ["先说结论", "再讲原因", "最后给出建议", "大家听完再提问"]
@@ -343,11 +375,11 @@ async def test_boundary_after_segments_exhausted_keeps_last_segment() -> None:
     await _start(bus, "一句话，两段。结尾")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     clock.tick(1000)
-    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary("utt_p1", 1))
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1))
     clock.tick(1000)
-    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary("utt_p1", 2))
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 2))
     clock.tick(1000)
-    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary("utt_p1", 3))  # 段已耗尽
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 3))  # 段已耗尽
     calls = [call.args[0] for call in svc.show.await_args_list]
     assert calls == ["一句话", "两段", "结尾"]
     assert sched.pending() == []
@@ -370,18 +402,18 @@ async def test_fallback_timer_switches_without_boundary_event() -> None:
     svc.show.assert_awaited_with("第二段", "utt_p1", None)
 
 
-async def test_duration_estimates_by_char_proportion() -> None:
+async def test_duration_ms_does_not_drive_segment_timing() -> None:
+    # 全量引擎的 duration_ms 含停顿（墙钟口径），不再参与段切换估算：
+    # 估算一律走说话量口径（段字数 × 语速），抬到最短显示下限
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
     bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
-    # 全文 6 字、总时长 6000ms：首段 2 字 → 2000ms；切到第二段（2 字）后
-    # 剩余窗口 4000ms、剩余 4 字 → 再 2000ms
     await _start(bus, "一二。三四。五六", duration_ms=6000)
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
-    assert sched.pending()[0]["delay_ms"] == 2000
-    clock.tick(2000)
-    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary("utt_p1", 1))
-    assert sched.pending()[0]["delay_ms"] == 2000
+    assert sched.pending()[0]["delay_ms"] == 1320  # 首段 2 字 × 160ms + 停顿余量 1000ms
+    clock.tick(1000)
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1))
+    assert sched.pending()[0]["delay_ms"] == 1320  # 切换后同口径重排，与总时长无关
 
 
 async def test_event_beats_timer_no_double_switch() -> None:
@@ -391,7 +423,7 @@ async def test_event_beats_timer_no_double_switch() -> None:
     await _start(bus, "第一段。第二段。第三段")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     clock.tick(1000)  # 段上屏已足最短时长：边界正常切
-    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary("utt_p1", 1))
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1))
     # 事件切段后原定时已取消：定时触发不到已被跳过的段
     assert len(sched.pending()) == 1
     sched.fire_next()
@@ -412,8 +444,8 @@ async def test_playback_started_arms_estimation_clock_at_audio_start() -> None:
     await _start(bus, "第一段。第二段。第三段")
     clock.tick(3000)  # 合成首块延迟 3s，音频此刻才真正出声
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
-    # 估算此刻才起跑："第二段" 3 字 × 250ms = 750ms，抬到最短段显示时长
-    assert sched.delays() == [_FIRST_SHOW_FALLBACK_MS, 800]
+    # 估算此刻才起跑："第二段" 3 字 × 160ms = 480ms，抬到最短段显示时长
+    assert sched.delays() == [_FIRST_SHOW_FALLBACK_MS, 1480]
     assert len(sched.pending()) == 1
 
 
@@ -439,16 +471,16 @@ async def test_playback_started_after_finish_is_ignored() -> None:
     assert sched.pending() == []  # 兜底定时已随 finished 取消
 
 
-async def test_duration_window_counts_from_playback_start() -> None:
-    # 全量引擎（duration_ms 可用）：窗口从出声时刻起算——started 后等待合成的
-    # 时间不吞掉播放窗口（从 started 起跑的旧口径下此处只剩 1000ms × 2/4 = 500ms）
+async def test_estimate_clock_starts_at_playback_not_started() -> None:
+    # 估算零点锚在 playback_started（首块写声卡）：started 后等待合成的 5s
+    # 不计入说话进度钟，兜底定时按出声时刻重新起算
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
     bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
-    await _start(bus, "一二。三四", duration_ms=6000)
+    await _start(bus, "一二三四五六。七八")
     clock.tick(5000)  # started 后 5s 音频才出声
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
-    assert sched.pending()[0]["delay_ms"] == 3000  # 完整窗口 6000ms × 首段 2/4 字
+    assert sched.pending()[0]["delay_ms"] == 1960  # 首段 6 字 × 160ms + 停顿余量，从出声时刻起算
 
 
 async def test_finished_clears_and_late_boundary_is_ignored() -> None:
@@ -461,7 +493,7 @@ async def test_finished_clears_and_late_boundary_is_ignored() -> None:
     svc.clear.assert_awaited_once()
     assert sched.pending() == []  # finished 取消出声等待兜底与估算定时
     svc.show.reset_mock()
-    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary("utt_p1", 1))
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1))
     svc.show.assert_not_awaited()  # utterance 结束后迟到事件丢弃
 
 
@@ -488,7 +520,7 @@ async def test_new_started_replaces_previous_session() -> None:
     await _start(bus, "新句一。新句二", utterance_id="utt_b")  # 旧句会话随新句 started 顶替
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_b"))
     # 旧 utterance 的迟到边界事件不再切新会话的段
-    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary("utt_a", 1))
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_a", 1))
     calls = [call.args[0] for call in svc.show.await_args_list]
     assert calls == ["旧句一", "新句一"]
     # 旧会话的估算定时与出声等待兜底随顶替取消，只剩新句的估算定时

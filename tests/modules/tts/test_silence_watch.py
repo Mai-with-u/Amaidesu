@@ -37,13 +37,17 @@ def _silence_ms(duration_ms: int) -> "np.ndarray":
 
 
 def _utterance_pieces() -> List["np.ndarray"]:
-    """开头静音 100ms + 有声 400ms + 静音 300ms + 有声 400ms + 静音 300ms（两处句间隙）。"""
+    """开头静音 100ms + 有声 400ms + 静音 300ms + 有声 400ms + 静音 300ms + 有声 100ms。
+
+    两处 300ms 句间隙，尾部的有声段让第二处间隙有"恢复时刻"可发布。
+    """
     return [
         _silence_ms(100),
         _voiced_ms(400),
         _silence_ms(300),
         _voiced_ms(400),
         _silence_ms(300),
+        _voiced_ms(100),
     ]
 
 
@@ -111,6 +115,20 @@ def test_detector_handles_multichannel() -> None:
     voiced = np.stack([_voiced_ms(300), _voiced_ms(300)], axis=1)  # 交错双声道
     silence = np.zeros((int(SAMPLE_RATE * 0.3), 2), dtype=np.float32)
     assert len(_feed_pieces(detector, [voiced, silence, voiced, silence])) == 2
+
+
+def test_detector_reports_accumulated_silence_at_fire_and_gap_duration_at_resume() -> None:
+    # 触发时查询已攒静音（调用方据此反推间隙起点），恢复时取走整段间隙时长，
+    # 取一次即清零；无恢复信号时查询返回 0
+    detector = SilenceGapDetector()
+    gap_start_seen = 0
+    for data in [_voiced_ms(300), _silence_ms(200), _silence_ms(200), _voiced_ms(100), _silence_ms(100)]:
+        fired = detector.feed(data, SAMPLE_RATE)
+        if fired:
+            gap_start_seen = detector.accumulated_silence_ms()
+    assert gap_start_seen == 200  # 触发发生在静音攒满 200ms 那一刻
+    assert detector.poll_resumed_gap_ms() == 400  # 间隙在 400ms 静音后恢复发声
+    assert detector.poll_resumed_gap_ms() == 0  # 恢复信号取走即清零
 
 
 @pytest.mark.parametrize(
@@ -236,8 +254,35 @@ async def test_sink_emit_failure_is_swallowed() -> None:
     bus = AsyncMock()
     bus.emit = AsyncMock(side_effect=RuntimeError("bus down"))
     sink = SentenceBoundarySink(bus)
-    await _feed_and_pump(bus, sink, [_voiced_ms(300), _silence_ms(300)])
+    await _feed_and_pump(bus, sink, [_voiced_ms(300), _silence_ms(300), _voiced_ms(100)])
     assert bus.emit.await_count == 2  # 播放开始与句边界两次发布都确有发生，异常被各自 _emit 吞掉
+
+
+async def test_sink_boundary_payload_carries_gap_duration_and_resume_timestamp() -> None:
+    # 发布时机 = 声音恢复：载荷带整段间隙时长（帧精度），事件时刻基准为恢复时刻
+    bus, sink, received, _ = await _collect_events()
+    await _feed_and_pump(bus, sink, [_voiced_ms(400), _silence_ms(400), _voiced_ms(200)])
+    assert len(received) == 1
+    assert received[0].segment_index == 1
+    assert received[0].gap_duration_ms == 400
+
+
+async def test_sink_drops_gap_below_publish_threshold() -> None:
+    # 250ms 字间隙达到检测阈值（200ms）但低于发布下限（300ms）：不产生事件，
+    # 恢复发声后后续的真间隙照常发布
+    bus, sink, received, _ = await _collect_events()
+    await _feed_and_pump(
+        bus, sink, [_voiced_ms(300), _silence_ms(250), _voiced_ms(300), _silence_ms(350), _voiced_ms(100)]
+    )
+    assert [p.gap_duration_ms for p in received] == [350]
+    assert [p.segment_index for p in received] == [1]  # 被过滤的碎停顿不占序号
+
+
+async def test_sink_trailing_silence_gap_is_dropped_on_stop() -> None:
+    # 句尾静音触发检测但音频不再恢复：stop 丢弃待发间隙，不发布事件
+    bus, sink, received, _ = await _collect_events()
+    await _feed_and_pump(bus, sink, [_voiced_ms(300), _silence_ms(400)])
+    assert received == []
 
 
 async def test_sink_event_bus_none_still_feeds() -> None:

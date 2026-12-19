@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
 
 class FakeScheduler:
@@ -36,3 +36,34 @@ class FakeScheduler:
     def delays(self) -> List[int]:
         """全部调度请求的延时毫秒表（含已取消/已触发的，按调度序）。"""
         return [entry["delay_ms"] for entry in self._entries]
+
+
+class AutoFireScheduler(FakeScheduler):
+    """与假钟联动的自动开火调度器：时钟越过 deadline 即触发回调。
+
+    包装 :class:`FakeScheduler`，每个定时请求记录排程时刻 + 延时的绝对
+    deadline；:meth:`fire_due` 按到期顺序触发所有已到期且未取消的回调。
+    回调里会重排新定时，因此循环触发直到无到期者——次数上限防重入死循环。
+    """
+
+    def __init__(self, clock: Any) -> None:
+        super().__init__()
+        self._clock = clock
+
+    def schedule(self, delay_ms: int, callback: Callable[[], None]) -> Callable[[], None]:
+        cancel = super().schedule(delay_ms, callback)
+        self._entries[-1]["deadline_ms"] = self._clock.now_ms() + delay_ms
+        return cancel
+
+    def fire_due(self, max_rounds: int = 100) -> int:
+        """触发全部已到期定时（含触发过程中新排到期的）；返回触发次数。"""
+        fired = 0
+        while fired < max_rounds:
+            due = [entry for entry in self.pending() if entry["deadline_ms"] <= self._clock.now_ms()]
+            if not due:
+                return fired
+            entry = min(due, key=lambda e: e["deadline_ms"])
+            entry["fired"] = True
+            entry["callback"]()
+            fired += 1
+        return fired

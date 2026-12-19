@@ -158,9 +158,11 @@ class CoreEvents:
     TTS_UTTERANCE_FAILED = "tts.utterance.failed"
     # 播放队列确知这句没送到观众面前（关停清队、停机拒收、段落插断、过期作废），且未出字幕
     TTS_UTTERANCE_DROPPED = "tts.utterance.dropped"
-    # 播放音频里检出一句发声后的静音间隙（≥200ms，播放路径边播边检测）：
-    # 字幕 follower 据此把上屏文本切到下一段。segment_index 是本次发声内
-    # 第几个间隙（从 1 起计），只作核对辅助——消费方按"收到即切下一段"行事。
+    # 播放音频里检出一句发声后的静音间隙（播放路径边播边检测）：间隙达到
+    # 检测阈值（约 200ms）后不立即发布，等声音恢复才发——发布时刻即真实
+    # 停顿的结束点，载荷带 gap_duration_ms。字幕 follower 据此把上屏文本切
+    # 到下一段并维护说话进度钟；segment_index 是本次发声内已发布的间隙序号
+    # （从 1 起计），只作核对辅助。
     TTS_UTTERANCE_SENTENCE_BOUNDARY = "tts.utterance.sentence_boundary"
     # 首个音频块写进声卡（真正出声）的时刻，由播放路径分接在首次递入时发布。
     # 流式引擎的 started 在合成前发布，从 started 到真正出声隔着整段合成首块

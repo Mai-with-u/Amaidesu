@@ -181,28 +181,39 @@ class UtteranceSentenceBoundaryPayload(BasePayload):
     """播放音频越过一句发声后的静音间隙事件 Payload。
 
     事件名：``tts.utterance.sentence_boundary`` —— 播放路径边播边检测静音，
-    检出 ≥ 阈值（约 200ms）的间隙且此前确有发声时发布。发布时刻 = 间隙在
-    声卡上被写出的时刻，与观众听到的停顿天然同步。
-    订阅者：字幕 follower（把上屏文本切到下一段）。
+    检出 ≥ 检测阈值（约 200ms）的间隙且此前确有发声后**不立即发布**：等同一
+    utterance 的音频恢复（检测器重新见到有声帧）才发布。发布时刻 = 声音恢复
+    时刻，即真实停顿的结束点——停顿中间发布会让字幕切换抢跑语音（停顿检出
+    时声音还要 0.3~0.9s 才恢复）。
+    订阅者：字幕 follower（把上屏文本切到下一段，并用 ``gap_duration_ms``
+    维护"累计说话时长"进度钟，段切换估算不把停顿算成说话）。
     终点广播，消费者不得触发新决策。
 
     Attributes:
         utterance_id: 一次发声实例的唯一 ID（与 started 事件对应）。
-        segment_index: 本次发声内检出的第几个间隙（从 1 起递增）；只作日志
+        segment_index: 本次发声内已发布的第几个间隙（从 1 起递增）；只作日志
             核对辅助，消费方按"收到即切下一段"行事，不依赖该值。
+        gap_duration_ms: 该停顿的时长（毫秒，帧精度），等于声音恢复时刻减
+            间隙开始时刻。低于发布下限（约 300ms）的字间碎停顿不发布事件，
+            因此取值恒不低于该下限；带默认值保证旧消费者的兼容性。
         live_session_id: 场次主键（发布方不填，由场次盖章拦截器注入；0=未归属）。
-        timestamp_ms: 事件发布时间戳（Unix 毫秒），用于日志/排序。
+        timestamp_ms: 声音恢复时刻（Unix 毫秒），即事件发布的时刻基准。
     """
 
     utterance_id: str = Field(..., description="一次发声实例的唯一 ID（与 started 事件对应）")
-    segment_index: int = Field(..., ge=1, description="本次发声内检出的第几个句间隙（从 1 起递增）")
+    segment_index: int = Field(..., ge=1, description="本次发声内已发布的第几个句间隙（从 1 起递增）")
+    gap_duration_ms: int = Field(
+        default=0,
+        ge=0,
+        description="该停顿的时长（毫秒，帧精度）= 声音恢复时刻 − 间隙开始时刻；低于发布下限的碎停顿不发布",
+    )
     live_session_id: int = Field(
         default=0,
         description="场次主键（live_sessions.id）；发布方不填，由场次盖章拦截器注入；0=未归属",
     )
     timestamp_ms: int = Field(
         default_factory=lambda: now_ms(),
-        description="事件发布时间戳（Unix 毫秒）",
+        description="声音恢复时刻（Unix 毫秒）",
     )
 
 

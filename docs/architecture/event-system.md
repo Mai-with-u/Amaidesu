@@ -165,6 +165,7 @@ event_bus.reset_stats(event_name=None)
 - **`room.state.watched_count`**：状态子层（非行为流），不落明细表——主播侧 RoomState 承接为内存快照，经后台循环写 `live_sessions.audience_total`。数据源是 B 站 WATCHED_CHANGE 推送（累计观看人次，UV 口径）；open-live 协议无"当前在线人数"推送，`live_sessions.viewer_count` 暂无数据源、维持 0
 - **`rundown.changed`**：唯一变更边界（工具 / Dashboard / 编辑界面直写 / 装配层 load，四路同径）；`by` 区分 agent/human/system；finish 时 `segment_id=""` 且 `index==total`；直写后游标重置时 `index==-1`
 - **`tts.utterance.*`**：终点广播，消费者不得触发新一轮决策（防环；与 TTS 是否启用正交）
+- **`tts.utterance.sentence_boundary`**：发布时机是停顿结束、声音恢复的时刻（不是停顿检出的时刻），载荷带停顿时长 `gap_duration_ms`——停在停顿中间发布会让字幕切换抢跑语音；字幕 follower 用该时长维护"累计说话时长"进度钟，段切换估算不把停顿算成说话
 - **`streamer.speech`**：业务信号，与 TTS 启用正交；`utterance_id` 与 `tts.utterance.*` 共用关联键；`emotion` + `emotion_intensity` 必选（生产者保证必有值），面捕合成器订阅它，等这句开始播放（`tts.utterance.started`）时让表情浮现
 - **`tool.result.<tool_name>`**：事件名 emit 时动态填（`ToolSpec.result_event` 可定制）；工具执行完成即广播（无论成败）
 - **`live.wrapup.started` / `live.wrapup.cancelled`**：进入/取消"准备下播"（运营发起后、由主播自行收尾并结束场次的阶段）。唯一发布方是 `LiveSessionManager`（与 `live.started` / `live.ended` 同源）；主播 Agent 订阅后各触发一轮强制决策。两事件字段相同，一类多注册 + 判别字段 `action`（started / cancelled）。场次结束时准备下播状态随之清零，结束事实仍走 `live.ended`（载荷带 `in_wrapup` 标记结束那一刻是否处于准备下播中）

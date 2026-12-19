@@ -1,29 +1,37 @@
 """播放路径静音间隙检测（字幕拆句的句边界信号源）
 
-TTS 音频写到声卡的同一时刻顺带算窗口能量：检出 ≥ 阈值（约 200ms）的
-静音间隙、且此前确有发声（开头静音不误触发），就在那一刻发一个句边界
-事件；字幕 follower 收到事件把上屏文本切到下一段。挂在播放路径（音频
-分接 ``AudioSink``）而非合成路径的原因：流式引擎在 started 事件发出时
-音频还没合成完，无法预计算边界；播放路径的递入节奏与观众听感天然同步，
-且全量/流式两种播法共用同一分接点，接线只此一处。
+TTS 音频写到声卡的同一时刻顺带算窗口能量：检出 ≥ 检测阈值（约 200ms）的
+静音间隙、且此前确有发声（开头静音不误触发）时**不立即发**句边界事件，
+而是记下待发布的间隙；等同一 utterance 的音频恢复（检测器重新见到有声帧）
+才发布，事件时刻即真实停顿的结束点。停在停顿中间发布会让字幕切换抢跑
+语音——停顿检出时声音往往还要 0.3~0.9s 才恢复，字幕天然提前。挂在播放
+路径（音频分接 ``AudioSink``）而非合成路径的原因：流式引擎在 started 事件
+发出时音频还没合成完，无法预计算边界；播放路径的递入节奏与观众听感天然
+同步，且全量/流式两种播法共用同一分接点，接线只此一处。
 
 两个部件：
 
 - :class:`SilenceGapDetector`：纯状态机，逐块喂 PCM（归一化 → 定长帧
-  RMS → 有声/静音判定），返回"本块内是否跨过句间隙"。无副作用，异常
-  由调用方兜底。
+  RMS → 有声/静音判定）。``feed`` 返回"本块内是否跨过句间隙阈值"（间隙
+  达到 ``min_gap_ms`` 那一刻，真值恰一次）；间隙的起止与时长用公开查询方
+  法取：触发时以 :meth:`SilenceGapDetector.accumulated_silence_ms` 反推间隙
+  起点，恢复时以 :meth:`SilenceGapDetector.poll_resumed_gap_ms` 取整段间隙
+  时长。单次间隙只报一次，重新发声后重新武装；无副作用之外的异常由调用
+  方兜底。
 - :class:`SentenceBoundarySink`：``AudioSink`` 协议形状的分接接收方。
-  ``feed`` 是同步接口（不得拖慢播放），除逐块检测外还承担两个发布职责，
-  都经 ``call_soon_threadsafe`` 把事件发布调度回事件循环异步执行——流式
-  播法的 ``feed`` 在工作线程被调，事件总线只能在事件循环线程上操作。
-  其一：本次发声首个音频块递入即发 ``tts.utterance.playback_started``
-  （真正出声时刻，字幕估算时钟的锚点）；其二：检出句间隙发
-  ``tts.utterance.sentence_boundary``。检测与发布的任何异常都就地吞掉记
-  日志，绝不影响音频播放本身。
+  ``feed`` 是同步接口（不得拖慢播放），承担三个发布职责，都经
+  ``call_soon_threadsafe`` 把事件发布调度回事件循环异步执行——流式播法的
+  ``feed`` 在工作线程被调，事件总线只能在事件循环线程上操作。其一：本次
+  发声首个音频块递入即发 ``tts.utterance.playback_started``（真正出声时刻，
+  字幕估算时钟的锚点）；其二：间隙触发时记待发布间隙（起点 = 触发时刻 −
+  已攒静音），音频恢复时发 ``tts.utterance.sentence_boundary``，载荷带间隙
+  时长；低于发布下限（:data:`MIN_PUBLISHED_GAP_MS`，约 300ms）的字间碎停
+  顿/声母爆破低能量段不发布。检测与发布的任何异常都就地吞掉记日志，绝
+  不影响音频播放本身。
 
 会话形状（``start → feed×N → stop``）即 utterance 生命周期：start 复位
-检测器并记录 utterance_id，stop 复位一切状态；utterance 结束后其迟到
-状态自然丢弃。
+检测器并记录 utterance_id，stop 复位一切状态、丢弃未发布的待发间隙（句尾
+静音不需要事件）；utterance 结束后其迟到状态自然丢弃。
 """
 
 from __future__ import annotations
@@ -42,9 +50,12 @@ from src.modules.events.payloads.utterance import (
 from src.modules.logging import get_logger
 from src.modules.utils.time_utils import now_ms
 
-# 判为静音间隙的最短时长；中文 TTS 句间停顿普遍在 200ms 上下，短于此的
-# 音节间隙（声母爆破后的低能量段）不应触发切句
+# 判为静音间隙的最短检测时长；中文 TTS 句间停顿普遍在 200ms 上下，检测
+# 阈值定在此处才能把句间停顿都接住（发布侧另有下限二次过滤）
 DEFAULT_MIN_GAP_MS = 200
+# 句边界事件的发布下限：间隙时长低于此值不发布事件。字间碎停顿与声母爆
+# 破后的低能量段（实测 230ms 字间隙）落在此区间，发出去只会让字幕误切
+MIN_PUBLISHED_GAP_MS = 300
 # 能量判定的帧长；太长会把短促发声糊进静音帧，太短则单帧抖动敏感
 DEFAULT_FRAME_MS = 10
 # 帧 RMS 低于此值判静音。输入先归一化到 [-1, 1]（整型除以满幅），正常
@@ -56,9 +67,12 @@ class SilenceGapDetector:
     """逐块喂 PCM 的静音间隙状态机；单次间隙只报一次，重新发声后重新武装。
 
     内部把输入按定长帧切窗算 RMS，维护"是否已有发声帧 + 当前连续静音帧
-    数"。连续静音攒够 ``min_gap_ms`` 且此前出现过发声帧时返回 True 一次；
-    之后的静音帧不再重复报，直到下一次发声帧把它重新武装——开头静音、
-    句尾收尾静音都不会造成误报或重复报。
+    数"。连续静音攒够 ``min_gap_ms`` 且此前出现过发声帧时，含该块的
+    ``feed`` 返回 True 一次（间隙触发）；之后的静音帧不再重复报。间隙结束
+    （触发后重新见到有声帧）时置位恢复信号，由
+    :meth:`poll_resumed_gap_ms` 取走——返回整段间隙的时长（触发前已攒静音
+    加触发后继续静音，帧精度）。开头静音、句尾收尾静音都不会造成误报或
+    重复报。
     """
 
     def __init__(
@@ -79,9 +93,10 @@ class SilenceGapDetector:
         self._has_voiced = False
         self._silent_frames = 0
         self._gap_reported = False
+        self._resumed_gap_ms = 0
 
     def feed(self, samples: "np.ndarray", sample_rate: int, channels: int = 1) -> bool:
-        """喂入一个 PCM 块；返回本块内是否跨过了句间隙（最多一次）。
+        """喂入一个 PCM 块；返回本块内是否跨过了句间隙阈值（最多一次）。
 
         Args:
             samples: PCM 样本（一维或多维数组；多维按行摊平后取声道均值），
@@ -90,7 +105,7 @@ class SilenceGapDetector:
             channels: 声道数；小于 1 视为 1。
 
         Returns:
-            本块内是否检出一次句间隙。
+            本块内间隙时长是否首次达到检测阈值。
         """
         if sample_rate <= 0:
             return False
@@ -122,10 +137,31 @@ class SilenceGapDetector:
                     self._gap_reported = True
                     crossed = True
             else:
+                if self._gap_reported:
+                    # 触发后重新见到有声帧：间隙结束，记下整段时长供查询
+                    self._resumed_gap_ms = self._silent_frames * self._frame_ms
+                    self._gap_reported = False
                 self._has_voiced = True
                 self._silent_frames = 0
-                self._gap_reported = False
         return crossed
+
+    def accumulated_silence_ms(self) -> int:
+        """当前连续静音的累计时长（帧精度）。
+
+        间隙触发（``feed`` 返回 True）后立即查询，得到触发时刻已攒的静音
+        时长，调用方用"当前时刻 − 该值"反推间隙起点。
+        """
+        return self._silent_frames * self._frame_ms
+
+    def poll_resumed_gap_ms(self) -> int:
+        """取走最近一次恢复的间隙时长（毫秒，帧精度）；无未取的恢复信号返回 0。
+
+        "恢复"指间隙触发之后检测器重新见到有声帧；返回非零即消费掉该信号，
+        再次调用返回 0，直到下一个间隙结束。
+        """
+        gap_ms = self._resumed_gap_ms
+        self._resumed_gap_ms = 0
+        return gap_ms
 
     @staticmethod
     def _to_mono_float(samples: "np.ndarray", channels: int) -> "np.ndarray":
@@ -147,11 +183,13 @@ class SilenceGapDetector:
 
 
 class SentenceBoundarySink:
-    """音频分接接收方（``AudioSink`` 会话形状）：报出声时刻、顺带检句间隙发事件。
+    """音频分接接收方（``AudioSink`` 会话形状）：报出声时刻、间隙恢复后发句边界事件。
 
     一次发言 = 一次 ``start → feed×N → stop``。``feed`` 同步、非阻塞：首个
-    块先报 ``playback_started``（真正出声，只报一次），再算检测器、检出后把
-    事件发布调度回事件循环，不在播放线程上做任何慢操作。
+    块先报 ``playback_started``（真正出声，只报一次），再算检测器；间隙触
+    发只记待发布（起点 = 触发时刻 − 触发时已攒静音），音频恢复时把事件发
+    布调度回事件循环，不在播放线程上做任何慢操作。会话结束（``stop``）时
+    未恢复的待发间隙直接丢弃——句尾静音没有"恢复时刻"可发。
     """
 
     def __init__(
@@ -167,6 +205,9 @@ class SentenceBoundarySink:
         self._utterance_id: str = ""
         self._segment_index = 0
         self._playback_started_sent = False
+        # 待发布的间隙：起点毫秒时刻（间隙在声卡上开始静音的时刻）；None =
+        # 当前没有待发布的间隙（同一时间至多一个，间隙之间必有发声）
+        self._pending_gap_start_ms: Optional[int] = None
         # feed 可能从播放工作线程被调（流式写块走线程池），事件发布须回到
         # 事件循环线程：start 时（必在循环线程）捕获循环引用
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -178,13 +219,14 @@ class SentenceBoundarySink:
             self._utterance_id = utterance_id
             self._segment_index = 0
             self._playback_started_sent = False
+            self._pending_gap_start_ms = None
             self._loop = asyncio.get_running_loop()
         except Exception as exc:  # noqa: BLE001 - 装饰性路径边界
             self.logger.warning(f"句间隙检测会话启动异常（本句不检测）: {exc}")
             self._utterance_id = ""
 
     def feed(self, chunk: "np.ndarray", sample_rate: int) -> None:
-        """递入一个音频块（同步、非阻塞）；首块报出声时刻，检出间隙报句边界。"""
+        """递入一个音频块（同步、非阻塞）；首块报出声时刻，间隙恢复报句边界。"""
         if not self._utterance_id:
             return
         try:
@@ -193,27 +235,39 @@ class SentenceBoundarySink:
                 self._playback_started_sent = True
                 self._schedule_playback_started()
             if self._detector.feed(chunk, sample_rate):
-                self._segment_index += 1
-                self._schedule_emit()
+                # 间隙触发：起点 = 本块时刻 − 触发时已攒静音（帧精度反推）
+                self._pending_gap_start_ms = now_ms() - self._detector.accumulated_silence_ms()
+            resumed_gap_ms = self._detector.poll_resumed_gap_ms()
+            if resumed_gap_ms > 0 and self._pending_gap_start_ms is not None:
+                resume_ms = now_ms()
+                self._pending_gap_start_ms = None
+                if resumed_gap_ms >= MIN_PUBLISHED_GAP_MS:
+                    self._segment_index += 1
+                    self._schedule_emit(resume_ms, resumed_gap_ms)
         except Exception as exc:  # noqa: BLE001 - 装饰性路径边界
             self.logger.warning(f"句间隙检测异常（已忽略）: utterance_id={self._utterance_id}, err={exc}")
 
     def stop(self) -> None:
-        """会话结束（播放器播完时同步调用）：复位一切会话状态。"""
+        """会话结束（播放器播完时同步调用）：复位一切会话状态。
+
+        未发布（音频恢复前会话就结束）的待发间隙直接丢弃：句尾静音不需要
+        事件，字幕段切换由 finished 与兜底定时收尾。
+        """
         self._detector.reset()
         self._utterance_id = ""
         self._segment_index = 0
         self._playback_started_sent = False
+        self._pending_gap_start_ms = None
         self._loop = None
 
-    def _schedule_emit(self) -> None:
+    def _schedule_emit(self, resume_ms: int, gap_duration_ms: int) -> None:
         """把事件发布调度回事件循环线程（feed 可能在工作线程）。"""
         loop = self._loop
         if loop is None or loop.is_closed():
             return
         utterance_id = self._utterance_id
         segment_index = self._segment_index
-        loop.call_soon_threadsafe(self._spawn_emit, utterance_id, segment_index)
+        loop.call_soon_threadsafe(self._spawn_emit, utterance_id, segment_index, resume_ms, gap_duration_ms)
 
     def _schedule_playback_started(self) -> None:
         """把播放开始事件发布调度回事件循环线程（feed 可能在工作线程）。"""
@@ -223,15 +277,15 @@ class SentenceBoundarySink:
         utterance_id = self._utterance_id
         loop.call_soon_threadsafe(self._spawn_playback_started_emit, utterance_id)
 
-    def _spawn_emit(self, utterance_id: str, segment_index: int) -> None:
+    def _spawn_emit(self, utterance_id: str, segment_index: int, resume_ms: int, gap_duration_ms: int) -> None:
         """在事件循环线程创建发布任务（call_soon_threadsafe 的回调面）。"""
-        asyncio.get_running_loop().create_task(self._emit(utterance_id, segment_index))
+        asyncio.get_running_loop().create_task(self._emit(utterance_id, segment_index, resume_ms, gap_duration_ms))
 
     def _spawn_playback_started_emit(self, utterance_id: str) -> None:
         """在事件循环线程创建播放开始发布任务（call_soon_threadsafe 的回调面）。"""
         asyncio.get_running_loop().create_task(self._emit_playback_started(utterance_id))
 
-    async def _emit(self, utterance_id: str, segment_index: int) -> None:
+    async def _emit(self, utterance_id: str, segment_index: int, resume_ms: int, gap_duration_ms: int) -> None:
         """发布句边界事件；发布失败只记日志（字幕还有兜底定时，不致命）。"""
         if self._event_bus is None:
             return
@@ -239,7 +293,8 @@ class SentenceBoundarySink:
             payload = UtteranceSentenceBoundaryPayload(
                 utterance_id=utterance_id,
                 segment_index=segment_index,
-                timestamp_ms=now_ms(),
+                gap_duration_ms=gap_duration_ms,
+                timestamp_ms=resume_ms,
             )
             await self._event_bus.emit(CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, payload, source="tts")
         except Exception as exc:  # noqa: BLE001 - 装饰性路径边界
@@ -263,6 +318,7 @@ __all__ = [
     "SilenceGapDetector",
     "SentenceBoundarySink",
     "DEFAULT_MIN_GAP_MS",
+    "MIN_PUBLISHED_GAP_MS",
     "DEFAULT_FRAME_MS",
     "DEFAULT_SILENCE_THRESHOLD",
 ]
