@@ -179,20 +179,6 @@ SAMPLE_NOTES = """运营写在最前面的说明
 # 动态主从测试的替身（自 test_dynamic_lead.py 迁入）
 
 
-class FakeClock:
-    """确定性假时钟（毫秒）。"""
-
-    def __init__(self, start_ms: int = 1_800_000_000_000) -> None:
-        self.now: int = start_ms
-
-    def __call__(self) -> int:
-        return self.now
-
-    def advance(self, delta_ms: int) -> int:
-        self.now += delta_ms
-        return self.now
-
-
 class FakeAutonomousGameAgent(BaseAgent):
     """通用自主领航型假游戏 Agent（刻意不用具体游戏名，验证游戏无关边界）。"""
 
@@ -298,13 +284,67 @@ class FakeAutonomousGameAgent(BaseAgent):
 
 
 class FakeRundownRepo:
-    """只读流程单仓储替身。"""
+    """流程单仓储替身：内存字典存取，可只读预置一份，也可增删改查模拟运行中写入。
 
-    def __init__(self, rundown: Rundown) -> None:
-        self._rundown = rundown
+    构造时传入 ``rundown`` 即预置该份流程单（只读用例的形态）；不传则从空库开始，
+    经 ``upsert_rundown`` / ``list_rundowns`` / ``delete_rundown`` 模拟流程单库的
+    增删改查。测试也可直接往 ``_store`` 播种绕过异步接口。
+    """
+
+    def __init__(self, rundown: Optional[Rundown] = None) -> None:
+        self._store: Dict[str, Rundown] = {}
+        if rundown is not None:
+            self._store[rundown.rundown_id] = rundown
+
+    async def upsert_rundown(self, rundown: Rundown) -> None:
+        self._store[rundown.rundown_id] = rundown
 
     async def get_rundown(self, rundown_id: str) -> Optional[Rundown]:
-        return self._rundown if rundown_id == self._rundown.rundown_id else None
+        return self._store.get(rundown_id)
+
+    async def list_rundowns(self) -> List[Rundown]:
+        return list(self._store.values())
+
+    async def delete_rundown(self, rundown_id: str) -> bool:
+        return self._store.pop(rundown_id, None) is not None
+
+
+class RecordingReplier:
+    """记录 ``generate`` 入参的回复器替身：预算值与出话内容由构造参数定制。
+
+    每次调用的关键字入参按序记进 ``generate_calls``；``budget_for`` 按
+    ``has_target`` 返回构造时给定的两档预算。缺省出话固定回 ``speech``；
+    测试需要按入参出话（如按 keep_names 拼欢迎语、按轮次编号）时，在构造后
+    覆写 ``respond`` 属性——它接收本次调用入参的拷贝，返回完整出话字典，
+    此时 ``generate_calls`` 已含本次调用，可直接用 ``len`` 做轮次编号。
+    """
+
+    def __init__(
+        self,
+        *,
+        speech: str = "这句是测试台词",
+        llm_request_id: Optional[str] = "req_test",
+        budget_with_target: int = 70,
+        budget_without_target: int = 30,
+    ) -> None:
+        self.generate_calls: List[Dict[str, Any]] = []
+        self._speech = speech
+        self._llm_request_id = llm_request_id
+        self._budget_with_target = budget_with_target
+        self._budget_without_target = budget_without_target
+        self.respond: Callable[[Dict[str, Any]], Dict[str, Any]] = self._fixed_response
+
+    def _fixed_response(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        del kwargs
+        return {"speech": self._speech, "llm_request_id": self._llm_request_id}
+
+    def budget_for(self, mode: str, *, has_target: bool) -> int:
+        del mode
+        return self._budget_with_target if has_target else self._budget_without_target
+
+    async def generate(self, **kwargs: Any) -> Dict[str, Any]:
+        self.generate_calls.append(dict(kwargs))
+        return self.respond(dict(kwargs))
 
 
 class FakeGameToolProvider(BaseToolProvider):

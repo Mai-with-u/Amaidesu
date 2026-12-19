@@ -113,7 +113,9 @@ async def test_setup_starts_only_when_enabled_and_auto_start(store: SQLiteDataba
 async def test_enabled_emits_danmaku_marked_as_simulated(store: SQLiteDatabase) -> None:
     bus = EventBus()
     received = _record_messages(bus)
-    service, _ = _service(store, bus, FakeLLMService(reply="测试弹幕", tokens=5), session_manager=FakeSessionManager())
+    service, _ = _service(
+        store, bus, FakeLLMService(reply="测试弹幕", tokens=5), session_manager=FakeSessionManager(active_pk=1)
+    )
     await service.setup(
         enabled_config(**FIXED, gift_probability=0.0, warmup_duration_s=0.0), auto_start=True
     )  # 关礼物，只走弹幕
@@ -133,7 +135,7 @@ async def test_stop_and_cleanup_are_idempotent(store: SQLiteDatabase) -> None:
     await idle.cleanup()
     assert idle.is_running is False
 
-    service, _ = _service(store, session_manager=FakeSessionManager())
+    service, _ = _service(store, session_manager=FakeSessionManager(active_pk=1))
     await service.setup(enabled_config(**FIXED), auto_start=True)
     assert service.is_running is True
     await service.stop()
@@ -144,7 +146,7 @@ async def test_stop_and_cleanup_are_idempotent(store: SQLiteDatabase) -> None:
 
 
 async def test_stop_propagates_outer_cancellation(store: SQLiteDatabase) -> None:
-    service, _ = _service(store, session_manager=FakeSessionManager())
+    service, _ = _service(store, session_manager=FakeSessionManager(active_pk=1))
     await service.setup(enabled_config(**FIXED), auto_start=True)
     current = asyncio.current_task()
     assert current is not None
@@ -154,7 +156,7 @@ async def test_stop_propagates_outer_cancellation(store: SQLiteDatabase) -> None
 
 
 async def test_run_loop_reraises_cancellation(store: SQLiteDatabase) -> None:
-    service, _ = _service(store, session_manager=FakeSessionManager())
+    service, _ = _service(store, session_manager=FakeSessionManager(active_pk=1))
     await service.setup(enabled_config(**FIXED), auto_start=True)
     assert service._task is not None
     service._task.cancel()
@@ -167,7 +169,7 @@ async def test_replay_finishes_naturally_and_is_restartable(store: SQLiteDatabas
     bus = EventBus()
     received = _record_messages(bus)
     await _seed_chat(store, "2026-09-01", rows=2)
-    service, _ = _service(store, bus, session_manager=FakeSessionManager())
+    service, _ = _service(store, bus, session_manager=FakeSessionManager(active_pk=1))
     await service.setup(
         enabled_config(mode="replay", replay_date="2026-09-01", replay_speed=100.0), auto_start=True
     )  # 近似全速回放
@@ -187,7 +189,7 @@ async def test_replay_finishes_naturally_and_is_restartable(store: SQLiteDatabas
 async def test_start_reports_rejection_reason_and_single_message_replay_finishes_instantly(
     store: SQLiteDatabase,
 ) -> None:
-    service, _ = _service(store, session_manager=FakeSessionManager())
+    service, _ = _service(store, session_manager=FakeSessionManager(active_pk=1))
     await service.setup(enabled_config(mode="replay"))
     try:
         no_date = await service.start()
@@ -206,7 +208,7 @@ async def test_start_reports_rejection_reason_and_single_message_replay_finishes
 
 
 async def test_fatal_llm_error_stops_loop_and_records_last_error(store: SQLiteDatabase) -> None:
-    service, fatal = _service(store, llm=_FatalLLMService(), session_manager=FakeSessionManager())
+    service, fatal = _service(store, llm=_FatalLLMService(), session_manager=FakeSessionManager(active_pk=1))
     await service.setup(enabled_config(**FIXED, gift_probability=0.0, warmup_duration_s=0.0), auto_start=True)
     try:
         await _wait_until(lambda: not service.is_running, 8.0)
@@ -238,7 +240,9 @@ async def test_pay_branch_probabilities_come_fromenabled_config(
     monkeypatch.setattr("src.modules.simulator.service.random.random", lambda: next(scripted, 0.99))
     bus = EventBus()
     received = _record_messages(bus)
-    service, _ = _service(store, bus, FakeLLMService(reply="普通弹幕", tokens=5), session_manager=FakeSessionManager())
+    service, _ = _service(
+        store, bus, FakeLLMService(reply="普通弹幕", tokens=5), session_manager=FakeSessionManager(active_pk=1)
+    )
     # gift_probability 拉满上限 0.5，配合脚本 gift_roll 必进付费分支
     await service.setup(
         enabled_config(**FIXED, warmup_duration_s=0.0, gift_probability=0.5, **overrides), auto_start=True

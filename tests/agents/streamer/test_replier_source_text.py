@@ -24,6 +24,7 @@ from src.agents.streamer.trigger_cause import TriggerCause, TriggerKind
 from src.modules.events.payloads.room import RoomMessagePayload, RoomMessageUser
 from src.modules.llm.payload import Response, ToolCall
 from src.modules.tools.models import ToolInvocation
+from tests.agents.streamer.helpers import RecordingReplier
 
 
 @dataclass(frozen=True)
@@ -186,17 +187,6 @@ async def test_planner_hands_fresh_game_chat_to_reply_tool() -> None:
     assert not hasattr(provider, "_round_game_chat")
 
 
-class _RecordingReplier:
-    """回复器桩：记下 reply 工具交来的已说台词，固定回一句新台词。"""
-
-    def __init__(self) -> None:
-        self.recent_speeches: List[Any] = []
-
-    async def generate(self, **kwargs: Any) -> Dict[str, Any]:
-        self.recent_speeches.append(kwargs["recent_speeches"])
-        return {"speech": "这句是新的", "llm_request_id": None}
-
-
 @pytest.mark.parametrize(
     ("attachment", "history", "expected"),
     [
@@ -215,7 +205,7 @@ async def test_reply_tool_hands_recent_speeches_to_the_replier(
     attachment: Optional[ReplyRoundAttachment], history: Optional[List[Any]], expected: List[str]
 ) -> None:
     """她刚说过的话和发言闸查重用同一份语料：先交回复器列出来，生成后再拿来查重。"""
-    replier = _RecordingReplier()
+    replier = RecordingReplier(speech="这句是新的", llm_request_id=None)
     provider = ReplyToolProvider(
         replier=cast(Replier, replier), history_provider=(lambda: history) if history is not None else None
     )
@@ -228,7 +218,7 @@ async def test_reply_tool_hands_recent_speeches_to_the_replier(
         )
     )
     assert result.success is True
-    assert replier.recent_speeches == [expected]
+    assert [call["recent_speeches"] for call in replier.generate_calls] == [expected]
 
 
 async def test_executor_splits_game_chat_view() -> None:

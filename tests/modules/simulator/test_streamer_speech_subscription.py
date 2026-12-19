@@ -32,7 +32,7 @@ async def started(event_bus: EventBus, store: SQLiteDatabase):
         sim_repo=store.sim,
         chat_repo=store.chat,
         services_by_type={type(llm): llm},
-        session_manager=FakeSessionManager(),
+        session_manager=FakeSessionManager(active_pk=1),
     )
     await service.setup(
         enabled_config(cadence_mode="fixed", fixed_interval_s=1.0, gift_probability=0.0, warmup_duration_s=0.0),

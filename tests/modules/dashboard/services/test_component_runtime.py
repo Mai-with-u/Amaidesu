@@ -17,6 +17,7 @@ from src.modules.dashboard.services.component_runtime import (
     restart_component,
 )
 from src.modules.prompts import PromptManager
+from tests.modules.agents.fakes import FakeAgentManager
 
 
 # -------------------- 测试替身 --------------------
@@ -75,53 +76,6 @@ class _FakeCollectorManager:
     async def disable_collector(self, name: str) -> bool:
         self.disable_calls.append(name)
         self.unregister(name)
-        return True
-
-
-class _FakeAgentManager:
-    """最小 Agent 管理器替身：记录 enable 入参（config / llm / prompt 管理器透传）。"""
-
-    def __init__(self, fail_stop: bool = False) -> None:
-        self.agents: Dict[str, Any] = {}
-        self.enable_calls: List[dict] = []
-        self.disable_calls: List[str] = []
-        self.fail_stop = fail_stop
-        self.running: set[str] = set()
-
-    def get_agent_by_name(self, name: str) -> Optional[Any]:
-        return self.agents.get(name)
-
-    def list_running(self) -> List[str]:
-        return sorted(self.running)
-
-    def register(self, name: str, agent: Any) -> None:
-        self.agents[name] = agent
-
-    def unregister(self, name: str) -> None:
-        self.agents.pop(name, None)
-
-    async def start_agent(self, name: str) -> bool:
-        return name in self.agents
-
-    async def enable_agent(
-        self,
-        name: str,
-        config: Optional[dict] = None,
-        *,
-        deps: Any = None,
-        **_kwargs: Any,
-    ) -> bool:
-        self.enable_calls.append({"name": name, "config": dict(config or {}), "deps": deps})
-        self.register(name, object())
-        self.running.add(name)
-        return True
-
-    async def disable_agent(self, name: str) -> bool:
-        self.disable_calls.append(name)
-        if self.fail_stop:
-            return False
-        self.unregister(name)
-        self.running.discard(name)
         return True
 
 
@@ -194,7 +148,7 @@ def test_restart_skips_components_not_running() -> None:
 def test_restart_agent_passes_fresh_config_and_shared_managers() -> None:
     llm = object()
     prompts = object()
-    manager = _FakeAgentManager()
+    manager = FakeAgentManager()
     manager.register("streamer", object())
     ctx = ComponentRuntimeContext(agent_manager=manager, llm_manager=llm, prompt_manager=prompts)
 
@@ -211,7 +165,7 @@ def test_restart_agent_passes_fresh_config_and_shared_managers() -> None:
 def test_dynamic_enable_passes_the_task_tracker_like_startup() -> None:
     """看板里启用、重建的 Agent 和配置启动的一样拿到任务跟踪器与它的记录表：游戏 Agent 才追踪委派任务号。"""
     tracker = SimpleNamespace(task_records=object())
-    server = SimpleNamespace(agent_manager=_FakeAgentManager(), task_tracker=tracker)
+    server = SimpleNamespace(agent_manager=FakeAgentManager(), task_tracker=tracker)
     ctx = ComponentRuntimeContext.from_server(server)
     assert ctx.task_tracker is tracker
     ctx.agent_manager.register("minecraft", object())
@@ -224,7 +178,7 @@ def test_dynamic_enable_passes_the_task_tracker_like_startup() -> None:
 
 
 def test_restart_reports_stop_failure_and_keeps_old_instance() -> None:
-    manager = _FakeAgentManager(fail_stop=True)
+    manager = FakeAgentManager(fail_stop=True)
     old_agent = object()
     manager.register("streamer", old_agent)
     ctx = ComponentRuntimeContext(agent_manager=manager)
@@ -242,7 +196,7 @@ def test_restart_reports_stop_failure_and_keeps_old_instance() -> None:
 def test_hot_apply_reports_restarted_skipped_and_failures(tmp_path: Path) -> None:
     collector_manager = _FakeCollectorManager()
     collector_manager.register(_FakeCollector("console_input"))
-    agent_manager = _FakeAgentManager()
+    agent_manager = FakeAgentManager()
     agent_manager.register("streamer", object())
     ctx = ComponentRuntimeContext(collector_manager=collector_manager, agent_manager=agent_manager)
 
@@ -274,7 +228,7 @@ def test_hot_apply_reports_restarted_skipped_and_failures(tmp_path: Path) -> Non
 def test_hot_apply_isolated_component_failure_does_not_block_others(tmp_path: Path) -> None:
     collector_manager = _FakeCollectorManager()
     collector_manager.register(_FakeCollector("console_input"))
-    agent_manager = _FakeAgentManager(fail_stop=True)
+    agent_manager = FakeAgentManager(fail_stop=True)
     agent_manager.register("streamer", object())
     ctx = ComponentRuntimeContext(collector_manager=collector_manager, agent_manager=agent_manager)
     config_service = _FakeConfigService({"agents": {"streamer": {}}})
@@ -310,7 +264,7 @@ def test_plan_starts_desired_stops_absent_and_keeps_matching(tmp_path: Path) -> 
     running_console = _FakeCollector("console_input")
     collector_manager.register(running_console)
     running_console.started = True
-    agent_manager = _FakeAgentManager()
+    agent_manager = FakeAgentManager()
     agent_manager.register("streamer", object())
     agent_manager.running.add("streamer")
     agent_manager.register("minecraft", object())
@@ -341,7 +295,7 @@ def test_plan_starts_desired_stops_absent_and_keeps_matching(tmp_path: Path) -> 
 
 def test_plan_never_stops_resident_streamer(tmp_path: Path) -> None:
     """主播 Agent 常驻：不在期望集也永不停止，收尾写盘的名单同样保留（服务层兜底）。"""
-    agent_manager = _FakeAgentManager()
+    agent_manager = FakeAgentManager()
     agent_manager.register("streamer", object())
     agent_manager.running.add("streamer")
     ctx = ComponentRuntimeContext(agent_manager=agent_manager)
@@ -360,7 +314,7 @@ def test_plan_writeback_preserves_resident_when_plan_lists_other_agents(tmp_path
     写盘环节与停止环节适用同一条常驻规则：漏掉停止侧会当场停主播，漏掉
     写盘侧则进程重启后主播不再装配、寻址主播的请求全部 404。
     """
-    agent_manager = _FakeAgentManager()
+    agent_manager = FakeAgentManager()
     agent_manager.register("streamer", object())
     agent_manager.running.add("streamer")
     agent_manager.register("minecraft", object())
@@ -377,7 +331,7 @@ def test_plan_writeback_preserves_resident_when_plan_lists_other_agents(tmp_path
 
 def test_plan_starts_absent_resident_streamer(tmp_path: Path) -> None:
     """主播未在运行（如进程按缺失名单重启后未装配）时，意图对齐把它拉起并写回名单。"""
-    agent_manager = _FakeAgentManager()
+    agent_manager = FakeAgentManager()
     agent_manager.register("minecraft", object())
     agent_manager.running.add("minecraft")
     ctx = ComponentRuntimeContext(agent_manager=agent_manager)
@@ -393,7 +347,7 @@ def test_plan_starts_absent_resident_streamer(tmp_path: Path) -> None:
 
 def test_plan_skips_companions_and_unknown_groups(tmp_path: Path) -> None:
     """附属采集器随 Agent 开关不单独处理；未知组件组跳过；两者都不进期望名单。"""
-    agent_manager = _FakeAgentManager()
+    agent_manager = FakeAgentManager()
     agent_manager.register("streamer", object())
     agent_manager.running.add("streamer")
     ctx = ComponentRuntimeContext(collector_manager=_FakeCollectorManager(), agent_manager=agent_manager)
@@ -420,7 +374,7 @@ def test_plan_skips_companions_and_unknown_groups(tmp_path: Path) -> None:
 def test_plan_isolated_failures_do_not_block_others(tmp_path: Path) -> None:
     """单项停止失败只记回执：其余启动与收尾写盘照常完成。"""
     collector_manager = _FakeCollectorManager()
-    agent_manager = _FakeAgentManager(fail_stop=True)
+    agent_manager = FakeAgentManager(fail_stop=True)
     agent_manager.register("streamer", object())
     agent_manager.running.add("streamer")
     agent_manager.register("minecraft", object())
@@ -448,7 +402,7 @@ def test_plan_isolated_failures_do_not_block_others(tmp_path: Path) -> None:
 def test_plan_records_config_sync_error_without_rolling_back(tmp_path: Path) -> None:
     """名单写盘失败如实上报 config_error，已完成的实例层对齐不回滚。"""
     collector_manager = _FakeCollectorManager()
-    agent_manager = _FakeAgentManager()
+    agent_manager = FakeAgentManager()
     agent_manager.register("streamer", object())
     agent_manager.running.add("streamer")
     ctx = ComponentRuntimeContext(collector_manager=collector_manager, agent_manager=agent_manager)

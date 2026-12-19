@@ -16,24 +16,9 @@ from src.modules.config.multi_file_loader import generate_default_configs, updat
 from src.modules.config.service import ConfigService
 from src.modules.storage.models.rundown import Rundown
 
+from tests.agents.streamer.helpers import FakeRundownRepo
 from tests.dashboard.fakes import database_stub
-
-
-class FakeRundownRepo:
-    def __init__(self) -> None:
-        self._store: Dict[str, Any] = {}
-
-    async def upsert_rundown(self, rundown: Any) -> None:
-        self._store[rundown.rundown_id] = rundown
-
-    async def get_rundown(self, rundown_id: str) -> Optional[Any]:
-        return self._store.get(rundown_id)
-
-    async def list_rundowns(self) -> List[Any]:
-        return list(self._store.values())
-
-    async def delete_rundown(self, rundown_id: str) -> bool:
-        return self._store.pop(rundown_id, None) is not None
+from tests.modules.agents.fakes import FakeAgentManager
 
 
 class FakeStreamerAgent:
@@ -68,14 +53,6 @@ class FakeSwitchAgent(FakeStreamerAgent):
         if self.switch_raises:
             raise RuntimeError("boom")
         return self.switch_result
-
-
-class _FakeAgentManager:
-    def __init__(self, agent: Optional[FakeStreamerAgent]) -> None:
-        self._agent = agent
-
-    def get_agent_by_name(self, name: str) -> Optional[FakeStreamerAgent]:
-        return self._agent if name == "streamer" else None
 
 
 def _definition(rundown_id: str = "", *, dup_segment_ids: bool = False) -> Dict[str, Any]:
@@ -128,7 +105,7 @@ def make_client(mount, config_dir: Path, repo: FakeRundownRepo):
         service.initialize()
         return mount(
             config_service=service,
-            agent_manager=_FakeAgentManager(agent),
+            agent_manager=FakeAgentManager(agent),
             database=database_stub(rundowns=repo if with_repo else None),
         )
 

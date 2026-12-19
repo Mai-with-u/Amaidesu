@@ -34,9 +34,18 @@ class FakeClock:
         """当前假时刻（Unix epoch 毫秒）。"""
         return self._now_ms
 
+    def __call__(self) -> int:
+        """与 ``now_ms`` 同义，便于把时钟实例直接当时刻回调注入。"""
+        return self._now_ms
+
     def tick(self, ms: int) -> None:
         """把假时钟向前推进 ms 毫秒。"""
         self._now_ms += ms
+
+    def advance(self, delta_ms: int) -> int:
+        """推进 ms 毫秒并返回推进后的时刻（``tick`` 的带返回值形态）。"""
+        self._now_ms += delta_ms
+        return self._now_ms
 
 
 def llm_response(**fields: Any) -> Response:

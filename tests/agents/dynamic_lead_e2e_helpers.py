@@ -29,7 +29,7 @@ from tests.agents.minecraft_v1_fakes import (
     assemble_minecraft_agent,
     offline_config,
 )
-from tests.agents.streamer.helpers import make_streamer_agent
+from tests.agents.streamer.helpers import FakeRundownRepo, make_streamer_agent
 from tests.modules.llm.fakes import FakeLLMManager
 
 
@@ -79,16 +79,6 @@ def play_then_play_rundown() -> Rundown:
             ),
         ],
     )
-
-
-class FakeRundownRepo:
-    """只读流程单仓储替身。"""
-
-    def __init__(self, rundown: Rundown) -> None:
-        self._rundown = rundown
-
-    async def get_rundown(self, rundown_id: str) -> Optional[Rundown]:
-        return self._rundown if rundown_id == self._rundown.rundown_id else None
 
 
 class ProfileRoutedFakeLLM(FakeLLMManager):

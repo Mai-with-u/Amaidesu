@@ -57,12 +57,13 @@ from src.modules.tools.provider import make_provider_from_specs
 from src.modules.tools.registry import ToolRegistry
 from tests.agents.streamer.helpers import (
     FakeAutonomousGameAgent,
-    FakeClock,
     FakeGameToolProvider,
     FakeRoundExecutor,
     FakeRundownRepo,
+    RecordingReplier,
     make_streamer_agent,
 )
+from tests.helpers import FakeClock
 from tests.modules.llm.fakes import FakeLLMManager
 
 
@@ -942,15 +943,8 @@ async def test_game_commentary_correction_bypasses_min_interval_debounce(prompts
     await game.start()
 
     lines = iter(["刚才看到一块亮晶晶的钻石矿！", "哎呀看花眼啦，凑近一看其实是铁矿石！"])
-
-    class _SeqReplier:
-        def budget_for(self, mode: str, *, has_target: bool) -> int:
-            del mode, has_target
-            return 60
-
-        async def generate(self, **kwargs: Any) -> Dict[str, Any]:
-            del kwargs
-            return {"speech": next(lines), "llm_request_id": "req_corr"}
+    replier = RecordingReplier(budget_with_target=60, budget_without_target=60)
+    replier.respond = lambda _kwargs: {"speech": next(lines), "llm_request_id": "req_corr"}
 
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
     agent = make_streamer_agent(
@@ -959,7 +953,7 @@ async def test_game_commentary_correction_bypasses_min_interval_debounce(prompts
             "game_lead_commentary_min_interval_ms": 8_000,
         },
         prompt=prompts,
-        replier=_SeqReplier(),
+        replier=replier,
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         lead_coordinator=lead_coord,
@@ -1666,17 +1660,11 @@ async def test_commentary_same_round_dedup_releases_on_dropped_failed_and_death(
             if utterance_id:
                 finished_ids.append(utterance_id)
 
-    reply_idx = {"n": 0}
-
-    class _SeqReplier:
-        def budget_for(self, mode: str, *, has_target: bool) -> int:
-            del mode, has_target
-            return 60
-
-        async def generate(self, **kwargs: Any) -> Dict[str, Any]:
-            reply_idx["n"] += 1
-            plan = kwargs["plan"]
-            return {"speech": f"播报{reply_idx['n']}：{plan.topic_summary}", "llm_request_id": f"req_{reply_idx['n']}"}
+    replier = RecordingReplier(budget_with_target=60, budget_without_target=60)
+    replier.respond = lambda kwargs: {
+        "speech": f"播报{len(replier.generate_calls)}：{kwargs['plan'].topic_summary}",
+        "llm_request_id": f"req_{len(replier.generate_calls)}",
+    }
 
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
     agent = make_streamer_agent(
@@ -1685,7 +1673,7 @@ async def test_commentary_same_round_dedup_releases_on_dropped_failed_and_death(
             "game_lead_commentary_min_interval_ms": 8_000,
         },
         prompt=prompts,
-        replier=_SeqReplier(),
+        replier=replier,
         round_executor=FakeRoundExecutor(),
         event_bus=bus,
         lead_coordinator=lead_coord,
@@ -1849,20 +1837,11 @@ async def test_commentary_in_flight_remember_round_failure_and_death_do_not_lock
                 fail_done.set()
                 raise exc
 
-    reply_idx = {"n": 0}
-
-    class _RaceReplier:
-        def budget_for(self, mode: str, *, has_target: bool) -> int:
-            del mode, has_target
-            return 60
-
-        async def generate(self, **kwargs: Any) -> Dict[str, Any]:
-            reply_idx["n"] += 1
-            plan = kwargs["plan"]
-            return {
-                "speech": f"竞态播报{reply_idx['n']}：{plan.topic_summary}",
-                "llm_request_id": f"req_r_{reply_idx['n']}",
-            }
+    race_replier = RecordingReplier(budget_with_target=60, budget_without_target=60)
+    race_replier.respond = lambda kwargs: {
+        "speech": f"竞态播报{len(race_replier.generate_calls)}：{kwargs['plan'].topic_summary}",
+        "llm_request_id": f"req_r_{len(race_replier.generate_calls)}",
+    }
 
     scope = _PausingSessionScope(game_timeline=GameTimeline(), timeline=MagicMock(), chat=None, session_manager=None)
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
@@ -1872,7 +1851,7 @@ async def test_commentary_in_flight_remember_round_failure_and_death_do_not_lock
             "game_lead_commentary_min_interval_ms": 8_000,
         },
         prompt=prompts,
-        replier=_RaceReplier(),
+        replier=race_replier,
         round_executor=FakeRoundExecutor(),
         session_scope=scope,
         event_bus=bus,

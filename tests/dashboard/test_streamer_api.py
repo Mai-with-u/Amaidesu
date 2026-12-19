@@ -14,6 +14,8 @@ import pytest
 from src.modules.config.multi_file_loader import generate_default_configs, update_config_values
 from src.modules.config.service import ConfigService
 
+from tests.modules.agents.fakes import FakeAgentManager
+
 
 class FakeStreamerAgent:
     def __init__(
@@ -62,14 +64,6 @@ class FakeStreamerAgent:
             raise self._trigger_exception
 
 
-class _FakeAgentManager:
-    def __init__(self, agent: Optional[FakeStreamerAgent]) -> None:
-        self._agent = agent
-
-    def get_agent_by_name(self, name: str) -> Optional[FakeStreamerAgent]:
-        return self._agent if name == "streamer" else None
-
-
 @pytest.fixture
 def streamer_client(mount, tmp_path: Path):
     """streamer_client(agent, proactive_enabled=False)：七文件基线 + 统一管线铺设 proactive 开关。"""
@@ -81,7 +75,7 @@ def streamer_client(mount, tmp_path: Path):
         update_config_values(config_dir, "agents.toml", {"agents.streamer.proactive.enabled": proactive_enabled})
         service = ConfigService(base_dir=str(tmp_path))
         service.initialize()
-        return mount(config_service=service, agent_manager=_FakeAgentManager(agent))
+        return mount(config_service=service, agent_manager=FakeAgentManager(agent))
 
     return _make
 
