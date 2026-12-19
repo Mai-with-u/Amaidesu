@@ -877,6 +877,64 @@ async def test_streamer_chat_send_does_not_double_record_when_player_chat_interl
         await bus.cleanup()
 
 
+async def test_inventory_only_change_triggers_tail_state_without_other_dirty_flags() -> None:
+    """仅背包读数变化（承诺表与设施目录都干净）也独立触发尾部 [当前任务状态] 追加，不再依赖其他状态搭便车。"""
+    clock = FakeClock(7_000_000)
+    bus = EventBus(enable_stats=False)
+    registry = ToolRegistry(event_bus=bus)
+    manager = AgentManager(tool_registry=registry)
+    manager.register(StreamerPlaceholder())
+    coord = LeadCoordinator(manager, event_bus=bus, clock=clock.now_ms)
+
+    server = FakeMaicraft()
+    server.enter_world("save_inventory_gate_1", "背包通道测试档")
+
+    step = {"n": 0}
+
+    def script(messages: List[Dict[str, Any]]) -> Response:
+        step["n"] += 1
+        if step["n"] == 1:
+            # 第 2 步 observe(self) 发出前改背包：模拟这步推理期间吃掉了橡木原木换成了面包
+            server.self_view["inventory"] = [{"item": "minecraft:bread", "count": 5}]
+            return _resp("先清点身上物资", calls=[_call("maicraft_observe", {"what": "self"}, "c_inv_gate")])
+        return _resp("身上是 5 个面包，继续任务")
+
+    agent, llm, _ = await make_minecraft_agent(
+        server,
+        script,
+        registry=registry,
+        bus=bus,
+        live=True,
+        lead_coordinator=coord,
+        lead_idle_wakeup_s=0.0,
+        chat_batch_window_ms=0,
+        clock=lambda: clock.now_ms() / 1000.0,
+    )
+    manager.register(agent)
+    try:
+        assert (
+            await coord.request_game_lead(LeadHandoverContext(segment_title="背包通道测试"), target="minecraft")
+            == "minecraft"
+        )
+        await _wait_until(lambda: len(llm.seen) >= 2 and not agent.batch_active)
+
+        # 开局资料带全量背包（橡木原木×6）并已对齐已展示读数；第 2 步请求（携带 observe(self) 回执）应
+        # 因仅背包读数变化而追加尾部任务状态
+        second_seen = llm.seen[1]
+        state_msgs = [
+            str(m.get("content") or "") for m in second_seen[1:] if "[当前任务状态]" in str(m.get("content") or "")
+        ]
+        assert state_msgs, "仅背包读数变化也要追加尾部 [当前任务状态]"
+        latest_state = state_msgs[-1]
+        assert '"inventory":{"minecraft:bread":5}' in latest_state
+        # 本步承诺表与设施目录都没变化：尾部任务状态里不应带出其他键
+        assert "commitment_ledger" not in latest_state
+        assert "known_places" not in latest_state
+    finally:
+        await agent.stop()
+        await bus.cleanup()
+
+
 async def test_commitment_ledger_injected_at_tail_only_omitted_when_empty_and_keeps_msg0_prefix() -> None:
     """权威承诺表仅挂在尾部任务状态，空时省略键，绝不修改 msg[0] 前缀，且透传视野与近期游戏公屏在线玩家 UUID。"""
     clock = FakeClock(6_000_000)

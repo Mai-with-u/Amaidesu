@@ -681,8 +681,11 @@ class ReActMixin:
         self._append_eavesdrop_chats(loop.messages, step_start_len=step_start_len)
         self._append_pending_place_flash(loop.messages, step_start_len=step_start_len)
         await self._append_pending_intent_flash(loop.messages, step_start_len=step_start_len)
-        # 主控态若本步前发生过承诺更正、交付事实、设施档案变更、新交互玩家、换档或跨维度，按需刷新并仅在变化且非空时挂入尾部状态
-        if self._in_lead_mode and (self._commitment_ledger_dirty or self._known_places_dirty):
+        # 主控态若本步前发生过承诺更正、交付事实、设施档案变更、背包读数变化、新交互玩家、换档或跨维度，
+        # 按需刷新并仅在变化且非空时挂入尾部状态
+        if self._in_lead_mode and (
+            self._commitment_ledger_dirty or self._known_places_dirty or self._inventory_readings_dirty
+        ):
             if self._commitment_ledger_dirty:
                 await self._refresh_commitment_ledger()
             if self._known_places_dirty:
