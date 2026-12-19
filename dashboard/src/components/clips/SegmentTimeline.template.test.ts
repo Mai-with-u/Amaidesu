@@ -140,8 +140,14 @@ describe('切片段时间轴交互', () => {
     expect(sfcSource).toMatch(/if \(event\.button !== 0 \|\| view\.value === null\) return;/);
   });
 
-  it('键盘导航随页面激活态启停（keep-alive），剪辑点跳转用 cutPointsOf', () => {
-    expect(sfcSource).toMatch(/onDeactivated\(\(\) => \{\s*keyboardActive\.value = false;/);
+  it('键盘导航随页面激活态启停（useKeepAliveKeydown，keep-alive），剪辑点跳转用 cutPointsOf', () => {
+    expect(sfcSource).toContain('useKeepAliveKeydown(onTimelineKeydown)');
+    expect(sfcSource).not.toContain('keyboardActive');
+    expect(sfcSource).not.toContain('onDeactivated(');
+    // 修饰键守卫：Ctrl/Meta/Alt 组合键（Ctrl+= / Ctrl+- 浏览器缩放等）不拦截
+    expect(sfcSource).toMatch(
+      /isEditableTarget\(event\)[\s\S]{0,200}if \(event\.ctrlKey \|\| event\.metaKey \|\| event\.altKey\) return;/,
+    );
     expect(sfcSource).toContain('isEditableTarget(event)');
     expect(sfcSource).toContain('cutPointsOf(props.segments)');
     expect(sfcSource).toContain("event.key === 'Home'");
@@ -174,5 +180,40 @@ describe('切片段时间轴交互', () => {
       /class="clip-body" @wheel="onWheel" @pointermove="onHoverMove" @pointerleave="onHoverLeave"/,
     );
     expect(sfcSource.match(/@pointermove="onHoverMove"/g)).toHaveLength(1);
+  });
+
+  it('拖段边缘：跨过拖动阈值才进 scrub 序列，单击边缘无动作，松手先 scrub-end 后 resize', () => {
+    // 按下只记录状态；started 翻 true 的那一刻才发 scrub-start
+    expect(sfcSource).toMatch(/state\.started = true;\s*emit\('scrub-start'\);/);
+    expect(sfcSource).toMatch(
+      /emit\('scrub-end', Math\.round\(edgeMs\)\);\s*emit\('resize', state\.segmentId/,
+    );
+    // 松手分支以 started 为条件：没拖起来什么都不抛
+    expect(sfcSource).toMatch(/if \(state\.started && bounds\) \{/);
+    // 松手后浏览器补发的 click 被吞掉（不选中重开预览），"只选中"走 select-only
+    expect(sfcSource).toContain("emit('select-only', state.segmentId)");
+    expect(sfcSource).toContain('swallowNextClick = true;');
+    expect(sfcSource).toContain('@click.stop="onBlockClick(block.segment.id)"');
+    // 吞掉标志不能卡死：pointercancel 与三类 pointerdown（标尺/轨道/段边）都复位
+    // （排除声明行 `let swallowNextClick = false;`）
+    expect(sfcSource.match(/(?<!let )swallowNextClick = false;/g)).toHaveLength(5);
+  });
+
+  it('吸附：判定走 snapEdge 纯函数，目标不含正在拖的段，提示线只标对齐到对象', () => {
+    expect(sfcSource).toContain('snapEdge');
+    expect(sfcSource).toContain('snapSegmentEdgesMs(props.segments, excludeSegmentId)');
+    expect(sfcSource).toContain('class="clip-snap-line"');
+    expect(sfcSource).toContain('v-if="snapLineMs !== null"');
+    // 两种对齐分开：整秒是静默取整（alignedToObject=false），只有对齐到播放头/
+    // 其他段边缘才画提示线；拖段边期间播放头目标固定为按下时的位置
+    expect(sfcSource).toContain('alignedToObject');
+    expect(sfcSource).toContain('playheadMs: props.playheadMs,');
+    // 布尔 prop 缺省被 Vue 强制转 false，"默认开"必须显式默认值
+    expect(sfcSource).toContain('snapEnabled?: boolean;');
+    expect(sfcSource).toContain('snapEnabled: true');
+    // 拖动浏览（scrub 意图）不吸附：continueScrub 路径上没有 snap 调用
+    expect(sfcSource).toMatch(
+      /function continueScrub\(event: PointerEvent\): void \{\s*const ms = pointerToMs\(event\);\s*scrubMs\.value = ms;/,
+    );
   });
 });

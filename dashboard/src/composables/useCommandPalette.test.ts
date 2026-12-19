@@ -65,11 +65,12 @@ function resp<T>(data: T): AxiosResponse<T> {
 }
 
 /** 键盘事件假体（只需 key 与修饰位；preventDefault 记录调用） */
-function keyEvent(key: string, mods: { ctrl?: boolean; meta?: boolean } = {}) {
+function keyEvent(key: string, mods: { ctrl?: boolean; meta?: boolean; shift?: boolean } = {}) {
   return {
     key,
     ctrlKey: mods.ctrl ?? false,
     metaKey: mods.meta ?? false,
+    shiftKey: mods.shift ?? false,
     preventDefault: vi.fn(),
   };
 }
@@ -161,6 +162,16 @@ describe('热键状态机', () => {
     expect(palette.visible.value).toBe(true);
     palette.onKeydown(keyEvent('Escape'));
     expect(palette.visible.value).toBe(false);
+  });
+
+  it('带 Shift 的呼出键不弹面板（Ctrl+Shift+K 留给切片页拆分快捷键），Ctrl+K 仍呼出', () => {
+    const palette = makePalette();
+    palette.onKeydown(keyEvent('k', { ctrl: true, shift: true }));
+    expect(palette.visible.value).toBe(false);
+    palette.onKeydown(keyEvent('k', { meta: true, shift: true }));
+    expect(palette.visible.value).toBe(false);
+    palette.onKeydown(keyEvent('k', { ctrl: true }));
+    expect(palette.visible.value).toBe(true);
   });
 
   it('未打开时不响应方向键与回车', () => {

@@ -36,13 +36,19 @@ export type PlayerShortcut =
 
 /**
  * 按键 → 动作判定；不认识的键返回 null。
+ * 带 Ctrl / Meta / Alt 的组合键返回 null（Ctrl+K 拆分段、Ctrl+L 地址栏、
+ * Ctrl+空格 输入法切换等都要让给浏览器与页面，播放快捷键都是单键）。
  * 方向键的 Shift 组合仍是同一动作（逐帧步进），步进帧数由组件按 shiftKey 取 1 或 5。
  */
 export function resolvePlayerShortcut(event: {
   code: string;
   key: string;
   shiftKey: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
 }): PlayerShortcut | null {
+  if (event.ctrlKey || event.metaKey || event.altKey) return null;
   if (event.code === 'Space' || event.key === ' ') return 'play-pause';
   switch (event.key.toLowerCase()) {
     case 'arrowleft':

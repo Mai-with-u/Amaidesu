@@ -68,13 +68,13 @@ describe('切片预览播放器（源码结构）', () => {
     expect(sfcSource).toContain('isEditableTarget(event)');
   });
 
-  it('快捷键监听随激活态启停：onActivated/onDeactivated 挂摘，onBeforeUnmount 兜底', () => {
-    expect(sfcSource).toContain('onActivated(attachKeyShortcutListener)');
-    expect(sfcSource).toContain('onDeactivated(detachKeyShortcutListener)');
-    expect(sfcSource).toContain('onMounted(attachKeyShortcutListener)');
+  it('快捷键监听随激活态启停：挂摘统一交给 useKeepAliveKeydown，卸载兜底丢弃定位目标', () => {
+    expect(sfcSource).toContain('useKeepAliveKeydown(onKeydown)');
+    expect(sfcSource).not.toContain('attachKeyShortcutListener');
+    expect(sfcSource).not.toContain("window.addEventListener('keydown'");
     // 卸载兜底同时丢弃未补发的定位目标：组件销毁后 seeked 不再来，暂存目标已无意义
     expect(sfcSource).toMatch(
-      /onBeforeUnmount\(\(\) => \{\s*detachKeyShortcutListener\(\);\s*pendingSeekWallMs = null;\s*\}\);/,
+      /onBeforeUnmount\(\(\) => \{[\s\S]*?pendingSeekWallMs = null;\s*\}\);/,
     );
   });
 

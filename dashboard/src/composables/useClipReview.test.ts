@@ -40,6 +40,9 @@ function harness(initial: ClipSegment[]) {
   const sessionEndMs = ref(4_000_000);
   const defaultSpanMs = ref(30_000);
   const updateBodies: Array<{ id: number; body: Record<string, unknown> }> = [];
+  const createBodies: Array<{ sessionId: number; body: Record<string, unknown> }> = [];
+  /** 建段/改段两类写请求的实际先后（验证"先建后半段、后改原段"用） */
+  const writeOrder: string[] = [];
   const mergeCalls: Array<{ sessionId: number; segmentId: number; otherId: number }> = [];
   const previewedIds: number[] = [];
   let nextId = 900;
@@ -50,6 +53,8 @@ function harness(initial: ClipSegment[]) {
     defaultSpanMs,
     createSegment: vi.fn(
       async (_sid: number, body: { start_ms: number; end_ms: number; title: string }) => {
+        writeOrder.push('create');
+        createBodies.push({ sessionId: _sid, body: { ...body } });
         return segment({
           id: nextId++,
           start_ms: body.start_ms,
@@ -63,6 +68,7 @@ function harness(initial: ClipSegment[]) {
         id: number,
         body: Partial<{ start_ms: number; end_ms: number; title: string; status: string }>,
       ) => {
+        writeOrder.push('update');
         updateBodies.push({ id, body: { ...body } });
         const base = segments.value.find(s => s.id === id);
         return base ? ({ ...base, ...body } as ClipSegment) : null;
@@ -75,7 +81,17 @@ function harness(initial: ClipSegment[]) {
     }),
     previewSegment: (s: ClipSegment) => previewedIds.push(s.id),
   });
-  return { segments, session, sessionEndMs, review, updateBodies, mergeCalls, previewedIds };
+  return {
+    segments,
+    session,
+    sessionEndMs,
+    review,
+    updateBodies,
+    createBodies,
+    writeOrder,
+    mergeCalls,
+    previewedIds,
+  };
 }
 
 beforeEach(() => {
@@ -261,6 +277,148 @@ describe('useClipReview', () => {
     await review.markSegmentEnd(1_050_000);
     expect(updateBodies).toHaveLength(0);
     expect(mocks.ElMessage.warning).toHaveBeenCalledTimes(2);
+  });
+
+  describe('splitSegmentAt（Ctrl+K 按播放位置拆分段）', () => {
+    it('选中段含播放头时拆选中段：先建后半段再改原段终点，标题带（后半），选中保持原段', async () => {
+      const { segments, review, createBodies, updateBodies, writeOrder, previewedIds } = harness([
+        segment({ id: 1, start_ms: 1_000_000, end_ms: 1_100_000, title: '开场' }),
+      ]);
+      review.selectedSegmentId.value = 1;
+
+      await review.splitSegmentAt(1_050_000);
+
+      // 顺序：先建后半段（播放位置到原终点），成功后才把原段终点改到播放位置
+      expect(writeOrder).toEqual(['create', 'update']);
+      expect(createBodies).toEqual([
+        {
+          sessionId: 7,
+          body: { start_ms: 1_050_000, end_ms: 1_100_000, title: '开场（后半）' },
+        },
+      ]);
+      expect(updateBodies).toEqual([{ id: 1, body: { end_ms: 1_050_000 } }]);
+      expect(segments.value.find(s => s.id === 1)!.end_ms).toBe(1_050_000);
+      const secondHalf = segments.value.find(s => s.id !== 1)!;
+      expect(secondHalf.start_ms).toBe(1_050_000);
+      expect(secondHalf.end_ms).toBe(1_100_000);
+      // 选中状态保持不变（原段仍选中），也不触发预览
+      expect(review.selectedSegmentId.value).toBe(1);
+      expect(previewedIds).toEqual([]);
+    });
+
+    it('原标题为空时后半段标题留空', async () => {
+      const { segments, review, createBodies } = harness([
+        segment({ id: 1, start_ms: 1_000_000, end_ms: 1_100_000, title: '' }),
+      ]);
+      await review.splitSegmentAt(1_050_000);
+      expect(createBodies[0]!.body.title).toBe('');
+      expect(segments.value).toHaveLength(2);
+    });
+
+    it('两半任一不足最短段长时不发请求并提示', async () => {
+      const { segments, review } = harness([
+        segment({ id: 1, start_ms: 1_000_000, end_ms: 1_100_000 }),
+      ]);
+      review.selectedSegmentId.value = 1;
+      await review.splitSegmentAt(1_002_000); // 前半只有 2 秒
+      await review.splitSegmentAt(1_098_000); // 后半只有 2 秒
+      expect(segments.value).toHaveLength(1);
+      expect(mocks.ElMessage.warning).toHaveBeenCalledTimes(2);
+    });
+
+    it('播放位置不在任何可改边界段内（或只落在终态段里）时不发请求并提示', async () => {
+      const { segments, review } = harness([
+        segment({ id: 1, start_ms: 1_000_000, end_ms: 1_100_000 }),
+        segment({ id: 2, status: 'done', start_ms: 1_200_000, end_ms: 1_300_000 }),
+      ]);
+      await review.splitSegmentAt(1_250_000); // 只落在已出片段里
+      await review.splitSegmentAt(1_150_000); // 不在任何段里
+      expect(segments.value).toHaveLength(2);
+      expect(mocks.ElMessage.info).toHaveBeenCalledTimes(2);
+    });
+
+    it('播放位置落在两段交界（前一终点=后一起点）时两段都不含它，不发请求并提示', async () => {
+      const { segments, review } = harness([
+        segment({ id: 1, start_ms: 1_000_000, end_ms: 1_100_000 }),
+        segment({ id: 2, start_ms: 1_100_000, end_ms: 1_200_000 }),
+      ]);
+      await review.splitSegmentAt(1_100_000);
+      expect(segments.value).toHaveLength(2);
+      expect(mocks.ElMessage.info).toHaveBeenCalledTimes(1);
+    });
+
+    it('选中段不可改边界（已出片）且含播放头时提示不发请求', async () => {
+      const { segments, review } = harness([
+        segment({ id: 1, status: 'done', start_ms: 1_000_000, end_ms: 1_100_000 }),
+      ]);
+      review.selectedSegmentId.value = 1;
+      await review.splitSegmentAt(1_050_000);
+      expect(segments.value).toHaveLength(1);
+      expect(mocks.ElMessage.warning).toHaveBeenCalledTimes(1);
+    });
+
+    it('无选中段时播放位置落在恰好一个可改边界段内 → 拆那一段', async () => {
+      const { segments, review, updateBodies } = harness([
+        segment({ id: 1, start_ms: 1_000_000, end_ms: 1_100_000 }),
+        segment({ id: 2, start_ms: 1_200_000, end_ms: 1_300_000 }),
+      ]);
+      await review.splitSegmentAt(1_250_000);
+      expect(updateBodies).toEqual([{ id: 2, body: { end_ms: 1_250_000 } }]);
+      expect(segments.value.map(s => s.id)).toEqual([1, 2, 900]);
+    });
+
+    it('第二步（改原段终点）失败（返回 null）时报错提示重叠需手动处理，后半段留在列表', async () => {
+      const segments: Ref<ClipSegment[]> = ref([
+        segment({ id: 1, start_ms: 1_000_000, end_ms: 1_100_000 }),
+      ]);
+      const session = ref({ live_session_id: 7, started_at_ms: 1_000_000 });
+      const review = useClipReview({
+        segments,
+        session,
+        sessionEndMs: ref(4_000_000),
+        defaultSpanMs: ref(30_000),
+        createSegment: vi.fn(
+          async (_sid: number, body: { start_ms: number; end_ms: number; title: string }) =>
+            segment({ id: 900, start_ms: body.start_ms, end_ms: body.end_ms, title: body.title }),
+        ),
+        updateSegment: vi.fn(async () => null), // 第二步写失败
+        deleteSegment: vi.fn(async () => true),
+        mergeSegment: vi.fn(async () => true),
+        previewSegment: () => {},
+      });
+      await review.splitSegmentAt(1_050_000);
+      expect(mocks.ElMessage.error).toHaveBeenCalledTimes(1);
+      expect(String(mocks.ElMessage.error.mock.calls[0])).toContain('重叠');
+      // 后半段建段已成功，与后端一致地留在列表里；原段保持原值
+      expect(segments.value.map(s => s.id)).toEqual([1, 900]);
+      expect(segments.value.find(s => s.id === 1)!.end_ms).toBe(1_100_000);
+    });
+
+    it('第二步写请求抛错时不吞异常，向上传播', async () => {
+      const segments: Ref<ClipSegment[]> = ref([
+        segment({ id: 1, start_ms: 1_000_000, end_ms: 1_100_000 }),
+      ]);
+      const session = ref({ live_session_id: 7, started_at_ms: 1_000_000 });
+      const review = useClipReview({
+        segments,
+        session,
+        sessionEndMs: ref(4_000_000),
+        defaultSpanMs: ref(30_000),
+        createSegment: vi.fn(
+          async (_sid: number, body: { start_ms: number; end_ms: number; title: string }) =>
+            segment({ id: 900, start_ms: body.start_ms, end_ms: body.end_ms, title: body.title }),
+        ),
+        updateSegment: vi.fn(async () => {
+          throw new Error('network down');
+        }),
+        deleteSegment: vi.fn(async () => true),
+        mergeSegment: vi.fn(async () => true),
+        previewSegment: () => {},
+      });
+      await expect(review.splitSegmentAt(1_050_000)).rejects.toThrow('network down');
+      // 后半段建段请求已真实发出，本地列表里留有它（与后端一致）
+      expect(segments.value.some(s => s.id === 900)).toBe(true);
+    });
   });
 
   it('selectSegment 默认联动预览；preview=false 只选中不预览', () => {

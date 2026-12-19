@@ -1,6 +1,6 @@
 /**
  * 切段时间轴的交互数学（纯函数）：视图窗口的缩放/平移/夹取、标尺刻度换挡、
- * 剪辑点跳转、空白处按下动作判定。组件只做模板与事件转接，规则都收在这里以便单测。
+ * 剪辑点跳转、空白处按下动作判定、拖段边/建段端点的吸附判定。组件只做模板与事件转接，规则都收在这里以便单测。
  *
  * 时间坐标统一墙钟毫秒；视图窗口是 [startMs, endMs] 半开区间。
  */
@@ -227,6 +227,76 @@ export function prevCutPointMs(points: readonly number[], fromMs: number): numbe
 /** 空白处按下动作：按住 Ctrl = 划区间建段，否则 = 拖动浏览 */
 export function pointerIntent(ctrlKey: boolean): 'range' | 'scrub' {
   return ctrlKey ? 'range' : 'scrub';
+}
+
+/** 吸附（对齐）阈值：指针与吸附目标的屏幕距离（CSS 像素），换算成毫秒后比较 */
+export const SNAP_THRESHOLD_PX = 6;
+
+/** 吸附目标：播放头、其他段边缘、自开播起计时的整秒网格 */
+export interface SnapTargets {
+  /** 播放头所在时刻；null = 没有播放头（不参与吸附） */
+  playheadMs: number | null;
+  /** 可作为吸附目标的段边缘时刻（正在拖的段自身的边缘不放进这个列表） */
+  segmentEdgesMs: readonly number[];
+  /** 场次起点（墙钟毫秒）：整秒网格自此刻起计 */
+  sessionStartMs: number;
+}
+
+/** 吸附结果：ms 为对齐后的时刻，alignedToObject 区分两种对齐 */
+export interface SnapResult {
+  /** 对齐后的时刻 */
+  ms: number;
+  /**
+   * 是否对齐到"对象"（播放头、其他段边缘）——这类对齐显示提示线；
+   * false = 只是静默取整到最近整秒（相当于剪辑软件里边界总落在整帧上，
+   * 受同一阈值约束但不画提示线）
+   */
+  alignedToObject: boolean;
+}
+
+/**
+ * 吸附判定：先在阈值内（SNAP_THRESHOLD_PX × msPerPx）找最近的对齐对象
+ * （播放头、其他段边缘），命中即返回 alignedToObject=true；未命中时把指针
+ * 时刻静默取整到最近整秒（同样受阈值约束，阈值小于半秒才可能命中），返回
+ * alignedToObject=false；两者都不在阈值内返回 null（不吸附，用指针原值）。
+ */
+export function snapEdge(
+  pointerMs: number,
+  msPerPx: number,
+  targets: SnapTargets,
+): SnapResult | null {
+  const thresholdMs = SNAP_THRESHOLD_PX * msPerPx;
+  let best: number | null = null;
+  let bestDiff = Number.POSITIVE_INFINITY;
+  const consider = (candidate: number): void => {
+    const diff = Math.abs(candidate - pointerMs);
+    if (diff <= thresholdMs && diff < bestDiff) {
+      bestDiff = diff;
+      best = candidate;
+    }
+  };
+  if (targets.playheadMs !== null) consider(targets.playheadMs);
+  for (const edge of targets.segmentEdgesMs) consider(edge);
+  if (best !== null) return { ms: best, alignedToObject: true };
+  const secondIndex = Math.round((pointerMs - targets.sessionStartMs) / 1000);
+  const secondMs = targets.sessionStartMs + secondIndex * 1000;
+  if (Math.abs(secondMs - pointerMs) <= thresholdMs) {
+    return { ms: secondMs, alignedToObject: false };
+  }
+  return null;
+}
+
+/** 吸附用的段边缘时刻：其他段（不含 excludeSegmentId 那一段）的起点与终点 */
+export function snapSegmentEdgesMs(
+  segments: ReadonlyArray<{ id: number; start_ms: number; end_ms: number }>,
+  excludeSegmentId: number | null,
+): number[] {
+  const edges: number[] = [];
+  for (const segment of segments) {
+    if (segment.id === excludeSegmentId) continue;
+    edges.push(segment.start_ms, segment.end_ms);
+  }
+  return edges;
 }
 
 /**

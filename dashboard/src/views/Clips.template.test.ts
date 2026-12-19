@@ -89,6 +89,8 @@ describe('核对工作流与播放器接线', () => {
   it('点行即预览（行点击与时间轴点块都走 selectSegment），入出点标记接到播放器事件', () => {
     expect(sfcSource).toContain('@click="selectSegment(segment.id)"');
     expect(sfcSource).toContain('@select="selectSegment($event)"');
+    // 拖段边松手的"只选中"：不动预览（画面停在边缘保持暂停）
+    expect(sfcSource).toContain('@select-only="selectSegment($event, false)"');
     expect(sfcSource).toContain('@mark-start="wall => markSegmentStart(wall)"');
     expect(sfcSource).toContain('@mark-end="wall => markSegmentEnd(wall)"');
     // 入出点在预览打开时即可标（无选中段时 I/O 改为新建段）
@@ -192,6 +194,53 @@ describe('核对工作流与播放器接线', () => {
     expect(sfcSource).toContain('entry.filename_date_ms === null');
     // 日期线索只做推荐判定，不做时间窗判断（预填链路不变）
     expect(sfcSource).toMatch(/sameLocalDay\(entry\.filename_date_ms, sessionStart\)/);
+  });
+});
+
+describe('时间轴吸附开关与拆分快捷键', () => {
+  it('吸附开关归页面：经 prop 传给时间轴，标题旁有开关按钮，S 键切换状态', () => {
+    expect(sfcSource).toContain(':snap-enabled="snapEnabled"');
+    expect(sfcSource).toContain('class="clip-snap-toggle"');
+    expect(sfcSource).toContain('snapEnabled.value = !snapEnabled.value');
+    expect(sfcSource).toMatch(/event\.key === 's' \|\| event\.key === 'S'/);
+  });
+
+  it('Ctrl+Shift+K 按播放头拆分接到 useClipReview 的 splitSegmentAt；播放头未定位时先提示', () => {
+    expect(sfcSource).toContain('splitSegmentAt,');
+    expect(sfcSource).toMatch(
+      /function onSplitSegmentAtPlayhead[\s\S]*?playheadMs\.value === null[\s\S]*?splitSegmentAt\(playheadMs\.value\)/,
+    );
+    // 拆分键判定只有这一处：Ctrl/Cmd+Shift+K（不带 Shift 的 Ctrl/Cmd+K 是命令面板呼出键）
+    expect(sfcSource).toMatch(
+      /\(event\.ctrlKey \|\| event\.metaKey\) && event\.shiftKey && event\.key\.toLowerCase\(\) === 'k'/,
+    );
+  });
+
+  it('修饰键守卫：Ctrl+Shift+K 先放行，其余 Ctrl/Meta/Alt 组合不处理不拦截（Ctrl+S 不切换吸附、Ctrl+X 不弃用）', () => {
+    // 分支顺序即行为：拆分键判定在守卫之前，S/Enter/X 的判定都在守卫之后——
+    // 带修饰键时页面直接返回，裸键才走到各自动作
+    const fn = sfcSource.slice(
+      sfcSource.indexOf('function onReviewKeydown'),
+      sfcSource.indexOf('useKeepAliveKeydown(onReviewKeydown)'),
+    );
+    expect(fn).toContain("event.key.toLowerCase() === 'k'");
+    expect(fn).toContain('if (event.ctrlKey || event.metaKey || event.altKey) return;');
+    const guardPos = fn.indexOf('if (event.ctrlKey || event.metaKey || event.altKey) return;');
+    expect(fn.indexOf("=== 'k'")).toBeLessThan(guardPos);
+    expect(fn.indexOf("=== 's'")).toBeGreaterThan(guardPos);
+    expect(fn.indexOf("=== 'Enter'")).toBeGreaterThan(guardPos);
+    expect(fn.indexOf("=== 'x'")).toBeGreaterThan(guardPos);
+  });
+
+  it('时间轴标题提示文案覆盖吸附开关与拆分快捷键，不写具体数值', () => {
+    expect(sfcSource).toContain('拖段边微调（自动吸附，S');
+    expect(sfcSource).toContain('Ctrl+Shift+K 按播放头拆分');
+  });
+
+  it('页面键盘监听随激活态启停（useKeepAliveKeydown），不再手动挂摘 window 监听', () => {
+    expect(sfcSource).toContain('useKeepAliveKeydown(onReviewKeydown)');
+    expect(sfcSource).not.toContain("window.addEventListener('keydown'");
+    expect(sfcSource).not.toContain("window.removeEventListener('keydown'");
   });
 });
 

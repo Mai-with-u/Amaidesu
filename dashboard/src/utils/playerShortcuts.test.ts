@@ -8,8 +8,12 @@ import {
   type ShuttleState,
 } from './playerShortcuts';
 
-function key(key: string, shiftKey = false): { code: string; key: string; shiftKey: boolean } {
-  return { code: key === ' ' ? 'Space' : key, key, shiftKey };
+function key(
+  key: string,
+  shiftKey = false,
+  modifiers: { ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean } = {},
+): { code: string; key: string; shiftKey: boolean } & typeof modifiers {
+  return { code: key === ' ' ? 'Space' : key, key, shiftKey, ...modifiers };
 }
 
 describe('resolvePlayerShortcut 按键→动作判定', () => {
@@ -38,6 +42,18 @@ describe('resolvePlayerShortcut 按键→动作判定', () => {
     expect(resolvePlayerShortcut(key(','))).toBeNull();
     expect(resolvePlayerShortcut(key('.'))).toBeNull();
     expect(resolvePlayerShortcut(key('a'))).toBeNull();
+  });
+
+  it('带 Ctrl/Meta/Alt 的组合键返回 null：让给页面快捷键与浏览器（Shift 保留）', () => {
+    // Ctrl+K 是切片页的拆分快捷键，播放器不得同时执行 K=暂停
+    expect(resolvePlayerShortcut(key('k', false, { ctrlKey: true }))).toBeNull();
+    // Ctrl+L 是浏览器地址栏
+    expect(resolvePlayerShortcut(key('l', false, { ctrlKey: true }))).toBeNull();
+    // Ctrl+空格 是输入法切换
+    expect(resolvePlayerShortcut(key(' ', false, { ctrlKey: true }))).toBeNull();
+    // Alt+← 是浏览器后退
+    expect(resolvePlayerShortcut(key('ArrowLeft', false, { altKey: true }))).toBeNull();
+    expect(resolvePlayerShortcut(key('l', false, { metaKey: true }))).toBeNull();
   });
 });
 

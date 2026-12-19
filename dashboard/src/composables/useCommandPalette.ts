@@ -23,6 +23,8 @@ export interface PaletteKeyEvent {
   key: string;
   ctrlKey: boolean;
   metaKey: boolean;
+  /** Shift 修饰的呼出键不弹面板（Ctrl+Shift+K 留给切片页拆分快捷键）；未传按无 Shift 处理 */
+  shiftKey?: boolean;
   /** 阻止默认行为（呼出键与方向键会触发浏览器快捷行为，须拦下） */
   preventDefault(): void;
 }
@@ -394,11 +396,13 @@ export function useCommandPalette(options: {
 
   /**
    * 全局键盘状态机：组件层把 window keydown 原样转发进来。
-   * 未打开时只认 Ctrl/Cmd+K 呼出；打开后处理 Esc 关闭、上下选择、回车执行，
-   * 其余按键（含输入框打字）放行给输入框的 v-model。
+   * 未打开时只认不带 Shift 的 Ctrl/Cmd+K 呼出（Ctrl+Shift+K 是切片页的拆分
+   * 快捷键）；打开后处理 Esc 关闭、上下选择、回车执行，其余按键（含输入框
+   * 打字）放行给输入框的 v-model。
    */
   function onKeydown(event: PaletteKeyEvent): void {
-    const isToggleKey = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k';
+    const isToggleKey =
+      !event.shiftKey && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k';
     if (!visible.value) {
       if (isToggleKey) {
         event.preventDefault();

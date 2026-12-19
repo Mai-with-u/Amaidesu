@@ -6,7 +6,7 @@
  * 工作流排布：合并视图 + 预览播放器同屏（主工作区），时间轴在其下（微调/建段），
  * 录播素材收成底部聚合条。段的时间在界面上统一用"自开播起"的相对时刻。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { ArrowDown, Expand, Film, Fold } from '@element-plus/icons-vue';
 import { useRoute } from 'vue-router';
@@ -24,6 +24,7 @@ import {
 } from '@/utils/clipsFilters';
 import { useClips } from '@/composables/useClips';
 import { useClipReview, MIN_SPAN_MS } from '@/composables/useClipReview';
+import { useKeepAliveKeydown } from '@/composables/useKeepAliveKeydown';
 import { useSessionRecords } from '@/composables/useSessionRecords';
 import { CLIP_RECORD_TYPE_LABELS, type ClipRecord } from '@/utils/clipRecords';
 import ClipPreviewPlayer from '@/components/clips/ClipPreviewPlayer.vue';
@@ -178,6 +179,7 @@ const {
   onMergeNext,
   markSegmentStart,
   markSegmentEnd,
+  splitSegmentAt,
   selectSegment,
   resetForSession,
 } = useClipReview({
@@ -227,7 +229,20 @@ watch(preview, p => {
   if (!p) playheadMs.value = null;
 });
 
-/** 核对键盘：Enter 确认当前段、X 弃用（播放键与入出点在播放器组件内监听）。
+// ---- 时间轴吸附开关：状态归页面，经 prop 传给 SegmentTimeline；S 键切换 ----
+const snapEnabled = ref(true);
+
+/** Ctrl+Shift+K 按播放头拆分：播放头没定位到时刻时先提示（拆分逻辑在 useClipReview） */
+async function onSplitSegmentAtPlayhead(): Promise<void> {
+  if (playheadMs.value === null) {
+    ElMessage.info('还没有播放位置；先在播放器里把画面放到要拆开的段中间再拆分');
+    return;
+  }
+  await splitSegmentAt(playheadMs.value);
+}
+
+/** 核对键盘：Enter 确认当前段、X 弃用（播放键与入出点在播放器组件内监听）；
+ *  Ctrl+Shift+K 拆分与 S 吸附开关不依赖选中段，先于核对判定处理。
  *  比共享判定多放行 BUTTON：按钮聚焦时空格/回车仍是按钮自己的语义 */
 function interactiveTarget(event: KeyboardEvent): boolean {
   const target = event.target as HTMLElement | null;
@@ -236,6 +251,21 @@ function interactiveTarget(event: KeyboardEvent): boolean {
 
 function onReviewKeydown(event: KeyboardEvent): void {
   if (interactiveTarget(event)) return;
+  // 拆分键判定只有这一处：Ctrl/Cmd+Shift+K（Premiere 的「所有轨道添加编辑」，
+  // 单轨时间轴上即拆分）；不带 Shift 的 Ctrl/Cmd+K 是全局命令面板的呼出键
+  if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    void onSplitSegmentAtPlayhead();
+    return;
+  }
+  // 其余带修饰键的组合键（Ctrl+S 另存为、Ctrl+X 剪切等）留给浏览器/系统，
+  // 页面快捷键都是单键，不 preventDefault
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key === 's' || event.key === 'S') {
+    event.preventDefault();
+    snapEnabled.value = !snapEnabled.value;
+    return;
+  }
   const seg = selectedSegment.value;
   if (!seg || !isReviewable(seg)) return;
   if (event.key === 'Enter') {
@@ -246,6 +276,9 @@ function onReviewKeydown(event: KeyboardEvent): void {
     void onDismissSegment(seg);
   }
 }
+
+// 页面在 keep-alive 内：键盘监听随激活态启停，切到别的页面后不得继续响应
+useKeepAliveKeydown(onReviewKeydown);
 
 const STATUS_LABELS: Record<ClipSegmentStatus, string> = {
   suggested: 'AI 建议',
@@ -749,14 +782,9 @@ async function refreshSessions(): Promise<void> {
 }
 
 onMounted(async () => {
-  window.addEventListener('keydown', onReviewKeydown);
   const state = await loadConfig();
   // 服务未装配时场次列表接口是 503，先看配置再决定拉不拉列表
   if (state?.assembled) await loadSessions();
-});
-
-onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onReviewKeydown);
 });
 </script>
 
@@ -1262,8 +1290,18 @@ onBeforeUnmount(() => {
             <section v-loading="detailLoading" class="clip-card clip-timeline-card">
               <h3 class="clip-section-title">
                 切段时间轴<span class="clip-settings-hint"
-                  >按住拖动查看画面 · Ctrl+按住拖动建段 · 滚轮/Ctrl+滚轮缩放 · 拖段边微调</span
+                  >按住拖动查看画面 · Ctrl+按住拖动建段 · 滚轮/Ctrl+滚轮缩放 ·
+                  拖段边微调（自动吸附，S 开关）· Ctrl+Shift+K 按播放头拆分</span
                 >
+                <button
+                  class="clip-snap-toggle"
+                  :class="{ 'is-on': snapEnabled }"
+                  type="button"
+                  :title="`吸附开关（快捷键 S）：拖段边与建段端点自动对齐播放头、其他段边缘和整秒；当前${snapEnabled ? '开' : '关'}`"
+                  @click="snapEnabled = !snapEnabled"
+                >
+                  吸附
+                </button>
               </h3>
               <SegmentTimeline
                 :segments="segments"
@@ -1273,7 +1311,9 @@ onBeforeUnmount(() => {
                 :playhead-ms="playheadMs"
                 :density="sessionDensity"
                 :material-markers="timelineMaterialMarkers"
+                :snap-enabled="snapEnabled"
                 @select="selectSegment($event)"
+                @select-only="selectSegment($event, false)"
                 @resize="onResize"
                 @create="onCreate"
                 @seek="seekPreviewTo"
@@ -1777,6 +1817,23 @@ onBeforeUnmount(() => {
   font-size: 12px;
   font-weight: normal;
   color: var(--el-text-color-secondary);
+}
+
+/* 吸附开关：标题旁的小按钮，开时点亮（状态也可用 S 键切换） */
+.clip-snap-toggle {
+  margin-left: 10px;
+  border: 1px solid var(--el-border-color);
+  background: var(--el-fill-color-blank);
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--el-text-color-secondary);
+  padding: 1px 8px;
+  cursor: pointer;
+}
+
+.clip-snap-toggle.is-on {
+  color: var(--el-color-primary);
+  border-color: var(--el-color-primary-light-5);
 }
 
 .clip-settings-form {

@@ -309,6 +309,58 @@ export function useClipReview(deps: ClipReviewDeps) {
     }
   }
 
+  /** 按播放位置拆分段（Ctrl+K）：先建后半段（播放头到原终点），成功后再把原段
+   *  终点改到播放头。顺序的理由：第二步失败只是两段暂时重叠、内容不丢；反过来
+   *  先缩短再建、建失败会无声丢掉后半段内容。拆分对象：选中段含播放头时优先拆
+   *  选中段（须可改边界），否则要求恰好只有一个可改边界的段包含播放头；拆出的
+   *  两半都不得短于最短段长。选中状态不动（原段仍选中）。 */
+  async function splitSegmentAt(wallMs: number): Promise<void> {
+    const session = deps.session.value;
+    if (!session) return;
+    const wall = Math.round(wallMs);
+    const selected = selectedSegment.value;
+    let target: ClipSegment;
+    if (selected && wall > selected.start_ms && wall < selected.end_ms) {
+      if (!isReviewable(selected)) {
+        ElMessage.warning('选中的这段已出片或已弃用，边界不能改，不能拆分');
+        return;
+      }
+      target = selected;
+    } else {
+      const inside = deps.segments.value.filter(
+        s => isReviewable(s) && wall > s.start_ms && wall < s.end_ms,
+      );
+      if (inside.length !== 1) {
+        ElMessage.info(
+          '播放位置不在任何还能改边界的段里，或同时落在多段重叠的范围内；把播放头放到要拆开的段中间再拆分',
+        );
+        return;
+      }
+      target = inside[0]!;
+    }
+    if (wall - target.start_ms < MIN_SPAN_MS || target.end_ms - wall < MIN_SPAN_MS) {
+      ElMessage.warning('拆开的两半都至少要 5 秒；把播放头移到离段边远一点再拆分');
+      return;
+    }
+    const created = await deps.createSegment(session.live_session_id, {
+      start_ms: wall,
+      end_ms: target.end_ms,
+      title: target.title ? `${target.title}（后半）` : '',
+    });
+    if (!created) {
+      ElMessage.error('后半段创建失败，原段没有改动');
+      return;
+    }
+    // 后半段已真实存在，先就地显示它；随后缩短原段
+    insertSegmentLocal(created);
+    const updated = await deps.updateSegment(target.id, { end_ms: wall });
+    if (!updated) {
+      ElMessage.error('原段终点没改成功：新段与原段当前范围重叠，请在段列表里手动调整');
+      return;
+    }
+    replaceSegmentLocal(updated);
+  }
+
   /** 选中段；默认联动预览（点行即看这段，与时间轴点块一致） */
   function selectSegment(segmentId: number, preview = true): void {
     selectedSegmentId.value = segmentId;
@@ -340,6 +392,7 @@ export function useClipReview(deps: ClipReviewDeps) {
     advanceToNextReviewable,
     markSegmentStart,
     markSegmentEnd,
+    splitSegmentAt,
     selectSegment,
     replaceSegmentLocal,
     insertSegmentLocal,

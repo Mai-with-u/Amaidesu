@@ -10,9 +10,10 @@
  *   输入框聚焦时不劫持按键。
  * - 转换等待显示已等秒数（每秒跳动），替代黑箱转圈。
  */
-import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { formatRelClock } from '@/utils/clipsTime';
 import { isEditableTarget } from '@/utils/keyboardTarget';
+import { useKeepAliveKeydown } from '@/composables/useKeepAliveKeydown';
 import {
   advanceShuttle,
   initialShuttleState,
@@ -64,6 +65,9 @@ const shuttle = ref<ShuttleState>(initialShuttleState());
 const convertingElapsedS = ref(0);
 let elapsedTimer: ReturnType<typeof setInterval> | null = null;
 
+/** 拖动浏览中上一次定位未完成时暂存的最新目标（seeked 后补发） */
+let pendingSeekWallMs: number | null = null;
+
 /** 循环区间换算为视频内时间（预览未开或换算基准缺失时不可用） */
 const loopRangeS = computed<{ startS: number; endS: number } | null>(() => {
   const range = props.loopWallRange;
@@ -85,6 +89,9 @@ watch(
     if (old && p.src === old.src) {
       const player = videoEl.value;
       if (player && player.readyState >= 1) {
+        // 新的预览位置已明确，旧的拖动定位目标作废：不清掉的话 seeked 触发时
+        // 会把视频又拖回拖动浏览/拖边留下的最后位置，覆盖这里刚设置的位置
+        pendingSeekWallMs = null;
         player.currentTime = p.seekS;
         if (props.pauseOnLoad !== true) {
           void player.play().catch(() => undefined); // 自动播放可能被浏览器策略拦下，交给用户点播放
@@ -207,9 +214,6 @@ function seekToWall(wallMs: number): void {
   emitPlayhead();
 }
 
-/** 拖动浏览中上一次定位未完成时暂存的最新目标（seeked 后补发） */
-let pendingSeekWallMs: number | null = null;
-
 function onSeeked(): void {
   const pending = pendingSeekWallMs;
   pendingSeekWallMs = null;
@@ -325,29 +329,12 @@ function markEnd(): void {
 
 /**
  * 快捷键监听随页面激活态启停：本组件处于 keep-alive 内，切页不卸载组件，
- * 只靠 onMounted/onBeforeUnmount 会让按键在其他页面继续生效。onActivated/
- * onDeactivated 负责挂/摘监听（keep-alive 内首次挂载也会触发 onActivated），
- * 同时保留 onMounted/onBeforeUnmount，覆盖不在 keep-alive 内使用与测试挂载。
+ * 挂摘统一交给 useKeepAliveKeydown（激活挂监听、失活摘监听、卸载兜底）。
  */
-let keyListenerAttached = false;
+useKeepAliveKeydown(onKeydown);
 
-function attachKeyShortcutListener(): void {
-  if (keyListenerAttached) return;
-  window.addEventListener('keydown', onKeydown);
-  keyListenerAttached = true;
-}
-
-function detachKeyShortcutListener(): void {
-  if (!keyListenerAttached) return;
-  window.removeEventListener('keydown', onKeydown);
-  keyListenerAttached = false;
-}
-
-onMounted(attachKeyShortcutListener);
-onActivated(attachKeyShortcutListener);
-onDeactivated(detachKeyShortcutListener);
 onBeforeUnmount(() => {
-  detachKeyShortcutListener();
+  // 卸载兜底同时丢弃未补发的定位目标：组件销毁后 seeked 不再来，暂存目标已无意义
   pendingSeekWallMs = null;
 });
 

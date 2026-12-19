@@ -9,12 +9,21 @@
  * - 单击标尺/轨道空白 = 跳转到该时刻（同样走 scrub 序列，最终一次 seek）
  * - 划区间建段：轨道空白处 Ctrl+按住拖动，松手建段（移动超过阈值才进入划区间、
  *   区间满最短时长才建，否则按单击跳转处理）
- * - 段块单击选中（抛出 select）；拖动段块左右边缘调整起止（pointerup 才提交）
+ * - 段块单击选中（抛出 select）；拖动段块左右边缘调整起止：按下只记录拖动状态，
+ *   移动跨过拖动阈值才算拖动（单击边缘无动作），此时暂停画面并定位到被拖边缘，
+ *   之后画面跟随（scrub-seek，仅整场直服时页面真的移动视频），松手先抛
+ *   scrub-end（播放头停在松手时边缘处）再抛 resize 提交；没拖起来什么都不抛。
+ *   松手后浏览器补发的 click 被吞掉（不选中重开预览），改抛 select-only 只选中
+ * - 吸附：拖段边与 Ctrl+拖动建段的两个端点自动对齐播放头、其他段边缘（阈值 6
+ *   屏幕像素，规则在 clipsTimeline.snapEdge），对齐到对象时画竖向提示线；
+ *   整秒是静默取整（同阈值约束，不画线）。拖段边期间播放头目标固定为拖动开始
+ *   时的位置（画面跟随会把播放头带走，参考点不能丢）。开关由页面传 snapEnabled
+ *   （S 键在页面层切换），拖动浏览不吸附
  * - 连续缩放：Ctrl/Alt+滚轮围绕指针缩放；放大状态下普通滚轮水平平移；快捷键
  *   = 放大 / - 缩小 / \ 回全场；选中段时保证可见（过小则放大到八成宽）
  * - 概览条是纯小地图：拖动/单击移动视图窗口；全场视图下不响应点击
- * - 键盘：Home/End 跳场次起终点，↑/↓ 跳上/下一个剪辑点。监听随页面激活态
- *   启停（onActivated/onDeactivated），页面在 keep-alive 内，切走后不得继续响应
+ * - 键盘：Home/End 跳场次起终点，↑/↓ 跳上/下一个剪辑点。监听随页面激活态启停
+ *   （useKeepAliveKeydown），页面在 keep-alive 内，切走后不得继续响应
  *
  * 密度轨与素材轨是"值得切的时刻在哪里"的视觉线索：密度轨画聊天活跃度直方图，
  * 素材轨画礼物/醒目留言/上舰/游戏事件标记，点击标记跳转播放。
@@ -22,9 +31,10 @@
  * 色块颜色按状态：suggested=AI 建议色 / confirmed=确认色 / done=完成色 /
  * failed=失败色 / cutting=进行色 / dismissed=置灰。
  */
-import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { formatRelClock } from '@/utils/clipsTime';
 import { isEditableTarget } from '@/utils/keyboardTarget';
+import { useKeepAliveKeydown } from '@/composables/useKeepAliveKeydown';
 import {
   chooseTickStepMs,
   clampWindow,
@@ -39,6 +49,10 @@ import {
   prevCutPointMs,
   rulerSubTicks,
   rulerTicks,
+  snapEdge,
+  snapSegmentEdgesMs,
+  type SnapResult,
+  type SnapTargets,
   zoomAroundAnchor,
   type ViewWindow,
 } from '@/utils/clipsTimeline';
@@ -52,28 +66,42 @@ export interface TimelineMaterialMarker {
   kind: 'paid' | 'game';
 }
 
-const props = defineProps<{
-  segments: ClipSegment[];
-  /** 场次起点（墙钟毫秒） */
-  sessionStartMs: number;
-  /** 场次终点（墙钟毫秒；进行中场次用最后活动时刻兜底） */
-  sessionEndMs: number;
-  selectedId: number | null;
-  /** 当前播放位置（墙钟毫秒）；无预览时为 null，不渲染播放头 */
-  playheadMs: number | null;
-  /** 聊天密度（密度端点响应）；null = 尚未取到，不渲染密度轨 */
-  density: { bucketMs: number; startedAtMs: number; counts: number[] } | null;
-  /** 素材轨标记（空数组 = 不渲染素材轨） */
-  materialMarkers: TimelineMaterialMarker[];
-  /**
-   * 轨道几何测量（可注入覆盖）；不传时用元素自身的 getBoundingClientRect。
-   * 注入口是给无布局环境的测试用的（happy-dom 量出全 0），生产代码不传。
-   */
-  measureRect?: ((el: HTMLElement) => { left: number; width: number }) | null;
-}>();
+const props = withDefaults(
+  defineProps<{
+    segments: ClipSegment[];
+    /** 场次起点（墙钟毫秒） */
+    sessionStartMs: number;
+    /** 场次终点（墙钟毫秒；进行中场次用最后活动时刻兜底） */
+    sessionEndMs: number;
+    selectedId: number | null;
+    /** 当前播放位置（墙钟毫秒）；无预览时为 null，不渲染播放头 */
+    playheadMs: number | null;
+    /** 聊天密度（密度端点响应）；null = 尚未取到，不渲染密度轨 */
+    density: { bucketMs: number; startedAtMs: number; counts: number[] } | null;
+    /** 素材轨标记（空数组 = 不渲染素材轨） */
+    materialMarkers: TimelineMaterialMarker[];
+    /** 拖段边/建段端点是否吸附到播放头、其他段边缘与整秒（默认开；S 键在页面层切换） */
+    snapEnabled?: boolean;
+    /**
+     * 轨道几何测量（可注入覆盖）；不传时用元素自身的 getBoundingClientRect。
+     * 注入口是给无布局环境的测试用的（happy-dom 量出全 0），生产代码不传。
+     */
+    measureRect?: ((el: HTMLElement) => { left: number; width: number }) | null;
+  }>(),
+  // 布尔 prop 缺省会被 Vue 强制转成 false，"默认开"必须显式给默认值
+  { snapEnabled: true, measureRect: null },
+);
 
 const emit = defineEmits<{
+  /** 点段块：选中并联动预览看这段 */
   (e: 'select', segmentId: number): void;
+  /**
+   * 拖段边松手：只把被调的段设为选中段、不动预览（页面接 selectSegment(id, false)）。
+   * 与 select 的区别：拖完边画面必须停在边缘处保持暂停，重开预览会覆盖这个位置；
+   * 但选中要跟着被调的段走（回车确认、行内编辑作用在选中段上）。松手后浏览器补发的
+   * click 不触发 select，改由本事件承担"只选中"。
+   */
+  (e: 'select-only', segmentId: number): void;
   (e: 'resize', segmentId: number, startMs: number, endMs: number): void;
   (e: 'create', startMs: number, endMs: number): void;
   (e: 'seek', startMs: number): void;
@@ -103,8 +131,6 @@ function updateTrackWidth(): void {
 
 onMounted(() => {
   updateTrackWidth();
-  keyboardActive.value = true; // 挂载即视为激活（keep-alive 场景 onActivated 也会跟一次）
-  window.addEventListener('keydown', onTimelineKeydown);
   // 轨道宽度随页面布局/窗口缩放变化；注入测量时宽度由外部给定，不需要观察
   if (!props.measureRect && typeof ResizeObserver === 'function') {
     resizeObserver = new ResizeObserver(updateTrackWidth);
@@ -305,22 +331,13 @@ const visibleMaterialMarkers = computed(() => {
 });
 
 // ---- 键盘导航（随页面激活态启停；页面在 keep-alive 内）----
-/**
- * 时间轴键盘导航监听。页面视图在 keep-alive 内：监听挂载后不随组件卸载拆除，
- * 靠 onActivated/onDeactivated 翻开关——切到别的页面后必须停止响应。
- */
-const keyboardActive = ref(false);
-
-onActivated(() => {
-  keyboardActive.value = true;
-});
-
-onDeactivated(() => {
-  keyboardActive.value = false;
-});
+// keep-alive 内切页不卸载组件，监听的挂摘统一交给 useKeepAliveKeydown
+useKeepAliveKeydown(onTimelineKeydown);
 
 function onTimelineKeydown(event: KeyboardEvent): void {
-  if (!keyboardActive.value || isEditableTarget(event)) return;
+  if (isEditableTarget(event)) return;
+  // 带 Ctrl/Meta/Alt 的组合键（Ctrl+= / Ctrl+- 浏览器缩放等）留给浏览器与系统
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.key === '=' || event.key === '+') {
     event.preventDefault();
     // factor 是窗口跨度的倍数：放大（看更少）= 跨度缩小
@@ -351,14 +368,22 @@ function onTimelineKeydown(event: KeyboardEvent): void {
   }
 }
 
-onBeforeUnmount(() => window.removeEventListener('keydown', onTimelineKeydown));
-
 // ---- 指针状态（pointer 捕获期间非响应式值走普通变量）----
 interface DragState {
   segmentId: number;
   edge: 'start' | 'end';
   baseStartMs: number;
   baseEndMs: number;
+  /** 按下时的指针横坐标：跨过拖动阈值才算拖动开始（单击边缘无动作） */
+  startX: number;
+  /** 是否已跨过拖动阈值进入拖动（true 后才发 scrub 序列与 resize） */
+  started: boolean;
+  /**
+   * 拖动开始那一刻的播放头位置（无播放头为 null）：拖段边期间画面跟随边缘、
+   * 播放头被带着走，吸附的播放头目标固定为按下时的位置——边缘不会被自己
+   * 上一帧的位置吸住发粘，"把播放头当参考点再把边拖过去"的操作也保得住
+   */
+  playheadMs: number | null;
 }
 
 const dragging = ref<DragState | null>(null);
@@ -383,6 +408,37 @@ const scrubMs = ref<number | null>(null);
  * 的待定值（松手时组件单独发 scrub-end，最终位置由页面一次落地）。
  */
 const scrubSeekThrottle = createFrameThrottle(value => emit('scrub-seek', value));
+
+// ---- 吸附（对齐）：拖段边与建段端点对齐播放头/其他段边缘/整秒；拖动浏览不吸附 ----
+
+/** 每像素多少毫秒（吸附阈值按屏幕距离换算用） */
+const msPerPx = computed(() => viewDurationMs.value / Math.max(1, trackWidth.value));
+
+/**
+ * 吸附目标集合；excludeSegmentId = 正在拖的段（其自身边缘不作目标）。
+ * playheadMs 由调用方给定：拖段边期间固定为拖动开始时的播放头（见 DragState），
+ * Ctrl+划区间建段不移动播放头，直接用实时值。
+ */
+function snapTargets(excludeSegmentId: number | null, playheadMs: number | null): SnapTargets {
+  return {
+    playheadMs,
+    segmentEdgesMs: snapSegmentEdgesMs(props.segments, excludeSegmentId),
+    sessionStartMs: props.sessionStartMs,
+  };
+}
+
+/** 吸附判定（开关关闭时恒返回 null）；命中返回吸附结果，否则 null */
+function snapOf(
+  pointerMs: number,
+  excludeSegmentId: number | null,
+  playheadMs: number | null,
+): SnapResult | null {
+  if (!props.snapEnabled) return null;
+  return snapEdge(pointerMs, msPerPx.value, snapTargets(excludeSegmentId, playheadMs));
+}
+
+/** 吸附生效时的竖向提示线所指时刻；null = 不显示 */
+const snapLineMs = ref<number | null>(null);
 
 function pointerToMs(event: PointerEvent | WheelEvent): number {
   const track = trackEl.value;
@@ -413,10 +469,28 @@ function endScrub(): void {
   if (ms !== null) emit('scrub-end', Math.round(ms));
 }
 
+/**
+ * 吞掉下一次段块 click 的标志：拖段边松手后浏览器会补发一次 click（鼠标在
+ * 手柄上按下并松开会合成 click），不吞掉它会冒泡成"选中并重开预览"，把刚
+ * 停在边缘处的画面冲掉。只在真正拖动过时置位；pointercancel 与下一次任何
+ * pointerdown 都复位，不留卡死状态。
+ */
+let swallowNextClick = false;
+
+/** 段块 click：拖边松手后的那次 click 被吞掉（select-only 已承担只选中） */
+function onBlockClick(segmentId: number): void {
+  if (swallowNextClick) {
+    swallowNextClick = false;
+    return;
+  }
+  emit('select', segmentId);
+}
+
 /** 标尺按下 = 拖动浏览（播放头先跳到指针处，再跟随指针） */
 function onRulerPointerDown(event: PointerEvent): void {
   if (event.button !== 0) return;
   event.preventDefault();
+  swallowNextClick = false;
   trackEl.value?.setPointerCapture?.(event.pointerId);
   press.value = { x: event.clientX, ms: pointerToMs(event), intent: 'scrub' };
   startScrub(pointerToMs(event));
@@ -426,6 +500,7 @@ function onTrackPointerDown(event: PointerEvent): void {
   if (event.button !== 0) return;
   const track = trackEl.value;
   if (!track) return;
+  swallowNextClick = false;
   track.setPointerCapture?.(event.pointerId);
   const ms = pointerToMs(event);
   const intent = pointerIntent(event.ctrlKey || event.metaKey || event.altKey);
@@ -437,15 +512,30 @@ function onTrackPointerDown(event: PointerEvent): void {
 function onPointerMove(event: PointerEvent): void {
   if (dragging.value) {
     const state = dragging.value;
-    const pointerMs = pointerToMs(event);
-    const minSpanMs = 5 * 1000;
-    if (state.edge === 'start') {
-      const startMs = Math.min(pointerMs, state.baseEndMs - minSpanMs);
-      previewBounds.value = { id: state.segmentId, startMs, endMs: state.baseEndMs };
-    } else {
-      const endMs = Math.max(pointerMs, state.baseStartMs + minSpanMs);
-      previewBounds.value = { id: state.segmentId, startMs: state.baseStartMs, endMs };
+    const pointerMsRaw = pointerToMs(event);
+    const snapped = snapOf(pointerMsRaw, state.segmentId, state.playheadMs);
+    const pointerMs = snapped !== null ? snapped.ms : pointerMsRaw;
+    // 与空白处按下一致：跨过拖动阈值才算拖动开始，此刻才暂停画面并定位到边缘
+    if (!state.started) {
+      if (Math.abs(event.clientX - state.startX) < DRAG_THRESHOLD_PX) return;
+      state.started = true;
+      emit('scrub-start');
     }
+    const minSpanMs = 5 * 1000;
+    let edgeMs: number;
+    if (state.edge === 'start') {
+      edgeMs = Math.min(pointerMs, state.baseEndMs - minSpanMs);
+      previewBounds.value = { id: state.segmentId, startMs: edgeMs, endMs: state.baseEndMs };
+    } else {
+      edgeMs = Math.max(pointerMs, state.baseStartMs + minSpanMs);
+      previewBounds.value = { id: state.segmentId, startMs: state.baseStartMs, endMs: edgeMs };
+    }
+    // 提示线只标"对齐到对象"（播放头/其他段边缘）：整秒是静默取整不画线；
+    // 最短段长夹取把边缘移离目标时同样不画
+    snapLineMs.value =
+      snapped !== null && snapped.alignedToObject && edgeMs === snapped.ms ? snapped.ms : null;
+    // 拖动中画面跟随被拖边缘：与拖动浏览共用按帧合并的 scrub-seek
+    scrubSeekThrottle.push(Math.round(edgeMs));
     return;
   }
   const origin = press.value;
@@ -454,12 +544,23 @@ function onPointerMove(event: PointerEvent): void {
     continueScrub(event);
     return;
   }
-  const pointerMs = pointerToMs(event);
+  const pointerMsRaw = pointerToMs(event);
+  const snappedPointer = snapOf(pointerMsRaw, null, props.playheadMs);
+  const pointerMs = snappedPointer !== null ? snappedPointer.ms : pointerMsRaw;
+  const snappedOrigin = snapOf(origin.ms, null, props.playheadMs);
+  const originMs = snappedOrigin !== null ? snappedOrigin.ms : origin.ms;
   if (!draftRange.value && Math.abs(event.clientX - origin.x) < DRAG_THRESHOLD_PX) return;
   draftRange.value = {
-    startMs: Math.min(origin.ms, pointerMs),
-    endMs: Math.max(origin.ms, pointerMs),
+    startMs: Math.min(originMs, pointerMs),
+    endMs: Math.max(originMs, pointerMs),
   };
+  // 提示线指向被吸附的端点（只标对齐到对象，整秒取整不画；指针端优先，其次起点端）
+  snapLineMs.value =
+    snappedPointer?.alignedToObject === true
+      ? snappedPointer.ms
+      : snappedOrigin?.alignedToObject === true
+        ? snappedOrigin.ms
+        : null;
 }
 
 function onPointerUp(): void {
@@ -468,10 +569,21 @@ function onPointerUp(): void {
     const bounds = previewBounds.value;
     dragging.value = null;
     previewBounds.value = null;
+    snapLineMs.value = null;
     press.value = null;
     draftRange.value = null;
-    if (state && bounds) {
+    scrubSeekThrottle.stop();
+    // 没拖起来（单击边缘）不做任何动作；拖动过才落地
+    if (state.started && bounds) {
+      const edgeMs = state.edge === 'start' ? bounds.startMs : bounds.endMs;
+      // 松手后浏览器补发的 click 不再选中重开预览（画面停在边缘保持暂停），
+      // "只选中被调的段"由 select-only 承担
+      swallowNextClick = true;
+      // 先定位后提交：松手处播放头即停（scrub-end），段边界提交（resize）随后，
+      // 两者互不阻塞——提交被拦截时定位结果不受影响
+      emit('scrub-end', Math.round(edgeMs));
       emit('resize', state.segmentId, Math.round(bounds.startMs), Math.round(bounds.endMs));
+      emit('select-only', state.segmentId);
     }
     return;
   }
@@ -495,8 +607,10 @@ function onPointerUp(): void {
 
 function onPointerCancel(): void {
   // 拖动调界被系统打断视为未发生；划区间/拖动浏览同样作废，不触发跳转
+  swallowNextClick = false;
   dragging.value = null;
   previewBounds.value = null;
+  snapLineMs.value = null;
   press.value = null;
   draftRange.value = null;
   scrubSeekThrottle.stop();
@@ -630,14 +744,20 @@ function draftStyle(): { left: string; width: string } {
 function edgePointerDown(event: PointerEvent, segment: ClipSegment, edge: 'start' | 'end'): void {
   event.preventDefault();
   event.stopPropagation();
+  swallowNextClick = false;
   (event.target as HTMLElement).setPointerCapture?.(event.pointerId);
   dragging.value = {
     segmentId: segment.id,
     edge,
     baseStartMs: segment.start_ms,
     baseEndMs: segment.end_ms,
+    startX: event.clientX,
+    started: false,
+    playheadMs: props.playheadMs,
   };
   previewBounds.value = { id: segment.id, startMs: segment.start_ms, endMs: segment.end_ms };
+  // 按下不立即发事件：跨过拖动阈值（onPointerMove）才暂停画面并进入 scrub 序列，
+  // 单击边缘不暂停视频、不跳预览、不发多余的 resize
 }
 </script>
 
@@ -753,7 +873,7 @@ function edgePointerDown(event: PointerEvent, segment: ClipSegment, edge: 'start
           :style="{ left: `${boundsOf(block).leftPct}%`, width: `${boundsOf(block).widthPct}%` }"
           :title="`${block.segment.title || '未命名'}（${block.segment.status}）`"
           @pointerdown.stop
-          @click.stop="emit('select', block.segment.id)"
+          @click.stop="onBlockClick(block.segment.id)"
         >
           <span
             class="clip-block-edge is-start"
@@ -777,6 +897,11 @@ function edgePointerDown(event: PointerEvent, segment: ClipSegment, edge: 'start
         v-if="scrubLinePct !== null"
         class="clip-scrub-line"
         :style="{ left: `${scrubLinePct}%` }"
+      />
+      <div
+        v-if="snapLineMs !== null"
+        class="clip-snap-line"
+        :style="{ left: `${pctOf(snapLineMs)}%` }"
       />
       <div
         v-if="hoverShowMs !== null"
@@ -1092,6 +1217,16 @@ function edgePointerDown(event: PointerEvent, segment: ClipSegment, edge: 'start
   margin-left: -1px;
   background: var(--el-color-danger);
   opacity: 0.55;
+  pointer-events: none;
+}
+
+/* 吸附提示线：拖段边/建段端点吸附生效时指到被吸附的时刻（横贯标尺与轨道） */
+.clip-snap-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--el-color-primary);
   pointer-events: none;
 }
 

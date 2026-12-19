@@ -17,6 +17,9 @@ import {
   prevCutPointMs,
   rulerTicks,
   rulerSubTicks,
+  snapEdge,
+  snapSegmentEdgesMs,
+  SNAP_THRESHOLD_PX,
   zoomAroundAnchor,
 } from './clipsTimeline';
 
@@ -162,6 +165,81 @@ describe('选中段可见性', () => {
     expect(next.startMs).toBeLessThanOrEqual(seg.start_ms);
     expect(next.endMs).toBeGreaterThanOrEqual(seg.end_ms);
     expect(next.endMs - next.startMs).toBeGreaterThanOrEqual(MIN_WINDOW_SPAN_MS);
+  });
+});
+
+describe('吸附判定', () => {
+  // 阈值内取最近对象；指针本身的位置用"离最近整秒 0.6 秒"摆，避免整秒网格抢走比较
+  const SESSION_START = 1_000;
+  const targets = {
+    playheadMs: SESSION_START + 150_300,
+    segmentEdgesMs: [SESSION_START + 100_000, SESSION_START + 200_000],
+    sessionStartMs: SESSION_START,
+  };
+
+  it('无对象（无播放头、无段）时只做整秒取整，同样受阈值约束', () => {
+    const empty = { playheadMs: null, segmentEdgesMs: [], sessionStartMs: SESSION_START };
+    // 指针在整秒 60.0 处：静默取整到整秒（不算对齐到对象，不显示提示线）
+    expect(snapEdge(SESSION_START + 60_000, 50, empty)).toEqual({
+      ms: SESSION_START + 60_000,
+      alignedToObject: false,
+    });
+    // 指针离任何整秒超过阈值：不吸附
+    expect(snapEdge(SESSION_START + 60_600, 50, empty)).toBeNull();
+  });
+
+  it('阈值外不吸附（对象与整秒都不在阈值内）', () => {
+    // 6px × 50ms/px = 300ms；指针距播放头 301ms（距整秒 399ms）
+    expect(snapEdge(SESSION_START + 150_601, 50, targets)).toBeNull();
+  });
+
+  it('阈值内有多个对象取最近，对象优先于整秒', () => {
+    // 指针距播放头 300ms、距整秒（151.0）400ms、距段边缘很远 → 吸播放头
+    expect(snapEdge(SESSION_START + 150_600, 50, targets)).toEqual({
+      ms: SESSION_START + 150_300,
+      alignedToObject: true,
+    });
+    // 指针距播放头 50ms、距整秒（150.0）250ms——两者都在阈值内，取最近的对象
+    expect(snapEdge(SESSION_START + 150_250, 50, targets)).toEqual({
+      ms: SESSION_START + 150_300,
+      alignedToObject: true,
+    });
+    // 指针距段终点 200ms、距整秒（200.0）200ms（并列，先出现的段边缘胜出）→ 吸段终点
+    expect(snapEdge(SESSION_START + 199_800, 50, targets)).toEqual({
+      ms: SESSION_START + 200_000,
+      alignedToObject: true,
+    });
+  });
+
+  it('未命中对象时静默取整到最近整秒：阈值内才取整，且不算对齐到对象', () => {
+    // 指针在 150.9 秒：距整秒 151.0 为 100ms，距播放头 600ms → 整秒取整
+    expect(snapEdge(SESSION_START + 150_900, 50, targets)).toEqual({
+      ms: SESSION_START + 151_000,
+      alignedToObject: false,
+    });
+  });
+
+  it('吸附阈值保持 6 CSS 像素', () => {
+    expect(SNAP_THRESHOLD_PX).toBe(6);
+  });
+});
+
+describe('吸附目标段边缘', () => {
+  const segments = [
+    { id: 1, start_ms: 10_000, end_ms: 20_000 },
+    { id: 2, start_ms: 40_000, end_ms: 50_000 },
+    { id: 3, start_ms: 60_000, end_ms: 70_000 },
+  ];
+
+  it('收集所有段的起点与终点', () => {
+    expect(snapSegmentEdgesMs(segments, null)).toEqual([
+      10_000, 20_000, 40_000, 50_000, 60_000, 70_000,
+    ]);
+  });
+
+  it('正在拖的段自身边缘不算目标', () => {
+    expect(snapSegmentEdgesMs(segments, 2)).toEqual([10_000, 20_000, 60_000, 70_000]);
+    expect(snapSegmentEdgesMs(segments, null)).toEqual(snapSegmentEdgesMs(segments, 999));
   });
 });
 
