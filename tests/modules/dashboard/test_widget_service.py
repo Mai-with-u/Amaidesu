@@ -142,14 +142,26 @@ async def test_on_input_message_roundtrip() -> None:
     """端到端：事件回调 → 转换 → 入队 → 广播（回归无 AttributeError/NoneType）"""
     svc = _make_service()
     svc._danmaku_callback = AsyncMock()
-    await svc._on_input_message("room.message.danmaku", _make_payload(), "console")
+    await svc.start()
+    try:
+        await svc.event_bus.emit(CoreEvents.ROOM_MESSAGE_DANMAKU, _make_payload(), source="console")
+        await svc.event_bus.wait_until_drained()
+    finally:
+        await svc.stop()
+        await svc.event_bus.cleanup()
     assert len(svc.messages) == 1
     svc._danmaku_callback.assert_awaited_once()
 
 
 async def test_on_input_message_missing_user_fallback() -> None:
     svc = _make_service()
-    await svc._on_input_message("room.message.danmaku", _make_payload(), "console")
+    await svc.start()
+    try:
+        await svc.event_bus.emit(CoreEvents.ROOM_MESSAGE_DANMAKU, _make_payload(), source="console")
+        await svc.event_bus.wait_until_drained()
+    finally:
+        await svc.stop()
+        await svc.event_bus.cleanup()
     assert svc.messages[0].user_name == "观众A"
 
 

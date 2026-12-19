@@ -33,9 +33,6 @@ from tests.config.helpers import wait_until
 
 FAREWELL = "今天就播到这儿啦，大家早点休息！"
 
-# 直接驱动 live.ended 回调的登记：与 test_signoff_round 同款——被测回调是私有的，
-# 但其事实源（live.ended 事件）已由场次管理器测试覆盖，这里只验证载荷分支
-
 
 def _planner_step(*calls: ToolCall) -> Response:
     return Response(success=True, content="", tool_calls=list(calls))
@@ -218,10 +215,10 @@ async def test_live_ended_in_wrapup_skips_signoff_round(store: SQLiteDatabase) -
     )
     await agent.start()
     try:
-        await agent._on_live_ended(
-            "live.ended",
+        await bus.emit(
+            CoreEvents.LIVE_ENDED,
             LiveEndedPayload(live_session_id=9, in_wrapup=True, ended_at_ms=9_000, duration_ms=8_000),
-            "test",
+            source="test",
         )
         await bus.wait_until_drained()
     finally:

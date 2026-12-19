@@ -22,6 +22,8 @@ from src.agents.streamer.game_now import (
 from src.agents.streamer.planner import Planner, PlannerConfig, PlannerEnv
 from src.agents.streamer.planner_render import Delegation
 from src.agents.streamer.room_state import RoomState
+from src.modules.events.event_bus import EventBus
+from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.game_chat import GameSelfChattedPayload
 from src.modules.events.payloads.live import LiveStartedPayload
 from src.modules.llm.context_meter import get_encoding
@@ -315,11 +317,14 @@ async def test_agent_feeds_step_judgement_and_self_chat_and_clears_them_at_live_
     )
     records.annotate("deleg_1", {"latest_reply": "门框差一格木板", "latest_reply_at_ms": 20})
     records.annotate("deleg_2", {"latest_reply": "别的游戏的话", "latest_reply_at_ms": 30})
-    agent = make_streamer_agent(task_records=records, round_executor=FakeRoundExecutor({"speech": "好"}))
+    bus = EventBus()
+    agent = make_streamer_agent(task_records=records, round_executor=FakeRoundExecutor({"speech": "好"}), event_bus=bus)
+    agent._subscribe_events()
 
-    await agent._on_self_chatted(
-        "game.self.chatted", GameSelfChattedPayload(game="minecraft", message="门马上就好"), "test"
+    await bus.emit(
+        CoreEvents.GAME_SELF_CHATTED, GameSelfChattedPayload(game="minecraft", message="门马上就好"), source="test"
     )
+    await bus.wait_until_drained()
     now = agent._game_now(["minecraft"])
 
     reading = now.agents["minecraft"]
@@ -330,7 +335,8 @@ async def test_agent_feeds_step_judgement_and_self_chat_and_clears_them_at_live_
     assert [text for _at, _game, text in now.self_chat] == ["门马上就好"]
 
     started = LiveStartedPayload(live_session_id=1, source="manual", started_at_ms=1)
-    await agent._on_live_started("live.started", started, "test")
+    await bus.emit(CoreEvents.LIVE_STARTED, started, source="test")
+    await bus.wait_until_drained()
     after = agent._game_now(["minecraft"])
     # 判断挂在那件委派上：委派还在记录里就还在，渲染时只认这件事开始之后说的
     assert after.self_chat == ()
@@ -385,7 +391,11 @@ async def test_agent_records_provider_goal_outcomes_across_delegations() -> None
         summary="冶金灌注机出口观察到新增 0 / 10 件 mekanism:dust_steel，实际产量未知，可能已被转运",
     )
 
-    agent = make_streamer_agent(task_records=records, round_executor=FakeRoundExecutor({"speech": "好"}))
+    agent_bus = EventBus()
+    agent = make_streamer_agent(
+        task_records=records, round_executor=FakeRoundExecutor({"speech": "好"}), event_bus=agent_bus
+    )
+    agent._subscribe_events()
     t0 = now_ms()
     now = agent._game_now([])
     rendered = render_game_now({}, None, now, "", t0)
@@ -396,7 +406,8 @@ async def test_agent_records_provider_goal_outcomes_across_delegations() -> None
     assert "-350" not in rendered
 
     started = LiveStartedPayload(live_session_id=2, source="manual", started_at_ms=t0 + 1)
-    await agent._on_live_started("live.started", started, "test")
+    await agent_bus.emit(CoreEvents.LIVE_STARTED, started, source="test")
+    await agent_bus.wait_until_drained()
     assert agent._game_now([]).goal_results == ()
 
 

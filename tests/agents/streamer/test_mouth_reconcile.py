@@ -257,14 +257,15 @@ async def test_session65_game_join_duplicate_welcome_is_suppressed_or_trimmed_en
     llm = FakeLLMManager(responses=llm_responses)
     agent = make_streamer_agent({"mouth": {"enabled": True}}, llm=llm, event_bus=bus, tool_registry=registry)
     agent._register_tools()
-    await agent._on_live_started(
-        CoreEvents.LIVE_STARTED, LiveStartedPayload(live_session_id=1, started_at_ms=1_000), "test"
-    )
-    await agent._on_game_chat(
+    agent._subscribe_events()
+    await bus.emit(CoreEvents.LIVE_STARTED, LiveStartedPayload(live_session_id=1, started_at_ms=1_000), source="test")
+    await bus.wait_until_drained()
+    await bus.emit(
         CoreEvents.GAME_CHAT_RECEIVED,
         GameChatPayload(game="minecraft", kind="system", content="玩家甲加入了游戏", timestamp_ms=2_000),
-        "mc",
+        source="mc",
     )
+    await bus.wait_until_drained()
 
     assert agent._mouth is not None
     mouth_text = await agent._mouth.react_once(
@@ -434,11 +435,13 @@ async def test_playback_slot_before_emit_vetoes_stale_speech_when_mouth_spoke_du
         speech_config={"enabled": True, "wait_playback": True, "max_pending": 0},
     )
     agent._register_tools()
+    agent._subscribe_events()
     await agent.speech.start()
     try:
-        await agent._on_live_started(
-            CoreEvents.LIVE_STARTED, LiveStartedPayload(live_session_id=1, started_at_ms=1_000), "test"
+        await bus.emit(
+            CoreEvents.LIVE_STARTED, LiveStartedPayload(live_session_id=1, started_at_ms=1_000), source="test"
         )
+        await bus.wait_until_drained()
         # 先让前一句占住 TTS 播放队列
         await agent.speech.dispatch({"speech": "上一句还在播放中。", "emotion": {"name": "neutral", "intensity": 0.5}})
         await first_tts_started.wait()
@@ -456,11 +459,12 @@ async def test_playback_slot_before_emit_vetoes_stale_speech_when_mouth_spoke_du
         await asyncio.sleep(0)
 
         # 等播放槽位期间，新世界里程碑到达且即时反应说出了新世界反应，随后释放前一句播放完毕
-        await agent._on_game_event(
+        await bus.emit(
             CoreEvents.GAME_MILESTONE,
             GamePayload(game="minecraft", event_type="milestone", message="已进入新世界河岸"),
-            "minecraft",
+            source="minecraft",
         )
+        await bus.wait_until_drained()
         agent._spoken_log.record("诶，换到新世界啦！", at_ms=9_999_999_999_999, source="mouth", trigger="进入新世界")
         release_first_tts.set()
 
@@ -646,11 +650,13 @@ async def test_reply_greeting_to_welcomed_viewer_danmaku_is_not_stripped_end_to_
         clock=lambda: clock_now,
     )
     agent._register_tools()
-    await agent._on_live_started(
+    agent._subscribe_events()
+    await bus.emit(
         CoreEvents.LIVE_STARTED,
         LiveStartedPayload(live_session_id=1, started_at_ms=clock_now),
-        "test",
+        source="test",
     )
+    await bus.wait_until_drained()
     # 模拟 5 秒前轻量进房欢迎已欢迎过观众甲
     agent.room_state.mark_welcomed(user_id="viewer_a", user_name="观众甲")
 
@@ -734,11 +740,13 @@ async def test_enter_message_in_batch_does_not_relax_weak_greeting_stripping() -
         clock=lambda: clock_now,
     )
     agent._register_tools()
-    await agent._on_live_started(
+    agent._subscribe_events()
+    await bus.emit(
         CoreEvents.LIVE_STARTED,
         LiveStartedPayload(live_session_id=2, started_at_ms=clock_now),
-        "test",
+        source="test",
     )
+    await bus.wait_until_drained()
     agent.room_state.mark_welcomed(user_id="viewer_a", user_name="观众甲")
 
     res = await agent._execute_round(

@@ -508,7 +508,9 @@ async def test_live_ended_records_distinct_summaries_for_in_hand_and_backlog() -
         source="streamer",
     )
 
-    await mc.minecraft._on_live_ended(
+    # 订阅与生产 _on_start 同款：live.ended 经总线触达 MinecraftAgent 的取消逻辑
+    mc.bus.on(CoreEvents.LIVE_ENDED, mc.minecraft._on_live_ended, model_class=LiveEndedPayload)
+    await mc.bus.emit(
         CoreEvents.LIVE_ENDED,
         LiveEndedPayload(live_session_id=1, reason="手动下播"),
         source="LiveSessionManager",

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -47,8 +47,8 @@ from tests.agents.streamer.helpers import make_streamer_agent, stub_prompt
 from tests.config.helpers import wait_until
 from tests.modules.llm.fakes import FakeLLMManager
 
-# 登记（驱动/只读穿透，合并时进存量记录）：队尾用例与"场次行已删不排整理"用例直接驱动下播回调
-# （agent._on_live_ended），并等后台整理任务收尾（agent._memory_tasks）；二者均无公开只读观察者。
+# 登记（驱动/只读穿透，合并时进存量记录）：队尾用例等后台整理任务收尾（agent._memory_tasks），
+# 无公开只读观察者。
 
 FAREWELL = "今天就到这儿啦，下次直播继续炸TNT！"
 GREETING = "晚上好呀，正式场开始啦！"
@@ -478,7 +478,9 @@ def _farewell_planner() -> MagicMock:
     return planner
 
 
-def _tail_agent(engine: _GatedEngine, llm: Any = None, store: Optional[SQLiteDatabase] = None) -> StreamerAgent:
+def _tail_agent(
+    engine: _GatedEngine, llm: Any = None, store: Optional[SQLiteDatabase] = None
+) -> Tuple[StreamerAgent, EventBus]:
     """TTS 开着的主播；给了库就接上场次档案整理（只开回顾这一步，用模型调用观察整理何时开始）。"""
     repos = (
         {
@@ -490,14 +492,17 @@ def _tail_agent(engine: _GatedEngine, llm: Any = None, store: Optional[SQLiteDat
         if store is not None
         else {}
     )
-    return make_streamer_agent(
+    bus = EventBus()
+    agent = make_streamer_agent(
         {"background": {"enabled": False}, "mouth": {"enabled": False}},
         llm=llm,
         planner=_farewell_planner(),
         tts_engine=engine,
         speech_config=_TTS_ON,
+        event_bus=bus,
         **repos,
     )
+    return agent, bus
 
 
 async def _ended_session_with_lines(store: SQLiteDatabase) -> int:
@@ -560,12 +565,13 @@ async def test_settle_starts_after_signoff_line_finishes_playing(
 ) -> None:
     """下播：道别句排在队尾播放中，整理排进后台先等它播完（上限 30 秒），播完才调模型整理。"""
     engine, llm = _GatedEngine(), FakeLLMManager()
-    agent = _tail_agent(engine, llm, store)
+    agent, bus = _tail_agent(engine, llm, store)
     await _started_with_idle_bootstrap(agent)
     waits = _watch_idle_waits(monkeypatch)
     pk = await _ended_session_with_lines(store)
     try:
-        await agent._on_live_ended("live.ended", LiveEndedPayload(live_session_id=pk), "test")
+        await bus.emit(CoreEvents.LIVE_ENDED, LiveEndedPayload(live_session_id=pk), source="test")
+        await bus.wait_until_drained()
         await asyncio.wait_for(engine.started.wait(), timeout=5)
         await asyncio.wait_for(waits.entered.wait(), timeout=5)
         assert llm.calls == [], "道别句还在播，整理不开始"
@@ -583,7 +589,7 @@ async def test_settle_starts_after_signoff_line_finishes_playing(
 async def test_stop_waits_for_queued_line_before_stopping_queue(monkeypatch: pytest.MonkeyPatch) -> None:
     """关程序：队里还有她刚说的一句，停发声管线前先等它播完，不被当没送达丢掉。"""
     engine = _GatedEngine()
-    agent = _tail_agent(engine)
+    agent, _ = _tail_agent(engine)
     await agent.start()
     waits = _watch_idle_waits(monkeypatch)
     await agent.debug_test_decision(batch=[{"nickname": "阿杰", "text": "主播晚安"}])
@@ -605,12 +611,13 @@ async def test_stuck_tts_waits_up_to_limit_then_settles_and_stops_anyway(
 ) -> None:
     """TTS 卡死：下播整理与停机各等满 30 秒上限后照常进行，卡住的那句随队列停止作废。"""
     engine, llm = _GatedEngine(), FakeLLMManager()
-    agent = _tail_agent(engine, llm, store)
+    agent, bus = _tail_agent(engine, llm, store)
     await _started_with_idle_bootstrap(agent)
     waits = _watch_idle_waits(monkeypatch, stuck=True)
     pk = await _ended_session_with_lines(store)
 
-    await agent._on_live_ended("live.ended", LiveEndedPayload(live_session_id=pk), "test")
+    await bus.emit(CoreEvents.LIVE_ENDED, LiveEndedPayload(live_session_id=pk), source="test")
+    await bus.wait_until_drained()
     await asyncio.wait_for(engine.started.wait(), timeout=5)
     await asyncio.gather(*agent._memory_tasks)
     assert llm.calls, "等满上限仍没播完：照常整理"
@@ -668,7 +675,8 @@ async def test_signoff_schedules_no_settle_when_session_row_is_gone(
     await _started_with_idle_bootstrap(agent)
     pk = await _ended_session_with_lines(store)
     try:
-        await agent._on_live_ended("live.ended", LiveEndedPayload(live_session_id=pk, **row_gone), "test")
+        await bus.emit(CoreEvents.LIVE_ENDED, LiveEndedPayload(live_session_id=pk, **row_gone), source="test")
+        await bus.wait_until_drained()
         await asyncio.gather(*agent._memory_tasks)
         await wait_until(lambda: len(speeches) == 1, what="道别句的发言事件送达")
     finally:

@@ -15,6 +15,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 from src.agents.minecraft.agent import MinecraftAgent
 from src.agents.minecraft.state import MinecraftInstruction
+from src.modules.events.event_bus import EventBus
+from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload
 from src.modules.tools.models import ToolExecutionResult, ToolInvocation, ToolSpec
 from src.modules.tools.provider import BaseToolProvider
@@ -29,12 +31,13 @@ def _agent(
     live: Optional[bool] = None,
     mcp_provider: Optional[Any] = None,
     registry: Optional[Any] = None,
+    bus: Optional[Any] = None,
 ) -> tuple[MinecraftAgent, Any]:
     """构造未启动的 agent（直播闸初始态与私有 MCP 面经构造注入；返回 agent 与 LLM 供断言）。"""
     if llm is None:
         llm = MagicMock()
         llm.generate = AsyncMock()
-    agent = assemble_minecraft_agent(llm=llm, live=live, mcp_provider=mcp_provider, registry=registry)
+    agent = assemble_minecraft_agent(llm=llm, live=live, mcp_provider=mcp_provider, registry=registry, bus=bus)
     agent._running = True
     return agent, llm
 
@@ -80,7 +83,8 @@ def _tool_call_response() -> Any:
 
 async def test_start_enters_offline_until_live_started() -> None:
     """进程重启后无活跃场次即收工态：递话拒收、委派不入队，直到开播信号。"""
-    agent, _llm = _agent(mcp_provider=FakeMaicraft())
+    bus = EventBus()
+    agent, _llm = _agent(mcp_provider=FakeMaicraft(), bus=bus)
     await agent._on_start()
     assert agent._live_active is False
     agent._running = False
@@ -92,7 +96,8 @@ async def test_start_enters_offline_until_live_started() -> None:
     assert len(agent._message_queue) == 0
     agent.receive_delegation(instruction="建房子", task_id="t1")
     assert len(agent._message_queue) == 0
-    await agent._on_live_started("live.started", _started_payload(), "test")
+    await bus.emit(CoreEvents.LIVE_STARTED, _started_payload(), source="test")
+    await bus.wait_until_drained()
     # 开播且游戏连上了（maicraft 有工具）才接委派；游戏没连上的拒收另有测试。
     # （私有 MCP 面在构造时注入，见 _agent 的 mcp_provider 参数）
     agent.receive_delegation(instruction="建房子", task_id="t2")
@@ -105,7 +110,8 @@ async def test_offline_refusal_returns_a_reason_instead_of_none() -> None:
     无理由的 None 会让框架登记一条"已受理"的委派单，而执行侧从没收到这条指令——
     记录里有、没人做、也不报错（僵尸委派任务）。
     """
-    agent, _llm = _agent(mcp_provider=FakeMaicraft())
+    bus = EventBus()
+    agent, _llm = _agent(mcp_provider=FakeMaicraft(), bus=bus)
     await agent._on_start()
     assert agent._live_active is False
     agent._running = False
@@ -119,7 +125,8 @@ async def test_offline_refusal_returns_a_reason_instead_of_none() -> None:
     assert len(agent._message_queue) == 0  # 没接活
 
     # 开播后同一入口回 None（= 已受理），与"理由串表示拒收"的约定一致
-    await agent._on_live_started("live.started", _started_payload(), "test")
+    await bus.emit(CoreEvents.LIVE_STARTED, _started_payload(), source="test")
+    await bus.wait_until_drained()
     assert agent.receive_delegation(instruction="建房子", task_id="t2") is None
     assert len(agent._message_queue) == 1
 

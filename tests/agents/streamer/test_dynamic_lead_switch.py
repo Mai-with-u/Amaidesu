@@ -584,12 +584,10 @@ async def test_periodic_lead_sync_waits_for_live_start_and_preserves_game_lead_e
     await agent.start()
 
     try:
-        live_task = asyncio.create_task(
-            agent._on_live_started(
-                CoreEvents.LIVE_STARTED,
-                LiveStartedPayload(live_session_id=802, kind="live", started_at_ms=clock()),
-                "test",
-            )
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=802, kind="live", started_at_ms=clock()),
+            source="test",
         )
         await asyncio.wait_for(brief_entered.wait(), timeout=2.0)
 
@@ -600,18 +598,18 @@ async def test_periodic_lead_sync_waits_for_live_start_and_preserves_game_lead_e
 
         # 放行简报刷新后，由 _on_live_started 末尾统一完成首次交权并记录进入锚点
         release_brief.set()
-        await live_task
         await bus.wait_until_drained()
         assert lead_coord.is_game_lead is True
         assert agent._game_lead_entered_ms == clock()
 
         # 若已在合法游戏主控下再次经历开播续播回调，不得把有效进入锚点抹为 None
         anchor_before = agent._game_lead_entered_ms
-        await agent._on_live_started(
+        await bus.emit(
             CoreEvents.LIVE_STARTED,
             LiveStartedPayload(live_session_id=802, kind="live", started_at_ms=clock(), resumed=True),
-            "test",
+            source="test",
         )
+        await bus.wait_until_drained()
         assert agent._game_lead_entered_ms == anchor_before
     finally:
         release_brief.set()
@@ -1107,17 +1105,15 @@ async def test_live_start_in_progress_blocks_premature_sync_lead_and_proactive_r
     await agent.start()
 
     try:
-        live_task = asyncio.create_task(
-            agent._on_live_started(
-                CoreEvents.LIVE_STARTED,
-                LiveStartedPayload(live_session_id=901, kind="live", started_at_ms=clock()),
-                "test",
-            )
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=901, kind="live", started_at_ms=clock()),
+            source="test",
         )
         await asyncio.wait_for(brief_entered.wait(), timeout=2.0)
 
-        # 等待事件总线排空并让出事件循环给任何可能误派的后台任务：初始化未完期间绝不可提前交权，也不得抢跑主动发言
-        await bus.wait_until_drained()
+        # 开播回调此刻停在记忆摘要刷新的闸口（等待事件总线排空会连它一起等死锁，
+        # 故此处不再 drained）：初始化未完期间绝不可提前交权，也不得抢跑主动发言
         assert lead_coord.mode == "streamer"
         assert game.enter_contexts == []
         assert await agent._evaluate_proactive_round() is False
@@ -1125,7 +1121,6 @@ async def test_live_start_in_progress_blocks_premature_sync_lead_and_proactive_r
 
         # 放行记忆摘要刷新：由 _on_live_started 末尾一次性交权，且拿到存档名与环节备注
         release_brief.set()
-        await live_task
         await bus.wait_until_drained()
 
         assert lead_coord.is_game_lead is True
@@ -1531,7 +1526,8 @@ async def test_wrapup_forwards_notice_and_freezes_new_lead_handover(prompts: Any
     await agent.start()
 
     async def _wrapup(action: str) -> None:
-        # 直接驱动主播侧回调：事件由 LiveSessionManager 发（其状态位已有独立测试），
+        # 直接驱动主播侧回调：wrapup 事件发射会连正在收尾的派发任务一起等（wait_until_drained
+        # 语义与直调不同，重排了交权时序）；事件由 LiveSessionManager 发（其状态位已有独立测试），
         # 本用例只关心主播 Agent 收到事件后的门禁与协调器联动；镜像随事件语义同步
         session_mgr.wrapup_active_pk = 1
         await agent._on_wrapup_started(

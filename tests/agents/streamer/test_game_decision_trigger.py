@@ -48,9 +48,12 @@ async def live_agent():
 
 async def test_game_lines_carry_event_type_and_only_report_sets_pending() -> None:
     """game.* 事件先入待写队列；读历史（决策回合边界）整批追加进时间线，行带类型标签。"""
-    agent = make_streamer_agent()
-    await agent._on_game_event(CoreEvents.GAME_MILESTONE, _report("milestone", "挖到钻石了！"), "Test")
-    await agent._on_game_event(CoreEvents.GAME_REPORT, _report("report", "迷宫尽头有两个门：左或右？"), "Test")
+    bus = EventBus()
+    agent = make_streamer_agent(event_bus=bus)
+    agent._subscribe_events()
+    await bus.emit(CoreEvents.GAME_MILESTONE, _report("milestone", "挖到钻石了！"), source="Test")
+    await bus.emit(CoreEvents.GAME_REPORT, _report("report", "迷宫尽头有两个门：左或右？"), source="Test")
+    await bus.wait_until_drained()
     assert agent._proactive_signals.game_pending is True
     # 决策回合边界之前不进时间线：纯读历史里看不到事件行
     assert "游戏·minecraft" not in "\n".join(

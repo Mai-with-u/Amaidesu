@@ -11,6 +11,8 @@ from src.agents.streamer.background import BackgroundMaintainer
 from src.agents.streamer.config import StreamerBackgroundConfig
 from src.agents.streamer.room_state import RoomState
 from src.agents.streamer.timeline import GAME_MESSAGE_TYPE
+from src.modules.events.event_bus import EventBus
+from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.game import GamePayload
 from src.modules.events.payloads.live import LiveStartedPayload
 from src.modules.llm.payload import Response
@@ -51,7 +53,10 @@ async def _viewer_turns(store: SQLiteDatabase, start: int, count: int, session: 
 
 
 def _agent(store: SQLiteDatabase, pk: Optional[int]):
-    return make_streamer_agent(chat_repo=store.chat, session_manager=_FakeSessionManager(pk))
+    bus = EventBus()
+    agent = make_streamer_agent(chat_repo=store.chat, session_manager=_FakeSessionManager(pk), event_bus=bus)
+    agent._subscribe_events()
+    return agent, bus
 
 
 async def test_session_index_and_role_filter(store: SQLiteDatabase) -> None:
@@ -70,12 +75,13 @@ async def test_session_index_and_role_filter(store: SQLiteDatabase) -> None:
 
 @pytest.mark.parametrize("pk", [None, 1], ids=["no_session", "empty_session"])
 async def test_read_history_without_rows_is_empty(store: SQLiteDatabase, pk) -> None:
-    assert await _agent(store, pk)._read_history() == []
+    agent, _ = _agent(store, pk)
+    assert await agent._read_history() == []
 
 
 async def test_history_is_chronological_and_append_only(store: SQLiteDatabase) -> None:
     """窗口内前缀逐字稳定（前缀缓存前提）；跨过旧条数限制后最初指令仍在。"""
-    agent = _agent(store, 1)
+    agent, _ = _agent(store, 1)
     await _chat(store, 100, "viewer", "先问")
     await _chat(store, 200, "assistant", "后答")
     assert [(t.role, t.content) for t in await agent._read_history()] == [("viewer", "先问"), ("assistant", "后答")]
@@ -102,10 +108,11 @@ async def test_history_resets_on_session_switch(store: SQLiteDatabase) -> None:
 
 async def test_game_reports_and_delegations_enter_timeline_in_time_order(store: SQLiteDatabase) -> None:
     """游戏事件与我开始做的事以发生时刻进时间线，排在同时段聊天之间；开播时清空。"""
-    agent = _agent(store, 1)
+    agent, bus = _agent(store, 1)
     await _viewer_turns(store, 1, 2)
     report = GamePayload(game="minecraft", event_type="report", message="木头砍好了", timestamp_ms=1001)
-    await agent._on_game_event("game.report", report, "test")
+    await bus.emit(CoreEvents.GAME_REPORT, report, source="test")
+    await bus.wait_until_drained()
     await _viewer_turns(store, 5, 1)
 
     # 窗边界落时间线（决策执行器每轮第一步）先行，读历史是纯读
@@ -123,16 +130,18 @@ async def test_game_reports_and_delegations_enter_timeline_in_time_order(store: 
     later = await agent._read_history()
     assert later[: len(view)] == view and later[-1].content.endswith("我在 minecraft 里开始做] 去砍点木头")
 
-    await agent._on_live_started("live.started", LiveStartedPayload(live_session_id=2), "test")
+    await bus.emit(CoreEvents.LIVE_STARTED, LiveStartedPayload(live_session_id=2), source="test")
+    await bus.wait_until_drained()
     assert (await agent._scope.open_window()).timeline_notes == []
 
 
 async def test_read_history_is_pure_read_without_window_boundary(store: SQLiteDatabase) -> None:
     """读历史不代收窗边界职责：待写游戏事件未落时间线前不进投影，批次保持原样。"""
-    agent = _agent(store, 1)
+    agent, bus = _agent(store, 1)
     await _viewer_turns(store, 1, 1)
     report = GamePayload(game="minecraft", event_type="report", message="木头砍好了", timestamp_ms=1001)
-    await agent._on_game_event("game.report", report, "test")
+    await bus.emit(CoreEvents.GAME_REPORT, report, source="test")
+    await bus.wait_until_drained()
 
     view = await agent._read_history()
 

@@ -19,6 +19,7 @@ from src.agents.streamer.mouth import (
 from src.agents.streamer.room_state import RoomState
 from src.agents.streamer.scene_card import GoalLine
 from src.agents.streamer.speech_dispatcher import SPEECH_PRIORITY_HIGHLIGHT
+from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.body import BodyEventPayload, BodyKind
 from src.modules.events.payloads.game import GamePayload
@@ -29,6 +30,26 @@ from tests.agents.streamer.helpers import make_streamer_agent
 from tests.modules.llm.fakes import FakeLLMManager
 
 NOW = 1_800_000_000_000
+
+# 身体事件种类 → 具体事件名（发射用具体常量，订阅侧是 game.body.# 通配）
+_BODY_EVENT: Dict[str, str] = {
+    "attacked": CoreEvents.GAME_BODY_ATTACKED,
+    "died": CoreEvents.GAME_BODY_DIED,
+    "respawned": CoreEvents.GAME_BODY_RESPAWNED,
+    "reflex_started": CoreEvents.GAME_BODY_REFLEX_STARTED,
+    "sky_changed": CoreEvents.GAME_BODY_SKY_CHANGED,
+    "gear_broken": CoreEvents.GAME_BODY_GEAR_BROKEN,
+    "need_unhandled": CoreEvents.GAME_BODY_NEED_UNHANDLED,
+    "rare_sighted": CoreEvents.GAME_BODY_RARE_SIGHTED,
+}
+
+
+def _wired_mouth_agent(sections: Dict[str, Any], mouth: Any):
+    """接好事件订阅的主播（即时反应注入替身）；返回 (agent, bus) 供经总线发游戏事件。"""
+    bus = EventBus()
+    agent = make_streamer_agent(sections, mouth=mouth, event_bus=bus)
+    agent._subscribe_events()
+    return agent, bus
 
 
 class _Clock:
@@ -363,20 +384,23 @@ async def test_accidental_death_triggers_both_mouth_and_planner_while_chosen_sui
     mouth = MagicMock()
     reactions: List[tuple] = []
     mouth.react.side_effect = lambda key, text, **kw: reactions.append((key, text, kw))
-    agent = make_streamer_agent({"mouth": {"enabled": True}}, mouth=mouth)
+    agent, bus = _wired_mouth_agent({"mouth": {"enabled": True}}, mouth)
 
-    await agent._on_body_event("game.body.died", chosen, "maicraft_attention")
+    await bus.emit(CoreEvents.GAME_BODY_DIED, chosen, source="maicraft_attention")
+    await bus.wait_until_drained()
     assert reactions == []
     assert agent._proactive_signals.game_pending is False
     assert mouth.note_game.call_count == 1
 
-    await agent._on_body_event("game.body.died", accident, "maicraft_attention")
+    await bus.emit(CoreEvents.GAME_BODY_DIED, accident, source="maicraft_attention")
+    await bus.wait_until_drained()
     assert agent._proactive_signals.game_pending is True
     assert agent._flush_kick.is_set() is True
     assert reactions == [("body:died", "死了：被蜘蛛杀死了", {"refresh_scene": True, "kind": "died"})]
 
-    plain = make_streamer_agent()
-    await plain._on_body_event("game.body.died", accident, "maicraft_attention")
+    plain, plain_bus = _wired_mouth_agent({}, MagicMock())
+    await plain_bus.emit(CoreEvents.GAME_BODY_DIED, accident, source="maicraft_attention")
+    await plain_bus.wait_until_drained()
     assert plain._proactive_signals.game_pending is True
 
 
@@ -385,7 +409,7 @@ async def test_routine_hurt_and_sky_stay_silent_while_rare_sighting_reacts_and_w
     mouth = MagicMock()
     reactions: List[tuple] = []
     mouth.react.side_effect = lambda key, text, **kw: reactions.append((key, text, kw))
-    agent = make_streamer_agent({"mouth": {"enabled": True}}, mouth=mouth)
+    agent, bus = _wired_mouth_agent({"mouth": {"enabled": True}}, mouth)
 
     for kind, summary in (
         ("attacked", "摔了一下"),
@@ -395,11 +419,12 @@ async def test_routine_hurt_and_sky_stay_silent_while_rare_sighting_reacts_and_w
         ("gear_broken", "装备用坏了：铁镐坏了"),
         ("need_unhandled", "有件事没办成：饿了但没吃上"),
     ):
-        await agent._on_body_event(
-            f"game.body.{kind}",
+        await bus.emit(
+            _BODY_EVENT[kind],
             BodyEventPayload(game="minecraft", kind=kind, summary=summary),  # type: ignore[arg-type]
-            "maicraft_attention",
+            source="maicraft_attention",
         )
+    await bus.wait_until_drained()
 
     assert reactions == []
     assert agent._proactive_signals.game_pending is False
@@ -411,7 +436,8 @@ async def test_routine_hurt_and_sky_stay_silent_while_rare_sighting_reacts_and_w
         summary="眼前露出了深层钻石矿石好几块（在前方）",
         sighting_kind="rare_ore",
     )
-    await agent._on_body_event("game.body.rare_sighted", ore, "maicraft_attention")
+    await bus.emit(CoreEvents.GAME_BODY_RARE_SIGHTED, ore, source="maicraft_attention")
+    await bus.wait_until_drained()
     assert reactions == [
         (
             "sighting:rare_ore",
@@ -429,20 +455,21 @@ async def test_only_notable_milestone_triggers_mouth_while_routine_events_stay_b
     mouth = MagicMock()
     reactions: List[str] = []
     mouth.react.side_effect = lambda key, text, **kw: reactions.append(key)
-    agent = make_streamer_agent({"mouth": {"enabled": True}}, mouth=mouth)
+    agent, bus = _wired_mouth_agent({"mouth": {"enabled": True}}, mouth)
 
     step = GamePayload(game="minecraft", event_type="milestone", message="采集完成，8 个圆石进了背包", notable=False)
-    await agent._on_game_event("game.milestone", step, "maicraft_attention")
+    await bus.emit(CoreEvents.GAME_MILESTONE, step, source="maicraft_attention")
     loot = GamePayload(
         game="minecraft", event_type="milestone", message="打开战利品箱开出了海洋之心 ×1，已经拿走", notable=True
     )
-    await agent._on_game_event("game.milestone", loot, "maicraft_attention")
+    await bus.emit(CoreEvents.GAME_MILESTONE, loot, source="maicraft_attention")
     report = GamePayload(game="minecraft", event_type="report", message="床做好了，放在屋里", report_kind="delivery")
-    await agent._on_game_event("game.report", report, "minecraft")
+    await bus.emit(CoreEvents.GAME_REPORT, report, source="minecraft")
     alert = GamePayload(game="minecraft", event_type="attention_required", message="急事处理完了：打完了，没掉血")
-    await agent._on_game_event("game.attention_required", alert, "minecraft")
+    await bus.emit(CoreEvents.GAME_ATTENTION_REQUIRED, alert, source="minecraft")
     error = GamePayload(game="minecraft", event_type="error", message="LLM 推理异常: ValueError: 请求被拒")
-    await agent._on_game_event("game.error", error, "minecraft")
+    await bus.emit(CoreEvents.GAME_ERROR, error, source="minecraft")
+    await bus.wait_until_drained()
 
     assert reactions == ["game:notable_milestone"] and agent._proactive_signals.game_pending is True
     assert mouth.note_game.call_count == 4
@@ -706,17 +733,18 @@ async def test_high_risk_attacked_uses_independent_long_cooldown_bucket_and_wake
     mouth_stub = MagicMock()
     reactions: List[tuple] = []
     mouth_stub.react.side_effect = lambda key, text, **kw: reactions.append((key, text, kw))
-    agent = make_streamer_agent({"mouth": {"enabled": True}}, mouth=mouth_stub)
+    agent, bus = _wired_mouth_agent({"mouth": {"enabled": True}}, mouth_stub)
 
-    await agent._on_body_event(
-        "game.body.attacked",
+    await bus.emit(
+        CoreEvents.GAME_BODY_ATTACKED,
         BodyEventPayload(game="minecraft", kind="attacked", summary="摔了一下"),
-        "maicraft_attention",
+        source="maicraft_attention",
     )
+    await bus.wait_until_drained()
     assert reactions == []
 
-    await agent._on_body_event(
-        "game.body.attacked",
+    await bus.emit(
+        CoreEvents.GAME_BODY_ATTACKED,
         BodyEventPayload(
             game="minecraft",
             kind="attacked",
@@ -724,8 +752,9 @@ async def test_high_risk_attacked_uses_independent_long_cooldown_bucket_and_wake
             attacker="minecraft:zombie",
             hits=2,
         ),
-        "maicraft_attention",
+        source="maicraft_attention",
     )
+    await bus.wait_until_drained()
     assert reactions == [
         (
             HIGH_RISK_ATTACKED_KEY,
@@ -754,7 +783,7 @@ async def test_danger_changes_during_generation(
     llm = FakeLLMManager(response=Response(success=True, content="scared：快上浮！"), gate=gate)
     speech = _Speech()
     mouth = _mouth(llm, speech, prompts)
-    agent = make_streamer_agent({"mouth": {"enabled": True}}, mouth=mouth)
+    agent, bus = _wired_mouth_agent({"mouth": {"enabled": True}}, mouth)
     danger = Trigger(at_ms=NOW, key=HIGH_RISK_ATTACKED_KEY, text="溺水", game="minecraft")
     reaction = asyncio.create_task(mouth.react_once([danger]))
     await asyncio.wait_for(llm.gate_reached.wait(), timeout=2)
@@ -763,7 +792,8 @@ async def test_danger_changes_during_generation(
     else:
         assert event is not None
         payload = BodyEventPayload(game="minecraft", kind=kind, summary="现场已变", intentional=kind == "died")
-        await agent._on_body_event(event, payload, "game")
+        await bus.emit(event, payload, source="game")
+        await bus.wait_until_drained()
     gate.set()
     assert await reaction == expected
     assert len(speech.calls) == int(expected is not None)

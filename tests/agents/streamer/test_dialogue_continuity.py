@@ -26,6 +26,8 @@ from src.agents.streamer.timeline import GameEventBatch, PlayerNote
 from src.agents.streamer.room_state import RoomState
 from src.agents.streamer.tools.reply_tool import ReplyToolProvider, build_reply_tool_spec
 from src.agents.streamer.trigger_cause import TriggerCause, TriggerKind, TriggerSource
+from src.modules.events.event_bus import EventBus
+from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload
 from src.modules.events.payloads.room import RoomMessagePayload, RoomMessageUser
 from src.modules.llm.payload import Response, ToolCall
@@ -81,9 +83,12 @@ def _msg(text: str, mid: str, *, ts: int = 0, **kwargs: Any) -> RoomMessagePaylo
 
 def _agent(rows: List[LiveChatMessage], pk: Optional[int], speech: str):
     rounds = FakeRoundExecutor({"speech": speech})
-    return make_streamer_agent(
-        chat_repo=_FakeChatRepo(rows), session_manager=_FakeSessionManager(pk), round_executor=rounds
+    bus = EventBus()
+    agent = make_streamer_agent(
+        chat_repo=_FakeChatRepo(rows), session_manager=_FakeSessionManager(pk), round_executor=rounds, event_bus=bus
     )
+    agent._subscribe_events()
+    return agent, bus
 
 
 async def _history(agent) -> list[tuple[str, str]]:
@@ -92,7 +97,7 @@ async def _history(agent) -> list[tuple[str, str]]:
 
 async def test_unopened_session_keeps_memory_turns_until_live_starts() -> None:
     """没开场次：主播问"要不要拉一下"，观众回"拉"时历史里有上一问一答；开播即清空。"""
-    agent = _agent([], None, "要不要现场拉一下给大家看？")
+    agent, bus = _agent([], None, "要不要现场拉一下给大家看？")
     result = await agent.debug_test_decision(batch=[{"nickname": "调试观众", "text": "麦麦会操作这个机器吗"}])
     assert result["success"] is True
 
@@ -101,7 +106,8 @@ async def test_unopened_session_keeps_memory_turns_until_live_starts() -> None:
     assert canonical.turn_to_message(first)["content"].startswith("调试观众: 麦麦会操作这个机器吗")
 
     started = LiveStartedPayload(live_session_id=1, source="manual", started_at_ms=1)
-    await agent._on_live_started("live.started", started, "test")
+    await bus.emit(CoreEvents.LIVE_STARTED, started, source="test")
+    await bus.wait_until_drained()
     assert await _history(agent) == [], "开播清场：调试注入的未落库轮不再进历史"
 
 
@@ -121,7 +127,9 @@ async def test_live_start_keeps_delegations_the_records_still_runs() -> None:
         status="waiting_for_decision",
         source="agent",
     )
-    agent = make_streamer_agent(task_records=records, round_executor=FakeRoundExecutor({"speech": "好"}))
+    bus = EventBus()
+    agent = make_streamer_agent(task_records=records, round_executor=FakeRoundExecutor({"speech": "好"}), event_bus=bus)
+    agent._subscribe_events()
     workbench = agent._planner.workbench
     workbench.delegations["minecraft"] = Delegation(agent="minecraft", instruction="把屋顶封上", task_id="d1", at_ms=1)
     workbench.delegations["text_adv"] = Delegation(agent="text_adv", instruction="去塔顶", task_id="d2", at_ms=1)
@@ -131,7 +139,8 @@ async def test_live_start_keeps_delegations_the_records_still_runs() -> None:
     workbench.note_intent(Intent(at_ms=1, topic_summary="屋顶漏风", reply_guidance=""))
 
     started = LiveStartedPayload(live_session_id=1, source="manual", started_at_ms=1)
-    await agent._on_live_started("live.started", started, "test")
+    await bus.emit(CoreEvents.LIVE_STARTED, started, source="test")
+    await bus.wait_until_drained()
 
     assert set(workbench.delegations) == {"minecraft", "text_adv"}
     assert [relay.agent for relay in workbench.recent_relays] == ["minecraft"]
@@ -140,7 +149,7 @@ async def test_live_start_keeps_delegations_the_records_still_runs() -> None:
 
 async def test_live_start_clears_previous_session_workbench() -> None:
     """上一场留下的手头的事、补充要求与已聊话题，新一场开播即清空，不当成刚发生的事。"""
-    agent = _agent([], None, "好")
+    agent, bus = _agent([], None, "好")
     workbench = agent._planner.workbench
     workbench.delegations["minecraft"] = Delegation(
         agent="minecraft", instruction="把屋顶封上", task_id="deleg_1", at_ms=1, report_kind="escalation"
@@ -150,7 +159,8 @@ async def test_live_start_clears_previous_session_workbench() -> None:
     workbench.note_receipt("minecraft_glance", {"body": {}})
 
     started = LiveStartedPayload(live_session_id=1, source="manual", started_at_ms=1)
-    await agent._on_live_started("live.started", started, "test")
+    await bus.emit(CoreEvents.LIVE_STARTED, started, source="test")
+    await bus.wait_until_drained()
 
     assert workbench.delegations == {}
     assert list(workbench.recent_intents) == []
@@ -161,7 +171,7 @@ async def test_live_start_clears_previous_session_workbench() -> None:
 async def test_live_start_and_end_clear_player_notes_left_over() -> None:
     """上一场末尾游戏里找她的玩家条目还在保留期内：新一场开播清掉，下播也清掉——不在新场次开头接
     上一场玩家的话、谢上一场送的礼。"""
-    agent = _agent([], None, "好")
+    agent, bus = _agent([], None, "好")
     note = PlayerNote(
         who="玩家甲", said=False, line="[00:10 minecraft 动作] 玩家 玩家甲 朝我扔了 3 个钻石", timestamp_ms=now_ms()
     )
@@ -169,14 +179,16 @@ async def test_live_start_and_end_clear_player_notes_left_over() -> None:
 
     await planner.plan([], game_batch=GameEventBatch(player_notes=(note,)))
     assert planner.recent_player_notes == (note,)
-    await agent._on_live_started(
-        "live.started", LiveStartedPayload(live_session_id=1, source="manual", started_at_ms=1), "test"
+    await bus.emit(
+        CoreEvents.LIVE_STARTED, LiveStartedPayload(live_session_id=1, source="manual", started_at_ms=1), "test"
     )
+    await bus.wait_until_drained()
     assert planner.recent_player_notes == ()
 
     await planner.plan([], game_batch=GameEventBatch(player_notes=(note,)))
     assert planner.recent_player_notes == (note,)
-    await agent._on_live_ended("live.ended", LiveEndedPayload(live_session_id=1, reason="手动结束"), "test")
+    await bus.emit(CoreEvents.LIVE_ENDED, LiveEndedPayload(live_session_id=1, reason="手动结束"), source="test")
+    await bus.wait_until_drained()
     assert planner.recent_player_notes == ()
 
 
@@ -253,7 +265,7 @@ async def test_open_session_merges_only_unpersisted_turns_by_time() -> None:
         message_type="speak",
         message_id=None,
     )
-    agent = _agent([row], 7, "要不要现场拉一下？")
+    agent, _ = _agent([row], 7, "要不要现场拉一下？")
     debug = [_msg("麦麦会操作这个机器吗", "d1", ts=1000)]
     await agent._execute_round(
         debug,
@@ -263,7 +275,7 @@ async def test_open_session_merges_only_unpersisted_turns_by_time() -> None:
     )
     assert await _history(agent) == [("viewer", "麦麦会操作这个机器吗"), ("assistant", "要不要现场拉一下？")]
 
-    agent = _agent([], 7, "好嘞")
+    agent, _ = _agent([], 7, "好嘞")
     await agent._execute_round(
         [_msg("拉", "m1", ts=1000)],
         forced=False,

@@ -13,13 +13,14 @@ from src.agents.streamer.room_state import RoomState
 from src.agents.streamer.session_scope import SessionScope
 from src.agents.streamer.term_sanitizer import sanitize_internal_terms
 from src.modules.agents.delegation_board import Board, BoardItem
+from src.modules.events.event_bus import EventBus
+from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.game import GamePayload
 from src.modules.tools.models import ToolExecutionResult, ToolInvocation
 from src.modules.tools.tasks import TaskRecord
 from tests.agents.streamer.helpers import make_streamer_agent
 
-# 登记（驱动穿透，合并时进存量记录）：agent._on_game_event 是事件订阅绑定的处理器，
-# 测试以直接调用驱动；planner._read_reference_tools / planner._assemble_reference
+# 登记（驱动穿透，合并时进存量记录）：planner._read_reference_tools / planner._assemble_reference
 # 为既存穿透（范围外测试同以私有名依赖，本线不单方改名）。
 
 
@@ -40,10 +41,13 @@ def test_sanitize_internal_terms(text: str, expected) -> None:
 async def test_game_event_line_sanitized_at_boundary() -> None:
     """game.* 事件行进入待写队列前脱敏：任务号不进主播上下文。"""
     # 场次作用域注入替身：时间线用真件（被测对象），日志用哑件
+    bus = EventBus()
     agent = make_streamer_agent(
         session_scope=SessionScope(game_timeline=GameTimeline(), timeline=MagicMock(), logger=MagicMock()),
         planner=MagicMock(),
+        event_bus=bus,
     )
+    agent._subscribe_events()
 
     payload = GamePayload(
         game="minecraft",
@@ -51,7 +55,8 @@ async def test_game_event_line_sanitized_at_boundary() -> None:
         message="任务 deleg_1791384781841_1 完成，蜂蜜胶已放进 simulated:chest",
         report_kind="delivery",
     )
-    await agent._on_game_event("game.report", payload, "test")
+    await bus.emit(CoreEvents.GAME_REPORT, payload, source="test")
+    await bus.wait_until_drained()
 
     line = agent._scope.game_timeline.pending_lines()[0]
     assert "deleg_" not in line and "simulated:" not in line
