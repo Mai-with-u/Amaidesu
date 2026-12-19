@@ -811,4 +811,33 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
         required=("优先响应 `[直播间收尾]`", "不再新开目标"),
     ),
+    # === LEAD_MODE_PROMPT_SECTION（场次 99 点数宣告链：find 可见数当全量宣告 + 即兴归因 + 要点与动作脱节） ===
+    PromptRule(
+        rule_id="lead-mode-count-claim-carries-uncertainty",
+        incident="场次 99：22:18 把 find 回执『看得见 6 个（另有 1 只被挡住）』讲成『圈里六头猪一头没少』，24 分钟内 8 次点数宣告 4 次反向更正",
+        summary="查证回执标明只看到一部分（另有看不见或被遮挡的同类对象）时，报出的数量把不确定一并讲出，不把可见数当总数下结论。",
+        prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
+        required=("还有看不见或被遮挡的同类对象", "不把看得见的数当总数下结论"),
+    ),
+    PromptRule(
+        rule_id="lead-mode-no-improvised-causality",
+        incident="场次 99：把解释不了的头数变化归因『明显是繁殖过了』，公屏跑失归因『昨晚门开着』与自己的操作记录矛盾",
+        summary="回执解释不了的数量增减或对象去向，如实说原因还不清楚，不为圆场现编因果解释。",
+        prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
+        required=("不为圆场现编一套因果解释",),
+    ),
+    PromptRule(
+        rule_id="lead-mode-count-up-close",
+        incident="场次 99：隔着猪圈栅栏远观点数是全场翻烧饼簇的产生点，唯一准确的一轮是走进圈里贴脸数",
+        summary="清点隔着遮挡的目标先走到目标中间贴近了再数，隔围栏或墙的远观计数不当清点结论用。",
+        prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
+        required=("先走到目标中间贴近了再数", "远观计数不当清点结论用"),
+    ),
+    PromptRule(
+        rule_id="lead-mode-commentary-matches-committed-plan",
+        incident="场次 99：23:01 解说要点写『松开拴绳走过去』，同一步推理实际选定并提交 suicide——要点与动作脱节",
+        summary="解说要点写的做法与本步实际提交的目标是同一件事时才照写；本步换了做法，要点按选定做法写。",
+        prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
+        required=("本步推理换了做法", "不把放弃的计划当接下来的计划讲"),
+    ),
 )
