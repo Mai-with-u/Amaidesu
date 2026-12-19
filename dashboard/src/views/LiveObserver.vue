@@ -38,203 +38,53 @@
 
     <div class="console-body">
       <!-- 左栏：场次侧边栏（当前 + 历史回看 + 生命周期开关）               -->
-      <aside class="sessions" aria-label="直播场次">
-        <header class="sessions-head">
-          <h2 class="sessions-title">场次</h2>
-          <!-- 场次生命周期动作组：开播 / 准备下播 / 下播。按钮组独立成块，
-               侧栏放不下时整组换行，不挤压标题、不被侧栏裁掉 -->
-          <div class="sessions-actions">
-            <el-button type="primary" size="small" @click="openStartStream">开播</el-button>
-            <!-- 准备下播：主播自行收尾结束；下播是强制出口，始终保留可用 -->
-            <el-button
-              v-if="!wrapupActive"
-              size="small"
-              :disabled="!activeExplicitSession"
-              @click="startWrapup"
-              >准备下播</el-button
-            >
-            <el-button v-else size="small" @click="cancelWrapup">取消准备下播</el-button>
-            <el-button size="small" :disabled="!activeExplicitSession" @click="closeSession"
-              >下播</el-button
-            >
-            <!-- 直播中临时维护：保留场次、切维护场景并暂停主播决策 -->
-            <el-button
-              v-if="activeExplicitSession && !preliveMaintenance"
-              size="small"
-              @click="onEnterMaintenance"
-              >切入维护</el-button
-            >
-            <el-button
-              v-else-if="preliveMaintenance && !preliveActive"
-              size="small"
-              type="warning"
-              @click="onExitMaintenance"
-              >结束维护</el-button
-            >
-          </div>
-        </header>
-        <div class="sessions-filters">
-          <!-- 搜索单独一行：标题关键字最常改，占满整行不必挤在下拉框边上 -->
-          <el-input
-            v-model="sessionQuery"
-            size="small"
-            class="sessions-search"
-            placeholder="搜索场次标题"
-            clearable
-            aria-label="搜索场次标题"
-          />
-          <!-- 两个下拉框各带常驻前缀（来源 / 类型），不选时也知道自己筛的是什么 -->
-          <div class="sessions-filter-row">
-            <el-select
-              v-model="sessionSourceFilter"
-              size="small"
-              class="sessions-source"
-              aria-label="按来源筛选场次"
-            >
-              <template #prefix><span class="filter-cap">来源</span></template>
-              <el-option label="全部" :value="SESSION_FILTER_ALL" />
-              <el-option
-                v-for="opt in SESSION_SOURCE_OPTIONS"
-                :key="opt.value"
-                :label="opt.label"
-                :value="opt.value"
-              />
-            </el-select>
-            <el-select
-              v-model="sessionKindFilter"
-              size="small"
-              class="sessions-kind"
-              aria-label="按类型筛选场次"
-            >
-              <template #prefix><span class="filter-cap">类型</span></template>
-              <el-option label="全部" :value="SESSION_FILTER_ALL" />
-              <el-option
-                v-for="opt in SESSION_KIND_OPTIONS"
-                :key="opt.value"
-                :label="opt.label"
-                :value="opt.value"
-              />
-            </el-select>
-          </div>
-        </div>
-        <ul class="session-list">
-          <li
-            v-for="item in sessions"
-            :key="item.live_session_id"
-            class="session-card"
-            :class="{ 'is-selected': isSelected(item), 'is-live': item.is_active }"
-            @click="selectSession(item)"
-          >
-            <div class="session-top">
-              <!-- 标题是回看入口（整场数据浏览）；回放（逐条放映）另给按钮。
-                   两个入口都用真实 button，避免把交互元素套进 role="button" 里 -->
-              <button type="button" class="session-open" @click.stop="selectSession(item)">
-                <span class="session-name" :title="sessionTitle(item)">{{
-                  sessionTitle(item)
-                }}</span>
-              </button>
-              <!-- 彩排场（模拟 / 回放 / 调试）单独标出；不标即正式场 -->
-              <span
-                v-if="item.kind === 'rehearsal'"
-                class="session-badge is-rehearsal"
-                title="彩排场：回顾只进彩排记忆线，不对外同步"
-                >{{ kindLabel(item.kind) }}</span
-              >
-              <!-- 进行中场次正等主播自行收尾结束 -->
-              <span v-if="item.is_active && wrapupActive" class="session-badge is-wrapup"
-                >准备下播中</span
-              >
-              <span class="session-badge" :class="`is-${item.source}`">{{
-                sourceLabel(item.source)
-              }}</span>
-            </div>
-            <div class="session-meta mono">
-              <!-- 起止时刻独占一行：加进时长后同一行放不下，挤下去会把结束时刻甩到下一行 -->
-              <span class="session-time">{{ sessionTimeLabel(item) }}</span>
-              <span class="session-stats">
-                <span
-                  v-if="sessionDurationLabel(item, nowTick)"
-                  class="session-duration"
-                  :class="{ 'is-running': item.is_active }"
-                  >{{ sessionDurationLabel(item, nowTick) }}</span
-                >
-                <span class="grow" />
-                <span class="msg-count">{{ item.message_count }} 条</span>
-                <button
-                  v-if="!item.is_active"
-                  type="button"
-                  class="session-replay"
-                  title="回放这场直播：逐条放映当时的决策链"
-                  @click.stop="enterReplay(item)"
-                >
-                  回放
-                </button>
-              </span>
-            </div>
-          </li>
-        </ul>
-        <p class="sessions-hint">启动不自动开场次</p>
-      </aside>
+      <SessionSidebar
+        v-model:query="sessionQuery"
+        v-model:source-filter="sessionSourceFilter"
+        v-model:kind-filter="sessionKindFilter"
+        :sessions="sessions"
+        :active-explicit-session="activeExplicitSession"
+        :wrapup-active="wrapupActive"
+        :prelive-active="preliveActive"
+        :prelive-maintenance="preliveMaintenance"
+        :now-tick="nowTick"
+        :is-selected="isSelected"
+        :session-title="sessionTitle"
+        :session-time-label="sessionTimeLabel"
+        @open-start-stream="openStartStream"
+        @start-wrapup="startWrapup"
+        @cancel-wrapup="cancelWrapup"
+        @close-session="closeSession"
+        @enter-maintenance="onSidebarEnterMaintenance"
+        @exit-maintenance="onSidebarExitMaintenance"
+        @select="selectSession"
+        @enter-replay="enterReplay"
+      />
 
       <!-- 右区：环节横幅 + 时间线                                        -->
       <section class="console-main">
-        <!-- 候场倒计时 / 直播维护控制条：只在对应阶段出现，保留加时、改时、立即开播与取消 -->
-        <section v-if="preliveVisible" class="prelive-bar" aria-label="候场与维护">
-          <div class="prelive-row">
-            <div class="prelive-info">
-              <span class="prelive-phase">
-                {{
-                  preliveActive ? (preliveMaintenance ? '候场维护中' : '候场倒计时') : '直播维护中'
-                }}
-              </span>
-              <span v-if="preliveActive && !preliveMaintenance" class="prelive-count mono">{{
-                preliveDisplay
-              }}</span>
-              <span v-if="preliveTitle" class="prelive-title">{{ preliveTitle }}</span>
-            </div>
-            <div class="prelive-actions">
-              <template v-if="preliveActive">
-                <el-button size="small" @click="onExtendPrelive(1)">+1 分钟</el-button>
-                <el-button size="small" @click="onExtendPrelive(3)">+3 分钟</el-button>
-                <el-button size="small" @click="onSetPreliveTime">修改时间</el-button>
-                <el-button size="small" @click="obsMappingVisible = true">OBS 场景</el-button>
-                <el-button v-if="!preliveMaintenance" size="small" @click="onEnterMaintenance"
-                  >切入维护</el-button
-                >
-                <el-button v-else size="small" type="warning" @click="onExitMaintenance"
-                  >恢复倒计时</el-button
-                >
-                <el-button size="small" type="primary" @click="onGoLiveNow">立即开播</el-button>
-                <el-button size="small" type="danger" @click="onCancelPrelive">取消候场</el-button>
-              </template>
-              <el-button v-else size="small" type="warning" @click="onExitMaintenance"
-                >结束维护</el-button
-              >
-            </div>
-          </div>
-
-          <div v-if="preliveActive && preliveChecks.length > 0" class="prelive-checks">
-            <span
-              v-for="item in preliveChecks"
-              :key="item.key"
-              class="prelive-check-chip"
-              :class="`is-${item.level}`"
-              :title="item.detail"
-            >
-              <span class="check-dot" />
-              <span class="check-label">{{ item.label }}：</span>
-              <span class="check-summary">{{ item.summary }}</span>
-            </span>
-            <el-button
-              size="small"
-              link
-              :loading="preliveChecksLoading"
-              @click="refreshPreliveChecklist"
-            >
-              刷新自检
-            </el-button>
-          </div>
-        </section>
+        <!-- 候场倒计时 / 直播维护控制条：显隐与操作微流程在组件内，
+             状态与动作接口来自页面的 usePreliveControl -->
+        <PreliveBar
+          ref="preliveBarRef"
+          :active="preliveActive"
+          :maintenance="preliveMaintenance"
+          :display="preliveDisplay"
+          :title="preliveTitle"
+          :last-error="preliveLastError"
+          :checks="preliveChecks"
+          :checks-loading="preliveChecksLoading"
+          :remaining-ms="preliveRemainingMs"
+          :extend-minutes="extendPreliveMinutes"
+          :set-remaining-seconds="setPreliveRemainingSeconds"
+          :go-live-now="goLiveNowAction"
+          :cancel-prelive="cancelPreliveAction"
+          :enter-maintenance="enterMaintenanceAction"
+          :exit-maintenance="exitMaintenanceAction"
+          :refresh-checklist="refreshPreliveChecklist"
+          :after-go-live="loadSessions"
+          @open-obs-mapping="obsMappingVisible = true"
+        />
 
         <!-- 环节横幅：当前段 + 本段要聊什么 + 时间统计；点开是流程单时间轴 -->
         <RundownSlate
@@ -568,22 +418,16 @@
  * 任务条、暂停清空）常驻，不再有独立的「完整/简洁」档位开关。
  *
  * 仅本页消费的组合式拆在 views/live-console/：场次侧边栏（useLiveSessions）、
- * 时间线内容合成（useLiveTimeline）、滚动跟随的页面侧组装（useTimelineScroll）；
+ * 时间线内容合成（useLiveTimeline）、滚动跟随的页面侧组装（useTimelineScroll）、
+ * 回放周边页面体验（useReplayConsole：错过计数/读屏播报/退出确认/回放位置深链）、
+ * 全局键盘快捷键（useConsoleShortcuts）；
  * 仍被共享组件引用的组合式留在 composables/live/：思考流（useThinkingStream，
  * ThinkingCard 消费）、顶栏/环节徽章（useLiveStatus，utils/leadLabels 消费）、
  * 干预输入条（useInterventionBar）。全局共享态（events 流、WS 连接）仍在 Pinia store。
- * 本组件只做装配与跨块的少量编排（清空时间线联动未读计数）。
+ * 候场维护条与场次侧栏整块 UI 各自成组件（components/live/ 的 PreliveBar 与
+ * SessionSidebar）。本组件只做装配与跨块的少量编排（清空时间线联动未读计数）。
  */
-import {
-  computed,
-  nextTick,
-  onActivated,
-  onDeactivated,
-  onMounted,
-  onUnmounted,
-  ref,
-  watch,
-} from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { storeToRefs } from 'pinia';
 import { Loading, QuestionFilled } from '@element-plus/icons-vue';
@@ -592,17 +436,11 @@ import { EVENT } from '@/types/events';
 import InterventionInput from '@/components/dashboard/InterventionInput.vue';
 import StartStreamDialog from '@/components/live/StartStreamDialog.vue';
 import ObsSceneMappingDialog from '@/components/live/ObsSceneMappingDialog.vue';
+import PreliveBar from '@/components/live/PreliveBar.vue';
+import SessionSidebar from '@/components/live/SessionSidebar.vue';
 import { useNowTick } from '@/composables/useNowTick';
 import { useLiveSessions } from '@/views/live-console/useLiveSessions';
 import { usePreliveControl } from '@/views/live-console/usePreliveControl';
-import {
-  SESSION_FILTER_ALL,
-  SESSION_SOURCE_OPTIONS,
-  SESSION_KIND_OPTIONS,
-  kindLabel,
-  sessionDurationLabel,
-  sourceLabel,
-} from '@/utils/sessionManager';
 import { useThinkingStream } from '@/composables/live/useThinkingStream';
 import { useLiveTimeline } from '@/views/live-console/useLiveTimeline';
 import { useLiveStatus } from '@/composables/live/useLiveStatus';
@@ -619,12 +457,12 @@ import { useAgentMemo } from '@/composables/useAgentMemo';
 import { useTimelineScroll } from '@/views/live-console/useTimelineScroll';
 import { useTimelineAnchor } from '@/views/live-console/useTimelineAnchor';
 import { useTimelineReplay } from '@/composables/live/useTimelineReplay';
+import { useReplayConsole } from '@/views/live-console/useReplayConsole';
+import { useConsoleShortcuts } from '@/views/live-console/useConsoleShortcuts';
 import { useLiveSearch } from '@/views/live-console/useLiveSearch';
 import ReplayControlBar from '@/components/live/ReplayControlBar.vue';
 import LiveSearchBar from '@/components/live/LiveSearchBar.vue';
 import { confirmAction } from '@/utils/confirmAction';
-import { ElMessage } from 'element-plus';
-import { ElMessageBox } from 'element-plus';
 import { formatNumber } from '@/utils/format';
 import { waitFor } from '@/utils/waitFor';
 import { MAX_ENTRIES, type ShowEntry } from '@/utils/liveFeed';
@@ -694,7 +532,6 @@ const {
 const {
   active: preliveActive,
   maintenance: preliveMaintenance,
-  visible: preliveVisible,
   remainingMs: preliveRemainingMs,
   display: preliveDisplay,
   title: preliveTitle,
@@ -712,68 +549,20 @@ const {
 } = usePreliveControl();
 
 const obsMappingVisible = ref(false);
+/** 候场维护条实例：场次侧栏的维护按钮转发到它的处理函数（共用错误提示） */
+const preliveBarRef = ref<InstanceType<typeof PreliveBar> | null>(null);
+
+/** 侧栏头部的维护切换：复用候场维护条内的处理函数（确认与提示同一套） */
+function onSidebarEnterMaintenance(): void {
+  void preliveBarRef.value?.onEnterMaintenance();
+}
+
+function onSidebarExitMaintenance(): void {
+  void preliveBarRef.value?.onExitMaintenance();
+}
 
 async function handleStreamOpened(): Promise<void> {
   await Promise.all([onStreamOpened(), refreshPrelive()]);
-}
-
-async function onExtendPrelive(minutes: number): Promise<void> {
-  if (!(await extendPreliveMinutes(minutes))) {
-    ElMessage.error(preliveLastError.value || '候场加时失败');
-  }
-}
-
-/** 修改剩余时长：输入秒数；0 等价于立即开播 */
-async function onSetPreliveTime(): Promise<void> {
-  const current = Math.ceil(preliveRemainingMs.value / 1000);
-  try {
-    const result = await ElMessageBox.prompt('输入剩余秒数（0 = 立即开播）', '修改候场时间', {
-      inputValue: String(current),
-      inputPattern: /^\d+$/,
-      inputErrorMessage: '请输入非负整数秒数',
-      confirmButtonText: '保存',
-      cancelButtonText: '取消',
-    });
-    const seconds = Number(result.value);
-    if (!(await setPreliveRemainingSeconds(seconds))) {
-      ElMessage.error(preliveLastError.value || '修改候场时间失败');
-    }
-  } catch {
-    /* 用户取消 */
-  }
-}
-
-async function onGoLiveNow(): Promise<void> {
-  const result = await goLiveNowAction();
-  if (!result) {
-    ElMessage.error(preliveLastError.value || '立即开播失败');
-    return;
-  }
-  ElMessage.success('已正式开播');
-  await loadSessions();
-}
-
-async function onCancelPrelive(): Promise<void> {
-  const confirmed = await confirmAction('取消候场后不会开启场次，确定吗？', '取消候场', {
-    confirmButtonText: '取消候场',
-    cancelButtonText: '继续候场',
-  });
-  if (!confirmed) return;
-  if (!(await cancelPreliveAction())) {
-    ElMessage.error(preliveLastError.value || '取消候场失败');
-  }
-}
-
-async function onEnterMaintenance(): Promise<void> {
-  if (!(await enterMaintenanceAction())) {
-    ElMessage.error(preliveLastError.value || '进入维护失败');
-  }
-}
-
-async function onExitMaintenance(): Promise<void> {
-  if (!(await exitMaintenanceAction())) {
-    ElMessage.error(preliveLastError.value || '结束维护失败');
-  }
 }
 
 const { liveThinkingRows, thinkingHiddenBeforeMs } = useThinkingStream();
@@ -977,46 +766,24 @@ async function enterReplay(item: LiveSessionItem): Promise<void> {
   await startReplay(item);
 }
 
-/** 回放期间到达的实时事件数：进入回放时快照事件缓冲长度，退出时差值即错过量
- *  （events store 全程缓冲不丢，退出回放不需要补拉请求） */
-const replayMissedSnapshot = ref(0);
-watch(replayActive, active => {
-  if (active) replayMissedSnapshot.value = eventsStore.events.length;
+// 回放周边页面体验（错过计数 / 读屏播报 / 退出确认 / ?rp=&rpt= 深链）外移在
+// useReplayConsole，这里只接线
+const {
+  bufferedCount: replayBufferedCount,
+  announcement: replayAnnouncement,
+  exitReplay,
+  restoreReplayFromQuery,
+} = useReplayConsole({
+  replayActive,
+  replaySession,
+  replayCursorTsMs: replayCursorTs,
+  sessionMode,
+  sessions,
+  sessionTitle,
+  startReplay,
+  exitReplayState,
+  jumpToTime: replayJumpToTime,
 });
-
-/** 回放期间已缓冲的实时事件数：回放中就看得见，不必等退出时才告知 */
-const replayBufferedCount = computed<number>(() =>
-  replayActive.value ? Math.max(0, eventsStore.events.length - replayMissedSnapshot.value) : 0,
-);
-
-/** 回放态切换的读屏播报（界面另有整条着色，这里只把状态变化念出来） */
-const replayAnnouncement = ref('');
-watch(replayActive, active => {
-  replayAnnouncement.value = active
-    ? `进入回放：${sessionTitle(replaySession.value)}`
-    : '已退出回放';
-});
-
-/**
- * 退出回放：确认后离开回放态，落到退出前所在的模式（从场次卡进回放时落在那场
- * 的回看视图，从深链进回放时落在实时流）；有错过条数时如实说明它们在哪。
- */
-async function exitReplay(): Promise<void> {
-  if (!replayActive.value) return;
-  const missed = replayBufferedCount.value;
-  const landsIn = sessionMode.value === 'replay' ? '这场直播的回看视图' : '实时流';
-  const confirmed = await confirmAction(
-    missed > 0
-      ? `退出回放？将回到${landsIn}。回放期间到达的 ${missed} 条实时事件已缓存在后台，切回实时流后可见。`
-      : `退出回放？将回到${landsIn}。`,
-    '退出回放',
-  );
-  if (!confirmed) return;
-  exitReplayState();
-  if (missed > 0) {
-    ElMessage.info(`已退出回放，缓冲中的 ${missed} 条实时事件在切回实时流后可见`);
-  }
-}
 
 /** 喂给时间线的展示条目：回放调试=归档前缀，其余模式=实时/回看缓冲；
  *  内容投影由上方三档视图各自决定（观众口径在 liveFeed.AUDIENCE_KINDS） */
@@ -1188,6 +955,21 @@ function onSearchHover(index: number): void {
 
 const searchBarRef = ref<InstanceType<typeof LiveSearchBar> | null>(null);
 
+// 全局键盘快捷键（三态分支：回放 / 回看 / 直播）外移在 useConsoleShortcuts，
+// 帮助弹层的开关由它返回、模板里的 el-dialog 消费
+const { showShortcuts } = useConsoleShortcuts({
+  replayActive,
+  sessionMode,
+  searchBar: searchBarRef,
+  searchNext,
+  searchPrevious,
+  replayTogglePlay,
+  replayPause,
+  exitReplay,
+  backToLive,
+  togglePause,
+});
+
 const sendBarRef = ref<InstanceType<typeof InterventionInput> | null>(null);
 
 // 干预发话：目标二选一（默认主播），模式集合与传输随目标切换——
@@ -1285,111 +1067,6 @@ async function clearTimeline(): Promise<void> {
 // 秒级时钟：驱动顶部环节横幅的相对时间刷新
 
 const nowTick = useNowTick();
-
-// 键盘快捷键：直播中双手常不在鼠标上，最小集覆盖暂停与回实时。
-// keep-alive 页面用激活态挂摘，避免别的页面误触控制台快捷键。
-const showShortcuts = ref(false);
-
-function onConsoleKeydown(e: KeyboardEvent): void {
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
-  const target = e.target as HTMLElement | null;
-  if (
-    target &&
-    (target.tagName === 'INPUT' ||
-      target.tagName === 'TEXTAREA' ||
-      target.tagName === 'SELECT' ||
-      target.isContentEditable)
-  ) {
-    return;
-  }
-  if (e.key === '?') {
-    e.preventDefault();
-    showShortcuts.value = !showShortcuts.value;
-    return;
-  }
-  // 搜索：/ 聚焦输入框；F3 / Shift+F3 下一条 / 上一条命中（回放调试档不参与）
-  if (e.key === '/') {
-    e.preventDefault();
-    searchBarRef.value?.focus();
-    return;
-  }
-  if (e.key === 'F3' && !replayActive.value) {
-    e.preventDefault();
-    if (e.shiftKey) void searchPrevious();
-    else void searchNext();
-    return;
-  }
-  // 回放调试优先：空格=播放/暂停，F=退出回放（退出流程含确认）
-  if (replayActive.value) {
-    if (e.key === ' ') {
-      e.preventDefault();
-      replayTogglePlay();
-    } else if (e.key === 'f' || e.key === 'F') {
-      e.preventDefault();
-      void exitReplay();
-    }
-    return;
-  }
-  if (sessionMode.value !== 'live') {
-    if (e.key === 'f' || e.key === 'F') {
-      e.preventDefault();
-      backToLive();
-    }
-    return;
-  }
-  switch (e.key) {
-    case ' ':
-      e.preventDefault();
-      togglePause();
-      break;
-  }
-}
-
-onMounted(() => window.addEventListener('keydown', onConsoleKeydown));
-onActivated(() => window.addEventListener('keydown', onConsoleKeydown));
-onDeactivated(() => {
-  window.removeEventListener('keydown', onConsoleKeydown);
-  // keep-alive 失活即暂停回放播放（停表）；重激活不自动续播——
-  // 回放调试是主动操作，切页回来静默续播易误判时间线状态
-  replayPause();
-});
-onUnmounted(() => window.removeEventListener('keydown', onConsoleKeydown));
-
-// 回放位置深链（useStreamPageQuery 的同款机械，就地实现）：?rp=<场次id>&rpt=
-// <游标时刻毫秒>。回放场次或游标推进即回写（replace 不产生历史记录，缺值删键）；
-// 刷新页面按 query 还原：载归档后 jumpToTime 落回原游标位置。
-// 就地而非复用 useStreamPageQuery 的理由：后者回写时会整表替换 query（只保留
-// 注册字段），会抹掉本页既有的 ?session=&at= 回看深链；此处改为在原 query 上
-// 只增删自己的两个键，两套深链互不踩踏
-const REPLAY_QUERY_SESSION = 'rp';
-const REPLAY_QUERY_CURSOR = 'rpt';
-
-watch([replaySession, replayCursorTs], () => {
-  const sid = replaySession.value?.live_session_id;
-  const ts = replayCursorTs.value;
-  const query: Record<string, string> = {};
-  for (const [key, value] of Object.entries(route.query)) {
-    if (typeof value === 'string') query[key] = value;
-  }
-  if (sid != null) query[REPLAY_QUERY_SESSION] = String(sid);
-  else delete query[REPLAY_QUERY_SESSION];
-  if (ts != null) query[REPLAY_QUERY_CURSOR] = String(ts);
-  else delete query[REPLAY_QUERY_CURSOR];
-  void router.replace({ query });
-});
-
-/** 深链还原：rp 指向的历史场次存在则进入回放，载归档完成后跳到 rpt 游标时刻 */
-async function restoreReplayFromQuery(): Promise<void> {
-  const sid = Number(route.query[REPLAY_QUERY_SESSION]);
-  if (!Number.isFinite(sid) || sid <= 0) return;
-  const target = sessions.value.find(item => item.live_session_id === sid && !item.is_active);
-  if (!target) return;
-  // 游标时刻必须在 await 之前取：startReplay 载入归档期间，URL 回写钩子见游标
-  // 时刻为空会把 rpt 从地址栏删掉，等 await 返回再读就读不到了
-  const ts = Number(route.query[REPLAY_QUERY_CURSOR]);
-  await startReplay(target);
-  if (Number.isFinite(ts) && ts > 0) replayJumpToTime(ts);
-}
 
 // 生命周期
 
@@ -1577,257 +1254,6 @@ onMounted(() => {
   min-height: 0;
   display: flex;
   gap: var(--spacing-sm);
-}
-
-/* 场次侧边栏                                                    */
-.sessions {
-  width: 250px;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-card);
-  border: 1px solid var(--border-color-light);
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-}
-
-.sessions-head {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-xs);
-  padding: 10px var(--spacing-sm);
-  border-bottom: 1px solid var(--border-color-light);
-  flex-wrap: wrap;
-}
-
-/* 标题不参与压缩：侧栏放不下时让动作组换行，也不把"场次"两字压成竖排 */
-.sessions-title {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 1.2px;
-  color: var(--text-primary);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-/* 场次生命周期动作组：三个按钮作为一组整体换行，避免被侧栏裁掉 */
-.sessions-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.sessions-actions .el-button {
-  flex-shrink: 0;
-}
-
-/* 按钮间距由动作组的 gap 统一控制：Element Plus 默认给相邻按钮加 12px 外边距，
-   与 gap 叠加会把整组撑到超出侧栏 */
-.sessions-actions .el-button + .el-button {
-  margin-left: 0;
-}
-
-/* 筛选区：搜索独占一行，两个下拉框并排一行 */
-.sessions-filters {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--border-color-light);
-  flex-shrink: 0;
-}
-
-.sessions-search {
-  width: 100%;
-}
-
-.sessions-filter-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.sessions-source,
-.sessions-kind {
-  flex: 1;
-  min-width: 0;
-}
-
-/* 下拉框常驻前缀（来源 / 类型）：不选值时也说明这个框筛的是什么 */
-.filter-cap {
-  font-size: 11px;
-  color: var(--text-placeholder);
-}
-
-.session-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  list-style: none;
-  margin: 0;
-  padding: var(--spacing-xs);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.session-list::-webkit-scrollbar {
-  width: 6px;
-}
-.session-list::-webkit-scrollbar-thumb {
-  background: var(--border-color-dark);
-  border-radius: 3px;
-}
-
-.session-card {
-  position: relative;
-  padding: 8px 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-color-light);
-  background: var(--bg-hover);
-  cursor: pointer;
-  transition:
-    border-color var(--transition-fast),
-    background var(--transition-fast);
-}
-.session-card:hover {
-  border-color: var(--color-primary);
-}
-.session-card.is-selected {
-  border-color: var(--color-primary);
-  background: var(--bg-active);
-}
-.session-card.is-live {
-  border-left: 3px solid var(--color-danger);
-}
-
-.session-top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.session-name {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-/* 标题按钮：承载回看入口的键盘可达性，外观仍是原来的标题文字 */
-.session-open {
-  flex: 0 1 auto;
-  min-width: 0;
-  padding: 0;
-  border: none;
-  background: none;
-  font: inherit;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.session-open:focus-visible {
-  outline: 2px solid var(--color-primary);
-  outline-offset: 2px;
-  border-radius: 2px;
-}
-
-/* 回放按钮：默认安静，悬停或聚焦才提亮 */
-.session-replay {
-  flex-shrink: 0;
-  padding: 0 6px;
-  border: 1px solid var(--border-color-dark);
-  border-radius: var(--radius-sm);
-  background: var(--bg-card);
-  color: var(--text-secondary);
-  font-family: inherit;
-  font-size: 11px;
-  line-height: 16px;
-  cursor: pointer;
-}
-
-.session-replay:hover,
-.session-replay:focus-visible {
-  border-color: var(--color-primary);
-  color: var(--color-primary);
-}
-
-.session-replay:focus-visible {
-  outline: 2px solid var(--color-primary);
-  outline-offset: 2px;
-}
-
-.session-badge {
-  flex-shrink: 0;
-  padding: 0 6px;
-  border-radius: var(--radius-sm);
-  font-size: 11px;
-  font-weight: 700;
-  background: var(--bg-card);
-  color: var(--text-secondary);
-  border: 1px solid var(--border-color-light);
-}
-.session-badge.is-replay {
-  color: var(--color-rundown);
-  border-color: var(--color-rundown);
-}
-.session-badge.is-rehearsal {
-  color: var(--text-placeholder);
-  border-style: dashed;
-}
-/* 准备下播中：警示色（与危险色区分，主播仍可取消回到正常直播） */
-.session-badge.is-wrapup {
-  color: var(--color-warning);
-  border-color: var(--color-warning);
-}
-
-.session-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: 3px;
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-/* 时长与消息数同一行（消息数右对齐）；起止时刻在其上方独占一行 */
-.session-stats {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.session-time {
-  min-width: 0;
-}
-.session-duration {
-  flex-shrink: 0;
-  white-space: nowrap;
-  font-weight: 700;
-  color: var(--text-secondary);
-}
-/* 进行中的场次：时长随时钟走，用醒目色标出"还在播" */
-.session-duration.is-running {
-  color: var(--color-danger);
-}
-.msg-count {
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-.sessions-hint {
-  margin: 0;
-  padding: 8px 10px;
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--text-placeholder);
-  border-top: 1px solid var(--border-color-light);
 }
 
 /* 主区                                                          */
@@ -2114,9 +1540,6 @@ onMounted(() => {
 
 /* 窄屏                                                          */
 @media (max-width: 1100px) {
-  .sessions {
-    width: 200px;
-  }
   .console-tagline,
   .slate-note {
     display: none;
@@ -2124,114 +1547,8 @@ onMounted(() => {
 }
 
 @media (max-width: 860px) {
-  .sessions {
-    display: none;
-  }
   .slate-label {
     max-width: 55%;
   }
-}
-
-/* 候场倒计时 / 维护控制条：顶行信息与操作 + 底行 6 项自检红绿灯胶囊 */
-.prelive-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px 12px;
-  margin-bottom: var(--spacing-sm);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: var(--bg-card);
-}
-
-.prelive-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--spacing-sm);
-}
-
-.prelive-checks {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--border-color);
-}
-
-.prelive-check-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--text-secondary);
-}
-
-.prelive-check-chip .check-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--text-muted);
-}
-
-.prelive-check-chip.is-ok .check-dot {
-  background: var(--color-success);
-}
-
-.prelive-check-chip.is-warn .check-dot {
-  background: var(--color-warning);
-}
-
-.prelive-check-chip.is-error {
-  background: rgba(245, 108, 108, 0.12);
-  color: var(--color-danger);
-}
-
-.prelive-check-chip.is-error .check-dot {
-  background: var(--color-danger);
-}
-
-.prelive-check-chip .check-label {
-  font-weight: 600;
-}
-
-.prelive-info {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  min-width: 0;
-}
-
-.prelive-phase {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--color-warning);
-  white-space: nowrap;
-}
-
-.prelive-count {
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: var(--text-primary);
-}
-
-.prelive-title {
-  font-size: 12px;
-  color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.prelive-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-left: auto;
 }
 </style>

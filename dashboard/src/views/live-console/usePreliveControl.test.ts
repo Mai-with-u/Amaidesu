@@ -255,9 +255,10 @@ describe('usePreliveControl', () => {
     unmount();
   });
 
-  it('LiveObserver 候场加时按钮按分钟传参（1 / 3），不按秒误传 60 / 180', () => {
+  it('候场加时按钮按分钟传参（1 / 3），不按秒误传 60 / 180', () => {
+    // 候场维护条已外移为 components/live/PreliveBar.vue，按钮的传参随组件走
     const here = dirname(fileURLToPath(import.meta.url));
-    const vueText = readFileSync(resolve(here, '../LiveObserver.vue'), 'utf-8');
+    const vueText = readFileSync(resolve(here, '../../components/live/PreliveBar.vue'), 'utf-8');
     expect(vueText).toContain('onExtendPrelive(1)');
     expect(vueText).toContain('onExtendPrelive(3)');
     expect(vueText).not.toContain('onExtendPrelive(60)');
