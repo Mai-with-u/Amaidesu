@@ -56,7 +56,7 @@ STATE_KEY = "_minecraft_task_state"
 
 _OPENING_HEADER = "[开局资料] 宿主已代为读取下面几项，这些不是你发起的调用；仍有效时直接使用，不重复读取。"
 _OPENING_FRESHNESS_NOTE = (
-    "[时效说明] 以上是开播时刻代读的现场快照；物品数量、位置等会随之后的行动变化，"
+    "[时效说明] 以下是开播时刻代读的现场快照；物品数量、位置等会随之后的行动变化，"
     "以最新的任务状态消息与实时观察结果为准。"
 )
 _OPENING_OMITTED = "这项开局资料太长，摘要不收原文；决策模型当时已经读过，后面要用就重新调用"
@@ -181,11 +181,12 @@ def opening_message(reads: list[tuple[str, dict[str, Any], dict[str, Any]]]) -> 
     带签名，宿主编出来的调用在这两处都会让整条请求被拒。每项单独一个文本段，整理摘要时可以
     只把超长的那一项换成占位。
     """
-    parts = [{"type": "text", "text": _OPENING_HEADER}]
+    # 时效说明与来历说明同段写在消息开头：后台历史折叠倾向保留消息开头若干行，标注随头部
+    # 一起留在折叠结果里；放在末尾独立段会被折叠丢掉。生成时一次写入，之后绝不再改写这条
+    # 消息（改写前部会砸掉前缀缓存）
+    parts = [{"type": "text", "text": f"{_OPENING_HEADER}\n{_OPENING_FRESHNESS_NOTE}"}]
     for name, arguments, observation in reads:
         parts.append({"type": "text", "text": f"\n\n### {name} {json_text(arguments)}\n{json_text(observation)}"})
-    # 时效标注在消息生成时一次写入，之后绝不再改写这条消息（改写前部会砸掉前缀缓存）
-    parts.append({"type": "text", "text": _OPENING_FRESHNESS_NOTE})
     return {"role": "user", "content": parts, OPENING_KEY: True}
 
 

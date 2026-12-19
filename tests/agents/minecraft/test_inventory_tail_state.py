@@ -117,11 +117,13 @@ def test_seed_shown_readings_prevents_append_right_after_opening() -> None:
     assert '"inventory":{"minecraft:bread":3}' in messages[-1]["content"]
 
 
-def test_opening_message_ends_with_freshness_note() -> None:
-    """开局资料在生成时就带时效标注（模板级，之后不再改写这条消息）。"""
+def test_opening_message_carries_freshness_note_in_head_part() -> None:
+    """开局资料在生成时就带时效标注，且与来历说明同段写在消息开头（折叠保留消息开头时标注随之保留）。"""
     msg = opening_message([("maicraft_observe", {"what": "self"}, {"ok": True, "data": {"health": 20}})])
     assert msg["role"] == "user"
     parts = [part["text"] for part in msg["content"]]
+    assert len(parts) == 2
     assert parts[0].startswith("[开局资料]")
-    assert "时效说明" in parts[-1]
-    assert "随之后的行动变化" in parts[-1]
+    assert "[时效说明] 以下是开播时刻代读的现场快照" in parts[0]
+    assert "随之后的行动变化" in parts[0]
+    assert all("时效说明" not in part for part in parts[1:])
