@@ -4,15 +4,21 @@
  *
  * - 换源重建、起播定位（seekS）、自动停点（durationS）、播放位置回报（经
  *   wallStartMs 映射回墙钟，段级现转/产物同样有效）都在这里。
- * - 播放快捷键对齐剪辑软件惯例：空格暂停/续播，←/→ ±1 秒，Shift+←/→ ±5 秒；
- *   ,/. 逐帧步进（播放中先暂停）；[/] 倍速降/升档；L 段内循环（段级预览才
- *   可用）；I 设入点、O 设出点（无选中段时新建一段，建段语义在页面侧）。
+ * - 播放快捷键对齐剪辑软件通行按键：空格播放/暂停，←/→ 逐帧步进（Shift 五帧）；
+ *   K 暂停、L 正向播放，连按 L 加速（乘在常规倍速上，封顶 8 倍）；[/] 倍速降/升档；
+ *   循环只留按钮；I 设入点、O 设出点（无选中段时 I/O 改为新建段，建段语义在页面侧）。
  *   输入框聚焦时不劫持按键。
  * - 转换等待显示已等秒数（每秒跳动），替代黑箱转圈。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue';
 import { formatRelClock } from '@/utils/clipsTime';
 import { isEditableTarget } from '@/utils/keyboardTarget';
+import {
+  advanceShuttle,
+  initialShuttleState,
+  resolvePlayerShortcut,
+  type ShuttleState,
+} from '@/utils/playerShortcuts';
 import type { ClipPreviewState } from '@/types/clips';
 
 const props = defineProps<{
@@ -38,8 +44,8 @@ const emit = defineEmits<{
 
 /** 倍速档位（升序）；核对长段 2x 起步够用，微看细节回 0.5x */
 const RATES = [0.5, 1, 1.5, 2, 3, 4] as const;
-/** 逐帧步进一步 = 1/30 秒（浏览器无逐帧 API，按常见 30fps 源假设） */
-const FRAME_STEP_S = 1 / 30;
+/** 逐帧步进一步 = 1/60 秒（素材库录像均为 60 帧/秒，浏览器无逐帧 API） */
+const FRAME_STEP_S = 1 / 60;
 
 // 播放器重建序号：换源才换 key 重建 <video>；同源（同 src）保持复用，播放
 // 位置由 watch 直接改 currentTime——同源时 loadedmetadata 不会再触发，重建
@@ -52,6 +58,8 @@ const posWallMs = ref<number | null>(null);
 const rateIndex = ref(RATES.indexOf(1));
 /** 循环开关：开时越过循环区间终点即回到起点继续 */
 const loopEnabled = ref(false);
+/** K/L 播放控制状态（状态机本体在 utils/playerShortcuts） */
+const shuttle = ref<ShuttleState>(initialShuttleState());
 /** 转换已等待秒数（每秒跳动，给"还在工作"的信号） */
 const convertingElapsedS = ref(0);
 let elapsedTimer: ReturnType<typeof setInterval> | null = null;
@@ -88,8 +96,11 @@ watch(
   },
 );
 
-/** 倍速下标变动或换源重建后应用到视频元素 */
-watch([rateIndex, playerSeq], applyRate);
+/** 倍速档位变动或换源重建后回到常规倍速（L 加速态无从延续，一并停机） */
+watch([rateIndex, playerSeq], () => {
+  if (shuttle.value.mode !== 'stopped') resetShuttle();
+  else applyRate();
+});
 
 function applyRate(): void {
   const player = videoEl.value;
@@ -211,45 +222,94 @@ function nudgeWall(deltaMs: number): void {
   if (wall !== null) seekToWall(wall + deltaMs);
 }
 
-/** 逐帧步进：播放中先暂停再步进（剪辑软件惯例），复用 ±1s 的回报路径 */
-function frameStep(step: number): void {
+/** L 加速生效时的速度读数（恢复常规倍速即消失） */
+const shuttleLabel = computed<string | null>(() => {
+  const state = shuttle.value;
+  if (state.mode === 'stopped' || state.speed === 1) return null;
+  return `${RATES[rateIndex.value] * state.speed}x`;
+});
+
+/** 结束 L 的加速状态，回到常规倍速（不清播放/暂停态，交给调用方决定） */
+function resetShuttle(): void {
+  shuttle.value = initialShuttleState();
+  applyRate();
+}
+
+/**
+ * 视频停住即结束 L 加速：原生暂停按钮、页面拖动调用的 pause、到预览窗口
+ * 终点自动停都走这里。加速态已停（自身 K/空格/逐帧路径先复位再暂停）时
+ * 直接跳过，避免复位动作引发的 pause 事件造成二次翻转。
+ */
+function onVideoPause(): void {
+  if (shuttle.value.mode !== 'stopped') resetShuttle();
+}
+
+/** K/L 状态机推进后的落地：正向改播放速率，停住则暂停并回到常规倍速 */
+function applyShuttle(): void {
+  const player = videoEl.value;
+  const state = shuttle.value;
+  if (player === null) return;
+  if (state.mode === 'forward') {
+    player.playbackRate = RATES[rateIndex.value] * state.speed;
+    void player.play().catch(() => undefined); // 自动播放可能被浏览器策略拦下，交给用户点播放
+  } else {
+    player.pause(); // K：暂停并回到常规倍速
+    applyRate();
+  }
+}
+
+function pressShuttle(key: 'k' | 'l'): void {
+  shuttle.value = advanceShuttle(shuttle.value, key);
+  applyShuttle();
+}
+
+/** 逐帧步进：播放中先暂停再步进（剪辑软件惯例），复用墙钟回报路径 */
+function frameStep(step: number, frames: number): void {
   const player = videoEl.value;
   if (player === null) return;
+  resetShuttle();
   if (!player.paused) player.pause();
-  nudgeWall(step * FRAME_STEP_S * 1000);
+  nudgeWall(step * frames * FRAME_STEP_S * 1000);
 }
 
 function onKeydown(event: KeyboardEvent): void {
   if (!props.preview || isEditableTarget(event)) return;
-  if (event.code === 'Space') {
-    event.preventDefault();
-    togglePlay();
-  } else if (event.key === 'ArrowLeft') {
-    event.preventDefault();
-    nudgeWall(event.shiftKey ? -5000 : -1000);
-  } else if (event.key === 'ArrowRight') {
-    event.preventDefault();
-    nudgeWall(event.shiftKey ? 5000 : 1000);
-  } else if (event.key === ',') {
-    event.preventDefault();
-    frameStep(-1);
-  } else if (event.key === '.') {
-    event.preventDefault();
-    frameStep(1);
-  } else if (event.key === '[') {
-    event.preventDefault();
-    setRate(-1);
-  } else if (event.key === ']') {
-    event.preventDefault();
-    setRate(1);
-  } else if (event.key === 'l' || event.key === 'L') {
-    if (loopRangeS.value !== null) loopEnabled.value = !loopEnabled.value;
-  } else if ((event.key === 'i' || event.key === 'I') && props.canMark) {
-    const wall = currentWallMs();
-    if (wall !== null) emit('mark-start', wall);
-  } else if ((event.key === 'o' || event.key === 'O') && props.canMark) {
-    const wall = currentWallMs();
-    if (wall !== null) emit('mark-end', wall);
+  const action = resolvePlayerShortcut(event);
+  if (action === null) return;
+  event.preventDefault();
+  switch (action) {
+    case 'play-pause':
+      resetShuttle(); // 空格按常规倍速播放/暂停，并结束 L 的加速状态
+      togglePlay();
+      break;
+    case 'frame-back':
+      frameStep(-1, event.shiftKey ? 5 : 1);
+      break;
+    case 'frame-forward':
+      frameStep(1, event.shiftKey ? 5 : 1);
+      break;
+    case 'rate-down':
+      setRate(-1);
+      break;
+    case 'rate-up':
+      setRate(1);
+      break;
+    case 'shuttle-stop':
+      pressShuttle('k');
+      break;
+    case 'shuttle-forward':
+      pressShuttle('l');
+      break;
+    case 'mark-in': {
+      const wall = currentWallMs();
+      if (wall !== null && props.canMark) emit('mark-start', wall);
+      break;
+    }
+    case 'mark-out': {
+      const wall = currentWallMs();
+      if (wall !== null && props.canMark) emit('mark-end', wall);
+      break;
+    }
   }
 }
 
@@ -263,9 +323,31 @@ function markEnd(): void {
   if (wall !== null && props.canMark) emit('mark-end', wall);
 }
 
-onMounted(() => window.addEventListener('keydown', onKeydown));
-onBeforeUnmount(() => {
+/**
+ * 快捷键监听随页面激活态启停：本组件处于 keep-alive 内，切页不卸载组件，
+ * 只靠 onMounted/onBeforeUnmount 会让按键在其他页面继续生效。onActivated/
+ * onDeactivated 负责挂/摘监听（keep-alive 内首次挂载也会触发 onActivated），
+ * 同时保留 onMounted/onBeforeUnmount，覆盖不在 keep-alive 内使用与测试挂载。
+ */
+let keyListenerAttached = false;
+
+function attachKeyShortcutListener(): void {
+  if (keyListenerAttached) return;
+  window.addEventListener('keydown', onKeydown);
+  keyListenerAttached = true;
+}
+
+function detachKeyShortcutListener(): void {
+  if (!keyListenerAttached) return;
   window.removeEventListener('keydown', onKeydown);
+  keyListenerAttached = false;
+}
+
+onMounted(attachKeyShortcutListener);
+onActivated(attachKeyShortcutListener);
+onDeactivated(detachKeyShortcutListener);
+onBeforeUnmount(() => {
+  detachKeyShortcutListener();
   pendingSeekWallMs = null;
 });
 
@@ -297,12 +379,14 @@ defineExpose({ seekToWall, currentWallMs, togglePlay, pause });
       @loadedmetadata="onLoadedMetadata"
       @timeupdate="onTimeUpdate"
       @seeked="onSeeked"
+      @pause="onVideoPause"
     />
     <div v-else class="clip-player-empty">
       <slot name="empty" />
     </div>
     <div v-if="preview" class="clip-player-marks">
       <span class="clip-player-pos">播放位置 {{ posLabel }}</span>
+      <span v-if="shuttleLabel" class="clip-player-shuttle">{{ shuttleLabel }}</span>
       <span class="clip-player-rate" role="group" aria-label="播放倍速">
         <button
           v-for="(rate, index) in RATES"
@@ -320,18 +404,18 @@ defineExpose({ seekToWall, currentWallMs, togglePlay, pause });
         size="small"
         :type="loopEnabled ? 'primary' : 'default'"
         :disabled="loopRangeS === null"
-        :title="
-          loopRangeS !== null ? '循环选中段范围：到终点回起点（L）' : '选中一段后可循环该段范围'
-        "
+        :title="loopRangeS !== null ? '循环选中段范围：到终点回起点' : '选中一段后可循环该段范围'"
         @click="loopEnabled = !loopEnabled"
       >
-        循环（L）
+        循环
       </el-button>
-      <span class="clip-player-marks-hint"
-        >空格暂停 · ←→ ±1s · ,. 逐帧 · [] 倍速 · L 循环 · I/O 标入出点</span
-      >
       <el-button size="small" :disabled="!canMark" @click="markStart">设为起点（I）</el-button>
       <el-button size="small" :disabled="!canMark" @click="markEnd">设为终点（O）</el-button>
+      <!-- 提示独占一行：flex 容器内 basis 100% 强制换行，不与控制按钮挤同一行 -->
+      <span class="clip-player-marks-hint"
+        >空格 播放/暂停 · ←→ 逐帧（Shift 五帧）· K 暂停 / L 播放（连按加速）· [ ] 倍速 · I/O
+        标入出点</span
+      >
     </div>
   </div>
 </template>
@@ -392,6 +476,13 @@ defineExpose({ seekToWall, currentWallMs, togglePlay, pause });
   gap: 2px;
 }
 
+/* L 加速生效时的实际速度读数 */
+.clip-player-shuttle {
+  font-size: 12px;
+  color: var(--el-color-primary);
+  font-variant-numeric: tabular-nums;
+}
+
 .clip-rate-btn {
   border: none;
   background: transparent;
@@ -413,12 +504,11 @@ defineExpose({ seekToWall, currentWallMs, togglePlay, pause });
   color: #fff;
 }
 
+/* 提示行：flex-basis 100% 独占一行排在控制按钮行下方，窄窗口整段折行（最多两行） */
 .clip-player-marks-hint {
-  flex: 1;
+  flex-basis: 100%;
   font-size: 12px;
   color: var(--el-text-color-placeholder);
-  text-align: right;
-  margin-right: 4px;
 }
 
 /* 空态不是视频区，走卡片底色；插槽文字样式（概览统计的白字）在页面侧，
