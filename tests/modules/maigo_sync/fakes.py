@@ -269,3 +269,20 @@ class StubMaiGOClient:
 
     async def close(self) -> None:
         self.closed = True
+
+
+_BOARD_RAW_MESSAGES = [
+    {
+        "id": 12,
+        "source_branch": "maibot",
+        "kind": "browsed",
+        "summary": "群里聊过粘土手工视频",
+        "reaction": "想顺带聊聊翻车经历",
+        "created_at_ms": 1795488000000,
+        "materials": [
+            {"kind": "link", "url": "https://example.com/v", "title": "视频页", "material_id": None, "mime_type": ""},
+            {"kind": "image", "url": "", "title": "", "material_id": 3, "mime_type": "image/png"},
+        ],
+    },
+    {"id": 13, "source_branch": "bilibili_ops", "kind": "milestone", "summary": "B站粉丝过千"},
+]

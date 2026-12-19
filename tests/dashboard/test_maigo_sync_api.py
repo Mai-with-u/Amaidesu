@@ -9,16 +9,9 @@ from __future__ import annotations
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.live import LiveStartedPayload
-from src.modules.maigo_sync import MaiGOBridge
 from src.modules.types.session_kind import SESSION_KIND_LIVE
 from tests.modules.maigo_sync.fakes import StubMaiGOClient
-
-
-def _make_bridge(bus: EventBus, client: StubMaiGOClient) -> MaiGOBridge:
-    """观测面测试用的桥接器：无落盘、退避为空、心跳间隔拉满避免真实定时器驱动。"""
-    bridge = MaiGOBridge(event_bus=bus, client=client, retry_delays_ms=(), heartbeat_interval_ms=60_000)
-    bridge.lifecycle.setup()
-    return bridge
+from tests.modules.maigo_sync.helpers import make_bridge
 
 
 async def test_maigo_sync_endpoints_degrade_when_bridge_absent(api) -> None:
@@ -70,7 +63,7 @@ async def test_maigo_sync_status_passes_bridge_snapshot_and_remote_overview(api)
         ],
         "recent_sessions": [],
     }
-    bridge = _make_bridge(bus, client_stub)
+    bridge = make_bridge(bus, client_stub, setup=True)
     client = await api(maigo_sync_status=bridge.sync_status)
     try:
         body = (await client.get("/api/v1/maigo-sync/status")).json()
@@ -105,7 +98,7 @@ async def test_health_wall_maigo_domain_states(api) -> None:
 
     bus = EventBus()
     stub = StubMaiGOClient()
-    bridge = _make_bridge(bus, stub)
+    bridge = make_bridge(bus, stub, setup=True)
     client = await api(maigo_sync_status=bridge.sync_status)
     try:
         # 已装配、未开播 → unknown（跨端连接在开播签出时才建立）
