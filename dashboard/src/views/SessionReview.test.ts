@@ -539,6 +539,16 @@ describe('SessionReview 选场器选项与页头概览', () => {
     );
   });
 
+  it('下拉面板锁宽：el-select 带 fit-input-width，面板不随长概览选项撑到视口宽', async () => {
+    api.liveSessionsApi.list.mockResolvedValue({
+      data: { items: [makeSession(78, { title: '任意场次', ended: true })] },
+    });
+
+    const { wrapper } = await mountInKeepAlive();
+    const select = wrapper.findComponent(ElSelect);
+    expect(select.props('fitInputWidth')).toBe(true);
+  });
+
   it('下拉选项两行制：有概览时第二行渲染备注/概览文本，无概览时只有一行', async () => {
     api.liveSessionsApi.list.mockResolvedValue({
       data: {
@@ -558,13 +568,28 @@ describe('SessionReview 选场器选项与页头概览', () => {
     const options = wrapper.findAllComponents(ElOption);
     expect(options).toHaveLength(2);
 
-    // 选项 slot 内容（popper 未展开也持有 vnode）：第二行概览，备注优先
+    // 选项 slot 由 SessionSelectOption 承载（popper 未展开也持有 vnode）；
+    // 两行渲染/无概览不渲染第二行的行为在组件自己的测试里覆盖
     const slotVnodesOf = (option: VueWrapper) =>
-      ((option.vm.$slots.default as () => unknown[])?.() ?? []) as { props?: { class?: string } }[];
+      ((option.vm.$slots.default as () => unknown[])?.() ?? []) as { props?: { item?: unknown } }[];
     const first = slotVnodesOf(options[0]);
-    expect(first.some(v => v.props?.class === 'review-option-line2')).toBe(true);
+    expect(
+      first.some(v => (v.props?.item as { live_session_id?: number })?.live_session_id === 78),
+    ).toBe(true);
     const second = slotVnodesOf(options[1]);
-    expect(second.some(v => v.props?.class === 'review-option-line2')).toBe(false);
+    expect(
+      second.some(v => (v.props?.item as { live_session_id?: number })?.live_session_id === 77),
+    ).toBe(true);
+  });
+
+  it('下拉面板 popper-class 在位（选项高度覆盖样式的挂载点）', async () => {
+    api.liveSessionsApi.list.mockResolvedValue({
+      data: { items: [makeSession(78, { ended: true })] },
+    });
+
+    const { wrapper } = await mountInKeepAlive();
+    const select = wrapper.findComponent(ElSelect);
+    expect(select.props('popperClass')).toBe('review-session-select-popper');
   });
 
   it('页头概览行：备注优先带「备注」小标', async () => {

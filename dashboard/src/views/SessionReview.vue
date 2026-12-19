@@ -33,6 +33,8 @@
         <el-select
           :model-value="selectedId"
           filterable
+          fit-input-width
+          popper-class="review-session-select-popper"
           :filter-method="filterSessions"
           placeholder="选择场次（可搜索时间/标题/概览）"
           class="review-select"
@@ -45,11 +47,8 @@
             :label="sessionLabel(item)"
             :value="item.live_session_id"
           >
-            <!-- 两行选项：第一行时间+标题，第二行"这场发生了什么"（无则不渲染） -->
-            <div class="review-option-line1">{{ sessionLabel(item) }}</div>
-            <div v-if="sessionOverviewText(item)" class="review-option-line2">
-              {{ sessionOverviewText(item) }}
-            </div>
+            <!-- 两行选项由 SessionSelectOption 承载：第二行概览最多两行钳制 -->
+            <SessionSelectOption :item="item" />
           </el-option>
         </el-select>
         <el-button
@@ -227,6 +226,7 @@ import {
 import { formatTimeHMS } from '@/utils/format';
 import { sessionSummary, sourceLabel } from '@/utils/sessionManager';
 import ReviewArchiveCard from '@/components/session-review/ReviewArchiveCard.vue';
+import SessionSelectOption from '@/components/session-review/SessionSelectOption.vue';
 import ReviewDecisionBars from '@/components/session-review/ReviewDecisionBars.vue';
 import ReviewFindingsBar from '@/components/session-review/ReviewFindingsBar.vue';
 import ReviewScoreBoard from '@/components/session-review/ReviewScoreBoard.vue';
@@ -260,7 +260,6 @@ const {
   goLatest,
   loadSessions,
   sessionLabel,
-  sessionOverviewText,
 } = useSessionSelection({ errorMessage });
 
 /** 当前选中场次的 id（null=尚无选择） */
@@ -604,16 +603,6 @@ function exportPackage(): void {
   color: var(--text-secondary);
 }
 
-/* 下拉选项两行制：第一行时间+标题，第二行概览一行截断（次要色） */
-.review-option-line2 {
-  margin-top: 2px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .review-actions {
   display: flex;
   gap: 8px;
@@ -653,5 +642,18 @@ function exportPackage(): void {
   .detail-section--single {
     grid-template-columns: 1fr;
   }
+}
+</style>
+
+<style>
+/*
+ * 选场下拉面板的选项高度覆盖（popper teleport 到 body，scoped 样式不生效，
+ * 用 popper-class 限定作用范围）。Element Plus 默认给选项 34px 定高 + nowrap，
+ * 是两行选项被挤扁的根因：放开定高与不换行，行内排版交给选项组件自己的样式。
+ */
+.review-session-select-popper .el-select-dropdown__item {
+  height: auto;
+  padding: 8px 16px;
+  white-space: normal;
 }
 </style>

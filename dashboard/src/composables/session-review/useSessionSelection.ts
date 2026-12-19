@@ -32,6 +32,20 @@ export interface UseSessionSelectionOptions {
 
 export type SessionListLoadMode = 'initial' | 'activated' | 'manual';
 
+/**
+ * 选场器选项第一行文案：开播时间（定长到分）在前保证各选项时间列对齐，
+ * 后接标题；彩排标注与进行中标注贴近标题不变语义。
+ * 纯函数置于模块级，供选场选项组件（SessionSelectOption）与组合式共用同一口径。
+ */
+export function sessionLabel(item: LiveSessionItem): string {
+  const title = item.title || `场次 #${item.live_session_id}`;
+  // 彩排场显式标注（默认选中不会落在它上面，选中即用户显式行为）
+  const rehearsal = item.kind === 'rehearsal' ? '彩排 · ' : '';
+  // 进行中场次在列表中显式标注，避免被误当历史场次深链回看
+  const ongoing = item.ended_at_ms === null ? '（进行中）' : '';
+  return `${formatDateTimeMinute(item.started_at_ms)} · ${rehearsal}${title}${ongoing}`;
+}
+
 export function useSessionSelection(options: UseSessionSelectionOptions) {
   const { errorMessage } = options;
   const route = useRoute();
@@ -167,19 +181,7 @@ export function useSessionSelection(options: UseSessionSelectionOptions) {
   });
 
   /**
-   * 选场器选项第一行文案：开播时间（定长到分）在前保证各选项时间列对齐，
-   * 后接标题；彩排标注与进行中标注贴近标题不变语义。
-   */
-  function sessionLabel(item: LiveSessionItem): string {
-    const title = item.title || `场次 #${item.live_session_id}`;
-    // 彩排场显式标注（默认选中不会落在它上面，选中即用户显式行为）
-    const rehearsal = item.kind === 'rehearsal' ? '彩排 · ' : '';
-    // 进行中场次在列表中显式标注，避免被误当历史场次深链回看
-    const ongoing = item.ended_at_ms === null ? '（进行中）' : '';
-    return `${formatDateTimeMinute(item.started_at_ms)} · ${rehearsal}${title}${ongoing}`;
-  }
-
-  /**
+   * 选场器选项第二行文案（这场发生了什么）：运营备注优先、模型概览兜底，
    * 选场器选项第二行文案（这场发生了什么）：运营备注优先、模型概览兜底，
    * 取值口径与场次管理页共用同一份 sessionSummary；两者皆空返回空串（该行不渲染）。
    */
