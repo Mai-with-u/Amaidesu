@@ -17,6 +17,7 @@ import zipfile
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
+from time import time
 from typing import TYPE_CHECKING, Annotated, Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -39,6 +40,7 @@ from src.modules.dashboard.services.session_events import SessionEventReader
 from src.modules.dashboard.services.session_review import SessionReviewAggregator
 from src.modules.logging import get_logger
 from src.modules.storage.repos.game_problem_feedback import feedback_snapshot_paths
+from src.modules.types.session_kind import SESSION_KIND_LIVE
 
 if TYPE_CHECKING:
     from src.modules.dashboard.server import DashboardServer
@@ -50,6 +52,9 @@ ServerDep = Annotated["DashboardServer", Depends(get_dashboard_server)]
 
 # 数据包内 manifest 文件名
 _MANIFEST_NAME = "manifest.json"
+
+# 对照样本的先前场次上限（聚合器侧同样设有上限，此处只约束列表读取量）
+_COMPARE_ROW_LIMIT = 10
 
 # 复盘可视化页文件名白名单（ASCII 字母数字开头，仅字母数字点横线下划线）
 _REPORT_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -65,26 +70,24 @@ def _reviews_dir_of(server: "DashboardServer") -> Optional[Path]:
     return Path(writer.base_dir) / "reviews"
 
 
-def _parse_ids(ids: str) -> List[int]:
-    """ "1,2,3" → 去重保序主键列表；空串/非法值即 400。"""
-    parsed: List[int] = []
-    for part in ids.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        try:
-            value = int(part)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=f"非法场次 id: {part}") from exc
-        if value not in parsed:
-            parsed.append(value)
-    if not parsed:
-        raise HTTPException(status_code=400, detail="ids 不能为空（逗号分隔的场次 id）")
-    return parsed
+def _parse_session_id(raw: str) -> int:
+    """场次参数解析：空串返回 0（=缺省最新场）；逗号串与非整数一律 400。"""
+    text = raw.strip()
+    if not text:
+        return 0
+    if "," in text:
+        raise HTTPException(status_code=400, detail="复盘只支持单场，session_id 不接受逗号分隔的多场 id")
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"非法场次 id: {text}") from exc
+    if value <= 0:
+        raise HTTPException(status_code=400, detail=f"非法场次 id: {text}")
+    return value
 
 
-async def _resolve_sessions(server: "DashboardServer", ids: List[int]) -> List[Dict[str, Any]]:
-    """按 id 列表取场次行（保持调用顺序）；未指定时回退最新已结束场次。"""
+async def _resolve_session(server: "DashboardServer", sid: int) -> Dict[str, Any]:
+    """按 id 取单场行；sid=0 时回退最新已结束场次（现行默认逻辑）。"""
     manager = server.session_manager
     if manager is None:
         raise HTTPException(status_code=503, detail="LiveSessionManager 未装配")
@@ -92,14 +95,11 @@ async def _resolve_sessions(server: "DashboardServer", ids: List[int]) -> List[D
     if session_repo is None:
         raise HTTPException(status_code=503, detail="SessionRepo 未装配")
 
-    if ids:
-        rows: List[Dict[str, Any]] = []
-        for sid in ids:
-            row = await session_repo.get_live_session(live_session_id=sid)
-            if row is None:
-                raise HTTPException(status_code=404, detail=f"场次不存在: {sid}")
-            rows.append(row.model_dump())
-        return rows
+    if sid:
+        row = await session_repo.get_live_session(live_session_id=sid)
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"场次不存在: {sid}")
+        return row.model_dump()
 
     listed = await manager.list_sessions(limit=200)
     rows = [row.model_dump() for row in listed]
@@ -107,7 +107,24 @@ async def _resolve_sessions(server: "DashboardServer", ids: List[int]) -> List[D
     chosen = ended[0] if ended else (rows[0] if rows else None)
     if chosen is None:
         raise HTTPException(status_code=404, detail="暂无场次记录")
-    return [chosen]
+    return chosen
+
+
+async def _compare_rows(server: "DashboardServer", current: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """对照样本行：当前场之前最近的正式已结束场（开始时间倒序，至多 10 场）。"""
+    manager = server.session_manager
+    if manager is None:
+        return []
+    listed = await manager.list_sessions(limit=200, kind=SESSION_KIND_LIVE)
+    started = int(current["started_at_ms"])
+    rows: List[Dict[str, Any]] = []
+    for row in listed:
+        if row.started_at_ms >= started or row.ended_at_ms is None:
+            continue
+        rows.append({"id": row.id, "started_at_ms": row.started_at_ms, "ended_at_ms": row.ended_at_ms})
+        if len(rows) >= _COMPARE_ROW_LIMIT:
+            break
+    return rows
 
 
 def _slow_thresholds(server: "DashboardServer") -> Dict[str, int]:
@@ -135,6 +152,7 @@ def _build_aggregator(server: "DashboardServer") -> SessionReviewAggregator:
         llm_repo=server.repo("llm"),
         event_repo=server.repo("events"),
         event_reader=reader,
+        tool_repo=server.repo("tool_calls"),
         slow_thresholds=_slow_thresholds(server),
         reviews_dir=_reviews_dir_of(server),
     )
@@ -143,12 +161,14 @@ def _build_aggregator(server: "DashboardServer") -> SessionReviewAggregator:
 @router.get("", response_model=SessionReviewResponse)
 async def session_review(
     server: ServerDep,
-    ids: Annotated[str, Query(description="场次 id 列表（逗号分隔）；缺省=最新已结束场次")] = "",
+    session_id: Annotated[str, Query(description="场次 id；缺省=最新已结束场次")] = "",
 ) -> SessionReviewResponse:
-    """场次复盘聚合（单场或多选合并共用一份响应形状）。"""
-    session_rows = await _resolve_sessions(server, _parse_ids(ids) if ids else [])
+    """单场复盘聚合。"""
+    sid = _parse_session_id(session_id)
+    session_row = await _resolve_session(server, sid)
     aggregator = _build_aggregator(server)
-    return await aggregator.build(session_rows)
+    compare_rows = await _compare_rows(server, session_row)
+    return await aggregator.build(session_row, compare_rows=compare_rows)
 
 
 # 台词点名用上的记忆：约#N 是承诺，档#N 是档案行（主播写进 memory_refs 列的写法）
@@ -379,8 +399,8 @@ def _collect_log_files(logs_root: Path, days: List[str]) -> List[Tuple[Path, str
 
 def _build_export_zip(
     zip_path: Path,
-    briefs: List[ReviewSessionBrief],
-    windows: List[List[int]],
+    brief: ReviewSessionBrief,
+    window: List[int],
     logs_root: Path,
     db_path: Optional[Path],
 ) -> ReviewExportManifest:
@@ -397,13 +417,13 @@ def _build_export_zip(
                     closing(sqlite3.connect(backup_path)) as dst,
                 ):
                     src.backup(dst)
-                    snapshots = feedback_snapshot_paths(dst, [b.live_session_id for b in briefs])
+                    snapshots = feedback_snapshot_paths(dst, [brief.live_session_id])
                 zf.write(backup_path, f"db/{db_path.name}")
                 files.append({"path": f"db/{db_path.name}", "size_bytes": backup_path.stat().st_size})
             finally:
                 backup_path.unlink(missing_ok=True)
 
-        days = sorted({d for w in windows for d in _covered_days(w[0], w[1])})
+        days = sorted(set(_covered_days(window[0], window[1])))
         # 截图可能比数据库记录先过期，缺图时仍保留记录与其余诊断材料。
         for relative in snapshots:
             photo = logs_root / "problem_feedback" / relative
@@ -419,8 +439,9 @@ def _build_export_zip(
             files.append({"path": arcname, "size_bytes": disk_path.stat().st_size})
 
         manifest = ReviewExportManifest(
-            sessions=briefs,
-            windows_ms=windows,
+            session=brief,
+            window_start_ms=window[0],
+            window_end_ms=window[1],
             git_head=_git_head(),
             files=files,
         )
@@ -432,20 +453,27 @@ def _build_export_zip(
 @router.get("/export")
 async def export_session_data(
     server: ServerDep,
-    ids: Annotated[str, Query(description="场次 id 列表（逗号分隔）；缺省=最新已结束场次")] = "",
+    session_id: Annotated[str, Query(description="场次 id；缺省=最新已结束场次")] = "",
 ) -> FileResponse:
     """导出数据包（zip，流式下发）：db 副本 + 场次涉及自然日的日志目录原样打包。
 
     含观众数据（llm_requests 全文 / live_chat），manifest 注明"仅限开发组"；
     脱敏开关为后续独立需求。
     """
-    session_rows = await _resolve_sessions(server, _parse_ids(ids) if ids else [])
-    aggregator = _build_aggregator(server)
-    review = await aggregator.build(session_rows)
-    windows = [
-        [b.started_at_ms, b.ended_at_ms if b.ended_at_ms is not None else b.started_at_ms + b.duration_ms]
-        for b in review.sessions
-    ]
+    sid = _parse_session_id(session_id)
+    session_row = await _resolve_session(server, sid)
+    brief = ReviewSessionBrief.model_validate(
+        {
+            "live_session_id": int(session_row["id"]),
+            "title": session_row.get("title"),
+            "source": str(session_row.get("source") or "manual"),
+            "started_at_ms": int(session_row["started_at_ms"]),
+            "ended_at_ms": session_row.get("ended_at_ms"),
+        }
+    )
+    # 进行中场次的窗口右端取当前时刻（与聚合口径一致，日志覆盖到导出时刻）
+    ended = brief.ended_at_ms if brief.ended_at_ms is not None else int(time.time() * 1000)
+    window = [brief.started_at_ms, ended]
 
     writer = server.diagnostics_writer
     logs_root = writer.base_dir if writer is not None else Path("logs")
@@ -455,17 +483,17 @@ async def export_session_data(
     os.close(fd)
     zip_path = Path(tmp_name)
 
-    session_ids = ",".join(str(b.live_session_id) for b in review.sessions)
     try:
-        manifest = await asyncio.to_thread(_build_export_zip, zip_path, review.sessions, windows, logs_root, db_path)
+        manifest = await asyncio.to_thread(_build_export_zip, zip_path, brief, window, logs_root, db_path)
     except Exception:
         zip_path.unlink(missing_ok=True)
         raise
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    filename = f"review-sessions-{session_ids}-{stamp}.zip"
+    filename = f"review-session-{brief.live_session_id}-{stamp}.zip"
     logger.info(
-        f"数据包已生成: {filename}（{len(manifest.files)} 个文件，{zip_path.stat().st_size} 字节，场次 {session_ids}）"
+        f"数据包已生成: {filename}（{len(manifest.files)} 个文件，{zip_path.stat().st_size} 字节，"
+        f"场次 {brief.live_session_id}）"
     )
     return FileResponse(
         path=zip_path,

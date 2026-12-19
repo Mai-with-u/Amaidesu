@@ -100,9 +100,9 @@ async def test_aggregator_ongoing_session_window_extends_to_now(store) -> None:
     await _seed_chat(store, pk, started + 60_000, "assistant", "还在播", mtype="speak")
 
     agg = SessionReviewAggregator(chat_repo=store.chat)
-    body = await agg.build([((await store.sessions.get_live_session(live_session_id=pk)).model_dump())])
+    body = await agg.build((await store.sessions.get_live_session(live_session_id=pk)).model_dump())
 
-    brief = body.sessions[0]
+    brief = body.session
     assert brief.ended_at_ms is None
     # 窗口右端=当前时刻：时长为正、window_end 晚于开播
     assert brief.duration_ms > 0
@@ -173,7 +173,7 @@ async def test_aggregator_counts_and_silence(store) -> None:
 
     row = (await store.sessions.get_live_session(live_session_id=pk)).model_dump()
     agg = SessionReviewAggregator(chat_repo=store.chat, llm_repo=store.llm, event_repo=store.events)
-    body = await agg.build([row])
+    body = await agg.build(row)
 
     assert (body.chips.danmaku_count, body.chips.enter_count) == (1, 1)
     # 金额为付费折算人民币（空币种按金瓜子兜底：100 瓜子=0.1 元、1000 瓜子=1 元）
@@ -189,7 +189,6 @@ async def test_aggregator_counts_and_silence(store) -> None:
 
 async def test_aggregator_llm_window_and_waterline(store) -> None:
     pk = await _seed_session(store, BASE, BASE + 600_000)
-    other = await _seed_session(store, BASE + 3_600_000, BASE + 4_000_000)
     await store.llm.insert_llm_request(
         request_id="r1", timestamp_ms=BASE + 1_000, profile_name="planner",
         prompt_tokens=1_000, completion_tokens=100, total_tokens=1_100,
@@ -204,7 +203,6 @@ async def test_aggregator_llm_window_and_waterline(store) -> None:
     await store.llm.insert_llm_request(
         request_id="r3", timestamp_ms=BASE + 700_000, profile_name="planner", prompt_tokens=99
     )
-    # 第二场窗口内的水位点
     await store.llm.insert_llm_request(
         request_id="r4", timestamp_ms=BASE + 3_600_000 + 1_000, profile_name="planner", prompt_tokens=3_000
     )
@@ -214,10 +212,9 @@ async def test_aggregator_llm_window_and_waterline(store) -> None:
         llm_repo=store.llm,
         slow_thresholds={"planner": 15_000, "minecraft": 15_000},
     )
-    rows = [((await store.sessions.get_live_session(live_session_id=sid)).model_dump()) for sid in (pk, other)]
-    body = await agg.build(rows)
+    body = await agg.build((await store.sessions.get_live_session(live_session_id=pk)).model_dump())
 
-    assert body.llm.overall.calls == 3  # 场外 r3 被排除
+    assert body.llm.overall.calls == 2  # 场外 r3/r4 被窗口排除
     assert body.llm.overall.failed_calls == 1
     assert body.llm.overall.cost == pytest.approx(0.5)
     assert body.llm.overall.cache_hit_rate == pytest.approx(900 / 3010)
@@ -231,10 +228,7 @@ async def test_aggregator_llm_window_and_waterline(store) -> None:
 
     series = {s.profile_name: s for s in body.waterline}
     planner_pts = [(p.timestamp_ms, p.prompt_tokens, p.session_id) for p in series["planner"].points]
-    assert planner_pts == [
-        (BASE + 1_000, 1_000, pk),
-        (BASE + 3_600_000 + 1_000, 3_000, other),
-    ]
+    assert planner_pts == [(BASE + 1_000, 1_000, pk)]
     assert [p.prompt_tokens for p in series["minecraft"].points] == [2_000]
 
 
@@ -280,7 +274,7 @@ async def test_aggregator_decisions_from_events_jsonl(store, tmp_path: Path) -> 
     reader_dep = SimpleNamespace(base_dir=tmp_path / "logs")
     reader = SessionEventReader(event_history=None, events_dir=reader_dep.base_dir / "events")
     agg = SessionReviewAggregator(event_reader=reader)
-    body = await agg.build([((await store.sessions.get_live_session(live_session_id=pk)).model_dump())])
+    body = await agg.build((await store.sessions.get_live_session(live_session_id=pk)).model_dump())
 
     assert body.decisions.total == 4
     assert body.decisions.distribution == {"game": 3, "rundown": 1}
@@ -301,7 +295,7 @@ async def test_aggregator_decisions_from_events_jsonl(store, tmp_path: Path) -> 
 # ---------------------------------------------------------------------- #
 
 
-async def test_aggregator_viewer_cohorts_single_session_only(store) -> None:
+async def test_aggregator_viewer_cohorts(store) -> None:
     old = await _seed_session(store, BASE - 600_000, BASE - 300_000)
     pk = await _seed_session(store, BASE, BASE + 600_000)
     # 老观众：历史首条发言在上一场，本场再来 → 回头
@@ -324,20 +318,15 @@ async def test_aggregator_viewer_cohorts_single_session_only(store) -> None:
 
     row = (await store.sessions.get_live_session(live_session_id=pk)).model_dump()
     agg = SessionReviewAggregator(chat_repo=store.chat)
-    single = await agg.build([row])
-    assert single.viewers is not None
-    assert single.viewers.active_total == 3
-    assert (single.viewers.new_viewers, single.viewers.returning_viewers) == (2, 1)
-    assert single.viewers.top_speakers[0].message_count == 3
-    assert single.viewers.top_speakers[0].user_name == "话痨王"
-
-    # 多选合并视图不产出观众构成（单场语义）
-    other = (await store.sessions.get_live_session(live_session_id=old)).model_dump()
-    merged = await agg.build([row, other])
-    assert merged.viewers is None
+    body = await agg.build(row)
+    assert body.viewers is not None
+    assert body.viewers.active_total == 3
+    assert (body.viewers.new_viewers, body.viewers.returning_viewers) == (2, 1)
+    assert body.viewers.top_speakers[0].message_count == 3
+    assert body.viewers.top_speakers[0].user_name == "话痨王"
 
 
-async def test_aggregator_game_items_single_session_only(store) -> None:
+async def test_aggregator_game_items(store) -> None:
     pk = await _seed_session(store, BASE, BASE + 600_000)
     await store.events.insert_game_event(
         live_session_id=pk, game="minecraft", event_type="died", message="摔死", timestamp_ms=BASE + 7_000
@@ -348,14 +337,264 @@ async def test_aggregator_game_items_single_session_only(store) -> None:
 
     row = (await store.sessions.get_live_session(live_session_id=pk)).model_dump()
     agg = SessionReviewAggregator(event_repo=store.events)
-    single = await agg.build([row])
-    assert single.game.total == 2
-    assert [i.event_type for i in single.game.items] == ["died", "milestone"]  # 时间正序
-    assert single.game.truncated is False
+    body = await agg.build(row)
+    assert body.game.total == 2
+    assert [i.event_type for i in body.game.items] == ["died", "milestone"]  # 时间正序
+    assert body.game.truncated is False
 
-    other = await _seed_session(store, BASE + 3_600_000, BASE + 3_900_000)
-    merged = await agg.build([row, ((await store.sessions.get_live_session(live_session_id=other)).model_dump())])
-    assert merged.game.total == 2 and merged.game.items == []
+
+# ---------------------------------------------------------------------- #
+# P2 新增分节（任务账目 / TTS / 游戏扩口径 / 空窗段 / 工具 / 对照）        #
+# ---------------------------------------------------------------------- #
+
+
+async def test_aggregator_tasks_terminal_account(store, tmp_path: Path) -> None:
+    """task.changed 终态事件 → 成功/失败/取消/超时/未交付账目 + 失败原因归组。
+
+    部分达成不是独立状态：执行侧把 result_status=partial 写进终态快照，另计数。
+    """
+    pk = await _seed_session(store, BASE, BASE + 600_000)
+    day = tmp_path / "logs" / "events" / datetime.fromtimestamp(BASE / 1000).strftime("%Y-%m-%d")
+    day.mkdir(parents=True)
+    lines = [
+        _event_line(pk, 1, BASE + 10_000, "task.changed", {"task_id": "t1", "status": "running", "summary": "跑"}),
+        # 进行中不进账目
+        _event_line(pk, 2, BASE + 20_000, "task.changed", {"task_id": "t1", "status": "succeeded", "summary": "成了"}),
+        _event_line(
+            pk,
+            3,
+            BASE + 30_000,
+            "task.changed",
+            {
+                "task_id": "t2",
+                "status": "failed",
+                "summary": "挖到了一半没挖完",
+                "snapshot": {"result_status": "partial"},
+            },
+        ),  # fmt: skip
+        _event_line(
+            pk,
+            4,
+            BASE + 40_000,
+            "task.changed",
+            {"task_id": "t3", "status": "failed", "summary": "", "snapshot": {"reason": "方块被占"}},
+        ),  # fmt: skip
+        _event_line(pk, 5, BASE + 50_000, "task.changed", {"task_id": "t4", "status": "cancelled", "summary": "撤了"}),
+        _event_line(pk, 6, BASE + 60_000, "task.changed", {"task_id": "t5", "status": "timeout", "summary": "超时"}),
+        _event_line(
+            pk, 7, BASE + 70_000, "task.changed", {"task_id": "t6", "status": "undelivered", "summary": "自停"}
+        ),
+        # 别人的场不进本场账目
+        _event_line(999, 8, BASE + 10_000, "task.changed", {"task_id": "x", "status": "failed", "summary": "别场"}),
+    ]
+    (day / "00.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    reader = SessionEventReader(event_history=None, events_dir=tmp_path / "logs" / "events")
+    agg = SessionReviewAggregator(event_reader=reader)
+    body = await agg.build((await store.sessions.get_live_session(live_session_id=pk)).model_dump())
+
+    tasks = body.tasks
+    assert tasks.total == 6
+    assert (tasks.succeeded_count, tasks.failed_count, tasks.cancelled_count) == (1, 2, 1)
+    assert (tasks.timeout_count, tasks.undelivered_count) == (1, 1)
+    assert tasks.partial_count == 1
+    assert tasks.status_counts == {"succeeded": 1, "failed": 2, "cancelled": 1, "timeout": 1, "undelivered": 1}
+    # 失败原因：快照 reason 优先，缺了退回摘要，再没有归"未知"
+    assert tasks.failure_reasons == {"方块被占": 1, "挖到了一半没挖完": 1, "超时": 1, "自停": 1}
+
+
+async def test_aggregator_tts_health_and_speak_latency(store, tmp_path: Path) -> None:
+    """tts.utterance.* 计数 + 发言→出声时延（speech 与 started 按 utterance_id 配对）。"""
+    pk = await _seed_session(store, BASE, BASE + 600_000)
+    day = tmp_path / "logs" / "events" / datetime.fromtimestamp(BASE / 1000).strftime("%Y-%m-%d")
+    day.mkdir(parents=True)
+    lines = [
+        _event_line(pk, 1, BASE + 30_000, "streamer.speech", {"utterance_id": "utt_1", "round_id": "r1"}),
+        _event_line(pk, 2, BASE + 35_000, "streamer.speech", {"utterance_id": "utt_2", "round_id": "r2"}),
+        _event_line(pk, 3, BASE + 38_000, "tts.utterance.started", {"utterance_id": "utt_1", "speech_text": "一"}),
+        _event_line(pk, 4, BASE + 58_000, "tts.utterance.started", {"utterance_id": "utt_2", "speech_text": "二"}),
+        _event_line(pk, 5, BASE + 70_000, "tts.utterance.started", {"utterance_id": "utt_3", "speech_text": "三"}),
+        _event_line(pk, 6, BASE + 71_000, "tts.utterance.failed", {"utterance_id": "utt_3", "error_message": "爆"}),
+        _event_line(pk, 7, BASE + 80_000, "tts.utterance.dropped", {"utterance_id": "utt_2", "reason": "expired"}),
+        # 关联不上的开声（无 speech 记录）不进时延样本
+        _event_line(pk, 8, BASE + 90_000, "tts.utterance.started", {"utterance_id": "utt_9", "speech_text": "孤"}),
+    ]
+    (day / "00.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    reader = SessionEventReader(event_history=None, events_dir=tmp_path / "logs" / "events")
+    agg = SessionReviewAggregator(event_reader=reader)
+    body = await agg.build((await store.sessions.get_live_session(live_session_id=pk)).model_dump())
+
+    assert body.tts.utterance_count == 4  # utt_1/2/3/9（按 utterance_id 去重）
+    assert (body.tts.failed_count, body.tts.dropped_count) == (1, 1)
+    # 时延样本 8s（utt_1）/23s（utt_2）：p50=15.5s、p90=21.5s、max=23s；utt_9 无配对不进样本
+    assert body.tts.speak_latency.sample_count == 2
+    assert body.tts.speak_latency.p50_ms == 15_500
+    assert body.tts.speak_latency.p90_ms == 21_500
+    assert body.tts.speak_latency.max_ms == 23_000
+
+
+async def test_aggregator_game_body_event_counts(store, tmp_path: Path) -> None:
+    """阵亡/跨维度计数取诊断流身体事件（game.body.* 不落 game_events 表）。"""
+    pk = await _seed_session(store, BASE, BASE + 600_000)
+    await store.events.insert_game_event(
+        live_session_id=pk, game="minecraft", event_type="milestone", message="拿到钻石", timestamp_ms=BASE + 8_000
+    )
+    day = tmp_path / "logs" / "events" / datetime.fromtimestamp(BASE / 1000).strftime("%Y-%m-%d")
+    day.mkdir(parents=True)
+    lines = [
+        _event_line(pk, 1, BASE + 10_000, "game.body.died", {"cause": "fall"}),
+        _event_line(pk, 2, BASE + 20_000, "game.body.died", {"cause": "lava"}),
+        _event_line(pk, 3, BASE + 30_000, "game.body.dimension_changed", {"from": "overworld", "to": "nether"}),
+        # 别的场不进本场计数
+        _event_line(999, 4, BASE + 10_000, "game.body.died", {"cause": "fall"}),
+    ]
+    (day / "00.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    reader = SessionEventReader(event_history=None, events_dir=tmp_path / "logs" / "events")
+    agg = SessionReviewAggregator(event_reader=reader, event_repo=store.events)
+    body = await agg.build((await store.sessions.get_live_session(live_session_id=pk)).model_dump())
+
+    assert (body.game.died_count, body.game.dimension_changed_count) == (2, 1)
+    assert body.game.by_type == {"milestone": 1}  # 身体事件不在 game_events 计数里
+
+
+def test_speech_gaps_threshold_and_ordering() -> None:
+    from src.modules.dashboard.services.session_review import speech_gaps
+
+    gaps = speech_gaps([0, 10_000, 90_000, 200_000])
+    assert [(g.start_ms, g.end_ms, g.duration_ms) for g in gaps] == [
+        (10_000, 90_000, 80_000),
+        (90_000, 200_000, 110_000),
+    ]
+    # 间隔恰为阈值不构成空窗（阈值是"超过 60s"）
+    assert speech_gaps([0, 60_000]) == []
+    assert speech_gaps([]) == []
+
+
+async def test_aggregator_gaps_section(store) -> None:
+    pk = await _seed_session(store, BASE, BASE + 600_000)
+    await _seed_chat(store, pk, BASE + 1_000, "assistant", "一", mtype="speak")
+    await _seed_chat(store, pk, BASE + 2_000, "assistant", "二", mtype="speak")
+    await _seed_chat(store, pk, BASE + 90_000, "assistant", "三", mtype="speak")
+
+    agg = SessionReviewAggregator(chat_repo=store.chat)
+    body = await agg.build((await store.sessions.get_live_session(live_session_id=pk)).model_dump())
+
+    assert body.gaps.threshold_ms == 60_000
+    assert body.gaps.count == 1
+    assert [(g.start_ms, g.end_ms) for g in body.gaps.segments] == [(BASE + 2_000, BASE + 90_000)]
+
+
+async def test_aggregator_tools_section(store) -> None:
+    """tool_calls 记录按侧（invoking_agent=minecraft 归游戏侧）与按工具聚合。"""
+    from src.modules.storage.models.tool_calls import NewToolCall
+
+    pk = await _seed_session(store, BASE, BASE + 600_000)
+    rows = [
+        NewToolCall(
+            live_session_id=pk,
+            tool_name="move_to",
+            outcome="success",
+            invoking_agent="minecraft",
+            started_ms=BASE,
+            ended_ms=BASE + 100,
+            duration_ms=100,
+        ),  # fmt: skip
+        NewToolCall(
+            live_session_id=pk,
+            tool_name="move_to",
+            outcome="error",
+            invoking_agent="minecraft",
+            started_ms=BASE,
+            ended_ms=BASE + 300,
+            duration_ms=300,
+        ),  # fmt: skip
+        NewToolCall(
+            live_session_id=pk,
+            tool_name="reply",
+            outcome="success",
+            invoking_agent="streamer",
+            started_ms=BASE,
+            ended_ms=BASE + 50,
+            duration_ms=50,
+        ),  # fmt: skip
+        NewToolCall(
+            live_session_id=pk,
+            tool_name="hallucinate",
+            outcome="unknown_tool",
+            invoking_agent="streamer",
+            started_ms=BASE,
+            duration_ms=0,
+        ),  # fmt: skip
+    ]
+    for row in rows:
+        await store.tool_calls.insert(row)
+
+    agg = SessionReviewAggregator(tool_repo=store.tool_calls)
+    body = await agg.build((await store.sessions.get_live_session(live_session_id=pk)).model_dump())
+
+    assert body.tools.total == 4
+    by_side = {row.side: row for row in body.tools.by_side}
+    assert by_side["game"].total == 2 and (by_side["game"].success_count, by_side["game"].error_count) == (1, 1)
+    assert by_side["streamer"].unknown_tool_count == 1 and by_side["streamer"].rejected_count == 1
+    assert body.tools.unknown_tool_names == ["hallucinate"]
+    by_tool = {row.tool_name: row for row in body.tools.by_tool}
+    assert by_tool["move_to"].total == 2
+    # 平均时延 (100+300)/2=200，最慢 300
+    assert by_tool["move_to"].avg_duration_ms == pytest.approx(200)
+    assert by_tool["move_to"].slowest_duration_ms == 300
+
+
+async def test_aggregator_compare_section_lightweight(store, tmp_path: Path) -> None:
+    """对照分节：上一场 + 近 10 场头行指标，逐场轻量读取（事件流逐场计数）。"""
+    old = await _seed_session(store, BASE - 1_200_000, BASE - 600_000)
+    pk = await _seed_session(store, BASE, BASE + 600_000)
+    # 两场各一场弹幕；LLM 请求按场次归属列分组
+    await _seed_chat(store, old, BASE - 1_100_000, "viewer", "上场弹幕", mtype="danmaku")
+    await _seed_chat(store, pk, BASE + 1_000, "viewer", "本场弹幕一", mtype="danmaku")
+    await _seed_chat(store, pk, BASE + 2_000, "viewer", "本场弹幕二", mtype="danmaku")
+    await store.llm.insert_llm_request(
+        request_id="c1", timestamp_ms=BASE - 1_100_000, profile_name="planner", cost=1.0,
+        cache_hit_tokens=0, cache_miss_tokens=0, live_session_id=old,
+    )  # fmt: skip
+    await store.llm.insert_llm_request(
+        request_id="c2", timestamp_ms=BASE + 1_000, profile_name="planner", cost=2.0,
+        cache_hit_tokens=800, cache_miss_tokens=200, live_session_id=pk,
+    )  # fmt: skip
+
+    # 上场一条决策事件（事件流逐场读）
+    day = tmp_path / "logs" / "events" / datetime.fromtimestamp((BASE - 1_100_000) / 1000).strftime("%Y-%m-%d")
+    day.mkdir(parents=True)
+    (day / "00.jsonl").write_text(
+        _event_line(old, 1, BASE - 1_100_000, "planner.decision", {"trigger_reason": "rundown"}) + "\n",
+        encoding="utf-8",
+    )
+    reader = SessionEventReader(event_history=None, events_dir=tmp_path / "logs" / "events")
+
+    agg = SessionReviewAggregator(
+        chat_repo=store.chat, llm_repo=store.llm, event_repo=store.events, event_reader=reader
+    )
+    current_row = (await store.sessions.get_live_session(live_session_id=pk)).model_dump()
+    compare_rows = [{"id": old, "started_at_ms": BASE - 1_200_000, "ended_at_ms": BASE - 600_000}]
+    body = await agg.build(current_row, compare_rows=compare_rows)
+
+    compare = body.compare
+    assert compare is not None
+    assert compare.previous is not None and compare.previous.live_session_id == old
+    # 上一场指标：1 弹幕 0 发言 1 决策 1 元
+    assert (compare.previous.danmaku_count, compare.previous.speech_count) == (1, 0)
+    assert compare.previous.decision_count == 1
+    assert compare.previous.llm_cost == pytest.approx(1.0)
+    # 分布含当前场（排首位）：2 弹幕、缓存命中 0.8
+    assert [item.live_session_id for item in compare.distribution] == [pk, old]
+    assert compare.distribution[0].danmaku_count == 2
+    assert compare.distribution[0].cache_hit_rate == pytest.approx(0.8)
+    assert compare.distribution[0].llm_cost == pytest.approx(2.0)
+
+    # 不给对照样本行时不产出对照分节
+    bare = await agg.build(current_row)
+    assert bare.compare is None
 
 
 # ---------------------------------------------------------------------- #
@@ -373,8 +612,13 @@ async def review_client(api, event_bus, store, tmp_path: Path) -> AsyncGenerator
         client = await api(
             session_manager=manager,
             database=database_stub(
-                sessions=store.sessions, chat=store.chat, llm=store.llm, events=store.events, db_path=store.db_path
-            ),
+                sessions=store.sessions,
+                chat=store.chat,
+                llm=store.llm,
+                events=store.events,
+                tool_calls=store.tool_calls,
+                db_path=store.db_path,
+            ),  # fmt: skip
             diagnostics_writer=SimpleNamespace(base_dir=tmp_path / "logs"),
         )
         client.tmp_path = tmp_path  # type: ignore[attr-defined]
@@ -389,26 +633,37 @@ async def test_review_endpoint_default_latest_ended(review_client, store) -> Non
     latest = await _seed_session(store, BASE + 100_000, BASE + 200_000)
 
     body = (await review_client.get("/api/v1/review")).json()
-    assert [s["live_session_id"] for s in body["sessions"]] == [latest]
+    assert body["session"]["live_session_id"] == latest
 
-    picked = (await review_client.get("/api/v1/review", params={"ids": str(latest)})).json()
+    picked = (await review_client.get("/api/v1/review", params={"session_id": str(latest)})).json()
     assert picked["window_start_ms"] == BASE + 100_000
 
-    assert (await review_client.get("/api/v1/review", params={"ids": "99999"})).status_code == 404
-    assert (await review_client.get("/api/v1/review", params={"ids": "abc"})).status_code == 400
+    assert (await review_client.get("/api/v1/review", params={"session_id": "99999"})).status_code == 404
+    assert (await review_client.get("/api/v1/review", params={"session_id": "abc"})).status_code == 400
 
 
-async def test_review_merge_two_sessions(review_client, store) -> None:
+async def test_review_endpoint_rejects_multi_and_ongoing_contract(review_client, store) -> None:
+    """单场契约：逗号多场 id 一律 400，不保留合并视图兼容。"""
     a = await _seed_session(store, BASE, BASE + 60_000)
     b = await _seed_session(store, BASE + 600_000, BASE + 660_000)
-    await _seed_chat(store, a, BASE + 1_000, "viewer", "一")
-    await _seed_chat(store, b, BASE + 601_000, "viewer", "二")
 
-    body = (await review_client.get("/api/v1/review", params={"ids": f"{a},{b}"})).json()
-    assert [s["live_session_id"] for s in body["sessions"]] == [a, b]
-    assert body["window_start_ms"] == BASE and body["window_end_ms"] == BASE + 660_000
-    assert body["chips"]["danmaku_count"] == 2
-    assert body["speech"]["count"] == 0
+    resp = await review_client.get("/api/v1/review", params={"session_id": f"{a},{b}"})
+    assert resp.status_code == 400
+    assert "单场" in resp.json()["detail"]
+
+
+async def test_review_endpoint_attaches_compare(review_client, store) -> None:
+    """端点自动附对照：上一场头行指标 + 近场分布（当前场排首位）。"""
+    old = await _seed_session(store, BASE, BASE + 60_000)
+    latest = await _seed_session(store, BASE + 600_000, BASE + 660_000)
+    await _seed_chat(store, old, BASE + 1_000, "viewer", "上场弹幕")
+    await _seed_chat(store, latest, BASE + 601_000, "viewer", "本场弹幕")
+
+    body = (await review_client.get("/api/v1/review", params={"session_id": str(latest)})).json()
+    compare = body["compare"]
+    assert compare["previous"]["live_session_id"] == old
+    assert compare["previous"]["danmaku_count"] == 1
+    assert [item["live_session_id"] for item in compare["distribution"]] == [latest, old]
 
 
 async def test_export_zip_contains_db_manifest_logs(review_client, store, tmp_path: Path) -> None:
@@ -420,7 +675,7 @@ async def test_export_zip_contains_db_manifest_logs(review_client, store, tmp_pa
     events_dir.mkdir(parents=True)
     (events_dir / "00.jsonl").write_text('{"type": "game.report"}\n', encoding="utf-8")
 
-    resp = await review_client.get("/api/v1/review/export", params={"ids": str(pk)})
+    resp = await review_client.get("/api/v1/review/export", params={"session_id": str(pk)})
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "application/zip"
 
@@ -431,8 +686,8 @@ async def test_export_zip_contains_db_manifest_logs(review_client, store, tmp_pa
     assert any(n.startswith("logs/events/") and n.endswith("00.jsonl") for n in names)
 
     manifest = json.loads(zf.read("manifest.json"))
-    assert manifest["sessions"][0]["live_session_id"] == pk
-    assert manifest["windows_ms"] == [[BASE, BASE + 60_000]]
+    assert manifest["session"]["live_session_id"] == pk
+    assert manifest["window_start_ms"] == BASE and manifest["window_end_ms"] == BASE + 60_000
     assert manifest["notice"] == "包里含观众身份，仅限开发组使用，用完删除"
     assert any(f["path"].startswith("logs/events/") for f in manifest["files"])
 
@@ -462,7 +717,7 @@ async def test_export_includes_only_selected_feedback_snapshots(
         if offset == 0:
             expected = f"logs/problem_feedback/{day}/{record_id}.jpg"
 
-    resp = await review_client.get("/api/v1/review/export", params={"ids": str(selected)})
+    resp = await review_client.get("/api/v1/review/export", params={"session_id": str(selected)})
     assert resp.status_code == 200
     with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
         assert [name for name in zf.namelist() if name.endswith(".jpg")] == [expected]
@@ -490,7 +745,7 @@ async def test_review_report_file_single_session_with_report(review_client, stor
     (reviews_dir / f"session-{pk}-2026-10-26.html").write_text("<html>报告</html>", encoding="utf-8")
     (reviews_dir / "report.css").write_text(":root{}", encoding="utf-8")
 
-    body = (await review_client.get("/api/v1/review", params={"ids": str(pk)})).json()
+    body = (await review_client.get("/api/v1/review", params={"session_id": str(pk)})).json()
     assert body["report_file"] == f"session-{pk}-2026-10-26.html"
 
     page = await review_client.get(f"/api/v1/review/files/session-{pk}-2026-10-26.html")
@@ -501,19 +756,14 @@ async def test_review_report_file_single_session_with_report(review_client, stor
     assert css.status_code == 200
 
 
-async def test_review_report_file_none_when_missing_or_merged(review_client, store, tmp_path: Path) -> None:
-    """报告未生成 → None；多选合并视图 → 恒 None（报告按单场生成）。"""
-    a = await _seed_session(store, BASE, BASE + 60_000)
+async def test_review_report_file_none_when_missing(review_client, store, tmp_path: Path) -> None:
+    """报告未生成 → None。"""
     b = await _seed_session(store, BASE + 600_000, BASE + 660_000)
     reviews_dir = tmp_path / "logs" / "reviews"
     reviews_dir.mkdir(parents=True)
-    (reviews_dir / f"session-{a}-2026-10-26.html").write_text("<html></html>", encoding="utf-8")
 
-    no_report = (await review_client.get("/api/v1/review", params={"ids": str(b)})).json()
+    no_report = (await review_client.get("/api/v1/review", params={"session_id": str(b)})).json()
     assert no_report["report_file"] is None
-
-    merged = (await review_client.get("/api/v1/review", params={"ids": f"{a},{b}"})).json()
-    assert merged["report_file"] is None
 
 
 async def test_review_report_files_endpoint_rejects_unsafe_names(review_client) -> None:

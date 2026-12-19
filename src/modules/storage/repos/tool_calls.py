@@ -11,9 +11,13 @@ from typing import List
 
 from src.modules.logging import get_logger
 from src.modules.storage.models.tool_calls import (
+    GAME_SIDE_INVOKING_AGENT,
     TOOL_CALL_ERROR_MESSAGE_MAX_LEN,
     TOOL_CALL_REJECTED_OUTCOMES,
+    TOOL_SIDE_GAME,
+    TOOL_SIDE_STREAMER,
     NewToolCall,
+    ToolCallSideStats,
     ToolCallStats,
 )
 from src.modules.storage.repos._base import BaseRepo
@@ -83,6 +87,65 @@ class ToolCallRepo(BaseRepo):
                 )
                 for row in rows
             ]
+
+        return await self._run_in_executor(_exec)
+
+    async def aggregate_by_side(self, *, live_session_id: int) -> List[ToolCallSideStats]:
+        """某一场按调用侧聚合（游戏侧 vs 主播侧），结局五态各自成列。
+
+        分侧规则见 ``GAME_SIDE_INVOKING_AGENT``：invoking_agent 精确等于
+        "minecraft" 归游戏侧，其余（含空串）归主播侧。无记录的侧不在结果里。
+        """
+
+        def _exec() -> List[ToolCallSideStats]:
+            with self._manager.transaction() as conn:
+                rows = conn.execute(
+                    "SELECT CASE WHEN invoking_agent = ? THEN ? ELSE ? END AS side,"
+                    " COUNT(*) AS total,"
+                    " SUM(CASE WHEN outcome = 'success' THEN 1 ELSE 0 END) AS success_count,"
+                    " SUM(CASE WHEN outcome = 'error' THEN 1 ELSE 0 END) AS error_count,"
+                    " SUM(CASE WHEN outcome = 'unknown_tool' THEN 1 ELSE 0 END) AS unknown_tool_count,"
+                    " SUM(CASE WHEN outcome = 'disabled' THEN 1 ELSE 0 END) AS disabled_count,"
+                    " SUM(CASE WHEN outcome = 'circuit_tripped' THEN 1 ELSE 0 END) AS circuit_tripped_count,"
+                    " AVG(duration_ms) AS avg_duration_ms,"
+                    " MAX(duration_ms) AS slowest_duration_ms"
+                    " FROM tool_calls WHERE live_session_id = ?"
+                    " GROUP BY side ORDER BY side ASC",
+                    (
+                        GAME_SIDE_INVOKING_AGENT,
+                        TOOL_SIDE_GAME,
+                        TOOL_SIDE_STREAMER,
+                        int(live_session_id),
+                    ),
+                ).fetchall()
+            return [
+                ToolCallSideStats(
+                    side=str(row["side"]),
+                    total=int(row["total"]),
+                    success_count=int(row["success_count"]),
+                    error_count=int(row["error_count"]),
+                    unknown_tool_count=int(row["unknown_tool_count"]),
+                    disabled_count=int(row["disabled_count"]),
+                    circuit_tripped_count=int(row["circuit_tripped_count"]),
+                    avg_duration_ms=float(row["avg_duration_ms"]),
+                    slowest_duration_ms=int(row["slowest_duration_ms"]),
+                )
+                for row in rows
+            ]
+
+        return await self._run_in_executor(_exec)
+
+    async def list_unknown_tool_names(self, *, live_session_id: int) -> List[str]:
+        """某一场被模型幻觉出的工具名去重清单（unknown_tool 结局的 tool_name）。"""
+
+        def _exec() -> List[str]:
+            with self._manager.transaction() as conn:
+                rows = conn.execute(
+                    "SELECT DISTINCT tool_name FROM tool_calls"
+                    " WHERE live_session_id = ? AND outcome = 'unknown_tool' ORDER BY tool_name",
+                    (int(live_session_id),),
+                ).fetchall()
+            return [str(row["tool_name"]) for row in rows]
 
         return await self._run_in_executor(_exec)
 

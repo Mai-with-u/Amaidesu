@@ -52,8 +52,9 @@ def test_v58_skips_missing_tables() -> None:
     v58_migrate(conn)  # 极简测试夹具缺表：直接跳过不报错
 
 
-def test_schema_version_is_58() -> None:
-    assert SCHEMA_VERSION == 58
+def test_schema_version_is_current() -> None:
+    # 版本锁定随 SCHEMA_VERSION 推进更新（v59 落 tool_calls 表时由 58 提到 59）
+    assert SCHEMA_VERSION == 59
 
 
 async def test_full_chain_rewrites_existing_rows(store: SQLiteDatabase) -> None:

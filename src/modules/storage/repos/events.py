@@ -500,6 +500,28 @@ class EventRepo(BaseRepo):
 
         return await self._run_in_executor(_exec)
 
+    async def count_game_events_by_session(self, *, live_session_ids: Sequence[int]) -> Dict[int, int]:
+        """逐场游戏事件总数（复盘对照分节用：与 count_game_events_by_type 同口径，按场分组）。
+
+        不含地点动静与委派记录；无事件的场次不在结果里。
+        """
+        ids = [int(sid) for sid in live_session_ids]
+        if not ids:
+            return {}
+
+        def _exec() -> Dict[int, int]:
+            placeholders = ",".join("?" for _ in ids)
+            with self._manager.transaction() as conn:
+                rows = conn.execute(
+                    "SELECT live_session_id, COUNT(*) AS n FROM game_events"
+                    f" WHERE live_session_id IN ({placeholders}) AND {_GAME_PROGRESS_EVENT}"
+                    " GROUP BY live_session_id",  # noqa: S608 子句为代码内常量
+                    ids,
+                ).fetchall()
+            return {int(row["live_session_id"]): int(row["n"]) for row in rows}
+
+        return await self._run_in_executor(_exec)
+
     async def list_games_by_session(self, *, live_session_ids: Sequence[int]) -> Dict[int, Set[str]]:
         """每场留下过游戏事件的游戏名（多场 IN 合并）；没有游戏事件的场次不在结果里。
 

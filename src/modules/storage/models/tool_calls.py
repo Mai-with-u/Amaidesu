@@ -57,7 +57,32 @@ class ToolCallStats(BaseModel):
     slowest_duration_ms: int
 
 
+# 分侧规则：invoking_agent 是发起调用的 Agent 注册名。现装配里游戏侧只有
+# minecraft 一个 Agent（架构目标"一种游戏对应一个游戏 Agent"），故精确等于
+# "minecraft" 的调用归游戏侧，其余（streamer / 空串等）一律归主播侧。
+TOOL_SIDE_GAME = "game"
+TOOL_SIDE_STREAMER = "streamer"
+GAME_SIDE_INVOKING_AGENT = "minecraft"
+
+
+class ToolCallSideStats(BaseModel):
+    """按调用侧聚合的单场统计（复盘看板"游戏侧 vs 主播侧"数据源）。"""
+
+    side: str
+    """调用侧：game=游戏 Agent 发起 / streamer=主播侧（含发起方未知的调用）。"""
+    total: int
+    success_count: int
+    error_count: int
+    unknown_tool_count: int
+    """模型幻觉工具名（unknown_tool）笔数，体检结论"未知工具调用"的判定数据。"""
+    disabled_count: int
+    circuit_tripped_count: int
+    avg_duration_ms: float
+    slowest_duration_ms: int
+
+
 __all__ = [
+    "GAME_SIDE_INVOKING_AGENT",
     "TOOL_CALL_OUTCOMES",
     "TOOL_CALL_OUTCOME_CIRCUIT_TRIPPED",
     "TOOL_CALL_OUTCOME_DISABLED",
@@ -66,6 +91,9 @@ __all__ = [
     "TOOL_CALL_OUTCOME_UNKNOWN_TOOL",
     "TOOL_CALL_REJECTED_OUTCOMES",
     "TOOL_CALL_ERROR_MESSAGE_MAX_LEN",
+    "TOOL_SIDE_GAME",
+    "TOOL_SIDE_STREAMER",
     "NewToolCall",
+    "ToolCallSideStats",
     "ToolCallStats",
 ]

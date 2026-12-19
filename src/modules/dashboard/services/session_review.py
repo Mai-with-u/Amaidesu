@@ -1,13 +1,13 @@
 """场次复盘聚合服务
 
-把复盘"场次概况"节的机械聚合代码化：库表计数（live_chat / gifts /
-super_chats / game_events）、LLM 请求统计窗口切片（llm_requests 统计列）、
-诊断事件流按事件名常量过滤后的决策分布与链路时延。纯计算 + 仓储读取编排，
-不含 HTTP 语义；全部指标来自结构化数据，不做日志文本匹配。
+把复盘单场的机械聚合代码化：库表计数（live_chat / gifts / super_chats /
+game_events / tool_calls）、LLM 请求统计窗口切片（llm_requests 统计列）、
+诊断事件流按事件名常量过滤后的决策分布、任务终态账目、语音链路健康与
+游戏身体事件计数。纯计算 + 仓储读取编排，不含 HTTP 语义；全部指标来自
+结构化数据，不做日志文本匹配。
 
-多场合并口径：计数与用量跨场累加；发言节奏/最长沉默逐场计算后取最值；
-水位图时间序列按场拼接（点带 session_id，前端在场边界断线留空隙）。
-观众构成、游戏明细、流程单执行属单场语义，合并视图不产出。
+对照分节（compare）走轻量逐场路径：只出头行指标（发言/弹幕/决策/游戏
+事件/费用/失败/慢调用/缓存命中率），不对每场跑全量聚合。
 """
 
 from __future__ import annotations
@@ -18,17 +18,27 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple
 
 from src.modules.dashboard.schemas.review import (
+    CompareMetricsItem,
     DecisionLatency,
     GameEventItem,
     LLMDomainStats,
     ReviewChips,
+    ReviewCompare,
     ReviewDecisions,
     ReviewGame,
+    ReviewGaps,
     ReviewLLM,
     ReviewSessionBrief,
     ReviewSpeech,
+    ReviewTasks,
+    ReviewTts,
+    ReviewToolItem,
+    ReviewToolSideStats,
+    ReviewTools,
     ReviewViewers,
     SessionReviewResponse,
+    SpeechGap,
+    TTSLatency,
     ViewerSpeakerItem,
     WaterlinePoint,
     WaterlineSeries,
@@ -37,6 +47,8 @@ from src.modules.dashboard.services.llm_stats import cache_hit_rate
 from src.modules.dashboard.services.session_events import SessionEventReader
 from src.modules.events.names import CoreEvents
 from src.modules.logging import get_logger
+from src.modules.storage.repos.tool_calls import ToolCallRepo
+from src.modules.tools.tasks import TERMINAL_TASK_STATES
 from src.modules.types.currency import to_cny
 
 if TYPE_CHECKING:
@@ -50,6 +62,22 @@ _MAX_WATERLINE_POINTS = 2_000
 
 # 游戏明细单场返回上限（超出截断并以 truncated 标记）
 _MAX_GAME_ITEMS = 100
+
+# 发言空窗段阈值与列表上限（count 始终为全量）
+_GAP_THRESHOLD_MS = 60_000
+_MAX_GAP_SEGMENTS = 200
+
+# 对照分布的场次上限：当前场 + 最多 9 场先前正式已结束场
+_COMPARE_SESSION_LIMIT = 9
+
+# 任务失败原因归组的文案截断长度（摘要可能很长，归组只需前段）
+_FAILURE_REASON_MAX_LEN = 120
+
+# 任务终态快照里"部分达成"的标记值（执行侧 result_status：done/partial/failed/cancelled）
+_PARTIAL_RESULT_STATUS = "partial"
+
+# 失败原因分布里无原因信息的兜底归组键
+_FAILURE_REASON_UNKNOWN = "未知"
 
 
 def percentile(sorted_values: Sequence[float], q: float) -> Optional[float]:
@@ -86,6 +114,16 @@ def longest_silence(speech_ts: Sequence[int], start_ms: int, end_ms: int) -> Tup
 def longest_silence_ms(speech_ts: Sequence[int], start_ms: int, end_ms: int) -> int:
     """最长沉默（毫秒）：相邻发言时刻的最大间隔，场次首尾计入边界。"""
     return longest_silence(speech_ts, start_ms, end_ms)[0]
+
+
+def speech_gaps(speech_ts: Sequence[int], threshold_ms: int = _GAP_THRESHOLD_MS) -> List[SpeechGap]:
+    """发言空窗段：相邻发言时刻间隔超过阈值的区间（场次首尾边界不计入）。"""
+    ordered = sorted(speech_ts)
+    gaps: List[SpeechGap] = []
+    for a, b in zip(ordered, ordered[1:], strict=False):
+        if b - a > threshold_ms:
+            gaps.append(SpeechGap(start_ms=a, end_ms=b, duration_ms=b - a))
+    return gaps
 
 
 def cny_total(by_currency: Dict[str, int]) -> Optional[float]:
@@ -128,7 +166,7 @@ def _to_brief(row: Dict[str, object], now_ms: Optional[int] = None) -> ReviewSes
 
 
 class SessionReviewAggregator:
-    """复盘聚合编排：依赖仓储注入，逐数据源取数后拼一份聚合响应。"""
+    """复盘聚合编排：依赖仓储注入，逐数据源取数后拼一份单场聚合响应。"""
 
     def __init__(
         self,
@@ -137,6 +175,7 @@ class SessionReviewAggregator:
         llm_repo: Optional[object] = None,
         event_repo: Optional[object] = None,
         event_reader: Optional[SessionEventReader] = None,
+        tool_repo: Optional[ToolCallRepo] = None,
         slow_thresholds: Optional[Dict[str, int]] = None,
         reviews_dir: Optional[Path] = None,
     ) -> None:
@@ -144,6 +183,7 @@ class SessionReviewAggregator:
         self.llm_repo = llm_repo
         self.event_repo = event_repo
         self.event_reader = event_reader
+        self.tool_repo = tool_repo
         # 每 profile 慢调用阈值（毫秒；来自 [llm_profiles.<name>].slow_threshold_ms，
         # 与运行期慢调用告警同源同值），未配置的 profile 落全局缺省
         self.slow_thresholds = slow_thresholds or {}
@@ -155,32 +195,38 @@ class SessionReviewAggregator:
     # 对外入口                                                            #
     # ------------------------------------------------------------------ #
 
-    async def build(self, session_rows: List[Dict[str, object]]) -> SessionReviewResponse:
-        """按场次行列表聚合（多行即多选合并视图）。"""
-        # 进行中场次的窗口右端统一取同一时刻，保证各场次口径一致
+    async def build(
+        self,
+        session_row: Dict[str, object],
+        *,
+        compare_rows: Optional[List[Dict[str, object]]] = None,
+    ) -> SessionReviewResponse:
+        """聚合单场（诊断/对照数据按需附加）。
+
+        ``compare_rows`` 为先前正式已结束场的轻量行（id / started_at_ms /
+        ended_at_ms，开始时间倒序），给出时产出对照分节；None 时不产出。
+        """
+        # 进行中场次的窗口右端取当前时刻，保证聚合窗与派生指标不为零宽
         now_ms = int(time.time() * 1000)
-        briefs = [_to_brief(row, now_ms=now_ms) for row in session_rows]
-        windows = [
-            (b.started_at_ms, b.ended_at_ms if b.ended_at_ms is not None else b.started_at_ms + b.duration_ms)
-            for b in briefs
-        ]
-        session_ids = [b.live_session_id for b in briefs]
+        brief = _to_brief(session_row, now_ms=now_ms)
+        sid = brief.live_session_id
+        window_start = brief.started_at_ms
+        window_end = brief.ended_at_ms if brief.ended_at_ms is not None else brief.started_at_ms + brief.duration_ms
 
-        window_start = min((b.started_at_ms for b in briefs), default=0)
-        window_end = max(
-            (b.ended_at_ms if b.ended_at_ms is not None else b.started_at_ms + b.duration_ms for b in briefs),
-            default=0,
-        )
-
-        chips, speech = await self._chat_section(session_ids, briefs, window_start, window_end)
-        llm, waterline = await self._llm_section(windows, session_ids)
-        decisions, degraded = await self._decision_section(session_ids, windows)
-        game = await self._game_section(session_ids)
-        # 观众构成/游戏明细属单场语义，合并视图不产出
-        viewers = await self._viewers_section(briefs[0]) if len(briefs) == 1 else None
+        chips, speech, speech_ts = await self._chat_section(sid, window_start, window_end)
+        llm, waterline = await self._llm_section((window_start, window_end), sid)
+        records, degraded = await self._collect_event_records(sid, window_start, window_end)
+        decisions = self._decisions_from_records(records)
+        game = await self._game_section(sid, records)
+        viewers = await self._viewers_section(brief)
+        tasks = self._tasks_section(records)
+        tts = self._tts_section(records)
+        gaps = self._gaps_section(speech_ts)
+        tools = await self._tools_section(sid)
+        compare = await self._compare_section(brief, compare_rows) if compare_rows is not None else None
 
         return SessionReviewResponse(
-            sessions=briefs,
+            session=brief,
             window_start_ms=window_start,
             window_end_ms=window_end,
             chips=chips,
@@ -190,18 +236,23 @@ class SessionReviewAggregator:
             waterline=waterline,
             game=game,
             viewers=viewers,
-            report_file=self._find_report_file(briefs),
+            tasks=tasks,
+            tts=tts,
+            tools=tools,
+            compare=compare,
+            gaps=gaps,
+            report_file=self._find_report_file(brief),
             degraded=degraded,
         )
 
-    def _find_report_file(self, briefs: List[ReviewSessionBrief]) -> Optional[str]:
-        """单场视图的复盘可视化页文件名（logs/reviews 下 session-{id}- 前缀）。
+    def _find_report_file(self, brief: ReviewSessionBrief) -> Optional[str]:
+        """复盘可视化页文件名（logs/reviews 下 session-{id}- 前缀）。
 
-        多选合并视图或目录未装配/报告未生成时 None；同前缀多文件按文件名取首个。
+        目录未装配或报告未生成时 None；同前缀多文件按文件名取首个。
         """
-        if self.reviews_dir is None or len(briefs) != 1:
+        if self.reviews_dir is None:
             return None
-        pattern = f"session-{briefs[0].live_session_id}-*.html"
+        pattern = f"session-{brief.live_session_id}-*.html"
         try:
             matches = sorted(self.reviews_dir.glob(pattern))
         except OSError:
@@ -213,18 +264,16 @@ class SessionReviewAggregator:
     # ------------------------------------------------------------------ #
 
     async def _chat_section(
-        self,
-        session_ids: List[int],
-        briefs: List[ReviewSessionBrief],
-        window_start: int,
-        window_end: int,
-    ) -> Tuple[ReviewChips, ReviewSpeech]:
+        self, sid: int, window_start: int, window_end: int
+    ) -> Tuple[ReviewChips, ReviewSpeech, List[int]]:
+        """对话侧计数 + 发言节奏；同时带回发言时刻序列（空窗段分节复用）。"""
         chips = ReviewChips()
         speech = ReviewSpeech()
-        if self.chat_repo is None or not session_ids:
-            return chips, speech
+        speech_ts: List[int] = []
+        if self.chat_repo is None:
+            return chips, speech, speech_ts
 
-        summary = await self.chat_repo.summarize_sessions(live_session_ids=session_ids)  # type: ignore[attr-defined]
+        summary = await self.chat_repo.summarize_sessions(live_session_ids=[sid])  # type: ignore[attr-defined]
         chips = ReviewChips(
             danmaku_count=int(summary.get("danmaku_count") or 0),
             enter_count=int(summary.get("enter_count") or 0),
@@ -234,50 +283,27 @@ class SessionReviewAggregator:
             super_chat_total_cny=cny_total(dict(summary.get("super_chat_total_by_currency") or {})),
         )
 
-        speech_rows = await self.chat_repo.list_assistant_speech_by_session(  # type: ignore[attr-defined]
-            live_session_ids=session_ids
-        )
-        # 节奏/沉默逐场计算后取最值合并（跨场拼接会把场间空窗误算成沉默）
-        total_speech = 0
-        worst_silence: Optional[int] = None
-        worst_silence_start: Optional[int] = None
-        best_rate: Optional[float] = None
-        by_session: Dict[int, List[int]] = {}
-        for moment in speech_rows:
-            by_session.setdefault(moment.live_session_id, []).append(moment.timestamp_ms)
-        for brief in briefs:
-            ts_list = sorted(by_session.get(brief.live_session_id, []))
-            total_speech += len(ts_list)
-            s_start = brief.started_at_ms
-            s_end = brief.ended_at_ms if brief.ended_at_ms is not None else window_end
-            silence, silence_start = longest_silence(ts_list, s_start, s_end)
-            if worst_silence is None or silence > worst_silence:
-                worst_silence = silence
-                worst_silence_start = silence_start
-            minutes = max(s_end - s_start, 1) / 60_000
-            rate = len(ts_list) / minutes
-            if best_rate is None or rate > best_rate:
-                best_rate = rate
+        speech_rows = await self.chat_repo.list_assistant_speech_by_session(live_session_ids=[sid])  # type: ignore[attr-defined]
+        speech_ts = sorted(moment.timestamp_ms for moment in speech_rows)
+        silence, silence_start = longest_silence(speech_ts, window_start, window_end)
         speech = ReviewSpeech(
-            count=total_speech,
-            rate_per_min=round(total_speech / (max(window_end - window_start, 1) / 60_000), 2)
+            count=len(speech_ts),
+            rate_per_min=round(len(speech_ts) / (max(window_end - window_start, 1) / 60_000), 2)
             if window_end > window_start
             else None,
-            longest_silence_ms=worst_silence,
-            longest_silence_start_ms=worst_silence_start,
+            longest_silence_ms=silence,
+            longest_silence_start_ms=silence_start,
         )
-        return chips, speech
+        return chips, speech, speech_ts
 
-    async def _llm_section(
-        self, windows: Sequence[Tuple[int, int]], session_ids: List[int]
-    ) -> Tuple[ReviewLLM, List[WaterlineSeries]]:
+    async def _llm_section(self, window: Tuple[int, int], sid: int) -> Tuple[ReviewLLM, List[WaterlineSeries]]:
         review_llm = ReviewLLM()
         series: List[WaterlineSeries] = []
-        if self.llm_repo is None or not windows:
+        if self.llm_repo is None:
             return review_llm, series
 
         stats = await self.llm_repo.review_window_stats(  # type: ignore[attr-defined,union-attr]
-            windows=list(windows), slow_thresholds=self.slow_thresholds
+            windows=[window], slow_thresholds=self.slow_thresholds
         )
         overall_row, profile_rows, series_rows = stats
         review_llm.overall = self._domain_from_row(overall_row, profile_name="")
@@ -289,13 +315,11 @@ class SessionReviewAggregator:
         points_by_profile: Dict[str, List[WaterlinePoint]] = {}
         for row in series_rows:
             profile = str(row.get("profile_name") or "")
-            # repo 返回的 session_id 是窗口序号，映射回真实场次主键
-            window_idx = int(row.get("session_id") or 0)
             points_by_profile.setdefault(profile, []).append(
                 WaterlinePoint(
                     timestamp_ms=int(row["timestamp_ms"]),
                     prompt_tokens=int(row["prompt_tokens"] or 0),
-                    session_id=session_ids[window_idx] if 0 <= window_idx < len(session_ids) else 0,
+                    session_id=sid,
                 )
             )
         for profile in sorted(points_by_profile):
@@ -322,29 +346,23 @@ class SessionReviewAggregator:
             max_prompt_tokens=int(row.get("max_prompt_tokens") or 0),  # type: ignore[arg-type]
         )
 
-    async def _decision_section(
-        self, session_ids: List[int], windows: Sequence[Tuple[int, int]]
-    ) -> Tuple[ReviewDecisions, bool]:
-        decisions = ReviewDecisions()
-        if self.event_reader is None or not session_ids:
-            return decisions, False
-
-        collected = await asyncio.to_thread(
-            lambda: [
-                self.event_reader.collect(  # type: ignore[union-attr]
-                    live_session_id=sid,
-                    started_at_ms=start,
-                    ended_at_ms=end,
-                )
-                for sid, (start, end) in zip(session_ids, windows, strict=True)
-            ]
+    async def _collect_event_records(
+        self, sid: int, window_start: int, window_end: int
+    ) -> Tuple[List["EventRecord"], bool]:
+        """收集单场诊断事件记录（决策/任务/TTS/游戏身体事件分节共用一次读取）。"""
+        if self.event_reader is None:
+            return [], False
+        window = await asyncio.to_thread(
+            lambda: self.event_reader.collect(  # type: ignore[union-attr]
+                live_session_id=sid,
+                started_at_ms=window_start,
+                ended_at_ms=window_end,
+            )
         )
-        records: List["EventRecord"] = []
-        degraded = False
-        for window in collected:
-            records.extend(window.records)
-            degraded = degraded or window.days_pruned
+        return list(window.records), window.days_pruned
 
+    def _decisions_from_records(self, records: List["EventRecord"]) -> ReviewDecisions:
+        decisions = ReviewDecisions()
         distribution: Dict[str, int] = {}
         verdict_at: Dict[str, int] = {}
         speech_at: Dict[str, int] = {}
@@ -383,18 +401,16 @@ class SessionReviewAggregator:
             max_ms=latencies[-1][0] if latencies else None,
             max_at_ms=latencies[-1][1] if latencies else None,
         )
-        return decisions, degraded
+        return decisions
 
-    async def _game_section(self, session_ids: List[int]) -> ReviewGame:
-        if self.event_repo is None or not session_ids:
-            return ReviewGame()
-        rows = await self.event_repo.count_game_events_by_type(live_session_ids=session_ids)  # type: ignore[attr-defined]
-        by_type = {row.event_type: row.n for row in rows}
-        game = ReviewGame(total=sum(by_type.values()), by_type=by_type)
-        # 明细列表只服务单场视图（逐条锚定跳转回看）；合并视图保持空
-        if len(session_ids) == 1:
+    async def _game_section(self, sid: int, records: List["EventRecord"]) -> ReviewGame:
+        game = ReviewGame()
+        if self.event_repo is not None:
+            rows = await self.event_repo.count_game_events_by_type(live_session_ids=[sid])  # type: ignore[attr-defined]
+            by_type = {row.event_type: row.n for row in rows}
+            game = ReviewGame(total=sum(by_type.values()), by_type=by_type)
             detail_rows = await self.event_repo.list_session_game_events(  # type: ignore[attr-defined]
-                live_session_id=session_ids[0], limit=_MAX_GAME_ITEMS
+                live_session_id=sid, limit=_MAX_GAME_ITEMS
             )
             game.items = [
                 GameEventItem(
@@ -406,7 +422,224 @@ class SessionReviewAggregator:
                 for row in detail_rows
             ]
             game.truncated = game.total > len(game.items)
+        # 阵亡/跨维度计数取诊断事件流的身体事件：``game.body.*`` 是三层事件名，
+        # 落库订阅（单层 game.*）接不住，game_events 表里没有 died 的事实；
+        # dimension_changed 虽有落库行，但两个计数同源同口径（诊断流）一起出
+        for record in records:
+            if record.type == CoreEvents.GAME_BODY_DIED:
+                game.died_count += 1
+            elif record.type == CoreEvents.GAME_BODY_DIMENSION_CHANGED:
+                game.dimension_changed_count += 1
         return game
+
+    def _tasks_section(self, records: List["EventRecord"]) -> ReviewTasks:
+        """任务终态账目：task.changed 终态事件计数 + 失败原因归组。
+
+        失败原因取终态载荷里可得的字段：快照的 reason / error，缺了退回
+        summary（截断归组）；再没有归入"未知"。快照 result_status=partial
+        的终态另计"部分达成"（部分达成不是独立状态，跨 succeeded/failed 出现）。
+        """
+        tasks = ReviewTasks()
+        for record in records:
+            if record.type != CoreEvents.TASK_CHANGED:
+                continue
+            data = record.data if isinstance(record.data, dict) else {}
+            status = str(data.get("status") or "")
+            if status not in TERMINAL_TASK_STATES:
+                continue
+            tasks.total += 1
+            tasks.status_counts[status] = tasks.status_counts.get(status, 0) + 1
+            snapshot = data.get("snapshot") if isinstance(data.get("snapshot"), dict) else {}
+            if str(snapshot.get("result_status") or "") == _PARTIAL_RESULT_STATUS:
+                tasks.partial_count += 1
+            if status == "succeeded":
+                tasks.succeeded_count += 1
+            elif status == "closed_by_initiator":
+                tasks.closed_by_initiator_count += 1
+            elif status == "failed":
+                tasks.failed_count += 1
+            elif status == "cancelled":
+                tasks.cancelled_count += 1
+            elif status == "timeout":
+                tasks.timeout_count += 1
+            elif status == "undelivered":
+                tasks.undelivered_count += 1
+            # 失败原因归组：failed / timeout / undelivered 都算没把事做成
+            if status in ("failed", "timeout", "undelivered"):
+                reason = str(snapshot.get("reason") or snapshot.get("error") or data.get("summary") or "").strip()
+                reason = reason[:_FAILURE_REASON_MAX_LEN] or _FAILURE_REASON_UNKNOWN
+                tasks.failure_reasons[reason] = tasks.failure_reasons.get(reason, 0) + 1
+        return tasks
+
+    def _tts_section(self, records: List["EventRecord"]) -> ReviewTts:
+        """语音链路健康：开声/失败/丢弃计数 + 发言→出声时延。
+
+        发言（streamer.speech）与出声（tts.utterance.started）经编排层生成的
+        utterance_id 关联（names.py 两侧共用同一关联键）；时延样本 = started
+        时刻 − speech 时刻，配不上对或时刻倒挂的发言不进样本。
+        """
+        tts = ReviewTts()
+        utterance_ids: set[str] = set()
+        started_at: Dict[str, int] = {}
+        spoken_at: Dict[str, int] = {}
+        for record in records:
+            data = record.data if isinstance(record.data, dict) else {}
+            if record.type == CoreEvents.TTS_UTTERANCE_STARTED:
+                uid = str(data.get("utterance_id") or "")
+                if uid:
+                    utterance_ids.add(uid)
+                    started_at[uid] = int(record.timestamp_ms)
+            elif record.type == CoreEvents.TTS_UTTERANCE_FAILED:
+                tts.failed_count += 1
+            elif record.type == CoreEvents.TTS_UTTERANCE_DROPPED:
+                tts.dropped_count += 1
+            elif record.type == CoreEvents.STREAMER_SPEECH:
+                uid = str(data.get("utterance_id") or "")
+                if uid:
+                    spoken_at[uid] = int(record.timestamp_ms)
+        tts.utterance_count = len(utterance_ids)
+        latencies = sorted(
+            started_at[uid] - spoken_at[uid]
+            for uid in started_at
+            if uid in spoken_at and started_at[uid] >= spoken_at[uid]
+        )
+        # 开声样本中发言时刻未知的兜底：诊断流缺失 speech 记录时按发言序列
+        # 位置配对不可靠，不硬凑样本——样本只收两侧 utterance_id 都在的发言
+        tts.speak_latency = TTSLatency(
+            sample_count=len(latencies),
+            p50_ms=int(percentile([float(v) for v in latencies], 0.5)) if latencies else None,
+            p90_ms=int(percentile([float(v) for v in latencies], 0.9)) if latencies else None,
+            max_ms=latencies[-1] if latencies else None,
+        )
+        return tts
+
+    def _gaps_section(self, speech_ts: Sequence[int]) -> ReviewGaps:
+        gaps = speech_gaps(speech_ts)
+        return ReviewGaps(
+            threshold_ms=_GAP_THRESHOLD_MS,
+            count=len(gaps),
+            segments=gaps[:_MAX_GAP_SEGMENTS],
+        )
+
+    async def _tools_section(self, sid: int) -> ReviewTools:
+        tools = ReviewTools()
+        if self.tool_repo is None:
+            return tools
+        side_rows = await self.tool_repo.aggregate_by_side(live_session_id=sid)
+        tool_rows = await self.tool_repo.aggregate_by_tool(live_session_id=sid)
+        tools.by_side = [
+            ReviewToolSideStats(
+                side=row.side,
+                total=row.total,
+                success_count=row.success_count,
+                error_count=row.error_count,
+                rejected_count=row.unknown_tool_count + row.disabled_count + row.circuit_tripped_count,
+                unknown_tool_count=row.unknown_tool_count,
+                disabled_count=row.disabled_count,
+                circuit_tripped_count=row.circuit_tripped_count,
+                avg_duration_ms=row.avg_duration_ms,
+                slowest_duration_ms=row.slowest_duration_ms,
+            )
+            for row in side_rows
+        ]
+        tools.total = sum(row.total for row in side_rows)
+        tools.by_tool = [
+            ReviewToolItem(
+                tool_name=row.tool_name,
+                total=row.total,
+                success_count=row.success_count,
+                error_count=row.error_count,
+                rejected_count=row.rejected_count,
+                avg_duration_ms=row.avg_duration_ms,
+                slowest_duration_ms=row.slowest_duration_ms,
+            )
+            for row in tool_rows
+        ]
+        tools.unknown_tool_names = await self.tool_repo.list_unknown_tool_names(live_session_id=sid)
+        # 分侧小计兜底：只装了 by_tool 查询的替身仓储（无分侧行）时从明细推总量
+        if not side_rows and tool_rows:
+            tools.total = sum(row.total for row in tool_rows)
+        return tools
+
+    async def _compare_section(
+        self, current: ReviewSessionBrief, rows: List[Dict[str, object]]
+    ) -> Optional[ReviewCompare]:
+        """对照分节：轻量逐场头行指标（不对每场跑全量聚合）。
+
+        数据源按场次主键归组（发言/弹幕/游戏事件/LLM 逐场一次批查询；决策
+        逐场读诊断事件流）。分布条目 = 当前场 + 最多 9 场先前正式已结束场，
+        新场在前；``rows[0]`` 即上一场。
+        """
+        entries = [(current.live_session_id, current.started_at_ms, current.ended_at_ms)]
+        prior: List[Tuple[int, int, Optional[int]]] = []
+        for row in rows[:_COMPARE_SESSION_LIMIT]:
+            entry = (
+                int(row["id"]),  # type: ignore[index]
+                int(row["started_at_ms"]),  # type: ignore[index]
+                int(row["ended_at_ms"]) if row.get("ended_at_ms") is not None else None,  # type: ignore[index]
+            )
+            prior.append(entry)
+            entries.append(entry)
+        metrics = await self._header_metrics(entries)
+
+        def item_of(sid: int, started: int, _ended: Optional[int]) -> CompareMetricsItem:
+            return CompareMetricsItem(live_session_id=sid, started_at_ms=started, **metrics.get(sid, {}))
+
+        distribution = [item_of(*entry) for entry in entries]
+        previous = item_of(*prior[0]) if prior else None
+        return ReviewCompare(previous=previous, distribution=distribution)
+
+    async def _header_metrics(self, entries: Sequence[Tuple[int, int, Optional[int]]]) -> Dict[int, Dict[str, object]]:
+        """逐场头行指标轻量聚合：发言/弹幕/游戏事件/LLM 批查询，决策逐场读诊断流。
+
+        ``entries`` 为 (场次主键, 开播时刻, 结束时刻可空)；决策读取以开播时刻
+        为扫描起点（读口按场次主键过滤、晚于结束时刻的记录自行丢弃）。
+        """
+        sids = [sid for sid, _, _ in entries]
+        result: Dict[int, Dict[str, object]] = {sid: {} for sid in sids}
+        if self.chat_repo is not None:
+            danmaku = await self.chat_repo.count_danmaku_by_session(live_session_ids=sids)  # type: ignore[attr-defined]
+            speech_rows = await self.chat_repo.list_assistant_speech_by_session(live_session_ids=sids)  # type: ignore[attr-defined]
+            speech_count: Dict[int, int] = {}
+            for moment in speech_rows:
+                speech_count[moment.live_session_id] = speech_count.get(moment.live_session_id, 0) + 1
+            for sid in sids:
+                result[sid]["danmaku_count"] = int(danmaku.get(sid, 0))
+                result[sid]["speech_count"] = int(speech_count.get(sid, 0))
+        if self.event_repo is not None:
+            game_counts = await self.event_repo.count_game_events_by_session(live_session_ids=sids)  # type: ignore[attr-defined]
+            for sid in sids:
+                result[sid]["game_event_count"] = int(game_counts.get(sid, 0))
+        if self.llm_repo is not None:
+            llm_stats = await self.llm_repo.review_session_stats(  # type: ignore[attr-defined,union-attr]
+                live_session_ids=sids, slow_thresholds=self.slow_thresholds
+            )
+            for sid in sids:
+                row = llm_stats.get(sid, {})
+                hit = int(row.get("cache_hit_tokens") or 0)
+                miss = int(row.get("cache_miss_tokens") or 0)
+                result[sid].update(
+                    {
+                        "llm_cost": float(row.get("cost") or 0.0),
+                        "llm_failed_calls": int(row.get("failed_calls") or 0),
+                        "llm_slow_calls": int(row.get("slow_calls") or 0),
+                        "cache_hit_rate": cache_hit_rate(hit, miss),
+                    }
+                )
+        if self.event_reader is not None:
+            # 决策轮数只能从诊断事件流数（逐场读取）；未装配读取面时保持 None
+            windows = await asyncio.to_thread(
+                lambda: [
+                    self.event_reader.collect(  # type: ignore[union-attr]
+                        live_session_id=sid, started_at_ms=started, ended_at_ms=ended
+                    )
+                    for sid, started, ended in entries
+                ]
+            )
+            for sid, window in zip(sids, windows, strict=True):
+                count = sum(1 for record in window.records if record.type == CoreEvents.PLANNER_DECISION)
+                result[sid]["decision_count"] = count
+        return result
 
     async def _viewers_section(self, brief: ReviewSessionBrief) -> Optional[ReviewViewers]:
         """单场观众构成：发言观众数 / 新·回头观众 / 发言条数 top。"""
@@ -446,4 +679,5 @@ __all__ = [
     "longest_silence",
     "longest_silence_ms",
     "percentile",
+    "speech_gaps",
 ]

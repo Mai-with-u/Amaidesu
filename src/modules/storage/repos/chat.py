@@ -571,6 +571,26 @@ class ChatRepo(BaseRepo):
 
         return await self._run_in_executor(_exec)
 
+    async def count_danmaku_by_session(self, *, live_session_ids: List[int]) -> Dict[int, int]:
+        """逐场弹幕计数（复盘对照分节用：多场一次查询，各场一行计数）。
+
+        与 :meth:`summarize_sessions` 同口径（sender_role='viewer' 且
+        message_type='danmaku'），但按 live_session_id 分组返回，不做跨场合并。
+        """
+
+        def _exec() -> Dict[int, int]:
+            placeholders = ",".join("?" for _ in live_session_ids)
+            with self._manager.transaction() as conn:
+                rows = conn.execute(
+                    "SELECT live_session_id, COUNT(*) AS n FROM live_chat"
+                    " WHERE sender_role='viewer' AND message_type='danmaku'"
+                    f" AND live_session_id IN ({placeholders}) GROUP BY live_session_id",  # noqa: S608 子句为代码内常量
+                    [int(sid) for sid in live_session_ids],
+                ).fetchall()
+            return {int(row["live_session_id"]): int(row["n"]) for row in rows}
+
+        return await self._run_in_executor(_exec)
+
     async def list_assistant_speech_by_session(self, *, live_session_ids: List[int]) -> List[SessionSpeechMoment]:
         """取场内主播发言时刻（sender_role='assistant'，时间正序），供节奏/沉默计算。"""
 

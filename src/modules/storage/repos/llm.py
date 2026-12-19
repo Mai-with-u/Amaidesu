@@ -549,6 +549,72 @@ class LLMRepo(BaseRepo):
 
         return await self._run_in_executor(_exec)
 
+    async def review_session_stats(
+        self,
+        *,
+        live_session_ids: List[int],
+        slow_thresholds: Optional[Dict[str, int]] = None,
+    ) -> Dict[int, Dict[str, Any]]:
+        """逐场头行 LLM 指标（复盘对照分节用，多场一次查询，不做跨场合并）。
+
+        每场一个 dict：calls / failed_calls / cost / cache_hit_tokens /
+        cache_miss_tokens / slow_calls（慢调用按 profile 阈值 Python 侧判，
+        口径与 :meth:`review_window_stats` 一致）。与窗口切片不同，本方法按
+        ``live_session_id`` 归属行——无归属场次列的旧行不计入任何一场。
+        """
+        ids = [int(sid) for sid in live_session_ids]
+        if not ids:
+            return {}
+        thresholds = slow_thresholds or {}
+
+        def _exec() -> Dict[int, Dict[str, Any]]:
+            placeholders = ",".join("?" for _ in ids)
+            with self._manager.transaction() as conn:
+                rows = conn.execute(
+                    "SELECT live_session_id, COUNT(*) AS calls,"
+                    " COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0) AS failed_calls,"
+                    " COALESCE(SUM(cache_hit_tokens), 0) AS cache_hit_tokens,"
+                    " COALESCE(SUM(cache_miss_tokens), 0) AS cache_miss_tokens,"
+                    " COALESCE(SUM(cost), 0) AS cost"
+                    f" FROM llm_requests WHERE live_session_id IN ({placeholders})"
+                    " GROUP BY live_session_id",  # noqa: S608 子句为代码内常量
+                    ids,
+                ).fetchall()
+                stats = {
+                    int(row["live_session_id"]): {
+                        "calls": int(row["calls"]),
+                        "failed_calls": int(row["failed_calls"]),
+                        "cache_hit_tokens": int(row["cache_hit_tokens"]),
+                        "cache_miss_tokens": int(row["cache_miss_tokens"]),
+                        "cost": float(row["cost"]),
+                        "slow_calls": 0,
+                    }
+                    for row in rows
+                }
+                # 慢调用：逐 profile 阈值各查一次（SQL CASE 逐 profile 阈值不可参数化）
+                profiles = {
+                    str(row["profile_name"] or "")
+                    for row in conn.execute(
+                        f"SELECT DISTINCT profile_name FROM llm_requests WHERE live_session_id IN ({placeholders})",  # noqa: S608 子句为代码内常量
+                        ids,
+                    ).fetchall()
+                }
+                for profile in profiles:
+                    threshold = int(thresholds.get(profile, 15_000))
+                    slow_rows = conn.execute(
+                        "SELECT live_session_id, COUNT(*) AS n FROM llm_requests"
+                        f" WHERE live_session_id IN ({placeholders}) AND profile_name = ? AND latency_ms > ?"
+                        " GROUP BY live_session_id",  # noqa: S608 子句为代码内常量
+                        (*ids, profile, threshold),
+                    ).fetchall()
+                    for row in slow_rows:
+                        sid = int(row["live_session_id"])
+                        if sid in stats:
+                            stats[sid]["slow_calls"] += int(row["n"])
+            return stats
+
+        return await self._run_in_executor(_exec)
+
     async def count_failed_requests_by_session(self, *, live_session_id: int) -> int:
         """按场次计 ``llm_requests`` 失败请求数（success=0 的行）。
 
