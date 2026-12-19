@@ -104,3 +104,26 @@ def test_unwelcomed_enter_refreshes_after_render_window_instead_of_30min_lockout
     assert room.is_welcomed(user_id="u_new", user_name="新观众") is True
     assert room.record_enter("u_new", "新观众", now_ms=t_reenter + ENTER_DEDUP_MS + 10_000) is False
     assert room.recent_unwelcomed_enters(now_ms=t_reenter + ENTER_DEDUP_MS + 10_000) == []
+
+
+def test_welcomed_viewer_leaves_unwelcomed_injection_channels() -> None:
+    """欢迎完成后，观众同时退出两条 planner 注入通道：待欢迎进房名单与活跃度行的进房段。
+
+    场次99 现场案例的回归断言：轻量欢迎通道出声欢迎后，planner 决策上下文里
+    不得再以"未欢迎进房"形态出现这位观众。
+    """
+    room = RoomState()
+    t0 = 1_000_000
+    assert room.record_enter("u_a", "辞雾观众", now_ms=t0) is True
+
+    # 欢迎前：两条注入通道都带她
+    assert room.recent_unwelcomed_enters(now_ms=t0 + 5_000) == [("u_a", "辞雾观众")]
+    assert "近 90 秒进房：辞雾观众" in room.activity_line(now_ms=t0 + 5_000)
+
+    # 轻量欢迎通道出声即核销已欢迎
+    room.mark_welcomed(user_id="u_a", user_name="辞雾观众")
+
+    # 欢迎后：名单与活跃度行都不再以未欢迎形态注入
+    assert room.recent_unwelcomed_enters(now_ms=t0 + 10_000) == []
+    assert "近 90 秒进房" not in room.activity_line(now_ms=t0 + 10_000)
+    assert room.is_welcomed(user_id="u_a", user_name="辞雾观众") is True
