@@ -91,18 +91,35 @@
 </template>
 
 <script setup lang="ts">
+import { onMounted, onUnmounted } from 'vue';
 import { Sunny, Moon, SwitchButton, TurnOff } from '@element-plus/icons-vue';
 import { confirmAction } from '@/utils/confirmAction';
 import Sidebar from './Sidebar.vue';
 import RestartOverlay from './RestartOverlay.vue';
 import AlertBell from './AlertBell.vue';
 import BackgroundTaskBar from './BackgroundTaskBar.vue';
-import { useThemeStore, useWebSocketStore } from '@/stores';
+import { useThemeStore, useSystemStore, useWebSocketStore } from '@/stores';
 import { useAppRestartStore } from '@/stores/appRestart';
 import { storeToRefs } from 'pinia';
 import { useRouter } from 'vue-router';
 import { useSystemNotifications } from '@/composables/useSystemNotifications';
 import { useBackgroundTasks } from '@/composables/useBackgroundTasks';
+
+// 1s 系统状态轮询由壳层布局持有（原属已退役的运行总览首页）：
+// 侧栏等常驻壳层部件持续读 systemStore 状态，轮询不能随某个业务页的
+// 激活态启停；壳层在 keep-alive 之外，onMounted/onUnmounted 直用。
+// startPolling 引用计数共享（见 systemStore），嵌页布局（layout=false）
+// 不挂本组件也就不轮询。
+const systemStore = useSystemStore();
+
+onMounted(() => {
+  void systemStore.fetchStatus();
+  systemStore.startPolling(1000);
+});
+
+onUnmounted(() => {
+  systemStore.stopPolling();
+});
 
 const themeStore = useThemeStore();
 const wsStore = useWebSocketStore();

@@ -4,7 +4,7 @@
 // 组件），按既有惯例降级为源码结构断言。
 //
 // 守护的语义：侧边栏的分组与条目顺序是运营者按「现在该做什么」找页面的
-// 依据——直播主循环（运行总览 / 直播控制台 / 流程单工作台）必须留在首位且
+// 依据——直播主循环（直播控制台 / 流程单工作台）必须留在首位且
 // 不被系统类页面隔断；组件启停、运行记录、调试与集成类页面按使用时机沉到
 // 后面。误排会让高频页面掉进列表深处，运营者只能靠滚动找页面。
 //
@@ -66,7 +66,7 @@ describe('侧边栏导航信息架构', () => {
   });
 
   it('直播主循环条目连续排在首位，观众归档案侧', () => {
-    expect(groupEntries().get('直播中')).toEqual(['/', '/live', '/outline']);
+    expect(groupEntries().get('直播中')).toEqual(['/live', '/outline']);
     expect(groupEntries().get('档案与复盘')).toEqual([
       '/sessions',
       '/review',
@@ -93,7 +93,6 @@ describe('侧边栏导航信息架构', () => {
 
   it('条目路由与显示名按既定顺序成对出现', () => {
     expect(menuEntries).toEqual([
-      { path: '/', label: '运行总览' },
       { path: '/live', label: '直播控制台' },
       { path: '/outline', label: '流程单工作台' },
       { path: '/sessions', label: '场次管理' },
@@ -130,11 +129,13 @@ describe('侧边栏导航信息架构', () => {
   it('壳内页面都有侧边栏入口，新增页面漏挂会被此用例拦下', () => {
     const routerPaths = [...routerSource.matchAll(/path:\s*'([^']+)'/g)].map(match => match[1]);
     // 嵌页（/widget/*）是给 OBS 用的独立页面，不进壳内导航；
+    // 根路径是跳转直播控制台的 redirect，不设菜单入口；
     // 观众子页（洞察 / 待处理 / 详情）由观众列表页进入，同样不是独立入口；
     // 场次管理深链（/sessions/:id）与列表页共用同一菜单入口
     const shellPaths = routerPaths.filter(
       path =>
         !path.startsWith('/widget/') &&
+        path !== '/' &&
         (path === '/viewers' || !path.startsWith('/viewers/')) &&
         (path === '/sessions' || !path.startsWith('/sessions/')),
     );

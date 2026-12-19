@@ -214,7 +214,7 @@ event_bus.reset_stats(event_name=None)
 
 ### WS 类型规则
 
-Dashboard WebSocket 的 `type` 字段 = **事件名直通**；唯一例外是 `room.message.*` 折叠为 `"room.message"`（前端多处按此聚合过滤），该例外名是 `event_type_map.py` 的唯一内容。前端（如 Dashboard 首页异常判定）消费 `core.error` 等精确名。
+Dashboard WebSocket 的 `type` 字段 = **事件名直通**；唯一例外是 `room.message.*` 折叠为 `"room.message"`（前端多处按此聚合过滤），该例外名是 `event_type_map.py` 的唯一内容。前端（如直播控制台）消费 `core.error` 等精确名。
 
 ---
 

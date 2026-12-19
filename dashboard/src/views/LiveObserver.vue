@@ -30,6 +30,10 @@
       <AgentLeadControl />
     </header>
 
+    <!-- 致命模型故障横幅：余额不足 / 鉴权失败 / 持续连不上时顶栏下方醒目告警
+         （数据来自 systemStore 轮询的快照，轮询由壳层布局持有） -->
+    <FatalFaultBanner :faults="systemStore.status?.llm_fatal_faults" />
+
     <!-- 状态条：实时计分板 + TTS 台前水位 -->
     <div class="console-strip">
       <ScoreboardStrip :active-session="activeSessionItem" />
@@ -431,10 +435,11 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { storeToRefs } from 'pinia';
 import { Loading, QuestionFilled } from '@element-plus/icons-vue';
-import { useWebSocketStore, useEventsStore } from '@/stores';
+import { useWebSocketStore, useEventsStore, useSystemStore } from '@/stores';
 import { EVENT } from '@/types/events';
 import InterventionInput from '@/components/dashboard/InterventionInput.vue';
 import StartStreamDialog from '@/components/live/StartStreamDialog.vue';
+import FatalFaultBanner from '@/components/live/FatalFaultBanner.vue';
 import ObsSceneMappingDialog from '@/components/live/ObsSceneMappingDialog.vue';
 import PreliveBar from '@/components/live/PreliveBar.vue';
 import SessionSidebar from '@/components/live/SessionSidebar.vue';
@@ -489,6 +494,8 @@ import TtsWaterLevel from '@/components/live/TtsWaterLevel.vue';
 
 const wsStore = useWebSocketStore();
 const { isConnected: wsConnected } = storeToRefs(wsStore);
+
+const systemStore = useSystemStore();
 
 const eventsStore = useEventsStore();
 /** 顶栏「累计观看」胶囊：取事件缓冲中最新一条 room.state 快照的 audience_total（UV 口径只增不减） */

@@ -14,10 +14,6 @@
       -->
       <el-menu :default-active="currentRoute" class="sidebar-menu" router>
         <el-menu-item-group title="直播中">
-          <el-menu-item index="/">
-            <el-icon><Monitor /></el-icon>
-            <span>运行总览</span>
-          </el-menu-item>
           <el-menu-item index="/live">
             <el-icon><VideoCamera /></el-icon>
             <span>直播控制台</span>
@@ -143,7 +139,6 @@
 import { computed, onMounted, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import {
-  Monitor,
   Connection,
   DataAnalysis,
   Document,

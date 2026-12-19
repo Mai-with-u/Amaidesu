@@ -288,7 +288,6 @@ export function createDefaultActions(): CommandAction[] {
     // —— 导航组（标签与路径对齐 router/index.ts）——
     ...(
       [
-        { label: '去总览页', path: '/', keywords: 'dashboard 首页 总览' },
         { label: '去直播控制台', path: '/live', keywords: 'live 直播' },
         { label: '去 Agent 一览页', path: '/agents', keywords: 'agents' },
         { label: '去采集器页', path: '/collectors', keywords: 'collectors' },

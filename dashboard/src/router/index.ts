@@ -4,9 +4,9 @@ const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
     {
+      // 运行总览首页已退役：根路径直接进直播控制台
       path: '/',
-      name: 'dashboard',
-      component: () => import('@/views/Dashboard.vue'),
+      redirect: '/live',
     },
     {
       // 场次复盘（只读聚合 + 超阈染色 + 数据包导出）
