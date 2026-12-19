@@ -1,6 +1,6 @@
 # 复盘文档模板
 
-> 保存位置：项目的复盘分析目录（gitignored，属内部事务；本仓库为 `.omo/livestream-analysis/`）。命名 `YYYY-MM-DD-场次N.md`（日期为开播日，N 为场次记录表里的场次号）。每场一份，更新同目录 README 索引表。
+> 保存位置：项目的复盘分析目录（gitignored，属内部事务；本仓库为 `.local/livestream-analysis/`）。命名 `YYYY-MM-DD-场次N.md`（日期为开播日，N 为场次记录表里的场次号）。每场一份，更新同目录 README 索引表。
 
 ```markdown
 # 场次N（YYYY-MM-DD HH:MM – HH:MM）直播复盘分析

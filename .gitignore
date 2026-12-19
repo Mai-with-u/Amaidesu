@@ -208,6 +208,9 @@ nul
 dashboard/dist/
 dashboard/node_modules/
 dashboard/tsconfig.tsbuildinfo
+# AI 会话本地工作产物（复盘正稿/草稿/证据/计划等）
+.local/
+# OMO harness 的会话目录；本仓库不再使用，规则保留给仍使用 OMO 的协作者
 .omo/
 AGENTS.local.md
 

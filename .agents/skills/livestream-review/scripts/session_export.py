@@ -8,7 +8,7 @@
 场次边界取场次记录表（live_sessions）；事件取窗口内各小时文件里带该场次号的事件，跨零点的场次不受影响。
 已知事件类型的载荷缺字段时直接报错并附样本行，不静默返回空。只依赖标准库。
 
-产出目录（默认 .omo/livestream-analysis/tmp/s<场次号>）：
+产出目录（默认 .local/livestream-analysis/tmp/s<场次号>）：
 
 - summary.md             数据范围、运行锚点线索、固定指标、基础设施表、她当场记的问题反馈、覆盖缺口
 - problem_feedback.md    她当场记的问题反馈（每条附程序采集的证据与推送结果；零记录也出文件并写明 0 条——目录里缺文件与漏查不可区分，场90 复盘教训）
@@ -1548,7 +1548,7 @@ def main() -> None:
     )
     parser.add_argument("--session", type=int, required=True, help="场次号（场次记录表 live_sessions 的 id）")
     parser.add_argument(
-        "--out", type=Path, default=None, help="导出目录（默认 .omo/livestream-analysis/tmp/s<场次号>）"
+        "--out", type=Path, default=None, help="导出目录（默认 .local/livestream-analysis/tmp/s<场次号>）"
     )
     parser.add_argument("--db", type=Path, default=Path("data/amaidesu.db"), help="场次记录库（只读打开）")
     parser.add_argument("--events-dir", type=Path, default=Path("logs/events"), help="事件日志根目录（按日期分子目录）")
@@ -1557,12 +1557,12 @@ def main() -> None:
     )
     parser.add_argument("--app-dir", type=Path, default=Path("logs/app"), help="应用日志目录")
     parser.add_argument(
-        "--reviews-dir", type=Path, default=Path(".omo/livestream-analysis"), help="复盘文档目录（用来盘点覆盖缺口）"
+        "--reviews-dir", type=Path, default=Path(".local/livestream-analysis"), help="复盘文档目录（用来盘点覆盖缺口）"
     )
     parser.add_argument("--pad-seconds", type=int, default=DEFAULT_PAD_MS // 1000, help="场次结束后仍计入的秒数")
     parser.add_argument("--skip-git", action="store_true", help="不查启动前最近的一笔提交")
     args = parser.parse_args()
-    out = args.out if args.out is not None else Path(f".omo/livestream-analysis/tmp/s{args.session}")
+    out = args.out if args.out is not None else Path(f".local/livestream-analysis/tmp/s{args.session}")
     try:
         export(
             args.session,

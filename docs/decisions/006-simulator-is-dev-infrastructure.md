@@ -3,7 +3,7 @@
 - 状态：已采纳
 - 日期：2026-08-28
 - 实现提交：`ea9cde3713ebe6c0692418fd75fa4e31a397df70`（feat(simulator): ADR-006 LLM 模拟器归位开发基础设施）
-- 相关审计：`.omo/audits/2026-08-27-unfinished-systems-audit.md` E2（Simulator 包）
+- 相关审计：`.local/audits/2026-08-27-unfinished-systems-audit.md` E2（Simulator 包）
 
 ## 背景（Context）
 
