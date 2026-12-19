@@ -8,7 +8,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Expand, Fold } from '@element-plus/icons-vue';
+import { ArrowDown, Expand, Film, Fold } from '@element-plus/icons-vue';
 import { useRoute } from 'vue-router';
 import { confirmAction } from '@/utils/confirmAction';
 import { formatDateTimeCn, formatDateMD, formatTimeHM } from '@/utils/format';
@@ -79,9 +79,6 @@ const selectedSessionId = ref<number | null>(null);
 
 // 左侧场次列表折叠：折叠后收成窄把手，把宽度让给播放器
 const listCollapsed = ref(false);
-
-// 本场的录像文件默认收成一行折叠条（低频操作），展开才占高度
-const filesExpanded = ref(false);
 
 // ---- 页内配置卡：草稿独立于读面，保存后端免重启生效 ----
 const settingsVisible = ref(false);
@@ -326,15 +323,12 @@ async function onSelectSession(sessionId: number): Promise<void> {
   closePreview();
   resetForSession();
   await Promise.all([openSession(sessionId), openRecords(sessionId)]);
-  // 载入完成后判定：这场没匹配到录像文件时自动展开清单引导手动匹配，有文件则收起
-  filesExpanded.value = recordings.value.length === 0;
 }
 
 async function openSessionSegments(): Promise<void> {
   if (selectedSessionId.value !== null) {
     resetForSession();
     await Promise.all([openSession(selectedSessionId.value), openRecords(selectedSessionId.value)]);
-    filesExpanded.value = recordings.value.length === 0;
   }
 }
 
@@ -828,8 +822,8 @@ onBeforeUnmount(() => {
             </button>
             <div v-if="!sessionsLoading && sessions.length === 0" class="md-list-empty">
               还没有任何直播场次记录。文件名识别不了的录制文件（如自定义命名的 OBS
-              录像）会自动读视频元数据里的录制时刻归场；读不到的在选中场次
-              下方的「录播素材」里可人工指派。
+              录像）会自动读视频元数据里的录制时刻归场；读不到的选中场次后在顶部 「N
+              个录播文件」里人工指派。
             </div>
             <div
               v-else-if="!sessionsLoading && sessions.length > 0 && filteredSessions.length === 0"
@@ -850,7 +844,94 @@ onBeforeUnmount(() => {
             >
             <span v-if="selectedSession" class="clip-head-stat">
               {{ formatDateTimeCn(selectedSession.started_at_ms) }} 起播 ·
-              {{ recordings.length }} 个录播文件 · {{ segments.length }} 个切片段
+              <el-popover trigger="click" placement="bottom-start" :width="480">
+                <template #reference>
+                  <button
+                    type="button"
+                    class="clip-files-trigger"
+                    :class="{ 'is-unmatched': recordings.length === 0 }"
+                    title="自动识别失败时，从这里手动把录播目录里的视频对应到本场"
+                  >
+                    <el-icon class="clip-files-trigger-icon"><Film /></el-icon>
+                    <span>
+                      {{ recordings.length }} 个录播文件<template v-if="detachedFiles.length">
+                        · {{ detachedFiles.length }} 个已移出</template
+                      >
+                    </span>
+                    <el-icon class="clip-files-trigger-caret"><ArrowDown /></el-icon>
+                  </button>
+                </template>
+                <div class="clip-files-pop-head">
+                  <span class="clip-files-title">本场的录像文件</span>
+                  <span class="clip-files-count">
+                    {{ recordings.length }} 个在场<template v-if="detachedFiles.length"
+                      >· {{ detachedFiles.length }} 个已移出</template
+                    >
+                  </span>
+                  <el-button size="small" type="primary" plain @click="openMatcher()"
+                    >+ 匹配录播文件</el-button
+                  >
+                </div>
+                <ul v-if="recordings.length || detachedFiles.length" class="clip-file-list">
+                  <li v-for="file in recordings" :key="file.path" class="clip-file-row">
+                    <div class="clip-file-info">
+                      <span class="clip-file-name" :title="file.file_name">{{
+                        file.file_name
+                      }}</span>
+                      <span class="clip-file-time">
+                        自
+                        {{ formatRelClock(file.started_at_ms - selectedSession.started_at_ms) }} 起
+                        <template v-if="file.started_at_source !== 'filename'"
+                          >· 按时间自动识别</template
+                        >
+                        · {{ fileExtOf(file) }} ·
+                        {{ previewReadiness[file.path] ? '预览就绪' : '首次预览现转' }}
+                      </span>
+                    </div>
+                    <div class="clip-file-actions">
+                      <el-button size="small" text type="primary" @click="onPreviewFile(file)"
+                        >预览</el-button
+                      >
+                      <el-button size="small" text @click="openMatcher(file)">替换</el-button>
+                      <el-dropdown
+                        trigger="click"
+                        @command="(command: string) => onFileMoreCommand(file, command)"
+                      >
+                        <el-button size="small" text aria-label="更多操作">⋯</el-button>
+                        <template #dropdown>
+                          <el-dropdown-menu>
+                            <el-dropdown-item command="rename">改名</el-dropdown-item>
+                            <el-dropdown-item command="detach" class="clip-more-danger"
+                              >移出本场</el-dropdown-item
+                            >
+                          </el-dropdown-menu>
+                        </template>
+                      </el-dropdown>
+                    </div>
+                  </li>
+                  <li
+                    v-for="file in detachedFiles"
+                    :key="`detached-${file.path}`"
+                    class="clip-file-row is-detached"
+                  >
+                    <div class="clip-file-info">
+                      <span class="clip-file-name" :title="file.file_name">{{
+                        file.file_name
+                      }}</span>
+                      <span class="clip-file-time">已被移出本场（人工）</span>
+                    </div>
+                    <div class="clip-file-actions">
+                      <el-button size="small" text @click="onRenameFile(file)">改名</el-button>
+                      <el-button size="small" text @click="onRestoreFile(file)">恢复</el-button>
+                    </div>
+                  </li>
+                </ul>
+                <div v-else class="clip-files-empty">
+                  这场还没有对应到录像文件。点上方「+
+                  匹配录播文件」，从录播目录里选一个视频对应过来。
+                </div>
+              </el-popover>
+              · {{ segments.length }} 个切片段
               <span class="clip-meta-chip is-cut">{{ cuttableSegments.length }} 待切</span>
               <span v-if="doneCount" class="clip-meta-chip is-done">{{ doneCount }} 已出片</span>
               <span v-if="failedCount" class="clip-meta-chip is-failed"
@@ -1143,7 +1224,7 @@ onBeforeUnmount(() => {
               </RecordStream>
             </section>
 
-            <!-- 时间轴与录像清单也放在工作区网格里：右列记录流跨全部行撑满整高 -->
+            <!-- 时间轴也放在工作区网格里：右列记录流跨全部行撑满整高 -->
             <section v-loading="detailLoading" class="clip-card clip-timeline-card">
               <h3 class="clip-section-title">
                 切段时间轴<span class="clip-settings-hint"
@@ -1163,87 +1244,6 @@ onBeforeUnmount(() => {
                 @create="onCreate"
                 @seek="seekPreviewTo"
               />
-            </section>
-
-            <section v-loading="detailLoading" class="clip-card clip-files">
-              <button
-                class="clip-files-toggle"
-                type="button"
-                :aria-expanded="filesExpanded"
-                title="自动识别失败时，从这里手动把录播目录里的视频对应到本场"
-                @click="filesExpanded = !filesExpanded"
-              >
-                <span class="clip-files-arrow" :class="{ 'is-open': filesExpanded }">▸</span>
-                <span class="clip-files-title">本场的录像文件</span>
-                <span class="clip-files-count">
-                  {{ recordings.length }} 个在场<template v-if="detachedFiles.length"
-                    >· {{ detachedFiles.length }} 个已移出</template
-                  >
-                </span>
-                <el-button size="small" type="primary" plain @click.stop="openMatcher()"
-                  >+ 匹配录播文件</el-button
-                >
-              </button>
-              <template v-if="filesExpanded">
-                <ul v-if="recordings.length || detachedFiles.length" class="clip-file-list">
-                  <li v-for="file in recordings" :key="file.path" class="clip-file-row">
-                    <div class="clip-file-info">
-                      <span class="clip-file-name" :title="file.file_name">{{
-                        file.file_name
-                      }}</span>
-                      <span class="clip-file-time">
-                        自
-                        {{ formatRelClock(file.started_at_ms - selectedSession.started_at_ms) }} 起
-                        <template v-if="file.started_at_source !== 'filename'"
-                          >· 按时间自动识别</template
-                        >
-                        · {{ fileExtOf(file) }} ·
-                        {{ previewReadiness[file.path] ? '预览就绪' : '首次预览现转' }}
-                      </span>
-                    </div>
-                    <div class="clip-file-actions">
-                      <el-button size="small" text type="primary" @click="onPreviewFile(file)"
-                        >预览</el-button
-                      >
-                      <el-button size="small" text @click="openMatcher(file)">替换</el-button>
-                      <el-dropdown
-                        trigger="click"
-                        @command="(command: string) => onFileMoreCommand(file, command)"
-                      >
-                        <el-button size="small" text aria-label="更多操作">⋯</el-button>
-                        <template #dropdown>
-                          <el-dropdown-menu>
-                            <el-dropdown-item command="rename">改名</el-dropdown-item>
-                            <el-dropdown-item command="detach" class="clip-more-danger"
-                              >移出本场</el-dropdown-item
-                            >
-                          </el-dropdown-menu>
-                        </template>
-                      </el-dropdown>
-                    </div>
-                  </li>
-                  <li
-                    v-for="file in detachedFiles"
-                    :key="`detached-${file.path}`"
-                    class="clip-file-row is-detached"
-                  >
-                    <div class="clip-file-info">
-                      <span class="clip-file-name" :title="file.file_name">{{
-                        file.file_name
-                      }}</span>
-                      <span class="clip-file-time">已被移出本场（人工）</span>
-                    </div>
-                    <div class="clip-file-actions">
-                      <el-button size="small" text @click="onRenameFile(file)">改名</el-button>
-                      <el-button size="small" text @click="onRestoreFile(file)">恢复</el-button>
-                    </div>
-                  </li>
-                </ul>
-                <div v-else class="clip-files-empty">
-                  这场还没有对应到录像文件。点上方「+
-                  匹配录播文件」，从录播目录里选一个视频对应过来。
-                </div>
-              </template>
             </section>
           </div>
         </template>
@@ -1397,15 +1397,14 @@ onBeforeUnmount(() => {
 }
 
 /* 详情区网格：左主列（播放器吃剩余高度）+ 右记录流列贯穿全部行（上下滚动的列表
-   吃满整高）。时间轴与录像清单收在左主列下部，高度内容驱动 */
+   吃满整高）。时间轴收在左主列下部，高度内容驱动；录像清单收进页头弹层不占网格 */
 .clip-workspace {
   display: grid;
   grid-template-columns: minmax(360px, 2fr) minmax(300px, 1fr);
-  grid-template-rows: minmax(0, 1fr) auto auto;
+  grid-template-rows: minmax(0, 1fr) auto;
   grid-template-areas:
     'player stream'
-    'timeline stream'
-    'files stream';
+    'timeline stream';
   gap: 12px;
   flex: 1;
   min-height: 0;
@@ -1438,7 +1437,7 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 
-/* 时间轴与录像清单行：高度内容驱动，不参与伸缩 */
+/* 时间轴行：高度内容驱动，不参与伸缩 */
 .clip-timeline-card {
   grid-area: timeline;
   padding: 10px 14px;
@@ -1448,34 +1447,16 @@ onBeforeUnmount(() => {
   font-size: 13px;
 }
 
-.clip-files {
-  grid-area: files;
-  padding: 8px 14px;
-}
-
-/* 录像清单折叠条：收起时整卡一行高，点行展开列表 */
-.clip-files-toggle {
+/* 录像清单弹层的头部行：标题+计数在左，匹配按钮右对齐 */
+.clip-files-pop-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
-  border: none;
-  background: transparent;
-  font: inherit;
-  text-align: left;
-  padding: 2px 0;
-  cursor: pointer;
-  color: var(--text-primary);
+  margin-bottom: 8px;
 }
 
-.clip-files-arrow {
-  flex: none;
-  color: var(--text-secondary);
-  transition: transform 0.15s ease;
-}
-
-.clip-files-arrow.is-open {
-  transform: rotate(90deg);
+.clip-files-pop-head .el-button {
+  margin-left: auto;
 }
 
 .clip-files-title {
@@ -1484,11 +1465,40 @@ onBeforeUnmount(() => {
 }
 
 .clip-files-count {
-  flex: 1;
-  min-width: 0;
   font-size: 12px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+}
+
+/* 页头统计里的录播文件入口：胶片图标+链接色+下拉箭头，在一排灰色统计里一眼可辨是开关，
+   零匹配时改染警示色提示这场还没配上文件 */
+.clip-files-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: var(--el-color-primary);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.clip-files-trigger:hover {
+  text-decoration: underline;
+}
+
+.clip-files-trigger.is-unmatched {
+  color: var(--el-color-warning);
+}
+
+.clip-files-trigger-icon {
+  font-size: 13px;
+}
+
+.clip-files-trigger-caret {
+  font-size: 11px;
 }
 
 @media (max-width: 1279px) {
@@ -1501,7 +1511,6 @@ onBeforeUnmount(() => {
     grid-template-areas:
       'player'
       'timeline'
-      'files'
       'stream';
     flex: none;
     min-height: 0;
@@ -1791,13 +1800,13 @@ onBeforeUnmount(() => {
   align-items: center;
 }
 
-/* 素材区：高度内容驱动、上限内滚动 */
+/* 弹层里的录像清单：限高内滚动，文件多时不撑爆弹层 */
 
 .clip-file-list {
   list-style: none;
   margin: 0;
   padding: 0;
-  max-height: 240px;
+  max-height: 320px;
   overflow-y: auto;
 }
 

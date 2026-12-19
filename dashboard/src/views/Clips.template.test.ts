@@ -133,15 +133,23 @@ describe('核对工作流与播放器接线', () => {
     expect(sfcSource).toMatch(/runSelection\(selectedSession\.value\.live_session_id, hint\)/);
   });
 
-  it('素材区收成折叠条腾出播放空间，零文件时载入完成后自动展开空态直给匹配入口', () => {
-    expect(sfcSource).toContain('clip-files-toggle');
-    expect(sfcSource).toContain(':aria-expanded="filesExpanded"');
-    // 载入完成后按文件数决定展开（避免录制清单加载的空数组中间态误展开）+ 空态引导文案
+  it('录像清单收进页头弹层：统计文字是触发按钮，零匹配染警示色，底部不再占卡', () => {
+    // 头部触发按钮在 el-popover 的 reference 槽里，弹层宽 480、点击触发
     expect(sfcSource).toMatch(
-      /filesExpanded\.value = recordings\.value\.length === 0;[\s\S]*?这场还没有对应到录像文件/,
+      /<el-popover trigger="click" placement="bottom-start" :width="480">[\s\S]*?class="clip-files-trigger"/,
     );
-    // 匹配入口在折叠条行内常驻可见，不随折叠藏起
-    expect(sfcSource).toMatch(/clip-files-toggle[\s\S]*?@click\.stop="openMatcher\(\)"/);
+    // 零匹配信号：触发按钮带 is-unmatched 条件类（警示色），不做载入后自动弹开
+    expect(sfcSource).toContain("'is-unmatched': recordings.length === 0");
+    // 可发现性修饰：胶片图标+下拉箭头，让这个入口在一排灰色统计里可辨是开关
+    expect(sfcSource).toContain('<Film />');
+    expect(sfcSource).toContain('<ArrowDown />');
+    // 空态引导文案与匹配入口都在弹层内容里
+    expect(sfcSource).toContain('这场还没有对应到录像文件');
+    expect(sfcSource).toMatch(/clip-files-pop-head[\s\S]*?@click="openMatcher\(\)"/);
+    // 旧的折叠条形态已删：折叠条按钮、展开状态与工作区 files 网格区都不再存在
+    expect(sfcSource).not.toContain('clip-files-toggle');
+    expect(sfcSource).not.toContain('filesExpanded');
+    expect(sfcSource).not.toMatch(/'files stream'/);
   });
 
   it('匹配选择器：本场候选置顶推荐、归属冲突标注、时刻按识别/推算预填', () => {
