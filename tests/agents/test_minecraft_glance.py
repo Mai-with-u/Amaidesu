@@ -66,7 +66,9 @@ async def test_look_around_and_remember_a_place_end_to_end() -> None:
     assert message["role"] == "user" and "看一眼周围并记住一个地点" in str(first[opening[0] - 1]["content"])
     # 每项一段"### 调用名 参数"，读取顺序不变；代读段之后固定跟一段开播快照的时效标注（生成时一次写入，之后不改写该消息）
     read_parts = message["content"][1:]
-    read_tools = [part["text"].lstrip("\n").split(" ")[1] for part in read_parts if part["text"].lstrip("\n").startswith("### ")]
+    read_tools = [
+        part["text"].lstrip("\n").split(" ")[1] for part in read_parts if part["text"].lstrip("\n").startswith("### ")
+    ]
     assert read_tools == ["maicraft_observe", "maicraft_observe", "maicraft_lookup", "maicraft_goal"]
     assert read_parts[-1]["text"].startswith("[时效说明]")
     # 官方 DeepSeek 核对工具调用 id、Gemini 3 核对签名：模型第一次响应前不能有宿主编出来的调用
