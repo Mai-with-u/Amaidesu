@@ -119,7 +119,7 @@ def test_ready_uses_think_lead_window_instead_of_refiring_immediately() -> None:
 
 
 def test_speech_pacing_waits_for_the_ready_interval() -> None:
-    """发言放行侧节拍（ADR-080）：距上次开口不足 rundown_ready_interval_ms 时放行要等差值。"""
+    """发言放行侧节拍：发言防抖执行在放行时刻——距上次开口不足 rundown_ready_interval_ms 时，放行要等满差值。"""
     trigger = _trigger(rundown_ready_interval_ms=15_000)
     assert trigger.speech_release_wait_ms(None, now_ms=10_000_000) == 0  # 从未发言恒可放行
     assert trigger.speech_release_wait_ms(10_000_000, now_ms=10_015_000) == 0  # 刚好满间隔

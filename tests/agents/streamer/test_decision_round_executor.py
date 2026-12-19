@@ -295,7 +295,7 @@ async def test_silent_proactive_round_records_silent_cooldown_only_when_proactiv
     deps["proactive_trigger"].record_silent_round.assert_called_once()
 
 
-# 发言放行限速（ADR-080：防抖从开窗侧移到发言放行时刻）
+# 发言放行限速：距上次开口不足 rundown_ready_interval_ms 时，这句在放行前要等满差值；间隔只约束放行，不约束开窗
 
 
 class _FakeClock:
