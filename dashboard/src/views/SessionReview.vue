@@ -1,16 +1,17 @@
 <!--
-  SessionReview - 场次复盘页（只读聚合）
+  SessionReview - 场次复盘页（只读聚合，仅单场分析）
 
-  壳只保留三类职责：场次选择协调（useSessionSelection 组合式）、复盘聚合与单场
-  数据的取数编排、页面级错误提示与深入入口；各内容面板在 components/session-review/
-  面板组件族（场次档案复用记忆页的 ArchiveLineList）。面板公共样式在
-  styles/session-review.css（rv- 前缀），面板独有样式在各组件 scoped 块。
-  布局三段：体检段（时间条→指标卡→决策分布，看数动线）→ 明细段（左列流程单/
-  水位/用量，右列观众/游戏）→ 材料段（档案/台词/线索/报告四合一 tab，复核删行
-  动线，单场语义合并视图整段不渲染）。
-  全部数字来自后端结构化聚合（GET /api/v1/review），本页不做告警判定；
-  多选合并视图由后端窗口合并、水位图按 session_id 断线留空隙。深挖取证不在本页
-  ——带数字开 AI 会话。
+  壳只保留三类职责：选场器协调（useSessionSelection 组合式：上一场/可搜索下拉/
+  下一场/回到最新 + ?session= 深链）、复盘聚合与单场数据的取数编排、页面级错误
+  提示与深入入口；各内容面板在 components/session-review/ 面板组件族（场次档案
+  复用记忆页的 ArchiveLineList）。面板公共样式在 styles/session-review.css
+  （rv- 前缀），面板独有样式在各组件 scoped 块。
+  布局按四个问题组织：这场怎么样（记分板）→ 哪里不对劲（体检结论条，前端纯函数
+  判定）→ 具体是什么（明细段两栏：左列流程单/水位/用量/决策分布，右列观众/
+  场内事件/工具调用）→ 材料段（档案/台词/线索/报告四合一 tab，复核删行动线）。
+  全部数字来自后端结构化聚合（GET /api/v1/review，单 session_id）；体检判定在
+  前端纯函数（utils/sessionReview 的 buildFindings），后端只出数据不做判定；
+  深挖取证不在本页——带数字开 AI 会话。
 -->
 <template>
   <div class="session-review">
@@ -18,20 +19,24 @@
       <div>
         <h1 class="page-title">场次复盘</h1>
         <p class="review-sub">
-          只读聚合 · 超阈数字仅染色（阈值为前端常量）· 支持多选合并跨场对比 · 深挖取证走 AI 会话
+          只读聚合 · 仅单场分析 · 体检结论为程序规则判定 · 深挖取证走 AI 会话
         </p>
       </div>
       <div class="review-actions">
+        <el-button
+          class="review-nav-btn"
+          :disabled="!canGoPrev || sessionsLoading || loading"
+          @click="goPrev"
+        >
+          ◀ 上一场
+        </el-button>
         <el-select
-          v-model="selectedIds"
-          multiple
-          collapse-tags
-          collapse-tags-tooltip
-          clearable
-          placeholder="选择场次（可多选合并）"
+          :model-value="selectedId"
+          filterable
+          placeholder="选择场次（可搜索标题/日期）"
           class="review-select"
           :loading="sessionsLoading"
-          @change="onSelectChange"
+          @update:model-value="select"
         >
           <el-option
             v-for="item in sessions"
@@ -41,6 +46,14 @@
           />
         </el-select>
         <el-button
+          class="review-nav-btn"
+          :disabled="!canGoNext || sessionsLoading || loading"
+          @click="goNext"
+        >
+          下一场 ▶
+        </el-button>
+        <el-button :disabled="sessionsLoading || loading" @click="goLatest">回到最新</el-button>
+        <el-button
           class="review-refresh-btn"
           :loading="refreshing"
           :disabled="refreshing || sessionsLoading || loading"
@@ -48,15 +61,12 @@
         >
           刷新
         </el-button>
-        <el-button
-          type="primary"
-          :disabled="!review || !review.sessions.length"
-          @click="exportPackage"
-        >
+        <el-button type="primary" :disabled="selectedId === null" @click="exportPackage">
           导出数据包
         </el-button>
       </div>
     </header>
+    <p v-if="headMeta" class="review-head-meta">{{ headMeta }}</p>
 
     <el-alert
       v-if="errorMessage"
@@ -74,10 +84,10 @@
       :closable="false"
       class="review-alert"
     />
-    <!-- 选中含彩排场：默认选中不会落在彩排场，出现即用户显式选择——明示模拟数据可能混入 -->
+    <!-- 选中彩排场：默认选中不会落在彩排场，出现即用户显式选择——明示模拟数据可能混入 -->
     <el-alert
       v-if="includesRehearsal"
-      title="选中含彩排场：彩排场的观众侧数据可能为模拟，统计仅作调试参考"
+      title="选中彩排场：彩排场的观众侧数据可能为模拟，统计仅作调试参考"
       type="warning"
       show-icon
       :closable="false"
@@ -85,39 +95,22 @@
     />
 
     <template v-if="review">
-      <!-- 场次信息 chips（互动类零值降饱和） -->
-      <ReviewChipsBar :review="review" />
+      <!-- ①记分板：五组一排（内容/节奏/模型资源/游戏与任务/链路与工具），异常色点前置 -->
+      <ReviewScoreBoard :review="review" />
 
-      <!-- ①体检段：节奏形状在前、异常指标居中、触发构成殿后（单场语义的时间条，合并视图不产出） -->
-      <SessionTimeStrip
-        v-if="timeStrip"
-        :session-id="timeStrip.sessionId"
-        :start-ms="timeStrip.startMs"
-        :end-ms="timeStrip.endMs"
-        :segments="rundown?.segments ?? []"
-        :game-items="review.game.items"
-        :silence-at-ms="review.speech.longest_silence_start_ms"
-        :latency-max-at-ms="review.decisions.latency.max_at_ms"
-      />
-      <ReviewMetricCards
-        :review="review"
-        :silence-link="silenceLink"
-        :latency-max-link="latencyMaxLink"
-        :llm-failed-link="llmFailedLink"
-        :llm-slow-link="llmSlowLink"
-      />
+      <!-- ②体检结论条：命中规则独立成行，未命中折叠，全正常一行（纯函数判定） -->
+      <ReviewFindingsBar :result="findingsResult" :links="findingLinks" />
+
       <ReviewDecisionBars
         :distribution="review.decisions.distribution"
         :total="review.decisions.total"
       />
 
-      <!-- ②明细段：左列过程与资源（流程单/水位/用量），右列观众与游戏；右列无内容时左列占满 -->
-      <div
-        class="detail-section"
-        :class="{ 'detail-section--single': !(review.viewers || review.game.items.length) }"
-      >
+      <!-- ③明细段：左列过程与资源（流程单/水位/用量），右列观众/场内事件/工具调用；
+           右列无内容时左列占满 -->
+      <div class="detail-section" :class="{ 'detail-section--single': !hasRightColumn }">
         <div class="detail-col">
-          <!-- 流程单执行（单场视图；rundown_transitions 事实行重放） -->
+          <!-- 流程单执行（rundown_transitions 事实行重放，含占全场列） -->
           <RundownExecutionCard v-if="rundown && rundown.segments.length" :rundown="rundown" />
           <WaterlineChartCard
             :series="review.waterline"
@@ -125,21 +118,22 @@
           />
           <LlmUsageCard :llm="review.llm" />
         </div>
-        <div v-if="review.viewers || review.game.items.length" class="detail-col">
-          <!-- 观众构成 + 游戏事件明细（单场视图，明细逐条锚定跳转回看） -->
+        <div v-if="hasRightColumn" class="detail-col">
+          <!-- 观众构成 + 场内事件（类型 chips 筛选 + 搜索，逐条锚定跳转回看）+ 工具调用 -->
           <SessionViewersCard v-if="review.viewers" :viewers="review.viewers" />
           <GameEventsCard
             v-if="review.game.items.length"
             :game="review.game"
-            :session-id="singleBrief?.live_session_id ?? 0"
+            :session-id="sessionId ?? 0"
           />
-          <!-- 本场她记的问题（单场语义；空场与加载中卡片自身不渲染） -->
-          <ProblemFeedbackCard v-if="archiveSessionId !== null" :session-id="archiveSessionId" />
+          <ReviewToolsCard :tools="review.tools" />
+          <!-- 本场她记的问题（空场与加载中卡片自身不渲染） -->
+          <ProblemFeedbackCard v-if="sessionId !== null" :session-id="sessionId" />
         </div>
       </div>
 
-      <!-- ③材料段：复核材料四合一 tab（删行动线；单场语义，合并视图整段不渲染） -->
-      <el-tabs v-if="archiveSessionId !== null" v-model="materialTab" class="material-tabs">
+      <!-- ④材料段：复核材料四合一 tab（删行动线） -->
+      <el-tabs v-if="sessionId !== null" v-model="materialTab" class="material-tabs">
         <el-tab-pane label="场次档案" name="archive">
           <ReviewArchiveCard
             flat
@@ -165,7 +159,7 @@
         <el-tab-pane label="本场记忆线索" name="cues">
           <ReviewCuesCard flat :items="cues" :loading="cueLoading" :error="cueError" />
         </el-tab-pane>
-        <!-- 复盘报告（logs/reviews 可视化页，由直播复盘流程离线生成；仅单场次且有报告时渲染） -->
+        <!-- 复盘报告（logs/reviews 可视化页，由直播复盘流程离线生成；仅已生成时渲染） -->
         <el-tab-pane v-if="reportSrc" label="复盘报告" name="report">
           <ReviewReportFrame flat :src="reportSrc" />
         </el-tab-pane>
@@ -189,19 +183,18 @@
 
 <script setup lang="ts">
 /**
- * 场次复盘页 —— 单场或多场合并的只读复盘聚合视图
+ * 场次复盘页 —— 单场只读复盘聚合视图
  *
  * keep-alive 生命周期语义：本页被外层路由 `<keep-alive>` 缓存，页面自身不含持续
- * 定时器、事件订阅或 WebSocket；场次选择与 `?session=` 深链的换班协调（含首次
- * 挂载与切回静默刷新）在 useSessionSelection 组合式内，其 docstring 是该状态机
- * 规则的事实源。
+ * 定时器、事件订阅或 WebSocket；选场器（含上一场/下一场换班）与 `?session=` 深链
+ * 的换班协调（含首次挂载与切回静默刷新）在 useSessionSelection 组合式内，其
+ * docstring 是该状态机规则的事实源。
  */
 import { computed, nextTick, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { commitmentsApi, liveSessionsApi, reviewApi } from '@/api';
 import type {
   ArchiveLineItem,
-  ReviewSessionBrief,
   ReviewSpeechLine,
   SessionReviewResponse,
   SessionRundownExecutionResponse,
@@ -212,15 +205,23 @@ import { useArchiveLines } from '@/composables/useArchiveLines';
 import { useSessionSelection } from '@/composables/session-review/useSessionSelection';
 import { useSessionReviewCues } from '@/composables/session-review/useSessionReviewCues';
 import { useSessionReviewSpeech } from '@/composables/session-review/useSessionReviewSpeech';
-import { consoleReplayLink, minSlowThresholdMs } from '@/utils/sessionReview';
+import {
+  buildFindings,
+  consoleReplayLink,
+  formatDurationMs,
+  minSlowThresholdMs,
+  type FindingKey,
+} from '@/utils/sessionReview';
+import { formatTimeHMS } from '@/utils/format';
+import { sourceLabel } from '@/utils/sessionManager';
 import ReviewArchiveCard from '@/components/session-review/ReviewArchiveCard.vue';
-import ReviewChipsBar from '@/components/session-review/ReviewChipsBar.vue';
 import ReviewDecisionBars from '@/components/session-review/ReviewDecisionBars.vue';
-import SessionTimeStrip from '@/components/session-review/SessionTimeStrip.vue';
+import ReviewFindingsBar from '@/components/session-review/ReviewFindingsBar.vue';
+import ReviewScoreBoard from '@/components/session-review/ReviewScoreBoard.vue';
 import ReviewCuesCard from '@/components/session-review/ReviewCuesCard.vue';
-import ReviewMetricCards from '@/components/session-review/ReviewMetricCards.vue';
 import ReviewReportFrame from '@/components/session-review/ReviewReportFrame.vue';
 import ReviewSpeechCard from '@/components/session-review/ReviewSpeechCard.vue';
+import ReviewToolsCard from '@/components/session-review/ReviewToolsCard.vue';
 import RundownExecutionCard from '@/components/session-review/RundownExecutionCard.vue';
 import SessionViewersCard from '@/components/session-review/SessionViewersCard.vue';
 import WaterlineChartCard from '@/components/session-review/WaterlineChartCard.vue';
@@ -234,10 +235,32 @@ const review = ref<SessionReviewResponse | null>(null);
 const loading = ref(false);
 const errorMessage = ref('');
 
-const { sessions, sessionsLoading, selectedIds, loadSessions, onSelectChange, sessionLabel } =
-  useSessionSelection({ errorMessage });
+const {
+  sessions,
+  sessionsLoading,
+  selectedId,
+  endedOrdered,
+  select,
+  goPrev,
+  goNext,
+  goLatest,
+  loadSessions,
+  sessionLabel,
+} = useSessionSelection({ errorMessage });
 
-/** 流程单执行回看（单场选择时加载；未装配/无事实行时为 null，面板整体隐藏） */
+/** 当前选中场次的 id（null=尚无选择） */
+const sessionId = selectedId;
+
+/** 上一场/下一场按钮可用性：选中场在已结束场次序列里有相邻场才可用 */
+const selectedIndex = computed(() =>
+  endedOrdered.value.findIndex(item => item.live_session_id === selectedId.value),
+);
+const canGoPrev = computed(() => selectedIndex.value > 0);
+const canGoNext = computed(
+  () => selectedIndex.value >= 0 && selectedIndex.value < endedOrdered.value.length - 1,
+);
+
+/** 流程单执行回看（未装配/无事实行时为 null，面板整体隐藏） */
 const rundown = ref<SessionRundownExecutionResponse | null>(null);
 
 /**
@@ -273,31 +296,27 @@ const {
   load: loadCues,
 } = useSessionReviewCues();
 
-/** 复盘聚合请求序号与在途 Promise：快速切换或手动刷新时防乱序、防双发 */
+/** 复盘聚合请求序号与在途 Promise：快速换班或手动刷新时防乱序、防双发 */
 let reviewSeq = 0;
 let inFlightReview: Promise<void> | null = null;
 
-watch(
-  () => selectedIds.value.join(','),
-  () => {
-    void loadReview();
-  },
-);
+watch(selectedId, () => {
+  void loadReview();
+});
 
 /** 工具栏「刷新」：重拉场次列表与当前复盘数据，加载态防重复点击 */
 async function handleRefresh(): Promise<void> {
   if (refreshing.value || sessionsLoading.value || loading.value) return;
   refreshing.value = true;
   try {
-    const beforeKey = selectedIds.value.join(',');
+    const beforeId = selectedId.value;
     const ok = await loadSessions('manual');
     if (!ok) return;
-    const afterKey = selectedIds.value.join(',');
-    if (afterKey !== beforeKey) {
+    if (selectedId.value !== beforeId) {
       // 列表刷新已自动切到更新的默认场次，等待 watch 触发的 loadReview 完成即可，不重复发请求
       await nextTick();
       if (inFlightReview) await inFlightReview;
-    } else if (selectedIds.value.length > 0 || review.value !== null) {
+    } else if (selectedId.value !== null || review.value !== null) {
       await loadReview();
     }
   } finally {
@@ -311,7 +330,7 @@ function loadReview(): Promise<void> {
     loading.value = true;
     errorMessage.value = '';
     try {
-      const resp = await reviewApi.get(selectedIds.value);
+      const resp = await reviewApi.get(selectedId.value ?? undefined);
       if (seq !== reviewSeq) return;
       review.value = resp.data;
     } catch (error) {
@@ -323,12 +342,12 @@ function loadReview(): Promise<void> {
     }
     if (seq !== reviewSeq) return;
     archiveActionError.value = '';
-    // 单场语义的几块互不依赖：并行加载，互不阻塞
+    // 单场的几块互不依赖：并行加载，互不阻塞
     await Promise.all([
       loadRundown(),
-      loadArchive(archiveSessionId.value),
-      loadSpeech(archiveSessionId.value),
-      loadCues(archiveSessionId.value),
+      loadArchive(sessionId.value),
+      loadSpeech(sessionId.value),
+      loadCues(sessionId.value),
     ]);
   })();
   inFlightReview = task;
@@ -338,15 +357,15 @@ function loadReview(): Promise<void> {
   return task;
 }
 
-/** 流程单执行仅在单场选择时加载；接口不可用/无事实行按无数据降级（面板隐藏） */
+/** 流程单执行加载；接口不可用/无事实行按无数据降级（面板隐藏） */
 async function loadRundown(): Promise<void> {
-  const ids = selectedIds.value;
-  if (review.value === null || ids.length !== 1) {
+  const id = selectedId.value;
+  if (review.value === null || id === null) {
     rundown.value = null;
     return;
   }
   try {
-    const resp = await liveSessionsApi.rundownExecution(ids[0]);
+    const resp = await liveSessionsApi.rundownExecution(id);
     rundown.value = resp.data;
   } catch {
     rundown.value = null;
@@ -367,7 +386,7 @@ async function removeArchiveLine(line: ArchiveLineItem): Promise<void> {
   archiveActionError.value = '';
   try {
     await commitmentsApi.deleteArchiveLine(line.id);
-    await loadArchive(archiveSessionId.value, { clearLines: false });
+    await loadArchive(sessionId.value, { clearLines: false });
   } catch (error) {
     archiveActionError.value = getApiErrorMessage(error, '删除档案行失败');
   } finally {
@@ -394,73 +413,58 @@ async function removeSpeechLine(line: ReviewSpeechLine): Promise<void> {
     notes.push(`${result.commitments_cleared} 条承诺的原话已标为删除`);
   ElMessage.success(notes.join('；'));
   await Promise.all([
-    loadSpeech(archiveSessionId.value, { clearLines: false }),
-    loadArchive(archiveSessionId.value, { clearLines: false }),
+    loadSpeech(sessionId.value, { clearLines: false }),
+    loadArchive(sessionId.value, { clearLines: false }),
   ]);
 }
 
-/** 单场选择的 brief（多选合并视图为 null——单场语义面板以此为开关） */
-const singleBrief = computed<ReviewSessionBrief | null>(() =>
-  review.value && review.value.sessions.length === 1 ? review.value.sessions[0] : null,
+/** 页头场次信息行（#id · 标题 · 起止时间 · 时长 · 来源） */
+const headMeta = computed<string>(() => {
+  const s = review.value?.session;
+  if (!s) return '';
+  const endLabel = s.ended_at_ms !== null ? formatTimeHMS(s.ended_at_ms) : '进行中';
+  return [
+    `场次 #${s.live_session_id}`,
+    s.title ?? '',
+    `${formatTimeHMS(s.started_at_ms)}–${endLabel}`,
+    formatDurationMs(s.duration_ms),
+    `来源 ${sourceLabel(s.source)}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+});
+
+/** 选中彩排场：模拟观众数据可能混入统计（默认选中只认正式场，出现即显式选择） */
+const includesRehearsal = computed<boolean>(() =>
+  sessions.value.some(
+    item => item.kind === 'rehearsal' && item.live_session_id === selectedId.value,
+  ),
 );
+
+/** 右列是否有内容（观众/场内事件/工具调用至少一项有数） */
+const hasRightColumn = computed<boolean>(() => {
+  const r = review.value;
+  if (!r) return false;
+  return Boolean(r.viewers || r.game.items.length || r.tools.by_tool.length);
+});
 
 /** 材料段当前 tab（档案/台词/线索/报告） */
 const materialTab = ref('archive');
 
-/**
- * 场次时间条窗口（单场语义）：左端=开播、右端=收播；进行中场次右端取聚合窗
- * 右端（后端以当前时刻为窗口右缘）。零宽窗口为 null（组件不渲染）。
- */
-const timeStrip = computed<{ sessionId: number; startMs: number; endMs: number } | null>(() => {
-  const brief = singleBrief.value;
-  const r = review.value;
-  if (!brief || !r) return null;
-  const endMs = brief.ended_at_ms ?? r.window_end_ms;
-  if (endMs <= brief.started_at_ms) return null;
-  return { sessionId: brief.live_session_id, startMs: brief.started_at_ms, endMs };
-});
-
-/** 选中含彩排场：模拟观众数据可能混入统计（默认选中只认正式场，出现即显式选择） */
-const includesRehearsal = computed<boolean>(() => {
-  const chosen = new Set(selectedIds.value);
-  return sessions.value.some(item => item.kind === 'rehearsal' && chosen.has(item.live_session_id));
-});
-
-/** 场次档案挂在单场语义上：合并视图不拉档案（没有对应的单场） */
-const archiveSessionId = computed<number | null>(() => singleBrief.value?.live_session_id ?? null);
-
-/**
- * 复盘报告 iframe 地址（静态路由 /api/v1/review/files/ 下，相对引用的
- * report.css / report.js 同目录解析）；多选合并或报告未生成为 null。
- */
+/** 复盘报告 iframe 地址（静态路由 /api/v1/review/files/ 下，同目录相对引用自解析） */
 const reportSrc = computed<string | null>(() => {
-  const file = review.value && review.value.sessions.length === 1 ? review.value.report_file : null;
+  const file = review.value?.report_file;
   return file ? `/api/v1/review/files/${encodeURIComponent(file)}` : null;
 });
 
 /** 控制台回看深链（本场预过滤；at=时刻锚点） */
 function replayLink(atMs?: number): string {
-  const brief = singleBrief.value;
-  return brief ? consoleReplayLink(brief.live_session_id, atMs) : '/live';
+  return sessionId.value !== null ? consoleReplayLink(sessionId.value, atMs) : '/live';
 }
 
-const silenceLink = computed<string | null>(() => {
-  const start = review.value?.speech.longest_silence_start_ms;
-  return start != null ? replayLink(start) : null;
-});
-
-const latencyMaxLink = computed<string | null>(() => {
-  const at = review.value?.decisions.latency.max_at_ms;
-  return at != null ? replayLink(at) : null;
-});
-
-const eventReviewLink = computed<string>(() => {
-  const r = review.value;
-  if (!r || !r.sessions.length) return '/live';
-  // 多选合并时携带全部场次 id（LiveObserver 按序取首个命中进回看）
-  const ids = selectedIds.value.length ? selectedIds.value : r.sessions.map(s => s.live_session_id);
-  return `/live?session=${ids.join(',')}`;
-});
+const eventReviewLink = computed<string>(() =>
+  sessionId.value !== null ? `/live?session=${sessionId.value}` : '/live',
+);
 
 const llmHistoryLink = computed<string>(() => {
   const r = review.value;
@@ -468,23 +472,48 @@ const llmHistoryLink = computed<string>(() => {
   return `/llm/history?start_time=${r.window_start_ms}&end_time=${r.window_end_ms}`;
 });
 
-/** 失败调用卡深链：时间窗 + 仅失败（无失败调用或无时间窗为 null，卡上不渲染跳转） */
-const llmFailedLink = computed<string | null>(() => {
-  const r = review.value;
-  if (!r || !r.window_start_ms || r.llm.overall.failed_calls === 0) return null;
-  return `${llmHistoryLink.value}&success_only=false`;
-});
+/** 体检结论判定（前端纯函数，含流程单环节停留检查） */
+const findingsResult = computed(() =>
+  review.value
+    ? buildFindings(review.value, { rundownSegments: rundown.value?.segments })
+    : { findings: [], normalChecks: [] },
+);
 
-/** 慢调用卡深链：时间窗 + 耗时下限（各 profile 阈值最小值，与卡计数同源宽松口径） */
-const llmSlowLink = computed<string | null>(() => {
+/** 体检结论各检查项的跳转链接（按 key 配，无链接的检查不出跳转） */
+const findingLinks = computed<Partial<Record<FindingKey, string>>>(() => {
+  const links: Partial<Record<FindingKey, string>> = {};
   const r = review.value;
-  if (!r || !r.window_start_ms || r.llm.overall.slow_calls === 0) return null;
-  return `${llmHistoryLink.value}&latency_gt_ms=${minSlowThresholdMs(r.llm.slow_thresholds ?? {})}`;
+  if (!r) return links;
+  if (r.speech.longest_silence_start_ms != null) {
+    links.silence = replayLink(r.speech.longest_silence_start_ms);
+  }
+  if (r.decisions.latency.max_at_ms != null) {
+    links.latency_p90 = replayLink(r.decisions.latency.max_at_ms);
+  }
+  if (r.llm.overall.failed_calls > 0 && r.window_start_ms) {
+    links.llm_failed = `${llmHistoryLink.value}&success_only=false`;
+  }
+  if (r.llm.overall.slow_calls > 0 && r.window_start_ms) {
+    links.slow_calls = `${llmHistoryLink.value}&latency_gt_ms=${minSlowThresholdMs(r.llm.slow_thresholds ?? {})}`;
+  }
+  links.task_failure = eventReviewLink.value;
+  links.tts = eventReviewLink.value;
+  links.tool_failure_rate = eventReviewLink.value;
+  links.unknown_tool = eventReviewLink.value;
+  links.circuit = eventReviewLink.value;
+  if (rundown.value?.segments.length) {
+    // 环节起点回看：取超预计最严重环节的进入时刻
+    const worst = [...rundown.value.segments]
+      .filter(seg => seg.expected_ms !== null && seg.expected_ms > 0 && seg.dwell_ms > 0)
+      .sort((a, b) => b.dwell_ms / (b.expected_ms ?? 1) - a.dwell_ms / (a.expected_ms ?? 1))[0];
+    if (worst) links.dwell = replayLink(worst.entered_at_ms);
+  }
+  return links;
 });
 
 function exportPackage(): void {
-  // 同源直链下载（浏览器接管 zip 流式响应）；合并多场由 ids 表达
-  const url = reviewApi.exportUrl(selectedIds.value);
+  // 同源直链下载（浏览器接管 zip 流式响应）
+  const url = reviewApi.exportUrl(selectedId.value ?? undefined);
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = '';
@@ -519,10 +548,19 @@ function exportPackage(): void {
   font-size: 13px;
 }
 
+/* 页头场次信息行（标题行下方，场次元数据从原 chips 条挪入） */
+.review-head-meta {
+  margin: -8px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
 .review-actions {
   display: flex;
   gap: 8px;
   align-items: center;
+  flex-wrap: wrap;
 }
 
 .review-select {
@@ -533,7 +571,7 @@ function exportPackage(): void {
   border-radius: var(--radius-md);
 }
 
-/* ②明细段：左列过程与资源、右列观众与游戏；右列无内容（合并视图）左列占满 */
+/* 明细段：左列过程与资源、右列观众/事件/工具；右列无内容时左列占满 */
 .detail-section {
   display: grid;
   grid-template-columns: 1.4fr 1fr;

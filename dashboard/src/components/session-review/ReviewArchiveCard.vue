@@ -25,7 +25,6 @@
 /**
  * 场次档案面板（本场整理出的标题 + 原话，可删单行；删一行只影响下一场开播的
  * "上一场"回忆）。加载与删除状态由页面经组合式持有，本卡只负责展示与转发删除。
- * 单场语义（多选合并视图页面不传本卡数据）。
  */
 import type { ArchiveLineItem } from '@/types';
 import ArchiveLineList from '@/components/memory/ArchiveLineList.vue';

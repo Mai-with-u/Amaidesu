@@ -46,7 +46,7 @@
  * 本场台词面板（直播里说过的每一句，逐句可删；删除会连带删掉引用它的档案行）。
  * 加载与删除状态由页面经组合式持有，本卡只负责展示与转发删除意图（二次确认、
  * 删除后的档案联动刷新都在页面）。
- * 单场语义（多选合并视图页面不传本卡数据）。
+ *
  */
 import type { ReviewSpeechLine } from '@/types';
 import { formatTimeHMS } from '@/utils/format';

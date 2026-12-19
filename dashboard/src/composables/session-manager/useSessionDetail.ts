@@ -326,14 +326,17 @@ export function useSessionDetail(options: UseSessionDetailOptions) {
 
   // -------------------- 导出 --------------------
 
-  /** 导出所选场次的数据包地址（复盘页的导出端点，多场合并一个包）；没勾选返回 null */
+  /**
+   * 导出所选场次的数据包地址（复盘页的导出端点，接口已单场化——多场勾选时只导出
+   * 勾选列表中的第一场）；没勾选返回 null。
+   */
   function exportUrl(ids: number[] = []): string | null {
     const target = ids.length ? ids : selectedId.value != null ? [selectedId.value] : [];
     if (!target.length) {
       ElMessage.info('先勾选要导出的场次');
       return null;
     }
-    return reviewApi.exportUrl(target);
+    return reviewApi.exportUrl(target[0]);
   }
 
   return {

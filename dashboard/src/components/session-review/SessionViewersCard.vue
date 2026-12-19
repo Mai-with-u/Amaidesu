@@ -18,7 +18,7 @@
 </template>
 
 <script setup lang="ts">
-/** 观众构成面板：发言观众 / 新·回头观众 / 发言最多观众。单场语义（合并视图页面不传本卡数据）。 */
+/** 观众构成面板：发言观众 / 新·回头观众 / 发言最多观众。 */
 import type { ReviewViewers } from '@/types';
 
 defineProps<{ viewers: ReviewViewers }>();

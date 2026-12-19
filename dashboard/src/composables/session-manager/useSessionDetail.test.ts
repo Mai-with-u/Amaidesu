@@ -30,7 +30,9 @@ vi.mock('@/api', async importOriginal => ({
   },
   commitmentsApi: { resettle: vi.fn() },
   reviewApi: {
-    exportUrl: vi.fn((ids: number[]) => `/api/v1/review/export?ids=${ids.join(',')}`),
+    exportUrl: vi.fn((sessionId?: number) =>
+      sessionId != null ? `/api/v1/review/export?session_id=${sessionId}` : '/api/v1/review/export',
+    ),
   },
 }));
 
@@ -253,10 +255,10 @@ describe('useSessionDetail', () => {
     expect(ElMessage.success).toHaveBeenCalledWith('已删除 2 场');
   });
 
-  it('导出：勾选优先，没给勾选时用当前选中那场', () => {
+  it('导出：接口单场化，取勾选列表第一场；没给勾选时用当前选中那场', () => {
     mockParams = { sessionId: '7' };
     const composable = mount();
-    expect(composable.exportUrl([3, 4])).toBe('/api/v1/review/export?ids=3,4');
-    expect(composable.exportUrl()).toBe('/api/v1/review/export?ids=7');
+    expect(composable.exportUrl([3, 4])).toBe('/api/v1/review/export?session_id=3');
+    expect(composable.exportUrl()).toBe('/api/v1/review/export?session_id=7');
   });
 });
