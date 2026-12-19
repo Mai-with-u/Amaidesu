@@ -80,10 +80,10 @@
           </template>
 
           <!-- 标量项控件：items 是 unknown[]，模板分支守卫 TS 推导不了元素类型，
-               按分支断言收窄（:model-value + @update:model-value 与 v-model 等价） -->
+               由 script 里的取值函数按分支断言收窄（:model-value + @update:model-value 与 v-model 等价） -->
           <template v-else-if="itemSchema?.type === 'integer'">
             <el-input-number
-              :model-value="items[index] as number | undefined"
+              :model-value="numberItemAt(index)"
               size="small"
               :min="itemSchema.validation?.min"
               :max="itemSchema.validation?.max"
@@ -95,7 +95,7 @@
 
           <template v-else-if="itemSchema?.type === 'float'">
             <el-input-number
-              :model-value="items[index] as number | undefined"
+              :model-value="numberItemAt(index)"
               size="small"
               :min="itemSchema.validation?.min"
               :max="itemSchema.validation?.max"
@@ -131,7 +131,7 @@
           <!-- 未知类型 -->
           <template v-else>
             <el-input
-              :model-value="items[index] as string | undefined"
+              :model-value="stringItemAt(index)"
               size="small"
               :placeholder="`类型: ${itemSchema?.type}`"
               @update:model-value="items[index] = $event"
@@ -274,6 +274,16 @@ function itemTitle(index: number): string {
     }
   }
   return `#${index + 1}`;
+}
+
+// 标量项取值：items 是 unknown[]，按分支把元素断言收窄成控件需要的类型
+// （断言放 script，模板表达式不出现竖线，避免被 vue/no-deprecated-filter 误判为过滤器）
+function numberItemAt(index: number): number | undefined {
+  return items.value[index] as number | undefined;
+}
+
+function stringItemAt(index: number): string | undefined {
+  return items.value[index] as string | undefined;
 }
 
 // 元素字段读写

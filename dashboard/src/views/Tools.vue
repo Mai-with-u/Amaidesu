@@ -298,7 +298,7 @@
                   />
                   <el-input-number
                     v-else-if="entry.spec.type === 'integer' || entry.spec.type === 'number'"
-                    :model-value="formModel[entry.key] as number | undefined"
+                    :model-value="numberParam(entry.key)"
                     @update:model-value="formModel[entry.key] = $event"
                     class="param-number"
                     :step="entry.spec.type === 'integer' ? 1 : 0.1"
@@ -308,7 +308,7 @@
                   />
                   <el-input
                     v-else
-                    :model-value="formModel[entry.key] as string | undefined"
+                    :model-value="stringParam(entry.key)"
                     @update:model-value="formModel[entry.key] = $event"
                     type="textarea"
                     :autosize="{ minRows: 1, maxRows: 6 }"
@@ -441,6 +441,16 @@ const {
   onInvoke,
   resultViews,
 } = useToolDetail();
+
+// 参数表单取值：formModel 是 Record<string, unknown>，按参数类型把值断言收窄成
+// 控件需要的类型（断言放 script，模板表达式不出现竖线，避免被 vue/no-deprecated-filter 误判为过滤器）
+function numberParam(key: string): number | undefined {
+  return formModel.value[key] as number | undefined;
+}
+
+function stringParam(key: string): string | undefined {
+  return formModel.value[key] as string | undefined;
+}
 
 const { healthTooltip } = useToolHealth(tools);
 
