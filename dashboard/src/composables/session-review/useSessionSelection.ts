@@ -21,8 +21,9 @@ import { useRoute } from 'vue-router';
 import { liveSessionsApi } from '@/api';
 import type { LiveSessionItem } from '@/types';
 import { getApiErrorMessage } from '@/utils/apiError';
-import { formatDateTime } from '@/utils/format';
+import { formatDateTimeMinute } from '@/utils/format';
 import { parseSessionDeepLink } from '@/utils/sessionDeepLink';
+import { sessionSummary } from '@/utils/sessionManager';
 
 export interface UseSessionSelectionOptions {
   /** 页面级错误横幅：列表加载失败写入、成功清空（与复盘聚合错误共用一格） */
@@ -165,18 +166,51 @@ export function useSessionSelection(options: UseSessionSelectionOptions) {
     void loadSessions('activated');
   });
 
-  /** 选场器选项文案：彩排标注 + 标题 + 进行中标注 + 开播时间 */
+  /**
+   * 选场器选项第一行文案：开播时间（定长到分）在前保证各选项时间列对齐，
+   * 后接标题；彩排标注与进行中标注贴近标题不变语义。
+   */
   function sessionLabel(item: LiveSessionItem): string {
     const title = item.title || `场次 #${item.live_session_id}`;
     // 彩排场显式标注（默认选中不会落在它上面，选中即用户显式行为）
     const rehearsal = item.kind === 'rehearsal' ? '彩排 · ' : '';
     // 进行中场次在列表中显式标注，避免被误当历史场次深链回看
     const ongoing = item.ended_at_ms === null ? '（进行中）' : '';
-    return `${rehearsal}${title}${ongoing} · ${formatDateTime(item.started_at_ms)}`;
+    return `${formatDateTimeMinute(item.started_at_ms)} · ${rehearsal}${title}${ongoing}`;
   }
+
+  /**
+   * 选场器选项第二行文案（这场发生了什么）：运营备注优先、模型概览兜底，
+   * 取值口径与场次管理页共用同一份 sessionSummary；两者皆空返回空串（该行不渲染）。
+   */
+  function sessionOverviewText(item: LiveSessionItem): string {
+    return sessionSummary(item).text;
+  }
+
+  /** 下拉搜索关键词（el-select filterable 的自定义匹配交本组合式过滤） */
+  const sessionFilterQuery = ref('');
+
+  /** 下拉搜索回调：只记录关键词，过滤结果由 filteredSessions 计算得出 */
+  function filterSessions(query: string): void {
+    sessionFilterQuery.value = query;
+  }
+
+  /**
+   * 下拉当前应展示的场次：按关键词匹配 时间 + 标题 + 备注/概览文本（大小写
+   * 不敏感）；空关键词（含下拉刚打开时的重置）展示全部。
+   */
+  const filteredSessions = computed<LiveSessionItem[]>(() => {
+    const query = sessionFilterQuery.value.trim().toLowerCase();
+    if (!query) return sessions.value;
+    return sessions.value.filter(item =>
+      `${sessionLabel(item)} ${sessionOverviewText(item)}`.toLowerCase().includes(query),
+    );
+  });
 
   return {
     sessions,
+    filteredSessions,
+    filterSessions,
     sessionsLoading,
     selectedId,
     endedOrdered,
@@ -186,5 +220,6 @@ export function useSessionSelection(options: UseSessionSelectionOptions) {
     goLatest,
     loadSessions,
     sessionLabel,
+    sessionOverviewText,
   };
 }

@@ -33,17 +33,24 @@
         <el-select
           :model-value="selectedId"
           filterable
-          placeholder="选择场次（可搜索标题/日期）"
+          :filter-method="filterSessions"
+          placeholder="选择场次（可搜索时间/标题/概览）"
           class="review-select"
           :loading="sessionsLoading"
           @update:model-value="select"
         >
           <el-option
-            v-for="item in sessions"
+            v-for="item in filteredSessions"
             :key="item.live_session_id"
             :label="sessionLabel(item)"
             :value="item.live_session_id"
-          />
+          >
+            <!-- 两行选项：第一行时间+标题，第二行"这场发生了什么"（无则不渲染） -->
+            <div class="review-option-line1">{{ sessionLabel(item) }}</div>
+            <div v-if="sessionOverviewText(item)" class="review-option-line2">
+              {{ sessionOverviewText(item) }}
+            </div>
+          </el-option>
         </el-select>
         <el-button
           class="review-nav-btn"
@@ -67,6 +74,11 @@
       </div>
     </header>
     <p v-if="headMeta" class="review-head-meta">{{ headMeta }}</p>
+    <!-- 这场发生了什么：备注优先（带小标）、模型概览兜底，双空整行不显示 -->
+    <p v-if="headSummary.text" class="review-head-overview">
+      <span v-if="headSummary.fromNotes" class="review-overview-chip">备注</span
+      >{{ headSummary.text }}
+    </p>
 
     <el-alert
       v-if="errorMessage"
@@ -213,7 +225,7 @@ import {
   type FindingKey,
 } from '@/utils/sessionReview';
 import { formatTimeHMS } from '@/utils/format';
-import { sourceLabel } from '@/utils/sessionManager';
+import { sessionSummary, sourceLabel } from '@/utils/sessionManager';
 import ReviewArchiveCard from '@/components/session-review/ReviewArchiveCard.vue';
 import ReviewDecisionBars from '@/components/session-review/ReviewDecisionBars.vue';
 import ReviewFindingsBar from '@/components/session-review/ReviewFindingsBar.vue';
@@ -237,6 +249,8 @@ const errorMessage = ref('');
 
 const {
   sessions,
+  filteredSessions,
+  filterSessions,
   sessionsLoading,
   selectedId,
   endedOrdered,
@@ -246,6 +260,7 @@ const {
   goLatest,
   loadSessions,
   sessionLabel,
+  sessionOverviewText,
 } = useSessionSelection({ errorMessage });
 
 /** 当前选中场次的 id（null=尚无选择） */
@@ -434,6 +449,15 @@ const headMeta = computed<string>(() => {
     .join(' · ');
 });
 
+/**
+ * 页头"这场发生了什么"概览：备注优先、模型概览兜底（与场次管理页同一取值
+ * 口径 sessionSummary）；双空返回空文本，整行不显示。
+ */
+const headSummary = computed<{ text: string; fromNotes: boolean }>(() => {
+  const item = sessions.value.find(i => i.live_session_id === selectedId.value);
+  return item ? sessionSummary(item) : { text: '', fromNotes: false };
+});
+
 /** 选中彩排场：模拟观众数据可能混入统计（默认选中只认正式场，出现即显式选择） */
 const includesRehearsal = computed<boolean>(() =>
   sessions.value.some(
@@ -554,6 +578,40 @@ function exportPackage(): void {
   color: var(--text-secondary);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
+}
+
+/* 页头"这场发生了什么"概览行：两行钳制，超长省略 */
+.review-head-overview {
+  margin: -4px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 概览来自运营备注时的小标（与场次管理页 meta-chip 同形，本页自持一份） */
+.review-overview-chip {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 8px;
+  border: 1px solid var(--border-color-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* 下拉选项两行制：第一行时间+标题，第二行概览一行截断（次要色） */
+.review-option-line2 {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .review-actions {

@@ -12,6 +12,7 @@ import {
   formatDurationShort,
   formatElapsedMs,
   formatImageSize,
+  formatDateTimeMinute,
   formatLatency,
   formatCountCompact,
   formatThinkingElapsed,
@@ -194,6 +195,13 @@ describe('formatDateTime', () => {
   it('本地时区日期时间（断言结构而非具体小时，兼容时区与 ICU 差异）', () => {
     const text = formatDateTime(Date.UTC(2026, 8, 26, 12, 30, 5));
     expect(text).toMatch(/^\d{4}[/-]\d{2}[/-]\d{2}[ T]\d{2}:\d{2}:\d{2}$/);
+  });
+});
+
+describe('formatDateTimeMinute', () => {
+  it('精确到分的定长日期时间（不含秒，兼容时区与 ICU 差异）', () => {
+    const text = formatDateTimeMinute(Date.UTC(2026, 8, 26, 12, 30, 5));
+    expect(text).toMatch(/^\d{4}[/-]\d{2}[/-]\d{2}[ T]\d{2}:\d{2}$/);
   });
 });
 

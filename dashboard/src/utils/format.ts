@@ -42,6 +42,21 @@ export function formatDateTime(timestamp: number): string {
 }
 
 /**
+ * 日期时间（本地时区，精确到分；选场器等定长对齐场景，秒位不需要）。
+ */
+export function formatDateTimeMinute(timestamp: number): string {
+  const date = new Date(timestamp);
+  return date.toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
+/**
  * 时刻 → 本地 HH:MM（24 小时制）。
  */
 export function formatTimeHM(ms: number): string {

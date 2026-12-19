@@ -77,7 +77,14 @@ const KeepAliveHost = defineComponent({
 
 function makeSession(
   id: number,
-  options: { title?: string; ended?: boolean; startedAtMs?: number; kind?: SessionKind } = {},
+  options: {
+    title?: string;
+    ended?: boolean;
+    startedAtMs?: number;
+    kind?: SessionKind;
+    notes?: string | null;
+    overview?: string | null;
+  } = {},
 ): LiveSessionItem {
   const startedAt = options.startedAtMs ?? 1_700_000_000_000 + id * 3_600_000;
   return {
@@ -85,7 +92,7 @@ function makeSession(
     source: 'manual',
     kind: options.kind ?? 'live',
     title: options.title ?? `第 ${id} 场`,
-    notes: null,
+    notes: options.notes ?? null,
     room_id: 'room-1',
     platform: 'bilibili',
     started_at_ms: startedAt,
@@ -95,7 +102,7 @@ function makeSession(
     settled_at_ms: options.ended === false ? null : startedAt + 1_900_000,
     settle_attempts: 0,
     reviewed_at_ms: null,
-    overview: null,
+    overview: options.overview ?? null,
     state: 'settled',
     settle_failure: null,
   };
@@ -516,6 +523,84 @@ describe('SessionReview 布局结构（记分板/体检结论/明细/材料）',
     const board = wrapper.find('[aria-label="记分板"]');
     expect(board.classes()).toContain('score-board');
     expect(board.findAll('.score-group')).toHaveLength(5);
+  });
+});
+
+describe('SessionReview 选场器选项与页头概览', () => {
+  it('下拉选项第一行开播时间（定长）在前、标题在后', async () => {
+    api.liveSessionsApi.list.mockResolvedValue({
+      data: { items: [makeSession(78, { title: '最新已结束场次', ended: true })] },
+    });
+
+    const { wrapper } = await mountInKeepAlive();
+    const option = wrapper.findComponent(ElOption);
+    expect(String(option.props('label'))).toMatch(
+      /^\d{4}\/\d{2}\/\d{2}[ T\u202F]\d{2}:\d{2} · 最新已结束场次$/,
+    );
+  });
+
+  it('下拉选项两行制：有概览时第二行渲染备注/概览文本，无概览时只有一行', async () => {
+    api.liveSessionsApi.list.mockResolvedValue({
+      data: {
+        items: [
+          makeSession(78, {
+            title: '有概览场',
+            ended: true,
+            notes: '运营备注',
+            overview: '模型概览',
+          }),
+          makeSession(77, { title: '无概览场', ended: true }),
+        ],
+      },
+    });
+
+    const { wrapper } = await mountInKeepAlive();
+    const options = wrapper.findAllComponents(ElOption);
+    expect(options).toHaveLength(2);
+
+    // 选项 slot 内容（popper 未展开也持有 vnode）：第二行概览，备注优先
+    const slotVnodesOf = (option: VueWrapper) =>
+      ((option.vm.$slots.default as () => unknown[])?.() ?? []) as { props?: { class?: string } }[];
+    const first = slotVnodesOf(options[0]);
+    expect(first.some(v => v.props?.class === 'review-option-line2')).toBe(true);
+    const second = slotVnodesOf(options[1]);
+    expect(second.some(v => v.props?.class === 'review-option-line2')).toBe(false);
+  });
+
+  it('页头概览行：备注优先带「备注」小标', async () => {
+    api.liveSessionsApi.list.mockResolvedValue({
+      data: {
+        items: [makeSession(78, { ended: true, notes: '手写备注', overview: '模型概览' })],
+      },
+    });
+
+    const { wrapper } = await mountInKeepAlive();
+    const line = wrapper.find('.review-head-overview');
+    expect(line.exists()).toBe(true);
+    expect(line.text()).toContain('手写备注');
+    expect(line.find('.review-overview-chip').text()).toBe('备注');
+    expect(line.text()).not.toContain('模型概览');
+  });
+
+  it('页头概览行：无备注时兜底显示模型概览，无小标', async () => {
+    api.liveSessionsApi.list.mockResolvedValue({
+      data: { items: [makeSession(78, { ended: true, overview: '模型概览' })] },
+    });
+
+    const { wrapper } = await mountInKeepAlive();
+    const line = wrapper.find('.review-head-overview');
+    expect(line.exists()).toBe(true);
+    expect(line.text()).toContain('模型概览');
+    expect(line.find('.review-overview-chip').exists()).toBe(false);
+  });
+
+  it('页头概览行：备注与概览双空时整行不显示', async () => {
+    api.liveSessionsApi.list.mockResolvedValue({
+      data: { items: [makeSession(78, { ended: true })] },
+    });
+
+    const { wrapper } = await mountInKeepAlive();
+    expect(wrapper.find('.review-head-overview').exists()).toBe(false);
   });
 });
 
