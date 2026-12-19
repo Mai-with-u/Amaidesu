@@ -787,6 +787,22 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="template:amaidesu_minecraft_agent",
         required=("区分现实时间与游戏昼夜", "只看当前游戏世界昼夜"),
     ),
+    # === amaidesu_minecraft_agent（工作笔记刷新） ===
+    PromptRule(
+        rule_id="game-notebook-refresh-after-long-task",
+        incident="出处未写明，原测试 tests/agents/minecraft/test_silence_nudge_and_notebook_prompt.py::test_minecraft_agent_prompt_mentions_refreshing_notebook_after_long_task",
+        summary="工作笔记条款正向提示长时施工或阶段性大任务完工收尾时及时刷新笔记，不让笔记长期滞后于现状。",
+        prompt="template:amaidesu_minecraft_agent",
+        required=("长时施工或阶段性大任务完工与收尾时", "避免笔记长期滞后于现状"),
+    ),
+    # === LEAD_MODE_PROMPT_SECTION（久静时主动交代） ===
+    PromptRule(
+        rule_id="lead-mode-prolonged-silence-commentary",
+        incident="出处未写明，原测试 tests/agents/minecraft/test_silence_nudge_and_notebook_prompt.py::test_minecraft_agent_prompt_mentions_refreshing_notebook_after_long_task",
+        summary="直播间已持续久静时，游戏主控结合在跑任务进展、周边观察或打算向观众交代一句，避免长时间冷场。",
+        prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
+        required=("持续久静", "避免长时间冷场"),
+    ),
     # === 主控期准备下播通知（非事故，新功能防回归：收尾通知规则要压过持续推进那条） ===
     PromptRule(
         rule_id="game-lead-wrapup-notice-overrides-push-on",

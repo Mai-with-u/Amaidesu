@@ -1,4 +1,4 @@
-"""长施工挂起期连续静默提醒升级与长任务完工更新笔记提示的回归测试。"""
+"""长施工挂起期连续静默提醒升级的回归测试（升级与否、计数不清零、危急窗极简）。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from typing import Any, Dict, List
 import pytest
 
 from src.agents.minecraft.lead_mode import (
-    LEAD_MODE_PROMPT_SECTION,
     PROLONGED_SILENCE_MS,
     PROLONGED_SILENCE_NUDGE_COUNT,
     SILENCE_NUDGE_PREFIX,
@@ -24,7 +23,6 @@ from src.modules.agents import (
 )
 from src.modules.events.event_bus import EventBus
 from src.modules.llm.payload import Response
-from src.modules.prompts import get_prompt_manager, reset_prompt_manager
 from src.modules.tools.registry import ToolRegistry
 from src.modules.tools.tasks import TaskRecords
 from tests.agents.minecraft._wiring_helpers import StreamerPlaceholder
@@ -293,13 +291,5 @@ async def test_silence_nudge_streak_not_reset_when_commentary_accepted_but_not_s
         await bus.cleanup()
 
 
-def test_minecraft_agent_prompt_mentions_refreshing_notebook_after_long_task() -> None:
-    """提示词在工作笔记条款中正向提示长时施工或阶段性大任务完工收尾时及时刷新笔记。"""
-    reset_prompt_manager()
-    try:
-        rendered = get_prompt_manager().render("amaidesu_minecraft_agent")
-    finally:
-        reset_prompt_manager()
-    assert "长时施工或阶段性大任务完工与收尾时，及时刷新笔记" in rendered
-    assert "避免笔记长期滞后于现状" in rendered
-    assert "持续久静" in LEAD_MODE_PROMPT_SECTION
+# 提示词散文断言（工作笔记及时刷新条款、久静时主动交代一句）已迁入
+# tests/agents/prompt_rules.py 清单，由 tests/agents/test_prompt_rules.py 统一核对。
