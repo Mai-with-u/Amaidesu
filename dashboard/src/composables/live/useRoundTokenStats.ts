@@ -10,6 +10,11 @@
  * 上下文窗口：model_name → token 总量，取自 GET /llm/usage 装配期快照，
  * 整页只取一次——窗口来自 [[llm_models]].context_window 配置，改配置需重启
  * 应用，运行期不变。未配置（0）的模型不进映射，水位胶囊按 v-if 隐藏。
+ *
+ * keep-alive 生命周期语义：本组合式不随激活态启停，无常驻定时器或订阅；
+ * 取数只由 entries 的变化驱动，失活期间 entries 是否继续变化由调用方决定。
+ * 唯一的防抖取数定时器在组件作用域销毁时清理（onScopeDispose）；页面失活
+ * （keep-alive 缓存）不触发作用域销毁，所以失活不会停掉已经在等的防抖取数。
  */
 import { onScopeDispose, ref, watch, type Ref } from 'vue';
 import { llmApi } from '@/api';
