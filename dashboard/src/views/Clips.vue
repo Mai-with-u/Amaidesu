@@ -15,6 +15,7 @@ import { formatDateTimeCn, formatDateMD, formatTimeHM } from '@/utils/format';
 import { parseSessionDeepLink } from '@/utils/sessionDeepLink';
 import { WEEKDAY_NAMES_CN, sessionSummary } from '@/utils/sessionManager';
 import { formatLocalDateTime, formatRelClock, parseLocalDateTime } from '@/utils/clipsTime';
+import { isEditableTarget } from '@/utils/keyboardTarget';
 import {
   matchCatalogEntryName,
   matchSessionFilter,
@@ -226,13 +227,11 @@ watch(preview, p => {
   if (!p) playheadMs.value = null;
 });
 
-/** 核对键盘：Enter 确认当前段、X 弃用（播放键与入出点在播放器组件内监听） */
+/** 核对键盘：Enter 确认当前段、X 弃用（播放键与入出点在播放器组件内监听）。
+ *  比共享判定多放行 BUTTON：按钮聚焦时空格/回车仍是按钮自己的语义 */
 function interactiveTarget(event: KeyboardEvent): boolean {
   const target = event.target as HTMLElement | null;
-  if (target === null) return false;
-  return (
-    target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName)
-  );
+  return isEditableTarget(event) || (target !== null && ['BUTTON'].includes(target.tagName));
 }
 
 function onReviewKeydown(event: KeyboardEvent): void {
@@ -481,6 +480,7 @@ function fileExtOf(file: RecordingFileInfo): string {
 }
 
 function onPreviewFile(file: RecordingFileInfo): void {
+  holdPauseOnLoad.value = false; // 其他预览入口不受拖动浏览的暂停标记影响
   void openPreview({
     sourcePath: file.path,
     title: `整段素材：${file.file_name}`,
@@ -501,6 +501,7 @@ function pickFileForWallMs(wallMs: number): RecordingFileInfo | undefined {
 const REVIEW_CONTEXT_MS = 5000;
 
 function onPreviewSegment(segment: ClipSegment): void {
+  holdPauseOnLoad.value = false; // 其他预览入口不受拖动浏览的暂停标记影响
   const file = pickFileForWallMs(segment.start_ms);
   if (!file) {
     ElMessage.info('该场没有匹配到录播文件，无法预览');
@@ -516,6 +517,7 @@ function onPreviewSegment(segment: ClipSegment): void {
 }
 
 function onPreviewOutput(segment: ClipSegment): void {
+  holdPauseOnLoad.value = false; // 其他预览入口不受拖动浏览的暂停标记影响
   const output = outputsOf(segment)[0];
   if (!output) return;
   void openPreview({
@@ -527,10 +529,13 @@ function onPreviewOutput(segment: ClipSegment): void {
   });
 }
 
-/** 时间轴跳转：整场直服中直接改播放位置；否则秒开跳转点附近 ±30 秒的现转窗口 */
+/** 时间轴跳转：整场直服中直接改播放位置；否则秒开跳转点附近 ±30 秒的现转窗口。
+ *  holdPause=true（拖动浏览结束）时这次加载不自动开播，停在所指时刻。 */
 const SEEK_WINDOW_MS = 30000;
 
-function seekPreviewTo(ms: number): void {
+function seekPreviewTo(ms: number, holdPause = false): void {
+  // 每次跳转都重设标记：拖动浏览置 true，其余入口显式回 false，标记不会残留
+  holdPauseOnLoad.value = holdPause;
   const file = pickFileForWallMs(ms);
   const current = preview.value;
   if (file && current?.wholeFile && current.sourcePath === file.path && playerRef.value) {
@@ -549,6 +554,34 @@ function seekPreviewTo(ms: number): void {
     durationMs: 0,
     contextMs: SEEK_WINDOW_MS,
   });
+}
+
+// ---- 时间轴拖动浏览：拖动中只有整场直服才逐次定位，其余情况松手才开窗口 ----
+// 非整场预览（段级现转/产物）每次跳转都要后端现转一段视频，拖动中逐次定位
+// 会打出转码风暴；scrub-end 时才用现有 seekPreviewTo 一次定位。
+
+/**
+ * 拖动浏览结束的开窗不自动播放（松手保持暂停，剪辑软件通行行为）。
+ * 标记在 scrub-end 置位、加载完成（ready）时清除，只对紧随其后那一次加载
+ * 生效；期间其他入口（点段块/预览按钮等）打开的预览仍自动开播。
+ */
+const holdPauseOnLoad = ref(false);
+
+function onScrubStart(): void {
+  // 拖动浏览期间视频暂停，松手后保持暂停（剪辑软件的通行行为）
+  playerRef.value?.pause();
+}
+
+function onScrubSeek(ms: number): void {
+  const file = pickFileForWallMs(ms);
+  const current = preview.value;
+  if (file && current?.wholeFile && current.sourcePath === file.path) {
+    playerRef.value?.seekToWall(ms);
+  }
+}
+
+function onScrubEnd(ms: number): void {
+  seekPreviewTo(ms, true);
 }
 
 // ---- 归属人工修正：移出 / 恢复 / 匹配（选文件 + 确认开始时刻）----
@@ -1044,6 +1077,7 @@ onBeforeUnmount(() => {
                 ref="playerRef"
                 :preview="preview"
                 :preview-converting="previewConverting"
+                :pause-on-load="holdPauseOnLoad"
                 :can-mark="!!preview"
                 :session-start-ms="selectedSession?.started_at_ms ?? 0"
                 :loop-wall-range="playerLoopWallRange"
@@ -1228,7 +1262,7 @@ onBeforeUnmount(() => {
             <section v-loading="detailLoading" class="clip-card clip-timeline-card">
               <h3 class="clip-section-title">
                 切段时间轴<span class="clip-settings-hint"
-                  >点击跳转播放 · 按住空白拖动建段 · 拖段边微调</span
+                  >按住拖动查看画面 · Ctrl+按住拖动建段 · 滚轮/Ctrl+滚轮缩放 · 拖段边微调</span
                 >
               </h3>
               <SegmentTimeline
@@ -1243,6 +1277,9 @@ onBeforeUnmount(() => {
                 @resize="onResize"
                 @create="onCreate"
                 @seek="seekPreviewTo"
+                @scrub-start="onScrubStart"
+                @scrub-seek="onScrubSeek"
+                @scrub-end="onScrubEnd"
               />
             </section>
           </div>

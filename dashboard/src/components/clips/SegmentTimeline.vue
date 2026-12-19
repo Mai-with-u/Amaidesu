@@ -1,29 +1,47 @@
 <script setup lang="ts">
 /**
- * 切片段时间轴：上方全场概览条 + 下方主轨（可放大到选中段邻域）。
+ * 切段时间轴：上方全场概览条（小地图）+ 下方主轨与标尺。
  *
- * 交互（对齐视频编辑器惯例，不需要文字说明也能猜对）：
- * - 主轨单击空白 → 播放器跳到该时刻（抛出 seek）
- * - 主轨空白按下拖动 → 框选区间，松手新建一段（抛出 create；拖动不足 5 秒视为误触，按单击跳转处理）
- * - 主轨单击色块 → 选中（抛出 select；父组件同时联动预览）
- * - 拖动色块左右边缘 → 调整起止（pointer 事件，pointerup 才提交）
- * - 选中段时主轨自动放大到该段邻域（秒级精度拖边）；概览条点击移动放大窗口、
- *   「显示全场」退出放大；概览条未放大时点击 = 跳转播放
+ * 交互（对齐剪辑软件惯例）：
+ * - 拖动浏览：在标尺任意位置或轨道空白处按住拖动 = 移动播放头看画面（抛出
+ *   scrub-start / scrub-seek / scrub-end）；没有播放头时画一条跟随指针的浏览
+ *   位置线，松手才由页面打开预览定位
+ * - 单击标尺/轨道空白 = 跳转到该时刻（同样走 scrub 序列，最终一次 seek）
+ * - 划区间建段：轨道空白处 Ctrl+按住拖动，松手建段（移动超过阈值才进入划区间、
+ *   区间满最短时长才建，否则按单击跳转处理）
+ * - 段块单击选中（抛出 select）；拖动段块左右边缘调整起止（pointerup 才提交）
+ * - 连续缩放：Ctrl/Alt+滚轮围绕指针缩放；放大状态下普通滚轮水平平移；快捷键
+ *   = 放大 / - 缩小 / \ 回全场；选中段时保证可见（过小则放大到八成宽）
+ * - 概览条是纯小地图：拖动/单击移动视图窗口；全场视图下不响应点击
+ * - 键盘：Home/End 跳场次起终点，↑/↓ 跳上/下一个剪辑点。监听随页面激活态
+ *   启停（onActivated/onDeactivated），页面在 keep-alive 内，切走后不得继续响应
  *
- * 密度轨：主轨底部一层聊天密度直方图（弹幕/台词活跃度的视觉线索，帮助找
- * "值得切的时刻"与定位切点），数据由父组件取自密度端点。
- *
- * 素材轨：密度轨上方一层稀疏标记（礼物/醒目留言/上舰/游戏事件的时刻），
- * "值得看的事堆在哪几个时刻"的空间线索，点击跳转播放；数据随本场记录的
- * 已加载范围补全（父组件从记录流投影）。
- *
- * 播放头（playheadMs）实时标记播放位置，只画在当前视图范围内。
+ * 密度轨与素材轨是"值得切的时刻在哪里"的视觉线索：密度轨画聊天活跃度直方图，
+ * 素材轨画礼物/醒目留言/上舰/游戏事件标记，点击标记跳转播放。
  *
  * 色块颜色按状态：suggested=AI 建议色 / confirmed=确认色 / done=完成色 /
  * failed=失败色 / cutting=进行色 / dismissed=置灰。
  */
-import { computed, ref, watch } from 'vue';
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue';
 import { formatRelClock } from '@/utils/clipsTime';
+import { isEditableTarget } from '@/utils/keyboardTarget';
+import {
+  chooseTickStepMs,
+  clampWindow,
+  createFrameThrottle,
+  cutPointsOf,
+  DRAG_THRESHOLD_PX,
+  ensureSegmentVisible,
+  MIN_CREATE_SPAN_MS,
+  nextCutPointMs,
+  panWindow,
+  pointerIntent,
+  prevCutPointMs,
+  rulerSubTicks,
+  rulerTicks,
+  zoomAroundAnchor,
+  type ViewWindow,
+} from '@/utils/clipsTimeline';
 import type { ClipSegment } from '@/types/clips';
 
 /** 素材轨一个标记（父组件从记录流投影；kind 区分配色） */
@@ -47,6 +65,11 @@ const props = defineProps<{
   density: { bucketMs: number; startedAtMs: number; counts: number[] } | null;
   /** 素材轨标记（空数组 = 不渲染素材轨） */
   materialMarkers: TimelineMaterialMarker[];
+  /**
+   * 轨道几何测量（可注入覆盖）；不传时用元素自身的 getBoundingClientRect。
+   * 注入口是给无布局环境的测试用的（happy-dom 量出全 0），生产代码不传。
+   */
+  measureRect?: ((el: HTMLElement) => { left: number; width: number }) | null;
 }>();
 
 const emit = defineEmits<{
@@ -54,45 +77,93 @@ const emit = defineEmits<{
   (e: 'resize', segmentId: number, startMs: number, endMs: number): void;
   (e: 'create', startMs: number, endMs: number): void;
   (e: 'seek', startMs: number): void;
+  /** 拖动浏览开始（页面借此暂停视频） */
+  (e: 'scrub-start'): void;
+  /** 拖动浏览中的跟随定位（节流后逐次发出；页面只在整场直服时逐次跳视频） */
+  (e: 'scrub-seek', wallMs: number): void;
+  /** 拖动浏览结束（页面借此把最后一次位置落地，非整场预览此时才开窗口） */
+  (e: 'scrub-end', wallMs: number): void;
 }>();
 
-/** 按下后移动超过该距离才进入框选，否则松手按单击跳转处理 */
-const DRAG_THRESHOLD_PX = 4;
-/** 框选建段的最短时长；更短的拖动视为误触单击 */
-const MIN_CREATE_SPAN_MS = 5 * 1000;
-/** 选中段放大时两侧各留的最小上下文（毫秒） */
-const ZOOM_CONTEXT_MS = 60 * 1000;
-/** 放大窗口最短跨度（段比这还短时兜底，保证窗口里有可操作空间） */
-const MIN_ZOOM_SPAN_MS = 2 * 60 * 1000;
-
 const trackEl = ref<HTMLElement | null>(null);
+const overviewEl = ref<HTMLElement | null>(null);
+/** 轨道宽度（px）；标尺换挡与像素换算用，随窗口尺寸更新 */
+const trackWidth = ref(0);
 
-// ---- 视图窗口：null = 全场；选中段时自动放大到段邻域 ----
-const view = ref<{ startMs: number; endMs: number } | null>(null);
+function measureOf(el: HTMLElement): { left: number; width: number } {
+  if (props.measureRect) return props.measureRect(el);
+  const rect = el.getBoundingClientRect();
+  return { left: rect.left, width: rect.width };
+}
 
-const viewStartMs = computed(() => view.value?.startMs ?? props.sessionStartMs);
-const viewEndMs = computed(() => view.value?.endMs ?? props.sessionEndMs);
+function updateTrackWidth(): void {
+  const track = trackEl.value;
+  if (track) trackWidth.value = measureOf(track).width;
+}
+
+onMounted(() => {
+  updateTrackWidth();
+  keyboardActive.value = true; // 挂载即视为激活（keep-alive 场景 onActivated 也会跟一次）
+  window.addEventListener('keydown', onTimelineKeydown);
+  // 轨道宽度随页面布局/窗口缩放变化；注入测量时宽度由外部给定，不需要观察
+  if (!props.measureRect && typeof ResizeObserver === 'function') {
+    resizeObserver = new ResizeObserver(updateTrackWidth);
+    resizeObserver.observe(trackEl.value!);
+  }
+});
+
+let resizeObserver: ResizeObserver | null = null;
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect();
+  resizeObserver = null;
+  scrubSeekThrottle.stop();
+});
+
+// ---- 视图窗口：null = 全场；连续缩放/平移围绕锚点，规则在 clipsTimeline ----
+const view = ref<ViewWindow | null>(null);
+
+const viewOrFull = computed<ViewWindow>(() => ({
+  startMs: view.value?.startMs ?? props.sessionStartMs,
+  endMs: view.value?.endMs ?? props.sessionEndMs,
+}));
+const viewStartMs = computed(() => viewOrFull.value.startMs);
+const viewEndMs = computed(() => viewOrFull.value.endMs);
 const viewDurationMs = computed(() => Math.max(1, viewEndMs.value - viewStartMs.value));
 
 const sessionDurationMs = computed(() => Math.max(1, props.sessionEndMs - props.sessionStartMs));
 
+/** 视图是否为全场（窗口恰好覆盖整场也按缩放态渲染，但等价于全场） */
+const isFullView = computed(() => view.value === null);
+
+// 选中段可见性保障：不可见平移、段宽不足三成放大到八成宽；不主动缩小
 watch(
   () => props.selectedId,
   id => {
     if (id === null) return;
     const segment = props.segments.find(s => s.id === id);
     if (!segment) return;
-    const span = Math.max(segment.end_ms - segment.start_ms, MIN_ZOOM_SPAN_MS / 2);
-    const context = Math.max(ZOOM_CONTEXT_MS, Math.floor(span * 0.5));
-    const windowSpan = Math.max(span + context * 2, MIN_ZOOM_SPAN_MS);
-    const startMs = Math.max(
+    const next = ensureSegmentVisible(
+      viewOrFull.value,
+      segment,
       props.sessionStartMs,
-      Math.min(props.sessionEndMs - windowSpan, segment.start_ms - context),
+      props.sessionEndMs,
     );
-    view.value = {
-      startMs: Math.round(startMs),
-      endMs: Math.round(Math.min(props.sessionEndMs, startMs + windowSpan)),
-    };
+    applyView(next);
+  },
+);
+
+// 播放头出界自动平移：播放越过边缘或外部跳转时，最小平移把它带进视野
+watch(
+  () => props.playheadMs,
+  ms => {
+    if (ms === null || view.value === null) return;
+    if (ms < view.value.startMs || ms > view.value.endMs) {
+      view.value = clampWindow(
+        { startMs: ms - viewDurationMs.value / 2, endMs: ms + viewDurationMs.value / 2 },
+        props.sessionStartMs,
+        props.sessionEndMs,
+      );
+    }
   },
 );
 
@@ -104,12 +175,39 @@ watch(
   },
 );
 
-function zoomOut(): void {
+/** 应用纯函数算出的窗口；恰好覆盖整场时归位为 null（回到"全场"语义） */
+function applyView(win: ViewWindow): void {
+  view.value = win.startMs <= props.sessionStartMs && win.endMs >= props.sessionEndMs ? null : win;
+}
+
+function zoomBy(factor: number, anchorMs: number | null): void {
+  const anchor = anchorMs ?? (viewStartMs.value + viewEndMs.value) / 2;
+  applyView(
+    zoomAroundAnchor(viewOrFull.value, anchor, factor, props.sessionStartMs, props.sessionEndMs),
+  );
+}
+
+function zoomFull(): void {
   view.value = null;
 }
 
-function pctOf(wallMs: number, base: number, duration: number): number {
-  return ((wallMs - base) / duration) * 100;
+// ---- 标尺与网格：刻度随缩放换挡，标签一律"自开播起" ----
+const tickStepMs = computed(() =>
+  chooseTickStepMs(viewDurationMs.value, Math.max(1, trackWidth.value)),
+);
+
+const ticks = computed(() =>
+  rulerTicks(viewStartMs.value, viewEndMs.value, props.sessionStartMs, tickStepMs.value),
+);
+
+const subTickPcts = computed(() =>
+  rulerSubTicks(viewStartMs.value, viewEndMs.value, props.sessionStartMs, tickStepMs.value).map(
+    wallMs => pctOf(wallMs),
+  ),
+);
+
+function pctOf(wallMs: number): number {
+  return ((wallMs - viewStartMs.value) / viewDurationMs.value) * 100;
 }
 
 interface Block {
@@ -156,11 +254,11 @@ const overviewBlocks = computed(() =>
     }),
 );
 
-/** 概览条上的放大窗口矩形（全场坐标） */
+/** 概览条上的视图窗口矩形（全场坐标） */
 const overviewWindow = computed(() => {
   if (!view.value) return null;
   return {
-    leftPct: pctOf(view.value.startMs, props.sessionStartMs, sessionDurationMs.value),
+    leftPct: ((view.value.startMs - props.sessionStartMs) / sessionDurationMs.value) * 100,
     widthPct: ((view.value.endMs - view.value.startMs) / sessionDurationMs.value) * 100,
   };
 });
@@ -180,7 +278,7 @@ const densityBars = computed(() => {
     const clippedStart = Math.max(startMs, viewStartMs.value);
     const clippedEnd = Math.min(endMs, viewEndMs.value);
     bars.push({
-      leftPct: pctOf(clippedStart, viewStartMs.value, viewDurationMs.value),
+      leftPct: pctOf(clippedStart),
       widthPct: ((clippedEnd - clippedStart) / viewDurationMs.value) * 100,
       heightPct: (count / maxCount) * 100,
       count,
@@ -189,11 +287,11 @@ const densityBars = computed(() => {
   return bars;
 });
 
-/** 播放头位置（当前视图坐标；视图外不渲染） */
+/** 播放头位置（当前视图坐标；视图外不渲染——出界由自动平移兜底） */
 const playhead = computed(() => {
   if (props.playheadMs === null) return null;
   if (props.playheadMs < viewStartMs.value || props.playheadMs > viewEndMs.value) return null;
-  return pctOf(props.playheadMs, viewStartMs.value, viewDurationMs.value);
+  return pctOf(props.playheadMs);
 });
 
 /** 素材轨标记（主轨坐标系；只渲染视图内的标记） */
@@ -201,24 +299,59 @@ const visibleMaterialMarkers = computed(() => {
   const markers: Array<{ marker: TimelineMaterialMarker; pct: number }> = [];
   for (const marker of props.materialMarkers) {
     if (marker.tsMs < viewStartMs.value || marker.tsMs > viewEndMs.value) continue;
-    markers.push({
-      marker,
-      pct: pctOf(marker.tsMs, viewStartMs.value, viewDurationMs.value),
-    });
+    markers.push({ marker, pct: pctOf(marker.tsMs) });
   }
   return markers;
 });
 
-/** 刻度尺：从 5 分钟到 2 小时里选能让标签数 ≤ 8 的最大密度（按当前视图跨度） */
-const ticks = computed(() => {
-  const totalMin = viewDurationMs.value / 60000;
-  const stepMin = [5, 10, 15, 30, 60, 120].find(step => totalMin / step <= 8) ?? 240;
-  const count = Math.floor(totalMin / stepMin);
-  return Array.from({ length: count + 1 }, (_, i) => {
-    const relMs = i * stepMin * 60000;
-    return { pct: (relMs / viewDurationMs.value) * 100, label: formatRelClock(relMs) };
-  });
+// ---- 键盘导航（随页面激活态启停；页面在 keep-alive 内）----
+/**
+ * 时间轴键盘导航监听。页面视图在 keep-alive 内：监听挂载后不随组件卸载拆除，
+ * 靠 onActivated/onDeactivated 翻开关——切到别的页面后必须停止响应。
+ */
+const keyboardActive = ref(false);
+
+onActivated(() => {
+  keyboardActive.value = true;
 });
+
+onDeactivated(() => {
+  keyboardActive.value = false;
+});
+
+function onTimelineKeydown(event: KeyboardEvent): void {
+  if (!keyboardActive.value || isEditableTarget(event)) return;
+  if (event.key === '=' || event.key === '+') {
+    event.preventDefault();
+    // factor 是窗口跨度的倍数：放大（看更少）= 跨度缩小
+    zoomBy(1 / ZOOM_STEP, null);
+  } else if (event.key === '-' || event.key === '_') {
+    event.preventDefault();
+    zoomBy(ZOOM_STEP, null);
+  } else if (event.key === '\\') {
+    event.preventDefault();
+    zoomFull();
+  } else if (event.key === 'Home') {
+    event.preventDefault();
+    emit('seek', Math.round(props.sessionStartMs));
+  } else if (event.key === 'End') {
+    event.preventDefault();
+    emit('seek', Math.round(props.sessionEndMs));
+  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    // 剪辑点跳转：基准 = 播放头；没有播放头时 ↓ 从场次起点起找下一个、↑ 从场次终点起找上一个
+    const points = cutPointsOf(props.segments);
+    const fromMs =
+      props.playheadMs ?? (event.key === 'ArrowDown' ? props.sessionStartMs : props.sessionEndMs);
+    const target =
+      event.key === 'ArrowDown' ? nextCutPointMs(points, fromMs) : prevCutPointMs(points, fromMs);
+    if (target !== null) {
+      event.preventDefault();
+      emit('seek', Math.round(target));
+    }
+  }
+}
+
+onBeforeUnmount(() => window.removeEventListener('keydown', onTimelineKeydown));
 
 // ---- 指针状态（pointer 捕获期间非响应式值走普通变量）----
 interface DragState {
@@ -232,39 +365,73 @@ const dragging = ref<DragState | null>(null);
 /** 拖动中的预览边界（毫秒，相对值由 blocks 内即时重算） */
 const previewBounds = ref<{ id: number; startMs: number; endMs: number } | null>(null);
 
-/** 空白处按下的待定起点；跨过拖动阈值前只是"待定单击" */
-const press = ref<{ x: number; ms: number } | null>(null);
-/** 框选中的区间（跨过拖动阈值后出现，松手提交建段或回退为单击） */
-const draftRange = ref<{ startMs: number; endMs: number } | null>(null);
+interface PressState {
+  x: number;
+  ms: number;
+  intent: 'range' | 'scrub';
+}
 
-function pointerToMs(event: PointerEvent): number {
+/** 空白处按下的待定状态；跨过拖动阈值前只是"待定单击" */
+const press = ref<PressState | null>(null);
+/** 划区间中的区间（跨过拖动阈值后出现，松手提交建段或回退为单击） */
+const draftRange = ref<{ startMs: number; endMs: number } | null>(null);
+/** 拖动浏览中的当前位置（画浏览位置线/悬停标签；有播放头时播放头本身在动） */
+const scrubMs = ref<number | null>(null);
+
+/**
+ * 拖动浏览的定位合并器：每个动画帧最多发出一次 scrub-seek；stop 时丢弃未发出
+ * 的待定值（松手时组件单独发 scrub-end，最终位置由页面一次落地）。
+ */
+const scrubSeekThrottle = createFrameThrottle(value => emit('scrub-seek', value));
+
+function pointerToMs(event: PointerEvent | WheelEvent): number {
   const track = trackEl.value;
   if (!track) return viewStartMs.value;
-  const rect = track.getBoundingClientRect();
-  const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+  const { left, width } = measureOf(track);
+  const ratio = Math.min(1, Math.max(0, (event.clientX - left) / Math.max(1, width)));
   return viewStartMs.value + ratio * viewDurationMs.value;
 }
 
-function onEdgePointerDown(event: PointerEvent, segment: ClipSegment, edge: 'start' | 'end'): void {
+/** 拖动浏览开始：发 scrub-start 并立刻把播放头/浏览线移到按下处 */
+function startScrub(ms: number): void {
+  scrubMs.value = ms;
+  emit('scrub-start');
+  emit('scrub-seek', Math.round(ms));
+}
+
+function continueScrub(event: PointerEvent): void {
+  const ms = pointerToMs(event);
+  scrubMs.value = ms;
+  scrubSeekThrottle.push(Math.round(ms));
+}
+
+function endScrub(): void {
+  const ms = scrubMs.value;
+  scrubSeekThrottle.stop();
+  scrubMs.value = null;
+  press.value = null;
+  if (ms !== null) emit('scrub-end', Math.round(ms));
+}
+
+/** 标尺按下 = 拖动浏览（播放头先跳到指针处，再跟随指针） */
+function onRulerPointerDown(event: PointerEvent): void {
+  if (event.button !== 0) return;
   event.preventDefault();
-  event.stopPropagation();
-  (event.target as HTMLElement).setPointerCapture(event.pointerId);
-  dragging.value = {
-    segmentId: segment.id,
-    edge,
-    baseStartMs: segment.start_ms,
-    baseEndMs: segment.end_ms,
-  };
-  previewBounds.value = { id: segment.id, startMs: segment.start_ms, endMs: segment.end_ms };
+  trackEl.value?.setPointerCapture?.(event.pointerId);
+  press.value = { x: event.clientX, ms: pointerToMs(event), intent: 'scrub' };
+  startScrub(pointerToMs(event));
 }
 
 function onTrackPointerDown(event: PointerEvent): void {
   if (event.button !== 0) return;
   const track = trackEl.value;
   if (!track) return;
-  track.setPointerCapture(event.pointerId);
-  press.value = { x: event.clientX, ms: pointerToMs(event) };
+  track.setPointerCapture?.(event.pointerId);
+  const ms = pointerToMs(event);
+  const intent = pointerIntent(event.ctrlKey || event.metaKey || event.altKey);
+  press.value = { x: event.clientX, ms, intent };
   draftRange.value = null;
+  if (intent === 'scrub') startScrub(ms);
 }
 
 function onPointerMove(event: PointerEvent): void {
@@ -283,6 +450,10 @@ function onPointerMove(event: PointerEvent): void {
   }
   const origin = press.value;
   if (!origin) return;
+  if (origin.intent === 'scrub') {
+    continueScrub(event);
+    return;
+  }
   const pointerMs = pointerToMs(event);
   if (!draftRange.value && Math.abs(event.clientX - origin.x) < DRAG_THRESHOLD_PX) return;
   draftRange.value = {
@@ -306,41 +477,130 @@ function onPointerUp(): void {
   }
   const origin = press.value;
   const range = draftRange.value;
+  if (origin?.intent === 'scrub') {
+    // 拖动浏览（含单击跳转）：松手把最后一次位置落地
+    endScrub();
+    return;
+  }
   press.value = null;
-  draftRange.value = null;
   if (range && range.endMs - range.startMs >= MIN_CREATE_SPAN_MS) {
+    draftRange.value = null;
     emit('create', Math.round(range.startMs), Math.round(range.endMs));
     return;
   }
-  // 无拖动或拖动太短：按单击跳转处理
-  if (origin) emit('seek', Math.round(origin.ms));
+  draftRange.value = null;
+  // 划区间拖动太短：按单击跳转处理
+  if (origin && !range) emit('seek', Math.round(origin.ms));
 }
 
 function onPointerCancel(): void {
-  // 拖动调界被系统打断视为未发生；框选/单击同样作废，不触发跳转
+  // 拖动调界被系统打断视为未发生；划区间/拖动浏览同样作废，不触发跳转
   dragging.value = null;
   previewBounds.value = null;
   press.value = null;
   draftRange.value = null;
+  scrubSeekThrottle.stop();
+  scrubMs.value = null;
 }
 
-/** 概览条点击：放大中=移动窗口到点击处；全场视图=跳转播放 */
-function onOverviewClick(event: PointerEvent): void {
-  if (event.button !== 0) return;
-  const target = event.currentTarget as HTMLElement;
-  const rect = target.getBoundingClientRect();
-  const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-  const wallMs = props.sessionStartMs + ratio * sessionDurationMs.value;
-  if (!view.value) {
-    emit('seek', Math.round(wallMs));
+// ---- 滚轮：Ctrl/Alt+滚轮缩放（阻止浏览器页面缩放），放大状态下普通滚轮平移 ----
+/** 单次滚轮/快捷键的缩放幅度（窗口跨度倍数） */
+const ZOOM_STEP = Math.exp(0.15);
+
+function onWheel(event: WheelEvent): void {
+  const zoomIntent = event.ctrlKey || event.metaKey || event.altKey;
+  if (!zoomIntent && isFullView.value) return; // 全场状态下普通滚轮留给页面滚动
+  event.preventDefault();
+  if (zoomIntent) {
+    // 滚轮向上 = 放大（看更少）= 跨度缩小
+    zoomBy(event.deltaY < 0 ? 1 / ZOOM_STEP : ZOOM_STEP, pointerToMs(event));
     return;
   }
-  const span = view.value.endMs - view.value.startMs;
-  const startMs = Math.max(
+  // 放大状态下普通滚轮 = 水平平移（向下滚 = 向右看）
+  const deltaMs =
+    ((event.deltaY !== 0 ? event.deltaY : event.deltaX) / Math.max(1, trackWidth.value)) *
+    viewDurationMs.value;
+  view.value = panWindow(viewOrFull.value, deltaMs, props.sessionStartMs, props.sessionEndMs);
+}
+
+// ---- 悬停时刻显示（跟随指针的细线与标签；拖动浏览中显示浏览位置）----
+const hoverMs = ref<number | null>(null);
+
+function onHoverMove(event: PointerEvent): void {
+  hoverMs.value = pointerToMs(event);
+}
+
+function onHoverLeave(): void {
+  hoverMs.value = null;
+}
+
+/** 悬停线显示的时刻：拖动浏览中跟随浏览位置，否则跟随指针 */
+const hoverShowMs = computed(() => (scrubMs.value !== null ? scrubMs.value : hoverMs.value));
+
+/** 悬停标签朝向：靠右边缘时翻到线的左侧，避免溢出轨道与卡片 */
+const hoverLabelSide = computed<'right' | 'left'>(() => {
+  const ms = hoverShowMs.value;
+  if (ms === null) return 'right';
+  const pct = ((ms - viewStartMs.value) / viewDurationMs.value) * 100;
+  return pct > 85 ? 'left' : 'right';
+});
+
+/** 无播放头时的拖动浏览位置线（松手才打开预览，线上所指时刻随指针走） */
+const scrubLinePct = computed(() => {
+  if (props.playheadMs !== null || scrubMs.value === null) return null;
+  return pctOf(scrubMs.value);
+});
+
+// ---- 概览条：纯小地图，拖动/单击移动视图窗口；全场视图下不响应 ----
+const overviewDrag = ref<{ startX: number; startViewStartMs: number; moved: boolean } | null>(null);
+
+function onOverviewPointerDown(event: PointerEvent): void {
+  if (event.button !== 0 || view.value === null) return;
+  event.preventDefault();
+  const el = overviewEl.value;
+  if (!el) return;
+  el.setPointerCapture?.(event.pointerId);
+  overviewDrag.value = {
+    startX: event.clientX,
+    startViewStartMs: view.value.startMs,
+    moved: false,
+  };
+}
+
+function onOverviewPointerMove(event: PointerEvent): void {
+  const state = overviewDrag.value;
+  const el = overviewEl.value;
+  if (!state || !el) return;
+  const width = Math.max(1, measureOf(el).width);
+  const deltaMs = ((event.clientX - state.startX) / width) * sessionDurationMs.value;
+  if (Math.abs(event.clientX - state.startX) >= DRAG_THRESHOLD_PX) state.moved = true;
+  view.value = clampWindow(
+    {
+      startMs: state.startViewStartMs + deltaMs,
+      endMs: state.startViewStartMs + deltaMs + viewDurationMs.value,
+    },
     props.sessionStartMs,
-    Math.min(props.sessionEndMs - span, wallMs - span / 2),
+    props.sessionEndMs,
   );
-  view.value = { startMs: Math.round(startMs), endMs: Math.round(startMs + span) };
+}
+
+function onOverviewPointerUp(event: PointerEvent): void {
+  const state = overviewDrag.value;
+  overviewDrag.value = null;
+  if (!state || view.value === null) return;
+  if (state.moved) return;
+  // 单击概览条 = 把窗口移到该处（居中）
+  const el = overviewEl.value;
+  if (!el) return;
+  const { left, width } = measureOf(el);
+  const ratio = Math.min(1, Math.max(0, (event.clientX - left) / Math.max(1, width)));
+  const wallMs = props.sessionStartMs + ratio * sessionDurationMs.value;
+  const span = view.value.endMs - view.value.startMs;
+  view.value = clampWindow(
+    { startMs: wallMs - span / 2, endMs: wallMs + span / 2 },
+    props.sessionStartMs,
+    props.sessionEndMs,
+  );
 }
 
 function boundsOf(block: Block): { leftPct: number; widthPct: number } {
@@ -366,15 +626,37 @@ function draftStyle(): { left: string; width: string } {
     width: `${(Math.max(0, endRel - startRel) / viewDurationMs.value) * 100}%`,
   };
 }
+
+function edgePointerDown(event: PointerEvent, segment: ClipSegment, edge: 'start' | 'end'): void {
+  event.preventDefault();
+  event.stopPropagation();
+  (event.target as HTMLElement).setPointerCapture?.(event.pointerId);
+  dragging.value = {
+    segmentId: segment.id,
+    edge,
+    baseStartMs: segment.start_ms,
+    baseEndMs: segment.end_ms,
+  };
+  previewBounds.value = { id: segment.id, startMs: segment.start_ms, endMs: segment.end_ms };
+}
 </script>
 
 <template>
   <div class="clip-timeline">
     <div class="clip-overview-row">
       <div
+        ref="overviewEl"
         class="clip-overview"
-        title="全场概览：放大中点击移动窗口；未放大点击跳转播放"
-        @pointerdown="onOverviewClick"
+        :class="{ 'is-full': isFullView }"
+        :title="
+          isFullView
+            ? '全场概览：滚轮或 Ctrl+滚轮缩放后，拖动窗口矩形移动视图范围'
+            : '全场概览：拖动或单击窗口矩形移动视图范围'
+        "
+        @pointerdown="onOverviewPointerDown"
+        @pointermove="onOverviewPointerMove"
+        @pointerup="onOverviewPointerUp"
+        @pointercancel="overviewDrag = null"
       >
         <span
           v-for="block in overviewBlocks"
@@ -388,94 +670,123 @@ function draftStyle(): { left: string; width: string } {
           class="clip-overview-window"
           :style="{ left: `${overviewWindow.leftPct}%`, width: `${overviewWindow.widthPct}%` }"
         />
-        <span v-if="!view" class="clip-overview-hint">全场概览</span>
+        <span v-if="isFullView" class="clip-overview-hint">全场概览</span>
       </div>
-      <button v-if="view" class="clip-overview-reset" type="button" @click.stop="zoomOut">
+      <button v-if="!isFullView" class="clip-overview-reset" type="button" @click.stop="zoomFull">
         显示全场
       </button>
     </div>
-    <div
-      ref="trackEl"
-      class="clip-track"
-      @pointerdown="onTrackPointerDown"
-      @pointermove="onPointerMove"
-      @pointerup="onPointerUp"
-      @pointercancel="onPointerCancel"
-    >
-      <span
-        v-for="tick in ticks.slice(1)"
-        :key="`grid-${tick.pct}`"
-        class="clip-gridline"
-        :style="{ left: `${tick.pct}%` }"
-      />
-      <div class="clip-density">
+    <div class="clip-body" @wheel="onWheel" @pointermove="onHoverMove" @pointerleave="onHoverLeave">
+      <div
+        class="clip-ruler"
+        @pointerdown="onRulerPointerDown"
+        @pointerup="onPointerUp"
+        @pointercancel="onPointerCancel"
+      >
         <span
-          v-for="(bar, index) in densityBars"
-          :key="`den-${index}`"
-          class="clip-density-bar"
-          :style="{
-            left: `${bar.leftPct}%`,
-            width: `${Math.max(bar.widthPct, 0.15)}%`,
-            height: `${Math.max(bar.heightPct, 10)}%`,
-          }"
-          :title="`约 ${bar.count} 条`"
-        />
-      </div>
-      <div v-if="materialMarkers.length > 0" class="clip-material">
-        <button
-          v-for="({ marker, pct }, index) in visibleMaterialMarkers"
-          :key="`mat-${index}-${marker.tsMs}`"
-          class="clip-material-marker"
-          :class="`is-${marker.kind}`"
-          :style="{ left: `${pct}%` }"
-          :title="`${marker.label} · ${formatRelClock(marker.tsMs - sessionStartMs)}`"
-          :aria-label="`${marker.label} · ${formatRelClock(marker.tsMs - sessionStartMs)}`"
-          @pointerdown.stop
-          @click.stop="emit('seek', Math.round(marker.tsMs))"
-        />
+          v-for="tick in ticks"
+          :key="`tick-${tick.relMs}`"
+          class="clip-tick"
+          :style="{ left: `${pctOf(tick.wallMs)}%` }"
+        >
+          {{ tick.label }}
+        </span>
       </div>
       <div
-        v-for="block in blocks"
-        :key="block.segment.id"
-        class="clip-block"
-        :class="[
-          block.statusClass,
-          {
-            'is-selected': block.segment.id === selectedId,
-            'is-dragging': dragging?.segmentId === block.segment.id,
-            'is-narrow': block.narrow,
-          },
-        ]"
-        :style="{ left: `${boundsOf(block).leftPct}%`, width: `${boundsOf(block).widthPct}%` }"
-        :title="`${block.segment.title || '未命名'}（${block.segment.status}）`"
-        @pointerdown.stop
-        @click.stop="emit('select', block.segment.id)"
+        ref="trackEl"
+        class="clip-track"
+        @pointerdown="onTrackPointerDown"
+        @pointermove="onPointerMove"
+        @pointerup="onPointerUp"
+        @pointercancel="onPointerCancel"
       >
         <span
-          class="clip-block-edge is-start"
-          @pointerdown="onEdgePointerDown($event, block.segment, 'start')"
+          v-for="pct in subTickPcts"
+          :key="`sub-${pct}`"
+          class="clip-gridline is-sub"
+          :style="{ left: `${pct}%` }"
         />
-        <span class="clip-block-label">{{ block.segment.title || '未命名' }}</span>
         <span
-          class="clip-block-edge is-end"
-          @pointerdown="onEdgePointerDown($event, block.segment, 'end')"
+          v-for="tick in ticks.slice(1)"
+          :key="`grid-${tick.relMs}`"
+          class="clip-gridline"
+          :style="{ left: `${pctOf(tick.wallMs)}%` }"
         />
+        <div class="clip-density">
+          <span
+            v-for="(bar, index) in densityBars"
+            :key="`den-${index}`"
+            class="clip-density-bar"
+            :style="{
+              left: `${bar.leftPct}%`,
+              width: `${Math.max(bar.widthPct, 0.15)}%`,
+              height: `${Math.max(bar.heightPct, 10)}%`,
+            }"
+            :title="`约 ${bar.count} 条`"
+          />
+        </div>
+        <div v-if="materialMarkers.length > 0" class="clip-material">
+          <button
+            v-for="({ marker, pct }, index) in visibleMaterialMarkers"
+            :key="`mat-${index}-${marker.tsMs}`"
+            class="clip-material-marker"
+            :class="`is-${marker.kind}`"
+            :style="{ left: `${pct}%` }"
+            :title="`${marker.label} · ${formatRelClock(marker.tsMs - sessionStartMs)}`"
+            :aria-label="`${marker.label} · ${formatRelClock(marker.tsMs - sessionStartMs)}`"
+            @pointerdown.stop
+            @click.stop="emit('seek', Math.round(marker.tsMs))"
+          />
+        </div>
+        <div
+          v-for="block in blocks"
+          :key="block.segment.id"
+          class="clip-block"
+          :class="[
+            block.statusClass,
+            {
+              'is-selected': block.segment.id === selectedId,
+              'is-dragging': dragging?.segmentId === block.segment.id,
+              'is-narrow': block.narrow,
+            },
+          ]"
+          :style="{ left: `${boundsOf(block).leftPct}%`, width: `${boundsOf(block).widthPct}%` }"
+          :title="`${block.segment.title || '未命名'}（${block.segment.status}）`"
+          @pointerdown.stop
+          @click.stop="emit('select', block.segment.id)"
+        >
+          <span
+            class="clip-block-edge is-start"
+            @pointerdown="edgePointerDown($event, block.segment, 'start')"
+          />
+          <span class="clip-block-label">{{ block.segment.title || '未命名' }}</span>
+          <span
+            class="clip-block-edge is-end"
+            @pointerdown="edgePointerDown($event, block.segment, 'end')"
+          />
+        </div>
+        <div v-if="draftRange" class="clip-block is-draft" :style="draftStyle()" />
+        <div v-if="blocks.length === 0" class="clip-track-empty">
+          单击或按住拖动查看画面 · Ctrl+按住拖动划区间建段 · 拖段边微调
+        </div>
       </div>
-      <div v-if="draftRange" class="clip-block is-draft" :style="draftStyle()" />
-      <div v-if="playhead !== null" class="clip-playhead" :style="{ left: `${playhead}%` }" />
-      <div v-if="blocks.length === 0" class="clip-track-empty">
-        点击跳转播放；按住空白拖动框选，松手即新建切片段
+      <div v-if="playhead !== null" class="clip-playhead" :style="{ left: `${playhead}%` }">
+        <span class="clip-playhead-head" title="拖动查看画面" @pointerdown="onRulerPointerDown" />
       </div>
-    </div>
-    <div class="clip-ruler">
-      <span
-        v-for="tick in ticks"
-        :key="`tick-${tick.pct}`"
-        class="clip-tick"
-        :style="{ left: `${tick.pct}%` }"
+      <div
+        v-if="scrubLinePct !== null"
+        class="clip-scrub-line"
+        :style="{ left: `${scrubLinePct}%` }"
+      />
+      <div
+        v-if="hoverShowMs !== null"
+        class="clip-hover-line"
+        :style="{ left: `${pctOf(hoverShowMs)}%` }"
       >
-        {{ tick.label }}
-      </span>
+        <span class="clip-hover-label" :class="`is-${hoverLabelSide}`">{{
+          formatRelClock(hoverShowMs - sessionStartMs)
+        }}</span>
+      </div>
     </div>
   </div>
 </template>
@@ -485,7 +796,7 @@ function draftStyle(): { left: string; width: string } {
   user-select: none;
 }
 
-/* 全场概览条：迷你色块 + 放大窗口矩形 */
+/* 全场概览条：迷你色块 + 视图窗口矩形（小地图语义） */
 .clip-overview-row {
   display: flex;
   align-items: center;
@@ -504,6 +815,11 @@ function draftStyle(): { left: string; width: string } {
   overflow: hidden;
 }
 
+/* 全场视图下小地图不承担操作（窗口即全场，无处可移） */
+.clip-overview.is-full {
+  cursor: default;
+}
+
 .clip-overview-block {
   position: absolute;
   top: 5px;
@@ -511,6 +827,7 @@ function draftStyle(): { left: string; width: string } {
   min-width: 3px;
   border-radius: 2px;
   opacity: 0.85;
+  pointer-events: none;
 }
 
 .clip-overview-window {
@@ -549,7 +866,11 @@ function draftStyle(): { left: string; width: string } {
   border-color: var(--el-color-primary-light-5);
 }
 
-/* 主轨：色块区 + 底部密度轨 */
+/* 主轨 + 标尺同宽叠放；播放头与悬停线横贯两层 */
+.clip-body {
+  position: relative;
+}
+
 .clip-track {
   position: relative;
   height: 76px;
@@ -567,6 +888,10 @@ function draftStyle(): { left: string; width: string } {
   width: 1px;
   background: var(--el-border-color-lighter);
   pointer-events: none;
+}
+
+.clip-gridline.is-sub {
+  opacity: 0.45;
 }
 
 .clip-density {
@@ -722,6 +1047,7 @@ function draftStyle(): { left: string; width: string } {
   pointer-events: none;
 }
 
+/* 播放头横贯标尺与轨道；头部小三角落在标尺里，本身就是抓取目标 */
 .clip-playhead {
   position: absolute;
   top: 0;
@@ -732,13 +1058,70 @@ function draftStyle(): { left: string; width: string } {
   pointer-events: none;
 }
 
-.clip-playhead::before {
-  content: '';
+/* 头部：可见小三角 + 比可见形状更大的命中区域（16×20 ≥ 14×18） */
+.clip-playhead-head {
   position: absolute;
   top: 0;
-  left: -4px;
+  left: -8px;
+  width: 16px;
+  height: 20px;
+  pointer-events: auto;
+  cursor: ew-resize;
+}
+
+.clip-playhead-head::before {
+  content: '';
+  position: absolute;
+  top: 1px;
+  left: 3px;
   border: 5px solid transparent;
   border-top-color: var(--el-color-danger);
+}
+
+.clip-playhead-head:hover {
+  background: color-mix(in srgb, var(--el-color-danger) 30%, transparent);
+  border-radius: 3px;
+}
+
+/* 无播放头时的拖动浏览位置线（松手才打开预览） */
+.clip-scrub-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--el-color-danger);
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.clip-hover-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--el-text-color-placeholder);
+  pointer-events: none;
+}
+
+.clip-hover-label {
+  position: absolute;
+  top: 2px;
+  left: 6px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--el-fill-color);
+  border: 1px solid var(--el-border-color-lighter);
+  font-size: 11px;
+  color: var(--el-text-color-regular);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 靠右边缘：标签翻到悬停线左侧，不溢出轨道 */
+.clip-hover-label.is-left {
+  left: auto;
+  right: 6px;
 }
 
 .clip-track-empty {
@@ -752,12 +1135,15 @@ function draftStyle(): { left: string; width: string } {
   pointer-events: none;
 }
 
+/* 标尺在轨道上方（剪辑软件通行排布） */
 .clip-ruler {
   position: relative;
   height: 20px;
-  margin-top: 2px;
+  margin-bottom: 2px;
+  touch-action: none;
 }
 
+/* 标签一律居中于自己的刻度线 */
 .clip-tick {
   position: absolute;
   transform: translateX(-50%);
@@ -765,14 +1151,6 @@ function draftStyle(): { left: string; width: string } {
   color: var(--el-text-color-secondary);
   font-variant-numeric: tabular-nums;
   line-height: 20px;
-}
-
-/* 首尾刻度不居中，避免被裁掉 */
-.clip-tick:first-child {
-  transform: none;
-}
-
-.clip-tick:last-child {
-  transform: translateX(-100%);
+  pointer-events: none;
 }
 </style>

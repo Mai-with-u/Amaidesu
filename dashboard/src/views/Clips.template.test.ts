@@ -1,7 +1,7 @@
 // Clips.vue 段卡片操作排布与核对自动前进的源码结构守护测试
 //
-// 项目无组件挂载测试环境（无 jsdom 环境下的 vue 插件，无法编译 .vue 单文件
-// 组件），按既有惯例（SegmentTimeline.template.test.ts）降级为源码结构断言。
+// 挂载级交互测试见 components/clips/SegmentTimeline.test.ts（happy-dom 环境
+// 已具备）；本文件锁的是源码里的关键结构，防止重构时交互语义无声漂移。
 //
 // 守护的语义：核对阶段的扫描效率——操作按钮收成卡片底部横排（纵向按钮列不再
 // 撑高卡片），低频操作（看产物/删除）收进"更多"菜单；确认/弃用后自动跳到
@@ -75,6 +75,15 @@ describe('核对工作流与播放器接线', () => {
     expect(sfcSource).toContain('@resize="onResize"');
     expect(sfcSource).toContain('@create="onCreate"');
     expect(sfcSource).toContain('@seek="seekPreviewTo"');
+  });
+
+  it('时间轴拖动浏览：拖动中暂停并只在整场直服时逐次定位，松手才开非整场窗口', () => {
+    expect(sfcSource).toContain('@scrub-start="onScrubStart"');
+    expect(sfcSource).toContain('@scrub-seek="onScrubSeek"');
+    expect(sfcSource).toContain('@scrub-end="onScrubEnd"');
+    expect(sfcSource).toMatch(
+      /function onScrubSeek\(ms: number\): void \{[\s\S]*?current\?\.wholeFile[\s\S]*?seekToWall\(ms\)/,
+    );
   });
 
   it('点行即预览（行点击与时间轴点块都走 selectSegment），入出点标记接到播放器事件', () => {

@@ -1,11 +1,11 @@
 // ClipPreviewPlayer.vue 播放器语义的源码结构守护测试
 //
-// 项目无组件挂载测试环境（无 jsdom 环境下的 vue 插件，无法编译 .vue 单文件
-// 组件），按既有惯例（RecordStream.template.test.ts）降级为源码结构断言。
+// 挂载级交互测试见 SegmentTimeline.test.ts 同款 happy-dom 环境；本文件锁的是
+// 源码里的关键结构，防止重构时交互语义无声漂移。
 //
 // 守护的语义：倍速档位作用于 playbackRate（换源重建后恢复）、循环区间由页
 // 面按选中段传入（开时越终点回起点、关时维持自动停点）、逐帧步进播放中先
-// 暂停；快捷键不劫持输入框聚焦。
+// 暂停；快捷键不劫持输入框聚焦；定位未完成时合并拖动浏览的连续跳转。
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -47,6 +47,13 @@ describe('切片预览播放器', () => {
     expect(sfcSource).toContain("event.key === '.'");
     expect(sfcSource).toContain("event.key === '['");
     expect(sfcSource).toContain("event.key === ']'");
-    expect(sfcSource).toContain('typingTarget(event)');
+    expect(sfcSource).toContain('isEditableTarget(event)');
+  });
+
+  it('定位合并：上一次定位未完成（seeking）时记下最新目标，seeked 后补发；拖动浏览可暂停视频', () => {
+    expect(sfcSource).toMatch(/if \(player\.seeking\) \{\s*pendingSeekWallMs = wallMs;/);
+    expect(sfcSource).toMatch(/function onSeeked\(\): void \{[\s\S]*?seekToWall\(pending\)/);
+    expect(sfcSource).toContain('@seeked="onSeeked"');
+    expect(sfcSource).toMatch(/defineExpose\(\{ seekToWall, currentWallMs, togglePlay, pause \}\)/);
   });
 });

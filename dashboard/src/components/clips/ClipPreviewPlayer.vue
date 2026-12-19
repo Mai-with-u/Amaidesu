@@ -12,6 +12,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { formatRelClock } from '@/utils/clipsTime';
+import { isEditableTarget } from '@/utils/keyboardTarget';
 import type { ClipPreviewState } from '@/types/clips';
 
 const props = defineProps<{
@@ -23,6 +24,8 @@ const props = defineProps<{
   sessionStartMs: number;
   /** 循环区间（墙钟毫秒）：通常 = 选中段的起止，微调切点时反复看这两点之间 */
   loopWallRange: { startMs: number; endMs: number } | null;
+  /** 加载完成后不自动开播、停在起播位置（拖动浏览结束的开窗用，松手保持暂停） */
+  pauseOnLoad?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -75,7 +78,9 @@ watch(
       const player = videoEl.value;
       if (player && player.readyState >= 1) {
         player.currentTime = p.seekS;
-        void player.play().catch(() => undefined); // 自动播放可能被浏览器策略拦下，交给用户点播放
+        if (props.pauseOnLoad !== true) {
+          void player.play().catch(() => undefined); // 自动播放可能被浏览器策略拦下，交给用户点播放
+        }
       }
     } else {
       playerSeq.value += 1;
@@ -141,7 +146,11 @@ function onLoadedMetadata(): void {
   const current = props.preview;
   if (player && current && current.seekS > 0) player.currentTime = current.seekS;
   applyRate(); // 重建后的视频元素恢复当前倍速
-  void player?.play().catch(() => undefined); // 自动播放可能被浏览器策略拦下，交给用户点播放
+  if (props.pauseOnLoad !== true) {
+    // 自动播放可能被浏览器策略拦下，交给用户点播放；拖动浏览结束的开窗带
+    // pauseOnLoad=true，停在所指时刻保持暂停
+    void player?.play().catch(() => undefined);
+  }
   emitPlayhead();
   emit('ready'); // 元数据可读 = 片段/整场已可播（段级现转在此收尾）
 }
@@ -167,13 +176,34 @@ function togglePlay(): void {
   else player.pause();
 }
 
-/** 跳到墙钟时刻（换算为视频内时间；越界由浏览器夹取），并回报新位置 */
+/** 暂停播放（时间轴拖动浏览开始时由页面调用；已暂停则保持） */
+function pause(): void {
+  videoEl.value?.pause();
+}
+
+/** 跳到墙钟时刻（换算为视频内时间；越界由浏览器夹取），并回报新位置。
+ * 上一次定位还没完成（seeking）时不叠加：浏览器会不断中止重来导致画面冻结，
+ * 只记下最新目标，等 seeked 后补发——拖动浏览由此获得约十余帧/秒的合并节奏。 */
 function seekToWall(wallMs: number): void {
   const player = videoEl.value;
   const current = props.preview;
   if (!player || !current) return;
+  if (player.seeking) {
+    pendingSeekWallMs = wallMs;
+    return;
+  }
   player.currentTime = Math.max(0, (wallMs - current.wallStartMs) / 1000);
   emitPlayhead();
+}
+
+/** 拖动浏览中上一次定位未完成时暂存的最新目标（seeked 后补发） */
+let pendingSeekWallMs: number | null = null;
+
+function onSeeked(): void {
+  const pending = pendingSeekWallMs;
+  pendingSeekWallMs = null;
+  if (pending !== null) seekToWall(pending);
+  else emitPlayhead();
 }
 
 function nudgeWall(deltaMs: number): void {
@@ -189,15 +219,8 @@ function frameStep(step: number): void {
   nudgeWall(step * FRAME_STEP_S * 1000);
 }
 
-/** 输入框聚焦时不劫持按键（标题/时间编辑中打字会被空格/方向键打断） */
-function typingTarget(event: KeyboardEvent): boolean {
-  const target = event.target as HTMLElement | null;
-  if (target === null) return false;
-  return target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
-}
-
 function onKeydown(event: KeyboardEvent): void {
-  if (!props.preview || typingTarget(event)) return;
+  if (!props.preview || isEditableTarget(event)) return;
   if (event.code === 'Space') {
     event.preventDefault();
     togglePlay();
@@ -241,9 +264,12 @@ function markEnd(): void {
 }
 
 onMounted(() => window.addEventListener('keydown', onKeydown));
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown);
+  pendingSeekWallMs = null;
+});
 
-defineExpose({ seekToWall, currentWallMs, togglePlay });
+defineExpose({ seekToWall, currentWallMs, togglePlay, pause });
 </script>
 
 <template>
@@ -270,6 +296,7 @@ defineExpose({ seekToWall, currentWallMs, togglePlay });
       preload="metadata"
       @loadedmetadata="onLoadedMetadata"
       @timeupdate="onTimeUpdate"
+      @seeked="onSeeked"
     />
     <div v-else class="clip-player-empty">
       <slot name="empty" />
