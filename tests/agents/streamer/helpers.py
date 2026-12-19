@@ -2,22 +2,40 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Callable, ClassVar, Dict, Iterable, List, Optional, Tuple
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 
 from src.agents.streamer.config import StreamerConfig
 from src.agents.streamer.streamer_agent import StreamerAgent
 from src.modules.agents.base import BaseAgent
-from src.modules.agents.lead import LeadHandoverContext
-from src.modules.storage.models.rundown import Rundown
+from src.modules.agents.lead import LeadCoordinator, LeadHandoverContext
+from src.modules.agents.manager import AgentManager
+from src.modules.events.event_bus import EventBus
+from src.modules.events.names import CoreEvents
+from src.modules.events.payloads.live import LiveStartedPayload
+from src.modules.storage.models.rundown import GAME_OPENING_TALK_RUNDOWN, Rundown
 from src.modules.storage.models.social_facts import SocialFact
 from src.modules.tools.models import ToolExecutionResult, ToolInvocation, ToolSpec
 from src.modules.tools.provider import BaseToolProvider
 from src.modules.types.game_save import GameSave
+from tests.helpers import FakeClock
 from tests.modules.llm.fakes import FakeLLMManager
 
-__all__ = ["FakeRoundExecutor", "make_streamer_agent", "streamer_config", "stub_llm", "stub_prompt"]
+__all__ = [
+    "FakeRoundExecutor",
+    "StreamerLeadEnv",
+    "enter_game_lead_via_rundown",
+    "forbidden_planner_stub",
+    "make_streamer_agent",
+    "make_streamer_lead_env",
+    "start_streamer_lead_env",
+    "stop_streamer_lead_env",
+    "streamer_config",
+    "stub_llm",
+    "stub_prompt",
+]
 
 
 def streamer_config(sections: Optional[Dict[str, Any]] = None) -> StreamerConfig:
@@ -44,6 +62,17 @@ def stub_prompt() -> MagicMock:
     prompt = MagicMock()
     prompt.render = MagicMock(return_value="PROMPT")
     return prompt
+
+
+def forbidden_planner_stub(reason: str) -> MagicMock:
+    """调用 plan 即断言失败的规划器替身：用于验证某条轻量通路绝不唤醒重型 Planner。"""
+    planner_stub = MagicMock()
+    planner_stub.plan = AsyncMock(side_effect=AssertionError(reason))
+    planner_stub.workbench = MagicMock()
+    planner_stub.workbench.reset = MagicMock()
+    planner_stub.workbench.current_goals = MagicMock(return_value=[])
+    planner_stub.reset_player_notes = MagicMock()
+    return planner_stub
 
 
 class FakeRoundExecutor:
@@ -130,6 +159,110 @@ def make_streamer_agent(
         room_state=room_state,
         **kwargs,
     )
+
+
+@dataclass
+class StreamerLeadEnv:
+    """动态主从主播侧测试的装配环境：一组默认互连的假件与主播 Agent。
+
+    ``sections`` / 构造期替身经 ``make_streamer_lead_env`` 的同名参数定制；
+    缺省装配 = 一名就绪的 FakeAutonomousGameAgent（adventure）+ LeadCoordinator
+    + 主播 Agent（默认流程单 GAME_OPENING_TALK_RUNDOWN，配置与仓储同流程单）。
+    """
+
+    clock: FakeClock
+    bus: EventBus
+    manager: AgentManager
+    game: "FakeAutonomousGameAgent"
+    lead_coord: LeadCoordinator
+    agent: StreamerAgent
+    round_executor: FakeRoundExecutor
+
+
+def make_streamer_lead_env(
+    prompts: Any,
+    *,
+    sections: Optional[Dict[str, Any]] = None,
+    rundown: Optional[Rundown] = GAME_OPENING_TALK_RUNDOWN,
+    game: Optional["FakeAutonomousGameAgent"] = None,
+    lead_coord: Optional[LeadCoordinator] = None,
+    coordinator_enabled: bool = True,
+    round_executor: Optional[FakeRoundExecutor] = None,
+    clock: Optional[FakeClock] = None,
+    bus: Optional[EventBus] = None,
+    agent_kwargs: Optional[Dict[str, Any]] = None,
+) -> StreamerLeadEnv:
+    """装配默认动态主从环境；不启动，不切权——由测试按需调 start/enter 原语。
+
+    ``rundown`` 同时决定主播配置的 ``rundown_id`` 与预置仓储内容；传 None 表示
+    不预置流程单也不写 rundown_id。``coordinator_enabled`` 透传 LeadCoordinator
+    的 enabled 构造参数。``agent_kwargs`` 原样透传 make_streamer_agent
+    （replier / planner / tts_engine / enter_welcome_debounce_ms 等）。
+    """
+    env_clock = clock or FakeClock()
+    env_bus = bus or EventBus()
+    manager = AgentManager()
+    env_game = game or FakeAutonomousGameAgent(ready=True)
+    manager.register(env_game)
+    env_round_executor = round_executor or FakeRoundExecutor()
+    merged_sections = dict(sections or {})
+    merged_kwargs = dict(agent_kwargs or {})
+    if rundown is not None:
+        merged_sections.setdefault("rundown_id", rundown.rundown_id)
+        merged_kwargs.setdefault("rundown_repo", FakeRundownRepo(rundown))
+    env_coord = lead_coord or LeadCoordinator(manager, event_bus=env_bus, clock=env_clock, enabled=coordinator_enabled)
+    agent = make_streamer_agent(
+        merged_sections,
+        prompt=prompts,
+        round_executor=env_round_executor,
+        lead_coordinator=env_coord,
+        event_bus=env_bus,
+        clock=env_clock,
+        **merged_kwargs,
+    )
+    return StreamerLeadEnv(
+        clock=env_clock,
+        bus=env_bus,
+        manager=manager,
+        game=env_game,
+        lead_coord=env_coord,
+        agent=agent,
+        round_executor=env_round_executor,
+    )
+
+
+async def start_streamer_lead_env(env: StreamerLeadEnv) -> None:
+    """启动环境中的游戏 Agent 与主播 Agent（均已注册进 manager）。"""
+    await env.game.start()
+    env.manager.register(env.agent)
+    await env.agent.start()
+
+
+async def enter_game_lead_via_rundown(
+    env: StreamerLeadEnv, *, live_session_id: int = 900, assert_game_lead: bool = True
+) -> None:
+    """开播并使环境进入游戏主控态。
+
+    开播后若尚未进入游戏主控（当前环节为 talk 段），经流程单 next 推进一段触发
+    自动交权；play 首段的流程单在开播时即自动交权，无需推进。
+    ``assert_game_lead=False`` 用于 streamer_only 等不交权的用例，只完成开播与推进。
+    """
+    await env.bus.emit(
+        CoreEvents.LIVE_STARTED,
+        LiveStartedPayload(live_session_id=live_session_id, kind="live", started_at_ms=env.clock()),
+        source="test",
+    )
+    await env.bus.wait_until_drained()
+    if not env.lead_coord.is_game_lead:
+        await env.agent.rundown_control("next", now_ms=env.clock())
+    if assert_game_lead:
+        assert env.lead_coord.is_game_lead is True
+
+
+async def stop_streamer_lead_env(env: StreamerLeadEnv) -> None:
+    """停止主播 Agent 与游戏 Agent；bus 交由测试按需 cleanup。"""
+    await env.agent.stop()
+    await env.game.stop()
 
 
 class ActiveSessionStub:

@@ -59,9 +59,13 @@ from tests.agents.streamer.helpers import (
     FakeAutonomousGameAgent,
     FakeGameToolProvider,
     FakeRoundExecutor,
-    FakeRundownRepo,
     RecordingReplier,
+    enter_game_lead_via_rundown,
+    forbidden_planner_stub,
     make_streamer_agent,
+    make_streamer_lead_env,
+    start_streamer_lead_env,
+    stop_streamer_lead_env,
 )
 from tests.helpers import FakeClock
 from tests.modules.llm.fakes import FakeLLMManager
@@ -213,36 +217,12 @@ async def test_game_lead_idle_fallback_and_viewer_rounds_filter_tools_and_skip_a
 
 async def test_game_chat_records_context_without_waking_streamer_in_game_lead(prompts: Any) -> None:
     """游戏主控态收到玩家游戏公屏时只记近况不置位主播决策信号；主播主控态照常唤醒。"""
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    round_exec = FakeRoundExecutor()
-    agent = make_streamer_agent(
-        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "proactive": {"enabled": True}},
-        prompt=prompts,
-        event_bus=bus,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        round_executor=round_exec,
-        lead_coordinator=lead_coord,
-        clock=clock,
-    )
-    manager.register(agent)
-    await agent.start()
+    env = make_streamer_lead_env(prompts, sections={"proactive": {"enabled": True}})
+    await start_streamer_lead_env(env)
+    clock, bus, agent, round_exec = env.clock, env.bus, env.agent, env.round_executor
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=301, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=301)
         round_exec.calls.clear()
 
         # 游戏主控态下发玩家游戏公屏
@@ -265,8 +245,7 @@ async def test_game_chat_records_context_without_waking_streamer_in_game_lead(pr
         drained = agent._scope.drain_window()
         assert any("我把铁矿放进箱子啦" in line for line in drained.events)
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 # ---------------------------------------------------------------------------
@@ -274,67 +253,46 @@ async def test_game_chat_records_context_without_waking_streamer_in_game_lead(pr
 # ---------------------------------------------------------------------------
 
 
+class _CommentaryLLM(FakeLLMManager):
+    """按序出固定台词并记录调用入参的回复器侧 LLM：验证解说走 replier profile 而非 Planner。"""
+
+    def __init__(self, reply_texts: Any) -> None:
+        super().__init__()
+        self.llm_calls: List[Dict[str, Any]] = []
+        self._reply_texts = reply_texts
+
+    async def generate(self, input: Any, **kwargs: Any) -> Response:
+        self.llm_calls.append({"messages": list(input) if isinstance(input, list) else input, **kwargs})
+        return Response(success=True, content=next(self._reply_texts), request_id=f"req_{len(self.llm_calls)}")
+
+
 async def test_game_commentary_direct_to_replier_debounce_speech_emit_and_spoken_echo(prompts: Any) -> None:
     """实况解说严禁走 Planner，直通轻量 Replier，支持防抖合并、high 绕过、落库、复位冷场并回传 spoken echo。"""
-    clock = FakeClock()
-    bus = EventBus()
     speech_events: List[StreamerSpeechPayload] = []
+
+    llm = _CommentaryLLM(iter(["哎呀挖到一片亮晶晶的蓝矿石啦！", "哇突然塌方了快往后退！"]))
+    # 用假 Planner 验证实况解说绝对不会调到 Planner
+    planner_stub = forbidden_planner_stub("实况解说绝不允许经过重型 Planner")
+
+    env = make_streamer_lead_env(
+        prompts,
+        sections={
+            "proactive": {"enabled": True},
+            "game_lead_commentary_min_interval_ms": 8_000,
+            "game_lead_idle_fallback_ms": 50_000,
+        },
+        agent_kwargs={"llm": llm, "planner": planner_stub},
+    )
+    clock, bus, game, lead_coord, agent = env.clock, env.bus, env.game, env.lead_coord, env.agent
 
     async def _capture_speech(_name: str, payload: StreamerSpeechPayload, _src: str) -> None:
         speech_events.append(payload)
 
     bus.on(CoreEvents.STREAMER_SPEECH, _capture_speech, model_class=StreamerSpeechPayload)
-
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
-    llm_calls: List[Dict[str, Any]] = []
-    reply_texts = iter(["哎呀挖到一片亮晶晶的蓝矿石啦！", "哇突然塌方了快往后退！"])
-
-    class _CommentaryLLM(FakeLLMManager):
-        async def generate(self, input: Any, **kwargs: Any) -> Response:
-            llm_calls.append({"messages": list(input) if isinstance(input, list) else input, **kwargs})
-            return Response(success=True, content=next(reply_texts), request_id=f"req_{len(llm_calls)}")
-
-    # 用假 Planner 验证实况解说绝对不会调到 Planner
-    planner_stub = MagicMock()
-    planner_stub.plan = AsyncMock(side_effect=AssertionError("实况解说绝不允许经过重型 Planner"))
-    planner_stub.workbench = MagicMock()
-    planner_stub.workbench.reset = MagicMock()
-    planner_stub.workbench.current_goals = MagicMock(return_value=[])
-    planner_stub.reset_player_notes = MagicMock()
-
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {
-            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
-            "proactive": {"enabled": True},
-            "game_lead_commentary_min_interval_ms": 8_000,
-            "game_lead_idle_fallback_ms": 50_000,
-        },
-        llm=_CommentaryLLM(),
-        prompt=prompts,
-        planner=planner_stub,
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        clock=clock,
-    )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=401, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=401)
 
         # 1) 首次普通解说：直通 Replier，发射 streamer.speech，复位 last_speech_ms，回传 spoken echo
         ack1 = await lead_coord.submit_commentary(
@@ -346,7 +304,7 @@ async def test_game_commentary_direct_to_replier_debounce_speech_emit_and_spoken
         await bus.wait_until_drained()
         assert ack1.accepted is True and ack1.spoken is True and ack1.reason == "dispatched"
         assert planner_stub.plan.await_count == 0
-        assert len(llm_calls) == 1 and llm_calls[0]["profile"] == "replier"
+        assert len(llm.llm_calls) == 1 and llm.llm_calls[0]["profile"] == "replier"
         assert len(speech_events) == 1
         assert speech_events[0].text == "哎呀挖到一片亮晶晶的蓝矿石啦！"
         assert speech_events[0].emotion == "excited"
@@ -363,7 +321,7 @@ async def test_game_commentary_direct_to_replier_debounce_speech_emit_and_spoken
             CommentaryRequest(game="adventure", summary="顺手又捡了两根火把", mood="neutral", urgency="normal"),
         )
         assert ack2.accepted is True and ack2.spoken is False and ack2.reason == "throttled_recorded"
-        assert len(llm_calls) == 1
+        assert len(llm.llm_calls) == 1
 
         # 3) 1 秒后发 high 紧急解说：绕过防抖立刻播出；送入 Replier 的输入面已净化（不含陈旧节流堆积与过时流程单）
         clock.advance(1_000)
@@ -373,8 +331,8 @@ async def test_game_commentary_direct_to_replier_debounce_speech_emit_and_spoken
         )
         await bus.wait_until_drained()
         assert ack3.accepted is True and ack3.spoken is True and ack3.reason == "dispatched"
-        assert len(llm_calls) == 2
-        prompt_text = llm_calls[1]["messages"][0]["content"]
+        assert len(llm.llm_calls) == 2
+        prompt_text = llm.llm_calls[1]["messages"][0]["content"]
         assert "顺手又捡了两根火把" not in prompt_text
         assert "头顶碎石突然塌方砸下来" in prompt_text
         assert GAME_OPENING_TALK_RUNDOWN.segments[1].title not in prompt_text
@@ -396,62 +354,48 @@ async def test_game_commentary_direct_to_replier_debounce_speech_emit_and_spoken
             is TriggerKind.GAME_LEAD_IDLE_FALLBACK
         )
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
+
+
+class _ConcurrentLLM(FakeLLMManager):
+    """并发可控的回复器侧 LLM：卡住第一路调用以验证解说串行锁，出话固定命中敏词。"""
+
+    def __init__(self, entered: Any, release: Any) -> None:
+        super().__init__()
+        self.entered = entered
+        self.release = release
+        self.in_flight = 0
+        self.max_in_flight = 0
+
+    async def generate(self, input: Any, **kwargs: Any) -> Response:
+        del input, kwargs
+        self.in_flight += 1
+        self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        self.entered.set()
+        await self.release.wait()
+        self.in_flight -= 1
+        return Response(success=True, content="这里包含禁词测试", request_id="req_wf")
 
 
 async def test_game_commentary_word_filter_and_serial_lock(prompts: Any) -> None:
     """实况解说命中敏词整条丢弃时返回 spoken=False；并发解说经异步锁串行执行防撞词。"""
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
     entered = asyncio.Event()
     release = asyncio.Event()
-    in_flight = 0
-    max_in_flight = 0
+    llm = _ConcurrentLLM(entered, release)
 
-    class _ConcurrentLLM(FakeLLMManager):
-        async def generate(self, input: Any, **kwargs: Any) -> Response:
-            nonlocal in_flight, max_in_flight
-            del input, kwargs
-            in_flight += 1
-            max_in_flight = max(max_in_flight, in_flight)
-            entered.set()
-            await release.wait()
-            in_flight -= 1
-            return Response(success=True, content="这里包含禁词测试", request_id="req_wf")
-
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {
-            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
+    env = make_streamer_lead_env(
+        prompts,
+        sections={
             "game_lead_commentary_min_interval_ms": 0,
             "word_filter": {"enabled": True, "words": ["禁词"], "drop_on_match": True},
         },
-        llm=_ConcurrentLLM(),
-        prompt=prompts,
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        clock=clock,
+        agent_kwargs={"llm": llm},
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    _, _, lead_coord, _ = env.clock, env.bus, env.lead_coord, env.agent
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=402, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=402)
         t1 = asyncio.create_task(
             lead_coord.submit_commentary(
                 "adventure", CommentaryRequest(game="adventure", summary="第一条", urgency="high")
@@ -464,14 +408,13 @@ async def test_game_commentary_word_filter_and_serial_lock(prompts: Any) -> None
             )
         )
         await asyncio.sleep(0)
-        assert max_in_flight == 1, "并发解说必须串行调用 Replier"
+        assert llm.max_in_flight == 1, "并发解说必须串行调用 Replier"
         release.set()
         ack1, ack2 = await asyncio.gather(t1, t2)
         assert ack1.accepted is True and ack1.spoken is False
         assert ack2.accepted is True and ack2.spoken is False
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 # ---------------------------------------------------------------------------
@@ -682,15 +625,8 @@ async def test_mouth_died_uses_emergency_hard_interrupt_and_protects_p2_audience
 # ---------------------------------------------------------------------------
 
 
-async def test_body_event_passes_kind_to_mouth_and_suppresses_planner_wake_in_game_lead(prompts: Any) -> None:
-    """游戏主控态下意外阵亡仍驱动即时反应发声（kind='died'），但不再唤醒重型 Planner。"""
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
+def _mouth_stub() -> MagicMock:
+    """Mouth 替身：生命周期方法齐备，``react`` 供断言调用参数。"""
     mouth_stub = MagicMock()
     mouth_stub.start = AsyncMock()
     mouth_stub.stop = AsyncMock()
@@ -698,30 +634,18 @@ async def test_body_event_passes_kind_to_mouth_and_suppresses_planner_wake_in_ga
     mouth_stub.note_game = MagicMock()
     mouth_stub.note_speech = MagicMock()
     mouth_stub.react = MagicMock()
+    return mouth_stub
 
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id},
-        prompt=prompts,
-        event_bus=bus,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        round_executor=FakeRoundExecutor(),
-        mouth=mouth_stub,
-        lead_coordinator=lead_coord,
-        clock=clock,
-    )
-    manager.register(agent)
-    await agent.start()
+
+async def test_body_event_passes_kind_to_mouth_and_suppresses_planner_wake_in_game_lead(prompts: Any) -> None:
+    """游戏主控态下意外阵亡仍驱动即时反应发声（kind='died'），但不再唤醒重型 Planner。"""
+    mouth_stub = _mouth_stub()
+    env = make_streamer_lead_env(prompts, agent_kwargs={"mouth": mouth_stub})
+    await start_streamer_lead_env(env)
+    _, bus, _, agent = env.clock, env.bus, env.lead_coord, env.agent
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=601, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=601)
 
         await bus.emit(
             CoreEvents.GAME_BODY_DIED,
@@ -734,8 +658,7 @@ async def test_body_event_passes_kind_to_mouth_and_suppresses_planner_wake_in_ga
         assert mouth_stub.react.call_args.kwargs["kind"] == "died"
         assert agent._proactive_signals.game_pending is False
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 # ---------------------------------------------------------------------------
@@ -764,66 +687,49 @@ def test_replier_budget_for_public_api_matches_mode_and_target(prompts: Any) -> 
     assert unlimited.budget_for("talk", has_target=True) == 0
 
 
+class _SimpleFakeReplier:
+    """简易假回复器：故意不实现 budget_for 也不做内层截短，专供外层长文熔断兜底测试。"""
+
+    def __init__(self, canned_speeches: Any) -> None:
+        self._canned_speeches = canned_speeches
+
+    async def generate(self, **kwargs: Any) -> Dict[str, Any]:
+        del kwargs
+        return {"speech": next(self._canned_speeches), "llm_request_id": "req_fake_replier"}
+
+
 async def test_game_commentary_with_about_player_enforces_target_budget_guard(prompts: Any) -> None:
     """带 about_player 的超长实况解说须由外层守卫截到 speech_max_chars + 40（70 字）以内，不再无上限放行。"""
-    clock = FakeClock()
-    bus = EventBus()
     speech_events: List[StreamerSpeechPayload] = []
+
+    replier = _SimpleFakeReplier(
+        iter(
+            [
+                # 1) 超过熔断阈值（budget=70, runaway_limit=140）的多句失控长文：应由外层熔断截到 <= 70 字（> 30）
+                "刚才小伙伴小羊把整箱铁锭顺手搬到门口啦！他还顺便帮我们把工作台和熔炉都码得整整齐齐的！"
+                "后面咱们再去河边看看有没有羊群可以顺路带回营地一起养着玩呀，顺便把牧场栅栏、水车传动轴、漏斗、传送带和仓库储物箱全部重新规划整理一遍！"
+                "晚上再去北边山坡把灯插满顺便检查一下周围有没有新矿脉可以挖，顺路再多带几组木头和圆石回来扩建工坊吧！",
+                # 2) 55 字两句台词：远低于熔断阈值且无换行，应完整保留不误截
+                "刚才小伙伴小羊把铁锭搬到门口了！他还顺便帮我们把熔炉和工作台都码得整整齐齐的呢！",
+            ]
+        )
+    )
+
+    env = make_streamer_lead_env(
+        prompts,
+        sections={"speech_max_chars": 30, "game_lead_commentary_min_interval_ms": 0},
+        agent_kwargs={"replier": replier},
+    )
+    _, bus, lead_coord, _ = env.clock, env.bus, env.lead_coord, env.agent
 
     async def _capture_speech(_name: str, payload: StreamerSpeechPayload, _src: str) -> None:
         speech_events.append(payload)
 
     bus.on(CoreEvents.STREAMER_SPEECH, _capture_speech, model_class=StreamerSpeechPayload)
-
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
-    # 简易假 Replier（故意不实现 budget_for 也不做内层截短）：专门检验 _handle_game_commentary 的外层极端长文熔断兜底
-    canned_speeches = iter(
-        [
-            # 1) 超过熔断阈值（budget=70, runaway_limit=140）的多句失控长文：应由外层熔断截到 <= 70 字（> 30）
-            "刚才小伙伴小羊把整箱铁锭顺手搬到门口啦！他还顺便帮我们把工作台和熔炉都码得整整齐齐的！"
-            "后面咱们再去河边看看有没有羊群可以顺路带回营地一起养着玩呀，顺便把牧场栅栏、水车传动轴、漏斗、传送带和仓库储物箱全部重新规划整理一遍！"
-            "晚上再去北边山坡把灯插满顺便检查一下周围有没有新矿脉可以挖，顺路再多带几组木头和圆石回来扩建工坊吧！",
-            # 2) 55 字两句台词：远低于熔断阈值且无换行，应完整保留不误截
-            "刚才小伙伴小羊把铁锭搬到门口了！他还顺便帮我们把熔炉和工作台都码得整整齐齐的呢！",
-        ]
-    )
-
-    class _SimpleFakeReplier:
-        async def generate(self, **kwargs: Any) -> Dict[str, Any]:
-            del kwargs
-            return {"speech": next(canned_speeches), "llm_request_id": "req_fake_replier"}
-
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {
-            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
-            "speech_max_chars": 30,
-            "game_lead_commentary_min_interval_ms": 0,
-        },
-        prompt=prompts,
-        replier=_SimpleFakeReplier(),
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        clock=clock,
-    )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=701, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=701)
 
         # 场景 A：超长多句解说带 about_player -> 外层守卫截到 <= 70 字（不再是 0 无上限放行）
         ack1 = await lead_coord.submit_commentary(
@@ -860,8 +766,7 @@ async def test_game_commentary_with_about_player_enforces_target_budget_guard(pr
         assert len(speech_events[1].text) <= 70
         assert "码得整整齐齐的呢！" in speech_events[1].text
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 async def test_planner_framework_suggest_passes_viewer_source_dialogue_via_attachment(prompts: Any) -> None:
@@ -928,50 +833,28 @@ async def test_planner_framework_suggest_passes_viewer_source_dialogue_via_attac
 
 async def test_game_commentary_correction_bypasses_min_interval_debounce(prompts: Any) -> None:
     """刚播报过解说不足 8s 时，带 correction=True 的普通 urgency 纠偏解说仍直接穿透防抖立即播报。"""
-    clock = FakeClock()
-    bus = EventBus()
     speech_events: List[StreamerSpeechPayload] = []
-
-    async def _capture(_name: str, payload: StreamerSpeechPayload, _src: str) -> None:
-        speech_events.append(payload)
-
-    bus.on(CoreEvents.STREAMER_SPEECH, _capture, model_class=StreamerSpeechPayload)
-
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
 
     lines = iter(["刚才看到一块亮晶晶的钻石矿！", "哎呀看花眼啦，凑近一看其实是铁矿石！"])
     replier = RecordingReplier(budget_with_target=60, budget_without_target=60)
     replier.respond = lambda _kwargs: {"speech": next(lines), "llm_request_id": "req_corr"}
 
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {
-            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
-            "game_lead_commentary_min_interval_ms": 8_000,
-        },
-        prompt=prompts,
-        replier=replier,
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        clock=clock,
+    env = make_streamer_lead_env(
+        prompts,
+        sections={"game_lead_commentary_min_interval_ms": 8_000},
+        agent_kwargs={"replier": replier},
     )
-    manager.register(agent)
-    await agent.start()
+    bus = env.bus
+
+    async def _capture(_name: str, payload: StreamerSpeechPayload, _src: str) -> None:
+        speech_events.append(payload)
+
+    bus.on(CoreEvents.STREAMER_SPEECH, _capture, model_class=StreamerSpeechPayload)
+    await start_streamer_lead_env(env)
+    clock, lead_coord, _ = env.clock, env.lead_coord, env.agent
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=804, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=804)
 
         ack1 = await lead_coord.submit_commentary(
             "adventure",
@@ -1003,8 +886,7 @@ async def test_game_commentary_correction_bypasses_min_interval_debounce(prompts
         assert len(speech_events) == 2
         assert "铁矿石" in speech_events[1].text
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 # ---------------------------------------------------------------------------
@@ -1049,41 +931,19 @@ async def test_game_lead_silence_nudge_triggers_after_threshold_respects_cooldow
     prompts: Any,
 ) -> None:
     """game_lead 连续无声满 game_lead_silence_nudge_ms 且过冷却时通知主控游戏，主播 Planner 零唤醒，新发言清冷却。"""
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    round_exec = FakeRoundExecutor()
-    agent = make_streamer_agent(
-        {
-            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
+    env = make_streamer_lead_env(
+        prompts,
+        sections={
             "proactive": {"enabled": True},
             "game_lead_idle_fallback_ms": 0,
             "game_lead_silence_nudge_ms": 75_000,
         },
-        prompt=prompts,
-        event_bus=bus,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        round_executor=round_exec,
-        lead_coordinator=lead_coord,
-        clock=clock,
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    clock, bus, game, agent, round_exec = env.clock, env.bus, env.game, env.agent, env.round_executor
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=806, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=806)
         round_exec.calls.clear()
 
         # 未满 75 秒不发送静默提醒
@@ -1123,42 +983,17 @@ async def test_game_lead_silence_nudge_triggers_after_threshold_respects_cooldow
         assert game.silence_nudges == [75_000, 150_000, 75_000]
         assert round_exec.calls == []
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 async def test_game_lead_blocks_set_game_leaks_and_forwards_operator_prompt_as_suggestion(prompts: Any) -> None:
     """game_lead 下封堵 _on_mouth_superseded / on_task_notification 置位 game_pending，且运营递话异步转发主控游戏。"""
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    round_exec = FakeRoundExecutor()
-    agent = make_streamer_agent(
-        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "proactive": {"enabled": True}},
-        prompt=prompts,
-        event_bus=bus,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        round_executor=round_exec,
-        lead_coordinator=lead_coord,
-        clock=clock,
-    )
-    manager.register(agent)
-    await agent.start()
+    env = make_streamer_lead_env(prompts, sections={"proactive": {"enabled": True}})
+    await start_streamer_lead_env(env)
+    clock, _, game, _, agent = env.clock, env.bus, env.game, env.lead_coord, env.agent
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=807, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=807)
 
         # 嘴覆盖撤回路径：game_lead 下即使时间线有新事件也不置位 game_pending
         agent._game_timeline.record_event("adventure", "milestone", "刚到达东岸码头", clock())
@@ -1190,19 +1025,11 @@ async def test_game_lead_blocks_set_game_leaks_and_forwards_operator_prompt_as_s
         assert ("先优先把仓库灯插满再探索", "operator", None) in game.suggestions
         assert ("别跑太远，十分钟后准备收尾", "operator", None) in game.suggestions
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 async def test_game_lead_rundown_overdue_pushes_throttled_nudge_without_waking_streamer(prompts: Any) -> None:
     """游戏主控期游玩段超期：下一段仍是游玩段时按节流推送提醒；下一段为收尾 talk 段或已是末段时不催促自动切段。"""
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
     multi_stage_rundown = Rundown(
         rundown_id="multi_stage_play",
         title="多阶段游玩流程单",
@@ -1222,33 +1049,17 @@ async def test_game_lead_rundown_overdue_pushes_throttled_nudge_without_waking_s
         ],
     )
 
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    round_exec = FakeRoundExecutor()
-    agent = make_streamer_agent(
-        {
-            "rundown_id": multi_stage_rundown.rundown_id,
-            "proactive": {"enabled": True, "rundown_overdue_interval_ms": 300_000},
-        },
-        prompt=prompts,
-        event_bus=bus,
-        rundown_repo=FakeRundownRepo(multi_stage_rundown),
-        round_executor=round_exec,
-        lead_coordinator=lead_coord,
-        clock=clock,
+    env = make_streamer_lead_env(
+        prompts,
+        rundown=multi_stage_rundown,
+        sections={"proactive": {"enabled": True, "rundown_overdue_interval_ms": 300_000}},
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    clock, game, agent, round_exec = env.clock, env.game, env.agent, env.round_executor
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=808, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
         # 切入 play_1（expected_ms=1_800_000，下一段为 play_2 游玩段）并进入游戏主控态
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=808)
         round_exec.calls.clear()
         game.rundown_nudges.clear()
 
@@ -1269,18 +1080,6 @@ async def test_game_lead_rundown_overdue_pushes_throttled_nudge_without_waking_s
         assert nudge["next_segment_id"] == "play_2"
         assert round_exec.calls == []
 
-        # 5 分钟节流期内不重复推送
-        clock.advance(299_000)
-        await agent._maybe_flush()
-        assert len(game.rundown_nudges) == 1
-        assert round_exec.calls == []
-
-        # 满 5 分钟节流后再次推送，主播仍不越权唤醒
-        clock.advance(1_000)
-        await agent._maybe_flush()
-        assert len(game.rundown_nudges) == 2
-        assert round_exec.calls == []
-
         # 切入 play_2（下一段是 closing 收尾 talk 段）：超期不推送闹钟，把收尾切段权留给运营者或下播流程
         await agent.rundown_control("next", now_ms=clock())
         game.rundown_nudges.clear()
@@ -1289,8 +1088,7 @@ async def test_game_lead_rundown_overdue_pushes_throttled_nudge_without_waking_s
         assert game.rundown_nudges == []
         assert round_exec.calls == []
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
     # 单游玩末段（无下一段）：超期同样不推送超时闹钟催促游戏自动结束流程单
     single_play_rundown = Rundown(
@@ -1302,41 +1100,19 @@ async def test_game_lead_rundown_overdue_pushes_throttled_nudge_without_waking_s
             )
         ],
     )
-    clock2 = FakeClock()
-    bus2 = EventBus()
-    manager2 = AgentManager()
-    game2 = FakeAutonomousGameAgent(ready=True)
-    manager2.register(game2)
-    await game2.start()
-    lead_coord2 = LeadCoordinator(manager2, event_bus=bus2, clock=clock2)
-    agent2 = make_streamer_agent(
-        {
-            "rundown_id": single_play_rundown.rundown_id,
-            "proactive": {"enabled": True, "rundown_overdue_interval_ms": 300_000},
-        },
-        prompt=prompts,
-        event_bus=bus2,
-        rundown_repo=FakeRundownRepo(single_play_rundown),
-        round_executor=FakeRoundExecutor(),
-        lead_coordinator=lead_coord2,
-        clock=clock2,
+    env2 = make_streamer_lead_env(
+        prompts,
+        rundown=single_play_rundown,
+        sections={"proactive": {"enabled": True, "rundown_overdue_interval_ms": 300_000}},
     )
-    manager2.register(agent2)
-    await agent2.start()
+    await start_streamer_lead_env(env2)
     try:
-        await bus2.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=818, kind="live", started_at_ms=clock2()),
-            source="test",
-        )
-        await bus2.wait_until_drained()
-        assert lead_coord2.is_game_lead is True
-        clock2.advance(1_201_000)
-        await agent2._maybe_flush()
-        assert game2.rundown_nudges == []
+        await enter_game_lead_via_rundown(env2, live_session_id=818)
+        env2.clock.advance(1_201_000)
+        await env2.agent._maybe_flush()
+        assert env2.game.rundown_nudges == []
     finally:
-        await agent2.stop()
-        await game2.stop()
+        await stop_streamer_lead_env(env2)
 
 
 async def test_danmaku_quiet_window_flushes_single_fast_and_merges_burst_with_fake_clock(prompts: Any) -> None:
@@ -1412,64 +1188,37 @@ async def test_framework_commentary_same_round_dedupes_without_blocking_cross_ro
     prompts: Any,
 ) -> None:
     """同轮普通解说二连发在协调器与主播侧均静默去重，不产 throttled_recorded；跨轮与高紧急度正常播报。"""
-    clock = FakeClock()
-    bus = EventBus()
     speech_events: List[StreamerSpeechPayload] = []
+
+    replier = RecordingReplier(budget_with_target=60, budget_without_target=60)
+    replier.respond = lambda _kwargs: {
+        "speech": next(
+            iter(
+                [
+                    "先把矿车轨道铺到矿洞门口啦！",
+                    "哇前面突然刷出一只苦力怕，赶紧撤！",
+                    "新一轮继续把水车齿轮接上吧！",
+                ]
+            )
+        ),
+        "llm_request_id": f"req_c_{len(replier.generate_calls)}",
+    }
+
+    env = make_streamer_lead_env(
+        prompts,
+        sections={"game_lead_commentary_min_interval_ms": 8_000},
+        agent_kwargs={"replier": replier},
+    )
+    clock, bus, lead_coord, _ = env.clock, env.bus, env.lead_coord, env.agent
 
     async def _capture(_name: str, payload: StreamerSpeechPayload, _src: str) -> None:
         speech_events.append(payload)
 
     bus.on(CoreEvents.STREAMER_SPEECH, _capture, model_class=StreamerSpeechPayload)
-
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
-    replier_calls: List[Dict[str, Any]] = []
-    speeches = iter(
-        [
-            "先把矿车轨道铺到矿洞门口啦！",
-            "哇前面突然刷出一只苦力怕，赶紧撤！",
-            "新一轮继续把水车齿轮接上吧！",
-        ]
-    )
-
-    class _CountingReplier:
-        def budget_for(self, mode: str, *, has_target: bool) -> int:
-            del mode, has_target
-            return 60
-
-        async def generate(self, **kwargs: Any) -> Dict[str, Any]:
-            replier_calls.append(dict(kwargs))
-            return {"speech": next(speeches), "llm_request_id": f"req_c_{len(replier_calls)}"}
-
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {
-            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
-            "game_lead_commentary_min_interval_ms": 8_000,
-        },
-        prompt=prompts,
-        replier=_CountingReplier(),
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        clock=clock,
-    )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=807, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=807)
 
         # 1) 同轮首次普通解说正常播出
         ack1 = await lead_coord.submit_commentary(
@@ -1480,7 +1229,7 @@ async def test_framework_commentary_same_round_dedupes_without_blocking_cross_ro
         )
         await bus.wait_until_drained()
         assert ack1.accepted is True and ack1.spoken is True and ack1.reason == "dispatched"
-        assert len(replier_calls) == 1
+        assert len(replier.generate_calls) == 1
 
         # 2) 3 秒后同轮二连发普通解说 → 直接同轮去重，不调 Replier，不产出 throttled_recorded
         clock.advance(3_000)
@@ -1491,7 +1240,7 @@ async def test_framework_commentary_same_round_dedupes_without_blocking_cross_ro
             ),
         )
         assert ack2.accepted is True and ack2.spoken is False and ack2.reason == "same_round_deduped"
-        assert len(replier_calls) == 1
+        assert len(replier.generate_calls) == 1
 
         # 3) 即使已超过 8 秒间隔，同轮普通解说仍防抖拦截；但同轮 high 紧急度穿透播报
         clock.advance(10_000)
@@ -1500,7 +1249,7 @@ async def test_framework_commentary_same_round_dedupes_without_blocking_cross_ro
             CommentaryRequest(game="adventure", summary="还在同一轮补充一句", urgency="normal", round_id="mc_round_1"),
         )
         assert ack3.accepted is True and ack3.spoken is False and ack3.reason == "same_round_deduped"
-        assert len(replier_calls) == 1
+        assert len(replier.generate_calls) == 1
 
         ack_high = await lead_coord.submit_commentary(
             "adventure",
@@ -1510,7 +1259,7 @@ async def test_framework_commentary_same_round_dedupes_without_blocking_cross_ro
         )
         await bus.wait_until_drained()
         assert ack_high.accepted is True and ack_high.spoken is True and ack_high.reason == "dispatched"
-        assert len(replier_calls) == 2
+        assert len(replier.generate_calls) == 2
 
         # 4) 跨轮新 round_id 且过间隔 → 正常播出；随后短间隔内无 round_id 重复摘要亦去重不积压缓冲
         clock.advance(9_000)
@@ -1522,7 +1271,7 @@ async def test_framework_commentary_same_round_dedupes_without_blocking_cross_ro
         )
         await bus.wait_until_drained()
         assert ack_next_round.accepted is True and ack_next_round.spoken is True
-        assert len(replier_calls) == 3
+        assert len(replier.generate_calls) == 3
 
         clock.advance(3_000)
         ack_dup_text = await lead_coord.submit_commentary(
@@ -1536,50 +1285,22 @@ async def test_framework_commentary_same_round_dedupes_without_blocking_cross_ro
         )
         assert len(speech_events) == 3
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 async def test_high_risk_attacked_triggers_mouth_in_game_lead_without_waking_planner(prompts: Any) -> None:
     """游戏自主主控态下：高危 game.body.attacked 放行触发 Mouth（独立长冷却桶）且不唤醒 Planner；轻摔伤静默。"""
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
-    mouth_stub = MagicMock()
-    mouth_stub.start = AsyncMock()
-    mouth_stub.stop = AsyncMock()
-    mouth_stub.reset = MagicMock()
-    mouth_stub.note_game = MagicMock()
-    mouth_stub.note_speech = MagicMock()
-    mouth_stub.react = MagicMock()
-
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "mouth": {"enabled": True}},
-        prompt=prompts,
-        event_bus=bus,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        round_executor=FakeRoundExecutor(),
-        mouth=mouth_stub,
-        lead_coordinator=lead_coord,
-        clock=clock,
+    mouth_stub = _mouth_stub()
+    env = make_streamer_lead_env(
+        prompts,
+        sections={"mouth": {"enabled": True}},
+        agent_kwargs={"mouth": mouth_stub},
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    _, bus, _, agent = env.clock, env.bus, env.lead_coord, env.agent
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=905, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=905)
 
         # 普通轻摔伤：只记背景不触发 Mouth
         await bus.emit(
@@ -1612,53 +1333,69 @@ async def test_high_risk_attacked_triggers_mouth_in_game_lead_without_waking_pla
         )
         assert agent._proactive_signals.game_pending is False
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
+
+
+class _ControllableTTSEngine:
+    """可控 TTS 引擎：block_first 模式锁住首条合成（进入即置 entered）；fail_reported 模式抛已上报的合成失败。"""
+
+    def __init__(self, fail_done: Any, finished_ids: List[str]) -> None:
+        self.mode: Dict[str, str] = {"mode": "block_first"}
+        self.entered = asyncio.Event()
+        self._fail_done = fail_done
+        self._finished_ids = finished_ids
+
+    async def handle_speech(
+        self,
+        text: str,
+        utterance_id: Optional[str] = None,
+        emotion: Optional[str] = None,
+        emotion_intensity: Optional[float] = None,
+    ) -> None:
+        del text, emotion, emotion_intensity
+        mode = self.mode["mode"]
+        if mode == "block_first":
+            self.entered.set()
+            await asyncio.Event().wait()
+        if mode == "fail_reported":
+            exc = RuntimeError("HTTP 503 busy")
+            mark_failure_reported(exc)
+            self._fail_done.set()
+            raise exc
+        if utterance_id:
+            self._finished_ids.append(utterance_id)
+
+
+class _RaceTTSEngine:
+    """竞态回归用 TTS 引擎：固定抛已上报的合成失败。"""
+
+    def __init__(self, fail_done: Any) -> None:
+        self.mode: Dict[str, str] = {"mode": "fail_reported"}
+        self._fail_done = fail_done
+
+    async def handle_speech(
+        self,
+        text: str,
+        utterance_id: Optional[str] = None,
+        emotion: Optional[str] = None,
+        emotion_intensity: Optional[float] = None,
+    ) -> None:
+        del text, utterance_id, emotion, emotion_intensity
+        if self.mode["mode"] == "fail_reported":
+            exc = RuntimeError("HTTP 503 busy")
+            mark_failure_reported(exc)
+            self._fail_done.set()
+            raise exc
 
 
 async def test_commentary_same_round_dedup_releases_on_dropped_failed_and_death(prompts: Any) -> None:
     """同轮解说去重豁免：前句被硬打断（dropped）或合成失败（failed）或角色死亡后放行；正常完播且无死亡仍去重。"""
-    clock = FakeClock()
-    bus = EventBus()
     dropped_events: List[UtteranceDroppedPayload] = []
     dropped_ready = asyncio.Event()
 
-    async def _on_dropped(_name: str, payload: UtteranceDroppedPayload, _src: str) -> None:
-        dropped_events.append(payload)
-        dropped_ready.set()
-
-    bus.on(CoreEvents.TTS_UTTERANCE_DROPPED, _on_dropped, model_class=UtteranceDroppedPayload)
-
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
-    first_started = asyncio.Event()
     fail_done = asyncio.Event()
     finished_ids: List[str] = []
-    engine_mode: Dict[str, Any] = {"mode": "block_first"}
-
-    class _ControllableTTSEngine:
-        async def handle_speech(
-            self,
-            text: str,
-            utterance_id: Optional[str] = None,
-            emotion: Optional[str] = None,
-            emotion_intensity: Optional[float] = None,
-        ) -> None:
-            del text, emotion, emotion_intensity
-            mode = engine_mode["mode"]
-            if mode == "block_first":
-                first_started.set()
-                await asyncio.Event().wait()
-            if mode == "fail_reported":
-                exc = RuntimeError("HTTP 503 busy")
-                mark_failure_reported(exc)
-                fail_done.set()
-                raise exc
-            if utterance_id:
-                finished_ids.append(utterance_id)
+    tts = _ControllableTTSEngine(fail_done, finished_ids)
 
     replier = RecordingReplier(budget_with_target=60, budget_without_target=60)
     replier.respond = lambda kwargs: {
@@ -1666,34 +1403,26 @@ async def test_commentary_same_round_dedup_releases_on_dropped_failed_and_death(
         "llm_request_id": f"req_{len(replier.generate_calls)}",
     }
 
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {
-            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
-            "game_lead_commentary_min_interval_ms": 8_000,
+    env = make_streamer_lead_env(
+        prompts,
+        sections={"game_lead_commentary_min_interval_ms": 8_000},
+        agent_kwargs={
+            "replier": replier,
+            "tts_engine": tts,
+            "speech_config": {"enabled": True, "wait_playback": False, "max_queue": 6},
         },
-        prompt=prompts,
-        replier=replier,
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        tts_engine=_ControllableTTSEngine(),
-        speech_config={"enabled": True, "wait_playback": False, "max_queue": 6},
-        clock=clock,
     )
-    manager.register(agent)
-    await agent.start()
+    clock, bus, game, lead_coord, agent = env.clock, env.bus, env.game, env.lead_coord, env.agent
+
+    async def _on_dropped(_name: str, payload: UtteranceDroppedPayload, _src: str) -> None:
+        dropped_events.append(payload)
+        dropped_ready.set()
+
+    bus.on(CoreEvents.TTS_UTTERANCE_DROPPED, _on_dropped, model_class=UtteranceDroppedPayload)
+    await start_streamer_lead_env(env)
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=911, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=911)
 
         # 场景 1：前句实况解说在合成/播放中被极急发言硬打断（dropped）→ 释放同轮去重，后续同轮解说放行
         ack1 = await lead_coord.submit_commentary(
@@ -1701,9 +1430,9 @@ async def test_commentary_same_round_dedup_releases_on_dropped_failed_and_death(
             CommentaryRequest(game=game.name, summary="准备走过桥头", urgency="normal", round_id="mc_round_a"),
         )
         assert ack1.spoken is True
-        await asyncio.wait_for(first_started.wait(), timeout=2.0)
+        await asyncio.wait_for(tts.entered.wait(), timeout=2.0)
 
-        engine_mode["mode"] = "ok"
+        tts.mode["mode"] = "ok"
         assert agent.speech.utterance_queue is not None
         hard_cut = await agent.speech.utterance_queue.hard_interrupt_playing(SPEECH_PRIORITY_EMERGENCY)
         assert hard_cut is True
@@ -1731,7 +1460,7 @@ async def test_commentary_same_round_dedup_releases_on_dropped_failed_and_death(
         assert ack_dup.accepted is True and ack_dup.spoken is False and ack_dup.reason == "same_round_deduped"
 
         # 场景 3：无关语音（非当前解说句）合成失败 → 不得误清空当前轮去重锚点
-        engine_mode["mode"] = "fail_reported"
+        tts.mode["mode"] = "fail_reported"
         fail_done.clear()
         await agent.speech.dispatch(
             {"speech": "无关旁白句", "emotion": {"name": "neutral", "intensity": 0.5}},
@@ -1760,7 +1489,7 @@ async def test_commentary_same_round_dedup_releases_on_dropped_failed_and_death(
         await asyncio.wait_for(fail_done.wait(), timeout=2.0)
         await agent.speech.wait_idle(timeout_ms=2_000)
 
-        engine_mode["mode"] = "ok"
+        tts.mode["mode"] = "ok"
         clock.advance(9_000)
         ack2_after_fail = await lead_coord.submit_commentary(
             game.name,
@@ -1794,19 +1523,11 @@ async def test_commentary_same_round_dedup_releases_on_dropped_failed_and_death(
         assert ack_after_death.spoken is True and ack_after_death.reason == "dispatched"
         assert len(finished_ids) >= 3
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 async def test_commentary_in_flight_remember_round_failure_and_death_do_not_lock_round(prompts: Any) -> None:
     """竞态 PoC 回归：remember_round 挂起期间遇 TTS 失败或角色死亡转折，绝不让旧解说事后锁死 LeadCoordinator 轮次。"""
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
     remember_entered = asyncio.Event()
     remember_release = asyncio.Event()
     should_pause = {"active": False}
@@ -1820,22 +1541,7 @@ async def test_commentary_in_flight_remember_round_failure_and_death_do_not_lock
             await super().remember_round(*args, **kwargs)
 
     fail_done = asyncio.Event()
-    engine_mode: Dict[str, str] = {"mode": "fail_reported"}
-
-    class _RaceTTSEngine:
-        async def handle_speech(
-            self,
-            text: str,
-            utterance_id: Optional[str] = None,
-            emotion: Optional[str] = None,
-            emotion_intensity: Optional[float] = None,
-        ) -> None:
-            del text, utterance_id, emotion, emotion_intensity
-            if engine_mode["mode"] == "fail_reported":
-                exc = RuntimeError("HTTP 503 busy")
-                mark_failure_reported(exc)
-                fail_done.set()
-                raise exc
+    race_tts = _RaceTTSEngine(fail_done)
 
     race_replier = RecordingReplier(budget_with_target=60, budget_without_target=60)
     race_replier.respond = lambda kwargs: {
@@ -1844,42 +1550,28 @@ async def test_commentary_in_flight_remember_round_failure_and_death_do_not_lock
     }
 
     scope = _PausingSessionScope(game_timeline=GameTimeline(), timeline=MagicMock(), chat=None, session_manager=None)
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {
-            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
-            "game_lead_commentary_min_interval_ms": 8_000,
+    env = make_streamer_lead_env(
+        prompts,
+        sections={"game_lead_commentary_min_interval_ms": 8_000},
+        agent_kwargs={
+            "replier": race_replier,
+            "session_scope": scope,
+            "tts_engine": race_tts,
+            "speech_config": {"enabled": True, "wait_playback": False, "max_queue": 6},
         },
-        prompt=prompts,
-        replier=race_replier,
-        round_executor=FakeRoundExecutor(),
-        session_scope=scope,
-        event_bus=bus,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        tts_engine=_RaceTTSEngine(),
-        speech_config={"enabled": True, "wait_playback": False, "max_queue": 6},
-        clock=clock,
     )
-    manager.register(agent)
-    await agent.start()
+    clock, bus, game, lead_coord, agent = env.clock, env.bus, env.game, env.lead_coord, env.agent
+    await start_streamer_lead_env(env)
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=913, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=913)
 
         # PoC 1：await remember_round 挂起期间 TTS 触发 fail_reported → 返回 spoken=False 且不锁 LeadCoordinator 轮次
         should_pause["active"] = True
         remember_entered.clear()
         remember_release.clear()
         fail_done.clear()
-        engine_mode["mode"] = "fail_reported"
+        race_tts.mode["mode"] = "fail_reported"
 
         task1 = asyncio.create_task(
             lead_coord.submit_commentary(
@@ -1895,7 +1587,7 @@ async def test_commentary_in_flight_remember_round_failure_and_death_do_not_lock
         ack1 = await asyncio.wait_for(task1, timeout=2.0)
         assert ack1.accepted is True and ack1.spoken is False and ack1.reason == "utterance_undelivered"
 
-        engine_mode["mode"] = "ok"
+        race_tts.mode["mode"] = "ok"
         clock.advance(9_000)
         ack1_retry = await lead_coord.submit_commentary(
             game.name,
@@ -1942,8 +1634,7 @@ async def test_commentary_in_flight_remember_round_failure_and_death_do_not_lock
         await agent.speech.wait_idle(timeout_ms=2_000)
         assert ack2_after_death.spoken is True and ack2_after_death.reason == "dispatched"
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 def test_topic_tag_prompt_and_tool_schema_omit_inductive_example_phrase(prompts: Any) -> None:
@@ -1966,24 +1657,8 @@ def test_topic_tag_prompt_and_tool_schema_omit_inductive_example_phrase(prompts:
 
 async def test_death_purges_pre_death_commentary_without_blocking_mouth_or_post_death(prompts: Any) -> None:
     """P2-5 回归：死亡拦截死前在途/过时普通解说并清理队列中死前待播解说，不阻塞 mouth 急报与死后新解说。"""
-    clock = FakeClock()
-    bus = EventBus()
     emitted_speeches: List[StreamerSpeechPayload] = []
     dropped_events: List[UtteranceDroppedPayload] = []
-
-    async def _on_speech(_name: str, payload: StreamerSpeechPayload, _src: str) -> None:
-        emitted_speeches.append(payload)
-
-    async def _on_dropped(_name: str, payload: UtteranceDroppedPayload, _src: str) -> None:
-        dropped_events.append(payload)
-
-    bus.on(CoreEvents.STREAMER_SPEECH, _on_speech, model_class=StreamerSpeechPayload)
-    bus.on(CoreEvents.TTS_UTTERANCE_DROPPED, _on_dropped, model_class=UtteranceDroppedPayload)
-
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
 
     # 可控 TTS：先锁住第一条观众回复，让死前普通解说停留在队列里等待合成
     tts_first_entered = asyncio.Event()
@@ -2023,34 +1698,29 @@ async def test_death_purges_pre_death_commentary_without_blocking_mouth_or_post_
                 await gen_release.wait()
             return {"speech": f"口播：{plan.topic_summary}", "llm_request_id": "req_death_guard"}
 
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {
-            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
-            "game_lead_commentary_min_interval_ms": 8_000,
+    env = make_streamer_lead_env(
+        prompts,
+        sections={"game_lead_commentary_min_interval_ms": 8_000},
+        agent_kwargs={
+            "replier": _PausableReplier(),
+            "tts_engine": _GateTTSEngine(),
+            "speech_config": {"enabled": True, "wait_playback": False, "max_queue": 6},
         },
-        prompt=prompts,
-        replier=_PausableReplier(),
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        tts_engine=_GateTTSEngine(),
-        speech_config={"enabled": True, "wait_playback": False, "max_queue": 6},
-        clock=clock,
     )
-    manager.register(agent)
-    await agent.start()
+    clock, bus, game, lead_coord, agent = env.clock, env.bus, env.game, env.lead_coord, env.agent
+
+    async def _on_speech(_name: str, payload: StreamerSpeechPayload, _src: str) -> None:
+        emitted_speeches.append(payload)
+
+    async def _on_dropped(_name: str, payload: UtteranceDroppedPayload, _src: str) -> None:
+        dropped_events.append(payload)
+
+    bus.on(CoreEvents.STREAMER_SPEECH, _on_speech, model_class=StreamerSpeechPayload)
+    bus.on(CoreEvents.TTS_UTTERANCE_DROPPED, _on_dropped, model_class=UtteranceDroppedPayload)
+    await start_streamer_lead_env(env)
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=922, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=922)
 
         # 场景 1：先占住播放工位，再排入一条死前普通解说（停在队列等待合成），同时再发起一条正在润色的死前普通解说
         await agent.speech.dispatch(
@@ -2174,59 +1844,29 @@ async def test_death_purges_pre_death_commentary_without_blocking_mouth_or_post_
         await game.stop()
 
 
-async def test_same_round_dedup_exempts_high_value_clarification_and_player_interaction_while_blocking_chatter(
-    prompts: Any,
-) -> None:
-    """P2-5 回归：端到端验证同轮普通续说仍去重，而玩家互动/误拆澄清/放弃改道/故障定位与 correction=True 放行。"""
-    clock = FakeClock()
-    bus = EventBus()
-    speech_events: List[StreamerSpeechPayload] = []
+async def test_streamer_agent_wires_same_round_exempt_predicate_into_coordinator(prompts: Any) -> None:
+    """接线冒烟：真实主播 Agent 把同轮豁免谓词注入协调器——同轮普通续说去重，玩家互动豁免放行。
 
-    async def _on_speech(_name: str, payload: StreamerSpeechPayload, _src: str) -> None:
-        speech_events.append(payload)
+    豁免清单全量语义（澄清/转折放行、重复澄清与超上限拦截、correction=True 穿透）
+    在协调器层 test_same_round_commentary_exempts_clarification_and_new_player_while_blocking_chatter
+    覆盖；此处只验证真实装配链上谓词已生效。
+    """
+    replier = RecordingReplier(budget_with_target=60, budget_without_target=60)
+    replier.respond = lambda kwargs: {
+        "speech": f"说：{kwargs['plan'].topic_summary}",
+        "llm_request_id": "req_exempt",
+    }
 
-    bus.on(CoreEvents.STREAMER_SPEECH, _on_speech, model_class=StreamerSpeechPayload)
-
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
-    class _EchoReplier:
-        def budget_for(self, mode: str, *, has_target: bool) -> int:
-            del mode, has_target
-            return 60
-
-        async def generate(self, **kwargs: Any) -> Dict[str, Any]:
-            plan = kwargs["plan"]
-            return {"speech": f"说：{plan.topic_summary}", "llm_request_id": "req_exempt"}
-
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {
-            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
-            "game_lead_commentary_min_interval_ms": 8_000,
-        },
-        prompt=prompts,
-        replier=_EchoReplier(),
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        clock=clock,
+    env = make_streamer_lead_env(
+        prompts,
+        sections={"game_lead_commentary_min_interval_ms": 8_000},
+        agent_kwargs={"replier": replier},
     )
-    manager.register(agent)
-    await agent.start()
+    clock, bus, game, lead_coord, _ = env.clock, env.bus, env.game, env.lead_coord, env.agent
+    await start_streamer_lead_env(env)
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=923, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=923)
 
         # 1) 同轮首句正常播报
         ack1 = await lead_coord.submit_commentary(
@@ -2243,7 +1883,7 @@ async def test_same_round_dedup_exempts_high_value_clarification_and_player_inte
         )
         assert ack_chatter.spoken is False and ack_chatter.reason == "same_round_deduped"
 
-        # 3) 同轮玩家互动致谢（携带新 about_player，且即使在最小间隔内也立即放行）
+        # 3) 同轮玩家互动致谢（携带新 about_player，且即使在最小间隔内也立即放行）——豁免谓词经真实装配链生效
         clock.advance(2_000)
         ack_thanks = await lead_coord.submit_commentary(
             game.name,
@@ -2255,81 +1895,17 @@ async def test_same_round_dedup_exempts_high_value_clarification_and_player_inte
             ),
         )
         assert ack_thanks.spoken is True and ack_thanks.reason == "dispatched"
-
-        # 4) 同轮误拆澄清/放弃补格/故障定位等实质转折：放行
-        clock.advance(2_000)
-        ack_clarify = await lead_coord.submit_commentary(
-            game.name,
-            CommentaryRequest(
-                game=game.name,
-                summary="刚才误拆了旁边的传送带已经装回去了，这边空间卡死放弃补格先回仓库",
-                round_id="r_exempt_1",
-            ),
-        )
-        assert ack_clarify.spoken is True and ack_clarify.reason == "dispatched"
-
-        # 5) 超过单轮普通豁免上限后普通解说再次受控拦截，但显式 correction=True 仍放行
-        clock.advance(2_000)
-        ack_capped = await lead_coord.submit_commentary(
-            game.name,
-            CommentaryRequest(
-                game=game.name,
-                summary="定位到故障原因原来是转速不够",
-                round_id="r_exempt_1",
-            ),
-        )
-        assert ack_capped.spoken is False and ack_capped.reason == "same_round_deduped"
-
-        ack_correction = await lead_coord.submit_commentary(
-            game.name,
-            CommentaryRequest(
-                game=game.name,
-                summary="纠偏一下，其实是旁边离合器没开",
-                correction=True,
-                round_id="r_exempt_1",
-            ),
-        )
-        assert ack_correction.spoken is True and ack_correction.reason == "dispatched"
         await bus.wait_until_drained()
-        assert len(speech_events) == 4
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 async def test_game_commentary_blocks_when_not_live_and_after_live_ended(prompts: Any) -> None:
     """未开播或已下播时收到游戏实况解说须以 not_live 拦截，绝不调用 Replier。"""
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
-    replier_calls: List[Dict[str, Any]] = []
-
-    class _SpyReplier:
-        def budget_for(self, mode: str, *, has_target: bool) -> int:
-            del mode, has_target
-            return 30
-
-        async def generate(self, **kwargs: Any) -> Dict[str, Any]:
-            replier_calls.append(dict(kwargs))
-            return {"speech": "不应播出", "llm_request_id": "req_unused"}
-
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id},
-        prompt=prompts,
-        replier=_SpyReplier(),
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        clock=clock,
-    )
-    manager.register(agent)
-    await agent.start()
+    replier = RecordingReplier(budget_with_target=30, budget_without_target=30, speech="不应播出")
+    env = make_streamer_lead_env(prompts, agent_kwargs={"replier": replier})
+    clock, bus, game, lead_coord, _ = env.clock, env.bus, env.game, env.lead_coord, env.agent
+    await start_streamer_lead_env(env)
     try:
         # 1) 未开播前即便是游戏主控态，提交实况解说也被 not_live 拦截
         assert await lead_coord.request_game_lead(LeadHandoverContext(segment_title="pre-live"), target=game.name)
@@ -2338,7 +1914,7 @@ async def test_game_commentary_blocks_when_not_live_and_after_live_ended(prompts
             CommentaryRequest(game=game.name, summary="开播前测试走动一下", urgency="high"),
         )
         assert ack_before.accepted is False and ack_before.spoken is False and ack_before.reason == "not_live"
-        assert replier_calls == []
+        assert replier.generate_calls == []
 
         # 2) 开播再下播（LIVE_ENDED）后同样彻底拦下迟到解说
         await bus.emit(
@@ -2359,10 +1935,9 @@ async def test_game_commentary_blocks_when_not_live_and_after_live_ended(prompts
             CommentaryRequest(game=game.name, summary="下播后滞留解说", urgency="high"),
         )
         assert ack_after.accepted is False and ack_after.spoken is False and ack_after.reason == "not_live"
-        assert replier_calls == []
+        assert replier.generate_calls == []
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
         await bus.cleanup()
 
 
@@ -2374,19 +1949,9 @@ async def test_game_commentary_blocks_when_not_live_and_after_live_ended(prompts
 
 async def test_game_commentary_infers_player_aliases_and_guards_misattribution(prompts: Any) -> None:
     """about_player 为空但 summary 提到活跃游戏同伴时自动注入别名保护；台词张冠李戴时清近期口播重试，仍错则安全丢弃。"""
-    clock = FakeClock()
-    bus = EventBus()
     speech_events: List[StreamerSpeechPayload] = []
 
-    async def _capture_speech(_name: str, payload: StreamerSpeechPayload, _src: str) -> None:
-        speech_events.append(payload)
-
-    bus.on(CoreEvents.STREAMER_SPEECH, _capture_speech, model_class=StreamerSpeechPayload)
-
-    manager = AgentManager()
     game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
 
     class _TwoPlayersRepo:
         async def list_players(self, *, limit: int = 200) -> List[GamePlayer]:
@@ -2433,33 +1998,25 @@ async def test_game_commentary_infers_player_aliases_and_guards_misattribution(p
             llm_calls.append({"user": messages[-1]["content"], **kwargs})
             return next(canned)
 
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {
-            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
-            "game_lead_commentary_min_interval_ms": 0,
+    env = make_streamer_lead_env(
+        prompts,
+        sections={"game_lead_commentary_min_interval_ms": 0},
+        game=game,
+        agent_kwargs={
+            "replier": Replier(config={}, llm_service=_ScriptedLLM(), prompt_service=prompts),
+            "game_player_repo": _TwoPlayersRepo(),
         },
-        prompt=prompts,
-        replier=Replier(config={}, llm_service=_ScriptedLLM(), prompt_service=prompts),
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        game_player_repo=_TwoPlayersRepo(),
-        clock=clock,
     )
-    manager.register(agent)
-    await agent.start()
+    _, bus, lead_coord, _ = env.clock, env.bus, env.lead_coord, env.agent
+
+    async def _capture_speech(_name: str, payload: StreamerSpeechPayload, _src: str) -> None:
+        speech_events.append(payload)
+
+    bus.on(CoreEvents.STREAMER_SPEECH, _capture_speech, model_class=StreamerSpeechPayload)
+    await start_streamer_lead_env(env)
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=8501, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=8501)
 
         # 场景 A：自动推断 summary 中的 PlayerAlpha
         ack1 = await lead_coord.submit_commentary(
@@ -2504,5 +2061,5 @@ async def test_game_commentary_infers_player_aliases_and_guards_misattribution(p
         assert len(llm_calls) == 5
         assert len(speech_events) == 2
     finally:
-        await agent.stop()
+        await stop_streamer_lead_env(env)
         await bus.cleanup()

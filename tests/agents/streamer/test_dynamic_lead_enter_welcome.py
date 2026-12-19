@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any, Dict, List, Optional
-from unittest.mock import AsyncMock, MagicMock
 
 from src.agents.streamer.planner_render import Delegation
 from src.agents.streamer.replier import Replier
@@ -36,7 +35,12 @@ from tests.agents.streamer.helpers import (
     FakeRoundExecutor,
     FakeRundownRepo,
     RecordingReplier,
+    enter_game_lead_via_rundown,
+    forbidden_planner_stub,
     make_streamer_agent,
+    make_streamer_lead_env,
+    start_streamer_lead_env,
+    stop_streamer_lead_env,
 )
 from tests.helpers import FakeClock
 from tests.modules.llm.fakes import FakeLLMManager
@@ -55,20 +59,10 @@ async def test_game_lead_enter_welcome_batches_unwelcomed_viewers_via_replier_wi
 
     bus.on(CoreEvents.STREAMER_SPEECH, _capture_speech, model_class=StreamerSpeechPayload)
 
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
     # 假 Replier 记录入参：只点名“小明”和“小红”，故意漏掉“小蓝”以验证不会误标未点名者为已欢迎
     replier = RecordingReplier(speech="欢迎小明和小红来直播间坐坐呀！", llm_request_id="req_welcome_1")
 
-    planner_stub = MagicMock()
-    planner_stub.plan = AsyncMock(side_effect=AssertionError("游戏主控轻量进房欢迎绝不能唤醒重型 Planner"))
-    planner_stub.workbench = MagicMock()
-    planner_stub.workbench.reset = MagicMock()
-    planner_stub.workbench.current_goals = MagicMock(return_value=[])
-    planner_stub.reset_player_notes = MagicMock()
+    planner_stub = forbidden_planner_stub("游戏主控轻量进房欢迎绝不能唤醒重型 Planner")
 
     wait_started = asyncio.Event()
     release_wait = asyncio.Event()
@@ -79,32 +73,23 @@ async def test_game_lead_enter_welcome_batches_unwelcomed_viewers_via_replier_wi
         wait_started.set()
         await release_wait.wait()
 
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "proactive": {"enabled": True}},
-        prompt=prompts,
-        planner=planner_stub,
-        replier=replier,
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        enter_welcome_debounce_ms=7_000,
-        enter_welcome_wait=_controlled_wait,
+    env = make_streamer_lead_env(
+        prompts,
         clock=clock,
+        bus=bus,
+        sections={"proactive": {"enabled": True}},
+        agent_kwargs={
+            "planner": planner_stub,
+            "replier": replier,
+            "enter_welcome_debounce_ms": 7_000,
+            "enter_welcome_wait": _controlled_wait,
+        },
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    clock, bus, game, _, agent = env.clock, env.bus, env.game, env.lead_coord, env.agent
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=801, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=801)
 
         # 刚发生过实况解说刷新 last_speech_ms，也不得饿死独立进房欢迎通道
         agent.room_state.record_speech(clock())
@@ -174,8 +159,7 @@ async def test_game_lead_enter_welcome_batches_unwelcomed_viewers_via_replier_wi
         assert len(replier.generate_calls) == 1
     finally:
         release_wait.set()
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 # ---------------------------------------------------------------------------
@@ -194,11 +178,6 @@ async def test_enter_welcome_skips_duplicate_when_concurrent_round_welcomed_duri
 
     bus.on(CoreEvents.STREAMER_SPEECH, _capture, model_class=StreamerSpeechPayload)
 
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
     gen_started = asyncio.Event()
     release_gen = asyncio.Event()
 
@@ -213,30 +192,17 @@ async def test_enter_welcome_skips_duplicate_when_concurrent_round_welcomed_duri
             await release_gen.wait()
             return {"speech": "欢迎小明进来坐呀！", "llm_request_id": "req_flight"}
 
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id},
-        prompt=prompts,
-        replier=_GatedWelcomeReplier(),
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        enter_welcome_debounce_ms=0,
+    env = make_streamer_lead_env(
+        prompts,
         clock=clock,
+        bus=bus,
+        agent_kwargs={"replier": _GatedWelcomeReplier(), "enter_welcome_debounce_ms": 0},
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    clock, bus, _, agent = env.clock, env.bus, env.lead_coord, env.agent
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=805, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=805)
 
         await bus.emit(
             CoreEvents.ROOM_MESSAGE_ENTER,
@@ -263,8 +229,7 @@ async def test_enter_welcome_skips_duplicate_when_concurrent_round_welcomed_duri
         assert speech_events == []
     finally:
         release_gen.set()
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 async def test_enter_welcome_with_real_replier_never_renders_game_companion_and_preserves_names(
@@ -281,11 +246,6 @@ async def test_enter_welcome_with_real_replier_never_renders_game_companion_and_
         speech_emitted.set()
 
     bus.on(CoreEvents.STREAMER_SPEECH, _capture, model_class=StreamerSpeechPayload)
-
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
 
     # 首稿触发极端长文熔断（> max(65*2, 120) = 130）：纯确定性截断，零二次 LLM 呼叫，仍完整保留 ViewerA 与 ViewerB
     long_draft = (
@@ -311,30 +271,18 @@ async def test_enter_welcome_with_real_replier_never_renders_game_companion_and_
         llm_service=_InspectLLM(),
         prompt_service=prompts,
     )
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "speech_max_chars": 25},
-        prompt=prompts,
-        replier=real_replier,
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        enter_welcome_debounce_ms=0,
+    env = make_streamer_lead_env(
+        prompts,
         clock=clock,
+        bus=bus,
+        sections={"speech_max_chars": 25},
+        agent_kwargs={"replier": real_replier, "enter_welcome_debounce_ms": 0},
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    clock, bus, _, _ = env.clock, env.bus, env.lead_coord, env.agent
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=806, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=806)
 
         for uid, uname in (("u_a", "ViewerA"), ("u_b", "ViewerB")):
             await bus.emit(
@@ -363,8 +311,7 @@ async def test_enter_welcome_with_real_replier_never_renders_game_companion_and_
         assert speech_events[0].text == "欢迎ViewerA和ViewerB来到直播间一起玩呀！"
         assert "ViewerA" in speech_events[0].text and "ViewerB" in speech_events[0].text
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 async def test_enter_welcome_stays_neutral_for_unknown_and_annotates_verified_viewer_and_player_facts(
@@ -379,11 +326,6 @@ async def test_enter_welcome_stays_neutral_for_unknown_and_annotates_verified_vi
         speech_emitted.set()
 
     bus.on(CoreEvents.STREAMER_SPEECH, _on_speech, model_class=StreamerSpeechPayload)
-
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
 
     replier = RecordingReplier()
 
@@ -481,33 +423,24 @@ async def test_enter_welcome_stays_neutral_for_unknown_and_annotates_verified_vi
     )
     privacy_service = _FakePrivacyService({"u_forget_list_alias"})
 
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "proactive": {"enabled": True}},
-        prompt=prompts,
-        replier=replier,
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        viewer_repo=viewer_repo,
-        game_player_repo=player_repo,
-        privacy_service=privacy_service,
-        enter_welcome_debounce_ms=0,
+    env = make_streamer_lead_env(
+        prompts,
         clock=clock,
+        bus=bus,
+        sections={"proactive": {"enabled": True}},
+        agent_kwargs={
+            "replier": replier,
+            "viewer_repo": viewer_repo,
+            "game_player_repo": player_repo,
+            "privacy_service": privacy_service,
+            "enter_welcome_debounce_ms": 0,
+        },
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    clock, bus, _, agent = env.clock, env.bus, env.lead_coord, env.agent
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=908, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=908)
 
         # 无历史记录的陌生观众 + 已申请遗忘的观众（含与游戏玩家同名与命中不记录名单者）-> 全程零身份附注、绝不跨表穿透
         for uid, uname in (
@@ -562,8 +495,7 @@ async def test_enter_welcome_stays_neutral_for_unknown_and_annotates_verified_vi
         assert "阿法：游戏里的熟人（账号 PlayerAlpha，常叫：阿法）" in facts_verified
         assert "ForgottenPlayer" not in facts_verified and "小忘：" not in facts_verified
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activity(prompts: Any) -> None:
@@ -577,11 +509,6 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
 
     bus.on(CoreEvents.STREAMER_SPEECH, _on_speech, model_class=StreamerSpeechPayload)
 
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
     replier = RecordingReplier()
 
     def _respond_names_or_chat(kwargs: Dict[str, Any]) -> Dict[str, Any]:
@@ -593,31 +520,22 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
     replier.respond = _respond_names_or_chat
 
     task_records = TaskRecords()
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "proactive": {"enabled": True}},
-        prompt=prompts,
-        replier=replier,
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        task_records=task_records,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        enter_welcome_debounce_ms=0,
+    env = make_streamer_lead_env(
+        prompts,
         clock=clock,
+        bus=bus,
+        sections={"proactive": {"enabled": True}},
+        agent_kwargs={
+            "replier": replier,
+            "task_records": task_records,
+            "enter_welcome_debounce_ms": 0,
+        },
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    clock, bus, game, lead_coord, _ = env.clock, env.bus, env.game, env.lead_coord, env.agent
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=909, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=909)
 
         # 场景 1：游戏主控在委派记录中有正在运行的步骤（含坐标与内部编号）-> 脱敏后写入当前游戏活动事实
         task_records.register(
@@ -707,8 +625,7 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
         assert "扩建温室" not in facts_stale
         assert "未给出时只做欢迎不补充活动细节" in facts_stale
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 async def test_enter_welcome_real_replier_respects_registered_alias_without_prepending(prompts: Any) -> None:
@@ -724,18 +641,13 @@ async def test_enter_welcome_real_replier_respects_registered_alias_without_prep
 
     bus.on(CoreEvents.STREAMER_SPEECH, _on_speech, model_class=StreamerSpeechPayload)
 
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
-    class _FakePlayerRepo:
+    class _AliasPlayerRepo:
         async def list_players(self, *, limit: int = 200) -> List[GamePlayer]:
             del limit
             return [
                 GamePlayer(
                     id=1,
-                    game=game.name,
+                    game="adventure",
                     uuid="uuid-alias-1",
                     name="AccountAlpha",
                     names=["AccountAlpha"],
@@ -746,31 +658,22 @@ async def test_enter_welcome_real_replier_respects_registered_alias_without_prep
             ]
 
     llm = FakeLLMManager(Response(success=True, content="昵称甲来啦，快坐下一起看！", request_id="req_alias_welcome"))
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "proactive": {"enabled": True}},
-        llm=llm,
-        prompt=prompts,
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        game_player_repo=_FakePlayerRepo(),
-        enter_welcome_debounce_ms=0,
+    env = make_streamer_lead_env(
+        prompts,
         clock=clock,
+        bus=bus,
+        sections={"proactive": {"enabled": True}},
+        agent_kwargs={
+            "llm": llm,
+            "game_player_repo": _AliasPlayerRepo(),
+            "enter_welcome_debounce_ms": 0,
+        },
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    clock, bus, _, agent = env.clock, env.bus, env.lead_coord, env.agent
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=912, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=912)
 
         await bus.emit(
             CoreEvents.ROOM_MESSAGE_ENTER,
@@ -791,8 +694,7 @@ async def test_enter_welcome_real_replier_respects_registered_alias_without_prep
         assert "AccountAlpha" not in speeches[0]
         assert agent.room_state.is_welcomed(user_id="u_alias_1", user_name="AccountAlpha") is True
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 async def test_enter_welcome_prefers_live_glance_and_suppresses_activity_during_danger(prompts: Any) -> None:
@@ -807,11 +709,6 @@ async def test_enter_welcome_prefers_live_glance_and_suppresses_activity_during_
         speech_emitted.set()
 
     bus.on(CoreEvents.STREAMER_SPEECH, _on_speech, model_class=StreamerSpeechPayload)
-
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
 
     glance_state: Dict[str, Any] = {
         "brief": "你是测试角色。在下界的绯红森林。血量健康。手上拿着钻石镐。手上在探索下界堡垒。背包里有圆石、火把、烤牛排。",
@@ -856,36 +753,23 @@ async def test_enter_welcome_prefers_live_glance_and_suppresses_activity_during_
     replier.respond = _respond_names_or_glance
 
     task_records = TaskRecords()
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {
-            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
-            "proactive": {"enabled": True},
-            "reference_tools": ["adventure_glance"],
-        },
-        prompt=prompts,
-        replier=replier,
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        tool_registry=registry,
-        task_records=task_records,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        enter_welcome_debounce_ms=0,
+    env = make_streamer_lead_env(
+        prompts,
         clock=clock,
+        bus=bus,
+        sections={"proactive": {"enabled": True}, "reference_tools": ["adventure_glance"]},
+        agent_kwargs={
+            "replier": replier,
+            "tool_registry": registry,
+            "task_records": task_records,
+            "enter_welcome_debounce_ms": 0,
+        },
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    clock, bus, game, lead_coord, _ = env.clock, env.bus, env.game, env.lead_coord, env.agent
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=921, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=921)
 
         # 1) 1 分钟前发过旧解说“正打算重新下界”，随后已进下界且 glance 为实时下界现场 + 在跑步骤 -> 必须用实时现场，绝不报旧计划
         await lead_coord.submit_commentary(
@@ -1077,8 +961,7 @@ async def test_enter_welcome_prefers_live_glance_and_suppresses_activity_during_
         assert "在下界的绯红森林" in replier.generate_calls[-1]["state_facts"]
         assert replier.generate_calls[-1]["plan"].emotion.value == "happy"
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 async def test_enter_welcome_danger_boundaries_and_stale_summary_fallback(prompts: Any) -> None:
@@ -1092,11 +975,6 @@ async def test_enter_welcome_danger_boundaries_and_stale_summary_fallback(prompt
 
     bus.on(CoreEvents.STREAMER_SPEECH, _on_speech, model_class=StreamerSpeechPayload)
 
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
     # 场景前半段：不配 reference_tools 且无 TaskRecords 在跑步骤，验证轻摔伤/主动寻死与过期摘要落入在跑委派兜底
     replier = RecordingReplier()
 
@@ -1108,34 +986,18 @@ async def test_enter_welcome_danger_boundaries_and_stale_summary_fallback(prompt
 
     replier.respond = _respond_names_or_farm
 
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {
-            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
-            "proactive": {"enabled": True},
-        },
-        prompt=prompts,
-        replier=replier,
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        task_records=TaskRecords(),
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        enter_welcome_debounce_ms=0,
+    env = make_streamer_lead_env(
+        prompts,
         clock=clock,
+        bus=bus,
+        sections={"proactive": {"enabled": True}},
+        agent_kwargs={"replier": replier, "task_records": TaskRecords(), "enter_welcome_debounce_ms": 0},
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    clock, bus, game, lead_coord, agent = env.clock, env.bus, env.game, env.lead_coord, env.agent
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=923, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=923)
 
         # 先记一条旧实况解说摘要，并在工作台挂一条仍在进行中的委派
         await lead_coord.submit_commentary(
@@ -1244,9 +1106,12 @@ async def test_enter_welcome_danger_boundaries_and_stale_summary_fallback(prompt
         assert "修整农场栅栏" in facts_intent
         assert replier.generate_calls[-1]["plan"].emotion.value == "happy"
     finally:
-        await agent.stop()
+        # 只停主播：场景后半段复用同一环境与游戏 Agent，停游戏会断后半段的主控前提
+        await env.agent.stop()
 
     # 场景后半段：无结构化 body/entities 的纯文本 brief 降级判定——清洗告示牌/计划/背包/远处/宠物墓碑不误报，自身真危险必拦截
+    manager = env.manager
+    game = env.game
     brief_only_state: Dict[str, Any] = {
         "brief": (
             "你是测试角色。在主世界的平原。血是满的。"
@@ -1402,31 +1267,22 @@ async def test_enter_welcome_places_active_step_before_long_glance_so_step_is_ne
     replier.respond = _respond_names_plain
 
     task_records = TaskRecords()
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "reference_tools": ["adventure_glance"]},
-        prompt=prompts,
-        replier=replier,
-        round_executor=FakeRoundExecutor(),
-        event_bus=bus,
-        tool_registry=registry,
-        task_records=task_records,
-        lead_coordinator=lead_coord,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        enter_welcome_debounce_ms=0,
+    env = make_streamer_lead_env(
+        prompts,
         clock=clock,
+        bus=bus,
+        sections={"reference_tools": ["adventure_glance"]},
+        agent_kwargs={
+            "replier": replier,
+            "tool_registry": registry,
+            "task_records": task_records,
+            "enter_welcome_debounce_ms": 0,
+        },
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    clock, bus, game, _, _ = env.clock, env.bus, env.game, env.lead_coord, env.agent
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=924, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=924)
 
         task_records.register(
             task_id="step_priority_1",
@@ -1456,6 +1312,5 @@ async def test_enter_welcome_places_active_step_before_long_glance_so_step_is_ne
         facts = replier.generate_calls[-1]["state_facts"]
         assert "当前游戏活动：正在铺设过峡谷防滑石桥；" in facts
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
         await bus.cleanup()

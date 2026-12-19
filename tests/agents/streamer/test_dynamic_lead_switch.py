@@ -38,7 +38,11 @@ from tests.agents.streamer.helpers import (
     FakeRundownRepo,
     FakeSocialFactRepo,
     RecordingReplier,
+    enter_game_lead_via_rundown,
     make_streamer_agent,
+    make_streamer_lead_env,
+    start_streamer_lead_env,
+    stop_streamer_lead_env,
 )
 from tests.helpers import FakeClock
 
@@ -126,51 +130,35 @@ async def test_auto_lead_switch_follows_live_and_rundown_modes(prompts: Any) -> 
 # ---------------------------------------------------------------------------
 
 
+class SignalRoundExecutor(FakeRoundExecutor):
+    """决策轮执行器替身：proactive GAME 轮进入时置位 ``signal`` 事件（供等待后台圆场轮落完）。"""
+
+    def __init__(self, result: Optional[Dict[str, Any]] = None) -> None:
+        super().__init__(result=result)
+        self.signal = asyncio.Event()
+
+    async def execute(self, batch: List[Any], **kwargs: Any) -> Dict[str, Any]:
+        res = await super().execute(batch, **kwargs)
+        cause = kwargs.get("trigger_cause")
+        if kwargs.get("proactive") and cause is not None and cause.kind is TriggerKind.GAME:
+            self.signal.set()
+        return res
+
+
 async def test_game_unavailable_falls_back_to_streamer_wakes_round_and_recovers(prompts: Any) -> None:
     """游戏断连触发 notify_agent_unavailable 后立即降级回主播、记近况并唤醒圆场；恢复就绪后再交回。"""
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True, yield_summary="矿洞断连前刚采完铁矿")
-    manager.register(game)
-    await game.start()
-
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    game_round_done = asyncio.Event()
-
-    class _SignalRoundExecutor(FakeRoundExecutor):
-        async def execute(self, batch: List[Any], **kwargs: Any) -> Dict[str, Any]:
-            res = await super().execute(batch, **kwargs)
-            cause = kwargs.get("trigger_cause")
-            if kwargs.get("proactive") and cause is not None and cause.kind is TriggerKind.GAME:
-                game_round_done.set()
-            return res
-
-    round_exec = _SignalRoundExecutor(result={"speech": "呀游戏掉线了，先聊两句等重连！"})
-    agent = make_streamer_agent(
-        {
-            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
-            "proactive": {"enabled": True},
-        },
-        prompt=prompts,
-        event_bus=bus,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
+    round_exec = SignalRoundExecutor(result={"speech": "呀游戏掉线了，先聊两句等重连！"})
+    env = make_streamer_lead_env(
+        prompts,
+        game=FakeAutonomousGameAgent(ready=True, yield_summary="矿洞断连前刚采完铁矿"),
+        sections={"proactive": {"enabled": True}},
         round_executor=round_exec,
-        lead_coordinator=lead_coord,
-        clock=clock,
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    clock, bus, game, lead_coord, agent = env.clock, env.bus, env.game, env.lead_coord, env.agent
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=102, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=102)
 
         # 游戏断连不可用 -> 被动降级回主播
         game.ready = False
@@ -179,7 +167,7 @@ async def test_game_unavailable_falls_back_to_streamer_wakes_round_and_recovers(
 
         assert lead_coord.mode == "streamer"
         # 验证降级提示与收尾摘要写入近况，且立即唤醒主播决策圆场（等待后台 flush_loop 落完该轮）
-        await asyncio.wait_for(game_round_done.wait(), timeout=2.0)
+        await asyncio.wait_for(round_exec.signal.wait(), timeout=2.0)
         assert any(call["proactive"] and call["trigger_cause"].kind is TriggerKind.GAME for call in round_exec.calls)
         # 恢复就绪后经同步入口自动交回游戏主控
         game.ready = True
@@ -188,55 +176,23 @@ async def test_game_unavailable_falls_back_to_streamer_wakes_round_and_recovers(
         assert lead_coord.is_game_lead is True
         assert lead_coord.active_lead_agent == "adventure"
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 async def test_silent_unready_game_lead_reclaimed_by_sync_and_periodic_check(prompts: Any) -> None:
     """主控游戏静默变为不可用（ready 为空且未自报）时，状态同步与周期巡检均应兜底降级回主播并唤醒圆场。"""
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True, yield_summary="静默掉线前停在城门外")
-    manager.register(game)
-    await game.start()
-
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    game_round_done = asyncio.Event()
-
-    class _SignalRoundExecutor(FakeRoundExecutor):
-        async def execute(self, batch: List[Any], **kwargs: Any) -> Dict[str, Any]:
-            res = await super().execute(batch, **kwargs)
-            cause = kwargs.get("trigger_cause")
-            if kwargs.get("proactive") and cause is not None and cause.kind is TriggerKind.GAME:
-                game_round_done.set()
-            return res
-
-    round_exec = _SignalRoundExecutor(result={"speech": "好像掉线了，先聊两句等回来！"})
-    agent = make_streamer_agent(
-        {
-            "rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id,
-            "proactive": {"enabled": True},
-        },
-        prompt=prompts,
-        event_bus=bus,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
+    round_exec = SignalRoundExecutor(result={"speech": "好像掉线了，先聊两句等回来！"})
+    env = make_streamer_lead_env(
+        prompts,
+        game=FakeAutonomousGameAgent(ready=True, yield_summary="静默掉线前停在城门外"),
+        sections={"proactive": {"enabled": True}},
         round_executor=round_exec,
-        lead_coordinator=lead_coord,
-        clock=clock,
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    _, bus, game, lead_coord, agent = env.clock, env.bus, env.game, env.lead_coord, env.agent
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=103, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        await agent.rundown_control("next", now_ms=clock())
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=103)
 
         # 路径一：主控游戏静默不再就绪，显式状态同步立即兜底上报不可用并降级圆场
         game.ready = False
@@ -244,22 +200,21 @@ async def test_silent_unready_game_lead_reclaimed_by_sync_and_periodic_check(pro
         await bus.wait_until_drained()
         assert lead_coord.mode == "streamer"
         assert lead_coord.snapshot().reason == "game_unavailable"
-        await asyncio.wait_for(game_round_done.wait(), timeout=2.0)
+        await asyncio.wait_for(round_exec.signal.wait(), timeout=2.0)
 
         # 恢复就绪并重新进入游戏主控
         game.ready = True
-        game_round_done.clear()
+        round_exec.signal.clear()
         await agent.sync_lead_mode(reason="manual_sync")
         assert lead_coord.is_game_lead is True
 
         # 路径二：再次静默不再就绪且不手动调用同步，由后台周期巡检自动兜底收权并唤醒主播圆场
         game.ready = False
-        await asyncio.wait_for(game_round_done.wait(), timeout=2.0)
+        await asyncio.wait_for(round_exec.signal.wait(), timeout=2.0)
         assert lead_coord.mode == "streamer"
         assert lead_coord.snapshot().reason == "game_unavailable"
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 # ---------------------------------------------------------------------------
@@ -412,25 +367,9 @@ def test_proactive_trigger_skips_rundown_ready_and_uses_idle_fallback_in_game_le
 
 async def test_streamer_only_mode_disables_handover_completely(prompts: Any) -> None:
     """lead_mode='streamer_only' 时同步禁用协调器，进入 play 环节仍保持传统主播主控。"""
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock, enabled=True)
-    agent = make_streamer_agent(
-        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "lead_mode": "streamer_only"},
-        prompt=prompts,
-        event_bus=bus,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        round_executor=FakeRoundExecutor(),
-        lead_coordinator=lead_coord,
-        clock=clock,
-    )
-    manager.register(agent)
-    await agent.start()
+    env = make_streamer_lead_env(prompts, sections={"lead_mode": "streamer_only"})
+    await start_streamer_lead_env(env)
+    clock, bus, game, lead_coord, agent = env.clock, env.bus, env.game, env.lead_coord, env.agent
 
     try:
         assert lead_coord.enabled is False
@@ -462,31 +401,14 @@ async def test_streamer_only_mode_disables_handover_completely(prompts: Any) -> 
         await bus.wait_until_drained()
         assert agent._proactive_signals.game_pending is True
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 async def test_lead_ready_listener_respects_all_streamer_gates(prompts: Any) -> None:
     """候选游戏触发 notify_agent_ready 时，主播侧严守未开播/talk 环节/人工覆盖门禁，满足条件即零等待交权。"""
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=False)
-    manager.register(game)
-    await game.start()
-
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "lead_mode": "dynamic"},
-        prompt=prompts,
-        event_bus=bus,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        round_executor=FakeRoundExecutor(),
-        lead_coordinator=lead_coord,
-        clock=clock,
-    )
-    manager.register(agent)
-    await agent.start()
+    env = make_streamer_lead_env(prompts, sections={"lead_mode": "dynamic"}, game=FakeAutonomousGameAgent(ready=False))
+    await start_streamer_lead_env(env)
+    clock, bus, game, lead_coord, agent = env.clock, env.bus, env.game, env.lead_coord, env.agent
 
     try:
         # 1) 未开播时收到就绪通知：不交权
@@ -520,8 +442,7 @@ async def test_lead_ready_listener_respects_all_streamer_gates(prompts: Any) -> 
         assert lead_coord.active_lead_agent == "adventure"
         assert lead_coord.snapshot().reason == "mcp_reconnected"
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 # ---------------------------------------------------------------------------
@@ -531,13 +452,6 @@ async def test_lead_ready_listener_respects_all_streamer_gates(prompts: Any) -> 
 
 async def test_periodic_lead_sync_waits_for_live_start_and_preserves_game_lead_entered_ms(prompts: Any) -> None:
     """开播回调等待记忆摘要刷新期间，周期巡检绝不抢跑交权；且若已处合法主控则不清空进入锚点。"""
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
     brief_entered = asyncio.Event()
     release_brief = asyncio.Event()
 
@@ -568,20 +482,14 @@ async def test_periodic_lead_sync_waits_for_live_start_and_preserves_game_lead_e
         ],
     )
 
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {"rundown_id": play_first_rundown.rundown_id, "lead_mode": "dynamic"},
-        prompt=prompts,
-        event_bus=bus,
-        rundown_repo=FakeRundownRepo(play_first_rundown),
-        archive_repo=_GatedArchiveRepo(),
-        commitments_repo=_EmptyCommitmentsRepo(),
-        round_executor=FakeRoundExecutor(),
-        lead_coordinator=lead_coord,
-        clock=clock,
+    env = make_streamer_lead_env(
+        prompts,
+        rundown=play_first_rundown,
+        sections={"lead_mode": "dynamic"},
+        agent_kwargs={"archive_repo": _GatedArchiveRepo(), "commitments_repo": _EmptyCommitmentsRepo()},
     )
-    manager.register(agent)
-    await agent.start()
+    clock, bus, game, lead_coord, agent = env.clock, env.bus, env.game, env.lead_coord, env.agent
+    await start_streamer_lead_env(env)
 
     try:
         await bus.emit(
@@ -613,19 +521,11 @@ async def test_periodic_lead_sync_waits_for_live_start_and_preserves_game_lead_e
         assert agent._game_lead_entered_ms == anchor_before
     finally:
         release_brief.set()
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 async def test_rundown_change_in_game_lead_publishes_update_and_skips_redundant_proactive_wake(prompts: Any) -> None:
     """game_lead 下切到非 talk 环节或续时，向主控游戏同步最新环节且不再置位 rundown_pending 唤醒 Planner；切 talk 照常收权唤醒。"""
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
     multi_play_rundown = Rundown(
         rundown_id="multi_play",
         title="多游玩段流程单",
@@ -646,28 +546,23 @@ async def test_rundown_change_in_game_lead_publishes_update_and_skips_redundant_
         ],
     )
 
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    round_exec = FakeRoundExecutor()
-    agent = make_streamer_agent(
-        {"rundown_id": multi_play_rundown.rundown_id, "lead_mode": "dynamic", "proactive": {"enabled": True}},
-        prompt=prompts,
-        event_bus=bus,
-        rundown_repo=FakeRundownRepo(multi_play_rundown),
-        round_executor=round_exec,
-        lead_coordinator=lead_coord,
-        clock=clock,
+    env = make_streamer_lead_env(
+        prompts,
+        rundown=multi_play_rundown,
+        sections={"lead_mode": "dynamic", "proactive": {"enabled": True}},
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    clock, bus, game, lead_coord, agent, round_exec = (
+        env.clock,
+        env.bus,
+        env.game,
+        env.lead_coord,
+        env.agent,
+        env.round_executor,
+    )
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=803, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=803)
         assert agent._proactive_signals.rundown_pending is False
 
         # 在 game_lead 下从 play_1 切到 play_2：同步新环节给主控游戏侧，且绝不置位 rundown_pending 触发冗余唤醒
@@ -693,19 +588,11 @@ async def test_rundown_change_in_game_lead_publishes_update_and_skips_redundant_
             call["trigger_cause"].kind is TriggerKind.RUNDOWN for call in round_exec.calls
         )
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 async def test_rundown_change_to_game_segment_without_game_lead_does_not_wake_streamer(prompts: Any) -> None:
     """开播竞态回归：运行时主控仍为主播（主控切换未完成）而流程单停在游戏段时，环节变更不置位主播发言信号（杜绝与游戏侧开场白同秒双白）。"""
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True)
-    manager.register(game)
-    await game.start()
-
     play_first_rundown = Rundown(
         rundown_id="play_first",
         title="游戏先行流程单",
@@ -723,28 +610,22 @@ async def test_rundown_change_to_game_segment_without_game_lead_does_not_wake_st
         ],
     )
 
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    round_exec = FakeRoundExecutor()
-    agent = make_streamer_agent(
-        {"rundown_id": play_first_rundown.rundown_id, "lead_mode": "dynamic", "proactive": {"enabled": True}},
-        prompt=prompts,
-        event_bus=bus,
-        rundown_repo=FakeRundownRepo(play_first_rundown),
-        round_executor=round_exec,
-        lead_coordinator=lead_coord,
-        clock=clock,
+    env = make_streamer_lead_env(
+        prompts,
+        rundown=play_first_rundown,
+        sections={"lead_mode": "dynamic", "proactive": {"enabled": True}},
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    clock, bus, lead_coord, agent, round_exec = (
+        env.clock,
+        env.bus,
+        env.lead_coord,
+        env.agent,
+        env.round_executor,
+    )
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=804, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=804)
 
         # 人为收回主控制造竞态窗口形态：运行时主控为主播、流程单停在游戏段
         # （等价于开播瞬间 rundown_changed 先于主控切换完成到达）
@@ -766,8 +647,7 @@ async def test_rundown_change_to_game_segment_without_game_lead_does_not_wake_st
             call["trigger_cause"].kind is TriggerKind.RUNDOWN for call in round_exec.calls
         )
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 # ---------------------------------------------------------------------------
@@ -1240,13 +1120,7 @@ async def test_rundown_finish_and_segment_notes_sync_to_game_lead_and_handover(p
                 }
             )
 
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
     game = _ExtendedAutonomousGame()
-    manager.register(game)
-    await game.start()
-
     two_play_rundown = Rundown(
         rundown_id="two_play_notes",
         title="带备注双游玩段单",
@@ -1270,27 +1144,12 @@ async def test_rundown_finish_and_segment_notes_sync_to_game_lead_and_handover(p
         ],
     )
 
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {"rundown_id": two_play_rundown.rundown_id, "lead_mode": "dynamic"},
-        prompt=prompts,
-        event_bus=bus,
-        rundown_repo=FakeRundownRepo(two_play_rundown),
-        round_executor=FakeRoundExecutor(),
-        lead_coordinator=lead_coord,
-        clock=clock,
-    )
-    manager.register(agent)
-    await agent.start()
+    env = make_streamer_lead_env(prompts, rundown=two_play_rundown, sections={"lead_mode": "dynamic"}, game=game)
+    await start_streamer_lead_env(env)
+    clock, _, lead_coord, agent = env.clock, env.bus, env.lead_coord, env.agent
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=904, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=904)
         assert game.enter_contexts[0].segment_notes == "营地靠河建"
         assert game.enter_contexts[0].rundown_finished is False
 
@@ -1317,8 +1176,7 @@ async def test_rundown_finish_and_segment_notes_sync_to_game_lead_and_handover(p
         await agent.sync_lead_mode(reason="re_enter_after_finish")
         assert game.enter_contexts[-1].rundown_finished is True
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 async def test_rundown_replace_definition_deleting_current_segment_does_not_emit_finished(prompts: Any) -> None:
@@ -1353,43 +1211,28 @@ async def test_rundown_replace_definition_deleting_current_segment_does_not_emit
                 }
             )
 
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = _RecordingGame()
-    manager.register(game)
-    await game.start()
-
-    original_rundown = Rundown(
-        rundown_id="editable_play",
-        title="可编辑游玩流程单",
-        segments=[
-            RundownSegment(id="play_1", title="第一段", task_description="搭营地", expected_ms=1_200_000, mode="play"),
-            RundownSegment(id="play_2", title="第二段", task_description="探矿", expected_ms=1_200_000, mode="play"),
-        ],
+    env = make_streamer_lead_env(
+        prompts,
+        rundown=Rundown(
+            rundown_id="editable_play",
+            title="可编辑游玩流程单",
+            segments=[
+                RundownSegment(
+                    id="play_1", title="第一段", task_description="搭营地", expected_ms=1_200_000, mode="play"
+                ),
+                RundownSegment(
+                    id="play_2", title="第二段", task_description="探矿", expected_ms=1_200_000, mode="play"
+                ),
+            ],
+        ),
+        sections={"lead_mode": "dynamic"},
+        game=_RecordingGame(),
     )
-
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    agent = make_streamer_agent(
-        {"rundown_id": original_rundown.rundown_id, "lead_mode": "dynamic"},
-        prompt=prompts,
-        event_bus=bus,
-        rundown_repo=FakeRundownRepo(original_rundown),
-        round_executor=FakeRoundExecutor(),
-        lead_coordinator=lead_coord,
-        clock=clock,
-    )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    _, bus, game, _, agent = env.clock, env.bus, env.game, env.lead_coord, env.agent
 
     try:
-        await bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=906, kind="live", started_at_ms=clock()),
-            source="test",
-        )
-        await bus.wait_until_drained()
-        assert lead_coord.is_game_lead is True
+        await enter_game_lead_via_rundown(env, live_session_id=906)
         assert game.ext_updates == []
 
         # 运营者编辑流程单并删除当前所在的 play_1：游标退回 index=-1、current_segment 为 None 但 is_finished 为 False
@@ -1411,8 +1254,7 @@ async def test_rundown_replace_definition_deleting_current_segment_does_not_emit
         assert game.ext_updates == []
         assert agent._proactive_signals.rundown_pending is False
     finally:
-        await agent.stop()
-        await game.stop()
+        await stop_streamer_lead_env(env)
 
 
 @pytest.mark.parametrize(
@@ -1500,30 +1342,18 @@ async def test_rundown_change_to_play_segment_wakes_streamer_when_streamer_owns_
 
 async def test_wrapup_forwards_notice_and_freezes_new_lead_handover(prompts: Any) -> None:
     """准备下播开始/取消各转发一条通知给当前主控游戏；期间不收权、也不向游戏新交主控权；取消后恢复评估。"""
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True, yield_summary="收好了摊子")
-    manager.register(game)
-    await game.start()
-
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    round_exec = FakeRoundExecutor(result={"speech": "好，收尾开始"})
     # 准备下播状态的只读镜像（事实源在 LiveSessionManager，本用例不经它发事件，
     # 由 _wrapup 助手按事件语义同步改镜像）
     session_mgr = ActiveSessionStub(active_pk=1, wrapup_active_pk=None)
-    agent = make_streamer_agent(
-        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "lead_mode": "dynamic"},
-        prompt=prompts,
-        event_bus=bus,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        round_executor=round_exec,
-        lead_coordinator=lead_coord,
-        clock=clock,
-        session_manager=session_mgr,
+    env = make_streamer_lead_env(
+        prompts,
+        sections={"lead_mode": "dynamic"},
+        game=FakeAutonomousGameAgent(ready=True, yield_summary="收好了摊子"),
+        round_executor=FakeRoundExecutor(result={"speech": "好，收尾开始"}),
+        agent_kwargs={"session_manager": session_mgr},
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    clock, bus, game, lead_coord, agent = env.clock, env.bus, env.game, env.lead_coord, env.agent
 
     async def _wrapup(action: str) -> None:
         # 直接驱动主播侧回调：wrapup 事件发射会连正在收尾的派发任务一起等（wait_until_drained
@@ -1581,7 +1411,7 @@ async def test_wrapup_forwards_notice_and_freezes_new_lead_handover(prompts: Any
         await bus.wait_until_drained()
         assert game.wrapup_notices == [False, False, True]
     finally:
-        await agent.stop()
+        await stop_streamer_lead_env(env)
         await bus.cleanup()
 
 
@@ -1591,30 +1421,18 @@ async def test_wrapup_freezes_new_lead_handover_on_periodic_sync(prompts: Any) -
     巡检与显式评估是两处各自实现的门禁，显式评估那一处已有用例守着，这里守
     巡检那一处：漏掉它，巡检会在收尾中途把主控权交回游戏，而游戏并不知道要收尾。
     """
-    clock = FakeClock()
-    bus = EventBus()
-    manager = AgentManager()
-    game = FakeAutonomousGameAgent(ready=True, yield_summary="收好了摊子")
-    manager.register(game)
-    await game.start()
-
-    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
-    round_exec = FakeRoundExecutor(result={"speech": "好，收尾开始"})
     # 准备下播状态的只读镜像（事实源在 LiveSessionManager，本用例不经它发事件，
     # 直接按事件语义改镜像）
     session_mgr = ActiveSessionStub(active_pk=1, wrapup_active_pk=None)
-    agent = make_streamer_agent(
-        {"rundown_id": GAME_OPENING_TALK_RUNDOWN.rundown_id, "lead_mode": "dynamic"},
-        prompt=prompts,
-        event_bus=bus,
-        rundown_repo=FakeRundownRepo(GAME_OPENING_TALK_RUNDOWN),
-        round_executor=round_exec,
-        lead_coordinator=lead_coord,
-        clock=clock,
-        session_manager=session_mgr,
+    env = make_streamer_lead_env(
+        prompts,
+        sections={"lead_mode": "dynamic"},
+        game=FakeAutonomousGameAgent(ready=True, yield_summary="收好了摊子"),
+        round_executor=FakeRoundExecutor(result={"speech": "好，收尾开始"}),
+        agent_kwargs={"session_manager": session_mgr},
     )
-    manager.register(agent)
-    await agent.start()
+    await start_streamer_lead_env(env)
+    clock, bus, game, lead_coord, agent = env.clock, env.bus, env.game, env.lead_coord, env.agent
 
     try:
         await bus.emit(
@@ -1653,5 +1471,5 @@ async def test_wrapup_freezes_new_lead_handover_on_periodic_sync(prompts: Any) -
         assert lead_coord.mode == "game", "取消后周期巡检恢复正常交权"
         assert len(game.enter_contexts) == enters_after_handover + 1
     finally:
-        await agent.stop()
+        await stop_streamer_lead_env(env)
         await bus.cleanup()

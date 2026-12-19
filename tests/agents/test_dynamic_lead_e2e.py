@@ -1155,8 +1155,8 @@ async def test_e2e_game_lead_rundown_overdue_nudges_real_minecraft_agent(
 ) -> None:
     """真实 StreamerAgent 超期 -> 真实 LeadCoordinator 节流推送 -> 真实 MinecraftAgent 收到 [流程单超时提醒]，主播零唤醒。
 
-    流程单用 play->play（下一段同为游玩段）：下一段是收尾/杂谈段时超时提醒静默不催，
-    见 test_e2e_game_lead_rundown_overdue_nudge_silenced_when_next_segment_is_talk。
+    流程单用 play->play（下一段同为游玩段）。「下一段是收尾/杂谈段时超时提醒静默不催」
+    的语义断言在单测层 test_game_lead_rundown_overdue_pushes_throttled_nudge_without_waking_streamer。
     """
 
     def _mc_script(_messages: List[Dict[str, Any]]) -> Response:
@@ -1213,52 +1213,6 @@ async def test_e2e_game_lead_rundown_overdue_nudges_real_minecraft_agent(
         await rig.streamer._maybe_flush()
         await settle_loop(rig.bus)
         assert len(rig.minecraft_llm.seen) == turns_after_first
-        assert len(rig.streamer_llm.planner_calls) == 0
-    finally:
-        await rig.stop()
-
-
-async def test_e2e_game_lead_rundown_overdue_nudge_silenced_when_next_segment_is_talk(
-    prompts: Any,
-    fake_clock: Any,
-) -> None:
-    """当前游玩段超期但下一环节是收尾/杂谈段时，超时提醒静默不催游戏侧：收尾切段权留给主播与运营者，主播零唤醒。"""
-
-    def _mc_script(_messages: List[Dict[str, Any]]) -> Response:
-        return _resp("收到进度，继续按节奏推进")
-
-    rig = await start_dual_agent_rig(
-        prompts=prompts,
-        fake_clock=fake_clock,
-        mc_script=_mc_script,
-        streamer_sections={
-            "game_lead_silence_nudge_ms": 0,
-            "proactive": {
-                "enabled": True,
-                "rundown_overdue_interval_ms": 300_000,
-            },
-        },
-    )
-    try:
-        await rig.bus.emit(
-            CoreEvents.LIVE_STARTED,
-            LiveStartedPayload(live_session_id=912, kind="live", started_at_ms=fake_clock.now_ms()),
-            source="e2e_test",
-        )
-        await rig.bus.wait_until_drained()
-        await _wait_until(lambda: rig.coordinator.is_agent_leading("minecraft") and len(rig.minecraft_llm.seen) >= 1)
-        await _wait_until(lambda: not rig.minecraft.batch_active)
-        turns_before = len(rig.minecraft_llm.seen)
-        assert len(rig.streamer_llm.planner_calls) == 0
-
-        # 当前游玩段超期（下一段是收尾闲聊 talk 段）-> 不向游戏侧推送超时提醒；
-        # 游戏侧可能因自身节奏提醒等缘由自行醒来出轮，但任何一轮都不该出现提醒正文
-        fake_clock.tick(1_801_000)
-        await rig.streamer._maybe_flush()
-        await settle_loop(rig.bus)
-        new_texts = "\n".join(_texts(turn) for turn in rig.minecraft_llm.seen[turns_before:])
-        assert "下一环节为" not in new_texts
-        assert "本环节已是流程单最后一段" not in new_texts
         assert len(rig.streamer_llm.planner_calls) == 0
     finally:
         await rig.stop()
