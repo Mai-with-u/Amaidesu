@@ -87,7 +87,7 @@ if TYPE_CHECKING:
 
 logger = get_logger("EventBroadcaster")
 
-# 折叠族订阅名单（``_SUBSCRIPTIONS`` 之外的两个特判族）：room.message 五名折叠
+# 折叠族订阅名单（``BROADCAST_SUBSCRIPTIONS`` 之外的两个特判族）：room.message 五名折叠
 # 广播为 "room.message"，room.state.watched_count 折叠为 "room.state"。
 # 提为常量供订阅挂载/卸载与回看名单派生（session_events）共用，避免字面量二次手抄。
 ROOM_MESSAGE_EVENTS: tuple[str, ...] = (
@@ -98,6 +98,71 @@ ROOM_MESSAGE_EVENTS: tuple[str, ...] = (
     CoreEvents.ROOM_MESSAGE_ENTER,
 )
 ROOM_STATE_EVENTS: tuple[str, ...] = (CoreEvents.ROOM_STATE_WATCHED_COUNT,)
+
+# 订阅清单：事件名 → (handler, payload 类型)。除 room.message 折叠外全部直通。
+# 提为模块级公共常量：回看名单派生（session_events）与前端词汇契约测试直接
+# 消费本表，作为公开契约使用，不藏在类的私有属性里。
+BROADCAST_SUBSCRIPTIONS: Dict[str, tuple] = {
+    CoreEvents.PLANNER_DECISION: (None, PlannerDecisionPayload),
+    CoreEvents.PLANNER_VERDICT: (None, PlannerVerdictPayload),
+    CoreEvents.STREAMER_STAGE: (None, StreamerStagePayload),
+    # 观众话题摘要更新（直播控制台"观众在聊什么"话题行的实时刷新触发）
+    CoreEvents.STREAMER_AUDIENCE_TOPIC_SUMMARY: (None, StreamerAudienceTopicSummaryPayload),
+    CoreEvents.LIVE_STARTED: (None, LiveStartedPayload),
+    CoreEvents.LIVE_ENDED: (None, LiveEndedPayload),
+    # 准备下播状态（直播控制台"准备下播中"标记的实时来源）
+    CoreEvents.LIVE_WRAPUP_STARTED: (None, WrapupStatePayload),
+    CoreEvents.LIVE_WRAPUP_CANCELLED: (None, WrapupStatePayload),
+    # 候场倒计时与直播中临时维护（控制台实时刷新状态条，时间线可见节点）
+    CoreEvents.LIVE_PRELIVE_CHANGED: (None, PreliveStatePayload),
+    CoreEvents.LIVE_MAINTENANCE_STARTED: (None, MaintenanceStatePayload),
+    CoreEvents.LIVE_MAINTENANCE_ENDED: (None, MaintenanceStatePayload),
+    CoreEvents.RUNDOWN_CHANGED: (None, RundownChangedPayload),
+    CoreEvents.STREAMER_SPEECH: (None, StreamerSpeechPayload),
+    # 主播备忘录观测（直播控制台备忘录面板的实时刷新触发）
+    CoreEvents.GAME_REPORT: (None, GamePayload),
+    CoreEvents.GAME_ATTENTION_REQUIRED: (None, GamePayload),
+    CoreEvents.GAME_ERROR: (None, GamePayload),
+    CoreEvents.GAME_MILESTONE: (None, GamePayload),
+    # 游戏问题反馈记录事实（管理后台弹通知与问题反馈页的数据源）
+    CoreEvents.GAME_PROBLEM_FEEDBACK_RECORDED: (None, GameProblemFeedbackPayload),
+    # 问题反馈推送结果事实（没推成时弹右上角通知；问题反馈页显示推送结果）
+    CoreEvents.GAME_PROBLEM_FEEDBACK_DELIVERY_FINISHED: (None, GameProblemFeedbackDeliveryPayload),
+    # 游戏域事件流（通配订阅收到具体事件名后按该名直通，见 test_wildcard_*）
+    CoreEvents.GAME_BODY_WILDCARD: (None, BodyEventPayload),
+    CoreEvents.GAME_CHAT_WILDCARD: (None, GameChatPayload),
+    # 任务卡实时增量（进行中委派记录变化；已完结从事件环聚合）
+    CoreEvents.TASK_CHANGED: (None, TaskChangedPayload),
+    # 后台任务可见性（底栏任务条/通知；终态事件前端摘行并弹提示）
+    CoreEvents.BACKGROUND_TASK_CHANGED: (None, BackgroundTaskChangedPayload),
+    # 递话受理（运营/跨 Agent 留言送达目标；时间线递话行 + 最近递话数据源）
+    CoreEvents.AGENT_PROMPTED: (None, AgentPromptedPayload),
+    # Agent 每步响应事实（时间线响应卡数据源）
+    CoreEvents.AGENT_REPLIED: (None, AgentRepliedPayload),
+    # 动态主从切换事实（主播与自主游戏 Agent 主控权交接/收回实时推送）
+    CoreEvents.AGENT_LEAD_CHANGED: (None, AgentLeadChangedPayload),
+    # 游戏侧实况解说提交事实（直播控制台解说卡：内容、情绪、受理状态实时推送）
+    CoreEvents.AGENT_LEAD_COMMENTARY: (None, AgentLeadCommentaryPayload),
+    # 非强杀建议转达事实（直播控制台建议卡：内容、来源、受理结果实时推送，含拒收）
+    CoreEvents.AGENT_LEAD_SUGGESTION: (None, AgentLeadSuggestionPayload),
+    # 两级语音打断的只读观察者：hard_interrupted（二级硬打断掐断在播句）与
+    # priority_preempted（跨来源低优句被高优抢占）要在控制台可见，
+    # 否则运营者看不到"这句话为什么没播出来"
+    CoreEvents.TTS_UTTERANCE_DROPPED: (None, UtteranceDroppedPayload),
+    # TTS 发声失败（冷启动服务不可用等）：运营者要在时间线看到"静默跳句"的原因
+    CoreEvents.TTS_UTTERANCE_FAILED: (None, UtteranceFailedPayload),
+    # TTS 播报态两端点：前端按 utterance_id 关联到既有发言行打"播报中/已播完"标记
+    CoreEvents.TTS_UTTERANCE_STARTED: (None, UtteranceStartedPayload),
+    CoreEvents.TTS_UTTERANCE_FINISHED: (None, UtteranceFinishedPayload),
+    # 流式发声进度锚点（调试页整场回放逐段点亮台词：首块出声=首声锚，句间隙=已出声段计数）
+    CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED: (None, UtterancePlaybackStartedPayload),
+    CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY: (None, UtteranceSentenceBoundaryPayload),
+    CoreEvents.TOOL_RESULT_WILDCARD: (None, ToolResultPayload),
+    CoreEvents.TOOL_HEALTH_WILDCARD: (None, ToolHealthPayload),
+    CoreEvents.CORE_STARTUP: (None, CoreStartupPayload),
+    CoreEvents.CORE_SHUTDOWN: (None, CoreShutdownPayload),
+    CoreEvents.CORE_ERROR: (None, CoreErrorPayload),
+}
 
 
 class EventBroadcaster:
@@ -148,83 +213,20 @@ class EventBroadcaster:
         logger.info("事件广播器已停止")
 
     def _handler_for(self, event_name: str) -> Optional[Callable]:
-        """事件名 → 订阅时使用的 handler（与 ``_SUBSCRIPTIONS`` 一致）。"""
+        """事件名 → 订阅时使用的 handler（与 ``BROADCAST_SUBSCRIPTIONS`` 一致）。"""
         if event_name in ROOM_MESSAGE_EVENTS:
             return self._on_room_message
         if event_name in ROOM_STATE_EVENTS:
             return self._on_room_state
-        entry = self._SUBSCRIPTIONS.get(event_name)
+        entry = BROADCAST_SUBSCRIPTIONS.get(event_name)
         if entry is None:
             return None
         handler, _payload_class = entry
         return handler or self._on_named_event
 
-    # 订阅清单：事件名 → (handler, payload 类型)。除 room.message 折叠外全部直通。
-    _SUBSCRIPTIONS: Dict[str, tuple] = {
-        CoreEvents.PLANNER_DECISION: (None, PlannerDecisionPayload),
-        CoreEvents.PLANNER_VERDICT: (None, PlannerVerdictPayload),
-        CoreEvents.STREAMER_STAGE: (None, StreamerStagePayload),
-        # 观众话题摘要更新（直播控制台"观众在聊什么"话题行的实时刷新触发）
-        CoreEvents.STREAMER_AUDIENCE_TOPIC_SUMMARY: (None, StreamerAudienceTopicSummaryPayload),
-        CoreEvents.LIVE_STARTED: (None, LiveStartedPayload),
-        CoreEvents.LIVE_ENDED: (None, LiveEndedPayload),
-        # 准备下播状态（直播控制台"准备下播中"标记的实时来源）
-        CoreEvents.LIVE_WRAPUP_STARTED: (None, WrapupStatePayload),
-        CoreEvents.LIVE_WRAPUP_CANCELLED: (None, WrapupStatePayload),
-        # 候场倒计时与直播中临时维护（控制台实时刷新状态条，时间线可见节点）
-        CoreEvents.LIVE_PRELIVE_CHANGED: (None, PreliveStatePayload),
-        CoreEvents.LIVE_MAINTENANCE_STARTED: (None, MaintenanceStatePayload),
-        CoreEvents.LIVE_MAINTENANCE_ENDED: (None, MaintenanceStatePayload),
-        CoreEvents.RUNDOWN_CHANGED: (None, RundownChangedPayload),
-        CoreEvents.STREAMER_SPEECH: (None, StreamerSpeechPayload),
-        # 主播备忘录观测（直播控制台备忘录面板的实时刷新触发）
-        CoreEvents.GAME_REPORT: (None, GamePayload),
-        CoreEvents.GAME_ATTENTION_REQUIRED: (None, GamePayload),
-        CoreEvents.GAME_ERROR: (None, GamePayload),
-        CoreEvents.GAME_MILESTONE: (None, GamePayload),
-        # 游戏问题反馈记录事实（管理后台弹通知与问题反馈页的数据源）
-        CoreEvents.GAME_PROBLEM_FEEDBACK_RECORDED: (None, GameProblemFeedbackPayload),
-        # 问题反馈推送结果事实（没推成时弹右上角通知；问题反馈页显示推送结果）
-        CoreEvents.GAME_PROBLEM_FEEDBACK_DELIVERY_FINISHED: (None, GameProblemFeedbackDeliveryPayload),
-        # 游戏域事件流（通配订阅收到具体事件名后按该名直通，见 test_wildcard_*）
-        CoreEvents.GAME_BODY_WILDCARD: (None, BodyEventPayload),
-        CoreEvents.GAME_CHAT_WILDCARD: (None, GameChatPayload),
-        # 任务卡实时增量（进行中委派记录变化；已完结从事件环聚合）
-        CoreEvents.TASK_CHANGED: (None, TaskChangedPayload),
-        # 后台任务可见性（底栏任务条/通知；终态事件前端摘行并弹提示）
-        CoreEvents.BACKGROUND_TASK_CHANGED: (None, BackgroundTaskChangedPayload),
-        # 递话受理（运营/跨 Agent 留言送达目标；时间线递话行 + 最近递话数据源）
-        CoreEvents.AGENT_PROMPTED: (None, AgentPromptedPayload),
-        # Agent 每步响应事实（时间线响应卡数据源）
-        CoreEvents.AGENT_REPLIED: (None, AgentRepliedPayload),
-        # 动态主从切换事实（主播与自主游戏 Agent 主控权交接/收回实时推送）
-        CoreEvents.AGENT_LEAD_CHANGED: (None, AgentLeadChangedPayload),
-        # 游戏侧实况解说提交事实（直播控制台解说卡：内容、情绪、受理状态实时推送）
-        CoreEvents.AGENT_LEAD_COMMENTARY: (None, AgentLeadCommentaryPayload),
-        # 非强杀建议转达事实（直播控制台建议卡：内容、来源、受理结果实时推送，含拒收）
-        CoreEvents.AGENT_LEAD_SUGGESTION: (None, AgentLeadSuggestionPayload),
-        # 两级语音打断的只读观察者：hard_interrupted（二级硬打断掐断在播句）与
-        # priority_preempted（跨来源低优句被高优抢占）要在控制台可见，
-        # 否则运营者看不到"这句话为什么没播出来"
-        CoreEvents.TTS_UTTERANCE_DROPPED: (None, UtteranceDroppedPayload),
-        # TTS 发声失败（冷启动服务不可用等）：运营者要在时间线看到"静默跳句"的原因
-        CoreEvents.TTS_UTTERANCE_FAILED: (None, UtteranceFailedPayload),
-        # TTS 播报态两端点：前端按 utterance_id 关联到既有发言行打"播报中/已播完"标记
-        CoreEvents.TTS_UTTERANCE_STARTED: (None, UtteranceStartedPayload),
-        CoreEvents.TTS_UTTERANCE_FINISHED: (None, UtteranceFinishedPayload),
-        # 流式发声进度锚点（调试页整场回放逐段点亮台词：首块出声=首声锚，句间隙=已出声段计数）
-        CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED: (None, UtterancePlaybackStartedPayload),
-        CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY: (None, UtteranceSentenceBoundaryPayload),
-        CoreEvents.TOOL_RESULT_WILDCARD: (None, ToolResultPayload),
-        CoreEvents.TOOL_HEALTH_WILDCARD: (None, ToolHealthPayload),
-        CoreEvents.CORE_STARTUP: (None, CoreStartupPayload),
-        CoreEvents.CORE_SHUTDOWN: (None, CoreShutdownPayload),
-        CoreEvents.CORE_ERROR: (None, CoreErrorPayload),
-    }
-
     def _subscribe_events(self) -> None:
         """挂载全部订阅。handler 为 None 的条目统一走直通广播。"""
-        for event_name, (handler, payload_class) in self._SUBSCRIPTIONS.items():
+        for event_name, (handler, payload_class) in BROADCAST_SUBSCRIPTIONS.items():
             self._subscribe_event(event_name, handler or self._on_named_event, payload_class)
 
         for event_name in ROOM_MESSAGE_EVENTS:

@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from src.modules.dashboard.websocket.broadcaster import EventBroadcaster
+from src.modules.dashboard.websocket.broadcaster import BROADCAST_SUBSCRIPTIONS
 from src.modules.events import event_type_map
 from src.modules.events.names import CoreEvents
 
@@ -57,20 +57,12 @@ def _frontend_family_prefixes() -> dict[str, str]:
 
 def _broadcaster_exact_names() -> set[str]:
     """broadcaster 精确订阅的事件名（通配键以 # 结尾，不属于精确名）。"""
-    return {
-        name
-        for name in EventBroadcaster._SUBSCRIPTIONS
-        if not name.endswith("#")  # noqa: SLF001
-    }
+    return {name for name in BROADCAST_SUBSCRIPTIONS if not name.endswith("#")}
 
 
 def _broadcaster_wildcard_prefixes() -> set[str]:
     """broadcaster 通配订阅的族前缀（``tool.result.#`` → ``tool.result.``）。"""
-    return {
-        name[: -len("#")]
-        for name in EventBroadcaster._SUBSCRIPTIONS
-        if name.endswith("#")  # noqa: SLF001
-    }
+    return {name[: -len("#")] for name in BROADCAST_SUBSCRIPTIONS if name.endswith("#")}
 
 
 def test_exact_names_mirror_broadcaster_subscriptions() -> None:

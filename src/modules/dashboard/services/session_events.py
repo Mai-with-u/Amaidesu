@@ -19,7 +19,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, List, Optional
 
-from src.modules.dashboard.websocket.broadcaster import ROOM_MESSAGE_EVENTS, ROOM_STATE_EVENTS, EventBroadcaster
+from src.modules.dashboard.websocket.broadcaster import (
+    BROADCAST_SUBSCRIPTIONS,
+    ROOM_MESSAGE_EVENTS,
+    ROOM_STATE_EVENTS,
+)
 from src.modules.events.event_history import EventRecord
 from src.modules.events.event_type_map import ROOM_MESSAGE_TYPE
 from src.modules.events.names import CoreEvents
@@ -75,13 +79,13 @@ _REPLAY_EXCLUDED = frozenset(
 def _derive_replay_vocabularies() -> tuple[frozenset[str], tuple[str, ...]]:
     """从实时订阅词汇派生回看收录名单（精确名集合 + 前缀元组）。
 
-    实时侧 = ``EventBroadcaster._SUBSCRIPTIONS`` 键集 + room.message 五名与
+    实时侧 = ``BROADCAST_SUBSCRIPTIONS`` 键集 + room.message 五名与
     room.state 折叠族常量；room.message 五名在诊断文件折叠为单一 record type
     "room.message"（见 event_recorder.infer_record_type），其余精确名直通。
     """
     exact: set[str] = set()
     prefixes: set[str] = set()
-    all_names = set(EventBroadcaster._SUBSCRIPTIONS) | set(ROOM_MESSAGE_EVENTS) | set(ROOM_STATE_EVENTS)
+    all_names = set(BROADCAST_SUBSCRIPTIONS) | set(ROOM_MESSAGE_EVENTS) | set(ROOM_STATE_EVENTS)
     for name in all_names:
         if name in _REPLAY_EXCLUDED:
             continue
