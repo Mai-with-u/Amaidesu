@@ -28,9 +28,12 @@
 显式场次。开启请求带 ``component_plan`` 时，组件意图对齐委托
 ``component_runtime.apply_component_plan``（实例层逐项启停 + enabled 名单
 经 ``config_adapter.sync_enabled_lists`` 收尾写盘），逐项结果随响应回传。
+开播前 TTS 装配守卫与候场启动编排（归属封堵、默认房号/地址解析）见
+``services.session_prelive``。
 """
 
 import asyncio
+from functools import partial
 from typing import TYPE_CHECKING, Annotated, Any, List, Optional, Set
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -83,6 +86,7 @@ from src.modules.dashboard.services.session_manager import (
     parse_settle_report,
 )
 from src.modules.dashboard.services.session_counts import attach_active_feed_counts, record_counts
+from src.modules.dashboard.services.session_prelive import enter_prelive, ensure_tts_assembled
 from src.modules.dashboard.services.session_rundown import build_rundown_execution
 from src.modules.dashboard.services.session_timeline import build_timeline_items
 from src.modules.dashboard.utils.component_helper import config_dir
@@ -229,24 +233,14 @@ async def list_sessions(
 
 
 def _ensure_tts_assembled(server: "DashboardServer") -> None:
-    """开播前 TTS 装配校验：配置已启用但引擎未装配 → 409 拦下。
+    """开播前 TTS 装配校验的 HTTP 适配：服务层守卫抛 PreliveError 时映射 409。
 
-    TTS 开关属 infra 段（进程启动时装配引擎，不走组件对齐），开播引导里
-    新打开开关后引擎仍在缺席态——此时开播"以为开了声其实没声"，必须重启
-    进程后才放行。
+    校验逻辑见 ``services.session_prelive.ensure_tts_assembled``。
     """
-    svc = server.config_service
-    if svc is None:
-        return  # 极简启动无配置服务，TTS 语义缺席，不拦
-    # 读拍平视图（get_section）而非 get_file_section：后者走 _file_sections
-    # 缓存（仅 initialize 时填充，热更新后不刷新），守卫会把刚关掉的开关
-    # 当成还开着；get_section 读的 _main_config 在每次写盘后随 reload 刷新。
-    tts_cfg = svc.get_section("tts", {})
-    if isinstance(tts_cfg, dict) and bool(tts_cfg.get("enabled", True)) and server.tts_engine is None:
-        raise HTTPException(
-            status_code=409,
-            detail="TTS 已在配置中启用，但语音引擎未装配（TTS 开关属基础设施段，需重启进程才生效）；请重启后再开播",
-        )
+    try:
+        ensure_tts_assembled(server.config_service, server.tts_engine)
+    except PreliveError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/open", response_model=SessionOpenResponse)
@@ -275,53 +269,6 @@ async def open_session(
     )
     plan_report: Optional[ComponentPlanReport] = await _apply_plan(server, request.component_plan)
     return SessionOpenResponse(live_session_id=pk, plan_report=plan_report)
-
-
-def _default_room_id(server: "DashboardServer", manager: "LiveSessionManager") -> str:
-    """默认直播间房号：B 站弹幕采集器配置优先，其次回落场次管理器装配默认房号。"""
-    svc = server.config_service
-    if svc is not None:
-        try:
-            for name in ("bili_danmaku", "bili_danmaku_official", "bili_danmaku_laplace"):
-                section = svc.get_section(name, {})
-                if isinstance(section, dict):
-                    room = str(section.get("room_id") or "").strip()
-                    if room:
-                        return room
-        except Exception:  # noqa: BLE001 - 配置读不到就继续回落
-            logger.warning("读取采集器房间号配置失败，回落管理器默认房号", exc=True)
-    return str(getattr(manager, "room_id", "") or "").strip()
-
-
-def _default_stream_url(server: "DashboardServer", manager: Optional["LiveSessionManager"] = None) -> str:
-    """默认直播间地址：配置 [prelive].stream_url 优先，否则按 B 站采集器房间号拼接。"""
-    svc = server.config_service
-    if svc is not None:
-        try:
-            prelive_cfg = svc.get_section("prelive", {})
-            configured = (
-                str((prelive_cfg or {}).get("stream_url") or "").strip() if isinstance(prelive_cfg, dict) else ""
-            )
-            if configured:
-                return configured
-        except Exception:  # noqa: BLE001 - 配置读不到就按无链接降级
-            logger.warning("读取直播间地址配置失败，按无链接降级", exc=True)
-            return ""
-    if manager is not None:
-        room = _default_room_id(server, manager)
-        if room:
-            return f"https://live.bilibili.com/{room}"
-    elif svc is not None:
-        try:
-            for name in ("bili_danmaku", "bili_danmaku_official", "bili_danmaku_laplace"):
-                section = svc.get_section(name, {})
-                if isinstance(section, dict):
-                    room = str(section.get("room_id") or "").strip()
-                    if room:
-                        return f"https://live.bilibili.com/{room}"
-        except Exception:  # noqa: BLE001
-            logger.warning("读取采集器房间号配置失败，按无链接降级", exc=True)
-    return ""
 
 
 async def _apply_plan(server: "DashboardServer", plan: Optional[List[Any]]) -> Optional[ComponentPlanReport]:
@@ -363,26 +310,22 @@ async def start_prelive(
     manager: SessionManagerDep,  # noqa: B008
     prelive: PreliveDep,  # noqa: B008
 ) -> PreliveStartResponse:
-    """进入开播前候场：控制器纯转发，归属封堵与组件对齐时序由协调器 start 自己保证。"""
+    """进入开播前候场：编排（归属封堵、组件对齐、默认房号/地址解析）委托
+    ``services.session_prelive.enter_prelive``，本层只做 TTS 校验与错误映射。"""
     _ensure_tts_assembled(server)
-    # 先封堵归属再启动弹幕组件，堵住组件启动到候场状态落地之间早到弹幕写进上一场的窗口；
-    # start 校验失败或组件对齐抛错时由协调器自行解除封堵，这里不做回滚
-    prelive.block_attribution()
-    plan_report: Optional[ComponentPlanReport] = None
-
-    async def align_components() -> None:
-        nonlocal plan_report
-        plan_report = await _apply_plan(server, request.component_plan)
-
     try:
-        status = await prelive.start(
+        status, plan_report = await enter_prelive(
+            prelive,
             kind=request.kind,
-            title=request.title or "",
-            stream_url=(request.stream_url or "").strip() or _default_stream_url(server, manager),
-            platform=(request.platform or "").strip() or manager.platform,
-            room_id=(request.room_id or "").strip() or _default_room_id(server, manager),
+            title=request.title,
+            stream_url=request.stream_url,
+            platform=request.platform,
+            room_id=request.room_id,
             duration_ms=request.duration_ms,
-            align_components=align_components,
+            component_plan=request.component_plan,
+            apply_plan=partial(_apply_plan, server),
+            config_service=server.config_service,
+            manager=manager,
         )
     except PreliveError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
