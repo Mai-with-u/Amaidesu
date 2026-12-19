@@ -2,7 +2,7 @@
 
 - 状态：已采纳；部分取代 [ADR-066](066-memory-injection-switch.md) 的记忆摘要两块平铺与游戏承诺轮播规则、部分取代 [ADR-071](071-rolling-session-archive.md) 第 4 条（单一共享的 12 行上限与 8 行稳定名额）与第 7 条（"上一场 / 之前"两块渲染），扩展 [ADR-065](065-memory-record-shadow-run.md) 的整理执行与 [ADR-072](072-memory-hybrid-search-and-passive-recall.md) 的被动想起限频
 - 日期：2026-11-13
-- 实现提交：`1ed16f5c`、`eb6e13e1`、`65936429`、`977ff41e`、`d5142527`、`9ef69d75`、`a8c7e147`、`9e40777e`、`db8e0aca`、`d2b4a55f`、`9d4a7887`、`48af41d3`、`b459c274`、`4c67f7d1`、`c5f8f157`、`0980207a`（完整提交链可查 `git log -- src/agents/streamer/memory/zones.py src/agents/streamer/memory/last_wrapup.py src/agents/streamer/memory/commitment_ttl.py` 与 `git log -- docs/decisions/077-memory-zones-opening-wrapup-ttl-and-in-stream-correction.md`）
+- 实现提交：`1ed16f5cf69f3ba33bbb127c390b569b100c81a9`、`eb6e13e1663c6c9839e0d7e75d505c497d211d6c`、`659364293f9382b6e21a5aae577ff3230d33e7d4`、`977ff41ee46ac5b29354f64c01a8b1171b2afbf9`、`d51425273b878e997cb9a4b6fd9f4847a8e0b3c6`、`9ef69d7550e3403480d3e82a37488194b516a6cf`、`a8c7e147125cf8f7781ede1a1603ae0915efb9d9`、`9e40777eb918f030af4f0f33e3035f49ec7354ff`、`db8e0aca20a43c88749b4207514d98b8b33996a0`、`d2b4a55f590afe6a0130f978f73119f811e7e182`、`9d4a78873e18b3ee82c7043528bcfca6c5ecfc81`、`48af41d3b6fd2967f2fe307a5629b0991fc10ecb`、`b459c274f4edb25681d6c4be67d0d9a39d3be05d`、`4c67f7d1eeaf154c9a3d44b74eeaf59ac3f9e78e`、`c5f8f157e85ab989edcb51be16c846ff4d6e5192`、`0980207a687e69211fc3542260835df3918b9ffa`（完整提交链可查 `git log -- src/agents/streamer/memory/zones.py src/agents/streamer/memory/last_wrapup.py src/agents/streamer/memory/commitment_ttl.py` 与 `git log -- docs/decisions/077-memory-zones-opening-wrapup-ttl-and-in-stream-correction.md`）
 
 ## 背景（Context）
 
