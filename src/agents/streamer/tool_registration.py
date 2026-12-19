@@ -161,6 +161,7 @@ class StreamerToolRegistrationMixin:
                 )
                 registered += " / talk_draw_cards"
             if self._maigo_agent_view is not None and bool(getattr(self._maigo_agent_view, "expose_tools", False)):
+                # 可选依赖延迟加载：MaiGO 工具透出是可关的能力，只在开关打开时才拉起 maigo_sync 依赖链
                 from src.modules.maigo_sync.tools import MaiGOToolProvider
 
                 self._maigo_tool_provider = MaiGOToolProvider(

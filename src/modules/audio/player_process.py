@@ -405,6 +405,7 @@ def _handle_eos(ctx: _ChildContext) -> None:
 
 def _handle_play_full(ctx: _ChildContext, req_id: int, pcm_bytes: bytes, samplerate: int, device_index: Any) -> None:
     try:
+        # 可选依赖延迟加载：sounddevice 导入期即初始化 PortAudio，放到用时导入，缺音频子系统时按 error 应答降级
         import sounddevice as sd
     except Exception as e:  # noqa: BLE001
         ctx.send(("error", req_id, f"sounddevice 不可用，无法全量播放: {e}"))
@@ -421,6 +422,7 @@ def _handle_play_full(ctx: _ChildContext, req_id: int, pcm_bytes: bytes, sampler
 
 def _handle_play_stop(ctx: _ChildContext) -> None:
     try:
+        # 可选依赖延迟加载：sounddevice 导入期即初始化 PortAudio，放到用时导入，缺失时只留日志不中断
         import sounddevice as sd
 
         sd.stop()
@@ -431,6 +433,7 @@ def _handle_play_stop(ctx: _ChildContext) -> None:
 def _handle_query(ctx: _ChildContext, req_id: int, op: str, arg: Any) -> None:
     """设备枚举/查询：在子进程执行（子进程持有 sounddevice 与声卡视图）。"""
     try:
+        # 可选依赖延迟加载：sounddevice 导入期即初始化 PortAudio，放到用时导入，缺音频子系统时按 error 应答降级
         import sounddevice as sd
     except Exception as e:  # noqa: BLE001
         ctx.send(("error", req_id, f"sounddevice 不可用，无法查询设备: {e}"))

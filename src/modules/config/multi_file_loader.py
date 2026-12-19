@@ -647,6 +647,7 @@ def _collector_registry() -> dict[str, type[BaseConfig]]:
 
 
 def _collector_schema_of(identity: str) -> type[BaseConfig] | None:
+    # 函数内 import 规避循环依赖：注册表由组件目录惰性填充
     from src.modules.config.registry import COLLECTOR_SCHEMAS
 
     return COLLECTOR_SCHEMAS.get(identity)
