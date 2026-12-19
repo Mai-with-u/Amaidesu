@@ -10,7 +10,7 @@ from loguru import logger
 from src.modules.events.event_bus import EventBus
 from src.modules.events.payloads.tool_result import ToolResultPayload
 from src.modules.tools import ToolInvocation, ToolProvider, ToolRegistry, ToolSpec
-from src.modules.tools.models import ResultBlock, ToolExecutionResult
+from src.modules.tools.models import ResultBlock, ToolCallObservation, ToolExecutionResult
 from src.modules.tools.llm_defs import to_llm_definitions
 from src.modules.tools.operations import ToolOperations
 from src.modules.tools.registry import default_tool_registry, set_default_registry
@@ -575,3 +575,142 @@ async def test_replace_existing_provider_transfers_ownership_and_survives_old_un
     assert strict_registry.provider_of_tool("shared_ping") is second
     res = await strict_registry.invoke(ToolInvocation(tool_name="shared_ping"))
     assert res.success and res.content == "new"
+
+
+# invoke 出口埋点：工具调用观测记录（call_recorder 回调）
+
+
+async def test_each_invoke_path_records_exactly_one_observation() -> None:
+    """五条返回路径（未知/停用/熔断短路/执行成功/执行异常）每条恰好产出一条正确结局的记录。"""
+    unknown_store: list[ToolCallObservation] = []
+    disabled_store: list[ToolCallObservation] = []
+    success_store: list[ToolCallObservation] = []
+    error_store: list[ToolCallObservation] = []
+    circuit_store: list[ToolCallObservation] = []
+
+    def _recorder_for(store: list[ToolCallObservation]):
+        async def recorder(observation: ToolCallObservation) -> None:
+            store.append(observation)
+
+        return recorder
+
+    # 未知工具：短路路径无 spec，工具名与结局用请求侧信息
+    unknown_registry = ToolRegistry(call_recorder=_recorder_for(unknown_store))
+    await unknown_registry.invoke(ToolInvocation(tool_name="no_such_tool", source="planner-react"))
+    (observation,) = unknown_store
+    assert observation.outcome == "unknown_tool" and observation.tool_name == "no_such_tool"
+    assert observation.caller_source == "planner-react"
+
+    # 已停用拒回
+    disabled_registry = ToolRegistry(call_recorder=_recorder_for(disabled_store))
+    disabled_registry.register(ToolSpec(name="flaky", description="d", kind="sync"), _ok)
+    disabled_registry.apply_disabled(["flaky"])
+    await disabled_registry.invoke(ToolInvocation(tool_name="flaky", source="planner-react"))
+    (observation,) = disabled_store
+    assert observation.outcome == "disabled" and observation.tool_name == "flaky"
+
+    # 执行成功：工具名用注册全名
+    success_registry = ToolRegistry(call_recorder=_recorder_for(success_store))
+    success_registry.register(ToolSpec(name="flaky", description="d", kind="sync", provider="game"), _ok)
+    await success_registry.invoke(ToolInvocation(tool_name="game_flaky", source="planner-react"))
+    (observation,) = success_store
+    assert observation.outcome == "success" and observation.tool_name == "game_flaky"
+    assert observation.error_message == ""
+
+    # 执行异常：结局 error，错误文案来自结果的 error_message
+    error_registry = ToolRegistry(call_recorder=_recorder_for(error_store))
+
+    async def bad(inv: ToolInvocation) -> ToolExecutionResult:
+        raise RuntimeError("boom!")
+
+    error_registry.register(ToolSpec(name="flaky", description="d", kind="sync"), bad)
+    result = await error_registry.invoke(ToolInvocation(tool_name="flaky"))
+    (observation,) = error_store
+    assert result.success is False
+    assert observation.outcome == "error" and "boom!" in observation.error_message
+
+    # 熔断短路：低阈值让第一次执行失败跳闸，第二次调用被拒
+    circuit_registry = ToolRegistry(failure_threshold=1, call_recorder=_recorder_for(circuit_store))
+    circuit_registry.register(ToolSpec(name="flaky", description="d", kind="sync"), bad)
+    await circuit_registry.invoke(ToolInvocation(tool_name="flaky"))  # 第一次：执行失败（error）
+    await circuit_registry.invoke(ToolInvocation(tool_name="flaky"))  # 第二次：熔断短路（circuit_tripped）
+    assert [o.outcome for o in circuit_store] == ["error", "circuit_tripped"]
+    assert circuit_store[1].error_message == "工具已熔断，探活恢复中"
+
+
+async def test_short_circuit_records_even_without_tool_result_event() -> None:
+    """熔断短路此前不广播 tool.result 事件，但埋点必须落一条 circuit_tripped 记录。"""
+    store: list[ToolCallObservation] = []
+
+    async def recorder(observation: ToolCallObservation) -> None:
+        store.append(observation)
+
+    bus = EventBus(enable_stats=False)
+    received: list[str] = []
+
+    async def on_result(event_name: str, payload: ToolResultPayload, source: str) -> None:
+        received.append(event_name)
+
+    bus.on("tool.result.#", on_result, ToolResultPayload)
+
+    async def boom(inv: ToolInvocation) -> ToolExecutionResult:
+        raise RuntimeError("boom")
+
+    registry = ToolRegistry(event_bus=bus, failure_threshold=1, call_recorder=recorder)
+    registry.register(ToolSpec(name="greet", description="d", kind="sync"), boom)
+    await registry.invoke(ToolInvocation(tool_name="greet"))  # 第一次：执行失败，广播事件 + 记 error
+    await registry.invoke(ToolInvocation(tool_name="greet"))  # 第二次：已熔断，短路不广播事件
+    await bus.wait_until_drained()
+
+    assert received == ["tool.result.greet"]
+    assert [o.outcome for o in store] == ["error", "circuit_tripped"]
+    assert all(o.tool_name == "greet" for o in store)
+
+
+async def test_recorder_failure_does_not_affect_invoke_return_or_events() -> None:
+    """记录回调抛异常时 invoke 返回值与 tool.result 事件行为不受影响（只记 warning）。"""
+    bus = EventBus(enable_stats=False)
+    received: list[str] = []
+
+    async def on_result(event_name: str, payload: ToolResultPayload, source: str) -> None:
+        received.append(event_name)
+
+    bus.on("tool.result.#", on_result, ToolResultPayload)
+
+    async def broken_recorder(observation: ToolCallObservation) -> None:
+        raise RuntimeError("db down")
+
+    registry = ToolRegistry(event_bus=bus, call_recorder=broken_recorder)
+    registry.register(ToolSpec(name="my_tool", description="d", kind="sync"), _ok)
+    result = await registry.invoke(ToolInvocation(tool_name="my_tool", source="test"))
+    await bus.wait_until_drained()
+
+    assert result.success is True and result.content == "ok"
+    assert received == ["tool.result.my_tool"]
+
+
+async def test_observation_carries_invocation_context() -> None:
+    """观测记录透传调用的 source / invoking_agent / round_id 与起止时刻。"""
+    store: list[ToolCallObservation] = []
+
+    async def recorder(observation: ToolCallObservation) -> None:
+        store.append(observation)
+
+    registry = ToolRegistry(call_recorder=recorder)
+    registry.register(ToolSpec(name="ctx", description="d", kind="sync"), _ok)
+    await registry.invoke(
+        ToolInvocation(
+            tool_name="ctx",
+            source="minecraft-react",
+            invoking_agent="minecraft",
+            round_id="round-7",
+        )
+    )
+
+    (observation,) = store
+    assert observation.caller_source == "minecraft-react"
+    assert observation.invoking_agent == "minecraft"
+    assert observation.round_id == "round-7"
+    assert observation.started_ms > 0 and observation.ended_ms >= observation.started_ms
+    assert observation.duration_ms == observation.ended_ms - observation.started_ms
+    assert observation.error_message == ""

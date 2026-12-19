@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Iterable, List
 from src.modules.events.payloads.tool_result import ToolResultPayload
 from src.modules.logging import get_logger
 from src.modules.tools.models import (
+    ToolCallObservation,
     ToolExecutionResult,
     ToolInvocation,
     ToolSpec,
@@ -52,6 +53,10 @@ if TYPE_CHECKING:
 
 # 工具实现签名：接受 ToolInvocation，返回 await ToolExecutionResult
 ToolImplCallable = Callable[[ToolInvocation], Awaitable[ToolExecutionResult]]
+
+# 工具调用记录回调签名：接受一次调用的观测数据（场次归属与落库由回调方负责；
+# registry 不感知存储细节）。落库形态见 storage 侧 ``ToolCallRecorder``。
+ToolCallRecorderCallable = Callable[[ToolCallObservation], Awaitable[None]]
 
 # 可见名单默认值：spec 未声明 visible_to 的工具只对主播可见（fail-closed）。
 # 主播 Agent 是本项目核心、非热插拔（框架级事实，同 agents/factory 的
@@ -116,6 +121,7 @@ class ToolRegistry:
         event_bus: Optional["EventBus"] = None,
         *,
         failure_threshold: int = 3,
+        call_recorder: Optional[ToolCallRecorderCallable] = None,
     ) -> None:
         # 按全名索引（全名 = ``spec.full_name`` 派生值，唯一实现见 models.py；
         # 首次注册优先，去重）
@@ -148,6 +154,9 @@ class ToolRegistry:
         self._visible_to: Dict[str, List[str]] = {}
         # 生命周期批量启停的一次性标志位（start_providers/stop_providers 幂等守卫）
         self._providers_started: bool = False
+        # 可选调用记录回调（组合根注入）：invoke 出口埋点把 ToolCallObservation
+        # 交给它做场次归属与落库；None = 不记录。观测旁路，失败只记 warning
+        self._call_recorder = call_recorder
 
     # -------------------- 注册 --------------------
 
@@ -691,12 +700,29 @@ class ToolRegistry:
         未找到时兜底。挂载了 EventBus 时，找到工具并执行完成（无论成败）
         都会 emit ``tool.result.<name>``；emit 失败不影响调用结果。
 
+        五条返回路径（未知/停用/熔断短路/执行成功或失败/执行异常）每条恰好
+        产出一条观测记录：构造时注入了 ``call_recorder`` 回调时，把
+        ``ToolCallObservation`` 交给它做场次归属与落库；记录是观测旁路，
+        回调失败只记 warning，不影响返回值与事件行为。
+
         熔断器联动：
         - 未知/停用短路返回 **不** 触达健康状态（与旧契约一致）
         - 熔断短路返回 **不** emit ``tool.result.<name>``（与未知/停用短路一致）
         - 实施方成功或明确业务拒绝 → 重置 ``consecutive_failures`` 为 0
         - 执行故障（含抛异常和未分类失败）→ ``consecutive_failures += 1``、记 ``last_error``，
           达到阈值且未跳闸 → 标记 tripped、emit ``tool.health.<name>``（state=open）
+        """
+        started_ms = int(time.time() * 1000)
+        result, outcome, tool_name = await self._invoke_dispatch(invocation)
+        await self._record_tool_call(invocation, result, outcome, tool_name, started_ms)
+        return result
+
+    async def _invoke_dispatch(self, invocation: ToolInvocation) -> tuple[ToolExecutionResult, str, str]:
+        """原 invoke 方法体：按五条路径分发并返回 ``(结果, 结局, 工具名)``。
+
+        结局取值：``unknown_tool`` / ``disabled`` / ``circuit_tripped``（三条
+        短路拒回，工具名用请求里的名字）与 ``success`` / ``error``（真实执行，
+        工具名用注册全名）。分发行为与记录埋点引入前逐字一致。
         """
         pair = self._tools.get(invocation.tool_name)
         if pair is None:
@@ -709,27 +735,39 @@ class ToolRegistry:
             error_message = f"未知工具: '{invocation.tool_name}'"
             if close_matches:
                 error_message += f"，你是不是要 '{close_matches[0]}'？"
-            return ToolExecutionResult(
-                tool_name=invocation.tool_name,
-                success=False,
-                error_message=error_message,
-                timestamp_ms=int(time.time() * 1000),
+            return (
+                ToolExecutionResult(
+                    tool_name=invocation.tool_name,
+                    success=False,
+                    error_message=error_message,
+                    timestamp_ms=int(time.time() * 1000),
+                ),
+                "unknown_tool",
+                invocation.tool_name,
             )
         if invocation.tool_name in self._disabled:
             logger.warning(f"工具 '{invocation.tool_name}' 已停用，拒绝调用（source={invocation.source or 'unknown'}）")
-            return ToolExecutionResult(
-                tool_name=invocation.tool_name,
-                success=False,
-                error_message=f"工具 '{invocation.tool_name}' 已停用（可在 Web UI 工具页重新启用）",
-                timestamp_ms=int(time.time() * 1000),
+            return (
+                ToolExecutionResult(
+                    tool_name=invocation.tool_name,
+                    success=False,
+                    error_message=f"工具 '{invocation.tool_name}' 已停用（可在 Web UI 工具页重新启用）",
+                    timestamp_ms=int(time.time() * 1000),
+                ),
+                "disabled",
+                invocation.tool_name,
             )
         if self.is_tripped(invocation.tool_name):
             logger.warning(f"工具 '{invocation.tool_name}' 已熔断，拒绝调用（source={invocation.source or 'unknown'}）")
-            return ToolExecutionResult(
-                tool_name=invocation.tool_name,
-                success=False,
-                error_message="工具已熔断，探活恢复中",
-                timestamp_ms=int(time.time() * 1000),
+            return (
+                ToolExecutionResult(
+                    tool_name=invocation.tool_name,
+                    success=False,
+                    error_message="工具已熔断，探活恢复中",
+                    timestamp_ms=int(time.time() * 1000),
+                ),
+                "circuit_tripped",
+                invocation.tool_name,
             )
         spec, impl = pair
         try:
@@ -747,7 +785,35 @@ class ToolRegistry:
             )
         await self._health.record(spec, result)
         await self._emit_tool_result(spec, result, invocation)
-        return result
+        return result, ("success" if result.success else "error"), spec.full_name
+
+    async def _record_tool_call(
+        self,
+        invocation: ToolInvocation,
+        result: ToolExecutionResult,
+        outcome: str,
+        tool_name: str,
+        started_ms: int,
+    ) -> None:
+        """出口埋点：把本次调用交给注入的记录回调；任何失败只记 warning（观测旁路）。"""
+        if self._call_recorder is None:
+            return
+        ended_ms = int(time.time() * 1000)
+        observation = ToolCallObservation(
+            tool_name=tool_name,
+            outcome=outcome,
+            caller_source=invocation.source or "",
+            invoking_agent=invocation.invoking_agent or "",
+            round_id=invocation.round_id or "",
+            started_ms=started_ms,
+            ended_ms=ended_ms,
+            duration_ms=max(0, ended_ms - started_ms),
+            error_message=result.error_message or "",
+        )
+        try:
+            await self._call_recorder(observation)
+        except Exception as exc:  # noqa: BLE001 - 观测旁路，不反噬调用方
+            logger.warning(f"工具调用记录落库失败（工具: {tool_name}）: {exc}")
 
     async def _emit_tool_result(self, spec: ToolSpec, result: ToolExecutionResult, invocation: ToolInvocation) -> None:
         """广播工具结果事件（``tool.result.<name>``）；任何失败仅记日志。

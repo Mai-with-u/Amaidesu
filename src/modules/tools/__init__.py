@@ -45,6 +45,7 @@ from src.modules.tools.tool_health_monitor import ToolHealthMonitor
 from src.modules.tools.tasks import TaskRecords, TaskTracker, resolve_tasks_config
 from src.modules.tools.models import (
     ResultBlock,
+    ToolCallObservation,
     ToolExecutionResult,
     ToolInvocation,
     ToolSpec,
@@ -57,6 +58,7 @@ __all__ = [
     "ToolSpec",
     "ToolInvocation",
     "ToolExecutionResult",
+    "ToolCallObservation",
     "ResultBlock",
     # Provider 协议
     "ToolProvider",

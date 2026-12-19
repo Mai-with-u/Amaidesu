@@ -30,6 +30,7 @@ from src.modules.storage.repos.sessions import SessionRepo
 from src.modules.storage.repos.social_facts import SocialFactRepo
 from src.modules.storage.repos.sim import SimRepo
 from src.modules.storage.repos.talk_cards import TalkCardRepo
+from src.modules.storage.repos.tool_calls import ToolCallRepo
 from src.modules.storage.repos.topics import TopicRepo
 from src.modules.storage.repos.viewer_candidates import ViewerCandidateRepo
 from src.modules.storage.repos.viewer_identity import ViewerIdentityRepo
@@ -60,6 +61,7 @@ __all__ = [
     "SocialFactRepo",
     "SimRepo",
     "TalkCardRepo",
+    "ToolCallRepo",
     "TopicRepo",
     "ViewerCandidateRepo",
     "ViewerIdentityRepo",

@@ -64,7 +64,7 @@ from __future__ import annotations
 from typing import List
 
 # 当前 Schema 版本——改动表结构时必须同步升级
-SCHEMA_VERSION: int = 58
+SCHEMA_VERSION: int = 59
 
 
 # =============================================================================
@@ -226,6 +226,9 @@ def build_schema_sql() -> str:
         # clip_segments —— 切片段（排在 live_sessions 之后：外键要引用它）
         + _CLIP_SEGMENTS_SQL
         + "\n"
+        # tool_calls —— 工具调用记录（排在 live_sessions 之后：外键要引用它）
+        + _TOOL_CALLS_SQL
+        + "\n"
         # schema_migrations —— 版本管理
         + _SCHEMA_MIGRATIONS_SQL
     )
@@ -286,6 +289,7 @@ def list_expected_tables() -> List[str]:
         "sim_personas",
         "sim_gifts",
         "clip_segments",
+        "tool_calls",
         "schema_migrations",
     ]
 
@@ -1324,6 +1328,35 @@ CREATE TABLE IF NOT EXISTS clip_segments (
     CHECK (end_ms >= start_ms)
 );
 CREATE INDEX IF NOT EXISTS idx_clip_segments_session ON clip_segments(live_session_id, start_ms);
+""".strip()
+
+
+# --- tool_calls —— 工具调用记录 ---
+# ToolRegistry.invoke 出口埋点（观测旁路）：每次调用恰好一行，五种结局
+# outcome 取值见 models.tool_calls.TOOL_CALL_OUTCOMES（success=执行成功 /
+# error=执行失败含异常 / unknown_tool=未知工具 / disabled=已停用拒回 /
+# circuit_tripped=熔断短路拒回）。未知/停用/熔断三条短路路径不广播
+# tool.result 事件，本表是它们唯一的统计落点；执行路径另广播事件（行为不变）。
+# caller_source / invoking_agent / round_id 从调用请求透传（可空串）。
+# error_message 是失败文案截断（前 500 字符）。live_session_id 是调用完成时刻
+# 的归属场次（与 llm_requests 同口径，经场次归属解析；解析不出不落行），
+# 随场次删除级联清理。索引由 v59 迁移建（旧库执行建表汇总时表尚不存在）。
+
+_TOOL_CALLS_SQL = """
+CREATE TABLE IF NOT EXISTS tool_calls (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    live_session_id INTEGER NOT NULL REFERENCES live_sessions(id) ON DELETE CASCADE,
+    tool_name       TEXT NOT NULL,
+    outcome         TEXT NOT NULL CHECK (outcome IN ('success', 'error', 'unknown_tool', 'disabled', 'circuit_tripped')),
+    caller_source   TEXT NOT NULL DEFAULT '',
+    invoking_agent  TEXT NOT NULL DEFAULT '',
+    round_id        TEXT NOT NULL DEFAULT '',
+    started_ms      INTEGER NOT NULL,
+    ended_ms        INTEGER NOT NULL,
+    duration_ms     INTEGER NOT NULL DEFAULT 0,
+    error_message   TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_tool_calls_session ON tool_calls(live_session_id, started_ms);
 """.strip()
 
 

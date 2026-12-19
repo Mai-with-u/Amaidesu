@@ -74,6 +74,12 @@ from src.modules.storage.models.social_facts import (
     SocialFactKind,
 )
 from src.modules.storage.models.sim import SimGift, SimPersona
+from src.modules.storage.models.tool_calls import (
+    TOOL_CALL_OUTCOMES,
+    TOOL_CALL_REJECTED_OUTCOMES,
+    NewToolCall,
+    ToolCallStats,
+)
 from src.modules.storage.models.topics import TimelineSummaryEntry
 from src.modules.storage.models.viewer_identity import PendingViewerSummary
 
@@ -147,6 +153,11 @@ __all__ = [
     # sim 域
     "SimGift",
     "SimPersona",
+    # tool_calls 域
+    "TOOL_CALL_OUTCOMES",
+    "TOOL_CALL_REJECTED_OUTCOMES",
+    "NewToolCall",
+    "ToolCallStats",
     # topics 域
     "TimelineSummaryEntry",
     # viewer_identity 域

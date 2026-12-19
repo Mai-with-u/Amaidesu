@@ -155,6 +155,26 @@ class ToolCallAttachment:
 
 
 @dataclass(slots=True)
+class ToolCallObservation:
+    """一次工具调用的观测数据（``ToolRegistry`` 出口埋点交给落库回调）。
+
+    结局五态：``success`` / ``error``（执行失败含异常）/ ``unknown_tool`` /
+    ``disabled`` / ``circuit_tripped``（后三种短路拒回）。字段与存储侧
+    ``tool_calls`` 表对齐（截断等落库规则由落库方处理）。
+    """
+
+    tool_name: str
+    outcome: str
+    caller_source: str = ""
+    invoking_agent: str = ""
+    round_id: str = ""
+    started_ms: int = 0
+    ended_ms: int = 0
+    duration_ms: int = 0
+    error_message: str = ""
+
+
+@dataclass(slots=True)
 class ToolInvocation:
     """工具调用请求（Planner → Registry → 执行函数）
 
@@ -204,5 +224,6 @@ __all__ = [
     "tool_result_ok",
     "tool_result_fail",
     "ToolCallAttachment",
+    "ToolCallObservation",
     "ToolInvocation",
 ]

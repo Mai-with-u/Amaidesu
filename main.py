@@ -113,6 +113,7 @@ from src.modules.subtitle import build_subtitle_infrastructure
 from src.modules.subtitle.backends import DashboardBackend
 from src.modules.tts import PlaybackWarmup, TTSProvider, TtsEngineMissingAlert, build_tts_infrastructure
 from src.modules.storage.storage_recorder import StorageRecorder
+from src.modules.storage.tool_call_recorder import ToolCallRecorder
 from src.modules.tools import TaskRecords, TaskTracker, ToolHealthMonitor, ToolOperations, ToolRegistry
 from src.modules.tools.tasks import resolve_tasks_config
 from src.modules.tools.bootstrap import bind_core_tools
@@ -858,7 +859,17 @@ async def _assemble_app_components(
             tools_health_cfg = {}
         # 注意不可用 `or 3` 兜底：会把用户显式配置的 0（关闭熔断）吞成 3
         failure_threshold = int(tools_health_cfg.get("failure_threshold", 3))
-        tool_registry = ToolRegistry(event_bus=built["event_bus"], failure_threshold=failure_threshold)
+        # 工具调用记录器：invoke 出口埋点 → 场次归属解析 → tool_calls 表落库
+        # （观测旁路；复盘看板的工具统计与短路拒回计数的数据源）
+        tool_call_recorder = ToolCallRecorder(
+            repo=built["database"].tool_calls,
+            session_manager=built["session_manager"],
+        )
+        tool_registry = ToolRegistry(
+            event_bus=built["event_bus"],
+            failure_threshold=failure_threshold,
+            call_recorder=tool_call_recorder.record,
+        )
         # 工具运营面（提供者目录视图 / 健康快照 / 重连编排）：只读伴生对象，随 registry 一并交给 Dashboard
         built["tools_health_cfg"] = tools_health_cfg
         built["tools_failure_threshold"] = failure_threshold
