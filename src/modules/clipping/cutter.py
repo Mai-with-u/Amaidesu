@@ -118,7 +118,10 @@ class ClipCutter:
 
         # 超时按时长推算：流复制远快于实时，重编码近似实时，都给 4 倍 + 5 分钟余量
         timeout_s = portion.duration_s * 4 + 300
-        log_fh = await asyncio.to_thread(open, log_path, "w", encoding="utf-8", errors="replace")
+        try:
+            log_fh = await asyncio.to_thread(open, log_path, "w", encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise ClipCutError(f"无法打开 ffmpeg 日志文件（{log_path}）：{exc}") from exc
         try:
             try:
                 proc = await asyncio.create_subprocess_exec(
@@ -172,7 +175,10 @@ class ClipCutter:
         except OSError:
             size_mb = 1024
         timeout_s = size_mb * 0.6 + 600
-        log_fh = await asyncio.to_thread(open, log_path, "w", encoding="utf-8", errors="replace")
+        try:
+            log_fh = await asyncio.to_thread(open, log_path, "w", encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise ClipCutError(f"无法打开 ffmpeg 日志文件（{log_path}）：{exc}") from exc
         try:
             try:
                 proc = await asyncio.create_subprocess_exec(
@@ -224,7 +230,10 @@ class ClipCutter:
         ]
         logger.debug(f"段级预览重封装 {' '.join(args)}")
         timeout_s = duration_s * 4 + 120
-        log_fh = await asyncio.to_thread(open, log_path, "w", encoding="utf-8", errors="replace")
+        try:
+            log_fh = await asyncio.to_thread(open, log_path, "w", encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise ClipCutError(f"无法打开 ffmpeg 日志文件（{log_path}）：{exc}") from exc
         try:
             try:
                 proc = await asyncio.create_subprocess_exec(*args, stdout=log_fh, stderr=log_fh)

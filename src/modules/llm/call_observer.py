@@ -309,24 +309,23 @@ class CallObserver:
             "breakdown": breakdown.model_dump() if breakdown is not None else None,
         }
         try:
-            self._diagnostics_writer.append("llm_requests", payload)
+            writer = self._diagnostics_writer
+            writer.append("llm_requests", payload)
             if breakdown is not None:
-                self._update_context_breakdown_snapshot(breakdown)
+                self._update_context_breakdown_snapshot(writer, breakdown)
         except Exception as exc:  # noqa: BLE001 出库旁路，失败不阻断调用链
             self.logger.warning(f"请求正文出库失败: {exc}")
 
-    def _update_context_breakdown_snapshot(self, breakdown: ContextBreakdown) -> None:
+    def _update_context_breakdown_snapshot(self, writer: DiagnosticsWriter, breakdown: ContextBreakdown) -> None:
         """覆写每模型最新上下文水位快照（``logs/llm_context/latest.json``）。"""
-        if self._diagnostics_writer is None:
-            return
         try:
-            snapshot = self._diagnostics_writer.read_snapshot("llm_context", "latest.json")
+            snapshot = writer.read_snapshot("llm_context", "latest.json")
             models = snapshot.get("models") if isinstance(snapshot, dict) else None
             merged = dict(models) if isinstance(models, dict) else {}
             entry = breakdown.model_dump()
             # timestamp_ms 供快照消费方（水位悬停接口）组响应行；breakdown 本体无时刻字段
             entry["timestamp_ms"] = int(time.time() * 1000)
             merged[breakdown.model_name or "unknown"] = entry
-            self._diagnostics_writer.write_snapshot("llm_context", "latest.json", {"models": merged})
+            writer.write_snapshot("llm_context", "latest.json", {"models": merged})
         except Exception as exc:  # noqa: BLE001 快照旁路，失败不阻断调用链
             self.logger.warning(f"上下文水位快照写入失败: {exc}")

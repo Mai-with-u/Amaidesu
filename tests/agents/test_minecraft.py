@@ -1065,6 +1065,32 @@ async def test_mcp_disconnection_refresh_logs_removal(loguru_capture: Any) -> No
     await agent.stop()
 
 
+class _ListToolsRaisingProvider(_ZeroToolProvider):
+    """恢复瞬间 list_tools 抛错的 provider 替身（模拟恢复间隙内部状态损坏）。"""
+
+    def list_tools(self):
+        raise RuntimeError("mock list_tools failure")
+
+
+async def test_mcp_recover_list_tools_failure_warns_without_raising(loguru_capture: Any) -> None:
+    """恢复路径预读 list_tools 抛错只告警不上抛，与断开路径一致，连接态回调不向外抛异常。"""
+    _FakeMcpClient.constructed = []
+    registry = ToolRegistry()
+    agent = _mcp_agent(
+        True,
+        registry,
+        client_factory=_FakeMcpClient,
+        provider_factory=lambda **kwargs: _ListToolsRaisingProvider(**kwargs),
+    )
+    await agent.start()  # 降级登记：provider 已注册进 registry，回调已接线
+    try:
+        agent._on_mcp_connection_changed(True)  # 模拟恢复跃迁（回调槽直调），不应抛异常
+        records = [r for r in loguru_capture.records if r["level"] == "WARNING" and "恢复刷新失败" in r["message"]]
+        assert records and "mock list_tools failure" in records[0]["message"]
+    finally:
+        await agent.stop()
+
+
 class _RecoverableMcpProvider(_ZeroToolProvider):
     """启动时 0 工具降级，后续恢复连上暴露 maicraft 工具并触发连接态回调。"""
 

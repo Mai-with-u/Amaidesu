@@ -500,7 +500,6 @@ class StorageRecorder:
             if msg_type == "enter":
                 logger.debug(f"enter 事件未落库（schema 无 enter 表；live_session_id={payload.live_session_id}）")
                 return
-            logger.warning(f"未知 message_type={msg_type!r}（event={event_name}），跳过")
         except Exception as exc:  # noqa: BLE001 边界处吸收 + 日志
             logger.error(
                 f"StorageRecorder 写入失败（event={event_name}, message_type={getattr(payload, 'message_type', '?')}, "

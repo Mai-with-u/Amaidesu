@@ -110,3 +110,16 @@ async def test_cut_nonzero_exit_raises_with_log_tail(tmp_path: Path) -> None:
     portion = plan_portions(_SESSION_START, _SESSION_START + 30_000, [_file(source, _SESSION_START)])[0]
     with pytest.raises(ClipCutError, match="模拟切割失败"):
         await cutter.cut(portion, tmp_path / "a.mp4", log_dir=tmp_path / "logs")
+
+
+async def test_cut_log_path_unavailable_raises_clip_error(tmp_path: Path) -> None:
+    """日志文件路径被同名目录占用时转 ClipCutError，不裸抛 OSError 给切片流程。"""
+    source = tmp_path / "src.flv"
+    source.write_bytes(b"video")
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "a.ffmpeg.log").mkdir()  # 用目录占用日志文件路径，使 open 失败
+    cutter = ClipCutter(ffmpeg_path=str(_write_fake_ffmpeg(tmp_path)))
+    portion = plan_portions(_SESSION_START, _SESSION_START + 30_000, [_file("src.flv", _SESSION_START)])[0]
+    with pytest.raises(ClipCutError, match="日志文件"):
+        await cutter.cut(portion, tmp_path / "a.mp4", log_dir=logs)

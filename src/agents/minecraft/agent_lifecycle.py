@@ -206,11 +206,11 @@ class LifecycleMixin:
                 self._schedule_lead_unavailable("mcp_disconnected")
             return
         prov = self._mcp_provider
-        count = len(list(prov.list_tools())) if prov is not None else 0
-        self._logger.info(f"Agent 私有 MCP 装配恢复：{count} 个工具")
         try:
+            count = len(list(prov.list_tools())) if prov is not None else 0
+            self._logger.info(f"Agent 私有 MCP 装配恢复：{count} 个工具")
             report = self._tool_registry.refresh_provider_tools(prov)
-        except Exception as exc:  # noqa: BLE001 - 刷新失败下轮恢复重试再补
+        except Exception as exc:  # noqa: BLE001 - 预读或刷新失败都只告警，下轮恢复重试再补
             self._logger.warning(f"Agent 私有 MCP 恢复刷新失败: {type(exc).__name__}: {exc}")
             return
         if report.get("ok"):
