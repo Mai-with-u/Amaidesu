@@ -3,7 +3,7 @@
 覆盖目标（改前覆盖率 74%）：run() 重复启动短路、close() 全链路、_auth 成败、
 _connect 的失败回退、两个心跳循环的异常退出、_recv_loop 的消息分发与断连、
 _end_app / _clear_stale_game 的检查点语义、心跳失败登记。
-HTTP 交互经既有惯例（方法赋值注入假 ``_post_openapi``）与回环死端口（无外部网络）。
+HTTP 交互经构造器注入假传输函数（``post_openapi``）与回环死端口（无外部网络）。
 """
 
 from __future__ import annotations
@@ -42,7 +42,12 @@ class _FakeResponse:
             raise self._raise_error
 
 
-def make_client(tmp_path: Path, api_host: str = _DEAD_HOST) -> BiliWebSocketClient:
+def make_client(
+    tmp_path: Path,
+    api_host: str = _DEAD_HOST,
+    post_openapi: Optional[Any] = None,
+    send_app_heartbeat: Optional[Any] = None,
+) -> BiliWebSocketClient:
     return BiliWebSocketClient(
         id_code="test-code",
         app_id=123,
@@ -50,6 +55,8 @@ def make_client(tmp_path: Path, api_host: str = _DEAD_HOST) -> BiliWebSocketClie
         access_key_secret="sk",
         api_host=api_host,
         game_id_checkpoint=GameIdCheckpoint(path=tmp_path / "bili_game_id.json"),
+        post_openapi=post_openapi,
+        send_app_heartbeat=send_app_heartbeat,
     )
 
 
@@ -91,16 +98,15 @@ def make_packet(op: int, body: str = "") -> bytes:
     return proto.pack()
 
 
-def install_ok_post(client: BiliWebSocketClient) -> List[tuple]:
-    """注入假 HTTP：一律返回成功应答；返回调用记录。"""
+def ok_post() -> tuple[Any, List[tuple]]:
+    """假 HTTP 传输：一律返回成功应答；连同调用记录一起交给构造器注入。"""
     calls: List[tuple] = []
 
     def fake_post(*, url: str, headers: dict, body: str, timeout: int) -> _FakeResponse:
         calls.append((url, body))
         return _FakeResponse({"code": 0, "message": "0"})
 
-    client._post_openapi = fake_post  # type: ignore[method-assign]
-    return calls
+    return fake_post, calls
 
 
 # ---------------- run / close ----------------
@@ -114,8 +120,8 @@ async def test_run_returns_immediately_if_already_started(tmp_path: Path) -> Non
 
 
 async def test_close_cancels_tasks_ends_app_and_cleans_up(tmp_path: Path) -> None:
-    client = make_client(tmp_path)
-    install_ok_post(client)
+    post, _ = ok_post()
+    client = make_client(tmp_path, post_openapi=post)
     ws = _FakeWebSocket()
     client.websocket = ws
     client.is_started = True
@@ -138,8 +144,8 @@ async def test_close_cancels_tasks_ends_app_and_cleans_up(tmp_path: Path) -> Non
 
 
 async def test_close_websocket_close_error_is_swallowed(tmp_path: Path) -> None:
-    client = make_client(tmp_path)
-    install_ok_post(client)
+    post, _ = ok_post()
+    client = make_client(tmp_path, post_openapi=post)
 
     class _BrokenWs:
         async def close(self) -> None:
@@ -193,7 +199,6 @@ async def test_connect_returns_none_when_start_info_unavailable(tmp_path: Path) 
 
 async def test_connect_returns_none_when_ws_handshake_fails(tmp_path: Path) -> None:
     """app/start 成功（假 HTTP）但 WebSocket 握手失败（回环死端口）：回退 None。"""
-    client = make_client(tmp_path)
     start_body = {
         "code": 0,
         "data": {
@@ -205,7 +210,7 @@ async def test_connect_returns_none_when_ws_handshake_fails(tmp_path: Path) -> N
     def fake_post(*, url: str, headers: dict, body: str, timeout: int) -> _FakeResponse:
         return _FakeResponse(start_body)
 
-    client._post_openapi = fake_post  # type: ignore[method-assign]
+    client = make_client(tmp_path, post_openapi=fake_post)
 
     assert await client._connect() is None
     assert client.game_id == "game-7"
@@ -224,24 +229,25 @@ async def test_heartbeat_loop_breaks_on_send_error() -> None:
 
 
 async def test_app_heartbeat_loop_breaks_on_unexpected_error(tmp_path: Path) -> None:
-    client = make_client(tmp_path)
-    client.is_started = True
-
     async def boom() -> None:
         raise RuntimeError("意外错误")
 
-    client._send_app_heartbeat = boom  # type: ignore[method-assign]
+    client = make_client(tmp_path, send_app_heartbeat=boom)
+    client.is_started = True
     await asyncio.wait_for(client._app_heartbeat_loop(), timeout=5)
 
 
 async def test_app_heartbeat_loop_reraises_session_expired(tmp_path: Path) -> None:
+    """心跳应答 code=7003（会话级失效）：真实心跳路径抛错穿出循环，触发重开。"""
     client = make_client(tmp_path)
     client.is_started = True
 
-    async def expired() -> None:
-        raise AppSessionExpiredError("会话失效")
+    def expired_post(*, url: str, headers: dict, body: str, timeout: int) -> _FakeResponse:
+        return _FakeResponse({"code": 7003, "message": "心跳过期"})
 
-    client._send_app_heartbeat = expired  # type: ignore[method-assign]
+    client = make_client(tmp_path, post_openapi=expired_post)
+    client.is_started = True
+    client.game_id = "game-1"
     with pytest.raises(AppSessionExpiredError):
         await asyncio.wait_for(client._app_heartbeat_loop(), timeout=5)
 
@@ -335,12 +341,12 @@ async def test_recv_loop_handler_error_keeps_loop_running() -> None:
 
 async def test_end_app_success_clears_checkpoint(tmp_path: Path) -> None:
     checkpoint_path = tmp_path / "bili_game_id.json"
-    client = make_client(tmp_path)
     checkpoint = GameIdCheckpoint(path=checkpoint_path)
     checkpoint.save("game-stale")
+    post, calls = ok_post()
+    client = make_client(tmp_path, post_openapi=post)
     client.game_id_checkpoint = checkpoint
     client.game_id = "game-stale"
-    calls = install_ok_post(client)
 
     await client._end_app()
 
@@ -350,16 +356,15 @@ async def test_end_app_success_clears_checkpoint(tmp_path: Path) -> None:
 
 async def test_end_app_failure_keeps_checkpoint(tmp_path: Path) -> None:
     checkpoint_path = tmp_path / "bili_game_id.json"
-    client = make_client(tmp_path)
     checkpoint = GameIdCheckpoint(path=checkpoint_path)
     checkpoint.save("game-stale")
-    client.game_id_checkpoint = checkpoint
-    client.game_id = "game-stale"
 
     def fail_post(*, url: str, headers: dict, body: str, timeout: int) -> _FakeResponse:
         return _FakeResponse({"code": 7001, "message": "冷却期"})
 
-    client._post_openapi = fail_post  # type: ignore[method-assign]
+    client = make_client(tmp_path, post_openapi=fail_post)
+    client.game_id_checkpoint = checkpoint
+    client.game_id = "game-stale"
 
     await client._end_app()
 
@@ -368,8 +373,8 @@ async def test_end_app_failure_keeps_checkpoint(tmp_path: Path) -> None:
 
 async def test_end_app_with_explicit_stale_game_id(tmp_path: Path) -> None:
     """清残留场景：end 的是外部 game_id，不依赖实例状态。"""
-    client = make_client(tmp_path)
-    calls = install_ok_post(client)
+    post, calls = ok_post()
+    client = make_client(tmp_path, post_openapi=post)
 
     await client._end_app(game_id="game-legacy")
 
@@ -377,8 +382,8 @@ async def test_end_app_with_explicit_stale_game_id(tmp_path: Path) -> None:
 
 
 async def test_end_app_without_game_id_is_noop(tmp_path: Path) -> None:
-    client = make_client(tmp_path)
-    calls = install_ok_post(client)
+    post, calls = ok_post()
+    client = make_client(tmp_path, post_openapi=post)
     await client._end_app()
     assert calls == []
 
@@ -386,9 +391,9 @@ async def test_end_app_without_game_id_is_noop(tmp_path: Path) -> None:
 async def test_clear_stale_game_ends_and_clears_checkpoint(tmp_path: Path) -> None:
     checkpoint = GameIdCheckpoint(path=tmp_path / "bili_game_id.json")
     checkpoint.save("game-leftover")
-    client = make_client(tmp_path)
+    post, _ = ok_post()
+    client = make_client(tmp_path, post_openapi=post)
     client.game_id_checkpoint = checkpoint
-    install_ok_post(client)
 
     assert await client._clear_stale_game() is True
     assert checkpoint.load() == ""
@@ -413,21 +418,30 @@ async def test_send_app_heartbeat_http_error_records_failure(tmp_path: Path) -> 
 
     await client._send_app_heartbeat()
 
-    assert client._app_hb_fail_streak == 1
+    assert client._app_hb_fail_streak == 1  # noqa: SLF001 - 失败串无公有观察点
 
 
 async def test_send_app_heartbeat_recovery_resets_streak(tmp_path: Path) -> None:
-    client = make_client(tmp_path)
+    """前 3 次心跳失败（真实登记）后恢复成功：失败串复位为 0。"""
+    attempts: List[int] = []
+
+    def fail_then_recover_post(*, url: str, headers: dict, body: str, timeout: int) -> _FakeResponse:
+        attempts.append(1)
+        if len(attempts) <= 3:
+            return _FakeResponse({"code": 500, "message": "服务器忙"})
+        return _FakeResponse({"code": 0, "message": "0"})
+
+    client = make_client(tmp_path, post_openapi=fail_then_recover_post)
     client.game_id = "game-1"
-    calls = install_ok_post(client)
-    client._app_hb_fail_streak = 3
-    client._app_hb_fail_reason = "code=7003 心跳过期"
-    client._app_hb_first_fail_ts = 0.0
+
+    for _ in range(3):
+        await client._send_app_heartbeat()
+    assert client._app_hb_fail_streak == 3  # noqa: SLF001 - 失败串无公有观察点
 
     await client._send_app_heartbeat()
 
-    assert client._app_hb_fail_streak == 0
-    assert calls
+    assert client._app_hb_fail_streak == 0  # noqa: SLF001 - 失败串无公有观察点
+    assert len(attempts) == 4
 
 
 def test_is_session_expired_variants() -> None:

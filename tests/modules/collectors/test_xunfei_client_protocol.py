@@ -40,19 +40,11 @@ _FULL_CONFIG = {
 }
 
 
-def attach_ws(client: XunfeiIatClient, ws: Any) -> None:
-    """注入连接替身：生产属性按 aiohttp 连接类型标注，替身经鸭子类型进入。"""
-    client._active_ws = ws  # type: ignore[assignment]
-
-
-def set_session(client: XunfeiIatClient, session: Any) -> None:
-    client._session = session  # type: ignore[assignment]
-
-
 def make_client(
     config: Any = None,
     *,
     should_run: Any = None,
+    session: Any = None,
 ) -> XunfeiIatClient:
     return XunfeiIatClient(
         config=config if config is not None else dict(_FULL_CONFIG),
@@ -60,6 +52,7 @@ def make_client(
         vad_eos_ms=1000,
         message_config={"user_id": "u1", "user_nickname": "联动对象"},
         should_run=should_run,
+        session=session,
     )
 
 
@@ -135,14 +128,15 @@ def test_build_frame_later_frames_only_carry_data(status: int) -> None:
 
 async def test_send_frame_sends_bytes_and_records_last_audio() -> None:
     client = make_client()
-    attach_ws(client, fakes.FakeXunfeiWs())
+    ws = fakes.FakeXunfeiWs()
+    client.attach_ws(ws)
 
     await client.send_frame(STATUS_CONTINUE_FRAME, b"audio", timeout=1.0)
 
-    assert isinstance(client._active_ws, fakes.FakeXunfeiWs)
-    sent = client._active_ws.sent
+    assert isinstance(ws, fakes.FakeXunfeiWs)
+    sent = ws.sent
     assert sent and json.loads(sent[0])["data"]["status"] == STATUS_CONTINUE_FRAME
-    assert client._last_audio_chunk == b"audio"
+    assert client._last_audio_chunk == b"audio"  # noqa: SLF001 - 末帧音频记录无公有观察点
 
 
 async def test_send_frame_timeout_raises_to_caller() -> None:
@@ -154,7 +148,7 @@ async def test_send_frame_timeout_raises_to_caller() -> None:
         async def send_bytes(self, data: bytes) -> None:
             await asyncio.sleep(10)
 
-    attach_ws(client, _SlowWs())
+    client.attach_ws(_SlowWs())
     with pytest.raises(asyncio.TimeoutError):
         await client.send_frame(STATUS_CONTINUE_FRAME, b"audio", timeout=0.05)
 
@@ -166,8 +160,7 @@ async def test_ensure_connection_short_circuits_when_ws_and_receiver_alive() -> 
     client = make_client()
     ws = fakes.FakeXunfeiWs(closed=False)
     receiver = asyncio.create_task(asyncio.sleep(10))
-    attach_ws(client, ws)
-    client._active_receiver_task = receiver
+    client.attach_ws(ws, receiver_task=receiver)
 
     assert await client.ensure_connection() is True
 
@@ -202,7 +195,7 @@ class _FakeAiohttpModule:
 async def test_close_without_ws_cancels_receiver_and_returns() -> None:
     client = make_client()
     receiver = asyncio.create_task(asyncio.sleep(10))
-    client._active_receiver_task = receiver
+    client.attach_ws(None, receiver_task=receiver)
 
     await client.close(send_last_frame=False)
 
@@ -214,7 +207,7 @@ async def test_close_without_ws_cancels_receiver_and_returns() -> None:
 async def test_close_already_closed_ws_skips_send_and_close() -> None:
     client = make_client()
     ws = fakes.FakeXunfeiWs(closed=True)
-    attach_ws(client, ws)
+    client.attach_ws(ws)
 
     await client.close(send_last_frame=True)
 
@@ -226,7 +219,7 @@ async def test_close_already_closed_ws_skips_send_and_close() -> None:
 async def test_close_open_ws_sends_last_frame_then_closes() -> None:
     client = make_client()
     ws = fakes.FakeXunfeiWs()
-    attach_ws(client, ws)
+    client.attach_ws(ws)
 
     await client.close(send_last_frame=True)
 
@@ -237,7 +230,7 @@ async def test_close_open_ws_sends_last_frame_then_closes() -> None:
 async def test_close_send_last_frame_failure_still_closes_ws() -> None:
     client = make_client()
     ws = fakes.FakeXunfeiWs(send_error=RuntimeError("管道已断"))
-    attach_ws(client, ws)
+    client.attach_ws(ws)
 
     await client.close(send_last_frame=True)
 
@@ -247,7 +240,7 @@ async def test_close_send_last_frame_failure_still_closes_ws() -> None:
 async def test_close_last_frame_with_explicit_audio_chunk() -> None:
     client = make_client()
     ws = fakes.FakeXunfeiWs()
-    attach_ws(client, ws)
+    client.attach_ws(ws)
 
     await client.close(send_last_frame=True, last_audio_chunk=b"explicit")
 
@@ -255,15 +248,14 @@ async def test_close_last_frame_with_explicit_audio_chunk() -> None:
 
 
 async def test_dispose_closes_session_and_resets_state() -> None:
-    client = make_client()
     session = fakes.FakeAiohttpSession()
-    set_session(client, session)
-    attach_ws(client, fakes.FakeXunfeiWs())
+    client = make_client(session=session)
+    client.attach_ws(fakes.FakeXunfeiWs())
 
     await client.dispose()
 
     assert session.closed_count == 1
-    assert client._session is None
+    assert client._session is None  # noqa: SLF001 - 会话复位无公有观察点
     assert client.has_ws is False
 
 
@@ -369,7 +361,7 @@ def test_has_ws_and_is_open_reflect_ws_state() -> None:
     assert client.is_open is False
 
     ws = fakes.FakeXunfeiWs()
-    attach_ws(client, ws)
+    client.attach_ws(ws)
     assert client.has_ws is True
     assert client.is_open is True
 

@@ -80,12 +80,11 @@ class _FakeRequest:
         self.filled = data
 
 
-def make_client(answer: Optional[Dict[str, Any]] = None) -> ObsClient:
-    client = ObsClient(host="127.0.0.1", port=4455, password="", timeout=1)
+def make_client(answer: Optional[Dict[str, Any]] = None) -> tuple[ObsClient, _FakeObswsClient]:
     fake = _FakeObswsClient(answer=answer)
     _wire_replies(fake)
-    client._client = fake
-    return client
+    client = ObsClient(host="127.0.0.1", port=4455, password="", timeout=1, client=fake)
+    return client, fake
 
 
 # ---------------- 构造与可用性 ----------------
@@ -105,21 +104,23 @@ def test_request_error_carries_name_code_comment() -> None:
 # ---------------- connect ----------------
 
 
-def test_connect_success_is_silent() -> None:
-    client = make_client()
+def test_default_constructor_builds_underlying_client() -> None:
+    """无注入时走生产构造路径（obswebsocket 已安装）：底层客户端被真实创建。"""
+    client = ObsClient(host="127.0.0.1", port=4455, password="", timeout=1)
+    assert client._client is not None  # noqa: SLF001 - 底层客户端无公有观察点
 
+
+def test_connect_success_is_silent() -> None:
     class _Ok:
         def connect(self) -> None:
             return None
 
-    client._client = _Ok()
+    client = ObsClient(host="127.0.0.1", port=4455, password="", timeout=1, client=_Ok())
     client.connect()  # 不抛即通过
 
 
 def test_connect_restores_underlying_os_error() -> None:
     from obswebsocket import exceptions as obs_exceptions
-
-    client = make_client()
 
     class _Broken:
         def connect(self) -> None:
@@ -128,7 +129,7 @@ def test_connect_restores_underlying_os_error() -> None:
             except ConnectionRefusedError as e:
                 raise obs_exceptions.ConnectionFailure(str(e)) from e
 
-    client._client = _Broken()
+    client = ObsClient(host="127.0.0.1", port=4455, password="", timeout=1, client=_Broken())
     with pytest.raises(ConnectionRefusedError):
         client.connect()
 
@@ -136,13 +137,11 @@ def test_connect_restores_underlying_os_error() -> None:
 def test_connect_keeps_non_os_failure_wrapped() -> None:
     from obswebsocket import exceptions as obs_exceptions
 
-    client = make_client()
-
     class _Broken:
         def connect(self) -> None:
             raise obs_exceptions.ConnectionFailure("协议层失败")
 
-    client._client = _Broken()
+    client = ObsClient(host="127.0.0.1", port=4455, password="", timeout=1, client=_Broken())
     with pytest.raises(obs_exceptions.ConnectionFailure):
         client.connect()
 
@@ -151,7 +150,7 @@ def test_connect_keeps_non_os_failure_wrapped() -> None:
 
 
 def test_call_success_fills_request_and_returns_it() -> None:
-    client = make_client(answer={"requestStatus": {"result": True, "code": 0}, "responseData": {"ok": 1}})
+    client, _ = make_client(answer={"requestStatus": {"result": True, "code": 0}, "responseData": {"ok": 1}})
     request = _FakeRequest()
 
     returned = client.call(request)
@@ -161,7 +160,7 @@ def test_call_success_fills_request_and_returns_it() -> None:
 
 
 def test_call_rejected_request_raises_with_code_and_comment() -> None:
-    client = make_client(answer={"requestStatus": {"result": False, "code": 600}, "comment": "找不到来源"})
+    client, _ = make_client(answer={"requestStatus": {"result": False, "code": 600}, "comment": "找不到来源"})
     with pytest.raises(OBSRequestError) as exc_info:
         client.call(_FakeRequest())
     assert exc_info.value.code == 600
@@ -169,7 +168,7 @@ def test_call_rejected_request_raises_with_code_and_comment() -> None:
 
 
 def test_call_without_request_status_reads_as_rejected() -> None:
-    client = make_client(answer={})
+    client, _ = make_client(answer={})
     with pytest.raises(OBSRequestError) as exc_info:
         client.call(_FakeRequest())
     assert exc_info.value.code is None
@@ -177,33 +176,33 @@ def test_call_without_request_status_reads_as_rejected() -> None:
 
 
 def test_call_timeout_raises_builtin_timeout() -> None:
-    client = ObsClient(host="127.0.0.1", port=4455, password="", timeout=1)
-    client._client = _FakeObswsClient(timeout=0.05, answer=None)  # 不回执
+    client = ObsClient(
+        host="127.0.0.1", port=4455, password="", timeout=1, client=_FakeObswsClient(timeout=0.05, answer=None)
+    )  # 不回执
     with pytest.raises(TimeoutError):
         client.call(_FakeRequest())
 
 
 def test_call_send_error_propagates_and_cleans_pending_state() -> None:
-    client = make_client()
-    client._client.ws._send_error = RuntimeError("管道已断")
+    client, fake = make_client()
+    fake.ws._send_error = RuntimeError("管道已断")
     with pytest.raises(RuntimeError):
         client.call(_FakeRequest())
     # 失败后回执簿不留悬空条目
-    assert client._client.events == {}
+    assert fake.events == {}
 
 
 # ---------------- disconnect ----------------
 
 
 def test_disconnect_delegates_to_underlying() -> None:
-    client = make_client()
     calls: List[str] = []
 
     class _Disconnectable:
         def disconnect(self) -> None:
             calls.append("disconnect")
 
-    client._client = _Disconnectable()
+    client = ObsClient(host="127.0.0.1", port=4455, password="", timeout=1, client=_Disconnectable())
     client.disconnect()
     assert calls == ["disconnect"]
 

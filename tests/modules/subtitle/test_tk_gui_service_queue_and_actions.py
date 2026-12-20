@@ -84,9 +84,8 @@ def make_service(**cfg: Any) -> SubtitleGuiService:
     svc = SubtitleGuiService(config={**CONFIG, **cfg})
     svc.root = ActionRoot()
     svc.text_label = FakeOutlineLabel()
-    svc._default_window_height_px = 100
-    svc._target_width_px = 800
-    svc._window_bottom_px = 1180
+    # 摆位基线经生产入口建立：按窗口桩的实测几何记默认高度、目标宽与底边锚点
+    svc._measure_default_window_height()
     return svc
 
 
@@ -106,11 +105,12 @@ def test_push_subtitle_rejects_empty_text() -> None:
 
 
 def test_push_and_clear_noop_when_disabled() -> None:
-    svc = make_service()
-    svc._enabled = False
+    # 禁用态下队列从未创建（生产禁用路径同样如此），入口直接返回即为守的行为
+    svc = SubtitleGuiService(config={**CONFIG}, enabled=False)
+    assert svc.enabled is False
     svc.push_subtitle("你好")
     svc.clear_subtitle()
-    assert svc.text_queue.empty()
+    assert not hasattr(svc, "text_queue")
 
 
 def test_clear_subtitle_enqueues_none_sentinel() -> None:
@@ -127,10 +127,9 @@ def test_clear_subtitle_enqueues_none_sentinel() -> None:
 
 def test_stop_without_thread_resets_started_flag() -> None:
     svc = make_service()
-    svc._started = True
     svc.stop()
-    assert svc._started is False
-    assert svc._gui_running is False
+    assert svc._started is False  # noqa: SLF001 - 启停标志无公有观察点
+    assert svc._gui_running is False  # noqa: SLF001 - GUI 活动标志无公有观察点
 
 
 # ---------------- 队列消费与显示 ----------------
@@ -152,7 +151,7 @@ def test_check_queue_dispatches_text_and_clear_sentinel() -> None:
 
 def test_check_queue_noop_when_gui_stopped() -> None:
     svc = make_service()
-    svc._gui_running = False
+    svc.stop()  # 公有停机入口：置 _gui_running = False
     svc.push_subtitle("你好")
     svc._check_queue()
     assert svc.text_label.configured == []
@@ -274,7 +273,7 @@ def test_check_auto_hide_keeps_window_within_fresh_timeout() -> None:
 
 def test_check_auto_hide_noop_when_gui_stopped() -> None:
     svc = make_service()
-    svc._gui_running = False
+    svc.stop()  # 公有停机入口：置 _gui_running = False
     svc._check_auto_hide()  # 直接返回，不抛
     assert svc.is_visible is False
 
@@ -286,7 +285,7 @@ def test_on_closing_destroys_root_and_stops_loop() -> None:
     svc = make_service()
     root = svc.root
     svc._on_closing()
-    assert svc._gui_running is False
+    assert svc._gui_running is False  # noqa: SLF001 - GUI 活动标志无公有观察点
     assert svc.root is None
     assert root is not None
 
@@ -299,4 +298,4 @@ def test_push_after_stop_queues_but_loop_exited() -> None:
     svc.stop()
     svc.push_subtitle("停后再推")
     assert svc.text_queue.qsize() == 1
-    assert svc._gui_running is False
+    assert svc._gui_running is False  # noqa: SLF001 - GUI 活动标志无公有观察点

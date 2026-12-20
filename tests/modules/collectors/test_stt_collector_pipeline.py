@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from typing import Any, AsyncGenerator, cast
 
 import numpy as np
@@ -22,36 +21,40 @@ import tests.modules.collectors.fakes as fakes
 from src.modules.collectors.stt import STTCollector
 from src.modules.collectors.stt.xunfei_client import STATUS_CONTINUE_FRAME, STATUS_FIRST_FRAME
 from src.modules.events.payloads.room import RoomMessagePayload
-from src.modules.logging import get_logger
 
 
-def make_bare_collector(**attrs: Any) -> STTCollector:
-    """绕过重依赖构造（torch/sounddevice 缺失时构造会拒绝启动）拿实例。
+def make_bare_collector(xunfei: Any = None, **attrs: Any) -> STTCollector:
+    """构造走生产构造器的实例：依赖检查结果、讯飞客户端与音频队列经构造器注入。
 
-    仅设置被测路径用到的属性，与既有 test_stt_collector.py 的
-    ``_bare_collector`` 同一搭法。
+    本机缺 torch/sounddevice，依赖自检会拒绝构造，core_dependencies 注入依赖
+    替身绕开探测；其余差异经公有属性赋值覆写。
     """
-    collector = STTCollector.__new__(STTCollector)
-    collector.logger = get_logger("STTCollectorTest")
-    collector.torch = fakes.FakeTorchModule()  # type: ignore[assignment]
-    collector.sd = None
-    collector.vad_enabled = True
+    collector = STTCollector(
+        config={},
+        event_bus=None,
+        xunfei=xunfei if xunfei is not None else fakes.FakeXunfeiIatClient(),
+        core_dependencies={
+            "torch": fakes.FakeTorchModule(),
+            "sounddevice": fakes.FakeSoundDeviceModule(),
+            "aiohttp": object(),
+        },
+        audio_queue=asyncio.Queue(),
+    )
     collector.vad_model = fakes.FakeVadModel()
-    collector.vad_threshold = 0.5
-    collector.sample_rate = 16000
-    collector.channels = 1
-    collector.dtype_str = "int16"
-    collector.block_size_samples = 512
-    collector.min_silence_duration_ms = 1000
     collector.use_remote_stream = True
-    collector.input_device_name = None
-    collector._is_speaking = False
-    collector._silence_started_time = None
-    collector._dropped_frames_total = 0
-    collector._internal_audio_queue = asyncio.Queue()
     for key, value in attrs.items():
         setattr(collector, key, value)
     return collector
+
+
+async def begin_speaking(collector: STTCollector) -> None:
+    """经生产路径进入说话态（``_begin_utterance`` 成功），替代直写内部说话标志。"""
+    await collector._begin_utterance(make_silence_bytes(), 0.9)
+
+
+async def end_utterance_at(collector: STTCollector, now: float, speech_chunk_count: int = 0) -> None:
+    """经生产路径把静默计时起点设为指定时刻（``_end_utterance``），替代直写计时字段。"""
+    await collector._end_utterance(make_silence_bytes(), now, speech_chunk_count)
 
 
 def make_silence_bytes(frames: int = 8) -> bytes:
@@ -92,51 +95,51 @@ def test_evaluate_speech_vad_error_returns_none() -> None:
 
 async def test_begin_utterance_connect_fail_resets_speaking_state() -> None:
     xunfei = fakes.FakeXunfeiIatClient(ensure_ok=False)
-    collector = make_bare_collector(_xunfei=xunfei)
+    collector = make_bare_collector(xunfei)
 
     result = await collector._begin_utterance(make_silence_bytes(), 0.9)
 
     assert result is None
-    assert collector._is_speaking is False
+    assert collector._is_speaking is False  # noqa: SLF001 - 说话标志无公有观察点
     assert ("ensure_connection", None) in xunfei.calls
 
 
 async def test_begin_utterance_first_frame_fail_closes_connection() -> None:
     xunfei = fakes.FakeXunfeiIatClient(send_error=RuntimeError("发送失败"))
-    collector = make_bare_collector(_xunfei=xunfei)
+    collector = make_bare_collector(xunfei)
 
     result = await collector._begin_utterance(make_silence_bytes(), 0.9)
 
     assert result is None
-    assert collector._is_speaking is False
+    assert collector._is_speaking is False  # noqa: SLF001 - 说话标志无公有观察点
     assert ("close", False) in xunfei.calls
 
 
 async def test_begin_utterance_success_sends_first_frame() -> None:
     xunfei = fakes.FakeXunfeiIatClient()
-    collector = make_bare_collector(_xunfei=xunfei)
+    collector = make_bare_collector(xunfei)
 
     result = await collector._begin_utterance(make_silence_bytes(), 0.9)
 
     assert result == 1
-    assert collector._is_speaking is True
+    assert collector._is_speaking is True  # noqa: SLF001 - 说话标志无公有观察点
     assert xunfei.calls == [("ensure_connection", None), ("send_frame", STATUS_FIRST_FRAME, make_silence_bytes())]
 
 
 async def test_continue_utterance_send_fail_closes_and_resets() -> None:
     xunfei = fakes.FakeXunfeiIatClient(send_error=RuntimeError("发送失败"))
-    collector = make_bare_collector(_xunfei=xunfei, _is_speaking=True)
+    collector = make_bare_collector(xunfei)
 
     result = await collector._continue_utterance(make_silence_bytes(), 3)
 
     assert result == 0
-    assert collector._is_speaking is False
+    assert collector._is_speaking is False  # noqa: SLF001 - 说话标志无公有观察点
     assert ("close", False) in xunfei.calls
 
 
 async def test_continue_utterance_success_increments_count() -> None:
     xunfei = fakes.FakeXunfeiIatClient()
-    collector = make_bare_collector(_xunfei=xunfei)
+    collector = make_bare_collector(xunfei)
 
     result = await collector._continue_utterance(make_silence_bytes(), 3)
 
@@ -146,30 +149,30 @@ async def test_continue_utterance_success_increments_count() -> None:
 
 async def test_end_utterance_send_fail_closes_and_clears_silence_timer() -> None:
     xunfei = fakes.FakeXunfeiIatClient(send_error=RuntimeError("发送失败"))
-    collector = make_bare_collector(_xunfei=xunfei, _is_speaking=True)
+    collector = make_bare_collector(xunfei)
 
     result = await collector._end_utterance(make_silence_bytes(), 123.0, 2)
 
     assert result == 0
-    assert collector._is_speaking is False
-    assert collector._silence_started_time is None
+    assert collector._is_speaking is False  # noqa: SLF001 - 说话标志无公有观察点
+    assert collector._silence_started_time is None  # noqa: SLF001 - 静默计时无公有观察点
     assert ("close", False) in xunfei.calls
 
 
 async def test_end_utterance_success_starts_silence_timer() -> None:
     xunfei = fakes.FakeXunfeiIatClient()
-    collector = make_bare_collector(_xunfei=xunfei, _is_speaking=True)
+    collector = make_bare_collector(xunfei)
 
     result = await collector._end_utterance(make_silence_bytes(), 123.0, 2)
 
     assert result == 2
-    assert collector._silence_started_time == 123.0
-    assert collector._is_speaking is False
+    assert collector._silence_started_time == 123.0  # noqa: SLF001 - 静默计时无公有观察点
+    assert collector._is_speaking is False  # noqa: SLF001 - 说话标志无公有观察点
 
 
 async def test_close_current_utterance_carries_last_frame_when_audio_sent() -> None:
     xunfei = fakes.FakeXunfeiIatClient()
-    collector = make_bare_collector(_xunfei=xunfei)
+    collector = make_bare_collector(xunfei)
 
     result = await collector._close_current_utterance(5)
 
@@ -179,7 +182,7 @@ async def test_close_current_utterance_carries_last_frame_when_audio_sent() -> N
 
 async def test_close_current_utterance_without_audio_closes_silently() -> None:
     xunfei = fakes.FakeXunfeiIatClient()
-    collector = make_bare_collector(_xunfei=xunfei)
+    collector = make_bare_collector(xunfei)
 
     result = await collector._close_current_utterance(0)
 
@@ -192,45 +195,53 @@ async def test_close_current_utterance_without_audio_closes_silently() -> None:
 
 async def test_handle_input_silence_speaking_transitions_to_silence_timing() -> None:
     xunfei = fakes.FakeXunfeiIatClient()
-    collector = make_bare_collector(_xunfei=xunfei, _is_speaking=True)
+    collector = make_bare_collector(xunfei)
+    await begin_speaking(collector)
+    calls_before = len(xunfei.calls)
 
     result = await collector._handle_input_silence(3)
 
     assert result == 3
-    assert collector._is_speaking is False
-    assert collector._silence_started_time is not None
-    assert xunfei.calls == []
+    assert collector._is_speaking is False  # noqa: SLF001 - 说话标志无公有观察点
+    assert collector._silence_started_time is not None  # noqa: SLF001 - 静默计时无公有观察点
+    assert len(xunfei.calls) == calls_before  # 静默转段不与讯飞交互
 
 
 async def test_handle_input_silence_below_threshold_keeps_state() -> None:
     xunfei = fakes.FakeXunfeiIatClient()
-    collector = make_bare_collector(_xunfei=xunfei, min_silence_duration_ms=10_000)
-    # 刚刚开始的静默计时（阈值 10 秒）保证未满
-    collector._silence_started_time = time.monotonic()
+    collector = make_bare_collector(xunfei, min_silence_duration_ms=10_000)
+    await begin_speaking(collector)
+    # 先经生产路径转入静默计时（起点 = 当前 monotonic，阈值 10 秒保证未满）
+    await collector._handle_input_silence(3)
+    calls_before = len(xunfei.calls)
+
     result = await collector._handle_input_silence(3)
 
     assert result == 3
-    assert collector._silence_started_time is not None
-    assert xunfei.calls == []
+    assert collector._silence_started_time is not None  # noqa: SLF001 - 静默计时无公有观察点
+    assert len(xunfei.calls) == calls_before
 
 
 async def test_handle_input_silence_past_threshold_closes_with_last_frame() -> None:
     xunfei = fakes.FakeXunfeiIatClient()
-    collector = make_bare_collector(_xunfei=xunfei, min_silence_duration_ms=1)
-    collector._silence_started_time = 0.0  # monotonic 起点远大于 1ms，必满阈值
+    collector = make_bare_collector(xunfei, min_silence_duration_ms=1)
+    await begin_speaking(collector)
+    # 计时起点 0.0：monotonic 起点远大于 1ms，必满阈值
+    await end_utterance_at(collector, 0.0, 1)
 
     result = await collector._handle_input_silence(4)
 
     assert result == 0
-    assert collector._silence_started_time is None
-    assert collector._is_speaking is False
+    assert collector._silence_started_time is None  # noqa: SLF001 - 静默计时无公有观察点
+    assert collector._is_speaking is False  # noqa: SLF001 - 说话标志无公有观察点
     assert ("close", True) in xunfei.calls
 
 
 async def test_handle_input_silence_past_threshold_without_audio_closes_without_frame() -> None:
     xunfei = fakes.FakeXunfeiIatClient()
-    collector = make_bare_collector(_xunfei=xunfei, min_silence_duration_ms=1)
-    collector._silence_started_time = 0.0
+    collector = make_bare_collector(xunfei, min_silence_duration_ms=1)
+    await begin_speaking(collector)
+    await end_utterance_at(collector, 0.0, 0)
 
     result = await collector._handle_input_silence(0)
 
@@ -241,13 +252,15 @@ async def test_handle_input_silence_past_threshold_without_audio_closes_without_
 async def test_handle_input_silence_past_threshold_without_ws_skips_close() -> None:
     xunfei = fakes.FakeXunfeiIatClient()
     xunfei.set_ws_gone()
-    collector = make_bare_collector(_xunfei=xunfei, min_silence_duration_ms=1)
-    collector._silence_started_time = 0.0
+    collector = make_bare_collector(xunfei, min_silence_duration_ms=1)
+    await begin_speaking(collector)  # 连接不在：进入说话态但不发帧
+    await end_utterance_at(collector, 0.0, 0)
+    calls_before = len(xunfei.calls)
 
     await collector._handle_input_silence(4)
 
-    assert xunfei.calls == []
-    assert collector._silence_started_time is None
+    assert len(xunfei.calls) == calls_before
+    assert collector._silence_started_time is None  # noqa: SLF001 - 静默计时无公有观察点
 
 
 # ---------------- 设备查找 ----------------
@@ -304,7 +317,7 @@ def test_audio_callback_int16_mono_enqueues_bytes() -> None:
         callback(data, 2, {}, None)
         loop.stop()
         loop.run_forever()
-        audio_queue = collector._internal_audio_queue
+        audio_queue = collector._internal_audio_queue  # noqa: SLF001 - 队列无公有观察点
         assert audio_queue is not None and audio_queue.qsize() == 1
     finally:
         loop.close()
@@ -319,7 +332,7 @@ def test_audio_callback_float32_normalizes_to_int16() -> None:
         callback(data, 2, {}, None)
         loop.stop()
         loop.run_forever()
-        audio_queue = collector._internal_audio_queue
+        audio_queue = collector._internal_audio_queue  # noqa: SLF001 - 队列无公有观察点
         assert audio_queue is not None and audio_queue.qsize() == 1
     finally:
         loop.close()
@@ -335,7 +348,7 @@ def test_audio_callback_with_status_logs_warning() -> None:
         callback(data, 2, {}, "input overflow")
         loop.stop()
         loop.run_forever()
-        audio_queue = collector._internal_audio_queue
+        audio_queue = collector._internal_audio_queue  # noqa: SLF001 - 队列无公有观察点
         assert audio_queue is not None and audio_queue.qsize() == 1
     finally:
         loop.close()
@@ -346,13 +359,14 @@ def test_audio_callback_with_status_logs_warning() -> None:
 
 async def test_cleanup_disposes_xunfei_and_resets_state() -> None:
     xunfei = fakes.FakeXunfeiIatClient()
-    collector = make_bare_collector(_xunfei=xunfei, _is_speaking=True, _silence_started_time=1.0)
+    collector = make_bare_collector(xunfei)
+    await begin_speaking(collector)  # 经生产路径进入说话态（静默计时为 None）
 
     await collector.cleanup()
 
     assert ("dispose", None) in xunfei.calls
-    assert collector._is_speaking is False
-    assert collector._silence_started_time is None
+    assert collector._is_speaking is False  # noqa: SLF001 - 说话标志无公有观察点
+    assert collector._silence_started_time is None  # noqa: SLF001 - 静默计时无公有观察点
 
 
 # ---------------- 采集主循环 ----------------
@@ -364,9 +378,9 @@ async def test_collect_skips_bad_chunks_and_cancels_cleanly() -> None:
     sd = fakes.FakeSoundDeviceWithStream(stream)
     xunfei = fakes.FakeXunfeiIatClient()
     collector = make_bare_collector(
+        xunfei,
         use_remote_stream=False,
         sd=sd,
-        _xunfei=xunfei,
         vad_model=fakes.FakeVadModel(prob=0.1),
     )
 
@@ -375,7 +389,7 @@ async def test_collect_skips_bad_chunks_and_cancels_cleanly() -> None:
     # 一块好数据（静音）+ 一块坏数据（奇数字节触发 VAD 处理错误）
     task = asyncio.create_task(agen.__anext__())
     await asyncio.sleep(0)
-    queue = collector._internal_audio_queue
+    queue = collector._internal_audio_queue  # noqa: SLF001 - 队列无公有观察点
     assert queue is not None
     queue.put_nowait(make_silence_bytes())
     queue.put_nowait(b"\x01")
@@ -401,13 +415,13 @@ async def test_collect_remote_stream_mode_yields_recognition_results() -> None:
     """远程流模式下识别结果经 collect 逐条交还消费方，收尾时关闭连接。"""
     payload = fakes.make_room_payload("识别文本")
     xunfei = fakes.FakeXunfeiIatClient(payloads=[payload])
-    collector = make_bare_collector(_xunfei=xunfei, vad_model=fakes.FakeVadModel(prob=0.1))
+    collector = make_bare_collector(xunfei, vad_model=fakes.FakeVadModel(prob=0.1))
 
     agen: AsyncGenerator[RoomMessagePayload, None] = cast(AsyncGenerator[RoomMessagePayload, None], collector.collect())
     # collect 启动时会重建内部队列：先让任务跑到首个挂起点，再投一块静音音频驱动循环走到结果排空点
     task = asyncio.create_task(agen.__anext__())
     await asyncio.sleep(0)
-    audio_queue = collector._internal_audio_queue
+    audio_queue = collector._internal_audio_queue  # noqa: SLF001 - 队列无公有观察点
     assert audio_queue is not None
     audio_queue.put_nowait(make_silence_bytes())
     first = await asyncio.wait_for(task, timeout=5.0)
