@@ -352,7 +352,7 @@ class StreamerAgent(
         self._tool_registry = tool_registry
         # 动态主从协调器（可选；由组合根注入，未注入时保持传统主播常驻主控行为）
         self._lead_coordinator: Optional[LeadCoordinator] = lead_coordinator
-        # MaiGO 生命周期入口（签出/签入、信令回调绑定）与播中视图（读侧），未注入或关闭时保持原有单机记忆链路
+        # MaiGO 生命周期入口（签出/签入、信令回调绑定）与播中视图，未注入或关闭时保持原有单机记忆链路
         self._maigo_lifecycle: Optional[Any] = maigo_lifecycle
         self._maigo_agent_view: Optional[Any] = maigo_agent_view
         self._lead_hooks_bound: bool = False

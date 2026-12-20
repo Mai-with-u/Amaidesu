@@ -243,7 +243,7 @@ describe('时间轴吸附开关与拆分快捷键', () => {
 
 describe('场次列表筛选与状态区分', () => {
   it('列表头下有搜索框与匹配状态筛选，列表渲染过滤结果', () => {
-    expect(sfcSource).toContain('aria-label="搜索场次标题或概要"');
+    expect(sfcSource).toContain('aria-label="搜索场次标题或概览"');
     expect(sfcSource).toContain('aria-label="按录播匹配状态筛选场次"');
     expect(sfcSource).toContain('v-for="item in filteredSessions"');
     expect(sfcSource).toMatch(/const filteredSessions = computed/);

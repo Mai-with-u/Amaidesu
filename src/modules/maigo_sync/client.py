@@ -17,7 +17,7 @@ __all__ = [
     "MaiGORejected",
 ]
 
-# 常规实时接口默认超时（毫秒）：覆盖心跳、联邦回忆、跨端信令与视图拉取，避免拖慢直播主循环
+# 常规实时接口默认超时（毫秒）：覆盖心跳、联邦回忆、跨端便条与视图拉取，避免拖慢直播主循环
 DEFAULT_REQUEST_TIMEOUT_MS = 5_000
 # 重型写入与历史回填接口默认超时（毫秒）：覆盖下播签入与 L0/L1/L2 批量入库落盘耗时
 DEFAULT_HEAVY_WRITE_TIMEOUT_MS = 30_000
@@ -42,7 +42,7 @@ def _raise_for_http_status(status: int, detail: str) -> NoReturn:
 
 @runtime_checkable
 class MaiGOClient(Protocol):
-    """与 MaiGO 跨端记忆中心通信的异步协议端口。"""
+    """与 MaiGO 共享记忆服务通信的异步协议端口。"""
 
     @property
     def base_url(self) -> str:
@@ -366,7 +366,7 @@ class HttpMaiGOClient:
         statuses: str = "pending,delivered",
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """按游标增量拉取指定场次的实时跨端信令列表（保持短超时）。"""
+        """按游标增量拉取指定场次的实时跨端便条列表（保持短超时）。"""
         session = await self._get_session()
         params: Dict[str, str] = {"after_id": str(max(0, int(after_id)))}
         if direction:

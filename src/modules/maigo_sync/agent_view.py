@@ -40,7 +40,7 @@ _MILESTONE_HEARTBEAT_MIN_GAP_MS = 5_000
 
 
 class MaiGOAgentView:
-    """播中视图面：Agent 读侧与跨端工具的消费入口，播中心跳泵也由本面承载。
+    """播中视图面：主播 Agent 与跨端工具的消费入口，播中心跳泵也由本面承载。
 
     触发条件：由 ``MaiGOBridge`` 装配构造，直播期间被主播 Agent、跨端工具提供者
     与问题反馈推送服务调用；执行顺序：签出后读冻结简报/虚拟话头卡/熟人映射 ->

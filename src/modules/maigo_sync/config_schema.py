@@ -74,7 +74,7 @@ class MaiGOSyncConfigSchema(BaseConfig):
         default=20_000,
         ge=5_000,
         title="心跳间隔",
-        description="直播期间向 MaiGO 上报在播状态、实时近况、已选话头与补拉跨端信令的间隔（毫秒）",
+        description="直播期间向 MaiGO 上报在播状态、实时近况、已选话头与补拉跨端便条的间隔（毫秒）",
         json_schema_extra={"x-ui-advanced": True},
     )
     sse_enabled: bool = Field(

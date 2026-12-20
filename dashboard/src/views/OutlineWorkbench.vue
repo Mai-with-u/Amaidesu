@@ -589,7 +589,7 @@
  * 三态布局：
  * 1. 不可用（available=false）：主播 Agent 未启动
  * 2. 未加载（status=idle）：等待主播 Agent 启动 + 环节预览
- * 3. 运行中（status=running|paused|done）：KPI 行 + 当前环节卡 + 环节表 + 历史时间线
+ * 3. 运行中（status=running|paused|done）：KPI 行 + 当前环节卡 + 流程单 + 历史时间线
  *
  * 页面私有逻辑拆在 composables/rundown/：运行态与 WS 防抖重拉
  * （useRundownState）、段状态/格式化展示派生（useRundownDisplay）、
@@ -1117,7 +1117,7 @@ async function submitInsert(): Promise<void> {
   padding: var(--spacing-md);
 }
 
-/* 环节表格                                                      */
+/* 流程单段表格                                                  */
 
 .segments-table {
   cursor: pointer;

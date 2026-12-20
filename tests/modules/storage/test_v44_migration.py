@@ -74,7 +74,7 @@ async def test_v43_db_upgrades_and_persists_notes_and_overview(tmp_path: Path) -
         row = await store.sessions.get_live_session(live_session_id=1)
         assert row is not None and row.notes is None
 
-        # 概要列：模型写的这场概览，与人写的备注各写各的
+        # 概览列：模型写的这场概览，与人写的备注各写各的
         assert (
             await store.sessions.update_live_session_overview(
                 live_session_id=1, overview="这场在造水车", updated_at_ms=5_000

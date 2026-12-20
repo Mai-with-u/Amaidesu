@@ -166,7 +166,7 @@ class LiveSignalsCoordinator:
                 statuses="pending,delivered",
             )
         except Exception as exc:  # noqa: BLE001
-            self._warn.log("拉取 MaiGO 实时跨端信令失败", exc)
+            self._warn.log("拉取 MaiGO 实时跨端便条失败", exc)
             return 0
         signals = raw.get("signals") if isinstance(raw, dict) else None
         if isinstance(signals, list) and signals:

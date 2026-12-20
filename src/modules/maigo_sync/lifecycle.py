@@ -1,6 +1,6 @@
 """MaiGO 同步生命周期入口：装配期事件接线与开播签出、下播签入、候场预签出的对外接口。
 
-与播中视图（MaiGOAgentView，给 Agent 读侧）和观测面（MaiGOSyncStatus，给观测页轮询）
+与播中视图（MaiGOAgentView，给 Agent 播中读取）和观测面（MaiGOSyncStatus，给观测页轮询）
 按消费角色分开：本类只承载组合根与场次编排会碰到的成员。签出/签入的具体实现仍在
 ``CheckoutCoordinator``，本类负责总线订阅、启停与委托。
 """

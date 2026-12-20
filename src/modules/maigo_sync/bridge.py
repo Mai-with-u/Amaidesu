@@ -43,7 +43,7 @@ class MaiGOBridge:
     """Amaidesu 与 MaiGO 之间同步桥的组装器。
 
     触发条件：由组合根或测试构建，随后直播期间各消费方经三个接口面访问：
-    ``lifecycle``（接线与签出/签入）、``agent_view``（Agent 播中读侧）、
+    ``lifecycle``（接线与签出/签入）、``agent_view``（Agent 播中视图）、
     ``sync_status``（观测查询）。执行顺序：正式场开播签出冻结简报 -> 播中只读消费
     并随心跳回传 -> 下播整理完成后回推，失败落盘待补推并全路径降级不阻断直播。
     """

@@ -1,5 +1,5 @@
 """主播 Agent 动态主从簇：主控权幂等评估与切换、周期巡检、交权记忆摘要组装、实况解说
-直通 Replier（防抖 / 同轮去重 / 死亡代际拦截）、跨端信令分流与工具可见名单跟随。
+直通 Replier（防抖 / 同轮去重 / 死亡代际拦截）、跨端便条分流与工具可见名单跟随。
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ _INTENTIONAL_RECLAIM_REASONS = frozenset(
 
 
 class StreamerLeadModeMixin:
-    """动态主从：切权、交权摘要、实况解说与跨端信令。"""
+    """动态主从：切权、交权摘要、实况解说与跨端便条。"""
 
     @property
     def is_game_lead_active(self) -> bool:

@@ -661,7 +661,7 @@ const audienceEmptyText = computed<string>(() =>
     : '还没有观众可见的消息——弹幕、礼物与她的发言会出现在这里',
 );
 
-/** 区头标题：回放/回看带场次名，实况态不再复读档位名（视图切换组已显示选中档） */
+/** 区头标题：回放/回看带场次标题，实况态不再复读档位名（视图切换组已显示选中档） */
 const stageTitle = computed<string>(() => {
   if (replayActive.value) return `回放 · ${sessionTitle(replaySession.value)}`;
   if (sessionMode.value === 'live') return '实况';

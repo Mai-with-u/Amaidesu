@@ -400,7 +400,7 @@ class StreamerEnterWelcomeMixin:
         return notes
 
     async def _read_live_welcome_context(self) -> Tuple[str, bool]:
-        """实时拉取进房欢迎所需的现场快照与危急态，返回 ``(实时活动摘要, 是否危急态)``。
+        """实时拉取进房欢迎所需的事实快照与危急态，返回 ``(实时活动摘要, 是否危急态)``。
 
         触发与执行顺序：
         1. 先核对近 30 秒身体侧危急事件（高危受击/本能急救/意外阵亡）；已处于危急窗内直接短路返回 ``("", True)``，

@@ -437,7 +437,7 @@ def _op_insert_social_fact(conn: sqlite3.Connection, item: Mapping[str, Any], *,
 def _op_restore_archive_snapshot_line(
     conn: sqlite3.Connection, item: Mapping[str, Any], *, dry_run: bool, ts: int
 ) -> str:
-    """将既有 archive_lines 条目幂等恢复到指定场次的滚动快照末尾/首部（按 MIN(position)-1 插入）。"""
+    """将既有 archive_lines 条目幂等恢复到指定场次的档案快照末尾/首部（按 MIN(position)-1 插入）。"""
     live_session_id = int(item.get("live_session_id") or 0)
     archive_line_id = int(item.get("archive_line_id") or 0)
     if live_session_id <= 0 or archive_line_id <= 0:
@@ -447,7 +447,7 @@ def _op_restore_archive_snapshot_line(
         (live_session_id,),
     ).fetchone()
     if snap is None:
-        raise MaintenanceError(f"场次 #{live_session_id} 没有滚动快照头记录 (archive_snapshots)")
+        raise MaintenanceError(f"场次 #{live_session_id} 没有档案快照头记录 (archive_snapshots)")
     arch = conn.execute("SELECT id, highlight FROM archive_lines WHERE id=?", (archive_line_id,)).fetchone()
     if arch is None:
         raise MaintenanceError(f"档案行 #{archive_line_id} 不存在，无法恢复进快照")

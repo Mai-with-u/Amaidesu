@@ -354,7 +354,7 @@ describe('SessionManager 页面', () => {
       return mountPage('/sessions');
     }
 
-    it('列表行：有内容标题的场次标题在上、开播时刻只出现一次、下面是概要', async () => {
+    it('列表行：有内容标题的场次标题在上、开播时刻只出现一次、下面是概览', async () => {
       const wrapper = await mountSingleSession({ title: '周年场' });
       const row = wrapper.find('.session-list-panel .session-row');
       expect(row.find('.row-title').text()).toBe('周年场');
@@ -364,14 +364,14 @@ describe('SessionManager 页面', () => {
       expect(row.text()).not.toContain('没有概览');
     });
 
-    it('列表行：有备注时显示备注并带备注标（标只在有标题的行出现），不显示概要', async () => {
+    it('列表行：有备注时显示备注并带备注标（标只在有标题的行出现），不显示概览', async () => {
       const titled = await mountSingleSession({ title: '周年场', notes: '手写备注一句' });
       const titledRow = titled.find('.session-list-panel .session-row');
       expect(titledRow.text()).toContain('手写备注一句');
       expect(titledRow.find('.meta-chip').text()).toBe('备注');
       expect(titledRow.text()).not.toContain('12月1日开播的一场。');
 
-      // 无标题的行第二行只有概要（备注优先），时刻只在首行出现一次，不带备注标
+      // 无标题的行第二行只有概览（备注优先），时刻只在首行出现一次，不带备注标
       const untitled = await mountSingleSession({ notes: '手写备注一句' });
       const untitledRow = untitled.find('.session-list-panel .session-row');
       expect(untitledRow.text()).toContain('手写备注一句');

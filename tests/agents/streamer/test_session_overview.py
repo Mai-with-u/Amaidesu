@@ -212,7 +212,7 @@ async def test_missing_session_row_returns_false(store, prompt_manager) -> None:
 
 
 async def test_model_failure_raises_and_writes_nothing(store, prompt_manager) -> None:
-    """模型调用失败：抛给调用方（它只记日志），库里不留半截概要。"""
+    """模型调用失败：抛给调用方（它只记日志），库里不留半截概览。"""
     session_id = await _ended_session(store)
     await store.topics.insert_timeline_summary(
         live_session_id=session_id, start_ms=1_700_000_000_000, end_ms=1_700_000_060_000, summary="在闲聊"

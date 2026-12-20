@@ -3,8 +3,8 @@
   加载更多与空态。
 
   行的显示规则：有内容标题的行首行是状态点+标题（超长省略，悬停给全文）+
-  用时，第二行是开播时刻和备注或概要（备注优先，来自备注时带"备注"小标）；
-  没标题的行开播时刻自己当首行身份，第二行只有概要，都没有显示"没有概览"。
+  用时，第二行是开播时刻和备注或概览（备注优先，来自备注时带"备注"小标）；
+  没标题的行开播时刻自己当首行身份，第二行只有概览，都没有显示"没有概览"。
   判定与取舍来自 utils/sessionManager.ts 的纯映射，这里只做装配。月份导航按
   未筛选汇总的按日分布聚合，点击滚动到对应分组。
 -->
@@ -242,14 +242,14 @@ function scrollToGroup(key: string): void {
 // -------------------- 行的显示 --------------------
 
 /**
- * 行的显示口径（内容标题判定、备注或概要的取舍）来自 utils/sessionManager.ts
+ * 行的显示口径（内容标题判定、备注或概览的取舍）来自 utils/sessionManager.ts
  * 的纯映射，这里按场缓存，模板里同一行不重复计算。
  */
 const summaryById = computed(
   () => new Map(props.items.map(item => [item.live_session_id, sessionSummary(item)])),
 );
 
-/** 当前行的备注或概要展示值（清单数据来源就是 props.items，必有缓存） */
+/** 当前行的备注或概览展示值（清单数据来源就是 props.items，必有缓存） */
 function rowSummary(item: LiveSessionItem) {
   return summaryById.value.get(item.live_session_id)!;
 }
@@ -410,7 +410,7 @@ function stateTone(item: LiveSessionItem): string {
   list-style: none;
 }
 
-/* 行高 52-56px：第一行身份、第二行概要，紧凑可扫 */
+/* 行高 52-56px：第一行身份、第二行概览，紧凑可扫 */
 .session-row {
   display: flex;
   align-items: center;

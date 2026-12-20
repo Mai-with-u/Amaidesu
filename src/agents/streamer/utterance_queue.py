@@ -120,7 +120,7 @@ class _UtteranceItem:
         on_start: 轮到这句、交给 TTS 的那一刻调用一次；没轮到就被丢掉时不调用。
         on_interrupted: 段落被更急的台词插断、这句和同段后面的句子一起作废时调用一次，
             参数是作废的那几句拼起来的原文（同段作废几句只调一次）。
-        invalidated: 这句所属场景的失效信号（scene_token 模块发出）：作废后轮到这句
+        invalidated: 这句所属场景的失效令牌（scene_token 模块发出）：作废后轮到这句
             时跳过不播，已开始的合成也尝试撤回。历史上的调用方传裸 ``asyncio.Future``，
             与令牌对象按同一查询接口消费。
     """
@@ -293,7 +293,7 @@ class UtteranceQueue:
                 排了多久，回调出错只记日志不挡播放。
             on_interrupted: 段落被插断、这句没播就作废时调用（参数是同段作废句拼起来的原文）；
                 杂谈档用它记下她没说完的后半段，下一轮决定要不要补完。
-            invalidated: 这句所属场景的失效信号（scene_token 模块发出）：作废后轮到这句
+            invalidated: 这句所属场景的失效令牌（scene_token 模块发出）：作废后轮到这句
                 时按过期跳过，已开始的合成也尝试撤回。
 
         Returns:

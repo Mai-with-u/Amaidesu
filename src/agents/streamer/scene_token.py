@@ -4,7 +4,7 @@
 场景突变（死亡、重生、换维度等）到达后，正在生成的即时反应要撤回、
 已入队未播的句子要随之作废。过去这个不变量靠一个裸 ``asyncio.Future``
 作为参数跨 Mouth → SpeechDispatcher → UtteranceQueue 三层逐参穿线，
-失效信号的产生与作废（按游戏记一个 Future、失效到达时 ``set_result``）
+失效令牌的产生与作废（按游戏记一个 Future、失效到达时 ``set_result``）
 散在 Mouth 内部。本模块把发令牌与验令牌收拢在一处：
 
 - :class:`SceneTokenIssuer` 按游戏持有一个当前令牌：失效到达时
@@ -13,7 +13,7 @@
 - :class:`SceneToken` 是验牌面：``invalidated`` 查询是否已作废，并按
   :class:`InvalidationSignal` 的查询接口供播放队列在失效时撤回尚未开播的合成。
 
-失效信号的来源（哪些事件触发失效）不在本模块：上游按现状调用
+失效的来源（哪些事件触发失效）不在本模块：上游按现状调用
 ``Mouth.end_danger``，由 Mouth 委托发放器作废令牌。
 """
 
@@ -30,7 +30,7 @@ __all__ = [
 
 
 class InvalidationSignal(Protocol):
-    """场景失效信号的最小查询接口：查是否已失效、失效时收回调。
+    """场景失效令牌的最小查询接口：查是否已失效、失效时收回调。
 
     与 ``asyncio.Future`` 的查询接口同形——历史调用方直接传裸 ``Future``
     仍然可用，消费方对两者一视同仁。

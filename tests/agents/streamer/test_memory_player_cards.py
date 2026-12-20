@@ -360,7 +360,7 @@ async def test_player_card_syncs_progress_and_drops_closed_promise(store: SQLite
 
 
 async def test_player_aliases_anchor_card_and_brief_known_players_table(store: SQLiteDatabase, tmp_path: Path) -> None:
-    """玩家常用称呼同源渲染：玩家卡抬头与记忆摘要【游戏里的熟人】短表均按 Name（常叫：Alias）对齐，且遵守存档与隐私隔离。"""
+    """玩家常用称呼同源渲染：玩家线索抬头与记忆摘要【游戏里的熟人】短表均按 Name（常叫：Alias）对齐，且遵守存档与隐私隔离。"""
     before, current = await _two_sessions(store)
     repo = store.game_players
     alpha = await repo.meet_player(

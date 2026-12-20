@@ -191,12 +191,12 @@ class SessionOverviewWriter:
                 raise RuntimeError("模型调用失败或返回空内容")
             overview = _sanitize_overview(str(content))
             if not overview:
-                raise RuntimeError("模型返回空概要")
+                raise RuntimeError("模型返回空概览")
             written = await self._sessions.update_live_session_overview(
                 live_session_id=live_session_id, overview=overview, updated_at_ms=int(self._clock())
             )
             if not written:
-                raise RuntimeError("场次行已不在，写概要没落处")
+                raise RuntimeError("场次行已不在，写概览没落处")
             await self._write_title(live_session_id, overview, events)
         except Exception as exc:  # noqa: BLE001 - 概览失败只记日志，不牵连任何记忆表
             if self._task_registry is not None:

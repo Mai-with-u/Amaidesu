@@ -746,9 +746,9 @@ onMounted(async () => {
               v-model="sessionQuery"
               size="small"
               class="clip-list-search"
-              placeholder="搜索标题/概要"
+              placeholder="搜索标题/概览"
               clearable
-              aria-label="搜索场次标题或概要"
+              aria-label="搜索场次标题或概览"
             />
             <el-select
               v-model="sessionMatchFilter"

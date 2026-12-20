@@ -10,9 +10,9 @@
         <el-input
           v-model="list.query.value"
           class="search-input"
-          placeholder="搜索概要、备注或标题"
+          placeholder="搜索概览、备注或标题"
           clearable
-          aria-label="搜索概要、备注或标题"
+          aria-label="搜索概览、备注或标题"
         />
         <el-button class="refresh-button" :loading="list.loading.value" @click="refresh"
           >刷新</el-button

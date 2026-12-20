@@ -250,7 +250,7 @@ async def test_session_list_carries_memory_columns(sessions_client, store) -> No
     second = await store.sessions.insert_live_session(started_at_ms=121_000, title="第二场")
     await store.sessions.close_live_session(live_session_id=second, ended_at_ms=241_000)
 
-    # 概要列：模型写的这场发生了什么（与人写的备注各管各的）
+    # 概览列：模型写的这场发生了什么（与人写的备注各管各的）
     await store.sessions.update_live_session_overview(
         live_session_id=first, overview="这场在造水车", updated_at_ms=241_000
     )

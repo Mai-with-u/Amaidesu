@@ -77,7 +77,7 @@
         </div>
       </div>
 
-      <!-- 用过的昵称：场次回顾按当时的名字写，靠它对上"以前的谁" -->
+      <!-- 用过的昵称：场次档案按当时的名字写，靠它对上"以前的谁" -->
       <div class="identity-block">
         <h3 class="block-title">用过的昵称</h3>
         <div v-if="detail.names.length > 0" class="name-chips">
