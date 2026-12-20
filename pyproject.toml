@@ -51,10 +51,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# 语音识别（需要 PyTorch）
+# 语音识别（需要 PyTorch；Silero VAD 经 torch.hub 加载，torchaudio 无消费点）
 stt = [
     "torch>=2.0.0",
-    "torchaudio>=2.0.0",
 ]
 
 [project.scripts]
