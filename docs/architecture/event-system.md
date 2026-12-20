@@ -163,7 +163,7 @@ event_bus.reset_stats(event_name=None)
 
 - **`room.message.enter`**：规划器不消费（仅只读观察者 / 进房统计）
 - **`room.state.watched_count`**：状态子层（非行为流），不落明细表——主播侧 RoomState 承接为内存快照，经后台循环写 `live_sessions.audience_total`。数据源是 B 站 WATCHED_CHANGE 推送（累计观看人次，UV 口径）；open-live 协议无"当前在线人数"推送，`live_sessions.viewer_count` 暂无数据源、维持 0
-- **`rundown.changed`**：唯一变更边界（工具 / Dashboard / 编辑界面直写 / 装配层 load，四路同径）；`by` 区分 agent/human/system；finish 时 `segment_id=""` 且 `index==total`；直写后游标重置时 `index==-1`
+- **`rundown.changed`**：唯一变更边界（工具 / Dashboard / 编辑界面直写 / 装配层 load，四路同径），触发动作涵盖 load / goto / next（含 finish）/ renew / append / pause / resume；`by` 区分 agent/human/system；finish 时 `segment_id=""` 且 `index==total`；直写后游标重置时 `index==-1`
 - **`tts.utterance.*`**：终点广播，消费者不得触发新一轮决策（防环；与 TTS 是否启用正交）
 - **`tts.utterance.sentence_boundary`**：发布时机是停顿结束、声音恢复的时刻（不是停顿检出的时刻），载荷带停顿时长 `gap_duration_ms`——停在停顿中间发布会让字幕切换抢跑语音；字幕 follower 用该时长维护"累计说话时长"进度钟，段切换估算不把停顿算成说话
 - **`streamer.speech`**：业务信号，与 TTS 启用正交；`utterance_id` 与 `tts.utterance.*` 共用关联键；`emotion` + `emotion_intensity` 必选（生产者保证必有值），面捕合成器订阅它，等这句开始播放（`tts.utterance.started`）时让表情浮现
@@ -215,7 +215,7 @@ event_bus.reset_stats(event_name=None)
 
 ### WS 类型规则
 
-Dashboard WebSocket 的 `type` 字段 = **事件名直通**；唯一例外是 `room.message.*` 折叠为 `"room.message"`（前端多处按此聚合过滤），该例外名是 `event_type_map.py` 的唯一内容。前端（如直播控制台）消费 `core.error` 等精确名。
+Dashboard WebSocket 的 `type` 字段 = **事件名直通**；例外是族折叠：`room.message.*` 折叠为 `"room.message"`（前端多处按此聚合过滤）、`room.state.*` 折叠为 `"room.state"`（前端按状态快照聚合取最新值），折叠名单以 `event_type_map.py` 为准。前端（如直播控制台）消费 `core.error` 等精确名。
 
 ---
 
@@ -226,13 +226,13 @@ Dashboard WebSocket 的 `type` 字段 = **事件名直通**；唯一例外是 `r
 | 形态 | 例 |
 |---|---|
 | 一类多注册 + 判别字段 | `RoomMessagePayload`（判别字段 `message_type`）对 `room.message.*`；`GamePayload`（判别字段 `event_type`）对 `game.milestone` 等；`BodyEventPayload`（判别字段 `kind`）对 `game.body.*`；`WrapupStatePayload`（判别字段 `action`）对 `live.wrapup.started` / `live.wrapup.cancelled`；`MaintenanceStatePayload`（判别字段 `action`）对 `live.maintenance.started` / `live.maintenance.ended` |
-| 一事件一个类 | `LiveStartedPayload` / `LiveEndedPayload`（字段本就不同）；`tts.utterance.*` 三个类；`GameBoardStatePayload` 对 `game.state.changed` |
+| 一事件一个类 | `LiveStartedPayload` / `LiveEndedPayload`（字段本就不同）；`tts.utterance.*` 六个类；`GameBoardStatePayload` 对 `game.state.changed` |
 | 不绑定具体名（动态族） | `ToolResultPayload` / `ToolHealthPayload` 对 `tool.result.<name>` / `tool.health.<name>` |
 | 开放载荷 | `OpenPayload`（`extra="allow"`，保留任意字段）：无绑定事件，通用消费者（记录器）的 model_class |
 
 类与事件的完整绑定以注册表为准（`@register_event` 调用点，见下一节）。
 
-> `tts.utterance.*` 三事件是终点广播：消费者不得基于这些事件触发新一轮决策（防环，见[边界规则](#边界规则)）。
+> `tts.utterance.*` 全族事件是终点广播：消费者不得基于这些事件触发新一轮决策（防环，见[边界规则](#边界规则)）。
 
 ---
 
@@ -333,7 +333,7 @@ event_bus.get_interceptor_names()            # 已挂载拦截器（按执行顺
 
 ## 时间字段约定
 
-事件与载荷的时间字段全项目统一毫秒：时刻用 `int` Unix epoch 毫秒，时长/超时命名 `<name>_ms`；这是根 AGENTS.md「代码约定」的硬规则，此处只提醒不展开。工具函数（当前时刻、经过时长、人类可读格式化）在 `src/modules/time_utils.py`。
+事件与载荷的时间字段全项目统一毫秒：时刻用 `int` Unix epoch 毫秒，时长/超时命名 `<name>_ms`；这是根 AGENTS.md「代码约定」的硬规则，此处只提醒不展开。工具函数（当前时刻、经过时长、人类可读格式化）在 `src/modules/utils/time_utils.py`。
 
 ---
 

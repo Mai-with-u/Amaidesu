@@ -181,14 +181,14 @@ flowchart LR
     SD -->|"2 口播回声：receive_spoken_echo<br/>（零唤醒只读写入）"| G
     ST2["StreamerAgent 规划器"] -->|"3 非强杀建议：framework_suggest<br/>→ send_suggestion"| LC
     ST3["StreamerAgent"] -->|"4 交权简报：enter_lead(context)"| G
-    G -->|"5 承诺表只读拉取：fetch_commitment_ledger"| LC
+    G -->|"5 承诺表只读拉取：fetch_commitments"| LC
     LC --> MEM["主播侧记忆提供回调"]
 ```
 
 ### 束 1：游戏主控 → 主播解说（`framework_commentary`）
 
 - **谁发起**：当前主控的游戏 Agent，经框架工具 `framework_commentary(summary, mood, urgency, about_player, correction)` 提交 1–2 句客观现场要点（不替主播写台词）。
-- **通道**：工具执行体在 `AgentControlProvider._invoke_commentary`（`src/modules/agents/control.py`）→ `LeadCoordinator.submit_commentary` → 主播侧绑定的处理器 `_handle_game_commentary`（`lead_mode.py`）。
+- **通道**：工具执行体在 `AgentControlProvider._invoke_commentary`（`src/modules/agents/agent_control_provider.py`）→ `LeadCoordinator.submit_commentary` → 主播侧绑定的处理器 `_handle_game_commentary`（`lead_mode.py`）。
 - **门禁**：
   - 只有此刻的主控者能提交；非主控调用返回 `not_in_lead` 回执（工具侧转为业务失败，附 human-readable 说明），不抛异常。
   - 工具仅对自主领航候选游戏 Agent 可见、绝不对主播暴露（`_commentary_spec` 的 `visible_to`），且仅当名册中存在候选时才注册。
@@ -225,10 +225,10 @@ flowchart LR
 
 见[交权简报与收尾摘要](#交权简报与收尾摘要)。方向是主播 → 游戏、一次性、只读；防环点在于简报只读不写——主播构建时不改游戏状态，游戏消费后也不经此通道回话。
 
-### 束 5：权威承诺表只读拉取（`fetch_commitment_ledger`）
+### 束 5：权威承诺表只读拉取（`fetch_commitments`）
 
 - **谁发起**：主控游戏侧组装尾部动态任务状态时按需调用。
-- **通道**：`LeadCoordinator.fetch_commitment_ledger(game, save_id, player_uuids, limit)` → 主播启动期经 `set_commitment_ledger_provider` 注册的回调（主播侧 `_build_game_commitment_ledger`，读承诺表存储）。
+- **通道**：`LeadCoordinator.fetch_commitments(game, save_id, player_uuids, limit)` → 主播启动期经 `set_commitment_store` 绑定的承诺表存储（主播侧 `_build_game_commitment_ledger`，读承诺表存储）。
 - **返回**：按当前存档与在场玩家归一化成 `open`（未兑现承诺，含目标与进度）与 `closed_this_session`（本场已兑现）两组紧凑条目；两者皆空或回调异常一律返回空字典，不让空结构白占游戏推理上下文。
 - **防环**：只读拉取、异常降级为空、不携带任何会触发主播决策的回调。
 

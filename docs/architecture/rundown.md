@@ -64,7 +64,7 @@ Pydantic BaseModel，`extra="forbid"`。
 - `title`：标题
 - `segments`：环节列表，非空
 
-校验仅两条：环节 `id` 唯一；`min_duration_ms <= expected_ms`。无分支、无回退字段——"分支"是 Agent 看到情境中的后续环节列表后自行 `goto` 的决定，不是数据结构。
+校验仅三条：环节 `id` 唯一；`min_duration_ms <= expected_ms`；环节 `title` strip 后非空。无分支、无回退字段——"分支"是 Agent 看到情境中的后续环节列表后自行 `goto` 的决定，不是数据结构。
 
 ### `DEFAULT_RUNDOWN`
 
@@ -102,6 +102,8 @@ Pydantic BaseModel，`extra="forbid"`。
 | `goto(segment_id, by)` | id 存在；已达 `min_duration_ms` | 变更游标 → 发事件 → 置 proactive 信号 |
 | `next(by)` | 同上 | 顺序推进 |
 | `pause()` / `resume()` | 状态合法 | 计时冻结/恢复 |
+| `renew(by)` | 仅 running | 锚点重置到 now、累计暂停清零，本环节重新起算一个完整预期周期 → 发事件 |
+| `append_segment(segment, by)` | seg_id 不冲突、环节总数未超上限；by 仅接受 "agent" | 尾部追加环节（游标不动）→ 发事件 |
 
 - 每次变更：校验 → 变更 → emit `rundown.changed` → 置 proactive 信号。人机谁后写谁生效，Agent 下一轮从情境中看到新环节——没有覆盖标志协议。
 - 推进历史环形缓冲（最近 50 条：动作 / 环节 / by / 时刻）供 Dashboard 调试页展示"为什么跳到这里"。
@@ -114,12 +116,14 @@ Pydantic BaseModel，`extra="forbid"`。
 - `next`：顺序切到下一环节
 - `goto(segment_id)`：跳到指定环节（不限方向；情境中列出后续环节供选择）
 - `pause` / `resume`：暂停/恢复计时
+- `renew`：当前环节重新起算（锚点前移、累计暂停清零，再给一个完整预期周期）
+- `append`：新建环节承接后续（尾部追加，游标不动，可随后 `goto` 过去）
 
 约束在变更边界执行（`min_duration_ms` 拒绝、id 存在性拒绝）。成功切换后的新环节开场发言由正常决策链（proactive 信号 → Planner/Replier）现场生成——没有预生成话术。
 
 ## 超时闹钟（并入 `proactive_trigger.py`）
 
-环节 `expected_ms` 到期后，闹钟按冷却间隔（`rundown_overdue_interval_ms`，默认 1 分钟）置 `rundown_overdue` 信号唤醒一轮 proactive 决策。Agent 醒来看到的情境是"当前环节已超时 X 分钟"，由它自行决定继续、切换或收尾——**只提醒，不执法**。若未来证明需要硬切换，在闹钟处加 `hard_cutoff` 策略直接调 `goto` 即可（预留，不实现）。
+环节 `expected_ms` 到期后，闹钟按冷却间隔（`rundown_overdue_interval_ms`，默认值见 `src/agents/streamer/config.py`）置 `rundown_overdue` 信号唤醒一轮 proactive 决策。Agent 醒来看到的情境是"当前环节已超时 X 分钟"，由它自行决定继续、切换或收尾——**只提醒，不执法**。若未来证明需要硬切换，在闹钟处加 `hard_cutoff` 策略直接调 `goto` 即可（预留，不实现）。
 
 ## 事件（唯一）
 

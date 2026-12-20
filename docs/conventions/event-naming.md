@@ -46,25 +46,30 @@
 | **core** | 系统级核心状态（启动 / 关闭 / 错误）。**不属于任何业务域**，仅供系统组件订阅 | `core.startup` / `core.shutdown` / `core.error` |
 | **live** | 直播场次生命周期（开播 / 下播）。**唯一含时间窗锚点**的域 | `live.started` / `live.ended` |
 | **room** | 直播间行为流 / 状态。**子层强制**：行为流走 `.message.*`，状态走 `.state.*`（见第 4 节） | `room.message.danmaku` / `room.state.watched_count` |
-| **game** | 游戏侧事件，分四族，见下节 | `game.milestone` / `game.body.attacked` |
+| **game** | 游戏侧事件，分多族，见下节 | `game.milestone` / `game.body.attacked` |
 | **rundown** | 流程单（Rundown）状态变更。**单事件 + payload 判别，仅变更即发**，不是周期性状态广播 | `rundown.changed` |
 | **planner** | 主播决策轮记录：轮末一条 `planner.decision`（决策卡数据源）；裁决时刻即时一条 `planner.verdict`（reply 被调用时、表达生成之前） | `planner.decision` / `planner.verdict` |
 | **streamer** | 主播 Agent 管线阶段与发言业务事实：`streamer.stage`（决策管线阶段变化）/ `streamer.speech`（一条发言已生成，与 TTS 启用与否正交） | `streamer.stage` / `streamer.speech` |
 | **tts** | 一次发声实例的生命周期（开始 / 完成 / 失败），`utterance_id` 全链路串联；**终点广播**，消费者不得触发新决策 | `tts.utterance.started` / `tts.utterance.finished` / `tts.utterance.failed` |
 | **task** | 异步任务生命周期（受理 → 进行中含决策点 → 终态）。发起方订阅按 `payload.initiator` 过滤唤醒；**通知是提示、查询是事实源**（记录表是事实源） | `task.changed` |
+| **background** | 后台长任务可见性：进程内"有开始、有结束、可报进度"的长任务（下播整理、记忆索引补算）在登记/更新进度/注销时各发一条，载荷带该任务完整现状 | `background.task.changed` |
 | **tool**（通配前缀） | 异步工具结果 / 工具健康切换。**通配 pattern**：`tool.result.#` / `tool.health.#` 一站式监听；emit 时用具体名 `tool.result.<tool_name>` | `tool.result.speak` / `tool.health.maicraft_speak` |
 | **agent** | Agent 控制接口事实：Agent 收到提示（`agent.prompted`）与回复投递（`agent.replied`） | `agent.prompted` / `agent.replied` |
 
 **`live_session_id` 注入**：room / game 事件携带 `live_session_id`（int 场次主键），发布方不填，由场次盖章拦截器注入。
 
-### game 域的四族事件
+### game 域事件族
 
 | 族 | 事件 | 说明 |
 |---|---|---|
 | 里程碑 / 上报 | `game.milestone` / `game.attention_required` / `game.error` / `game.report` | 里程碑类低频，只发重大变化（挖到钻石 / 通关章节 / 安全阀偏差 / 交付总结） |
-| 状态 | `game.state.changed` | 棋局状态高频快照，呈现流，不落 `game_events` 表 |
-| AI 玩家遭遇 | `game.body.*`（attacked / attack_ended / died / respawned / reflex_started / reflex_finished / dimension_changed / need_unhandled / unknown） | MaiCraft 任务事件流经采集器**分类**后的 AI 玩家遭遇，高频，与 `game.*` 主族不混层 |
+| 状态 | `game.state.changed` | 游戏状态高频快照，呈现流，不落 `game_events` 表 |
+| AI 玩家遭遇 | `game.body.*`（末段全集见 `CoreEvents.GAME_BODY_*` 常量） | MaiCraft 任务事件流经采集器**分类**后的 AI 玩家遭遇，高频，与 `game.*` 主族不混层 |
 | 游戏内聊天 | `game.chat.received`（`kind` = player / system） | 游戏内他人聊天，同走三层名 |
+| 地点动静 | `game.place.noted`（`kind` = remembered / forgotten / near / left） | 记住的地点的动静，只给存储落库供下播整理认地点 |
+| 玩家互动 | `game.player.interacted`（`kind` = greet / gift / spar） | 别的玩家和 AI 玩家的一次互动，只落库供玩家档案跨场使用 |
+| 她自己说的 | `game.self.chatted` | AI 玩家在游戏公屏打出的一句话 |
+| 守卫与反馈 | `game.suspend.no_progress` / `game.commentary.rejected` / `game.problem_feedback.recorded` / `game.problem_feedback.delivery_finished` | 挂起看门狗、解说前提守卫拒回、问题反馈记录与推送结束，三层名避开 `game.*` 单层通配 |
 
 ## 3. 「语义域不命名阶段」原则（首要）
 

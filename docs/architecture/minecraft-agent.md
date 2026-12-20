@@ -43,6 +43,8 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 | `maicraft.py` | MaiCraft v1 返回格式、目标运行状态与事件流，只在这一处解读 |
 | `tools.py` | 局部工具（todo/notebook/rules/report/get_work_log/glance/chat_send/problem_feedback/context_fold/context_recall/skill/drawing）Spec + Provider |
 | `problem_feedback.py` | 问题反馈的证据模型、记录服务（校验、落库、发事件）与证据采集（Agent 侧回调注入） |
+| `commentary_guard.py` | 解说前提守卫：`framework_commentary` 提交解说前的两条件校验（刚下达瞬态窗、写作期间依据变了），防解说与目标结果不符 |
+| `cycle_reset.py` | 跨周期复位登记表：五个生命周期入口（接主控/交主控/委派收手/开新任务/换存档）各清哪些状态字段，收成一张登记表统一执行 |
 | `problem_feedback_push.py`、`problem_feedback_issue.py` | 问题反馈推送：推送服务（订阅记录事件、写结果行、发结束事件）与 issue 草稿生成、`gh` 命令创建 |
 | `wake_queue.py` | 消息队列协议：指令、闲着也开批的通知、互动通知、天色通知、普通通知的开批判定 |
 | `prompts/`、`skills/` | 系统提示词与本地直播、上报策略（玩法技能随 MaiCraft 发布） |
@@ -54,6 +56,7 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 | `lead_mode.py` | 交权简报格式化、观众建议消息、只读台词回执缓冲、主控态系统提示词附加段 |
 | `known_places.py` | 世界设施短目录：名称与分类的精简目录树，尾部轻量注入 |
 | `companions.py` | 两条附属采集器的声明（随本 Agent 一同开关） |
+| `solo_pacing.py` | 无玩家引导期自驱节奏：原地内耗逃逸阀产出换口味软提醒，长搜寻目标超时附加止损建议 |
 
 **采集与分类（常驻外部世界接入）**
 
@@ -79,6 +82,7 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 | `social_rules.py` | 按存档筛选与缓存多人世界公共社交规矩（只放行有游戏公屏引文依据或人工锁定的行） |
 | `others_food.py` | 从别人家箱子拿了吃的：两处各记一份（主播口径 + 游戏侧按世界记最近几笔） |
 | `others_things.py` | 动了别人放的东西：透明记录（不拦动作，但两处都记清） |
+| `public_chat_split.py` | 游戏公屏消息拆发：超长普通公屏 chat 目标按句界确定性拆成几条自然短句发送 |
 
 **目标与委派记录**
 
@@ -413,34 +417,18 @@ Mod 加事件种类只加一行。
 
 ## 配置
 
-```toml
-[agents.minecraft]
-events_wait_ms = 25000            # 跟踪后台目标时一次读事件流最多等多久（MaiCraft 上限 60 秒）
-events_retry_interval_ms = 5000   # 附属采集器连不上 Mod 或读失败后的重试间隔（逐次加长，最长 60 秒）
+配置段与键的全集（含默认值）以 `src/agents/minecraft/config.py` 的 Schema 为准，此处只列键名与含义：
 
-[agents.minecraft.context]        # 工作上下文预算（token，按模型窗口比例换算）
-window_ratio = 0.5                # 预算 = min(模型窗口 × window_ratio, max_tokens)
-max_tokens = 200000
-prepare_ratio = 0.7               # 超过这一比例就在后台提前做集中整理
-target_ratio = 0.6                # 整理或收起后压回到这一比例
-active_fold = true                # 后台折叠与到预算线先收起；关掉回到只靠集中整理
-fold_ratio = 0.4                  # 超过这一比例开始在后台请模型折叠（须低于 prepare_ratio）
-
-[agents.minecraft.mcp]            # Agent 私有 MCP（位置即归属，owner_agent="minecraft"）
-enabled = true
-url = "http://127.0.0.1:8766/mcp"
-
-[agents.minecraft.picture]        # 看画面的额度
-max_per_task = 6                  # 每个任务最多看几次（0 = 不让看）
-min_interval_ms = 10000           # 两次至少隔多久
-
-[agents.minecraft.problem_feedback.push] # 问题反馈推送：往哪个开发群频道推（值是 infra.toml 登记过的频道别名）
-maigo_group = ""                  # 默认空串 = 不往群里推送；GitHub issue 的"起草"不需配置
-
-[agents.minecraft.drawing_builder] # 建筑图纸生成（minecraft_drawing 工具）
-enabled = true                     # 总开关，关闭时 minecraft_drawing 不进模型工具列表
-max_validation_retries = 3         # 图纸被 Mod 校验拒绝后的重画上限
-```
+- `[agents.minecraft]`
+  - `events_wait_ms`：跟踪后台目标时一次读事件流最多等多久（MaiCraft 上限 60 秒）
+  - `events_retry_interval_ms`：附属采集器连不上 Mod 或读失败后的重试间隔（逐次加长，最长 60 秒）
+  - `commentary_guard_window_ms`：解说前提守卫的瞬态暂扣窗——世界操作目标刚下达后窗内提交普通解说会被拒回，防结果尚未落稳
+- `[agents.minecraft.context]`：工作上下文预算（token，按模型窗口比例换算）——`window_ratio` / `max_tokens` / `prepare_ratio` / `target_ratio` / `fold_ratio` / `active_fold`
+- `[agents.minecraft.mcp]`：Agent 私有 MCP（位置即归属，owner_agent="minecraft"）——`enabled` / `url`
+- `[agents.minecraft.picture]`：看画面的额度——`max_per_task`（每个任务最多看几次，0 = 不让看）/ `min_interval_ms`
+- `[agents.minecraft.step_picture]`：行动步画面——每个行动步请求前自动拍一张当前视角，不占看画面额度
+- `[agents.minecraft.problem_feedback.push]`：问题反馈推送——`maigo_group`（往哪个开发群频道推，值是 infra.toml 登记过的频道别名；默认空串 = 不推送；GitHub issue 的"起草"不需配置）
+- `[agents.minecraft.drawing_builder]`：建筑图纸生成（minecraft_drawing 工具）——`enabled`（总开关，关闭时工具不进模型工具列表）/ `max_validation_retries`（图纸被 Mod 校验拒绝后的重画上限）
 
 - `lead_mode`（`"dynamic"` / `"streamer_only"`）是框架侧主从移交配置，不在此段（见 [ADR-081](../decisions/081-dynamic-lead-handover.md)）
 - 主控态的防空转上限、有界短休眠时长、LLM 失败阈值与冷却、被动闪回超时是代码常量（构造参数默认值），不在配置文件

@@ -260,7 +260,7 @@ sequenceDiagram
 | `talk/workbench.py` | 话头工作台：环节提纲要点进度、被打断尾句、观众话头余温 |
 | `talk/speech_mode.py` | 说话档位判定：边玩边说 / 杂谈 |
 | `talk/profile.py` | 结构化人物设定档案：本地 Markdown/TOML 解析（`profiles/`） |
-| `memory/`（21 个文件） | 跨场记忆全套：摘要、线索、回忆、检索索引、下播整理、隐私与删除——见[记忆总述](memory/README.md) |
+| `memory/` | 跨场记忆全套：摘要、线索、回忆、检索索引、下播整理、隐私与删除——见[记忆总述](memory/README.md)，文件清单以目录为准 |
 | `tools/reply_tool.py` | `streamer_reply` 工具提供者：发言要点 → 回复器调用 |
 | `tools/rundown_tool.py` | `rundown_control` 工具提供者（环节推进归当场主控） |
 | `tools/memory_correct.py` | `streamer_memory_correct` 场内更正工具提供者 |

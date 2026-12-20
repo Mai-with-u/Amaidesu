@@ -2,7 +2,7 @@
 
 > 记忆摘要是拼在规划器系统提示词末尾的一段记忆摘要（人设与老梗栏之后），内容来自承诺表、场次档案与档案快照。全局规则见[总览](README.md)。
 
-代码在 `src/agents/streamer/memory/brief.py`、`zones.py`、`commitment_ttl.py`、`render.py` 与 `tools/memory_correct.py`。
+代码在 `src/agents/streamer/memory/brief.py`、`zones.py`、`commitment_ttl.py`、`render.py` 与 `src/agents/streamer/tools/memory_correct.py`。
 
 ## 每个决策回合按当前表内容重渲
 

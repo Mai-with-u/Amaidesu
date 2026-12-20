@@ -37,11 +37,11 @@ flowchart TB
 
     subgraph Collectors["采集器 src/modules/collectors/"]
         direction TB
-        C1["BiliDanmakuOfficial"]
-        C2["BiliDanmakuLegacy"]
-        C3["ConsoleInput"]
-        C4["STT"]
-        C5["BiliDanmakuLaplace"]
+        C1["BiliDanmakuOfficialCollector"]
+        C2["BiliDanmakuCollector（legacy）"]
+        C3["ConsoleInputCollector"]
+        C4["STTCollector"]
+        C5["BiliDanmakuLaplaceCollector"]
     end
 
     subgraph Interceptors["[事件拦截器] EventBus 分发层 · 全局单点"]
@@ -66,7 +66,7 @@ subgraph StreamerAgent["StreamerAgent src/agents/streamer/"]
     end
 
     subgraph InFra["基础模块 src/modules/tts/"]
-        TTSEng["TTS 引擎实例（装配期注入）<br/>EdgeTTSProvider / GPTSoVITSProvider<br/>VoiceboxProvider / OmniTTSProvider"]
+        TTSEng["TTS 引擎实例（装配期按 [tts].provider 单选注入）<br/>引擎全集见 [TTS](../architecture/tts.md)"]
     end
 
     subgraph Storage["存储 SQLite"]
@@ -79,13 +79,13 @@ subgraph StreamerAgent["StreamerAgent src/agents/streamer/"]
     Bus -->|on 精确订阅| MB
     MB --> Planner
     Planner -->|ReAct 收尾<br/>registry.invoke| RT
-    Reply -->|speech / emotion / action| RT
+    Reply -->|speech 文本| RT
     Reply -->|落库| DB
     Planner -->|tools.invoke| Other
     Planner -.->|reply 产出 speech<br/>经发言管线入队| UQ
     UQ -->|fire-and-forget<br/>后台 worker 串行 await speak| TTSEng
-    TTSEng -.->|started / finished / failed| Bus
-    StreamerAgent -.->|emotion 直接 invoke| Other
+    TTSEng -.->|tts.utterance.* 事件族| Bus
+    StreamerAgent -.->|emotion 随 streamer.speech 发出| Bus
 ```
 
 > 图例说明：
@@ -96,7 +96,7 @@ subgraph StreamerAgent["StreamerAgent src/agents/streamer/"]
 > - reply 结果的 speech 字段由 StreamerAgent 解析后经 UtteranceQueue 串行送入装配期注入的 `tts_engine` 实例，由其 `handle_speech(text, utterance_id)` 完成合成 + 播放——不经 ToolRegistry。
 >   - `tts_engine` 由 `build_tts_infrastructure` 按 `infra.toml [tts].provider` 单选构造后直接注入 StreamerAgent。
 > - emotion 字段随 `streamer.speech` 业务事件发出，由虚拟形象侧订阅（面捕合成器等这句话开始播放才让表情浮现）。
-> - TTS 引擎自身（基础模块）播放生命周期发布 `tts.utterance.*` 三事件。
+> - TTS 引擎（基础模块）播放生命周期发布 `tts.utterance.*` 事件族，事件清单见 [TTS](../architecture/tts.md)。
 > - 虚拟形象口型同步不走数据流通道（见 §6「通信机制选型」末段）。
 
 ---
@@ -107,10 +107,10 @@ subgraph StreamerAgent["StreamerAgent src/agents/streamer/"]
 
 运行时消息和工具结果严格单向流动。具体规则：
 
-- **采集器只发布不订阅下游结果事件**。采集器订阅任何下游 Agent/工具结果事件 = 禁止。采集器在 `collect()` 内自行构造 `RoomMessagePayload` 等事件载荷并 emit 到 EventBus（自产自发，基类零转换零兜底），然后退出。
+- **采集器只发布不订阅下游结果事件**。采集器订阅任何下游 Agent/工具结果事件 = 禁止。采集器在 `collect()` 内构造 `RoomMessagePayload` 等事件载荷，经基类封装 `publish_room_message` 发布——按 message_type 映射事件名，缺身份键与未知类型有兜底（`collectors/base.py`）。
 - **工具异步结果走 `tool.result.<tool_name>`，不得回流到任何采集器**。
   `tool.result.choose_option` 之类的结果事件由需要它的 Agent（如 Planner）订阅以驱动后续动作；任何采集器订阅 `tool.result.#` = 禁止。
-- **同步工具调用的返回值天然单向**。`await ToolRegistry.invoke(name, args)` 的返回值由调用方持有，工具实现不感知调用方后续动作，也不得反过来通过事件重新写入。
+- **同步工具调用的返回值天然单向**。`await registry.invoke(ToolInvocation(tool_name=…, arguments=…))` 的返回值由调用方持有，工具实现不感知调用方后续动作，也不得反过来通过事件重新写入。
 - **Agent 内部子组件不跨子组件发"决策完成""输出完成"之类胶水事件**。Planner→Replier 是同 Agent 内部直接 await，不经事件中转。
 
 这条守护的是**防环**：一旦工具结果或 Agent 内部产物能重新写入触发新决策，就会形成"输出→决策→输出"的无限循环。
@@ -139,7 +139,7 @@ subgraph StreamerAgent["StreamerAgent src/agents/streamer/"]
 
 - **只读**：Agent 只查询，不写、不触发工具行为。
 - **拉取式（pull）**：由 Agent 主动查询，不是工具推送/广播事件给 Agent。推送会落回 ① 的禁区。
-- **经只读抽象**：通过只读 Protocol 或 `ToolRegistry.list_tools()` / `to_llm_definitions()` / `current_saves()`，Agent 不 import 工具实现。
+- **经只读抽象**：通过只读 Protocol 或 `ToolRegistry.list_tools()` / `llm_defs.to_llm_definitions()`（独立函数，非 registry 方法）/ `current_saves()`，Agent 不 import 工具实现。
 - **组合根接线**：具体实现只在 `main.py` 注入，组合根允许认识所有层。
 
 **① 和 ③ 的一句话区分**：
@@ -180,7 +180,7 @@ v2 不再有"插件系统"。所有新功能通过 Agent 包内聚实现，框�
 | 把 Agent 内部件注册为工具（如 Planner/Replier） | 插件换皮 | 内部件留在 Agent 包内；LLM 可调的自有工具经 `BaseAgent.list_tools()` 声明并注册进 ToolRegistry |
 | 内容逻辑写进框架层（`src/modules/`） | 破坏"加包不加框架"红线 | `src/agents/<name>/` 自包含包；框架只保留协议、抽象、跨组件基础设施 |
 | 采集器订阅 Agent/工具结果事件（如 `tool.result.#` / `planner.decision`） | 防环；采集器角色定位为"数据生产者" | 采集器只 emit `room.message.*`，订阅交给 Agent 与 Observer |
-| Agent import 具体工具实现类 | 耦合到具体实现 | 经 `ToolRegistry.invoke(name, args)` 调用；能力发现走 `ToolRegistry.list_tools()` 或只读 Protocol |
+| Agent import 具体工具实现类 | 耦合到具体实现 | 经 `registry.invoke(ToolInvocation(...))` 调用；能力发现走 `ToolRegistry.list_tools()` 或只读 Protocol |
 | 快照感知做成采集器（持续 emit "屏幕当前画面"） | 违反主体性判据（无自主循环、无持续事件流价值） | 实现 `ToolProvider` 接口，`invoke()` 时按需截图并返回；不主动推事件 |
 
 注：StreamerAgent 的自有工具如 `streamer_reply` 与 `rundown_control`；`parse_command` 等代码直连原语不是工具、不注册。
@@ -189,70 +189,29 @@ v2 不再有"插件系统"。所有新功能通过 Agent 包内聚实现，框�
 
 ## 5. 端到端链路示例
 
-下面以"控制台输入 → 主播回复"为完整链路，逐函数核验数据如何流过各组件。该示例对应 `StreamerAgent` 启用 + `ConsoleInputCollector` 启用 + `streamer_reply` 工具在 ToolRegistry 中的默认配置。
+下面以"控制台输入 → 主播回复"为链路，按组件走一遍数据的去向。各步的方法名、形参与默认值以源码为准，本节只保留组件级走向与事件名。
 
-```
-1. 控制台原始输入
-   └─ ConsoleInputCollector._run_input_loop         (console_input_collector.py)
-      └─ 构造 RoomMessagePayload(message_type="danmaku", content, user, timestamp_ms)
-      └─ await self._emit_semantic_event(payload)
-         └─ await event_bus.emit(CoreEvents.ROOM_MESSAGE_DANMAKU, payload, source="ConsoleInput")
-
-2. EventBus 分发（拦截器链 + 精确订阅）
-   └─ 拦截器链：RateLimitInterceptor → SimilarFilterInterceptor
-      └─ 任一返回 None 即丢弃（不更新统计、不调用任何 handler）
-      └─ 放行 → 收集匹配 handlers（精确键 + 通配键并集），并发分发
-         └─ StreamerAgent._on_room_message_received  (streamer_agent.py 订阅 room.message 四事件，转 handle_message 统一入口)
-
-3. StreamerAgent 入口（弹幕 → 房间状态 + 缓冲）
-   └─ 载荷直通（事件载荷即消息模型，零映射）
-   └─ await handle_message(payload)
-      ├─ self._room_state.update(msg, now_ms=…)     # 房间热度信号
-      ├─ forced = self._timing_gate.is_forced(msg)   # 强制发言判定
-      └─ self._buffer.add(msg, arrival_ms=…, forced=forced)
-
-4. 后台 flush 循环（周期性 tick）
-   └─ _flush_loop                                   (streamer_agent.py)
-      └─ await asyncio.sleep(tick_interval_ms / 1000)
-      └─ await self._maybe_flush()
-         └─ MessageBuffer.should_flush 判定（条数/时间窗口/forced）
-         └─ 命中 → 取批次 → Planner.plan(profile="planner", tools=注册表工具列表)
-
-5. Planner ReAct 循环（查 → 想 → 说）
-   └─ llm_service.generate(messages, tools=工具列表, profile="planner")
-   └─ 循环：LLM 调注册表工具 → 经 registry.invoke 执行 → 观察以 tool 消息写回 → 再生成
-      （有界：planner_max_steps 防失控；自然终止 = LLM 无工具调用 = 本轮不说话）
-   └─ 调 streamer_reply → registry.invoke 收尾（ReplyToolProvider 执行）
-      └─ Replier.generate(plan, batch, history, rundown_text)   (replier.py)
-         └─ llm_service.generate(tools=[reply 函数定义], profile="replier")——LLM 只见 reply
-         └─ 解析 {speech, emotion, actions} 三元组
-         └─ 敏感词净化（替换/丢弃/放行三策略）
-   └─ 说与不说由 ReAct 循环内的工具调用行为直接表达（reply_tool 与 Replier 之间经 `DecisionPlan` 契约传递表达意图）
-
-6. 结果落库 + 发言管线分发
-   └─ ToolExecutionResult.success=True，structured_content 为 dict（`{speech, emotion, actions, metadata}`）
-   └─ 存储层写入 live_chat 表（danmaku → message；reply → 同表关联 user=bot）
-   └─ 空转检测信号由 ProactiveTrigger 承载（BackgroundMaintainer 轻循环供周期 tick；流程单超时提醒走 rundown_overdue 触发源）
-   └─ **发言管线消费 reply 结构化结果触发下游扇出**（`speech_dispatcher.py` SpeechDispatcher.dispatch，由 `decision_executor.py` 在决策收口处调用）：
-      ├─ speech 非空 → 生成 `utt_{epoch_ms}_{seq}` → UtteranceQueue.enqueue（fire-and-forget）→ 后台 worker 串行 `await speak(text, utterance_id)`（`speak` 是构造期注入的适配器，绑定 `tts_engine.handle_speech`）
-      │  └─ `tts_engine` 是装配期由 `build_tts_infrastructure(infra.toml [tts], event_bus)` 按 `[tts].provider` 选中的唯一引擎实例（edge_tts / gptsovits / voicebox / omni_tts），构造期直接注入 StreamerAgent
-      │     └─ 引擎播放时按 `tts.utterance.*` 三事件发布生命周期（started / finished / failed）；事件是终点广播，消费者不得触发新决策
-      └─ emotion 随 `streamer.speech` 业务事件发出（不入 UtteranceQueue）：虚拟形象侧订阅它——面捕合成器（VTS）等这句话 `tts.utterance.started` 才让表情浮现，尚未移植的平台适配器收到即写
-      └─ actions 列表：逐条经 registry.invoke fire-and-forget 执行（Replier 输出的动作类工具调用，失败仅记日志不影响决策循环）
-```
+| 步 | 组件 | 发生什么 | 去向 |
+|---|---|---|---|
+| 1 | 控制台采集器 | `collect()` 生成器读 stdin，构造 `RoomMessagePayload`，经基类 `publish_room_message` 按消息类型映射事件名发布（缺身份键与未知类型有兜底；`collectors/console/console_input_collector.py`、`collectors/base.py`） | `room.message.*` |
+| 2 | EventBus 拦截器 | RateLimit + SimilarFilter 净化 `room.message.*`，任一拦下即丢弃；放行后经场次盖章拦截器给声明了 `live_session_id` 字段的载荷补场次主键 | 精确 + 通配分发 |
+| 3 | 主播 Agent 消息入口 | `_on_room_message_received` 转 `handle_message`：更新房间热度、按消息类型判定强制响应、入 MessageBuffer（`message_intake.py`） | 内存缓冲 |
+| 4 | 决策循环 | `_flush_loop` 周期检查缓冲（递话等外部触发可提前唤醒），`MessageBuffer.should_flush` 命中即取批，调 `Planner.plan(batch, forced=…)`（`decision_loop.py`） | Planner ReAct 循环 |
+| 5 | Planner + Replier | Planner 跑 ReAct（注册表工具列表 + 步数上限防失控）；决定回应时调 `streamer_reply` 工具，工具内 Replier 生成纯文本 speech 并做敏感词净化，返回 `{speech, llm_request_id, …}`；emotion 与强度由 Planner 经 reply 工具参数提供（`tools/reply_tool.py`、`replier.py`） | 工具返回值 |
+| 6 | 决策收口 + 发言管线 | reply 结果经存储记录器落库 `live_chat`（`sender_role="assistant"`）；speech 非空入 UtteranceQueue 串行送装配期注入的 TTS 引擎（引擎全集见 [TTS](../architecture/tts.md)，不经 ToolRegistry）；emotion 随 `streamer.speech` 业务事件发出，虚拟形象侧订阅（`decision_executor.py` → `speech_dispatcher.py`） | 存储 + TTS + 事件 |
 
 链路关键性质：
 
-- **每一步都是单向流动**。控制台输入 → EventBus → StreamerAgent → 工具调用 → 返回值，全程无环。Planner→Replier 是同 Agent 内 await（经 registry 调用而非事件中转）。
+- **每一步都是单向流动**。控制台输入 → EventBus → StreamerAgent → 工具调用 → 返回值，全程无环。Planner→Replier 是同 Agent 内经 registry 调用，不是事件中转。
 - **拦截器层是全局单点**。RateLimit/SimilarFilter 作用于 `room.message.*`，所有订阅者共享净化后的结果。
-  - 场次盖章（session_stamp）按字段驱动、不限域：payload 声明 `live_session_id` 字段即盖章。
+  - 场次盖章（session_stamp）按字段驱动、不限域：payload 声明 `live_session_id` 字段即盖章（值为 0 的补盖场次主键）。
   - `live.*` 事件自带非 0 主键，过盖章拦截器但不被覆写。
-  - `core.*` / `tts.utterance.*` 未声明该字段，盖章拦截器对它们零触碰。
+  - `core.*` 未声明该字段，盖章拦截器零触碰；`tts.utterance.*` 的部分载荷（started / finished 等）声明了 `live_session_id`，同样按缺 0 补盖。
 - **TTS 是基础模块而非工具**。
-  每句 reply 落库即发声——reply 结构化结果的 `speech` 字段由 StreamerAgent 主动入 UtteranceQueue，不依赖 LLM 决策调用 TTS 工具。
+  每句 reply 落库即发声——reply 结果的 speech 字段由发言管线入 UtteranceQueue，不依赖 LLM 决策调用 TTS 工具。
   装配期 `build_tts_infrastructure(infra.toml [tts], event_bus)` 按 `[tts].provider` 单选构造引擎实例并直接注入 StreamerAgent。
   运行时由 UtteranceQueue 通过注入的 `speak` 适配器调 `engine.handle_speech`——零 Facade 路由层、零 ToolRegistry 条目。
-  `infra.toml [tts]` 自包含（行为参数 + 四引擎子段），`tools.toml` 无任何 TTS 段，详见 [ADR-007：TTS 作为配置驱动基础设施](../decisions/007-tts-infrastructure-pipeline.md)。
+  `infra.toml [tts]` 自包含行为参数与各引擎子段（引擎数量与 `tts.utterance.*` 事件清单见 [TTS](../architecture/tts.md)），`tools.toml` 无任何 TTS 段，详见 [ADR-007：TTS 作为配置驱动基础设施](../decisions/007-tts-infrastructure-pipeline.md)。
 - **空转提醒不经事件**。空闲提醒职责归 ProactiveTrigger 自身（流程单超时提醒是其触发源之一）。
 
 ---
@@ -264,7 +223,7 @@ v2 中不同数据走不同通道，不要混用：
 | 通道 | 用途 | 数据特征 | 典型事件/调用 |
 |------|------|---------|--------------|
 | **EventBus** | 元数据事件（房间消息、状态变更、工具结果、流程单变更、TTS 生命周期） | 小型 JSON/Pydantic 对象 | `room.message.danmaku` / `tool.result.choose_option` / `rundown.changed` / `tts.utterance.started` |
-| **ToolRegistry.invoke** | 同步/异步工具调用 | 调用方持有 `ToolExecutionResult` | `await registry.invoke("streamer_reply", args)` / `await registry.invoke("avatar_act", args)` |
+| **ToolRegistry.invoke** | 同步/异步工具调用 | 调用方持有 `ToolExecutionResult` | `await registry.invoke(ToolInvocation(tool_name="streamer_reply", arguments=…))` / `await registry.invoke(ToolInvocation(tool_name="avatar_act", arguments=…))` |
 | **基础模块直调** | TTS 引擎由装配期注入，运行时绕过 ToolRegistry | 调用方持有引擎实例 | `await tts_engine.handle_speech(text, utterance_id)`（StreamerAgent 内部 speak 适配器；TTS 不在工具池中） |
 | **REST 控制接口直调** | 运营干预（递话/直派/硬取消，见 [ADR-034：Agent 干预原语](../decisions/034-agent-intervention-primitives.md)） | 同步请求-响应、语义化错误码；意图递给归属组件，不代写其内部状态 | `POST /api/v1/agents/{name}/prompt|delegate|tasks/{id}/cancel` → `AgentControl` |
 
