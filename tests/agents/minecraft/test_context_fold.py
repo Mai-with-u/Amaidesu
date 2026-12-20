@@ -2,10 +2,34 @@
 
 from __future__ import annotations
 
-from src.agents.minecraft.context_fold import FOLD_TOOL, FoldProposal, parse_fold_calls, propose_folds
+from src.agents.minecraft.context_fold import (
+    FOLD_TOOL,
+    FoldProposal,
+    fold_request_message,
+    parse_fold_calls,
+    propose_folds,
+)
 from src.modules.context import FoldRange
 from src.modules.llm.payload import Response, ToolCall
 from tests.modules.llm.fakes import FakeLLMManager
+
+
+def test_fold_request_message_carries_volatile_state_and_unfinished_rules() -> None:
+    """整理请求正文带上两条防驻留规则：随时会变的当时有什么不进摘要；未完成条目每次折叠续带。"""
+    message = fold_request_message(
+        [FoldRange(start="m0001", end="m0010", tokens=1500, tools=())],
+        tokens=3000,
+        max_chars=400,
+    )
+    content = message["content"]
+    # 规则甲：背包/位置/血量饱食这类随时会变的读数不写进摘要，以最新任务状态为准；做过什么照常写
+    assert "背包清单、所处位置、血量饱食" in content
+    assert "不写进摘要" in content
+    assert "当前值以最新的任务状态为准" in content
+    assert "做过什么、拿到了多少照常写" in content
+    # 规则乙：前文摘要标了未完成的条目，没确认完成前每次折叠都继续带上
+    assert "没确认完成之前" in content
+    assert "每次折叠都要继续带上" in content
 
 
 async def test_propose_folds_enforces_strict_tool_arguments() -> None:
