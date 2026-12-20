@@ -85,6 +85,10 @@ class _ChatGateStub:
     def format_recent_human_lines(self) -> str:
         return ""
 
+    def merged_todo_doc(self, model_todos: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """测试桩没有宿主挂账的运营递话，原样返回模型待办。"""
+        return model_todos
+
 
 class _TaskRunStateStub:
     finished: bool = False
