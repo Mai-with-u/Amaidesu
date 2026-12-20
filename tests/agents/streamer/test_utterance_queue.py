@@ -1,4 +1,4 @@
-"""UtteranceQueue：FIFO 串行播放、溢出丢最旧、单条超时跳过、等播背压原语与生命周期"""
+"""UtteranceQueue：按优先级串行播放、溢出丢最低优先级里最旧、单条超时跳过、等播背压原语与生命周期"""
 
 from __future__ import annotations
 

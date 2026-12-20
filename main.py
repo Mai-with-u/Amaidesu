@@ -275,7 +275,7 @@ def validate_config(config: Dict[str, Any]) -> None:
 
     # background 段已归位到 [agents.streamer.background]；此处不再单独校验
 
-    logger.info("配置验证通过（v2 6-file tree 存在性 + 类型检查）")
+    logger.info("配置验证通过（v2 7-file tree 存在性 + 类型检查）")
 
 
 def exit_if_config_created(was_created: bool) -> None:

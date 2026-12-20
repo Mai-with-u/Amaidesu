@@ -4,9 +4,9 @@
 
 - ``[[llm_providers]]``：API 提供商（连接信息 / 鉴权 / 重试参数）
 - ``[[llm_models]]``：模型注册表（model_identifier / api_provider / 价格）
-- ``[llm_profiles.<name>]``：用途 profile（planner / replier / summary /
-  minecraft / minecraft_builder / vision / simulator）；引用 model_list，由 LLMManager 做选择
-  与故障切换
+- ``[llm_profiles.<name>]``：用途 profile（planner / replier / summary / settle /
+  minecraft / minecraft_builder / vision / simulator / tts / verifier）；引用 model_list，
+  由 LLMManager 做选择与故障切换
 - ``[embedding]``：主播记忆语义检索用的嵌入服务（引用一个 provider；没填模型名就不开）
 
 判据（谁改它的结构）：

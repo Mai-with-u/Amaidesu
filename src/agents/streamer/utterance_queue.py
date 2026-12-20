@@ -140,11 +140,12 @@ class _UtteranceItem:
 
 
 class UtteranceQueue:
-    """发言播放队列（FIFO + 单 worker 串行调度）。
+    """发言播放队列（按优先级排队的串行调度器，单 worker、同级先来先播）。
 
     行为契约：
-    - 队列满时入队会先丢弃队首（最旧的 pending），记录 WARN 日志；
-      被丢弃的 utterance 不会进入 TTS 引擎，由本队列代发
+    - 队列满时入队会先丢弃优先级最低里最旧的一条（全部同级时就是队首，
+      即普通 FIFO 行为）；新条目自身优先级最低且全队都比它急时直接丢弃
+      新来的。被丢弃的 utterance 不会进入 TTS 引擎，由本队列代发
       ``tts.utterance.failed``（``error_message`` 标注 ``queue_overflow``），
       字幕等消费者据此兜底出字。
     - 后台 worker 串行处理：一条处理完再取下一条。
