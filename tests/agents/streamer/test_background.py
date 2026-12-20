@@ -370,10 +370,12 @@ async def test_write_live_session_persists_audience_total(audience_total: int) -
 
 
 @pytest.mark.parametrize(
-    "session_manager", [None, _FakeSessionManager(raises=RuntimeError("boom"))], ids=["no_manager", "resolve_fails"]
+    "session_manager",
+    [None, _FakeSessionManager(pk=None), _FakeSessionManager(raises=RuntimeError("boom"))],
+    ids=["no_manager", "resolve_none", "resolve_fails"],
 )
 async def test_write_live_session_skips_without_session(session_manager: Optional[_FakeSessionManager]) -> None:
-    """场次管理器缺失或归属解析失败：降级跳过，不阻断轻循环。"""
+    """场次管理器缺失、归属解析失败或解析为 None（无进行中场次）：降级跳过，不阻断轻循环。"""
     repo = MagicMock()
     repo.update_live_session_stats = AsyncMock(return_value=True)
     await _make_stats_maintainer(repo, session_manager)._write_live_session(now_ms=2_000)
@@ -411,3 +413,22 @@ async def test_persist_skipped_without_topic_repo() -> None:
         StreamerBackgroundConfig(), room_state=RoomState(), topic_repo=None, prompt_manager=stub_prompt()
     )
     await maintainer._persist_topic_snapshot("摘要", now_ms=1_000, previous_summary_ms=0)
+
+
+async def test_persist_skipped_when_resolve_pk_none() -> None:
+    """resolve_pk 返回 None（无进行中场次）：跳过话题快照落库，不写任何表。"""
+    topic_repo = MagicMock()
+    topic_repo.insert_timeline_summary = AsyncMock()
+    topic_repo.delete_session_topics = AsyncMock()
+    topic_repo.insert_topic = AsyncMock()
+    maintainer = BackgroundMaintainer(
+        StreamerBackgroundConfig(),
+        room_state=RoomState(),
+        topic_repo=topic_repo,
+        session_manager=_FakeSessionManager(pk=None),
+        prompt_manager=stub_prompt(),
+    )
+    await maintainer._persist_topic_snapshot("摘要", now_ms=1_000, previous_summary_ms=0)
+    topic_repo.insert_timeline_summary.assert_not_awaited()
+    topic_repo.delete_session_topics.assert_not_awaited()
+    topic_repo.insert_topic.assert_not_awaited()

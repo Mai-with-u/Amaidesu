@@ -236,6 +236,9 @@ class BackgroundMaintainer:
         except Exception as exc:  # noqa: BLE001 记录降级，不阻断轻循环
             self._logger.warning(f"场次归属解析失败，跳过本次心跳: {exc}")
             return
+        if live_pk is None:
+            self._logger.warning("此刻无进行中场次（resolve_pk 为 None），跳过本次心跳写库")
+            return
         await self._sessions_repo.update_live_session_stats(
             live_session_id=live_pk,
             heat=heat_int,
@@ -487,6 +490,9 @@ class BackgroundMaintainer:
             return
         try:
             live_pk = await self._session_manager.resolve_pk()
+            if live_pk is None:
+                self._logger.warning("此刻无进行中场次（resolve_pk 为 None），跳过话题快照落库")
+                return
             window_start = previous_summary_ms or max(now_ms - self._summary_interval_ms, 0)
             await self._topic_repo.insert_timeline_summary(
                 live_session_id=live_pk, start_ms=window_start, end_ms=now_ms, summary=summary

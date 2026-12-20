@@ -171,6 +171,17 @@ async def test_no_session_bounces(store) -> None:
     del env
 
 
+async def test_invoke_fails_gracefully_without_repo() -> None:
+    """仓储未注入（构造合法但工具不可用）：invoke 返回失败回执而非 AttributeError，且不算业务打回。"""
+    provider = SocialFactToolProvider(
+        repo=None, session_provider=lambda: 1, game_scope_provider=lambda: ("minecraft", "w1", "麦窝")
+    )
+    result = await _call(provider, kind="sharing", text="箱子公用", quote="箱子大家随便用", evidence_message_id="gc1")
+    assert not result.success
+    assert "仓储未注入" in (result.error_message or "")
+    assert result.failure_kind != "business"
+
+
 async def test_repeated_bounces_never_trip_circuit_breaker(store) -> None:
     """业务打回连续多次不累计健康失败数：不误触熔断（场 67 曾因缺 business 标记误熔断丢登记）。"""
     from src.modules.tools import ToolRegistry, ToolSpec

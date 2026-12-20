@@ -1,26 +1,23 @@
 """下播整理模型调用的活性信号：流式增量计数、面板进度文案刷新与并发阶段聚合状态。
 
 模型不给总进度，"还在跑"只能靠流式输出的增量证明：这里记录最近一次收到增量的时刻、
-思考与正文的累计字数和正文末端文字，供两个刷新协程周期写成面板进度文案。单步调用与
-多笔并发调用各有一个刷新协程；时间流逝按注入时钟算，测试能把时间握在手里。
+思考与正文的累计字数和正文末端文字，供并发刷新协程周期写成面板进度文案；
+时间流逝按注入时钟算，测试能把时间握在手里。
 运行时不反向 import settle（依赖方向单向，settle → 本模块）。
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import inspect
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, List, Optional, Protocol, Sequence, TypeVar
+from typing import Any, Callable, List, Protocol, Sequence
 
 # 模型整理阶段刷新面板进度文案的间隔（秒）：文案只报已过秒数、已输出字数与最近一次输出的时刻，
 # 不报百分比——模型不给进度，报百分比就是编的
 _LIVENESS_REFRESH_INTERVAL_S = 2.0
 # 浮层实时输出预览带的文字尾巴长度（字符）：最近输出过长的正文只留末端，预览滚动刷新
 _OUTPUT_TAIL_CHARS = 80
-
-T = TypeVar("T")
 
 
 class ProgressReporter(Protocol):
@@ -58,13 +55,14 @@ class _ParallelLivenessState:
 
 
 def _format_parallel_headline(active_labels: Sequence[str], done_calls: int, total_calls: int) -> str:
-    """生成并发整理阶段的顶部进度文案：反映当前仍在跑的步骤与整体已完成笔数。"""
+    """生成并发整理阶段的顶部进度文案：反映当前仍在跑的步骤与整体已完成笔数。
+
+    并发提取最少含档案与承诺两笔（这两个步骤恒跑），total_calls 不会是 1。
+    """
     if not active_labels:
         return f"模型整理已完成（{done_calls}/{total_calls}）"
     lead = active_labels[0]
-    if total_calls > 1:
-        return f"{lead}等 {total_calls} 笔并行中（已完成 {done_calls}/{total_calls}）"
-    return f"{lead}（已完成 {done_calls}/{total_calls}）"
+    return f"{lead}等 {total_calls} 笔并行中（已完成 {done_calls}/{total_calls}）"
 
 
 def _supports_kwarg(fn: Any, kwarg_name: str) -> bool:
@@ -120,58 +118,3 @@ async def _tick_parallel_liveness(
         )
         await progress(f"{headline} · {phase}", output_chars=state.content_chars, output_tail=tail)
         await asyncio.sleep(_LIVENESS_REFRESH_INTERVAL_S)
-
-
-async def _tick_liveness(
-    state: _LivenessState, progress: ProgressReporter, label: str, clock: Callable[[], int]
-) -> None:
-    """周期刷新单步模型整理阶段的进度文案：步骤标签打头，模型阶段与真实信号跟后。
-
-    阶段文案按收到的增量分流：出过正文报"模型输出中（已 N 字）"，只出过思考报
-    "模型思考中（已 N 字）"，什么都没出报"模型整理中（已 N 秒）"。刷新节奏按真实
-    时间走（面板要看的是"过了多久"），文案里的秒数按注入时钟算，这样测试能把
-    时间流逝握在手里。
-    """
-    started_ms = int(clock())
-    while True:
-        now_ms = int(clock())
-        idle_s = max(0, (now_ms - state.last_activity_ms) // 1000) if state.last_activity_ms else 0
-        if state.content_chars:
-            phase = f"模型输出中（已 {state.content_chars} 字，最后活动 {idle_s}s 前）"
-        elif state.reasoning_chars:
-            phase = f"模型思考中（已 {state.reasoning_chars} 字，最后活动 {idle_s}s 前）"
-        else:
-            elapsed_s = max(0, (now_ms - started_ms) // 1000)
-            phase = f"模型整理中（已 {elapsed_s} 秒）"
-        tail = " ".join(state.content_tail.split())
-        await progress(f"{label} · {phase}", output_chars=state.content_chars, output_tail=tail)
-        await asyncio.sleep(_LIVENESS_REFRESH_INTERVAL_S)
-
-
-async def _call_with_liveness(
-    *,
-    label: str,
-    progress: ProgressReporter,
-    live: bool,
-    call: Callable[[Optional[Callable[[str, str], None]]], Awaitable[T]],
-    clock: Callable[[], int],
-) -> T:
-    """跑一次模型调用，调用期间持续刷新面板进度文案。
-
-    ``call`` 收到增量回调（可能为 None）后发起调用。模型不给总量，只给"还在跑"、
-    "最近一次输出是什么时候"与"已输出多少字"三件事，文案因此写成
-    "第 N 笔/共 M 笔：步骤 · 模型输出中（已 N 字，最后活动 Xs 前）"的形态，
-    不给百分比——报了也是编的。调用结束后把文案还原成纯步骤标签：字数与
-    输出尾巴只属于调用期间，不能留着一句不再刷新的活性时间戳冒充还在跑。
-    """
-    if not live:
-        return await call(None)
-    state = _LivenessState()
-    ticker = asyncio.create_task(_tick_liveness(state, progress, label, clock))
-    try:
-        return await call(_make_delta_recorder(state, clock))
-    finally:
-        ticker.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await ticker
-        await progress(label)

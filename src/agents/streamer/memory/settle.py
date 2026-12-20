@@ -115,11 +115,9 @@ from src.agents.streamer.memory.settlement_liveness import (
     ProgressReporter,
     _LivenessState,
     _ParallelLivenessState,
-    _call_with_liveness,
     _format_parallel_headline,
     _make_delta_recorder,
     _supports_kwarg,
-    _tick_liveness,
     _tick_parallel_liveness,
 )
 from src.agents.streamer.memory.settlement_parse import (
@@ -1681,17 +1679,6 @@ class SessionSettler:
             correction_dispositions=dispositions,
         )
 
-    async def _call_with_liveness(
-        self,
-        *,
-        label: str,
-        progress: ProgressReporter,
-        live: bool,
-        call: Callable[[Optional[Callable[[str, str], None]]], Awaitable[T]],
-    ) -> T:
-        """跑一次模型调用，调用期间持续刷新面板进度文案（机制在 settlement_liveness）。"""
-        return await _call_with_liveness(label=label, progress=progress, live=live, call=call, clock=self._clock)
-
     def _delta_recorder(self, state: _LivenessState) -> Callable[[str, str], None]:
         """模型输出增量回调：记下"刚刚出过字"与累计字数、正文尾巴，文案由刷新协程写。"""
         return _make_delta_recorder(state, self._clock)
@@ -1699,10 +1686,6 @@ class SessionSettler:
     async def _tick_parallel_liveness(self, parallel_state: _ParallelLivenessState, progress: ProgressReporter) -> None:
         """周期刷新并发模型整理阶段的整体进度文案（机制在 settlement_liveness）。"""
         await _tick_parallel_liveness(parallel_state, progress, self._clock)
-
-    async def _tick_liveness(self, state: _LivenessState, progress: ProgressReporter, label: str) -> None:
-        """周期刷新单步模型整理阶段的进度文案（机制在 settlement_liveness）。"""
-        await _tick_liveness(state, progress, label, self._clock)
 
     async def _ask_for_list(
         self, *, template: str, prompt: str, key: str, on_delta: Optional[Callable[[str, str], None]] = None

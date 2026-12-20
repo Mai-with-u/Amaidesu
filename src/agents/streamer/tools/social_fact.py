@@ -149,6 +149,11 @@ class SocialFactToolProvider(BaseToolProvider):
             return ToolExecutionResult(
                 tool_name=tool_name, success=False, error_message=f"SocialFactToolProvider 不处理工具 '{tool_name}'"
             )
+        if self._repo is None:
+            self._logger.warning("社交事实仓储未注入，工具不可用，拒绝本次登记请求")
+            return ToolExecutionResult(
+                tool_name=tool_name, success=False, error_message="社交事实仓储未注入，工具暂不可用"
+            )
         try:
             return await self._register(invocation)
         except Exception as exc:  # noqa: BLE001 - 工具边界：读写库失败转成失败回执，不反噬决策轮
