@@ -12,7 +12,6 @@ Amadeus ?
 ![forks](https://img.shields.io/github/forks/Mai-with-u/Amaidesu?style=flat)
 ![stars](https://img.shields.io/github/stars/Mai-with-u/Amaidesu?style=flat)
 ![issues](https://img.shields.io/github/issues/Mai-with-u/Amaidesu)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/Mai-with-u/Amaidesu)
 
 ![示例截图](docs/images/demoScreenshot.png)
 
