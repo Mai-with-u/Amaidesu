@@ -38,6 +38,16 @@ from src.modules.avatar.tracking.expression import (
 )
 from src.modules.config.avatar_schemas import AvatarPlatformConfig
 from src.modules.dashboard.dependencies import get_dashboard_server, server_component
+from src.modules.dashboard.schemas.avatar_tuning import (
+    AvatarTuningProfileResponse,
+    AvatarTuningRecipeView,
+    AvatarTuningStateResponse,
+    CalibrationPatchResponse,
+    TuningConfigPatchResponse,
+    TuningPreviewResponse,
+    TuningSaveResponse,
+    TuningSuccessResponse,
+)
 from src.modules.dashboard.services.config_adapter import apply_config_updates
 from src.modules.dashboard.utils.component_helper import config_dir as get_config_dir
 from src.modules.dashboard.utils.component_helper import read_toml_dict
@@ -187,7 +197,7 @@ def _apply_config(runtime: TrackingRuntime, changes: Dict[str, Any]) -> Tracking
     return config
 
 
-@router.get("", summary="调校页静态信息")
+@router.get("", summary="调校页静态信息", response_model=AvatarTuningProfileResponse)
 async def get_tuning_profile(
     runtime: Tracking,
     server: "DashboardServer" = Depends(get_dashboard_server),  # noqa: B008 - FastAPI 依赖注入模式
@@ -211,12 +221,12 @@ async def get_tuning_profile(
     }
 
 
-@router.get("/state", summary="此刻的身体状态")
+@router.get("/state", summary="此刻的身体状态", response_model=AvatarTuningStateResponse)
 async def get_tuning_state(runtime: Tracking) -> Dict[str, Any]:
     return runtime.snapshot()
 
 
-@router.patch("/config", summary="改调参（立刻生效，不写文件）")
+@router.patch("/config", summary="改调参（立刻生效，不写文件）", response_model=TuningConfigPatchResponse)
 async def patch_tuning_config(request: ConfigPatchRequest, runtime: Tracking) -> Dict[str, Any]:
     blocked = [name for name in request.changes if name in _NOT_TUNABLE]
     if blocked:
@@ -228,7 +238,9 @@ async def patch_tuning_config(request: ConfigPatchRequest, runtime: Tracking) ->
     return {"config": {name: getattr(config, name) for name in request.changes}}
 
 
-@router.put("/recipes/{emotion}", summary="改某个情绪的配方（立刻生效，不写文件）")
+@router.put(
+    "/recipes/{emotion}", summary="改某个情绪的配方（立刻生效，不写文件）", response_model=AvatarTuningRecipeView
+)
 async def put_recipe(emotion: str, request: RecipeRequest, runtime: Tracking) -> Dict[str, Any]:
     override: Dict[str, float] = dict(request.offsets)
     if request.motion is not None:
@@ -237,7 +249,9 @@ async def put_recipe(emotion: str, request: RecipeRequest, runtime: Tracking) ->
     return _recipe_view(runtime)[emotion]
 
 
-@router.delete("/recipes/{emotion}", summary="某个情绪恢复默认配方（立刻生效，不写文件）")
+@router.delete(
+    "/recipes/{emotion}", summary="某个情绪恢复默认配方（立刻生效，不写文件）", response_model=AvatarTuningRecipeView
+)
 async def delete_recipe(emotion: str, runtime: Tracking) -> Dict[str, Any]:
     if emotion not in RECIPES:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"未知情绪 '{emotion}'")
@@ -246,7 +260,7 @@ async def delete_recipe(emotion: str, runtime: Tracking) -> Dict[str, Any]:
     return _recipe_view(runtime)[emotion]
 
 
-@router.post("/preview", summary="摆一个表情保持几秒")
+@router.post("/preview", summary="摆一个表情保持几秒", response_model=TuningPreviewResponse)
 async def preview_expression(request: PreviewRequest, runtime: Tracking) -> Dict[str, Any]:
     if request.emotion not in RECIPES:
         raise HTTPException(
@@ -257,13 +271,13 @@ async def preview_expression(request: PreviewRequest, runtime: Tracking) -> Dict
     return {"outcome": outcome}
 
 
-@router.post("/look", summary="看向某一点一会儿")
+@router.post("/look", summary="看向某一点一会儿", response_model=TuningSuccessResponse)
 async def look_at_point(request: LookRequest, runtime: Tracking) -> Dict[str, Any]:
     runtime.look_at(request.x, request.y, request.duration_ms)
     return {"success": True}
 
 
-@router.post("/act", summary="做一个动作")
+@router.post("/act", summary="做一个动作", response_model=TuningSuccessResponse)
 async def act(request: ActRequest, runtime: Tracking) -> Dict[str, Any]:
     result = await runtime.act(request.action)
     if result is None:
@@ -274,7 +288,7 @@ async def act(request: ActRequest, runtime: Tracking) -> Dict[str, Any]:
     return {"success": bool(result)}
 
 
-@router.put("/manual", summary="手动摆姿（到期自动交还）")
+@router.put("/manual", summary="手动摆姿（到期自动交还）", response_model=TuningSuccessResponse)
 async def set_manual(request: ManualRequest, runtime: Tracking) -> Dict[str, Any]:
     unknown = [name for name in request.values if name not in CHANNEL_LIMITS]
     if unknown:
@@ -286,13 +300,15 @@ async def set_manual(request: ManualRequest, runtime: Tracking) -> Dict[str, Any
     return {"success": True}
 
 
-@router.delete("/manual", summary="结束手动摆姿")
+@router.delete("/manual", summary="结束手动摆姿", response_model=TuningSuccessResponse)
 async def clear_manual(runtime: Tracking) -> Dict[str, Any]:
     runtime.clear_manual()
     return {"success": True}
 
 
-@router.patch("/calibration/{driver}", summary="改驱动的换算校准项（立刻生效，不写文件）")
+@router.patch(
+    "/calibration/{driver}", summary="改驱动的换算校准项（立刻生效，不写文件）", response_model=CalibrationPatchResponse
+)
 async def patch_calibration(driver: str, request: CalibrationRequest, runtime: Tracking) -> Dict[str, Any]:
     schema = _platform_schema(driver)
     if schema is not None:
@@ -312,7 +328,7 @@ async def patch_calibration(driver: str, request: CalibrationRequest, runtime: T
     return {"values": runtime.calibrations()[driver]}
 
 
-@router.post("/save", summary="把当前生效的调参、配方与校准项写回 avatar.toml")
+@router.post("/save", summary="把当前生效的调参、配方与校准项写回 avatar.toml", response_model=TuningSaveResponse)
 async def save_tuning(
     runtime: Tracking,
     server: "DashboardServer" = Depends(get_dashboard_server),  # noqa: B008 - FastAPI 依赖注入模式
