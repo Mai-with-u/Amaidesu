@@ -232,11 +232,11 @@ async def restart_service(server: ServerDep) -> ConfigUpdateResponse:
             message="正在重启服务...",
             requires_restart=False,
         )
-    except Exception as e:
-        logger.exception(f"重启服务失败: {e}")
+    except Exception:
+        logger.exception("重启服务失败")
         return ConfigUpdateResponse(
             success=False,
-            message=f"重启服务失败: {str(e)}",
+            message="重启服务失败，请查看服务日志",
         )
 
 
@@ -260,9 +260,9 @@ async def shutdown_service(server: ServerDep) -> ConfigUpdateResponse:
             message="正在关闭服务...",
             requires_restart=False,
         )
-    except Exception as e:
-        logger.exception(f"关闭服务失败: {e}")
+    except Exception:
+        logger.exception("关闭服务失败")
         return ConfigUpdateResponse(
             success=False,
-            message=f"关闭服务失败: {str(e)}",
+            message="关闭服务失败，请查看服务日志",
         )

@@ -1154,14 +1154,17 @@ async def test_prelive_and_maintenance_api_lifecycle(api, event_bus, store, init
             "/api/v1/live-sessions/prelive/start",
             json={
                 "kind": "live",
-                "title": "测试候场",
+                "title": "  测试候场  ",
                 "duration_ms": 180_000,
-                "stream_url": "https://live.bilibili.com/1",
+                "stream_url": "  https://live.bilibili.com/1  ",
             },
         )
         assert started.status_code == 200
         assert started.json()["active"] is True
         assert started.json()["remaining_ms"] == 180_000
+        # 候场状态的 title / stream_url 与其他字段一样剥首尾空白
+        assert started.json()["title"] == "测试候场"
+        assert started.json()["stream_url"] == "https://live.bilibili.com/1"
         assert manager.prelive_active is True
 
         ext = await client.post("/api/v1/live-sessions/prelive/extend", json={"delta_ms": 60_000})

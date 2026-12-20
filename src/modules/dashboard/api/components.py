@@ -78,6 +78,7 @@ async def _sync_enabled_config(
     *,
     enable: bool,
     hot_context: Optional[ComponentRuntimeContext] = None,
+    pending_start: bool = False,
 ) -> ComponentControlResponse:
     """把组件名加入/移除对应配置文件 enabled 名单（经配置写路径统一编排）。
 
@@ -108,7 +109,11 @@ async def _sync_enabled_config(
             return ComponentControlResponse(success=False, message=outcome.message)
         action_text = "加入启用列表" if enable else "从启用列表移除"
         file_text = f"（写入 {outcome.target_file}）" if outcome.target_file else ""
-        effect_text = "重启后生效" if outcome.requires_restart else "已即时生效"
+        if pending_start:
+            # 动态启动失败/不可用时的回退：组件并未真的跑起来，不能说"已即时生效"
+            effect_text = "已写入配置，下次启动生效"
+        else:
+            effect_text = "重启后生效" if outcome.requires_restart else "已即时生效"
         return ComponentControlResponse(
             success=True,
             message=f"组件 {name} 已{action_text}{file_text}，{effect_text}",
@@ -154,7 +159,12 @@ async def control_component(
             resp = dyn
         else:
             resp = await _sync_enabled_config(
-                server, group, name, enable=True, hot_context=ComponentRuntimeContext.from_server(server)
+                server,
+                group,
+                name,
+                enable=True,
+                hot_context=ComponentRuntimeContext.from_server(server),
+                pending_start=True,
             )
     elif request.action == ComponentControlAction.STOP:
         dyn_resp = await _try_dynamic_stop(server, group, name)
@@ -173,7 +183,12 @@ async def control_component(
             dyn
             if dyn is not None and dyn.success
             else await _sync_enabled_config(
-                server, group, name, enable=True, hot_context=ComponentRuntimeContext.from_server(server)
+                server,
+                group,
+                name,
+                enable=True,
+                hot_context=ComponentRuntimeContext.from_server(server),
+                pending_start=True,
             )
         )
     else:

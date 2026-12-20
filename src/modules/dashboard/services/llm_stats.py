@@ -194,9 +194,9 @@ def _tool_calls_preview(tool_calls: Any) -> str:
                 args_text = json.dumps(args, ensure_ascii=False)
             except TypeError:
                 args_text = str(args)
-        combined = f"[调用 {name}] {args_text}".strip()
-        if combined != "[调用]" and combined:
-            return _preview(combined)
+        if not name:
+            continue  # 空调用项（无函数名）不进预览
+        return _preview(f"[调用 {name}] {args_text}".strip())
     return ""
 
 

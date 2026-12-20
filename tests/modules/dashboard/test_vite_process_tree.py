@@ -112,3 +112,25 @@ async def test_vite_stop_reclaims_descendant_processes(tmp_path: Path) -> None:
             break
         await asyncio.sleep(0.1)
     assert not _process_alive(child_pid)
+
+
+async def test_start_twice_keeps_single_process(tmp_path: Path) -> None:
+    """重复 start() 是空操作：已持有子进程时直接返回，不再拉第二个进程覆盖引用。"""
+    server = ViteDevServer(
+        dashboard_dir=tmp_path,
+        port=60316,
+        backend_host="localhost",
+        backend_port=60215,
+        command=[sys.executable, "-c", "import time; time.sleep(120)"],
+    )
+    await server.start()
+    assert server._process is not None
+    first_pid = server._process.pid
+
+    await server.start()
+
+    assert server._process is not None
+    assert server._process.pid == first_pid
+
+    await server.stop()
+    assert server._process is None

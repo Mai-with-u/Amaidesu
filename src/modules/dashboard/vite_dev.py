@@ -74,7 +74,14 @@ class ViteDevServer:
         self._log_file = None
 
     async def start(self) -> None:
-        """启动 Vite 开发服务器子进程（npm run dev；启动失败只记日志不抛出）。"""
+        """启动 Vite 开发服务器子进程（npm run dev；启动失败只记日志不抛出）。
+
+        重复调用是空操作：已持有子进程时记 warning 并直接返回，避免再拉一个
+        进程把引用覆盖掉、旧进程失管。
+        """
+        if self._process is not None:
+            logger.warning(f"Vite 开发服务器已在运行 (pid={self._process.pid})，跳过重复启动")
+            return
         if not self.dashboard_dir.exists():
             logger.error(f"dashboard 目录不存在: {self.dashboard_dir}")
             return

@@ -126,7 +126,7 @@ async def enter_prelive(
 
     status = await prelive.start(
         kind=kind,
-        title=title or "",
+        title=(title or "").strip(),
         stream_url=(stream_url or "").strip() or default_stream_url(config_service, manager),
         platform=(platform or "").strip() or manager.platform,
         room_id=(room_id or "").strip() or default_room_id(config_service, manager),

@@ -10,7 +10,11 @@ from typing import Any
 
 import pytest
 
-from src.modules.dashboard.services.llm_stats import build_usage_trends, cache_hit_rate
+from src.modules.dashboard.services.llm_stats import (
+    build_history_list_item,
+    build_usage_trends,
+    cache_hit_rate,
+)
 
 # cache_hit_rate
 
@@ -132,3 +136,27 @@ class TestBuildUsageTrends:
         assert result.days == 7
         assert result.points == []
         assert result.model_points == []
+
+
+# build_history_list_item：工具调用型响应的列表预览
+
+
+class TestBuildHistoryListItemToolCallsPreview:
+    """空调用项（无函数名）不产生预览文本，也不挡住后面非空调用的预览。"""
+
+    @staticmethod
+    def _record(tool_calls: Any) -> dict[str, Any]:
+        return {"request_id": "r1", "response_content": "", "tool_calls": tool_calls}
+
+    def test_空调用项返回空预览(self) -> None:
+        record = self._record([{"id": "c1", "type": "function", "function": {"name": "", "arguments": ""}}])
+        assert build_history_list_item(record).response_preview == ""
+
+    def test_空调用项之后的非空调用仍出预览(self) -> None:
+        record = self._record(
+            [
+                {"id": "c1", "type": "function", "function": {"name": " ", "arguments": ""}},
+                {"id": "c2", "type": "function", "function": {"name": "reply", "arguments": {"speech": "hi"}}},
+            ]
+        )
+        assert build_history_list_item(record).response_preview == '[调用 reply] {"speech": "hi"}'
