@@ -33,34 +33,17 @@ describe('切片段时间轴交互', () => {
     expect(sfcSource).toContain('MIN_CREATE_SPAN_MS');
   });
 
-  it('拖动浏览：scrub-start/scrub-seek/scrub-end 接到页面，拖动中暂停视频', () => {
+  it('拖动浏览：scrub-start/scrub-seek/scrub-end 接到页面（onScrubStart/Seek/End 函数体守护在 usePreviewSeek 测试）', () => {
     expect(sfcSource).toContain("emit('scrub-start')");
     expect(sfcSource).toContain("emit('scrub-seek', Math.round(ms))");
     expect(sfcSource).toContain("emit('scrub-end', Math.round(ms))");
     expect(clipsSource).toContain('@scrub-start="onScrubStart"');
     expect(clipsSource).toContain('@scrub-seek="onScrubSeek"');
     expect(clipsSource).toContain('@scrub-end="onScrubEnd"');
-    // 拖动浏览开始即暂停视频（松手保持暂停，剪辑软件通行行为）
-    expect(clipsSource).toMatch(/function onScrubStart\(\): void \{[\s\S]*?pause\(\)/);
   });
 
-  it('拖动中逐次定位只走整场直服：非整场预览不在拖动中开新窗口', () => {
-    expect(clipsSource).toMatch(
-      /function onScrubSeek\(ms: number\): void \{[\s\S]*?current\?\.wholeFile[\s\S]*?seekToWall\(ms\)/,
-    );
-    // 松手跳转带 holdPause=true：本次加载不自动开播（行为级测试在 ClipPreviewPlayer.test.ts）
-    expect(clipsSource).toMatch(
-      /function onScrubEnd\(ms: number\): void \{\s*seekPreviewTo\(ms, true\);/,
-    );
-  });
-
-  it('拖动浏览结束的开窗不自动播放：标记交给播放器 autoPlayOnLoad，其他入口不受影响', () => {
+  it('拖动浏览结束的开窗不自动播放：标记经 :pause-on-load 交给播放器（seekPreviewTo 与标记纪律守护在 usePreviewSeek 测试）', () => {
     expect(clipsSource).toContain(':pause-on-load="holdPauseOnLoad"');
-    expect(clipsSource).toMatch(/function seekPreviewTo\(ms: number, holdPause = false\): void/);
-    // 其余预览入口显式清标记，自动播放行为不变
-    expect(clipsSource.match(/holdPauseOnLoad\.value = false/g)).toHaveLength(3);
-    // 拖动浏览路径上没有别处会把标记提前改回 false
-    expect(clipsSource).not.toMatch(/holdPauseOnLoad\.value = true;/);
   });
 
   it('拖动中的定位按动画帧合并（rAF 节流），标尺与轨道都接入拖动浏览', () => {
@@ -69,9 +52,9 @@ describe('切片段时间轴交互', () => {
     expect(sfcSource).toContain('@pointerdown="onTrackPointerDown"');
   });
 
-  it('单击空白跳转：整体走 scrub 序列落地（页面侧仍以 seekPreviewTo 收口）', () => {
+  it('单击空白跳转：整体走 scrub 序列落地（seekPreviewTo 收口，函数体守护在 usePreviewSeek 测试）', () => {
     expect(sfcSource).toContain("(e: 'seek', startMs: number): void;");
-    expect(clipsSource).toContain('function seekPreviewTo');
+    expect(clipsSource).toContain('@seek="seekPreviewTo"');
   });
 
   it('播放头：组件接收 playheadMs 并渲染，标尺上有可抓手柄；位置映射在播放器组件内完成', () => {

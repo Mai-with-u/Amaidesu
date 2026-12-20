@@ -253,14 +253,43 @@ describe('usePreviewSeek', () => {
   describe('时间轴拖动浏览事件', () => {
     // 结构守护（自 Clips.template.test.ts 随代码迁来）：scrub-seek 的整场直服门
     // 必须保留——拖动中只有整场直服才逐次定位，防止非整场预览打出转码风暴
+    const source = readFileSync(
+      fileURLToPath(new URL('./usePreviewSeek.ts', import.meta.url)),
+      'utf-8',
+    );
+
     it('onScrubSeek 函数体保留整场直服门：wholeFile 匹配才 seekToWall', () => {
-      const source = readFileSync(
-        fileURLToPath(new URL('./usePreviewSeek.ts', import.meta.url)),
-        'utf-8',
-      );
       expect(source).toMatch(
         /function onScrubSeek\(ms: number\): void \{[\s\S]*?current\?\.wholeFile[\s\S]*?seekToWall\(ms\)/,
       );
+    });
+
+    // 结构守护（自 SegmentTimeline.template.test.ts 随代码迁来）：拖动浏览开始
+    // 即暂停视频（松手保持暂停，剪辑软件通行行为）
+    it('onScrubStart 函数体调用 pause 暂停播放器', () => {
+      expect(source).toMatch(/function onScrubStart\(\): void \{[\s\S]*?pause\(\)/);
+    });
+
+    // 结构守护（自 SegmentTimeline.template.test.ts 随代码迁来）：松手跳转带
+    // holdPause=true，本次加载不自动开播（行为级测试在 ClipPreviewPlayer.test.ts）
+    it('onScrubEnd 以 holdPause=true 收口到 seekPreviewTo', () => {
+      expect(source).toMatch(
+        /function onScrubEnd\(ms: number\): void \{\s*seekPreviewTo\(ms, true\);/,
+      );
+    });
+
+    // 结构守护（自 SegmentTimeline.template.test.ts 随代码迁来）：时间轴跳转
+    // 保持 holdPause 可选参数签名
+    it('seekPreviewTo 保留 holdPause 可选参数签名', () => {
+      expect(source).toMatch(/function seekPreviewTo\(ms: number, holdPause = false\): void/);
+    });
+
+    // 结构守护（自 SegmentTimeline.template.test.ts 随代码迁来）：标记纪律——
+    // 三个预览入口各显式清一次标记（自动播放行为不变），置位只发生在
+    // seekPreviewTo 的 holdPause 参数，没有别处把标记提前改回 false
+    it('holdPauseOnLoad 标记纪律：预览入口恰好清 3 次，无直接置 true', () => {
+      expect(source.match(/holdPauseOnLoad\.value = false/g)).toHaveLength(3);
+      expect(source).not.toMatch(/holdPauseOnLoad\.value = true;/);
     });
 
     it('scrub-start 暂停播放器', () => {
