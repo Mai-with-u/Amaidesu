@@ -254,3 +254,61 @@ def test_closed_connection_reads_as_auth_rejection_only_during_handshake() -> No
     assert "连接断开了" in describe_obs_error(json.JSONDecodeError("Expecting value", "", 0), connected=True, **where)
     assert "代码 600" in describe_obs_error(OBSRequestError("GetSceneItemId", 600, "x"), **where)
     assert "密码不一致" in describe_obs_error(Exception("password may be inconnect"), **where)
+
+
+# 运行期断连检测点：业务方法内部捕获到连接类异常时，摘除工具并启动恢复循环
+
+
+async def _connected_provider(fake_obs: type[_FakeObsClient]) -> obs_mod.OBSProvider:
+    """经生产装配路径（setup）建立连接的 Provider，收尾由用例自行 cleanup 取消恢复任务。"""
+    provider = _provider()
+    await provider.setup()
+    assert provider._connected is True
+    return provider
+
+
+async def test_switch_scene_connection_error_triggers_recovery(fake_obs: type[_FakeObsClient]) -> None:
+    """连接建立后切场景遇连接类异常：摘除工具、启动恢复循环，返回值仍是 False。"""
+    provider = await _connected_provider(fake_obs)
+    fake_obs.fail_request = WebSocketConnectionClosedException("socket is already closed.")
+
+    assert await provider.switch_scene("游戏场景") is False
+    assert provider._connected is False
+    assert provider.list_tools() == []
+    assert provider.recovering
+    await provider.cleanup()  # 收尾取消恢复任务，不留后台任务
+
+
+async def test_set_source_visibility_connection_error_triggers_recovery(fake_obs: type[_FakeObsClient]) -> None:
+    """连接建立后设显隐遇连接类异常：摘除工具、启动恢复循环。"""
+    provider = await _connected_provider(fake_obs)
+    fake_obs.fail_request = WebSocketConnectionClosedException("socket is already closed.")
+
+    assert await provider.set_source_visibility("摄像头", False) is False
+    assert provider._connected is False
+    assert provider.list_tools() == []
+    assert provider.recovering
+    await provider.cleanup()
+
+
+async def test_send_text_connection_error_triggers_recovery(fake_obs: type[_FakeObsClient]) -> None:
+    """连接建立后发文本遇连接类异常：摘除工具、启动恢复循环。"""
+    provider = await _connected_provider(fake_obs)
+    fake_obs.fail_request = WebSocketConnectionClosedException("socket is already closed.")
+
+    assert await provider._send_text_to_obs("你好") is False
+    assert provider._connected is False
+    assert provider.list_tools() == []
+    assert provider.recovering
+    await provider.cleanup()
+
+
+async def test_business_failure_does_not_trigger_recovery(fake_obs: type[_FakeObsClient]) -> None:
+    """业务性失败（场景不存在，OBS 回 600）：连接态不变，不进恢复循环。"""
+    provider = await _connected_provider(fake_obs)
+    fake_obs.fail_request = OBSRequestError("SetCurrentProgramScene", 600, "No source was found")
+
+    assert await provider.switch_scene("不存在的场景") is False
+    assert provider._connected is True
+    assert not provider.recovering
+    await provider.cleanup()

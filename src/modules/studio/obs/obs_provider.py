@@ -349,6 +349,11 @@ class OBSProvider(ConnectionToolProvider):
             self.logger.info(f"已切换到场景: {scene_name}")
             return True
         except Exception as e:
+            # 连接类异常（OBS 关闭/断网）：运行期断连检测点——摘除工具并进后台恢复
+            # 循环（与 invoke 分支同序：mark_disconnected 在前）；业务性失败不触发
+            if self._connected and _is_connection_error(e):
+                self.mark_disconnected()
+                self.start_recovery()
             # 场景名不对（OBS 回 600）或连接已断：翻译成原因后记录，工具调用返回失败
             missing = f"OBS 里找不到场景「{scene_name}」：场景名区分大小写，需与 OBS「场景」面板里的名字完全一致"
             self.logger.error(f"切换场景「{scene_name}」失败：{self._describe(e, not_found=missing)}")
@@ -442,6 +447,11 @@ class OBSProvider(ConnectionToolProvider):
             self.logger.debug(f"已设置场景「{scene_name}」里来源「{source_name}」的可见性: {visible}")
             return True
         except Exception as e:
+            # 连接类异常（OBS 关闭/断网）：运行期断连检测点——摘除工具并进后台恢复
+            # 循环（与 invoke 分支同序：mark_disconnected 在前）；业务性失败不触发
+            if self._connected and _is_connection_error(e):
+                self.mark_disconnected()
+                self.start_recovery()
             # 查找只看当前节目场景的顶层来源：别的场景里、或收在分组里的来源都会回 600
             missing = (
                 f"当前节目场景「{scene_name}」里找不到来源「{source_name}」：来源名区分大小写，"
@@ -463,6 +473,11 @@ class OBSProvider(ConnectionToolProvider):
                 self.logger.debug(f"已发送文本到 OBS: {text[:50]}{'...' if len(text) > 50 else ''}")
             return True
         except Exception as e:
+            # 连接类异常（OBS 关闭/断网）：运行期断连检测点——摘除工具并进后台恢复
+            # 循环（与 invoke 分支同序：mark_disconnected 在前）；业务性失败不触发
+            if self._connected and _is_connection_error(e):
+                self.mark_disconnected()
+                self.start_recovery()
             self.logger.error(f"发送文本到 OBS 失败：{self._describe(e, not_found=self._text_source_missing())}")
             return False
 
