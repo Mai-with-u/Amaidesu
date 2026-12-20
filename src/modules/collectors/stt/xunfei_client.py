@@ -21,7 +21,7 @@ import hashlib
 import hmac
 import json
 import ssl
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional
 
 from src.modules.events.payloads.room import RoomMessagePayload, RoomMessageUser
@@ -154,6 +154,8 @@ class XunfeiIatClient:
 
         self._active_ws = None
         self._active_receiver_task = None
+        # 先取兜底素材再清空：清空在前会让结束帧兜底恒为 None
+        stored_last_audio_chunk = self._last_audio_chunk
         self._last_audio_chunk = None
 
         if not ws_to_close:
@@ -171,7 +173,7 @@ class XunfeiIatClient:
         try:
             if send_last_frame:
                 try:
-                    audio_for_end = last_audio_chunk or self._last_audio_chunk
+                    audio_for_end = last_audio_chunk or stored_last_audio_chunk
                     last_frame = self._build_frame(STATUS_LAST_FRAME, audio_for_end or b"")
                     await asyncio.wait_for(ws_to_close.send_bytes(last_frame), timeout=2.0)
                     self._logger.debug("已发送结束帧")
@@ -311,7 +313,7 @@ class XunfeiIatClient:
 
         url = f"wss://{host}{path}"
 
-        date = datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S GMT")
+        date = datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
         signature_origin = f"host: {host}\ndate: {date}\nGET {path} HTTP/1.1"
 
         self._logger.debug(f"signature_origin: {repr(signature_origin)}")

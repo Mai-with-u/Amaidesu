@@ -43,6 +43,7 @@
 
 from __future__ import annotations
 
+import importlib
 import queue
 import threading
 import time
@@ -494,7 +495,6 @@ def _handle_query(ctx: _ChildContext, req_id: int, op: str, arg: Any) -> None:
 
 def _preimport_sounddevice() -> None:
     """后台预载声卡库：首次 open 握手不必承担库加载耗时（冷启动曾撞主进程应答超时）。"""
-    import importlib
 
     def _load() -> None:
         try:

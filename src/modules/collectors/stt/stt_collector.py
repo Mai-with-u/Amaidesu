@@ -387,18 +387,25 @@ class STTCollector(BaseCollector):
                 else:
                     audio_bytes = indata_int16[:, 0].tobytes() if indata_int16.ndim > 1 else indata_int16.tobytes()
 
-                loop.call_soon_threadsafe(self._internal_audio_queue.put_nowait, audio_bytes)
+                loop.call_soon_threadsafe(self._enqueue_audio, audio_bytes)
 
-            except asyncio.QueueFull:
-                # 队列满即消费侧跟不上：音频帧只能丢弃，否则语音识别内容缺失。
-                # 回调热路径，逐帧记日志会刷屏，改低频告警（首次 + 每告警间隔 50 次）
-                self._dropped_frames_total += 1
-                if self._dropped_frames_total == 1 or self._dropped_frames_total % 50 == 0:
-                    self.logger.warning(f"音频入队队列满，已丢弃 {self._dropped_frames_total} 帧（识别内容将缺失）")
             except Exception as e:
                 self.logger.exception(f"音频回调出错: {e}")
 
         return audio_callback
+
+    def _enqueue_audio(self, audio_bytes: bytes) -> None:
+        """在事件循环线程里把音频帧放入内部队列。
+
+        队列满即消费侧跟不上：音频帧只能丢弃，否则语音识别内容缺失。
+        回调热路径，逐帧记日志会刷屏，改低频告警（首次 + 每告警间隔 50 次）。
+        """
+        try:
+            self._internal_audio_queue.put_nowait(audio_bytes)
+        except asyncio.QueueFull:
+            self._dropped_frames_total += 1
+            if self._dropped_frames_total == 1 or self._dropped_frames_total % 50 == 0:
+                self.logger.warning(f"音频入队队列满，已丢弃 {self._dropped_frames_total} 帧（识别内容将缺失）")
 
     async def _handle_input_silence(self, speech_chunk_count: int) -> int:
         """取音频超时（输入静音）时的状态维护：说话中转入静默计时，静默满阈值即收尾话语。"""

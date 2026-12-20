@@ -17,6 +17,7 @@ from src.modules.collectors.base import BaseCollector
 from src.modules.collectors.stt import STTCollector
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.room import RoomMessagePayload, RoomMessageUser
+from src.modules.logging import get_logger
 
 
 def test_stt_inherits_base_collector() -> None:
@@ -101,3 +102,29 @@ async def test_stt_results_fan_out_via_publish_room_message() -> None:
 
     assert drained == [payload]
     assert bus.events == [(CoreEvents.ROOM_MESSAGE_PARTNER_SPEECH, payload)]
+
+
+async def test_enqueue_audio_drops_frame_and_counts_when_queue_full() -> None:
+    """音频队列满时丢弃新帧并累加丢弃计数，不抛 QueueFull。"""
+    collector = STTCollector.__new__(STTCollector)
+    collector.logger = get_logger("STTCollector")
+    collector._internal_audio_queue = asyncio.Queue(maxsize=1)
+    collector._internal_audio_queue.put_nowait(b"occupied")
+    collector._dropped_frames_total = 0
+
+    collector._enqueue_audio(b"new")  # 队列满：静默丢弃，异常路径在方法内消化
+
+    assert collector._internal_audio_queue.qsize() == 1
+    assert collector._dropped_frames_total == 1
+
+
+async def test_enqueue_audio_enqueues_when_queue_has_room() -> None:
+    """队列未满时音频帧正常入队，丢弃计数不变。"""
+    collector = STTCollector.__new__(STTCollector)
+    collector._internal_audio_queue = asyncio.Queue(maxsize=2)
+    collector._dropped_frames_total = 0
+
+    collector._enqueue_audio(b"frame")
+
+    assert collector._internal_audio_queue.get_nowait() == b"frame"
+    assert collector._dropped_frames_total == 0

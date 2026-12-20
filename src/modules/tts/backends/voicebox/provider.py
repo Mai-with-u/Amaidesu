@@ -49,11 +49,14 @@ class VoiceboxProvider:
         config: Dict[str, Any],
         event_bus: Optional[EventBus] = None,
         audio_sink: Optional[Any] = None,
+        session: Optional[aiohttp.ClientSession] = None,
     ) -> None:
         self.config = config
         self.event_bus = event_bus
         # 音频分接（AudioSink 协议形状；口型分析等消费者经装配链注入）
         self.audio_sink = audio_sink
+        # 会话可预置注入（测试用替身，不连真实服务）；缺省 None，setup 时按现状自建
+        self._session: Optional[aiohttp.ClientSession] = session
         self.logger = get_logger(self.__class__.__name__)
 
         self.typed_config = self.ConfigSchema.from_dict(config)
@@ -67,7 +70,6 @@ class VoiceboxProvider:
 
         self.render_count = 0
         self.error_count = 0
-        self._session: Optional[aiohttp.ClientSession] = None
         self.audio_manager: Any = None
         self._is_connected = False
         self._has_started = False
@@ -87,7 +89,8 @@ class VoiceboxProvider:
         if self.tts_lock is None:
             self.tts_lock = asyncio.Lock()
 
-        self._session = aiohttp.ClientSession()
+        if self._session is None:
+            self._session = aiohttp.ClientSession()
 
         # 函数内 import：src.modules.audio 顶层即拉起 numpy（重型数值依赖），仅在需要音频设备管理时加载
         from src.modules.audio import ProcessAudioDeviceManager
@@ -206,6 +209,9 @@ class VoiceboxProvider:
                     event = json.loads(event_data)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(event, dict):
+                    self.logger.warning(f"状态流收到非对象 JSON 帧，跳过: {event_data[:100]}")
+                    continue
                 status = event.get("status")
                 if status == "completed":
                     duration = event.get("duration", 0)
@@ -214,6 +220,8 @@ class VoiceboxProvider:
                 if status == "failed":
                     err = event.get("error", "未知错误")
                     raise RuntimeError(f"Voicebox 生成失败: {err}")
+
+        self.logger.warning(f"状态流未宣告完成即断开 (id={generation_id})，按既有行为继续下载音频")
 
     async def _download_audio(self, generation_id: str) -> bytes:
         """GET /audio 下载音频"""

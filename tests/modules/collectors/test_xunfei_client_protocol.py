@@ -247,6 +247,18 @@ async def test_close_last_frame_with_explicit_audio_chunk() -> None:
     assert base64.b64decode(json.loads(ws.sent[0])["data"]["audio"]) == b"explicit"
 
 
+async def test_close_last_frame_falls_back_to_recorded_middle_frame_audio() -> None:
+    """未显式传末帧音频时，用中间帧记录的音频作结束帧兜底素材。"""
+    client = make_client()
+    ws = fakes.FakeXunfeiWs()
+    client.attach_ws(ws)
+
+    await client.send_frame(STATUS_CONTINUE_FRAME, b"recorded", timeout=1.0)
+    await client.close(send_last_frame=True)
+
+    assert base64.b64decode(json.loads(ws.sent[0])["data"]["audio"]) == b"recorded"
+
+
 async def test_dispose_closes_session_and_resets_state() -> None:
     session = fakes.FakeAiohttpSession()
     client = make_client(session=session)

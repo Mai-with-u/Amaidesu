@@ -102,6 +102,7 @@ def test_get_device_info_uses_selected_then_default_device_and_none_without_eith
     sd.default.device = [0, 0]
     sd.query_devices.return_value = _device("Default Device", inp=1)
     info = manager.get_device_info()
+    assert info is not None
     assert (info["index"], info["name"]) == (0, "Default Device")
 
     sd.query_devices.return_value = {}  # 没有默认设备
