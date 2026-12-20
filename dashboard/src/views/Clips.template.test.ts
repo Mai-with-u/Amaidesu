@@ -77,13 +77,10 @@ describe('核对工作流与播放器接线', () => {
     expect(sfcSource).toContain('@seek="seekPreviewTo"');
   });
 
-  it('时间轴拖动浏览：拖动中暂停并只在整场直服时逐次定位，松手才开非整场窗口', () => {
+  it('时间轴拖动浏览三事件接到预览定位组合式的处理函数（整场直服门在 usePreviewSeek，由其测试守护）', () => {
     expect(sfcSource).toContain('@scrub-start="onScrubStart"');
     expect(sfcSource).toContain('@scrub-seek="onScrubSeek"');
     expect(sfcSource).toContain('@scrub-end="onScrubEnd"');
-    expect(sfcSource).toMatch(
-      /function onScrubSeek\(ms: number\): void \{[\s\S]*?current\?\.wholeFile[\s\S]*?seekToWall\(ms\)/,
-    );
   });
 
   it('点行即预览（行点击与时间轴点块都走 selectSegment），入出点标记接到播放器事件', () => {

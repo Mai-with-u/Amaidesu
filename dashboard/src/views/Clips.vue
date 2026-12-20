@@ -26,6 +26,7 @@ import { useClips } from '@/composables/useClips';
 import { useClipReview, MIN_SPAN_MS } from '@/composables/useClipReview';
 import { useKeepAliveKeydown } from '@/composables/useKeepAliveKeydown';
 import { useSessionRecords } from '@/composables/useSessionRecords';
+import { usePreviewSeek } from '@/composables/usePreviewSeek';
 import { CLIP_RECORD_TYPE_LABELS, type ClipRecord } from '@/utils/clipRecords';
 import ClipPreviewPlayer from '@/components/clips/ClipPreviewPlayer.vue';
 import SegmentTimeline from '@/components/clips/SegmentTimeline.vue';
@@ -512,110 +513,24 @@ function fileExtOf(file: RecordingFileInfo): string {
   return (match?.[1] ?? '').toUpperCase();
 }
 
-function onPreviewFile(file: RecordingFileInfo): void {
-  holdPauseOnLoad.value = false; // 其他预览入口不受拖动浏览的暂停标记影响
-  void openPreview({
-    sourcePath: file.path,
-    title: `整段素材：${file.file_name}`,
-    seekWallMs: file.started_at_ms,
-    durationMs: null,
-  });
-}
-
-/** 覆盖某墙钟时刻的录播文件（多文件场按起点选对文件；取不到回落第一份） */
-function pickFileForWallMs(wallMs: number): RecordingFileInfo | undefined {
-  const covering = recordings.value
-    .filter(f => f.started_at_ms <= wallMs)
-    .sort((a, b) => b.started_at_ms - a.started_at_ms);
-  return covering[0] ?? recordings.value[0];
-}
-
-/** 核对预览：整场就绪自由浏览全场；未就绪现转段窗口（前后各留 5 秒上下文） */
-const REVIEW_CONTEXT_MS = 5000;
-
-function onPreviewSegment(segment: ClipSegment): void {
-  holdPauseOnLoad.value = false; // 其他预览入口不受拖动浏览的暂停标记影响
-  const file = pickFileForWallMs(segment.start_ms);
-  if (!file) {
-    ElMessage.info('该场没有匹配到录播文件，无法预览');
-    return;
-  }
-  void openPreview({
-    sourcePath: file.path,
-    title: `源片段：${segment.title || '未命名段'}`,
-    seekWallMs: segment.start_ms,
-    durationMs: segment.end_ms - segment.start_ms,
-    contextMs: REVIEW_CONTEXT_MS,
-  });
-}
-
-function onPreviewOutput(segment: ClipSegment): void {
-  holdPauseOnLoad.value = false; // 其他预览入口不受拖动浏览的暂停标记影响
-  const output = outputsOf(segment)[0];
-  if (!output) return;
-  void openPreview({
-    sourcePath: output,
-    title: `产物：${segment.title || '未命名段'}`,
-    seekWallMs: segment.start_ms,
-    durationMs: segment.end_ms - segment.start_ms,
-    wallStartMs: segment.start_ms,
-  });
-}
-
-/** 时间轴跳转：整场直服中直接改播放位置；否则秒开跳转点附近 ±30 秒的现转窗口。
- *  holdPause=true（拖动浏览结束）时这次加载不自动开播，停在所指时刻。 */
-const SEEK_WINDOW_MS = 30000;
-
-function seekPreviewTo(ms: number, holdPause = false): void {
-  // 每次跳转都重设标记：拖动浏览置 true，其余入口显式回 false，标记不会残留
-  holdPauseOnLoad.value = holdPause;
-  const file = pickFileForWallMs(ms);
-  const current = preview.value;
-  if (file && current?.wholeFile && current.sourcePath === file.path && playerRef.value) {
-    // 同一整场已在播：不重建播放器，直接改播放位置
-    playerRef.value.seekToWall(ms);
-    return;
-  }
-  if (!file) {
-    ElMessage.info('该场没有匹配到录播文件，无法跳转');
-    return;
-  }
-  void openPreview({
-    sourcePath: file.path,
-    title: `跳转定位：${file.file_name}`,
-    seekWallMs: ms,
-    durationMs: 0,
-    contextMs: SEEK_WINDOW_MS,
-  });
-}
-
-// ---- 时间轴拖动浏览：拖动中只有整场直服才逐次定位，其余情况松手才开窗口 ----
-// 非整场预览（段级现转/产物）每次跳转都要后端现转一段视频，拖动中逐次定位
-// 会打出转码风暴；scrub-end 时才用现有 seekPreviewTo 一次定位。
-
-/**
- * 拖动浏览结束的开窗不自动播放（松手保持暂停，剪辑软件通行行为）。
- * 标记在 scrub-end 置位、加载完成（ready）时清除，只对紧随其后那一次加载
- * 生效；期间其他入口（点段块/预览按钮等）打开的预览仍自动开播。
- */
-const holdPauseOnLoad = ref(false);
-
-function onScrubStart(): void {
-  // 拖动浏览期间视频暂停，松手后保持暂停（剪辑软件的通行行为）
-  playerRef.value?.pause();
-}
-
-function onScrubSeek(ms: number): void {
-  const file = pickFileForWallMs(ms);
-  const current = preview.value;
-  if (file && current?.wholeFile && current.sourcePath === file.path) {
-    playerRef.value?.seekToWall(ms);
-  }
-}
-
-function onScrubEnd(ms: number): void {
-  seekPreviewTo(ms, true);
-}
+// 预览定位策略（选文件、整场直服门、开窗、加载暂停标记、scrub 三事件）
+// 收拢在 usePreviewSeek；页面只把播放器引用与产物路径工具交给它
+const {
+  holdPauseOnLoad,
+  onPreviewFile,
+  onPreviewSegment,
+  onPreviewOutput,
+  seekPreviewTo,
+  onScrubStart,
+  onScrubSeek,
+  onScrubEnd,
+} = usePreviewSeek({
+  recordings,
+  preview,
+  playerRef,
+  openPreview,
+  outputsOf,
+});
 
 // ---- 归属人工修正：移出 / 恢复 / 匹配（选文件 + 确认开始时刻）----
 async function onDetachFile(file: RecordingFileInfo): Promise<void> {
