@@ -632,6 +632,18 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="template:amaidesu_minecraft_agent",
         forbidden=("合并回应所有未答要点",),
     ),
+    PromptRule(
+        rule_id="game-public-promise-into-todo",
+        incident="场次 100：当众答应同伴马上去做的具体的事整场没做也没再提——自己的待办没记，历史压缩后原话也丢了",
+        summary="当众答应马上去做的一件具体的事，同一轮写进待办，保留到做完或确认取消。",
+        prompt="template:amaidesu_minecraft_agent",
+        required=(
+            "答应了马上去做的一件具体的事",
+            "同一轮把它写进待办",
+            "做完之前一直保留，中途换任务也不丢",
+            "确认不用做了或对方改口的",
+        ),
+    ),
     # === Minecraft 层 STREAMER_GUIDE 常量（给主播的玩法说明） ===
     PromptRule(
         rule_id="guide-place-memo-to-game",
