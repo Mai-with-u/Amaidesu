@@ -144,6 +144,10 @@ class WaitingMixin:
         # 主控态世界设施短目录（仅非空时挂出，空时省略该键，零多余 token）
         if self._in_lead_mode and self._known_places_cache:
             context[KNOWN_PLACES_KEY] = deepcopy(self._known_places_cache)
+        # 主控态最新背包读数（仅非空时挂出，空时省略该键）：折叠/收起补回的任务状态因此自带背包，
+        # 不必等模型下次自己观察身体才拿回读数
+        if self._in_lead_mode and self._inventory_readings_cache:
+            context["inventory"] = deepcopy(self._inventory_readings_cache)
         return context
 
     def _continue_task_context(self) -> Dict[str, Any]:
@@ -319,9 +323,12 @@ class WaitingMixin:
         self._inventory_readings_dirty = readings != self._shown_inventory_readings
 
     def _seed_shown_inventory_readings(self) -> None:
-        """开局代读后把已展示背包读数对齐到刚读到的读数：开局资料里已带全量背包，之后只在变化时追加尾部状态。"""
-        self._shown_inventory_readings = deepcopy(self._inventory_readings_cache)
-        self._inventory_readings_dirty = False
+        """开局代读后把读数标记为待追加：开局资料头部那份随时可能被折叠吞掉，不能当作已展示的权威读数。
+
+        置脏而非对齐"已展示"，让第二个推理步起的尾部任务状态就带上权威背包；头部代读值只是
+        首个推理步的过渡来源，被折叠丢掉后尾部读数仍在。
+        """
+        self._inventory_readings_dirty = bool(self._inventory_readings_cache)
 
     def _append_lead_tail_state_if_changed(self, messages: List[Dict[str, Any]]) -> None:
         """权威承诺表、世界设施短目录或背包读数非空且较上次展示发生变化时，合入一条尾部 ``[当前任务状态]``（绝不改写 msg[0] 前缀）。"""
@@ -364,6 +371,9 @@ class WaitingMixin:
         if inventory_updated is not None:
             self._shown_inventory_readings = deepcopy(inventory_updated)
             self._inventory_readings_dirty = False
+            # 与承诺表、设施目录同一机制：尾部通道发过的读数记进已展示任务状态，续做增量不再重复交付
+            if self._shown_context:
+                self._shown_context["inventory"] = deepcopy(inventory_updated)
 
     def _schedule_idle_compaction(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> None:
         """让出等待时若历史已过提前整理线，就在后台整理；身体此刻本来就在等游戏结果。
@@ -618,6 +628,10 @@ class WaitingMixin:
         facts = self._current_task_context()
         messages.append({"role": "user", "content": "[当前任务状态]\n" + json_text(facts), STATE_KEY: True})
         self._shown_context = deepcopy(facts)
+        # 补回的任务状态自带背包读数：对齐已展示读数并清脏标记，尾部通道就不会紧接着重复追加同一份
+        if self._in_lead_mode and self._inventory_readings_cache:
+            self._shown_inventory_readings = deepcopy(self._inventory_readings_cache)
+            self._inventory_readings_dirty = False
         # 新补的这条在发出前就编号，之后不再改它的正文
         self._number_messages(messages)
 

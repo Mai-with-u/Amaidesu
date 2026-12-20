@@ -628,7 +628,8 @@ class ReActMixin:
                 await self._save_work_docs()
             seq_before_open = self._social_rules.load_seq
             await self._skill_support.append_opening_bundle(loop.messages)
-            # 开局资料里已带全量背包读数：把已展示读数对齐到刚读到的，之后只在读数变化时才追加尾部状态
+            # 开局资料里已带全量背包读数：置脏标记待追加，第二步起的尾部任务状态就带上权威读数，
+            # 头部那份被折叠吞掉也不丢背包
             self._seed_shown_inventory_readings()
             # 开局代读中的 observe(self) 可能刚认出存档并加载出该存档的 world 自建技能；
             # 首步尚未发往 LLM，趁发请求前同步刷新系统提示词里的技能目录段，确保首步即可见且不破坏后续前缀缓存

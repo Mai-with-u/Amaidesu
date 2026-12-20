@@ -5,14 +5,14 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from src.agents.minecraft.agent_waiting import WaitingMixin
 from src.agents.minecraft.context import opening_message
 
 
 class _AgentStub(WaitingMixin):
-    """只装尾部状态通道用到的属性的最小桩。"""
+    """只装尾部状态通道与任务状态组配用到的属性的最小桩。"""
 
     def __init__(self, *, in_lead_mode: bool) -> None:
         self._in_lead_mode = in_lead_mode
@@ -24,6 +24,70 @@ class _AgentStub(WaitingMixin):
         self._shown_inventory_readings: Dict[str, Any] = {}
         self._inventory_readings_dirty: bool = False
         self._shown_context: Dict[str, Any] = {}
+        # _current_task_context / _restate_if_swallowed 依赖的最小成员
+        self._task_instructions: List[str] = []
+        self._task_steps: int = 0
+        self._interaction_only: bool = False
+        self._fold_enabled: bool = False
+        self._mc_state = _McStateStub()
+        self._goal_records = _GoalRecordsStub()
+        self._creatures = _CreaturesStub()
+        self._food_taken = _ViewStub()
+        self._others_things = _ViewStub()
+        self._social_rules = _ViewStub()
+        self._world = _WorldStub()
+        self._chat_gate = _ChatGateStub()
+        self._mining_facts = _ViewStub()
+        self._task_run_state = _TaskRunStateStub()
+
+
+class _McStateStub:
+    """_mc_state 的最小桩：todo/笔记/规矩全空。"""
+
+    def __init__(self) -> None:
+        self.todos: List[Any] = []
+        self.notebook: Dict[str, Any] = {}
+        self.pinned_rules: List[str] = []
+        self.session_rules: List[str] = []
+
+    def todo_doc(self) -> Dict[str, Any]:
+        return {"todos": []}
+
+
+class _GoalRecordsStub:
+    def all_notes_sorted(self) -> List[Any]:
+        return []
+
+    def recent_finished(self) -> List[Any]:
+        return []
+
+
+class _CreaturesStub:
+    world_key: str = ""
+
+    def named_view(self) -> Dict[str, Any]:
+        return {}
+
+
+class _ViewStub:
+    """_food_taken / _others_things / _social_rules / _mining_facts 的空视图桩。"""
+
+    def view(self, _world_key: str) -> Dict[str, Any]:
+        return {}
+
+
+class _WorldStub:
+    def save_fields(self) -> Tuple[str, str]:
+        return ("", "")
+
+
+class _ChatGateStub:
+    def format_recent_human_lines(self) -> str:
+        return ""
+
+
+class _TaskRunStateStub:
+    finished: bool = False
 
 
 def test_note_inventory_readings_extracts_item_counts_ignoring_durability() -> None:
@@ -101,20 +165,63 @@ def test_lead_tail_state_skips_when_not_in_lead_mode() -> None:
     assert len(messages) == 1
 
 
-def test_seed_shown_readings_prevents_append_right_after_opening() -> None:
-    """开局资料里已带全量背包：种子后读数未变就不追加尾部状态；再变化才追加。"""
+def test_seed_marks_dirty_so_next_tail_state_carries_inventory() -> None:
+    """开局代读后置脏：第二步起的尾部任务状态就带权威背包，头部代读值被折叠丢掉也不丢读数。"""
     agent = _AgentStub(in_lead_mode=True)
     agent._note_inventory_readings({"inventory": [{"item": "minecraft:bread", "count": 5}]})
     agent._seed_shown_inventory_readings()
+    assert agent._inventory_readings_dirty is True
+
     messages: List[Dict[str, Any]] = [{"role": "system", "content": "系统提示词"}]
     agent._append_lead_tail_state_if_changed(messages)
-    assert len(messages) == 1
+    assert len(messages) == 2
+    assert '"inventory":{"minecraft:bread":5}' in messages[-1]["content"]
+    assert agent._inventory_readings_dirty is False
 
-    # 吃掉面包后再读：读数变化触发追加
-    agent._note_inventory_readings({"inventory": [{"item": "minecraft:bread", "count": 3}]})
+
+def test_seed_with_empty_cache_does_not_mark_dirty() -> None:
+    """代读没拿到背包读数（如游戏未就绪）时不置脏，尾部状态不追加空读数。"""
+    agent = _AgentStub(in_lead_mode=True)
+    agent._seed_shown_inventory_readings()
+    assert agent._inventory_readings_dirty is False
+
+
+def test_current_task_context_carries_inventory_only_in_lead_mode_with_cache() -> None:
+    """主控态且读数缓存非空时任务状态带 inventory；非主控态或空缓存不带。"""
+    lead = _AgentStub(in_lead_mode=True)
+    lead._note_inventory_readings({"inventory": [{"item": "minecraft:bread", "count": 5}]})
+    assert lead._current_task_context()["inventory"] == {"minecraft:bread": 5}
+
+    empty_cache = _AgentStub(in_lead_mode=True)
+    assert "inventory" not in empty_cache._current_task_context()
+
+    not_lead = _AgentStub(in_lead_mode=False)
+    not_lead._note_inventory_readings({"inventory": [{"item": "minecraft:bread", "count": 5}]})
+    assert "inventory" not in not_lead._current_task_context()
+
+
+def test_restate_after_fold_carries_inventory_and_blocks_tail_duplicate() -> None:
+    """折叠吞掉尾部任务状态后补回的那份自带背包读数，且尾部通道不会紧接着重复追加同一份。"""
+    agent = _AgentStub(in_lead_mode=True)
+    agent._task_instructions = ["去挖点木头"]
+    agent._note_inventory_readings({"inventory": [{"item": "minecraft:bread", "count": 5}]})
+    # 尾部通道先把这份读数发出去（模拟折叠前的那条任务状态）
+    messages: List[Dict[str, Any]] = [{"role": "system", "content": "系统提示词"}]
     agent._append_lead_tail_state_if_changed(messages)
     assert len(messages) == 2
-    assert '"inventory":{"minecraft:bread":3}' in messages[-1]["content"]
+
+    # 模拟折叠把这条任务状态正文折掉
+    before = agent._state_texts(messages)
+    messages[-1]["content"] = "[已折叠 b1 …]"
+    agent._restate_if_swallowed(messages, before)
+    assert len(messages) == 3
+    assert '"inventory":{"minecraft:bread":5}' in messages[-1]["content"]
+    # 补发即对齐已展示读数：尾部通道不再重复追加
+    assert agent._shown_inventory_readings == {"minecraft:bread": 5}
+    assert agent._inventory_readings_dirty is False
+    tail_count = len(messages)
+    agent._append_lead_tail_state_if_changed(messages)
+    assert len(messages) == tail_count
 
 
 def test_opening_message_carries_freshness_note_in_head_part() -> None:
