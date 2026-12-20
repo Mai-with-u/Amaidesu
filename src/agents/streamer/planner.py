@@ -864,12 +864,17 @@ class Planner:
         匹配、原始文本兜底；仅剔尾部连续命中段，更早的同文历史保留为有效
         上下文）。去重在 canonical 化之前做：昵称渲染差异不影响判定。
 
-        ``mark_paid=True`` 时给付过费的观众行加「（付费观众）」标注——只在
-        给规划器的请求里标（回复器与委派上下文不需要这个事实）。
+        ``mark_paid=True`` 时给付过费的观众行加「（付费观众）」标注，给本场已
+        欢迎过的观众的弹幕行加「[本场已欢迎过]」标注——两类事实只在给规划器
+        的请求里标（回复器与委派上下文不需要）。
         """
         paid_ids = ctx.paid_identities if ctx is not None else set()
         batch_messages = [
-            canonical.batch_item_to_message(msg, paid=mark_paid and paid_viewers.identity_key(msg) in paid_ids)
+            canonical.batch_item_to_message(
+                msg,
+                paid=mark_paid and paid_viewers.identity_key(msg) in paid_ids,
+                welcomed=mark_paid and self._sender_welcomed(msg),
+            )
             for msg in batch
         ]
         if not history:
@@ -877,6 +882,21 @@ class Planner:
         # 历史已由时间线控制在预算内（超预算的旧段换成了前情提要），这里原样映射
         history_messages = [canonical.turn_to_message(turn) for turn in canonical.trim_batch_echo(history, batch)]
         return history_messages + batch_messages
+
+    def _sender_welcomed(self, msg: Any) -> bool:
+        """弹幕发送者本场是否已被欢迎过（只查普通弹幕行）。
+
+        进房、礼物、上舰等结构化消息走各自的通道与规划器注入，不在弹幕行上
+        重复标注；判定经 ``room_state.is_welcomed``（本场已欢迎名单的公有只读
+        查询），与进房欢迎出口用的是同一份名单。
+        """
+        message_type = str(getattr(msg, "message_type", "") or "") or "danmaku"
+        if message_type != "danmaku":
+            return False
+        user = getattr(msg, "user", None)
+        user_id = str(getattr(user, "id", "") or "") if user is not None else ""
+        user_name = str(getattr(user, "name", "") or "") if user is not None else ""
+        return self._room_state.is_welcomed(user_id=user_id, user_name=user_name)
 
     async def _load_social_facts(self) -> List[Any]:
         """现行游戏社交事实（每批从库现读）；没接仓储或读失败时为空列表。"""

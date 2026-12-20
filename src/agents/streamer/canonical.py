@@ -245,11 +245,18 @@ def _turn_role(turn: Any) -> str:
     return "assistant" if role_str == "assistant" else "user"
 
 
-def batch_item_to_message(msg: Any, *, paid: bool = False) -> Dict[str, str]:
+#: 本场已欢迎标注（附在昵称后）：这位观众本场已被点名欢迎过一次，这条弹幕
+#: 是他后续的普通发言，规划器据此不再把问好、报到当首次进房处理。
+WELCOMED_NOTE = "[本场已欢迎过]"
+
+
+def batch_item_to_message(msg: Any, *, paid: bool = False, welcomed: bool = False) -> Dict[str, str]:
     """弹幕批成员（RoomMessagePayload 鸭子类型）→ 消息 dict（与历史同形）。
 
     ``paid=True`` 时在昵称后附「（付费观众）」标注——这位观众付过费，决策时
     值得优先满足他的要求（判据见 ``paid_viewers`` 模块）。
+    ``welcomed=True`` 时在昵称后附「[本场已欢迎过]」标注——这位观众本场已被
+    欢迎过一次，这条是后续普通弹幕（判定见 ``room_state`` 的 ``is_welcomed``）。
     """
     user = getattr(msg, "user", None)
     nickname = (getattr(user, "name", None) or getattr(user, "id", None)) if user is not None else None
@@ -258,6 +265,8 @@ def batch_item_to_message(msg: Any, *, paid: bool = False) -> Dict[str, str]:
     display = _as_str(nickname) or "观众"
     if paid:
         display = f"{display}{PAID_VIEWER_NOTE}"
+    if welcomed:
+        display = f"{display}{WELCOMED_NOTE}"
     return {
         "role": "user",
         "content": canonical_content(
