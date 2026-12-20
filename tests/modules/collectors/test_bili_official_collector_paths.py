@@ -86,7 +86,8 @@ def test_context_tags_valid_list_kept() -> None:
     assert collector.context_tags == ["danmu"]
 
 
-def test_template_enabled_without_items_warns_but_keeps_running() -> None:
+def test_template_enabled_without_items_keeps_empty_dict() -> None:
+    """template_items 无生产消费点：启用未配置只保留空 dict，不再告警。"""
     collector = make_collector(enable_template_info=True, template_items={})
     assert collector.template_items == {}
 

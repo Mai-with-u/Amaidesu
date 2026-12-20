@@ -9,7 +9,7 @@ BiliDanmakuOfficialCollector —— Bilibili 官方弹幕采集器
 from __future__ import annotations
 
 import asyncio
-from typing import Any, AsyncIterator, Dict, Optional
+from typing import Any, AsyncIterator, Dict, Optional, cast
 
 from pydantic import Field
 
@@ -146,13 +146,9 @@ class BiliDanmakuOfficialCollector(BaseCollector):
 
         self.websocket_client: Optional[BiliWebSocketClient] = None
 
-        # context_tags 处理
+        # context_tags 处理（Schema 已把 context_tags 定为 Optional[list]，非列表在配置加载期即被拒）
         self.context_tags: Optional[list] = self.typed_config.context_tags
-        if not isinstance(self.context_tags, list):
-            if self.context_tags is not None:
-                self.logger.warning(f"配置 'context_tags' 不是列表类型 ({type(self.context_tags)}), 将获取所有上下文。")
-            self.context_tags = None
-        elif not self.context_tags:
+        if not self.context_tags:
             self.logger.info("'context_tags' 为空，将获取所有上下文。")
             self.context_tags = None
         else:
@@ -161,10 +157,6 @@ class BiliDanmakuOfficialCollector(BaseCollector):
         self.template_items = None
         if self.typed_config.enable_template_info:
             self.template_items = self.typed_config.template_items
-            if not self.template_items:
-                self.logger.warning(
-                    "BiliDanmakuOfficial 配置启用了 template_info，但在 config/input.toml 中未找到 template_items。"
-                )
 
     async def _on_start(self) -> None:
         """开后台任务消费 collect()（内部 emit room.message.*）。"""
@@ -269,11 +261,10 @@ class BiliDanmakuOfficialCollector(BaseCollector):
                 await self._handle_watched_change(message_data)
                 return
 
-            bili_message = self._create_message_from_dict(message_data)
-            if not bili_message:
-                self.logger.debug(f"无法解析消息类型: {cmd}")
-                return
-
+            # should_handle 的 cmd 集合与 _create_message_from_dict 的映射集合一致
+            # （WATCHED_CHANGE 已在上方先行处理），此处必得消息对象；解析失败
+            # 以异常表达，由下方 except 兜底
+            bili_message = cast(BiliBaseMessage, self._create_message_from_dict(message_data))
             payload = self._create_payload(bili_message)
 
             # emit 语义域事件 room.message.*（受配置门控；扇出与兜底统一走基类深入口）

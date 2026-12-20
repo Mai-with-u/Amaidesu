@@ -18,7 +18,7 @@ TOML 段位：``[tools.web.search].config``；经 ``tools.bootstrap`` 按
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Literal, Optional
+from typing import Any, ClassVar, Dict, Iterable, List, Literal, Optional
 from urllib.parse import urlparse
 
 from pydantic import Field
@@ -80,7 +80,7 @@ class WebSearchProvider(BaseToolProvider):
     """
 
     PROVIDER_NAME = "web"
-    category = "web"
+    category: ClassVar[str] = "web"
 
     class ConfigSchema(BaseConfig):
         """web 搜索配置

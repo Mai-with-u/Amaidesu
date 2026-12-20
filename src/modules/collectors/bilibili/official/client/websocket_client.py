@@ -417,7 +417,7 @@ class BiliWebSocketClient:
         except Exception as e:
             self.logger.warning(f"启动失败回调执行出错: {e}")
 
-    async def _auth(self, websocket: Any, auth_body: str) -> None:
+    async def _auth(self, websocket: Any, auth_body: str) -> bool:
         """WebSocket认证"""
         try:
             proto = Proto()

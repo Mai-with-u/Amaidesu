@@ -55,11 +55,26 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, ClassVar, Dict, Iterable, List, Optional, Protocol, runtime_checkable
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Awaitable,
+    Callable,
+    ClassVar,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Protocol,
+    runtime_checkable,
+)
 
 from src.modules.logging import get_logger
 from src.modules.utils.time_utils import now_ms
 from src.modules.tools.models import ToolExecutionResult, ToolInvocation, ToolSpec
+
+if TYPE_CHECKING:
+    from src.modules.tools.registry import ToolRegistry
 
 # MCP 外部扩展提供者的分类：工具页分组与上下文计量据此区分 MCP 工具与内置工具
 MCP_CATEGORY = "mcp"
@@ -355,8 +370,19 @@ class ConnectionToolProvider(BaseToolProvider):
     _connected: bool = False
 
     # 连接态变化回调槽（注册接线方注入，通常经 ``wire_connection_tools``）：
-    # True=已连接 / False=已断开；None = 未接线（工具表停在装配期快照）
-    on_connection_changed: Optional[Callable[[bool], None]] = None
+    # True=已连接 / False=已断开；返回值不参与连接流程（wire 接线的实现返回
+    # refresh 的结果 dict，其余实现返回 None），None 槽 = 未接线（工具表停在
+    # 装配期快照）
+    on_connection_changed: Optional[Callable[[bool], Optional[Dict[str, Any]]]] = None
+
+    # Provider 单名（全局唯一，注册名前缀）：由子类以 property 提供（OBS /
+    # VTS / Warudo / MCP 均如此），本层声明以满足 ``ToolProvider`` 协议
+    # （refresh_provider_tools 按 ``provider.name`` 读取）；声明为 property 而
+    # 非裸注解 ``name: str``，避免与子类 property 覆写构成不兼容重载
+    @property
+    def name(self) -> str:
+        """Provider 的标识。"""
+        raise NotImplementedError("ConnectionToolProvider 子类必须提供 name")
 
     def mark_connected(self) -> None:
         """标记连接建立：置标志并触发回调（True）。"""
@@ -407,7 +433,7 @@ class ConnectionToolProvider(BaseToolProvider):
         return {"is_connected": self._connected, "stats": stats}
 
 
-def wire_connection_tools(provider: ConnectionToolProvider, registry: Any) -> None:
+def wire_connection_tools(provider: ConnectionToolProvider, registry: "ToolRegistry") -> None:
     """装配接线：连接态回调驱动注册表对 Provider 做工具集换血。
 
     连接成功经 ``registry.refresh_provider_tools`` 补注册全量，断开整体

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import pytest
 
@@ -30,7 +30,7 @@ class _StubProvider(ConnectionToolProvider):
 
     def __init__(self, name: str = "stub") -> None:
         self._name = name
-        self.on_connection_changed: Optional[Callable[[bool], None]] = None
+        self.on_connection_changed: Optional[Callable[[bool], Optional[Dict[str, Any]]]] = None
         self.tool_names: List[str] = ["t1", "t2"]
 
     @property
