@@ -51,13 +51,16 @@ class SubtitleGuiService(WindowPlacer):
     # 参数 Schema 单一事实源在 config 侧（core_schemas），此处仅别名引用
     ConfigSchema = SubtitleGuiParams
 
-    def __init__(self, config: Dict[str, Any]) -> None:
+    def __init__(self, config: Dict[str, Any], *, enabled: Optional[bool] = None) -> None:
         self.config = config
         self.logger = get_logger("SubtitleGuiService")
 
+        # enabled 可显式注入（测试在装有 CustomTkinter 的环境模拟禁用态用）；
+        # 缺省跟随库可用性，生产行为不变
+        self._enabled = CTK_AVAILABLE if enabled is None else enabled
         if not CTK_AVAILABLE:
             self.logger.error("CustomTkinter 库不可用，字幕 GUI 已禁用")
-            self._enabled = False
+        if not self._enabled:
             return
 
         self._enabled = True

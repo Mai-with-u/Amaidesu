@@ -60,12 +60,17 @@ class BiliDanmakuCollector(BaseCollector):
         self,
         config: Optional[Dict[str, Any]] = None,
         event_bus: Optional[EventBus] = None,
+        *,
+        session: Optional[Any] = None,
+        watermark_ms: Optional[int] = None,
     ) -> None:
         """初始化 BiliDanmakuCollector
 
         Args:
             config: 配置字典
             event_bus: 事件总线实例（可选）
+            session: 预置的 aiohttp 会话（测试注入替身用；缺省 None，采集启动时自建）
+            watermark_ms: 去重水位线起点毫秒（测试注入用；缺省取当前时间）
         """
         super().__init__(event_bus=event_bus)
         self.config = config or {}
@@ -85,8 +90,8 @@ class BiliDanmakuCollector(BaseCollector):
 
         # 状态变量
         # 去重水位线：时刻统一毫秒 int（B 站接口返回秒级 ts，比较点在边界换算）
-        self._latest_timestamp: int = int(time.time() * 1000)
-        self._session: Optional[aiohttp.ClientSession] = None
+        self._latest_timestamp: int = watermark_ms if watermark_ms is not None else int(time.time() * 1000)
+        self._session: Optional[Any] = session
         # 缺 uid 的弹幕每轮轮询都可能出现：只有第一次记 warning，之后降为 debug，避免刷屏
         self._uid_missing_warned: bool = False
 

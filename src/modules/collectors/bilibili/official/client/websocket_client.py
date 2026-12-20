@@ -73,6 +73,8 @@ class BiliWebSocketClient:
         game_id_checkpoint: Optional[GameIdCheckpoint] = None,
         start_error_callback: Optional[Callable[[str], Awaitable[None]]] = None,
         reopen_on_session_expired: bool = True,
+        post_openapi: Optional[Callable[..., requests.Response]] = None,
+        send_app_heartbeat: Optional[Callable[[], Awaitable[None]]] = None,
     ) -> None:
         self.id_code = id_code
         self.app_id = app_id
@@ -86,6 +88,12 @@ class BiliWebSocketClient:
         # 应用心跳遇到会话级失效时是否自动重开（抛错穿出任务组触发重连）；
         # 关闭后只做告警节流，由人工介入
         self.reopen_on_session_expired = reopen_on_session_expired
+        # 开放平台 HTTP 传输与应用心跳发送可注入（测试以假 HTTP / 可控心跳驱动
+        # 各子流程，不经真实网络）；缺省保持类上的方法实现，行为不变
+        if post_openapi is not None:
+            self._post_openapi = post_openapi  # type: ignore[method-assign]
+        if send_app_heartbeat is not None:
+            self._send_app_heartbeat = send_app_heartbeat  # type: ignore[method-assign]
         self.logger = get_logger("BiliWebSocketClient")
 
         self.game_id = ""

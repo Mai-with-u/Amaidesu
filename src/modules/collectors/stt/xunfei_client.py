@@ -49,6 +49,7 @@ class XunfeiIatClient:
         vad_eos_ms: int,
         message_config: Dict[str, Any],
         should_run: Optional[Callable[[], bool]] = None,
+        session: Optional[Any] = None,
     ) -> None:
         self._logger = get_logger(self.__class__.__name__)
         self._config = config
@@ -69,11 +70,21 @@ class XunfeiIatClient:
             self.aiohttp = None
 
         self.result_queue: asyncio.Queue = asyncio.Queue()
-        self._session = None
+        # 预置会话（测试注入替身用）；缺省 None，ensure_connection 按现状自建
+        self._session = session
         self._active_ws = None
         self._active_receiver_task = None
         self.full_text = ""
         self._last_audio_chunk: Optional[bytes] = None
+
+    def attach_ws(self, ws: Any, receiver_task: Optional[asyncio.Task] = None) -> None:
+        """直接挂上一个已建立的连接（与可选的接收器任务），供测试注入连接替身。
+
+        生产路径一律经 ``ensure_connection`` 建连；留此口子让测试不经真实
+        网络即可驱动 ``send_frame`` / ``close`` / 接收循环。
+        """
+        self._active_ws = ws
+        self._active_receiver_task = receiver_task
 
     @property
     def has_ws(self) -> bool:

@@ -47,7 +47,22 @@ class STTCollector(BaseCollector):
         self,
         config: Optional[Dict[str, Any]] = None,
         event_bus: Optional[EventBus] = None,
+        *,
+        xunfei: Optional[Any] = None,
+        core_dependencies: Optional[Dict[str, Any]] = None,
+        audio_queue: Optional[asyncio.Queue] = None,
     ) -> None:
+        """初始化 STTCollector
+
+        Args:
+            config: 配置字典
+            event_bus: 事件总线实例（可选）
+            xunfei: 预置的讯飞客户端（测试注入替身用；缺省按配置自建）
+            core_dependencies: 依赖检查结果 ``{"torch","sounddevice","aiohttp"}``
+                （测试在缺 torch 的机器装配实例用；缺省走 `_check_dependencies` 自检）
+            audio_queue: 预置的内部音频队列（音频回调路径测试用；缺省 None，
+                采集启动时按现状重建）
+        """
         super().__init__(event_bus=event_bus)
         self.config = config or {}
         self.logger = get_logger(self.__class__.__name__)
@@ -92,19 +107,32 @@ class STTCollector(BaseCollector):
         self.remote_stream_service = None
         self.remote_audio_received = False
 
-        self._check_dependencies()
+        if core_dependencies is not None:
+            # 依赖检查结果经构造器注入，跳过 import 探测（缺 torch 等重依赖的环境
+            # 下测试装配实例用）；注入不全仍按自检同样的硬错拒绝
+            self.torch = core_dependencies.get("torch")
+            self.sd = core_dependencies.get("sounddevice")
+            self.aiohttp = core_dependencies.get("aiohttp")
+            if not all([self.torch, self.sd, self.aiohttp]):
+                raise RuntimeError("STTCollector 缺少核心依赖，无法初始化")
+        else:
+            self._check_dependencies()
 
         self.vad_model = None
         self.vad_utils = None
 
-        self._xunfei = XunfeiIatClient(
-            config=self.iflytek_config,
-            sample_rate=self.sample_rate,
-            vad_eos_ms=self.min_silence_duration_ms,
-            message_config=self.message_config,
-            should_run=self.is_running,
+        self._xunfei = (
+            xunfei
+            if xunfei is not None
+            else XunfeiIatClient(
+                config=self.iflytek_config,
+                sample_rate=self.sample_rate,
+                vad_eos_ms=self.min_silence_duration_ms,
+                message_config=self.message_config,
+                should_run=self.is_running,
+            )
         )
-        self._internal_audio_queue = None
+        self._internal_audio_queue = audio_queue
 
         self._is_speaking: bool = False
         self._silence_started_time: Optional[float] = None

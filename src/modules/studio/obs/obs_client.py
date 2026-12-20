@@ -54,11 +54,15 @@ class ObsClient:
     不依赖库对 4444 端口的猜测。
     """
 
-    def __init__(self, host: str, port: int, password: str, timeout: int) -> None:
+    def __init__(self, host: str, port: int, password: str, timeout: int, client: Optional[Any] = None) -> None:
+        # 底层客户端可注入（测试注入 obsws 替身用，不连真实 OBS）；缺省按生产路径自行构造
+        if client is not None:
+            self._client: Any = client
+            return
         if obsws is None:
             # 对齐 obs_errors 的 ImportError 分支：没装依赖也要能翻译成"照着装"的原因
             raise ImportError("obs-websocket-py 未安装：在项目目录执行 uv sync 安装依赖")
-        self._client: Any = obsws(host, port, password, legacy=False, timeout=timeout)
+        self._client = obsws(host, port, password, legacy=False, timeout=timeout)
 
     def connect(self) -> None:
         """建立连接。
