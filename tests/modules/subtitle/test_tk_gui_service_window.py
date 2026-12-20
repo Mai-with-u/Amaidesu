@@ -5,6 +5,7 @@
 """
 
 from dataclasses import dataclass
+from typing import Any, cast
 
 import pytest
 
@@ -69,7 +70,14 @@ class Pointer:
 
 
 def _service(root=None, *, default_h=100, target_w=800, bottom=1180, **cfg) -> SubtitleGuiService:
-    """带窗口桩的服务；默认窗口 800x100 位于 (624,1080)，屏 2048x1280。"""
+    """带窗口桩的服务；默认窗口 800x100 位于 (624,1080)，屏 2048x1280。
+
+    三个摆位状态字段（高度下限/宽度基准/底边锚点）目前只能直写：等价的生产
+    序列（``_place_window`` / ``_measure_default_window_height``）会真实下发
+    geometry 或受配置边界约束（偏移非负、高度下限），到不了"窗口已被窗口
+    管理器摆在任意位置、摆位状态与之同步"这个模拟前提。等生产为摆位状态
+    开注入入口后再迁。
+    """
     svc = SubtitleGuiService(config={**CONFIG, **cfg})
     svc.root = root or FakeCtkRoot(800, 100, 624, 1080, 1.0)
     svc._default_window_height_px = default_h
@@ -196,13 +204,11 @@ def test_initial_placement_measurement_and_user_position() -> None:
     assert svc.root.geometry_specs[-1].endswith(f"+{1280 - 96 - 200}")  # 顶边按"锚点 - 实测高度"重算并下发
 
     unmapped = _service(FakeCtkRoot(1, 1, 0, 0, 1.0, screen=(2048, 1280)), default_h=0, window_offset_y=96)
-    unmapped._bottom_offset_px = 96
     unmapped._measure_default_window_height()
     assert unmapped._default_window_height_px == 0  # 未映射窗口的陈旧尺寸不得记为高度下限
 
     moved = _service(FakeCtkRoot(800, 100, 300, 400, 1.0), default_h=0)
-    moved._bottom_offset_px = 100
-    moved._user_moved_window = True  # 启动后 200~300ms 的定位回调不得把用户刚拖走的窗口搬回原处
+    moved._start_move(cast(Any, Pointer(1000, 1130)))  # 经生产拖动入口置"用户已挪动"：定位回调不得把窗口搬回原处
     moved._measure_default_window_height(remaining_attempts=3)
     assert (moved.root.winfo_x(), moved.root.winfo_y()) == (300, 400) and moved._default_window_height_px == 100
 
@@ -213,7 +219,7 @@ def test_initial_placement_measurement_and_user_position() -> None:
 def test_drag_follows_pointer_target_not_readback_position() -> None:
     """按住拖动时字幕变长把窗口向上撑开，这段高度差不能被当成拖动距离。"""
     svc = _service()
-    svc._start_move(Pointer(1000, 1130))
+    svc._start_move(cast(Any, Pointer(1000, 1130)))
     svc._apply_window_height(306)  # 顶部上移、底边不动
     assert (svc.root.winfo_x(), svc.root.winfo_y()) == (624, 874)
     svc._on_move(Pointer(1040, 1180))  # 右移 40、下移 50
@@ -240,7 +246,7 @@ def test_drag_does_not_double_count_displacement_while_window_manager_lags() -> 
                 self._pending = None
 
     svc = _service(LazyRoot(800, 100, 624, 1080, 1.0))
-    svc._start_move(Pointer(1000, 1130))
+    svc._start_move(cast(Any, Pointer(1000, 1130)))
     for step in range(1, 5):
         svc._on_move(Pointer(1000 + 10 * step, 1130))  # 每次只右移 10
     assert svc._move_target[0] == 624 + 40, "同一段位移被重复累加"
@@ -248,24 +254,24 @@ def test_drag_does_not_double_count_displacement_while_window_manager_lags() -> 
 
 def test_drag_past_screen_edge_keeps_window_whole_on_screen() -> None:
     svc = _service()
-    svc._start_move(Pointer(1000, 1130))
+    svc._start_move(cast(Any, Pointer(1000, 1130)))
     svc._on_move(Pointer(4000, 4000))  # 指针拖到屏幕外
     assert (svc.root.winfo_x(), svc.root.winfo_y()) == (2048 - 800, 1280 - 100)  # 右下角顶到边界，窗口完整可见
 
 
 def test_multi_monitor_drag_crosses_clamps_by_pointer_and_escapes_gaps() -> None:
     svc = _multi_monitor()
-    svc._start_move(Pointer(1000, 1130))
+    svc._start_move(cast(Any, Pointer(1000, 1130)))
     svc._on_move(Pointer(3000, 1130))  # 指针在主屏右沿之外（副屏上）
     assert svc.root.winfo_x() == 624 + 2000  # 夹取只按指针选边界，不被主屏右沿截断
 
-    svc._pointer_pos = (2500, 600)
+    svc._start_move(cast(Any, Pointer(2500, 600)))  # 经生产拖动入口把指针基准挪到副屏
     x, y = svc._clamp_position(5000, 600)  # 指针在副屏、落点已越过副屏右沿：按副屏夹取，不弹回主屏
     assert (x, y) == (3968 - svc.root.winfo_width(), 600)
 
     gap = _multi_monitor()
     gap.root.monitors = [(0, 0, 2048, 1280), (2048, -900, 3968, 0)]  # L 形拼接，主屏右下是空洞
-    gap._start_move(Pointer(1000, 1130))
+    gap._start_move(cast(Any, Pointer(1000, 1130)))
     gap._on_move(Pointer(2600, 1900))
     x, y, w, h = gap.root.winfo_x(), gap.root.winfo_y(), gap.root.winfo_width(), gap.root.winfo_height()
     assert any(
@@ -282,12 +288,12 @@ def test_height_changes_pull_an_off_screen_window_back() -> None:
     assert off.root.winfo_y() + off.root.winfo_height() <= 1280 and off.root.winfo_y() >= 0
 
     shrinking = _multi_monitor()
-    shrinking.root._y, shrinking._window_bottom_px = 1250, 1350  # 窗口停在显示器下沿之外
+    shrinking.root._y = 1250  # 窗口停在显示器下沿之外（锚点由 _apply 按实际底边重取）
     shrinking._apply_window_height(0)  # 字幕变少：缩短只能把窗口往屏内收，不能顶出屏外
     assert shrinking.root.winfo_y() + shrinking.root.winfo_height() <= 1280 and shrinking._window_bottom_px <= 1280
 
     growing = _multi_monitor()
-    growing._start_move(Pointer(1000, 1130))
+    growing._start_move(cast(Any, Pointer(1000, 1130)))
     growing._on_move(Pointer(1500, 2000))  # 往下拖到底
     assert growing.root.winfo_y() + growing.root.winfo_height() == 1280
     growing._apply_window_height(400)  # 字幕变长：长高的部分由顶边上移承担，底边锚点不越过下沿
@@ -389,12 +395,26 @@ def test_auto_hide_check_during_render_does_not_shrink_the_window() -> None:
     assert label.display_text.startswith("这是一条") and svc.last_voice_time_ms > 0  # 计时器要在渲染前刷新
 
 
+class _QueueDispatchSpy(SubtitleGuiService):
+    """只覆写两个渲染出口做记录，其余行为走生产实现：验证队列分发按序调用显示与清空。"""
+
+    def __init__(self, config: dict, shown: list, cleared: list) -> None:
+        self.shown = shown
+        self.cleared = cleared
+        super().__init__(config)
+
+    def _update_subtitle_display(self, text: str) -> None:
+        self.shown.append(text)
+
+    def _clear_content(self) -> None:
+        self.cleared.append(True)
+
+
 def test_clear_enqueues_none_sentinel_and_queue_dispatch_runs_in_consumer_thread() -> None:
-    svc = _service(UpdatingRoot(800, 100, 624, 1080, 1.0, screen=(2048, 2160), monitors=[PRIMARY_MONITOR]))
     shown: list[str] = []
     cleared: list[bool] = []
-    svc._update_subtitle_display = shown.append  # type: ignore[method-assign]
-    svc._clear_content = lambda: cleared.append(True)  # type: ignore[method-assign]
+    svc = _QueueDispatchSpy({**CONFIG}, shown, cleared)
+    svc.root = UpdatingRoot(800, 100, 624, 1080, 1.0, screen=(2048, 2160), monitors=[PRIMARY_MONITOR])
 
     svc.push_subtitle("一条字幕")
     svc.clear_subtitle()  # 清空以 None 哨兵入队（线程安全），不触碰任何 Tk 对象
@@ -421,7 +441,7 @@ class NoScalingRoot(FakeCtkRoot):
 def test_size_scale_falls_back_to_one_when_private_api_and_geometry_unreadable() -> None:
     """私有缩放接口不可用、geometry 回读又解析不出尺寸时，退回 1.0 而不是抛未定义变量炸掉高度收敛循环。"""
     svc = _service(NoScalingRoot(800, 100, 624, 1080, 1.0))
-    svc._last_requested_height_px = 50
+    svc._place_window()  # 经生产摆放留下未收敛的高度请求记录，进入实测换算分支
     assert svc._size_scale() == 1.0  # 回读抛异常的路径
 
     class SizelessGeometryRoot(NoScalingRoot):
@@ -431,5 +451,5 @@ def test_size_scale_falls_back_to_one_when_private_api_and_geometry_unreadable()
             return super().geometry(spec)
 
     svc2 = _service(SizelessGeometryRoot(800, 100, 624, 1080, 1.0))
-    svc2._last_requested_height_px = 50
+    svc2._place_window()
     assert svc2._size_scale() == 1.0  # 解析结果为假值的路径

@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from typing import Any, List
+from typing import cast, Any, Callable, List, Optional
 
 import pytest
 
@@ -37,7 +37,10 @@ class _FakeResponse:
         return None
 
 
-def _make_client(checkpoint_path: Path, reopen: bool = True) -> BiliWebSocketClient:
+def _make_client(
+    checkpoint_path: Path, reopen: bool = True, post_openapi: Optional[Callable[..., _FakeResponse]] = None
+) -> BiliWebSocketClient:
+    """构造客户端；心跳 HTTP 传输经构造器接缝注入，不经真实网络。"""
     client = BiliWebSocketClient(
         id_code="test-code",
         app_id=123,
@@ -46,23 +49,38 @@ def _make_client(checkpoint_path: Path, reopen: bool = True) -> BiliWebSocketCli
         api_host="https://mock.biliapi.test",
         game_id_checkpoint=GameIdCheckpoint(path=checkpoint_path),
         reopen_on_session_expired=reopen,
+        post_openapi=cast(Any, post_openapi),
     )
     client.game_id = "game-hb-1"  # 无 game_id 时心跳直接跳过，测试前置一个
     return client
 
 
-def _install_responses(client: BiliWebSocketClient, bodies: List[dict[str, Any]]) -> None:
-    """按序返回预设心跳响应；耗尽后复用最后一个（供退避循环连续失败用）。"""
+class _ScriptedHeartbeatPost:
+    """按序返回预设心跳响应的可重写脚本；耗尽后复用最后一个（供退避循环连续失败用）。"""
 
-    state = {"index": 0}
+    def __init__(self, bodies: List[dict[str, Any]]) -> None:
+        self.bodies = bodies
+        self.index = 0
 
-    def fake_post(*, url: str, headers: dict[str, str], body: str, timeout: int) -> _FakeResponse:
-        index = min(state["index"], len(bodies) - 1)
-        state["index"] += 1
+    def stage(self, bodies: List[dict[str, Any]]) -> None:
+        """重写响应脚本并从头开始（对应测试中途换一轮响应）。"""
+        self.bodies = bodies
+        self.index = 0
+
+    def __call__(self, *, url: str, headers: dict[str, str], body: str, timeout: int) -> _FakeResponse:
+        index = min(self.index, len(self.bodies) - 1)
+        self.index += 1
         assert json.loads(body)["game_id"] == "game-hb-1"
-        return _FakeResponse(bodies[index])
+        return _FakeResponse(self.bodies[index])
 
-    client._post_openapi = fake_post  # type: ignore[method-assign]
+
+def _make_scripted_client(
+    checkpoint_path: Path, bodies: List[dict[str, Any]], reopen: bool = True
+) -> tuple[BiliWebSocketClient, _ScriptedHeartbeatPost]:
+    """客户端 + 心跳响应脚本，一并经构造器接缝装好。"""
+    script = _ScriptedHeartbeatPost(bodies)
+    client = _make_client(checkpoint_path, reopen=reopen, post_openapi=script)
+    return client, script
 
 
 def _records(loguru_capture: Any, level: str, keyword: str) -> list[Any]:
@@ -71,8 +89,7 @@ def _records(loguru_capture: Any, level: str, keyword: str) -> list[Any]:
 
 async def test_consecutive_failures_warn_once_then_debug_and_recover(loguru_capture: Any, tmp_path: Path) -> None:
     """连续同因失败只 warning 一次，重复降 debug；恢复成功记 info 并复位状态。"""
-    client = _make_client(tmp_path / "bili_game_id.json")
-    _install_responses(client, [{"code": 500, "message": "server busy"}])
+    client, heartbeat = _make_scripted_client(tmp_path / "bili_game_id.json", [{"code": 500, "message": "server busy"}])
 
     for _ in range(5):
         await client._send_app_heartbeat()
@@ -81,7 +98,7 @@ async def test_consecutive_failures_warn_once_then_debug_and_recover(loguru_capt
     assert "第 1 次" in _records(loguru_capture, "WARNING", "应用心跳失败")[0]["message"]
     assert len(_records(loguru_capture, "DEBUG", "仍失败（同因")) == 4
 
-    _install_responses(client, [{"code": 0, "message": "0"}])
+    heartbeat.stage([{"code": 0, "message": "0"}])
     await client._send_app_heartbeat()
 
     assert len(_records(loguru_capture, "INFO", "应用心跳恢复成功")) == 1
@@ -91,13 +108,12 @@ async def test_consecutive_failures_warn_once_then_debug_and_recover(loguru_capt
 
 async def test_reason_change_rewarns(loguru_capture: Any, tmp_path: Path) -> None:
     """失败原因变化（含瞬时网络异常形态）视为新因，重新 warning。"""
-    client = _make_client(tmp_path / "bili_game_id.json")
-    _install_responses(client, [{"code": 500, "message": "server busy"}])
+    client, heartbeat = _make_scripted_client(tmp_path / "bili_game_id.json", [{"code": 500, "message": "server busy"}])
     await client._send_app_heartbeat()
     await client._send_app_heartbeat()
     assert len(_records(loguru_capture, "WARNING", "应用心跳失败")) == 1
 
-    _install_responses(client, [{"code": 7001, "message": "请求冷却期"}])
+    heartbeat.stage([{"code": 7001, "message": "请求冷却期"}])
     await client._send_app_heartbeat()
 
     assert len(_records(loguru_capture, "WARNING", "应用心跳失败")) == 2
@@ -116,8 +132,7 @@ async def test_session_expired_raises_to_trigger_reopen(
     loguru_capture: Any, tmp_path: Path, payload: dict[str, Any]
 ) -> None:
     """自动重开开启：会话级失效抛 AppSessionExpiredError，穿出任务组触发既有重连路径。"""
-    client = _make_client(tmp_path / "bili_game_id.json", reopen=True)
-    _install_responses(client, [payload])
+    client, _ = _make_scripted_client(tmp_path / "bili_game_id.json", [payload], reopen=True)
 
     with pytest.raises(AppSessionExpiredError):
         await client._send_app_heartbeat()
@@ -129,8 +144,9 @@ async def test_session_expired_raises_to_trigger_reopen(
 
 async def test_session_expired_without_reopen_only_throttles(loguru_capture: Any, tmp_path: Path) -> None:
     """自动重开关闭：会话级失效按普通失败节流告警，不抛错。"""
-    client = _make_client(tmp_path / "bili_game_id.json", reopen=False)
-    _install_responses(client, [{"code": 7003, "message": "心跳过期或GameId错误"}])
+    client, _ = _make_scripted_client(
+        tmp_path / "bili_game_id.json", [{"code": 7003, "message": "心跳过期或GameId错误"}], reopen=False
+    )
 
     for _ in range(3):
         await client._send_app_heartbeat()
@@ -141,9 +157,8 @@ async def test_session_expired_without_reopen_only_throttles(loguru_capture: Any
 
 async def test_heartbeat_interval_backs_off_on_failures(loguru_capture: Any, tmp_path: Path) -> None:
     """失败期间心跳间隔指数退避（封顶 120s），恢复后回到正常节奏。"""
-    client = _make_client(tmp_path / "bili_game_id.json")
-    _install_responses(
-        client,
+    client, _ = _make_scripted_client(
+        tmp_path / "bili_game_id.json",
         [
             {"code": 500, "message": "server busy"},
             {"code": 500, "message": "server busy"},

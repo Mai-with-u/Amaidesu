@@ -11,7 +11,7 @@ stt 采集器注册 + 基本 import 测试
 from __future__ import annotations
 
 import asyncio
-from typing import List
+from typing import Any, List
 
 from src.modules.collectors.base import BaseCollector
 from src.modules.collectors.stt import STTCollector
@@ -79,13 +79,19 @@ class _FakeXunfei:
             self.result_queue.put_nowait(payload)
 
 
-def _bare_collector(bus: _FakeBus, xunfei: _FakeXunfei) -> STTCollector:
-    """绕过重依赖构造（torch/sounddevice/讯飞连接）拿实例，只为驱动 _drain_results。"""
-    collector = STTCollector.__new__(STTCollector)
-    collector.name = "stt"
-    collector._event_bus = bus
-    collector._xunfei = xunfei
-    return collector
+def _bare_collector(bus: Any, xunfei: _FakeXunfei) -> STTCollector:
+    """经生产构造器拿实例，只为驱动 _drain_results。
+
+    事件总线与讯飞客户端走构造器注入接缝；依赖检查结果注入替身对象，
+    跳过 torch/sounddevice 探测（本机缺重依赖）。
+    """
+    return STTCollector(
+        config={},
+        event_bus=bus,
+        xunfei=xunfei,
+        core_dependencies={"torch": object(), "sounddevice": object(), "aiohttp": object()},
+        audio_queue=asyncio.Queue(),
+    )
 
 
 async def test_stt_results_fan_out_via_publish_room_message() -> None:

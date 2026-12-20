@@ -40,14 +40,15 @@ def _make_obs_provider(monkeypatch: pytest.MonkeyPatch) -> "obs_mod.OBSProvider"
 
 
 async def test_obs_send_text_tool_calls_send_text_to_obs(monkeypatch):
-    """obs_send_text 工具 → 内部委托给 _send_text_to_obs"""
+    """obs_send_text 工具 → 内部委托给 _send_text_to_obs，落到底层 obs_connection.call"""
     provider = _make_obs_provider(monkeypatch)
-    provider._send_text_to_obs = AsyncMock()
+    provider.mark_connected()
+    provider.obs_connection = MagicMock()
 
     result = await provider.invoke(ToolInvocation(tool_name="obs_send_text", arguments={"text": "hello"}))
 
     assert result.success is True
-    provider._send_text_to_obs.assert_awaited_once_with("hello", None)
+    provider.obs_connection.call.assert_called_once()  # 发送文本最终落到一次底层请求
 
 
 async def test_obs_switch_scene_tool_calls_switch_scene(monkeypatch):

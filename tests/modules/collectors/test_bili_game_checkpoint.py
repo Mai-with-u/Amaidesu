@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import cast, Any, Optional
 
 import pytest
 
@@ -27,21 +27,6 @@ def _make_checkpoint(tmp_path: Path) -> GameIdCheckpoint:
     return GameIdCheckpoint(path=tmp_path / "bili_game_id.json")
 
 
-def _make_client(
-    checkpoint: GameIdCheckpoint,
-    start_error_callback: Any = None,
-) -> BiliWebSocketClient:
-    return BiliWebSocketClient(
-        id_code="test-code",
-        app_id=123,
-        access_key="ak",
-        access_key_secret="sk",
-        api_host="https://mock.biliapi.test",
-        game_id_checkpoint=checkpoint,
-        start_error_callback=start_error_callback,
-    )
-
-
 class _FakeResponse:
     """替代 requests.Response：只暴露 json() / raise_for_status()。"""
 
@@ -55,16 +40,45 @@ class _FakeResponse:
         return None
 
 
-def _install_post_spy(client: BiliWebSocketClient, responses: list[_FakeResponse]) -> list[dict[str, Any]]:
-    """替换 _post_openapi 捕获请求体，按序返回预设响应。"""
-    calls: list[dict[str, Any]] = []
+class _ScriptedPost:
+    """openapi HTTP 传输替身：按序弹出预设响应并记录请求体，测试中途可追加响应。"""
 
-    def fake_post(*, url: str, headers: dict[str, str], body: str, timeout: int) -> _FakeResponse:
-        calls.append({"url": url, "body": json.loads(body)})
-        return responses.pop(0)
+    def __init__(self, responses: list[_FakeResponse]) -> None:
+        self.responses = responses
+        self.calls: list[dict[str, Any]] = []
 
-    client._post_openapi = fake_post  # type: ignore[method-assign]
-    return calls
+    def __call__(self, *, url: str, headers: dict[str, str], body: str, timeout: int) -> _FakeResponse:
+        self.calls.append({"url": url, "body": json.loads(body)})
+        return self.responses.pop(0)
+
+
+def _make_client(
+    checkpoint: GameIdCheckpoint,
+    start_error_callback: Any = None,
+    post_openapi: Optional[_ScriptedPost] = None,
+) -> BiliWebSocketClient:
+    """构造客户端；openapi HTTP 传输经构造器接缝注入，不经真实网络。"""
+    return BiliWebSocketClient(
+        id_code="test-code",
+        app_id=123,
+        access_key="ak",
+        access_key_secret="sk",
+        api_host="https://mock.biliapi.test",
+        game_id_checkpoint=checkpoint,
+        start_error_callback=start_error_callback,
+        post_openapi=cast(Any, post_openapi),
+    )
+
+
+def _make_spy_client(
+    checkpoint: GameIdCheckpoint,
+    responses: list[_FakeResponse],
+    start_error_callback: Any = None,
+) -> tuple[BiliWebSocketClient, _ScriptedPost]:
+    """客户端 + 请求体间谍，一并经构造器接缝装好。"""
+    post = _ScriptedPost(responses)
+    client = _make_client(checkpoint, start_error_callback=start_error_callback, post_openapi=post)
+    return client, post
 
 
 # ---------------- GameIdCheckpoint ----------------
@@ -98,15 +112,14 @@ async def test_clear_stale_game_ends_and_clears_checkpoint(tmp_path: Path) -> No
     """存在残留检查点：用传入的 game_id 调 end 并清空检查点"""
     cp = _make_checkpoint(tmp_path)
     cp.save("stale-game-1")
-    client = _make_client(cp)
+    client, post = _make_spy_client(cp, [_FakeResponse({"code": 0, "message": "0"})])
     client.game_id = ""  # 实例无状态：end 必须走传入参数而非实例属性
 
-    calls = _install_post_spy(client, [_FakeResponse({"code": 0, "message": "0"})])
     await client._clear_stale_game()
 
-    assert len(calls) == 1
-    assert calls[0]["url"].endswith("/v2/app/end")
-    assert calls[0]["body"]["game_id"] == "stale-game-1"
+    assert len(post.calls) == 1
+    assert post.calls[0]["url"].endswith("/v2/app/end")
+    assert post.calls[0]["body"]["game_id"] == "stale-game-1"
     assert cp.load() == ""
 
 
@@ -114,9 +127,8 @@ async def test_clear_stale_game_end_failure_not_blocking(tmp_path: Path) -> None
     """残留已失效等 end 错误一律忽略，检查点照常清空，不抛异常"""
     cp = _make_checkpoint(tmp_path)
     cp.save("stale-game-2")
-    client = _make_client(cp)
     # 服务端报错（如残留已失效）
-    _install_post_spy(client, [_FakeResponse({"code": 7002, "message": "房间重复游戏"})])
+    client, _ = _make_spy_client(cp, [_FakeResponse({"code": 7002, "message": "房间重复游戏"})])
 
     await client._clear_stale_game()
 
@@ -126,12 +138,11 @@ async def test_clear_stale_game_end_failure_not_blocking(tmp_path: Path) -> None
 async def test_clear_stale_game_no_checkpoint_is_noop(tmp_path: Path) -> None:
     """无残留检查点：不发任何请求"""
     cp = _make_checkpoint(tmp_path)
-    client = _make_client(cp)
-    calls = _install_post_spy(client, [])
+    client, post = _make_spy_client(cp, [])
 
     await client._clear_stale_game()
 
-    assert calls == []
+    assert post.calls == []
 
 
 # ---------------- app/start 与检查点、告警回调 ----------------
@@ -152,8 +163,7 @@ def _start_ok_response(game_id: str) -> _FakeResponse:
 async def test_start_success_writes_checkpoint(tmp_path: Path) -> None:
     """app/start 成功拿到 game_id 即写检查点"""
     cp = _make_checkpoint(tmp_path)
-    client = _make_client(cp)
-    _install_post_spy(client, [_start_ok_response("game-live-9")])
+    client, _ = _make_spy_client(cp, [_start_ok_response("game-live-9")])
 
     wss_link, auth_body = await client._get_websocket_info()
 
@@ -170,8 +180,9 @@ async def test_start_7002_notifies_callback_without_checkpoint(tmp_path: Path) -
     async def on_start_error(message: str) -> None:
         notified.append(message)
 
-    client = _make_client(cp, start_error_callback=on_start_error)
-    _install_post_spy(client, [_FakeResponse({"code": 7002, "message": "房间重复游戏"})])
+    client, _ = _make_spy_client(
+        cp, [_FakeResponse({"code": 7002, "message": "房间重复游戏"})], start_error_callback=on_start_error
+    )
 
     wss_link, auth_body = await client._get_websocket_info()
 
@@ -189,8 +200,9 @@ async def test_start_callback_exception_swallowed(tmp_path: Path) -> None:
         raise RuntimeError("callback boom")
 
     cp = _make_checkpoint(tmp_path)
-    client = _make_client(cp, start_error_callback=broken_callback)
-    _install_post_spy(client, [_FakeResponse({"code": 7002, "message": "房间重复游戏"})])
+    client, _ = _make_spy_client(
+        cp, [_FakeResponse({"code": 7002, "message": "房间重复游戏"})], start_error_callback=broken_callback
+    )
 
     wss_link, _ = await client._get_websocket_info()
     assert wss_link is None
@@ -199,16 +211,15 @@ async def test_start_callback_exception_swallowed(tmp_path: Path) -> None:
 async def test_end_app_success_clears_checkpoint(tmp_path: Path) -> None:
     """正常 end 成功后清空检查点；end 失败则保留供下次启动再清"""
     cp = _make_checkpoint(tmp_path)
-    client = _make_client(cp)
+    client, post = _make_spy_client(cp, [_FakeResponse({"code": 0, "message": "0"})])
     client.game_id = "game-live-9"
     cp.save("game-live-9")
 
-    _install_post_spy(client, [_FakeResponse({"code": 0, "message": "0"})])
     await client._end_app()
     assert cp.load() == ""
 
     cp.save("game-live-10")
-    _install_post_spy(client, [_FakeResponse({"code": 1, "message": "err"})])
+    post.responses.append(_FakeResponse({"code": 1, "message": "err"}))
     await client._end_app()
     assert cp.load() == "game-live-10"
 
@@ -244,13 +255,12 @@ async def test_collector_start_error_emits_core_error() -> None:
 async def test_end_app_noop_without_game_id(tmp_path: Path, stale: Any) -> None:
     """无 game_id（实例与传入皆空）时 end 直接跳过"""
     cp = _make_checkpoint(tmp_path)
-    client = _make_client(cp)
+    client, post = _make_spy_client(cp, [])
     client.game_id = ""
-    calls = _install_post_spy(client, [])
 
     await client._end_app(game_id=stale)
 
-    assert calls == []
+    assert post.calls == []
 
 
 # ---------------- 清残留与首次启动之间的冷却间隔 ----------------
@@ -287,8 +297,7 @@ async def test_run_waits_after_clearing_stale_game(tmp_path: Path, monkeypatch: 
 
     cp = _make_checkpoint(tmp_path)
     cp.save("stale-game-3")
-    client = _make_client(cp)
-    _install_post_spy(client, [_FakeResponse({"code": 0, "message": "0"})])
+    client, _ = _make_spy_client(cp, [_FakeResponse({"code": 0, "message": "0"})])
 
     sleeps = await _run_first_attempt_and_stop(client, monkeypatch)
 
@@ -299,8 +308,7 @@ async def test_run_starts_immediately_without_stale_game(tmp_path: Path, monkeyp
     """无残留：不做冷却等待，照常立即启动。"""
     from src.modules.collectors.bilibili.official.client.websocket_client import STALE_CLEAR_COOLDOWN_S
 
-    client = _make_client(_make_checkpoint(tmp_path))
-    _install_post_spy(client, [])
+    client, _ = _make_spy_client(_make_checkpoint(tmp_path), [])
 
     sleeps = await _run_first_attempt_and_stop(client, monkeypatch)
 

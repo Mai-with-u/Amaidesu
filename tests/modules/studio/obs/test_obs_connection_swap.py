@@ -73,9 +73,8 @@ async def test_disconnect_and_cleanup_drop_tools(monkeypatch: pytest.MonkeyPatch
     assert provider._connected is False
     assert provider.list_tools() == []  # 断连后工具不再暴露可调（缺陷修复点）
 
-    provider.mark_connected()
+    await provider.setup()  # 经生产装配路径进入"已启动"态
     provider.obs_connection = MagicMock(disconnect=MagicMock())
-    provider._has_started = True
     await provider.cleanup()
     assert provider.list_tools() == []
 

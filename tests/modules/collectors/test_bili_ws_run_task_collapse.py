@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import cast, Any, Callable, List, Optional
 
 import pytest
 
@@ -54,7 +54,10 @@ class _FakeWebSocket:
         self.closed = True
 
 
-def _make_client(checkpoint_path: Path) -> BiliWebSocketClient:
+def _make_client(
+    checkpoint_path: Path, post_openapi: Optional[Callable[..., _FakeResponse]] = None
+) -> BiliWebSocketClient:
+    """构造客户端；openapi HTTP 传输经构造器接缝注入，不经真实网络。"""
     client = BiliWebSocketClient(
         id_code="test-code",
         app_id=123,
@@ -62,18 +65,19 @@ def _make_client(checkpoint_path: Path) -> BiliWebSocketClient:
         access_key_secret="sk",
         api_host="https://mock.biliapi.test",
         game_id_checkpoint=GameIdCheckpoint(path=checkpoint_path),
+        post_openapi=cast(Any, post_openapi),
     )
     client.game_id = "game-run-1"  # 无 game_id 时 end/心跳直接跳过，测试前置一个
     return client
 
 
-def _install_ok_post(client: BiliWebSocketClient) -> None:
-    """end / 应用心跳等 HTTP 调用一律返回成功。"""
+def _ok_post() -> Callable[..., _FakeResponse]:
+    """end / 应用心跳等 HTTP 调用一律返回成功的传输替身。"""
 
     def fake_post(*, url: str, headers: dict[str, str], body: str, timeout: int) -> _FakeResponse:
         return _FakeResponse({"code": 0, "message": "0"})
 
-    client._post_openapi = fake_post  # type: ignore[method-assign]
+    return fake_post
 
 
 def _install_reconnect_recorder(client: BiliWebSocketClient, calls: List[int]) -> None:
@@ -100,8 +104,7 @@ def _install_single_connect(client: BiliWebSocketClient, websocket: _FakeWebSock
 
 async def test_recv_loop_exit_collapses_tasks_and_reconnects(tmp_path: Path) -> None:
     """接收循环退出（物理连接死）而应用心跳健康：收拢其余任务并进入重连。"""
-    client = _make_client(tmp_path / "bili_game_id.json")
-    _install_ok_post(client)
+    client = _make_client(tmp_path / "bili_game_id.json", post_openapi=_ok_post())
     reconnect_calls: List[int] = []
     _install_reconnect_recorder(client, reconnect_calls)
 
@@ -116,8 +119,7 @@ async def test_recv_loop_exit_collapses_tasks_and_reconnects(tmp_path: Path) -> 
 
 async def test_app_heartbeat_alone_exit_does_not_reconnect(tmp_path: Path) -> None:
     """应用心跳暂态失败单独退出：不触发重连，run() 继续等接收/WS 心跳。"""
-    client = _make_client(tmp_path / "bili_game_id.json")
-    _install_ok_post(client)
+    client = _make_client(tmp_path / "bili_game_id.json", post_openapi=_ok_post())
     reconnect_calls: List[int] = []
     _install_reconnect_recorder(client, reconnect_calls)
 
@@ -153,8 +155,7 @@ async def test_app_heartbeat_alone_exit_does_not_reconnect(tmp_path: Path) -> No
 
 async def test_app_session_expired_still_triggers_reconnect(tmp_path: Path) -> None:
     """应用心跳抛 AppSessionExpiredError：会话失效路径仍落重连。"""
-    client = _make_client(tmp_path / "bili_game_id.json")
-    _install_ok_post(client)
+    client = _make_client(tmp_path / "bili_game_id.json", post_openapi=_ok_post())
     reconnect_calls: List[int] = []
     _install_reconnect_recorder(client, reconnect_calls)
 

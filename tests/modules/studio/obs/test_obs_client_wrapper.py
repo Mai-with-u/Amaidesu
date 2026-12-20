@@ -80,8 +80,11 @@ class _FakeRequest:
         self.filled = data
 
 
-def make_client(answer: Optional[Dict[str, Any]] = None) -> tuple[ObsClient, _FakeObswsClient]:
-    fake = _FakeObswsClient(answer=answer)
+def make_client(
+    answer: Optional[Dict[str, Any]] = None, send_error: Optional[Exception] = None
+) -> tuple[ObsClient, _FakeObswsClient]:
+    """底层 obsws 替身经构造器接缝注入 ObsClient；send_error 建替身时就给定。"""
+    fake = _FakeObswsClient(answer=answer, send_error=send_error)
     _wire_replies(fake)
     client = ObsClient(host="127.0.0.1", port=4455, password="", timeout=1, client=fake)
     return client, fake
@@ -184,8 +187,7 @@ def test_call_timeout_raises_builtin_timeout() -> None:
 
 
 def test_call_send_error_propagates_and_cleans_pending_state() -> None:
-    client, fake = make_client()
-    fake.ws._send_error = RuntimeError("管道已断")
+    client, fake = make_client(send_error=RuntimeError("管道已断"))
     with pytest.raises(RuntimeError):
         client.call(_FakeRequest())
     # 失败后回执簿不留悬空条目
