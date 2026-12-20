@@ -7,6 +7,8 @@
 到达才显示第一段，其后把上屏文本切到下一段；``failed`` 照常显示该句全文
 （无声音也要给文本，原文由 ``speech_text`` 必选字段承载，不分段）；
 ``finished`` 清空。字幕与声音同锚：出声前字幕保持空窗，不领先语音。
+各事件的链级顺序、缺席与作废约定见 docs/architecture/event-system.md
+〈语音播放链时序契约〉节，本 docstring 只写本模块的消费纪律。
 
 首段显示与估算时钟同锚"真正出声"：流式引擎的 started 在合成前发布，从
 started 到真正出声隔着合成首块延迟加声卡预缓冲（量级可达数秒），首段若
@@ -42,8 +44,6 @@ started 到真正出声隔着合成首块延迟加声卡预缓冲（量级可达
 
 两道闸共用最短段显示时长（``_MIN_SEGMENT_SHOW_MS``，墙钟）：当前段上屏
 不足该时长不切，防细段闪切。
-
-utterance 结束（finished）后其迟到事件按 utterance_id 不匹配丢弃。
 
 引用弹幕（本句在回复谁的哪条发言）不随 ``tts.utterance.*`` 走：跟随器
 额外订阅 ``streamer.speech``，按 utterance_id 记住该句的回复目标

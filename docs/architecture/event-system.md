@@ -13,6 +13,7 @@ Amaidesu 采用**发布-订阅（Pub/Sub）模式**构建事件驱动架构，Ev
 - [事件事实表与拓扑](#事件事实表与拓扑)
 - [WS 类型规则](#ws-类型规则)
 - [事件载荷类型](#事件载荷类型)
+- [语音播放链时序契约](#语音播放链时序契约)
 - [事件注册机制](#事件注册机制)
 - [事件拦截器（Interceptor）](#事件拦截器interceptor)
 - [边界规则](#边界规则)
@@ -165,7 +166,7 @@ event_bus.reset_stats(event_name=None)
 - **`room.state.watched_count`**：状态子层（非行为流），不落明细表——主播侧 RoomState 承接为内存快照，经后台循环写 `live_sessions.audience_total`。数据源是 B 站 WATCHED_CHANGE 推送（累计观看人次，UV 口径）；open-live 协议无"当前在线人数"推送，`live_sessions.viewer_count` 暂无数据源、维持 0
 - **`rundown.changed`**：唯一变更边界（工具 / Dashboard / 编辑界面直写 / 装配层 load，四路同径），触发动作涵盖 load / goto / next（含 finish）/ renew / append / pause / resume；`by` 区分 agent/human/system；finish 时 `segment_id=""` 且 `index==total`；直写后游标重置时 `index==-1`
 - **`tts.utterance.*`**：终点广播，消费者不得触发新一轮决策（防环；与 TTS 是否启用正交）
-- **`tts.utterance.sentence_boundary`**：发布时机是停顿结束、声音恢复的时刻（不是停顿检出的时刻），载荷带停顿时长 `gap_duration_ms`——停在停顿中间发布会让字幕切换抢跑语音；字幕 follower 用该时长维护"累计说话时长"进度钟，段切换估算不把停顿算成说话
+- **`tts.utterance.sentence_boundary`**：发布时机与载荷语义见[语音播放链时序契约](#语音播放链时序契约)
 - **`streamer.speech`**：业务信号，与 TTS 启用正交；`utterance_id` 与 `tts.utterance.*` 共用关联键；`emotion` + `emotion_intensity` 必选（生产者保证必有值），面捕合成器订阅它，等这句开始播放（`tts.utterance.started`）时让表情浮现
 - **`tool.result.<tool_name>`**：事件名 emit 时动态填（`ToolSpec.result_event` 可定制）；工具执行完成即广播（无论成败）
 - **`live.wrapup.started` / `live.wrapup.cancelled`**：进入/取消"准备下播"（运营发起后、由主播自行收尾并结束场次的阶段）。唯一发布方是 `LiveSessionManager`（与 `live.started` / `live.ended` 同源）；主播 Agent 订阅后各触发一轮强制决策。两事件字段相同，一类多注册 + 判别字段 `action`（started / cancelled）。场次结束时准备下播状态随之清零，结束事实仍走 `live.ended`（载荷带 `in_wrapup` 标记结束那一刻是否处于准备下播中）
@@ -233,6 +234,41 @@ Dashboard WebSocket 的 `type` 字段 = **事件名直通**；例外是族折叠
 类与事件的完整绑定以注册表为准（`@register_event` 调用点，见下一节）。
 
 > `tts.utterance.*` 全族事件是终点广播：消费者不得基于这些事件触发新一轮决策（防环，见[边界规则](#边界规则)）。
+
+---
+
+## 语音播放链时序契约
+
+一次发言从合成到播放再到字幕跟随，事件按什么顺序发、哪些事件可能缺席、迟到事件如何作废——这些跨模块的时序约定只在本节声明一次；各模块（TTS 工具、播放路径静音检测分接、播放器子进程、字幕跟随器）的 docstring 只写自己内部的行为，不再各自复述。链路契约与代码不符时以代码为准。
+
+### 事件顺序
+
+一次发言（同一 `utterance_id`）的生命周期事件按此顺序发布：
+
+| 事件 | 含义与触发时机 |
+|------|----------------|
+| `tts.utterance.started` | TTS 引擎开始处理这次发声。流式引擎在合成开始前发布（首块 PCM 尚未在手，`duration_ms` 为空），全量引擎在 `play_audio` 调用时发布。载荷带 `speech_text` |
+| `tts.utterance.playback_started` | 播放路径分接在本次发声的首个音频块写进声卡时发布，与观众听到首声的时刻一致。流式引擎的 started 与真正出声之间隔着合成首块延迟与声卡预缓冲，"真正出声"以本事件为准 |
+| `tts.utterance.sentence_boundary`（零到多次） | 播放路径静音检测越过一句发声后的静音间隙时发布。**发布时机是停顿结束、声音恢复的时刻，不是停顿检出的时刻**——停在停顿中间发布会让字幕切换抢跑语音；载荷带停顿时长 `gap_duration_ms`（字幕跟随用它维护"累计说话时长"进度钟）。句尾静音没有"恢复时刻"，不发布 |
+| `tts.utterance.finished` | 播放完成，终结这次发声。`duration_ms` 按 PCM 样本数精确计算 |
+
+另有两类旁路终结事件：`failed`（合成或播放过程中任何阶段失败）与 `dropped`（播放队列确知未送到观众面前）。二者同样终结这次发声，其后不会再有该 `utterance_id` 的本族事件。
+
+### 缺席语义
+
+`playback_started` 与 `sentence_boundary` 由播放路径分接发布；分接未装配（或整句无声）时这两个事件**缺席**，消费方不得假设它们必然到来——字幕跟随器的兜底定时（started 之后迟迟未见出声信号也照常出字）正是为此而设。`started` / `finished` / `failed` / `dropped` 是 TTS 工具自身保证发布的事件，不在缺席之列。
+
+### 结算对账
+
+播放器子进程的会话结算消息带 `session_token`（主进程打开会话时下发的会话代号）；主进程收到结算时核对 token，旧会话的迟到结算直接丢弃，防止误清新会话的播放状态。
+
+### 作废规则
+
+`utterance_id` 是全链路关联键。一次发声终结（finished / failed / dropped）后到达的、`utterance_id` 与当前活跃发言不匹配的迟到事件，消费方一律丢弃。
+
+### 字幕跟随消费纪律（摘要）
+
+字幕跟随器以事件为优先信号，估算定时只作兜底；段切换宁可晚切、不早切。闸门与进度钟等机制细节见 `src/modules/subtitle/playback_follower.py` 模块 docstring。
 
 ---
 

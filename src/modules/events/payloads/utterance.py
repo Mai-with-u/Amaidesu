@@ -18,6 +18,8 @@
 - ``finished`` 时机：播放完成时刻（百毫秒级精度，不含硬件声卡缓冲残余）。
   ``duration_ms`` 由 PCM 样本数除以采样率精确计算得到。
 - ``failed`` 时机：合成或播放过程中任何阶段失败。
+- 跨事件的发布顺序、缺席与作废约定见 docs/architecture/event-system.md
+  〈语音播放链时序契约〉节；本文件只写各事件自身的时机与载荷语义。
 
 设计要点：
 - 三个事件分别对应不同的 Payload 类（started 含 ``speech_text`` 与 ``duration_ms``
@@ -181,10 +183,8 @@ class UtteranceSentenceBoundaryPayload(BasePayload):
     """播放音频越过一句发声后的静音间隙事件 Payload。
 
     事件名：``tts.utterance.sentence_boundary`` —— 播放路径边播边检测静音，
-    检出 ≥ 检测阈值（约 200ms）的间隙且此前确有发声后**不立即发布**：等同一
-    utterance 的音频恢复（检测器重新见到有声帧）才发布。发布时刻 = 声音恢复
-    时刻，即真实停顿的结束点——停顿中间发布会让字幕切换抢跑语音（停顿检出
-    时声音还要 0.3~0.9s 才恢复）。
+    由静音检测分接发布。为何等声音恢复才发布（而非停顿检出时刻）属链级
+    时序契约，见 docs/architecture/event-system.md〈语音播放链时序契约〉节。
     订阅者：字幕 follower（把上屏文本切到下一段，并用 ``gap_duration_ms``
     维护"累计说话时长"进度钟，段切换估算不把停顿算成说话）。
     终点广播，消费者不得触发新决策。
@@ -194,8 +194,8 @@ class UtteranceSentenceBoundaryPayload(BasePayload):
         segment_index: 本次发声内已发布的第几个间隙（从 1 起递增）；只作日志
             核对辅助，消费方按"收到即切下一段"行事，不依赖该值。
         gap_duration_ms: 该停顿的时长（毫秒，帧精度），等于声音恢复时刻减
-            间隙开始时刻。低于发布下限（约 300ms）的字间碎停顿不发布事件，
-            因此取值恒不低于该下限；带默认值保证旧消费者的兼容性。
+            间隙开始时刻。低于发布下限的字间碎停顿不发布事件；带默认值保证
+            旧消费者的兼容性。
         live_session_id: 场次主键（发布方不填，由场次盖章拦截器注入；0=未归属）。
         timestamp_ms: 声音恢复时刻（Unix 毫秒），即事件发布的时刻基准。
     """
@@ -226,7 +226,8 @@ class UtterancePlaybackStartedPayload(BasePayload):
     "块已写出"这一播放事实，与合成成败、检测器状态无关。
     订阅者：字幕 follower（把分段估算时钟的零点从 started 重锚到此，估算
     节奏不再跑在真正出声之前）。
-    播放路径未挂分接时本事件缺席，消费方须自带兜底。
+    本事件可能缺席（分接未装配时），缺席时消费方如何兜底属链级时序契约，
+    见 docs/architecture/event-system.md〈语音播放链时序契约〉节。
     终点广播，消费者不得触发新决策。
 
     Attributes:

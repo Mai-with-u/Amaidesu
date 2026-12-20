@@ -36,8 +36,9 @@
 - ``("status", stats_tuple, buffered_frames)`` 会话状态周期上报（统计快照）
 - ``("played", chunk)`` 刚播出的音频块（主进程分接/口型通路的数据源）
 - ``("finished", stats_tuple, driver_statuses, aborted, session_token)`` 会话结算
-  （``session_token`` 是主进程打开会话时下发的会话代号，供主进程识别并
-  忽略迟到/已被接管的旧会话结算，防止误清新会话状态）
+  （``session_token`` 是主进程打开会话时下发的会话代号；迟到结算如何作废
+  属链级时序契约，见 docs/architecture/event-system.md〈语音播放链时序
+  契约〉节）
 """
 
 from __future__ import annotations
