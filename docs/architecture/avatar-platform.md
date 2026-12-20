@@ -176,7 +176,7 @@ AI 主播大量时间不在说话：Planner 在想下一句、在看弹幕、在
 1. 写一个驱动（`name` / `ready()` / `apply(frame)`），把一帧规范通道写成本平台输入，挂到面捕合成器上；平台上做好的动作经 `register_clips` 登记
 2. 实现接口约定的全部方法，通过接口约定测试
 3. 风格化标记按"标记名 → 平台资源"登记，没有就如实说明不支持
-4. 在 `tools/bootstrap.py` 与 `config/registry.py` 两处登记
+4. 在 `src/modules/component_catalog.py` 的 `TOOL_PROVIDER_BINDINGS` 登记一条（工具注册与配置段校验都经这张单一源表对齐）
 
 ## 各平台机制要点
 

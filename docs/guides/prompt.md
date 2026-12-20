@@ -199,7 +199,7 @@ collectors_view = config_service.get_file_section("collectors")
 | `collectors.toml` | 采集器（顶层 `enabled` 名单 + 各采集器子段） |
 | `tools.toml` | 工具域（`[tools]` 提供者开关 / `disabled_tools` / `[tools.tasks]` 异步任务基建） |
 | `avatar.toml` | 虚拟形象域（`[avatar.platform]` 启用名单 + 各平台成员段 + `[avatar.lipsync]` 口型共享件） |
-| `model.toml` | 三层模型结构（`[[llm_providers]]` / `[[llm_models]]` / `[llm_profiles]` 六用途 profile） |
+| `model.toml` | 三层模型结构（`[[llm_providers]]` / `[[llm_models]]` / `[llm_profiles]` 十用途 profile） |
 | `storage.toml` | 顶层扁平存储（`[sqlite]`） |
 | `infra.toml` | 基础设施（`[tts]` / `[subtitle]` / `[dashboard]` / `[logging]` / `[interceptors.*]` / `[simulator]`） |
 

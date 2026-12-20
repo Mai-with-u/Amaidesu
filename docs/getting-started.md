@@ -77,7 +77,7 @@ config/
 
 - `[[llm_providers]]`：定义可复用的 API 连接
 - `[[llm_models]]`：登记模型标识与价格
-- `[llm_profiles]`：按**用途**组合 provider 与模型列表，支持故障切换；用途为 planner / replier / summary / minecraft / vision / simulator，六成员必填
+- `[llm_profiles]`：按**用途**组合 provider 与模型列表，支持故障切换；用途为 planner / replier / summary / settle / minecraft / minecraft_builder / vision / simulator / tts / verifier 的封闭集，各成员带缺省种子（全新安装不配置也可用）
 
 ```toml
 # config/model.toml
@@ -204,15 +204,15 @@ uv run python main.py --dry
 | `collectors.toml` | `enabled` + 各采集器同名段 | 采集器名单驱动装配；子段由包内 ConfigSchema 校验 |
 | `tools.toml` | `[tools]` | 提供者开关 + `disabled_tools` + 任务与健康管理段 |
 | `avatar.toml` | `[avatar.platform]` / `[avatar.platform.<名>]` / `[avatar.lipsync]` | 虚拟形象平台名单、各平台成员段与口型共享件 |
-| `model.toml` | `[[llm_providers]]` / `[[llm_models]]` / `[llm_profiles.<用途>]` | 三层模型结构；六用途 profile 必填 |
+| `model.toml` | `[[llm_providers]]` / `[[llm_models]]` / `[llm_profiles.<用途>]` | 三层模型结构；十用途 profile（封闭集，缺省种子兜底） |
 | `storage.toml` | `[sqlite]` | SQLite 连接（db_path / busy_timeout_ms） |
 | `infra.toml` | `[tts]` / `[subtitle]` / `[dashboard]` / `[logging]` 等 | 基础设施段集（hot 段：写后即时重载） |
 
 补充说明：
 
 - `tools.toml` 的提供者开关覆盖 `[tools.studio.*]` / `[tools.vision]` / `[tools.mcp]` / `[tools.web.*]`；另有 `[tools.tasks]` 与 `[tools.health]`
-- `model.toml` 的六用途 profile：planner / replier / summary / minecraft / vision / simulator
-- `infra.toml` 全段清单：`[tts]` / `[subtitle]` / `[dashboard]` / `[logging]` / `[simulator]` / `[events]` / `[agent_supervisor]` / `[interceptors.*]`
+- `model.toml` 的十用途 profile：planner / replier / summary / settle / minecraft / minecraft_builder / vision / simulator / tts / verifier
+- `infra.toml` 全段清单：`[tts]` / `[subtitle]` / `[events]` / `[interceptors.*]` / `[agent_supervisor]` / `[dashboard]` / `[logging]` / `[diagnostics]` / `[simulator]` / `[clipping]` / `[maigo_sync]` / `[prelive]` / `[maibot_sync]`
 - `agents.toml` 的 streamer 子树含 persona / context / proactive / background / command 等段
 
 > 字段权威定义在 `src/modules/config/*_schemas.py`；修改后加载管线自动写回补齐默认值；每文件 `[meta].version` 独立递进。

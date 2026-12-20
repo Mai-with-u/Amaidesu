@@ -109,7 +109,7 @@ subgraph StreamerAgent["StreamerAgent src/agents/streamer/"]
 
 - **采集器只发布不订阅下游结果事件**。采集器订阅任何下游 Agent/工具结果事件 = 禁止。采集器在 `collect()` 内构造 `RoomMessagePayload` 等事件载荷，经基类封装 `publish_room_message` 发布——按 message_type 映射事件名，缺身份键与未知类型有兜底（`collectors/base.py`）。
 - **工具异步结果走 `tool.result.<tool_name>`，不得回流到任何采集器**。
-  `tool.result.choose_option` 之类的结果事件由需要它的 Agent（如 Planner）订阅以驱动后续动作；任何采集器订阅 `tool.result.#` = 禁止。
+  `tool.result.minecraft_chat_send` 之类的结果事件由需要它的 Agent 侧订阅以驱动后续动作（现行订阅者是委派核心，经 `tool.result.#` 通配吸收工具结果）；任何采集器订阅 `tool.result.#` = 禁止。
 - **同步工具调用的返回值天然单向**。`await registry.invoke(ToolInvocation(tool_name=…, arguments=…))` 的返回值由调用方持有，工具实现不感知调用方后续动作，也不得反过来通过事件重新写入。
 - **Agent 内部子组件不跨子组件发"决策完成""输出完成"之类胶水事件**。Planner→Replier 是同 Agent 内部直接 await，不经事件中转。
 
@@ -222,7 +222,7 @@ v2 中不同数据走不同通道，不要混用：
 
 | 通道 | 用途 | 数据特征 | 典型事件/调用 |
 |------|------|---------|--------------|
-| **EventBus** | 元数据事件（房间消息、状态变更、工具结果、流程单变更、TTS 生命周期） | 小型 JSON/Pydantic 对象 | `room.message.danmaku` / `tool.result.choose_option` / `rundown.changed` / `tts.utterance.started` |
+| **EventBus** | 元数据事件（房间消息、状态变更、工具结果、流程单变更、TTS 生命周期） | 小型 JSON/Pydantic 对象 | `room.message.danmaku` / `tool.result.minecraft_chat_send` / `rundown.changed` / `tts.utterance.started` |
 | **ToolRegistry.invoke** | 同步/异步工具调用 | 调用方持有 `ToolExecutionResult` | `await registry.invoke(ToolInvocation(tool_name="streamer_reply", arguments=…))` / `await registry.invoke(ToolInvocation(tool_name="avatar_act", arguments=…))` |
 | **基础模块直调** | TTS 引擎由装配期注入，运行时绕过 ToolRegistry | 调用方持有引擎实例 | `await tts_engine.handle_speech(text, utterance_id)`（StreamerAgent 内部 speak 适配器；TTS 不在工具池中） |
 | **REST 控制接口直调** | 运营干预（递话/直派/硬取消，见 [ADR-034：Agent 干预原语](../decisions/034-agent-intervention-primitives.md)） | 同步请求-响应、语义化错误码；意图递给归属组件，不代写其内部状态 | `POST /api/v1/agents/{name}/prompt|delegate|tasks/{id}/cancel` → `AgentControl` |
