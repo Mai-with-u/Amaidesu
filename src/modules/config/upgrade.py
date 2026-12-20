@@ -1253,6 +1253,45 @@ _rename_replier_history_items = rename_key("agents.streamer", "replyer_history_i
 register_file_hook("agents.toml", "rename_replier_history_items", "2.0.55", _rename_replier_history_items)
 
 
+# collectors.toml v2.0.56：退役无消费的模板项配置——B 站官方采集器段的
+# enable_template_info / template_items，与 stt 段 message_config 子段里的同名键
+# （含嵌套的 [stt.message_config.template_items]）。键全库无消费方，删除后
+# 由加载管线按 Schema 校验，不剥离会让存量文件启动硬错。填了内容的
+# template_items 记警告说明数据已随键退役。对已迁移数据零变更（幂等）。
+_TEMPLATE_ITEMS_SECTIONS = ("bili_danmaku_official", "stt")
+_TEMPLATE_ITEMS_KEYS = ("enable_template_info", "template_items")
+
+
+def _drop_template_items(data: Dict[str, Any]) -> List[str]:
+    """collectors.toml v2.0.56：删 B 站官方采集器段与 stt.message_config 子段的模板项键。"""
+    changed: List[str] = []
+    for section_name in _TEMPLATE_ITEMS_SECTIONS:
+        section = data.get(section_name)
+        if not isinstance(section, dict):
+            continue
+        # stt 的两个键嵌在 message_config 子段里；B 站段是平铺的
+        targets: List[tuple[str, Dict[str, Any]]] = [(section_name, section)]
+        message_config = section.get("message_config")
+        if isinstance(message_config, dict):
+            targets.append((f"{section_name}.message_config", message_config))
+        for path_prefix, target in targets:
+            for key in _TEMPLATE_ITEMS_KEYS:
+                if key not in target:
+                    continue
+                value = target.pop(key)
+                if key == "template_items" and value:
+                    logger.warning(
+                        f"collectors.toml [{path_prefix}].template_items = {value!r} 已随键退役并删除："
+                        "全库没有消费方，消息模板内容不再有配置入口"
+                    )
+                changed.append(f"{path_prefix}.{key}")
+    return changed
+
+
+# 生产钩子登记：collectors.toml v2.0.56（模板项两键在 B 站官方采集器与 stt 段退役）
+register_file_hook("collectors.toml", "drop_template_items", "2.0.56", _drop_template_items)
+
+
 __all__ = [
     "FileUpgradeHook",
     "CrossFileHook",

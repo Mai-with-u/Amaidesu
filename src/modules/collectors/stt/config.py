@@ -137,12 +137,6 @@ class MessageConfig(BaseModel):
         description="接受的消息内容格式",
         json_schema_extra={"x-ui-advanced": True},
     )
-    enable_template_info: bool = Field(
-        default=False, title="启用模板项", description="是否启用消息模板", json_schema_extra={"x-ui-advanced": True}
-    )
-    template_items: Dict[str, Any] = Field(
-        default_factory=dict, title="模板项", description="消息模板内容", json_schema_extra={"x-ui-advanced": True}
-    )
     main_prompt_key: str = Field(
         default="reasoning_prompt_main",
         title="主提示词键",

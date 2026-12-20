@@ -786,6 +786,26 @@ def _check_bili_danmaku_message_config(d: Path) -> None:
     assert section["room_id"] == 12345  # 同段其他配置原样保留
 
 
+def _seed_template_items(d: Path) -> None:
+    doc: Any = _rewound(
+        d, "collectors.toml", "2.0.55"
+    )  # Any：tomlkit 的 Item 索引不在 pyright 严格类型内，与本文件既有 seed 同口径
+    doc["bili_danmaku_official"]["enable_template_info"] = True
+    doc["bili_danmaku_official"]["template_items"] = {"danmaku": "{uname} 说 {msg}"}
+    doc["stt"]["message_config"]["enable_template_info"] = True
+    doc["stt"]["message_config"]["template_items"] = {"voice": "语音消息"}
+    write_doc(d, "collectors.toml", doc)
+
+
+def _check_template_items(d: Path) -> None:
+    doc: Any = read_doc(d, "collectors.toml")  # Any：同上，tomlkit Item 索引与本文件既有 check 同口径
+    bili: Any = doc["bili_danmaku_official"]
+    assert "enable_template_info" not in bili and "template_items" not in bili
+    stt_message: Any = doc["stt"]["message_config"]  # 嵌套子段的两个键一并剥离
+    assert "enable_template_info" not in stt_message and "template_items" not in stt_message
+    assert doc["stt"]["message_config"]["user_id"] == "stt_user"  # 同段其他配置原样保留
+
+
 CASES = [
     Case("force-field-rename", ("agents.toml",), _seed_force, _check_force),
     Case("text-adv-fake-knobs", ("agents.toml",), _seed_text_adv, _check_text_adv),
@@ -882,6 +902,7 @@ CASES = [
         _seed_bili_danmaku_message_config,
         _check_bili_danmaku_message_config,
     ),
+    Case("template-items-retire", ("collectors.toml",), _seed_template_items, _check_template_items),
     Case("widget-html-page", ("infra.toml",), _seed_widget_html_page, _check_widget_html_page),
     Case(
         "maibot-sync-transcript-optional",
@@ -1018,6 +1039,7 @@ HOOK_COVERAGE: dict[str, tuple[str, str]] = {
     "tracking_recipes_to_arkit": ("case", "tracking-recipes-to-arkit"),
     "drop_minecraft_companion_collectors": ("case", "minecraft-companion-collectors"),
     "drop_bili_danmaku_message_config": ("case", "bili-danmaku-message-config"),
+    "drop_template_items": ("case", "template-items-retire"),
     "drop_profile_history_budget": ("case", "profile-history-budget"),
     "profile_give_up": ("case", "profile-give-up"),
     "siliconflow_embedding": ("case", "siliconflow-embedding-new-section"),

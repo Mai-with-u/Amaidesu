@@ -93,18 +93,6 @@ class BiliDanmakuOfficialCollector(BaseCollector):
             description="弹幕消息附带的上下文标签",
             json_schema_extra={"x-ui-advanced": True},
         )
-        enable_template_info: bool = Field(
-            default=False,
-            title="启用模板项",
-            description="是否启用消息模板",
-            json_schema_extra={"x-ui-advanced": True},
-        )
-        template_items: dict = Field(
-            default_factory=dict,
-            title="模板项",
-            description="消息模板内容",
-            json_schema_extra={"x-ui-advanced": True},
-        )
         # 是否 emit 语义域事件（默认 True）
         emit_semantic_events: bool = Field(
             default=True,
@@ -153,10 +141,6 @@ class BiliDanmakuOfficialCollector(BaseCollector):
             self.context_tags = None
         else:
             self.logger.info(f"将获取具有以下标签的上下文: {self.context_tags}")
-
-        self.template_items = None
-        if self.typed_config.enable_template_info:
-            self.template_items = self.typed_config.template_items
 
     async def _on_start(self) -> None:
         """开后台任务消费 collect()（内部 emit room.message.*）。"""

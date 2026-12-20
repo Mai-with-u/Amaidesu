@@ -1,6 +1,6 @@
 """BiliDanmakuOfficialCollector 的生命周期与消息处理路径测试。
 
-覆盖目标（改前覆盖率 70%）：context_tags / template_items 的配置规整、
+覆盖目标（改前覆盖率 70%）：context_tags 的配置规整、
 启停钩子、cleanup 的关闭与异常兜底、_run_websocket 的异常与结束信号、
 未识别消息类型的丢弃、缺 open_id 的身份丢弃。
 WebSocket 客户端以公有属性注入替身；不发起真实连接。
@@ -84,17 +84,6 @@ def test_context_tags_empty_list_gets_all_context() -> None:
 def test_context_tags_valid_list_kept() -> None:
     collector = make_collector(context_tags=["danmu"])
     assert collector.context_tags == ["danmu"]
-
-
-def test_template_enabled_without_items_keeps_empty_dict() -> None:
-    """template_items 无生产消费点：启用未配置只保留空 dict，不再告警。"""
-    collector = make_collector(enable_template_info=True, template_items={})
-    assert collector.template_items == {}
-
-
-def test_template_enabled_with_items_kept() -> None:
-    collector = make_collector(enable_template_info=True, template_items={"a": "b"})
-    assert collector.template_items == {"a": "b"}
 
 
 # ---------------- 消息处理 ----------------
