@@ -41,7 +41,7 @@ Amaidesu v1 采用 Input → Decision → Output 三阶段架构：InputCollecto
 
 拒绝。插件系统已在早期重构中移除；服务注册机制隐藏依赖关系，EventBus 显式订阅更可审计。
 
-### 以 MaiBot 为决策核心
+### 以 MaiBot 为规划器
 
 拒绝。两库架构已显著分化，桥接层维护成本高于收益；Amaidesu 需要面向直播场景的自主决策循环，而非通用对话决策。相关桥接组件（maibot_decider 等）已删除。
 

@@ -16,7 +16,7 @@
 2. **递话两个调用面**：LLM 工具 `framework_prompt`（与 `framework_delegate` 并排进 framework provider，目标解析与禁自派复用委派同款逻辑，受理不写记录）；运营 REST `POST /api/v1/agents/{name}/prompt`（source 固定 "operator"，200/404/409 三态）。否决复用调试 invoke 端点：技术可行 ≠ 语义正确（ADR-010 同判定——source 恒为 "dashboard-debug"、错误码无语义）。
 3. **硬取消原语 `cancel_task(task_id, source) -> bool`**（默认拒收，三件套之三）：取消经执行 Agent 写入委派记录（单写者规则不动，ADR-013），框架不代写。minecraft 覆写：清委派追踪清单 + 委派记录写 cancelled 终态 + 注入停手通知；软取消不打断当前工具调用，终态粘滞保证 LLM 迟到的收尾写不进记录。REST `POST /api/v1/agents/{name}/tasks/{task_id}/cancel`（404 = 不在名册或任务未知/已终态）。遗留的 `waiting_for_decision` 条目以取消作为手动清理手段。
 4. **运营直派 REST `POST /api/v1/agents/{name}/delegate`**：与 LLM 工具委派同一份委派记录（initiator="operator"、source="agent"），任务卡可见；拒收不登记（不留孤儿 accepted 条目）。
-5. **主播侧消化**：递话入提醒队列（上限 5，满拒收 409——必达语义不允许静默挤掉旧条目），不冒充弹幕、不进对话历史；下个决策窗以【运营提醒】段注入 Planner 参考块，取空即送达一次制。催醒新增 reminder 触发源：仅受防接龙最小间隔一条约束——总开关/每小时上限/话题要求是"自主找话说"的规矩，不辖运营递话；阻塞时队列保留到下一 tick。直播控制台"幕后提醒"模式的传输从 trigger-proactive 切换到本通道（trigger-proactive 保留 API 作纯催话/限流测试用途，界面不再默认暴露）。
+5. **主播侧消化**：递话入提醒队列（上限 5，满拒收 409——必达语义不允许静默挤掉旧条目），不冒充弹幕、不进对话历史；下个决策回合以【运营提醒】段注入 Planner 参考块，取空即送达一次制。催醒新增 reminder 触发源：仅受防接龙最小间隔一条约束——总开关/每小时上限/话题要求是"自主找话说"的规矩，不辖运营递话；阻塞时队列保留到下一 tick。直播控制台"幕后提醒"模式的传输从 trigger-proactive 切换到本通道（trigger-proactive 保留 API 作纯催话/限流测试用途，界面不再默认暴露）。
 6. **任务卡**：`GET /api/v1/tasks` + WS 补订阅 `task.changed`。进行中读 TaskLedger 记录快照；已完结从事件环形缓冲按 task_id 聚合终态末次载荷——`task.changed` 不落库，历史仅本次运行内成立（跨重启历史等回看事实持久化线，本线不抢地盘）。界面挂 Agent 页：任务卡列表 + 干预输入条（递话默认/委派两模式），卡上取消按钮。
 
 ## 替代方案（Alternatives）
