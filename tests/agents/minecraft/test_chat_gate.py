@@ -217,10 +217,11 @@ def test_recent_suggestions_render_with_source_identity_labels() -> None:
     gate.record_streamer_suggestion("修好桥再过河", source="未知渠道")
 
     rendered = gate.format_recent_human_lines()
-    assert "- [运营交代] 别往这里跑了，你困在死循环里了" in rendered
-    assert "- [直播间建议] 去东边河谷看看地形" in rendered
-    assert "- 随手记的一条补充" in rendered
-    assert "- 修好桥再过河" in rendered
+    # 渲染带相对年龄（刚记录=刚刚），模型据此刻分辨刚交代与早已办完的旧话
+    assert "- [运营交代·刚刚] 别往这里跑了，你困在死循环里了" in rendered
+    assert "- [直播间建议·刚刚] 去东边河谷看看地形" in rendered
+    assert "- 随手记的一条补充（刚刚）" in rendered
+    assert "- 修好桥再过河（刚刚）" in rendered
     # 旧标题不再冒充主播口吻
     assert "主播建议" not in rendered
 

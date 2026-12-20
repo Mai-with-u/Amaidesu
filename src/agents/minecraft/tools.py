@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import inspect
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, ClassVar, Dict, Iterable, List, Mapping, Optional, Union
+from typing import Any, Awaitable, Callable, ClassVar, Dict, Iterable, List, Mapping, Optional, Sequence, Union
 
 from src.modules.agents.game_tools import GameToolProvider, business_fail_result, run_dict_tool
 from src.modules.llm.context_meter import SECTION_SKILLS
@@ -761,6 +761,10 @@ class MinecraftToolProvider(GameToolProvider):
     problem_feedback_recorder: Optional[Callable[[Dict[str, Any]], Awaitable[Dict[str, Any]]]] = None
     # 待办或工作笔记写入后的持久化回调（按游戏与当前存档落库）
     on_work_docs_changed: Optional[Callable[[], Awaitable[None]]] = None
+    # 待办文档读/写结果与宿主挂账的运营递话条目的合并入口（lane 在 chat_gate；未注入时按无挂账渲染）
+    operator_todo_merger: Optional[Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]] = None
+    # 模型整表写待办后的对账回调（被标 done 的运营递话落终态；未注入时写完即止）
+    on_todos_written: Optional[Callable[[Sequence[Any]], Awaitable[None]]] = None
     # 钉住规矩增删后的通知回调（参数 durable_changed=True 表示持久规矩变动需落库；同时刷新推理固定层）
     on_rules_changed: Optional[Callable[[bool], Awaitable[None]]] = None
     # 当前是否处于游戏自主主控态的只读回调（由 Agent 注入；主控态下切换主播说明并拒绝主播代发游戏公屏）
@@ -979,14 +983,21 @@ class MinecraftToolProvider(GameToolProvider):
         shown = raw_action if isinstance(raw_action, str) else ("" if raw_action is None else str(raw_action))
         return business_fail_result(tool_name, started_ms, f"未知 action: {shown!r}（仅支持 read / write）")
 
+    def _merged_todo_doc(self) -> List[Dict[str, Any]]:
+        """待办文档（read / write 回执）附上宿主挂账的运营递话条目；未注入合并入口时按原样返回。"""
+        base: List[Dict[str, Any]] = self.state.todo_doc()["todos"]
+        return self.operator_todo_merger(base) if self.operator_todo_merger is not None else base
+
     async def _invoke_todo_read(self) -> Dict[str, Any]:
-        return {"tool": "todo", **self.state.todo_doc()}
+        return {"tool": "todo", "todos": self._merged_todo_doc()}
 
     async def _invoke_todo_write(self, todos: List[Any]) -> Dict[str, Any]:
         self.state.set_todos(todos)
+        if self.on_todos_written is not None:
+            await self.on_todos_written(self.state.todos)
         if self.on_work_docs_changed is not None:
             await self.on_work_docs_changed()
-        return {"success": True, "todos": self.state.todo_doc()["todos"]}
+        return {"success": True, "todos": self._merged_todo_doc()}
 
     async def _invoke_notebook(self, args: Dict[str, Any]) -> Dict[str, Any]:
         action = str(args.get("action", ""))

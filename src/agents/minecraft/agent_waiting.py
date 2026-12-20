@@ -10,7 +10,7 @@ import asyncio
 import json
 import re
 from copy import deepcopy
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from src.agents.minecraft.context import (
     STATE_KEY,
@@ -101,13 +101,23 @@ class WaitingMixin:
     def _unfinished_todos(self) -> bool:
         return any(todo.status != "done" for todo in self._mc_state.todos)
 
+    def _merge_operator_todos(self, model_todos: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """待办渲染合并宿主挂账的运营递话条目（lane 在 chat_gate，合并规则见其 merged_todo_doc）。"""
+        return self._chat_gate.merged_todo_doc(model_todos)
+
+    async def _on_todos_written(self, todos: Sequence[Any]) -> None:
+        """模型整表写待办后与运营递话挂账对账：被标 done 的递话落终态，从补充原话窗移除。"""
+        settled = self._chat_gate.reconcile_operator_todos(todos)
+        if settled:
+            self._logger.info(f"MinecraftAgent 运营递话待办已办结移除（编号：{','.join(str(n) for n in settled)}）")
+
     def _current_task_context(self) -> Dict[str, Any]:
         """恢复与集中整理都保留：原始指令、待办、笔记、在跑的目标与最近结束的目标，
         以及主播给生物起的名字（有才带：主播说"带上阿缕"时，身体要认得出阿缕是哪一只）
         和这个世界里拿过别人家的吃的（有才带：主人来问时认得出是自己拿的）。"""
         context: Dict[str, Any] = {
             "original_instructions": list(self._task_instructions),
-            "todo": self._mc_state.todo_doc()["todos"],
+            "todo": self._merge_operator_todos(self._mc_state.todo_doc()["todos"]),
             "notebook": self._mc_state.notebook,
             "background_goals": [deepcopy(note) for note in self._goal_records.all_notes_sorted()],
             "recently_finished_goals": self._goal_records.recent_finished(),

@@ -13,7 +13,7 @@
 - **分级唤醒判定**：私聊 / 点名 / 身边 / 近期互动同伴到窗产出 ``should_wake=True`` 的 ``[游戏公屏合批]``；
   独立到达的远处非点名游戏公屏进入有界旁听滑窗（``should_wake=False``），仅在行动步调用
   ``drain_eavesdrop()`` 时顺带取出，绝不主动唤醒；
-- **近期人类原话滚动窗**：同步维护最近 8 条游戏公屏原话与最近 4 条补充原话（运营交代 / 直播间建议等，按来源标注身份），供集中整理与重开上下文复用。
+- **近期人类原话滚动窗**：同步维护最近 8 条游戏公屏原话与最近 4 条补充原话（运营交代 / 直播间建议等，按来源标注身份并带相对年龄），供集中整理与重开上下文复用；运营递话另以未完成形态挂进待办渲染，模型整表写标 done 后才从窗里移除。
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import math
 import time
 from collections import deque
 from dataclasses import dataclass
-from typing import AbstractSet, Callable, Deque, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import AbstractSet, Any, Callable, Deque, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from src.agents.minecraft.chat_attribution import format_chat_sender
 from src.modules.events.payloads.game_chat import GameChatPayload
@@ -44,6 +44,8 @@ __all__ = [
     "ChatBatch",
     "ChatIngestResult",
     "MinecraftChatGate",
+    "OPERATOR_TODO_MARKER_PREFIX",
+    "operator_todo_marker",
 ]
 
 DEFAULT_BATCH_WINDOW_MS = 2_000
@@ -61,6 +63,10 @@ _MAX_DISTINCT_PER_SENDER = 3
 # 近期补充原话的来源身份标注：取值与 notice_router.PROMPT_SOURCE_LABELS 的递话来源对齐（operator=运营原话），
 # 直播间建议通道（receive_suggestion 默认来源 streamer）标直播间建议；未列出的来源中性呈现，不冒充主播口吻
 _SUGGESTION_SOURCE_LABELS = {"operator": "运营交代", "streamer": "直播间建议"}
+# 运营递话挂进待办渲染时的编号标记前缀，最终形态如「递话#R12：把熔炉里的铁取出来」。
+# 刻意不复用副屏便条的「#12」形态：state.sync_note_status 按「#纯数字」子串匹配待办做便条终态同步，
+# 「递话#12」会被它误认成 12 号便条改掉；「#R12」不含「#数字」子串，两套编号互不串扰
+OPERATOR_TODO_MARKER_PREFIX = "递话#R"
 # 持续刷屏判定窗口与连续唤醒门槛：30 秒内已连续唤醒满 3 次即开启最小唤醒冷却
 _SPAM_TRACK_WINDOW_MS = 30_000
 _SPAM_BURST_THRESHOLD = 3
@@ -110,6 +116,25 @@ class _RecentChatEntry:
             bracket_end = self.formatted_line.index("]")
             return f"{self.formatted_line[:bracket_end]}·{age}{self.formatted_line[bracket_end:]}"
         return f"[游戏公屏·{age}] {self.formatted_line}"
+
+
+def operator_todo_marker(number: int) -> str:
+    """运营递话待办条目的编号标记（如 ``递话#R12``）；形态选择理由见前缀常量处注释。"""
+    return f"{OPERATOR_TODO_MARKER_PREFIX}{int(number)}"
+
+
+@dataclass
+class _RecentSuggestionEntry:
+    """近期补充原话滚动窗中的单条记录（递话原文 + 记录时刻 + 运营递话的待办编号）。
+
+    ``number`` 仅运营来源（operator）分配，非 0 表示这条递话还挂着待办条目；
+    办结（模型整表写把对应标记条目标 done）时整条从窗里移除，不再注入后续请求。
+    """
+
+    source: str
+    text: str
+    timestamp_ms: int
+    number: int = 0
 
 
 def _sender_key(sender: str) -> str:
@@ -278,7 +303,9 @@ class MinecraftChatGate:
         self._spam_cooldown_active = False
         # 近期游戏公屏双向对话滚动窗（玩家游戏公屏 + 己方回复，带时间戳与 TTL 自动过期）与最近 4 条带来源标注的补充原话
         self._recent_chats: Deque[_RecentChatEntry] = deque(maxlen=self._max_recent_chats)
-        self._recent_suggestions: Deque[Tuple[str, str]] = deque(maxlen=self._max_recent_suggestions)
+        self._recent_suggestions: Deque[_RecentSuggestionEntry] = deque(maxlen=self._max_recent_suggestions)
+        # 运营递话待办编号发号器：本场内单调递增，随 clear()（开播/下播/停机）一并重置
+        self._operator_seq = 0
 
     def clear_pending_windows(self) -> None:
         """清空待发唤醒合并窗、旁听滑窗与刷屏冷却计时，保留近期人类原话滚动窗与互动同伴记录。
@@ -299,6 +326,7 @@ class MinecraftChatGate:
         self._partner_interactions.clear()
         self._recent_chats.clear()
         self._recent_suggestions.clear()
+        self._operator_seq = 0
 
     def note_partner_interaction(self, sender: str) -> None:
         """登记近期与某位玩家发生了对话或互动：接下来 2 分钟内其游戏公屏视为可唤醒同伴消息。"""
@@ -529,14 +557,23 @@ class MinecraftChatGate:
 
         ``source`` 是递话来源标识，与 notice_router 的 PROMPT_SOURCE_LABELS 取同一套取值
         （如 ``operator``）；渲染时按来源标注身份（运营交代 / 直播间建议），未知来源中性呈现。
+        记录时刻保留进条目（未提供时取注入时钟），渲染带相对年龄；运营来源另分配待办编号，
+        使该条递话以未完成形态挂进待办渲染，办结后才从窗里移除。
         """
-        _ = timestamp_ms
+        ts = int(self._clock()) if timestamp_ms is None else int(timestamp_ms)
         cleaned = " ".join((text or "").split())
         if not cleaned:
             return
-        if self._recent_suggestions and self._recent_suggestions[-1][1] == cleaned:
+        if self._recent_suggestions and self._recent_suggestions[-1].text == cleaned:
+            self._recent_suggestions[-1].timestamp_ms = ts
             return
-        self._recent_suggestions.append((source or "", cleaned))
+        number = 0
+        if source == "operator":
+            self._operator_seq += 1
+            number = self._operator_seq
+        self._recent_suggestions.append(
+            _RecentSuggestionEntry(source=source or "", text=cleaned, timestamp_ms=ts, number=number)
+        )
 
     def recent_player_chats(self, *, now_ms: Optional[int] = None) -> Tuple[str, ...]:
         """返回尚未过期的近期格式化玩家游戏公屏原话（旧 → 新，不含己方回复）。"""
@@ -565,7 +602,7 @@ class MinecraftChatGate:
 
     def recent_streamer_suggestions(self) -> Tuple[str, ...]:
         """返回最近至多 4 条补充原话文本（旧 → 新，不含来源标注）。"""
-        return tuple(text for _, text in self._recent_suggestions)
+        return tuple(entry.text for entry in self._recent_suggestions)
 
     def recent_human_texts(self, *, now_ms: Optional[int] = None) -> Tuple[str, ...]:
         """返回未过期游戏公屏双向正文与主播建议原文元组，供短期记忆检索做近端原文去重。
@@ -582,13 +619,14 @@ class MinecraftChatGate:
                 texts.append(f"你回过：{entry.raw_content}")
             elif entry.sender:
                 texts.append(f"{entry.sender}：{entry.raw_content}")
-        texts.extend(text for _, text in self._recent_suggestions)
+        texts.extend(entry.text for entry in self._recent_suggestions)
         return tuple(texts)
 
     def format_recent_human_lines(self, *, now_ms: Optional[int] = None) -> str:
         """把未过期的近期游戏公屏双向对话与补充原话渲染成紧凑文本块，供任务状态与集中整理保真。
 
-        补充原话逐条按记录时的来源标注身份（运营交代 / 直播间建议），来源未知的中性呈现。
+        补充原话逐条按记录时的来源标注身份（运营交代 / 直播间建议）并附相对年龄
+        （如 ``[运营交代·3小时前]``），来源未知的中性呈现；模型据此分辨刚交代与早已办完的旧话。
         """
         now = int(self._clock()) if now_ms is None else int(now_ms)
         dialogues = self.recent_chat_dialogues(now_ms=now)
@@ -597,13 +635,56 @@ class MinecraftChatGate:
         lines: List[str] = ["[近期人类原话]"]
         if self._recent_suggestions:
             lines.append("近期补充：")
-            for source, item in self._recent_suggestions:
-                label = _SUGGESTION_SOURCE_LABELS.get(source, "")
-                lines.append(f"- [{label}] {item}" if label else f"- {item}")
+            for entry in self._recent_suggestions:
+                age = _format_relative_age(now - entry.timestamp_ms)
+                label = _SUGGESTION_SOURCE_LABELS.get(entry.source, "")
+                lines.append(f"- [{label}·{age}] {entry.text}" if label else f"- {entry.text}（{age}）")
         if dialogues:
             lines.append("近期玩家游戏公屏：")
             lines.extend(f"- {item}" for item in dialogues)
         return "\n".join(lines)
+
+    def _operator_todo_content(self, entry: _RecentSuggestionEntry, now: int) -> str:
+        """渲染一条未完成运营递话的待办正文：编号标记 + 原文 + 相对年龄。"""
+        return f"{operator_todo_marker(entry.number)}：{entry.text}（{_format_relative_age(now - entry.timestamp_ms)}）"
+
+    def merged_todo_doc(self, model_todos: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """把模型整表写的待办与仍挂账的运营递话条目合并成最终渲染列表。
+
+        模型列表里还带着同号标记的递话条目以模型写的为准（不再重复追加，避免同一条出现两行）；
+        模型整表写整条丢了标记的递话仍以未完成形态补在尾部——待办是全量覆盖写，宿主侧挂账
+        不能被覆盖悄悄抹掉。运营递话条目的生命周期与本场一致：随 ``clear()``（开播/下播/停机）
+        一并清空，跨任务保留，``clear_todos_for_new_task`` 不触碰。
+        """
+        now = int(self._clock())
+        merged = [dict(item) for item in model_todos]
+        joined = "\n".join(str(item.get("content", "")) for item in merged)
+        for entry in self._recent_suggestions:
+            if entry.number <= 0 or operator_todo_marker(entry.number) in joined:
+                continue
+            merged.append({"content": self._operator_todo_content(entry, now), "status": "pending"})
+        return merged
+
+    def reconcile_operator_todos(self, todos: Sequence[Any]) -> Tuple[int, ...]:
+        """模型整表写待办后对账：标记条目被写成 done 的运营递话落终态，从补充原话窗移除。
+
+        模型整表写丢了标记不算终态（条目继续渲染）；``status`` 只有 pending/in_progress/done
+        三种，无单独的取消形态，故仅按 done 结清。返回被移除的编号（诊断日志用）。
+        """
+        done_numbers: set[int] = set()
+        for todo in todos:
+            content = str(getattr(todo, "content", "") or "")
+            status = str(getattr(todo, "status", "") or "")
+            for entry in self._recent_suggestions:
+                if entry.number > 0 and status == "done" and operator_todo_marker(entry.number) in content:
+                    done_numbers.add(entry.number)
+        if not done_numbers:
+            return ()
+        self._recent_suggestions = deque(
+            (entry for entry in self._recent_suggestions if entry.number not in done_numbers),
+            maxlen=self._max_recent_suggestions,
+        )
+        return tuple(sorted(done_numbers))
 
     @property
     def in_spam_cooldown(self) -> bool:

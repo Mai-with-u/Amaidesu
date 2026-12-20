@@ -31,6 +31,7 @@ from tests.agents.minecraft_v1_fakes import (
     _call,
     _resp,
     _wait_until,
+    history_messages,
     make_minecraft_agent,
     offline_config,
 )
@@ -160,7 +161,7 @@ async def test_consecutive_silence_nudges_escalate_with_task_summary_and_reset_a
         fake_clock.tick(75_000)
         agent.receive_silence_nudge(silent_ms=75_000)
         await _wait_until(lambda: step[0] >= 3 and not agent.batch_active)
-        first_nudge_text = str(llm.seen[2][-1].get("content") or "")
+        first_nudge_text = str(history_messages(llm.seen[2])[-1].get("content") or "")
         assert SILENCE_NUDGE_PREFIX in first_nudge_text
         assert "建造主屋" in first_nudge_text
         assert "不必硬聊" in first_nudge_text
@@ -169,7 +170,7 @@ async def test_consecutive_silence_nudges_escalate_with_task_summary_and_reset_a
         fake_clock.tick(75_000)
         agent.receive_silence_nudge(silent_ms=75_000)
         await _wait_until(lambda: step[0] >= 4 and len(commentaries) == 1 and not agent.batch_active)
-        second_nudge_text = str(llm.seen[3][-1].get("content") or "")
+        second_nudge_text = str(history_messages(llm.seen[3])[-1].get("content") or "")
         assert SILENCE_NUDGE_PREFIX in second_nudge_text
         assert "建造主屋" in second_nudge_text
         assert "连续第 2 次提醒" in second_nudge_text
@@ -180,7 +181,7 @@ async def test_consecutive_silence_nudges_escalate_with_task_summary_and_reset_a
         fake_clock.tick(75_000)
         agent.receive_silence_nudge(silent_ms=75_000)
         await _wait_until(lambda: step[0] >= 5 and not agent.batch_active)
-        after_speak_text = str(llm.seen[4][-1].get("content") or "")
+        after_speak_text = str(history_messages(llm.seen[4])[-1].get("content") or "")
         assert SILENCE_NUDGE_PREFIX in after_speak_text
         assert "不必硬聊" in after_speak_text
         assert "连续第 2 次提醒" not in after_speak_text
@@ -190,7 +191,7 @@ async def test_consecutive_silence_nudges_escalate_with_task_summary_and_reset_a
         fake_clock.tick(75_000)
         agent.receive_silence_nudge(silent_ms=75_000)
         await _wait_until(lambda: step[0] >= 6 and not agent.batch_active)
-        after_echo_text = str(llm.seen[5][-1].get("content") or "")
+        after_echo_text = str(history_messages(llm.seen[5])[-1].get("content") or "")
         assert "不必硬聊" in after_echo_text
         assert "连续第 2 次提醒" not in after_echo_text
     finally:
@@ -281,7 +282,7 @@ async def test_silence_nudge_streak_not_reset_when_commentary_accepted_but_not_s
         fake_clock.tick(75_000)
         agent.receive_silence_nudge(silent_ms=75_000)
         await _wait_until(lambda: step[0] >= 4 and not agent.batch_active)
-        second_nudge_text = str(llm.seen[3][-1].get("content") or "")
+        second_nudge_text = str(history_messages(llm.seen[3])[-1].get("content") or "")
         assert SILENCE_NUDGE_PREFIX in second_nudge_text
         assert "修围墙" in second_nudge_text
         assert "连续第 2 次提醒" in second_nudge_text

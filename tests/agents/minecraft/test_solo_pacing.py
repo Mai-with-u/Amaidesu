@@ -198,11 +198,13 @@ async def test_agent_emits_solo_pacing_nudge_after_15m_idle_and_resets_on_sugges
     obs_seq = [0]
 
     def script(messages: List[Dict[str, Any]]) -> Response:
-        last_role = str(messages[-1].get("role") or "")
-        last_text = str(messages[-1].get("content") or "")
+        # 逐请求临时尾部（当前时刻行）挂在最后：检测新到消息时扫描尾部几条历史，不依赖最后一条
+        tail_texts = "\n".join(
+            str(message.get("content") or "") for message in messages[-3:] if message.get("role") == "user"
+        )
         # 开局、收到直播间建议或收到玩家游戏公屏后各采一次自身坐标，确保小范围位置样本始终存在，
         # 从而严格检验“是否满 15 分钟无引导”而非因位置样本被清空而放空
-        if last_role == "user" and (obs_seq[0] == 0 or "[直播间建议]" in last_text or "一起探险" in last_text):
+        if obs_seq[0] == 0 or "[直播间建议]" in tail_texts or "一起探险" in tail_texts:
             obs_seq[0] += 1
             return _resp("先看下自己位置", calls=[_call("maicraft_observe", {"what": "self"}, f"obs-{obs_seq[0]}")])
         return _resp("知道了，先等新事件")

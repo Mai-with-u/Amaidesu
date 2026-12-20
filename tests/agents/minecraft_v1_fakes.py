@@ -11,6 +11,7 @@ import asyncio
 import inspect
 import base64
 import json
+import re
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from unittest.mock import AsyncMock, MagicMock
@@ -94,6 +95,31 @@ def _call(name: str, arguments: Dict[str, Any], call_id: str = "c1") -> ToolCall
 
 def _texts(messages: List[Dict[str, Any]]) -> str:
     return "\n".join(str(message.get("content") or "") for message in messages)
+
+
+# 逐请求临时尾部里的当前时刻行（见 agent_react._build_request_tail，只挂本次请求、不写历史）
+_CLOCK_LINE_RE = re.compile(r"\[现在 \d{2}:\d{2}\]")
+
+
+def _is_transient_tail_message(message: Dict[str, Any]) -> bool:
+    """判断请求末尾这条消息是不是逐请求临时尾部（时刻行或易逝图），不落历史。"""
+    content = message.get("content")
+    if isinstance(content, str):
+        return _CLOCK_LINE_RE.fullmatch(content) is not None
+    if isinstance(content, list):
+        parts = [part for part in content if isinstance(part, dict)]
+        has_image = any(part.get("type") == "image_ref" for part in parts)
+        has_transient_header = any(str(part.get("text", "")).startswith("[刚才") for part in parts)
+        return has_image and has_transient_header
+    return False
+
+
+def history_messages(request: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """剥掉一次请求尾部的逐请求临时消息（时刻行、易逝图），还原实际落进历史的部分。"""
+    messages = list(request)
+    while messages and _is_transient_tail_message(messages[-1]):
+        messages.pop()
+    return messages
 
 
 def _called(messages: List[Dict[str, Any]], tool: str) -> bool:

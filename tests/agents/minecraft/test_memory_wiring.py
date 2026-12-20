@@ -26,6 +26,7 @@ from tests.agents.minecraft_v1_fakes import (
     _resp,
     _texts,
     _wait_until,
+    history_messages,
     make_minecraft_agent,
     offline_config,
 )
@@ -319,7 +320,7 @@ async def test_landmark_arrival_attaches_passive_flash_at_tail_without_rewriting
         # 第 2 步尾部出现 [脑中闪过]，且头部系统提示词与主控交接简报完全未被改写
         assert llm.seen[0][0] == llm.seen[1][0]
         assert llm.seen[0][1] == llm.seen[1][1]
-        tail_content = str(llm.seen[1][-1].get("content") or "")
+        tail_content = str(history_messages(llm.seen[1])[-1].get("content") or "")
         assert "[脑中闪过]" in tail_content
         assert "北岸水车房的主齿轮拆了会停机" in tail_content
     finally:
@@ -525,7 +526,7 @@ async def test_passive_flash_returns_keyword_hit_under_slow_embedding() -> None:
         await bus.wait_until_drained()
         await _wait_until(lambda: len(llm.seen) > turns_before and not agent.batch_active)
 
-        tail_text = str(llm.seen[-1][-1].get("content") or "")
+        tail_text = str(history_messages(llm.seen[-1])[-1].get("content") or "")
         assert "[脑中闪过]" in tail_text
         assert "[刚刚] [本场规矩] 仓库地下的红石机关拉杆绝对不能乱拉" in tail_text
     finally:
@@ -651,7 +652,7 @@ async def test_self_chat_synced_to_gate_and_short_term_memory_without_self_wakeu
         )
         await bus.wait_until_drained()
         await _wait_until(lambda: len(llm.seen) > turns_before_pork and not agent.batch_active)
-        pork_tail = str(llm.seen[-1][-1].get("content") or "")
+        pork_tail = str(history_messages(llm.seen[-1])[-1].get("content") or "")
         assert "你要猪排吗" not in pork_tail
     finally:
         await agent.stop()
@@ -741,7 +742,7 @@ async def test_clock_domain_isolation_unix_payloads_decay_and_skill_wall_clock(d
             )
             await bus.wait_until_drained()
             await _wait_until(lambda: len(llm.seen) >= 3 and not agent.batch_active)
-            flash_12m_tail = str(llm.seen[-1][-1].get("content") or "")
+            flash_12m_tail = str(history_messages(llm.seen[-1])[-1].get("content") or "")
             assert "[12分钟前]" in flash_12m_tail
             assert "先去整理仓库啦" in flash_12m_tail
 
@@ -1210,7 +1211,7 @@ async def test_game_lead_sees_and_invokes_streamer_memory_correct_and_receives_i
             },
         )
         await _wait_until(lambda: len(llm.seen) > turns_before_stored and not agent.batch_active)
-        stored_notice = str(llm.seen[-1][-1].get("content") or "")
+        stored_notice = str(history_messages(llm.seen[-1])[-1].get("content") or "")
         assert "[身体] 往 PlayerA 放的木桶存进了 1 个 minecraft:diamond。" in stored_notice
         assert "（10, 64, 5）" not in stored_notice
 
@@ -1230,7 +1231,7 @@ async def test_game_lead_sees_and_invokes_streamer_memory_correct_and_receives_i
             },
         )
         await _wait_until(lambda: len(llm.seen) > turns_before_took and not agent.batch_active)
-        took_notice = str(llm.seen[-1][-1].get("content") or "")
+        took_notice = str(history_messages(llm.seen[-1])[-1].get("content") or "")
         assert "[身体] 从 PlayerA 放的箱子（20, 64, 8）拿了 1 个 minecraft:oak_planks。" in took_notice
     finally:
         await agent.stop()
@@ -1492,7 +1493,7 @@ async def test_opening_intent_triggers_passive_flash_with_exclude_texts_and_zero
 
             first_seen = llm.seen[0]
             msg0_snapshot = dict(first_seen[0])
-            tail_text = str(first_seen[-1].get("content") or "")
+            tail_text = str(history_messages(first_seen)[-1].get("content") or "")
             assert "[脑中闪过]" in tail_text
             assert "营地西边本来就有一座现成的下界门" in tail_text
             assert "营地西边本来就有一座现成的下界门" not in str(msg0_snapshot.get("content") or "")

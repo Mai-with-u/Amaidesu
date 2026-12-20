@@ -26,6 +26,7 @@ from tests.agents.minecraft_v1_fakes import (
     _reports,
     _resp,
     _wait_until,
+    history_messages,
     make_minecraft_agent,
 )
 
@@ -444,7 +445,8 @@ async def test_continue_task_context_deduplicates_unchanged_social_rules_and_kee
 
         agent.receive_delegation(instruction="采木头再采石头", task_id="d-cont-1")
         await _wait_until(lambda: not agent.batch_active and len(llm.seen) == 2)
-        first_batch_prefix = llm.seen[1]
+        # 逐请求临时尾部（当前时刻行、易逝图）不落历史：前缀比较先剥掉尾部再比
+        first_batch_prefix = history_messages(llm.seen[1])
 
         # 第 1 个后台目标完成，首次唤醒续做：交付完整状态，包含 world_social_rules
         server.finish(1, summary="第一趟木头采完")
@@ -455,8 +457,8 @@ async def test_continue_task_context_deduplicates_unchanged_social_rules_and_kee
         # 第 2 个后台目标完成，再次唤醒续做：world_social_rules 未变，只进 unchanged 列表，不重复输出规矩正文
         server.finish(2, summary="第二趟石头采完")
         await _wait_until(lambda: len(_reports(bus)) == 1 and not agent.batch_active)
-        final_seen = llm.seen[-1]
-        assert final_seen[: len(second_batch_seen)] == second_batch_seen
+        final_seen = history_messages(llm.seen[-1])
+        assert final_seen[: len(history_messages(second_batch_seen))] == history_messages(second_batch_seen)
 
         continue_blocks = [
             _flatten_content(m).split("[继续原游戏任务]\n", 1)[1]

@@ -533,6 +533,8 @@ class MinecraftAgent(
             snapshot_reader=self._state_snapshot,
             context_recall=self._recall_context if config.context.active_fold else None,
             on_work_docs_changed=self._save_work_docs,
+            on_todos_written=self._on_todos_written,
+            operator_todo_merger=self._merge_operator_todos,
             on_rules_changed=self._on_rules_changed,
             drawing_starter=self._drawing_builder.start if config.drawing_builder.enabled else None,
             problem_feedback_recorder=self._record_problem_feedback if self._problem_feedback_service else None,

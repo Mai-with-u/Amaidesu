@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from datetime import datetime
 from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -91,6 +92,24 @@ _RESTART_NOTICE = (
     "[系统] 上一段对话里有内容发不出去，已经整段丢掉。上面是原指令、待办与目标记录，下面是宿主刚读的现场；"
     "按这些接着做，之前看过的东西要用就重新查。"
 )
+
+
+def _current_clock_line() -> str:
+    """逐请求临时注入的当前本地时刻行（形如 ``[现在 22:06]``）。"""
+    return f"[现在 {datetime.now().strftime('%H:%M')}]"
+
+
+def _build_request_tail(transient_images_tail: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """装配只属于本次请求的尾部消息：当前时刻行在前、易逝图（若有）在后。
+
+    走行动步画面同一条“只拼进本次请求、绝不写回 ``loop.messages`` 历史”的接缝：
+    写进历史会永久占位、且每次都改历史尾部让前缀缓存失效；逐请求拼装则历史前缀
+    与上一次逐字一致、缓存照常命中。时刻行放在图之前，图仍是最后一条（既有形状不变）。
+    """
+    tail: List[Dict[str, Any]] = [{"role": "user", "content": _current_clock_line()}]
+    if transient_images_tail is not None:
+        tail.append(transient_images_tail)
+    return tail
 
 
 class _StepFlow(Enum):
@@ -711,10 +730,9 @@ class ReActMixin:
 
         # 行动步画面：每个行动步请求前自动拍一张当前视角挂进易逝图（规则无例外，拍不成重挂最近一张）
         await self._attach_step_picture()
-        # 上一步看过的截图只挂在这一次请求尾部，不写回历史：下一步请求时它已消失，
+        # 上一步看过的截图与当前时刻行只挂在这一次请求尾部，不写回历史：下一步请求时它们已消失，
         # 历史前缀与这一次逐字一致，缓存照常命中；画面内容由模型这一步的说明带下去
-        tail = self._transient_images.drain()
-        loop.request_messages = [*loop.messages, tail] if tail is not None else loop.messages
+        loop.request_messages = [*loop.messages, *_build_request_tail(self._transient_images.drain())]
         self._prefix_guard.observe(loop.messages)
         return True
 
