@@ -122,7 +122,7 @@ tool = "text_adv_advance"
 | 启动日志有"感知读屏未装配"警告 | `[tools.vision].enabled = false`，读屏永远不会成功 |
 | `game.error`：未找到游戏窗口 | `game_window_title_keyword` 配置不当或窗口未打开 |
 | `game.error`：失去前台焦点 / 几何不可得 | 游戏窗口被切走或关闭，护栏按设计停机 |
-| 日志持续"读屏解析失败（本轮跳过）" | VLM 回复不合规约格式，检查视觉模型能力与 `vlm_timeout_ms` 是否够用 |
+| 日志持续"读屏解析失败（本轮跳过）" | VLM 回复不合规约格式，日志里带 `parse_error` 原因——先按原因检查视觉模型能力或提示词约定 |
 | `text_adv_choose` 返回失败 | 点击后画面未变化（选项可能已失效），先 `get_state` 看当前屏再决定 |
 
 ## 开发者视角

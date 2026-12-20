@@ -25,7 +25,7 @@ class ToolHealthPayload(BasePayload):
     """
     工具健康状态变更事件 Payload（熔断/恢复跃迁广播）
 
-    事件名：emit 时使用具体名 ``tool.health.<tool_name>``（如 ``tool.health.maicraft_speak``）；
+    事件名：emit 时使用具体名 ``tool.health.<tool_name>``（如 ``tool.health.minecraft_chat_send``）；
     订阅者通常使用通配模式 ``event_bus.on("tool.health.#", ...)`` 一站式监听，
     handler 内按 ``tool_name`` 字段分发。
 
@@ -33,8 +33,8 @@ class ToolHealthPayload(BasePayload):
     订阅者：Dashboard EventBroadcaster（转发 WebSocket 供前端展示健康徽标）
 
     Attributes:
-        tool_name: 工具注册名（含 provider 前缀，如 "maicraft_speak"）
-        provider: 工具所属 provider 标识（如 "maicraft"/"vision"）
+        tool_name: 工具注册名（含 provider 前缀，如 "minecraft_chat_send"）
+        provider: 工具所属 provider 标识（如 "minecraft"/"vision"）
         state: 跃迁后状态（open=已熔断摘除 / closed=恢复可用）
         failure_count: 触发跃迁时累计的连续失败次数
         last_error: 最近一次失败的错误信息（closed 跃迁时为空字符串）
@@ -59,8 +59,8 @@ class ToolHealthPayload(BasePayload):
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
-                "tool_name": "maicraft_speak",
-                "provider": "maicraft",
+                "tool_name": "minecraft_chat_send",
+                "provider": "minecraft",
                 "state": "open",
                 "failure_count": 3,
                 "last_error": "ConnectionError: MCP server 未连接且重连失败",

@@ -4,9 +4,9 @@
 定义 ``ToolResultPayload`` 类（不绑定具体 ``tool.result.<name>`` 事件名）。
 
 契约约定：
-- emit 时使用具体名（``tool.result.speak`` / ``tool.result.summarize_timeline``）
+- emit 时使用具体名（``tool.result.minecraft_chat_send`` / ``tool.result.minecraft_todo``）
 - 订阅者可一站式监听 ``tool.result.#`` 通配，按 ``tool_name`` 字段分发
-- 工具执行层在完成后写对应存储（speak→live_chat、summarize→timeline_summary）；
+- 工具执行层在完成后自行写对应存储；
   本 Payload **不直接落存储**
 """
 
@@ -26,7 +26,7 @@ class ToolResultPayload(BasePayload):
     """
     异步工具结果事件 Payload（fire-and-forget → 结果回传通道）
 
-    事件名：emit 时使用具体名 ``tool.result.<tool_name>``（如 ``tool.result.speak``）；
+    事件名：emit 时使用具体名 ``tool.result.<tool_name>``（如 ``tool.result.minecraft_chat_send``）；
     订阅者通常使用通配模式 ``event_bus.on("tool.result.#", ...)`` 一站式监听，
     handler 内按 ``tool_name`` 字段分发到对应工具回调。
 
@@ -34,7 +34,7 @@ class ToolResultPayload(BasePayload):
     订阅者：Planner（订 ``tool.result.#``，handler 按 ``tool_name`` 分发）
 
     Attributes:
-        tool_name: 工具名（与 emit 时使用的具体事件名后缀一致，如 "speak"/"summarize_timeline"）
+        tool_name: 工具名（与 emit 时使用的具体事件名后缀一致，如 "minecraft_chat_send"/"minecraft_todo"）
         live_session_id: 场次主键（live_sessions.id）。发布方不填，由事件总线的
             场次盖章拦截器统一注入当前进行中场次；0 表示未归属。
         round_id: 关联的决策轮次 ID（可选）。工具调用发生在某轮决策上下文内时
@@ -50,7 +50,7 @@ class ToolResultPayload(BasePayload):
         timestamp_ms: 完成时刻（Unix 毫秒）
     """
 
-    tool_name: str = Field(..., description="工具名（与具体事件名后缀一致，如 'speak'/'summarize_timeline'）")
+    tool_name: str = Field(..., description="工具名（与具体事件名后缀一致，如 'minecraft_chat_send'/'minecraft_todo'）")
     live_session_id: int = Field(
         default=0,
         description="场次主键（live_sessions.id）。发布方不填，由场次盖章拦截器注入当前进行中场次；0 表示未归属。",
@@ -81,9 +81,9 @@ class ToolResultPayload(BasePayload):
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
-                "tool_name": "speak",
+                "tool_name": "minecraft_chat_send",
                 "status": "success",
-                "result": {"speech_text": "你好！很高兴见到你~", "audio_duration_ms": 3200},
+                "result": {"delivered": True, "detail": ""},
                 "error_message": "",
                 "timestamp_ms": 1706745600000,
             }

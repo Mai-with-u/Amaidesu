@@ -53,7 +53,7 @@
 | **tts** | 一次发声实例的生命周期（开始 / 完成 / 失败），`utterance_id` 全链路串联；**终点广播**，消费者不得触发新决策 | `tts.utterance.started` / `tts.utterance.finished` / `tts.utterance.failed` |
 | **task** | 异步任务生命周期（受理 → 进行中含决策点 → 终态）。发起方订阅按 `payload.initiator` 过滤唤醒；**通知是提示、查询是事实源**（记录表是事实源） | `task.changed` |
 | **background** | 后台长任务可见性：进程内"有开始、有结束、可报进度"的长任务（下播整理、记忆索引补算）在登记/更新进度/注销时各发一条，载荷带该任务完整现状 | `background.task.changed` |
-| **tool**（通配前缀） | 异步工具结果 / 工具健康切换。**通配 pattern**：`tool.result.#` / `tool.health.#` 一站式监听；emit 时用具体名 `tool.result.<tool_name>` | `tool.result.speak` / `tool.health.maicraft_speak` |
+| **tool**（通配前缀） | 异步工具结果 / 工具健康切换。**通配 pattern**：`tool.result.#` / `tool.health.#` 一站式监听；emit 时用具体名 `tool.result.<tool_name>` | `tool.result.minecraft_chat_send` / `tool.health.minecraft_chat_send` |
 | **agent** | Agent 控制接口事实：Agent 收到提示（`agent.prompted`）与回复投递（`agent.replied`） | `agent.prompted` / `agent.replied` |
 
 **`live_session_id` 注入**：room / game 事件携带 `live_session_id`（int 场次主键），发布方不填，由场次盖章拦截器注入。
@@ -168,7 +168,7 @@ payload 类与事件名的绑定分两条规则，判定依据是**形状**与**
 
 | ✅ 统一通配 | ❌ 散落到域 |
 |---|---|
-| `tool.result.speak` / `tool.result.summarize_timeline` | `output.speak.done` / `planner.timeline_ready`（散到输出域 / planner 域） |
+| `tool.result.minecraft_chat_send` / `tool.result.minecraft_todo` | `output.speak.done` / `planner.timeline_ready`（散到输出域 / planner 域） |
 
 **特殊命名**：`tool.result.#` 是**通配订阅专用模式**（`CoreEvents.TOOL_RESULT_WILDCARD`），不是被 emit 的具体事件名。emit 时使用具体名 `tool.result.<tool_name>`，订阅者 `event_bus.on("tool.result.#", ...)` 一站式监听后按 `payload.tool_name` 字段分发。
 

@@ -77,7 +77,7 @@ Q3（数据源型并行判据）
         ↓ 取出一批弹幕
 7. DecisionRoundExecutor.execute(batch, forced=…, trigger_cause=…, proactive=…) → Planner.plan(batch, forced=…, proactive=…, history=…, rundown_text=…, …)
          ↓ Planner ReAct 循环：chat_messages + 工具列表（ToolRegistry 全量 + reply 局部工具）
-         ↓ 每步 tool_calls 串行执行（查游戏状态/记忆等 → 观察 tool role 作为观察返回），max_steps=8 防失控
+         ↓ 每步 tool_calls 串行执行（查游戏状态/记忆等 → 观察 tool role 作为观察返回），步数上限见 Planner 配置（默认值在 src/agents/streamer/config.py）防失控
 8. LLM 调 reply(意图参数 {topic_summary, reply_guidance, target})
          ↓ Planner 循环内直连 _reply_provider.invoke（局部工具，不进 ToolRegistry）
 9. ReplyToolProvider.invoke(invocation)
@@ -91,7 +91,7 @@ Q3（数据源型并行判据）
    （自动情绪路径，主播域零平台知识——见 [ADR-023：虚拟形象平台无关边界](../../decisions/023-avatar-platform-agnostic-boundary.md)）
          ↓
 13. 队列 worker 串行 await speak(text, utterance_id)（speak 是构造期注入的适配器，绑定装配期由 build_tts_infrastructure 选中的 tts_engine.handle_speech）→ 引擎合成 + 播放
-    （TTS 引擎自身——基础模块，非工具——发布 tts.utterance.started/finished/failed 事件供字幕等消费者订阅；ToolRegistry 中零 TTS 条目）
+    （TTS 引擎自身——基础模块，非工具——发布 tts.utterance.* 全族事件供字幕等消费者订阅，全集见 [TTS 架构文档](../../architecture/tts.md)；ToolRegistry 中零 TTS 条目）
          ↓
 14. 音频经 AudioDeviceManager（src/modules/audio/）输出到扬声器；播放器分接（AudioSink
     协议）把音频复制递入口型分析器（共享件，[avatar.lipsync]）——见 [ADR-024：口型分析帧通道](../../decisions/024-lipsync-frame-channel.md)
@@ -101,11 +101,11 @@ Q3（数据源型并行判据）
 
 | 环节 | 实现位置 | 备注 |
 |------|----------|------|
-| 采集器 emit `room.message.danmaku` | `src/modules/collectors/console/console_input_collector.py::_emit_semantic_event` | 数据源换 = 替换采集器（`console_input` / `bili_danmaku_official` 等） |
+| 采集器 emit `room.message.danmaku` | 基类 `src/modules/collectors/base.py::publish_room_message`（`console_input_collector.py` 等采集器调用） | 数据源换 = 替换采集器（`console_input` / `bili_danmaku_official` 等） |
 | 拦截器配置 | `config/infra.toml` 的 `[interceptors.rate_limit]` / `[interceptors.similar_filter]` | 启停由 `enabled` 标志控制 |
 | Agent 订阅 | `src/agents/streamer/session_events.py::_subscribe_events` | 在 `_on_start` 中挂；EventBus 类型化订阅（`model_class` 必填），无优先级参数 |
 | 弹幕聚合 | `src/agents/streamer/message_buffer.py` | 批窗口规则（`should_flush`）；强制响应按消息类型判定（`message_intake`） |
-| Planner ReAct 决策 | `src/agents/streamer/planner.py` | LLM 用途 profile 名 `planner`；工具列表=registry 全量+reply；`planner_max_steps=8` |
+| Planner ReAct 决策 | `src/agents/streamer/planner.py` | LLM 用途 profile 名 `planner`；工具列表=registry 全量+reply；步数上限键 `planner_max_steps`（默认值见 `src/agents/streamer/config.py`） |
 | Reply 工具 | `src/agents/streamer/tools/reply_tool.py` | 局部工具（不进 ToolRegistry）；Planner 循环内直连 invoke |
 | Replier 表达 | `src/agents/streamer/replier.py` | 调 `replier` profile + WordFilter；复古提示词生成纯文本，不发送工具；情绪由 Planner 提供 |
 | 发声队列 | `src/agents/streamer/utterance_queue.py` | FIFO 串行；满时丢最旧；单条 render_timeout_ms 看门狗；构造期注入 `speak` 适配器（绑定 `tts_engine.handle_speech`） |

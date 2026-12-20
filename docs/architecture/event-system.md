@@ -412,8 +412,8 @@ await event_bus.cleanup()
 
 ```python
 async def handle_any_tool_result(event_name: str, data: ToolResultPayload, source: str):
-    # event_name 形如 "tool.result.speak"；handler 内按 payload 字段分发
-    if data.tool_name == "speak":
+    # event_name 形如 "tool.result.minecraft_chat_send"；handler 内按 payload 字段分发
+    if data.tool_name == "minecraft_chat_send":
         await on_speak_completed(data)
 
 # 一站式监听所有工具结果（AMQP topic 风格通配）
@@ -421,9 +421,9 @@ event_bus.on(CoreEvents.TOOL_RESULT_WILDCARD, handle_any_tool_result, model_clas
 
 # emit 时使用具体名
 await event_bus.emit(
-    "tool.result.speak",
-    ToolResultPayload(tool_name="speak", status="success", result={...}),
-    source="speak_tool",
+    "tool.result.minecraft_chat_send",
+    ToolResultPayload(tool_name="minecraft_chat_send", status="success", result={...}),
+    source="minecraft",
 )
 ```
 
