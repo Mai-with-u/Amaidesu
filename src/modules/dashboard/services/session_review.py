@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
 from src.modules.dashboard.schemas.review import (
     CompareMetricsItem,
@@ -47,6 +47,8 @@ from src.modules.dashboard.services.llm_stats import cache_hit_rate
 from src.modules.dashboard.services.session_events import SessionEventReader
 from src.modules.events.names import CoreEvents
 from src.modules.logging import get_logger
+from src.modules.storage.models.chat import SessionSpeaker, SessionSpeechMoment
+from src.modules.storage.models.events import GameEventRecord, GameEventTypeCount
 from src.modules.storage.repos.tool_calls import ToolCallRepo
 from src.modules.tools.tasks import TERMINAL_TASK_STATES
 from src.modules.types.currency import to_cny
@@ -78,6 +80,48 @@ _PARTIAL_RESULT_STATUS = "partial"
 
 # 失败原因分布里无原因信息的兜底归组键
 _FAILURE_REASON_UNKNOWN = "未知"
+
+
+class ChatReviewReader(Protocol):
+    """复盘聚合需要的对话侧读口：``ChatRepo`` 满足它，测试可换内存假件。"""
+
+    async def summarize_sessions(self, *, live_session_ids: List[int]) -> Dict[str, Any]: ...
+
+    async def list_assistant_speech_by_session(self, *, live_session_ids: List[int]) -> List[SessionSpeechMoment]: ...
+
+    async def count_danmaku_by_session(self, *, live_session_ids: List[int]) -> Dict[int, int]: ...
+
+    async def count_session_viewer_cohorts(self, *, live_session_id: int, started_at_ms: int) -> Dict[str, int]: ...
+
+    async def list_session_speakers(self, *, live_session_id: int, limit: int = ...) -> List[SessionSpeaker]: ...
+
+
+class LLMReviewStatsReader(Protocol):
+    """复盘聚合需要的 LLM 统计读口：``LLMRepo`` 满足它，测试可换内存假件。"""
+
+    async def review_window_stats(
+        self,
+        *,
+        windows: List[Tuple[int, int]],
+        slow_thresholds: Optional[Dict[str, int]] = ...,
+    ) -> Tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]: ...
+
+    async def review_session_stats(
+        self,
+        *,
+        live_session_ids: List[int],
+        slow_thresholds: Optional[Dict[str, int]] = ...,
+    ) -> Dict[int, Dict[str, Any]]: ...
+
+
+class GameEventReviewReader(Protocol):
+    """复盘聚合需要的游戏事件读口：``EventRepo`` 满足它，测试可换内存假件。"""
+
+    async def count_game_events_by_type(self, *, live_session_ids: List[int]) -> List[GameEventTypeCount]: ...
+
+    async def list_session_game_events(self, *, live_session_id: int, limit: int = ...) -> List[GameEventRecord]: ...
+
+    async def count_game_events_by_session(self, *, live_session_ids: Sequence[int]) -> Dict[int, int]: ...
 
 
 def percentile(sorted_values: Sequence[float], q: float) -> Optional[float]:
@@ -171,9 +215,9 @@ class SessionReviewAggregator:
     def __init__(
         self,
         *,
-        chat_repo: Optional[object] = None,
-        llm_repo: Optional[object] = None,
-        event_repo: Optional[object] = None,
+        chat_repo: Optional[ChatReviewReader] = None,
+        llm_repo: Optional[LLMReviewStatsReader] = None,
+        event_repo: Optional[GameEventReviewReader] = None,
         event_reader: Optional[SessionEventReader] = None,
         tool_repo: Optional[ToolCallRepo] = None,
         slow_thresholds: Optional[Dict[str, int]] = None,
@@ -273,7 +317,7 @@ class SessionReviewAggregator:
         if self.chat_repo is None:
             return chips, speech, speech_ts
 
-        summary = await self.chat_repo.summarize_sessions(live_session_ids=[sid])  # type: ignore[attr-defined]
+        summary = await self.chat_repo.summarize_sessions(live_session_ids=[sid])
         chips = ReviewChips(
             danmaku_count=int(summary.get("danmaku_count") or 0),
             enter_count=int(summary.get("enter_count") or 0),
@@ -283,7 +327,7 @@ class SessionReviewAggregator:
             super_chat_total_cny=cny_total(dict(summary.get("super_chat_total_by_currency") or {})),
         )
 
-        speech_rows = await self.chat_repo.list_assistant_speech_by_session(live_session_ids=[sid])  # type: ignore[attr-defined]
+        speech_rows = await self.chat_repo.list_assistant_speech_by_session(live_session_ids=[sid])
         speech_ts = sorted(moment.timestamp_ms for moment in speech_rows)
         silence, silence_start = longest_silence(speech_ts, window_start, window_end)
         speech = ReviewSpeech(
@@ -302,9 +346,7 @@ class SessionReviewAggregator:
         if self.llm_repo is None:
             return review_llm, series
 
-        stats = await self.llm_repo.review_window_stats(  # type: ignore[attr-defined,union-attr]
-            windows=[window], slow_thresholds=self.slow_thresholds
-        )
+        stats = await self.llm_repo.review_window_stats(windows=[window], slow_thresholds=self.slow_thresholds)
         overall_row, profile_rows, series_rows = stats
         review_llm.overall = self._domain_from_row(overall_row, profile_name="")
         review_llm.by_profile = [
@@ -406,12 +448,10 @@ class SessionReviewAggregator:
     async def _game_section(self, sid: int, records: List["EventRecord"]) -> ReviewGame:
         game = ReviewGame()
         if self.event_repo is not None:
-            rows = await self.event_repo.count_game_events_by_type(live_session_ids=[sid])  # type: ignore[attr-defined]
+            rows = await self.event_repo.count_game_events_by_type(live_session_ids=[sid])
             by_type = {row.event_type: row.n for row in rows}
             game = ReviewGame(total=sum(by_type.values()), by_type=by_type)
-            detail_rows = await self.event_repo.list_session_game_events(  # type: ignore[attr-defined]
-                live_session_id=sid, limit=_MAX_GAME_ITEMS
-            )
+            detail_rows = await self.event_repo.list_session_game_events(live_session_id=sid, limit=_MAX_GAME_ITEMS)
             game.items = [
                 GameEventItem(
                     game=row.game,
@@ -598,8 +638,8 @@ class SessionReviewAggregator:
         sids = [sid for sid, _, _ in entries]
         result: Dict[int, Dict[str, object]] = {sid: {} for sid in sids}
         if self.chat_repo is not None:
-            danmaku = await self.chat_repo.count_danmaku_by_session(live_session_ids=sids)  # type: ignore[attr-defined]
-            speech_rows = await self.chat_repo.list_assistant_speech_by_session(live_session_ids=sids)  # type: ignore[attr-defined]
+            danmaku = await self.chat_repo.count_danmaku_by_session(live_session_ids=sids)
+            speech_rows = await self.chat_repo.list_assistant_speech_by_session(live_session_ids=sids)
             speech_count: Dict[int, int] = {}
             for moment in speech_rows:
                 speech_count[moment.live_session_id] = speech_count.get(moment.live_session_id, 0) + 1
@@ -607,11 +647,11 @@ class SessionReviewAggregator:
                 result[sid]["danmaku_count"] = int(danmaku.get(sid, 0))
                 result[sid]["speech_count"] = int(speech_count.get(sid, 0))
         if self.event_repo is not None:
-            game_counts = await self.event_repo.count_game_events_by_session(live_session_ids=sids)  # type: ignore[attr-defined]
+            game_counts = await self.event_repo.count_game_events_by_session(live_session_ids=sids)
             for sid in sids:
                 result[sid]["game_event_count"] = int(game_counts.get(sid, 0))
         if self.llm_repo is not None:
-            llm_stats = await self.llm_repo.review_session_stats(  # type: ignore[attr-defined,union-attr]
+            llm_stats = await self.llm_repo.review_session_stats(
                 live_session_ids=sids, slow_thresholds=self.slow_thresholds
             )
             for sid in sids:
@@ -646,12 +686,10 @@ class SessionReviewAggregator:
         if self.chat_repo is None:
             return None
         try:
-            cohorts = await self.chat_repo.count_session_viewer_cohorts(  # type: ignore[attr-defined]
+            cohorts = await self.chat_repo.count_session_viewer_cohorts(
                 live_session_id=brief.live_session_id, started_at_ms=brief.started_at_ms
             )
-            speaker_rows = await self.chat_repo.list_session_speakers(  # type: ignore[attr-defined]
-                live_session_id=brief.live_session_id, limit=5
-            )
+            speaker_rows = await self.chat_repo.list_session_speakers(live_session_id=brief.live_session_id, limit=5)
         except Exception as exc:  # noqa: BLE001 - 观众侧缺失不阻断聚合，按无数据降级
             logger.warning(f"读取观众构成失败（场次 {brief.live_session_id}）: {exc}", exc=True)
             return None
