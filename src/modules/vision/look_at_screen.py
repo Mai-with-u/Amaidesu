@@ -166,7 +166,7 @@ class LookAtScreenProvider(BaseToolProvider):
     category = "vision"
 
     class ConfigSchema(BaseConfig):
-        """look_at_screen 配置（默认显示器 / 区域 / VLM 超时 / 最大图像宽度）
+        """look_at_screen 配置（默认显示器 / 区域 / 默认图像宽度上限）
 
         TOML 段位：[tools.vision].config
         """

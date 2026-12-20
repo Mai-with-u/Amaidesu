@@ -2,23 +2,28 @@
 
 定义 ``config/avatar.toml`` 的 Pydantic 聚合模型——avatar 相关配置统一放在这一个文件。
 
-段树结构（TOML 视角）::
+段树结构（avatar.toml 顶层，本文件根类 ``AvatarRootConfig`` 的字段即
+文件顶层段）::
 
-    [avatar.platform]
+    [platform]
     enabled = ["vts"]
 
-    [avatar.platform.vts]
+    [platform.vts]
     vts_host = "localhost"
     vts_port = 8001
     # ...（VTSProvider.ConfigSchema 字段直接铺键）
 
-    [avatar.lipsync]
+    [lipsync]
     enabled = true
     # ...（口型分析共享件调参）
 
-    [avatar.tracking]
+    [tracking]
     enabled = true
     # ...（面捕合成器调参：帧率、眨眼、头部微动、表情起落）
+
+项目文档为避免与其他文件的段名混淆，提到 avatar.toml 的段时带文件名
+作前缀记作 ``[avatar.platform]`` / ``[avatar.lipsync]`` 等——前缀只是
+文档写法，TOML 文件里与上面的结构一致，没有 ``[avatar]`` 这一层。
 
 结构规则：
 - ``platform`` 组段放 ``enabled`` 启用名单（对齐 agents/collectors 域根
