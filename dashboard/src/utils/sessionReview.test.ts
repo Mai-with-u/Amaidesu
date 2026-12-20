@@ -136,9 +136,23 @@ describe('配色与格式化', () => {
     expect(formatMsAsSeconds(null)).toBe('—');
   });
 
-  it('慢调用深链耗时下限取各 profile 阈值最小值，无配置用缺省', () => {
-    expect(minSlowThresholdMs({ planner: 8_000, minecraft: 20_000 })).toBe(8_000);
-    expect(minSlowThresholdMs({})).toBe(15_000);
+  it('慢调用深链耗时下限取各 profile 阈值最小值，无配置用注入的缺省', () => {
+    expect(minSlowThresholdMs({ planner: 8_000, minecraft: 20_000 }, 15_000)).toBe(8_000);
+    expect(minSlowThresholdMs({}, 15_000)).toBe(15_000);
+    expect(minSlowThresholdMs({}, 9_000)).toBe(9_000);
+  });
+
+  it('响应携带的缺省兜底阈值被前端用作深链下限', () => {
+    const review = healthyReview({
+      default_slow_threshold_ms: 12_000,
+      llm: {
+        ...healthyReview().llm,
+        slow_thresholds: {},
+      },
+    });
+    expect(
+      minSlowThresholdMs(review.llm.slow_thresholds ?? {}, review.default_slow_threshold_ms),
+    ).toBe(12_000);
   });
 });
 

@@ -248,6 +248,8 @@ export interface SessionReviewResponse {
     /** profile → 慢调用阈值毫秒（与运行期告警同源；未配置的 profile 走聚合侧缺省） */
     slow_thresholds: Record<string, number>;
   };
+  /** 慢调用缺省兜底阈值毫秒（llm.slow_thresholds 全空时深链下限用它，与聚合侧同源下发） */
+  default_slow_threshold_ms: number;
   waterline: WaterlineSeries[];
   game: {
     total: number;

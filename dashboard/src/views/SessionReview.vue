@@ -517,7 +517,7 @@ const findingLinks = computed<Partial<Record<FindingKey, string>>>(() => {
     links.llm_failed = `${llmHistoryLink.value}&success_only=false`;
   }
   if (r.llm.overall.slow_calls > 0 && r.window_start_ms) {
-    links.slow_calls = `${llmHistoryLink.value}&latency_gt_ms=${minSlowThresholdMs(r.llm.slow_thresholds ?? {})}`;
+    links.slow_calls = `${llmHistoryLink.value}&latency_gt_ms=${minSlowThresholdMs(r.llm.slow_thresholds ?? {}, r.default_slow_threshold_ms)}`;
   }
   links.task_failure = eventReviewLink.value;
   links.tts = eventReviewLink.value;

@@ -277,6 +277,7 @@ class SessionReviewAggregator:
             speech=speech,
             decisions=decisions,
             llm=llm,
+            default_slow_threshold_ms=self.default_slow_threshold_ms,
             waterline=waterline,
             game=game,
             viewers=viewers,

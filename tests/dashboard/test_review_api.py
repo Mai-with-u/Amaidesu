@@ -221,6 +221,8 @@ async def test_aggregator_llm_window_and_waterline(store) -> None:
     assert body.llm.overall.slow_calls == 1  # r1 20s > 15s 阈值
     # 阈值表原样透出（前端慢调用深链换算统一耗时下限用）
     assert body.llm.slow_thresholds == {"planner": 15_000, "minecraft": 15_000}
+    # 缺省兜底阈值随响应下发（前端不本地写死）
+    assert body.default_slow_threshold_ms == 15_000
 
     by_profile = {row.profile_name: row for row in body.llm.by_profile}
     assert by_profile["minecraft"].calls == 1 and by_profile["minecraft"].failed_calls == 1
@@ -230,6 +232,16 @@ async def test_aggregator_llm_window_and_waterline(store) -> None:
     planner_pts = [(p.timestamp_ms, p.prompt_tokens, p.session_id) for p in series["planner"].points]
     assert planner_pts == [(BASE + 1_000, 1_000, pk)]
     assert [p.prompt_tokens for p in series["minecraft"].points] == [2_000]
+
+
+async def test_aggregator_default_slow_threshold_configurable(store) -> None:
+    """缺省兜底阈值改动时，响应下发实际生效值（未配置 profile 阈值表为空）。"""
+    pk = await _seed_session(store, BASE, BASE + 600_000)
+    agg = SessionReviewAggregator(chat_repo=store.chat, llm_repo=store.llm, slow_thresholds={})
+    agg.default_slow_threshold_ms = 9_000
+    body = await agg.build((await store.sessions.get_live_session(live_session_id=pk)).model_dump())
+    assert body.llm.slow_thresholds == {}
+    assert body.default_slow_threshold_ms == 9_000
 
 
 def _decision_line(pk: int, seq: int, ts: int, data: Dict[str, Any]) -> str:

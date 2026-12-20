@@ -22,13 +22,13 @@ export const LATENCY_P90_RED_MS = 30_000;
 /** 慢调用超过 10 笔染黄 */
 export const SLOW_CALLS_YELLOW = 10;
 
-/** 慢调用聚合缺省阈值（毫秒）：后端未配置 profile 阈值时的兜底口径，与聚合侧一致 */
-export const DEFAULT_SLOW_THRESHOLD_MS = 15_000;
-
-/** 慢调用深链的统一耗时下限：取各 profile 阈值的最小值（无配置用缺省） */
-export function minSlowThresholdMs(thresholds: Record<string, number>): number {
+/**
+ * 慢调用深链的统一耗时下限：取各 profile 阈值的最小值；无配置时用调用方
+ * 从响应（default_slow_threshold_ms）取来的缺省兜底，本地不写死缺省值。
+ */
+export function minSlowThresholdMs(thresholds: Record<string, number>, defaultMs: number): number {
   const values = Object.values(thresholds);
-  return values.length ? Math.min(...values) : DEFAULT_SLOW_THRESHOLD_MS;
+  return values.length ? Math.min(...values) : defaultMs;
 }
 
 /** 决策→发言时延 p90 染色：>30s 红，否则无色 */

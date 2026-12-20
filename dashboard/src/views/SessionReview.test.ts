@@ -162,6 +162,7 @@ function makeReview(sessionId: number): SessionReviewResponse {
       by_profile: [],
       slow_thresholds: {},
     },
+    default_slow_threshold_ms: 15_000,
     waterline: [],
     game: {
       total: 0,
