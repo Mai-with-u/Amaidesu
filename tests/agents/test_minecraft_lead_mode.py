@@ -63,6 +63,7 @@ from .minecraft_v1_fakes import (
     _texts,
     _wait_until,
     assemble_minecraft_agent,
+    history_messages,
     error,
     make_minecraft_agent,
     offline_config,
@@ -1374,7 +1375,8 @@ async def test_commentary_strip_preserves_concurrent_external_echo_and_does_not_
         await _wait_until(lambda: len(llm.seen) >= 3 and not agent.batch_active)
 
         # 第 2 步：自产 game_commentary 回声被精准剥离，但并发外部 streamer 回声完整保留并注入
-        step2_tail = str(llm.seen[1][-1].get("content") or "")
+        # 尾部取历史最后一条：请求末尾的时刻行是逐请求临时消息，不算历史
+        step2_tail = str(history_messages(llm.seen[1])[-1].get("content") or "")
         assert "刚回复弹幕说待会顺路去修水车" in step2_tail
         assert "正在矿洞口采集圆石" not in step2_tail
 

@@ -25,6 +25,7 @@ from .minecraft_v1_fakes import (
     _call,
     _called,
     _reports,
+    history_messages,
     _resp,
     _texts,
     _wait_until,
@@ -388,8 +389,9 @@ async def test_a_failed_goal_notes_the_batch_delegations_without_settling() -> N
         text = _texts(messages)
         if "你在整理 Minecraft 玩家已经发生的任务历史" in text:
             return _resp("已挖坑壁附近的矿，一个目标失败一个在跑。")
-        # 只看最后一条消息判断本轮意图：历史里早有"结束了"，全量计数会误判
-        last = str(messages[-1].get("content") or "")
+        # 只看最后一条历史消息判断本轮意图：历史里早有"结束了"，全量计数会误判；时刻行是逐请求临时消息，不算历史
+        history = history_messages(messages)
+        last = str(history[-1].get("content") or "")
         if "结束了" in last and "目标 2" in text:
             return _resp(calls=[_call("minecraft_report", {"kind": "delivery", "content": "都收尾了"})])
         if "结束了" in last:

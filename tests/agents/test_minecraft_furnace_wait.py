@@ -13,6 +13,7 @@ from src.modules.llm.payload import Response
 from .minecraft_v1_fakes import (
     FakeMaicraft,
     _call,
+    history_messages,
     _reports,
     _resp,
     _texts,
@@ -172,8 +173,11 @@ _DELIVERY = _resp(calls=[_call("minecraft_report", {"kind": "delivery", "content
 
 
 def _last(messages: List[Dict[str, Any]]) -> tuple[str, str]:
-    """剧本只看最后一条：工具回执就是刚调的工具的结果，用户消息就是这次唤醒读到的最新通知。"""
-    return str(messages[-1].get("role")), str(messages[-1].get("content") or "")
+    """剧本只看最后一条历史消息：工具回执就是刚调的工具的结果，用户消息就是这次唤醒读到的最新通知。
+
+    请求尾部的逐请求临时消息（时刻行）不参与分发，剥掉后再取尾。"""
+    history = history_messages(messages)
+    return str(history[-1].get("role")), str(history[-1].get("content") or "")
 
 
 def _furnace_script(*, with_todo: bool, tries_wait: bool) -> Any:

@@ -56,6 +56,7 @@ from tests.agents.minecraft_v1_fakes import (
     _resp,
     _texts,
     _wait_until,
+    history_messages,
 )
 from tests.agents.streamer.helpers import ActiveSessionStub
 
@@ -883,7 +884,8 @@ async def test_e2e_game_lead_passive_flash_surfaces_cross_session_and_short_term
             latest_messages = rig.minecraft_llm.seen[-1]
             assert latest_messages[0] == fixed_sys_before
             assert latest_messages[1] == fixed_brief_before
-            tail_text = str(latest_messages[-1].get("content") or "")
+            # 尾部取历史最后一条：请求末尾的时刻行是逐请求临时消息，不算历史
+            tail_text = str(history_messages(latest_messages)[-1].get("content") or "")
             assert "[游戏公屏合批]" in tail_text
             assert "[脑中闪过]" in tail_text
             assert "北岸水车房主齿轮不能拆" in tail_text
@@ -1127,14 +1129,14 @@ async def test_e2e_game_lead_landmark_arrival_triggers_real_memory_cue_provider_
             await settle_loop(rig.bus)
 
             # 首次到达后的第 2 步尾部出现真实 MemoryCueProvider 产出的跨场地点卡 [脑中闪过]
-            step2_tail = str(rig.minecraft_llm.seen[1][-1].get("content") or "")
+            step2_tail = str(history_messages(rig.minecraft_llm.seen[1])[-1].get("content") or "")
             assert "[脑中闪过]" in step2_tail
             assert "北岸水车房下面藏着备用齿轮箱" in step2_tail
             # 头部系统提示词与交接简报全程未被改写
             assert rig.minecraft_llm.seen[0][0] == rig.minecraft_llm.seen[1][0]
             assert rig.minecraft_llm.seen[0][1] == rig.minecraft_llm.seen[1][1]
             # 同场第二次离开再到达同一地标：第 4 步尾部不重复弹出该地点卡
-            step4_tail = str(rig.minecraft_llm.seen[3][-1].get("content") or "")
+            step4_tail = str(history_messages(rig.minecraft_llm.seen[3])[-1].get("content") or "")
             assert "北岸水车房下面藏着备用齿轮箱" not in step4_tail
             # 全程主播 Planner 零唤醒
             assert len(rig.streamer_llm.planner_calls) == 0
@@ -1445,7 +1447,8 @@ async def test_e2e_live_commitment_ledger_delivery_progress_and_done_closure(
 
             progress_seen = rig.minecraft_llm.seen[-1]
             assert progress_seen[0] == fixed_msg0
-            progress_tail = str(progress_seen[-1].get("content") or "")
+            # 尾部取历史最后一条：请求末尾的时刻行是逐请求临时消息，不算历史
+            progress_tail = str(history_messages(progress_seen)[-1].get("content") or "")
             assert "commitment_ledger" in progress_tail
             assert "已当面扔还 2 颗钻石，还欠 1 颗" in progress_tail
             assert '"open"' in progress_tail
@@ -1508,7 +1511,7 @@ async def test_e2e_live_commitment_ledger_delivery_progress_and_done_closure(
 
             done_seen = rig.minecraft_llm.seen[-1]
             assert done_seen[0] == fixed_msg0
-            done_tail = str(done_seen[-1].get("content") or "")
+            done_tail = str(history_messages(done_seen)[-1].get("content") or "")
             assert "closed_this_session" in done_tail
             assert ref in done_tail
             assert "剩余 1 颗钻石已存进对方木桶还清" in done_tail
@@ -1552,7 +1555,8 @@ async def test_e2e_live_commitment_ledger_delivery_progress_and_done_closure(
             await _wait_until(
                 lambda: len(rig.minecraft_llm.seen) > turns_before_rechat and not rig.minecraft.batch_active
             )
-            rechat_tail = str(rig.minecraft_llm.seen[-1][-1].get("content") or "")
+            # 尾部取历史最后一条：请求末尾的时刻行是逐请求临时消息，不算历史
+            rechat_tail = str(history_messages(rig.minecraft_llm.seen[-1])[-1].get("content") or "")
             assert ref not in rechat_tail
         finally:
             await collector._teardown()

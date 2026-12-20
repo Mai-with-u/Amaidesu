@@ -27,6 +27,7 @@ from .minecraft_v1_fakes import (
     _resp,
     _texts,
     _wait_until,
+    history_messages,
     make_minecraft_agent,
 )
 
@@ -35,8 +36,9 @@ _BODY_LANGUAGE = {"goal": {"ability": "body_language", "parameters": {"operation
 
 
 def _tool_said(messages: List[Dict[str, Any]], text: str) -> bool:
-    """最后一条工具回执里有没有这句话。"""
-    return bool(messages) and messages[-1].get("role") == "tool" and text in str(messages[-1].get("content"))
+    """最后一条历史消息是不是工具回执、里面有没有这句话；时刻行是逐请求临时消息，先剥掉再取尾。"""
+    history = history_messages(messages)
+    return bool(history) and history[-1].get("role") == "tool" and text in str(history[-1].get("content"))
 
 
 def _answer_squat(messages: List[Dict[str, Any]]) -> Response:
