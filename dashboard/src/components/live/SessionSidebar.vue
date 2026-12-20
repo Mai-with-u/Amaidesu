@@ -2,8 +2,8 @@
   <aside class="sessions" aria-label="直播场次">
     <header class="sessions-head">
       <h2 class="sessions-title">场次</h2>
-      <!-- 场次生命周期动作组：开播 / 准备下播 / 下播。按钮组独立成块，
-           侧栏放不下时整组换行，不挤压标题、不被侧栏裁掉 -->
+      <!-- 场次生命周期动作组：开播 / 准备下播 / 下播。按钮组整组独占标题
+           下方一行，放不下时再按按钮换行，不挤压标题、不被侧栏裁掉 -->
       <div class="sessions-actions">
         <el-button type="primary" size="small" @click="emit('open-start-stream')">开播</el-button>
         <!-- 准备下播：主播自行收尾结束；下播是强制出口，始终保留可用 -->
@@ -231,14 +231,15 @@ const kindFilter = defineModel<SessionKind | typeof SESSION_FILTER_ALL>('kindFil
   flex-shrink: 0;
 }
 
-/* 场次生命周期动作组：三个按钮作为一组整体换行，避免被侧栏裁掉 */
+/* 场次生命周期动作组：整组独占标题下方一行（flex-basis 100% 强制换行），
+   避免按钮被侧栏裁掉；行内放不下再按按钮换行，换行后左对齐与标题行阅读方向一致 */
 .sessions-actions {
   display: flex;
   align-items: center;
   gap: 4px;
-  margin-left: auto;
+  flex: 1 1 100%;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  justify-content: flex-start;
 }
 
 .sessions-actions .el-button {
