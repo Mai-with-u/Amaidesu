@@ -25,7 +25,7 @@ def _recorder(model):
     """返回 (handler, received)：handler 记录 (event_name, payload)。"""
     received: list = []
 
-    async def handler(event_name, payload: model, source: str) -> None:
+    async def handler(event_name, payload, source: str) -> None:  # payload 类型由 on() 的 model_class 在运行时保证
         received.append((event_name, payload))
 
     return handler, received
@@ -76,7 +76,8 @@ async def test_emit_edge_cases(event_bus: EventBus) -> None:
         pass
 
     with pytest.raises(TypeError, match="async"):  # 同步 handler 注册时拒绝，避免阻塞事件循环
-        event_bus.on("test.event", sync_handler, SimpleTestEvent)
+        # 负向测试：故意传同步 handler，注解层类型不符属预期，pyright 局部豁免
+        event_bus.on("test.event", sync_handler, SimpleTestEvent)  # pyright: ignore[reportArgumentType]
     assert event_bus.get_listeners_count("test.event") == 0
 
     handler, got = _recorder(SimpleTestEvent)

@@ -13,7 +13,7 @@ from src.modules.avatar.protocol import AvatarProvider as AvatarProviderDirect
 
 
 @pytest.mark.parametrize("provider_cls", [VTSProvider, WarudoProvider, VRChatProvider, ExpressionSheetProvider])
-def test_providers_satisfy_protocol(provider_cls) -> None:
+def test_providers_satisfy_protocol(provider_cls: type[AvatarProvider]) -> None:
     assert isinstance(provider_cls(config={}), AvatarProvider)
 
 

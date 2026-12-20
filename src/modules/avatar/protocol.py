@@ -20,7 +20,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import Any, Dict, Protocol, runtime_checkable
 
 
 @runtime_checkable
@@ -32,6 +32,10 @@ class AvatarProvider(Protocol):
     """
 
     PROVIDER_NAME: str
+
+    def __init__(self, config: Dict[str, Any]) -> None:
+        """各平台实现类构造均以平台配置 dict 为首个参数（VTS / Warudo / VRChat / 差分图一致）。"""
+        ...
 
     @property
     def name(self) -> str: ...

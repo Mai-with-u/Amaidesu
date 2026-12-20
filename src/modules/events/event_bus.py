@@ -28,7 +28,7 @@ import asyncio
 import copy
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Type, TypeVar
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Type, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
@@ -344,7 +344,7 @@ class EventBus:
         except Exception as e:
             self.logger.exception(f"事件处理器执行错误 (事件: {event_name}, 来源: {source}): {e}")
 
-    def on(self, event_name: str, handler: Callable, model_class: Type[T]) -> None:
+    def on(self, event_name: str, handler: Callable[[str, Any, str], Awaitable[None]], model_class: Type[T]) -> None:
         """
         订阅类型化事件
 

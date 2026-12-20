@@ -96,6 +96,9 @@ class ResultBlock:
 class ToolExecutionResult:
     """工具执行结果（同步工具返回；异步工具仅作回传失败/异常）
 
+    类型名是 ``ToolExecutionResult``：models 里没有 ``ToolResult`` 这个名字，
+    import 与类型注解一律用本名，勿按"工具结果"猜成 ``ToolResult``。
+
     Attributes:
         tool_name: 工具名
         success: 调用是否成功；业务拒绝也返回 False，供调用者修正请求
