@@ -38,6 +38,11 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Iterable, List
 from src.modules.events.payloads.tool_result import ToolResultPayload
 from src.modules.logging import get_logger
 from src.modules.tools.models import (
+    TOOL_CALL_OUTCOME_CIRCUIT_TRIPPED,
+    TOOL_CALL_OUTCOME_DISABLED,
+    TOOL_CALL_OUTCOME_ERROR,
+    TOOL_CALL_OUTCOME_SUCCESS,
+    TOOL_CALL_OUTCOME_UNKNOWN_TOOL,
     ToolCallObservation,
     ToolExecutionResult,
     ToolInvocation,
@@ -742,7 +747,7 @@ class ToolRegistry:
                     error_message=error_message,
                     timestamp_ms=int(time.time() * 1000),
                 ),
-                "unknown_tool",
+                TOOL_CALL_OUTCOME_UNKNOWN_TOOL,
                 invocation.tool_name,
             )
         if invocation.tool_name in self._disabled:
@@ -754,7 +759,7 @@ class ToolRegistry:
                     error_message=f"工具 '{invocation.tool_name}' 已停用（可在 Web UI 工具页重新启用）",
                     timestamp_ms=int(time.time() * 1000),
                 ),
-                "disabled",
+                TOOL_CALL_OUTCOME_DISABLED,
                 invocation.tool_name,
             )
         if self.is_tripped(invocation.tool_name):
@@ -766,7 +771,7 @@ class ToolRegistry:
                     error_message="工具已熔断，探活恢复中",
                     timestamp_ms=int(time.time() * 1000),
                 ),
-                "circuit_tripped",
+                TOOL_CALL_OUTCOME_CIRCUIT_TRIPPED,
                 invocation.tool_name,
             )
         spec, impl = pair
@@ -785,7 +790,8 @@ class ToolRegistry:
             )
         await self._health.record(spec, result)
         await self._emit_tool_result(spec, result, invocation)
-        return result, ("success" if result.success else "error"), spec.full_name
+        outcome = TOOL_CALL_OUTCOME_SUCCESS if result.success else TOOL_CALL_OUTCOME_ERROR
+        return result, outcome, spec.full_name
 
     async def _record_tool_call(
         self,

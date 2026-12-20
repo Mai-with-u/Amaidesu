@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 
-# 结局取值（封闭五态）：执行路径两态 + 短路拒回三态
-TOOL_CALL_OUTCOME_SUCCESS = "success"
-TOOL_CALL_OUTCOME_ERROR = "error"
-TOOL_CALL_OUTCOME_UNKNOWN_TOOL = "unknown_tool"
-TOOL_CALL_OUTCOME_DISABLED = "disabled"
-TOOL_CALL_OUTCOME_CIRCUIT_TRIPPED = "circuit_tripped"
+# 结局取值（封闭五态）的词汇声明在产生方 tools 层，此处引用同一组常量
+from src.modules.tools.models import (
+    TOOL_CALL_OUTCOME_CIRCUIT_TRIPPED,
+    TOOL_CALL_OUTCOME_DISABLED,
+    TOOL_CALL_OUTCOME_ERROR,
+    TOOL_CALL_OUTCOME_SUCCESS,
+    TOOL_CALL_OUTCOME_UNKNOWN_TOOL,
+)
 
 # 短路拒回三态（未真正执行工具实现；统计里归为"拒回"）
 TOOL_CALL_REJECTED_OUTCOMES = (

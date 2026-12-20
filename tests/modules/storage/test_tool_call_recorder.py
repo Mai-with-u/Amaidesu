@@ -9,7 +9,7 @@ from loguru import logger
 from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.repos.tool_calls import ToolCallRepo
 from src.modules.storage.tool_call_recorder import ToolCallRecorder
-from src.modules.tools.models import ToolCallObservation
+from src.modules.tools.models import TOOL_CALL_OUTCOME_SUCCESS, ToolCallObservation
 
 
 class _FakeSessionManager:
@@ -28,7 +28,7 @@ class _FakeSessionManager:
 def _observation(**overrides: object) -> ToolCallObservation:
     base: dict[str, object] = {
         "tool_name": "web_search",
-        "outcome": "success",
+        "outcome": TOOL_CALL_OUTCOME_SUCCESS,
         "caller_source": "planner-react",
         "invoking_agent": "streamer",
         "round_id": "r1",
@@ -56,7 +56,7 @@ async def test_record_resolves_session_and_inserts(store: SQLiteDatabase) -> Non
     assert len(rows) == 1
     row = dict(rows[0])  # type: ignore[arg-type]
     assert row["live_session_id"] == 1
-    assert row["tool_name"] == "web_search" and row["outcome"] == "success"
+    assert row["tool_name"] == "web_search" and row["outcome"] == TOOL_CALL_OUTCOME_SUCCESS
     assert row["caller_source"] == "planner-react" and row["invoking_agent"] == "streamer" and row["round_id"] == "r1"
     assert row["started_ms"] == 1000 and row["duration_ms"] == 500
 

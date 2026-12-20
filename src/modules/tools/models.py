@@ -22,6 +22,22 @@ BlockKind = Literal["text", "image"]
 # 默认异步结果事件名（前缀）；可定制（如 some_tool → tool.result.some_tool_feedback）
 DEFAULT_RESULT_EVENT_PREFIX = "tool.result."
 
+# 工具调用结局（封闭五态）：执行路径两态 + 短路拒回三态。产生方在 tools 层，
+# 存储侧（storage/models/tool_calls.py）从此处引用同一组常量，避免两侧各自手抄字面量。
+TOOL_CALL_OUTCOME_SUCCESS = "success"
+TOOL_CALL_OUTCOME_ERROR = "error"
+TOOL_CALL_OUTCOME_UNKNOWN_TOOL = "unknown_tool"
+TOOL_CALL_OUTCOME_DISABLED = "disabled"
+TOOL_CALL_OUTCOME_CIRCUIT_TRIPPED = "circuit_tripped"
+
+ToolCallOutcome = Literal[
+    TOOL_CALL_OUTCOME_SUCCESS,
+    TOOL_CALL_OUTCOME_ERROR,
+    TOOL_CALL_OUTCOME_UNKNOWN_TOOL,
+    TOOL_CALL_OUTCOME_DISABLED,
+    TOOL_CALL_OUTCOME_CIRCUIT_TRIPPED,
+]
+
 
 @dataclass(slots=True)
 class ToolSpec:
@@ -167,7 +183,7 @@ class ToolCallObservation:
     """
 
     tool_name: str
-    outcome: str
+    outcome: ToolCallOutcome
     caller_source: str = ""
     invoking_agent: str = ""
     round_id: str = ""

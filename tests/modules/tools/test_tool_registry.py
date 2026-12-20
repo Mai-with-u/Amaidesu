@@ -10,7 +10,16 @@ from loguru import logger
 from src.modules.events.event_bus import EventBus
 from src.modules.events.payloads.tool_result import ToolResultPayload
 from src.modules.tools import ToolInvocation, ToolProvider, ToolRegistry, ToolSpec
-from src.modules.tools.models import ResultBlock, ToolCallObservation, ToolExecutionResult
+from src.modules.tools.models import (
+    TOOL_CALL_OUTCOME_CIRCUIT_TRIPPED,
+    TOOL_CALL_OUTCOME_DISABLED,
+    TOOL_CALL_OUTCOME_ERROR,
+    TOOL_CALL_OUTCOME_SUCCESS,
+    TOOL_CALL_OUTCOME_UNKNOWN_TOOL,
+    ResultBlock,
+    ToolCallObservation,
+    ToolExecutionResult,
+)
 from src.modules.tools.llm_defs import to_llm_definitions
 from src.modules.tools.operations import ToolOperations
 from src.modules.tools.registry import default_tool_registry, set_default_registry
@@ -598,7 +607,7 @@ async def test_each_invoke_path_records_exactly_one_observation() -> None:
     unknown_registry = ToolRegistry(call_recorder=_recorder_for(unknown_store))
     await unknown_registry.invoke(ToolInvocation(tool_name="no_such_tool", source="planner-react"))
     (observation,) = unknown_store
-    assert observation.outcome == "unknown_tool" and observation.tool_name == "no_such_tool"
+    assert observation.outcome == TOOL_CALL_OUTCOME_UNKNOWN_TOOL and observation.tool_name == "no_such_tool"
     assert observation.caller_source == "planner-react"
 
     # 已停用拒回
@@ -607,14 +616,14 @@ async def test_each_invoke_path_records_exactly_one_observation() -> None:
     disabled_registry.apply_disabled(["flaky"])
     await disabled_registry.invoke(ToolInvocation(tool_name="flaky", source="planner-react"))
     (observation,) = disabled_store
-    assert observation.outcome == "disabled" and observation.tool_name == "flaky"
+    assert observation.outcome == TOOL_CALL_OUTCOME_DISABLED and observation.tool_name == "flaky"
 
     # 执行成功：工具名用注册全名
     success_registry = ToolRegistry(call_recorder=_recorder_for(success_store))
     success_registry.register(ToolSpec(name="flaky", description="d", kind="sync", provider="game"), _ok)
     await success_registry.invoke(ToolInvocation(tool_name="game_flaky", source="planner-react"))
     (observation,) = success_store
-    assert observation.outcome == "success" and observation.tool_name == "game_flaky"
+    assert observation.outcome == TOOL_CALL_OUTCOME_SUCCESS and observation.tool_name == "game_flaky"
     assert observation.error_message == ""
 
     # 执行异常：结局 error，错误文案来自结果的 error_message
@@ -627,14 +636,14 @@ async def test_each_invoke_path_records_exactly_one_observation() -> None:
     result = await error_registry.invoke(ToolInvocation(tool_name="flaky"))
     (observation,) = error_store
     assert result.success is False
-    assert observation.outcome == "error" and "boom!" in observation.error_message
+    assert observation.outcome == TOOL_CALL_OUTCOME_ERROR and "boom!" in observation.error_message
 
     # 熔断短路：低阈值让第一次执行失败跳闸，第二次调用被拒
     circuit_registry = ToolRegistry(failure_threshold=1, call_recorder=_recorder_for(circuit_store))
     circuit_registry.register(ToolSpec(name="flaky", description="d", kind="sync"), bad)
     await circuit_registry.invoke(ToolInvocation(tool_name="flaky"))  # 第一次：执行失败（error）
     await circuit_registry.invoke(ToolInvocation(tool_name="flaky"))  # 第二次：熔断短路（circuit_tripped）
-    assert [o.outcome for o in circuit_store] == ["error", "circuit_tripped"]
+    assert [o.outcome for o in circuit_store] == [TOOL_CALL_OUTCOME_ERROR, TOOL_CALL_OUTCOME_CIRCUIT_TRIPPED]
     assert circuit_store[1].error_message == "工具已熔断，探活恢复中"
 
 
@@ -663,7 +672,7 @@ async def test_short_circuit_records_even_without_tool_result_event() -> None:
     await bus.wait_until_drained()
 
     assert received == ["tool.result.greet"]
-    assert [o.outcome for o in store] == ["error", "circuit_tripped"]
+    assert [o.outcome for o in store] == [TOOL_CALL_OUTCOME_ERROR, TOOL_CALL_OUTCOME_CIRCUIT_TRIPPED]
     assert all(o.tool_name == "greet" for o in store)
 
 

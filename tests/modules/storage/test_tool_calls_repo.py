@@ -8,13 +8,20 @@ from src.modules.storage.models.tool_calls import (
     NewToolCall,
 )
 from src.modules.storage.repos.tool_calls import ToolCallRepo
+from src.modules.tools.models import (
+    TOOL_CALL_OUTCOME_CIRCUIT_TRIPPED,
+    TOOL_CALL_OUTCOME_DISABLED,
+    TOOL_CALL_OUTCOME_ERROR,
+    TOOL_CALL_OUTCOME_SUCCESS,
+    TOOL_CALL_OUTCOME_UNKNOWN_TOOL,
+)
 
 
 def _record(**overrides: object) -> NewToolCall:
     base: dict[str, object] = {
         "live_session_id": 1,
         "tool_name": "web_search",
-        "outcome": "success",
+        "outcome": TOOL_CALL_OUTCOME_SUCCESS,
         "caller_source": "planner-react",
         "invoking_agent": "streamer",
         "round_id": "r1",
@@ -32,13 +39,13 @@ async def test_insert_and_aggregate_by_tool(store: SQLiteDatabase) -> None:
     await store.execute(
         "INSERT INTO live_sessions (platform, started_at_ms, updated_at_ms) VALUES ('bilibili', 900, 900)"
     )
-    await repo.insert(_record(outcome="success", duration_ms=500))
-    await repo.insert(_record(outcome="success", duration_ms=1500))
-    await repo.insert(_record(outcome="error", duration_ms=2000, error_message="超时"))
-    await repo.insert(_record(outcome="unknown_tool", tool_name="web_serch", duration_ms=0))
-    await repo.insert(_record(outcome="disabled", duration_ms=0))
-    await repo.insert(_record(outcome="circuit_tripped", duration_ms=0))
-    await repo.insert(_record(tool_name="obs_take_screenshot", outcome="success", duration_ms=100))
+    await repo.insert(_record(outcome=TOOL_CALL_OUTCOME_SUCCESS, duration_ms=500))
+    await repo.insert(_record(outcome=TOOL_CALL_OUTCOME_SUCCESS, duration_ms=1500))
+    await repo.insert(_record(outcome=TOOL_CALL_OUTCOME_ERROR, duration_ms=2000, error_message="超时"))
+    await repo.insert(_record(outcome=TOOL_CALL_OUTCOME_UNKNOWN_TOOL, tool_name="web_serch", duration_ms=0))
+    await repo.insert(_record(outcome=TOOL_CALL_OUTCOME_DISABLED, duration_ms=0))
+    await repo.insert(_record(outcome=TOOL_CALL_OUTCOME_CIRCUIT_TRIPPED, duration_ms=0))
+    await repo.insert(_record(tool_name="obs_take_screenshot", outcome=TOOL_CALL_OUTCOME_SUCCESS, duration_ms=100))
 
     stats = await repo.aggregate_by_tool(live_session_id=1)
     # 按调用数降序，同数按名升序；未知工具按请求里的名字单列一组
@@ -65,6 +72,6 @@ async def test_insert_truncates_long_error_message(store: SQLiteDatabase) -> Non
         "INSERT INTO live_sessions (platform, started_at_ms, updated_at_ms) VALUES ('bilibili', 900, 900)"
     )
     long_message = "x" * (TOOL_CALL_ERROR_MESSAGE_MAX_LEN + 100)
-    await repo.insert(_record(outcome="error", error_message=long_message))
+    await repo.insert(_record(outcome=TOOL_CALL_OUTCOME_ERROR, error_message=long_message))
     rows = await store.execute("SELECT error_message FROM tool_calls")
     assert len(str(rows[0]["error_message"])) == TOOL_CALL_ERROR_MESSAGE_MAX_LEN
