@@ -770,7 +770,6 @@ async def _assemble_app_components(
             collectors_config or {},
             config_service,
             built["event_bus"],
-            llm_service=built["llm_service"],
         )
         # 启用的 Agent 带的附属采集器（例如 Minecraft 的身体事件流、聊天流）随 Agent 一同装上，
         # 具体启动放在第 ② 段（Agent 订阅与前置续播挂接就位后）统一执行，避免早到事件无订阅方接住
@@ -1798,7 +1797,6 @@ async def _register_collectors_from_config(
     config_section,
     config_service,
     event_bus=None,
-    llm_service=None,
 ):
     """根据 [collectors] 段注册 Collector 实例到 CollectorManager。
 
@@ -1819,7 +1817,6 @@ async def _register_collectors_from_config(
             collector_name,
             sub_cfg,
             event_bus=event_bus,
-            llm_manager=llm_service,
         )
         if instance is None:
             logger.warning(

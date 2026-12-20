@@ -46,10 +46,8 @@ class MyCollector(BaseCollector):
         self,
         config: Dict[str, Any],
         event_bus: "EventBus",
-        llm_manager: "LLMManager",
     ):
         self._event_bus = event_bus
-        self._llm_manager = llm_manager
 ```
 
 装配发生在组合根：每个组件的依赖在 `main.py` 中显式构造、显式传入——

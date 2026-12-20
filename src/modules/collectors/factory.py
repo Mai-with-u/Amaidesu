@@ -23,7 +23,6 @@ def instantiate_collector(
     name: str,
     config: Optional[dict[str, Any]] = None,
     event_bus: Any = None,
-    llm_manager: Any = None,
 ) -> BaseCollector:
     """按名实例化采集器。
 
