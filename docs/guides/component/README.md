@@ -65,17 +65,17 @@ Q3（数据源型并行判据）
 ```
 1. 用户在 stdin 输入 "你好" + 回车
         ↓
-2. ConsoleInputCollector._run_input_loop() 读到行
+2. ConsoleInputCollector.collect() 读到行
         ↓ 构造 RoomMessagePayload(message_type="danmaku") 并 emit
 3. emit room.message.danmaku(payload=RoomMessagePayload{user, content, ...})
         ↓
 4. EventBus 分发 → [拦截器链] RateLimitInterceptor / SimilarFilterInterceptor
         ↓ （返回 None = 丢弃；返回 dict = 放行）
-5. StreamerAgent._on_room_message_received(payload) → handle_message(msg)
-        ↓ 进入 MessageBuffer；TimingGate 判定是否强制响应
+5. StreamerAgent._on_room_message_received(payload)（src/agents/streamer/message_intake.py）→ handle_message(msg)
+        ↓ 进入 MessageBuffer；强制响应按消息类型判定
 6. StreamerAgent._flush_loop 周期检查 → MessageBuffer.should_flush()
         ↓ 取出一批弹幕
-7. DecisionRoundExecutor.execute(batch, forced=…, trigger_reason=…, proactive=…) → Planner.plan(batch, forced=…, proactive=…, history=…, rundown_text=…, …)
+7. DecisionRoundExecutor.execute(batch, forced=…, trigger_cause=…, proactive=…) → Planner.plan(batch, forced=…, proactive=…, history=…, rundown_text=…, …)
          ↓ Planner ReAct 循环：chat_messages + 工具列表（ToolRegistry 全量 + reply 局部工具）
          ↓ 每步 tool_calls 串行执行（查游戏状态/记忆等 → 观察 tool role 作为观察返回），max_steps=8 防失控
 8. LLM 调 reply(意图参数 {topic_summary, reply_guidance, target})
@@ -103,18 +103,18 @@ Q3（数据源型并行判据）
 |------|----------|------|
 | 采集器 emit `room.message.danmaku` | `src/modules/collectors/console/console_input_collector.py::_emit_semantic_event` | 数据源换 = 替换采集器（`console_input` / `bili_danmaku_official` 等） |
 | 拦截器配置 | `config/infra.toml` 的 `[interceptors.rate_limit]` / `[interceptors.similar_filter]` | 启停由 `enabled` 标志控制 |
-| Agent 订阅 | `src/agents/streamer/streamer_agent.py::_subscribe_events` | 在 `_on_start` 中挂；priority=50 |
-| 弹幕聚合 | `src/agents/streamer/message_buffer.py` + `timing_gate.py` | 批窗口 / 强制响应规则 |
-| Planner ReAct 决策 | `src/agents/streamer/planner.py` | `planner_llm`（默认 llm 高质量模型）；工具列表=registry 全量+reply；`planner_max_steps=8` |
+| Agent 订阅 | `src/agents/streamer/session_events.py::_subscribe_events` | 在 `_on_start` 中挂；EventBus 类型化订阅（`model_class` 必填），无优先级参数 |
+| 弹幕聚合 | `src/agents/streamer/message_buffer.py` | 批窗口规则（`should_flush`）；强制响应按消息类型判定（`message_intake`） |
+| Planner ReAct 决策 | `src/agents/streamer/planner.py` | LLM 用途 profile 名 `planner`；工具列表=registry 全量+reply；`planner_max_steps=8` |
 | Reply 工具 | `src/agents/streamer/tools/reply_tool.py` | 局部工具（不进 ToolRegistry）；Planner 循环内直连 invoke |
 | Replier 表达 | `src/agents/streamer/replier.py` | 调 `replier` profile + WordFilter；复古提示词生成纯文本，不发送工具；情绪由 Planner 提供 |
 | 发声队列 | `src/agents/streamer/utterance_queue.py` | FIFO 串行；满时丢最旧；单条 render_timeout_ms 看门狗；构造期注入 `speak` 适配器（绑定 `tts_engine.handle_speech`） |
-| TTS 播出 | `src/modules/tts/` 基础模块（4 引擎 Provider）+ `build_tts_infrastructure` 装配入口 | 引擎（`handle_speech`）发 `tts.utterance.*` 事件；详见 [ADR-007：TTS 基础设施管线](../../decisions/007-tts-infrastructure-pipeline.md) |
+| TTS 播出 | `src/modules/tts/` 基础模块（7 引擎 Provider：edge_tts / gptsovits / voicebox / omni_tts / minimax_tts / openai_tts / index_tts）+ `build_tts_infrastructure` 装配入口 | 引擎（`handle_speech`）发 `tts.utterance.*` 事件；详见 [ADR-007：TTS 基础设施管线](../../decisions/007-tts-infrastructure-pipeline.md) |
 
 ### 设计边界说明
 
 - **TTS 是基础模块而非工具**：`infra.toml [tts].enabled = true` 后，`build_tts_infrastructure` 装配期按 `[tts].provider` 单选构造引擎实例，StreamerAgent 构造期接收并把 `engine.handle_speech` 注入 UtteranceQueue；reply 产出的 speech 经 UtteranceQueue → 引擎 `handle_speech` 播出（不走 ToolRegistry，零 TTS 工具条目）。设计决策见 [ADR-007：TTS 基础设施管线](../../decisions/007-tts-infrastructure-pipeline.md)。
-- **工具注册路径唯一**：`AgentManager` 不聚合工具注册——真实注册只走两条：① Agent 子类 `_register_tools()` 中自己 `registry.register_provider(provider, visible_to=...)`；② 分类工具在 `main.py` 由 `bind_core_tools(registry, tools_cfg)` 按域开关装配。装配结束后 `AgentManager.audit_tools(registry)` 按派生全名核对（缺失即 warning），不写任何工具实现。
+- **工具注册路径唯一**：`AgentManager` 不聚合工具注册——真实注册只走两条：① Agent 子类 `_register_tools()` 中自己 `registry.register_provider(provider)`（可见名单在各 `ToolSpec.visible_to` 声明）；② 分类工具在 `main.py` 由 `bind_core_tools(registry, tools_cfg)` 按域开关装配。装配结束后 `AgentManager.audit_tools(registry)` 按派生全名核对（缺失即 warning），不写任何工具实现。
 
 ---
 
@@ -122,7 +122,7 @@ Q3（数据源型并行判据）
 
 无论你开发哪种组件，以下规范统一适用（与具体范式无关）：
 
-- **时间字段**：统一用 `int` Unix 毫秒（13 位整数）。**禁止**用秒。命名 `<name>_ms`（如 `timestamp_ms`、`render_timeout_ms`）。使用 `from src.modules.time_utils import now_ms, elapsed_ms, format_duration_ms, ms_to_datetime`
+- **时间字段**：统一用 `int` Unix 毫秒（13 位整数）。**禁止**用秒。命名 `<name>_ms`（如 `timestamp_ms`、`render_timeout_ms`）。使用 `from src.modules.utils.time_utils import now_ms, elapsed_ms, format_duration_ms, ms_to_datetime`
 - **事件常量**：禁止硬编码事件名字符串，使用 `from src.modules.events.names import CoreEvents` 常量
 - **日志**：使用 `from src.modules.logging import get_logger`；`get_logger("ClassName")` 或 `get_logger(self.__class__.__name__)`
 - **配置 Schema**：每个组件**必须**定义 `class ConfigSchema(BaseConfig)`，字段用 Pydantic `Field(default=..., description="...")` 标注
@@ -135,7 +135,7 @@ Q3（数据源型并行判据）
 组件配置的**单一权威**是组件包内的 `ConfigSchema`（Collector/工具 Provider 为类内嵌定义，Agent 为包内模块级 `*Config`）；中央配置树（`src/modules/config/*_schemas.py`）只留槽位与聚合段，**不内联**组件字段定义——同一字段两处定义必然漂移。
 
 - **定义**：`class ConfigSchema(BaseConfig)`，字段一律 `Field(default=..., description="...")`；具体值/空串哨兵表达（禁 `None`）；时间字段毫秒
-- **登记**：新组件在 `src/modules/config/registry.py` 的显式 import 链登记（`EXPECTED_COMPONENTS` 清单内）；漏登记会在启动断言暴露（缺失清单随异常给出）
+- **登记**：新组件在 `src/modules/component_catalog` 的绑定表登记并填入 `src/modules/config/registry.py` 的 `COLLECTOR_SCHEMAS` / `AGENT_SCHEMAS`；漏登记会在启动断言暴露（缺失清单随异常给出）
 - **校验**：加载管线按注册表把采集器子段分发给包内 Schema 校验，漂移路径以 `<组件名>.<字段>` 前缀并入宿主文件报告；校验后的干净子段全量写回
 - **消费**：组件运行时 `self.ConfigSchema.from_dict(raw)` 得到 typed 配置；缺键补默认、多键剥离并计入漂移
 - **WebUI**：dashboard 按 `BaseConfig` 自描述协议（根 Schema 的 `__file_name__` / `__section_label__`）动态分组渲染；写路径统一走加载管线（`update_config_values`），勿自行读改写 TOML

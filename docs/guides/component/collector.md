@@ -34,7 +34,7 @@
 
 #### 范式 A：子类自行 emit 语义事件（推荐用于需精细控制 payload 的采集器）
 
-参考：`src/modules/collectors/console/console_input_collector.py`（控制台采集器覆写 `start/stop/cleanup` 开自己的 `_run_input_loop` 后台任务）。
+参考：`src/modules/collectors/console/console_input_collector.py`（控制台采集器覆写 `_on_start`/`_on_stop`，走基类 `_start_collect_task` 后台消费 `collect()`）。
 
 ```python
 """
@@ -52,7 +52,7 @@ from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.room import RoomMessagePayload, RoomMessageUser
 from src.modules.logging import get_logger
-from src.modules.time_utils import now_ms
+from src.modules.utils.time_utils import now_ms
 
 
 class MyCollector(BaseCollector):
@@ -122,8 +122,8 @@ class MyCollector(BaseCollector):
                     continue
 
                 payload = RoomMessagePayload(
-                    live_session_id="my_collector",
-                    message_type="danmaku",  # text/gift/super_chat/enter
+                    # live_session_id 由发布方留空，场次盖章拦截器统一注入
+                    message_type="danmaku",  # danmaku/gift/super_chat/guard/enter/partner_speech
                     user=RoomMessageUser(
                         id=str(payload_data["user_id"]),
                         name=str(payload_data["user_nickname"]),
@@ -164,7 +164,7 @@ from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.room import RoomMessagePayload, RoomMessageUser
 from src.modules.logging import get_logger
-from src.modules.time_utils import now_ms
+from src.modules.utils.time_utils import now_ms
 
 
 class MyStreamCollector(BaseCollector):
@@ -224,14 +224,14 @@ async def asyncio_sleep_ms(ms: int) -> None:
 
 > **范式选择**：
 > - 采集器全走同一形态：`collect()` 内自行构造事件载荷并 emit（自产自发，基类零转换零兜底）
-> - 走基类后台消费（`_start_collect_task`）还是自开后台循环（如 console 的 `_run_input_loop`）由采集器自行选择，两者都要求生成器/循环内完成 emit
+> - 走基类后台消费（`_start_collect_task`，覆写 `_on_start`/`_on_stop` 钩子）还是自开后台循环由采集器自行选择，两者都要求生成器/循环内完成 emit；当前仓库采集器均走基类后台消费
 
 ### 装配路径
 
 | 步骤 | 位置 | 操作 |
 |------|------|------|
 | ① 放代码 | `src/modules/collectors/<your_name>/<your_name>_collector.py` | 类名 `XxxCollector`，`name = "<注册名>"`。读的是某个**游戏/具体内容**的流时，它是那个 Agent 的附属采集器，不走本表，见下方"Agent 附属采集器" |
-| ② 注册工厂 | `src/modules/collectors/factory.py` | 加一行 `if name == "<注册名>":` → `return XxxCollector(config, event_bus)`；同时把 `<注册名>` 加进 `SUPPORTED_COLLECTORS` 元组 |
+| ② 登记绑定 | `src/modules/component_catalog` 的 `COLLECTOR_BINDINGS` | 加一条绑定（绑定名 + 实现加载器）；`SUPPORTED_COLLECTORS` 名单与 `factory.py` 分派均由该表派生 |
 | ③ 写配置 | `config/collectors.toml` | 顶层 `enabled` 加 `"<注册名>"`；同名子段 `[<注册名>]` 放具体参数（由该采集器包内 ConfigSchema 校验） |
 | ④ 启停接口 | 自动接入 | `CollectorManager.enable_collector(name, config, event_bus)` 会走工厂 `instantiate_collector` 实例化；`disable_collector` 停止+移除 |
 | ⑤ Dashboard | 自动可见 | 组件管理页从 `SUPPORTED_COLLECTORS` 拉清单；通过 `src/modules/dashboard/api/components.py` 的 `_sync_enabled_config` 写回 `enabled` 列表 |
@@ -263,9 +263,11 @@ async def asyncio_sleep_ms(ms: int) -> None:
 
 | 范例 | 文件 | 范式 |
 |------|------|------|
-| ConsoleInputCollector（控制台输入） | `src/modules/collectors/console/console_input_collector.py` | A（子类自开 `_run_input_loop`） |
-| STTCollector（语音转文字） | `src/modules/collectors/stt/stt_collector.py` | A |
-| BiliDanmakuCollector（官方/legacy） | `src/modules/collectors/bilibili/{official,legacy}/` | A |
+| ConsoleInputCollector（控制台输入） | `src/modules/collectors/console/console_input_collector.py` | B（基类 `_start_collect_task`） |
+| STTCollector（语音转文字） | `src/modules/collectors/stt/stt_collector.py` | B |
+| BiliDanmakuCollector（官方/legacy） | `src/modules/collectors/bilibili/{official,legacy}/` | B |
+
+> 当前仓库采集器均走范式 B；范式 A 骨架保留作教学示例。
 
 ---
 

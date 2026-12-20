@@ -58,6 +58,7 @@ my_agent.py —— 示例 Agent
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Dict, Iterable, Optional
 
 from pydantic import Field as _PydField
@@ -66,6 +67,7 @@ from src.modules.agents.base import BaseAgent
 from src.modules.config.schemas.base import BaseConfig
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
+from src.modules.events.payloads.room import RoomMessagePayload
 from src.modules.logging import get_logger
 from src.modules.tools import ToolSpec
 from src.modules.tools.registry import ToolRegistry
@@ -138,7 +140,7 @@ class MyAgent(BaseAgent):
             self._event_bus.on(
                 CoreEvents.ROOM_MESSAGE_DANMAKU,
                 self._on_danmaku,
-                priority=50,
+                model_class=RoomMessagePayload,
             )
         self._task = asyncio.create_task(self._my_loop())
 
@@ -192,16 +194,18 @@ class MyAgent(BaseAgent):
 **同包内工具**（`src/agents/<name>/my_tool.py`，参见「添加工具」章 路径 ①）：
 
 ```python
-# my_tool.py（放在同包内，provider 按提供者归属取 Agent 名或 "framework"）
+# my_tool.py（放在同包内；provider 名与 Provider.name 必须同值，注册期校验）
 from src.modules.tools import ToolSpec, ToolInvocation, ToolExecutionResult
-from src.modules.tools.provider import ToolProvider
+from src.modules.tools.provider import BaseToolProvider
+
+PROVIDER_NAME = "my_agent"  # 与 Agent 注册名一致
 
 def build_my_tool_spec() -> ToolSpec:
-    return ToolSpec(name="my_agent_tool", ..., provider="game")  # 或 "framework"
+    return ToolSpec(name="my_agent_tool", ..., provider=PROVIDER_NAME)
 
-class MyToolProvider(ToolProvider):
+class MyToolProvider(BaseToolProvider):
     @property
-    def name(self) -> str: return "MyToolProvider"
+    def name(self) -> str: return PROVIDER_NAME
 
     def list_tools(self): return [build_my_tool_spec()]
 
@@ -215,10 +219,10 @@ class MyToolProvider(ToolProvider):
 | 步骤 | 位置 | 操作 |
 |------|------|------|
 | ① 放代码 | `src/agents/<name>/` 自包含包（`agent.py` + `tools.py` + `state.py` + 业务模块） | 类名 `XxxAgent(BaseAgent)`；`name = "<注册名>"` |
-| ② 注册工厂 | `src/modules/agents/factory.py` | `SUPPORTED_AGENTS` 元组加 `<注册名>`；加 `if name == "<注册名>":` 分支做 `instantiate_agent` |
+| ② 注册工厂 | `src/modules/agents/factory.py` | `AGENT_BINDINGS` 加一条 `<注册名>: <中文职责>`，并加 `if name == "<注册名>":` 分支做 `instantiate_agent`（`SUPPORTED_AGENTS` 由该表派生） |
 | ③ 写配置 | `config/agents.toml` 的 `[agents]` | `enabled = ["<注册名>"]` + `[agents.<注册名>]` 子段（参考 `StreamerAgentConfig` 字段） |
 | ④ 装配调用 | `main.py._register_agents_from_config` 或 `AgentManager.enable_agent(name, config, ...)` | 工厂实例化 → 构造器注入依赖 → `manager.register(agent, spec_provider="<注册名>")`（工具来源溯源：值 = Agent 注册名，缺省 `framework`，`mcp` 预留） → `manager.start_agent(name)` |
-| ⑤ 工具接线 | `bind_core_tools` / Agent 子类 `_register_tools()` | 装配根 `main.py` 先按域开关调 `bind_core_tools(registry, tools_cfg)` 装 avatar/studio 分类工具并启动任务跟踪循环；`start_all` 触发每个 Agent 子类 `_register_tools()` 自己 `registry.register_provider(provider, visible_to=...)`；结束后 `audit_tools(registry)` 按派生全名核对（零警告 = 声明与注册一致） |
+| ⑤ 工具接线 | `bind_core_tools` / Agent 子类 `_register_tools()` | 装配根 `main.py` 先按域开关调 `bind_core_tools(registry, tools_cfg)` 装 avatar/studio 分类工具并启动任务跟踪循环；`start_all` 触发每个 Agent 子类 `_register_tools()` 自己 `registry.register_provider(provider)`（可见名单在各 `ToolSpec.visible_to` 声明）；结束后 `audit_tools(registry)` 按派生全名核对（零警告 = 声明与注册一致） |
 | ⑥ Dashboard | 自动可见 | 组件管理页从 `SUPPORTED_AGENTS` 拉清单 |
 
 **业务包放置规范**（防"插件换皮"红线）：

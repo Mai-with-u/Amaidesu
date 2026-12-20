@@ -35,13 +35,13 @@ LLM 工具清单 = 全部注册工具 − 名单停用 − 熔断中 − 归属�
 
 | 类型 | 位置 | 关键字段 |
 |------|------|----------|
-| `ToolSpec` | `src/modules/tools/models.py` | `name`（声明名，**不带前缀**）, `description`, `parameters_schema`, `kind` (`"sync"`/`"async"`), `provider`（提供者短名）, `result_event`, `output_schema`；对外全名 = `full_name` 派生（`<provider>_<name>`，唯一实现、不存下来） |
+| `ToolSpec` | `src/modules/tools/models.py` | `name`（声明名，**不带前缀**）, `description`, `parameters_schema`, `kind` (`"sync"`/`"async"`), `provider`（提供者短名）, `visible_to`（可见名单，None → 注册表默认名单）, `result_event`, `output_schema`；对外全名 = `full_name` 派生（`<provider>_<name>`，唯一实现、不存下来） |
 | `ToolInvocation` | `src/modules/tools/models.py` | `tool_name`, `arguments`, `call_id`, `invoked_at_ms`, `source` |
 | `ToolExecutionResult` | `src/modules/tools/models.py` | `tool_name`, `success`, `content`, `blocks` (`ResultBlock` 列表), `error_message`, `structured_content`, `duration_ms`, `timestamp_ms` |
 | `ResultBlock` | `src/modules/tools/models.py` | `kind` (`"text"`/`"image"`), `text`, `data` (base64), `mime_type` |
 | `ToolProvider`（Protocol） | `src/modules/tools/provider.py` | `name` 属性（与全部 spec 的 `provider` 同值同源，注册期校验）、`list_tools()`、`async invoke(invocation) -> ToolExecutionResult`（**永不抛异常**）；可选钩子 `query_task` / `subscribe_task_notifications`（任务适配器，默认不支持） |
 | `BaseToolProvider`（ABC） | `src/modules/tools/provider.py` | 所有经 `register_provider` 装配的 Provider 的继承基类；带 `category` ClassVar 与 `health_check` 探活钩子默认实现 |
-| `ToolRegistry` | `src/modules/tools/registry.py` | `register(spec, impl)` / `register_provider(provider, *, visible_to=...)`（可见名单）/ `invoke(invocation)` / `invoke_many(invocations)` / `to_llm_definitions()` / `has(name)` / `list_tools(for_agent=...)`（按名单计算工具列表）/ `visible_to_of(name)` / `probe_tool(name)`（熔断器探活入口） |
+| `ToolRegistry` | `src/modules/tools/registry.py` | `register(spec, impl)` / `register_provider(provider, *, replace_existing=False)`（可见名单随各 `ToolSpec.visible_to` 声明）/ `invoke(invocation)` / `invoke_many(invocations)` / `has(name)` / `list_tools(for_agent=...)`（按名单计算工具列表）/ `visible_to_of(name)` / `probe_tool(name)`（熔断器探活入口） |
 | `as_tool_impl` / `make_provider_from_specs` | `src/modules/tools/provider.py` | 简单工具正典路径：普通 async 函数 + spec 组装标准 Provider（样板 `src/agents/streamer/memory/recall.py`） |
 
 ### Provider 探活契约（与熔断器配套）
@@ -56,7 +56,7 @@ LLM 工具清单 = 全部注册工具 − 名单停用 − 熔断中 − 归属�
 2. 普通 async 函数（经 `as_tool_impl` 包装：返回值/异常/计时归一为
    `ToolExecutionResult`）
 3. `make_provider_from_specs` 组装 Provider，装配处一行
-   `registry.register_provider(provider, visible_to=...)` 注册
+   `registry.register_provider(provider)` 注册（可见名单在 `ToolSpec.visible_to` 声明）
 
 样板：`src/agents/streamer/memory/recall.py`（主播回忆工具——无连接、无状态，按键读承诺表、档案与台词）。
 
@@ -88,6 +88,7 @@ MY_TOOL_SPEC = ToolSpec(
     },
     kind="sync",
     provider=PROVIDER_NAME,
+    visible_to=["streamer"],  # 可见名单在此声明；不写则默认仅主播（DEFAULT_VISIBLE_TO，fail-closed）
 )
 
 
@@ -112,12 +113,9 @@ def build_my_tool() -> ToolProvider:
 **注册调用**（装配处 / `Agent._register_tools` / `main.py`）：
 
 ```python
-registry.register_provider(
-    build_my_tool(),
-    # 名单：默认仅主播（DEFAULT_VISIBLE_TO，fail-closed）；
-    # 共享工具显式 ["*"]，其他 Agent 专属工具填 ["<Agent 注册名>"]
-    visible_to={"my_my_tool": ["streamer"]},
-)
+registry.register_provider(build_my_tool())
+# 名单已写在 MY_TOOL_SPEC 的 visible_to：默认仅主播（DEFAULT_VISIBLE_TO，fail-closed）；
+# 共享工具显式 ["*"]，其他 Agent 专属工具填 ["<Agent 注册名>"]
 ```
 
 ### 装配路径
@@ -125,16 +123,16 @@ registry.register_provider(
 | 步骤 | 位置 | 操作 |
 |------|------|------|
 | ① 放代码 | `src/modules/<domain>/…`（avatar/studio/vision 等公用域工具）或 `src/agents/<name>/tools.py`（Agent 专属） | Provider 类 `XxxToolProvider` + `build_xxx_spec()` |
-| ② 注册（带名单） | Agent 专属：在该 Agent 的 `_register_tools` 中 `self._tool_registry.register_provider(provider, visible_to=...)`；公用：在装配根 `main.py` 注册（默认全员） | 名单是注册处代码事实：值 = Agent 注册名列表或 `["*"]`；未列工具默认仅主播（fail-closed） |
+| ② 注册（带名单） | Agent 专属：在该 Agent 的 `_register_tools` 中 `self._tool_registry.register_provider(provider)`；公用：在装配根 `main.py` 注册（默认全员） | 名单是注册处代码事实，落点在各 `ToolSpec.visible_to`：值 = Agent 注册名列表或 `["*"]`；未声明默认仅主播（fail-closed） |
 | ③ 配置（可选） | Agent 专属工具一般无独立配置段（行为由 Agent 配置决定）；公用工具按分类开关（`[tools.<domain>.<key>].enabled`） | |
-| ④ 列出与转换 | `ToolRegistry.to_llm_definitions()` 自动从 `ToolSpec.parameters_schema` 派生 OpenAI 风格 function calling 定义供 LLM 看 | |
+| ④ 列出与转换 | `src/modules/tools/llm_defs.py` 的 `to_llm_definitions()` 自动从注册表按名单派生 OpenAI 风格 function calling 定义供 LLM 看 | |
 | ⑤ 调用 | `ToolRegistry.invoke(ToolInvocation(tool_name, arguments, call_id, source))`；**永不抛异常**——失败返回 `ToolExecutionResult(success=False, error_message=...)` | |
 
 **谁调用注册？**
 
 - **Agent 专属工具**：Agent 子类 `_register_tools()` 方法（参考 `StreamerAgent._register_tools`、`TextAdvGameAgent._register_tools`）。在 Agent `_on_start` 阶段调用。
 - **公用域工具**：装配根按域装配——avatar 平台经 `bind_core_tools(..., avatar_section=...)` 按 avatar.toml 启用名单注册、studio 分类按 `[tools.<域>.<键>].enabled` 开关注册，vision（`vision_look_at_screen`）由组合根注入 mss 抓屏 + VLM 文本读取后端后注册。
-- **工具注册聚合**：生产路径下不存在任何 manager 级聚合函数——Agent 子类在 `_register_tools()` 中自己 `registry.register_provider(provider, visible_to=...)`；avatar/studio 分类工具由 `main.py` 的 `bind_core_tools(..., avatar_section=...)` 按平台名单与域开关装配；启动结束后 `audit_tools(registry)` 只做只读审计（声明与注册按派生全名核对），不参与注入。
+- **工具注册聚合**：生产路径下不存在任何 manager 级聚合函数——Agent 子类在 `_register_tools()` 中自己 `registry.register_provider(provider)`（可见名单在各 `ToolSpec.visible_to` 声明）；avatar/studio 分类工具由 `main.py` 的 `bind_core_tools(..., avatar_section=...)` 按平台名单与域开关装配；启动结束后 `audit_tools(registry)` 只做只读审计（声明与注册按派生全名核对），不参与注入。
 
 **工具清单说明（可选）**：Provider 覆写 `guide_for(agent_name) -> str` 给出"这组工具合起来怎么用"的协议级说明（粒度粗于单个 `ToolSpec.description`）；调用方经 `ToolRegistry.guides(for_agent=...)` 按可见名单收集。主播的 Planner 用它拼装【当前游戏的玩法】——游戏 Agent 的工具清单说明必须写（说明自己是委派型还是遥控型、该调哪些工具），其他公用工具一般不需要。
 
@@ -156,7 +154,7 @@ registry.register_provider(
 | `text_adv_advance` / `text_adv_choose` / `text_adv_set_auto` / `text_adv_get_state`（Agent 专属，名单 `["streamer"]`） | `src/agents/text_adv/tools.py` | 手写 Provider（`provider="text_adv"`） |
 | `streamer_reply`（主播发言出口，注册 + 名单 `["streamer"]`） | `src/agents/streamer/tools/reply_tool.py` | 手写 Provider（thinking 槽位） |
 | `rundown_control`（动态工具，条件追加例外） | `src/agents/streamer/tools/rundown_tool.py` | 正典路径包装直连执行器 |
-| `framework_delegate` / `framework_task_status`（委派原语） | `src/modules/agents/control.py` | 手写 Provider（`provider="framework"`） |
+| `framework_delegate` / `framework_task_status`（委派原语） | `src/modules/agents/agent_control_provider.py`（`control.py` 为兼容再导出） | 手写 Provider（`provider="framework"`） |
 
 ### 三个反直觉点（先读这里，防止推错）
 
@@ -190,14 +188,13 @@ Agent 内部件处置轴（AGENTS.md 同款表述）；组件顶层定类见[判
 名单是**注册处的代码事实**（生产侧逐工具声明）：
 
 ```python
-registry.register_provider(
-    provider,
-    visible_to={
-        "minecraft_todo": ["minecraft"],       # 仅自己
-        "minecraft_glance": ["streamer"],      # 主播只读的精简叙事视图
-        # 未列出的工具默认仅主播（DEFAULT_VISIBLE_TO，fail-closed）
-    },
-)
+# 名单在各 ToolSpec 的 visible_to 字段声明（生产侧逐工具声明）：
+MINECRAFT_TODO_SPEC = ToolSpec(..., provider="minecraft", visible_to=["minecraft"])   # 仅自己
+MINECRAFT_GLANCE_SPEC = ToolSpec(..., provider="minecraft", visible_to=["streamer"])  # 主播只读的精简叙事视图
+# 未声明 visible_to 的工具默认仅主播（DEFAULT_VISIBLE_TO，fail-closed）
+
+# 装配处注册时不传名单：
+registry.register_provider(provider)
 ```
 
 | 规则 | 说明 |

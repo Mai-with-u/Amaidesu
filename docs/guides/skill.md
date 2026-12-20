@@ -94,7 +94,7 @@ tags: [直播, 上报]
 3. 系统提示词末尾附 `render_catalog(library.catalog(<自身注册名>, <环境事实>))`，目录为空时整段省略。
 4. 有远端技能时，连上对应的 MCP 服务器后登记目录；断开时撤掉。
 
-Minecraft 的接入实现见 [`MinecraftAgent`](../../src/agents/minecraft/agent.py)（技能段与 `_ensure_remote_skills`）。
+Minecraft 的接入实现见 [`MinecraftAgent`](../../src/agents/minecraft/agent.py)（技能段与 `ensure_remote_skills`）。
 
 ## 相关文档
 

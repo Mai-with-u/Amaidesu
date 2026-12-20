@@ -72,7 +72,7 @@ enabled = true
 
 > 文字冒险 Agent 已启用但感知读屏未装配（vision_look_at_screen 未注册，[tools.vision].enabled=false？）
 
-`[tools.vision.config]` 中的 `monitor_index`、`vlm_timeout_ms`、`default_max_width` 即读屏实际使用的参数。
+`[tools.vision.config]` 中的 `monitor_index`、`default_max_width` 即读屏实际使用的参数。
 
 ### 3. Agent 段配置
 

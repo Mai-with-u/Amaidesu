@@ -8,16 +8,7 @@
 
 ### 依赖配置
 
-测试依赖已在 `pyproject.toml` 中配置：
-
-```toml
-[project.optional-dependencies]
-test = [
-    "pytest>=8.0.0",
-    "pytest-asyncio>=0.23.0",
-    "pytest-cov>=4.1.0",
-]
-```
+测试依赖在 `pyproject.toml` 的 `[dependency-groups]` dev 组（pytest / pytest-asyncio / pytest-cov / pytest-xdist），`uv` 随开发依赖一并安装；版本下限以 `pyproject.toml` 为准。
 
 ## 2. 测试目录结构
 
@@ -31,8 +22,8 @@ tests/
 ├── dashboard/              # Dashboard API 与服务
 ├── integration/            # 集成测试
 └── modules/                # 模块层测试（镜像 src/modules/）
-    ├── agents/             # Agent 框架（base / manager / supervisor / delegation / factory / companions）
-    ├── collectors/         # bilibili / console / stt
+    ├── agents/             # Agent 框架（base / manager / supervisor / delegation / construction parity / companions）
+    ├── collectors/         # bili_* / collector 框架 / live_frame / stt
     ├── config/             # 配置加载 / 回归修复
     ├── events/             # EventBus / 拦截器 / Payload 注册表（含 test_interceptors.py）
     ├── llm/                # LLMManager 与客户端
@@ -234,17 +225,17 @@ def test_rate_limit_interceptor_creation():
 
 ```python
 # tests/architecture/test_dependency_direction.py
-def test_input_domain_does_not_import_agent_or_tool(self):
-    """Input 层（采集器）不得 import Agent 或 Tool"""
+def test_forbidden_cross_layer_imports(source: str, target: str, pattern: str) -> None:
+    """跨层禁止 import（参数化：采集器不得 import Agent/工具，工具层不依赖 Agent 等）"""
     ...
 
 # tests/architecture/test_event_flow_constraints.py
-def test_tool_does_not_subscribe_to_input_events(self):
-    """工具不得订阅 room.message.* 等数据事件"""
+def test_tool_domain_never_subscribes_to_input_or_decision_events() -> None:
+    """Tool 是被动调用面，不订阅行为流与 Agent 输出事件"""
     ...
 ```
 
-四层依赖方向（Core ← Input ← Agent ← Tool）由 `test_proper_layer_hierarchy` 强制保证；事件流约束（单向、防环）由 `test_event_based_communication_pattern` 验证。
+四层依赖方向（Core ← Input ← Agent ← Tool）由 `test_forbidden_cross_layer_imports` 强制保证；事件流约束（单向、防环）由 `test_tool_domain_never_subscribes_to_input_or_decision_events` 等验证。
 
 ### 6.4 配置迁移测试（表驱动）
 

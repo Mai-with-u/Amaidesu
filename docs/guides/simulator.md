@@ -76,7 +76,7 @@
 | `enabled` | `false` | 启动时是否装配观众模拟器（页面启用会自动写它） |
 | `mode` | `"generate"` | `generate` 生成 / `replay` 回放 / `off` 只管理不生成 |
 | `base_rate_per_minute` | `6.0` | 每分钟几条消息 |
-| `cadence_mode` | `"uniform"` | 节奏模式：uniform 匀速 / fixed 固定间隔 / auto 四态（冷场降频、突发加速） |
+| `cadence_mode` | `"uniform"` | 节奏模式：uniform 匀速 / fixed 固定间隔 / auto 四态（冷场降频、突发加速）/ quiet 零弹幕静默考场（不发普通弹幕） |
 | `fixed_interval_s` | `10.0` | fixed 模式的固定间隔（秒） |
 | `idle_threshold_s` | `300.0` | 主播多久没说话算冷场（秒） |
 | `idle_rate_multiplier` | `0.2` | 冷场时消息率打几折 |

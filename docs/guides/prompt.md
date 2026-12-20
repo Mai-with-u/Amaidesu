@@ -38,28 +38,11 @@ pm.load_all()
 `get_prompt_manager` 默认开启约定扫描）。模板键来自 frontmatter 的 `name`
 字段，与文件位置解耦。
 
-当前全部模板清单：
+当前全部模板清单不在此手抄（模板随代码增长，手抄必漂移）——全集以各 `prompts/` 目录下模板文件 frontmatter 的 `name` 为准，当前分布在：
 
-| 模板键 | 位置 | 用途 |
-|--------|------|------|
-| `amaidesu_planner_react` | `src/agents/streamer/prompts/` | Planner ReAct 循环系统提示词（行为准则，工具清单经 LLM 请求注入，不在模板内） |
-| `amaidesu_planner_delegate_rules` | `src/agents/streamer/prompts/` | Planner 委派守则（游戏委派的受理与推进约束） |
-| `amaidesu_replier` | `src/agents/streamer/prompts/` | Replier 回复生成的 user 段输入模板（只产出台词，无工具调用契约） |
-| `amaidesu_replier_system` | `src/agents/streamer/prompts/` | Replier 的 system 稳定段（人设与表达契约，构造期渲染） |
-| `summary_system` | `src/agents/streamer/prompts/` | 后台维护者话题摘要的系统提示词 |
-| `chapter_system` | `src/agents/streamer/prompts/` | 按章压缩的系统提示词（上下文检查点） |
-| `memory_archive_system` | `src/agents/streamer/prompts/` | 下播整理·场次档案（写这场干了什么，供下一场回忆） |
-| `memory_commitment_system` | `src/agents/streamer/prompts/` | 下播整理·找新承诺（从她播出的原话里找当众答应、还没兑现的事） |
-| `memory_commitment_close_system` | `src/agents/streamer/prompts/` | 下播整理·了结旧承诺（有人明确说做完了或不做时才调） |
-| `amaidesu_minecraft_agent` | `src/agents/minecraft/prompts/` | MinecraftAgent 系统提示词（事件驱动 ReAct AI 玩家） |
-| `text_adv_vlm_question` | `src/agents/text_adv/prompts/` | 文字冒险观察循环的 VLM 用户提问 |
-| `screen_vlm_system` | `src/modules/vision/prompts/` | 屏幕感知 VLM 的 system message |
-| `screen_vlm_prompt` | `src/modules/vision/prompts/` | 屏幕感知 VLM 的用户 prompt |
-| `viewer_message` | `src/modules/simulator/prompts/` | 模拟观众发言生成（常驻人设） |
-| `sc_message` | `src/modules/simulator/prompts/` | SuperChat 付费留言生成 |
-| `passerby_message` | `src/modules/simulator/prompts/` | 路人观众随机弹幕生成（无固定人设） |
-| `warmup_message` | `src/modules/simulator/prompts/` | 暖场期弹幕生成（主播尚未开口） |
-| `persona_generation` | `src/modules/simulator/prompts/` | 常驻观众人设批量生成 |
+- `src/agents/streamer/prompts/`（Planner / Replier / 话题摘要 / 下播整理等）
+- `src/agents/minecraft/prompts/`、`src/agents/text_adv/prompts/`（游戏 Agent）
+- `src/modules/vision/prompts/`、`src/modules/simulator/prompts/`（屏幕感知 / 模拟观众）
 
 跨组件共享的提示词可放中央目录 `src/modules/prompts/templates/`（按相对路径
 作为兜底键）；该目录不存在时加载跳过，不报错。优先推荐内聚到消费方。
@@ -198,7 +181,7 @@ config_service = ConfigService(base_dir="/path/to/project")
 main_config, was_created = config_service.initialize()
 
 # 获取配置节
-general_config = config_service.get_section("general")
+tts_config = config_service.get_section("tts")
 
 # 读取采集器文件视图（collectors.toml 顶层：enabled 名单 + 各采集器段）
 collectors_view = config_service.get_file_section("collectors")
@@ -249,10 +232,10 @@ enabled = true                # vision_look_at_screen（mss 抓屏 + VLM 转文�
 
 ```python
 # 获取顶层配置节
-general = config_service.get_section("general")
+tts_config = config_service.get_section("tts")
 
 # 获取配置项
-platform_id = config_service.get("platform_id", section="general")
+dashboard_port = config_service.get("port", section="dashboard")
 
 # 按文件取配置段（collectors.toml 顶层无包裹表，须用文件视图）
 collectors_view = config_service.get_file_section("collectors")
@@ -266,7 +249,7 @@ if config_service.is_interceptor_enabled("rate_limit"):
 ### 配置文件生成与重载
 
 - **首次运行**：`ConfigService.initialize()` 经加载管线自动生成 `config/` 七文件并按 Schema 校验
-- **重载**：`FileWatcher` 监听七文件变更（管线自写经自写压标跳过）；`reload_config` 按段策略分流——`infra` 为 hot 段即时回调生效，其余六文件提示待重启；重载失败保留旧配置继续运行
+- **重载**：`FileWatcher` 监听七文件变更（管线自写经自写压标跳过）；`reload_config` 按段策略分流——`agents` / `collectors` 为组件重建段（WebUI 保存即生效），其余段（含 `infra`）提示待重启；重载失败保留旧配置继续运行
 - **版本升级**：`upgrade.py` 升级钩子注册表按 `[meta].version` 区间推进（缺失版本硬错）
 
 ```bash
