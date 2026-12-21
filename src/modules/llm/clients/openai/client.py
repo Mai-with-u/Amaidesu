@@ -43,6 +43,8 @@ from src.modules.llm.reasoning import ReasoningParseMode, split_reasoning
 from src.modules.llm.stall import StreamStallGuard
 from src.modules.logging import get_logger
 
+logger = get_logger("OpenAIClient")
+
 # 具体的 SDK 异常集合：Client 翻译处只捕获这些类型并翻译为分类异常
 _TRANSLATABLE_SDK_ERRORS = (APITimeoutError, APIConnectionError, RateLimitError, APIStatusError)
 
@@ -64,6 +66,25 @@ _STREAM_CLOSE_ERRORS = (Exception,)
 _MAX_ERROR_DETAIL_CHARS = 500
 # 表达“关闭思考”的 reasoning_effort 取值集合（大小写无关）
 _DISABLE_REASONING_EFFORTS: frozenset[str] = frozenset({"none", "off", "disabled"})
+
+
+# 异常链渲染的深度上限：足够容纳 SDK → httpx → OS 的完整故障层次，又不撑爆单行日志
+_MAX_CAUSE_CHAIN_DEPTH = 4
+
+
+def _format_cause_chain(exc: BaseException) -> str:
+    """渲染异常及其显式 ``__cause__`` 链为单行文本，定位连接故障层次的第一手证据。
+
+    OpenAI SDK 把一切网络层异常（DNS / TCP / TLS）包装成消息笼统的
+    ``APIConnectionError``，真实原因链在 ``__cause__`` 上；把整条链打平
+    才能看出故障到底发生在哪一层。
+    """
+    parts: List[str] = []
+    current: Optional[BaseException] = exc
+    while current is not None and len(parts) < _MAX_CAUSE_CHAIN_DEPTH:
+        parts.append(f"{type(current).__name__}: {current}")
+        current = current.__cause__
+    return " ← ".join(parts)
 
 
 def _server_error_detail(exc: BaseException) -> str:
@@ -208,6 +229,7 @@ class OpenAIClient(BaseLLMClient):
         if isinstance(exc, RateLimitError):
             return RetryableError("请求过于频繁（429），稍后重试", original=exc)
         if isinstance(exc, APIConnectionError):
+            logger.warning(f"LLM 连接失败，底层异常链: {_format_cause_chain(exc)}")
             return RetryableError("网络连接失败，请检查网络或端点可达性", original=exc, is_connection_error=True)
         if isinstance(exc, APIStatusError):
             status = exc.status_code

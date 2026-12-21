@@ -10,7 +10,7 @@ import httpx
 import pytest
 from openai import APIConnectionError, APIStatusError
 
-from src.modules.llm.clients.openai.client import OpenAIClient
+from src.modules.llm.clients.openai.client import OpenAIClient, _format_cause_chain
 from src.modules.llm.errors import FatalError, LLMInterruptedError, LLMTimeoutError, RetryableError
 from src.modules.llm.payload import GenerateRequest, ImagePart, Message, ToolCall, ToolSpec, Usage
 from src.modules.llm.stall import DEFAULT_STALL_TIMEOUT_MS, StreamStallGuard
@@ -597,3 +597,46 @@ def test_translate_status_error_carries_truncated_server_body(status: int, messa
     assert isinstance(translated, FatalError)
     assert f"HTTP {status}" in str(translated) and expected in str(translated)
     assert len(str(translated)) < 600
+
+
+# 连接失败日志：显式异常链打平输出，定位 DNS / TCP / TLS 故障层次
+
+
+def test_format_cause_chain_joins_layers_with_arrow() -> None:
+    """有 cause 的异常渲染出各层并用箭头连接。"""
+
+    class ConnectError(Exception):
+        pass
+
+    top = APIConnectionError(message="Connection error.", request=httpx.Request("POST", "https://api.test.com/v1/x"))
+    top.__cause__ = ConnectError("[Errno 11001] getaddrinfo failed")
+
+    rendered = _format_cause_chain(top)
+    assert rendered == "APIConnectionError: Connection error. ← ConnectError: [Errno 11001] getaddrinfo failed"
+
+
+def test_format_cause_chain_without_cause_renders_top_only() -> None:
+    """无 cause 的异常只渲染自己。"""
+    exc = RuntimeError("only layer")
+    assert _format_cause_chain(exc) == "RuntimeError: only layer"
+
+
+def test_format_cause_chain_truncates_beyond_four_layers() -> None:
+    """超过 4 层的深链在第 4 层截断，不再向下走。"""
+    deepest = Exception("layer4")
+    current = deepest
+    for i in range(6, 0, -1):
+        outer = Exception(f"layer{i}")
+        outer.__cause__ = current
+        current = outer
+
+    rendered = _format_cause_chain(current)
+    assert rendered == "Exception: layer1 ← Exception: layer2 ← Exception: layer3 ← Exception: layer4"
+
+
+def test_translate_connection_error_is_retryable_with_connection_flag() -> None:
+    """连接失败翻译为可重试异常且标记 is_connection_error，供 Engine 表消费。"""
+    translated = OpenAIClient._translate_sdk_error(_connection_error())
+    assert isinstance(translated, RetryableError)
+    assert translated.is_connection_error is True
+    assert "网络连接失败" in str(translated)
