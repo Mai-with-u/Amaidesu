@@ -2,9 +2,10 @@
 //
 // 覆盖：三目标的模式映射（主播三模式 / minecraft 递话+按主控态二选一 /
 // 其他目标为空）、传输分派（主播透传 useInterventionBar 既有通道、
-// minecraft 走 agents 域接口）、建议转达回执两分支、在途状态合并与空文本守卫。
+// minecraft 走 agents 域接口）、建议转达回执两分支、在途状态合并与空文本守卫、
+// 直播门控（进行中场次时主播目标只剩幕后提醒）。
 
-import { computed } from 'vue';
+import { computed, ref, type Ref } from 'vue';
 import { effectScope, type EffectScope } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -53,12 +54,13 @@ describe('useAgentIntervention', () => {
     vi.clearAllMocks();
   });
 
-  function mount(gameLead = false) {
+  function mount(gameLead = false, isLive?: Ref<boolean>) {
     return scope.run(() =>
       useAgentIntervention({
         settle,
         onDelegated,
         isGameLead: computed(() => gameLead),
+        ...(isLive ? { isLiveSession: computed(() => isLive.value) } : {}),
       }),
     )!;
   }
@@ -66,9 +68,9 @@ describe('useAgentIntervention', () => {
   it('模式映射：主播三模式 / minecraft 按主控态二选一 / 其他目标为空', () => {
     const composable = mount();
     expect(composable.modesForTarget(STREAMER_AGENT_NAME).map(mode => mode.key)).toEqual([
+      'nudge',
       'danmaku',
       'force',
-      'nudge',
     ]);
     // 主播主控态：递话 + 委派
     const delegateModes = composable.modesForTarget(MINECRAFT_AGENT_NAME);
@@ -195,5 +197,30 @@ describe('useAgentIntervention', () => {
     const composable = mount();
     await composable.sendToTarget('adv', 'prompt', 'x');
     expect(promptAgentMock).not.toHaveBeenCalled();
+  });
+
+  it('直播门控：进行中场次时主播目标只剩幕后提醒，下播恢复三模式', () => {
+    const isLive = ref(true);
+    const composable = mount(false, isLive);
+    expect(composable.modesForTarget(STREAMER_AGENT_NAME).map(mode => mode.key)).toEqual(['nudge']);
+
+    // modesForTarget 是普通函数，集合随直播状态即时重算，无需等待响应式刷新
+    isLive.value = false;
+    expect(composable.modesForTarget(STREAMER_AGENT_NAME).map(mode => mode.key)).toEqual([
+      'nudge',
+      'danmaku',
+      'force',
+    ]);
+  });
+
+  it('直播门控：直播中发开播前工具被拦截（透传层守卫生效）', async () => {
+    const isLive = ref(true);
+    const composable = mount(false, isLive);
+    await composable.sendToTarget(STREAMER_AGENT_NAME, 'danmaku', '主播好');
+    await composable.sendToTarget(STREAMER_AGENT_NAME, 'force', '回应一下');
+    expect(injectMock).not.toHaveBeenCalled();
+    expect(testDecisionMock).not.toHaveBeenCalled();
+    expect(ElMessage.warning).toHaveBeenCalledTimes(2);
+    expect(settle).not.toHaveBeenCalled();
   });
 });

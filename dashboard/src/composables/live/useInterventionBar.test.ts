@@ -1,9 +1,10 @@
 // useInterventionBar.ts 干预输入条组合式函数的测试
 //
-// 覆盖：三模式的校验与传输（注入弹幕 / 强制回应 / 幕后提醒）、强制回应的
-// 后台执行语义（不等返回、在途计数、finally 归位）、发送锁、模式切换守卫。
+// 覆盖：三模式的校验与传输（幕后提醒 / 注入弹幕 / 强制回应）、强制回应的
+// 后台执行语义（不等返回、在途计数、finally 归位）、发送锁、模式切换守卫、
+// 直播门控（进行中场次只剩幕后提醒、开播自动切换、直播中拦截开播前工具发送）。
 
-import { effectScope, type EffectScope } from 'vue';
+import { computed, effectScope, nextTick, ref, type EffectScope, type Ref } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -43,8 +44,13 @@ describe('useInterventionBar', () => {
     vi.clearAllMocks();
   });
 
-  function mount() {
-    return scope.run(() => useInterventionBar({ settle }))!;
+  function mount(isLive?: Ref<boolean>) {
+    return scope.run(() =>
+      useInterventionBar({
+        settle,
+        ...(isLive ? { isLiveSession: computed(() => isLive.value) } : {}),
+      }),
+    )!;
   }
 
   it('注入弹幕：空内容被拦截并提示', async () => {
@@ -165,8 +171,43 @@ describe('useInterventionBar', () => {
     expect(composable.activeMode.value).toBe('force');
   });
 
-  it('SEND_MODES 暴露三个发送模式供输入条渲染', () => {
+  it('默认模式是幕后提醒，开播前三个模式全可换（幕后提醒排首项）', () => {
     const composable = mount();
-    expect(composable.SEND_MODES.map(mode => mode.key)).toEqual(['danmaku', 'force', 'nudge']);
+    expect(composable.activeMode.value).toBe('nudge');
+    expect(composable.availableModes.value.map(mode => mode.key)).toEqual([
+      'nudge',
+      'danmaku',
+      'force',
+    ]);
+  });
+
+  it('直播门控：进行中场次时可用模式只剩幕后提醒', () => {
+    const isLive = ref(true);
+    const composable = mount(isLive);
+    expect(composable.availableModes.value.map(mode => mode.key)).toEqual(['nudge']);
+    composable.onModeChange('danmaku');
+    expect(composable.activeMode.value).toBe('nudge');
+  });
+
+  it('直播门控：开播时若停在开播前工具上自动切回幕后提醒', async () => {
+    const isLive = ref(false);
+    const composable = mount(isLive);
+    composable.onModeChange('danmaku');
+    expect(composable.activeMode.value).toBe('danmaku');
+
+    isLive.value = true;
+    await nextTick();
+    expect(composable.activeMode.value).toBe('nudge');
+  });
+
+  it('直播门控：直播中拦截开播前工具的发送', async () => {
+    const isLive = ref(true);
+    const composable = mount(isLive);
+    await composable.onInterventionSend('danmaku', '主播好');
+    await composable.onInterventionSend('force', '回应一下');
+    expect(injectMock).not.toHaveBeenCalled();
+    expect(testDecisionMock).not.toHaveBeenCalled();
+    expect(ElMessage.warning).toHaveBeenCalledTimes(2);
+    expect(settle).not.toHaveBeenCalled();
   });
 });

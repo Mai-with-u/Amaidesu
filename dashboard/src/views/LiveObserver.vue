@@ -309,6 +309,7 @@
           <!-- 干预输入区：页级目标选择（主播 / minecraft；adv 不支持收话不出现）+
                共享输入条（Tab/Shift+Tab 切模式、Enter 发送、↑↓ 回溯历史）。
                模式与传输随目标切换，主播目标复用既有行为（昵称插槽、在途 chip）；
+               主播模式集合随直播状态收窄（直播中只剩幕后提醒）；
                强制回应为后台执行：发送后立即可继续输入，在途状态由状态 chip 承载 -->
           <div v-if="sessionMode === 'live' && !replayActive" class="input-dock">
             <div class="input-target">
@@ -343,7 +344,11 @@
                   @keydown="onKeydown"
                 />
                 <span
-                  v-if="interventionTarget === STREAMER_AGENT_NAME && forcePending > 0"
+                  v-if="
+                    interventionTarget === STREAMER_AGENT_NAME &&
+                    forceModeAvailable &&
+                    forcePending > 0
+                  "
                   class="input-status"
                 >
                   <el-icon class="is-loading"><Loading /></el-icon>
@@ -396,11 +401,12 @@
  * - 顶栏：连接状态、决策管线阶段徽章、模拟器模式徽章
  *
  * 干预输入区（时间线底部）：页级目标选择（主播 / minecraft）+ 共享输入条。
- * 主播目标三模式 = 场控的三种操作——注入弹幕（debug/inject-message，与真实弹幕
- * 同链路）、强制回应（streamer/test-decision，直驱决策、结果以决策卡落进时间线，
- * 留空=自由发挥）、幕后提醒（agents/{name}/prompt，运营递话：文字必达进下个
- * 决策参考块，并顺带敲门催醒主播提前决策）；minecraft 目标递话/委派走 agents 域
- * 接口。目标→模式→传输的单一事实源在 useAgentIntervention。
+ * 主播目标三模式 = 场控的三种操作——幕后提醒（agents/{name}/prompt，运营递话：
+ * 文字必达进下个决策参考块，并顺带敲门催醒主播提前决策；默认模式、直播中恒可用）、
+ * 注入弹幕（debug/inject-message，与真实弹幕同链路）与强制回应
+ * （streamer/test-decision，直驱决策、结果以决策卡落进时间线，留空=自由发挥）
+ * 是开播前调试工具，存在进行中场次时收起只剩幕后提醒；minecraft 目标递话/委派
+ * 走 agents 域接口。目标→模式→传输的单一事实源在 useAgentIntervention。
  *
  * 决策轨迹的块头点击深链：跳 Agent 页对应决策轮（/agents?agent=&round=，
  * 契约见 useAgentDeepLink）。
@@ -800,7 +806,12 @@ const displayEntries = computed<ShowEntry[]>(() =>
 
 const timelineEmptyText = computed(() => {
   if (replayActive.value) return '该场次归档暂无条目';
-  if (sessionMode.value === 'live') return '静候消息与决策——注入一条弹幕试试';
+  if (sessionMode.value === 'live') {
+    // 开播前（测试模式）注入弹幕是调试工作流，可以提示；直播中不引导发模拟观众消息
+    return activeExplicitSession.value
+      ? '静候消息与决策——弹幕、礼物与她的发言会出现在这里'
+      : '静候消息与决策——注入一条弹幕试试';
+  }
   return '该场次暂无可回看条目';
 });
 
@@ -998,9 +1009,16 @@ const {
 } = useAgentIntervention({
   settle: async () => sendBarRef.value?.settle(),
   isGameLead: leadState.isGameLead,
+  // 直播中门控：存在进行中场次时主播目标只剩幕后提醒（开播前调试工具收起）
+  isLiveSession: activeExplicitSession,
 });
 
 const interventionModes = computed(() => modesForTarget(interventionTarget.value));
+
+/** 强制回应是否可用：直播中被收起（开播前调试工具），在途 chip 随它显隐 */
+const forceModeAvailable = computed(() =>
+  interventionModes.value.some(mode => mode.key === 'force'),
+);
 
 /** 游戏主控态下给主播递话的提示：后端会把运营递话静默转发一份非强杀建议给主控游戏 */
 const streamerNudgeHint = computed(() =>
@@ -1013,9 +1031,10 @@ function onInterventionSend(modeKey: string, text: string): void {
   void sendToTarget(interventionTarget.value, modeKey, text);
 }
 
-// 目标切换经 :key 重挂输入条，内部模式回到首项——主播工具项状态同步复位
+// 目标切换经 :key 重挂输入条，内部模式回到首项（幕后提醒是默认首项）——
+// 主播工具项状态同步复位
 watch(interventionTarget, target => {
-  if (target === STREAMER_AGENT_NAME) onModeChange('danmaku');
+  if (target === STREAMER_AGENT_NAME) onModeChange('nudge');
 });
 
 // minecraft 的进行中任务（紧循环：发话→看任务→取消），展示并入备忘录状态条与浮层。

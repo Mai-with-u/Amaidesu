@@ -278,8 +278,8 @@
           </div>
 
           <!-- 干预输入条：模式集合随选中 Agent 分派（主播三模式 / minecraft 递话委派；
-               其余 Agent 无收话能力不渲染）。发送成功提示语义不变：委派回执任务号
-               并刷新任务板，递话提示已送达 -->
+               其余 Agent 无收话能力不渲染），主播集合随直播状态收窄（直播中只剩幕后
+               提醒）。发送成功提示语义不变：委派回执任务号并刷新任务板，递话提示已送达 -->
           <div v-if="sendModes.length > 0" class="md-input-dock">
             <InterventionInput
               ref="agentSendBarRef"
@@ -299,7 +299,7 @@
                   @keydown="onKeydown"
                 />
                 <span
-                  v-if="selectedView === 'streamer' && agentForcePending > 0"
+                  v-if="selectedView === 'streamer' && agentForceAvailable && agentForcePending > 0"
                   class="md-input-status"
                 >
                   <el-icon class="is-loading"><Loading /></el-icon>
@@ -381,6 +381,7 @@ import {
   STREAMER_AGENT_NAME,
   useAgentIntervention,
 } from '@/composables/useAgentIntervention';
+import { useActiveLiveSession } from '@/composables/live/useActiveLiveSession';
 import { taskStatusText, useAgentTasks } from '@/composables/useAgentTasks';
 import { useAgentDeepLink, type AgentDeepLink } from '@/composables/useAgentDeepLink';
 import { useNowTick } from '@/composables/useNowTick';
@@ -725,8 +726,10 @@ const {
 } = useAgentTasks(selectedName);
 
 // 干预输入条：模式集合与传输按选中 Agent 分派——单一事实源在
-// useAgentIntervention（主播三模式复用直播控制台同款通道，minecraft 递话/委派）
+// useAgentIntervention（主播三模式复用直播控制台同款通道，minecraft 递话/委派）；
+// 主播模式集合随直播状态收窄（直播中只剩幕后提醒），直播状态由本页拉取
 const agentSendBarRef = ref<InstanceType<typeof InterventionInput> | null>(null);
+const { hasActiveSession } = useActiveLiveSession();
 const {
   activeMode: agentActiveMode,
   injectNickname: agentInjectNickname,
@@ -740,9 +743,13 @@ const {
     await agentSendBarRef.value?.settle();
   },
   onDelegated: () => void refreshTasks(true),
+  isLiveSession: hasActiveSession,
 });
 
 const sendModes = computed(() => modesForTarget(selectedName.value ?? ''));
+
+/** 强制回应是否可用：直播中被收起（开播前调试工具），在途 chip 随它显隐 */
+const agentForceAvailable = computed(() => sendModes.value.some(mode => mode.key === 'force'));
 
 async function onAgentSend(modeKey: string, text: string): Promise<void> {
   const name = selectedName.value;
@@ -750,9 +757,10 @@ async function onAgentSend(modeKey: string, text: string): Promise<void> {
   await sendToTarget(name, modeKey, text);
 }
 
-// Agent 切换经 :key 重挂输入条，内部模式回到首项——主播工具项状态同步复位
+// Agent 切换经 :key 重挂输入条，内部模式回到首项（幕后提醒是默认首项）——
+// 主播工具项状态同步复位
 watch(selectedName, name => {
-  if (name === STREAMER_AGENT_NAME) onAgentModeChange('danmaku');
+  if (name === STREAMER_AGENT_NAME) onAgentModeChange('nudge');
 });
 
 // 深链接入：/agents?agent=<name>&round=<round_id> 选中对应 Agent 并滚动高亮该轮

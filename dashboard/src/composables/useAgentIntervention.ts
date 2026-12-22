@@ -2,8 +2,10 @@
  * 干预发话的目标 → 模式 → 传输单一事实源：直播控制台与 Agent 页共用。
  *
  * 目标分三类：
- * - 主播（STREAMER_AGENT_NAME）：三种场控操作（注入弹幕 / 强制回应 / 幕后提醒），
+ * - 主播（STREAMER_AGENT_NAME）：三种场控操作（幕后提醒 / 注入弹幕 / 强制回应），
  *   模式定义与传输全部复用 useInterventionBar，不在本文件复制第二份；
+ *   可选集合随直播状态收窄：存在进行中场次时只剩幕后提醒（注入弹幕与
+ *   强制回应是开播前调试工具），直播状态由页面传入；
  * - minecraft（MINECRAFT_AGENT_NAME）：递话（prompt）+ 按主控态二选一——
  *   游戏主控态为建议（suggest，非强杀转达，走 /agents/lead/suggest），
  *   主播主控态为委派（delegate），走 agents 域 REST 接口；
@@ -61,15 +63,18 @@ export function useAgentIntervention(options: {
   /** 游戏主控态标志（useAgentLead 的 isGameLead）：决定 minecraft 目标是
    *  建议（游戏主控）还是委派（主播主控）；缺省按主播主控处理 */
   isGameLead?: ComputedRef<boolean>;
+  /** 是否存在进行中场次（直播中）：true 时主播目标只剩幕后提醒模式 */
+  isLiveSession?: ComputedRef<boolean>;
 }) {
   const bar = useInterventionBar(options);
 
   /** minecraft 目标发送的在途标记（主播目标的在途由内部 bar 的 sending 承载） */
   const minecraftSending = ref(false);
 
-  /** 模式集合随目标与主控态切换：主播三模式 / minecraft 递话+（建议|委派）/ 其余目标不支持 */
+  /** 模式集合随目标、主控态与直播状态切换：主播模式见 useInterventionBar（直播中
+   *  只剩幕后提醒）/ minecraft 递话+（建议|委派）/ 其余目标不支持 */
   function modesForTarget(target: string): AgentSendMode[] {
-    if (target === STREAMER_AGENT_NAME) return bar.SEND_MODES;
+    if (target === STREAMER_AGENT_NAME) return bar.availableModes.value;
     if (target === MINECRAFT_AGENT_NAME) {
       return options.isGameLead?.value
         ? [MINECRAFT_PROMPT_MODE, MINECRAFT_SUGGEST_MODE]

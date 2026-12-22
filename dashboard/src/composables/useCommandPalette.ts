@@ -9,7 +9,7 @@
  * 纯状态机，测试与组件层可分别驱动。
  */
 
-import { computed, ref, watch } from 'vue';
+import { computed, ref, toValue, watch, type MaybeRefOrGetter } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { confirmAction } from '@/utils/confirmAction';
@@ -56,6 +56,8 @@ export interface CommandAction {
   keywords?: string;
   /** 危险动作：执行前必须过 confirm（渲染层可据此标红） */
   danger?: boolean;
+  /** 直播中隐藏：开播前专用的调试动作，存在进行中场次时不进列表 */
+  hideDuringLive?: boolean;
   run: (ctx: CommandRunContext) => Promise<void>;
 }
 
@@ -157,6 +159,8 @@ export function createDefaultActions(): CommandAction[] {
       label: '让主播立刻回应当前话题',
       group: '主播',
       keywords: 'force reply 强制回应',
+      // 强制回应是开播前调试工具：直播中不提供（与干预输入条的门控同一裁定）
+      hideDuringLive: true,
       run: async () => {
         // 与干预输入条一致：留空 = 主播自由发挥，后台执行，结果落时间线决策卡
         const response = await streamerApi.testDecision({ forced: true, proactive: true });
@@ -321,6 +325,8 @@ export function useCommandPalette(options: {
   actions: CommandAction[];
   /** 页面跳转能力（组件层包 router.push，测试可断言调用） */
   navigate: (path: string) => void;
+  /** 是否存在进行中场次（直播中标志）：true 时 hideDuringLive 动作不进列表 */
+  isLive?: MaybeRefOrGetter<boolean>;
 }) {
   const { actions, navigate } = options;
 
@@ -335,11 +341,14 @@ export function useCommandPalette(options: {
     navigate,
   };
 
-  // 关键词过滤：对标签与补充关键词做不区分大小写的包含匹配
+  // 关键词过滤：直播中先收起 hideDuringLive 的开播前专用动作，再对标签与
+  // 补充关键词做不区分大小写的包含匹配
   const filteredActions = computed<CommandAction[]>(() => {
+    const pool =
+      toValue(options.isLive) === true ? actions.filter(action => !action.hideDuringLive) : actions;
     const needle = query.value.trim().toLowerCase();
-    if (!needle) return actions;
-    return actions.filter(
+    if (!needle) return pool;
+    return pool.filter(
       action =>
         action.label.toLowerCase().includes(needle) ||
         (action.keywords ?? '').toLowerCase().includes(needle),

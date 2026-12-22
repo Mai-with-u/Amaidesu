@@ -1,11 +1,13 @@
 /**
  * 干预输入条的状态与传输：三个发送模式 = 你以"幕后场控"身份对直播间的
- * 三种操作（注入弹幕 / 强制回应 / 幕后提醒）。
+ * 三种操作（幕后提醒 / 注入弹幕 / 强制回应）。
+ * 默认模式是幕后提醒；注入弹幕与强制回应是开播前调试工具（开播自动清空
+ * 场次，调试弹幕不落库）——存在进行中场次时两者收起，只留幕后提醒。
  * 输入交互归共享组件 InterventionInput，这里持有模式与发送传输；
  * 发送完成后的输入框复位经 settle 回调交还页面（组件实例归页面持有）。
  */
 
-import { ref } from 'vue';
+import { computed, ref, watch, type ComputedRef } from 'vue';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { ElMessage } from 'element-plus';
 import { agentsApi, debugApi, streamerApi } from '@/api';
@@ -21,36 +23,58 @@ export interface SendMode {
   placeholder: string;
 }
 
+// 默认模式排首项：输入条挂载取首项为选中态，页面重置也回到首项，两边天然一致
 const SEND_MODES: SendMode[] = [
-  {
-    key: 'danmaku',
-    label: '注入弹幕',
-    desc: '假装一名观众发弹幕，走与真实弹幕完全相同的链路——主播自然反应，可能要等几秒、也可能不理你',
-    placeholder: '弹幕内容（观众昵称在下方填写，可选）',
-  },
-  {
-    key: 'force',
-    label: '强制回应',
-    desc: '不排队不限流：把文字直接交给主播立即开跑，结果落时间线决策卡；留空则主播自由发挥',
-    placeholder: '给主播的文字（立即开跑；留空 = 主播自由发挥）',
-  },
   {
     key: 'nudge',
     label: '幕后提醒',
     desc: '把话直接递给主播：文字必达（进她下个决策的参考材料），她会被提前唤醒来看——说不说、怎么说由她自己定',
     placeholder: '给主播的提醒（必达送达）',
   },
+  {
+    key: 'danmaku',
+    label: '注入弹幕',
+    desc: '假装一名观众发弹幕，走与真实弹幕完全相同的链路——主播自然反应，可能要等几秒、也可能不理你（开播前调试用）',
+    placeholder: '弹幕内容（观众昵称在下方填写，可选）',
+  },
+  {
+    key: 'force',
+    label: '强制回应',
+    desc: '不排队不限流：把文字直接交给主播立即开跑，结果落时间线决策卡；留空则主播自由发挥（开播前调试用）',
+    placeholder: '给主播的文字（立即开跑；留空 = 主播自由发挥）',
+  },
 ];
 
-export function useInterventionBar(options: { settle: () => Promise<void> }) {
+export function useInterventionBar(options: {
+  settle: () => Promise<void>;
+  /** 是否存在进行中场次（直播中）：true 时可用模式只剩幕后提醒 */
+  isLiveSession?: ComputedRef<boolean>;
+}) {
   const { settle } = options;
 
-  const activeMode = ref<SendMode['key']>('danmaku');
+  const activeMode = ref<SendMode['key']>('nudge');
+
+  /**
+   * 当前可选模式：直播中只剩幕后提醒——注入弹幕与强制回应是开播前调试
+   * 工具，直播中注入模拟观众弹幕会让主播对着不存在的观众说话，不允许
+   */
+  const availableModes = computed<SendMode[]>(() =>
+    options.isLiveSession?.value ? SEND_MODES.filter(mode => mode.key === 'nudge') : SEND_MODES,
+  );
+
+  // 直播开始时若停在开播前工具上，立即切回幕后提醒（输入条的模式集合由
+  // availableModes 收窄，组件侧也会回落，这里保证组合式自身状态不滞后）
+  if (options.isLiveSession) {
+    watch(options.isLiveSession, live => {
+      if (live && activeMode.value !== 'nudge') activeMode.value = 'nudge';
+    });
+  }
 
   function onModeChange(modeKey: string): void {
-    if (modeKey === 'danmaku' || modeKey === 'force' || modeKey === 'nudge') {
-      activeMode.value = modeKey;
-    }
+    const known = modeKey === 'danmaku' || modeKey === 'force' || modeKey === 'nudge';
+    if (!known) return;
+    if (options.isLiveSession?.value && modeKey !== 'nudge') return;
+    activeMode.value = modeKey;
   }
 
   const sending = ref(false);
@@ -61,6 +85,11 @@ export function useInterventionBar(options: { settle: () => Promise<void> }) {
 
   async function onInterventionSend(modeKey: string, text: string): Promise<void> {
     if (sending.value) return;
+    // 传输层硬守卫：直播中拦下开播前工具的发送（UI 已收起入口，这里兜住绕过路径）
+    if (options.isLiveSession?.value && (modeKey === 'danmaku' || modeKey === 'force')) {
+      ElMessage.warning('直播中不能用注入弹幕与强制回应——两者只在开播前调试时可用');
+      return;
+    }
     if (modeKey === 'danmaku' && !text) {
       ElMessage.warning('请填写弹幕内容');
       return;
@@ -128,7 +157,8 @@ export function useInterventionBar(options: { settle: () => Promise<void> }) {
   }
 
   return {
-    SEND_MODES,
+    /** 当前可选模式（直播中只剩幕后提醒） */
+    availableModes,
     activeMode,
     sending,
     injectNickname,

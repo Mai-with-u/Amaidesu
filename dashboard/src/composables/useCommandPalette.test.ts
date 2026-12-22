@@ -1,10 +1,11 @@
 // useCommandPalette.ts 导演命令面板组合式的纯逻辑测试（node 环境，不挂载组件）
 //
 // 覆盖：中文关键词过滤（标签 + 补充关键词、不区分大小写）、按注册表顺序分组、
+// 直播中收起开播前专用动作（hideDuringLive 随直播状态响应式显隐）、
 // 热键状态机（Ctrl/Cmd+K 呼出、Esc 关闭、上下循环选择、回车执行、再按呼出键关闭）、
 // 默认动作注册表的执行映射（每个动作调到哪个 API、输入/确认交互的分支语义）。
 
-import { effectScope, nextTick, type EffectScope } from 'vue';
+import { effectScope, nextTick, ref, type EffectScope, type Ref } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ElMessage } from 'element-plus';
@@ -90,11 +91,15 @@ function fakeCtx(
 }
 
 let scope: EffectScope;
-/** 每用例独立的组合式实例（visible/query 等状态互不串扰） */
-function makePalette(navigate: (path: string) => void = vi.fn()) {
+/** 每用例独立的组合式实例（visible/query 等状态互不串扰）；isLive 供直播门控用例驱动 */
+function makePalette(navigate: (path: string) => void = vi.fn(), isLive?: Ref<boolean>) {
   let instance: ReturnType<typeof useCommandPalette> | undefined;
   scope.run(() => {
-    instance = useCommandPalette({ actions: createDefaultActions(), navigate });
+    instance = useCommandPalette({
+      actions: createDefaultActions(),
+      navigate,
+      ...(isLive ? { isLive } : {}),
+    });
   });
   return instance!;
 }
@@ -148,6 +153,39 @@ describe('关键词过滤与分组', () => {
     const palette = makePalette();
     palette.query.value = '不存在的动作';
     expect(palette.flatActions.value).toHaveLength(0);
+  });
+});
+
+describe('直播中收起开播前专用动作', () => {
+  it('直播中不含强制回应入口，其余动作照常', () => {
+    const palette = makePalette(undefined, ref(true));
+    const keys = palette.flatActions.value.map(item => item.key);
+    expect(keys).not.toContain('streamer.force-reply');
+    expect(keys).toContain('streamer.prompt');
+    expect(keys).toHaveLength(createDefaultActions().length - 1);
+  });
+
+  it('非直播时强制回应入口照常出现', () => {
+    const palette = makePalette(undefined, ref(false));
+    expect(palette.flatActions.value.map(item => item.key)).toContain('streamer.force-reply');
+  });
+
+  it('直播中关键词过滤也搜不到收起的动作', () => {
+    const palette = makePalette(undefined, ref(true));
+    palette.query.value = '强制回应';
+    expect(palette.flatActions.value).toHaveLength(0);
+    palette.query.value = '提醒';
+    expect(palette.flatActions.value.map(item => item.key)).toContain('streamer.prompt');
+  });
+
+  it('直播状态翻转时列表响应式更新', async () => {
+    const isLive = ref(false);
+    const palette = makePalette(undefined, isLive);
+    expect(palette.flatActions.value.map(item => item.key)).toContain('streamer.force-reply');
+
+    isLive.value = true;
+    await nextTick();
+    expect(palette.flatActions.value.map(item => item.key)).not.toContain('streamer.force-reply');
   });
 });
 

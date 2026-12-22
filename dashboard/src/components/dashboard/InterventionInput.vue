@@ -59,7 +59,7 @@
  * 模式调各自 API；toolbar 具名插槽承载页面自有工具项（如观众昵称、
  * 在途状态），并回传 onKeydown 保持键盘行为一致。
  */
-import { computed, nextTick, ref } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { Promotion } from '@element-plus/icons-vue';
 
 export interface InterventionSendMode {
@@ -90,6 +90,17 @@ function setMode(key: string): void {
   mode.value = key;
   emit('modeChange', key);
 }
+// 模式集合变化后当前模式不在集合中（页面按直播状态收窄可用模式）时回落到
+// 默认项，并回执 modeChange 让页面侧模式状态同步——本组件的 mode 是显示
+// 与发送的唯一出口，不回落会出现下拉显示裸 key、按已收起模式发送的错态
+watch(
+  () => props.modes,
+  modes => {
+    if (modes.some(m => m.key === mode.value)) return;
+    const fallback = props.defaultMode ?? modes[0]?.key ?? '';
+    if (fallback) setMode(fallback);
+  },
+);
 const modeDef = computed<InterventionSendMode>(
   () => props.modes.find(m => m.key === mode.value) ?? props.modes[0],
 );

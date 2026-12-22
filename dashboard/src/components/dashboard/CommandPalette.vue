@@ -1,20 +1,25 @@
 <!--
   导演命令面板：全局 Ctrl/Cmd+K 呼出的命令列表，把常用干预动作（催主播 /
   控流程单 / 取消催办任务 / 页面跳转）收进一个键盘驱动的浮层。
-  状态与动作注册表在 useCommandPalette 组合式，本组件只负责渲染与热键监听。
+  状态与动作注册表在 useCommandPalette 组合式，本组件只负责渲染与热键监听；
+  直播状态来自 useActiveLiveSession（开播前专用动作随直播中收起）。
 -->
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, watch, type ComponentPublicInstance } from 'vue';
 import { useRouter } from 'vue-router';
+import { useActiveLiveSession } from '@/composables/live/useActiveLiveSession';
 import { createDefaultActions, useCommandPalette } from '@/composables/useCommandPalette';
 
 const router = useRouter();
+
+const { hasActiveSession } = useActiveLiveSession();
 
 const palette = useCommandPalette({
   actions: createDefaultActions(),
   navigate: (path: string) => {
     void router.push(path);
   },
+  isLive: hasActiveSession,
 });
 
 // 热键监听的生命周期语义：本组件挂在 App.vue（keep-alive 之外、layout 之上），
