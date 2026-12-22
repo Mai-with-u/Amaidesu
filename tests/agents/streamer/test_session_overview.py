@@ -32,11 +32,17 @@ async def store(tmp_path: Path):
         await db.close()
 
 
-def _writer(store: SQLiteDatabase, llm: Any, prompt_manager: PromptManager) -> SessionOverviewWriter:
+def _writer(
+    store: SQLiteDatabase,
+    llm: Any,
+    prompt_manager: PromptManager,
+    work_docs_repo: Any = None,
+) -> SessionOverviewWriter:
     return SessionOverviewWriter(
         sessions_repo=store.sessions,
         topic_repo=store.topics,
         event_repo=store.events,
+        work_docs_repo=work_docs_repo,
         llm_service=llm,
         prompt_manager=prompt_manager,
         clock=lambda: 9_999,
@@ -327,6 +333,126 @@ async def test_write_overview_includes_task_succeeded_and_succeeded_delegations_
         < prompt.index("完成：使用动力压机：压出 4 块铁板")
         < prompt.index("委派完成「接通自动磨坊」：磨坊已接通开始出面粉")
     )
+
+
+async def _seed_save_visit(store: SQLiteDatabase, session_id: int, *, save_id: str = "world-1") -> None:
+    """给场次记一条带存档的事件（带存档的事件才并出存档段，成果段靠它解析本场存档）。"""
+    await store.events.insert_game_event(
+        live_session_id=session_id,
+        game="minecraft",
+        event_type="milestone",
+        message="进了一个新的存档「新营地」",
+        timestamp_ms=1_700_000_060_000,
+        save_id=save_id,
+        save_name="新营地",
+    )
+
+
+async def test_todo_outcome_section_in_material_before_game_events(store, prompt_manager) -> None:
+    """工作文档里留有本场终态时，成果段进材料且排在游戏事件段之前；装配点把仓储透传给写入器。"""
+    session_id = await _ended_session(store)
+    await _seed_material(store, session_id)
+    await _seed_save_visit(store, session_id)
+    await store.game_work_docs.save_work_docs(
+        game="minecraft",
+        save_id="world-1",
+        save_name="新营地",
+        todos=[
+            {"content": "接通冲压机", "status": "done"},
+            {"content": "给基地补一面墙", "status": "pending"},
+        ],
+        updated_session_id=session_id,
+    )
+    llm = FakeLLMManager(Response(success=True, content="本场接通了冲压机。"))
+    writer = _writer(store, llm, prompt_manager, work_docs_repo=store.game_work_docs)
+
+    assert await writer.write_overview(session_id) is True
+    prompt = str(llm.calls[0]["input"])
+    assert "【本场成果（她收工时的待办清单）】" in prompt
+    assert "接通冲压机" in prompt and "给基地补一面墙" in prompt
+    assert prompt.index("【本场成果") < prompt.index("【游戏里发生的事】")
+
+    # 装配点透传：经代理入口手动重生成同样带成果段
+    agent_llm = FakeLLMManager(Response(success=True, content="本场接通了冲压机。"))
+    agent = make_streamer_agent(
+        llm=agent_llm,
+        prompt=prompt_manager,
+        sessions_repo=store.sessions,
+        topic_repo=store.topics,
+        event_repo=store.events,
+        work_docs_repo=store.game_work_docs,
+    )
+    assert await agent.regenerate_session_overview(session_id) is True
+    assert "【本场成果（她收工时的待办清单）】" in str(agent_llm.calls[0]["input"])
+
+
+async def test_work_docs_last_written_by_other_session_keep_outcome_section_out(store, prompt_manager) -> None:
+    """工作文档最后写的场次不是本场时（后来别的场次写过），成果段不进材料。"""
+    session_id = await _ended_session(store)
+    await _seed_material(store, session_id)
+    await _seed_save_visit(store, session_id)
+    # 外键要求 updated_session_id 指向真实场次行：另建一场作为"后来写过文档的那场"
+    later_session_id = await _ended_session(store, started_at_ms=1_900_000_000_000)
+    await store.game_work_docs.save_work_docs(
+        game="minecraft",
+        save_id="world-1",
+        todos=[{"content": "接通冲压机", "status": "done"}],
+        updated_session_id=later_session_id,
+    )
+    llm = FakeLLMManager(Response(success=True, content="本场在造水车。"))
+    writer = _writer(store, llm, prompt_manager, work_docs_repo=store.game_work_docs)
+
+    assert await writer.write_overview(session_id) is True
+    prompt = str(llm.calls[0]["input"])
+    assert "【本场成果" not in prompt
+    assert "接通冲压机" not in prompt
+
+
+async def test_missing_work_docs_repo_writes_overview_without_outcome_section(store, prompt_manager) -> None:
+    """没注入工作文档仓储时概览照常生成，材料里没有成果段。"""
+    session_id = await _ended_session(store)
+    await _seed_material(store, session_id)
+    llm = FakeLLMManager(Response(success=True, content="本场在造水车。"))
+    writer = _writer(store, llm, prompt_manager)
+
+    assert await writer.write_overview(session_id) is True
+    prompt = str(llm.calls[0]["input"])
+    assert "【本场成果" not in prompt
+    row = await store.sessions.get_live_session(live_session_id=session_id)
+    assert row is not None and row.overview == "本场在造水车。"
+
+
+async def test_todo_outcome_section_marks_three_statuses_with_done_first(store, prompt_manager) -> None:
+    """成果段逐条带状态标记：完成在前、进行中次之、未开始殿后，同组保持库内原序。"""
+    session_id = await _ended_session(store)
+    await _seed_material(store, session_id)
+    await _seed_save_visit(store, session_id)
+    await store.game_work_docs.save_work_docs(
+        game="minecraft",
+        save_id="world-1",
+        todos=[
+            {"content": "给基地补一面墙", "status": "pending"},
+            {"content": "烤出一炉面包", "status": "in_progress"},
+            {"content": "接通冲压机", "status": "done"},
+            {"content": "点亮熔炉", "status": "done"},
+            {"content": "去下界找要塞", "status": "pending"},
+        ],
+        updated_session_id=session_id,
+    )
+    llm = FakeLLMManager(Response(success=True, content="本场接通了冲压机。"))
+    writer = _writer(store, llm, prompt_manager, work_docs_repo=store.game_work_docs)
+
+    assert await writer.write_overview(session_id) is True
+    prompt = str(llm.calls[0]["input"])
+    expected = (
+        "【本场成果（她收工时的待办清单）】\n"
+        "[已完成] 接通冲压机\n"
+        "[已完成] 点亮熔炉\n"
+        "[进行中] 烤出一炉面包\n"
+        "[未开始] 给基地补一面墙\n"
+        "[未开始] 去下界找要塞"
+    )
+    assert expected in prompt
 
 
 async def test_write_overview_does_not_swallow_short_delegation_summary_on_substring_report(

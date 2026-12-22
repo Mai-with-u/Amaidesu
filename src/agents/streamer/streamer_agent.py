@@ -710,6 +710,8 @@ class StreamerAgent(
                 sessions_repo=sessions_repo,
                 topic_repo=topic_repo,
                 event_repo=event_repo,
+                # 本场成果段读她的待办清单收工终态；仓储缺着就只少这一段，概览照常生成
+                work_docs_repo=work_docs_repo,
                 llm_service=llm_manager,
                 prompt_manager=prompt_manager,
                 task_registry=task_registry,

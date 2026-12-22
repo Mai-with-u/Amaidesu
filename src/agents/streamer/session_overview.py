@@ -11,8 +11,9 @@
 一句话，给运营者在场次列表里一眼认出这一场。覆盖只发生在下播收尾这一次。
 
 原料是后台循环本来就在写的窗口摘要（``timeline_summary``，每分钟一段"观众在聊
-什么"）与游戏里程碑事件（``game_events``）。这两样都不含观众昵称，因此不依赖
-遮名集合，可以排在下播清理之后跑。
+什么"）、游戏里程碑事件（``game_events``），以及游戏工作文档里她收工时的待办清单
+终态（``game_work_docs``）。前两样不含观众昵称；待办清单来自工作文档表，已请求遗忘
+的昵称在下播清理时从该表源头上擦除，因此同样不依赖遮名集合，可以排在下播清理之后跑。
 
 失败只记日志：概览缺了不影响任何记忆表，也不挡下一场的开场。
 """
@@ -49,6 +50,13 @@ _TITLE_TEMPLATE = "session_title_system"
 
 # 窗口摘要取多少段（每段一分钟，一场三小时约 180 段）
 _SUMMARY_SEGMENTS_MAX = 600
+
+# 本场成果段头（材料来源=游戏工作文档里她收工时的待办清单终态）
+_TODO_OUTCOMES_HEADER = "【本场成果（她收工时的待办清单）】"
+# 待办状态的前置标记（纯文本；未知状态按未开始处理，不夸大成果）
+_TODO_STATUS_MARKS = {"done": "[已完成]", "in_progress": "[进行中]", "pending": "[未开始]"}
+# 成果段里 done 排最前、进行中次之、未开始殿后；同组内保持库内原序
+_TODO_STATUS_ORDER = {"done": 0, "in_progress": 1, "pending": 2}
 
 # 场次概览注入的游戏事件上限（跨全时段分阶段抽样后的条数，兼顾前中后段主线与输入预算）
 _GAME_EVENTS_MAX = 120
@@ -142,6 +150,7 @@ class SessionOverviewWriter:
         sessions_repo: Any,
         topic_repo: Any,
         event_repo: Optional[Any] = None,
+        work_docs_repo: Optional[Any] = None,
         llm_service: Any,
         prompt_manager: PromptManager,
         task_registry: Optional[BackgroundTaskRegistry] = None,
@@ -149,12 +158,14 @@ class SessionOverviewWriter:
     ) -> None:
         """仓储、模型与提示词由主播 Agent 构造时注入。
 
-        event_repo 缺失时原料里没有游戏这一路，概览只按话题摘要写；task_registry
-        是后台任务登记处（缺省 None 时概览不在任务面板里显示，其余行为一致）。
+        event_repo 缺失时原料里没有游戏这一路，概览只按话题摘要写；work_docs_repo
+        缺失时原料里没有本场成果段，概览照常生成；task_registry 是后台任务登记处
+        （缺省 None 时概览不在任务面板里显示，其余行为一致）。
         """
         self._sessions = sessions_repo
         self._topics = topic_repo
         self._events = event_repo
+        self._work_docs = work_docs_repo
         self._llm = llm_service
         self._prompt_manager = prompt_manager
         self._task_registry = task_registry
@@ -174,6 +185,7 @@ class SessionOverviewWriter:
         )
         events = await self._load_game_events(live_session_id)
         delegations = await self._load_succeeded_delegations(live_session_id)
+        outcomes = await self._load_todo_outcomes(live_session_id)
         if not summaries and not events and not delegations:
             # 没有话题摘要也没有游戏事实记录：这场没留下可概括的东西，不白花一次模型调用
             return False
@@ -183,7 +195,7 @@ class SessionOverviewWriter:
                 _task_id(live_session_id), f"场次概览 #{live_session_id}", progress_text="取料中"
             )
         try:
-            prompt = self._build_prompt(session, summaries, events, delegations)
+            prompt = self._build_prompt(session, summaries, events, delegations, outcomes)
             system = self._prompt_manager.render(_OVERVIEW_TEMPLATE)
             response = await self._llm.generate(prompt, profile=_OVERVIEW_PROFILE, system=system)
             content = getattr(response, "content", None)
@@ -293,14 +305,68 @@ class SessionOverviewWriter:
             if str(getattr(item, "status", "") or "") == "succeeded" and int(getattr(item, "ended_ms", 0) or 0) > 0
         ]
 
+    async def _load_todo_outcomes(self, live_session_id: int) -> str:
+        """读取她收工时的待办清单终态，排成本场成果段材料；拿不到时返回空串（材料里就没有这一段）。
+
+        存档按这一场记下的存档段解析；只认"最后写它的场次就是本场"的记录，这样清单才是
+        本场收工时的样子。别的场次后来写过、没写过待办、仓储缺失或读取失败都不带段，
+        概览照常生成。
+        """
+        if self._work_docs is None or self._events is None:
+            return ""
+        spans_fn = getattr(self._events, "list_session_save_spans", None)
+        if not callable(spans_fn):
+            return ""
+        try:
+            spans = await spans_fn(live_session_id=live_session_id)
+        except Exception as exc:  # noqa: BLE001 - 解析不出本场存档就只少成果段，不牵连概览
+            logger.debug(f"场次 #{live_session_id} 读取存档段失败，概览材料不带本场成果段: {exc}", exc=True)
+            return ""
+        pairs = {(str(span.game), str(span.save_id)) for span in spans if str(span.game) and str(span.save_id)}
+        latest: Optional[Any] = None
+        for game, save_id in sorted(pairs):
+            try:
+                record = await self._work_docs.get_work_docs(game=game, save_id=save_id)
+            except Exception as exc:  # noqa: BLE001 - 这份文档读不到就跳过这个存档，不牵连概览
+                logger.warning(
+                    f"场次 #{live_session_id} 读取 {game} 存档 {save_id!r} 的工作文档失败，成果段跳过该存档: {exc}",
+                    exc=True,
+                )
+                continue
+            if record is None:
+                continue
+            if record.updated_session_id != live_session_id:
+                logger.debug(
+                    f"场次 #{live_session_id} 的 {game} 存档 {save_id!r} 工作文档不是本场最后写的，成果段跳过该存档"
+                )
+                continue
+            if latest is None or int(record.updated_at_ms or 0) >= int(latest.updated_at_ms or 0):
+                latest = record
+        if latest is None:
+            return ""
+        todos = [item for item in (latest.todos or ()) if str(item.get("content", "")).strip()]
+        if not todos:
+            return ""
+        ordered = sorted(
+            todos,
+            key=lambda item: _TODO_STATUS_ORDER.get(str(item.get("status", "pending")), len(_TODO_STATUS_ORDER)),
+        )
+        lines = [
+            f"{_TODO_STATUS_MARKS.get(str(item.get('status', 'pending')), '[未开始]')}"
+            f" {' '.join(str(item.get('content', '')).split())}"
+            for item in ordered
+        ]
+        return _TODO_OUTCOMES_HEADER + "\n" + "\n".join(lines)
+
     def _build_prompt(
         self,
         session: LiveSession,
         summaries: List[TimelineSummaryEntry],
         events: List[Any],
         delegations: Optional[List[Any]] = None,
+        outcomes: str = "",
     ) -> str:
-        """把这一场的原料拼成给模型的一段话（不含观众昵称）。"""
+        """把这一场的原料拼成给模型的一段话（昵称层面的约定见模块说明）。"""
         parts: List[str] = []
         started = _format_day_clock(int(session.started_at_ms))
         if session.ended_at_ms is not None:
@@ -313,6 +379,11 @@ class SessionOverviewWriter:
         if summaries:
             lines = [f"{_format_clock(int(item.end_ms))} {item.summary}" for item in summaries if item.summary]
             parts.append("【按时间顺序的观众话题摘要】\n" + "\n".join(lines))
+
+        # 成果段排前面：她先读到这份收工时自己核对过的终态，再看可能被采样稀释的事件流，
+        # 避免把已跑通的成果写反
+        if outcomes:
+            parts.append(outcomes)
 
         # 合并游戏进展事件与成功交付的委派终态按时间正序排列，避免只看到失败里程碑而把已跑通的成果写反
         game_items: List[Tuple[int, int, str]] = []
