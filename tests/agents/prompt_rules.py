@@ -644,6 +644,17 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
             "确认不用做了或对方改口的",
         ),
     ),
+    PromptRule(
+        rule_id="game-delivery-closes-delegation-todo",
+        incident="场次 12-21：三条递话的活全部干完但结单始终没交，卡挂到收播 76 分钟，自己待办里对应条目一直未销——她把'干完'记在待办 done 标记里就认为账已清，缺'待办标完成'与'交结单'两动作间的连接",
+        summary="递话对应的活干完收尾时，同一轮交结单并把待办对应条目标 done，两步合起来才算收尾。",
+        prompt="template:amaidesu_minecraft_agent",
+        required=(
+            "递话对应的那件事干完收尾时",
+            "同一轮里向主播交结单",
+            "这两步合起来才算这件事的收尾",
+        ),
+    ),
     # === Minecraft 层 STREAMER_GUIDE 常量（给主播的玩法说明） ===
     PromptRule(
         rule_id="guide-place-memo-to-game",
