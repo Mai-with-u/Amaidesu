@@ -232,6 +232,11 @@ CYCLE_RESET_ROWS: Tuple[ResetRow, ...] = (
         frozenset({RESET_SCOPE_LEAD_TAKE}),
     ),
     ResetRow(
+        "主控连不上重试计数",
+        lambda host: setattr(host, "_lead_llm_unreachable_retries", 0),
+        frozenset({RESET_SCOPE_LEAD_TAKE}),
+    ),
+    ResetRow(
         "主控不可用已上报标记",
         lambda host: setattr(host, "_lead_unavailable_notified", False),
         frozenset({RESET_SCOPE_LEAD_TAKE}),

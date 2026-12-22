@@ -257,6 +257,10 @@ _CANCEL_GOAL_TIMEOUT_S = 5.0
 _LEAD_LLM_FAILURE_THRESHOLD = 3
 _LEAD_LLM_COOLDOWN_S = 60.0
 _LEAD_LLM_RETRY_DELAY_S = 0.5
+# 主控态全模型连不上（unreachable）时的判死前重试默认值：连接类故障多为几十秒内自愈的网络抖动，
+# 间隔拉到抖动典型时长之上、轮数有界；余额/鉴权类故障重试无意义，不走此路径
+_LEAD_LLM_UNREACHABLE_RETRY_INTERVAL_S = 45.0
+_LEAD_LLM_UNREACHABLE_MAX_RETRIES = 3
 _LEAD_IDLE_WAKEUP_S = 30.0
 _LEAD_MAX_EMPTY_TURNS = 2
 
@@ -328,6 +332,8 @@ class MinecraftAgent(
         lead_llm_failure_threshold: int = _LEAD_LLM_FAILURE_THRESHOLD,
         lead_llm_retry_delay_s: float = _LEAD_LLM_RETRY_DELAY_S,
         lead_llm_cooldown_s: float = _LEAD_LLM_COOLDOWN_S,
+        lead_llm_unreachable_retry_interval_s: float = _LEAD_LLM_UNREACHABLE_RETRY_INTERVAL_S,
+        lead_llm_unreachable_max_retries: int = _LEAD_LLM_UNREACHABLE_MAX_RETRIES,
         chat_batch_window_ms: Optional[int] = None,
         chat_flush_wait: Optional[Callable[[int], Awaitable[None]]] = None,
         passive_cue_timeout_ms: int = _DEFAULT_PASSIVE_CUE_TIMEOUT_MS,
@@ -555,6 +561,9 @@ class MinecraftAgent(
         self._lead_llm_failure_threshold: int = max(1, int(lead_llm_failure_threshold))
         self._lead_llm_retry_delay_s: float = max(0.0, float(lead_llm_retry_delay_s))
         self._lead_llm_cooldown_s: float = max(0.0, float(lead_llm_cooldown_s))
+        self._lead_llm_unreachable_retry_interval_s: float = max(0.0, float(lead_llm_unreachable_retry_interval_s))
+        self._lead_llm_unreachable_max_retries: int = max(0, int(lead_llm_unreachable_max_retries))
+        self._lead_llm_unreachable_retries: int = 0
         self._lead_llm_unavailable_until: float = 0.0
         self._lead_unavailable_notified: bool = False
         self._lead_unavailable_tasks: set[asyncio.Task[None]] = set()

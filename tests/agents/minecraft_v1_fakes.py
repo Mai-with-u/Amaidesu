@@ -673,6 +673,8 @@ def assemble_minecraft_agent(
     lead_llm_failure_threshold: Optional[int] = None,
     lead_llm_retry_delay_s: Optional[float] = None,
     lead_llm_cooldown_s: Optional[float] = None,
+    lead_llm_unreachable_retry_interval_s: Optional[float] = None,
+    lead_llm_unreachable_max_retries: Optional[int] = None,
     chat_batch_window_ms: Optional[int] = None,
     chat_flush_wait: Optional[Callable[[int], Any]] = None,
     passive_cue_timeout_ms: Optional[int] = None,
@@ -697,6 +699,10 @@ def assemble_minecraft_agent(
         lead_kwargs["lead_llm_retry_delay_s"] = lead_llm_retry_delay_s
     if lead_llm_cooldown_s is not None:
         lead_kwargs["lead_llm_cooldown_s"] = lead_llm_cooldown_s
+    if lead_llm_unreachable_retry_interval_s is not None:
+        lead_kwargs["lead_llm_unreachable_retry_interval_s"] = lead_llm_unreachable_retry_interval_s
+    if lead_llm_unreachable_max_retries is not None:
+        lead_kwargs["lead_llm_unreachable_max_retries"] = lead_llm_unreachable_max_retries
     if embedding_setup is not None:
         lead_kwargs["embedding_setup"] = embedding_setup
     if chat_batch_window_ms is not None:
@@ -761,6 +767,8 @@ async def make_minecraft_agent(
     lead_llm_failure_threshold: Optional[int] = None,
     lead_llm_retry_delay_s: Optional[float] = None,
     lead_llm_cooldown_s: Optional[float] = None,
+    lead_llm_unreachable_retry_interval_s: Optional[float] = None,
+    lead_llm_unreachable_max_retries: Optional[int] = None,
     chat_batch_window_ms: Optional[int] = None,
     chat_flush_wait: Optional[Callable[[int], Any]] = None,
     passive_cue_timeout_ms: Optional[int] = None,
@@ -811,6 +819,8 @@ async def make_minecraft_agent(
         lead_llm_failure_threshold=lead_llm_failure_threshold,
         lead_llm_retry_delay_s=lead_llm_retry_delay_s,
         lead_llm_cooldown_s=lead_llm_cooldown_s,
+        lead_llm_unreachable_retry_interval_s=lead_llm_unreachable_retry_interval_s,
+        lead_llm_unreachable_max_retries=lead_llm_unreachable_max_retries,
         chat_batch_window_ms=chat_batch_window_ms,
         chat_flush_wait=chat_flush_wait,
         passive_cue_timeout_ms=passive_cue_timeout_ms,

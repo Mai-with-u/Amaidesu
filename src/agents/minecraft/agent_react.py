@@ -791,6 +791,28 @@ class ReActMixin:
             return _StepFlow.END_BATCH, None
         if not response.success:
             if self._in_lead_mode:
+                if response.fault_kind == "unreachable" and (
+                    self._lead_llm_unreachable_retries < self._lead_llm_unreachable_max_retries
+                ):
+                    # 全模型连不上先按有界间隔重试整轮调用，熬过短网络抖动；判死交给轮数耗尽后的致命分支
+                    self._lead_llm_unreachable_retries += 1
+                    self._body_fault = _FAULT_RETRY
+                    self._logger.warning(
+                        "游戏主控态全模型连不上"
+                        f"（重试 {self._lead_llm_unreachable_retries}/{self._lead_llm_unreachable_max_retries}），"
+                        f"{self._lead_llm_unreachable_retry_interval_s:.0f} 秒后再试: {response.error or '未知错误'}"
+                    )
+                    if self._lead_llm_unreachable_retry_interval_s > 0:
+                        await asyncio.sleep(self._lead_llm_unreachable_retry_interval_s)
+                    # 等待期间可能已被收手/退出直播/退出主控：状态失效就结束本批，不越过新的控制权
+                    if (
+                        self._running
+                        and self._live_active
+                        and self._in_lead_mode
+                        and self._release_epoch == loop.batch_epoch
+                    ):
+                        return _StepFlow.NEXT_STEP, None
+                    return _StepFlow.END_BATCH, None
                 if response.fault_kind is not None:
                     self._body_fault = _FAULT_FATAL_MODEL
                     reason_word = _FATAL_FAULT_REASON_WORDS.get(response.fault_kind, response.fault_kind)
@@ -825,6 +847,7 @@ class ReActMixin:
             return _StepFlow.END_BATCH, None
         self._body_fault = ""
         self._lead_llm_consecutive_failures = 0
+        self._lead_llm_unreachable_retries = 0
         self._lead_llm_unavailable_until = 0.0
         loop.stripped = loop.restarted = False
         if self._release_epoch != loop.batch_epoch:

@@ -102,6 +102,7 @@ def _make_lead_env(
     server: FakeMaicraft,
     script: Any,
     fake_clock: Any,
+    bus: Optional[EventBus] = None,
     live: bool = True,
     mcp_client: Optional[Any] = None,
     lead_idle_wakeup_s: float = 30.0,
@@ -109,11 +110,13 @@ def _make_lead_env(
     lead_llm_failure_threshold: int = 3,
     lead_llm_retry_delay_s: float = 0.0,
     lead_llm_cooldown_s: float = 60.0,
+    lead_llm_unreachable_retry_interval_s: float = 0.0,
+    lead_llm_unreachable_max_retries: int = 3,
     chat_batch_window_ms: Optional[int] = None,
     chat_flush_wait: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """同步构造测试环境句柄（由协程内启动 agent 与 manager）。"""
-    bus = EventBus(enable_stats=False)
+    bus = bus or EventBus(enable_stats=False)
     registry = ToolRegistry(event_bus=bus)
     records = TaskRecords(event_bus=bus, clock=fake_clock.now_ms)
     manager = AgentManager()
@@ -135,6 +138,8 @@ def _make_lead_env(
         "lead_llm_failure_threshold": lead_llm_failure_threshold,
         "lead_llm_retry_delay_s": lead_llm_retry_delay_s,
         "lead_llm_cooldown_s": lead_llm_cooldown_s,
+        "lead_llm_unreachable_retry_interval_s": lead_llm_unreachable_retry_interval_s,
+        "lead_llm_unreachable_max_retries": lead_llm_unreachable_max_retries,
         "chat_batch_window_ms": chat_batch_window_ms,
         "chat_flush_wait": chat_flush_wait,
     }
@@ -162,6 +167,8 @@ async def _start_lead_env(
         lead_llm_failure_threshold=env["lead_llm_failure_threshold"],
         lead_llm_retry_delay_s=env["lead_llm_retry_delay_s"],
         lead_llm_cooldown_s=env["lead_llm_cooldown_s"],
+        lead_llm_unreachable_retry_interval_s=env["lead_llm_unreachable_retry_interval_s"],
+        lead_llm_unreachable_max_retries=env["lead_llm_unreachable_max_retries"],
         chat_batch_window_ms=env["chat_batch_window_ms"],
         chat_flush_wait=env["chat_flush_wait"],
         config=offline_config(events_wait_ms=1000, commentary_guard_window_ms=commentary_guard_window_ms),
@@ -1140,6 +1147,114 @@ async def test_llm_failure_in_lead_mode_triggers_graceful_fallback(
         assert agent.can_take_lead() is False
         fake_clock.tick(35_000)
         assert agent.can_take_lead() is recovers_after_cooldown
+    finally:
+        await _stop_lead_env(env, agent)
+
+
+async def test_unreachable_failure_retries_then_recovers_in_lead_mode(fake_clock: Any) -> None:
+    """主控态全模型连不上首败：不判死，按间隔重试整轮调用，第二轮成功即恢复正常。"""
+    server = FakeMaicraft()
+    responses = [
+        Response(success=False, error="全模型连接失败", fault_kind="unreachable"),
+        _resp("继续观察"),
+    ]
+    idx = [0]
+
+    def script(_messages: List[Dict[str, Any]]) -> Response:
+        cur = responses[min(idx[0], len(responses) - 1)]
+        idx[0] += 1
+        return cur
+
+    env = _make_lead_env(server=server, script=script, fake_clock=fake_clock)
+    agent, llm, _ = await _start_lead_env(env)
+    coord: LeadCoordinator = env["coordinator"]
+
+    try:
+        assert (
+            await coord.request_game_lead(LeadHandoverContext(segment_title="建造"), target="minecraft") == "minecraft"
+        )
+        await _wait_until(lambda: len(llm.seen) == 2 and not agent.batch_active)
+
+        assert coord.mode == "game"
+        assert agent.in_lead_mode is True
+        assert agent.can_take_lead() is True  # 未设降级冷却，主控权未交回
+    finally:
+        await _stop_lead_env(env, agent)
+
+
+async def test_unreachable_retry_counter_resets_after_success(fake_clock: Any) -> None:
+    """主控态连不上重试耗尽前某轮成功：计数清零，之后的连不上重新按满额轮数重试。"""
+    server = FakeMaicraft()
+    continue_work = _resp(
+        "接着干", calls=[_call("maicraft_execute", {"goal": {"ability": "gather", "purpose": "挖石头"}})]
+    )
+    responses = [
+        Response(success=False, error="断-1", fault_kind="unreachable"),
+        Response(success=False, error="断-2", fault_kind="unreachable"),
+        Response(success=False, error="断-3", fault_kind="unreachable"),
+        continue_work,  # 第 4 次成功（3 次重试耗尽前的最后一轮），带工具调用让本批继续推进
+        Response(success=False, error="断-4", fault_kind="unreachable"),  # 计数已清零，应重新重试而非判死
+        _resp("收尾"),
+    ]
+    idx = [0]
+
+    def script(_messages: List[Dict[str, Any]]) -> Response:
+        cur = responses[min(idx[0], len(responses) - 1)]
+        idx[0] += 1
+        return cur
+
+    env = _make_lead_env(server=server, script=script, fake_clock=fake_clock)
+    agent, llm, _ = await _start_lead_env(env)
+    coord: LeadCoordinator = env["coordinator"]
+
+    try:
+        assert (
+            await coord.request_game_lead(LeadHandoverContext(segment_title="建造"), target="minecraft") == "minecraft"
+        )
+        await _wait_until(lambda: len(llm.seen) == 6 and not agent.batch_active)
+
+        # 计数若未清零，第 5 次连不上会立即判死交回主播；这里仍留在主控且走满了 6 次调用
+        assert coord.mode == "game"
+        assert agent.in_lead_mode is True
+    finally:
+        await _stop_lead_env(env, agent)
+
+
+async def test_unreachable_retries_exhausted_falls_back_fatal(fake_clock: Any) -> None:
+    """主控态连不上重试满 3 轮仍全败：走既有致命降级路径，报错文案与判死口径一致。"""
+    server = FakeMaicraft()
+    error_messages: List[str] = []
+
+    async def on_game_error(_event_name: str, payload: GamePayload, _source: str) -> None:
+        error_messages.append(payload.message)
+
+    bus = EventBus(enable_stats=False)
+    bus.on(CoreEvents.GAME_ERROR, on_game_error, GamePayload)
+
+    idx = [0]
+
+    def script(_messages: List[Dict[str, Any]]) -> Response:
+        idx[0] += 1
+        return Response(success=False, error="全模型连接失败", fault_kind="unreachable")
+
+    env = _make_lead_env(server=server, script=script, fake_clock=fake_clock, bus=bus)
+    agent, llm, _ = await _start_lead_env(env)
+    coord: LeadCoordinator = env["coordinator"]
+    lead_events: List[AgentLeadChangedPayload] = []
+    coord.bind_lead_changed_listener(lambda p: lead_events.append(p))
+
+    try:
+        assert (
+            await coord.request_game_lead(LeadHandoverContext(segment_title="建造"), target="minecraft") == "minecraft"
+        )
+        await _wait_until(lambda: coord.mode == "streamer" and not agent.in_lead_mode and not agent.batch_active)
+
+        assert len(llm.seen) == 4  # 首轮 + 3 轮重试
+        assert lead_events[-1].reason == "llm_fatal:unreachable"
+        assert agent.can_take_lead() is False
+        assert (
+            error_messages[-1] == "游戏侧模型不可用（连不上）：全模型连接失败；游戏那边现在动不了，派活没用，等运营处理"
+        )
     finally:
         await _stop_lead_env(env, agent)
 
