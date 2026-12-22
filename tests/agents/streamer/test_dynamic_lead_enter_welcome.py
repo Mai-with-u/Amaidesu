@@ -499,7 +499,7 @@ async def test_enter_welcome_stays_neutral_for_unknown_and_annotates_verified_vi
 
 
 async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activity(prompts: Any) -> None:
-    """轻量进房欢迎注入零 I/O 当前活动只读快照（优先在跑步骤，其次近期解说摘要），过期旧活动省略且给出防编造边界。"""
+    """轻量进房欢迎注入零 I/O 当前活动只读快照（优先在跑步骤，其次 45 秒内解说摘要，再次 3 分钟内收尾步骤目的），过期旧活动省略。"""
     clock = FakeClock()
     bus = EventBus()
     speech_emitted = asyncio.Event()
@@ -519,7 +519,8 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
 
     replier.respond = _respond_names_or_chat
 
-    task_records = TaskRecords()
+    # 收尾记录的 at_ms 与欢迎侧读的假时钟必须同一时间源，否则保鲜窗判定失真
+    task_records = TaskRecords(clock=clock)
     env = make_streamer_lead_env(
         prompts,
         clock=clock,
@@ -566,9 +567,8 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
         facts_step = replier.generate_calls[-1]["state_facts"]
         assert "当前游戏活动：前往那里整理仓库箱子" in facts_step
         assert "(-120, 64, 88)" not in facts_step and "goal_id" not in facts_step
-        assert "未给出时打完招呼就停" in facts_step
 
-        # 场景 2：在跑步骤结束，但刚收到一条近期实况解说 -> 回退到近期实况解说摘要
+        # 场景 2：在跑步骤刚收尾 + 45 秒内刚收到解说摘要 -> 摘要是刻意写给观众听的口语材料，优先于收尾目的
         task_records.update("step_1", "succeeded")
         clock.advance(5_000)
         ack = await lead_coord.submit_commentary(
@@ -601,10 +601,11 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
 
         facts_commentary = replier.generate_calls[-1]["state_facts"]
         assert "当前游戏活动：刚回到地面营地准备扩建温室" in facts_commentary
+        assert "整理仓库箱子" not in facts_commentary
 
-        # 场景 3：13 分钟后没有新的在跑步骤也没有新的近期活动 -> 省略过期旧活动，仅保留防编造边界
+        # 场景 3：摘要超 45 秒保鲜窗、收尾记录仍在 3 分钟内 -> 活动取刚收尾那一步的目的，如实表完成态不带"正在"
         speech_emitted.clear()
-        clock.advance(13 * 60 * 1000)
+        clock.advance(75_000)
         await bus.emit(
             CoreEvents.ROOM_MESSAGE_ENTER,
             RoomMessagePayload(
@@ -620,10 +621,43 @@ async def test_enter_welcome_injects_zero_io_activity_fact_and_omits_stale_activ
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
+        facts_done = replier.generate_calls[-1]["state_facts"]
+        assert "当前游戏活动：刚前往那里整理仓库箱子" in facts_done
+        assert "正在前往那里" not in facts_done
+
+        # 场景 4：收尾记录超 3 分钟保鲜窗且无其他新鲜材料 -> 省略活动；其他 Agent 名下的收尾记录不串到这个游戏头上
+        clock.advance(3 * 60 * 1000)
+        task_records.register(
+            task_id="step_other",
+            provider="other_game",
+            tool="move",
+            initiator="other_game",
+            executor="other_game",
+            source="provider",
+            status="running",
+            snapshot={"purpose": "在别处钓鱼"},
+        )
+        task_records.update("step_other", "succeeded")
+        speech_emitted.clear()
+        await bus.emit(
+            CoreEvents.ROOM_MESSAGE_ENTER,
+            RoomMessagePayload(
+                message_type="enter",
+                message_id="enter_act_4",
+                content="",
+                user=RoomMessageUser(id="viewer_d", name="观众丁"),
+                timestamp_ms=clock(),
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
+        await bus.wait_until_drained()
+
         facts_stale = replier.generate_calls[-1]["state_facts"]
         assert "当前游戏活动：" not in facts_stale
         assert "扩建温室" not in facts_stale
-        assert "未给出时打完招呼就停" in facts_stale
+        assert "在别处钓鱼" not in facts_stale
     finally:
         await stop_streamer_lead_env(env)
 

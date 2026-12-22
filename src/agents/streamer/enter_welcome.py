@@ -44,8 +44,16 @@ _GAME_LEAD_ENTER_WELCOME_DEBOUNCE_MS = 7_000
 _ENTER_WELCOME_ACTIVITY_MAX_CHARS = 90
 # 进房欢迎回退读取上一条实况解说摘要的保鲜上限（毫秒）：仅在拿不到实时 glance 与在跑步骤时短窗兜底，杜绝播报一分钟前的旧计划
 _ENTER_WELCOME_ACTIVITY_FRESH_MS = 45_000
+# 进房欢迎回退读取最近收尾步骤目的的保鲜上限（毫秒）：恰逢两步之间的空档时用刚收尾那一步的目的兜底，避免捡起早已放弃的旧委派当"正要做"
+_ENTER_WELCOME_RECENT_DONE_STEP_FRESH_MS = 180_000
 # 进房欢迎危急态抑制窗（毫秒）：近 30 秒内处于受击/战斗/本能急救/刚死亡时切为极简纯打招呼，不展开旧计划
 _ENTER_WELCOME_DANGER_WINDOW_MS = 30_000
+
+# 进房欢迎台词指令：打招呼本身完整成立，"当下在做什么"只在真有值得说的新鲜内容时顺带提一句（措辞登记在 tests/agents/prompt_rules.py 集中清单）
+_ENTER_WELCOME_ACTIVITY_MENTION_LINE = (
+    "招呼怎么说由当下的情景和人数自己定，不落在固定的句式上；只围绕这里给出的事实，"
+    "打招呼本身就是完整的欢迎，当下在做什么有值得说的新鲜内容时才顺带提一句。"
+)
 # 进房欢迎实时读取 glance 参考工具的等待上限（秒）：超时即降级读内存快照，绝不阻塞迎新通路
 _ENTER_WELCOME_GLANCE_TIMEOUT_S = 2.0
 # 实时 glance 文本降级扫描时的自身危急处境特征词（仅在无结构化 body/entities 字段时对清洗后的自身状态句生效）
@@ -476,8 +484,11 @@ class StreamerEnterWelcomeMixin:
         1. 实时 ``glance`` 现场（当前维度/位置/手上目标）结合委派记录在跑步骤（``_latest_game_step``）；
            实时 ``glance`` 可用时绝不回退读历史解说摘要，避免播报过时计划；
         2. 无实时 ``glance`` 时优先读当前主控或活跃游戏在委派记录里正在运行的最新一步目的；
-        3. 其次仅在 45 秒保鲜窗内回退读最新游戏实况解说/里程碑摘要（维度切换或死亡会立即清空旧摘要）；
-        4. 兜底读手头仍在进行中的委派原话。
+        3. 其次仅在 45 秒保鲜窗内回退读最新游戏实况解说/里程碑摘要（维度切换或死亡会立即清空旧摘要）——
+           摘要是刻意写给观众听的口语材料，优先于机械的收尾目的；
+        4. 恰逢两步之间没有在跑步骤、也没有保鲜窗内摘要时，回退读 3 分钟内该游戏 Agent 最近收尾那一步的
+           目的（如实表刚做完，不带"正在"）；
+        5. 兜底读手头仍在进行中的委派原话。
         """
         now = self._clock()
         glance_text = " ".join((live_glance or "").split()).strip()
@@ -493,6 +504,13 @@ class StreamerEnterWelcomeMixin:
                 active_step = cleaned_step
                 break
 
+        # 没有在跑步骤时的放宽兜底：取该游戏 Agent 最近一条收尾记录的目的（超窗或无记录保持空，落后续层级）
+        recent_done_step = ""
+        if not active_step and self._task_records is not None and probe_games:
+            outcomes = self._task_records.recent_provider_outcomes(initiators=probe_games)
+            if outcomes and (now - outcomes[-1].at_ms) <= _ENTER_WELCOME_RECENT_DONE_STEP_FRESH_MS:
+                recent_done_step = scrub_game_readings(outcomes[-1].purpose).strip()
+
         candidate = ""
         # 1) 实时 glance 优先：把正在跑的步骤放最前面免被长 glance 截断，绝不再回退读旧解说摘要
         if glance_text:
@@ -503,14 +521,17 @@ class StreamerEnterWelcomeMixin:
         # 2) 无实时 glance 时优先用此刻在跑的步骤
         elif active_step:
             candidate = active_step
-        # 3) 仅在短保鲜窗内兜底使用近期解说/里程碑摘要；已过期时自然落入第 4 级活跃委派兜底
+        # 3) 仅在短保鲜窗内兜底使用近期解说/里程碑摘要——刻意写给观众听的口语材料，优先于收尾目的
         elif (
             self._enter_welcome.latest_activity_summary
             and self._enter_welcome.latest_activity_ms > 0
             and (now - self._enter_welcome.latest_activity_ms) <= _ENTER_WELCOME_ACTIVITY_FRESH_MS
         ):
             candidate = self._enter_welcome.latest_activity_summary
-        # 4) 兜底读手头仍在进行中的委派原话
+        # 4) 没有在跑步骤也没有保鲜窗内摘要时，如实用刚收尾那一步的目的（不带"正在"，避免把做完说成在做）
+        elif recent_done_step:
+            candidate = f"刚{recent_done_step}"
+        # 5) 兜底读手头仍在进行中的委派原话
         else:
             workbench = getattr(self._planner, "workbench", None)
             delegations = getattr(workbench, "delegations", None)
@@ -557,7 +578,7 @@ class StreamerEnterWelcomeMixin:
                     f"刚进直播间待欢迎的观众：{joined_names}",
                     "每一位观众都要点到名字，一个都不落下；不讲游戏操作。",
                     "未附注身份说明的观众只按刚进直播间自然招呼，不凭空猜测对方是不是第一次来。",
-                    "招呼怎么说由当下的情景和人数自己定，不落在固定的句式上；只围绕这里给出的事实，顺口提及当下在做什么时仅限下面给出的当前游戏活动，未给出时打完招呼就停。",
+                    _ENTER_WELCOME_ACTIVITY_MENTION_LINE,
                 ]
                 if activity_fact:
                     fact_lines.append(f"当前游戏活动：{activity_fact}")

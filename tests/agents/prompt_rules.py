@@ -881,4 +881,11 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
         required=("对游戏里对象与实体的观察编号", "编号代号只留在自己的判断里"),
     ),
+    PromptRule(
+        rule_id="enter-welcome-activity-mention-optional",
+        incident="12-21 直播：5 条进房欢迎条条都提在干嘛——原提示句写「顺口提及当下在做什么」虽不强制，实际每条都提，运营裁定降为真正的可选",
+        summary="打招呼本身就是完整的欢迎；当下在做什么只在真有值得说的新鲜内容时才顺带提一句。",
+        prompt="const:src.agents.streamer.enter_welcome._ENTER_WELCOME_ACTIVITY_MENTION_LINE",
+        required=("打招呼本身就是完整的欢迎", "有值得说的新鲜内容时才顺带提一句"),
+    ),
 )
