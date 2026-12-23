@@ -85,7 +85,7 @@ tags: [直播, 上报]
 3. 模型按名读时，本地技能直接读；远端技能按 `uri` 走 `resources/read`，去掉 frontmatter 后交给模型，结果里带 `source: "MaiCraft"`。
 4. 连接断开时 `clear_remote("MaiCraft")`，远端技能消失，本地策略照常可用；重连后重新登记。
 5. 技能段里说明正文工具短名与本机工具名的对应：`lookup`→`maicraft_lookup`、`execute`→`maicraft_execute`、
-   `goal`→`maicraft_goal`、`events`→`maicraft_events`、`observe`→`maicraft_observe`。
+   `goal`→`maicraft_goal`、`observe`→`maicraft_observe`。
 
 ## 让新 Agent 接入
 

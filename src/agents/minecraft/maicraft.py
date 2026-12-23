@@ -93,6 +93,23 @@ def reply_of(result: ToolExecutionResult) -> MaicraftReply:
     )
 
 
+def model_view_of(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """回执交给模型前的视图：去掉指向宿主专用工具的 ``next`` 下一步建议，其余原样。
+
+    Mod 对动手目标常在回执里带 ``next``，建议调用方接着调 ``events`` 等结果；events 只给
+    宿主自己读、不注册给模型，模型照建议找工具会落空。把 ``next.tool`` 按注册名换算
+    （provider 名加服务端原名）后属于 ``HOST_ONLY_TOOLS`` 的整条 ``next`` 去掉；其余建议
+    （如 lookup 的翻页）原样保留，没有 ``next`` 或形状不对时返回内容相同的副本。不改传入的 dict。
+    """
+    view = dict(raw)
+    hint = view.get("next")
+    if not isinstance(hint, dict):
+        return view
+    if f"{PROVIDER}_{hint.get('tool')}" in HOST_ONLY_TOOLS:
+        del view["next"]
+    return view
+
+
 @dataclass(slots=True)
 class GoalRun:
     """一个目标运行此刻的样子（``goal(get)`` / ``execute`` 的 data）。"""
@@ -224,6 +241,7 @@ __all__ = [
     "goal_id_of_task",
     "goal_run_of",
     "goal_status_of",
+    "model_view_of",
     "task_id_of_goal",
     "reply_of",
 ]

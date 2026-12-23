@@ -178,6 +178,9 @@ class FakeMaicraft(BaseToolProvider):
         self.chat_instant = True
         # design create 的自增序号：图纸存档回执 design-{n}（图纸生成协程走这条通道）
         self.design_seq = 0
+        # execute 回执的下一步建议（真实 Mod 对动手目标常带 next，建议接着调 events 等结果）；
+        # 给了就按回执形状附在每条 execute 回执上，None 时不带
+        self.execute_next: Optional[Dict[str, Any]] = None
         self.world: Optional[Dict[str, Any]] = None
         self._streams = 1
         self.self_view: Dict[str, Any] = {
@@ -221,6 +224,9 @@ class FakeMaicraft(BaseToolProvider):
         self.world_memory_error = ""
         # observe(picture) 回失败时的错误文案；非空表示这一刻拍不了（Mod 侧限频、忙），记录照常只是没画面
         self.picture_error = ""
+        # observe(picture) 成功回执的顶层 next 建议（真实 Mod 现状对只读 observe 不带 next）；
+        # 测试用它验证出口对带建议回执的剥除行为
+        self.picture_next: Optional[Dict[str, Any]] = None
         # observe(picture)：和真实 Mod 一样回两个内容块——JSON 文字在前、JPEG 图在后（base64 不进 JSON）
         self.picture_view: Dict[str, Any] = {
             "picture": {"width": 1280, "height": 720, "format": "image/jpeg", "labeled": True, "menu_included": False},
@@ -298,7 +304,10 @@ class FakeMaicraft(BaseToolProvider):
         if what == "picture":
             if self.picture_error:
                 return error("camera_busy", self.picture_error)
-            return ok(dict(self.picture_view))
+            reply = ok(dict(self.picture_view))
+            if self.picture_next is not None:
+                reply["next"] = dict(self.picture_next)
+            return reply
         if what == "places":
             if self.world_memory_error:
                 return error("not_in_world", self.world_memory_error)
@@ -397,7 +406,10 @@ class FakeMaicraft(BaseToolProvider):
                 "details": {"submitted": public, "message": message},
             }
         self.goals[goal_id] = run
-        return ok(dict(run))
+        reply = ok(dict(run))
+        if self.execute_next is not None:
+            reply["next"] = dict(self.execute_next)
+        return reply
 
     async def _goal(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         operation = arguments.get("operation")

@@ -39,7 +39,7 @@ tags: [直播, 上报, 节奏]
 - `minecraft_report`：对主播说话的唯一出口；交付与上报都走它。
 - 结束这一轮：手上没有可推进也没有可提前准备的事时，不调任何工具直接结束，宿主发现有目标在跑就挂起等事件唤醒。
 - `minecraft_skill`：按名读技能正文；标着“来自 MaiCraft”的正文经 `resources/read` 取，连不上 Mod 时读不到。
-- MaiCraft 的工具在本机叫 `maicraft_observe`、`maicraft_lookup`、`maicraft_execute`、`maicraft_goal`、`maicraft_events`；技能正文里写的 `observe`、`lookup`、`execute`、`goal`、`events` 就是它们。
+- MaiCraft 的工具在本机叫 `maicraft_observe`、`maicraft_lookup`、`maicraft_execute`、`maicraft_goal`；技能正文里写的 `observe`、`lookup`、`execute`、`goal` 就是它们。
 
 ## 边界
 

@@ -30,6 +30,7 @@ from src.agents.minecraft.maicraft import (
     GoalRun,
     MaicraftReply,
     goal_run_of,
+    model_view_of,
     reply_of,
 )
 from src.agents.minecraft.picture import (
@@ -158,7 +159,7 @@ class ToolAbsorbMixin:
                     round_id=round_id,
                 )
                 self._note_tool_receipt(name, arguments, split_observation)
-                return split_observation
+                return model_view_of(split_observation)
         result = await self._tool_registry.invoke(
             ToolInvocation(
                 tool_name=name,
@@ -177,8 +178,8 @@ class ToolAbsorbMixin:
                 picture_observation = await self._absorb_picture(arguments, reply, result)
                 self._note_tool_receipt(name, arguments, picture_observation)
                 return picture_observation
-            observation = dict(reply.raw)
-            self._note_tool_receipt(name, arguments, observation)
+            observation = model_view_of(reply.raw)
+            self._note_tool_receipt(name, arguments, reply.raw)
             return observation
         if result.success:
             data: Dict[str, Any] = (
@@ -279,7 +280,7 @@ class ToolAbsorbMixin:
         接在观察后面；转不出来（视觉模型没配、调用失败、图解不开）就照实说"画面没能转成文字"。
         """
         self._picture_budget.taken()
-        observation = dict(reply.raw)
+        observation = model_view_of(reply.raw)
         images = picture_images(result)
         # 显式请求了无标注干净画面（unlabeled=true）时顺手缓存到跨端晒图池，方便后续按 photo_id 分享给群友
         if arguments.get("unlabeled") is True and images:

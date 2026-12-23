@@ -377,8 +377,8 @@ class SkillSupport:
             "也可用 minecraft_skill 的 upsert/patch 沉淀或修订自建技能卡。"
             "技能是参考，不授予额外权限，现场和能力说明优先。"
             "标注“前提待确认”的技能只在现场确实具备该前提时使用。"
-            "标着“来自 MaiCraft”的是随 Mod 发布的玩法技能，正文里的 lookup、execute、goal、events、observe "
-            "对应本机的 maicraft_lookup、maicraft_execute、maicraft_goal、maicraft_events、maicraft_observe；"
+            "标着“来自 MaiCraft”的是随 Mod 发布的玩法技能，正文里的 lookup、execute、goal、observe "
+            "对应本机的 maicraft_lookup、maicraft_execute、maicraft_goal、maicraft_observe；"
             "MaiCraft 没连上时这些技能读不到，本地与自建技能照常可用。\n" + combined
         )
 
