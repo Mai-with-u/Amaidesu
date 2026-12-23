@@ -1,7 +1,7 @@
 """行动步画面测试：每个行动步推理请求前自动拍一张当前视角挂进易逝图。
 
 覆盖：挂载成功后请求尾部带图与尾注、自动帧不占看画面额度、拍不成时重挂最近拍成帧、
-无最近帧时安静跳过不打断循环、开关关闭与模型非视觉时不调 Mod。
+无最近帧时安静跳过不打断循环、开关关闭与模型非视觉时不调 Mod、画面超过配置最宽像素时缩到上限宽。
 """
 
 from __future__ import annotations
@@ -21,11 +21,12 @@ from tests.agents.minecraft_v1_fakes import (
     _reports,
     _wait_until,
     make_minecraft_agent,
+    make_picture_data_url,
     offline_config,
 )
 
-# 图位断言助手沿用看画面主题测试的同一份（替身单点收敛，不复制）；图库夹具在 tests/agents/conftest.py
-from tests.agents.test_minecraft_picture import _image_refs
+# 图位与尺寸断言助手沿用看画面主题测试的同一份（替身单点收敛，不复制）；图库夹具在 tests/agents/conftest.py
+from tests.agents.test_minecraft_picture import _image_refs, _picture_size_of
 
 
 def _deliver_script() -> Any:
@@ -112,6 +113,41 @@ async def test_step_picture_does_not_consume_picture_budget(image_store: VisionI
     # 每个行动步请求尾部都挂着自动帧（额度耗尽不影响）
     for request in llm.seen:
         assert _image_refs(request[-1]), "行动步画面不受看画面额度影响，每步都挂"
+    await agent.stop()
+
+
+async def test_step_picture_frame_is_shrunk_to_configured_max_width(image_store: VisionImageStore) -> None:
+    """画面超过配置最宽像素时，挂进请求尾部的自动帧缩到了上限宽；重挂的最近帧不再缩一次。"""
+    server = FakeMaicraft()
+    server.picture_image = make_picture_data_url(width=640, height=360).partition(",")[2]
+    config = offline_config(events_wait_ms=1000).model_copy(update={"picture": MinecraftPictureConfig(max_width=480)})
+    first_step_done = [False]
+
+    def script(messages: List[Dict[str, Any]]) -> Response:
+        del messages
+        if not first_step_done[0]:
+            first_step_done[0] = True
+            return _resp("先看看现场")
+        return _resp(calls=[_call("minecraft_report", {"kind": "delivery", "content": "看过了"})])
+
+    llm = ScriptLlm(script, visual=True)
+    agent, _llm, bus = await make_minecraft_agent(server, llm=llm, config=config)
+
+    agent.receive_delegation(instruction="看一眼周围", task_id="d-sp-7")
+    await _wait_until(lambda: len(llm.seen) >= 1 and not agent.batch_active)
+
+    refs = _image_refs(llm.seen[0][-1])
+    assert len(refs) == 1
+    assert _picture_size_of(image_store.get(refs[0])) == (480, 270), "拍成的宽图缩到配置的最宽像素"
+
+    # 第二步 Mod 限频拍不成：重挂最近拍成的一帧（第一步已缩过），尺寸仍是缩后的
+    server.picture_error = "相机忙"
+    agent.receive_prompt(content="再看一眼", source="测试")
+    await _wait_until(lambda: len(llm.seen) >= 2 and not agent.batch_active)
+
+    refs = _image_refs(llm.seen[1][-1])
+    assert len(refs) == 1
+    assert _picture_size_of(image_store.get(refs[0])) == (480, 270)
     await agent.stop()
 
 

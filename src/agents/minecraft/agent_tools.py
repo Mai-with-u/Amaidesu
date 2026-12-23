@@ -39,6 +39,7 @@ from src.agents.minecraft.picture import (
     picture_images,
     picture_question,
     read_clean_photo_file,
+    shrink_picture,
 )
 from src.agents.minecraft.place_marks import place_change_of
 from src.agents.minecraft.public_chat_split import (
@@ -191,7 +192,14 @@ class ToolAbsorbMixin:
                 }
             )
             observation = to_conversation_view(data)
-            absorb_result_images(self._transient_images, self._llm, MINECRAFT_PROFILE, name, result)
+            absorb_result_images(
+                self._transient_images,
+                self._llm,
+                MINECRAFT_PROFILE,
+                name,
+                result,
+                fit_picture=self._shrink_picture_for_model,
+            )
             self._note_tool_receipt(name, arguments, observation)
             return observation
         failure_observation = {"ok": False, "error": result.error_message or "工具执行失败", "tool": name}
@@ -278,6 +286,8 @@ class ToolAbsorbMixin:
         能看图：图入库换句柄，挂在下一次请求尾部看一眼就丢，历史里只有文字观察。
         不能看图：按这次调用拼问题（看的是哪个编号、图上标了哪些编号），经视觉模型转成文字，
         接在观察后面；转不出来（视觉模型没配、调用失败、图解不开）就照实说"画面没能转成文字"。
+        观察文字里的画面尺寸与编号坐标是 Mod 上报的原始像素，图缩到配置最宽时与缩后
+        的图比例一致，不跟着改。
         """
         self._picture_budget.taken()
         observation = model_view_of(reply.raw)
@@ -300,7 +310,14 @@ class ToolAbsorbMixin:
                     f'可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note。',
                 )
         if is_visual_caller(self._llm, MINECRAFT_PROFILE):
-            absorb_result_images(self._transient_images, self._llm, MINECRAFT_PROFILE, OBSERVE, result)
+            absorb_result_images(
+                self._transient_images,
+                self._llm,
+                MINECRAFT_PROFILE,
+                OBSERVE,
+                result,
+                fit_picture=self._shrink_picture_for_model,
+            )
             return observation
         if not any(block.kind == "image" and block.data for block in result.blocks):
             # 旧版 Mod 或这次没带图：只有文字那一块，原样当观察
@@ -372,7 +389,10 @@ class ToolAbsorbMixin:
             self._seen_photograph_paths.append(saved_path)
             if is_visual_caller(self._llm, MINECRAFT_PROFILE):
                 data_url = f"data:{mime_type};base64,{base64.b64encode(raw_bytes).decode('ascii')}"
-                self._transient_images.add([get_image_store().put(data_url)], source="maicraft:photograph")
+                self._transient_images.add(
+                    [get_image_store().put(self._shrink_picture_for_model(data_url))],
+                    source="maicraft:photograph",
+                )
         return photo_id, (None if already_seen else loaded)
 
     async def _format_photograph_addon(self, run: GoalRun) -> str:
@@ -436,13 +456,27 @@ class ToolAbsorbMixin:
             return None
         return images[0][0]
 
+    def _shrink_picture_for_model(self, url: str) -> str:
+        """发给模型前把画面缩到配置的最宽像素（``picture.max_width``）；缩小失败回退原图。
+
+        挂图这条路的既有原则是失败方向是少做一步、绝不打断行动循环：画面数据
+        坏了等缩不动时用原图，只记日志。
+        """
+        try:
+            return shrink_picture(url, self._picture_max_width)
+        except Exception as exc:  # noqa: BLE001 - 缩图失败改用原图，不阻断挂图路径
+            self._logger.warning(f"画面缩到最宽 {self._picture_max_width}px 失败，改用原图: {exc}", exc=True)
+            return url
+
     async def _attach_step_picture(self) -> None:
-        """行动步画面：每个行动步推理请求前自动拍一张当前视角，挂进易逝图。
+        """行动步画面：每个行动步推理请求前自动拍一张当前视角，缩到配置最宽后挂进易逝图。
 
         与模型主动看画面（observe 的 picture 视图）分开：走宿主内部通道，不占看画面
         额度、不进模型工具记录。门控（开关、模型能看图）任一不满足直接返回，失败方向
-        是少拍一张。Mod 侧限制（同时一张、至少隔 1 秒）导致拍不成时重挂最近拍成的一张
-        并注明可能过时；任何异常只记日志，绝不打断行动循环。
+        是少拍一张。重挂的最近帧是已缩过的图，不再缩一次。尾注 JSON 里的画面尺寸与
+        编号坐标仍是 Mod 上报的原始像素，与缩后的图比例一致，不跟着改。Mod 侧限制
+        （同时一张、至少隔 1 秒）导致拍不成时重挂最近拍成的一张并注明可能过时；
+        任何异常只记日志，绝不打断行动循环。
         """
         if not self._step_picture_enabled or not is_visual_caller(self._llm, MINECRAFT_PROFILE):
             return
@@ -452,7 +486,8 @@ class ToolAbsorbMixin:
             urls = extract_image_data_urls(result) if result is not None else []
             shot_ok = result is not None and result.success and reply is not None and reply.ok and bool(urls)
             if shot_ok:
-                url = urls[0]
+                # 存缩过的图：重挂最近帧时直接用，不必每次重缩
+                url = self._shrink_picture_for_model(urls[0])
                 note = "宿主每个行动步自动拍的当前视角画面：" + json_text(reply.raw)
                 self._last_step_frame = (url, note)
             elif self._last_step_frame is not None:

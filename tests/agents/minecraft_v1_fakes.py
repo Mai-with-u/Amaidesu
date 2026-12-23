@@ -12,9 +12,12 @@ import inspect
 import base64
 import json
 import re
+from io import BytesIO
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from unittest.mock import AsyncMock, MagicMock
+
+from PIL import Image
 
 from src.agents.minecraft.agent import MinecraftAgent
 from src.agents.minecraft.config import MinecraftConfig
@@ -25,12 +28,26 @@ from src.modules.skills import SkillLibrary
 from src.modules.tools.models import ResultBlock, ToolExecutionResult, ToolInvocation, ToolSpec
 from src.modules.tools.provider import BaseToolProvider
 from src.modules.tools.registry import ToolRegistry
+from tests.modules.storage.helpers import make_jpeg_bytes
 
 # 只改记忆、只读分析的能力当场完成，其余在后台推进。
 _ASIDE_ABILITIES = frozenset({"maicraft:remember"})
 
-# observe(picture) 回的那张图（假 JPEG 的 base64）：够长，测试据此确认它没进历史和事件
-PICTURE_BASE64 = base64.b64encode(bytes([0xFF, 0xD8, 0xFF]) + b"minecraft-picture" * 200).decode("ascii")
+# observe(picture) 回的那张图：Pillow 现做的真 JPEG（32×18 纯色）的 base64，缩图代码能正常解码；
+# base64 串足够长，测试据此确认它没进历史和事件
+PICTURE_BASE64 = base64.b64encode(make_jpeg_bytes(width=32, height=18)).decode("ascii")
+
+
+def make_picture_data_url(*, width: int, height: int, mime: str = "image/jpeg") -> str:
+    """现做一张指定尺寸的真图编码成 data URL：缩图断言需要指定尺寸的真图，默认替身图是固定的 32×18。"""
+    if mime == "image/png":
+        buffer = BytesIO()
+        Image.new("RGB", (width, height), (120, 90, 60)).save(buffer, format="PNG")
+        raw = buffer.getvalue()
+    else:
+        raw = make_jpeg_bytes(width=width, height=height)
+    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
 
 # make_minecraft_agent 的 llm 参数哨兵：显式传 None（不注入模型）与未传（按剧本建替身）要区分开
 _LLM_UNSET = object()

@@ -13,8 +13,11 @@ from __future__ import annotations
 
 import base64
 import binascii
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from PIL import Image
 
 from src.modules.tools.models import ToolExecutionResult
 
@@ -27,6 +30,7 @@ __all__ = [
     "picture_images",
     "picture_question",
     "read_clean_photo_file",
+    "shrink_picture",
 ]
 
 # 允许宿主从本地安全读取的干净截图后缀与体积上限（防止任意非图片路径被误读进内存）
@@ -167,3 +171,38 @@ def read_clean_photo_file(saved_path: str) -> Optional[Tuple[bytes, str]]:
     if len(raw) >= 8 and raw[:8] == b"\x89PNG\r\n\x1a\n":
         return raw, "image/png"
     return None
+
+
+# shrink_picture 认识的两类画面 data URL 前缀 → 重新编码用的 Pillow 图像格式名
+_SHRINK_FORMATS: Dict[str, str] = {
+    "data:image/jpeg;base64,": "JPEG",
+    "data:image/png;base64,": "PNG",
+}
+
+
+def shrink_picture(data_url: str, max_width: int) -> str:
+    """画面宽超过 ``max_width`` 时等比缩小后重新编码成 data URL；没超过时原样返回。
+
+    项目里发给模型的画面都是 JPEG 或 PNG 的 data URL，其他前缀原样返回。
+    宽没超过上限时不解码重编——重新编码 JPEG 有质量损失，也白花编解码耗时；
+    数据坏了（base64 解不开或不是图）让异常抛出，由调用方按"失败方向是少做一步"兜住。
+    """
+    for prefix, image_format in _SHRINK_FORMATS.items():
+        if not data_url.startswith(prefix):
+            continue
+        raw = base64.b64decode(data_url[len(prefix) :], validate=True)
+        with Image.open(BytesIO(raw)) as picture:
+            width, height = picture.size
+            if width <= max_width:
+                return data_url
+            if picture.mode in ("P", "1"):
+                # 调色板图直接按像素索引插值会得到错色，先转成真彩色再缩
+                picture = picture.convert("RGBA")
+            resized = picture.resize((max_width, round(height * max_width / width)), Image.LANCZOS)
+            buffer = BytesIO()
+            if image_format == "JPEG":
+                resized.save(buffer, format="JPEG", quality=90)
+            else:
+                resized.save(buffer, format="PNG")
+        return f"{prefix}{base64.b64encode(buffer.getvalue()).decode('ascii')}"
+    return data_url

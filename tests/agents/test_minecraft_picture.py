@@ -1,15 +1,21 @@
 """本文件测 MinecraftAgent 的看画面主题：observe(picture) 的图怎么给模型、模型不能看图时转文字、
-一个任务里看画面的次数与间隔、图不进工具结果事件、截桌面的工具不给游戏 Agent、主播碰不到画面视图、看画面的提示词口径。"""
+一个任务里看画面的次数与间隔、图不进工具结果事件、截桌面的工具不给游戏 Agent、主播碰不到画面视图、看画面的提示词口径，
+以及发给模型前按配置最宽像素缩图（shrink_picture 纯函数与其在主动看画面路径上的接线）。"""
 
 from __future__ import annotations
 
+import base64
 import json
 from dataclasses import replace
-from typing import Any, Dict, List
+from io import BytesIO
+from typing import Any, Dict, List, Tuple
 
 import pytest
 
+from PIL import Image, UnidentifiedImageError
+
 from src.agents.minecraft.config import MinecraftPictureConfig, MinecraftStepPictureConfig
+from src.agents.minecraft.picture import shrink_picture
 from src.modules.events.event_bus import EventBus
 from src.modules.events.payloads.tool_result import ToolResultPayload
 from src.modules.llm.payload import Response
@@ -29,6 +35,7 @@ from .minecraft_v1_fakes import (
     _resp,
     _wait_until,
     make_minecraft_agent,
+    make_picture_data_url,
     offline_config,
 )
 
@@ -64,6 +71,52 @@ def _image_refs(message: Dict[str, Any]) -> List[str]:
     return [part["ref"] for part in content if isinstance(part, dict) and part.get("type") == "image_ref"]
 
 
+def _picture_size_of(data_url: str) -> Tuple[int, int]:
+    """读 data URL 里真图的 (宽, 高)：缩图结果的断言助手（行动步画面测试也复用这一份）。"""
+    payload = data_url.partition(",")[2]
+    with Image.open(BytesIO(base64.b64decode(payload, validate=True))) as picture:
+        return picture.size
+
+
+# shrink_picture：发给模型前按配置最宽像素缩图的纯函数
+
+
+@pytest.mark.parametrize(
+    ("mime", "image_format"),
+    [("image/jpeg", "JPEG"), ("image/png", "PNG")],
+    ids=["jpeg", "png"],
+)
+def test_shrink_picture_scales_down_proportionally_and_keeps_mime(mime: str, image_format: str) -> None:
+    """宽超上限的图等比缩到上限宽：JPEG 进 JPEG 出、PNG 进 PNG 出。"""
+    url = make_picture_data_url(width=200, height=100, mime=mime)
+    shrunk = shrink_picture(url, 100)
+
+    assert shrunk.startswith(f"data:{mime};base64,")
+    with Image.open(BytesIO(base64.b64decode(shrunk.partition(",")[2], validate=True))) as picture:
+        assert picture.format == image_format
+        assert picture.size == (100, 50)
+
+
+def test_shrink_picture_returns_the_same_string_when_not_wider() -> None:
+    """宽没超过上限：原样返回传入的同一个字符串，不解码重编（免掉无谓的质量损失与耗时）。"""
+    url = make_picture_data_url(width=200, height=100)
+    assert shrink_picture(url, 200) is url
+    assert shrink_picture(url, 1000) is url
+
+
+def test_shrink_picture_leaves_other_mime_unchanged() -> None:
+    """不是 JPEG/PNG 的 data URL 原样返回（项目画面流里不存在，防御性兜底）。"""
+    url = "data:image/webp;base64,AAAA"
+    assert shrink_picture(url, 100) is url
+
+
+def test_shrink_picture_raises_on_corrupted_picture_data() -> None:
+    """画面数据坏了（base64 有效但不是图）：异常抛出，不在缩图函数里吞。"""
+    url = "data:image/jpeg;base64," + base64.b64encode(b"not-an-image").decode("ascii")
+    with pytest.raises(UnidentifiedImageError):
+        shrink_picture(url, 100)
+
+
 async def test_a_visual_model_sees_the_picture_once_and_history_keeps_only_text(image_store: VisionImageStore) -> None:
     """能看图的模型：看画面后的下一次请求尾部挂着那张图；历史里只有文字观察，再下一次请求图就没了。
 
@@ -88,6 +141,29 @@ async def test_a_visual_model_sees_the_picture_once_and_history_keeps_only_text(
     assert not any(_image_refs(message) for message in later), "图只挂一次，下一次请求就没了"
     assert PICTURE_BASE64 not in json.dumps(later, ensure_ascii=False)
     assert llm.vision_prompts == [], "能看图就不再转文字"
+    await agent.stop()
+
+
+async def test_a_visual_model_sees_a_shrunk_picture_when_wider_than_max_width(image_store: VisionImageStore) -> None:
+    """主动看画面的图超过配置最宽像素时，挂到请求尾部的是缩到上限宽的图。"""
+    server = FakeMaicraft()
+    server.picture_image = make_picture_data_url(width=640, height=360).partition(",")[2]
+    llm = ScriptLlm(_look_then_deliver({}), visual=True)
+    config = offline_config(events_wait_ms=1000).model_copy(
+        update={
+            "step_picture": MinecraftStepPictureConfig(enabled=False),
+            "picture": MinecraftPictureConfig(max_width=480),
+        }
+    )
+    agent, _llm, bus = await make_minecraft_agent(server, llm=llm, config=config)
+
+    agent.receive_delegation(instruction="看看盖好的房子好不好看", task_id="d-1")
+    await _wait_until(lambda: len(_reports(bus)) == 1)
+
+    after_picture = llm.seen[1][-1]
+    refs = _image_refs(after_picture)
+    assert after_picture["role"] == "user" and len(refs) == 1
+    assert _picture_size_of(image_store.get(refs[0])) == (480, 270), "挂到尾部的图缩到了配置的最宽像素"
     await agent.stop()
 
 

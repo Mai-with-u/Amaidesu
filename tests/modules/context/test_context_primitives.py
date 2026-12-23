@@ -350,3 +350,19 @@ def test_absorb_result_images_success_without_image_blocks_is_noop() -> None:
     absorb_result_images(images, _visual_llm(), "planner", "shot", result, store=store)
     assert store.put_calls == []
     assert images.drain() is None
+
+
+def test_absorb_result_images_applies_fit_picture_before_storing() -> None:
+    """给了 fit_picture：每张图的 data URL 入库前先过它，入库的是处理后的图；不给就原样。"""
+    images = TransientImages()
+    store = _RecordingStore()
+    absorb_result_images(
+        images,
+        _visual_llm(),
+        "planner",
+        "shot",
+        _image_result(image_count=2),
+        store=store,
+        fit_picture=lambda url: f"fit({url})",
+    )
+    assert store.put_calls == [f"fit(data:image/png;base64,{'B' * 64})"] * 2

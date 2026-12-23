@@ -356,7 +356,7 @@ Mod 加事件种类只加一行。
 
 宿主侧边界（不进模型工具列表）：
 
-- **看画面**（`observe(what="picture")`）：文字块当观察进历史；图按额度挂在下一次请求尾部看一次，不能看图的模型经视觉模型转文字。每任务次数与两次最小间隔的额度在 `[agents.minecraft.picture]` 配置段，超了不调 Mod
+- **看画面**（`observe(what="picture")`）：文字块当观察进历史；图按额度挂在下一次请求尾部看一次，不能看图的模型经视觉模型转文字。每任务次数与两次最小间隔的额度在 `[agents.minecraft.picture]` 配置段，超了不调 Mod；这一段里还有画面最宽像素，超过的画面在发给模型前等比缩小
 - `maicraft_events` 只给宿主读，MaiCraft 回执里指向它的 `next` 下一步建议在交给模型前去掉；截桌面的 `vision_look_at_screen` 不交给游戏 Agent 的模型（截的是整块显示器，看游戏画面用 picture 视图）
 
 **主控期动态放行的跨 Agent 工具**：`framework_commentary`（提交解说意图，经协调器直通主播轻量 Replier 润色播出，完全绕过重型规划器）、`rundown_control`（环节 `next`/`renew` 推进流程单）、`streamer_memory_correct`（更正权威承诺表）。三者仅主控态可见，每步重算工具定义即时生效。

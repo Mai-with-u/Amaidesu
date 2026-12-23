@@ -10,7 +10,7 @@ user 消息挂在序列最后，用完即弃。模型看图那一步写下的文
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from src.modules.logging import get_logger
 from src.modules.tools.conversation import extract_image_data_urls
@@ -47,12 +47,14 @@ def absorb_result_images(
     result: ToolExecutionResult,
     *,
     store: Optional[VisionImageStore] = None,
+    fit_picture: Optional[Callable[[str], str]] = None,
 ) -> None:
     """工具回执带图、模型能看图时，图入库换句柄并登记到尾部易逝图。
 
     只有成功回执才走看图路径——失败回执是异常信息，不该触发看图，也不该
     让异常进入决策热路径。图本体存进 ``VisionImageStore``，句柄登记到
-    ``images``；历史里始终只有文字回执。
+    ``images``；历史里始终只有文字回执。``fit_picture`` 是入库前对每张图
+    data URL 的处理（如按配置的最宽像素缩小），默认 None 表示原样入库。
     """
     if not result.success:
         return
@@ -61,6 +63,8 @@ def absorb_result_images(
     urls = extract_image_data_urls(result)
     if not urls:
         return
+    if fit_picture is not None:
+        urls = [fit_picture(url) for url in urls]
     image_store = store or get_image_store()
     images.add([image_store.put(url) for url in urls], source=tool_name)
 

@@ -117,6 +117,7 @@ class MinecraftPictureConfig(BaseConfig):
     """游戏 Agent 看画面（observe 的 picture 视图）的额度：一张图一两百 KB，看多了费钱也拖慢。
 
     超了额度不调 Mod，直接回一句改用结构化数据；Mod 自己只管同时一张、至少隔 1 秒。
+    发给模型的画面（主动看与行动步画面都算）超过本段的最宽像素时，发送前等比缩小。
     """
 
     max_per_task: int = Field(
@@ -131,6 +132,13 @@ class MinecraftPictureConfig(BaseConfig):
         title="两次至少隔多久",
         description="两次看画面之间至少隔多久（毫秒）；不够就先用结构化数据",
         json_schema_extra={"x-ui-advanced": True},
+    )
+    max_width: int = Field(
+        default=960,
+        ge=320,
+        le=7680,
+        title="画面最宽像素",
+        description="发给模型的画面最宽多少像素，超过就在发送前等比缩小（像素越少，模型读这张图的 token 越少）",
     )
 
 
@@ -254,7 +262,7 @@ class MinecraftConfig(BaseConfig):
     picture: MinecraftPictureConfig = Field(
         default_factory=MinecraftPictureConfig,
         title="看画面",
-        description="游戏 Agent 看画面的次数与间隔（默认每个任务最多 6 次、两次至少隔 10 秒）",
+        description="游戏 Agent 看画面的次数与间隔（默认每个任务最多 6 次、两次至少隔 10 秒），画面最宽像素也在此段",
     )
     step_picture: MinecraftStepPictureConfig = Field(
         default_factory=MinecraftStepPictureConfig,

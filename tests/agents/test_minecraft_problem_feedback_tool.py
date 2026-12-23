@@ -185,7 +185,7 @@ async def test_recorder_failure_replies_not_recorded_without_raising(store: Any)
 
 
 def _real_jpeg_base64() -> str:
-    """真 JPEG（Pillow 生成，能被仓储打开量尺寸）的 base64，替身默认那张假 JPEG 打不开。"""
+    """真 JPEG 的 base64：固定 6×4 尺寸，供断言核对仓储按图记录的宽高（替身默认图是另一尺寸）。"""
     import base64
 
     from tests.modules.storage.helpers import make_jpeg_bytes

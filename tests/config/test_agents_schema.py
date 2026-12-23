@@ -108,6 +108,19 @@ def test_minecraft_step_picture_defaults() -> None:
     assert custom.enabled is False
 
 
+def test_minecraft_picture_max_width_default_and_bounds() -> None:
+    """画面最宽像素默认 960，可配置；低于下限或超过上限都拒绝。"""
+    assert AgentsConfig().minecraft.picture.max_width == 960
+
+    custom = AgentsConfig(minecraft={"picture": {"max_width": 640}}).minecraft.picture
+    assert custom.max_width == 640
+
+    with pytest.raises(ValidationError):
+        AgentsConfig(minecraft={"picture": {"max_width": 319}})
+    with pytest.raises(ValidationError):
+        AgentsConfig(minecraft={"picture": {"max_width": 7681}})
+
+
 def test_materialized_agents_toml_holds_drawing_builder_section(config_dir: Path) -> None:
     """首启生成的 agents.toml 直接物化出 [agents.minecraft.drawing_builder]，加载不因新段硬错。"""
     generate_default_configs(config_dir)

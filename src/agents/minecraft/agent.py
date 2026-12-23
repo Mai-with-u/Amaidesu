@@ -648,6 +648,8 @@ class MinecraftAgent(
         )
         # 行动步画面开关（每个行动步请求前自动拍一张当前视角；不占看画面额度）
         self._step_picture_enabled = config.step_picture.enabled
+        # 发给模型的画面最宽像素：超过就在发送前等比缩小（读图 token 随像素数走）
+        self._picture_max_width = config.picture.max_width
         # 最近一次拍成的行动步画面（data URL 与尾注文字，不存句柄）：拍不成时重挂这张，
         # 注明可能过时；跨任务保留，不随任务边界重置（跨任务视觉连续）
         self._last_step_frame: Optional[Tuple[str, str]] = None
