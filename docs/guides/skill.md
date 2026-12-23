@@ -50,7 +50,7 @@ metadata: {"requires-mods": "create"}
 - `description`：1–1024 字，先说是什么、再说什么时候读；它是目录里唯一的信息。
 - `metadata`：一行 JSON，值只能是字符串；`requires-mods` 是逗号分隔的模组 ID，本局这些联动都接上了才发布。没有前提时整段省略。
 - 正文必须宿主中立：不出现"主播""直播""观众""上报主播"，不出现 `maicraft_lookup`、`minecraft_report` 这类宿主工具名。
-  引用工具用服务器的短名（`lookup`、`execute`、`goal`、`events`、`observe`），引用能力用 ID（`maicraft:obtain`），引用事实用知识地址（`maicraft://knowledge/...`）。
+  引用工具用服务器的短名（`lookup`、`execute`、`goal`、`observe`），引用能力用 ID（`maicraft:obtain`），引用事实用知识地址（`maicraft://knowledge/...`）。
 - 数值类事实（配方比例、掉率、应力数值）不写死，指向知识库或配方查询。
 
 格式不合规、正文为空、名字与目录不一致、地址重复，MaiCraft 启动时就失败，不会把坏技能发给客户端。
