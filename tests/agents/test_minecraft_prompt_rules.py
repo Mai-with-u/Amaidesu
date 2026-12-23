@@ -2,7 +2,8 @@
 
 Mod 删掉了 wait 能力（站着等条件没有看头，也没有超时），提示词与直播策略
 技能里都不能再教它（退役能力名单守护）；events 事件流只给宿主读、不注册给
-模型，两处工具对照（系统提示词技能目录段、直播策略技能）都不能再列它；
+模型，系统提示词正文不把它写成模型可用的工具或信息来源，两处工具对照
+（系统提示词技能目录段、直播策略技能）也不能再列它；
 工具调用边界与笔记口径的三处一致性（提示词↔工具说明↔技能）保留在这里。
 """
 
@@ -114,3 +115,8 @@ def test_skill_policy_mapping_has_no_host_only_events() -> None:
     assert "maicraft_events" not in text
     for name in _MODEL_VISIBLE_MAICRAFT_TOOLS:
         assert name in text
+
+
+def test_game_prompt_does_not_advertise_host_only_events() -> None:
+    """events 只给宿主读、不注册给模型，系统提示词不得把它写成模型可用的工具或信息来源。"""
+    assert "events" not in _game_prompt()
