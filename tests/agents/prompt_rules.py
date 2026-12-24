@@ -675,6 +675,17 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
             "这两步合起来才算这件事的收尾",
         ),
     ),
+    PromptRule(
+        rule_id="game-screen-info-into-todo-notes",
+        incident="第 105 场：玩家在游戏公屏告知的设施坐标只活在对话上下文里，被后续内容挤出后同一个问题反复问了四次——信息没落成记录，事后办事无从查起",
+        summary="对方在公屏说给你、之后办事要用得上的信息，当场随手记进待办或笔记，办事时以记下的为准。",
+        prompt="template:amaidesu_minecraft_agent",
+        required=(
+            "之后办事要用得上的信息",
+            "当场随手记进待办或笔记",
+            "办事时以记下的为准",
+        ),
+    ),
     # === Minecraft 层 STREAMER_GUIDE 常量（给主播的玩法说明） ===
     PromptRule(
         rule_id="guide-place-memo-to-game",
