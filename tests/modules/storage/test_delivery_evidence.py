@@ -16,6 +16,9 @@ def test_counted_receipt_only_accepts_real_receipts() -> None:
     assert delivery_evidence.counted_receipt("拿到 12 个橡木原木") == (12, "橡木原木")
     assert delivery_evidence.counted_receipt("需要 5 个铁锭") is None
     assert delivery_evidence.counted_receipt("库存里有 8 个石头") is None
+    assert delivery_evidence.counted_receipt("炼出 3 个铁锭") == (3, "铁锭")
+    assert delivery_evidence.counted_receipt("烧出四块钢锭") == (4, "钢锭")
+    assert delivery_evidence.counted_receipt("没有炼出 3 个铁锭") is None
 
 
 def test_unproven_status_text_and_failed_word() -> None:
