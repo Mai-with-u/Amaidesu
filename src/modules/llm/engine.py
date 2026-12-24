@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+import hashlib
 import json
 import random
 import re
@@ -122,6 +123,47 @@ class ProfileFatalFault:
     last_seen_ms: int
     models: Tuple[str, ...]
     detail: str
+
+
+@dataclass
+class AccountCircuitState:
+    """一个账户（端点与凭证组合）的熔断状态；不进日志的密钥原文只参与摘要计算。"""
+
+    key: str
+    provider_name: str
+    status_code: int
+    opened_at_ms: int
+    cooldown_ms: int
+    probe_in_flight: bool = False
+    probe_expires_at_ms: int = 0
+    detail: str = ""
+
+
+# 熔断探针租约：无超时用途档（summary/settle 等）的探针卡在网络读写时，到期后允许
+# 下一个请求接管探测，避免整个账户因为一个挂起请求长期被跳过。
+_ACCOUNT_PROBE_LEASE_MS = 120_000
+
+
+def _account_key(provider_cfg: Dict[str, Any]) -> str:
+    """按端点、鉴权方式与凭证摘要识别账户：同一账户跨模型/用途共用，不同账户的模型互不影响。"""
+    endpoint = str(provider_cfg.get("base_url") or "https://api.openai.com/v1").strip().rstrip("/").lower()
+    credential_material = {
+        "api_key": str(provider_cfg.get("api_key") or ""),
+        "auth_type": str(provider_cfg.get("auth_type") or "bearer"),
+        "auth_header_name": str(provider_cfg.get("auth_header_name") or ""),
+        "auth_header_prefix": str(provider_cfg.get("auth_header_prefix") or ""),
+        "auth_query_name": str(provider_cfg.get("auth_query_name") or ""),
+        "default_headers": provider_cfg.get("default_headers") or {},
+        "default_query": provider_cfg.get("default_query") or {},
+    }
+    digest = hashlib.sha256(
+        json.dumps(credential_material, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()[:16]
+    return f"{endpoint}|{digest}"
+
+
+def _account_fault_kind(status_code: int) -> FatalFaultKind:
+    return "balance" if status_code == 402 else "auth"
 
 
 def _classify_all_failed_fault(llm_errors: List[Optional[LLMError]]) -> Optional[FatalFaultKind]:
@@ -528,6 +570,8 @@ class LLMManager:
         self._last_account_alert_ms: int = 0
         # profile_name -> 当前持续中的致命不可用故障（供 WebUI 首页常驻醒目告警只读观测）
         self._fatal_faults: Dict[str, ProfileFatalFault] = {}
+        # 账户熔断表：账户键（端点 + 凭证摘要）→ 已知余额/鉴权不可用状态；多 profile 共享
+        self._account_circuits: Dict[str, AccountCircuitState] = {}
         # provider 客户端构造工厂：缺省 None 走 clients 调度表，行为与未注入时一致
         self._client_factory = client_factory
         # provider_name -> provider 配置 + 客户端实例（共享连接）
@@ -589,6 +633,104 @@ class LLMManager:
             }
             for item in ordered
         ]
+
+    def account_circuits(self) -> List[Dict[str, Any]]:
+        """返回当前打开的账户熔断状态（只读观测，不含金额与密钥原文）。"""
+        return [
+            {
+                "provider": item.provider_name,
+                "status_code": item.status_code,
+                "opened_at_ms": item.opened_at_ms,
+                "cooldown_ms": item.cooldown_ms,
+                "probe_in_flight": item.probe_in_flight,
+            }
+            for item in sorted(
+                self._account_circuits.values(), key=lambda state: (state.opened_at_ms, state.provider_name)
+            )
+        ]
+
+    def _account_gate(
+        self, provider_name: str, provider_cfg: Dict[str, Any], *, now: Optional[int] = None
+    ) -> Tuple[str, Optional[AccountCircuitState]]:
+        """决定这次调用能否进入账户：allow（正常）/ probe（冷却后单次探测）/ skip（已知不可用）。"""
+        key = _account_key(provider_cfg)
+        state = self._account_circuits.get(key)
+        if state is None:
+            return "allow", None
+        now_ms_value = self._clock() if now is None else int(now)
+        if state.probe_in_flight:
+            if now_ms_value >= state.probe_expires_at_ms:
+                state.probe_in_flight = True
+                state.probe_expires_at_ms = now_ms_value + _ACCOUNT_PROBE_LEASE_MS
+                self.logger.warning(
+                    f"[LLM 账户熔断] provider={provider_name} 探测租约到期，重新放行一次探测（HTTP {state.status_code}）"
+                )
+                return "probe", state
+            return "skip", state
+        if now_ms_value - state.opened_at_ms < state.cooldown_ms:
+            return "skip", state
+        # 冷却结束只放一个请求去探测，其余并发请求继续跳过；探测结果出来前不放开整条账户
+        state.probe_in_flight = True
+        state.probe_expires_at_ms = now_ms_value + _ACCOUNT_PROBE_LEASE_MS
+        self.logger.info(f"[LLM 账户熔断] provider={provider_name} 冷却结束，放行一次探测（HTTP {state.status_code}）")
+        return "probe", state
+
+    def _open_account_circuit(
+        self,
+        key: str,
+        provider_name: str,
+        provider_cfg: Dict[str, Any],
+        *,
+        status_code: int,
+        detail: str = "",
+    ) -> None:
+        cooldown_ms = max(0, int(provider_cfg.get("account_fault_cooldown_ms", 120_000) or 0))
+        now_ms_value = self._clock()
+        previous = self._account_circuits.get(key)
+        self._account_circuits[key] = AccountCircuitState(
+            key=key,
+            provider_name=provider_name,
+            status_code=status_code,
+            opened_at_ms=now_ms_value,
+            cooldown_ms=cooldown_ms,
+            probe_in_flight=False,
+            detail=detail,
+        )
+        if previous is None or not previous.probe_in_flight:
+            self.logger.warning(
+                f"[LLM 账户熔断] provider={provider_name} HTTP {status_code}，"
+                f"账户暂停请求 {cooldown_ms}ms（同一账户的所有模型与用途共享；端点与凭证不打印）"
+            )
+
+    def _close_account_circuit(self, key: str, provider_name: str) -> None:
+        if key not in self._account_circuits:
+            return
+        self._account_circuits.pop(key, None)
+        self.logger.info(f"[LLM 账户熔断] provider={provider_name} 请求成功，账户熔断解除")
+
+    def _finish_account_probe(
+        self,
+        key: str,
+        provider_name: str,
+        provider_cfg: Dict[str, Any],
+        *,
+        status_code: Optional[int],
+        detail: str = "",
+    ) -> None:
+        """一次探测结束仍未成功：账户级错误刷新熔断，其他失败也重新计时等待下次探测。"""
+        state = self._account_circuits.get(key)
+        if state is None:
+            return
+        if status_code in ACCOUNT_ERROR_STATUS_MESSAGES:
+            self._open_account_circuit(key, provider_name, provider_cfg, status_code=status_code, detail=detail)
+            return
+        state.probe_in_flight = False
+        state.probe_expires_at_ms = 0
+        state.opened_at_ms = self._clock()
+        self.logger.info(
+            f"[LLM 账户熔断] provider={provider_name} 探测未成功（{detail or '未知错误'}），"
+            f"继续冷却 {state.cooldown_ms}ms"
+        )
 
     def _record_fatal_fault(
         self,
@@ -712,6 +854,7 @@ class LLMManager:
         self._profile_call_counts.clear()
         self._model_call_counts.clear()
         self._fatal_faults.clear()
+        self._account_circuits.clear()
         self._rng = None
         # 原地清空不改引用：观测器按引用持有价格表，重绑会使其拿到永久空表
         self._model_prices.clear()
@@ -738,6 +881,17 @@ class LLMManager:
             self._profiles[pname] = build_resolved_profile(pname, pcfg, self._models)
             self._profile_call_counts[pname] = 0
             self._model_call_counts[pname] = {}
+        self._merge_fallback_profile_models(profile_configs)
+        for backup_profile in (ProfileNames.SETTLE, ProfileNames.SUMMARY):
+            resolved_backup = self._profiles.get(backup_profile)
+            if resolved_backup is None or not resolved_backup.models:
+                continue
+            accounts = {_account_key(self._providers[model.provider_name][0]) for model in resolved_backup.models}
+            if len(accounts) < 2:
+                self.logger.warning(
+                    f"profile={backup_profile} 的模型链只有 {len(accounts)} 个账户："
+                    "主账户故障时备用模型可能一起不可用；请为它配置独立账户的备用模型或 fallback_profile"
+                )
 
         # 价格唯一来源 = model.toml [[llm_models]] 的定价字段
         # 价格表按 model_identifier 键入（费用计算用的是请求实际的 API 模型标识）；
@@ -765,6 +919,41 @@ class LLMManager:
         self.logger.info(
             f"LLMManager 初始化完成，providers: {list(self._providers.keys())}, profiles: {list(self._profiles.keys())}"
         )
+
+    def _merge_fallback_profile_models(self, profile_configs: Dict[str, Any]) -> None:
+        """按 fallback_profile 把备用用途档的模型接在主链尾部，保持主账户优先且去重。"""
+
+        def models_for(name: str, stack: Tuple[str, ...]) -> List[Any]:
+            if name in stack:
+                return []
+            resolved = self._profiles.get(name)
+            if resolved is None:
+                return []
+            chain = list(resolved.models)
+            raw_cfg = profile_configs.get(name) or {}
+            fallback_raw = (
+                raw_cfg.get("fallback_profile")
+                if isinstance(raw_cfg, dict)
+                else getattr(raw_cfg, "fallback_profile", "")
+            )
+            fallback = str(fallback_raw or "").strip()
+            if fallback:
+                if fallback not in self._profiles:
+                    raise ValueError(f"profile {name!r}.fallback_profile 引用未知用途档 {fallback!r}")
+                chain.extend(models_for(fallback, (*stack, name)))
+            deduped: List[Any] = []
+            seen: set[str] = set()
+            for model in chain:
+                if model.model_name in seen:
+                    continue
+                seen.add(model.model_name)
+                deduped.append(model)
+            return deduped
+
+        for name, resolved in list(self._profiles.items()):
+            merged = models_for(name, ())
+            if len(merged) != len(resolved.models):
+                self._profiles[name] = resolved.model_copy(update={"models": merged})
 
     # === 公共 API：generate / generate_vision（冻结的两个对外入口）
 
@@ -1003,8 +1192,9 @@ class LLMManager:
         """
         self._in_flight_calls += 1
         self._in_flight_idle.clear()
+        dispatch_start = time.time()
         try:
-            return await self._call_with_failover_impl(profile_name, method, **kwargs)
+            return await self._call_with_failover_impl(profile_name, method, _queue_start=dispatch_start, **kwargs)
         finally:
             self._in_flight_calls = max(0, self._in_flight_calls - 1)
             if self._in_flight_calls == 0:
@@ -1017,6 +1207,8 @@ class LLMManager:
         **kwargs: Any,
     ) -> Response:
         """故障切换调用主体（由 :meth:`_call_with_failover` 包裹在途调用计数）。"""
+        queue_start = kwargs.pop("_queue_start", None)
+        queue_wait_ms = int((time.time() - queue_start) * 1000) if isinstance(queue_start, (int, float)) else 0
         profile = self._get_profile(profile_name)
         models_to_try = self._select_models_for_call(profile)
 
@@ -1033,10 +1225,26 @@ class LLMManager:
         stream_progress: Optional[Dict[str, int]] = {"reasoning": 0, "content": 0} if profile.give_up_ms > 0 else None
 
         for idx, resolved_model in enumerate(models_to_try):
+            provider_cfg = self._providers[resolved_model.provider_name][0]
+            account_key = _account_key(provider_cfg)
+            gate, circuit = self._account_gate(resolved_model.provider_name, provider_cfg)
+            if gate == "skip" and circuit is not None:
+                # 已知账户不可用时连请求都不发，避免每个 profile/Agent 反复撞同一故障账户
+                attempted_models.append(resolved_model.model_name)
+                synthetic = FatalError(
+                    f"账户熔断中（HTTP {circuit.status_code}），跳过未发送请求",
+                    status_code=circuit.status_code,
+                )
+                llm_errors.append(synthetic)
+                last_error = str(synthetic)
+                self.logger.info(
+                    f"[LLM 账户熔断] profile={profile_name} 模型 {resolved_model.model_name} 跳过："
+                    f"provider={resolved_model.provider_name} HTTP {circuit.status_code}"
+                )
+                continue
             attempted_models.append(resolved_model.model_name)
             client = self._provider_clients[resolved_model.provider_name]
             model_identifier = resolved_model.model_identifier
-            provider_cfg = self._providers[resolved_model.provider_name][0]
 
             # balance 策略计数器：本次尝试（无论成败）计入该 model
             self._model_call_counts.setdefault(profile_name, {})[resolved_model.model_name] = (
@@ -1049,20 +1257,33 @@ class LLMManager:
                 model_kwargs["request"] = _request_for_model(model_kwargs["request"], resolved_model)
             if stream_progress is not None:
                 model_kwargs["stream_progress"] = stream_progress
-            response, error, llm_error = await self._call_one_with_retry(
-                method=method,
-                client=client,
-                provider_cfg=provider_cfg,
-                model_identifier=model_identifier,
-                model_name=resolved_model.model_name,
-                profile_name=profile_name,
-                request_id=request_id,
-                start_time=start_time,
-                slow_threshold_ms=profile.slow_threshold_ms,
-                **model_kwargs,
-            )
+            try:
+                response, error, llm_error = await self._call_one_with_retry(
+                    method=method,
+                    client=client,
+                    provider_cfg=provider_cfg,
+                    model_identifier=model_identifier,
+                    model_name=resolved_model.model_name,
+                    profile_name=profile_name,
+                    request_id=request_id,
+                    start_time=start_time,
+                    queue_wait_ms=queue_wait_ms,
+                    slow_threshold_ms=profile.slow_threshold_ms,
+                    **model_kwargs,
+                )
+            except BaseException:
+                if gate == "probe":
+                    self._finish_account_probe(
+                        account_key,
+                        resolved_model.provider_name,
+                        provider_cfg,
+                        status_code=None,
+                        detail="请求被中断",
+                    )
+                raise
 
             if response is not None:
+                self._close_account_circuit(account_key, resolved_model.provider_name)
                 # 任一候选模型调用成功即解除该用途档的持续致命故障记录（如充值或恢复网络后自动消警）
                 self._fatal_faults.pop(profile_name, None)
                 # 派生副本回填引擎侧字段（请求历史键 + 模型名归一 + 思考回传），
@@ -1084,20 +1305,45 @@ class LLMManager:
 
             llm_errors.append(llm_error)
             last_error = error
+            status_code = getattr(llm_error, "status_code", None)
+            if gate == "probe":
+                self._finish_account_probe(
+                    account_key,
+                    resolved_model.provider_name,
+                    provider_cfg,
+                    status_code=status_code if isinstance(status_code, int) else None,
+                    detail=error or "",
+                )
+            elif status_code in ACCOUNT_ERROR_STATUS_MESSAGES:
+                self._open_account_circuit(
+                    account_key,
+                    resolved_model.provider_name,
+                    provider_cfg,
+                    status_code=int(status_code),
+                    detail=error or "",
+                )
             self.logger.warning(
                 f"[LLM 故障切换] profile={profile_name} 模型 {resolved_model.model_name} 调用失败，"
                 f"尝试下一个：错误={error}"
             )
             # 账户级错误（欠费/未认证/无权限）切换到还有备胎时发运营告警：
             # 切换成功后请求照常跑，"全部模型失败"告警永远不响，运营需被告知主档要充值/换序
-            status_code = getattr(llm_error, "status_code", None)
-            if status_code in ACCOUNT_ERROR_STATUS_MESSAGES and idx + 1 < len(models_to_try):
-                await self._emit_account_error_alert(
-                    profile_name=profile_name,
-                    failed_model=resolved_model.model_name,
-                    next_model=models_to_try[idx + 1].model_name,
-                    status_code=status_code,
+            if status_code in ACCOUNT_ERROR_STATUS_MESSAGES:
+                next_model = next(
+                    (
+                        candidate
+                        for candidate in models_to_try[idx + 1 :]
+                        if _account_key(self._providers[candidate.provider_name][0]) != account_key
+                    ),
+                    None,
                 )
+                if next_model is not None:
+                    await self._emit_account_error_alert(
+                        profile_name=profile_name,
+                        failed_model=resolved_model.model_name,
+                        next_model=next_model.model_name,
+                        status_code=status_code,
+                    )
 
         # 全部失败：区分需运营处理的致命故障（余额/鉴权/持续连不上）与瞬时可重试错误
         fault_kind = _classify_all_failed_fault(llm_errors)
@@ -1136,6 +1382,7 @@ class LLMManager:
         request_id: str,
         start_time: float,
         slow_threshold_ms: int,
+        queue_wait_ms: int = 0,
         **kwargs: Any,
     ) -> Tuple[Optional[Response], Optional[str], Optional[LLMError]]:
         """等待当前模型完成，调用方取消时回收整个请求和重试任务。"""
@@ -1181,6 +1428,7 @@ class LLMManager:
                 request_id=request_id,
                 start_time=start_time,
                 slow_threshold_ms=slow_threshold_ms,
+                queue_wait_ms=queue_wait_ms,
                 call_kwargs=call_kwargs,
             ),
             interrupt_flag=call_kwargs.get("interrupt_flag"),
@@ -1237,6 +1485,7 @@ class LLMManager:
         request_id: str,
         start_time: float,
         slow_threshold_ms: int,
+        queue_wait_ms: int = 0,
         call_kwargs: Dict[str, Any],
     ) -> Tuple[Optional[Response], Optional[str], Optional[LLMError]]:
         """单模型重试循环：按 ``_RETRY_POLICY`` 分类表驱动重试/切换/中止。
@@ -1253,19 +1502,61 @@ class LLMManager:
 
         last_error: Optional[str] = None
         last_llm_error: Optional[LLMError] = None
+        caller_delta = call_kwargs.get("on_delta")
+        retry_backoff_ms = 0
         for attempt in range(total_attempts):
             attempt_start = time.time()
+            first_token_box: Dict[str, Optional[float]] = {"at": None}
+            attempt_kwargs = call_kwargs
+            if caller_delta is not None:
+
+                def _timed_delta(
+                    kind: str,
+                    text_delta: str,
+                    _first: Dict[str, Optional[float]] = first_token_box,
+                    _original: Any = caller_delta,
+                ) -> None:
+                    if kind in ("reasoning", "content") and _first["at"] is None:
+                        _first["at"] = time.time()
+                    _original(kind, text_delta)
+
+                attempt_kwargs = {**call_kwargs, "on_delta": _timed_delta}
             try:
                 # 能力解析走 clients 调度表，不在引擎层对客户端做 getattr 动态分派
                 method_func = resolve_client_method(client, method)
-                response = await method_func(**call_kwargs)
-                attempt_elapsed_ms = int((time.time() - attempt_start) * 1000)
+                response = await method_func(**attempt_kwargs)
+                finished_at = time.time()
+                attempt_elapsed_ms = int((finished_at - attempt_start) * 1000)
+                first_token_ms = (
+                    int((first_token_box["at"] - attempt_start) * 1000) if first_token_box["at"] is not None else None
+                )
+                generation_ms = (
+                    int((finished_at - first_token_box["at"]) * 1000) if first_token_box["at"] is not None else None
+                )
+                timings: Dict[str, Any] = {
+                    "queue_wait_ms": int(max(0, queue_wait_ms)),
+                    "attempt_count": attempt + 1,
+                    "retry_backoff_ms": int(retry_backoff_ms),
+                    "attempt_ms": attempt_elapsed_ms,
+                    "total_ms": int((finished_at - start_time) * 1000),
+                    "first_token_ms": first_token_ms,
+                    "generation_ms": generation_ms,
+                    "connection_ms": None,
+                    "tool_wait_ms": None,
+                    "phase_note": (
+                        "连接建连耗时未由客户端单独上报；first_token 仅在调用方启用流式回调时可测，"
+                        "非流式时不猜拆分；工具等待由 Agent 侧统计"
+                    ),
+                }
                 if attempt_elapsed_ms >= slow_threshold_ms:
                     self.logger.warning(
                         f"[LLM 慢调用告警] profile={profile_name} model={model_name} "
                         f"耗时 {attempt_elapsed_ms}ms（阈值 {slow_threshold_ms}ms，不切换）"
+                        f"；排队={timings['queue_wait_ms']}ms 首Token={first_token_ms}ms "
+                        f"生成={generation_ms}ms 重试退避={timings['retry_backoff_ms']}ms"
                     )
                 if response.success:
+                    response = response.model_copy(update={"timings": timings})
                     await self._observer.record_call(
                         request_id=request_id,
                         profile_name=profile_name,
@@ -1300,6 +1591,7 @@ class LLMManager:
             if attempt < total_attempts - 1:
                 delay = min(base_delay * (2**attempt), max_delay)
                 if delay > 0:
+                    retry_backoff_ms += int(delay * 1000)
                     await asyncio.sleep(delay)
 
         return None, last_error or "未知错误", last_llm_error
@@ -1349,5 +1641,6 @@ class LLMManager:
         self._profile_call_counts.clear()
         self._model_call_counts.clear()
         self._fatal_faults.clear()
+        self._account_circuits.clear()
         self._model_prices.clear()
         self._model_context_windows.clear()

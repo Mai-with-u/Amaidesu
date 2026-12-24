@@ -127,6 +127,16 @@ class LLMProviderConfig(BaseConfig):
         description="重试间隔时间（秒）",
         json_schema_extra={"x-ui-advanced": True},
     )
+    account_fault_cooldown_ms: int = Field(
+        default=120_000,
+        ge=0,
+        title="账户熔断冷却（毫秒）",
+        description=(
+            "同一账户（端点+凭证）出现余额不足/鉴权失败后暂停请求的时长（毫秒），到期只放行一次探测；"
+            "0 = 不等待冷却。不同账户、不同模型互不影响"
+        ),
+        json_schema_extra={"x-ui-advanced": True},
+    )
     reasoning_parse_mode: str = Field(
         default="auto",
         title="推理解析模式",
@@ -319,6 +329,15 @@ class LLMProfileConfig(BaseConfig):
         title="思考强度",
         description="思考强度档位（自由字符串，如 low/medium/high；取值看模型支持；空串=不控制=请求不含该字段）",
     )
+    fallback_profile: str = Field(
+        default="",
+        title="备用用途档",
+        description=(
+            "可选：本用途档的模型全部失败后，继续按这个用途档的模型名单故障切换（如 settle/summary 配 planner）；"
+            "不能引用自己或形成循环，留空 = 只用 model_list"
+        ),
+        json_schema_extra={"x-ui-advanced": True},
+    )
 
     @field_validator("model_list", mode="before")
     @classmethod
@@ -326,6 +345,11 @@ class LLMProfileConfig(BaseConfig):
         if isinstance(value, list):
             return [_strip_ref_name(item) for item in value]
         return value
+
+    @field_validator("fallback_profile", mode="before")
+    @classmethod
+    def _strip_fallback_profile(cls, value: Any) -> Any:
+        return _strip_ref_name(value)
 
 
 #: 放弃等待时长给直播里"晚了就没用"的用途设：台词正常十几秒内出，决策正常半分钟内出
@@ -487,6 +511,31 @@ class LLMProfilesConfig(BaseConfig):
                 "model_list": list(replier["model_list"]),
             },
         }
+
+    @model_validator(mode="after")
+    def _validate_fallback_profiles(self) -> "LLMProfilesConfig":
+        """备用用途档必须存在且不能指向自己或成环，避免故障时在用途档之间无限跳转。"""
+        names = set(type(self).model_fields)
+        graph: dict[str, str] = {}
+        for name in names:
+            profile = getattr(self, name)
+            target = (profile.fallback_profile or "").strip()
+            if not target:
+                continue
+            if target not in names:
+                raise ValueError(f"llm_profiles[{name!r}].fallback_profile 引用未知用途档 {target!r}")
+            if target == name:
+                raise ValueError(f"llm_profiles[{name!r}].fallback_profile 不能指向自己")
+            graph[name] = target
+        for start in graph:
+            seen = {start}
+            current = graph[start]
+            while current in graph:
+                if current in seen:
+                    raise ValueError(f"llm_profiles[{start!r}].fallback_profile 形成循环引用")
+                seen.add(current)
+                current = graph[current]
+        return self
 
 
 # 嵌入服务的默认服务商与模型：硅基流动的免费 bge-m3（1024 维，不支持截短维度）

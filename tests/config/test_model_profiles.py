@@ -69,6 +69,24 @@ def test_builder_profile_follows_the_minecraft_models_unless_chosen_explicitly()
     assert (explicit.minecraft_builder.model_list, explicit.minecraft_builder.temperature) == (["designer"], 0.9)
 
 
+def test_fallback_profile_must_exist_and_must_not_cycle() -> None:
+    valid = LLMProfilesConfig(
+        settle={"model_list": ["settle"], "fallback_profile": " planner "},
+        planner={"model_list": ["planner"]},
+    )
+    assert valid.settle.fallback_profile == "planner"
+    with pytest.raises(ValidationError, match="未知用途档"):
+        LLMProfilesConfig(settle={"model_list": ["settle"], "fallback_profile": "missing"})
+    with pytest.raises(ValidationError, match="不能指向自己"):
+        LLMProfilesConfig(settle={"model_list": ["settle"], "fallback_profile": "settle"})
+    with pytest.raises(ValidationError, match="循环引用"):
+        LLMProfilesConfig(
+            summary={"model_list": ["summary"], "fallback_profile": "settle"},
+            settle={"model_list": ["settle"], "fallback_profile": "summary"},
+        )
+    assert LLMProviderConfig().account_fault_cooldown_ms == 120_000
+
+
 def test_reference_identity_fields_are_stripped_but_typing_and_references_still_validate(tmp_path) -> None:
     """provider 名/模型名/api_provider/model_list 相互引用；WebUI 手输混入首尾空格会让校验报"在可用列表里却判未找到"。"""
     assert LLMProviderConfig(name="  dashscope  ").name == "dashscope"

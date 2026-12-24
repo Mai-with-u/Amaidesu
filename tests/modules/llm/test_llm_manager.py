@@ -3,6 +3,7 @@
 客户端实现登记在 _CLIENT_DISPATCH 调度表（持有类引用），替身必须 patch 调度表本身。
 """
 
+import asyncio
 from typing import Any, Dict
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -14,7 +15,13 @@ from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.core import CoreErrorPayload
 from src.modules.llm.clients import _CLIENT_DISPATCH
-from src.modules.llm.engine import ERROR_ALERT_THROTTLE_MS, LLMManager, RetryConfig
+from src.modules.llm.engine import (
+    ERROR_ALERT_THROTTLE_MS,
+    LLMManager,
+    RetryConfig,
+    _ACCOUNT_PROBE_LEASE_MS,
+    _account_key,
+)
 from src.modules.llm.errors import FatalError, LLMTimeoutError, RetryableError
 from src.modules.llm.payload import Response, Usage
 
@@ -40,6 +47,49 @@ def _config(models: Dict[str, Any], profiles: Dict[str, Any], providers=("p1",),
     return {
         "llm_providers": [{"name": p, "client_type": "openai", **provider_extra} for p in providers],
         "llm_models": model_list,
+        "llm_profiles": {
+            name: profile if isinstance(profile, dict) else {"model_list": profile}
+            for name, profile in profiles.items()
+        },
+    }
+
+
+def _two_account_config(
+    profiles: Dict[str, Any],
+    *,
+    cooldown_ms: int = 120_000,
+    same_identifier: bool = False,
+) -> dict:
+    """两个独立账户（不同端点与密钥）的配置：故障切换必须跨账户才算有效冗余。"""
+    return {
+        "llm_providers": [
+            {
+                "name": "p1",
+                "client_type": "openai",
+                "base_url": "https://a.example/v1",
+                "api_key": "key-a",
+                "account_fault_cooldown_ms": cooldown_ms,
+            },
+            {
+                "name": "p2",
+                "client_type": "openai",
+                "base_url": "https://b.example/v1",
+                "api_key": "key-b",
+                "account_fault_cooldown_ms": cooldown_ms,
+            },
+        ],
+        "llm_models": [
+            {
+                "name": "m1",
+                "model_identifier": "id-shared" if same_identifier else "id-m1",
+                "api_provider": "p1",
+            },
+            {
+                "name": "m2",
+                "model_identifier": "id-shared" if same_identifier else "id-m2",
+                "api_provider": "p2",
+            },
+        ],
         "llm_profiles": {
             name: profile if isinstance(profile, dict) else {"model_list": profile}
             for name, profile in profiles.items()
@@ -81,6 +131,31 @@ async def test_setup_builds_one_client_per_provider_and_price_table() -> None:
     assert set(manager._profiles) == {"planner", "replier", "vision"}
     assert set(manager._model_prices) == {"paid-model-id"}
     assert manager._model_prices["paid-model-id"]["price_in"] == 1.0
+
+
+async def test_success_response_records_latency_breakdown_without_faking_connection() -> None:
+    """成功返回带耗时分解；流式首 Token/生成可测，客户端没上报的连接耗时保持 None。"""
+
+    async def _generate(*, request: Any, model: str, on_delta: Any = None, **kwargs: Any) -> Response:
+        del request, model, kwargs
+        if on_delta is not None:
+            on_delta("content", "hello")
+        return _ok()
+
+    backend = _backend(_generate)
+    manager = await _setup(_config({"m1": "id-m1"}, {"planner": ["m1"]}), backend)
+    deltas: list[str] = []
+    response = await manager.generate("hi", profile="planner", on_delta=lambda kind, text: deltas.append(kind))
+    assert response.success and deltas == ["content"]
+    timings = response.timings
+    assert timings is not None
+    assert timings["attempt_count"] == 1
+    assert timings["queue_wait_ms"] >= 0
+    assert timings["first_token_ms"] is not None and timings["first_token_ms"] >= 0
+    assert timings["generation_ms"] is not None and timings["generation_ms"] >= 0
+    assert timings["connection_ms"] is None
+    assert timings["tool_wait_ms"] is None
+    assert timings["total_ms"] >= timings["attempt_ms"] >= 0
 
 
 @pytest.mark.parametrize(
@@ -383,7 +458,7 @@ async def test_account_error_failover_emits_core_error_alert(
     event_bus: EventBus, fake_clock: Any, status_code: int
 ) -> None:
     """账户级错误切换到备胎成功：发布一条 core.error，文案含状态码、失败模型与切换目标。"""
-    config = _config({"m1": "id-m1", "m2": "id-m2"}, {"planner": ["m1", "m2"]})
+    config = _two_account_config({"planner": ["m1", "m2"]})
     alerts = _capture_core_error(event_bus)
 
     async def m1_account_error(**kwargs):
@@ -423,7 +498,7 @@ async def test_fatal_400_failover_does_not_alert(event_bus: EventBus, fake_clock
 
 async def test_account_error_alert_throttled_within_window(event_bus: EventBus, fake_clock: Any) -> None:
     """账户级切换告警 5 分钟窗口内只发第一条；拨过窗口后才发下一条。"""
-    config = _config({"m1": "id-m1", "m2": "id-m2"}, {"planner": ["m1", "m2"]})
+    config = _two_account_config({"planner": ["m1", "m2"]}, cooldown_ms=1_000)
     alerts = _capture_core_error(event_bus)
 
     async def m1_account_error(**kwargs):
@@ -433,12 +508,14 @@ async def test_account_error_alert_throttled_within_window(event_bus: EventBus, 
 
     manager = await _setup_with_alert_channel(config, _backend(m1_account_error), event_bus, fake_clock)
     await manager.generate("Test", profile="planner")
-    # 402 后每笔请求都会再 402 再切换：窗口内重复发生只发第一条
+    # 冷却结束后的探测再次撞 402：告警窗口内重复发生只发第一条
+    fake_clock.tick(1_000)
     await manager.generate("Test", profile="planner")
     await event_bus.wait_until_drained()
     assert len(alerts) == 1
 
     fake_clock.tick(ERROR_ALERT_THROTTLE_MS)
+    fake_clock.tick(1_000)
     await manager.generate("Test", profile="planner")
     await event_bus.wait_until_drained()
     assert len(alerts) == 2
@@ -446,7 +523,7 @@ async def test_account_error_alert_throttled_within_window(event_bus: EventBus, 
 
 async def test_account_error_alert_without_event_bus(fake_clock: Any) -> None:
     """事件总线未挂载：账户级告警只记日志，切换照常成功不炸。"""
-    config = _config({"m1": "id-m1", "m2": "id-m2"}, {"planner": ["m1", "m2"]})
+    config = _two_account_config({"planner": ["m1", "m2"]})
 
     async def m1_account_error(**kwargs):
         if kwargs["model"] == "id-m1":
@@ -504,6 +581,7 @@ async def test_all_failed_fatal_fault_records_profile_since_ms_and_clears_on_rec
     assert manager.fatal_faults()[0]["since_ms"] == first_at
 
     # 充值或网络恢复后首次成功，持续故障立即清空
+    fake_clock.tick(120_000)
     healthy = True
     recovered = await manager.generate("Test", profile="minecraft")
     assert recovered.success is True
@@ -558,3 +636,198 @@ async def test_transient_connection_blip_recovered_by_retry_or_backup_does_not_t
     res = await manager.generate("Test", profile="planner")
     assert res.success is True
     assert manager.fatal_faults() == []
+
+
+async def test_account_circuit_skips_same_faulty_account_across_profiles_and_recovers(
+    fake_clock: Any,
+) -> None:
+    """同一账户被多用途共用：一次 402 后其他用途不再撞它；冷却后单次探测成功即恢复。"""
+    config = _two_account_config(
+        {"planner": ["m1", "m2"], "replier": ["m1", "m2"]},
+        cooldown_ms=1_000,
+    )
+    calls: list[str] = []
+    healthy_bad = False
+
+    async def call_model(**kwargs):
+        calls.append(kwargs["model"])
+        if kwargs["model"] == "id-m1" and not healthy_bad:
+            raise FatalError("insufficient balance", status_code=402)
+        return _ok(f"ok-{kwargs['model']}", model=kwargs["model"])
+
+    manager = LLMManager(clock=fake_clock.now_ms)
+    manager._retry_config = RetryConfig(max_retries=0)
+    with patch.dict(_CLIENT_DISPATCH, {"openai": MagicMock(return_value=_backend(call_model))}):
+        await manager.setup(config)
+
+    first = await manager.generate("Test", profile="planner")
+    assert first.success is True and first.model == "m2"
+    assert calls.count("id-m1") == 1
+    assert [item["provider"] for item in manager.account_circuits()] == ["p1"]
+
+    second = await manager.generate("Test", profile="replier")
+    assert second.success is True and second.model == "m2"
+    assert calls.count("id-m1") == 1, "熔断账户在冷却期内不得被另一个 profile 再次请求"
+
+    fake_clock.tick(1_000)
+    healthy_bad = True
+    recovered = await manager.generate("Test", profile="planner")
+    assert recovered.success is True and recovered.model == "m1"
+    assert calls.count("id-m1") == 2
+    assert manager.account_circuits() == []
+
+
+async def test_account_circuit_does_not_affect_same_model_served_by_other_account(
+    fake_clock: Any,
+) -> None:
+    """同名模型由另一账户提供时不受故障账户影响。"""
+    config = _two_account_config({"planner": ["m1", "m2"]}, same_identifier=True, cooldown_ms=60_000)
+    providers = config["llm_providers"]
+    assert providers[0]["api_key"] != providers[1]["api_key"]
+    assert config["llm_models"][0]["model_identifier"] == config["llm_models"][1]["model_identifier"]
+    assert _account_key(providers[0]) != _account_key(providers[1])
+
+    bad_calls = 0
+
+    async def bad_generate(**kwargs):
+        nonlocal bad_calls
+        bad_calls += 1
+        raise FatalError("invalid api key", status_code=401)
+
+    bad_backend = _backend(bad_generate)
+    good_backend = _backend()
+    manager = LLMManager(clock=fake_clock.now_ms)
+    manager._retry_config = RetryConfig(max_retries=0)
+    factory = MagicMock(side_effect=[bad_backend, good_backend])
+    with patch.dict(_CLIENT_DISPATCH, {"openai": factory}):
+        await manager.setup(config)
+    # m1 与 m2 是同一 model_identifier、不同账户：m1 失败后 m2 仍会被请求并成功
+    result = await manager.generate("Test", profile="planner")
+    assert result.success is True and result.model == "m2"
+    assert bad_calls == 1
+    assert good_backend.generate.await_count == 1
+    # 再次调用时只跳过故障账户 p1，p2 上的同名模型继续可用
+    second = await manager.generate("Test", profile="planner")
+    assert second.success is True and second.model == "m2"
+    assert bad_calls == 1
+    assert good_backend.generate.await_count == 2
+
+
+async def test_concurrent_calls_share_single_probe_and_skip_circuit_account(fake_clock: Any) -> None:
+    """冷却后并发请求只放一个探测请求，其余请求共享熔断状态并改走备用账户。"""
+    config = _two_account_config({"planner": ["m1", "m2"]}, cooldown_ms=1_000)
+    bad_calls = 0
+    backup_calls = 0
+    probe_gate = asyncio.Event()
+    probe_started = asyncio.Event()
+    backups_started = asyncio.Event()
+    healthy = False
+
+    async def call_model(**kwargs):
+        nonlocal bad_calls, backup_calls
+        if kwargs["model"] == "id-m1":
+            bad_calls += 1
+            if healthy:
+                probe_started.set()
+                await probe_gate.wait()
+                return _ok("probe-ok", model="id-m1")
+            raise FatalError("insufficient balance", status_code=402)
+        backup_calls += 1
+        if backup_calls >= 5:
+            backups_started.set()
+        return _ok("backup-ok", model="id-m2")
+
+    manager = LLMManager(clock=fake_clock.now_ms)
+    manager._retry_config = RetryConfig(max_retries=0)
+    with patch.dict(_CLIENT_DISPATCH, {"openai": MagicMock(return_value=_backend(call_model))}):
+        await manager.setup(config)
+    assert (await manager.generate("Test", profile="planner")).success is True
+    assert bad_calls == 1
+    fake_clock.tick(1_000)
+    healthy = True
+    tasks = [asyncio.create_task(manager.generate("Test", profile="planner")) for _ in range(5)]
+    await probe_started.wait()
+    await backups_started.wait()
+    probe_gate.set()
+    results = await asyncio.gather(*tasks)
+    assert all(result.success for result in results)
+    assert bad_calls == 2, "冷却后的 5 个并发请求只允许 1 个探测发往熔断账户"
+
+
+async def test_account_probe_lease_reopens_after_hanging_probe(fake_clock: Any) -> None:
+    """冷却后的探针若挂起超过租约，到期允许新的单次探测，避免整个账户永久锁死。"""
+    config = _two_account_config({"planner": ["m1", "m2"]}, cooldown_ms=1_000)
+    calls: list[str] = []
+    attempt = 0
+    probe_started = asyncio.Event()
+    hang_forever = asyncio.Event()
+
+    async def call_model(**kwargs):
+        nonlocal attempt
+        call_name = kwargs["model"]
+        calls.append(call_name)
+        if call_name == "id-m1":
+            attempt += 1
+            if attempt == 1:
+                raise FatalError("insufficient balance", status_code=402)
+            if attempt == 2:
+                probe_started.set()
+                await hang_forever.wait()
+            return _ok("probe-ok", model="id-m1")
+        return _ok("backup-ok", model="id-m2")
+
+    manager = LLMManager(clock=fake_clock.now_ms)
+    manager._retry_config = RetryConfig(max_retries=0)
+    with patch.dict(_CLIENT_DISPATCH, {"openai": MagicMock(return_value=_backend(call_model))}):
+        await manager.setup(config)
+    assert (await manager.generate("Test", profile="planner")).success is True
+    fake_clock.tick(1_000)
+    hanging = asyncio.create_task(manager.generate("Test", profile="planner"))
+    await probe_started.wait()
+    assert calls.count("id-m1") == 2
+
+    # 租约未到期时其他请求跳过该账户
+    fake_clock.tick(1_000)
+    skipped = await manager.generate("Test", profile="planner")
+    assert skipped.success is True and skipped.model == "m2"
+    assert calls.count("id-m1") == 2
+
+    # 探针挂起超过租约后放行新探测并恢复账户
+    fake_clock.tick(_ACCOUNT_PROBE_LEASE_MS)
+    recovered = await manager.generate("Test", profile="planner")
+    assert recovered.success is True and recovered.model == "m1"
+    assert calls.count("id-m1") == 3
+    assert manager.account_circuits() == []
+    hanging.cancel()
+    await asyncio.gather(hanging, return_exceptions=True)
+
+
+async def test_settle_falls_back_to_configured_profile_chain(fake_clock: Any) -> None:
+    """settle/summary 通过 fallback_profile 复用已有用途档模型链，主模型故障后切到备用账户。"""
+    config = _two_account_config(
+        {
+            "settle": {"model_list": ["m1"], "fallback_profile": "planner"},
+            "planner": ["m2"],
+        }
+    )
+    calls: list[str] = []
+
+    async def call_model(**kwargs):
+        calls.append(kwargs["model"])
+        if kwargs["model"] == "id-m1":
+            raise FatalError("insufficient balance", status_code=402)
+        return _ok("settled", model="id-m2")
+
+    manager = LLMManager(clock=fake_clock.now_ms)
+    manager._retry_config = RetryConfig(max_retries=0)
+    with patch.dict(_CLIENT_DISPATCH, {"openai": MagicMock(return_value=_backend(call_model))}):
+        await manager.setup(config)
+    assert [model.model_name for model in manager._profiles["settle"].models] == ["m1", "m2"]
+
+    result = await manager.generate("Test", profile="settle")
+    assert result.success is True and result.model == "m2"
+    assert calls == ["id-m1", "id-m2"]
+    # m1 账户被熔断后，summary 若没有独立备用链也不能再次撞它
+    second = await manager.generate("Test", profile="settle")
+    assert second.success is True and second.model == "m2"
+    assert calls.count("id-m1") == 1

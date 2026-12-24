@@ -307,6 +307,7 @@ class CallObserver:
             "tool_calls": _tool_calls_to_protocol(result.tool_calls),
             "usage_raw_json": result.usage_raw_json,
             "breakdown": breakdown.model_dump() if breakdown is not None else None,
+            "timings": result.timings,
         }
         try:
             writer = self._diagnostics_writer

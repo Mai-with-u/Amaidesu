@@ -201,6 +201,9 @@ class Response(BaseModel):
     # 文本路径恒为 None。语音文本经 transcript 回填 content，不在此重复
     audio_base64: Optional[str] = None
     audio_format: Optional[str] = None
+    # 调用耗时分解（引擎成功返回路径填写）：总耗时、排队、重试退避、首 Token 与生成耗时；
+    # 客户端未单独上报建连耗时时连接项为 None，不把未知拆成猜测值
+    timings: Optional[Dict[str, Any]] = None
 
     @property
     def ok(self) -> bool:
