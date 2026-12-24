@@ -234,6 +234,19 @@ def test_recent_suggestions_render_with_source_identity_labels() -> None:
     )
 
 
+def test_expired_non_operator_suggestions_leave_context_while_operator_todo_remains() -> None:
+    """过期的主播/未知来源补充不再注入；带待办编号的运营交代保留到办结，避免旧话长期占上下文。"""
+    clock = FakeClock(500_000)
+    gate = MinecraftChatGate(clock=clock.now_ms)
+    gate.record_streamer_suggestion("旧的直播间建议", source="streamer")
+    gate.record_streamer_suggestion("运营交代要办的事", source="operator")
+    clock.tick(600_001)
+    rendered = gate.format_recent_human_lines()
+    assert "旧的直播间建议" not in rendered
+    assert "运营交代要办的事" in rendered
+    assert gate.recent_streamer_suggestions() == ("运营交代要办的事",)
+
+
 def test_legacy_payload_without_sender_distance_attribute_falls_back_to_nearby_players() -> None:
     """兼容旧载荷对象（完全没有 sender_distance 属性）：优雅降级参考 nearby_players。"""
     clock = FakeClock(310_000)

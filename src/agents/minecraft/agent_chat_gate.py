@@ -146,6 +146,14 @@ class ChatGateMixin:
         self._shown_inventory_readings.clear()
         self._inventory_readings_dirty = False
         self._clear_known_places_state()
+        # 场次边界上未交付的旧任务不能延续到下一场：任务推进标志与任务指令清单一起回到空闲，
+        # 新场首条委派才会按新任务开批，而不是被当成上一场任务的补充要求。
+        self._task_run_state.finished = True
+        self._task_run_state.suspended = False
+        self._task_run_state.reported = False
+        self._task_run_state.delivery_reminded = False
+        self._task_instructions.clear()
+        self._last_task_instruction_task_id = None
 
     def _note_chat_partners_for_messages(self, messages: Sequence[str]) -> None:
         """发出普通游戏公屏消息时，按正文中明确点名的候选人/常用称呼记入近 2 分钟互动同伴窗；未点名具体对象时沿用全部近期候选人。"""

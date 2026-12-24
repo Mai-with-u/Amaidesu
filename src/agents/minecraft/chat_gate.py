@@ -58,6 +58,8 @@ DEFAULT_MAX_RECENT_CHATS = 8
 DEFAULT_MAX_RECENT_SUGGESTIONS = 4
 # 近期人类原话滚动窗中游戏公屏对话的默认存活时长（10 分钟）：超过此时间的陈旧聊天自动过期淘汰
 DEFAULT_RECENT_CHAT_TTL_MS = 600_000
+# 主播/未知来源的补充原话同样只在这段时间内有效；运营交代带待办编号，办结前不按时间丢弃
+DEFAULT_RECENT_SUGGESTION_TTL_MS = 600_000
 # 单窗内同一发言人最多保留几条不同内容，超出部分折叠为计数以防单人刷屏占满窗口
 _MAX_DISTINCT_PER_SENDER = 3
 # 近期补充原话的来源身份标注：取值与 notice_router.PROMPT_SOURCE_LABELS 的递话来源对齐（operator=运营原话），
@@ -275,6 +277,7 @@ class MinecraftChatGate:
         max_recent_chats: int = DEFAULT_MAX_RECENT_CHATS,
         max_recent_suggestions: int = DEFAULT_MAX_RECENT_SUGGESTIONS,
         recent_chat_ttl_ms: int = DEFAULT_RECENT_CHAT_TTL_MS,
+        recent_suggestion_ttl_ms: int = DEFAULT_RECENT_SUGGESTION_TTL_MS,
     ) -> None:
         self._clock = clock if clock is not None else _monotonic_ms
         self._batch_window_ms = max(0, int(batch_window_ms))
@@ -287,6 +290,7 @@ class MinecraftChatGate:
         self._max_recent_chats = max(1, int(max_recent_chats))
         self._max_recent_suggestions = max(1, int(max_recent_suggestions))
         self._recent_chat_ttl_ms = max(0, int(recent_chat_ttl_ms))
+        self._recent_suggestion_ttl_ms = max(0, int(recent_suggestion_ttl_ms))
 
         self._seq = 0
         # 活跃唤醒合并窗与到期时刻（None 表示当前没有打开唤醒窗）
@@ -602,6 +606,7 @@ class MinecraftChatGate:
 
     def recent_streamer_suggestions(self) -> Tuple[str, ...]:
         """返回最近至多 4 条补充原话文本（旧 → 新，不含来源标注）。"""
+        self._prune_recent_suggestions(int(self._clock()))
         return tuple(entry.text for entry in self._recent_suggestions)
 
     def recent_human_texts(self, *, now_ms: Optional[int] = None) -> Tuple[str, ...]:
@@ -611,6 +616,7 @@ class MinecraftChatGate:
         """
         now = int(self._clock()) if now_ms is None else int(now_ms)
         self._prune_recent_chats(now)
+        self._prune_recent_suggestions(now)
         texts: List[str] = []
         for entry in self._recent_chats:
             texts.append(entry.raw_content)
@@ -630,6 +636,7 @@ class MinecraftChatGate:
         """
         now = int(self._clock()) if now_ms is None else int(now_ms)
         dialogues = self.recent_chat_dialogues(now_ms=now)
+        self._prune_recent_suggestions(now)
         if not dialogues and not self._recent_suggestions:
             return ""
         lines: List[str] = ["[近期人类原话]"]
@@ -731,6 +738,16 @@ class MinecraftChatGate:
             return
         fresh = [entry for entry in self._recent_chats if entry.timestamp_ms >= cutoff]
         self._recent_chats = deque(fresh, maxlen=self._max_recent_chats)
+
+    def _prune_recent_suggestions(self, now_ms: int) -> None:
+        """淘汰过期的主播/来源未知补充原话；运营交代挂着待办编号，办结前不按时间丢弃。"""
+        if self._recent_suggestion_ttl_ms <= 0 or not self._recent_suggestions:
+            return
+        cutoff = now_ms - self._recent_suggestion_ttl_ms
+        if all(entry.number > 0 or entry.timestamp_ms >= cutoff for entry in self._recent_suggestions):
+            return
+        fresh = [entry for entry in self._recent_suggestions if entry.number > 0 or entry.timestamp_ms >= cutoff]
+        self._recent_suggestions = deque(fresh, maxlen=self._max_recent_suggestions)
 
     def _remember_recent_chat(
         self,

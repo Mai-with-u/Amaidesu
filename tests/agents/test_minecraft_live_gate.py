@@ -197,3 +197,27 @@ async def test_inflight_batch_settles_then_stops() -> None:
     assert llm.generate.await_count == 1
     tool_messages = [m for m in agent._messages if m.get("role") == "tool"]
     assert len(tool_messages) == 1
+
+
+async def test_live_end_resets_unfinished_task_state_and_instructions() -> None:
+    """下播时上一场未交付的任务状态与指令清单回到空闲，不会把下一场首条委派当成旧任务补充。"""
+    bus = EventBus()
+    agent, _llm = _agent(live=True, mcp_provider=FakeMaicraft(), bus=bus)
+    await agent._on_start()
+    try:
+        agent._task_run_state.finished = False
+        agent._task_run_state.suspended = True
+        agent._task_instructions.append("上一场未完成的任务")
+        agent._last_task_instruction_task_id = "old-task"
+        await bus.emit(CoreEvents.LIVE_ENDED, _ended_payload(), source="test")
+        await bus.wait_until_drained()
+        assert agent._task_run_state.finished is True
+        assert agent._task_run_state.suspended is False
+        assert agent._task_instructions == []
+        assert agent._last_task_instruction_task_id is None
+    finally:
+        agent._running = False
+        agent._wake_event.set()
+        if agent._worker_task is not None:
+            with suppress(asyncio.CancelledError):
+                await agent._worker_task
