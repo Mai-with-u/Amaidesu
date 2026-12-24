@@ -51,6 +51,9 @@ _IS_DELEGATION_EVENT = f"substr(event_type, 1, {len(DELEGATION_EVENT_PREFIX)}) =
 _GAME_PROGRESS_EVENT = f"{_NOT_PLACE_EVENT} AND NOT ({_IS_DELEGATION_EVENT})"
 # 单步/外部工具任务终态成功事件类型（由 task.changed 的 provider 型 succeeded 终态去重降噪落库）
 TASK_SUCCEEDED_EVENT = "task_succeeded"
+# 观察自身（背包/主手）读数事件类型：只作下播核验证据，不算游戏进展、不进概览与记忆检索
+INVENTORY_OBSERVED_EVENT = "inventory_observed"
+_GAME_PROGRESS_EVENT += f" AND event_type != '{INVENTORY_OBSERVED_EVENT}'"
 # 跨全时段采样时优先保留的高信号游戏事件类型（跨维度/阵亡最稀缺关键，其次阶段汇报、物品交付、单步成功与里程碑）
 OVERVIEW_HIGH_SIGNAL_EVENT_TYPES: Tuple[str, ...] = (
     "dimension_changed",
@@ -260,10 +263,14 @@ class EventRepo(BaseRepo):
                 type_clause = f" AND event_type IN ({placeholders})"
                 params.extend(allowed_types)
             params.append(page_limit)
+            # 显式白名单（如下播核验）由调用方决定要看哪些类型，包含自身读数时不能被进展口径再次排除
+            base_clause = (
+                f"{_NOT_PLACE_EVENT} AND NOT ({_IS_DELEGATION_EVENT})" if allowed_types else _GAME_PROGRESS_EVENT
+            )
             with self._manager.transaction() as conn:
                 rows = conn.execute(
                     "SELECT game, event_type, message, scene, timestamp_ms, save_id, save_name FROM game_events"
-                    f" WHERE live_session_id=? AND {_GAME_PROGRESS_EVENT}{type_clause}"  # noqa: S608
+                    f" WHERE live_session_id=? AND {base_clause}{type_clause}"  # noqa: S608
                     " ORDER BY timestamp_ms DESC, id DESC LIMIT ?",
                     params,
                 ).fetchall()

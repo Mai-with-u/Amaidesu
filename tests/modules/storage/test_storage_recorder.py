@@ -10,7 +10,7 @@ from src.modules.events.event_bus import EventBus
 from src.modules.events.interceptors.session_stamp import SessionStampInterceptor
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.body import BodyEventPayload
-from src.modules.events.payloads.game import GamePayload
+from src.modules.events.payloads.game import GamePayload, GameSelfObservedPayload
 from src.modules.events.payloads.game_place import GamePlacePayload
 from src.modules.events.payloads.live import LiveEndedPayload
 from src.modules.events.payloads.room import RoomMessagePayload, RoomMessageUser
@@ -347,6 +347,33 @@ async def test_game_events_persist_with_null_empty_scene(recorder, store: SQLite
     assert (first["scene"], first["timestamp_ms"]) == ("y=-12", 1_700_000_000_020)
     # scene 留空落 NULL，便于区分"无场景上下文"
     assert rows[1]["scene"] is None
+
+
+async def test_self_observation_persists_as_evidence_not_progress(
+    recorder, store: SQLiteDatabase, event_bus: EventBus
+) -> None:
+    """observe self 读数落成 inventory_observed 证据行：默认进展查询不含它，核验白名单读得到。"""
+    payload = GameSelfObservedPayload(
+        live_session_id=0,
+        game="minecraft",
+        inventory=[{"item": "createaddition:copper_wire", "name": "铜线", "count": 2}],
+        held="createaddition:copper_wire",
+        save_id="save-a",
+        save_name="测试档",
+        timestamp_ms=1_700_000_000_030,
+    )
+    await _emit(event_bus, CoreEvents.GAME_SELF_OBSERVED, payload)
+    rows = await store.execute("SELECT event_type, message, save_id FROM game_events")
+    assert len(rows) == 1
+    assert rows[0]["event_type"] == "inventory_observed"
+    assert "铜线" in rows[0]["message"] and "×2" in rows[0]["message"]
+    assert rows[0]["save_id"] == "save-a"
+
+    assert await store.events.list_session_game_events(live_session_id=_FAKE_PK) == []
+    evidence_rows = await store.events.list_session_game_events(
+        live_session_id=_FAKE_PK, event_types=("inventory_observed",)
+    )
+    assert [row.event_type for row in evidence_rows] == ["inventory_observed"]
 
 
 async def test_game_events_keep_save_reported_by_publisher(

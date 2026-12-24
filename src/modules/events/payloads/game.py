@@ -178,6 +178,22 @@ class GameBoardStatePayload(BasePayload):
     )
 
 
+@register_event(CoreEvents.GAME_SELF_OBSERVED)
+class GameSelfObservedPayload(BasePayload):
+    """AI 玩家对自身的结构化读数（observe self）：只落 game_events 作证据，不唤醒主播。"""
+
+    live_session_id: int = Field(
+        default=0,
+        description="场次主键；发布方不填，由场次盖章拦截器注入（0 = 未归属）",
+    )
+    game: str = Field(..., description="游戏标识")
+    inventory: List[Dict[str, Any]] = Field(default_factory=list, description="背包物品读数（item/name/count）")
+    held: str = Field(default="", description="主手物品 ID；空串 = 没读到主手")
+    save_id: str = Field(default="", description="读数时所在存档编号")
+    save_name: str = Field(default="", description="读数时所在存档显示名")
+    timestamp_ms: int = Field(default_factory=lambda: now_ms(), description="读数时刻（Unix 毫秒）")
+
+
 @register_event(CoreEvents.GAME_COMMENTARY_REJECTED)
 class GameCommentaryRejectedPayload(BasePayload):
     """解说前提守卫拒回观测事件 Payload（三层名 ``game.commentary.rejected``）。
@@ -191,9 +207,12 @@ class GameCommentaryRejectedPayload(BasePayload):
         description="场次主键（live_sessions.id）；发布方不填，由场次盖章拦截器注入",
     )
     game: str = Field(..., description="游戏标识（如 'minecraft'）")
-    condition: Literal["recently_issued", "settled_during_step"] = Field(
+    condition: Literal["recently_issued", "settled_during_step", "evidence_mismatch"] = Field(
         ...,
-        description="命中的守卫条件（recently_issued=刚下达未落稳 / settled_during_step=写作期间目标变终态）",
+        description=(
+            "命中的守卫条件（recently_issued=刚下达未落稳 / settled_during_step=写作期间目标变终态 / "
+            "evidence_mismatch=证据强度或计划与要点不符）"
+        ),
     )
     blocking_goal_ids: List[int] = Field(
         default_factory=list,
@@ -280,4 +299,5 @@ __all__ = [
     "GamePayload",
     "GameProblemFeedbackDeliveryPayload",
     "GameProblemFeedbackPayload",
+    "GameSelfObservedPayload",
 ]

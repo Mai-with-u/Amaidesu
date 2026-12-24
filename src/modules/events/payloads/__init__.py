@@ -64,6 +64,7 @@ from .game import (
     GamePayload,
     GameProblemFeedbackDeliveryPayload,
     GameProblemFeedbackPayload,
+    GameSelfObservedPayload,
 )
 from .game_chat import GameChatPayload, GameSelfChattedPayload
 from .game_place import GamePlacePayload
@@ -138,6 +139,7 @@ __all__ = [
     "GamePayload",
     "GameProblemFeedbackDeliveryPayload",
     "GameProblemFeedbackPayload",
+    "GameSelfObservedPayload",
     # game.place.noted 游戏里的地点动静（只落库）
     "GamePlacePayload",
     "GamePlayerInteractedPayload",

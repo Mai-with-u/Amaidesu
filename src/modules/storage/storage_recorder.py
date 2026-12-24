@@ -39,6 +39,7 @@ from src.modules.config.storage_schemas import ViewerIdentityConfig
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.body import BodyEventPayload
 from src.modules.events.payloads.game import GamePayload
+from src.modules.events.payloads.game import GameSelfObservedPayload
 from src.modules.events.payloads.game_place import GamePlacePayload
 from src.modules.events.payloads.live import LiveEndedPayload
 from src.modules.events.payloads.room import RoomMessagePayload
@@ -48,8 +49,9 @@ from src.modules.events.payloads.utterance import UtteranceDroppedPayload
 from src.modules.logging import get_logger
 from src.modules.storage.game_player_recorder import GamePlayerRecorder
 from src.modules.storage.privacy import PrivacyService
+from src.modules.storage.evidence import format_self_observation
 from src.modules.storage.repos import ChatRepo, EventRepo, GamePlayerRepo, ViewerRepo
-from src.modules.storage.repos.events import TASK_SUCCEEDED_EVENT
+from src.modules.storage.repos.events import INVENTORY_OBSERVED_EVENT, TASK_SUCCEEDED_EVENT
 from src.modules.storage.retention import RetentionService
 from src.modules.storage.task_summary import format_task_summary
 from src.modules.tools.tasks import TASK_SUCCEEDED, TERMINAL_TASK_STATES, owner_agent_of
@@ -253,6 +255,13 @@ class StorageRecorder:
             model_class=BodyEventPayload,
         )
         self._subscriptions[CoreEvents.GAME_BODY_ITEMS_TOSSED] = items_tossed_handler
+        self_observed_handler = self._on_self_observed
+        self.event_bus.on(
+            CoreEvents.GAME_SELF_OBSERVED,
+            self_observed_handler,
+            model_class=GameSelfObservedPayload,
+        )
+        self._subscriptions[CoreEvents.GAME_SELF_OBSERVED] = self_observed_handler
 
         # 委派记录：受理与终态各落一行，进度变化（running / 等定夺）不落
         task_handler = self._on_task_changed
@@ -725,6 +734,31 @@ class StorageRecorder:
                 f"event_type={getattr(payload, 'event_type', '?')}）：{exc}",
                 exc=True,
             )
+
+    async def _on_self_observed(
+        self,
+        event_name: str,
+        payload: GameSelfObservedPayload,
+        source: str,
+    ) -> None:
+        """``game.self.observed`` 回调：把背包与主手读数落成下播核验可读的证据行。"""
+        message = format_self_observation(inventory=payload.inventory, mainhand=payload.held)
+        try:
+            live_pk = await self._resolve_live_pk(payload.live_session_id)
+            if live_pk is None:
+                logger.debug(f"{event_name} 无法归属场次，跳过自身读数落库")
+                return
+            await self.event_repo.insert_game_event(
+                live_session_id=live_pk,
+                game=payload.game,
+                event_type=INVENTORY_OBSERVED_EVENT,
+                message=message,
+                timestamp_ms=payload.timestamp_ms,
+                save_id=payload.save_id,
+                save_name=payload.save_name,
+            )
+        except Exception as exc:  # noqa: BLE001 边界处吸收 + 日志
+            logger.error(f"StorageRecorder 写入自身读数失败（event={event_name}）：{exc}", exc=True)
 
     async def _settle_interrupted_delegations(self) -> None:
         """启动收尾：库里还挂着受理的委派都是上一个进程留下的，一律记成被打断。
