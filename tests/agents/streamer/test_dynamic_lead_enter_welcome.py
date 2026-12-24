@@ -1,7 +1,7 @@
 """动态主从：游戏主控期的进房秒迎通道。
 
 覆盖观众合批迎新、零 Planner 直通 Replier、重复迎新取消保护、
-观众身份核验与事实标注、危险压制与实地速览拼装。
+观众身份核验与事实标注（含上次来访近远档位）、危险压制与实地速览拼装、此刻时段素材。
 """
 
 from __future__ import annotations
@@ -9,6 +9,9 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Dict, List, Optional
 
+import pytest
+
+from src.agents.streamer.enter_welcome import _local_time_period_text, _prev_visit_recency_text
 from src.agents.streamer.planner_render import Delegation
 from src.agents.streamer.replier import Replier
 from src.modules.agents.lead import (
@@ -44,6 +47,11 @@ from tests.agents.streamer.helpers import (
 )
 from tests.helpers import FakeClock
 from tests.modules.llm.fakes import FakeLLMManager
+
+# 时段与上次来访档位词直测的固定基线与单位：与 FakeClock 默认起点一致（本地 2026-10-03 12:00，"中午"档）
+_PERIOD_BASE_MS = 1_791_000_000_000
+HOUR_MS = 3_600_000
+DAY_MS = 86_400_000
 
 
 async def test_game_lead_enter_welcome_batches_unwelcomed_viewers_via_replier_without_planner(prompts: Any) -> None:
@@ -394,6 +402,42 @@ async def test_enter_welcome_stays_neutral_for_unknown_and_annotates_verified_vi
                 forget_requested_at_ms=clock() - 20_000,
                 replied_count=3,
             ),
+            # 上次来访近远档位四档：同日 / 三天内（非昨日）/ 更久 / 无上次时刻（如实省略）
+            "u_today": ViewerPresenceStats(
+                primary_viewer_id=13,
+                cluster_viewer_ids=(13,),
+                user_name="老友乙",
+                earlier_sessions=4,
+                prev_seen_ms=clock() - 2 * 3_600_000,
+                forget_requested_at_ms=None,
+                replied_count=2,
+            ),
+            "u_few_days": ViewerPresenceStats(
+                primary_viewer_id=14,
+                cluster_viewer_ids=(14,),
+                user_name="老友丙",
+                earlier_sessions=4,
+                prev_seen_ms=clock() - 60 * 3_600_000,
+                forget_requested_at_ms=None,
+                replied_count=2,
+            ),
+            "u_long_absent": ViewerPresenceStats(
+                primary_viewer_id=15,
+                cluster_viewer_ids=(15,),
+                user_name="老友丁",
+                earlier_sessions=4,
+                prev_seen_ms=clock() - 10 * 86_400_000,
+                forget_requested_at_ms=None,
+                replied_count=2,
+            ),
+            "u_no_prev": ViewerPresenceStats(
+                primary_viewer_id=16,
+                cluster_viewer_ids=(16,),
+                user_name="老友戊",
+                earlier_sessions=1,
+                prev_seen_ms=None,
+                forget_requested_at_ms=None,
+            ),
         }
     )
     player_repo = _FakePlayerRepo(
@@ -469,11 +513,21 @@ async def test_enter_welcome_stays_neutral_for_unknown_and_annotates_verified_vi
         assert "新观众" not in facts_neutral
         assert "已核实的观众身份事实" not in facts_neutral
         assert "游戏里的熟人" not in facts_neutral
+        assert "当前时段：中午" in facts_neutral
 
-        # 复位本批名字的已欢迎状态后再测未遗忘老观众与游戏玩家别名命中
+        # 复位本批名字的已欢迎状态后再测未遗忘老观众与游戏玩家别名命中（人数多时可能拆成多批，断言对本阶段全部批次取并集）
+        calls_before_phase2 = len(replier.generate_calls)
         agent.room_state.reset_session()
         speech_emitted.clear()
-        for uid, uname in (("u_old", "老友甲"), ("u_alias", "阿法"), ("u_fp", "小忘")):
+        for uid, uname in (
+            ("u_old", "老友甲"),
+            ("u_today", "老友乙"),
+            ("u_few_days", "老友丙"),
+            ("u_long_absent", "老友丁"),
+            ("u_no_prev", "老友戊"),
+            ("u_alias", "阿法"),
+            ("u_fp", "小忘"),
+        ):
             await bus.emit(
                 CoreEvents.ROOM_MESSAGE_ENTER,
                 RoomMessagePayload(
@@ -489,9 +543,13 @@ async def test_enter_welcome_stays_neutral_for_unknown_and_annotates_verified_vi
         await asyncio.wait_for(speech_emitted.wait(), timeout=2.0)
         await bus.wait_until_drained()
 
-        facts_verified = replier.generate_calls[-1]["state_facts"]
+        facts_verified = "\n".join(str(call["state_facts"]) for call in replier.generate_calls[calls_before_phase2:])
         assert "新观众" not in facts_verified
-        assert "老友甲：来过多次的老观众" in facts_verified
+        assert "老友甲：来过多次的老观众，昨天来过" in facts_verified
+        assert "老友乙：来过多次的老观众，今天刚来过" in facts_verified
+        assert "老友丙：来过多次的老观众，前几天刚来过" in facts_verified
+        assert "老友丁：来过多次的老观众，有阵子没来" in facts_verified
+        assert "老友戊：之前来过直播间的熟面孔" in facts_verified
         assert "阿法：游戏里的熟人（账号 PlayerAlpha，常叫：阿法）" in facts_verified
         assert "ForgottenPlayer" not in facts_verified and "小忘：" not in facts_verified
     finally:
@@ -1348,3 +1406,43 @@ async def test_enter_welcome_places_active_step_before_long_glance_so_step_is_ne
     finally:
         await stop_streamer_lead_env(env)
         await bus.cleanup()
+
+
+@pytest.mark.parametrize(
+    ("offset_ms", "expected"),
+    [
+        (0, "中午"),  # 基线本身是本地 2026-10-03 12:00
+        (1 * HOUR_MS, "下午"),  # 13:00
+        (5 * HOUR_MS, "傍晚"),  # 17:00
+        (7 * HOUR_MS, "晚上"),  # 19:00
+        (11 * HOUR_MS, "深夜"),  # 23:00
+        (17 * HOUR_MS, "清晨"),  # 次日 05:00
+        (20 * HOUR_MS, "上午"),  # 次日 08:00
+        (23 * HOUR_MS, "中午"),  # 次日 11:00
+        (24 * HOUR_MS, "中午"),  # 次日 12:00 仍在中午档
+    ],
+)
+def test_local_time_period_text_bucket_boundaries(offset_ms: int, expected: str) -> None:
+    """时刻按本地时区归入口语时段：各档起点落入本档，上一档末尾不串档。"""
+    assert _local_time_period_text(_PERIOD_BASE_MS + offset_ms) == expected
+
+
+@pytest.mark.parametrize(
+    ("prev_offset_ms", "expected"),
+    [
+        (-2 * HOUR_MS, "今天刚来过"),
+        (-30 * HOUR_MS, "昨天来过"),
+        (-60 * HOUR_MS, "前几天刚来过"),
+        (-3 * DAY_MS, "前几天刚来过"),  # 恰好三天仍在近期档
+        (-3 * DAY_MS - 1, "有阵子没来"),
+        (1_000, ""),  # 上次时刻晚于现在：不猜，如实省略
+    ],
+)
+def test_prev_visit_recency_text_bucket_boundaries(prev_offset_ms: int, expected: str) -> None:
+    """上次来访档位词：同日与昨日按本地日历区分，三天内沿用近期档位词，更久写有阵子没来。"""
+    assert _prev_visit_recency_text(_PERIOD_BASE_MS + prev_offset_ms, _PERIOD_BASE_MS) == expected
+
+
+def test_prev_visit_recency_text_without_prev_seen_returns_empty() -> None:
+    """没有上次来访时刻时不给档位词：如实省略，不冒充"有阵子没来"。"""
+    assert _prev_visit_recency_text(None, _PERIOD_BASE_MS) == ""

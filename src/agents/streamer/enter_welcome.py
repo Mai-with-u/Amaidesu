@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from typing import (
     Any,
     Dict,
@@ -32,6 +33,7 @@ from .speech_dispatcher import SPEECH_PRIORITY_NORMAL
 from .speech_guard import guard
 from .game_now import scrub_game_readings
 from .identity import build_call_name_index, is_forgotten, other_call_names, unique_call_name_match
+from .memory.render import PRESENCE_ABSENT_WORD, PRESENCE_RECENT_MS, PRESENCE_RECENT_WORD
 
 from .round_context import (
     _PROFILE_REPLIER,
@@ -225,6 +227,48 @@ def _glance_shows_danger(data: Any, brief: str) -> bool:
     return bool(cleaned_text) and any(term in cleaned_text for term in _ENTER_WELCOME_DANGER_TERMS)
 
 
+def _local_time_period_text(now_ms: int) -> str:
+    """把注入时钟的当前时刻按本地时区归入口语时段（清晨/上午/中午/下午/傍晚/晚上/深夜）。
+
+    作为迎宾素材的"此刻时间"可填变量：直播时段不同，问候的自然说法不同；
+    只给中性时段词，具体怎么用进台词由生成端自己定。
+    """
+    hour = datetime.fromtimestamp(now_ms / 1000).hour
+    if 5 <= hour < 8:
+        return "清晨"
+    if 8 <= hour < 11:
+        return "上午"
+    if 11 <= hour < 13:
+        return "中午"
+    if 13 <= hour < 17:
+        return "下午"
+    if 17 <= hour < 19:
+        return "傍晚"
+    if 19 <= hour < 23:
+        return "晚上"
+    return "深夜"
+
+
+def _prev_visit_recency_text(prev_seen_ms: Optional[int], now_ms: int) -> str:
+    """把上次来访时刻换算成口语近远档位词；没有上次时刻或时刻倒挂时返回空串（如实省略，不猜）。
+
+    同日与昨日按本地日历区分（"前几天刚来过"说不出几小时前刚来），三天以内沿用
+    老观众在场一行的档位词（``PRESENCE_RECENT_WORD``），更久写"有阵子没来"。
+    """
+    if prev_seen_ms is None:
+        return ""
+    elapsed_ms = now_ms - prev_seen_ms
+    if elapsed_ms < 0:
+        return ""
+    visit_date = datetime.fromtimestamp(prev_seen_ms / 1000).date()
+    today = datetime.fromtimestamp(now_ms / 1000).date()
+    if visit_date == today:
+        return "今天刚来过"
+    if elapsed_ms <= PRESENCE_RECENT_MS:
+        return "昨天来过" if (today - visit_date).days == 1 else PRESENCE_RECENT_WORD
+    return PRESENCE_ABSENT_WORD
+
+
 class StreamerEnterWelcomeMixin:
     """进房欢迎：合批秒迎通道与身份事实核查。"""
 
@@ -345,6 +389,7 @@ class StreamerEnterWelcomeMixin:
         notes: List[str] = []
         name_aliases: Dict[str, List[str]] = {}
         current_session_id = self._current_session_pk()
+        now_ms = int(self._clock())
 
         # 预加载当前存档未申请遗忘的游戏玩家（用于按账号名/常用称呼精确匹配熟人，绝不读取删除专用对号表）
         players_by_key = await self._load_active_players_by_key()
@@ -383,6 +428,10 @@ class StreamerEnterWelcomeMixin:
                         facts.append("来过多次的老观众")
                     elif stats.earlier_sessions >= 1:
                         facts.append("之前来过直播间的熟面孔")
+                    # 上次来访近远档位只在真有上次时刻时附注：给欢迎句"多久没见"的实际说法留可填素材
+                    recency = _prev_visit_recency_text(stats.prev_seen_ms, now_ms)
+                    if recency:
+                        facts.append(recency)
 
             # 仅在唯一命中某位常驻游戏玩家的账号名或常用称呼时附注熟人身份并登记别名，避免重名误认
             matched_player = unique_call_name_match(players_by_key, cleaned_name)
@@ -580,6 +629,8 @@ class StreamerEnterWelcomeMixin:
                     "未附注身份说明的观众只按刚进直播间自然招呼，不凭空猜测对方是不是第一次来。",
                     _ENTER_WELCOME_ACTIVITY_MENTION_LINE,
                 ]
+                # 此刻时段作为可填的实际情景：早午晚不同时段问候的自然说法不同，具体用不用进台词交给上面那条句式规矩
+                fact_lines.append(f"当前时段：{_local_time_period_text(int(self._clock()))}")
                 if activity_fact:
                     fact_lines.append(f"当前游戏活动：{activity_fact}")
                 if viewer_notes:

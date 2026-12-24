@@ -73,7 +73,9 @@ __all__ = [
     "MAX_WORLD_LINES",
     "MAX_WORLD_NAMES",
     "MAX_ZATSUDAN_HIGHLIGHT_LINES",
+    "PRESENCE_ABSENT_WORD",
     "PRESENCE_RECENT_MS",
+    "PRESENCE_RECENT_WORD",
     "RECENT_ZONE",
     "ROOM_ZONE",
     "WORLD_NAMES_PER_ROW",
@@ -118,6 +120,9 @@ MAX_KNOWN_PLAYERS_IN_BRIEF = 12
 MAX_PRESENCE_VIEWERS = 6
 # 档位词分界：三天内来过写"前几天刚来过"，否则写"有阵子没来"
 PRESENCE_RECENT_MS = 3 * 24 * 60 * 60 * 1000
+# 上次来访的两档档位词（在场一行与进房欢迎共用同一对措辞，防两处漂移）
+PRESENCE_RECENT_WORD = "前几天刚来过"
+PRESENCE_ABSENT_WORD = "有阵子没来"
 
 # 两档共用的抬头与提示
 _BRIEF_HEADER = "# 她记得的事（内部参考；以眼前为准，用不上就不提）"
@@ -1130,9 +1135,9 @@ def render_presence_line(
 def _presence_tier(prev_seen_ms: Optional[int], now_ms: int) -> str:
     """档位词：三天以内来过写"前几天刚来过"，其余（含没有上次时刻）写"有阵子没来"。"""
     if prev_seen_ms is None:
-        return "有阵子没来"
+        return PRESENCE_ABSENT_WORD
     elapsed = int(now_ms) - int(prev_seen_ms)
-    return "前几天刚来过" if 0 <= elapsed <= PRESENCE_RECENT_MS else "有阵子没来"
+    return PRESENCE_RECENT_WORD if 0 <= elapsed <= PRESENCE_RECENT_MS else PRESENCE_ABSENT_WORD
 
 
 def render_forget_notice(*, message_id: str) -> str:
