@@ -547,9 +547,13 @@ def insert_social_fact_row(
     fact_quote = (fact.quote or "").strip()
     if not fact_text or fact.kind not in SOCIAL_FACT_KINDS:
         return None
-    if not fact_quote and fact.kind not in QUOTE_OPTIONAL_KINDS:
-        # 非归纳类必须带可核对的原文依据
-        return None
+    if not fact_quote:
+        # 非归纳类必须带可核对的原文依据；待弄清只允许运营者人工锁定后空引文保留，
+        # 结算生成的 active open_question 没有来源证据一律拒写。
+        if fact.kind not in QUOTE_OPTIONAL_KINDS:
+            return None
+        if fact.kind == "open_question" and not fact.human_locked:
+            return None
     if fact.supersedes_id is not None:
         old = conn.execute(
             "SELECT kind, status, human_locked FROM game_social_facts WHERE id=?", (int(fact.supersedes_id),)

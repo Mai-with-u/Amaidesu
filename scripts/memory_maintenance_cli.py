@@ -313,6 +313,35 @@ def _op_restore_social_fact(conn: sqlite3.Connection, item: Mapping[str, Any], *
     return "applied"
 
 
+def _op_supersede_social_fact(conn: sqlite3.Connection, item: Mapping[str, Any], *, dry_run: bool, ts: int) -> str:
+    """按明确给出的新旧编号标记取代；人工锁与已失效行不动，重复执行幂等跳过。"""
+    fact_id = int(item.get("fact_id") or 0)
+    replacement_id = int(item.get("superseded_by") or 0)
+    if fact_id <= 0 or replacement_id <= 0 or fact_id == replacement_id:
+        raise MaintenanceError("supersede_social_fact 需要有效的 fact_id 与不同的 superseded_by")
+    old = conn.execute(
+        "SELECT id, status, superseded_by, human_locked FROM game_social_facts WHERE id=?", (fact_id,)
+    ).fetchone()
+    new = conn.execute("SELECT id, status FROM game_social_facts WHERE id=?", (replacement_id,)).fetchone()
+    if old is None or new is None:
+        raise MaintenanceError(f"社交事实 #{fact_id} 或替代行 #{replacement_id} 不存在")
+    if int(old["human_locked"] or 0) != 0:
+        raise MaintenanceError(f"社交事实 #{fact_id} 已加人工锁，拒绝取代")
+    if str(new["status"]) != "active":
+        raise MaintenanceError(f"替代行 #{replacement_id} 不是 active，不能用于结案")
+    if str(old["status"]) == "superseded":
+        if old["superseded_by"] == replacement_id:
+            return "skipped"
+        raise MaintenanceError(f"社交事实 #{fact_id} 已被其他行 #{old['superseded_by']} 取代，拒绝覆盖")
+    if str(old["status"]) != "active":
+        raise MaintenanceError(f"社交事实 #{fact_id} 当前状态为 {old['status']}，不能取代")
+    if dry_run:
+        return "would_apply"
+    if not supersede_social_fact_row(conn, fact_id=fact_id, superseded_by=replacement_id, updated_at_ms=ts):
+        raise MaintenanceError(f"社交事实 #{fact_id} 取代未生效")
+    return "applied"
+
+
 def _op_update_social_fact(conn: sqlite3.Connection, item: Mapping[str, Any], *, dry_run: bool, ts: int) -> str:
     fact_id = int(item.get("fact_id") or item.get("id") or 0)
     row = conn.execute(
@@ -652,6 +681,8 @@ def _execute_steps(
             results.append(_op_update_social_fact(conn, item, dry_run=dry_run, ts=ts))
         elif op == "restore_social_fact":
             results.append(_op_restore_social_fact(conn, item, dry_run=dry_run))
+        elif op == "supersede_social_fact":
+            results.append(_op_supersede_social_fact(conn, item, dry_run=dry_run, ts=ts))
         elif op == "insert_social_fact":
             results.append(_op_insert_social_fact(conn, item, dry_run=dry_run, ts=ts))
         elif op == "restore_archive_snapshot_line":

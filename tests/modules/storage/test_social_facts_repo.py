@@ -35,11 +35,14 @@ async def test_non_inductive_kind_requires_quote(store) -> None:
 
 
 async def test_inductive_kinds_may_have_empty_quote(store) -> None:
-    """归纳类两行可以没有原文依据（只有下播整理能产出这种行）。"""
+    """her_role 可无引文；open_question 无引文只允许运营者人工锁定，自动生成一律拒写。"""
     her_role = await store.social_facts.insert_fact(kind="her_role", text="她是这局的工程", game="minecraft")
-    question = await store.social_facts.insert_fact(kind="open_question", text="他们是不是在合伙", game="minecraft")
     assert her_role is not None
-    assert question is not None
+    assert await store.social_facts.insert_fact(kind="open_question", text="他们是不是在合伙", game="minecraft") is None
+    locked_question = await store.social_facts.insert_fact(
+        kind="open_question", text="他们是不是在合伙", game="minecraft", human_locked=1
+    )
+    assert locked_question is not None
 
 
 async def test_unknown_kind_is_rejected(store) -> None:
@@ -90,7 +93,7 @@ async def test_supersede_rejects_locked_row_and_other_kind(store) -> None:
     )
     # 待弄清（open_question）允许由已证实的具体类别事实跨类取代结案
     question_id = await store.social_facts.insert_fact(
-        kind="open_question", text="某玩家是谁还没弄清", game="minecraft"
+        kind="open_question", text="某玩家是谁还没弄清", quote="某玩家我还没弄清是谁", game="minecraft"
     )
     assert question_id is not None
     resolved_id = await store.social_facts.insert_fact(

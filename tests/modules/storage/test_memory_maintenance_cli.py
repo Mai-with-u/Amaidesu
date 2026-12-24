@@ -134,6 +134,7 @@ async def test_maintenance_cli_dry_run_apply_index_cleanup_lock_guard_and_idempo
                     save_id="save-1",
                     kind="open_question",
                     text="过时疑问待删",
+                    quote="我先去放方块",
                     created_session_id=sid,
                     updated_session_id=sid,
                 ),
