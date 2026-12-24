@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -33,7 +34,9 @@ async def _seed_and_backfill(tmp_path: Path) -> tuple[SyncedContentReader, int, 
     """播种一场正式场（含台词/档案/承诺/互动/事实/世界记录）并真实跑一轮回填，返回读取器与场次号。"""
     db_file = tmp_path / "amaidesu.db"
     state_file = tmp_path / "maigo_backfill_state.json"
-    now_val = 1_795_660_000_000
+    now_val = int(
+        time.time() * 1000
+    )  # 锚定真实时钟：回填窗口按真实"当前"算 30 天，固定时刻会随日期推移滑出窗口（12-24 起恒红的教训）
     recent_t = now_val - 2 * 86_400_000
 
     db = SQLiteDatabase(db_file)
