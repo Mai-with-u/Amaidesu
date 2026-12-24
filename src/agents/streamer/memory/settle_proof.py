@@ -29,6 +29,13 @@ from src.modules.storage.delivery_evidence import (
     result_unconfirmed,
     unproven_status_text,
 )
+from src.modules.storage.evidence import (
+    EvidenceObservation,
+    assess_claim,
+    asserted_claim_clauses,
+    is_negated_at,
+    parse_evidence,
+)
 from src.modules.storage.repos.events import TASK_SUCCEEDED_EVENT
 from src.modules.storage.task_summary import split_task_summary
 
@@ -51,6 +58,7 @@ PROOF_GAME_EVENT_TYPES: Tuple[str, ...] = (
     "report",
     "dimension_changed",
     "item_delivery",
+    "inventory_observed",
     TASK_SUCCEEDED_EVENT,
 )
 
@@ -69,10 +77,11 @@ _DONE_CLAIM = re.compile(
     r"|拍好|拍完|拍下|拍到|拍摄|发布|送到|送达|送进|送去|发群|发到群|发进群|发去群|发完"
     r"|出炉|出钢|出粉|产出|炼出|烧出|压出|制出"
     r"|补齐|补满|装满|填满|放满|摆满|全齐|到齐|齐了|拆净|拆光|清空|归位|就位|到位|搬去|搬进|搬到"
+    r"|(?:背包|身上|库存|手里|手头|持有)[^，。；！？]{0,12}(?:有|还剩|存着)"
+    r"|(?:有|还剩)\s*(?:[0-9]+|[一二三四五六七八九十两]+)\s*[个件块份条把枚张本根颗只]"
     r"|还清|付清|交清|还完"
     r"|(?:炼|烧|做|造|挖|采|砍|种|收|搬|建|搭|修|装|放|烤|煮|钓|抓|拿|取|存)了?(?:[0-9一二三四五六七八九十两]+)[个件块份条把只根张座]"
 )
-_NEGATION_CHARS = ("没", "未", "不", "别")
 _CLAUSE_BREAKS = "，。！？；,.!?;:：\n"
 # 非已成事实的计划、未然或转述前导词：紧邻完成词前出现时不视为“宣称已完成”
 _NON_DONE_PREFIXES: Tuple[str, ...] = (
@@ -315,6 +324,8 @@ class GameRecord:
     until_ms: int = 0
     purpose: str = ""
     save_id: str = ""
+    # 回执正文解析出的结构化动作；认不出时为空，仍按原来的实词核对
+    observations: Tuple[EvidenceObservation, ...] = ()
 
     @property
     def result(self) -> str:
@@ -344,27 +355,17 @@ class GameRecord:
         return bool(self.kind == "完成" and ":" in item and is_done_claim(claim) and product and product[1] in claim)
 
 
-def _clause_prefix(text: str, pos: int, max_chars: int) -> str:
-    """取命中位置前同一分句内至多 max_chars 个字符，遇分句标点截断。"""
-    window = text[max(0, pos - max_chars) : pos]
-    for idx in range(len(window) - 1, -1, -1):
-        if window[idx] in _CLAUSE_BREAKS:
-            return window[idx + 1 :]
-    return window
-
-
 def is_done_claim(text: str) -> bool:
     """这段话里有没有"游戏里做成了某件事"的说法；同一分句前有否定或未然/计划/转述词的不算。"""
-    raw = text or ""
-    for match in _DONE_CLAIM.finditer(raw):
-        neg_before = _clause_prefix(raw, match.start(), 4)
-        if any(char in neg_before for char in _NEGATION_CHARS):
-            continue
-        # 同分句内的未然/计划/转述前导词可能隔着主语与宾语（如"听说 Alex 把刷铁机修好了"），查至本分句起点
-        clause_before = _clause_prefix(raw, match.start(), match.start())
-        if any(prefix in clause_before for prefix in _NON_DONE_PREFIXES):
-            continue
-        return True
+    for clause in asserted_claim_clauses(str(text or "")):
+        for match in _DONE_CLAIM.finditer(clause):
+            if is_negated_at(clause, match.start()):
+                continue
+            # 计划、转述分句已由 asserted_claim_clauses 排除；同一分句内紧邻的未然前缀仍按原口径排除
+            clause_before = clause[: match.start()]
+            if any(prefix in clause_before for prefix in _NON_DONE_PREFIXES):
+                continue
+            return True
     return False
 
 
@@ -393,7 +394,19 @@ def game_records(events: Sequence[Any], delegations: Sequence[Any]) -> List[Game
         else:
             text = f"委派「{what}」{unproven_status_text(status)}，不能作证"
         at_ms = int(getattr(delegation, "ended_ms", 0) or 0)
-        staged.append(_Staged(at_ms, str(getattr(delegation, "game", "") or ""), "委派", text, status == "succeeded"))
+        parsed = parse_evidence(summary if status == "succeeded" else text, event_type="delegation")
+        if status == "succeeded" and not parsed:
+            parsed = (EvidenceObservation(action="complete", raw=summary),)
+        staged.append(
+            _Staged(
+                at_ms,
+                str(getattr(delegation, "game", "") or ""),
+                "委派",
+                text,
+                status == "succeeded",
+                observations=parsed,
+            )
+        )
     for event in events:
         # 里程碑、阶段上报、跨维度迁移、物品交付与单步任务终态成功均可作为游戏内完成说法的核实证源
         kind = {
@@ -401,6 +414,7 @@ def game_records(events: Sequence[Any], delegations: Sequence[Any]) -> List[Game
             "report": "上报",
             "dimension_changed": "跨维度",
             "item_delivery": "交付",
+            "inventory_observed": "自身读数",
             TASK_SUCCEEDED_EVENT: "完成",
         }.get(str(getattr(event, "event_type", "") or ""))
         message = " ".join(str(getattr(event, "message", "") or "").split())
@@ -426,6 +440,11 @@ def game_records(events: Sequence[Any], delegations: Sequence[Any]) -> List[Game
                 proven,
                 purpose=purpose,
                 save_id=str(getattr(event, "save_id", "") or ""),
+                observations=parse_evidence(
+                    message,
+                    event_type=str(getattr(event, "event_type", "") or ""),
+                    purpose=purpose,
+                ),
             )
         )
     staged.sort(key=lambda item: item.at_ms)
@@ -449,6 +468,7 @@ def game_records(events: Sequence[Any], delegations: Sequence[Any]) -> List[Game
                 until_ms=item.until_ms,
                 purpose=item.purpose,
                 save_id=item.save_id,
+                observations=item.observations,
             )
         )
     return records
@@ -466,6 +486,7 @@ class _Staged:
     until_ms: int = 0
     purpose: str = ""
     save_id: str = ""
+    observations: Tuple[EvidenceObservation, ...] = ()
 
 
 def _dedupe_consecutive_completions(staged: Sequence[_Staged]) -> List[_Staged]:
@@ -639,6 +660,18 @@ def proof_for(
             continue
         if requires_respawn_activation and not _RESPAWN_STATE_PROOF_RE.search(record.result):
             continue
+        # 回执能解析成结构化观察时，先按动作/对象/数量核对；一致则不必再要求中文实词与英文物品 ID 逐字重合
+        if claim_text and record.observations:
+            assessment = assess_claim(
+                claim_text,
+                record.observations,
+                raw_text=record.result,
+                purpose=record.purpose,
+            )
+            if assessment is not None:
+                if assessment.status != "confirmed":
+                    continue
+                return record
         if requires_topic_overlap:
             receipt = record.receipt_matches(claim_text)
             if receipt is False:
@@ -784,6 +817,26 @@ def infer_proof_for_claim(
             continue
         if requires_respawn_activation and record.proves and not _RESPAWN_STATE_PROOF_RE.search(record.result):
             # 仅放置设施（如摆下床铺）不能兜底证明重生点或传送家点状态已生效
+            continue
+        structured_confirmed = False
+        if record.proves and record.observations:
+            assessment = assess_claim(
+                text,
+                record.observations,
+                raw_text=record.result,
+                purpose=record.purpose,
+            )
+            if assessment is not None:
+                if assessment.status != "confirmed":
+                    continue
+                structured_confirmed = True
+        if structured_confirmed:
+            if record.proves:
+                score_tuple = (1, 1, record.at_ms, record)
+                if best is None or score_tuple[:3] > best[:3]:
+                    best = score_tuple
+            else:
+                contradiction_times.append(record.at_ms)
             continue
         receipt = record.receipt_matches(text) if record.proves else None
         if receipt is False:

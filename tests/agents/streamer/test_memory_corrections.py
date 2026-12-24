@@ -1723,3 +1723,73 @@ async def test_memory_correct_accepts_maigo_session_receipts_as_game_receipt(tmp
     finally:
         await bridge.lifecycle.stop()
         await db.close()
+
+
+async def test_memory_correct_rejects_interaction_receipt_as_production_evidence(tmp_path: Path) -> None:
+    """只有交互成功回执时，不能用更强的“产物已产出”结论结案；真正的生产回执仍可放行。"""
+    db = SQLiteDatabase(tmp_path / "evidence_strength.db")
+    await db.initialize()
+    try:
+        s1 = await db.sessions.insert_live_session(started_at_ms=1_000_000, kind=SESSION_KIND_LIVE)
+        await db.sessions.close_live_session(live_session_id=s1, ended_at_ms=2_000_000)
+        s2 = await db.sessions.insert_live_session(started_at_ms=3_000_000, kind=SESSION_KIND_LIVE)
+        comm_id = await db.commitments.insert_commitment(
+            what="轧机压出铜线",
+            quote="下次用轧机压出铜线",
+            created_session_id=s1,
+            now_ms_value=1_500_000,
+        )
+        assert comm_id is not None
+        await db.events.insert_game_event(
+            live_session_id=s2,
+            timestamp_ms=3_010_000,
+            game="minecraft",
+            event_type="milestone",
+            message="rolling_mill 确认生效了 1 次",
+        )
+        await db.events.insert_game_event(
+            live_session_id=s2,
+            timestamp_ms=3_020_000,
+            game="minecraft",
+            event_type="task_succeeded",
+            message="结果：这次经 smelt 拿到 2 个createaddition:copper_wire｜目的：出铜线",
+        )
+        provider = MemoryCorrectionToolProvider(
+            correction_repo=db.memory_corrections,
+            session_provider=lambda: s2,
+            brief_archive_ids_provider=lambda: (),
+            commitments_repo=db.commitments,
+            event_repo=db.events,
+        )
+        rejected = await provider.invoke(
+            ToolInvocation(
+                tool_name="streamer_memory_correct",
+                arguments={
+                    "target": f"约#{comm_id}",
+                    "verdict": "done",
+                    "summary": "轧机压出铜线",
+                    "evidence_kind": "game_receipt",
+                    "evidence_quote": "rolling_mill 确认生效了 1 次",
+                },
+            )
+        )
+        assert not rejected.success
+        assert "证据不足" in (rejected.error_message or "")
+        comm_after = await db.commitments.get_commitment(commitment_id=comm_id)
+        assert comm_after is not None and comm_after.status == "open"
+
+        accepted = await provider.invoke(
+            ToolInvocation(
+                tool_name="streamer_memory_correct",
+                arguments={
+                    "target": f"约#{comm_id}",
+                    "verdict": "done",
+                    "summary": "做出两根铜线",
+                    "evidence_kind": "game_receipt",
+                    "evidence_quote": "这次经 smelt 拿到 2 个createaddition:copper_wire",
+                },
+            )
+        )
+        assert accepted.success, accepted.error_message
+    finally:
+        await db.close()

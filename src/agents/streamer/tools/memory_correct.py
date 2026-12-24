@@ -38,8 +38,15 @@ from typing import (
 
 from src.agents.streamer.memory.refs import ARCHIVE as _REF_KIND_ARCHIVE
 from src.agents.streamer.memory.refs import parse_cross_promise_target, parse_strict
+from src.agents.streamer.memory.settle_proof import shares_subject
 from src.agents.streamer.memory.textmatch import verbatim_quote
 from src.modules.logging import get_logger
+from src.modules.storage.evidence import (
+    EVIDENCE_COMPLETE,
+    EVIDENCE_DELIVERY,
+    assess_claim,
+    parse_evidence,
+)
 from src.modules.storage.repos.memory_corrections import CORRECTION_VERDICT_LABELS, format_correction_note
 from src.modules.tools import ToolInvocation, ToolSpec
 from src.modules.tools.models import ToolExecutionResult
@@ -450,6 +457,35 @@ def _has_concrete_entity_signal(text: str, features: Tuple[Set[str], Set[str], S
     return any(ch in _CONCRETE_ENTITY_CHARS for ch in cleaned)
 
 
+def _evidence_support_error(
+    summary: str, verdict: str, verified_quote: str, *, source_context: str = ""
+) -> Optional[str]:
+    """核对更正说明是否被所引证据在动作强度、数量和主题上支撑。
+
+    引文逐字存在只说明“回执里确实有这句”，不能把交互成功回执升级成产物已产出；
+    done/progress 这类结果性更正必须与证据同主题，结构化回执还要通过动作与数量核对。
+    invalid/wrong 是否定或纠错说明，不做完成声明核对，由目标语义核对负责防错号。
+    """
+    if verdict not in ("done", "progress") or not verified_quote:
+        return None
+    context = source_context or verified_quote
+    observations = parse_evidence(context)
+    if observations:
+        assessment = assess_claim(summary, observations, raw_text=context)
+        if assessment is not None:
+            if assessment.status != "confirmed":
+                return f"证据不足以支撑这句更正（{assessment.reason or assessment.status}）：{verified_quote}"
+            return None
+        if any(item.action in (EVIDENCE_DELIVERY, EVIDENCE_COMPLETE) for item in observations):
+            # 交付/完成回执没有具体动作强度可解析，交给原有目标语义核对，不因中英文物品名差异误拒
+            return None
+    if not shares_subject(summary, context) and _has_concrete_entity_signal(
+        summary, _extract_semantic_features(summary)
+    ):
+        return f"更正说明与引用的证据没有共同主题，不能拿这条回执证明该结论：{verified_quote}"
+    return None
+
+
 def _check_target_semantic_match(
     *,
     target_label: str,
@@ -679,16 +715,17 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
 
         # 核对四类本场证据
         verified_quote = ""
+        receipt_context = ""
         game_chat_id: Optional[int] = None
         if evidence_kind == "game_receipt":
-            matched = await self._verify_game_receipt(int(session_id), quote_raw)
-            if matched is None:
+            matched_detail = await self._verify_game_receipt_detail(int(session_id), quote_raw)
+            if matched_detail is None:
                 return self._bounce(
                     tool_name,
                     f"evidence_quote 必须是本场游戏回执、里程碑或速览里的逐字片段（{_QUOTE_MAX_CHARS} 字以内）；"
                     "刚完成的动作其回执写入本场记录可能有几秒延迟，被拒时可稍候用同一引文重试",
                 )
-            verified_quote = matched
+            verified_quote, receipt_context = matched_detail
         elif evidence_kind == "player_chat":
             matched_pair = await self._verify_player_chat(int(session_id), quote_raw, msg_id)
             if matched_pair is None:
@@ -728,6 +765,14 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
             )
             if mismatch is not None:
                 return self._bounce(tool_name, mismatch)
+        support_error = _evidence_support_error(
+            summary,
+            verdict,
+            verified_quote,
+            source_context=receipt_context,
+        )
+        if support_error is not None:
+            return self._bounce(tool_name, support_error)
 
         if target_kind == "cross_promise":
             remote_status = "closed" if verdict == "done" else "void"
@@ -830,6 +875,12 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
         return any(str(row.message_id or "") == message_id for row in rows)
 
     async def _verify_game_receipt(self, session_id: int, quote: str) -> Optional[str]:
+        """兼容旧调用面：只返回核对到的逐字引文。"""
+        detail = await self._verify_game_receipt_detail(session_id, quote)
+        return detail[0] if detail is not None else None
+
+    async def _verify_game_receipt_detail(self, session_id: int, quote: str) -> Optional[Tuple[str, str]]:
+        """返回 (逐字引文, 来源回执全文)，后者保留目的等上下文供结构化证据核对使用。"""
         if not quote or len(quote) > _QUOTE_MAX_CHARS:
             return None
         candidates: List[str] = []
@@ -845,7 +896,6 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
             delegations = await self._events.list_session_delegations(live_session_id=session_id)
             candidates.extend(ev.message for ev in events if ev.message)
             candidates.extend(d.summary for d in delegations if d.summary)
-            candidates.extend(d.instruction for d in delegations if d.instruction)
         # 本场 MaiGO 发群、便条结单与留言板发送回执同样纳入 game_receipt 核对候选，避免依赖模型切换 self_seen。
         if self._maigo_agent_view is not None:
             getter = getattr(self._maigo_agent_view, "session_receipts", None)
@@ -862,7 +912,7 @@ class MemoryCorrectionToolProvider(BaseToolProvider):
         for text in candidates:
             verified = verbatim_quote(quote, text, _QUOTE_MAX_CHARS)
             if verified is not None:
-                return verified
+                return verified, text
         return None
 
     async def _verify_player_chat(self, session_id: int, quote: str, message_id: str) -> Optional[Tuple[str, int]]:

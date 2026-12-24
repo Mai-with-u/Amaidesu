@@ -28,6 +28,7 @@ import re
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
 from src.modules.logging import get_logger
+from src.modules.storage.evidence import asserted_claim_clauses, meaningful_tokens
 from src.modules.storage.models.game_players import (
     GAME_CHAT_PLAYER,
     GAME_CHAT_STREAMER,
@@ -125,6 +126,17 @@ def _normalize_interaction_kind(raw: Any) -> str:
     if lowered in (INTERACTION_TOGETHER, INTERACTION_HELPED):
         return lowered
     return _INTERACTION_KIND_BY_LABEL.get(text, lowered)
+
+
+def _auto_answers_old_question(old_text: str, new_text: str, verified: str) -> bool:
+    """自动结案只认新事实是陈述句且覆盖旧问题的全部实质词，不因共享主题词顺带关闭旧问题。"""
+    if not asserted_claim_clauses(str(new_text or "")):
+        return False
+    old_tokens = meaningful_tokens(str(old_text or ""))
+    if not old_tokens:
+        return False
+    new_tokens = meaningful_tokens(f"{str(new_text or '')} {str(verified or '')}")
+    return old_tokens <= new_tokens
 
 
 @dataclass(frozen=True)
@@ -427,12 +439,18 @@ def validate_social_output(data: Mapping[str, Any], material: SocialMaterial, *,
             if line is None and kind not in QUOTE_OPTIONAL_KINDS:
                 _miss(check, text, quote, "这一类必须引一句玩家游戏公屏作依据")
                 continue
+            if kind == "open_question" and line is None:
+                _miss(check, text, quote, "待弄清也必须引一句玩家游戏公屏作依据，找不到依据的观察不写入长期记忆")
+                continue
             if line is not None:
                 checked = verbatim_quote(quote, line.content, _QUOTE_MAX_CHARS)
                 if checked is None:
                     _miss(check, text, quote, f"原话不是{_CHAT_PREFIX}{chat_number}那句一字不差的片段")
                     continue
                 verified = checked
+                if kind == "open_question" and not shares_subject(text, verified):
+                    _miss(check, text, quote, "待弄清的说法与原话依据没有共同主题，不能拿无关聊天充作依据")
+                    continue
             elif quote:
                 _miss(check, text, quote, "写了原话却没引是哪句游戏公屏")
                 continue
@@ -446,6 +464,25 @@ def validate_social_output(data: Mapping[str, Any], material: SocialMaterial, *,
             scope = (old_fact.game, old_fact.save_id, old_fact.save_name)
         else:
             scope = material.default_scope
+        # 已被本场有效事实证实的旧“待弄清”，即使模型漏填 supersedes 也在同一事务里结清；
+        # 只在该新事实有原话/记录作证、是陈述句且覆盖旧问题的全部实质内容时自动结案，
+        # 同主题但不同问题（旧问“箱子里有没有铜线”，新说“箱子在门口”）保持 active。
+        if supersedes is None and kind != "open_question" and (line is not None or record is not None):
+            for old_id, old_fact in material.facts.items():
+                if (
+                    old_fact.kind != "open_question"
+                    or old_fact.status != "active"
+                    or old_fact.human_locked
+                    or old_id in superseded
+                ):
+                    continue
+                if old_fact.game and old_fact.game.casefold() != (scope[0] or "").casefold():
+                    continue
+                if old_fact.save_id and scope[1] and old_fact.save_id != scope[1]:
+                    continue
+                if _auto_answers_old_question(old_fact.text, text, verified):
+                    supersedes = old_id
+                    break
         if supersedes is not None:
             old = material.facts.get(supersedes)
             if old is None or supersedes in superseded:

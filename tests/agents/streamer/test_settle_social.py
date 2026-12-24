@@ -329,6 +329,126 @@ def test_open_question_can_be_superseded_by_concrete_fact() -> None:
     assert [(f.kind, f.supersedes_id) for f in check.facts] == [("members", 20), ("setting", 21)]
 
 
+def test_open_question_without_evidence_or_with_unrelated_quote_is_rejected() -> None:
+    """待弄清也必须带有效来源；没有来源、把无关公屏硬贴上去都不能进入长期记忆。"""
+    material = _material([], chat_lines=[_line(1, "箱子大家随便用")])
+    missing = validate_social_output(
+        {
+            "facts": [
+                {
+                    "kind": "open_question",
+                    "text": "电解分离器有没有接通",
+                    "chat": None,
+                    "quote": "",
+                }
+            ]
+        },
+        material,
+        live_session_id=104,
+    )
+    assert missing.facts == []
+    assert missing.missed and "待弄清也必须引" in missing.missed[0].reason
+
+    unrelated = validate_social_output(
+        {
+            "facts": [
+                {
+                    "kind": "open_question",
+                    "text": "电解分离器有没有接通",
+                    "chat": "游戏公屏#1",
+                    "quote": "箱子大家随便用",
+                }
+            ]
+        },
+        material,
+        live_session_id=104,
+    )
+    assert unrelated.facts == []
+    assert unrelated.missed and "没有共同主题" in unrelated.missed[0].reason
+
+
+def test_resolved_open_question_is_closed_by_new_evidence_even_if_model_forgets_supersedes() -> None:
+    """旧待弄清被本场有效事实解答时自动结清；人工锁定的疑问不会被动。"""
+    material = _material(
+        [
+            _fact(30, "open_question", text="铜线有没有轧出来"),
+            _fact(31, "open_question", locked=1, text="冲压机装好了没有"),
+        ],
+        chat_lines=[_line(1, "铜线已经轧出来两根了"), _line(2, "冲压机已经装好了")],
+    )
+    check = validate_social_output(
+        {
+            "facts": [
+                {
+                    "kind": "works",
+                    "text": "铜线已经轧出来两根",
+                    "chat": "游戏公屏#1",
+                    "quote": "铜线已经轧出来两根了",
+                },
+                {
+                    "kind": "works",
+                    "text": "冲压机已经装好",
+                    "chat": "游戏公屏#2",
+                    "quote": "冲压机已经装好了",
+                },
+            ]
+        },
+        material,
+        live_session_id=104,
+    )
+    assert check.missed == []
+    assert [(f.text, f.supersedes_id) for f in check.facts] == [
+        ("铜线已经轧出来两根", 30),
+        ("冲压机已经装好", None),
+    ]
+
+
+def test_open_question_same_topic_but_different_question_is_not_auto_closed() -> None:
+    """同主题不同问题、无引文归纳与疑问式新事实都不能自动结案旧待弄清。"""
+    material = _material(
+        [_fact(30, "open_question", text="铜线有没有轧出来")],
+        chat_lines=[
+            _line(1, "公共箱子在营地门口"),
+            _line(2, "铜线放在哪个箱子里了"),
+            _line(3, "铜线放在公共箱子里"),
+        ],
+    )
+    check = validate_social_output(
+        {
+            "facts": [
+                {
+                    "kind": "works",
+                    "text": "公共箱子在营地门口",
+                    "chat": "游戏公屏#1",
+                    "quote": "公共箱子在营地门口",
+                },
+                {
+                    "kind": "her_role",
+                    "text": "她负责整理铜线箱子",
+                    "chat": None,
+                    "quote": "",
+                },
+                {
+                    "kind": "works",
+                    "text": "铜线放在哪个箱子里",
+                    "chat": "游戏公屏#2",
+                    "quote": "铜线放在哪个箱子里了",
+                },
+                {
+                    "kind": "works",
+                    "text": "铜线放在公共箱子里",
+                    "chat": "游戏公屏#3",
+                    "quote": "铜线放在公共箱子里",
+                },
+            ]
+        },
+        material,
+        live_session_id=104,
+    )
+    assert check.missed == []
+    assert [fact.supersedes_id for fact in check.facts] == [None, None, None, None]
+
+
 def test_validate_decouples_storage_from_display_budget() -> None:
     """存储真值与展示预算解耦：不再渲染满槽强迫取代提示，超过 4 条的新增有效事实直接保留 active、绝不伪造 supersedes。"""
     unlocked_facts = [
@@ -435,10 +555,10 @@ def test_new_facts_never_auto_evict_existing_active_rules(kind: str) -> None:
     check = validate_social_output(
         {
             "facts": [
-                {"kind": kind, "text": "高价值新事实一", "chat": "游戏公屏#1", "quote": "AE网络就是我们的仓库"},
+                {"kind": kind, "text": "AE网络是我们的仓库", "chat": "游戏公屏#1", "quote": "AE网络就是我们的仓库"},
                 {
                     "kind": kind,
-                    "text": "高价值新事实二",
+                    "text": "岩浆传递机器不能靠太近",
                     "chat": "游戏公屏#2",
                     "quote": "弄太近容易弄坏岩浆传递机器吧",
                 },
@@ -962,9 +1082,9 @@ async def test_validate_social_output_normalizes_chinese_kinds_and_routes_missed
                 },
                 {
                     "kind": "待弄清",
-                    "text": "箱子区扩展计划待定",
-                    "chat": None,
-                    "quote": "",
+                    "text": "玩家1 来帮忙递工具",
+                    "chat": "游戏公屏#2",
+                    "quote": "我来帮你递工具",
                     "supersedes": None,
                 },
             ],
