@@ -26,6 +26,8 @@ from .maicraft import OBSERVE
 __all__ = [
     "PICTURE_VIEW",
     "PictureBudget",
+    "StepPictureBudget",
+    "is_picture_busy_error",
     "is_picture_call",
     "picture_images",
     "picture_question",
@@ -89,6 +91,118 @@ class PictureBudget:
         """开新任务：次数与间隔都重新算。"""
         self._taken = 0
         self._last_at = None
+
+
+class StepPictureBudget:
+    """行动步自动拍图的宿主侧预算、节流与 busy 退避（与模型主动看画面的额度分开）。
+
+    自动拍图仍走宿主统一拍图通道与并发锁，不占模型主动看画面额度；同一任务最多拍若干次
+    （配置为 0 视为不自动拍），两次尝试至少间隔 min_interval_ms，Mod 回相机忙/限频后进入
+    busy_backoff_ms 的退避窗，期间不再每一步都去撞 Mod。所有计数与时刻只做内存记录，供
+    测试和现场观测读取。
+    """
+
+    def __init__(
+        self,
+        clock: Callable[[], float],
+        *,
+        max_per_task: int,
+        min_interval_ms: int,
+        busy_backoff_ms: int,
+    ) -> None:
+        self._clock = clock
+        self._max_per_task = max(0, int(max_per_task))
+        self._min_interval_s = max(0.0, float(min_interval_ms) / 1000.0)
+        self._busy_backoff_s = max(0.0, float(busy_backoff_ms) / 1000.0)
+        self._attempts = 0
+        self._taken = 0
+        self._last_attempt_at: Optional[float] = None
+        self._last_success_at: Optional[float] = None
+        self._busy_until: Optional[float] = None
+        self._metrics = {
+            "attempted": 0,
+            "captured": 0,
+            "failed": 0,
+            "busy": 0,
+            "budget_skipped": 0,
+            "interval_skipped": 0,
+            "busy_skipped": 0,
+            "concurrent_skipped": 0,
+            "stale_skipped": 0,
+        }
+
+    def skip_reason(self) -> str:
+        """当前是否应跳过这次自动拍图；返回空串表示可以尝试。"""
+        if self._max_per_task <= 0:
+            return "budget"
+        now = self._clock()
+        # 配置约束的是“真正尝试拍几张”：失败、相机忙和并发占用的尝试都计入，不能无限重拍。
+        if self._attempts >= self._max_per_task:
+            return "budget"
+        if self._busy_until is not None and now < self._busy_until:
+            return "busy"
+        if self._last_attempt_at is not None and (now - self._last_attempt_at) < self._min_interval_s:
+            return "interval"
+        return ""
+
+    def note_skip(self, reason: str) -> None:
+        key = f"{reason}_skipped"
+        if key in self._metrics:
+            self._metrics[key] += 1
+
+    def note_attempt(self) -> None:
+        self._attempts += 1
+        self._last_attempt_at = self._clock()
+        self._metrics["attempted"] += 1
+
+    def note_success(self) -> None:
+        now = self._clock()
+        self._taken += 1
+        self._last_success_at = now
+        self._busy_until = None
+        self._metrics["captured"] += 1
+
+    def note_failure(self, *, busy: bool = False) -> None:
+        now = self._clock()
+        self._metrics["failed"] += 1
+        if busy:
+            self._metrics["busy"] += 1
+            self._busy_until = now + self._busy_backoff_s
+
+    @property
+    def min_interval_s(self) -> float:
+        return self._min_interval_s
+
+    def reset(self) -> None:
+        """开新任务：本任务额度、节流和退避重新计算。"""
+        self._attempts = 0
+        self._taken = 0
+        self._last_attempt_at = None
+        self._last_success_at = None
+        self._busy_until = None
+
+    def snapshot(self) -> Dict[str, Any]:
+        return {
+            "attempts": self._attempts,
+            "taken": self._taken,
+            "max_per_task": self._max_per_task,
+            "busy_until": self._busy_until,
+            "last_success_at": self._last_success_at,
+            **dict(self._metrics),
+        }
+
+
+def is_picture_busy_error(reply: Any) -> bool:
+    """Mod 的拍图回执是不是相机忙/限频/同时只允许一张这类暂时不可用。"""
+    if reply is None:
+        return False
+    text = " ".join(str(getattr(reply, name, "") or "") for name in ("error_code", "error_message")).lower()
+    if not text:
+        raw = getattr(reply, "raw", None)
+        if isinstance(raw, dict):
+            error = raw.get("error")
+            text = str(error or "").lower()
+    return any(word in text for word in ("busy", "忙", "限频", "冷却", "同时只能", "too_soon", "picture_limit"))
 
 
 def picture_images(result: ToolExecutionResult) -> List[Tuple[bytes, str]]:

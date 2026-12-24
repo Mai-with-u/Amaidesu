@@ -10,6 +10,8 @@ import json
 from typing import Any, Dict, List
 
 from src.agents.minecraft.config import MinecraftPictureConfig, MinecraftStepPictureConfig
+from src.agents.minecraft.picture import StepPictureBudget
+from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload
 from src.modules.llm.payload import Response
 from src.modules.vision.image_store import VisionImageStore
 from tests.agents.minecraft_v1_fakes import (
@@ -238,3 +240,201 @@ def test_step_picture_config_defaults() -> None:
     """配置可默认构造，默认开启。"""
     config = MinecraftStepPictureConfig()
     assert config.enabled is True
+    assert config.min_interval_ms == 1500
+    assert config.max_per_task == 24
+    assert config.busy_backoff_ms == 5000
+    assert config.max_stale_frame_age_ms == 120000
+
+
+def test_step_picture_budget_skip_reasons_busy_backoff_and_budget_limit() -> None:
+    now = [10.0]
+    budget = StepPictureBudget(lambda: now[0], max_per_task=2, min_interval_ms=1500, busy_backoff_ms=5000)
+    assert budget.skip_reason() == ""
+    budget.note_attempt()
+    budget.note_failure(busy=True)
+    assert budget.skip_reason() == "busy"
+    now[0] += 5.0
+    assert budget.skip_reason() == ""
+    budget.note_attempt()
+    budget.note_success()
+    assert budget.skip_reason() == "budget"
+    snapshot = budget.snapshot()
+    assert snapshot["taken"] == 1 and snapshot["busy"] == 1 and snapshot["failed"] == 1
+    assert snapshot["attempts"] == 2
+
+
+def test_step_picture_budget_counts_failed_attempts() -> None:
+    """失败/相机忙的尝试也占预算，普通失败不能无限重拍。"""
+    now = [10.0]
+    budget = StepPictureBudget(lambda: now[0], max_per_task=1, min_interval_ms=0, busy_backoff_ms=0)
+    budget.note_attempt()
+    budget.note_failure()
+    assert budget.skip_reason() == "budget"
+    assert budget.snapshot()["attempts"] == 1 and budget.snapshot()["taken"] == 0
+
+
+def _three_step_script() -> Any:
+    """一个任务内三个行动步：看自己 → 看周围 → 交付。"""
+
+    def script(messages: List[Dict[str, Any]]) -> Response:
+        tool_receipts = [message for message in messages if message.get("role") == "tool"]
+        if len(tool_receipts) == 0:
+            return _resp("先看自己", [_call("maicraft_observe", {"what": "self"}, "s1")])
+        if len(tool_receipts) == 1:
+            return _resp("再看周围", [_call("maicraft_observe", {"what": "scene"}, "s2")])
+        return _resp("交付", [_call("minecraft_report", {"kind": "delivery", "content": "看完了"})])
+
+    return script
+
+
+async def test_high_frequency_steps_are_throttled_and_reuse_recent_frame(image_store: VisionImageStore) -> None:
+    """高频行动步不每个都拍 Mod：间隔内复用最近画面并注明没重拍/可能过时。"""
+    now = [1000.0]
+    server = FakeMaicraft()
+    config = offline_config(events_wait_ms=1000).model_copy(
+        update={
+            "step_picture": MinecraftStepPictureConfig(
+                enabled=True, min_interval_ms=1500, max_per_task=10, busy_backoff_ms=5000
+            )
+        }
+    )
+    llm = ScriptLlm(_three_step_script(), visual=True)
+    agent, _llm, bus = await make_minecraft_agent(server, llm=llm, config=config, clock=lambda: now[0])
+    agent.receive_delegation(instruction="看看周围", task_id="d-sp-budget")
+    await _wait_until(lambda: len(_reports(bus)) == 1)
+    assert _mod_pictures(server) == 1
+    assert agent.observation()["step_picture"]["interval_skipped"] >= 1
+    reused_texts = [
+        part.get("text", "") for request in llm.seen[1:] for part in _tail_parts(request) if part.get("type") == "text"
+    ]
+    assert any("这次没能重拍" in text and "可能已过时" in text for text in reused_texts)
+    await agent.stop()
+
+
+async def test_busy_backoff_does_not_retry_mod_every_step(image_store: VisionImageStore) -> None:
+    """Mod 回相机忙后进入退避窗：后续行动步不再每次去撞 Mod。"""
+    now = [1000.0]
+    server = FakeMaicraft()
+    server.picture_error = "相机忙"
+    config = offline_config(events_wait_ms=1000).model_copy(
+        update={
+            "step_picture": MinecraftStepPictureConfig(
+                enabled=True, min_interval_ms=0, max_per_task=10, busy_backoff_ms=5000
+            )
+        }
+    )
+    llm = ScriptLlm(_three_step_script(), visual=True)
+    agent, _llm, bus = await make_minecraft_agent(server, llm=llm, config=config, clock=lambda: now[0])
+    agent.receive_delegation(instruction="看看周围", task_id="d-sp-busy")
+    await _wait_until(lambda: len(_reports(bus)) == 1)
+    assert _mod_pictures(server) == 1
+    snapshot = agent.observation()["step_picture"]
+    assert snapshot["busy"] == 1 and snapshot["busy_skipped"] >= 2
+    assert snapshot["captured"] == 0
+    await agent.stop()
+
+
+async def test_step_picture_budget_exhaustion_and_stale_frame_limit(image_store: VisionImageStore) -> None:
+    """任务预算耗尽后不再拍 Mod，但复用仍新鲜的画面；超过最长复用年龄后不挂旧图。"""
+    now = [1000.0]
+    server = FakeMaicraft()
+    config = offline_config(events_wait_ms=1000).model_copy(
+        update={
+            "step_picture": MinecraftStepPictureConfig(
+                enabled=True,
+                min_interval_ms=0,
+                max_per_task=1,
+                busy_backoff_ms=5000,
+                max_stale_frame_age_ms=120000,
+            )
+        }
+    )
+
+    def script(messages: List[Dict[str, Any]]) -> Response:
+        tool_receipts = [message for message in messages if message.get("role") == "tool"]
+        if len(tool_receipts) == 0:
+            now[0] += 2.0
+            return _resp("先看自己", [_call("maicraft_observe", {"what": "self"}, "s1")])
+        if len(tool_receipts) == 1:
+            now[0] += 2.0
+            return _resp("再看周围", [_call("maicraft_observe", {"what": "scene"}, "s2")])
+        return _resp("交付", [_call("minecraft_report", {"kind": "delivery", "content": "看完了"})])
+
+    llm = ScriptLlm(script, visual=True)
+    agent, _llm, bus = await make_minecraft_agent(server, llm=llm, config=config, clock=lambda: now[0])
+    agent.receive_delegation(instruction="看看周围", task_id="d-sp-limit")
+    await _wait_until(lambda: len(_reports(bus)) == 1)
+    assert _mod_pictures(server) == 1
+    assert agent.observation()["step_picture"]["budget_skipped"] >= 2
+    assert all(_request_has_image(request) for request in llm.seen)
+    await agent.stop()
+
+    # 旧画面超过最长复用年龄后不再当现场画面挂载
+    now2 = [1000.0]
+    server2 = FakeMaicraft()
+    config2 = offline_config(events_wait_ms=1000).model_copy(
+        update={
+            "step_picture": MinecraftStepPictureConfig(
+                enabled=True,
+                min_interval_ms=10000,
+                max_per_task=10,
+                busy_backoff_ms=5000,
+                max_stale_frame_age_ms=5000,
+            )
+        }
+    )
+
+    def script2(messages: List[Dict[str, Any]]) -> Response:
+        tool_receipts = [message for message in messages if message.get("role") == "tool"]
+        if len(tool_receipts) == 0:
+            now2[0] += 6.0
+            return _resp("先看自己", [_call("maicraft_observe", {"what": "self"}, "s1")])
+        return _resp("交付", [_call("minecraft_report", {"kind": "delivery", "content": "看完了"})])
+
+    llm2 = ScriptLlm(script2, visual=True)
+    agent2, _llm2, bus2 = await make_minecraft_agent(server2, llm=llm2, config=config2, clock=lambda: now2[0])
+    agent2.receive_delegation(instruction="看看周围", task_id="d-sp-stale")
+    await _wait_until(lambda: len(_reports(bus2)) == 1)
+    assert agent2.observation()["step_picture"]["stale_skipped"] >= 1
+    assert not any(_image_refs(request[-1]) for request in llm2.seen[1:])
+    await agent2.stop()
+
+
+def _request_has_image(request: List[Dict[str, Any]]) -> bool:
+    return any(_image_refs(message) for message in request)
+
+
+async def test_step_picture_budget_and_recent_frame_reset_on_live_boundary(image_store: VisionImageStore) -> None:
+    """换场/下播重置自动拍图预算与最近帧，上一场的额度和旧画面不能带入下一场。"""
+    now = [1000.0]
+    server = FakeMaicraft()
+    config = offline_config(events_wait_ms=1000).model_copy(
+        update={
+            "step_picture": MinecraftStepPictureConfig(
+                enabled=True, min_interval_ms=100000, max_per_task=1, busy_backoff_ms=5000
+            )
+        }
+    )
+    llm = ScriptLlm(_deliver_script(), visual=True)
+    agent, _llm, bus = await make_minecraft_agent(server, llm=llm, config=config, clock=lambda: now[0])
+    try:
+        agent.receive_delegation(instruction="看一眼周围", task_id="d-sp-session-1")
+        await _wait_until(lambda: len(_reports(bus)) == 1)
+        assert agent.observation()["step_picture"]["attempts"] == 1
+        assert agent._last_step_frame is not None
+
+        await agent._on_live_started(
+            "live.started",
+            LiveStartedPayload(live_session_id=2, kind="live", started_at_ms=2_000),
+            "test",
+        )
+        assert agent.observation()["step_picture"]["attempts"] == 0
+        assert agent._last_step_frame is None
+
+        agent._step_picture_budget.note_attempt()
+        agent._last_step_frame = ("data:image/jpeg;base64,AA==", "旧场次画面", now[0])
+        await agent._on_live_ended("live.ended", LiveEndedPayload(live_session_id=2), "test")
+        assert agent.observation()["step_picture"]["attempts"] == 0
+        assert agent._last_step_frame is None
+    finally:
+        await agent.stop()

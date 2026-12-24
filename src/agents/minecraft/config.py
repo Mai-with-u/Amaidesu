@@ -157,6 +157,34 @@ class MinecraftStepPictureConfig(BaseConfig):
             "模型主动看画面（observe 的 picture 视图）的额度另算，不在此列"
         ),
     )
+    min_interval_ms: int = Field(
+        default=1500,
+        ge=0,
+        title="自动拍图最小间隔",
+        description="两次自动拍图尝试至少间隔多久（毫秒）；间隔内的行动步复用最近一张画面并注明可能过时",
+        json_schema_extra={"x-ui-advanced": True},
+    )
+    max_per_task: int = Field(
+        default=24,
+        ge=0,
+        title="每任务自动拍图上限",
+        description="单个任务内自动拍图最多真正尝试拍几张（0 表示不自动拍；模型主动看画面的额度另算）",
+        json_schema_extra={"x-ui-advanced": True},
+    )
+    busy_backoff_ms: int = Field(
+        default=5000,
+        ge=0,
+        title="相机忙退避",
+        description="Mod 回相机忙/限频后隔多久再自动拍（毫秒）；期间步骤复用最近画面，不每一步重试",
+        json_schema_extra={"x-ui-advanced": True},
+    )
+    max_stale_frame_age_ms: int = Field(
+        default=120000,
+        ge=0,
+        title="旧画面最长复用时间",
+        description="最近拍成的自动画面超过这个年龄后不再复用挂载，避免把很旧的画面当现场",
+        json_schema_extra={"x-ui-advanced": True},
+    )
 
 
 class MinecraftDrawingBuilderConfig(BaseConfig):
