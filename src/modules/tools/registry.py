@@ -32,8 +32,9 @@ from __future__ import annotations
 import asyncio
 import difflib
 import inspect
+import re
 import time
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Iterable, List, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
 
 from src.modules.events.payloads.tool_result import ToolResultPayload
 from src.modules.logging import get_logger
@@ -553,6 +554,136 @@ class ToolRegistry:
             if text:
                 result.append((provider.name, text))
         return result
+
+    def search_capabilities(
+        self,
+        *,
+        for_agent: str,
+        query: str = "",
+        agent_names: Sequence[str] = (),
+        agent_notes: Optional[Mapping[str, Sequence[str]]] = None,
+        limit: int = 12,
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """按现有工具注册与可见名单派生系统能力目录，并支持按自然语言关键词查询。
+
+        返回 direct（当前 Agent 能直接用）、delegated（其他 Agent 能用，可转交）与
+        unavailable（已注册但停用/熔断/提供方未就绪）三组；每项保留工具名、提供者、
+        一句摘要与状态。descriptions 取自 ToolSpec 本身，不另维护手工能力表。
+        """
+        current = (for_agent or "").strip()
+        all_specs = [spec for spec, _ in self._tools.values()]
+        others = {name for name in agent_names if name and name != current}
+        for spec in all_specs:
+            for target in self._visible_to.get(spec.full_name, []) or []:
+                if target not in ("*", current):
+                    others.add(target)
+
+        def _search_text(spec: ToolSpec, extra: str = "") -> str:
+            parts = [spec.full_name, spec.description or "", extra]
+            schema = spec.parameters_schema if isinstance(spec.parameters_schema, Mapping) else {}
+            props = schema.get("properties") if isinstance(schema, Mapping) else None
+            if isinstance(props, Mapping):
+                for prop in props.values():
+                    if isinstance(prop, Mapping):
+                        parts.append(str(prop.get("description") or ""))
+            return " ".join(parts).lower()
+
+        tokens: List[str] = []
+        raw_query = (query or "").strip().lower()
+        if raw_query:
+            for chunk in re.split(r"[\s,，。；;、!?！？()（）\[\]【】]+", raw_query):
+                if not chunk:
+                    continue
+                tokens.append(chunk)
+                if len(chunk) >= 2:
+                    tokens.extend(chunk[idx : idx + 2] for idx in range(len(chunk) - 1))
+            tokens = list(dict.fromkeys(tokens))
+
+        def _score(text: str) -> int:
+            if not tokens:
+                return 1
+            return sum(1 for token in tokens if token and token in text)
+
+        def _spec_status(spec: ToolSpec, agent: str) -> str:
+            if self.is_disabled(spec.full_name):
+                return "disabled"
+            if self.is_tripped(spec.full_name):
+                return "tripped"
+            if not self._provider_ready_for(spec.provider, agent):
+                return "provider_unavailable"
+            return "available"
+
+        direct: List[tuple[int, str, str, Dict[str, Any]]] = []
+        delegated: List[tuple[int, str, str, Dict[str, Any]]] = []
+        unavailable: List[tuple[int, str, str, Dict[str, Any]]] = []
+        for spec in all_specs:
+            text = _search_text(spec)
+            score = _score(text)
+            if score <= 0:
+                continue
+            visible_to_current = self._is_visible_to(spec.full_name, current)
+            if visible_to_current:
+                status = _spec_status(spec, current)
+                item = {
+                    "tool": spec.full_name,
+                    "provider": spec.provider,
+                    "summary": str(spec.description or "").strip().split("。", 1)[0][:160],
+                    "status": status,
+                    "execution": "direct",
+                }
+                bucket = direct if status == "available" else unavailable
+                bucket.append((score, spec.full_name, current, item))
+            for other in sorted(others):
+                if not self._is_visible_to(spec.full_name, other):
+                    continue
+                status = _spec_status(spec, other)
+                item = {
+                    "tool": spec.full_name,
+                    "provider": spec.provider,
+                    "agent": other,
+                    "summary": str(spec.description or "").strip().split("。", 1)[0][:160],
+                    "status": status,
+                    "execution": "delegated",
+                }
+                bucket = delegated if status == "available" else unavailable
+                bucket.append((score, spec.full_name, other, item))
+
+        notes_by_agent = dict(agent_notes or {})
+        for owner, notes in notes_by_agent.items():
+            if owner == current:
+                bucket = direct
+                item_status = "available"
+            elif owner in others:
+                bucket = delegated
+                item_status = "available"
+            else:
+                continue
+            for note in notes:
+                text = str(note or "").strip()
+                if not text:
+                    continue
+                score = _score(text.lower())
+                if score <= 0:
+                    continue
+                item = {
+                    "tool": "",
+                    "provider": owner,
+                    "agent": owner,
+                    "summary": text[:200],
+                    "status": item_status,
+                    "execution": "direct" if owner == current else "delegated",
+                }
+                bucket.append((score, "ability_note", owner, item))
+
+        def _sorted(bucket: List[tuple[int, str, str, Dict[str, Any]]]) -> List[Dict[str, Any]]:
+            ordered = sorted(bucket, key=lambda row: (-row[0], row[2], row[1]))[: max(1, int(limit))]
+            return [row[3] for row in ordered]
+
+        return {
+            "direct": _sorted(direct),
+            "delegated": _sorted(delegated),
+            "unavailable": _sorted(unavailable),
+        }
 
     def current_saves(self, for_agent: str) -> Dict[str, GameSave]:
         """对某 Agent 可见的各游戏眼下在哪个存档里：提供者名 → ``GameSave``。

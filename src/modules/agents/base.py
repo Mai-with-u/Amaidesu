@@ -463,6 +463,14 @@ class BaseAgent(abc.ABC):
         del source_dialogue
         return self.receive_prompt(content=content, source=source)
 
+    def capability_notes(self) -> Sequence[str]:
+        """供系统能力目录读取的额外能力说明（默认空；游戏 Agent 可暴露运行时能力清单）。
+
+        只读内存或已有缓存，不做 IO，不写入模型上下文；AgentControlProvider 的
+        framework_capabilities 对查询做匹配时使用，让其他 Agent 的能力能被发现。
+        """
+        return ()
+
     async def query_short_term_memory(
         self,
         query: str,

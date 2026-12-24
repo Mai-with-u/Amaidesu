@@ -330,6 +330,24 @@ class SkillSupport:
             return None
         return {str(entry["ability"]) for entry in abilities if isinstance(entry, dict) and entry.get("ability")}
 
+    def ability_catalog(self) -> List[Tuple[str, str]]:
+        """能力清单里已缓存的 (能力名, 说明) 列表；尚未读到或条目缺少说明时说明为空串。"""
+        listing = self._ability_listing
+        data = listing.get("data") if isinstance(listing, dict) else None
+        abilities = data.get("abilities") if isinstance(data, dict) else None
+        if not isinstance(abilities, list):
+            return []
+        result: List[Tuple[str, str]] = []
+        for entry in abilities:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("ability") or entry.get("id") or "").strip()
+            if not name:
+                continue
+            summary = str(entry.get("summary") or entry.get("description") or entry.get("title") or "").strip()
+            result.append((name, summary))
+        return result
+
     # ==================================================================
     # 技能目录与正文（内置 + 远端 + 自建）
     # ==================================================================

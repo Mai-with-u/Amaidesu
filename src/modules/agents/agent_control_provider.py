@@ -16,12 +16,17 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, ClassVar, Dict, Iterable, List, Mapping, Optional, Sequence
 
 from src.modules.agents.base import BaseAgent
+from src.modules.agents.cross_agent_requests import CrossAgentRequestTracker
 from src.modules.agents.delegation_board import find_item, read_board
 from src.modules.agents.delegation_core import DelegationCore, _emit_prompted
 from src.modules.agents.delegation_text import mark_prompt
 from src.modules.agents.game_tools import business_fail_result
 from src.modules.agents.lead import STREAMER_AGENT_NAME, CommentaryRequest, LeadCoordinator
 from src.modules.agents.manager import AgentManager
+from src.modules.events.names import CoreEvents
+from src.modules.events.payloads.agents import AgentLeadChangedPayload
+from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload
+from src.modules.events.payloads.tool_result import ToolResultPayload
 from src.modules.logging import get_logger
 from src.modules.tools.models import ToolCallAttachment, ToolExecutionResult, ToolInvocation, ToolSpec
 from src.modules.tools.provider import BaseToolProvider
@@ -56,6 +61,14 @@ _COMMENTARY_DESCRIPTION = (
 _SUGGEST_DESCRIPTION = (
     "在游戏自主主控期间，向当前主控游戏 Agent 转达观众建议、点菜或善意提醒。"
     "不建委派记录、不强杀或打断游戏正在执行的行动，由游戏方结合当前局面自行决定是否采纳。"
+    "受理回执带跨 Agent 请求号和状态；受理不等于完成，结果以协议状态查询与目标后续回执为准。"
+)
+
+#: 系统能力查询工具说明（仅主播可见）：查询系统里当前 Agent 自己、其他 Agent 与暂不可用的能力
+_CAPABILITIES_DESCRIPTION = (
+    "按关键词查询系统当前可用的能力，来源是实时工具注册表与其他 Agent 的运行时能力清单。"
+    "结果区分：当前能直接执行、其他 Agent 能执行并可转交（附转交工具）、以及已注册但停用/熔断/未就绪。"
+    "当前工具表不是系统能力全集；遇到自己的工具表里没有的请求，先查这里再决定自己办、转交还是如实说明限制。"
 )
 
 
@@ -156,6 +169,7 @@ class AgentControlProvider(BaseToolProvider):
     # 生产组合根接场次管理器的 wrapup_active_pk）；缺席时视为不在收尾（不拦）
     wrapup_active_provider: Optional[Callable[[], bool]] = None
     _delegation: DelegationCore = field(init=False, repr=False)
+    _cross_requests: CrossAgentRequestTracker = field(init=False, repr=False)
 
     category: ClassVar[str] = "framework"
     # 名册增删时由 AgentManager 触发 ToolRegistry.refresh_provider_tools，动态刷新候选列表与主从工具
@@ -168,6 +182,20 @@ class AgentControlProvider(BaseToolProvider):
                 self.task_records = self.delegation_core._task_records
         else:
             self._delegation = DelegationCore(self.manager, self.task_records, self.event_bus, self.clock)
+        self._cross_requests = CrossAgentRequestTracker(clock=self._now_ms)
+        if self.event_bus is not None:
+            self.event_bus.on(
+                CoreEvents.TOOL_RESULT_WILDCARD,
+                self._on_tool_result_event,
+                model_class=ToolResultPayload,
+            )
+            self.event_bus.on(CoreEvents.LIVE_STARTED, self._on_live_boundary, model_class=LiveStartedPayload)
+            self.event_bus.on(CoreEvents.LIVE_ENDED, self._on_live_boundary, model_class=LiveEndedPayload)
+            self.event_bus.on(
+                CoreEvents.AGENT_LEAD_CHANGED,
+                self._on_lead_changed_clear_requests,
+                model_class=AgentLeadChangedPayload,
+            )
 
     def _now_ms(self) -> int:
         """统一取当前毫秒时间戳（优先走注入的假时钟，便于确定性测试）。"""
@@ -183,11 +211,25 @@ class AgentControlProvider(BaseToolProvider):
 
     async def cleanup(self) -> None:
         """随 ToolRegistry.stop_providers 停止看门狗低频巡检循环。"""
+        if self.event_bus is not None:
+            try:
+                self.event_bus.off(CoreEvents.TOOL_RESULT_WILDCARD, self._on_tool_result_event)
+                self.event_bus.off(CoreEvents.LIVE_STARTED, self._on_live_boundary)
+                self.event_bus.off(CoreEvents.LIVE_ENDED, self._on_live_boundary)
+                self.event_bus.off(CoreEvents.AGENT_LEAD_CHANGED, self._on_lead_changed_clear_requests)
+            except Exception as exc:  # noqa: BLE001 退订失败不阻断停机
+                logger.warning(f"退订跨 Agent 请求工具结果监听失败（已忽略）: {exc}")
         await self._delegation.stop()
 
     def list_tools(self) -> Iterable[ToolSpec]:
         """基础四件（委派/递话/状态/结单）；启用动态主从且存在自主候选时追加解说与建议工具。"""
-        specs: List[ToolSpec] = [self._delegate_spec(), self._prompt_spec(), _TASK_STATUS_SPEC, _TASK_SETTLE_SPEC]
+        specs: List[ToolSpec] = [
+            self._delegate_spec(),
+            self._prompt_spec(),
+            _TASK_STATUS_SPEC,
+            _TASK_SETTLE_SPEC,
+            self._capabilities_spec(),
+        ]
         if self.lead_coordinator is not None:
             candidates = [name for name in self.lead_coordinator.lead_capable_agents() if name != STREAMER_AGENT_NAME]
             if candidates:
@@ -254,6 +296,24 @@ class AgentControlProvider(BaseToolProvider):
 
     def guide_for(self, agent_name: str) -> str:
         """framework 工具清单的使用说明：随动态主从状态自动切换，主播主控态保持原样。"""
+        if not self.has_tools_for(agent_name):
+            return ""
+        base = self._base_guide_for(agent_name)
+        if agent_name == STREAMER_AGENT_NAME:
+            capability_line = (
+                "当前工具表不是系统能力全集：遇到自己的工具表里没有的请求，先用 framework_capabilities 查"
+                "当前启用工具、其他执行方和暂不可用的能力，再决定自己办、转交（framework_delegate / "
+                "framework_prompt，游戏主控态用 framework_suggest）或如实说明当前没有可用途径；"
+                "不要只凭自己的工具列表就断言办不到。"
+            )
+            base = f"{base}\n{capability_line}" if base else capability_line
+            recent = self._cross_requests.summary_lines(limit=4)
+            if recent:
+                base += "\n【跨 Agent 请求】\n" + "\n".join(f"- {line}" for line in recent)
+        return base
+
+    def _base_guide_for(self, agent_name: str) -> str:
+        """原有主从/委派说明；能力发现与请求状态由 guide_for 追加。"""
         if self.lead_coordinator is not None and self.lead_coordinator.is_game_lead:
             lead_name = self.lead_coordinator.active_lead_agent or ""
             if agent_name == lead_name:
@@ -279,6 +339,29 @@ class AgentControlProvider(BaseToolProvider):
         if not roster:
             return ""
         return self._format_delegation_guide(roster)
+
+    def _capabilities_spec(self) -> ToolSpec:
+        """系统能力查询工具：只对主播开放，按需查，不常驻进所有 Agent 上下文。"""
+        return ToolSpec(
+            name="capabilities",
+            description=_CAPABILITIES_DESCRIPTION,
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "要做的事或能力关键词（如“截图 发群”“记地点”）；留空列出当前启用的执行方与能力概览",
+                    },
+                    "agent": {
+                        "type": "string",
+                        "description": "可选：只看某个 Agent 的能力",
+                    },
+                },
+            },
+            kind="sync",
+            provider=PROVIDER_NAME,
+            visible_to=[STREAMER_AGENT_NAME],
+        )
 
     def _delegate_spec(self) -> ToolSpec:
         roster = self._roster("receive_delegation")
@@ -470,6 +553,8 @@ class AgentControlProvider(BaseToolProvider):
                     invoking_agent=invocation.invoking_agent,
                     attachment=invocation.attachment,
                 )
+            if name == "framework_capabilities":
+                return self._invoke_capabilities(args, invoking_agent=invocation.invoking_agent)
             return ToolExecutionResult(
                 tool_name=name,
                 success=False,
@@ -742,11 +827,16 @@ class AgentControlProvider(BaseToolProvider):
         )
         ack = await self.lead_coordinator.submit_commentary(caller_agent, req)
         finished_ms = self._now_ms()
+        ack_payload = ack.model_dump()
+        if not ack_payload.get("utterance_id"):
+            ack_payload.pop("utterance_id", None)
+        if not ack_payload.get("delivery_pending"):
+            ack_payload.pop("delivery_pending", None)
         if ack.accepted:
             return ToolExecutionResult(
                 tool_name=tool_name,
                 success=True,
-                structured_content=ack.model_dump(),
+                structured_content=ack_payload,
                 timestamp_ms=finished_ms,
                 duration_ms=max(0, finished_ms - started_ms),
             )
@@ -760,7 +850,7 @@ class AgentControlProvider(BaseToolProvider):
             success=False,
             failure_kind="business",
             error_message=reason_text,
-            structured_content=ack.model_dump(),
+            structured_content=ack_payload,
             timestamp_ms=finished_ms,
             duration_ms=max(0, finished_ms - started_ms),
         )
@@ -809,6 +899,9 @@ class AgentControlProvider(BaseToolProvider):
         """执行 framework_suggest：向当前主控游戏 Agent 转达非强杀观众建议并透传观众原话。"""
         tool_name = "framework_suggest"
         started_ms = self._now_ms()
+        caller_agent = (invoking_agent or "").strip()
+        if caller_agent and caller_agent != STREAMER_AGENT_NAME:
+            return business_fail_result(tool_name, started_ms, "framework_suggest 仅对主播开放，游戏 Agent 不能调用")
         if self.lead_coordinator is None:
             return ToolExecutionResult(
                 tool_name=tool_name,
@@ -820,6 +913,33 @@ class AgentControlProvider(BaseToolProvider):
             return business_fail_result(tool_name, started_ms, "suggest 需要非空的 content（观众建议或提醒）")
         target = str(args.get("agent", "") or "").strip() or None
         source = (invoking_agent or "").strip() or (caller or "").strip() or STREAMER_AGENT_NAME
+        lead_target = ""
+        if self.lead_coordinator is not None:
+            lead_target = (
+                str(self.lead_coordinator.active_lead_agent or "") if self.lead_coordinator.is_game_lead else ""
+            )
+        target_hint = target or lead_target
+        # 先确认当前主控态与目标仍匹配，再允许命中未完成请求的去重；否则旧成功/旧请求会绕过
+        # LeadCoordinator 的 not_in_game_lead / target_not_leading 门禁。
+        lead_allows = bool(lead_target) and (target is None or target == lead_target)
+        if target_hint and lead_allows:
+            existing = self._cross_requests.find_duplicate(source=source, target=target_hint, intent=content)
+            if existing is not None:
+                finished_ms = self._now_ms()
+                return ToolExecutionResult(
+                    tool_name=tool_name,
+                    success=True,
+                    structured_content={
+                        **existing.to_dict(),
+                        "accepted": True,
+                        "deduplicated": True,
+                        "note": "同一请求仍在处理中，未重复派发；受理不等于完成，结果以请求状态为准。",
+                    },
+                    timestamp_ms=finished_ms,
+                    duration_ms=max(0, finished_ms - started_ms),
+                )
+        matched_tools = self._target_tools_for_query(target_hint, content) if target_hint else []
+        requires_photo = any(word in content for word in ("截图", "照片", "图片", "拍张", "拍一张", "photo"))
         source_dialogue = self._extract_source_dialogue(attachment, args)
         result = await self.lead_coordinator.send_suggestion(
             content,
@@ -829,10 +949,28 @@ class AgentControlProvider(BaseToolProvider):
         )
         finished_ms = self._now_ms()
         if result.get("accepted"):
+            target_name = str(result.get("target") or target_hint or "").strip()
+            request, created = self._cross_requests.create(
+                source=source,
+                target=target_name,
+                intent=content,
+                matched_tools=matched_tools,
+                requires_photo=requires_photo,
+            )
+            payload = {
+                **result,
+                **request.to_dict(),
+                "accepted": True,
+                "deduplicated": not created,
+                "note": (
+                    "已受理转达不等于完成；只有目标回执携带同一请求号时才推进状态，"
+                    "其余情况保持进行中直至超时，可用 framework_task_status 查请求号。"
+                ),
+            }
             return ToolExecutionResult(
                 tool_name=tool_name,
                 success=True,
-                structured_content=result,
+                structured_content=payload,
                 timestamp_ms=finished_ms,
                 duration_ms=max(0, finished_ms - started_ms),
             )
@@ -855,6 +993,19 @@ class AgentControlProvider(BaseToolProvider):
 
     def _invoke_task_status(self, args: Dict[str, Any], *, caller: str) -> ToolExecutionResult:
         started_ms = now_ms()
+        requested_id = str(args.get("task_id", "") or "").strip()
+        if not requested_id:
+            item_hint = str(args.get("item", "") or "").strip()
+            if item_hint.startswith("req_"):
+                requested_id = item_hint
+        if requested_id:
+            request = self._cross_requests.get(requested_id)
+            if request is not None:
+                return ToolExecutionResult(
+                    tool_name="framework_task_status",
+                    success=True,
+                    structured_content={"task_kind": "cross_agent_request", **request.to_dict()},
+                )
         if self.task_records is None:
             return ToolExecutionResult(
                 tool_name="framework_task_status",
@@ -906,6 +1057,185 @@ class AgentControlProvider(BaseToolProvider):
             success=True,
             structured_content=payload,
         )
+
+    # -------------------- 系统能力发现与跨 Agent 请求 --------------------
+
+    def _agent_names(self) -> List[str]:
+        list_agents = getattr(self.manager, "list_agents", None)
+        if not callable(list_agents):
+            return []
+        try:
+            return [str(name) for name in list_agents()]
+        except Exception as exc:  # noqa: BLE001 名册读失败只按无其他 Agent 处理
+            logger.warning(f"读取 Agent 名册失败（能力目录只保留本 Agent）: {exc}")
+            return []
+
+    def _agent_notes(self) -> Dict[str, List[str]]:
+        notes: Dict[str, List[str]] = {}
+        get_agent = getattr(self.manager, "get_agent_by_name", None)
+        if not callable(get_agent):
+            return notes
+        for name in self._agent_names():
+            agent = get_agent(name)
+            fn = getattr(agent, "capability_notes", None)
+            if not callable(fn):
+                continue
+            try:
+                items = [str(item).strip() for item in fn() if str(item).strip()]
+            except Exception as exc:  # noqa: BLE001 单个 Agent 的能力说明失败不拖垮目录
+                logger.warning(f"读取 Agent '{name}' 能力说明失败（跳过）: {exc}")
+                continue
+            if items:
+                notes[name] = items
+        return notes
+
+    def _target_tools_for_query(self, target: str, query: str) -> List[str]:
+        registry = getattr(self.manager, "tool_registry", None)
+        if registry is None:
+            return []
+        try:
+            result = registry.search_capabilities(
+                for_agent=target,
+                query=query,
+                agent_names=(target,),
+                agent_notes={target: self._agent_notes().get(target, [])},
+            )
+        except Exception as exc:  # noqa: BLE001 工具目录查询失败时不做自动完成映射
+            logger.warning(f"为目标 '{target}' 匹配能力工具失败（跳过）: {exc}")
+            return []
+        return [str(item.get("tool") or "") for item in result.get("direct", []) if item.get("tool")]
+
+    def _invoke_capabilities(self, args: Dict[str, Any], *, invoking_agent: str = "") -> ToolExecutionResult:
+        """按实时注册表与 Agent 运行时能力清单回答能力查询，并给出可用的转交入口。"""
+        started_ms = self._now_ms()
+        caller_agent = (invoking_agent or "").strip()
+        if caller_agent and caller_agent != STREAMER_AGENT_NAME:
+            return business_fail_result("framework_capabilities", started_ms, "framework_capabilities 仅对主播开放")
+        query = str(args.get("query", "") or "").strip()
+        only_agent = str(args.get("agent", "") or "").strip()
+        caller = (invoking_agent or "").strip() or STREAMER_AGENT_NAME
+        registry = getattr(self.manager, "tool_registry", None)
+        if registry is None:
+            return ToolExecutionResult(
+                tool_name="framework_capabilities",
+                success=False,
+                error_message="工具注册表未注入，暂时无法查询系统能力",
+            )
+        agent_names = self._agent_names()
+        if only_agent and only_agent not in agent_names:
+            agent_names.append(only_agent)
+        notes = self._agent_notes()
+        if only_agent:
+            notes = {only_agent: notes.get(only_agent, [])}
+        result = registry.search_capabilities(
+            for_agent=caller,
+            query=query,
+            agent_names=agent_names,
+            agent_notes=notes,
+        )
+        lead_agent = ""
+        if self.lead_coordinator is not None and self.lead_coordinator.is_game_lead:
+            lead_agent = str(self.lead_coordinator.active_lead_agent or "")
+        delegable = set(self._roster("receive_delegation"))
+        promptable = set(self._roster("receive_prompt"))
+        for bucket_name in ("direct", "delegated", "unavailable"):
+            items = result.get(bucket_name, [])
+            if only_agent:
+                items = (
+                    [item for item in items if item.get("agent") in (only_agent, "")] if bucket_name != "direct" else []
+                )
+                result[bucket_name] = items
+            for item in items:
+                agent = str(item.get("agent") or "")
+                if bucket_name != "delegated" or not agent:
+                    continue
+                if lead_agent and agent == lead_agent:
+                    item["request_via"] = "framework_suggest"
+                    item["note"] = "当前主控游戏 Agent：用 framework_suggest 非强杀转达，不打断正在进行的行动"
+                elif agent in delegable:
+                    item["request_via"] = "framework_delegate"
+                    item["note"] = "可新建委派（有空或排队）或把补充要求写进 framework_prompt"
+                elif agent in promptable:
+                    item["request_via"] = "framework_prompt"
+                else:
+                    item["request_via"] = ""
+                    item["note"] = "该执行方当前没有可用的跨 Agent 转交入口"
+        descriptions = getattr(self.manager, "descriptions", {}) or {}
+        result["agents"] = [
+            {"name": name, "description": str(descriptions.get(name, "") or "")}
+            for name in agent_names
+            if name != caller
+        ]
+        has_any = any(result.get(key) for key in ("direct", "delegated", "unavailable"))
+        result["query"] = query
+        result["matched"] = has_any
+        if not has_any:
+            result["conclusion"] = "not_found_in_enabled_system"
+            result["note"] = (
+                "当前启用的工具与执行方里没有匹配的能力；可能是未启用、当前无权限或系统确实不支持。"
+                "不要仅凭当前 Agent 自己的工具表断言系统永远办不到；向观众说明当前没有可用途径即可。"
+            )
+        elif query and not (result.get("direct") or result.get("delegated")):
+            result["conclusion"] = "temporarily_unavailable"
+            result["note"] = "找到了对应能力，但相关工具当前停用、熔断或提供方未就绪，暂时不可用。"
+        else:
+            result["conclusion"] = "available"
+        finished_ms = self._now_ms()
+        return ToolExecutionResult(
+            tool_name="framework_capabilities",
+            success=True,
+            structured_content=result,
+            timestamp_ms=finished_ms,
+            duration_ms=max(0, finished_ms - started_ms),
+        )
+
+    async def _on_tool_result_event(self, event_name: str, payload: ToolResultPayload, source: str) -> None:
+        """目标 Agent 的工具结果推进跨 Agent 请求生命周期（旁路，异常只记日志）。"""
+        try:
+            caller_source = str(payload.caller_source or "").strip()
+            target = caller_source.removesuffix("-react")
+            if not target:
+                return
+            result = dict(payload.result) if isinstance(payload.result, dict) else {}
+            arguments = dict(payload.arguments or {})
+            request_id = ""
+            for container in (arguments, result):
+                value = container.get("request_id") if isinstance(container, dict) else None
+                if isinstance(value, str) and value.strip():
+                    request_id = value.strip()
+                    break
+            updated = self._cross_requests.on_tool_result(
+                target=target,
+                tool_name=str(payload.tool_name or "").strip(),
+                success=payload.status == "success",
+                arguments=arguments,
+                result=result,
+                request_id=request_id,
+            )
+            for request in updated:
+                logger.info(
+                    f"[跨 Agent 请求] {request.request_id} {request.status} "
+                    f"target={request.target} tool={payload.tool_name}"
+                )
+        except Exception as exc:  # noqa: BLE001 旁路记录异常不影响工具结果
+            logger.warning(f"更新跨 Agent 请求状态失败（已忽略）: {exc}")
+
+    async def _on_live_boundary(self, event_name: str, payload: Any, source: str) -> None:
+        """直播场次切换时清空跨 Agent 请求：旧场次请求、结果和迟到回执不进入新场次。"""
+        del event_name, payload, source
+        self._cross_requests.clear()
+
+    async def _on_lead_changed_clear_requests(
+        self, event_name: str, payload: AgentLeadChangedPayload, source: str
+    ) -> None:
+        """主控权切换后旧目标的建议请求作废，避免切换到主播/别的游戏后仍被推进。"""
+        del event_name, source
+        logger.info(f"主控切换为 {payload.mode}（{payload.lead_agent}），清空未结跨 Agent 请求")
+        if payload.mode == "game" and payload.lead_agent:
+            # 只保留切换后当前主控目标的请求，避免异步派发的主控事件误删随后新建的请求
+            self._cross_requests.retain_target(payload.lead_agent)
+        else:
+            self._cross_requests.clear()
 
 
 def build_agent_control_provider(
