@@ -114,6 +114,10 @@ class LiveRuntimeState:
         self.last_signal_id: int = 0
         self.active_signals: Dict[int, LiveSignalEntry] = {}
         self.delivered_signal_ids: Set[int] = set()
+        # 最近一次已成功回写 MaiGO 的便条状态快照：重复更新/重复 done 在本地幂等返回，不再二次外发
+        self.signal_update_receipts: Dict[int, Dict[str, Any]] = {}
+        # 同一便条的更新串行化：两个 Agent 并发调用时后到者看到前者的回执，避免重复上传/PATCH
+        self.signal_update_locks: Dict[int, asyncio.Lock] = {}
         self.current_game: str = ""
         self.current_activity: str = ""
         self.recent_highlights: List[str] = []
@@ -340,6 +344,8 @@ class CheckoutCoordinator:
         self._live.last_signal_id = 0
         self._live.active_signals.clear()
         self._live.delivered_signal_ids.clear()
+        self._live.signal_update_receipts.clear()
+        self._live.signal_update_locks.clear()
         self._photo_buffer.clear()
         self._live.current_activity = ""
         self._live.recent_highlights.clear()

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import re
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Set, Tuple
 from uuid import uuid4
@@ -195,9 +195,23 @@ class LiveSignalsCoordinator:
                 reply_note=str(item.get("reply_note") or "").strip(),
                 created_at_ms=int(item.get("created_at_ms") or self._clock_ms()),
             )
+            receipt = self._live.signal_update_receipts.get(sig_id)
+            if receipt is not None:
+                # 本地已成功回写的状态（done/deferred/accepted）优先于迟到的服务端旧快照
+                entry.status = str(receipt.get("status") or entry.status)
+                if receipt.get("result"):
+                    entry.reply_note = str(receipt.get("result") or "")
             # 群友轻想法（kind="idea"）不计入本场必须结案的待办事项池，仅做一次性低权投递与去重
             if entry.kind != "idea":
+                existing = self._live.active_signals.get(sig_id)
+                if existing is not None and (receipt is not None or existing.status in ("done", "deferred")):
+                    # 本地已更新或已结单的便条不被服务端迟到的 pending/delivered 快照覆盖
+                    entry = replace(existing)
                 self._live.active_signals[sig_id] = entry
+            if receipt is not None or entry.status in ("done", "deferred"):
+                # 本地已回写过的便条（done/deferred/accepted）迟到的服务端快照只保留本地状态，不再次投递也不改回 delivered
+                self._live.delivered_signal_ids.add(sig_id)
+                continue
             if sig_id in self._live.delivered_signal_ids:
                 continue
             if self._received_log is not None and self._received_log.enabled:
@@ -265,8 +279,59 @@ class LiveSignalsCoordinator:
         state = self._live.active_state()
         if state is None:
             return {"ok": False, "error": "当前未处于活跃直播签出状态，无法更新跨端便条"}
+        sig_id = int(signal_id)
+        lock = self._live.signal_update_locks.get(sig_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._live.signal_update_locks[sig_id] = lock
+        async with lock:
+            return await self._update_live_signal_locked(
+                sig_id,
+                state.checkout_id,
+                status=status,
+                result=result,
+                photo_id=photo_id,
+            )
+
+    async def _update_live_signal_locked(
+        self,
+        sig_id: int,
+        checkout_id: str,
+        *,
+        status: str,
+        result: str = "",
+        photo_id: str = "",
+    ) -> Dict[str, Any]:
+        """持有该便条互斥锁后的更新主体：检查回执 → 上传 → PATCH → 写本地回执。"""
+        status = str(status or "").strip().lower()
         clean_res = " ".join((result or "").split()).strip()[:500]
-        media_id, upload_err = await self._upload_photo_for_signal(photo_id)
+        clean_photo = (photo_id or "").strip()
+        entry = self._live.active_signals.get(sig_id)
+        receipt = self._live.signal_update_receipts.get(sig_id)
+        if entry is not None and entry.status == "done":
+            if status == "done":
+                return self._idempotent_signal_response(sig_id, entry.status, entry.reply_note)
+            return {
+                "ok": False,
+                "error": f"便条 #{sig_id} 已结单（done），不能改回 {status}",
+            }
+        if receipt is not None:
+            if receipt.get("status") == "done":
+                if status == "done":
+                    return self._idempotent_signal_response(sig_id, "done", str(receipt.get("result") or ""))
+                return {
+                    "ok": False,
+                    "error": f"便条 #{sig_id} 已结单（done），不能改回 {status}",
+                }
+            if (
+                receipt.get("status") == status
+                and receipt.get("result") == clean_res
+                and receipt.get("photo_id") == clean_photo
+            ):
+                return self._idempotent_signal_response(sig_id, status, clean_res)
+        if entry is not None and entry.status == status and entry.reply_note == clean_res and not clean_photo:
+            return self._idempotent_signal_response(sig_id, status, clean_res)
+        media_id, upload_err = await self._upload_photo_for_signal(clean_photo)
         if upload_err is not None:
             return {"ok": False, "error": upload_err}
         patch_body: Dict[str, Any] = {"status": status, "reply_note": clean_res}
@@ -274,29 +339,34 @@ class LiveSignalsCoordinator:
             patch_body["media_id"] = media_id
         try:
             updated = await self._client.patch_signal(
-                state.checkout_id,
-                int(signal_id),
+                checkout_id,
+                sig_id,
                 patch_body,
             )
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"同步便条状态给 MaiGO 失败：{_format_exc(exc)}"}
 
-        entry = self._live.active_signals.get(int(signal_id))
         if entry is not None:
             entry.status = status
             if clean_res:
                 entry.reply_note = clean_res
+        self._live.signal_update_receipts[sig_id] = {
+            "status": status,
+            "result": clean_res,
+            "photo_id": clean_photo,
+            "media_id": media_id or "",
+        }
         if status == "done":
-            summary_hl = clean_res or (f"已完成：{entry.content}" if entry is not None else f"已完成便条 #{signal_id}")
+            summary_hl = clean_res or (f"已完成：{entry.content}" if entry is not None else f"已完成便条 #{sig_id}")
             self._record_live_highlight(summary_hl)
         photo_clause = "（已附带游戏截图，原群会先收到图再看到回复）" if media_id else ""
         resp: Dict[str, Any] = {
             "ok": True,
-            "signal_id": int(signal_id),
+            "signal_id": sig_id,
             "status": str(updated.get("status") or status),
             "result": clean_res,
             "message": (
-                f"便条 #{signal_id} 已更新为 {status}"
+                f"便条 #{sig_id} 已更新为 {status}"
                 + (f"，结果会自动回传给原群{photo_clause}。" if status in ("done", "deferred") else "。")
             ),
         }
@@ -307,6 +377,18 @@ class LiveSignalsCoordinator:
         if clean_res:
             self._record_live_receipt(clean_res)
         return resp
+
+    def _idempotent_signal_response(self, signal_id: int, status: str, result: str) -> Dict[str, Any]:
+        """重复提交同一便条状态/结果时按幂等成功返回，不再次上传图片或回写外部群。"""
+        logger.info(f"跨端便条 #{signal_id} 重复提交 {status}，按幂等成功处理且未重复外发")
+        return {
+            "ok": True,
+            "idempotent": True,
+            "signal_id": int(signal_id),
+            "status": status,
+            "result": result,
+            "message": f"便条 #{signal_id} 已经是 {status}，本次重复提交按幂等成功处理，没有重复回传。",
+        }
 
     async def post_to_group(
         self,
