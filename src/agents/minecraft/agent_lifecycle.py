@@ -53,6 +53,7 @@ class LifecycleMixin:
             # 聊天流：系统死亡播报走生物名册，任务中旁听玩家游戏公屏与主播替角色发出的游戏公屏话（空闲零消耗）
             self._event_bus.on(CoreEvents.GAME_CHAT_RECEIVED, self._on_game_chat, model_class=GameChatPayload)
             self._event_bus.on(CoreEvents.GAME_SELF_CHATTED, self._on_self_chatted, model_class=GameSelfChattedPayload)
+        self._tts_delivery.bind()
         self._logger.info("MinecraftAgent 已启动（命令驱动：等待委派指令；当前收工态，开播后接受委派）")
 
     async def _on_live_started(self, event_name: str, payload: LiveStartedPayload, source: str) -> None:
@@ -61,6 +62,9 @@ class LifecycleMixin:
         self._live_active = True
         self._current_session_id = payload.live_session_id
         self._reset_silence_nudge_streak()
+        # 新场次清空上一场遗留的自动拍图预算与最近帧，避免旧场次画面/额度带入当前直播。
+        self._step_picture_budget.reset()
+        self._last_step_frame = None
         # 新场次开播先等待残留合批定时器彻底退出，再清空上场游戏公屏门控与纯内存本场短期记忆
         await self._cancel_chat_flush_task(await_done=True)
         self._reset_session_chat_and_memory()
@@ -84,6 +88,8 @@ class LifecycleMixin:
         del event_name, source
         self._live_active = False
         self._pending_silence_nudge_commentary = False
+        self._step_picture_budget.reset()
+        self._last_step_frame = None
         # 若下播瞬间仍处于游戏自主主控态，先经协调器或本机收手退出主控并取消在跑目标，防止残留主控态跨场
         if self._in_lead_mode:
             if self._lead_coordinator is not None and self._lead_coordinator.is_agent_leading(self.name):
@@ -113,6 +119,14 @@ class LifecycleMixin:
         self._reset_lead_idle_state()
         # 攒着的互动通知一并作废：下一场开播时冒出上一场的蹲起只是过时的事
         self._interaction_throttle.clear()
+        self._social_gifts.clear()
+        self._repeat_failures.clear()
+        self._outspoken_claims.clear()
+        self._recent_evidence.clear()
+        self._last_death_at_ms = 0
+        self._tts_utterance_results.clear()
+        self._pending_gift_ack_by_utterance.clear()
+        self._danger_until_ms = 0
         self._wait_progress.reset()
         self._solo_pacing.reset()
         self._last_self_coords = None
@@ -128,6 +142,24 @@ class LifecycleMixin:
             f"场次已结束（id={payload.live_session_id}）：minecraft 收工"
             f"（在途批跑完当前步即停；丢弃 {dropped} 条未处理消息；强制结算 {settled} 个悬置委派任务）"
         )
+
+    def _note_tts_utterance_status(self, utterance_id: str, status: str) -> None:
+        """记录近期语音结局；完播时才结清关联的送礼口播，未播出则把义务留在表里。"""
+        uid = str(utterance_id or "").strip()
+        if not uid:
+            return
+        self._tts_utterance_results[uid] = status
+        while len(self._tts_utterance_results) > 32:
+            self._tts_utterance_results.pop(next(iter(self._tts_utterance_results)))
+        summary = self._pending_gift_ack_by_utterance.pop(uid, "")
+        if not summary:
+            return
+        if status == "finished":
+            cleared = self._social_gifts.acknowledge(summary)
+            if cleared:
+                self._logger.info(f"送礼口播已实际播完，结清送礼义务（{len(cleared)} 份）")
+            return
+        self._logger.info("送礼口播未实际播出（failed/dropped），保留送礼义务等待补回应")
 
     async def _bind_agent_owned_mcp(self) -> None:
         """装配 Agent 私有 MCP server（[agents.minecraft.mcp]）——失败常驻重试。
@@ -297,6 +329,7 @@ class LifecycleMixin:
         if self._event_bus is not None:
             self._event_bus.off(CoreEvents.GAME_CHAT_RECEIVED, self._on_game_chat)
             self._event_bus.off(CoreEvents.GAME_SELF_CHATTED, self._on_self_chatted)
+        self._tts_delivery.unbind()
         await self._idle_prep.cancel()
         await self._fold_job.cancel()
         await self._goals.stop()
@@ -388,6 +421,16 @@ class LifecycleMixin:
     def list_tools(self) -> Iterable[ToolSpec]:
         """声明 Agent 专属工具（provider="minecraft"）。"""
         return list(self._tool_provider.list_tools())
+
+    def capability_notes(self) -> List[str]:
+        """对外能力目录：MaiCraft 已缓存的能力清单（lookup）逐项给出，供其他 Agent 发现可委派能力。"""
+        notes = [
+            f"游戏能力 {name}：{summary}" if summary else f"游戏能力 {name}"
+            for name, summary in self._skill_support.ability_catalog()
+        ]
+        if self._photo_buffer is not None:
+            notes.append("游戏内拍摄干净无标注画面并生成可分享的 photo_id；可配合副屏群发图")
+        return notes
 
     def _register_tools(self) -> None:
         if self._tool_registry is None:

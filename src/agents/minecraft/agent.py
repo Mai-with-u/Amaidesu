@@ -47,6 +47,9 @@ from src.agents.minecraft.glance import (
 )
 from src.agents.minecraft.goals import GoalWatch
 from src.agents.minecraft.interaction_throttle import InteractionThrottle
+from src.agents.minecraft.social_gifts import GiftLedger
+from src.agents.minecraft.repeat_failures import RepeatFailureGuard
+from src.agents.minecraft.statement_guard import OutspokenClaimLedger
 from src.agents.minecraft.lead_mode import (
     SpokenEchoBuffer,
 )
@@ -61,6 +64,7 @@ from src.agents.minecraft.others_food import FoodTakenLog
 from src.agents.minecraft.others_things import OthersThingsLog
 from src.agents.minecraft.picture import (
     PictureBudget,
+    StepPictureBudget,
 )
 from src.agents.minecraft.place_marks import NearPlaceTracker
 from src.agents.minecraft.problem_feedback import (
@@ -100,6 +104,7 @@ from src.modules.logging import get_logger
 from src.modules.skills import SkillLibrary
 from src.modules.storage.repos.learned_skills import LearnedSkillRepo
 from src.modules.tools.registry import ToolRegistry
+from src.modules.tts.delivery_status import UtteranceDeliveryTracker
 from src.modules.utils.time_utils import now_ms
 from src.modules.vision.vlm_reader import LlmVisionTextReader
 
@@ -587,6 +592,23 @@ class MinecraftAgent(
         # 互动叫醒按人节流：同一个玩家叫醒过一次，20 秒内他再来的肢体动作先攒着，到点合成一条再叫醒，
         # 免得有人连着蹲就一分钟叫醒她十来次（每次都要调一次模型）
         self._interaction_throttle = InteractionThrottle(self._clock)
+        # 明确送礼的回应义务：普通肢体动作走按人节流，明确赠礼必须留下语义回应，未回应时在安全时机重提
+        self._social_gifts = GiftLedger(clock=self._wall_clock_ms)
+        # 送礼口播等到 TTS 真正完播才结清：跟踪近期语音结局与尚未确认的口播感谢
+        self._tts_utterance_results: Dict[str, str] = {}
+        self._pending_gift_ack_by_utterance: Dict[str, str] = {}
+        self._tts_delivery = UtteranceDeliveryTracker(
+            event_bus=self._event_bus, on_status=self._note_tts_utterance_status
+        )
+        # 战斗/濒死窗口：危险期间不抢着提醒送礼，等脱离危险后的安全时机再提
+        self._danger_until_ms: int = 0
+        self._repeat_failures = RepeatFailureGuard()
+        # 已向观众表达过的重要事实与近期可核对回执：只用于后续真正矛盾时提醒一次自然更正
+        self._outspoken_claims = OutspokenClaimLedger()
+        self._recent_evidence: Deque[str] = deque(maxlen=24)
+        self._last_death_at_ms: int = 0
+        # Agent 侧耗时拆分：LLM 等待与工具执行等待分开累计，供慢调用排查与 observation 观测
+        self._latency_totals: Dict[str, int] = {"llm_ms": 0, "tools_ms": 0, "steps": 0}
         # 身体因模型调用失败而停下时的说法（主播看一眼时读到）；空串 = 没出故障。
         # 和"卡住了等主播拿主意"分开：出故障时重新派活不一定有用，主播不该以为身体在等她
         self._body_fault = ""
@@ -650,9 +672,22 @@ class MinecraftAgent(
         self._step_picture_enabled = config.step_picture.enabled
         # 发给模型的画面最宽像素：超过就在发送前等比缩小（读图 token 随像素数走）
         self._picture_max_width = config.picture.max_width
+        self._step_picture_budget = StepPictureBudget(
+            self._clock,
+            max_per_task=config.step_picture.max_per_task,
+            min_interval_ms=config.step_picture.min_interval_ms,
+            busy_backoff_ms=config.step_picture.busy_backoff_ms,
+        )
+        self._step_picture_max_stale_age_ms = max(0, int(config.step_picture.max_stale_frame_age_ms))
+        # 宿主拍图通道共用并发锁：主动看画面与自动行动步画面不同时撞 Mod 的"同时一张"限制
+        self._picture_capture_lock = asyncio.Lock()
         # 最近一次拍成的行动步画面（data URL 与尾注文字，不存句柄）：拍不成时重挂这张，
         # 注明可能过时；跨任务保留，不随任务边界重置（跨任务视觉连续）
-        self._last_step_frame: Optional[Tuple[str, str]] = None
+        self._last_step_frame: Optional[Tuple[str, str, float]] = None
+        # 最近一次已发布自身读数证据的签名与时刻：开局读数与紧随的模型自读可能给出同一份背包，
+        # 短窗内合并成一行，避免同一读数重复写证据；状态变化或过了窗口再记新行。
+        self._last_self_observation: Optional[Tuple[Tuple[Tuple[str, int], ...], str]] = None
+        self._last_self_observation_at_ms: int = 0
         self._picture_reader = LlmVisionTextReader(llm_manager=llm_manager)
         # 与 MaiGO 跨端工具共享的近期干净截图缓存池（可选；未启用 [maigo_sync] 时为 None）
         self._photo_buffer: Optional[PhotoSink] = photo_buffer
@@ -805,6 +840,9 @@ class MinecraftAgent(
             "batch_body_events": [dict(record) for record in self._batch_body_events],
             # 节流攒着、还没交给模型的互动通知条数
             "held_interactions": self._interaction_throttle.held_count(),
+            "pending_gifts": len(self._social_gifts.pending()),
+            "step_picture": self._step_picture_budget.snapshot(),
+            "latency": dict(self._latency_totals),
             "standing": self._wait_progress.standing,
             "stalled_seconds": self._wait_progress.stalled_seconds(),
             "stall_limit_seconds": self._wait_progress.current_limit_s,

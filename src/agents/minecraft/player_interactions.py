@@ -30,6 +30,7 @@ __all__ = [
     "format_companions_anchor",
     "player_of",
     "spar_interaction",
+    "tossed_gift_fact",
 ]
 
 #: Mod 肢体动作原话里的固定说法 → 登记用的动作名（按出现与否计，次数看打招呼的条数）
@@ -85,6 +86,17 @@ def _tossed(fact: str, name: str) -> str:
             seen.add(cleaned)
             clauses.append(cleaned)
     return "；".join(clauses)
+
+
+def tossed_gift_fact(event: Dict[str, Any]) -> str:
+    """肢体动作事件里明确朝她扔东西的分句（如 ``朝我扔了 3 个面包``）；没有则为空串。
+
+    只认 Mod 原话里明确朝她扔出的分句，普通掉落、手里拿着展示都不算送礼。
+    """
+    uuid, name = player_of(event)
+    del uuid
+    message = str(event.get("message") or "")
+    return _tossed(spoken_fact(message), name)
 
 
 def body_language_interactions(

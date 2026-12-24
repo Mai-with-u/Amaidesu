@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from src.agents.minecraft.goal_records import (
     use_air_misuse_hint,
 )
+from src.agents.minecraft.attention_matrix import item_name
 from src.agents.minecraft.wait_progress import self_coords
 from src.agents.minecraft.glance import (
     online_player_names,
@@ -35,6 +36,7 @@ from src.agents.minecraft.maicraft import (
 )
 from src.agents.minecraft.picture import (
     PICTURE_NOT_DESCRIBED,
+    is_picture_busy_error,
     is_picture_call,
     picture_images,
     picture_question,
@@ -54,11 +56,15 @@ from src.modules.context import (
     absorb_result_images,
     is_visual_caller,
 )
+from src.modules.events.names import CoreEvents
+from src.modules.events.payloads.game import GameSelfObservedPayload
+from src.modules.storage.evidence import format_self_observation
 from src.modules.tools.conversation import extract_image_data_urls, to_conversation_view
 from src.modules.tools.models import ToolExecutionResult, ToolInvocation
 from src.modules.vision.image_store import get_image_store
 
 from .agent_chat_gate import _extract_public_chat_messages_from_goal
+from .agent_reporting import _extract_sequence_self_chats
 from .config import MINECRAFT_PROFILE
 from .context import json_text
 
@@ -161,20 +167,25 @@ class ToolAbsorbMixin:
                 )
                 self._note_tool_receipt(name, arguments, split_observation)
                 return model_view_of(split_observation)
-        result = await self._tool_registry.invoke(
-            ToolInvocation(
-                tool_name=name,
-                arguments=arguments,
-                source="minecraft-react",
-                round_id=round_id,
-                caller_profile=MINECRAFT_PROFILE,
-                invoking_agent="minecraft",
-            )
+        invocation = ToolInvocation(
+            tool_name=name,
+            arguments=arguments,
+            source="minecraft-react",
+            round_id=round_id,
+            caller_profile=MINECRAFT_PROFILE,
+            invoking_agent="minecraft",
         )
+        if picture_call:
+            # 主动看画面与自动拍图共用宿主拍图通道锁，避免同时撞 Mod"同一时间只允许一张"限制
+            async with self._picture_capture_lock:
+                result = await self._tool_registry.invoke(invocation)
+        else:
+            result = await self._tool_registry.invoke(invocation)
         if name.startswith(f"{PROVIDER}_"):
             reply = reply_of(result)
             if name == OBSERVE and arguments.get("what") == "self" and reply.ok:
                 await self._sync_world_fields(reply.data, from_observation=True)
+                await self._publish_self_observation(reply.data)
             if picture_call and reply.ok:
                 picture_observation = await self._absorb_picture(arguments, reply, result)
                 self._note_tool_receipt(name, arguments, picture_observation)
@@ -448,7 +459,10 @@ class ToolAbsorbMixin:
         的额度，不进模型历史、晒图缓存与工具回执缓冲。
         """
         del feedback_id, created_at_ms
-        result = await self._call_maicraft_result(OBSERVE, {"what": "picture", "with_menu": True, "unlabeled": True})
+        async with self._picture_capture_lock:
+            result = await self._call_maicraft_result(
+                OBSERVE, {"what": "picture", "with_menu": True, "unlabeled": True}
+            )
         if result is None or not result.success:
             return None
         images = picture_images(result)
@@ -481,7 +495,17 @@ class ToolAbsorbMixin:
         if not self._step_picture_enabled or not is_visual_caller(self._llm, MINECRAFT_PROFILE):
             return
         try:
-            result = await self._call_maicraft_result(OBSERVE, {"what": "picture"})
+            now = self._clock()
+            skip_reason = self._step_picture_budget.skip_reason()
+            if not skip_reason and self._picture_capture_lock.locked():
+                skip_reason = "concurrent"
+            if skip_reason:
+                self._step_picture_budget.note_skip(skip_reason)
+                self._attach_cached_step_frame(skip_reason, now)
+                return
+            self._step_picture_budget.note_attempt()
+            async with self._picture_capture_lock:
+                result = await self._call_maicraft_result(OBSERVE, {"what": "picture"})
             reply = reply_of(result) if result is not None else None
             urls = extract_image_data_urls(result) if result is not None else []
             shot_ok = result is not None and result.success and reply is not None and reply.ok and bool(urls)
@@ -489,17 +513,43 @@ class ToolAbsorbMixin:
                 # 存缩过的图：重挂最近帧时直接用，不必每次重缩
                 url = self._shrink_picture_for_model(urls[0])
                 note = "宿主每个行动步自动拍的当前视角画面：" + json_text(reply.raw)
-                self._last_step_frame = (url, note)
-            elif self._last_step_frame is not None:
-                url, _ = self._last_step_frame
-                note = "这是最近一张拍成的画面，这次没能重拍，内容可能已过时。"
-                self._logger.debug("行动步画面这次没拍成，重挂最近拍成的一张")
+                captured_at = self._clock()
+                self._last_step_frame = (url, note, captured_at)
+                self._step_picture_budget.note_success()
+                self._transient_images.add([get_image_store().put(url)], source="行动步画面", note=note)
             else:
-                self._logger.debug("行动步画面这次没拍成且没有最近拍成帧，本步不附图")
+                busy = is_picture_busy_error(reply)
+                self._step_picture_budget.note_failure(busy=busy)
+                self._logger.debug(f"行动步画面这次没拍成（busy={busy}），重挂最近拍成的一张（若有）")
+                self._attach_cached_step_frame("busy" if busy else "failed", self._clock())
                 return
-            self._transient_images.add([get_image_store().put(url)], source="行动步画面", note=note)
         except Exception as exc:  # noqa: BLE001 - 挂图失败绝不打断行动循环
+            self._step_picture_budget.note_failure(busy=False)
             self._logger.warning(f"行动步画面挂载失败（忽略，不影响本步推理）: {exc}", exc=True)
+
+    def _attach_cached_step_frame(self, reason: str, now: float) -> None:
+        """复用最近拍成的自动画面；标注真实年龄与没重拍的原因，太旧则不再挂载。"""
+        if self._last_step_frame is None:
+            self._logger.debug("行动步画面没有最近拍成帧，本步不附图")
+            return
+        url, _, captured_at = self._last_step_frame
+        age_s = max(0.0, now - captured_at)
+        if self._step_picture_max_stale_age_ms > 0 and age_s * 1000 > self._step_picture_max_stale_age_ms:
+            self._step_picture_budget.note_skip("stale")
+            self._logger.debug(f"最近行动步画面已过期（{age_s:.1f}s），本步不附图")
+            return
+        if reason == "interval":
+            prefix = f"距上次自动拍图不到 {self._step_picture_budget.min_interval_s:.1f} 秒，这次没能重拍；"
+        elif reason == "busy":
+            prefix = "上一张自动拍图遇到相机忙或限频，这次没能重拍；"
+        elif reason == "budget":
+            prefix = "本任务自动拍图额度已用完，这次没能重拍；"
+        elif reason == "concurrent":
+            prefix = "另一路拍图正在进行，这次没能重拍；"
+        else:
+            prefix = "这次没能重拍；"
+        note = f"{prefix}这是最近拍成的一张画面（约 {int(round(age_s))} 秒前），内容可能已过时。"
+        self._transient_images.add([get_image_store().put(url)], source="行动步画面", note=note)
 
     def _sync_todo_from_maigo_note(self, observation: Dict[str, Any]) -> None:
         """把 maigo_update_note 的终态同步到带 ``#便条编号`` 的待办项。"""
@@ -529,8 +579,49 @@ class ToolAbsorbMixin:
         """调 Mod ``observe(what="self")`` 取自身状态（复用宿主读取通道）；读不到返回 None。"""
         reply = await self._call_maicraft(OBSERVE, {"what": "self"})
         if reply.ok and isinstance(reply.data, Mapping):
+            await self._publish_self_observation(reply.data)
             return reply.data
         return None
+
+    async def _publish_self_observation(self, data: Mapping[str, Any]) -> None:
+        """把一次自身读数的背包与主手落成只落库证据；无总线、非直播中或没有读数时不发。
+
+        读数只给下播核验“当前持有”用，不唤醒主播、不进对话时间线。背包条目补上显示名，
+        核对声明里的中文物品名时不至于只剩英文 ID 对不上。事件由场次盖章拦截器归属当前场次。
+        """
+        if self._event_bus is None or not self._live_active:
+            return
+        raw_inventory = data.get("inventory")
+        inventory: List[Dict[str, Any]] = []
+        if isinstance(raw_inventory, list):
+            for entry in raw_inventory:
+                if not isinstance(entry, Mapping):
+                    continue
+                item = str(entry.get("item") or entry.get("id") or "").strip()
+                count = entry.get("count")
+                if not item or isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+                    continue
+                inventory.append({"item": item, "name": item_name(item), "count": count})
+        held_raw = data.get("held") or data.get("mainhand") or ""
+        held = str(held_raw).strip() if isinstance(held_raw, str) else ""
+        if not inventory and not held:
+            return
+        now_ms_value = self._wall_clock_ms()
+        signature = (tuple((str(item["item"]), int(item["count"])) for item in inventory), held)
+        if self._last_self_observation == signature and now_ms_value - self._last_self_observation_at_ms < 2_000:
+            return
+        save_id, save_name = self._world.save_fields()
+        payload = GameSelfObservedPayload(
+            game="minecraft",
+            inventory=inventory,
+            held=held,
+            save_id=save_id,
+            save_name=save_name,
+            timestamp_ms=now_ms_value,
+        )
+        self._last_self_observation = signature
+        self._last_self_observation_at_ms = now_ms_value
+        await self.emit_event(CoreEvents.GAME_SELF_OBSERVED, payload)
 
     def _mod_version(self) -> str:
         """游戏 Mod（MaiCraft）侧的版本标识：握手应答里对方自报的版本；连接没就绪时为空串。"""
@@ -574,8 +665,17 @@ class ToolAbsorbMixin:
         skip_chat_length_note: bool = False,
     ) -> None:
         """从 observe / execute / goal 的回复里同步坐标基线与目标运行：没结束的开始跟踪，状态变化记下，结束的收起。"""
-        if observation.get("ok") is not True:
+        is_commentary = name in ("framework_commentary", "framework:commentary")
+        if observation.get("ok") is not True and not (is_commentary and observation.get("accepted") is True):
             return
+        self._note_gift_acknowledgement(name, arguments, observation)
+        self._record_tool_evidence(name, arguments, observation)
+        if is_commentary and observation.get("accepted") is True and observation.get("spoken", True) is not False:
+            self._outspoken_claims.record_spoken(
+                str(arguments.get("summary") or ""),
+                at_ms=self._wall_clock_ms(),
+                correction=bool(arguments.get("correction")),
+            )
         # 副屏便条结单/暂缓/撤回后，同步把待办里带同一编号的事项标完成或移出，避免便条已结而待办仍挂着
         if name in ("maigo_update_note", "maigo:update_note"):
             self._sync_todo_from_maigo_note(observation)
@@ -610,6 +710,7 @@ class ToolAbsorbMixin:
             self._online_players = online_player_names(scene_reply)
             self._sync_nearby_player_uuids(data)
             return
+
         if name not in (EXECUTE, GOAL):
             return
         if name == EXECUTE and not skip_chat_length_note:
@@ -637,6 +738,14 @@ class ToolAbsorbMixin:
                 if _mutates_known_places(str(goal_arg.get("ability") or ""), arguments):
                     self._mark_known_places_dirty()
             return
+        if run.finished:
+            self._note_gift_ack_from_run(run)
+        if name == EXECUTE:
+            self._repeat_failures.note_arguments(run.goal_id, arguments)
+            if run.finished:
+                repeat_notice = self._repeat_failures.on_goal_finished(run, arguments)
+                if repeat_notice:
+                    _append_observation_note(observation, repeat_notice)
         if name == EXECUTE:
             run_ability_short = _ability_short_name(run.ability)
             if run_ability_short == "chat" or (
@@ -722,6 +831,102 @@ class ToolAbsorbMixin:
         if self._goals.tracking(run.goal_id):
             self._goal_records.note(run)
             self._goal_records.update_task_records(run)
+
+    def _settle_gift_ack_text(self, text: str) -> None:
+        if not self._social_gifts.has_pending():
+            return
+        cleared = self._social_gifts.acknowledge(text)
+        if cleared:
+            self._logger.info(f"送礼义务已得到语义回应并结清（{len(cleared)} 份）")
+
+    def _note_gift_acknowledgement(self, name: str, arguments: Dict[str, Any], observation: Mapping[str, Any]) -> None:
+        """主控口播只有实际播出（TTS 完播或未走 TTS 的已发声回执）才结清送礼义务。"""
+        if not self._social_gifts.has_pending():
+            return
+        if name in ("framework_commentary", "framework:commentary"):
+            if observation.get("spoken") is not True:
+                return
+            summary = str(arguments.get("summary") or "").strip()
+            if not summary:
+                return
+            utterance_id = str(observation.get("utterance_id") or "").strip()
+            if observation.get("delivery_pending") and utterance_id:
+                status = self._tts_utterance_results.get(utterance_id)
+                if status == "finished":
+                    self._settle_gift_ack_text(summary)
+                elif status in ("failed", "dropped"):
+                    self._logger.info("送礼口播未实际播出，保留送礼义务")
+                else:
+                    # 先登记，等 tts.utterance.finished 到达后再结清；failed/dropped 则义务继续保留
+                    self._pending_gift_ack_by_utterance[utterance_id] = summary
+                    self._logger.info(f"送礼口播已派发，等待 TTS 完播确认：{utterance_id}")
+                return
+            self._settle_gift_ack_text(summary)
+
+    def _note_gift_ack_from_run(self, run: GoalRun) -> None:
+        """目标终态确认后才按实际提交结果结清送礼义务，受理态不提前结清。"""
+        if not run.finished or run.result_status != "done" or not self._social_gifts.has_pending():
+            return
+        ability = _ability_short_name(run.ability)
+        result = run.result if isinstance(run.result, Mapping) else {}
+        details = result.get("details") if isinstance(result.get("details"), Mapping) else {}
+        if ability == "chat":
+            message = str(details.get("message") or "").strip()
+            if details.get("submitted") is True and "to" not in details and message and not message.startswith("/"):
+                self._settle_gift_ack_text(message)
+            return
+        if ability == "sequence":
+            for message in _extract_sequence_self_chats(run):
+                self._settle_gift_ack_text(message)
+            return
+        if ability == "body_language":
+            done_text = str(details.get("done") or "")
+            target = str(details.get("to") or "").strip()
+            if not target or not done_text or details.get("skipped"):
+                return
+            if not any(word in done_text for word in ("点头", "挥手", "鞠躬")):
+                return
+            cleared = self._social_gifts.acknowledge_gesture(target)
+            if cleared:
+                self._logger.info(f"动作回应已确认对 {target} 完成，结清送礼义务（{len(cleared)} 份）")
+
+    def _record_tool_evidence(self, name: str, arguments: Dict[str, Any], observation: Dict[str, Any]) -> None:
+        """把成功回执里的结果摘要收进近期证据池，供解说提交前核对与已播事实纠偏。"""
+        data = observation.get("data") if isinstance(observation.get("data"), dict) else {}
+        texts: List[str] = []
+        if name == OBSERVE and arguments.get("what") == "self" and data:
+            inventory = data.get("inventory") if isinstance(data.get("inventory"), list) else []
+            held = str(data.get("held") or data.get("mainhand") or "")
+            texts.append(format_self_observation(inventory=inventory, mainhand=held))
+        else:
+            for source in (data, observation):
+                for key in ("summary", "message"):
+                    value = source.get(key)
+                    if isinstance(value, str) and value.strip():
+                        texts.append(value.strip())
+                nested = source.get("result") if isinstance(source.get("result"), dict) else None
+                if nested is not None:
+                    summary = nested.get("summary")
+                    if isinstance(summary, str) and summary.strip():
+                        texts.append(summary.strip())
+        if name == EXECUTE:
+            goal = arguments.get("goal") if isinstance(arguments.get("goal"), Mapping) else {}
+            ability = str(goal.get("ability") or "").strip()
+            purpose = str(goal.get("purpose") or "").strip()
+            if ability and purpose and not texts:
+                texts.append(f"{ability}：{purpose}")
+        if texts:
+            self._note_evidence(" ".join(dict.fromkeys(texts)))
+
+    def _note_evidence(self, text: str) -> None:
+        """记录一条新回执并检查是否推翻已播出口的重要事实；只提醒一次。"""
+        cleaned = str(text or "").strip()
+        if not cleaned:
+            return
+        self._recent_evidence.append(cleaned[:800])
+        for notice in self._outspoken_claims.scan_evidence([cleaned], now_ms=self._wall_clock_ms()):
+            self._logger.info("已播事实被新回执推翻，提醒自然更正一次")
+            self._inject_wakeup_message(notice)
 
     def _call_is_read_only(self, name: str, arguments: Dict[str, Any]) -> bool:
         """这次调用只读取信息、不推进任务（纯读轮判定用）。
