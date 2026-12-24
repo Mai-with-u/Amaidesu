@@ -207,7 +207,13 @@ async def test_agent_control_provider_exposes_roster_only_for_receiving_agents(s
     mgr.register(sample_agent)  # 未覆写接收入口 → 不进任何名册
     bare = build_agent_control_provider(mgr)
     assert isinstance(bare, ToolProvider)
-    assert {s.name for s in bare.list_tools()} == {"delegate", "prompt", "task_status", "task_settle"}
+    assert {s.name for s in bare.list_tools()} == {
+        "delegate",
+        "prompt",
+        "task_status",
+        "task_settle",
+        "capabilities",
+    }
     assert (
         "enum"
         not in next(s for s in bare.list_tools() if s.name == "delegate").parameters_schema["properties"]["agent"]
@@ -217,7 +223,7 @@ async def test_agent_control_provider_exposes_roster_only_for_receiving_agents(s
     await sample_agent.start()
     provider = build_agent_control_provider(mgr)
     reg = ToolRegistry()
-    assert reg.register_provider(provider) == 4
+    assert reg.register_provider(provider) == 5
 
     # 6 个控制工具已移出 LLM 工具清单（控制接口经 DashboardServer 直调 AgentControl）
     removed = {

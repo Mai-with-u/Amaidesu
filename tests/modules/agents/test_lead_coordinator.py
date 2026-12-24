@@ -509,7 +509,7 @@ async def test_framework_tools_visibility_guide_and_delegation_guard(fake_clock:
     )
     control = AgentControl(mgr, records, event_bus=bus, lead_coordinator=coord)
     assert control.lead_coordinator is coord
-    assert registry.register_provider(provider) == 6
+    assert registry.register_provider(provider) == 7
 
     # 主播主控态：streamer 永远看不见 framework_commentary，能看到委派四件与原委派说明
     streamer_tools_before = {s.full_name for s in registry.list_tools(for_agent="streamer")}
@@ -598,12 +598,16 @@ async def test_framework_tools_visibility_guide_and_delegation_guard(fake_clock:
         )
     )
     assert ok_sug.success is True
-    assert ok_sug.structured_content == {
+    assert {
+        key: ok_sug.structured_content.get(key) for key in ("accepted", "target", "lead_agent", "reason", "status")
+    } == {
         "accepted": True,
         "target": "solo_game",
         "lead_agent": "solo_game",
         "reason": "",
+        "status": "accepted",
     }
+    assert ok_sug.structured_content.get("request_id", "").startswith("req_")
     assert len(records) == 0 and game.delegations == []
     assert game.suggestions[-1][0] == "观众说可以跟村民换点面包"
 
@@ -658,7 +662,7 @@ async def test_streamer_only_mode_hides_lead_tools_and_keeps_compat(fake_clock: 
     coord = LeadCoordinator(mgr, clock=fake_clock.now_ms)
     registry = ToolRegistry()
     provider = build_agent_control_provider(mgr, lead_coordinator=coord)
-    assert registry.register_provider(provider) == 4
+    assert registry.register_provider(provider) == 5
     assert registry.list_tools(for_agent="streamer") == []
     assert provider.guide_for("streamer") == ""
 
@@ -795,7 +799,7 @@ async def test_dynamic_enable_and_disable_autonomous_agent_refreshes_framework_t
     provider = build_agent_control_provider(
         mgr, records, event_bus=bus, clock=fake_clock.now_ms, lead_coordinator=coord
     )
-    assert registry.register_provider(provider) == 4
+    assert registry.register_provider(provider) == 5
     assert not registry.has("framework_commentary")
     assert not registry.has("framework_suggest")
     assert registry.list_tools(for_agent="streamer") == []
