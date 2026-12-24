@@ -23,7 +23,8 @@ __all__ = [
 
 # 只认结果中带数量和物品的实得动作。库存、需求和缺口各有独立含义。
 _RECEIPT = re.compile(
-    r"(?:拿到|收到|取得|获得|产出|取出|收获|压出|做出|制成)了?\s*(?P<count>[1-9]\d*)\s*[个件块份条把枚张本]\s*(?P<item>[\w.:-]+)"
+    r"(?:拿到|收到|取得|获得|产出|取出|收获|压出|做出|制成|炼出|烧出|烧成|合成)了?"
+    r"\s*(?P<count>[1-9]\d*|[一二三四五六七八九十两]+)\s*[个件块份条把枚张本]\s*(?P<item>[\w.:-]+)"
 )
 
 # 只做了一半、部分拿到、产量为 0、结果未知或只完成放置/启动动作的回执，不能证明目标产出了成果
@@ -95,7 +96,22 @@ def counted_receipt(result: str) -> tuple[int, str] | None:
     match = _RECEIPT.search(result)
     if not match or result[: match.start()].endswith(("未", "没", "没有", "需要", "等待", "还要")):
         return None
-    return int(match["count"]), match["item"]
+    raw_count = match["count"]
+    if raw_count.isdigit():
+        count = int(raw_count)
+    else:
+        digits = raw_count.translate(str.maketrans("零一二三四五六七八九两", "01234567892"))
+        if "十" in digits:
+            tens, _, units = digits.partition("十")
+            try:
+                count = (int(tens) if tens else 1) * 10 + (int(units) if units else 0)
+            except ValueError:
+                return None
+        elif digits.isdigit():
+            count = int(digits)
+        else:
+            return None
+    return count, match["item"]
 
 
 def has_failed_word(text: str) -> bool:
