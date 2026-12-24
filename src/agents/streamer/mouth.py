@@ -350,7 +350,10 @@ def _reaction_dispatch_level(triggers: Sequence[Trigger]) -> Tuple[int, bool]:
       （只掐断正在念的 P0 普通独白/解说，绝不掐断 P1 高光或 P2 观众回复）；
     - 其余高光目击 / 稀罕发现（``rare_sighted`` / ``milestone`` 等）→ P1 高光，仅走一级清待播不硬打断。
     """
-    is_emergency = any(trigger.kind == "died" or trigger.key == "body:died" for trigger in triggers)
+    is_emergency = any(
+        (trigger.kind == "died" and trigger.key != "body:died_intentional") or trigger.key == "body:died"
+        for trigger in triggers
+    )
     if is_emergency:
         return SPEECH_PRIORITY_EMERGENCY, True
     return SPEECH_PRIORITY_HIGHLIGHT, False
@@ -378,6 +381,7 @@ class Mouth:
         clock: Callable[[], int] = now_ms,
         recent_speeches_provider: Optional[Callable[[], Sequence[str]]] = None,
         on_mouth_spoken: Optional[Callable[[str, int, str], None]] = None,
+        on_mouth_missed: Optional[Callable[[Trigger], None]] = None,
     ) -> None:
         """依赖全部构造注入：LLM、提示词、发声分发器（``dispatch_reaction``）、房间态势（``last_speech_ms`` /
         ``activity_line`` / ``record_speech``），以及事实快照各段的数据来源。"""
@@ -397,6 +401,7 @@ class Mouth:
         self._clock = clock
         self._recent_speeches_provider = recent_speeches_provider
         self._on_mouth_spoken = on_mouth_spoken
+        self._on_mouth_missed = on_mouth_missed
         self._logger = get_logger("StreamerAgent.Mouth")
 
         # 最近记录多留一些：游戏条目多时她说过的话也不至于被挤出去
@@ -552,18 +557,27 @@ class Mouth:
     async def react_once(self, triggers: Sequence[Trigger]) -> Optional[str]:
         """对一批由头生成一句并出声；返回说出口的台词，没说返回 None。"""
         if not self._is_live():
+            self._notify_missed(triggers)
             return None
         now = self._clock()
         fresh: List[Trigger] = []
+        missed: List[Trigger] = []
         for trigger in triggers:
             if now - trigger.at_ms > _MAX_REACTION_AGE_MS:
+                if trigger.kind == "died":
+                    self._logger.info(f"死亡即时反应已过时效，不再作为当前事件播报（冷却键={trigger.key}）")
+                missed.append(trigger)
                 continue
             cooldown = self._cooldown_for(trigger)
             last_at = self._last_reacted.get(trigger.key)
             if last_at is not None and (now - last_at) < cooldown:
+                if trigger.kind == "died":
+                    self._logger.info(f"死亡即时反应在冷却期内，本次不重复播报（冷却键={trigger.key}）")
+                missed.append(trigger)
                 continue
             fresh.append(trigger)
         if not fresh:
+            self._notify_missed(missed)
             return None
         for trigger in fresh:
             self._last_reacted[trigger.key] = now
@@ -576,6 +590,7 @@ class Mouth:
 
         await self._refresh_scene(force=any(trigger.refresh_scene for trigger in fresh))
         if scene_token is not None and scene_token.invalidated:
+            self._notify_missed(fresh)
             return None
         started = self._clock()
         messages = self._messages(fresh)
@@ -584,16 +599,20 @@ class Mouth:
         generated = self._clock()
         if scene_token is not None and scene_token.invalidated:
             self._logger.info("现场已变，放弃生成中的受击反应")
+            self._notify_missed(fresh)
             return None
         if not response.ok:
             self._logger.warning(f"即时反应生成失败: {response.error or 'unknown'}")
+            self._notify_missed(fresh)
             return None
         segments = self._parse(response.content or "")
         if not segments:
             self._logger.info(f"即时反应选择不说：由头={self._trigger_text(fresh)}")
+            self._notify_missed(fresh)
             return None
         segments = self._guard(segments)
         if not segments:
+            self._notify_missed(fresh)
             return None
         # 出口命中本场近逐字复读时，不直接吞掉整句：先把撞车原话退给表达模型换个说法重说一次，
         # 模型决定沉默或重说后仍撞车才放弃出声
@@ -610,18 +629,21 @@ class Mouth:
                 fallback_generated=generated,
             )
             if not segments:
+                self._notify_missed(fresh)
                 return None
         text = "".join(line for _, line in segments)
         (first_emotion, first_text), rest = segments[0], segments[1:]
         event_at = min(trigger.at_ms for trigger in fresh)
         if self._clock() - event_at > _MAX_REACTION_AGE_MS:
             self._logger.info(f"反应生成太慢，已过时效，不说了: {text}")
+            self._notify_missed(fresh)
             return None
         # 延迟日志等这句真轮到播放时再记：被前一句压着排队的那段也算进"从事件到开始播"
         on_started = partial(
             self._log_started, text, self._trigger_text(fresh), generated - started, event_at, self._clock()
         )
         if scene_token is not None and scene_token.invalidated:
+            self._notify_missed(fresh)
             return None
         utterance_id = await self._speech.dispatch_reaction(
             first_text,
@@ -638,6 +660,7 @@ class Mouth:
             follow_ups=[(line, emotion.value) for emotion, line in rest],
         )
         if utterance_id is None:
+            self._notify_missed(fresh)
             return None
         spoken_at = self._clock()
         self._room_state.record_speech(spoken_at)
@@ -648,6 +671,17 @@ class Mouth:
             for _, seg_line in segments:
                 self._on_mouth_spoken(seg_line, spoken_at, trigger_summary)
         return text
+
+    def _notify_missed(self, triggers: Sequence[Trigger]) -> None:
+        """把这次没有实际出声的由头交给宿主，供需要兜底的事件（如主动死亡说明）补位。"""
+        callback = self._on_mouth_missed
+        if callback is None:
+            return
+        for trigger in triggers:
+            try:
+                callback(trigger)
+            except Exception as exc:  # noqa: BLE001 - 旁路回调失败不阻断即时反应循环
+                self._logger.warning(f"即时反应未出声回调执行异常（已忽略）: {exc}", exc=True)
 
     def _log_started(self, text: str, trigger_text: str, generate_ms: int, event_at_ms: int, ready_at_ms: int) -> None:
         """这句轮到播放（交给 TTS）时记一条：生成用了多久、等前一句等了多久、从事件到开始播一共多久。"""

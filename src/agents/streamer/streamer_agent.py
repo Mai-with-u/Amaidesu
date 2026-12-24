@@ -814,6 +814,9 @@ class StreamerAgent(
         # 场次进行位：live.started 置位 / live.ended 复位。主动发言的业务边界
         # = 场次——没开播只回弹幕不主动开题，开场白（rundown opening）等开播
         self._live_active: bool = False
+        # 最近一次死亡事件与已由即时反应/主控口播说明的时刻：用于避免同一死亡两边各说一遍
+        self._last_death_event_at_ms: int = 0
+        self._death_explained_at_ms: int = 0
         # 直播中临时维护位：live.maintenance.started/ended 置位与复位。维护期间
         # 暂停决策与即时反应（观众弹幕仍由落库链路留档，但不进待回复缓冲），
         # 维护结束再触发一轮恢复发言。
@@ -962,6 +965,7 @@ class StreamerAgent(
                 profile=_PROFILE_REPLIER,
                 recent_speeches_provider=self._spoken_log.recent_texts,
                 on_mouth_spoken=self._on_mouth_spoken,
+                on_mouth_missed=self._on_mouth_missed,
             )
         # 她说过的每句话（Planner 的与即时反应自己的）经发声分发器直连记进本场口头流水、核销已欢迎名单并同步给即时反应
         self._speech.add_spoken_listener(self._on_speech_emitted)

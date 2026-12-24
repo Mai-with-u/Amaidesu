@@ -333,3 +333,43 @@ async def test_squats_during_an_answer_only_batch_are_held_until_due() -> None:
     assert "玩家 Alex（e4）看着你蹲起 3 下" in _texts(llm.seen[-1])
     assert agent.observation()["held_interactions"] == 0
     await agent.stop()
+
+
+async def test_explicit_gift_gets_semantic_acknowledgement_not_just_an_ordinary_gesture() -> None:
+    """明确朝她扔来的礼物进入送礼义务；只有点头/谢谢这类语义回应才结清，普通原地跳不算。"""
+    server = FakeMaicraft()
+    answered = [False]
+
+    def script(messages: List[Dict[str, Any]]) -> Response:
+        texts = _texts(messages)
+        if "明确送礼" in texts and not answered[0]:
+            answered[0] = True
+            if _tool_said(messages, "running"):
+                return _resp("等目标事件通知")
+            return _resp(
+                calls=[
+                    _call(
+                        "maicraft_execute",
+                        {"goal": {"ability": "body_language", "parameters": {"operation": "nod"}}},
+                    )
+                ]
+            )
+        if "明确送礼" in texts:
+            return _resp("等目标事件通知")
+        return _resp(calls=[_call("minecraft_report", {"kind": "delivery", "content": "看过周围了"})])
+
+    agent, llm, bus = await make_minecraft_agent(server, script)
+    agent.receive_delegation(instruction="看一眼周围", task_id="d-1")
+    await _wait_until(lambda: len(_reports(bus)) == 1 and agent.batch_active is False)
+
+    server.body_event(
+        "player_body_language",
+        "玩家 Alex（e4）朝你扔了白色羽毛、绿色羽毛（e9），落在你左侧 1 格；他在你前方 3 格",
+        {"player": _ALEX},
+    )
+    await _wait_until(lambda: len(llm.seen) >= 2 and agent.batch_active is False)
+    assert "[互动·明确送礼]" in _texts(llm.seen[1])
+    assert agent.observation()["pending_gifts"] == 1, "动作只进入 running 时不能提前结清赠礼义务"
+    server.finish(1, summary="对着 Alex 点头 2 下", details={"to": "Alex", "done": "朝 Alex 点头 2 下"})
+    await _wait_until(lambda: agent.observation()["pending_gifts"] == 0)
+    await agent.stop()

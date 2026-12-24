@@ -516,6 +516,10 @@ class StreamerLeadModeMixin:
             return CommentaryAck(accepted=False, spoken=False, reason="maintenance_or_prelive")
 
         bypass_debounce = req.urgency == "high" or req.correction
+        suppress_death = getattr(self, "_suppress_duplicate_death_commentary", None)
+        if not req.correction and req.urgency != "high" and callable(suppress_death) and suppress_death(summary):
+            self._logger.info(f"同一死亡已由即时反应说明，普通解说不再重复: {summary[:40]!r}")
+            return CommentaryAck(accepted=True, spoken=False, reason="death_already_explained")
         async with self._commentary_gate.admit() as admission:
             now = self._clock()
             game_name = (req.game or "").strip() or "game"
@@ -700,7 +704,16 @@ class StreamerLeadModeMixin:
             if admission.dedup_epoch_changed():
                 # 在途期间已发生死亡转折/主控切换/重置等释放事件：本句不锁定同轮去重，同步通知协调器防事后锁轮
                 admission.notify_coordinator_round_released(game=game_name, round_id=req_round_id)
-                return CommentaryAck(accepted=True, spoken=True, reason="dispatched")
+                note_death = getattr(self, "_note_commentary_death_explained", None)
+                if callable(note_death):
+                    note_death(summary)
+                return CommentaryAck(
+                    accepted=True,
+                    spoken=True,
+                    reason="dispatched",
+                    utterance_id=dispatched_utterance_id,
+                    delivery_pending=True,
+                )
             admission.record_spoken(
                 spoken_at_ms=spoken_at,
                 summary=summary,
@@ -708,4 +721,13 @@ class StreamerLeadModeMixin:
                 req=req,
                 used_normal_exempt=used_normal_exempt,
             )
-            return CommentaryAck(accepted=True, spoken=True, reason="dispatched")
+            note_death = getattr(self, "_note_commentary_death_explained", None)
+            if callable(note_death):
+                note_death(summary)
+            return CommentaryAck(
+                accepted=True,
+                spoken=True,
+                reason="dispatched",
+                utterance_id=dispatched_utterance_id,
+                delivery_pending=True,
+            )

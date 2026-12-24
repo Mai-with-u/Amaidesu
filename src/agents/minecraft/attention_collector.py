@@ -117,7 +117,8 @@ class MaicraftAttentionCollector(MaicraftEventsCollector):
         intentional = kind == "died" and is_chosen_death(message=summary, watch_chosen=self._suicides.chosen())
         if intentional:
             # 寻死跑着的时候死的：开着死亡不掉落回重生点，是回家的办法，主播轻松带过，不当事故讲、不当伤心事记
-            summary = CHOSEN_DEATH_LINE
+            reason = self._suicides.chosen_reason()
+            summary = f"{CHOSEN_DEATH_LINE}（寻死前写明的原因：{reason}）" if reason else CHOSEN_DEATH_LINE
         # 事件上挂着玩家就原样带上（跟随状况跟的是玩家时有）：只透传，主播不据此推卡、说的话不变
         player_uuid, player_name = player_of(event)
         # Mod 在 hurt 事件上直接铺的攻击者字段原样透传（attacker 是攻击者实体类型 ID，如 minecraft:zombie）；

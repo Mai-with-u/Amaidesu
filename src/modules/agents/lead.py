@@ -141,6 +141,9 @@ class CommentaryAck(BaseModel):
     accepted: bool
     spoken: bool = False
     reason: str = ""
+    # 已派发语音的 utterance_id 与等待实际完播标记；消费方据此把口头回应确认为真正播出
+    utterance_id: str = ""
+    delivery_pending: bool = False
 
 
 class LeadReadinessItem(BaseModel):

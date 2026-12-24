@@ -136,6 +136,12 @@ class SuicideWatch:
         self._clock = clock
         # 目标编号 → 看到它开始的时刻（毫秒）
         self._running: Dict[int, int] = {}
+        # 目标编号 → 下令时写明的原因（如"回家补满血"），死亡说明据此讲真实原因而不是编一个
+        self._purposes: Dict[int, str] = {}
+        # 本次死亡关联到的原因（由 chosen() 绑定，chosen_reason() 只读它，避免把上一次死因套给新死亡）
+        self._matched_reason: str = ""
+        # 刚结束的 suicide 目标原因，只在紧随死亡的宽限窗内使用一次
+        self._finished_reason: str = ""
         # 已经在运行期间匹配消费过一次死亡事件的 suicide 目标编号：这类目标随后结束时不再开启宽限窗，
         # 防止“死在目标内 -> 目标结束 -> 紧接着真被怪打死”被二次误判成自杀。
         self._death_seen_goals: Set[int] = set()
@@ -148,6 +154,13 @@ class SuicideWatch:
         started = suicide_goal_of(event)
         if started is not None:
             self._running[started] = self._clock()
+            reason = _chosen_reason_of(event)
+            if reason:
+                self._purposes[started] = reason
+            else:
+                self._purposes.setdefault(started, "")
+            self._matched_reason = ""
+            self._finished_reason = ""
             self._death_seen_goals.discard(started)
             self._last_suicide_finished_ms = None
             return
@@ -158,41 +171,104 @@ class SuicideWatch:
         ability = ability_of(event)
         if kind == "finished":
             removed = self._running.pop(goal_id, None)
+            reason = self._purposes.pop(goal_id, "")
             already_died = goal_id in self._death_seen_goals
             self._death_seen_goals.discard(goal_id)
             if not already_died and (removed is not None or (ability is not None and is_suicide_ability(ability))):
                 # suicide 目标刚结束且此前尚未收到死亡事件：进入短宽限窗，接住随后几秒内到达的死亡事件
                 self._last_suicide_finished_ms = self._clock()
+                self._finished_reason = reason
+            else:
+                self._finished_reason = ""
         elif kind == "step_finished" and ability is not None and is_suicide_ability(ability):
             # sequence 里寻死的那一步做完了：未见过死亡时弹出在跑记录并进入短宽限窗，接住紧随的死亡事件
             self._running.pop(goal_id, None)
+            reason = self._purposes.pop(goal_id, "")
             already_died = goal_id in self._death_seen_goals
             self._death_seen_goals.discard(goal_id)
             if not already_died:
                 self._last_suicide_finished_ms = self._clock()
+                self._finished_reason = reason
+            else:
+                self._finished_reason = ""
         elif kind in _START_KINDS and ability is not None:
             # 同一个编号接着推进的已是别的能力（sequence 走到了下一步）：先前记下的寻死不再算数
             self._running.pop(goal_id, None)
+            self._purposes.pop(goal_id, None)
             self._death_seen_goals.discard(goal_id)
+            self._finished_reason = ""
 
     def chosen(self) -> bool:
         """此刻是不是有 suicide 在跑，或死亡事件落在 suicide 刚结束后的短宽限窗内（单次消费防连杀误伤）。"""
         now = self._clock()
         self._running = {goal_id: at for goal_id, at in self._running.items() if now - at < _SUICIDE_STALE_MS}
+        self._matched_reason = ""
         if self._running:
             # 记录当前在跑的 suicide 目标已消费本次死亡，随后它结束时不再额外放行第二次死亡
             self._death_seen_goals.update(self._running.keys())
+            for goal_id in self._running:
+                reason = self._purposes.get(goal_id, "")
+                if reason:
+                    self._matched_reason = reason
+                    break
             return True
         if self._last_suicide_finished_ms is not None:
             elapsed = now - self._last_suicide_finished_ms
             # 无论命中还是超时，宽限窗消费一次即清零，防止紧接着的二次真意外死亡被误当自杀
             self._last_suicide_finished_ms = None
             if 0 <= elapsed < _SUICIDE_GRACE_MS:
+                self._matched_reason = self._finished_reason
+                self._finished_reason = ""
                 return True
+            self._finished_reason = ""
         return False
 
     def clear(self) -> None:
         """连接拆掉、换了事件流：记下的编号、已消费记录与宽限窗都不算数了。"""
         self._running.clear()
+        self._purposes.clear()
+        self._matched_reason = ""
+        self._finished_reason = ""
         self._death_seen_goals.clear()
         self._last_suicide_finished_ms = None
+
+    def chosen_reason(self) -> str:
+        """本次死亡绑定的寻死原因；没有明确原因时为空串，不沿用旧目标的原因。"""
+        if self._matched_reason:
+            return self._matched_reason
+        if self._running:
+            for goal_id in self._running:
+                reason = self._purposes.get(goal_id, "")
+                if reason:
+                    return reason
+        return ""
+
+
+def _chosen_reason_of(event: Dict[str, Any]) -> str:
+    """从寻死目标的开始事件里取原因：显式 purpose 字段或消息括号里的说明。"""
+    direct = event.get("purpose")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    message = str(event.get("message") or "")
+    left = message.find("（")
+    right = message.find("）", left + 1) if left >= 0 else -1
+    if left >= 0 and right > left + 1:
+        return _clean_reason(message[left + 1 : right].strip())
+    left = message.find("(")
+    right = message.find(")", left + 1) if left >= 0 else -1
+    if left >= 0 and right > left + 1:
+        return _clean_reason(message[left + 1 : right].strip())
+    return ""
+
+
+def _clean_reason(raw: str) -> str:
+    """去掉括号里夹带的能力 ID/序号前缀，只留下写给观众看的原因。"""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    for sep in ("，", ","):
+        head, _, tail = text.partition(sep)
+        if tail and (":" in head or is_suicide_ability(head.strip()) or "能力" in head):
+            text = tail.strip()
+            break
+    return text

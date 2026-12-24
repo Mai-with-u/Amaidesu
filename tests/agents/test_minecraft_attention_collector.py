@@ -438,7 +438,8 @@ async def test_death_during_a_suicide_is_told_as_going_home() -> None:
     await collector.drain_once()
 
     chosen, accident = [payload for name, payload in bus.events if name == CoreEvents.GAME_BODY_DIED]
-    assert chosen.summary == CHOSEN_DEATH_LINE and "不是出事" in chosen.summary
+    assert chosen.summary.startswith(CHOSEN_DEATH_LINE) and "不是出事" in chosen.summary
+    assert "回家补满血" in chosen.summary
     assert accident.summary != CHOSEN_DEATH_LINE and accident.summary.startswith("死了")
 
 
@@ -458,7 +459,7 @@ async def test_death_message_marked_suicide_is_told_as_going_home() -> None:
 
     [(_, payload)] = bus.events
     assert payload.kind == "died" and payload.intentional is True
-    assert payload.summary == CHOSEN_DEATH_LINE
+    assert payload.summary.startswith(CHOSEN_DEATH_LINE)
 
 
 async def test_current_step_sets_return_intent_before_the_step_finishes() -> None:

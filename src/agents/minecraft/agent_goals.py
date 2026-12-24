@@ -48,9 +48,8 @@ from src.agents.minecraft.others_food import OTHERS_FOOD_TAKEN, food_taken_of
 from src.agents.minecraft.others_things import OTHERS_THINGS_TOUCHED, others_things_of
 from src.agents.minecraft.others_things import spoken_line as others_things_line
 from src.agents.minecraft.player_body_language import PLAYER_BODY_LANGUAGE
-from src.agents.minecraft.player_interactions import (
-    player_of,
-)
+from src.agents.minecraft.player_interactions import player_of, tossed_gift_fact
+from src.agents.minecraft.social_gifts import gift_notice
 from src.agents.minecraft.social_rules import SOCIAL_RULES_MSG_KEY
 from src.agents.minecraft.sparring import spar_outcome_line
 from src.agents.minecraft.world_identity import WorldChange
@@ -99,6 +98,7 @@ class GoalTrackMixin:
             self._wait_progress.note_progress()
         before = self._goal_records.note_of(run.goal_id)
         if run.finished:
+            self._note_gift_ack_from_run(run)
             # 后台施工/建机/存盘勘察目标成功完工时失效设施短目录缓存，下一步尾部状态自动反映新设施
             tracked_mutating = run.goal_id in self._known_places_mutating_goals
             self._known_places_mutating_goals.discard(run.goal_id)
@@ -112,10 +112,15 @@ class GoalTrackMixin:
             # obtain 装好炉先走（partial + WRONG_TIME）不是做不成：记下回炉计时，等它响之前结束一轮算在等炉子
             self._furnace_waits.absorb(run)
             notice = finish_notice(run, self_brief)
+            if run.summary:
+                self._note_evidence(run.summary)
             # photograph 后台完工：自动读取本地落盘 JPEG 写入晒图池并挂尾自检预览，让模型看清图再决定发不发群
             photo_addon = await self._format_photograph_addon(run)
             if photo_addon:
                 notice = f"{notice}\n{photo_addon}"
+            repeat_notice = self._repeat_failures.on_goal_finished(run)
+            if repeat_notice:
+                notice = f"{notice}\n{repeat_notice}"
             self._inject_wakeup_message(notice)
             failure_line = goal_failure_line(run)
             if failure_line:
@@ -186,6 +191,11 @@ class GoalTrackMixin:
         kind = str(event.get("kind") or "")
         message = str(event.get("message") or kind)
         notice_message = message
+        now_wall = self._wall_clock_ms()
+        if kind in ("attacked", "hurt", "reflex_started", "temporary_task_started", "died", "character_died"):
+            self._danger_until_ms = max(self._danger_until_ms, now_wall + 20_000)
+        elif kind in ("attack_ended", "reflex_finished", "temporary_task_finished", "respawned"):
+            self._danger_until_ms = 0
         if kind == TIMER_DUE:
             # 回炉计时与自设计时器响了：划掉到点的计时并记一次进展，叫醒照常走路由表
             self._furnace_waits.timer_due(event)
@@ -203,6 +213,11 @@ class GoalTrackMixin:
                 self._commitment_ledger_dirty = True
                 # 存物交付通知复用注意流同源口径（剥除括号坐标），确保模型直接摘录即可通过 game_receipt 逐字核验
                 notice_message = others_things_line(entry)
+        if kind in ("character_died", "died", "respawned", "dimension_changed"):
+            # 死亡、重生、换维度后现场或可试的做法可能已经变了，允许后续失败按新状态重新计数
+            self._repeat_failures.note_state_change()
+            if kind in ("character_died", "died"):
+                self._last_death_at_ms = self._wall_clock_ms()
         if kind == "items_tossed":
             # 朝玩家确认扔出物品后记录交互对象 UUID，并复用注意流同源剥离口径生成交付回执，
             # 与 StorageRecorder 落库的 game_events(item_delivery).message 逐字一致
@@ -265,6 +280,7 @@ class GoalTrackMixin:
             await self._emit_game_event(
                 "attention_required", attention_notice(route, message), already_resolved=route.already_resolved
             )
+        self._retry_pending_gifts()
 
     def _wake_even_idle(self, content: str) -> None:
         """排一条闲着也要叫醒模型的通知（计时到点、Mod 挂出的决策），并叫醒 worker。
@@ -298,6 +314,27 @@ class GoalTrackMixin:
             actor_name = str(player_info.get("name") or "").strip()
             if actor_name:
                 self._chat_gate.note_partner_interaction(actor_name)
+        if str(event.get("kind") or "") == PLAYER_BODY_LANGUAGE:
+            gift_fact = tossed_gift_fact(event)
+            if gift_fact:
+                actor_uuid, actor_name = player_of(event)
+                obligation, created = self._social_gifts.observe(
+                    player_uuid=actor_uuid,
+                    player_name=actor_name,
+                    fact=gift_fact,
+                )
+                if created or not obligation.prompted:
+                    if self._in_danger():
+                        self._logger.info(
+                            f"收到明确送礼但当前处于危险/急事中，暂缓提醒：{actor_name or '未知玩家'} {gift_fact}"
+                        )
+                    else:
+                        self._logger.info(f"收到明确送礼，等待语义回应：{actor_name or '未知玩家'} {gift_fact}")
+                        self._social_gifts.mark_prompted()
+                        self._push_interaction([gift_notice(obligation)])
+                else:
+                    self._logger.info(f"同一玩家短时多件礼物合并进待回应义务：{actor_name or '未知玩家'} {gift_fact}")
+                return
         # 只有正在干活的批次才算"本来就要读"：只回应互动的那一批里再来的，照闲着时一样攒着，
         # 否则他一直蹲，每来一条就把那一批续上一步、或回完又开一批，20 秒节流等于没有
         reading_now = self._batch_active and not self._interaction_only
@@ -315,6 +352,23 @@ class GoalTrackMixin:
             self._reset_lead_idle_state()
         self._wake_queue.push_interaction(interaction_notice(messages))
         self._wake_event.set()
+
+    def _retry_pending_gifts(self) -> None:
+        """安全时机补提尚未得到语义回应的送礼义务；有目标在跑或仍在批内时不抢跑。"""
+        if not self._live_active or self._batch_active or not self._social_gifts.has_pending() or self._in_danger():
+            return
+        if self._goals.tracked_ids() or self._task_run_state.suspended:
+            return
+        reminder = self._social_gifts.retry_reminder()
+        if reminder:
+            self._logger.info("送礼义务尚未得到语义回应，补提一次")
+            self._social_gifts.mark_prompted()
+            self._wake_queue.push_interaction(interaction_notice([reminder]))
+            self._wake_event.set()
+
+    def _in_danger(self) -> bool:
+        """当前是否处在挨打/濒死等危险窗口：危险时先让角色自保，送礼回应延后。"""
+        return self._danger_until_ms > 0 and self._wall_clock_ms() < self._danger_until_ms
 
     def _flush_due_interactions(self) -> None:
         """攒着的互动通知到点（离那个人上次叫醒满 20 秒）的，各合成一条叫醒；收工态全部作废。

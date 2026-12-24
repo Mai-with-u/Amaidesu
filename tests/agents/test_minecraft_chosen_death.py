@@ -113,3 +113,20 @@ def test_watch_drops_a_sequence_once_its_suicide_step_is_over() -> None:
     watch.observe(_goal_event("started", 22, "maicraft:suicide"))
     watch.observe(_goal_event("step_finished", 23, "maicraft:gather", "第 1 步（maicraft:gather）：砍好了"))
     assert watch.chosen() is True
+
+
+def test_chosen_reason_binds_to_current_death_and_strips_ability_id() -> None:
+    """原因只属于这次死亡：旧目标结束/新目标没写原因时不串旧值；sequence 括号里的能力 ID 不进说明。"""
+    now: List[int] = [0]
+    watch = SuicideWatch(clock=lambda: now[0])
+    watch.observe(_event("started", 1, "开始：maicraft:suicide（回家补血）"))
+    watch.observe(_event("finished", 1))
+    watch.observe(_event("started", 2, "开始：maicraft:suicide"))
+    now[0] = 1_000
+    assert watch.chosen() is True
+    assert watch.chosen_reason() == "", "上一次已经结束的寻死原因不能套到新目标上"
+
+    watch.observe(_goal_event("started", 3, "maicraft:suicide", "开始：第 2 步（maicraft:suicide，回家）"))
+    now[0] = 2_000
+    assert watch.chosen() is True
+    assert watch.chosen_reason() == "回家"

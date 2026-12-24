@@ -54,6 +54,15 @@ from .round_context import (
 )
 
 
+_DEATH_TEXT_MARKERS = ("死了", "阵亡", "倒下", "重生", "死回", "死亡")
+
+
+def _looks_like_death_text(text: str) -> bool:
+    """判断一句即时反应由头/口播是否在讲死亡（用于两种出口间的同死亡去重）。"""
+    content = str(text or "")
+    return any(marker in content for marker in _DEATH_TEXT_MARKERS)
+
+
 def _chat_speaker(payload: GameChatPayload) -> str:
     """这句游戏聊天是谁说的：核对过在线的玩家写 UUID，认不出是谁的玩家聊天写 "?"，系统消息为空。"""
     if payload.kind != "player":
@@ -289,15 +298,22 @@ class StreamerGameEventsMixin:
             if self._mouth is not None and summary:
                 # 所有身体侧经历都留进即时反应的近期背景，普通轻摔伤、天色变换等仅记背景不叫唤
                 self._mouth.note_game(summary)
-            should_react_and_wake = payload.kind in MOUTH_BODY_KINDS and not (
-                payload.kind == "died" and payload.intentional
-            )
+            death_already_explained = payload.kind == "died" and self._death_already_explained(event_ts)
+            if payload.kind == "died" and not death_already_explained:
+                self._last_death_event_at_ms = event_ts
+            # 主动寻死也要给观众一句基于真实原因的说明：即时反应一声（独立冷却桶，不占意外死亡），
+            # 不按事故唤醒 Planner；只有即时反应未启用时才用 Planner 兜底说明
+            should_react_and_wake = payload.kind in MOUTH_BODY_KINDS and not death_already_explained
             if should_react_and_wake:
                 if self._mouth is not None and summary:
                     cooldown_key = (
                         f"sighting:{payload.sighting_kind or 'rare'}"
                         if payload.kind == "rare_sighted"
-                        else f"body:{payload.kind}"
+                        else (
+                            "body:died_intentional"
+                            if payload.kind == "died" and payload.intentional
+                            else f"body:{payload.kind}"
+                        )
                     )
                     self._mouth.react(
                         cooldown_key,
@@ -307,7 +323,7 @@ class StreamerGameEventsMixin:
                     )
                 # 主播主控态下：视野撞见强敌/稀有矿藏或意外真死亡时立即唤醒规划器下发任务；
                 # 游戏自主主控态下：由游戏侧直接应急处置，主播侧只经即时反应即时出声而不拉起重型 Planner
-                if not self._is_game_lead_active():
+                if (not payload.intentional or self._mouth is None) and not self._is_game_lead_active():
                     self._proactive_signals.set_game()
                     self._notify_fresh_input()
             elif payload.kind == "attacked" and is_high_risk_attacked(
@@ -497,6 +513,38 @@ class StreamerGameEventsMixin:
     def _on_mouth_spoken(self, text: str, at_ms: int, trigger_text: str) -> None:
         """即时反应发声完成后补记触发由头，让规划器出声前核对时知道即时反应刚才接的是哪件事。"""
         self._spoken_log.record(text, at_ms, source="mouth", trigger=trigger_text)
+        if _looks_like_death_text(trigger_text):
+            self._death_explained_at_ms = at_ms
+
+    def _on_mouth_missed(self, trigger: Any) -> None:
+        """主动死亡说明没有实际出声时，改由主播规划器接手补一句，不能因为即时反应存在就静默。"""
+        if str(getattr(trigger, "key", "") or "") != "body:died_intentional":
+            return
+        if self._death_already_explained(self._last_death_event_at_ms or self._clock()):
+            return
+        self._logger.warning("主动死亡即时反应未实际出声，交由规划器兜底说明")
+        self._proactive_signals.set_game()
+        self._notify_fresh_input()
+
+    def _death_already_explained(self, event_ts: int = 0) -> bool:
+        """这一段开播内是否已有针对该死亡（或更晚死亡）的实际说明。"""
+        explained = int(getattr(self, "_death_explained_at_ms", 0) or 0)
+        if explained <= 0:
+            return False
+        if event_ts and explained < int(event_ts):
+            return False
+        return self._clock() - explained <= 30_000
+
+    def _suppress_duplicate_death_commentary(self, summary: str) -> bool:
+        """即时反应已经说明过同一死亡时，普通主控口播不再重复说明一遍。"""
+        if not _looks_like_death_text(summary):
+            return False
+        return self._death_already_explained(self._last_death_event_at_ms)
+
+    def _note_commentary_death_explained(self, summary: str) -> None:
+        """主控口播实际派发死亡说明后记下时刻，供反向顺序的迟到死亡事件去重。"""
+        if _looks_like_death_text(summary):
+            self._death_explained_at_ms = self._clock()
 
     async def _reconcile_with_mouth(
         self,
