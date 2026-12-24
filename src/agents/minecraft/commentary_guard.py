@@ -23,13 +23,14 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, List, Literal, Optional, Tuple
 
-GuardCondition = Literal["recently_issued", "settled_during_step"]
+GuardCondition = Literal["recently_issued", "settled_during_step", "evidence_mismatch"]
 
 #: 默认条件①瞬态暂扣窗（毫秒）：仅拦截刚下达尚未落稳的极短窗口
 DEFAULT_GUARD_WINDOW_MS = 2_000
 #: 条件①与条件②的结构化标识（供可观测事件与复盘统计消费）
 CONDITION_RECENTLY_ISSUED: GuardCondition = "recently_issued"
 CONDITION_SETTLED_DURING_STEP: GuardCondition = "settled_during_step"
+CONDITION_EVIDENCE_MISMATCH: GuardCondition = "evidence_mismatch"
 
 #: 不触发解说前提守卫的非世界状态变更辅助能力（规范全名集合）
 NON_GUARDED_ABILITIES: frozenset[str] = frozenset(
@@ -45,6 +46,7 @@ NON_GUARDED_ABILITIES: frozenset[str] = frozenset(
 __all__ = [
     "CONDITION_RECENTLY_ISSUED",
     "CONDITION_SETTLED_DURING_STEP",
+    "CONDITION_EVIDENCE_MISMATCH",
     "CommentaryPremiseGuard",
     "DEFAULT_GUARD_WINDOW_MS",
     "GuardCondition",

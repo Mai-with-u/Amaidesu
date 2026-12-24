@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from datetime import datetime
 from collections import Counter
@@ -24,7 +25,7 @@ from src.agents.minecraft.batch_termination import (
     DelegationBatchTermination,
     LeadBatchTermination,
 )
-from src.agents.minecraft.commentary_guard import GuardRejection, is_exempt
+from src.agents.minecraft.commentary_guard import CONDITION_EVIDENCE_MISMATCH, GuardRejection, is_exempt
 from src.agents.minecraft.context import (
     FACTS_KEY,
     INSTRUCTION_KEY,
@@ -51,6 +52,7 @@ from src.agents.minecraft.notice_router import (
     interaction_notice,
 )
 from src.agents.minecraft.social_rules import SOCIAL_RULES_MSG_KEY, WORLD_SOCIAL_RULES_KEY
+from src.agents.minecraft.statement_guard import review_commentary
 from src.agents.minecraft.state import WakeEvenIdle
 from src.agents.minecraft.stop_receipt import GoalStopOutcome, cancel_receipt, stop_goal_label, stop_receipt
 from src.agents.minecraft.task_state import TaskRunState
@@ -487,6 +489,7 @@ class ReActMixin:
             self._interaction_only = False
             # 本批结束（含模型忽略静默提醒直接让出）：清零待消化标记，防止豁免资格跨轮泄漏
             self._pending_silence_nudge_commentary = False
+            self._retry_pending_gifts()
 
     # ------------------------------------------------------------------
     # 当前任务态：收拢在 TaskRunState 上（本类无构造钩子，状态对象首次访问时惰性创建）
@@ -747,10 +750,13 @@ class ReActMixin:
             路径已就绪、直接进入下一步；END_BATCH 表示本批终止。
         """
         on_delta = self._build_thinking_callback(loop.mc_round, loop.steps, loop.mc_seq_box) if loop.mc_round else None
+        self._latency_totals["steps"] += 1
+        llm_started = time.monotonic()
         try:
             response = await self._llm.generate(
                 loop.request_messages, profile=MINECRAFT_PROFILE, tools=loop.tool_defs, on_delta=on_delta
             )
+            self._latency_totals["llm_ms"] += int((time.monotonic() - llm_started) * 1000)
         except asyncio.CancelledError:
             raise
         except UnsendableRequestError as exc:
@@ -968,6 +974,13 @@ class ReActMixin:
         # 模型本轮实际发起了工具调用：重置主控态连续空轮防空转计数
         if self._in_lead_mode:
             self._lead_empty_turns = 0
+        planned_abilities: List[str] = []
+        for planned_call in tool_calls:
+            planned_args = planned_call.arguments if isinstance(planned_call.arguments, dict) else {}
+            planned_goal = planned_args.get("goal") if isinstance(planned_args.get("goal"), dict) else {}
+            planned_ability = str(planned_goal.get("ability") or "").strip()
+            if planned_ability:
+                planned_abilities.append(planned_ability)
         for call in tool_calls:
             await self._paused.wait()
             arguments = call.arguments if isinstance(call.arguments, dict) else {}
@@ -986,6 +999,23 @@ class ReActMixin:
                     self._goals.pending_issuance(),
                     skip_condition1=self._pending_silence_nudge_commentary,
                 )
+                if guard_rejection is None:
+                    review_reason = review_commentary(
+                        str(arguments.get("summary") or ""),
+                        evidence_texts=list(self._recent_evidence),
+                        step_goals=planned_abilities,
+                        active_goals=list(self._goals.tracked_abilities()),
+                        recent_death=(
+                            self._last_death_at_ms > 0 and self._wall_clock_ms() - self._last_death_at_ms <= 60_000
+                        ),
+                    )
+                    if review_reason:
+                        guard_rejection = GuardRejection(
+                            condition=CONDITION_EVIDENCE_MISMATCH,
+                            blocking_goal_ids=(),
+                            window_ms=self._commentary_guard.window_ms,
+                            message=review_reason,
+                        )
             if guard_rejection is not None:
                 self._logger.info(
                     f"解说前提守卫拒回 framework_commentary"
@@ -995,7 +1025,9 @@ class ReActMixin:
                 await self._emit_commentary_guard_rejected(guard_rejection, round_id=loop.mc_round)
                 observation: Dict[str, Any] = {"ok": False, "error": guard_rejection.message, "tool": call.name}
             else:
+                tool_started = time.monotonic()
                 observation = await self._execute_tool(call.name, arguments, round_id=loop.mc_round)
+                self._latency_totals["tools_ms"] += int((time.monotonic() - tool_started) * 1000)
             if call.name == "streamer_memory_correct":
                 # 刚更新完承诺表（进展或结案），标记下一推理步前刷新尾部权威承诺状态
                 self._commitment_ledger_dirty = True
@@ -1111,6 +1143,7 @@ class ReActMixin:
         # 上个任务最后看过还没来得及用的截图属于旧现场，新任务不带；看画面的次数与间隔也重新算
         self._transient_images.drain()
         self._picture_budget.reset()
+        self._step_picture_budget.reset()
         self._skill_support.reset_read_window()
         self._prefix_guard.expect_rewrite("开新任务")
         self._context_compactor.checkpoints = 0
