@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import re
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Sequence, Tuple
 
 from src.modules.background import BackgroundTaskRegistry
 from src.modules.logging import get_logger
@@ -30,7 +30,8 @@ from src.modules.prompts import PromptManager
 from src.modules.storage.models.sessions import LiveSession
 from src.modules.storage.models.topics import TimelineSummaryEntry
 from src.modules.storage.repos.events import OVERVIEW_HIGH_SIGNAL_EVENT_TYPES, TASK_SUCCEEDED_EVENT, sample_game_events
-from src.modules.storage.delivery_evidence import counted_receipt
+from src.modules.storage.delivery_evidence import counted_receipt, has_failed_word
+from src.modules.storage.evidence import asserted_claim_clauses, has_positive_match, meaningful_tokens
 from src.modules.storage.task_summary import split_task_summary
 from src.modules.utils.time_utils import now_ms
 
@@ -77,6 +78,13 @@ _TITLE_MAX_CHARS = 24
 _TITLE_PREFIX_RE = re.compile(r"^\s*(?:场次标题|标题)\s*[：:]\s*")
 # 标题超长时的回退截断点（中英文逗号、顿号、分号、冒号与空格）
 _TITLE_SEPARATORS = ("，", "、", "；", "：", ",", ";", " ")
+_FINAL_FACTS_MAX = 12
+_FINAL_FACT_HINT_RE = re.compile(
+    r"拿到|获得|压出|炼出|烧出|做成|做完|建成|搭起|接通|连通|找到|存进|放进|完成|做好|烤好|取出|新增|已有|转起来|运行"
+)
+_FINAL_FACT_INVALIDATION_RE = re.compile(
+    r"拆掉|拆除|拆了|破坏|打碎|移走|移除|丢失|丢掉|丢弃|耗尽|用完|消耗完|断开|断掉|停转|停止运行|失效|取消|作废|坏了|没了"
+)
 
 
 def _sanitize_overview(text: str) -> str:
@@ -129,6 +137,67 @@ def _sanitize_title(text: str) -> str:
 
 def _task_id(live_session_id: int) -> str:
     return f"{_TASK_ID_PREFIX}-{live_session_id}"
+
+
+def _final_state_facts(events: Sequence[Any], delegations: Sequence[Any]) -> List[str]:
+    """抽取最终可核实的成功事实：过滤被否定或后来被明确拆除/失效的旧成功状态。"""
+    rows: List[Tuple[int, int, str]] = []
+    for idx, event in enumerate(events or ()):
+        event_type = str(getattr(event, "event_type", "") or "")
+        msg = " ".join(str(getattr(event, "message", "") or "").split())
+        if not msg or has_failed_word(msg):
+            continue
+        if not any(has_positive_match(_FINAL_FACT_HINT_RE, clause) for clause in asserted_claim_clauses(msg)):
+            continue
+        if event_type == TASK_SUCCEEDED_EVENT:
+            result, _ = split_task_summary(msg)
+            if not counted_receipt(result) and not any(
+                has_positive_match(_FINAL_FACT_HINT_RE, clause) for clause in asserted_claim_clauses(result)
+            ):
+                continue
+            label = msg if msg.startswith(("完成", "交付", "委派")) else f"完成：{msg}"
+        elif event_type in ("milestone", "item_delivery"):
+            label = msg
+        else:
+            continue
+        rows.append((int(getattr(event, "timestamp_ms", 0) or 0), idx, label))
+    base = len(rows)
+    report_messages = [
+        " ".join(str(getattr(item, "message", "") or "").split())
+        for item in events or ()
+        if str(getattr(item, "event_type", "") or "") == "report"
+    ]
+    for offset, item in enumerate(delegations or ()):
+        summary = " ".join(str(getattr(item, "summary", "") or "").split()).removeprefix("delivery:").strip()
+        if not summary:
+            continue
+        if any(summary == rep or (len(summary) >= 6 and summary in rep) for rep in report_messages):
+            continue
+        instruction = " ".join(str(getattr(item, "instruction", "") or "").split())
+        label = f"委派完成「{instruction}」：{summary}" if instruction else f"委派完成：{summary}"
+        rows.append((int(getattr(item, "ended_ms", 0) or 0), base + offset, label))
+    rows.sort(key=lambda row: (row[0], row[1]))
+    invalidations: List[Tuple[int, set[str]]] = []
+    for event in events or ():
+        msg = " ".join(str(getattr(event, "message", "") or "").split())
+        if not msg or not any(
+            has_positive_match(_FINAL_FACT_INVALIDATION_RE, clause) for clause in asserted_claim_clauses(msg)
+        ):
+            continue
+        tokens = meaningful_tokens(msg)
+        if tokens:
+            invalidations.append((int(getattr(event, "timestamp_ms", 0) or 0), tokens))
+    unique: List[str] = []
+    seen: set[str] = set()
+    for ts, _, label in rows:
+        fact_tokens = meaningful_tokens(label)
+        if fact_tokens and any(inv_ts >= ts and fact_tokens & inv_tokens for inv_ts, inv_tokens in invalidations):
+            continue
+        if label in seen:
+            continue
+        seen.add(label)
+        unique.append(f"{_format_clock(ts)} {label}")
+    return unique[-_FINAL_FACTS_MAX:]
 
 
 def _format_clock(ms: int) -> str:
@@ -209,7 +278,7 @@ class SessionOverviewWriter:
             )
             if not written:
                 raise RuntimeError("场次行已不在，写概览没落处")
-            await self._write_title(live_session_id, overview, events)
+            await self._write_title(live_session_id, overview, events, delegations)
         except Exception as exc:  # noqa: BLE001 - 概览失败只记日志，不牵连任何记忆表
             if self._task_registry is not None:
                 await self._task_registry.finish(_task_id(live_session_id), success=False, failure_reason=str(exc))
@@ -222,21 +291,18 @@ class SessionOverviewWriter:
     # 写标题
     # ------------------------------------------------------------------
 
-    async def _write_title(self, live_session_id: int, overview: str, events: List[Any]) -> None:
+    async def _write_title(
+        self, live_session_id: int, overview: str, events: List[Any], delegations: Sequence[Any] = ()
+    ) -> None:
         """把已写好的概览压成一句标题，覆盖这场原有的标题；失败只记日志，概览与收尾链不受影响。"""
         try:
             if self._task_registry is not None:
                 await self._task_registry.update(_task_id(live_session_id), "起标题中")
             system = self._prompt_manager.render(_TITLE_TEMPLATE)
             prompt = f"这场直播的概览：\n{overview}"
-            receipts = []
-            for event in events:
-                if event.event_type == TASK_SUCCEEDED_EVENT:
-                    result, _ = split_task_summary(event.message)
-                    if counted_receipt(result):
-                        receipts.append(f"{_format_clock(event.timestamp_ms)} {event.message}")
-            if receipts:
-                prompt += "\n\n【游戏实得回执】\n" + "\n".join(receipts)
+            final_facts = _final_state_facts(events, delegations)
+            if final_facts:
+                prompt += "\n\n【已核实的最终状态（按时间；优先于早先失败尝试与中途计划）】\n" + "\n".join(final_facts)
             response = await self._llm.generate(prompt, profile=_TITLE_PROFILE, system=system)
             content = getattr(response, "content", None)
             if not getattr(response, "ok", False) or not content:
@@ -421,6 +487,9 @@ class SessionOverviewWriter:
         if game_items:
             game_items.sort(key=lambda entry: (entry[0], entry[1]))
             parts.append("【游戏里发生的事】\n" + "\n".join(line for _, _, line in game_items))
+        final_facts = _final_state_facts(events, delegations or ())
+        if final_facts:
+            parts.append("【已核实的最终状态（按时间；优先于早先失败尝试与中途计划）】\n" + "\n".join(final_facts))
         return "\n\n".join(parts)
 
 

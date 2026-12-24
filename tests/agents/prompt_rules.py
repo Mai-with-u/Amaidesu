@@ -145,6 +145,16 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         ),
     ),
     PromptRule(
+        rule_id="planner-game-body-is-herself",
+        incident="场次 104 对外表达把游戏里的自己说成外部角色；统一身份归属，游戏行动的主体只有主播本人",
+        summary="游戏里的行动、遭遇、判断和进展都归主播本人，只有其他玩家/NPC/生物用名字或第三人称。",
+        prompt="template:amaidesu_planner_react",
+        required=(
+            "游戏里的主体只有她一个",
+            "其他玩家、NPC、生物才按名字或第三人称写",
+        ),
+    ),
+    PromptRule(
         rule_id="planner-persona-into-planner",
         incident="出处未写明，原测试 test_dialogue_continuity.py::test_planner_prompt_knows_who_she_is_but_stays_the_room_manager",
         summary="人设进规划器（她是谁）：挑话题定态度按她的性子来，措辞仍归回复器。",
@@ -645,6 +655,16 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         ),
     ),
     PromptRule(
+        rule_id="game-agent-same-identity-as-streamer",
+        incident="场次 104 身份割裂：游戏侧提示词把直播表达那一面写成另一个人；统一为同一个麦麦",
+        summary="游戏 Agent 与直播表达是同一个麦麦，没有另一具人格。",
+        prompt="template:amaidesu_minecraft_agent",
+        required=(
+            "同一个麦麦负责在直播间说话",
+            "没有两具人格",
+        ),
+    ),
+    PromptRule(
         rule_id="game-delivery-closes-delegation-todo",
         incident="场次 12-21：三条递话的活全部干完但结单始终没交，卡挂到收播 76 分钟，自己待办里对应条目一直未销——她把'干完'记在待办 done 标记里就认为账已清，缺'待办标完成'与'交结单'两动作间的连接",
         summary="递话对应的活干完收尾时，同一轮交结单并把待办对应条目标 done，两步合起来才算收尾。",
@@ -706,6 +726,13 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="template:session_overview_system",
         required=("先讲这场最重要的一两件事", "按重要程度合并带过", "分成两三个自然段"),
     ),
+    PromptRule(
+        rule_id="overview-final-state",
+        incident="出处未写明，原测试 tests/agents/streamer/test_session_overview.py::test_overview_and_title_prompts_prioritize_verified_final_state_over_early_failures",
+        summary="场次概览以最后核实的最终状态为准，早先失败或中途计划被后续成果推翻后不再当结局。",
+        prompt="template:session_overview_system",
+        required=("最后核实的最终状态",),
+    ),
     # === session_title_system（场次标题系统提示词） ===
     PromptRule(
         rule_id="session-title-plain-statement",
@@ -713,6 +740,13 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         summary="场次标题提示词要求平实陈述这场的主线并限定长度。",
         prompt="template:session_title_system",
         required=("分量最重的那件事或那条主线", "二十个字以内"),
+    ),
+    PromptRule(
+        rule_id="session-title-final-state",
+        incident="出处未写明，原测试 tests/agents/streamer/test_session_overview.py::test_overview_and_title_prompts_prioritize_verified_final_state_over_early_failures",
+        summary="场次标题涉及成果时按时间采用最后核实的最终状态，不被早期失败尝试覆盖。",
+        prompt="template:session_title_system",
+        required=("最后核实的最终状态",),
     ),
     # === memory_archive_system（下播整理·档案） ===
     PromptRule(

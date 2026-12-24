@@ -455,6 +455,108 @@ async def test_todo_outcome_section_marks_three_statuses_with_done_first(store, 
     assert expected in prompt
 
 
+async def test_overview_and_title_prompts_prioritize_verified_final_state_over_early_failures(
+    store: SQLiteDatabase, prompt_manager: PromptManager
+) -> None:
+    """最终状态核对：早期失败/中途计划被后续成果推翻时，概览与标题都看到最后核实的成果。"""
+    t0 = 1_700_000_000_000
+    minute = 60_000
+    session_id = await store.sessions.insert_live_session(started_at_ms=t0, kind="live")
+    await store.sessions.close_live_session(live_session_id=session_id, ended_at_ms=t0 + 90 * minute)
+    await store.topics.insert_timeline_summary(
+        live_session_id=session_id, start_ms=t0, end_ms=t0 + minute, summary="今天修机器和引猪"
+    )
+    await store.events.insert_game_event(
+        live_session_id=session_id,
+        game="minecraft",
+        event_type="milestone",
+        message="把野猪引进猪圈未完成：西门方向不对",
+        timestamp_ms=t0 + 5 * minute,
+    )
+    await store.events.insert_game_event(
+        live_session_id=session_id,
+        game="minecraft",
+        event_type="milestone",
+        message="找到 5 头猪并关严西门，五头都在圈里",
+        timestamp_ms=t0 + 55 * minute,
+    )
+    await store.events.insert_game_event(
+        live_session_id=session_id,
+        game="minecraft",
+        event_type="task_succeeded",
+        message="使用动力压机：压出 4 块铁板",
+        timestamp_ms=t0 + 70 * minute,
+    )
+    llm = FakeLLMManager(
+        responses=[
+            Response(success=True, content="本场最终把五头猪都关进圈里，并压出了铁板。"),
+            Response(success=True, content="五头猪归圈与压出铁板"),
+        ]
+    )
+    writer = _writer(store, llm, prompt_manager)
+
+    assert await writer.write_overview(session_id) is True
+    overview_prompt = str(llm.calls[0]["input"])
+    title_prompt = str(llm.calls[1]["input"])
+    assert "已核实的最终状态" in overview_prompt and "五头都在圈里" in overview_prompt
+    assert "已核实的最终状态" in title_prompt and "五头都在圈里" in title_prompt
+    assert "压出 4 块铁板" in title_prompt
+    assert "未完成：西门方向不对" not in title_prompt
+    row = await store.sessions.get_live_session(live_session_id=session_id)
+    assert row is not None and row.title == "五头猪归圈与压出铁板"
+
+
+async def test_final_state_facts_drop_dismantled_and_negated_events(
+    store: SQLiteDatabase, prompt_manager: PromptManager
+) -> None:
+    """曾经搭成但后来拆掉的状态、以及否定说法，不能进“已核实的最终状态”。"""
+    t0 = 1_700_000_000_000
+    minute = 60_000
+    session_id = await store.sessions.insert_live_session(started_at_ms=t0, kind="live")
+    await store.sessions.close_live_session(live_session_id=session_id, ended_at_ms=t0 + 30 * minute)
+    await store.events.insert_game_event(
+        live_session_id=session_id,
+        game="minecraft",
+        event_type="milestone",
+        message="在水边搭起一座水车",
+        timestamp_ms=t0 + 5 * minute,
+    )
+    await store.events.insert_game_event(
+        live_session_id=session_id,
+        game="minecraft",
+        event_type="milestone",
+        message="拆掉了水车",
+        timestamp_ms=t0 + 10 * minute,
+    )
+    await store.events.insert_game_event(
+        live_session_id=session_id,
+        game="minecraft",
+        event_type="milestone",
+        message="没接通漏斗",
+        timestamp_ms=t0 + 12 * minute,
+    )
+    await store.events.insert_game_event(
+        live_session_id=session_id,
+        game="minecraft",
+        event_type="milestone",
+        message="烤好了两个面包",
+        timestamp_ms=t0 + 15 * minute,
+    )
+    llm = FakeLLMManager(
+        responses=[
+            Response(success=True, content="水车搭好后被拆掉了。"),
+            Response(success=True, content="水车搭建与拆除"),
+        ]
+    )
+    writer = _writer(store, llm, prompt_manager)
+    assert await writer.write_overview(session_id) is True
+    overview_prompt = str(llm.calls[0]["input"])
+    final_section = overview_prompt.split("【已核实的最终状态", 1)[1]
+    assert "烤好了两个面包" in final_section
+    assert "搭起一座水车" not in final_section
+    assert "没接通漏斗" not in final_section
+
+
 async def test_write_overview_does_not_swallow_short_delegation_summary_on_substring_report(
     store: SQLiteDatabase, prompt_manager: PromptManager
 ) -> None:
