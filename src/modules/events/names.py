@@ -243,6 +243,10 @@ class CoreEvents:
     # 别的玩家冲 AI 玩家做的肢体动作（蹲起、挥手、拍一下、扔东西过来）：是有人找它玩，不是挨打；
     # 和 Mod 的事件种类同名，两边搜同一个词就对得上
     GAME_BODY_PLAYER_BODY_LANGUAGE = "game.body.player_body_language"
+    # 别的玩家用了一下机器与机关（拉了拉杆、按了按钮、开了机器或箱子的界面）：有人动了机器，不是威胁类
+    # 遭遇；Mod 按人与方块合并（2 秒内连点攒次数，一分钟 12 条再多的合成一条只写总次数），谁动的、
+    # 对哪格方块、手持什么在事件附带的 player_block_use 事实里。和 Mod 的事件种类同名
+    GAME_BODY_PLAYER_BLOCK_USE = "game.body.player_block_use"
     # 动了别人的东西：拿了别人家的吃的、动了别人放的容器或方块（上游是两种任务事件，
     # 叙事面各给专名；kind 与事件名末段一致）
     GAME_BODY_OTHERS_FOOD_TAKEN = "game.body.others_food_taken"

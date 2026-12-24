@@ -236,6 +236,7 @@ def test_body_event_names_are_the_closed_kind_set() -> None:
         CoreEvents.GAME_BODY_FOLLOW_STATUS,
         CoreEvents.GAME_BODY_SKY_CHANGED,
         CoreEvents.GAME_BODY_PLAYER_BODY_LANGUAGE,
+        CoreEvents.GAME_BODY_PLAYER_BLOCK_USE,
         CoreEvents.GAME_BODY_OTHERS_FOOD_TAKEN,
         CoreEvents.GAME_BODY_OTHERS_THINGS_TOUCHED,
         CoreEvents.GAME_BODY_RARE_SIGHTED,
@@ -680,6 +681,52 @@ async def test_player_body_language_reaches_the_streamer_as_play_not_as_an_attac
     assert first.summary.startswith("玩家 Alex 看着我蹲起 4 下，拿出铁剑，对着我挥了 2 下。")
     assert "不提血量" in first.summary and first.resolved is True
     assert second.summary.startswith("玩家 Steve 拍了我一下：空手，没伤到。")
+
+
+async def test_player_block_use_tells_who_touched_the_machine_as_curiosity() -> None:
+    """别的玩家用了一下机器与机关：单独成一种叙事转给主播，操作与次数照说、方位与观察编号去掉，口径是好奇玩法、不当威胁讲。"""
+    assert classify("player_block_use") == "player_block_use"
+    collector, client, bus = await make_primed_collector(MaicraftAttentionCollector)
+    normal = _event(6, "player_block_use", "玩家 Alex（e4）拿着铁剑，使用了拉杆（你前方 2 格），连着 4 下")
+    normal["player_block_use"] = {
+        "name": "Alex",
+        "uuid": "uuid-alex",
+        "id": "e4",
+        "block": "minecraft:lever",
+        "at": {"x": 3, "y": 64, "z": -7, "dimension": "minecraft:overworld"},
+        "count": 4,
+        "held": "铁剑",
+    }
+    # 一分钟溢出的合并条只有总次数，方块、坐标与手持物都缺着
+    overflow = _event(7, "player_block_use", "玩家 Alex 这一分钟又对机器操作了 12 次")
+    overflow["player_block_use"] = {
+        "name": "Alex",
+        "uuid": "uuid-alex",
+        "id": None,
+        "block": None,
+        "at": None,
+        "count": 12,
+        "held": None,
+    }
+    client.pages.append(_page([normal, overflow], cursor=7))
+
+    await collector.drain_once()
+
+    # 各转一条叙事，不带玩家互动（他没冲角色来，不算找过她）
+    assert [name for name, _ in bus.events] == [
+        CoreEvents.GAME_BODY_PLAYER_BLOCK_USE,
+        CoreEvents.GAME_BODY_PLAYER_BLOCK_USE,
+    ]
+    [(_, first), (_, second)] = bus.events
+    assert first.kind == "player_block_use" and first.source_event_type == "player_block_use"
+    assert first.summary.startswith("玩家 Alex 拿着铁剑，使用了拉杆，连着 4 下。")
+    assert "不是打我" in first.summary and first.resolved is True
+    assert "格" not in first.summary.split("。", 1)[0], "方位距离不进主播的话"
+    assert (first.player_uuid, first.player_name) == ("uuid-alex", "Alex")
+    assert first.details["player_block_use"]["block"] == "minecraft:lever"
+    # 溢出合并条的总次数照说：白话化会把带数字的分句整句去掉，机器操作不走那套
+    assert second.summary.startswith("玩家 Alex 这一分钟又对机器操作了 12 次。")
+    assert (second.player_uuid, second.player_name) == ("uuid-alex", "Alex")
 
 
 async def test_follow_status_passes_the_followed_player_through() -> None:

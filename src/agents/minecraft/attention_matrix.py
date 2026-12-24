@@ -7,7 +7,8 @@ MaiCraft v1 的事件流里大部分是目标运行的处境变化（开始、�
 一段只来一条、不分开始结束）、换了维度、生存需求插进来的临时任务开始与结束（自卫、夜里封顶自保、
 退离边沿）、角色自己处理不了的需求（饿了没吃上、封顶没封上）、角色死亡；装备用坏、探索途中的发现、
 跟随中的处境变化与天色变了（天黑、天亮、下雨、雨停）也是主播能讲的经历；别的玩家冲角色做的肢体动作
-（蹲起、挥手、拍一下、扔东西过来）是有人找她玩，单独成一种，不和挨打混在一起。`maicraft_attention` 采集器只把这些转成 `game.body.*` 事件，任务通道的事件留在上游。
+（蹲起、挥手、拍一下、扔东西过来）是有人找她玩，单独成一种，不和挨打混在一起；别的玩家用了一下
+机器与机关（拉杆、按钮、开机器或箱子界面）是有人动了机器，也不是威胁类遭遇。`maicraft_attention` 采集器只把这些转成 `game.body.*` 事件，任务通道的事件留在上游。
 
 事件流里剩余种类的去向三分（判据）：
 - 步进完成（`step_finished`）：主播可讲的进展——画面在动、Mod 自带结论句（如"采集完成：8 个
@@ -56,6 +57,7 @@ KIND_TO_EVENT: Dict[str, str] = {
     "follow_status": CoreEvents.GAME_BODY_FOLLOW_STATUS,
     "sky_changed": CoreEvents.GAME_BODY_SKY_CHANGED,
     "player_body_language": CoreEvents.GAME_BODY_PLAYER_BODY_LANGUAGE,
+    "player_block_use": CoreEvents.GAME_BODY_PLAYER_BLOCK_USE,
     "others_food_taken": CoreEvents.GAME_BODY_OTHERS_FOOD_TAKEN,
     "others_things_touched": CoreEvents.GAME_BODY_OTHERS_THINGS_TOUCHED,
     "rare_sighted": CoreEvents.GAME_BODY_RARE_SIGHTED,
@@ -65,8 +67,11 @@ KIND_TO_EVENT: Dict[str, str] = {
 }
 
 #: 已经是"结局面"的种类（主播据此把措辞从"正在"改成"刚才"）；肢体动作是 Mod 等一段做完
-#: （1.5 秒没新动作）才发的，到主播这里已经是"刚才"；朝玩家扔出物品同样在确认扔出后才发
-RESOLVED_KINDS = frozenset({"attack_ended", "respawned", "reflex_finished", "player_body_language", "items_tossed"})
+#: （1.5 秒没新动作）才发的，到主播这里已经是"刚才"；机器操作 Mod 等安静 2 秒发合并条、
+#: 朝玩家扔出物品同样在确认扔出后才发
+RESOLVED_KINDS = frozenset(
+    {"attack_ended", "respawned", "reflex_finished", "player_body_language", "player_block_use", "items_tossed"}
+)
 
 #: 事件种类 → 叙事种类。生存需求的临时任务就是"身体先停下手上的活处理急事"，对应本能接管。
 _SOURCE_KINDS: Dict[str, str] = {
@@ -75,6 +80,9 @@ _SOURCE_KINDS: Dict[str, str] = {
     "hurt": "attacked",
     # 别的玩家冲角色做的肢体动作：有人找她玩，不是挨打；一句话由注意流采集器按玩家互动的说法另拼
     "player_body_language": "player_body_language",
+    # 别的玩家用了一下机器与机关：有人动了机器，是好奇的正常玩法，不是威胁类遭遇；
+    # 一句话由注意流采集器按机器操作的说法另拼
+    "player_block_use": "player_block_use",
     "dimension_changed": "dimension_changed",
     "temporary_task_started": "reflex_started",
     "temporary_task_finished": "reflex_finished",
@@ -125,6 +133,8 @@ _SOURCE_LEADS: Dict[str, str] = {
     # 天黑、天亮、下雨、雨停是观众在画面里也看得见的变化，主播能顺着接"天黑了该找地方睡了"这类话；
     # Mod 只在变的那一刻发一条，一个游戏日不过几条，不会像提醒那样刷屏，所以进叙事通道而不是静默。
     "sky_changed": "天色变了",
+    # 有人动了机器：机器操作的原话里有次数，白话化把带数字的分句去掉后靠这个开头兜底
+    "player_block_use": "有人动了机器",
     "stalled": "手上的事好一阵没进展了",
 }
 

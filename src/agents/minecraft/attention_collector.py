@@ -41,6 +41,9 @@ from src.agents.minecraft.others_things import (
 from src.agents.minecraft.others_things import (
     spoken_line as others_things_line,
 )
+from src.agents.minecraft.player_block_use import PLAYER_BLOCK_USE
+from src.agents.minecraft.player_block_use import block_use_of
+from src.agents.minecraft.player_block_use import spoken_line as block_use_line
 from src.agents.minecraft.player_body_language import PLAYER_BODY_LANGUAGE
 from src.agents.minecraft.player_body_language import spoken_line as body_language_line
 from src.agents.minecraft.player_interactions import body_language_interactions, player_of
@@ -88,6 +91,8 @@ class MaicraftAttentionCollector(MaicraftEventsCollector):
             return await self._forward_others_things(event)
         if source_type == PLAYER_BODY_LANGUAGE:
             return await self._forward_body_language(event)
+        if source_type == PLAYER_BLOCK_USE:
+            return await self._forward_player_block_use(event)
         if source_type == "rare_sighting":
             return await self._forward_rare_sighting(event)
         if source_type == "items_tossed":
@@ -260,6 +265,32 @@ class MaicraftAttentionCollector(MaicraftEventsCollector):
             online_mode=world.online_mode if world is not None else "unknown",
         ):
             await self.emit_event(CoreEvents.GAME_PLAYER_INTERACTED, interaction, source=self.name)
+        return True
+
+    async def _forward_player_block_use(self, event: Dict[str, Any]) -> bool:
+        """别的玩家用了一下机器与机关：转给主播一句"有人动了机器"，带操作者身份；是好奇的正常玩法，不当威胁讲。
+
+        不走 :func:`summarize`：那套白话化会把带数字的分句整句去掉，"连着 4 下"和一分钟溢出合并条
+        的总次数都会没了；这里只去观察编号与方位距离，操作与次数照说。结构化事实（谁、对哪格方块、
+        连着几下、手持什么）挂 details 供观察面核对；操作者的 UUID 只随事件透传——他没冲角色来，
+        不算找过她，不记玩家互动（与跟随状况的透传同一口径）。
+        """
+        facts = block_use_of(event)
+        world = self._page_world
+        payload = BodyEventPayload(
+            game="minecraft",
+            kind=PLAYER_BLOCK_USE,
+            summary=block_use_line(str(event.get("message") or "")),
+            source_event_type=PLAYER_BLOCK_USE,
+            resolved=PLAYER_BLOCK_USE in RESOLVED_KINDS,
+            player_uuid=str(facts.get("uuid") or "").strip(),
+            player_name=str(facts.get("name") or "").strip(),
+            save_id=world.id if world is not None else "",
+            save_name=world.name if world is not None else "",
+            details={"player_block_use": facts},
+        )
+        await self.emit_event(KIND_TO_EVENT[PLAYER_BLOCK_USE], payload, source=self.name)
+        self.logger.info(f"[身体事件] {payload.summary}（{PLAYER_BLOCK_USE}）")
         return True
 
 

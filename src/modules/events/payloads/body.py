@@ -39,6 +39,7 @@ BodyKind = Literal[
     "follow_status",
     "sky_changed",
     "player_body_language",
+    "player_block_use",
     "others_food_taken",
     "others_things_touched",
     "rare_sighted",
@@ -60,6 +61,7 @@ BodyKind = Literal[
 @register_event(CoreEvents.GAME_BODY_FOLLOW_STATUS)
 @register_event(CoreEvents.GAME_BODY_SKY_CHANGED)
 @register_event(CoreEvents.GAME_BODY_PLAYER_BODY_LANGUAGE)
+@register_event(CoreEvents.GAME_BODY_PLAYER_BLOCK_USE)
 @register_event(CoreEvents.GAME_BODY_OTHERS_FOOD_TAKEN)
 @register_event(CoreEvents.GAME_BODY_OTHERS_THINGS_TOUCHED)
 @register_event(CoreEvents.GAME_BODY_RARE_SIGHTED)
@@ -114,7 +116,10 @@ class BodyEventPayload(BasePayload):
     occurred_at_ms: int = Field(default=0, description="上游事实发生时刻（Unix 毫秒；0 = 未知）")
     player_uuid: str = Field(
         default="",
-        description="事件说到的那位玩家的 UUID（肢体动作：冲它做动作的人；跟随状况：它跟着的人）；没有时为空串",
+        description=(
+            "事件说到的那位玩家的 UUID（肢体动作：冲它做动作的人；机器操作：动机器的人；"
+            "跟随状况：它跟着的人）；没有时为空串"
+        ),
     )
     player_name: str = Field(default="", description="同一位玩家的名字；没有时为空串")
     sighting_kind: str = Field(
