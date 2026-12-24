@@ -138,7 +138,7 @@ def test_framework_delegation_tools_hidden_from_planner_when_no_game_agent_enabl
     reg.register_provider(build_agent_control_provider(mgr))
 
     # 运营全集仍看得见，但主播的 LLM 工具表里隐藏委派四件
-    assert len(reg.list_tools(for_agent=None)) == 4
+    assert len(reg.list_tools(for_agent=None)) == 5
     assert reg.list_tools(for_agent="streamer") == []
 
     # 一旦注册了能接收委派的游戏 Agent，四件立即对主播可见

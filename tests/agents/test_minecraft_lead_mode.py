@@ -1248,6 +1248,7 @@ async def test_unreachable_retries_exhausted_falls_back_fatal(fake_clock: Any) -
             await coord.request_game_lead(LeadHandoverContext(segment_title="建造"), target="minecraft") == "minecraft"
         )
         await _wait_until(lambda: coord.mode == "streamer" and not agent.in_lead_mode and not agent.batch_active)
+        await bus.wait_until_drained()
 
         assert len(llm.seen) == 4  # 首轮 + 3 轮重试
         assert lead_events[-1].reason == "llm_fatal:unreachable"

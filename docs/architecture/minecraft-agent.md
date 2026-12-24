@@ -44,6 +44,8 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 | `tools.py` | 局部工具（todo/notebook/rules/report/get_work_log/glance/chat_send/problem_feedback/context_fold/context_recall/skill/drawing）Spec + Provider |
 | `problem_feedback.py` | 问题反馈的证据模型、记录服务（校验、落库、发事件）与证据采集（Agent 侧回调注入） |
 | `commentary_guard.py` | 解说前提守卫：`framework_commentary` 提交解说前的两条件校验（刚下达瞬态窗、写作期间依据变了），防解说与目标结果不符 |
+| `statement_guard.py` | 解说证据与计划核对：复用统一证据解析拒绝弱证据强结论、核对死亡/重生打算与本步实际目标是否一致，并为已播重要事实记录一次自然纠偏提醒 |
+| `repeat_failures.py` | 重复失败保护：按目标/能力/参数与失败原因区分原样重复与新信息尝试，失败并多次无进展时提示换法、暂缓或记录问题，不硬性禁止复杂任务 |
 | `cycle_reset.py` | 跨周期复位登记表：五个生命周期入口（接主控/交主控/委派收手/开新任务/换存档）各清哪些状态字段，收成一张登记表统一执行 |
 | `problem_feedback_push.py`、`problem_feedback_issue.py` | 问题反馈推送：推送服务（订阅记录事件、写结果行、发结束事件）与 issue 草稿生成、`gh` 命令创建 |
 | `wake_queue.py` | 消息队列协议：指令、闲着也开批的通知、互动通知、天色通知、普通通知的开批判定 |
@@ -77,6 +79,7 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 | `interaction_throttle.py` | 玩家肢体动作的按人叫醒节流 |
 | `player_body_language.py` | 肢体动作事件读成给主播的一句话与给游戏 Agent 的通知 |
 | `player_interactions.py` | 肢体动作与切磋结果读成结构化记录条目（只落库，`game.player.interacted`） |
+| `social_gifts.py` | 明确送礼的回应义务：识别朝她扔来的物品，合并同一玩家短时多件，只有语义明确的道谢/确认或点头挥手示意才结清；未回应时在安全时机有限重提，过期或达上限即丢弃 |
 | `sparring.py` | 切磋收手结果汇总成给主播的一句话 |
 | `creature_book.py` | 生物名册：自家的、起过名的生物是谁、在不在身边、死没死（死讯与死亡登记认领） |
 | `social_rules.py` | 按存档筛选与缓存多人世界公共社交规矩（只放行有游戏公屏引文依据或人工锁定的行） |
@@ -101,6 +104,7 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 | 模块 | 职责 |
 |---|---|
 | `context.py` | 任务历史按预算集中整理（整理后布局：系统说明 → 任务事实 → 分段摘要 → 近期原始调用组） |
+| `context_audit.py` | 请求上下文构成审计：按系统提示词/工具/历史/游戏观察/回执/任务状态/长期记忆/社交事实/图片/动态注入估算 token，并标出重复回执与重复动态行 |
 | `context_fold.py` | 后台折叠：另发一次请求请模型把用完的区间折成摘要，行动不等摘要 |
 | `short_term_memory.py` | 本场短期动态记忆（游戏公屏、折叠摘要、工作文档切片；两字切分 + 可选向量混合召回，开播清空） |
 | `repeated_notice.py` | 身体通知重复判断：历史里还留着的通知不再整段重抄 |
@@ -114,7 +118,7 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 |---|---|
 | `skill_support.py` | 技能世界映射：技能目录段、按连接缓存的装载资料、新任务开局宿主代读资料包 |
 | `drawing.py` | 后台建筑图纸生成（`minecraft_drawing` 工具的执行体） |
-| `picture.py` | 看画面的额度与分路：限次限间隔，图只挂在下一次请求尾部看一次 |
+| `picture.py` | 看画面的额度与分路（主动看画面按任务额度；行动步自动画面另有节流、每任务上限、相机忙退避与旧画面最长复用年龄；两路共用宿主拍图并发锁），图只挂在下一次请求尾部看一次 |
 | `glance.py` | 主播"看一眼游戏"的叙事视图（剥离观察编号、方位与网格） |
 | `notice_router.py` | 身体事件通知路由表：每类事件走哪条通道、对模型说什么 |
 | `world_identity.py` | 从 MaiCraft 报的 `world` 认出存档，判定"换了存档" |
@@ -279,6 +283,7 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 - Mod 把 16 格内冲角色做的肢体动作（蹲起、挥手、拍一下、扔东西）按人归段发事件流
 - `player_body_language` 读成给主播的一句话（"你"换"我"、去观察编号）与给游戏 Agent 的通知（可用 `body_language` 回一个动作，回完即收尾、不交付不上报）
 - 按人叫醒节流（`interaction_throttle`）：同一玩家叫醒过一次后，间隔未达下限（`INTERACTION_WAKE_WINDOW_S`，在 interaction_throttle.py）的先攒着，到点合成一条，单位时间内叫醒次数随之有上限
+- 明确送礼不走普通节流吞掉：`social_gifts` 为每份明确扔来的礼物建立待回应义务，普通原地动作不算致谢；空闲安全时机未结清才有限重提，不因重复事件重复开批
 - 闲着时只为回应互动开的那批不算数，防"一直蹲就一直调模型"
 - 切磋（`fight(spar=true)`）收手时按怎么收的手、各打中几下汇总一句给主播；切磋是玩，输赢都俏皮带过
 - 从别人家拿吃的、动别人放的东西：Mod 事件两处各记一份——主播拿回应口径（问起来坦然认下），游戏侧按世界记最近几笔放进任务事实对号
@@ -306,7 +311,7 @@ Mod 加事件种类只加一行。
 与对话历史或待读队列里一字不差重复的通知只注入一句指回（`repeated_notice`：指回的前提是那份原文模型还看得到）。
 
 - **Mod 挂出的决策**（死亡恢复，`goal_id` 为负数）提问时读一次、带着问题与选项唤醒任务（空闲时也唤醒，没人回答角色就停在死亡屏幕）；模型按选项用 `maicraft_goal(answer)` 回答
-- **自己选的死**（`chosen_death`）：手上正在跑 `suicide`（或注意流记下的 `suicide` 目标窗口内）的死是回家手段，给主播的话换成"回家"的说法——先说清为什么死、东西没丢，再轻松带过
+- **自己选的死**（`chosen_death`）：手上正在跑 `suicide`（或注意流记下的 `suicide` 目标窗口内）的死是回家手段，给主播的话换成"回家"的说法并带上寻死前写明的原因——先照实说清这次为什么回家、东西没丢，再轻松带过；即时反应走独立冷却，不按事故唤醒 Planner
 - **步进完成**（`game.milestone`）是画面在动、Mod 自带结论句的进展；计时到点本身不算叙事素材，到点后的取货交付才走步进完成
 
 ## 后台目标跟踪（events → 唤醒）
