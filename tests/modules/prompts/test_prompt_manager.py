@@ -147,6 +147,7 @@ def test_singleton_is_shared_resettable_auto_scans_and_loads_exactly_the_declare
             "memory_commitment_system",
             "memory_commitment_close_system",
             "memory_social_fact_system",
+            "memory_settle_review_system",
             "summary_system",
             "session_overview_system",
             "session_title_system",
