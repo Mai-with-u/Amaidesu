@@ -542,8 +542,8 @@ class ToolAbsorbMixin:
             prefix = f"距上次自动拍图不到 {self._step_picture_budget.min_interval_s:.1f} 秒，这次没能重拍；"
         elif reason == "busy":
             prefix = "上一张自动拍图遇到相机忙或限频，这次没能重拍；"
-        elif reason == "budget":
-            prefix = "本任务自动拍图额度已用完，这次没能重拍；"
+        elif reason == "failures":
+            prefix = "自动拍图连续失败已达上限，这次没能重拍；"
         elif reason == "concurrent":
             prefix = "另一路拍图正在进行，这次没能重拍；"
         else:

@@ -8,7 +8,7 @@ from typing import get_args
 import pytest
 from pydantic import ValidationError
 
-from src.agents.minecraft.config import MinecraftConfig
+from src.agents.minecraft.config import MinecraftConfig, MinecraftStepPictureConfig
 from src.agents.streamer.config import StreamerConfig
 from src.agents.text_adv.config import TextAdvConfig
 from src.modules.agents.factory import AGENT_BINDINGS
@@ -100,12 +100,26 @@ def test_minecraft_drawing_builder_defaults_and_constraints() -> None:
 
 
 def test_minecraft_step_picture_defaults() -> None:
-    """行动步画面默认开启、可默认构造；嵌套段可显式关掉。"""
+    """行动步画面默认开启、可默认构造；嵌套段可显式关掉，连败停拍上限可配且拒绝负数。"""
     step = AgentsConfig().minecraft.step_picture
     assert step.enabled is True
+    assert step.max_consecutive_failures == 24
 
-    custom = AgentsConfig(minecraft={"step_picture": {"enabled": False}}).minecraft.step_picture
+    custom = AgentsConfig(
+        minecraft={"step_picture": {"enabled": False, "max_consecutive_failures": 3}}
+    ).minecraft.step_picture
     assert custom.enabled is False
+    assert custom.max_consecutive_failures == 3
+
+    with pytest.raises(ValidationError):  # 连败停拍上限不允许负数
+        AgentsConfig(minecraft={"step_picture": {"max_consecutive_failures": -1}})
+
+    assert (
+        "max_per_task" not in step.model_dump()
+        and "max_per_task" not in MinecraftStepPictureConfig.model_json_schema()["properties"]
+    )
+    with pytest.raises(ValidationError):  # 旧按尝试计额键须经配置迁移清理，不能成为可编辑但不生效的参数
+        AgentsConfig(minecraft={"step_picture": {"max_per_task": 10}})
 
 
 def test_minecraft_picture_max_width_default_and_bounds() -> None:

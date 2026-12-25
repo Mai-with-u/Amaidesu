@@ -164,11 +164,11 @@ class MinecraftStepPictureConfig(BaseConfig):
         description="两次自动拍图尝试至少间隔多久（毫秒）；间隔内的行动步复用最近一张画面并注明可能过时",
         json_schema_extra={"x-ui-advanced": True},
     )
-    max_per_task: int = Field(
+    max_consecutive_failures: int = Field(
         default=24,
         ge=0,
-        title="每任务自动拍图上限",
-        description="单个任务内自动拍图最多真正尝试拍几张（0 表示不自动拍；模型主动看画面的额度另算）",
+        title="连续失败停拍上限",
+        description="自动拍图连续失败这么多次后，本任务内不再自动拍（成功一次就重新计数；0 表示连续失败也不停）",
         json_schema_extra={"x-ui-advanced": True},
     )
     busy_backoff_ms: int = Field(

@@ -94,27 +94,28 @@ class PictureBudget:
 
 
 class StepPictureBudget:
-    """行动步自动拍图的宿主侧预算、节流与 busy 退避（与模型主动看画面的额度分开）。
+    """行动步自动拍图的连续失败闸、节流与 busy 退避（与模型主动看画面的额度分开）。
 
-    自动拍图仍走宿主统一拍图通道与并发锁，不占模型主动看画面额度；同一任务最多拍若干次
-    （配置为 0 视为不自动拍），两次尝试至少间隔 min_interval_ms，Mod 回相机忙/限频后进入
-    busy_backoff_ms 的退避窗，期间不再每一步都去撞 Mod。所有计数与时刻只做内存记录，供
-    测试和现场观测读取。
+    自动拍图仍走宿主统一拍图通道与并发锁，不占模型主动看画面额度，拍成不占任何额度：
+    只有连续失败计数，连败达到上限后本任务内不再尝试（成功一次即清零计数，偶发失败
+    不断供；上限配置为 0 视为连败也不停，等价关掉这道闸）。两次尝试至少间隔
+    min_interval_ms；Mod 回相机忙/限频后进入 busy_backoff_ms 的退避窗，期间不再每一步
+    都去撞 Mod。所有计数与时刻只做内存记录，供测试和现场观测读取。
     """
 
     def __init__(
         self,
         clock: Callable[[], float],
         *,
-        max_per_task: int,
+        max_consecutive_failures: int,
         min_interval_ms: int,
         busy_backoff_ms: int,
     ) -> None:
         self._clock = clock
-        self._max_per_task = max(0, int(max_per_task))
+        self._max_consecutive_failures = max(0, int(max_consecutive_failures))
         self._min_interval_s = max(0.0, float(min_interval_ms) / 1000.0)
         self._busy_backoff_s = max(0.0, float(busy_backoff_ms) / 1000.0)
-        self._attempts = 0
+        self._consecutive_failures = 0
         self._taken = 0
         self._last_attempt_at: Optional[float] = None
         self._last_success_at: Optional[float] = None
@@ -124,7 +125,7 @@ class StepPictureBudget:
             "captured": 0,
             "failed": 0,
             "busy": 0,
-            "budget_skipped": 0,
+            "failures_skipped": 0,
             "interval_skipped": 0,
             "busy_skipped": 0,
             "concurrent_skipped": 0,
@@ -133,12 +134,9 @@ class StepPictureBudget:
 
     def skip_reason(self) -> str:
         """当前是否应跳过这次自动拍图；返回空串表示可以尝试。"""
-        if self._max_per_task <= 0:
-            return "budget"
+        if self._max_consecutive_failures > 0 and self._consecutive_failures >= self._max_consecutive_failures:
+            return "failures"
         now = self._clock()
-        # 配置约束的是“真正尝试拍几张”：失败、相机忙和并发占用的尝试都计入，不能无限重拍。
-        if self._attempts >= self._max_per_task:
-            return "budget"
         if self._busy_until is not None and now < self._busy_until:
             return "busy"
         if self._last_attempt_at is not None and (now - self._last_attempt_at) < self._min_interval_s:
@@ -151,19 +149,20 @@ class StepPictureBudget:
             self._metrics[key] += 1
 
     def note_attempt(self) -> None:
-        self._attempts += 1
         self._last_attempt_at = self._clock()
         self._metrics["attempted"] += 1
 
     def note_success(self) -> None:
         now = self._clock()
         self._taken += 1
+        self._consecutive_failures = 0
         self._last_success_at = now
         self._busy_until = None
         self._metrics["captured"] += 1
 
     def note_failure(self, *, busy: bool = False) -> None:
         now = self._clock()
+        self._consecutive_failures += 1
         self._metrics["failed"] += 1
         if busy:
             self._metrics["busy"] += 1
@@ -174,8 +173,8 @@ class StepPictureBudget:
         return self._min_interval_s
 
     def reset(self) -> None:
-        """开新任务：本任务额度、节流和退避重新计算。"""
-        self._attempts = 0
+        """开新任务/换场：连败计数、节流和退避重新计算。"""
+        self._consecutive_failures = 0
         self._taken = 0
         self._last_attempt_at = None
         self._last_success_at = None
@@ -183,9 +182,9 @@ class StepPictureBudget:
 
     def snapshot(self) -> Dict[str, Any]:
         return {
-            "attempts": self._attempts,
+            "consecutive_failures": self._consecutive_failures,
             "taken": self._taken,
-            "max_per_task": self._max_per_task,
+            "max_consecutive_failures": self._max_consecutive_failures,
             "busy_until": self._busy_until,
             "last_success_at": self._last_success_at,
             **dict(self._metrics),

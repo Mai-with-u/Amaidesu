@@ -674,7 +674,7 @@ class MinecraftAgent(
         self._picture_max_width = config.picture.max_width
         self._step_picture_budget = StepPictureBudget(
             self._clock,
-            max_per_task=config.step_picture.max_per_task,
+            max_consecutive_failures=config.step_picture.max_consecutive_failures,
             min_interval_ms=config.step_picture.min_interval_ms,
             busy_backoff_ms=config.step_picture.busy_backoff_ms,
         )

@@ -279,6 +279,31 @@ def _check_commentary_guard_window(expected_ms: int) -> Callable[[Path], None]:
     return check
 
 
+def _seed_step_picture_max_per_task(legacy_layout: bool) -> Callable[[Path], None]:
+    """``legacy_layout`` 拨回按尝试计额时代的存量形态（有 max_per_task、无 max_consecutive_failures）；
+    否则只把版本拨回钩子链前一位——键已不在的文件，钩子应零变更。"""
+
+    def seed(d: Path) -> None:
+        doc = _rewound(d, "agents.toml", "2.0.55")
+        step_picture = doc["agents"]["minecraft"]["step_picture"]
+        if legacy_layout:
+            step_picture["max_per_task"] = 24
+            step_picture.pop("max_consecutive_failures", None)
+        write_doc(d, "agents.toml", doc)
+
+    return seed
+
+
+def _check_step_picture_max_per_task(legacy_layout: bool) -> Callable[[Path], None]:
+    def check(d: Path) -> None:
+        step_picture = read_doc(d, "agents.toml")["agents"]["minecraft"]["step_picture"]
+        assert "max_per_task" not in step_picture  # 旧按尝试计额键一律剥除，不分默认落盘还是显式设置
+        assert step_picture["max_consecutive_failures"] == 24  # 新键由模板物化或漂移写回承载
+        assert step_picture["min_interval_ms"] == 1500  # 同段其余配置原样保留
+
+    return check
+
+
 # infra.toml
 
 
@@ -972,6 +997,18 @@ CASES = [
         _check_commentary_guard_window(5000),
     ),
     Case(
+        "step-picture-max-per-task-retired",
+        ("agents.toml",),
+        _seed_step_picture_max_per_task(True),
+        _check_step_picture_max_per_task(True),
+    ),
+    Case(
+        "step-picture-max-per-task-absent-zero-change",
+        ("agents.toml",),
+        _seed_step_picture_max_per_task(False),
+        _check_step_picture_max_per_task(False),
+    ),
+    Case(
         "maibot-sync-share-notes-retire", ("infra.toml",), _seed_maibot_sync_share_notes, _check_maibot_sync_share_notes
     ),
     Case("tts-max-queue-old-default", ("infra.toml",), _seed_tts_max_queue(3), _check_tts_max_queue(6)),
@@ -1062,6 +1099,7 @@ HOOK_COVERAGE: dict[str, tuple[str, str]] = {
     "retire_speech_gate_and_widen_budget": ("case", "speech-gate-retire-old-default"),
     "disable_game_lead_idle_fallback": ("case", "game-lead-idle-fallback-old-default"),
     "shorten_commentary_guard_window": ("case", "commentary-guard-window-old-default"),
+    "drop_step_picture_max_per_task": ("case", "step-picture-max-per-task-retired"),
     "rename_replier_profile": ("case", "replier-profile-key-rename"),
     "rename_replier_history_items": ("case", "replier-history-items-key-rename"),
     "widen_tts_max_queue": ("case", "tts-max-queue-old-default"),

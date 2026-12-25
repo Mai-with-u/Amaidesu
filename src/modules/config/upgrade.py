@@ -1292,6 +1292,16 @@ def _drop_template_items(data: Dict[str, Any]) -> List[str]:
 register_file_hook("collectors.toml", "drop_template_items", "2.0.56", _drop_template_items)
 
 
+# agents.toml v2.0.56：删 ``[agents.minecraft.step_picture].max_per_task``。行动步自动
+# 拍图的停拍条件从"按尝试计额"改为"连续失败计数"，新键为 ``max_consecutive_failures``；
+# 旧键语义（尝试若干次即停）整体退役，无论落盘值是旧默认还是显式设置都不再有消费者，
+# 原地删除。
+_drop_step_picture_max_per_task = drop_section_keys("agents.minecraft.step_picture", ("max_per_task",))
+
+# 生产钩子登记：agents.toml v2.0.56（step_picture 按尝试计额键退役，改连续失败计数）
+register_file_hook("agents.toml", "drop_step_picture_max_per_task", "2.0.56", _drop_step_picture_max_per_task)
+
+
 __all__ = [
     "FileUpgradeHook",
     "CrossFileHook",
