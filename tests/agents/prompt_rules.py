@@ -134,11 +134,11 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
     PromptRule(
         rule_id="planner-one-streamer-identity",
         incident="实播实测：主播常说'活已经派下去了'，观众疑惑派给了谁（原测试 test_dialogue_continuity.py::test_streamer_prompts_speak_as_one_streamer）",
-        summary="规划器是房管视角：游戏里的动作是主播本人做的，没有第二个身体。",
+        summary="规划器就是麦麦自己的判断部分：游戏里的动作是主播本人做的，没有第二个身体。",
         prompt="template:amaidesu_planner_react",
         required=(
             "# 你与主播的关系",
-            "房管（运营）",
+            "麦麦自己的判断部分",
             "不替主播发言",
             "没有小伙伴、没有游戏 Agent",
             "【我手头在游戏里做的事】",
@@ -392,6 +392,17 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
             "禁止在发言要点里编写无出处的亲身游玩经历",
         ),
     ),
+    PromptRule(
+        rule_id="planner-relay-repackaged-as-own-plan",
+        incident="场103 口播'运营说分离器先别管'把运营的存在暴露给观众；场106 讨论线 §5 定案：递话标注【运营提醒】保留（来源权威性支撑递话必达），说话通道加正向包装指导——对观众按她自己盘算好的打算讲",
+        summary="【运营提醒】交给你的事就是你自己的事：提醒照着办，对观众按她自己盘算好的打算讲、用她的口吻；观众的世界里只有她一个人在拿主意。",
+        prompt="template:amaidesu_planner_react",
+        required=(
+            "【运营提醒】交给你的事就是你自己的事",
+            "按她自己盘算好的打算来讲",
+            "只有她一个人在拿主意",
+        ),
+    ),
     # === amaidesu_replier_system（回复器系统提示词） ===
     PromptRule(
         rule_id="replier-center-of-stream",
@@ -569,9 +580,9 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
     PromptRule(
         rule_id="game-one-body-one-goal",
         incident="出处未写明，原测试 tests/agents/test_minecraft_context.py::test_template_states_how_to_play_with_maicraft_v1 与 tests/agents/test_minecraft_context.py::test_fallback_prompt_keeps_the_bottom_lines",
-        summary="身体同一时间只做一件事：新目标会替换在跑的目标。",
+        summary="你自己同一时间只做一件事：新目标会替换在跑的目标。",
         prompt="template:amaidesu_minecraft_agent",
-        required=("身体同一时间只做一件事",),
+        required=("你自己同一时间只做一件事",),
     ),
     PromptRule(
         rule_id="game-completion-and-difficulty-bottom-lines",
@@ -684,6 +695,28 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
             "之后办事要用得上的信息",
             "当场随手记进待办或笔记",
             "办事时以记下的为准",
+        ),
+    ),
+    PromptRule(
+        rule_id="game-greet-on-player-join",
+        incident="场次 106：进游戏的真人玩家中只有晴猫获过招呼，憧憬少/羊羊/UnCLAS 均零招呼——进游戏的系统播报本就在她的输入里，缺一条去接它的行为条款",
+        summary="看到有人加入游戏的系统播报，顺手在公屏打个招呼；腾不出身子的关口过一会儿再打也不迟。",
+        prompt="template:amaidesu_minecraft_agent",
+        required=(
+            "有人加进游戏时聊天栏会有系统播报",
+            "顺手在公屏打个招呼",
+            "过一会儿再打招呼也不迟",
+        ),
+    ),
+    PromptRule(
+        rule_id="game-relay-repackaged-as-own-plan",
+        incident="场103 口播'运营说分离器先别管'把运营的存在暴露给观众；场106 讨论线 §5 定案：递话标注保留（她需要知道有人在纠正），双通道各加正向包装指导——对观众按她自己盘算好的打算讲",
+        summary="递话交代的事是她自己的事：解说、上报或公屏说起按她自己盘算好的打算讲，用她的口吻；观众和玩家的世界里只有她一个人在拿主意。",
+        prompt="template:amaidesu_minecraft_agent",
+        required=(
+            "递话交代的事是你自己的事",
+            "按你自己盘算好的打算来讲",
+            "只有你一个人在拿主意",
         ),
     ),
     # === Minecraft 层 STREAMER_GUIDE 常量（给主播的玩法说明） ===

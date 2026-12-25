@@ -6,11 +6,11 @@ minecraft_chat_send / minecraft_context_fold / minecraft_context_recall）
 - 局部工具（minecraft_todo / minecraft_notebook）= Agent 自己 LLM 用，驱动 ReAct 循环
   ——全量读写文档，无 id
 - 对外工作文档读取（minecraft_get_work_log）= 主播经 ToolRegistry 调，只读——叙事素材通道
-- 主播看一眼（minecraft_glance）= 主播经 ToolRegistry 调，只读——身体现状与周边的精简叙事视图，
+- 主播看一眼（minecraft_glance）= 主播经 ToolRegistry 调，只读——你当前状态与周边的精简叙事视图，
   代替原始观察（原始观察的几何与证据是给游戏 Agent 规划用的）
 - 主播直发游戏公屏（minecraft_chat_send）= 主播经 ToolRegistry 调——把主播拟好的一句话
   经本 Agent 的 chat 能力执行器直接发进游戏公屏（只执行动作，不进本 Agent 的
-  ReAct 决策循环）；仅文本输出，永不扩展为身体动作
+  ReAct 决策循环）；仅文本输出，永不扩展为游戏内动作
 - 跨 Agent 派活走框架委派原语（framework_delegate；原 minecraft_send_prompt
   已退役，职能并入 Agent 的接收委派入口）——主播是玩家 Agent 的用户：
   派发/调整任务、回答问题、补充要求；系统不代写 todo（目标分解是 LLM 用
@@ -67,12 +67,12 @@ PROVIDER_NAME = "minecraft"
 # 身体自己拆解动手、做完或卡住再上报；主播只拿两件只读工具看现场与工作文档。
 STREAMER_GUIDE = (
     "Minecraft 是委派型游戏：交代一个目标（framework_delegate）就是安排主播在游戏里开始做一件事，"
-    "游戏里的身体自己拆解、动手，做完或卡住再以游戏记录上报；同一件事中途补要求用 framework_prompt，"
+    "游戏里的你自己拆解、动手，做完或卡住再以游戏记录上报；同一件事中途补要求用 framework_prompt，"
     "换做别的事或按短编号结单、搁下、撤单用 framework_delegate / framework_task_settle。"
-    "想看一眼现场（身体状态、背包、身边的生物与设施）用 minecraft_glance；"
+    "想看一眼现场（自身状态、背包、身边的生物与设施）用 minecraft_glance；"
     "想看待办、笔记和近期上报用 minecraft_get_work_log。"
     "要在游戏公屏上以她的名义说一句话（回应游戏里的玩家、打招呼这类），"
-    "用 minecraft_chat_send 直接发送，这句话不经过游戏里的身体、不占用她手上的活；"
+    "用 minecraft_chat_send 直接发送，这句话直连发送、不占用她手上的活；"
     "要她在游戏里做什么仍走委派。"
     "工作文档里笔记正文后面带着一段现查的当前状态快照（位置、装备、背包、血量）："
     "背包存量、装备、位置以快照为准，笔记正文里的同类数字只是当时记下的历史，别当现状念。"
@@ -119,7 +119,7 @@ STREAMER_GUIDE = (
 STREAMER_LEAD_GUIDE = (
     "当前 Minecraft 处于游戏自主主控态：游戏内的目标规划、执行推进与游戏公屏均由游戏侧直接主导。"
     "你只需使用两件只读工具了解现场用于直播间解说与互动："
-    "想看一眼当前身体状态、背包、周围生物与设施以及手头进度用 minecraft_glance；"
+    "想看一眼当前自身状态、背包、周围生物与设施以及手头进度用 minecraft_glance；"
     "想查看当前存档的待办清单、工作笔记和近期记录用 minecraft_get_work_log。"
     "观众提出游戏点菜、提醒或建议时，通过 framework_suggest 转达给游戏侧，由它结合局面自主决定，不要干预或打断游戏执行。"
     "工作文档里笔记正文后面带着一段现查的当前状态快照（位置、装备、背包、血量）："
@@ -236,7 +236,7 @@ def build_notebook_spec() -> ToolSpec:
             "记录这个存档里后续还用得上的关键结论（工程进度/配方结论/已知限制），"
             "对话历史会被压缩、笔记不会——重要发现写这里，写满时删掉已完成或失效的旧条目。"
             "只写跨批次之后还站得住的信息（计划、承诺、约定、结论这类）；"
-            "背包里现在有多少、身上穿的装备、身体此刻在哪、血量多少这类当下会变的数字不写进笔记，"
+            "背包里现在有多少、身上穿的装备、你此刻在哪、血量多少这类当下会变的数字不写进笔记，"
             "要这些当场 observe 一次就有。"
             "要长期记住的地点与自己搭建的设施（家、基地、传送门，以及自己建的加工站、自动线）一律用 maicraft 的 remember 记成命名地点。"
             "只写短条目，不复述历史经过、不抄回执原文。"
@@ -393,10 +393,10 @@ def build_glance_spec() -> ToolSpec:
     return ToolSpec(
         name="glance",
         description=(
-            "看一眼游戏里的自己：身体状态（维度/位置/血量/饥饿/手上拿的/护甲/效果）、背包物品与数量、"
+            "看一眼游戏里的自己：自身状态（维度/位置/血量/饥饿/手上拿的/护甲/效果）、背包物品与数量、"
             "时段天气、身边的生物与设施（设施仅列原版常见设施、不含联动模组机器，容器带归属与是否开过）、远处的生物（按种类报只数，不相干敌对不列、正盯着你的保留）、"
             "记住的地点名（remembered_places，只列几个）、值得去看的候选（worth_seeing，有才列），"
-            "以及身体手头的工作（待办、正在跑的游戏内目标）。"
+            "以及你手头的工作（待办、正在跑的游戏内目标）。"
             "只读、即时，面向直播叙事；更细的勘查、判断或任何操作都交给委派，不要自己琢磨方块坐标。"
         ),
         parameters_schema={"type": "object", "properties": {}, "required": []},
@@ -421,7 +421,7 @@ def build_glance_spec() -> ToolSpec:
 def build_chat_send_spec() -> ToolSpec:
     """``minecraft_chat_send`` 工具规格——主播直发游戏公屏（复用本 Agent 的 chat 能力执行器）
 
-    身体所有权闸门：只发文本，永不扩展为身体动作——游戏里的身体归本 Agent 决策循环管，
+    行动所有权闸门：只发文本，永不扩展为游戏内动作——游戏里的行动归本 Agent 决策循环管，
     这个工具只是主播借她的账号说一句话。
     """
     return ToolSpec(
