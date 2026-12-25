@@ -732,6 +732,8 @@ async def test_task_succeeded_proves_single_step_actions_while_bluffs_and_contra
     llm = FakeLLMManager(
         responses=[
             Response(success=True, content=json.dumps({"archive": archive}, ensure_ascii=False)),
+            # 纯吹牛（记录里毫无根据、也没有矛盾记录）是软性未证实，进复核轮；复核判不能证明，维持存疑
+            Response(success=True, content='{"reviews": [{"claim": 1, "verdict": "unproven", "evidence": null}]}'),
             Response(success=True, content='{"commitments": []}'),
         ]
     )
@@ -750,6 +752,8 @@ async def test_task_succeeded_proves_single_step_actions_while_bluffs_and_contra
     assert await settler.settle_session(session_id) is True
     assert "单步结果：钓到了 1 条鳕鱼（目的：河边钓鱼）" in str(llm.calls[0]["input"])
     assert "单步结果：压出了 4 块铁板（目的：动力压机运行）" in str(llm.calls[0]["input"])
+    # 待复核清单只含软性条目（吹牛）；北岸木桥那条与未交付委派矛盾，是硬冲突不进复核
+    assert "全套下界合金甲" in str(llm.calls[1]["input"]) and "北岸木桥修好了" not in str(llm.calls[1]["input"])
     lines = await store.archive.list_lines(live_session_id=session_id)
     assert [line.text for line in lines] == [
         "Minecraft：河边钓到鳕鱼",

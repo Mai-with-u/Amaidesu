@@ -225,7 +225,7 @@ async def _outcome(prepared: PreparedCandidateCase, payload: Mapping[str, Any]) 
 
     候选的 reply_chat_id 是她那行台词（回放时主键就是行号），viewer_chat_id 才是那条弹幕。"""
     archive_rows = payload.get("archive")
-    written, _missed = _validate_archive(
+    written, _missed, _pending = _validate_archive(
         list(archive_rows) if isinstance(archive_rows, list) else [], prepared.material
     )
     check = await _check_candidates(

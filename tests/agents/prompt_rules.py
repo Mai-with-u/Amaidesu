@@ -786,6 +786,21 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="template:memory_archive_system",
         required=("按【游戏公屏原话】核对发言人和先后顺序", "核实进展只看实际结果"),
     ),
+    PromptRule(
+        rule_id="archive-evidence-required-for-done-claims",
+        incident="场次 106 复盘 P2-1：整理模型 9 行档案只给 2 行填了 evidence，代码核对器用中文词对英文回执 ID 重新猜对应关系猜不动，3 条有直接回执的硬成果被错误标「游戏记录里没核实到」",
+        summary="游戏里做成了什么的档案行 evidence 必填撑着的记录编号，不许留空；找不到对得上的才写 null。",
+        prompt="template:memory_archive_system",
+        required=("evidence 必须填撑着它的编号", "不许留空或写 null", "确实找不到对得上的记录"),
+    ),
+    # === memory_settle_review_system（下播整理·复核轮） ===
+    PromptRule(
+        rule_id="settle-review-unproven-when-unsure",
+        incident="场次 106 复盘 P2-1 同源：复核轮是防吹牛防线的最后一道，复核放水等于把「没做成说成做成」放进跨场记忆（场104 虚构固化是真事故）",
+        summary="复核判定的三条口径（同一件事、数量一致、时刻顺序）与拿不准判 unproven。",
+        prompt="template:memory_settle_review_system",
+        required=("数量一致", "时刻顺序", '拿不准的一律判 "unproven"'),
+    ),
     # === memory_commitment_system（下播整理·承诺） ===
     PromptRule(
         rule_id="commitment-needs-listener",

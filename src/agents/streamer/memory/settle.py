@@ -133,16 +133,19 @@ from src.agents.streamer.memory.settlement_prompts import (
     _commitment_prompt_of,
     _social_prompt_of,
     close_user_prompt,
+    review_user_prompt,
 )
 from src.agents.streamer.memory.settlement_validation import (
     MAX_ARCHIVE_LINES,
     MAX_QUOTE_CHARS,
     MAX_TITLE_CHARS,
+    PendingReviewClaim,
     _check_candidates,
     _check_claimed,
     _check_player_candidates,
     _correction_evidence_of,
     _evaluate_corrections,
+    _has_value,
     _line_of,
     _validate_archive,
     _validate_commitments,
@@ -198,6 +201,8 @@ _ARCHIVE_TEMPLATE = "memory_archive_system"
 _COMMITMENT_TEMPLATE = "memory_commitment_system"
 _CLOSE_TEMPLATE = "memory_commitment_close_system"
 _SOCIAL_TEMPLATE = "memory_social_fact_system"
+# 复核轮的系统提示词：程序硬校验标"待复核"的完成说法，交回模型判记录能否证明（第五笔 settle 档调用）
+_REVIEW_TEMPLATE = "memory_settle_review_system"
 
 # 自动重试上限：用满后不再补跑，等运营者在 WebUI 点「重新整理」。
 # 与存储层共用同一个数（WebUI 整理状态接口读它做展示与重置口径），不各写一份
@@ -380,18 +385,40 @@ def _ask_social(owner: Any, prompt: str, on_delta: Any) -> Awaitable[Any]:
     return owner._ask(template=_SOCIAL_TEMPLATE, prompt=prompt, on_delta=on_delta)
 
 
+def _probe_pending_reviews(
+    previous_rows: Any, archive_rows: List[Any], material: SettleMaterial
+) -> List[PendingReviewClaim]:
+    """第一遍探校验：收集核对为软性未证实的完成说法（含替换旧行的新行），这一遍的产出全部丢弃。
+
+    正式校验在复核轮之后带复核授予再跑一遍；这里只为复核轮凑齐待复核条目，引文兜底留痕与
+    名场面名额都以丢弃参数产出，不会重复落账。
+    """
+    pending: List[PendingReviewClaim] = []
+    pending.extend(_validate_archive(archive_rows, material)[2])
+    if isinstance(previous_rows, list):
+        for raw in previous_rows:
+            # 与 plan_from_ops 的 replace 分支同一个口径：只有替换操作的新行走完成说法校验
+            if isinstance(raw, dict) and str(raw.get("op") or "keep").strip().lower() == "replace":
+                pending.extend(_validate_archive([raw], material)[2])
+    return pending
+
+
 async def _after_archive_step(
     owner: Any, material: SettleMaterial, data: Any, fingerprint: str, cache_missing: bool
 ) -> Tuple[Any, List[Any], List[Any]]:
     """档案那笔的收尾：校验输出结构，过了才落断点（坏输出留成断点会卡住续跑）。
 
     返回（挑行计划, 新档案行, 未登记清单, 引文兜底留痕）给 ``_extract`` 后续步骤用。
+    核对为软性未证实的完成说法先经复核轮（硬冲突终审存疑不进复核），复核判"证明"的条目
+    带着复核授予重新校验、按已核实落库。
     """
     archive_rows = data.get("archive")
     if archive_rows is None:
         archive_rows = []
     if not isinstance(archive_rows, list):
         raise SettleError("模型输出的 archive 不是列表")
+    pending = _probe_pending_reviews(data.get("previous"), archive_rows, material)
+    review_grants = await owner._review_pending_claims(material, pending)
     quote_rescues: List[str] = []
     # 旧行只挑不改写：没列出的保留，去掉要本场证据，替换出的新行过同一个校验器
     try:
@@ -400,12 +427,16 @@ async def _after_archive_step(
             material.previous.lines if material.previous is not None else [],
             session_started_at_ms=material.started_at_ms,
             line_of=lambda raw: _line_of(raw, material),
-            validate_new=lambda raw: _validate_archive([raw], material, rescue_notes=quote_rescues),
+            validate_new=lambda raw: _validate_archive(
+                [raw], material, rescue_notes=quote_rescues, review_grants=review_grants
+            )[:2],
             correction_of=lambda raw: _correction_evidence_of(raw, material),
         )
     except ValueError as exc:
         raise SettleError(str(exc)) from exc
-    new_lines, archive_misses = _validate_archive(archive_rows, material, rescue_notes=quote_rescues)
+    new_lines, archive_misses, _pending = _validate_archive(
+        archive_rows, material, rescue_notes=quote_rescues, review_grants=review_grants
+    )
     if cache_missing:
         await owner._save_checkpoint_json(material.live_session_id, "archive", fingerprint, data)
     return (plan, new_lines, archive_misses, quote_rescues)
@@ -1678,6 +1709,62 @@ class SessionSettler:
             mentioned_commitment_ids=mentioned_ids,
             correction_dispositions=dispositions,
         )
+
+    async def _review_pending_claims(
+        self, material: SettleMaterial, pending: Sequence[PendingReviewClaim]
+    ) -> Dict[int, str]:
+        """复核轮：把硬校验标"待复核"的完成说法连同【游戏记录】清单交回模型，判记录能否证明它。
+
+        只有软性未证实的条目进这一轮（硬冲突——数量不符、引用的记录不存在或不能作证——终审存疑，
+        不可被复核翻案）；判"证明"的按复核给的记录编号登记授予（键为模型输出条目的 id()，值即编号），
+        编号随后在重新校验时还要过硬校验（存在、能作证、同游戏、不晚于那句），不过的照旧维持存疑。
+        调用失败、输出读不懂、逐条判定缺漏，都按"没判到"处理：对应条目维持存疑，整理照常落库
+        （复核轮失败不挡整理）。单轮即终审：复核结果不再触发下一轮复核。
+        """
+        if not pending:
+            return {}
+        prompt = review_user_prompt(material, pending)
+        try:
+            data = await self._ask(template=_REVIEW_TEMPLATE, prompt=prompt)
+        except SettleError as exc:
+            logger.warning(
+                f"场次 {material.live_session_id} 复核轮调用失败，{len(pending)} 条待复核说法维持存疑: {exc}"
+            )
+            return {}
+        rows = data.get("reviews")
+        if not isinstance(rows, list):
+            logger.warning(
+                f"场次 {material.live_session_id}：复核输出的 reviews 不是列表，{len(pending)} 条待复核说法维持存疑"
+            )
+            return {}
+        by_claim: Dict[int, Dict[str, Any]] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            number = row.get("claim")
+            if isinstance(number, bool) or not isinstance(number, int):
+                if isinstance(number, str) and number.strip().isdigit():
+                    number = int(number.strip())
+                else:
+                    continue
+            by_claim[number] = row
+        grants: Dict[int, str] = {}
+        for index, item in enumerate(pending):
+            row = by_claim.get(index + 1)
+            if row is None:
+                # 没判到这一条：按没证明处理，维持存疑
+                continue
+            if str(row.get("verdict") or "").strip().lower() != "proven":
+                continue
+            ref = row.get("evidence")
+            if not _has_value(ref):
+                continue
+            grants[id(item.raw)] = str(ref)
+        logger.info(
+            f"场次 {material.live_session_id} 复核轮：{len(pending)} 条待复核，"
+            f"{len(grants)} 条判有记录证明（引用编号再过硬校验），{len(pending) - len(grants)} 条维持存疑"
+        )
+        return grants
 
     def _delta_recorder(self, state: _LivenessState) -> Callable[[str, str], None]:
         """模型输出增量回调：记下"刚刚出过字"与累计字数、正文尾巴，文案由刷新协程写。"""

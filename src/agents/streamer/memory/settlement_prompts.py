@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING, List, Sequence
 
 from src.agents.streamer.memory.settle_cues import render_places
@@ -15,6 +16,7 @@ from src.modules.storage.repos.memory_corrections import CORRECTION_VERDICT_LABE
 if TYPE_CHECKING:
     # SettleMaterial 只作类型注解引用：运行时不反向 import settle（依赖方向单向，settle → 本模块）
     from src.agents.streamer.memory.settle import SettleMaterial
+    from src.agents.streamer.memory.settlement_validation import PendingReviewClaim
 
 
 def _render_commitment_corrections(corrections: Sequence[MemoryCorrection]) -> str:
@@ -83,3 +85,22 @@ def _commitment_prompt_of(material: SettleMaterial) -> str:
 
 def _social_prompt_of(material: SettleMaterial) -> str:
     return f"{material.social.text}\n\n请核对本场证据，更新这个游戏环境的社交事实。"
+
+
+def review_user_prompt(material: SettleMaterial, pending: Sequence["PendingReviewClaim"]) -> str:
+    """复核那笔调用的用户提示词：与整理同一份【游戏记录】清单 + 待复核条目 + 一句判定问法。
+
+    记录清单段与整理请求逐字相同（推理服务按相同文本块命中前缀缓存）；三条判定口径与输出
+    格式由复核系统提示词（memory_settle_review_system）交代。离线评测按同一个函数拼提示词。
+    """
+    lines = []
+    for index, item in enumerate(pending, start=1):
+        when = datetime.fromtimestamp(max(0, int(item.at_ms)) / 1000).strftime("%H:%M")
+        lines.append(f"{index}. 「{item.claim_text}」（游戏 {item.game}，她说这句的时刻 {when}）")
+    return (
+        (f"{material.records_text}\n\n" if material.records_text else "")
+        + "【待复核的完成说法】\n"
+        + "\n".join(lines)
+        + "\n\n"
+        + "请逐条判断【游戏记录】里的记录能不能证明该说法确实在游戏里做成了，按复核规矩输出 JSON。"
+    )

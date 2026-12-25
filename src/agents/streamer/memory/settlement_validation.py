@@ -1,13 +1,15 @@
 """下播整理产出的代码校验与引文证据回溯：模型说什么不算数，逐条按本场原料核对。
 
 档案行、新承诺、了结、候选与更正去向全部在这里核对——逐字引文、所属游戏、对谁、不重复、完成说法要
-有游戏记录撑着、疑问句不能当证据；没通过的条目连同原话进整理报告，由运营者判断要不要在 WebUI 手建。
+有游戏记录撑着（核对失败的按硬冲突与软性未证实分型，软性的交复核轮）、疑问句不能当证据；没通过的
+条目连同原话进整理报告，由运营者判断要不要在 WebUI 手建。
 全部是纯函数：原料（SettleMaterial）与候选去重要读的仓储读口经参数显式传入，不调模型、不读配置、
 不直接碰库。Settler 与本模块的依赖方向单向（settle → 本模块）。
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
     AbstractSet,
@@ -36,11 +38,14 @@ from src.agents.streamer.memory.settle_candidates import (
 from src.agents.streamer.memory.settle_cues import verified_keywords, verified_place
 from src.agents.streamer.memory.settlement_parse import _reply_player_of
 from src.agents.streamer.memory.settle_proof import (
+    CLAIM_PROVEN,
+    CLAIM_SOFT_UNPROVEN,
     UNVERIFIED_MARK,
-    infer_proof_for_claim,
+    infer_proof_outcome,
     is_done_claim,
     mark_unverified,
-    proof_for,
+    proof_for_outcome,
+    record_usable_as_evidence,
 )
 from src.agents.streamer.memory.textmatch import verbatim_quote
 from src.agents.streamer.memory.zones import SessionHighlightGuard
@@ -78,6 +83,22 @@ MAX_TITLE_CHARS = 48
 _TARGET_PERSON = frozenset({"person", "viewer", "观众"})
 _TARGET_EVERYONE = frozenset({"everyone", "all", "全体", "所有人", "大家"})
 _TARGET_PLAYER = frozenset({"player", "玩家"})
+
+
+@dataclass(frozen=True)
+class PendingReviewClaim:
+    """核对分型为"软性未证实"的完成说法，攒给复核轮判记录能否证明它。
+
+    硬冲突（数量不符、引用的记录不存在或不能作证等）不进复核轮；``raw`` 是产生这行的
+    模型输出条目，复核轮判"证明"后按它的身份登记复核授予（:func:`_claim_check` 的
+    ``review_grants``），第二次校验同一批输出时据此放行。
+    """
+
+    claim_text: str
+    game: str
+    at_ms: int
+    raw: Dict[str, Any]
+    line: SettleSpeechLine
 
 
 def _is_ascii_word_char(ch: str) -> bool:
@@ -379,7 +400,8 @@ def _validate_archive(
     material: SettleMaterial,
     *,
     rescue_notes: Optional[List[str]] = None,
-) -> Tuple[List[PendingArchiveLine], List[UnregisteredItem]]:
+    review_grants: Optional[Mapping[int, str]] = None,
+) -> Tuple[List[PendingArchiveLine], List[UnregisteredItem], List[PendingReviewClaim]]:
     """本场新写的档案行的校验：逐字引文 + 至多 8 行；没通过的连同原话进未登记清单。
 
     挂的游戏与承诺同一口径；挂了游戏的，按那行台词的时刻认是在哪个存档里说的。
@@ -387,9 +409,12 @@ def _validate_archive(
     触发词与地点由代码核对（见 ``settle_cues``），对不上的丢掉、行照写；地点只给挂了游戏的行。
     替换旧行的新行也走这里，与新事同一个口径。
     ``rescue_notes`` 收行号引错但全场检索兜底救回的留痕（给整理报告），不传就不留。
+    ``review_grants`` 是复核轮判"证明"的授予（键为模型输出条目的 id()），口径见 :func:`_claim_check`。
+    返回的第三项是核对分型为软性未证实的条目（硬冲突不含在内），供复核轮判记录能否证明这些说法。
     """
     written: List[PendingArchiveLine] = []
     missed: List[UnregisteredItem] = []
+    pending_reviews: List[PendingReviewClaim] = []
     highlight_guard = SessionHighlightGuard()
     for raw in rows:
         if not isinstance(raw, dict):
@@ -473,7 +498,12 @@ def _validate_archive(
         # 写成"她说……（游戏记录里没核实到）"、不当稳定的事，也强制禁止标为名场面（防吹牛当名场面沉淀）；
         # 单场新事至多保留前 2 条名场面，超出部分自动降为普通进展
         claim_text = f"{title} {verified}"
-        unverified = game_name is not None and not _proven(raw, claim_text, material, game_name, line)
+        verdict = (
+            CLAIM_PROVEN
+            if game_name is None
+            else _claim_check(raw, claim_text, material, game_name, line, review_grants=review_grants)
+        )
+        unverified = game_name is not None and verdict != CLAIM_PROVEN
         if unverified and game_name is not None:
             # 若模型错把完成说法的引文直接填成了早于事件发生的同文预告行，仅当本场存在更晚且逐字同文、
             # 又能通过游戏记录时间序核验的台词行时自动改挂，既纠正 evidence_chat_id 又避免误标未核实
@@ -490,6 +520,18 @@ def _validate_archive(
                 unverified = False
                 if rescued_requested is None:
                     rescued_requested = raw.get("line")
+        if unverified and verdict == CLAIM_SOFT_UNPROVEN and game_name is not None:
+            # 软性未证实（没引编号，或只是对象名/动作对不上而数量无冲突）标"待复核"，
+            # 交复核轮判记录能否证明；硬冲突（数量不符、引用的记录不存在或不能作证）终审存疑，不进复核轮
+            pending_reviews.append(
+                PendingReviewClaim(
+                    claim_text=claim_text,
+                    game=game_name,
+                    at_ms=int(line.timestamp_ms),
+                    raw=raw,
+                    line=line,
+                )
+            )
         is_unverified = unverified or title.endswith(UNVERIFIED_MARK)
         is_highlight = highlight_guard.allows(raw.get("highlight") is True, unverified=is_unverified)
         save = material.saves.save_at(game_name, int(line.timestamp_ms))
@@ -519,7 +561,7 @@ def _validate_archive(
                 place=place,
             )
         )
-    return written, missed
+    return written, missed, pending_reviews
 
 
 def _validate_commitments(
@@ -740,21 +782,54 @@ def _proven(
     *,
     allow_infer: bool = True,
 ) -> bool:
-    """这一条站得住：不是完成说法，或引的游戏记录撑得住它；本场没有游戏记录时无从核对，算站得住。
+    """这一条站得住：不是完成说法，或引的游戏记录撑得住它；本场没有游戏记录时无从核对，算站得住。"""
+    return _claim_check(raw, text, material, game, line, allow_infer=allow_infer) == CLAIM_PROVEN
 
-    执行顺序：显式填写 evidence 时严格按所引编号核对（绝不放行错引未交付或晚于发言的记录）；
-    仅在允许兜底（场次档案行）且模型未填 evidence 时，才按实质词元在同游戏且不晚于发言时刻的成功记录里
-    兜底核实，同时确保无同期或后续失败记录与之矛盾；旧承诺结案不启用兜底，必须显式引用有效记录编号。
+
+def _claim_check(
+    raw: Dict[str, Any],
+    text: str,
+    material: SettleMaterial,
+    game: str,
+    line: SettleSpeechLine,
+    *,
+    allow_infer: bool = True,
+    review_grants: Optional[Mapping[int, str]] = None,
+) -> str:
+    """完成说法核对的分型结论（口径见 settle_proof 的分型常量）。
+
+    执行顺序：不是完成说法或本场没有游戏记录时无从核对，按已证实；显式填写 evidence 时严格按所引
+    编号核对，失败不落回兜底（绝不绕过显式指向失败记录的错引）；仅在允许兜底（场次档案行）且模型
+    未填 evidence 时才按实质词元兜底核实；旧承诺结案不启用兜底，必须显式引用有效记录编号。
+    ``review_grants`` 是复核轮判"证明"的条目（键为模型输出条目的 id()，值为复核给的记录编号）：
+    授予的编号要过硬校验（存在、能作证、同游戏、不晚于这句、与声明数量不冲突）才放行；硬冲突
+    条目复核轮不会给授予，也不允许任何授予翻掉硬冲突——数量不符、引用不存在的记录不可被复核改写。
     """
     if not material.game_records or not is_done_claim(text):
-        return True
-    ref = raw.get("evidence")
+        return CLAIM_PROVEN
     at_ms = int(line.timestamp_ms)
+    ref = raw.get("evidence")
     if _has_value(ref):
-        return proof_for(ref, material.game_records, game=game, at_ms=at_ms, claim_text=text) is not None
+        verdict = proof_for_outcome(ref, material.game_records, game=game, at_ms=at_ms, claim_text=text)[1]
+        if verdict == CLAIM_PROVEN:
+            return verdict
+        if verdict != CLAIM_SOFT_UNPROVEN or review_grants is None:
+            return verdict
+        grant = review_grants.get(id(raw))
+        if grant is not None and record_usable_as_evidence(
+            grant, material.game_records, game=game, at_ms=at_ms, claim_text=text
+        ):
+            return CLAIM_PROVEN
+        return verdict
+    if review_grants is not None:
+        grant = review_grants.get(id(raw))
+        if grant is not None and record_usable_as_evidence(
+            grant, material.game_records, game=game, at_ms=at_ms, claim_text=text
+        ):
+            return CLAIM_PROVEN
     if not allow_infer:
-        return False
-    return infer_proof_for_claim(text, material.game_records, game=game, at_ms=at_ms) is not None
+        return CLAIM_SOFT_UNPROVEN
+    return infer_proof_outcome(text, material.game_records, game=game, at_ms=at_ms)[1]
 
 
 def _validate_closures(

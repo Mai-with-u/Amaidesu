@@ -42,15 +42,31 @@ from src.modules.storage.task_summary import split_task_summary
 __all__ = [
     "PROOF_GAME_EVENT_TYPES",
     "UNVERIFIED_MARK",
+    "CLAIM_HARD_CONFLICT",
+    "CLAIM_PROVEN",
+    "CLAIM_SOFT_UNPROVEN",
     "GameRecord",
     "game_records",
     "infer_proof_for_claim",
+    "infer_proof_outcome",
     "is_done_claim",
     "mark_unverified",
     "proof_for",
+    "proof_for_outcome",
+    "record_usable_as_evidence",
     "render_records",
     "shares_subject",
 ]
+
+# 完成说法核对的结论分型（``proof_for_outcome`` / ``infer_proof_outcome`` 返回的第二个值）：
+# proven        有记录撑住这句说法；
+# hard_conflict 硬冲突：数量对不上、引用的记录不存在或不能作证或晚于她那句、回执与说法明确矛盾——
+#               终审存疑，复核轮不可翻（"没做成说成做成"的防线）；
+# soft_unproven 软性未证实：没引编号，或只是对象名（中文名对英文物品 ID）与动作对不上而数量无冲突——
+#               标"待复核"，交复核轮判语义对应。
+CLAIM_PROVEN = "proven"
+CLAIM_HARD_CONFLICT = "hard_conflict"
+CLAIM_SOFT_UNPROVEN = "soft_unproven"
 
 # 下播核验读取 game_events 时只取能作证的进展事件类型，避免高频异常或告警挤掉前半场成功记录
 PROOF_GAME_EVENT_TYPES: Tuple[str, ...] = (
@@ -354,6 +370,19 @@ class GameRecord:
         product = _PRODUCT.search(self.purpose)
         return bool(self.kind == "完成" and ":" in item and is_done_claim(claim) and product and product[1] in claim)
 
+    def receipt_quantity_conflicts(self, claim: str) -> bool:
+        """声明报了数量而本条回执的实得数量与之不同：数量冲突，复核轮也不可翻。
+
+        只比数量、不比物品：物品名对不上（中文名对英文 ID）是复核轮判的软性未证实，不算冲突。
+        回执没有可数的实得动作、或声明没报数量时，无从比，返回 False。
+        """
+        receipt = counted_receipt(self.result)
+        if not receipt:
+            return False
+        count, _item = receipt
+        quantities = {_quantity(n) for n in _QUANTITY.findall(claim)}
+        return bool(quantities) and quantities != {str(count)}
+
 
 def is_done_claim(text: str) -> bool:
     """这段话里有没有"游戏里做成了某件事"的说法；同一分句前有否定或未然/计划/转述词的不算。"""
@@ -637,12 +666,27 @@ def proof_for(
     at_ms: int,
     claim_text: str = "",
 ) -> Optional[GameRecord]:
+    """模型引的记录里有没有一条撑得住这句完成说法（分型结论见 :func:`proof_for_outcome`）。"""
+    return proof_for_outcome(ref, records, game=game, at_ms=at_ms, claim_text=claim_text)[0]
+
+
+def proof_for_outcome(
+    ref: Any,
+    records: Sequence[GameRecord],
+    *,
+    game: Optional[str],
+    at_ms: int,
+    claim_text: str = "",
+) -> Tuple[Optional[GameRecord], str]:
     """模型引的记录里有没有一条撑得住这句完成说法：存在、能作证、同一个游戏、不晚于她那句（容两分钟）。
 
     当提供 ``claim_text`` 且其断言重生点或传送家点变更时，所引记录还须包含实际生效证据
     （如躺下/睡眠/重生点刷新/家点设置），防止仅放床的记录被显式引用来证明“换了重生点”。
-    引了几条时有一条撑得住就算；都撑不住为 None。
+    引了几条时有一条撑得住就算；都撑不住时返回 (None, 分型)：引用的记录不存在、不能作证、
+    挂错游戏、晚于她那句、数量对不上或回执与说法明确矛盾按硬冲突（终审存疑，复核轮不可翻）；
+    只是没引对对象名或回执对象名核对不上按软性未证实（可交复核轮）。
     """
+    verdict = CLAIM_SOFT_UNPROVEN
     requires_respawn_activation = bool(claim_text and _RESPAWN_STATE_CLAIM_RE.search(claim_text))
     claim_units, claim_tokens, claim_cjk_runs, claim_single_nouns = (
         _extract_proof_features(claim_text, game=game) if claim_text else ([], set(), [], set())
@@ -653,12 +697,17 @@ def proof_for(
     for number in _record_numbers(ref):
         record = by_number.get(number)
         if record is None or not record.proves:
+            # 引用的编号本场没有，或那条记录写着没做成/不能作证：都是明确的错引，不可翻
+            verdict = CLAIM_HARD_CONFLICT
             continue
         if game and record.game and record.game.lower() != game.lower():
+            verdict = CLAIM_HARD_CONFLICT
             continue
         if record.at_ms > at_ms + _LATE_SLACK_MS:
+            verdict = CLAIM_HARD_CONFLICT
             continue
         if requires_respawn_activation and not _RESPAWN_STATE_PROOF_RE.search(record.result):
+            verdict = CLAIM_HARD_CONFLICT
             continue
         # 回执能解析成结构化观察时，先按动作/对象/数量核对；一致则不必再要求中文实词与英文物品 ID 逐字重合
         if claim_text and record.observations:
@@ -669,12 +718,21 @@ def proof_for(
                 purpose=record.purpose,
             )
             if assessment is not None:
-                if assessment.status != "confirmed":
+                if assessment.status == "confirmed":
+                    return record, CLAIM_PROVEN
+                if assessment.status == "contradicted":
+                    verdict = CLAIM_HARD_CONFLICT
                     continue
-                return record
+                # 对象名核对不上（中文名对英文 ID）先按软性处理，但被引回执的实得数量与声明
+                # 明确不同时仍是硬冲突——数量不符连复核轮也不可翻，不能被"对象名未证"短路
+                if record.receipt_quantity_conflicts(claim_text):
+                    verdict = CLAIM_HARD_CONFLICT
+                continue
         if requires_topic_overlap:
             receipt = record.receipt_matches(claim_text)
             if receipt is False:
+                # 数量与物品的冲突已由结构化通道与数量专项检查判定；这里的 False 是"数量吻合
+                # 但物品确认不了"或别的形态，只说明这条记录撑不住，不当硬冲突信号
                 continue
             # 显式引用的记录也要与声明在实词骨架、核心物词或去弱词素汉字上有最低重合，拦截风马牛不相及的误引
             _rec_units, rec_tokens, rec_cjk_runs, _rec_single = _extract_proof_features(record.result, game=game)
@@ -687,9 +745,10 @@ def proof_for(
             # 不能按整句实质字数量再设门限，否则会把合法短句一并拦掉；数量冲突、未确认回执与证明力检查在前面已拦住错误引用
             morpheme_hit = bool(claim_morphemes & _substantive_cjk_chars(rec_cjk_runs))
             if not token_hit and not single_hit and not morpheme_hit and not receipt:
+                # 词法无交集但数量并无冲突：按软性未证实处理，复核轮判对象是不是同一个
                 continue
-        return record
-    return None
+        return record, CLAIM_PROVEN
+    return None, verdict
 
 
 def _clean_for_proof(text: str, *, game: Optional[str] = None) -> str:
@@ -796,16 +855,30 @@ def infer_proof_for_claim(
     game: Optional[str],
     at_ms: int,
 ) -> Optional[GameRecord]:
+    """当模型漏填 evidence 时按实质重合度兜底匹配对应证据（分型结论见 :func:`infer_proof_outcome`）。"""
+    return infer_proof_outcome(text, records, game=game, at_ms=at_ms)[0]
+
+
+def infer_proof_outcome(
+    text: str,
+    records: Sequence[GameRecord],
+    *,
+    game: Optional[str],
+    at_ms: int,
+) -> Tuple[Optional[GameRecord], str]:
     """当模型漏填 evidence 时，按时间与实质重合度从可作证游戏记录里兜底匹配对应证据。
 
     触发条件：仅在场次档案校验且模型未显式填写 ``evidence`` 时调用（绝不绕过显式指向失败/超时记录的错误引用，
     也不用于旧承诺结案）。
     执行顺序：提取声明实词单元与兜底单字核心物词 -> 筛同游戏且不晚于发言时刻（容两分钟）的记录
     -> 对可作证记录与失败记录采用同一实词门槛评分 -> 挑覆盖最高者并确认同期或之后无指向同一事项的失败矛盾记录。
+    都没匹配上时返回 (None, 分型)：有记录的实得数量与声明对不上、或存在指向同一事项的失败矛盾记录按硬冲突
+    （终审存疑，复核轮不可翻）；只是词法找不到交集按软性未证实（可交复核轮）。
     """
+    verdict = CLAIM_SOFT_UNPROVEN
     claim_units, claim_tokens, _, claim_single_nouns = _extract_proof_features(text, game=game)
     if not claim_units and not claim_single_nouns:
-        return None
+        return None, verdict
     requires_respawn_activation = bool(_RESPAWN_STATE_CLAIM_RE.search(text or ""))
     deadline = at_ms + _LATE_SLACK_MS
     best: Optional[Tuple[int, int, int, GameRecord]] = None
@@ -827,9 +900,15 @@ def infer_proof_for_claim(
                 purpose=record.purpose,
             )
             if assessment is not None:
-                if assessment.status != "confirmed":
+                if assessment.status == "confirmed":
+                    structured_confirmed = True
+                elif assessment.status == "contradicted":
+                    verdict = CLAIM_HARD_CONFLICT
                     continue
-                structured_confirmed = True
+                else:
+                    # 对象名核对不上（中文名对英文 ID）按软性处理，交复核轮判；
+                    # 兜底是拿全场的记录试匹配，无关回执的数量巧合不构成对声明的数量冲突
+                    continue
         if structured_confirmed:
             if record.proves:
                 score_tuple = (1, 1, record.at_ms, record)
@@ -840,6 +919,7 @@ def infer_proof_for_claim(
             continue
         receipt = record.receipt_matches(text) if record.proves else None
         if receipt is False:
+            verdict = CLAIM_HARD_CONFLICT
             continue
         _, rec_tokens, rec_cjk_runs, _ = _extract_proof_features(
             record.result if record.proves else record.text, game=game
@@ -858,9 +938,42 @@ def infer_proof_for_claim(
         else:
             contradiction_times.append(record.at_ms)
     if best is None:
-        return None
+        # 没有任何成功记录兜住，但存在指向同一事项的失败/未交付记录：明确的矛盾，不可翻
+        if contradiction_times:
+            return None, CLAIM_HARD_CONFLICT
+        return None, verdict
     best_record = best[3]
     # 若在命中的成功记录同一时刻或之后存在指向同一事项的未交付/失败记录，保守不自动放行
     if any(fail_at_ms >= best_record.at_ms for fail_at_ms in contradiction_times):
-        return None
-    return best_record
+        return None, CLAIM_HARD_CONFLICT
+    return best_record, CLAIM_PROVEN
+
+
+def record_usable_as_evidence(
+    ref: Any,
+    records: Sequence[GameRecord],
+    *,
+    game: Optional[str],
+    at_ms: int,
+    claim_text: str = "",
+) -> bool:
+    """复核轮判"证明"时给的编号只查硬属性：存在、能作证、同一个游戏、不晚于她那句（容两分钟）。
+
+    声明报了数量时还要查所引回执的实得数量与之相同——数量冲突连复核轮也不可翻，复核判
+    "证明"也采纳不了。对象是不是同一个东西由复核轮的判定本身回答，这里不重复对象名比对。
+    引用的编号连这些硬属性都不过（编号不存在、引了不能作证的记录、引了别场游戏或晚于发言
+    的记录）时，复核结论不采纳。
+    """
+    by_number = {record.number: record for record in records}
+    for number in _record_numbers(ref):
+        record = by_number.get(number)
+        if record is None or not record.proves:
+            continue
+        if game and record.game and record.game.lower() != game.lower():
+            continue
+        if record.at_ms > at_ms + _LATE_SLACK_MS:
+            continue
+        if claim_text and record.receipt_quantity_conflicts(claim_text):
+            continue
+        return True
+    return False
