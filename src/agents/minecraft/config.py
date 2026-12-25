@@ -101,6 +101,16 @@ class MinecraftContextConfig(ContextBudgetConfig):
         description="模型为一段区间写的折叠摘要的最大字符数",
         json_schema_extra={"x-ui-advanced": True},
     )
+    doc_exempt_max_tokens: int = Field(
+        default=100_000,
+        ge=0,
+        title="说明书豁免上限",
+        description=(
+            "查阅工具返回的静态说明书结果（含开局资料块）豁免折叠与收起的总 token 上限，"
+            "同一篇文档只按历史里最新一份计；超过上限时从最旧的文档开始整篇恢复可折，0 表示不豁免"
+        ),
+        json_schema_extra={"x-ui-advanced": True},
+    )
 
     @model_validator(mode="after")
     def _check_fold_line(self) -> "MinecraftContextConfig":

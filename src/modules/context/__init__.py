@@ -17,6 +17,7 @@ from src.modules.context.budget import UNKNOWN_WINDOW_TOKENS, ContextBudgetConfi
 from src.modules.context.checkpoint import BackgroundCheckpoint, fold_count, group_messages, group_spans
 from src.modules.context.fold import (
     BLOCK_KEY,
+    DOC_KEY,
     REF_KEY,
     ContextFolds,
     FoldBlock,
@@ -34,6 +35,7 @@ __all__ = [
     "BackgroundCheckpoint",
     "ContextBudgetConfig",
     "ContextFolds",
+    "DOC_KEY",
     "FoldBlock",
     "FoldOutcome",
     "FoldPacer",

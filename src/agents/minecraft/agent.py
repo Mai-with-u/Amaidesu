@@ -653,6 +653,7 @@ class MinecraftAgent(
             is_pinned=is_pinned_message,
             recall_hint=RECALL_HINT,
             extract_preserved_lines=_extract_preserved_human_lines,
+            doc_exempt_max_tokens=config.context.doc_exempt_max_tokens,
         )
         self._fold_pacer = FoldPacer()
         self._fold_job: BackgroundCheckpoint[FoldProposal] = BackgroundCheckpoint("minecraft 后台折叠")

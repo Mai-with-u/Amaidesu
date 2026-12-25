@@ -43,6 +43,7 @@ from src.agents.minecraft.maicraft import (
     OBSERVE,
     GOAL,
     MaicraftReply,
+    doc_key_of,
     goal_run_of,
 )
 from src.agents.minecraft.notice_router import (
@@ -58,6 +59,7 @@ from src.agents.minecraft.stop_receipt import GoalStopOutcome, cancel_receipt, s
 from src.agents.minecraft.task_state import TaskRunState
 from src.agents.minecraft.wake_queue import opens_task
 from src.modules.agents.delegation_text import is_chat_prompt
+from src.modules.context import DOC_KEY
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.agents import AgentRepliedPayload
 from src.modules.llm.errors import UnsendableRequestError
@@ -1063,13 +1065,16 @@ class ReActMixin:
                     self._wake_event.set()
                 return result, _StepFlow.END_BATCH
             result.read_only_round &= self._call_is_read_only(call.name, arguments)
-            loop.messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": call.id,
-                    "content": json.dumps(observation, ensure_ascii=False, default=str),
-                }
-            )
+            receipt: Dict[str, Any] = {
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": json.dumps(observation, ensure_ascii=False, default=str),
+            }
+            # 查阅到的说明书类结果（静态文档）打文档键标记：豁免折叠与收起，模型看不到这个内部键
+            doc_key = doc_key_of(call.name, arguments, observation)
+            if doc_key:
+                receipt[DOC_KEY] = doc_key
+            loop.messages.append(receipt)
         return result, _StepFlow.PROCEED
 
     def _strip_self_produced_echoes(self, pre_echoes: Sequence[Any]) -> None:

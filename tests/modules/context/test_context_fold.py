@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping
+from typing import Any, Dict, List, Mapping, Optional
 
 import pytest
 
 from src.modules.context import (
     BLOCK_KEY,
+    DOC_KEY,
     REF_KEY,
     ContextFolds,
     FoldPacer,
@@ -542,3 +543,159 @@ def test_apply_still_reports_reversed_error_when_end_is_before_and_not_covered_b
     assert not reversed_out.skipped
     assert len(reversed_out.errors) == 2
     assert all("起点在终点之后" in err for err in reversed_out.errors)
+
+
+def _doc_folds(limit: int) -> ContextFolds:
+    """带说明书豁免上限的折叠器。"""
+    return ContextFolds(TokenCounter(), is_pinned=_pinned, recall_hint=HINT, doc_exempt_max_tokens=limit)
+
+
+def _doc_history(
+    rounds: int = 6, size: int = 400, doc_rounds: Optional[Mapping[int, str]] = None
+) -> List[Dict[str, Any]]:
+    """系统说明 + 一条固定指令 + 若干轮"调用 + 回执"；``doc_rounds`` 给指定轮的回执打文档键。"""
+    marks = dict(doc_rounds or {})
+    messages: List[Dict[str, Any]] = [
+        {"role": "system", "content": "规则"},
+        {"role": "user", "content": "去挖铁", "_pinned": True},
+    ]
+    for i in range(rounds):
+        messages.append(
+            {
+                "role": "assistant",
+                "content": f"第{i}步",
+                "tool_calls": [{"id": f"c{i}", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
+            }
+        )
+        receipt: Dict[str, Any] = {"role": "tool", "tool_call_id": f"c{i}", "content": f"回执{i}:" + "石" * size}
+        if i in marks:
+            receipt[DOC_KEY] = marks[i]
+        messages.append(receipt)
+    return messages
+
+
+def test_doc_latest_copy_exempt_while_older_copy_folds() -> None:
+    """同键说明书只保历史中最新一份：最新份不进可折区间、折它被拒；同键旧份照常折。"""
+    folds = _doc_folds(limit=100_000)
+    messages = _doc_history(doc_rounds={0: "knowledge#gearbox", 2: "knowledge#gearbox"})
+    folds.number(messages)
+    ranges = folds.ranges(messages, keep_recent=2, min_tokens=100)
+    starts = {item.start for item in ranges}
+    assert "m0001" in starts
+    # 最新份所在组（m0003）与最近两组都不在可折区间里
+    assert "m0003" not in starts and "m0005" not in starts
+
+    snapshot = [dict(message) for message in messages]
+    blocked = folds.apply(
+        messages,
+        [FoldRequest("m0002", "m0003", "想连最新说明书一起折")],
+        keep_recent=2,
+        min_tokens=100,
+        max_summary_chars=500,
+    )
+    assert not blocked.blocks and "不能折" in blocked.errors[0]
+    assert messages == snapshot
+
+    folded = folds.apply(
+        messages,
+        [FoldRequest("m0001", "m0002", "第一批勘察完成，说明书还没用上")],
+        keep_recent=2,
+        min_tokens=100,
+        max_summary_chars=500,
+    )
+    assert not folded.errors and len(folded.blocks) == 1
+    # 折叠块吞掉旧份后，历史里只剩最新一份，正文与文档键原样
+    docs = [message for message in messages if message.get(DOC_KEY) == "knowledge#gearbox"]
+    assert len(docs) == 1 and docs[0]["content"].startswith("[m0003] 回执2:")
+    assert _pairs_intact(messages)
+
+
+def test_doc_exempt_blocks_stow_but_not_same_key_old_copy() -> None:
+    """收起同样绕不开豁免：说明书最新份不收，同键旧份与普通大条照收，占位仍带文档键。"""
+    folds = _doc_folds(limit=100_000)
+    messages = _doc_history(rounds=4, doc_rounds={1: "knowledge#gearbox", 2: "knowledge#gearbox"})
+    folds.number(messages)
+    total = TokenCounter().messages(messages)
+    saved = folds.stow(messages, keep_recent=1, current_tokens=total, target_tokens=0, min_tokens=200)
+    assert saved > 0
+    latest = messages[7]
+    assert latest[DOC_KEY] == "knowledge#gearbox" and latest["content"].startswith("[m0003] 回执2:")
+    assert BLOCK_KEY not in latest
+    old = messages[5]
+    assert old["content"].startswith("[m0002] [原文已收起") and old[DOC_KEY] == "knowledge#gearbox"
+    assert _pairs_intact(messages)
+
+
+def test_doc_exempt_limit_drops_oldest_keys_first() -> None:
+    """豁免总量超上限：按文档键从最旧开始整键恢复可折，直到总量回到上限内。"""
+    counter = TokenCounter()
+    messages = _doc_history(doc_rounds={0: "key_a", 1: "key_b", 3: "key_c"})
+    folds = _doc_folds(limit=100_000)
+    folds.number(messages)
+    per_receipt = counter.message(messages[3])
+
+    # 上限容不下三份：最旧的 key_a 整键恢复可折，key_b、key_c 仍豁免
+    limited = _doc_folds(limit=2 * per_receipt)
+    protected = _doc_history(doc_rounds={0: "key_a", 1: "key_b", 3: "key_c"})
+    limited.number(protected)
+    starts = {item.start for item in limited.ranges(protected, keep_recent=2, min_tokens=100)}
+    assert starts == {"m0001", "m0003"}
+    still_protected = limited.apply(
+        protected,
+        [FoldRequest("m0002", "m0002", "想折还受保护的说明书")],
+        keep_recent=2,
+        min_tokens=100,
+        max_summary_chars=500,
+    )
+    assert not still_protected.blocks and "不能折" in still_protected.errors[0]
+    restored = limited.apply(
+        protected,
+        [FoldRequest("m0001", "m0001", "最旧的说明书恢复可折")],
+        keep_recent=2,
+        min_tokens=100,
+        max_summary_chars=500,
+    )
+    assert not restored.errors and len(restored.blocks) == 1
+
+    # 上限恰容下三份（等于总量不算超）：三份全部保持豁免，只剩未打标的组可折
+    roomy = _doc_folds(limit=3 * per_receipt)
+    full = _doc_history(doc_rounds={0: "key_a", 1: "key_b", 3: "key_c"})
+    roomy.number(full)
+    assert [(item.start, item.end) for item in roomy.ranges(full, keep_recent=2, min_tokens=100)] == [
+        ("m0003", "m0003")
+    ]
+
+
+def test_doc_exempt_disabled_at_zero_limit() -> None:
+    """上限为 0 表示不豁免：带文档键的回执照常进可折区间。"""
+    folds = _doc_folds(limit=0)
+    messages = _doc_history(doc_rounds={2: "knowledge#gearbox"})
+    folds.number(messages)
+    assert [(item.start, item.end) for item in folds.ranges(messages, keep_recent=2, min_tokens=100)] == [
+        ("m0001", "m0004")
+    ]
+
+
+def test_fold_refold_cycle_keeps_exempt_doc_intact() -> None:
+    """折叠-再折叠循环：想把已折块连同说明书一并归并的提议被拒且历史分毫不动。"""
+    folds = _doc_folds(limit=100_000)
+    messages = _doc_history(doc_rounds={2: "knowledge#gearbox"})
+    folds.number(messages)
+    first = folds.apply(
+        messages,
+        [FoldRequest("m0001", "m0002", "前两步勘察完成")],
+        keep_recent=2,
+        min_tokens=100,
+        max_summary_chars=500,
+    )
+    assert not first.errors and len(first.blocks) == 1
+    snapshot = [dict(message) for message in messages]
+    again = folds.apply(
+        messages,
+        [FoldRequest("b1", "m0003", "想把折叠块连同说明书一并归并")],
+        keep_recent=2,
+        min_tokens=100,
+        max_summary_chars=500,
+    )
+    assert not again.blocks and "不能折" in again.errors[0]
+    assert messages == snapshot

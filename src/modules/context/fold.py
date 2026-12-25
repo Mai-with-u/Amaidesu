@@ -7,9 +7,10 @@
   编号只写在还没发出过的新消息上，已发出的消息一个字节都不动，前缀缓存不受影响；
   编号在 Agent 的整个生命周期里只增不减，旧任务留下的折叠提议对不上新任务的消息；
 - 折叠：区间按"工具调用 + 回执"整组扩展，不拆开配对；固定层（哪些算固定由 Agent
-  判定，如系统说明、任务事实、原始指令）和最近几组不能折；摘要轻微超限时在缓冲内
-  保留、超出缓冲则在句末或换行处安全截断并附注取回提示；区间太小、或折后替身未能
-  比原区间净省足够 token 的不执行——省下的空间抵不过一次前缀缓存失效；
+  判定，如系统说明、任务事实、原始指令）、带文档键标记的说明书最新一份和最近几组
+  不能折；摘要轻微超限时在缓冲内保留、超出缓冲则在句末或换行处安全截断并附注取回
+  提示；区间太小、或折后替身未能比原区间净省足够 token 的不执行——省下的空间抵不过
+  一次前缀缓存失效；
 - 块库：被折叠的原文整段存进块库，按块号读回，或按关键词只取命中的片段。读回的
   原文只作为一次工具结果出现在尾部，不塞回历史中段；
 - 收起：到了预算线又来不及等摘要时，把最老的大条记录换成一行占位、原文进块库。
@@ -34,6 +35,7 @@ logger = get_logger("ContextFolds")
 
 __all__ = [
     "BLOCK_KEY",
+    "DOC_KEY",
     "REF_KEY",
     "ContextFolds",
     "FoldBlock",
@@ -43,9 +45,10 @@ __all__ = [
     "FoldRequest",
 ]
 
-# 消息内部标记（下划线开头，模型看不到）：消息编号；折叠块替身消息的块号
+# 消息内部标记（下划线开头，模型看不到）：消息编号；折叠块替身消息的块号；说明书文档键
 REF_KEY = "_context_ref"
 BLOCK_KEY = "_context_block"
+DOC_KEY = "_context_doc"
 
 # 摘要允许超出字数上限的缓冲比例：模型多写几十到两三百字时保留全文，避免仅超几个字就整单报废白付输出
 _SUMMARY_GRACE_SHARE = 0.1
@@ -153,7 +156,9 @@ class ContextFolds:
     """一个 Agent 的折叠记录：消息编号、块库与就地改写（单个 Agent 持有，非线程安全）。
 
     ``is_pinned`` 判定固定层消息（不编号、不能折、不能收起）；``recall_hint`` 是替身
-    消息里告诉模型怎么取回原文的一句话（含取回工具名，工具名属于 Agent）。
+    消息里告诉模型怎么取回原文的一句话（含取回工具名，工具名属于 Agent）；
+    ``doc_exempt_max_tokens`` 是说明书文档（带 ``DOC_KEY`` 标记的消息）豁免折叠与收起的
+    总 token 上限，0 表示不豁免。
     """
 
     def __init__(
@@ -163,11 +168,13 @@ class ContextFolds:
         is_pinned: Callable[[Mapping[str, Any]], bool],
         recall_hint: str,
         extract_preserved_lines: Optional[Callable[[Sequence[Mapping[str, Any]]], Sequence[str]]] = None,
+        doc_exempt_max_tokens: int = 0,
     ) -> None:
         self._counter = counter
         self._is_pinned = is_pinned
         self._recall_hint = recall_hint
         self._extract_preserved_lines = extract_preserved_lines
+        self._doc_exempt_max_tokens = doc_exempt_max_tokens
         self._next_ref = 1
         self._next_block = 1
         self._blocks: Dict[str, FoldBlock] = {}
@@ -277,7 +284,7 @@ class ContextFolds:
                 originals = messages[low:high]
                 before = self._counter.messages(originals)
                 if not all(allowed[head : tail + 1]):
-                    error = "区间含不能折的消息（固定层或最近几组记录）"
+                    error = "区间含不能折的消息（固定层、最近几组或保留的说明书文档）"
                 elif any(low < taken_high and taken_low < high for taken_low, taken_high, _, _ in accepted):
                     error = "与同批另一段区间重叠"
                 elif before < min_tokens:
@@ -522,12 +529,46 @@ class ContextFolds:
     def _allowed_groups(
         self, messages: Sequence[Mapping[str, Any]], spans: Sequence[Tuple[int, int]], keep_recent: int
     ) -> List[bool]:
-        """每组能不能折：组里没有固定层消息，且不在最近 ``keep_recent`` 组里。"""
+        """每组能不能折：组里没有固定层消息、没有受豁免保护的文档消息，且不在最近 ``keep_recent`` 组里。"""
         cutoff = max(0, len(spans) - keep_recent)
+        exempt = self._doc_exempt_indexes(messages)
         return [
-            number < cutoff and not any(self._is_pinned(message) for message in messages[start:end])
+            number < cutoff
+            and not any(self._is_pinned(message) for message in messages[start:end])
+            and not any(index in exempt for index in range(start, end))
             for number, (start, end) in enumerate(spans)
         ]
+
+    def _doc_exempt_indexes(self, messages: Sequence[Mapping[str, Any]]) -> set[int]:
+        """当前受豁免保护的消息下标：带文档键的消息每键只保最新一份，豁免总量超上限时从最旧的文档键开始整键放弃。
+
+        同键旧份不在保护之列，照常参与折叠与收起；超过上限时按文档键在历史里首次出现的
+        位置从旧到新逐键放弃豁免（该键的所有份都恢复可折），直到总量回到上限以内。上限
+        非正数时豁免整体关闭。
+        """
+        limit = self._doc_exempt_max_tokens
+        if limit <= 0:
+            return set()
+        latest: Dict[str, int] = {}
+        first: Dict[str, int] = {}
+        for index, message in enumerate(messages):
+            key = message.get(DOC_KEY)
+            if not key:
+                continue
+            name = str(key)
+            first.setdefault(name, index)
+            latest[name] = index
+        if not latest:
+            return set()
+        tokens = {key: self._counter.message(messages[index]) for key, index in latest.items()}
+        total = sum(tokens.values())
+        exempt = set(latest.values())
+        for key in sorted(first, key=first.__getitem__):
+            if total <= limit:
+                break
+            exempt.discard(latest[key])
+            total -= tokens[key]
+        return exempt
 
 
 def _find_safe_cut(window: str, floor: int) -> Optional[int]:

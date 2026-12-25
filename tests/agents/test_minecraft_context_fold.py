@@ -99,11 +99,13 @@ async def test_fold_runs_beside_actions_with_same_prefix_and_original_comes_back
     instruction = fold_request[1]
     assert instruction.get(INSTRUCTION_KEY) and not str(instruction["content"]).startswith("[m")
     assert "[m0001] [开局资料]" in str(fold_request[2]["content"])
-    # 折叠落地后的行动步里，原区间换成了一条替身；读回的原文里有开局资料
+    # 折叠落地后的行动步里，原区间换成了一条替身；开局资料不参与折叠：可折区间从它之后开始，原话仍在历史里
+    assert all(start != "m0001" for start, _end in _listed_ranges(fold_request))
     later = [seen for seen in llm.seen[twins[0] + 1 :] if not _is_fold_request(seen)]
     assert any(_has_text(seen, "[已折叠 b1") for seen in later)
+    assert any("[m0001] [开局资料]" in str(message.get("content")) for seen in later for message in seen)
     recalled = [message for message in llm.seen[-1] if message.get("tool_call_id") == "r1"]
-    assert recalled and "开局资料" in str(recalled[0]["content"])
+    assert recalled and "开局资料" not in str(recalled[0]["content"])
 
 
 async def test_fold_tool_called_while_acting_is_refused() -> None:
@@ -309,4 +311,5 @@ async def test_overlong_fold_summary_is_truncated_with_minecraft_recall_note_ins
     assert "超出上限的赘述部分" not in stand_ins[0]
     assert "（超长部分已截断，原文可用 minecraft_context_recall 取回）" in stand_ins[0]
     recalled = [message for message in llm.seen[-1] if message.get("tool_call_id") == "r1"]
-    assert recalled and "开局资料" in str(recalled[0]["content"])
+    # 开局资料不参与折叠：b1 的原文里没有它，取回的是折叠区间内的观察记录
+    assert recalled and "开局资料" not in str(recalled[0]["content"])

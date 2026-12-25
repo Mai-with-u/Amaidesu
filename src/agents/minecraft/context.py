@@ -15,7 +15,7 @@ from copy import deepcopy
 from typing import Any, Mapping
 
 from src.agents.minecraft.config import MinecraftContextConfig
-from src.modules.context import TokenCounter, Watermarks, resolve_watermarks
+from src.modules.context import DOC_KEY, TokenCounter, Watermarks, resolve_watermarks
 from src.modules.llm.capabilities import ProfileContextWindowLookup, validate_llm_capability
 from src.modules.llm.engine import inline_payload_spans
 from src.modules.logging import get_logger
@@ -44,6 +44,8 @@ SUMMARY_WORLD_KEY = "_minecraft_summary_world"
 SUMMARY_STALE_KEY = "_minecraft_summary_stale"
 # 开局资料消息的内部标记：整理摘要时据此逐项省略超长的那一项
 OPENING_KEY = "_minecraft_opening"
+# 开局资料块的文档键值：整块按说明书豁免折叠与收起，同一键在历史里只保最新一份
+OPENING_DOC_KEY = "opening"
 # 开任务的主播指令消息的内部标记：后台折叠与收起都不碰它，原话始终逐字留在历史里
 INSTRUCTION_KEY = "_minecraft_instruction"
 # 固定层里除委派原话外至多保留最近几条补充指令（更早的留在历史里随折叠/摘要演进，避免 60+ 条互相推翻）
@@ -179,7 +181,8 @@ def opening_message(reads: list[tuple[str, dict[str, Any], dict[str, Any]]]) -> 
 
     不伪装成模型自己发起的工具调用：DeepSeek 官方端点核对工具调用 id、Gemini 3 要求函数调用
     带签名，宿主编出来的调用在这两处都会让整条请求被拒。每项单独一个文本段，整理摘要时可以
-    只把超长的那一项换成占位。
+    只把超长的那一项换成占位。整块带文档键标记：混合了预读文档与开播时刻的观察快照，但
+    头部自带时效说明（快照以现场为准），折叠与收起都按说明书豁免放它一马。
     """
     # 时效说明与来历说明同段写在消息开头：后台历史折叠倾向保留消息开头若干行，标注随头部
     # 一起留在折叠结果里；放在末尾独立段会被折叠丢掉。生成时一次写入，之后绝不再改写这条
@@ -187,7 +190,7 @@ def opening_message(reads: list[tuple[str, dict[str, Any], dict[str, Any]]]) -> 
     parts = [{"type": "text", "text": f"{_OPENING_HEADER}\n{_OPENING_FRESHNESS_NOTE}"}]
     for name, arguments, observation in reads:
         parts.append({"type": "text", "text": f"\n\n### {name} {json_text(arguments)}\n{json_text(observation)}"})
-    return {"role": "user", "content": parts, OPENING_KEY: True}
+    return {"role": "user", "content": parts, OPENING_KEY: True, DOC_KEY: OPENING_DOC_KEY}
 
 
 def _elide_opening(message: dict[str, Any]) -> dict[str, Any]:
