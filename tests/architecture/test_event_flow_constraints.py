@@ -31,6 +31,7 @@ INPUT_EVENTS = {
     "room.message.gift",
     "room.message.super_chat",
     "room.message.enter",
+    "room.message.like",
     "room.message.partner_speech",
     "room.state.watched_count",
 }
