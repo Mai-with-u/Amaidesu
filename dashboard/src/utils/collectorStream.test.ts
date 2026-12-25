@@ -95,7 +95,7 @@ describe('matchesCollectorStream · 空规则与兜底', () => {
 describe('collectorStreamAttribution', () => {
   it('弹幕官方采集器族标签含上舰', () => {
     const attribution = collectorStreamAttribution('bili_danmaku_official');
-    expect(attribution.familyLabel).toBe('弹幕 / 礼物 / SC / 上舰 / 进场');
+    expect(attribution.familyLabel).toBe('弹幕 / 礼物 / SC / 上舰 / 进场 / 点赞');
     expect(attribution.modeLabel).toBe('按事件族归属');
     expect(attribution.emptyHint).toContain('尚未产生事件');
   });

@@ -92,6 +92,7 @@ class Viewer(BaseModel):
     link_candidate_id: Optional[int] = Field(default=None, description="待并入的老观众 ID；仅 pending 态非空")
     message_count: int = Field(default=0, description="历史累计发言数")
     gift_count: int = Field(default=0, description="历史累计礼物次数")
+    like_count: int = Field(default=0, description="历史累计点赞次数（按推送的聚合次数累加）")
     replied_count: int = Field(default=0, description="历史累计被主播回复数")
     interaction_count: int = Field(default=0, description="历史累计互动数（发言/礼物/付费/被回复）")
     paid_count: int = Field(default=0, description="历史累计付费次数（礼物 + SC + 上舰）")

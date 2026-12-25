@@ -312,6 +312,25 @@ class StreamerEnterWelcomeMixin:
         # 按用户去重加入待合批队列，首人触发短合并窗口任务，避免连续进房重复排队
         self._enter_welcome.queue_enter(user_id, user_name)
 
+    async def _on_room_like(
+        self,
+        event_name: str,
+        payload: RoomMessagePayload,
+        source: str,
+    ) -> None:
+        """``room.message.like`` 回调：记 RoomState 点赞窗口（态势快照数据源），与决策链无关。
+
+        候场期间的点赞不入窗口（与进房名单同一隔离口径）：快照只反映开播中的态势。
+        """
+        del event_name, source
+        if self._is_prelive_active():
+            return
+        like = payload.like
+        like_num = like.like_num if like is not None else 0
+        if like_num <= 0:
+            return
+        self._room_state.record_like(like_num, now_ms=payload.timestamp_ms or self._clock())
+
     def _should_use_game_lead_enter_welcome(self) -> bool:
         """是否满足游戏主控态独立轻量进房欢迎门禁：运行中 + 开播中 + 非维护非候场 + 非收尾态 + 处于游戏主控。"""
         return (

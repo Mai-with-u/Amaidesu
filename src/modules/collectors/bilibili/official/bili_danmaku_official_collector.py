@@ -2,7 +2,7 @@
 BiliDanmakuOfficialCollector —— Bilibili 官方弹幕采集器
 
 - 继承 ``BaseCollector``（流型感知者，世界→系统入口，主动推事件）
-- 默认 emit ``room.message.*`` 语义域事件（danmaku/gift/super_chat/guard/enter）
+- 默认 emit ``room.message.*`` 语义域事件（danmaku/gift/super_chat/guard/enter/like）
   与 ``room.state.watched_count`` 状态事件（观看数统计推送）
 """
 
@@ -23,6 +23,7 @@ from src.modules.events.payloads.core import CoreErrorPayload
 from src.modules.events.payloads.room import (
     GiftInfo,
     GuardInfo,
+    LikeInfo,
     RoomMessagePayload,
     RoomMessageUser,
     SuperChatInfo,
@@ -38,6 +39,7 @@ from src.modules.collectors.bilibili.official.bili_types import (
     EnterMessage,
     GiftMessage,
     GuardMessage,
+    LikeMessage,
     SuperChatMessage,
     WatchedChangeMessage,
 )
@@ -300,6 +302,8 @@ class BiliDanmakuOfficialCollector(BaseCollector):
             return GuardMessage.from_dict(data)
         elif cmd == BiliMessageType.SUPER_CHAT.value:
             return SuperChatMessage.from_dict(data)
+        elif cmd == BiliMessageType.LIKE.value:
+            return LikeMessage.from_dict(data)
         else:
             return None
 
@@ -342,6 +346,26 @@ class BiliDanmakuOfficialCollector(BaseCollector):
                 platform=_PLATFORM,
                 user=user,
                 content="",
+                timestamp_ms=timestamp_ms,
+            )
+
+        if isinstance(bili_msg, LikeMessage):
+            # like_count 是官方对单一用户最近 2 秒的点赞聚合值（0 次推送无意义，丢弃）
+            if bili_msg.like_count <= 0:
+                self.logger.debug(f"[点赞] {bili_msg.uname} 聚合次数为 0，跳过")
+                return None
+            self.logger.debug(f"[点赞] {bili_msg.uname} 点赞 x{bili_msg.like_count}")
+            return RoomMessagePayload(
+                message_type="like",
+                platform=_PLATFORM,
+                user=user,
+                content="",
+                like=LikeInfo(
+                    like_num=bili_msg.like_count,
+                    fans_medal_level=bili_msg.fans_medal_level,
+                    fans_medal_name=bili_msg.fans_medal_name,
+                    msg_id=bili_msg.msg_id,
+                ),
                 timestamp_ms=timestamp_ms,
             )
 

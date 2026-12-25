@@ -647,6 +647,23 @@ async def test_retention_cleanup_respects_zero_defaults_and_cleans_expired_items
             raw_data='{"raw":"EXPIRED_RAW_JSON"}',
             viewer_id=v_active,
         )
+        # 交往明细：到期场次的两行删，近期场次的两行留
+        await store.execute(
+            "INSERT INTO viewer_visits(live_session_id, timestamp_ms, viewer_id) VALUES (?, ?, ?)",
+            (s_old, old_end - 700, v_active),
+        )
+        await store.execute(
+            "INSERT INTO viewer_likes(live_session_id, timestamp_ms, viewer_id, like_num) VALUES (?, ?, ?, 2)",
+            (s_old, old_end - 600, v_active),
+        )
+        await store.execute(
+            "INSERT INTO viewer_visits(live_session_id, timestamp_ms, viewer_id) VALUES (?, ?, ?)",
+            (s_new, recent_end - 900, v_active),
+        )
+        await store.execute(
+            "INSERT INTO viewer_likes(live_session_id, timestamp_ms, viewer_id, like_num) VALUES (?, ?, ?, 1)",
+            (s_new, recent_end - 800, v_active),
+        )
         await store.execute(
             "INSERT INTO topics(live_session_id, label, source, score, trend, duration_ms, count)"
             " VALUES (?, '过期话题_EXPIRED_TOPIC', 'llm', 1.0, 0.0, 1000, 1)",
@@ -719,6 +736,7 @@ async def test_retention_cleanup_respects_zero_defaults_and_cleans_expired_items
         res = await active_retention.run_cleanup()
         assert res.chat_deleted == 1
         assert res.payments_scrubbed == 1
+        assert res.engagement_deleted == 2  # 到期场次的进房 + 点赞明细整行删
         assert res.summaries_deleted == 1
         assert res.delegations_deleted == 1
         kept_events = [row["message"] for row in await store.execute("SELECT message FROM game_events ORDER BY id")]
@@ -735,6 +753,11 @@ async def test_retention_cleanup_respects_zero_defaults_and_cleans_expired_items
         # 主播台词、近期观众弹幕、SC 金额、LLM token 统计均保留；缺席观众被删但不进 forget_list
         chats = [r["content"] for r in await store.execute("SELECT content FROM live_chat ORDER BY id")]
         assert chats == ["主播自己的台词长期保留", "近期观众弹幕保留"]
+        # 交往明细只有近期场次的行留下
+        kept_visits = await store.execute("SELECT live_session_id FROM viewer_visits")
+        assert [r["live_session_id"] for r in kept_visits] == [s_new]
+        kept_likes = await store.execute("SELECT live_session_id FROM viewer_likes")
+        assert [r["live_session_id"] for r in kept_likes] == [s_new]
         (sc_row,) = await store.execute("SELECT total_price, user_id, message, raw_data FROM super_chats")
         assert (sc_row["total_price"], sc_row["user_id"], sc_row["message"], sc_row["raw_data"]) == (
             50000,

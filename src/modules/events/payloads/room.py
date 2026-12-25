@@ -1,8 +1,9 @@
 """
 事件 Payload 定义：room.message.* 直播间行为流
 
-定义 5 类直播间"行为流"事件 Payload（弹幕/礼物/SC/上舰/进房）。
-对应存储 ``live_chat`` / ``gifts`` / ``super_chats`` / ``guards`` 表。
+定义 7 类直播间"行为流"事件 Payload（弹幕/礼物/SC/上舰/进房/点赞/联动对象发言）。
+对应存储 ``live_chat`` / ``gifts`` / ``super_chats`` / ``guards`` /
+``viewer_visits`` / ``viewer_likes`` 表。
 
 契约约定：
 - 统一 ``RoomMessagePayload`` + ``message_type`` 判别（与存储 ``live_chat.message_type`` 一致）
@@ -206,11 +207,39 @@ class GuardInfo(BaseModel):
     )
 
 
+class LikeInfo(BaseModel):
+    """
+    点赞信息（嵌套子结构）
+
+    B 站开放平台把单一用户最近 2 秒的点赞聚合为一次推送（官方 cmd
+    ``LIVE_OPEN_PLATFORM_LIKE``，字段 ``like_count``）；``like_num`` 承接该
+    字段——本次推送携带的点赞次数，不与累计混淆。
+
+    Attributes:
+        like_num: 本次推送的点赞次数（官方 2 秒聚合值）
+        fans_medal_level: 身份快照——点赞时粉丝勋章等级
+        fans_medal_name: 身份快照——粉丝勋章名
+        msg_id: 平台消息 ID
+    """
+
+    like_num: int = Field(default=1, ge=0, description="本次推送的点赞次数（官方 2 秒聚合值）")
+    fans_medal_level: int = Field(default=0, ge=0, description="身份快照：点赞时粉丝勋章等级")
+    fans_medal_name: str = Field(default="", description="身份快照：粉丝勋章名")
+    msg_id: str = Field(default="", description="平台消息 ID")
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {"like_num": 3, "fans_medal_level": 12, "fans_medal_name": "粉丝团", "msg_id": "abc-123"},
+        }
+    )
+
+
 @register_event(CoreEvents.ROOM_MESSAGE_DANMAKU)
 @register_event(CoreEvents.ROOM_MESSAGE_GIFT)
 @register_event(CoreEvents.ROOM_MESSAGE_SUPER_CHAT)
 @register_event(CoreEvents.ROOM_MESSAGE_GUARD)
 @register_event(CoreEvents.ROOM_MESSAGE_ENTER)
+@register_event(CoreEvents.ROOM_MESSAGE_LIKE)
 @register_event(CoreEvents.ROOM_MESSAGE_PARTNER_SPEECH)
 class RoomMessagePayload(BasePayload):
     """
@@ -223,6 +252,7 @@ class RoomMessagePayload(BasePayload):
     - ``room.message.guard`` — 上舰（舰长/提督/总督，付费消息；``content`` 填
       人读描述供下游识别做优先回应，``guard`` 填结构化明细）
     - ``room.message.enter`` — 进房（无内容）
+    - ``room.message.like`` — 点赞（无内容，``like`` 填本次推送的点赞次数等明细）
     - ``room.message.partner_speech`` — 联动对象发言（房间里第三个说话者：
       非弹幕、非主播；落 live_chat 时 ``sender_role="partner"``，不计观众统计）
 
@@ -246,6 +276,7 @@ class RoomMessagePayload(BasePayload):
         gift: 礼物信息（仅 ``gift`` 类型有值）
         sc: SC 信息（仅 ``super_chat`` 类型有值）
         guard: 上舰信息（仅 ``guard`` 类型有值）
+        like: 点赞信息（仅 ``like`` 类型有值）
         timestamp_ms: 事件时间戳（Unix 毫秒）
     """
 
@@ -261,7 +292,7 @@ class RoomMessagePayload(BasePayload):
         default="",
         description="消息唯一 ID（平台消息 ID 或发布方生成）；与主播发言 reply_to_message_id 构成回复关联键",
     )
-    message_type: Literal["danmaku", "gift", "super_chat", "guard", "enter", "partner_speech"] = Field(
+    message_type: Literal["danmaku", "gift", "super_chat", "guard", "enter", "like", "partner_speech"] = Field(
         ...,
         description="消息类型。通配订阅 room.message.# 时按此字段分发（与存储 live_chat.message_type 枚举一致）",
     )
@@ -274,6 +305,7 @@ class RoomMessagePayload(BasePayload):
     gift: Optional[GiftInfo] = Field(default=None, description="礼物信息（仅 gift 类型）")
     sc: Optional[SuperChatInfo] = Field(default=None, description="SuperChat 信息（仅 super_chat 类型）")
     guard: Optional[GuardInfo] = Field(default=None, description="上舰信息（仅 guard 类型）")
+    like: Optional[LikeInfo] = Field(default=None, description="点赞信息（仅 like 类型）")
     timestamp_ms: int = Field(
         default_factory=lambda: now_ms(),
         description="事件时间戳（Unix 毫秒）",
@@ -295,6 +327,7 @@ class RoomMessagePayload(BasePayload):
                 "gift": None,
                 "sc": None,
                 "guard": None,
+                "like": None,
                 "timestamp_ms": 1706745600000,
             }
         }
@@ -306,5 +339,6 @@ __all__ = [
     "GiftInfo",
     "SuperChatInfo",
     "GuardInfo",
+    "LikeInfo",
     "RoomMessagePayload",
 ]

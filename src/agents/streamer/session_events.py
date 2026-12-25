@@ -113,6 +113,13 @@ class StreamerSessionEventsMixin:
             self._on_room_enter,
             model_class=RoomMessagePayload,
         )
+        # 点赞（room.message.like）：只记 RoomState 的点赞窗口（态势快照的
+        # like_count_60s 数据源），不是对话消息——不进决策缓冲、不影响热度分级
+        self._event_bus.on(
+            CoreEvents.ROOM_MESSAGE_LIKE,
+            self._on_room_like,
+            model_class=RoomMessagePayload,
+        )
         # 房间状态流（room.state.*）：观看数等统计推送只更新 RoomState 快照
         # （后台记录数据源），不是对话消息——不进决策缓冲、不影响热度
         self._event_bus.on(

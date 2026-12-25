@@ -83,6 +83,7 @@ from src.modules.storage.migrations import (
     v57_game_problem_feedback_resolution,
     v58_replier_profile_name_value,
     v59_tool_calls,
+    v60_viewer_engagement_details,
 )
 
 _MIGRATION_MODULES: Dict[int, ModuleType] = {
@@ -145,6 +146,7 @@ _MIGRATION_MODULES: Dict[int, ModuleType] = {
     57: v57_game_problem_feedback_resolution,
     58: v58_replier_profile_name_value,
     59: v59_tool_calls,
+    60: v60_viewer_engagement_details,
 }
 
 

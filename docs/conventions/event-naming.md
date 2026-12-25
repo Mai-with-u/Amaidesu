@@ -98,7 +98,7 @@
 
 **当前实现状态**：
 
-- ✅ `room.message.*`（行为流：danmaku / gift / super_chat / guard / enter / partner_speech）
+- ✅ `room.message.*`（行为流：danmaku / gift / super_chat / guard / enter / like / partner_speech）
 - ✅ `room.state.watched_count`（状态层首个成员：B 站累计观看人次推送，变化即发；其余状态事件仍预留，不与行为流平铺同层）
 
 ## 5. 行为 / 状态分层动词（子层约定）

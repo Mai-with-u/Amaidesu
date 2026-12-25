@@ -1,8 +1,8 @@
 """
 存储 Schema 定义
 
-本模块是全部 SQLite 表的**单一事实源**：27 张业务表（12 张核心直播表 +
-2 张模拟器运行时表 + 5 张流程单域表 + 1 张 LLM 请求历史表 +
+本模块是全部 SQLite 表的**单一事实源**：29 张业务表（12 张核心直播表 +
+2 张观众交往明细表 + 2 张模拟器运行时表 + 5 张流程单域表 + 1 张 LLM 请求历史表 +
 1 张游戏生物名册表 + 1 张不记录名单表 + 2 张承诺表 +
 1 张游戏社交事实表 + 1 张游戏问题反馈表）+ ``schema_migrations``。
 任何建表 DDL 都必须落在这里，不允许业务模块自带 ``CREATE TABLE``——否则
@@ -64,7 +64,7 @@ from __future__ import annotations
 from typing import List
 
 # 当前 Schema 版本——改动表结构时必须同步升级
-SCHEMA_VERSION: int = 59
+SCHEMA_VERSION: int = 60
 
 
 # =============================================================================
@@ -78,6 +78,8 @@ SCHEMA_VERSION: int = 59
 # - topics                  话题（每行一个，1NF）
 # - viewers                 观众（一行一人，记外部 ID 与跨场客观数字）
 # - viewer_names            观众昵称记录（含曾用名）
+# - viewer_visits           进房明细（每次进房一行，不去重）
+# - viewer_likes            点赞明细（每次聚合推送一行）
 # - forget_list             不记录名单（发过"忘了我"的观众外部 ID 密钥摘要）
 # - game_events             游戏里程碑事件
 # - game_creatures          游戏生物名册（游戏 Agent 记住的同伴：主播起的名字、死没死，按世界分开）
@@ -135,6 +137,12 @@ def build_schema_sql() -> str:
         + "\n"
         # viewer_names —— 观众昵称记录
         + _VIEWER_NAMES_SQL
+        + "\n"
+        # viewer_visits —— 进房明细（排在 viewers 之后：viewer_id 引用它）
+        + _VIEWER_VISITS_SQL
+        + "\n"
+        # viewer_likes —— 点赞明细（排在 viewers 之后：viewer_id 引用它）
+        + _VIEWER_LIKES_SQL
         + "\n"
         # forget_list —— 不记录名单
         + _FORGET_LIST_SQL
@@ -245,6 +253,8 @@ def list_expected_tables() -> List[str]:
         "topics",
         "viewers",
         "viewer_names",
+        "viewer_visits",
+        "viewer_likes",
         "forget_list",
         "commitments",
         "archive_lines",
@@ -462,6 +472,7 @@ CREATE TABLE IF NOT EXISTS viewers (
     link_candidate_id   INTEGER,
     message_count       INTEGER NOT NULL DEFAULT 0,
     gift_count          INTEGER NOT NULL DEFAULT 0,
+    like_count          INTEGER NOT NULL DEFAULT 0,
     replied_count       INTEGER NOT NULL DEFAULT 0,
     interaction_count   INTEGER NOT NULL DEFAULT 0,
     paid_count          INTEGER NOT NULL DEFAULT 0,
@@ -490,6 +501,42 @@ CREATE TABLE IF NOT EXISTS viewer_names (
     last_seen_ms     INTEGER NOT NULL,
     UNIQUE(viewer_id, user_name)
 );
+""".strip()
+
+
+# --- viewer_visits / viewer_likes —— 观众交往明细 ---
+# 交往事件的原始明细（事实源），viewers 表上的 sessions_count 等累计数字是这里的派生缓存。
+# viewer_visits 每次进房一行、不去重：重连与真实往返的区分下沉到查询层按时间窗合并，
+# 写入层不固化"几分钟算重连"的口径；viewer_likes 每次点赞推送一行（B 站按 2 秒聚
+# 合推送一次，like_num 是那次推送携带的点赞次数）。两表都不挂外键，与付费明细三表
+# 同构：viewer_id 随删观众、保留期清理一起被清掉。
+# 进房无内容与金额，点赞无文本，两表不存原始消息——可由平台重新推送复刻，数据
+# 不可复刻的付费三表才需要 raw_data 兜底。simulated 贯穿列与明细四表同义。
+
+_VIEWER_VISITS_SQL = """
+CREATE TABLE IF NOT EXISTS viewer_visits (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    live_session_id INTEGER NOT NULL,
+    timestamp_ms    INTEGER NOT NULL,
+    viewer_id       INTEGER,
+    simulated       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_viewer_visits_session ON viewer_visits(live_session_id, timestamp_ms);
+CREATE INDEX IF NOT EXISTS idx_viewer_visits_viewer ON viewer_visits(viewer_id);
+""".strip()
+
+
+_VIEWER_LIKES_SQL = """
+CREATE TABLE IF NOT EXISTS viewer_likes (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    live_session_id INTEGER NOT NULL,
+    timestamp_ms    INTEGER NOT NULL,
+    viewer_id       INTEGER,
+    like_num        INTEGER NOT NULL DEFAULT 0,
+    simulated       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_viewer_likes_session ON viewer_likes(live_session_id, timestamp_ms);
+CREATE INDEX IF NOT EXISTS idx_viewer_likes_viewer ON viewer_likes(viewer_id);
 """.strip()
 
 

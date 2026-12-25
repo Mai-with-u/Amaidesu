@@ -8,6 +8,7 @@ from src.modules.collectors.bilibili.official.bili_types import (
     EnterMessage,
     GiftMessage,
     GuardMessage,
+    LikeMessage,
     SuperChatMessage,
     WatchedChangeMessage,
 )
@@ -19,6 +20,7 @@ OFFICIAL_COMMANDS = {
     "GIFT": "LIVE_OPEN_PLATFORM_SEND_GIFT",
     "GUARD": "LIVE_OPEN_PLATFORM_GUARD",
     "SUPER_CHAT": "LIVE_OPEN_PLATFORM_SUPER_CHAT",
+    "LIKE": "LIVE_OPEN_PLATFORM_LIKE",
     "WATCHED_CHANGE": "LIVE_OPEN_PLATFORM_WATCHED_CHANGE",
 }
 
@@ -49,6 +51,11 @@ def test_enum_values_match_the_official_api_command_names() -> None:
         (GuardMessage, {"uname": "舰长", "guard_level": 3, "price": 198}, {"guard_level": 3, "price": 198}),
         (SuperChatMessage, {"uname": "SC用户", "message": "醒目留言", "rmb": 30}, {"message": "醒目留言", "rmb": 30}),
         (EnterMessage, {"uname": "入场用户", "room_id": 12345}, {"uname": "入场用户", "room_id": 12345}),
+        (
+            LikeMessage,
+            {"uname": "点赞用户", "open_id": "open-1", "like_count": 114, "like_text": "为主播点赞了", "msg_id": "m-1"},
+            {"uname": "点赞用户", "open_id": "open-1", "like_count": 114, "like_text": "为主播点赞了", "msg_id": "m-1"},
+        ),
     ],
 )
 def test_from_dict_reads_the_payload_fields(message_cls, data, expected) -> None:

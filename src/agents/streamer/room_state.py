@@ -6,7 +6,8 @@
 设计要点：
 - **可注入时钟**:`update()` / `get_snapshot()` 均接受可选 ``now_ms`` 参数,
   测试中传入确定性时间戳即可重现任意热度场景,**禁止**依赖 ``time.sleep``。
-- **60 秒滑动窗口**:仅保留最近 60 秒内的弹幕用于热度 / 词频计算。
+- **60 秒滑动窗口**:仅保留最近 60 秒内的弹幕用于热度 / 词频计算;点赞推送
+  另有一个同规格窗口,只累计次数供快照暴露,不参与热度分级。
 - **字符级词频**:中文无分词库依赖,按字符频次聚类即可得到粗粒度话题(够用即可,
   更精细的 NLP 留给 background.py 压缩 worker 中的 LLM 摘要)。
 - **持久化去耦合**:RoomState 不直接写数据库,纯内存滑动窗口 + 末次快照缓存;
@@ -67,6 +68,10 @@ ENTER_DEDUP_MS: int = 1_800_000
 #: activity_line 最多点名的进房观众数（控制决策上下文占用）
 ENTER_RENDER_CAP: int = 5
 
+#: 点赞观察窗口（毫秒）：与热度窗口同规格（定案口径），快照暴露窗口内点赞总次数；
+#: 只作数据暴露，不参与 heat 等级计算——点赞参与热度判定是另行讨论的事
+LIKE_WINDOW_MS: int = 60_000
+
 #: 中文停用词表(高频无意义字/语气词)。后续可扩展。
 _STOPWORDS: frozenset[str] = frozenset(
     "的了吗啊呀呢吧哦呐哈你我他她它是最和在有无要都也就还又把这被让给跟和与及个么不没很太非常"
@@ -92,6 +97,8 @@ class RoomStateSnapshot:
         audience_total: 本场累计观看人次(room.state.watched_count 驱动;
             0 表示推送未到过,语义为"未知")
         audience_total_at_ms: 最近一次观看数推送到达时刻(Unix 毫秒,0 表示未收到过)
+        like_count_60s: 最近 60 秒观众点赞总次数(room.message.like 驱动;
+            聚合推送的次数累加,0 表示窗口内没有点赞推送)
     """
 
     heat: str
@@ -101,6 +108,7 @@ class RoomStateSnapshot:
     topic_summary_at_ms: int = 0
     audience_total: int = 0
     audience_total_at_ms: int = 0
+    like_count_60s: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -146,6 +154,8 @@ class RoomState:
         self._audience_samples: List[Tuple[int, int]] = []
         # 进房记录 (ts, user_id, 昵称)：room.message.enter 驱动，欢迎话术的原料
         self._enters: List[Tuple[int, str, str]] = []
+        # 点赞窗口样本 (ts, 本次推送点赞次数)：room.message.like 驱动，态势快照的点赞数据源
+        self._likes: List[Tuple[int, int]] = []
         # 本场待欢迎的游戏上线玩家昵称：收到"某某加入了游戏"时记下，任一出口欢迎过后转入已欢迎表
         self._pending_join_names: Set[str] = set()
         # 本场已欢迎表（两条出口共享读写）：已被任一出口点名欢迎过的观众或上线玩家不再重复欢迎
@@ -370,6 +380,7 @@ class RoomState:
     def reset_session(self) -> None:
         """场次边界清空本场进房与已欢迎记录，下一场重新欢迎。"""
         self._enters.clear()
+        self._likes.clear()
         self._pending_join_names.clear()
         self._welcomed_ids.clear()
         self._welcomed_names.clear()
@@ -402,6 +413,36 @@ class RoomState:
             if enter_ts >= ts - ENTER_WINDOW_MS and not self._is_welcomed(uid, name)
         ]
         return pairs[-ENTER_RENDER_CAP:]
+
+    # ------------------------------------------------------------------
+    # 点赞记录（room.message.like 驱动）
+    # ------------------------------------------------------------------
+
+    def record_like(self, like_num: int, *, now_ms: Optional[int] = None) -> None:
+        """记录一次点赞推送（内存态，按时间窗裁剪）。
+
+        只喂态势快照的 ``like_count_60s``，不影响 heat 等级——点赞参与热度判定
+        是另行讨论的事。B 站按 2 秒聚合推送，``like_num`` 是本次推送的点赞次数；
+        非正数的推送不计（采集器层已滤 0，防御负值）。
+
+        Args:
+            like_num: 本次推送携带的点赞次数
+            now_ms: 推送到达时刻（Unix 毫秒）；None 时使用真实时钟
+        """
+        ts = self._resolve_now(now_ms)
+        if like_num <= 0:
+            return
+        self._likes.append((ts, int(like_num)))
+        cutoff = ts - LIKE_WINDOW_MS
+        while self._likes and self._likes[0][0] < cutoff:
+            self._likes.pop(0)
+
+    def _like_count_in_window(self, now_ms: int) -> int:
+        """观察窗口内的点赞总次数（窗口裁剪后求和）。"""
+        cutoff = now_ms - LIKE_WINDOW_MS
+        while self._likes and self._likes[0][0] < cutoff:
+            self._likes.pop(0)
+        return sum(count for _, count in self._likes)
 
     # ------------------------------------------------------------------
     # 观众规模(状态推送驱动)
@@ -533,6 +574,7 @@ class RoomState:
             topic_summary_at_ms=self._topic_summary_at_ms,
             audience_total=self._audience_total,
             audience_total_at_ms=self._audience_total_at_ms,
+            like_count_60s=self._like_count_in_window(ts),
         )
 
     # ------------------------------------------------------------------

@@ -7,11 +7,14 @@ StorageRecorder —— 直播间消息流落库器
 
 ## 职责
 - 订阅 ``room.message.#``（MQTT 风格通配），按 payload.message_type 分发。
-  观众四类消息（弹幕/礼物/SC/上舰）在判场次之前先经 ``PrivacyService`` 处理遗忘命令、撤回短语与不记录名单：
+  观众交往消息（弹幕/礼物/SC/上舰/进房/点赞）在判场次之前先经 ``PrivacyService`` 处理遗忘命令、撤回短语与不记录名单：
   - 非模拟弹幕命中遗忘命令 → 立即进不记录名单、记宽限删除请求、遮名，本条弹幕不落库（开播前后同样生效）
   - 非模拟弹幕命中撤回短语且有待执行删除 → 移出名单、清删除请求，本条弹幕照常落库
-  - 命中不记录名单 → 不建观众、不计统计；弹幕与上舰文本行不落库，礼物/SC/上舰购买表只存金额、类型、时刻
-  - 其余消息照常归属场次、解析观众身份并落库（正式场首条真弹幕同步计入 ``viewers.sessions_count``）
+  - 命中不记录名单 → 不建观众、不计统计；弹幕与上舰文本行不落库，礼物/SC/上舰购买表只存金额、类型、时刻；
+    进房/点赞明细不落、来访记账不发生
+  - 其余消息照常归属场次、解析观众身份并落库（正式场首笔交往事件同步计入 ``viewers.sessions_count``——
+    弹幕、进房、点赞都触发同一条来访链；进房/点赞明细落 ``viewer_visits`` / ``viewer_likes``，
+    弹幕/礼物/SC/上舰落原有明细表）
 - 订阅 ``streamer.speech`` 业务事件（主播发言），先将本场遮名集合中的昵称替换为"一位观众"，
   携带 ``utterance_id`` 与 ``memory_refs`` 写入 ``live_chat``（sender_role="assistant"，message_type="speak"）。
 - 订阅 ``tts.utterance.dropped``（播放队列确知未送达观众面前的句子），按 ``utterance_id`` 写 ``dropped_at_ms``；
@@ -67,7 +70,8 @@ logger = get_logger("StorageRecorder")
 
 _ROOM_MESSAGE_WILDCARD = CoreEvents.ROOM_MESSAGE_WILDCARD
 _GAME_EVENT_WILDCARD = "game.*"
-_VIEWER_MESSAGE_TYPES = frozenset({"danmaku", "gift", "super_chat", "guard"})
+# 观众交往消息：进隐私入口（遗忘命令/撤回短语/不记录名单）与观众身份解析
+_VIEWER_MESSAGE_TYPES = frozenset({"danmaku", "gift", "super_chat", "guard", "enter", "like"})
 _DAY_MS = 86_400_000
 # 启动收尾给上一个进程留下、没了结的委派记的终态摘要（下播整理核对时读到）
 _INTERRUPTED_DELEGATION_SUMMARY = "重启前在做，被打断了，做到哪不确定"
@@ -507,7 +511,32 @@ class StorageRecorder:
                 )
                 return
             if msg_type == "enter":
-                logger.debug(f"enter 事件未落库（schema 无 enter 表；live_session_id={payload.live_session_id}）")
+                # 每次进房一行、不去重：重连与真实往返的区分留给查询层按时间窗合并
+                if viewer_id is not None:
+                    await self.viewer_repo.record_visit(
+                        viewer_id=viewer_id,
+                        timestamp_ms=payload.timestamp_ms,
+                        live_session_id=live_pk,
+                        simulated=payload.simulated,
+                    )
+                else:
+                    logger.debug(f"enter 事件观众身份解析失败，进房明细不落、来访不计（live_session_id={live_pk}）")
+                return
+            if msg_type == "like":
+                like = payload.like
+                if like is None:
+                    logger.debug("like 事件 payload.like 为空，跳过（采集器层补字段）")
+                    return
+                if viewer_id is not None:
+                    await self.viewer_repo.record_like(
+                        viewer_id=viewer_id,
+                        like_num=like.like_num,
+                        timestamp_ms=payload.timestamp_ms,
+                        live_session_id=live_pk,
+                        simulated=payload.simulated,
+                    )
+                else:
+                    logger.debug(f"like 事件观众身份解析失败，点赞明细不落、计数不计（live_session_id={live_pk}）")
                 return
         except Exception as exc:  # noqa: BLE001 边界处吸收 + 日志
             logger.error(

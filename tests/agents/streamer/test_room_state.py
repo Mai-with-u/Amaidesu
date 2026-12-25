@@ -1,4 +1,4 @@
-"""RoomState：热度滑动窗口、冷场判定、字符级话题聚合（去停用词）、话题摘要消费、观看人数推送"""
+"""RoomState：热度滑动窗口、冷场判定、字符级话题聚合（去停用词）、话题摘要消费、观看人数推送、点赞窗口"""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from src.agents.streamer.room_state import (
     HEAT_HIGH_THRESHOLD_MPS,
     HEAT_LOW_THRESHOLD_MPS,
     HEAT_WINDOW_MS,
+    LIKE_WINDOW_MS,
     RoomState,
 )
 
@@ -127,3 +128,30 @@ def test_welcomed_viewer_leaves_unwelcomed_injection_channels() -> None:
     assert room.recent_unwelcomed_enters(now_ms=t0 + 10_000) == []
     assert "近 90 秒进房" not in room.activity_line(now_ms=t0 + 10_000)
     assert room.is_welcomed(user_id="u_a", user_name="辞雾观众") is True
+
+
+def test_like_window_accumulates_and_expires_without_touching_heat() -> None:
+    """点赞窗口按聚合次数累加、按 60 秒窗口裁剪；只进快照数据，不改热度分级。"""
+    assert LIKE_WINDOW_MS == HEAT_WINDOW_MS == 60_000  # 与热度窗口同规格（定案口径），防误改
+    room = RoomState()
+    room.record_like(3, now_ms=1_000)
+    room.record_like(5, now_ms=2_000)
+    assert room.get_snapshot(now_ms=2_500).like_count_60s == 8
+
+    # 窗口滑出：60 秒前的样本不再计入
+    assert room.get_snapshot(now_ms=1_000 + LIKE_WINDOW_MS + 2_000).like_count_60s == 0
+
+    # 点赞不改变热度：窗口内只有点赞、没有弹幕时热度仍是 low
+    assert room.get_snapshot(now_ms=3_000).heat == "low"
+
+    # 非正数推送不计（采集器层滤 0，这里防负值穿透）
+    room.record_like(0, now_ms=3_000)
+    room.record_like(-1, now_ms=3_000)
+    assert room.get_snapshot(now_ms=3_000).like_count_60s == 0
+
+
+def test_like_window_is_cleared_on_session_reset() -> None:
+    room = RoomState()
+    room.record_like(4, now_ms=1_000)
+    room.reset_session()
+    assert room.get_snapshot(now_ms=1_500).like_count_60s == 0

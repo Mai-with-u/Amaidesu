@@ -15,11 +15,14 @@ from src.modules.collectors.bilibili.official.bili_types.gift import (
     GiftMessage,
 )
 from src.modules.collectors.bilibili.official.bili_types.guard import GuardMessage, UserInfo
+from src.modules.collectors.bilibili.official.bili_types.like import LikeMessage
 from src.modules.collectors.bilibili.official.bili_types.superchat import SuperChatMessage
 from src.modules.collectors.bilibili.official.bili_types.watched_change import WatchedChangeMessage
 
 # BiliRawMessage Union 类型
-BiliRawMessage = DanmakuMessage | GiftMessage | SuperChatMessage | GuardMessage | EnterMessage | WatchedChangeMessage
+BiliRawMessage = (
+    DanmakuMessage | GiftMessage | SuperChatMessage | GuardMessage | EnterMessage | LikeMessage | WatchedChangeMessage
+)
 
 __all__ = [
     "AnchorInfo",
@@ -33,6 +36,7 @@ __all__ = [
     "EnterMessage",
     "GiftMessage",
     "GuardMessage",
+    "LikeMessage",
     "SuperChatMessage",
     "UserInfo",
     "WatchedChangeMessage",

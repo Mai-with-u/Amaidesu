@@ -129,6 +129,7 @@ function makeReview(sessionId: number): SessionReviewResponse {
     chips: {
       danmaku_count: 10,
       enter_count: 2,
+      distinct_visitor_count: 3,
       gift_count: 0,
       super_chat_count: 0,
       gift_total_cny: null,

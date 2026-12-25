@@ -6,7 +6,9 @@
   1. 删除 ``live_chat`` 到期的观众行（保留主播台词行；人批准进记忆的观众候选或老观众近况挂着的那条弹幕也保留，
      删了它档案行或已批近况会随外键级联消失——保留期只清工作数据，不清记忆）；游戏公屏游戏聊天同一口径，删到期场次里
      玩家说的与认不出是谁的占位行，她自己在游戏公屏说的留着
-  2. 清空付费三表（``gifts`` / ``super_chats`` / ``guards``）到期行的观众身份、昵称、留言与原始消息，保留金额、类型、时刻
+  2. 清空付费三表（``gifts`` / ``super_chats`` / ``guards``）到期行的观众身份、昵称、留言与原始消息，保留金额、类型、时刻；
+     删除进房与点赞明细（``viewer_visits`` / ``viewer_likes``）到期行——明细的全部价值在观众身份上，清了身份就没了，
+     与付费三表"保留统计"不同
   3. 删除到期场次的话题与时间线摘要（``topics`` / ``timeline_summary``），以及委派记录（``game_events`` 里
      ``delegation_*`` 类型的行：她的原话与终态摘要，只给下播核对与续播认领用）
   4. 清空 ``llm_requests`` 到期行的响应正文与预览（保留 token/耗时/费用统计列）
@@ -54,6 +56,7 @@ class _CleanupRule:
 # 与 RetentionResult 统计字段一一对应的计数口径名
 _COUNTER_CHAT = "chat_deleted"
 _COUNTER_PAYMENTS = "payments_scrubbed"
+_COUNTER_ENGAGEMENT = "engagement_deleted"
 _COUNTER_SUMMARIES = "summaries_deleted"
 _COUNTER_DELEGATIONS = "delegations_deleted"
 _COUNTER_LLM = "llm_bodies_scrubbed"
@@ -131,6 +134,25 @@ _CLEANUP_RULES: Tuple[_CleanupRule, ...] = (
         ),
         cutoff_slots=2,
     ),
+    # 进房与点赞明细清了身份就什么都没剩，直接删行（与付费三表"保留统计"不同）
+    _CleanupRule(
+        table="viewer_visits",
+        counter=_COUNTER_ENGAGEMENT,
+        sql=(
+            "DELETE FROM viewer_visits WHERE live_session_id IN ({expired_sessions})"
+            "      OR (live_session_id NOT IN ({orphan_sessions}) AND timestamp_ms <= ?)"
+        ),
+        cutoff_slots=2,
+    ),
+    _CleanupRule(
+        table="viewer_likes",
+        counter=_COUNTER_ENGAGEMENT,
+        sql=(
+            "DELETE FROM viewer_likes WHERE live_session_id IN ({expired_sessions})"
+            "      OR (live_session_id NOT IN ({orphan_sessions}) AND timestamp_ms <= ?)"
+        ),
+        cutoff_slots=2,
+    ),
     _CleanupRule(
         table="topics",
         counter=_COUNTER_SUMMARIES,
@@ -175,6 +197,7 @@ class RetentionResult:
     forget_deleted: int = 0
     chat_deleted: int = 0
     payments_scrubbed: int = 0
+    engagement_deleted: int = 0
     summaries_deleted: int = 0
     delegations_deleted: int = 0
     llm_bodies_scrubbed: int = 0
@@ -227,10 +250,10 @@ class RetentionService:
         if self._raw_days <= 0 and self._viewer_absence_days <= 0:
             return RetentionResult(forget_deleted=forget_deleted)
 
-        chat_del = pay_scrub = sum_del = deleg_del = llm_scrub = backups_del = 0
+        chat_del = pay_scrub = engagement_del = sum_del = deleg_del = llm_scrub = backups_del = 0
         if self._raw_days > 0:
             raw_cutoff = current - self._raw_days * _DAY_MS
-            chat_del, pay_scrub, sum_del, deleg_del, llm_scrub, backups_del = await run_in_executor(
+            chat_del, pay_scrub, engagement_del, sum_del, deleg_del, llm_scrub, backups_del = await run_in_executor(
                 self._cleanup_raw_blocking, raw_cutoff
             )
 
@@ -246,23 +269,26 @@ class RetentionService:
             forget_deleted=forget_deleted,
             chat_deleted=chat_del,
             payments_scrubbed=pay_scrub,
+            engagement_deleted=engagement_del,
             summaries_deleted=sum_del,
             delegations_deleted=deleg_del,
             llm_bodies_scrubbed=llm_scrub,
             backups_deleted=backups_del,
             absent_viewers_deleted=absent_del,
         )
-        if any((chat_del, pay_scrub, sum_del, deleg_del, llm_scrub, backups_del, absent_del)):
+        if any((chat_del, pay_scrub, engagement_del, sum_del, deleg_del, llm_scrub, backups_del, absent_del)):
             logger.info(
-                f"保留期清理完成: 弹幕={chat_del}, 付费脱敏={pay_scrub}, 话题摘要={sum_del}, 委派记录={deleg_del}, "
-                f"请求正文={llm_scrub}, 备份={backups_del}, 缺席观众={absent_del}"
+                f"保留期清理完成: 弹幕={chat_del}, 付费脱敏={pay_scrub}, 交往明细={engagement_del}, "
+                f"话题摘要={sum_del}, 委派记录={deleg_del}, 请求正文={llm_scrub}, 备份={backups_del}, "
+                f"缺席观众={absent_del}"
             )
         return result
 
-    def _cleanup_raw_blocking(self, cutoff_ms: int) -> tuple[int, int, int, int, int, int]:
+    def _cleanup_raw_blocking(self, cutoff_ms: int) -> tuple[int, int, int, int, int, int, int]:
         counts = {
             _COUNTER_CHAT: 0,
             _COUNTER_PAYMENTS: 0,
+            _COUNTER_ENGAGEMENT: 0,
             _COUNTER_SUMMARIES: 0,
             _COUNTER_DELEGATIONS: 0,
             _COUNTER_LLM: 0,
@@ -283,6 +309,7 @@ class RetentionService:
         return (
             counts[_COUNTER_CHAT],
             counts[_COUNTER_PAYMENTS],
+            counts[_COUNTER_ENGAGEMENT],
             counts[_COUNTER_SUMMARIES],
             counts[_COUNTER_DELEGATIONS],
             counts[_COUNTER_LLM],

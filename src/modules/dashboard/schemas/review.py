@@ -25,10 +25,12 @@ class ReviewSessionBrief(BaseModel):
 
 
 class ReviewChips(BaseModel):
-    """场次信息 chips（弹幕/进入/礼物/SC 计数，窗口内按 live_chat 三表计数）。"""
+    """场次信息 chips（弹幕/进入/礼物/SC 计数，窗口内按 live_chat 三表与进房明细计数）。"""
 
     danmaku_count: int = 0
     enter_count: int = 0
+    distinct_visitor_count: int = 0
+    """到场人数（进房明细 ``viewer_visits`` 的去重观众数；无明细的场次为 0）。"""
     gift_count: int = 0
     super_chat_count: int = 0
     gift_total_cny: Optional[float] = None

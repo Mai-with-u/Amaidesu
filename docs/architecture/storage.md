@@ -22,9 +22,9 @@
 **观众与身份**
 
 - `viewers`：观众，一行一人（按平台），同一行记账号 ID 与开放平台 ID。
-    - 跨场统计里 `sessions_count` / `last_session_id` / `prev_seen_ms` 是正式场来访计数与档位依据，由观众本场第一条真弹幕在同一事务里推进。
+    - 跨场统计里 `sessions_count` / `last_session_id` / `prev_seen_ms` 是正式场来访计数与档位依据，由观众本场第一笔交往事件（弹幕、进房或点赞）在同一事务里推进。
     - 新出现的 ID 按当前昵称找同名老观众：默认只挂一条合并建议、由人工确认，配置了关联时限才在时限内自动关联（见 [ADR-047：观众身份映射](../decisions/047-viewer-identity-mapping.md) 与 [ADR-064：按昵称关联默认关](../decisions/064-viewer-name-match-off-by-default.md)）。
-    - 明细四表经 `viewer_id` 挂到观众，并保留收到时的原始外部 ID。
+    - 行为明细表经 `viewer_id` 挂到观众：弹幕/礼物/SC/上舰四表另存收到时的原始外部 ID；进房与点赞两张明细（`viewer_visits` / `viewer_likes`）是交往事实源，进房每次一行不去重、点赞按平台的 2 秒聚合推送一行，`viewers` 上的累计数字是它们的派生缓存。
 - `viewer_names`：观众用过的昵称（含曾用名），只在新建、改名、合并时写入。
 - `forget_list`：不记录名单，只存 `HMAC-SHA256(库外密钥, 种类|外部ID)` 摘要与登记时刻，不落明文外部 ID；密钥在库外文件（默认 `secrets/forget.key`）。文件丢失而名单非空时存储启动硬报错，避免被遗忘的观众静默恢复记录。
 

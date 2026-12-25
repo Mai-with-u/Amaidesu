@@ -134,6 +134,13 @@ const groups = computed<ScoreGroup[]>(() => {
       value: String(r.session.audience_total),
       dimmed: r.session.audience_total === 0,
     },
+    // 到场人数（进房明细去重观众数；发言之外的沉默到场者也算到过）
+    {
+      label: '到场',
+      value: String(r.chips.distinct_visitor_count),
+      unit: '人',
+      dimmed: r.chips.distinct_visitor_count === 0,
+    },
   ];
 
   // 节奏组：沉默/最慢决策数字承载回看跳转（时间条退役后的锚点所在）

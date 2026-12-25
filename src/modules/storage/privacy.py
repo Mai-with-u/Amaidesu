@@ -84,6 +84,7 @@ from src.modules.storage.repos.viewers import (
     scrub_clear_viewer_forget_requested,
     scrub_clear_viewer_forget_requested_by_external,
     scrub_confirm_viewer_links,
+    scrub_delete_viewer_engagement,
     scrub_delete_viewer_names,
     scrub_delete_viewers,
     scrub_mark_viewer_forget_requested,
@@ -998,6 +999,8 @@ class PrivacyService:
                 scrub_delete_simulated_chats(conn, external_ids=list(ext_ids))
 
             scrub_payment_identity(conn, viewer_ids=all_viewer_ids, external_ids=list(ext_ids))
+            # 进房与点赞明细是交往记忆本体（全部价值在观众身份上），随观众一起删
+            scrub_delete_viewer_engagement(conn, viewer_ids=all_viewer_ids)
 
             # 运营者确认过"这位观众就是游戏里的某某"的，那位玩家一并删：他在游戏里的互动、游戏公屏、
             # 对他的承诺随之级联；加不加进不记录名单跟这位观众一致

@@ -42,10 +42,6 @@ def test_v59_creates_table_with_expected_columns_and_is_idempotent() -> None:
         pass
 
 
-def test_schema_version_is_59() -> None:
-    assert SCHEMA_VERSION == 59
-
-
 async def test_full_chain_new_db_records_version_59(store: SQLiteDatabase) -> None:
     """整链级：新库经 initialize 后 tool_calls 表在位、版本记录推进到 SCHEMA_VERSION。"""
     versions = await store.execute("SELECT version FROM schema_migrations ORDER BY version")

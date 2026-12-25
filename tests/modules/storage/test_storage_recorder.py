@@ -516,9 +516,108 @@ _ALL_EVENTS = [
 ]
 
 
-async def test_enter_event_is_not_persisted(recorder, store: SQLiteDatabase, event_bus: EventBus) -> None:
+async def _seed_live_session(store: SQLiteDatabase, session_id: int) -> None:
+    """造一场正式场（kind='live'）：来访链只认正式场，测试里先落场次行。"""
+    await store.execute(
+        "INSERT INTO live_sessions(id, stream_id, platform, started_at_ms, kind, updated_at_ms)"
+        " VALUES (?, '', 'bilibili', ?, 'live', ?)",
+        (session_id, 1_700_000_000_000, 1_700_000_000_000),
+    )
+
+
+async def test_enter_event_persists_visit_and_counts_session(
+    recorder, store: SQLiteDatabase, event_bus: EventBus
+) -> None:
+    """进房事件落 viewer_visits 明细并计入来访场次（每次一行；沉默到场者也有来访痕迹）。"""
+    await _seed_live_session(store, _FAKE_PK)
     await _emit(event_bus, CoreEvents.ROOM_MESSAGE_ENTER, make_room_message(message_type="enter"))
+    visits = await store.execute("SELECT live_session_id, viewer_id, simulated FROM viewer_visits")
+    assert len(visits) == 1
+    assert visits[0]["live_session_id"] == _FAKE_PK
+    assert visits[0]["viewer_id"] is not None
+    assert visits[0]["simulated"] == 0
+    viewer = await store.viewers.get_viewer(viewer_id=int(visits[0]["viewer_id"]))
+    assert viewer is not None
+    assert viewer.sessions_count == 1
+    assert viewer.last_session_id == _FAKE_PK
+    assert viewer.prev_seen_ms is None  # 建档与首笔进房同毫秒，"上次来访"保持未知
+    # 进房不写 live_chat 等原有明细表
     assert set((await _counts(store)).values()) == {0}
+
+
+async def test_enter_twice_persists_two_visit_rows(recorder, store: SQLiteDatabase, event_bus: EventBus) -> None:
+    """同观众同场两次进房落两行（写入层不去重）；来访场次不重复计次。"""
+    await _seed_live_session(store, _FAKE_PK)
+    await _emit(event_bus, CoreEvents.ROOM_MESSAGE_ENTER, make_room_message(message_type="enter", timestamp_ms=1_000))
+    await _emit(
+        event_bus,
+        CoreEvents.ROOM_MESSAGE_ENTER,
+        make_room_message(message_type="enter", timestamp_ms=2_000),
+    )
+    rows = await store.execute("SELECT timestamp_ms FROM viewer_visits ORDER BY timestamp_ms")
+    assert [row["timestamp_ms"] for row in rows] == [1_000, 2_000]
+    viewer = await store.execute("SELECT sessions_count, last_session_id FROM viewers")
+    assert viewer[0]["sessions_count"] == 1
+    assert viewer[0]["last_session_id"] == _FAKE_PK
+
+
+async def test_enter_then_danmaku_same_session_counts_once(
+    recorder, store: SQLiteDatabase, event_bus: EventBus
+) -> None:
+    """同场先进房后发言：来访只计一次（last_session_id 天然去重），发言另计发言数。"""
+    await _seed_live_session(store, _FAKE_PK)
+    user = RoomMessageUser(id="v1", name="观众甲")
+    await _emit(
+        event_bus,
+        CoreEvents.ROOM_MESSAGE_ENTER,
+        make_room_message(user=user, timestamp_ms=1_700_000_000_001, message_type="enter"),
+    )
+    await _emit(
+        event_bus,
+        CoreEvents.ROOM_MESSAGE_DANMAKU,
+        make_room_message(user=user, timestamp_ms=1_700_000_000_002, content="来了"),
+    )
+    (row,) = await store.execute("SELECT sessions_count, last_session_id, message_count FROM viewers")
+    assert (row["sessions_count"], row["last_session_id"], row["message_count"]) == (1, _FAKE_PK, 1)
+
+
+async def test_like_event_persists_like_and_counts_session(
+    recorder, store: SQLiteDatabase, event_bus: EventBus
+) -> None:
+    """点赞事件落 viewer_likes 明细、like_count 按聚合次数累加并计入来访场次。"""
+    await _seed_live_session(store, _FAKE_PK)
+    await _emit(event_bus, CoreEvents.ROOM_MESSAGE_LIKE, make_room_message(message_type="like", like_num=3))
+    rows = await store.execute("SELECT live_session_id, viewer_id, like_num, simulated FROM viewer_likes")
+    assert len(rows) == 1
+    assert rows[0]["live_session_id"] == _FAKE_PK
+    assert rows[0]["like_num"] == 3
+    assert rows[0]["simulated"] == 0
+    viewer = await store.viewers.get_viewer(viewer_id=int(rows[0]["viewer_id"]))
+    assert viewer is not None
+    assert viewer.like_count == 3
+    assert viewer.sessions_count == 1
+    assert viewer.last_session_id == _FAKE_PK
+    # 点赞不写 live_chat 等原有明细表
+    assert set((await _counts(store)).values()) == {0}
+
+
+async def test_like_without_payload_is_skipped(recorder, store: SQLiteDatabase, event_bus: EventBus) -> None:
+    """like 事件缺结构化载荷（采集器层没补上）时跳过明细落库与计数，不产生半行。
+
+    身份解析发生在类型分支之前（与礼物缺载荷同机制）：观众行已建档不算缺陷，
+    断言点是点赞明细与计数不落。
+    """
+    payload = RoomMessagePayload(
+        live_session_id=_FAKE_PK,
+        message_type="like",
+        platform="bilibili",
+        user=RoomMessageUser(id="tester", name="测试观众"),
+        content="",
+    )
+    await _emit(event_bus, CoreEvents.ROOM_MESSAGE_LIKE, payload)
+    assert (await store.execute("SELECT COUNT(*) AS n FROM viewer_likes"))[0]["n"] == 0
+    (row,) = await store.execute("SELECT like_count, sessions_count FROM viewers")
+    assert (row["like_count"], row["sessions_count"]) == (0, 0)
 
 
 async def test_nothing_persists_without_any_attributable_session(

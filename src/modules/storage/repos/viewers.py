@@ -24,6 +24,13 @@ WebUI 以"历史累计 / 现存记录"口径标注这一差异。付费统计（
 ``paid_amount``）：付费次数 = 礼物 + SC + 上舰，金额单位 = 平台最小虚拟货币
 单位（B 站金瓜子）；免费礼物（银瓜子）由调用方按 ``currency`` 过滤后不计入。
 
+来访记账（``sessions_count`` / ``prev_seen_ms`` / ``last_session_id``）是跨场
+交往的累计层，原始明细落 ``viewer_visits``（进房）与 ``viewer_likes``（点赞）：
+弹幕、进房、点赞都触发同一条来访链（``_mark_session_visit``）——跨场首笔事件把
+原 ``last_active_ms`` 抄进 ``prev_seen_ms``、``sessions_count + 1``、
+``last_session_id`` 记为本场；同场内后续事件靠 ``last_session_id`` 天然不重复
+计次。
+
 读接口按内部观众 ID 取数；只拿得到消息里外部 ID 的调用方先经 ``find_viewer_id``
 换算。返回的观众行带 ``user_id`` 列 = 代表外部 ID（账号 ID 优先，其次开放平台 ID，
 没有真实 ID 时为空串），供展示用。
@@ -124,6 +131,7 @@ class ViewerRepo(BaseRepo):
     _ORDER_BY_WHITELIST: tuple = (
         "message_count",
         "gift_count",
+        "like_count",
         "replied_count",
         "interaction_count",
         "paid_count",
@@ -419,8 +427,9 @@ class ViewerRepo(BaseRepo):
 
         - 先按 ``viewer_id``、``(platform, external_id)``（不限平台时仅按外部 ID 查唯一非模拟行）或当前昵称定位主行；
         - 再把该行与 ``link_status='pending'`` 指向它（或它指向的候选老观众）归成一个同人簇；
-        - ``earlier_sessions`` 综合两方面且不重复计场：① 明细表（弹幕/礼物/醒目留言/上舰）在非本场正式场上的去重场次数；
+        - ``earlier_sessions`` 综合两方面且不重复计场：① 明细表（弹幕/礼物/醒目留言/上舰/进房）在非本场正式场上的去重场次数；
           ② 各行历史累计 ``sessions_count`` 扣除本场与同场重叠后的累加值，取较大者（兼顾历史删场后明细已清的情形）。
+          点赞明细不参与"来过几场"：点赞必然发生在进房之后，到场以进房为准，两个口径不混算。
         """
 
         def _exec() -> Optional[ViewerPresenceStats]:
@@ -490,11 +499,12 @@ class ViewerRepo(BaseRepo):
                         ("gifts", ""),
                         ("super_chats", ""),
                         ("guards", ""),
+                        ("viewer_visits", ""),
                     )
                 ]
                 pair_rows = conn.execute(
                     f"SELECT DISTINCT sid, vid FROM ({' UNION '.join(union_parts)})",  # noqa: S608
-                    base_params * 4,
+                    base_params * 5,
                 ).fetchall()
                 distinct_sids = {int(r["sid"]) for r in pair_rows}
                 # 同一场里簇内多个 viewer_id 同时发过消息的重叠次数，从各行累加值里扣掉防虚高
@@ -606,9 +616,7 @@ class ViewerRepo(BaseRepo):
         """观众发言：``message_count`` +1，``interaction_count`` +1；正式场首条弹幕顺带计入来访场次。
 
         传入 ``formal_session_id``，或传入 ``live_session_id``（非模拟且在 ``live_sessions`` 中为 ``kind='live'``）
-        且该观众 ``last_session_id`` 不是本场时，同一条 UPDATE 内先把原 ``last_active_ms`` 抄进 ``prev_seen_ms``
-        （新观众建档与首条弹幕同毫秒时保持 None），再把 ``sessions_count + 1``、``last_session_id`` 记为本场；
-        同场后续弹幕不重复计次。
+        时走 ``_mark_session_visit`` 来访链；同场后续弹幕不重复计次。
         """
 
         def _exec() -> None:
@@ -622,38 +630,152 @@ class ViewerRepo(BaseRepo):
                     if row is not None:
                         effective_formal_id = int(live_session_id)
                 if effective_formal_id is not None:
-                    conn.execute(
-                        "UPDATE viewers SET"
-                        " prev_seen_ms = CASE"
-                        "   WHEN last_session_id IS NULL AND sessions_count = 0 AND last_active_ms = ? THEN prev_seen_ms"
-                        "   WHEN last_session_id IS NULL OR last_session_id <> ? THEN last_active_ms"
-                        "   ELSE prev_seen_ms"
-                        " END,"
-                        " sessions_count = sessions_count + CASE"
-                        "   WHEN last_session_id IS NULL OR last_session_id <> ? THEN 1 ELSE 0"
-                        " END,"
-                        " last_session_id = ?,"
-                        " message_count = message_count + 1,"
-                        " interaction_count = interaction_count + 1,"
-                        " last_active_ms = ?"
-                        " WHERE id = ?",
-                        (
-                            timestamp_ms,
-                            effective_formal_id,
-                            effective_formal_id,
-                            effective_formal_id,
-                            timestamp_ms,
-                            viewer_id,
-                        ),
+                    self._mark_session_visit(
+                        conn, viewer_id=viewer_id, timestamp_ms=timestamp_ms, formal_session_id=effective_formal_id
                     )
-                else:
-                    conn.execute(
-                        "UPDATE viewers SET message_count=message_count+1, interaction_count=interaction_count+1,"
-                        " last_active_ms=? WHERE id=?",
-                        (timestamp_ms, viewer_id),
-                    )
+                conn.execute(
+                    "UPDATE viewers SET message_count=message_count+1, interaction_count=interaction_count+1,"
+                    " last_active_ms=? WHERE id=?",
+                    (timestamp_ms, viewer_id),
+                )
 
         await self._run_in_executor(_exec)
+
+    @staticmethod
+    def _mark_session_visit(
+        conn: sqlite3.Connection, *, viewer_id: int, timestamp_ms: int, formal_session_id: int
+    ) -> None:
+        """正式场首笔交往事件的来访链（调用方事务内执行；弹幕/进房/点赞共用）。
+
+        该观众 ``last_session_id`` 不是本场时：把原 ``last_active_ms`` 抄进 ``prev_seen_ms``
+        （新观众建档与首笔事件同毫秒时保持 None，避免"上次来访"与本次同刻的假象）、
+        ``sessions_count + 1``、``last_session_id`` 记为本场；同场内重复调用零变更。
+        注意拆分语义：本语句只管来访链与 ``last_active_ms``，调用方的计数列
+        （``message_count`` 等）在自己的 UPDATE 里加，两者同事务先后执行。
+        """
+        conn.execute(
+            "UPDATE viewers SET"
+            " prev_seen_ms = CASE"
+            "   WHEN last_session_id IS NULL AND sessions_count = 0 AND last_active_ms = ? THEN prev_seen_ms"
+            "   WHEN last_session_id IS NULL OR last_session_id <> ? THEN last_active_ms"
+            "   ELSE prev_seen_ms"
+            " END,"
+            " sessions_count = sessions_count + CASE"
+            "   WHEN last_session_id IS NULL OR last_session_id <> ? THEN 1 ELSE 0"
+            " END,"
+            " last_session_id = ?,"
+            " last_active_ms = ?"
+            " WHERE id = ?",
+            (timestamp_ms, formal_session_id, formal_session_id, formal_session_id, timestamp_ms, viewer_id),
+        )
+
+    async def record_visit(
+        self,
+        *,
+        viewer_id: int,
+        timestamp_ms: int,
+        live_session_id: int,
+        simulated: bool = False,
+    ) -> None:
+        """观众进房：``viewer_visits`` 追加一行（每次进房一行，不去重），正式场首笔顺带计入来访场次。
+
+        不去重是定案口径：重连与真实往返的区分下沉到查询层按时间窗合并，写入层不固化
+        "几分钟算重连"的假设。非正式场（彩排/模拟）只刷新 ``last_active_ms``，不计来访。
+        """
+
+        def _exec() -> None:
+            with self._manager.transaction() as conn:
+                conn.execute(
+                    "INSERT INTO viewer_visits(live_session_id, timestamp_ms, viewer_id, simulated) VALUES (?, ?, ?, ?)",
+                    (int(live_session_id), int(timestamp_ms), int(viewer_id), 1 if simulated else 0),
+                )
+                effective_formal_id = None
+                if not simulated:
+                    row = conn.execute(
+                        "SELECT 1 FROM live_sessions WHERE id = ? AND kind = 'live'",
+                        (int(live_session_id),),
+                    ).fetchone()
+                    if row is not None:
+                        effective_formal_id = int(live_session_id)
+                if effective_formal_id is not None:
+                    self._mark_session_visit(
+                        conn, viewer_id=viewer_id, timestamp_ms=timestamp_ms, formal_session_id=effective_formal_id
+                    )
+                else:
+                    conn.execute("UPDATE viewers SET last_active_ms=? WHERE id=?", (int(timestamp_ms), int(viewer_id)))
+
+        await self._run_in_executor(_exec)
+
+    async def record_like(
+        self,
+        *,
+        viewer_id: int,
+        like_num: int,
+        timestamp_ms: int,
+        live_session_id: int,
+        simulated: bool = False,
+    ) -> None:
+        """观众点赞：``viewer_likes`` 追加一行（每次聚合推送一行），``like_count`` 按推送的点赞数累加。
+
+        ``like_num`` 是本次推送携带的点赞次数（B 站按 2 秒聚合推送，官方字段
+        ``like_count``）；正式场首笔顺带计入来访场次——点赞与进房同属交往事件，
+        只点赞不发言的观众同样有来访痕迹。
+        """
+
+        def _exec() -> None:
+            with self._manager.transaction() as conn:
+                conn.execute(
+                    "INSERT INTO viewer_likes(live_session_id, timestamp_ms, viewer_id, like_num, simulated)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    (
+                        int(live_session_id),
+                        int(timestamp_ms),
+                        int(viewer_id),
+                        max(0, int(like_num)),
+                        1 if simulated else 0,
+                    ),
+                )
+                effective_formal_id = None
+                if not simulated:
+                    row = conn.execute(
+                        "SELECT 1 FROM live_sessions WHERE id = ? AND kind = 'live'",
+                        (int(live_session_id),),
+                    ).fetchone()
+                    if row is not None:
+                        effective_formal_id = int(live_session_id)
+                if effective_formal_id is not None:
+                    self._mark_session_visit(
+                        conn, viewer_id=viewer_id, timestamp_ms=timestamp_ms, formal_session_id=effective_formal_id
+                    )
+                conn.execute(
+                    "UPDATE viewers SET like_count=like_count+?, last_active_ms=? WHERE id=?",
+                    (max(0, int(like_num)), int(timestamp_ms), int(viewer_id)),
+                )
+
+        await self._run_in_executor(_exec)
+
+    async def count_session_visitors(self, *, live_session_ids: List[int]) -> Dict[int, int]:
+        """逐场到场人数：进房明细的去重观众数（复盘记分板"到场 X 人"数据源）。
+
+        口径 = ``viewer_visits`` 在该场 ``COUNT(DISTINCT viewer_id)``（非模拟、观众 ID 非空）；
+        同场多次进房按人合并，"来过几场"的反向口径见 ``resolve_presence_stats``。
+        没有进房明细的场次不出现在返回里。
+        """
+        if not live_session_ids:
+            return {}
+
+        def _exec() -> Dict[int, int]:
+            placeholders = ",".join("?" for _ in live_session_ids)
+            with self._manager.transaction() as conn:
+                rows = conn.execute(
+                    "SELECT live_session_id AS sid, COUNT(DISTINCT viewer_id) AS n FROM viewer_visits"
+                    f" WHERE live_session_id IN ({placeholders}) AND simulated=0 AND viewer_id IS NOT NULL"  # noqa: S608 占位符由代码生成
+                    " GROUP BY live_session_id",
+                    [int(sid) for sid in live_session_ids],
+                ).fetchall()
+            return {int(row["sid"]): int(row["n"]) for row in rows}
+
+        return await self._run_in_executor(_exec)
 
     async def record_gift(self, *, viewer_id: int, timestamp_ms: int) -> None:
         """观众送礼：``gift_count`` +1，``interaction_count`` +1（付费金额另走 ``record_paid``）。"""
@@ -766,6 +888,20 @@ def scrub_delete_viewer_names(conn: sqlite3.Connection, *, viewer_ids: Sequence[
     placeholders = ",".join("?" for _ in viewer_ids)
     cur = conn.execute(f"DELETE FROM viewer_names WHERE viewer_id IN ({placeholders})", list(viewer_ids))  # noqa: S608 占位符由代码生成
     return int(cur.rowcount or 0)
+
+
+def scrub_delete_viewer_engagement(conn: sqlite3.Connection, *, viewer_ids: Sequence[int]) -> int:
+    """删除这些观众的进房与点赞明细行，返回删除行数合计。
+
+    交往明细的全部价值都在 ``viewer_id``（交往记忆本体），不像付费明细那样
+    清身份后还留金额可统计——删观众时随行一起删，不留无主行。
+    """
+    if not viewer_ids:
+        return 0
+    placeholders = ",".join("?" for _ in viewer_ids)
+    cur = conn.execute(f"DELETE FROM viewer_visits WHERE viewer_id IN ({placeholders})", list(viewer_ids))  # noqa: S608 占位符由代码生成
+    cur2 = conn.execute(f"DELETE FROM viewer_likes WHERE viewer_id IN ({placeholders})", list(viewer_ids))  # noqa: S608 占位符由代码生成
+    return int(cur.rowcount or 0) + int(cur2.rowcount or 0)
 
 
 def scrub_delete_viewers(conn: sqlite3.Connection, *, viewer_ids: Sequence[int]) -> int:

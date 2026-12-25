@@ -18,6 +18,7 @@ from src.modules.collectors.bilibili.official.bili_types import (
     DanmakuMessage,
     GiftMessage,
     GuardMessage,
+    LikeMessage,
     SuperChatMessage,
 )
 
@@ -177,6 +178,40 @@ def test_super_chat_and_guard_payload_fields(collector: BiliDanmakuOfficialColle
     assert (guard.total_price, guard.currency) == (138000, "bilibili_gold_coin")
     assert (guard.fans_medal_level, guard.fans_medal_name, guard.msg_id) == (7, "灯牌", "msg_guard_1")
     assert guard.raw_data and "舰长" in payload.content  # content 保留人读描述，下游识别据此优先回应
+
+
+def test_like_payload_fields_and_zero_aggregation_drop(collector: BiliDanmakuOfficialCollector) -> None:
+    """点赞 payload：官方 like_count（2 秒聚合值）映射 like_num；聚合为 0 的推送丢弃。"""
+    raw = {
+        "cmd": "LIVE_OPEN_PLATFORM_LIKE",
+        "data": {
+            "uname": "点赞哥",
+            "open_id": "u_like",
+            "like_text": "为主播点赞了",
+            "like_count": 114,
+            "fans_medal_level": 9,
+            "fans_medal_name": "粉丝团",
+            "timestamp": 1700000000,
+            "msg_id": "msg_like_1",
+            "room_id": 1,
+        },
+    }
+    payload = collector._create_payload(LikeMessage.from_dict(raw))
+    assert payload is not None
+    assert (payload.message_type, payload.platform, payload.user.id, payload.user.name) == (
+        "like",
+        "bilibili",
+        "u_like",
+        "点赞哥",
+    )
+    like = payload.like
+    assert like is not None
+    assert (like.like_num, like.fans_medal_level, like.fans_medal_name, like.msg_id) == (114, 9, "粉丝团", "msg_like_1")
+    assert payload.content == ""  # 点赞无文本内容
+
+    zero = dict(raw)
+    zero["data"] = dict(raw["data"], like_count=0)
+    assert collector._create_payload(LikeMessage.from_dict(zero)) is None  # 0 次聚合推送无意义，丢弃
 
 
 def test_platform_stamp_identity_guard_and_danmaku_message_id(collector: BiliDanmakuOfficialCollector) -> None:

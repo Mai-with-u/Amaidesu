@@ -324,13 +324,17 @@ export function makeEntry(base: {
 }
 
 /** 观众行为流：room.message（RoomMessagePayload 扁平载荷，message_type 判别） */
-function fromRoomMessage(event: FeedEvent, data: Record<string, unknown>): ShowEntry {
+function fromRoomMessage(event: FeedEvent, data: Record<string, unknown>): ShowEntry | null {
   const tsMs = event.timestamp_ms;
   const actor = userLabel(data.user);
   const content = str(data.content);
   const fallback = () => content || summarizeEvent(event.type, data);
   const messageType = str(data.message_type) || 'danmaku';
   const messageId = str(data.message_id);
+
+  // 点赞不进实时流水：平台按 2 秒聚合推送、高频低信息量，逐条渲染会刷屏；
+  // 数据面在后端完成（交往明细/复盘到场统计/态势点赞窗口），前端只在记分板看到聚合结果
+  if (messageType === 'like') return null;
 
   if (messageType === 'gift') {
     const gift = isRecord(data.gift) ? data.gift : null;

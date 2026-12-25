@@ -44,6 +44,9 @@ PROBLEM_FEEDBACK_TABLES = {"game_problem_feedback"}
 ENTITY_DELETED_TABLES = {
     "viewers",
     "viewer_names",
+    # 进房与点赞明细的全部价值在观众身份上，随观众整行删
+    "viewer_visits",
+    "viewer_likes",
     "game_players",
     # live_chat 的观众行与 commitments 的对 ta 承诺行按 viewer_id 整行删（昵称替换走步骤表）
     "live_chat",
@@ -59,7 +62,7 @@ HASH_RECORDED_TABLES = {"forget_list"}
 # 只读引用、不写：关联玩家查询与玩家场次发现
 READ_ONLY_TABLES = {"viewer_player_links", "game_player_interactions"}
 
-# 隐私删除路径触达的全部表（26 张）
+# 隐私删除路径触达的全部表（28 张）
 ALL_PRIVACY_TABLES = (
     RULE_TABLES
     | JSON_REPLACE_TABLES
@@ -78,8 +81,8 @@ def test_session_and_global_steps_cover_the_declared_tables() -> None:
 
 
 def test_privacy_path_table_inventory_is_exhaustive() -> None:
-    # 26 张表与 privacy.py 触达面一一对应；集合恒等保证无遗漏、无多列
-    assert len(ALL_PRIVACY_TABLES) == 26
+    # 28 张表与 privacy.py 触达面一一对应；集合恒等保证无遗漏、无多列
+    assert len(ALL_PRIVACY_TABLES) == 28
     assert (
         RULE_TABLES
         | JSON_REPLACE_TABLES
@@ -98,6 +101,8 @@ def test_retention_cleanup_rules_cover_the_declared_tables() -> None:
         "gifts",
         "super_chats",
         "guards",
+        "viewer_visits",
+        "viewer_likes",
         "topics",
         "timeline_summary",
         "game_events",

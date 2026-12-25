@@ -72,6 +72,10 @@ class RateLimitInterceptor(EventInterceptor):
         payload: Dict[str, Any],
         source: str,
     ) -> Optional[Dict[str, Any]]:
+        # 点赞推送不参与限频：平台侧已按 2 秒聚合节流（官方口径），点赞也不进
+        # 决策缓冲——二次限频只会丢交往记账与态势数据，还会挤占同用户的弹幕配额
+        if payload.get("message_type") == "like":
+            return payload
         user_id = extract_user_id(payload)
         current_time = time.time()
 

@@ -8,6 +8,7 @@ from src.modules.llm.engine import LLMManager
 from src.modules.events.payloads.room import (
     GiftInfo,
     GuardInfo,
+    LikeInfo,
     RoomMessagePayload,
     RoomMessageUser,
     SuperChatInfo,
@@ -31,6 +32,7 @@ def make_room_message(
     unit_price: int = 1000,
     sc_amount: float = 50.0,
     guard_level: int = 3,
+    like_num: int = 1,
     simulated: bool = False,
     timestamp_ms: Optional[int] = None,
 ) -> RoomMessagePayload:
@@ -79,6 +81,8 @@ def make_room_message(
             total_price=138_000,
             currency="bilibili_gold_coin",
         )
+    elif message_type == "like":
+        common["like"] = LikeInfo(like_num=like_num)
 
     return RoomMessagePayload(**common)
 

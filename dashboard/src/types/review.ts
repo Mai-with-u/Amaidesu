@@ -227,6 +227,8 @@ export interface SessionReviewResponse {
   chips: {
     danmaku_count: number;
     enter_count: number;
+    /** 到场人数（进房明细去重观众数；无明细的场次为 0） */
+    distinct_visitor_count: number;
     gift_count: number;
     super_chat_count: number;
     /** 付费礼物折算人民币合计（免费币种不计入；无可折算金额为 null） */

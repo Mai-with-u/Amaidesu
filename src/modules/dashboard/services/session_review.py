@@ -1,9 +1,9 @@
 """场次复盘聚合服务
 
 把复盘单场的机械聚合代码化：库表计数（live_chat / gifts / super_chats /
-game_events / tool_calls）、LLM 请求统计窗口切片（llm_requests 统计列）、
-诊断事件流按事件名常量过滤后的决策分布、任务终态账目、语音链路健康与
-游戏身体事件计数。纯计算 + 仓储读取编排，不含 HTTP 语义；全部指标来自
+viewer_visits / game_events / tool_calls）、LLM 请求统计窗口切片（llm_requests
+统计列）、诊断事件流按事件名常量过滤后的决策分布、任务终态账目、语音链路
+健康与游戏身体事件计数。纯计算 + 仓储读取编排，不含 HTTP 语义；全部指标来自
 结构化数据，不做日志文本匹配。
 
 对照分节（compare）走轻量逐场路径：只出头行指标（发言/弹幕/决策/游戏
@@ -55,6 +55,7 @@ from src.modules.types.currency import to_cny
 
 if TYPE_CHECKING:
     from src.modules.events.event_history import EventRecord
+    from src.modules.storage.repos.viewers import ViewerRepo
 
 logger = get_logger("SessionReviewService")
 
@@ -220,6 +221,7 @@ class SessionReviewAggregator:
         event_repo: Optional[GameEventReviewReader] = None,
         event_reader: Optional[SessionEventReader] = None,
         tool_repo: Optional[ToolCallRepo] = None,
+        viewer_repo: Optional["ViewerRepo"] = None,
         slow_thresholds: Optional[Dict[str, int]] = None,
         reviews_dir: Optional[Path] = None,
     ) -> None:
@@ -228,6 +230,8 @@ class SessionReviewAggregator:
         self.event_repo = event_repo
         self.event_reader = event_reader
         self.tool_repo = tool_repo
+        # 进房明细读取（到场人数）；未装配时该格保持 0
+        self.viewer_repo = viewer_repo
         # 每 profile 慢调用阈值（毫秒；来自 [llm_profiles.<name>].slow_threshold_ms，
         # 与运行期慢调用告警同源同值），未配置的 profile 落全局缺省
         self.slow_thresholds = slow_thresholds or {}
@@ -327,6 +331,12 @@ class SessionReviewAggregator:
             gift_total_cny=cny_total(dict(summary.get("gift_total_by_currency") or {})),
             super_chat_total_cny=cny_total(dict(summary.get("super_chat_total_by_currency") or {})),
         )
+        if self.viewer_repo is not None:
+            try:
+                visitors = await self.viewer_repo.count_session_visitors(live_session_ids=[sid])
+                chips.distinct_visitor_count = int(visitors.get(sid, 0))
+            except Exception as exc:  # noqa: BLE001 - 到场人数缺失不阻断聚合，按 0 降级
+                logger.warning(f"读取到场人数失败（场次 {sid}）: {exc}", exc=True)
 
         speech_rows = await self.chat_repo.list_assistant_speech_by_session(live_session_ids=[sid])
         speech_ts = sorted(moment.timestamp_ms for moment in speech_rows)

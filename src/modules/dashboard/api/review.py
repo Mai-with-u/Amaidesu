@@ -153,6 +153,7 @@ def _build_aggregator(server: "DashboardServer") -> SessionReviewAggregator:
         event_repo=server.repo("events"),
         event_reader=reader,
         tool_repo=server.repo("tool_calls"),
+        viewer_repo=server.repo("viewers"),
         slow_thresholds=_slow_thresholds(server),
         reviews_dir=_reviews_dir_of(server),
     )

@@ -27,12 +27,14 @@ const MESSAGE_TYPE_LABELS: Record<string, string> = {
   super_chat: 'SC',
   guard: '上舰',
   enter: '进场',
+  like: '点赞',
 };
 
 /**
  * 采集器 → 归属条件表。名单依据各采集器实际 emit 代码核对：
- * console_input 发 danmaku/gift/super_chat/guard（无 enter）；官方与 laplace
- * 弹幕发全五种；legacy bili_danmaku 只发 danmaku；stt 兜底转 danmaku；
+ * console_input 发 danmaku/gift/super_chat/guard（无 enter）；官方采集器发
+ * 弹幕/礼物/SC/上舰/进房/点赞六种，laplace 发其中前五种（未接点赞）；
+ * legacy bili_danmaku 只发 danmaku；stt 兜底转 danmaku；
  * maicraft_attention 发 game.body.* 与 game.milestone；maicraft_chat 发
  * game.chat.received；live_frame 空规则 = 不发布事件流（空态展示"无事件流"
  * 而非"暂无流量"）。
@@ -41,7 +43,7 @@ const COLLECTOR_RULES: Record<string, CollectorStreamRule> = {
   console_input: { roomMessageTypes: ['danmaku', 'gift', 'super_chat', 'guard'] },
   bili_danmaku: { roomMessageTypes: ['danmaku'] },
   bili_danmaku_official: {
-    roomMessageTypes: ['danmaku', 'gift', 'super_chat', 'guard', 'enter'],
+    roomMessageTypes: ['danmaku', 'gift', 'super_chat', 'guard', 'enter', 'like'],
   },
   bili_danmaku_laplace: {
     roomMessageTypes: ['danmaku', 'gift', 'super_chat', 'guard', 'enter'],
