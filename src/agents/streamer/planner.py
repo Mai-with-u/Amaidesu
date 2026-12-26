@@ -898,8 +898,8 @@ class Planner:
         上下文）。去重在 canonical 化之前做：昵称渲染差异不影响判定。
 
         ``mark_paid=True`` 时给付过费的观众行加「（付费观众）」标注，给本场已
-        欢迎过的观众的弹幕行加「[本场已欢迎过]」标注——两类事实只在给规划器
-        的请求里标（回复器与委派上下文不需要）。
+        欢迎过的观众的弹幕行与进房行加「[本场已欢迎过]」标注（批与历史同标）
+        ——两类事实只在给规划器的请求里标（回复器与委派上下文不需要）。
         """
         paid_ids = ctx.paid_identities if ctx is not None else set()
         batch_messages = [
@@ -912,24 +912,41 @@ class Planner:
         ]
         if not history:
             return batch_messages
-        # 历史已由时间线控制在预算内（超预算的旧段换成了前情提要），这里原样映射
-        history_messages = [canonical.turn_to_message(turn) for turn in canonical.trim_batch_echo(history, batch)]
+        # 历史已由时间线控制在预算内（超预算的旧段换成了前情提要），这里原样映射；
+        # 历史进房行的发送者按昵称查本场已欢迎名单（历史 turn 不带观众 ID）
+        history_turns = canonical.trim_batch_echo(history, batch)
+        history_messages = [
+            canonical.turn_to_message(turn, welcomed=mark_paid and self._enter_turn_sender_welcomed(turn))
+            for turn in history_turns
+        ]
         return history_messages + batch_messages
 
     def _sender_welcomed(self, msg: Any) -> bool:
-        """弹幕发送者本场是否已被欢迎过（只查普通弹幕行）。
+        """弹幕或进房行发送者本场是否已被欢迎过（只查普通弹幕行与进房行）。
 
-        进房、礼物、上舰等结构化消息走各自的通道与规划器注入，不在弹幕行上
-        重复标注；判定经 ``room_state.is_welcomed``（本场已欢迎名单的公有只读
-        查询），与进房欢迎出口用的是同一份名单。
+        进房行本身就是欢迎素材：已欢迎观众的进房行带「[本场已欢迎过]」标注，
+        规划器不再把他当首次进房的迎新对象（进房欢迎出口自己的注入通道——
+        活跃度行进房段——已把已欢迎者滤掉，进房行不标就成了漏标素材）。
+        礼物、上舰、醒目留言走致谢链路，不标；判定经 ``room_state.is_welcomed``
+        （本场已欢迎名单的公有只读查询），与进房欢迎出口用的是同一份名单。
         """
         message_type = str(getattr(msg, "message_type", "") or "") or "danmaku"
-        if message_type != "danmaku":
+        if message_type not in ("danmaku", "enter"):
             return False
         user = getattr(msg, "user", None)
         user_id = str(getattr(user, "id", "") or "") if user is not None else ""
         user_name = str(getattr(user, "name", "") or "") if user is not None else ""
         return self._room_state.is_welcomed(user_id=user_id, user_name=user_name)
+
+    def _enter_turn_sender_welcomed(self, turn: Any) -> bool:
+        """历史进房行的发送者本场是否已被欢迎过（历史 turn 不带观众 ID，按昵称查名单）。"""
+        message_type = str(getattr(turn, "message_type", "") or "") or "danmaku"
+        if message_type != "enter":
+            return False
+        sender_name = str(getattr(turn, "sender_name", "") or "").strip()
+        if not sender_name:
+            return False
+        return self._room_state.is_welcomed(user_name=sender_name)
 
     async def _load_social_facts(self) -> List[Any]:
         """现行游戏社交事实（每批从库现读）；没接仓储或读失败时为空列表。"""

@@ -37,7 +37,9 @@ __all__ = [
     "SpokenLog",
     "extract_player_join_name",
     "is_greeting_sentence",
+    "looks_like_viewer_greeting",
     "mentions_name",
+    "mentions_name_or_short_form",
     "reconcile_with_mouth",
     "strip_duplicate_greetings",
 ]
@@ -51,7 +53,7 @@ _CLAUSE_WITH_PUNCT = re.compile(r"[^，,。！？!?…~～；;\n]+[，,。！？
 
 # 句末终止标点与孤立语气开头：剥除重复欢迎分句时修整悬空逗号与孤立叹词，保证剩余台词自然连贯
 _SENTENCE_END_PUNCT = "。！？!?…~～；;"
-_INTERJECTION_ONLY = frozenset({"诶", "哎", "啊", "呀", "哇", "咦", "哈", "嗯", "哦", "呐", "喂"})
+_INTERJECTION_ONLY = frozenset({"诶", "哎", "啊", "呀", "哇", "咦", "哈", "嗯", "哦", "哟", "呐", "喂"})
 
 # 进房/上线欢迎强特征词：无论是否正在回应观众弹幕，已欢迎过的人再次被用此类措辞欢迎都属于重复欢迎
 _ARRIVAL_WELCOME_WORDS: Tuple[str, ...] = (
@@ -75,6 +77,31 @@ _ARRIVAL_ECHO_WORDS: Tuple[str, ...] = (
 
 # 进房/上线欢迎词全集（不含"好呀/你好/哈喽/嗨/早安/午安/晚上好"等日常问候回礼词，避免误剥对观众弹幕的正常打招呼）
 _GREETING_WORDS: Tuple[str, ...] = _ARRIVAL_WELCOME_WORDS + _ARRIVAL_ECHO_WORDS
+
+# 观众弹幕的进房问候/报到特征词：弹幕内容命中其一才视作"她在对这位观众回礼问好"，
+# 获得回礼豁免；普通话题弹幕（问游戏进度、闲聊）不在豁免之列，对已欢迎观众的
+# 顺带欢迎句照常剥除（场107：观众弹幕问期末考，口播仍顺带"老马也来了，欢迎欢迎"）
+_VIEWER_GREETING_MARKERS: Tuple[str, ...] = (
+    "你好",
+    "你们好",
+    "大家好",
+    "各位好",
+    "我来了",
+    "俺来了",
+    "来啦",
+    "报到",
+    "早上好",
+    "上午好",
+    "中午好",
+    "下午好",
+    "晚上好",
+    "早安",
+    "午安",
+    "晚安",
+    "哈喽",
+    "哈罗",
+    "hello",
+)
 
 # 游戏公屏系统消息里的玩家上线提示（中英文原版提示）：提取玩家名供本场欢迎去重跟踪
 _PLAYER_JOIN_PATTERNS: Tuple[re.Pattern[str], ...] = (
@@ -168,13 +195,45 @@ def extract_player_join_name(chat_body: str) -> str:
     return ""
 
 
+def looks_like_viewer_greeting(text: str) -> bool:
+    """判断一条观众弹幕是不是进房问候/报到类消息（"主播你好""我来啦""大家好"等）。
+
+    用途：批次里的问候弹幕发送者才获得回礼豁免（她顺口呼应"来啦"不算重复欢迎）；
+    普通话题弹幕的发送者不豁免，对已欢迎观众的顺带欢迎句照常剥除。判定只看
+    内容特征词，与发送者是谁无关。
+    """
+    lowered = (text or "").strip().lower()
+    if not lowered:
+        return False
+    return any(marker.lower() in lowered for marker in _VIEWER_GREETING_MARKERS)
+
+
+def mentions_name_or_short_form(name: str, text: str) -> bool:
+    """文本是否以 ``name`` 的全名或其尾字双字简称点到这位观众/玩家（欢迎去重专用的放宽尺）。
+
+    主播口播常把较长的昵称叫成末尾两个字（场107：进房名单「超级邪恶老马」，
+    口播说「老马也来了」），全名子串匹配覆盖不到这种简称；仅在欢迎去重路径
+    放宽到尾字双字简称（昵称至少 4 字且末两字都是汉字），通用名字匹配尺
+    :func:`mentions_name` 保持严格口径不变。
+    """
+    if mentions_name(name, text):
+        return True
+    cleaned = (name or "").strip()
+    if len(cleaned) < 4:
+        return False
+    trailing = cleaned[-2:]
+    if not all("一" <= ch <= "鿿" for ch in trailing):
+        return False
+    return trailing.lower() in (text or "").lower()
+
+
 def is_greeting_sentence(sentence: str, name: str, *, replying: bool = False) -> bool:
     """判断单句 ``sentence`` 是不是在重复欢迎 ``name`` 进房或上线（日常问候回礼与普通互动不算）。
 
     当 ``replying=True``（本轮正在回复该观众的弹幕/消息）时，仅识别强进房/上线欢迎词，
     把「来啦/来了」这类对观众寒暄的正常呼应也放行，避免误削回礼首句。
     """
-    if not mentions_name(name, sentence):
+    if not mentions_name_or_short_form(name, sentence):
         return False
     words = _ARRIVAL_WELCOME_WORDS if replying else _GREETING_WORDS
     return any(word in sentence for word in words)
@@ -184,6 +243,18 @@ def _is_replying_to_name(name: str, replying_names: Sequence[str]) -> bool:
     """判定已欢迎名单中的 ``name`` 是否与本轮正在回复的观众名单指向同一位观众。"""
     lowered = name.lower()
     return any(r.lower() == lowered or mentions_name(r, name) or mentions_name(name, r) for r in replying_names)
+
+
+def _is_nameless_welcome_tail(clause: str, welcomed: Sequence[str], unwelcomed: Sequence[str]) -> bool:
+    """判定 ``clause`` 是不是不点名任何观众的无名纯欢迎分句（如「欢迎欢迎」）。
+
+    这类分句自己不构成对谁的欢迎，只有紧跟在被剥除的重复欢迎分句之后时才随其
+    一并剥掉（它就是那条欢迎的尾巴）；只要点到了任何已欢迎或未欢迎观众就返回
+    False，交由各自的分句判定处理，绝不误伤点名新人的欢迎。
+    """
+    if not clause or not any(word in clause for word in _ARRIVAL_WELCOME_WORDS):
+        return False
+    return not any(mentions_name(n, clause) for n in (*welcomed, *unwelcomed))
 
 
 def strip_duplicate_greetings(
@@ -202,7 +273,9 @@ def strip_duplicate_greetings(
 
     返回 ``(剩余台词, 是否剥除过欢迎句)``：
     - 整段只有重复欢迎时，剩余台词为空串，调用方直接按重复处理不再发声；
-    - 前半句顺口重复欢迎、后半句在讲新进展或欢迎新人时，只剥掉重复欢迎分句，保留其余内容出声。
+    - 前半句顺口重复欢迎、后半句在讲新进展或欢迎新人时，只剥掉重复欢迎分句，保留其余内容出声；
+    - 被剥重复欢迎分句的紧随分句若是不点名任何观众的无名纯欢迎语（如「欢迎欢迎」），
+      作为那条欢迎的尾巴一并剥除。
     """
     names = [name.strip() for name in welcomed_names if name and name.strip()]
     unwelcomed = [name.strip() for name in unwelcomed_names if name and name.strip()]
@@ -214,9 +287,14 @@ def strip_duplicate_greetings(
         return speech.strip(), False
     kept: List[str] = []
     removed = False
-    for clause in clauses:
+    skip_next = False
+    for idx, clause in enumerate(clauses):
         stripped = clause.strip()
         if not stripped:
+            continue
+        if skip_next:
+            removed = True
+            skip_next = False
             continue
         is_dup = any(
             is_greeting_sentence(stripped, name, replying=_is_replying_to_name(name, replying)) for name in names
@@ -236,6 +314,11 @@ def strip_duplicate_greetings(
             # 若前一条保留分句以逗号收尾、而被剥除的当前分句带句末标点，把悬空逗号还原为该句末标点
             if kept and kept[-1].endswith(("，", ",")) and stripped[-1] in _SENTENCE_END_PUNCT:
                 kept[-1] = kept[-1][:-1] + stripped[-1]
+            # 紧随的后一分句若是不点名任何观众的无名纯欢迎语（如「欢迎欢迎」），
+            # 它就是这条重复欢迎的尾巴，一并剥掉避免残留无主欢迎（场106/107 双迎句形态）
+            skip_next = _is_nameless_welcome_tail(
+                clauses[idx + 1].strip() if idx + 1 < len(clauses) else "", names, unwelcomed
+            )
             continue
         kept.append(stripped)
     if not removed:

@@ -14,6 +14,7 @@ from typing import (
 
 from src.modules.events.payloads.room import RoomMessagePayload
 
+from .mouth_reconcile import looks_like_viewer_greeting
 from .session_scope import ClosingSession
 from .trigger_cause import (
     ROUND_TRIGGER_CAUSE,
@@ -28,6 +29,23 @@ from .round_context import (
     _ROUND_LIVE_EPOCH,
     _ROUND_WRAPUP_END_REQUESTED,
 )
+
+
+def _reply_exempt_name_of(msg: RoomMessagePayload) -> str:
+    """取一条批消息可获得"回礼豁免"的发送者昵称；不可豁免返回空串。
+
+    进房通知不豁免；普通弹幕仅内容为问候/报到时豁免；礼物/SC/上舰等指向本人的
+    结构化消息保持豁免。空昵称一律不豁免。
+    """
+    message_type = str(getattr(msg, "message_type", "") or "") or "danmaku"
+    if message_type == "enter":
+        return ""
+    name = (getattr(getattr(msg, "user", None), "name", "") or "").strip()
+    if not name:
+        return ""
+    if message_type == "danmaku" and not looks_like_viewer_greeting(str(getattr(msg, "content", "") or "")):
+        return ""
+    return name
 
 
 class StreamerDecisionLoopMixin:
@@ -275,16 +293,12 @@ class StreamerDecisionLoopMixin:
         # （见 _ROUND_WRAPUP_END_REQUESTED）；准备下播触发轮的相位（进入/取消）在
         # trigger_cause.wrapup_phase 上，Planner 经 ROUND_TRIGGER_CAUSE 读
         end_token = _ROUND_WRAPUP_END_REQUESTED.set(False)
-        # 提取本轮弹幕批里的观众昵称（跳过进房通知 enter，避免已欢迎观众重连进房消息放宽回礼弱词判定），
-        # 供出声前欢迎去重保护对观众弹幕的正常回礼首句
-        batch_names = tuple(
-            dict.fromkeys(
-                name
-                for msg in batch
-                if getattr(msg, "message_type", "danmaku") != "enter"
-                and (name := (getattr(getattr(msg, "user", None), "name", "") or "").strip())
-            )
-        )
+        # 提取本轮弹幕批里可获得"回礼豁免"的观众昵称，供出声前欢迎去重保护对观众问候的正常回礼首句。
+        # 进房通知 enter 一律不豁免（避免已欢迎观众重连进房消息放宽弱迎客词判定）；
+        # 普通弹幕只有问候/报到类内容才豁免——已欢迎观众发普通话题弹幕（问进度、闲聊）时，
+        # 口播顺带的欢迎句不再因他的弹幕在场而放行（场107：弹幕问期末考，9 秒后仍顺带欢迎一遍）；
+        # 礼物/SC/上舰等始终指向本人，保持豁免
+        batch_names = tuple(dict.fromkeys(name for msg in batch if (name := _reply_exempt_name_of(msg))))
         batch_names_token = _ROUND_BATCH_NAMES.set(batch_names)
         try:
             # 回合开始前先看各游戏眼下在哪个存档（换了存档清掉那个游戏手头的事），再按记录快照重渲

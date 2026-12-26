@@ -136,16 +136,24 @@ def live_chat_row_to_message(row: Any) -> Dict[str, str]:
     }
 
 
-def turn_to_message(turn: Any) -> Dict[str, str]:
-    """历史 turn（鸭子类型：role / content / sender_name / message_type / message_id）→ 消息 dict。"""
+def turn_to_message(turn: Any, *, welcomed: bool = False) -> Dict[str, str]:
+    """历史 turn（鸭子类型：role / content / sender_name / message_type / message_id）→ 消息 dict。
+
+    ``welcomed=True`` 时在昵称后附「[本场已欢迎过]」标注——与批内弹幕行同款，
+    进房历史行据此不再被规划器当首次进房的迎新素材（进房行本身是欢迎素材，
+    已欢迎观众的进房行不带标注时，规划器隔几十秒仍会照提示词补一遍欢迎）。
+    """
     role_raw = getattr(turn, "role", None)
     role_str = getattr(role_raw, "value", str(role_raw)) if role_raw else "user"
     role = "assistant" if role_str == "assistant" else "user"
+    nickname = _as_str(getattr(turn, "sender_name", None))
+    if welcomed:
+        nickname = f"{nickname}{WELCOMED_NOTE}"
     return {
         "role": role,
         "content": canonical_content(
             role=role,
-            nickname=_as_str(getattr(turn, "sender_name", None)),
+            nickname=nickname,
             text=_as_str(getattr(turn, "content", None)),
             message_type=_as_str(getattr(turn, "message_type", None)) or "danmaku",
             message_id=_as_str(getattr(turn, "message_id", None)),

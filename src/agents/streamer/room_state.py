@@ -26,8 +26,7 @@ from typing import FrozenSet, List, Optional, Set, Tuple
 from src.modules.events.payloads.room import RoomMessagePayload
 from src.modules.utils.time_utils import now_ms as _real_now_ms
 
-from .mouth_reconcile import is_greeting_sentence
-from .name_mentions import mentions_name
+from .mouth_reconcile import is_greeting_sentence, mentions_name_or_short_form
 
 __all__ = ["RoomStateSnapshot", "RoomState"]
 
@@ -359,17 +358,18 @@ class RoomState:
     def note_spoken(self, text: str) -> None:
         """任一出口（规划器或即时反应）说出一句台词后核销已欢迎名单。
 
-        进房名单里的观众只要在台词里被点到名，就视为已接过他进房，从待欢迎名单移入本场已欢迎表；
+        进房名单里的观众只要在台词里被点到名（含昵称的尾字双字简称，口播常把
+        长昵称叫成末尾两个字），就视为已接过他进房，从待欢迎名单移入本场已欢迎表；
         刚上线进游戏的玩家在台词里收到欢迎语时同样移入本场已欢迎表，另一出口不再重复欢迎。
         """
         spoken = (text or "").strip()
         if not spoken:
             return
         for _, uid, uname in self._enters:
-            if uname and mentions_name(uname, spoken):
+            if uname and mentions_name_or_short_form(uname, spoken):
                 self.mark_welcomed(user_id=uid, user_name=uname)
         for pname in list(self._pending_join_names):
-            if is_greeting_sentence(spoken, pname) or ("欢迎" in spoken and mentions_name(pname, spoken)):
+            if is_greeting_sentence(spoken, pname) or ("欢迎" in spoken and mentions_name_or_short_form(pname, spoken)):
                 self.mark_welcomed(user_name=pname)
 
     @property

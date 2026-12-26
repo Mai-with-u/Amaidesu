@@ -15,6 +15,7 @@ from src.agents.streamer.mouth_reconcile import (
     SpokenEntry,
     SpokenLog,
     extract_player_join_name,
+    looks_like_viewer_greeting,
     mentions_name,
     reconcile_with_mouth,
     strip_duplicate_greetings,
@@ -121,6 +122,17 @@ def test_mentions_name_handles_shortened_nicknames(name: str, speech: str, expec
             "今天打算去看看新村庄。",
             True,
         ),
+        # 场107 双迎句形态：口播用昵称的尾字双字简称（「老马」之于「超级邪恶老马」），
+        # 简称也要命中已欢迎名单；紧随的无名纯欢迎尾巴（「欢迎欢迎」）随重复欢迎分句一并剥除
+        ("哟，老马也来了，欢迎欢迎。", {"超级邪恶老马"}, set(), set(), "", True),
+        ("老马也来了，欢迎欢迎。今天接着挖隧道。", {"超级邪恶老马"}, set(), set(), "今天接着挖隧道。", True),
+        # 尾巴分句点到了未欢迎新人时不连带剥除：新人欢迎完整保留
+        ("老马也来了，欢迎欢迎，新人乙也来啦！", {"超级邪恶老马"}, {"新人乙"}, set(), "新人乙也来啦！", True),
+        # 简称提到但不是欢迎招呼（聊别的）：原样保留不误剥
+        ("老马刚才在公屏问我合成表。", {"超级邪恶老马"}, set(), set(), "老马刚才在公屏问我合成表。", False),
+        # 回礼豁免边界：调用方明确给了回礼豁免（批次里确有这位观众的问候弹幕）时弱词放行；
+        # 豁免名单由上游收窄到问候类弹幕发送者（见 decision_loop 的批次提取），此处只钉剥除器自身口径
+        ("老马也来了，欢迎欢迎！", {"超级邪恶老马"}, set(), {"超级邪恶老马"}, "老马也来了，欢迎欢迎！", False),
     ],
 )
 def test_strip_duplicate_greetings_preserves_non_greeting_clauses(
@@ -766,3 +778,113 @@ async def test_enter_message_in_batch_does_not_relax_weak_greeting_stripping() -
 
     assert res["speech"] == "今天继续把屋顶封上。"
     assert spoken_events == ["今天继续把屋顶封上。"]
+
+
+@pytest.mark.parametrize(
+    ("danmaku", "expected"),
+    [
+        ("主播你好！", True),
+        ("我来了~", True),
+        ("大家好呀", True),
+        ("来报到啦", True),
+        ("晚上好呀", True),
+        ("哈喽哈喽", True),
+        ("期末考考什么", False),
+        ("怎么不理我", False),
+        ("这个合成表怎么用", False),
+        ("", False),
+    ],
+)
+def test_looks_like_viewer_greeting_classifies_arrival_greetings(danmaku: str, expected: bool) -> None:
+    """观众弹幕问候判据：问候/报到类内容命中，普通话题弹幕不命中——后者不获回礼豁免。"""
+    assert looks_like_viewer_greeting(danmaku) is expected
+
+
+async def test_session107_short_name_double_welcome_is_stripped_end_to_end() -> None:
+    """场107 双迎形态回归：已欢迎观众发普通话题弹幕，规划器口播顺带简称欢迎句在出声前剥除。
+
+    轻量欢迎通道 21:35:07 点名欢迎「超级邪恶老马」，9 秒后规划器在本意回复
+    春河晴弹幕的发言里顺带「老马也来了，欢迎欢迎」——他的弹幕（问期末考）
+    不是问候类内容，不获回礼豁免；口播的尾字双字简称命中已欢迎名单，
+    欢迎分句与无名尾巴一并剥除，只剩回复本意的部分出声。
+    """
+    clock_now = 10_000
+    bus = EventBus()
+    spoken_events: List[str] = []
+
+    async def _on_speech(_name: str, payload: StreamerSpeechPayload, _source: str) -> None:
+        spoken_events.append(payload.text)
+
+    bus.on(CoreEvents.STREAMER_SPEECH, _on_speech, model_class=StreamerSpeechPayload)
+    registry = ToolRegistry()
+
+    llm = FakeLLMManager(
+        responses=[
+            Response(
+                success=True,
+                content="",
+                tool_calls=[
+                    ToolCall(
+                        id="c_ma_1",
+                        name="streamer_reply",
+                        arguments={
+                            "target": "m_qing",
+                            "topic_summary": "回复春河晴的抱怨",
+                            "topic_tag": "弹幕互动",
+                            "reply_guidance": "解释刚才被岩浆淹了一下",
+                            "emotion": "neutral",
+                            "emotion_intensity": 0.4,
+                            "is_novel": True,
+                        },
+                    )
+                ],
+            ),
+            Response(
+                success=True,
+                content="哟，老马也来了，欢迎欢迎。晴猫你怎么不理我，刚才被岩浆淹了一下人有点懵。",
+                request_id="r_ma_1",
+            ),
+        ]
+    )
+    agent = make_streamer_agent(
+        {"mouth": {"enabled": False}},
+        llm=llm,
+        event_bus=bus,
+        tool_registry=registry,
+        clock=lambda: clock_now,
+    )
+    agent._register_tools()
+    agent._subscribe_events()
+    await bus.emit(
+        CoreEvents.LIVE_STARTED,
+        LiveStartedPayload(live_session_id=1, started_at_ms=clock_now),
+        source="test",
+    )
+    await bus.wait_until_drained()
+    # 模拟 9 秒前进房欢迎通道已欢迎过超级邪恶老马
+    agent.room_state.mark_welcomed(user_id="u_ma", user_name="超级邪恶老马")
+
+    res = await agent._execute_round(
+        [
+            RoomMessagePayload(
+                message_type="danmaku",
+                message_id="m_ma",
+                user=RoomMessageUser(id="u_ma", name="超级邪恶老马"),
+                content="期末考考什么",
+                timestamp_ms=clock_now + 1_000,
+            ),
+            RoomMessagePayload(
+                message_type="danmaku",
+                message_id="m_qing",
+                user=RoomMessageUser(id="u_qing", name="春河晴"),
+                content="怎么不理我",
+                timestamp_ms=clock_now + 2_000,
+            ),
+        ],
+        forced=False,
+        trigger_cause=TriggerCause(kind=TriggerKind.WINDOW_EXPIRED, source=TriggerSource.TICK),
+    )
+    await bus.wait_until_drained()
+
+    assert res["speech"] == "晴猫你怎么不理我，刚才被岩浆淹了一下人有点懵。"
+    assert spoken_events == ["晴猫你怎么不理我，刚才被岩浆淹了一下人有点懵。"]

@@ -155,3 +155,34 @@ def test_like_window_is_cleared_on_session_reset() -> None:
     room.record_like(4, now_ms=1_000)
     room.reset_session()
     assert room.get_snapshot(now_ms=1_500).like_count_60s == 0
+
+
+def test_note_spoken_marks_welcomed_from_short_form_mention() -> None:
+    """任一出口口播用昵称的尾字双字简称欢迎时同样核销已欢迎名单。
+
+    场107 形态：进房名单记「超级邪恶老马」，规划器口播说「老马也来了，欢迎欢迎」——
+    简称也要核销，另一出口不再重复欢迎。
+    """
+    room = RoomState()
+    t0 = 1_000_000
+    assert room.record_enter("u_ma", "超级邪恶老马", now_ms=t0) is True
+    assert room.is_welcomed(user_id="u_ma", user_name="超级邪恶老马") is False
+
+    room.note_spoken("哟，老马也来了，欢迎欢迎。")
+
+    assert room.is_welcomed(user_id="u_ma", user_name="超级邪恶老马") is True
+    assert room.recent_unwelcomed_enters(now_ms=t0 + 1_000) == []
+
+
+def test_welcomed_list_is_cleared_on_session_reset() -> None:
+    """场次结算清零本场已欢迎名单：下一场同一位观众重新进入待欢迎名单、可再次欢迎。"""
+    room = RoomState()
+    room.record_enter("u_a", "观众甲", now_ms=1_000)
+    room.mark_welcomed(user_id="u_a", user_name="观众甲")
+    assert room.is_welcomed(user_id="u_a", user_name="观众甲") is True
+
+    room.reset_session()
+
+    assert room.is_welcomed(user_id="u_a", user_name="观众甲") is False
+    assert room.record_enter("u_a", "观众甲", now_ms=2_000) is True
+    assert room.recent_unwelcomed_enters(now_ms=2_100) == [("u_a", "观众甲")]
