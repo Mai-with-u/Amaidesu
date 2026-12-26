@@ -19,6 +19,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, TypeVar
 
+from src.modules.storage.delivery_evidence import counted_receipt
 from src.modules.storage.migrations._common import table_exists
 from src.modules.storage.models.events import (
     DelegationRecord,
@@ -28,8 +29,8 @@ from src.modules.storage.models.events import (
     GameSaveSpan,
     IndexedGameEvent,
 )
-from src.modules.storage.delivery_evidence import counted_receipt
-from src.modules.storage.repos._base import BaseRepo, like_contains as _like_contains
+from src.modules.storage.repos._base import BaseRepo
+from src.modules.storage.repos._base import like_contains as _like_contains
 from src.modules.storage.task_summary import split_task_summary
 
 # 地点动静落库时的类型前缀：place_remembered / place_forgotten / place_near / place_left
@@ -245,14 +246,14 @@ class EventRepo(BaseRepo):
         self,
         *,
         live_session_id: int,
-        limit: int = 60,
+        limit: Optional[int] = 60,
         event_types: Optional[Sequence[str]] = None,
     ) -> List[GameEventRecord]:
         """取指定场次的游戏事件（时间正序，最多 ``limit`` 条最近的）——场次档案的游戏进展原料；不含地点动静与委派记录。
 
-        传入 ``event_types`` 时只查询指定白名单事件类型，避免高频异常或告警事件挤掉下播核验所需的成功记录。
+        传入 ``event_types`` 时只查询指定白名单事件类型，limit=None 时在同一读事务内按时间顺序分批读完整场，避免高频异常或告警事件挤掉下播核验所需的成功记录。
         """
-        page_limit = max(1, min(int(limit), 500))
+        page_limit = max(1, min(int(limit), 500)) if limit is not None else None
         allowed_types = tuple(dict.fromkeys(str(item).strip() for item in (event_types or ()) if str(item).strip()))
 
         def _exec() -> List[GameEventRecord]:
@@ -262,19 +263,29 @@ class EventRepo(BaseRepo):
                 placeholders = ",".join("?" for _ in allowed_types)
                 type_clause = f" AND event_type IN ({placeholders})"
                 params.extend(allowed_types)
-            params.append(page_limit)
+            if page_limit is not None:
+                params.append(page_limit)
             # 显式白名单（如下播核验）由调用方决定要看哪些类型，包含自身读数时不能被进展口径再次排除
             base_clause = (
                 f"{_NOT_PLACE_EVENT} AND NOT ({_IS_DELEGATION_EVENT})" if allowed_types else _GAME_PROGRESS_EVENT
             )
             with self._manager.transaction() as conn:
-                rows = conn.execute(
+                order = (
+                    " ORDER BY timestamp_ms, id"
+                    if page_limit is None
+                    else " ORDER BY timestamp_ms DESC, id DESC LIMIT ?"
+                )
+                cursor = conn.execute(
                     "SELECT game, event_type, message, scene, timestamp_ms, save_id, save_name FROM game_events"
-                    f" WHERE live_session_id=? AND {base_clause}{type_clause}"  # noqa: S608
-                    " ORDER BY timestamp_ms DESC, id DESC LIMIT ?",
+                    f" WHERE live_session_id=? AND {base_clause}{type_clause}" + order,  # noqa: S608
                     params,
-                ).fetchall()
-                return [GameEventRecord.model_validate(dict(row)) for row in reversed(rows)]
+                )
+                records: List[GameEventRecord] = []
+                while rows := cursor.fetchmany(500):
+                    records.extend(GameEventRecord.model_validate(dict(row)) for row in rows)
+                if page_limit is not None:
+                    records.reverse()
+                return records
 
         return await self._run_in_executor(_exec)
 

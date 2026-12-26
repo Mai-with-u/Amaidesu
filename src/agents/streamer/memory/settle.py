@@ -58,6 +58,67 @@ from typing import (
     TypeVar,
 )
 
+from src.agents.streamer.memory.render import memory_ref_numbers
+from src.agents.streamer.memory.rolling import plan_from_ops, render_base, select_snapshot
+from src.agents.streamer.memory.saves import SaveTimeline
+from src.agents.streamer.memory.settle_cues import remembered_places, render_places
+from src.agents.streamer.memory.settle_players import PlayerChat, build_player_chat
+from src.agents.streamer.memory.settle_proof import (
+    PROOF_GAME_EVENT_TYPES,
+    UNVERIFIED_MARK,
+    GameRecord,
+    game_records,
+    render_records,
+    select_prompt_records,
+)
+from src.agents.streamer.memory.settle_social import SocialMaterial, build_social_material, validate_social_output
+from src.agents.streamer.memory.settlement_checkpoint import (
+    _checkpoint_fingerprint,
+    _load_checkpoint_json,
+    _save_checkpoint_json,
+)
+from src.agents.streamer.memory.settlement_liveness import (
+    ProgressReporter,
+    _format_parallel_headline,
+    _LivenessState,
+    _make_delta_recorder,
+    _ParallelLivenessState,
+    _supports_kwarg,
+    _tick_parallel_liveness,
+)
+from src.agents.streamer.memory.settlement_parse import (
+    SettleError,
+    _list_field,
+    _parse_commitment_step,
+    _reply_player_of,
+    parse_commitment_output,
+    parse_json_object,
+)
+from src.agents.streamer.memory.settlement_prompts import (
+    _archive_prompt_of,
+    _commitment_prompt_of,
+    _social_prompt_of,
+    close_user_prompt,
+    review_user_prompt,
+)
+from src.agents.streamer.memory.settlement_validation import (
+    MAX_ARCHIVE_LINES,
+    MAX_QUOTE_CHARS,
+    MAX_TITLE_CHARS,
+    PendingReviewClaim,
+    _check_candidates,
+    _check_claimed,
+    _check_player_candidates,
+    _correction_evidence_of,
+    _evaluate_corrections,
+    _has_value,
+    _line_of,
+    _validate_archive,
+    _validate_closures,
+    _validate_commitments,
+    clip_title,
+)
+from src.agents.streamer.memory.side_effects import compute_side_effects
 from src.modules.background import BackgroundTaskRegistry
 from src.modules.context.tokens import TokenCounter
 from src.modules.logging import get_logger
@@ -92,68 +153,7 @@ from src.modules.storage.repos.viewers import ViewerRepo
 from src.modules.types.game_save import GameSave
 from src.modules.types.session_kind import SESSION_KIND_LIVE
 from src.modules.types.session_state import MAX_SETTLE_ATTEMPTS
-from src.agents.streamer.memory.render import memory_ref_numbers
-from src.agents.streamer.memory.rolling import plan_from_ops, render_base, select_snapshot
-from src.agents.streamer.memory.saves import SaveTimeline
-from src.agents.streamer.memory.side_effects import compute_side_effects
-from src.agents.streamer.memory.settle_players import PlayerChat, build_player_chat
-from src.agents.streamer.memory.settle_social import SocialMaterial, build_social_material, validate_social_output
-from src.agents.streamer.memory.settle_proof import (
-    PROOF_GAME_EVENT_TYPES,
-    UNVERIFIED_MARK,
-    GameRecord,
-    game_records,
-    render_records,
-)
-from src.agents.streamer.memory.settle_cues import remembered_places, render_places
-from src.agents.streamer.memory.settlement_checkpoint import (
-    _checkpoint_fingerprint,
-    _load_checkpoint_json,
-    _save_checkpoint_json,
-)
-from src.agents.streamer.memory.settlement_liveness import (
-    ProgressReporter,
-    _LivenessState,
-    _ParallelLivenessState,
-    _format_parallel_headline,
-    _make_delta_recorder,
-    _supports_kwarg,
-    _tick_parallel_liveness,
-)
-from src.agents.streamer.memory.settlement_parse import (
-    _list_field,
-    _parse_commitment_step,
-    _reply_player_of,
-    SettleError,
-    parse_commitment_output,
-    parse_json_object,
-)
-from src.agents.streamer.memory.settlement_prompts import (
-    _archive_prompt_of,
-    _commitment_prompt_of,
-    _social_prompt_of,
-    close_user_prompt,
-    review_user_prompt,
-)
-from src.agents.streamer.memory.settlement_validation import (
-    MAX_ARCHIVE_LINES,
-    MAX_QUOTE_CHARS,
-    MAX_TITLE_CHARS,
-    PendingReviewClaim,
-    _check_candidates,
-    _check_claimed,
-    _check_player_candidates,
-    _correction_evidence_of,
-    _evaluate_corrections,
-    _has_value,
-    _line_of,
-    _validate_archive,
-    _validate_commitments,
-    _validate_closures,
-    clip_title,
-)
 from src.modules.utils.time_utils import now_ms
-
 
 if TYPE_CHECKING:
     from src.modules.storage.models.game_players import (
@@ -161,10 +161,10 @@ if TYPE_CHECKING:
         PendingPlayerCandidate,
         PendingPlayerInteraction,
     )
+    from src.modules.storage.models.social_facts import NewSocialFact
     from src.modules.storage.repos.archive import ArchiveRepo
     from src.modules.storage.repos.chat import ChatRepo
     from src.modules.storage.repos.commitments import CommitmentRepo
-    from src.modules.storage.models.social_facts import NewSocialFact
     from src.modules.storage.repos.events import EventRepo
     from src.modules.storage.repos.game_players import GamePlayerRepo
     from src.modules.storage.repos.memory_cue_log import MemoryCueLogRepo
@@ -217,9 +217,6 @@ _EDGE_LINES_KEPT = 3
 _LINE_PREFIX_TOKENS = 4
 # 一次调度最多整理几场（启动补跑时可能有积压）
 MAX_SESSIONS_PER_RUN = 4
-# 核对完成说法时读的游戏事件至多几条：取读口的上限，要的是全本场（第 58 场连同急事插曲一百二十来条），
-# 少了就是长场前半段做成的事查不到
-_RECORD_EVENTS_MAX = 500
 # 交给「找新承诺」的旧承诺标题上限：未了结的全给，判误记、已了结的只给最近的这些条
 MAX_VOID_TITLES = 40
 MAX_CLOSED_TITLES = 40
@@ -1008,6 +1005,7 @@ class SessionSettler:
         carried = await self._material_step(6, self._load_carried(session), progress)
         place_marks = await self._material_step(7, self._load_place_marks(session), progress)
         records = await self._material_step(8, self._load_game_records(session), progress)
+        visible_records = select_prompt_records(records, [int(line.timestamp_ms) for line in delivered])
         familiar_viewer_ids = await self._load_familiar_viewer_ids(session, delivered)
         speech_text, lines_by_number, speech_note = self._render_speech(
             delivered, player_codes=players.codes, familiar_viewer_ids=familiar_viewer_ids
@@ -1040,9 +1038,9 @@ class SessionSettler:
             closed_titles=closed_titles,
             closed_text="\n".join(f"#{commitment_id} 「{what}」" for commitment_id, what in closed_titles),
             game_records=records,
-            records_text=render_records(records),
+            records_text=render_records(visible_records),
             social=await self._material_step(
-                9, self._load_social(session, games, saves, records, remembered_places(place_marks)), progress
+                9, self._load_social(session, games, saves, visible_records, remembered_places(place_marks)), progress
             ),
             mentioned_ref_ids={
                 int(cid) for line in delivered if line.memory_refs for cid in memory_ref_numbers(line.memory_refs)
@@ -1083,11 +1081,10 @@ class SessionSettler:
         if self._corrections is None:
             return [], ""
         try:
-            items = await self._corrections.list_active_by_session(live_session_id=int(session.id))
+            available = await self._corrections.list_for_context(live_session_id=int(session.id))
+            items = [item for item in available if item.live_session_id == session.id]
         except Exception as exc:  # noqa: BLE001 - 更正读不到时不挡整理主干
             logger.warning(f"场次 {session.id} 读取本场记忆更正失败: {exc}", exc=exc)
-            return [], ""
-        if not items:
             return [], ""
         old_index_by_line: Dict[int, int] = {}
         if previous is not None:
@@ -1126,7 +1123,24 @@ class SessionSettler:
                 )
             quote_part = f"；依据「{item.evidence_quote}」" if item.evidence_quote else ""
             rendered.append(f"更正{idx} [{target_desc}·{verdict_label}] {item.summary}（{proof_tag}{quote_part}）")
-        return items, "【本场更正（必须逐条核对处理）】\n" + "\n".join(rendered)
+        # 往场更正只跟随仍在使用的原行，不充当本场证据或参与本场更正处置计数。
+        prior = {
+            old_index_by_line[item.archive_line_id]: item
+            for item in available
+            if item.target_kind == "archive"
+            and item.live_session_id != session.id
+            and item.archive_line_id in old_index_by_line
+        }
+        sections = []
+        if prior:
+            sections.append("【往场更正，仅供核对旧档案】")
+            sections.extend(
+                f"旧{idx} 第{item.live_session_id}场：{CORRECTION_VERDICT_LABELS.get(item.verdict, item.verdict)}，{item.summary}"
+                for idx, item in prior.items()
+            )
+        if rendered:
+            sections.extend(["【本场更正（必须逐条核对处理）】", *rendered])
+        return items, "\n".join(sections)
 
     async def _load_viewer_names_guard(self) -> Set[str]:
         """读取至少 3 个字符且不与已知游戏玩家（含曾用名与常用称呼）同名的已知观众昵称（小写），供代码拦截把观众名误记进档案标题。"""
@@ -1229,11 +1243,11 @@ class SessionSettler:
             if _supports_kwarg(list_fn, "event_types"):
                 events = await list_fn(
                     live_session_id=int(session.id),
-                    limit=_RECORD_EVENTS_MAX,
+                    limit=None,
                     event_types=PROOF_GAME_EVENT_TYPES,
                 )
             else:
-                events = await list_fn(live_session_id=int(session.id), limit=_RECORD_EVENTS_MAX)
+                events = await list_fn(live_session_id=int(session.id), limit=500)
             delegations = await self._events.list_session_delegations(live_session_id=int(session.id))
         except Exception as exc:  # noqa: BLE001 - 少了核对依据不挡整理
             logger.warning(f"场次 {session.id} 读游戏记录失败，本场不核对完成说法: {exc}", exc=exc)

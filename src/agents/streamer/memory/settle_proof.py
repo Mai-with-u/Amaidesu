@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, List, Optional, Sequence, Set, Tuple
@@ -31,8 +32,8 @@ from src.modules.storage.delivery_evidence import (
 )
 from src.modules.storage.evidence import (
     EvidenceObservation,
-    assess_claim,
     asserted_claim_clauses,
+    assess_claim,
     is_negated_at,
     parse_evidence,
 )
@@ -55,6 +56,7 @@ __all__ = [
     "proof_for_outcome",
     "record_usable_as_evidence",
     "render_records",
+    "select_prompt_records",
     "shares_subject",
 ]
 
@@ -350,6 +352,13 @@ class GameRecord:
             return self.text.partition("交付了：")[2]
         return _STEP_PLAN.sub("", self.text)
 
+    def _claimed_count(self, claim: str, obtained: int) -> int:
+        """实得回执同时给出持有总量时，只把明确的累计说法与总量比较。"""
+        total = re.search(r"身上现在有\s*(\d+)\s*个", self.result)
+        if total and re.search(r"凑齐|总共|一共|总计|身上(?:现在)?有", claim) and "这次" not in claim:
+            return int(total[1])
+        return obtained
+
     def receipt_matches(self, claim: str) -> bool | None:
         """无实得数量可比时返回 None。明确冲突的数量或物品不能靠相似文字补证。"""
         receipt = counted_receipt(self.result)
@@ -357,7 +366,7 @@ class GameRecord:
             return None
         count, item = receipt
         quantities = {_quantity(n) for n in _QUANTITY.findall(claim)}
-        if quantities and quantities != {str(count)}:
+        if quantities and quantities != {str(self._claimed_count(claim, count))}:
             return False
         ids = set(_ITEM_ID.findall(claim))
         if ids:
@@ -371,7 +380,7 @@ class GameRecord:
         return bool(self.kind == "完成" and ":" in item and is_done_claim(claim) and product and product[1] in claim)
 
     def receipt_quantity_conflicts(self, claim: str) -> bool:
-        """声明报了数量而本条回执的实得数量与之不同：数量冲突，复核轮也不可翻。
+        """声明报了数量而本条回执的对应数量与之不同：数量冲突，复核轮也不可翻。
 
         只比数量、不比物品：物品名对不上（中文名对英文 ID）是复核轮判的软性未证实，不算冲突。
         回执没有可数的实得动作、或声明没报数量时，无从比，返回 False。
@@ -381,7 +390,7 @@ class GameRecord:
             return False
         count, _item = receipt
         quantities = {_quantity(n) for n in _QUANTITY.findall(claim)}
-        return bool(quantities) and quantities != {str(count)}
+        return bool(quantities) and quantities != {str(self._claimed_count(claim, count))}
 
 
 def is_done_claim(text: str) -> bool:
@@ -605,6 +614,30 @@ def _fold_steps(staged: Sequence[_Staged]) -> List[_Staged]:
 
 def _clock(at_ms: int) -> str:
     return datetime.fromtimestamp(max(0, at_ms) / 1000).strftime("%H:%M")
+
+
+def select_prompt_records(
+    records: Sequence[GameRecord], speech_times_ms: Sequence[int], *, limit: int = 500
+) -> list[GameRecord]:
+    """本地保留整场证据。提示按时间分段，优先保留交付和紧邻发言之前的结果，沿用原编号。"""
+    if len(records) <= limit:
+        return list(records)
+    times = sorted(speech_times_ms)
+
+    def priority(record: GameRecord) -> tuple[bool, int, int]:
+        end = record.until_ms or record.at_ms
+        index = bisect_left(times, end)
+        distance = times[index] - end if index < len(times) else 2**63
+        return (record.kind not in {"交付", "委派"}, distance, -end)
+
+    # 等量分段覆盖首尾，避免高频操作占掉整场的材料。保留所有交付后再补足其余名额。
+    chosen = {r.number for r in sorted(records, key=priority)[:limit] if r.kind in {"交付", "委派"}}
+    rest = [r for r in records if r.number not in chosen]
+    slots = limit - len(chosen)
+    for i in range(slots):
+        group = rest[i * len(rest) // slots : (i + 1) * len(rest) // slots]
+        chosen.add(min(group, key=priority).number)
+    return [r for r in records if r.number in chosen]
 
 
 def render_records(records: Sequence[GameRecord]) -> str:

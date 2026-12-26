@@ -22,6 +22,7 @@ from src.agents.streamer.memory.settle_proof import (
     infer_proof_outcome,
     proof_for_outcome,
     record_usable_as_evidence,
+    select_prompt_records,
 )
 from src.modules.llm.payload import Response
 from src.modules.prompts import PromptManager
@@ -601,3 +602,30 @@ async def test_valid_evidence_passes_hard_check_without_review(
     assert [line.text for line in lines] == ["Minecraft：营地正门装好"]
     # 只有整理与找承诺两笔调用：复核轮没有发生
     assert len(llm.calls) == 2
+
+
+def test_inventory_total_and_new_quantity_are_different_claims() -> None:
+    records = game_records(
+        [_event("task_succeeded", "结果：这次经 craft 拿到 69 个ae2:silicon，身上现在有 107 个", 8 * _MINUTE)], []
+    )
+
+    def accepted(claim: str) -> bool:
+        return record_usable_as_evidence("记录#1", records, game="Minecraft", at_ms=10 * _MINUTE, claim_text=claim)
+
+    assert accepted("凑齐给同伴的107个硅")
+    assert accepted("这次拿到69个硅")
+    assert not accepted("这次拿到107个硅")
+    assert not accepted("凑齐了108个硅")
+
+
+def test_prompt_sampling_keeps_original_numbers_and_delivery() -> None:
+    records = game_records(
+        [
+            _event("item_delivery" if i == 0 else "task_succeeded", f"交给同伴物品{i}", (i + 1) * _MINUTE)
+            for i in range(10)
+        ],
+        [],
+    )
+    shown = select_prompt_records(records, [4 * _MINUTE, 10 * _MINUTE], limit=3)
+    assert [r.number for r in shown] == [1, 4, 10]
+    assert len(records) == 10

@@ -239,3 +239,21 @@ async def test_list_session_game_events_filters_by_event_types_and_samples_task_
     sampled = await store.events.list_session_game_events_sampled(live_session_id=sid, limit=20)
     sampled_types = {ev.event_type for ev in sampled}
     assert {"task_succeeded", "item_delivery"} <= sampled_types
+
+
+async def test_full_session_evidence_preserves_early_delivery_and_equal_times(store: SQLiteDatabase) -> None:
+    sid = await _session(store, 1000)
+    for i in range(503):
+        await store.events.insert_game_event(
+            live_session_id=sid,
+            game="minecraft",
+            event_type="item_delivery" if not i else "task_succeeded",
+            message=str(i),
+            timestamp_ms=1200,
+        )
+    evidence = await store.events.list_session_game_events(
+        live_session_id=sid, limit=None, event_types=["item_delivery", "task_succeeded"]
+    )
+    assert [r.message for r in evidence] == [str(i) for i in range(503)]
+    tail = await store.events.list_session_game_events(live_session_id=sid, limit=501)
+    assert len(tail) == 500 and tail[0].message == "3"
