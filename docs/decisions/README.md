@@ -109,3 +109,4 @@ ADR 编号按创建时间递增，不因条目删除而重排——001~004 因�
 - [ADR-088：收尾期游戏侧解说改入笔记（部分取代 ADR-084 决策 5 的"游戏侧经 framework_commentary 说一声"：收尾守卫一律拒回 / 通知与提示词改停手待命+收尾安排入笔记）](088-wrapup-commentary-gate.md)
 - [ADR-089：开播前候场倒计时与直播中临时维护（PreliveCoordinator 不建场次 / 归属阻断 / 主播静默 / MaiGO 预签出与认领 / live.prelive.* 与 live.maintenance.* / OBS 三场景）](089-prelive-countdown-and-maintenance.md)
 - [ADR-090：运行总览首页退役，根路径跳转直播控制台（取代 ADR-077 的「首页顶部常驻提醒」一节：`/` redirect `/live`、致命故障横幅迁控制台、轮询所有权迁壳层布局，其余首页内容删除不迁移）](090-dashboard-homepage-retirement.md)
+- [ADR-091：游戏上下文与模型自主性（保留近期对话、按需取回原文、对照验证折叠策略）](091-game-context-and-autonomy.md)
