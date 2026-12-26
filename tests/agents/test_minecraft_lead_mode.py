@@ -21,7 +21,9 @@ import pytest
 
 from src.agents.minecraft.agent import MinecraftAgent
 from src.agents.minecraft.config import MinecraftConfig
+from src.agents.minecraft.context import INSTRUCTION_KEY, STATE_KEY
 from src.agents.minecraft.lead_mode import (
+    LEAD_HANDOVER_BRIEF_TASK_ENTRY,
     LEAD_MODE_PROMPT_SECTION,
     WRAPUP_CANCELLED_NOTICE_PREFIX,
     WRAPUP_NOTICE_PREFIX,
@@ -593,6 +595,64 @@ async def test_enter_lead_commentary_and_yield_lead_full_lifecycle(fake_clock: A
         restored_tools = {s.full_name for s in env["registry"].list_tools(for_agent="minecraft")}
         assert "minecraft_report" in restored_tools
         assert "framework_commentary" not in restored_tools
+    finally:
+        await _stop_lead_env(env, agent)
+
+
+async def test_lead_brief_keeps_single_full_copy_in_fixed_layer(fake_clock: Any) -> None:
+    """简报全文只由固定层消息单点持有：任务指令清单只记一行引用，任务状态交付不重复携带简报正文。
+
+    开局请求里固定层简报带全文；续做批的任务状态里简报只剩引用行，流程单切段原位刷新
+    固定层消息时指令清单不受影响（镜像只剩队列与固定层两处）。
+    """
+    server = FakeMaicraft()
+    server.enter_world("save-survival", "生存周目")
+
+    def script(_messages: List[Dict[str, Any]]) -> Response:
+        return _resp("先观察四周，规划本环节怎么开工")
+
+    env = _make_lead_env(server=server, script=script, fake_clock=fake_clock)
+    agent, llm, _ = await _start_lead_env(env)
+    coord: LeadCoordinator = env["coordinator"]
+    try:
+        assert (
+            await coord.request_game_lead(
+                LeadHandoverContext(
+                    segment_id="seg-1",
+                    segment_title="林地建家",
+                    segment_goal="搭一座能遮风挡雨的小木屋",
+                    save_name="生存周目",
+                    reason="rundown_play",
+                ),
+                target="minecraft",
+            )
+            == "minecraft"
+        )
+        await _wait_until(lambda: len(llm.seen) >= 1 and not agent.batch_active)
+
+        # 开局请求：固定层简报消息带全文，且简报正文全请求只出现这一次（不再有任务状态副本）
+        pinned_first = [m for m in llm.seen[0] if m.get(INSTRUCTION_KEY)]
+        assert len(pinned_first) == 1
+        assert "林地建家" in pinned_first[0]["content"]
+        assert "搭一座能遮风挡雨的小木屋" in pinned_first[0]["content"]
+        joined_first = _texts(llm.seen[0])
+        assert joined_first.count("搭一座能遮风挡雨的小木屋") == 1
+        assert agent.observation()["task_instructions"] == [LEAD_HANDOVER_BRIEF_TASK_ENTRY]
+
+        # 流程单切段：固定层简报原位刷新，任务指令清单仍只有引用行
+        agent.receive_rundown_update(segment_id="seg-2", segment_title="下山探矿", segment_goal="找到铁矿露头")
+        await _wait_until(lambda: len(llm.seen) >= 2 and not agent.batch_active)
+
+        pinned_second = [m for m in llm.seen[1] if m.get(INSTRUCTION_KEY)]
+        assert len(pinned_second) == 1 and "下山探矿" in pinned_second[0]["content"]
+        states = [m for m in llm.seen[1] if m.get(STATE_KEY)]
+        assert states, "续做批应交付任务状态"
+        state_text = "\n".join(str(m["content"]) for m in states)
+        assert "全文见对话开头固定层的同名消息" in state_text
+        assert "林地建家" not in state_text
+        assert "搭一座能遮风挡雨的小木屋" not in state_text
+        assert "下山探矿" not in state_text
+        assert agent.observation()["task_instructions"] == [LEAD_HANDOVER_BRIEF_TASK_ENTRY]
     finally:
         await _stop_lead_env(env, agent)
 

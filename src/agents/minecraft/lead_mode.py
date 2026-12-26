@@ -22,6 +22,7 @@ from src.modules.agents.lead import LeadHandoverContext
 
 __all__ = [
     "LEAD_HANDOVER_BRIEF_PREFIX",
+    "LEAD_HANDOVER_BRIEF_TASK_ENTRY",
     "LEAD_MODE_PROMPT_SECTION",
     "MAX_SPOKEN_ARCHIVE",
     "MAX_SPOKEN_ECHOES",
@@ -48,6 +49,11 @@ __all__ = [
 SILENCE_NUDGE_PREFIX = "[直播间静默提醒]"
 # 主控交接简报的消息前缀（入队标签、队列原地替换与固定层识别共用）
 LEAD_HANDOVER_BRIEF_PREFIX = "[主控交接简报]"
+# 任务指令清单里代表简报的固定引用行：简报全文只由固定层那条消息持有，清单若照抄全文，
+# 每份全量任务状态交付（首次叫醒、补发、集中整理重置）都会把简报按全价重复计费
+LEAD_HANDOVER_BRIEF_TASK_ENTRY = (
+    f"{LEAD_HANDOVER_BRIEF_PREFIX} 全文见对话开头固定层的同名消息（环节更新时由宿主原位刷新），此处不重复携带。"
+)
 # 流程单环节临近到期/超时提醒的消息前缀（格式化与队列原地替换共用）
 RUNDOWN_NUDGE_PREFIX = "[流程单超时提醒]"
 # 无外部引导原地内耗软提醒的消息前缀（格式化与队列原地替换共用）

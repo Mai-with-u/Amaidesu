@@ -1,6 +1,7 @@
 """按预算集中整理 Minecraft 任务历史，普通推进期间只追加消息。
 
-整理后的历史布局：系统说明 → 任务事实（代码保留，不经摘要）→ 历史推理摘要（按段
+整理后的历史布局：系统说明 → 任务事实（代码保留，不经摘要）→ 开任务原话（带
+``INSTRUCTION_KEY`` 标记的固定层消息，逐字保留）→ 历史推理摘要（按段
 只追加）→ 最近的原始调用组。每次整理只把上次整理以来的原始记录压成新的一段，
 不重写旧段，避免"摘要的摘要"层层丢细节；旧段总量超过预算的一定比例时，才把它们
 一并并入新的一段。
@@ -375,6 +376,14 @@ class MinecraftHistoryCompactor:
         ]
         fold_summaries = self._counter.messages(summaries) > marks.budget * _SUMMARY_SHARE
         kept = [] if fold_summaries else [deepcopy(message) for message in summaries]
+        # 最新调用组尚未交给决策模型阅读，必须连同完整回执保留；只整理它之前已处理的历史。
+        cuts = [i for i, message in enumerate(messages) if message.get("role") == "assistant"]
+        if len(cuts) < 2:
+            return False
+        # 开任务原话（带 INSTRUCTION_KEY 的固定层消息）逐字保留：折叠与收起本就不碰它；开新任务会整段
+        # 重开历史，这类消息只出现在对话开头、恒在首个助手消息之前。任务状态的指令清单里简报只留
+        # 一行引用，摘要又被要求不复述原始指令，固定层不逐字留住原话，模型就无处读到它
+        pinned_instructions = [deepcopy(message) for message in messages[1 : cuts[0]] if message.get(INSTRUCTION_KEY)]
         fixed = [
             deepcopy(messages[0]),
             {
@@ -382,12 +391,9 @@ class MinecraftHistoryCompactor:
                 "content": "[原任务事实与已有证据]\n" + json_text(facts),
                 FACTS_KEY: True,
             },
+            *pinned_instructions,
             *kept,
         ]
-        # 最新调用组尚未交给决策模型阅读，必须连同完整回执保留；只整理它之前已处理的历史。
-        cuts = [i for i, message in enumerate(messages) if message.get("role") == "assistant"]
-        if len(cuts) < 2:
-            return False
         protected_start = cuts[-1]
         start = max(0, len(cuts) - self._config.recent_turns)
         # 新摘要段的占位按字符上限估（中文约一字一 token，偏保守）

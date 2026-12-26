@@ -37,6 +37,8 @@ from src.agents.minecraft.context import (
 )
 from src.agents.minecraft.cycle_reset import ENTRY_SCOPES, apply_cycle_reset
 from src.agents.minecraft.lead_mode import (
+    LEAD_HANDOVER_BRIEF_PREFIX,
+    LEAD_HANDOVER_BRIEF_TASK_ENTRY,
     SILENCE_NUDGE_PREFIX,
 )
 from src.agents.minecraft.maicraft import (
@@ -625,7 +627,10 @@ class ReActMixin:
                     loop.batch_epoch = self._release_epoch
                 # 读到主播的递话或新委派：卡住时问的那个问题算有人答了；开新任务时也不再有在等的问题
                 self._set_open_question("")
-                self._task_instructions.append(content)
+                # 简报全文只由固定层那条消息持有：任务指令清单里记一行引用，
+                # 每份全量任务状态交付（首次叫醒、补发、集中整理重置）不再重复携带全文
+                brief_entry = isinstance(content, str) and content.startswith(LEAD_HANDOVER_BRIEF_PREFIX)
+                self._task_instructions.append(LEAD_HANDOVER_BRIEF_TASK_ENTRY if brief_entry else content)
                 self._task_instructions[:] = trim_task_instructions(self._task_instructions)
                 self._last_task_instruction_task_id = task_id or None
                 self._task_run_state.start_new_instruction()
@@ -1116,13 +1121,17 @@ class ReActMixin:
             self._spoken_echo_buffer.push(entry.text, source=entry.source, timestamp_ms=entry.timestamp_ms)
 
     def _restart_conversation(self, messages: List[Dict[str, Any]], system_message: Dict[str, Any]) -> None:
-        """这段对话发不出去：整段丢掉，只留系统说明与任务事实重开；原指令、待办、目标记录照旧。
+        """这段对话发不出去：整段丢掉，只留系统说明、开任务原话与任务事实重开；原指令、待办、目标记录照旧。
 
         重开后由调用方补一份开局资料，模型按事实与新读的现场接着做，不必等主播重新派活。
         """
         facts = self._current_task_context()
+        # 开任务原话（带 INSTRUCTION_KEY，如固定层简报、委派原话）逐字保留：任务状态的指令清单里
+        # 简报只留一行引用，重开时不在历史里留住原话，模型就没有地方读到它
+        pinned = [deepcopy(message) for message in messages if message.get(INSTRUCTION_KEY)]
         messages[:] = [
             dict(system_message),
+            *pinned,
             {"role": "user", "content": "[原任务事实与已有证据]\n" + json_text(facts), FACTS_KEY: True},
             {"role": "user", "content": _RESTART_NOTICE},
         ]

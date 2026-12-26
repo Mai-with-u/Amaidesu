@@ -71,7 +71,9 @@ async def test_history_that_still_cannot_be_sent_is_restarted_from_the_task_fact
     await _wait_until(lambda: len(_reports(bus)) == 1)
 
     restarted = llm.seen[-1]
-    assert restarted[1]["content"].startswith("[原任务事实与已有证据]") and "看看周围有什么" in restarted[1]["content"]
+    # 重开后布局：系统说明 → 开任务原话（逐字保留）→ 任务事实 → 重开说明
+    assert restarted[1]["content"] == "看看周围有什么"
+    assert restarted[2]["content"].startswith("[原任务事实与已有证据]") and "看看周围有什么" in restarted[2]["content"]
     assert "[开局资料]" in _texts(restarted), "重开后补读现场"
     assert not any(message.get("role") in {"assistant", "tool"} for message in restarted)
     assert _errors(bus) == [] and not agent.observation()["body_fault"]

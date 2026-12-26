@@ -91,6 +91,28 @@ async def test_checkpoint_preserves_facts_and_recent_protocol_groups_then_stays_
     assert messages[: len(stable)] == stable and llm.generate.await_count == 1
 
 
+async def test_compaction_keeps_pinned_instruction_verbatim_in_fixed_layer() -> None:
+    """开任务原话逐字留在固定层：集中整理吸收旧历史后原话仍在，任务状态里的一行引用不落空。
+
+    任务状态交付不再内嵌简报全文后，固定层那条消息是简报唯一的逐字持有处；
+    折叠与收起本就不碰它，集中整理也必须留住它，引用行才能始终指到原文。
+    """
+    llm = MagicMock()
+    llm.generate = AsyncMock(return_value=Response(success=True, content="已按简报开局推进", finish_reason="stop"))
+    messages = history()
+    brief = "[主控交接简报] 现在由你进入游戏自主领航模式：\n- 环节目标：搭一座能遮风挡雨的小木屋"
+    messages[1] = {"role": "user", "content": brief, INSTRUCTION_KEY: True}
+    facts = {"original_instructions": ["[主控交接简报] 全文见对话开头固定层的同名消息，此处不重复携带。"]}
+    compactor = MinecraftHistoryCompactor(llm, MinecraftContextConfig(max_tokens=24000, recent_turns=2))
+    assert await compactor.compact(messages, [], facts)
+    # 整理后布局：系统说明 → 任务事实 → 简报原话（逐字保留）→ 摘要段 → 最近原始调用组
+    pinned = [message for message in messages if message.get(INSTRUCTION_KEY)]
+    assert len(pinned) == 1 and pinned[0]["content"] == brief
+    summaries = [message for message in messages if message.get(SUMMARY_KEY)]
+    assert summaries and messages.index(pinned[0]) < messages.index(summaries[0])
+    assert "全文见对话开头固定层" in messages[1]["content"]
+
+
 @pytest.mark.parametrize(
     "response",
     [
