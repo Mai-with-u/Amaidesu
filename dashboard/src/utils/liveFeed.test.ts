@@ -1413,3 +1413,101 @@ describe('agent.lead.commentary → 主控方自主解说回执行', () => {
     expect(entry!.text).not.toBe('');
   });
 });
+
+describe('公屏 chat 的 execute 工具结果 → 游戏公屏自发言条目', () => {
+  /** 公屏 chat 调用的 execute 事件（形状对照线上 tool.result.* 载荷）；
+   *  payloadExtra 覆盖载荷顶层字段（status/error_message 等），goalExtra 覆盖
+   *  goal 内字段，argsExtra 覆盖入参顶层字段（dry_run 等） */
+  function chatExecuteEvent(
+    payloadExtra: Record<string, unknown> = {},
+    goalExtra: Record<string, unknown> = {},
+    argsExtra: Record<string, unknown> = {},
+  ): FeedEvent {
+    return evt(
+      'tool.result.maicraft_execute',
+      {
+        tool_name: 'maicraft_execute',
+        status: 'ok',
+        caller_source: 'minecraft-react',
+        round_id: 'mc_r1',
+        arguments: {
+          goal: {
+            ability: 'maicraft:chat',
+            purpose: '打招呼',
+            parameters: { message: '大家好呀' },
+            ...goalExtra,
+          },
+          ...argsExtra,
+        },
+        result: { ok: true, data: { state: 'running' } },
+        ...payloadExtra,
+      },
+      2000,
+    );
+  }
+
+  it('命中判据：转换成 self_chat 条目，气泡字段与来源/轮次/detail 照工具结果保留', () => {
+    const entry = toEntry(chatExecuteEvent());
+    expect(entry).toMatchObject({
+      kind: 'self_chat',
+      tsMs: 2000,
+      actor: '主播',
+      text: '大家好呀',
+      badge: '游戏公屏',
+      speak: true,
+      initial: '主',
+      roundId: 'mc_r1',
+      source: '游戏 Agent',
+      failed: false,
+    });
+    // detail 保留原始入参/结果，决策轨迹据此如实还原这次 LLM 调用
+    expect(entry!.detail).toMatchObject({
+      args: { goal: { ability: 'maicraft:chat', parameters: { message: '大家好呀' } } },
+      result: { ok: true },
+    });
+  });
+
+  it('minecraft 拼写的 execute 工具名同样转换', () => {
+    const alt = toEntry(
+      evt(
+        'tool.result.minecraft_execute',
+        {
+          tool_name: 'minecraft_execute',
+          status: 'ok',
+          arguments: { goal: { ability: 'maicraft:chat', parameters: { message: '嗨' } } },
+        },
+        2000,
+      ),
+    );
+    expect(alt).toMatchObject({ kind: 'self_chat', actor: '主播', text: '嗨' });
+  });
+
+  it('失败 chat 事件仍走工具卡通用错误路径', () => {
+    const entry = toEntry(chatExecuteEvent({ status: 'error', error_message: '连接断开' }));
+    expect(entry).toMatchObject({
+      kind: 'tool',
+      actor: 'maicraft_execute',
+      failed: true,
+      badge: '失败',
+    });
+  });
+
+  it('带 target（对指定实体说话）、/ 命令、空白 message、dry_run、非 chat ability 均保持工具条目', () => {
+    expect(toEntry(chatExecuteEvent({}, { target: { kind: 'player', name: 'Steve' } }))?.kind).toBe(
+      'tool',
+    );
+    expect(toEntry(chatExecuteEvent({}, { parameters: { message: '/tp 100 64 100' } }))?.kind).toBe(
+      'tool',
+    );
+    expect(toEntry(chatExecuteEvent({}, { parameters: { message: '   ' } }))?.kind).toBe('tool');
+    expect(toEntry(chatExecuteEvent({}, {}, { dry_run: true }))?.kind).toBe('tool');
+    expect(toEntry(chatExecuteEvent({}, { ability: 'maicraft:obtain' }))?.kind).toBe('tool');
+  });
+
+  it('观众视角与简洁档可见，Agent 组归主播（观众看得到她在公屏说的话）', () => {
+    const entry = toEntry(chatExecuteEvent())!;
+    expect(isAudienceEntry(entry)).toBe(true);
+    expect(isConversationEntry(entry)).toBe(true);
+    expect(agentGroupOf(entry)).toBe('streamer');
+  });
+});

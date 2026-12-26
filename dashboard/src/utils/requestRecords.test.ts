@@ -122,6 +122,31 @@ describe('buildRequestRecords 归组', () => {
   });
 });
 
+describe('self_chat 条目的决策轨迹还原', () => {
+  it('公屏自发言还原为"调用 + 结果"两行，工具名如实标 maicraft_execute', () => {
+    const entries = [
+      entry({
+        id: 'sc1',
+        kind: 'self_chat',
+        tsMs: 1000,
+        actor: '主播',
+        text: '大家好呀',
+        roundId: 'mc_r1',
+        detail: {
+          args: { goal: { ability: 'maicraft:chat', parameters: { message: '大家好呀' } } },
+          result: { ok: true, data: { state: 'running' } },
+          error_message: '',
+        },
+      }),
+    ];
+    const [record] = buildRequestRecords(entries);
+    expect(record.messages.map(message => message.kind)).toEqual(['call', 'result']);
+    expect(record.messages.every(message => message.toolName === 'maicraft_execute')).toBe(true);
+    expect(record.messages[0].text).toBe('大家好呀');
+    expect(record.toolCount).toBe(1);
+  });
+});
+
 describe('triggerLabel', () => {
   it('机器标识转成人话', () => {
     expect(triggerLabel('proactive')).toBe('主动');

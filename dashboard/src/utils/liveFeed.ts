@@ -23,6 +23,7 @@ import {
   handoverBriefOf,
   STAGE_LABEL,
 } from './leadLabels';
+import { isMinecraftExecuteActorName, publicChatMessageOfExecuteArgs } from './liveTools';
 import { summarizeToolArgs, toolArgPills, type ToolArgPill } from './toolPills';
 import type { LeadHandoverBrief, WebSocketMessage } from '@/types';
 import {
@@ -76,6 +77,9 @@ export type EntryKind =
   | 'problem_feedback'
   /** 游戏内聊天（game.chat.received）：游戏世界里别人说的话，与 B 站弹幕视觉区分 */
   | 'game_chat'
+  /** 游戏公屏自发言（视图层转换条目，不对应事件）：她自己发到游戏公屏的一句话，
+   *  由公屏 chat 的 execute 工具结果转换而来，与收到的玩家公屏消息分侧镜像展示 */
+  | 'self_chat'
   /** 游戏身体事件（game.body.*）：AI 玩家遭遇的轻量小行 */
   | 'game_body'
   /** 动别人东西/拿别人家吃的的叙事小卡：挂在 game.body.unknown（或同义专名
@@ -430,6 +434,12 @@ function fromToolResult(event: FeedEvent, data: Record<string, unknown>): ShowEn
     str(data.tool_name) || event.type.slice(EVENT_FAMILY.toolResult.length) || 'tool';
   const status = str(data.status);
   const failed = status === 'error';
+  // 公屏 chat 的 execute 调用不是工具卡：转换成她的游戏公屏自发言气泡
+  // （失败仍走工具卡通用错误路径，与其他专用卡面同款；判据见 liveTools 的提取函数）
+  if (!failed && isMinecraftExecuteActorName(toolName)) {
+    const message = publicChatMessageOfExecuteArgs(data.arguments);
+    if (message !== null) return fromSelfChat(event, message, data);
+  }
   const spoken = pickToolText(data.result);
   // 正文承载入参（对齐主流 agent：工具卡主体是"调了什么"）；药丸优先，入参缺失时回退结果文本
   const argsSummary = summarizeToolArgs(data.arguments);
@@ -460,6 +470,30 @@ function fromToolResult(event: FeedEvent, data: Record<string, unknown>): ShowEn
     source,
     detail,
     argPills,
+  });
+}
+
+/** 游戏公屏自发言：公屏 chat 的 execute 工具结果 → 右侧头像气泡条目。
+ *  条目语义是"她在游戏公屏说的话"（观众看得到内容本身），不再是工具调用：
+ *  actor 沿用 fromSpeech 的"主播"先例，徽标取游戏公屏（GLOSSARY 权威词），
+ *  source/roundId/detail 照 fromToolResult 保留——detail 里的原始入参与结果
+ *  供决策轨迹如实还原这次 LLM 调用 */
+function fromSelfChat(event: FeedEvent, message: string, data: Record<string, unknown>): ShowEntry {
+  return makeEntry({
+    id: event.id,
+    kind: 'self_chat',
+    tsMs: event.timestamp_ms,
+    actor: '主播',
+    text: message,
+    badge: '游戏公屏',
+    speak: true,
+    roundId: str(data.round_id),
+    source: callerSourceLabel(str(data.caller_source)),
+    detail: {
+      args: data.arguments ?? null,
+      result: data.result ?? null,
+      error_message: str(data.error_message),
+    },
   });
 }
 

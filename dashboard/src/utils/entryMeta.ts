@@ -182,6 +182,16 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
     conversation: false,
     roundLinkable: false,
   },
+  // 游戏公屏自发言：她在游戏公屏说的话，发生在游戏世界故与玩家公屏消息同泳道
+  // （对话连贯）；是主播产出故归主播组；观众看得到内容本身，进观众视角与简洁档；
+  // 调用经决策轮发生，带 roundId 时可深链（与 tool 同档）
+  self_chat: {
+    lane: 'game',
+    group: 'streamer',
+    audience: true,
+    conversation: true,
+    roundLinkable: true,
+  },
   // 游戏域事件流：身体事件、叙事小卡都是游戏 Agent 采集的游戏世界事实
   game_body: {
     lane: 'game',

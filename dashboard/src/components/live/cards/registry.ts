@@ -22,6 +22,7 @@ import MilestoneCard from './MilestoneCard.vue';
 import OthersThingsCard from './OthersThingsCard.vue';
 import ProblemFeedbackCard from './ProblemFeedbackCard.vue';
 import PromptCard from './PromptCard.vue';
+import SelfChatCard from './SelfChatCard.vue';
 import SpeechCard from './SpeechCard.vue';
 import ThinkingCard from './ThinkingCard.vue';
 import ToolCard from './ToolCard.vue';
@@ -41,6 +42,8 @@ export const CARD_REGISTRY: Record<ShowEntry['kind'], Component> = {
   super_chat: ChatBubbleCard,
   guard: ChatBubbleCard,
   game_chat: ChatBubbleCard,
+  // 游戏公屏自发言：她在游戏公屏说的话（镜像气泡，头像在右，与玩家消息分侧）
+  self_chat: SelfChatCard,
   // 横贯分隔行：环节推进、主控权切换与场次边界
   rundown: BeatCard,
   lead_change: BeatCard,

@@ -75,6 +75,7 @@ const KIND_SHORT_LABEL: Record<string, string> = {
   game: '游戏',
   problem_feedback: '问题反馈',
   game_chat: '游戏聊天',
+  self_chat: '公屏发言',
   game_body: '游戏事件',
   others_things: '叙事',
   milestone: '里程碑',
@@ -109,6 +110,8 @@ export function entryCategoryOf(entry: ShowEntry): LiveHitCategory {
     case 'enter':
       return 'audience';
     case 'speech':
+    case 'self_chat':
+      // 公屏自发言也是"她说的这句话"，与发言同桶；走默认会按非游戏侧调用落进"决策调用"，语义不合
       return 'speech';
     case 'game':
     case 'game_chat':

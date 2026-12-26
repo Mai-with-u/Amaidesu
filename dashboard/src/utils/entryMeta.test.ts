@@ -29,6 +29,7 @@ const ALL_KINDS: readonly EntryKind[] = [
   'game',
   'problem_feedback',
   'game_chat',
+  'self_chat',
   'game_body',
   'others_things',
   'tool_health',
@@ -50,6 +51,7 @@ const GOLDEN_CONVERSATION: readonly EntryKind[] = [
   'super_chat',
   'guard',
   'boundary',
+  'self_chat',
   'system',
 ];
 
@@ -62,18 +64,26 @@ const GOLDEN_AUDIENCE: readonly EntryKind[] = [
   'guard',
   'enter',
   'game_chat',
+  'self_chat',
   'rundown',
   'boundary',
 ];
 
 /** 可深链决策轮种类的黄金清单（还需条目自带 roundId 才真正可链） */
-const GOLDEN_ROUND_LINKABLE: readonly EntryKind[] = ['decision', 'verdict', 'tool', 'speech'];
+const GOLDEN_ROUND_LINKABLE: readonly EntryKind[] = [
+  'decision',
+  'verdict',
+  'tool',
+  'speech',
+  'self_chat',
+];
 
 /** 泳道固定的种类 → 泳道；工具/思考/递话按条目判定，不在清单内 */
 const GOLDEN_LANE: Readonly<Record<EntryKind, LaneId | undefined>> = {
   game: 'game',
   problem_feedback: 'game',
   game_chat: 'game',
+  self_chat: 'game',
   game_body: 'game',
   others_things: 'game',
   agent_reply: 'game',
@@ -110,6 +120,7 @@ const GOLDEN_GROUP: Readonly<Record<EntryKind, AgentGroup | undefined>> = {
   others_things: 'game',
   agent_reply: 'game',
   speech: 'streamer',
+  self_chat: 'streamer',
   decision: 'streamer',
   verdict: 'streamer',
   stage: 'streamer',

@@ -353,6 +353,7 @@ describe('entryCategoryOf（本地条目 → 六桶，走 hitFromEntry 的 categ
     ['guard', 'audience'],
     ['enter', 'audience'],
     ['speech', 'speech'],
+    ['self_chat', 'speech'],
     ['decision', 'agent'],
     ['verdict', 'agent'],
     ['thinking', 'agent'],
@@ -394,6 +395,7 @@ describe('entryCategoryOf（本地条目 → 六桶，走 hitFromEntry 的 categ
 
   it('kindShortLabel：问题反馈出中文短名，标签列不露英文 kind', () => {
     expect(kindShortLabel('problem_feedback')).toBe('问题反馈');
+    expect(kindShortLabel('self_chat')).toBe('公屏发言');
   });
 });
 

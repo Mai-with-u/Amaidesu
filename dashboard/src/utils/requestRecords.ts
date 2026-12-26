@@ -199,7 +199,12 @@ function messagesOf(entry: ShowEntry): RequestMessage[] {
         payload: entry.detail ?? undefined,
       });
       break;
-    case 'tool': {
+    case 'tool':
+    case 'self_chat': {
+      // self_chat 由公屏 chat 的 execute 调用转换而来，但决策轨迹要如实反映
+      // LLM 确实调用了 maicraft_execute，仍拆"调用 + 结果"两行；工具名显示
+      // 真实工具名（轨迹是调试行，不随气泡化改用角色视角的名字）
+      const toolName = entry.kind === 'tool' ? entry.actor : 'maicraft_execute';
       push(messages, {
         id: `${entry.id}-call`,
         role: 'assistant',
@@ -207,7 +212,7 @@ function messagesOf(entry: ShowEntry): RequestMessage[] {
         tsMs: entry.tsMs,
         label: KIND_LABEL.call,
         text: entry.text || summarizeToolArgs(toolArgsOf(entry)),
-        toolName: entry.actor,
+        toolName,
         payload: entry.detail ?? undefined,
       });
       push(messages, {
@@ -217,7 +222,7 @@ function messagesOf(entry: ShowEntry): RequestMessage[] {
         tsMs: entry.tsMs,
         label: KIND_LABEL.result,
         text: pickToolText(toolResultOf(entry)) || resultPreview(toolResultOf(entry)),
-        toolName: entry.actor,
+        toolName,
         failed: entry.failed,
         payload: entry.detail ?? undefined,
       });

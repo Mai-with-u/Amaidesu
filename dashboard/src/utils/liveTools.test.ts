@@ -17,6 +17,7 @@ import {
   isFrameworkCommentaryEntry,
   isFrameworkDelegateCard,
   isFrameworkDelegateEntry,
+  isMinecraftExecuteActorName,
   isMinecraftExecuteEntry,
   isMinecraftNotebookCard,
   isMinecraftNotebookEntry,
@@ -28,6 +29,7 @@ import {
   maicraftExecuteSummary,
   notebookChangeSummary,
   notebookWriteSummary,
+  publicChatMessageOfExecuteArgs,
   rulesActionSummary,
   todoChangeSummary,
   todoWriteSummary,
@@ -919,5 +921,74 @@ describe('minecraft_rules 专用卡面解析', () => {
       }),
     );
     expect(entry?.actor).toBe('minecraft_notebook');
+  });
+});
+
+describe('游戏公屏自发言提取（公屏 chat 的 execute 调用判据）', () => {
+  /** 公屏 chat 的 execute 入参样本（形状对照后端 plan_public_chat_split_arguments 的判据输入），
+   *  goalExtra 覆盖 goal 内字段，argsExtra 覆盖入参顶层字段 */
+  function chatArgs(
+    goalExtra: Record<string, unknown> = {},
+    argsExtra: Record<string, unknown> = {},
+  ): Record<string, unknown> {
+    return {
+      goal: {
+        ability: 'maicraft:chat',
+        purpose: '在公屏打个招呼',
+        parameters: { message: '大家好呀' },
+        ...goalExtra,
+      },
+      ...argsExtra,
+    };
+  }
+
+  it('isMinecraftExecuteActorName：maicraft/minecraft 两种拼写都命中，其他工具名不命中', () => {
+    expect(isMinecraftExecuteActorName('maicraft_execute')).toBe(true);
+    expect(isMinecraftExecuteActorName('minecraft_execute')).toBe(true);
+    expect(isMinecraftExecuteActorName('maicraft_goal')).toBe(false);
+    expect(isMinecraftExecuteActorName('speak')).toBe(false);
+    expect(isMinecraftExecuteActorName('')).toBe(false);
+  });
+
+  it('公屏命中：返回 parameters.message 的原文', () => {
+    expect(publicChatMessageOfExecuteArgs(chatArgs())).toBe('大家好呀');
+  });
+
+  it('顶层快捷字段：parameters.message 缺失时兼容 goal.message', () => {
+    expect(
+      publicChatMessageOfExecuteArgs(chatArgs({ parameters: undefined, message: '顶层快捷句' })),
+    ).toBe('顶层快捷句');
+  });
+
+  it('带 target（对指定实体说话，不进公屏）排除', () => {
+    expect(
+      publicChatMessageOfExecuteArgs(chatArgs({ target: { kind: 'player', name: 'Steve' } })),
+    ).toBeNull();
+  });
+
+  it('/ 开头的游戏命令排除', () => {
+    expect(
+      publicChatMessageOfExecuteArgs(chatArgs({ parameters: { message: '/tp 100 64 100' } })),
+    ).toBeNull();
+  });
+
+  it('空白 message 排除；message 非字符串按缺失处理', () => {
+    expect(publicChatMessageOfExecuteArgs(chatArgs({ parameters: { message: '   ' } }))).toBeNull();
+    expect(publicChatMessageOfExecuteArgs(chatArgs({ parameters: {} }))).toBeNull();
+    expect(publicChatMessageOfExecuteArgs(chatArgs({ parameters: { message: 42 } }))).toBeNull();
+  });
+
+  it('dry_run=true（预演不下发）排除', () => {
+    expect(publicChatMessageOfExecuteArgs(chatArgs({}, { dry_run: true }))).toBeNull();
+  });
+
+  it('非 chat ability 排除', () => {
+    expect(publicChatMessageOfExecuteArgs(chatArgs({ ability: 'maicraft:obtain' }))).toBeNull();
+  });
+
+  it('入参非对象 / goal 缺失返回 null', () => {
+    expect(publicChatMessageOfExecuteArgs(null)).toBeNull();
+    expect(publicChatMessageOfExecuteArgs('chat')).toBeNull();
+    expect(publicChatMessageOfExecuteArgs({})).toBeNull();
   });
 });

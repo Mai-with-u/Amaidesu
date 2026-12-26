@@ -615,3 +615,42 @@ export function isMinecraftRulesCard(entry: ShowEntry): boolean {
   if (!isMinecraftRulesEntry(entry) || entry.failed) return false;
   return rulesActionSummary(entry.detail?.args, entry.detail?.result) !== null;
 }
+
+// 游戏公屏自发言提取（公屏 chat 的 execute 调用 → 发言气泡条目的转换判据）
+//
+// 她通过 maicraft_execute 调 chat 能力在游戏公屏说话时，时间线把该工具结果
+// 事件转换成"游戏公屏自发言"气泡条目（liveFeed.fromSelfChat），不再渲染
+// 工具卡——卡面三槽对 chat 全空，观众视角也整类看不到工具条目。下面的纯
+// 函数是转换判定的入口，供 liveFeed 的映射层使用（它只有事件数据，拿不到
+// 条目，不能复用 isMinecraftExecuteEntry）。判据与后端 public_chat_split.py
+// 对普通公屏 chat 目标的判据同款。
+
+/** 该 actor 是否 maicraft_execute 工具名（工具名历史上出现过 maicraft/minecraft 两种拼写） */
+export function isMinecraftExecuteActorName(actor: string): boolean {
+  return MINECRAFT_EXECUTE_ACTORS.has(actor);
+}
+
+/** chat 目标的 message 读取点：优先 parameters.message，兼容顶层快捷字段 goal.message */
+function chatGoalMessage(goal: Record<string, unknown>): string {
+  const parameters = isRecord(goal.parameters) ? goal.parameters : {};
+  if (typeof parameters.message === 'string') return parameters.message;
+  if (typeof goal.message === 'string') return goal.message;
+  return '';
+}
+
+/** maicraft_execute 的工具入参 → 游戏公屏自发言文本；不是公屏 chat 调用时返回 null。
+ *  命中判据（与后端 public_chat_split.py 同款）：goal.ability 去掉 maicraft: 前缀
+ *  后是 chat；不带 target（带 target 是对指定实体说话，不进公屏）；message 非空白
+ *  且不以 / 开头（/ 开头是游戏命令，不是说话）；args.dry_run 不为 true（预演不下发）。
+ *  message 缺失或非字符串按未命中处理，返回原文（不 trim）供气泡展示 */
+export function publicChatMessageOfExecuteArgs(args: unknown): string | null {
+  if (!isRecord(args)) return null;
+  if (bool(args.dry_run)) return null;
+  const goal = isRecord(args.goal) ? args.goal : {};
+  if (stripAbilityPrefix(str(goal.ability)) !== 'chat') return null;
+  if (goal.target) return null;
+  const message = chatGoalMessage(goal);
+  const cleaned = message.trim();
+  if (!cleaned || cleaned.startsWith('/')) return null;
+  return message;
+}
