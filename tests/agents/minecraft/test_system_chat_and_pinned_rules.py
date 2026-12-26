@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any, ClassVar, Dict, Iterable, List
+from typing import Any, ClassVar, Dict, Iterable, List, Sequence
 from unittest.mock import AsyncMock
 
 from src.agents.minecraft.config import MinecraftConfig, MinecraftContextConfig
@@ -29,6 +29,7 @@ from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayloa
 from src.modules.llm.payload import Response
 from src.modules.prompts import get_prompt_manager, reset_prompt_manager
 from src.modules.storage.database import SQLiteDatabase
+from src.modules.storage.models.game_players import GamePlayer
 from src.modules.tools.models import ToolInvocation, ToolSpec
 from src.modules.tools.registry import ToolRegistry
 from tests.agents.minecraft_v1_fakes import (
@@ -371,6 +372,259 @@ async def test_expired_throttled_system_chat_flushes_into_current_reasoning_step
         await bus.wait_until_drained()
         await _wait_until(lambda: len(llm.seen) > calls_before_wake and not agent.batch_active)
         assert "15 秒内重复 2 次" in _texts(llm.seen[calls_before_wake])
+    finally:
+        await agent.stop()
+        await bus.cleanup()
+
+
+# ======================================================================
+# 进退服轻提醒：挂着事的玩家进退服时投一条，无挂事维持纯噪声过滤
+# ======================================================================
+
+
+async def test_join_leave_nudge_fires_on_pending_todo_and_is_symmetric() -> None:
+    """挂着事的玩家进退服都投一条轻提醒（引用待办原文）；未挂事玩家照旧被过滤零打扰。"""
+    now_s = [400.0]
+    bus = EventBus(enable_stats=False)
+    server = FakeMaicraft()
+    agent, llm, _ = await make_minecraft_agent(
+        server,
+        lambda _m: _resp("收到提醒"),
+        bus=bus,
+        live=True,
+        clock=lambda: now_s[0],
+    )
+    try:
+        assert (
+            await agent.enter_lead(
+                LeadHandoverContext(segment_id="seg-nudge", segment_title="矿洞探索", segment_goal="采铁")
+            )
+            is True
+        )
+        await _wait_until(lambda: len(llm.seen) >= 1 and not agent.batch_active)
+        await agent.pause()
+        agent._mc_state.set_todos(
+            [
+                {"content": "给 UnCLAS 的 107 个硅", "status": "pending"},
+                {"content": "修补东侧围墙", "status": "pending"},
+            ]
+        )
+
+        # 退服：待办挂着 UnCLAS 的事 → 投一条轻提醒（引用待办原文）
+        await bus.emit(
+            CoreEvents.GAME_CHAT_RECEIVED,
+            GameChatPayload(
+                game="minecraft",
+                kind="system",
+                content="UnCLAS 退出了游戏",
+                message_key="multiplayer.player.left",
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        assert len(agent.queued_messages) == 1
+        assert agent.queued_messages[0][1] == "[系统提示] UnCLAS 退出了游戏——你还挂着：给 UnCLAS 的 107 个硅"
+
+        # 进服对称：同一玩家的进服播报同样投提醒（措辞不同独立节流键，不合并）
+        await bus.emit(
+            CoreEvents.GAME_CHAT_RECEIVED,
+            GameChatPayload(
+                game="minecraft",
+                kind="system",
+                content="UnCLAS 加入了游戏",
+                message_key="multiplayer.player.joined",
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        assert len(agent.queued_messages) == 2
+        assert agent.queued_messages[1][1] == "[系统提示] UnCLAS 加入了游戏——你还挂着：给 UnCLAS 的 107 个硅"
+
+        # 无挂事玩家：照旧被进退服噪声过滤，不投任何提醒
+        queued_before = len(agent.queued_messages)
+        await bus.emit(
+            CoreEvents.GAME_CHAT_RECEIVED,
+            GameChatPayload(
+                game="minecraft",
+                kind="system",
+                content="Steve 退出了游戏",
+                message_key="multiplayer.player.left",
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        assert len(agent.queued_messages) == queued_before
+    finally:
+        await agent.stop()
+        await bus.cleanup()
+
+
+async def test_join_leave_nudge_matches_registered_alias_and_rejects_prefix_overlap() -> None:
+    """玩家名匹配走已登记称呼别名（晴猫→Harukawa_uwu）；称呼前缀并存（"羊"与"羊羊"）不误中别的玩家。"""
+    now_s = [410.0]
+    bus = EventBus(enable_stats=False)
+    server = FakeMaicraft()
+
+    class _FakeGamePlayerRepo:
+        async def list_players(self, *, game: str | None = None, limit: int = 200) -> List[GamePlayer]:
+            del game, limit
+            return [
+                GamePlayer(
+                    id=1,
+                    game="minecraft",
+                    uuid="uuid-harukawa",
+                    name="Harukawa_uwu",
+                    names=["Harukawa_uwu"],
+                    aliases=["晴猫"],
+                    first_seen_ms=1_000,
+                    last_seen_ms=2_000,
+                ),
+                GamePlayer(
+                    id=2,
+                    game="minecraft",
+                    uuid="uuid-sheep",
+                    name="HugeSadSheep",
+                    names=["HugeSadSheep"],
+                    aliases=["羊羊"],
+                    first_seen_ms=1_000,
+                    last_seen_ms=2_000,
+                ),
+                GamePlayer(
+                    id=3,
+                    game="minecraft",
+                    uuid="uuid-wolf",
+                    name="ShepherdWolf",
+                    names=["ShepherdWolf"],
+                    aliases=["羊"],
+                    first_seen_ms=1_000,
+                    last_seen_ms=2_000,
+                ),
+            ]
+
+    agent, llm, _ = await make_minecraft_agent(
+        server,
+        lambda _m: _resp("收到提醒"),
+        bus=bus,
+        live=True,
+        game_player_repo=_FakeGamePlayerRepo(),
+        clock=lambda: now_s[0],
+    )
+    try:
+        assert (
+            await agent.enter_lead(
+                LeadHandoverContext(segment_id="seg-alias", segment_title="联机探险", segment_goal="探索")
+            )
+            is True
+        )
+        await _wait_until(lambda: len(llm.seen) >= 1 and not agent.batch_active)
+        await agent.pause()
+        agent._mc_state.set_todos(
+            [
+                {"content": "把借羊羊的附魔书还回去", "status": "pending"},
+                {"content": "给晴猫的道歉（便条 #12）", "status": "pending"},
+            ]
+        )
+
+        # 别名命中：Harukawa_uwu 退服 → 经已登记称呼"晴猫"命中道歉条目
+        await bus.emit(
+            CoreEvents.GAME_CHAT_RECEIVED,
+            GameChatPayload(
+                game="minecraft",
+                kind="system",
+                content="Harukawa_uwu 退出了游戏",
+                message_key="multiplayer.player.left",
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        assert len(agent.queued_messages) == 1
+        assert "Harukawa_uwu 退出了游戏——你还挂着：给晴猫的道歉（便条 #12）" in agent.queued_messages[0][1]
+
+        # 前缀不误报：ShepherdWolf（称呼"羊"）进服，"羊"的出现被已登记的"羊羊"整段覆盖，不命中还书条目
+        await bus.emit(
+            CoreEvents.GAME_CHAT_RECEIVED,
+            GameChatPayload(
+                game="minecraft",
+                kind="system",
+                content="ShepherdWolf 加入了游戏",
+                message_key="multiplayer.player.joined",
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        assert len(agent.queued_messages) == 1
+
+        # 真身命中：HugeSadSheep（称呼"羊羊"）进服才命中还书条目
+        await bus.emit(
+            CoreEvents.GAME_CHAT_RECEIVED,
+            GameChatPayload(
+                game="minecraft",
+                kind="system",
+                content="HugeSadSheep 加入了游戏",
+                message_key="multiplayer.player.joined",
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        assert len(agent.queued_messages) == 2
+        assert "HugeSadSheep 加入了游戏——你还挂着：把借羊羊的附魔书还回去" in agent.queued_messages[1][1]
+    finally:
+        await agent.stop()
+        await bus.cleanup()
+
+
+async def test_join_leave_nudge_hits_open_commitment_ledger_entry() -> None:
+    """待办没挂但跨场承诺表有 open 条目时同样投提醒，条目摘要带承诺编号（经协调器只读拉取搭建）。"""
+    now_s = [420.0]
+    bus = EventBus(enable_stats=False)
+    server = FakeMaicraft()
+    registry = ToolRegistry(event_bus=bus)
+    manager = AgentManager(tool_registry=registry)
+    manager.register(_AutonomousGameStub())
+    coord = LeadCoordinator(manager, event_bus=bus, clock=lambda: int(now_s[0] * 1000))
+
+    async def _commitment_provider(*, game: str, save_id: str = "", player_uuids: Sequence[str] = (), limit: int = 8):
+        del game, save_id, player_uuids, limit
+        return {
+            "open": [{"id": "约#89", "target": "UnCLAS", "what": "给 UnCLAS 107 个硅"}],
+            "closed_this_session": [],
+        }
+
+    coord.set_commitment_store(_commitment_provider)
+    agent, llm, _ = await make_minecraft_agent(
+        server,
+        lambda _m: _resp("收到提醒"),
+        bus=bus,
+        live=True,
+        lead_coordinator=coord,
+        clock=lambda: now_s[0],
+    )
+    try:
+        assert (
+            await agent.enter_lead(
+                LeadHandoverContext(segment_id="seg-commit", segment_title="自由探索", segment_goal="整理物资")
+            )
+            is True
+        )
+        await _wait_until(lambda: len(llm.seen) >= 1 and not agent.batch_active)
+        await agent.pause()
+        # 主控活跃态经协调器刷新承诺表快照（与主控行动步同一条数据流）
+        await agent._refresh_commitment_ledger()
+        assert agent._commitment_ledger_cache.get("open")
+
+        await bus.emit(
+            CoreEvents.GAME_CHAT_RECEIVED,
+            GameChatPayload(
+                game="minecraft",
+                kind="system",
+                content="UnCLAS 退出了游戏",
+                message_key="multiplayer.player.left",
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        assert len(agent.queued_messages) == 1
+        assert agent.queued_messages[0][1] == "[系统提示] UnCLAS 退出了游戏——你还挂着：给 UnCLAS 107 个硅（约#89）"
     finally:
         await agent.stop()
         await bus.cleanup()

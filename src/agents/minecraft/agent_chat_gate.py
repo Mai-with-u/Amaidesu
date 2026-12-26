@@ -35,9 +35,20 @@ from .agent_react import _FAULT_FATAL_MODEL
 from .config import _GAME
 
 # 纯进退服系统消息键前缀与常见中英文纯进退服文本正则（仅过滤进退服噪声，不拦截权限/领地/插件反馈）
-_SYSTEM_JOIN_LEAVE_KEY_PREFIXES = ("multiplayer.player.joined", "multiplayer.player.left")
+_SYSTEM_JOIN_KEY_PREFIX = "multiplayer.player.joined"
+_SYSTEM_LEAVE_KEY_PREFIX = "multiplayer.player.left"
+_SYSTEM_JOIN_LEAVE_KEY_PREFIXES = (_SYSTEM_JOIN_KEY_PREFIX, _SYSTEM_LEAVE_KEY_PREFIX)
 _SYSTEM_JOIN_LEAVE_TEXT_RE = re.compile(
     r"^(?:[\[\(]?[+-][\]\)]?\s*\S+|\S+(?:\s*\([^)]+\))?\s*(?:joined the game|left the game|加入了游戏|退出了游戏|离开了游戏)\s*[.。!！]?)$",
+    re.IGNORECASE,
+)
+
+# 进退服播报的玩家名提取正则：与噪声判据同构，另捕获玩家名与进出措辞（键缺方向时按文本判）
+_SYSTEM_JOIN_LEAVE_PLAYER_TEXT_RE = re.compile(
+    r"^(?:"
+    r"[\[\(]?(?P<sign>[+-])[\]\)]?\s*(?P<name_prefixed>\S+)"
+    r"|(?P<name_sentenced>\S+)(?:\s*\([^)]+\))?\s*(?P<verb>joined the game|left the game|加入了游戏|退出了游戏|离开了游戏)\s*[.。!！]?"
+    r")$",
     re.IGNORECASE,
 )
 
@@ -53,6 +64,97 @@ def _is_system_join_leave_noise(content: str, message_key: str) -> bool:
     if not cleaned:
         return True
     return bool(_SYSTEM_JOIN_LEAVE_TEXT_RE.match(cleaned))
+
+
+def _extract_join_leave_player(content: str, message_key: str) -> Optional[Tuple[str, bool]]:
+    """从纯进退服系统播报提取 ``(玩家名, 是否进服)``；非纯进退服文本返回 None。
+
+    玩家名取自播报文本（含 ``[+] 名字`` 与 ``名字 加入了游戏`` 两种常见形态，与噪声判据同构）；
+    进出方向优先按翻译键前缀判定，无键时按措辞与符号判断。带空格的玩家名不在提取范围内
+    （这类播报本就被键判据整条过滤，维持现状）。
+    """
+    cleaned = " ".join((content or "").split())
+    match = _SYSTEM_JOIN_LEAVE_PLAYER_TEXT_RE.match(cleaned)
+    if match is None:
+        return None
+    name = " ".join((match.group("name_prefixed") or match.group("name_sentenced") or "").split())
+    if not name:
+        return None
+    if message_key.startswith(_SYSTEM_JOIN_KEY_PREFIX):
+        joined = True
+    elif message_key.startswith(_SYSTEM_LEAVE_KEY_PREFIX):
+        joined = False
+    elif match.group("sign") is not None:
+        joined = match.group("sign") == "+"
+    else:
+        verb = (match.group("verb") or "").casefold()
+        joined = verb.startswith("joined") or "加入" in verb
+    return name, joined
+
+
+def _is_ascii_name_char(ch: str) -> bool:
+    """该字符是否属于 ASCII 名字字符（字母/数字/下划线），用于全名匹配的边界判定。"""
+    return ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9") or ch == "_"
+
+
+def _folded_covering_names(aliases_by_name: Mapping[str, Tuple[str, ...]]) -> Tuple[str, ...]:
+    """把玩家称呼索引里的全部名字（账号名与称呼）折叠为 casefold 去重元组，供全名匹配的前缀覆盖判。"""
+    folded: List[str] = []
+    seen: set[str] = set()
+    for account, aliases in aliases_by_name.items():
+        for raw in (account, *aliases):
+            name = " ".join(str(raw).split()).casefold()
+            if name and name not in seen:
+                folded.append(name)
+                seen.add(name)
+    return tuple(folded)
+
+
+def _covered_by_longer_name(
+    folded_text: str,
+    idx: int,
+    end: int,
+    folded_name: str,
+    folded_coverings: Sequence[str],
+) -> bool:
+    """判断 [idx, end) 处的名字出现是否被某条更长的已登记名字在同位置整段覆盖。"""
+    for other in folded_coverings:
+        if len(other) <= len(folded_name):
+            continue
+        pos = folded_text.find(other, max(0, idx - (len(other) - len(folded_name))))
+        while pos != -1 and pos <= idx:
+            if pos + len(other) >= end:
+                return True
+            pos = folded_text.find(other, pos + 1)
+    return False
+
+
+def _name_occurs_in_text(name: str, text: str, folded_coverings: Sequence[str] = ()) -> bool:
+    """全名匹配：name 在 text 中整段出现；该出现被更长的已登记名字覆盖时不算命中。
+
+    覆盖判防称呼前缀误中（别名"羊"不得凭"羊羊"的出现命中——"羊羊"若已登记，此处属它）。
+    ASCII 名字另要求出现处前后不接字母/数字/下划线（账号名不得是更长账号的前缀截断）；
+    中文等无词边界文字不做前后界判定（"给晴猫的道歉"里"晴猫"贴着汉字是常态）。
+    """
+    folded_text = text.casefold()
+    folded_name = name.casefold()
+    if not folded_name or not folded_text:
+        return False
+    require_ascii_boundary = _is_ascii_name_char(folded_name[0])
+    start = 0
+    while True:
+        idx = folded_text.find(folded_name, start)
+        if idx < 0:
+            return False
+        end = idx + len(folded_name)
+        if not _covered_by_longer_name(folded_text, idx, end, folded_name, folded_coverings):
+            if not require_ascii_boundary:
+                return True
+            before_ok = idx == 0 or not _is_ascii_name_char(folded_text[idx - 1])
+            after_ok = end >= len(folded_text) or not _is_ascii_name_char(folded_text[end])
+            if before_ok and after_ok:
+                return True
+        start = idx + 1
 
 
 # MaiCraft ChatTask 仅在非命令普通公屏消息实际提交成功后才写入 attempts 的固定标识
@@ -464,6 +566,66 @@ class ChatGateMixin:
         self._player_alias_cache_at = now_s
         return by_uuid, by_name
 
+    def _find_pending_item_for_player(
+        self,
+        player_name: str,
+        aliases_by_name: Mapping[str, Tuple[str, ...]],
+    ) -> Optional[str]:
+        """查挂着该玩家的事，返回第一条命中的条目摘要；无命中返回 None。
+
+        查找范围与顺序：未完结待办（status 非 done，含副屏便条衍生的 ``#编号`` 条目）、
+        open 跨场承诺表快照。匹配名集=播报账号名 + 该账号已登记的常用称呼；
+        全表已登记名字做覆盖参照，防止称呼前缀（如"羊"与"羊羊"并存）误中别的玩家。
+        """
+        folded_account = " ".join(player_name.split()).casefold()
+        candidates = [player_name]
+        candidate_keys = {player_name.casefold()}
+        for alias in aliases_by_name.get(folded_account, ()):
+            alias_text = " ".join(str(alias).split())
+            if alias_text and alias_text.casefold() not in candidate_keys:
+                candidates.append(alias_text)
+                candidate_keys.add(alias_text.casefold())
+        coverings = _folded_covering_names(aliases_by_name)
+        for todo in self._mc_state.todos:
+            if todo.status == "done":
+                continue
+            text = " ".join(todo.content.split())
+            if any(_name_occurs_in_text(name, text, coverings) for name in candidates):
+                return text
+        for entry in self._commitment_ledger_cache.get("open") or ():
+            if not isinstance(entry, Mapping):
+                continue
+            what = " ".join(str(entry.get("what") or "").split())
+            target = " ".join(str(entry.get("target") or "").split())
+            if any(
+                _name_occurs_in_text(name, text, coverings) for name in candidates for text in (what, target) if text
+            ):
+                commitment_id = " ".join(str(entry.get("id") or "").split())
+                return f"{what}（{commitment_id}）" if commitment_id else what
+        return None
+
+    async def _nudge_pending_items_on_join_leave(self, content: str, message_key: str) -> None:
+        """挂着事的玩家进退服时投一条轻提醒（进退服对称）；无挂事时不投，维持纯进退服噪声过滤。
+
+        玩家进出时模型侧不再重读在线名单，挂着待办/便条/承诺的玩家退场容易无人察觉——
+        播报到达处顺带机械核对一遍挂事来源，命中才经系统提示通道投递（同一玩家短窗内
+        重复进出由该通道的节流归并），未命中零打扰。
+        """
+        extracted = _extract_join_leave_player(content, message_key)
+        if extracted is None:
+            return
+        player_name, joined = extracted
+        _aliases_by_uuid, aliases_by_name = await self._get_player_alias_index()
+        item = self._find_pending_item_for_player(player_name, aliases_by_name)
+        if item is None:
+            return
+        action = "加入了游戏" if joined else "退出了游戏"
+        self._logger.info(f"进退服轻提醒命中挂事条目：{player_name} {action}——{item}")
+        self._enqueue_system_chat_notice(
+            f"{player_name} {action}——你还挂着：{item}",
+            message_key=message_key,
+        )
+
     async def _on_game_chat(self, event_name: str, payload: GameChatPayload, source: str) -> None:
         """``game.chat.received`` 回调：
         1. 玩家游戏公屏：主控态经游戏公屏门控（2 秒短合并窗、防刷屏、24 格/2 分钟分级唤醒、远处旁听滑窗）处理，
@@ -585,7 +747,11 @@ class ChatGateMixin:
         if not (self._live_active and (self._in_lead_mode or not self._task_run_state.finished)):
             return
         content = " ".join((payload.content or "").split())
-        if not content or _is_system_join_leave_noise(content, payload.message_key):
+        if not content:
+            return
+        if _is_system_join_leave_noise(content, payload.message_key):
+            # 纯进退服噪声默认过滤；挂着事的玩家进出时先经系统提示通道投一条轻提醒再维持过滤
+            await self._nudge_pending_items_on_join_leave(content, payload.message_key)
             return
         detail = " ".join((payload.detail or "").split())
         self._enqueue_system_chat_notice(
