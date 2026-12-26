@@ -8,7 +8,11 @@
      framework_delegate（主播 Agent 派活给游戏 Agent）同款分流：徽标改已受理/已排队，
      头行尾缀目标 Agent，正文为指令与执行方复述（均 2 行钳制 + 合并展开开关）。
      framework_commentary（游戏 Agent 主控期向主播提交解说素材）同款分流：徽标按受理
-     回执显示已播出/已记录·节流等同义，正文为解说摘要全文（2 行钳制 + 展开开关） -->
+     回执显示已播出/已记录·节流等同义，正文为解说摘要全文（2 行钳制 + 展开开关）。
+     minecraft_notebook / minecraft_todo / minecraft_rules（游戏 Agent 的工作文档工具）
+     同款分流：头行跟变更摘要（+N −N 行计数 / 完成新增移除计数 / 钉住解除短编号），
+     正文默认展开——notebook 行级 diff、todo 条目级 diff（约 10 行钳制 + 展开开关）、
+     rules 单行操作详情。diff 是运营信息，compact（观众视角）不渲染正文 -->
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { CopyDocument } from '@element-plus/icons-vue';
@@ -23,14 +27,25 @@ import {
   isFrameworkCommentaryCard,
   isFrameworkDelegateCard,
   isMinecraftExecuteEntry,
+  isMinecraftNotebookCard,
+  isMinecraftRulesCard,
+  isMinecraftTodoCard,
   maicraftExecuteSummary,
   minecraftGoalIdOf,
   minecraftGoalOperationOf,
+  notebookChangeSummary,
+  notebookWriteSummary,
+  rulesActionSummary,
+  todoChangeSummary,
+  todoWriteSummary,
 } from '@/utils/liveTools';
 import type {
   FrameworkCommentarySummary,
   FrameworkDelegateSummary,
   MinecraftExecuteSummary,
+  NotebookWriteSummary,
+  RulesActionSummary,
+  TodoWriteSummary,
 } from '@/utils/liveTools';
 import { useTimelineCardHost } from './context';
 import type { CardProps } from './registry';
@@ -187,6 +202,8 @@ onMounted(() =>
   nextTick(() => {
     measureDelegateOverflow();
     measureCommentaryOverflow();
+    measureNotebookOverflow();
+    measureTodoOverflow();
   }),
 );
 watch(delegate, () => {
@@ -237,6 +254,62 @@ watch(commentary, () => {
   commentaryExpanded.value = false;
   commentaryLinesEl.value = [];
   nextTick(measureCommentaryOverflow);
+});
+
+// 工作文档工具卡面（minecraft_notebook / minecraft_todo / minecraft_rules）：
+// 按工具名分流（失败卡与缺 prev 快照的历史事件已在各守卫内排除，走通用错误路径）。
+// notebook/todo 展示覆盖前后的 diff，rules 展示钉住/解除操作
+const notebook = computed<NotebookWriteSummary | null>(() => {
+  if (!isMinecraftNotebookCard(props.entry)) return null;
+  const d = toolDetail(props.entry);
+  return notebookWriteSummary(d.args, d.result);
+});
+const todo = computed<TodoWriteSummary | null>(() => {
+  if (!isMinecraftTodoCard(props.entry)) return null;
+  const d = toolDetail(props.entry);
+  return todoWriteSummary(d.args, d.result);
+});
+const rules = computed<RulesActionSummary | null>(() => {
+  if (!isMinecraftRulesCard(props.entry)) return null;
+  const d = toolDetail(props.entry);
+  return rulesActionSummary(d.args, d.result);
+});
+
+// diff 正文的钳制/量测/展开：与 delegate 指令行同构（收起约 10 行，展开开关放开），
+// notebook 与 todo 各自一套卡实例自持的展开状态
+const notebookExpanded = ref(false);
+const notebookOverflow = ref(false);
+const notebookDiffEl = ref<HTMLElement | null>(null);
+
+function measureNotebookOverflow(): void {
+  const el = notebookDiffEl.value;
+  notebookOverflow.value = el != null && el.scrollHeight > el.clientHeight + 1;
+}
+
+function toggleNotebookExpand(): void {
+  notebookExpanded.value = !notebookExpanded.value;
+}
+
+const todoExpanded = ref(false);
+const todoOverflow = ref(false);
+const todoDiffEl = ref<HTMLElement | null>(null);
+
+function measureTodoOverflow(): void {
+  const el = todoDiffEl.value;
+  todoOverflow.value = el != null && el.scrollHeight > el.clientHeight + 1;
+}
+
+function toggleTodoExpand(): void {
+  todoExpanded.value = !todoExpanded.value;
+}
+
+watch(notebook, () => {
+  notebookExpanded.value = false;
+  nextTick(measureNotebookOverflow);
+});
+watch(todo, () => {
+  todoExpanded.value = false;
+  nextTick(measureTodoOverflow);
 });
 
 /** vue-json-pretty 的 data 仅接受 JSON 结构；事件 payload 来自线上数据用 JSON 往返归一化
@@ -322,6 +395,17 @@ async function copyText(text: string): Promise<void> {
       >
         {{ entry.badge }}
       </span>
+      <!-- 工作文档卡头行的变更摘要小段（+N −N 行计数 / 完成·新增·移除计数 / 钉住·解除短编号），
+           紧跟成功徽标；与徽标同一 compact 口径（观众视角不渲染） -->
+      <span v-if="notebook && !host.compact" class="workdoc-summary">
+        {{ notebookChangeSummary(notebook) }}
+      </span>
+      <span v-else-if="todo && !host.compact" class="workdoc-summary">
+        {{ todoChangeSummary(todo) }}
+      </span>
+      <span v-else-if="rules && !host.compact" class="workdoc-summary">
+        {{ rules.headline }}
+      </span>
       <!-- 来源徽标（中性色，与状态徽标区分不抢视觉）；派活卡换成目标 Agent（游戏色） -->
       <span v-if="delegate" class="act-source is-delegate-target" :title="delegate.targetAgent">
         → {{ delegate.targetAgent || '游戏 Agent' }}
@@ -329,13 +413,27 @@ async function copyText(text: string): Promise<void> {
       <span v-else-if="entry.source" class="act-source">{{ entry.source }}</span>
       <!-- 参数药丸并入头行：超宽整体截断，完整参数在载荷区；入参为空时回退纯文本正文。
            专用卡面头行不塞药丸——要点在第 2 行平文展示 -->
-      <div v-if="!exec && !delegate && !commentary && entry.argPills.length > 0" class="act-args">
+      <div
+        v-if="
+          !exec &&
+          !delegate &&
+          !commentary &&
+          !notebook &&
+          !todo &&
+          !rules &&
+          entry.argPills.length > 0
+        "
+        class="act-args"
+      >
         <span v-for="pill in entry.argPills" :key="pill.key" class="arg-pill">
           <span class="arg-key">{{ pill.key }}</span>
           <span class="arg-value">{{ pill.value }}</span>
         </span>
       </div>
-      <p v-else-if="!exec && !delegate && !commentary && entry.text" class="act-text">
+      <p
+        v-else-if="!exec && !delegate && !commentary && !notebook && !todo && !rules && entry.text"
+        class="act-text"
+      >
         {{ entry.text }}
       </p>
       <span class="grow" />
@@ -461,6 +559,67 @@ async function copyText(text: string): Promise<void> {
       >
         {{ commentaryExpanded ? '收起 ▴' : '展开 ▾' }}
       </button>
+    </div>
+    <!-- minecraft_notebook 专用正文：行级 diff（删除行 − 红 / 新增行 + 绿 / 未变行次要色），
+         默认展开；约 10 行以上钳制 + 展开开关（溢出量测与 delegate 指令行同款） -->
+    <div v-else-if="notebook && !host.compact" class="workdoc-body">
+      <div ref="notebookDiffEl" class="notebook-diff" :class="{ 'is-clamped': !notebookExpanded }">
+        <p
+          v-for="(line, i) in notebook.lines"
+          :key="i"
+          class="diff-line"
+          :class="`is-${line.type}`"
+        >
+          <span class="diff-mark">{{
+            line.type === 'added' ? '+' : line.type === 'removed' ? '−' : ' '
+          }}</span>
+          <span class="diff-text">{{ line.text }}</span>
+        </p>
+      </div>
+      <button
+        v-if="notebookOverflow"
+        type="button"
+        class="workdoc-toggle"
+        :title="notebookExpanded ? '收起' : '展开全文'"
+        @click.stop="toggleNotebookExpand"
+      >
+        {{ notebookExpanded ? '收起 ▴' : '展开 ▾' }}
+      </button>
+    </div>
+    <!-- minecraft_todo 专用正文：条目级 diff 三组（状态变化 → 新增 → 移除），默认展开；
+         约 10 行以上钳制 + 展开开关。改写措辞的条目落成移除+新增一对，不做模糊匹配 -->
+    <div v-else-if="todo && !host.compact" class="workdoc-body">
+      <div ref="todoDiffEl" class="todo-diff" :class="{ 'is-clamped': !todoExpanded }">
+        <p v-for="(change, i) in todo.statusChanges" :key="`c${i}`" class="todo-change-line">
+          <span class="diff-text">{{ change.content }}</span>
+          <span class="todo-status-flow">{{ change.fromLabel }} → {{ change.toLabel }}</span>
+        </p>
+        <p v-for="(item, i) in todo.added" :key="`a${i}`" class="diff-line is-added">
+          <span class="diff-mark">+</span>
+          <span class="diff-text">{{ item.content }}</span>
+        </p>
+        <p v-for="(item, i) in todo.removed" :key="`r${i}`" class="diff-line is-removed">
+          <span class="diff-mark">−</span>
+          <span class="diff-text">{{ item.content }}</span>
+        </p>
+      </div>
+      <button
+        v-if="todoOverflow"
+        type="button"
+        class="workdoc-toggle"
+        :title="todoExpanded ? '收起' : '展开全文'"
+        @click.stop="toggleTodoExpand"
+      >
+        {{ todoExpanded ? '收起 ▴' : '展开 ▾' }}
+      </button>
+    </div>
+    <!-- minecraft_rules 专用正文：单行操作详情（durable 语义 + 规矩全文，超宽截断）；
+         list 操作只看头行摘要（查看了规矩 · N 条），无正文 -->
+    <div v-else-if="rules && rules.ruleText && !host.compact" class="workdoc-body">
+      <p class="rules-line">
+        <span v-if="rules.durableLabel" class="rules-durable">{{ rules.durableLabel }}</span>
+        <span class="rules-text">{{ rules.ruleText }}</span>
+      </p>
     </div>
     <p v-else-if="entry.note" class="act-note">{{ entry.note }}</p>
     <!-- 参数/结果载荷区：compact 下不渲染（首页保持紧凑）；detail 为空时整段不渲染。
@@ -828,6 +987,99 @@ async function copyText(text: string): Promise<void> {
 }
 .commentary-toggle:hover {
   color: var(--text-primary);
+}
+
+/* 工作文档工具卡面（minecraft_notebook/todo/rules）：头行变更摘要是次要色小段，
+   正文为 diff/操作详情——删除行红、新增行绿（文字色调，卡面底色保持中性）；
+   钳制收起约 10 行，展开开关与 delegate/commentary 同款 */
+.workdoc-summary {
+  flex-shrink: 0;
+  max-width: 30ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+.workdoc-body {
+  margin-top: 4px;
+  min-width: 0;
+}
+.notebook-diff,
+.todo-diff {
+  min-width: 0;
+}
+.notebook-diff.is-clamped,
+.todo-diff.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 10;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.workdoc-toggle {
+  display: block;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 11px;
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+}
+.workdoc-toggle:hover {
+  color: var(--text-primary);
+}
+.diff-line {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+.diff-mark {
+  display: inline-block;
+  width: 1.3ch;
+  margin-right: 2px;
+  font-weight: 600;
+  white-space: pre;
+}
+.diff-line.is-added {
+  color: var(--color-success);
+}
+.diff-line.is-removed {
+  color: var(--color-danger);
+}
+.todo-change-line {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  word-break: break-word;
+  /* 与 diff 行的前缀列对齐（状态变化行不带 +/- 前缀） */
+  padding-left: calc(1.3ch + 2px);
+}
+.todo-status-flow {
+  margin-left: 6px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.rules-line {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rules-durable {
+  margin-right: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 .act-tool {

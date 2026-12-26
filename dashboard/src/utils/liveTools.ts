@@ -1,12 +1,16 @@
 // 工具条目的专用解析：按工具名分流的卡面取值与条目判定
 //
-// 直播时间线里有三类工具调用不走通用工具卡，各有专用卡面，这里装它们专属的解析：
+// 直播时间线里有六类工具调用不走通用工具卡，各有专用卡面，这里装它们专属的解析：
 //   - maicraft_execute：游戏 Agent 下达 Minecraft 目标的调用。卡面取能力名、意图句、
 //     要点、分步计划与结果总结
 //   - framework_delegate：委派（主播 Agent 交给游戏 Agent 去做的一件事）。卡面取
 //     目标 Agent、指令原文、执行方复述与受理态
 //   - framework_commentary：解说素材提交（游戏 Agent 主控期向主播提交的解说摘要）。
 //     卡面取摘要原文与受理徽标（已播出/已记录·节流等语义）
+//   - minecraft_notebook / minecraft_todo / minecraft_rules：游戏 Agent 的工作文档
+//     工具（工作笔记 / 待办 / 钉住规矩槽）。write 类卡面展示覆盖前后的 diff，
+//     rules 卡面展示钉住/解除操作；覆盖前内容靠回执里的 prev_* 快照字段，历史
+//     事件缺该字段时退回通用卡面
 // 另有 maicraft_goal 的 goal_id / operation 读取：maicraft_execute 卡、进度查询卡与
 // 任务终态三者按 goal_id 关联。
 //
@@ -302,4 +306,312 @@ export function isFrameworkCommentaryCard(entry: ShowEntry): boolean {
  *  映射规则统一收口在 liveFeed.leadCommentaryBadge */
 export function frameworkCommentaryBadge(_args: unknown, result: unknown): string {
   return leadCommentaryBadge(commentaryResultOf(result));
+}
+
+// 行级 diff 纯函数（minecraft_notebook / minecraft_todo 的卡面取值共用）
+
+/** diff 行：same = 前后都有 / added = 本次新增 / removed = 本次删除 */
+export interface DiffLine {
+  type: 'same' | 'added' | 'removed';
+  text: string;
+}
+
+/** 行级 LCS diff。文档上限 2000 字符、条目都是短行，O(行数²) 的动态规划
+ *  完全够用，不为此引入第三方 diff 库 */
+export function lineDiff(prevLines: string[], nextLines: string[]): DiffLine[] {
+  const n = prevLines.length;
+  const m = nextLines.length;
+  // lcs[i][j] = prevLines[i..] 与 nextLines[j..] 的最长公共子序列长度
+  const lcs: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      lcs[i][j] =
+        prevLines[i] === nextLines[j]
+          ? lcs[i + 1][j + 1] + 1
+          : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+    }
+  }
+  const lines: DiffLine[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (prevLines[i] === nextLines[j]) {
+      lines.push({ type: 'same', text: prevLines[i] });
+      i += 1;
+      j += 1;
+    } else if (lcs[i + 1][j] >= lcs[i][j + 1]) {
+      lines.push({ type: 'removed', text: prevLines[i] });
+      i += 1;
+    } else {
+      lines.push({ type: 'added', text: nextLines[j] });
+      j += 1;
+    }
+  }
+  while (i < n) {
+    lines.push({ type: 'removed', text: prevLines[i] });
+    i += 1;
+  }
+  while (j < m) {
+    lines.push({ type: 'added', text: nextLines[j] });
+    j += 1;
+  }
+  return lines;
+}
+
+// minecraft_notebook 专用卡面解析（工作笔记 write：行级 diff 展示覆盖前后）
+
+/** minecraft_notebook 工具的 actor 判定（actor = 工具全名，来自 fromToolResult） */
+export function isMinecraftNotebookEntry(entry: ShowEntry): boolean {
+  return entry.kind === 'tool' && entry.actor === 'minecraft_notebook';
+}
+
+/** notebook write 卡面的取值结果：lines 渲染 diff 正文，计数渲染头行摘要 */
+export interface NotebookWriteSummary {
+  /** 覆盖前全文（result.prev_content） */
+  prevContent: string;
+  /** 覆盖后全文（args.content） */
+  newContent: string;
+  /** 新增行数（头行 +N） */
+  addedCount: number;
+  /** 删除行数（头行 −N） */
+  removedCount: number;
+  /** 对齐后的行序列（diff 正文） */
+  lines: DiffLine[];
+}
+
+/** notebook write 的入参与结果 → diff 取值。解析不出 write 入参或缺覆盖前快照
+ *  （result.prev_content，改造前落库的历史事件）时返回 null，调用方退回通用卡面。
+ *  content 为空串是合法 write（清空笔记），照常进专用卡面 */
+export function notebookWriteSummary(args: unknown, result: unknown): NotebookWriteSummary | null {
+  if (!isRecord(args) || str(args.action) !== 'write') return null;
+  if (typeof args.content !== 'string') return null;
+  if (!isRecord(result) || typeof result.prev_content !== 'string') return null;
+  const prevContent = result.prev_content;
+  const newContent = args.content;
+  // 空文档是"没有行"而不是"一个空行"：清空笔记的 diff 里不该出现新增的空行
+  const prevLines = prevContent === '' ? [] : prevContent.split('\n');
+  const newLines = newContent === '' ? [] : newContent.split('\n');
+  const lines = lineDiff(prevLines, newLines);
+  return {
+    prevContent,
+    newContent,
+    addedCount: lines.filter(line => line.type === 'added').length,
+    removedCount: lines.filter(line => line.type === 'removed').length,
+    lines,
+  };
+}
+
+/** notebook 卡头行的变更摘要：+新增 −删除 计数；前后一致显示"无变化" */
+export function notebookChangeSummary(summary: NotebookWriteSummary): string {
+  const parts: string[] = [];
+  if (summary.addedCount > 0) parts.push(`+${summary.addedCount}`);
+  if (summary.removedCount > 0) parts.push(`−${summary.removedCount}`);
+  return parts.length > 0 ? parts.join(' ') : '无变化';
+}
+
+/** 是否走 notebook write 专用卡面：失败卡与缺 prev 快照的历史事件不进（走通用路径） */
+export function isMinecraftNotebookCard(entry: ShowEntry): boolean {
+  if (!isMinecraftNotebookEntry(entry) || entry.failed) return false;
+  return notebookWriteSummary(entry.detail?.args, entry.detail?.result) !== null;
+}
+
+// minecraft_todo 专用卡面解析（待办 write：条目级 diff，按状态变化/新增/移除分组）
+
+/** minecraft_todo 工具的 actor 判定（actor = 工具全名，来自 fromToolResult） */
+export function isMinecraftTodoEntry(entry: ShowEntry): boolean {
+  return entry.kind === 'tool' && entry.actor === 'minecraft_todo';
+}
+
+/** todo 条目的展示取值（content 与 status；status 非标准值时原样透传展示） */
+export interface TodoItemView {
+  content: string;
+  status: string;
+}
+
+/** todo 状态 → 中文标签（映射表外原样透传） */
+const TODO_STATUS_LABELS: Record<string, string> = {
+  pending: '待办',
+  in_progress: '进行中',
+  done: '完成',
+};
+
+function todoStatusLabel(status: string): string {
+  return TODO_STATUS_LABELS[status] ?? status;
+}
+
+/** 状态变化条目：同一文本的条目改了状态（如"做石英农场：待办 → 完成"） */
+export interface TodoStatusChange {
+  content: string;
+  /** 改前状态中文标签 */
+  fromLabel: string;
+  /** 改后状态中文标签 */
+  toLabel: string;
+}
+
+/** todo write 卡面的取值结果：三组条目渲染 diff 正文，头行摘要由 todoChangeSummary 计 */
+export interface TodoWriteSummary {
+  /** 状态变化组（卡面第一组；fromLabel/toLabel 相同的组合不产生） */
+  statusChanges: TodoStatusChange[];
+  /** 新增组（前文档没有的条目） */
+  added: TodoItemView[];
+  /** 移除组（新文档删掉的条目） */
+  removed: TodoItemView[];
+}
+
+/** todo 列表载荷 → 展示条目：非对象成员跳过，content 取不到的成员跳过 */
+function todoItemsOf(value: unknown): TodoItemView[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap(item => {
+    if (!isRecord(item)) return [];
+    const content = str(item.content);
+    return content ? [{ content, status: str(item.status) }] : [];
+  });
+}
+
+/**
+ * todo write 的入参与结果 → 条目级 diff。
+ * 条目按文本 trim 后精确匹配配对（同文本多条按出现次数逐条消费）；改写措辞的
+ * 条目自然落成"移除 + 新增"一对，不做模糊匹配。解析不出 write 入参或缺覆盖前
+ * 快照（result.prev_todos，历史事件）时返回 null，调用方退回通用卡面
+ */
+export function todoWriteSummary(args: unknown, result: unknown): TodoWriteSummary | null {
+  if (!isRecord(args) || str(args.action) !== 'write') return null;
+  if (!Array.isArray(args.todos)) return null;
+  if (!isRecord(result) || !Array.isArray(result.prev_todos)) return null;
+  const prevItems = todoItemsOf(result.prev_todos);
+  const nextItems = todoItemsOf(args.todos);
+
+  // 前文档按文本建索引（匹配键取 trim 后文本：同一条目前后只差首尾空白仍算同一条，
+  // 不落成"移除 + 新增"噪音对）；同文本多条按出现顺序排队，新文档逐条消费
+  const prevByText = new Map<string, TodoItemView[]>();
+  for (const item of prevItems) {
+    const key = item.content.trim();
+    const queue = prevByText.get(key);
+    if (queue) queue.push(item);
+    else prevByText.set(key, [item]);
+  }
+
+  const statusChanges: TodoStatusChange[] = [];
+  const added: TodoItemView[] = [];
+  for (const item of nextItems) {
+    const key = item.content.trim();
+    const queue = prevByText.get(key);
+    const prev = queue?.shift();
+    if (queue && queue.length === 0) prevByText.delete(key);
+    if (prev === undefined) {
+      added.push(item);
+    } else if (prev.status !== item.status) {
+      statusChanges.push({
+        content: item.content,
+        fromLabel: todoStatusLabel(prev.status),
+        toLabel: todoStatusLabel(item.status),
+      });
+    }
+  }
+  // 剩在索引里的就是被删条目：还原为移除组（保留前文档原文展示）
+  const removed: TodoItemView[] = [];
+  for (const queue of prevByText.values()) {
+    removed.push(...queue);
+  }
+  return { statusChanges, added, removed };
+}
+
+/** todo 卡头行的变更摘要：状态变化按目标状态计数（如"完成 1"），再拼新增/移除；
+ *  三组全空显示"无变化" */
+export function todoChangeSummary(summary: TodoWriteSummary): string {
+  // 状态变化桶按固定状态顺序输出，摘要行稳定可扫
+  const byLabel = new Map<string, number>();
+  for (const change of summary.statusChanges) {
+    byLabel.set(change.toLabel, (byLabel.get(change.toLabel) ?? 0) + 1);
+  }
+  const parts = ['待办', '进行中', '完成']
+    .filter(label => (byLabel.get(label) ?? 0) > 0)
+    .map(label => `${label} ${byLabel.get(label)}`);
+  if (summary.added.length > 0) parts.push(`新增 ${summary.added.length}`);
+  if (summary.removed.length > 0) parts.push(`移除 ${summary.removed.length}`);
+  return parts.length > 0 ? parts.join(' · ') : '无变化';
+}
+
+/** 是否走 todo write 专用卡面：失败卡与缺 prev 快照的历史事件不进（走通用路径） */
+export function isMinecraftTodoCard(entry: ShowEntry): boolean {
+  if (!isMinecraftTodoEntry(entry) || entry.failed) return false;
+  return todoWriteSummary(entry.detail?.args, entry.detail?.result) !== null;
+}
+
+// minecraft_rules 专用卡面解析（钉住规矩槽：add/remove/list 操作本身即变更，无需快照）
+
+/** minecraft_rules 工具的 actor 判定（actor = 工具全名，来自 fromToolResult） */
+export function isMinecraftRulesEntry(entry: ShowEntry): boolean {
+  return entry.kind === 'tool' && entry.actor === 'minecraft_rules';
+}
+
+/** rules 卡面的取值结果：headline 渲染头行摘要，ruleText/durableLabel 渲染正文一行 */
+export interface RulesActionSummary {
+  /** 操作种类：add=钉住 / remove=解除 / list=查看 */
+  action: 'add' | 'remove' | 'list';
+  /** 头行摘要（钉住 P3 / 钉住（本场）S1 / 解除 P2 / 查看了规矩 · 12 条） */
+  headline: string;
+  /** 操作的规矩全文（add=钉入文本，remove=被删文本；list 无正文为空串） */
+  ruleText: string;
+  /** durable 语义标签（长期 / 仅本场）；list 或无法判定时为空串 */
+  durableLabel: string;
+}
+
+/** rules add 成功回执的判定：id（分配的短编号）与 durable（归一化后的布尔）齐备 */
+function isRulesAddResult(result: Record<string, unknown>): boolean {
+  return str(result.id) !== '' && typeof result.durable === 'boolean';
+}
+
+/** 被删条目的 durable 语义：按请求里的短编号前缀判（P=长期 / S=仅本场）；
+ *  纯数字编号或按内容删除的请求无法判定，返回空串 */
+function removedDurableLabel(args: Record<string, unknown>): string {
+  const id = str(args.id).toUpperCase();
+  if (/^P\d+$/.test(id)) return '长期';
+  if (/^S\d+$/.test(id)) return '仅本场';
+  return '';
+}
+
+/** rules 的入参与结果 → 操作取值。解析不出可读的操作回执（失败回执、缺 id/removed/
+ *  count 的异常形状）时返回 null，调用方退回通用卡面 */
+export function rulesActionSummary(args: unknown, result: unknown): RulesActionSummary | null {
+  if (!isRecord(args) || !isRecord(result)) return null;
+  const action = str(args.action);
+  if (action === 'add' && isRulesAddResult(result)) {
+    const id = str(result.id);
+    const durable = result.durable === true;
+    return {
+      action: 'add',
+      headline: durable ? `钉住 ${id}` : `钉住（本场）${id}`,
+      ruleText: str(args.rule) || str(args.content),
+      durableLabel: durable ? '长期' : '仅本场',
+    };
+  }
+  if (action === 'remove') {
+    const removed = str(result.removed);
+    if (!removed) return null;
+    const id = str(args.id);
+    return {
+      action: 'remove',
+      headline: id ? `解除 ${id}` : '解除',
+      ruleText: removed,
+      durableLabel: removedDurableLabel(args),
+    };
+  }
+  if (action === 'list') {
+    const count = num(result.count);
+    if (count === null) return null;
+    return {
+      action: 'list',
+      headline: `查看了规矩 · ${count} 条`,
+      ruleText: '',
+      durableLabel: '',
+    };
+  }
+  return null;
+}
+
+/** 是否走 rules 专用卡面：失败卡与解析不出操作回执的事件不进（走通用路径） */
+export function isMinecraftRulesCard(entry: ShowEntry): boolean {
+  if (!isMinecraftRulesEntry(entry) || entry.failed) return false;
+  return rulesActionSummary(entry.detail?.args, entry.detail?.result) !== null;
 }
