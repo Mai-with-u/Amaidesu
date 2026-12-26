@@ -39,6 +39,7 @@ from datetime import datetime
 from typing import Any, Awaitable, Callable, ClassVar, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from src.modules.logging import get_logger
+from src.modules.storage.repos.memory_corrections import MemoryCorrectionRepo
 from src.modules.storage.privacy import MIN_MASK_NAME_LEN, mask_names_in_text
 from src.modules.storage.repos.memory_index import (
     INDEXED_GAME_EVENT_TYPES,
@@ -446,6 +447,7 @@ class MemoryRecallService:
         work_docs_repo: Any = None,
         short_term_recall: Optional[Callable[[str, str, int], Awaitable[Sequence[RecallEntry]]]] = None,
         cross_branch_recall: Optional[Callable[[str, int], Awaitable[Sequence[RecallEntry]]]] = None,
+        correction_repo: Optional[MemoryCorrectionRepo] = None,
     ) -> None:
         self._chat_repo = chat_repo
         self._social_fact_repo = social_fact_repo
@@ -455,6 +457,7 @@ class MemoryRecallService:
         self._search = search
         self._commitments_repo = commitments_repo
         self._archive_repo = archive_repo
+        self._correction_repo = correction_repo
         self._privacy_service = privacy_service
         self._viewer_repo = viewer_repo
         self._current_session_provider = current_session_provider
@@ -791,6 +794,15 @@ class MemoryRecallService:
         speech = {int(row.id): row for row in await self._chat_repo.list_speech_by_ids(chat_ids=ids["speech"])}
         neighbors = await self._load_speech_neighbors(list(speech.keys()))
         lines = {int(line.id): line for line in await self._archive_repo.list_lines_by_ids(line_ids=ids["archive"])}
+        if lines and self._correction_repo is not None and context.current_session_id is not None:
+            try:
+                updates = await self._correction_repo.archive_notes(live_session_id=context.current_session_id)
+                for line_id, note in updates.items():
+                    if line_id in lines:
+                        line = lines[line_id]
+                        lines[line_id] = line.model_copy(update={"text": f"{line.text}（{note}）"})
+            except Exception as exc:
+                logger.warning(f"读取档案更正失败，保留历史原话：{exc}", exc=exc)
         commitments: Dict[int, Any] = {}
         for commitment_id in ids["commitment"]:
             row = await self._commitments_repo.get_commitment(commitment_id=commitment_id)

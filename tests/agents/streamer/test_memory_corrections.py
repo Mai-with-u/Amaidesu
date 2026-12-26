@@ -1793,3 +1793,40 @@ async def test_memory_correct_rejects_interaction_receipt_as_production_evidence
         assert accepted.success, accepted.error_message
     finally:
         await db.close()
+
+
+async def test_cross_session_correction_follows_original_and_reverts(store: SQLiteDatabase) -> None:
+    seeded = await _seed_prev_and_current_sessions(store)
+    sid = seeded["curr_session"]
+    line = seeded["line_id"]
+    correction = await store.memory_corrections.insert_and_apply(
+        live_session_id=sid,
+        target_kind="archive",
+        archive_line_id=line,
+        verdict="wrong",
+        summary="东门只封了一半",
+        evidence_kind="game_receipt",
+    )
+    await store.memory_corrections.record_operator_note(live_session_id=sid, content="临时提醒")
+    await store.sessions.close_live_session(live_session_id=sid, ended_at_ms=11_000_000)
+    later = await store.sessions.insert_live_session(started_at_ms=12_000_000, kind=SESSION_KIND_LIVE)
+
+    async def brief_text() -> str:
+        return (
+            await build_brief(
+                archive_repo=store.archive,
+                commitments_repo=store.commitments,
+                live_session_id=later,
+                chat_repo=store.chat,
+                current_saves={"minecraft": GameSave(id="save-a", name="新世界")},
+                correction_repo=store.memory_corrections,
+            )
+        ).text
+
+    text = await brief_text()
+    assert f"第{sid}场更正：记错了——东门只封了一半" in text
+    assert "临时提醒" not in text
+    assert not await store.memory_corrections.list_active_by_session(live_session_id=later)
+    await store.memory_corrections.revert_correction(correction_id=correction.id)
+    assert "东门只封了一半" not in await brief_text()
+    assert "东门还没封顶" in await brief_text()

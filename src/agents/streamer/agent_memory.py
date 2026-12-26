@@ -562,7 +562,18 @@ class StreamerMemoryMixin:
         if self._archive_repo is None:
             return None
         lines = await self._archive_repo.list_lines_by_ids(line_ids=[int(line_id)])
-        return lines[0] if lines else None
+        if not lines:
+            return None
+        line = lines[0]
+        session_id = self._current_session_pk()
+        if self._memory_correction_repo is not None and session_id is not None:
+            try:
+                notes = await self._memory_correction_repo.archive_notes(live_session_id=int(session_id))
+                if note := notes.get(int(line_id)):
+                    return line.model_copy(update={"text": f"{line.text}（{note}）"})
+            except Exception as exc:
+                self._logger.warning(f"读档案行 {line_id} 更正失败，保留历史原话：{exc}", exc=exc)
+        return line
 
     def _current_saves_snapshot(self) -> Dict[str, GameSave]:
         """返回各游戏当前所在存档快照；在游戏主控期或尚未同步过存档时主动只读拉取一次，避免跨场检索缺存档上下文。"""
@@ -651,7 +662,7 @@ class StreamerMemoryMixin:
         closed_summary_by_id: Dict[int, str] = {}
         if self._memory_correction_repo is not None and session_id is not None:
             try:
-                active = await self._memory_correction_repo.list_active_by_session(live_session_id=int(session_id))
+                active = await self._memory_correction_repo.list_for_context(live_session_id=int(session_id))
                 updates = [item for item in active if item.target_kind == "commitment"]
                 for item in updates:
                     if item.commitment_id is None:
@@ -660,7 +671,11 @@ class StreamerMemoryMixin:
                     cleaned = " ".join(str(item.summary or "").split())
                     if item.verdict == "progress":
                         if cleaned:
-                            progress_by_id[cid] = cleaned
+                            progress_by_id[cid] = (
+                                cleaned
+                                if item.live_session_id == session_id
+                                else f"第{item.live_session_id}场记录，{cleaned}"
+                            )
                     elif item.verdict in TERMINAL_CORRECTION_VERDICTS:
                         closed_summary_by_id.pop(cid, None)
                         closed_summary_by_id[cid] = cleaned or CORRECTION_VERDICT_LABELS.get(item.verdict, item.verdict)

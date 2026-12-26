@@ -785,6 +785,7 @@ class StreamerAgent(
         self._memory_recall: Optional[MemoryRecallService] = None
         if commitments_repo is not None and chat_repo is not None and archive_repo is not None:
             self._memory_recall = MemoryRecallService(
+                correction_repo=self._memory_correction_repo,
                 chat_repo=chat_repo,
                 commitments_repo=commitments_repo,
                 archive_repo=archive_repo,

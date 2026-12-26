@@ -584,7 +584,7 @@ class MemoryCueProvider:
         if self._corrections is None:
             return {}, set(), set()
         try:
-            items = await self._corrections.list_active_by_session(live_session_id=int(session_id))
+            items = await self._corrections.list_for_context(live_session_id=int(session_id))
         except Exception as exc:  # noqa: BLE001 - 本场更正读不到不挡其余线索推送
             logger.warning(f"读本场记忆更正失败（线索暂不附进展与结案过滤）: {exc}", exc=exc)
             return {}, set(), set()
@@ -599,7 +599,11 @@ class MemoryCueProvider:
                 if verdict == "progress":
                     cleaned = " ".join(str(item.summary or "").split())
                     if cleaned:
-                        progress[cid] = cleaned
+                        progress[cid] = (
+                            cleaned
+                            if item.live_session_id == session_id
+                            else f"第{item.live_session_id}场记录，{cleaned}"
+                        )
                 elif verdict in TERMINAL_CORRECTION_VERDICTS:
                     closed_commitments.add(cid)
                     progress.pop(cid, None)

@@ -21,6 +21,7 @@ __all__ = [
     "TERMINAL_CORRECTION_VERDICTS",
     "MemoryCorrectionRepo",
     "format_correction_note",
+    "archive_note",
 ]
 
 CORRECTION_VERDICT_LABELS: Dict[str, str] = {
@@ -51,6 +52,11 @@ def format_correction_note(verdict: str, summary: str) -> str:
     label = CORRECTION_VERDICT_LABELS.get(verdict, "更正")
     body = " ".join((summary or "").split())
     return f"{label}——{body}" if body else label
+
+
+def archive_note(item: MemoryCorrection, live_session_id: int) -> str:
+    when = "本场" if item.live_session_id == live_session_id else f"第{item.live_session_id}场"
+    return f"{when}更正：{format_correction_note(item.verdict, item.summary)}"
 
 
 def _insert_row(
@@ -240,6 +246,33 @@ class MemoryCorrectionRepo(BaseRepo):
             source="operator",
             created_at_ms=created_at_ms,
         )
+
+    async def archive_notes(self, *, live_session_id: int) -> Dict[int, str]:
+        """以档案原行编号关联最新未撤回的更正，不修改当时的引文。"""
+        return {
+            int(item.archive_line_id): archive_note(item, live_session_id)
+            for item in await self.list_for_context(live_session_id=live_session_id)
+            if item.target_kind == "archive" and item.archive_line_id is not None
+        }
+
+    async def list_for_context(self, *, live_session_id: int) -> List[MemoryCorrection]:
+        """同类场次中，档案更正随原行、进展随未结承诺保留。运营递话和结案播报只属当场。"""
+
+        def _exec() -> List[MemoryCorrection]:
+            with self._manager.transaction() as conn:
+                rows = conn.execute(
+                    f"SELECT {_COLUMNS} FROM memory_corrections WHERE reverted_at_ms IS NULL AND ("  # noqa: S608
+                    "live_session_id=? OR (live_session_id IN ("
+                    "SELECT prior.id FROM live_sessions prior JOIN live_sessions current ON current.id=?"
+                    " WHERE prior.kind=current.kind AND prior.id<current.id AND prior.started_at_ms<=current.started_at_ms)"
+                    " AND ((target_kind='archive' AND archive_line_id IS NOT NULL)"
+                    " OR (target_kind='commitment' AND verdict='progress' AND commitment_id IN"
+                    " (SELECT id FROM commitments WHERE status='open'))))) ORDER BY created_at_ms, id",
+                    (live_session_id, live_session_id),
+                ).fetchall()
+                return [MemoryCorrection.model_validate(dict(row)) for row in rows]
+
+        return await self._run_in_executor(_exec)
 
     async def list_active_by_session(self, *, live_session_id: int) -> List[MemoryCorrection]:
         """读取某场全部生效中（未被人工撤回）的更正，按时间升序。"""

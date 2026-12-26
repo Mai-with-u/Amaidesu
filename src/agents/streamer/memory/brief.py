@@ -27,7 +27,7 @@ from src.modules.storage.models.memory import Commitment, SnapshotLine
 from src.modules.storage.repos.memory_corrections import (
     CORRECTION_VERDICT_LABELS,
     TERMINAL_CORRECTION_VERDICTS,
-    format_correction_note,
+    archive_note,
 )
 from src.modules.types.game_save import GameSave
 from src.modules.types.session_kind import SESSION_KIND_LIVE, SessionKind
@@ -302,7 +302,7 @@ async def _load_session_corrections(
     if correction_repo is None or live_session_id is None:
         return {}, [], {}, []
     try:
-        items = await correction_repo.list_active_by_session(live_session_id=int(live_session_id))
+        items = await correction_repo.list_for_context(live_session_id=int(live_session_id))
     except Exception as exc:  # noqa: BLE001 - 更正读不到不挡记忆摘要主干
         logger.warning(f"读取本场记忆更正失败（记忆摘要暂不附更正注记）: {exc}", exc=exc)
         return {}, [], {}, []
@@ -312,7 +312,7 @@ async def _load_session_corrections(
     closed_summary_by_id: dict[int, str] = {}
     for item in items:
         if item.target_kind == "archive" and item.archive_line_id is not None:
-            archive_map[int(item.archive_line_id)] = format_correction_note(item.verdict, item.summary)
+            archive_map[int(item.archive_line_id)] = archive_note(item, live_session_id)
         elif item.target_kind == "general" and item.source == "operator" and item.summary.strip():
             operator_notes.append(item.summary.strip())
         elif item.target_kind == "commitment" and item.commitment_id is not None:
@@ -320,7 +320,11 @@ async def _load_session_corrections(
             cleaned = " ".join(str(item.summary or "").split())
             if item.verdict == "progress":
                 if cleaned:
-                    commitment_progress[cid] = cleaned
+                    commitment_progress[cid] = (
+                        cleaned
+                        if item.live_session_id == live_session_id
+                        else f"第{item.live_session_id}场记录，{cleaned}"
+                    )
             elif item.verdict in TERMINAL_CORRECTION_VERDICTS:
                 # 同一条承诺若先记进展后结案，按最新结案顺序排到末尾并保留结案说明
                 closed_summary_by_id.pop(cid, None)

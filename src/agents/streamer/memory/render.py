@@ -164,6 +164,11 @@ VIEWER_SOURCE_NOTE = "和观众一起定的，不记得是哪一位，别点名"
 SOURCE_VIEWER_LABEL = "那位观众"
 
 
+def progress_label(text: str) -> str:
+    """标明进展的发生时间，避免把历史交付算到本场。"""
+    return text if text.startswith("第") and "场记录，" in text else f"本场进展：{text}"
+
+
 def source_notes(line: ArchiveLine) -> List[str]:
     """档案行来源的注记：观众定下的事所在行注明"和观众一起定的"，她自己说的不加。"""
     return [VIEWER_SOURCE_NOTE] if line.source == "viewer" else []
@@ -268,7 +273,7 @@ def _format_event_line(
     text = f"{head}（{'；'.join(notes)}）" if notes else head
     if int(line.id) in used_ids:
         text = f"{text}{_USED_THIS_SESSION}"
-    return f"{text}（本场更正：{correction_note}）" if correction_note else text
+    return f"{text}（{correction_note}）" if correction_note else text
 
 
 def _format_lasting_item(
@@ -292,7 +297,7 @@ def _format_lasting_item(
     text = f"{head}（{'；'.join(notes)}）" if notes else head
     if int(line.id) in used_ids:
         text = f"{text}{_USED_THIS_SESSION}"
-    return f"{text}（本场更正：{correction_note}）" if correction_note else text
+    return f"{text}（{correction_note}）" if correction_note else text
 
 
 def render_archive_block(
@@ -478,7 +483,7 @@ def _render_commitments_zone(ctx: BriefRenderContext) -> BriefZoneOutput:
         line = f"{body}（{'；'.join(notes)}）"
         progress_note = ctx.commitment_progress.get(int(commitment.id), "")
         if progress_note:
-            line = f"{line}（本场进展：{progress_note}）"
+            line = f"{line}（{progress_label(progress_note)}）"
         pending.append(line)
     extra = max(0, int(ctx.earlier_commitment_count))
     closed_lines: List[str] = []
@@ -529,7 +534,7 @@ def _format_zatsudan_highlight_line(
     text = f"{head}（{'；'.join(notes)}）" if notes else head
     if int(line.id) in used_ids:
         text = f"{text}{_USED_THIS_SESSION}"
-    return f"{text}（本场更正：{correction_note}）" if correction_note else text
+    return f"{text}（{correction_note}）" if correction_note else text
 
 
 def _render_gameplay_highlight_zone(ctx: BriefRenderContext) -> BriefZoneOutput:
@@ -934,7 +939,7 @@ def render_recalled_commitment_card(
     quote = (commitment.quote or "").strip() or (commitment.what or "").strip()
     unsure = "不确定是在哪个存档里答应的，先对一对眼前的世界；" if unsure_save else ""
     progress = " ".join(str(progress_note or "").split())
-    progress_part = f"（本场进展：{progress}）" if progress else ""
+    progress_part = f"（{progress_label(progress)}）" if progress else ""
     return (
         f"[{render_commitment_number(commitment.id)}] 你之前说过「{quote}」，截至上一场还没做{progress_part}。"
         f"想起它是因为{why}；{unsure}时机对再提。"
@@ -968,7 +973,7 @@ def render_viewer_card(
     target = f"{viewer_label}（弹幕 {message_id}）在" if message_id else f"{viewer_label} 在"
     detail = f"{when}；{place}" if place else when
     progress = " ".join(str(progress_note or "").split())
-    progress_part = f"（本场进展：{progress}）" if progress else ""
+    progress_part = f"（{progress_label(progress)}）" if progress else ""
     return (
         f"[{render_commitment_number(commitment.id)}·对{viewer_label}] "
         f"{target}。你答应过 ta：{(commitment.what or '').strip()}（{detail}）{progress_part}。"
@@ -1008,7 +1013,7 @@ def render_player_card(
             item_text = f"{(commitment.what or '').strip()}（{note}）"
             latest_progress = " ".join(str(progress_map.get(int(commitment.id), "") or "").split())
             if latest_progress:
-                item_text = f"{item_text}（本场进展：{latest_progress}）"
+                item_text = f"{item_text}（{progress_label(latest_progress)}）"
             items.append(item_text)
         promise_text = f"你答应过他：{'；'.join(items)}。"
     # 他自己说过的事：别的存档里说的照样提，但写明是在哪个存档说的（那座房子不一定在眼下这个世界里）
