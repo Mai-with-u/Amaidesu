@@ -27,6 +27,7 @@ __all__ = [
     "INTERACTION_TOGETHER",
     "MAX_PLAYER_ALIASES",
     "MAX_PLAYER_ALIAS_CHARS",
+    "MAX_IDENTITY_NOTE_CHARS",
     "GameChatDirection",
     "GameChatLine",
     "GamePlayer",
@@ -38,12 +39,21 @@ __all__ = [
     "PlayerStatement",
     "ViewerPlayerLink",
     "format_player_display",
+    "normalize_identity_note",
     "normalize_player_aliases",
 ]
 
 # 运营者维护的玩家常用称呼上限：限制条目数与单条长度，防止误粘贴长段文本污染提示词
 MAX_PLAYER_ALIASES = 8
 MAX_PLAYER_ALIAS_CHARS = 24
+# 运营者维护的玩家身份注记上限：一句话说清账号背后是什么，超长截断防提示词污染
+MAX_IDENTITY_NOTE_CHARS = 24
+
+
+def normalize_identity_note(note: str) -> str:
+    """清洗玩家身份注记：去首尾与多余空白，超长按上限截断；空串即未登记。"""
+    cleaned = " ".join(str(note or "").split())
+    return cleaned[:MAX_IDENTITY_NOTE_CHARS]
 
 
 def normalize_player_aliases(aliases: Sequence[str], *, display_name: str = "") -> List[str]:
@@ -114,6 +124,10 @@ class GamePlayer(BaseModel):
     aliases: List[str] = Field(
         default_factory=list,
         description="运营者手动维护的纯游戏侧常用称呼（与观众对号表彻底无关）",
+    )
+    identity_note: str = Field(
+        default="",
+        description="运营者手动维护的身份注记（账号背后实际是什么，例如观众挂在游戏里跑的 AI）；空串即未登记",
     )
     saves: List[PlayerSave] = Field(default_factory=list, description="见过他的存档，按第一次见到的先后")
     first_session_id: Optional[int] = Field(default=None, description="第一次见到他的场次；场次被删时为空")

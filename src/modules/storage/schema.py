@@ -64,7 +64,7 @@ from __future__ import annotations
 from typing import List
 
 # 当前 Schema 版本——改动表结构时必须同步升级
-SCHEMA_VERSION: int = 61
+SCHEMA_VERSION: int = 62
 
 
 # =============================================================================
@@ -1070,6 +1070,8 @@ CREATE INDEX IF NOT EXISTS idx_viewer_candidates_reply_chat ON viewer_candidates
 # 她在游戏里遇到的别的玩家按"游戏 + UUID"认：同一个 UUID 改了名仍是同一行（names 记见过的名字，
 # JSON 列表），同名不同 UUID 是两行；aliases 是运营者手动维护的纯游戏侧常用称呼（JSON 列表，例如
 # 某账号 ID 常被同伴叫成的简称），与 viewer_player_links 的观众对号彻底隔离、互不关联；
+# identity_note 是运营者手动维护的身份注记（这位账号实际是什么，例如"晴猫挂的 AI"），渲染熟人
+# 短表时附在名字后提醒她别把挂名账号当成账号主人本人；
 # saves 是见过他的存档（JSON 列表，每项 save_id / save_name / online_mode，
 # 最后一项是那台服务器验不验账号 on / off / unknown，早先的项没有它按 unknown 读）。
 # 只自动记和她发生过的互动（game_player_interactions：打招呼按场合并计数，fact 是结构化事实的 JSON）；
@@ -1088,6 +1090,7 @@ CREATE TABLE IF NOT EXISTS game_players (
     name             TEXT NOT NULL,
     names            TEXT NOT NULL DEFAULT '[]',
     aliases          TEXT NOT NULL DEFAULT '[]',
+    identity_note    TEXT NOT NULL DEFAULT '',
     saves            TEXT NOT NULL DEFAULT '[]',
     first_session_id INTEGER REFERENCES live_sessions(id) ON DELETE SET NULL,
     first_seen_ms    INTEGER NOT NULL,

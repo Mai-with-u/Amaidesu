@@ -780,10 +780,21 @@ def render_save_heads(current_saves: Mapping[str, GameSave]) -> List[str]:
 
 
 def _format_known_player_line(player: "GamePlayer") -> str:
-    """渲染【游戏里的熟人】单行：有别名输出 ``<账号>（常叫：…）``，无别名显式标注直接叫账号名、无其他昵称。"""
+    """渲染【游戏里的熟人】单行：有别名输出 ``<账号>（常叫：…）``，无别名显式标注直接叫账号名、无其他昵称。
+
+    登记了身份注记的账号（如观众挂在游戏里跑的 AI 玩家）把注记放在称呼前面，先说清账号背后是谁，
+    防止把挂名账号当成账号主人本人。
+    """
     base = " ".join((player.name or "").split())
-    if player.effective_aliases():
-        return f"- {format_player_display(base, player.aliases)}"
+    note = (player.identity_note or "").strip()
+    aliases = player.effective_aliases()
+    segments: List[str] = []
+    if note:
+        segments.append(note)
+    if aliases:
+        segments.append(f"常叫：{'、'.join(aliases)}")
+    if segments:
+        return f"- {base}（{'；'.join(segments)}）"
     return f"- {base}（直接叫账号名，无其他昵称）"
 
 

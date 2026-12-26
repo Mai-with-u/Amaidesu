@@ -958,3 +958,46 @@ def test_known_players_block_includes_unaliased_players_ordered_by_recent_activi
     assert len(capped) == 1 + MAX_KNOWN_PLAYERS_IN_BRIEF
     assert capped[1] == f"- Resident{MAX_KNOWN_PLAYERS_IN_BRIEF + 4}（直接叫账号名，无其他昵称）"
     assert not any("Resident1（" in line for line in capped)
+
+
+def test_known_players_block_carries_identity_note_before_aliases() -> None:
+    """登记了身份注记的账号在熟人短表里先报身份再报称呼：挂名 AI 不再只看账号名猜人。"""
+    players = [
+        GamePlayer(
+            id=1,
+            game="minecraft",
+            uuid="u-fish",
+            name="UneatenFish",
+            names=["UneatenFish"],
+            identity_note="晴猫挂的 AI",
+            first_seen_ms=10,
+            last_seen_ms=1_000,
+        ),
+        GamePlayer(
+            id=2,
+            game="minecraft",
+            uuid="u-uwu",
+            name="Harukawa_uwu",
+            names=["Harukawa_uwu"],
+            aliases=["晴猫"],
+            first_seen_ms=20,
+            last_seen_ms=2_000,
+        ),
+        GamePlayer(
+            id=3,
+            game="minecraft",
+            uuid="u-both",
+            name="NamedBoth",
+            names=["NamedBoth"],
+            aliases=["小双"],
+            identity_note="派pua挂的 AI",
+            first_seen_ms=30,
+            last_seen_ms=3_000,
+        ),
+    ]
+    block = render_known_players_block(players)
+    assert block[1:] == [
+        "- NamedBoth（派pua挂的 AI；常叫：小双）",
+        "- Harukawa_uwu（常叫：晴猫）",
+        "- UneatenFish（晴猫挂的 AI）",
+    ]

@@ -37,6 +37,7 @@ from src.modules.storage.models.game_players import (
     PlayerSave,
     PlayerStatement,
     ViewerPlayerLink,
+    normalize_identity_note,
     normalize_player_aliases,
 )
 from src.modules.storage.migrations._common import table_exists
@@ -46,8 +47,8 @@ from src.modules.storage.repos.viewer_candidates import CANDIDATE_EXPIRE_MS
 from src.modules.types.game_save import OnlineMode, online_mode_of
 
 _PLAYER_COLUMNS = (
-    "id, game, uuid, name, names, aliases, saves, first_session_id, first_seen_ms, last_session_id, last_seen_ms,"
-    " forget_requested_at_ms"
+    "id, game, uuid, name, names, aliases, identity_note, saves, first_session_id, first_seen_ms, last_session_id,"
+    " last_seen_ms, forget_requested_at_ms"
 )
 _INTERACTION_COLUMNS = "id, player_id, live_session_id, save_id, save_name, kind, fact, at_ms"
 _CHAT_COLUMNS = "id, live_session_id, game, direction, player_id, content, save_id, save_name, at_ms, message_id"
@@ -73,6 +74,8 @@ def _player(row: Any) -> GamePlayer:
         [str(alias) for alias in _json_list(row["aliases"]) if str(alias)],
         display_name=current_name,
     )
+    # 身份注记按运营者口径清洗：去多余空白、超长截断
+    identity_note = normalize_identity_note(str(row["identity_note"] or ""))
     # 早先记下的存档没有账号验证一项：按 unknown 读
     saves = [
         PlayerSave(
@@ -90,6 +93,7 @@ def _player(row: Any) -> GamePlayer:
         name=current_name,
         names=names,
         aliases=aliases,
+        identity_note=identity_note,
         saves=saves,
         first_session_id=row["first_session_id"],
         first_seen_ms=int(row["first_seen_ms"]),

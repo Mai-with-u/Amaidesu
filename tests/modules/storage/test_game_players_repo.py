@@ -14,6 +14,7 @@ from src.modules.storage.models.game_players import (
     GAME_CHAT_STREAMER,
     INTERACTION_GIFT,
     INTERACTION_GREET,
+    MAX_IDENTITY_NOTE_CHARS,
 )
 from src.modules.storage.repos.memory_review import MemoryReviewError
 
@@ -371,3 +372,29 @@ async def test_a_wrongly_approved_self_statement_can_be_revoked_or_deleted(store
         ("player_candidate", action, candidate_id, "", "")
         for action in ("player_approve", "player_revoke", "player_delete")
     ]
+
+
+async def test_identity_note_round_trips_from_operator_maintained_column(store: SQLiteDatabase) -> None:
+    """身份注记列按运营者口径读出：多余空白折叠、超长截断，未登记读空串。"""
+    session_id = await _session(store)
+    player = await store.game_players.meet_player(
+        game="minecraft", uuid="u-fish", name="UneatenFish", live_session_id=session_id, at_ms=1_100
+    )
+    assert player.identity_note == "", "未登记身份注记读空串"
+    with store.manager.transaction(immediate=True) as conn:
+        conn.execute(
+            "UPDATE game_players SET identity_note=? WHERE id=?",
+            ("  晴猫挂的   AI  ", int(player.id)),
+        )
+    reread = await store.game_players.get_player(player_id=int(player.id))
+    assert reread is not None
+    assert reread.identity_note == "晴猫挂的 AI"
+
+    with store.manager.transaction(immediate=True) as conn:
+        conn.execute(
+            "UPDATE game_players SET identity_note=? WHERE id=?",
+            ("很长" * MAX_IDENTITY_NOTE_CHARS, int(player.id)),
+        )
+    capped = await store.game_players.get_player(player_id=int(player.id))
+    assert capped is not None
+    assert capped.identity_note == "很长" * (MAX_IDENTITY_NOTE_CHARS // 2)

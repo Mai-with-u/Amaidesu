@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import (
     Any,
     Dict,
@@ -45,6 +46,27 @@ _INTENTIONAL_RECLAIM_REASONS = frozenset(
         "manual_override",
     }
 )
+
+# 便条正文"名字(名字)"式括号并列：括号前是一个连续短词（非空、不含括号和空白），
+# 括号内也是非空、不含括号的一段话，全角/半角括号都算
+_PAIRED_NAME_BRACKETS_PATTERN = re.compile(r"([^\s（）()]+)\s*[（(]([^（）()]+)[）)]")
+
+# 便条正文命中括号并列双名时在回投文本末尾追加的核对提示。写便条的一方（含麦麦自己在 MaiGO 侧
+# 创建的便条）可能把同一个人的账号名与常用称呼合并写成"晴猫(UneatenFish)"，也可能把两个人并在一起；
+# 回投这一侧核对不了，按定案只追加一句提醒、不替她判断是同一人还是两个人，也不修改正文。
+_PAIRED_NAME_CHECK_HINT = (
+    "（注意：正文里出现了“X(Y)”式括号并列的两个名字，是同一个人还是两个人未核对——眼前玩家是谁以游戏感知实体名为准）"
+)
+
+
+def has_paired_name_brackets(text: str) -> bool:
+    """判定便条正文里是否有"名字(名字)"式括号并列（全角/半角括号都算）。
+
+    名字只按形状判定：括号前是连续短词（非空、不含括号和空白）、括号内也是非空、不含括号的一段话。
+    刻意不判断两个名字是不是同一个人——"晴猫(春河晴)"式同人别名并列与"晴猫(UneatenFish)"式
+    两人并列在这道判定里同形，核对交给她按感知实体名做。
+    """
+    return any(match.group(2).strip() for match in _PAIRED_NAME_BRACKETS_PATTERN.finditer(str(text or "")))
 
 
 class StreamerLeadModeMixin:
@@ -308,6 +330,8 @@ class StreamerLeadModeMixin:
             f"（待办里记这件事请保留 #{sig_id}；全部要求确认完成才用 maigo_update_note 填 done，"
             "只完成一部分先发进展不要结单；对方在游戏里撤回或叫停时用 deferred 写明已按对方要求取消）"
         )
+        if has_paired_name_brackets(content):
+            note_text += _PAIRED_NAME_CHECK_HINT
         if self._is_game_lead_active() and self._lead_coordinator is not None:
             try:
                 res = await self._lead_coordinator.send_suggestion(note_text, source="self_note")
