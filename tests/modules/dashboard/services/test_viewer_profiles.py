@@ -162,6 +162,7 @@ async def test_列表行投影与总数() -> None:
                 "platform": "bilibili",
                 "user_id": "u1",
                 "user_name": "观众",
+                "avatar_url": "https://i1.hdslb.com/bfs/face/x.jpg",
                 "link_status": "pending",
                 "message_count": 3,
                 "gift_count": 1,
@@ -179,6 +180,7 @@ async def test_列表行投影与总数() -> None:
     assert isinstance(row, ViewerListItem)
     assert (row.viewer_id, row.platform, row.user_id, row.link_status) == (7, "bilibili", "u1", "pending")
     assert (row.message_count, row.paid_amount, row.last_active_ms) == (3, 1000, 123)
+    assert row.avatar_url == "https://i1.hdslb.com/bfs/face/x.jpg"
 
 
 async def test_非法排序字段上抛ValueError() -> None:
@@ -225,6 +227,7 @@ async def test_空值字段补缺省() -> None:
     row = (await list_viewers(repo, platform=None, search=None, limit=1, offset=0, order_by="message_count")).items[0]
     assert (row.platform, row.user_id, row.user_name, row.link_status) == ("", "", "", "confirmed")
     assert (row.message_count, row.gift_count, row.paid_amount, row.last_active_ms) == (0, 0, 0, 0)
+    assert row.avatar_url == ""  # 替身行没带头像字段，按未采集补空串
 
 
 # build_insights：跨仓储聚合

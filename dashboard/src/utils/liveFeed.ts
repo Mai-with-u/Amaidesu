@@ -132,6 +132,9 @@ export interface ShowEntry {
   speak: boolean;
   /** 头像首字 */
   initial: string;
+  /** 观众头像图床 URL（room.message 载荷 user.avatar_url / 回看明细行带出）；
+   *  空缺时卡面回退首字圆徽。仅观众消息族携带 */
+  avatarUrl?: string;
   /** 决策轮次 ID（planner.decision；发言/工具结果经它成组） */
   roundId: string;
   /** 回复关联键（所回复弹幕的 message_id） */
@@ -217,6 +220,12 @@ export function userLabel(value: unknown): string {
   return id ? `#${id}` : '匿名观众';
 }
 
+/** RoomMessageUser → 头像图床 URL；载荷没带（模拟观众/旧事件）为 undefined，卡面回退首字圆徽 */
+function userAvatarOf(value: unknown): string | undefined {
+  if (!isRecord(value)) return undefined;
+  return str(value.avatar_url) || undefined;
+}
+
 function initialOf(actor: string): string {
   const chars = Array.from(actor.replace(/^#/, ''));
   return chars.length > 0 ? chars[0].toUpperCase() : '?';
@@ -282,6 +291,8 @@ export function makeEntry(base: {
   money?: string;
   failed?: boolean;
   speak?: boolean;
+  /** 观众头像图床 URL（仅观众消息族携带，见 ShowEntry.avatarUrl） */
+  avatarUrl?: string;
   roundId?: string;
   replyTo?: string;
   messageId?: string;
@@ -310,6 +321,7 @@ export function makeEntry(base: {
     failed: base.failed ?? false,
     speak: base.speak ?? false,
     initial: initialOf(actor),
+    avatarUrl: base.avatarUrl,
     roundId: base.roundId ?? '',
     replyTo: base.replyTo ?? '',
     messageId: base.messageId ?? '',
@@ -331,6 +343,7 @@ export function makeEntry(base: {
 function fromRoomMessage(event: FeedEvent, data: Record<string, unknown>): ShowEntry | null {
   const tsMs = event.timestamp_ms;
   const actor = userLabel(data.user);
+  const avatarUrl = userAvatarOf(data.user);
   const content = str(data.content);
   const fallback = () => content || summarizeEvent(event.type, data);
   const messageType = str(data.message_type) || 'danmaku';
@@ -351,6 +364,7 @@ function fromRoomMessage(event: FeedEvent, data: Record<string, unknown>): ShowE
       actor,
       text: giftName ? `送出 ${giftName} ×${count}` : fallback(),
       badge: '礼物',
+      avatarUrl,
       messageId,
       simulated: bool(data.simulated),
     });
@@ -367,6 +381,7 @@ function fromRoomMessage(event: FeedEvent, data: Record<string, unknown>): ShowE
       text: fallback(),
       badge: 'SC',
       money: amount != null ? `¥${formatAmount(amount)}` : '',
+      avatarUrl,
       messageId,
       simulated: bool(data.simulated),
     });
@@ -379,6 +394,7 @@ function fromRoomMessage(event: FeedEvent, data: Record<string, unknown>): ShowE
       tsMs,
       actor,
       text: `${actor} 进入直播间`,
+      avatarUrl,
     });
   }
 
@@ -402,6 +418,7 @@ function fromRoomMessage(event: FeedEvent, data: Record<string, unknown>): ShowE
       text: fallback() || `开通${levelLabel || '舰队'}${period}`,
       badge: levelLabel ? `上舰·${levelLabel}` : '上舰',
       money,
+      avatarUrl,
       messageId,
       simulated: bool(data.simulated),
     });
@@ -413,6 +430,7 @@ function fromRoomMessage(event: FeedEvent, data: Record<string, unknown>): ShowE
     tsMs,
     actor,
     text: fallback(),
+    avatarUrl,
     messageId,
     simulated: bool(data.simulated),
   });

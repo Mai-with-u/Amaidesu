@@ -35,6 +35,15 @@ describe('buildReplayEntries：消息类明细', () => {
     expect(entries[1]).toMatchObject({ actor: '匿名观众', text: '路过的观众', simulated: true });
   });
 
+  it('头像：明细行 avatar_url 进条目（缺省不带，回退首字圆徽）', () => {
+    const entries = buildReplayEntries([
+      item({ kind: 'danmaku', ts_ms: 100, user_name: '小明', content: '有头像', avatar_url: 'https://i1.hdslb.com/bfs/face/a.jpg' }),
+      item({ kind: 'danmaku', ts_ms: 200, user_name: '路人', content: '没头像' }),
+    ]); // fmt: skip
+    expect(entries[0].avatarUrl).toBe('https://i1.hdslb.com/bfs/face/a.jpg');
+    expect(entries[1].avatarUrl).toBeUndefined();
+  });
+
   it('enter：合成"进入直播间"文案', () => {
     const entries = buildReplayEntries([item({ kind: 'enter', ts_ms: 100, user_name: '小红' })]);
     expect(entries[0]).toMatchObject({ kind: 'enter', text: '小红 进入直播间' });

@@ -58,6 +58,7 @@ export function buildReplayEntries(items: SessionTimelineItem[]): ShowEntry[] {
           actor: str(entry.user_name) || '匿名观众',
           text: `送出 ${str(entry.gift_name)} ×${num(entry.gift_count) ?? 1}`,
           badge: '礼物',
+          avatarUrl: str(entry.avatar_url) || undefined,
           messageId: str(entry.message_id),
           simulated: entry.simulated === true,
         }),
@@ -75,6 +76,7 @@ export function buildReplayEntries(items: SessionTimelineItem[]): ShowEntry[] {
           text: str(entry.content),
           badge: 'SC',
           money: amount != null ? `¥${formatAmount(amount)}` : '',
+          avatarUrl: str(entry.avatar_url) || undefined,
           messageId: str(entry.message_id),
           simulated: entry.simulated === true,
         }),
@@ -92,6 +94,7 @@ export function buildReplayEntries(items: SessionTimelineItem[]): ShowEntry[] {
           actor: str(entry.user_name) || '匿名观众',
           text: str(entry.content),
           badge: '上舰',
+          avatarUrl: str(entry.avatar_url) || undefined,
           messageId: str(entry.message_id),
           simulated: entry.simulated === true,
         }),
@@ -109,6 +112,7 @@ export function buildReplayEntries(items: SessionTimelineItem[]): ShowEntry[] {
           entry.kind === 'enter'
             ? `${str(entry.user_name) || '观众'} 进入直播间`
             : str(entry.content),
+        avatarUrl: str(entry.avatar_url) || undefined,
         messageId: str(entry.message_id),
         simulated: entry.simulated === true,
       }),

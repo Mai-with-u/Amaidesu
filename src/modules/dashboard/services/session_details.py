@@ -43,6 +43,8 @@ def _chat_items(rows: List[LiveChatMessage]) -> List[dict]:
                     "user_id": row.sender_id or "",
                     "content": row.content,
                     "message_id": row.message_id,
+                    # 观众行的归档键：装配层按它关联 viewers.avatar_url（诊断流被清理时的兜底头像来源）
+                    "viewer_id": row.viewer_id,
                     "simulated": bool(row.simulated),
                 }
             )
@@ -57,6 +59,7 @@ def _gift_items(rows: List[GiftRecord]) -> List[dict]:
             "ts_ms": row.timestamp_ms,
             "user_name": row.user_name,
             "user_id": row.user_id,
+            "viewer_id": row.viewer_id,
             "gift_name": row.gift_name,
             "gift_count": row.quantity,
             "total_price": row.total_price or 0,
@@ -74,6 +77,7 @@ def _super_chat_items(rows: List[SuperChatRecord]) -> List[dict]:
             "ts_ms": row.timestamp_ms,
             "user_name": row.user_name,
             "user_id": row.user_id,
+            "viewer_id": row.viewer_id,
             "content": row.message,
             "amount": to_cny(row.total_price or 0, row.currency or "") or 0.0,
             "simulated": bool(row.simulated),

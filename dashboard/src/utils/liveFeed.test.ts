@@ -202,6 +202,16 @@ describe('room.message → 条目（message_type 判别）', () => {
     const entry = toEntry(evt('room.message', { user: { name: 'Alice' }, content: 'hi' }));
     expect(entry?.kind).toBe('danmaku');
   });
+
+  it('头像图床 URL：载荷 user.avatar_url 进条目，缺失时不带（回退首字圆徽）', () => {
+    const withAvatar = toEntry(
+      evt('room.message', { user: { name: 'Alice', avatar_url: 'https://i1.hdslb.com/bfs/face/a.jpg' }, content: 'hi' }),
+    );
+    expect(withAvatar?.avatarUrl).toBe('https://i1.hdslb.com/bfs/face/a.jpg');
+
+    const withoutAvatar = toEntry(evt('room.message', { user: { name: 'Alice' }, content: 'hi' }));
+    expect(withoutAvatar?.avatarUrl).toBeUndefined();
+  });
 });
 
 describe('tool.result.* → 工具卡', () => {

@@ -54,13 +54,21 @@
         <el-table-column label="昵称" min-width="180">
           <template #default="{ row }">
             <div class="identity">
-              <!-- 首字圆徽：色相按观众 ID 从既有色板轮转；角标 = 活跃档位 -->
+              <!-- 首字圆徽：有头像图床链接时显示圆形头像图（加载失败本会话内回退首字）；
+                   色相按观众 ID 从既有色板轮转；角标 = 活跃档位 -->
               <span
                 class="disc"
                 :class="discClass(row.viewer_id)"
                 :title="activityLabel(row.last_active_ms)"
               >
-                {{ discChar(row.user_name) }}
+                <img
+                  v-if="row.avatar_url && !avatarFailed.has(row.viewer_id)"
+                  class="disc-img"
+                  :src="row.avatar_url"
+                  :alt="row.user_name"
+                  @error="onAvatarError(row.viewer_id)"
+                />
+                <template v-else>{{ discChar(row.user_name) }}</template>
                 <span class="dot" :class="`dot-${activityTier(row.last_active_ms)}`" />
               </span>
               <span class="name-cell" :title="row.user_name || '（未留名）'">
@@ -234,6 +242,13 @@ const forgetDialogVisible = ref(false);
 const unblockIdKind = ref<'account' | 'open'>('account');
 const unblockExternalId = ref('');
 const unblockBusy = ref(false);
+
+// 头像加载失败的观众 ID：本会话内不再尝试，回退首字圆徽
+const avatarFailed = ref(new Set<number>());
+
+function onAvatarError(viewerId: number): void {
+  avatarFailed.value.add(viewerId);
+}
 
 const emptyText = computed(() =>
   activeWithin.value === 'all' && !searchText.value
@@ -445,6 +460,15 @@ onMounted(() => {
   border-radius: 50%;
   font-size: 14px;
   font-weight: 600;
+  overflow: hidden;
+}
+
+/* 头像图铺满圆徽（object-fit 防拉伸变形）；加载失败时 img 不渲染，露出首字 */
+.disc-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
 }
 
 /* 五组圆徽配色：底/字取自既有语义色板（-bg 与本色成对），暗色主题同样成立 */

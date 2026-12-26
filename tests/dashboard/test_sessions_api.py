@@ -29,7 +29,7 @@ async def sessions_client(api, event_bus, session_manager, event_history, store)
         event_bus=event_bus,
         session_manager=session_manager,
         event_history=event_history,
-        database=database_stub(sessions=store.sessions, chat=store.chat),
+        database=database_stub(sessions=store.sessions, chat=store.chat, viewers=store.viewers),
     )
 
 
@@ -666,6 +666,44 @@ async def test_timeline_merges_details_and_events_and_dedupes_speech(
     assert len([i for i in items if i["kind"] == "event" and i["event_type"] == "streamer.speech"]) == 1
     # 诊断未装配时不报裁剪
     assert (body["has_more"], body["events_pruned"]) == (False, False)
+
+
+async def test_timeline_detail_rows_carry_viewer_avatar_url(sessions_client, store) -> None:
+    """回看明细行（诊断流被清理时的兜底）补头像：按 viewer_id 关联 viewers.avatar_url 透传前端。
+
+    事件侧条目自带头像（事件记录存完整载荷），本用例只验明细行兜底路径。
+    """
+    client = sessions_client
+    pk = await _open(client, "回看头像")
+    avatar_url = "https://i1.hdslb.com/bfs/face/abc.jpg"
+    viewer_id = (
+        await store.viewers.resolve_viewer(
+            platform="bilibili",
+            id_kind="account",
+            external_id="u1",
+            user_name="观众A",
+            timestamp_ms=BASE,
+            name_match_window_ms=0,
+            avatar_url=avatar_url,
+        )
+    ).viewer_id
+    chat = store.chat
+    await chat.insert_live_chat(
+        live_session_id=pk, timestamp_ms=BASE, sender_role="viewer", sender_id="u1", sender_name="观众A",
+        content="有头像的弹幕", message_type="danmaku", message_id="msg_av_1", viewer_id=viewer_id,
+    )  # fmt: skip
+    # 未建档观众（viewer_id=None）的礼物行：不带 avatar_url 键
+    await chat.insert_gift(
+        live_session_id=pk, timestamp_ms=BASE + 1_000, user_id="u2", user_name="路人B",
+        gift_name="小花花", quantity=1, total_price=1000,
+    )  # fmt: skip
+
+    body = (await client.get(f"/api/v1/live-sessions/{pk}/timeline")).json()
+    danmaku = next(i for i in body["items"] if i["kind"] == "danmaku")
+    assert danmaku["avatar_url"] == avatar_url
+    # 未建档观众的礼物行头像为空串（响应模型声明的缺省值，前端按空值回退圆徽）
+    gift = next(i for i in body["items"] if i["kind"] == "gift")
+    assert gift["avatar_url"] == ""
 
 
 async def test_timeline_cursor_pagination(sessions_client, event_history) -> None:

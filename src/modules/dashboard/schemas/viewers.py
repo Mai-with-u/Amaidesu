@@ -16,6 +16,7 @@ class ViewerListItem(BaseModel):
     platform: str
     user_id: str = Field(description="代表外部 ID（账号 ID 优先，其次开放平台 ID；没有真实 ID 时为空）")
     user_name: str
+    avatar_url: str = Field(default="", description="头像图床 URL；空串表示未采集到，前端回退首字圆徽")
     link_status: str = Field(default="confirmed", description="confirmed=已确认 / pending=待人工确认")
     message_count: int
     gift_count: int

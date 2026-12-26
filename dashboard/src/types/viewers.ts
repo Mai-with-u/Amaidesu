@@ -10,6 +10,8 @@ export interface ViewerListItem {
   /** 代表外部 ID（账号 ID 优先，其次开放平台 ID；没有真实 ID 时为空），只作展示 */
   user_id: string;
   user_name: string;
+  /** 头像图床 URL（如 B 站 uface）；空串表示未采集到，回退首字圆徽 */
+  avatar_url: string;
   link_status: ViewerLinkStatus;
   message_count: number;
   gift_count: number;

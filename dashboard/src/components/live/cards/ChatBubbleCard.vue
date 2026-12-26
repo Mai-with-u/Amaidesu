@@ -1,14 +1,27 @@
 <!-- 聊天气泡卡：弹幕 / 礼物 / SC / 上舰 / 游戏内聊天共用，chat--{kind} 修饰符区分配色 -->
 <script setup lang="ts">
+import { ref } from 'vue';
 import { formatTimeHMS } from '@/utils/format';
 import type { CardProps } from './registry';
 
 defineProps<CardProps>();
+
+// 头像图加载失败标记：本卡实例内回退首字圆徽，不再重试
+const avatarFailed = ref(false);
 </script>
 
 <template>
   <div class="chat" :class="`chat--${entry.kind}`">
-    <span class="avatar" aria-hidden="true">{{ entry.initial }}</span>
+    <span class="avatar" aria-hidden="true">
+      <img
+        v-if="entry.avatarUrl && !avatarFailed"
+        class="avatar-img"
+        :src="entry.avatarUrl"
+        alt=""
+        @error="avatarFailed = true"
+      />
+      <template v-else>{{ entry.initial }}</template>
+    </span>
     <div class="bubble">
       <div class="bubble-head">
         <span class="who" :title="entry.actor">{{ entry.actor }}</span>
@@ -45,6 +58,15 @@ defineProps<CardProps>();
   color: var(--color-collector);
   box-shadow: 0 0 0 3px var(--bg-card);
   z-index: 1;
+  overflow: hidden;
+}
+
+/* 观众头像图铺满圆徽（object-fit 防拉伸变形）；加载失败不渲染，露出首字 */
+.avatar-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
 }
 
 .bubble {

@@ -34,7 +34,7 @@
 
 import asyncio
 from functools import partial
-from typing import TYPE_CHECKING, Annotated, Any, List, Optional, Set
+from typing import TYPE_CHECKING, Annotated, Any, Dict, List, Optional, Set
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -118,6 +118,25 @@ SessionManagerDep = Annotated[
 PreliveDep = Annotated[
     "PreliveCoordinator", Depends(server_component("prelive_manager", missing_detail="PreliveCoordinator 未装配"))
 ]
+
+
+async def _attach_viewer_avatars(server: "DashboardServer", detail_rows: List[Dict[str, Any]]) -> None:
+    """观众明细行就地补头像：按行上的 ``viewer_id`` 批量关联 ``viewers.avatar_url``。
+
+    回看的事件侧条目载荷自带头像（事件记录存完整 payload），明细行是诊断流被
+    清理时的兜底视图，头像靠这一步从观众表补齐；未建档或未采集到头像的行不加键。
+    """
+    viewer_repo = server.repo("viewers")
+    if viewer_repo is None:
+        return
+    ids = {int(row["viewer_id"]) for row in detail_rows if row.get("viewer_id")}
+    if not ids:
+        return
+    avatars = await viewer_repo.get_avatar_urls(viewer_ids=sorted(ids))
+    for row in detail_rows:
+        avatar = avatars.get(int(row["viewer_id"])) if row.get("viewer_id") else None
+        if avatar:
+            row["avatar_url"] = avatar
 
 
 async def _fetch_session_row(server: "DashboardServer", session_id: int) -> LiveSession:
@@ -768,6 +787,7 @@ async def session_timeline(
         before_timestamp_ms=before_timestamp_ms,
         after_timestamp_ms=after_timestamp_ms,
     )
+    await _attach_viewer_avatars(server, detail_rows)
     reader = SessionEventReader(
         event_history=server.event_history,
         events_dir=events_dir_of(server),
@@ -822,6 +842,7 @@ async def session_search(
     if chat_repo is None:
         raise HTTPException(status_code=503, detail="ChatRepo 未装配")
     detail_rows = await search_session_details(chat_repo, session_id, keyword=keyword, limit=limit)
+    await _attach_viewer_avatars(server, detail_rows)
     reader = SessionEventReader(
         event_history=server.event_history,
         events_dir=events_dir_of(server),

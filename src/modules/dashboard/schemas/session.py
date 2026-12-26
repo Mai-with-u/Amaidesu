@@ -361,6 +361,8 @@ class TimelineMessageItem(_TimelineEntry):
 
     user_name: str = ""
     user_id: str = ""
+    viewer_id: Optional[int] = None
+    avatar_url: str = Field(default="", description="头像图床 URL（装配层按 viewer_id 关联观众表补齐）")
     content: str
     message_id: Optional[str] = None
     simulated: bool = False
@@ -381,6 +383,8 @@ class TimelineGiftItem(_TimelineEntry):
     kind: Literal["gift"]
     user_name: str
     user_id: str
+    viewer_id: Optional[int] = None
+    avatar_url: str = Field(default="", description="头像图床 URL（装配层按 viewer_id 关联观众表补齐）")
     gift_name: str
     gift_count: int
     # 仓储行自带总价（贝壳*数量），声明以通过 extra=forbid 的响应校验
@@ -394,6 +398,8 @@ class TimelineSuperChatItem(_TimelineEntry):
     kind: Literal["super_chat"]
     user_name: str
     user_id: str
+    viewer_id: Optional[int] = None
+    avatar_url: str = Field(default="", description="头像图床 URL（装配层按 viewer_id 关联观众表补齐）")
     content: str
     amount: float
     simulated: bool = False

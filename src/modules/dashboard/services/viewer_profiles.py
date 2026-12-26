@@ -74,6 +74,7 @@ def _viewer_to_list_item(viewer: Any) -> ViewerListItem:
         platform=viewer.platform or "",
         user_id=viewer.user_id or "",
         user_name=viewer.user_name or "",
+        avatar_url=getattr(viewer, "avatar_url", "") or "",
         link_status=viewer.link_status or "confirmed",
         message_count=viewer.message_count or 0,
         gift_count=viewer.gift_count or 0,

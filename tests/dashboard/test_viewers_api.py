@@ -17,7 +17,7 @@ from tests.dashboard.fakes import database_stub
 BASE = 1_700_000_000_000
 
 LIST_ITEM_KEYS = {
-    "viewer_id", "platform", "user_id", "user_name", "link_status", "message_count", "gift_count",
+    "viewer_id", "platform", "user_id", "user_name", "avatar_url", "link_status", "message_count", "gift_count",
     "replied_count", "interaction_count", "paid_count", "paid_amount", "last_active_ms",
     "sessions_count", "forget_requested_at_ms",
 }  # fmt: skip
