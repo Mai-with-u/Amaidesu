@@ -73,6 +73,30 @@ async def test_new_id_links_to_old_viewer_by_current_name_within_window(store: S
     )
 
 
+async def test_avatar_url_written_on_create_and_refreshed_on_match_and_link(store: SQLiteDatabase) -> None:
+    """头像 URL 随身份解析落库：建行带上、按 ID 认出即刷新、按昵称关联老观众也刷新；空值不动既有值。"""
+    viewers = store.viewers
+    url_a = "https://i1.hdslb.com/bfs/face/a.jpg"
+    url_b = "https://i1.hdslb.com/bfs/face/b.jpg"
+
+    created = await _resolve(viewers, "1001", "甲", 1_000, avatar_url=url_a)
+    assert created.outcome == "created"
+    assert (await _row(store, created.viewer_id))["avatar_url"] == url_a
+
+    # 按 ID 认出：新的非空值覆盖（换头像跟随）
+    await _resolve(viewers, "1001", "甲", 2_000, avatar_url=url_b)
+    assert (await _row(store, created.viewer_id))["avatar_url"] == url_b
+
+    # 新 ID 按昵称关联到老观众：头像跟着写进老观众行
+    linked = await _resolve(viewers, OPEN_ID, "甲", 3_000, id_kind="open", open_app_id="app1", avatar_url=url_a)
+    assert (linked.viewer_id, linked.outcome) == (created.viewer_id, "linked_by_name")
+    assert (await _row(store, created.viewer_id))["avatar_url"] == url_a
+
+    # 空值（拿不到头像的来源）不动既有值
+    await _resolve(viewers, "1001", "甲", 4_000)
+    assert (await _row(store, created.viewer_id))["avatar_url"] == url_a
+
+
 async def test_zero_window_never_links_by_name_and_only_suggests(store: SQLiteDatabase) -> None:
     """时限为 0（默认配置，不自动关联）：同名、昵称同一时刻刚出现过、唯一候选，也不认作同一人——
     先建新观众照常处理消息，挂一条并入建议等运营者确认；老观众身上不多出这个新 ID。

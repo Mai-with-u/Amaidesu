@@ -64,7 +64,7 @@ from __future__ import annotations
 from typing import List
 
 # 当前 Schema 版本——改动表结构时必须同步升级
-SCHEMA_VERSION: int = 60
+SCHEMA_VERSION: int = 61
 
 
 # =============================================================================
@@ -467,6 +467,7 @@ CREATE TABLE IF NOT EXISTS viewers (
     open_app_id         TEXT,
     user_name           TEXT NOT NULL,
     name_seen_ms        INTEGER NOT NULL DEFAULT 0,
+    avatar_url          TEXT NOT NULL DEFAULT '',
     simulated           INTEGER NOT NULL DEFAULT 0,
     link_status         TEXT NOT NULL DEFAULT 'confirmed',
     link_candidate_id   INTEGER,

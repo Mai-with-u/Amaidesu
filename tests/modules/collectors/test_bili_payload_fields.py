@@ -234,6 +234,30 @@ def test_platform_stamp_identity_guard_and_danmaku_message_id(collector: BiliDan
     assert with_id.message_id == "9527"  # 回复关联键（[id:] 拼接、reply_to 反查、对话页交织）全依赖此列，漏传即断链
 
 
+def test_avatar_url_uface_flows_into_payload_user(collector: BiliDanmakuOfficialCollector) -> None:
+    """六类消息解析模型的 uface（头像图床 URL）进 payload.user.avatar_url；源没带时为空串。"""
+    avatar_url = "https://i1.hdslb.com/bfs/face/21ac082c.jpg"
+    gift_raw = _gift_raw() | {"data": {**_gift_raw()["data"], "uface": avatar_url}}
+    sc_raw = _sc_raw() | {"data": {**_sc_raw()["data"], "uface": avatar_url}}
+    messages = [
+        DanmakuMessage.from_dict(_danmaku_raw(uface=avatar_url)),
+        GiftMessage.from_dict(gift_raw),
+        SuperChatMessage.from_dict(sc_raw),
+        GuardMessage.from_dict(_guard_raw(uface=avatar_url)),
+        LikeMessage.from_dict(
+            {
+                "cmd": "LIVE_OPEN_PLATFORM_LIKE",
+                "data": {"open_id": "u_like", "uname": "点赞哥", "like_count": 3, "uface": avatar_url},
+            }
+        ),
+    ]
+    for payload in (collector._create_payload(m) for m in messages):
+        assert payload is not None and payload.user.avatar_url == avatar_url
+
+    no_face = collector._create_payload(DanmakuMessage.from_dict(_danmaku_raw()))
+    assert no_face is not None and no_face.user.avatar_url == ""
+
+
 async def test_guard_emits_guard_event_and_other_types_are_not_marked_guard() -> None:
     collector, bus, queue = _wired()
     await collector._handle_message_from_bili(_guard_raw(price=138, uname="舰长君", open_id="guard_user_1"), queue)

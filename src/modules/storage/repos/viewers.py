@@ -155,6 +155,23 @@ class ViewerRepo(BaseRepo):
 
         return await self._run_in_executor(_exec)
 
+    async def get_avatar_urls(self, *, viewer_ids: Sequence[int]) -> Dict[int, str]:
+        """批量取观众头像图床 URL（回看明细行补头像用）；未采集到的观众不出现在结果里。"""
+        ids = sorted({int(vid) for vid in viewer_ids if vid})
+        if not ids:
+            return {}
+
+        def _exec() -> Dict[int, str]:
+            placeholders = ",".join("?" for _ in ids)
+            with self._manager.transaction() as conn:
+                rows = conn.execute(
+                    f"SELECT id, avatar_url FROM viewers WHERE id IN ({placeholders}) AND avatar_url<>''",  # noqa: S608 占位符由代码生成
+                    ids,
+                ).fetchall()
+                return {int(row["id"]): str(row["avatar_url"]) for row in rows}
+
+        return await self._run_in_executor(_exec)
+
     async def list_names(self, *, viewer_id: int) -> List[ViewerName]:
         """观众用过的昵称（含当前昵称），最近出现的在前。"""
 
@@ -301,17 +318,23 @@ class ViewerRepo(BaseRepo):
         name_match_window_ms: int,
         open_app_id: str = "",
         simulated: bool = False,
+        avatar_url: str = "",
     ) -> ViewerResolution:
-        """把一条消息的外部身份归到一位观众（规则见模块说明），必要时新建观众。"""
+        """把一条消息的外部身份归到一位观众（规则见模块说明），必要时新建观众。
+
+        ``avatar_url`` 非空时随身份解析写入观众行（建行带上、认出即刷新），
+        用户换头像自动跟随；空串不动既有值。
+        """
 
         def _exec() -> ViewerResolution:
             # 先查后建必须拿写锁再查：记录器并发处理同一位新观众的两条消息时，
             # 后到的一条要等先到的建档提交后再查，才不会重复新建、撞唯一约束丢统计
             with self._manager.transaction(immediate=True) as conn:
-                # 先按 ID 找人：找到了就是他，顺带刷新昵称
+                # 先按 ID 找人：找到了就是他，顺带刷新昵称与头像
                 viewer_id = _find_by_id(conn, platform, id_kind, external_id, open_app_id)
                 if viewer_id is not None:
                     _touch_name(conn, viewer_id, user_name, timestamp_ms)
+                    _refresh_avatar(conn, viewer_id, avatar_url)
                     return ViewerResolution(viewer_id, "matched_id")
                 # ID 没见过：按当前昵称找同平台的老观众。时限为 0（默认）时一律不自动关联，
                 # 同名的新 ID 只挂并入建议：起个同名新号就能被认成老观众，要运营者确认才算数；
@@ -329,6 +352,7 @@ class ViewerRepo(BaseRepo):
                     linked = int(candidates[0]["id"])
                     _attach_id(conn, linked, id_kind, external_id, open_app_id)
                     _touch_name(conn, linked, user_name, timestamp_ms)
+                    _refresh_avatar(conn, linked, avatar_url)
                     return ViewerResolution(linked, "linked_by_name", linked)
                 # 不自动关联、超出时限或候选不唯一：先建新观众照常处理消息，挂一条并入建议等人工确认
                 suggested = max(candidates, key=lambda r: int(r["name_seen_ms"]))["id"] if candidates else None
@@ -342,6 +366,7 @@ class ViewerRepo(BaseRepo):
                     timestamp_ms=timestamp_ms,
                     simulated=simulated,
                     candidate_id=int(suggested) if suggested is not None else None,
+                    avatar_url=avatar_url,
                 )
                 if suggested is None:
                     return ViewerResolution(new_id, "created")
@@ -1041,11 +1066,12 @@ def _insert_viewer(
     timestamp_ms: int,
     simulated: bool,
     candidate_id: Optional[int],
+    avatar_url: str = "",
 ) -> int:
     """新建观众（计数全 0），有并入建议时标为待确认；返回内部观众 ID。"""
     cur = conn.execute(
-        "INSERT INTO viewers(platform, account_id, open_id, open_app_id, user_name, name_seen_ms, simulated,"
-        " link_status, link_candidate_id, last_active_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO viewers(platform, account_id, open_id, open_app_id, user_name, name_seen_ms, avatar_url,"
+        " simulated, link_status, link_candidate_id, last_active_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             platform,
             external_id if id_kind == "account" else None,
@@ -1053,6 +1079,7 @@ def _insert_viewer(
             open_app_id if id_kind == "open" else None,
             user_name,
             timestamp_ms,
+            avatar_url,
             1 if simulated else 0,
             "pending" if candidate_id is not None else "confirmed",
             candidate_id,
@@ -1063,6 +1090,13 @@ def _insert_viewer(
     if not is_placeholder_name(user_name):
         _record_name(conn, viewer_id, user_name, timestamp_ms)
     return viewer_id
+
+
+def _refresh_avatar(conn: sqlite3.Connection, viewer_id: int, avatar_url: str) -> None:
+    """认出观众后刷新头像 URL：消息带非空值且与现值不同才写（换头像自动跟随）。"""
+    if not avatar_url:
+        return
+    conn.execute("UPDATE viewers SET avatar_url=? WHERE id=? AND avatar_url<>?", (avatar_url, viewer_id, avatar_url))
 
 
 __all__ = [

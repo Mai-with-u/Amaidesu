@@ -87,6 +87,7 @@ class Viewer(BaseModel):
     open_app_id: Optional[str] = Field(default=None, description="open_id 对应的应用 ID；存量迁移行可为空")
     user_name: str = Field(..., description="当前昵称")
     name_seen_ms: int = Field(..., description="当前昵称最近出现时刻（Unix epoch 毫秒）")
+    avatar_url: str = Field(default="", description="头像图床 URL（拿到的最新一条非空值）；未采集为空串")
     simulated: bool = Field(default=False, description="是否模拟观众")
     link_status: str = Field(..., description="身份关联状态（confirmed / pending）")
     link_candidate_id: Optional[int] = Field(default=None, description="待并入的老观众 ID；仅 pending 态非空")

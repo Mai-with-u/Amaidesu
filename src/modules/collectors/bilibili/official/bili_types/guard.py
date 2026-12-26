@@ -43,6 +43,11 @@ class GuardMessage(BiliBaseMessage):
         """用户 ID"""
         return self.user_info.open_id
 
+    @property
+    def uface(self) -> str:
+        """用户头像图床 URL"""
+        return self.user_info.uface
+
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "GuardMessage":
         """从字典创建大航海消息对象"""

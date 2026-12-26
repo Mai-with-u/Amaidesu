@@ -152,6 +152,8 @@ def _merge_rows(conn: sqlite3.Connection, src: Dict[str, Any], dst: Dict[str, An
     newer = src if int(src["name_seen_ms"]) > int(dst["name_seen_ms"]) else dst
     conn.execute(
         "UPDATE viewers SET account_id=?, open_id=?, open_app_id=?, user_name=?, name_seen_ms=?,"
+        # 头像归属人不在昵称上：目标行已有值就保留，为空且来源行有值才承接（合并不丢头像）
+        " avatar_url = CASE WHEN avatar_url = '' THEN ? ELSE avatar_url END,"
         + ", ".join(f" {col}={col}+?" for col in _COUNT_COLUMNS)
         + ", last_active_ms=MAX(last_active_ms, ?),"
         # 任一方有待删除请求就保留标记（取更早的时刻），否则合并后目标行没有标记、
@@ -167,6 +169,7 @@ def _merge_rows(conn: sqlite3.Connection, src: Dict[str, Any], dst: Dict[str, An
             open_src["open_app_id"],
             newer["user_name"],
             int(newer["name_seen_ms"]),
+            src.get("avatar_url") or "",
             *(int(src[col]) for col in _COUNT_COLUMNS),
             int(src["last_active_ms"]),
             src.get("forget_requested_at_ms"),

@@ -89,6 +89,28 @@ async def test_merge_pending_into_candidate(store: SQLiteDatabase) -> None:
     assert (await store.viewer_identity.list_pending())[0] == 0
 
 
+async def test_merge_keeps_target_avatar_and_takes_source_when_missing(store: SQLiteDatabase) -> None:
+    """合并的头像口径：目标行已有头像就保留自己的；目标为空且来源有值才承接（合并不丢头像）。"""
+    url = "https://i1.hdslb.com/bfs/face/pending.jpg"
+    url_old = "https://i1.hdslb.com/bfs/face/old.jpg"
+    open_id_b = "0aa2c803-1111-4e29-ac75-b16955f7e999"
+
+    # 第一对：目标行没有头像，来源行有 → 合并后承接
+    old = await _says(store, "1001", "甲", 1_000)
+    pending = await _says(store, OPEN_ID, "甲", 1_000 + WINDOW + 1, kind="open")
+    await store.execute("UPDATE viewers SET avatar_url=? WHERE id=?", (url, pending))
+    await store.viewer_identity.merge(source_id=pending, target_id=old)
+    assert (await _row(store, old))["avatar_url"] == url
+
+    # 第二对（不同观众、不同外部 ID）：目标行有自己的头像，来源行的值不覆盖
+    old2 = await _says(store, "2001", "乙", 2_000)
+    pending2 = await _says(store, open_id_b, "乙", 2_000 + WINDOW + 1, kind="open")
+    await store.execute("UPDATE viewers SET avatar_url=? WHERE id=?", (url_old, old2))
+    await store.execute("UPDATE viewers SET avatar_url=? WHERE id=?", (url, pending2))
+    await store.viewer_identity.merge(source_id=pending2, target_id=old2)
+    assert (await _row(store, old2))["avatar_url"] == url_old
+
+
 async def test_merge_rewires_other_suggestions(store: SQLiteDatabase) -> None:
     a = await _says(store, "2001", "乙", 1_000)
     b = await _says(store, "2002", "丙", 2_000)

@@ -172,6 +172,34 @@ async def test_room_message_upserts_viewer_stats(
     assert (detail["viewer_id"], detail["id_kind"]) == (row["id"], "account")
 
 
+async def test_viewer_avatar_url_written_on_resolve_and_follows_updates(
+    recorder, store: SQLiteDatabase, event_bus: EventBus
+) -> None:
+    """事件载荷的头像 URL 随身份解析写入观众行：建行带上、换头像跟随、空值不覆盖。"""
+    url_v1 = "https://i1.hdslb.com/bfs/face/old.jpg"
+    url_v2 = "https://i1.hdslb.com/bfs/face/new.jpg"
+    user = RoomMessageUser(id="v1", name="观众甲", avatar_url=url_v1)
+    await _emit(event_bus, CoreEvents.ROOM_MESSAGE_DANMAKU, make_room_message(user=user, timestamp_ms=1))
+
+    (row,) = await store.execute("SELECT avatar_url FROM viewers WHERE account_id='v1'")
+    assert row["avatar_url"] == url_v1
+
+    # 同一观众换了头像：新弹幕的非空值覆盖旧值
+    user = RoomMessageUser(id="v1", name="观众甲", avatar_url=url_v2)
+    await _emit(event_bus, CoreEvents.ROOM_MESSAGE_DANMAKU, make_room_message(user=user, timestamp_ms=2))
+    (row,) = await store.execute("SELECT avatar_url FROM viewers WHERE account_id='v1'")
+    assert row["avatar_url"] == url_v2
+
+    # 拿不到头像的来源（空串）不动既有值
+    await _emit(
+        event_bus,
+        CoreEvents.ROOM_MESSAGE_DANMAKU,
+        make_room_message(user=RoomMessageUser(id="v1", name="观众甲"), timestamp_ms=3),
+    )
+    (row,) = await store.execute("SELECT avatar_url FROM viewers WHERE account_id='v1'")
+    assert row["avatar_url"] == url_v2
+
+
 async def test_streamer_speech_persists_reply_link_and_replied_stat(
     recorder, store: SQLiteDatabase, event_bus: EventBus
 ) -> None:

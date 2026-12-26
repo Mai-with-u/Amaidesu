@@ -44,14 +44,19 @@ class RoomMessageUser(BaseModel):
         name: 用户昵称（显示名）
         id_kind: ``account``（账号 ID）/ ``open``（开放平台 ID）
         open_app_id: ``id_kind=open`` 时为发出该 ID 的开放平台应用 ID，否则为空
+        avatar_url: 用户头像图床 URL（拿不到时为空串，展示层回退首字圆徽）
     """
 
     id: str = Field(..., description="用户外部 ID（种类见 id_kind）")
     name: str = Field(..., description="用户昵称（显示名）")
     id_kind: Literal["account", "open"] = Field(
-        default="account", description="ID 种类：account=平台账号 ID / open=开放平台发给应用的 ID"
+        default="account", description="ID 种类：account=平台账号 ID / open=开放平台 ID"
     )
     open_app_id: str = Field(default="", description="id_kind=open 时发出该 ID 的开放平台应用 ID；否则为空")
+    avatar_url: str = Field(
+        default="",
+        description="用户头像图床 URL（如 B 站 uface）；拿不到头像的来源为空串，展示层回退首字圆徽",
+    )
 
     model_config = ConfigDict(
         json_schema_extra={

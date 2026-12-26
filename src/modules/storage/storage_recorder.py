@@ -1064,6 +1064,7 @@ class StorageRecorder:
                 timestamp_ms=payload.timestamp_ms,
                 simulated=payload.simulated,
                 name_match_window_ms=self._name_match_window_ms,
+                avatar_url=payload.user.avatar_url,
             )
         except Exception as exc:  # noqa: BLE001
             logger.error(

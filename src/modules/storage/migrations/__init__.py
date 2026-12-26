@@ -84,6 +84,7 @@ from src.modules.storage.migrations import (
     v58_replier_profile_name_value,
     v59_tool_calls,
     v60_viewer_engagement_details,
+    v61_viewer_avatar_url,
 )
 
 _MIGRATION_MODULES: Dict[int, ModuleType] = {
@@ -147,6 +148,7 @@ _MIGRATION_MODULES: Dict[int, ModuleType] = {
     58: v58_replier_profile_name_value,
     59: v59_tool_calls,
     60: v60_viewer_engagement_details,
+    61: v61_viewer_avatar_url,
 }
 
 
