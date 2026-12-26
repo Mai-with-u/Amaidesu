@@ -279,6 +279,35 @@ def _check_commentary_guard_window(expected_ms: int) -> Callable[[Path], None]:
     return check
 
 
+def _seed_generated_history(d: Path) -> None:
+    doc = _rewound(d, "agents.toml", "2.0.56")
+    doc["agents"]["minecraft"]["context"].update(
+        active_fold=True,
+        fold_ratio=0.4,
+        fold_keep_recent=3,
+        fold_summary_max_chars=2000,
+        summary_max_chars=5000,
+        history_mode="legacy",
+        recent_turns=8,
+        max_tokens=44000,
+    )
+    write_doc(d, "agents.toml", doc)
+
+
+def _check_generated_history(d: Path) -> None:
+    doc = read_doc(d, "agents.toml")
+    context = doc["agents"]["minecraft"]["context"]
+    assert context["recent_turns"] == 8 and context["max_tokens"] == 44000
+    assert not {
+        "active_fold",
+        "fold_ratio",
+        "fold_keep_recent",
+        "fold_summary_max_chars",
+        "summary_max_chars",
+        "history_mode",
+    }.intersection(context)
+
+
 def _seed_step_picture_max_per_task(legacy_layout: bool) -> Callable[[Path], None]:
     """``legacy_layout`` 拨回按尝试计额时代的存量形态（有 max_per_task、无 max_consecutive_failures）；
     否则只把版本拨回钩子链前一位——键已不在的文件，钩子应零变更。"""
@@ -996,6 +1025,7 @@ CASES = [
         _seed_commentary_guard_window(5000),
         _check_commentary_guard_window(5000),
     ),
+    Case("minecraft-original-history", ("agents.toml",), _seed_generated_history, _check_generated_history),
     Case(
         "step-picture-max-per-task-retired",
         ("agents.toml",),
@@ -1099,6 +1129,7 @@ HOOK_COVERAGE: dict[str, tuple[str, str]] = {
     "retire_speech_gate_and_widen_budget": ("case", "speech-gate-retire-old-default"),
     "disable_game_lead_idle_fallback": ("case", "game-lead-idle-fallback-old-default"),
     "shorten_commentary_guard_window": ("case", "commentary-guard-window-old-default"),
+    "drop_minecraft_generated_history": ("case", "minecraft-original-history"),
     "drop_step_picture_max_per_task": ("case", "step-picture-max-per-task-retired"),
     "rename_replier_profile": ("case", "replier-profile-key-rename"),
     "rename_replier_history_items": ("case", "replier-history-items-key-rename"),

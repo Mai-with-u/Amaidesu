@@ -100,8 +100,8 @@ def test_revived_default_max_width_materializes_after_removal_hook(tmp_path: Pat
     assert migrated["default_max_width"] == 1280
 
 
-def test_summary_thresholds_and_custom_values_survive_upgrade(tmp_path: Path) -> None:
-    """此次清理保留玩家的摘要阈值、近期轮数及摘要长度；字符预算随后换算成 token 预算。"""
+def test_custom_budget_survives_summary_retirement(tmp_path: Path) -> None:
+    """字符预算换算成 token 预算，保留近期轮数，退役的摘要长度不再写回。"""
     generate_default_configs(tmp_path)
     path = tmp_path / "agents.toml"
     data = tomlkit.parse(path.read_text(encoding="utf-8-sig"))
@@ -118,5 +118,5 @@ def test_summary_thresholds_and_custom_values_survive_upgrade(tmp_path: Path) ->
     migrated = tomlkit.parse(path.read_text(encoding="utf-8-sig"))["agents"]["minecraft"]
     for section in (migrated["context"],):
         assert "max_context_chars" not in section and section["max_tokens"] == 78000
-        assert section["summary_max_chars"] == 7000
+        assert "summary_max_chars" not in section
         assert section["recent_turns"] == 8

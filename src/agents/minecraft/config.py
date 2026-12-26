@@ -6,7 +6,8 @@
 
 from __future__ import annotations
 
-from pydantic import Field, model_validator
+
+from pydantic import Field
 
 from src.modules.config.schemas.base import BaseConfig
 from src.modules.context import ContextBudgetConfig
@@ -22,12 +23,7 @@ _GAME = "minecraft"
 
 
 class MinecraftContextConfig(ContextBudgetConfig):
-    """本玩家的工作上下文预算：按模型窗口比例换算 token 预算，历史涨到预算时集中整理。
-
-    实测动作步前缀缓存命中 79%–96%，多带上下文的代价远小于一次 20–150 秒的摘要；
-    16 万字符（约 55k token）的预算会让角色每一分半钟就停下来整理一次，
-    所以默认给到窗口的一半、上限 20 万 token。
-    """
+    """按模型窗口和本地预算，在发请求前按完整调用组移出旧记录。"""
 
     window_ratio: float = Field(
         default=0.5,
@@ -40,87 +36,38 @@ class MinecraftContextConfig(ContextBudgetConfig):
         default=200_000,
         ge=4_000,
         title="预算上限",
-        description="触发集中整理的 token 上限（本地分词估算口径）",
+        description="请求预算上限，包含工具声明和当前状态，按本地分词估算",
     )
     prepare_ratio: float = Field(
         default=0.7,
         gt=0.0,
         le=1.0,
         title="提前整理线",
-        description="让出等待游戏结果时，历史超过预算的这一比例就借空档在后台提前整理",
+        description="达到这一比例后优先移出较早的完整操作组",
     )
     target_ratio: float = Field(
         default=0.6,
         gt=0.0,
         lt=1.0,
         title="整理后回落线",
-        description="集中整理把历史压回到预算的这一比例",
+        description="移出旧操作后希望回落到的预算比例",
     )
     recent_turns: int = Field(
         default=6,
         ge=1,
         le=20,
         title="保留近期轮数",
-        description="集中整理时优先原样保留的最近几轮决策记录",
+        description="整理时优先保留的最近操作组数",
         json_schema_extra={"x-ui-advanced": True},
     )
-    summary_max_chars: int = Field(
-        default=6000,
-        ge=1000,
-        le=12000,
-        title="摘要长度上限",
-        description="整理出的历史摘要的最大字符数",
-        json_schema_extra={"x-ui-advanced": True},
-    )
-    active_fold: bool = Field(
-        default=True,
-        title="后台折叠",
-        description="历史过了折叠线时，在后台请模型把已经用完的区间折成摘要，原文可取回；"
-        "到预算线时先收起旧记录、不让角色停下来等整理。关掉则回到只靠集中整理",
-    )
-    fold_ratio: float = Field(
-        default=0.4,
-        gt=0.0,
-        lt=1.0,
-        title="折叠线",
-        description="历史达到预算的这一比例时开始在后台请模型折叠，须低于提前整理线",
-    )
-    fold_keep_recent: int = Field(
-        default=4,
-        ge=1,
-        le=20,
-        title="折叠保留近期组数",
-        description="最近这么多组调用与回执不允许折叠或收起",
-        json_schema_extra={"x-ui-advanced": True},
-    )
-    fold_summary_max_chars: int = Field(
-        default=3000,
-        ge=200,
-        le=12000,
-        title="单段折叠摘要上限",
-        description="模型为一段区间写的折叠摘要的最大字符数",
-        json_schema_extra={"x-ui-advanced": True},
-    )
+
     doc_exempt_max_tokens: int = Field(
         default=100_000,
         ge=0,
         title="说明书豁免上限",
-        description=(
-            "查阅工具返回的静态说明书结果（含开局资料块）豁免折叠与收起的总 token 上限，"
-            "同一篇文档只按历史里最新一份计；超过上限时从最旧的文档开始整篇恢复可折，0 表示不豁免"
-        ),
+        description="保留开局资料和最近查阅的静态文档。同一文档只保留最新一份，超过上限从最早查阅的文档开始移出。0 表示不额外保留。",
         json_schema_extra={"x-ui-advanced": True},
     )
-
-    @model_validator(mode="after")
-    def _check_fold_line(self) -> "MinecraftContextConfig":
-        """折叠线必须低于提前整理线：模型主动折叠是第一道，集中整理只在它跟不上时才出手。"""
-        if self.fold_ratio >= self.prepare_ratio:
-            raise ValueError(
-                f"fold_ratio={self.fold_ratio} 必须小于 prepare_ratio={self.prepare_ratio}："
-                "折叠线不低于提前整理线时，集中整理会抢在模型折叠之前把历史压掉"
-            )
-        return self
 
 
 class MinecraftPictureConfig(BaseConfig):

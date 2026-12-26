@@ -5,7 +5,7 @@ from typing import Optional
 
 import pytest
 
-from src.agents.minecraft.context import MinecraftHistoryCompactor
+from src.agents.minecraft.context import MinecraftRequestBudget
 from src.agents.minecraft.config import MinecraftContextConfig
 from src.modules.llm.capabilities import (
     ProfileContextWindowLookup,
@@ -35,19 +35,19 @@ def test_validate_rejects_dependency_missing_method() -> None:
         validate_llm_capability(bad, ProfileVisualCapabilityLookup, parameter="llm")
 
 
-def test_compactor_rejects_llm_without_window_query() -> None:
-    """装配校验钉在注入处：历史整理器拿到缺窗口查询的依赖，构造即报错。"""
+def test_request_budget_rejects_llm_without_window_query() -> None:
+    """装配校验钉在注入处：预算计算器拿到缺窗口查询的依赖，构造即报错。"""
     with pytest.raises(TypeError, match="get_profile_context_window"):
-        MinecraftHistoryCompactor(SimpleNamespace(), MinecraftContextConfig())
+        MinecraftRequestBudget(SimpleNamespace(), MinecraftContextConfig())
 
 
-async def test_compactor_accepts_fake_with_methods() -> None:
+async def test_request_budget_accepts_fake_with_methods() -> None:
     """带齐方法的替身可正常构造，水位线按替身窗口换算。"""
 
     class FakeLlm:
         def get_profile_context_window(self, profile: Optional[str]) -> int:
             return 8000
 
-    compactor = MinecraftHistoryCompactor(FakeLlm(), MinecraftContextConfig(max_tokens=4000))
-    marks = compactor.watermarks()
+    request_budget = MinecraftRequestBudget(FakeLlm(), MinecraftContextConfig(max_tokens=4000))
+    marks = request_budget.watermarks()
     assert marks.budget == 4000

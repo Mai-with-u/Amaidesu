@@ -1301,6 +1301,24 @@ _drop_step_picture_max_per_task = drop_section_keys("agents.minecraft.step_pictu
 # 生产钩子登记：agents.toml v2.0.56（step_picture 按尝试计额键退役，改连续失败计数）
 register_file_hook("agents.toml", "drop_step_picture_max_per_task", "2.0.56", _drop_step_picture_max_per_task)
 
+# 游戏请求只读取近期原文，保留窗口预算和近期轮数。
+register_file_hook(
+    "agents.toml",
+    "drop_minecraft_generated_history",
+    "2.0.57",
+    drop_section_keys(
+        "agents.minecraft.context",
+        (
+            "active_fold",
+            "fold_ratio",
+            "fold_keep_recent",
+            "fold_summary_max_chars",
+            "summary_max_chars",
+            "history_mode",
+        ),
+    ),
+)
+
 
 __all__ = [
     "FileUpgradeHook",

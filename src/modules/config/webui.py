@@ -9,15 +9,18 @@ API 键约定：**scope 前缀 + 文件内点分路径**（如 ``infra.dashboard
 与合并视图（``main_config``）的扁平寻址一致。
 """
 
+import dataclasses
+import tomllib
 from collections import defaultdict
 from dataclasses import dataclass
-import dataclasses
 from pathlib import Path
-import tomllib
 from typing import TYPE_CHECKING, Any, Dict, Optional, Sequence, Tuple, Union, get_args, get_origin
 
 from pydantic import BaseModel
 
+# 动态分类域清单的单一源在装配目录 component_catalog（registry 只留 Schema 表）；
+# 其加载器延迟拉起组件实现，此处的顶层 import 不付出组件依赖链成本
+from src.modules.component_catalog import TOOL_PROVIDER_DOMAINS
 from src.modules.config.errors import ConfigValidationError
 from src.modules.config.layout import CONFIG_SCOPES
 from src.modules.config.multi_file_loader import (
@@ -26,10 +29,6 @@ from src.modules.config.multi_file_loader import (
     update_config_values,
     validate_config_updates,
 )
-
-# 动态分类域清单的单一源在装配目录 component_catalog（registry 只留 Schema 表）；
-# 其加载器延迟拉起组件实现，此处的顶层 import 不付出组件依赖链成本
-from src.modules.component_catalog import TOOL_PROVIDER_DOMAINS
 from src.modules.config.registry import COMPONENT_SCHEMAS, TOOL_PROVIDER_SCHEMAS
 from src.modules.config.schema_generator import ConfigSchemaGenerator, collect_all_fields
 from src.modules.config.tools_schemas import ToolsConfig
@@ -318,10 +317,8 @@ _FIELD_ROW_LAYOUT: dict[str, tuple[str, str]] = {
     # Minecraft：上下文预算与折叠水位线
     "agents.agents.minecraft.context.window_ratio": ("budget", "预算"),
     "agents.agents.minecraft.context.max_tokens": ("budget", "预算"),
-    "agents.agents.minecraft.context.prepare_ratio": ("fold-lines", "整理与折叠"),
-    "agents.agents.minecraft.context.target_ratio": ("fold-lines", "整理与折叠"),
-    "agents.agents.minecraft.context.active_fold": ("fold-lines", "整理与折叠"),
-    "agents.agents.minecraft.context.fold_ratio": ("fold-lines", "整理与折叠"),
+    "agents.agents.minecraft.context.prepare_ratio": ("budget", "预算"),
+    "agents.agents.minecraft.context.target_ratio": ("budget", "预算"),
     # Minecraft：Mod 事件轮询与看图节奏
     "agents.agents.minecraft.events_wait_ms": ("event-poll", "事件轮询"),
     "agents.agents.minecraft.events_retry_interval_ms": ("event-poll", "事件轮询"),

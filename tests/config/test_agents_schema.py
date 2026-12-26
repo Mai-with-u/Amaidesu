@@ -74,6 +74,8 @@ def test_streamer_defaults_are_the_full_package_config() -> None:
 def test_minecraft_config_comes_from_its_package_and_has_no_step_limit() -> None:
     cfg = AgentsConfig(minecraft={"events_wait_ms": 4000})
     assert isinstance(cfg.minecraft, MinecraftConfig) and cfg.minecraft.events_wait_ms == 4000
+    assert "history_mode" not in MinecraftConfig().context.model_dump()
+    assert "active_fold" not in MinecraftConfig().context.model_dump()
 
     defaults = AgentsConfig().minecraft
     assert (defaults.context.max_tokens, defaults.context.window_ratio) == (200_000, 0.5)  # 保留上下文预算
