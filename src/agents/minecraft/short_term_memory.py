@@ -1,9 +1,8 @@
 """Minecraft 本场短期动态记忆（纯内存级，开播/下播清空，绝不将玩家游戏公屏写入跨场数据库）。
 
-负责在本场游玩期间收录 3 类高信号短文本，并支持“中文两字切分关键词 + 可选向量余弦”混合召回：
+负责在本场游玩期间收录两类高信号短文本，并支持“中文两字切分关键词 + 可选向量余弦”混合召回：
 1. 玩家游戏公屏/私聊（``player_chat``）：有界滚动保存（默认上限 200 条），仅保留本场有效对话；
-2. 主动折叠块摘要与保留原话（``fold_block``）：供 ``minecraft_context_recall`` 字面未命中时同义回捞；
-3. 当前存档工作文档切片（``work_doc``）：包含工作笔记段落、长期钉住规矩与本场临时规矩，按内容指纹变化增量更新。
+2. 当前存档工作文档切片（``work_doc``）：包含工作笔记段落、长期钉住规矩与本场临时规矩，按内容指纹变化增量更新。
 
 原始 ``observe`` 方块 JSON 或工具报错等低信号噪声不在收录之列。若构造时注入了可选嵌入客户端，
 写入后在后台非阻塞计算单位向量（带文本去重、并发保护与失败降级）；未配嵌入、退避中或向量尚未算好时，
@@ -19,7 +18,6 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass
 from typing import (
     AbstractSet,
-    Any,
     Callable,
     Deque,
     Dict,
@@ -42,12 +40,10 @@ __all__ = [
     "DEFAULT_CHAT_HALF_LIFE_MS",
     "DEFAULT_CHAT_STALE_PENALTY",
     "DEFAULT_CHAT_STALE_THRESHOLD_MS",
-    "DEFAULT_MAX_FOLD_BLOCKS",
     "DEFAULT_MAX_PLAYER_CHATS",
     "DEFAULT_MIN_COSINE",
     "DEFAULT_STALE_CHAT_MIN_SCORE",
     "DEFAULT_WAIT_VECTOR_MS",
-    "KIND_FOLD_BLOCK",
     "KIND_PLAYER_CHAT",
     "KIND_WORK_DOC",
     "SessionShortTermMemory",
@@ -59,14 +55,12 @@ __all__ = [
 
 logger = get_logger("SessionShortTermMemory")
 
-ShortTermKind = Literal["player_chat", "fold_block", "work_doc"]
+ShortTermKind = Literal["player_chat", "work_doc"]
 
 KIND_PLAYER_CHAT: ShortTermKind = "player_chat"
-KIND_FOLD_BLOCK: ShortTermKind = "fold_block"
 KIND_WORK_DOC: ShortTermKind = "work_doc"
 
 DEFAULT_MAX_PLAYER_CHATS = 200
-DEFAULT_MAX_FOLD_BLOCKS = 80
 DEFAULT_MIN_COSINE = 0.48
 DEFAULT_WAIT_VECTOR_MS = 1_200
 # 游戏公屏记忆时间衰减：半衰期 20 分钟；超过 45 分钟的孤立短闲聊大幅降权并低于门槛直接过滤，防止陈旧闪回
@@ -75,7 +69,6 @@ DEFAULT_CHAT_STALE_THRESHOLD_MS = 45 * 60 * 1_000
 DEFAULT_CHAT_STALE_PENALTY = 0.25
 DEFAULT_STALE_CHAT_MIN_SCORE = 0.15
 _STALE_SHORT_CHAT_MAX_CHARS = 24
-_FOLD_DECAY_FLOOR = 0.35
 _QUERY_VECTOR_CACHE_SIZE = 64
 _TEXT_VECTOR_CACHE_SIZE = 512
 _MAX_CHAT_CONTENT_CHARS = 400
@@ -242,8 +235,6 @@ class ShortTermHit:
     sender: str = ""
     private: bool = False
     is_self: bool = False
-    block_id: str = ""
-    span_label: str = ""
     doc_section: str = ""
     keyword_score: float = 0.0
     vector_score: Optional[float] = None
@@ -264,16 +255,12 @@ class _ShortTermEntry:
     private: bool = False
     is_self: bool = False
     raw_content_len: int = 0
-    block_id: str = ""
-    span_label: str = ""
-    summary: str = ""
-    preserved_lines: Tuple[str, ...] = ()
     doc_section: str = ""
     vector: Optional[np.ndarray] = None
 
 
 class SessionShortTermMemory:
-    """本场游玩期内存级动态记忆：收纳游戏公屏、折叠块与工作文档切片，支持关键词 + 向量混合召回。"""
+    """本场游玩期内存级动态记忆：收纳游戏公屏与工作文档切片，支持关键词 + 向量混合召回。"""
 
     def __init__(
         self,
@@ -281,7 +268,6 @@ class SessionShortTermMemory:
         embedding_client: Optional[EmbeddingClient] = None,
         clock: Callable[[], int] = now_ms,
         max_player_chats: int = DEFAULT_MAX_PLAYER_CHATS,
-        max_fold_blocks: int = DEFAULT_MAX_FOLD_BLOCKS,
         min_cosine: float = DEFAULT_MIN_COSINE,
         wait_vector_ms: int = DEFAULT_WAIT_VECTOR_MS,
         chat_half_life_ms: int = DEFAULT_CHAT_HALF_LIFE_MS,
@@ -292,7 +278,6 @@ class SessionShortTermMemory:
         self._embedding = embedding_client
         self._clock = clock
         self._max_player_chats = max(1, int(max_player_chats))
-        self._max_fold_blocks = max(1, int(max_fold_blocks))
         self._min_cosine = float(min_cosine)
         self._wait_vector_ms = max(0, int(wait_vector_ms))
         self._chat_half_life_ms = max(0, int(chat_half_life_ms))
@@ -304,7 +289,6 @@ class SessionShortTermMemory:
         self._epoch = 0
         self._next_seq = 1
         self._player_chats: Deque[_ShortTermEntry] = deque(maxlen=self._max_player_chats)
-        self._fold_blocks: "OrderedDict[str, _ShortTermEntry]" = OrderedDict()
         self._work_docs: List[_ShortTermEntry] = []
         self._work_docs_signature: Optional[Tuple[Tuple[str, str], ...]] = None
 
@@ -326,7 +310,6 @@ class SessionShortTermMemory:
         self._pending_texts.clear()
         self._pending_query_tasks.clear()
         self._player_chats.clear()
-        self._fold_blocks.clear()
         self._work_docs.clear()
         self._work_docs_signature = None
         self._text_vectors.clear()
@@ -336,9 +319,94 @@ class SessionShortTermMemory:
         """只读返回当前 3 类短期记忆的条数统计（供诊断与单测核查）。"""
         return {
             KIND_PLAYER_CHAT: len(self._player_chats),
-            KIND_FOLD_BLOCK: len(self._fold_blocks),
             KIND_WORK_DOC: len(self._work_docs),
         }
+
+    def restore_public_dialogue(self, rows: Sequence[Tuple[int, str, str, str]], *, wall_now_ms: int) -> None:
+        """把续播前的公开记录放在已收到的新消息之前。按原始年龄换算单调时间，不重发、不重新做嵌入。"""
+        now = self._clock()
+        available = self._max_player_chats - len(self._player_chats)
+        if available <= 0:
+            return
+        for at_ms, direction, name, text in reversed(rows[-available:]):
+            if direction not in ("streamer", "player") or at_ms > wall_now_ms:
+                continue
+            body = " ".join(text.split())
+            if not body or _looks_like_raw_json_blob(body):
+                continue
+            is_self = direction == "streamer"
+            speaker = "你回过" if is_self else name
+            display = f"{speaker}：{body[:_MAX_CHAT_CONTENT_CHARS]}"
+            self._player_chats.appendleft(
+                self._build_entry(
+                    entry_id=self._take_id("resume_chat"),
+                    kind=KIND_PLAYER_CHAT,
+                    text=display,
+                    search_text=display,
+                    timestamp_ms=now - (wall_now_ms - at_ms),
+                    sender="你" if is_self else name,
+                    is_self=is_self,
+                    raw_content_len=len(body),
+                )
+            )
+
+    def dialogue_query(self, now_ms: int) -> str:
+        """用当前这一段双向交流找回前情，简短感叹和纯数字答复也保留提问的话题。"""
+        utterances = []
+        for entry in reversed(self._player_chats):
+            if entry.private or now_ms - entry.timestamp_ms > 120_000:
+                continue
+            utterances.append(entry.text.partition("：")[2] or entry.text)
+            if len(utterances) >= 8:
+                break
+        return "\n".join(reversed(utterances))
+
+    def dialogue_context(self, query: str, *, now_ms: int, max_chars: int = 3200, related_only: bool = False) -> str:
+        """近期公屏按时间保留；给较早的命中留出独立空间，连同附近答复展示。
+
+        数字和代词不一定命中查询。同一段对话只展开一次，邻近消息保留各自的说话人，
+        不根据相邻关系推断归属。私聊不参与公开检索。
+        """
+        entries = [entry for entry in self._player_chats if not entry.private]
+        if not entries or max_chars <= 0:
+            return ""
+        terms = set(_query_terms(query)[0]) if query.strip() else set()
+        selected: dict[int, str] = {}
+
+        def include(index: int, budget: int) -> int:
+            if index in selected:
+                return budget
+            entry = entries[index]
+            age = format_relative_age_ms(max(0, now_ms - entry.timestamp_ms))
+            line = f"[你回过·{age}] {entry.text.removeprefix('你回过：')}" if entry.is_self else f"[{age}] {entry.text}"
+            if len(line) + 1 <= budget:
+                selected[index] = line
+                budget -= len(line) + 1
+            return budget
+
+        recent = [] if related_only else [i for i, e in enumerate(entries) if now_ms - e.timestamp_ms <= 900_000]
+        remaining = max_chars
+        for i in reversed(recent):
+            if remaining < max_chars // 2:
+                break
+            remaining = include(i, remaining)
+        matches = [
+            (len(terms.intersection(e.tokens)), i)
+            for i, e in enumerate(entries)
+            if terms.intersection(e.tokens)
+            and (
+                related_only
+                or not self._chat_stale_threshold_ms
+                or now_ms - e.timestamp_ms < self._chat_stale_threshold_ms
+            )
+        ]
+        for _, i in sorted(matches, reverse=True):
+            for j in (i, i + 1, i + 2, i - 1, i + 3):
+                if 0 <= j < len(entries) and abs(entries[i].timestamp_ms - entries[j].timestamp_ms) <= 120_000:
+                    remaining = include(j, remaining)
+        for i in reversed(recent):
+            remaining = include(i, remaining)
+        return "\n".join(selected[i] for i in sorted(selected))
 
     def record_player_chat(
         self,
@@ -347,6 +415,7 @@ class SessionShortTermMemory:
         *,
         private: bool = False,
         timestamp_ms: int = 0,
+        overheard: bool = False,
     ) -> Optional[str]:
         """收录一条玩家游戏公屏或私聊短文本（纯内存有界保存，拒收空白与原始 JSON 噪声）。"""
         cleaned = " ".join((content or "").split())
@@ -356,7 +425,7 @@ class SessionShortTermMemory:
             cleaned = f"{cleaned[: _MAX_CHAT_CONTENT_CHARS - 1]}…"
         speaker = (sender or "").strip()
         ts = int(timestamp_ms) if timestamp_ms > 0 else int(self._clock())
-        prefix = "[私聊] " if private else ""
+        prefix = "[私聊] " if private else ("[旁听] " if overheard else "")
         display = f"{prefix}{speaker}：{cleaned}" if speaker else f"{prefix}{cleaned}"
 
         # 紧邻完全重复的刷屏回声直接刷新时间戳，不占多条名额
@@ -415,69 +484,6 @@ class SessionShortTermMemory:
         ref_ms = int(self._clock()) if now_ms is None else int(now_ms)
         return format_short_term_hit(hit, now_ms=ref_ms)
 
-    def record_fold_block(
-        self,
-        block_id: str,
-        span_label: str,
-        summary: str,
-        preserved_lines: Sequence[str] = (),
-        *,
-        private: bool = False,
-        timestamp_ms: int = 0,
-    ) -> Optional[str]:
-        """收录一段主动折叠块的摘要与保留原话，供后续字面未命中时的同义语义回捞。
-
-        含私聊信息的折叠块（显式 ``private=True`` 或内容出现 ``[游戏公屏·私聊]``/``[私聊]`` 标记）
-        会强制标为 ``private=True``，绝不外发外部嵌入 API，且召回结果透传私聊标记供上游隔离。
-        """
-        bid = (block_id or "").strip()
-        clean_summary = (summary or "").strip()
-        clean_preserved = _normalize_lines(preserved_lines)
-        if not bid or (not clean_summary and not clean_preserved):
-            return None
-        ts = int(timestamp_ms) if timestamp_ms > 0 else int(self._clock())
-        span = (span_label or "").strip() or bid
-        is_private = bool(private) or _contains_private_marker(clean_summary, clean_preserved)
-
-        if clean_preserved:
-            preserved_joined = "；".join(clean_preserved)
-            search_text = f"{clean_summary}\n{preserved_joined}" if clean_summary else preserved_joined
-            display = (
-                f"[{bid} · {span}] {clean_summary}（保留原话：{preserved_joined}）"
-                if clean_summary
-                else f"[{bid} · {span}] {preserved_joined}"
-            )
-        else:
-            search_text = clean_summary
-            display = f"[{bid} · {span}] {clean_summary}"
-
-        # 同一块号若正文与私聊标记均未变化则仅更新时间戳，不重算向量；若升级为私聊则立即清除已有向量
-        existing = self._fold_blocks.get(bid)
-        if existing is not None and existing.search_text == search_text and existing.private == is_private:
-            existing.timestamp_ms = ts
-            self._fold_blocks.move_to_end(bid)
-            return existing.entry_id
-
-        entry_id = f"fold:{bid}"
-        entry = self._build_entry(
-            entry_id=entry_id,
-            kind=KIND_FOLD_BLOCK,
-            text=display,
-            search_text=search_text,
-            timestamp_ms=ts,
-            private=is_private,
-            block_id=bid,
-            span_label=span,
-            summary=clean_summary,
-            preserved_lines=clean_preserved,
-        )
-        self._fold_blocks[bid] = entry
-        self._fold_blocks.move_to_end(bid)
-        while len(self._fold_blocks) > self._max_fold_blocks:
-            self._fold_blocks.popitem(last=False)
-        self._schedule_entry_embedding(entry)
-        return entry_id
-
     def sync_work_docs(
         self,
         notebook: str,
@@ -525,6 +531,7 @@ class SessionShortTermMemory:
                 search_text=text,
                 timestamp_ms=ts,
                 doc_section=section,
+                private=any(marker in text for marker in ("[游戏公屏·私聊]", "[私聊]")),
             )
             updated.append(entry)
             changed += 1
@@ -543,26 +550,6 @@ class SessionShortTermMemory:
         while self._bg_tasks:
             pending = list(self._bg_tasks)
             await asyncio.gather(*pending, return_exceptions=True)
-
-    async def search_fold_blocks(self, query: str, *, limit: int = 3) -> List[Dict[str, Any]]:
-        """语义/关键词回捞折叠块摘要与保留原话，供 ``minecraft_context_recall`` 字面未命中时兜底。"""
-        hits = await self.search_entries(query, kinds={KIND_FOLD_BLOCK}, limit=limit)
-        results: List[Dict[str, Any]] = []
-        for hit in hits:
-            entry = self._fold_blocks.get(hit.block_id)
-            if entry is None:
-                continue
-            results.append(
-                {
-                    "block": entry.block_id,
-                    "range": entry.span_label,
-                    "summary": entry.summary,
-                    "preserved_lines": list(entry.preserved_lines),
-                    "score": round(hit.score, 4),
-                    "vector_score": round(hit.vector_score, 4) if hit.vector_score is not None else None,
-                }
-            )
-        return results
 
     async def search_entries(
         self,
@@ -667,8 +654,6 @@ class SessionShortTermMemory:
                         sender=entry.sender,
                         private=entry.private,
                         is_self=entry.is_self,
-                        block_id=entry.block_id,
-                        span_label=entry.span_label,
                         doc_section=entry.doc_section,
                         keyword_score=kw_score,
                         vector_score=vec_score,
@@ -682,14 +667,10 @@ class SessionShortTermMemory:
     def _time_decay_factor(self, entry: _ShortTermEntry, age_ms: int) -> float:
         """按条目类型与距今时长计算时间衰减因子：
         - 工作笔记与规矩（work_doc）：持续生效不衰减（1.0）；
-        - 折叠块（fold_block）：温和指数衰减（半衰期 60 分钟，保底 0.35），兼顾近段优先与长场次主动回捞；
         - 玩家与己方游戏公屏（player_chat）：指数衰减（默认半衰期 20 分钟），超过 45 分钟的孤立短闲聊叠加大幅降权。
         """
         if entry.kind == KIND_WORK_DOC or age_ms <= 0 or self._chat_half_life_ms <= 0:
             return 1.0
-        if entry.kind == KIND_FOLD_BLOCK:
-            fold_half_life = self._chat_half_life_ms * 3
-            return max(_FOLD_DECAY_FLOOR, 0.5 ** (age_ms / fold_half_life))
         # 游戏公屏对话：按 20 分钟半衰期指数衰减
         decay = 0.5 ** (age_ms / self._chat_half_life_ms)
         if self._chat_stale_threshold_ms > 0 and age_ms >= self._chat_stale_threshold_ms:
@@ -715,10 +696,6 @@ class SessionShortTermMemory:
         private: bool = False,
         is_self: bool = False,
         raw_content_len: int = 0,
-        block_id: str = "",
-        span_label: str = "",
-        summary: str = "",
-        preserved_lines: Tuple[str, ...] = (),
         doc_section: str = "",
     ) -> _ShortTermEntry:
         cached_vec = None if private else self._text_vectors.get(search_text)
@@ -734,10 +711,6 @@ class SessionShortTermMemory:
             private=private,
             is_self=is_self,
             raw_content_len=raw_content_len if raw_content_len > 0 else len(search_text),
-            block_id=block_id,
-            span_label=span_label,
-            summary=summary,
-            preserved_lines=preserved_lines,
             doc_section=doc_section,
             vector=cached_vec,
         )
@@ -746,8 +719,6 @@ class SessionShortTermMemory:
         entries: List[_ShortTermEntry] = []
         if kinds is None or KIND_PLAYER_CHAT in kinds:
             entries.extend(self._player_chats)
-        if kinds is None or KIND_FOLD_BLOCK in kinds:
-            entries.extend(self._fold_blocks.values())
         if kinds is None or KIND_WORK_DOC in kinds:
             entries.extend(self._work_docs)
         return entries
@@ -860,14 +831,6 @@ class SessionShortTermMemory:
             logger.warning(f"本场短期记忆查询向量等待超时（{wait_ms}ms），本次退化关键词检索并留待后台入缓存")
             return None
         return self._query_vectors.get(query)
-
-
-def _contains_private_marker(summary: str, preserved_lines: Sequence[str]) -> bool:
-    """兜底识别折叠摘要或保留原话中是否夹带私聊标签，防止调用方漏标导致私聊外泄。"""
-    markers = ("[游戏公屏·私聊]", "[私聊]")
-    if any(marker in summary for marker in markers):
-        return True
-    return any(marker in line for line in preserved_lines for marker in markers)
 
 
 def _keyword_match_score(

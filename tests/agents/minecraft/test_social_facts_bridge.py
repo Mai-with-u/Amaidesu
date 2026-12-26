@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -375,13 +374,7 @@ async def test_switching_save_clears_previous_world_social_rules_immediately(db_
         )
         resumed_text = "\n".join(_flatten_content(m) for m in llm.seen[-1])
         assert "甲服中央仓库顶楼" not in resumed_text
-        resumed_continue = [
-            _flatten_content(m).split("[继续原游戏任务]\n", 1)[1]
-            for m in llm.seen[-1]
-            if "[继续原游戏任务]\n" in _flatten_content(m)
-        ]
-        assert len(resumed_continue) == 1
-        assert WORLD_SOCIAL_RULES_KEY not in json.loads(resumed_continue[0])
+        assert WORLD_SOCIAL_RULES_KEY not in resumed_text
 
         # 再切到丙服（上一个任务处于 escalation 挂起等待定夺，新委派作为补充指令续做时重出丙服状态，不带甲服规矩）
         server.change_world()
@@ -460,17 +453,11 @@ async def test_continue_task_context_deduplicates_unchanged_social_rules_and_kee
         final_seen = history_messages(llm.seen[-1])
         assert final_seen[: len(history_messages(second_batch_seen))] == history_messages(second_batch_seen)
 
-        continue_blocks = [
-            _flatten_content(m).split("[继续原游戏任务]\n", 1)[1]
-            for m in final_seen
-            if "[继续原游戏任务]\n" in _flatten_content(m)
-        ]
-        assert len(continue_blocks) == 2
-        first_continue = json.loads(continue_blocks[0])
-        second_continue = json.loads(continue_blocks[1])
-        assert first_continue[WORLD_SOCIAL_RULES_KEY] == ["共享惯例：出生点北侧刷铁机公用，用完关拉杆"]
-        assert WORLD_SOCIAL_RULES_KEY not in second_continue
-        assert WORLD_SOCIAL_RULES_KEY in second_continue["unchanged_since_earlier_task_state"]
+        # 规矩由固定层保留一份，续做状态不再反复抄写或指向旧状态。
+        for request in (second_batch_seen, llm.seen[-1]):
+            text = "\n".join(_flatten_content(m) for m in request)
+            assert text.count("共享惯例：出生点北侧刷铁机公用，用完关拉杆") == 1
+            assert "unchanged_since_earlier_task_state" not in text
         await agent.stop()
     finally:
         await db.close()

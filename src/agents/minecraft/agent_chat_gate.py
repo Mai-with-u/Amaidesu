@@ -140,11 +140,8 @@ class ChatGateMixin:
         self._nearby_player_uuids = ()
         self._recent_player_uuids.clear()
         self._commitment_ledger_cache.clear()
-        self._shown_commitment_ledger.clear()
         self._commitment_ledger_dirty = False
         self._inventory_readings_cache.clear()
-        self._shown_inventory_readings.clear()
-        self._inventory_readings_dirty = False
         self._clear_known_places_state()
         # 场次边界上未交付的旧任务不能延续到下一场：任务推进标志与任务指令清单一起回到空闲，
         # 新场首条委派才会按新任务开批，而不是被当成上一场任务的补充要求。
@@ -273,11 +270,14 @@ class ChatGateMixin:
             max_items=2,
         )
         # 跨 await 拉取线索期间可能已退出主控或下播，复核运行态防止向已停止主控队列脏投递
-        if not (self._in_lead_mode and self._live_active):
+        if not (self._in_lead_mode and self._live_active) or current_save_id != self._world.save_fields()[0]:
             return False
         if flash:
             notice = f"{notice}\n\n{flash}"
 
+        # 只有真正送到行动循环的批次才成为近期经历。交权时取消的草稿不进入下一批。
+        for sender, content, at_ms in batch.public_lines:
+            self._short_term_memory.record_player_chat(sender, content, timestamp_ms=at_ms)
         self._wake_queue.push_notice(notice)
         if batch.should_wake:
             self._reset_lead_idle_state()
@@ -385,7 +385,11 @@ class ChatGateMixin:
                 timeout=timeout_s,
             )
             now_tick_ms = self._clock_ms()
-            return [self._short_term_memory.format_hit_for_flash(hit, now_ms=now_tick_ms) for hit in hits if hit.text]
+            return [
+                self._short_term_memory.format_hit_for_flash(hit, now_ms=now_tick_ms)
+                for hit in hits
+                if hit.text and not hit.private
+            ]
 
         cross_res, local_res = await asyncio.gather(_load_cross_session(), _load_short_term(), return_exceptions=True)
         cross_lines: List[str] = []
@@ -486,12 +490,10 @@ class ChatGateMixin:
                     # 记下本场游戏公屏交互过的在线玩家 UUID，供尾部权威承诺表精准按人拉取
                     self._note_active_player_uuid(payload.sender_id)
                 # 统一使用 Agent 注入的单调时钟域入库，避免 payload 的 wall-clock 毫秒与单调时钟错位导致时间衰减失效
-                self._short_term_memory.record_player_chat(
-                    sender,
-                    content,
-                    private=bool(payload.private),
-                    timestamp_ms=self._clock_ms(),
-                )
+                if payload.private:
+                    self._short_term_memory.record_player_chat(
+                        sender, content, private=True, timestamp_ms=self._clock_ms()
+                    )
                 aliases_by_uuid, aliases_by_name = await self._get_player_alias_index()
                 ingest_result = self._chat_gate.ingest(
                     payload,

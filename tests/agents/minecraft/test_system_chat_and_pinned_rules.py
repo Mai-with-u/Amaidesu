@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from pathlib import Path
-from typing import Any, ClassVar, Dict, Iterable, List, Tuple
+from typing import Any, ClassVar, Dict, Iterable, List
 from unittest.mock import AsyncMock
 
 from src.agents.minecraft.config import MinecraftConfig, MinecraftContextConfig
@@ -43,19 +42,15 @@ from tests.agents.minecraft_v1_fakes import (
 )
 
 
-def _fold_config(**context: Any) -> MinecraftConfig:
-    """离线配置 + 小预算：快速触发后台折叠以验证钉住规矩固定层不被折叠稀释。"""
-    settings: Dict[str, Any] = {"max_tokens": 40_000, "fold_keep_recent": 1, **context}
-    return offline_config(events_wait_ms=1000).model_copy(update={"context": MinecraftContextConfig(**settings)})
+def _small_budget() -> MinecraftConfig:
+    return offline_config(events_wait_ms=1000).model_copy(
+        update={"context": MinecraftContextConfig(max_tokens=30_000, recent_turns=1)}
+    )
 
 
 def _is_fold_request(messages: List[Dict[str, Any]]) -> bool:
     content = messages[-1].get("content")
     return isinstance(content, str) and content.startswith("[宿主整理请求]")
-
-
-def _listed_ranges(messages: List[Dict[str, Any]]) -> List[Tuple[str, str]]:
-    return re.findall(r"^- (\S+)–(\S+)：", str(messages[-1]["content"]), re.M)
 
 
 # ======================================================================
@@ -811,18 +806,7 @@ async def test_pinned_rules_survive_notebook_overwrite_and_background_folding_an
         state = {"steps": 0, "folds": 0}
 
         def script(messages: List[Dict[str, Any]]) -> Response:
-            if _is_fold_request(messages):
-                state["folds"] += 1
-                start, end = _listed_ranges(messages)[0]
-                return _resp(
-                    calls=[
-                        _call(
-                            "minecraft_context_fold",
-                            {"folds": [{"start": start, "end": end, "summary": "已巡查周围地形与牛群"}]},
-                            f"f{state['folds']}",
-                        )
-                    ]
-                )
+            assert not _is_fold_request(messages)
             state["steps"] += 1
             if state["steps"] == 1:
                 return _resp(
@@ -850,7 +834,7 @@ async def test_pinned_rules_survive_notebook_overwrite_and_background_folding_an
                         )
                     ]
                 )
-            if state["folds"] >= 1 and state["steps"] >= 10:
+            if state["steps"] >= 18:
                 return _resp(calls=[_call("minecraft_report", {"kind": "delivery", "content": "巡查完成"}, "d1")])
             if state["steps"] > 35:
                 return _resp(calls=[_call("minecraft_report", {"kind": "delivery", "content": "兜底结束"}, "d2")])
@@ -861,13 +845,13 @@ async def test_pinned_rules_survive_notebook_overwrite_and_background_folding_an
             server,
             script,
             bus=bus,
-            config=_fold_config(),
+            config=_small_budget(),
             work_docs_repo=db.game_work_docs,
         )
         try:
             agent.receive_delegation(instruction="巡查营地并整理笔记", task_id="d-fold-rules")
             await _wait_until(lambda: not agent.batch_active and state["steps"] >= 10)
-            assert state["folds"] >= 1
+            assert "较早操作原文" in str(llm.seen[-1])
 
             # 折叠发生后的最后一步推理消息里，固定层仍原样携带长期与本场临时两条钉住规矩且未被编号
             action_seens = [seen for seen in llm.seen if not _is_fold_request(seen)]
@@ -910,7 +894,6 @@ def test_prompts_and_lead_mode_cover_inventory_check_correction_social_stop_and_
     try:
         pm = get_prompt_manager()
         agent_prompt = pm.render("amaidesu_minecraft_agent")
-        fold_prompt = pm.render("amaidesu_minecraft_context_fold")
     finally:
         reset_prompt_manager()
 
@@ -922,7 +905,7 @@ def test_prompts_and_lead_mode_cover_inventory_check_correction_social_stop_and_
         "仅列原版常见设施" in build_glance_spec().description and "不含联动模组机器" in build_glance_spec().description
     )
     # 已删除诱发长文堆砌的冲突条款，不再回潮
-    assert "minecraft_rules" in fold_prompt
+    assert "minecraft_context_fold" not in agent_prompt
 
     # 工具与参数标识、退役条款不回潮由 tests/agents/test_prompt_rules.py 的清单守护
     assert "memory_recall" in LEAD_MODE_PROMPT_SECTION

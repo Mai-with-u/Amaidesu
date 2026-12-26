@@ -6,7 +6,6 @@ import asyncio
 from typing import Any, List, Sequence
 
 from src.agents.minecraft.short_term_memory import (
-    KIND_FOLD_BLOCK,
     KIND_PLAYER_CHAT,
     KIND_WORK_DOC,
     SessionShortTermMemory,
@@ -35,14 +34,14 @@ async def test_records_three_high_signal_kinds_with_bounds_and_rejects_raw_json_
     assert all("第 0 句" not in text for text in texts)
     assert any(hit.private and "[私聊]" in hit.text for hit in hits)
 
-    assert memory.record_fold_block("b1", "m0001–m0004", "清理了北边矿道", ["同伴甲：熔炉别拆"]) == "fold:b1"
+    assert memory.record_self_chat("清理了北边矿道")
     changed = memory.sync_work_docs(
         "## 基地\n- 主箱区在东边高台",
         ["不要拆公共高炉"],
         ["本场先把铁轨铺完"],
     )
     assert changed == 3
-    assert memory.entry_counts() == {KIND_PLAYER_CHAT: 3, KIND_FOLD_BLOCK: 1, KIND_WORK_DOC: 3}
+    assert memory.entry_counts() == {KIND_PLAYER_CHAT: 3, KIND_WORK_DOC: 3}
 
     # 内容完全未变时再次 sync_work_docs 返回 0，不做无谓重建
     assert (
@@ -61,7 +60,7 @@ async def test_keyword_search_filters_by_kind_and_excludes_recent_verbatim_texts
     memory = SessionShortTermMemory(clock=clock.now_ms)
     memory.record_player_chat("同伴甲", "北侧红石仓库的开关别乱碰")
     memory.record_player_chat("同伴乙", "红石仓库地下还有一条密道")
-    memory.record_fold_block("b2", "m0005–m0009", "检查过红石仓库电路", ["同伴甲：北侧开关通向刷铁机"])
+    memory.record_player_chat("同伴乙", "检查过红石仓库电路，北侧开关通向刷铁机")
     memory.sync_work_docs("## 仓库\n- 红石仓库门口放了两桶水", ["进红石仓库前关好木门"], [])
 
     # 排除近端已经展示过的同伴甲原话后，不再重复返回该条
@@ -72,15 +71,15 @@ async def test_keyword_search_filters_by_kind_and_excludes_recent_verbatim_texts
     )
     assert all("开关别乱碰" not in hit.text for hit in filtered)
     assert any(hit.kind == KIND_PLAYER_CHAT and "密道" in hit.text for hit in filtered)
-    assert any(hit.kind == KIND_FOLD_BLOCK and hit.block_id == "b2" for hit in filtered)
+    assert any("北侧开关通向刷铁机" in hit.text for hit in filtered)
     assert any(hit.kind == KIND_WORK_DOC for hit in filtered)
 
     only_work = await memory.search_entries("红石仓库", kinds={KIND_WORK_DOC}, limit=6)
     assert len(only_work) == 2 and all(hit.kind == KIND_WORK_DOC for hit in only_work)
 
 
-async def test_embedding_enables_synonym_fold_block_recall_and_respects_min_cosine_and_dedup() -> None:
-    """注入嵌入客户端后：后台算向量支持同义折叠块回捞、余弦底线防低分噪声、重复 sync 不重复请求嵌入。"""
+async def test_embedding_enables_synonym_dialogue_recall_and_respects_min_cosine_and_dedup() -> None:
+    """注入嵌入客户端后：后台算向量支持同义原话回捞、余弦底线防低分噪声、重复 sync 不重复请求嵌入。"""
     clock = FakeClock(20_000)
     server = FakeEmbeddingServer()
     memory = SessionShortTermMemory(
@@ -88,8 +87,8 @@ async def test_embedding_enables_synonym_fold_block_recall_and_respects_min_cosi
     )
 
     # FakeEmbeddingServer 按"猫"与"水"落在正交轴上，其余落第三轴
-    memory.record_fold_block("b1", "m0001–m0003", "找回了走丢的黑猫", ["同伴甲：芝麻一直在炉子旁"])
-    memory.record_fold_block("b2", "m0004–m0006", "北边挖了一条水渠")
+    memory.record_player_chat("同伴甲", "找回了走丢的黑猫，芝麻一直在炉子旁")
+    memory.record_player_chat("同伴乙", "北边挖了一条水渠")
     memory.sync_work_docs("## 农场\n- 灌溉水渠连着麦田", ["别破坏水渠堤坝"], [])
     await memory.flush_embeddings()
 
@@ -105,12 +104,12 @@ async def test_embedding_enables_synonym_fold_block_recall_and_respects_min_cosi
     await memory.flush_embeddings()
     assert len(server.requests) == embed_calls_after_first + 1
 
-    # 字面无共同词，但同含"猫"语义轴：search_fold_blocks 语义回捞命中 b1，且不把正交的 b2 捞出来
-    recalled_blocks = await memory.search_fold_blocks("橘猫", limit=3)
-    assert [item["block"] for item in recalled_blocks] == ["b1"]
-    assert recalled_blocks[0]["range"] == "m0001–m0003"
-    assert recalled_blocks[0]["preserved_lines"] == ["同伴甲：芝麻一直在炉子旁"]
-    assert recalled_blocks[0]["vector_score"] is not None and recalled_blocks[0]["vector_score"] >= 0.99
+    # 公屏仅按语义命中猫的对话，排除水渠。
+    hits = await memory.search_entries("橘猫", kinds={KIND_PLAYER_CHAT}, limit=3)
+    assert len(hits) == 1
+    assert "芝麻一直在炉子旁" in hits[0].text
+
+    assert hits[0].vector_score is not None and hits[0].vector_score >= 0.99
 
 
 async def test_embedding_failure_degrades_to_keywords_and_clear_session_wipes_all(loguru_capture: Any) -> None:
@@ -121,7 +120,7 @@ async def test_embedding_failure_degrades_to_keywords_and_clear_session_wipes_al
     memory = SessionShortTermMemory(embedding_client=server.client(clock=clock.now_ms), clock=clock.now_ms)
 
     memory.record_player_chat("同伴丙", "铁砧放在地下二层熔炉区")
-    memory.record_fold_block("b3", "m0010–m0012", "地下二层铁砧已补放")
+    memory.record_player_chat("同伴乙", "地下二层铁砧已补放")
     await memory.flush_embeddings()
 
     hits = await memory.search_entries("铁砧", limit=5)
@@ -130,38 +129,37 @@ async def test_embedding_failure_degrades_to_keywords_and_clear_session_wipes_al
     assert any(rec["level"] == "WARNING" and "降级关键词" in rec["message"] for rec in loguru_capture.records)
 
     memory.clear_session()
-    assert memory.entry_counts() == {KIND_PLAYER_CHAT: 0, KIND_FOLD_BLOCK: 0, KIND_WORK_DOC: 0}
+    assert memory.entry_counts() == {KIND_PLAYER_CHAT: 0, KIND_WORK_DOC: 0}
     assert await memory.search_entries("铁砧", limit=5) == []
-    assert await memory.search_fold_blocks("铁砧", limit=3) == []
 
 
-async def test_private_chat_and_private_fold_block_never_sent_to_external_embedding() -> None:
-    """私聊与含私聊折叠块透传 private=True，且绝不发往外部嵌入服务，仅本地关键词可检索。"""
+async def test_private_chat_and_private_dialogue_never_sent_to_external_embedding() -> None:
+    """私聊与含私聊原话透传 private=True，且绝不发往外部嵌入服务，仅本地关键词可检索。"""
     clock = FakeClock(40_000)
     server = FakeEmbeddingServer()
     memory = SessionShortTermMemory(embedding_client=server.client(clock=clock.now_ms), clock=clock.now_ms)
 
     memory.record_player_chat("同伴甲", "箱子暗格密码是九五二七", private=True)
     memory.record_player_chat("同伴乙", "公开提醒北边有煤矿", private=False)
-    memory.record_fold_block("b10", "m0001–m0004", "记录了一段私密对话", ["同伴甲：暗号别说出去"], private=True)
+    memory.record_player_chat("同伴甲", "暗号别说出去", private=True)
     # 即使调用方漏传 private=True，保留原话带 [游戏公屏·私聊] 也自动兜底标为私聊
-    memory.record_fold_block("b11", "m0005–m0008", "整理了仓库安排", ["[游戏公屏·私聊] 同伴甲：暗门钥匙在床下"])
+    memory.sync_work_docs("[游戏公屏·私聊] 同伴甲：暗门钥匙在床下", [], [])
     await memory.flush_embeddings()
 
     sent_texts = [text for batch in server.requests for text in batch]
     assert any("公开提醒北边有煤矿" in text for text in sent_texts)
     assert all("九五二七" not in text for text in sent_texts), "私聊游戏公屏绝不可外发外部嵌入 API"
-    assert all("暗号别说出去" not in text for text in sent_texts), "显式私聊折叠块绝不可外发外部嵌入 API"
-    assert all("暗门钥匙在床下" not in text for text in sent_texts), "含私聊标记的折叠块绝不可外发外部嵌入 API"
+    assert all("暗号别说出去" not in text for text in sent_texts), "显式私聊原话绝不可外发外部嵌入 API"
+    assert all("暗门钥匙在床下" not in text for text in sent_texts), "含私聊标记的原话绝不可外发外部嵌入 API"
 
     chat_hits = await memory.search_entries("九五二七", kinds={KIND_PLAYER_CHAT}, wait_vector_ms=0)
     assert len(chat_hits) == 1 and chat_hits[0].private is True and chat_hits[0].vector_score is None
 
-    fold_hits = await memory.search_entries("暗号", kinds={KIND_FOLD_BLOCK}, wait_vector_ms=0)
-    assert len(fold_hits) == 1 and fold_hits[0].block_id == "b10" and fold_hits[0].private is True
+    private_hits = await memory.search_entries("暗号", kinds={KIND_PLAYER_CHAT}, wait_vector_ms=0)
+    assert len(private_hits) == 1 and private_hits[0].private is True
 
-    marker_hits = await memory.search_entries("暗门钥匙", kinds={KIND_FOLD_BLOCK}, wait_vector_ms=0)
-    assert len(marker_hits) == 1 and marker_hits[0].block_id == "b11" and marker_hits[0].private is True
+    marker_hits = await memory.search_entries("暗门钥匙", kinds={KIND_WORK_DOC}, wait_vector_ms=0)
+    assert len(marker_hits) == 1 and marker_hits[0].private is True
 
 
 async def test_wait_vector_zero_returns_keyword_hits_immediately_under_slow_embedding_and_caches_for_next() -> None:
@@ -182,9 +180,9 @@ async def test_wait_vector_zero_returns_keyword_hits_immediately_under_slow_embe
 
     clock = FakeClock(50_000)
     memory = SessionShortTermMemory(embedding_client=_GatedEmbeddingClient(), clock=clock.now_ms, min_cosine=0.5)  # type: ignore[arg-type]
-    # 先把两条公开条目算好向量：一条字面含"小猫"（工作规矩），一条仅语义同轴"芝麻"（折叠块）
+    # 先把两条公开条目算好向量：一条字面含"小猫"（工作规矩），一条仅语义同轴"芝麻"（原话）
     memory.sync_work_docs("", ["小猫不能带进岩浆矿洞"], [])
-    memory.record_fold_block("b20", "m0010–m0012", "黑芝麻一直趴在熔炉边取暖")
+    memory.record_player_chat("同伴甲", "黑芝麻一直趴在熔炉边取暖")
     # 放开门闸先让条目向量算完，再合上门闸模拟查询时嵌入服务变慢
     gate.set()
     await memory.flush_embeddings()
@@ -203,7 +201,7 @@ async def test_wait_vector_zero_returns_keyword_hits_immediately_under_slow_embe
     await memory.flush_embeddings()
     cached_hits = await memory.search_entries("小猫", wait_vector_ms=0)
     assert any(
-        hit.block_id == "b20" and hit.vector_score is not None and hit.vector_score >= 0.99 for hit in cached_hits
+        "黑芝麻" in hit.text and hit.vector_score is not None and hit.vector_score >= 0.99 for hit in cached_hits
     )
     assert sum(1 for batch in embed_calls if batch == ["小猫"]) == 1, "查询向量只算一次并复用缓存"
 

@@ -8,8 +8,8 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import base64
+import inspect
 import json
 import re
 from io import BytesIO
@@ -120,6 +120,8 @@ _CLOCK_LINE_RE = re.compile(r"\[现在 \d{2}:\d{2}\]")
 
 def _is_transient_tail_message(message: Dict[str, Any]) -> bool:
     """判断请求末尾这条消息是不是逐请求临时尾部（时刻行或易逝图），不落历史。"""
+    if message.get("_transient_state"):
+        return True
     content = message.get("content")
     if isinstance(content, str):
         return _CLOCK_LINE_RE.fullmatch(content) is not None

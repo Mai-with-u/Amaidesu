@@ -27,6 +27,7 @@ from tests.agents.minecraft_v1_fakes import (
     _resp,
     _texts,
     _wait_until,
+    history_messages,
     make_minecraft_agent,
     offline_config,
 )
@@ -200,7 +201,9 @@ async def test_agent_emits_solo_pacing_nudge_after_15m_idle_and_resets_on_sugges
     def script(messages: List[Dict[str, Any]]) -> Response:
         # 逐请求临时尾部（当前时刻行）挂在最后：检测新到消息时扫描尾部几条历史，不依赖最后一条
         tail_texts = "\n".join(
-            str(message.get("content") or "") for message in messages[-3:] if message.get("role") == "user"
+            str(message.get("content") or "")
+            for message in history_messages(messages)[-2:]
+            if message.get("role") == "user"
         )
         # 开局、收到直播间建议或收到玩家游戏公屏后各采一次自身坐标，确保小范围位置样本始终存在，
         # 从而严格检验“是否满 15 分钟无引导”而非因位置样本被清空而放空

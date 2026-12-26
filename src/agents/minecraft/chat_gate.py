@@ -13,7 +13,7 @@
 - **分级唤醒判定**：私聊 / 点名 / 身边 / 近期互动同伴到窗产出 ``should_wake=True`` 的 ``[游戏公屏合批]``；
   独立到达的远处非点名游戏公屏进入有界旁听滑窗（``should_wake=False``），仅在行动步调用
   ``drain_eavesdrop()`` 时顺带取出，绝不主动唤醒；
-- **近期人类原话滚动窗**：同步维护最近 8 条游戏公屏原话与最近 4 条补充原话（运营交代 / 直播间建议等，按来源标注身份并带相对年龄），供集中整理与重开上下文复用；运营递话另以未完成形态挂进待办渲染，模型整表写标 done 后才从窗里移除。
+- **近期人类原话滚动窗**：同步维护最近 8 条游戏公屏原话与最近 4 条补充原话（运营交代 / 直播间建议等，按来源标注身份并带相对年龄），供任务恢复时查阅；运营递话另以未完成形态挂进待办渲染，模型整表写标 done 后才从窗里移除。
 """
 
 from __future__ import annotations
@@ -214,6 +214,7 @@ class ChatBatch:
     has_private: bool = False
     has_self_mention: bool = False
     senders: Tuple[str, ...] = ()
+    public_lines: Tuple[Tuple[str, str, int], ...] = ()
 
 
 @dataclass
@@ -501,6 +502,7 @@ class MinecraftChatGate:
         text = "\n".join([header, *(f"- {line}" for line in rendered_lines)])
         return ChatBatch(
             should_wake=True,
+            public_lines=tuple((e.sender, e.content, e.first_ts_ms) for e in selected if not e.private),
             text=text,
             lines=rendered_lines,
             count=len(rendered_lines),
@@ -527,6 +529,7 @@ class MinecraftChatGate:
         text = "\n".join([header, *(f"- {line}" for line in rendered_lines)])
         return ChatBatch(
             should_wake=False,
+            public_lines=tuple((e.sender, e.content, e.first_ts_ms) for e in items if not e.private),
             text=text,
             lines=rendered_lines,
             count=len(rendered_lines),
@@ -628,14 +631,14 @@ class MinecraftChatGate:
         texts.extend(entry.text for entry in self._recent_suggestions)
         return tuple(texts)
 
-    def format_recent_human_lines(self, *, now_ms: Optional[int] = None) -> str:
-        """把未过期的近期游戏公屏双向对话与补充原话渲染成紧凑文本块，供任务状态与集中整理保真。
+    def format_recent_human_lines(self, *, now_ms: Optional[int] = None, include_dialogue: bool = True) -> str:
+        """把未过期的近期游戏公屏双向对话与补充原话渲染成紧凑文本块，供任务恢复。
 
         补充原话逐条按记录时的来源标注身份（运营交代 / 直播间建议）并附相对年龄
         （如 ``[运营交代·3小时前]``），来源未知的中性呈现；模型据此分辨刚交代与早已办完的旧话。
         """
         now = int(self._clock()) if now_ms is None else int(now_ms)
-        dialogues = self.recent_chat_dialogues(now_ms=now)
+        dialogues = self.recent_chat_dialogues(now_ms=now) if include_dialogue else ()
         self._prune_recent_suggestions(now)
         if not dialogues and not self._recent_suggestions:
             return ""

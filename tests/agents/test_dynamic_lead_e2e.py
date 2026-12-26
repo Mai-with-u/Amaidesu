@@ -1445,10 +1445,16 @@ async def test_e2e_live_commitment_ledger_delivery_progress_and_done_closure(
             after_progress_row = await db.commitments.get_commitment(commitment_id=commitment_id)
             assert after_progress_row is not None and after_progress_row.status == "open"
 
+            def task_snapshot(request: list[dict[str, Any]]) -> str:
+                """承诺由本次请求的唯一任务快照提供，不能读取上一次的历史状态。"""
+                states = [m["content"] for m in request if m.get("_transient_state")]
+                assert len(states) == 1
+                assert all(m.get("content") != states[0] for m in history_messages(request))
+                return str(states[0])
+
             progress_seen = rig.minecraft_llm.seen[-1]
             assert progress_seen[0] == fixed_msg0
-            # 尾部取历史最后一条：请求末尾的时刻行是逐请求临时消息，不算历史
-            progress_tail = str(history_messages(progress_seen)[-1].get("content") or "")
+            progress_tail = task_snapshot(progress_seen)
             assert "commitment_ledger" in progress_tail
             assert "已当面扔还 2 颗钻石，还欠 1 颗" in progress_tail
             assert '"open"' in progress_tail
@@ -1511,7 +1517,7 @@ async def test_e2e_live_commitment_ledger_delivery_progress_and_done_closure(
 
             done_seen = rig.minecraft_llm.seen[-1]
             assert done_seen[0] == fixed_msg0
-            done_tail = str(history_messages(done_seen)[-1].get("content") or "")
+            done_tail = task_snapshot(done_seen)
             assert "closed_this_session" in done_tail
             assert ref in done_tail
             assert "剩余 1 颗钻石已存进对方木桶还清" in done_tail
