@@ -1,4 +1,4 @@
-"""LLM API：用量聚合、趋势、请求历史与上下文水位，数据源为真实临时库（直连 insert_llm_call 造数）"""
+"""LLM API：用量聚合、趋势、请求历史与上下文分段占用，数据源为真实临时库（直连 insert_llm_call 造数）"""
 
 from __future__ import annotations
 
@@ -22,12 +22,6 @@ from tests.dashboard.fakes import database_stub
 
 MODEL_A = "test-model-a"
 MODEL_B = "test-model-b"
-
-
-@pytest.fixture(autouse=True)
-def _isolate_context_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
-    """/context-breakdown 优先读本机水位快照文件；本文件只走临时库，按"快照缺失"处理。"""
-    monkeypatch.setattr(llm_api, "read_latest_breakdowns", lambda *args, **kwargs: {})
 
 
 @pytest.fixture
@@ -378,39 +372,30 @@ async def test_history_filters_by_live_session(llm_client, store) -> None:
 
 
 @pytest.mark.parametrize("windows", [None, {MODEL_A: 128_000, MODEL_B: 0}], ids=["no_llm_manager", "with_windows"])
-async def test_usage_context_window_and_latest_prompt(llm_client, store, windows) -> None:
-    """窗口来自引擎装配索引（未注入或未配置为 0，前端据此隐藏水位）；水位分子是最新一条 prompt，不是累加。"""
+async def test_usage_context_window_and_peak_prompt(llm_client, store, windows) -> None:
+    """窗口来自引擎装配索引（未注入或未配置为 0，前端据此隐藏占比条）。
+
+    峰值分子是全历史最大一笔的 prompt（非最新一笔、非累加），并透传峰值行请求 ID。
+    """
     client = await llm_client(windows)
-    for i, prompt in enumerate((100, 400, 800)):
-        await _seed_call(store, f"lp-{i}", MODEL_A, prompt=prompt, timestamp_ms=1_700_000_000_000 + i * 10_000)
+    await _seed_call(store, "lp-0", MODEL_A, prompt=100, timestamp_ms=1_700_000_000_000)
+    await _seed_call(store, "lp-1", MODEL_A, prompt=800, timestamp_ms=1_700_000_010_000)
+    await _seed_call(store, "lp-2", MODEL_A, prompt=400, timestamp_ms=1_700_000_020_000)
     await _seed_call(store, "lp-b", MODEL_B, prompt=200)
 
     body = (await client.get("/api/v1/llm/usage")).json()
-    assert (body[MODEL_A]["total_prompt_tokens"], body[MODEL_A]["last_call_prompt_tokens"]) == (1300, 800)
-    assert body[MODEL_B]["last_call_prompt_tokens"] == 200
+    assert (body[MODEL_A]["total_prompt_tokens"], body[MODEL_A]["peak_prompt_tokens"]) == (1300, 800)
+    assert body[MODEL_A]["peak_request_id"] == "lp-1"  # 峰值在中段，不是最新一笔 lp-2
+    assert (body[MODEL_B]["peak_prompt_tokens"], body[MODEL_B]["peak_request_id"]) == (200, "lp-b")
     expected = windows or {MODEL_A: 0, MODEL_B: 0}
     assert {m: body[m]["context_window"] for m in (MODEL_A, MODEL_B)} == expected
 
 
-async def test_context_breakdown_latest_per_model(llm_client, store, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_context_breakdown_latest_endpoint_retired(llm_client) -> None:
+    """每模型"最新一笔"分段端点已随用量页悬停改按峰值请求 ID 回查而下线（404）；
+    按请求 ID 查单笔端点保留。"""
     client = await llm_client()
-    assert (await client.get("/api/v1/llm/context-breakdown")).json() == {}
-
-    # 分段占用只存在于诊断快照文件（v17 起 breakdown 库列已退役）；快照每模型一份最新水位
-    snapshots = {
-        MODEL_A: _breakdown_payload("cb-a2", MODEL_A, 500),
-        MODEL_B: _breakdown_payload("cb-b1", MODEL_B, 100, profile_name="planner"),
-    }
-    monkeypatch.setattr(llm_api, "read_latest_breakdowns", lambda *args, **kwargs: snapshots)
-    await _seed_breakdown(store, "cb-a2", MODEL_A, 2_000, prompt=500)
-    await _seed_breakdown(store, "cb-b1", MODEL_B, 1_500, profile_name="planner")
-
-    body = (await client.get("/api/v1/llm/context-breakdown")).json()
-    model_a = body[MODEL_A]
-    assert (model_a["request_id"], model_a["api_prompt_tokens"], model_a["calibrated"]) == ("cb-a2", 500, True)
-    assert {section["key"] for section in model_a["sections"]} == {"system", "messages", "tools"}
-    assert (model_a["context_window"], model_a["free_tokens"]) == (0, None)
-    assert body[MODEL_B]["profile_name"] == "planner"
+    assert (await client.get("/api/v1/llm/context-breakdown")).status_code == 404
 
 
 async def test_context_breakdown_by_request(llm_client, store, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -436,24 +421,16 @@ async def test_context_breakdown_by_request(llm_client, store, monkeypatch: pyte
 async def test_context_breakdown_threads_window_from_llm_manager(
     llm_client, store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """free = max(0, window - used)；窗口未配置时 free 为 None。"""
+    """按请求 ID 回查端点同样透传装配窗口：free = max(0, window - used)；窗口未配置时 free 为 None。"""
     client = await llm_client({MODEL_A: 128_000, MODEL_B: 0})
     await _seed_breakdown(store, "cbw-a1", MODEL_A, 1_000, prompt=10_000)
-    await _seed_breakdown(store, "cbw-b1", MODEL_B, 1_100, prompt=300)
-    snapshots = {
-        MODEL_A: _breakdown_payload("cbw-a1", MODEL_A, 10_000),
-        MODEL_B: _breakdown_payload("cbw-b1", MODEL_B, 300),
-    }
-    monkeypatch.setattr(llm_api, "read_latest_breakdowns", lambda *args, **kwargs: snapshots)
+    snapshots = {MODEL_A: _breakdown_payload("cbw-a1", MODEL_A, 10_000)}
     monkeypatch.setattr(
         llm_api,
         "read_request_breakdown",
         lambda request_id, ts, writer: snapshots[MODEL_A] if request_id == "cbw-a1" else None,
     )
 
-    body = (await client.get("/api/v1/llm/context-breakdown")).json()
-    assert (body[MODEL_A]["context_window"], body[MODEL_A]["free_tokens"]) == (128_000, 118_000)
-    assert (body[MODEL_B]["context_window"], body[MODEL_B]["free_tokens"]) == (0, None)
     single = (await client.get("/api/v1/llm/context-breakdown/cbw-a1")).json()
     assert (single["context_window"], single["free_tokens"]) == (128_000, 118_000)
 

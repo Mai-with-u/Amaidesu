@@ -152,7 +152,8 @@ REST_CONTRACT: list[tuple[str, type[BaseModel], tuple[str, ...]]] = [
             "last_call_time",
             "last_updated",
             "context_window",
-            "last_call_prompt_tokens",
+            "peak_prompt_tokens",
+            "peak_request_id",
         ),
     ),
     (
@@ -1907,7 +1908,7 @@ REST_CONTRACT: list[tuple[str, type[BaseModel], tuple[str, ...]]] = [
         ),
     ),
     (
-        "llmApi.getContextBreakdown|getContextBreakdownByRequest → GET /llm/context-breakdown(/{requestId})",
+        "llmApi.getContextBreakdownByRequest → GET /llm/context-breakdown/{requestId}",
         llm_schemas.LLMContextBreakdownResponse,
         (
             "model_name",

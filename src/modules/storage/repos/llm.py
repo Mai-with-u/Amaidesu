@@ -630,7 +630,10 @@ class LLMRepo(BaseRepo):
         """按模型聚合 ``llm_usage`` 全量用量（dashboard /usage 数据源）。
 
         每行含 prompt/completion/total token 与费用/调用次数聚合、cache 两列
-        聚合，以及首次/最后调用时间与最后更新时间（毫秒时间戳，无记录时为 None）。
+        聚合，以及首次/最后调用时间与最后更新时间（毫秒时间戳，无记录时为 None）；
+        另带全历史单笔峰值 ``peak_prompt_tokens`` 与峰值行 ``peak_request_id``
+        （Dashboard"单笔峰值占用"分子，供悬停按请求 ID 回查分段明细；
+        峰值行未关联请求时 ``peak_request_id`` 为 NULL）。
         """
         rows = await self._execute(
             "SELECT model_name,"
@@ -647,30 +650,29 @@ class LLMRepo(BaseRepo):
             " MAX(timestamp_ms) AS last_updated"
             " FROM llm_usage GROUP BY model_name ORDER BY total_cost DESC"
         )
-        return [dict(row) for row in rows]
-
-    async def llm_usage_latest_prompt_tokens(self) -> Dict[str, int]:
-        """每模型最近一次调用的 prompt_tokens（按 ``timestamp_ms`` 取最大值那行）。
-
-        返回 ``{model_name: prompt_tokens}``；无记录时不返回键。
-        用于 Dashboard 模型用量详情"上下文水位"分子（与 context_window 配对比率）。
-
-        先按模型分组求最大时间戳再回表取行：两段聚合避免"外层每行都触发
-        一次子查询"的关联形态，配合 ``(model_name, timestamp_ms)`` 索引行数
-        增长时耗时近似线性。
-        """
-        rows = await self._execute(
-            "SELECT t.model_name, t.prompt_tokens FROM llm_usage t"
+        # 峰值行单查：主聚合里已有多个其他聚合函数，SQLite"裸列取自 MIN/MAX
+        # 命中行"的保证只对单聚合查询成立，故用两段聚合回表——先按模型分组求
+        # MAX(prompt_tokens)，再 JOIN 回表取峰值行的 request_id（避免关联子
+        # 查询逐行触发）。并列峰值返回多行，请求 ID 任取其一即可（只是悬停
+        # 明细的回查指针，占比值不变）。
+        peak_rows = await self._execute(
+            "SELECT t.model_name, t.prompt_tokens AS peak_prompt_tokens,"
+            " t.request_id AS peak_request_id FROM llm_usage t"
             " JOIN ("
-            "  SELECT model_name, MAX(timestamp_ms) AS max_ts FROM llm_usage GROUP BY model_name"
-            " ) m ON m.model_name = t.model_name AND m.max_ts = t.timestamp_ms"
+            "  SELECT model_name, MAX(prompt_tokens) AS max_pt FROM llm_usage GROUP BY model_name"
+            " ) p ON p.model_name = t.model_name AND p.max_pt = t.prompt_tokens"
         )
-        result: Dict[str, int] = {}
+        peak_by_model: Dict[str, Any] = {
+            str(row["model_name"] or ""): (row["peak_prompt_tokens"], row["peak_request_id"]) for row in peak_rows
+        }
+
+        result: List[Dict[str, Any]] = []
         for row in rows:
-            name = str(row["model_name"] or "")
-            if not name:
-                continue
-            result[name] = int(row["prompt_tokens"] or 0)
+            merged = dict(row)
+            merged["peak_prompt_tokens"], merged["peak_request_id"] = peak_by_model.get(
+                str(row["model_name"] or ""), (None, None)
+            )
+            result.append(merged)
         return result
 
     async def llm_usage_daily_trends(self, *, start_ms: int) -> Dict[str, Any]:

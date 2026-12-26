@@ -196,12 +196,12 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="上下文水位" width="180" align="left">
+        <el-table-column label="单笔峰值占用" width="180" align="left">
           <template #header>
             <span class="cache-header">
-              上下文水位
+              单笔峰值占用
               <el-tooltip
-                content="最近一次调用的输入 token 占模型上下文窗口的比例；分母未配置时不展示"
+                content="全历史中最大一笔调用的输入 token 占模型上下文窗口的比例；分母未配置时不展示"
                 placement="top"
               >
                 <el-icon class="cache-help"><QuestionFilled /></el-icon>
@@ -209,30 +209,39 @@
             </span>
           </template>
           <template #default="{ row }">
-            <template v-if="row.context_window > 0 && row.last_call_prompt_tokens != null">
-              <el-popover placement="top-start" :width="352" trigger="hover">
+            <template v-if="row.context_window > 0 && row.peak_prompt_tokens != null">
+              <el-popover
+                placement="top-start"
+                :width="352"
+                trigger="hover"
+                @show="loadBreakdown(row)"
+              >
                 <template #reference>
                   <div class="water-level">
                     <el-progress
                       :percentage="
-                        Math.min(100, (row.last_call_prompt_tokens / row.context_window) * 100)
+                        Math.min(100, (row.peak_prompt_tokens / row.context_window) * 100)
                       "
                       :stroke-width="10"
                       :format="() => ''"
-                      :color="waterLevelColor(row.last_call_prompt_tokens / row.context_window)"
+                      :color="waterLevelColor(row.peak_prompt_tokens / row.context_window)"
                       :show-text="false"
                     />
                     <span
                       class="water-level-text"
-                      :class="{ warn: row.last_call_prompt_tokens / row.context_window > 0.8 }"
-                      >{{ formatNumber(row.last_call_prompt_tokens) }} /
+                      :class="{ warn: row.peak_prompt_tokens / row.context_window > 0.8 }"
+                      >{{ formatNumber(row.peak_prompt_tokens) }} /
                       {{ formatNumber(row.context_window) }} ({{
-                        ((row.last_call_prompt_tokens / row.context_window) * 100).toFixed(1)
+                        ((row.peak_prompt_tokens / row.context_window) * 100).toFixed(1)
                       }}%)</span
                     >
                   </div>
                 </template>
-                <ContextBreakdownCard :breakdown="contextBreakdowns[row.model_name] ?? null" />
+                <ContextBreakdownCard
+                  v-if="breakdownFor(row) !== null"
+                  :breakdown="breakdownFor(row)"
+                />
+                <p v-else class="breakdown-empty">无该笔分段明细（峰值行未关联请求或已过保留期）</p>
               </el-popover>
             </template>
             <span v-else class="water-level-empty">—</span>
@@ -357,8 +366,9 @@ const router = useRouter();
 
 const loading = ref(false);
 const usageData = ref<Record<string, LLMUsageStats>>({});
-// 每模型最近一次调用的上下文分段占用（"上下文水位"悬停明细）；拉取失败不阻塞页面主数据
-const contextBreakdowns = ref<Record<string, LLMContextBreakdown>>({});
+// 峰值笔分段占用缓存：key = 请求 ID，null = 已拉取但无明细（空态不再重试）；
+// 悬停时惰性拉取，拉取失败不阻塞表格
+const breakdownsByRequestId = ref<Record<string, LLMContextBreakdown | null>>({});
 const summary = ref<LLMUsageSummary | null>(null);
 const trends = ref<LLMUsageTrendsResponse | null>(null);
 const rangeDays = ref(30);
@@ -464,7 +474,7 @@ function goToModelHistory(modelName: string): void {
   void router.push({ path: '/llm/history', query: { model_name: modelName } });
 }
 
-// 上下文水位色阶：≤80% 蓝色（安全），>80% 警告橙（即将溢出）
+// 单笔峰值占用色阶：≤80% 蓝色（安全），>80% 警告橙（临近窗口上限）
 function waterLevelColor(ratio: number): string {
   return ratio > 0.8 ? '#f59e0b' : '#3b82f6';
 }
@@ -488,31 +498,39 @@ async function fetchTrends(): Promise<LLMUsageTrendsResponse> {
   return response.data;
 }
 
-async function fetchContextBreakdowns(): Promise<Record<string, LLMContextBreakdown>> {
+// popover 打开时惰性拉取峰值笔的分段占用；无请求 ID（历史行）不发起请求，
+// 同一请求只拉一次（先占位防重入）
+async function loadBreakdown(row: LLMUsageStats): Promise<void> {
+  const requestId = row.peak_request_id;
+  if (!requestId || breakdownsByRequestId.value[requestId] !== undefined) return;
+  breakdownsByRequestId.value[requestId] = null;
   try {
-    const response = await llmApi.getContextBreakdown();
-    return response.data;
+    const response = await llmApi.getContextBreakdownByRequest(requestId);
+    breakdownsByRequestId.value[requestId] = response.data;
   } catch (error) {
-    // 明细属增强信息：失败只降级为"悬停无数据"，不打断用量主数据加载
-    console.error('Failed to fetch LLM context breakdown:', error);
-    return {};
+    // 明细属增强信息：失败只降级为"悬停空态"，不打断用量主数据
+    console.error('Failed to fetch LLM context breakdown by request:', error);
   }
+}
+
+// 行内取峰值笔明细：请求 ID 为空或尚未拉到时返回 null（popover 显示空态）
+function breakdownFor(row: LLMUsageStats): LLMContextBreakdown | null {
+  const requestId = row.peak_request_id;
+  return requestId ? (breakdownsByRequestId.value[requestId] ?? null) : null;
 }
 
 async function fetchData() {
   loading.value = true;
   try {
-    const [usageResponse, summaryResponse, trendsData, breakdowns] = await Promise.all([
+    const [usageResponse, summaryResponse, trendsData] = await Promise.all([
       llmApi.getUsage(),
       llmApi.getUsageSummary(),
       fetchTrends(),
-      fetchContextBreakdowns(),
     ]);
 
     usageData.value = usageResponse.data;
     summary.value = summaryResponse.data;
     trends.value = trendsData;
-    contextBreakdowns.value = breakdowns;
   } catch (error) {
     console.error('Failed to fetch LLM usage data:', error);
     ElMessage.error('获取 LLM 用量数据失败');
@@ -860,7 +878,7 @@ onMounted(() => {
   color: var(--text-secondary);
 }
 
-/* 上下文水位：进度条 + 分子/分母百分比；>80% 警示色 */
+/* 单笔峰值占用：进度条 + 分子/分母百分比；>80% 警示色 */
 .water-level {
   display: flex;
   flex-direction: column;
@@ -885,6 +903,13 @@ onMounted(() => {
 .water-level-empty {
   font-family: var(--font-mono);
   color: var(--text-secondary);
+}
+
+/* 峰值笔分段明细悬停空态（无请求 ID / 已过保留期 / 拉取失败） */
+.breakdown-empty {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin: 0;
 }
 
 .cost-value {

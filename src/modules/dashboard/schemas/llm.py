@@ -33,10 +33,12 @@ class LLMUsageStatsResponse(BaseModel):
     first_call_time: Optional[int] = None
     last_call_time: Optional[int] = None
     last_updated: Optional[int] = None
-    # 上下文窗口 token 总量（来自 [[llm_models]]）；0 = 未配置，前端隐藏水位
+    # 上下文窗口 token 总量（来自 [[llm_models]]）；0 = 未配置，前端隐藏占比条
     context_window: int = 0
-    # 最近一次调用的输入 token（上下文水位分子）；无记录时 None
-    last_call_prompt_tokens: Optional[int] = None
+    # 全历史中最大一笔调用的输入 token（"单笔峰值占用"分子）；无记录时 None
+    peak_prompt_tokens: Optional[int] = None
+    # 峰值那一笔请求的请求 ID（悬停明细按它回查分段占用）；该行未关联请求时 None
+    peak_request_id: Optional[str] = None
 
 
 class LLMContextSectionItemResponse(BaseModel):
@@ -57,7 +59,7 @@ class LLMContextSectionResponse(BaseModel):
 
 
 class LLMContextBreakdownResponse(BaseModel):
-    """单个模型最近一次调用的上下文分段占用（"上下文水位"悬停明细数据源）"""
+    """单次调用的上下文分段占用（按请求 ID 回查端点的响应，悬停明细用）"""
 
     model_name: str
     profile_name: str = ""

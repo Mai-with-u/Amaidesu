@@ -1,4 +1,4 @@
-/** LLM 观测与模型测试 API 客户端（用量 / 上下文水位 / 调用历史 / 连通性）。 */
+/** LLM 观测与模型测试 API 客户端（用量 / 上下文占用 / 调用历史 / 连通性）。 */
 
 import api from './client';
 import type {
@@ -21,9 +21,7 @@ import type {
 // LLM
 export const llmApi = {
   getUsage: () => api.get<Record<string, LLMUsageStats>>('/llm/usage'),
-  // 每模型最近一次调用的上下文分段占用（"上下文水位"悬停明细数据源）
-  getContextBreakdown: () => api.get<Record<string, LLMContextBreakdown>>('/llm/context-breakdown'),
-  // 按请求 ID 取单次调用的分段占用（时间线决策卡水位胶囊悬停明细）；无分段返回 null
+  // 按请求 ID 取单次调用的分段占用（用量页峰值悬停与时间线决策卡胶囊共用）；无分段返回 null
   getContextBreakdownByRequest: (requestId: string) =>
     api.get<LLMContextBreakdown | null>(`/llm/context-breakdown/${encodeURIComponent(requestId)}`),
   // 模型所属平台的余额 / 套餐额度（上下文面板 Usage 区）；平台不支持或查询失败返回 null

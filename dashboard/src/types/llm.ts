@@ -19,10 +19,12 @@ export interface LLMUsageStats {
   first_call_time: number | null;
   last_call_time: number | null;
   last_updated: number | null;
-  /** 上下文窗口 token 总量（来自 [[llm_models]]）；0 = 未配置，前端据此隐藏水位 */
+  /** 上下文窗口 token 总量（来自 [[llm_models]]）；0 = 未配置，前端据此隐藏占比条 */
   context_window: number;
-  /** 最近一次调用的输入 token（上下文水位分子）；无记录时 null */
-  last_call_prompt_tokens: number | null;
+  /** 全历史中最大一笔调用的输入 token（"单笔峰值占用"分子）；无记录时 null */
+  peak_prompt_tokens: number | null;
+  /** 峰值那一笔请求的请求 ID（悬停明细按它惰性回查分段占用）；该行未关联请求时 null */
+  peak_request_id: string | null;
 }
 
 // 总费用摘要
@@ -95,7 +97,7 @@ export interface LLMContextSection {
   items: LLMContextSectionItem[];
 }
 
-// 单模型最近一次调用的上下文分段占用（GET /llm/context-breakdown）
+// 单次调用的上下文分段占用（GET /llm/context-breakdown/{request_id} 按请求 ID 回查）
 export interface LLMContextBreakdown {
   model_name: string;
   profile_name: string;

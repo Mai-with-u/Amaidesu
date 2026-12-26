@@ -111,31 +111,63 @@ async def test_breakdown_not_persisted_diagnostics_is_authoritative(store: SQLit
     assert read_latest_breakdowns(writer)["glm-4.7"]["request_id"] == result.request_id
 
 
-async def test_latest_prompt_tokens_per_model(store: SQLiteDatabase) -> None:
-    """每模型各自取 timestamp 最大那行的 prompt_tokens（上下文水位分子）。"""
+async def test_peak_prompt_tokens_per_model(store: SQLiteDatabase) -> None:
+    """每模型各自取 prompt_tokens 最大那行的值与请求 ID（"单笔峰值占用"分子）。
+
+    峰值行可以不是最新一笔；峰值行未关联请求（request_id 为 NULL）不炸、返回 None。
+    """
     insert = store.llm.insert_llm_usage
     await insert(
-        model_name="glm-4.7", provider_name="zhipu", request_type="chat", prompt_tokens=100, timestamp_ms=1_000
+        model_name="glm-4.7",
+        provider_name="zhipu",
+        request_type="chat",
+        prompt_tokens=100,
+        request_id="g-small",
+        timestamp_ms=1_000,
     )
     await insert(
-        model_name="glm-4.7", provider_name="zhipu", request_type="chat", prompt_tokens=700, timestamp_ms=3_000
+        model_name="glm-4.7",
+        provider_name="zhipu",
+        request_type="chat",
+        prompt_tokens=700,
+        request_id="g-peak",
+        timestamp_ms=3_000,
+    )
+    await insert(
+        model_name="glm-4.7",
+        provider_name="zhipu",
+        request_type="chat",
+        prompt_tokens=500,
+        request_id="g-latest-not-peak",
+        timestamp_ms=6_000,
     )
     await insert(
         model_name="deepseek-flash",
         provider_name="deepseek",
         request_type="chat",
         prompt_tokens=300,
+        request_id="d-small",
         timestamp_ms=2_000,
     )
+    await insert(
+        model_name="deepseek-flash",
+        provider_name="deepseek",
+        request_type="chat",
+        prompt_tokens=900,  # 峰值行无 request_id（旁路聚合可能不关联请求）
+        timestamp_ms=5_000,
+    )
 
-    assert await store.llm.llm_usage_latest_prompt_tokens() == {"glm-4.7": 700, "deepseek-flash": 300}
+    rows = {row["model_name"]: row for row in await store.llm.llm_usage_by_model()}
+    assert rows["glm-4.7"]["peak_prompt_tokens"] == 700
+    assert rows["glm-4.7"]["peak_request_id"] == "g-peak"
+    assert (rows["deepseek-flash"]["peak_prompt_tokens"], rows["deepseek-flash"]["peak_request_id"]) == (900, None)
 
 
-async def test_latest_prompt_tokens_empty_table_returns_empty(store: SQLiteDatabase) -> None:
-    assert await store.llm.llm_usage_latest_prompt_tokens() == {}
+async def test_usage_by_model_empty_table_returns_empty(store: SQLiteDatabase) -> None:
+    assert await store.llm.llm_usage_by_model() == []
 
 
 async def test_llm_usage_model_ts_index_exists(store: SQLiteDatabase) -> None:
-    """``(model_name, timestamp_ms)`` 索引在库：每模型最新行查询与按模型聚合依赖它走索引查找。"""
+    """``(model_name, timestamp_ms)`` 索引在库：按模型的聚合与时间定位查询依赖它走索引查找。"""
     names = {row["name"] for row in await store.execute("PRAGMA index_list('llm_usage')")}
     assert "idx_llm_usage_model_ts" in names

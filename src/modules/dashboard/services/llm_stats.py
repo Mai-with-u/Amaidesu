@@ -32,10 +32,10 @@ def build_context_breakdown_response(
     row: Dict[str, Any],
     context_windows: Dict[str, int],
 ) -> LLMContextBreakdownResponse:
-    """把落库的 breakdown JSON + 仓储行组装成响应模型（两条上下文水位端点共用）。
+    """把诊断文件的 breakdown JSON + 仓储行组装成响应模型（按请求 ID 回查端点用）。
 
     ``context_windows`` 是 LLMManager 装配期的每模型窗口索引（未注入/未配置
-    传空 dict，窗口按 0 处理，前端据此隐藏水位）。
+    传空 dict，窗口按 0 处理，前端据此隐藏占比条）。
     """
     window = int(context_windows.get(model_name, 0))
     used = int(breakdown.get("api_prompt_tokens", 0) or 0)

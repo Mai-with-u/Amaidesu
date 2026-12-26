@@ -39,7 +39,6 @@ from src.modules.dashboard.services.llm_stats import (
 )
 from src.modules.dashboard.services.model_test import find_saved_provider, test_model_connectivity
 from src.modules.llm.readers import (
-    read_latest_breakdowns,
     read_llm_request_payload,
     read_request_breakdown,
 )
@@ -65,11 +64,8 @@ async def get_all_models_usage(server: ServerDep) -> Dict[str, LLMUsageStatsResp
         return {}
 
     rows = await llm_repo.llm_usage_by_model()
-    # 最近一次调用的输入 token：单独一条子查询拿到每模型最新一条记录的
-    # prompt_tokens（不等同于 SUM 聚合，是水位分子）
-    latest_prompt_tokens: Dict[str, int] = await llm_repo.llm_usage_latest_prompt_tokens()
     # 上下文窗口：装配期由 LLMManager 按 model_identifier 建索引；未注入
-    # / 未配置时一律取 0，前端据此隐藏水位（不显示 0%）
+    # / 未配置时一律取 0，前端据此隐藏占比条（不显示 0%）
     context_windows: Dict[str, int] = _context_windows_of(server)
 
     result: Dict[str, LLMUsageStatsResponse] = {}
@@ -77,7 +73,6 @@ async def get_all_models_usage(server: ServerDep) -> Dict[str, LLMUsageStatsResp
         model_name = row.get("model_name") or "unknown"
         hit = int(row.get("cache_hit_tokens", 0))
         miss = int(row.get("cache_miss_tokens", 0))
-        latest_prompt = latest_prompt_tokens.get(model_name)
         result[model_name] = LLMUsageStatsResponse(
             model_name=model_name,
             total_prompt_tokens=int(row.get("total_prompt_tokens", 0)),
@@ -92,7 +87,8 @@ async def get_all_models_usage(server: ServerDep) -> Dict[str, LLMUsageStatsResp
             last_call_time=row.get("last_call_time"),
             last_updated=row.get("last_updated"),
             context_window=int(context_windows.get(model_name, 0)),
-            last_call_prompt_tokens=latest_prompt,
+            peak_prompt_tokens=row.get("peak_prompt_tokens"),
+            peak_request_id=row.get("peak_request_id"),
         )
 
     return result
@@ -102,31 +98,6 @@ def _context_windows_of(server: "DashboardServer") -> Dict[str, int]:
     """取 LLMManager 装配期的每模型窗口索引（未注入/未配置一律空）。"""
     llm_manager = server.llm_manager
     return llm_manager.get_model_context_windows() if llm_manager is not None else {}
-
-
-@router.get("/context-breakdown", response_model=Dict[str, LLMContextBreakdownResponse])
-async def get_context_breakdown(server: ServerDep) -> Dict[str, LLMContextBreakdownResponse]:
-    """每模型最近一次调用的上下文分段占用（"上下文水位"悬停明细数据源）。
-
-    数据取每模型最新水位快照（``logs/llm_context/latest.json``，引擎成功
-    路径覆写），窗口上限取 LLMManager 装配索引；快照空时返回空对象
-    （分段占用只产生于引擎成功路径，快照缺条目 = 该模型尚无水位可看）。
-    ``breakdown`` 解析失败的条目跳过（不伪造分段）。
-    """
-    context_windows = _context_windows_of(server)
-    result: Dict[str, LLMContextBreakdownResponse] = {}
-
-    snapshot_models = read_latest_breakdowns(server.diagnostics_writer)
-    for model_name, breakdown in snapshot_models.items():
-        row = {
-            "timestamp_ms": breakdown.get("timestamp_ms"),
-            "profile_name": breakdown.get("profile_name"),
-            "request_id": breakdown.get("request_id"),
-        }
-        result[model_name] = build_context_breakdown_response(
-            breakdown, model_name=model_name, row=row, context_windows=context_windows
-        )
-    return result
 
 
 @router.get(
