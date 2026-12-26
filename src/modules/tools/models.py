@@ -125,6 +125,8 @@ class ToolExecutionResult:
         duration_ms: 执行耗时（毫秒）
         timestamp_ms: 完成时刻（毫秒）
         failure_kind: 业务拒绝或执行故障；未分类的失败沿用执行故障的健康计数
+        event_extras: 仅随 tool.result 事件广播的附加字段（如改前快照）；
+                      不进模型观察，也不进结果的其他消费面
     """
 
     tool_name: str
@@ -137,6 +139,8 @@ class ToolExecutionResult:
     timestamp_ms: int = 0
     # 已收到业务拒绝说明服务可以应答，不能因调用者传错参数而摘除工具。
     failure_kind: Optional[Literal["business", "execution"]] = None
+    # 只进事件旁路：diff 卡面等观察器需要的材料放这里，模型回执保持原样
+    event_extras: Dict[str, Any] = field(default_factory=dict)
 
 
 def tool_result_ok(tool_name: str, success: bool, structured: Any = None) -> ToolExecutionResult:

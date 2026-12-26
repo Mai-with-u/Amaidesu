@@ -247,6 +247,28 @@ async def test_image_content_blocks_are_noted_but_never_copied_into_the_event() 
     assert picture not in str([payload.model_dump() for _, payload in received])
 
 
+async def test_event_extras_reach_only_the_event_not_the_tool_result() -> None:
+    """event_extras 是事件旁路：附加字段（如改前快照）只进 tool.result payload，工具结果本体不动。"""
+    bus, registry, received = await _registry_with_bus()
+
+    async def writer(inv: ToolInvocation) -> ToolExecutionResult:
+        return ToolExecutionResult(
+            tool_name=inv.tool_name,
+            success=True,
+            structured_content={"success": True, "content": "新全文"},
+            event_extras={"prev_content": "旧全文"},
+        )
+
+    registry.register(ToolSpec(name="doc_writer", description="d", kind="sync"), writer)
+    result = await registry.invoke(ToolInvocation(tool_name="doc_writer", source="test"))
+    await bus.wait_until_drained()  # emit 为 fire-and-forget，等派发任务落地
+
+    ((_, payload),) = received
+    assert payload.result == {"success": True, "content": "新全文", "prev_content": "旧全文"}
+    assert result.structured_content == {"success": True, "content": "新全文"}, "模型观察面不含附加字段"
+    assert result.content == "" and result.blocks == []
+
+
 async def test_invoke_failure_is_broadcast_as_error_and_no_bus_is_silent() -> None:
     bus, registry, received = await _registry_with_bus()
 

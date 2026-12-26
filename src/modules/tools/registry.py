@@ -956,7 +956,8 @@ class ToolRegistry:
         """广播工具结果事件（``tool.result.<name>``）；任何失败仅记日志。
 
         调用上下文（round_id / caller_source）从 invocation 透传进 payload，
-        供观察器区分工具调用的归属轮次与 Agent。
+        供观察器区分工具调用的归属轮次与 Agent。``event_extras`` 仅展示
+        附加字段同样只进 payload，模型观察面与结果本体不含它。
         """
         if self._event_bus is None:
             return
@@ -970,6 +971,9 @@ class ToolRegistry:
                 # 图片内容块（如 MCP 工具另带的画面）只给模型看：事件与诊断记录里写一句带了几张图，
                 # 不抄 base64；结构化结果本身带着的字段照旧（新字典，不改写工具结果）
                 result_data = {**result_data, "attached_images": f"带了 {images} 张图（原图不进事件）"}
+            if result.event_extras:
+                # 仅展示附加字段（如改前快照）只随事件广播：工具自身字段优先，附加字段只补空缺不覆盖同名键
+                result_data = {**result.event_extras, **result_data}
             payload = ToolResultPayload(
                 tool_name=result.tool_name,
                 round_id=invocation.round_id or None,

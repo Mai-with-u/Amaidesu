@@ -775,7 +775,7 @@ class MinecraftToolProvider(GameToolProvider):
         """对外全名 → 处理器（随 list_tools 的条件清单走，dict 经 run_dict_tool 包装）。"""
         handlers: Dict[str, Any] = {
             build_todo_spec().full_name: self._handle_todo,
-            build_notebook_spec().full_name: self._dict_handler(build_notebook_spec(), self._invoke_notebook),
+            build_notebook_spec().full_name: self._handle_notebook,
             build_rules_spec().full_name: self._dict_handler(build_rules_spec(), self._invoke_rules),
             build_get_work_log_spec().full_name: self._dict_handler(
                 build_get_work_log_spec(), self._invoke_get_work_log
@@ -919,12 +919,17 @@ class MinecraftToolProvider(GameToolProvider):
             todos = args.get("todos")
             if not isinstance(todos, list):
                 return business_fail_result(tool_name, started_ms, "write 需要 todos 列表")
-            return await run_dict_tool(
+            prev_todos = self.state.todo_doc()["todos"]
+            result = await run_dict_tool(
                 tool_name,
                 started_ms,
                 lambda: self._invoke_todo_write(todos),
                 log_label=self.log_label,
             )
+            if result.success:
+                # 改前待办快照只进 tool.result 事件（工具卡 diff 展示用），不进模型回执
+                result.event_extras = {"prev_todos": prev_todos}
+            return result
         shown = raw_action if isinstance(raw_action, str) else ("" if raw_action is None else str(raw_action))
         return business_fail_result(tool_name, started_ms, f"未知 action: {shown!r}（仅支持 read / write）")
 
@@ -943,6 +948,27 @@ class MinecraftToolProvider(GameToolProvider):
         if self.on_work_docs_changed is not None:
             await self.on_work_docs_changed()
         return {"success": True, "todos": self._merged_todo_doc()}
+
+    async def _handle_notebook(self, args: Dict[str, Any], started_ms: int) -> ToolExecutionResult:
+        """处理 minecraft_notebook：write 成功时给事件旁路补改前全文（工具卡 diff 展示用，模型不可见）。"""
+        tool_name = build_notebook_spec().full_name
+        is_write = str(args.get("action", "")) == "write"
+        prev_content = self.state.notebook if is_write else ""
+        result = await run_dict_tool(
+            tool_name,
+            started_ms,
+            lambda: self._invoke_notebook(args),
+            log_label=self.log_label,
+        )
+        if (
+            is_write
+            and result.success
+            and isinstance(result.structured_content, dict)
+            and result.structured_content.get("success") is True
+        ):
+            # 改前全文快照只进 tool.result 事件，不进模型回执；超限拒写等失败分支不挂
+            result.event_extras = {"prev_content": prev_content}
+        return result
 
     async def _invoke_notebook(self, args: Dict[str, Any]) -> Dict[str, Any]:
         action = str(args.get("action", ""))

@@ -12,7 +12,7 @@ import pytest
 from src.agents.minecraft.agent import DELIVERY_REMINDER, UNDELIVERED_REPORT_MESSAGE, MinecraftAgent
 from src.agents.minecraft.config import MinecraftConfig
 from src.agents.minecraft.state import MinecraftAgentState
-from src.agents.minecraft.tools import MinecraftToolProvider
+from src.agents.minecraft.tools import MAX_NOTEBOOK_CHARS, MinecraftToolProvider
 from src.modules.agents.deps import AgentDeps
 from src.modules.agents.factory import instantiate_agent
 from src.modules.events.event_bus import EventBus
@@ -127,6 +127,47 @@ async def test_todo_and_notebook_are_full_document_read_write() -> None:
     await reg.invoke(_invocation("minecraft_notebook", {"action": "write", "content": "东侧 Y=12 有钻石"}))
     r = await reg.invoke(_invocation("minecraft_notebook", {"action": "read"}))
     assert r.structured_content["content"] == "东侧 Y=12 有钻石"
+
+
+async def test_todo_write_attaches_prev_todos_snapshot_only_to_event_extras() -> None:
+    """todo write 的改前待办快照只进事件旁路（工具卡 diff 用）；模型回执与 read 不带它。"""
+    reg = _registry_with_own_tools()
+
+    r = await reg.invoke(_invocation("minecraft_todo", {"action": "write", "todos": [{"content": "挖矿"}]}))
+    assert r.event_extras == {"prev_todos": []}  # 此前无待办，改前为空列表
+    assert r.structured_content == {"success": True, "todos": [{"content": "挖矿", "status": "pending"}]}
+
+    r = await reg.invoke(
+        _invocation("minecraft_todo", {"action": "write", "todos": [{"content": "合成", "status": "in_progress"}]})
+    )
+    assert r.event_extras == {"prev_todos": [{"content": "挖矿", "status": "pending"}]}
+
+    r = await reg.invoke(_invocation("minecraft_todo", {"action": "read"}))
+    assert r.event_extras == {}  # read 不挂快照
+
+    r = await reg.invoke(_invocation("minecraft_todo", {"action": "write"}))
+    assert r.event_extras == {}  # 参数非法走业务拒绝，不挂快照
+
+
+async def test_notebook_write_attaches_prev_content_snapshot_only_to_event_extras() -> None:
+    """notebook write 的改前全文快照只进事件旁路（工具卡 diff 用）；模型回执与 read 不带它。"""
+    reg = _registry_with_own_tools()
+
+    r = await reg.invoke(_invocation("minecraft_notebook", {"action": "write", "content": "东侧有钻石"}))
+    assert r.event_extras == {"prev_content": ""}  # 此前从未写过，改前为空串
+    assert r.structured_content == {"success": True, "content": "东侧有钻石"}
+
+    r = await reg.invoke(_invocation("minecraft_notebook", {"action": "write", "content": "西侧有金"}))
+    assert r.event_extras == {"prev_content": "东侧有钻石"}
+
+    r = await reg.invoke(_invocation("minecraft_notebook", {"action": "read"}))
+    assert r.event_extras == {}  # read 不挂快照
+    assert r.structured_content == {"tool": "notebook", "content": "西侧有金"}
+
+    r = await reg.invoke(
+        _invocation("minecraft_notebook", {"action": "write", "content": "超" * (MAX_NOTEBOOK_CHARS + 1)})
+    )
+    assert r.event_extras == {}  # 超限拒写未改文档，不挂快照
 
 
 async def test_work_log_returns_todo_notebook_and_recent_reports_ring() -> None:
