@@ -1,5 +1,5 @@
-<!-- TTS 队列状态：在途句数 / 最近空窗秒 / 失败计数三胶囊。
-     空窗口径与警戒线见 useTtsQueueStatus（约 2.5s 正常冲入，>3s 警戒） -->
+<!-- TTS 队列状态：出声中句数 / 已静默秒数 / 合成失败计数三胶囊。
+     静默口径与警戒线见 useTtsQueueStatus（约 2.5s 正常句间节奏，>3s 警戒） -->
 <script setup lang="ts">
 import { computed } from 'vue';
 import {
@@ -18,22 +18,26 @@ const gapLabel = computed(() => {
 
 const gapTitle = computed(
   () =>
-    `距上一句播完的空窗：出声中时为 0s（是否出声看"在途"计数）；约 ${NORMAL_GAP_MS / 1000}s 属正常冲入动作，超过 ${WARN_GAP_MS / 1000}s 提示引擎可能欠载`,
+    `距上一句播完的秒数（出声中时为 0s；约 ${NORMAL_GAP_MS / 1000}s 属正常句间节奏，超 ${WARN_GAP_MS / 1000}s 转警戒色）`,
 );
 </script>
 
 <template>
   <div class="tts-queue-status" :class="{ 'is-warning': warning }" role="status">
-    <span class="pill mono" title="已开始出声且未播完/未失败的发声实例数">
-      <span class="pill-label">在途</span>{{ queueStatus.inFlightCount }}
+    <span class="group-cap">语音</span>
+    <span class="pill mono" title="正在出声、还没播完的句子数（大于 0 表示此刻正在说话）">
+      <span class="pill-label">出声中</span>{{ queueStatus.inFlightCount }} 句
     </span>
     <span class="pill mono" :title="gapTitle">
-      <span class="pill-label">空窗</span>{{ gapLabel }}
+      <span class="pill-label">已静默</span>{{ gapLabel }}
     </span>
-    <span class="pill mono" title="近期事件窗口内 tts.utterance.failed 计数">
-      <span class="pill-label">失败</span>{{ queueStatus.failureCount }}
+    <span
+      class="pill mono"
+      title="近期合成失败的句子数（滚动近期事件窗口，非整场累计；被高优先级打断丢弃的不算）"
+    >
+      <span class="pill-label">合成失败</span>{{ queueStatus.failureCount }}
     </span>
-    <span v-if="warning" class="warn-text">空窗超 3 秒，TTS 引擎可能欠载</span>
+    <span v-if="warning" class="warn-text">静默超 3 秒，语音合成可能跟不上</span>
   </div>
 </template>
 
@@ -62,7 +66,13 @@ const gapTitle = computed(
   color: var(--text-secondary);
 }
 
-/* 警戒态：空窗过线，胶囊与文案同切警戒色（琥珀警示族） */
+/* 组帽：标注胶囊组归属（这组是语音/TTS 指标），样式对齐计分板条的组名 */
+.group-cap {
+  font-size: 10px;
+  color: var(--text-placeholder);
+}
+
+/* 警戒态：静默过线，胶囊与文案同切警戒色（琥珀警示族） */
 .is-warning .pill {
   border-color: var(--color-warning, #e6a23c);
   color: var(--color-warning, #e6a23c);

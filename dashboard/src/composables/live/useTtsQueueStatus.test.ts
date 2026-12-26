@@ -1,8 +1,8 @@
-// useTtsQueueStatus.ts 的事件聚合与空窗警戒判定测试
+// useTtsQueueStatus.ts 的事件聚合与静默警戒判定测试
 //
-// 覆盖：started/finished/failed/dropped 聚合（在途配对、失败计数、打断不计
-// 失败）、空窗口径（在途=0 / 无 settled=null / 距最近 settled）、2.5s 正常
-// 与 3s 警戒线判定。
+// 覆盖：started/finished/failed/dropped 聚合（出声中配对、合成失败计数、
+// 打断丢弃不计入合成失败）、静默口径（出声中=0 / 无 settled=null /
+// 距最近 settled）、2.5s 正常与 3s 警戒线判定。
 
 import { effectScope, type EffectScope } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
@@ -39,7 +39,7 @@ function event(
 }
 
 describe('aggregateTtsQueueSnapshot', () => {
-  it('无事件：在途/失败为 0，空窗为 null（无从判定）', () => {
+  it('无事件：出声中/合成失败为 0，静默为 null（无从判定）', () => {
     expect(aggregateTtsQueueSnapshot([], 10_000)).toEqual({
       inFlightCount: 0,
       failureCount: 0,
@@ -47,7 +47,7 @@ describe('aggregateTtsQueueSnapshot', () => {
     });
   });
 
-  it('started 未 settled：计在途，空窗记 0（正在出声）', () => {
+  it('started 未 settled：计出声中，静默记 0（正在出声）', () => {
     const events = [
       event('1', 'tts.utterance.started', 8_000, { utterance_id: 'utt_a' }),
       event('2', 'tts.utterance.finished', 9_000, { utterance_id: 'utt_a' }),
@@ -60,7 +60,7 @@ describe('aggregateTtsQueueSnapshot', () => {
     });
   });
 
-  it('failed 同样使在途出清并计入失败、刷新空窗起点', () => {
+  it('failed 同样使出声中出清并计入合成失败、刷新静默起点', () => {
     const events = [
       event('1', 'tts.utterance.started', 8_000, { utterance_id: 'utt_a' }),
       event('2', 'tts.utterance.failed', 8_500, { utterance_id: 'utt_a' }),
@@ -72,7 +72,7 @@ describe('aggregateTtsQueueSnapshot', () => {
     });
   });
 
-  it('dropped 同样使在途出清并刷新空窗起点，但不计入失败（被打断≠合成失败）', () => {
+  it('dropped 同样使出声中出清并刷新静默起点，但不计入合成失败（被打断≠合成失败）', () => {
     const events = [
       event('1', 'tts.utterance.started', 8_000, { utterance_id: 'utt_a' }),
       event('2', 'tts.utterance.dropped', 8_500, { utterance_id: 'utt_a', reason: 'interrupted' }),
@@ -84,7 +84,7 @@ describe('aggregateTtsQueueSnapshot', () => {
     });
   });
 
-  it('空窗 = now - 最近一句 settled（finished 刷新起点）', () => {
+  it('静默 = now - 最近一句 settled（finished 刷新起点）', () => {
     const events = [
       event('1', 'tts.utterance.finished', 7_000, { utterance_id: 'utt_a' }),
       event('2', 'tts.utterance.finished', 9_000, { utterance_id: 'utt_b' }),
@@ -94,7 +94,7 @@ describe('aggregateTtsQueueSnapshot', () => {
 });
 
 describe('isGapWarning', () => {
-  it('2.5s 正常冲入不警戒；>3s 警戒；null 不警戒', () => {
+  it('2.5s 正常句间节奏不警戒；>3s 警戒；null 不警戒', () => {
     expect(isGapWarning(2_500)).toBe(false);
     expect(isGapWarning(3_000)).toBe(false);
     expect(isGapWarning(3_001)).toBe(true);
@@ -116,7 +116,7 @@ describe('useTtsQueueStatus（store 接线）', () => {
     vi.clearAllMocks();
   });
 
-  it('从 events store 派生在途与失败计数', () => {
+  it('从 events store 派生出声中与合成失败计数', () => {
     const store = useEventsStore();
     store.events = [
       event('1', 'tts.utterance.started', 1_000, { utterance_id: 'utt_a' }),
