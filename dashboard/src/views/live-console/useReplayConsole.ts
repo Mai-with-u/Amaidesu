@@ -33,7 +33,7 @@ export interface UseReplayConsoleOptions {
   sessionMode: Ref<'live' | 'replay'>;
   /** 场次列表（深链还原时按 rp 查目标场次） */
   sessions: Ref<LiveSessionItem[]>;
-  /** 回放状态机的进入入口（深链还原复用） */
+  /** 选中该场次并进入回放（深链还原复用页面入口） */
   startReplay: (item: LiveSessionItem) => Promise<void>;
   /** 回放状态机的退出入口（确认通过后调用） */
   exitReplayState: () => void;
@@ -48,8 +48,11 @@ export function useReplayConsole(options: UseReplayConsoleOptions): {
   announcement: Ref<string>;
   /** 退出回放：确认后离开回放态并对错过量如实提示 */
   exitReplay: () => Promise<void>;
-  /** 深链还原：rp 指向的历史场次存在则进入回放并跳到 rpt 游标时刻 */
-  restoreReplayFromQuery: () => Promise<void>;
+  /**
+   * 深链还原：rp 指向的历史场次存在则进入回放并跳到 rpt 游标时刻。
+   * 返回 true=已进入回放（含选中场次），false=rp 缺失或没命中可回放场次未还原。
+   */
+  restoreReplayFromQuery: () => Promise<boolean>;
 } {
   const eventsStore = useEventsStore();
   const router = useRouter();
@@ -78,8 +81,8 @@ export function useReplayConsole(options: UseReplayConsoleOptions): {
   });
 
   /**
-   * 退出回放：确认后离开回放态，落到退出前所在的模式（从场次卡进回放时落在那场
-   * 的回看视图，从深链进回放时落在实时流）；有错过条数时如实说明它们在哪。
+   * 退出回放：确认后离开回放态，落到退出前所在的模式（从场次卡进回放与深链
+   * 还原都会先选中场次，退出后落该场的回看视图）；有错过条数时如实说明它们在哪。
    */
   async function exitReplay(): Promise<void> {
     if (!options.replayActive.value) return;
@@ -114,19 +117,24 @@ export function useReplayConsole(options: UseReplayConsoleOptions): {
     void router.replace({ query });
   });
 
-  /** 深链还原：rp 指向的历史场次存在则进入回放，载归档完成后跳到 rpt 游标时刻 */
-  async function restoreReplayFromQuery(): Promise<void> {
+  /**
+   * 深链还原：rp 指向的历史场次存在则选中该场次并进入回放，载归档完成后跳到
+   * rpt 游标时刻。返回 true=已进入回放，false=rp 缺失或没命中可回放场次未还原
+   * （调用方据此决定是否继续尝试回看深链）。
+   */
+  async function restoreReplayFromQuery(): Promise<boolean> {
     const sid = Number(route.query[REPLAY_QUERY_SESSION]);
-    if (!Number.isFinite(sid) || sid <= 0) return;
+    if (!Number.isFinite(sid) || sid <= 0) return false;
     const target = options.sessions.value.find(
       item => item.live_session_id === sid && !item.is_active,
     );
-    if (!target) return;
+    if (!target) return false;
     // 游标时刻必须在 await 之前取：startReplay 载入归档期间，URL 回写钩子见游标
     // 时刻为空会把 rpt 从地址栏删掉，等 await 返回再读就读不到了
     const ts = Number(route.query[REPLAY_QUERY_CURSOR]);
     await options.startReplay(target);
     if (Number.isFinite(ts) && ts > 0) options.jumpToTime(ts);
+    return true;
   }
 
   return { bufferedCount, announcement, exitReplay, restoreReplayFromQuery };

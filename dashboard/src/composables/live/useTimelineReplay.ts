@@ -10,6 +10,9 @@
  * 一场时间线通常数百条、一次拉全在百 KB 量级；游标步进/跳跃/进度展示
  * （第 x/共 y 条）都要求知道总条数，全量在手后播放全程零额外请求，实现最简。
  * 翻页有页数上限兜底，异常大的场次在最坏情况下回放开头可用、更早历史缺失。
+ * 归档载入同时带回原始明细（含未成卡事件）与环节执行事实（流程单各环节的
+ * 实际起止时刻）：前者供任务区间等原始事件消费者按游标前缀取用，后者供
+ * 后台视角按游标截断环节分节。
  *
  * 游标语义：cursor 指向全量归档数组中的下标，可见条目 = 全量前缀
  * [0..cursor]（经来源过滤后交给视图）；过滤只影响展示、不影响游标推进，
@@ -40,13 +43,14 @@ import { liveSessionsApi } from '@/api';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { buildReplayEntries } from '@/utils/replayFeed';
 import { agentGroupOf, type AgentGroup, type ShowEntry } from '@/utils/liveFeed';
+import type { SegmentBoundary } from '@/utils/liveLanes';
 import type { LiveSessionItem, SessionTimelineItem } from '@/types';
 
 /** 匀速节奏下 1 倍速时每条事件的停留时长（毫秒） */
 const BASE_STEP_INTERVAL_MS = 1000;
 /** 单次等待上限（毫秒）：长时间空档压到上限，避免播放被冷场原地干等 */
 const MAX_STEP_WAIT_MS = 2000;
-/** 全量翻页的页数上限（每页至多 2000 条，兜底防异常场次白翻） */
+/** 全量翻页的页数上限（每页至多 500 条：前端不传 limit，走后端默认；兜底防异常场次白翻） */
 const MAX_PAGES = 50;
 
 /** 播放节奏：realtime=按实际时间推进，uniform=按条目匀速推进 */
@@ -87,6 +91,10 @@ export function useTimelineReplay(options: UseTimelineReplayOptions) {
   const pruned = ref(false);
   /** 归档被截断标记：翻页触顶，仍有更早的历史未取到 */
   const truncated = ref(false);
+  /** 回放归档的原始明细（含未成卡事件），供任务区间等原始事件消费者按游标前缀取用 */
+  const rawItems = ref<SessionTimelineItem[]>([]);
+  /** 本场流程单的环节执行事实（环节名 + 起止时刻）：回放态后台视角分节的导航辅助 */
+  const segmentBoundaries = ref<SegmentBoundary[]>([]);
 
   const totalCount = computed(() => archive.value.length);
   const active = computed(() => phase.value !== 'idle');
@@ -223,10 +231,29 @@ export function useTimelineReplay(options: UseTimelineReplayOptions) {
     playing.value = false;
     session.value = null;
     archive.value = [];
+    rawItems.value = [];
+    segmentBoundaries.value = [];
     cursor.value = -1;
     phase.value = 'idle';
     pruned.value = false;
     truncated.value = false;
+  }
+
+  /**
+   * 环节执行事实：接口不可用或本场没有流程单事实时返回空数组，不阻断回放
+   * （缺这份事实只丢后台视角的分节命名，不影响内容展示）。
+   */
+  async function loadSegmentBoundaries(sessionId: number): Promise<SegmentBoundary[]> {
+    try {
+      const response = await liveSessionsApi.rundownExecution(sessionId);
+      return response.data.segments.map(segment => ({
+        title: segment.seg_title,
+        startMs: segment.entered_at_ms,
+        endMs: segment.left_at_ms,
+      }));
+    } catch {
+      return [];
+    }
   }
 
   /** 进入回放：拉取该场全量归档并定位到起始时刻（缺省从第一条开始，暂停态） */
@@ -235,13 +262,19 @@ export function useTimelineReplay(options: UseTimelineReplayOptions) {
     phase.value = 'loading';
     session.value = item;
     try {
-      const loaded = await loadFullArchive(item.live_session_id);
+      // 环节执行事实与归档并行拉取：它自带降级（失败返回空数组），不拖慢也不阻断载入
+      const [loaded, boundaries] = await Promise.all([
+        loadFullArchive(item.live_session_id),
+        loadSegmentBoundaries(item.live_session_id),
+      ]);
       if (loaded.items.length === 0) {
         ElMessage.error('该场次没有可回放的归档');
         reset();
         return;
       }
       archive.value = buildReplayEntries(loaded.items);
+      rawItems.value = loaded.items;
+      segmentBoundaries.value = boundaries;
       pruned.value = loaded.pruned;
       truncated.value = loaded.truncated;
     } catch (error) {
@@ -285,6 +318,10 @@ export function useTimelineReplay(options: UseTimelineReplayOptions) {
     // 数据
     visibleEntries,
     totalCount,
+    /** 回放归档的原始明细（含未成卡事件），按游标前缀取用 */
+    rawItems,
+    /** 本场环节执行事实（后台视角分节的导航辅助；接口不可用时为空数组） */
+    segmentBoundaries,
     // 动作
     start,
     exit,

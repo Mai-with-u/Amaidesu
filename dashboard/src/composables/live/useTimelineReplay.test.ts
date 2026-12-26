@@ -1,9 +1,10 @@
 // useTimelineReplay.ts 回放状态机的测试
 //
 // 覆盖：全量翻页载入（has_more 续翻 + 失败复位 + 空归档）、起始时刻定位、
+// 载入同时带回原始明细与环节执行事实（接口失败降级不阻断）、
 // 播放定时器（按实际时间按真实时差推进 / 长空档压上限 / 按条目匀速 / 播到末尾自停）、
 // 倍速档位按节奏校验与切换节奏时夹取、单步步进（步进即暂停 + 边界钳制）、
-// 来源过滤只影响展示不改游标口径、跳跃定位、退出复位、
+// 来源过滤只影响展示不改游标口径、跳跃定位、退出复位（原始明细与环节事实一并清空）、
 // 归档完整性标记（事件诊断数据被清理 / 翻页触顶未取尽）。
 
 import { effectScope, ref, type EffectScope, type Ref } from 'vue';
@@ -23,6 +24,7 @@ vi.mock('@/api', async importOriginal => ({
     close: vi.fn(),
     remove: vi.fn(),
     timeline: vi.fn(),
+    rundownExecution: vi.fn(),
   },
 }));
 
@@ -32,6 +34,7 @@ vi.mock('element-plus', () => ({
 }));
 
 const timelineMock = vi.mocked(liveSessionsApi.timeline);
+const rundownExecutionMock = vi.mocked(liveSessionsApi.rundownExecution);
 
 function danmakuItem(tsMs: number, content: string): SessionTimelineItem {
   return { kind: 'danmaku', ts_ms: tsMs, user_name: '观众', content };
@@ -84,6 +87,9 @@ describe('useTimelineReplay', () => {
     scope = effectScope();
     agentFilter = ref('all');
     timelineMock.mockReset();
+    // 环节执行事实默认空段：大部分用例不关心它，start 路径的并行拉取需要可用的响应
+    rundownExecutionMock.mockReset();
+    rundownExecutionMock.mockResolvedValue({ data: { segments: [] } } as never);
   });
 
   afterEach(() => {
@@ -121,6 +127,47 @@ describe('useTimelineReplay', () => {
     await replay.start(sessionItem(), 3000);
     expect(replay.cursor.value).toBe(1);
     expect(replay.visibleEntries.value).toHaveLength(2);
+  });
+
+  it('载入同时带回原始明细与环节执行事实，退出时一并清空', async () => {
+    timelineMock
+      .mockResolvedValueOnce(
+        timelineResponse([danmakuItem(6000, 'c'), danmakuItem(8000, 'd')], true),
+      )
+      .mockResolvedValueOnce(timelineResponse([danmakuItem(1000, 'a'), danmakuItem(3000, 'b')]));
+    rundownExecutionMock.mockResolvedValueOnce({
+      data: {
+        segments: [
+          { seg_id: 's1', seg_title: '开场交代', entered_at_ms: 100, left_at_ms: 900 },
+          { seg_id: 's2', seg_title: '打怪', entered_at_ms: 900, left_at_ms: null },
+        ],
+      },
+    } as never);
+    const replay = mount();
+    await replay.start(sessionItem());
+    // 原始明细 = 翻页拼好的整场条目（时间升序，含未成卡事件）
+    expect(replay.rawItems.value.map(item => item.ts_ms)).toEqual([1000, 3000, 6000, 8000]);
+    expect(rundownExecutionMock).toHaveBeenCalledWith(7);
+    expect(replay.segmentBoundaries.value).toEqual([
+      { title: '开场交代', startMs: 100, endMs: 900 },
+      { title: '打怪', startMs: 900, endMs: null },
+    ]);
+
+    replay.exit();
+    expect(replay.rawItems.value).toEqual([]);
+    expect(replay.segmentBoundaries.value).toEqual([]);
+  });
+
+  it('环节执行事实接口失败不阻断回放：分节降级为空数组，归档照常就绪', async () => {
+    timelineMock.mockResolvedValue(
+      timelineResponse([danmakuItem(1000, 'a'), danmakuItem(2000, 'b')]),
+    );
+    rundownExecutionMock.mockRejectedValueOnce(new Error('down'));
+    const replay = mount();
+    await replay.start(sessionItem());
+    expect(replay.phase.value).toBe('ready');
+    expect(replay.totalCount.value).toBe(2);
+    expect(replay.segmentBoundaries.value).toEqual([]);
   });
 
   it('载入失败：提示错误并复位回空闲态', async () => {

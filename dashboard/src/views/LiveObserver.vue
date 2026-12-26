@@ -256,7 +256,7 @@
               <LiveLanes
                 v-else-if="stageView === 'backstage'"
                 ref="lanesRef"
-                :entries="allEntries"
+                :entries="lanesEntries"
                 :tasks="taskWindows"
                 :task-facts="taskFacts"
                 :boundaries="laneBoundaries"
@@ -480,7 +480,7 @@ import LiveSearchBar from '@/components/live/LiveSearchBar.vue';
 import { confirmAction } from '@/utils/confirmAction';
 import { formatNumber } from '@/utils/format';
 import { waitFor } from '@/utils/waitFor';
-import { MAX_ENTRIES, type ShowEntry } from '@/utils/liveFeed';
+import { MAX_ENTRIES, type AgentGroup, type ShowEntry } from '@/utils/liveFeed';
 import type { LiveSessionItem, RundownControlAction } from '@/types';
 import LiveLanes from '@/components/live/LiveLanes.vue';
 import RequestDetail from '@/components/live/RequestDetail.vue';
@@ -584,9 +584,53 @@ async function handleStreamOpened(): Promise<void> {
 
 const { liveThinkingRows, thinkingHiddenBeforeMs } = useThinkingStream();
 
+// 来源过滤由页面先持有：回放状态机消费它，时间线组合式也消费它并接收放映挂起
+// 开关——两个组合式互相依赖对方的状态导出，共享状态先声明才能解开声明顺序的环
+const agentFilter = ref<'all' | AgentGroup>('all');
+
+// 回放调试：整条时间线切归档数据按事件步进（状态机见 useTimelineReplay）。
+// 来源过滤复用 agentFilter（room 组与观众消息始终可见，与实时/回看同口径）
+const {
+  phase: replayPhase,
+  session: replaySession,
+  playing: replayPlaying,
+  pace: replayPace,
+  speed: replaySpeed,
+  active: replayActive,
+  cursor: replayCursor,
+  cursorTsMs: replayCursorTs,
+  archiveStartMs: replayArchiveStartMs,
+  archiveEndMs: replayArchiveEndMs,
+  pruned: replayArchivePruned,
+  truncated: replayArchiveTruncated,
+  visibleEntries: replayVisibleEntries,
+  totalCount: replayTotalCount,
+  rawItems: replayArchiveRawItems,
+  segmentBoundaries: replayBoundaries,
+  start: startReplay,
+  exit: exitReplayState,
+  togglePlay: replayTogglePlay,
+  pause: replayPause,
+  stepForward: replayStepForward,
+  stepBack: replayStepBack,
+  setPace: replaySetPace,
+  setSpeed: replaySetSpeed,
+  jumpToTime: replayJumpToTime,
+} = useTimelineReplay({ agentFilter });
+
+/**
+ * 进入回放（入口在左栏场次卡上）：整条时间线切到归档渲染，从第一条开始（暂停态）。
+ * 一并选中该场次，退出回放后落在这场直播的回看视图，而不是跳回实时流。
+ * 场次没有归档内容时状态机内部会提示并复位，这里不重复处理。
+ */
+async function enterReplay(item: LiveSessionItem): Promise<void> {
+  if (item.is_active) return;
+  selectSession(item);
+  await startReplay(item);
+}
+
 const {
   paused,
-  agentFilter,
   entries,
   allEntries,
   togglePause,
@@ -602,15 +646,26 @@ const {
   thinkingHiddenBeforeMs,
   sessionMode,
   selectedSession,
+  agentFilter,
+  // 回放放映期间挂起回看归档加载：放映状态机自己拉全量，退出放映时这里再触发。
+  // 声明顺序成环不能直传 replayActive：闭包把求值推迟到挂起开关的 watch 派发时
+  //（TS 对闭包内后置声明不报 TS2448，直传才报；开关 getter 派发时现读，同批写入生效）
+  browseDeferred: () => replayActive.value,
 });
 
 /**
  * 双轨分节的环节边界：回看时按场次查流程单执行事实（环节名 + 起止时刻），
- * 用来判断窗口起点所在环节；实时模式没有这个信息渠道，不传。
+ * 用来判断窗口起点所在环节；放映态用回放自带的环节事实按游标前缀截断；
+ * 实时模式没有这个信息渠道，不传。
  */
-const laneBoundaries = computed(() =>
-  sessionMode.value === 'replay' ? replaySegmentBoundaries.value : undefined,
-);
+const laneBoundaries = computed(() => {
+  if (replayActive.value) {
+    // 游标未就位（尚未开始步进）时无环节可断，给空数组
+    const cursorTs = replayCursorTs.value;
+    return replayBoundaries.value.filter(b => cursorTs !== null && b.startMs <= cursorTs);
+  }
+  return sessionMode.value === 'replay' ? replaySegmentBoundaries.value : undefined;
+});
 
 /**
  * 时间线三档视图，是同一份条目流的三种投影：
@@ -622,10 +677,18 @@ const stageView = ref<'audience' | 'backstage' | 'trajectory'>('audience');
 
 /**
  * 游戏侧任务区间：`task.changed` 的受理与终态各一条，配成"这次工具调用从几点到几点"。
- * 实时读事件缓冲，回看读归档条目（两边都是同一形状的载荷）。
+ * 放映读放映归档按游标前缀截断，回看读归档条目，实时读事件缓冲（三者同形状的载荷）。
  */
 const taskFacts = computed<TaskFact[]>(() => {
-  // 看历史场次时条目来自归档，事件缓冲里没有那场的数据——按会话模式取源，不按回放调试取源
+  // 放映态按游标前缀取放映归档（区间被游标截断的进行中任务如实显示为进行中）
+  if (replayActive.value) {
+    const cursorTs = replayCursorTs.value;
+    if (cursorTs === null) return [];
+    return replayArchiveRawItems.value
+      .filter(item => item.event_type === EVENT.taskChanged && item.data && item.ts_ms <= cursorTs)
+      .map(item => taskFactOf(item.data as Record<string, unknown>, item.ts_ms));
+  }
+  // 看历史场次时条目来自归档，事件缓冲里没有那场的数据——按会话模式取源
   if (sessionMode.value !== 'live') {
     return replayRawItems.value
       .filter(item => item.event_type === EVENT.taskChanged && item.data)
@@ -638,8 +701,16 @@ const taskFacts = computed<TaskFact[]>(() => {
 
 const taskWindows = computed<TaskWindow[]>(() => buildTaskWindows(taskFacts.value));
 
+/**
+ * 后台视角与决策轨迹共用的条目流：放映态切到归档可见前缀（与观众视角同一游标
+ * 口径），其余模式用实时/回看的全量缓冲。
+ */
+const lanesEntries = computed<ShowEntry[]>(() =>
+  replayActive.value ? replayVisibleEntries.value : allEntries.value,
+);
+
 /** 决策轨迹的记录：从同一份条目流折算，卡片视角将来复用同一份结构 */
-const requestRecords = computed(() => buildRequestRecords(allEntries.value));
+const requestRecords = computed(() => buildRequestRecords(lanesEntries.value));
 
 /**
  * 轨迹行的详情面板。点同一行是开关，点另一行直接换内容——
@@ -744,45 +815,6 @@ const activeSessionItem = computed<LiveSessionItem | null>(
   () => sessions.value.find(s => s.is_active) ?? null,
 );
 
-// 回放调试：整条时间线切归档数据按事件步进（状态机见 useTimelineReplay）。
-// 来源过滤复用 agentFilter（room 组与观众消息始终可见，与实时/回看同口径）
-const {
-  phase: replayPhase,
-  session: replaySession,
-  playing: replayPlaying,
-  pace: replayPace,
-  speed: replaySpeed,
-  active: replayActive,
-  cursor: replayCursor,
-  cursorTsMs: replayCursorTs,
-  archiveStartMs: replayArchiveStartMs,
-  archiveEndMs: replayArchiveEndMs,
-  pruned: replayArchivePruned,
-  truncated: replayArchiveTruncated,
-  visibleEntries: replayVisibleEntries,
-  totalCount: replayTotalCount,
-  start: startReplay,
-  exit: exitReplayState,
-  togglePlay: replayTogglePlay,
-  pause: replayPause,
-  stepForward: replayStepForward,
-  stepBack: replayStepBack,
-  setPace: replaySetPace,
-  setSpeed: replaySetSpeed,
-  jumpToTime: replayJumpToTime,
-} = useTimelineReplay({ agentFilter });
-
-/**
- * 进入回放（入口在左栏场次卡上）：整条时间线切到归档渲染，从第一条开始（暂停态）。
- * 一并选中该场次，退出回放后落在这场直播的回看视图，而不是跳回实时流。
- * 场次没有归档内容时状态机内部会提示并复位，这里不重复处理。
- */
-async function enterReplay(item: LiveSessionItem): Promise<void> {
-  if (item.is_active) return;
-  selectSession(item);
-  await startReplay(item);
-}
-
 // 回放周边页面体验（错过计数 / 读屏播报 / 退出确认 / ?rp=&rpt= 深链）外移在
 // useReplayConsole，这里只接线
 const {
@@ -797,7 +829,9 @@ const {
   sessionMode,
   sessions,
   sessionTitle,
-  startReplay,
+  // 深链还原复用页面入口：enterReplay 含 selectSession，还原同样选中场次，
+  // 放映期间环节横幅/计分板/观众话题行按场次取数，退出后落该场回看视图
+  startReplay: enterReplay,
   exitReplayState,
   jumpToTime: replayJumpToTime,
 });
@@ -1102,11 +1136,13 @@ const nowTick = useNowTick();
 
 onMounted(() => {
   void loadSessions().then(async () => {
+    // 回放调试深链还原（?rp=&rpt=）：链接语义比回看深链更具体，先尝试还原；
+    // 还原成功即已选中场次并进入放映，不再走回看深链，未命中继续找 ?session=
+    if (await restoreReplayFromQuery()) return;
     // 直达预过滤：场次复盘页经 ?session=<id[,id...]> 跳入时选中该历史场次进回看
     //（列表加载完成后才能命中；无效 id 静默忽略，维持实时模式）。
     // 复盘侧多选合并可带多场，回看视图一次只呈现一场——按链接顺序选中首个命中场次，
     // 其余 id 保留在链接中供手动切换
-    let deepLinked = false;
     const deepLinkIds = String(route.query.session ?? '')
       .split(',')
       .map(Number)
@@ -1115,7 +1151,6 @@ onMounted(() => {
       const target = sessions.value.find(s => s.live_session_id === id);
       if (target && !target.is_active) {
         selectSession(target);
-        deepLinked = true;
         // 时刻锚定（复盘页指标卡深链）：at=毫秒时刻，回看加载完成后定位高亮
         const anchorMs = Number(route.query.at);
         if (Number.isFinite(anchorMs) && anchorMs > 0) {
@@ -1124,8 +1159,6 @@ onMounted(() => {
         break;
       }
     }
-    // 回放调试深链还原（?rp=&rpt=）：与回看深链并存时优先回放（链接语义更具体）
-    if (!deepLinked) await restoreReplayFromQuery();
   });
   void loadSimulatorStatus();
 });

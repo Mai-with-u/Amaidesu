@@ -1,7 +1,9 @@
 // useLiveTimeline.ts 时间线内容合成的测试
 //
 // 覆盖：实时条目重建节流、暂停冻结、清空游标（事件 id + 思考行时间游标）、
-// Agent 组过滤（room 组始终可见）、回看加载触发与失败提示、统一 entries 出口。
+// Agent 组过滤（room 组始终可见）、回看加载触发与失败提示、
+// 回放放映挂起（browseDeferred 开关 getter 挂起不拉归档、翻假后补触发、
+// 与切回看同批写入的竞态）、统一 entries 出口。
 
 import { computed, effectScope, ref, type EffectScope, type Ref } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
@@ -103,13 +105,14 @@ describe('useLiveTimeline', () => {
     vi.clearAllMocks();
   });
 
-  function mount() {
+  function mount(browseDeferred?: () => boolean) {
     return scope.run(() =>
       useLiveTimeline({
         liveThinkingRows: thinkingRows,
         thinkingHiddenBeforeMs: hiddenCursor,
         sessionMode,
         selectedSession,
+        browseDeferred,
       }),
     )!;
   }
@@ -305,6 +308,63 @@ describe('useLiveTimeline', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(composable.replaySegmentBoundaries.value).toEqual([]);
+    expect(composable.entries.value).toHaveLength(1);
+  });
+
+  it('回放放映挂起：开关先置真再切回看模式不拉归档，翻假后补触发', async () => {
+    const browseDeferred = ref(false);
+    const composable = mount(() => browseDeferred.value);
+    // 只填组合式关心的字段（加载触发只读 live_session_id）
+    const replayItem = { live_session_id: 9 } as unknown as LiveSessionItem;
+    timelineMock.mockResolvedValueOnce({
+      data: {
+        live_session_id: 9,
+        items: [{ kind: 'danmaku', ts_ms: 100, user_name: '小明', content: '回放弹幕' }],
+      },
+    } as never);
+
+    browseDeferred.value = true;
+    sessionMode.value = 'replay';
+    selectedSession.value = replayItem;
+    await vi.advanceTimersByTimeAsync(0);
+    // 放映挂起期间：回看归档不拉（放映状态机自己拉全量，避免同场两轮请求）
+    expect(timelineMock).not.toHaveBeenCalled();
+    expect(composable.entries.value).toEqual([]);
+
+    browseDeferred.value = false;
+    await vi.advanceTimersByTimeAsync(0);
+    // 退出放映：挂起翻假，watch 补触发加载，落回看视图
+    expect(timelineMock).toHaveBeenCalledTimes(1);
+    expect(timelineMock).toHaveBeenCalledWith(9);
+    expect(composable.entries.value).toHaveLength(1);
+  });
+
+  it('放映挂起与切回看同批写入：watch 派发时现读开关，不拉归档，翻假后补触发一次', async () => {
+    const browseDeferred = ref(false);
+    const composable = mount(() => browseDeferred.value);
+    const replayItem = { live_session_id: 9 } as unknown as LiveSessionItem;
+    timelineMock.mockResolvedValueOnce({
+      data: {
+        live_session_id: 9,
+        items: [{ kind: 'danmaku', ts_ms: 100, user_name: '小明', content: '回放弹幕' }],
+      },
+    } as never);
+
+    // 竞态回归：三个写入发生在同一同步批（enterReplay 的 selectSession 与
+    // startReplay 同步段正是这个形态）。开关 getter 在 watch 派发时现读，
+    // 读到的已是挂起真值，不发回看首页请求（若接线是先建的 ref 转发值，
+    // 加载 watch 会按创建序先读到旧值发出请求）
+    sessionMode.value = 'replay';
+    selectedSession.value = replayItem;
+    browseDeferred.value = true;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(timelineMock).not.toHaveBeenCalled();
+    expect(composable.entries.value).toEqual([]);
+
+    browseDeferred.value = false;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(timelineMock).toHaveBeenCalledTimes(1);
+    expect(timelineMock).toHaveBeenCalledWith(9);
     expect(composable.entries.value).toHaveLength(1);
   });
 });

@@ -35,6 +35,18 @@ export interface UseLiveTimelineOptions {
   sessionMode: Ref<'live' | 'replay'>;
   /** 回看中的场次（useLiveSessions.selectedSession） */
   selectedSession: Ref<LiveSessionItem | null>;
+  /**
+   * 回看加载挂起开关（回放放映态）：为真期间切到回看模式不拉归档，避免放映与
+   * 回看对同一场各拉一轮；翻假后本 watch 再触发加载，落回看视图。不传=不挂起。
+   * 开关在 watch 派发时现读：同一同步批里刚写入的放映激活态也生效。
+   */
+  browseDeferred?: () => boolean;
+  /**
+   * 来源过滤（页面 chips 状态）：与回放调试共用同一份，由页面先持有后注入；
+   * 不传则内部自建（既有行为）。注入是接线需要：回放状态机消费过滤态、时间线
+   * 组合式消费放映态，共享状态先声明才能解开两者声明顺序的环。
+   */
+  agentFilter?: Ref<'all' | AgentGroup>;
 }
 
 export function useLiveTimeline(options: UseLiveTimelineOptions) {
@@ -54,8 +66,8 @@ export function useLiveTimeline(options: UseLiveTimelineOptions) {
    * 原独立会话调试页的显示形态） */
 
   /** 来源过滤：实时模式下按 Agent 组别过滤展示条目（观众消息与场次边界不过滤——观众始终可见）；
-   *  回看模式不生效（场次条目全量呈现） */
-  const agentFilter = ref<'all' | AgentGroup>('all');
+   *  回看模式不生效（场次条目全量呈现）。页面可注入共享（与回放调试同一份） */
+  const agentFilter = options.agentFilter ?? ref<'all' | AgentGroup>('all');
 
   /** chips 点击处理：el-check-tag 在「勾选→取消勾选」时都会触发 change；
    *  排他语义下只接受「点亮」动作，避免误触把已选中态切走 */
@@ -179,9 +191,10 @@ export function useLiveTimeline(options: UseLiveTimelineOptions) {
   }
 
   watch(
-    [sessionMode, selectedSession],
-    ([mode, selected]) => {
-      if (mode === 'replay' && selected) {
+    [sessionMode, selectedSession, () => (options.browseDeferred?.() ?? false)],
+    ([mode, selected, deferred]) => {
+      // 放映挂起期间不拉回看归档（放映状态机自己拉全量），翻假后这里补触发
+      if (mode === 'replay' && selected && !deferred) {
         void loadReplayTimeline(selected);
       }
     },

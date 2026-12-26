@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 // useReplayConsole.ts 回放周边页面体验的测试：错过计数快照（进入回放取缓冲长度、
 // 退出归零）、回放位置深链还原的时序（游标时刻先取后 await：startReplay 载入
-// 期间 URL 回写钩子删掉 rpt 也不丢跳转目标）、无效深链不进回放、退出确认流程。
+// 期间 URL 回写钩子删掉 rpt 也不丢跳转目标）与返回值（命中=true 已进回放、
+// rp 缺失或没命中可回放场次=false）、退出确认流程。
 
 import { defineComponent, h, nextTick, reactive, ref, type Component, type Ref } from 'vue';
 import { mount, type VueWrapper } from '@vue/test-utils';
@@ -49,7 +50,7 @@ interface Exposed {
   bufferedCount: Ref<number>;
   announcement: Ref<string>;
   exitReplay: () => Promise<void>;
-  restoreReplayFromQuery: () => Promise<void>;
+  restoreReplayFromQuery: () => Promise<boolean>;
 }
 
 function makeHost(
@@ -147,8 +148,10 @@ describe('useReplayConsole', () => {
     });
     const jumpToTime = vi.fn(ts => order.push(`jumpToTime:${ts}`));
 
-    await mountWith({ startReplay, jumpToTime }).restoreReplayFromQuery!();
+    const restored = await mountWith({ startReplay, jumpToTime }).restoreReplayFromQuery!();
 
+    // 命中可回放场次：已进入回放（含选中场次）
+    expect(restored).toBe(true);
     expect(startReplay).toHaveBeenCalledTimes(1);
     expect(startReplay.mock.calls[0]![0]!.live_session_id).toBe(5);
     // 跳转仍发生且带原时刻（不因 query 被清而丢失），并发生在载入完成之后
@@ -157,19 +160,43 @@ describe('useReplayConsole', () => {
     expect(order).toEqual(['startReplay:begin', 'startReplay:end', 'jumpToTime:12345']);
   });
 
-  it('无效深链不进回放：rp 缺失或指向进行中场次都不调 startReplay', async () => {
+  it('无效深链不进回放返回 false：rp 缺失、指向不存在场次或进行中场次都不调 startReplay', async () => {
     const startReplay = vi.fn().mockResolvedValue(undefined);
 
     routeStub.query = { rp: 'abc' };
-    await mountWith({ startReplay }).restoreReplayFromQuery!();
+    expect(await mountWith({ startReplay }).restoreReplayFromQuery!()).toBe(false);
+    expect(startReplay).not.toHaveBeenCalled();
+
+    // rp 指向列表里不存在的场次
+    routeStub.query = { rp: '99' };
+    expect(await mountWith({ startReplay }).restoreReplayFromQuery!()).toBe(false);
     expect(startReplay).not.toHaveBeenCalled();
 
     routeStub.query = { rp: '5' };
-    await mountWith({
-      startReplay,
-      sessions: ref([session(5, true)]),
-    }).restoreReplayFromQuery!();
+    expect(
+      await mountWith({
+        startReplay,
+        sessions: ref([session(5, true)]),
+      }).restoreReplayFromQuery!(),
+    ).toBe(false);
     expect(startReplay).not.toHaveBeenCalled();
+  });
+
+  it('深链命中可回放场次：返回 true 且 startReplay 收到目标场次', async () => {
+    routeStub.query = { rp: '5', rpt: '3000' };
+    const startReplay = vi.fn().mockResolvedValue(undefined);
+    const jumpToTime = vi.fn();
+
+    const restored = await mountWith({
+      startReplay,
+      jumpToTime,
+      sessions: ref([session(5), session(6, true)]),
+    }).restoreReplayFromQuery!();
+
+    expect(restored).toBe(true);
+    expect(startReplay).toHaveBeenCalledTimes(1);
+    expect(startReplay.mock.calls[0]![0]!.live_session_id).toBe(5);
+    expect(jumpToTime).toHaveBeenCalledWith(3_000);
   });
 
   it('退出回放：确认通过才退状态机，有错过量时提示它们的位置', async () => {
