@@ -308,7 +308,9 @@ export function frameworkCommentaryBadge(_args: unknown, result: unknown): strin
   return leadCommentaryBadge(commentaryResultOf(result));
 }
 
-// 行级 diff 纯函数（minecraft_notebook / minecraft_todo 的卡面取值共用）
+// diff 纯函数（minecraft_notebook / minecraft_todo 的卡面取值共用）：
+// lineDiff 产出行级序列；diffRows 再把相邻的删/增行配成修改行对并算行内词级片段，
+// 供卡面按 IDE / Code Agent 的形态渲染（整行浅底承载增删语义，行内标出真正变化的部分）
 
 /** diff 行：same = 前后都有 / added = 本次新增 / removed = 本次删除 */
 export interface DiffLine {
@@ -358,25 +360,370 @@ export function lineDiff(prevLines: string[], nextLines: string[]): DiffLine[] {
   return lines;
 }
 
-// minecraft_notebook 专用卡面解析（工作笔记 write：行级 diff 展示覆盖前后）
+// 渲染行模型与配对（notebook 卡面的 IDE / Code Agent 形态：修改行成对显示，
+// 对内做词级片段，避免改几个字的段落整段红绿复读两遍）
+
+/** diff 行内的词级片段（比对单位是词 token，切分规则见 splitDiffTokens）：
+ *  same = 两行公共部分 / add = 新插入的片段 / del = 被删除的片段 */
+export interface DiffSegment {
+  type: 'same' | 'add' | 'del';
+  text: string;
+}
+
+/** diff 渲染行：行级 diff 输出再加工后的卡面正文模型。same = 未变行 / added = 纯增行 /
+ *  removed = 纯删行；改动块内按相似度配成"修改行对"（paired=true，渲染时上下贴合为
+ *  一组），配不上的行保持纯增/纯删行（paired=false，整行一个片段） */
+export interface DiffRow {
+  kind: 'same' | 'added' | 'removed';
+  segments: DiffSegment[];
+  paired: boolean;
+}
+
+/** 配对行做行内比对的单边长度上限：行内比对（LCS 对齐）的耗时随两行长度乘积增长，
+ *  单边超过该值的配对不再做行内比对，降级为纯删/纯增整行（paired=false），
+ *  防超长段落把卡面解析拖成病态开销 */
+const CHAR_DIFF_MAX_CHARS = 800;
+
+/** 改动块内贪心配对的相似度准入线：候选组合的相似度低于该值不配上，两行各自落成
+ *  git 式的整行删红/增绿（git 对无关行的形态）。相似度 = 2×公共 token 数 ÷ 两行
+ *  token 数和，取 0.5 沿用 git 重命名检测的 50% 相似度惯例——差异过大的两行做行内
+ *  比对只会捞出零散的相同标点与数字当"公共部分"，片段碎成马赛克 */
+const PAIR_SIMILARITY_MIN = 0.5;
+
+/** 两行 token 的重叠率（选配对用的廉价相似度）：2×多重集交集大小 ÷ 两行 token 数和。
+ *  多重集交集 = 每个 token 按两行出现次数的较小值累加（Map 计数即可，不跑动态规划）。
+ *  顺序无关是有意的近似：它只用来决定改动块内"哪行配哪行"，选中之后的行内片段
+ *  仍由 tokenDiffSegments 的真 LCS 对齐产出 */
+function tokenOverlapRatio(a: readonly string[], b: readonly string[]): number {
+  const total = a.length + b.length;
+  if (total === 0) return 1;
+  const counts = new Map<string, number>();
+  for (const token of a) counts.set(token, (counts.get(token) ?? 0) + 1);
+  let shared = 0;
+  for (const token of b) {
+    const remaining = counts.get(token) ?? 0;
+    if (remaining > 0) {
+      shared += 1;
+      counts.set(token, remaining - 1);
+    }
+  }
+  return (2 * shared) / total;
+}
+
+// —— 行内比对的切词规则 ——
+// 对齐 git word-diff 的思路：行内比对的单位从字符换成词 token。坐标（-355,65,41）、
+// 命名空间式物品名（ae2:cable_bus）、下划线术语（flux_smart_dense_cable）各自成一个
+// 完整 token，改动时整体进变化段，不再被对齐拆成数字碎片；中文每字一个 token，
+// 改动粒度仍精确到字。
+
+/** 词字符：英文字母/数字/下划线，连续出现即成一词 */
+const WORD_CHAR = /[A-Za-z0-9_]/;
+
+/** 词内连接符：出现在词中间（后面还跟词字符）时不切断词，如坐标的逗号、物品名的冒号 */
+const TOKEN_CONNECTOR = /[.,:/-]/;
+
+/** CJK 表意字符（汉字/假名/谚文）判定：每字单独成一个 token。全角标点（，。：等）
+ *  不属于此类，落进"其余字符"各自成一个 token，两种归类的行为等价 */
+function isCjkCodePoint(codePoint: number): boolean {
+  return (
+    (codePoint >= 0x3040 && codePoint <= 0x30ff) || // 日文假名
+    (codePoint >= 0x3400 && codePoint <= 0x4dbf) || // 汉字扩展 A
+    (codePoint >= 0x4e00 && codePoint <= 0x9fff) || // 汉字基本区
+    (codePoint >= 0xf900 && codePoint <= 0xfaff) || // 汉字兼容区
+    (codePoint >= 0xac00 && codePoint <= 0xd7af) || // 谚文音节
+    (codePoint >= 0x20000 && codePoint <= 0x2a6df) // 汉字扩展 B（增补平面）
+  );
+}
+
+/** 行文本 → 比对 token 序列（token 依次拼回恰好还原原文）。规则见上方切词规则注释；
+ *  token 化是对文本的完整切分，片段渲染时按 token 区间拼接即可无损还原字符切片 */
+export function splitDiffTokens(text: string): string[] {
+  const tokens: string[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const codePoint = text.codePointAt(i)!;
+    const width = codePoint > 0xffff ? 2 : 1;
+    if (isCjkCodePoint(codePoint)) {
+      tokens.push(text.slice(i, i + width));
+      i += width;
+      continue;
+    }
+    const first = text[i]!;
+    // 词的起点：词字符，或紧跟词字符的连接符（坐标的负号 -355 这样并入词）
+    const startsWord =
+      WORD_CHAR.test(first) ||
+      (TOKEN_CONNECTOR.test(first) && i + 1 < text.length && WORD_CHAR.test(text[i + 1]!));
+    if (!startsWord) {
+      tokens.push(text.slice(i, i + width));
+      i += width;
+      continue;
+    }
+    const start = i;
+    i += width;
+    // 词的延续：词字符直接并入；连接符只在后面还跟词字符时并入（尾随连接符不吞）
+    while (i < text.length) {
+      if (WORD_CHAR.test(text[i]!)) {
+        i += 1;
+      } else if (
+        TOKEN_CONNECTOR.test(text[i]!) &&
+        i + 1 < text.length &&
+        WORD_CHAR.test(text[i + 1]!)
+      ) {
+        i += 2;
+      } else {
+        break;
+      }
+    }
+    tokens.push(text.slice(start, i));
+  }
+  return tokens;
+}
+
+/** 往片段序列追加一段文本：与上一段同型则并入（相邻同型片段合并成一段），空文本不产生片段 */
+function appendSegment(segments: DiffSegment[], type: DiffSegment['type'], text: string): void {
+  if (text === '') return;
+  const last = segments[segments.length - 1];
+  if (last != null && last.type === type) last.text += text;
+  else segments.push({ type, text });
+}
+
+/** 旧 token 区间 prev[a..b) 对新 token 区间 next[c..d) 的逐前缀 LCS 长度行（单行滚动
+ *  数组）：返回 row[k] = LCS(prev[a..b), next[c..c+k))。diagonal 携带二维表左上角的
+ *  旧值，above/below 是正上方（尚未覆写）的旧值 */
+function lcsRowForward(
+  prev: readonly string[],
+  next: readonly string[],
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+): Int32Array {
+  const width = d - c;
+  const row = new Int32Array(width + 1);
+  for (let i = a; i < b; i += 1) {
+    let diagonal = 0;
+    for (let j = 1; j <= width; j += 1) {
+      const above = row[j];
+      row[j] = prev[i] === next[c + j - 1] ? diagonal + 1 : Math.max(above, row[j - 1]);
+      diagonal = above;
+    }
+  }
+  return row;
+}
+
+/** lcsRowForward 的反向版：row[k] = LCS(prev[a..b), next[c+k..d))，从区间尾部倒推 */
+function lcsRowBackward(
+  prev: readonly string[],
+  next: readonly string[],
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+): Int32Array {
+  const width = d - c;
+  const row = new Int32Array(width + 1);
+  for (let i = b - 1; i >= a; i -= 1) {
+    let diagonal = 0;
+    for (let j = width - 1; j >= 0; j -= 1) {
+      const below = row[j];
+      row[j] = prev[i] === next[c + j] ? diagonal + 1 : Math.max(below, row[j + 1]);
+      diagonal = below;
+    }
+  }
+  return row;
+}
+
+/** Hirschberg 分治求 token 序列 LCS 的匹配对（out 内 i/j 严格递增）。整张动态规划表
+ *  不保留——把旧序列从中点切成两半，分别算前半段对新序列的逐前缀长度行、后半段对新
+ *  序列的逐后缀长度行，两行相加最大的切分点就是穿过最长公共子序列的中腰，再对两半
+ *  递归；任一时刻只有前进/回退两行 Int32Array 滚动复用，内存与新序列长度同阶 */
+function collectLcsMatches(
+  prev: readonly string[],
+  next: readonly string[],
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+  out: Array<[number, number]>,
+): void {
+  if (a >= b || c >= d) return;
+  if (b - a === 1) {
+    // 旧序列区间只剩一个 token：在新序列区间里找到同 token 即为一段匹配（最优对齐的一种）
+    for (let j = c; j < d; j += 1) {
+      if (next[j] === prev[a]) {
+        out.push([a, j]);
+        return;
+      }
+    }
+    return;
+  }
+  const mid = a + ((b - a) >> 1);
+  const forward = lcsRowForward(prev, next, a, mid, c, d);
+  const backward = lcsRowBackward(prev, next, mid, b, c, d);
+  // 最优切分点：forward[k-c] + backward[k-c] = 穿过切分点 k 的 LCS 长度，取最大处
+  let split = c;
+  let best = -1;
+  for (let k = c; k <= d; k += 1) {
+    const total = forward[k - c] + backward[k - c];
+    if (total > best) {
+      best = total;
+      split = k;
+    }
+  }
+  collectLcsMatches(prev, next, a, mid, c, split, out);
+  collectLcsMatches(prev, next, mid, b, split, d, out);
+}
+
+/** 配对行内的词级片段：先按 token 剥出公共前后缀（两行共同的开头/结尾不经对齐直接
+ *  算公共片段，保证稳定、也缩小 LCS 规模——在 token 上剥，坐标 -355,65,41 这类
+ *  token 即使只差一个数字也整体进变化段，不会只剩 "41" 尾巴当公共部分），中段再求
+ *  最优 token 对齐（LCS），匹配序列之间的空隙分别是被删除/被插入的片段，匹配本身
+ *  按出现顺序合并为公共片段 */
+function tokenDiffSegments(
+  prev: string,
+  next: string,
+): { prev: DiffSegment[]; next: DiffSegment[] } {
+  const prevTokens = splitDiffTokens(prev);
+  const nextTokens = splitDiffTokens(next);
+  let prefix = 0;
+  const maxPrefix = Math.min(prevTokens.length, nextTokens.length);
+  while (prefix < maxPrefix && prevTokens[prefix] === nextTokens[prefix]) prefix += 1;
+  let suffix = 0;
+  const maxSuffix = Math.min(prevTokens.length - prefix, nextTokens.length - prefix);
+  while (
+    suffix < maxSuffix &&
+    prevTokens[prevTokens.length - 1 - suffix] === nextTokens[nextTokens.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  const midPrev = prevTokens.slice(prefix, prevTokens.length - suffix);
+  const midNext = nextTokens.slice(prefix, nextTokens.length - suffix);
+  const matches: Array<[number, number]> = [];
+  collectLcsMatches(midPrev, midNext, 0, midPrev.length, 0, midNext.length, matches);
+  const prevSegments: DiffSegment[] = [];
+  const nextSegments: DiffSegment[] = [];
+  appendSegment(prevSegments, 'same', prevTokens.slice(0, prefix).join(''));
+  appendSegment(nextSegments, 'same', nextTokens.slice(0, prefix).join(''));
+  let pi = 0;
+  let ni = 0;
+  for (const [matchI, matchJ] of matches) {
+    appendSegment(prevSegments, 'del', midPrev.slice(pi, matchI).join(''));
+    appendSegment(nextSegments, 'add', midNext.slice(ni, matchJ).join(''));
+    appendSegment(prevSegments, 'same', midPrev[matchI]);
+    appendSegment(nextSegments, 'same', midNext[matchJ]);
+    pi = matchI + 1;
+    ni = matchJ + 1;
+  }
+  appendSegment(prevSegments, 'del', midPrev.slice(pi).join(''));
+  appendSegment(nextSegments, 'add', midNext.slice(ni).join(''));
+  appendSegment(prevSegments, 'same', prevTokens.slice(prevTokens.length - suffix).join(''));
+  appendSegment(nextSegments, 'same', nextTokens.slice(nextTokens.length - suffix).join(''));
+  return { prev: prevSegments, next: nextSegments };
+}
+
+/** 行级 diff 输出 → 渲染行：改动块（相邻的非 same 行）内的删除行与新增行按相似度
+ *  贪心配对（对齐 git 重命名检测的思路：候选组合按相似度降序依次取用，两行都未被
+ *  占用才配上；门槛 PAIR_SIMILARITY_MIN 的作用对象是这里的贪心匹配准入——配不上的
+ *  行就是整行红/绿，不再有"位置对的相似度降级"）。发射顺序跟随原文档阅读顺序：
+ *  配对行先旧行后新行、上下相邻（paired=true，行内做词级片段）；未配上的旧行按原
+ *  顺序发纯删行，从未被配对用到的新行按原顺序发纯增行（均 paired=false，整行一个
+ *  片段）；单边超过 CHAR_DIFF_MAX_CHARS 的配对不做行内比对，降级为纯删/纯增整行 */
+export function diffRows(lines: DiffLine[]): DiffRow[] {
+  const rows: DiffRow[] = [];
+  let start = 0;
+  while (start < lines.length) {
+    const line = lines[start];
+    if (line.type === 'same') {
+      rows.push({ kind: 'same', segments: [{ type: 'same', text: line.text }], paired: false });
+      start += 1;
+      continue;
+    }
+    // 收集一个改动块（连续的非 same 行），块内删除行/新增行按出现顺序排队
+    let end = start + 1;
+    while (end < lines.length && lines[end].type !== 'same') end += 1;
+    const removed: DiffLine[] = [];
+    const added: DiffLine[] = [];
+    for (let k = start; k < end; k += 1) {
+      if (lines[k].type === 'removed') removed.push(lines[k]);
+      else added.push(lines[k]);
+    }
+    // 块内贪心配对：不按位置对齐——中途插入新行会把后续位置全部挤错位，位置配对
+    // 会把无关行配上、真对应行拆散。相似度用 token 重叠率的廉价近似（多重集交集，
+    // 不跑 LCS），只用于挑选配对
+    const removedTokens = removed.map(line => splitDiffTokens(line.text));
+    const addedTokens = added.map(line => splitDiffTokens(line.text));
+    const candidates: Array<{ i: number; j: number; score: number }> = [];
+    for (let i = 0; i < removed.length; i += 1) {
+      for (let j = 0; j < added.length; j += 1) {
+        const score = tokenOverlapRatio(removedTokens[i], addedTokens[j]);
+        if (score >= PAIR_SIMILARITY_MIN) candidates.push({ i, j, score });
+      }
+    }
+    // 相似度降序依次取用（同分按旧行位置、新行位置升序保证确定性），两行都未被
+    // 占用才配成一对
+    candidates.sort((a, b) => b.score - a.score || a.i - b.i || a.j - b.j);
+    const addedOfRemoved = new Map<number, number>(); // 旧行下标 → 配上的新行下标
+    const usedAdded = new Set<number>();
+    for (const candidate of candidates) {
+      if (addedOfRemoved.has(candidate.i) || usedAdded.has(candidate.j)) continue;
+      addedOfRemoved.set(candidate.i, candidate.j);
+      usedAdded.add(candidate.j);
+    }
+
+    // 发射顺序跟随原文档阅读顺序：旧行按原顺序，配对行先旧行后新行；未配上的旧行
+    // 纯删，未被任何配对用到的新行在块尾按原顺序纯增
+    for (let i = 0; i < removed.length; i += 1) {
+      const oldText = removed[i].text;
+      const pairedIndex = addedOfRemoved.get(i);
+      if (pairedIndex === undefined) {
+        rows.push({ kind: 'removed', segments: [{ type: 'del', text: oldText }], paired: false });
+        continue;
+      }
+      const newText = added[pairedIndex].text;
+      // 单边超长：行内比对（LCS 对齐）耗时随长度乘积增长，降级为纯删/纯增整行
+      if (oldText.length > CHAR_DIFF_MAX_CHARS || newText.length > CHAR_DIFF_MAX_CHARS) {
+        rows.push({ kind: 'removed', segments: [{ type: 'del', text: oldText }], paired: false });
+        rows.push({ kind: 'added', segments: [{ type: 'add', text: newText }], paired: false });
+        continue;
+      }
+      const segments = tokenDiffSegments(oldText, newText);
+      rows.push({ kind: 'removed', segments: segments.prev, paired: true });
+      rows.push({ kind: 'added', segments: segments.next, paired: true });
+    }
+    for (let j = 0; j < added.length; j += 1) {
+      if (usedAdded.has(j)) continue;
+      rows.push({
+        kind: 'added',
+        segments: [{ type: 'add', text: added[j].text }],
+        paired: false,
+      });
+    }
+    start = end;
+  }
+  return rows;
+}
+
+// minecraft_notebook 专用卡面解析（工作笔记 write：IDE 形态的行 diff 展示覆盖前后
+// ——修改行成对显示、行内标出变化的词级片段）
 
 /** minecraft_notebook 工具的 actor 判定（actor = 工具全名，来自 fromToolResult） */
 export function isMinecraftNotebookEntry(entry: ShowEntry): boolean {
   return entry.kind === 'tool' && entry.actor === 'minecraft_notebook';
 }
 
-/** notebook write 卡面的取值结果：lines 渲染 diff 正文，计数渲染头行摘要 */
+/** notebook write 卡面的取值结果：rows 渲染 diff 正文（修改行已配对、行内已算
+ *  词级片段），计数渲染头行摘要 */
 export interface NotebookWriteSummary {
   /** 覆盖前全文（result.prev_content） */
   prevContent: string;
   /** 覆盖后全文（args.content） */
   newContent: string;
-  /** 新增行数（头行 +N） */
+  /** 新增行数（头行 +N；配对行各计 1 增 1 删） */
   addedCount: number;
-  /** 删除行数（头行 −N） */
+  /** 删除行数（头行 −N；配对行各计 1 增 1 删） */
   removedCount: number;
-  /** 对齐后的行序列（diff 正文） */
-  lines: DiffLine[];
+  /** 渲染行序列（diff 正文） */
+  rows: DiffRow[];
 }
 
 /** notebook write 的入参与结果 → diff 取值。解析不出 write 入参或缺覆盖前快照
@@ -391,13 +738,13 @@ export function notebookWriteSummary(args: unknown, result: unknown): NotebookWr
   // 空文档是"没有行"而不是"一个空行"：清空笔记的 diff 里不该出现新增的空行
   const prevLines = prevContent === '' ? [] : prevContent.split('\n');
   const newLines = newContent === '' ? [] : newContent.split('\n');
-  const lines = lineDiff(prevLines, newLines);
+  const rows = diffRows(lineDiff(prevLines, newLines));
   return {
     prevContent,
     newContent,
-    addedCount: lines.filter(line => line.type === 'added').length,
-    removedCount: lines.filter(line => line.type === 'removed').length,
-    lines,
+    addedCount: rows.filter(row => row.kind === 'added').length,
+    removedCount: rows.filter(row => row.kind === 'removed').length,
+    rows,
   };
 }
 

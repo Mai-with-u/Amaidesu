@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import type { WsMessageType } from '@/types';
 import { makeEntry, toEntry, type FeedEvent } from './liveFeed';
 import {
+  diffRows,
   frameworkCommentaryBadge,
   frameworkCommentarySummary,
   frameworkDelegateInstruction,
@@ -31,6 +32,7 @@ import {
   notebookWriteSummary,
   publicChatMessageOfExecuteArgs,
   rulesActionSummary,
+  splitDiffTokens,
   todoChangeSummary,
   todoWriteSummary,
 } from './liveTools';
@@ -529,6 +531,340 @@ describe('lineDiff 行级 diff 纯函数', () => {
   });
 });
 
+describe('diffRows 渲染行配对（修改行成对显示 + 行内词级片段）', () => {
+  it('相邻删除+新增行配成修改对：先旧行后新行、paired=true，行内做词级片段', () => {
+    const rows = diffRows([
+      { type: 'same', text: '第一行' },
+      { type: 'removed', text: '第二行' },
+      { type: 'added', text: '第二行改' },
+    ]);
+    expect(rows).toEqual([
+      { kind: 'same', segments: [{ type: 'same', text: '第一行' }], paired: false },
+      { kind: 'removed', segments: [{ type: 'same', text: '第二行' }], paired: true },
+      {
+        kind: 'added',
+        segments: [
+          { type: 'same', text: '第二行' },
+          { type: 'add', text: '改' },
+        ],
+        paired: true,
+      },
+    ]);
+  });
+
+  it('行中段修改：公共前后缀保留为 same 片段，真正变化的部分各一段', () => {
+    const rows = diffRows([
+      { type: 'removed', text: '今天天气很好' },
+      { type: 'added', text: '今天空气很好' },
+    ]);
+    expect(rows[0]!.segments).toEqual([
+      { type: 'same', text: '今天' },
+      { type: 'del', text: '天' },
+      { type: 'same', text: '气很好' },
+    ]);
+    expect(rows[1]!.segments).toEqual([
+      { type: 'same', text: '今天' },
+      { type: 'add', text: '空' },
+      { type: 'same', text: '气很好' },
+    ]);
+  });
+
+  it('无公共字符的配对：贪心配不上 → 两行各整行一段 del/add 片段（整行红绿）', () => {
+    const rows = diffRows([
+      { type: 'removed', text: '旧' },
+      { type: 'added', text: '新' },
+    ]);
+    expect(rows[0]).toEqual({
+      kind: 'removed',
+      segments: [{ type: 'del', text: '旧' }],
+      paired: false,
+    });
+    expect(rows[1]).toEqual({
+      kind: 'added',
+      segments: [{ type: 'add', text: '新' }],
+      paired: false,
+    });
+  });
+
+  it('块内单边多余：多余行保持纯增/纯删行（paired=false，整行一个片段）', () => {
+    const rows = diffRows([
+      { type: 'removed', text: '旧段落' },
+      { type: 'added', text: '旧段落改' },
+      { type: 'added', text: '追加段落' },
+    ]);
+    expect(rows).toEqual([
+      { kind: 'removed', segments: [{ type: 'same', text: '旧段落' }], paired: true },
+      {
+        kind: 'added',
+        segments: [
+          { type: 'same', text: '旧段落' },
+          { type: 'add', text: '改' },
+        ],
+        paired: true,
+      },
+      { kind: 'added', segments: [{ type: 'add', text: '追加段落' }], paired: false },
+    ]);
+  });
+
+  it('多删多增按位置依次配对，配对行保持上下相邻（先旧行后新行）', () => {
+    const rows = diffRows([
+      { type: 'removed', text: '甲' },
+      { type: 'removed', text: '乙' },
+      { type: 'added', text: '甲改' },
+      { type: 'added', text: '乙改' },
+    ]);
+    expect(rows).toEqual([
+      { kind: 'removed', segments: [{ type: 'same', text: '甲' }], paired: true },
+      {
+        kind: 'added',
+        segments: [
+          { type: 'same', text: '甲' },
+          { type: 'add', text: '改' },
+        ],
+        paired: true,
+      },
+      { kind: 'removed', segments: [{ type: 'same', text: '乙' }], paired: true },
+      {
+        kind: 'added',
+        segments: [
+          { type: 'same', text: '乙' },
+          { type: 'add', text: '改' },
+        ],
+        paired: true,
+      },
+    ]);
+  });
+
+  it('门槛语义：相似度低于 0.5 的真候选组合不配对，旧行纯删、新行纯增', () => {
+    // 两行只共享零散的空格/标点/单字：贪心匹配的准入线把这类组合挡在外面，
+    // 不给它们做行内细分（行内对齐捞出标点噪音只会碎成马赛克）
+    const rows = diffRows([
+      { type: 'removed', text: '去村庄买 3 个面包' },
+      { type: 'added', text: '回基地熔炼 41 个铁矿石并记录来源' },
+    ]);
+    expect(rows).toEqual([
+      {
+        kind: 'removed',
+        segments: [{ type: 'del', text: '去村庄买 3 个面包' }],
+        paired: false,
+      },
+      {
+        kind: 'added',
+        segments: [{ type: 'add', text: '回基地熔炼 41 个铁矿石并记录来源' }],
+        paired: false,
+      },
+    ]);
+  });
+
+  it('错位场景回归：中途插入全新行不挤错后续配对（X 配 X′、Y 配 Y′、新行纯增）', () => {
+    // write#13 的病态形态：位置配对会把"★新线索"配上"下界合金"、"走廊"配上"防火药水"
+    const rows = diffRows([
+      { type: 'removed', text: '★新线索：去村庄买面包' },
+      { type: 'removed', text: '走廊尽头的箱子里有备用镐' },
+      { type: 'added', text: '★新线索：去村庄买面包（顺路带 3 组羊毛）' },
+      { type: 'added', text: '下界合金镐已丢，重新备料' },
+      { type: 'added', text: '走廊尽头的箱子里有备用镐与火把' },
+    ]);
+    expect(rows).toEqual([
+      {
+        kind: 'removed',
+        segments: [{ type: 'same', text: '★新线索：去村庄买面包' }],
+        paired: true,
+      },
+      {
+        kind: 'added',
+        segments: [
+          { type: 'same', text: '★新线索：去村庄买面包' },
+          { type: 'add', text: '（顺路带 3 组羊毛）' },
+        ],
+        paired: true,
+      },
+      {
+        kind: 'removed',
+        segments: [{ type: 'same', text: '走廊尽头的箱子里有备用镐' }],
+        paired: true,
+      },
+      {
+        kind: 'added',
+        segments: [
+          { type: 'same', text: '走廊尽头的箱子里有备用镐' },
+          { type: 'add', text: '与火把' },
+        ],
+        paired: true,
+      },
+      {
+        kind: 'added',
+        segments: [{ type: 'add', text: '下界合金镐已丢，重新备料' }],
+        paired: false,
+      },
+    ]);
+  });
+
+  it('纯插入块：旧行各自配上改写结果，多出的全新行按原顺序纯增', () => {
+    const rows = diffRows([
+      { type: 'removed', text: '甲条目：修桥' },
+      { type: 'removed', text: '乙条目：挖矿' },
+      { type: 'added', text: '甲条目：修桥（已完工）' },
+      { type: 'added', text: '丙条目：全新事项一' },
+      { type: 'added', text: '丁条目：全新事项二' },
+      { type: 'added', text: '乙条目：挖矿（进行中）' },
+    ]);
+    expect(rows).toEqual([
+      {
+        kind: 'removed',
+        segments: [{ type: 'same', text: '甲条目：修桥' }],
+        paired: true,
+      },
+      {
+        kind: 'added',
+        segments: [
+          { type: 'same', text: '甲条目：修桥' },
+          { type: 'add', text: '（已完工）' },
+        ],
+        paired: true,
+      },
+      {
+        kind: 'removed',
+        segments: [{ type: 'same', text: '乙条目：挖矿' }],
+        paired: true,
+      },
+      {
+        kind: 'added',
+        segments: [
+          { type: 'same', text: '乙条目：挖矿' },
+          { type: 'add', text: '（进行中）' },
+        ],
+        paired: true,
+      },
+      { kind: 'added', segments: [{ type: 'add', text: '丙条目：全新事项一' }], paired: false },
+      { kind: 'added', segments: [{ type: 'add', text: '丁条目：全新事项二' }], paired: false },
+    ]);
+  });
+
+  it('纯删除块：真对应行仍配上，无关旧行纯删；块内只有删除行时全部纯删', () => {
+    const rows = diffRows(lineDiff(['A 行', 'B 行', 'C 行'], ['A 行', 'C 行改']));
+    expect(rows).toEqual([
+      { kind: 'same', segments: [{ type: 'same', text: 'A 行' }], paired: false },
+      { kind: 'removed', segments: [{ type: 'del', text: 'B 行' }], paired: false },
+      { kind: 'removed', segments: [{ type: 'same', text: 'C 行' }], paired: true },
+      {
+        kind: 'added',
+        segments: [
+          { type: 'same', text: 'C 行' },
+          { type: 'add', text: '改' },
+        ],
+        paired: true,
+      },
+    ]);
+    const onlyRemoved = diffRows([
+      { type: 'removed', text: '旧一' },
+      { type: 'removed', text: '旧二' },
+    ]);
+    expect(onlyRemoved).toEqual([
+      { kind: 'removed', segments: [{ type: 'del', text: '旧一' }], paired: false },
+      { kind: 'removed', segments: [{ type: 'del', text: '旧二' }], paired: false },
+    ]);
+  });
+
+  it('相似度高于 0.5 的配对按词对齐：坐标串整体进变化段，不出现数字碎片', () => {
+    const rows = diffRows([
+      { type: 'removed', text: '已抵达 -355,65,41，开始挖矿' },
+      { type: 'added', text: '已抵达 -354,65,41，开始挖矿' },
+    ]);
+    expect(rows).toEqual([
+      {
+        kind: 'removed',
+        segments: [
+          { type: 'same', text: '已抵达 ' },
+          { type: 'del', text: '-355,65,41' },
+          { type: 'same', text: '，开始挖矿' },
+        ],
+        paired: true,
+      },
+      {
+        kind: 'added',
+        segments: [
+          { type: 'same', text: '已抵达 ' },
+          { type: 'add', text: '-354,65,41' },
+          { type: 'same', text: '，开始挖矿' },
+        ],
+        paired: true,
+      },
+    ]);
+  });
+
+  it('splitDiffTokens：连接符成组、CJK 每字一个 token、标点与空格各自一个 token', () => {
+    // 坐标与命名空间式名称各成一个完整 token，不拆成数字碎片
+    expect(splitDiffTokens('-355,65,41')).toEqual(['-355,65,41']);
+    expect(splitDiffTokens('ae2:cable_bus')).toEqual(['ae2:cable_bus']);
+    expect(splitDiffTokens('flux_smart_dense_cable')).toEqual(['flux_smart_dense_cable']);
+    // CJK 表意字符每字一个 token
+    expect(splitDiffTokens('今天挖矿')).toEqual(['今', '天', '挖', '矿']);
+    // 空格与标点各自一个 token；不跟词字符的连接符不成词（前导/尾随都不吞）
+    expect(splitDiffTokens('a, b')).toEqual(['a', ',', ' ', 'b']);
+    expect(splitDiffTokens('x - y')).toEqual(['x', ' ', '-', ' ', 'y']);
+    expect(splitDiffTokens('abc-')).toEqual(['abc', '-']);
+  });
+
+  it('单边超过 800 字符的配对降级为纯删/纯增整行（防病态开销），恰好 800 字符仍做行内比对', () => {
+    const overLimit = diffRows([
+      { type: 'removed', text: 'a'.repeat(801) },
+      { type: 'added', text: '短' },
+    ]);
+    expect(overLimit).toEqual([
+      { kind: 'removed', segments: [{ type: 'del', text: 'a'.repeat(801) }], paired: false },
+      { kind: 'added', segments: [{ type: 'add', text: '短' }], paired: false },
+    ]);
+    // 恰好 800 不触发超长降级：token 有重叠的组合照常配上（前 399 个 a 与空格相同，
+    // 相似度 = 2×2/6），后半整体进变化段
+    const atLimit = diffRows([
+      { type: 'removed', text: `${'a'.repeat(399)} ${'x'.repeat(400)}` },
+      { type: 'added', text: `${'a'.repeat(399)} ${'y'.repeat(400)}` },
+    ]);
+    expect(atLimit[0]!.paired).toBe(true);
+    expect(atLimit[1]!.paired).toBe(true);
+    expect(atLimit[0]!.segments).toEqual([
+      { type: 'same', text: `${'a'.repeat(399)} ` },
+      { type: 'del', text: 'x'.repeat(400) },
+    ]);
+    expect(atLimit[1]!.segments).toEqual([
+      { type: 'same', text: `${'a'.repeat(399)} ` },
+      { type: 'add', text: 'y'.repeat(400) },
+    ]);
+  });
+
+  it('计数口径：配对行各计 1 增 1 删，纯行各计 1，same 行一个 same 片段', () => {
+    const rows = diffRows(lineDiff(['aa', 'bb', 'cc'], ['aa', 'bb改', 'cc', 'dd']));
+    expect(rows).toEqual([
+      { kind: 'same', segments: [{ type: 'same', text: 'aa' }], paired: false },
+      { kind: 'removed', segments: [{ type: 'same', text: 'bb' }], paired: true },
+      {
+        kind: 'added',
+        segments: [
+          { type: 'same', text: 'bb' },
+          { type: 'add', text: '改' },
+        ],
+        paired: true,
+      },
+      { kind: 'same', segments: [{ type: 'same', text: 'cc' }], paired: false },
+      { kind: 'added', segments: [{ type: 'add', text: 'dd' }], paired: false },
+    ]);
+    expect(rows.filter(row => row.kind === 'added').length).toBe(2);
+    expect(rows.filter(row => row.kind === 'removed').length).toBe(1);
+  });
+
+  it('片段拼接还原原文行（不变量）', () => {
+    const prevLines = ['第一段：去村庄换面包', '第二段：挖矿', '第三段：修桥'];
+    const nextLines = ['第一段：去村庄用绿宝石换面包', '第二段：挖铁矿', '新增段'];
+    const rows = diffRows(lineDiff(prevLines, nextLines));
+    for (const row of rows) {
+      const joined = row.segments.map(seg => seg.text).join('');
+      if (row.kind === 'removed') expect(prevLines).toContain(joined);
+      if (row.kind === 'added') expect(nextLines).toContain(joined);
+    }
+  });
+});
+
 describe('minecraft_notebook 专用卡面解析', () => {
   /** notebook write 入参样本（形状对照后端 build_notebook_spec 的 schema） */
   function notebookArgs(extra: Record<string, unknown> = {}): Record<string, unknown> {
@@ -544,18 +880,25 @@ describe('minecraft_notebook 专用卡面解析', () => {
     };
   }
 
-  it('主路径：行级 diff 行序列与增删行计数', () => {
+  it('主路径：渲染行序列（修改行配对 + 行内字符级片段）与增删行计数', () => {
     const s = notebookWriteSummary(notebookArgs(), notebookResult());
     expect(s).toEqual({
       prevContent: '第一行\n第二行',
       newContent: '第一行\n第二行改\n新增行',
       addedCount: 2,
       removedCount: 1,
-      lines: [
-        { type: 'same', text: '第一行' },
-        { type: 'removed', text: '第二行' },
-        { type: 'added', text: '第二行改' },
-        { type: 'added', text: '新增行' },
+      rows: [
+        { kind: 'same', segments: [{ type: 'same', text: '第一行' }], paired: false },
+        { kind: 'removed', segments: [{ type: 'same', text: '第二行' }], paired: true },
+        {
+          kind: 'added',
+          segments: [
+            { type: 'same', text: '第二行' },
+            { type: 'add', text: '改' },
+          ],
+          paired: true,
+        },
+        { kind: 'added', segments: [{ type: 'add', text: '新增行' }], paired: false },
       ],
     });
     expect(notebookChangeSummary(s!)).toBe('+2 −1');
@@ -568,6 +911,9 @@ describe('minecraft_notebook 专用卡面解析', () => {
     );
     expect(s!.addedCount).toBe(0);
     expect(s!.removedCount).toBe(0);
+    expect(s!.rows).toEqual([
+      { kind: 'same', segments: [{ type: 'same', text: '同样内容' }], paired: false },
+    ]);
     expect(notebookChangeSummary(s!)).toBe('无变化');
   });
 

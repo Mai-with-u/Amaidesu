@@ -11,8 +11,10 @@
      回执显示已播出/已记录·节流等同义，正文为解说摘要全文（2 行钳制 + 展开开关）。
      minecraft_notebook / minecraft_todo / minecraft_rules（游戏 Agent 的工作文档工具）
      同款分流：头行跟变更摘要（+N −N 行计数 / 完成新增移除计数 / 钉住解除短编号），
-     正文默认展开——notebook 行级 diff、todo 条目级 diff（约 10 行钳制 + 展开开关）、
-     rules 单行操作详情。diff 是运营信息，compact（观众视角）不渲染正文 -->
+     正文默认展开——notebook 修改行成对显示的行 diff（行内字符级片段标出变化）、
+     todo 条目级 diff、rules 单行操作详情（约 10 行钳制 + 展开开关）。增删语义由
+     整行浅底承载（IDE / Code Agent 惯例，文字保持主色）；diff 是运营信息，
+     compact（观众视角）不渲染正文 -->
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { CopyDocument } from '@element-plus/icons-vue';
@@ -40,6 +42,7 @@ import {
   todoWriteSummary,
 } from '@/utils/liveTools';
 import type {
+  DiffRow,
   FrameworkCommentarySummary,
   FrameworkDelegateSummary,
   MinecraftExecuteSummary,
@@ -274,6 +277,24 @@ const rules = computed<RulesActionSummary | null>(() => {
   const d = toolDetail(props.entry);
   return rulesActionSummary(d.args, d.result);
 });
+
+/** notebook diff 行的渲染类：行类型打底；相邻的底色行贴合成一整块，圆角只落在
+ *  块的首尾行（is-rounded-top / is-rounded-bottom，中间行方角保证块内无缝）；
+ *  配对行额外标 is-paired，供行内变化片段的第二档深底样式作用域 */
+function diffRowClasses(rows: DiffRow[], index: number): Record<string, boolean> {
+  const row = rows[index];
+  const colored = row.kind !== 'same';
+  const prev = index > 0 ? rows[index - 1] : undefined;
+  const next = index < rows.length - 1 ? rows[index + 1] : undefined;
+  const prevColored = prev != null && prev.kind !== 'same';
+  const nextColored = next != null && next.kind !== 'same';
+  return {
+    [`is-${row.kind}`]: true,
+    'is-paired': row.paired,
+    'is-rounded-top': colored && !prevColored,
+    'is-rounded-bottom': colored && !nextColored,
+  };
+}
 
 // diff 正文的钳制/量测/展开：与 delegate 指令行同构（收起约 10 行，展开开关放开），
 // notebook 与 todo 各自一套卡实例自持的展开状态
@@ -560,20 +581,27 @@ async function copyText(text: string): Promise<void> {
         {{ commentaryExpanded ? '收起 ▴' : '展开 ▾' }}
       </button>
     </div>
-    <!-- minecraft_notebook 专用正文：行级 diff（删除行 − 红 / 新增行 + 绿 / 未变行次要色），
-         默认展开；约 10 行以上钳制 + 展开开关（溢出量测与 delegate 指令行同款） -->
+    <!-- minecraft_notebook 专用正文：IDE / Code Agent 形态的行 diff——修改行成对显示
+         （先旧行后新行，行内字符级片段标出真正变化的部分），增删语义由整行浅底承载、
+         文字保持主色，未变行次要色无底；默认展开；约 10 行以上钳制 + 展开开关
+         （溢出量测与 delegate 指令行同款）。片段 span 相邻拼接（不引入空白），
+         拼起来就是原行文本 -->
     <div v-else-if="notebook && !host.compact" class="workdoc-body">
       <div ref="notebookDiffEl" class="notebook-diff" :class="{ 'is-clamped': !notebookExpanded }">
         <p
-          v-for="(line, i) in notebook.lines"
+          v-for="(row, i) in notebook.rows"
           :key="i"
           class="diff-line"
-          :class="`is-${line.type}`"
+          :class="diffRowClasses(notebook.rows, i)"
         >
           <span class="diff-mark">{{
-            line.type === 'added' ? '+' : line.type === 'removed' ? '−' : ' '
+            row.kind === 'added' ? '+' : row.kind === 'removed' ? '−' : ' '
           }}</span>
-          <span class="diff-text">{{ line.text }}</span>
+          <span class="diff-text"
+            ><span v-for="(seg, k) in row.segments" :key="k" :class="`diff-seg-${seg.type}`">{{
+              seg.text
+            }}</span></span
+          >
         </p>
       </div>
       <button
@@ -990,8 +1018,8 @@ async function copyText(text: string): Promise<void> {
 }
 
 /* 工作文档工具卡面（minecraft_notebook/todo/rules）：头行变更摘要是次要色小段，
-   正文为 diff/操作详情——删除行红、新增行绿（文字色调，卡面底色保持中性）；
-   钳制收起约 10 行，展开开关与 delegate/commentary 同款 */
+   正文为 diff/操作详情——增删语义由整行浅底承载（IDE / Code Agent 惯例），
+   文字保持主色，卡面底色保持中性；钳制收起约 10 行，展开开关与 delegate/commentary 同款 */
 .workdoc-summary {
   flex-shrink: 0;
   max-width: 30ch;
@@ -1035,6 +1063,8 @@ async function copyText(text: string): Promise<void> {
 }
 .diff-line {
   margin: 0;
+  /* 行内左右留一点内边距，浅底不贴着文字；所有行统一，前缀列保持对齐 */
+  padding: 0 4px;
   font-size: 12px;
   line-height: 1.6;
   color: var(--text-secondary);
@@ -1047,11 +1077,36 @@ async function copyText(text: string): Promise<void> {
   font-weight: 600;
   white-space: pre;
 }
+/* 增删行：整行浅底承载语义（不再整行红绿文字）；相邻的底色行贴合成一整块 */
 .diff-line.is-added {
-  color: var(--color-success);
+  background: var(--color-success-bg);
+  color: var(--text-primary);
 }
 .diff-line.is-removed {
-  color: var(--color-danger);
+  background: var(--color-danger-bg);
+  color: var(--text-primary);
+}
+/* 底色块的圆角只落在外侧首尾行（中间行方角，块内无缝拼接） */
+.diff-line.is-rounded-top {
+  border-top-left-radius: var(--radius-sm);
+  border-top-right-radius: var(--radius-sm);
+}
+.diff-line.is-rounded-bottom {
+  border-bottom-left-radius: var(--radius-sm);
+  border-bottom-right-radius: var(--radius-sm);
+}
+/* 配对行（修改行对）内：公共部分降为次要色；真正被删/被插的字符片段在行底色上
+   再叠一档更深底色并加粗（第二档强调，color-mix 随主题自适应），不加删除线 */
+.diff-line.is-paired .diff-seg-same {
+  color: var(--text-secondary);
+}
+.diff-line.is-paired .diff-seg-del {
+  background: color-mix(in srgb, var(--color-danger) 30%, transparent);
+  font-weight: 600;
+}
+.diff-line.is-paired .diff-seg-add {
+  background: color-mix(in srgb, var(--color-success) 30%, transparent);
+  font-weight: 600;
 }
 .todo-change-line {
   margin: 0;
@@ -1059,8 +1114,8 @@ async function copyText(text: string): Promise<void> {
   line-height: 1.6;
   color: var(--text-primary);
   word-break: break-word;
-  /* 与 diff 行的前缀列对齐（状态变化行不带 +/- 前缀） */
-  padding-left: calc(1.3ch + 2px);
+  /* 与 diff 行的前缀列对齐（状态变化行不带 +/- 前缀；diff 行另有 4px 行内边距） */
+  padding-left: calc(1.3ch + 6px);
 }
 .todo-status-flow {
   margin-left: 6px;
