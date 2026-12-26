@@ -84,7 +84,7 @@ async def test_delegation_attaches_recent_and_current_game_public_chat_waypoints
     llm.generate = AsyncMock(
         side_effect=[
             # 第一窗：玩家甲在游戏公屏发了路点，这窗先没派活
-            Response(success=True, content="先听他说完"),
+            Response(success=True, content=""),
             # 第二窗：玩家甲催促，决策调 framework_delegate 过去看，并用 minecraft_chat_send 在游戏公屏直回一句
             Response(
                 success=True,
@@ -101,7 +101,7 @@ async def test_delegation_attaches_recent_and_current_game_public_chat_waypoints
                     ),
                 ],
             ),
-            Response(success=True, content="收尾"),
+            Response(success=True, content=""),
             # 第三窗：玩家甲补充靠码头停船，决策调 framework_prompt 补要求
             Response(
                 success=True,
@@ -117,7 +117,7 @@ async def test_delegation_attaches_recent_and_current_game_public_chat_waypoints
                     ),
                 ],
             ),
-            Response(success=True, content="收尾"),
+            Response(success=True, content=""),
         ]
     )
     prompt = MagicMock()

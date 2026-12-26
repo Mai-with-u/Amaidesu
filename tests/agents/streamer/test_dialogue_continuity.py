@@ -391,7 +391,8 @@ def _capture_references(planner: Planner, llm: Any) -> List[str]:
 
     async def _generate(messages: List[dict], **_: Any) -> Response:
         references.append(messages[-1]["content"])
-        return Response(success=True, content="不说")
+        # 协议约定：不想开口时直接空响应结束本轮；纯文本不代表发言出口
+        return Response(success=True, content="")
 
     llm.generate = AsyncMock(side_effect=_generate)
     return references

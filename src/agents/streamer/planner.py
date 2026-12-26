@@ -114,6 +114,14 @@ _DEFAULT_MAX_STEPS: int = 8
 #: 画面帧龄告警的最小间隔（毫秒）：断流告警限频，避免长冷场时逐窗刷日志
 _STALE_WARN_INTERVAL_MS: int = 5 * 60 * 1000
 
+#: 模型把应答写成纯文本却没调用工具时给它的唯一一次协议纠正提示。
+#: 只回给模型本身，不送 TTS、不写进任何对外口播；纠错后仍不调用工具就按协议异常收场。
+_PLAIN_TEXT_PROTOCOL_NOTICE: str = (
+    "[系统提示] 上一轮只输出了自然语言，没有调用任何工具；这段话没有出口，直播间和游戏里都不会收到。"
+    "需要说话时请调用 streamer_reply 并用它要求的参数提交；需要查资料或做事时调用对应工具；"
+    "如果决定这一轮保持沉默，就不要输出文字、也不要调用任何工具，直接结束这一轮。"
+)
+
 
 class PlannerConfig(BaseConfig):
     """Planner 配置 Schema（构造期由装配方从 StreamerConfig 派生注入）。
@@ -680,6 +688,15 @@ class Planner:
 
         # 直播画面只挂在本回合第一次请求的尾部：后续 ReAct 步骤靠模型第一步的判断继续
         frame_tail = self._live_frame_message()
+        # 本窗口有真实交流输入（观众弹幕、私聊、玩家对她说的话）时，模型把完整回复写成纯文本却没调工具
+        # 属于协议异常，允许多花一次受控重试把它纠正为合法工具调用；纯主动窗不纠正，避免打断自主沉默。
+        interaction_window = (
+            bool(batch)
+            or forced
+            or bool(private_game_chat)
+            or any(note.said and not note.answered for note in resolved_batch.player_notes)
+        )
+        plain_text_retry_used = False
         # 本回合压住过的那句话（给游戏的安排被拒时）：每回合最多压一次，免得一窗里接连被拒、整窗哑掉；
         # 压过之后这一窗没再开口，静默原因记成 reply_held，复盘看得出是被压住的
         held_once = False
@@ -730,9 +747,25 @@ class Planner:
             # 下一轮从聊天记录重建历史，思考不跨轮保留
             messages.append(response_to_assistant_message(response))
 
-            # 自然终止：LLM 不再调用任何工具 = 本轮不说话
+            # 空回复是自主沉默。非空正文没有发言渠道，仍由模型决定是否发言。
             if not tool_calls:
+                plain_text = str(response.content or "").strip()
+                if interaction_window and plain_text and not plain_text_retry_used and steps < self.max_steps:
+                    plain_text_retry_used = True
+                    self.logger.warning(
+                        f"Planner 协议纠正：有交流输入却只回了纯文本（{len(plain_text)} 字）且未调工具，"
+                        f"重试一次要求改用合法工具（request_id={response.request_id or '无'}）"
+                    )
+                    messages.append({"role": "user", "content": _PLAIN_TEXT_PROTOCOL_NOTICE})
+                    continue
                 self._settle_round_game_chat(ctx)
+                if interaction_window and plain_text:
+                    # 到达步数上限或仍只回正文时单独记因。
+                    self.logger.warning(
+                        f"Planner 交流轮结束时未调用工具，纯文本回复被丢弃"
+                        f"（request_id={response.request_id or '无'}，仍有 {len(plain_text)} 字未出口）"
+                    )
+                    return replace(outcome, silent_reason="plain_text_dropped")
                 return replace(outcome, silent_reason=self._silent_reason(ctx, held_once, "natural"))
 
             stop_round = False

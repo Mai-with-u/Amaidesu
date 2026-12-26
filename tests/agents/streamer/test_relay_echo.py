@@ -344,7 +344,7 @@ async def test_window_that_stays_quiet_after_hold_records_reply_held() -> None:
     planner, invoked, _llm = _speaking_planner(
         [
             Response(success=True, tool_calls=[_say("r1", "我自己招一只"), _delegate("d1")]),
-            Response(success=True, content="不说了"),
+            Response(success=True, content=""),
         ],
         refuse={"framework_delegate"},
     )

@@ -53,7 +53,8 @@ def _make_planner() -> tuple[Planner, MagicMock, List[List[dict]]]:
         messages: List[dict], *, tools: Any = None, profile: str = "", on_delta: Any = None
     ) -> Response:
         captured.append([dict(m) for m in messages])
-        return Response(success=True, content="不说")
+        # 协议约定：本轮不开口时返回空响应，不写纯文本代替 streamer_reply
+        return Response(success=True, content="")
 
     llm.generate = AsyncMock(side_effect=_generate)
     prompt = MagicMock()

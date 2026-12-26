@@ -1,5 +1,6 @@
 """Planner ReAct 循环：工具列表、reply 收尾 / 自然终止 / 超步、registry 路由与观察回灌、降级、上下文与记忆、消息构成"""
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -10,6 +11,7 @@ from src.agents.streamer.planner import Planner, PlannerConfig, PlannerEnv
 from src.agents.streamer.planner_prompt_blocks import PromptBlocks
 from src.agents.streamer.room_state import RoomState
 from src.agents.streamer.timeline import GameEventBatch, PlayerNote
+from src.agents.streamer.trigger_cause import TriggerCause, TriggerKind
 from src.modules.llm.payload import Response, ToolCall
 from src.modules.storage.models.memory import ArchiveLine, Commitment
 from src.modules.tools.models import ToolExecutionResult, ToolSpec
@@ -154,9 +156,100 @@ async def test_reply_ends_loop_and_natural_termination_is_silent() -> None:
     assert (outcome.steps, outcome.tool_trace) == (1, ["streamer_reply"])
     assert llm.generate.await_count == 1  # 说话即收尾
 
-    planner, llm, _prompt = _make_planner([_resp("这轮不说话")])
+    planner, llm, _prompt = _make_planner([_resp("")])
     outcome = await planner.plan([_msg()])
     assert (outcome.replied, outcome.silent_reason, llm.generate.await_count) == (False, "natural", 1)
+
+
+async def test_plain_text_reply_gets_one_protocol_retry_then_replies_legally() -> None:
+    """有观众输入时把回复写成纯文本且未调工具：最多一次协议纠正，纠正后合法调用 streamer_reply 即正常出声。"""
+    provider = MagicMock()
+    provider.invoke = AsyncMock(return_value=_REPLY_RESULT)
+    planner, llm, _prompt = _make_planner(
+        [
+            _resp("这是完整回复，但没有调用任何工具"),
+            _resp(tool_calls=[_tc("streamer_reply", {"topic_summary": "t", "target": "m1"})]),
+        ],
+        reply_provider=provider,
+    )
+
+    outcome = await planner.plan([_msg()])
+
+    assert outcome.replied is True and outcome.speech == "测试回复"
+    assert outcome.silent_reason is None
+    assert llm.generate.await_count == 2
+    retry_request = llm.generate.await_args_list[1].args[0]
+    assert any("streamer_reply" in str(m.get("content", "")) for m in retry_request if m.get("role") == "user")
+
+
+async def test_plain_text_still_violates_protocol_after_retry_is_recorded_separately() -> None:
+    """纠正后仍然只回纯文本：不多次重试、不把原文交给 TTS，静默原因单记为 plain_text_dropped。"""
+    provider = MagicMock()
+    provider.invoke = AsyncMock(return_value=_REPLY_RESULT)
+    planner, llm, _prompt = _make_planner(
+        [
+            _resp("内部计划：先去砍树，再回来做水车"),
+            _resp("还是想直接说，但不调用工具"),
+        ],
+        reply_provider=provider,
+    )
+
+    outcome = await planner.plan([_msg()])
+
+    assert outcome.replied is False
+    assert outcome.speech is None
+    assert outcome.silent_reason == "plain_text_dropped"
+    assert llm.generate.await_count == 2
+    provider.invoke.assert_not_called()
+
+
+async def test_autonomous_silence_and_empty_danmaku_response_are_not_retried() -> None:
+    """正常自主沉默（无交流输入）与没打算开口的弹幕窗都不触发协议重试。"""
+    planner, llm, _prompt = _make_planner([_resp("内心盘算，不打算说话")])
+    proactive = await planner.plan([], proactive=True, trigger_cause=TriggerCause(kind=TriggerKind.COLD))
+    assert (proactive.replied, proactive.silent_reason, llm.generate.await_count) == (False, "natural", 1)
+
+    planner, llm, _prompt = _make_planner([_resp("")])
+    quiet = await planner.plan([_msg()])
+    assert (quiet.replied, quiet.silent_reason, llm.generate.await_count) == (False, "natural", 1)
+
+
+async def test_plain_text_retry_state_is_isolated_between_concurrent_rounds() -> None:
+    """两轮并发各有自己的纯文本纠错状态与回复结果，不串消息也不共享重试次数。"""
+    provider_a = MagicMock()
+    provider_a.invoke = AsyncMock(
+        return_value=ToolExecutionResult(
+            tool_name="streamer_reply",
+            success=True,
+            structured_content={"speech": "回复A", "emotion": {"name": "neutral", "intensity": 0.5}},
+        )
+    )
+    provider_b = MagicMock()
+    provider_b.invoke = AsyncMock(
+        return_value=ToolExecutionResult(
+            tool_name="streamer_reply",
+            success=True,
+            structured_content={"speech": "回复B", "emotion": {"name": "neutral", "intensity": 0.5}},
+        )
+    )
+    planner_a, llm_a, _ = _make_planner(
+        [
+            _resp("A 的纯文本"),
+            _resp(tool_calls=[_tc("streamer_reply", {"topic_summary": "A"})]),
+        ],
+        reply_provider=provider_a,
+    )
+    planner_b, llm_b, _ = _make_planner(
+        [
+            _resp(tool_calls=[_tc("streamer_reply", {"topic_summary": "B"})]),
+        ],
+        reply_provider=provider_b,
+    )
+
+    outcome_a, outcome_b = await asyncio.gather(planner_a.plan([_msg("A")]), planner_b.plan([_msg("B")]))
+
+    assert (outcome_a.speech, outcome_a.silent_reason, llm_a.generate.await_count) == ("回复A", None, 2)
+    assert (outcome_b.speech, outcome_b.silent_reason, llm_b.generate.await_count) == ("回复B", None, 1)
 
 
 async def test_registry_tool_observation_is_fed_back_then_reply_ends() -> None:
@@ -1107,36 +1200,36 @@ async def test_danmaku_round_passes_low_reasoning_effort_while_proactive_keeps_d
     )
 
     # 1) 纯弹幕响应轮 → reasoning_effort="low"
-    planner_dm, llm_dm, _ = _make_planner([_resp(content="不开口")])
+    planner_dm, llm_dm, _ = _make_planner([_resp(content="")])
     await planner_dm.plan([danmaku], proactive=False)
     assert llm_dm.generate.await_args.kwargs.get("reasoning_effort") == "low"
 
     # 2) 游戏主控轻从态弹幕轮（即使携带背景游戏事件）→ reasoning_effort="low"
     planner_lead, llm_lead, _ = _make_planner(
-        [_resp(content="不开口")],
+        [_resp(content="")],
         game_lead_agent_provider=lambda: "adventure",
     )
     await planner_lead.plan([danmaku], proactive=False, game_batch=GameEventBatch(has_urgent=True))
     assert llm_lead.generate.await_args.kwargs.get("reasoning_effort") == "low"
 
     # 3) 主动规划轮 → 不覆盖 reasoning_effort
-    planner_pro, llm_pro, _ = _make_planner([_resp(content="不开口")])
+    planner_pro, llm_pro, _ = _make_planner([_resp(content="")])
     await planner_pro.plan([], proactive=True)
     assert "reasoning_effort" not in llm_pro.generate.await_args.kwargs
 
     # 4) 运营提醒轮 → 不覆盖 reasoning_effort
-    planner_rem, llm_rem, _ = _make_planner([_resp(content="不开口")])
+    planner_rem, llm_rem, _ = _make_planner([_resp(content="")])
     await planner_rem.plan([danmaku], proactive=False, reminders="请重点介绍赞助活动")
     assert "reasoning_effort" not in llm_rem.generate.await_args.kwargs
 
     # 5) 主播主控态突发游戏急事轮 → 不覆盖 reasoning_effort
-    planner_urgent, llm_urgent, _ = _make_planner([_resp(content="不开口")])
+    planner_urgent, llm_urgent, _ = _make_planner([_resp(content="")])
     await planner_urgent.plan([danmaku], proactive=False, game_batch=GameEventBatch(has_urgent=True))
     assert "reasoning_effort" not in llm_urgent.generate.await_args.kwargs
 
     # 6) profile 已显式设为关思考（none/off/disabled）时，纯弹幕轮绝不反升为 low
     for disabled_effort in ("none", "off", "disabled"):
-        planner_off, llm_off, _ = _make_planner([_resp(content="不开口")])
+        planner_off, llm_off, _ = _make_planner([_resp(content="")])
         llm_off.get_profile_reasoning_effort = MagicMock(return_value=disabled_effort)
         await planner_off.plan([danmaku], proactive=False)
         assert "reasoning_effort" not in llm_off.generate.await_args.kwargs
@@ -1149,8 +1242,18 @@ async def test_danmaku_round_passes_low_reasoning_effort_while_proactive_keeps_d
         messages: list[Any], *, tools: Any = None, profile: str = "", on_delta: Any = None
     ) -> Response:
         called_strict.append({"messages": messages, "tools": tools, "profile": profile, "on_delta": on_delta})
-        return _resp(content="不开口")
+        return _resp(content="")
 
     llm_strict.generate = AsyncMock(side_effect=_strict_generate)
     outcome_strict = await planner_strict.plan([danmaku], proactive=False)
     assert outcome_strict.error is None and len(called_strict) == 1
+
+
+async def test_protocol_retry_allows_deliberate_silence_and_respects_budget() -> None:
+    planner, llm, _ = _make_planner([_resp(content="待发"), _resp(content="")])
+    outcome = await planner.plan([_msg("你好")])
+    assert llm.generate.await_count == 2 and outcome.silent_reason == "natural"
+    planner, llm, _ = _make_planner([_resp(content="待发")])
+    planner.max_steps = 1
+    outcome = await planner.plan([_msg("你好")])
+    assert llm.generate.await_count == 1 and outcome.silent_reason == "plain_text_dropped"

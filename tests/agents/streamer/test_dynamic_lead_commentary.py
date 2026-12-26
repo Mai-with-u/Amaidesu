@@ -140,7 +140,7 @@ async def test_game_lead_idle_fallback_and_viewer_rounds_filter_tools_and_skip_a
     )
 
     captured_calls: List[Dict[str, Any]] = []
-    llm = FakeLLMManager()
+    llm = FakeLLMManager(response=Response(success=True, content=""))
     orig_generate = llm.generate
 
     async def _recording_generate(messages: Any, *, tools: Any = None, **kwargs: Any) -> Response:
