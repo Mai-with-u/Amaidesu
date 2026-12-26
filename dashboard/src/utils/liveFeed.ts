@@ -251,15 +251,15 @@ export function isConversationEntry(entry: ShowEntry): boolean {
  * 观众视角可见的条目：观众在直播间里能看到的那些。
  *
  * 判据是"这段内容是否出现在观众面前"，不是"谁产生的"——弹幕、礼物、她的发言、
- * 游戏侧公开进展（里程碑、公开聊天）、环节切换与场次边界都在内；
- * 工具调用、决策、思考、阶段推进、给游戏 Agent 的指令、世界事件流水（game/game_body）
+ * 游戏公屏聊天、环节切换与场次边界都在内；工具调用、决策、思考、阶段推进、
+ * 给游戏 Agent 的指令、世界事件流水（game/game_body）以及里程碑（后台庆祝播报）
  * 都只发生在后台。世界事件在观众眼里就是画面与她复述的那句话，不需要再发一条卡。
  */
 export const AUDIENCE_KINDS: ReadonlySet<EntryKind> = new Set(
   ENTRY_KINDS.filter(kind => entryMetaOf(kind).audience),
 );
 
-/** 观众视角判定：后台过程（工具/决策/思考/阶段）与游戏内私聊不进这条流 */
+/** 观众视角判定：后台过程（工具/决策/思考/阶段/里程碑播报）与游戏内私聊不进这条流 */
 export function isAudienceEntry(entry: ShowEntry): boolean {
   if (!AUDIENCE_KINDS.has(entry.kind)) return false;
   return !(entry.kind === 'game_chat' && entry.badge === '私聊');

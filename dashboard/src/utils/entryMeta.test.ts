@@ -62,7 +62,6 @@ const GOLDEN_AUDIENCE: readonly EntryKind[] = [
   'guard',
   'enter',
   'game_chat',
-  'milestone',
   'rundown',
   'boundary',
 ];

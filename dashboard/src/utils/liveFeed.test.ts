@@ -430,6 +430,14 @@ describe('agent.lead.suggestion → 非强杀建议转达回执行', () => {
   });
 });
 
+describe('isAudienceEntry 观众视角口径', () => {
+  it('里程碑是后台播报，不进观众视角', () => {
+    expect(isAudienceEntry(makeEntry({ id: 'e', kind: 'milestone', tsMs: 1, text: '' }))).toBe(
+      false,
+    );
+  });
+});
+
 describe('planner.decision → 决策卡四态', () => {
   it('失败态：徽标失败、正文为错误、failed 置真', () => {
     const entry = fromDecision('d1', 1, { error: 'LLM 超时', round_id: 'r1' });

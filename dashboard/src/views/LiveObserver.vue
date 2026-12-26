@@ -658,7 +658,7 @@ function closeMessage(): void {
   selectedRecord.value = null;
 }
 
-/** 观众视角：只留观众看得见的内容（弹幕/礼物/她的发言/游戏公开进展/环节切换） */
+/** 观众视角：只留观众看得见的内容（弹幕/礼物/她的发言/游戏公屏聊天/环节切换） */
 const audienceEntries = computed(() => displayEntries.value.filter(isAudienceEntry));
 
 const audienceEmptyText = computed<string>(() =>
@@ -696,7 +696,7 @@ const stageHint = computed<string>(() => {
   }
   return replayPruned.value
     ? '部分时段的事件诊断数据已清理，对应区间仅显示消息明细'
-    : '该场次观众看到的内容：弹幕、礼物、她的发言、游戏侧公开进展';
+    : '该场次观众看到的内容：弹幕、礼物、她的发言、游戏公屏聊天';
 });
 
 const { stageChip, simulatorChip, loadSimulatorStatus } = useLiveStatus();

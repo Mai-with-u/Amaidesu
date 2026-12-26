@@ -122,10 +122,11 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
     conversation: false,
     roundLinkable: false,
   },
+  // 里程碑是 game.milestone 事件的庆祝行，属游戏 Agent 的后台播报，不进观众视角
   milestone: {
     lane: 'stage',
     group: 'room',
-    audience: true,
+    audience: false,
     conversation: false,
     roundLinkable: false,
   },
