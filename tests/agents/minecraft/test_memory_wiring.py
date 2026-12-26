@@ -8,12 +8,12 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List
 
-from src.agents.minecraft.agent import _extract_preserved_human_lines
 from src.agents.minecraft.config import MinecraftContextConfig
 from src.modules.agents import AgentManager, LeadCoordinator, LeadHandoverContext
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.game_chat import GameChatPayload, GameSelfChattedPayload
+from src.modules.events.payloads.live import LiveStartedPayload
 from src.modules.llm.embedding import EmbeddingSetup
 from src.modules.llm.payload import Response
 from src.modules.storage.database import SQLiteDatabase
@@ -34,87 +34,10 @@ from tests.helpers import FakeClock
 from tests.modules.llm.fakes import FakeEmbeddingServer
 
 
-def test_extract_preserved_human_lines_strips_ref_enforces_limits() -> None:
-    """机械提取人类原话：剥 [mNNNN] 与只读尾注，单条限 120 字、单块最多 6 条且总长 ≤500 字。"""
-    long_line = "超长游戏公屏内容" + "字" * 150
-    originals: List[Dict[str, Any]] = [
-        {"role": "user", "content": "[m0001] [系统] 这是宿主系统提示，不应保留"},
-        {"role": "user", "content": "[m0002] [开局资料] 宿主持有的开局资料，不应保留"},
-        {
-            "role": "user",
-            "content": (
-                "[m0003] [游戏公屏合批] 收到 2 条玩家消息\n"
-                "- [游戏公屏·点名你] 同伴甲：麦麦别拆红石钟\n"
-                f"- [游戏公屏·身边5格] 同伴乙：{long_line}\n\n"
-                "[脑中闪过]（只读联想线索）\n- 这段闪过不能当原话"
-            ),
-        },
-        {
-            "role": "user",
-            "content": (
-                "[m0004] [直播间建议]（来源：streamer）\n"
-                "建议内容：观众建议先补火把\n"
-                "来源原话：\n"
-                "- 水友A：矿洞太黑快插火把"
-            ),
-        },
-        {"role": "user", "content": "[m0005] [主播补充]\n记得留一组煤炭\n[交付提醒] 若已完成请交付"},
-    ]
-    for idx in range(6, 12):
-        originals.append(
-            {
-                "role": "user",
-                "content": f"[m00{idx:02d}] [游戏公屏·身边3格] 同伴{idx}：第 {idx} 句叮嘱 " + "啊" * 70,
-            }
-        )
-
-    preserved = _extract_preserved_human_lines(originals)
-    assert 1 <= len(preserved) <= 6
-    assert sum(len(line) for line in preserved) <= 500
-    assert all(len(line) <= 120 for line in preserved)
-    assert all(not line.startswith("[m") for line in preserved)
-    assert all("宿主系统提示" not in line and "这段闪过不能当原话" not in line for line in preserved)
-
-    # 验证单条 120 字截断与 [直播间建议]/[主播补充] 提取
-    small_originals = originals[:5]
-    small = _extract_preserved_human_lines(small_originals)
-    assert any("麦麦别拆红石钟" in line for line in small)
-    assert any(line.endswith("…") and len(line) == 120 for line in small)
-    assert any("[直播间建议] 观众建议先补火把" in line for line in small)
-    assert any("记得留一组煤炭" in line and "交付提醒" not in line for line in small)
-
-    # 独立 [游戏公屏旁听] 绝不抽入原话保留（避免挤掉真实建议与身边游戏公屏）；非主控多行 [游戏公屏] 保留全部行
-    multiline_and_eavesdrop: List[Dict[str, Any]] = [
-        {
-            "role": "user",
-            "content": "[m0020] [游戏公屏] 玩家 同伴甲：第一行提醒\n第二行记得关闸门\n\n[脑中闪过]\n- 附尾闪过不保留",
-        },
-        {
-            "role": "user",
-            "content": "[m0021] [游戏公屏旁听]（以下为远处游戏公屏闲聊）\n- [游戏公屏·远处] 路人A：主城卖甘蔗啦\n- [游戏公屏·远处] 路人B：收木头",
-        },
-    ]
-    extracted = _extract_preserved_human_lines(multiline_and_eavesdrop)
-    assert len(extracted) == 1
-    assert "第一行提醒 第二行记得关闸门" in extracted[0]
-    assert "附尾闪过不保留" not in extracted[0]
-    assert all("主城卖甘蔗啦" not in line and "收木头" not in line for line in extracted)
-
-    # 严格白名单：拦截 [装备]、[流程单超时提醒] 及任意未知宿主通知，绝不误收进人类原话保留区
-    host_notifications: List[Dict[str, Any]] = [
-        {"role": "user", "content": "[m0030] [装备] 你的石镐用坏了。这是观察不是命令"},
-        {"role": "user", "content": "[m0031] [流程单超时提醒] 当前环节已超时 5 分钟"},
-        {"role": "user", "content": "[m0032] [未知系统事件] 区块重新加载完成"},
-        {"role": "user", "content": "[m0033] [运营原话]\n今晚记得修完水车"},
-    ]
-    whitelist_only = _extract_preserved_human_lines(host_notifications)
-    assert whitelist_only == ["[运营原话] 今晚记得修完水车"]
-
-
-async def test_fold_preserves_human_lines_and_context_recall_falls_back_to_semantic_blocks(
+async def test_archive_retains_player_words_without_generation(
     chars_as_tokens: None,
 ) -> None:
-    """后台折叠落地保留原话并收录短期记忆；minecraft_context_recall 字面 0 命中时自动按语义回捞折叠块与块号。"""
+    """消息退出操作历史后仍可按原文查到，不依赖摘要模型。"""
     del chars_as_tokens
     clock = FakeClock()
     emb_server = FakeEmbeddingServer()
@@ -129,39 +52,27 @@ async def test_fold_preserves_human_lines_and_context_recall_falls_back_to_seman
     coord = LeadCoordinator(manager, event_bus=bus, clock=clock.now_ms)
 
     step = {"n": 0}
-    recalled_semantic: List[Dict[str, Any]] = []
+    recalled: List[Dict[str, Any]] = []
 
     def script(messages: List[Dict[str, Any]]) -> Response:
-        last_text = str(messages[-1].get("content") or "")
-        if last_text.startswith("[宿主整理请求]"):
-            ranges = re.findall(r"^- (\S+)–(\S+)：", last_text, re.M)
-            start, end = ranges[0]
-            return _resp(
-                calls=[
-                    _call(
-                        "minecraft_context_fold",
-                        {"folds": [{"start": start, "end": end, "summary": "先前把小猫安置在河边并巡视了营地"}]},
-                        "f_fold_1",
-                    )
-                ]
-            )
+        assert "[宿主整理请求]" not in str(messages[-1])
         step["n"] += 1
         joined = _texts(messages)
         if "记得给那只猫留条鱼干" not in joined:
-            # 等游戏公屏先入历史再开始连续观察触发折叠，保证游戏公屏落在 b1 被折区间内
+            # 等游戏公屏先入历史再开始连续观察使消息退出当前历史
             return _resp("先等一下同伴开口")
-        if "[已折叠 b1" in joined and not recalled_semantic:
-            recalled_semantic.append({"triggered": True})
+        if "较早操作原文" in joined and step["n"] >= 14 and not recalled:
+            recalled.append({"triggered": True})
             return _resp(
-                "按同义词回捞刚才折叠的小猫段落",
-                calls=[_call("minecraft_context_recall", {"query": "那只橘猫在哪"}, "r_sem_1")],
+                "查找刚才的原话",
+                calls=[_call("minecraft_context_recall", {"query": "留条鱼干"}, "r_sem_1")],
             )
         if any(msg.get("tool_call_id") == "r_sem_1" for msg in messages) or step["n"] > 20:
             return _resp("先休息一下")
         return _resp(calls=[_call("maicraft_observe", {"what": "scene"}, f"obs_{step['n']}")])
 
     cfg = offline_config(events_wait_ms=1000).model_copy(
-        update={"context": MinecraftContextConfig(max_tokens=40_000, fold_keep_recent=1)}
+        update={"context": MinecraftContextConfig(max_tokens=30_000, recent_turns=1)}
     )
     agent, llm, _ = await make_minecraft_agent(
         server,
@@ -197,22 +108,14 @@ async def test_fold_preserves_human_lines_and_context_recall_falls_back_to_seman
             source="test",
         )
         await bus.wait_until_drained()
-        await _wait_until(lambda: bool(recalled_semantic) and not agent.batch_active)
+        await _wait_until(lambda: bool(recalled) and not agent.batch_active)
 
-        # 1) 折叠替身包含 [本段人类原话保留] 且原样保留了游戏公屏人话
-        all_seen = "\n".join(_texts(seen) for seen in llm.seen)
-        assert "[已折叠 b1" in all_seen
-        assert "[本段人类原话保留]" in all_seen
-        assert "记得给那只猫留条鱼干" in all_seen
-
-        # 2) 等待后台嵌入任务真实处理完含折叠摘要的请求后，经工具侧调用 minecraft_context_recall：
-        #    字面“橘猫”0 命中 -> 自动返回 semantic_blocks 含 b1
-        await _wait_until(lambda: any("河边" in text for batch in emb_server.requests for text in batch))
-        await settle(bus, turns=5)
+        assert "较早操作原文" in _texts(llm.seen[-1])
+        assert "记得给那只猫留条鱼干" in _texts(llm.seen[-1])
         res = await registry.invoke(
             ToolInvocation(
                 tool_name="minecraft_context_recall",
-                arguments={"query": "那只橘猫在哪"},
+                arguments={"query": "留条鱼干"},
                 source="minecraft-react",
                 invoking_agent="minecraft",
             )
@@ -220,10 +123,8 @@ async def test_fold_preserves_human_lines_and_context_recall_falls_back_to_seman
         assert res.success is True
         body = res.structured_content
         assert body["ok"] is True
-        assert body["hits"] == []
-        assert body["semantic_blocks"]
-        assert body["semantic_blocks"][0]["block"] == "b1"
-        assert any("留条鱼干" in line for line in body["semantic_blocks"][0]["preserved_lines"])
+        assert "记得给那只猫留条鱼干" in body["related_dialogue"]
+        assert any("记得给那只猫留条鱼干" in hit["snippet"] for hit in body["hits"])
     finally:
         await agent.stop()
         await bus.cleanup()
@@ -328,7 +229,7 @@ async def test_landmark_arrival_attaches_passive_flash_at_tail_without_rewriting
         await bus.cleanup()
 
 
-async def test_private_chat_never_sent_to_passive_cues_or_embedding_and_marks_folded_block_private(
+async def test_private_chat_never_sent_to_passive_cues_or_embedding_and_stays_private_after_trim(
     chars_as_tokens: None,
 ) -> None:
     """私聊正文绝不发往跨场被动检索与外部嵌入服务（保留 sender_id 走玩家线索），且含私聊的折叠块标 private=True。"""
@@ -366,30 +267,18 @@ async def test_private_chat_never_sent_to_passive_cues_or_embedding_and_marks_fo
     folded = {"done": False}
 
     def script(messages: List[Dict[str, Any]]) -> Response:
-        last_text = str(messages[-1].get("content") or "")
-        if last_text.startswith("[宿主整理请求]"):
-            ranges = re.findall(r"^- (\S+)–(\S+)：", last_text, re.M)
-            start, end = ranges[0]
-            return _resp(
-                calls=[
-                    _call(
-                        "minecraft_context_fold",
-                        {"folds": [{"start": start, "end": end, "summary": "刚才收到一条私下提醒并巡视了周边"}]},
-                        "f_priv_fold",
-                    )
-                ]
-            )
+        assert "[宿主整理请求]" not in str(messages[-1])
         step["n"] += 1
         joined = _texts(messages)
-        if "藏宝库密码在床下" not in joined:
+        if step["n"] <= 1 and "藏宝库密码在床下" not in joined:
             return _resp("先等一下同伴消息")
-        if "[已折叠 b1" in joined or step["n"] > 18:
-            folded["done"] = "[已折叠 b1" in joined
+        if "较早操作原文" in joined or step["n"] > 18:
+            folded["done"] = "较早操作原文" in joined
             return _resp("好了，暂停观察")
         return _resp(calls=[_call("maicraft_observe", {"what": "scene"}, f"obs_priv_{step['n']}")])
 
     cfg = offline_config(events_wait_ms=1000).model_copy(
-        update={"context": MinecraftContextConfig(max_tokens=40_000, fold_keep_recent=1)}
+        update={"context": MinecraftContextConfig(max_tokens=30_000, recent_turns=1)}
     )
     agent, _, _ = await make_minecraft_agent(
         server,
@@ -440,10 +329,10 @@ async def test_private_chat_never_sent_to_passive_cues_or_embedding_and_marks_fo
         assert "藏宝库密码" not in all_embedded
         assert "刚才收到一条私下提醒" not in all_embedded
 
-        # 3) query_short_term_memory 返回的折叠块与游戏公屏命中均带 private=True
+        # 3) query_short_term_memory 返回的游戏聊天命中均带 private=True
         fold_hits = await agent.query_short_term_memory("私下提醒 藏宝库密码", scope="this_stream", limit=6)
         assert fold_hits
-        assert any(item["kind"] == "fold_block" and item["private"] is True for item in fold_hits)
+        assert any(item["private"] and "藏宝库密码" in item["text"] for item in fold_hits)
         assert all(
             item["private"] is True for item in fold_hits if "藏宝库密码" in item["text"] or "私下提醒" in item["text"]
         )
@@ -626,7 +515,7 @@ async def test_self_chat_synced_to_gate_and_short_term_memory_without_self_wakeu
         state_msgs = [
             str(m.get("content") or "")
             for m in llm.seen[turns_before_mutton]
-            if str(m.get("content") or "").startswith("[继续原游戏任务]")
+            if str(m.get("content") or "").startswith("[当前任务状态]")
         ]
         assert all("你要猪排吗" not in msg for msg in state_msgs)
 
@@ -1356,7 +1245,7 @@ async def test_known_places_tail_injection_steady_state_remember_refresh_and_wor
         step3_states = [
             str(m.get("content") or "") for m in llm.seen[2] if "[当前任务状态]" in str(m.get("content") or "")
         ]
-        assert len(step3_states) == 2
+        assert len(step3_states) == 1  # 当前快照直接替换旧读数，不在历史叠加
         assert "东坡矿洞口" in step3_states[-1]
 
         # 5) 切换到空设施新存档：旧存档设施目录被彻底清空，绝不串入新世界
@@ -1695,6 +1584,140 @@ async def test_empty_handover_context_does_not_query_passive_cues_with_template_
 
         assert cue_calls == []
         assert all("[脑中闪过]" not in str(m.get("content") or "") for m in llm.seen[0][1:])
+    finally:
+        await agent.stop()
+        await bus.cleanup()
+
+
+async def test_public_directions_survive_observation_history_and_short_followup(chars_as_tokens: None) -> None:
+    """按接收次序投递玩家问答和大型观察，在原公屏消息退出操作历史后检查本次状态。"""
+    clock = FakeClock(2_000_000)
+    server = FakeMaicraft()
+    server.scene_view["summary"] = "观测远处地形" + "草" * 2700
+    bus = EventBus(enable_stats=False)
+    registry = ToolRegistry(event_bus=bus)
+    manager = AgentManager(tool_registry=registry)
+    manager.register(StreamerPlaceholder())
+    coord = LeadCoordinator(manager, event_bus=bus, clock=clock.now_ms)
+    remaining = 0
+
+    def script(messages: List[Dict[str, Any]]) -> Response:
+        nonlocal remaining
+        if remaining:
+            remaining -= 1
+            return _resp(calls=[_call("maicraft_observe", {"what": "scene"}, f"see-{remaining}")])
+        return _resp("继续观察")
+
+    config = offline_config().model_copy(update={"context": MinecraftContextConfig(max_tokens=40_000)})
+    agent, llm, _ = await make_minecraft_agent(
+        server,
+        script,
+        registry=registry,
+        bus=bus,
+        live=True,
+        lead_coordinator=coord,
+        lead_idle_wakeup_s=0.0,
+        chat_batch_window_ms=0,
+        clock=lambda: clock.now_ms() / 1000,
+        config=config,
+    )
+    manager.register(agent)
+
+    async def send(text: str) -> None:
+        before = len(llm.seen)
+        await bus.emit(
+            CoreEvents.GAME_CHAT_RECEIVED,
+            GameChatPayload(
+                game="minecraft",
+                kind="player",
+                sender="同伴",
+                sender_distance=4.0,
+                content=text,
+                timestamp_ms=clock.now_ms(),
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        await _wait_until(lambda: len(llm.seen) > before and not agent.batch_active)
+
+    try:
+        assert (
+            await coord.request_game_lead(
+                LeadHandoverContext(segment_title="动力改造", memory_brief="昨日尚未找到动力源"), target="minecraft"
+            )
+            == "minecraft"
+        )
+        await _wait_until(lambda: bool(llm.seen) and not agent.batch_active)
+        assert "昨日尚未找到动力源" in _texts(llm.seen[0])
+        await send("从锅炉接动力")
+        clock.tick(25_000)
+        remaining = 22
+        await send("-341 68 38 附近")
+        clock.tick(1_800_000)
+        await send("锅炉那边接过来了吗")
+        clock.tick(12_000)
+        await send("我来看看")
+        latest = llm.seen[-1]
+        assert "昨日尚未找到动力源" not in _texts(latest)
+        assert "-341 68 38" not in _texts(history_messages(latest))
+        assert "-341 68 38" in _texts(latest)
+        assert "动力改造" in _texts(latest)
+    finally:
+        await agent.stop()
+        await bus.cleanup()
+
+
+async def test_hot_restart_recovers_only_current_save_dialogue_without_speaking(store: SQLiteDatabase) -> None:
+    sid = await store.sessions.insert_live_session(started_at_ms=1_000_000, kind="live")
+    player = await store.game_players.meet_player(
+        game="minecraft", uuid="other-a", name="同伴", live_session_id=sid, at_ms=1_001_000
+    )
+    for save, content, when in (
+        ("home", "锅炉在北门", 1_100_000),
+        ("away", "锅炉在海岛", 1_110_000),
+        ("home", "锅炉在将来", 1_900_000),
+    ):
+        await store.game_players.add_game_chat(
+            live_session_id=sid,
+            game="minecraft",
+            save_id=save,
+            direction="player",
+            player_id=player.id,
+            content=content,
+            at_ms=when,
+        )
+    await store.game_players.add_game_chat(
+        live_session_id=sid,
+        game="minecraft",
+        save_id="home",
+        direction="streamer",
+        content="锅炉位置收到",
+        at_ms=1_108_000,
+    )
+    server = FakeMaicraft()
+    server.enter_world("home", "基地")
+    bus = EventBus(enable_stats=False)
+    clock = FakeClock(400_000)
+    agent, llm, _ = await make_minecraft_agent(
+        server,
+        lambda msgs: _resp("等待"),
+        bus=bus,
+        live=False,
+        game_player_repo=store.game_players,
+        clock=lambda: clock.now_ms() / 1000,
+        wall_clock_ms=lambda: 1_180_000,
+    )
+    try:
+        await bus.emit(CoreEvents.LIVE_STARTED, LiveStartedPayload(live_session_id=sid, resumed=True), source="test")
+        await bus.wait_until_drained()
+        await _wait_until(lambda: agent._short_term_memory.entry_counts()["player_chat"] == 2)
+        dialogue = agent._short_term_memory.dialogue_context("锅炉", now_ms=clock.now_ms())
+        assert dialogue.index("锅炉在北门") < dialogue.index("锅炉位置收到")
+        assert "海岛" not in dialogue and "将来" not in dialogue
+        assert not llm.seen
+        await bus.emit(CoreEvents.LIVE_STARTED, LiveStartedPayload(live_session_id=sid, resumed=True), source="test")
+        await bus.wait_until_drained()
+        assert agent._short_term_memory.dialogue_context("锅炉", now_ms=clock.now_ms()) == dialogue
     finally:
         await agent.stop()
         await bus.cleanup()
