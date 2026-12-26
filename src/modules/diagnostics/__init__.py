@@ -7,7 +7,7 @@
 形态按读模式划分：
 - 海量追加流（事件 / TTS / LLM 请求正文）：``logs/<kind>/<YYYY-MM-DD>/<HH>.jsonl``
   按小时追加，一天 ≤24 个文件；读单条由库行 ``timestamp_ms`` 推导天+小时文件定位
-- 每模型最新快照（上下文水位）：``logs/llm_context/latest.json`` 原子覆写，不过期
+- 每模型最新快照（上下文占用）：``logs/llm_context/latest.json`` 原子覆写，不过期
 
 生命周期：正文文件按保留期滚动清理（默认 14 天，启动时 + 每天首次写入触发），
 统计事实永远在 SQLite（``llm_usage`` / ``llm_requests`` 统计列），删正文不伤统计。

@@ -1,23 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildWaterlineData,
+  buildInputTokenChartData,
   cacheRateLabel,
   consoleReplayLink,
   dwellLevel,
   formatDurationMs,
   formatMsAsSeconds,
+  inputTokenColorForProfile,
   latencyLevel,
   minSlowThresholdMs,
   slowCallsLevel,
-  splitWaterlinePoints,
+  splitInputTokenPoints,
   triggerReasonLabel,
-  waterlineColorForProfile,
-  WATERLINE_GAP_MS,
-  WATERLINE_PROFILE_COLOR_VARS,
+  INPUT_TOKEN_GAP_MS,
+  INPUT_TOKEN_PROFILE_COLOR_VARS,
 } from './sessionReview';
-import type { WaterlinePoint } from '@/types/review';
+import type { InputTokenPoint } from '@/types/review';
 
-function point(ts: number, tokens: number, session: number): WaterlinePoint {
+function point(ts: number, tokens: number, session: number): InputTokenPoint {
   return { timestamp_ms: ts, prompt_tokens: tokens, session_id: session };
 }
 
@@ -39,9 +39,9 @@ describe('latencyLevel / slowCallsLevel', () => {
   });
 });
 
-describe('splitWaterlinePoints', () => {
+describe('splitInputTokenPoints', () => {
   it('跨场边界断线留空隙', () => {
-    const data = splitWaterlinePoints([
+    const data = splitInputTokenPoints([
       point(1_000, 10_000, 1),
       point(2_000, 20_000, 1),
       point(3_600_000, 30_000, 2),
@@ -55,20 +55,23 @@ describe('splitWaterlinePoints', () => {
   });
 
   it('同场超时间隔同样断线', () => {
-    const data = splitWaterlinePoints([point(0, 1_000, 1), point(WATERLINE_GAP_MS + 1, 2_000, 1)]);
+    const data = splitInputTokenPoints([
+      point(0, 1_000, 1),
+      point(INPUT_TOKEN_GAP_MS + 1, 2_000, 1),
+    ]);
     expect(data).toEqual([
       [0, 1],
       [0, null],
-      [WATERLINE_GAP_MS + 1, 2],
+      [INPUT_TOKEN_GAP_MS + 1, 2],
     ]);
   });
 
   it('空序列返回空数据', () => {
-    expect(splitWaterlinePoints([])).toEqual([]);
+    expect(splitInputTokenPoints([])).toEqual([]);
   });
 
   it('零输入笔按断点处理（对数轴下 log(0) 无定义）', () => {
-    const data = splitWaterlinePoints([
+    const data = splitInputTokenPoints([
       point(1_000, 5_000, 1),
       point(2_000, 0, 1),
       point(3_000, 6_000, 1),
@@ -81,9 +84,9 @@ describe('splitWaterlinePoints', () => {
   });
 });
 
-describe('buildWaterlineData', () => {
+describe('buildInputTokenChartData', () => {
   it('按 profile 分组并换算千 tokens', () => {
-    const result = buildWaterlineData([
+    const result = buildInputTokenChartData([
       { profile_name: 'planner', points: [point(1_000, 123_456, 1)] },
     ]);
     expect(result).toEqual([{ profile: 'planner', data: [[1_000, 123.456]] }]);
@@ -92,29 +95,29 @@ describe('buildWaterlineData', () => {
 
 describe('配色与格式化', () => {
   it('已知 profile 按主题变量取色，未知 profile 按排序下标取兜底变量', () => {
-    expect(waterlineColorForProfile('planner', ['planner'], fakeReadVar)).toBe(
-      fakeReadVar(WATERLINE_PROFILE_COLOR_VARS.planner),
+    expect(inputTokenColorForProfile('planner', ['planner'], fakeReadVar)).toBe(
+      fakeReadVar(INPUT_TOKEN_PROFILE_COLOR_VARS.planner),
     );
-    expect(waterlineColorForProfile('minecraft', ['planner'], fakeReadVar)).toBe(
-      fakeReadVar(WATERLINE_PROFILE_COLOR_VARS.minecraft),
+    expect(inputTokenColorForProfile('minecraft', ['planner'], fakeReadVar)).toBe(
+      fakeReadVar(INPUT_TOKEN_PROFILE_COLOR_VARS.minecraft),
     );
     // 排序下标驱动兜底变量分配：排序后 alpha 第 0、zebra 第 3，取值不同
     const full = ['minecraft', 'planner', 'zebra-model', 'alpha-model'];
-    expect(waterlineColorForProfile('alpha-model', full, fakeReadVar)).not.toBe(
-      waterlineColorForProfile('zebra-model', full, fakeReadVar),
+    expect(inputTokenColorForProfile('alpha-model', full, fakeReadVar)).not.toBe(
+      inputTokenColorForProfile('zebra-model', full, fakeReadVar),
     );
     // 全集缺席时按下标 0 兜底，不抛错
-    expect(waterlineColorForProfile('ghost', [], fakeReadVar)).toBe(
-      waterlineColorForProfile('alpha-model', full, fakeReadVar),
+    expect(inputTokenColorForProfile('ghost', [], fakeReadVar)).toBe(
+      inputTokenColorForProfile('alpha-model', full, fakeReadVar),
     );
   });
 
   it('同 profile 在全集任意排列下取色一致（色圈与折线同色）', () => {
     const full = ['minecraft', 'planner', 'zebra-model', 'alpha-model'];
     for (const profile of full) {
-      const fromFull = waterlineColorForProfile(profile, full, fakeReadVar);
+      const fromFull = inputTokenColorForProfile(profile, full, fakeReadVar);
       // 传入子集或乱序全集，同一 profile 色不变
-      expect(waterlineColorForProfile(profile, [...full].reverse(), fakeReadVar)).toBe(fromFull);
+      expect(inputTokenColorForProfile(profile, [...full].reverse(), fakeReadVar)).toBe(fromFull);
     }
   });
 
@@ -231,7 +234,7 @@ function healthyReview(overrides: Partial<SessionReviewResponse> = {}): SessionR
       by_profile: [],
       slow_thresholds: {},
     },
-    waterline: [],
+    input_token_series: [],
     game: {
       total: 5,
       by_type: {},

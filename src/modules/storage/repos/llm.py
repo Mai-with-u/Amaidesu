@@ -438,12 +438,12 @@ class LLMRepo(BaseRepo):
         windows: List[tuple],
         slow_thresholds: Optional[Dict[str, int]] = None,
     ) -> tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
-        """场次复盘窗口聚合：总体 / 按 profile / 水位序列（一次方法三查询）。
+        """场次复盘窗口聚合：总体 / 按 profile / 输入 token 序列（一次方法三查询）。
 
         ``windows`` 为 (start_ms, end_ms) 列表，多窗口 OR 合并（多选合并视图
         把场间空窗排除在统计外）。``slow_thresholds`` 为 profile → 慢调用阈值
         （毫秒，与运行期慢调用告警同源），未配置的 profile 用 15s 兜底缺省。
-        返回 ``(overall, by_profile, series)``：series 为水位图时间序列行
+        返回 ``(overall, by_profile, series)``：series 为单笔输入 tokens 图时间序列行
         （timestamp_ms / profile_name / prompt_tokens，另带窗口归属场次），
         按时间升序；窗口归属按行时间落在哪个窗口判定（窗口互斥由场次边界保证）。
         """
@@ -504,7 +504,7 @@ class LLMRepo(BaseRepo):
                     slow_by_profile[profile] = slow
                     slow_overall += slow
 
-                # 水位序列行补窗口归属（场边界互斥，逐行判所属窗口即可）
+                # 输入 token 序列行补窗口归属（场边界互斥，逐行判所属窗口即可）
                 enriched_series = []
                 for row in series_rows:
                     ts = int(row["timestamp_ms"])

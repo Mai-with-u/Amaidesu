@@ -10,9 +10,9 @@ import type { RundownSegmentRun } from '@/types/rundown';
 import type {
   CompareMetrics,
   CompareMetricsItem,
+  InputTokenPoint,
+  InputTokenSeries,
   SessionReviewResponse,
-  WaterlineSeries,
-  WaterlinePoint,
 } from '@/types/review';
 
 // ==================== 染色阈值常量（卡片副文案与阈值同源） ====================
@@ -42,13 +42,13 @@ export function slowCallsLevel(count: number): 'yellow' | null {
   return count > SLOW_CALLS_YELLOW ? 'yellow' : null;
 }
 
-// ==================== 水位图（ECharts option 构造） ====================
+// ==================== 单笔输入 tokens 图（ECharts option 构造） ====================
 
 /**
  * 已知 profile → 主题 CSS 变量名。折线颜色随主题换档（深浅两套域色），
  * 运行时经 readVar 读实际色值，canvas 不解析 CSS 变量所以不能直接写变量名。
  */
-export const WATERLINE_PROFILE_COLOR_VARS: Record<string, string> = {
+export const INPUT_TOKEN_PROFILE_COLOR_VARS: Record<string, string> = {
   planner: '--color-planner',
   minecraft: '--color-game',
 };
@@ -57,18 +57,18 @@ export const WATERLINE_PROFILE_COLOR_VARS: Record<string, string> = {
 const FALLBACK_COLOR_VARS = ['--color-live', '--color-warning', '--color-primary', '--color-info'];
 
 /**
- * 按 profile 名全集的排序下标取展示色（用表色圈与水位图折线共用同一入口，
- * 保证任意 profile 集合下同一 profile 恒为同色）。已知专色 profile 不受
- * 下标影响；未知 profile 在全集缺席时按下标 0 兜底。
+ * 按 profile 名全集的排序下标取展示色（用表色圈与单笔输入 tokens 图折线共用
+ * 同一入口，保证任意 profile 集合下同一 profile 恒为同色）。已知专色 profile
+ * 不受下标影响；未知 profile 在全集缺席时按下标 0 兜底。
  *
  * readVar 读当前主题的 CSS 变量实际色值（useChartPalette 提供随主题重算的实现）。
  */
-export function waterlineColorForProfile(
+export function inputTokenColorForProfile(
   profile: string,
   allProfiles: string[],
   readVar: (name: string) => string,
 ): string {
-  const knownVar = WATERLINE_PROFILE_COLOR_VARS[profile];
+  const knownVar = INPUT_TOKEN_PROFILE_COLOR_VARS[profile];
   if (knownVar) return readVar(knownVar);
   const index = [...new Set(allProfiles)].sort().indexOf(profile);
   const fallbackVar = FALLBACK_COLOR_VARS[(index < 0 ? 0 : index) % FALLBACK_COLOR_VARS.length];
@@ -116,30 +116,30 @@ export function triggerReasonLabel(reason: string): string {
  * 场间空窗判定的最小间隔：相邻两点跨场（session_id 变化）即断线，
  * 同场内间隔超过该值也断（防长时间无请求的直线伪影）。
  */
-export const WATERLINE_GAP_MS = 5 * 60_000;
+export const INPUT_TOKEN_GAP_MS = 5 * 60_000;
 
 /**
- * 水位序列 → ECharts 多折线数据（单位：千 tokens）。
+ * 输入 token 序列 → ECharts 多折线数据（单位：千 tokens）。
  *
  * 跨场拼接：把每条序列按"场边界或超时间隔"切成多段（段内 null 收尾断线），
  * 时间轴共用，段间自然留出空窗空隙。返回 [时刻ms, 千tokens] 数组的数组，
  * 空隙由段切分表达（ECharts 对 null 值断线）。
  */
-export function buildWaterlineData(
-  series: WaterlineSeries[],
+export function buildInputTokenChartData(
+  series: InputTokenSeries[],
 ): { profile: string; data: [number, number | null][] }[] {
-  return series.map(s => ({ profile: s.profile_name, data: splitWaterlinePoints(s.points) }));
+  return series.map(s => ({ profile: s.profile_name, data: splitInputTokenPoints(s.points) }));
 }
 
 /** 单条序列 → 断线分段数据（跨场/超时间隔处补 null 断点） */
-export function splitWaterlinePoints(points: WaterlinePoint[]): [number, number | null][] {
+export function splitInputTokenPoints(points: InputTokenPoint[]): [number, number | null][] {
   const data: [number, number | null][] = [];
-  let prev: WaterlinePoint | null = null;
+  let prev: InputTokenPoint | null = null;
   for (const point of points) {
     const isBoundary =
       prev !== null &&
       (prev.session_id !== point.session_id ||
-        point.timestamp_ms - prev.timestamp_ms > WATERLINE_GAP_MS);
+        point.timestamp_ms - prev.timestamp_ms > INPUT_TOKEN_GAP_MS);
     // 零输入笔在对数轴上不可画（log(0) 无定义），按断点处理
     const valueK = point.prompt_tokens / 1000;
     const value = valueK > 0 ? valueK : null;

@@ -21,6 +21,8 @@ from src.modules.dashboard.schemas.review import (
     CompareMetricsItem,
     DecisionLatency,
     GameEventItem,
+    InputTokenPoint,
+    InputTokenSeries,
     LLMDomainStats,
     ReviewChips,
     ReviewCompare,
@@ -40,8 +42,6 @@ from src.modules.dashboard.schemas.review import (
     SpeechGap,
     TTSLatency,
     ViewerSpeakerItem,
-    WaterlinePoint,
-    WaterlineSeries,
 )
 from src.modules.dashboard.services.llm_stats import cache_hit_rate
 from src.modules.dashboard.services.session_events import SessionEventReader
@@ -59,9 +59,9 @@ if TYPE_CHECKING:
 
 logger = get_logger("SessionReviewService")
 
-# 水位图单 profile 采样点上限：超限按等步长抽样保形（一场数千笔请求时
-# 折线形状不变，载荷可控）
-_MAX_WATERLINE_POINTS = 2_000
+# 单笔输入 tokens 图单 profile 采样点上限：超限按等步长抽样保形（一场数千笔
+# 请求时折线形状不变，载荷可控）
+_MAX_INPUT_TOKEN_POINTS = 2_000
 
 # 游戏明细单场返回上限（超出截断并以 truncated 标记）
 _MAX_GAME_ITEMS = 100
@@ -262,7 +262,7 @@ class SessionReviewAggregator:
         window_end = brief.ended_at_ms if brief.ended_at_ms is not None else brief.started_at_ms + brief.duration_ms
 
         chips, speech, speech_ts = await self._chat_section(sid, window_start, window_end)
-        llm, waterline = await self._llm_section((window_start, window_end), sid)
+        llm, input_token_series = await self._llm_section((window_start, window_end), sid)
         records, degraded = await self._collect_event_records(sid, window_start, window_end)
         decisions = self._decisions_from_records(records)
         game = await self._game_section(sid, records)
@@ -282,7 +282,7 @@ class SessionReviewAggregator:
             decisions=decisions,
             llm=llm,
             default_slow_threshold_ms=self.default_slow_threshold_ms,
-            waterline=waterline,
+            input_token_series=input_token_series,
             game=game,
             viewers=viewers,
             tasks=tasks,
@@ -351,9 +351,9 @@ class SessionReviewAggregator:
         )
         return chips, speech, speech_ts
 
-    async def _llm_section(self, window: Tuple[int, int], sid: int) -> Tuple[ReviewLLM, List[WaterlineSeries]]:
+    async def _llm_section(self, window: Tuple[int, int], sid: int) -> Tuple[ReviewLLM, List[InputTokenSeries]]:
         review_llm = ReviewLLM()
-        series: List[WaterlineSeries] = []
+        series: List[InputTokenSeries] = []
         if self.llm_repo is None:
             return review_llm, series
 
@@ -365,11 +365,11 @@ class SessionReviewAggregator:
         ]
         review_llm.slow_thresholds = dict(self.slow_thresholds)
 
-        points_by_profile: Dict[str, List[WaterlinePoint]] = {}
+        points_by_profile: Dict[str, List[InputTokenPoint]] = {}
         for row in series_rows:
             profile = str(row.get("profile_name") or "")
             points_by_profile.setdefault(profile, []).append(
-                WaterlinePoint(
+                InputTokenPoint(
                     timestamp_ms=int(row["timestamp_ms"]),
                     prompt_tokens=int(row["prompt_tokens"] or 0),
                     session_id=sid,
@@ -377,10 +377,10 @@ class SessionReviewAggregator:
             )
         for profile in sorted(points_by_profile):
             points = points_by_profile[profile]
-            if len(points) > _MAX_WATERLINE_POINTS:
-                stride = len(points) / _MAX_WATERLINE_POINTS
-                points = [points[int(i * stride)] for i in range(_MAX_WATERLINE_POINTS)]
-            series.append(WaterlineSeries(profile_name=profile, points=points))
+            if len(points) > _MAX_INPUT_TOKEN_POINTS:
+                stride = len(points) / _MAX_INPUT_TOKEN_POINTS
+                points = [points[int(i * stride)] for i in range(_MAX_INPUT_TOKEN_POINTS)]
+            series.append(InputTokenSeries(profile_name=profile, points=points))
         return review_llm, series
 
     @staticmethod

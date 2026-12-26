@@ -524,7 +524,7 @@ class LLMManager:
     - 按 profile.model_list 调度模型选择（sequential / balance / random）
     - 实现故障切换（当前模型失败切下一个）与慢调用告警
     - 内置重试（仅在同一模型上重试，不跨模型）
-    - 观测出库（两表写入 / 诊断正文出库 / 上下文水位快照）委托
+    - 观测出库（两表写入 / 诊断正文出库 / 上下文占用快照）委托
       :class:`~src.modules.llm.call_observer.CallObserver`，成功/失败出口各调一次
 
     provider 池/模型索引/profile 解析快照的构建委托给 bootstrap 模块。
@@ -592,7 +592,7 @@ class LLMManager:
         # 上下文窗口（{model_identifier: token 总量}）；0 = 未配置（dashboard 隐藏）
         self._model_context_windows: Dict[str, int] = {}
         self._retry_config = RetryConfig()
-        # 观测出库器（两表写入 / 诊断正文出库 / 上下文水位快照），依赖全部注入；
+        # 观测出库器（两表写入 / 诊断正文出库 / 上下文占用快照），依赖全部注入；
         # 模型索引与价格表按引用共享——setup 重建表时原地更新，观测器引用始终有效
         self._observer = CallObserver(
             llm_repo=llm_repo,
@@ -910,7 +910,7 @@ class LLMManager:
         self._model_prices.update(model_prices)
 
         # 上下文窗口按 model_identifier 键入（与价格表同口径）；0 仍保留，
-        # dashboard 据此判定是否渲染水位（>0 才展示，0 = 未配置 = 隐藏）
+        # dashboard 据此判定是否渲染占用（>0 才展示，0 = 未配置 = 隐藏）
         self._model_context_windows = {
             mcfg.get("model_identifier") or mname: int(mcfg.get("context_window", 0) or 0)
             for mname, (mcfg, _prov) in self._models.items()

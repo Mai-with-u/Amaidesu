@@ -105,7 +105,7 @@ def _context_windows_of(server: "DashboardServer") -> Dict[str, int]:
     response_model=Optional[LLMContextBreakdownResponse],
 )
 async def get_context_breakdown_by_request(request_id: str, server: ServerDep) -> Optional[LLMContextBreakdownResponse]:
-    """按请求 ID 取单次调用的上下文分段占用（时间线决策卡水位胶囊悬停明细）。
+    """按请求 ID 取单次调用的上下文分段占用（时间线决策卡占用胶囊悬停明细）。
 
     分段占用存诊断文件（按库行 ``timestamp_ms`` 定位回查）；文件未命中
     （估算不可用的行）或行不存在一律返回 null（前端按空态渲染，不报错）；

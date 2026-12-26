@@ -2,7 +2,7 @@
 
 一次 LLM 调用（成功或失败）的观测出库：上下文分段估算 + 两表写入
 （``llm_usage`` / ``llm_requests``，经 observation 模块既有入口）+ 请求
-正文出库到诊断文件 + 每模型上下文水位快照。全部是旁路观测——任何
+正文出库到诊断文件 + 每模型上下文占用快照。全部是旁路观测——任何
 落库/出库失败只告警，不阻断调用链。
 
 与调用编排（选模型、超时、重试、故障切换）零共享：编排方在成功/失败
@@ -49,7 +49,7 @@ def _tool_calls_to_protocol(tool_calls: List[ToolCall]) -> List[Dict[str, Any]]:
 
 
 class CallObserver:
-    """一次 LLM 调用的观测出库：两表写入 + 诊断正文出库 + 上下文水位快照。
+    """一次 LLM 调用的观测出库：两表写入 + 诊断正文出库 + 上下文占用快照。
 
     依赖全部构造器注入：仓储（llm_usage/llm_requests 落库）、场次解析器、
     诊断写侧（logs/llm_requests/ 小时流与 llm_context 快照）、模型索引
@@ -290,7 +290,7 @@ class CallObserver:
 
         与库统计行经 ``request_id`` 关联（读侧按库行 ``timestamp_ms`` 定位
         小时文件回查）。fire-and-forget：writer 只入队即返回；未注入或失败
-        只告警，不阻断调用链。成功路径同时覆写每模型最新上下文水位快照。
+        只告警，不阻断调用链。成功路径同时覆写每模型最新上下文占用快照。
         """
         if self._diagnostics_writer is None:
             return
@@ -318,15 +318,15 @@ class CallObserver:
             self.logger.warning(f"请求正文出库失败: {exc}")
 
     def _update_context_breakdown_snapshot(self, writer: DiagnosticsWriter, breakdown: ContextBreakdown) -> None:
-        """覆写每模型最新上下文水位快照（``logs/llm_context/latest.json``）。"""
+        """覆写每模型最新上下文占用快照（``logs/llm_context/latest.json``）。"""
         try:
             snapshot = writer.read_snapshot("llm_context", "latest.json")
             models = snapshot.get("models") if isinstance(snapshot, dict) else None
             merged = dict(models) if isinstance(models, dict) else {}
             entry = breakdown.model_dump()
-            # timestamp_ms 供快照消费方（水位悬停接口）组响应行；breakdown 本体无时刻字段
+            # timestamp_ms 供快照消费方（占用悬停接口）组响应行；breakdown 本体无时刻字段
             entry["timestamp_ms"] = int(time.time() * 1000)
             merged[breakdown.model_name or "unknown"] = entry
             writer.write_snapshot("llm_context", "latest.json", {"models": merged})
         except Exception as exc:  # noqa: BLE001 快照旁路，失败不阻断调用链
-            self.logger.warning(f"上下文水位快照写入失败: {exc}")
+            self.logger.warning(f"上下文占用快照写入失败: {exc}")

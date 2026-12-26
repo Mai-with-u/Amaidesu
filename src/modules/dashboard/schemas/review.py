@@ -158,17 +158,17 @@ class ReviewLLM(BaseModel):
     slow_thresholds: Dict[str, int] = Field(default_factory=dict)
 
 
-class WaterlinePoint(BaseModel):
+class InputTokenPoint(BaseModel):
     timestamp_ms: int
     prompt_tokens: int
     session_id: int
 
 
-class WaterlineSeries(BaseModel):
-    """单 profile 的 (timestamp, prompt_tokens) 时间序列（水位图数据源）。"""
+class InputTokenSeries(BaseModel):
+    """单 profile 的 (timestamp, prompt_tokens) 时间序列（单笔输入 tokens 图数据源）。"""
 
     profile_name: str
-    points: List[WaterlinePoint] = Field(default_factory=list)
+    points: List[InputTokenPoint] = Field(default_factory=list)
 
 
 class GameEventItem(BaseModel):
@@ -389,7 +389,8 @@ class SessionReviewResponse(BaseModel):
     default_slow_threshold_ms: int
     """慢调用缺省兜底阈值（毫秒）：llm.slow_thresholds 全空时前端深链下限用它，
     与聚合侧缺省同值下发，前端不本地写死。"""
-    waterline: List[WaterlineSeries] = Field(default_factory=list)
+    input_token_series: List[InputTokenSeries] = Field(default_factory=list)
+    """单笔输入 tokens 图时间序列（按 profile 分列，复盘页折线图数据源）。"""
     game: ReviewGame = Field(default_factory=ReviewGame)
     viewers: Optional[ReviewViewers] = None
     """观众侧聚合（观众侧仓储未装配时 None）。"""
@@ -424,6 +425,8 @@ __all__ = [
     "CompareMetricsItem",
     "DecisionLatency",
     "GameEventItem",
+    "InputTokenPoint",
+    "InputTokenSeries",
     "LLMDomainStats",
     "ReviewChips",
     "ReviewCompare",
@@ -444,6 +447,4 @@ __all__ = [
     "SpeechGap",
     "TTSLatency",
     "ViewerSpeakerItem",
-    "WaterlinePoint",
-    "WaterlineSeries",
 ]

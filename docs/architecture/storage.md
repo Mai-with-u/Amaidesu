@@ -165,7 +165,7 @@
 请求大字段不进库，落 `logs/`：
 
 - `logs/llm_requests/<日期>/<时>.jsonl`：每请求一条完整档案（参数、正文、原始用量）。
-- `logs/llm_context/latest.json`：每模型上下文水位快照。
+- `logs/llm_context/latest.json`：每模型上下文占用快照。
 - `logs/events/`：事件诊断流，场次回看的事件侧事实源（见 [ADR-039：回看以诊断事件流为事实源](../decisions/039-event-replay-diagnostics-source.md)）。
 
 库内 `llm_requests` 只保留统计列与正文存档；诊断日志默认永不清理，设为正数启用按天滚删（键见 `infra.toml` 生成物的 `[diagnostics].retention_days`）。

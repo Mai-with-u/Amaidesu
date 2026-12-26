@@ -103,7 +103,7 @@ export interface LLMContextBreakdown {
   profile_name: string;
   request_id: string;
   timestamp_ms: number | null;
-  /** 0 = 未配置，前端隐藏水位与剩余 */
+  /** 0 = 未配置，前端隐藏占用与剩余 */
   context_window: number;
   /** API 回报的输入 token 精确总数（分段展示的校准基准） */
   api_prompt_tokens: number;

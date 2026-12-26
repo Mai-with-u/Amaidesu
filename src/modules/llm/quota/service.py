@@ -30,7 +30,7 @@ def _now_ms() -> int:
 class ProviderQuotaService:
     """Dashboard 上下文面板 Usage 区的数据源。
 
-    悬停上下文水位时按模型触发查询；同一 provider（同 base_url + Key + 平台设置）
+    悬停上下文占用时按模型触发查询；同一 provider（同 base_url + Key + 平台设置）
     在 TTL 内复用上次结果，"不支持 / 查询失败"的 None 结果同样缓存，避免面板
     反复弹出时把平台接口打满。并发的同 provider 查询合并为一次。
     """

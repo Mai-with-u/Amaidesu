@@ -41,7 +41,7 @@ export interface TimelineCardHost {
   modelNameOf(entry: ShowEntry): string;
   /** 本条目请求挂载的图片数（0 表示无图/未取到，图片入口不渲染） */
   imageCountOf(entry: ShowEntry): number;
-  /** 上下文水位胶囊 */
+  /** 上下文占用胶囊 */
   ctxRatioOf(entry: ShowEntry): number | null;
   ctxBarStyleOf(entry: ShowEntry): string;
   ctxLabelOf(entry: ShowEntry): string;

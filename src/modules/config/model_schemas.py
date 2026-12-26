@@ -191,7 +191,7 @@ class LLMModelConfig(BaseConfig):
         price_out: 输出 token 单价（每百万 token）
         cache: 缓存计费方式（none=全价；hit_discount=命中按 cache_price_in 分段）
         cache_price_in: 缓存命中输入 token 单价（每百万 token；cache 为 none 时必须为 0）
-        context_window: 上下文窗口 token 总量（用于 Dashboard 水位展示；0 = 不展示）
+        context_window: 上下文窗口 token 总量（用于 Dashboard 占用展示；0 = 不展示）
         reasoning_echo: 工具循环内是否把该模型自己产出的思考原样回传给它
     """
 
@@ -226,7 +226,7 @@ class LLMModelConfig(BaseConfig):
         default=0,
         ge=0,
         title="上下文窗口",
-        description="上下文窗口 token 总量（用于 Dashboard 水位展示；0 = 不展示）",
+        description="上下文窗口 token 总量（用于 Dashboard 占用展示；0 = 不展示）",
     )
     # 是否回传取决于模型怎么处理历史，与用途无关：MiniMax、Kimi、智谱、千问的文档要求多步工具调用时
     # 带回思考，DeepSeek 官方端点按工具调用 id 在服务端自行拼回，回传只多算输入 token。

@@ -87,7 +87,7 @@ class DiagnosticsWriter:
         self._enqueue("append", kind, record)
 
     def write_snapshot(self, kind: str, file_name: str, payload: Mapping[str, Any]) -> None:
-        """原子覆写 ``<kind>/<file_name>`` 快照（如每模型最新上下文水位）。
+        """原子覆写 ``<kind>/<file_name>`` 快照（如每模型最新上下文占用）。
 
         快照文件不参与过期清理；写入经同一队列与追加流串行，避免半写状态
         被读侧读到。

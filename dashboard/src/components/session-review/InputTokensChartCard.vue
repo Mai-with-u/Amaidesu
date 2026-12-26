@@ -1,7 +1,7 @@
 <template>
   <section class="rv-panel">
-    <div class="rv-panel-title">单笔输入水位（千 tokens，按 Profile）</div>
-    <div ref="chartRef" class="waterline-chart"></div>
+    <div class="rv-panel-title">单笔输入 tokens（千，按 Profile）</div>
+    <div ref="chartRef" class="input-tokens-chart"></div>
     <p v-if="maxPromptTokens !== null && maxPromptTokens > 0" class="rv-note">
       单笔最大输入 {{ compactNumber(maxPromptTokens) }} tokens
     </p>
@@ -10,20 +10,20 @@
 
 <script setup lang="ts">
 /**
- * 单笔输入水位图：时间轴 + 按 profile 多折线（跨场断线留空隙）。
+ * 单笔输入 tokens 图：时间轴 + 按 profile 多折线（跨场断线留空隙）。
  * 折线颜色按主题域色取值（useChartPalette 随主题重算），未知 profile
  * 依次取兜底域色；取色入口与 LLM 用量表色圈共用（utils/sessionReview）。
  */
 import { computed, ref } from 'vue';
 import type { EChartsCoreOption } from 'echarts/core';
-import type { WaterlineSeries } from '@/types';
-import { buildWaterlineData, waterlineColorForProfile } from '@/utils/sessionReview';
+import type { InputTokenSeries } from '@/types';
+import { buildInputTokenChartData, inputTokenColorForProfile } from '@/utils/sessionReview';
 import { compactNumber } from '@/utils/chartFormat';
 import { useChartPalette, useECharts } from '@/composables/useECharts';
 
 const props = defineProps<{
-  series: WaterlineSeries[];
-  /** 窗口内单笔最大输入 tokens（后端精确值；水位序列有抽样上限，不用图上取最大） */
+  series: InputTokenSeries[];
+  /** 窗口内单笔最大输入 tokens（后端精确值；输入 token 序列有抽样上限，不用图上取最大） */
   maxPromptTokens: number | null;
 }>();
 
@@ -34,13 +34,13 @@ const palette = useChartPalette();
 const profileNames = computed<string[]>(() => props.series.map(s => s.profile_name));
 
 function profileColor(profile: string): string {
-  return waterlineColorForProfile(profile, profileNames.value, palette.value.readVar);
+  return inputTokenColorForProfile(profile, profileNames.value, palette.value.readVar);
 }
 
-// 水位图 option：时间轴 + 按 profile 多折线（null 断线留空隙）
+// 图 option：时间轴 + 按 profile 多折线（null 断线留空隙）
 const chartOption = computed<EChartsCoreOption | null>(() => {
   if (!props.series.length) return null;
-  const data = buildWaterlineData(props.series);
+  const data = buildInputTokenChartData(props.series);
   return {
     backgroundColor: 'transparent',
     textStyle: { color: palette.value.textColor, fontFamily: palette.value.monoFont },
@@ -84,13 +84,13 @@ const chartOption = computed<EChartsCoreOption | null>(() => {
   };
 });
 
-// useECharts 需要非空 option：无数据时给空 option（空态由 waterline 图例区自然留白）
+// useECharts 需要非空 option：无数据时给空 option（空态由折线图例区自然留白）
 const safeChartOption = computed<EChartsCoreOption>(() => chartOption.value ?? {});
 useECharts(chartRef, safeChartOption);
 </script>
 
 <style scoped>
-.waterline-chart {
+.input-tokens-chart {
   height: 260px;
 }
 </style>

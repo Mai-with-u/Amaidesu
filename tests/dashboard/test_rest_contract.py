@@ -608,7 +608,7 @@ REST_CONTRACT: list[tuple[str, type[BaseModel], tuple[str, ...]]] = [
             "speech",
             "decisions",
             "llm",
-            "waterline",
+            "input_token_series",
             "game",
             "viewers.top_speakers.viewer_id",
             "viewers.top_speakers.user_name",

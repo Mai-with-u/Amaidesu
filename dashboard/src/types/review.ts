@@ -50,15 +50,15 @@ export interface ReviewDecisions {
   latency: DecisionLatency;
 }
 
-export interface WaterlinePoint {
+export interface InputTokenPoint {
   timestamp_ms: number;
   prompt_tokens: number;
   session_id: number;
 }
 
-export interface WaterlineSeries {
+export interface InputTokenSeries {
   profile_name: string;
-  points: WaterlinePoint[];
+  points: InputTokenPoint[];
 }
 
 /** 单条游戏事件（复盘页明细列表） */
@@ -252,7 +252,8 @@ export interface SessionReviewResponse {
   };
   /** 慢调用缺省兜底阈值毫秒（llm.slow_thresholds 全空时深链下限用它，与聚合侧同源下发） */
   default_slow_threshold_ms: number;
-  waterline: WaterlineSeries[];
+  /** 单笔输入 tokens 图时间序列（按 profile 分列，复盘页折线图数据源） */
+  input_token_series: InputTokenSeries[];
   game: {
     total: number;
     by_type: Record<string, number>;

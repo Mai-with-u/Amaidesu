@@ -54,13 +54,13 @@
 <script setup lang="ts">
 /**
  * LLM 用量表（按 Profile）：笔数 / 慢调用 / 失败 / 输入输出 tokens / 缓存命中率 / 成本。
- * profile 色圈与水位图折线共用同一取色入口（utils/sessionReview，随主题取域色）。
+ * profile 色圈与单笔输入 tokens 图折线共用同一取色入口（utils/sessionReview，随主题取域色）。
  */
 import { computed } from 'vue';
 import type { SessionReviewResponse } from '@/types';
 import { compactNumber } from '@/utils/chartFormat';
 import { formatCost } from '@/utils/format';
-import { cacheRateLabel, waterlineColorForProfile } from '@/utils/sessionReview';
+import { cacheRateLabel, inputTokenColorForProfile } from '@/utils/sessionReview';
 import { useChartPalette } from '@/composables/useECharts';
 
 const props = defineProps<{ llm: SessionReviewResponse['llm'] }>();
@@ -70,7 +70,7 @@ const palette = useChartPalette();
 const profileNames = computed<string[]>(() => props.llm.by_profile.map(row => row.profile_name));
 
 function profileColor(profile: string): string {
-  return waterlineColorForProfile(profile, profileNames.value, palette.value.readVar);
+  return inputTokenColorForProfile(profile, profileNames.value, palette.value.readVar);
 }
 </script>
 

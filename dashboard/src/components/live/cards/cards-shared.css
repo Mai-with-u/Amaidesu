@@ -207,7 +207,7 @@
 }
 
 /* 统计元信息行与胶囊族：决策/响应/发言卡共用
-   （缓存=绿 / 用量=蓝 / 模型=中性描边 / 水位=蓝，底色块让各项统计一眼可分） */
+   （缓存=绿 / 用量=蓝 / 模型=中性描边 / 占用=蓝，底色块让各项统计一眼可分） */
 .feed-timeline .d-meta {
   display: flex;
   align-items: center;
@@ -285,7 +285,7 @@
   color: var(--text-secondary);
   border: 1px solid var(--border-color-light);
 }
-/* 上下文水位胶囊：迷你进度条 + 百分比；>80% 转警告橙（色阶与用量页水位条一致） */
+/* 上下文占用胶囊：迷你进度条 + 百分比；>80% 转警告橙（色阶与用量页占用条一致） */
 .feed-timeline .d-pill--ctx {
   display: inline-flex;
   align-items: center;

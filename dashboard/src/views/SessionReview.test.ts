@@ -164,7 +164,7 @@ function makeReview(sessionId: number): SessionReviewResponse {
       slow_thresholds: {},
     },
     default_slow_threshold_ms: 15_000,
-    waterline: [],
+    input_token_series: [],
     game: {
       total: 0,
       by_type: {},

@@ -1,4 +1,4 @@
-<!-- 上下文水位胶囊：迷你进度条 + 百分比，悬浮展开请求分段明细（决策/响应/发言卡共用） -->
+<!-- 上下文占用胶囊：迷你进度条 + 百分比，悬浮展开请求分段明细（决策/响应/发言卡共用） -->
 <script setup lang="ts">
 import ContextBreakdownCard from '@/components/llm/ContextBreakdownCard.vue';
 import type { ShowEntry } from '@/utils/liveFeed';

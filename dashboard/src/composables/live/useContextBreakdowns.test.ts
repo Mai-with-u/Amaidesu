@@ -1,4 +1,4 @@
-// useContextBreakdowns.ts 水位胶囊悬停明细缓存的测试
+// useContextBreakdowns.ts 占用胶囊悬停明细缓存的测试
 //
 // 覆盖：首次展开懒取并缓存、同请求复用不重复取、无分段（null 响应）不缓存
 // 可再取、失败静默降级、无指针条目直接空。

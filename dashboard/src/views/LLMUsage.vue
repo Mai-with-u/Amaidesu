@@ -217,18 +217,18 @@
                 @show="loadBreakdown(row)"
               >
                 <template #reference>
-                  <div class="water-level">
+                  <div class="usage-bar">
                     <el-progress
                       :percentage="
                         Math.min(100, (row.peak_prompt_tokens / row.context_window) * 100)
                       "
                       :stroke-width="10"
                       :format="() => ''"
-                      :color="waterLevelColor(row.peak_prompt_tokens / row.context_window)"
+                      :color="usageBarColor(row.peak_prompt_tokens / row.context_window)"
                       :show-text="false"
                     />
                     <span
-                      class="water-level-text"
+                      class="usage-bar-text"
                       :class="{ warn: row.peak_prompt_tokens / row.context_window > 0.8 }"
                       >{{ formatNumber(row.peak_prompt_tokens) }} /
                       {{ formatNumber(row.context_window) }} ({{
@@ -244,7 +244,7 @@
                 <p v-else class="breakdown-empty">无该笔分段明细（峰值行未关联请求或已过保留期）</p>
               </el-popover>
             </template>
-            <span v-else class="water-level-empty">—</span>
+            <span v-else class="usage-bar-empty">—</span>
           </template>
         </el-table-column>
 
@@ -475,7 +475,7 @@ function goToModelHistory(modelName: string): void {
 }
 
 // 单笔峰值占用色阶：≤80% 蓝色（安全），>80% 警告橙（临近窗口上限）
-function waterLevelColor(ratio: number): string {
+function usageBarColor(ratio: number): string {
   return ratio > 0.8 ? '#f59e0b' : '#3b82f6';
 }
 
@@ -879,14 +879,14 @@ onMounted(() => {
 }
 
 /* 单笔峰值占用：进度条 + 分子/分母百分比；>80% 警示色 */
-.water-level {
+.usage-bar {
   display: flex;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
 }
 
-.water-level-text {
+.usage-bar-text {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-secondary);
@@ -895,12 +895,12 @@ onMounted(() => {
   text-overflow: ellipsis;
 }
 
-.water-level-text.warn {
+.usage-bar-text.warn {
   color: #f59e0b;
   font-weight: 600;
 }
 
-.water-level-empty {
+.usage-bar-empty {
   font-family: var(--font-mono);
   color: var(--text-secondary);
 }

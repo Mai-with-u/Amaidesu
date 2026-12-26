@@ -7,7 +7,7 @@
   复用记忆页的 ArchiveLineList）。面板公共样式在 styles/session-review.css
   （rv- 前缀），面板独有样式在各组件 scoped 块。
   布局按四个问题组织：这场怎么样（记分板）→ 哪里不对劲（体检结论条，前端纯函数
-  判定）→ 具体是什么（明细段两栏：左列流程单/水位/用量/决策分布，右列观众/
+  判定）→ 具体是什么（明细段两栏：左列流程单/输入 tokens/用量/决策分布，右列观众/
   场内事件/工具调用）→ 材料段（档案/台词/线索/报告四合一 tab，复核删行动线）。
   全部数字来自后端结构化聚合（GET /api/v1/review，单 session_id）；体检判定在
   前端纯函数（utils/sessionReview 的 buildFindings），后端只出数据不做判定；
@@ -117,14 +117,14 @@
         :total="review.decisions.total"
       />
 
-      <!-- ③明细段：左列过程与资源（流程单/水位/用量），右列观众/场内事件/工具调用；
+      <!-- ③明细段：左列过程与资源（流程单/输入 tokens/用量），右列观众/场内事件/工具调用；
            右列无内容时左列占满 -->
       <div class="detail-section" :class="{ 'detail-section--single': !hasRightColumn }">
         <div class="detail-col">
           <!-- 流程单执行（rundown_transitions 事实行重放，含占全场列） -->
           <RundownExecutionCard v-if="rundown && rundown.segments.length" :rundown="rundown" />
-          <WaterlineChartCard
-            :series="review.waterline"
+          <InputTokensChartCard
+            :series="review.input_token_series"
             :max-prompt-tokens="review.llm.overall.max_prompt_tokens"
           />
           <LlmUsageCard :llm="review.llm" />
@@ -236,7 +236,7 @@ import ReviewSpeechCard from '@/components/session-review/ReviewSpeechCard.vue';
 import ReviewToolsCard from '@/components/session-review/ReviewToolsCard.vue';
 import RundownExecutionCard from '@/components/session-review/RundownExecutionCard.vue';
 import SessionViewersCard from '@/components/session-review/SessionViewersCard.vue';
-import WaterlineChartCard from '@/components/session-review/WaterlineChartCard.vue';
+import InputTokensChartCard from '@/components/session-review/InputTokensChartCard.vue';
 import LlmUsageCard from '@/components/session-review/LlmUsageCard.vue';
 import GameEventsCard from '@/components/session-review/GameEventsCard.vue';
 import ProblemFeedbackCard from '@/components/session-review/ProblemFeedbackCard.vue';

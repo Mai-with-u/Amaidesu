@@ -1,7 +1,7 @@
 """CallObserver 直接单测：不跑完整 generate 流程，直达观测出库形状契约。
 
 覆盖：请求参数快照 → 两表写入（llm_usage/llm_requests）→ 诊断正文出库
-（payload 逐键形状）→ 每模型上下文水位快照；失败路径只写请求明细。
+（payload 逐键形状）→ 每模型上下文占用快照；失败路径只写请求明细。
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ def _make_request() -> GenerateRequest:
 
 
 async def test_success_call_writes_usage_row_diagnostics_payload_and_snapshot(tmp_path) -> None:
-    """成功调用一次出库：聚合记录 + 请求明细同事务；诊断正文逐键形状；水位快照按模型覆写。"""
+    """成功调用一次出库：聚合记录 + 请求明细同事务；诊断正文逐键形状；占用快照按模型覆写。"""
     conn = SQLiteConnectionManager(tmp_path / "t.db")
     conn.connection().executescript(build_schema_sql())
     writer = _FakeDiagnosticsWriter()
@@ -116,7 +116,7 @@ async def test_success_call_writes_usage_row_diagnostics_payload_and_snapshot(tm
         assert "content" not in message
         assert "parts" in message
 
-    # 成功路径覆写每模型上下文水位快照（快照键 = 分段的模型引用名）
+    # 成功路径覆写每模型上下文占用快照（快照键 = 分段的模型引用名）
     snapshot = writer.snapshots["llm_context/latest.json"]
     assert set(snapshot["models"]) == {"m1"}
 

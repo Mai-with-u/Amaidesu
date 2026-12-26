@@ -1,6 +1,6 @@
 <!--
   ContextBreakdownCard - 上下文窗口占用面板（版式对齐 Claude Desktop 的 Context window 面板）
-  头部总水位 → 分段堆叠细条 → 分段行（色块 / 名称 / token / 占比）→ 剩余空间 →
+  头部总占用 → 分段堆叠细条 → 分段行（色块 / 名称 / token / 占比）→ 剩余空间 →
   可折叠明细组（MCP 工具、内置工具、技能、对话消息逐项 token）→
   用量区（模型所属平台的余额或套餐限额，平台查不到时整块隐藏）。
   数据口径见 src/modules/llm/context_meter.py：总数以 API 回报为准，分段为校准后估算。

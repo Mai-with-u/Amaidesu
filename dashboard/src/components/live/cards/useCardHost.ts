@@ -91,7 +91,7 @@ export function useCardHost(options: CardHostOptions): {
     return statsOf(entry)?.modelName ?? '';
   }
 
-  /** 上下文水位（prompt_tokens / context_window）；窗口未配置返回 null（胶囊不渲染） */
+  /** 上下文占用（prompt_tokens / context_window）；窗口未配置返回 null（胶囊不渲染） */
   function ctxRatioOf(entry: ShowEntry): number | null {
     const stats = statsOf(entry);
     const win = contextWindowOf(entry);

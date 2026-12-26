@@ -1,4 +1,4 @@
-"""LLM 诊断记录读侧：按 request_id 回查单条正文、读每模型最新水位快照。
+"""LLM 诊断记录读侧：按 request_id 回查单条正文、读每模型最新占用快照。
 
 本模块是 llm 域写入诊断记录（``llm_requests`` 追加流、``llm_context`` 快照）
 的读取出口；文件定位一律经 ``DiagnosticsWriter`` 的版式出口（``stream_path``
@@ -7,7 +7,7 @@
 读模式与写侧形态对应：
 - 单条正文：库行 ``timestamp_ms`` → 推导天+小时文件 → 逐行匹配 request_id
   （低频人工操作，整文件解析毫秒级，无需索引）
-- 每模型最新水位：``llm_context/latest.json`` 快照直读
+- 每模型最新占用：``llm_context/latest.json`` 快照直读
 
 各函数接受装配期传入的 writer 实例（与写侧同一实例，目录根一致）；
 writer 未装配（极简启动，诊断出库整体未启用）时返回空结果而非猜测目录。
@@ -73,7 +73,7 @@ def read_request_breakdown(
 
 
 def read_latest_breakdowns(writer: Optional["DiagnosticsWriter"]) -> Dict[str, Dict[str, Any]]:
-    """读取每模型最新上下文水位快照（``llm_context/latest.json``，写侧经 writer 覆写）。
+    """读取每模型最新上下文占用快照（``llm_context/latest.json``，写侧经 writer 覆写）。
 
     Args:
         writer: 诊断落盘器（装配期与写侧同一实例）；未装配返回空对象

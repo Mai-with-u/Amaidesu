@@ -1,4 +1,4 @@
-"""LLM 诊断读侧：经 writer 版式出口回查请求正文与每模型水位快照。"""
+"""LLM 诊断读侧：经 writer 版式出口回查请求正文与每模型占用快照。"""
 
 from __future__ import annotations
 

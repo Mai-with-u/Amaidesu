@@ -65,7 +65,7 @@ class LLMContextBreakdownResponse(BaseModel):
     profile_name: str = ""
     request_id: str = ""
     timestamp_ms: Optional[int] = None
-    # 模型上下文窗口 token 总量；0 = 未配置（前端隐藏水位与剩余）
+    # 模型上下文窗口 token 总量；0 = 未配置（前端隐藏占用与剩余）
     context_window: int = 0
     # API 回报的输入 token 精确总数（分段展示的校准基准）
     api_prompt_tokens: int = 0

@@ -187,7 +187,7 @@ async def test_aggregator_counts_and_silence(store) -> None:
     assert body.window_start_ms == BASE and body.window_end_ms == BASE + 600_000
 
 
-async def test_aggregator_llm_window_and_waterline(store) -> None:
+async def test_aggregator_llm_window_and_input_token_series(store) -> None:
     pk = await _seed_session(store, BASE, BASE + 600_000)
     await store.llm.insert_llm_request(
         request_id="r1", timestamp_ms=BASE + 1_000, profile_name="planner",
@@ -228,7 +228,7 @@ async def test_aggregator_llm_window_and_waterline(store) -> None:
     assert by_profile["minecraft"].calls == 1 and by_profile["minecraft"].failed_calls == 1
     assert by_profile["planner"].slow_calls == 1
 
-    series = {s.profile_name: s for s in body.waterline}
+    series = {s.profile_name: s for s in body.input_token_series}
     planner_pts = [(p.timestamp_ms, p.prompt_tokens, p.session_id) for p in series["planner"].points]
     assert planner_pts == [(BASE + 1_000, 1_000, pk)]
     assert [p.prompt_tokens for p in series["minecraft"].points] == [2_000]
