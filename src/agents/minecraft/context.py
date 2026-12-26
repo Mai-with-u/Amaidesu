@@ -7,7 +7,7 @@ import re
 from typing import Any, Mapping
 
 from src.agents.minecraft.config import MinecraftContextConfig
-from src.modules.context import DOC_KEY, TokenCounter, Watermarks, resolve_watermarks
+from src.modules.context import BudgetLines, DOC_KEY, TokenCounter, resolve_budget_lines
 from src.modules.llm.capabilities import ProfileContextWindowLookup, validate_llm_capability
 from src.modules.llm.engine import inline_payload_spans
 from src.modules.logging import get_logger
@@ -186,15 +186,15 @@ class MinecraftRequestBudget:
         self._profile = profile
         self._counter = TokenCounter()
 
-    def watermarks(self) -> Watermarks:
-        """按当前模型窗口换算本次生效的预算与水位线（窗口每次现查，换模型即时生效）。"""
+    def budget_lines(self) -> BudgetLines:
+        """按当前模型窗口换算本次生效的预算与三条预算线（窗口每次现查，换模型即时生效）。"""
         window = 0
         try:
             value = self._llm.get_profile_context_window(self._profile)
             window = value if isinstance(value, int) else 0
         except Exception as exc:  # noqa: BLE001 - 窗口查不到按未配置处理，预算换算不中断任务
             logger.warning(f"查询模型上下文窗口失败，按未配置处理：{exc}")
-        return resolve_watermarks(self._config, window)
+        return resolve_budget_lines(self._config, window)
 
     def measure(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
         """历史与工具声明的 token 数：工具声明每步都随请求发出，一并计入预算。"""

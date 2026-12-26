@@ -27,8 +27,8 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from src.agents.streamer import canonical
-from src.modules.context import BackgroundCheckpoint, ContextBudgetConfig, PrefixGuard, TokenCounter, Watermarks
-from src.modules.context import fold_count, resolve_watermarks
+from src.modules.context import BackgroundCheckpoint, BudgetLines, ContextBudgetConfig, PrefixGuard, TokenCounter
+from src.modules.context import fold_count, resolve_budget_lines
 from src.modules.llm.capabilities import ProfileContextWindowLookup, validate_llm_capability
 from src.modules.logging import get_logger
 
@@ -306,14 +306,14 @@ class StreamerTimeline:
             await self.reset()
             self._scope = scope
         self._append_unseen(turns)
-        marks = self._watermarks()
+        budget_lines = self._budget_lines()
         self._apply_ready_chapter()
-        self._limit_chapter_layer(marks)
-        if self._history_tokens() > marks.budget * _HARD_FOLD_FACTOR:
-            await self._hard_fold(marks)
-            self._limit_chapter_layer(marks)
-        if self._history_tokens() > marks.prepare and not self._pending.busy:
-            self._start_chapter(marks)
+        self._limit_chapter_layer(budget_lines)
+        if self._history_tokens() > budget_lines.budget * _HARD_FOLD_FACTOR:
+            await self._hard_fold(budget_lines)
+            self._limit_chapter_layer(budget_lines)
+        if self._history_tokens() > budget_lines.prepare and not self._pending.busy:
+            self._start_chapter(budget_lines)
         view = [*self._chapter_layer(), *self._entries[self._boundary :]]
         self._guard.observe([canonical.turn_to_message(turn) for turn in view])
         return view
@@ -328,7 +328,7 @@ class StreamerTimeline:
             self._entries.append(turn)
             self._entry_tokens.append(self._counter.message(canonical.turn_to_message(turn)))
 
-    def _watermarks(self) -> Watermarks:
+    def _budget_lines(self) -> BudgetLines:
         """按消费档位里最小的已配置窗口换算预算；都没配置时按保守窗口。"""
         windows: List[int] = []
         for profile in self._profiles:
@@ -339,7 +339,7 @@ class StreamerTimeline:
                 continue
             if isinstance(value, int) and value > 0:
                 windows.append(value)
-        return resolve_watermarks(self._budget, min(windows) if windows else 0)
+        return resolve_budget_lines(self._budget, min(windows) if windows else 0)
 
     def _chapter_layer(self) -> List[TimelineTurn]:
         """章节层：前情目录（有移出的章时）在最前，后面是仍在视野里的各章。"""
@@ -353,9 +353,9 @@ class StreamerTimeline:
     def _history_tokens(self) -> int:
         return self._chapter_layer_tokens() + sum(self._entry_tokens[self._boundary :])
 
-    def _fold_end(self, marks: Watermarks) -> int:
+    def _fold_end(self, budget_lines: BudgetLines) -> int:
         """压到回落线需要把工作层压到哪一条为止（不含）；最近的记录始终保留原文。"""
-        keep = max(0, marks.target - self._chapter_layer_tokens())
+        keep = max(0, budget_lines.target - self._chapter_layer_tokens())
         count = fold_count(
             self._entry_tokens[self._boundary :],
             keep_tokens=keep,
@@ -363,9 +363,9 @@ class StreamerTimeline:
         )
         return self._boundary + count
 
-    def _start_chapter(self, marks: Watermarks) -> None:
+    def _start_chapter(self, budget_lines: BudgetLines) -> None:
         """后台把工作层最老的一段写成下一章；没有可压的段时不发起。"""
-        end = self._fold_end(marks)
+        end = self._fold_end(budget_lines)
         if end <= self._boundary:
             return
         segment = list(self._entries[self._boundary : end])
@@ -382,9 +382,9 @@ class StreamerTimeline:
             return
         self._append_chapter(text, self._boundary, int(meta["end"]))
 
-    async def _hard_fold(self, marks: Watermarks) -> None:
+    async def _hard_fold(self, budget_lines: BudgetLines) -> None:
         """后台摘要迟迟出不来、历史涨到预算两倍时，同步把最老一段换成占位说明，避免撞窗口。"""
-        end = self._fold_end(marks)
+        end = self._fold_end(budget_lines)
         if end <= self._boundary:
             return
         await self._pending.cancel()
@@ -420,7 +420,7 @@ class StreamerTimeline:
         self._boundary = end
         self._guard.expect_rewrite("换上前情提要")
 
-    def _limit_chapter_layer(self, marks: Watermarks) -> None:
+    def _limit_chapter_layer(self, budget_lines: BudgetLines) -> None:
         """章节层超上限时，把最老的章移出视野、在前情目录留一行；目录放不下时丢最老的行。
 
         她看到目录就知道开场那几段讲过什么，话题绕回来时不会对同一批人重讲、编出前后矛盾
@@ -441,7 +441,7 @@ class StreamerTimeline:
         前缀来回变。目录只在这里变，所以两次移出之间历史前缀逐字不变；一旦变了，就预告
         前缀改写，免得前缀守卫误报。
         """
-        limit = int(marks.budget * _CHAPTER_LAYER_RATIO)
+        limit = int(budget_lines.budget * _CHAPTER_LAYER_RATIO)
         moved = dropped = 0
         while self._chapter_layer_tokens() > limit:
             visible = len(self._chapters) - self._visible_from

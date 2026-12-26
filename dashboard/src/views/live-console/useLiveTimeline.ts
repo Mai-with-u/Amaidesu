@@ -1,9 +1,9 @@
 /**
- * 时间线内容合成：实时缓冲（暂停冻结 / 清空水位 / 条目重建节流）+
+ * 时间线内容合成：实时缓冲（暂停冻结 / 清空游标 / 条目重建节流）+
  * 场次回看（REST 明细映射）+ 双来源按时间归并后的统一展示条目。
  *
- * 页面私有状态。思考行与隐藏水位由 useThinkingStream 持有、参数注入：
- * 本组合式函数只读思考行引用，清空时推进水位（只写这一处）。
+ * 页面私有状态。思考行与隐藏游标由 useThinkingStream 持有、参数注入：
+ * 本组合式函数只读思考行引用，清空时推进游标（只写这一处）。
  * 场次模式与选中场次由 useLiveSessions 持有、参数注入（回看加载的触发源）。
  */
 
@@ -29,7 +29,7 @@ import type { LiveSessionItem, SessionTimelineItem } from '@/types';
 export interface UseLiveTimelineOptions {
   /** 实时思考行（useThinkingStream.liveThinkingRows） */
   liveThinkingRows: Ref<ShowEntry[]>;
-  /** 思考行隐藏水位（useThinkingStream.thinkingHiddenBeforeMs）；清空时间线时推进 */
+  /** 思考行隐藏游标（useThinkingStream.thinkingHiddenBeforeMs）；清空时间线时推进 */
   thinkingHiddenBeforeMs: Ref<number>;
   /** 场次模式（useLiveSessions.sessionMode） */
   sessionMode: Ref<'live' | 'replay'>;
@@ -42,7 +42,7 @@ export function useLiveTimeline(options: UseLiveTimelineOptions) {
   const { events } = storeToRefs(useEventsStore());
 
   const paused = ref(false);
-  /** 清空水位：记下当时缓冲区里的事件 id，之后重建时永久跳过（store 仍不丢数据） */
+  /** 清空游标：记下当时缓冲区里的事件 id，之后重建时永久跳过（store 仍不丢数据） */
   const hiddenIds = ref<Set<string>>(new Set());
   const liveEntries = ref<ShowEntry[]>([]);
 
@@ -229,7 +229,7 @@ export function useLiveTimeline(options: UseLiveTimelineOptions) {
   function clearTimeline(): void {
     hiddenIds.value = new Set(events.value.map(event => event.id));
     liveEntries.value = [];
-    // 思考行按时间水位隐藏（与 hiddenIds 同语义：只藏不删）
+    // 思考行按时间游标隐藏（与 hiddenIds 同语义：只藏不删）
     const rows = paused.value ? (frozenThinkingRows.value ?? []) : liveThinkingRows.value;
     thinkingHiddenBeforeMs.value = rows.reduce(
       (max, row) => Math.max(max, row.tsMs),

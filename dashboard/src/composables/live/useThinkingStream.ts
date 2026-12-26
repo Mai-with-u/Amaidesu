@@ -66,7 +66,7 @@ interface ThinkingRound {
 // ==== 模块级单例状态（跨页面共享，生命周期与应用一致）====
 const thinkingRounds = reactive(new Map<string, ThinkingRound>());
 
-/** 思考行隐藏水位：清空时间线时记下当前思考行最大时刻，此前的思考行一并隐藏
+/** 思考行隐藏游标（过滤上限时间戳）：清空时间线时记下当前思考行最大时刻，此前的思考行一并隐藏
  *  （思考行不进 hiddenIds 体系——它不是事件，没有事件 id） */
 const thinkingHiddenBeforeMs = ref(0);
 
@@ -227,11 +227,11 @@ function applyThinkingItems(batch: PendingThinkingItem[]): void {
 /** 当前全部思考行（buildThinkingRow 内 id 稳定，流式增量原地刷新；升序交给归并函数）。
  *  仅实时模式使用——思考流不落库，回看场次的 REST 时间线没有思考数据 */
 const liveThinkingRows = computed<ShowEntry[]>(() => {
-  const watermark = thinkingHiddenBeforeMs.value;
+  const hiddenCursorMs = thinkingHiddenBeforeMs.value;
   const segments: ThinkingSegmentInput[] = [];
   for (const [roundId, round] of thinkingRounds) {
     for (const step of round.steps) {
-      if (!step.text || step.tsMs <= watermark) continue;
+      if (!step.text || step.tsMs <= hiddenCursorMs) continue;
       segments.push({
         roundId,
         phase: step.phase,
@@ -241,7 +241,7 @@ const liveThinkingRows = computed<ShowEntry[]>(() => {
         ended: step.ended,
       });
     }
-    if (round.replierText && round.replierTsMs > watermark) {
+    if (round.replierText && round.replierTsMs > hiddenCursorMs) {
       segments.push({
         roundId,
         phase: 'replier',

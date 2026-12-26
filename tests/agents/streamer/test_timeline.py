@@ -23,7 +23,7 @@ from src.agents.streamer.timeline import (
     TimelineTurn,
     note_turn,
 )
-from src.modules.context import TokenCounter, resolve_watermarks
+from src.modules.context import TokenCounter, resolve_budget_lines
 from src.modules.llm.payload import Response
 from tests.agents.streamer.helpers import stub_prompt
 from tests.modules.llm.fakes import FakeLLMManager
@@ -251,7 +251,7 @@ def _fake_timeline(llm: FakeLLMManager, budget: Optional[StreamerContextConfig] 
 
 def _layer_limit(budget: StreamerContextConfig, window: int = 0) -> int:
     """章节层上限：预算的 30%（``window`` 是模型上下文窗口，0 = 未配置）。"""
-    return int(resolve_watermarks(budget, window).budget * 0.3)
+    return int(resolve_budget_lines(budget, window).budget * 0.3)
 
 
 def _catalog_lines(view: Sequence[Any]) -> List[str]:

@@ -12,7 +12,7 @@
 本包只提供与具体 Agent 无关的机制；每层放什么、摘要怎么写，留在各 Agent 包内。
 """
 
-from src.modules.context.budget import UNKNOWN_WINDOW_TOKENS, ContextBudgetConfig, Watermarks, resolve_watermarks
+from src.modules.context.budget import UNKNOWN_WINDOW_TOKENS, BudgetLines, ContextBudgetConfig, resolve_budget_lines
 from src.modules.context.checkpoint import BackgroundCheckpoint, fold_count, group_messages, group_spans
 from src.modules.context.history_archive import HistoryArchive
 from src.modules.context.prefix import PrefixGuard
@@ -24,6 +24,7 @@ DOC_KEY = "_context_doc"
 __all__ = [
     "DOC_KEY",
     "BackgroundCheckpoint",
+    "BudgetLines",
     "ContextBudgetConfig",
     "HistoryArchive",
     "IMAGE_TOKEN_ESTIMATE",
@@ -31,11 +32,10 @@ __all__ = [
     "TokenCounter",
     "TransientImages",
     "UNKNOWN_WINDOW_TOKENS",
-    "Watermarks",
     "absorb_result_images",
     "fold_count",
     "group_messages",
     "group_spans",
     "is_visual_caller",
-    "resolve_watermarks",
+    "resolve_budget_lines",
 ]

@@ -335,7 +335,7 @@ class WaitingMixin:
             if dialogue:
                 facts["recent_human_lines"] = "\n".join(filter(None, (facts.get("recent_human_lines"), dialogue)))
         facts = {k: v for k, v in facts.items() if v and k != "reasoning_steps_used"}
-        budget = self._request_budget.watermarks()
+        budget = self._request_budget.budget_lines()
 
         def render() -> List[Dict[str, Any]]:
             if ref := history.references():
@@ -377,7 +377,7 @@ class WaitingMixin:
 
     async def _recall_context(self, block: str, query: str, offset: int = 0) -> Dict[str, Any]:
         """按编号或关键词查原文，公开话题同时取回相邻问答。"""
-        page_chars = min(RECALL_MAX_CHARS, max(256, self._request_budget.watermarks().budget // 8))
+        page_chars = min(RECALL_MAX_CHARS, max(256, self._request_budget.budget_lines().budget // 8))
         result = self._history_archive.recall(block=block, query=query, max_chars=page_chars, offset=offset)
         clean_block = (block or "").strip()
         clean_query = (query or "").strip()

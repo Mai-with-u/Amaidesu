@@ -34,14 +34,14 @@
          （数据来自 systemStore 轮询的快照，轮询由壳层布局持有） -->
     <FatalFaultBanner :faults="systemStore.status?.llm_fatal_faults" />
 
-    <!-- 状态条：实时计分板 + TTS 台前水位 -->
+    <!-- 状态条：实时计分板 + TTS 队列状态 -->
     <div class="console-strip">
       <ScoreboardStrip
         :active-session="activeSessionItem"
         :selected-session="selectedSession"
         :session-mode="sessionMode"
       />
-      <TtsWaterLevel />
+      <TtsQueueStatus />
     </div>
 
     <div class="console-body">
@@ -497,7 +497,7 @@ import AgentMemoOverlay from '@/components/live/AgentMemoOverlay.vue';
 import RundownSlate from '@/components/live/RundownSlate.vue';
 import AudienceTopicSummaryLine from '@/components/live/AudienceTopicSummaryLine.vue';
 import ScoreboardStrip from '@/components/live/ScoreboardStrip.vue';
-import TtsWaterLevel from '@/components/live/TtsWaterLevel.vue';
+import TtsQueueStatus from '@/components/live/TtsQueueStatus.vue';
 
 // 装配：场次侧边栏 → 思考流 → 时间线内容 → 滚动跟随 → 干预输入条
 // （依赖沿参数单向流动：时间线消费场次模式与思考行，滚动跟随消费展示条目）
@@ -1081,7 +1081,7 @@ function jumpToRoundId(roundId: string): void {
   void router.push(agentRoundLocation(STREAMER_AGENT_NAME, roundId));
 }
 
-/** 清空时间线：条目与思考行水位归时间线块，未读计数归滚动块 */
+/** 清空时间线：条目与思考行隐藏游标归时间线块，未读计数归滚动块 */
 async function clearTimeline(): Promise<void> {
   if (
     !(await confirmAction(
@@ -1153,7 +1153,7 @@ onMounted(() => {
   flex-shrink: 0;
 }
 
-/* 状态条挂载区（顶栏与主体之间）：计分板左、TTS 水位右 */
+/* 状态条挂载区（顶栏与主体之间）：计分板左、TTS 队列状态右 */
 .console-strip {
   display: flex;
   flex-wrap: wrap;

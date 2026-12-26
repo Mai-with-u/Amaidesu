@@ -1,7 +1,7 @@
 // useThinkingStream.ts 思考流视图层合成的测试
 //
 // 覆盖：WS 消息过滤、增量合批落状态、段累积（planner/minecraft/replier）、
-// 轮数/步数上限保尾、隐藏水位过滤、单例语义（重复调用状态保留）。
+// 轮数/步数上限保尾、隐藏游标过滤、单例语义（重复调用状态保留）。
 //
 // 状态是模块级单例（切页保留）——每个用例用 vi.resetModules + 动态 import
 // 取得全新模块实例做隔离；stores 也必须取自重置后的同一模块图，否则 spy
@@ -168,7 +168,7 @@ describe('useThinkingStream', () => {
     expect(liveThinkingRows.value[99].id).toBe('think:r1:planner:105');
   });
 
-  it('隐藏水位：tsMs ≤ 水位的思考段不进时间线', () => {
+  it('隐藏游标：tsMs ≤ 游标的思考段不进时间线', () => {
     const { liveThinkingRows, thinkingHiddenBeforeMs } = mount();
     handler(
       streamMessage([

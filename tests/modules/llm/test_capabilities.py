@@ -42,12 +42,12 @@ def test_request_budget_rejects_llm_without_window_query() -> None:
 
 
 async def test_request_budget_accepts_fake_with_methods() -> None:
-    """带齐方法的替身可正常构造，水位线按替身窗口换算。"""
+    """带齐方法的替身可正常构造，预算线按替身窗口换算。"""
 
     class FakeLlm:
         def get_profile_context_window(self, profile: Optional[str]) -> int:
             return 8000
 
     request_budget = MinecraftRequestBudget(FakeLlm(), MinecraftContextConfig(max_tokens=4000))
-    marks = request_budget.watermarks()
-    assert marks.budget == 4000
+    budget_lines = request_budget.budget_lines()
+    assert budget_lines.budget == 4000

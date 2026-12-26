@@ -1,5 +1,5 @@
 /**
- * TTS 台前水位：聚合 tts.utterance.started/finished/failed/dropped 四事件，
+ * TTS 队列状态：聚合 tts.utterance.started/finished/failed/dropped 四事件，
  * 回答"引擎此刻出声了吗、等了多久、坏了几句"。
  *
  * 欠载判读口径（历史实测沉淀）：每句约 2.5s 空窗属正常冲入动作（上一句
@@ -28,8 +28,8 @@ export const NORMAL_GAP_MS = 2500;
 /** 警戒线空窗：超过 3s 提示引擎可能欠载 */
 export const WARN_GAP_MS = 3000;
 
-/** TTS 台前水位快照（纯派生，无副作用） */
-export interface TtsWaterLevel {
+/** TTS 队列状态快照（纯派生，无副作用） */
+export interface TtsQueueSnapshot {
   /** 在途句数：已 started 且未 settled（finished/failed/dropped）的发声实例 */
   inFlightCount: number;
   /** 失败句数（近期事件窗口内 tts.utterance.failed 计数；dropped 是被打断，
@@ -51,8 +51,11 @@ function settled(state: AggState, message: WebSocketMessage): void {
   state.lastSettledMs = message.timestamp_ms;
 }
 
-/** 事件序列 → 水位聚合（纯函数，测试与派生计算共用） */
-export function aggregateTtsWaterLevel(events: WebSocketMessage[], nowMs: number): TtsWaterLevel {
+/** 事件序列 → 队列状态聚合（纯函数，测试与派生计算共用） */
+export function aggregateTtsQueueSnapshot(
+  events: WebSocketMessage[],
+  nowMs: number,
+): TtsQueueSnapshot {
   const state: AggState = { inFlight: new Set(), failureCount: 0, lastSettledMs: null };
   for (const message of events) {
     if (message.type === EVENT.ttsUtteranceStarted) {
@@ -78,14 +81,14 @@ export function isGapWarning(gapMs: number | null): boolean {
   return gapMs !== null && gapMs > WARN_GAP_MS;
 }
 
-export function useTtsWaterLevel() {
+export function useTtsQueueStatus() {
   const { events } = storeToRefs(useEventsStore());
   const nowTick = useNowTick();
 
-  const waterLevel = computed<TtsWaterLevel>(() =>
-    aggregateTtsWaterLevel(events.value, nowTick.value),
+  const queueStatus = computed<TtsQueueSnapshot>(() =>
+    aggregateTtsQueueSnapshot(events.value, nowTick.value),
   );
-  const warning = computed(() => isGapWarning(waterLevel.value.gapMs));
+  const warning = computed(() => isGapWarning(queueStatus.value.gapMs));
 
-  return { waterLevel, warning };
+  return { queueStatus, warning };
 }

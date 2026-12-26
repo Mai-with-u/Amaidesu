@@ -1,13 +1,17 @@
-<!-- TTS 台前水位：在途句数 / 最近空窗秒 / 失败计数三胶囊。
-     空窗口径与警戒线见 useTtsWaterLevel（约 2.5s 正常冲入，>3s 警戒） -->
+<!-- TTS 队列状态：在途句数 / 最近空窗秒 / 失败计数三胶囊。
+     空窗口径与警戒线见 useTtsQueueStatus（约 2.5s 正常冲入，>3s 警戒） -->
 <script setup lang="ts">
 import { computed } from 'vue';
-import { NORMAL_GAP_MS, WARN_GAP_MS, useTtsWaterLevel } from '@/composables/live/useTtsWaterLevel';
+import {
+  NORMAL_GAP_MS,
+  WARN_GAP_MS,
+  useTtsQueueStatus,
+} from '@/composables/live/useTtsQueueStatus';
 
-const { waterLevel, warning } = useTtsWaterLevel();
+const { queueStatus, warning } = useTtsQueueStatus();
 
 const gapLabel = computed(() => {
-  const gapMs = waterLevel.value.gapMs;
+  const gapMs = queueStatus.value.gapMs;
   if (gapMs === null) return '—';
   return `${(gapMs / 1000).toFixed(1)}s`;
 });
@@ -19,22 +23,22 @@ const gapTitle = computed(
 </script>
 
 <template>
-  <div class="tts-water" :class="{ 'is-warning': warning }" role="status">
+  <div class="tts-queue-status" :class="{ 'is-warning': warning }" role="status">
     <span class="pill mono" title="已开始出声且未播完/未失败的发声实例数">
-      <span class="pill-label">在途</span>{{ waterLevel.inFlightCount }}
+      <span class="pill-label">在途</span>{{ queueStatus.inFlightCount }}
     </span>
     <span class="pill mono" :title="gapTitle">
       <span class="pill-label">空窗</span>{{ gapLabel }}
     </span>
     <span class="pill mono" title="近期事件窗口内 tts.utterance.failed 计数">
-      <span class="pill-label">失败</span>{{ waterLevel.failureCount }}
+      <span class="pill-label">失败</span>{{ queueStatus.failureCount }}
     </span>
     <span v-if="warning" class="warn-text">空窗超 3 秒，TTS 引擎可能欠载</span>
   </div>
 </template>
 
 <style scoped>
-.tts-water {
+.tts-queue-status {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;

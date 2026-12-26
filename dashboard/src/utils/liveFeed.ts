@@ -1101,7 +1101,7 @@ export function rawOf(entry: ShowEntry): string {
 /**
  * 把 events store 的事件流折叠成时间线条目。
  *
- * - 跳过 hiddenIds 里被清空水位标记的事件；
+ * - 跳过 hiddenIds 里被清空游标标记的事件；
  * - verdict（回复调用时刻）按 roundId 缓存，命中 decision（轮末统计回填）
  *   时把统计/失败信息合并进裁决卡，decision 自身不再成卡；
  * - 末尾按 MAX_ENTRIES 限长保尾，丢弃最旧条目。

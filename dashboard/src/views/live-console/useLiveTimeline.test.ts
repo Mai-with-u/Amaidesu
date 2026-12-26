@@ -1,6 +1,6 @@
 // useLiveTimeline.ts 时间线内容合成的测试
 //
-// 覆盖：实时条目重建节流、暂停冻结、清空水位（事件 id + 思考行时间水位）、
+// 覆盖：实时条目重建节流、暂停冻结、清空游标（事件 id + 思考行时间游标）、
 // Agent 组过滤（room 组始终可见）、回看加载触发与失败提示、统一 entries 出口。
 
 import { computed, effectScope, ref, type EffectScope, type Ref } from 'vue';
@@ -75,9 +75,9 @@ function thinkingRow(id: string, tsMs: number): ShowEntry {
 describe('useLiveTimeline', () => {
   let scope: EffectScope;
   let rawThinkingRows: Ref<ShowEntry[]>;
-  /** 模拟真实注入形状：useThinkingStream.liveThinkingRows 已按水位自过滤 */
+  /** 模拟真实注入形状：useThinkingStream.liveThinkingRows 已按游标自过滤 */
   let thinkingRows: Ref<ShowEntry[]>;
-  let watermark: Ref<number>;
+  let hiddenCursor: Ref<number>;
   let sessionMode: Ref<'live' | 'replay'>;
   let selectedSession: Ref<LiveSessionItem | null>;
 
@@ -87,8 +87,10 @@ describe('useLiveTimeline', () => {
     useWebSocketStore();
     scope = effectScope();
     rawThinkingRows = ref([]);
-    watermark = ref(0);
-    thinkingRows = computed(() => rawThinkingRows.value.filter(row => row.tsMs > watermark.value));
+    hiddenCursor = ref(0);
+    thinkingRows = computed(() =>
+      rawThinkingRows.value.filter(row => row.tsMs > hiddenCursor.value),
+    );
     sessionMode = ref('live');
     selectedSession = ref(null);
     timelineMock.mockResolvedValue({ data: { live_session_id: 1, items: [] } } as never);
@@ -105,7 +107,7 @@ describe('useLiveTimeline', () => {
     return scope.run(() =>
       useLiveTimeline({
         liveThinkingRows: thinkingRows,
-        thinkingHiddenBeforeMs: watermark,
+        thinkingHiddenBeforeMs: hiddenCursor,
         sessionMode,
         selectedSession,
       }),
@@ -155,7 +157,7 @@ describe('useLiveTimeline', () => {
     expect(composable.entries.value[399].tsMs).toBe(450);
   });
 
-  it('clearTimeline：事件按 id 隐藏、思考行按时间水位隐藏，新事件仍会进入', async () => {
+  it('clearTimeline：事件按 id 隐藏、思考行按时间游标隐藏，新事件仍会进入', async () => {
     const composable = mount();
     const store = useEventsStore();
     store.events = [danmakuEvent('e1', 1000)];
@@ -165,7 +167,7 @@ describe('useLiveTimeline', () => {
     rawThinkingRows.value = [thinkingRow('think-1', 5000)];
     composable.clearTimeline();
     expect(composable.entries.value).toHaveLength(0);
-    expect(watermark.value).toBe(5000);
+    expect(hiddenCursor.value).toBe(5000);
 
     // 清空后新事件不带走旧 id，照常入列
     store.events = [...store.events, danmakuEvent('e2', 6000)];

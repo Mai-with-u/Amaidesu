@@ -1,7 +1,7 @@
 """BiliDanmakuCollector（旧版轮询）的 API 响应处理与坏数据丢弃路径测试。
 
 覆盖目标（改前覆盖率 42%）：会话缺失跳过、非 200 状态、API 错误码、
-空列表、水位线过滤、emit 门控、缺文本/缺 uid 丢弃、网络错误分类处理。
+空列表、去重起点过滤、emit 门控、缺文本/缺 uid 丢弃、网络错误分类处理。
 不测真实网络请求；HTTP 交互全部注入假会话。
 """
 
@@ -26,11 +26,11 @@ class _FakeBus:
         self.events.append((event_name, payload))
 
 
-def make_collector(bus: Any = None, session: Any = None, watermark_ms: Any = None, **config: Any) -> Any:
+def make_collector(bus: Any = None, session: Any = None, dedup_start_ms: Any = None, **config: Any) -> Any:
     config.setdefault("room_id", 123)
     config.setdefault("poll_interval", 1)
     resolved_bus: Any = bus if bus is not None else _FakeBus()
-    return BiliDanmakuCollector(config=config, event_bus=resolved_bus, session=session, watermark_ms=watermark_ms)
+    return BiliDanmakuCollector(config=config, event_bus=resolved_bus, session=session, dedup_start_ms=dedup_start_ms)
 
 
 def make_danmaku(uid: Any = 1, text: str = "你好", ts: int = 0) -> Dict[str, Any]:
@@ -42,7 +42,7 @@ def api_ok(room: List[Dict[str, Any]]) -> FakeBiliResponse:
 
 
 def future_ts_seconds(offset: int = 10) -> int:
-    """比当前时间晚 offset 秒的时间戳（保证通过毫秒水位线过滤）。"""
+    """比当前时间晚 offset 秒的时间戳（保证通过毫秒去重起点过滤）。"""
     import time
 
     return int(time.time()) + offset
@@ -80,7 +80,7 @@ async def test_fetch_empty_room_list_yields_nothing() -> None:
     assert [item async for item in collector._fetch_and_process()] == []
 
 
-# ---------------- 正常数据与水位线 ----------------
+# ---------------- 正常数据与去重起点 ----------------
 
 
 async def test_fetch_yields_new_danmakus_sorted_and_publishes() -> None:
@@ -100,14 +100,14 @@ async def test_fetch_yields_new_danmakus_sorted_and_publishes() -> None:
     assert [p.content for p in payloads] == ["第一条", "第二条"]
     assert all(p.platform == "bilibili" for p in payloads)
     assert bus.events == [(CoreEvents.ROOM_MESSAGE_DANMAKU, p) for p in payloads]
-    assert collector._latest_timestamp == (ts + 2) * 1000  # noqa: SLF001 - 水位线无公有观察点
+    assert collector._latest_timestamp == (ts + 2) * 1000  # noqa: SLF001 - 去重起点无公有观察点
 
 
-async def test_fetch_filters_items_at_or_below_watermark() -> None:
+async def test_fetch_filters_items_at_or_below_dedup_start() -> None:
     ts_old = future_ts_seconds(-100)
     ts_new = future_ts_seconds(10)
     collector = make_collector(
-        watermark_ms=(ts_new - 5) * 1000,
+        dedup_start_ms=(ts_new - 5) * 1000,
         session=FakeBiliSession(response=api_ok([make_danmaku(uid=1, ts=ts_old), make_danmaku(uid=2, ts=ts_new - 5)])),
     )
 

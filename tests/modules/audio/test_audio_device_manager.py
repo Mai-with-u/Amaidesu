@@ -111,7 +111,7 @@ def test_get_device_info_uses_selected_then_default_device_and_none_without_eith
 
 
 class TestCallbackStreamBuffering:
-    """回调流持续预缓冲：攒够阈值开播后队列仍保留水位，句中欠载自动补零静音"""
+    """回调流持续预缓冲：攒够阈值开播后队列仍保留缓冲存量，句中欠载自动补零静音"""
 
     @pytest.fixture
     def big_manager(self) -> AudioDeviceManager:

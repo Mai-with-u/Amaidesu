@@ -1,4 +1,4 @@
-// useTtsWaterLevel.ts 的事件聚合与空窗警戒判定测试
+// useTtsQueueStatus.ts 的事件聚合与空窗警戒判定测试
 //
 // 覆盖：started/finished/failed/dropped 聚合（在途配对、失败计数、打断不计
 // 失败）、空窗口径（在途=0 / 无 settled=null / 距最近 settled）、2.5s 正常
@@ -10,10 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useEventsStore, useWebSocketStore } from '@/stores';
 import {
-  aggregateTtsWaterLevel,
+  aggregateTtsQueueSnapshot,
   isGapWarning,
-  useTtsWaterLevel,
-} from '@/composables/live/useTtsWaterLevel';
+  useTtsQueueStatus,
+} from '@/composables/live/useTtsQueueStatus';
 import type { WebSocketMessage, WsMessageType } from '@/types';
 
 vi.mock('@/api/websocket', () => ({
@@ -38,9 +38,9 @@ function event(
   return { id, type: type as WsMessageType, timestamp_ms: tsMs, data };
 }
 
-describe('aggregateTtsWaterLevel', () => {
+describe('aggregateTtsQueueSnapshot', () => {
   it('无事件：在途/失败为 0，空窗为 null（无从判定）', () => {
-    expect(aggregateTtsWaterLevel([], 10_000)).toEqual({
+    expect(aggregateTtsQueueSnapshot([], 10_000)).toEqual({
       inFlightCount: 0,
       failureCount: 0,
       gapMs: null,
@@ -53,7 +53,7 @@ describe('aggregateTtsWaterLevel', () => {
       event('2', 'tts.utterance.finished', 9_000, { utterance_id: 'utt_a' }),
       event('3', 'tts.utterance.started', 9_500, { utterance_id: 'utt_b' }),
     ];
-    expect(aggregateTtsWaterLevel(events, 10_000)).toEqual({
+    expect(aggregateTtsQueueSnapshot(events, 10_000)).toEqual({
       inFlightCount: 1,
       failureCount: 0,
       gapMs: 0,
@@ -65,7 +65,7 @@ describe('aggregateTtsWaterLevel', () => {
       event('1', 'tts.utterance.started', 8_000, { utterance_id: 'utt_a' }),
       event('2', 'tts.utterance.failed', 8_500, { utterance_id: 'utt_a' }),
     ];
-    expect(aggregateTtsWaterLevel(events, 10_000)).toEqual({
+    expect(aggregateTtsQueueSnapshot(events, 10_000)).toEqual({
       inFlightCount: 0,
       failureCount: 1,
       gapMs: 1_500,
@@ -77,7 +77,7 @@ describe('aggregateTtsWaterLevel', () => {
       event('1', 'tts.utterance.started', 8_000, { utterance_id: 'utt_a' }),
       event('2', 'tts.utterance.dropped', 8_500, { utterance_id: 'utt_a', reason: 'interrupted' }),
     ];
-    expect(aggregateTtsWaterLevel(events, 10_000)).toEqual({
+    expect(aggregateTtsQueueSnapshot(events, 10_000)).toEqual({
       inFlightCount: 0,
       failureCount: 0,
       gapMs: 1_500,
@@ -89,7 +89,7 @@ describe('aggregateTtsWaterLevel', () => {
       event('1', 'tts.utterance.finished', 7_000, { utterance_id: 'utt_a' }),
       event('2', 'tts.utterance.finished', 9_000, { utterance_id: 'utt_b' }),
     ];
-    expect(aggregateTtsWaterLevel(events, 10_000).gapMs).toBe(1_000);
+    expect(aggregateTtsQueueSnapshot(events, 10_000).gapMs).toBe(1_000);
   });
 });
 
@@ -102,7 +102,7 @@ describe('isGapWarning', () => {
   });
 });
 
-describe('useTtsWaterLevel（store 接线）', () => {
+describe('useTtsQueueStatus（store 接线）', () => {
   let scope: EffectScope;
 
   beforeEach(() => {
@@ -123,8 +123,8 @@ describe('useTtsWaterLevel（store 接线）', () => {
       event('2', 'tts.utterance.failed', 2_000, { utterance_id: 'utt_b' }),
       event('3', 'tts.utterance.started', 3_000, { utterance_id: 'utt_c' }),
     ];
-    const { waterLevel } = scope.run(() => useTtsWaterLevel())!;
-    expect(waterLevel.value.inFlightCount).toBe(2);
-    expect(waterLevel.value.failureCount).toBe(1);
+    const { queueStatus } = scope.run(() => useTtsQueueStatus())!;
+    expect(queueStatus.value.inFlightCount).toBe(2);
+    expect(queueStatus.value.failureCount).toBe(1);
   });
 });
