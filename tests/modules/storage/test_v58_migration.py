@@ -53,8 +53,8 @@ def test_v58_skips_missing_tables() -> None:
 
 
 def test_schema_version_is_current() -> None:
-    # 版本锁定随 SCHEMA_VERSION 推进更新（v60 落观众交往明细表时由 59 提到 60）
-    assert SCHEMA_VERSION == 60
+    # 版本锁定随 SCHEMA_VERSION 推进更新（v61 落观众头像链接列时由 60 提到 61）
+    assert SCHEMA_VERSION == 61
 
 
 async def test_full_chain_rewrites_existing_rows(store: SQLiteDatabase) -> None:
