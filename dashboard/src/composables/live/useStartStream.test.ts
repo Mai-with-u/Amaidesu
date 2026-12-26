@@ -212,6 +212,42 @@ describe('useStartStream', () => {
     expect(openMock).toHaveBeenCalledWith(expect.objectContaining({ kind: 'rehearsal' }));
   });
 
+  it('候选场：倒计时填 0 提交 duration_ms=0，仍走候场路径不直接开场', async () => {
+    storageStub();
+    getConfigMock.mockResolvedValue({
+      data: {
+        config: {
+          tts: { enabled: true },
+          prelive: { enabled: true, default_duration_ms: 180_000 },
+        },
+      },
+    } as never);
+    startPreliveMock.mockResolvedValue({
+      data: {
+        active: true,
+        kind: 'live',
+        title: '',
+        stream_url: '',
+        ends_at_ms: 0,
+        remaining_ms: 0,
+        duration_ms: 0,
+        maintenance: false,
+        maintenance_live_pk: null,
+        plan_report: { items: [], config_error: '' },
+      },
+    } as never);
+    const stream = await mounted();
+    stream.kind.value = 'live';
+    stream.preliveDurationSec.value = 0;
+
+    expect(await stream.submit()).toBe(true);
+    expect(startPreliveMock).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'live', duration_ms: 0 }),
+    );
+    expect(openMock).not.toHaveBeenCalled();
+    expect(stream.startedPrelive.value).toBe(true);
+  });
+
   it('load：可选集过滤主播/附属/弹幕变体，附属标注组装，首次回落现状', async () => {
     storageStub();
     const stream = await mounted();

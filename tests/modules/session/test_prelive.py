@@ -222,6 +222,24 @@ async def test_tick_fires_go_live_at_deadline() -> None:
     await bus.cleanup()
 
 
+async def test_zero_duration_enters_prelive_and_ticks_to_live_immediately() -> None:
+    """duration_ms=0 合法：候场照常落地，到点检查即刻触发转正式开播。"""
+    bus = EventBus()
+    clock = _Clock()
+    manager = _FakeSessionManager()
+    prelive = _make(bus, clock, manager)
+
+    status = await prelive.start(kind="live", duration_ms=0)
+    assert status["active"] is True
+    assert status["ends_at_ms"] == clock.now
+    assert status["remaining_ms"] == 0
+
+    assert await prelive.tick() is True
+    assert prelive.status()["active"] is False
+    assert manager.opened and manager.active_pk == 100
+    await bus.cleanup()
+
+
 async def test_live_maintenance_emits_events_and_switches_scenes() -> None:
     bus = EventBus()
     clock = _Clock()

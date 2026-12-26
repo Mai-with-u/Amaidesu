@@ -117,7 +117,7 @@
             <span class="ss-field-label">倒计时</span>
             <el-input-number
               v-model="preliveDurationSec"
-              :min="30"
+              :min="0"
               :max="3600"
               :step="30"
               size="small"

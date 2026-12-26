@@ -159,7 +159,11 @@ class PreliveCoordinator:
         }
 
     def validate_start(self, *, kind: SessionKind, duration_ms: Optional[int] = None) -> int:
-        """校验是否允许进入候场并返回有效倒计时毫秒数；不满足抛 PreliveError。"""
+        """校验是否允许进入候场并返回有效倒计时毫秒数；不满足抛 PreliveError。
+
+        ``duration_ms=0`` 合法：组件对齐、切场景、MaiGO 预签出照常执行，计时到点
+        检查即刻满足，进入候场后立即自动转正式开播。
+        """
         cfg = self._current_config()
         if not cfg.enabled:
             raise PreliveError("候场倒计时未启用（infra.toml [prelive].enabled=false）")
@@ -171,8 +175,8 @@ class PreliveCoordinator:
         if active_pk is not None:
             raise PreliveError(f"已有进行中场次 {active_pk}，请先结束后再进入候场")
         total = cfg.default_duration_ms if duration_ms is None else int(duration_ms)
-        if total <= 0:
-            raise PreliveError("倒计时时长必须大于 0")
+        if total < 0:
+            raise PreliveError("倒计时时长不能为负")
         return total
 
     # -------------------- 候场生命周期 --------------------

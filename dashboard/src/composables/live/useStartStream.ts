@@ -390,7 +390,7 @@ export function useStartStream() {
       if (preliveEnabled.value && kind.value === 'live') {
         const { data } = await liveSessionsApi.startPrelive({
           kind: kind.value,
-          duration_ms: Math.max(30, preliveDurationSec.value) * 1000,
+          duration_ms: Math.max(0, preliveDurationSec.value) * 1000,
           stream_url: preliveStreamUrl.value.trim() || undefined,
           component_plan: planRefs.value,
         });
