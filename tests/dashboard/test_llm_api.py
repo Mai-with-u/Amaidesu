@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, Dict
 
 import pytest
+from PIL import Image
 
 import src.modules.dashboard.api.llm as llm_api
 import src.modules.dashboard.services.llm_stats as llm_stats
+import src.modules.dashboard.services.request_thumbnails as request_thumbnails
 from src.modules.dashboard.dependencies import get_dashboard_server
 from src.modules.llm.embedding import EmbeddingError, EmbeddingSetup
 from src.modules.llm.quota import ProviderQuota, QuotaWindow
@@ -22,6 +27,12 @@ from tests.dashboard.fakes import database_stub
 
 MODEL_A = "test-model-a"
 MODEL_B = "test-model-b"
+
+
+@pytest.fixture(autouse=True)
+def _isolate_thumbnail_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """缩略缓存落盘目录指到临时目录，测试不写真实 ``data/``。"""
+    monkeypatch.setattr(request_thumbnails, "THUMBNAIL_CACHE_DIR", tmp_path / "request_thumbnails")
 
 
 @pytest.fixture
@@ -274,6 +285,125 @@ async def test_request_images_missing_payload_returns_404(llm_client, store, mon
     resp = await client.get("/api/v1/llm/history/img-gone/images")
     assert resp.status_code == 404
     assert "保留期" in resp.json()["detail"]
+
+
+def _solid_data_url(rgb: tuple[int, int, int], size: tuple[int, int], image_format: str) -> str:
+    """纯色图片的 data URL（缩略端点测试的正文素材）。"""
+    buffer = io.BytesIO()
+    Image.new("RGB", size, rgb).save(buffer, format=image_format)
+    return f"data:image/{image_format.lower()};base64,{base64.b64encode(buffer.getvalue()).decode('ascii')}"
+
+
+async def test_request_image_thumbnail_returns_scaled_first_image(
+    llm_client, store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """缩略端点回第一张图的 JPEG 缩略：最长边 256、等比缩放、长缓存头；第二张图不参与。"""
+    client = await llm_client()
+    await _seed_breakdown(store, "thumb-1", MODEL_A, 1_000)
+    payload = {
+        "request_params": {
+            "messages": [
+                {
+                    "role": "user",
+                    "parts": [{"type": "image", "image": _solid_data_url((200, 30, 30), (1024, 512), "PNG")}],
+                },
+                {
+                    "role": "user",
+                    "parts": [{"type": "image", "image": _solid_data_url((30, 30, 200), (512, 512), "JPEG")}],
+                },
+            ]
+        }
+    }
+    monkeypatch.setattr(llm_api, "read_llm_request_payload", lambda request_id, ts, writer: payload)
+
+    resp = await client.get("/api/v1/llm/history/thumb-1/images/thumbnail")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "image/jpeg"
+    assert "max-age=31536000" in resp.headers["cache-control"]
+    with Image.open(io.BytesIO(resp.content)) as thumb:
+        # 1024x512 等比缩到最长边 256 → 256x128；首像素仍是首图的红色（JPEG 有损，容忍色差）
+        assert thumb.size == (256, 128)
+        red, green, blue = thumb.convert("RGB").getpixel((0, 0))
+        assert abs(red - 200) < 20 and green <= 30 and blue <= 30
+
+
+async def test_request_image_thumbnail_unknown_id_returns_404(llm_client, store) -> None:
+    client = await llm_client()
+    resp = await client.get("/api/v1/llm/history/nonexistent/images/thumbnail")
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "请求不存在"
+
+
+async def test_request_image_thumbnail_missing_payload_returns_404(
+    llm_client, store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """库行在但诊断正文查不到（文件缺失/被清理）→ 404，与 images 端点同语义。"""
+    client = await llm_client()
+    await _seed_breakdown(store, "thumb-gone", MODEL_A, 1_000)
+    monkeypatch.setattr(llm_api, "read_llm_request_payload", lambda request_id, ts, writer: None)
+
+    resp = await client.get("/api/v1/llm/history/thumb-gone/images/thumbnail")
+    assert resp.status_code == 404
+    assert "保留期" in resp.json()["detail"]
+
+
+async def test_request_image_thumbnail_cache_hit_skips_payload_scan(
+    llm_client, store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """首次生成落盘缓存后，正文查不到（过保留期）也照样回缓存图，不再回查诊断文件。"""
+    client = await llm_client()
+    await _seed_breakdown(store, "thumb-cache", MODEL_A, 1_000)
+    payload = {
+        "request_params": {
+            "messages": [
+                {
+                    "role": "user",
+                    "parts": [{"type": "image", "image": _solid_data_url((10, 200, 10), (256, 256), "PNG")}],
+                }
+            ]
+        }
+    }
+    monkeypatch.setattr(llm_api, "read_llm_request_payload", lambda request_id, ts, writer: payload)
+    first = await client.get("/api/v1/llm/history/thumb-cache/images/thumbnail")
+    assert first.status_code == 200
+
+    monkeypatch.setattr(llm_api, "read_llm_request_payload", lambda request_id, ts, writer: None)
+    second = await client.get("/api/v1/llm/history/thumb-cache/images/thumbnail")
+    assert second.status_code == 200
+    assert second.content == first.content
+
+
+async def test_request_image_thumbnail_without_images_returns_404(
+    llm_client, store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """统计计数有图而正文无图片片段：按 404 降级（前端胶囊退化为纯文本）。"""
+    client = await llm_client()
+    await _seed_breakdown(store, "thumb-empty", MODEL_A, 1_000)
+    payload = {"request_params": {"messages": [{"role": "user", "parts": [{"type": "text", "text": "纯文本消息"}]}]}}
+    monkeypatch.setattr(llm_api, "read_llm_request_payload", lambda request_id, ts, writer: payload)
+
+    resp = await client.get("/api/v1/llm/history/thumb-empty/images/thumbnail")
+    assert resp.status_code == 404
+
+
+async def test_request_image_thumbnail_corrupt_image_returns_404(
+    llm_client, store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """首图是解不开的脏数据：按 404 降级，且不落缓存。"""
+    client = await llm_client()
+    await _seed_breakdown(store, "thumb-corrupt", MODEL_A, 1_000)
+    payload = {
+        "request_params": {
+            "messages": [
+                {"role": "user", "parts": [{"type": "image", "image": "data:image/jpeg;base64,not-valid-base64!!"}]}
+            ]
+        }
+    }
+    monkeypatch.setattr(llm_api, "read_llm_request_payload", lambda request_id, ts, writer: payload)
+
+    resp = await client.get("/api/v1/llm/history/thumb-corrupt/images/thumbnail")
+    assert resp.status_code == 404
+    assert list(request_thumbnails.THUMBNAIL_CACHE_DIR.glob("*")) == []
 
 
 async def test_request_stats_batch_includes_image_count(llm_client, store) -> None:

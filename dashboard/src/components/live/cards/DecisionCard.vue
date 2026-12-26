@@ -109,6 +109,7 @@ const showRaw = ref(false);
       <RequestImagesEntry
         :request-id="entry.llmRequestId"
         :image-count="host.imageCountOf(entry)"
+        label="决策时视角"
       />
       <CardMenu v-if="entry.llmRequestId || rawOf(entry)">
         <a

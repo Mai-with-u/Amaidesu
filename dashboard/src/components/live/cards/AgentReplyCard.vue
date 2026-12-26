@@ -58,6 +58,7 @@ function detailStepOf(entry: CardProps['entry']): number {
       <RequestImagesEntry
         :request-id="entry.llmRequestId"
         :image-count="host.imageCountOf(entry)"
+        label="决策时视角"
       />
       <a
         v-if="entry.llmRequestId"

@@ -5,9 +5,10 @@
 // 结构断言；取数行为（懒取 / 缓存 / 失败文案 / 图片列表）在
 // useRequestImages.test.ts 用真实单元测试覆盖。
 //
-// 守护的语义：图片数无值或 0 时组件整体不渲染；点击弹层（非 hover）才懒取；
-// 缩略图带全量 preview-src-list（点击进全屏查看器可切换）；三张带请求指针的
-// 卡片（决策 / 发言 / Agent 响应）都接了入口，ToolCard 不接。
+// 守护的语义：图片数无值或 0 时组件整体不渲染；胶囊内嵌首图缩略（地址走 api 层
+// 助手、失败退纯文本）；点击弹层（非 hover）才懒取；弹层缩略图带全量
+// preview-src-list（点击进全屏查看器可切换）；决策语境传「决策时视角」标签；
+// 三张带请求指针的卡片（决策 / 发言 / Agent 响应）都接了入口，ToolCard 不接。
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -51,6 +52,26 @@ describe('请求图片入口胶囊', () => {
   it('取数逻辑在 useRequestImages（组件不做请求细节）', () => {
     expect(sfcSource).toContain("from '@/composables/live/useRequestImages'");
     expect(sfcSource).not.toMatch(/llmApi\./);
+  });
+
+  it('胶囊内嵌首图缩略：地址走 api 层助手、原生懒加载、失败只隐藏图退纯文本', () => {
+    expect(sfcSource).toContain("from '@/api'");
+    expect(sfcSource).toContain('requestImageThumbnailUrl');
+    expect(sfcSource).toContain('lazy');
+    expect(sfcSource).toContain('v-if="!thumbFailed"');
+    expect(sfcSource).toContain('@error="thumbFailed = true"');
+  });
+
+  it('label 默认「图片」，悬停提示按语境区分（决策语境点明是做决定时看到的画面）', () => {
+    expect(sfcSource).toContain("label: '图片'");
+    expect(sfcSource).toContain('该次请求挂载的图片');
+    expect(sfcSource).toContain('做该决定时模型看到的画面');
+  });
+
+  it('决策与 Agent 响应卡传「决策时视角」，发言卡保持默认', () => {
+    expect(cardSource('DecisionCard.vue')).toContain('label="决策时视角"');
+    expect(cardSource('AgentReplyCard.vue')).toContain('label="决策时视角"');
+    expect(cardSource('SpeechCard.vue')).not.toContain('label=');
   });
 
   it('决策 / 发言 / Agent 响应三卡都接了入口，其余卡不接', () => {

@@ -51,3 +51,11 @@ export const llmApi = {
   testModel: (request: LLMModelTestRequest) =>
     api.post<LLMModelTestResponse>('/llm/models/test', request, { timeout: 60000 }),
 };
+
+/**
+ * 单次请求首图缩略图的字节流地址：前缀与 axios 实例的 baseURL（/api/v1）同源，
+ * 供 <el-image> 原生直连（问题反馈 snapshotUrl 同款先例，不走 axios）。
+ */
+export function requestImageThumbnailUrl(requestId: string): string {
+  return `/api/v1/llm/history/${encodeURIComponent(requestId)}/images/thumbnail`;
+}

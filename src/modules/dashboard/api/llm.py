@@ -7,7 +7,7 @@ LLM 管理 API
 import asyncio
 from typing import TYPE_CHECKING, Annotated, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from src.modules.dashboard.dependencies import get_dashboard_server
 from src.modules.dashboard.schemas.llm import (
@@ -38,16 +38,23 @@ from src.modules.dashboard.services.llm_stats import (
     merge_payload_from_file,
 )
 from src.modules.dashboard.services.model_test import find_saved_provider, test_model_connectivity
+from src.modules.dashboard.services.request_thumbnails import (
+    generate_and_cache_thumbnail,
+    read_thumbnail_cache,
+)
 from src.modules.llm.readers import (
     read_llm_request_payload,
     read_request_breakdown,
 )
 from src.modules.llm.quota import ProviderQuota
+from src.modules.logging import get_logger
 
 if TYPE_CHECKING:
     from src.modules.dashboard.server import DashboardServer
 
 router = APIRouter()
+
+logger = get_logger("LLMApi")
 
 # 类型别名，用于依赖注入
 ServerDep = Annotated["DashboardServer", Depends(get_dashboard_server)]
@@ -377,4 +384,50 @@ async def get_request_images(request_id: str, server: ServerDep) -> LLMRequestIm
     return LLMRequestImagesResponse(
         request_id=request_id,
         images=extract_image_data_urls(payload.get("request_params")),
+    )
+
+
+@router.get("/history/{request_id}/images/thumbnail")
+async def get_request_image_thumbnail(request_id: str, server: ServerDep) -> Response:
+    """取单次请求首图的内联缩略（时间线卡片图片胶囊直接可看，点击弹层仍走 images 端点）。
+
+    404 语义与 images 端点一致：请求行不存在、正文缺失/过保留期同文案；正文
+    无图或首图解码失败（脏数据）也按 404 处理，前端胶囊退化为纯文本。缩略是
+    派生数据（请求正文不可变），按 request_id 落盘缓存，命中直接回图、不回查
+    诊断文件——正文过保留期后缓存图照常回。
+    """
+    llm_repo = server.repo("llm")
+    if llm_repo is None:
+        raise HTTPException(status_code=404, detail="请求不存在")
+    row = await llm_repo.get_llm_request_by_id(request_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="请求不存在")
+
+    cached = read_thumbnail_cache(request_id)
+    if cached is not None:
+        return _thumbnail_response(cached)
+
+    payload = await asyncio.to_thread(
+        read_llm_request_payload, request_id, int(row.get("timestamp_ms") or 0), server.diagnostics_writer
+    )
+    if payload is None:
+        raise HTTPException(status_code=404, detail="请求正文已过保留期或不存在")
+    images = extract_image_data_urls(payload.get("request_params"))
+    if not images:
+        # 统计计数说有图而正文里没有，属于数据不一致；胶囊按无图降级
+        logger.warning(f"请求 {request_id} 统计有图但正文无图片片段，缩略按 404 降级")
+        raise HTTPException(status_code=404, detail="请求无可用图片")
+    thumbnail = await asyncio.to_thread(generate_and_cache_thumbnail, request_id, images[0])
+    if thumbnail is None:
+        raise HTTPException(status_code=404, detail="请求无可用图片")
+    return _thumbnail_response(thumbnail)
+
+
+def _thumbnail_response(content: bytes) -> Response:
+    """缩略字节响应：JPEG + 长缓存（派生数据按 request_id 不可变，浏览器缓存
+    挡住同指针多卡的重复请求）。"""
+    return Response(
+        content=content,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
     )
