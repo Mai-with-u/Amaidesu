@@ -12,8 +12,6 @@ from src.agents.minecraft.attention_matrix import items_tossed_line
 from src.agents.minecraft.chosen_death import is_chosen_death
 from src.agents.minecraft.context import (
     FACTS_KEY,
-    STATE_KEY,
-    invalidate_world_summaries,
     is_pinned_message,
     json_text,
 )
@@ -25,13 +23,12 @@ from src.agents.minecraft.goal_records import (
     goal_label,
     pause_notice,
 )
-from src.agents.minecraft.wait_progress import Coords, self_coords, watchdog_wakeup_notice
 from src.agents.minecraft.interaction_throttle import player_key_of
 from src.agents.minecraft.maicraft import (
     AWAITING_ANSWER,
+    GOAL,
     OBSERVE,
     PAUSED,
-    GOAL,
     GoalRun,
     goal_id_of_task,
     goal_run_of,
@@ -50,17 +47,17 @@ from src.agents.minecraft.others_things import spoken_line as others_things_line
 from src.agents.minecraft.player_body_language import PLAYER_BODY_LANGUAGE
 from src.agents.minecraft.player_interactions import player_of, tossed_gift_fact
 from src.agents.minecraft.social_gifts import gift_notice
-from src.agents.minecraft.social_rules import SOCIAL_RULES_MSG_KEY
 from src.agents.minecraft.sparring import spar_outcome_line
+from src.agents.minecraft.wait_progress import Coords, self_coords, watchdog_wakeup_notice
 from src.agents.minecraft.world_identity import WorldChange
 from src.modules.events.payloads.tasks import TaskChangedPayload
 from src.modules.tools.models import ToolInvocation
 from src.modules.utils.time_utils import now_ms
 
 from .agent_tools import _mutates_known_places
-from .config import MINECRAFT_PROFILE, _GAME
+from .config import _GAME, MINECRAFT_PROFILE
 
-# 抗折叠钉住规矩固定层消息标记：挂在固定层（带 FACTS_KEY），随 minecraft_rules 变动原地刷新
+# 固定规矩消息标记：挂在固定层（带 FACTS_KEY），随 minecraft_rules 变动原地刷新
 PINNED_RULES_MSG_KEY = "_minecraft_pinned_rules"
 
 
@@ -216,6 +213,9 @@ class GoalTrackMixin:
         if kind in ("character_died", "died", "respawned", "dimension_changed"):
             # 死亡、重生、换维度后现场或可试的做法可能已经变了，允许后续失败按新状态重新计数
             self._repeat_failures.note_state_change()
+            # 身体变化使旧位置和物品读数失效，原目标和已完成部分仍保留。
+            self._last_self_coords = None
+            self._inventory_readings_cache.clear()
             if kind in ("character_died", "died"):
                 self._last_death_at_ms = self._wall_clock_ms()
         if kind == "items_tossed":
@@ -552,8 +552,19 @@ class GoalTrackMixin:
 
     async def _on_world_identified(self, change: WorldChange) -> None:
         """认出存档：进程启动后第一次认出加载该存档持久化的笔记与待办；换存档时先落库旧存档再切到新存档。"""
-        if change.switched and change.before is not None and self._mc_state.dirty:
-            await self._save_work_docs_for(change.before.id, change.before.name)
+        if change.switched and change.before is not None:
+            self._cancel_resume_dialogue()
+            self._recent_history.switch_world(self._messages, self._history_archive)
+            self._prefix_guard.expect_rewrite("切换存档，重新读取当前世界")
+            self._short_term_memory.clear_session()
+            self._chat_gate.clear_pending_windows()
+            self._pending_chat_texts.clear()
+            self._pending_chat_players.clear()
+            self._pending_chat_senders.clear()
+            self._inventory_readings_cache.clear()
+            self._recent_evidence.clear()
+            if self._mc_state.dirty:
+                await self._save_work_docs_for(change.before.id, change.before.name)
         if change.switched:
             # 检测到角色切换到另一个存档时，先按复位登记表（换存档档）清空旧存档公共规矩、承诺表、
             # 上次位置与附近玩家等旧世界状态，防止旧世界维度与状态串进新世界（清理项清单见 cycle_reset.py 登记表）
@@ -561,6 +572,7 @@ class GoalTrackMixin:
         self._commitment_ledger_dirty = True
         self._known_places_dirty = True
         self._mc_state.switch_world(change.after.id)
+        self._start_resume_dialogue()
         await self._ensure_world_work_docs_loaded(change.after.id, change.after.name)
         await self._refresh_world_social_rules(change.after.id)
         await self._skill_support.refresh_learned_skills(change.after.id)
@@ -582,24 +594,6 @@ class GoalTrackMixin:
         self._solo_pacing.reset()
         if self._in_lead_mode:
             self._solo_pacing.enter_lead()
-        # 换存档时作废在跑的后台折叠/集中整理、旧存档的历史摘要、旧存档的目标终态与推理判断旁注
-        self._fold_epoch += 1
-        self._fold_job.abandon()
-        self._idle_prep.abandon()
-        if any(msg.get(SOCIAL_RULES_MSG_KEY) or msg.get(STATE_KEY) for msg in self._messages):
-            # 任务中途换存档时一并摘除旧存档开局公共规矩与旧世界任务状态快照，新存档续做将按新世界重出完整状态
-            self._messages[:] = [
-                msg for msg in self._messages if not msg.get(SOCIAL_RULES_MSG_KEY) and not msg.get(STATE_KEY)
-            ]
-            self._shown_context = {}
-            self._prefix_guard.expect_rewrite("换存档清退旧任务状态与公共规矩")
-        if invalidate_world_summaries(
-            self._messages,
-            before_label=before,
-            after_id=change.after.id,
-            after_label=after,
-        ):
-            self._prefix_guard.expect_rewrite("换存档作废旧摘要")
         self._goal_records.clear_finished()
         self._delegations.clear_reply_notes()
         if not self._task_run_state.finished:
@@ -625,12 +619,15 @@ class GoalTrackMixin:
                     or self._current_session_id is None
                     or record.updated_session_id != self._current_session_id
                 )
+                if self._mc_state.world_id != save_id:
+                    return
                 self._mc_state.apply_persisted_docs(
                     notebook=record.notebook,
                     todos=record.todos,
                     pinned_rules=record.pinned_rules,
                     from_last_session=from_last_session,
-                    keep_active_todos=not self._task_run_state.finished,
+                    # 主控接续同一存档，即使已开始第一轮也要读回待办。独立委派仍只使用本单待办。
+                    keep_active_todos=not self._in_lead_mode and not self._task_run_state.finished,
                 )
             else:
                 self._mc_state.loaded_from_repo = True
@@ -639,7 +636,7 @@ class GoalTrackMixin:
         self._sync_short_term_work_docs()
 
     def _format_pinned_rules_message(self) -> Optional[Dict[str, Any]]:
-        """构造抗折叠钉住规矩固定层消息（长期规矩 + 本场临时硬拒绝）；双空时返回 None 不占槽位。"""
+        """构造固定规矩消息（长期规矩 + 本场临时硬拒绝）；双空时返回 None 不占槽位。"""
         lines: List[str] = [f"- [P{idx}·长期] {text}" for idx, text in enumerate(self._mc_state.pinned_rules, start=1)]
         lines.extend(f"- [S{idx}·本场] {text}" for idx, text in enumerate(self._mc_state.session_rules, start=1))
         if not lines:
@@ -655,7 +652,7 @@ class GoalTrackMixin:
         }
 
     def _sync_pinned_rules_message(self, messages: List[Dict[str, Any]], *, expect_rewrite: bool = False) -> None:
-        """在推理消息流的固定层前缀原地同步钉住规矩消息，保证不被后台折叠或笔记覆写冲淡。"""
+        """在推理消息流的固定层前缀原地同步钉住规矩消息，独立于操作历史和笔记。"""
         if not messages:
             return
         new_msg = self._format_pinned_rules_message()

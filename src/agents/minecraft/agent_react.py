@@ -7,20 +7,24 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 import uuid
-from datetime import datetime
 from collections import Counter
-from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from src.agents.minecraft.batch_termination import (
     DELIVERY_REMINDER as DELIVERY_REMINDER,
+)
+from src.agents.minecraft.batch_termination import (
     DELIVERY_REMINDER_WHILE_WAITING as DELIVERY_REMINDER_WHILE_WAITING,
+)
+from src.agents.minecraft.batch_termination import (
     UNDELIVERED_REPORT_MESSAGE as UNDELIVERED_REPORT_MESSAGE,
+)
+from src.agents.minecraft.batch_termination import (
     BatchTermination,
     DelegationBatchTermination,
     LeadBatchTermination,
@@ -29,12 +33,12 @@ from src.agents.minecraft.commentary_guard import CONDITION_EVIDENCE_MISMATCH, G
 from src.agents.minecraft.context import (
     FACTS_KEY,
     INSTRUCTION_KEY,
-    STATE_KEY,
     close_interrupted_calls,
     json_text,
     strip_unsendable,
     trim_task_instructions,
 )
+from src.agents.minecraft.context_fold import RECALL_TOOL
 from src.agents.minecraft.cycle_reset import ENTRY_SCOPES, apply_cycle_reset
 from src.agents.minecraft.lead_mode import (
     LEAD_HANDOVER_BRIEF_PREFIX,
@@ -42,8 +46,8 @@ from src.agents.minecraft.lead_mode import (
     SILENCE_NUDGE_PREFIX,
 )
 from src.agents.minecraft.maicraft import (
-    OBSERVE,
     GOAL,
+    OBSERVE,
     MaicraftReply,
     doc_key_of,
     goal_run_of,
@@ -55,8 +59,8 @@ from src.agents.minecraft.notice_router import (
     interaction_notice,
 )
 from src.agents.minecraft.social_rules import SOCIAL_RULES_MSG_KEY, WORLD_SOCIAL_RULES_KEY
-from src.agents.minecraft.statement_guard import review_commentary
 from src.agents.minecraft.state import WakeEvenIdle
+from src.agents.minecraft.statement_guard import review_commentary
 from src.agents.minecraft.stop_receipt import GoalStopOutcome, cancel_receipt, stop_goal_label, stop_receipt
 from src.agents.minecraft.task_state import TaskRunState
 from src.agents.minecraft.wake_queue import opens_task
@@ -69,7 +73,6 @@ from src.modules.llm.payload import Response, ToolCall, response_to_assistant_me
 from src.modules.utils.time_utils import now_ms
 
 from .config import MINECRAFT_PROFILE
-
 
 # 模型调用失败、身体停下时主播看一眼读到的说法（她本人的口吻）：暂时性失败再派一次活就会重试；
 # 游戏侧模型因余额、鉴权或持续连不上而彻底用不了时，明说派活没用、等运营处理，免得主播反复重派撤单；
@@ -546,7 +549,6 @@ class ReActMixin:
         await self._skill_support.refresh_learned_skills()
         system_message = self._system_message()
         tool_defs = self._tool_definitions()
-        await self._settle_idle_compaction(tool_defs)
         if not self._messages:
             self._messages.append(dict(system_message))
         messages = self._messages
@@ -557,15 +559,6 @@ class ReActMixin:
                 await self._refresh_commitment_ledger()
                 if self._known_places_dirty or not self._known_places_cache:
                     await self._refresh_known_places()
-            # 后台目标有了结果先恢复原目标、待办与目标状态，再让模型解释这次通知。
-            # 这条是任务状态、不算固定层：每次叫醒都插一条，当成固定层会把可折区间切碎（见 STATE_KEY）
-            messages.append(
-                {
-                    "role": "user",
-                    "content": "[继续原游戏任务]\n" + json_text(self._continue_task_context()),
-                    STATE_KEY: True,
-                }
-            )
         return _BatchStepState(
             messages=messages,
             system_message=system_message,
@@ -576,11 +569,11 @@ class ReActMixin:
         )
 
     async def _assemble_step_context(self, loop: _BatchStepState) -> bool:
-        """步前上下文装配：消费唤醒队列、按序挂各注入点、折叠与编号，产出本次请求消息。
+        """消费唤醒队列，按历史策略组织操作记录，最后装配本次请求。
 
         注入点顺序（与原实现一致）：队列消费与任务开批 → 解说前提守卫快照 → 开局资料与
         存档公共规矩 → 委派标记进行中 → 钉住规矩同步 → 回声剥离与步级回执/旁听/闪念附尾 →
-        主控态尾部状态刷新 → 工具定义重算 → 折叠三道（换折叠、编号、上下文准备）→
+        主控态尾部状态刷新 → 工具定义重算 → 预算核对与原文存取→
         行动步画面 → 前缀缓存守卫。
 
         Returns:
@@ -627,8 +620,6 @@ class ReActMixin:
                     loop.batch_epoch = self._release_epoch
                 # 读到主播的递话或新委派：卡住时问的那个问题算有人答了；开新任务时也不再有在等的问题
                 self._set_open_question("")
-                # 简报全文只由固定层那条消息持有：任务指令清单里记一行引用，
-                # 每份全量任务状态交付（首次叫醒、补发、集中整理重置）不再重复携带全文
                 brief_entry = isinstance(content, str) and content.startswith(LEAD_HANDOVER_BRIEF_PREFIX)
                 self._task_instructions.append(LEAD_HANDOVER_BRIEF_TASK_ENTRY if brief_entry else content)
                 self._task_instructions[:] = trim_task_instructions(self._task_instructions)
@@ -641,12 +632,26 @@ class ReActMixin:
                 self._delegations.absorb(task_id)
             incoming: Dict[str, Any] = {"role": "user", "content": content}
             if opened and started_new:
-                # 只有开新任务的委派原话钉在固定层；中途补充留在普通历史，可随演进被折叠或摘要吸收
+                # 只有开新任务的委派原话钉在固定层；中途补充留在普通历史，需要时可查原文
                 incoming[INSTRUCTION_KEY] = True
             if isinstance(content, str) and content.startswith(SILENCE_NUDGE_PREFIX):
                 # 本步刚把 [直播间静默提醒] 喂给模型：标记首次解说豁免条件①，避免宿主催暖场反被 2 秒窗拦截
                 self._pending_silence_nudge_commentary = True
             loop.messages.append(incoming)
+            if (
+                incoming.get(INSTRUCTION_KEY)
+                and content.startswith(LEAD_HANDOVER_BRIEF_PREFIX)
+                and self._lead_handover_context is not None
+            ):
+                previous = self._lead_handover_context.memory_brief.strip()
+                if previous:
+                    loop.messages.append(
+                        {
+                            "role": "user",
+                            "content": "[交接时的历史记忆与承诺] 这是此前的记录，现场变化以之后的观察为准。\n"
+                            + previous,
+                        }
+                    )
         # 解说前提守卫的步开始快照：排空唤醒队列后、推理前，给当前受守卫的未决目标名单拍照
         # （通过 pending_issuance 同源排除非世界状态变更辅助能力）。本步推理期间有快照里的目标变为终态时，
         # 稍后的解说提交按"写作期间依据变了"拒回
@@ -657,9 +662,6 @@ class ReActMixin:
                 await self._save_work_docs()
             seq_before_open = self._social_rules.load_seq
             await self._skill_support.append_opening_bundle(loop.messages)
-            # 开局资料里已带全量背包读数：置脏标记待追加，第二步起的尾部任务状态就带上权威读数，
-            # 头部那份被折叠吞掉也不丢背包
-            self._seed_shown_inventory_readings()
             # 开局代读中的 observe(self) 可能刚认出存档并加载出该存档的 world 自建技能；
             # 首步尚未发往 LLM，趁发请求前同步刷新系统提示词里的技能目录段，确保首步即可见且不破坏后续前缀缓存
             refreshed_system = self._system_message()
@@ -694,12 +696,11 @@ class ReActMixin:
             if self._in_lead_mode:
                 await self._refresh_commitment_ledger()
                 await self._refresh_known_places()
-                self._append_lead_tail_state_if_changed(loop.messages)
                 await self._append_opening_intent_flash(loop.messages, current_save_id=current_save_id)
         if not self._interaction_only:
             # 只回应互动的一批不碰委派记录：等主播定夺的委派要一直显示在等定夺，不能被一次蹲起改回进行中
             self._delegations.mark_running()
-        # 推理前确保抗折叠钉住规矩固定层与当前状态同步（无规矩时不占槽位，有规矩时紧跟固定前缀）
+        # 推理前确保固定规矩与当前状态同步（无规矩时不占槽位，有规矩时紧跟固定前缀）
         self._sync_pinned_rules_message(loop.messages, expect_rewrite=False)
         # 主控态正常推理步前拼入未读的 [直播间刚说过] 回执、远处 [游戏公屏旁听]、地标与环节切换 [脑中闪过]（均只附尾、保前缀缓存）；
         # 若上一步刚成功触发 framework_commentary 并出声，紧邻步先剔除异步稍晚落入的自产 game_commentary 回声，
@@ -713,26 +714,15 @@ class ReActMixin:
         await self._append_pending_intent_flash(loop.messages, step_start_len=step_start_len)
         # 主控态若本步前发生过承诺更正、交付事实、设施档案变更、背包读数变化、新交互玩家、换档或跨维度，
         # 按需刷新并仅在变化且非空时挂入尾部状态
-        if self._in_lead_mode and (
-            self._commitment_ledger_dirty or self._known_places_dirty or self._inventory_readings_dirty
-        ):
+        if self._in_lead_mode and (self._commitment_ledger_dirty or self._known_places_dirty):
             if self._commitment_ledger_dirty:
                 await self._refresh_commitment_ledger()
             if self._known_places_dirty:
                 await self._refresh_known_places()
-            self._append_lead_tail_state_if_changed(loop.messages)
         # 每步重算一次按名称排序的工具定义，确保运行中动态放行/收回的跨 Agent 工具即时生效且未变时零破坏
         loop.tool_defs = self._tool_definitions()
         loop.steps += 1
 
-        # 先换上后台写好的折叠、给新消息编号，再看预算；过了折叠线就在后台请模型折叠，这一步照常行动
-        self._apply_ready_folds(loop.messages, loop.tool_defs)
-        self._number_messages(loop.messages)
-        if not await self._prepare_context(loop.messages, loop.tool_defs):
-            return False
-        if self._fold_enabled:
-            # 行动期间也在后台备好整理：先请模型折叠，跟不上时再起集中整理；角色都不用等
-            self._schedule_idle_compaction(loop.messages, loop.tool_defs)
         self._task_steps += 1
 
         # 图纸完成通知从这一轮起算已进对话：通知先到而模型随后让出时，不再按"在跑"挂起
@@ -742,7 +732,9 @@ class ReActMixin:
         await self._attach_step_picture()
         # 上一步看过的截图与当前时刻行只挂在这一次请求尾部，不写回历史：下一步请求时它们已消失，
         # 历史前缀与这一次逐字一致，缓存照常命中；画面内容由模型这一步的说明带下去
-        loop.request_messages = [*loop.messages, *_build_request_tail(self._transient_images.drain())]
+        tail = _build_request_tail(self._transient_images.drain())
+        tail = self._recent_request_tail(loop.messages, loop.tool_defs, tail)
+        loop.request_messages = [*loop.messages, *tail]
         self._prefix_guard.observe(loop.messages)
         return True
 
@@ -930,7 +922,6 @@ class ReActMixin:
             if has_bg_work:
                 if tracked:
                     await self._stand_for_goals(tracked)
-                self._schedule_idle_compaction(loop.messages, loop.tool_defs)
                 self._logger.info(
                     f"主控步仅调用 framework_commentary 且后台有运行中目标，直接让出等待（{loop.steps} 步）"
                 )
@@ -942,7 +933,6 @@ class ReActMixin:
                 if tracked:
                     self._logger.info("连续两轮只读无推进，已替它让出，等目标事件唤醒")
                     await self._stand_for_goals(tracked)
-                    self._schedule_idle_compaction(loop.messages, loop.tool_defs)
                     return _StepFlow.END_BATCH
                 # 没有在跑的目标就没有唤醒源，不能替它让出：重置提醒，让下一轮再次提醒
                 loop.polling_reminded = False
@@ -1070,14 +1060,10 @@ class ReActMixin:
                     self._wake_event.set()
                 return result, _StepFlow.END_BATCH
             result.read_only_round &= self._call_is_read_only(call.name, arguments)
-            receipt: Dict[str, Any] = {
-                "role": "tool",
-                "tool_call_id": call.id,
-                "content": json.dumps(observation, ensure_ascii=False, default=str),
-            }
-            # 查阅到的说明书类结果（静态文档）打文档键标记：豁免折叠与收起，模型看不到这个内部键
-            doc_key = doc_key_of(call.name, arguments, observation)
-            if doc_key:
+            receipt = self._recent_history.receipt(
+                self._history_archive, call.id, observation, expand=call.name == RECALL_TOOL, arguments=arguments
+            )
+            if doc_key := doc_key_of(call.name, arguments, observation):
                 receipt[DOC_KEY] = doc_key
             loop.messages.append(receipt)
         return result, _StepFlow.PROCEED
@@ -1121,32 +1107,21 @@ class ReActMixin:
             self._spoken_echo_buffer.push(entry.text, source=entry.source, timestamp_ms=entry.timestamp_ms)
 
     def _restart_conversation(self, messages: List[Dict[str, Any]], system_message: Dict[str, Any]) -> None:
-        """这段对话发不出去：整段丢掉，只留系统说明、开任务原话与任务事实重开；原指令、待办、目标记录照旧。
+        """这段对话发不出去：整段丢掉，只留系统说明与任务事实重开；原指令、待办、目标记录照旧。
 
         重开后由调用方补一份开局资料，模型按事实与新读的现场接着做，不必等主播重新派活。
         """
-        facts = self._current_task_context()
-        # 开任务原话（带 INSTRUCTION_KEY，如固定层简报、委派原话）逐字保留：任务状态的指令清单里
-        # 简报只留一行引用，重开时不在历史里留住原话，模型就没有地方读到它
-        pinned = [deepcopy(message) for message in messages if message.get(INSTRUCTION_KEY)]
-        messages[:] = [
-            dict(system_message),
-            *pinned,
-            {"role": "user", "content": "[原任务事实与已有证据]\n" + json_text(facts), FACTS_KEY: True},
-            {"role": "user", "content": _RESTART_NOTICE},
-        ]
+        self._recent_history.archive_completed(messages, self._history_archive)
+        pinned = [message for message in messages if message.get(INSTRUCTION_KEY)]
+        restored = {
+            "role": "user",
+            "content": "[原任务事实与已有证据]\n" + json_text({"original_instructions": self._task_instructions[:1]}),
+            FACTS_KEY: True,
+        }
+        messages[:] = [dict(system_message), *pinned, restored, {"role": "user", "content": _RESTART_NOTICE}]
         self._sync_pinned_rules_message(messages, expect_rewrite=False)
-        self._shown_context = deepcopy(facts)
-        if self._in_lead_mode:
-            self._shown_commitment_ledger = deepcopy(self._commitment_ledger_cache)
-            self._shown_known_places = deepcopy(self._known_places_cache)
-        # 丢掉的那段对话里看过的截图也一并作废；在写的折叠提议与集中整理对应的历史已经没了，
-        # 当场作废：集中整理写完会就地改写历史，晚一步就把旧摘要写进重开后的对话
         self._transient_images.drain()
         self._skill_support.reset_read_window()
-        self._fold_epoch += 1
-        self._fold_job.abandon()
-        self._idle_prep.abandon()
         self._prefix_guard.expect_rewrite("对话发不出去，按任务事实重开")
 
     async def _start_new_task(self, messages: List[Dict[str, Any]], system_message: Dict[str, Any]) -> None:
@@ -1160,16 +1135,8 @@ class ReActMixin:
         self._step_picture_budget.reset()
         self._skill_support.reset_read_window()
         self._prefix_guard.expect_rewrite("开新任务")
-        self._context_compactor.checkpoints = 0
-        # 上个任务的折叠块与请折叠的节奏都不带进新任务；后台还在写的折叠与集中整理当场作废，
-        # 否则集中整理写完会把上个任务的摘要套到新任务的历史上
-        self._folds.clear()
-        self._fold_pacer.reset()
-        self._fold_no_range_logged = 0
-        self._fold_epoch += 1
-        self._fold_job.abandon()
-        self._idle_prep.abandon()
-        self._shown_context = {}
+        self._history_archive.clear()
+        self._recent_history.clear()
         # 按复位登记表（开新任务档）清上一单的记录与节流痕迹（清理项清单见 cycle_reset.py 登记表）
         await apply_cycle_reset(self, ENTRY_SCOPES["start_new_task"])
         # 新任务只带系统说明和新指令：若是 replace 替换上一件未完成任务，先附上紧凑 [交接摘要] 保留近期动作记忆；

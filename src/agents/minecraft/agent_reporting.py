@@ -12,9 +12,6 @@ from src.agents.minecraft.commentary_guard import GuardRejection
 from src.agents.minecraft.context import (
     prune_sent_chat_supplements,
 )
-from src.agents.minecraft.context_fold import (
-    FOLD_GUIDE_FALLBACK,
-)
 from src.agents.minecraft.lead_mode import (
     LEAD_MODE_PROMPT_SECTION,
 )
@@ -186,21 +183,15 @@ class ReportingMixin:
     def _system_message(self) -> Dict[str, Any]:
         """任务历史开头的系统消息；附技能目录时带计量标注，上下文面板据此把它记入技能段。"""
         catalog = self._skill_support.catalog_section()
-        message: Dict[str, Any] = {"role": "system", "content": self._system_prompt() + self._fold_guide() + catalog}
+        message: Dict[str, Any] = {
+            "role": "system",
+            "content": self._system_prompt()
+            + "\n\n近期记录之外的经历可用 minecraft_context_recall 按关键词或编号查阅。带省略标记的清单只展示部分内容。"
+            + catalog,
+        }
         if catalog:
             message["context_parts"] = [{"section": SECTION_SKILLS, "name": "技能目录", "text": catalog}]
         return message
-
-    def _fold_guide(self) -> str:
-        """开了后台折叠时系统提示词附上的说明：消息编号、折叠块与取回工具；模板不可用时用内建短说明。"""
-        if not self._fold_enabled:
-            return ""
-        if self._prompt is not None:
-            try:
-                return "\n\n" + self._prompt.render("amaidesu_minecraft_context_fold")
-            except Exception as exc:  # noqa: BLE001 - 渲染失败降级内建短说明
-                self._logger.warning(f"折叠说明提示词渲染失败，降级内建: {type(exc).__name__}: {exc}")
-        return "\n\n" + FOLD_GUIDE_FALLBACK
 
     def _system_prompt(self) -> str:
         """系统提示词：渲染 prompt_manager 模板（无则用内建兜底）；游戏主控态附加自主领航段。"""

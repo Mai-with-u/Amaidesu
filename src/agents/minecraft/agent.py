@@ -17,39 +17,29 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import time
 from collections import deque
 from collections.abc import Callable
-from typing import Any, Awaitable, ClassVar, Deque, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Awaitable, ClassVar, Deque, Dict, List, Optional, Tuple
 
 from src.agents.minecraft.attention_material import AttentionMaterialPublisher
 from src.agents.minecraft.chat_gate import DEFAULT_BATCH_WINDOW_MS, MinecraftChatGate
 from src.agents.minecraft.commentary_guard import CommentaryPremiseGuard
 from src.agents.minecraft.context import (
-    MinecraftHistoryCompactor,
-    is_pinned_message,
-)
-from src.agents.minecraft.context_fold import (
-    RECALL_HINT,
-    FoldProposal,
+    MinecraftRequestBudget,
 )
 from src.agents.minecraft.creature_book import CreatureBook
 from src.agents.minecraft.delegation_records import DelegationRecords
 from src.agents.minecraft.drawing import DrawingBuilder
 from src.agents.minecraft.furnace_wait import FurnaceWaits
-from src.agents.minecraft.goal_records import (
-    GoalRecords,
-)
-from src.agents.minecraft.wait_progress import ActiveTimer, Coords, WaitProgress
 from src.agents.minecraft.glance import (
     RememberedPlacesCache,
 )
+from src.agents.minecraft.goal_records import (
+    GoalRecords,
+)
 from src.agents.minecraft.goals import GoalWatch
 from src.agents.minecraft.interaction_throttle import InteractionThrottle
-from src.agents.minecraft.social_gifts import GiftLedger
-from src.agents.minecraft.repeat_failures import RepeatFailureGuard
-from src.agents.minecraft.statement_guard import OutspokenClaimLedger
 from src.agents.minecraft.lead_mode import (
     SpokenEchoBuffer,
 )
@@ -57,9 +47,6 @@ from src.agents.minecraft.maicraft import (
     GoalRun,
 )
 from src.agents.minecraft.mod_facts import WorldMiningFacts
-from src.agents.minecraft.notice_router import (
-    PROMPT_SOURCE_LABELS,
-)
 from src.agents.minecraft.others_food import FoodTakenLog
 from src.agents.minecraft.others_things import OthersThingsLog
 from src.agents.minecraft.picture import (
@@ -67,21 +54,27 @@ from src.agents.minecraft.picture import (
     StepPictureBudget,
 )
 from src.agents.minecraft.place_marks import NearPlaceTracker
+from src.agents.minecraft.player_interactions import (
+    SelfChatLog,
+    SparOpponents,
+)
 from src.agents.minecraft.problem_feedback import (
     RECENT_RECEIPTS_MAX,
     ProblemFeedbackEvidenceCollector,
     ProblemFeedbackService,
 )
-from src.agents.minecraft.player_interactions import (
-    SelfChatLog,
-    SparOpponents,
-)
+from src.agents.minecraft.public_chat_split import PUBLIC_CHAT_SOFT_LENGTH_LIMIT
+from src.agents.minecraft.recent_history import RecentHistory
+from src.agents.minecraft.repeat_failures import RepeatFailureGuard
 from src.agents.minecraft.short_term_memory import SessionShortTermMemory
 from src.agents.minecraft.skill_support import SkillSupport
+from src.agents.minecraft.social_gifts import GiftLedger
 from src.agents.minecraft.social_rules import WorldSocialRulesCache
 from src.agents.minecraft.solo_pacing import SoloPacingTracker
 from src.agents.minecraft.state import MinecraftAgentState
+from src.agents.minecraft.statement_guard import OutspokenClaimLedger
 from src.agents.minecraft.tools import MinecraftToolProvider
+from src.agents.minecraft.wait_progress import ActiveTimer, Coords, WaitProgress
 from src.agents.minecraft.wake_queue import WakeQueue
 from src.agents.minecraft.world_identity import WorldIdentity
 from src.modules.agents.base import AgentState, BaseAgent
@@ -89,17 +82,14 @@ from src.modules.agents.lead import LeadCoordinator, LeadHandoverContext
 from src.modules.agents.photo_sink import PhotoSink
 from src.modules.code_version import current_code_version
 from src.modules.context import (
-    BackgroundCheckpoint,
-    ContextFolds,
-    FoldPacer,
+    HistoryArchive,
     PrefixGuard,
-    TokenCounter,
     TransientImages,
 )
-from src.modules.llm.capabilities import ProfileVisualCapabilityLookup, validate_llm_capability
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.game_place import GamePlacePayload
+from src.modules.llm.capabilities import ProfileVisualCapabilityLookup, validate_llm_capability
 from src.modules.logging import get_logger
 from src.modules.skills import SkillLibrary
 from src.modules.storage.repos.learned_skills import LearnedSkillRepo
@@ -108,14 +98,10 @@ from src.modules.tts.delivery_status import UtteranceDeliveryTracker
 from src.modules.utils.time_utils import now_ms
 from src.modules.vision.vlm_reader import LlmVisionTextReader
 
-from .config import MinecraftConfig
-from .config import MINECRAFT_PROFILE, _GAME
-
 from .agent_chat_gate import ChatGateMixin, _extract_public_chat_messages_from_goal
 from .agent_goals import GoalTrackMixin
-from .agent_lifecycle import LifecycleMixin
 from .agent_lead import LeadMixin
-from .agent_reporting import ReportingMixin, _extract_sequence_self_chats
+from .agent_lifecycle import LifecycleMixin
 from .agent_react import (
     DELIVERY_REMINDER,
     DELIVERY_REMINDER_WHILE_WAITING,
@@ -123,9 +109,10 @@ from .agent_react import (
     UNDELIVERED_REPORT_MESSAGE,
     ReActMixin,
 )
+from .agent_reporting import ReportingMixin, _extract_sequence_self_chats
 from .agent_tools import ToolAbsorbMixin, _append_observation_note, _public_chat_length_note
-from .agent_waiting import WaitingMixin, _message_plain_text
-from src.agents.minecraft.public_chat_split import PUBLIC_CHAT_SOFT_LENGTH_LIMIT
+from .agent_waiting import WaitingMixin
+from .config import _GAME, MINECRAFT_PROFILE, MinecraftConfig
 
 __all__ = [
     "MinecraftAgent",
@@ -135,7 +122,6 @@ __all__ = [
     "DELIVERY_REMINDER_WHILE_WAITING",
     "SUPPLEMENT_DELIVERY_REMINDER",
     "UNDELIVERED_REPORT_MESSAGE",
-    "_extract_preserved_human_lines",
     "_extract_public_chat_messages_from_goal",
     "_public_chat_length_note",
     "_append_observation_note",
@@ -143,119 +129,10 @@ __all__ = [
 ]
 
 
-# 折叠块保留人类原话的体积上限：单条 120 字、单块最多 6 条、总长不超过 500 字
-_PRESERVED_LINE_MAX_CHARS = 120
-_PRESERVED_MAX_LINES = 6
-_PRESERVED_MAX_TOTAL_CHARS = 500
-_MSG_REF_PREFIX_RE = re.compile(r"^\[m\d+\]\s*")
 # 游戏主控态拉取被动 [脑中闪过] 线索的单次短超时保护（毫秒），绝不阻塞慢嵌入拖慢行动步
 _DEFAULT_PASSIVE_CUE_TIMEOUT_MS = 250
 
 
-def _trim_preserved_line(text: str) -> str:
-    """压空白并把单条保留人类原话截断到 120 字以内。"""
-    cleaned = " ".join((text or "").split())
-    if not cleaned:
-        return ""
-    if len(cleaned) > _PRESERVED_LINE_MAX_CHARS:
-        return f"{cleaned[: _PRESERVED_LINE_MAX_CHARS - 1]}…"
-    return cleaned
-
-
-def _extract_preserved_human_lines(originals: Sequence[Mapping[str, Any]]) -> List[str]:
-    """按严格白名单从被折叠区间机械抽取人类原话（游戏公屏、直播间建议与主播/运营递话）。
-
-    仅放行 ``[游戏公屏``（不含 ``[游戏公屏旁听]``）、``[直播间建议]`` 及 ``PROMPT_SOURCE_LABELS`` 开头的人类输入行，
-    杜绝 ``[装备]`` 等宿主系统通知被误收进保留区。剥离 ``[mNNNN]`` 编号与附尾只读段，
-    单条限 120 字、单块最多保留 6 条且总字符不超过 500 字（超限时优先保住较新的原话）。
-    """
-    prompt_labels = tuple(PROMPT_SOURCE_LABELS.values())
-    raw_candidates: List[str] = []
-    for message in originals:
-        if message.get("role") != "user":
-            continue
-        raw = _message_plain_text(message.get("content")).strip()
-        if not raw:
-            continue
-        text = _MSG_REF_PREFIX_RE.sub("", raw, count=1).strip()
-        if not text:
-            continue
-        # 裁掉附在尾部消息下方的只读回执/线索段，避免把回声或闪过误当成人类原话保留
-        for marker in ("\n\n[脑中闪过]", "\n\n[直播间刚说过]", "\n\n[游戏公屏旁听]"):
-            if marker in text:
-                text = text.split(marker, 1)[0].strip()
-        if not text:
-            continue
-
-        # 远处背景旁听明确排除，不挤占人类原话保留名额
-        if text.startswith("[游戏公屏旁听]"):
-            continue
-
-        if text.startswith("[游戏公屏合批]"):
-            for line in text.splitlines()[1:]:
-                stripped = line.strip()
-                if stripped.startswith("- "):
-                    item = _trim_preserved_line(stripped[2:])
-                    if item:
-                        raw_candidates.append(item)
-            continue
-
-        if text.startswith("[游戏公屏"):
-            # 附尾只读段已剥净，此处保留整条多行玩家游戏公屏原话（压缩空白后统一限 120 字）
-            item = _trim_preserved_line(text)
-            if item:
-                raw_candidates.append(item)
-            continue
-
-        if text.startswith("[直播间建议]"):
-            suggestion_body = ""
-            dialogue_items: List[str] = []
-            for line in text.splitlines()[1:]:
-                stripped = line.strip()
-                if stripped.startswith("建议内容："):
-                    suggestion_body = stripped.removeprefix("建议内容：").strip()
-                elif stripped.startswith("- "):
-                    dialogue_items.append(stripped[2:].strip())
-            if suggestion_body:
-                item = _trim_preserved_line(f"[直播间建议] {suggestion_body}")
-                if item:
-                    raw_candidates.append(item)
-            for dlg in dialogue_items[:2]:
-                item = _trim_preserved_line(f"[直播间建议原话] {dlg}")
-                if item:
-                    raw_candidates.append(item)
-            continue
-
-        # 严格白名单：只收录明确标注为主播/运营递话的人类消息，其余宿主通知（含 [装备] 等）一律忽略
-        if prompt_labels and text.startswith(prompt_labels):
-            cleaned = text.split("\n[交付提醒]", 1)[0].strip()
-            item = _trim_preserved_line(cleaned)
-            if item:
-                raw_candidates.append(item)
-
-    # 去重后优先保住最近 6 条，且总长严格控制在 500 字以内
-    deduped: List[str] = []
-    seen: set[str] = set()
-    for line in raw_candidates:
-        if line in seen:
-            continue
-        seen.add(line)
-        deduped.append(line)
-
-    selected_rev: List[str] = []
-    total_chars = 0
-    for line in reversed(deduped[-_PRESERVED_MAX_LINES:]):
-        if total_chars + len(line) > _PRESERVED_MAX_TOTAL_CHARS:
-            if not selected_rev:
-                selected_rev.append(line[:_PRESERVED_MAX_TOTAL_CHARS])
-            break
-        selected_rev.append(line)
-        total_chars += len(line)
-    selected_rev.reverse()
-    return selected_rev
-
-
-# 直连取消单个在跑游戏目标的单目标等待上限，避免单个目标卡死连带拖住其余目标与主控交接
 _CANCEL_GOAL_TIMEOUT_S = 5.0
 
 # 自主领航（游戏主控态）防空转与运行态保护默认值
@@ -449,6 +326,8 @@ class MinecraftAgent(
         # 当前存档已核实的公共社交规矩缓存：认出存档与新开委派任务时异步刷新，推理步内零查库
         self._social_rules = WorldSocialRulesCache()
         self._current_session_id: Optional[int] = None
+        self._resume_before_ms: Optional[int] = None
+        self._resume_dialogue_task: Optional[asyncio.Task[None]] = None
         # 饿急了从别人家箱子拿过的吃的：按世界记最近几笔放进任务事实，主人回头来问时按名字、区域或位置对上号
         self._food_taken = FoodTakenLog()
         # 从别人放的容器里取放或拆改了别人放的方块：按世界记最近几笔放进任务事实，交付或被问起时如实认账
@@ -476,18 +355,14 @@ class MinecraftAgent(
         self._recent_player_uuids: Deque[str] = deque(maxlen=16)
         # 权威承诺表的尾部状态缓存：绝不写入 msg[0] 系统提示词前缀，只在尾部 [当前任务状态]/[继续原游戏任务] 动态挂出
         self._commitment_ledger_cache: Dict[str, Any] = {}
-        self._shown_commitment_ledger: Dict[str, Any] = {}
         self._commitment_ledger_dirty: bool = False
         # 世界设施短目录（known_places）的尾部状态缓存：绝不写入 msg[0] 系统提示词前缀，
         # 仅在尾部 [当前任务状态]/[继续原游戏任务] 非空且变化时动态挂出，稳态 0 额外消息
         self._known_places_cache: Dict[str, Any] = {}
-        self._shown_known_places: Dict[str, Any] = {}
         self._known_places_dirty: bool = False
         # 背包读数（物品→数量）的尾部状态缓存：绝不写入 msg[0] 系统提示词前缀，只在尾部
         # [当前任务状态] 读数较已展示变化时动态挂出；开局资料里已带全量背包，平时不占消息
         self._inventory_readings_cache: Dict[str, Any] = {}
-        self._shown_inventory_readings: Dict[str, Any] = {}
-        self._inventory_readings_dirty: bool = False
         # 异步在跑且完成后会改写世界设施档案的目标号集合（如带 save_archive 的 design / machine_inspect）
         self._known_places_mutating_goals: set[int] = set()
         # 最近一次 observe(self) 观测到的维度（用于识别跨维度切换并按新维度重排目录）
@@ -542,7 +417,7 @@ class MinecraftAgent(
             save_reader=self._world.game_save,
             situation_reader=self._current_situation,
             snapshot_reader=self._state_snapshot,
-            context_recall=self._recall_context if config.context.active_fold else None,
+            context_recall=self._recall_context,
             on_work_docs_changed=self._save_work_docs,
             on_todos_written=self._on_todos_written,
             operator_todo_merger=self._merge_operator_todos,
@@ -612,12 +487,9 @@ class MinecraftAgent(
         # 身体因模型调用失败而停下时的说法（主播看一眼时读到）；空串 = 没出故障。
         # 和"卡住了等主播拿主意"分开：出故障时重新派活不一定有用，主播不该以为身体在等她
         self._body_fault = ""
-        # 同一逻辑任务跨后台等待沿用历史，只有新任务或集中整理才重建前缀。
+        # 同一逻辑任务跨后台等待沿用历史，移出旧记录时重建前缀。
         self._messages: List[Dict[str, Any]] = []
-        self._context_compactor = MinecraftHistoryCompactor(llm_manager, config.context)
-        # 最近一次完整进入历史的任务状态；唤醒续做只补交它之后的变化。
-        self._shown_context: Dict[str, Any] = {}
-        self._idle_prep: BackgroundCheckpoint[None] = BackgroundCheckpoint("minecraft 等待期间历史整理")
+        self._request_budget = MinecraftRequestBudget(llm_manager, config.context)
         # 本场短期动态记忆（纯内存级，开播/下播/停机清空，缺失嵌入服务时自动降级关键词检索）
         embedding_client = getattr(embedding_setup, "client", None) if embedding_setup is not None else None
         self._short_term_memory = SessionShortTermMemory(
@@ -645,22 +517,8 @@ class MinecraftAgent(
         # 主控态流程单切段产生的新意图待联想文本（下步附尾拉取 [脑中闪过]，不命中 0 字节）
         self._pending_intent_texts: List[str] = []
 
-        # 后台折叠：历史过了折叠线，另发一次与行动步同前缀的请求，请模型把用完的区间折成摘要，
-        # 原文进块库可取回；身体照常行动，写好的折叠在下一步开始前换上。开关关掉时不编号、不折叠
-        self._fold_enabled = config.context.active_fold
-        self._folds = ContextFolds(
-            TokenCounter(),
-            is_pinned=is_pinned_message,
-            recall_hint=RECALL_HINT,
-            extract_preserved_lines=_extract_preserved_human_lines,
-            doc_exempt_max_tokens=config.context.doc_exempt_max_tokens,
-        )
-        self._fold_pacer = FoldPacer()
-        self._fold_job: BackgroundCheckpoint[FoldProposal] = BackgroundCheckpoint("minecraft 后台折叠")
-        # 开新任务、重开对话时加一：在这之前发起的折叠提议对应的是已丢掉的历史，算完也不再套用
-        self._fold_epoch = 0
-        # 上次过了折叠线却没有够大的可折区间时的历史体积：只用来限日志频率，涨够一截才再记一次
-        self._fold_no_range_logged = 0
+        self._recent_history = RecentHistory(doc_exempt_max_tokens=config.context.doc_exempt_max_tokens)
+        self._history_archive = HistoryArchive()
         # 工具刚返回的截图：历史里只留文字回执，真图挂在下一次推理请求的尾部，用完即弃
         self._transient_images = TransientImages()
         # 看画面的额度（每个任务几次、两次隔多久）与模型不能看图时转文字用的视觉模型
@@ -694,7 +552,7 @@ class MinecraftAgent(
         self._photo_buffer: Optional[PhotoSink] = photo_buffer
         # 已完成拍后预览吸收的 photograph 落盘路径，防止 execute/goal/events 多路重复挂图或重复调视觉模型
         self._seen_photograph_paths: Deque[str] = deque(maxlen=16)
-        # 相邻两次推理请求的历史只该在尾部追加；集中整理与开新任务之外的改写记告警
+        # 相邻两次推理请求的历史只该在尾部追加；移出旧记录与开新任务之外的改写记告警
         self._prefix_guard = PrefixGuard("MinecraftAgent")
         # 委派记录：批内追踪（两份任务号清单）与记录写入的单一管辖；批任务号
         # 只读视图供目标记录联动结算。批生命周期由本 Agent 驱动，记录只管登记

@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Dict, Iterable, List, Optional
 
+from src.agents.minecraft.config import _GAME
+from src.agents.minecraft.short_term_memory import DEFAULT_MAX_PLAYER_CHATS
 from src.agents.minecraft.maicraft import (
     HOST_ONLY_TOOLS,
     PROVIDER,
@@ -56,11 +58,50 @@ class LifecycleMixin:
         self._tts_delivery.bind()
         self._logger.info("MinecraftAgent 已启动（命令驱动：等待委派指令；当前收工态，开播后接受委派）")
 
+    def _cancel_resume_dialogue(self) -> None:
+        self._resume_before_ms = None
+        if self._resume_dialogue_task is not None:
+            self._resume_dialogue_task.cancel()
+            self._resume_dialogue_task = None
+
+    def _start_resume_dialogue(self) -> None:
+        """只在场次和存档均已确认时补读一次。恢复失败也不阻塞开播或游戏行动。"""
+        session_id = self._current_session_id
+        save_id = self._world.save_fields()[0]
+        before = self._resume_before_ms
+        if before is None or not session_id or not save_id or self._game_player_repo is None:
+            return
+        self._resume_before_ms = None
+
+        async def restore() -> None:
+            try:
+                rows = await self._game_player_repo.recent_public_dialogue(
+                    live_session_id=session_id,
+                    game=_GAME,
+                    save_id=save_id,
+                    before_ms=before,
+                    limit=DEFAULT_MAX_PLAYER_CHATS,
+                )
+                if (
+                    self._live_active
+                    and self._current_session_id == session_id
+                    and self._world.save_fields()[0] == save_id
+                ):
+                    self._short_term_memory.restore_public_dialogue(rows, wall_now_ms=self._wall_clock_ms())
+            except Exception as exc:
+                self._logger.warning(f"续播读取公屏失败，沿用当前对话（场次 {session_id}）：{exc}", exc=exc)
+
+        self._resume_dialogue_task = asyncio.create_task(restore())
+
     async def _on_live_started(self, event_name: str, payload: LiveStartedPayload, source: str) -> None:
         """live.started 回调：开播，清空上场临时规矩与本场短期记忆、恢复接受委派并在具备自主领航条件时通知主从协调器重评交权。"""
         del event_name, source
+        same_session = payload.resumed and self._current_session_id == payload.live_session_id
         self._live_active = True
         self._current_session_id = payload.live_session_id
+        if same_session:
+            return
+        self._cancel_resume_dialogue()
         self._reset_silence_nudge_streak()
         # 新场次清空上一场遗留的自动拍图预算与最近帧，避免旧场次画面/额度带入当前直播。
         self._step_picture_budget.reset()
@@ -68,6 +109,10 @@ class LifecycleMixin:
         # 新场次开播先等待残留合批定时器彻底退出，再清空上场游戏公屏门控与纯内存本场短期记忆
         await self._cancel_chat_flush_task(await_done=True)
         self._reset_session_chat_and_memory()
+        if payload.resumed:
+            self._goals.resume_session()
+            self._resume_before_ms = self._wall_clock_ms()
+            self._start_resume_dialogue()
         self._player_alias_cache_at = None
         # 新场次开播自动清空仅本场有效的临时钉住规矩（长期持久规矩不受影响）
         if self._mc_state.clear_session_rules():
@@ -109,6 +154,7 @@ class LifecycleMixin:
         # 下播清空仅本场有效的临时钉住规矩与系统提示节流状态，不带入下一场
         if self._mc_state.clear_session_rules():
             self._sync_pinned_rules_message(self._messages, expect_rewrite=True)
+        self._cancel_resume_dialogue()
         self._current_session_id = None
         self._creatures.end_session()
         dropped = len(self._message_queue)
@@ -299,6 +345,7 @@ class LifecycleMixin:
     async def _on_stop(self) -> None:
         """停止钩子：先退出游戏主控（如有），再取消命令 worker、目标跟踪与恢复循环，摘除工具并关闭 MCP。"""
         self._running = False
+        self._cancel_resume_dialogue()
         for task in list(self._lead_unavailable_tasks):
             task.cancel()
         if self._lead_unavailable_tasks:
@@ -330,8 +377,6 @@ class LifecycleMixin:
             self._event_bus.off(CoreEvents.GAME_CHAT_RECEIVED, self._on_game_chat)
             self._event_bus.off(CoreEvents.GAME_SELF_CHATTED, self._on_self_chatted)
         self._tts_delivery.unbind()
-        await self._idle_prep.cancel()
-        await self._fold_job.cancel()
         await self._goals.stop()
         for task in (self._worker_task,):
             if task is None:

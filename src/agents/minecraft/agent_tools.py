@@ -10,24 +10,23 @@ import asyncio
 import base64
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from src.agents.minecraft.goal_records import (
-    use_air_misuse_hint,
-)
 from src.agents.minecraft.attention_matrix import item_name
-from src.agents.minecraft.wait_progress import self_coords
 from src.agents.minecraft.glance import (
     online_player_names,
     self_position,
     visible_nearby_player_names,
 )
+from src.agents.minecraft.goal_records import (
+    use_air_misuse_hint,
+)
 from src.agents.minecraft.known_places import short_dimension_name
 from src.agents.minecraft.maicraft import (
     EXECUTE,
+    GOAL,
     LOOKUP,
     OBSERVE,
     PROVIDER,
     REMEMBER,
-    GOAL,
     GoalRun,
     MaicraftReply,
     goal_run_of,
@@ -45,11 +44,12 @@ from src.agents.minecraft.picture import (
 )
 from src.agents.minecraft.place_marks import place_change_of
 from src.agents.minecraft.public_chat_split import (
-    PUBLIC_CHAT_SOFT_LENGTH_LIMIT,
     _PUBLIC_CHAT_SPLIT_NOTE_MARKER,
+    PUBLIC_CHAT_SOFT_LENGTH_LIMIT,
     _ability_short_name,
     plan_public_chat_split_arguments,
 )
+from src.agents.minecraft.wait_progress import self_coords
 from src.modules.agents.photo_sink import DEFAULT_TTL_MS
 from src.modules.code_version import current_code_version
 from src.modules.context import (
@@ -577,8 +577,10 @@ class ToolAbsorbMixin:
 
     async def _observe_self_state(self) -> Optional[Mapping[str, Any]]:
         """调 Mod ``observe(what="self")`` 取自身状态（复用宿主读取通道）；读不到返回 None。"""
+        save_id = self._world.save_fields()[0]
         reply = await self._call_maicraft(OBSERVE, {"what": "self"})
-        if reply.ok and isinstance(reply.data, Mapping):
+        if reply.ok and isinstance(reply.data, Mapping) and save_id == self._world.save_fields()[0]:
+            self._note_inventory_readings(reply.data)
             await self._publish_self_observation(reply.data)
             return reply.data
         return None
@@ -586,7 +588,7 @@ class ToolAbsorbMixin:
     async def _publish_self_observation(self, data: Mapping[str, Any]) -> None:
         """把一次自身读数的背包与主手落成只落库证据；无总线、非直播中或没有读数时不发。
 
-        读数只给下播核验“当前持有”用，不唤醒主播、不进对话时间线。背包条目补上显示名，
+        事件只给下播核验“当前持有”用，不唤醒主播、不进对话时间线。背包条目补上显示名，
         核对声明里的中文物品名时不至于只剩英文 ID 对不上。事件由场次盖章拦截器归属当前场次。
         """
         if self._event_bus is None or not self._live_active:

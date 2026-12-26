@@ -145,7 +145,7 @@ class LeadMixin:
 
         fallback_save = self._world.save_fields()[1]
         brief = format_lead_handover_brief(
-            normalized_context,
+            self._handover_instruction(normalized_context),
             fallback_save_name=fallback_save,
         )
         self._wake_queue.push_tagged_instruction(LEAD_HANDOVER_BRIEF_PREFIX, "", brief)
@@ -154,6 +154,10 @@ class LeadMixin:
             f"MinecraftAgent 进入游戏自主主控态（segment={context.segment_title or '未命名'}, reason={context.reason or '未标注'}）"
         )
         return True
+
+    def _handover_instruction(self, context: LeadHandoverContext) -> LeadHandoverContext:
+        """长期保留当前环节和运营要求。上场记忆独立作为开局背景，随早期经历一起移出。"""
+        return context.model_copy(update={"memory_brief": ""})
 
     async def yield_lead(self, *, reason: str = "") -> str:
         """交出游戏主控权：提取客观收尾摘要 -> 退出主控态 -> 取消在跑图纸与目标 -> 清空临时缓冲回空闲态。"""
@@ -202,7 +206,7 @@ class LeadMixin:
             return False
 
         wrapped = format_suggestion_message(text, source=source, source_dialogue=source_dialogue)
-        # 记入近期人类原话滚动窗，供集中整理或对话重开保真，不改写头部固定层；来源透传供渲染时标注身份
+        # 记入近期人类原话滚动窗，供对话重开时查阅，不改写头部固定层；来源透传供渲染时标注身份
         self._chat_gate.record_streamer_suggestion(text, source=source)
         # 收到直播间观众建议属于有效外部引导，重置无引导原地内耗计时
         self._solo_pacing.note_external_interaction()
@@ -292,7 +296,7 @@ class LeadMixin:
 
         fallback_save = self._world.save_fields()[1]
         updated_brief = format_lead_handover_brief(
-            self._lead_handover_context,
+            self._handover_instruction(self._lead_handover_context),
             fallback_save_name=fallback_save,
         )
 
@@ -328,13 +332,7 @@ class LeadMixin:
     def _refresh_handover_brief_mirrors(self, updated_brief: str, *, finished: bool) -> bool:
         """把主控交接简报的最新正文同步刷新到它的全部镜像，返回唤醒队列里是否还有未读入队简报被替换。
 
-        简报存在两份镜像，必须在此一处同步，漏任何一份都会让模型或下游读到过时的环节描述：
-        1. 唤醒队列的未读入队简报（初始交接还没被消费时原地替换，避免重复推送过时开场信息）；
-        2. 对话历史固定层里钉住（带 ``INSTRUCTION_KEY`` 标记且以简报前缀开头）的那条消息，
-           改写后向前缀守卫登记预期改写，防止下一步前缀校验把刷新误判成历史被意外篡改。
-        任务指令清单里的简报条目是一行静态引用（``LEAD_HANDOVER_BRIEF_TASK_ENTRY``），
-        不随简报正文变化，无需刷新。
-        队列替换返回 False 表示简报已进入对话历史，调用方改为追加一条紧凑通知。
+        简报正文只在未消费的队列和开头的固定消息中更新。任务指令清单只保存静态引用。
         """
         replaced_in_queue = self._wake_queue.replace_latest(LEAD_HANDOVER_BRIEF_PREFIX, updated_brief)
         refreshed_fixed = False
@@ -596,6 +594,8 @@ class LeadMixin:
         eavesdrop = self._chat_gate.drain_eavesdrop()
         if eavesdrop is None or not eavesdrop.text:
             return
+        for sender, content, at_ms in eavesdrop.public_lines:
+            self._short_term_memory.record_player_chat(sender, content, timestamp_ms=at_ms, overheard=True)
         # 旁听行已呈现在本轮视野里，顺带记录近期回复候选人，后续己方回话时能准确刷亮对方的互动同伴窗
         if eavesdrop.senders:
             merged = [name for name in self._last_chat_reply_candidates if name not in eavesdrop.senders]
@@ -688,7 +688,7 @@ class LeadMixin:
         scope: str = "all",
         limit: int = 6,
     ) -> Sequence[Mapping[str, Any]]:
-        """供记忆回忆工具检索本场游戏公屏、折叠块摘要与当前存档/本场规矩（纯内存只读，绝不写跨场库）。"""
+        """供记忆回忆工具检索本场游戏公屏与当前存档/本场规矩（纯内存只读，绝不写跨场库）。"""
         del scope
         clean_query = (query or "").strip()
         if not clean_query or limit <= 0:
@@ -697,7 +697,6 @@ class LeadMixin:
         hits = await self._short_term_memory.search_entries(clean_query, limit=limit)
         source_labels = {
             "player_chat": "游戏公屏",
-            "fold_block": "游戏折叠摘要",
             "work_doc": "游戏笔记与规矩",
         }
         return [
@@ -708,7 +707,6 @@ class LeadMixin:
                 "private": hit.private,
                 "kind": hit.kind,
                 "sender": hit.sender,
-                "block_id": hit.block_id,
             }
             for hit in hits
         ]
