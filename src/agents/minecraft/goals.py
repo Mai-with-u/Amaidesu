@@ -125,6 +125,7 @@ class GoalWatch:
         self._seen_stream_id: Optional[str] = None
         self._cursor = 0
         self._failures = 0
+        self._resuming_session = False
         self._task: Optional[asyncio.Task[None]] = None
 
     # ----- 跟踪名单 -----
@@ -183,6 +184,11 @@ class GoalWatch:
         except Exception as exc:  # noqa: BLE001 - 停机时的循环异常只记日志
             logger.warning(f"目标跟踪循环退出异常: {type(exc).__name__}: {exc}")
 
+    def resume_session(self) -> None:
+        """进程可能在开播通知之前就读过事件。续播时按当前决策恢复，不依赖旧事件还在。"""
+        self._resuming_session = True
+        self.forget_stream()
+
     def forget_stream(self) -> None:
         """连接重建后服务端可能换了进程：下次读取当作首次，重新建立游标并核对在跟踪的目标。"""
         self._stream_id = None
@@ -236,7 +242,31 @@ class GoalWatch:
             world_changed = self._seen_stream_id is not None and page.stream_id != self._seen_stream_id
             self._stream_id = self._seen_stream_id = page.stream_id
             self._cursor = page.cursor
-            await self._skip_backlog(page.has_more)
+            decision = await self._skip_backlog(page)
+            if self._stream_id is None:
+                return
+            if self._resuming_session:
+                self._resuming_session = False
+                # 事件可能已滚出保留范围。只核对 Mod 挂着的决策，不把其他目标当成本次委派。
+                current = await self._call(GOAL, {"operation": "list"})
+                if current.ok:
+                    decision = next(
+                        (
+                            g["goal_id"]
+                            for g in current.data.get("goals") or []
+                            if isinstance(g, dict)
+                            and isinstance(g.get("goal_id"), int)
+                            and g["goal_id"] < 0
+                            and g.get("state") == AWAITING_ANSWER
+                        ),
+                        None,
+                    )
+                else:
+                    logger.warning(
+                        f"续播核对未决目标失败，按现有事件查询：{current.error_code} {current.error_message}"
+                    )
+            if decision is not None:
+                await self._decision_asked(decision)
             if changed or self._goals:
                 await self._resync(world_changed)
             return
@@ -256,17 +286,25 @@ class GoalWatch:
         except Exception as exc:  # noqa: BLE001 - 认存档出错不影响读事件、跟踪目标
             logger.warning(f"处理事件页上的存档信息出错: {type(exc).__name__}: {exc}", exc=True)
 
-    async def _skip_backlog(self, has_more: bool) -> None:
-        """不带游标读到的是流里最早保留的一页：一页页翻到最新，旧事件不补发。"""
-        while has_more:
+    async def _skip_backlog(self, page: EventsPage) -> Optional[int]:
+        """不重播旧事件。只带出最近的死亡决策编号，由实时查询确认是否仍待回答。"""
+        pending = None
+        while True:
+            for event in page.events:
+                goal_id = event.get("goal_id")
+                if isinstance(goal_id, int) and goal_id < 0 and event.get("kind") == "asked":
+                    pending = goal_id
+                elif pending is not None and goal_id == pending and event.get("kind") in ("resumed", "finished"):
+                    pending = None
+            if not page.has_more:
+                return pending
             reply = await self._call(EVENTS, {"stream_id": self._stream_id, "after_cursor": self._cursor, "wait_ms": 0})
             page = events_page_of(reply.data) if reply.ok else None
             if page is None or page.stream_id != self._stream_id:
                 # 翻页途中流又换了或读失败：下一轮按首次读取重来。
                 self.forget_stream()
-                return
+                return None
             self._cursor = page.cursor
-            has_more = page.has_more
 
     async def _absorb(self, event: Dict[str, Any]) -> None:
         kind = str(event.get("kind") or "")
@@ -332,7 +370,7 @@ class GoalWatch:
             return
         reply = await self._call(GOAL, {"operation": "get", "goal_id": decision_id})
         run = goal_run_of(reply.data) if reply.ok else None
-        if run is None or run.state != AWAITING_ANSWER:
+        if run is None or run.goal_id != decision_id or run.state != AWAITING_ANSWER:
             logger.info(
                 f"决策 {decision_id} 已经不在等回答，不唤醒任务：{reply.error_code or (run.state if run else '读不懂')}"
             )

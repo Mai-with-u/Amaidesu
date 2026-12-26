@@ -278,3 +278,18 @@ def test_remember_finished_deduplicates_same_goal_id_keeping_latest() -> None:
         "目标 2143 事件终态",
         "目标 2144 事件终态",
     ]
+
+
+def test_partial_result_preserves_actual_change_and_remaining() -> None:
+    records = GoalRecords()
+    records.remember_finished(
+        _run(
+            goal_id=9,
+            state="finished",
+            result={"status": "partial", "summary": "被中断", "changes": ["暂存四件"], "remaining": ["还差两件"]},
+        )
+    )
+    last = records.recent_finished()[-1]
+    assert last["status"] == "partial"
+    assert last["changes"] == ["暂存四件"]
+    assert last["remaining"] == ["还差两件"]

@@ -4,7 +4,7 @@
 - 目标此刻的样子（``note``：任务状态 / 提问 / 正在做的事）——任务状态提示、
   看一眼与交付门禁都读它；
 - 被暂停的目标（提问与暂停都算"要模型动手才会往下走"）；
-- 最近结束的目标（新任务开始时清空，恢复与集中整理带上看）。
+- 最近结束的目标（新任务开始时清空，任务恢复带上看）。
 
 任务记录与批级委派记录联动：经注入的 ``task_tracker`` 写框架侧记录（受理登记 /
 进度 / 终态 / 停滞标记），目标到终态时给本批吸收的委派写一条游戏侧进展备注
@@ -46,7 +46,7 @@ __all__ = [
 
 logger = get_logger("MinecraftGoalRecords")
 
-# 最近结束的目标保留条数：新任务开始时清空，恢复与集中整理带上看
+# 最近结束的目标保留条数：新任务开始时清空，任务恢复带上看
 _RECENT_FINISHED_GOALS = 6
 
 # 暂停前急事的保鲜期：超过这个时长才到的暂停通知不再拿它解释暂停原因
@@ -287,13 +287,23 @@ class GoalRecords:
         self._finished.append(entry)
 
     def remember_finished(self, run: GoalRun) -> None:
-        """终态目标进最近结束记录（按 goal_id 去重、保留最近若干条，供恢复与集中整理带上看）。"""
+        """终态目标进最近结束记录（按 goal_id 去重、保留最近若干条，供任务恢复带上看）。"""
         entry: Dict[str, Any] = {
             "goal_id": run.goal_id,
             "ability": run.ability,
             "status": run.result_status,
             "summary": run.summary,
         }
+        if run.purpose:
+            entry["purpose"] = run.purpose
+        # 中断不等于撤销。保留 Mod 给出的实际变化和未完成项，不用摘要反推数量。
+        if run.result:
+            for key in ("changes", "remaining"):
+                items = run.result.get(key)
+                if isinstance(items, list) and items:
+                    entry[key] = items[:8]
+                    if len(items) > 8:
+                        entry[key + "_omitted"] = len(items) - 8
         entry.update(goal_mining_and_pits_notes(run.result))
         self._append_finished_deduped(entry)
 
@@ -327,7 +337,7 @@ class GoalRecords:
         return [self._notes[goal_id] for goal_id in goal_ids if goal_id in self._notes]
 
     def all_notes_sorted(self) -> List[Dict[str, Any]]:
-        """全部在记的目标样子，按目标号排序（恢复与集中整理用）。"""
+        """全部在记的目标样子，按目标号排序（任务恢复用）。"""
         return [note for _, note in sorted(self._notes.items())]
 
     def recent_finished(self) -> List[Dict[str, Any]]:

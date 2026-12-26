@@ -439,3 +439,35 @@ async def test_cancelling_tracked_goals_runs_concurrently_and_isolates_timeout()
         server.release_hang.set()
         await agent.stop()
         await bus.cleanup()
+
+
+async def test_restart_rechecks_unanswered_death_without_replaying_backlog() -> None:
+    server, recorder = FakeMaicraft(), _Recorder()
+    decision_id = server.die()
+    watch = _watch(server, recorder)
+    await watch.step()
+    await watch.step()
+    assert [run.goal_id for run in recorder.decisions] == [decision_id]
+    assert not recorder.body and not watch.tracked_ids()
+    await server.invoke(
+        ToolInvocation(
+            tool_name="maicraft_goal",
+            arguments={"operation": "answer", "goal_id": decision_id, "answer": "respawn"},
+            source="test",
+        )
+    )
+    watch.forget_stream()
+    await watch.step()
+    assert len(recorder.decisions) == 1
+    assert not recorder.body
+
+
+async def test_resume_uses_live_decision_after_asked_event_expired() -> None:
+    server, recorder = FakeMaicraft(), _Recorder()
+    watch = _watch(server, recorder)
+    decision = server.die()
+    server.events.clear()
+    watch.resume_session()
+    await watch.step()
+    assert [run.goal_id for run in recorder.decisions] == [decision]
+    assert recorder.body == [] and not watch.tracked_ids()

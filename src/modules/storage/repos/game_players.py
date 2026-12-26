@@ -559,6 +559,27 @@ class GamePlayerRepo(BaseRepo):
 
         return await self._run_in_executor(_exec)
 
+    async def recent_public_dialogue(
+        self, *, live_session_id: int, game: str, save_id: str, before_ms: int, limit: int
+    ) -> List[Tuple[int, str, str, str]]:
+        """读取续播前同一存档的公屏。无来源、已删除或申请遗忘的玩家不参与恢复。"""
+        if not save_id or limit <= 0:
+            return []
+
+        def _exec() -> List[Tuple[int, str, str, str]]:
+            with self._manager.transaction() as conn:
+                rows = conn.execute(
+                    "SELECT c.at_ms,c.direction,p.name,c.content FROM game_chat c"
+                    " LEFT JOIN game_players p ON p.id=c.player_id AND p.game=c.game"
+                    " WHERE c.live_session_id=? AND c.game=? AND c.save_id=? AND c.at_ms<? AND c.content!=''"
+                    " AND (c.direction='streamer' OR (c.direction='player' AND p.id IS NOT NULL AND p.forget_requested_at_ms IS NULL))"
+                    " ORDER BY c.at_ms DESC,c.id DESC LIMIT ?",
+                    (live_session_id, game, save_id, before_ms, limit),
+                ).fetchall()
+            return [(int(row[0]), str(row[1]), str(row[2] or ""), str(row[3])) for row in reversed(rows)]
+
+        return await self._run_in_executor(_exec)
+
     async def list_session_game_chat(self, *, live_session_id: int) -> List[GameChatLine]:
         """一场的游戏公屏，按时间先后。"""
 
