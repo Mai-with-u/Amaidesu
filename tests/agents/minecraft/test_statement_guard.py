@@ -135,3 +135,9 @@ def test_outspoken_claim_ledger_ignores_plans_and_mixed_produce_hold_receipts() 
     hold_ledger.record_spoken("背包里有 4 根铜线", at_ms=1_000)
     mixed = "这次经 smelt 拿到 2 个createaddition:copper_wire，身上现在有 2 个"
     assert hold_ledger.scan_evidence([mixed], now_ms=2_000) == []
+
+
+def test_displacing_an_item_into_water_is_not_machine_water_supply() -> None:
+    assert review_commentary("现在正在把充能石英丢进水里转成水晶") is None
+    assert review_commentary("碎片和金锭已经投进水边的工作盆了") is None
+    assert review_commentary("水已经灌进电解分离器", evidence_texts=["桶变空了"]) is not None

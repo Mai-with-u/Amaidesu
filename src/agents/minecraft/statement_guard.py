@@ -44,8 +44,10 @@ __all__ = [
 
 _DEATH_PLAN_RE = re.compile(r"死回|寻死|自杀|回家死|回重生点|重生回")
 _DEATH_PAST_RE = re.compile(r"已经(?:死|重生)|刚刚(?:死|重生)|死回来了|已经回到(?:营地|家|床边)|重生完了")
+# 只有指向设备供水或明确描述水的注入结果时才核对。动作与地点交界处也可能恰好连成“进水”。
 _WATER_CLAIM_RE = re.compile(
-    r"进水|灌水|灌进|倒入|倒进|注入|注水|通水|水通|加满水|水已经(?:进去|灌|加|倒)|机器里有水|能接流体"
+    r"(?:机器|设备|分离器|容器|水箱|水槽|管道|锅炉)(?:已经|正在|开始|里有|已)?(?:进水|通水|注水|有水)"
+    r"|水(?:已经|已)?(?:灌进|倒入|倒进|注入|加到)|加满水|能接流体"
 )
 _PRODUCTION_RUN_RE = re.compile(r"正常生产|稳定产出|正常运转|正在产出|开始产出|已经出产|正常出料")
 _WATER_RECEIPT_RE = re.compile(r"进水|灌水|灌进|倒入|倒进|注入|注水|通水|水通|加满水|流体进了|流体进入|水流进")
@@ -57,7 +59,6 @@ _CONNECT_CLAIM_RE = re.compile(r"接通|连通|连上|连接|接上|网络通|�
 _CONNECT_DENIAL_RE = re.compile(
     r"没贴着|未贴着|没贴住|未贴住|没接上|未接上|未接通|没接通|没有接通|没连通|未连通|没连接|未连接"
 )
-_WATER_CLAIM_SHORT_RE = re.compile(r"进水|灌进|灌水|注入|注水|通水|水通")
 _WATER_DENIAL_RE = re.compile(r"没进水|未进水|没有进水|没灌进|未灌进|没灌水|未灌水|没有水|缺水|差水|只差.{0,8}水")
 _PLACE_DENIAL_RE = re.compile(r"没贴着|未贴着|没贴住|未贴住|孤零零|悬空|没装上|未装上|没装到|未装到")
 _WEAK_PROBE = (EvidenceObservation(action=EVIDENCE_INTERACTION, raw="probe"),)
@@ -275,7 +276,7 @@ class OutspokenClaimLedger:
         """识别“放上了但根本没贴着”这类直接否定，避免弱证据解析漏掉现场矛盾。"""
         if _CONNECT_CLAIM_RE.search(claim_text) and _CONNECT_DENIAL_RE.search(evidence_text):
             return "后续现场回执明确说没有贴着/接通"
-        if _WATER_CLAIM_SHORT_RE.search(claim_text) and _WATER_DENIAL_RE.search(evidence_text):
+        if _WATER_CLAIM_RE.search(claim_text) and _WATER_DENIAL_RE.search(evidence_text):
             return "后续现场回执显示机器仍缺水或没有进水"
         if re.search(r"装好|装到|装上|放好|摆好|贴住|贴着", claim_text) and _PLACE_DENIAL_RE.search(evidence_text):
             return "后续现场回执明确说没有贴住/悬空"
