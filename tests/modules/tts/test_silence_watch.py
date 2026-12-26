@@ -255,7 +255,8 @@ async def test_sink_emit_failure_is_swallowed() -> None:
     bus.emit = AsyncMock(side_effect=RuntimeError("bus down"))
     sink = SentenceBoundarySink(bus)
     await _feed_and_pump(bus, sink, [_voiced_ms(300), _silence_ms(300), _voiced_ms(100)])
-    assert bus.emit.await_count == 2  # 播放开始与句边界两次发布都确有发生，异常被各自 _emit 吞掉
+    # 播放开始 + 停顿开始/结束对 + 句边界四次发布都确有发生，异常被各自 _emit 吞掉
+    assert bus.emit.await_count == 4
 
 
 async def test_sink_boundary_payload_carries_gap_duration_and_resume_timestamp() -> None:

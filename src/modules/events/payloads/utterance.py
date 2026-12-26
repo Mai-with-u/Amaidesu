@@ -247,6 +247,57 @@ class UtterancePlaybackStartedPayload(BasePayload):
     )
 
 
+@register_event(CoreEvents.TTS_UTTERANCE_PAUSE_STARTED)
+class UtterancePlaybackPauseStartedPayload(BasePayload):
+    """播放进入静音停顿（静音攒到检测阈值）事件 Payload。
+
+    事件名：``tts.utterance.pause_started`` —— 播放路径静音检测在静音
+    攒到检测阈值（约 200ms）的时刻发布，不等声音恢复（那是
+    sentence_boundary 的职责）。订阅者：字幕 follower（静音期间挂起段
+    切换兜底定时——停顿可能被句间缓冲节流拉长到数秒，静音里墙钟到点
+    会把下一段提前上屏）。终点广播，消费者不得触发新决策。分接未装配
+    时本事件缺席，缺席语义见 docs/architecture/event-system.md
+    〈语音播放链时序契约〉节。
+    """
+
+    utterance_id: str = Field(..., description="一次发声实例的唯一 ID（与 started 事件对应）")
+    live_session_id: int = Field(
+        default=0,
+        description="场次主键（live_sessions.id）；发布方不填，由场次盖章拦截器注入；0=未归属",
+    )
+    timestamp_ms: int = Field(
+        default_factory=lambda: now_ms(),
+        description="静音攒到检测阈值的时刻（Unix 毫秒）",
+    )
+
+
+@register_event(CoreEvents.TTS_UTTERANCE_PAUSE_ENDED)
+class UtterancePlaybackPauseEndedPayload(BasePayload):
+    """声音恢复（静音停顿结束）事件 Payload。
+
+    事件名：``tts.utterance.pause_ended`` —— 播放路径静音检测在停顿后
+    重新见到有声帧的时刻发布；不论停顿时长是否达到 sentence_boundary
+    的发布下限都发布（短碎停顿也成对出现，订阅者借此知道"声音已恢
+    复"）。订阅者：字幕 follower（恢复段切换兜底定时）。终点广播，消费
+    者不得触发新决策。
+    """
+
+    utterance_id: str = Field(..., description="一次发声实例的唯一 ID（与 started 事件对应）")
+    gap_duration_ms: int = Field(
+        default=0,
+        ge=0,
+        description="该停顿的时长（毫秒，帧精度）；短碎停顿可能不产生 sentence_boundary 事件",
+    )
+    live_session_id: int = Field(
+        default=0,
+        description="场次主键（live_sessions.id）；发布方不填，由场次盖章拦截器注入；0=未归属",
+    )
+    timestamp_ms: int = Field(
+        default_factory=lambda: now_ms(),
+        description="声音恢复时刻（Unix 毫秒）",
+    )
+
+
 # ---------------------------------------------------------------------------
 # 失败"已报告"标记
 # ---------------------------------------------------------------------------
@@ -284,6 +335,8 @@ __all__ = [
     "UtteranceDroppedPayload",
     "UtteranceSentenceBoundaryPayload",
     "UtterancePlaybackStartedPayload",
+    "UtterancePlaybackPauseStartedPayload",
+    "UtterancePlaybackPauseEndedPayload",
     "FAILURE_REPORTED_ATTR",
     "mark_failure_reported",
     "is_failure_reported",

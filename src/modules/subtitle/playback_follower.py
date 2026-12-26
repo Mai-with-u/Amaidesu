@@ -40,7 +40,11 @@ started 到真正出声隔着合成首块延迟加声卡预缓冲（量级可达
   （估算节奏）。定时语速取校准值与先验的较大者（保守值）：早切会让边界
   与文本段的按序配对连环错位且不能自愈，晚切只损失兜底节奏，宁可晚切不
   早切。检测工作 = 事件精确对齐，检测失效 = 估算节奏 + 余量（此时进度钟
-  与墙钟重合），任何情况下观众都能看到全部文本。
+  与墙钟重合），任何情况下观众都能看到全部文本。定时另受停顿事件对挂起：
+  ``tts.utterance.pause_started``（静音攒到检测阈值）一到就撤定时，
+  ``tts.utterance.pause_ended``（声音恢复）再重挂——句间缓冲节流会把停顿
+  拉长到数秒，静音里墙钟到点会把下一段提前上屏；这对事件与句边界同源，
+  分接未挂时同样缺席，缺席时（检测失效）定时行为不受影响。
 
 两道闸共用最短段显示时长（``_MIN_SEGMENT_SHOW_MS``，墙钟）：当前段上屏
 不足该时长不切，防细段闪切。
@@ -68,6 +72,8 @@ from src.modules.events.payloads.speech import StreamerSpeechPayload
 from src.modules.events.payloads.utterance import (
     UtteranceFailedPayload,
     UtteranceFinishedPayload,
+    UtterancePlaybackPauseEndedPayload,
+    UtterancePlaybackPauseStartedPayload,
     UtterancePlaybackStartedPayload,
     UtteranceSentenceBoundaryPayload,
     UtteranceStartedPayload,
@@ -166,13 +172,16 @@ class _SegmentSchedule:
         self.segment_start_wall_ms = 0
         self.segment_start_progress_ms = 0
 
-    def start_segment(self, wall_ms: int, progress_ms: int) -> None:
-        """记录当前段起讲锚；顺带用刚讲完的一段校准语速。
+    def start_segment(self, wall_ms: int, progress_ms: int, *, calibrate: bool = True) -> None:
+        """记录当前段起讲锚；默认顺带用刚讲完的一段校准语速。
 
         校准样本 = 上一段的字数与其实际说话量（切换前后两次进度钟读数之
         差，停顿已被扣掉）；累计字数够起算标准后把语速替换为实测均值。
+        ``calibrate=False`` 供兜底定时的切段：定时到点是估算到期而非说话
+        事实，把墙钟差当说话量校准会系统性抬高语速，后续真边界被误拒、
+        字幕滞后语音数段。
         """
-        if self.current_index > 0:
+        if calibrate and self.current_index > 0:
             spoken_ms = progress_ms - self.segment_start_progress_ms
             spoken_chars = len(self.segments[self.current_index - 1])
             if spoken_ms > 0 and spoken_chars > 0:
@@ -355,6 +364,22 @@ class _PlaybackSubtitleController:
         self._disarm_timer()
         self._arm_fallback_timer()
 
+    async def on_pause_started(self, payload: UtterancePlaybackPauseStartedPayload) -> None:
+        session = self._session
+        if session is None or payload.utterance_id != session.utterance_id:
+            return  # 无会话 / 已结束 utterance 的迟到事件：丢弃
+        # 静音开始即撤兜底定时：停顿可能被句间缓冲节流拉长到数秒，静音里
+        # 墙钟到点会把下一段提前上屏（观众看到的"停顿后字幕错位"）；定时
+        # 到声音恢复再重挂，段切换仍由句边界事件承担
+        self._disarm_timer()
+
+    async def on_pause_ended(self, payload: UtterancePlaybackPauseEndedPayload) -> None:
+        session = self._session
+        if session is None or payload.utterance_id != session.utterance_id:
+            return  # 无会话 / 已结束 utterance 的迟到事件：丢弃
+        if self._first_segment_shown:
+            self._arm_fallback_timer()
+
     def _arm_first_show_fallback(self) -> None:
         """出声等待兜底：playback_started 超时未到就把第一段兜底上屏。
 
@@ -424,7 +449,7 @@ class _PlaybackSubtitleController:
         """兜底定时到点的切段：以当前墙钟与进度钟落点推进（估算节奏）。"""
         now = self._now_ms()
         progress_ms = now - self._started_ms - self._paused_total_ms
-        await self._advance(session, now, progress_ms)
+        await self._advance(session, now, progress_ms, from_boundary=False)
 
     def _disarm_timer(self) -> None:
         if self._cancel_timer is not None:
@@ -434,8 +459,18 @@ class _PlaybackSubtitleController:
                 self._logger.debug(f"字幕兜底定时取消失败（已忽略）: {exc}")
             self._cancel_timer = None
 
-    async def _advance(self, session: _SegmentSchedule, wall_ms: int, progress_ms: int) -> None:
-        """推进到下一段：落点 = 事件时刻（停顿结束点）或定时到点时刻。"""
+    async def _advance(
+        self, session: _SegmentSchedule, wall_ms: int, progress_ms: int, *, from_boundary: bool = True
+    ) -> None:
+        """推进到下一段：落点 = 事件时刻（停顿结束点）或定时到点时刻。
+
+        ``from_boundary=False``（兜底定时的切段）顺带把首边界豁免标记为已
+        消耗：豁免只属于本句第一次切段，切段若由定时完成，其后到达的同
+        一停顿的真边界须按普通闸门比对——否则该边界凭豁免再切一段，同
+        一次停顿被消费两次，其后全部错位。定时切段也不校准语速（见
+        ``start_segment``）。
+        """
+        self._boundary_seen = True
         if not session.advance():
             self._cancel_session()
             return
@@ -445,7 +480,7 @@ class _PlaybackSubtitleController:
             self.quote_for(session.utterance_id),
         )
         self._last_switch_ms = wall_ms
-        session.start_segment(wall_ms, progress_ms)
+        session.start_segment(wall_ms, progress_ms, calibrate=from_boundary)
         self._arm_fallback_timer()
 
     def _cancel_session(self) -> None:
@@ -508,6 +543,12 @@ def bind_playback_subtitle(
     async def on_playback_started(event_name: str, payload: UtterancePlaybackStartedPayload, source: str) -> None:
         await controller.on_playback_started(payload)
 
+    async def on_pause_started(event_name: str, payload: UtterancePlaybackPauseStartedPayload, source: str) -> None:
+        await controller.on_pause_started(payload)
+
+    async def on_pause_ended(event_name: str, payload: UtterancePlaybackPauseEndedPayload, source: str) -> None:
+        await controller.on_pause_ended(payload)
+
     async def on_speech(event_name: str, payload: StreamerSpeechPayload, source: str) -> None:
         user_name = payload.reply_to_user_name
         text = payload.reply_to_text
@@ -522,14 +563,28 @@ def bind_playback_subtitle(
     event_bus.on(
         CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, on_playback_started, model_class=UtterancePlaybackStartedPayload
     )
+    event_bus.on(
+        CoreEvents.TTS_UTTERANCE_PAUSE_STARTED, on_pause_started, model_class=UtterancePlaybackPauseStartedPayload
+    )
+    event_bus.on(CoreEvents.TTS_UTTERANCE_PAUSE_ENDED, on_pause_ended, model_class=UtterancePlaybackPauseEndedPayload)
     event_bus.on(CoreEvents.STREAMER_SPEECH, on_speech, model_class=StreamerSpeechPayload)
     logger.debug(
         "已订阅 tts.utterance.* → 字幕跟随播放（started 建会话不出字，playback_started 出声显示首段"
         "并起跑说话进度钟，句边界事件按说话量闸门切换、停顿从墙钟差扣除，估算定时兜底，"
+        "停顿事件对在静音期间挂起兜底定时、声音恢复重挂，"
         "出声信号超时兜底显示首段，failed 显示全文，finished 清空）；"
         "streamer.speech → 登记回复目标随字幕显示引用行"
     )
-    return (on_started, on_failed, on_finished, on_boundary, on_playback_started, on_speech)
+    return (
+        on_started,
+        on_failed,
+        on_finished,
+        on_boundary,
+        on_playback_started,
+        on_pause_started,
+        on_pause_ended,
+        on_speech,
+    )
 
 
 def unbind_playback_subtitle(
@@ -547,6 +602,8 @@ def unbind_playback_subtitle(
             CoreEvents.TTS_UTTERANCE_FINISHED,
             CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY,
             CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED,
+            CoreEvents.TTS_UTTERANCE_PAUSE_STARTED,
+            CoreEvents.TTS_UTTERANCE_PAUSE_ENDED,
             CoreEvents.STREAMER_SPEECH,
         ),
         handlers,

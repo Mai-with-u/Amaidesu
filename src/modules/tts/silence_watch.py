@@ -44,6 +44,8 @@ import numpy as np
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.utterance import (
+    UtterancePlaybackPauseEndedPayload,
+    UtterancePlaybackPauseStartedPayload,
     UtterancePlaybackStartedPayload,
     UtteranceSentenceBoundaryPayload,
 )
@@ -238,11 +240,17 @@ class SentenceBoundarySink:
                 self._schedule_playback_started()
             if self._detector.feed(chunk, sample_rate):
                 # 间隙触发：起点 = 本块时刻 − 触发时已攒静音（帧精度反推）
-                self._pending_gap_start_ms = now_ms() - self._detector.accumulated_silence_ms()
+                trigger_ms = now_ms() - self._detector.accumulated_silence_ms()
+                self._pending_gap_start_ms = trigger_ms
+                # 停顿开始即发（不等恢复）：静音可能被句间缓冲节流拉长到数秒，
+                # 订阅方（字幕跟随器）须在静音开始时就挂起墙钟兜底定时
+                self._schedule_pause_started(trigger_ms)
             resumed_gap_ms = self._detector.poll_resumed_gap_ms()
             if resumed_gap_ms > 0 and self._pending_gap_start_ms is not None:
                 resume_ms = now_ms()
                 self._pending_gap_start_ms = None
+                # 声音恢复必发（不论是否达到句边界发布下限）：订阅方据此重挂兜底定时
+                self._schedule_pause_ended(resume_ms, resumed_gap_ms)
                 if resumed_gap_ms >= MIN_PUBLISHED_GAP_MS:
                     self._segment_index += 1
                     self._schedule_emit(resume_ms, resumed_gap_ms)
@@ -271,6 +279,22 @@ class SentenceBoundarySink:
         segment_index = self._segment_index
         loop.call_soon_threadsafe(self._spawn_emit, utterance_id, segment_index, resume_ms, gap_duration_ms)
 
+    def _schedule_pause_started(self, trigger_ms: int) -> None:
+        """把停顿开始事件发布调度回事件循环线程（feed 可能在工作线程）。"""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        utterance_id = self._utterance_id
+        loop.call_soon_threadsafe(self._spawn_pause_started_emit, utterance_id, trigger_ms)
+
+    def _schedule_pause_ended(self, resume_ms: int, gap_duration_ms: int) -> None:
+        """把声音恢复事件发布调度回事件循环线程（feed 可能在工作线程）。"""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        utterance_id = self._utterance_id
+        loop.call_soon_threadsafe(self._spawn_pause_ended_emit, utterance_id, resume_ms, gap_duration_ms)
+
     def _schedule_playback_started(self) -> None:
         """把播放开始事件发布调度回事件循环线程（feed 可能在工作线程）。"""
         loop = self._loop
@@ -282,6 +306,14 @@ class SentenceBoundarySink:
     def _spawn_emit(self, utterance_id: str, segment_index: int, resume_ms: int, gap_duration_ms: int) -> None:
         """在事件循环线程创建发布任务（call_soon_threadsafe 的回调面）。"""
         asyncio.get_running_loop().create_task(self._emit(utterance_id, segment_index, resume_ms, gap_duration_ms))
+
+    def _spawn_pause_started_emit(self, utterance_id: str, trigger_ms: int) -> None:
+        """在事件循环线程创建停顿开始发布任务（call_soon_threadsafe 的回调面）。"""
+        asyncio.get_running_loop().create_task(self._emit_pause_started(utterance_id, trigger_ms))
+
+    def _spawn_pause_ended_emit(self, utterance_id: str, resume_ms: int, gap_duration_ms: int) -> None:
+        """在事件循环线程创建声音恢复发布任务（call_soon_threadsafe 的回调面）。"""
+        asyncio.get_running_loop().create_task(self._emit_pause_ended(utterance_id, resume_ms, gap_duration_ms))
 
     def _spawn_playback_started_emit(self, utterance_id: str) -> None:
         """在事件循环线程创建播放开始发布任务（call_soon_threadsafe 的回调面）。"""
@@ -301,6 +333,28 @@ class SentenceBoundarySink:
             await self._event_bus.emit(CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, payload, source="tts")
         except Exception as exc:  # noqa: BLE001 - 装饰性路径边界
             self.logger.warning(f"句边界事件发布异常（已忽略）: utterance_id={utterance_id}, err={exc}")
+
+    async def _emit_pause_started(self, utterance_id: str, trigger_ms: int) -> None:
+        """发布停顿开始事件；发布失败只记日志（订阅方兜底定时照旧，不致命）。"""
+        if self._event_bus is None:
+            return
+        try:
+            payload = UtterancePlaybackPauseStartedPayload(utterance_id=utterance_id, timestamp_ms=trigger_ms)
+            await self._event_bus.emit(CoreEvents.TTS_UTTERANCE_PAUSE_STARTED, payload, source="tts")
+        except Exception as exc:  # noqa: BLE001 - 装饰性路径边界
+            self.logger.warning(f"停顿开始事件发布异常（已忽略）: utterance_id={utterance_id}, err={exc}")
+
+    async def _emit_pause_ended(self, utterance_id: str, resume_ms: int, gap_duration_ms: int) -> None:
+        """发布声音恢复事件；发布失败只记日志（订阅方定时挂起到下一事件，不致命）。"""
+        if self._event_bus is None:
+            return
+        try:
+            payload = UtterancePlaybackPauseEndedPayload(
+                utterance_id=utterance_id, gap_duration_ms=gap_duration_ms, timestamp_ms=resume_ms
+            )
+            await self._event_bus.emit(CoreEvents.TTS_UTTERANCE_PAUSE_ENDED, payload, source="tts")
+        except Exception as exc:  # noqa: BLE001 - 装饰性路径边界
+            self.logger.warning(f"声音恢复事件发布异常（已忽略）: utterance_id={utterance_id}, err={exc}")
 
     async def _emit_playback_started(self, utterance_id: str) -> None:
         """发布播放开始事件；发布失败只记日志（字幕估算时钟停在 started 锚点）。"""

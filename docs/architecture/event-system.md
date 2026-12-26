@@ -250,13 +250,14 @@ Dashboard WebSocket 的 `type` 字段 = **事件名直通**；例外是族折叠
 | `tts.utterance.started` | TTS 引擎开始处理这次发声。流式引擎在合成开始前发布（首块 PCM 尚未在手，`duration_ms` 为空），全量引擎在 `play_audio` 调用时发布。载荷带 `speech_text` |
 | `tts.utterance.playback_started` | 播放路径分接在本次发声的首个音频块写进声卡时发布，与观众听到首声的时刻一致。流式引擎的 started 与真正出声之间隔着合成首块延迟与声卡预缓冲，"真正出声"以本事件为准 |
 | `tts.utterance.sentence_boundary`（零到多次） | 播放路径静音检测越过一句发声后的静音间隙时发布。**发布时机是停顿结束、声音恢复的时刻，不是停顿检出的时刻**——停在停顿中间发布会让字幕切换抢跑语音；载荷带停顿时长 `gap_duration_ms`（字幕跟随用它维护"累计说话时长"进度钟）。句尾静音没有"恢复时刻"，不发布 |
+| `tts.utterance.pause_started` / `pause_ended`（零到多对） | 播放路径静音检测在静音攒到检测阈值（约 200ms）与声音恢复两个时刻各发一条，成对出现；不论停顿时长是否达到 `sentence_boundary` 的发布下限都发布（碎停顿也成对）。这对事件不承担段切换——切换仍只属于 `sentence_boundary`；订阅方（字幕跟随）用它把段切换兜底定时在静音期间挂起、声音恢复重挂（停顿可能被句间缓冲节流拉长到数秒，静音里墙钟到点会把下一段提前上屏） |
 | `tts.utterance.finished` | 播放完成，终结这次发声。`duration_ms` 按 PCM 样本数精确计算 |
 
 另有两类旁路终结事件：`failed`（合成或播放过程中任何阶段失败）与 `dropped`（播放队列确知未送到观众面前）。二者同样终结这次发声，其后不会再有该 `utterance_id` 的本族事件。
 
 ### 缺席语义
 
-`playback_started` 与 `sentence_boundary` 由播放路径分接发布；分接未装配（或整句无声）时这两个事件**缺席**，消费方不得假设它们必然到来——字幕跟随器的兜底定时（started 之后迟迟未见出声信号也照常出字）正是为此而设。`started` / `finished` / `failed` / `dropped` 是 TTS 工具自身保证发布的事件，不在缺席之列。
+`playback_started`、`sentence_boundary` 与 `pause_started` / `pause_ended` 事件对由播放路径分接发布；分接未装配（或整句无声）时这些事件**缺席**，消费方不得假设它们必然到来——字幕跟随器的兜底定时（started 之后迟迟未见出声信号也照常出字）正是为此而设。`started` / `finished` / `failed` / `dropped` 是 TTS 工具自身保证发布的事件，不在缺席之列。
 
 ### 结算对账
 

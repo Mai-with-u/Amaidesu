@@ -14,6 +14,8 @@ from src.modules.events.payloads.speech import StreamerSpeechPayload
 from src.modules.events.payloads.utterance import (
     UtteranceFailedPayload,
     UtteranceFinishedPayload,
+    UtterancePlaybackPauseEndedPayload,
+    UtterancePlaybackPauseStartedPayload,
     UtterancePlaybackStartedPayload,
     UtteranceSentenceBoundaryPayload,
     UtteranceStartedPayload,
@@ -400,6 +402,73 @@ async def test_fallback_timer_switches_without_boundary_event() -> None:
     assert sched.fire_next() is not None  # 检测不工作：估算定时到点照切
     await _pump()
     svc.show.assert_awaited_with("第二段", "utt_p1", None)
+
+
+async def test_timer_first_switch_absorbs_late_true_boundary() -> None:
+    # 句间缓冲节流把句间停顿拉长后，兜底定时（首段预计说话量 + 余量）恒先
+    # 于真实首边界到点。定时完成的第一次切段须消费掉首边界豁免：其后到达
+    # 的同一次停顿真边界按普通闸门比对被拒（扣掉拉长停顿后说话量为负），
+    # 不得凭豁免再切一段；下一条真边界照常把字幕切到第三段——同一次停顿
+    # 被消费两次会让字幕整体错位一位。
+    clock, sched = FakeClock(), FakeScheduler()
+    bus, svc = EventBus(), _service()
+    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    await _start(bus, "欢迎来到直播间！今天我们试试字幕断句如何？准备好了吗，那就开始吧")
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
+    assert [call.args[0] for call in svc.show.await_args_list] == ["欢迎来到直播间"]
+
+    clock.tick(2120)  # 首段 7 字 × 先验 160ms + 余量 1000ms：定时先于被拉长的句间停顿到点
+    assert sched.fire_next() is not None
+    await _pump()
+    assert [call.args[0] for call in svc.show.await_args_list] == [
+        "欢迎来到直播间",
+        "今天我们试试字幕断句如何",
+    ]
+
+    clock.tick(2880)  # 假钟 5000ms 处声音才恢复（句间停顿被节流拉长到约 3s）
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1, gap_duration_ms=3000))
+    assert len(svc.show.await_args_list) == 2  # 同一次停顿的真边界被闸门吸收，不二次切段
+
+    clock.tick(4200)  # 第二段讲完（12 字）句末停顿结束：真边界把字幕切到第三段
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 2, gap_duration_ms=600))
+    assert [call.args[0] for call in svc.show.await_args_list][-1] == "准备好了吗"
+
+
+async def test_pause_events_suspend_fallback_timer_during_silence() -> None:
+    # 静音期间墙钟定时不再切段：停顿可能被句间缓冲节流拉长到数秒，定时在
+    # 静音里到点会把下一段提前上屏。pause_started 撤定时、pause_ended 重挂，
+    # 段切换由句边界事件在真实恢复时刻承担；定时只剩检测彻底失效（事件对
+    # 缺席）时的估算兜底一种职责。
+    clock, sched = FakeClock(), FakeScheduler()
+    bus, svc = EventBus(), _service()
+    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    await _start(bus, "欢迎来到直播间！今天试试字幕。好")
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
+    assert len(sched.pending()) == 1
+
+    await _emit(
+        bus,
+        CoreEvents.TTS_UTTERANCE_PAUSE_STARTED,
+        UtterancePlaybackPauseStartedPayload(utterance_id="utt_p1"),
+    )
+    assert sched.pending() == []  # 静音开始即撤兜底定时
+
+    clock.tick(6000)  # 停顿被节流拉长到远超估算 deadline：定时无可触发项，字幕不抢跑
+    assert sched.fire_next() is None
+    assert [call.args[0] for call in svc.show.await_args_list] == ["欢迎来到直播间"]
+
+    await _emit(
+        bus,
+        CoreEvents.TTS_UTTERANCE_PAUSE_ENDED,
+        UtterancePlaybackPauseEndedPayload(utterance_id="utt_p1", gap_duration_ms=6000),
+    )
+    # 停顿 6s 已把首段估算量整个耗完：无剩余量可排程，跟随器不再建立即触发的
+    # 定时（排程入口对非正延时直接不建），字幕保持第一段等边界接管
+    assert sched.pending() == []
+
+    clock.tick(100)
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1, gap_duration_ms=6000))
+    assert [call.args[0] for call in svc.show.await_args_list][-1] == "今天试试字幕"  # 切段仍由边界承担
 
 
 async def test_duration_ms_does_not_drive_segment_timing() -> None:

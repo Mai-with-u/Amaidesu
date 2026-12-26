@@ -175,6 +175,14 @@ class CoreEvents:
     # 延迟——字幕 follower 把分段估算时钟的零点锚到本事件，估算节奏不再跑在
     # 出声之前。播放路径未挂分接时本事件缺席（消费方须自带兜底）。
     TTS_UTTERANCE_PLAYBACK_STARTED = "tts.utterance.playback_started"
+    # 播放进入静音停顿 / 声音恢复（播放路径静音检测分接发布）：pause_started
+    # 在静音攒到检测阈值（约 200ms）时发，pause_ended 在声音恢复时发——
+    # 不论停顿是否达到 sentence_boundary 的发布下限都发布（碎停顿也成对）。
+    # 字幕 follower 用这对事件在静音期间挂起/重挂段切换兜底定时：停顿可能
+    # 被句间缓冲节流拉长到数秒，静音里墙钟到点会把下一段提前上屏。段切换
+    # 仍只属于 sentence_boundary，这对事件不承担切段。分接未挂时缺席。
+    TTS_UTTERANCE_PAUSE_STARTED = "tts.utterance.pause_started"
+    TTS_UTTERANCE_PAUSE_ENDED = "tts.utterance.pause_ended"
 
     # ========== v2 语义域事件（streamer 主播发言业务事实） ==========
     # 主播 Agent 已生成一条发言的业务事实：与 TTS 启用与否正交，下游消费者

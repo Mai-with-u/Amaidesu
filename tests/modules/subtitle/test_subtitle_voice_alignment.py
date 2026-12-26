@@ -22,6 +22,8 @@ from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.utterance import (
     UtteranceFailedPayload,
     UtteranceFinishedPayload,
+    UtterancePlaybackPauseEndedPayload,
+    UtterancePlaybackPauseStartedPayload,
     UtterancePlaybackStartedPayload,
     UtteranceSentenceBoundaryPayload,
     UtteranceStartedPayload,
@@ -130,6 +132,37 @@ async def test_sink_publishes_only_real_pauses_on_ground_truth_timeline() -> Non
     events = await _collect_sink_events()
     assert [e.gap_duration_ms for e in events] == [340, 400, 920, 610, 660, 360, 780]
     assert [e.segment_index for e in events] == [1, 2, 3, 4, 5, 6, 7]
+
+
+async def test_sink_publishes_pause_pair_on_every_detectable_gap() -> None:
+    # 停顿事件对与句边界同源同路：每个可检测间隙（≥检测阈值 200ms）发布一对
+    # pause_started / pause_ended；低于句边界发布下限的 230ms 碎停顿只有事件
+    # 对、没有句边界——订阅方（字幕跟随）用事件对在静音期间挂起/重挂兜底
+    # 定时，段切换仍只属于句边界。
+    bus = EventBus()
+    pause_starts: List[UtterancePlaybackPauseStartedPayload] = []
+    pause_ends: List[UtterancePlaybackPauseEndedPayload] = []
+
+    async def cap_start(event_name: str, payload: UtterancePlaybackPauseStartedPayload, source: str) -> None:
+        pause_starts.append(payload)
+
+    async def cap_end(event_name: str, payload: UtterancePlaybackPauseEndedPayload, source: str) -> None:
+        pause_ends.append(payload)
+
+    bus.on(CoreEvents.TTS_UTTERANCE_PAUSE_STARTED, cap_start, model_class=UtterancePlaybackPauseStartedPayload)
+    bus.on(CoreEvents.TTS_UTTERANCE_PAUSE_ENDED, cap_end, model_class=UtterancePlaybackPauseEndedPayload)
+    sink = SentenceBoundarySink(bus)
+    sink.start("utt_fixture")
+    frame_samples = SAMPLE_RATE * FRAME_MS // 1000
+    for audio in _timeline_audio():
+        for start in range(0, len(audio), frame_samples):
+            sink.feed(audio[start : start + frame_samples], SAMPLE_RATE)
+    sink.stop()
+    await _pump(bus)
+
+    assert len(pause_starts) == 8  # 可检测间隙：340/400/920/230/610/660/360/780 各一对
+    assert [p.gap_duration_ms for p in pause_ends] == [340, 400, 920, 230, 610, 660, 360, 780]
+    assert [p.utterance_id for p in pause_starts] == ["utt_fixture"] * 8
 
 
 class _Logger:
