@@ -6,8 +6,14 @@
 - 写入侧立即入队返回，不阻塞等声卡消耗；
 - 回调侧按声卡帧率实时取样；队列在句中读空时显式填入静音零值（0），
   避免 Windows MME 等老驱动循环重复末端硬件缓冲而拖出长音怪叫；
+- 句间缓冲节流：播放游标行进到句间隙（音频数据里的句间静音）且剩余缓冲
+  低于阈值时，暂停拉取队列、续播静音把这次句间停顿拉长，等合成追上再播
+  下一句——宁可句间多停，不让下一句句中欠载碎顿（合成慢于实时时，长句
+  播到中后段吃穿缓冲，句中反复补零碎静音）；
 - 同时统计真实欠载事件次数、补零静音帧数与驱动回调状态标记，并把实际
-  播出的帧经非阻塞钩子转发给分接泵，使口型和句间隙检测始终贴合播放游标。
+  播出的帧经非阻塞钩子转发给分接泵，使口型和句间隙检测始终贴合播放游标
+  （句间等待输出的静音同样递分接：分接侧静音检测据此刻出真实停顿长度，
+  字幕的说话进度钟按事件携带的停顿时长扣减，对时不受停顿拉长影响）。
 """
 
 from __future__ import annotations
@@ -21,6 +27,12 @@ import numpy as np
 
 # 驱动回调状态标记上限：只保留少量样本供停流告警定位，防止持续异常写满内存
 _MAX_DRIVER_STATUS_RECORDS = 16
+
+# 句间隙判定：帧/块 RMS 低于该值判静音，连续静音攒满最短间隙才视为句间隙。
+# 与字幕句边界检测（src.modules.tts.silence_watch）同一量纲；间隙下限取其
+# 发布下限同档（约 300ms），更短的碎停顿不触发节流
+_PACE_SILENCE_RMS_THRESHOLD = 0.01
+_PACE_MIN_GAP_S = 0.3
 
 
 @dataclass(frozen=True)
@@ -56,7 +68,7 @@ class UnderrunStats:
 
 
 class PcmStreamBuffer:
-    """线程安全的流式 PCM 缓冲队列（实时回调读出 + 欠载显式补零）"""
+    """线程安全的流式 PCM 缓冲队列（实时回调读出 + 欠载显式补零 + 句间缓冲节流）"""
 
     def __init__(
         self,
@@ -65,6 +77,7 @@ class PcmStreamBuffer:
         channels: int = 1,
         dtype: Any = np.int16,
         on_played_frames: Optional[Callable[[np.ndarray], None]] = None,
+        sentence_gap_min_buffer_ms: int = 4000,
     ) -> None:
         self._sample_rate = max(1, int(sample_rate))
         self._channels = max(1, int(channels))
@@ -87,6 +100,14 @@ class PcmStreamBuffer:
         self._max_contiguous_underrun_frames = 0
         self._in_underrun = False
         self._driver_statuses: list[str] = []
+
+        # 句间缓冲节流：阈值帧数为 0 表示关闭；等待属主动停顿，不记欠载
+        self._pace_min_buffer_frames = max(0, int(round(int(sentence_gap_min_buffer_ms) * self._sample_rate / 1000)))
+        self._gap_silence_s = 0.0
+        self._has_paced_voiced = False
+        self._holding_for_buffer = False
+        self._hold_events = 0
+        self._hold_frames = 0
 
     def _normalize_chunk(self, chunk: np.ndarray) -> np.ndarray:
         """把上游传入的任意维音频块规范化为独立的 ``(frames, channels)`` 连续数组。"""
@@ -149,6 +170,44 @@ class PcmStreamBuffer:
         """当前队列中缓冲音频的可播时长（秒）"""
         with self._lock:
             return self._buffered_frames / self._sample_rate
+
+    @property
+    def hold_active(self) -> bool:
+        """播放游标当前是否处于句间缓冲等待（子进程状态线程据此记录等待起止日志）"""
+        with self._lock:
+            return self._holding_for_buffer
+
+    @property
+    def hold_events(self) -> int:
+        """本会话累计的句间缓冲等待次数"""
+        with self._lock:
+            return self._hold_events
+
+    @property
+    def hold_duration_ms(self) -> int:
+        """本会话累计因句间缓冲等待输出的静音时长（毫秒，未计入欠载统计）"""
+        with self._lock:
+            return int(round(self._hold_frames * 1000 / self._sample_rate))
+
+    def _track_gap_silence(self, out: np.ndarray, copied: int) -> None:
+        """按回调块粒度跟踪播放游标的连续静音时长，供句间隙判定（须持锁调用）。
+
+        整块 RMS 低于阈值记为静音并累加时长；高于阈值视为发声，清零累计并
+        置"已发声"标记（开头静音不判句间隙）。块粒度比字幕侧逐帧检测粗，但
+        节流只用于判"当前是否处在句间隙附近"，无需帧级精度。
+        """
+        if copied <= 0:
+            return
+        block = out[:copied]
+        rms = float(np.sqrt(np.mean(np.square(block.astype(np.float64)))))
+        if np.issubdtype(block.dtype, np.integer):
+            info = np.iinfo(block.dtype)
+            rms /= float(max(abs(info.min), abs(info.max)))
+        if rms < _PACE_SILENCE_RMS_THRESHOLD:
+            self._gap_silence_s += copied / self._sample_rate
+        else:
+            self._gap_silence_s = 0.0
+            self._has_paced_voiced = True
 
     def push(self, chunk: np.ndarray) -> int:
         """将一块音频非阻塞入队，返回入队后总缓冲帧数。
@@ -243,48 +302,70 @@ class PcmStreamBuffer:
                 out.fill(0)
                 return True
 
-            copied = 0
-            while copied < frames and self._queue:
-                head = self._queue[0]
-                avail = int(head.shape[0]) - self._head_offset
-                take = min(avail, frames - copied)
-                out[copied : copied + take] = head[self._head_offset : self._head_offset + take]
-                copied += take
-                self._head_offset += take
-                self._buffered_frames -= take
-                self._played_frames += take
-                if self._head_offset >= head.shape[0]:
-                    self._queue.popleft()
-                    self._head_offset = 0
-
-            missing = frames - copied
-            if missing > 0:
-                out[copied:] = 0
-
-            if self._eos and self._buffered_frames == 0:
-                # 正常句尾排空：句尾回调对齐补零不送入分接，保持口型/字幕分接样本总数与原音频 1:1 守恒
-                self._in_underrun = False
-                self._current_underrun_frames = 0
-                should_stop = True
-                if copied > 0 and self._on_played_frames is not None:
-                    sink_payload = self._format_for_sink(out[:copied])
-            elif missing > 0:
-                # 上游未结束却抽空缓冲：真实句中欠载，显式输出静音并把整段真实输出（含静音）递分接使口型闭嘴
-                if not self._in_underrun:
-                    self._in_underrun = True
-                    self._underrun_events += 1
-                    self._current_underrun_frames = 0
-                self._underrun_frames += missing
-                self._current_underrun_frames += missing
-                if self._current_underrun_frames > self._max_contiguous_underrun_frames:
-                    self._max_contiguous_underrun_frames = self._current_underrun_frames
+            # 句间缓冲节流：游标在句间隙（已播出发声且连续静音攒满最短间隙）、
+            # 上游未结束且缓冲低于阈值时，本回调块不拉取队列、输出静音等待缓冲回升。
+            # 等待期静音照常递分接（口型闭嘴、字幕检测把整段记为一次停顿）
+            if (
+                self._pace_min_buffer_frames > 0
+                and not self._eos
+                and self._has_paced_voiced
+                and self._gap_silence_s >= _PACE_MIN_GAP_S
+                and self._buffered_frames < self._pace_min_buffer_frames
+            ):
+                out.fill(0)
+                if not self._holding_for_buffer:
+                    self._holding_for_buffer = True
+                    self._hold_events += 1
+                self._hold_frames += frames
                 if self._on_played_frames is not None:
                     sink_payload = self._format_for_sink(out)
             else:
-                self._in_underrun = False
-                self._current_underrun_frames = 0
-                if self._on_played_frames is not None:
-                    sink_payload = self._format_for_sink(out)
+                self._holding_for_buffer = False
+
+                copied = 0
+                while copied < frames and self._queue:
+                    head = self._queue[0]
+                    avail = int(head.shape[0]) - self._head_offset
+                    take = min(avail, frames - copied)
+                    out[copied : copied + take] = head[self._head_offset : self._head_offset + take]
+                    copied += take
+                    self._head_offset += take
+                    self._buffered_frames -= take
+                    self._played_frames += take
+                    if self._head_offset >= head.shape[0]:
+                        self._queue.popleft()
+                        self._head_offset = 0
+
+                self._track_gap_silence(out, copied)
+
+                missing = frames - copied
+                if missing > 0:
+                    out[copied:] = 0
+
+                if self._eos and self._buffered_frames == 0:
+                    # 正常句尾排空：句尾回调对齐补零不送入分接，保持口型/字幕分接样本总数与原音频 1:1 守恒
+                    self._in_underrun = False
+                    self._current_underrun_frames = 0
+                    should_stop = True
+                    if copied > 0 and self._on_played_frames is not None:
+                        sink_payload = self._format_for_sink(out[:copied])
+                elif missing > 0:
+                    # 上游未结束却抽空缓冲：真实句中欠载，显式输出静音并把整段真实输出（含静音）递分接使口型闭嘴
+                    if not self._in_underrun:
+                        self._in_underrun = True
+                        self._underrun_events += 1
+                        self._current_underrun_frames = 0
+                    self._underrun_frames += missing
+                    self._current_underrun_frames += missing
+                    if self._current_underrun_frames > self._max_contiguous_underrun_frames:
+                        self._max_contiguous_underrun_frames = self._current_underrun_frames
+                    if self._on_played_frames is not None:
+                        sink_payload = self._format_for_sink(out)
+                else:
+                    self._in_underrun = False
+                    self._current_underrun_frames = 0
+                    if self._on_played_frames is not None:
+                        sink_payload = self._format_for_sink(out)
 
         # 锁外入队，杜绝在音频线程持锁调用外部钩子
         if sink_payload is not None and self._on_played_frames is not None:

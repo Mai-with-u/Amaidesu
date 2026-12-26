@@ -532,6 +532,18 @@ class StreamingPlaybackParams(BaseConfig):
         description="adaptive 预测连续播放时额外保留的音频缓冲（毫秒）",
         json_schema_extra={"x-ui-advanced": True},
     )
+    sentence_gap_min_buffer_ms: int = Field(
+        default=4000,
+        ge=0,
+        le=60000,
+        title="句间缓冲下限",
+        description=(
+            "句间隙处继续播放所需的最低缓冲（毫秒）：低于该值时播放器延长这次句间停顿"
+            "等合成追上再播下一句，避免下一句句中欠载碎静音；0=关闭，句中缺缓冲时按"
+            "原样补零续播。默认按覆盖约 16 秒句长的合成差速（RTF 1.25 时 0.25×16=4 秒）取 4000"
+        ),
+        json_schema_extra={"x-ui-advanced": True},
+    )
     degrade_policy: Literal["start_now", "wait_full", "fail"] = Field(
         default="wait_full",
         title="超时降级策略",

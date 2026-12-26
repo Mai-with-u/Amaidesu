@@ -123,6 +123,7 @@ def test_openai_tts_playback_defaults_and_adaptive_override() -> None:
     assert playback.max_wait_ms == 5000
     assert playback.degrade_policy == "wait_full"
     assert playback.safety_margin_ms == 500
+    assert playback.sentence_gap_min_buffer_ms == 4000
     assert playback.initial_chars_per_second == 4.0
     assert playback.initial_first_packet_ms == 1000
     assert playback.initial_rtf == 1.5
@@ -136,6 +137,7 @@ def test_openai_tts_playback_defaults_and_adaptive_override() -> None:
                     "max_wait_ms": 4000,
                     "degrade_policy": "start_now",
                     "initial_rtf": 1.7,
+                    "sentence_gap_min_buffer_ms": 0,
                 }
             },
         }
@@ -144,8 +146,11 @@ def test_openai_tts_playback_defaults_and_adaptive_override() -> None:
     assert custom.tts.openai_tts.playback.max_wait_ms == 4000
     assert custom.tts.openai_tts.playback.degrade_policy == "start_now"
     assert custom.tts.openai_tts.playback.initial_rtf == 1.7
+    assert custom.tts.openai_tts.playback.sentence_gap_min_buffer_ms == 0
     with pytest.raises(ValidationError):
         StreamingPlaybackParams(mode="unknown")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        StreamingPlaybackParams(sentence_gap_min_buffer_ms=-1)
 
 
 def test_subtitle_tk_gui_section_is_typed() -> None:

@@ -13,6 +13,8 @@
   惰性重启。
 - 分接（``AudioSink``）留在主进程：子进程回传"已播数据"，本类经后台泵递入
   注入的 sink，口型分析与句间隙检测的调用形状不变。
+- 句间缓冲节流：阈值随会话打开下发，子进程在句间隙缓冲不足时自行延长句间
+  停顿等合成追上（主动停顿不计欠载）；主进程侧只透传配置，不参与判定。
 - 欠载/断流巡检：子进程周期上报统计与缓冲余量，本类按缓存值执行与旧
   实现同语义的告警判定。
 
@@ -67,6 +69,7 @@ class ProcessAudioDeviceManager:
         dtype: type = np.int16,
         sink: Optional[Any] = None,
         prebuffer_seconds: float = 2.5,
+        sentence_gap_min_buffer_ms: int = 4000,
         backend: str = "sounddevice",
         stall_threshold_ms: int = 5000,
         stall_watchdog_enabled: bool = True,
@@ -79,6 +82,9 @@ class ProcessAudioDeviceManager:
             dtype: 数据类型（np.int16 / np.float32 等）
             sink: 可选音频分接接收方（``AudioSink`` 协议形状；主进程侧递入）
             prebuffer_seconds: 预缓冲秒数（传给子进程生效）
+            sentence_gap_min_buffer_ms: 句间缓冲下限（毫秒）：句间隙处剩余缓冲
+                低于该值时，子进程延长这次句间停顿等合成追上，避免下一句句中
+                欠载碎静音；0 = 关闭节流（传给子进程生效）
             backend: 子进程声卡后端："sounddevice"（生产）或 "null"（测试/
                 无声卡环境，真实时间节奏拉取，欠载统计照常累计）
             stall_threshold_ms: 播放中断流判定阈值（毫秒）
@@ -91,6 +97,7 @@ class ProcessAudioDeviceManager:
         self.dtype = np.dtype(dtype)
         self._sink = sink
         self.prebuffer_seconds = prebuffer_seconds
+        self.sentence_gap_min_buffer_ms = max(0, int(sentence_gap_min_buffer_ms))
         self.backend = backend
 
         self.output_device_name: Optional[str] = None
@@ -474,6 +481,7 @@ class ProcessAudioDeviceManager:
                         "channels": self.channels,
                         "dtype": self.dtype.name,
                         "prebuffer_seconds": self.prebuffer_seconds,
+                        "sentence_gap_min_buffer_ms": self.sentence_gap_min_buffer_ms,
                         "backend": self.backend,
                         "device_index": self.output_device_index,
                         "session_token": session_token,

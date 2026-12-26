@@ -17,7 +17,7 @@
 消息协议（元组，经 ``multiprocessing.Pipe`` 传输）：
 
 主进程 → 子进程：
-- ``("open", req_id, cfg)`` 打开一次播放会话（cfg 见 :func:`_open_session`）
+- ``("open", req_id, cfg)`` 打开一次播放会话（cfg 见 :func:`_handle_open`）
 - ``("write", pcm_bytes)`` 非阻塞写入一块 PCM（原始字节，按会话 dtype 解释）
 - ``("eos",)`` 上游块流结束：只标记 EOS，不排空不结算（当前无发送方，
   保留为协议成员；句尾正常停流走 ``drain``）
@@ -153,6 +153,7 @@ class _ChildContext:
         self.logger = get_logger("AudioPlayerProcess")
         self.session: Optional[_ChildSession] = None
         self.prebuffer_seconds = 2.5
+        self.sentence_gap_min_buffer_ms = 4000
         self.dtype: Any = np.dtype(np.int16)
         self.sample_rate = 32000
         self.channels = 1
@@ -252,12 +253,29 @@ def _start_status_loop(ctx: _ChildContext) -> None:
     ctx.status_stop = threading.Event()
 
     def _loop(stop: threading.Event) -> None:
+        # 句间缓冲等待的起止在此记录（回调线程不打日志）：进入时记起点，
+        # 退出（缓冲回升或上游结束）时带等待时长收笔
+        hold_since: Optional[float] = None
         while not stop.wait(_STATUS_INTERVAL_S):
             session = ctx.session
             if session is None:
                 return
             stats = session.buffer.stats()
             ctx.send(("status", _stats_tuple(stats), session.buffer.buffered_frames))
+            if session.buffer.hold_active:
+                if hold_since is None:
+                    hold_since = time.monotonic()
+                    ctx.logger.info(
+                        f"句间缓冲等待：缓冲 {session.buffer.buffered_seconds():.2f}s 低于下限，"
+                        "延长句间停顿等合成追上（属主动停顿，不计欠载）"
+                    )
+            elif hold_since is not None:
+                waited_ms = int((time.monotonic() - hold_since) * 1000)
+                hold_since = None
+                ctx.logger.info(
+                    f"句间缓冲等待结束：延长停顿约 {waited_ms}ms，"
+                    f"缓冲已回升到 {session.buffer.buffered_seconds():.2f}s，继续播放"
+                )
 
     ctx.status_thread = threading.Thread(target=_loop, args=(ctx.status_stop,), name="status-report", daemon=True)
     ctx.status_thread.start()
@@ -295,6 +313,11 @@ def _settle(ctx: _ChildContext, session: _ChildSession, *, aborted: bool) -> Non
     # 欠载/驱动告警由主进程在收到 finished 时统一记录，子进程只在回传块被丢时留痕
     if drop_note:
         ctx.logger.warning(f"子进程已播回传队列溢出，丢弃 {ctx.played_dropped} 块已播音频")
+    if session.buffer.hold_events > 0:
+        ctx.logger.info(
+            f"会话含句间缓冲等待 {session.buffer.hold_events} 次，"
+            f"累计延长停顿 {session.buffer.hold_duration_ms}ms（主动停顿，未计入欠载）"
+        )
     ctx.session = None
     ctx.status_stop.set()
     ctx.send(("finished", _stats_tuple(stats), statuses, aborted, session.token))
@@ -343,6 +366,7 @@ def _handle_open(ctx: _ChildContext, req_id: int, cfg: Dict[str, Any]) -> None:
     ctx.channels = int(cfg["channels"])
     ctx.dtype = np.dtype(cfg["dtype"])
     ctx.prebuffer_seconds = float(cfg.get("prebuffer_seconds", 2.5))
+    ctx.sentence_gap_min_buffer_ms = int(cfg.get("sentence_gap_min_buffer_ms", 4000))
     ctx.backend = str(cfg.get("backend", "sounddevice"))
     ctx.device_index = cfg.get("device_index")
     ctx.session_token = int(cfg.get("session_token", 0))
@@ -363,6 +387,7 @@ def _handle_open(ctx: _ChildContext, req_id: int, cfg: Dict[str, Any]) -> None:
             channels=ctx.channels,
             dtype=ctx.dtype,
             on_played_frames=_on_played,
+            sentence_gap_min_buffer_ms=ctx.sentence_gap_min_buffer_ms,
         )
         stream = _make_stream(ctx, buffer)
     except Exception as e:  # noqa: BLE001 - 开流失败以 error 应答主进程

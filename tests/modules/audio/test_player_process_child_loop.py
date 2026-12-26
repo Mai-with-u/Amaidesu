@@ -278,3 +278,37 @@ def test_abort_discards_buffer_and_settles_immediately() -> None:
     assert finished and finished[0][3] is True
     # 预缓冲未攒够即中止：声卡流从未开播
     assert "started" not in [msg[0] for msg in conn.sent]
+
+
+# ---------------- 句间缓冲节流接线 ----------------
+
+
+def test_open_cfg_plumbs_sentence_gap_threshold_into_buffer() -> None:
+    """open cfg 的句间缓冲下限落入子进程缓冲：句间隙低缓冲时拉取暂停且不计欠载。"""
+    ctx = pp._ChildContext(_ScriptedConn([]))
+    pp._handle_open(ctx, 1, null_cfg(sentence_gap_min_buffer_ms=250))  # 阈值 250ms = 8000 帧 @32kHz
+    buf = ctx.session.buffer
+
+    def voiced(frames: int) -> np.ndarray:
+        wave = np.full(frames, 8000, dtype=np.int16)
+        wave[1::2] = -8000
+        return wave.reshape(-1, 1)
+
+    buf.push(voiced(3200))  # 100ms 发声
+    buf.pull_into(np.full((3200, 1), 0, dtype=np.int16))  # 播完发声，置"已发声"
+    buf.push(np.zeros((12800, 1), dtype=np.int16))  # 400ms 句间隙
+    buf.push(voiced(3200))  # 下一句（此时缓冲仅 100ms < 阈值）
+
+    for _ in range(4):  # 拉完 400ms 间隙：连续静音越过判定线，只剩下一句 100ms < 阈值
+        out = np.full((3200, 1), 0, dtype=np.int16)
+        assert buf.pull_into(out) is False
+    assert buf.buffered_frames == 6400
+
+    held = np.full((3200, 1), 0, dtype=np.int16)
+    assert buf.pull_into(held) is False
+    assert np.all(held == 0), "句间隙低缓冲必须输出静音等待"
+    assert buf.buffered_frames == 6400, "等待期不得拉取队列"
+    assert buf.hold_events == 1
+    assert buf.stats().events == 0, "句间等待属主动停顿，不计欠载"
+
+    pp._handle_abort(ctx)  # 收尾结算，停状态上报线程
