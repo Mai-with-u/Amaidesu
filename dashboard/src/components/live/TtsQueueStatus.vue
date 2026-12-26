@@ -1,10 +1,12 @@
 <!-- TTS 队列状态：出声中句数 / 已静默秒数 / 合成失败计数三胶囊。
-     静默口径与警戒线见 useTtsQueueStatus（约 2.5s 正常句间节奏，>3s 警戒） -->
+     警戒判的是"在途句卡住"（出声中句子距最近播放进度事件超 WARN_STUCK_MS），
+     口径见 useTtsQueueStatus；已静默只作中性提示（约 2.5s 属正常句间节奏），
+     不参与警戒 -->
 <script setup lang="ts">
 import { computed } from 'vue';
 import {
   NORMAL_GAP_MS,
-  WARN_GAP_MS,
+  WARN_STUCK_MS,
   useTtsQueueStatus,
 } from '@/composables/live/useTtsQueueStatus';
 
@@ -17,8 +19,15 @@ const gapLabel = computed(() => {
 });
 
 const gapTitle = computed(
+  () => `距上一句播完的秒数（出声中时为 0s；约 ${NORMAL_GAP_MS / 1000}s 属正常句间节奏）`,
+);
+
+const warnText = computed(() => `出声卡住超 ${WARN_STUCK_MS / 1000} 秒`);
+const warnTitle = computed(
   () =>
-    `距上一句播完的秒数（出声中时为 0s；约 ${NORMAL_GAP_MS / 1000}s 属正常句间节奏，超 ${WARN_GAP_MS / 1000}s 转警戒色）`,
+    `出声中的句子距最近一次播放进度（开始合成/首块出声/句间停顿结束/播完）超过 ${
+      WARN_STUCK_MS / 1000
+    }s 判为卡住；正常句内最长实测约 8s`,
 );
 </script>
 
@@ -37,7 +46,7 @@ const gapTitle = computed(
     >
       <span class="pill-label">合成失败</span>{{ queueStatus.failureCount }}
     </span>
-    <span v-if="warning" class="warn-text">静默超 3 秒，语音合成可能跟不上</span>
+    <span v-if="warning" class="warn-text" :title="warnTitle">{{ warnText }}</span>
   </div>
 </template>
 
@@ -72,7 +81,7 @@ const gapTitle = computed(
   color: var(--text-placeholder);
 }
 
-/* 警戒态：静默过线，胶囊与文案同切警戒色（琥珀警示族） */
+/* 警戒态：在途句卡住过线，胶囊与文案同切警戒色（琥珀警示族） */
 .is-warning .pill {
   border-color: var(--color-warning, #e6a23c);
   color: var(--color-warning, #e6a23c);
