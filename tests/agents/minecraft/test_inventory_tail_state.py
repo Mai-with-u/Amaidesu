@@ -17,18 +17,12 @@ class _AgentStub(WaitingMixin):
     def __init__(self, *, in_lead_mode: bool) -> None:
         self._in_lead_mode = in_lead_mode
         self._commitment_ledger_cache: Dict[str, Any] = {}
-        self._shown_commitment_ledger: Dict[str, Any] = {}
         self._known_places_cache: Dict[str, Any] = {}
-        self._shown_known_places: Dict[str, Any] = {}
         self._inventory_readings_cache: Dict[str, Any] = {}
-        self._shown_inventory_readings: Dict[str, Any] = {}
-        self._inventory_readings_dirty: bool = False
-        self._shown_context: Dict[str, Any] = {}
         # _current_task_context / _restate_if_swallowed 依赖的最小成员
         self._task_instructions: List[str] = []
         self._task_steps: int = 0
         self._interaction_only: bool = False
-        self._fold_enabled: bool = False
         self._mc_state = _McStateStub()
         self._goal_records = _GoalRecordsStub()
         self._creatures = _CreaturesStub()
@@ -82,7 +76,7 @@ class _WorldStub:
 
 
 class _ChatGateStub:
-    def format_recent_human_lines(self) -> str:
+    def format_recent_human_lines(self, *, include_dialogue: bool = True) -> str:
         return ""
 
     def merged_todo_doc(self, model_todos: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -113,14 +107,22 @@ def test_note_inventory_readings_extracts_item_counts_ignoring_durability() -> N
         "minecraft:iron_pickaxe": 1,
         "minecraft:unknown_item": "?",
     }
-    assert agent._inventory_readings_dirty is True
+    assert agent._current_task_context()["inventory"] == agent._inventory_readings_cache
 
 
-def test_note_inventory_readings_no_dirty_when_same_as_shown() -> None:
+def test_multiple_stacks_and_missing_counts_are_not_mistaken_for_gains() -> None:
     agent = _AgentStub(in_lead_mode=True)
-    agent._shown_inventory_readings = {"minecraft:bread": 5}
-    agent._note_inventory_readings({"inventory": [{"item": "minecraft:bread", "count": 5}]})
-    assert agent._inventory_readings_dirty is False
+    agent._note_inventory_readings(
+        {
+            "inventory": [
+                {"item": "stone", "count": 20},
+                {"id": "stone", "count": 14},
+                {"item": "ore", "count": 1},
+                {"item": "ore"},
+            ]
+        }
+    )
+    assert agent._current_task_context()["inventory"] == {"stone": 34, "ore": "?"}
 
 
 def test_note_inventory_readings_ignores_non_list_payload() -> None:
@@ -128,66 +130,18 @@ def test_note_inventory_readings_ignores_non_list_payload() -> None:
     agent._note_inventory_readings({"inventory": None})
     agent._note_inventory_readings({})
     assert agent._inventory_readings_cache == {}
-    assert agent._inventory_readings_dirty is False
 
 
-def test_lead_tail_state_appends_changed_inventory_and_never_touches_head() -> None:
-    """读数变化时在尾部追加一条 [当前任务状态]，既有消息原样不动。"""
+def test_inventory_is_a_fresh_snapshot_even_when_unchanged() -> None:
     agent = _AgentStub(in_lead_mode=True)
-    messages: List[Dict[str, Any]] = [{"role": "system", "content": "系统提示词"}, {"role": "user", "content": "指令"}]
-    agent._note_inventory_readings({"inventory": [{"item": "minecraft:bread", "count": 5}]})
-    agent._append_lead_tail_state_if_changed(messages)
-
-    assert len(messages) == 3
-    tail = messages[-1]
-    assert tail["role"] == "user"
-    assert tail["content"].startswith("[当前任务状态]")
-    assert '"inventory":{"minecraft:bread":5}' in tail["content"]
-    # 已展示读数同步、脏标记清零
-    assert agent._shown_inventory_readings == {"minecraft:bread": 5}
-    assert agent._inventory_readings_dirty is False
-    # 前部消息纹丝不动
-    assert messages[0] == {"role": "system", "content": "系统提示词"}
-    assert messages[1] == {"role": "user", "content": "指令"}
-
-
-def test_lead_tail_state_skips_when_readings_unchanged() -> None:
-    """读数没变不追加，避免每轮塞重复消息。"""
-    agent = _AgentStub(in_lead_mode=True)
-    agent._shown_inventory_readings = {"minecraft:bread": 5}
-    agent._note_inventory_readings({"inventory": [{"item": "minecraft:bread", "count": 5}]})
-    messages: List[Dict[str, Any]] = [{"role": "system", "content": "系统提示词"}]
-    agent._append_lead_tail_state_if_changed(messages)
-    assert len(messages) == 1
-
-
-def test_lead_tail_state_skips_when_not_in_lead_mode() -> None:
-    agent = _AgentStub(in_lead_mode=False)
-    agent._note_inventory_readings({"inventory": [{"item": "minecraft:bread", "count": 5}]})
-    messages: List[Dict[str, Any]] = [{"role": "system", "content": "系统提示词"}]
-    agent._append_lead_tail_state_if_changed(messages)
-    assert len(messages) == 1
-
-
-def test_seed_marks_dirty_so_next_tail_state_carries_inventory() -> None:
-    """开局代读后置脏：第二步起的尾部任务状态就带权威背包，头部代读值被折叠丢掉也不丢读数。"""
-    agent = _AgentStub(in_lead_mode=True)
-    agent._note_inventory_readings({"inventory": [{"item": "minecraft:bread", "count": 5}]})
-    agent._seed_shown_inventory_readings()
-    assert agent._inventory_readings_dirty is True
-
-    messages: List[Dict[str, Any]] = [{"role": "system", "content": "系统提示词"}]
-    agent._append_lead_tail_state_if_changed(messages)
-    assert len(messages) == 2
-    assert '"inventory":{"minecraft:bread":5}' in messages[-1]["content"]
-    assert agent._inventory_readings_dirty is False
-
-
-def test_seed_with_empty_cache_does_not_mark_dirty() -> None:
-    """代读没拿到背包读数（如游戏未就绪）时不置脏，尾部状态不追加空读数。"""
-    agent = _AgentStub(in_lead_mode=True)
-    agent._seed_shown_inventory_readings()
-    assert agent._inventory_readings_dirty is False
+    agent._note_inventory_readings({"inventory": [{"item": "stone", "count": 20}]})
+    before = agent._current_task_context()
+    assert before == agent._current_task_context()
+    agent._note_inventory_readings({"inventory": [{"item": "stone", "count": 3}]})
+    assert agent._current_task_context()["inventory"] == {"stone": 3}
+    assert before["inventory"] == {"stone": 20}
+    agent._note_inventory_readings({"inventory": []})
+    assert "inventory" not in agent._current_task_context()
 
 
 def test_current_task_context_carries_inventory_only_in_lead_mode_with_cache() -> None:
@@ -202,30 +156,6 @@ def test_current_task_context_carries_inventory_only_in_lead_mode_with_cache() -
     not_lead = _AgentStub(in_lead_mode=False)
     not_lead._note_inventory_readings({"inventory": [{"item": "minecraft:bread", "count": 5}]})
     assert "inventory" not in not_lead._current_task_context()
-
-
-def test_restate_after_fold_carries_inventory_and_blocks_tail_duplicate() -> None:
-    """折叠吞掉尾部任务状态后补回的那份自带背包读数，且尾部通道不会紧接着重复追加同一份。"""
-    agent = _AgentStub(in_lead_mode=True)
-    agent._task_instructions = ["去挖点木头"]
-    agent._note_inventory_readings({"inventory": [{"item": "minecraft:bread", "count": 5}]})
-    # 尾部通道先把这份读数发出去（模拟折叠前的那条任务状态）
-    messages: List[Dict[str, Any]] = [{"role": "system", "content": "系统提示词"}]
-    agent._append_lead_tail_state_if_changed(messages)
-    assert len(messages) == 2
-
-    # 模拟折叠把这条任务状态正文折掉
-    before = agent._state_texts(messages)
-    messages[-1]["content"] = "[已折叠 b1 …]"
-    agent._restate_if_swallowed(messages, before)
-    assert len(messages) == 3
-    assert '"inventory":{"minecraft:bread":5}' in messages[-1]["content"]
-    # 补发即对齐已展示读数：尾部通道不再重复追加
-    assert agent._shown_inventory_readings == {"minecraft:bread": 5}
-    assert agent._inventory_readings_dirty is False
-    tail_count = len(messages)
-    agent._append_lead_tail_state_if_changed(messages)
-    assert len(messages) == tail_count
 
 
 def test_opening_message_carries_freshness_note_in_head_part() -> None:

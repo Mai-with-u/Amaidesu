@@ -571,8 +571,8 @@ async def test_small_history_keeps_old_observations() -> None:
             {"role": "tool", "tool_call_id": f"c{i}", "content": f"obs-{i}"},
         ]
     before = [message.copy() for message in messages]
-    assert await agent._prepare_context(messages, [])
-    assert messages == before and agent._context_compactor.checkpoints == 0
+    agent._recent_request_tail(messages, [], [])
+    assert messages == before
 
 
 async def test_multi_tool_calls_execute_without_false_delivery(start_agent) -> None:
