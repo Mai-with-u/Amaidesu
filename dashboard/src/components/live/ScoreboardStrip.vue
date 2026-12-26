@@ -1,4 +1,4 @@
-<!-- 控制台实时计分板：九胶囊状态条（时长/发言数/弹幕数/礼物折算¥/进场/点赞 + tokens/缓存命中率/花费）。
+<!-- 控制台实时计分板：九胶囊状态条（时长/发言数/弹幕数/礼物折算¥/进场/点赞/花费 + tokens/缓存命中率）。
      数据源与口径见 useLiveScoreboard；简洁档由父级整条隐藏，组件内部不做档位判断。
      胶囊按统计窗口分两组（该场 / 进程累计），组间细分隔线标注口径；
      回看态（sessionMode='replay'，含回放放映态）第一组读所选场次，组帽与口径前缀改"该场" -->
@@ -66,6 +66,14 @@ const likeTitle = computed(
     `${scopePrefix.value}观众点赞总次数（B 站按约 2 秒聚合推送，按推送携带次数累加；模拟注入不计）`,
 );
 
+const costLabel = computed(() =>
+  counts.value.llmCost !== null ? `¥${counts.value.llmCost.toFixed(2)}` : '—',
+);
+const costTitle = computed(
+  () =>
+    `${scopePrefix.value}LLM 调用花费（按 model.toml 所配单价折算的估算值，非服务商实际扣费；${cadenceNote.value}）`,
+);
+
 const tokensLabel = computed(() =>
   llmTotals.value.totalTokens !== null ? formatCountCompact(llmTotals.value.totalTokens) : '—',
 );
@@ -74,10 +82,6 @@ const cacheRateLabel = computed(() => {
   const rate = llmTotals.value.cacheHitRate;
   return rate !== null ? `${Math.round(rate * 100)}%` : '—';
 });
-
-const costLabel = computed(() =>
-  llmTotals.value.totalCost !== null ? `¥${llmTotals.value.totalCost.toFixed(2)}` : '—',
-);
 </script>
 
 <template>
@@ -102,6 +106,9 @@ const costLabel = computed(() =>
       <span class="pill mono" :title="likeTitle">
         <span class="pill-label">点赞</span>{{ likeLabel }}
       </span>
+      <span class="pill mono" :title="costTitle">
+        <span class="pill-label">花费</span>{{ costLabel }}
+      </span>
     </div>
     <div class="group-divider" aria-hidden="true" />
     <div class="scoreboard-group">
@@ -114,9 +121,6 @@ const costLabel = computed(() =>
         title="缓存命中率 = cache_hit / prompt_tokens（进程累计口径；— 表示上游未上报）"
       >
         <span class="pill-label">缓存</span>{{ cacheRateLabel }}
-      </span>
-      <span class="pill mono" title="LLM 调用花费人民币合计（元；进程累计口径）">
-        <span class="pill-label">花费</span>{{ costLabel }}
       </span>
     </div>
   </div>

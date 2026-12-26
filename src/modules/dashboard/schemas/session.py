@@ -57,6 +57,13 @@ class SessionItem(BaseModel):
         default=None,
         description="本场观众点赞总次数（viewer_likes 按推送携带次数求和，排除模拟注入；响应页内条目回填，仓储未装配为 null）",
     )
+    llm_cost: Optional[float] = Field(
+        default=None,
+        description=(
+            "本场 LLM 调用花费（元；llm_usage 按场求和，按 model.toml 所配单价折算的"
+            "估算值，非服务商实际扣费；响应页内条目回填，仓储未装配为 null）"
+        ),
+    )
 
 
 class SessionListResponse(BaseModel):

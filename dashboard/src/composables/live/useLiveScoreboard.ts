@@ -1,26 +1,28 @@
 /**
  * 控制台实时计分板：当前场次与进程累计的胶囊数据
- * （时长/发言数/弹幕数/礼物折算¥/进场/点赞 + tokens/缓存命中率/花费）。
+ * （时长/发言数/弹幕数/礼物折算¥/进场/点赞/花费 + tokens/缓存命中率）。
  *
  * 数据源口径：
  * - 时长：实时态为进行中场次 started_at_ms → 当前时刻（共享秒级时钟刷新），
  *   无进行中场次时为 null（胶囊显示占位）；回看态为所选场次的固定时长
  *   ended_at_ms - started_at_ms，无结束时刻（未正常下播）时为 null。
- * - 发言数/弹幕数/礼物折算/进场/点赞：该场累计口径，读后端权威统计——
+ * - 发言数/弹幕数/礼物折算/进场/点赞/花费：该场累计口径，读后端权威统计——
  *   场次列表接口（GET /live-sessions）对响应页内条目回填的 speech_count /
- *   danmaku_count / gift_cny / visitor_count / like_total（聚合自 SQLite
- *   live_chat / gifts / super_chats / viewer_visits / viewer_likes，弹幕与
- *   观众互动排除模拟注入；无可折算付费时 gift_cny 为 null）。实时态读
- *   轮询到的进行中场次条目；回看态直接读所选场次条目（该条目不在已加载
- *   列表页内时字段为 null，胶囊显示占位），不发额外请求。前端不再从事件
- *   缓冲计数——events store 是有界近期窗口，滚过即归零，与"本场累计"
- *   不符（历史缺陷）。
+ *   danmaku_count / gift_cny / visitor_count / like_total / llm_cost（聚合自
+ *   SQLite live_chat / gifts / super_chats / viewer_visits / viewer_likes /
+ *   llm_usage，弹幕与观众互动排除模拟注入；无可折算付费时 gift_cny 为
+ *   null）。实时态读轮询到的进行中场次条目；回看态直接读所选场次条目
+ *   （该条目不在已加载列表页内时字段为 null，胶囊显示占位），不发额外
+ *   请求。前端不再从事件缓冲计数——events store 是有界近期窗口，滚过即
+ *   归零，与"本场累计"不符（历史缺陷）。
  * - 礼物折算人民币：后端按 B 站金瓜子 1000 = 1 元（口径同
  *   src/modules/types/currency.py 的 to_cny）折算并合并 Super Chat 金额。
- * - tokens/缓存命中率/花费：GET /llm/usage/summary 汇总（进程累计口径，
- *   非本场截断——用量表无场次维度）；命中率取 hit/prompt_tokens（与
+ * - 花费：该场 llm_usage 花费求和——按 model.toml 所配单价折算的估算值，
+ *   非服务商实际扣费。
+ * - tokens/缓存命中率：GET /llm/usage/summary 汇总（进程累计口径，汇总
+ *   接口聚合全表、不按场次切分）；命中率取 hit/prompt_tokens（与
  *   useRoundTokenStats 同口径，OpenAI 风格只报 cached_tokens，聚合的
- *   hit/(hit+miss) 会算出假满值）；花费为该汇总的 total_cost 人民币合计。
+ *   hit/(hit+miss) 会算出假满值）。
  *
  * 生命周期：轮询定时器按 keep-alive 激活态启停——onActivated 启动、
  * onDeactivated 停止、组件卸载兜底清理；激活时立即拉一次。计数 15s
@@ -50,6 +52,8 @@ export interface FeedCounts {
   visitorCount: number | null;
   /** 该场观众点赞总次数；条目未回填为 null（显示占位） */
   likeTotal: number | null;
+  /** 该场 LLM 调用花费（元，按所配单价折算的估算值）；条目未回填为 null（显示占位） */
+  llmCost: number | null;
 }
 
 const EMPTY_COUNTS: FeedCounts = {
@@ -58,6 +62,7 @@ const EMPTY_COUNTS: FeedCounts = {
   giftCny: null,
   visitorCount: null,
   likeTotal: null,
+  llmCost: null,
 };
 
 /** 场次条目 → 计分板计数（纯函数；无条目或字段未回填时归零/置 null） */
@@ -69,6 +74,7 @@ export function feedCountsOf(item: LiveSessionItem | null | undefined): FeedCoun
     giftCny: item.gift_cny ?? null,
     visitorCount: item.visitor_count ?? null,
     likeTotal: item.like_total ?? null,
+    llmCost: item.llm_cost ?? null,
   };
 }
 
@@ -77,25 +83,21 @@ export interface LlmTotals {
   totalTokens: number | null;
   /** 缓存命中率：hit/prompt_tokens 口径（0-1）；无 prompt 用量为 null */
   cacheHitRate: number | null;
-  /** LLM 调用花费人民币合计（元；进程累计口径） */
-  totalCost: number | null;
 }
 
-/** usage summary → tokens/缓存命中率/花费（纯函数） */
+/** usage summary → tokens/缓存命中率（纯函数） */
 export function llmTotalsOf(
   summary: {
     total_tokens?: number;
     total_prompt_tokens?: number;
     cache_hit_tokens?: number;
-    total_cost?: number;
   } | null,
 ): LlmTotals {
-  if (!summary) return { totalTokens: null, cacheHitRate: null, totalCost: null };
+  if (!summary) return { totalTokens: null, cacheHitRate: null };
   const promptTokens = summary.total_prompt_tokens ?? 0;
   return {
     totalTokens: summary.total_tokens ?? null,
     cacheHitRate: promptTokens > 0 ? (summary.cache_hit_tokens ?? 0) / promptTokens : null,
-    totalCost: summary.total_cost ?? null,
   };
 }
 
@@ -156,7 +158,6 @@ export function useLiveScoreboard(source: LiveScoreboardSource) {
     total_tokens?: number;
     total_prompt_tokens?: number;
     cache_hit_tokens?: number;
-    total_cost?: number;
   } | null>(null);
   const llmTotals = computed<LlmTotals>(() => llmTotalsOf(summary.value));
 

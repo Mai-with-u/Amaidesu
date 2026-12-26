@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any, List, Optional
 
+import pytest
+
 from src.modules.dashboard.schemas.session import SessionItem
 from src.modules.dashboard.services.session_counts import attach_feed_counts
 from src.modules.storage.database import SQLiteDatabase
@@ -35,14 +37,43 @@ class _BareServer:
         return getattr(self.database, attr, None) if self.database is not None else None
 
 
+class _LlmOnlyServer:
+    """只装配 llm 仓储的形态：验证单仓储缺失不阻断其余回填。"""
+
+    def __init__(self, llm_repo: Any) -> None:
+        self._llm_repo = llm_repo
+
+    def repo(self, attr: str) -> Optional[Any]:
+        return self._llm_repo if attr == "llm" else None
+
+
 def _item(live_session_id: int) -> SessionItem:
     return SessionItem(live_session_id=live_session_id, state="active", started_at_ms=_T0)
 
 
 async def test_attach_feed_counts_backfills_whole_page(store: SQLiteDatabase) -> None:
-    """页内全部条目（进行中 + 历史 + 零数据）各自带上该场五计数。"""
+    """页内全部条目（进行中 + 历史 + 零数据）各自带上该场六计数。"""
     active = await store.sessions.insert_live_session(started_at_ms=_T0)
     historical = await store.sessions.insert_live_session(started_at_ms=_T0 + 3_600_000)
+
+    # LLM 花费：进行中场两笔、历史场一笔；另一笔无场次归属（场间消耗，不计入任何场）
+    for sid, cost in [(active, 0.012), (active, 0.008), (historical, 0.5)]:
+        await store.llm.insert_llm_usage(
+            model_name="glm-4.7",
+            provider_name="zhipu",
+            request_type="chat",
+            cost=cost,
+            live_session_id=sid,
+            timestamp_ms=_T0,
+        )
+    await store.llm.insert_llm_usage(
+        model_name="glm-4.7",
+        provider_name="zhipu",
+        request_type="chat",
+        cost=9.99,
+        live_session_id=None,
+        timestamp_ms=_T0,
+    )
 
     # 进行中场：发言 2 条 + 真实弹幕 1 条 + 模拟弹幕 1 条（不计）+ 金瓜子礼物
     for ts, role, msg_type, simulated in [
@@ -96,14 +127,17 @@ async def test_attach_feed_counts_backfills_whole_page(store: SQLiteDatabase) ->
     first, second, third = items
     assert (first.speech_count, first.danmaku_count, first.gift_cny) == (2, 1, 1.0)
     assert (first.visitor_count, first.like_total) == (2, 8)
+    assert first.llm_cost == pytest.approx(0.02)
     assert (second.speech_count, second.danmaku_count, second.gift_cny) == (0, 0, None)
     assert (second.visitor_count, second.like_total) == (1, 2)
+    assert second.llm_cost == pytest.approx(0.5)
     assert (third.speech_count, third.danmaku_count, third.gift_cny) == (0, 0, None)
     assert (third.visitor_count, third.like_total) == (0, 0)
+    assert third.llm_cost == 0.0
 
 
 async def test_attach_feed_counts_without_repos_keeps_null(store: SQLiteDatabase) -> None:
-    """仓储未装配（极简启动）时不动条目，五个字段保持 null。"""
+    """仓储未装配（极简启动）时不动条目，六个字段保持 null。"""
     items: List[SessionItem] = [_item(1)]
     await attach_feed_counts(_BareServer(), items)  # type: ignore[arg-type]
     item = items[0]
@@ -112,6 +146,26 @@ async def test_attach_feed_counts_without_repos_keeps_null(store: SQLiteDatabase
     assert item.gift_cny is None
     assert item.visitor_count is None
     assert item.like_total is None
+    assert item.llm_cost is None
+
+
+async def test_attach_feed_counts_with_partial_repos_fills_available_fields(store: SQLiteDatabase) -> None:
+    """只装配 llm 仓储时花费照常回填，缺失仓储的字段保持 null（单仓储缺失不互相阻断）。"""
+    sid = await store.sessions.insert_live_session(started_at_ms=_T0)
+    await store.llm.insert_llm_usage(
+        model_name="glm-4.7",
+        provider_name="zhipu",
+        request_type="chat",
+        cost=1.5,
+        live_session_id=sid,
+        timestamp_ms=_T0,
+    )
+    items: List[SessionItem] = [_item(sid)]
+    await attach_feed_counts(_LlmOnlyServer(store.llm), items)  # type: ignore[arg-type]
+    item = items[0]
+    assert item.llm_cost == pytest.approx(1.5)
+    assert item.speech_count is None
+    assert item.visitor_count is None
 
 
 async def test_attach_feed_counts_with_empty_page_is_noop(store: SQLiteDatabase) -> None:

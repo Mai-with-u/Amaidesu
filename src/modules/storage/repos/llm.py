@@ -549,6 +549,32 @@ class LLMRepo(BaseRepo):
 
         return await self._run_in_executor(_exec)
 
+    async def summarize_usage_cost_by_sessions(self, *, live_session_ids: List[int]) -> Dict[int, float]:
+        """逐场聚合 ``llm_usage`` 花费（``summarize_usage_by_session`` 的多场批量面，场次列表页回填用）。
+
+        口径与单场版一致（花费为按 model.toml 所配单价折算的估算值求和）；
+        请求里的每个场次都在返回里，无 usage 行的场次为 0.0。调用方
+        （页大小量级）一次 GROUP BY 取全，不逐场查询。
+        """
+        if not live_session_ids:
+            return {}
+        ids = [int(sid) for sid in live_session_ids]
+
+        def _exec() -> Dict[int, float]:
+            placeholders = ",".join("?" for _ in ids)
+            result = {sid: 0.0 for sid in ids}
+            with self._manager.transaction() as conn:
+                rows = conn.execute(
+                    "SELECT live_session_id AS sid, COALESCE(SUM(cost), 0) AS cost FROM llm_usage"
+                    f" WHERE live_session_id IN ({placeholders}) GROUP BY live_session_id",  # noqa: S608 占位符由代码生成
+                    ids,
+                ).fetchall()
+            for row in rows:
+                result[int(row["sid"])] = float(row["cost"])
+            return result
+
+        return await self._run_in_executor(_exec)
+
     async def review_session_stats(
         self,
         *,

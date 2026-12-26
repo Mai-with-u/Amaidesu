@@ -52,6 +52,8 @@ export interface LiveSessionItem {
   visitor_count?: number | null;
   /** 本场观众点赞总次数（按推送携带次数累加，模拟注入不计；列表响应页内条目回填） */
   like_total?: number | null;
+  /** 本场 LLM 调用花费（元；按所配单价折算的估算值，非服务商实际扣费；列表响应页内条目回填） */
+  llm_cost?: number | null;
 }
 
 export interface LiveSessionListResponse {
