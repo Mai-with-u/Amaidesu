@@ -310,6 +310,8 @@ class ReportingMixin:
             now_tick_ms = self._clock_ms()
             self._chat_gate.record_self_chat(text, now_ms=now_tick_ms)
             self._short_term_memory.record_self_chat(text, timestamp_ms=now_tick_ms)
+            # 游戏公屏发出一句话即是对外发言：记下时刻供防空转判定（含主播直发与目标完成回放）
+            self._last_speech_at_ms = now_tick_ms
             if from_streamer:
                 # 主播经 minecraft_chat_send 直发游戏公屏不走 _handle_maicraft_tool_call，在此同步刷亮互动同伴窗
                 self._note_chat_partners_for_messages((text,))

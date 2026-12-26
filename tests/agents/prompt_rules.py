@@ -655,13 +655,14 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
     ),
     PromptRule(
         rule_id="game-public-promise-into-todo",
-        incident="场次 100：当众答应同伴马上去做的具体的事整场没做也没再提——自己的待办没记，历史压缩后原话也丢了",
-        summary="当众答应马上去做的一件具体的事，同一轮写进待办，保留到做完或确认取消。",
+        incident="场次 100：当众答应同伴马上去做的具体的事整场没做也没再提——自己的待办没记，历史压缩后原话也丢了；场 107 定案收编为准入判据+三分流（答应的事按当场做完/等对方归置，等对方的交给承诺与便条记录，不再一律进待办）",
+        summary="答应出去的具体的事当场归置不丢：当场做完的销条目并笔记记去向，等对方的交承诺与便条记录。",
         prompt="template:amaidesu_minecraft_agent",
         required=(
-            "答应了马上去做的一件具体的事",
-            "同一轮把它写进待办",
-            "做完之前一直保留，中途换任务也不丢",
+            "具体的事按现状归置",
+            "办完即从待办销掉",
+            "交给承诺与便条的既有记录",
+            "做完之前一直保留",
             "确认不用做了或对方改口的",
         ),
     ),
@@ -991,5 +992,27 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         summary="打招呼本身就是完整的欢迎；当下在做什么只在真有值得说的新鲜内容时才顺带提一句。",
         prompt="const:src.agents.streamer.enter_welcome._ENTER_WELCOME_ACTIVITY_MENTION_LINE",
         required=("打招呼本身就是完整的欢迎", "有值得说的新鲜内容时才顺带提一句"),
+    ),
+    # === 场 107 待办准入判据 + 三分流（防空转陪聊态 20 次误催的燃料清理） ===
+    PromptRule(
+        rule_id="game-todo-admission-finishable-now",
+        incident="场次 107：待办里挂着'等某人上线/回话'类推不动的条目被防空转判定当可推进，陪聊态防空转保护反复触发 20 次，每 1-2 分钟挂起-唤醒循环无纠偏效果",
+        summary="待办清单只放现在用现有工具就能动手做完的事；等对方的靠对方消息到达自然接上。",
+        prompt="template:amaidesu_minecraft_agent",
+        required=(
+            "现在用现有工具就能动手做完",
+            "对方的消息一到就带着前因",
+        ),
+    ),
+    PromptRule(
+        rule_id="lead-todo-admission-finishable-now",
+        incident="场次 107：主控态待办挂着等待类条目被当可推进，陪聊态防空转保护反复触发 20 次",
+        summary="主控期待办清单只放现在就能动手做完的活；等对方、等条件的各有去处，不占推进清单。",
+        prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
+        required=(
+            "只放现在就能动手做完的活",
+            "办完即从待办销掉",
+            "交给承诺与便条的既有记录",
+        ),
     ),
 )

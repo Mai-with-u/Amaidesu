@@ -433,6 +433,10 @@ class MinecraftAgent(
         self._lead_handover_context: Optional[LeadHandoverContext] = None
         self._spoken_echo_buffer: SpokenEchoBuffer = SpokenEchoBuffer()
         self._lead_empty_turns: int = 0
+        # 对外发言时刻与空轮计数时刻（主控注入时钟毫秒）：防空转判定用"上次计数后有没有说过话"
+        # 区分陪聊/解说间隙与真卡死——发言晚于上次计数则该轮不计空转，两个时刻由写入点各自刷新
+        self._last_speech_at_ms: int = 0
+        self._last_idle_count_at_ms: int = 0
         self._lead_idle_waiting: bool = False
         self._lead_idle_wakeup_at: Optional[float] = None
         self._lead_idle_wakeup_s: float = float(lead_idle_wakeup_s)

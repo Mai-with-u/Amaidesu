@@ -7,7 +7,9 @@
   有目标在跑/炉子在烧/计时器等待就静默让出；仍有待办或待答目标先提醒推进、再不动就挂起
   上报；在做委派却没调交付就停，先提醒一次交付，第二次才记"停了没交付"。
 - 主控态（LeadBatchTermination）：绝不发 undelivered，防空转死循环烧 LLM——只有
-  静默让出、提醒自主推进、连续空轮达上限后挂起等外部事件三种去路。
+  静默让出、提醒自主推进、连续空轮达上限后挂起等外部事件三种去路；计数只认"既没调
+  工具也没有对外发言"的轮，上次空轮计数后有过发言（直播间口播回执或游戏公屏发言）
+  就不算空转，静默让出不催不挂。
 
 两套语义都以宿主 Agent（MinecraftAgent）为操作面：策略本身无状态，宿主经参数传入，
 当前任务态经宿主上的 ``TaskRunState`` 属性读写。
@@ -71,7 +73,9 @@ class LeadBatchTermination:
         决策顺序：
         1. 有在跑目标 / 图纸生成中 / 烧炉等待 / 未到点活跃计时器（且无待回答或暂停目标）->
            静默让出等待对应事件唤醒（空转计数清零）。
-        2. 有待回答/暂停目标或未完成待办 -> 低于防空转上限时提醒继续自主推进；达上限则挂起等外部事件。
+        2. 有待回答/暂停目标或未完成待办 -> 上次空轮计数后有对外发言（口播回执或游戏公屏）
+           则本轮不算空转，计数清零并静默让出；否则低于防空转上限时提醒继续自主推进，
+           达上限则挂起等外部事件。
         3. 确实无未完成待办且无在跑目标 -> 进入有界短休眠/挂起等外部事件（游戏公屏/身体事件/观众建议）；
            连续空轮达上限后停止定时自醒，严格零空转。
         """
@@ -106,8 +110,16 @@ class LeadBatchTermination:
             return False
 
         if actionable or host._unfinished_todos():
+            if host._last_speech_at_ms > host._last_idle_count_at_ms:
+                # 上次空轮计数之后有过对外发言（直播间口播回执或游戏公屏发言）：说话不算空转，
+                # 本轮不计空转也不催——陪聊/解说间隙照常让出，计数清零让下一段从零起算
+                host._lead_empty_turns = 0
+                host._last_idle_count_at_ms = host._clock_ms()
+                host._logger.info(f"主控批次自然终止（{steps} 步），上次计数后有发言或公屏产出，不计空转，静默让出")
+                return False
             if host._lead_empty_turns < host._lead_max_empty_turns:
                 host._lead_empty_turns += 1
+                host._last_idle_count_at_ms = host._clock_ms()
                 messages.append(
                     {
                         "role": "user",
@@ -135,6 +147,8 @@ class LeadBatchTermination:
 
         # 无在跑目标且无未完成待办：进入有界短休眠或纯事件等待（保持未交付，不发 undelivered）
         host._lead_empty_turns += 1
+        # 这里也是一次空轮计数：刷新计数时刻，之前积累的发言不再为之后的分支 2 豁免
+        host._last_idle_count_at_ms = host._clock_ms()
         host._lead_idle_waiting = True
         if host._lead_idle_wakeup_s > 0 and host._lead_empty_turns < host._lead_max_empty_turns:
             host._lead_idle_wakeup_at = host._clock() + host._lead_idle_wakeup_s

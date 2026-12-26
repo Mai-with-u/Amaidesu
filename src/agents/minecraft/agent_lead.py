@@ -232,6 +232,9 @@ class LeadMixin:
             self._reset_silence_nudge_streak()
         if (source or "").strip() == "enter_welcome":
             return
+        # 主播已实际发声（含游戏解说、主动话题与即时反应全渠道）：记下时刻供防空转判定，
+        # 有过发言就不算空转——进房欢迎词已在上面拦掉，不算直播内容
+        self._last_speech_at_ms = self._clock_ms()
         self._spoken_echo_buffer.push(text, source=source, timestamp_ms=timestamp_ms)
 
     def receive_rundown_update(
