@@ -521,6 +521,50 @@ class ChatRepo(BaseRepo):
 
         return await self._run_in_executor(_exec)
 
+    async def session_feed_totals_batch(self, *, live_session_ids: List[int]) -> Dict[int, Dict[str, Any]]:
+        """逐场累计三计数（``session_feed_totals`` 的多场批量版，场次列表页回填用）。
+
+        口径与单场版一致（发言 = assistant 行；弹幕排除模拟注入；金额按
+        币种分组合计原值）；请求里的每个场次都在返回里，无明细行的场次
+        三项为零/空。调用方（页大小量级）一次 GROUP BY 取全，不逐场查询。
+        """
+        if not live_session_ids:
+            return {}
+        ids = [int(sid) for sid in live_session_ids]
+
+        def _exec() -> Dict[int, Dict[str, Any]]:
+            placeholders = ",".join("?" for _ in ids)
+            result: Dict[int, Dict[str, Any]] = {
+                sid: {"speech_count": 0, "danmaku_count": 0, "paid_total_by_currency": {}} for sid in ids
+            }
+            with self._manager.transaction() as conn:
+                count_rows = conn.execute(
+                    "SELECT live_session_id AS sid,"
+                    " SUM(CASE WHEN sender_role='assistant' THEN 1 ELSE 0 END) AS speech_count,"
+                    " SUM(CASE WHEN sender_role='viewer' AND message_type='danmaku' AND simulated=0"
+                    "   THEN 1 ELSE 0 END) AS danmaku_count"
+                    f" FROM live_chat WHERE live_session_id IN ({placeholders}) GROUP BY live_session_id",  # noqa: S608 子句为代码内常量
+                    ids,
+                ).fetchall()
+                for row in count_rows:
+                    totals = result[int(row["sid"])]
+                    totals["speech_count"] = int(row["speech_count"] or 0)
+                    totals["danmaku_count"] = int(row["danmaku_count"] or 0)
+                for table in ("gifts", "super_chats"):
+                    rows = conn.execute(
+                        "SELECT live_session_id AS sid, currency, COALESCE(SUM(total_price), 0) AS total"
+                        f" FROM {table} WHERE live_session_id IN ({placeholders})"
+                        f" GROUP BY live_session_id, currency",  # noqa: S608 表名为代码内常量
+                        ids,
+                    ).fetchall()
+                    for row in rows:
+                        by_currency = result[int(row["sid"])]["paid_total_by_currency"]
+                        key = str(row["currency"] or "")
+                        by_currency[key] = by_currency.get(key, 0) + int(row["total"])
+            return result
+
+        return await self._run_in_executor(_exec)
+
     async def summarize_sessions(self, *, live_session_ids: List[int]) -> Dict[str, Any]:
         """场次复盘 chips 计数：弹幕/进入/礼物/SC 计数与金额（多场 IN 合并）。
 

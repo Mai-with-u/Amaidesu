@@ -227,15 +227,22 @@ describe('formatNumber', () => {
 });
 
 describe('formatCountCompact', () => {
-  it('亿级一位小数', () => {
-    expect(formatCountCompact(953801794)).toBe('9.5亿');
-    expect(formatCountCompact(123456789)).toBe('1.2亿');
+  it('B 级一位小数', () => {
+    expect(formatCountCompact(3_600_000_000)).toBe('3.6B');
+    expect(formatCountCompact(1_000_000_000)).toBe('1.0B');
   });
 
-  it('万级一位小数，小于 1 万保持千分位', () => {
-    expect(formatCountCompact(95380)).toBe('9.5万');
-    expect(formatCountCompact(10000)).toBe('1.0万');
-    expect(formatCountCompact(9999)).toBe('9,999');
+  it('M 级一位小数', () => {
+    expect(formatCountCompact(953801794)).toBe('953.8M');
+    expect(formatCountCompact(123456789)).toBe('123.5M');
+    expect(formatCountCompact(1_000_000)).toBe('1.0M');
+  });
+
+  it('K 级一位小数，小于 1 千保持千分位', () => {
+    expect(formatCountCompact(95380)).toBe('95.4K');
+    expect(formatCountCompact(10000)).toBe('10.0K');
+    expect(formatCountCompact(9999)).toBe('10.0K');
+    expect(formatCountCompact(999)).toBe('999');
     expect(formatCountCompact(42)).toBe('42');
   });
 });

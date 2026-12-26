@@ -85,7 +85,7 @@ from src.modules.dashboard.services.session_manager import (
     build_session_item,
     parse_settle_report,
 )
-from src.modules.dashboard.services.session_counts import attach_active_feed_counts, record_counts
+from src.modules.dashboard.services.session_counts import attach_feed_counts, record_counts
 from src.modules.dashboard.services.session_prelive import enter_prelive, ensure_tts_assembled
 from src.modules.dashboard.services.session_rundown import build_rundown_execution
 from src.modules.dashboard.services.session_timeline import build_timeline_items
@@ -221,8 +221,8 @@ async def list_sessions(
     )
     page = await _read_model(server, manager).list_page(query)
     active_pk = manager.active_pk
-    # 计分板本场累计三计数只对进行中场次条目回填（历史条目该三字段为 null）
-    await attach_active_feed_counts(server, page.items, active_pk)
+    # 计分板五计数对响应页内全部条目回填（历史条目也带该场计数，供回看态显示）
+    await attach_feed_counts(server, page.items)
     return SessionListResponse(
         items=page.items,
         active_session_id=active_pk,

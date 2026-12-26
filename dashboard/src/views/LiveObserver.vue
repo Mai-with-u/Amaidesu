@@ -36,7 +36,11 @@
 
     <!-- 状态条：实时计分板 + TTS 台前水位 -->
     <div class="console-strip">
-      <ScoreboardStrip :active-session="activeSessionItem" />
+      <ScoreboardStrip
+        :active-session="activeSessionItem"
+        :selected-session="selectedSession"
+        :session-mode="sessionMode"
+      />
       <TtsWaterLevel />
     </div>
 

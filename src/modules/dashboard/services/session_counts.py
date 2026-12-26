@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, List
 
 from src.modules.dashboard.schemas.session import SessionItem, SessionRecordCounts
 from src.modules.dashboard.services.session_review import cny_total
@@ -51,25 +51,37 @@ async def record_counts(server: "DashboardServer", session_id: int, row: LiveSes
     return counts
 
 
-async def attach_active_feed_counts(
-    server: "DashboardServer", items: List[SessionItem], active_pk: Optional[int]
-) -> None:
-    """给进行中场次条目回填计分板三计数（发言/弹幕/礼物折算，本场累计口径）。
+async def attach_feed_counts(server: "DashboardServer", items: List[SessionItem]) -> None:
+    """给场次列表响应页内全部条目回填计分板五计数（发言/弹幕/礼物折算/进场/点赞）。
 
-    数据源为权威统计表（live_chat / gifts / super_chats 按场次聚合，见
-    ``ChatRepo.session_feed_totals``）；无进行中场次或仓储未装配（极简启动）
-    时不动条目，字段保持 null。``gift_cny`` 经 ``to_cny`` 折算——银瓜子等
-    免费币种不计入，全部不可折算时为 null（与"0 元"区分）。
+    数据源为权威统计表：三计数来自 live_chat / gifts / super_chats 按场次
+    聚合（``ChatRepo.session_feed_totals_batch``）；进场人数与点赞总数来自
+    viewer_visits / viewer_likes（模拟注入不计）。历史场次条目同样回填——
+    控制台计分板的回看态直接读所选场次条目，不再为回看单独发请求。
+    任一仓储未装配（极简启动）时对应字段不动、保持 null。``gift_cny`` 经
+    ``to_cny`` 折算——银瓜子等免费币种不计入，全部不可折算时为 null
+    （与"0 元"区分）。
     """
-    if active_pk is None:
+    if not items:
         return
     chat_repo = server.repo("chat")
-    if chat_repo is None:
+    if chat_repo is not None:
+        totals_by_session = await chat_repo.session_feed_totals_batch(
+            live_session_ids=[item.live_session_id for item in items]
+        )
+        for item in items:
+            totals = totals_by_session.get(item.live_session_id)
+            if totals is None:
+                continue
+            item.speech_count = int(totals.get("speech_count") or 0)
+            item.danmaku_count = int(totals.get("danmaku_count") or 0)
+            item.gift_cny = cny_total(dict(totals.get("paid_total_by_currency") or {}))
+    viewers_repo = server.repo("viewers")
+    if viewers_repo is None:
         return
-    totals = await chat_repo.session_feed_totals(live_session_id=active_pk)
+    session_ids = [item.live_session_id for item in items]
+    visitors = await viewers_repo.count_session_visitors(live_session_ids=session_ids)
+    likes = await viewers_repo.sum_session_likes(live_session_ids=session_ids)
     for item in items:
-        if item.live_session_id != active_pk:
-            continue
-        item.speech_count = int(totals.get("speech_count") or 0)
-        item.danmaku_count = int(totals.get("danmaku_count") or 0)
-        item.gift_cny = cny_total(dict(totals.get("paid_total_by_currency") or {}))
+        item.visitor_count = visitors.get(item.live_session_id, 0)
+        item.like_total = likes.get(item.live_session_id, 0)

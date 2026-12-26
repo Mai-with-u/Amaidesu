@@ -777,6 +777,29 @@ class ViewerRepo(BaseRepo):
 
         return await self._run_in_executor(_exec)
 
+    async def sum_session_likes(self, *, live_session_ids: List[int]) -> Dict[int, int]:
+        """逐场点赞总次数：点赞明细按场累加推送携带的点赞数（计分板"点赞"数据源）。
+
+        口径 = ``viewer_likes`` 在该场 ``SUM(like_num)``（非模拟）；明细行
+        本身就是约 2 秒聚合推送的次数，直接求和即总次数。没有点赞明细的
+        场次不出现在返回里（缺席口径同 ``count_session_visitors``）。
+        """
+        if not live_session_ids:
+            return {}
+
+        def _exec() -> Dict[int, int]:
+            placeholders = ",".join("?" for _ in live_session_ids)
+            with self._manager.transaction() as conn:
+                rows = conn.execute(
+                    "SELECT live_session_id AS sid, SUM(like_num) AS total FROM viewer_likes"
+                    f" WHERE live_session_id IN ({placeholders}) AND simulated=0"  # noqa: S608 占位符由代码生成
+                    " GROUP BY live_session_id",
+                    [int(sid) for sid in live_session_ids],
+                ).fetchall()
+            return {int(row["sid"]): int(row["total"] or 0) for row in rows}
+
+        return await self._run_in_executor(_exec)
+
     async def record_gift(self, *, viewer_id: int, timestamp_ms: int) -> None:
         """观众送礼：``gift_count`` +1，``interaction_count`` +1（付费金额另走 ``record_paid``）。"""
         await self._bump(viewer_id, timestamp_ms, "gift_count=gift_count+1, interaction_count=interaction_count+1")

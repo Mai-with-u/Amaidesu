@@ -129,12 +129,13 @@ export function formatNumber(n: number): string {
 }
 
 /**
- * 大数 → 紧凑计数标签（"1.2亿 / 3.4万 / 953"）：亿（≥1e8）与万（≥1e4）
- * 各取一位小数，其余保持千分位。计分板 tokens 胶囊等窄空间展示用。
+ * 大数 → 紧凑计数标签（"3.6B / 2.4M / 12.5K / 953"）：B（≥1e9）、M（≥1e6）、
+ * K（≥1e3）各取一位小数，其余保持千分位。计分板 tokens 等胶囊窄空间展示用。
  */
 export function formatCountCompact(n: number): string {
-  if (n >= 1e8) return `${(n / 1e8).toFixed(1)}亿`;
-  if (n >= 1e4) return `${(n / 1e4).toFixed(1)}万`;
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
   return n.toLocaleString();
 }
 

@@ -131,6 +131,27 @@ async def test_count_session_visitors_deduplicates_by_viewer(store: SQLiteDataba
     assert counts == {1: 2, 2: 1}
 
 
+async def test_sum_session_likes_accumulates_push_counts(store: SQLiteDatabase) -> None:
+    """逐场点赞总数按推送携带次数求和；模拟明细不计；无明细的场次缺席。"""
+    await _seed_live_session(store, 1)
+    await _seed_live_session(store, 2)
+    v1 = await seed_viewer(store.viewers, platform=PLATFORM, user_id="v1", user_name="观众甲", timestamp_ms=_T0)
+    await store.viewers.record_like(viewer_id=v1, like_num=3, timestamp_ms=_T0 + 1, live_session_id=1)
+    await store.viewers.record_like(viewer_id=v1, like_num=5, timestamp_ms=_T0 + 2, live_session_id=1)
+    await store.viewers.record_like(viewer_id=v1, like_num=2, timestamp_ms=_T0 + 3, live_session_id=2)
+    # 模拟注入的点赞推送不进总数
+    sim = await seed_viewer(
+        store.viewers, platform=PLATFORM, user_id="v3", user_name="假观众", timestamp_ms=_T0, simulated=True
+    )
+    await store.viewers.record_like(viewer_id=sim, like_num=99, timestamp_ms=_T0 + 4, live_session_id=1, simulated=True)
+
+    totals = await store.viewers.sum_session_likes(live_session_ids=[1, 2])
+    assert totals == {1: 8, 2: 2}
+    # 没有点赞明细的场次不出现在返回里
+    assert await store.viewers.sum_session_likes(live_session_ids=[1, 999]) == {1: 8}
+    assert await store.viewers.sum_session_likes(live_session_ids=[]) == {}
+
+
 async def test_delete_viewer_removes_engagement_rows(store: SQLiteDatabase, tmp_path) -> None:
     """删观众（隐私删除唯一入口）连带清掉其进房与点赞明细，别人的行不动。"""
     privacy = PrivacyService(store.manager, db_path=store.db_path, key_path=tmp_path / "forget.key", bot_name="麦麦")

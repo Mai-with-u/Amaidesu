@@ -118,7 +118,7 @@ async def test_open_list_close_flow(sessions_client) -> None:
 async def test_list_feed_counts_attached_to_active_session(
     api, event_bus, session_manager, event_history, store
 ) -> None:
-    """列表接口给进行中场次条目回填本场累计三计数；历史条目为 null；无进行中场次时全 null。"""
+    """列表接口给响应页内全部条目回填本场累计三计数（回看态读历史条目用）；观众仓储未装配时进场/点赞为 null。"""
     client = await api(
         event_bus=event_bus,
         session_manager=session_manager,
@@ -167,11 +167,13 @@ async def test_list_feed_counts_attached_to_active_session(
     item = next(i for i in (await client.get("/api/v1/live-sessions")).json()["items"] if i["live_session_id"] == pk)
     assert (item["speech_count"], item["danmaku_count"], item["gift_cny"]) == (2, 1, 31.0)
 
-    # 开新场后旧场变历史条目：三字段回 null
+    # 开新场后旧场变历史条目：回填扩为页内全部条目，历史条目计数保留（回看态的数据源）
     second = await _open(client, "第二场")
     items = {i["live_session_id"]: i for i in (await client.get("/api/v1/live-sessions")).json()["items"]}
-    assert all(items[pk][field] is None for field in ("speech_count", "danmaku_count", "gift_cny"))
+    assert (items[pk]["speech_count"], items[pk]["danmaku_count"], items[pk]["gift_cny"]) == (2, 1, 31.0)
     assert (items[second]["speech_count"], items[second]["danmaku_count"], items[second]["gift_cny"]) == (0, 0, None)
+    # 本夹具只装配了 chat 仓储：观众侧两字段保持 null（仓储未装配不动条目）
+    assert items[pk]["visitor_count"] is None and items[pk]["like_total"] is None
 
 
 async def test_open_without_title_stores_default_time_title(sessions_client) -> None:

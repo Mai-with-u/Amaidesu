@@ -42,12 +42,16 @@ export interface LiveSessionItem {
   state: SessionState;
   /** 最近一次整理失败的原因；state 非 retries_exhausted 时通常为 null */
   settle_failure: string | null;
-  /** 本场主播发言条数（本场累计口径；仅进行中场次条目回填，其余为 null） */
+  /** 本场主播发言条数（本场累计口径；列表响应页内条目回填，仓储未装配为 null） */
   speech_count?: number | null;
-  /** 本场观众弹幕条数（本场累计口径，排除模拟注入；仅进行中场次条目回填，其余为 null） */
+  /** 本场观众弹幕条数（本场累计口径，排除模拟注入；列表响应页内条目回填，仓储未装配为 null） */
   danmaku_count?: number | null;
-  /** 本场付费礼物折算人民币合计（元，无可折算付费为 null 与 0 元区分；仅进行中场次条目回填） */
+  /** 本场付费礼物折算人民币合计（元，无可折算付费为 null 与 0 元区分；列表响应页内条目回填） */
   gift_cny?: number | null;
+  /** 本场进过直播间的去重人数（按进房推送按人去重，模拟注入不计；列表响应页内条目回填） */
+  visitor_count?: number | null;
+  /** 本场观众点赞总次数（按推送携带次数累加，模拟注入不计；列表响应页内条目回填） */
+  like_total?: number | null;
 }
 
 export interface LiveSessionListResponse {

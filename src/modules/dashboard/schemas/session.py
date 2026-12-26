@@ -36,18 +36,26 @@ class SessionItem(BaseModel):
     reviewed_at_ms: Optional[int] = Field(default=None, description="运营者标已审的时刻（Unix 毫秒）；NULL=尚未标已审")
     speech_count: Optional[int] = Field(
         default=None,
-        description="本场主播发言条数（live_chat 中 sender_role='assistant' 行计数；仅进行中场次条目回填，其余为 null）",
+        description="本场主播发言条数（live_chat 中 sender_role='assistant' 行计数；响应页内条目回填，仓储未装配为 null）",
     )
     danmaku_count: Optional[int] = Field(
         default=None,
-        description="本场观众弹幕条数（live_chat 中 danmaku 行计数，排除 simulated=1 的模拟注入；仅进行中场次条目回填，其余为 null）",
+        description="本场观众弹幕条数（live_chat 中 danmaku 行计数，排除 simulated=1 的模拟注入；响应页内条目回填，仓储未装配为 null）",
     )
     gift_cny: Optional[float] = Field(
         default=None,
         description=(
             "本场付费礼物折算人民币合计（元；gifts 按 to_cny 折算、super_chats 同口径并入；"
-            "无可折算付费为 null，与 0 元区分；仅进行中场次条目回填，其余为 null）"
+            "无可折算付费为 null，与 0 元区分；响应页内条目回填，仓储未装配为 null）"
         ),
+    )
+    visitor_count: Optional[int] = Field(
+        default=None,
+        description="本场进过直播间的去重人数（viewer_visits 按 DISTINCT viewer_id 计数，排除模拟注入；响应页内条目回填，仓储未装配为 null）",
+    )
+    like_total: Optional[int] = Field(
+        default=None,
+        description="本场观众点赞总次数（viewer_likes 按推送携带次数求和，排除模拟注入；响应页内条目回填，仓储未装配为 null）",
     )
 
 
