@@ -155,7 +155,7 @@ export interface ShowEntry {
   utteranceId: string;
   /** TTS 播报态：speaking=开始出声 / done=播放完成 / failed=发声失败 /
    *  skipped=未播出（被丢弃/打断）；空串=无信号（未启用 TTS 等）。
-   *  由 buildLiveEntries 按 utteranceId 就地回填，不新增时间线行 */
+   *  由 foldFeedEvents 按 utteranceId 就地回填，不新增时间线行 */
   ttsState: '' | 'speaking' | 'done' | 'failed' | 'skipped';
   /** TTS 未播出的原因（tts.utterance.dropped 的 reason），仅 ttsState=skipped 时带，tooltip 用 */
   ttsReason?: string;
@@ -1037,10 +1037,10 @@ export function toEntry(event: FeedEvent): ShowEntry | null {
   if (isToolResultEvent(event.type)) return fromToolResult(event, data);
   if (event.type === EVENT.rundownChanged) return fromRundown(event, data);
   if (event.type === EVENT.ttsUtteranceFailed) return fromTtsFailed(event, data);
-  // TTS 播报态两端点不新增行：buildLiveEntries 按 utterance_id 回填到既有发言行
+  // TTS 播报态两端点不新增行：foldFeedEvents 按 utterance_id 回填到既有发言行
   if (event.type === EVENT.ttsUtteranceStarted || event.type === EVENT.ttsUtteranceFinished)
     return null;
-  // 丢弃（被高优打断/过期作废等）也不新增行：同样由 buildLiveEntries 回填到既有发言行
+  // 丢弃（被高优打断/过期作废等）也不新增行：同样由 foldFeedEvents 回填到既有发言行
   if (event.type === EVENT.ttsUtteranceDropped) return null;
   if (isToolHealthEvent(event.type)) return fromToolHealth(event, data);
   if (isGameBodyEvent(event.type)) return fromBodyEvent(event, data);
@@ -1096,19 +1096,21 @@ export function rawOf(entry: ShowEntry): string {
   return str(decisionDetail(entry).planner_raw);
 }
 
-// 纯逻辑：实时事件 → 时间线条目（含 verdict/decision 按轮回填）
+// 纯逻辑：事件流 → 时间线条目（折叠不限长；实时缓冲的限长单独成层）
 
 /**
- * 把 events store 的事件流折叠成时间线条目。
+ * 把事件流折叠成时间线条目，不做限长。
  *
- * - 跳过 hiddenIds 里被清空游标标记的事件；
- * - verdict（回复调用时刻）按 roundId 缓存，命中 decision（轮末统计回填）
- *   时把统计/失败信息合并进裁决卡，decision 自身不再成卡；
- * - 末尾按 MAX_ENTRIES 限长保尾，丢弃最旧条目。
+ * - 跳过 hiddenIds 里被清空游标标记的事件（被清空的内容永久不进时间线）；
+ * - 单事件经 toEntry 分发成条目；verdict（回复调用时刻）按 roundId 缓存，
+ *   命中 decision（轮末统计回填）时把统计/失败信息合并进裁决卡，decision
+ *   自身不再成卡；
+ * - TTS 播报态信号按 utterance_id 就地回填到既有发言行，不新增时间线行。
  *
- * 暂停逻辑由调用方的 watch 控制（暂停时跳过本函数），保持本函数纯。
+ * 不限长：返回全部折叠产物。限长是实时缓冲（buildLiveEntries）的职责，
+ * 回放整场归档灌入时靠本函数保留全量条目。
  */
-export function buildLiveEntries(events: FeedEvent[], hiddenIds: Set<string>): ShowEntry[] {
+export function foldFeedEvents(events: FeedEvent[], hiddenIds: Set<string>): ShowEntry[] {
   const next: ShowEntry[] = [];
   // 轮次 → 已渲染的裁决卡；decision 到达时把统计回填进裁决卡而非新增重复卡
   const verdictByRound = new Map<string, ShowEntry>();
@@ -1162,7 +1164,19 @@ export function buildLiveEntries(events: FeedEvent[], hiddenIds: Set<string>): S
     }
     next.push(entry);
   }
-  return next.slice(-MAX_ENTRIES);
+  return next;
+}
+
+/**
+ * 实时事件流的折叠入口：折叠后按 MAX_ENTRIES 末尾限长保尾（丢弃最旧条目）。
+ *
+ * 限长保尾只服务实时缓冲语义——实时时间线只保留最近窗口；回放归档需要
+ * 整场条目，直接调 foldFeedEvents 不限长。
+ *
+ * 暂停逻辑由调用方的 watch 控制（暂停时跳过本函数），保持本函数纯。
+ */
+export function buildLiveEntries(events: FeedEvent[], hiddenIds: Set<string>): ShowEntry[] {
+  return foldFeedEvents(events, hiddenIds).slice(-MAX_ENTRIES);
 }
 
 // 思考行：视图层从思考流旁路状态合成（不进事件 store、不回看，旁路边界不变）

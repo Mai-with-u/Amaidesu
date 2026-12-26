@@ -2,7 +2,7 @@
 //
 // 覆盖三条主线：
 //   1. WS 事件 → ShowEntry 的映射规则（toEntry 及各 from* 分支、取值助手）
-//   2. 事件流折叠（buildLiveEntries 的轮回填/隐藏/限长）
+//   2. 事件流折叠（buildLiveEntries 的轮回填/隐藏/限长，foldFeedEvents 不限长折叠）
 //   3. 视图层合成行（思考行归并）
 
 import { describe, expect, it } from 'vitest';
@@ -17,6 +17,7 @@ import {
   batchSizeOf,
   callerSourceLabel,
   decisionDetail,
+  foldFeedEvents,
   formatAmount,
   fromDecision,
   guidanceOf,
@@ -789,6 +790,18 @@ describe('buildLiveEntries 折叠规则', () => {
     expect(entries).toHaveLength(MAX_ENTRIES);
     expect(entries[0].text).toBe('c5');
     expect(entries[MAX_ENTRIES - 1].text).toBe(`c${MAX_ENTRIES + 4}`);
+  });
+});
+
+describe('foldFeedEvents 折叠不限长', () => {
+  it(`超过 ${MAX_ENTRIES} 条时不裁剪：条数等于输入数，首末条俱在`, () => {
+    const events = Array.from({ length: MAX_ENTRIES + 5 }, (_, i) =>
+      evt('room.message', { user: { name: `u${i}` }, content: `c${i}` }, 1000 + i),
+    );
+    const entries = foldFeedEvents(events, new Set());
+    expect(entries).toHaveLength(MAX_ENTRIES + 5);
+    expect(entries[0].text).toBe('c0');
+    expect(entries[MAX_ENTRIES + 4].text).toBe(`c${MAX_ENTRIES + 4}`);
   });
 });
 

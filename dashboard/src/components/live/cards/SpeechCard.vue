@@ -17,7 +17,7 @@ defineProps<CardProps>();
 
 const host = useTimelineCardHost();
 
-/** TTS 播报态 → 头部短标签；skipped 的具体原因放 title（由 buildLiveEntries 回填 ttsReason） */
+/** TTS 播报态 → 头部短标签；skipped 的具体原因放 title（由 foldFeedEvents 回填 ttsReason） */
 function ttsStateLabel(state: CardProps['entry']['ttsState']): string {
   if (state === 'speaking') return '播报中';
   if (state === 'done') return '已播完';

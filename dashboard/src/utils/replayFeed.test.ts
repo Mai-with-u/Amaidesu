@@ -5,11 +5,19 @@
 //   2. 事件类（planner.decision / streamer.stage / live.* / rundown.changed /
 //      game.milestone / game.report）
 //   3. 未知事件类型跳过、id 规则（rp- 前缀 + 序号）
+//   4. 事件折叠不限长（整场归档不被实时缓冲的限长裁剪）
 
 import { describe, expect, it } from 'vitest';
 
 import { buildReplayEntries } from '@/utils/replayFeed';
-import { fromDecision, fromStage, toEntry, type FeedEvent, type ShowEntry } from '@/utils/liveFeed';
+import {
+  MAX_ENTRIES,
+  fromDecision,
+  fromStage,
+  toEntry,
+  type FeedEvent,
+  type ShowEntry,
+} from '@/utils/liveFeed';
 import type { SessionTimelineItem } from '@/types';
 
 function item(
@@ -335,6 +343,27 @@ describe('buildReplayEntries：事件类明细', () => {
       item({ kind: 'event', ts_ms: 100, event_type: 'system.heartbeat', data: {} }),
     ]);
     expect(entries).toHaveLength(0);
+  });
+});
+
+describe('buildReplayEntries：事件折叠不限长', () => {
+  it(`超过 ${MAX_ENTRIES} 条事件全部成卡，最早的条目仍在（回放不吃实时缓冲限长）`, () => {
+    const items = Array.from({ length: MAX_ENTRIES + 5 }, (_, i) =>
+      item({
+        kind: 'event',
+        ts_ms: 1000 + i,
+        event_type: 'planner.verdict',
+        data: { topic_summary: `话题 ${i}`, round_id: `r${i}` },
+      }),
+    );
+    const entries = buildReplayEntries(items);
+    expect(entries).toHaveLength(MAX_ENTRIES + 5);
+    expect(entries[0]).toMatchObject({ kind: 'verdict', text: '话题 0', roundId: 'r0' });
+    expect(entries[MAX_ENTRIES + 4]).toMatchObject({
+      kind: 'verdict',
+      text: `话题 ${MAX_ENTRIES + 4}`,
+      roundId: `r${MAX_ENTRIES + 4}`,
+    });
   });
 });
 

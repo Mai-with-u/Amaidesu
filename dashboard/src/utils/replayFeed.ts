@@ -3,12 +3,13 @@
  *
  * 条目构造与实时路径单点同源：明细行（danmaku / gift / super_chat / speech /
  * enter）在本地映射为同一套 ShowEntry；事件条目（kind="event"）还原成 FeedEvent
- * 喂给实时同管线 buildLiveEntries（toEntry 分发 + verdict/decision 轮次合并），
- * 两路结果按时间归并——回看与实时共用同一套卡片构造，卡面永不漂移。
+ * 喂给与实时共用的折叠函数 foldFeedEvents（toEntry 分发 + verdict/decision 轮次
+ * 合并，不限长保留整场条目），两路结果按时间归并——回看与实时共用同一套卡片
+ * 构造，卡面永不漂移。
  */
 
 import {
-  buildLiveEntries,
+  foldFeedEvents,
   formatAmount,
   makeEntry,
   mergeEntriesByTime,
@@ -118,5 +119,5 @@ export function buildReplayEntries(items: SessionTimelineItem[]): ShowEntry[] {
       }),
     );
   });
-  return mergeEntriesByTime(detailEntries, buildLiveEntries(feedEvents, new Set<string>()));
+  return mergeEntriesByTime(detailEntries, foldFeedEvents(feedEvents, new Set<string>()));
 }
