@@ -13,16 +13,13 @@ from copy import deepcopy
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from src.agents.minecraft.context import (
+    INSTRUCTION_KEY,
     STATE_KEY,
     json_text,
 )
 from src.agents.minecraft.context_fold import (
     RECALL_MAX_CHARS,
-    STOW_MIN_TOKENS,
-    fold_lines,
-    propose_folds,
 )
-from src.agents.minecraft.wait_progress import self_coords
 from src.agents.minecraft.glance import (
     glance_brief,
     glance_scene,
@@ -35,12 +32,14 @@ from src.agents.minecraft.glance import (
     visible_nearby_player_names,
 )
 from src.agents.minecraft.known_places import KNOWN_PLACES_KEY, build_known_places_catalog
+from src.agents.minecraft.lead_mode import LEAD_HANDOVER_BRIEF_TASK_ENTRY
 from src.agents.minecraft.maicraft import (
     OBSERVE,
     MaicraftReply,
 )
 from src.agents.minecraft.place_marks import PlaceMark
-from src.agents.minecraft.social_rules import WORLD_SOCIAL_RULES_KEY
+from src.agents.minecraft.social_rules import SOCIAL_RULES_MSG_KEY, WORLD_SOCIAL_RULES_KEY
+from src.agents.minecraft.wait_progress import self_coords
 from src.agents.minecraft.work_log_snapshot import build_snapshot, unavailable_snapshot
 from src.agents.minecraft.world_identity import world_ref_of
 from src.modules.events.names import CoreEvents
@@ -48,7 +47,7 @@ from src.modules.events.payloads.game_chat import GameChatPayload
 from src.modules.events.payloads.game_place import GamePlacePayload
 from src.modules.types.game_situation import GameSituation
 
-from .config import MINECRAFT_PROFILE, _GAME
+from .config import _GAME
 
 # 活跃任务旁听游戏公屏通知的短时间去重窗（毫秒）：仅抑制几秒内的重复回声，超时或换新任务后允许玩家再喊同一指令
 _CHAT_NOTICE_DEDUP_WINDOW_MS = 5_000
@@ -111,8 +110,8 @@ class WaitingMixin:
         if settled:
             self._logger.info(f"MinecraftAgent 运营递话待办已办结移除（编号：{','.join(str(n) for n in settled)}）")
 
-    def _current_task_context(self) -> Dict[str, Any]:
-        """恢复与集中整理都保留：原始指令、待办、笔记、在跑的目标与最近结束的目标，
+    def _current_task_context(self, *, include_dialogue: bool = True) -> Dict[str, Any]:
+        """任务恢复都保留：原始指令、待办、笔记、在跑的目标与最近结束的目标，
         以及主播给生物起的名字（有才带：主播说"带上阿缕"时，身体要认得出阿缕是哪一只）
         和这个世界里拿过别人家的吃的（有才带：主人来问时认得出是自己拿的）。"""
         context: Dict[str, Any] = {
@@ -142,8 +141,8 @@ class WaitingMixin:
             context["pinned_rules"] = list(self._mc_state.pinned_rules)
         if self._mc_state.session_rules:
             context["session_rules"] = list(self._mc_state.session_rules)
-        # 近期人类原话滚动窗（仅存在近期游戏公屏或主播建议时提供，供集中整理/重开对话保真，不改写头部固定层）
-        recent_human = self._chat_gate.format_recent_human_lines()
+        # 近期人类原话滚动窗（仅存在近期游戏公屏或主播建议时提供，供重开对话时查阅，不改写头部固定层）
+        recent_human = self._chat_gate.format_recent_human_lines(include_dialogue=include_dialogue)
         if recent_human:
             context["recent_human_lines"] = recent_human
         # 当前世界已观测到的模组能力、最近一次连锁挖矿统计与取材留坑记录（未报过的键不出现）
@@ -154,32 +153,10 @@ class WaitingMixin:
         # 主控态世界设施短目录（仅非空时挂出，空时省略该键，零多余 token）
         if self._in_lead_mode and self._known_places_cache:
             context[KNOWN_PLACES_KEY] = deepcopy(self._known_places_cache)
-        # 主控态最新背包读数（仅非空时挂出，空时省略该键）：折叠/收起补回的任务状态因此自带背包，
-        # 不必等模型下次自己观察身体才拿回读数
+        # 背包读数随本次请求更新，不把之前的读数当作本次获得量。
         if self._in_lead_mode and self._inventory_readings_cache:
             context["inventory"] = deepcopy(self._inventory_readings_cache)
         return context
-
-    def _continue_task_context(self) -> Dict[str, Any]:
-        """续做时相对前文最近一份完整任务状态只交付变化；首次续做交付完整状态。"""
-        current = self._current_task_context()
-        shown = self._shown_context
-        self._shown_context = deepcopy(current)
-        if self._in_lead_mode:
-            self._shown_commitment_ledger = deepcopy(self._commitment_ledger_cache)
-            self._shown_known_places = deepcopy(self._known_places_cache)
-        if not shown:
-            return current
-        delta = {key: value for key, value in current.items() if shown.get(key) != value}
-        for clearable_key in (WORLD_SOCIAL_RULES_KEY, "pinned_rules", "session_rules"):
-            if clearable_key in shown and clearable_key not in current:
-                # 切入新存档或清空规矩时显式交付空列表告知前文规矩已失效，后续续做不再重复出现
-                delta[clearable_key] = []
-        if "recent_human_lines" in shown and "recent_human_lines" not in current:
-            # 近期游戏公屏对话全部过期淘汰后显式清空，防止模型仍把前文陈旧对话当成眼下刚发生的
-            delta["recent_human_lines"] = ""
-        delta["unchanged_since_earlier_task_state"] = sorted(key for key in current if key not in delta)
-        return delta
 
     @staticmethod
     def _extract_scene_player_uuids(data: Mapping[str, Any]) -> Tuple[str, ...]:
@@ -277,7 +254,6 @@ class WaitingMixin:
     def _clear_known_places_state(self) -> None:
         """清空世界设施短目录缓存、已展示快照、脏标记与在跑写档目标集合（换档/下播/退出主控/断连共用）。"""
         self._known_places_cache.clear()
-        self._shown_known_places.clear()
         self._known_places_dirty = False
         self._known_places_mutating_goals.clear()
 
@@ -313,359 +289,104 @@ class WaitingMixin:
             return deepcopy(self._known_places_cache)
         catalog = build_known_places_catalog(reply.data, current_dimension=current_dim)
         self._known_places_cache = catalog
-        if not catalog:
-            self._shown_known_places.clear()
         return deepcopy(catalog)
 
     def _note_inventory_readings(self, data: Mapping[str, Any]) -> None:
-        """记录最近一次 ``observe(self)`` 读到的背包读数（物品→数量），读数较已展示变化时标记下一步刷新尾部状态。
-
-        只取物品名与数量，不带耐久后缀：耐久随每次使用变动，带进变化检测会让尾部状态刷个不停。
-        """
+        """记录最新背包快照，按物品合并多组读数，不用耐久推断数量。"""
         raw = data.get("inventory")
         if not isinstance(raw, list):
             return
         readings: Dict[str, Any] = {}
         for entry in raw:
-            if isinstance(entry, Mapping) and entry.get("item"):
-                readings[str(entry["item"])] = entry.get("count", "?")
+            if not isinstance(entry, Mapping):
+                continue
+            item = str(entry.get("item") or entry.get("id") or "").strip()
+            if item:
+                count = entry.get("count")
+                prior = readings.get(item, 0)
+                readings[item] = prior + count if type(count) is int and type(prior) is int else "?"
         self._inventory_readings_cache = readings
-        self._inventory_readings_dirty = readings != self._shown_inventory_readings
 
-    def _seed_shown_inventory_readings(self) -> None:
-        """开局代读后把读数标记为待追加：开局资料头部那份随时可能被折叠吞掉，不能当作已展示的权威读数。
-
-        置脏而非对齐"已展示"，让第二个推理步起的尾部任务状态就带上权威背包；头部代读值只是
-        首个推理步的过渡来源，被折叠丢掉后尾部读数仍在。
-        """
-        self._inventory_readings_dirty = bool(self._inventory_readings_cache)
-
-    def _append_lead_tail_state_if_changed(self, messages: List[Dict[str, Any]]) -> None:
-        """权威承诺表、世界设施短目录或背包读数非空且较上次展示发生变化时，合入一条尾部 ``[当前任务状态]``（绝不改写 msg[0] 前缀）。"""
-        if not self._in_lead_mode:
-            return
-        payload: Dict[str, Any] = {}
-        commitments_updated: Optional[Dict[str, Any]] = None
-        if self._commitment_ledger_cache and self._commitment_ledger_cache != self._shown_commitment_ledger:
-            commitments_updated = deepcopy(self._commitment_ledger_cache)
-            payload["commitment_ledger"] = commitments_updated
-        places_updated: Optional[Dict[str, Any]] = None
-        if self._known_places_cache and self._known_places_cache != self._shown_known_places:
-            places_updated = deepcopy(self._known_places_cache)
-            payload[KNOWN_PLACES_KEY] = places_updated
-        inventory_updated: Optional[Dict[str, Any]] = None
+    def _recent_request_tail(
+        self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]], tail: List[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        """在真实时刻、截图和状态计入预算后才移出旧组。状态不进入下一轮历史。"""
+        history = self._recent_history
+        facts = self._current_task_context(include_dialogue=False)
+        # 主控要求已在固定前缀，当前状态只需带上之后新增的要求。
         if (
-            self._inventory_readings_dirty
-            and self._inventory_readings_cache
-            and self._inventory_readings_cache != self._shown_inventory_readings
+            self._task_instructions
+            and self._task_instructions[0] != LEAD_HANDOVER_BRIEF_TASK_ENTRY
+            and any(m.get(INSTRUCTION_KEY) for m in messages)
         ):
-            inventory_updated = deepcopy(self._inventory_readings_cache)
-            payload["inventory"] = inventory_updated
-        if not payload:
-            return
-        messages.append(
-            {
-                "role": "user",
-                "content": "[当前任务状态]\n" + json_text(payload),
-                STATE_KEY: True,
-            }
-        )
-        if commitments_updated is not None:
-            self._shown_commitment_ledger = deepcopy(commitments_updated)
-            if self._shown_context:
-                self._shown_context["commitment_ledger"] = deepcopy(commitments_updated)
-        if places_updated is not None:
-            self._shown_known_places = deepcopy(places_updated)
-            if self._shown_context:
-                self._shown_context[KNOWN_PLACES_KEY] = deepcopy(places_updated)
-        if inventory_updated is not None:
-            self._shown_inventory_readings = deepcopy(inventory_updated)
-            self._inventory_readings_dirty = False
-            # 与承诺表、设施目录同一机制：尾部通道发过的读数记进已展示任务状态，续做增量不再重复交付
-            if self._shown_context:
-                self._shown_context["inventory"] = deepcopy(inventory_updated)
+            supplements = self._task_instructions[1:]
+            if supplements:
+                facts["original_instructions"] = supplements
+            else:
+                facts.pop("original_instructions", None)
+        facts.pop("pinned_rules", None)
+        facts.pop("session_rules", None)
+        if any(m.get(SOCIAL_RULES_MSG_KEY) for m in messages):
+            facts.pop(WORLD_SOCIAL_RULES_KEY, None)
+        if self._in_lead_mode or self._task_instructions:
+            now = self._clock_ms()
+            query = self._short_term_memory.dialogue_query(now)
+            dialogue = self._short_term_memory.dialogue_context(query, now_ms=now)
+            if dialogue:
+                facts["recent_human_lines"] = "\n".join(filter(None, (facts.get("recent_human_lines"), dialogue)))
+        facts = {k: v for k, v in facts.items() if v and k != "reasoning_steps_used"}
+        budget = self._request_budget.watermarks()
 
-    def _schedule_idle_compaction(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> None:
-        """让出等待时若历史已过提前整理线，就在后台整理；身体此刻本来就在等游戏结果。
-        开了后台折叠时每步行动前也调一次：整理在后台写，角色照常行动。
+        def render() -> List[Dict[str, Any]]:
+            if ref := history.references():
+                facts["history"] = ref
+            if not facts:
+                return tail
+            return [
+                {
+                    "role": "user",
+                    "content": "[当前任务状态]\n" + json_text(facts),
+                    STATE_KEY: True,
+                    "_transient_state": True,
+                },
+                *tail,
+            ]
 
-        后台折叠优先：写好的先换上，过了折叠线先请模型折；折叠还在写时不并行起集中整理，
-        两边同时改写历史会把彼此记下的位置对乱。
-        """
-        self._apply_ready_folds(messages, tools)
-        self._number_messages(messages)
-        self._maybe_start_fold(messages, tools)
-        if self._idle_prep.busy or self._fold_job.busy:
-            return
-        trigger = self._context_compactor.watermarks().prepare
-        if self._context_compactor.measure(messages, tools) <= trigger:
-            return
-        facts = self._current_task_context()
-        world_id = self._world.save_fields()[0]
-        self._idle_prep.start(self._compact_while_waiting(messages, tools, facts, trigger, world_id))
-
-    async def _compact_while_waiting(
-        self,
-        messages: List[Dict[str, Any]],
-        tools: List[Dict[str, Any]],
-        facts: Dict[str, Any],
-        trigger: int,
-        world_id: str = "",
-    ) -> None:
-        try:
-            if await self._context_compactor.compact(messages, tools, facts, trigger_tokens=trigger, world_id=world_id):
-                self._sync_pinned_rules_message(messages, expect_rewrite=False)
-                self._shown_context = deepcopy(facts)
+        result = render()
+        for keep, limit in (
+            (self.typed_config.context.recent_turns, max(budget.prepare, budget.target)),
+            (1, budget.budget),
+        ):
+            tokens = self._request_budget.measure([*messages, *result], tools)
+            if tokens <= limit:
+                return result
+            if history.trim(messages, self._history_archive, excess=tokens - budget.target, keep=keep):
+                self._prefix_guard.expect_rewrite("旧操作已移至原文查询")
                 self._skill_support.note_context_folded()
-                # 整理就地改写了历史前段，之后的第一次请求重算前缀是预期内的
-                self._prefix_guard.expect_rewrite("后台集中整理")
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - 提前整理失败不影响任务，醒来后按正常预算处理
-            self._logger.warning(f"后台的历史整理未完成，原历史已保留：{exc}", exc=True)
-        finally:
-            self._task_steps += self._context_compactor.last_calls
-
-    async def _settle_idle_compaction(self, tools: List[Dict[str, Any]]) -> None:
-        """醒来时结清提前整理：已超预算就等它完成，否则放弃以便立刻处理新事实。
-
-        开了后台折叠时两样都不做：让它在后台接着写，超预算由每步前的收起兜住，角色不用等它。
-        """
-        if not self._idle_prep.busy or self._fold_enabled:
-            return
-        if self._context_compactor.measure(self._messages, tools) > self._context_compactor.watermarks().budget:
-            await self._idle_prep.wait()
-            return
-        await self._idle_prep.cancel()
-
-    async def _prepare_context(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> bool:
-        """历史超预算才整理；失败保留原件并挂起，避免无上下文地继续操作游戏。
-
-        开了后台折叠时先不等摘要：把最老的大条记录收起来（原文进块库可取回），不调模型、
-        瞬间降到回落线，这一步照常行动。收起后仍超预算（大头不在可收起的记录里）才走同步
-        整理；后台整理已经在跑就先等它做完，不并行起第二份改写。
-        """
-        marks = self._context_compactor.watermarks()
-        tokens = self._context_compactor.measure(messages, tools)
-        if tokens <= marks.budget:
-            return True
-        if self._fold_enabled:
-            if self._stow_oldest(messages, tools, tokens):
-                return True
-            if self._idle_prep.busy:
-                await self._idle_prep.wait()
-                if self._context_compactor.measure(messages, tools) <= marks.budget:
-                    return True
-        facts = self._current_task_context()
-        world_id = self._world.save_fields()[0]
-        try:
-            if await self._context_compactor.compact(messages, tools, facts, world_id=world_id):
-                self._sync_pinned_rules_message(messages, expect_rewrite=False)
-                self._shown_context = deepcopy(facts)
+                result = render()
+        # 最近的一组也可能含超长回执。保留调用与回执配对，仅将无法装入的正文改成可分页读取的原文引用。
+        tokens = self._request_budget.measure([*messages, *result], tools)
+        if tokens > budget.budget:
+            if history.fit_latest(messages, self._history_archive, excess=tokens - budget.budget):
+                self._prefix_guard.expect_rewrite("超长工具结果改为原文引用")
                 self._skill_support.note_context_folded()
-                self._prefix_guard.expect_rewrite("集中整理")
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - 整理失败保留任务，不用半份摘要继续游戏
-            self._logger.warning(f"Minecraft 历史整理失败，原任务已保留：{exc}", exc=True)
-            await self._suspend_with_report(f"上下文整理失败，任务已保留：{exc}")
-            return False
-        finally:
-            self._task_steps += self._context_compactor.last_calls
-        return True
+            tokens = self._request_budget.measure([*messages, *result], tools)
+            if tokens > budget.budget:
+                self._logger.warning(f"固定输入和当前状态仍超预算：{tokens}/{budget.budget}，继续发送现有信息")
+        return result
 
-    def _stow_oldest(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]], tokens: int) -> bool:
-        """到了预算线又没有现成的摘要：收起最老的大条记录降到回落线，收起后不超预算返回 True。
-
-        收起只把正文换成一行占位，消息位置、编号和调用配对都不变；占位写着块号，模型要用
-        原文时自己读回。后台的折叠与集中整理照常进行，之后会把这些占位连同上下文压成摘要。
-        """
-        marks = self._context_compactor.watermarks()
-        states = self._state_texts(messages)
-        saved = self._folds.stow(
-            messages,
-            keep_recent=self.typed_config.context.fold_keep_recent,
-            current_tokens=tokens,
-            target_tokens=marks.target,
-            min_tokens=STOW_MIN_TOKENS,
-        )
-        if saved <= 0:
-            return False
-        # 收起就地改写了历史中段，下一次请求重算前缀是预期内的；同时通知短窗防重读允许按需重读被收起的技能
-        self._skill_support.note_context_folded()
-        self._prefix_guard.expect_rewrite("收起旧记录")
-        # 收起的记录里有任务状态：紧跟着补一份完整的，模型手上始终有一份没被收起的
-        self._restate_if_swallowed(messages, states)
-        after = self._context_compactor.measure(messages, tools)
-        self._logger.info(
-            f"历史 {tokens} token 到了预算线 {marks.budget}，不等摘要，先收起最老的记录：-> {after} token（原文可取回）"
-        )
-        return after <= marks.budget
-
-    def _number_messages(self, messages: List[Dict[str, Any]]) -> None:
-        """给还没发出过的新消息写上编号，模型折叠时用编号指定区间（关掉后台折叠时不编号）。"""
-        if self._fold_enabled:
-            self._folds.number(messages)
-
-    def _maybe_start_fold(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> None:
-        """历史过了折叠线、且距上次请模型又涨了一截时，在后台发一次整理请求；身体照常行动，不等它。
-
-        集中整理正在后台跑时不发：两边同时改写历史会把彼此记下的位置对乱。
-        """
-        if not self._fold_enabled or self._llm is None or self._fold_job.busy or self._idle_prep.busy:
-            return
-        config = self.typed_config.context
-        lines = fold_lines(self._context_compactor.watermarks().budget, config.fold_ratio)
-        tokens = self._context_compactor.measure(messages, tools)
-        if not self._fold_pacer.due(tokens, line=lines.line, growth=lines.growth):
-            return
-        ranges = self._folds.ranges(messages, keep_recent=config.fold_keep_recent, min_tokens=lines.min_range)
-        if not ranges:
-            # 过了折叠线却没有够大的可折区间：这次不请，也不动基线——动了基线就等于"请过了"，
-            # 历史要再涨一截才会重新看，期间有了可折区间也发不起来。日志按涨幅限频，留给复盘看
-            if tokens - self._fold_no_range_logged >= lines.growth:
-                self._fold_no_range_logged = tokens
-                self._logger.info(
-                    f"历史 {tokens} token 过了折叠线 {lines.line}，但没有够大的可折区间"
-                    f"（单段至少 {lines.min_range} token），这次不请模型折叠"
-                )
-            return
-        # 发起即记基线：模型认为没东西可折时，要等历史再涨一截才再请
-        self._fold_pacer.settle(tokens)
-        self._fold_no_range_logged = 0
-        work = propose_folds(
-            self._llm,
-            list(messages),
-            tools,
-            ranges,
-            tokens,
-            max_chars=config.fold_summary_max_chars,
-            profile=MINECRAFT_PROFILE,
-        )
-        self._fold_job.start(work, epoch=self._fold_epoch)
-        self._logger.info(f"历史 {tokens} token 过了折叠线 {lines.line}，后台请模型折叠（{len(ranges)} 段可折区间）")
-
-    def _apply_ready_folds(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> None:
-        """后台折叠写好了就换上；集中整理正在后台改写历史时先不换，等它结束。
-
-        提议基于发起时的那份历史算出：期间历史只在尾部追加，按编号重新定位即可；
-        对应的任务已结束、对话已重开的提议直接丢弃。
-        """
-        if not self._fold_enabled:
-            return
-        # 后台集中整理跑完了就取走、腾出位置：占位只在"还在跑"时才该挡住折叠。不取的话，跑完的那次
-        # 一直算"忙"，折叠和下一次后台整理都被它挡住，历史只能涨到预算线再同步整理（角色站着等）
-        self._idle_prep.take()
-        if self._idle_prep.busy:
-            return
-        epoch = self._fold_job.meta.get("epoch")
-        proposal = self._fold_job.take()
-        if proposal is None:
-            return
-        if epoch != self._fold_epoch:
-            self._logger.debug("后台折叠提议属于已结束的任务或已重开的对话，丢弃")
-            return
-        if proposal.error:
-            self._logger.warning(f"后台整理请求失败，历史不变：{proposal.error}")
-            return
-        if proposal.ignored:
-            self._logger.warning(f"后台整理请求里模型调了别的工具，已丢弃不执行：{'、'.join(proposal.ignored)}")
-        if not proposal.requests:
-            self._logger.info("后台整理请求：模型认为暂时没有可折的区间")
-            return
-        config = self.typed_config.context
-        lines = fold_lines(self._context_compactor.watermarks().budget, config.fold_ratio)
-        before = self._context_compactor.measure(messages, tools)
-        states = self._state_texts(messages)
-        outcome = self._folds.apply(
-            messages,
-            proposal.requests,
-            keep_recent=config.fold_keep_recent,
-            min_tokens=lines.min_range,
-            max_summary_chars=config.fold_summary_max_chars,
-        )
-        for skipped in outcome.skipped:
-            self._logger.info(f"后台折叠跳过已覆盖区间：{skipped}")
-        for error in outcome.errors:
-            self._logger.warning(f"后台折叠有一段没套上：{error}")
-        if not outcome.blocks:
-            return
-        # 每个新落地的折叠块收录进本场短期动态记忆，供 minecraft_context_recall 字面未命中时同义回捞；
-        # 若被折区间原始消息或保留原话含私聊标记，显式标 private=True 以防止私聊跨场外泄或发往外部嵌入
-        now_tick_ms = self._clock_ms()
-        for block in outcome.blocks:
-            span = block.start if block.start == block.end else f"{block.start}–{block.end}"
-            has_private_chat = (
-                "[游戏公屏·私聊]" in (block.summary or "")
-                or any("[游戏公屏·私聊]" in line for line in block.preserved_lines)
-                or any("[游戏公屏·私聊]" in _message_plain_text(msg.get("content")) for msg in block.originals)
-            )
-            self._short_term_memory.record_fold_block(
-                block.block_id,
-                span,
-                block.summary,
-                block.preserved_lines,
-                private=has_private_chat,
-                timestamp_ms=now_tick_ms,
-            )
-        # 折叠就地改写了历史中段，下一次请求重算前缀是预期内的；同时推进短窗折叠纪元允许按需重读被折走的技能
-        self._skill_support.note_context_folded()
-        self._prefix_guard.expect_rewrite("后台折叠")
-        # 折掉的区间里有任务状态：紧跟着补一份完整的，再量体积、记基线
-        self._restate_if_swallowed(messages, states)
-        after = self._context_compactor.measure(messages, tools)
-        self._fold_pacer.settle(after)
-        names = "、".join(block.block_id for block in outcome.blocks)
-        self._logger.info(f"后台折叠落地：{names}，历史 {before} -> {after} token")
-
-    @staticmethod
-    def _state_texts(messages: List[Dict[str, Any]]) -> List[Any]:
-        """历史里各条任务状态消息此刻的正文：折叠、收起前后各取一次，对不上就是有任务状态被碰了。"""
-        return [message.get("content") for message in messages if message.get(STATE_KEY)]
-
-    def _restate_if_swallowed(self, messages: List[Dict[str, Any]], before: List[Any]) -> None:
-        """折叠或收起碰了任务状态消息时，在历史尾部补一份完整的任务状态。
-
-        任务状态平时只交付变化，"没变的部分"指向更早的那几条；那几条被折掉或收起后，模型手上
-        就没有完整的任务状态了。补的这一份照当前事实现出（不是把旧的还原回去），之后的续做
-        仍然只交付相对它的变化。只回应互动的一批、任务已经交付时不补，下次续做时再给完整的。
-        """
-        if self._state_texts(messages) == before:
-            return
-        if self._interaction_only or self._task_run_state.finished or not self._task_instructions:
-            self._shown_context = {}
-            return
-        facts = self._current_task_context()
-        messages.append({"role": "user", "content": "[当前任务状态]\n" + json_text(facts), STATE_KEY: True})
-        self._shown_context = deepcopy(facts)
-        # 补回的任务状态自带背包读数：对齐已展示读数并清脏标记，尾部通道就不会紧接着重复追加同一份
-        if self._in_lead_mode and self._inventory_readings_cache:
-            self._shown_inventory_readings = deepcopy(self._inventory_readings_cache)
-            self._inventory_readings_dirty = False
-        # 新补的这条在发出前就编号，之后不再改它的正文
-        self._number_messages(messages)
-
-    async def _recall_context(self, block: str, query: str) -> Dict[str, Any]:
-        """取回被折叠或收起的原文（minecraft_context_recall 的执行后端）。
-
-        先走精确子串查找；当只给 ``query``（未指定 ``block``）且字面 0 命中时，自动走本场短期记忆
-        语义/关键词回捞相近折叠块的摘要、保留原话与块号，方便模型随后按 ``block`` 读回完整原文。
-        """
-        result = self._folds.recall(block=block, query=query, max_chars=RECALL_MAX_CHARS)
+    async def _recall_context(self, block: str, query: str, offset: int = 0) -> Dict[str, Any]:
+        """按编号或关键词查原文，公开话题同时取回相邻问答。"""
+        page_chars = min(RECALL_MAX_CHARS, max(256, self._request_budget.watermarks().budget // 8))
+        result = self._history_archive.recall(block=block, query=query, max_chars=page_chars, offset=offset)
         clean_block = (block or "").strip()
         clean_query = (query or "").strip()
-        if not clean_block and clean_query and result.get("ok") and not result.get("hits"):
-            semantic_blocks = await self._short_term_memory.search_fold_blocks(clean_query, limit=3)
-            if semantic_blocks:
-                return {
-                    "ok": True,
-                    "hits": [],
-                    "semantic_blocks": semantic_blocks,
-                    "note": (
-                        "精确子串未命中，以下为语义/关键词相近的折叠块摘要与保留原话；"
-                        "如需完整原文请按 block 块号再次调用 minecraft_context_recall"
-                    ),
-                }
+        if not clean_block and clean_query and result.get("ok"):
+            # 旧问句与答复可能分处不同消息组。按查询词把公开原话及邻近回应一起取回。
+            dialogue = self._short_term_memory.dialogue_context(clean_query, now_ms=self._clock_ms(), related_only=True)
+            if dialogue:
+                result.pop("note", None)
+                result["related_dialogue"] = dialogue
         return result
 
     def _build_thinking_callback(self, round_id: str, step: int, seq_box: List[int]) -> Any:

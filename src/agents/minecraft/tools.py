@@ -1,6 +1,6 @@
 """MinecraftAgent 局部工具（minecraft_report / minecraft_todo /
 minecraft_notebook / minecraft_get_work_log / minecraft_glance /
-minecraft_chat_send / minecraft_context_fold / minecraft_context_recall）
+minecraft_chat_send / minecraft_context_recall）
 
 工具归属约定（text_adv 同构）：
 - 局部工具（minecraft_todo / minecraft_notebook）= Agent 自己 LLM 用，驱动 ReAct 循环
@@ -17,8 +17,7 @@ minecraft_chat_send / minecraft_context_fold / minecraft_context_recall）
   minecraft_todo 自己做的事）
 - 局部上报（minecraft_report）= 玩家 Agent LLM 用：向主播交付总结（delivery）/
   升级决策（escalation）——玩家→主播唯一发声出口
-- 上下文折叠（minecraft_context_fold / minecraft_context_recall）= 玩家 Agent LLM 用：
-  折叠只在宿主的后台整理请求里由宿主解析执行，行动中调用一律不执行；取回读被折叠或收起的原文
+- 历史查询（minecraft_context_recall）供游戏 Agent 按编号或关键词取回原文。
 - provider="minecraft"（来源溯源：提供者=游戏 Agent 名全称，禁缩写）
 
 对外全名由 ``ToolSpec.full_name`` 派生（``minecraft_<工具名>``，provider 即模块名），
@@ -148,16 +147,9 @@ _LOCAL_VISIBLE_TO: Dict[str, List[str]] = {
     "glance": ["streamer"],
     "chat_send": ["streamer"],
     "skill": ["minecraft"],
-    "context_fold": ["minecraft"],
     "context_recall": ["minecraft"],
     "drawing": ["minecraft"],
     "problem_feedback": ["minecraft"],
-}
-
-# 行动中调用折叠工具时的回执：折叠只在宿主的后台整理请求里执行，行动路径上写摘要会让角色站着等
-_FOLD_REFUSED = {
-    "ok": False,
-    "error": "折叠由宿主在后台安排，行动中不执行；这一步继续推进任务，需要旧细节用 minecraft_context_recall 读",
 }
 
 
@@ -266,7 +258,7 @@ def build_rules_spec() -> ToolSpec:
         name="rules",
         description=(
             f"独立于工作笔记的抗折叠钉住规矩槽（按条增量增删，合计上限 {MAX_PINNED_RULES} 条，单条上限 {MAX_RULE_CHARS} 字）。"
-            "记在这里的条目会常驻固定层，不会被 2000 字笔记覆写或多次后台历史折叠覆盖稀释。"
+            "记在这里的条目会常驻固定层，与笔记和操作历史独立保留。"
             "用于登记同伴交代的共用设施流程、领地边界、工具使用禁忌（默认 durable=true，按当前存档跨场次持久化）"
             "以及同伴本场当面明确拒绝的临时事项（durable=false，仅本场有效，新场次自动清空）。"
             "action=list 查看当前编号与条目；add 增量添加并自动去重；remove 按短编号（如 P1/S1）或内容删除。"
@@ -451,62 +443,18 @@ def build_chat_send_spec() -> ToolSpec:
     )
 
 
-def build_context_fold_spec() -> ToolSpec:
-    """``minecraft_context_fold`` 工具规格——只在宿主整理请求里用：把用完的历史区间折成摘要"""
-    return ToolSpec(
-        name="context_fold",
-        provider=PROVIDER_NAME,
-        kind="sync",
-        description=(
-            "只在收到【宿主整理请求】时使用：把已经用完的历史区间折成摘要，原文留在宿主那里，"
-            "之后可用 minecraft_context_recall 取回。行动中不要调用，调了也不执行。"
-        ),
-        parameters_schema={
-            "type": "object",
-            "properties": {
-                "folds": {
-                    "type": "array",
-                    "minItems": 1,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "start": {
-                                "type": "string",
-                                "description": "起点的消息编号（如 m0012）或旧折叠块号（如 b3）",
-                            },
-                            "end": {"type": "string", "description": "终点的消息编号或旧折叠块号（含这一条）"},
-                            "summary": {
-                                "type": "string",
-                                "minLength": 1,
-                                "description": "替代这段原文的紧凑摘要（须明显短于被折区间，省不下足够空间会被拒收）",
-                            },
-                        },
-                        "required": ["start", "end", "summary"],
-                        "additionalProperties": False,
-                    },
-                },
-            },
-            "required": ["folds"],
-            "additionalProperties": False,
-        },
-    )
-
-
 def build_context_recall_spec() -> ToolSpec:
-    """``minecraft_context_recall`` 工具规格——读回被折叠或收起的历史原文"""
+    """``minecraft_context_recall`` 工具规格——读回移出当前请求的历史原文"""
     return ToolSpec(
         name="context_recall",
         provider=PROVIDER_NAME,
         kind="sync",
-        description=(
-            "读回被折叠或收起的历史原文（历史里写着“已折叠 b3”或“原文已收起 b5”的那些）。"
-            "block 填块号读整块原文；query 填关键词（坐标、编号、物品名或相关描述）在所有块里查，"
-            "字面未命中时会自动按语义回捞相近折叠块摘要与块号；两个都填只在这一块里查。摘要够用就不必读。"
-        ),
+        description="按 block 读回历史原文，按 query 查找命中片段。两者都填时只在指定原文里查。长原文可用 offset 分页读取。",
         parameters_schema={
             "type": "object",
             "properties": {
-                "block": {"type": "string", "description": "块号，如 b3"},
+                "block": {"type": "string", "description": "原文编号"},
+                "offset": {"type": "integer", "minimum": 0, "description": "续读指定原文时使用上次结果的 next_offset"},
                 "query": {"type": "string", "description": "要找的关键词"},
             },
             "additionalProperties": False,
@@ -752,8 +700,8 @@ class MinecraftToolProvider(GameToolProvider):
     situation_reader: Optional[Callable[[], Optional[GameSituation]]] = None
     # 读工作文档时附一段现查的当前状态快照：由 Agent 现查一次身体现状（未注入时按不可用处理）
     snapshot_reader: Optional[Callable[[], Awaitable[str]]] = None
-    # 取回被折叠或收起的原文：由 Agent 按块号或关键词查自己的块库（支持同步或异步语义回捞；未开后台折叠时不提供折叠与取回两个工具）
-    context_recall: Optional[Callable[[str, str], Union[Dict[str, Any], Awaitable[Dict[str, Any]]]]] = None
+    # 由游戏 Agent 按编号或关键词取回本任务原文
+    context_recall: Optional[Callable[[str, str, int], Union[Dict[str, Any], Awaitable[Dict[str, Any]]]]] = None
     # 委派后台生成建筑图纸：由 Agent 注入图纸生成器的受理入口（同步——受理即挂后台协程并当场返回；
     # 未注入/未启用时不提供该工具）
     drawing_starter: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None
@@ -801,7 +749,7 @@ class MinecraftToolProvider(GameToolProvider):
         if self.skill_handler is not None or self.skill_reader is not None:
             specs.append(build_skill_tool_spec())
         if self.context_recall is not None:
-            specs.extend([build_context_fold_spec(), build_context_recall_spec()])
+            specs.append(build_context_recall_spec())
         if self.drawing_starter is not None:
             specs.append(build_drawing_spec())
         if self.problem_feedback_recorder is not None:
@@ -844,8 +792,7 @@ class MinecraftToolProvider(GameToolProvider):
             skill_spec = build_skill_tool_spec()
             handlers[skill_spec.full_name] = self._dict_handler(skill_spec, self._invoke_skill)
         if self.context_recall is not None:
-            fold_spec, recall_spec = build_context_fold_spec(), build_context_recall_spec()
-            handlers[fold_spec.full_name] = self._dict_handler(fold_spec, self._invoke_context_fold)
+            recall_spec = build_context_recall_spec()
             handlers[recall_spec.full_name] = self._dict_handler(recall_spec, self._invoke_context_recall)
         if self.drawing_starter is not None:
             drawing_spec = build_drawing_spec()
@@ -946,13 +893,11 @@ class MinecraftToolProvider(GameToolProvider):
         assert self.skill_reader is not None  # 处理器表按回调在册建表
         return await self.skill_reader(str(args.get("name", "")))
 
-    async def _invoke_context_fold(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        del args
-        return dict(_FOLD_REFUSED)
-
     async def _invoke_context_recall(self, args: Dict[str, Any]) -> Dict[str, Any]:
         assert self.context_recall is not None  # 处理器表按回调在册建表
-        result = self.context_recall(str(args.get("block", "") or ""), str(args.get("query", "") or ""))
+        result = self.context_recall(
+            str(args.get("block", "") or ""), str(args.get("query", "") or ""), int(args.get("offset", 0))
+        )
         if inspect.isawaitable(result):
             return await result
         return result
