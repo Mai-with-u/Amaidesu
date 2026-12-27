@@ -671,7 +671,7 @@ class StreamerConfig(BaseConfig):
     # 所以在回复器出口再卡一道——超出先让模型重说短一点，仍超就截到预算内最后一个完整句子
     speech_max_chars: int = Field(
         title="台词长度预算",
-        default=30,
+        default=0,
         ge=0,
         description="一句台词最多多少字；超出时先让模型重说短一点，仍超就截到预算内最后一个完整句子（0 = 不限制）",
         json_schema_extra={"x-ui-advanced": True},
@@ -681,7 +681,7 @@ class StreamerConfig(BaseConfig):
         title="杂谈台词长度预算",
         default=150,
         ge=0,
-        description="杂谈档一轮台词最多多少字（两三句自然口语）；接某位观众的话时再多给 25 字（0 = 不限制）",
+        description="杂谈档一轮台词最多多少字（两三句自然口语）；接某位观众的话时再多给 40 字（0 = 不限制）",
         json_schema_extra={"x-ui-advanced": True},
     )
     # 回复器只看最近几条：Replier 背着整场历史开口，后半场历史挤掉人设、说话像换了个人；

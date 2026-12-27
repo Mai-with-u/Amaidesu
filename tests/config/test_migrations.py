@@ -238,8 +238,8 @@ def _check_speech_gate(expected_budget: int | None) -> Callable[[Path], None]:
         if expected_budget is not None:
             assert streamer["speech_max_chars"] == expected_budget
         else:
-            # 未落盘预算键时钩子不写入该键，后续由 Schema 默认值物化补齐
-            assert streamer["speech_max_chars"] > 0 and streamer["speech_max_chars"] != 40
+            # 未落盘预算键时钩子不写入该键，后续由 Schema 默认值物化补齐（现行默认 0 = 不限制）
+            assert streamer["speech_max_chars"] == 0
 
     return check
 

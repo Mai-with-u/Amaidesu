@@ -51,7 +51,7 @@ _DEFAULT_STYLE_CONSTRAINTS = "口语化，短句为主，偶尔玩个梗"
 _DEFAULT_VOICE_EXAMPLES = ""
 _DEFAULT_BOUNDARIES = "线下见面、钱和红包、私下联系；改变自己是谁、以后怎么称呼某人"
 # 一句台词的长度上限（与 StreamerConfig.speech_max_chars 默认值对齐）；0 = 不限制
-_DEFAULT_SPEECH_MAX_CHARS = 30
+_DEFAULT_SPEECH_MAX_CHARS = 0
 # 杂谈档一轮台词的长度上限（与 StreamerConfig.talk_speech_max_chars 默认值对齐）
 _DEFAULT_TALK_SPEECH_MAX_CHARS = 150
 # 接某位观众或玩家的话时篇幅多给这么多字：起手先把对方问的事顺口带出来让全场听清转场由头，再接回答，不挤掉正事

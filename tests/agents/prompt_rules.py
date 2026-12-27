@@ -285,11 +285,11 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         required=("态度没有固定菜单",),
     ),
     PromptRule(
-        rule_id="planner-plans-stated-once",
-        incident="出处未写明，原测试 test_dialogue_continuity.py::test_planner_prompt_finds_material_instead_of_defaulting_to_silence",
-        summary="打算只在定下、改主意或做完时讲，平时不复述。",
+        rule_id="planner-plans-restated-at-nodes",
+        incident="出处未写明，原测试 test_dialogue_continuity.py::test_planner_prompt_finds_material_instead_of_defaulting_to_silence（枷锁 C5 放宽：只在定下/改主意/做完时讲的硬规则压住了换场景后的自然重申，改按节点讲）",
+        summary="打算在刚定下、改主意、做完或换场景、观众可能没听到时自然重申，不逐句挂，重申换说法。",
         prompt="template:amaidesu_planner_react",
-        required=("打算只讲一次",),
+        required=("打算按节点讲", "观众可能没听到时自然重申", "重申时换个说法、不逐字复述"),
     ),
     PromptRule(
         rule_id="planner-jokes-she-decides",
@@ -720,6 +720,25 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
             "只有你一个人在拿主意",
         ),
     ),
+    PromptRule(
+        rule_id="game-waiting-gaps-advance-own-plans",
+        incident="讨论线 §6 定案：等回话、等机器的间隙被站桩耗掉，自己的计划与给观众的解说内容无人推进",
+        summary="等回话、等机器是顺便的事：间隙里推进自己的计划——玩内容、试点子、给观众讲正在发生的事和接下来的打算。",
+        prompt="template:amaidesu_minecraft_agent",
+        required=("等回话、等机器是顺便的事", "间隙里推进自己的计划"),
+    ),
+    PromptRule(
+        rule_id="game-self-intents-into-todo-and-out-of-scope-refusal",
+        incident="讨论线 §6 与 §5 定案：自己想做的事没有进待办的入口；下播后才做得了、要在别的程序里操作的活被接下后卡死",
+        summary="自己想做的事与收到的事并列进待办（当场做得完的照准入进，大件拆当下一步）；下播后才做得了的、要在别的程序里操作的活不接并当场说明归谁。",
+        prompt="template:amaidesu_minecraft_agent",
+        required=(
+            "自己想做的事（想玩的内容、想给观众看的东西、想验证的点子）与收到的事并列记进待办",
+            "大件拆成当下这一步",
+            "下播后才做得了的、要在别的程序里操作的活，不接",
+            "当场说明这活归谁",
+        ),
+    ),
     # === Minecraft 层 STREAMER_GUIDE 常量（给主播的玩法说明） ===
     PromptRule(
         rule_id="guide-place-memo-to-game",
@@ -755,6 +774,17 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         summary="主控模式提示词段不得残留诱发长文堆砌的条款。",
         prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
         forbidden=("合并回应所有未答要点",),
+    ),
+    PromptRule(
+        rule_id="lead-mode-rundown-nudge-is-checkpoint",
+        incident="讨论线 §6-附 定案：流程单超时提醒被当成直播剩余时间在耗、环节切换等提醒触发，间隙不敢安排自己的事",
+        summary="环节续期与切换按节目节奏自己判断，提醒只是核对点不是行动触发条件；提醒文案写明是环节计划时间、何时下播由运营者决定。",
+        prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
+        required=(
+            "环节的续期与切换按节目节奏自己判断",
+            "提醒只是核对点，不是行动的触发条件",
+            "等提醒的间隙照常安排自己的事",
+        ),
     ),
     # === session_overview_system（场次概览系统提示词） ===
     PromptRule(
