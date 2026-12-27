@@ -32,10 +32,11 @@ describe('记忆页 tab 信息架构', () => {
     for (const tag of paneOpenTags) expect(tag).toContain(':lazy="true"');
   });
 
-  it('tab 深链经白名单解析，tab 键写回 route query', () => {
-    expect(sfcSource).toContain('resolveMemoryTab(route.query.tab)');
-    expect(sfcSource).toContain('() => route.query.tab,');
-    expect(sfcSource).toContain('router.replace({ query: { ...route.query, tab: key } })');
+  it('tab 深链经白名单解析，读写恢复由 useQueryState 契约承担', () => {
+    // 白名单解析（未知值回退默认 tab）在 parse 内走 resolveMemoryTab
+    expect(sfcSource).toContain('parse: query => resolveMemoryTab(query.tab)');
+    expect(sfcSource).toContain('useQueryState');
+    expect(sfcSource).toContain("keys: 'tab'");
   });
 
   it('跨面板联动存在：面板改动把 tab 记进待重拉集合、进入 tab 重拉并移出、查看该场档案切档案 tab 并选中那一场', () => {

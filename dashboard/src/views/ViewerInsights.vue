@@ -130,12 +130,16 @@
  * 读取接口：GET /viewers/insights（活跃分桶 + 回复覆盖 + 按天弹幕量）+
  * 两次 GET /viewers 排序取 Top 榜。礼物维度以件数计（礼物事件无金额）；
  * SC 金额无 viewers 表聚合维度，故 Top 榜取"礼物件数 / 被回复"两维。
+ *
+ * keep-alive 生命周期语义：本页被外层路由 <keep-alive> 缓存；页面自身不含
+ * 持续定时器与事件订阅。切回页面时经 useRefreshOnActivate 重拉聚合与 Top 榜。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, ref } from 'vue';
 import { viewersApi } from '@/api';
 import PulseChart from '@/components/dashboard/PulseChart.vue';
 import type { PulseSeries } from '@/components/dashboard/PulseChart.vue';
 import { useChartPalette } from '@/composables/useECharts';
+import { useRefreshOnActivate } from '@/composables/useRefreshOnActivate';
 import { getApiErrorMessage } from '@/utils/apiError';
 import type { ViewerInsights, ViewerListItem } from '@/types';
 
@@ -200,9 +204,8 @@ async function load(): Promise<void> {
   }
 }
 
-onMounted(() => {
-  void load();
-});
+// 挂载与每次切回页面（keep-alive 激活）都重拉
+useRefreshOnActivate(load);
 </script>
 
 <style scoped>

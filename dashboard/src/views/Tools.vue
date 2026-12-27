@@ -369,8 +369,11 @@
  * （useToolCatalog）、开关与重连控制（useToolControls）、详情抽屉与
  * 调试调用（useToolDetail）、WS 熔断状态（useToolHealth）。
  * 本组件只做装配与初始加载。
+ *
+ * keep-alive 生命周期语义：本页被外层路由 <keep-alive> 缓存；页面自身不含
+ * 持续定时器与事件订阅。切回页面时经 useRefreshOnActivate 重拉工具目录。
  */
-import { computed, onMounted } from 'vue';
+import { computed } from 'vue';
 import { Search } from '@element-plus/icons-vue';
 import VueJsonPretty from 'vue-json-pretty';
 import 'vue-json-pretty/lib/styles.css';
@@ -384,6 +387,7 @@ import { useToolCatalog } from '@/composables/tools/useToolCatalog';
 import { useToolControls } from '@/composables/tools/useToolControls';
 import { useToolDetail } from '@/composables/tools/useToolDetail';
 import { useToolHealth } from '@/composables/tools/useToolHealth';
+import { useRefreshOnActivate } from '@/composables/useRefreshOnActivate';
 
 // 装配：目录 → 控制（消费选中分类与刷新）→ 详情 → 熔断（消费工具清单）
 
@@ -490,9 +494,8 @@ const detailChips = computed<StatChip[]>(() => {
   return chips;
 });
 
-onMounted(() => {
-  void refreshAll();
-});
+// 挂载与每次切回页面（keep-alive 激活）都重拉
+useRefreshOnActivate(refreshAll);
 </script>
 
 <style scoped>

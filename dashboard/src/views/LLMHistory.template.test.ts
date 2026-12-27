@@ -1,11 +1,9 @@
 // LLMHistory.vue 查询参数直达筛选的源码结构守护测试
 //
-// 项目无组件挂载测试环境（无 jsdom 环境下的 vue 插件，无法编译 .vue 单文件
-// 组件），按既有惯例（BackgroundTaskBar.template.test.ts）降级为源码结构断言。
-//
-// 守护的语义：外部页面（LLM 用量表、场次复盘等）经 URL 查询参数跳入本页时，
-// 每个支持的参数都必须在 setup 期写入 queryParams（首拉之前），漏写会导致
-// 带参跳入后筛选不生效——本文件守护各参数的读取分支都在且写在首拉调用之前。
+// 直达筛选的读时校验、replace 回写与 query 恢复机械已收敛进 useQueryState
+// （契约自身的行为有单测覆盖）；本文件守护页面接线：每个支持的查询参数都有
+// 对应的契约实例、绑定到 queryParams / dateRange 的正确字段，且契约初始化
+// 发生在首拉之前——漏接会导致带参跳入后筛选不生效。
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -17,34 +15,39 @@ const sfcSource = readFileSync(
 );
 
 describe('LLMHistory 直达筛选参数', () => {
-  it('model_name / profile / start_time / end_time 四个查询参数都有读取分支', () => {
-    expect(sfcSource).toContain('route.query.model_name');
-    expect(sfcSource).toContain('route.query.profile');
-    expect(sfcSource).toContain('route.query.start_time');
-    expect(sfcSource).toContain('route.query.end_time');
-    expect(sfcSource).toContain('queryParams.profile_name = queryProfile');
+  it('六个查询参数都有 useQueryState 契约实例', () => {
+    expect(sfcSource).toContain("keys: 'model_name'");
+    expect(sfcSource).toContain("keys: 'profile'");
+    expect(sfcSource).toContain("keys: ['start_time', 'end_time']");
+    expect(sfcSource).toContain("keys: 'success_only'");
+    expect(sfcSource).toContain("keys: 'latency_gt_ms'");
+    expect(sfcSource).toContain("keys: 'session'");
   });
 
-  it('直达筛选写入发生在首拉（fetchHistory 调用）之前', () => {
-    const profileRead = sfcSource.indexOf('route.query.profile');
-    const onMountedFetch = sfcSource.indexOf('fetchHistory()');
-    expect(profileRead).toBeGreaterThan(-1);
-    expect(onMountedFetch).toBeGreaterThan(profileRead);
+  it('各键绑定到正确的页面状态字段', () => {
+    expect(sfcSource).toContain('get: () => queryParams.value.model_name');
+    expect(sfcSource).toContain('get: () => queryParams.value.profile_name');
+    expect(sfcSource).toContain('get: () => dateRange.value');
+    expect(sfcSource).toContain('get: () => queryParams.value.success_only');
+    expect(sfcSource).toContain('get: () => queryParams.value.latency_gt_ms');
+    expect(sfcSource).toContain('get: () => queryParams.value.live_session_id');
   });
 
-  it('?session= 场次深链有读取分支、写入 queryParams 且发生在首拉之前', () => {
-    expect(sfcSource).toContain('route.query.session');
-    expect(sfcSource).toContain('queryParams.live_session_id = querySessionId');
-    const sessionRead = sfcSource.indexOf('route.query.session');
-    const onMountedFetch = sfcSource.indexOf('fetchHistory()');
-    expect(sessionRead).toBeGreaterThan(-1);
-    expect(onMountedFetch).toBeGreaterThan(sessionRead);
+  it('契约初始化发生在首拉（fetchHistory）之前', () => {
+    const firstContract = sfcSource.indexOf('useQueryState<');
+    const lastContract = sfcSource.lastIndexOf('useQueryState<');
+    expect(firstContract).toBeGreaterThan(-1);
+    expect(lastContract).toBeGreaterThan(firstContract);
+    expect(sfcSource.indexOf('onMounted(()')).toBeGreaterThan(lastContract);
   });
 
-  it('场次筛选随筛选联动：统计请求带场次、URL 回写与 query 恢复都在', () => {
-    expect(sfcSource).toContain('live_session_id: queryParams.live_session_id');
-    expect(sfcSource).toContain('query.session = String(queryParams.live_session_id)');
+  it('?session= 场次深链走全站统一格式（utils/sessionDeepLink）', () => {
     expect(sfcSource).toContain('parseSessionDeepLink(query.session)');
-    expect(sfcSource).toContain('() => queryParams.live_session_id');
+  });
+
+  it('场次筛选随筛选联动：统计请求带场次、筛选防抖与回写都在', () => {
+    expect(sfcSource).toContain('live_session_id: queryParams.value.live_session_id');
+    expect(sfcSource).toContain('() => queryParams.value.live_session_id');
+    expect(sfcSource).toContain('useDebounceFn');
   });
 });

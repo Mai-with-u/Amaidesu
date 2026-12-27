@@ -9,12 +9,13 @@
   右栏直接选中那条。详情栏还有「问题反馈推送」块：开发群可手动重发，
   GitHub issue 可起草（弹窗内直接创建或人肉开完贴回地址）。
   深链：?session=<场次号> 按场次筛、?selected=<记录编号> 直接选中一条（记录
-  不在已加载页里也能显示——详情按编号单独请求）。选中变化用 router.replace
-  同步回地址栏（不压历史）。
+  不在已加载页里也能显示——详情按编号单独请求）。选中变化经 useQueryState
+  用 router.replace 同步回地址栏（不压历史）。
 
   keep-alive 生命周期语义：本页被外层路由 <keep-alive> 缓存；页面自身不含
-  持续定时器与事件订阅。从复盘页 / 通知跳来时地址栏 query 变化由 route watch
-  处理（在页与不在页都生效），回到本页不自动重拉，靠「刷新」按钮手动取新。
+  持续定时器与事件订阅。地址栏深链的读写与恢复由 useQueryState 承担（含
+  失活期间带新深链切回的恢复）；切回页面时静默重拉列表与选中详情
+  （useRefreshOnActivate），页内也可用「刷新」按钮手动取新。
 -->
 <template>
   <div class="pf-page">
@@ -369,8 +370,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { computed, ref, watch } from 'vue';
+import type { LocationQuery } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { problemFeedbackApi } from '@/api/problemFeedback';
 import { getApiErrorMessage } from '@/utils/apiError';
@@ -392,6 +393,8 @@ import {
   taskInstructionLines,
 } from '@/components/problem-feedback/problemFeedbackDisplay';
 import IssueDraftDialog from '@/components/problem-feedback/IssueDraftDialog.vue';
+import { useQueryState } from '@/composables/useQueryState';
+import { useRefreshOnActivate } from '@/composables/useRefreshOnActivate';
 import type {
   ProblemFeedbackCloseReason,
   ProblemFeedbackDelivery,
@@ -410,21 +413,29 @@ function formatRowTime(ms: number): string {
   return `${formatDateMD(ms)} ${formatTimeHM(ms)}`;
 }
 
-const route = useRoute();
-const router = useRouter();
-
 // ---- 地址栏深链：?session=<场次号> 筛选、?selected=<记录编号> 选中 ----
-// query 值都是字符串；解析成合法正整数才算数，乱写的值当没有
+// query 值都是字符串；解析成合法正整数才算数，乱写的值当没有。
+// 选中/筛选变化经 useQueryState 用 replace 同步回地址栏（默认态 null 删键），
+// 前进后退与带新深链切回时的恢复也由契约承担
 
-function queryId(key: string): number | null {
-  const raw = route.query[key];
+/** query 值 → 正整数编号；非字符串或非十进制正整数一律视为没有（null） */
+function parseQueryId(raw: LocationQuery[string]): number | null {
   if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return null;
   const value = Number(raw);
   return value > 0 ? value : null;
 }
 
-const sessionFilter = computed<number | null>(() => queryId('session'));
-const selectedId = computed<number | null>(() => queryId('selected'));
+const sessionFilter = useQueryState<number | null>({
+  keys: 'session',
+  parse: query => parseQueryId(query.session),
+  serialize: value => (value === null ? {} : { session: String(value) }),
+});
+
+const selectedId = useQueryState<number | null>({
+  keys: 'selected',
+  parse: query => parseQueryId(query.selected),
+  serialize: value => (value === null ? {} : { selected: String(value) }),
+});
 
 // ---- 左列列表 ----
 
@@ -585,12 +596,10 @@ async function loadDetail(id: number): Promise<void> {
   }
 }
 
-/** 选中一条：地址栏同步（替换不压历史），详情由 watch(selectedId) 拉取 */
+/** 选中一条：地址栏同步（replace 不压历史）由 useQueryState 承担，
+ * 详情由 watch(selectedId) 拉取 */
 function select(id: number): void {
-  const query = { ...route.query, selected: String(id) };
-  if (JSON.stringify(query) !== JSON.stringify(route.query)) {
-    void router.replace({ query });
-  }
+  selectedId.value = id;
 }
 
 // ---- 编号直达：输 7 或 #7 回车，右栏直接选中那条 ----
@@ -687,12 +696,12 @@ watch(selectedId, id => {
 });
 
 function clearSessionFilter(): void {
-  const query = { ...route.query };
-  delete query.session;
-  void router.replace({ query });
+  // 置回默认态（null），useQueryState 回写时从地址栏删掉 session 键
+  sessionFilter.value = null;
 }
 
-onMounted(() => {
+// 挂载与每次切回页面（keep-alive 激活）都重拉：列表 + 当前选中的详情
+useRefreshOnActivate(() => {
   void reloadFromFirstPage();
   if (selectedId.value !== null) void loadDetail(selectedId.value);
 });

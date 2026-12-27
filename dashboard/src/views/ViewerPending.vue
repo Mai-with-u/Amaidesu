@@ -97,7 +97,7 @@
       :total="total"
       :page-size="pageSize"
       :current-page="page"
-      @current-change="onPageChange"
+      @current-change="goToPage"
     />
   </div>
 </template>
@@ -112,20 +112,34 @@
  * 读取接口：GET /viewers/pending（每行带建议并入的老观众摘要与其用过的昵称）。
  * 处理：POST /viewers/{viewerId}/merge（同意 / 改选）与 /keep（保持新建）；
  * 合并没有一键撤销，执行前都弹确认框；处理完重新拉取列表。
+ *
+ * keep-alive 生命周期语义：本页被外层路由 <keep-alive> 缓存；页面自身不含
+ * 持续定时器与事件订阅。切回页面时经 useRefreshOnActivate 重拉列表。
  */
-import { onMounted, reactive, ref } from 'vue';
+import { reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { viewersApi } from '@/api';
 import ViewerPicker from '@/components/viewers/ViewerPicker.vue';
 import type { PendingViewerItem } from '@/types';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { relativeAge } from '@/utils/format';
+import { usePagedList } from '@/composables/usePagedList';
+import { useRefreshOnActivate } from '@/composables/useRefreshOnActivate';
 
-const items = ref<PendingViewerItem[]>([]);
-const total = ref(0);
-const loading = ref(false);
-const page = ref(1);
 const pageSize = 20;
+
+// 页码型分页状态机：items / total / loading / page 的接线由契约承担，失败轻提示
+const { items, total, loading, page, load, goToPage } = usePagedList<PendingViewerItem>({
+  fetch: async (offset, limit) => {
+    const response = await viewersApi.pending({ limit, offset });
+    return { items: response.data.items, total: response.data.total };
+  },
+  pageSize,
+  onError: error => {
+    ElMessage.error(getApiErrorMessage(error, '待确认观众加载失败'));
+  },
+});
+
 /** 每位待确认观众"改选"时选中的目标观众 */
 const choices = reactive<Record<number, number | null>>({});
 /** 正在处理的待确认观众（同一时刻只处理一位，避免重复提交） */
@@ -137,27 +151,6 @@ function externalId(accountId: string | null, openId: string | null): string {
       .filter(Boolean)
       .join(' / ') || '无外部 ID'
   );
-}
-
-async function load(): Promise<void> {
-  loading.value = true;
-  try {
-    const response = await viewersApi.pending({
-      limit: pageSize,
-      offset: (page.value - 1) * pageSize,
-    });
-    items.value = response.data.items;
-    total.value = response.data.total;
-  } catch (error) {
-    ElMessage.error(getApiErrorMessage(error, '待确认观众加载失败'));
-  } finally {
-    loading.value = false;
-  }
-}
-
-function onPageChange(next: number): void {
-  page.value = next;
-  void load();
 }
 
 /** 弹确认框 → 调接口 → 提示并刷新列表；用户取消时什么都不做 */
@@ -216,9 +209,8 @@ function keep(item: PendingViewerItem): void {
   );
 }
 
-onMounted(() => {
-  void load();
-});
+// 挂载与每次切回页面（keep-alive 激活）都重拉
+useRefreshOnActivate(load);
 </script>
 
 <style scoped>

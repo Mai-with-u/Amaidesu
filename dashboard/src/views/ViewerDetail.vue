@@ -220,11 +220,16 @@
  *   "加载更早"以 next_before 游标向前翻，跨批按后端行 id 去重
  * - GET /viewers/{viewerId}/contributions、/sessions：明细表
  * 贡献/场次 tab 懒加载（首次切换才取数）。身份卡做完合并 / 拆分后跳到该看的观众。
+ *
+ * keep-alive 生命周期语义：本页被外层路由 <keep-alive> 缓存；页面自身不含
+ * 持续定时器与事件订阅。挂载与每次切回页面（激活）都走同一序列：拉档案聚合
+ * 与对话首批，再把对话滚到底部（useRefreshOnActivate）。
  */
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { viewersApi } from '@/api';
 import ViewerIdentityCard from '@/components/viewers/ViewerIdentityCard.vue';
+import { useRefreshOnActivate } from '@/composables/useRefreshOnActivate';
 import { relativeAge } from '@/utils/format';
 import type {
   ViewerContributions,
@@ -381,12 +386,14 @@ function onViewerDeleted(): void {
   void router.push('/viewers');
 }
 
-onMounted(async () => {
+/** 拉详情后把对话滚到底部（最新消息）；挂载与切回页面共用同一序列 */
+async function loadAndScroll(): Promise<void> {
   await loadDetail();
   await nextTick();
-  // 初始定位到对话底部（最新消息）
   if (dialogueScroll.value) dialogueScroll.value.scrollTop = dialogueScroll.value.scrollHeight;
-});
+}
+
+useRefreshOnActivate(loadAndScroll);
 </script>
 
 <style scoped>

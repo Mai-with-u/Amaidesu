@@ -342,7 +342,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue';
+// keep-alive 生命周期语义：本页被外层路由 <keep-alive> 缓存；页面自身不含
+// 持续定时器与事件订阅。挂载与每次切回页面（激活）都重拉用量汇总与趋势
+// （useRefreshOnActivate）。
+import { ref, computed } from 'vue';
 import { useRouter } from 'vue-router';
 import { Refresh, Document, QuestionFilled } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
@@ -353,6 +356,7 @@ import type {
   LLMUsageSummary,
   LLMUsageTrendsResponse,
 } from '@/types';
+import { useRefreshOnActivate } from '@/composables/useRefreshOnActivate';
 import TrendChart from '@/components/llm/TrendChart.vue';
 import ModelCostDonut from '@/components/llm/ModelCostDonut.vue';
 import ContextBreakdownCard from '@/components/llm/ContextBreakdownCard.vue';
@@ -549,9 +553,7 @@ async function onRangeChange() {
   }
 }
 
-onMounted(() => {
-  fetchData();
-});
+useRefreshOnActivate(fetchData);
 </script>
 
 <style scoped>

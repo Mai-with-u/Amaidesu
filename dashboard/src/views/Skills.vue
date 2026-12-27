@@ -148,12 +148,16 @@
  * 未运行时预览区给出可读的原因。顶部的远端登记
  * 状态按"可观测 → 在运行 → 已读过目录"逐级降级，未连接与服务端未发布是
  * 两种不同的空态，不混成一个灰色空表。
+ *
+ * keep-alive 生命周期语义：本页被外层路由 <keep-alive> 缓存；页面自身不含
+ * 持续定时器与事件订阅。切回页面时经 useRefreshOnActivate 重拉目录快照与正文。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, ref } from 'vue';
 import '@/styles/component-master-detail.css';
 import { skillsApi } from '@/api';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { renderMarkdown } from '@/utils/markdown';
+import { useRefreshOnActivate } from '@/composables/useRefreshOnActivate';
 import type { SkillItem, SkillRemoteStatus, SkillsSnapshotResponse } from '@/types/skills';
 
 const loading = ref(false);
@@ -286,9 +290,8 @@ async function loadBody(name: string): Promise<void> {
   }
 }
 
-onMounted(() => {
-  void reload();
-});
+// 挂载与每次切回页面（keep-alive 激活）都重拉目录快照与正文
+useRefreshOnActivate(reload);
 </script>
 
 <style scoped>

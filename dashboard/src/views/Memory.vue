@@ -87,8 +87,9 @@
  *
  * 页内七个 tab（承诺 / 观众候选 / 整理 / 档案 / 玩家 / 自述 / 公告），各装一个
  * 面板：惰性挂载（切到才挂、挂载时自己拉数据），挂过保留；面板都不含定时器 /
- * 订阅 / WebSocket，无 keep-alive 启停语义。tab 键写进 route query 的 tab 参数，
- * 别的页面可 ?tab=archive 深链直达。
+ * 订阅 / WebSocket，无 keep-alive 启停语义。tab 键写进 route query 的 tab 参数
+ * （经 useQueryState 双向同步：别的页面可 ?tab=archive 深链直达，失活期间带的
+ * 新深链切回即生效，页内切页签 replace 回地址栏）。
  *
  * tab 徽标是各面板的待处理计数（未了结承诺 / 待审候选 / 待整理场次 / 待审玩家
  * 自述 / 待删除玩家），页面自己轻量拉取；面板的行级写操作成功后发 changed。
@@ -109,7 +110,6 @@
  * 所有已挂载面板。
  */
 import { nextTick, onMounted, reactive, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
 import AnnouncementPanel from '@/components/memory/AnnouncementPanel.vue';
 import CandidatePanel from '@/components/memory/CandidatePanel.vue';
 import CommitmentPanel from '@/components/memory/CommitmentPanel.vue';
@@ -119,11 +119,15 @@ import PlayerPanel from '@/components/memory/PlayerPanel.vue';
 import PlayerCandidatePanel from '@/components/memory/PlayerCandidatePanel.vue';
 import { MEMORY_TAB_KEYS, resolveMemoryTab, type MemoryTabKey } from '@/components/memory/pageTabs';
 import { commitmentsApi, playersApi } from '@/api';
+import { useQueryState } from '@/composables/useQueryState';
 
-const route = useRoute();
-const router = useRouter();
-
-const activeTab = ref<MemoryTabKey>(resolveMemoryTab(route.query.tab));
+// tab 深链：tab 键与 ?tab= 双向同步（读时校验：拼错或缺省回默认 tab；页内切页签
+// replace 回地址栏；前进后退与失活期间带的深链切回时恢复状态，防回环由契约承担）
+const activeTab = useQueryState<MemoryTabKey>({
+  keys: 'tab',
+  parse: query => resolveMemoryTab(query.tab),
+  serialize: key => ({ tab: key }),
+});
 
 // ===== tab 徽标：各面板的待处理计数，页面自己轻量拉取 =====
 
@@ -201,20 +205,11 @@ async function openArchive(liveSessionId: number): Promise<void> {
   archivePanel.value?.selectSession(liveSessionId);
 }
 
-// ===== tab 深链：tab 键写进 ?tab=，别处跳进来的参数变化也跟随 =====
+// ===== tab 切换的页内联动：待重拉检查（URL 回写与深链恢复由 useQueryState 承担）=====
 
 watch(activeTab, key => {
-  router.replace({ query: { ...route.query, tab: key } });
   onTabEnter(key);
 });
-
-watch(
-  () => route.query.tab,
-  raw => {
-    const key = resolveMemoryTab(raw);
-    if (key !== activeTab.value) activeTab.value = key;
-  },
-);
 
 // ===== 页面头"刷新"：徽标与所有已挂载面板一起重拉（未挂载的 tab 切到时自然会拉新的） =====
 

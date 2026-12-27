@@ -177,7 +177,7 @@
       :total="total"
       :page-size="pageSize"
       :current-page="page"
-      @current-change="onPageChange"
+      @current-change="goToPage"
     />
 
     <!-- 不记录名单管理弹窗：仅展示总条数（不保存明文 ID），支持按外部 ID 解除 -->
@@ -220,8 +220,12 @@
  * 近 7 天）与排序（列 + 方向）都由服务端完成，排序取后端白名单列；点行按内部
  * 观众 ID 进入 /viewers/:viewerId 档案页（外部 ID 列只作展示：同一位观众可能
  * 有账号 ID 与开放平台 ID 两种）。头部入口显示待确认观众数。
+ *
+ * keep-alive 生命周期语义：本页被外层路由 <keep-alive> 缓存；页面自身不含
+ * 持续定时器与事件订阅，搜索防抖的定时器不随失活暂停（与既有行为一致）。
+ * 切回页面时经 useRefreshOnActivate 重拉主列表与头部计数。
  */
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { Search } from '@element-plus/icons-vue';
@@ -229,19 +233,38 @@ import { viewersApi } from '@/api';
 import type { ViewerListItem } from '@/types';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { formatDateTimeCn as formatTime, relativeAge } from '@/utils/format';
+import { usePagedList } from '@/composables/usePagedList';
+import { useDebounceFn } from '@/composables/useDebounceFn';
+import { useRefreshOnActivate } from '@/composables/useRefreshOnActivate';
 
 const router = useRouter();
 
 const searchText = ref('');
 const activeWithin = ref<'all' | 'today' | 'week'>('all');
 const sortState = ref<{ by: string; dir: 'ASC' | 'DESC' }>({ by: 'message_count', dir: 'DESC' });
-const page = ref(1);
 const pageSize = 20;
-
-const items = ref<ViewerListItem[]>([]);
-const total = ref(0);
-const loading = ref(false);
 const loadError = ref('');
+
+// 页码型分页状态机：items / total / loading / page 的接线与并发收敛由契约承担
+const list = usePagedList<ViewerListItem>({
+  fetch: async (offset, limit) => {
+    const response = await viewersApi.list({
+      search: searchText.value.trim() || undefined,
+      order_by: sortState.value.by,
+      order_dir: sortState.value.dir,
+      active_within: activeWithin.value === 'all' ? undefined : activeWithin.value,
+      limit,
+      offset,
+    });
+    return { items: response.data.items, total: response.data.total };
+  },
+  pageSize,
+  onError: error => {
+    loadError.value = getApiErrorMessage(error, '观众列表加载失败');
+  },
+});
+const { items, total, loading, page, goToPage } = list;
+
 const pendingTotal = ref(0);
 const forgetCount = ref(0);
 const forgetDialogVisible = ref(false);
@@ -262,25 +285,10 @@ const emptyText = computed(() =>
     : '没有匹配的观众',
 );
 
+/** 主列表 + 头部计数的整页刷新：主列表经分页契约拉取，失败写错误横幅 */
 async function load(): Promise<void> {
-  loading.value = true;
   loadError.value = '';
-  try {
-    const response = await viewersApi.list({
-      search: searchText.value.trim() || undefined,
-      order_by: sortState.value.by,
-      order_dir: sortState.value.dir,
-      active_within: activeWithin.value === 'all' ? undefined : activeWithin.value,
-      limit: pageSize,
-      offset: (page.value - 1) * pageSize,
-    });
-    items.value = response.data.items;
-    total.value = response.data.total;
-  } catch (error) {
-    loadError.value = getApiErrorMessage(error, '观众列表加载失败');
-  } finally {
-    loading.value = false;
-  }
+  await list.load();
   // 待确认数与不记录名单条数只用于入口提醒，取不到不影响列表
   try {
     pendingTotal.value = (await viewersApi.pending({ limit: 1 })).data.total;
@@ -319,11 +327,6 @@ async function submitUnblock(): Promise<void> {
   }
 }
 
-function onPageChange(next: number): void {
-  page.value = next;
-  void load();
-}
-
 function goDetail(row: ViewerListItem): void {
   void router.push(`/viewers/${row.viewer_id}`);
 }
@@ -346,13 +349,12 @@ function onSortChange({
 }
 
 // 搜索防抖：停顿 250ms 再请求；过滤与排序变化即时刷新并回到第一页
-let searchTimer: ReturnType<typeof setTimeout> | null = null;
+const debouncedSearch = useDebounceFn(() => {
+  page.value = 1;
+  void load();
+}, 250);
 watch(searchText, () => {
-  if (searchTimer) clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => {
-    page.value = 1;
-    void load();
-  }, 250);
+  debouncedSearch();
 });
 watch(activeWithin, () => {
   page.value = 1;
@@ -395,9 +397,8 @@ function activityLabel(ms: number): string {
   return tier === 'week' ? '近 7 天活跃过' : '超过 7 天未活跃';
 }
 
-onMounted(() => {
-  void load();
-});
+// 挂载与每次切回页面（keep-alive 激活）都重拉
+useRefreshOnActivate(load);
 </script>
 
 <style scoped>

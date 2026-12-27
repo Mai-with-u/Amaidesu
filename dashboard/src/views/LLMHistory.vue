@@ -84,8 +84,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { ref, computed, onMounted, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { llmApi } from '@/api';
 import { parseSessionDeepLink } from '@/utils/sessionDeepLink';
@@ -97,6 +97,8 @@ import type {
 } from '@/types';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { formatLatency, formatNumber, formatNumber as formatCacheTokens } from '@/utils/format';
+import { useQueryState } from '@/composables/useQueryState';
+import { useDebounceFn } from '@/composables/useDebounceFn';
 import HistoryFilter from '@/components/llm-history/HistoryFilter.vue';
 import HistoryTable from '@/components/llm-history/HistoryTable.vue';
 import HistoryDetail from '@/components/llm-history/HistoryDetail.vue';
@@ -138,13 +140,13 @@ const cacheHitRateText = computed<string>(() => {
 async function fetchStatistics() {
   try {
     const params =
-      queryParams.start_time !== undefined ||
-      queryParams.end_time !== undefined ||
-      queryParams.live_session_id !== undefined
+      queryParams.value.start_time !== undefined ||
+      queryParams.value.end_time !== undefined ||
+      queryParams.value.live_session_id !== undefined
         ? {
-            start_time: queryParams.start_time,
-            end_time: queryParams.end_time,
-            live_session_id: queryParams.live_session_id,
+            start_time: queryParams.value.start_time,
+            end_time: queryParams.value.end_time,
+            live_session_id: queryParams.value.live_session_id,
           }
         : undefined;
     const response = await llmApi.getStatistics(params);
@@ -157,10 +159,10 @@ async function fetchStatistics() {
 const dateRange = ref<[number, number] | null>(null);
 
 const route = useRoute();
-const router = useRouter();
 
-// 查询参数
-const queryParams = reactive<LLMHistoryQueryParams>({
+// 查询参数（ref 而非 reactive：筛选子组件以 update:queryParams 整对象回传，
+// 模板 v-model 赋值要求可整体替换）
+const queryParams = ref<LLMHistoryQueryParams>({
   page: 1,
   page_size: 20,
   model_name: undefined,
@@ -171,54 +173,92 @@ const queryParams = reactive<LLMHistoryQueryParams>({
   live_session_id: undefined,
 });
 
-// 直达筛选：外部页面（如 LLM 用量表）经 ?model_name= 跳入时预置模型筛选，
-// 须在 setup 期（首拉之前）同步写入，避免初始化请求与筛选变更请求并发
-const queryModelName = String(route.query.model_name ?? '').trim();
-if (queryModelName) {
-  queryParams.model_name = queryModelName;
-}
+// ---- 直达筛选深链：每个筛选一个 useQueryState 实例（绑定模式挂到上面的状态）----
+// 外部页面（LLM 用量表、场次复盘、场次管理等）经 URL 查询参数跳入时预置筛选，
+// 在 setup 期（首拉之前）写进状态；筛选变化回写 URL（replace 不产生历史记录，
+// 默认态删键），前进/后退与带新深链切回时恢复状态，防回环由契约承担
 
-// 直达筛选：外部页面经 ?profile= 跳入时预置用途（profile）筛选，同样在
-// setup 期首拉之前写入
-const queryProfile = String(route.query.profile ?? '').trim();
-if (queryProfile) {
-  queryParams.profile_name = queryProfile;
-}
+useQueryState<string | undefined>({
+  keys: 'model_name',
+  parse: query => {
+    const value = String(query.model_name ?? '').trim();
+    return value || undefined;
+  },
+  serialize: value => (value === undefined ? {} : { model_name: value }),
+  get: () => queryParams.value.model_name,
+  set: value => {
+    queryParams.value.model_name = value;
+  },
+});
 
-// 直达筛选：场次复盘页经 ?start_time=&end_time=（Unix 毫秒）跳入时预置时间窗，
-// 同步到日期选择器（ui 显示与查询口径一致），同样在 setup 期首拉之前写入
-const queryStartTime = Number(route.query.start_time ?? '');
-const queryEndTime = Number(route.query.end_time ?? '');
-if (
-  Number.isFinite(queryStartTime) &&
-  Number.isFinite(queryEndTime) &&
-  queryEndTime > queryStartTime
-) {
-  dateRange.value = [queryStartTime, queryEndTime];
-  queryParams.start_time = queryStartTime;
-  queryParams.end_time = queryEndTime;
-}
+useQueryState<string | undefined>({
+  keys: 'profile',
+  parse: query => {
+    const value = String(query.profile ?? '').trim();
+    return value || undefined;
+  },
+  serialize: value => (value === undefined ? {} : { profile: value }),
+  get: () => queryParams.value.profile_name,
+  set: value => {
+    queryParams.value.profile_name = value;
+  },
+});
 
-// 直达筛选：场次复盘页经 ?success_only=false 跳入时预置状态筛选（失败调用卡），
-// 同样在 setup 期首拉之前写入
-const querySuccessOnly = String(route.query.success_only ?? '').trim();
-if (querySuccessOnly === 'true' || querySuccessOnly === 'false') {
-  queryParams.success_only = querySuccessOnly === 'true';
-}
+// 场次复盘页经 ?start_time=&end_time=（Unix 毫秒）跳入的时间窗：两键联合校验
+// （成对有效且 end 晚于 start 才算数），同步到日期选择器（ui 显示与查询口径一致）
+useQueryState<[number, number] | null>({
+  keys: ['start_time', 'end_time'],
+  parse: query => {
+    const start = Number(query.start_time ?? '');
+    const end = Number(query.end_time ?? '');
+    return Number.isFinite(start) && Number.isFinite(end) && end > start ? [start, end] : null;
+  },
+  serialize: value =>
+    value === null ? {} : { start_time: String(value[0]), end_time: String(value[1]) },
+  equals: (a, b) => a === b || (a !== null && b !== null && a[0] === b[0] && a[1] === b[1]),
+  get: () => dateRange.value,
+  set: value => {
+    dateRange.value = value;
+  },
+});
 
-// 直达筛选：场次复盘页经 ?latency_gt_ms=（毫秒）跳入时预置耗时筛选（慢调用卡），
-// 同样在 setup 期首拉之前写入
-const queryLatencyGtMs = Number(route.query.latency_gt_ms ?? '');
-if (Number.isFinite(queryLatencyGtMs) && queryLatencyGtMs > 0) {
-  queryParams.latency_gt_ms = queryLatencyGtMs;
-}
+useQueryState<boolean | undefined>({
+  keys: 'success_only',
+  parse: query => {
+    const raw = String(query.success_only ?? '').trim();
+    return raw === 'true' ? true : raw === 'false' ? false : undefined;
+  },
+  serialize: value => (value === undefined ? {} : { success_only: String(value) }),
+  get: () => queryParams.value.success_only,
+  set: value => {
+    queryParams.value.success_only = value;
+  },
+});
 
-// 直达筛选：场次管理页"模型调用"带着 ?session=（场次主键）跳入时预置场次筛选，
-// 与全站深链格式一致（utils/sessionDeepLink）；同样在 setup 期首拉之前写入
-const querySessionId = parseSessionDeepLink(route.query.session)[0];
-if (querySessionId !== undefined) {
-  queryParams.live_session_id = querySessionId;
-}
+useQueryState<number | undefined>({
+  keys: 'latency_gt_ms',
+  parse: query => {
+    const value = Number(query.latency_gt_ms ?? '');
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+  },
+  serialize: value => (value === undefined ? {} : { latency_gt_ms: String(value) }),
+  get: () => queryParams.value.latency_gt_ms,
+  set: value => {
+    queryParams.value.latency_gt_ms = value;
+  },
+});
+
+// 场次管理页"模型调用"带着 ?session=（场次主键）跳入的场次筛选，与全站深链
+// 格式一致（utils/sessionDeepLink）
+useQueryState<number | undefined>({
+  keys: 'session',
+  parse: query => parseSessionDeepLink(query.session)[0],
+  serialize: value => (value === undefined ? {} : { session: String(value) }),
+  get: () => queryParams.value.live_session_id,
+  set: value => {
+    queryParams.value.live_session_id = value;
+  },
+});
 
 // 获取历史数据
 async function fetchHistory() {
@@ -226,14 +266,14 @@ async function fetchHistory() {
   try {
     // 处理日期范围（时间选择器即毫秒，后端按毫秒比较，无需换算）
     if (dateRange.value && dateRange.value.length === 2) {
-      queryParams.start_time = dateRange.value[0];
-      queryParams.end_time = dateRange.value[1];
+      queryParams.value.start_time = dateRange.value[0];
+      queryParams.value.end_time = dateRange.value[1];
     } else {
-      queryParams.start_time = undefined;
-      queryParams.end_time = undefined;
+      queryParams.value.start_time = undefined;
+      queryParams.value.end_time = undefined;
     }
 
-    const response = await llmApi.getHistory(queryParams);
+    const response = await llmApi.getHistory(queryParams.value);
     historyData.value = response.data.items;
     totalRecords.value = response.data.total;
 
@@ -266,22 +306,22 @@ async function fetchHistory() {
 
 // 重置
 function handleReset() {
-  queryParams.model_name = undefined;
-  queryParams.profile_name = undefined;
-  queryParams.start_time = undefined;
-  queryParams.end_time = undefined;
-  queryParams.success_only = undefined;
-  queryParams.latency_gt_ms = undefined;
-  queryParams.live_session_id = undefined;
-  queryParams.page = 1;
+  queryParams.value.model_name = undefined;
+  queryParams.value.profile_name = undefined;
+  queryParams.value.start_time = undefined;
+  queryParams.value.end_time = undefined;
+  queryParams.value.success_only = undefined;
+  queryParams.value.latency_gt_ms = undefined;
+  queryParams.value.live_session_id = undefined;
+  queryParams.value.page = 1;
   dateRange.value = null;
   fetchHistory();
 }
 
 /** 撤掉耗时下限筛选：值变更由筛选 watcher 统一重查并回写 URL */
 function clearLatencyFilter(): void {
-  queryParams.latency_gt_ms = undefined;
-  queryParams.page = 1;
+  queryParams.value.latency_gt_ms = undefined;
+  queryParams.value.page = 1;
 }
 
 // 详情加载统一入口：行点击、上一条/下一条都按 request_id 拉完整详情；
@@ -377,95 +417,23 @@ onMounted(() => {
   void openFromQuery();
 });
 
-// 防抖定时器
-let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+// 筛选防抖：连续变化 300ms 内只取最后一次重查，且回到第一页
+const debouncedFetchHistory = useDebounceFn(() => {
+  queryParams.value.page = 1;
+  void fetchHistory();
+}, 300);
 
-// 防抖搜索
-function debouncedFetchHistory() {
-  if (debounceTimer) {
-    clearTimeout(debounceTimer);
-  }
-  debounceTimer = setTimeout(() => {
-    queryParams.page = 1;
-    fetchHistory();
-  }, 300);
-}
-
-// 筛选状态回写 URL：把模型/用途/状态/耗时下限与时间窗写进 query（replace 不产生
-// 历史记录，空值/默认态删键而非留空串），使筛选结果可直接分享与刷新恢复
-function syncFilterToQuery(): void {
-  const query: Record<string, string> = {};
-  if (queryParams.model_name) {
-    query.model_name = queryParams.model_name;
-  }
-  if (queryParams.start_time !== undefined && queryParams.end_time !== undefined) {
-    query.start_time = String(queryParams.start_time);
-    query.end_time = String(queryParams.end_time);
-  }
-  if (queryParams.success_only !== undefined) {
-    query.success_only = String(queryParams.success_only);
-  }
-  if (queryParams.latency_gt_ms !== undefined) {
-    query.latency_gt_ms = String(queryParams.latency_gt_ms);
-  }
-  if (queryParams.live_session_id !== undefined) {
-    query.session = String(queryParams.live_session_id);
-  }
-  void router.replace({ query });
-}
-
-// 前进/后退恢复：query 变化时若与当前筛选状态一致（本页 replace 触发），跳过；
-// 不一致则为用户导航，写回筛选状态——既有筛选 watcher 会自动重查并再回写（幂等）
-watch(
-  () => route.query,
-  query => {
-    const modelName = String(query.model_name ?? '').trim();
-    const startTime = Number(query.start_time ?? '');
-    const endTime = Number(query.end_time ?? '');
-    const hasRange = Number.isFinite(startTime) && Number.isFinite(endTime) && endTime > startTime;
-    const successOnlyRaw = String(query.success_only ?? '').trim();
-    const successOnly =
-      successOnlyRaw === 'true' ? true : successOnlyRaw === 'false' ? false : undefined;
-    const latencyGtMs = Number(query.latency_gt_ms ?? '');
-    const latencyFilter = Number.isFinite(latencyGtMs) && latencyGtMs > 0 ? latencyGtMs : undefined;
-    const sessionIds = parseSessionDeepLink(query.session);
-    const sessionFilter = sessionIds.length > 0 ? sessionIds[0] : undefined;
-    const sameModel = modelName === (queryParams.model_name ?? '');
-    const sameRange = hasRange
-      ? queryParams.start_time === startTime && queryParams.end_time === endTime
-      : queryParams.start_time === undefined && queryParams.end_time === undefined;
-    const sameSuccess = successOnly === queryParams.success_only;
-    const sameLatency = latencyFilter === queryParams.latency_gt_ms;
-    const sameSession = sessionFilter === queryParams.live_session_id;
-    if (sameModel && sameRange && sameSuccess && sameLatency && sameSession) return;
-    queryParams.model_name = modelName || undefined;
-    queryParams.success_only = successOnly;
-    queryParams.latency_gt_ms = latencyFilter;
-    queryParams.live_session_id = sessionFilter;
-    if (hasRange) {
-      dateRange.value = [startTime, endTime];
-      queryParams.start_time = startTime;
-      queryParams.end_time = endTime;
-    } else {
-      dateRange.value = null;
-      queryParams.start_time = undefined;
-      queryParams.end_time = undefined;
-    }
-  },
-);
-
-// 监听筛选条件变化，自动触发搜索
+// 监听筛选条件变化，自动触发搜索；URL 回写由 useQueryState 承担
 watch(
   [
-    () => queryParams.model_name,
-    () => queryParams.profile_name,
+    () => queryParams.value.model_name,
+    () => queryParams.value.profile_name,
     dateRange,
-    () => queryParams.success_only,
-    () => queryParams.latency_gt_ms,
-    () => queryParams.live_session_id,
+    () => queryParams.value.success_only,
+    () => queryParams.value.latency_gt_ms,
+    () => queryParams.value.live_session_id,
   ],
   () => {
-    syncFilterToQuery();
     debouncedFetchHistory();
   },
 );

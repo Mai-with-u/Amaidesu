@@ -83,10 +83,12 @@ describe('问题反馈页骨架', () => {
     expect(sfcSource).toContain('加载更多');
   });
 
-  it('深链：session 与 selected 都从地址栏 query 读取，选中用 replace 同步', () => {
-    expect(sfcSource).toContain("queryId('session')");
-    expect(sfcSource).toContain("queryId('selected')");
-    expect(sfcSource).toContain('router.replace');
+  it('深链：session 与 selected 都从地址栏 query 读取，选中经契约 replace 同步', () => {
+    expect(sfcSource).toContain('parseQueryId(query.session)');
+    expect(sfcSource).toContain('parseQueryId(query.selected)');
+    expect(sfcSource).toContain('useQueryState');
+    expect(sfcSource).toContain('selectedId.value = id');
+    expect(sfcSource).toContain('sessionFilter.value = null');
   });
 
   it('空态：没有记录与没有选中各有一句引导文案', () => {
