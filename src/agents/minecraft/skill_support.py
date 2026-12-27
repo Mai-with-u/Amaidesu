@@ -5,7 +5,7 @@
   ``SkillLibrary``，正文按 ``skill://`` 地址按需读）+ Agent 自建可读写/可修订
   技能卡（分 ``world`` 本服设施流程与 ``global`` 通用模组玩法，持久化于存储层）
 - 系统提示词的紧凑技能目录段（只列名称、来源/scope 与一句话触发条件，按需读正文）
-- 短窗防重读：记录本会话近 10 轮刚读过的技能名，上下文未被折叠时避免重复灌入全文
+- 短窗防重读：记录本会话近 10 轮刚读过的技能名，上下文未移出旧记录时避免重复灌入全文
 - 按连接缓存的装载资料：能力清单（lookup）与远端技能目录，每次 MCP 连接
   只读一次，连接恢复/断开时作废重读
 - 新任务开局的"宿主代读"资料包：自己、周围、能力清单、手上的目标（有笔记
@@ -51,7 +51,7 @@ LEARNED_SKILL_MAX_NAME_CHARS = 48
 LEARNED_SKILL_MAX_TRIGGER_CHARS = 120
 LEARNED_SKILL_MAX_CONTENT_CHARS = 1_200
 LEARNED_SKILL_MAX_PER_SCOPE = 20
-# 短窗防重读：近 10 轮内刚读过且上下文未折叠时，不再重复灌入数千字全文
+# 短窗防重读：近 10 轮内刚读过且上下文未移出旧记录时，不再重复灌入数千字全文
 DEFAULT_REREAD_GUARD_WINDOW_STEPS = 10
 
 _VALID_SCOPES: Tuple[LearnedSkillScope, ...] = ("world", "global")
@@ -160,7 +160,7 @@ class SkillSupport:
         self._learned_cache: Dict[Tuple[str, str, str], LearnedSkillRecord] = {}
         self._learned_loaded_save_id: Optional[str] = None
 
-        # 短窗防重读：skill_name -> (最近成功读取时的步号, 当时的折叠纪元)
+        # 短窗防重读：skill_name -> (最近成功读取时的步号, 读取时的移出纪元)
         self._recent_reads: Dict[str, Tuple[int, int]] = {}
         self._fold_epoch: int = 0
 
@@ -537,12 +537,12 @@ class SkillSupport:
         return {"success": True, "action": "list", "skills": items, "count": len(items)}
 
     async def _handle_read(self, args: Dict[str, Any], *, current_step: Optional[int]) -> Dict[str, Any]:
-        """按名读取技能正文，启用近 10 轮短窗防重读以避免上下文未折叠时反复灌入长正文。"""
+        """按名读取技能正文，启用近 10 轮短窗防重读以避免上下文未移出旧记录时反复灌入长正文。"""
         name = str(args.get("name") or "").strip()
         if not name:
             return {"success": False, "error": "read 必须提供技能名 name", "available": self._available_skill_names()}
 
-        # 短窗防重读：近 N 轮内读过同一篇且期间未发生历史折叠/收起，直接提示复用上下文中的步骤
+        # 短窗防重读：近 N 轮内读过同一篇且期间未发生历史移出，直接提示复用上下文中的步骤
         if current_step is not None and self._reread_guard_steps > 0:
             record = self._recent_reads.get(name)
             if record is not None:

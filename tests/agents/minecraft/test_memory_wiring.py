@@ -1,4 +1,4 @@
-"""MinecraftAgent 折叠原话保留、短期语义回捞与被动记忆线索接线测试（假时钟、零真实 sleep）。"""
+"""MinecraftAgent 移出原文保留与查回、短期语义回捞与被动记忆线索接线测试（假时钟、零真实 sleep）。"""
 
 from __future__ import annotations
 
@@ -94,7 +94,7 @@ async def test_archive_retains_player_words_without_generation(
             == "minecraft"
         )
         await _wait_until(lambda: len(llm.seen) >= 1 and not agent.batch_active)
-        # 在折叠发生前送入一条含“小猫”的人类原话游戏公屏，确保它进入被折区间
+        # 在移出发生前送入一条含“小猫”的人类原话游戏公屏，确保它进入被移出区间
         await bus.emit(
             CoreEvents.GAME_CHAT_RECEIVED,
             GameChatPayload(
@@ -232,7 +232,7 @@ async def test_landmark_arrival_attaches_passive_flash_at_tail_without_rewriting
 async def test_private_chat_never_sent_to_passive_cues_or_embedding_and_stays_private_after_trim(
     chars_as_tokens: None,
 ) -> None:
-    """私聊正文绝不发往跨场被动检索与外部嵌入服务（保留 sender_id 走玩家线索），且含私聊的折叠块标 private=True。"""
+    """私聊正文绝不发往跨场被动检索与外部嵌入服务（保留 sender_id 走玩家线索），且含私聊的移出原文块标 private=True。"""
     del chars_as_tokens
     clock = FakeClock()
     emb_server = FakeEmbeddingServer()
@@ -324,7 +324,7 @@ async def test_private_chat_never_sent_to_passive_cues_or_embedding_and_stays_pr
         assert any(("minecraft", "uuid-secret-friend") in call["players"] for call in cue_calls)
         assert all("藏宝库密码" not in " ".join(str(t) for t in call["texts"]) for call in cue_calls)
 
-        # 2) 外部嵌入服务绝未收到私聊正文或含私聊的折叠块文本
+        # 2) 外部嵌入服务绝未收到私聊正文或含私聊的移出原文块文本
         all_embedded = " ".join(text for batch in emb_server.requests for text in batch)
         assert "藏宝库密码" not in all_embedded
         assert "刚才收到一条私下提醒" not in all_embedded

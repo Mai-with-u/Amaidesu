@@ -39,7 +39,6 @@ from src.agents.minecraft.context import (
     strip_unsendable,
     trim_task_instructions,
 )
-from src.agents.minecraft.context_fold import RECALL_TOOL
 from src.agents.minecraft.cycle_reset import ENTRY_SCOPES, apply_cycle_reset
 from src.agents.minecraft.lead_mode import (
     LEAD_HANDOVER_BRIEF_PREFIX,
@@ -56,6 +55,7 @@ from src.agents.minecraft.notice_router import (
     PROMPT_SOURCE_LABELS,
     interaction_notice,
 )
+from src.agents.minecraft.recall import RECALL_TOOL
 from src.agents.minecraft.social_rules import SOCIAL_RULES_MSG_KEY, WORLD_SOCIAL_RULES_KEY
 from src.agents.minecraft.state import WakeEvenIdle
 from src.agents.minecraft.statement_guard import review_commentary

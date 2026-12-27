@@ -255,12 +255,12 @@ def build_notebook_spec() -> ToolSpec:
 
 
 def build_rules_spec() -> ToolSpec:
-    """``minecraft_rules`` 工具规格——独立于工作笔记的抗折叠钉住规矩槽（按条增量管理）。"""
+    """``minecraft_rules`` 工具规格——独立于工作笔记的钉住规矩槽（按条增量管理，常驻固定层不随请求预算移出）。"""
     return ToolSpec(
         name="rules",
         description=(
-            f"独立于工作笔记的抗折叠钉住规矩槽（按条增量增删，合计上限 {MAX_PINNED_RULES} 条，单条上限 {MAX_RULE_CHARS} 字）。"
-            "记在这里的条目会常驻固定层，与笔记和操作历史独立保留。"
+            f"独立于工作笔记的钉住规矩槽（按条增量增删，合计上限 {MAX_PINNED_RULES} 条，单条上限 {MAX_RULE_CHARS} 字）。"
+            "记在这里的条目会常驻每轮上下文，不随较早操作记录移出，与笔记和操作历史独立保留。"
             "用于登记同伴交代的共用设施流程、领地边界、工具使用禁忌（默认 durable=true，按当前存档跨场次持久化）"
             "以及同伴本场当面明确拒绝的临时事项（durable=false，仅本场有效，新场次自动清空）。"
             "action=list 查看当前编号与条目；add 增量添加并自动去重；remove 按短编号（如 P1/S1）或内容删除。"

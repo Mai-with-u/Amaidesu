@@ -668,7 +668,7 @@ class GoalTrackMixin:
         return {
             "role": "user",
             "content": (
-                "[钉住规矩与硬拒绝]（独立于工作笔记、抗历史折叠固定保留；行动与沟通须优先遵守；"
+                "[钉住规矩与硬拒绝]（独立于工作笔记、常驻每轮上下文固定保留；行动与沟通须优先遵守；"
                 "可用 minecraft_rules 增量增删）\n" + "\n".join(lines)
             ),
             FACTS_KEY: True,
@@ -693,7 +693,7 @@ class GoalTrackMixin:
                 if expect_rewrite:
                     self._prefix_guard.expect_rewrite("刷新钉住规矩固定层")
             return
-        # 插在头部固定层（系统说明、指令、既有固定事实与摘要）末尾，既不切碎可折叠区间也不改动固定层前序位置
+        # 插在头部固定层（系统说明、指令、既有固定事实与摘要）末尾，既不切碎可随请求预算移出的区间也不改动固定层前序位置
         insert_at = 0
         while insert_at < len(messages) and is_pinned_message(messages[insert_at]):
             insert_at += 1

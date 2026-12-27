@@ -17,9 +17,6 @@ from src.agents.minecraft.context import (
     STATE_KEY,
     json_text,
 )
-from src.agents.minecraft.context_fold import (
-    RECALL_MAX_CHARS,
-)
 from src.agents.minecraft.glance import (
     glance_brief,
     glance_scene,
@@ -38,6 +35,7 @@ from src.agents.minecraft.maicraft import (
     MaicraftReply,
 )
 from src.agents.minecraft.place_marks import PlaceMark
+from src.agents.minecraft.recall import RECALL_MAX_CHARS
 from src.agents.minecraft.social_rules import SOCIAL_RULES_MSG_KEY, WORLD_SOCIAL_RULES_KEY
 from src.agents.minecraft.wait_progress import self_coords
 from src.agents.minecraft.work_log_snapshot import RESTORED_TODOS_NOTICE, build_snapshot, unavailable_snapshot
@@ -141,7 +139,7 @@ class WaitingMixin:
         social_rules = self._social_rules.view(self._world.save_fields()[0])
         if social_rules:
             context[WORLD_SOCIAL_RULES_KEY] = social_rules
-        # 独立抗折叠钉住规矩（长期 + 本场临时；为空时不占键）
+        # 独立钉住规矩（长期 + 本场临时；常驻固定层不随请求预算移出；为空时不占键）
         if self._mc_state.pinned_rules:
             context["pinned_rules"] = list(self._mc_state.pinned_rules)
         if self._mc_state.session_rules:

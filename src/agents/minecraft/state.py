@@ -95,7 +95,7 @@ class MinecraftAgentState:
         todos: 待办列表（minecraft_todo 全量文档）
         notebook: 工作笔记全文（minecraft_notebook 全量文档，上限 MAX_NOTEBOOK_CHARS）
         reports: 近期上报（emit game.report 时同步；最多 MAX_REPORTS 条）
-        pinned_rules: 当前存档长期钉住规矩（持久化，抗历史折叠与笔记覆写）
+        pinned_rules: 当前存档长期钉住规矩（持久化，常驻固定层不随请求预算移出、不被笔记覆写）
         session_rules: 本场临时钉住规矩/同伴硬拒绝（不落库，新场次自动清空）
         world_id: 这套文档属于哪个存档；空串 = 还没认出过存档（旧版 Mod 一直是空串）
         shelved: 收起来的别的存档的工作文档（存档编号 → 那一份）
@@ -253,7 +253,7 @@ class MinecraftAgentState:
         """导出工作笔记文档（minecraft_notebook read）。"""
         return {"content": self.notebook}
 
-    # ---- 独立钉住规矩槽（抗折叠、与工作笔记分离）----
+    # ---- 独立钉住规矩槽（常驻固定层、与工作笔记分离）----
 
     def rules_doc(self) -> Dict[str, Any]:
         """导出当前存档生效的长期与本场临时规矩清单（附短编号 P1.. / S1..）。"""

@@ -472,7 +472,7 @@ class ChatGateMixin:
             query_text = "\n".join(clean_texts).strip()
             if not query_text:
                 return []
-            # 排除近期尾部已见原话、已展示公共规矩及本批触发文本自身，只闪出早先记住的规矩、折叠摘要或更早的游戏公屏；
+            # 排除近期尾部已见原话、已展示公共规矩及本批触发文本自身，只闪出早先记住的规矩或更早的游戏公屏；
             # 传 wait_vector_ms=0：命中缓存即时融合余弦，未就绪仅后台预取并毫秒级返回关键词命中，不被慢嵌入取消
             excludes = set(self._chat_gate.recent_human_texts())
             excludes.update(clean_texts)

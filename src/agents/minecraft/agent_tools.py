@@ -125,7 +125,7 @@ def _append_observation_note(observation: Dict[str, Any], note: str) -> None:
 # 只读查询目标的操作：一整轮都在查还在跑的目标、没做别的，就是在轮询等结果。
 _GOAL_POLLING_OPERATIONS = frozenset({"get", "list"})
 
-# 天然只读的工具：看现场、查资料、读回折叠原文——用它们拼出的一整轮没有推进任务。
+# 天然只读的工具：看现场、查资料、读回已移出的历史原文——用它们拼出的一整轮没有推进任务。
 # goal 与 minecraft_skill 不在此列：goal 须命中在跑查询，minecraft_skill 仅 read/list 算只读（upsert/patch/remove 属写入推进）。
 _READ_ONLY_TOOL_NAMES = frozenset({OBSERVE, LOOKUP, "minecraft_context_recall"})
 
@@ -670,7 +670,7 @@ class ToolAbsorbMixin:
         skip_chat_length_note: bool = False,
     ) -> None:
         """从 observe / execute / goal 的回复里同步坐标基线与目标运行：没结束的开始跟踪，状态变化记下，结束的收起。"""
-        is_commentary = name in ("framework_commentary", "framework:commentary")
+        is_commentary = name == "framework_commentary"
         if observation.get("ok") is not True and not (is_commentary and observation.get("accepted") is True):
             return
         self._note_gift_acknowledgement(name, arguments, observation)
@@ -682,7 +682,7 @@ class ToolAbsorbMixin:
                 correction=bool(arguments.get("correction")),
             )
         # 副屏便条结单/暂缓/撤回后，同步把待办里带同一编号的事项标完成或移出，避免便条已结而待办仍挂着
-        if name in ("maigo_update_note", "maigo:update_note"):
+        if name == "maigo_update_note":
             self._sync_todo_from_maigo_note(observation)
         data = observation.get("data") if isinstance(observation.get("data"), dict) else {}
         if name == OBSERVE and arguments.get("what") == "self":
@@ -848,7 +848,7 @@ class ToolAbsorbMixin:
         """主控口播只有实际播出（TTS 完播或未走 TTS 的已发声回执）才结清送礼义务。"""
         if not self._social_gifts.has_pending():
             return
-        if name in ("framework_commentary", "framework:commentary"):
+        if name == "framework_commentary":
             if observation.get("spoken") is not True:
                 return
             summary = str(arguments.get("summary") or "").strip()
@@ -936,7 +936,7 @@ class ToolAbsorbMixin:
     def _call_is_read_only(self, name: str, arguments: Dict[str, Any]) -> bool:
         """这次调用只读取信息、不推进任务（纯读轮判定用）。
 
-        看现场、查资料、读回折叠原文天然只读；minecraft_skill 仅 read/list 算只读
+        看现场、查资料、读回已移出的历史原文天然只读；minecraft_skill 仅 read/list 算只读
         （upsert/patch/remove 属于写入沉淀，不算纯读）；goal 只有在查在跟踪的在跑目标时
         才算读——带 ``path`` 读证据、回答提问、暂停取消都是在做事，不算读。
         """

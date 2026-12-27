@@ -1,4 +1,4 @@
-"""MinecraftAgent 系统聊天转发节流、流程单切段刷新、记忆动态可见、抗折叠钉住规矩与行为提示词回归测试。"""
+"""MinecraftAgent 系统聊天转发节流、流程单切段刷新、记忆动态可见、钉住规矩固定层与行为提示词回归测试。"""
 
 from __future__ import annotations
 
@@ -964,7 +964,7 @@ async def test_memory_recall_provider_auto_syncs_visibility_on_agent_manager_reg
 
 
 # ======================================================================
-# 独立钉住规矩槽：增删约束、抗折叠固定层、工作文档导出与新场次清空
+# 独立钉住规矩槽：增删约束、固定层保留、工作文档导出与新场次清空
 # ======================================================================
 
 
@@ -1048,7 +1048,7 @@ async def test_pinned_rules_survive_notebook_overwrite_and_background_folding_an
     chars_as_tokens: None,
     db_path: Path,
 ) -> None:
-    """钉住规矩固定层在多次后台折叠与整篇覆写工作笔记后原样不丢；新场次开播自动清空本场临时拒绝。"""
+    """钉住规矩固定层在较早操作记录多次移出与整篇覆写工作笔记后原样不丢；新场次开播自动清空本场临时拒绝。"""
     del chars_as_tokens
     db = SQLiteDatabase(db_path)
     await db.initialize()
@@ -1107,7 +1107,7 @@ async def test_pinned_rules_survive_notebook_overwrite_and_background_folding_an
             await _wait_until(lambda: not agent.batch_active and state["steps"] >= 10)
             assert "较早操作原文" in str(llm.seen[-1])
 
-            # 折叠发生后的最后一步推理消息里，固定层仍原样携带长期与本场临时两条钉住规矩且未被编号
+            # 较早操作记录移出后的最后一步推理消息里，固定层仍原样携带长期与本场临时两条钉住规矩且未被编号
             action_seens = [seen for seen in llm.seen if not _is_fold_request(seen)]
             final_seen = action_seens[-1]
             pinned_rule_msgs = [
@@ -1138,12 +1138,12 @@ async def test_pinned_rules_survive_notebook_overwrite_and_background_folding_an
 
 
 # ======================================================================
-# 行为提示词与折叠保真规则检查
+# 行为提示词与固定层保真规则检查
 # ======================================================================
 
 
 def test_prompts_and_lead_mode_cover_inventory_check_correction_social_stop_and_fold_guard() -> None:
-    """提示词覆盖查包后 obtain、纠偏高优穿透、同伴社交停手、公屏简洁与放权推进、记忆回忆、钉住规矩与折叠保真。"""
+    """提示词覆盖查包后 obtain、纠偏高优穿透、同伴社交停手、公屏简洁与放权推进、记忆回忆、钉住规矩与固定层保真。"""
     reset_prompt_manager()
     try:
         pm = get_prompt_manager()

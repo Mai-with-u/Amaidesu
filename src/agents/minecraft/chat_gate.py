@@ -540,7 +540,7 @@ class MinecraftChatGate:
         )
 
     def record_self_chat(self, text: str, now_ms: Optional[int] = None) -> None:
-        """记入己方发出的游戏公屏句，与玩家游戏公屏配对构成双向近期对话（避免折叠/状态恢复后忘掉自己回过话）。"""
+        """记入己方发出的游戏公屏句，与玩家游戏公屏配对构成双向近期对话（避免历史移出或状态恢复后忘掉自己回过话）。"""
         cleaned = " ".join((text or "").split())
         if not cleaned:
             return

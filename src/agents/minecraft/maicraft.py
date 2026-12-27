@@ -114,10 +114,10 @@ def doc_key_of(name: str, arguments: Mapping[str, Any], observation: Mapping[str
     """查阅类工具成功结果的文档键（topic 加 id，来自调用参数）；其余工具或失败回执返回空串。
 
     ``maicraft_lookup`` 返回的是 Mod 侧整场不变的静态说明书（物品与机器说明、配方、能力
-    清单等），宿主按这个键给回执消息打 ``DOC_KEY`` 标记，同一篇文档在历史里只保最新一份
-    豁免折叠与收起；observe / goal / execute 等回执是实时世界状态，不打标，失败回执也
-    不打标。键里 topic 与 id 用 ``#`` 连接，无 id 时就是 topic，两者都没有（能力清单）
-    用 ``lookup``。
+    清单等），宿主按这个键给回执消息打 ``DOC_KEY`` 标记，同一篇文档在历史里只保最新一份，
+    最新一份豁免按请求预算移出；observe / goal / execute 等回执是实时世界状态，不打标，
+    失败回执也不打标。键里 topic 与 id 用 ``#`` 连接，无 id 时就是 topic，两者都没有
+    （能力清单）用 ``lookup``。
     """
     if name != LOOKUP or observation.get("ok") is not True:
         return ""

@@ -8,7 +8,7 @@ from typing import Any
 from src.modules.context import DOC_KEY, HistoryArchive, TokenCounter, group_spans
 
 from .context import INSTRUCTION_KEY, OPENING_KEY, is_pinned_message, json_text, strip_unsendable
-from .context_fold import RECALL_HINT
+from .recall import RECALL_HINT
 
 Message = dict[str, Any]
 

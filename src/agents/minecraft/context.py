@@ -19,7 +19,7 @@ OPENING_KEY = "_minecraft_opening"
 OPENING_DOC_KEY = "opening"
 # 开任务的主播指令消息的内部标记：移出旧记录时保留它，原话始终逐字留在历史里
 INSTRUCTION_KEY = "_minecraft_instruction"
-# 固定层里除委派原话外至多保留最近几条补充指令（更早的留在历史里随折叠/摘要演进，避免 60+ 条互相推翻）
+# 固定层里除委派原话外至多保留最近几条补充指令（更早的留在历史里，超出请求预算时随较早操作记录移出且原文可查回，避免 60+ 条互相推翻）
 MAX_RECENT_SUPPLEMENTS = 4
 STATE_KEY = "_minecraft_task_state"
 

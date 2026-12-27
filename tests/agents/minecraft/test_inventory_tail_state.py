@@ -163,7 +163,7 @@ def test_current_task_context_carries_inventory_only_in_lead_mode_with_cache() -
 
 
 def test_opening_message_carries_freshness_note_in_head_part() -> None:
-    """开局资料在生成时就带时效标注，且与来历说明同段写在消息开头（折叠保留消息开头时标注随之保留）。"""
+    """开局资料在生成时就带时效标注，且与来历说明同段写在消息开头（移出时保留消息开头，标注随之保留）。"""
     msg = opening_message([("maicraft_observe", {"what": "self"}, {"ok": True, "data": {"health": 20}})])
     assert msg["role"] == "user"
     parts = [part["text"] for part in msg["content"]]

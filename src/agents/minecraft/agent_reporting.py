@@ -311,7 +311,7 @@ class ReportingMixin:
         # 纯游戏公屏回话类的补充指令在原话发出后即已完成，从固定层摘掉免得一直占在指令清单里
         self._task_instructions[:] = prune_sent_chat_supplements(self._task_instructions, message)
         text = message.strip()
-        # 己方游戏公屏发出一律同步写入近期双向对话窗与本场短期记忆，避免后续折叠或状态刷新时忘掉自己回过话；
+        # 己方游戏公屏发出一律同步写入近期双向对话窗与本场短期记忆，避免后续历史移出或状态刷新时忘掉自己回过话；
         # 记入 _recorded_self_chats 供 _on_self_chatted 判重，无论是否来自主播直发都不会在回调里二次写入；
         # 游戏 Agent 自己经 maicraft:chat 发出时额外记入 _own_emitted_chats，供 _on_self_chatted 过滤回声防自唤醒。
         if text:

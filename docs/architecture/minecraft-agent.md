@@ -41,7 +41,7 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 | `state.py` | Agent 内存状态：待办、工作笔记、近期上报，按存档分开 |
 | `config.py` | 本游戏特有配置（上下文预算、事件长轮询、私有 MCP、看画面额度、图纸生成） |
 | `maicraft.py` | MaiCraft v1 返回格式、目标运行状态与事件流，只在这一处解读 |
-| `tools.py` | 局部工具（todo/notebook/rules/report/get_work_log/glance/chat_send/problem_feedback/context_fold/context_recall/skill/drawing）Spec + Provider |
+| `tools.py` | 局部工具（todo/notebook/rules/report/get_work_log/glance/chat_send/problem_feedback/context_recall/skill/drawing）Spec + Provider |
 | `problem_feedback.py` | 问题反馈的证据模型、记录服务（校验、落库、发事件）与证据采集（Agent 侧回调注入） |
 | `commentary_guard.py` | 解说前提守卫：`framework_commentary` 提交解说前的两条件校验（刚下达瞬态窗、写作期间依据变了），防解说与目标结果不符 |
 | `statement_guard.py` | 解说证据与计划核对：复用统一证据解析拒绝弱证据强结论、核对死亡/重生打算与本步实际目标是否一致，并为已播重要事实记录一次自然纠偏提醒 |
@@ -108,7 +108,7 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 | `context.py` | 计算请求预算，标记未返回的调用 |
 | `context_audit.py` | 请求上下文构成审计：按系统提示词/工具/历史/游戏观察/回执/任务状态/长期记忆/社交事实/图片/动态注入估算 token，并标出重复回执与重复动态行 |
 | `recent_history.py` | 近期操作、目录展示与原文取回 |
-| `context_fold.py` | 原文查询工具的说明与单页限制 |
+| `recall.py` | 原文查询工具的说明与单页限制 |
 | `short_term_memory.py` | 本场短期动态记忆（游戏公屏、工作文档切片；两字切分 + 可选向量混合召回，开播清空） |
 | `repeated_notice.py` | 身体通知重复判断：历史里还留着的通知不再整段重抄 |
 | `work_log_snapshot.py` | 读工作文档时现查一次 `observe(self)` 附状态快照，笔记里的数字只当历史参考 |

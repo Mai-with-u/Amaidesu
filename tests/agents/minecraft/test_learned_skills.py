@@ -145,7 +145,7 @@ async def test_learned_skill_crud_limits_readonly_guard_and_reread_window(tmp_pa
     assert remote_second["cached_in_context"] is True
     assert len(remote_reads) == 1
 
-    # 上下文发生折叠后允许重新读回全文
+    # 上下文移出旧记录后允许重新读回全文
     support.note_context_folded()
     after_fold = await support.handle_skill_tool({"name": "auto_smelter"}, current_step=9)
     assert after_fold["success"] is True and "把原料放进北侧进料箱" in after_fold["content"]

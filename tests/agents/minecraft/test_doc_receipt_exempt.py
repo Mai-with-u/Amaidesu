@@ -35,12 +35,12 @@ def test_lookup_success_gets_doc_key_from_arguments() -> None:
 def test_non_document_receipts_get_no_doc_key(
     name: str, arguments: Dict[str, Any], observation: Dict[str, Any]
 ) -> None:
-    """失败回执与 observe / execute / goal / events 等实时世界状态不打文档键：照常参与折叠与收起。"""
+    """失败回执与 observe / execute / goal / events 等实时世界状态不打文档键：照常按请求预算移出。"""
     assert doc_key_of(name, arguments, observation) == ""
 
 
 def test_opening_bundle_marked_as_single_exempt_document() -> None:
-    """开局资料块整块带稳定文档键：预读文档与观察快照混装，按说明书豁免折叠与收起。"""
+    """开局资料块整块带稳定文档键：预读文档与观察快照混装，按说明书豁免移出。"""
     reads = [("maicraft_observe", {"what": "self"}, {"ok": True, "data": {}})]
     message = opening_message(reads)
     assert message[OPENING_KEY] is True
