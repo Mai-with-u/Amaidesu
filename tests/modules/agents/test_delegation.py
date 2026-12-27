@@ -722,3 +722,21 @@ def test_delegation_records_retains_settled_status_for_idempotent_query() -> Non
     assert book.cancel("deleg_t2", summary="撤单") is True
     assert book.settled_status("deleg_t2") == "cancelled"
     assert book.settled_status("deleg_unknown") is None
+
+
+async def test_autonomous_lead_shelves_then_redelivers_same_work():
+    target = _ReleasableAgent("agent_b")
+    local = _Rig(_StubAgent("agent_a"), target)
+    result = await local.call("framework_delegate", {"agent": "agent_b", "instruction": "把墙砌好"})
+    first = result.structured_content["task_id"]
+    assert await local.core.shelve_for_lead(target)
+    assert target.released == [first]
+    board = read_board(local.task_records, "agent_b")
+    assert not board.in_hand and board.backlog[0].shelved_progress == target.progress_note
+    blocked = await local.call("framework_delegate", {"agent": "agent_b", "instruction": "种树"})
+    assert not blocked.success
+    await local.core.resume_after_lead("agent_b")
+    assert len(target.received) == 2
+    assert target.received[-1][0] == first and target.progress_note in target.received[-1][1]
+    assert read_board(local.task_records, "agent_b").in_hand.deliveries == 2
+    await local.bus.cleanup()

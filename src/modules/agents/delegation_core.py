@@ -193,6 +193,7 @@ class DelegationCore:
         self._watchdog_interval_ms = watchdog_interval_ms
         # 每个执行者一把异步锁：收手、换单、结单、自动送达串行化，防并发双投
         self._locks: Dict[str, asyncio.Lock] = {}
+        self._leading: set[str] = set()
         # 待办短编号计数器（每个执行者只增不减，本场内稳定）与队头/队尾序号游标
         self._backlog_nos: Dict[str, int] = {}
         self._tail_seq = 0
@@ -555,13 +556,36 @@ class DelegationCore:
             logger.warning(f"目标 '{target.name}' 收手异常（task_id={item.task_id}）: {exc}", exc=True)
             return None
 
+    async def shelve_for_lead(self, target: BaseAgent) -> bool:
+        """交给自主主控前先搁下正在办的委派，期间禁止自动送达下一件。"""
+        executor = target.name
+        async with self._lock_of(executor):
+            if executor in self._leading:
+                return True
+            current = self.board_of(executor).in_hand if self._task_records is not None else None
+            if current:
+                progress = await self._release_in_hand(target, current, reason="切到自主主控")
+                if progress is None:
+                    return False
+                self._shelve_record(current, progress=progress, held=False)
+                self._watchdog.pop(executor, None)
+            self._leading.add(executor)
+            return True
+
+    async def resume_after_lead(self, executor: str, *, deliver: bool = True) -> None:
+        """交权完成或接管失败后重新送达，断线或下播时留在待办。"""
+        async with self._lock_of(executor):
+            self._leading.discard(executor)
+            if deliver:
+                await self._drain_unlocked(executor, keep_on_refusal=True)
+
     async def _drain_queue(self, executor: str) -> None:
         async with self._lock_of(executor):
             await self._drain_unlocked(executor)
 
-    async def _drain_unlocked(self, executor: str) -> None:
+    async def _drain_unlocked(self, executor: str, *, keep_on_refusal: bool = False) -> None:
         """执行者手上空着时，把待办里排最前且未标 held 的那件送达（搁下过的件带进度按新任务送达）。"""
-        if self._task_records is None:
+        if self._task_records is None or executor in self._leading:
             return
         while True:
             board = read_board(self._task_records, executor)
@@ -579,6 +603,8 @@ class DelegationCore:
             )
             rejected = self._call_receive(target, instruction=text, task_id=nxt.task_id)
             if rejected:
+                if keep_on_refusal:
+                    return
                 logger.info(f"待办件送达被拒（task_id={nxt.task_id}, executor={executor}）：{rejected}")
                 self._task_records.update(nxt.task_id, "failed", summary=f"送达被目标拒收：{rejected}")
                 continue
@@ -750,7 +776,7 @@ class DelegationCore:
             ts = self._clock()
             snap = {
                 **old_item.snapshot,
-                DELIVERIES_KEY: max(1, old_item.deliveries),
+                DELIVERIES_KEY: old_item.deliveries + 1,
                 DELIVERED_AT_KEY: ts,
             }
             if progress:
@@ -805,8 +831,17 @@ class DelegationCore:
             )
 
         self.check_watchdog()
+        expected = read_board(self._task_records, executor).in_hand if mode == "replace" else None
         async with self._lock_of(executor):
+            if executor in self._leading:
+                return _DelegationOutcome(ok=False, error="game_in_lead", message="正在自主主控，尚未接收委派")
             board = read_board(self._task_records, executor)
+            if expected and (
+                not board.in_hand
+                or board.in_hand.task_id != expected.task_id
+                or board.in_hand.deliveries != expected.deliveries
+            ):
+                return _DelegationOutcome(ok=False, error="refused", message="正在执行的委派已经变化，请重新查看")
             picked: Optional[BoardItem] = None
             if item_ref.strip():
                 picked = find_item(board, item_ref)
@@ -1071,9 +1106,19 @@ class DelegationCore:
         assert target is not None
         executor = target.name
 
+        # 排队等锁时，“在做”可能已指向另一件，甚至同一件也可能刚刚重新接手。
+        expected = find_item(read_board(self._task_records, executor), ref)
         async with self._lock_of(executor):
             board = read_board(self._task_records, executor)
             found = find_item(board, ref)
+            if found and (
+                not expected
+                or found.task_id != expected.task_id
+                or found.deliveries != expected.deliveries
+                or found.in_hand != expected.in_hand
+            ):
+                return _SettleOutcome(ok=False, error="refused", message="委派已交接，请重新查看")
+
             if found is None:
                 if ref.startswith("deleg_"):
                     return _SettleOutcome(

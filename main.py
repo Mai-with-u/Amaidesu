@@ -1341,6 +1341,9 @@ async def _assemble_app_components(
 
         delegation_core = DelegationCore(built["agent_manager"], built["task_records"], event_bus=built["event_bus"])
 
+        if built.get("lead_coordinator") is not None:
+            built["lead_coordinator"].bind_delegations(delegation_core)
+
         def _wrapup_active() -> bool:
             # 解说收尾守卫的状态事实源：场次管理器的 wrapup_active_pk（非空整数 = 正在准备下播；
             # 属性为 Optional[int]，None 时 isinstance 判 False 即不在收尾）

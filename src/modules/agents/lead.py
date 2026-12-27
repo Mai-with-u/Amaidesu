@@ -50,6 +50,7 @@ from src.modules.logging import get_logger
 from src.modules.utils.time_utils import now_ms
 
 if TYPE_CHECKING:
+    from src.modules.agents.delegation_core import DelegationCore
     from src.modules.agents.manager import AgentManager
 
 logger = get_logger("LeadCoordinator")
@@ -243,6 +244,7 @@ class LeadCoordinator:
         *,
         enabled: bool = True,
     ) -> None:
+        self._delegation: Optional["DelegationCore"] = None
         self._agent_manager = agent_manager
         self._event_bus = event_bus
         self._clock: Callable[[], int] = clock or now_ms
@@ -628,6 +630,10 @@ class LeadCoordinator:
 
     # -------------------- 内部无锁切换与事件派发 --------------------
 
+    def bind_delegations(self, core: "DelegationCore") -> None:
+        """使用与运营控制、委派工具相同的记录和送达顺序。"""
+        self._delegation = core
+
     async def _enter_game_lead_unlocked(
         self,
         target_name: str,
@@ -650,6 +656,8 @@ class LeadCoordinator:
             # 先将内存状态退回主播，若后续新目标接管失败可直接落盘回退事件保证一致
             self._mode = "streamer"
             self._active_lead_agent = None
+            if self._delegation:
+                await self._delegation.resume_after_lead(old_name)
             previous_lead = old_name
             rollback_summary = old_summary
         else:
@@ -657,12 +665,15 @@ class LeadCoordinator:
 
         handover_ctx = context if context.reason else context.model_copy(update={"reason": reason})
         try:
-            accepted = bool(await agent.enter_lead(handover_ctx))
+            ready = not self._delegation or await self._delegation.shelve_for_lead(agent)
+            accepted = ready and bool(await agent.enter_lead(handover_ctx))
         except Exception as exc:  # noqa: BLE001 - 隔离目标 Agent 的接管异常
             logger.exception(f"Agent '{target_name}' enter_lead 执行异常: {exc}")
             accepted = False
 
         if not accepted:
+            if self._delegation:
+                await self._delegation.resume_after_lead(target_name)
             logger.info(f"Agent '{target_name}' 未接受主控权（reason={reason}）")
             if previous_lead != STREAMER_AGENT_NAME:
                 ts = self._clock()
@@ -749,6 +760,10 @@ class LeadCoordinator:
         self._active_lead_agent = None
         self._since_ms = ts
         self._reason = reason
+        if self._delegation:
+            await self._delegation.resume_after_lead(
+                previous_lead, deliver=reason not in ("live_ended", "agent_stopped")
+            )
         # 收回主播主控时重置流程单超时提醒与同轮解说去重状态
         self._last_rundown_nudge_ms = None
         self._last_rundown_nudge_segment_id = ""
