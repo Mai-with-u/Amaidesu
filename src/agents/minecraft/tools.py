@@ -55,7 +55,7 @@ from .skill_support import (
     LEARNED_SKILL_MAX_TRIGGER_CHARS,
 )
 from .state import MAX_NOTEBOOK_CHARS, MAX_PINNED_RULES, MAX_RULE_CHARS, MinecraftAgentState
-from .work_log_snapshot import unavailable_snapshot
+from .work_log_snapshot import RESTORED_TODOS_NOTICE, unavailable_snapshot
 
 logger = get_logger("MinecraftTools")
 
@@ -941,7 +941,11 @@ class MinecraftToolProvider(GameToolProvider):
         return self.operator_todo_merger(base) if self.operator_todo_merger is not None else base
 
     async def _invoke_todo_read(self) -> Dict[str, Any]:
-        return {"tool": "todo", "todos": self._merged_todo_doc()}
+        result: Dict[str, Any] = {"tool": "todo", "todos": self._merged_todo_doc()}
+        if self.state.todos_from_last_session:
+            # 待办仍是上一场收播时的清单：附固定说明，提示先观察现场再重建本场待办（重写后不再附）
+            result["todo_notice"] = RESTORED_TODOS_NOTICE
+        return result
 
     async def _invoke_todo_write(self, todos: List[Any]) -> Dict[str, Any]:
         self.state.set_todos(todos)
@@ -1031,6 +1035,9 @@ class MinecraftToolProvider(GameToolProvider):
         读文档的人以快照为准。
         """
         docs = self.state.to_dict()
+        if self.state.todos_from_last_session:
+            # 待办段尾附上一场来源说明（与 minecraft_todo read 同一份固定说明）
+            docs["todo_notice"] = RESTORED_TODOS_NOTICE
         snapshot = await self._read_snapshot()
         notebook = str(docs.get("notebook") or "")
         docs["notebook"] = f"{notebook}\n\n{snapshot}" if notebook else snapshot

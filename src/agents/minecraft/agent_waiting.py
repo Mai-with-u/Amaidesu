@@ -40,7 +40,7 @@ from src.agents.minecraft.maicraft import (
 from src.agents.minecraft.place_marks import PlaceMark
 from src.agents.minecraft.social_rules import SOCIAL_RULES_MSG_KEY, WORLD_SOCIAL_RULES_KEY
 from src.agents.minecraft.wait_progress import self_coords
-from src.agents.minecraft.work_log_snapshot import build_snapshot, unavailable_snapshot
+from src.agents.minecraft.work_log_snapshot import RESTORED_TODOS_NOTICE, build_snapshot, unavailable_snapshot
 from src.agents.minecraft.world_identity import world_ref_of
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.game_chat import GameChatPayload
@@ -122,6 +122,9 @@ class WaitingMixin:
             "recently_finished_goals": self._goal_records.recent_finished(),
             "reasoning_steps_used": self._task_steps,
         }
+        if self._mc_state.todos_from_last_session:
+            # 待办仍是上一场收播时的清单：待办段尾附固定说明，提示先重建本场待办（重写后自动消失）
+            context["todo_notice"] = RESTORED_TODOS_NOTICE
         named = self._creatures.named_view()
         if named:
             context["named_creatures"] = named

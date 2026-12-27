@@ -1,4 +1,4 @@
-"""MinecraftAgentState 笔记的展示辅助元数据：本场改写计数、最近改写时刻、跨存档收展携带、新场次归零。"""
+"""MinecraftAgentState 的跨场标记与展示辅助元数据：笔记改写计数、最近改写时刻、待办上一场标记、跨存档收展携带、新场次归零。"""
 
 from __future__ import annotations
 
@@ -52,3 +52,53 @@ def test_reset_session_notebook_writes_zeroes_current_and_shelved() -> None:
     assert state.notebook_write_count == 0
     assert state.notebook == "甲"
     assert state.notebook_updated_at_ms == 1000
+
+
+def _state_with_last_session_todos() -> MinecraftAgentState:
+    """造一个待办读自上一场（记录非本场所写）的状态。"""
+    state = MinecraftAgentState()
+    state.apply_persisted_docs(
+        notebook="",
+        todos=[{"content": "取回熔炉里的铁", "status": "pending"}],
+        from_last_session=True,
+    )
+    return state
+
+
+def test_persisted_todos_mark_the_last_session_flag_by_record_session() -> None:
+    """读库回填待办时按记录是否上一场所写打上一场标记：上一场写的打，本场所写的不打。"""
+    state = _state_with_last_session_todos()
+    assert state.todos_from_last_session is True
+    assert [t.content for t in state.todos] == ["取回熔炉里的铁"]
+    fresh = MinecraftAgentState()
+    fresh.apply_persisted_docs(
+        notebook="",
+        todos=[{"content": "同场重启读回", "status": "pending"}],
+        from_last_session=False,
+    )
+    assert fresh.todos_from_last_session is False
+
+
+def test_todo_rewrite_and_new_task_clear_the_last_session_flag() -> None:
+    """本场整表重写待办、或新任务开局清空待办后，上一场标记翻 False（本场待办已建立）。"""
+    rewritten = _state_with_last_session_todos()
+    rewritten.set_todos([{"content": "本场新待办"}])
+    assert rewritten.todos_from_last_session is False
+
+    cleared = _state_with_last_session_todos()
+    cleared.clear_todos_for_new_task()
+    assert cleared.todos == []
+    assert cleared.todos_from_last_session is False
+
+
+def test_switch_world_carries_todos_last_session_flag_both_ways() -> None:
+    """收起与换回存档时，待办的上一场标记跟着各自的文档走，不串档。"""
+    state = _state_with_last_session_todos()
+    assert state.switch_world("save-b") is False  # 首次认出存档：文档原地归属
+    assert state.todos_from_last_session is True
+    assert state.switch_world("save-c") is True  # 收起甲存档，换到空档
+    assert state.todos == []
+    assert state.todos_from_last_session is False
+    assert state.switch_world("save-b") is True  # 回到甲存档：连同标记一起还原
+    assert state.todos_from_last_session is True
+    assert [t.content for t in state.todos] == ["取回熔炉里的铁"]

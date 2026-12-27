@@ -16,10 +16,20 @@ from .attention_matrix import dimension_name, item_name
 from .maicraft import MaicraftReply
 from .mod_facts import chain_mining_text, low_gear_bar_note, mod_features_text
 
-__all__ = ["SNAPSHOT_TITLE", "build_snapshot", "unavailable_snapshot"]
+__all__ = ["RESTORED_TODOS_NOTICE", "SNAPSHOT_TITLE", "build_snapshot", "unavailable_snapshot"]
 
 #: 快照段的抬头
 SNAPSHOT_TITLE = "【当前状态快照】"
+
+#: 待办清单恢复自上一场且本场尚未重写时，附在待办清单后面的固定说明
+#:（判定见 state.py 的 ``todos_from_last_session``；模型照说明先重建本场待办，重写后说明自动消失）
+RESTORED_TODOS_NOTICE = (
+    "——以上恢复自上一场收播，其中记的持有数量与位置是当时的快照，不代表现在。"
+    "本场待办尚未建立：先观察当场情况（背包；要动用库存的先查 ME 网络），再重写本场待办。"
+    "旧条目逐条处置：仍要做的按当场情况改写后保留，失效的移出；"
+    "带约#N / 便条#N 的只保留承诺本身（欠谁、欠多少），不带持有位置。"
+    "写完待办，同时写下一两件今天自己想做的事（想玩的内容、想给观众看的东西）。"
+)
 
 #: 装备与手持栏位低比例进度条提醒阈值（bar_percent <= 20 时附低耐久或低电量提醒）
 _LOW_GEAR_BAR_PERCENT = 20

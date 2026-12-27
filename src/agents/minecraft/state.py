@@ -82,6 +82,7 @@ class _WorldDocs:
     notebook_from_last_session: bool = False
     notebook_write_count: int = 0
     notebook_updated_at_ms: int = 0
+    todos_from_last_session: bool = False
     loaded_from_repo: bool = False
     dirty: bool = False
 
@@ -101,6 +102,7 @@ class MinecraftAgentState:
         notebook_from_last_session: 当前笔记是否读自上一场（本场尚未改写）
         notebook_write_count: 本场对当前存档笔记的覆盖写次数（新场次归零；展示辅助字段）
         notebook_updated_at_ms: 当前存档笔记最近一次覆盖写时刻（毫秒；0 = 本场还没写过）
+        todos_from_last_session: 当前待办是否读自上一场且本场尚未重写（真 = 待办仍是上一场收播时的清单）
         loaded_from_repo: 当前存档是否已从仓储加载过一次
         dirty: 当前存档自上次写库后是否有未落库的内存改动
     """
@@ -115,6 +117,7 @@ class MinecraftAgentState:
     notebook_from_last_session: bool = False
     notebook_write_count: int = 0
     notebook_updated_at_ms: int = 0
+    todos_from_last_session: bool = False
     loaded_from_repo: bool = False
     dirty: bool = False
 
@@ -141,6 +144,7 @@ class MinecraftAgentState:
             notebook_from_last_session=self.notebook_from_last_session,
             notebook_write_count=self.notebook_write_count,
             notebook_updated_at_ms=self.notebook_updated_at_ms,
+            todos_from_last_session=self.todos_from_last_session,
             loaded_from_repo=self.loaded_from_repo,
             dirty=self.dirty,
         )
@@ -153,6 +157,7 @@ class MinecraftAgentState:
         self.notebook_from_last_session = docs.notebook_from_last_session
         self.notebook_write_count = docs.notebook_write_count
         self.notebook_updated_at_ms = docs.notebook_updated_at_ms
+        self.todos_from_last_session = docs.todos_from_last_session
         self.loaded_from_repo = docs.loaded_from_repo
         self.dirty = docs.dirty
         return True
@@ -176,6 +181,7 @@ class MinecraftAgentState:
             self.todos = [
                 TodoItem(content=str(t.get("content", "")), status=str(t.get("status", "pending"))) for t in todos
             ]
+            self.todos_from_last_session = bool(from_last_session)
         if not self.pinned_rules and pinned_rules:
             # 读库回填长期规矩：保序去重、单条截断并遵守总上限，确保不会撑爆固定层
             seen: set[str] = set()
@@ -194,16 +200,18 @@ class MinecraftAgentState:
     # ---- todo 文档操作 ----
 
     def set_todos(self, todos: List[Dict[str, Any]]) -> None:
-        """全量覆盖待办（minecraft_todo write；无 id，文档式）。"""
+        """全量覆盖待办（minecraft_todo write；无 id，文档式；本场重写后取消上一场标记）。"""
         self.todos = [
             TodoItem(content=str(t.get("content", "")), status=str(t.get("status", "pending"))) for t in todos
         ]
+        self.todos_from_last_session = False
         self.dirty = True
 
     def clear_todos_for_new_task(self) -> None:
         """新任务开局清空上一任务的阶段待办（原先已有待办时标脏以便同步落库）。"""
         if self.todos:
             self.todos = []
+            self.todos_from_last_session = False
             self.dirty = True
 
     def sync_note_status(self, signal_id: int, status: str) -> bool:

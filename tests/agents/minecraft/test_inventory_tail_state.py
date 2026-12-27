@@ -43,6 +43,7 @@ class _McStateStub:
         self.notebook: Dict[str, Any] = {}
         self.pinned_rules: List[str] = []
         self.session_rules: List[str] = []
+        self.todos_from_last_session: bool = False
 
     def todo_doc(self) -> Dict[str, Any]:
         return {"todos": []}

@@ -11,7 +11,7 @@ from typing import Any, Dict
 from src.agents.minecraft.maicraft import MaicraftReply
 from src.agents.minecraft.state import MinecraftAgentState
 from src.agents.minecraft.tools import MinecraftToolProvider
-from src.agents.minecraft.work_log_snapshot import build_snapshot, unavailable_snapshot
+from src.agents.minecraft.work_log_snapshot import RESTORED_TODOS_NOTICE, build_snapshot, unavailable_snapshot
 from src.modules.tools.models import ToolInvocation
 
 from .minecraft_v1_fakes import FakeMaicraft, make_minecraft_agent
@@ -185,3 +185,37 @@ def test_snapshot_distinguishes_powered_gear_from_durability_gear() -> None:
     assert (
         "装备：手上拿着ae2:certus_quartz_cutting_knife（低耐久，剩 15%）、副手拿着铁镐（低耐久，剩 15%）"
     ) in durability_snapshot
+
+
+async def test_restored_todos_carry_the_rebuild_notice_until_rewritten() -> None:
+    """待办恢复自上一场且本场未重写：todo 读取与工作文档都附重建说明；整表重写后不再附。"""
+    state = MinecraftAgentState()
+    state.apply_persisted_docs(
+        notebook="",
+        todos=[{"content": "取回熔炉里的铁", "status": "pending"}],
+        from_last_session=True,
+    )
+    provider = MinecraftToolProvider(state=state)
+    read = await provider.invoke(_invocation("minecraft_todo", {"action": "read"}))
+    assert read.structured_content["todo_notice"] == RESTORED_TODOS_NOTICE
+    docs = (await provider.invoke(_invocation("minecraft_get_work_log", {}))).structured_content
+    assert docs["todo_notice"] == RESTORED_TODOS_NOTICE
+
+    state.set_todos([{"content": "本场新待办"}])
+    read = await provider.invoke(_invocation("minecraft_todo", {"action": "read"}))
+    assert "todo_notice" not in read.structured_content
+    docs = (await provider.invoke(_invocation("minecraft_get_work_log", {}))).structured_content
+    assert "todo_notice" not in docs
+
+
+async def test_task_context_carries_the_notice_until_todos_are_rewritten() -> None:
+    """Agent 侧：待办恢复自上一场时，当前任务状态带着重建说明，整表重写后消失。"""
+    server = FakeMaicraft()
+    agent, _llm, _bus = await make_minecraft_agent(server=server)
+    try:
+        agent._mc_state.todos_from_last_session = True
+        assert agent._current_task_context()["todo_notice"] == RESTORED_TODOS_NOTICE
+        agent._mc_state.set_todos([{"content": "本场新待办"}])
+        assert "todo_notice" not in agent._current_task_context()
+    finally:
+        await agent.stop()

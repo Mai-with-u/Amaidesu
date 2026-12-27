@@ -1978,6 +1978,7 @@ def test_format_rundown_nudge_notice_with_next_segment_and_last_segment() -> Non
     )
     assert with_next.startswith("[流程单超时提醒]")
     assert "主线探索" in with_next and "16 分钟" in with_next and "15 分钟" in with_next
+    assert "这是这一环节的计划时间，不是直播剩余时间；何时下播由运营者决定" in with_next
     assert "收尾告别" in with_next and "closing" in with_next
     assert "rundown_control" in with_next and "next" in with_next and "renew" in with_next
 
@@ -1990,7 +1991,10 @@ def test_format_rundown_nudge_notice_with_next_segment_and_last_segment() -> Non
     assert last_seg.startswith("[流程单超时提醒]")
     assert "最后一段" in last_seg and "计划时间已到" in last_seg and "renew" in last_seg
     assert "交还控制权" in last_seg and "next" not in last_seg
+    assert "这是这一环节的计划时间" in last_seg
     assert "[流程单超时提醒]" in LEAD_MODE_PROMPT_SECTION
+    assert "环节的续期与切换按节目节奏自己判断" in LEAD_MODE_PROMPT_SECTION
+    assert "提醒只是核对点，不是行动的触发条件" in LEAD_MODE_PROMPT_SECTION
 
 
 # ----------------------------------------------------------------------
