@@ -75,7 +75,7 @@ export function sessionSummary(item: Pick<LiveSessionItem, 'notes' | 'overview'>
 
 /**
  * 场次时长标签：进行中场次走传入的当前时刻（已播），已结束场次用结束时刻减开始
- * 时刻（用时）。缺结束时刻且不是进行中（残留场次）不显示。
+ * 时刻（时长）。缺结束时刻且不是进行中（残留场次）不显示。
  * 时长固定带小时位：短场次（0:04:00）与长场次（3:01:00）形状一致，不会把
  * 5:00（5 分钟）误读成 5 小时。
  */
@@ -89,7 +89,7 @@ export function sessionDurationLabel(
   if (item.ended_at_ms == null) return null;
   const duration = item.ended_at_ms - item.started_at_ms;
   if (duration < 0) return null;
-  return `用时 ${formatElapsedMs(duration, { alwaysHours: true })}`;
+  return `时长 ${formatElapsedMs(duration, { alwaysHours: true })}`;
 }
 
 /** 状态标签的色调：红色只给需要人动手的，琥珀给系统在办的，其余中性 */

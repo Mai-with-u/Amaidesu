@@ -3,7 +3,7 @@
   加载更多与空态。
 
   行的显示规则：有内容标题的行首行是状态点+标题（超长省略，悬停给全文）+
-  用时，第二行是开播时刻和备注或概览（备注优先，来自备注时带"备注"小标）；
+  时长，第二行是开播时刻和备注或概览（备注优先，来自备注时带"备注"小标）；
   没标题的行开播时刻自己当首行身份，第二行只有概览，都没有显示"没有概览"。
   判定与取舍来自 utils/sessionManager.ts 的纯映射，这里只做装配。月份导航按
   未筛选汇总的按日分布聚合，点击滚动到对应分组。
@@ -261,7 +261,7 @@ function dateLine(ms: number): string {
   return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${WEEKDAY_NAMES_CN[at.getDay()] ?? ''} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 }
 
-/** 列表行用时：固定带小时位（0:57:09 与 1:22:05 形状一致，不会把分钟误读成小时） */
+/** 列表行时长：固定带小时位（0:57:09 与 1:22:05 形状一致，不会把分钟误读成小时） */
 function durationLabel(item: LiveSessionItem): string {
   if (item.is_active) {
     return formatElapsedMs(props.nowMs - item.started_at_ms, { alwaysHours: true });

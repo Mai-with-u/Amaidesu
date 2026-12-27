@@ -95,9 +95,9 @@ describe('sessionDurationLabel', () => {
     expect(sessionDurationLabel(active, 1_121_000)).toBe('已播 0:02:01');
   });
 
-  it('已结束场次给用时（固定带小时位）', () => {
+  it('已结束场次给时长（固定带小时位）', () => {
     const ended = item({ started_at_ms: 1_000_000, ended_at_ms: 1_180_000 });
-    expect(sessionDurationLabel(ended, 9_999_999)).toBe('用时 0:03:00');
+    expect(sessionDurationLabel(ended, 9_999_999)).toBe('时长 0:03:00');
   });
 
   it('缺结束时刻且不是进行中不显示；起止倒挂也不显示', () => {
