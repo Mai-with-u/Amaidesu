@@ -212,7 +212,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, markRaw, onMounted, onUnmounted, ref, watch, type Ref } from 'vue';
+import { computed, markRaw, ref, watch, type Ref } from 'vue';
 import {
   Document,
   VideoPause,
@@ -230,6 +230,7 @@ import { collapseAdjacentLogs } from '@/utils/logCollapse';
 import { useLogStreamQuery } from '@/composables/useLogStreamQuery';
 import { useStreamPageQuery } from '@/composables/useStreamPageQuery';
 import { useAutoScrollFollow } from '@/composables/useAutoScrollFollow';
+import { useKeepAliveSubscription } from '@/composables/useKeepAliveSubscription';
 
 const logsStore = useLogsStore();
 const {
@@ -464,20 +465,11 @@ const { scrollToBottom, handleScroll } = useAutoScrollFollow({
   },
 });
 
-// 监听日志变化，自动滚动（历史浏览/暂停态不跟随）
-let unsubscribe: (() => void) | null = null;
-
-onMounted(() => {
-  unsubscribe = logsStore.$subscribe(() => {
-    if (!isPaused.value && isRealtimeScroll.value && !windowActive.value) {
-      scrollToBottom();
-    }
-  });
-});
-
-onUnmounted(() => {
-  if (unsubscribe) {
-    unsubscribe();
+// 订阅随激活态挂摘（keep-alive 下切页不卸载组件，手写 onMounted/onUnmounted 挂摘
+// 会把回调留在失活页面）：日志变化时自动滚动（历史浏览/暂停态不跟随）
+useKeepAliveSubscription(logsStore, () => {
+  if (!isPaused.value && isRealtimeScroll.value && !windowActive.value) {
+    scrollToBottom();
   }
 });
 </script>

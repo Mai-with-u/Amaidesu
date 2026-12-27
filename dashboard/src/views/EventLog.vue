@@ -166,7 +166,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, markRaw, onMounted, onUnmounted, ref } from 'vue';
+import { computed, markRaw, onMounted, ref } from 'vue';
 import { Document, VideoPause, VideoPlay, Search, Delete, Refresh } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
 import { useEventsStore } from '@/stores';
@@ -175,6 +175,7 @@ import { EVENT } from '@/types/events';
 import { useLogStreamQuery } from '@/composables/useLogStreamQuery';
 import { useStreamPageQuery } from '@/composables/useStreamPageQuery';
 import { useAutoScrollFollow } from '@/composables/useAutoScrollFollow';
+import { useKeepAliveSubscription } from '@/composables/useKeepAliveSubscription';
 import { debugApi } from '@/api';
 import { confirmAction } from '@/utils/confirmAction';
 import type { EventBusStatsResponse } from '@/types';
@@ -418,23 +419,16 @@ const { scrollToBottom, handleScroll } = useAutoScrollFollow({
   },
 });
 
-// 生命周期
-let unsubscribe: (() => void) | null = null;
-
-onMounted(() => {
-  // 订阅事件变化,自动滚动 (事件接收由 store setup 阶段统一处理)
-  unsubscribe = eventsStore.$subscribe(() => {
-    if (!isPaused.value && !windowActive.value) {
-      scrollToBottom();
-    }
-  });
-  void fetchBusStats();
+// 订阅随激活态挂摘（keep-alive 下切页不卸载组件，手写 onMounted/onUnmounted 挂摘
+// 会把回调留在失活页面）：事件变化时自动滚动，事件接收由 store setup 阶段统一处理
+useKeepAliveSubscription(eventsStore, () => {
+  if (!isPaused.value && !windowActive.value) {
+    scrollToBottom();
+  }
 });
 
-onUnmounted(() => {
-  if (unsubscribe) {
-    unsubscribe();
-  }
+onMounted(() => {
+  void fetchBusStats();
 });
 </script>
 
