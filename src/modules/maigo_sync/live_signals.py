@@ -142,7 +142,10 @@ class LiveSignalsCoordinator:
         """拉取留言板上提及本端的未读留言（拉进响应即已读），非空时写接收留档。"""
         try:
             raw = await self._client.get_context(
-                branch_id=self._branch_id, target_visibility="public", timeout_ms=2_500
+                branch_id=self._branch_id,
+                target_visibility="public",
+                include_topics=False,
+                timeout_ms=2_500,
             )
         except Exception as exc:  # noqa: BLE001 - 留言拉取失败静默跳过，下帧 SSE 或下次工具调用再试
             self._warn.log("拉取留言板留言失败", exc)
@@ -548,7 +551,10 @@ class LiveSignalsCoordinator:
         board_entries: List[BoardMessageEntry] = []
         try:
             raw = await self._client.get_context(
-                branch_id=self._branch_id, target_visibility="public", timeout_ms=2_500
+                branch_id=self._branch_id,
+                target_visibility="public",
+                include_topics=False,
+                timeout_ms=2_500,
             )
             if isinstance(raw, dict):
                 live_context = str(raw.get("live_context") or "").strip()

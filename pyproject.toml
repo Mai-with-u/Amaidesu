@@ -48,6 +48,8 @@ dependencies = [
     "tiktoken>=0.14.0",
     # 主播记忆的触发词匹配：三个字以上的触发词按同音、拼音首字母也算提到（MIT）
     "pypinyin>=0.55.0",
+    # MaiGO 跨端记忆服务的官方客户端（MIT，来源见 [tool.uv.sources]）
+    "maigo-client",
 ]
 
 [project.optional-dependencies]
@@ -156,3 +158,7 @@ packages = ["src"]
 name = "pypi"
 url = "https://pypi.org/simple"
 default = true
+
+# MaiGO 客户端没有发布到 PyPI，按提交号从它的仓库安装；升级时改 rev 并重新 uv lock
+[tool.uv.sources]
+maigo-client = { git = "https://github.com/Mai-with-u/MaiGO", subdirectory = "packages/maigo-client", rev = "a3c1dadc5f3c75a6b47853f4c6ba8c4595bcd9a9" }

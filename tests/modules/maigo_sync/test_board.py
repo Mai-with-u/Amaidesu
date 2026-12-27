@@ -117,6 +117,8 @@ async def test_check_cross_branch_messages_returns_and_logs_board_messages(tmp_p
         assert res["ok"] is True
         assert [m["id"] for m in res["board_messages"]] == [12, 13]
         assert res["board_messages"][0]["materials"][0]["kind"] == "link"
+        # 这里只看动态与留言；话题有自己的下发途径，不随这次查看重复拉取
+        assert client.context_requests == [{"branch_id": "amaidesu", "include_topics": False}]
 
         rows = [r for r in received_log.read_all() if r["kind"] == "board_message"]
         assert [r["message_id"] for r in rows] == [12, 13]
