@@ -54,6 +54,14 @@ def test_budget_lines_follow_window_ratio_and_cap() -> None:
     assert resolve_budget_lines(config, 0).budget == 32_000
 
 
+def test_budget_lines_uncapped_when_max_tokens_zero() -> None:
+    """max_tokens=0 表示不封顶：预算直接等于窗口 × 比例；窗口未知时按 128k 假定窗口换算。"""
+    uncapped = ContextBudgetConfig(window_ratio=0.5, max_tokens=0)
+    lines = resolve_budget_lines(uncapped, 1_000_000)
+    assert (lines.budget, lines.prepare, lines.target) == (500_000, 350_000, 200_000)
+    assert resolve_budget_lines(uncapped, 0).budget == 64_000  # 未配置窗口的兜底同样只按比例换算
+
+
 def test_target_ratio_must_stay_below_prepare_ratio() -> None:
     """回落线不低于提前整理线时，检查点刚做完就会再次触发，配置期拦下。"""
     with pytest.raises(ValidationError):

@@ -1319,6 +1319,14 @@ register_file_hook(
     ),
 )
 
+# agents.toml v2.0.58：Minecraft 上下文预算改为跟随比例语义。``max_tokens`` 旧默认
+# 200_000 是写死的封顶值，换成 0 = 不封顶（预算 = 窗口 × window_ratio，换模型窗口
+# 自动缩放）。仅改写落盘值恰为旧默认 200_000 的存量文件，用户显式设置的其他值原样保留。
+_uncap_minecraft_context_budget = swap_default("agents.minecraft.context.max_tokens", 200_000, 0)
+
+# 生产钩子登记：agents.toml v2.0.58（上下文预算上限默认 200_000 → 0，不封顶按窗口比例）
+register_file_hook("agents.toml", "uncap_minecraft_context_budget", "2.0.58", _uncap_minecraft_context_budget)
+
 
 __all__ = [
     "FileUpgradeHook",

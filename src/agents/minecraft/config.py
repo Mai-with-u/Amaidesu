@@ -33,10 +33,10 @@ class MinecraftContextConfig(ContextBudgetConfig):
         description="预算占模型上下文窗口的比例",
     )
     max_tokens: int = Field(
-        default=200_000,
-        ge=4_000,
+        default=0,
+        ge=0,
         title="预算上限",
-        description="请求预算上限，包含工具声明和当前状态，按本地分词估算",
+        description="请求预算上限，包含工具声明和当前状态，按本地分词估算；0 表示不封顶，预算按窗口比例（window_ratio）",
     )
     prepare_ratio: float = Field(
         default=0.7,

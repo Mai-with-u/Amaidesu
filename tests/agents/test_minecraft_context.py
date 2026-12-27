@@ -21,7 +21,15 @@ from src.modules.prompts import get_prompt_manager, reset_prompt_manager
 from src.modules.tools.registry import ToolRegistry
 from src.modules.tools.tasks import REPLY_NOTE_KEY, TaskRecords, TaskTracker
 
-from .minecraft_v1_fakes import FakeMaicraft, _call, _resp, _wait_until, assemble_minecraft_agent, make_minecraft_agent
+from .minecraft_v1_fakes import (
+    FakeMaicraft,
+    ScriptLlm,
+    _call,
+    _resp,
+    _wait_until,
+    assemble_minecraft_agent,
+    make_minecraft_agent,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -65,6 +73,16 @@ def test_interrupted_calls_have_unknown_receipts_and_config_stays_in_minecraft()
     config = AgentsConfig.model_validate({"minecraft": {"context": {"max_tokens": 64000}}})
     assert config.minecraft.context.max_tokens == 64000
     assert "context" not in config.text_adv.model_dump()
+
+
+def test_context_budget_defaults_follow_window_ratio_without_cap() -> None:
+    """预算默认不封顶（max_tokens=0）：预算 = 窗口 × window_ratio，换模型窗口自动缩放。"""
+    config = MinecraftContextConfig()
+    assert config.max_tokens == 0
+    lines = MinecraftRequestBudget(
+        ScriptLlm(lambda _messages: Response(success=True, content="")), config
+    ).budget_lines()
+    assert lines.budget == 64_000  # 剧本替身查不到窗口：按保守 128k 兜底 × 0.5
 
 
 @pytest.mark.parametrize("used_steps", [49, 50, 75])

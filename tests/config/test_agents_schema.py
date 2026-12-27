@@ -78,7 +78,9 @@ def test_minecraft_config_comes_from_its_package_and_has_no_step_limit() -> None
     assert "active_fold" not in MinecraftConfig().context.model_dump()
 
     defaults = AgentsConfig().minecraft
-    assert (defaults.context.max_tokens, defaults.context.window_ratio) == (200_000, 0.5)  # 保留上下文预算
+    assert (defaults.context.max_tokens, defaults.context.window_ratio) == (0, 0.5)  # 预算默认不封顶，按窗口比例
+    with pytest.raises(ValidationError):  # 预算上限不允许负数（0 = 不封顶是合法值）
+        AgentsConfig(minecraft={"context": {"max_tokens": -1}})
     assert defaults.commentary_guard_window_ms == 2000  # 默认 2 秒极短瞬态守卫窗
     assert (
         "max_steps" not in defaults.model_dump()

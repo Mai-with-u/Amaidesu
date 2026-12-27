@@ -429,7 +429,7 @@ Mod 加事件种类只加一行。
   - `events_wait_ms`：跟踪后台目标时一次读事件流最多等多久（MaiCraft 上限 60 秒）
   - `events_retry_interval_ms`：附属采集器连不上 Mod 或读失败后的重试间隔（逐次加长，最长 60 秒）
   - `commentary_guard_window_ms`：解说前提守卫的瞬态暂扣窗——世界操作目标刚下达后窗内提交普通解说会被拒回，防结果尚未落稳
-- `[agents.minecraft.context]`：工作上下文预算（token，按模型窗口比例换算）——`window_ratio` / `max_tokens` / `prepare_ratio` / `target_ratio` / `fold_ratio` / `active_fold`
+- `[agents.minecraft.context]`：工作上下文预算（token，按模型窗口比例换算，`max_tokens` 设 0 表示不封顶）——`window_ratio` / `max_tokens` / `prepare_ratio` / `target_ratio` / `recent_turns` / `doc_exempt_max_tokens`
 - `[agents.minecraft.mcp]`：Agent 私有 MCP（位置即归属，owner_agent="minecraft"）——`enabled` / `url`
 - `[agents.minecraft.picture]`：看画面的额度——`max_per_task`（每个任务最多看几次，0 = 不让看）/ `min_interval_ms`
 - `[agents.minecraft.step_picture]`：行动步画面——每个行动步请求前自动拍一张当前视角，不占看画面额度

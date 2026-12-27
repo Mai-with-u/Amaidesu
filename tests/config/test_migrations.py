@@ -279,6 +279,22 @@ def _check_commentary_guard_window(expected_ms: int) -> Callable[[Path], None]:
     return check
 
 
+def _seed_minecraft_context_max_tokens(value: int) -> Callable[[Path], None]:
+    def seed(d: Path) -> None:
+        doc = _rewound(d, "agents.toml", "2.0.57")
+        doc["agents"]["minecraft"]["context"]["max_tokens"] = value
+        write_doc(d, "agents.toml", doc)
+
+    return seed
+
+
+def _check_minecraft_context_max_tokens(expected: int) -> Callable[[Path], None]:
+    def check(d: Path) -> None:
+        assert read_doc(d, "agents.toml")["agents"]["minecraft"]["context"]["max_tokens"] == expected
+
+    return check
+
+
 def _seed_generated_history(d: Path) -> None:
     doc = _rewound(d, "agents.toml", "2.0.56")
     doc["agents"]["minecraft"]["context"].update(
@@ -1025,6 +1041,19 @@ CASES = [
         _seed_commentary_guard_window(5000),
         _check_commentary_guard_window(5000),
     ),
+    # 上下文预算上限改为跟随窗口比例：仍是旧默认 200_000（写死的封顶值）的改成 0（不封顶）
+    Case(
+        "minecraft-context-max-tokens-old-default",
+        ("agents.toml",),
+        _seed_minecraft_context_max_tokens(200_000),
+        _check_minecraft_context_max_tokens(0),
+    ),
+    Case(
+        "minecraft-context-max-tokens-user-kept",
+        ("agents.toml",),
+        _seed_minecraft_context_max_tokens(500_000),
+        _check_minecraft_context_max_tokens(500_000),  # 用户显式设置的封顶值原样保留
+    ),
     Case("minecraft-original-history", ("agents.toml",), _seed_generated_history, _check_generated_history),
     Case(
         "step-picture-max-per-task-retired",
@@ -1129,6 +1158,7 @@ HOOK_COVERAGE: dict[str, tuple[str, str]] = {
     "retire_speech_gate_and_widen_budget": ("case", "speech-gate-retire-old-default"),
     "disable_game_lead_idle_fallback": ("case", "game-lead-idle-fallback-old-default"),
     "shorten_commentary_guard_window": ("case", "commentary-guard-window-old-default"),
+    "uncap_minecraft_context_budget": ("case", "minecraft-context-max-tokens-old-default"),
     "drop_minecraft_generated_history": ("case", "minecraft-original-history"),
     "drop_step_picture_max_per_task": ("case", "step-picture-max-per-task-retired"),
     "rename_replier_profile": ("case", "replier-profile-key-rename"),
@@ -1298,7 +1328,7 @@ def test_builder_scene_transport_hook_and_writeback(tmp_path: Path, config_templ
     assert not load_config_dir(tmp_path)[1].missing
 
 
-@pytest.mark.parametrize(("chars", "expected_tokens"), [(160_000, 200_000), (120_000, 200_000), (300_000, 100_000)])
+@pytest.mark.parametrize(("chars", "expected_tokens"), [(160_000, 0), (120_000, 0), (300_000, 100_000)])
 def test_minecraft_context_chars_become_tokens(
     tmp_path: Path, chars: int, expected_tokens: int, config_template_bytes: dict[str, bytes]
 ) -> None:
