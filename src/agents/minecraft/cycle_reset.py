@@ -108,6 +108,16 @@ CYCLE_RESET_ROWS: Tuple[ResetRow, ...] = (
         frozenset({RESET_SCOPE_LEAD_TAKE, RESET_SCOPE_LEAD_GIVE}),
     ),
     ResetRow(
+        "待刷公屏自发言",
+        lambda host: host._pending_self_chats.clear(),
+        frozenset({RESET_SCOPE_LEAD_TAKE, RESET_SCOPE_LEAD_GIVE}),
+    ),
+    ResetRow(
+        "待读回折叠自发言的目标运行",
+        lambda host: host._pending_folded_self_chat_runs.clear(),
+        frozenset({RESET_SCOPE_LEAD_TAKE, RESET_SCOPE_LEAD_GIVE}),
+    ),
+    ResetRow(
         "待附地标闪念",
         lambda host: setattr(host, "_pending_place_flash", None),
         frozenset({RESET_SCOPE_LEAD_TAKE, RESET_SCOPE_LEAD_GIVE}),
