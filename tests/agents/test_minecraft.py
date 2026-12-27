@@ -383,30 +383,25 @@ async def test_echoed_reasoning_rides_along_in_task_history(start_agent) -> None
     assert [m["reasoning"] for m in sent[1] if "reasoning" in m] == [echo.model_dump()]
 
 
-async def test_report_delivery_stops_batch_after_same_round_tools(start_agent) -> None:
-    calls = 0
-
-    async def fake(messages, **kwargs):
-        nonlocal calls
-        calls += 1
-        if not _has_tool_message(messages):
-            return _resp(
-                tool_calls=[
-                    _tool_call("minecraft_report", {"kind": "delivery", "content": "任务完成汇报"}),
-                    _tool_call("minecraft_notebook", {"action": "write", "content": "收尾笔记"}),
-                ]
-            )
-        return _resp("不该再推理")
-
+async def test_accepted_delivery_ends_the_round_at_the_report(start_agent) -> None:
+    """保存交付前的进度。交付之后不能再改笔记，但每次调用都要有对应回执。"""
+    response = _resp(
+        tool_calls=[
+            _tool_call("minecraft_notebook", {"action": "write", "content": "交付前的进度"}, "before"),
+            _tool_call("minecraft_report", {"kind": "delivery", "content": "任务完成汇报"}, "report"),
+            _tool_call("minecraft_notebook", {"action": "write", "content": "交付后的改写"}, "after"),
+        ]
+    )
     bus = fake_bus()
-    agent = await start_agent(_llm(fake), bus=bus, registry=ToolRegistry())
+    llm = _llm(AsyncMock(return_value=response))
+    agent = await start_agent(llm, bus=bus, registry=ToolRegistry())
     agent.receive_prompt(content="干活", source="test")
-    await _wait_until(lambda: calls == 1 and not agent.batch_active)
-    await asyncio.sleep(0.02)
-
-    assert calls == 1
+    await _wait_until(lambda: llm.generate.await_count == 1 and not agent.batch_active)
     assert [r.report_kind for r in _game_events(bus, "report")] == ["delivery"]
-    assert agent.get_state_snapshot()["notebook"] == "收尾笔记"
+    assert agent.get_state_snapshot()["notebook"] == "交付前的进度"
+    receipts = [msg for msg in agent._messages if msg.get("role") == "tool"]
+    assert [msg["tool_call_id"] for msg in receipts] == ["before", "report", "after"]
+    assert "未执行" in receipts[-1]["content"]
 
 
 async def test_report_escalation_stops_and_waits_for_next_prompt(start_agent) -> None:

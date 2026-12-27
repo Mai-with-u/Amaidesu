@@ -1,18 +1,6 @@
-"""游戏批次自然终止的两套终止语义：委派态与主控态。
+"""游戏 Agent 让出时，委派需要交代结果，自主主控按现场决定何时继续。
 
-终止语义在 docs/architecture/minecraft-agent.md 里本来就是两张表，历史上的两套逻辑
-分叉在 agent_react.py 的函数内 if 里，这里提成两个策略对象，批次循环按当前模式选择：
-
-- 委派态（DelegationBatchTermination）：收口先看记录事实——活全做完没交付的自动了结；
-  有目标在跑/炉子在烧/计时器等待就静默让出；仍有待办或待答目标先提醒推进、再不动就挂起
-  上报；在做委派却没调交付就停，先提醒一次交付，第二次才记"停了没交付"。
-- 主控态（LeadBatchTermination）：绝不发 undelivered，防空转死循环烧 LLM——只有
-  静默让出、提醒自主推进、连续空轮达上限后挂起等外部事件三种去路；计数只认"既没调
-  工具也没有对外发言"的轮，上次空轮计数后有过发言（直播间口播回执或游戏公屏发言）
-  就不算空转，静默让出不催不挂。
-
-两套语义都以宿主 Agent（MinecraftAgent）为操作面：策略本身无状态，宿主经参数传入，
-当前任务态经宿主上的 ``TaskRunState`` 属性读写。
+两种模式都可等待目标、计时和图纸。某个游戏目标的成败不能决定整件委派是否完成。
 """
 
 from __future__ import annotations
@@ -33,9 +21,6 @@ DELIVERY_REMINDER_WHILE_WAITING = (
     "[还没交付] 做完了就用 minecraft_report 交付（delivery）；遇到新的卡点就报卡住（escalation），换成新的问题；"
     "还卡在原来那个问题上、等主播回答，就直接停下。"
 )
-# 委派自动了结的成功目标状态：批内目标回执全是 done 才算整单做成；
-# 其余非 cancelled 的终态（failed / partial / gone）都算没做成
-_AUTO_FINISH_DONE_STATUS = "done"
 
 
 class BatchTermination(Protocol):
@@ -164,7 +149,7 @@ class LeadBatchTermination:
 
 
 class DelegationBatchTermination:
-    """委派态终止语义：按委派记录事实收口（自动了结、交付提醒、停了没交付）。"""
+    """委派态终止语义：先等有来源的进展，再给交付机会，收工仍未交付就释放在做位置。"""
 
     async def end_without_tool_calls(
         self,
@@ -175,9 +160,6 @@ class DelegationBatchTermination:
         reminded: bool,
     ) -> bool:
         """模型这一轮没调用工具：按委派态终止语义收尾。返回 True 表示给过提醒、继续推进。"""
-        # 批次收口先看记录事实：活已经全做完只是没交付的，自动了结（场 65 的委派滞留 running 兜底），
-        # 了结后走既有的安静收尾；记录已终态时这里是空操作，不影响交付路径
-        self._maybe_auto_finish_delegations(host)
         if host._interaction_only:
             # 只回应互动的一批：回完就收尾，不代发停了没交付（不然别人蹲一下主播就念一遍），也不为原任务催促
             host._logger.info(f"回应互动后收尾（{steps} 步），任务状态原样留着")
@@ -264,42 +246,3 @@ class DelegationBatchTermination:
             }
         )
         return True
-
-    def _maybe_auto_finish_delegations(self, host: "MinecraftAgent") -> None:
-        """批内目标全部终态且待办清空时，给在途委派自动写终态（执行方零交付的记录兜底）。
-
-        场 65 实证：执行方做完委派的活后可以不调 minecraft_report 交付，委派记录停在
-        running，串行队列只认在途单终态投递下一件，后面的排队件永远送不出去。这里按
-        记录事实兜底：本批目标全部终态、待办清空、没有在等的回炉计时，就把本批委派写
-        成终态，摘要用目标回执的干巴原文。批级局限：一个委派拆多目标时自动终态是粗粒
-        度兜底——批内任一目标没做成即整单 failed，精确语义仍以 LLM 的交付语为准。
-
-        判定挂在批次收口（``end_without_tool_calls`` 入口，模型停止参与之时）而非目标
-        终态那一刻：目标刚收尾时不知道模型是否还要下达下一个目标，收口时点上的"全部终
-        态"才是这一批真的做完了。目标里有 cancelled 的不自动了结：取消是执行方自己的
-        决断，整单成败它最清楚，交给交付 / 报卡住 / 停了没交付的既有路径收场。LLM 的
-        交付上报保留且幂等：记录已终态时 ``DelegationRecords.finish`` 空清单即空操作，先
-        于本兜底发生的交付照常写终态、发上报，晚到的交付不重复写、叙述通路照常。
-        """
-        if host._task_run_state.reported or host._task_run_state.suspended:
-            return
-        if host._goals.tracked_ids():
-            return
-        if host._unfinished_todos() or host._furnace_waits.waiting() or host._wait_progress.active_timers():
-            return
-        finished = host._delegations.finished_ids
-        if not finished:
-            return
-        results = host._goal_records.recent_finished()
-        if not results:
-            return
-        statuses = {str(entry.get("status")) for entry in results}
-        if "cancelled" in statuses:
-            return
-        status = "succeeded" if statuses <= {_AUTO_FINISH_DONE_STATUS} else "failed"
-        summary = "执行方未交付上报，按批内目标回执自动了结：" + "；".join(
-            f"目标 {entry.get('goal_id')}（{entry.get('ability')}）{entry.get('status')}：{entry.get('summary')}"
-            for entry in results
-        )
-        host._delegations.finish(status, summary=summary)
-        host._logger.info(f"批内目标全部终态且无待办，本批 {len(finished)} 件委派自动记 {status}")

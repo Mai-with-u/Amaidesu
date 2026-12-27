@@ -900,9 +900,6 @@ class ReActMixin:
         if result.commentary_spoken:
             loop.suppress_next_commentary_echo = True
 
-        if self._task_run_state.reported:
-            self._logger.info(f"LLM 已上报，任务批次结束（{loop.steps} 步）")
-            return _StepFlow.END_BATCH
         # 主控态下若本步全部仅调用 framework_commentary 且解说已成功受理、后台已有运行中目标/图纸/烧炉、
         # 且无新事件排队：直接结束本轮让出等待，避免空烧一轮数万 token 并撞上 8 秒解说防抖；
         # 若参数报错未受理，则不提前让出，允许模型在下一步修正
@@ -978,7 +975,7 @@ class ReActMixin:
             planned_ability = str(planned_goal.get("ability") or "").strip()
             if planned_ability:
                 planned_abilities.append(planned_ability)
-        for call in tool_calls:
+        for index, call in enumerate(tool_calls):
             await self._paused.wait()
             arguments = call.arguments if isinstance(call.arguments, dict) else {}
             is_commentary_call = call.name == "framework_commentary"
@@ -1066,6 +1063,18 @@ class ReActMixin:
             if doc_key := doc_key_of(call.name, arguments, observation):
                 receipt[DOC_KEY] = doc_key
             loop.messages.append(receipt)
+            if self._task_run_state.reported:
+                # 交付或请示一经受理就结束这一轮。尾部调用逐条补齐回执，不让它们越过交接继续动手。
+                for skipped in tool_calls[index + 1 :]:
+                    loop.messages.append(
+                        self._recent_history.receipt(
+                            self._history_archive,
+                            skipped.id,
+                            {"ok": False, "tool": skipped.name, "error": "本轮已经交付或请示，这次调用未执行"},
+                            expand=False,
+                        )
+                    )
+                return result, _StepFlow.END_BATCH
         return result, _StepFlow.PROCEED
 
     def _strip_self_produced_echoes(self, pre_echoes: Sequence[Any]) -> None:

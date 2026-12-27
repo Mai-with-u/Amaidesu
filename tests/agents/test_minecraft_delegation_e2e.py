@@ -282,3 +282,43 @@ async def test_e2e_unstarted_delegation_is_never_swept_into_replacement_succeede
         assert succeeded_order == [id_u, id_x]
     finally:
         await agent.stop()
+
+
+async def test_unreported_work_with_an_interaction_releases_next_delegation() -> None:
+    """砍够原木和挥手失败都只属游戏结果，执行方未交付时下一件仍能送达。"""
+    server = FakeMaicraft()
+
+    def script(messages: List[Dict[str, Any]]) -> Response:
+        if "核对背包" in _texts(messages):
+            return _resp(calls=[_call("minecraft_report", {"kind": "delivery", "content": "核对好了"})])
+        if _called(messages, "maicraft_execute"):
+            return _resp("等现场")
+        return _resp(
+            calls=[
+                _call(
+                    "maicraft_execute", {"goal": {"ability": "gather", "target": {"kind": "seen", "id": "b1"}}}, "wood"
+                ),
+                _call(
+                    "maicraft_execute",
+                    {"goal": {"ability": "body_language", "parameters": {"operation": "swing"}}},
+                    "wave",
+                ),
+            ]
+        )
+
+    agent, registry, _, bus, changed = await make_minecraft_agent_e2e(server, script)
+    try:
+        first = await _invoke(registry, "framework_delegate", {"instruction": "砍五块原木"})
+        await _wait_until(lambda: agent.tracked_goal_ids == [1, 2] and not agent.batch_active)
+        second = await _invoke(registry, "framework_delegate", {"instruction": "核对背包"})
+        assert second.structured_content["queued"]
+        server.finish(2, status="failed", summary="没能挥手")
+        await _wait_until(lambda: agent.tracked_goal_ids == [1] and not agent.batch_active)
+        assert agent.delegation_settled_status(first.structured_content["task_id"]) is None
+        server.finish(1, summary="已取得五块原木")
+        await _wait_until(lambda: agent.delegation_settled_status(second.structured_content["task_id"]) == "succeeded")
+        await bus.wait_until_drained()
+        assert [e.status for e in changed if e.task_id == first.structured_content["task_id"]][-1] == "undelivered"
+    finally:
+        await agent.stop()
+        await bus.cleanup()

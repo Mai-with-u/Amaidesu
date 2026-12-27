@@ -7,6 +7,8 @@ from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Dict, List
 from unittest.mock import AsyncMock
 
+import pytest
+
 
 from src.agents.minecraft.agent import MinecraftAgent
 from src.agents.minecraft.maicraft import GoalRun, MaicraftReply, goal_run_of, task_id_of_goal, reply_of
@@ -572,157 +574,67 @@ async def test_task_changed_without_alert_or_from_other_initiator_stays_silent()
         await bus.cleanup()
 
 
-async def test_all_batch_goals_terminal_settles_delegation_without_delivery() -> None:
-    """场 65 兜底：执行方做完没交付，批内目标全部终态且待办清空 → 委派记录自动写终态。
-
-    串行队列只认在途单终态才投递下一件：委派滞留 running 时后面的排队件永远送不出去。
-    自动终态用目标回执的干巴原文当摘要；LLM 的交付上报是第一语义，先于它发生时
-    晚到的交付幂等（不重复写终态、上报照发）。
-    """
+@pytest.mark.parametrize("status", ["done", "partial", "failed", "cancelled"])
+async def test_goal_outcome_never_delivers_a_delegation(status: str) -> None:
+    """游戏目标已经结束，委派仍需要明确交付。未交付也要释放在做位置。"""
     server = FakeMaicraft()
     records = TaskRecords()
-    records_bus = SimpleNamespace(emit=AsyncMock())
-    records._event_bus = records_bus
     tracker = TaskTracker(ToolRegistry(), records)
 
     def script(messages: List[Dict[str, Any]]) -> Response:
-        if any(message.get("role") == "tool" and "running" in str(message.get("content")) for message in messages):
+        if _called(messages, "maicraft_execute"):
             return _resp("等目标事件通知")
         return _resp(calls=[_call("maicraft_execute", {"goal": {"ability": "gather"}})])
 
     agent, llm, bus = await make_minecraft_agent(server, script, tracker=tracker)
-    records.register(
-        task_id="d-1",
-        provider="framework",
-        tool="framework_delegate",
-        initiator="streamer",
-        executor="minecraft",
-        source="agent",
-        snapshot={"instruction": "去砍点木头"},
-    )
-    agent.receive_delegation(instruction="去砍点木头", task_id="d-1")
-    await _wait_until(lambda: "maicraft-goal-1" in records)
-    await _wait_until(lambda: agent.batch_active is False)
-
-    server.finish(1, status="done", summary="砍了 5 块原木")
-    # 记录终态通知走后台任务发出：等到 d-1 终态事件落到总线后再断言
-    await _wait_until(
-        lambda: "d-1" not in records
-        and any(
-            call.args
-            and getattr(call.args[1], "task_id", "") == "d-1"
-            and getattr(call.args[1], "status", "") == "succeeded"
-            for call in records_bus.emit.await_args_list
-        ),
-        timeout=15.0,
-    )
-    changed = [
-        call.args[1]
-        for call in records_bus.emit.await_args_list
-        if call.args and getattr(call.args[1], "task_id", "") == "d-1"
-    ]
-    assert changed and changed[-1].status == "succeeded"
-    assert "砍了 5 块原木" in changed[-1].summary, "摘要用目标回执原文"
-    assert _reports(bus) == [], "自动了结不代发交付上报，LLM 没说过交付"
-    await agent.stop()
+    try:
+        records.register(
+            task_id="d-1",
+            provider="framework",
+            tool="framework_delegate",
+            initiator="streamer",
+            executor="minecraft",
+            source="agent",
+        )
+        agent.receive_delegation(instruction="去砍点木头", task_id="d-1")
+        await _wait_until(lambda: agent.tracked_goal_ids == [1] and not agent.batch_active)
+        server.finish(1, status=status, summary="砍树结果")
+        await _wait_until(lambda: agent.delegation_settled_status("d-1") is not None)
+        assert agent.delegation_settled_status("d-1") == "undelivered"
+        assert "d-1" not in records
+        assert [r.report_kind for r in _reports(bus)] == ["undelivered"]
+        assert any("砍树结果" in _texts(seen) for seen in llm.seen)
+    finally:
+        await agent.stop()
 
 
-async def test_a_failed_goal_in_the_batch_settles_the_delegation_as_failed() -> None:
-    """粗粒度映射：批内任一目标没做成（failed/partial/gone）→ 委派自动记 failed。"""
+@pytest.mark.parametrize("kind", ["delivery", "escalation"])
+async def test_accepted_report_ends_actions_in_the_same_response(kind: str) -> None:
+    """交付或请示已受理后，同一轮尾部的动作和计时都不再下发。"""
     server = FakeMaicraft()
-    records = TaskRecords()
-    records_bus = SimpleNamespace(emit=AsyncMock())
-    records._event_bus = records_bus
-    tracker = TaskTracker(ToolRegistry(), records)
 
     def script(messages: List[Dict[str, Any]]) -> Response:
-        if any(message.get("role") == "tool" and "running" in str(message.get("content")) for message in messages):
-            return _resp("等目标事件通知")
-        return _resp(calls=[_call("maicraft_execute", {"goal": {"ability": "gather"}})])
+        return _resp(
+            calls=[
+                _call("minecraft_report", {"kind": kind, "content": "已查看现场"}, "r"),
+                _call("maicraft_execute", {"goal": {"ability": "gather"}}, "a"),
+                _call("maicraft_execute", {"goal": {"ability": "timer"}}, "b"),
+            ]
+        )
 
-    agent, llm, bus = await make_minecraft_agent(server, script, tracker=tracker)
-    records.register(
-        task_id="d-1",
-        provider="framework",
-        tool="framework_delegate",
-        initiator="streamer",
-        executor="minecraft",
-        source="agent",
-    )
-    agent.receive_delegation(instruction="去砍点木头", task_id="d-1")
-    await _wait_until(lambda: "maicraft-goal-1" in records)
-    await _wait_until(lambda: agent.batch_active is False)
-
-    server.finish(1, status="partial", summary="只砍到 2 块")
-    await _wait_until(
-        lambda: "d-1" not in records
-        and any(
-            call.args
-            and getattr(call.args[1], "task_id", "") == "d-1"
-            and getattr(call.args[1], "status", "") == "failed"
-            for call in records_bus.emit.await_args_list
-        ),
-        timeout=15.0,
-    )
-    changed = [
-        call.args[1]
-        for call in records_bus.emit.await_args_list
-        if call.args and getattr(call.args[1], "task_id", "") == "d-1"
-    ]
-    assert changed and changed[-1].status == "failed"
-    await agent.stop()
+    agent, _, bus = await make_minecraft_agent(server, script)
+    try:
+        agent.receive_delegation(instruction="看一下现场", task_id="d-1")
+        await _wait_until(lambda: bool(_reports(bus)) and not agent.batch_active)
+        assert server.calls_to("execute") == []
+        assert agent.tracked_goal_ids == []
+        assert [r.report_kind for r in _reports(bus)] == [kind]
+    finally:
+        await agent.stop()
 
 
-async def test_a_cancelled_goal_leaves_the_settlement_to_the_existing_paths() -> None:
-    """批内目标有 cancelled 的不自动了结：取消是执行方自己的决断，成败交给既有路径收场。"""
-    server = FakeMaicraft()
-    records = TaskRecords()
-    records_bus = SimpleNamespace(emit=AsyncMock())
-    records._event_bus = records_bus
-    tracker = TaskTracker(ToolRegistry(), records)
-
-    def script(messages: List[Dict[str, Any]]) -> Response:
-        if any(message.get("role") == "tool" and "running" in str(message.get("content")) for message in messages):
-            return _resp("等目标事件通知")
-        return _resp(calls=[_call("maicraft_execute", {"goal": {"ability": "gather"}})])
-
-    agent, llm, bus = await make_minecraft_agent(server, script, tracker=tracker)
-    records.register(
-        task_id="d-1",
-        provider="framework",
-        tool="framework_delegate",
-        initiator="streamer",
-        executor="minecraft",
-        source="agent",
-    )
-    agent.receive_delegation(instruction="去砍点木头", task_id="d-1")
-    await _wait_until(lambda: "maicraft-goal-1" in records)
-    await _wait_until(lambda: agent.batch_active is False)
-
-    server.finish(1, status="cancelled", summary="不砍了")
-    await _wait_until(lambda: "maicraft-goal-1" not in records, timeout=15.0)
-    # 不自动了结：走"停了没交付"的既有路径收场（不记成成功或失败）；等后台终态事件到达再断言
-    await _wait_until(
-        lambda: "d-1" not in records
-        and any(
-            call.args
-            and getattr(call.args[1], "task_id", "") == "d-1"
-            and getattr(call.args[1], "status", "") == "undelivered"
-            for call in records_bus.emit.await_args_list
-        ),
-        timeout=15.0,
-    )
-    changed = [
-        call.args[1]
-        for call in records_bus.emit.await_args_list
-        if call.args and getattr(call.args[1], "task_id", "") == "d-1"
-    ]
-    assert changed and changed[-1].status == "undelivered"
-    await agent.stop()
-
-
-async def test_unfinished_todos_block_the_auto_settlement() -> None:
-    """批内还有未完成待办不算做完：不自动了结，走挂起等定夺的既有路径。"""
+async def test_unfinished_todos_still_require_a_decision() -> None:
+    """批内还有未完成待办不算做完：挂起等定夺的既有路径。"""
     server = FakeMaicraft()
     records = TaskRecords()
     records_bus = SimpleNamespace(emit=AsyncMock())

@@ -580,7 +580,7 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
     PromptRule(
         rule_id="game-one-body-one-goal",
         incident="出处未写明，原测试 tests/agents/test_minecraft_context.py::test_template_states_how_to_play_with_maicraft_v1 与 tests/agents/test_minecraft_context.py::test_fallback_prompt_keeps_the_bottom_lines",
-        summary="你自己同一时间只做一件事：新目标会替换在跑的目标。",
+        summary="你自己同一时间只做一件事：手上的主目标默认保留，换活要明确指定。",
         prompt="template:amaidesu_minecraft_agent",
         required=("你自己同一时间只做一件事",),
     ),
