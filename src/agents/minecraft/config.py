@@ -30,34 +30,35 @@ class MinecraftContextConfig(ContextBudgetConfig):
         gt=0.0,
         le=1.0,
         title="窗口占比",
+        # 子类重声明不继承基类 FieldInfo（Pydantic v2），描述须就地重写
         description="预算占模型上下文窗口的比例",
     )
     max_tokens: int = Field(
         default=0,
         ge=0,
         title="预算上限",
-        description="请求预算上限，包含工具声明和当前状态，按本地分词估算；0 表示不封顶，预算按窗口比例（window_ratio）",
+        description="请求预算上限，计入工具声明与当前状态消息；0 表示不封顶，预算按窗口比例",
     )
     prepare_ratio: float = Field(
         default=0.7,
         gt=0.0,
         le=1.0,
         title="提前整理线",
-        description="达到这一比例后优先移出较早的完整操作组",
+        description="达到这一比例后优先移出较早的完整调用组",
     )
     target_ratio: float = Field(
         default=0.6,
         gt=0.0,
         lt=1.0,
         title="整理后回落线",
-        description="移出旧操作后希望回落到的预算比例",
+        description="移出较早的调用组后回落到的预算比例",
     )
     recent_turns: int = Field(
         default=6,
         ge=1,
         le=20,
         title="保留近期轮数",
-        description="整理时优先保留的最近操作组数",
+        description="整理时优先保留的最近调用组数",
         json_schema_extra={"x-ui-advanced": True},
     )
 
@@ -214,7 +215,7 @@ class MinecraftConfig(BaseConfig):
     context: MinecraftContextConfig = Field(
         default_factory=MinecraftContextConfig,
         title="上下文预算",
-        description="游戏任务时带给模型的上下文体积预算（超出部分整理成摘要）",
+        description="游戏任务时带给模型的上下文体积预算（超出部分按完整调用组移出，原文可分页查回）",
     )
     events_wait_ms: int = Field(
         default=25_000,

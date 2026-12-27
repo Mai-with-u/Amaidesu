@@ -63,7 +63,7 @@ def test_budget_lines_uncapped_when_max_tokens_zero() -> None:
 
 
 def test_target_ratio_must_stay_below_prepare_ratio() -> None:
-    """回落线不低于提前整理线时，检查点刚做完就会再次触发，配置期拦下。"""
+    """回落线不低于提前整理线时，刚整理完就会再次触发，配置期拦下。"""
     with pytest.raises(ValidationError):
         ContextBudgetConfig(prepare_ratio=0.5, target_ratio=0.5)
 

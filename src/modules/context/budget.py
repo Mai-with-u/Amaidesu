@@ -7,11 +7,15 @@
 
 三条预算线的含义（都以预算为基准换算）：
 
-- ``budget``：工作层涨到这里必须做检查点，再往上就逼近窗口安全线；
-- ``prepare``：越过这里就在后台提前准备检查点摘要，涨到 ``budget`` 时直接替换，
-  决策热路径不用停下来等摘要；
-- ``target``：检查点一次把工作层压回到这里，留出足够的追加空间，
+- ``budget``：工作层的历史体积上限——历史涨到这里就得靠整理压回去，
+  再往上就逼近窗口安全线；
+- ``prepare``：提前整理线——越过这里就开始整理较早的旧记录，不等涨满预算；
+- ``target``：整理后回落线——一次整理把工作层压回到这里，留出足够的追加空间，
   避免刚整理完又因几条新记录再整理一次。
+
+"整理"指把较早的旧记录移出工作层、腾出的空间留给新记录，具体动作由消费方
+实现：可按完整调用组把较早的组移进原文存档，模型按编号或关键词查询取回；
+也可由后台把工作层最老的一段写成前情提要章，写好后的下一窗换上。
 """
 
 from __future__ import annotations
@@ -47,23 +51,23 @@ class ContextBudgetConfig(BaseModel):
         gt=0.0,
         le=1.0,
         title="提前整理线",
-        description="达到预算的这一比例时在后台提前准备检查点摘要",
+        description="超过预算的这一比例就开始整理较早的旧记录，不等涨满预算",
     )
     target_ratio: float = Field(
         default=0.4,
         gt=0.0,
         lt=1.0,
         title="整理后回落线",
-        description="检查点把工作层压回到预算的这一比例",
+        description="一次整理把工作层压回到预算的这一比例",
     )
 
     @model_validator(mode="after")
     def _check_order(self) -> "ContextBudgetConfig":
-        """回落线必须低于提前整理线：否则一次检查点刚做完就又越过准备线，后台摘要会连轴转。"""
+        """回落线必须低于提前整理线：否则一次整理刚把工作层压回回落线，就又越过提前线再次触发，整理连轴转。"""
         if self.target_ratio >= self.prepare_ratio:
             raise ValueError(
                 f"target_ratio={self.target_ratio} 必须小于 prepare_ratio={self.prepare_ratio}："
-                "整理后回落线不低于提前整理线时，检查点刚做完就会再次触发"
+                "整理后回落线不低于提前整理线时，刚整理完就会再次触发"
             )
         return self
 
