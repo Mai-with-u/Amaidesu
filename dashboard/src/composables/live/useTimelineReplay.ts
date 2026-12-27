@@ -32,12 +32,13 @@
  * 与"完整归档"在界面上长得一样。
  *
  * keep-alive 生命周期与定时器：播放由单 setTimeout 链驱动（步进间隔按当前
- * 节奏与倍速计算），每次到点推进一步并按当前节奏重排；页面失活由视图层
- * 调 pause() 停表，重激活不自动续播（回放调试是主动操作，静默续播易误导）。
- * 组件卸载（onScopeDispose）停表并保留已载归档，退出回放（exit）才清空。
+ * 节奏与倍速计算），每次到点推进一步并按当前节奏重排；页面失活由本组合式
+ * 自行停表（onDeactivated → pause），重激活不自动续播（回放调试是主动操作，
+ * 静默续播易误导）。组件卸载（onScopeDispose）停表并保留已载归档，退出回放
+ * （exit）才清空。
  */
 
-import { computed, onScopeDispose, ref, watch, type Ref } from 'vue';
+import { computed, onDeactivated, onScopeDispose, ref, watch, type Ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { liveSessionsApi } from '@/api';
 import { getApiErrorMessage } from '@/utils/apiError';
@@ -291,6 +292,9 @@ export function useTimelineReplay(options: UseTimelineReplayOptions) {
     reset();
   }
 
+  // 页面在 keep-alive 内隐藏不卸载：失活即停表，定时器不在隐藏期间静默走完
+  //（重激活不自动续播，见头注释）；keep-alive 之外该钩子不触发，卸载兜底在下面
+  onDeactivated(pause);
   onScopeDispose(stopTimer);
 
   return {

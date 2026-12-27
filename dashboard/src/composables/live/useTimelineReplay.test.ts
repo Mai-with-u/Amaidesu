@@ -5,9 +5,13 @@
 // 播放定时器（按实际时间按真实时差推进 / 长空档压上限 / 按条目匀速 / 播到末尾自停）、
 // 倍速档位按节奏校验与切换节奏时夹取、单步步进（步进即暂停 + 边界钳制）、
 // 来源过滤只影响展示不改游标口径、跳跃定位、退出复位（原始明细与环节事实一并清空）、
-// 归档完整性标记（事件诊断数据被清理 / 翻页触顶未取尽）。
+// 归档完整性标记（事件诊断数据被清理 / 翻页触顶未取尽）、
+// keep-alive 失活停表（effectScope 不触发 deactivated，须挂真实组件验证）。
 
-import { effectScope, ref, type EffectScope, type Ref } from 'vue';
+// @vitest-environment happy-dom
+/* eslint-disable vue/one-component-per-file -- 测试需要 KeepAlive 宿主与消费组件 */
+import { defineComponent, h, KeepAlive, ref, type Ref } from 'vue';
+import { mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { liveSessionsApi } from '@/api';
@@ -79,12 +83,14 @@ function sessionItem(): LiveSessionItem {
 }
 
 describe('useTimelineReplay', () => {
-  let scope: EffectScope;
+  let wrapper: VueWrapper | null = null;
+  /** KeepAlive 内消费组件的显隐开关：v-if 切换触发 deactivated / activated */
+  let shown: Ref<boolean>;
   let agentFilter: Ref<'all' | AgentGroup>;
 
   beforeEach(() => {
     vi.useFakeTimers();
-    scope = effectScope();
+    shown = ref(true);
     agentFilter = ref('all');
     timelineMock.mockReset();
     // 环节执行事实默认空段：大部分用例不关心它，start 路径的并行拉取需要可用的响应
@@ -93,12 +99,27 @@ describe('useTimelineReplay', () => {
   });
 
   afterEach(() => {
-    scope.stop();
+    wrapper?.unmount();
+    wrapper = null;
     vi.useRealTimers();
   });
 
-  function mount() {
-    return scope.run(() => useTimelineReplay({ agentFilter }))!;
+  /** 在 KeepAlive 内挂载消费组件（失活停表等生命周期语义与生产一致） */
+  function mountReplay() {
+    let api!: ReturnType<typeof useTimelineReplay>;
+    const Consumer = defineComponent({
+      setup() {
+        api = useTimelineReplay({ agentFilter });
+        return () => h('div');
+      },
+    });
+    const Host = defineComponent({
+      setup() {
+        return () => h(KeepAlive, () => (shown.value ? h(Consumer) : null));
+      },
+    });
+    wrapper = mount(Host);
+    return api;
   }
 
   it('全量翻页载入：has_more 续翻前插，归档升序、游标落在第一条', async () => {
@@ -107,7 +128,7 @@ describe('useTimelineReplay', () => {
         timelineResponse([danmakuItem(6000, 'c'), danmakuItem(8000, 'd')], true),
       )
       .mockResolvedValueOnce(timelineResponse([danmakuItem(1000, 'a'), danmakuItem(3000, 'b')]));
-    const replay = mount();
+    const replay = mountReplay();
     await replay.start(sessionItem());
     expect(timelineMock).toHaveBeenCalledTimes(2);
     // 第二页以第一页最旧条目时刻为游标
@@ -123,7 +144,7 @@ describe('useTimelineReplay', () => {
     timelineMock.mockResolvedValue(
       timelineResponse([danmakuItem(1000, 'a'), danmakuItem(3000, 'b'), danmakuItem(5000, 'c')]),
     );
-    const replay = mount();
+    const replay = mountReplay();
     await replay.start(sessionItem(), 3000);
     expect(replay.cursor.value).toBe(1);
     expect(replay.visibleEntries.value).toHaveLength(2);
@@ -143,7 +164,7 @@ describe('useTimelineReplay', () => {
         ],
       },
     } as never);
-    const replay = mount();
+    const replay = mountReplay();
     await replay.start(sessionItem());
     // 原始明细 = 翻页拼好的整场条目（时间升序，含未成卡事件）
     expect(replay.rawItems.value.map(item => item.ts_ms)).toEqual([1000, 3000, 6000, 8000]);
@@ -163,7 +184,7 @@ describe('useTimelineReplay', () => {
       timelineResponse([danmakuItem(1000, 'a'), danmakuItem(2000, 'b')]),
     );
     rundownExecutionMock.mockRejectedValueOnce(new Error('down'));
-    const replay = mount();
+    const replay = mountReplay();
     await replay.start(sessionItem());
     expect(replay.phase.value).toBe('ready');
     expect(replay.totalCount.value).toBe(2);
@@ -172,7 +193,7 @@ describe('useTimelineReplay', () => {
 
   it('载入失败：提示错误并复位回空闲态', async () => {
     timelineMock.mockRejectedValue(new Error('boom'));
-    const replay = mount();
+    const replay = mountReplay();
     await replay.start(sessionItem());
     expect(ElMessage.error).toHaveBeenCalled();
     expect(replay.phase.value).toBe('idle');
@@ -184,7 +205,7 @@ describe('useTimelineReplay', () => {
     timelineMock.mockResolvedValue(
       timelineResponse([danmakuItem(1000, 'a'), danmakuItem(2000, 'b')]),
     );
-    const replay = mount();
+    const replay = mountReplay();
     await replay.start(sessionItem());
     replay.setPace('uniform');
     replay.setSpeed(1);
@@ -201,7 +222,7 @@ describe('useTimelineReplay', () => {
     timelineMock.mockResolvedValue(
       timelineResponse([danmakuItem(1000, 'a'), danmakuItem(3000, 'b'), danmakuItem(5000, 'c')]),
     );
-    const replay = mount();
+    const replay = mountReplay();
     await replay.start(sessionItem());
     expect(replay.pace.value).toBe('realtime');
     replay.setSpeed(4);
@@ -217,7 +238,7 @@ describe('useTimelineReplay', () => {
     timelineMock.mockResolvedValue(
       timelineResponse([danmakuItem(1000, 'a'), danmakuItem(1000 + 30 * 60_000, 'b')]),
     );
-    const replay = mount();
+    const replay = mountReplay();
     await replay.start(sessionItem());
     replay.setSpeed(1);
     replay.togglePlay();
@@ -232,7 +253,7 @@ describe('useTimelineReplay', () => {
     timelineMock.mockResolvedValue(
       timelineResponse([danmakuItem(1000, 'a'), danmakuItem(2000, 'b')]),
     );
-    const replay = mount();
+    const replay = mountReplay();
     await replay.start(sessionItem());
     // 实际时间档位含 64
     replay.setSpeed(64);
@@ -255,7 +276,7 @@ describe('useTimelineReplay', () => {
     timelineMock.mockResolvedValue(
       timelineResponse([danmakuItem(1000, 'a'), danmakuItem(2000, 'b'), danmakuItem(3000, 'c')]),
     );
-    const replay = mount();
+    const replay = mountReplay();
     await replay.start(sessionItem());
     replay.setPace('uniform');
     replay.setSpeed(1);
@@ -284,7 +305,7 @@ describe('useTimelineReplay', () => {
     timelineMock.mockResolvedValue(
       timelineResponse([danmakuItem(1000, 'a'), danmakuItem(2000, 'b'), danmakuItem(3000, 'c')]),
     );
-    const replay = mount();
+    const replay = mountReplay();
     await replay.start(sessionItem());
     replay.stepForward();
     replay.stepForward();
@@ -301,7 +322,7 @@ describe('useTimelineReplay', () => {
     timelineMock.mockResolvedValue(
       timelineResponse([danmakuItem(1000, 'a'), danmakuItem(3000, 'b'), danmakuItem(5000, 'c')]),
     );
-    const replay = mount();
+    const replay = mountReplay();
     await replay.start(sessionItem());
     replay.setPace('uniform');
     replay.setSpeed(1);
@@ -320,7 +341,7 @@ describe('useTimelineReplay', () => {
 
   it('空归档：提示没有可回放的归档并复位空闲态', async () => {
     timelineMock.mockResolvedValue(timelineResponse([]));
-    const replay = mount();
+    const replay = mountReplay();
     await replay.start(sessionItem());
     expect(ElMessage.error).toHaveBeenCalledWith('该场次没有可回放的归档');
     expect(replay.phase.value).toBe('idle');
@@ -332,7 +353,7 @@ describe('useTimelineReplay', () => {
     timelineMock
       .mockResolvedValueOnce(timelineResponse([danmakuItem(6000, 'c')], true, true))
       .mockResolvedValueOnce(timelineResponse([danmakuItem(1000, 'a')]));
-    const replay = mount();
+    const replay = mountReplay();
     await replay.start(sessionItem());
     expect(replay.pruned.value).toBe(true);
     expect(replay.truncated.value).toBe(false);
@@ -341,10 +362,38 @@ describe('useTimelineReplay', () => {
   it('翻页触顶：仍有更早历史时标记归档被截断', async () => {
     // 每页都回报还有更早页，翻页到上限仍没取尽
     timelineMock.mockResolvedValue(timelineResponse([danmakuItem(1000, 'a')], true));
-    const replay = mount();
+    const replay = mountReplay();
     await replay.start(sessionItem());
     expect(timelineMock).toHaveBeenCalledTimes(50);
     expect(replay.truncated.value).toBe(true);
     expect(replay.pruned.value).toBe(false);
+  });
+
+  it('keep-alive 失活即停表：隐藏期间定时器不走，重激活不自动续播', async () => {
+    timelineMock.mockResolvedValue(
+      timelineResponse([danmakuItem(1000, 'a'), danmakuItem(2000, 'b'), danmakuItem(3000, 'c')]),
+    );
+    const replay = mountReplay();
+    await replay.start(sessionItem());
+    replay.setPace('uniform');
+    replay.setSpeed(1);
+    replay.togglePlay();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(replay.cursor.value).toBe(1);
+    expect(replay.playing.value).toBe(true);
+
+    // 切页隐藏（keep-alive 失活）：播放态归位，隐藏期间定时器静默走完不发生
+    shown.value = false;
+    await wrapper!.vm.$nextTick();
+    expect(replay.playing.value).toBe(false);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(replay.cursor.value).toBe(1);
+
+    // 重激活不自动续播（回放调试是主动操作，静默续播易误导）
+    shown.value = true;
+    await wrapper!.vm.$nextTick();
+    expect(replay.playing.value).toBe(false);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(replay.cursor.value).toBe(1);
   });
 });
