@@ -50,7 +50,7 @@ async def test_speech_between_counts_exempts_idle_round() -> None:
     assert "[自主推进]" in _texts(messages)
     assert agent.observation()["lead_empty_turns"] == 1
 
-    # 两次收口之间主播播出一句话（口播回执到达）
+    # 两次空轮计数之间主播播出一句话（口播回执到达）
     clock.advance(1.0)
     agent.receive_spoken_echo("欢迎新来的观众", source="planner", timestamp_ms=0)
 

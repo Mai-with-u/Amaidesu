@@ -370,7 +370,7 @@ class AudioDeviceManager:
             self.logger.debug("音频播放完成")
 
         except asyncio.CancelledError:
-            # 取消即刻截断在播全量音频并收口分接会话，防止继续出声或口型残留
+            # 取消即刻截断在播全量音频并关闭分接会话，防止继续出声或口型残留
             try:
                 sd.stop()
             except Exception as exc:  # noqa: BLE001 - 取消收尾仅记日志，继续状态复位并重抛 CancelledError

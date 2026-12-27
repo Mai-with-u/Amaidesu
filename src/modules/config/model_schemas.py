@@ -701,5 +701,5 @@ __all__ = [
     "ModelConfig",
 ]
 
-# 向后兼容别名（测试与下游导入平滑迁移；T20 收口时全量更新）
+# 向后兼容别名（测试与下游导入平滑迁移；T20 收尾时全量更新）
 ModelConfig = ModelRootConfig

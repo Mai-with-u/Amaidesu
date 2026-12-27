@@ -1,4 +1,4 @@
-# ADR-032：LLM 运行时边界与入口收口
+# ADR-032：LLM 运行时边界与入口收敛
 
 - 状态：已采纳（2026-09-13 定案并实现）
 - 日期：2026-09-13
@@ -16,7 +16,7 @@ LLM 运行时是全系统唯一"每个决策都经过"的热路径，但它的�
 
 ## 决策（Decision）
 
-核心一句：**模块按"编排 / 通道 / 中立模型"切开；入口收口为 `generate` + `generate_vision` 两方法；profile 绑定在代码显式声明、用途集合封闭；参数归一化只做读取面。**
+核心一句：**模块按"编排 / 通道 / 中立模型"切开；入口收敛为 `generate` + `generate_vision` 两方法；profile 绑定在代码显式声明、用途集合封闭；参数归一化只做读取面。**
 
 ### 模块边界
 
@@ -28,7 +28,7 @@ LLM 运行时是全系统唯一"每个决策都经过"的热路径，但它的�
 - 按错误类型重试：可重试错误才重试，400 类直接切下一模型；
 - 流式：首 token 前可 failover，首 token 后只能中止；流式同样受 hard_timeout 约束。
 
-### 入口收口
+### 入口收敛
 
 对外仅两方法：`generate(input, *, profile, system, tools, temperature, max_tokens, on_delta, interrupt)` 与 `generate_vision(prompt, images, *, profile, system, interrupt)`。`input` 收 `str | list[消息]`，Engine 归一化到 payload；流式经 `on_delta` 回调；删 `stream_chat` / `simple_*` / `chat_fast` / 查询接口 10 方法（生产零调用方，将来需要再加）。6 个消费方调用点一次性迁移。
 

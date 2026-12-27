@@ -79,7 +79,7 @@ class CallObserver:
         self._model_index = model_index
         # 价格表（{model_identifier: {price_in, price_out, ...}}），费用计算唯一口径（按引用共享）
         self._model_prices = model_prices
-        # 在途写入落库计数与收敛事件：停机关闭 SQLite 前经此等待所有写库收口，避免提前关库丢数据
+        # 在途写入落库计数与收敛事件：停机关闭 SQLite 前经此等待所有写库完成，避免提前关库丢数据
         self._writes_in_flight: int = 0
         self._writes_idle = asyncio.Event()
         self._writes_idle.set()

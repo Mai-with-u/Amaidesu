@@ -303,7 +303,7 @@ export function isFrameworkCommentaryCard(entry: ShowEntry): boolean {
 }
 
 /** framework_commentary 卡头行的受理徽标文案（已播出/已记录·节流等同义），
- *  映射规则统一收口在 liveFeed.leadCommentaryBadge */
+ *  映射规则统一收在 liveFeed.leadCommentaryBadge */
 export function frameworkCommentaryBadge(_args: unknown, result: unknown): string {
   return leadCommentaryBadge(commentaryResultOf(result));
 }

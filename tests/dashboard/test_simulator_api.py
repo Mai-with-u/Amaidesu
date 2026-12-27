@@ -163,7 +163,7 @@ def test_enable_without_factory_fails_with_guidance(mount) -> None:
 
 
 async def test_disable_stops_service_and_persists_config(mount, initialized_config, store, session_manager) -> None:
-    """停用 = 停循环 + 拆卸服务 + enabled 写回 false；人手开的场次不替人收口；未装配时幂等。"""
+    """停用 = 停循环 + 拆卸服务 + enabled 写回 false；人手开的场次不替人结束；未装配时幂等。"""
     factory = _make_factory(store, initialized_config, llm=FakeLLMService(), session_manager=session_manager)
     client = mount(config_service=initialized_config, simulator_factory=factory)
     rehearsal_pk = await session_manager.open_session(kind=SESSION_KIND_REHEARSAL, title="彩排")

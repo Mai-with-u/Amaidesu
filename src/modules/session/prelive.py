@@ -119,7 +119,7 @@ class PreliveCoordinator:
             return self._config
 
     def bind_events(self) -> None:
-        """订阅开播/下播事件，用于外部直接开播时自动收口候场、或维护期间下播时清理维护态。"""
+        """订阅开播/下播事件，用于外部直接开播时自动撤掉候场、或维护期间下播时清理维护态。"""
         if self._events_bound:
             return
         self._event_bus.on(CoreEvents.LIVE_STARTED, self._on_live_started, model_class=LiveStartedPayload)
@@ -227,7 +227,7 @@ class PreliveCoordinator:
                 await self._begin_maigo_prelive()
                 await self._emit_prelive("started")
             except Exception:
-                # 状态已落地后的失败按未进入候场收口：清状态、解除封堵再上抛
+                # 状态已落地后的失败按未进入候场处理：清状态、解除封堵再上抛
                 self._state = PreliveState()
                 self._attribution_blocked = False
                 raise
@@ -399,7 +399,7 @@ class PreliveCoordinator:
     # -------------------- 停止与计时 --------------------
 
     async def stop(self) -> None:
-        """停机：退订事件、取消计时任务；候场未收口时作废预签出并解除归属阻断。"""
+        """停机：退订事件、取消计时任务；候场未结束时作废预签出并解除归属阻断。"""
         self.unbind_events()
         async with self._lock:
             self._cancel_task()
@@ -428,7 +428,7 @@ class PreliveCoordinator:
             return
         async with self._lock:
             if self._state.active:
-                logger.info("检测到外部直接开启直播，自动收口并取消当前候场")
+                logger.info("检测到外部直接开启直播，自动撤掉并取消当前候场")
                 await self._cancel_locked()
 
     async def _on_live_ended(self, event_name: str, payload: LiveEndedPayload, source: str) -> None:

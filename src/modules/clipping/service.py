@@ -232,7 +232,7 @@ class ClippingService:
         logger.info("ClippingService 已订阅 live.ended（下播后自动 AI 选段）")
 
     def stop(self) -> None:
-        """摘除订阅（进程收口用）。"""
+        """摘除订阅（进程停机时用）。"""
         if not self._subscribed:
             return
         self._event_bus.off(CoreEvents.LIVE_ENDED, self._on_live_ended)

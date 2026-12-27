@@ -21,16 +21,16 @@
   （空场次不留行）；
 - 场次可删除（级联清明细），调试产生的场次随手清理。
 
-## 中断残留场次：待决，不自动收口
+## 中断残留场次：待决，不自动收尾
 
 进程未正常退出（崩溃 / kill / 断电）会在库里留下未结算的"进行中"场次行。
 启动期把它们标为**待决残留**（``pending_residual_pks``），不补结束时间也不
-广播事件——收口还是续播交用户拍板（WebUI 弹窗），无人拍板就一直保持待决：
+广播事件——收尾还是续播交用户拍板（WebUI 弹窗），无人拍板就一直保持待决：
 
 - **续播**（``resume_session``）：把该行接回为本进程的进行中场次（纯内存
   操作，行本来就是未结算态），广播 ``live.started(resumed=True)``——归属
   解析、落库、主播对话历史全部接上，同一场直播不被切断；
-- **收尾**（``discard_residual``）：沿用收口语义补结束时间为最后活动时刻，
+- **收尾**（``discard_residual``）：沿用旧版自动收尾的语义补结束时间为最后活动时刻，
   不广播事件（主播本进程从未在播这一场，不触发道别与收播整理）；
 - **开新场**（``open_session``）：待决残留自动收尾——用户用行动投了
   "不续播"的票，残留行不该一直挂着。
@@ -173,7 +173,7 @@ class LiveSessionManager:
     # -------------------- 生命周期 --------------------
 
     async def start(self) -> None:
-        """启动：检出上次未正常退出的残留场次，标为待决（不自动收口）。幂等。"""
+        """启动：检出上次未正常退出的残留场次，标为待决（不自动收尾）。幂等。"""
         if self._started:
             return
 
@@ -200,7 +200,7 @@ class LiveSessionManager:
         )
 
     async def stop(self) -> None:
-        """停止（进程退出收口由 run_shutdown 显式调 close_session，这里仅复位标记）。"""
+        """停止（进程退出时的关闭由 run_shutdown 显式调 close_session，这里仅复位标记）。"""
         self._started = False
 
     # -------------------- 显式场次生命周期 --------------------
@@ -346,7 +346,7 @@ class LiveSessionManager:
                 return False
             row = await self._sessions.get_live_session(live_session_id=live_session_id)
             if row is None or row.ended_at_ms is not None:
-                # 行已被并发删除或收口：清掉过期待决标记，按不存在处理
+                # 行已被并发删除或结束：清掉过期待决标记，按不存在处理
                 self._pending_residual_pks.remove(live_session_id)
                 return False
             self._active_pk = row.id
@@ -398,7 +398,7 @@ class LiveSessionManager:
     async def discard_residual(self, live_session_id: int) -> bool:
         """收尾待决残留场次：补结束时间为最后活动时刻，不广播事件。
 
-        主播本进程从未在播这一场，不触发道别与收播整理（与旧版启动自动收口
+        主播本进程从未在播这一场，不触发道别与收播整理（与旧版启动时自动收尾
         行为一致）。不是待决残留（已续播/已收尾/行已删）时返回 False。
         """
         async with self._lock:
@@ -509,7 +509,7 @@ class LiveSessionManager:
         return True
 
     def _reset_active(self) -> None:
-        """清空进行中场次的内存态（结算、收口与幂等重入路径共用）。"""
+        """清空进行中场次的内存态（结算、关闭与幂等重入路径共用）。"""
         self._active_pk = None
         self._active_source = ""
         self._active_kind = None
@@ -522,8 +522,8 @@ class LiveSessionManager:
     async def delete_session(self, live_session_id: int) -> bool:
         """删除场次（级联清明细）。进行中场次先自动结束再删。
 
-        目标行不存在返回 False——注意进行中的空场次在收口阶段即被整行
-        丢弃，本方法先探明行存在再收口，避免"收口即删光 → DELETE 落空"
+        目标行不存在返回 False——注意进行中的空场次在结束阶段即被整行
+        丢弃，本方法先探明行存在再结束，避免"结束即删光 → DELETE 落空"
         被误报为不存在。
         """
         async with self._lock:

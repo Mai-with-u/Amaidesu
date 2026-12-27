@@ -522,7 +522,7 @@ async def resume_session(
         )
     resumed = await manager.resume_session(session_id)
     if not resumed:
-        raise HTTPException(status_code=409, detail=f"场次 {session_id} 续播失败（行已被删除或收口）")
+        raise HTTPException(status_code=409, detail=f"场次 {session_id} 续播失败（行已被删除或已结束）")
     return SessionActionResponse(success=True, detail="场次已续播，直播从中断处继续")
 
 
@@ -532,7 +532,7 @@ async def discard_residual_session(
     server: ServerDep,
     manager: SessionManagerDep,  # noqa: B008
 ) -> SessionActionResponse:
-    """收尾待决残留场次：补结束时间为最后活动时刻（等价于旧版启动自动收口）。"""
+    """收尾待决残留场次：补结束时间为最后活动时刻（等价于旧版启动时的自动收尾）。"""
     discarded = await manager.discard_residual(session_id)
     if not discarded:
         raise HTTPException(status_code=404, detail=f"场次 {session_id} 不是待决残留场次")

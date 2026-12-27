@@ -94,7 +94,7 @@ class EventQueryReader:
             key=lambda record: record.timestamp_ms,
         )
         # 文件侧只负责比环形最老记录更早的年代（环形为空则整个窗口），
-        # 避免与环形重复；before 游标进一步收口
+        # 避免与环形重复；before 游标进一步收紧上界
         bounds = [bound for bound in (before_timestamp_ms, ring[0].timestamp_ms if ring else None) if bound is not None]
         file_upper = min(bounds) if bounds else end_ms
 

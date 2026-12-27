@@ -28,7 +28,7 @@ vi.mock('@/api', () => ({
 import { useEventsStore } from '@/stores/events';
 
 /** 构造一条实时事件消息（WS 协议：总线事件带 kind="event"）。
- *  type 允许合成词汇（去重/排序测试不依赖真实事件名），显式断言 = 线上字符串按契约收口 */
+ *  type 允许合成词汇（去重/排序测试不依赖真实事件名），显式断言 = 线上字符串按契约锁定 */
 function makeMessage(
   overrides: Partial<Omit<WebSocketMessage, 'type'>> & { type: string },
 ): WebSocketMessage {

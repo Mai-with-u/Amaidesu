@@ -317,9 +317,9 @@ async def test_delete_session_cascades_detail_rows(store: SQLiteDatabase, bus: E
 
 
 async def test_startup_marks_dangling_sessions_pending(store: SQLiteDatabase, bus: EventBus) -> None:
-    """上次进程未正常退出的"进行中"显式场次，启动时标为待决（不自动收口）。
+    """上次进程未正常退出的"进行中"显式场次，启动时标为待决（不自动收尾）。
 
-    收口还是续播交用户拍板：行保持未结算态、不广播事件；待决期间
+    收尾还是续播交用户拍板：行保持未结算态、不广播事件；待决期间
     ``resolve_pk()`` 返回 None，下游落库路径照旧跳过。
     """
     dangling = await store.sessions.insert_live_session(started_at_ms=1_000, source="manual")
@@ -335,7 +335,7 @@ async def test_startup_marks_dangling_sessions_pending(store: SQLiteDatabase, bu
     assert manager.pending_residual_pks == [dangling]
     row = await store.sessions.get_live_session(live_session_id=dangling)
     assert row is not None
-    assert row.ended_at_ms is None, "待决残留不得被启动自动收口"
+    assert row.ended_at_ms is None, "待决残留不得被启动自动收尾"
     assert manager.active_pk is None
     assert collector.started == [], "待决残留不广播 live.started"
 

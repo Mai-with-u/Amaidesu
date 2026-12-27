@@ -291,7 +291,7 @@ async def test_start_rejects_conflicts() -> None:
 
 
 async def test_sync_phase_external_open_and_live_ended_cleanup() -> None:
-    """加时与维护同步 MaiGO 阶段；外部直接开播收口候场；维护中直接下播清维护态。"""
+    """加时与维护同步 MaiGO 阶段；外部直接开播撤掉候场；维护中直接下播清维护态。"""
     bus = EventBus()
     clock = _Clock()
     manager = _FakeSessionManager()

@@ -946,7 +946,7 @@ class ReActMixin:
         return _StepFlow.NEXT_STEP
 
     async def _finish_turn_without_tools(self, loop: _BatchStepState, content: str) -> _StepFlow:
-        """无工具调用的收口：走当前模式的终止语义，给过推进提醒则带着提醒进入下一步。"""
+        """无工具调用的终止：走当前模式的终止语义，给过推进提醒则带着提醒进入下一步。"""
         delivery_reminded_before = self._task_run_state.delivery_reminded
         if not await self._end_without_tool_calls(loop.messages, content, loop.steps, loop.action_reminded):
             return _StepFlow.END_BATCH

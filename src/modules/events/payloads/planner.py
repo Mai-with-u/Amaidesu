@@ -38,7 +38,7 @@ class PlannerDecisionPayload(BasePayload):
     决策轮记录事件 Payload（每轮两阶段决策结束发一条，成功/失败/静默全覆盖）
 
     事件名：``planner.decision``
-    发布者：StreamerAgent（``_make_two_stage_decision`` 收口处）
+    发布者：StreamerAgent（``_make_two_stage_decision`` 完成处）
     订阅者：观察器（决策卡渲染）、事件历史（回看）、互动分析（reply_to_message_id）
 
     该事件是"主播为什么这么做"的可观测事实：触发原因、决策结论、失败原因

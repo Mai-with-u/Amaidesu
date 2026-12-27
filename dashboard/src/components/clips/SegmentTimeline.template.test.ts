@@ -52,7 +52,7 @@ describe('切片段时间轴交互', () => {
     expect(sfcSource).toContain('@pointerdown="onTrackPointerDown"');
   });
 
-  it('单击空白跳转：整体走 scrub 序列落地（seekPreviewTo 收口，函数体守护在 usePreviewSeek 测试）', () => {
+  it('单击空白跳转：整体走 scrub 序列落地（序列终点是 seekPreviewTo，函数体守护在 usePreviewSeek 测试）', () => {
     expect(sfcSource).toContain("(e: 'seek', startMs: number): void;");
     expect(clipsSource).toContain('@seek="seekPreviewTo"');
   });

@@ -1115,7 +1115,7 @@ async def test_cancelling_waiting_caller_does_not_cancel_settlement(
 async def test_cancel_inflight_stops_shielded_settlement_tasks(
     store: SQLiteDatabase, prompt_manager: PromptManager
 ) -> None:
-    """停机收口：在途整理任务被显式取消并等它们退出，不再带着落库动作跑下去。
+    """停机收尾：在途整理任务被显式取消并等它们退出，不再带着落库动作跑下去。
 
     整理任务的等待方经 shield 护住底层任务，取消外层等待不会取消它；停机随后
     关库，所以必须显式取消底层任务，否则停止返回后仍有写库动作落在已关闭的库上。

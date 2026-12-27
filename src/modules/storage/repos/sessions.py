@@ -388,7 +388,7 @@ class SessionRepo(BaseRepo):
     async def list_dangling_live_sessions(self) -> List[LiveSession]:
         """列出未结算的显式场次（ended_at_ms IS NULL）。
 
-        用于启动期收口：上次进程未正常退出的残留"进行中"场次。
+        用于启动期检出残留场次：上次进程未正常退出的"进行中"场次。
         """
 
         def _exec() -> List[LiveSession]:

@@ -28,7 +28,7 @@ v2.0.0 重构以来项目没有任何发布动作：仓库零 git tag，main 停
 
 ### 在 main 上定版（并入 main 后再 bump + tag）
 
-**拒绝**。main 产生独立 commit 后与开发主线历史分叉，下次收口需把 release commit 反向并回开发线；tag 落在开发主线历史之外，`git log vX..vY` 区间查询失真。
+**拒绝**。main 产生独立 commit 后与开发主线历史分叉，下次收尾需把 release commit 反向并回开发线；tag 落在开发主线历史之外，`git log vX..vY` 区间查询失真。
 
 ### WebUI 独立版本号（前端自持 APP_VERSION）
 
@@ -46,7 +46,7 @@ v2.0.0 重构以来项目没有任何发布动作：仓库零 git tag，main 停
 
 - 版本号单一声明处，dashboard 显示自动跟随 pyproject，无第二处需要同步。
 - main 的 tip 永远指向最新发布，历史一条直线，永不冲突；两次发布之间 main 落后于开发主线（接受：main 的语义是"最新发布在哪"，不是"最新代码在哪"）。
-- 发布是一次显式手工动作（写 CHANGELOG + bump + tag + 快进 main），操作见发布指南；节奏为里程碑驱动，task 收口并入 dev 不等于发布。
+- 发布是一次显式手工动作（写 CHANGELOG + bump + tag + 快进 main），操作见发布指南；节奏为里程碑驱动，task 收尾并入 dev 不等于发布。
 - 后续若出现 PyPI 分发或自动化发布需求，再评估 pre-release 后缀与 CI 化。
 
 ## 参考

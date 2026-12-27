@@ -173,7 +173,7 @@ export function groupEvidence(evidence: ProblemFeedbackEvidence[]): EvidenceSect
     sections.push({
       type: 'unknown',
       title: evidenceSectionTitle('unknown'),
-      // 未知条目整个保留原样；按 UnknownEvidence 形状收口（type 之外的键随内容走）
+      // 未知条目整个保留原样；按 UnknownEvidence 形状归拢（type 之外的键随内容走）
       items: unknownItems as UnknownEvidence[],
     });
   }

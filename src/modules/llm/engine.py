@@ -1604,7 +1604,7 @@ class LLMManager:
         return self._in_flight_calls + self._observer.writes_in_flight
 
     async def wait_in_flight_settled(self, *, timeout_s: float = 5.0) -> bool:
-        """等待在途 LLM 调用与 CallObserver 写入落库全部收敛；全部收口返回 True，超时返回 False。
+        """等待在途 LLM 调用与 CallObserver 写入落库全部收敛；全部完成返回 True，超时返回 False。
 
         停机清理在关闭 SQLite 连接管理器之前调用本方法，防止刚返回的在途调用写库撞到已关闭的库。
         """

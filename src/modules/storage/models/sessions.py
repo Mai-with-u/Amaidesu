@@ -2,7 +2,7 @@
 
 ``live_sessions`` 一行 = 一场直播（有开始/结束边界），主键自增；房间/频道
 是普通属性列。本文件是该表读取结果的持久化契约，被主播 Agent（场次档案）、
-session 管理器（残留收口/结算）、Dashboard 场次 API、复盘聚合与
+session 管理器（残留收尾/结算）、Dashboard 场次 API、复盘聚合与
 maibot_sync 整场记录共同消费，依赖方向一律向下。
 
 ``LiveSessionListItem`` 是列表读面的派生行：在表行之上附加一条消息数

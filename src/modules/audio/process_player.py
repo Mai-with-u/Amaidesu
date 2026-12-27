@@ -185,7 +185,7 @@ class ProcessAudioDeviceManager:
             return False
         exitcode = proc.exitcode if proc is not None else None
         self.logger.warning(f"音频播放子进程已死亡 (exitcode={exitcode})，重启子进程")
-        # 死亡子进程的会话按中止结算：分接收口，欠载统计按最后缓存值保留
+        # 死亡子进程的会话按中止结算：清理分接会话，欠载统计按最后缓存值保留
         self._teardown_local_session()
         with self._state_lock:
             self._cached_buffered_frames = 0
@@ -387,7 +387,7 @@ class ProcessAudioDeviceManager:
         self._sink_thread = None
 
     def _teardown_local_session(self) -> None:
-        """收口主进程侧会话状态（分接泵、监控），不动子进程。"""
+        """清理主进程侧会话状态（分接泵、监控），不动子进程。"""
         if self._sink_session_open:
             self._sink_drop.set()
             self._finish_sink_pump()

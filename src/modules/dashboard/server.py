@@ -581,7 +581,7 @@ class DashboardServer:
         return f"http://{self.host}:{self.port}"
 
     async def graceful_restart(self) -> None:
-        """重启整个服务进程：拉起新实例 → 限时清理当前进程 → os._exit 收口。
+        """重启整个服务进程：拉起新实例 → 限时清理当前进程 → os._exit 退出。
 
         先拉起新进程再清理旧进程：旧进程的 stop/清理序列只需几百毫秒即可完成，
         而新进程的 Python 解释器冷启动加应用装配需要数秒，新进程绑定端口时旧
@@ -620,7 +620,7 @@ class DashboardServer:
         await self._exit_after_guarded_cleanup(reason="热重启")
 
     async def graceful_shutdown(self) -> None:
-        """关闭整个服务进程：限时清理当前进程 → 释放单实例锁 → os._exit 收口。
+        """关闭整个服务进程：限时清理当前进程 → 释放单实例锁 → os._exit 退出。
 
         与 ``graceful_restart`` 共用清理序列与守卫（``_exit_after_guarded_cleanup``），
         区别只在是否拉起新进程：关闭后没有新实例接管，服务保持停止直到再次手动启动。
@@ -631,9 +631,9 @@ class DashboardServer:
         await self._exit_after_guarded_cleanup(reason="服务关闭")
 
     async def _exit_after_guarded_cleanup(self, *, reason: str) -> None:
-        """限时执行停机清理序列，收口后释放单实例锁并退出进程。
+        """限时执行停机清理序列，完成后释放单实例锁并退出进程。
 
-        无论正常收口、超时强退还是清理链路抛异常，都先留证再退出，严禁进程滞留。
+        无论正常收尾、超时强退还是清理链路抛异常，都先留证再退出，严禁进程滞留。
         """
 
         def _release_lock_safely() -> None:

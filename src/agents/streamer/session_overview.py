@@ -88,7 +88,7 @@ _FINAL_FACT_INVALIDATION_RE = re.compile(
 
 
 def _sanitize_overview(text: str) -> str:
-    """清洗概览外壳并收口到紧凑篇幅：剥去标题前缀与成对引号、折叠多余空行、超限按句末标点回退截断。"""
+    """清洗概览外壳并压缩到紧凑篇幅：剥去标题前缀与成对引号、折叠多余空行、超限按句末标点回退截断。"""
     cleaned = str(text or "").strip()
     if not cleaned:
         return ""
@@ -111,7 +111,7 @@ def _sanitize_overview(text: str) -> str:
 
 
 def _sanitize_title(text: str) -> str:
-    """清洗标题外壳并收口到短句：只取第一行，剥掉包裹引号、"标题："前缀与句末标点，超长时按分隔符回退截断。"""
+    """清洗标题外壳并压缩到短句：只取第一行，剥掉包裹引号、"标题："前缀与句末标点，超长时按分隔符回退截断。"""
     cleaned = str(text or "").strip()
     if not cleaned:
         return ""

@@ -27,7 +27,7 @@ export function buildReplayEntries(items: SessionTimelineItem[]): ShowEntry[] {
     const id = `rp-${entry.ts_ms}-${index}`;
     if (entry.kind === 'event') {
       const data = isRecord(entry.data) ? entry.data : {};
-      // REST 边界：event_type 是线上字符串，词汇由后端契约测试守护，此处显式收口
+      // REST 边界：event_type 是线上字符串，词汇由后端契约测试守护，此处显式断言转型
       feedEvents.push({
         id,
         type: str(entry.event_type) as WsMessageType,

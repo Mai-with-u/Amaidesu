@@ -481,7 +481,7 @@ class McpClient:
                         f"MCP server '{self.name}' 工具 '{tool_name}' 重试后业务错误（连接保持）: {retry_exc}"
                     )
                     raise
-                except Exception as retry_exc:  # noqa: BLE001 - 重试仍失败则直接按原语义收口，绝不循环
+                except Exception as retry_exc:  # noqa: BLE001 - 重试仍失败则直接按原语义返回，绝不循环
                     logger.warning(
                         f"MCP server '{self.name}' 重连后重试工具 '{tool_name}' 仍失败: "
                         f"{type(retry_exc).__name__}: {retry_exc}"

@@ -11,7 +11,7 @@ import { groupDecisionRounds, type DecisionEvent } from '@/utils/decisionRounds'
 
 let seq = 0;
 
-/** 构造事件（events store 入口形状：WS 消息 + 去重 id）。type 允许合成词汇，显式断言 = 线上字符串按契约收口 */
+/** 构造事件（events store 入口形状：WS 消息 + 去重 id）。type 允许合成词汇，显式断言 = 线上字符串按契约锁定 */
 function evt(type: string, data: Record<string, unknown>, tsMs = 1000): DecisionEvent {
   seq += 1;
   return { id: `e${seq}`, type: type as WsMessageType, timestamp_ms: tsMs, data };

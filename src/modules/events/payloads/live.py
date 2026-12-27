@@ -10,7 +10,7 @@
 
 - ``live.started``：显式场次开启（手动开启 / 模拟器回放自动开启 / 断线续播）。
   默认场次不复用：本事件只在显式 ``open_session`` 或 ``resume_session`` 时发布。
-- ``live.ended``：显式场次结束（手动结束 / 进程退出收口 / 回放结束 / 删除进行中场次前
+- ``live.ended``：显式场次结束（手动结束 / 进程退出时关闭 / 回放结束 / 删除进行中场次前
   先结束）。
 
 字段约束：
@@ -87,7 +87,7 @@ class LiveEndedPayload(BasePayload):
     直播场次结束事件 Payload
 
     事件名：``live.ended``
-    发布者：LiveSessionManager（``close_session`` / 进程退出收口）
+    发布者：LiveSessionManager（``close_session`` / 进程退出时关闭）
     订阅者：观察器、事件历史
 
     Attributes:

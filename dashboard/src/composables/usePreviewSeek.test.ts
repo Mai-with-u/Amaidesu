@@ -272,7 +272,7 @@ describe('usePreviewSeek', () => {
 
     // 结构守护（自 SegmentTimeline.template.test.ts 随代码迁来）：松手跳转带
     // holdPause=true，本次加载不自动开播（行为级测试在 ClipPreviewPlayer.test.ts）
-    it('onScrubEnd 以 holdPause=true 收口到 seekPreviewTo', () => {
+    it('onScrubEnd 以 holdPause=true 落到 seekPreviewTo', () => {
       expect(source).toMatch(
         /function onScrubEnd\(ms: number\): void \{\s*seekPreviewTo\(ms, true\);/,
       );

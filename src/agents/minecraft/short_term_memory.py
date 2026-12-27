@@ -542,7 +542,7 @@ class SessionShortTermMemory:
         return changed
 
     async def flush_embeddings(self) -> None:
-        """等待所有在途后台嵌入任务完成（同时补算同步期尚未启动的非私聊条目，便于单测与停机收口）。"""
+        """等待所有在途后台嵌入任务完成（同时补算同步期尚未启动的非私聊条目，便于单测与停机收尾）。"""
         if self._embedding is not None:
             for entry in self._iter_entries(None):
                 if not entry.private and entry.vector is None:

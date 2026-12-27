@@ -224,7 +224,7 @@ const commentary = computed<FrameworkCommentarySummary | null>(() => {
   return summary.summary && summary.accepted !== undefined ? summary : null;
 });
 
-/** 状态徽标：按受理回执语义显示已播出/已记录·节流等（映射收口在 liveFeed） */
+/** 状态徽标：按受理回执语义显示已播出/已记录·节流等（映射集中在 liveFeed） */
 const commentaryBadge = computed(() => {
   const s = commentary.value;
   if (!s) return null;

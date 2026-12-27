@@ -27,7 +27,7 @@ from src.modules.utils.time_utils import now_ms
 @register_event(CoreEvents.AGENT_PROMPTED)
 class AgentPromptedPayload(BasePayload):
     """
-    递话受理事件 Payload（两条调用面同点收口：运营 REST / framework_prompt 原语）。
+    递话受理事件 Payload（两条调用面同点汇入：运营 REST / framework_prompt 原语）。
 
     Attributes:
         target: 目标 Agent 注册名（递话送达对象）

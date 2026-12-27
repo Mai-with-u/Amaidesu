@@ -107,7 +107,7 @@ class DecisionLatency(BaseModel):
 
     口径：``planner.verdict``（表达生成之前发出）与 ``streamer.speech`` 按
     ``round_id`` 关联，取 speech 时刻减 verdict 时刻。不做事件流时序配对
-    （speech 先于本轮 decision 收口发出，按先后猜配对会系统性错位）；也不取
+    （speech 先于本轮 decision 完成就发出，按先后猜配对会系统性错位）；也不取
     decision 自带的 ``total_duration_ms``（那是整轮总耗时，含思考与收尾，
     不是定稿→开口）。
     """

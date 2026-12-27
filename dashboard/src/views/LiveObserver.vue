@@ -1078,7 +1078,7 @@ watch(interventionTarget, target => {
 
 // minecraft 的进行中任务（紧循环：发话→看任务→取消），展示并入备忘录状态条与浮层。
 // 任务目标固定为 minecraft（条上展示的就是麦麦的任务），不随干预目标切换；
-// 数据流与 Agent 页任务板同源（useAgentTasks），取消前的确认微流程也同源收口
+// 数据流与 Agent 页任务板同源（useAgentTasks），取消前的确认微流程也由它提供
 const minecraftTaskTarget = ref(MINECRAFT_AGENT_NAME);
 const { runningTasks, cancelTaskWithConfirm: cancelTask } = useAgentTasks(minecraftTaskTarget);
 

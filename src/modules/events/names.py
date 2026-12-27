@@ -281,7 +281,7 @@ class CoreEvents:
     GAME_CHAT_WILDCARD = "game.chat.#"
 
     # ========== v2 语义域事件（agent 控制类事实） ==========
-    # 递话受理即发一条（运营 REST 与跨 Agent 原语两条调用面同点收口）：
+    # 递话受理即发一条（运营 REST 与跨 Agent 原语两条调用面同点汇入）：
     # 只读观察者据此渲染递话行与最近递话。递话不进委派记录（记录分家），
     # 本事件只做观测，不承载唤醒语义。
     AGENT_PROMPTED = "agent.prompted"

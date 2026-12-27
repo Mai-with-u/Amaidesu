@@ -909,7 +909,7 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
     PromptRule(
         rule_id="planner-game-chat-vs-streamer-reply-channels",
         incident="提交 1515d711（2026-11-16）修复公屏发言因仅口播未发游戏聊天而误标已回；原测试 tests/agents/streamer/test_planner_prompt_guards.py::test_game_chat_vs_streamer_reply_role_split_in_prompt_and_speakers",
-        summary="往游戏公屏发字用 minecraft_chat_send，直播口播用 streamer_reply 收口；to_player 只标记口播对象。",
+        summary="往游戏公屏发字用 minecraft_chat_send，直播口播用 streamer_reply 收尾；to_player 只标记口播对象。",
         prompt="template:amaidesu_planner_react",
         required=("单独填 `to_player` 只标记口播对象", "`streamer_reply` 收口直播口播"),
     ),

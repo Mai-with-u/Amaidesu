@@ -968,7 +968,7 @@ CASES = [
     Case("name-match-old-default", ("storage.toml",), _seed_name_match_window(90), _check_name_match_window(0)),
     Case("name-match-explicit-days", ("storage.toml",), _seed_name_match_window(30), _check_name_match_window(30)),
     Case("name-match-missing-key", ("storage.toml",), _seed_name_match_window(None), _check_name_match_window(0)),
-    # 收口自单钩子迁移微文件：保持全量写回与幂等双检
+    # 由单钩子迁移微文件收拢而来：保持全量写回与幂等双检
     Case(
         "replier-style-emoji-old-default",
         ("agents.toml",),

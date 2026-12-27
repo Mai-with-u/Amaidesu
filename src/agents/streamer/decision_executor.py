@@ -245,9 +245,9 @@ class DecisionRoundExecutor:
     ) -> Dict[str, Any]:
         """两阶段决策外壳：Planner → 消费 plan 评估 + 触发 reply 工具。
 
-        决策可观测收口（每轮恰好一条 planner.decision，成功/失败/降级全覆盖）：
+        决策的可观测完成点（每轮恰好一条 planner.decision，成功/失败/降级全覆盖）：
         生成本轮 ``round_id``，边界处发射 ``streamer.stage``（planning → idle），
-        决策收口处发射 ``planner.decision``——观察者据此回答"主播为什么这么做/
+        决策完成处发射 ``planner.decision``——观察者据此回答"主播为什么这么做/
         为什么没反应"，无需翻日志。两阶段执行逻辑在 ``_decide_round``。
 
         ``closing_session`` 只在收播道别那一轮给出：开窗按这一场读历史、道别句
@@ -684,7 +684,7 @@ class DecisionRoundExecutor:
             return
         # Planner 调用异常收场时没有收场对象，决策结论按默认值（未说话）入事件
         plan_view = outcome if outcome is not None else RoundOutcome()
-        # 关联/指针字段统一收口为 str（鸭子类型 mock 响应可能带任意对象属性）
+        # 关联/指针字段统一转成 str（鸭子类型 mock 响应可能带任意对象属性）
         request_id = result.get("llm_request_id")
         reply_to = result.get("reply_to_message_id")
         silent = result.get("silent_reason")

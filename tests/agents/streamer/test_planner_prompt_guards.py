@@ -514,7 +514,7 @@ def test_s66_nearby_and_named_players_keep_positive_response_guardrail() -> None
 
 
 def test_game_chat_vs_streamer_reply_role_split_in_speakers() -> None:
-    """游戏公屏说话人参考段明确区分 minecraft_chat_send（往游戏公屏发字）与 streamer_reply（直播间口播收口）。"""
+    """游戏公屏说话人参考段明确区分 minecraft_chat_send（往游戏公屏发字）与 streamer_reply（完成直播间口播）。"""
     note = PlayerNote(who="玩家甲", said=True, line="[21:00 minecraft 游戏公屏] 玩家 玩家甲：在忙什么")
     speakers_text = render_game_speakers((note,))
     assert speakers_text.startswith("【游戏公屏近期发言】")

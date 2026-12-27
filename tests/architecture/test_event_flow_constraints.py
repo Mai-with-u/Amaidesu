@@ -14,7 +14,7 @@ from src.modules.events.names import CoreEvents
 from tests.architecture._ast_cache import SRC_ROOT as SRC, parsed_py_files
 
 DOMAIN_ROOTS = {"agent": SRC / "agents", "tool": SRC / "modules" / "tools"}
-# room.message.* 语义事件扇出的唯一收口：message_type → 事件名映射只允许存在于
+# room.message.* 语义事件扇出的唯一汇聚点：message_type → 事件名映射只允许存在于
 # BaseCollector（publish_room_message），各采集器模块不得自带私有映射表
 COLLECTOR_FANOUT_OWNER = SRC / "modules" / "collectors" / "base.py"
 COLLECTOR_ROOT = SRC / "modules" / "collectors"
@@ -97,7 +97,7 @@ def _core_events_references(tree: ast.Module) -> List[str]:
     return names
 
 
-# 六类行为流事件的扇出收口名单；ROOM_MESSAGE_WILDCARD 是订阅标识不是发布事件名
+# 六类行为流事件的扇出名单；ROOM_MESSAGE_WILDCARD 是订阅标识不是发布事件名
 _FANOUT_EVENT_ATTRS = {
     "ROOM_MESSAGE_DANMAKU",
     "ROOM_MESSAGE_GIFT",
@@ -117,7 +117,7 @@ def test_room_message_fanout_mapping_lives_only_in_base_collector() -> None:
         if attrs := [a for a in _core_events_references(tree) if a in _FANOUT_EVENT_ATTRS]:
             violations.append({"where": str(path.relative_to(SRC.parent)), "events": attrs})
     assert not violations, (
-        "room.message.* 扇出已收口到 BaseCollector.publish_room_message，"
+        "room.message.* 扇出已收敛到 BaseCollector.publish_room_message，"
         "采集器模块引用 CoreEvents.ROOM_MESSAGE_* 即私有映射残留：\n"
         + "\n".join(f"  - {v['where']}: {v['events']}" for v in violations)
     )

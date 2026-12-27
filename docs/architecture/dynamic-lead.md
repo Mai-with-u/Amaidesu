@@ -47,7 +47,7 @@
 - `enter_lead(context)`（接管主控）
 - `yield_lead(reason)`（交回主控并回报摘要）
 - `receive_suggestion(...)`（收非强杀建议）
-- `receive_spoken_echo(...)`（收口播回声）
+- `receive_spoken_echo(...)`（收直播口播的回声）
 - `receive_rundown_update(...)` / `receive_rundown_nudge(...)` / `receive_silence_nudge(...)`（收流程单与静默提醒）
 - `receive_wrapup_notice(cancelled=...)`（收准备下播通知，默认实现只记日志）
 - `query_short_term_memory(...)`（本场短期记忆查询）

@@ -198,7 +198,7 @@ v2 不再有"插件系统"。所有新功能通过 Agent 包内聚实现，框�
 | 3 | 主播 Agent 消息入口 | `_on_room_message_received` 转 `handle_message`：更新房间热度、按消息类型判定强制响应、入 MessageBuffer（`message_intake.py`） | 内存缓冲 |
 | 4 | 决策循环 | `_flush_loop` 周期检查缓冲（递话等外部触发可提前唤醒），`MessageBuffer.should_flush` 命中即取批，调 `Planner.plan(batch, forced=…)`（`decision_loop.py`） | Planner ReAct 循环 |
 | 5 | Planner + Replier | Planner 跑 ReAct（注册表工具列表 + 步数上限防失控）；决定回应时调 `streamer_reply` 工具，工具内 Replier 生成纯文本 speech 并做敏感词净化，返回 `{speech, llm_request_id, …}`；emotion 与强度由 Planner 经 reply 工具参数提供（`tools/reply_tool.py`、`replier.py`） | 工具返回值 |
-| 6 | 决策收口 + 发言管线 | reply 结果经存储记录器落库 `live_chat`（`sender_role="assistant"`）；speech 非空入 UtteranceQueue 串行送装配期注入的 TTS 引擎（引擎全集见 [TTS](../architecture/tts.md)，不经 ToolRegistry）；emotion 随 `streamer.speech` 业务事件发出，虚拟形象侧订阅（`decision_executor.py` → `speech_dispatcher.py`） | 存储 + TTS + 事件 |
+| 6 | 决策完成 + 发言管线 | reply 结果经存储记录器落库 `live_chat`（`sender_role="assistant"`）；speech 非空入 UtteranceQueue 串行送装配期注入的 TTS 引擎（引擎全集见 [TTS](../architecture/tts.md)，不经 ToolRegistry）；emotion 随 `streamer.speech` 业务事件发出，虚拟形象侧订阅（`decision_executor.py` → `speech_dispatcher.py`） | 存储 + TTS + 事件 |
 
 链路关键性质：
 

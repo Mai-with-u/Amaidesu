@@ -187,7 +187,7 @@ async def test_drawing_builder_loads_clean_knowledge_ids_and_passes_doc_text_to_
 
 
 async def test_drawing_builder_degrades_safely_on_lookup_error_and_lowers_effort_on_retry() -> None:
-    """目录读取异常时安全降级不崩溃；校验失败进入重试轮时自动压低思考预算并在总预算耗尽时提前收口。"""
+    """目录读取异常时安全降级不崩溃；校验失败进入重试轮时自动压低思考预算并在总预算耗尽时提前终止。"""
     clock = ManualClock(start=100.0)
     create_calls = [0]
     notices: List[str] = []
@@ -205,7 +205,7 @@ async def test_drawing_builder_degrades_safely_on_lookup_error_and_lowers_effort
         return {"ok": False, "error": {"code": "invalid_parameter", "message": "objects[0] 缺少 primitive"}}
 
     def _reply(call_idx: int) -> Response:
-        # 模拟首轮耗时 100 秒、重试轮耗时 90 秒 -> 第 3 轮前触及 180 秒总预算提前收口
+        # 模拟首轮耗时 100 秒、重试轮耗时 90 秒 -> 第 3 轮前触及 180 秒总预算提前终止
         clock.advance(100.0 if call_idx == 1 else 90.0)
         return Response(success=True, content='{"name":"草图","materials":{},"objects":[]}')
 
@@ -235,7 +235,7 @@ async def test_drawing_builder_degrades_safely_on_lookup_error_and_lowers_effort
 
 
 async def test_drawing_builder_single_attempt_timeout_notifies_failure_without_unbounded_block() -> None:
-    """单次生成挂起超限时迅速收口为失败通知，绝不无界阻塞双模型拉满 240 秒。"""
+    """单次生成挂起超限时迅速转为失败通知，绝不无界阻塞双模型拉满 240 秒。"""
     notices: List[str] = []
     done = asyncio.Event()
 

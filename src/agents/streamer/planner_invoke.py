@@ -108,7 +108,7 @@ def _missing_game_chat_error(player_name: str) -> str:
         f"玩家 {player_name} 是在游戏公屏说话，听不到直播口播，而本轮尚未成功调用 "
         f"{GAME_CHAT_SEND_TOOL_NAME} 在游戏里回字。这句口播先压住（原意在 held_reply）："
         f"若需要向对方回话，请先调用 {GAME_CHAT_SEND_TOOL_NAME} 把游戏内文字发进游戏公屏，再同一步或下一步调用 "
-        "streamer_reply 收口直播口播；若判断只是无需回字的纯感叹，再次调用 streamer_reply 将直接放行出声。"
+        "streamer_reply 完成直播口播；若判断只是无需回字的纯感叹，再次调用 streamer_reply 将直接放行出声。"
     )
 
 
@@ -217,7 +217,7 @@ class ReplyInvoker:
                 )
             self.logger.info(f"{number} 本回合已退回过一次，这句照常说（点名留着，照样记成提过）")
         # 回应对象是游戏公屏里开口且尚未回字的玩家，而本轮工具表有直发游戏公屏工具却还没成功发过文字时：
-        # 在进入回复器渲染前先退回一次，让规划器先调用 minecraft_chat_send 把游戏内文字回出去再收口口播；
+        # 在进入回复器渲染前先退回一次，让规划器先调用 minecraft_chat_send 把游戏内文字回出去再完成口播；
         # 同一轮仅拦截一次且要求还有剩余步数，若模型第二次仍直接调用 streamer_reply 则放行出声以免整窗静默。
         if (
             answering_player

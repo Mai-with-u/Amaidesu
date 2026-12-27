@@ -40,7 +40,7 @@ import {
 let seq = 0;
 
 /** 构造 FeedEvent（events store 入口形状：WebSocketMessage + 去重 id）。
- *  type 允许合成词汇（unknown.type 类），显式断言 = 线上字符串按契约收口 */
+ *  type 允许合成词汇（unknown.type 类），显式断言 = 线上字符串按契约锁定 */
 function evt(type: string, data: Record<string, unknown>, tsMs = 1000): FeedEvent {
   seq += 1;
   return { id: `e${seq}`, type: type as WsMessageType, timestamp_ms: tsMs, data };

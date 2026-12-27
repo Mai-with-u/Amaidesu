@@ -29,7 +29,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 #: 停机现场日志目录（与运行期日志目录分开：运行期日志靠广播，停机时已不可用）
 SHUTDOWN_LOG_DIR = PROJECT_ROOT / "logs" / "shutdown"
 
-#: 兜底定时器比事件循环时限多留的宽限（秒）：让正常路径先由事件循环收口
+#: 兜底定时器比事件循环时限多留的宽限（秒）：让正常路径先由事件循环收尾
 _TIMER_GRACE_S = 5.0
 
 
@@ -87,7 +87,7 @@ class ShutdownGuard:
     """给停机清理加时限：期限内没走完就把现场留在盘上并强制退出。
 
     两道时限互补：
-    - 事件循环内的 ``wait_for``：正常路径由它收口，超时抛 TimeoutError；
+    - 事件循环内的 ``wait_for``：正常路径由它收尾，超时抛 TimeoutError；
     - 独立线程的定时器：连 ``wait_for`` 的超时都传不回来（事件循环本身失灵）时兜底。
     """
 

@@ -93,7 +93,7 @@ async def test_residual_resume_discard_and_conflict(api, event_bus, event_histor
     row = await store.sessions.get_live_session(live_session_id=second)
     assert row is not None and row.ended_at_ms is not None
 
-    # 收口：结束续播中的场次，避免 fixture 收尾告警
+    # 清场：结束续播中的场次，避免 fixture 收尾告警
     await client.post(f"/api/v1/live-sessions/{first}/close")
 
 

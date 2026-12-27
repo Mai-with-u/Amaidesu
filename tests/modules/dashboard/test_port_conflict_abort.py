@@ -24,7 +24,7 @@ from src.modules.events import EventBus
 
 
 class _FakeLogStreamer:
-    """记录是否已收口停止的日志流替身。"""
+    """记录是否已被停止的日志流替身。"""
 
     def __init__(self) -> None:
         self.stopped = False
@@ -419,7 +419,7 @@ async def test_create_app_components_cleans_up_started_collectors_and_lock_on_da
 
     assert lifecycle == ["collector.start_all", "collector.stop_all", "collector.cleanup_all"]
 
-    # 单实例锁也已在失败收口时释放，后续新实例可以正常重新获取
+    # 单实例锁也已在失败退出时释放，后续新实例可以正常重新获取
     recheck = SingleInstanceLock(db_path.with_name("amaidesu.lock"))
     recheck.acquire()
     recheck.release()

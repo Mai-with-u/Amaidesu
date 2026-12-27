@@ -216,7 +216,7 @@ async def test_planner_exception_short_circuits_with_error_prefix():
     assert result["plan"] is None and result["speech"] is None
     stats = deps["stats"]
     assert (stats.planner_failures, stats.total_no_action, stats.total_replies) == (1, 1, 0)
-    # 失败也收口：planning → decision → idle 三事件齐全
+    # 失败也走完全程：planning → decision → idle 三事件齐全
     order = [name for name, _, _ in deps["emissions"]]
     assert order == [CoreEvents.STREAMER_STAGE, CoreEvents.PLANNER_DECISION, CoreEvents.STREAMER_STAGE]
     deps["speech"].dispatch.assert_not_called()

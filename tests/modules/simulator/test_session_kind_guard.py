@@ -2,7 +2,7 @@
 
 用真实的 LiveSessionManager（临时库）驱动：
 - 无场次时照常启动（调试注入，消息不落库）
-- 彩排场进行中附着注入，停止时不替人收口
+- 彩排场进行中附着注入，停止时不替人结束场次
 - 正式场进行中拒绝启动；运行中遇正式场开播自动停下
 - 彩排场中途结束（无后继）不停——回到无场次的调试注入
 """
@@ -62,7 +62,7 @@ async def test_generate_attaches_to_manual_rehearsal_without_closing_it(
     assert await service.start() is None
     assert manager.active_pk == pk
     await service.stop()
-    assert manager.active_pk == pk  # 不是自己开的，不替人收口
+    assert manager.active_pk == pk  # 不是自己开的，不替人结束场次
 
 
 async def test_start_rejected_while_live_session_is_active(
