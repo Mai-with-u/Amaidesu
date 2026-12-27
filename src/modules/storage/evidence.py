@@ -461,7 +461,14 @@ def _match_pairs(
         if not item_hits:
             if _item_conflict(item, all_items, evidence_text):
                 return EvidenceAssessment("contradicted", "回执里的物品与声明不一致")
-            return EvidenceAssessment("partial", "回执物品名无法核对，不能确认声明对象")
+            shown = "、".join(dict.fromkeys(all_items[:3]))
+            if len(all_items) > 3:
+                shown += " 等"
+            return EvidenceAssessment(
+                "partial",
+                f"回执里记的物品名是 {shown}，声明里写的是「{item}」，两种叫法对不上、没法自动核对；"
+                "换回执里的物品名或换一句引文再试",
+            )
         if count is not None:
             if any(obs_count == count for _, obs_count in item_hits):
                 continue
