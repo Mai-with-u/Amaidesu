@@ -29,6 +29,9 @@ class _AgentStub(WaitingMixin):
         self._food_taken = _ViewStub()
         self._others_things = _ViewStub()
         self._social_rules = _ViewStub()
+        from src.agents.minecraft.game_work import GameWork
+
+        self._work = GameWork()
         self._world = _WorldStub()
         self._chat_gate = _ChatGateStub()
         self._mining_facts = _ViewStub()

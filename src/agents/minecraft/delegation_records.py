@@ -185,6 +185,22 @@ class DelegationRecords:
             records.update(task_id, "cancelled", summary=summary)
         return True
 
+    def interrupted(self) -> list[dict[str, Any]]:
+        """本场收工前保留在做与待办，已明确撤销或交付的委派不在活动表里。"""
+        records = self._framework_task_records()
+        if records is None:
+            return []
+        return [
+            {
+                "instruction": record.snapshot.get("instruction", ""),
+                "status": record.status,
+                "progress": record.snapshot.get("game_progress_notes", []),
+                "shelved_progress": record.snapshot.get("shelved_progress", ""),
+            }
+            for task_id in records.active_task_ids()
+            if (record := records.get(task_id)) and record.source == "agent" and record.executor == self._agent_name
+        ]
+
     def settle_on_live_end(self) -> int:
         """下播强制结算：名下所有非终态 agent 任务置 cancelled，摘要区分当时是在做、没开工还是搁下。"""
         records = self._framework_task_records()

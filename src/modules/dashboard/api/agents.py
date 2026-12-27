@@ -335,6 +335,13 @@ async def cancel_agent_task(
     return AgentCancelTaskResponse(cancelled=True)
 
 
+@router.post("/{name}/resume-actions", summary="解除急停，重新查看现场后继续")
+async def resume_agent_actions(name: str, control: AgentControlDep) -> dict:
+    if not await control.resume_actions(name):
+        raise HTTPException(status_code=409, detail="没有可以解除的急停")
+    return {"resumed": True}
+
+
 @router.post(
     "/{name}/stop",
     response_model=AgentStopResponse,

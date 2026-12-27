@@ -129,11 +129,13 @@ async def test_a_death_recovery_question_wakes_the_task_to_answer_it() -> None:
     await _wait_until(lambda: agent.batch_active is False and len(llm.seen) == 2)
 
     server.die()
-    await _wait_until(lambda: server.calls_to("goal") and server.calls_to("goal")[-1].get("operation") == "answer")
+    await _wait_until(lambda: any(c.get("operation") == "answer" for c in server.calls_to("goal")))
 
     woken = _texts(llm.seen[-1])
     assert "死亡恢复决策等你回答" in woken and "goal_id=-1" in woken and "respawn" in woken
-    assert server.calls_to("goal")[-1] == {"operation": "answer", "goal_id": -1, "answer": "respawn"}
+    answer = next(c for c in server.calls_to("goal") if c["operation"] == "answer")
+    assert _ANSWER_RESPAWN.items() <= answer.items()
+    assert answer["request_key"] and answer["revision"] and answer["play_id"] == server.play_id
     assert agent.tracked_goal_ids == [1], "决策不进跟踪名单，原来的目标还在跟"
     await agent.stop()
 
@@ -164,7 +166,9 @@ async def test_a_death_decision_wakes_an_idle_agent_as_a_new_task() -> None:
     assert "Mod 挂出的决策" in woken and "goal_id=-1" in woken
     assert "看一眼周围" not in woken, "交付过的任务不再续，由决策开新任务"
     assert "[开局资料]" in woken, "新任务照常附上开局资料"
-    assert server.calls_to("goal")[-1] == _ANSWER_RESPAWN
+    answer = next(c for c in server.calls_to("goal") if c["operation"] == "answer")
+    assert _ANSWER_RESPAWN.items() <= answer.items()
+    assert answer["request_key"] and answer["revision"] and answer["play_id"] == server.play_id
     await agent.stop()
 
 
@@ -188,7 +192,9 @@ async def test_a_death_decision_wakes_a_task_suspended_for_the_streamer() -> Non
     await _wait_until(lambda: len(_reports(bus)) == 2)
     woken = _texts(llm.seen[-1])
     assert "烧点铁锭" in woken and "死亡恢复决策等你回答" in woken and "Mod 挂出的决策" in woken
-    assert server.calls_to("goal")[-1] == _ANSWER_RESPAWN
+    answer = next(c for c in server.calls_to("goal") if c["operation"] == "answer")
+    assert _ANSWER_RESPAWN.items() <= answer.items()
+    assert answer["request_key"] and answer["revision"] and answer["play_id"] == server.play_id
     assert agent.observation()["task_instructions"] == ["烧点铁锭"], "决策不记成原始指令"
     assert agent.observation()["task_suspended"], "答完再上报就接着等主播"
     await agent.stop()
@@ -215,7 +221,9 @@ async def test_a_death_while_the_task_is_being_delivered_still_gets_answered() -
     agent.receive_delegation(instruction="看一眼周围", task_id="d-1")
     await _wait_until(lambda: len(_reports(bus)) == 2)
     assert "Mod 挂出的决策" in _texts(llm.seen[-1])
-    assert server.calls_to("goal")[-1] == _ANSWER_RESPAWN
+    answer = next(c for c in server.calls_to("goal") if c["operation"] == "answer")
+    assert _ANSWER_RESPAWN.items() <= answer.items()
+    assert answer["request_key"] and answer["revision"] and answer["play_id"] == server.play_id
     assert not agent.queued_messages
     await agent.stop()
 

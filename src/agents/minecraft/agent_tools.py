@@ -167,6 +167,12 @@ class ToolAbsorbMixin:
                 )
                 self._note_tool_receipt(name, arguments, split_observation)
                 return model_view_of(split_observation)
+        if (name == EXECUTE and arguments.get("dry_run") is not True) or (
+            name == GOAL and arguments.get("operation") not in ("get", "list")
+        ):
+            reply = await self._submit_action(name, arguments, round_id=round_id)
+            self._note_tool_receipt(name, arguments, reply.raw)
+            return model_view_of(reply.raw)
         invocation = ToolInvocation(
             tool_name=name,
             arguments=arguments,
@@ -190,6 +196,23 @@ class ToolAbsorbMixin:
                 picture_observation = await self._absorb_picture(arguments, reply, result)
                 self._note_tool_receipt(name, arguments, picture_observation)
                 return picture_observation
+            if name == GOAL and reply.ok:
+                if arguments.get("operation") == "list":
+                    if reply.data.get("play_id") == self._work.play:
+                        self._work.retry.clear()
+                        for item in reply.data.get("goals", []):
+                            if self._goals.tracking(item.get("goal_id")) and item.get("state") != "running":
+                                await self._goals.refresh(item["goal_id"])
+                elif goal_run_of(reply.data) and self._work.owner(reply.data["goal_id"]):
+                    if reply.data.get("play_id") != self._work.play:
+                        return {"ok": False, "error": "角色现场已变，请重新查看"}
+                    self._work.merge(reply.data)
+                    latest = self._work.goals.get(f"{self._work.play}/{reply.data['goal_id']}")
+                    if latest:
+                        reply.data = latest
+                        reply.raw = {**reply.raw, "data": latest}
+                    self._work.delivered(reply.data)
+                self._work.remember_view(reply.data)
             observation = model_view_of(reply.raw)
             self._note_tool_receipt(name, arguments, reply.raw)
             return observation
@@ -235,17 +258,7 @@ class ToolAbsorbMixin:
         assert self._tool_registry is not None
         if len(planned_calls) == 1:
             # sequence 内嵌超长游戏公屏原地展开：一次下发，结束时由 attempts 逐句提取登记去重
-            result = await self._tool_registry.invoke(
-                ToolInvocation(
-                    tool_name=EXECUTE,
-                    arguments=planned_calls[0],
-                    source="minecraft-react",
-                    round_id=round_id,
-                    caller_profile=MINECRAFT_PROFILE,
-                    invoking_agent="minecraft",
-                )
-            )
-            obs = dict(reply_of(result).raw)
+            obs = dict((await self._submit_action(EXECUTE, planned_calls[0], round_id=round_id)).raw)
             if obs.get("ok") is True:
                 _append_observation_note(
                     obs,
@@ -257,17 +270,7 @@ class ToolAbsorbMixin:
         sent_parts = 0
         last_obs: Dict[str, Any] = {}
         for idx, part_args in enumerate(planned_calls):
-            result = await self._tool_registry.invoke(
-                ToolInvocation(
-                    tool_name=EXECUTE,
-                    arguments=part_args,
-                    source="minecraft-react",
-                    round_id=round_id,
-                    caller_profile=MINECRAFT_PROFILE,
-                    invoking_agent="minecraft",
-                )
-            )
-            part_obs = dict(reply_of(result).raw)
+            part_obs = dict((await self._submit_action(EXECUTE, part_args, round_id=round_id)).raw)
             last_obs = part_obs
             if part_obs.get("ok") is not True:
                 if sent_parts > 0:
@@ -793,7 +796,7 @@ class ToolAbsorbMixin:
             self._spar_opponents.note(run.goal_id, arguments)
             self._track_goal(run)
             return
-        if arguments.get("operation") in ("cancel",) or run.finished:
+        if run.finished:
             tracked_mutating = run.goal_id in self._known_places_mutating_goals
             self._known_places_mutating_goals.discard(run.goal_id)
             if (
@@ -810,7 +813,7 @@ class ToolAbsorbMixin:
                 run.goal_id,
                 run.ability,
                 run.purpose,
-                run.result_status or ("cancelled" if arguments.get("operation") == "cancel" else ""),
+                run.result_status,
             )
             self._mining_facts.absorb_goal_result(self._mining_world_key(), run.result)
             # 模型先于结束事件读到结束的 obtain/timer：同步回炉计时与活跃计时器核对

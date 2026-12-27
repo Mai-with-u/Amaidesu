@@ -184,6 +184,8 @@ class FakeMaicraft(BaseToolProvider):
 
     def __init__(self, *, clock: Optional[ManualClock] = None) -> None:
         self._clock = clock
+        self.keys = {}
+        self.play_id = "visit-1"
         self.goals: Dict[int, Dict[str, Any]] = {}
         # 结束了的目标里折起来的试过的办法：默认结果里不给，按路径 /attempts 读回。
         self.folded_attempts: Dict[int, List[Dict[str, Any]]] = {}
@@ -424,6 +426,9 @@ class FakeMaicraft(BaseToolProvider):
                 "remaining": [],
                 "details": {"submitted": public, "message": message},
             }
+        if arguments.get("request_key"):
+            self.keys[arguments["request_key"]] = goal_id
+            run.update(play_id=self.play_id, revision=1)
         self.goals[goal_id] = run
         reply = ok(dict(run))
         if self.execute_next is not None:
@@ -433,7 +438,24 @@ class FakeMaicraft(BaseToolProvider):
     async def _goal(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         operation = arguments.get("operation")
         if operation == "list":
-            return ok({"goals": [dict(run) for run in self.goals.values()]})
+            return ok(
+                {
+                    "goals": [dict(run) for run in self.goals.values()],
+                    "play_id": self.play_id,
+                    "world": self.world or {"id": "test-world"},
+                    "uuid": "test-character",
+                    "goal_protocol": 1,
+                }
+            )
+        if operation in ("withdraw", "request"):
+            gid = self.keys.get(arguments["target_key"])
+            if not gid:
+                return ok({"disposition": "withdrawn" if operation == "withdraw" else "unknown"})
+            if gid not in self.goals:
+                return ok({"disposition": "expired", "goal_id": gid})
+            if operation == "withdraw" and self.goals[gid]["state"] != "finished":
+                await self._goal({"operation": "cancel", "goal_id": gid})
+            return ok({**self.goals[gid], "disposition": "accepted"})
         run = self.goals.get(arguments.get("goal_id"))
         if run is None:
             return error("unknown_id", f"没有编号为 {arguments.get('goal_id')} 的目标")
@@ -448,6 +470,8 @@ class FakeMaicraft(BaseToolProvider):
         elif operation == "cancel":
             run["state"] = "finished"
             run["result"] = {"status": "cancelled", "summary": "目标被取消", "changes": [], "remaining": []}
+        if operation != "get" and run.get("revision"):
+            run["revision"] += 1
         return ok(dict(run))
 
     def _read_folded(self, run: Dict[str, Any], path: str) -> Dict[str, Any]:
@@ -501,7 +525,11 @@ class FakeMaicraft(BaseToolProvider):
     def _append(
         self, kind: str, goal_id: int, message: str, status: Optional[str] = None, self_brief: Optional[str] = None
     ) -> None:
+        if goal_id in self.goals and "revision" in self.goals[goal_id]:
+            self.goals[goal_id]["revision"] += 1
         event: Dict[str, Any] = {"cursor": len(self.events) + 1, "kind": kind, "goal_id": goal_id, "message": message}
+        if goal_id in self.goals and "revision" in self.goals[goal_id]:
+            event.update(play_id=self.play_id, revision=self.goals[goal_id]["revision"])
         if status:
             event["status"] = status
         if self_brief:
@@ -589,6 +617,8 @@ class FakeMaicraft(BaseToolProvider):
         }
         self.goals[decision_id] = {
             "goal_id": decision_id,
+            "play_id": self.play_id,
+            "revision": 1,
             "ability": "death_recovery",
             "state": "awaiting_answer",
             "question": question,

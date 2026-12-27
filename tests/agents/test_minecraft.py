@@ -515,12 +515,12 @@ async def test_mcp_tool_is_listed_and_invoked_via_registry(start_agent) -> None:
 async def test_tool_failure_is_fed_back_as_observation(start_agent) -> None:
     registry = ToolRegistry()
     failed = ToolExecutionResult(tool_name="", success=False, error_message="world not loaded")
-    registry.register_provider(_single_tool_provider("execute", failed))
+    registry.register_provider(_single_tool_provider("lookup", failed))
     seen_failure: list[bool] = []
 
     async def fake(messages, **kwargs):
         if not _has_tool_message(messages):
-            return _resp(tool_calls=[_tool_call("maicraft_execute", {"goal": "mine"})])
+            return _resp(tool_calls=[_tool_call("maicraft_lookup", {})])
         tool_texts = [m.get("content", "") for m in messages if m.get("role") == "tool"]
         seen_failure.append(any("world not loaded" in text for text in tool_texts))
         return _resp("接受错误，尝试重试")
@@ -654,8 +654,8 @@ async def test_prompt_during_task_reaches_next_inference(start_agent) -> None:
     assert any("追加指令" in m["content"] for m in seen[1] if m["role"] == "user")
 
 
-async def test_unfinished_todos_block_natural_and_explicit_delivery(start_agent) -> None:
-    """模型停下或声称完成，都不能把仍在施工的待办伪装成成功；真实完成后才可交付。"""
+async def test_todos_prompt_review_but_do_not_override_explicit_delivery(start_agent) -> None:
+    """模型停下时提醒核对，明确交付不依赖待办勾选。"""
     in_progress = {"action": "write", "todos": [{"content": "施工", "status": "in_progress"}]}
     script = [_resp(tool_calls=[_tool_call("minecraft_todo", in_progress)]), _resp("完成了"), _resp("仍然没有实际动作")]
     agent = await start_agent(_llm(AsyncMock(side_effect=script)), registry=ToolRegistry())
@@ -665,8 +665,6 @@ async def test_unfinished_todos_block_natural_and_explicit_delivery(start_agent)
     reports = agent.get_state_snapshot()["recent_reports"]
     assert reports and all(report["kind"] == "escalation" for report in reports)
     assert not agent._task_run_state.finished
-    assert "未完成待办" in await agent._handle_report("delivery", "已建好", "")
-    agent._mc_state.set_todos([{"content": "施工", "status": "done"}])
     assert await agent._handle_report("delivery", "施工已验证完成", "") is None
     assert agent._task_run_state.finished
 

@@ -123,7 +123,7 @@ class WaitProgress:
         self._limit_s = limit_s
         self._max_limit_s = max(limit_s, max_limit_s)
         self._standing_since: Optional[float] = None
-        self._last_progress_at: Optional[float] = None
+        self._progress_by_goal: Dict[int, float] = {}
         self._goal_ids: List[int] = []
         self._anchor_pos: Optional[Coords] = None
         self._goal_doings: Dict[int, str] = {}
@@ -174,7 +174,8 @@ class WaitProgress:
             self._consecutive_alerts = 0
             self._alert_goals = ()
         self._standing_since = now
-        self._last_progress_at = now
+        # 普通聊天或另一个动作完成后再次让出时，不推迟原目标的核实时刻。
+        self._progress_by_goal = {gid: self._progress_by_goal.get(gid, now) for gid in goal_ids}
         self._goal_ids = list(goal_ids)
         self._anchor_pos = initial_pos
         self._goal_doings = {}
@@ -187,7 +188,6 @@ class WaitProgress:
     def resume(self) -> None:
         """站桩结束（Agent 醒来做事了；保留同目标退避计数，供确认继续等待时衔接）。"""
         self._standing_since = None
-        self._last_progress_at = None
         self._goal_ids = []
         self._anchor_pos = None
         self._goal_doings = {}
@@ -195,21 +195,28 @@ class WaitProgress:
     def reset(self) -> None:
         """任务整体结束、开新任务或下播：站桩态、退避计数与自设计时器全部清零。"""
         self.resume()
+        self._progress_by_goal.clear()
         self._alert_goals = ()
         self._consecutive_alerts = 0
         self._user_timers.clear()
 
-    def note_progress(self) -> None:
+    def note_progress(self, goal_id: Optional[int] = None) -> None:
         """目标状态变化、有效位移或步数推进：重置退避计数，站桩中同步刷新进展时刻。"""
         self._consecutive_alerts = 0
         self._alert_goals = ()
         if self._standing_since is None:
             return
-        self._last_progress_at = self._clock()
+        if goal_id is not None:
+            if goal_id in self._progress_by_goal:
+                self._progress_by_goal[goal_id] = self._clock()
+        elif len(self._goal_ids) == 1:
+            self._progress_by_goal[self._goal_ids[0]] = self._clock()
 
     def note_alert(self) -> None:
         """本次看门狗叫醒已发出：记录目标集合并推进退避档位。"""
         self._alert_goals = tuple(sorted(self._goal_ids))
+        for gid in self.overdue():
+            self._progress_by_goal[gid] = self._clock()
         self._consecutive_alerts += 1
 
     # ---- 自设计时器（maicraft:timer）跟踪 ----
@@ -277,7 +284,6 @@ class WaitProgress:
         else:
             now = self._clock()
             self._user_timers = {k: timer for k, timer in self._user_timers.items() if timer.due_at > now}
-        self.note_progress()
 
     def clear_timers(self) -> None:
         """换存档、退出主控或收手时清空本地维护的自设计时器集合。"""
@@ -319,7 +325,7 @@ class WaitProgress:
         goal_doings: Optional[Mapping[int, str]] = None,
     ) -> bool:
         """用最新角色坐标与在跑目标 ``doing`` 判断是否产生了新进展；有进展时刷新计时并返回 ``True``。"""
-        progressed = False
+        advanced: set[int] = set()
         active_texts: List[str] = []
         if goal_doings:
             for gid in self._goal_ids or list(goal_doings):
@@ -335,10 +341,10 @@ class WaitProgress:
                     # execute 当刻还未写出第 1 步文案、首次核对已走到第 2 步及以后：说明期间已完成前置步骤
                     matched_step = _STEP_NUMBER.search(raw)
                     if matched_step is not None and int(matched_step.group(1)) >= 2:
-                        progressed = True
+                        advanced.add(gid)
                 elif raw != prev:
                     self._goal_doings[gid] = raw
-                    progressed = True
+                    advanced.add(gid)
 
         if position is not None:
             if self._anchor_pos is None:
@@ -352,12 +358,17 @@ class WaitProgress:
                     # 无论是否被生存急事占着都更新位置锚点，避免急事刚结束时把逃跑位移补算进主目标进展
                     self._anchor_pos = position
                     all_blocked = bool(active_texts) and all(is_blocked_by_reflex(t) for t in active_texts)
-                    if not all_blocked:
-                        progressed = True
+                    if not all_blocked and len(self._goal_ids) == 1:
+                        advanced.add(self._goal_ids[0])
 
-        if progressed:
-            self.note_progress()
-        return progressed
+        for gid in advanced:
+            self.note_progress(gid)
+        return bool(advanced)
+
+    def overdue(self) -> List[int]:
+        """只提示确实没有进展的那几个目标。"""
+        now = self._clock()
+        return [gid for gid in self._goal_ids if now - self._progress_by_goal.get(gid, now) >= self.current_limit_s]
 
     # ---- 计时读数 ----
 
@@ -369,9 +380,9 @@ class WaitProgress:
 
     def stalled_seconds(self) -> float:
         """距上一次进展过了多久（秒）。"""
-        if self._last_progress_at is None:
+        if not self.standing or not self._progress_by_goal:
             return 0.0
-        return max(0.0, self._clock() - self._last_progress_at)
+        return max(0.0, self._clock() - min(self._progress_by_goal.values()))
 
     def remaining_seconds(self) -> float:
         """距离当前生效的无进展上限还剩多久（秒；站桩中才有意义）。"""

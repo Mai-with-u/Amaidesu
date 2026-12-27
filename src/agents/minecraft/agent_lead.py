@@ -141,6 +141,7 @@ class LeadMixin:
         # 让自主循环以干净开局启动（清理项清单见 cycle_reset.py 登记表，接主控命中的行即原手写清单）
         await self._cancel_chat_flush_task(await_done=True)
         self._lead_handover_context = normalized_context
+        self._work.take("", "自主主控")
         await apply_cycle_reset(self, ENTRY_SCOPES["enter_lead"])
 
         fallback_save = self._world.save_fields()[1]
@@ -172,8 +173,7 @@ class LeadMixin:
         self._drawing_builder.cancel()
 
         tracked_ids = list(self._goals.tracked_ids())
-        self._released_goal_ids.update(tracked_ids)
-        await self._cancel_tracked_goals(settle_records=True)
+        await self._withdraw_actions(self._work.work)
         for gid in tracked_ids:
             self._goals.untrack(gid)
             self._goal_records.forget(gid)
@@ -183,7 +183,7 @@ class LeadMixin:
         # 按复位登记表（交主控 + 收手档）清干净主控期状态与在办任务状态（清理项清单见 cycle_reset.py 登记表）
         await apply_cycle_reset(self, ENTRY_SCOPES["yield_lead"])
         self._logger.info(
-            f"MinecraftAgent 退出游戏自主主控态（reason={reason or '未标注'}，停下 {len(tracked_ids)} 个目标，摘要={progress or '无'}）"
+            f"MinecraftAgent 退出游戏自主主控态（reason={reason or '未标注'}，已请求收回 {len(tracked_ids)} 个目标，摘要={progress or '无'}）"
         )
         return progress
 

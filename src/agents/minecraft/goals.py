@@ -20,6 +20,7 @@ MaiCraft v1 把目标运行的处境变化写进一条事件流（``events``）�
 from __future__ import annotations
 
 import asyncio
+from src.agents.minecraft.game_work import GameWork
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
@@ -105,9 +106,13 @@ class GoalWatch:
         on_body_event: BodyEvent,
         on_decision_asked: Optional[DecisionAsked] = None,
         on_page: Optional[PageSeen] = None,
+        work: GameWork | None = None,
+        reconcile: Callable[[], Awaitable[None]] | None = None,
         wait_ms: int = DEFAULT_WAIT_MS,
         clock_ms: Optional[Callable[[], int]] = None,
     ) -> None:
+        self._work = work
+        self._reconcile = reconcile
         self._call = call
         self._connected = connected
         self._on_goal_changed = on_goal_changed
@@ -269,9 +274,14 @@ class GoalWatch:
                 await self._decision_asked(decision)
             if changed or self._goals:
                 await self._resync(world_changed)
+            if self._reconcile:
+                await self._reconcile()
             return
         for event in page.events:
             await self._absorb(event)
+        # 先处理同页的临时任务和自身摘要，再核实遗漏，避免查询先结清目标而丢掉现场。
+        if self._reconcile:
+            await self._reconcile()
         self._cursor = page.cursor
         if not page.events and asyncio.get_running_loop().time() - started < _EMPTY_READ_FLOOR_S:
             # 服务端没按要求等就空手返回（旧版本或异常）：停一下再读，不让跟踪循环空转。
@@ -291,6 +301,8 @@ class GoalWatch:
         pending = None
         while True:
             for event in page.events:
+                if self._work:
+                    self._work.event(page.stream_id, event)
                 goal_id = event.get("goal_id")
                 if isinstance(goal_id, int) and goal_id < 0 and event.get("kind") == "asked":
                     pending = goal_id
@@ -307,6 +319,9 @@ class GoalWatch:
             self._cursor = page.cursor
 
     async def _absorb(self, event: Dict[str, Any]) -> None:
+        if self._work and event.get("play_id"):
+            if not self._work.event(self._stream_id, event) or event["play_id"] != self._work.play:
+                return
         kind = str(event.get("kind") or "")
         goal_id = event.get("goal_id")
         # 外层目标在整个序列期间都叫 sequence。按事件顺序认实际步骤，避免重查时下一步已开始。
@@ -332,15 +347,21 @@ class GoalWatch:
         # 目标结束时 Mod 在事件上附一行"结束那一刻角色怎样"，goal(get) 里没有：记下来随查询结果一起交给回调；
         # 刚进世界还没看清自己时 Mod 不带这个字段，就交空串。
         brief = event.get("self_brief") if kind == "finished" else None
-        await self._refresh(
+        await self.refresh(
             goal_id, self_brief=brief.strip() if isinstance(brief, str) else "", stalled=kind == _GOAL_STALLED_KIND
         )
 
-    async def _refresh(
+    async def refresh(
         self, goal_id: int, after_world_change: bool = False, self_brief: str = "", stalled: bool = False
     ) -> None:
         """取目标此刻的样子交给回调；结束了就不再跟踪。查询失败留着，等下一条事件或重新同步。"""
-        reply = await self._call(GOAL, {"operation": "get", "goal_id": goal_id})
+        args = {"operation": "get", "goal_id": goal_id}
+        if self._work and self._work.play:
+            args["play_id"] = self._work.play
+        before = self._goals.get(goal_id)
+        reply = await self._call(GOAL, args)
+        if before is not self._goals.get(goal_id):
+            return
         tracked = self._goals.get(goal_id)
         if tracked is None:
             return
@@ -360,9 +381,18 @@ class GoalWatch:
             self.untrack(goal_id)
             await self._on_goal_gone(goal_id, f"现在这个编号是另一个目标（{run.ability}），原来的目标不在这个世界里")
             return
+        if self._work and run.data.get("play_id"):
+            merged = self._work.merge(run.data)
+            if not merged and not stalled:
+                return
+            run = merged or run
+            self_brief = self_brief or self._work.brief(goal_id)
+            self._work.remember_view(run.data)
         if run.finished:
             self.untrack(goal_id)
         await self._on_goal_changed(run, after_world_change, self_brief, stalled)
+        if self._work:
+            self._work.delivered(run.data)
 
     async def _decision_asked(self, decision_id: int) -> None:
         """取 Mod 挂出的决策此刻的样子：还在等回答就交给决策回调；读不到或已答复就不打扰模型。"""
@@ -375,11 +405,13 @@ class GoalWatch:
                 f"决策 {decision_id} 已经不在等回答，不唤醒任务：{reply.error_code or (run.state if run else '读不懂')}"
             )
             return
+        if self._work:
+            self._work.remember_view(run.data)
         await self._on_decision_asked(run)
 
     async def _resync(self, after_world_change: bool = False) -> None:
         for goal_id in list(self._goals):
-            await self._refresh(goal_id, after_world_change)
+            await self.refresh(goal_id, after_world_change)
 
 
 __all__ = ["DEFAULT_WAIT_MS", "GoalWatch", "TrackedGoal"]

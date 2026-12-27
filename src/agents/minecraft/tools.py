@@ -603,13 +603,13 @@ def build_drawing_spec() -> ToolSpec:
 
 # MaiCraft 侧天然只读、可安全无感重连重试 1 次的工具裸名，以及 goal 工具下的只读操作白名单
 _MAICRAFT_IDEMPOTENT_READ_TOOLS: frozenset[str] = frozenset({"observe", "lookup", "events"})
-_MAICRAFT_IDEMPOTENT_GOAL_OPERATIONS: frozenset[str] = frozenset({"get", "list"})
+_MAICRAFT_IDEMPOTENT_GOAL_OPERATIONS: frozenset[str] = frozenset({"get", "list", "request"})
 
 
 def is_idempotent_maicraft_call(tool_name: str, arguments: Mapping[str, Any]) -> bool:
     """判断一次 MaiCraft MCP 工具调用是否属于幂等只读查询（遇空闲会话回收可安全重试 1 次）。
 
-    仅放行 ``observe`` / ``lookup`` / ``events`` 以及 ``goal(operation=get|list)``；
+    仅放行 ``observe`` / ``lookup`` / ``events`` 以及 ``goal(operation=get|list|request)``；
     ``execute`` 及 ``goal(cancel|answer|pause|resume)`` 等会修改游戏状态的非幂等写操作一律返回 False，
     绝不盲目自动重放。
     """

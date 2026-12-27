@@ -26,6 +26,7 @@ from src.agents.minecraft.goal_records import (
 from src.agents.minecraft.interaction_throttle import player_key_of
 from src.agents.minecraft.maicraft import (
     AWAITING_ANSWER,
+    EXECUTE,
     GOAL,
     OBSERVE,
     PAUSED,
@@ -84,15 +85,21 @@ class GoalTrackMixin:
         并转发"有目标停着没动静"给主播；不另唤醒模型（Mod 节流过，模型侧由任务记录
         的停滞告警兜底）。
         """
-        if run.goal_id in self._released_goal_ids:
-            # 收手已直连取消过的旧任务目标：迟到的事件流回执静默收尾，不注入新任务对话
+        if not self._work.belongs(run.goal_id, include_interaction=True):
+            # 迟到的终态保留在原工作，不能替新工作报告进展。
             if run.finished:
-                self._released_goal_ids.discard(run.goal_id)
+                if any(
+                    r["withdraw"] and r["goal_id"] == run.goal_id and r["play"] == self._work.play
+                    for r in self._work.requests.values()
+                ):
+                    await self._emit_stop_receipt(
+                        f"目标 {run.goal_id} 已结束，实际结果：{run.summary or run.result_status}"
+                    )
                 self._goal_records.forget(run.goal_id)
                 self._goal_records.update_task_records(run)
             return
-        if not stalled:
-            self._wait_progress.note_progress()
+        if not stalled and self._work.belongs(run.goal_id):
+            self._wait_progress.note_progress(run.goal_id)
         before = self._goal_records.note_of(run.goal_id)
         if run.finished:
             self._note_gift_ack_from_run(run)
@@ -118,7 +125,8 @@ class GoalTrackMixin:
             repeat_notice = self._repeat_failures.on_goal_finished(run)
             if repeat_notice:
                 notice = f"{notice}\n{repeat_notice}"
-            self._inject_wakeup_message(notice)
+            if self._work.belongs(run.goal_id, include_interaction=True):
+                self._inject_wakeup_message(notice)
             failure_line = goal_failure_line(run)
             if failure_line:
                 # 没做成/只做一半当场发给主播：做成走委派交付上报，失败没有别的实时通道，
@@ -169,7 +177,7 @@ class GoalTrackMixin:
 
     async def _on_goal_gone(self, goal_id: int, reason: str) -> None:
         """在跟踪的目标查不到了（多半是换了世界）：如实告诉任务，不让它挂着等不来的结果。"""
-        self._wait_progress.note_progress()
+        self._wait_progress.note_progress(goal_id)
         note = self._goal_records.mark_gone(goal_id, reason)
         self._solo_pacing.note_goal_finished(
             goal_id,
@@ -439,6 +447,12 @@ class GoalTrackMixin:
             await self._notify_lead_unavailable("mcp_disconnected")
             return
         await self._sync_world_fields(page.world_fields, from_observation=False)
+        if (
+            not self._visit_ready
+            or page.cursor_status != "valid"
+            or any(e.get("play_id") and e["play_id"] != self._work.play for e in page.events)
+        ):
+            await self._read_visit()
         self._flush_due_interactions()
         self._flush_throttled_system_chats()
         if self._in_lead_mode and self._chat_gate.next_flush_delay_ms() == 0:
@@ -447,7 +461,7 @@ class GoalTrackMixin:
         self._check_lead_idle_wakeup()
         self._check_solo_pacing_nudge()
         # 本页自带新事件时紧接着就会逐条消费目标与身体变化，不在消费前抢跑无进展看门狗
-        if not getattr(page, "events", None):
+        if not any(e.get("goal_id") in self._wait_progress.goal_ids for e in page.events):
             await self._wake_if_suspension_stalled()
 
     def _tracked_goal_doings(self, goal_ids: Optional[Iterable[int]] = None) -> Dict[int, str]:
@@ -465,12 +479,21 @@ class GoalTrackMixin:
 
     async def _stand_for_goals(self, goal_ids: List[int]) -> None:
         """进入站桩等待：若上一目标结束后还没重读过自身坐标，先读一次作位移锚点再开始计时。"""
+        epoch = self._release_epoch
         if self._last_self_coords is None and self._maicraft_ready():
             body = await self._call_maicraft(OBSERVE, {"what": "self"})
             if body.ok:
                 self._last_self_coords = self_coords(body.data)
                 if self._last_self_coords is not None:
                     self._solo_pacing.note_position(self._last_self_coords)
+        if (
+            self._release_epoch != epoch
+            or self._message_queue
+            or any(not self._goals.tracking(gid) for gid in goal_ids)
+        ):
+            if self._message_queue:
+                self._wake_event.set()
+            return
         self._wait_progress.stand(
             goal_ids,
             initial_pos=self._last_self_coords,
@@ -498,9 +521,8 @@ class GoalTrackMixin:
                     continue
                 prev_state = self._goal_records.note_of(run.goal_id).get("state")
                 if run.finished or run.state == AWAITING_ANSWER or (prev_state is not None and run.state != prev_state):
-                    # 目标刚结束、挂出提问或切换了暂停态，事件流下一页即送达：先记一次进展礼让事件流，
-                    # 不抢先覆盖记录上的 state，免得吞掉 _on_goal_changed 的状态边沿通知（如 pause_notice）
-                    self._wait_progress.note_progress()
+                    # 巡检已经看见变化，立即核实，不依赖另一条事件一定送达。
+                    await self._goals.refresh(run.goal_id)
                 else:
                     self._goal_records.note(run)
         doings = self._tracked_goal_doings(self._wait_progress.goal_ids)
@@ -519,7 +541,9 @@ class GoalTrackMixin:
         doings = await self._probe_standing_progress()
         if not self._wait_progress.standing or not self._wait_progress.due(doings):
             return
-        goal_ids = self._wait_progress.goal_ids
+        goal_ids = [gid for gid in self._wait_progress.overdue() if self._goals.tracking(gid)]
+        if not goal_ids:
+            return
         stalled_s = self._wait_progress.stalled_seconds()
         self._wait_progress.note_alert()
         next_limit_s = self._wait_progress.current_limit_s
@@ -730,6 +754,8 @@ class GoalTrackMixin:
         """后台生成用的 Mod 直调通道：绕开批次循环的暂停/收手检查，回执转成通用 dict。"""
         if self._tool_registry is None:
             return {"ok": False, "error": {"code": "no_registry", "message": "tool_registry 未注入"}}
+        if tool_name == EXECUTE and arguments.get("dry_run") is not True:
+            return (await self._submit_action(tool_name, arguments, source="minecraft-drawing")).raw
         result = await self._tool_registry.invoke(
             ToolInvocation(
                 tool_name=tool_name,

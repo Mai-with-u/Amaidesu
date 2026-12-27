@@ -135,7 +135,11 @@ async def test_e2e_shelve_in_hand_for_urgent_then_redeliver_to_completion_and_dr
         id_u = res_u.structured_content["task_id"]
 
         # 断言：X 的在跑目标 1 已被直连取消，X 在待办最前且带已完成待办进度，Y 仍在待办后面
-        assert {"operation": "cancel", "goal_id": 1} in server.calls_to("goal")
+        assert any(
+            c["operation"] == "withdraw" and c["target_key"] == server.calls_to("execute")[0]["request_key"]
+            for c in server.calls_to("goal")
+        )
+        assert server.goals[1]["result"]["status"] == "cancelled"
         board_mid = read_board(records, "minecraft")
         assert board_mid.in_hand is not None and board_mid.in_hand.task_id == id_u
         assert [item.task_id for item in board_mid.backlog] == [id_x, id_y]

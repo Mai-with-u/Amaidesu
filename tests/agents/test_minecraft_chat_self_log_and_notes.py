@@ -546,6 +546,7 @@ async def test_goal_get_reading_finished_sequence_records_self_chat_once_without
         if turn[0] == 2:
             # 在事件流通知前先把服务端目标置为 finished，并由模型直接 goal(get) 读回
             gid = next(iter(server.goals))
+            server.goals[gid]["revision"] += 1
             server.goals[gid]["state"] = "finished"
             server.goals[gid]["result"] = {
                 "status": "done",

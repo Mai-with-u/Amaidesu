@@ -116,6 +116,11 @@ class AgentControl:
             }
         return {"ok": True, "cancelled": True}
 
+    async def resume_actions(self, name: str) -> bool:
+        """只有运营者明确继续才解除急停，普通事件不能恢复旧动作。"""
+        agent = self._manager.get_agent_by_name(name)
+        return bool(agent and await agent.resume_actions())
+
     async def stop_actions(self, name: str, reason: str = "", *, cancel_delegations: bool = False) -> dict:
         """急停指定 Agent（控制接口直调，供运营 REST）。"""
         agent = self._manager.get_agent_by_name(name)
@@ -165,6 +170,8 @@ class AgentControl:
             urgent=urgent,
         )
         if outcome.ok:
+            if initiator == "operator" and not outcome.queued:
+                await self.resume_actions(name)
             receipt: dict = {
                 "ok": True,
                 "accepted": True,

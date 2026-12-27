@@ -1,0 +1,176 @@
+"""用真实请求入口打乱委派、撤回、完成和交权的顺序。"""
+
+import asyncio
+
+import pytest
+from src.modules.tools.tasks import TaskRecords, TaskTracker
+from src.modules.tools.registry import ToolRegistry
+
+from src.agents.minecraft.game_work import GameWork
+from src.agents.minecraft.maicraft import EXECUTE, GOAL, MaicraftReply
+from src.agents.minecraft.wait_progress import WaitProgress
+from tests.agents.minecraft_v1_fakes import FakeMaicraft, _resp, _call, _wait_until, make_minecraft_agent, ok
+
+VISIT = {"play_id": "visit", "goal_protocol": 1, "world": {"id": "one"}, "uuid": "character"}
+START = {"play_id": "visit", "revision": 1, "goal_id": 7, "state": "running", "ability": "gather"}
+END = {
+    **START,
+    "revision": 3,
+    "state": "finished",
+    "result": {"status": "done", "summary": "木头到手", "changes": ["木头 +1"]},
+}
+
+
+def test_restart_keeps_withdrawal_and_delivers_terminal_once(tmp_path):
+    path = tmp_path / "work.sqlite3"
+    work = GameWork(path)
+    assert work.visit(VISIT)
+    work.take("first", "拿木头")
+    r = work.start(EXECUTE, {"goal": {"ability": "gather"}}, purpose="work", round_id="r", call_id="c")
+    work.retract([r])
+    work.stop("先停一下")
+    work.db.close()
+    reopened = GameWork(path)
+    assert reopened.visit(VISIT)
+    assert reopened.held == "先停一下"
+    (pending,) = reopened.selected()
+    assert pending == r and pending["withdraw"]
+    assert reopened.execution != r["execution"]
+    assert reopened.settle(pending, MaicraftReply(ok=True, data=END)).finished
+    assert reopened.settle(pending, MaicraftReply(ok=True, data=START), direct=True) is None
+    reopened.db.close()
+    final = GameWork(path)
+    final.visit(VISIT)
+    assert final.merge(END) is None
+    assert list(final.pending.values()) == [END]
+    final.delivered(END)
+    assert not final.pending and not final.selected()
+    final.db.close()
+
+
+def test_play_and_revision_protect_same_number_and_question():
+    work = GameWork()
+    work.visit(VISIT)
+    work.remember_view(START)
+    work.merge(START)
+    work.merge({**START, "state": "paused"})
+    assert work.conflicts and work.goals["visit/7"] == START
+    work.merge(END)
+    assert not work.conflicts
+    assert work.visit({**VISIT, "play_id": "other", "uuid": "another"})
+    assert work.merge(END) is None
+    with pytest.raises(ValueError):
+        work.start(
+            GOAL, {"operation": "answer", "goal_id": 7, "answer": "yes"}, purpose="work", round_id="r", call_id="c"
+        )
+    assert not work.selected()
+
+
+@pytest.mark.parametrize("action", ["stop", "release", "cancel", "finish"])
+async def test_command_while_launch_reply_is_in_flight(action):
+    accepted = asyncio.Event()
+    deliver = asyncio.Event()
+
+    class Held(FakeMaicraft):
+        async def _execute(self, args):
+            reply = await super()._execute(args)
+            accepted.set()
+            await deliver.wait()
+            return reply
+
+    server = Held()
+    calls = [_call(EXECUTE, {"goal": {"ability": "gather"}}, "a")]
+    if action != "finish":
+        calls.append(_call(EXECUTE, {"goal": {"ability": "body_language"}}, "b"))
+    batches = [calls]
+    records = TaskRecords()
+    records.register(
+        task_id="one",
+        provider="framework",
+        tool="framework_delegate",
+        initiator="streamer",
+        executor="minecraft",
+        source="agent",
+    )
+    agent, _, _ = await make_minecraft_agent(
+        server,
+        lambda _: _resp(calls=batches.pop()) if batches else _resp("等消息"),
+        tracker=TaskTracker(ToolRegistry(), records),
+    )
+    try:
+        agent.receive_delegation(instruction="拿木头", task_id="one")
+        await asyncio.wait_for(accepted.wait(), 3)
+        if action == "stop":
+            await agent.stop_actions("先停")
+        elif action == "release":
+            assert await agent.release_delegation("one") is not None
+        elif action == "cancel":
+            assert await agent.cancel_task_now("one")
+        else:
+            server.finish(1)
+            await _wait_until(lambda: agent._goals._cursor >= 1)
+        deliver.set()
+        await _wait_until(lambda: not agent.batch_active)
+        assert server.goals[1]["state"] == "finished"
+        assert len(server.calls_to("execute")) == 1
+        assert not agent.tracked_goal_ids
+        if action != "finish":
+            (withdrawal,) = [c for c in server.calls_to("goal") if c["operation"] == "withdraw"]
+            assert withdrawal["target_key"] == server.calls_to("execute")[0]["request_key"]
+    finally:
+        deliver.set()
+        await agent.stop()
+
+
+async def test_check_before_stop_does_not_count_as_withdrawal():
+    server = FakeMaicraft()
+    agent, _, _ = await make_minecraft_agent(server)
+    try:
+        args = {"goal": {"ability": "gather"}}
+        assert (await agent._submit_action(EXECUTE, args)).ok
+        await agent._reconcile_actions()
+        await agent.stop_actions("暂停")
+        assert server.goals[1]["result"]["status"] == "cancelled"
+        assert not (await agent._submit_action(EXECUTE, args)).ok
+        assert await agent.resume_actions()
+        assert (await agent._submit_action(EXECUTE, args)).ok
+        assert len(server.calls_to("execute")) == 2
+    finally:
+        await agent.stop()
+
+
+@pytest.mark.parametrize("purpose,allowed", [("work", False), ("interaction", True)])
+async def test_same_gesture_can_have_different_delivery_roles(purpose, allowed):
+    server = FakeMaicraft()
+    agent, _, _ = await make_minecraft_agent(server)
+    try:
+        reply = await agent._submit_action(EXECUTE, {"goal": {"ability": "body_language"}, "work_role": purpose})
+        assert reply.ok and "work_role" not in server.calls_to("execute")[0]
+        assert (await agent._handle_report("delivery", "本件已完成", "") is None) == allowed
+    finally:
+        await agent.stop()
+
+
+async def test_old_mod_retains_observation_but_never_receives_action():
+    class Old(FakeMaicraft):
+        async def _goal(self, args):
+            return ok({"goals": []})
+
+    server = Old()
+    agent, _, _ = await make_minecraft_agent(server)
+    try:
+        reply = await agent._submit_action(EXECUTE, {"goal": {"ability": "gather"}})
+        assert not reply.ok and "升级" in reply.error_message
+        assert not server.calls_to("execute")
+        assert (await agent._call_maicraft("maicraft_observe", {"what": "self"})).ok
+    finally:
+        await agent.stop()
+
+
+def test_another_goals_progress_cannot_delay_stall():
+    now = [0]
+    wait = WaitProgress(clock=lambda: now[0])
+    wait.stand([1, 2])
+    now[0] = wait.limit_s
+    wait.note_progress(2)
+    assert wait.overdue() == [1]

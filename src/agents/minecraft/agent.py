@@ -99,6 +99,9 @@ from src.modules.utils.time_utils import now_ms
 from src.modules.vision.vlm_reader import LlmVisionTextReader
 
 from .agent_chat_gate import ChatGateMixin, _extract_public_chat_messages_from_goal
+from pathlib import Path
+from src.agents.minecraft.agent_actions import ActionMixin
+from src.agents.minecraft.game_work import GameWork
 from .agent_goals import GoalTrackMixin
 from .agent_lead import LeadMixin
 from .agent_lifecycle import LifecycleMixin
@@ -148,6 +151,7 @@ _LEAD_MAX_EMPTY_TURNS = 2
 
 
 class MinecraftAgent(
+    ActionMixin,
     LifecycleMixin,
     LeadMixin,
     ReActMixin,
@@ -222,6 +226,7 @@ class MinecraftAgent(
         cancel_goal_timeout_s: float = _CANCEL_GOAL_TIMEOUT_S,
         clock: Optional[Callable[[], float]] = None,
         wall_clock_ms: Optional[Callable[[], int]] = None,
+        work_path: Optional[Path] = None,
         live_active: Optional[bool] = None,
         mcp_client: Optional[Any] = None,
         mcp_provider: Optional[Any] = None,
@@ -566,15 +571,20 @@ class MinecraftAgent(
         # 以及目标 ↔ 任务记录/委派记录的写入联动（通知路由留在 Agent）。
         # 批任务号供给在此一次注入：联动结算的写方法内部自取，不会出现漏传
         self._goal_records = GoalRecords(
-            task_tracker=task_tracker, agent_name=self.name, finished_ids=lambda: self._delegations.finished_ids
+            task_tracker=task_tracker,
+            agent_name=self.name,
+            belongs=lambda gid: self._work.belongs(gid),
+            finished_ids=lambda: self._delegations.finished_ids,
         )
         # 最近一条身体急事收尾的那句话与收到的时刻：紧接着到的暂停通知带上它，说清主任务为什么停在半路。
         self._urgent_before_pause: Optional[tuple[str, float]] = None
         # 委派收手纪元（每次 release_delegation 自增）与已由收手取消的目标号：
         # 正在跑的 ReAct 批在模型返回或工具返回后核对纪元，若已被收手则立刻停步并不把旧回复混进新任务；
         # 由收手直连取消的目标在事件流发回 finished 时直接静默清理，不再唤醒新任务。
+        self._work = GameWork(work_path)
+        self._visit_ready = False
+        self._sending: set[str] = set()
         self._release_epoch: int = 0
-        self._released_goal_ids: set[int] = set()
         # 任务被 replace 替换收手时生成的紧凑交接摘要：供紧接其后的 _start_new_task 带入新任务开头，
         # 避免换活清历史后忘记几秒前刚建的设施或刚丢出的物品；正常交付后为空，新任务照常干净开局。
         self._pending_handover_summary: str = ""
@@ -595,6 +605,8 @@ class MinecraftAgent(
         self._mcp_client_factory = mcp_client_factory
         self._mcp_provider_factory = mcp_provider_factory
         self._goals = GoalWatch(
+            work=self._work,
+            reconcile=self._reconcile_actions,
             call=self._call_maicraft,
             connected=self._maicraft_ready,
             on_goal_changed=self._on_goal_changed,
@@ -690,6 +702,7 @@ class MinecraftAgent(
     def observation(self) -> Dict[str, Any]:
         """任务推进状态快照（只读只读观察者）：批状态、任务状态、站桩计时、活跃计时器数、身体故障说法、本批身体事件与攒着的互动通知数。"""
         return {
+            "game_work": self._work.snapshot(),
             "batch_active": self._batch_active,
             "in_lead_mode": self._in_lead_mode,
             "lead_empty_turns": self._lead_empty_turns,

@@ -132,6 +132,10 @@ class LifecycleMixin:
         """live.ended 回调：收工即停，未处理消息一并丢弃，不留到下一场突然开跑。"""
         del event_name, source
         self._live_active = False
+        self._release_epoch += 1
+        self._drawing_builder.cancel()
+        if not self._in_lead_mode:
+            await self._withdraw_actions()
         self._pending_silence_nudge_commentary = False
         self._step_picture_budget.reset()
         self._last_step_frame = None
@@ -183,6 +187,7 @@ class LifecycleMixin:
         self._recorded_self_chats.clear()
         self._recent_chat_notices.clear()
         self._system_chat_throttle.clear()
+        self._work.interrupt(self._delegations.interrupted())
         settled = self._delegations.settle_on_live_end()
         self._logger.info(
             f"场次已结束（id={payload.live_session_id}）：minecraft 收工"
@@ -230,11 +235,11 @@ class LifecycleMixin:
         self._mcp_client = client
         prov: MaicraftMcpProvider = (
             self._mcp_provider_factory(
-                client=client, server_name=PROVIDER, provider=PROVIDER, goal_lookup=self._call_maicraft
+                client=client, server_name=PROVIDER, provider=PROVIDER, goal_lookup=self._query_game_task
             )
             if self._mcp_provider_factory is not None
             else MaicraftMcpProvider(
-                client=client, server_name=PROVIDER, provider=PROVIDER, goal_lookup=self._call_maicraft
+                client=client, server_name=PROVIDER, provider=PROVIDER, goal_lookup=self._query_game_task
             )
         )
         self._mcp_provider = prov
@@ -299,6 +304,9 @@ class LifecycleMixin:
         """连接恢复：Mod 可能重启过，能力清单、远端技能与事件流都重新读；在做的任务收到通知后评估现场。"""
         self._skill_support.reset_connection_cache()
         self._prime_remote_skills()
+        self._visit_ready = False
+        self._work.retry.clear()
+        self._work.seen.clear()
         self._goals.forget_stream()
         self._inject_wakeup_message(
             "[系统] Minecraft 连接已恢复，maicraft 工具重新可用。若此前因连接失败受阻，请评估现场并继续原任务。"
@@ -345,6 +353,7 @@ class LifecycleMixin:
     async def _on_stop(self) -> None:
         """停止钩子：先退出游戏主控（如有），再取消命令 worker、目标跟踪与恢复循环，摘除工具并关闭 MCP。"""
         self._running = False
+        self._release_epoch += 1
         self._cancel_resume_dialogue()
         for task in list(self._lead_unavailable_tasks):
             task.cancel()
@@ -500,7 +509,25 @@ class LifecycleMixin:
             excluded.add("minecraft_report")
         specs = [spec for spec in self._tool_registry.list_tools(for_agent=self.name) if spec.full_name not in excluded]
         # 定义形状由工具域的 LLM 转换层统一生成（llm_defs），附上下文计量归属
-        return [
+        definitions = [
             function_definition(spec, self._tool_registry.category_of(spec.full_name))
             for spec in sorted(specs, key=lambda s: s.full_name)
         ]
+        for definition in definitions:
+            if definition["name"] not in ("maicraft_execute", "maicraft_goal"):
+                continue
+            # 请求身份属于宿主。模型只需选择目标和用途。
+            schema = dict(definition.get("parameters") or {})
+            props = dict(schema.get("properties") or {})
+            for key in ("request_key", "owner_key", "target_key"):
+                props.pop(key, None)
+            if definition["name"] == "maicraft_execute":
+                props["work_role"] = {
+                    "type": "string",
+                    "enum": ["work", "interaction"],
+                    "description": "顺手互动可标 interaction，受托做的互动仍属 work。默认归本件。",
+                }
+            elif "operation" in props:
+                props["operation"] = {"type": "string", "enum": ["get", "list", "pause", "resume", "answer", "cancel"]}
+            definition["parameters"] = {**schema, "properties": props}
+        return definitions

@@ -306,6 +306,10 @@ class BaseAgent(abc.ABC):
         del task_id
         return None
 
+    async def resume_actions(self) -> bool:
+        """解除运营急停，未接入的 Agent 不接受该指令。"""
+        return False
+
     async def stop_actions(self, reason: str = "", *, cancel_delegations: bool = False) -> bool:
         """急停入口（控制接口异步直调；**默认拒收**）。
 

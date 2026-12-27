@@ -5,6 +5,7 @@
 """
 
 from __future__ import annotations
+from src.agents.minecraft.agent_actions import issuing
 
 from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
@@ -153,15 +154,21 @@ class ReportingMixin:
                 "这一轮只是回应别的玩家冲你做的动作，不是一件要交付的活：不交付也不上报，主播那边已经知道了；"
                 "回完动作就结束这一轮（不调工具），要说话用 chat"
             )
-        running = list(self._goals.tracked_ids())
+        # 收手与重接可以在工具调度等待期间完成，按原轮次核对，禁止替另一件交付。
+        current = issuing.get()
+        if current and current[:2] != (self._release_epoch, self._work.execution):
+            return "本次执行已结束，不能提交交付"
+        requests = [r for r in self._work.selected(self._work.work) if r["role"] != "interaction"]
+        if kind == "delivery" and any(r["status"] == "pending" for r in requests):
+            return "本件动作的效果仍待核实，请先查看现场或说明困难"
+        running = [r["goal_id"] for r in requests if r["status"] == "active"]
         if kind == "delivery" and running:
             return (
                 f"还有 {len(running)} 个目标在跑（{', '.join(str(goal_id) for goal_id in running)}），不能交付——"
                 "等它们结束、取消它们，或改用 escalation 说明情况"
             )
-        if kind == "delivery" and self._unfinished_todos():
-            return "仍有未完成待办，不能交付；继续推进，确实受阻时使用 escalation"
-        await self._emit_report(kind, content, scene=scene)
+        # 发布通知之前封住本轮并写入受理决定，保留结单前的原委派号。
+        delegation_ids = self._delegations.finished_ids
         self._task_run_state.reported = True
         self._task_run_state.finished = kind == "delivery"
         self._task_run_state.suspended = kind == "escalation"
@@ -174,6 +181,7 @@ class ReportingMixin:
             # 报卡住：这次问的就是在等主播回答的问题（叫醒后遇到新卡点再报，就换成新的问题）
             self._set_open_question(f"{kind}: {content}")
             self._delegations.hold(self._open_question)
+        await self._emit_game_event("report", content, scene=scene, report_kind=kind, delegation_ids=delegation_ids)
         return None
 
     # ==================================================================
@@ -345,7 +353,12 @@ class ReportingMixin:
             return {"success": False, "error": "chat_send 需要 text 字符串"}
         if message.startswith("/"):
             return {"success": False, "error": "chat_send 只发游戏公屏文本，不执行游戏命令"}
-        reply = await self._call_maicraft(EXECUTE, {"goal": {"ability": "chat", "parameters": {"message": message}}})
+        reply = await self._submit_action(
+            EXECUTE,
+            {"goal": {"ability": "chat", "parameters": {"message": message}}},
+            source="minecraft-host",
+            role="interaction",
+        )
         if not reply.ok:
             return {"success": False, "error": f"游戏没有受理发送：{reply.error_message}"}
         run = goal_run_of(reply.data)
@@ -362,8 +375,13 @@ class ReportingMixin:
         submitted = isinstance(details, dict) and details.get("submitted") is True and "to" not in details
         if not submitted:
             return {"success": False, "error": "发送未确认：游戏侧没有回报这句话已交出去"}
-        await self._send_self_chat(message, from_streamer=True)
+        await self._publish_streamer_chat(run)
         return {"success": True, "message": message}
+
+    async def _publish_streamer_chat(self, run: GoalRun) -> None:
+        # 可能先由核实循环看到完成，也可能先收到主动查询结果，按同一次发言只登记一次。
+        if message := self._self_chats.take(run):
+            await self._send_self_chat(message, from_streamer=True)
 
     async def _await_goal_finished(self, goal_id: int, wait_ms: int = _CHAT_CONFIRM_WAIT_MS) -> Optional[GoalRun]:
         """等一个刚下达的目标结束：事件流按编号过滤长轮询，超时前查一次目标本体兜底。
@@ -373,6 +391,7 @@ class ReportingMixin:
         无论等到没有都查一次目标本体——已结束时它就是结果，没结束才按超时收场。
         等待期挂起、Mod 断连都按超时同款收场——发送判定交回调用方。
         """
+        play = self._work.play
         deadline = self._clock() + wait_ms / 1000  # 时钟是秒，等待参数是毫秒
         after_cursor = 0
         while self._clock() < deadline:
@@ -391,10 +410,12 @@ class ReportingMixin:
                 str(event.get("kind") or "") == "finished" and event.get("goal_id") == goal_id for event in page.events
             ):
                 break
-        final = await self._call_maicraft(GOAL, {"operation": "get", "goal_id": goal_id})
+        final = await self._call_maicraft(GOAL, {"operation": "get", "goal_id": goal_id, "play_id": play})
         if final.ok:
             run = goal_run_of(final.data)
-            if run is not None and run.finished:
+            if run is not None and run.finished and play == self._work.play:
+                self._work.merge(run.data)
+                self._work.delivered(run.data)
                 return run
         return None
 

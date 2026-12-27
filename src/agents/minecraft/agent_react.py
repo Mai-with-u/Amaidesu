@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+from src.agents.minecraft.agent_actions import issuing
 import time
 import uuid
 from collections import Counter
@@ -46,11 +47,8 @@ from src.agents.minecraft.lead_mode import (
     SILENCE_NUDGE_PREFIX,
 )
 from src.agents.minecraft.maicraft import (
-    GOAL,
     OBSERVE,
-    MaicraftReply,
     doc_key_of,
-    goal_run_of,
 )
 from src.agents.minecraft.notice_router import (
     GAME_NOT_CONNECTED,
@@ -61,7 +59,7 @@ from src.agents.minecraft.notice_router import (
 from src.agents.minecraft.social_rules import SOCIAL_RULES_MSG_KEY, WORLD_SOCIAL_RULES_KEY
 from src.agents.minecraft.state import WakeEvenIdle
 from src.agents.minecraft.statement_guard import review_commentary
-from src.agents.minecraft.stop_receipt import GoalStopOutcome, cancel_receipt, stop_goal_label, stop_receipt
+from src.agents.minecraft.stop_receipt import cancel_receipt, stop_goal_label, stop_receipt
 from src.agents.minecraft.task_state import TaskRunState
 from src.agents.minecraft.wake_queue import opens_task
 from src.modules.agents.delegation_text import is_chat_prompt
@@ -202,13 +200,14 @@ class ReActMixin:
         """
         if not self._live_active:
             self._logger.warning(f"收工态拒收委派（task_id={task_id}）：{instruction[:60]}")
-            self._delegations.reject(task_id, summary="收工态拒收（下播即收工）")
             return LIVE_NOT_ACTIVE
         if not self._has_maicraft_tools():
             # 开播了但 maicraft 一个工具都没有（客户端没开、MCP 没连上）：接下来没有任何办法操作角色，
             # 接了只会拿截屏翻显示器找游戏窗口白耗几分钟。直接拒收，原因原样回给派活的一方，等连上再派。
             self._logger.warning(f"游戏没连上，拒收委派（task_id={task_id}）：{instruction[:60]}")
             return GAME_NOT_CONNECTED
+        if self._in_lead_mode:
+            return "当前正在自主主控，请先交还主控"
         self._wake_queue.push_instruction(task_id, instruction)
         self._wake_event.set()
         self._logger.info(f"MinecraftAgent 收到委派（task_id={task_id}）：{instruction[:60]}")
@@ -227,63 +226,15 @@ class ReActMixin:
             return True
         if not self._delegations.cancel(task_id, summary=f"被取消（source={source or '未知'}）"):
             return False
+        self._release_epoch += 1
         self._drawing_builder.cancel()
-        notice = (
-            f"[系统] 任务 {task_id} 已被取消，请停止相关工作；若还有在跑的游戏目标，"
-            "用 maicraft_goal(operation=cancel) 取消。"
-        )
+        self._work.retract(self._work.selected(task_id))
+        notice = f"[系统] 任务 {task_id} 已被取消，实际停止情况由游戏核实。"
         if reason:
             notice = f"{notice}理由：{reason}"
         self._inject_wakeup_message(notice)
         self._logger.info(f"MinecraftAgent 任务已取消（task_id={task_id}, source={source or '未知'}）")
         return True
-
-    async def _cancel_tracked_goals(self, *, settle_records: bool = False) -> GoalStopOutcome:
-        """并发向游戏直连取消全部在跑目标：单目标超时或异常不阻塞其余目标停手。
-
-        单个目标取消超时（``cancel_goal_timeout_s``）或失败（游戏没连上、目标已结束）记 warning 并计入
-        ``not_stopped``；``settle_records`` 为真（委派收手路径）时当场摘除跟踪并把目标在委派记录里结算掉，
-        不留僵尸运行目标；为假（急停原路径）时维持事件流回执收尾。
-        返回每个目标停没停，叫停回执据此告诉主播哪个目标可能还在做；没停住的原因（Mod 原始报错）只进日志。
-        """
-        goals = list(self._goals.tracked_goals())
-        outcome = GoalStopOutcome()
-        if not goals:
-            return outcome
-
-        async def _cancel_one(goal: Any) -> Tuple[Any, str, Optional[MaicraftReply]]:
-            label = stop_goal_label(goal.ability, goal.purpose)
-            try:
-                reply = await asyncio.wait_for(
-                    self._call_maicraft(GOAL, {"operation": "cancel", "goal_id": goal.goal_id}),
-                    timeout=self._cancel_goal_timeout_s,
-                )
-                return goal, label, reply
-            except asyncio.TimeoutError:
-                self._logger.warning(f"直连取消游戏目标 {goal.goal_id} 超时（>{self._cancel_goal_timeout_s:.2f}s）")
-                return goal, label, None
-            except Exception as exc:  # noqa: BLE001 - 单个目标失败不阻断其余目标
-                self._logger.warning(f"直连取消游戏目标 {goal.goal_id} 异常：{exc}", exc=True)
-                return goal, label, None
-
-        results = await asyncio.gather(*(_cancel_one(goal) for goal in goals))
-        for goal, label, reply in results:
-            if reply is None:
-                outcome.not_stopped.append(label)
-                continue
-            if not reply.ok:
-                why = reply.error_message or reply.error_code or "未知原因"
-                self._logger.warning(f"直连取消游戏目标 {goal.goal_id} 未成功：{why}")
-                outcome.not_stopped.append(label)
-                continue
-            outcome.stopped.append(label)
-            if settle_records:
-                self._goals.untrack(goal.goal_id)
-                self._goal_records.forget(goal.goal_id)
-                run = goal_run_of(reply.data) if isinstance(reply.data, dict) else None
-                if run is not None:
-                    self._goal_records.update_task_records(run)
-        return outcome
 
     async def cancel_task_now(self, task_id: str, source: str = "", reason: str = "") -> bool:
         """急取消（运营 REST 与撤单兜底用）：先确认该单确实在队列或本 Agent 追踪清单里，再叫停在跑目标。
@@ -297,8 +248,8 @@ class ReActMixin:
             return True
         if task_id not in self._delegations.tracked_ids():
             return False
-        outcome = await self._cancel_tracked_goals()
         cancelled = self.cancel_task(task_id, source=source, reason=reason)
+        outcome = await self._withdraw_actions(task_id)
         await self._emit_stop_receipt(cancel_receipt(outcome, cancelled=cancelled, by_operator=source == "operator"))
         return cancelled
 
@@ -313,11 +264,14 @@ class ReActMixin:
         连名下委派单一起撤（复用 cancel_task 的记录与通知路径）。
         做完照旧的停手与记录后发一条回执给主播：哪些目标停下了、哪个没停下、手上的活撤没撤。
         """
-        outcome = await self._cancel_tracked_goals()
+        self._release_epoch += 1
+        self._drawing_builder.cancel()
+        self._work.stop(reason or "等待操作员明确继续")
         held = self._delegations.tracked_ids()
         if cancel_delegations:
             for task_id in held:
                 self.cancel_task(task_id, source="operator")
+        outcome = await self._withdraw_actions()
         notice = "[系统] 操作员叫停了当前动作。"
         if reason:
             notice = f"[系统] 操作员叫停了当前动作。理由：{reason}"
@@ -347,7 +301,7 @@ class ReActMixin:
         running_goals = self._goals.tracked_goals()
         if running_goals:
             labels = [stop_goal_label(g.ability, g.purpose) for g in running_goals]
-            parts.append(f"收手时停下：{'、'.join(labels[:2])}")
+            parts.append(f"收手时仍在执行，结果待核实：{'、'.join(labels[:2])}")
         return "；".join(parts)
 
     def _build_handover_summary(self, *, progress: str, reason: str = "") -> str:
@@ -424,9 +378,8 @@ class ReActMixin:
         self._pending_handover_summary = (
             self._build_handover_summary(progress=progress, reason=reason) if handover else ""
         )
-        tracked_ids = list(self._goals.tracked_ids())
-        self._released_goal_ids.update(tracked_ids)
-        await self._cancel_tracked_goals(settle_records=True)
+        tracked_ids = [r["goal_id"] for r in self._work.selected(task_id) if r["goal_id"]]
+        await self._withdraw_actions(task_id)
         for gid in tracked_ids:
             self._goals.untrack(gid)
             self._goal_records.forget(gid)
@@ -434,7 +387,7 @@ class ReActMixin:
         # 按复位登记表（收手档）清等待类状态并把任务推进状态回空闲（清理项清单见 cycle_reset.py 登记表）
         await apply_cycle_reset(self, ENTRY_SCOPES["release_delegation"])
         self._logger.info(
-            f"MinecraftAgent 委派收手完成：task_id={task_id}，停下 {len(tracked_ids)} 个目标，进度={progress or '无'}"
+            f"MinecraftAgent 委派收手完成：task_id={task_id}，已请求收回 {len(tracked_ids)} 个目标，进度={progress or '无'}"
         )
         return progress
 
@@ -521,6 +474,8 @@ class ReActMixin:
         while self._running:
             if not await self._assemble_step_context(loop):
                 return
+            if self._release_epoch != loop.batch_epoch:
+                return
             flow, response = await self._invoke_llm(loop)
             if flow is _StepFlow.END_BATCH:
                 return
@@ -596,7 +551,6 @@ class ReActMixin:
         # 消费队列前先排空已满 15 秒窗口的系统提示合并计数，让模型在本步即可读到聚合后的服务器反馈
         self._flush_throttled_system_chats()
         if self._message_queue:
-            loop.action_reminded = False
             if self._in_lead_mode:
                 self._lead_idle_waiting = False
                 self._lead_idle_wakeup_at = None
@@ -612,6 +566,7 @@ class ReActMixin:
                 # 同一批里来了指令、计时到点或决策：照常开任务或续任务，不再只是回应互动
                 self._interaction_only = False
             if opened:
+                loop.action_reminded = False
                 started_new = self._task_run_state.finished
                 if started_new:
                     await self._start_new_task(loop.messages, loop.system_message)
@@ -629,6 +584,7 @@ class ReActMixin:
             elif isinstance(queued, WakeEvenIdle):
                 self._task_run_state.clear_suspension()
             if task_id:
+                self._work.take(task_id, content)
                 self._delegations.absorb(task_id)
             incoming: Dict[str, Any] = {"role": "user", "content": content}
             if opened and started_new:
@@ -891,6 +847,10 @@ class ReActMixin:
                 ),
             )
 
+        if self._release_epoch != loop.batch_epoch:
+            return _StepFlow.END_BATCH
+        if not tool_calls and self._message_queue:
+            return _StepFlow.NEXT_STEP
         if not tool_calls:
             return await self._finish_turn_without_tools(loop, response.content or "")
 
@@ -977,6 +937,8 @@ class ReActMixin:
                 planned_abilities.append(planned_ability)
         for index, call in enumerate(tool_calls):
             await self._paused.wait()
+            if self._release_epoch != loop.batch_epoch:
+                return result, _StepFlow.END_BATCH
             arguments = call.arguments if isinstance(call.arguments, dict) else {}
             is_commentary_call = call.name == "framework_commentary"
             if not is_commentary_call:
@@ -1020,7 +982,13 @@ class ReActMixin:
                 observation: Dict[str, Any] = {"ok": False, "error": guard_rejection.message, "tool": call.name}
             else:
                 tool_started = time.monotonic()
-                observation = await self._execute_tool(call.name, arguments, round_id=loop.mc_round)
+                token = issuing.set((loop.batch_epoch, self._work.execution, call.id))
+                try:
+                    observation = await self._execute_tool(call.name, arguments, round_id=loop.mc_round)
+                finally:
+                    issuing.reset(token)
+                if self._release_epoch != loop.batch_epoch:
+                    return result, _StepFlow.END_BATCH
                 self._latency_totals["tools_ms"] += int((time.monotonic() - tool_started) * 1000)
             if call.name == "streamer_memory_correct":
                 # 刚更新完承诺表（进展或结案），标记下一推理步前刷新尾部权威承诺状态
@@ -1045,14 +1013,6 @@ class ReActMixin:
                 await self._notify_lead_unavailable("mcp_disconnected")
                 return result, _StepFlow.END_BATCH
             if self._release_epoch != loop.batch_epoch:
-                # 工具执行期间委派被收手：这一步若刚下达了新游戏目标，一并取消并清理，停止执行余下工具调用
-                late_ids = list(self._goals.tracked_ids())
-                if late_ids:
-                    self._released_goal_ids.update(late_ids)
-                    await self._cancel_tracked_goals(settle_records=True)
-                    for gid in late_ids:
-                        self._goals.untrack(gid)
-                        self._goal_records.forget(gid)
                 if self._message_queue:
                     self._wake_event.set()
                 return result, _StepFlow.END_BATCH
@@ -1136,6 +1096,8 @@ class ReActMixin:
     async def _start_new_task(self, messages: List[Dict[str, Any]], system_message: Dict[str, Any]) -> None:
         """上一个任务已交付，新指令开新任务：历史、待办与目标记录重新开始。"""
         self._task_instructions.clear()
+        if not self._in_lead_mode:
+            self._work.take("", "")
         self._last_task_instruction_task_id = None
         messages[:] = [dict(system_message)]
         # 上个任务最后看过还没来得及用的截图属于旧现场，新任务不带；看画面的次数与间隔也重新算

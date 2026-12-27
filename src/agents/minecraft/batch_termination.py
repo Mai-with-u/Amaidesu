@@ -164,7 +164,16 @@ class DelegationBatchTermination:
             # 只回应互动的一批：回完就收尾，不代发停了没交付（不然别人蹲一下主播就念一遍），也不为原任务催促
             host._logger.info(f"回应互动后收尾（{steps} 步），任务状态原样留着")
             return False
-        pending = host._goals.tracked_ids()
+        if host._work.held:
+            host._task_run_state.suspended = True
+            host._delegations.hold(host._work.held)
+            return False
+        pending = [
+            gid
+            for gid in host._goals.tracked_ids()
+            if not (owner := host._work.owner(gid))
+            or (owner["work"] == host._work.work and owner["role"] != "interaction")
+        ]
         # obtain 装好炉先走、回炉计时还没响，或主动挂了未到期的 maicraft:timer：到点会发 [计时] 叫醒模型。
         # 这时不调工具结束一轮和后台目标在跑一样是在等——不催、不挂起上报主播，也不代发成"停了没交付"
         cooking = host._furnace_waits.waiting()
@@ -219,10 +228,13 @@ class DelegationBatchTermination:
             # 主播那边收到"停了没交付"，不会对观众说做好了；任务照旧算结束，下条指令开新任务。
             # 模型停下前的最后一句只写进记录摘要（看板与下播核对查得到），不当交付结果发给主播
             last_words = content.strip()
-            await host._emit_report("undelivered", UNDELIVERED_REPORT_MESSAGE)
+            delegation_ids = host._delegations.finished_ids
             host._task_run_state.finished = True
             summary = "停了但没交付结果" + (f"；停下前最后一句：{last_words}" if last_words else "")
             host._delegations.finish("undelivered", summary=summary)
+            await host._emit_game_event(
+                "report", UNDELIVERED_REPORT_MESSAGE, report_kind="undelivered", delegation_ids=delegation_ids
+            )
             host._logger.info(f"任务批次自然终止（{steps} 步），没交付结果，记录记停了没交付")
         return False
 

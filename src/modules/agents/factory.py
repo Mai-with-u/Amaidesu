@@ -227,6 +227,10 @@ def instantiate_agent(
                 ),
             ),
         }
+        if _accepts_init_kwarg(MinecraftAgent, "work_path"):
+            from pathlib import Path
+
+            minecraft_kwargs["work_path"] = Path("data") / "minecraft" / "work.sqlite3"
         if _accepts_init_kwarg(MinecraftAgent, "lead_coordinator"):
             minecraft_kwargs["lead_coordinator"] = deps.lead_coordinator
         if _accepts_init_kwarg(MinecraftAgent, "embedding_setup"):

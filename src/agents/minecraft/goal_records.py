@@ -222,6 +222,7 @@ class GoalRecords:
         *,
         task_tracker: Optional[Any] = None,
         agent_name: str = "",
+        belongs: Optional[Callable[[int], bool]] = None,
         finished_ids: Optional[Callable[[], Sequence[str]]] = None,
     ) -> None:
         """Args:
@@ -233,6 +234,7 @@ class GoalRecords:
         """
         self._task_tracker = task_tracker
         self._agent_name = agent_name
+        self._belongs = belongs or (lambda gid: True)
         self._finished_ids = finished_ids if finished_ids is not None else _no_batch_task_ids
         self._notes: Dict[int, Dict[str, Any]] = {}
         self._paused: set[int] = set()
@@ -382,7 +384,8 @@ class GoalRecords:
         status = goal_status_of(run)
         records.update(task_id_of_goal(run.goal_id), status, snapshot=run.data, summary=summary or run.summary)
         if status in TERMINAL_TASK_STATES:
-            self._note_batch_progress(_dry_goal_summary(run))
+            if self._belongs(run.goal_id):
+                self._note_batch_progress(_dry_goal_summary(run))
 
     def note_stalled(self, run: GoalRun) -> None:
         """Mod 报告目标停着没动静的记录中间态：快照带停滞标记，本批委派记录同步打标。"""
