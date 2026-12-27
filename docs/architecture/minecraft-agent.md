@@ -133,6 +133,8 @@ Minecraft 游戏 Agent（AI 玩家）的架构设计。定位：用 MaiCraft v1 
 
 ## 任务生命周期（事件驱动 ReAct）
 
+工作、执行与目标的职责及分阶段实施的决定见 [ADR-092：游戏工作、行动归属与委派交付](../decisions/092-game-work-lifecycle.md)。
+
 ```
 空闲（事件挂起，零消耗，无 LLM 调用；后台只有附属采集器与一条挂着的事件长轮询）
   │ 主播经 framework_delegate 委派 / 运营递话 /（主控态下）游戏公屏·身体事件·建议·流程单驱动
