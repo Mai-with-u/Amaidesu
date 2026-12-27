@@ -1,14 +1,4 @@
-"""叫停回执：急停或撤单之后，游戏里哪些目标停下了、哪些没停住、手上的活撤没撤，写成一句给主播。
-
-急停（``stop_actions``）和撤单（``cancel_task_now``）都先向游戏直连取消在跑的目标，再处理委派单。
-直连取消会失败（游戏没连上、目标在游戏那边已经不在），过去失败只记日志，主播那边以为全停了，
-对观众说"停下了"时角色可能还在挖。回执把每个目标停没停与委派单的去留写成一句，
-由游戏 Agent 作为 ``attention_required`` 事件发出，进主播的时间线。
-
-这句话她可能在播时照着念：只说被叫停了、停没停住、活还在不在，不写谁在后台叫停、不写记录的说法，
-也不带 Mod 的原始报错（没停住的原因只进日志）。
-这里只拼文字，不碰游戏也不碰记录：取消与记录仍由 Agent 原路径完成，行为不变。
-"""
+"""按游戏实际结果向主播说明哪些动作已停、仍在安全收尾、来不及撤回或待核实。"""
 
 from __future__ import annotations
 
@@ -25,6 +15,8 @@ _ABILITY_PREFIX = "maicraft:"
 class GoalStopOutcome:
     """一次直连取消在跑目标的结果：停下的目标与没停住的目标（都按目标在做什么列出；没停住的原因只进日志）。"""
 
+    stopping: List[str] = field(default_factory=list)
+    completed: List[str] = field(default_factory=list)
     stopped: List[str] = field(default_factory=list)
     not_stopped: List[str] = field(default_factory=list)
 
@@ -35,7 +27,18 @@ def stop_goal_label(ability: str, purpose: str) -> str:
 
 
 def _goals_part(outcome: GoalStopOutcome) -> str:
-    """目标那一段：都停下了 / 停下了哪些、哪些没停住（可能还在做）/ 本来就没有在跑的。"""
+    """目标的实际处境，未确认停止的动作不能报成已经停稳。"""
+    if outcome.stopping or outcome.completed:
+        parts = []
+        for labels, status in (
+            (outcome.stopped, "已停止"),
+            (outcome.stopping, "正在安全停手"),
+            (outcome.completed, "已经结束，来不及撤回"),
+            (outcome.not_stopped, "待核实"),
+        ):
+            if labels:
+                parts.append("、".join(labels) + status)
+        return "，".join(parts)
     if not outcome.stopped and not outcome.not_stopped:
         return "当时没有在跑的目标"
     if not outcome.not_stopped:

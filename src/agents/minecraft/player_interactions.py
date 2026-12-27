@@ -131,12 +131,14 @@ class SelfChatLog:
     """
 
     def __init__(self) -> None:
-        self._seen: Dict[int, None] = {}
+        self._seen: Dict[tuple[str, int], None] = {}
 
     def take(self, run: GoalRun) -> str:
         """结束了的游戏公屏说话目标 → 交出去的那句话；不是、没交出去或已经取过的为空串。"""
+        # 重登后同号的聊天是另一次发言。
+        ref = (str(run.data.get("play_id", "")), run.goal_id)
         ability = run.ability
-        if not run.finished or not (ability == "chat" or ability.endswith(":chat")) or run.goal_id in self._seen:
+        if not run.finished or not (ability == "chat" or ability.endswith(":chat")) or ref in self._seen:
             return ""
         details = (run.result or {}).get("details")
         if not isinstance(details, dict) or details.get("submitted") is not True or "to" in details:
@@ -144,7 +146,7 @@ class SelfChatLog:
         message = str(details.get("message") or "").strip()
         if not message or message.startswith("/"):
             return ""
-        self._seen[run.goal_id] = None
+        self._seen[ref] = None
         while len(self._seen) > _MAX_ANNOUNCED_CHATS:
             self._seen.pop(next(iter(self._seen)))
         return message
