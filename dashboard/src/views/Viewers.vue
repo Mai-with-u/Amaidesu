@@ -39,6 +39,9 @@
       </el-radio-group>
     </div>
 
+    <!-- 主列表加载失败横幅：持久错误态（浮层提示会消失，横幅在用户重试成功前一直在） -->
+    <el-alert v-if="loadError" type="error" :title="loadError" :closable="false" show-icon />
+
     <!-- 观众表                                                                -->
     <section class="table-card">
       <el-table
@@ -162,7 +165,7 @@
         </el-table-column>
       </el-table>
 
-      <div v-if="!loading && items.length === 0" class="empty-hint">
+      <div v-if="!loading && !loadError && items.length === 0" class="empty-hint">
         {{ emptyText }}
       </div>
     </section>
@@ -238,6 +241,7 @@ const pageSize = 20;
 const items = ref<ViewerListItem[]>([]);
 const total = ref(0);
 const loading = ref(false);
+const loadError = ref('');
 const pendingTotal = ref(0);
 const forgetCount = ref(0);
 const forgetDialogVisible = ref(false);
@@ -260,6 +264,7 @@ const emptyText = computed(() =>
 
 async function load(): Promise<void> {
   loading.value = true;
+  loadError.value = '';
   try {
     const response = await viewersApi.list({
       search: searchText.value.trim() || undefined,
@@ -271,6 +276,8 @@ async function load(): Promise<void> {
     });
     items.value = response.data.items;
     total.value = response.data.total;
+  } catch (error) {
+    loadError.value = getApiErrorMessage(error, '观众列表加载失败');
   } finally {
     loading.value = false;
   }

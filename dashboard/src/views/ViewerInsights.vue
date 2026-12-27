@@ -17,6 +17,9 @@
       </div>
     </header>
 
+    <!-- 主请求加载失败横幅：持久错误态（Top 榜两次请求按既有设计静默，不进横幅） -->
+    <el-alert v-if="loadError" type="error" :title="loadError" :closable="false" show-icon />
+
     <template v-if="data">
       <!-- 统计卡行                                                      -->
       <section class="stat-cards">
@@ -116,7 +119,7 @@
         </div>
       </div>
     </template>
-    <p v-else-if="!loading" class="empty-hint">互动数据不可用（存储未装配？）</p>
+    <p v-else-if="!loading && !loadError" class="empty-hint">互动数据不可用（存储未装配？）</p>
   </div>
 </template>
 
@@ -133,10 +136,12 @@ import { viewersApi } from '@/api';
 import PulseChart from '@/components/dashboard/PulseChart.vue';
 import type { PulseSeries } from '@/components/dashboard/PulseChart.vue';
 import { useChartPalette } from '@/composables/useECharts';
+import { getApiErrorMessage } from '@/utils/apiError';
 import type { ViewerInsights, ViewerListItem } from '@/types';
 
 const days = ref(30);
 const loading = ref(false);
+const loadError = ref('');
 const data = ref<ViewerInsights | null>(null);
 const giftTop = ref<ViewerListItem[]>([]);
 const repliedTop = ref<ViewerListItem[]>([]);
@@ -178,13 +183,16 @@ const danmakuSeries = computed<PulseSeries[]>(() => [
 
 async function load(): Promise<void> {
   loading.value = true;
+  loadError.value = '';
   try {
     const [insightsResp, giftResp, repliedResp] = await Promise.allSettled([
       viewersApi.insights({ days: days.value }),
       viewersApi.list({ order_by: 'gift_count', limit: 5 }),
       viewersApi.list({ order_by: 'replied_count', limit: 5 }),
     ]);
+    // 主请求失败即整页错误态；Top 榜两次请求是次要数据，按既有设计静默
     if (insightsResp.status === 'fulfilled') data.value = insightsResp.value.data;
+    else loadError.value = getApiErrorMessage(insightsResp.reason, '互动分析加载失败');
     if (giftResp.status === 'fulfilled') giftTop.value = giftResp.value.data.items;
     if (repliedResp.status === 'fulfilled') repliedTop.value = repliedResp.value.data.items;
   } finally {
