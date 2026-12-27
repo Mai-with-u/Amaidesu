@@ -1,0 +1,93 @@
+/* 工作文档工具卡面（minecraft_notebook / minecraft_todo / minecraft_rules）共用样式：
+   头行变更摘要是次要色小段，正文为 diff/操作详情——增删语义由整行浅底承载
+   （IDE / Code Agent 惯例），文字保持主色，卡面底色保持中性；钳制收起约 10 行，
+   展开开关与 delegate/commentary 同款。经 <style scoped src> 三个卡面各自挂接 */
+
+.workdoc-summary {
+  flex-shrink: 0;
+  max-width: 30ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+.workdoc-body {
+  margin-top: 4px;
+  min-width: 0;
+}
+.notebook-diff,
+.todo-diff {
+  min-width: 0;
+}
+.notebook-diff.is-clamped,
+.todo-diff.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 10;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.workdoc-toggle {
+  display: block;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 11px;
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+}
+.workdoc-toggle:hover {
+  color: var(--text-primary);
+}
+.diff-line {
+  margin: 0;
+  /* 行内左右留一点内边距，浅底不贴着文字；所有行统一，前缀列保持对齐 */
+  padding: 0 4px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+.diff-mark {
+  display: inline-block;
+  width: 1.3ch;
+  margin-right: 2px;
+  font-weight: 600;
+  white-space: pre;
+}
+/* 增删行：整行浅底承载语义（不再整行红绿文字）；相邻的底色行贴合成一整块 */
+.diff-line.is-added {
+  background: var(--color-success-bg);
+  color: var(--text-primary);
+}
+.diff-line.is-removed {
+  background: var(--color-danger-bg);
+  color: var(--text-primary);
+}
+/* 底色块的圆角只落在外侧首尾行（中间行方角，块内无缝拼接） */
+.diff-line.is-rounded-top {
+  border-top-left-radius: var(--radius-sm);
+  border-top-right-radius: var(--radius-sm);
+}
+.diff-line.is-rounded-bottom {
+  border-bottom-left-radius: var(--radius-sm);
+  border-bottom-right-radius: var(--radius-sm);
+}
+/* 配对行（修改行对）内：公共部分降为次要色；真正被删/被插的字符片段在行底色上
+   再叠一档更深底色并加粗（第二档强调，color-mix 随主题自适应），不加删除线 */
+.diff-line.is-paired .diff-seg-same {
+  color: var(--text-secondary);
+}
+.diff-line.is-paired .diff-seg-del {
+  background: color-mix(in srgb, var(--color-danger) 30%, transparent);
+  font-weight: 600;
+}
+.diff-line.is-paired .diff-seg-add {
+  background: color-mix(in srgb, var(--color-success) 30%, transparent);
+  font-weight: 600;
+}
