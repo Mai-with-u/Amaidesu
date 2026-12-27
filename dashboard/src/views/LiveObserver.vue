@@ -41,7 +41,8 @@
         :selected-session="selectedSession"
         :session-mode="sessionMode"
       />
-      <TtsQueueStatus />
+      <!-- 仅实时态显示：语音出声状态是实时运行指标，回看历史场无意义 -->
+      <TtsQueueStatus v-if="sessionMode === 'live'" />
     </div>
 
     <div class="console-body">
@@ -1195,7 +1196,7 @@ onMounted(() => {
   flex-shrink: 0;
 }
 
-.console-strip > .tts-water {
+.console-strip > .tts-queue-status {
   margin-left: auto;
 }
 
