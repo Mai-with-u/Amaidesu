@@ -13,7 +13,7 @@ import { liveSessionsApi } from '@/api';
 import { ElMessage } from 'element-plus';
 import { useEventsStore, useWebSocketStore } from '@/stores';
 import { useLiveTimeline } from '@/views/live-console/useLiveTimeline';
-import { makeEntry, type ShowEntry } from '@/utils/liveFeed';
+import { makeEntry, type AgentGroup, type ShowEntry } from '@/utils/liveFeed';
 import type { LiveSessionItem, WebSocketMessage, WsMessageType } from '@/types';
 
 vi.mock('@/api/websocket', () => ({
@@ -82,6 +82,8 @@ describe('useLiveTimeline', () => {
   let hiddenCursor: Ref<number>;
   let sessionMode: Ref<'live' | 'replay'>;
   let selectedSession: Ref<LiveSessionItem | null>;
+  /** 来源过滤是注入态（生产接线在 useTimelineSources 持有共享份） */
+  let agentFilter: Ref<'all' | AgentGroup>;
 
   beforeEach(() => {
     setActivePinia(createPinia());
@@ -95,6 +97,7 @@ describe('useLiveTimeline', () => {
     );
     sessionMode = ref('live');
     selectedSession = ref(null);
+    agentFilter = ref('all');
     timelineMock.mockResolvedValue({ data: { live_session_id: 1, items: [] } } as never);
     rundownExecutionMock.mockResolvedValue({ data: { segments: [] } } as never);
   });
@@ -112,6 +115,7 @@ describe('useLiveTimeline', () => {
         thinkingHiddenBeforeMs: hiddenCursor,
         sessionMode,
         selectedSession,
+        agentFilter,
         browseDeferred,
       }),
     )!;
