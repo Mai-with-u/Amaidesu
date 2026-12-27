@@ -22,8 +22,13 @@ import {
   sessionSubTitle,
   type SessionMatchFilter,
 } from '@/utils/clipsFilters';
-import { useClips } from '@/composables/useClips';
-import { useClipReview, MIN_SPAN_MS } from '@/composables/useClipReview';
+import { isReviewable, MIN_SPAN_MS, segmentStatusCounts } from '@/utils/clipSegments';
+import { useClipConfig } from '@/composables/useClipConfig';
+import { useClipSessions } from '@/composables/useClipSessions';
+import { useClipSegments } from '@/composables/useClipSegments';
+import { useClipPreview } from '@/composables/useClipPreview';
+import { useClipSessionOpening } from '@/composables/useClipSessionOpening';
+import { useClipReview } from '@/composables/useClipReview';
 import { useKeepAliveKeydown } from '@/composables/useKeepAliveKeydown';
 import { useSessionRecords } from '@/composables/useSessionRecords';
 import { usePreviewSeek } from '@/composables/usePreviewSeek';
@@ -40,35 +45,31 @@ import type {
   RecordingFileInfo,
 } from '@/types/clips';
 
+// ---- 切片页数据子域：配置 / 场次录播 / 段 / 预览，各自成域、页面分域消费 ----
+const { configState, configSaving, loadConfig, saveConfig } = useClipConfig();
+
 const {
   sessions,
   sessionsLoading,
-  configState,
-  configSaving,
   recordings,
   detachedFiles,
+  loadSessions,
+  openSession: openRecordings,
+  assignRecording,
+  detachRecording,
+  restoreRecording,
+  loadRecordingCatalog,
+  readCreationTime,
+  renameRecording,
+} = useClipSessions();
+
+const {
   segments,
   sessionDensity,
   detailLoading,
   selecting,
   cutting,
-  preview,
-  previewConverting,
-  previewReadiness,
-  refreshPreviewReadiness,
-  openPreview,
-  closePreview,
-  preparePreviews,
-  assignRecording,
-  detachRecording,
-  restoreRecording,
-  readCreationTime,
-  renameRecording,
-  loadRecordingCatalog,
-  loadSessions,
-  loadConfig,
-  saveConfig,
-  openSession,
+  openSession: openSegments,
   runSelection,
   createSegment,
   updateSegment,
@@ -76,7 +77,19 @@ const {
   mergeSegment,
   cutSegments,
   revealOutput,
-} = useClips();
+} = useClipSegments();
+
+// 预览子域持有预览/转换等待/播放头/就绪态；开场预热与任务终态回读也在域内
+const {
+  preview,
+  previewConverting,
+  playheadMs,
+  previewReadiness,
+  ackPreviewReady,
+  setPlayhead,
+  openPreview,
+  closePreview,
+} = useClipPreview({ recordings });
 
 const selectedSessionId = ref<number | null>(null);
 
@@ -167,7 +180,6 @@ const defaultSpanMs = computed(() =>
 const {
   selectedSegmentId,
   selectedSegment,
-  isReviewable,
   draftOf,
   isDirty,
   saveRow,
@@ -196,6 +208,16 @@ const {
   previewSegment: segment => onPreviewSegment(segment),
 });
 
+// ---- 切场事务：点选场次与场内刷新都走这一个入口，关预览→清核对工作态→
+// 三路并行取数的顺序收在 useClipSessionOpening 内，页面不自行编排 ----
+const { openClipSession } = useClipSessionOpening({
+  closePreview,
+  resetSessionWorkState: resetForSession,
+  openRecordings,
+  openSegments,
+  openRecords,
+});
+
 // 选中段（含核对自动前进）时自动补窗：段起点早于已加载窗口就向前翻页拉取，
 // 固定素材面板不用手动"加载更早"（翻满补窗上限仍不够时面板空态给手动出路）
 watch(selectedSegmentId, segmentId => {
@@ -204,30 +226,15 @@ watch(selectedSegmentId, segmentId => {
   if (segment) void ensureRecordsBefore(segment.start_ms);
 });
 
-// ---- 预览播放器：视频交互收拢在 ClipPreviewPlayer，页面只接播放头与就绪 ----
+// ---- 预览播放器：视频交互收拢在 ClipPreviewPlayer，页面只转发事件 ----
+// （播放头回报 setPlayhead、就绪收尾 ackPreviewReady、关闭 closePreview 都在预览子域）
 const playerRef = ref<InstanceType<typeof ClipPreviewPlayer> | null>(null);
-/** 播放头位置（墙钟毫秒；整场/段级现转/产物都有映射） */
-const playheadMs = ref<number | null>(null);
 
 /** 循环区间 = 选中段的墙钟起止（微调切点时反复看这两点之间；无选中段不可用） */
 const playerLoopWallRange = computed(() => {
   const segment = selectedSegment.value;
   if (!segment) return null;
   return { startMs: segment.start_ms, endMs: segment.end_ms };
-});
-
-function onPlayhead(wallMs: number): void {
-  playheadMs.value = wallMs;
-}
-
-/** 元数据可读 = 片段/整场已可播（段级现转在此收尾） */
-function onPreviewReady(): void {
-  previewConverting.value = false;
-}
-
-// 预览关闭后时间轴上的播放头一并撤掉
-watch(preview, p => {
-  if (!p) playheadMs.value = null;
 });
 
 // ---- 时间轴吸附开关：状态归页面，经 prop 传给 SegmentTimeline；S 键切换 ----
@@ -302,14 +309,13 @@ const STATUS_TAG_TYPES: Record<
   dismissed: 'info',
 };
 
-/** 待切段 = 非 dismissed 且未在切/已出的段（"生成切片"的默认对象） */
-const cuttableSegments = computed(() =>
-  segments.value.filter(s => s.status === 'suggested' || s.status === 'confirmed'),
-);
+/** 待切段 = 待核对的段（"生成切片"的默认对象；口径见 utils/clipSegments） */
+const cuttableSegments = computed(() => segments.value.filter(isReviewable));
 
-const doneCount = computed(() => segments.value.filter(s => s.status === 'done').length);
-const failedCount = computed(() => segments.value.filter(s => s.status === 'failed').length);
-const dismissedCount = computed(() => segments.value.filter(s => s.status === 'dismissed').length);
+const statusCounts = computed(() => segmentStatusCounts(segments.value));
+const doneCount = computed(() => statusCounts.value.done);
+const failedCount = computed(() => statusCounts.value.failed);
+const dismissedCount = computed(() => statusCounts.value.dismissed);
 
 // ---- 段状态过滤移入 RecordStream（合并视图组件内）；这里只留全局面需要的计数 ----
 
@@ -350,19 +356,15 @@ function formatSize(bytes: number): string {
   return `${(bytes / 1024).toFixed(0)} KB`;
 }
 
+/** 选场 = 记下导航状态后走切场事务（关预览→清核对工作态→并行取数） */
 async function onSelectSession(sessionId: number): Promise<void> {
   selectedSessionId.value = sessionId;
-  // 换场先关预览：旧场文件的播放头墙钟不能带进新场（I/O 标点会把旧墙钟写进新场段）
-  closePreview();
-  resetForSession();
-  await Promise.all([openSession(sessionId), openRecords(sessionId)]);
+  await openClipSession(sessionId);
 }
 
-async function openSessionSegments(): Promise<void> {
-  if (selectedSessionId.value !== null) {
-    resetForSession();
-    await Promise.all([openSession(selectedSessionId.value), openRecords(selectedSessionId.value)]);
-  }
+/** 场内刷新（切割受理后回读等）：与选场同走一条切场事务 */
+async function refreshSession(): Promise<void> {
+  if (selectedSessionId.value !== null) await openClipSession(selectedSessionId.value);
 }
 
 // -------------------- 地址栏 ?session= 深链 --------------------
@@ -415,7 +417,7 @@ async function onCut(segmentIds: number[]): Promise<void> {
   const ok = await cutSegments(selectedSession.value.live_session_id, segmentIds);
   if (ok) {
     // 切割是后台任务；状态由下次进入页面/手动刷新/任务终态回读看到
-    await openSessionSegments();
+    await refreshSession();
   }
 }
 
@@ -498,15 +500,7 @@ function outputsOf(segment: ClipSegment): string[] {
 }
 
 // ---- 视频预览入口与联动（视频交互本体在 ClipPreviewPlayer）----
-
-/** 打开一场后：预热整场预览缓存 + 刷新各文件的就绪态 */
-watch(recordings, list => {
-  const paths = list.map(f => f.path);
-  void preparePreviews(
-    list.filter(f => !f.file_name.toLowerCase().endsWith('.mp4')).map(f => f.path),
-  );
-  void refreshPreviewReadiness(paths);
-});
+// 打开一场后的预热与就绪态刷新收在预览子域（对 recordings 的 watch），页面不再重复
 
 function fileExtOf(file: RecordingFileInfo): string {
   const match = /\.([a-z0-9]+)$/i.exec(file.file_name);
@@ -931,7 +925,7 @@ onMounted(async () => {
               <el-button type="primary" :loading="selecting" @click="onRunSelection">
                 {{ segments.some(s => s.origin === 'ai') ? '重新 AI 选段' : 'AI 选段' }}
               </el-button>
-              <el-button text :loading="detailLoading" @click="openSessionSegments">刷新</el-button>
+              <el-button text :loading="detailLoading" @click="refreshSession">刷新</el-button>
               <el-button
                 type="success"
                 :loading="cutting"
@@ -1024,8 +1018,8 @@ onMounted(async () => {
                 :can-mark="!!preview"
                 :session-start-ms="selectedSession?.started_at_ms ?? 0"
                 :loop-wall-range="playerLoopWallRange"
-                @playhead="onPlayhead"
-                @ready="onPreviewReady"
+                @playhead="setPlayhead"
+                @ready="ackPreviewReady"
                 @close="closePreview"
                 @mark-start="wall => markSegmentStart(wall)"
                 @mark-end="wall => markSegmentEnd(wall)"

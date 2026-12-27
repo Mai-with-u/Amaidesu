@@ -35,6 +35,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { formatRelClock } from '@/utils/clipsTime';
 import { isEditableTarget } from '@/utils/keyboardTarget';
 import { useKeepAliveKeydown } from '@/composables/useKeepAliveKeydown';
+import { MIN_SPAN_MS } from '@/utils/clipSegments';
 import {
   chooseTickStepMs,
   clampWindow,
@@ -42,7 +43,6 @@ import {
   cutPointsOf,
   DRAG_THRESHOLD_PX,
   ensureSegmentVisible,
-  MIN_CREATE_SPAN_MS,
   nextCutPointMs,
   panWindow,
   pointerIntent,
@@ -521,7 +521,7 @@ function onPointerMove(event: PointerEvent): void {
       state.started = true;
       emit('scrub-start');
     }
-    const minSpanMs = 5 * 1000;
+    const minSpanMs = MIN_SPAN_MS;
     let edgeMs: number;
     if (state.edge === 'start') {
       edgeMs = Math.min(pointerMs, state.baseEndMs - minSpanMs);
@@ -595,7 +595,7 @@ function onPointerUp(): void {
     return;
   }
   press.value = null;
-  if (range && range.endMs - range.startMs >= MIN_CREATE_SPAN_MS) {
+  if (range && range.endMs - range.startMs >= MIN_SPAN_MS) {
     draftRange.value = null;
     emit('create', Math.round(range.startMs), Math.round(range.endMs));
     return;

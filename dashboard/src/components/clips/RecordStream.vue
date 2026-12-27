@@ -23,6 +23,7 @@ import {
   type ClipRecordType,
   type ClipStreamRow,
 } from '@/utils/clipRecords';
+import { isReviewable, segmentStatusCounts } from '@/utils/clipSegments';
 import type { ClipSegment } from '@/types/clips';
 import ClipRecordRow from '@/components/clips/ClipRecordRow.vue';
 
@@ -64,10 +65,6 @@ const segmentFilter = ref<SegmentFilter>('reviewable');
 /** 素材浏览的类型多选；空数组 = 全部 */
 const typeFilters = ref<ClipRecordType[]>([]);
 
-function isReviewable(segment: ClipSegment): boolean {
-  return segment.status === 'suggested' || segment.status === 'confirmed';
-}
-
 /** 类型多选选项：七种记录类型（词表来自 CLIP_RECORD_TYPE_LABELS） */
 const typeFilterOptions = Object.entries(CLIP_RECORD_TYPE_LABELS) as Array<
   [ClipRecordType, string]
@@ -84,10 +81,11 @@ function clearTypeFilters(): void {
   typeFilters.value = [];
 }
 
-const reviewableCount = computed(() => props.segments.filter(isReviewable).length);
-const doneCount = computed(() => props.segments.filter(s => s.status === 'done').length);
-const failedCount = computed(() => props.segments.filter(s => s.status === 'failed').length);
-const dismissedCount = computed(() => props.segments.filter(s => s.status === 'dismissed').length);
+const statusCounts = computed(() => segmentStatusCounts(props.segments));
+const reviewableCount = computed(() => statusCounts.value.reviewable);
+const doneCount = computed(() => statusCounts.value.done);
+const failedCount = computed(() => statusCounts.value.failed);
+const dismissedCount = computed(() => statusCounts.value.dismissed);
 
 /** 状态过滤只在核对队列模式生效；素材浏览模式恒显全部段 */
 const filteredSegments = computed<ClipSegment[]>(() => {

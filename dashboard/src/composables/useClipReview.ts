@@ -1,7 +1,7 @@
 /**
  * 切片核对工作流组合式：选中段、行内编辑草稿、单行乐观替换、确认/弃用后
- * 自动前进到下一个待核对段。数据读写经构造注入的 useClips 动作完成，预览
- * 联动经注入的回调完成——本组合式不持有播放器与 DOM。
+ * 自动前进到下一个待核对段。数据读写经构造注入的段子域动作（useClipSegments）
+ * 完成，预览联动经注入的回调完成——本组合式不持有播放器与 DOM。
  *
  * 草稿模型：segmentId → { title, startText, endText }。草稿统一在 segments
  * 数组被整体替换时重建（渲染期不写状态）：已有草稿保留（编辑中不被回读冲掉），
@@ -12,10 +12,8 @@ import { computed, ref, watch, type Ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { confirmAction } from '@/utils/confirmAction';
 import { clampMs, formatRelClock, parseRelClock } from '@/utils/clipsTime';
+import { isReviewable, MIN_SPAN_MS } from '@/utils/clipSegments';
 import type { ClipSegment } from '@/types/clips';
-
-/** 段最短时长（毫秒）；调界/标记入出点都不得把段压到这以下 */
-export const MIN_SPAN_MS = 5000;
 
 export interface ClipReviewSession {
   live_session_id: number;
@@ -58,11 +56,6 @@ export function useClipReview(deps: ClipReviewDeps) {
   const selectedSegment = computed(
     () => deps.segments.value.find(s => s.id === selectedSegmentId.value) ?? null,
   );
-
-  /** 待核对 = AI 建议或已确认还没切的段（与"待切"口径一致） */
-  function isReviewable(segment: ClipSegment): boolean {
-    return segment.status === 'suggested' || segment.status === 'confirmed';
-  }
 
   function makeDraft(segment: ClipSegment): RowDraft {
     const start = deps.session.value?.started_at_ms ?? 0;
@@ -378,7 +371,6 @@ export function useClipReview(deps: ClipReviewDeps) {
     selectedSegmentId,
     selectedSegment,
     drafts,
-    isReviewable,
     draftOf,
     isDirty,
     saveRow,

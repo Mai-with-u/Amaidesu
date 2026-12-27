@@ -30,7 +30,9 @@ describe('切片段时间轴交互', () => {
     expect(sfcSource).toContain('pointerIntent(event.ctrlKey');
     expect(sfcSource).toContain("emit('create'");
     expect(sfcSource).toContain('DRAG_THRESHOLD_PX');
-    expect(sfcSource).toContain('MIN_CREATE_SPAN_MS');
+    // 最短时长引用口径常量 MIN_SPAN_MS（utils/clipSegments），不再有本地字面量
+    expect(sfcSource).toContain('MIN_SPAN_MS');
+    expect(sfcSource).not.toContain('5 * 1000');
   });
 
   it('拖动浏览：scrub-start/scrub-seek/scrub-end 接到页面（onScrubStart/Seek/End 函数体守护在 usePreviewSeek 测试）', () => {
@@ -69,10 +71,10 @@ describe('切片段时间轴交互', () => {
     );
     expect(sfcSource).toMatch(/clip-ruler"\s+@pointerdown="onRulerPointerDown"/s);
     expect(clipsSource).toContain(':playhead-ms="playheadMs"');
-    // 页面只转交播放器抛出的墙钟位置（映射在 ClipPreviewPlayer 内）
-    expect(clipsSource).toMatch(
-      /function onPlayhead\(wallMs: number\): void \{\s*playheadMs\.value = wallMs;/,
-    );
+    // 页面只转交播放器抛出的墙钟位置：回报动作本体在预览子域（setPlayhead），
+    // 映射在 ClipPreviewPlayer 内完成，页面没有自己的播放头写入函数
+    expect(clipsSource).toContain('@playhead="setPlayhead"');
+    expect(clipsSource).not.toMatch(/function onPlayhead/);
   });
 
   it('段块边缘把手常显，不再悬停才出现', () => {

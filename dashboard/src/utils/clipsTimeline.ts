@@ -18,9 +18,6 @@ export const MIN_WINDOW_SPAN_MS = 1500;
 /** 空白处按下后移动超过该像素距离才算拖动（划区间），否则松手按单击处理 */
 export const DRAG_THRESHOLD_PX = 4;
 
-/** 划区间建段的最短时长；更短的拖动视为误触单击 */
-export const MIN_CREATE_SPAN_MS = 5000;
-
 /** 选中段放大到占轨道宽度的比例（两侧各留 10%） */
 export const SEGMENT_TARGET_FRACTION = 0.8;
 

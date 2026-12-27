@@ -11,6 +11,7 @@
  */
 import { ref, type Ref } from 'vue';
 import { ElMessage } from 'element-plus';
+import type { OpenPreviewParams } from '@/composables/useClipPreview';
 import type { ClipPreviewState, ClipSegment, RecordingFileInfo } from '@/types/clips';
 
 /** 播放器句柄：本组合式只会用到这两个方法（ClipPreviewPlayer 经 defineExpose 暴露） */
@@ -19,15 +20,7 @@ export interface PreviewPlayerHandle {
   pause(): void;
 }
 
-/** openPreview 的参数形状（来自 useClips，这里复述以避免引入整个数据层） */
-export interface OpenPreviewParams {
-  sourcePath: string;
-  title: string;
-  seekWallMs: number;
-  durationMs: number | null;
-  contextMs?: number;
-  wallStartMs?: number;
-}
+export type { OpenPreviewParams };
 
 export interface UsePreviewSeekDeps {
   /** 本场已匹配的录播文件（选文件判定用） */
@@ -36,7 +29,7 @@ export interface UsePreviewSeekDeps {
   preview: Ref<ClipPreviewState | null>;
   /** 播放器组件引用（整场直服时直接改播放位置、拖动开始时暂停） */
   playerRef: Ref<PreviewPlayerHandle | null>;
-  /** 打开预览（useClips 动作） */
+  /** 打开预览（预览子域 useClipPreview 的动作） */
   openPreview: (params: OpenPreviewParams) => Promise<void>;
   /** 段的产物路径列表（页面工具函数；产物预览取第一个） */
   outputsOf: (segment: ClipSegment) => string[];

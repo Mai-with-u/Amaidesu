@@ -1,5 +1,6 @@
 // clipsTimeline.ts 纯函数单测（node 环境）
 import { describe, expect, it } from 'vitest';
+import { MIN_SPAN_MS } from './clipSegments';
 import {
   centerWindowOn,
   chooseTickStepMs,
@@ -9,7 +10,6 @@ import {
   DRAG_THRESHOLD_PX,
   ensureMsVisible,
   ensureSegmentVisible,
-  MIN_CREATE_SPAN_MS,
   MIN_WINDOW_SPAN_MS,
   nextCutPointMs,
   panWindow,
@@ -136,7 +136,7 @@ describe('按下动作判定与拖动阈值', () => {
 
   it('拖动阈值与最短建段时长保持既有值', () => {
     expect(DRAG_THRESHOLD_PX).toBe(4);
-    expect(MIN_CREATE_SPAN_MS).toBe(5000);
+    expect(MIN_SPAN_MS).toBe(5000); // 划区间建段的下限与段最短时长是同一口径
   });
 });
 

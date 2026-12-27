@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('element-plus', () => ({ ElMessage: mocks.ElMessage }));
 vi.mock('@/utils/confirmAction', () => ({ confirmAction: mocks.confirmAction }));
 
-import { useClipReview, MIN_SPAN_MS } from '@/composables/useClipReview';
+import { useClipReview } from '@/composables/useClipReview';
 import type { ClipSegment } from '@/types/clips';
 
 function segment(partial: Partial<ClipSegment> & { id: number }): ClipSegment {
@@ -185,7 +185,6 @@ describe('useClipReview', () => {
     // 终点拖到场次终点之外：夹到 sessionEndMs
     await review.onResize(1, 1_000_000, 9_999_999);
     expect(updateBodies).toEqual([{ id: 1, body: { start_ms: 1_000_000, end_ms: 4_000_000 } }]);
-    expect(MIN_SPAN_MS).toBe(5000);
   });
 
   it('onCreate 按起点有序插入并选中新段', async () => {

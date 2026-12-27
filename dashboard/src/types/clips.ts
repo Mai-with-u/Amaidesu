@@ -105,7 +105,7 @@ export interface ClipConfigState {
   recording_dir_exists: boolean;
 }
 
-/** 预览播放状态（useClips 维护；墙钟映射供播放头回时间轴与入出点标记取位） */
+/** 预览播放状态（useClipPreview 维护；墙钟映射供播放头回时间轴与入出点标记取位） */
 export interface ClipPreviewState {
   src: string;
   title: string;

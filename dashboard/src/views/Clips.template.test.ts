@@ -62,11 +62,13 @@ describe('核对工作流与播放器接线', () => {
     expect(sfcSource).not.toContain('interface RowDraft');
   });
 
-  it('播放器交互收拢在 ClipPreviewPlayer，页面只接播放头/就绪/关闭', () => {
+  it('播放器交互收拢在 ClipPreviewPlayer，页面只转发播放头/就绪/关闭事件（动作本体在预览子域）', () => {
     expect(sfcSource).toContain('<ClipPreviewPlayer');
-    expect(sfcSource).toContain('@playhead="onPlayhead"');
-    expect(sfcSource).toContain('@ready="onPreviewReady"');
+    expect(sfcSource).toContain('@playhead="setPlayhead"');
+    expect(sfcSource).toContain('@ready="ackPreviewReady"');
     expect(sfcSource).toContain('@close="closePreview"');
+    // 反向回写已拆：页面不再直接改预览子域的转换等待态
+    expect(sfcSource).not.toContain('previewConverting.value');
     // <video> 本体已不在页面（事件绑定随之消失）
     expect(sfcSource).not.toContain('onloadedmetadata');
   });
@@ -103,10 +105,19 @@ describe('核对工作流与播放器接线', () => {
     expect(sfcSource).toContain("'is-dismissed': segment.status === 'dismissed'");
   });
 
-  it('切场先关预览：旧场文件的播放头墙钟不得带进新场', () => {
+  it('切场走唯一事务入口：选场与场内刷新都只调 openClipSession，页面不再自行编排步骤', () => {
+    // 关预览→清核对工作态→并行取数的顺序已收进 useClipSessionOpening，
+    // 行为（换场后无预览、无播放头、竞态守卫）由其测试文件的行为用例锁定；
+    // 这里锁页面的接线形态：两条路径都没有第三份编排。
     expect(sfcSource).toMatch(
-      /async function onSelectSession\(sessionId: number\): Promise<void> \{[\s\S]*?closePreview\(\);[\s\S]*?resetForSession\(\);/,
+      /async function onSelectSession\(sessionId: number\): Promise<void> \{\s*selectedSessionId\.value = sessionId;\s*await openClipSession\(sessionId\);/,
     );
+    expect(sfcSource).toMatch(
+      /async function refreshSession\(\): Promise<void> \{\s*if \(selectedSessionId\.value !== null\) await openClipSession\(selectedSessionId\.value\);/,
+    );
+    expect(sfcSource).toContain('resetSessionWorkState: resetForSession');
+    expect(sfcSource).not.toMatch(/closePreview\(\);\s*resetForSession\(\)/);
+    expect(sfcSource).not.toMatch(/Promise\.all\(\[openSession/);
   });
 
   it('地址栏 ?session= 深链接到选中场次的入口：清单取回或地址变了都看一次，同一条深链只应用一次', () => {
@@ -291,7 +302,7 @@ describe('播放器空态与页头细节', () => {
 
   it('页头"已出片"chip 仅在有已出片时显示，刷新按钮为 text 型', () => {
     expect(sfcSource).toContain('v-if="doneCount" class="clip-meta-chip is-done"');
-    expect(sfcSource).toContain('text :loading="detailLoading" @click="openSessionSegments"');
+    expect(sfcSource).toContain('text :loading="detailLoading" @click="refreshSession"');
   });
 });
 
@@ -315,11 +326,9 @@ describe('合并视图（本场记录 × 切片段）', () => {
     expect(sfcSource).toContain('@load-older="loadOlder"');
   });
 
-  it('开场同时拉记录流：选场与刷新都并行拉取', () => {
-    expect(sfcSource).toMatch(
-      /await Promise\.all\(\[openSession\(sessionId\), openRecords\(sessionId\)\]\)/,
-    );
-    expect(sfcSource).toContain('openRecords(selectedSessionId.value)');
+  it('切场事务收拢三路并行打开：页面把录播/段/记录三路接进 openClipSession，不再自行 Promise.all（并行与竞态守卫由 useClipSessionOpening.test.ts 行为用例锁定）', () => {
+    expect(sfcSource).toMatch(/openRecordings,\s*openSegments,\s*openRecords,/);
+    expect(sfcSource).toContain('useClipSessionOpening({');
   });
 
   it('记录建段默认时长 = 配置最短片段秒数（未配置兜底 30 秒），并注入 useClipReview', () => {
