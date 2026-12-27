@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -48,8 +49,9 @@ from tests.agents.streamer.helpers import (
 from tests.helpers import FakeClock
 from tests.modules.llm.fakes import FakeLLMManager
 
-# 时段与上次来访档位词直测的固定基线与单位：与 FakeClock 默认起点一致（本地 2026-10-03 12:00，"中午"档）
-_PERIOD_BASE_MS = 1_791_000_000_000
+# 时段与上次来访档位词的固定基线与单位：运行机器本地时区的 2026-10-03 12:00（"中午"档）。
+# 被测代码按本地时区判断时段与日期，基线也按本地日历换算，不写死某个时区下的毫秒值。
+_PERIOD_BASE_MS = int(datetime(2026, 10, 3, 12).timestamp() * 1000)
 HOUR_MS = 3_600_000
 DAY_MS = 86_400_000
 
@@ -326,7 +328,7 @@ async def test_enter_welcome_stays_neutral_for_unknown_and_annotates_verified_vi
     prompts: Any,
 ) -> None:
     """轻量进房欢迎移除硬编码「新观众」假前提：未知观众保持中性，仅查到真实到访记录或玩家别名时才附注真实身份。"""
-    clock = FakeClock()
+    clock = FakeClock(_PERIOD_BASE_MS)
     bus = EventBus()
     speech_emitted = asyncio.Event()
 

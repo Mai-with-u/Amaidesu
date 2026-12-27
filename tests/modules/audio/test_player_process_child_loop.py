@@ -4,6 +4,8 @@
 null 后端完整会话（open → write → drain → finished）、无会话时的 noop、
 set_device / query 设备查询、play_full / play_stop（注入假 sounddevice 模块）。
 不触碰真实声卡：后端一律 null 或注入模块替身。
+用例在测试进程内直接驱动 run_message_loop，不走带预载的子进程入口：预载线程会在
+后台导入真实声卡库，无声卡机器上导入失败时会把刚注入的替身从模块表里一并移除。
 """
 
 from __future__ import annotations
@@ -69,7 +71,7 @@ def test_message_loop_runs_full_null_session_then_eof() -> None:
             ("drain",),
         ]
     )
-    pp.player_process_main(conn)
+    pp.run_message_loop(conn)
 
     kinds = [msg[0] for msg in conn.sent]
     assert "ok" in kinds, "open 必须以 ok 应答"
@@ -80,7 +82,7 @@ def test_message_loop_runs_full_null_session_then_eof() -> None:
 
 def test_message_loop_unknown_command_is_ignored() -> None:
     conn = _ScriptedConn([("no_such_kind",)])
-    pp.player_process_main(conn)
+    pp.run_message_loop(conn)
     assert conn.sent == []
 
 
@@ -92,7 +94,7 @@ def test_message_loop_survives_command_failure() -> None:
             ("set_device", 2, "扬声器", 1),
         ]
     )
-    pp.player_process_main(conn)
+    pp.run_message_loop(conn)
     assert ("ok", 2, None) in conn.sent
 
 
@@ -104,7 +106,7 @@ def test_message_loop_exits_on_quit_with_active_session() -> None:
             ("quit",),
         ]
     )
-    pp.player_process_main(conn)
+    pp.run_message_loop(conn)
     finished = [msg for msg in conn.sent if msg[0] == "finished"]
     assert finished and finished[0][3] is True, "quit 对未播完会话按中止结算"
 
@@ -123,7 +125,7 @@ def test_open_stream_failure_replies_error(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setitem(sys.modules, "sounddevice", fake)
 
     conn = _ScriptedConn([("open", 1, null_cfg(backend="sounddevice"))])
-    pp.player_process_main(conn)
+    pp.run_message_loop(conn)
 
     errors = [msg for msg in conn.sent if msg[0] == "error"]
     assert errors and "声卡输出流失败" in errors[0][2]
@@ -134,13 +136,13 @@ def test_open_stream_failure_replies_error(monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_write_eos_abort_drain_without_session_are_noop() -> None:
     conn = _ScriptedConn([("write", b""), ("eos",), ("abort",), ("drain",)])
-    pp.player_process_main(conn)
+    pp.run_message_loop(conn)
     assert conn.sent == []
 
 
 def test_set_device_replies_ok() -> None:
     conn = _ScriptedConn([("set_device", 3, "扬声器", 1)])
-    pp.player_process_main(conn)
+    pp.run_message_loop(conn)
     assert ("ok", 3, None) in conn.sent
 
 
@@ -160,7 +162,7 @@ def _fake_sd_module(devices: List[Any], default: tuple = (0, 1)) -> types.Module
 def _run_query(monkeypatch: pytest.MonkeyPatch, devices: List[Any], op: str, arg: Any) -> tuple:
     monkeypatch.setitem(sys.modules, "sounddevice", _fake_sd_module(devices))
     conn = _ScriptedConn([("query", 9, op, arg)])
-    pp.player_process_main(conn)
+    pp.run_message_loop(conn)
     assert conn.sent and conn.sent[0][1] == 9
     return conn.sent[0]
 
@@ -186,7 +188,7 @@ def test_query_find_device_index_default_minus_one_returns_none(monkeypatch: pyt
     fake.default = types.SimpleNamespace(device=(0, -1))
     monkeypatch.setitem(sys.modules, "sounddevice", fake)
     conn = _ScriptedConn([("query", 9, "find_device_index", None)])
-    pp.player_process_main(conn)
+    pp.run_message_loop(conn)
     assert conn.sent == [("ok", 9, None)]
 
 
@@ -226,7 +228,7 @@ def test_play_full_starts_playback_and_replies_ok(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setitem(sys.modules, "sounddevice", fake)
 
     conn = _ScriptedConn([("play_full", 4, silence_pcm(), SAMPLE_RATE, None)])
-    pp.player_process_main(conn)
+    pp.run_message_loop(conn)
 
     assert ("ok", 4, None) in conn.sent
     assert play_calls and play_calls[0][1] == SAMPLE_RATE
@@ -242,7 +244,7 @@ def test_play_full_play_failure_replies_error(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setitem(sys.modules, "sounddevice", fake)
 
     conn = _ScriptedConn([("play_full", 4, silence_pcm(), SAMPLE_RATE, None)])
-    pp.player_process_main(conn)
+    pp.run_message_loop(conn)
 
     errors = [msg for msg in conn.sent if msg[0] == "error"]
     assert errors and "全量播放启动失败" in errors[0][2]
@@ -258,7 +260,7 @@ def test_play_stop_ignores_library_error(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setitem(sys.modules, "sounddevice", fake)
 
     conn = _ScriptedConn([("play_stop",)])
-    pp.player_process_main(conn)  # 停播失败只留日志，循环不受影响
+    pp.run_message_loop(conn)  # 停播失败只留日志，循环不受影响
 
 
 # ---------------- 中止路径 ----------------
@@ -272,7 +274,7 @@ def test_abort_discards_buffer_and_settles_immediately() -> None:
             ("abort",),
         ]
     )
-    pp.player_process_main(conn)
+    pp.run_message_loop(conn)
 
     finished = [msg for msg in conn.sent if msg[0] == "finished"]
     assert finished and finished[0][3] is True

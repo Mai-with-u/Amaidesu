@@ -532,8 +532,17 @@ def _preimport_sounddevice() -> None:
 
 
 def player_process_main(conn: Any) -> None:
-    """子进程入口：循环处理主进程命令，直到收到 quit 或管道关闭。"""
+    """子进程入口：后台预载声卡库，同时进入消息循环。"""
     _preimport_sounddevice()
+    run_message_loop(conn)
+
+
+def run_message_loop(conn: Any) -> None:
+    """循环处理主进程命令，直到收到 quit 或管道关闭。
+
+    不含声卡库预载：预载线程会改写整个进程的模块表，只适合在独占的子进程里启动；
+    在别的进程内直接驱动消息循环时用本函数。
+    """
     ctx = _ChildContext(conn)
     logger = ctx.logger
     logger.debug("音频播放子进程已启动")
@@ -579,4 +588,4 @@ def player_process_main(conn: Any) -> None:
             logger.error(f"音频播放子进程处理命令 {msg[0] if isinstance(msg, tuple) else '?'} 失败: {e}", exc=True)
 
 
-__all__ = ["player_process_main"]
+__all__ = ["player_process_main", "run_message_loop"]
