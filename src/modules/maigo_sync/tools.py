@@ -46,7 +46,7 @@ _UPDATE_NOTE_SPEC = ToolSpec(
         "deferred（眼下办不了/暂缓，或对方已撤回叫停——在 result 里写明已按对方要求取消）。"
         "填 done 或 deferred 后会自动顺手把结果（及附带的游戏截图）同步回原群告诉对方。"
         "只完成便条的一部分要求时不要填 done，保持 accepted 或用 maigo_post_to_group 汇报进展；"
-        "待办里记这件事时保留便条编号 #N，便于按编号同步。"
+        "若把它记进本场待办，保留便条编号 #N，便于按编号同步。"
     ),
     parameters_schema={
         "type": "object",
