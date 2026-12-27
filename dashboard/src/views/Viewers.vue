@@ -61,11 +61,13 @@
                 :class="discClass(row.viewer_id)"
                 :title="activityLabel(row.last_active_ms)"
               >
+                <!-- referrerpolicy 去来源加载：B站图床对带来源 Referer 的外站请求返回 403，不带才放行 -->
                 <img
                   v-if="row.avatar_url && !avatarFailed.has(row.viewer_id)"
                   class="disc-img"
                   :src="row.avatar_url"
                   :alt="row.user_name"
+                  referrerpolicy="no-referrer"
                   @error="onAvatarError(row.viewer_id)"
                 />
                 <template v-else>{{ discChar(row.user_name) }}</template>

@@ -13,11 +13,13 @@ const avatarFailed = ref(false);
 <template>
   <div class="chat" :class="`chat--${entry.kind}`">
     <span class="avatar" aria-hidden="true">
+      <!-- referrerpolicy 去来源加载：B站图床对带来源 Referer 的外站请求返回 403，不带才放行 -->
       <img
         v-if="entry.avatarUrl && !avatarFailed"
         class="avatar-img"
         :src="entry.avatarUrl"
         alt=""
+        referrerpolicy="no-referrer"
         @error="avatarFailed = true"
       />
       <template v-else>{{ entry.initial }}</template>
