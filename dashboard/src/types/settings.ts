@@ -94,4 +94,6 @@ export interface PendingChange {
   oldValue: unknown;
   newValue: unknown;
   field: ConfigFieldSchema;
+  /** 新值未通过前端校验：变更照常入清单并阻止保存，控件保留非法值显示与错误提示 */
+  invalid?: boolean;
 }

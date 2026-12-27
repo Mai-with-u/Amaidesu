@@ -12,6 +12,7 @@ import type {
   PendingChange,
 } from '@/types/settings';
 import { attributeValidationError } from '@/utils/saveError';
+import { validateValue } from '@/utils/configField';
 import api from '@/api';
 
 /**
@@ -68,6 +69,11 @@ export const useSettingsStore = defineStore('settings', () => {
     return pendingChanges.value.length > 0;
   });
 
+  /** 清单里存在未通过校验的变更：保存动作整体被阻止（按钮禁用 + saveChanges 拒绝） */
+  const hasInvalidChanges = computed(() => {
+    return pendingChanges.value.some(c => c.invalid === true);
+  });
+
   const changeCount = computed(() => {
     return pendingChanges.value.length;
   });
@@ -99,6 +105,10 @@ export const useSettingsStore = defineStore('settings', () => {
   async function saveChanges(): Promise<ConfigUpdateResponse> {
     if (pendingChanges.value.length === 0) {
       return { success: true, message: '没有需要保存的变更' };
+    }
+    // 非法值已入清单但不可提交：按钮禁用是常规路径，此处兜底拦住一切绕过入口
+    if (pendingChanges.value.some(c => c.invalid === true)) {
+      return { success: false, message: '有未通过校验的配置项，请先修正再保存' };
     }
 
     saving.value = true;
@@ -190,7 +200,8 @@ export const useSettingsStore = defineStore('settings', () => {
 
   /**
    * 单字段变更状态机：新值等于原始值时撤销该条记录，否则按 key upsert。
-   * Settings 页的字段编辑统一入口（原两视图各持一份逐字实现）。
+   * 校验不通过的新值同样入清单（invalid 标记），使「控件所见 = 清单所存」，
+   * 并由 hasInvalidChanges 阻止保存；校验规则与 FieldRenderer 同源（validateValue）。
    */
   function applyFieldChange(field: ConfigFieldSchema, newValue: unknown, oldValue: unknown) {
     const existingIndex = pendingChanges.value.findIndex(c => c.key === field.key);
@@ -202,7 +213,13 @@ export const useSettingsStore = defineStore('settings', () => {
       }
       return;
     }
-    const change: PendingChange = { key: field.key, oldValue, newValue, field };
+    const change: PendingChange = {
+      key: field.key,
+      oldValue,
+      newValue,
+      field,
+      invalid: validateValue(field, newValue) !== null,
+    };
     if (existingIndex >= 0) {
       const next = [...pendingChanges.value];
       next[existingIndex] = change;
@@ -268,6 +285,7 @@ export const useSettingsStore = defineStore('settings', () => {
     // 计算属性
     groups,
     hasChanges,
+    hasInvalidChanges,
     changeCount,
     // 动作
     fetchSchema,
@@ -280,3 +298,6 @@ export const useSettingsStore = defineStore('settings', () => {
     revertChange,
   };
 });
+
+/** store 实例类型（跨模块构造注入用） */
+export type SettingsStore = ReturnType<typeof useSettingsStore>;

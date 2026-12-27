@@ -120,3 +120,20 @@ describe('跳转定位', () => {
     expect(sfcSource).toMatch(/if \(key\) void jumpToField\(key\);/);
   });
 });
+
+describe('配置编辑上下文与脏状态单一所有权', () => {
+  it('本页 provide 配置编辑上下文，渲染点不再逐层传字段读写函数 props', () => {
+    expect(sfcSource).toContain('provideConfigEditContext(settingsStore)');
+    // 卡头徽标/「已修改」标签改问 store 的 pendingChanges 后，五个渲染点
+    // （ModelConfigPage ×2、ComponentCardList ×3）不再有函数 props 绑定
+    expect(sfcSource).not.toContain(':get-value=');
+    expect(sfcSource).not.toContain(':get-original=');
+    expect(sfcSource).not.toContain(':update-value=');
+    expect(sfcSource).not.toContain(':get-change-count=');
+  });
+
+  it('存在非法待保存项时保存按钮禁用（非法值也入变更清单）', () => {
+    expect(sfcSource).toContain('settingsStore.hasInvalidChanges');
+    expect(sfcSource).toContain('校验未通过');
+  });
+});

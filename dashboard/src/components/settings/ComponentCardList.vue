@@ -7,7 +7,6 @@
         :key="field.key"
         :field="field"
         :model-value="getValue(field.key)"
-        :original-value="getOriginal(field.key)"
         @update:model-value="(v: unknown) => updateValue(field, v)"
       />
     </div>
@@ -24,10 +23,6 @@
           <ComponentCardList
             :fields="card.children || []"
             :enabled-field-key="null"
-            :get-value="getValue"
-            :get-original="getOriginal"
-            :update-value="updateValue"
-            :get-change-count="getChangeCount"
             :expand-command="expandCommand"
             :show-advanced="showAdvanced"
             :expand-target-key="expandTargetKey"
@@ -40,7 +35,7 @@
           <div class="array-card-header">
             <span class="card-title">{{ card.label }}</span>
             <el-badge
-              v-if="getChangeCount && getChangeCount(card.key) > 0"
+              v-if="getChangeCount(card.key) > 0"
               :value="getChangeCount(card.key)"
               type="warning"
               size="small"
@@ -51,7 +46,6 @@
             <FieldRenderer
               :field="card"
               :model-value="getValue(card.key)"
-              :original-value="getOriginal(card.key)"
               @update:model-value="updateValue(card, $event)"
             />
           </div>
@@ -67,10 +61,6 @@
           :enabled-list="enabledList"
           :boolean-enabled-key="booleanEnabledKey(card)"
           :has-list-semantics="enabledFieldKey != null"
-          :get-value="getValue"
-          :get-original="getOriginal"
-          :update-value="updateValue"
-          :get-change-count="getChangeCount"
           :on-toggle="handleToggle"
           :expand-command="expandCommand"
           :show-advanced="showAdvanced"
@@ -87,16 +77,12 @@ import { computed } from 'vue';
 import type { ConfigFieldSchema } from '@/types/settings';
 import FieldRenderer from './FieldRenderer.vue';
 import ComponentCard from './ComponentCard.vue';
+import { useConfigEditContext } from './configEditContext';
 
 const props = defineProps<{
   fields: ConfigFieldSchema[];
   /** 卡片级启用名单寻址（collectors.enabled / agents.agents.enabled）；null = 走卡片布尔 enabled 子字段 */
   enabledFieldKey: string | null;
-  getValue: (key: string) => unknown;
-  getOriginal: (key: string) => unknown;
-  updateValue: (field: ConfigFieldSchema, value: unknown) => void;
-  /** 透传给 ComponentCard → SubFieldGroup 的子卡片徽标查询函数 */
-  getChangeCount?: (key: string) => number;
   /** 工具栏「全部展开/全部收起」命令，透传给实体卡 */
   expandCommand?: { action: 'expand' | 'collapse'; seq: number } | null;
   /** 高级字段总开关：false = 名单/实体卡不含 advanced 字段；缺省 true = 全显示 */
@@ -106,6 +92,9 @@ const props = defineProps<{
   /** 外部强制的启用态（详情模式按属主实体解析）；null = 未提供，见 ComponentCard 同名 prop */
   forcedEnabled?: boolean | null;
 }>();
+
+// 字段读写与卡头徽标计数统一走配置编辑上下文（store 单一事实源）
+const { getValue, updateValue, getChangeCount } = useConfigEditContext();
 
 function hasChildren(f: ConfigFieldSchema): boolean {
   return !!f.children && f.children.length > 0;
@@ -154,7 +143,7 @@ function cardFields(card: ConfigFieldSchema): ConfigFieldSchema[] {
 // 当前 enabled list（名单模式；可能为 undefined 或空数组）
 const enabledList = computed(() => {
   if (!props.enabledFieldKey) return [];
-  const val = props.getValue(props.enabledFieldKey);
+  const val = getValue(props.enabledFieldKey);
   return Array.isArray(val) ? val : [];
 });
 
@@ -169,7 +158,7 @@ function handleToggle(componentKey: string, newEnabled: boolean) {
     current.delete(leaf);
   }
   const field = findField(props.fields, props.enabledFieldKey);
-  if (field) props.updateValue(field, Array.from(current));
+  if (field) updateValue(field, Array.from(current));
 }
 
 function findField(fields: ConfigFieldSchema[], key: string): ConfigFieldSchema | undefined {

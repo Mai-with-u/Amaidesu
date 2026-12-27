@@ -117,7 +117,7 @@ describe('ModelConfigPage 用途详情（唯一编辑面）', () => {
     expect(pageSource).toMatch(
       /v-if="detailProfileEntry\.strategyName === 'random' && strategySeedField"[\s\S]*?<FieldRenderer/,
     );
-    expect(pageSource).toContain('props.updateValue(strategySeedField, $event)');
+    expect(pageSource).toContain('updateValue(strategySeedField, $event)');
   });
 
   it('名单编辑器：↑↓× 按位操作走纯函数并整列表写回，首行↑禁用、末行↓禁用', () => {
@@ -241,6 +241,11 @@ describe('ModelConfigPage 提供商接入折叠', () => {
 });
 
 describe('ModelConfigPage 结构性绑定', () => {
+  it('函数 props 已退役：字段读写与修改态判定经配置编辑上下文（inject + 提供）', () => {
+    expect(pageSource).toContain('CONFIG_EDIT_CONTEXT');
+    expect(pageSource).not.toContain('getChangeCount: (key: string) => number;');
+  });
+
   it('实体键统一走 buildModelEntityKey / parseModelEntityKey，源码不再手工拼 @ 键', () => {
     expect(pageSource).toContain('parseModelEntityKey(key)');
     // 语义检索是固定键容器，不在三类实体键解析范围内，detailTarget 单独收进来
@@ -282,7 +287,7 @@ describe('ModelConfigPage 改名引用守护', () => {
     expect(pageSource).toContain('applyProviderRenameToModels(models.value, oldName, newName)');
     // 每 profile 一次独立 updateValue 调用 → 变更清单逐条可见、可逐条撤销
     expect(pageSource).toMatch(
-      /for \(const entry of changed\) \{[\s\S]*?props\.updateValue\(field, entry\.modelList\)/,
+      /for \(const entry of changed\) \{[\s\S]*?updateValue\(field, entry\.modelList\)/,
     );
   });
 

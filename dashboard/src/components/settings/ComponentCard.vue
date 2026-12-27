@@ -35,10 +35,6 @@
       <SubFieldGroup
         v-else
         :fields="componentFields"
-        :get-value="getValue"
-        :get-original="getOriginal"
-        :update-value="updateValue"
-        :get-change-count="getChangeCount"
         :show-advanced="showAdvanced"
         :expand-target-key="expandTargetKey"
       />
@@ -51,6 +47,7 @@ import { ref, computed, watch } from 'vue';
 import { ArrowRight, ArrowDown, Coin } from '@element-plus/icons-vue';
 import type { ConfigFieldSchema } from '@/types/settings';
 import SubFieldGroup from './SubFieldGroup.vue';
+import { useConfigEditContext } from './configEditContext';
 
 const props = defineProps<{
   label: string;
@@ -62,12 +59,7 @@ const props = defineProps<{
   /** 卡片处于名单驱动文件（collectors/agents）：开关写启用名单 */
   hasListSemantics?: boolean;
   componentFields: ConfigFieldSchema[];
-  getValue: (key: string) => unknown;
-  getOriginal: (key: string) => unknown;
-  updateValue: (field: ConfigFieldSchema, value: unknown) => void;
   onToggle: (name: string, newEnabled: boolean) => void;
-  /** 透传给内部 SubFieldGroup 的子卡片徽标查询函数 */
-  getChangeCount?: (key: string) => number;
   /** 工具栏「全部展开/全部收起」命令；seq 递增触发执行 */
   expandCommand?: { action: 'expand' | 'collapse'; seq: number } | null;
   /** 高级字段总开关（透传卡体 SubFieldGroup）；false = 卡内不渲染 advanced 字段 */
@@ -80,6 +72,9 @@ const props = defineProps<{
    */
   forcedEnabled?: boolean | null;
 }>();
+
+// 字段读写与卡头徽标计数统一走配置编辑上下文（store 单一事实源）
+const { getValue, updateValue, getChangeCount } = useConfigEditContext();
 
 // 默认展开：配置卡内容即页面主体，折叠与否交给工具栏命令
 const expanded = ref(true);
@@ -116,28 +111,14 @@ const compName = computed(() => props.componentKey.split('.').pop() || '');
 const enabled = computed(() => {
   // 详情模式下属主实体语义在页面层解析（子分组自身不在启用名单里，按默认名单判定会误暗淡）
   if (props.forcedEnabled != null) return props.forcedEnabled;
-  if (props.booleanEnabledKey) return props.getValue(props.booleanEnabledKey) === true;
+  if (props.booleanEnabledKey) return getValue(props.booleanEnabledKey) === true;
   return props.enabledList.includes(compName.value);
 });
 
-const changeCount = computed(() => {
-  let count = 0;
-  const seen = new Set<string>();
-  function walk(fields: ConfigFieldSchema[]) {
-    for (const f of fields) {
-      if (f.children) {
-        walk(f.children);
-        continue;
-      }
-      if (seen.has(f.key)) continue;
-      seen.add(f.key);
-      if (JSON.stringify(props.getValue(f.key)) !== JSON.stringify(props.getOriginal(f.key)))
-        count++;
-    }
-  }
-  walk(props.componentFields);
-  return count;
-});
+// 卡头徽标：卡片 key 前缀下的待保存变更条数，与页头徽标/变更清单同源
+// （store 的 pendingChanges 前缀计数）。不遍历字段树现场重算——数组元素子字段
+// 等不在字段树里的记录也能被数到，页头与卡头对同一条修改答案一致
+const changeCount = computed(() => getChangeCount(props.componentKey));
 
 function toggleExpand() {
   expanded.value = !expanded.value;
@@ -147,7 +128,7 @@ function toggleExpand() {
 function toggleEnabled(val: string | number | boolean) {
   if (props.booleanEnabledKey) {
     // 合成最小字段对象：写路径只消费 key 与 label
-    props.updateValue({ key: props.booleanEnabledKey, label: 'enabled' } as ConfigFieldSchema, val);
+    updateValue({ key: props.booleanEnabledKey, label: 'enabled' } as ConfigFieldSchema, val);
     return;
   }
   props.onToggle(props.componentKey, val as boolean);

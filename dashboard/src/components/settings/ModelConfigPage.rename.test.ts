@@ -8,11 +8,12 @@
 // 这里按页面真实流程走一遍：＋添加模型 → 改名称 → 名称进配置。
 
 import { mount } from '@vue/test-utils';
-import { describe, expect, it, vi } from 'vitest';
-import { reactive } from 'vue';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPinia, setActivePinia } from 'pinia';
 import ElementPlus from 'element-plus';
 import { ConfigFieldType, type ConfigFieldSchema } from '@/types/settings';
 import ModelConfigPage from './ModelConfigPage.vue';
+import { useSettingsStore } from '@/stores/settings';
 
 vi.mock('@/api', () => ({
   // 返回形状与真实 API 一致（axios 风格 { data }），否则组件把 undefined 塞进运行状态
@@ -155,9 +156,10 @@ const fields: ConfigFieldSchema[] = [
   },
 ];
 
-/** 假配置存储：与页面真实存储同构（点分路径寻址、数组整值写回） */
-function createStore() {
-  const store = reactive({
+/** 配置值种子：与真实 settings store 的值树同构（点分路径寻址、数组整值写回） */
+function seedStore() {
+  const store = useSettingsStore();
+  store.currentValues = {
     model: {
       llm_providers: [{ name: 'sheep', base_url: 'https://llm.example.com' }],
       llm_models: [
@@ -172,39 +174,26 @@ function createStore() {
         planner: { model_list: ['deepseek-flash'] },
       },
     },
-  });
-
-  function getValue(key: string): unknown {
-    return key
-      .split('.')
-      .reduce<unknown>(
-        (acc, part) =>
-          acc && typeof acc === 'object' ? (acc as Record<string, unknown>)[part] : undefined,
-        store,
-      );
-  }
-
-  function updateValue(field: ConfigFieldSchema, value: unknown): void {
-    const parts = field.key.split('.');
-    let node = store as unknown as Record<string, unknown>;
-    for (const part of parts.slice(0, -1)) {
-      node = node[part] as Record<string, unknown>;
-    }
-    node[parts[parts.length - 1]] = value;
-  }
-
-  return { store, getValue, updateValue };
+  };
+  store.originalValues = JSON.parse(JSON.stringify(store.currentValues));
+  return store;
 }
 
+/** 断言用的类型视图（store.currentValues 是 Record<string, unknown>，逐段下钻先收窄） */
+function modelValuesOf(store: ReturnType<typeof useSettingsStore>): {
+  llm_models: { name: unknown }[];
+} {
+  const values = store.currentValues as { model: { llm_models: { name: unknown }[] } };
+  return values.model;
+}
+
+// 页面消费配置编辑上下文（字段读写/修改态判定）。独立挂载时拿不到上级 provide，
+// 页面就地从 settings store 构造同一实现——测试只需种真 store，不再手搭函数 props。
 function mountPage(detailKey: string | null = null) {
-  const { store, getValue, updateValue } = createStore();
+  const store = seedStore();
   const wrapper = mount(ModelConfigPage, {
     props: {
       fields,
-      getValue,
-      updateValue,
-      getOriginal: () => undefined,
-      getChangeCount: () => 0,
       showAdvanced: false,
       detailKey,
     },
@@ -219,6 +208,9 @@ function nameInput(wrapper: ReturnType<typeof mountPage>['wrapper']) {
 }
 
 describe('模型注册表改名', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
   it('新加模型后跳进详情，改名称写回配置', async () => {
     const { wrapper, store } = mountPage();
 
@@ -228,8 +220,8 @@ describe('模型注册表改名', () => {
     await addButton!.trigger('click');
     await wrapper.vm.$nextTick();
 
-    expect(store.model.llm_models).toHaveLength(2);
-    expect(store.model.llm_models[1].name).toBe('new-model');
+    expect(modelValuesOf(store).llm_models).toHaveLength(2);
+    expect(modelValuesOf(store).llm_models[1].name as string).toBe('new-model');
     const nav = wrapper.emitted('navigate')?.at(-1)?.[0] as string;
     expect(nav).toBe('model.llm_models@new-model');
 
@@ -248,7 +240,7 @@ describe('模型注册表改名', () => {
     await input.trigger('blur');
     await wrapper.vm.$nextTick();
 
-    expect(store.model.llm_models[1].name).toBe('Mai-Replier');
+    expect(modelValuesOf(store).llm_models[1].name as string).toBe('Mai-Replier');
     const renamedNav = wrapper.emitted('navigate')?.at(-1)?.[0] as string;
     expect(renamedNav).toBe('model.llm_models@Mai-Replier');
     await wrapper.setProps({ detailKey: renamedNav });
@@ -274,11 +266,14 @@ describe('模型注册表改名', () => {
     await input.trigger('blur');
     await wrapper.vm.$nextTick();
 
-    expect(store.model.llm_models[1].name).toBe('new-model');
+    expect(modelValuesOf(store).llm_models[1].name as string).toBe('new-model');
   });
 });
 
 describe('语义检索详情', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
   it('detailKey = model.embedding 渲染语义检索详情，不落"条目已不存在"占位', async () => {
     // 真机缺陷：实体键解析只认 model/provider/profile 三类键，model.embedding
     // 解析为 null 后详情目标为空，点目录"语义检索"进详情落进占位文案

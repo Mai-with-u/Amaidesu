@@ -34,10 +34,9 @@
           <FieldRenderer
             v-if="detailProfileEntry.strategyName === 'random' && strategySeedField"
             :field="strategySeedField"
-            :model-value="props.getValue(strategySeedField.key)"
-            :original-value="props.getOriginal(strategySeedField.key)"
+            :model-value="getValue(strategySeedField.key)"
             :horizontal="true"
-            @update:model-value="props.updateValue(strategySeedField, $event)"
+            @update:model-value="updateValue(strategySeedField, $event)"
           />
         </div>
         <div class="detail-block">
@@ -115,14 +114,7 @@
         </div>
         <div v-if="detailProfileEntry.otherChildren.length > 0" class="detail-block">
           <div class="block-title">行为参数</div>
-          <SubFieldGroup
-            :fields="detailProfileEntry.otherChildren"
-            :get-value="getValue"
-            :get-original="getOriginal"
-            :update-value="updateValue"
-            :get-change-count="getChangeCount"
-            :show-advanced="showAdvanced"
-          />
+          <SubFieldGroup :fields="detailProfileEntry.otherChildren" :show-advanced="showAdvanced" />
         </div>
       </div>
 
@@ -194,7 +186,6 @@
             :key="`${MODELS_KEY}.${detailTarget.index}.${sub.key}`"
             :field="makeItemField(sub, MODELS_KEY, detailTarget.index)"
             :model-value="itemValue(models[detailTarget.index], sub.key)"
-            :original-value="originalItemValue(MODELS_KEY, detailTarget.index, sub.key)"
             @update:model-value="updateModelField(detailTarget.index, sub.key, $event)"
           />
         </div>
@@ -206,7 +197,6 @@
               :key="`${MODELS_KEY}.${detailTarget.index}.${sub.key}`"
               :field="makeItemField(sub, MODELS_KEY, detailTarget.index)"
               :model-value="itemValue(models[detailTarget.index], sub.key)"
-              :original-value="originalItemValue(MODELS_KEY, detailTarget.index, sub.key)"
               @update:model-value="updateModelField(detailTarget.index, sub.key, $event)"
             />
           </div>
@@ -274,7 +264,6 @@
             :key="`${PROVIDERS_KEY}.${detailTarget.index}.${sub.key}`"
             :field="makeItemField(sub, PROVIDERS_KEY, detailTarget.index)"
             :model-value="itemValue(providers[detailTarget.index], sub.key)"
-            :original-value="originalItemValue(PROVIDERS_KEY, detailTarget.index, sub.key)"
             @update:model-value="updateProviderField(detailTarget.index, sub.key, $event)"
           />
         </div>
@@ -286,7 +275,6 @@
               :key="`${PROVIDERS_KEY}.${detailTarget.index}.${sub.key}`"
               :field="makeItemField(sub, PROVIDERS_KEY, detailTarget.index)"
               :model-value="itemValue(providers[detailTarget.index], sub.key)"
-              :original-value="originalItemValue(PROVIDERS_KEY, detailTarget.index, sub.key)"
               @update:model-value="updateProviderField(detailTarget.index, sub.key, $event)"
             />
           </div>
@@ -319,14 +307,7 @@
             {{ embeddingState.text }}
           </el-tag>
         </div>
-        <SubFieldGroup
-          :fields="embeddingField.children ?? []"
-          :get-value="getValue"
-          :get-original="getOriginal"
-          :update-value="updateValue"
-          :get-change-count="getChangeCount"
-          :show-advanced="showAdvanced"
-        />
+        <SubFieldGroup :fields="embeddingField.children ?? []" :show-advanced="showAdvanced" />
       </div>
     </template>
 
@@ -526,14 +507,7 @@
             </el-tag>
           </span>
         </div>
-        <SubFieldGroup
-          :fields="embeddingField.children ?? []"
-          :get-value="getValue"
-          :get-original="getOriginal"
-          :update-value="updateValue"
-          :get-change-count="getChangeCount"
-          :show-advanced="showAdvanced"
-        />
+        <SubFieldGroup :fields="embeddingField.children ?? []" :show-advanced="showAdvanced" />
       </section>
 
       <!-- ── 提供商接入：默认折叠成一条汇总，展开后内容不变 ── -->
@@ -596,7 +570,7 @@
  * 是 modelConfig.ts 里的纯函数，组件只接线。详情里的交叉引用（被用途引用 /
  * 名下模型）点击后经 navigate 事件交由设置壳切换详情目标。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, inject, onMounted, provide, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { ArrowRight, Close, Connection, Delete, Plus } from '@element-plus/icons-vue';
 import FieldRenderer from './FieldRenderer.vue';
@@ -607,6 +581,12 @@ import { confirmAction } from '@/utils/confirmAction';
 import { getApiErrorMessage } from '@/utils/apiError';
 import { ConfigFieldType, type ConfigFieldSchema } from '@/types/settings';
 import type { EmbeddingRuntimeStatus } from '@/types';
+import { useSettingsStore } from '@/stores/settings';
+import {
+  CONFIG_EDIT_CONTEXT,
+  createConfigEditContext,
+  type ConfigEditContext,
+} from './configEditContext';
 import {
   EMBEDDING_KEY,
   MODELS_KEY,
@@ -642,10 +622,6 @@ import {
 const props = defineProps<{
   /** model 分组的顶层字段（含 llm_providers / llm_models 数组与 llm_profiles 容器） */
   fields: ConfigFieldSchema[];
-  getValue: (key: string) => unknown;
-  getOriginal: (key: string) => unknown;
-  updateValue: (field: ConfigFieldSchema, value: unknown) => void;
-  getChangeCount: (key: string) => number;
   showAdvanced: boolean;
   /**
    * 详情目标键：null/undefined = 总览形态。四种取值——
@@ -658,6 +634,13 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{ navigate: [key: string] }>();
+
+// 字段读写走配置编辑上下文：设置页内消费上级 provide；独立挂载（详情页直达）
+// 时拿不到上级，就地从 settings store 构造同一实现并下发子树（语义无差别）
+const injectedCtx = inject<ConfigEditContext | null>(CONFIG_EDIT_CONTEXT, null);
+const editCtx = injectedCtx ?? createConfigEditContext(useSettingsStore());
+provide(CONFIG_EDIT_CONTEXT, editCtx);
+const { getValue, getOriginal, updateValue } = editCtx;
 
 // ── Schema 定位 ──────────────────────────────────────────
 const providersField = computed(() => props.fields.find(f => f.key === PROVIDERS_KEY));
@@ -709,11 +692,6 @@ function providerDisplayName(index: number): string {
   return itemDisplayName(providers.value[index]);
 }
 
-/** 数组第 index 项的原始值（合成 key 可被 store 的点分遍历读取，数组下标按字符串寻址） */
-function originalItemValue(arrayKey: string, index: number, relKey: string): unknown {
-  return props.getOriginal(`${arrayKey}.${index}.${relKey}`);
-}
-
 /** 模型数组第 index 项的详情键（总览行点击跳详情用） */
 function modelDetailKey(index: number): string {
   return buildModelEntityKey('model', modelDisplayName(index));
@@ -722,12 +700,12 @@ function modelDetailKey(index: number): string {
 // ── 数组读写（整值写回，与 ArrayEditor 同机制） ──────────
 function readArray(field: ConfigFieldSchema | undefined): ConfigItem[] {
   if (!field) return [];
-  const v = props.getValue(field.key);
+  const v = getValue(field.key);
   return Array.isArray(v) ? (v as ConfigItem[]) : [];
 }
 
 function writeArray(field: ConfigFieldSchema | undefined, arr: ConfigItem[]) {
-  if (field) props.updateValue(field, arr);
+  if (field) updateValue(field, arr);
 }
 
 function setItemField(
@@ -784,9 +762,9 @@ const embeddingState = computed(() =>
     embeddingRuntime.value,
     embeddingStatus(
       {
-        enabled: props.getValue(`${EMBEDDING_KEY}.enabled`),
-        provider: props.getValue(`${EMBEDDING_KEY}.provider`),
-        model: props.getValue(`${EMBEDDING_KEY}.model_identifier`),
+        enabled: getValue(`${EMBEDDING_KEY}.enabled`),
+        provider: getValue(`${EMBEDDING_KEY}.provider`),
+        model: getValue(`${EMBEDDING_KEY}.model_identifier`),
       },
       providers.value,
     ),
@@ -845,8 +823,8 @@ const profileEntries = computed<ProfileEntry[]>(() =>
       name: profileName(profile.key),
       description: profile.description ?? '',
       modelListField,
-      modelList: readStringList(props.getValue(`${profile.key}.model_list`)),
-      originalModelList: readStringList(props.getOriginal(`${profile.key}.model_list`)),
+      modelList: readStringList(getValue(`${profile.key}.model_list`)),
+      originalModelList: readStringList(getOriginal(`${profile.key}.model_list`)),
       // 行为参数区 = 名单与挑法之外的真实子字段（温度/思考强度/慢调用阈值/放弃等待等）
       // 排除名单字段、selection_strategy 容器节点（键无尾点）及其点分子字段，
       // 否则行为参数区会把选择策略再渲染一遍、与区块顶部的三选一形成双编辑面
@@ -856,10 +834,10 @@ const profileEntries = computed<ProfileEntry[]>(() =>
           c.key !== `${profile.key}.selection_strategy` &&
           !strategyChildren.includes(c),
       ),
-      strategyName: str(props.getValue(`${profile.key}.selection_strategy.name`)) || 'sequential',
-      reasoningEffort: props.getValue(`${profile.key}.reasoning_effort`),
-      temperature: props.getValue(`${profile.key}.temperature`),
-      giveUpMs: props.getValue(`${profile.key}.give_up_ms`),
+      strategyName: str(getValue(`${profile.key}.selection_strategy.name`)) || 'sequential',
+      reasoningEffort: getValue(`${profile.key}.reasoning_effort`),
+      temperature: getValue(`${profile.key}.temperature`),
+      giveUpMs: getValue(`${profile.key}.give_up_ms`),
     };
   }),
 );
@@ -937,7 +915,7 @@ function danglingRefs(profile: ProfileEntry): string[] {
 
 /** 整条 model_list 数组写回（所有用途名单编辑的唯一写路径） */
 function updateModelList(profile: ProfileEntry, value: string[]) {
-  if (profile.modelListField) props.updateValue(profile.modelListField, value);
+  if (profile.modelListField) updateValue(profile.modelListField, value);
 }
 
 function moveListItem(profile: ProfileEntry, index: number, offset: 1 | -1) {
@@ -969,7 +947,7 @@ function onListAddPick(profile: ProfileEntry, value: string) {
 
 /** 用途详情的选择策略单选写回 selection_strategy.name */
 function setStrategyName(profile: ProfileEntry, name: string) {
-  props.updateValue(strategyNameField(profile), name);
+  updateValue(strategyNameField(profile), name);
 }
 
 /** 模型详情「＋加入用途」：把当前模型追加到指定用途名单末尾 */
@@ -1184,7 +1162,7 @@ async function commitModelName(index: number, input: string) {
     const changed = applyModelRenameToProfileLists(profileListEntries.value, oldName, newName);
     for (const entry of changed) {
       const field = profileEntries.value.find(p => p.key === entry.key)?.modelListField;
-      if (field) props.updateValue(field, entry.modelList);
+      if (field) updateValue(field, entry.modelList);
     }
     ElMessage.success(`已级联更新 ${changed.length} 处 model_list 引用`);
   }

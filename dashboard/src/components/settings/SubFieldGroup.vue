@@ -38,10 +38,6 @@
         <div v-show="expanded.has(unit.container.key)" class="sub-group-body">
           <SubFieldGroup
             :fields="bodyFields(unit.container)"
-            :get-value="getValue"
-            :get-original="getOriginal"
-            :update-value="updateValue"
-            :get-change-count="getChangeCount"
             :show-advanced="showAdvanced"
             :expand-target-key="expandTargetKey"
           />
@@ -57,7 +53,6 @@
             <FieldRenderer
               :field="f"
               :model-value="getValue(f.key)"
-              :original-value="getOriginal(f.key)"
               :description-as-icon="true"
               @update:model-value="updateValue(f, $event)"
             />
@@ -70,7 +65,6 @@
         <FieldRenderer
           :field="unit.fields[0]!"
           :model-value="getValue(unit.fields[0]!.key)"
-          :original-value="getOriginal(unit.fields[0]!.key)"
           :horizontal="true"
           @update:model-value="updateValue(unit.fields[0]!, $event)"
         />
@@ -84,17 +78,10 @@ import { computed, ref, watch } from 'vue';
 import { ArrowRight, ArrowDown } from '@element-plus/icons-vue';
 import type { ConfigFieldSchema } from '@/types/settings';
 import FieldRenderer from './FieldRenderer.vue';
+import { useConfigEditContext } from './configEditContext';
 
 const props = defineProps<{
   fields: ConfigFieldSchema[];
-  getValue: (key: string) => unknown;
-  getOriginal: (key: string) => unknown;
-  updateValue: (field: ConfigFieldSchema, value: unknown) => void;
-  /**
-   * 父级下发的「某字段 key 下的待保存变更条数」查询函数；
-   * 用于分组标题行徽标。未提供时徽标隐藏（保留向后兼容）。
-   */
-  getChangeCount?: (key: string) => number;
   /** 高级字段总开关：false 时不渲染 advanced 字段（含容器与叶子）；缺省 true = 全显示 */
   showAdvanced?: boolean;
   /**
@@ -103,6 +90,9 @@ const props = defineProps<{
    */
   expandTargetKey?: string | null;
 }>();
+
+// 字段读写与修改态判定统一走配置编辑上下文（store 单一事实源）
+const { getValue, updateValue, getChangeCount } = useConfigEditContext();
 
 const expanded = ref<Set<string>>(new Set());
 
@@ -210,18 +200,18 @@ function bodyFields(field: ConfigFieldSchema): ConfigFieldSchema[] {
 
 function toggleSubEnabled(field: ConfigFieldSchema, val: string | number | boolean) {
   const leaf = enabledLeaf(field);
-  if (leaf) props.updateValue(leaf, val);
+  if (leaf) updateValue(leaf, val);
 }
 
 /**
- * 分组标题行徽标：sum 父级注入的 getChangeCount(child.key)——子项的 key 前缀即
- * 「子字段下的待保存变更条数」。父级未注入时徽标隐藏（v-if 自动消失）。
+ * 分组标题行徽标：sum 子项 key 前缀下的待保存变更条数（与页头徽标同源，
+ * 都数 store 的 pendingChanges）。
  */
 function getChildrenChangeCount(field: ConfigFieldSchema): number {
-  if (!props.getChangeCount || !field.children) return 0;
+  if (!field.children) return 0;
   let count = 0;
   for (const child of field.children) {
-    count += props.getChangeCount(child.key);
+    count += getChangeCount(child.key);
   }
   return count;
 }

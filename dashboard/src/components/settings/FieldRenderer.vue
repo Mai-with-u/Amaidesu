@@ -153,12 +153,7 @@
 
       <!-- 数组类型 -->
       <template v-else-if="field.type === 'array'">
-        <ArrayEditor
-          v-model="localValue"
-          :field="field"
-          :original-value="originalValue"
-          @change="handleChange"
-        />
+        <ArrayEditor v-model="localValue" :field="field" @change="handleChange" />
       </template>
 
       <!-- 对象类型：有 properties 时递归渲染子字段 -->
@@ -173,7 +168,7 @@
             :key="propKey"
             :field="propField"
             :model-value="getObjectValue(propKey)"
-            :original-value="getObjectOriginalValue(propKey)"
+            :pending-key="`${field.key}.${propKey}`"
             @update:model-value="setObjectValue(propKey, $event)"
           />
         </div>
@@ -209,7 +204,6 @@ import { InfoFilled } from '@element-plus/icons-vue';
 import type { ConfigFieldSchema } from '@/types/settings';
 import {
   defaultPlaceholder as defaultPlaceholderOf,
-  isEqualJSON,
   isLongTextOf,
   tupleJoin,
   tupleSplit,
@@ -217,11 +211,16 @@ import {
 } from '@/utils/configField';
 import ArrayEditor from './ArrayEditor.vue';
 import DictEditor from './DictEditor.vue';
+import { useConfigEditContext } from './configEditContext';
 
 const props = defineProps<{
   field: ConfigFieldSchema;
   modelValue: unknown;
-  originalValue?: unknown;
+  /**
+   * 「已修改」判定的待保存清单寻址键，缺省用 field.key。数组元素槽位等
+   * field.key 不在清单键空间里的嵌套渲染由宿主下发合成键（如 `<数组key>.<下标>.<子字段>`）。
+   */
+  pendingKey?: string;
   /** 水平行布局：标签+描述居左、控件居右；宽字段（数组/对象/长文本）自动回退上下堆叠 */
   horizontal?: boolean;
   /** 描述强制走 ⓘ 悬浮（行分组成员用：内联段落会让同行各列高度参差） */
@@ -231,6 +230,9 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:modelValue': [value: unknown];
 }>();
+
+// 修改态判定的单一入口：查 store 的待保存清单（配置编辑上下文）
+const { isModified: isModifiedInStore } = useConfigEditContext();
 
 // 本地值
 const localValue = ref<unknown>(props.modelValue ?? props.field.default);
@@ -328,10 +330,10 @@ function setTupleValue(index: number, value: number | undefined) {
   handleChange();
 }
 
-// 是否已修改：JSON 序列化比较（语义与原实现一致，非深比较）
-const isModified = computed(() => {
-  return !isEqualJSON(localValue.value, props.originalValue ?? props.field.default);
-});
+// 是否已修改：查 store 待保存清单（pendingChanges 是唯一事实源，与页头徽标/变更清单同源）
+const isModified = computed(() =>
+  isModifiedInStore(props.pendingKey ?? props.field.key, localValue.value),
+);
 
 // 错误信息
 const error = ref<string | null>(null);
@@ -342,25 +344,16 @@ function setDictValue(val: unknown) {
   handleChange();
 }
 
-// 处理变更
+// 处理变更：无论校验是否通过都上抛——非法值也要进待保存清单（store 侧标记并
+// 阻止保存），控件保留非法值显示与错误提示；校验通过则错误提示清除
 function handleChange() {
-  // 验证
   error.value = validateField(props.field, localValue.value);
-
-  // 如果验证通过，发送更新
-  if (!error.value) {
-    emit('update:modelValue', localValue.value);
-  }
+  emit('update:modelValue', localValue.value);
 }
 
 // 对象类型辅助方法
 function getObjectValue(key: string): unknown {
   const obj = (localValue.value as Record<string, unknown>) || {};
-  return obj[key];
-}
-
-function getObjectOriginalValue(key: string): unknown {
-  const obj = (props.originalValue as Record<string, unknown>) || {};
   return obj[key];
 }
 

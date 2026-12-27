@@ -48,7 +48,7 @@
                   :key="sub.key"
                   :field="sub"
                   :model-value="getItemValue(items[index], sub.key)"
-                  :original-value="getItemValue(originalItems[index], sub.key)"
+                  :pending-key="`${field.key}.${index}.${sub.key}`"
                   @update:model-value="setItemValue(index, sub.key, $event)"
                 />
                 <!-- 高级参数：鉴权细节、重试参数等低频字段，默认折叠 -->
@@ -70,7 +70,7 @@
                       :key="sub.key"
                       :field="sub"
                       :model-value="getItemValue(items[index], sub.key)"
-                      :original-value="getItemValue(originalItems[index], sub.key)"
+                      :pending-key="`${field.key}.${index}.${sub.key}`"
                       @update:model-value="setItemValue(index, sub.key, $event)"
                     />
                   </div>
@@ -170,7 +170,6 @@ import FieldRenderer from './FieldRenderer.vue';
 const props = defineProps<{
   modelValue: unknown;
   field: ConfigFieldSchema;
-  originalValue?: unknown;
 }>();
 
 const emit = defineEmits<{
@@ -299,11 +298,6 @@ function setItemValue(index: number, name: string, value: unknown): void {
     handleUpdate();
   }
 }
-
-// 提交整列表时的原始值参照（元素字段的"已修改"判断用）
-const originalItems = computed<unknown[]>(() => {
-  return Array.isArray(props.originalValue) ? props.originalValue : [];
-});
 
 /** 对象/数组项的 JSON 展示串和错误标记：展示串与 items 索引对齐，错误标记按项 id 记录。 */
 const jsonDisplays = ref<string[]>([]);

@@ -229,7 +229,20 @@
               重置
             </el-button>
             <el-badge :value="settingsStore.changeCount" :hidden="!settingsStore.hasChanges">
+              <el-tooltip
+                v-if="settingsStore.hasInvalidChanges"
+                content="有未通过校验的配置项，修正后才能保存"
+                placement="top"
+              >
+                <span class="save-btn-wrap">
+                  <el-button type="primary" disabled>
+                    <el-icon><Check /></el-icon>
+                    保存更改
+                  </el-button>
+                </span>
+              </el-tooltip>
               <el-button
+                v-else
                 type="primary"
                 :loading="settingsStore.saving"
                 :disabled="!settingsStore.hasChanges"
@@ -267,10 +280,6 @@
               </div>
               <ModelConfigPage
                 :fields="getSectionFields(modelSection)"
-                :get-value="getFieldValue"
-                :get-original="settingsStore.originalValueAt"
-                :update-value="updateFieldValue"
-                :get-change-count="getPendingChangeCount"
                 :show-advanced="showAdvanced"
                 :detail-key="activeEntityKey"
                 @navigate="openModelDetail"
@@ -283,10 +292,6 @@
                 v-if="detailMetaFields.length > 0"
                 :fields="detailMetaFields"
                 :enabled-field-key="ENABLED_LIST_KEYS[detailSection?.key ?? ''] ?? null"
-                :get-value="getFieldValue"
-                :get-original="settingsStore.originalValueAt"
-                :update-value="updateFieldValue"
-                :get-change-count="getPendingChangeCount"
                 :show-advanced="showAdvanced"
               />
               <div class="detail-header">
@@ -311,10 +316,6 @@
                 :fields="[detailField]"
                 :enabled-field-key="null"
                 :forced-enabled="detailOwnerEnabled ?? true"
-                :get-value="getFieldValue"
-                :get-original="settingsStore.originalValueAt"
-                :update-value="updateFieldValue"
-                :get-change-count="getPendingChangeCount"
                 :show-advanced="showAdvanced"
                 :expand-target-key="expandTargetKey"
               />
@@ -358,10 +359,6 @@
                   <ModelConfigPage
                     v-if="section.key === 'model'"
                     :fields="getSectionFields(section)"
-                    :get-value="getFieldValue"
-                    :get-original="settingsStore.originalValueAt"
-                    :update-value="updateFieldValue"
-                    :get-change-count="getPendingChangeCount"
                     :show-advanced="showAdvanced"
                     @navigate="openModelDetail"
                   />
@@ -370,10 +367,6 @@
                     v-else
                     :fields="getSectionFields(section)"
                     :enabled-field-key="ENABLED_LIST_KEYS[section.key] ?? null"
-                    :get-value="getFieldValue"
-                    :get-original="settingsStore.originalValueAt"
-                    :update-value="updateFieldValue"
-                    :get-change-count="getPendingChangeCount"
                     :expand-command="cardExpandCommand"
                     :show-advanced="showAdvanced"
                     :expand-target-key="expandTargetKey"
@@ -404,6 +397,10 @@
             >
               {{ change.key }}
             </el-link>
+            <!-- 非法值与合法变更同单展示：清单是「改了什么」的唯一陈述面 -->
+            <el-tag v-if="change.invalid" size="small" type="danger" effect="plain"
+              >校验未通过</el-tag
+            >
             <span class="change-diff">
               <code class="diff-old">{{ formatValue(change.oldValue) }}</code>
               <el-icon class="diff-arrow"><Right /></el-icon>
@@ -473,13 +470,12 @@ import {
   buildSearchResults,
   findFieldInSchema,
   findFieldOwnerKey,
-  findFieldValue,
   isAdvancedField,
-  updateFieldValueImmutably,
   type SearchHit,
 } from '@/utils/settingsSchema';
 import ComponentCardList from '@/components/settings/ComponentCardList.vue';
 import ModelConfigPage from '@/components/settings/ModelConfigPage.vue';
+import { provideConfigEditContext } from '@/components/settings/configEditContext';
 import {
   EMBEDDING_KEY,
   MODELS_KEY,
@@ -495,6 +491,9 @@ import {
 // ── 状态 ──────────────────────────────────────────────────
 const settingsStore = useSettingsStore();
 const appRestart = useAppRestartStore();
+// 配置编辑上下文：本页 provide 给整条组件链，卡头徽标/「已修改」标签/字段读写
+// 全部收口到 store 的 pendingChanges（本页自身的查询也走同一份实现）
+const editCtx = provideConfigEditContext(settingsStore);
 const showRestartDialog = ref(false);
 const searchQuery = ref('');
 const activeFileTab = ref('agents.toml');
@@ -618,10 +617,10 @@ function resolveEntityEnabled(field: ConfigFieldSchema, scope: string): boolean 
   const leaf = field.children?.find(
     c => !c.children?.length && c.type === 'boolean' && c.key === `${field.key}.enabled`,
   );
-  if (leaf) return getFieldValue(leaf.key) === true;
+  if (leaf) return editCtx.getValue(leaf.key) === true;
   const listKey = ENABLED_LIST_KEYS[scope];
   if (listKey) {
-    const val = getFieldValue(listKey);
+    const val = editCtx.getValue(listKey);
     const name = field.key.split('.').pop() ?? '';
     return Array.isArray(val) ? val.includes(name) : false;
   }
@@ -743,7 +742,7 @@ function modelTocEntries(): TocEntry[] {
         label: sec.title,
         level: 2,
         anchorOnly: true,
-        changeCount: getPendingChangeCount(field.key),
+        changeCount: editCtx.getChangeCount(field.key),
       });
       for (const child of field.children ?? []) {
         if (!child.children?.length) continue;
@@ -751,7 +750,7 @@ function modelTocEntries(): TocEntry[] {
           key: child.key,
           label: profileName(child.key),
           level: 3,
-          changeCount: getPendingChangeCount(child.key),
+          changeCount: editCtx.getChangeCount(child.key),
         });
       }
     } else if (field.key === MODELS_KEY || field.key === PROVIDERS_KEY) {
@@ -760,9 +759,9 @@ function modelTocEntries(): TocEntry[] {
         label: sec.title,
         level: 2,
         anchorOnly: true,
-        changeCount: getPendingChangeCount(field.key),
+        changeCount: editCtx.getChangeCount(field.key),
       });
-      const arr = getFieldValue(field.key);
+      const arr = editCtx.getValue(field.key);
       if (!Array.isArray(arr)) continue;
       (arr as unknown[]).forEach((item, i) => {
         const name = String((item as Record<string, unknown> | undefined)?.name ?? '');
@@ -770,7 +769,7 @@ function modelTocEntries(): TocEntry[] {
           key: `${field.key}@${name || '未命名'}`,
           label: name || '未命名',
           level: 3,
-          changeCount: getPendingChangeCount(`${field.key}.${i}`),
+          changeCount: editCtx.getChangeCount(`${field.key}.${i}`),
         });
       });
     } else {
@@ -778,7 +777,7 @@ function modelTocEntries(): TocEntry[] {
         key: field.key,
         label: sec.title,
         level: 2,
-        changeCount: getPendingChangeCount(field.key),
+        changeCount: editCtx.getChangeCount(field.key),
       });
     }
   }
@@ -807,7 +806,7 @@ const tocEntries = computed<TocEntry[]>(() => {
         key: field.key,
         label: field.label || field.key,
         level: 2,
-        changeCount: getPendingChangeCount(field.key),
+        changeCount: editCtx.getChangeCount(field.key),
       });
       for (const child of field.children) {
         if (!child.children?.length) continue;
@@ -816,7 +815,7 @@ const tocEntries = computed<TocEntry[]>(() => {
           key: child.key,
           label: child.label || child.key,
           level: 3,
-          changeCount: getPendingChangeCount(child.key),
+          changeCount: editCtx.getChangeCount(child.key),
         });
       }
     }
@@ -1079,25 +1078,7 @@ function getSectionChangeCount(sectionKey: string): number {
   return settingsStore.pendingChanges.filter(c => c.key.startsWith(sectionKey + '.')).length;
 }
 
-/**
- * 子卡片徽标计数：传入任意字段 key，返回其下挂（严格前缀 `key.`）的待保存变更条数。
- * 子卡片自身若是被修改的叶子，依赖 FieldRenderer 的「已修改」标签；此处只标深层修改。
- */
-function getPendingChangeCount(key: string): number {
-  const prefix = key + '.';
-  return settingsStore.pendingChanges.filter(c => c.key.startsWith(prefix)).length;
-}
-
-// ── 字段读写 ──────────────────────────────────────────────
-function getFieldValue(key: string): unknown {
-  return findFieldValue(settingsStore.currentValues, key);
-}
-
-function updateFieldValue(field: ConfigFieldSchema, value: unknown) {
-  const newValues = updateFieldValueImmutably(settingsStore.currentValues, field.key, value);
-  settingsStore.updateCurrentValues(newValues);
-  settingsStore.applyFieldChange(field, value, settingsStore.originalValueAt(field.key));
-}
+// 子卡片/目录徽标计数与字段读写统一走配置编辑上下文（见顶部 provideConfigEditContext）
 
 // ── 保存 / 重置 / 重启 ──────────────────────────────────
 async function handleSave() {
@@ -1144,7 +1125,7 @@ function modelDetailKeyForField(key: string): string | null {
   for (const arrayKey of [MODELS_KEY, PROVIDERS_KEY]) {
     const indexed = parseArrayItemKey(key, arrayKey);
     if (!indexed) continue;
-    const arr = getFieldValue(arrayKey);
+    const arr = editCtx.getValue(arrayKey);
     const item = Array.isArray(arr)
       ? (arr[indexed.index] as Record<string, unknown> | undefined)
       : undefined;
@@ -1683,6 +1664,11 @@ async function handleRestart() {
 
 .changes-panel-link {
   font-size: 13px;
+}
+
+/* 禁用态保存按钮的悬浮提示宿主：disabled 按钮不触发鼠标事件，提示挂在外层 span 上 */
+.save-btn-wrap {
+  display: inline-flex;
 }
 
 /* ── 滚动内容区 ────────────────────────────────────────── */

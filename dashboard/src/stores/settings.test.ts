@@ -1,27 +1,33 @@
-// settings store 逐项撤销（revertChange）的测试
+// settings store 逐项撤销（revertChange）与非法值入链路的测试
 //
 // 覆盖：嵌套 key 的当前值恢复（恢复为 originalValues 对应值且不共享引用）、
-// 撤销后待保存清单移除该条、撤销中间一项不影响其他项、撤销不存在的 key 零操作。
+// 撤销后待保存清单移除该条、撤销中间一项不影响其他项、撤销不存在的 key 零操作；
+// 非法值（校验不通过）也进待保存清单并阻止保存，改回合法值/原值时记录随之更新。
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
-import type { ConfigFieldSchema, PendingChange } from '@/types/settings';
+import { ConfigFieldType, type ConfigFieldSchema, type PendingChange } from '@/types/settings';
 import { restoreNestedValue, useSettingsStore } from '@/stores/settings';
+import api from '@/api';
 
 // store 模块顶部导入 api 单例，测试环境无后端，mock 掉即可
 vi.mock('@/api', () => ({
   default: { get: vi.fn(), post: vi.fn() },
 }));
 
-function makeChange(key: string, oldValue: unknown, newValue: unknown): PendingChange {
-  const field: ConfigFieldSchema = {
+function makeField(key: string, overrides: Partial<ConfigFieldSchema> = {}): ConfigFieldSchema {
+  return {
     key,
     label: key,
-    type: 'string' as ConfigFieldSchema['type'],
+    type: ConfigFieldType.STRING,
     required: false,
     sensitive: false,
+    ...overrides,
   };
-  return { key, oldValue, newValue, field };
+}
+
+function makeChange(key: string, oldValue: unknown, newValue: unknown): PendingChange {
+  return { key, oldValue, newValue, field: makeField(key) };
 }
 
 describe('settings store revertChange', () => {
@@ -97,5 +103,78 @@ describe('restoreNestedValue', () => {
     expect(restoreNestedValue(tree, 'a.d', 9)).toEqual({ a: { b: { c: 1 }, d: 9 }, e: 3 });
     // 传入树未被原地修改
     expect(tree).toEqual({ a: { b: { c: 1 }, d: 2 }, e: 3 });
+  });
+});
+
+describe('非法值入变更链路', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  function seedStore() {
+    const store = useSettingsStore();
+    store.currentValues = { bot: { name: '麦麦', token: 'abc' } };
+    store.originalValues = { bot: { name: '麦麦', token: 'abc' } };
+    return store;
+  }
+
+  it('必填字段清空：记录入清单且标记非法，保存被拒绝且不发起请求', async () => {
+    const store = seedStore();
+    const field = makeField('bot.token', { required: true });
+
+    store.applyFieldChange(field, '', store.originalValueAt('bot.token'));
+
+    expect(store.pendingChanges).toHaveLength(1);
+    expect(store.pendingChanges[0]).toMatchObject({ key: 'bot.token', invalid: true });
+    expect(store.hasChanges).toBe(true);
+    expect(store.hasInvalidChanges).toBe(true);
+
+    const result = await store.saveChanges();
+    expect(result.success).toBe(false);
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it('数值超出下界同样标非法入清单（与控件校验同源）', () => {
+    const store = seedStore();
+    const field = makeField('bot.limit', { type: ConfigFieldType.INTEGER, validation: { min: 1 } });
+    store.currentValues = { bot: { limit: 5 } };
+    store.originalValues = { bot: { limit: 5 } };
+
+    store.applyFieldChange(field, 0, 5);
+
+    expect(store.pendingChanges[0]).toMatchObject({ key: 'bot.limit', newValue: 0, invalid: true });
+  });
+
+  it('改回合法值：记录更新为合法（不再标非法）；改回原值：记录移除', () => {
+    const store = seedStore();
+    const field = makeField('bot.token', { required: true });
+    const original = store.originalValueAt('bot.token');
+
+    store.applyFieldChange(field, '', original);
+    expect(store.pendingChanges[0]?.invalid).toBe(true);
+
+    store.applyFieldChange(field, 'xyz', original);
+    expect(store.pendingChanges).toHaveLength(1);
+    expect(store.pendingChanges[0]).toMatchObject({ newValue: 'xyz', invalid: false });
+    expect(store.hasInvalidChanges).toBe(false);
+
+    store.applyFieldChange(field, 'abc', original);
+    expect(store.pendingChanges).toHaveLength(0);
+    expect(store.hasChanges).toBe(false);
+  });
+
+  it('合法值变更不受影响：入清单、不标非法、保存照常发起', async () => {
+    const store = seedStore();
+    vi.mocked(api.post).mockResolvedValue({
+      data: { success: true, message: 'ok', requires_restart: false },
+    });
+
+    const field = makeField('bot.name');
+    store.applyFieldChange(field, '小麦', store.originalValueAt('bot.name'));
+
+    expect(store.pendingChanges[0]).toMatchObject({ invalid: false });
+    const result = await store.saveChanges();
+    expect(result.success).toBe(true);
+    expect(api.post).toHaveBeenCalledTimes(1);
   });
 });
