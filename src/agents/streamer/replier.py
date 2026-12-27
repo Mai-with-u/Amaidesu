@@ -12,6 +12,7 @@ user 是一条：她更早说过、聊天记录里已经看不到的几句，最
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -154,6 +155,12 @@ _REPLIER_TEMPLATE = "amaidesu_replier"
 # 配置不承载绑定、无静默兜底——回复器固定走 replier 档位。
 REPLIER_PROFILE = "replier"
 
+# 断网类失败（全部端点连不上）判死前的重试默认值：连接类故障多为几十秒内自愈的网络抖动，
+# 间隔拉到抖动典型时长之上、轮数有界（默认总窗口约 90 秒）；余额/鉴权类故障重试无意义，
+# 不走此路径。不进配置 Schema——没有真实调参需求前保持构造参数注入（测试传 0 免真实等待）
+_UNREACHABLE_RETRY_INTERVAL_S = 15.0
+_UNREACHABLE_MAX_RETRIES = 6
+
 
 @dataclass(frozen=True)
 class _DialogueEntry:
@@ -222,6 +229,8 @@ class Replier:
         llm_service: Any,
         prompt_service: Any,
         word_filter: Optional["WordFilter"] = None,
+        unreachable_retry_interval_s: float = _UNREACHABLE_RETRY_INTERVAL_S,
+        unreachable_max_retries: int = _UNREACHABLE_MAX_RETRIES,
     ) -> None:
         """初始化 Replier。
 
@@ -236,6 +245,10 @@ class Replier:
             prompt_service: 提示词管理器（渲染 amaidesu_replier_system /
                     amaidesu_replier 两个模板，分别承载 system 稳定段与本轮变化段）。
             word_filter: 敏感词过滤器（输出端净化入口；None 表示不净化）。
+            unreachable_retry_interval_s: 断网类失败（全部端点连不上）重试前等待的秒数；
+                    0 表示立即重试（测试用）。
+            unreachable_max_retries: 断网类失败在 silent 降级前的最多重试轮数；
+                    余额/鉴权等其他故障类型不重试。
         """
         self._config: Dict[str, Any] = config or {}
         # LLM profile 绑定是模块级显式常量（REPLIER_PROFILE），不读配置、无兜底；
@@ -265,6 +278,9 @@ class Replier:
         self._llm_service = llm_service
         self._prompt_service = prompt_service
         self._word_filter = word_filter
+        # 断网类失败判死前重试的间隔与轮数：构造注入（测试传 0 免真实等待），不读配置
+        self._unreachable_retry_interval_s: float = max(0.0, float(unreachable_retry_interval_s))
+        self._unreachable_max_retries: int = max(0, int(unreachable_max_retries))
         self.logger = get_logger("Replier")
 
     async def generate(
@@ -463,17 +479,33 @@ class Replier:
         """
         messages: List[Dict[str, Any]] = [{"role": "user", "content": turn_input}]
 
-        try:
-            self.logger.info(f"Replier 生成回复中 (client={self.profile})")
-            response = await self._llm_service.generate(
-                messages,
-                system=system_prompt,
-                profile=self.profile,
-                on_delta=on_delta,
+        # 断网类失败（全部端点连不上）先隔有界间隔重试整轮调用：连接类故障多为几十秒内自愈的网络
+        # 抖动，与余额/鉴权不同类；轮数耗尽才走下方 silent 降级。这层重试只管网络熬等，与外层
+        # generate 的 name_guard 纠偏重试各管各的触发条件与轮数上限（后者只在台词成功且称呼错配时
+        # 重调一次）：失败不会触发纠偏、纠偏不放大网络重试，两层互不吞并也互不放大
+        retries = 0
+        while True:
+            try:
+                self.logger.info(f"Replier 生成回复中 (client={self.profile})")
+                response = await self._llm_service.generate(
+                    messages,
+                    system=system_prompt,
+                    profile=self.profile,
+                    on_delta=on_delta,
+                )
+            except Exception as e:
+                self.logger.exception(f"Replier LLM 调用异常: {e}")
+                return None
+
+            if response.ok or response.fault_kind != "unreachable" or retries >= self._unreachable_max_retries:
+                break
+            retries += 1
+            self.logger.warning(
+                f"回复器全模型连不上（重试 {retries}/{self._unreachable_max_retries}），"
+                f"{self._unreachable_retry_interval_s:.0f} 秒后再试: {response.error or '未知错误'}"
             )
-        except Exception as e:
-            self.logger.exception(f"Replier LLM 调用异常: {e}")
-            return None
+            if self._unreachable_retry_interval_s > 0:
+                await asyncio.sleep(self._unreachable_retry_interval_s)
 
         if not response.ok:
             self.logger.warning(f"Replier LLM 返回失败: {response.error or 'unknown'}, silent 降级")

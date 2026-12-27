@@ -45,10 +45,23 @@ def _plan(should_reply: bool = True, target: str = "m1", topic_summary: str = "�
     )
 
 
-def _replier(content: str = "好耶！", *, response: Response | None = None, error: Exception | None = None, **kwargs):
-    """构造 Replier 与 mock LLM / 提示词服务；返回 (replier, llm, prompt)。"""
+def _replier(
+    content: str = "好耶！",
+    *,
+    response: Response | None = None,
+    responses: List[Response] | None = None,
+    error: Exception | None = None,
+    **kwargs,
+):
+    """构造 Replier 与 mock LLM / 提示词服务；返回 (replier, llm, prompt)。
+
+    ``responses`` 传应答序列时按调用次序逐个返回（断网重试等多轮场景）；
+    调用次数超出序列长度会抛 StopIteration，测试须给足全部应答。
+    """
     llm = MagicMock()
-    if error is not None:
+    if responses is not None:
+        llm.generate = AsyncMock(side_effect=responses)
+    elif error is not None:
         llm.generate = AsyncMock(side_effect=error)
     else:
         llm.generate = AsyncMock(return_value=response or Response(success=True, content=content, request_id=""))
@@ -321,6 +334,61 @@ async def test_content_becomes_speech_verbatim_or_silence(content: str, speech: 
 async def test_llm_failures_degrade_to_silence(kwargs: dict) -> None:
     replier, _, _ = _replier(**kwargs)
     assert await replier.generate(_plan(), []) is None
+
+
+# 断网类失败（全部端点连不上）判死前先熬短抖动：间隔与轮数走构造参数，测试传 0 免真实等待
+
+
+def _unreachable() -> Response:
+    return Response(success=False, error="全部模型失败 [replier]: 连接超时", fault_kind="unreachable")
+
+
+async def test_unreachable_failures_retry_then_succeed(loguru_capture: Any) -> None:
+    """断网类失败不立即放弃：隔间隔重试整轮调用，网络自愈后台词照常出口。"""
+    replier, llm, _ = _replier(
+        responses=[_unreachable(), _unreachable(), Response(success=True, content="好耶！", request_id="req_ok")],
+        unreachable_retry_interval_s=0.0,
+    )
+    result = await replier.generate(_plan(), [])
+
+    assert result == {"speech": "好耶！", "llm_request_id": "req_ok"}
+    assert llm.generate.await_count == 3  # 首轮 + 2 轮重试
+    retry_logs = [
+        record["message"]
+        for record in loguru_capture.records
+        if record["level"] == "WARNING" and "全模型连不上" in record["message"]
+    ]
+    assert len(retry_logs) == 2 and "重试 1/6" in retry_logs[0] and "重试 2/6" in retry_logs[1]
+
+
+async def test_unreachable_retries_exhausted_degrade_to_silence(loguru_capture: Any) -> None:
+    """断网类失败熬满轮数仍连不上：走既有 silent 降级返回 None，不做更多重试。"""
+    replier, llm, _ = _replier(
+        responses=[_unreachable() for _ in range(5)],
+        unreachable_retry_interval_s=0.0,
+        unreachable_max_retries=2,
+    )
+    result = await replier.generate(_plan(), [])
+
+    assert result is None
+    assert llm.generate.await_count == 3  # 首轮 + 2 轮重试，耗尽即止
+    warnings = [record["message"] for record in loguru_capture.records if record["level"] == "WARNING"]
+    assert sum("全模型连不上" in message for message in warnings) == 2
+    assert any("silent 降级" in message for message in warnings)
+
+
+@pytest.mark.parametrize("fault_kind", ["balance", "auth"], ids=["balance", "auth"])
+async def test_fatal_account_faults_degrade_without_retry(fault_kind: str, loguru_capture: Any) -> None:
+    """余额/鉴权类失败重试无意义：不进断网重试，立即 silent 降级。"""
+    replier, llm, _ = _replier(
+        response=Response(success=False, error="需要运营处理", fault_kind=fault_kind),
+        unreachable_retry_interval_s=0.0,
+    )
+    result = await replier.generate(_plan(), [])
+
+    assert result is None
+    assert llm.generate.await_count == 1
+    assert not any("全模型连不上" in record["message"] for record in loguru_capture.records)
 
 
 async def test_should_reply_false_never_calls_the_llm() -> None:
