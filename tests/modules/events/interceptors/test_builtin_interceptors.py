@@ -40,6 +40,23 @@ async def test_rate_limit_user_global_and_per_user_buckets() -> None:
     assert await glob.intercept(EVENT, _danmaku(user_id="u1"), "t") is not None
 
 
+@pytest.mark.parametrize("message_type", ["gift", "super_chat", "guard"])
+async def test_rate_limit_never_drops_paid_messages_nor_charges_quota(message_type: str) -> None:
+    paid = {**_danmaku("送出小星星", "alice"), "message_type": message_type}
+
+    # 全局与个人配额都已用完：付费消息照样通过，弹幕仍被拦下
+    full = RateLimitInterceptor(global_rate_limit=1, user_rate_limit=1, window_size=60)
+    assert await full.intercept(EVENT, _danmaku(user_id="alice"), "t") is not None
+    assert await full.intercept(f"room.message.{message_type}", paid, "t") is paid
+    assert await full.intercept(EVENT, _danmaku(user_id="alice"), "t") is None
+
+    # 付费消息不占配额：连送几次之后仍能发弹幕
+    fresh = RateLimitInterceptor(global_rate_limit=1, user_rate_limit=1, window_size=60)
+    for _ in range(3):
+        assert await fresh.intercept(f"room.message.{message_type}", paid, "t") is paid
+    assert await fresh.intercept(EVENT, _danmaku(user_id="alice"), "t") is not None
+
+
 def test_extract_user_id_prefers_nested_user_then_top_level_keys() -> None:
     assert extract_user_id(_danmaku(user_id="alice")) == "alice"
     assert extract_user_id({"user_id": "alice"}) == "alice"
@@ -76,6 +93,21 @@ async def test_similar_filter_contained_text_weighting_and_reset() -> None:
     assert ic._text_cache.get("g")
     await ic.reset()
     assert not ic._text_cache and await ic.intercept(EVENT, _danmaku("测试消息"), "g") is not None
+
+
+@pytest.mark.parametrize("message_type", ["gift", "super_chat", "guard"])
+async def test_similar_filter_never_drops_paid_messages_nor_caches_them(message_type: str) -> None:
+    ic = SimilarFilterInterceptor()
+    event = f"room.message.{message_type}"
+    # 平台拼出的文案只差一个昵称，相似度超过阈值，但这是两位观众各自的付出
+    first = {**_danmaku("小明 开通了舰长", "u1"), "message_type": message_type}
+    second = {**_danmaku("小红 开通了舰长", "u2"), "message_type": message_type}
+    assert ic._calculate_similarity(first["content"], second["content"]) >= 0.85
+    assert await ic.intercept(event, first, "g") is first
+    assert await ic.intercept(event, second, "g") is second
+
+    # 付费消息不进缓存：文案相近的弹幕不会因此被丢
+    assert await ic.intercept(EVENT, _danmaku("小蓝 开通了舰长", "u3"), "g") is not None
 
 
 # 场次盖章

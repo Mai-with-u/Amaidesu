@@ -6,6 +6,7 @@ RateLimitInterceptor —— 限流事件拦截器
 - 全局消息频率限制（滑动窗口）
 - 用户级消息频率限制（滑动窗口）
 - 超限返回 ``None`` 丢弃事件
+- 点赞、礼物、醒目留言、上舰直接放行，也不占配额
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from collections import defaultdict, deque
 from typing import Any, Deque, Dict, Optional
 
 from src.modules.events.interceptors.base import EventInterceptor
-from src.modules.events.interceptors.lookup import extract_text, extract_user_id
+from src.modules.events.interceptors.lookup import extract_text, extract_user_id, is_paid_message
 from src.modules.logging import get_logger
 
 
@@ -75,6 +76,10 @@ class RateLimitInterceptor(EventInterceptor):
         # 点赞推送不参与限频：平台侧已按 2 秒聚合节流（官方口径），点赞也不进
         # 决策缓冲——二次限频只会丢交往记账与态势数据，还会挤占同用户的弹幕配额
         if payload.get("message_type") == "like":
+            return payload
+        # 礼物、醒目留言、上舰不参与限频：热闹时丢掉它们，流水会少记、主播也不会道谢。
+        # 同样不占配额，连着送礼的观众照常能发弹幕
+        if is_paid_message(payload):
             return payload
         user_id = extract_user_id(payload)
         current_time = time.time()
