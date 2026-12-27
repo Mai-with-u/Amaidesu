@@ -3,7 +3,6 @@ import { ref } from 'vue';
 import { systemApi } from '@/api';
 import { getApiErrorMessage } from '@/utils/apiError';
 import type { SystemStatusResponse } from '@/types';
-import { useComponentsStore } from './components';
 
 /**
  * 系统状态 store
@@ -34,10 +33,11 @@ export const useSystemStore = defineStore('system', () => {
   let _pollCount = 0;
   let _pollIntervalMs = 1000;
 
+  // 轮询只刷新系统状态。组件清单由消费方自刷新（采集器页 8s 静默轮询、
+  // 组件页挂载与控制操作后刷新、直播候场检查自拉），壳层不代拉——
+  // 非静默拉取会翻转 components store 的 loading，把组件页左栏每秒打成骨架屏。
   async function _pollOnce() {
     await fetchStatus();
-    const componentsStore = useComponentsStore();
-    await componentsStore.fetchComponents();
   }
 
   function startPolling(intervalMs: number = 1000) {

@@ -12,7 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import type { SystemStatusResponse } from '@/types';
 
-// api mock：node 测试环境无后端；components store 复用同一 mock
+// api mock：node 测试环境无后端。getAll 不被生产代码消费，只作负断言的回归守卫：
+// 壳层轮询若重新代拉组件清单（fetchComponents），下方"不代拉"用例即失败
 const { getStatus, getAll } = vi.hoisted(() => ({
   getStatus: vi.fn(),
   getAll: vi.fn(),
@@ -42,8 +43,7 @@ async function setupStore() {
   vi.resetModules();
   setActivePinia(createPinia());
   const { useSystemStore } = await import('@/stores/system');
-  const { useComponentsStore } = await import('@/stores/components');
-  return { store: useSystemStore(), componentsStore: useComponentsStore() };
+  return { store: useSystemStore() };
 }
 
 beforeEach(() => {
@@ -93,13 +93,13 @@ describe('system store fetchStatus', () => {
 });
 
 describe('system store 引用计数轮询', () => {
-  it('startPolling 首次立即拉取一次，且同时刷新系统状态与组件清单', async () => {
+  it('startPolling 首次立即拉取一次系统状态，不代拉组件清单', async () => {
     const { store } = await setupStore();
     store.startPolling();
     await vi.advanceTimersByTimeAsync(0);
 
     expect(getStatus).toHaveBeenCalledTimes(1);
-    expect(getAll).toHaveBeenCalledTimes(1);
+    expect(getAll).not.toHaveBeenCalled();
   });
 
   it('按传入间隔重复轮询（默认 1s）', async () => {
