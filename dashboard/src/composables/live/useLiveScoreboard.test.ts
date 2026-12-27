@@ -1,10 +1,9 @@
 // @vitest-environment happy-dom
-// useLiveScoreboard.ts 的计数映射与 LLM 汇总派生测试
+// useLiveScoreboard.ts 的计数映射测试
 //
-// 覆盖：该场六计数（含花费 llm_cost）从场次列表条目回填（无回填字段时
-// 归零/置 null）、实时态轮询与回看态读所选场次条目两路取数、拉取失败
-// 静默保持上次值、token 汇总与 hit/prompt_tokens 缓存命中率（summary 的
-// total_cost 不再进入计分板——花费走场次条目）、keep-alive 激活态下的
+// 覆盖：该场七计数（含花费 llm_cost 与 token 用量 llm_total_tokens）从
+// 场次列表条目回填（无回填字段时归零/置 null）、实时态轮询与回看态读
+// 所选场次条目两路取数、拉取失败静默保持上次值、keep-alive 激活态下的
 // 轮询接线（激活即拉一次、周期保鲜、失活停止、回看态暂停计数轮询）。
 // 礼物折算口径（金瓜子 1000=1 元、SC 并入）已收敛到后端 to_cny /
 // cny_total，前端不再折算。
@@ -23,11 +22,10 @@ import { createPinia, setActivePinia } from 'pinia';
 import { mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { llmApi, liveSessionsApi } from '@/api';
+import { liveSessionsApi } from '@/api';
 import { useWebSocketStore } from '@/stores';
 import {
   feedCountsOf,
-  llmTotalsOf,
   useLiveScoreboard,
   type LiveScoreboardSource,
 } from '@/composables/live/useLiveScoreboard';
@@ -48,11 +46,9 @@ vi.mock('@/api/websocket', () => ({
 
 vi.mock('@/api', async importOriginal => ({
   ...(await importOriginal<object>()),
-  llmApi: { getUsageSummary: vi.fn() },
   liveSessionsApi: { list: vi.fn() },
 }));
 
-const getUsageSummaryMock = vi.mocked(llmApi.getUsageSummary);
 const listSessionsMock = vi.mocked(liveSessionsApi.list);
 
 /** 轮询任务为发后不管的异步函数：把微任务与组件更新排干后再断言 */
@@ -87,6 +83,7 @@ function sessionItem(partial: Partial<LiveSessionItem> = {}): LiveSessionItem {
     visitor_count: null,
     like_total: null,
     llm_cost: null,
+    llm_total_tokens: null,
     ...partial,
   };
 }
@@ -110,7 +107,7 @@ function sourceOf(
 }
 
 describe('feedCountsOf', () => {
-  it('条目回填 → 该场六计数', () => {
+  it('条目回填 → 该场七计数', () => {
     expect(
       feedCountsOf(
         sessionItem({
@@ -120,6 +117,7 @@ describe('feedCountsOf', () => {
           visitor_count: 12,
           like_total: 340,
           llm_cost: 2.4,
+          llm_total_tokens: 156_000,
         }),
       ),
     ).toEqual({
@@ -129,6 +127,7 @@ describe('feedCountsOf', () => {
       visitorCount: 12,
       likeTotal: 340,
       llmCost: 2.4,
+      llmTotalTokens: 156_000,
     });
   });
 
@@ -140,6 +139,7 @@ describe('feedCountsOf', () => {
       visitorCount: null,
       likeTotal: null,
       llmCost: null,
+      llmTotalTokens: null,
     });
     expect(feedCountsOf(sessionItem())).toEqual({
       speechCount: 0,
@@ -148,34 +148,14 @@ describe('feedCountsOf', () => {
       visitorCount: null,
       likeTotal: null,
       llmCost: null,
+      llmTotalTokens: null,
     });
     // 后端明确给了 0 元付费合计（有付费记录但都不可折算）时如实显示 0
     expect(feedCountsOf(sessionItem({ gift_cny: 0 })).giftCny).toBe(0);
     // 后端明确给了 0 花费（该场无计费调用）时如实显示 0
     expect(feedCountsOf(sessionItem({ llm_cost: 0 })).llmCost).toBe(0);
-  });
-});
-
-describe('llmTotalsOf', () => {
-  it('命中率取 hit/prompt_tokens 口径', () => {
-    expect(
-      llmTotalsOf({
-        total_tokens: 1500,
-        total_prompt_tokens: 1000,
-        cache_hit_tokens: 800,
-      }),
-    ).toEqual({ totalTokens: 1500, cacheHitRate: 0.8 });
-  });
-
-  it('无 prompt 用量或无 summary 时命中率为 null', () => {
-    expect(
-      llmTotalsOf({
-        total_tokens: 10,
-        total_prompt_tokens: 0,
-        cache_hit_tokens: 0,
-      }),
-    ).toEqual({ totalTokens: 10, cacheHitRate: null });
-    expect(llmTotalsOf(null)).toEqual({ totalTokens: null, cacheHitRate: null });
+    // 后端明确给了 0 token（该场无调用）时如实显示 0
+    expect(feedCountsOf(sessionItem({ llm_total_tokens: 0 })).llmTotalTokens).toBe(0);
   });
 });
 
@@ -204,6 +184,7 @@ describe('useLiveScoreboard（接口接线）', () => {
           visitor_count: 5,
           like_total: 40,
           llm_cost: 3.2,
+          llm_total_tokens: 88_000,
         }),
       ]),
     } as never);
@@ -215,6 +196,7 @@ describe('useLiveScoreboard（接口接线）', () => {
       visitorCount: 5,
       likeTotal: 40,
       llmCost: 3.2,
+      llmTotalTokens: 88_000,
     });
 
     // 下播后列表里没有进行中场次：计数归零、礼物回 null
@@ -227,6 +209,7 @@ describe('useLiveScoreboard（接口接线）', () => {
       visitorCount: null,
       likeTotal: null,
       llmCost: null,
+      llmTotalTokens: null,
     });
   });
 
@@ -245,6 +228,7 @@ describe('useLiveScoreboard（接口接线）', () => {
       visitorCount: null,
       likeTotal: null,
       llmCost: null,
+      llmTotalTokens: null,
     });
   });
 
@@ -260,6 +244,7 @@ describe('useLiveScoreboard（接口接线）', () => {
         visitor_count: 7,
         like_total: 88,
         llm_cost: 0.8,
+        llm_total_tokens: 5_600,
       }),
     );
     const { counts, durationMs, refreshCounts } = scope.run(() =>
@@ -274,6 +259,7 @@ describe('useLiveScoreboard（接口接线）', () => {
       visitorCount: 7,
       likeTotal: 88,
       llmCost: 0.8,
+      llmTotalTokens: 5_600,
     });
     // 时长 = ended_at_ms - started_at_ms 固定值
     expect(durationMs.value).toBe(60_000);
@@ -290,6 +276,7 @@ describe('useLiveScoreboard（接口接线）', () => {
       visitor_count: null,
       like_total: null,
       llm_cost: null,
+      llm_total_tokens: null,
     });
     expect(counts.value).toEqual({
       speechCount: 0,
@@ -298,6 +285,7 @@ describe('useLiveScoreboard（接口接线）', () => {
       visitorCount: null,
       likeTotal: null,
       llmCost: null,
+      llmTotalTokens: null,
     });
   });
 
@@ -320,29 +308,11 @@ describe('useLiveScoreboard（接口接线）', () => {
       visitorCount: null,
       likeTotal: null,
       llmCost: null,
+      llmTotalTokens: null,
     });
     // 手动刷新照常工作（实时态守卫放行）
     await refreshCounts();
     expect(listSessionsMock).toHaveBeenCalledTimes(2);
-  });
-
-  it('refreshSummary 拉取汇总；失败静默保持上次值', async () => {
-    // summary 仍带 total_cost（接口字段未变），但计分板花费已改走场次条目、不再消费它
-    getUsageSummaryMock.mockResolvedValue({
-      data: {
-        total_tokens: 2000,
-        total_prompt_tokens: 1000,
-        cache_hit_tokens: 500,
-        total_cost: 2.5,
-      },
-    } as never);
-    const { llmTotals, refreshSummary } = scope.run(() => useLiveScoreboard(sourceOf()))!;
-    await refreshSummary();
-    expect(llmTotals.value).toEqual({ totalTokens: 2000, cacheHitRate: 0.5 });
-
-    getUsageSummaryMock.mockRejectedValue(new Error('down'));
-    await refreshSummary();
-    expect(llmTotals.value).toEqual({ totalTokens: 2000, cacheHitRate: 0.5 });
   });
 });
 
@@ -383,21 +353,23 @@ describe('useLiveScoreboard（keep-alive 轮询接线）', () => {
     };
   }
 
-  it('激活即各拉一次计数与汇总，之后按 15s/30s 周期保鲜', async () => {
+  it('激活即拉一次计数，之后按 15s 周期保鲜', async () => {
     listSessionsMock.mockResolvedValue({
       data: listResponse([
-        sessionItem({ speech_count: 3, danmaku_count: 9, gift_cny: 12.5, llm_cost: 1.2 }),
+        sessionItem({
+          speech_count: 3,
+          danmaku_count: 9,
+          gift_cny: 12.5,
+          llm_cost: 1.2,
+          llm_total_tokens: 42_000,
+        }),
       ]),
-    } as never);
-    getUsageSummaryMock.mockResolvedValue({
-      data: { total_tokens: 2000, total_prompt_tokens: 1000, cache_hit_tokens: 500 },
     } as never);
 
     const { api, unmount } = mountInKeepAlive(sourceOf());
-    // keep-alive 首次挂载即激活：两路立即各拉一次（不依赖定时器推进）
+    // keep-alive 首次挂载即激活：立即拉一次（不依赖定时器推进）
     await flushMicrotasks();
     expect(listSessionsMock).toHaveBeenCalledTimes(1);
-    expect(getUsageSummaryMock).toHaveBeenCalledTimes(1);
     expect(api.counts.value).toEqual({
       speechCount: 3,
       danmakuCount: 9,
@@ -405,35 +377,30 @@ describe('useLiveScoreboard（keep-alive 轮询接线）', () => {
       visitorCount: null,
       likeTotal: null,
       llmCost: 1.2,
+      llmTotalTokens: 42_000,
     });
-    expect(api.llmTotals.value).toEqual({ totalTokens: 2000, cacheHitRate: 0.5 });
 
     await vi.advanceTimersByTimeAsync(15_000);
     await flushMicrotasks();
     expect(listSessionsMock).toHaveBeenCalledTimes(2);
-    expect(getUsageSummaryMock).toHaveBeenCalledTimes(1); // 30s 周期未到
 
     await vi.advanceTimersByTimeAsync(15_000);
     await flushMicrotasks();
     expect(listSessionsMock).toHaveBeenCalledTimes(3);
-    expect(getUsageSummaryMock).toHaveBeenCalledTimes(2);
 
     unmount();
   });
 
-  it('失活后两路轮询都停止', async () => {
+  it('失活后轮询停止', async () => {
     listSessionsMock.mockResolvedValue({ data: listResponse([]) } as never);
-    getUsageSummaryMock.mockResolvedValue({ data: {} } as never);
 
     const { setActive, unmount } = mountInKeepAlive(sourceOf());
     await flushMicrotasks();
     await setActive(false);
     const listCalls = listSessionsMock.mock.calls.length;
-    const summaryCalls = getUsageSummaryMock.mock.calls.length;
     await vi.advanceTimersByTimeAsync(60_000);
     await flushMicrotasks();
     expect(listSessionsMock.mock.calls.length).toBe(listCalls);
-    expect(getUsageSummaryMock.mock.calls.length).toBe(summaryCalls);
 
     unmount();
   });
@@ -442,7 +409,6 @@ describe('useLiveScoreboard（keep-alive 轮询接线）', () => {
     listSessionsMock.mockResolvedValue({
       data: listResponse([sessionItem({ speech_count: 1, danmaku_count: 2, gift_cny: 0.5 })]),
     } as never);
-    getUsageSummaryMock.mockResolvedValue({ data: {} } as never);
     const mode = ref<'live' | 'replay'>('replay');
     const { api, unmount } = mountInKeepAlive(
       sourceOf(ref(null), ref(sessionItem({ is_active: false })), mode),
@@ -458,6 +424,7 @@ describe('useLiveScoreboard（keep-alive 轮询接线）', () => {
       visitorCount: null,
       likeTotal: null,
       llmCost: null,
+      llmTotalTokens: null,
     });
 
     // 周期轮询在回看态被暂停
@@ -476,6 +443,7 @@ describe('useLiveScoreboard（keep-alive 轮询接线）', () => {
       visitorCount: null,
       likeTotal: null,
       llmCost: null,
+      llmTotalTokens: null,
     });
     await vi.advanceTimersByTimeAsync(15_000);
     await flushMicrotasks();

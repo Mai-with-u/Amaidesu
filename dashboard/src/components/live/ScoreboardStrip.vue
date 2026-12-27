@@ -1,7 +1,8 @@
-<!-- 控制台实时计分板：九胶囊状态条（时长/发言数/弹幕数/礼物折算¥/进场/点赞/花费 + tokens/缓存命中率）。
+<!-- 控制台实时计分板：八胶囊状态条（时长/发言数/弹幕数/礼物折算¥/进场/点赞/花费/tokens）。
      数据源与口径见 useLiveScoreboard；简洁档由父级整条隐藏，组件内部不做档位判断。
-     胶囊按统计窗口分两组（该场 / 进程累计），组间细分隔线标注口径；
-     回看态（sessionMode='replay'，含回放放映态）第一组读所选场次，组帽与口径前缀改"该场" -->
+     全部胶囊同一统计口径——统计都属于当前正在看的这场，数据读该场的场次条目回填字段；
+     实时态读进行中场次，回看态（sessionMode='replay'，含回放放映态）读所选场次，
+     组帽与口径前缀随之改"该场" -->
 <script setup lang="ts">
 import { computed, type PropType } from 'vue';
 import { useLiveScoreboard } from '@/composables/live/useLiveScoreboard';
@@ -17,7 +18,7 @@ const props = defineProps({
   sessionMode: { type: String as PropType<'live' | 'replay'>, default: 'live' },
 });
 
-const { counts, durationMs, llmTotals } = useLiveScoreboard({
+const { counts, durationMs } = useLiveScoreboard({
   activeSession: computed(() => props.activeSession),
   selectedSession: computed(() => props.selectedSession),
   sessionMode: computed(() => props.sessionMode),
@@ -75,13 +76,11 @@ const costTitle = computed(
 );
 
 const tokensLabel = computed(() =>
-  llmTotals.value.totalTokens !== null ? formatCountCompact(llmTotals.value.totalTokens) : '—',
+  counts.value.llmTotalTokens !== null ? formatCountCompact(counts.value.llmTotalTokens) : '—',
 );
-
-const cacheRateLabel = computed(() => {
-  const rate = llmTotals.value.cacheHitRate;
-  return rate !== null ? `${Math.round(rate * 100)}%` : '—';
-});
+const tokensTitle = computed(
+  () => `${scopePrefix.value}LLM 调用的 token 用量合计（输入+输出；${cadenceNote.value}）`,
+);
 </script>
 
 <template>
@@ -109,18 +108,8 @@ const cacheRateLabel = computed(() => {
       <span class="pill mono" :title="costTitle">
         <span class="pill-label">花费</span>{{ costLabel }}
       </span>
-    </div>
-    <div class="group-divider" aria-hidden="true" />
-    <div class="scoreboard-group">
-      <span class="group-cap">进程累计</span>
-      <span class="pill mono" title="LLM token 用量汇总（进程累计口径）">
+      <span class="pill mono" :title="tokensTitle">
         <span class="pill-label">tokens</span>{{ tokensLabel }}
-      </span>
-      <span
-        class="pill mono"
-        title="缓存命中率 = cache_hit / prompt_tokens（进程累计口径；— 表示上游未上报）"
-      >
-        <span class="pill-label">缓存</span>{{ cacheRateLabel }}
       </span>
     </div>
   </div>
@@ -145,12 +134,6 @@ const cacheRateLabel = computed(() => {
 .group-cap {
   font-size: 10px;
   color: var(--text-placeholder);
-}
-
-.group-divider {
-  width: 1px;
-  align-self: stretch;
-  background: var(--border-color-light);
 }
 
 .pill {

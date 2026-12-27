@@ -54,6 +54,8 @@ export interface LiveSessionItem {
   like_total?: number | null;
   /** 本场 LLM 调用花费（元；按所配单价折算的估算值，非服务商实际扣费；列表响应页内条目回填） */
   llm_cost?: number | null;
+  /** 本场 LLM 调用 token 用量合计（输入+输出；本场累计口径，列表响应页内条目回填，仓储未装配为 null） */
+  llm_total_tokens?: number | null;
 }
 
 export interface LiveSessionListResponse {

@@ -206,6 +206,43 @@ async def test_summarize_usage_cost_by_sessions_covers_all_requested(store: SQLi
     assert await store.llm.summarize_usage_cost_by_sessions(live_session_ids=[]) == {}
 
 
+async def test_summarize_usage_tokens_by_sessions_covers_all_requested(store: SQLiteDatabase) -> None:
+    """逐场 token 用量批量聚合：同场多笔求和，请求的每个场次都在返回里（无 usage 行为 0）。
+
+    口径为 llm_usage.total_tokens 按场求和（输入+输出）；无场次归属的
+    场间消耗行不计入任何一场；空请求返回空映射。
+    """
+    s1 = await store.sessions.insert_live_session(started_at_ms=1_700_000_000_000)
+    s2 = await store.sessions.insert_live_session(started_at_ms=1_700_003_600_000)
+    insert = store.llm.insert_llm_usage
+    for sid, total_tokens in [(s1, 150), (s1, 250), (s2, 900)]:
+        await insert(
+            model_name="glm-4.7",
+            provider_name="zhipu",
+            request_type="chat",
+            total_tokens=total_tokens,
+            live_session_id=sid,
+            timestamp_ms=1_700_000_000_000,
+        )
+    await insert(
+        model_name="glm-4.7",
+        provider_name="zhipu",
+        request_type="chat",
+        total_tokens=777,
+        live_session_id=None,  # 场间消耗
+        timestamp_ms=1_700_000_000_000,
+    )
+
+    tokens = await store.llm.summarize_usage_tokens_by_sessions(live_session_ids=[s1, s2, 999])
+
+    assert set(tokens) == {s1, s2, 999}
+    assert tokens[s1] == 400
+    assert tokens[s2] == 900
+    assert tokens[999] == 0
+
+    assert await store.llm.summarize_usage_tokens_by_sessions(live_session_ids=[]) == {}
+
+
 async def test_llm_usage_model_ts_index_exists(store: SQLiteDatabase) -> None:
     """``(model_name, timestamp_ms)`` 索引在库：按模型的聚合与时间定位查询依赖它走索引查找。"""
     names = {row["name"] for row in await store.execute("PRAGMA index_list('llm_usage')")}

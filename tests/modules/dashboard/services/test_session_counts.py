@@ -52,17 +52,18 @@ def _item(live_session_id: int) -> SessionItem:
 
 
 async def test_attach_feed_counts_backfills_whole_page(store: SQLiteDatabase) -> None:
-    """页内全部条目（进行中 + 历史 + 零数据）各自带上该场六计数。"""
+    """页内全部条目（进行中 + 历史 + 零数据）各自带上该场七计数。"""
     active = await store.sessions.insert_live_session(started_at_ms=_T0)
     historical = await store.sessions.insert_live_session(started_at_ms=_T0 + 3_600_000)
 
-    # LLM 花费：进行中场两笔、历史场一笔；另一笔无场次归属（场间消耗，不计入任何场）
-    for sid, cost in [(active, 0.012), (active, 0.008), (historical, 0.5)]:
+    # LLM 花费与 token 用量：进行中场两笔、历史场一笔；另一笔无场次归属（场间消耗，不计入任何场）
+    for sid, cost, tokens in [(active, 0.012, 150), (active, 0.008, 250), (historical, 0.5, 900)]:
         await store.llm.insert_llm_usage(
             model_name="glm-4.7",
             provider_name="zhipu",
             request_type="chat",
             cost=cost,
+            total_tokens=tokens,
             live_session_id=sid,
             timestamp_ms=_T0,
         )
@@ -71,6 +72,7 @@ async def test_attach_feed_counts_backfills_whole_page(store: SQLiteDatabase) ->
         provider_name="zhipu",
         request_type="chat",
         cost=9.99,
+        total_tokens=777,
         live_session_id=None,
         timestamp_ms=_T0,
     )
@@ -128,16 +130,19 @@ async def test_attach_feed_counts_backfills_whole_page(store: SQLiteDatabase) ->
     assert (first.speech_count, first.danmaku_count, first.gift_cny) == (2, 1, 1.0)
     assert (first.visitor_count, first.like_total) == (2, 8)
     assert first.llm_cost == pytest.approx(0.02)
+    assert first.llm_total_tokens == 400
     assert (second.speech_count, second.danmaku_count, second.gift_cny) == (0, 0, None)
     assert (second.visitor_count, second.like_total) == (1, 2)
     assert second.llm_cost == pytest.approx(0.5)
+    assert second.llm_total_tokens == 900
     assert (third.speech_count, third.danmaku_count, third.gift_cny) == (0, 0, None)
     assert (third.visitor_count, third.like_total) == (0, 0)
     assert third.llm_cost == 0.0
+    assert third.llm_total_tokens == 0
 
 
 async def test_attach_feed_counts_without_repos_keeps_null(store: SQLiteDatabase) -> None:
-    """仓储未装配（极简启动）时不动条目，六个字段保持 null。"""
+    """仓储未装配（极简启动）时不动条目，七个字段保持 null。"""
     items: List[SessionItem] = [_item(1)]
     await attach_feed_counts(_BareServer(), items)  # type: ignore[arg-type]
     item = items[0]
@@ -147,6 +152,7 @@ async def test_attach_feed_counts_without_repos_keeps_null(store: SQLiteDatabase
     assert item.visitor_count is None
     assert item.like_total is None
     assert item.llm_cost is None
+    assert item.llm_total_tokens is None
 
 
 async def test_attach_feed_counts_with_partial_repos_fills_available_fields(store: SQLiteDatabase) -> None:
@@ -157,6 +163,7 @@ async def test_attach_feed_counts_with_partial_repos_fills_available_fields(stor
         provider_name="zhipu",
         request_type="chat",
         cost=1.5,
+        total_tokens=450,
         live_session_id=sid,
         timestamp_ms=_T0,
     )
@@ -164,6 +171,7 @@ async def test_attach_feed_counts_with_partial_repos_fills_available_fields(stor
     await attach_feed_counts(_LlmOnlyServer(store.llm), items)  # type: ignore[arg-type]
     item = items[0]
     assert item.llm_cost == pytest.approx(1.5)
+    assert item.llm_total_tokens == 450
     assert item.speech_count is None
     assert item.visitor_count is None
 

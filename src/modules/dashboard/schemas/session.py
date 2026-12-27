@@ -64,6 +64,10 @@ class SessionItem(BaseModel):
             "估算值，非服务商实际扣费；响应页内条目回填，仓储未装配为 null）"
         ),
     )
+    llm_total_tokens: Optional[int] = Field(
+        default=None,
+        description="本场 LLM 调用 token 用量合计（输入+输出；llm_usage 按场求和；响应页内条目回填，仓储未装配为 null）",
+    )
 
 
 class SessionListResponse(BaseModel):

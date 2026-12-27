@@ -52,13 +52,13 @@ async def record_counts(server: "DashboardServer", session_id: int, row: LiveSes
 
 
 async def attach_feed_counts(server: "DashboardServer", items: List[SessionItem]) -> None:
-    """给场次列表响应页内全部条目回填计分板六计数（发言/弹幕/礼物折算/进场/点赞/LLM 花费）。
+    """给场次列表响应页内全部条目回填计分板七计数（发言/弹幕/礼物折算/进场/点赞/LLM 花费/LLM token 用量）。
 
     数据源为权威统计表：三计数来自 live_chat / gifts / super_chats 按场次
     聚合（``ChatRepo.session_feed_totals_batch``）；进场人数与点赞总数来自
-    viewer_visits / viewer_likes（模拟注入不计）；LLM 花费来自 llm_usage
-    按场求和。历史场次条目同样回填——控制台计分板的回看态直接读所选
-    场次条目，不再为回看单独发请求。
+    viewer_visits / viewer_likes（模拟注入不计）；LLM 花费与 token 用量
+    （total_tokens 输入+输出）来自 llm_usage 按场求和。历史场次条目同样
+    回填——控制台计分板的回看态直接读所选场次条目，不再为回看单独发请求。
     任一仓储未装配（极简启动）时对应字段不动、保持 null。``gift_cny`` 经
     ``to_cny`` 折算——银瓜子等免费币种不计入，全部不可折算时为 null
     （与"0 元"区分）。
@@ -82,8 +82,12 @@ async def attach_feed_counts(server: "DashboardServer", items: List[SessionItem]
         costs_by_session = await llm_repo.summarize_usage_cost_by_sessions(
             live_session_ids=[item.live_session_id for item in items]
         )
+        tokens_by_session = await llm_repo.summarize_usage_tokens_by_sessions(
+            live_session_ids=[item.live_session_id for item in items]
+        )
         for item in items:
             item.llm_cost = costs_by_session.get(item.live_session_id, 0.0)
+            item.llm_total_tokens = tokens_by_session.get(item.live_session_id, 0)
     viewers_repo = server.repo("viewers")
     if viewers_repo is not None:
         session_ids = [item.live_session_id for item in items]
