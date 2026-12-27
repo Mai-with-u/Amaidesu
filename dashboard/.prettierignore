@@ -1,3 +1,4 @@
 dist
 node_modules
 *.local
+src/types/schema.gen.ts

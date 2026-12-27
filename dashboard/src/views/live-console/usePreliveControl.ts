@@ -16,7 +16,7 @@ import { useKeepAlivePolling } from '@/composables/useKeepAlivePolling';
 import { liveSessionsApi, studioApi, systemApi } from '@/api';
 import { maigoSyncApi } from '@/api/maigoSync';
 import { useComponentsStore, useEventsStore } from '@/stores';
-import type { ObsSceneState, PreliveGoLiveResponse, PreliveState, SystemHealthItem } from '@/types';
+import type { DomainHealthItem, ObsSceneState, PreliveGoLiveResponse, PreliveState } from '@/types';
 import { EVENT } from '@/types/events';
 import { getApiErrorMessage } from '@/utils/apiError';
 
@@ -35,7 +35,7 @@ export interface PreliveCheckItem {
 }
 
 function worstHealthLevel(
-  items: SystemHealthItem[],
+  items: DomainHealthItem[],
   emptySummary: string,
 ): {
   level: PreliveCheckLevel;

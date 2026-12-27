@@ -25,7 +25,7 @@ vi.mock('@/api', () => ({
 
 /** 构造一条系统状态响应 */
 function makeStatus(uptime_ms: number): { data: SystemStatusResponse } {
-  const emptyGroup = { enabled: false, started: 0, total: 0 };
+  const emptyGroup = { enabled: 0, started: 0, total: 0 };
   return {
     data: {
       running: true,
@@ -34,6 +34,7 @@ function makeStatus(uptime_ms: number): { data: SystemStatusResponse } {
       python_version: '3.12.0',
       groups: { collectors: emptyGroup, agents: emptyGroup, tools: emptyGroup },
       event_bus: { total_events: 0 },
+      llm_fatal_faults: [],
     },
   };
 }

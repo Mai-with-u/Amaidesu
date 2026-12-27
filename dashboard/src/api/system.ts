@@ -6,17 +6,18 @@ import type {
   ComponentControlRequest,
   ComponentControlResponse,
   ComponentListResponse,
-  SystemHealthResponse,
-  SystemHealthWallResponse,
+  HealthResponse,
   SystemStatusResponse,
 } from '@/types';
 
 // 系统
+// system 域响应类型消费生成契约（两层机制见 types/index.ts 头注释）；
+// components 域尚未迁移，仍用手抄类型。
 
 export const systemApi = {
   getStatus: () => api.get<SystemStatusResponse>('/system/status'),
-  getHealth: () => api.get<SystemHealthResponse>('/system/health'),
-  fetchSystemHealth: () => api.get<SystemHealthWallResponse>('/system/health'),
+  getHealth: () => api.get<HealthResponse>('/system/health'),
+  fetchSystemHealth: () => api.get<HealthResponse>('/system/health'),
   getChangelog: () => api.get<ChangelogResponse>('/system/changelog'),
 };
 
