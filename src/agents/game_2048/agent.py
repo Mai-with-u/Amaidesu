@@ -1,6 +1,6 @@
 """Game2048Agent —— 2048 棋局宿主（按键驱动，零 LLM、零自主循环）
 
-归类：游戏 Agent（命令驱动）。棋局即"办事过程"：从发牌到终局是一个
+归类：游戏 Agent（命令驱动）。棋局即"办事过程"：从开局到终局是一个
 有状态、有起止的过程，由本 Agent 持有；主播经 ``game_2048_press`` 工具
 按键驱动推进（每步方向由主播决定，本 Agent 只忠实地执行规则、维护
 局面、把变化广播出去）。**没有自动走子**——AI 代打等于开挂，主持人的
@@ -119,7 +119,7 @@ class Game2048Agent(BaseAgent):
         return outcome
 
     async def restart(self) -> None:
-        """重开一局：清盘发牌、清空操作历史并推送新局快照（终局与否均可调用）。"""
+        """重开一局：清盘并生成初始块、清空操作历史并推送新局快照（终局与否均可调用）。"""
         self._board.new_game()
         self._over_reported = False
         self._milestone_announced.clear()
@@ -128,7 +128,7 @@ class Game2048Agent(BaseAgent):
         await self._emit_state()
 
     def _ensure_game_started(self) -> None:
-        """空盘时开局发牌（首次按键的懒开局）。"""
+        """空盘时生成初始块（首次按键的懒开局）。"""
         if self._board.moves == 0 and self._board.max_tile == 0:
             self._board.new_game()
             self._over_reported = False

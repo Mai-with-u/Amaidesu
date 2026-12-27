@@ -265,7 +265,7 @@ async def test_event_extras_reach_only_the_event_not_the_tool_result() -> None:
 
     ((_, payload),) = received
     assert payload.result == {"success": True, "content": "新全文", "prev_content": "旧全文"}
-    assert result.structured_content == {"success": True, "content": "新全文"}, "模型观察面不含附加字段"
+    assert result.structured_content == {"success": True, "content": "新全文"}, "模型可见内容不含附加字段"
     assert result.content == "" and result.blocks == []
 
 

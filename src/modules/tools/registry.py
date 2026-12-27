@@ -957,7 +957,7 @@ class ToolRegistry:
 
         调用上下文（round_id / caller_source）从 invocation 透传进 payload，
         供观察器区分工具调用的归属轮次与 Agent。``event_extras`` 仅展示
-        附加字段同样只进 payload，模型观察面与结果本体不含它。
+        附加字段，同样只进 payload，模型可见内容与结果本体不含它。
         """
         if self._event_bus is None:
             return

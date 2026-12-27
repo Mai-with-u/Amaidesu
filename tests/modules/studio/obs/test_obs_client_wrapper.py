@@ -17,7 +17,7 @@ from src.modules.studio.obs.obs_errors import describe_obs_error
 
 
 class _FakeObswsClient:
-    """替代 obsws 实例：id 发号、events/answers 回执簿、ws.send 可编排。"""
+    """替代 obsws 实例：id 发号、events/answers 回执表、ws.send 可编排。"""
 
     def __init__(
         self,
@@ -46,7 +46,7 @@ class _FakeWs:
 
 
 def _wire_replies(fake: _FakeObswsClient) -> None:
-    """把回执簿接线到 ws.send：send 后立刻填写应答并唤醒等待者。
+    """把回执表接线到 ws.send：send 后立刻填写应答并唤醒等待者。
 
     call() 在发送前已把等待事件登记进 ``fake.events``，发送即代表"回执到达"。
     """
@@ -190,7 +190,7 @@ def test_call_send_error_propagates_and_cleans_pending_state() -> None:
     client, fake = make_client(send_error=RuntimeError("管道已断"))
     with pytest.raises(RuntimeError):
         client.call(_FakeRequest())
-    # 失败后回执簿不留悬空条目
+    # 失败后回执表不留悬空条目
     assert fake.events == {}
 
 

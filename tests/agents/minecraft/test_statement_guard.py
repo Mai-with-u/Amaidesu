@@ -126,7 +126,7 @@ def test_commentary_rejects_negative_or_unrelated_water_production_evidence() ->
 
 
 def test_outspoken_claim_ledger_ignores_plans_and_mixed_produce_hold_receipts() -> None:
-    """计划句不进入已播事实账本；持有数量受生产回执影响也不触发错误更正。"""
+    """计划句不进入已播事实记录；持有数量受生产回执影响也不触发错误更正。"""
     plan_ledger = OutspokenClaimLedger()
     plan_ledger.record_spoken("准备把漏斗装好", at_ms=1_000)
     assert plan_ledger.scan_evidence(["漏斗没装上，悬空着"], now_ms=2_000) == []

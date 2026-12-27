@@ -350,7 +350,7 @@ function fromRoomMessage(event: FeedEvent, data: Record<string, unknown>): ShowE
   const messageId = str(data.message_id);
 
   // 点赞不进实时流水：平台按 2 秒聚合推送、高频低信息量，逐条渲染会刷屏；
-  // 数据面在后端完成（交往明细/复盘到场统计/态势点赞窗口），前端只在记分板看到聚合结果
+  // 聚合在后端完成（交往明细/复盘到场统计/态势点赞窗口），前端只在记分板看到聚合结果
   if (messageType === 'like') return null;
 
   if (messageType === 'gift') {

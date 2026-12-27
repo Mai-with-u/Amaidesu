@@ -236,7 +236,7 @@ class McpToolProvider(ConnectionToolProvider):
         自己翻回）。这里把"发现断连"就地转为降级：清空 specs 缓存、经
         mark_disconnected 触发绑定侧摘工具，并拉起后台恢复循环（specs 已空时
         mark_disconnected 自动 start_recovery），端口恢复后沿既有链路换血并
-        通知绑定侧。跃迁门：仅 provider 仍自认在线时动作，重复失败不重复触发。
+        通知绑定侧。触发条件：仅 provider 仍自认在线时动作，重复失败不重复触发。
         """
         if self._client.connected or not self._connected:
             return

@@ -272,7 +272,7 @@ class MaicraftAttentionCollector(MaicraftEventsCollector):
 
         不走 :func:`summarize`：那套白话化会把带数字的分句整句去掉，"连着 4 下"和一分钟溢出合并条
         的总次数都会没了；这里只去观察编号与方位距离，操作与次数照说。结构化事实（谁、对哪格方块、
-        连着几下、手持什么）挂 details 供观察面核对；操作者的 UUID 只随事件透传——他没冲角色来，
+        连着几下、手持什么）挂 details 供事后核对；操作者的 UUID 只随事件透传——他没冲角色来，
         不算找过她，不记玩家互动（与跟随状况的透传同一口径）。
         """
         facts = block_use_of(event)
