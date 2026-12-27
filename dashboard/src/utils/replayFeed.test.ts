@@ -45,7 +45,13 @@ describe('buildReplayEntries：消息类明细', () => {
 
   it('头像：明细行 avatar_url 进条目（缺省不带，回退首字圆徽）', () => {
     const entries = buildReplayEntries([
-      item({ kind: 'danmaku', ts_ms: 100, user_name: '小明', content: '有头像', avatar_url: 'https://i1.hdslb.com/bfs/face/a.jpg' }),
+      item({
+        kind: 'danmaku',
+        ts_ms: 100,
+        user_name: '小明',
+        content: '有头像',
+        avatar_url: 'https://i1.hdslb.com/bfs/face/a.jpg',
+      }),
       item({ kind: 'danmaku', ts_ms: 200, user_name: '路人', content: '没头像' }),
     ]); // fmt: skip
     expect(entries[0].avatarUrl).toBe('https://i1.hdslb.com/bfs/face/a.jpg');

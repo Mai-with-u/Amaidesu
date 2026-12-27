@@ -206,7 +206,10 @@ describe('room.message → 条目（message_type 判别）', () => {
 
   it('头像图床 URL：载荷 user.avatar_url 进条目，缺失时不带（回退首字圆徽）', () => {
     const withAvatar = toEntry(
-      evt('room.message', { user: { name: 'Alice', avatar_url: 'https://i1.hdslb.com/bfs/face/a.jpg' }, content: 'hi' }),
+      evt('room.message', {
+        user: { name: 'Alice', avatar_url: 'https://i1.hdslb.com/bfs/face/a.jpg' },
+        content: 'hi',
+      }),
     );
     expect(withAvatar?.avatarUrl).toBe('https://i1.hdslb.com/bfs/face/a.jpg');
 
