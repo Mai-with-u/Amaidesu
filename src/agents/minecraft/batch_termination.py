@@ -41,7 +41,7 @@ class BatchTermination(Protocol):
 class LeadBatchTermination:
     """主控态终止语义：绝不发 undelivered，防空转死循环烧 LLM。
 
-    ``content`` 与 ``reminded`` 是委派态收口关心的入参，主控态不使用（统一签名便于
+    ``content`` 与 ``reminded`` 是委派态结算关心的入参，主控态不使用（统一签名便于
     批次循环无差别分派）。
     """
 
