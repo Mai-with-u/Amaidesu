@@ -14,8 +14,24 @@ _USER_ID_KEYS = ("user_id", "open_id", "uid", "sender_id")
 # 顶层 text 候选键
 _TEXT_KEYS = ("text", "content", "msg", "message")
 
+# 礼物、醒目留言、上舰：每一条都对应观众的一次真实付出，丢掉就少记一笔账、少一次感谢
+PAID_MESSAGE_TYPES = frozenset({"gift", "super_chat", "guard"})
+
 # 取不到用户标识时的占位桶名（所有无主消息共享同一限流配额）
 UNKNOWN_USER = "unknown_user"
+
+
+def is_paid_message(payload: Dict[str, Any]) -> bool:
+    """
+    判断是不是礼物、醒目留言或上舰消息（限流与相似过滤都要放行）
+
+    Args:
+        payload: 事件数据（``model_dump()`` 后的 dict）
+
+    Returns:
+        是这三类之一时为 True
+    """
+    return payload.get("message_type") in PAID_MESSAGE_TYPES
 
 
 def extract_user_id(payload: Dict[str, Any]) -> str:
@@ -63,4 +79,4 @@ def extract_text(payload: Dict[str, Any]) -> str:
     return ""
 
 
-__all__ = ["UNKNOWN_USER", "extract_text", "extract_user_id"]
+__all__ = ["PAID_MESSAGE_TYPES", "UNKNOWN_USER", "extract_text", "extract_user_id", "is_paid_message"]

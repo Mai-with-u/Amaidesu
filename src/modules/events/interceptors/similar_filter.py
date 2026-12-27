@@ -4,6 +4,7 @@ SimilarFilterInterceptor —— 相似文本过滤事件拦截器
 拦截 ``room.message.*`` 事件（作用域见 ``EventInterceptor.scope_prefixes``），
 对 payload 中的文本字段做相似度匹配，超阈值返回 ``None`` 丢弃事件；
 相似度算法为 difflib SequenceMatcher + 包含关系加权，支持跨用户过滤。
+礼物、醒目留言、上舰不做相似比较，直接放行。
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from collections import defaultdict, deque
 from typing import Any, Deque, Dict, Optional, Tuple
 
 from src.modules.events.interceptors.base import EventInterceptor
-from src.modules.events.interceptors.lookup import extract_text, extract_user_id
+from src.modules.events.interceptors.lookup import extract_text, extract_user_id, is_paid_message
 from src.modules.logging import get_logger
 
 
@@ -71,6 +72,10 @@ class SimilarFilterInterceptor(EventInterceptor):
         payload: Dict[str, Any],
         source: str,
     ) -> Optional[Dict[str, Any]]:
+        # 礼物、醒目留言、上舰的文案是平台按固定格式拼的，不同观众的两条天然相似，
+        # 但各是一笔真实付出：直接放行，也不进缓存，免得反过来误杀相似的弹幕
+        if is_paid_message(payload):
+            return payload
         text = extract_text(payload)
         if not text or len(text) < self._min_text_length:
             self.logger.debug(f"文本长度 {len(text) if text else 0} 小于最小要求 {self._min_text_length}，跳过过滤")

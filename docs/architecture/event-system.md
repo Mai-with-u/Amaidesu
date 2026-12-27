@@ -307,8 +307,8 @@ ensure_registry_consistency()   # 启动硬检查：EVENT_REGISTRY 与 CoreEvent
 
 | 拦截器 | 作用域 | 职责 |
 |--------|--------|------|
-| `RateLimitInterceptor` | `room.message.*` | 全局 / 单用户滑动窗口限流（防刷屏）；用户标识经共用 `lookup.extract_user_id` 提取（嵌套 `user.id` 优先，顶层键兜底） |
-| `SimilarFilterInterceptor` | `room.message.*` | 相似文本合并（滑动窗口内相似度超阈值丢弃） |
+| `RateLimitInterceptor` | `room.message.*` | 全局 / 单用户滑动窗口限流（防刷屏）；用户标识经共用 `lookup.extract_user_id` 提取（嵌套 `user.id` 优先，顶层键兜底）；点赞、礼物、醒目留言、上舰直接放行且不占配额 |
+| `SimilarFilterInterceptor` | `room.message.*` | 相似文本合并（滑动窗口内相似度超阈值丢弃）；礼物、醒目留言、上舰直接放行 |
 | `SessionStampInterceptor` | 不限域（字段驱动：payload 声明 `live_session_id` 字段即盖章） | 场次盖章：`live_session_id=0` 的业务事件统一注入当前场次主键（单点注入、全链一致；归属解析失败放行原 payload 不阻断） |
 
 各拦截器的 `priority` 值在其类定义里（本节不抄数字）。**执行顺序 = `priority` 升序**（数值小者先行，同值按注册顺序），与 `add_interceptor` 的注册顺序解耦：净化类（限流 / 相似过滤）先于加工类（场次盖章），被净化丢弃的消息不消耗归属解析。
