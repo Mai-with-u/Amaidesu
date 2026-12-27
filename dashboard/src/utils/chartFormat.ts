@@ -3,18 +3,14 @@
 // LLM 用量页的图表（TrendChart / ModelCostDonut）与页面卡片共用同一套
 // 数值→文本规则，避免坐标轴刻度、悬停提示、图例各自维护造成口径漂移。
 
-import { formatCost } from '@/utils/format';
+import { formatCost, formatCountCompact } from '@/utils/format';
 
-/** 大数紧凑格式：1234 → 1.2k，3456000 → 3.5M；千以内原样 */
+/**
+ * 大数紧凑格式：1234 → 1.2K，3456000 → 3.5M；千以内原样。
+ * 口径委托 formatCountCompact，图表轴与计分板胶囊共用同一套数字→文本规则。
+ */
 export function compactNumber(value: number): string {
-  const abs = Math.abs(value);
-  if (abs >= 1_000_000) {
-    return `${(value / 1_000_000).toFixed(1)}M`;
-  }
-  if (abs >= 1_000) {
-    return `${(value / 1_000).toFixed(1)}k`;
-  }
-  return `${Math.round(value)}`;
+  return formatCountCompact(value);
 }
 
 /** 费用格式：图表轴专用短格式（两位小数），位数口径委托 formatCost */

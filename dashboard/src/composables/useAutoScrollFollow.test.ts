@@ -85,7 +85,7 @@ describe('离底判定', () => {
   it('滚离底部时触发 onLeaveBottom', () => {
     installFakeRAF();
     const el = scrollBox(1000, 300);
-    el.scrollTop = 400; // 距底 300 > 50
+    el.scrollTop = 400; // 距底 300，超出阈值 32
     const onLeaveBottom = vi.fn();
     const { handleScroll } = useAutoScrollFollow({
       container: ref<HTMLElement | null>(el),
@@ -100,7 +100,7 @@ describe('离底判定', () => {
   it('贴底时不触发 onLeaveBottom', () => {
     installFakeRAF();
     const el = scrollBox(1000, 300);
-    el.scrollTop = 960; // 距底 40 < 50
+    el.scrollTop = 980; // 距底 20，在全站统一阈值 32 之内
     const onLeaveBottom = vi.fn();
     const { handleScroll } = useAutoScrollFollow({
       container: ref<HTMLElement | null>(el),

@@ -63,6 +63,8 @@ export function useChartPalette(): Ref<ChartPalette> {
  * 在容器元素上驱动一个 ECharts 实例：
  * 挂载时 init + setOption，容器尺寸变化时 resize，option 变化时增量更新，卸载时 dispose。
  * 容器允许晚于组件挂载出现（外层 v-if 等数据到达才渲染）：ref 由 null 变为元素时补初始化。
+ * keep-alive 生命周期：实例与 ResizeObserver 随组件卸载才释放，跨切页存活期间
+ * 隐藏页面的图表保持原状，无需按激活态启停。
  */
 export function useECharts(
   container: Ref<HTMLElement | null>,

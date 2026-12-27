@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { compactNumber } from './chartFormat';
 import {
   formatCost,
   formatDateTime,
@@ -244,6 +245,19 @@ describe('formatCountCompact', () => {
     expect(formatCountCompact(9999)).toBe('10.0K');
     expect(formatCountCompact(999)).toBe('999');
     expect(formatCountCompact(42)).toBe('42');
+  });
+});
+
+describe('compactNumber（图表轴紧凑口径）', () => {
+  // 图表轴/悬停提示的紧凑口径委托 formatCountCompact，图表与计分板胶囊
+  // 共享同一套数字→文本规则；这里的断言锁定"委托后口径一致"本身
+  it('与 formatCountCompact 输出一致（阶梯边界与千以内原样）', () => {
+    expect(compactNumber(1234)).toBe(formatCountCompact(1234));
+    expect(compactNumber(1234)).toBe('1.2K');
+    expect(compactNumber(3456000)).toBe('3.5M');
+    expect(compactNumber(1_200_000_000)).toBe('1.2B');
+    expect(compactNumber(953)).toBe('953');
+    expect(compactNumber(42)).toBe('42');
   });
 });
 

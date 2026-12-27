@@ -6,15 +6,18 @@
  * 之后双轨再也不跟着新内容往下走（这一条是真实缺陷的成因，勿改回按长度监听）。
  *
  * 用户往上翻过的那一列不再跟随（阅读意图优先），滚回底部即恢复跟随；这一列
- * 期间落下的新内容计入 pending，页面据此显示"回到最新"。
+ * 期间落下的新内容计入 pending，页面据此显示"回到最新"。每列一个跟随通道
+ * （贴底判定 + 待看计数），基元在 useScrollFollow；列高比单列时间线矮，
+ * 贴底带用更宽的自有口径。
  */
 
 import { computed, nextTick, onMounted, onScopeDispose, ref, watch, type Ref } from 'vue';
 
+import { createScrollFollowChannel, type ScrollFollowChannel } from '@/composables/useScrollFollow';
 import { countAddedEntries, type ShowEntry } from '@/utils/liveFeed';
 import type { LaneId } from '@/utils/liveLanes';
 
-/** 距底多少像素内视为贴底 */
+/** 距底多少像素内视为贴底（双轨列的自有口径，比单列时间线宽） */
 const NEAR_BOTTOM_PX = 120;
 
 /** 双轨的两列 */
@@ -41,27 +44,22 @@ export function useLaneScroll(entries: Ref<ShowEntry[]>): UseLaneScroll {
   const stageCol = ref<HTMLElement | null>(null);
   const gameCol = ref<HTMLElement | null>(null);
 
-  /** 每列各自的跟随开关：上翻即停，滚回底部即恢复 */
-  const following: Record<LaneId, boolean> = { stage: true, game: true };
-  /** 每列各自落下的新内容条数：该列没在跟随时累加，滚回底部或"回到最新"后清零 */
-  const pending = ref<Record<LaneId, number>>({ stage: 0, game: 0 });
+  /** 每列各自的跟随通道：上翻即停，滚回底部即恢复 */
+  const channels: Record<LaneId, ScrollFollowChannel> = {
+    stage: createScrollFollowChannel({ thresholdPx: NEAR_BOTTOM_PX }),
+    game: createScrollFollowChannel({ thresholdPx: NEAR_BOTTOM_PX }),
+  };
 
-  const pendingCount = computed(() => pending.value.stage + pending.value.game);
+  const pendingCount = computed(() => channels.stage.pending.value + channels.game.pending.value);
 
   function columnOf(lane: LaneId): HTMLElement | null {
     return lane === 'stage' ? stageCol.value : gameCol.value;
   }
 
-  function isNearBottom(element: HTMLElement): boolean {
-    return element.scrollHeight - element.scrollTop - element.clientHeight < NEAR_BOTTOM_PX;
-  }
-
   function onScroll(lane: LaneId): void {
     const element = columnOf(lane);
     if (!element) return;
-    following[lane] = isNearBottom(element);
-    // 回到底部即表示这一列落下的内容已经看完
-    if (following[lane]) pending.value[lane] = 0;
+    channels[lane].noteScroll(element);
   }
 
   function scrollToBottom(lane: LaneId): void {
@@ -70,14 +68,13 @@ export function useLaneScroll(entries: Ref<ShowEntry[]>): UseLaneScroll {
   }
 
   function stopFollowing(lane: LaneId): void {
-    following[lane] = false;
+    channels[lane].stop();
   }
 
   /** 两列都回到最新并恢复跟随：用户明确表示"我要看最新的" */
   function scrollToLatest(): void {
     for (const lane of LANES) {
-      following[lane] = true;
-      pending.value[lane] = 0;
+      channels[lane].resume();
       scrollToBottom(lane);
     }
   }
@@ -85,7 +82,7 @@ export function useLaneScroll(entries: Ref<ShowEntry[]>): UseLaneScroll {
   /** 只滚处于跟随状态的列：用户上翻过的那一列保持原位 */
   function followToBottom(): void {
     for (const lane of LANES) {
-      if (following[lane]) scrollToBottom(lane);
+      if (channels[lane].atBottom.value) scrollToBottom(lane);
     }
   }
 
@@ -97,18 +94,17 @@ export function useLaneScroll(entries: Ref<ShowEntry[]>): UseLaneScroll {
     // 时间线被清空：此前落下的内容作废，两列重新从头跟随
     if (next.length === 0) {
       for (const lane of LANES) {
-        following[lane] = true;
-        pending.value[lane] = 0;
+        channels[lane].resume();
         scrollToBottom(lane);
       }
       return;
     }
     for (const lane of LANES) {
-      if (following[lane]) {
+      if (channels[lane].atBottom.value) {
         scrollToBottom(lane);
-        pending.value[lane] = 0;
+        channels[lane].clearPending();
       } else {
-        pending.value[lane] += added;
+        channels[lane].addPending(added);
       }
     }
   });
