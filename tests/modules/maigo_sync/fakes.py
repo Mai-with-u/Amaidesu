@@ -72,6 +72,7 @@ class StubMaiGOClient:
         self.notification_frames: List[Tuple[str, Dict[str, Any]]] = []
         self.resolved_promises: List[Tuple[int, Dict[str, Any]]] = []
         self.context_response: Dict[str, Any] = {"live_context": "群里刚聊了新建筑计划"}
+        self.context_requests: List[Dict[str, Any]] = []
         self.fail_checkout: Optional[Exception] = None
         self.fail_heartbeat: Optional[Exception] = None
         self.fail_checkin_times: int = 0
@@ -166,9 +167,11 @@ class StubMaiGOClient:
         *,
         branch_id: str,
         target_visibility: str = "public",
+        include_topics: bool = True,
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]:
-        del branch_id, target_visibility, timeout_ms
+        self.context_requests.append({"branch_id": branch_id, "include_topics": include_topics})
+        del target_visibility, timeout_ms
         return dict(self.context_response)
 
     async def checkin(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
