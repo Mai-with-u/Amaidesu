@@ -25,14 +25,17 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
+from src.modules.config.core_schemas import SENTENCE_GAP_MIN_BUFFER_MS
+from src.modules.tts.silence_watch import DEFAULT_SILENCE_THRESHOLD, MIN_PUBLISHED_GAP_MS
+
 # 驱动回调状态标记上限：只保留少量样本供停流告警定位，防止持续异常写满内存
 _MAX_DRIVER_STATUS_RECORDS = 16
 
 # 句间隙判定：帧/块 RMS 低于该值判静音，连续静音攒满最短间隙才视为句间隙。
-# 与字幕句边界检测（src.modules.tts.silence_watch）同一量纲；间隙下限取其
-# 发布下限同档（约 300ms），更短的碎停顿不触发节流
-_PACE_SILENCE_RMS_THRESHOLD = 0.01
-_PACE_MIN_GAP_S = 0.3
+# 与字幕句边界检测同一量纲，两值从 silence_watch 导入（改一处两处同步）；
+# 间隙下限在此把毫秒换算成秒（本模块计时用秒），更短的碎停顿不触发节流
+_PACE_SILENCE_RMS_THRESHOLD = DEFAULT_SILENCE_THRESHOLD
+_PACE_MIN_GAP_S = MIN_PUBLISHED_GAP_MS / 1000
 
 
 @dataclass(frozen=True)
@@ -77,7 +80,7 @@ class PcmStreamBuffer:
         channels: int = 1,
         dtype: Any = np.int16,
         on_played_frames: Optional[Callable[[np.ndarray], None]] = None,
-        sentence_gap_min_buffer_ms: int = 4000,
+        sentence_gap_min_buffer_ms: int = SENTENCE_GAP_MIN_BUFFER_MS,
     ) -> None:
         self._sample_rate = max(1, int(sample_rate))
         self._channels = max(1, int(channels))

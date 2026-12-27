@@ -494,6 +494,11 @@ class MiniMaxTTSParams(BaseConfig):
     )
 
 
+# 句间缓冲下限的默认值（毫秒）：配置 Schema 默认与音频侧的播放器构造默认、
+# 子进程回退共用这一个定义，改一处全链同步；取值依据见下方字段 description
+SENTENCE_GAP_MIN_BUFFER_MS = 4000
+
+
 class StreamingPlaybackParams(BaseConfig):
     """流式 TTS 起播门控参数（可复用于各流式引擎的 ``playback`` 子段）"""
 
@@ -533,7 +538,7 @@ class StreamingPlaybackParams(BaseConfig):
         json_schema_extra={"x-ui-advanced": True},
     )
     sentence_gap_min_buffer_ms: int = Field(
-        default=4000,
+        default=SENTENCE_GAP_MIN_BUFFER_MS,
         ge=0,
         le=60000,
         title="句间缓冲下限",

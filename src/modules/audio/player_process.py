@@ -51,6 +51,7 @@ from typing import Any, Dict, Optional
 
 import numpy as np
 
+from src.modules.config.core_schemas import SENTENCE_GAP_MIN_BUFFER_MS
 from src.modules.logging import get_logger
 
 from .pcm_stream_buffer import PcmStreamBuffer, UnderrunStats
@@ -153,7 +154,7 @@ class _ChildContext:
         self.logger = get_logger("AudioPlayerProcess")
         self.session: Optional[_ChildSession] = None
         self.prebuffer_seconds = 2.5
-        self.sentence_gap_min_buffer_ms = 4000
+        self.sentence_gap_min_buffer_ms = SENTENCE_GAP_MIN_BUFFER_MS
         self.dtype: Any = np.dtype(np.int16)
         self.sample_rate = 32000
         self.channels = 1
@@ -366,7 +367,7 @@ def _handle_open(ctx: _ChildContext, req_id: int, cfg: Dict[str, Any]) -> None:
     ctx.channels = int(cfg["channels"])
     ctx.dtype = np.dtype(cfg["dtype"])
     ctx.prebuffer_seconds = float(cfg.get("prebuffer_seconds", 2.5))
-    ctx.sentence_gap_min_buffer_ms = int(cfg.get("sentence_gap_min_buffer_ms", 4000))
+    ctx.sentence_gap_min_buffer_ms = int(cfg.get("sentence_gap_min_buffer_ms", SENTENCE_GAP_MIN_BUFFER_MS))
     ctx.backend = str(cfg.get("backend", "sounddevice"))
     ctx.device_index = cfg.get("device_index")
     ctx.session_token = int(cfg.get("session_token", 0))

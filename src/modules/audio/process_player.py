@@ -34,6 +34,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
 
+from src.modules.config.core_schemas import SENTENCE_GAP_MIN_BUFFER_MS
 from src.modules.logging import get_logger
 
 from .pcm_stream_buffer import UnderrunStats
@@ -69,7 +70,7 @@ class ProcessAudioDeviceManager:
         dtype: type = np.int16,
         sink: Optional[Any] = None,
         prebuffer_seconds: float = 2.5,
-        sentence_gap_min_buffer_ms: int = 4000,
+        sentence_gap_min_buffer_ms: int = SENTENCE_GAP_MIN_BUFFER_MS,
         backend: str = "sounddevice",
         stall_threshold_ms: int = 5000,
         stall_watchdog_enabled: bool = True,
