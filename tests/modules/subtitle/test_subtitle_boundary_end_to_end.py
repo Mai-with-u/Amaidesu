@@ -272,8 +272,9 @@ async def test_full_chain_switches_follow_voice_resume_and_fallback_timer_never_
         shown.append((text, clock.now_ms()))
 
     svc = SimpleNamespace(show=_show, clear=AsyncMock())
-    handlers = bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
-    assert len(handlers) == 8  # 8 路订阅全部挂上（started/failed/finished/boundary/出声/停顿对/speech）
+    handle = bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    # 8 路订阅全部挂上（started/failed/finished/boundary/出声/停顿对/speech）
+    assert len(handle.subscriptions) == 8
 
     await bus.emit(
         CoreEvents.TTS_UTTERANCE_STARTED,

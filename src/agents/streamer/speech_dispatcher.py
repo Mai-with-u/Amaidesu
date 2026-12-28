@@ -26,7 +26,11 @@ from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.speech import StreamerSpeechPayload
 from src.modules.logging import ModuleLogger, get_logger
-from src.modules.subtitle.playback_follower import bind_playback_subtitle, unbind_playback_subtitle
+from src.modules.subtitle.playback_follower import (
+    PlaybackSubtitleHandle,
+    bind_playback_subtitle,
+    unbind_playback_subtitle,
+)
 from src.modules.subtitle.protocol import ReplyQuote
 from src.modules.utils.time_utils import now_ms
 
@@ -100,11 +104,10 @@ class SpeechDispatcher:
         # 只有一种生效）；启动完成后择流定死，运行期不再变动。裁决在本组件完成，
         # 组合根不再做参数塑形。
         self._subtitle_follows_playback = tts_engine is not None
-        self._playback_subtitle_handlers: Optional[Any] = None
+        self._playback_subtitle_handle: Optional[PlaybackSubtitleHandle] = None
         if self._subtitle_follows_playback:
-            bound = bind_playback_subtitle(event_bus, subtitle_service, self._logger)
-            self._playback_subtitle_handlers = bound
-            if bound is not None:
+            self._playback_subtitle_handle = bind_playback_subtitle(event_bus, subtitle_service, self._logger)
+            if self._playback_subtitle_handle is not None:
                 self._logger.info("字幕源已择流：跟随 TTS 播放事件（tts.utterance.*）")
             else:
                 self._logger.warning("字幕跟随播放不可用（缺事件总线或字幕服务），字幕不显示")
@@ -251,8 +254,8 @@ class SpeechDispatcher:
         """
         if not self._subtitle_follows_playback:
             return
-        unbind_playback_subtitle(self._event_bus, self._playback_subtitle_handlers, self._logger)
-        self._playback_subtitle_handlers = None
+        unbind_playback_subtitle(self._event_bus, self._playback_subtitle_handle, self._logger)
+        self._playback_subtitle_handle = None
         self._subtitle_follows_playback = False
         self._logger.warning("TTS 管线已降级关闭，字幕从跟随播放回切为派发直出")
 

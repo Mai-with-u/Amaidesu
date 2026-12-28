@@ -23,6 +23,7 @@ from src.modules.events.payloads.utterance import (
 from src.modules.subtitle import DashboardBackend, SubtitleBackend, TkGuiBackend
 from src.modules.subtitle.playback_follower import (
     _FIRST_SHOW_FALLBACK_MS,
+    PlaybackSubtitleHandle,
     bind_playback_subtitle,
     split_subtitle_segments,
     unbind_playback_subtitle,
@@ -61,7 +62,7 @@ async def _emit(bus: EventBus, event_name: str, payload) -> None:
 
 async def test_started_holds_until_playback_failed_shows_full_finished_clears() -> None:
     bus, svc = EventBus(), _service()
-    assert bind_playback_subtitle(bus, svc, _Logger()) is not None
+    assert isinstance(bind_playback_subtitle(bus, svc, _Logger()), PlaybackSubtitleHandle)
 
     started = UtteranceStartedPayload(utterance_id="utt_p1", speech_text="这句正在播", engine="edge", duration_ms=100)
     await _emit(bus, CoreEvents.TTS_UTTERANCE_STARTED, started)
@@ -104,6 +105,22 @@ async def test_subtitle_service_error_does_not_break_the_bus() -> None:
 def test_binding_needs_both_bus_and_service() -> None:
     assert bind_playback_subtitle(None, _service(), _Logger()) is None
     assert bind_playback_subtitle(EventBus(), None, _Logger()) is None
+
+
+def test_handle_subscriptions_match_bus_and_unbind_removes_all() -> None:
+    """句柄内的 (事件名, handler) 对与总线实际订阅一一对应。
+
+    bind 后句柄的事件名序列 = 总线注册的事件名序列（顺序即订阅顺序），每路
+    恰好一个跟随器 handler；off 按对象身份匹配 handler，句柄退订后总线零
+    残留，即证句柄持有的正是订阅时挂入的那批 handler、没有第二份名单错位。
+    """
+    bus, svc = EventBus(), _service()
+    handle = bind_playback_subtitle(bus, svc, _Logger())
+    assert isinstance(handle, PlaybackSubtitleHandle)
+    assert [event_name for event_name, _ in handle.subscriptions] == bus.list_events()
+    assert all(bus.get_listeners_count(name) == 1 for name, _ in handle.subscriptions)
+    unbind_playback_subtitle(bus, handle, _Logger())
+    assert bus.list_events() == []
 
 
 # ---------------- 分段切分 ----------------
@@ -646,8 +663,8 @@ async def test_part_id_of_segmented_speech_falls_back_to_base_quote() -> None:
 
 async def test_unbind_removes_speech_quote_registration() -> None:
     bus, svc = EventBus(), _service()
-    handlers = bind_playback_subtitle(bus, svc, _Logger())
-    unbind_playback_subtitle(bus, handlers, _Logger())
+    handle = bind_playback_subtitle(bus, svc, _Logger())
+    unbind_playback_subtitle(bus, handle, _Logger())
 
     await _emit(bus, CoreEvents.STREAMER_SPEECH, _speech("utt_q4", user_name="观众C", target_text="早上好"))
     await _start(bus, "早上好呀", utterance_id="utt_q4")

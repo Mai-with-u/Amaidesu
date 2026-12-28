@@ -64,7 +64,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
@@ -501,6 +501,27 @@ class _PlaybackSubtitleController:
             self._logger.warning(f"字幕 clear 异常（已忽略）: err={exc}")
 
 
+# 跟随器 handler 的总线统一调用形态：EventBus 以 (事件名, payload, 来源) 调用
+_SubscriptionHandler = Callable[[str, Any, str], Awaitable[None]]
+
+
+class PlaybackSubtitleHandle:
+    """播放字幕跟随器的订阅句柄：持有本次 bind 建立的 (事件名, handler) 对序列。
+
+    bind 的订阅循环与本句柄共用同一份名单——事件名与 handler 的对应关系只在
+    这一处登记，退订按句柄内的对逐条摘除，不再另写一份顺序耦合的事件名清单。
+    """
+
+    def __init__(self, subscriptions: Sequence[Tuple[str, _SubscriptionHandler]]) -> None:
+        # 冻结为不可变序列：句柄交由消费方长期持有，登记内容不被中途改写
+        self._subscriptions: Tuple[Tuple[str, _SubscriptionHandler], ...] = tuple(subscriptions)
+
+    @property
+    def subscriptions(self) -> Tuple[Tuple[str, _SubscriptionHandler], ...]:
+        """本次订阅的 (事件名, handler) 对序列，顺序与 bind 的订阅顺序一致。"""
+        return self._subscriptions
+
+
 def bind_playback_subtitle(
     event_bus: Optional[EventBus],
     subtitle_service: Any,
@@ -508,9 +529,10 @@ def bind_playback_subtitle(
     *,
     now_ms_fn: Callable[[], int] = now_ms,
     scheduler: Any = None,
-) -> Optional[Tuple[Any, Any, Any, Any, Any, Any]]:
+) -> Optional[PlaybackSubtitleHandle]:
     """订阅 ``tts.utterance.*`` 驱动字幕分段显示/清空 + ``streamer.speech``
-    登记回复目标；返回 handler 组供退订。
+    登记回复目标；返回订阅句柄供退订（``unbind_playback_subtitle`` 按句柄
+    内登记的 (事件名, handler) 对逐条摘除）。
 
     handler 内部对 ``SubtitleService.show`` / ``clear`` 与分段会话做异常隔离
     （字幕是装饰性路径，异常吞掉记日志，不影响 TTS 生命周期广播的其他消费者）。
@@ -556,18 +578,20 @@ def bind_playback_subtitle(
             return  # 主动发言 / 未解析到回复目标：无引用可登记
         controller.remember_quote(payload.utterance_id, ReplyQuote(user_name=user_name, text=text))
 
-    event_bus.on(CoreEvents.TTS_UTTERANCE_STARTED, on_started, model_class=UtteranceStartedPayload)
-    event_bus.on(CoreEvents.TTS_UTTERANCE_FAILED, on_failed, model_class=UtteranceFailedPayload)
-    event_bus.on(CoreEvents.TTS_UTTERANCE_FINISHED, on_finished, model_class=UtteranceFinishedPayload)
-    event_bus.on(CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, on_boundary, model_class=UtteranceSentenceBoundaryPayload)
-    event_bus.on(
-        CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, on_playback_started, model_class=UtterancePlaybackStartedPayload
-    )
-    event_bus.on(
-        CoreEvents.TTS_UTTERANCE_PAUSE_STARTED, on_pause_started, model_class=UtterancePlaybackPauseStartedPayload
-    )
-    event_bus.on(CoreEvents.TTS_UTTERANCE_PAUSE_ENDED, on_pause_ended, model_class=UtterancePlaybackPauseEndedPayload)
-    event_bus.on(CoreEvents.STREAMER_SPEECH, on_speech, model_class=StreamerSpeechPayload)
+    # 订阅名单：事件名、handler 与载荷类型在此一处登记，订阅循环与返回的
+    # 句柄共用——顺序即订阅顺序，退订按同一份名单逐条摘除
+    subscriptions: List[Tuple[str, _SubscriptionHandler, Any]] = [
+        (CoreEvents.TTS_UTTERANCE_STARTED, on_started, UtteranceStartedPayload),
+        (CoreEvents.TTS_UTTERANCE_FAILED, on_failed, UtteranceFailedPayload),
+        (CoreEvents.TTS_UTTERANCE_FINISHED, on_finished, UtteranceFinishedPayload),
+        (CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, on_boundary, UtteranceSentenceBoundaryPayload),
+        (CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, on_playback_started, UtterancePlaybackStartedPayload),
+        (CoreEvents.TTS_UTTERANCE_PAUSE_STARTED, on_pause_started, UtterancePlaybackPauseStartedPayload),
+        (CoreEvents.TTS_UTTERANCE_PAUSE_ENDED, on_pause_ended, UtterancePlaybackPauseEndedPayload),
+        (CoreEvents.STREAMER_SPEECH, on_speech, StreamerSpeechPayload),
+    ]
+    for event_name, handler, model_class in subscriptions:
+        event_bus.on(event_name, handler, model_class=model_class)
     logger.debug(
         "已订阅 tts.utterance.* → 字幕跟随播放（started 建会话不出字，playback_started 出声显示首段"
         "并起跑说话进度钟，句边界事件按说话量闸门切换、停顿从墙钟差扣除，估算定时兜底，"
@@ -575,40 +599,22 @@ def bind_playback_subtitle(
         "出声信号超时兜底显示首段，failed 显示全文，finished 清空）；"
         "streamer.speech → 登记回复目标随字幕显示引用行"
     )
-    return (
-        on_started,
-        on_failed,
-        on_finished,
-        on_boundary,
-        on_playback_started,
-        on_pause_started,
-        on_pause_ended,
-        on_speech,
-    )
+    return PlaybackSubtitleHandle((event_name, handler) for event_name, handler, _ in subscriptions)
 
 
 def unbind_playback_subtitle(
     event_bus: Optional[EventBus],
-    handlers: Any,
+    handle: Optional[PlaybackSubtitleHandle],
     logger: Optional[ModuleLogger] = None,
 ) -> None:
-    """退订播放字幕跟随器（shutdown 时调用；未绑定静默）。"""
-    if event_bus is None or handlers is None:
+    """退订播放字幕跟随器（shutdown 时调用；未绑定静默）。
+
+    按句柄内登记的 (事件名, handler) 对逐条摘除——名单与 bind 的订阅共用，
+    事件名与 handler 的配对不在此处复写。
+    """
+    if event_bus is None or handle is None:
         return
-    for event_name, handler in zip(
-        (
-            CoreEvents.TTS_UTTERANCE_STARTED,
-            CoreEvents.TTS_UTTERANCE_FAILED,
-            CoreEvents.TTS_UTTERANCE_FINISHED,
-            CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY,
-            CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED,
-            CoreEvents.TTS_UTTERANCE_PAUSE_STARTED,
-            CoreEvents.TTS_UTTERANCE_PAUSE_ENDED,
-            CoreEvents.STREAMER_SPEECH,
-        ),
-        handlers,
-        strict=True,
-    ):
+    for event_name, handler in handle.subscriptions:
         try:
             event_bus.off(event_name, handler)
         except Exception as exc:  # noqa: BLE001 - 退订失败不阻断清理
@@ -616,4 +622,9 @@ def unbind_playback_subtitle(
                 logger.debug(f"tts.utterance.* 字幕退订失败（已忽略）: {exc}")
 
 
-__all__ = ["bind_playback_subtitle", "unbind_playback_subtitle", "split_subtitle_segments"]
+__all__ = [
+    "PlaybackSubtitleHandle",
+    "bind_playback_subtitle",
+    "unbind_playback_subtitle",
+    "split_subtitle_segments",
+]
