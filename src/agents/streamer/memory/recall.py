@@ -17,7 +17,8 @@
 不要求每个词都出现；同一句台词既进了台词索引、又作为档案行或公开承诺的原话证据被同时检索到时，在更靠前的名次上
 保留带标题、完成状态或存档注记的档案行/承诺，跳过重复的裸台词；同场前后紧邻台词已被完整拼进正文时也不再重复入选；
 跨场或同场反复念叨的近似原样复读台词单次最多保留 2 条；若整次查询没有任何强相关命中、只剩字面弱擦边，最多给 2 条
-并在抬头下提醒拿不准就直说记不清。本场观众弹幕不进任何持久索引，照旧在本场里按"每个词都包含"查，补剩下的位置。
+并在抬头下提醒拿不准就直说记不清。本场观众弹幕不进任何持久索引，照旧只在本场里查（任一关键词命中即入选，
+命中词数多者靠前），补剩下的位置。
 
 不按名字查人：本场以外的结果里出现的已知观众昵称（``viewers`` 当前名与
 ``viewer_names`` 曾用名，2 字以上）一律替换成"某位观众"——跨场结果留下昵称等于把
@@ -112,6 +113,9 @@ _WORK_DOC_PRIMARY_QUOTA = 2
 _SHORT_TERM_PRIMARY_QUOTA = 2
 # 短期条目与已有记忆按归一化正文判重时的最小长度门槛（过短词组不做包含判重，避免误杀）
 _SHORT_TERM_CONTAINS_DEDUP_MIN_LEN = 8
+# 本场观众弹幕路先按时间取回的候选条数（一场观众弹幕量级仅几百行；取回后在 Python 端按命中词数排序切片，
+# 不在 SQL 里做计数排序）
+_DANMAKU_POOL = 400
 
 # 走混合检索的来源：精炼记录（档案、承诺）排在裸台词前，平分时优先给出带标题与存档注记的行
 _RECALL_SOURCES: Tuple[IndexSource, ...] = ("archive", "commitment", "speech")
@@ -1267,16 +1271,30 @@ class MemoryRecallService:
         return notes
 
     async def _danmaku_hits(self, context: _RecallContext) -> List[RecallEntry]:
-        """本场观众弹幕；没在直播时没有本场，直接跳过。"""
+        """本场观众弹幕；没在直播时没有本场，直接跳过。
+
+        与索引路同规则，匹配前先剥掉纯虚词关键词，剥完全空就不查（纯虚词不该把全场弹幕都捞出来）。
+        任一关键词命中即入选：仓储按时间序取回候选后，在 Python 端数每条命中了几个不同关键词，
+        命中数多者在前（稳定排序，同数保持取回时的时间序，方向由 ``newest_first`` 决定），再切到名额数。
+        """
         current_session_id = context.current_session_id
         if current_session_id is None:
             return []
+        keywords = [keyword for keyword in context.keywords if not is_stopword_token(keyword)]
+        if not keywords:
+            return []
         rows = await self._chat_repo.search_recall_danmaku(
-            keywords=list(context.keywords),
+            keywords=keywords,
             live_session_id=current_session_id,
-            limit=MAX_RESULTS,
+            limit=_DANMAKU_POOL,
             newest_first=context.newest_first,
         )
+
+        def _hit_count(row: Any) -> int:
+            content = (row.content or "").lower()
+            return sum(1 for keyword in keywords if keyword.lower() in content)
+
+        ranked = sorted(rows, key=lambda row: -_hit_count(row))
         return [
             RecallEntry(
                 source="danmaku",
@@ -1287,7 +1305,7 @@ class MemoryRecallService:
                     f"「{self._mask(row.content, current_session_id, context)}」"
                 ),
             )
-            for row in rows
+            for row in ranked[:MAX_RESULTS]
         ]
 
     def _archive_hit(self, line: Any, session_id: int, timestamp_ms: int, context: _RecallContext) -> RecallEntry:

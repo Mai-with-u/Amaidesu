@@ -1,6 +1,6 @@
 """回忆工具的仓储检索面：live_chat 关键词检索、场次边界与观众昵称全表。
 
-覆盖：多关键词取交集、场次过滤、newest / oldest 两向取批、只有已播出的台词才命中
+覆盖：多关键词任一命中即入选（或语义）、场次过滤、newest / oldest 两向取批、只有已播出的台词才命中
 （dropped_at_ms 带标记的不算说过的话）、LIKE 元字符按字面匹配、观众消息只按场次取、
 场次边界按场内最后一条明细排序、已知昵称覆盖当前名与曾用名并剔掉占位名。
 """
@@ -151,6 +151,17 @@ async def test_search_recall_danmaku_only_viewer_messages_of_the_session(store: 
 
     rows = await store.chat.search_recall_danmaku(keywords=["挖矿"], live_session_id=second)
     assert [row.content for row in rows] == ["本场说挖矿"]
+
+
+async def test_search_recall_danmaku_matches_any_of_the_keywords(store: SQLiteDatabase) -> None:
+    """任一关键词命中即入选（或语义）：只提其中一个词的弹幕也要出，全不命中的不出。"""
+    pk = await _session(store, started=1_000)
+    await _danmaku(store, pk, user_id="u1", name="老王", text="想看挖矿", ts=1_100)
+    await _danmaku(store, pk, user_id="u1", name="老王", text="钻石好看", ts=1_200)
+    await _danmaku(store, pk, user_id="u1", name="老王", text="今天天气不错", ts=1_300)
+
+    rows = await store.chat.search_recall_danmaku(keywords=["挖矿", "钻石"], live_session_id=pk)
+    assert [row.content for row in rows] == ["钻石好看", "想看挖矿"]
 
 
 async def test_list_chat_session_bounds_orders_by_last_message(store: SQLiteDatabase) -> None:

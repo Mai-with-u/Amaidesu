@@ -221,6 +221,36 @@ async def test_recall_scope_this_stream_only_returns_current_session(store: SQLi
     assert "本场也聊挖矿" in everything
 
 
+async def test_recall_danmaku_matches_any_keyword_and_ranks_by_hit_count(store: SQLiteDatabase) -> None:
+    """本场弹幕任一关键词命中即入选（或语义）；命中词数多者在前，同数按时间新到旧。"""
+    pk = await _session(store, started=1_000)
+    # 三条都只进弹幕路（没有台词可查），命中两词的那条时间最早——排序生效时它必须第一
+    await _viewer_says(store, pk, user_id="u1", name="路人甲", text="挖矿挖到钻石了", ts=3_100)
+    await _viewer_says(store, pk, user_id="u2", name="路人乙", text="钻石涨了", ts=3_300)
+    await _viewer_says(store, pk, user_id="u3", name="路人丙", text="好想要钻石", ts=3_200)
+    service = await _service(store, current_session=pk)
+
+    outcome = await service.recall_detailed("挖矿 钻石", SCOPE_THIS_STREAM)
+
+    danmaku_lines = [line for line in outcome.text.splitlines() if "观众说" in line]
+    assert len(danmaku_lines) == 3
+    assert "挖矿挖到钻石了" in danmaku_lines[0]
+    assert "钻石涨了" in danmaku_lines[1]
+    assert "好想要钻石" in danmaku_lines[2]
+
+
+async def test_recall_danmaku_returns_nothing_for_pure_stopword_keywords(store: SQLiteDatabase) -> None:
+    """关键词剥掉纯虚词后全空时弹幕路返回空：不把全场弹幕捞出来，查询本身也不报错。"""
+    pk = await _session(store, started=1_000)
+    await _viewer_says(store, pk, user_id="u1", name="路人甲", text="那个 什么", ts=3_100)
+    service = await _service(store, current_session=pk)
+
+    outcome = await service.recall_detailed("那个 什么", SCOPE_THIS_STREAM)
+
+    assert outcome.text.startswith("【回忆】"), "查询正常完成而非转成异常说明"
+    assert all(entry.source != "danmaku" for entry in outcome.entries)
+
+
 async def test_recall_does_not_return_dropped_speech(store: SQLiteDatabase) -> None:
     pk = await _session(store, started=1_000)
     await _streamer_says(store, pk, "这句没送到观众面前，提到挖矿", 1_100, dropped_at_ms=1_150)

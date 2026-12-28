@@ -1323,17 +1323,22 @@ class ChatRepo(BaseRepo):
         limit: int = 8,
         newest_first: bool = True,
     ) -> List[LiveChatMessage]:
-        """按关键词找某一场里的观众消息（回忆工具用；多个关键词取交集）。
+        """按关键词找某一场里的观众消息（回忆工具用；任一关键词命中即入选）。
 
-        回忆工具里"本场观众弹幕"永远限定本场（跨场回忆只走台词与档案），所以场次必须给。
+        多个关键词按"或"连接：一条消息命中任一关键词就入选，按时间序返回；一条命中了几个
+        关键词、最终留哪几条由调用方排序切片。回忆工具里"本场观众弹幕"永远限定本场
+        （跨场回忆只走台词与档案），所以场次必须给。
         """
 
         def _exec() -> List[LiveChatMessage]:
             clauses = ["sender_role='viewer'", "live_session_id=?"]
             params: List[Any] = [int(live_session_id)]
-            for keyword in keywords:
-                clauses.append("content LIKE ? ESCAPE '\\'")
-                params.append(_like_contains(keyword))
+            if keywords:
+                like_clauses = []
+                for keyword in keywords:
+                    like_clauses.append("content LIKE ? ESCAPE '\\'")
+                    params.append(_like_contains(keyword))
+                clauses.append("(" + " OR ".join(like_clauses) + ")")
             order = "DESC" if newest_first else "ASC"
             params.append(max(1, int(limit)))
             with self._manager.transaction() as conn:
