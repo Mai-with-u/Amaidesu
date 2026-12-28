@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, ClassVar, Dict, Iterable, List, Optional, Tuple
 from unittest.mock import AsyncMock, MagicMock
 
@@ -42,6 +44,14 @@ __all__ = [
     "stub_llm",
     "stub_prompt",
 ]
+
+# 测试专用隔离诊断流目录：主播 Agent 续播重放（递话/未结便条/玩家聊天/礼物）数据源的缺省值。
+# 生产构造器不传 events_dir 时按进程当前目录解析到 logs/events——测试从主工作区跑时那正是
+# 真实实例的诊断流，续播场景会把机器上的真实运行数据重放进决策（多出提醒轮、决策上下文
+# 掺入机器数据），测试结果随执行目录漂移。EventLogFileReader 对目录缺失按"无数据"降级，
+# 这个目录从不创建即等于无重放数据；需要构造真实重放记录的测试显式传入自己的 events_dir
+# （先例见 test_prompt_replay.py）。
+_ISOLATED_EVENTS_DIR = Path(tempfile.gettempdir()) / "amaidesu-test-isolated-events"
 
 
 def streamer_config(sections: Optional[Dict[str, Any]] = None) -> StreamerConfig:
@@ -219,7 +229,10 @@ def make_streamer_agent(
     LLM/规划器/决策执行半。注入的流程单协调器、发言管线与房间状态经 Agent 的
     只读访问器 ``rundown_coordinator`` / ``speech`` / ``room_state`` 触发与断言，
     不直取私有字段。
+    events_dir 未传时注入隔离诊断流目录（``_ISOLATED_EVENTS_DIR``），续播重放
+    不读执行目录下的真实诊断流；要构造重放数据的测试显式传自己的 events_dir。
     """
+    kwargs.setdefault("events_dir", _ISOLATED_EVENTS_DIR)
     packs = _collect_streamer_pack_fields(kwargs)
     return StreamerAgent(
         config=streamer_config(sections),
