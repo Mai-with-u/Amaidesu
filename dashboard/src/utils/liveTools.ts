@@ -248,6 +248,8 @@ export function isFrameworkCommentaryEntry(entry: ShowEntry): boolean {
 export interface FrameworkCommentarySummary {
   /** 解说素材摘要原文（args.summary，卡面主文案） */
   summary: string;
+  /** 推测原文（args.speculation，随要点提交的未查证猜想）；未填或旧事件缺键为空串 */
+  speculation: string;
   /** 紧急度（args.urgency === 'high'，卡面行内"急"标记） */
   urgencyHigh: boolean;
   /** 纠偏标记（args.correction，卡面行内"纠偏"标记） */
@@ -286,6 +288,7 @@ export function frameworkCommentarySummary(
   const r = commentaryResultOf(result);
   return {
     summary: str(a.summary),
+    speculation: str(a.speculation),
     urgencyHigh: str(a.urgency) === 'high',
     correction: commentaryCorrectionOf(a.correction),
     accepted: typeof r.accepted === 'boolean' ? r.accepted : undefined,

@@ -339,6 +339,17 @@ describe('framework_commentary 专用卡面解析', () => {
     expect(frameworkCommentaryBadge(commentaryArgs(), commentaryResult())).toBe('已播出');
   });
 
+  it('推测字段：入参带 speculation 原样取出；未填、缺键与入参非对象为空串', () => {
+    expect(
+      frameworkCommentarySummary(
+        commentaryArgs({ speculation: '怀疑矿道塌方' }),
+        commentaryResult(),
+      ).speculation,
+    ).toBe('怀疑矿道塌方');
+    expect(frameworkCommentarySummary(commentaryArgs(), commentaryResult()).speculation).toBe('');
+    expect(frameworkCommentarySummary(null, commentaryResult()).speculation).toBe('');
+  });
+
   it('结果包一层 data 时穿透读取', () => {
     const wrapped = frameworkCommentarySummary(commentaryArgs(), {
       ok: true,
@@ -486,6 +497,7 @@ describe('framework_commentary 专用卡面解析', () => {
     const s = frameworkCommentarySummary(null, null);
     expect(s).toEqual({
       summary: '',
+      speculation: '',
       urgencyHigh: false,
       correction: false,
       accepted: undefined,

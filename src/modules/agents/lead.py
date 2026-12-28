@@ -852,6 +852,7 @@ class LeadCoordinator:
         payload = AgentLeadCommentaryPayload(
             game=game,
             summary=request.summary,
+            speculation=request.speculation,
             mood=request.mood,
             urgency=request.urgency,
             about_player=request.about_player,

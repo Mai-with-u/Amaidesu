@@ -98,6 +98,29 @@ describe('ToolCard 卡面分发', () => {
     expect(w.text()).toContain('急');
   });
 
+  it('framework_commentary 条目推测非空：摘要下渲染带"推测"标记的推测段', () => {
+    const entry = toolEntry('framework_commentary', {
+      args: { summary: '矿区外围安全', speculation: '怀疑附近的塌方声来自矿道' },
+      result: { accepted: true, spoken: false },
+      error_message: '',
+    });
+    const w = mountCard(entry);
+    const block = w.find('.commentary-speculation');
+    expect(block.exists()).toBe(true);
+    expect(block.text()).toContain('推测');
+    expect(block.text()).toContain('怀疑附近的塌方声来自矿道');
+  });
+
+  it('framework_commentary 条目推测未填/旧事件缺键：不渲染推测段', () => {
+    const entry = toolEntry('framework_commentary', {
+      args: { summary: '矿区外围安全' },
+      result: { accepted: true, spoken: true },
+      error_message: '',
+    });
+    const w = mountCard(entry);
+    expect(w.find('.commentary-speculation').exists()).toBe(false);
+  });
+
   it('minecraft_notebook 条目进专用卡面：行 diff 呈现增删行', () => {
     const entry = toolEntry('minecraft_notebook', {
       args: { action: 'write', content: '第二行\n第三行' },

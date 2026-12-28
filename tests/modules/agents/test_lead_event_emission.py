@@ -117,6 +117,8 @@ async def test_submit_commentary_emits_event_on_every_exit_path() -> None:
     assert len(events) == 4
     assert [e.reason for e in events] == ["not_in_lead", "no_commentary_handler", "handler_error: RuntimeError", ""]
     assert [e.accepted for e in events] == [False, False, False, True]
+    # 请求未填推测时事件负载缺省为空串（每条退出路径同款）
+    assert all(e.speculation == "" for e in events)
     success = events[-1]
     assert isinstance(success, AgentLeadCommentaryPayload)
     assert (success.game, success.summary, success.urgency, success.about_player, success.spoken) == (
@@ -126,6 +128,38 @@ async def test_submit_commentary_emits_event_on_every_exit_path() -> None:
         "Steve",
         True,
     )
+    await mgr.stop_all()
+
+
+async def test_commentary_event_carries_speculation_verbatim() -> None:
+    """请求里填了推测时，事件负载把 speculation 原样带出（不清洗不改写）。"""
+    mgr = AgentManager()
+    mgr.register(_StreamerStub())
+    game = _GameStub()
+    mgr.register(game)
+    await mgr.start_all()
+
+    bus = _CaptureBus()
+    coord = LeadCoordinator(mgr, event_bus=bus)
+    await coord.request_game_lead(LeadHandoverContext(), target="block_game")
+
+    async def _ok(r: CommentaryRequest) -> CommentaryAck:
+        return CommentaryAck(accepted=True)
+
+    coord.bind_commentary_handler(_ok)
+    req = CommentaryRequest(
+        game="block_game",
+        summary="营地完好，物资还在",
+        speculation="怀疑刚才的爆炸声来自矿道塌方",
+    )
+    ack = await coord.submit_commentary("block_game", req)
+    assert ack.accepted is True
+
+    events = _of_type(bus, CoreEvents.AGENT_LEAD_COMMENTARY)
+    assert len(events) == 1
+    payload = events[0]
+    assert isinstance(payload, AgentLeadCommentaryPayload)
+    assert payload.speculation == "怀疑刚才的爆炸声来自矿道塌方"
     await mgr.stop_all()
 
 
