@@ -5,19 +5,19 @@
   / ``ArchiveRepo.insert_line``；
 - 索引用生产的 ``MemoryIndexer``（循环补算至 ``pending_total == 0``，不漏大库后半截）；
 - 检索用生产的 ``MemorySearch`` 与 ``MemoryRecallService.recall_detailed``（直接核对回忆工具
-  真实选出的前 8 条，不从外部猜候选池）。
+  真实选出的全部条目，不从外部猜候选池）。
 
 库建在临时目录，跑完即弃，不碰任何真实库。
 语义一路要嵌入服务；没配就只走关键词一路（结果里会带"只按字面查"的提示）。
 
 注意区分官方数据集档位与库隔离方式：
-- ``longmemeval_oracle.json`` 已剥离无关闲聊场次（每题中位仅约 23 轮），在 ``per_item`` 下前 8 条
-  占全库三分之一以上，只能看无干扰上限；``longmemeval_s`` 每题含约 40 场干扰对话，才是单题带干扰检索。
+- ``longmemeval_oracle.json`` 已剥离无关闲聊场次（每题中位仅约 23 轮），在 ``per_item`` 下库内几乎
+  没有干扰对话，只能看无干扰上限；``longmemeval_s`` 每题含约 40 场干扰对话，才是单题带干扰检索。
 - ``shared`` 模式先把全部题目的语料灌完并建满索引，再统一跑全部查询（修复"边灌边查"导致前松后紧的偏差），
   约 1.1 万轮的规模接近主播播满二三十场（约一个月）后的真实跨场记忆库大小。
 
 正向指标与副作用指标成对输出：
-- 正向召回：口径 A（前 8 条含答案轮）、口径 B（第 1 条是答案轮）；另附口径 C（结果文本含金标准答案字符串，
+- 正向召回：口径 A（返回结果含答案轮）、口径 B（第 1 条是答案轮）；另附口径 C（结果文本含金标准答案字符串，
   仅作措辞复现率对照，不代表检索能力）；
 - 副作用：同源重复入选率（同一轮台词在单次结果里重复占掉的名额占比）、无答案题非空率与平均误塞条数、
   有答案题平均伴随无关条数。
@@ -224,7 +224,7 @@ def _judge(
         "duplicate_entries": duplicate_entries,
         "irrelevant_entries": irrelevant_entries,
         "top1": bool(slot_sets) and bool(slot_sets[0] & answer_ids),
-        "in_top8": bool(seen_chat_ids & answer_ids),
+        "in_results": bool(seen_chat_ids & answer_ids),
         "contains_answer": bool(answer_lower) and answer_lower in outcome.text.lower(),
     }
 
@@ -456,11 +456,11 @@ def _record_judged(
     if judged["answerable"]:
         overall["answerable"] += 1
         overall["top1"] += int(judged["top1"])
-        overall["in_top8"] += int(judged["in_top8"])
+        overall["in_results"] += int(judged["in_results"])
         overall["contains_answer"] += int(judged["contains_answer"])
         overall["answerable_irrelevant_entries"] += int(judged["irrelevant_entries"])
         per_type_total[item.question_type] += 1
-        per_type_hit[item.question_type] += int(judged["in_top8"])
+        per_type_hit[item.question_type] += int(judged["in_results"])
         per_type_contains[item.question_type] += int(judged["contains_answer"])
         per_type_top1[item.question_type] += int(judged["top1"])
     else:
@@ -692,8 +692,8 @@ async def run(
             "命中判定": "按回忆工具真实入选条目的主键判（台词主键；档案行按证据台词主键换算）",
         },
         "正向召回（仅计有答案轮的题）": {
-            "A_前8条含答案轮": round(overall["in_top8"] / answerable, 4) if answerable else None,
-            "A_命中数": overall["in_top8"],
+            "A_返回结果含答案轮": round(overall["in_results"] / answerable, 4) if answerable else None,
+            "A_命中数": overall["in_results"],
             "B_第1条是答案轮": round(overall["top1"] / answerable, 4) if answerable else None,
             "B_命中数": overall["top1"],
             "C_结果文本含答案字符串": round(overall["contains_answer"] / answerable, 4) if answerable else None,
@@ -712,7 +712,7 @@ async def run(
         "按题型": {
             qtype: {
                 "题数": per_type_total[qtype],
-                "A_前8条含答案轮": (
+                "A_返回结果含答案轮": (
                     round(per_type_hit[qtype] / per_type_total[qtype], 4) if per_type_total[qtype] else None
                 ),
                 "B_第1条是答案轮": (
@@ -805,7 +805,7 @@ def _selftest() -> int:
     abstention = result["abs"]
     ok = (
         hit["answerable"]
-        and hit["in_top8"]
+        and hit["in_results"]
         and hit["contains_answer"]
         and hit["returned"] == 3
         and hit["duplicate_entries"] == 0

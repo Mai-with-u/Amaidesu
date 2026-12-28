@@ -412,11 +412,11 @@ uv run python scripts/memory_eval/retrieval.py --selftest
 
 拿公开的 LongMemEval 基准量我方的跨场召回与副作用：语料灌进临时库，走生产的写入接口、索引任务
 （循环补算至 `pending_total == 0`）与回忆工具（`MemoryRecallService.recall_detailed`），直接按
-真实入选的前 8 条判定。跑完即弃，不碰任何真实库。
+真实入选的全部条目判定。跑完即弃，不碰任何真实库。
 
 正向召回分三种口径（只统计语料里标了 `has_answer` 的可回答题），再配三项副作用指标：
 
-- **A（前 8 条含答案轮）**：召回的对不对——入选条目里有没有含答案的那一轮，衡量检索召回能力；
+- **A（返回结果含答案轮）**：召回的对不对——入选条目里有没有含答案的那一轮，衡量检索召回能力；
 - **B（第 1 条是答案轮）**：排序对不对——答案轮排第一的比例；
 - **C（结果文本含答案字符串）**：金标准答案措辞原样出现的比例。仅作对照，不代表检索质量：
   LongMemEval 里金标准答案原样出现在语料里的题只占 46.6%（`single-session-preference` 为 0%），
@@ -428,7 +428,7 @@ uv run python scripts/memory_eval/retrieval.py --selftest
 数据集档位与两个开关决定难度，核对时必须一起报：
 
 - **数据集档位**：官方 `longmemeval_oracle.json` 已剥离全部无关闲聊场次（每题中位仅约 23 轮），在
-  `per_item` 下取前 8 条等于捞走全库三分之一以上，只能看无干扰上限；标准检索应跑带约 40 场干扰对话的
+  `per_item` 下库内几乎没有干扰对话，只能看无干扰上限；标准检索应跑带约 40 场干扰对话的
   `longmemeval_s`。
 - `--shape` 建库形态：`speech_only`（每轮一条台词）与 `speech_plus_archive`（每轮一条台词加一条引用它的
   档案行，检验回忆工具同源合并后不双占名额）。
