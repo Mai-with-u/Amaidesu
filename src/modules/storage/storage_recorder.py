@@ -57,7 +57,7 @@ from src.modules.storage.repos import ChatRepo, EventRepo, GamePlayerRepo, Viewe
 from src.modules.storage.repos.events import INVENTORY_OBSERVED_EVENT, TASK_SUCCEEDED_EVENT
 from src.modules.storage.retention import RetentionService
 from src.modules.storage.task_summary import format_task_summary
-from src.modules.tools.tasks import TASK_SUCCEEDED, TERMINAL_TASK_STATES, owner_agent_of
+from src.modules.tools.tasks import TASK_SUCCEEDED, ENDED_EXECUTION_STATES, owner_agent_of
 from src.modules.utils.time_utils import now_ms
 
 if TYPE_CHECKING:
@@ -903,7 +903,7 @@ class StorageRecorder:
         if payload.status in ("accepted", "queued"):
             # 区分受理在做与入待办排队，续播恢复据此保留排队状态而不把待办提前激活为在做
             kind, text = payload.status, str((payload.snapshot or {}).get("own_words") or "")
-        elif payload.status in TERMINAL_TASK_STATES:
+        elif payload.status in ENDED_EXECUTION_STATES:
             kind, text = payload.status, payload.summary
         else:
             return

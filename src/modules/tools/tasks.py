@@ -73,9 +73,9 @@ TaskStatus = Literal[
     "interrupted",
 ]
 
-TERMINAL_TASK_STATES = frozenset(
-    {"succeeded", "closed_by_initiator", "failed", "cancelled", "timeout", "undelivered", "interrupted"}
-)
+TERMINAL_TASK_STATES = frozenset({"succeeded", "closed_by_initiator", "failed", "cancelled", "timeout", "undelivered"})
+# 中断结束本次执行并移出活动表，原委派仍能接续，不触发结单自动派下一件。
+ENDED_EXECUTION_STATES = TERMINAL_TASK_STATES | {"interrupted"}
 IN_PROGRESS_TASK_STATES = frozenset({"accepted", "running", "waiting_for_decision", "queued"})
 # 已送到执行方、执行方手上正在做的状态（待办里的还没轮到，不算）：每个执行者任何时刻至多一件
 DELIVERED_TASK_STATES = frozenset({"accepted", "running", "waiting_for_decision"})
@@ -178,7 +178,11 @@ class TaskRecords:
 
         self._checkpoints = {}
 
-    def checkpoint_for(self, executor: str, callback) -> None:
+    def restores_own_tasks(self, executor: str) -> bool:
+        """由执行侧核实现场才能恢复的委派，通用续播流程不重复登记。"""
+        return executor in self._checkpoints
+
+    def checkpoint_for(self, executor: str, callback: Callable[[TaskRecord], None] | None) -> None:
         """执行者订阅本方委派的同步快照，静默排队和旁注也要能恢复。"""
         if callback is None:
             self._checkpoints.pop(executor, None)
@@ -337,7 +341,7 @@ class TaskRecords:
             timestamp_ms=record.updated_at_ms,
         )
 
-        if status in TERMINAL_TASK_STATES:
+        if status in ENDED_EXECUTION_STATES:
             if record.source == "provider":
                 snap = record.snapshot or {}
                 self._recent_provider_outcomes.append(
@@ -713,6 +717,7 @@ def resolve_tasks_config(tools_cfg: Optional[Dict[str, Any]]) -> tuple[int, int,
 __all__ = [
     "TaskStatus",
     "TERMINAL_TASK_STATES",
+    "ENDED_EXECUTION_STATES",
     "IN_PROGRESS_TASK_STATES",
     "DELIVERED_TASK_STATES",
     "REPLY_NOTE_KEY",

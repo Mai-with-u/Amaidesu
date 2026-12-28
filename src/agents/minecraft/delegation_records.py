@@ -19,7 +19,7 @@ Agent——那是消息路由的事，记录只管记录。
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from src.modules.agents.delegation_board import SHELVED_AT_KEY, SHELVED_PROGRESS_KEY
 from src.modules.logging import get_logger
@@ -202,12 +202,12 @@ class DelegationRecords:
             if (record := records.get(task_id)) and record.source == "agent" and record.executor == self._agent_name
         ]
 
-    def checkpoint_for(self, callback):
+    def checkpoint_for(self, callback: Callable | None) -> None:
         records = self._framework_task_records()
         if records is not None and hasattr(records, "checkpoint_for"):
             records.checkpoint_for(self._agent_name, callback)
 
-    def restore(self, entries) -> None:
+    def restore(self, entries: list[dict]) -> None:
         """恢复的委派只回到待办，保留原编号和排队次序，等待明确重新接手。"""
         records = self._framework_task_records()
         if records is None:

@@ -134,7 +134,8 @@ async def test_e2e_shelve_in_hand_for_urgent_then_redeliver_to_completion_and_dr
         assert res_u.success and not res_u.structured_content.get("queued")
         id_u = res_u.structured_content["task_id"]
 
-        # 断言：X 的在跑目标 1 已被直连取消，X 在待办最前且带已完成待办进度，Y 仍在待办后面
+        # 主控交接完成后，撤回在后台独立完成。
+        await _wait_until(lambda: server.goals[1]["state"] == "finished")
         assert any(
             c["operation"] == "withdraw" and c["target_key"] == server.calls_to("execute")[0]["request_key"]
             for c in server.calls_to("goal")

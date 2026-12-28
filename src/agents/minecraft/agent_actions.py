@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from contextvars import ContextVar
+from collections.abc import Awaitable
+from typing import Any
 
 from src.agents.minecraft.game_work import Record
 from src.agents.minecraft.config import MINECRAFT_PROFILE
-from src.agents.minecraft.maicraft import EXECUTE, GOAL, MaicraftReply, goal_run_of, reply_of
+from src.agents.minecraft.maicraft import EXECUTE, GOAL, GoalRun, MaicraftReply, reply_of
 from src.agents.minecraft.stop_receipt import GoalStopOutcome
 from src.modules.tools.models import ToolInvocation
 
@@ -24,11 +26,11 @@ def refused(message: str) -> MaicraftReply:
 class ActionMixin:
     """发令权与请求核实分开，停手之后仍能收到最终变化。"""
 
-    def _wait_owner(self, run):
+    def _wait_owner(self, run: GoalRun) -> str:
         # 已交付或别件的互动仍有自己的到点通知，不阻塞眼前工作。
         return self._work.work if self._work.belongs(run.goal_id) else ""
 
-    def _waiting_for(self):
+    def _waiting_for(self) -> tuple[list[int], list, list, list[int]]:
         pending = [gid for gid in self._goals.tracked_ids() if self._work.belongs(gid)]
         actionable = [gid for gid in self._goal_records.actionable_goal_ids() if gid in pending]
         if actionable:
@@ -72,7 +74,11 @@ class ActionMixin:
                 self._last_task_instruction_task_id = None
                 self._pending_handover_summary = ""
                 self._set_open_question("")
-                self._recent_history.switch_world(self._messages, self._history_archive)
+                # 新角色不继承另一人的原始委派或未闭合的工具组。
+                self._messages[:] = [self._system_message()]
+                self._recent_history.clear()
+                self._history_archive.clear()
+                self._prefix_guard.expect_rewrite("切换角色，重新读取目标")
                 self._recent_evidence.clear()
                 self._short_term_memory.clear_session()
                 self._wake_queue.clear()
@@ -81,6 +87,7 @@ class ActionMixin:
             self._inject_wakeup_message("[系统] 角色已重新进入世界，先看现场。存盘目标需要明确恢复。")
         if previous != self._work.play and self._live_active:
             self._delegations.restore(self._work.board())
+        self._check_due.set()
         return reply.data
 
     async def _submit_action(
@@ -179,11 +186,21 @@ class ActionMixin:
                 if reply.data.get("goal_id"):
                     latest = work.goals.get(f"{work.play}/{reply.data['goal_id']}")
                     if latest and latest != reply.data:
-                        reply.data = latest
-                        reply.raw = {**reply.raw, "data": latest}
+                        reply.data = {
+                            **latest,
+                            **{
+                                k: v
+                                for k, v in reply.data.items()
+                                if k in ("affected_goal", "affected_goal_id", "repeated")
+                            },
+                        }
+                        reply.raw = {**reply.raw, "data": reply.data}
             return reply
         finally:
             self._sending.discard(key)
+            if record["status"] in ("active", "pending"):
+                work.retry.setdefault(key, (self._clock() + 1, 0))
+            self._check_due.set()
 
     @staticmethod
     def _public_speech(args: Record) -> bool:
@@ -242,40 +259,70 @@ class ActionMixin:
                 self._track_goal(run)
             else:
                 await self._on_goal_changed(run, False, self._work.brief(run.goal_id))
-            self._work.delivered(run.data)
+            if r.get("source") == "minecraft-host":
+                self._work.acknowledge({k: v for k, v in self._work.notices().items() if v == run.data})
         return reply
 
+    async def _verification_loop(self) -> None:
+        # 按各请求的截止时间唤醒。事件长轮询、某一笔慢查询和运营急停各走自己的通道。
+        while self._running:
+            self._check_due.clear()
+            delay = None
+            if self._visit_ready:
+                await self._reconcile_actions()
+                due = [
+                    self._work.retry.get(r["key"], (0, 0))[0]
+                    for r in self._work.selected()
+                    if r["key"] not in self._checks and r["key"] not in self._sending
+                ]
+                if due and len(self._checks) < 4:
+                    delay = max(0, min(due) - self._clock())
+            try:
+                await asyncio.wait_for(self._check_due.wait(), delay)
+            except TimeoutError:
+                pass
+
+    async def _verify_one(self, r: Record, attempt: int) -> None:
+        key = r["key"]
+        try:
+            await self._recheck(r)
+        except Exception as exc:
+            self._logger.warning(f"游戏动作仍待核实：{exc}")
+        finally:
+            if r["status"] in ("active", "pending") and self._work.play == r["play"]:
+                self._work.retry[key] = (self._clock() + min(60, 2 ** min(attempt, 6)), attempt + 1)
+                if attempt == 5 and r["status"] == "pending":
+                    self._inject_wakeup_message(f"[系统] {r['label']}结果未知，继续核实，不能认定已完成或已停止。")
+            else:
+                self._work.retry.pop(key, None)
+            self._checks.pop(key, None)
+            self._check_due.set()
+
     async def _reconcile_actions(self) -> None:
-        # 普通事件流能漏一页。每项有自己的下次核实时间，另一项有进度不改变它。
         work = self._work
-        if not self._visit_ready:
-            return
         for r in work.selected():
+            if len(self._checks) >= 4:
+                break
             key = r["key"]
             due, attempt = work.retry.get(key, (0, 0))
-            if (key in self._sending and not r["withdraw"]) or due > self._clock():
+            if key in self._checks or key in self._sending or due > self._clock():
                 continue
-            work.retry[key] = (self._clock() + min(60, 2 ** min(attempt, 6)), attempt + 1)
-            try:
-                await self._recheck(r)
-            except (TimeoutError, ValueError) as exc:
-                self._logger.warning(f"游戏动作仍待核实：{exc}")
-            if attempt >= 5 and r["status"] == "pending":
-                self._inject_wakeup_message(
-                    f"[系统] {r['label']}结果未知，重连或查看现场后再核实，不能认定已完成或已停止。"
-                )
-                work.retry[key] = (float("inf"), attempt)
+            self._checks[key] = asyncio.create_task(self._verify_one(r, attempt))
         for ref, (_, conflict) in list(work.conflicts.items()):
             if conflict.get("play_id") == work.play and ref not in work.retry:
                 work.retry[ref] = (float("inf"), 0)
-                self._logger.warning(f"目标 {conflict['goal_id']} 同一修订出现矛盾，重新核实")
-                await self._goals.refresh(conflict["goal_id"])
-        for data in list(work.pending.values()):
-            if data.get("play_id") == work.play:
-                run = goal_run_of(data)
-                if run:
-                    self._inject_wakeup_message(f"[游戏核实] 目标 {run.goal_id} {run.state} {run.summary}")
-                    work.delivered(data)
+                self._background_cleanup(self._goals.refresh(conflict["goal_id"]))
+        self._queue_unread()
+
+    def _queue_unread(self) -> None:
+        # 内存只负责唤醒，通知保留到包含它的推理请求成功返回。交接清队列后仍能重新提示。
+        notices = self._work.notices()
+        unread = [key for key in notices if self._notified.get(key) != self._release_epoch]
+        if unread:
+            self._inject_wakeup_message(
+                f"[游戏核实] 有 {len(unread)} 条现场变化，按当前修订判断，交接后的变化不计入原工作。"
+            )
+            self._notified = {key: self._release_epoch for key in notices}
 
     async def _withdraw_actions(self, work_id: str | None = None) -> GoalStopOutcome:
         return await self._withdraw(self._retire(work_id))
@@ -286,8 +333,8 @@ class ActionMixin:
         self._work.retract(records)
         return records
 
-    def _background_cleanup(self, operation) -> None:
-        async def run():
+    def _background_cleanup(self, operation: Awaitable[Any]) -> None:
+        async def run() -> None:
             try:
                 await operation
             except Exception as exc:

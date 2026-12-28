@@ -730,7 +730,7 @@ class GoalTrackMixin:
         save_id, save_name = self._world.save_fields()
         await self._save_work_docs_for(save_id, save_name)
 
-    def _work_docs_snapshot(self):
+    def _work_docs_snapshot(self) -> Dict[str, Any]:
         return dict(
             notebook=self._mc_state.notebook,
             todos=self._mc_state.todo_doc()["todos"],
@@ -738,7 +738,9 @@ class GoalTrackMixin:
             updated_session_id=self._current_session_id,
         )
 
-    async def _save_work_docs_for(self, save_id: str, save_name: str = "", *, snapshot=None) -> None:
+    async def _save_work_docs_for(
+        self, save_id: str, save_name: str = "", *, snapshot: Dict[str, Any] | None = None
+    ) -> None:
         if self._work_docs_repo is None or not save_id:
             return
         try:

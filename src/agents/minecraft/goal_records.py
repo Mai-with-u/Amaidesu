@@ -349,7 +349,7 @@ class GoalRecords:
         """最近结束的目标（旧到新）。"""
         return list(self._finished)
 
-    def leave_visit(self):
+    def leave_visit(self) -> None:
         # 旧现场失去观察入口，收起投影。原动作是否完成仍由请求记录核实。
         records = self._framework_task_records()
         for gid, note in self._notes.items():

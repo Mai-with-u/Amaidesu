@@ -401,6 +401,9 @@ class StreamerSessionEventsMixin:
                 continue
             if was_queued(record):
                 continue
+            # 现场归属由执行者恢复。身份尚未确认时不能用上一进程的委派替它认领。
+            if self._task_records is not None and self._task_records.restores_own_tasks(record.game):
+                continue
             if record.game in claimed_games:
                 continue
             claimed_games.add(record.game)

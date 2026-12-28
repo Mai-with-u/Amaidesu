@@ -52,6 +52,7 @@ class LifecycleMixin:
         self._reset_silence_nudge_streak()
         self._worker_task = asyncio.create_task(self._worker())
         self._goals.start()
+        self._check_loop = asyncio.create_task(self._verification_loop())
         if self._event_bus is not None:
             self._event_bus.on(CoreEvents.LIVE_STARTED, self._on_live_started, model_class=LiveStartedPayload)
             self._event_bus.on(CoreEvents.LIVE_ENDED, self._on_live_ended, model_class=LiveEndedPayload)
@@ -395,6 +396,12 @@ class LifecycleMixin:
         if self._cleanup_tasks:
             await asyncio.gather(*list(self._cleanup_tasks), return_exceptions=True)
         await self._goals.stop()
+        if self._check_loop:
+            self._check_loop.cancel()
+            await asyncio.gather(self._check_loop, return_exceptions=True)
+        for check in list(self._checks.values()):
+            check.cancel()
+        await asyncio.gather(*list(self._checks.values()), return_exceptions=True)
         for task in (self._worker_task,):
             if task is None:
                 continue

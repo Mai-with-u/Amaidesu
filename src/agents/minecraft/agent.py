@@ -582,6 +582,10 @@ class MinecraftAgent(
         self._visit_seq = 0
         self._visit_ready = False
         self._sending: set[str] = set()
+        self._check_due = asyncio.Event()
+        self._checks = {}
+        self._check_loop = None
+        self._notified = {}
         self._cleanup_tasks: set[asyncio.Task] = set()
         self._release_epoch: int = 0
         # 任务被 replace 替换收手时生成的紧凑交接摘要：供紧接其后的 _start_new_task 带入新任务开头，
@@ -605,7 +609,6 @@ class MinecraftAgent(
         self._mcp_provider_factory = mcp_provider_factory
         self._goals = GoalWatch(
             work=self._work,
-            reconcile=self._reconcile_actions,
             call=self._call_maicraft,
             connected=self._maicraft_ready,
             on_goal_changed=self._on_goal_changed,

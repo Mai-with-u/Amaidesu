@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from src.agents.minecraft.agent_actions import issuing
 import time
 import uuid
@@ -148,6 +147,7 @@ class _BatchStepState:
     batch_epoch: int
     mc_round: str
     decision: dict = field(default_factory=dict)
+    notices: dict = field(default_factory=dict)
     execution: str = ""
     mc_seq_box: List[int] = field(default_factory=list)
     steps: int = 0
@@ -704,18 +704,12 @@ class ReActMixin:
         # 上一步看过的截图与当前时刻行只挂在这一次请求尾部，不写回历史：下一步请求时它们已消失，
         # 历史前缀与这一次逐字一致，缓存照常命中；画面内容由模型这一步的说明带下去
         tail = _build_request_tail(self._transient_images.drain())
-        tail = self._recent_request_tail(loop.messages, loop.tool_defs, tail)
         loop.decision = self._work.decision()
         loop.execution = self._work.execution
-        if loop.decision:
-            tail.insert(
-                0,
-                {
-                    "role": "user",
-                    "_transient_state": True,
-                    "content": "[本轮目标与问题] " + json.dumps(list(loop.decision.values()), ensure_ascii=False),
-                },
-            )
+        loop.notices = self._work.notices()
+        tail = self._recent_request_tail(
+            loop.messages, loop.tool_defs, tail, decision=loop.decision, notices=loop.notices
+        )
         loop.request_messages = [*loop.messages, *tail]
         self._prefix_guard.observe(loop.messages)
         return True
@@ -843,6 +837,8 @@ class ReActMixin:
             if self._message_queue:
                 self._wake_event.set()
             return _StepFlow.END_BATCH, None
+        if loop.execution == self._work.execution:
+            self._work.acknowledge(loop.notices)
         return _StepFlow.PROCEED, response
 
     async def _route_response(self, loop: _BatchStepState, response: Response) -> _StepFlow:
@@ -956,6 +952,7 @@ class ReActMixin:
             planned_ability = str(planned_goal.get("ability") or "").strip()
             if planned_ability:
                 planned_abilities.append(planned_ability)
+        reads = {}
         for index, call in enumerate(tool_calls):
             await self._paused.wait()
             if self._release_epoch != loop.batch_epoch:
@@ -1005,7 +1002,13 @@ class ReActMixin:
                 tool_started = time.monotonic()
                 token = issuing.set((loop.batch_epoch, loop.execution, call.id, loop.decision))
                 try:
-                    observation = await self._execute_tool(call.name, arguments, round_id=loop.mc_round)
+                    if not reads:
+                        reads = await self._read_group(tool_calls, index, loop.mc_round)
+                    if self._release_epoch != loop.batch_epoch:
+                        return result, _StepFlow.END_BATCH
+                    observation = await self._execute_tool(
+                        call.name, arguments, round_id=loop.mc_round, read_result=reads.pop(index, None)
+                    )
                 finally:
                     issuing.reset(token)
                 if self._release_epoch != loop.batch_epoch:

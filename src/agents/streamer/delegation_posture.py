@@ -54,10 +54,11 @@ def posture_of_task_status(status: str) -> DelegationPosture:
         return DelegationPosture.QUEUED
     if normalized in DELIVERED_TASK_STATES:
         return DelegationPosture.IN_HAND
-    if normalized in TERMINAL_TASK_STATES:
-        return DelegationPosture.SETTLED
+    # 被打断只结束本次执行，原工作仍待核实。
     if normalized == RECORD_INTERRUPTED:
         return DelegationPosture.INTERRUPTED
+    if normalized in TERMINAL_TASK_STATES:
+        return DelegationPosture.SETTLED
     return DelegationPosture.UNRECOGNIZED
 
 

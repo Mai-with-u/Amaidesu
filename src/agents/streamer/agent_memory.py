@@ -271,6 +271,8 @@ class StreamerMemoryMixin:
             if record_posture is DelegationPosture.QUEUED and record.started_ms >= self._startup_ms:
                 continue
             executor = record.game
+            if self._task_records.restores_own_tasks(executor):
+                continue
             board = read_board(self._task_records, executor)
             # 原本在待办排队（或同执行者名下已有在做单时排在后面的存量记录）保留 queued 排队次序，绝不提前按 accepted 激活
             queued_before_restart = was_queued(record) or board.in_hand is not None

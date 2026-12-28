@@ -328,11 +328,42 @@ class WaitingMixin:
         self._inventory_readings_cache = readings
 
     def _recent_request_tail(
-        self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]], tail: List[Dict[str, Any]]
+        self,
+        messages: List[Dict[str, Any]],
+        tools: List[Dict[str, Any]],
+        tail: List[Dict[str, Any]],
+        *,
+        decision: dict | None = None,
+        notices: dict | None = None,
     ) -> List[Dict[str, Any]]:
         """在真实时刻、截图和状态计入预算后才移出旧组。状态不进入下一轮历史。"""
         history = self._recent_history
         facts = self._current_task_context(include_dialogue=False)
+        # 本轮发令只引用这一份现场修订。经过里可能有已撤下的问题和交接后的结果。
+        if decision:
+            facts["本轮目标与问题"] = list(decision.values())
+        if notices:
+            facts["核实到的经过，可能已交接"] = [
+                {
+                    k: v
+                    for k, v in item.items()
+                    if k
+                    in (
+                        "goal_id",
+                        "revision",
+                        "ability",
+                        "state",
+                        "question",
+                        "result",
+                        "stopping_for",
+                        "stop_unconfirmed",
+                        "self_brief",
+                        "message",
+                        "kind",
+                    )
+                }
+                for item in notices.values()
+            ]
         # 主控要求已在固定前缀，当前状态只需带上之后新增的要求。
         if (
             self._task_instructions

@@ -101,7 +101,7 @@ def _emit_prompted(event_bus: Any, *, target: str, content: str, source: str) ->
     loop.create_task(_send())
 
 
-def _delivery(item: BoardItem | None):
+def _delivery(item: BoardItem | None) -> tuple[str, int, bool] | None:
     # 空位也是调用方看见的一种状态。排队等锁期间新送达的工作不在原决定内。
     return (item.task_id, item.deliveries, item.in_hand) if item else None
 

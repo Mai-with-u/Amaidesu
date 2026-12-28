@@ -60,6 +60,7 @@ from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.game import GameSelfObservedPayload
 from src.modules.storage.evidence import format_self_observation
 from src.modules.tools.conversation import extract_image_data_urls, to_conversation_view
+from src.modules.llm.payload import ToolCall
 from src.modules.tools.models import ToolExecutionResult, ToolInvocation
 from src.modules.vision.image_store import get_image_store
 
@@ -136,7 +137,40 @@ class ToolAbsorbMixin:
     # 工具执行与结果吸收
     # ==================================================================
 
-    async def _execute_tool(self, name: str, arguments: Dict[str, Any], *, round_id: str = "") -> Dict[str, Any]:
+    async def _read_group(self, calls: list[ToolCall], start: int, round_id: str) -> dict[int, ToolExecutionResult]:
+        # 只并发已经确定相互独立的读取。看到写入、截图或本地工具即止步，按原调用次序吸收。
+        group = []
+        for call in calls[start : start + 4]:
+            args = call.arguments if isinstance(call.arguments, dict) else {}
+            if not (
+                call.name == LOOKUP
+                or (call.name == OBSERVE and not is_picture_call(call.name, args))
+                or (call.name == GOAL and args.get("operation") in ("get", "list"))
+            ):
+                break
+            group.append(
+                ToolInvocation(
+                    tool_name=call.name,
+                    arguments=args,
+                    source="minecraft-react",
+                    round_id=round_id,
+                    caller_profile=MINECRAFT_PROFILE,
+                    invoking_agent="minecraft",
+                )
+            )
+        if len(group) < 2 or self._tool_registry is None:
+            return {}
+        results = await asyncio.gather(*(self._tool_registry.invoke(inv) for inv in group))
+        return dict(enumerate(results, start))
+
+    async def _execute_tool(
+        self,
+        name: str,
+        arguments: Dict[str, Any],
+        *,
+        round_id: str = "",
+        read_result: ToolExecutionResult | None = None,
+    ) -> Dict[str, Any]:
         """串行执行单个工具调用：统一经 ToolRegistry（观测/停用/熔断复用既有机制）。
 
         MaiCraft 工具的观察就是它原样的 JSON 回复；连接失败等拿不到回复时写明原因。
@@ -181,7 +215,9 @@ class ToolAbsorbMixin:
             caller_profile=MINECRAFT_PROFILE,
             invoking_agent="minecraft",
         )
-        if picture_call:
+        if read_result is not None:
+            result = read_result
+        elif picture_call:
             # 主动看画面与自动拍图共用宿主拍图通道锁，避免同时撞 Mod"同一时间只允许一张"限制
             async with self._picture_capture_lock:
                 result = await self._tool_registry.invoke(invocation)
@@ -200,6 +236,7 @@ class ToolAbsorbMixin:
                 if arguments.get("operation") == "list":
                     if reply.data.get("play_id") == self._work.play:
                         self._work.retry.clear()
+                        self._check_due.set()
                         for item in reply.data.get("goals", []):
                             if self._goals.tracking(item.get("goal_id")) and item.get("state") != "running":
                                 await self._goals.refresh(item["goal_id"])
@@ -211,7 +248,6 @@ class ToolAbsorbMixin:
                     if latest:
                         reply.data = latest
                         reply.raw = {**reply.raw, "data": latest}
-                    self._work.delivered(reply.data)
                 self._work.remember_view(reply.data)
             observation = model_view_of(reply.raw)
             self._note_tool_receipt(name, arguments, reply.raw)

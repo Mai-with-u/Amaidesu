@@ -4,22 +4,23 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
-import logging
+from src.modules.logging import get_logger
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
-from src.modules.tools.tasks import TERMINAL_TASK_STATES
+from src.modules.tools.tasks import TERMINAL_TASK_STATES, TaskRecord
 from src.agents.minecraft.maicraft import EXECUTE, GoalRun, MaicraftReply, goal_run_of
 
 
+logger = get_logger("MinecraftGameWork")
 Record = dict[str, Any]
 
 
 class GameWork:
     """受理前先记意图，随后把事件、查询和直接回复合并到同一目标。"""
 
-    def __init__(self, repo=None) -> None:
+    def __init__(self, repo: Any = None) -> None:
         self.repo = repo
         self._dirty = {}
         self._writer = None
@@ -28,6 +29,7 @@ class GameWork:
         self.goals = {}
         self.pending = {}
         self.events = {}
+        self.inbox = {}
         self.previous = {}
         self.recovered = []
         self.held = ""
@@ -38,17 +40,18 @@ class GameWork:
         self.retry = {}
         self.take("", "")
 
-    async def restore(self, legacy: Path | None = None):
+    async def restore(self, legacy: Path | None = None) -> None:
         if self.repo is None:
             return
         rows = await self.repo.restore(legacy)
         self.requests = rows.get("request", {})
         self.pending = rows.get("notice", {})
+        self.inbox = rows.get("inbox", {})
         self.previous = rows.get("current", {})
         self.conflicts = rows.get("conflict", {})
         self.held = rows.get("control", {}).get("stop", "")
 
-    async def load_visit(self, data: Record, current=lambda: True) -> bool:
+    async def load_visit(self, data: Record, current: Callable[[], bool] = lambda: True) -> bool:
         play = data.get("play_id")
         if not play or play == self.play or self.repo is None:
             return self.visit(data)
@@ -64,12 +67,12 @@ class GameWork:
             self._dirty[kind, key] = deepcopy(value)
             self._schedule()
 
-    def _schedule(self):
+    def _schedule(self) -> None:
         # 同一段同步状态变化合为一个事务，工作线程只接触快照。
         if self._writer is None or self._writer.done():
             self._writer = asyncio.create_task(self._persist())
 
-    async def _persist(self):
+    async def _persist(self) -> None:
         while self._dirty:
             changes, self._dirty = self._dirty, {}
             try:
@@ -77,7 +80,7 @@ class GameWork:
             except Exception as exc:
                 self._dirty = changes | self._dirty
                 self.error = str(exc) or type(exc).__name__
-                logging.getLogger(__name__).exception("游戏工作尚未保存")
+                logger.warning("游戏工作尚未保存", exc=exc)
                 return
             self.error = ""
 
@@ -88,11 +91,11 @@ class GameWork:
             await asyncio.shield(self._writer)
         return not self.error
 
-    def _scope(self, identity=None):
+    def _scope(self, identity: dict | None = None) -> str:
         identity = identity or self.identity
         return str((identity.get("world"), identity.get("uuid")))
 
-    def checkpoint(self, record) -> None:
+    def checkpoint(self, record: TaskRecord) -> None:
         # 以原单号维护待办。下播只结束执行，主动撤单或明确交付才删除恢复依据。
         scope = self._scope()
         key = "board/" + scope
@@ -113,10 +116,10 @@ class GameWork:
             )
         self._save("current", key, entries)
 
-    def board(self):
+    def board(self) -> list[Record]:
         return list(self.previous.get("board/" + self._scope(), {}).values()) if self.identity else []
 
-    def close_work(self, work):
+    def close_work(self, work: str) -> None:
         key = "work/" + self._scope()
         if self.previous.get(key, {}).get("work") == work:
             self.previous.pop(key)
@@ -130,7 +133,7 @@ class GameWork:
         if instruction:
             self._remember_take()
 
-    def _remember_take(self):
+    def _remember_take(self) -> None:
         record = dict(
             work=self.work,
             execution=self.execution,
@@ -407,29 +410,42 @@ class GameWork:
             and all(old.get(k) == data.get(k) for k in ("state", "question", "stopping_for"))
         ):
             return None
-        if ref in self.pending and self.pending[ref].get("revision", 0) < revision:
-            self.pending.pop(ref)
-            self._save("notice", ref, None)
         if notify and data.get("state") in ("finished", "paused", "awaiting_answer"):
-            self.pending[ref] = data
-            self._save("notice", ref, data)
+            # 同一编号能多次发问或暂停。每个修订独立等待实际消费，后一次变化不能删掉前一次事实。
+            key = f"{ref}/{revision}/{data['state']}"
+            self.pending[key] = data
+            self._save("notice", key, data)
         return goal_run_of(data)
 
-    def delivered(self, data: Record) -> None:
-        ref = f"{data.get('play_id', self.play)}/{data['goal_id']}"
-        if self.pending.get(ref) == data:
-            self._save("notice", ref, None)
-            self.pending.pop(ref)
+    def notices(self) -> dict[str, Record]:
+        return {key: value for key, value in self.pending.items() if value.get("play_id") == self.play}
 
-    def event(self, stream: str | None, event: Record) -> bool:
+    def acknowledge(self, notices: dict[str, Record]) -> None:
+        for key, value in notices.items():
+            if self.pending.get(key) == value:
+                self._save("notice", key, None)
+                self.pending.pop(key)
+
+    def event(self, stream: str | None, event: Record, *, observe_only: bool = False) -> str | None:
         if not event.get("play_id") or "cursor" not in event:
-            return True
-        key = f"{stream}/{event['cursor']}"
+            return ""
+        key = f"{event['play_id']}/{stream}/{event['cursor']}"
         if key in self.events:
-            return False
+            return key if key in self.inbox else None
         self._save("event", key, event)
         self.events[key] = event
-        return True
+        if not observe_only:
+            self.inbox[key] = event
+            self._save("inbox", key, event)
+        return key
+
+    def page(self, stream: str | None, cursor: int) -> None:
+        if self.play:
+            self._save("current", "cursor/" + self.play, dict(stream=stream, cursor=cursor))
+
+    def processed(self, key: str) -> None:
+        if self.inbox.pop(key, None) is not None:
+            self._save("inbox", key, None)
 
     def brief(self, gid: int) -> str:
         return next(

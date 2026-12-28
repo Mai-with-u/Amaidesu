@@ -11,8 +11,8 @@ from src.modules.storage.repos._base import BaseRepo
 class GameWorkRepo(BaseRepo):
     """磁盘上保留历史，启动只读待核实项和未消费通知。"""
 
-    async def restore(self, legacy: Path | None = None):
-        def load():
+    async def restore(self, legacy: Path | None = None) -> dict:
+        def load() -> dict:
             with self._manager.transaction() as conn:
                 # 独立文件只读导入一次。导入标记和内容一起提交，以免重新导入已消费通知。
                 if (
@@ -35,21 +35,21 @@ class GameWorkRepo(BaseRepo):
         return await self._run_in_executor(load)
 
     @staticmethod
-    def _rows(conn, where, params=()):
+    def _rows(conn: sqlite3.Connection, where: str, params: tuple = ()) -> dict:
         result = {}
         for kind, key, value in conn.execute("SELECT kind,id,value FROM game_work WHERE " + where, params):
             result.setdefault(kind, {})[key] = json.loads(value)
         return result
 
-    async def visit(self, play):
-        def load():
+    async def visit(self, play: str) -> dict:
+        def load() -> dict:
             with self._manager.transaction() as conn:
                 return self._rows(conn, "kind IN ('goal','event') AND json_extract(value,'$.play_id')=?", (play,))
 
         return await self._run_in_executor(load)
 
-    async def save(self, changes):
-        def persist():
+    async def save(self, changes: dict) -> None:
+        def persist() -> None:
             with self._manager.transaction() as conn:
                 for (kind, key), value in changes.items():
                     if value is None:

@@ -419,7 +419,7 @@ class ReportingMixin:
             run = goal_run_of(final.data)
             if run is not None and run.finished and play == self._work.play:
                 self._work.merge(run.data)
-                self._work.delivered(run.data)
+                self._work.acknowledge({key: value for key, value in self._work.notices().items() if value == run.data})
                 return run
         return None
 

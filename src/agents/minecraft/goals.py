@@ -107,12 +107,11 @@ class GoalWatch:
         on_decision_asked: Optional[DecisionAsked] = None,
         on_page: Optional[PageSeen] = None,
         work: GameWork | None = None,
-        reconcile: Callable[[], Awaitable[None]] | None = None,
         wait_ms: int = DEFAULT_WAIT_MS,
         clock_ms: Optional[Callable[[], int]] = None,
     ) -> None:
         self._work = work
-        self._reconcile = reconcile
+        self._reads = asyncio.Semaphore(4)
         self._call = call
         self._connected = connected
         self._on_goal_changed = on_goal_changed
@@ -237,6 +236,20 @@ class GoalWatch:
             return
         self._failures = 0
         await self._see_page(page)
+        if self._work and self._work.play:
+            saved = self._work.previous.pop("cursor/" + self._work.play, None)
+            if first and saved and saved["stream"] == page.stream_id:
+                # 从最后可靠游标补读宕机窗口，查不到的旧页转入缺口核实。
+                self._stream_id = self._seen_stream_id = page.stream_id
+                self._cursor = saved["cursor"]
+                if not self._resuming_session:
+                    return
+        if self._work:
+            # 进程可能在事件落盘与回调之间退出，先履行上次未完成的核实义务。
+            for key, event in list(self._work.inbox.items()):
+                if event.get("play_id") == self._work.play:
+                    if await self._consume(event) is not False:
+                        self._work.processed(key)
         if first or page.cursor_status != "valid" or page.stream_id != self._stream_id:
             self._chosen_death.clear()
             # 首次读取：之前的事件发生在本 Agent 接手之前，不补发；事件流换了：旧游标作废，
@@ -274,18 +287,23 @@ class GoalWatch:
                 await self._decision_asked(decision)
             if changed or self._goals:
                 await self._resync(world_changed)
-            if self._reconcile:
-                await self._reconcile()
+            await self._checkpoint(self._stream_id, self._cursor)
             return
         for event in page.events:
             await self._absorb(event)
-        # 先处理同页的临时任务和自身摘要，再核实遗漏，避免查询先结清目标而丢掉现场。
-        if self._reconcile:
-            await self._reconcile()
+        await self._checkpoint(page.stream_id, page.cursor)
         self._cursor = page.cursor
         if not page.events and asyncio.get_running_loop().time() - started < _EMPTY_READ_FLOOR_S:
             # 服务端没按要求等就空手返回（旧版本或异常）：停一下再读，不让跟踪循环空转。
             await asyncio.sleep(_EMPTY_READ_FLOOR_S)
+
+    async def _checkpoint(self, stream: str | None, cursor: int) -> None:
+        if not self._work or not self._work.play:
+            return
+        self._work.page(stream, cursor)
+        if not await self._work.flush():
+            self.forget_stream()
+            raise RuntimeError("事件页尚未保存，将重新核实")
 
     async def _see_page(self, page: EventsPage) -> None:
         """把这一页交给页回调（认存档）；回调出错只记日志，不打断目标跟踪。"""
@@ -302,7 +320,10 @@ class GoalWatch:
         while True:
             for event in page.events:
                 if self._work:
-                    self._work.event(page.stream_id, event)
+                    if event.get("goal_id") in self._goals and event.get("play_id") == self._work.play:
+                        await self._absorb(event)
+                    else:
+                        self._work.event(page.stream_id, event, observe_only=True)
                 goal_id = event.get("goal_id")
                 if isinstance(goal_id, int) and goal_id < 0 and event.get("kind") == "asked":
                     pending = goal_id
@@ -319,9 +340,18 @@ class GoalWatch:
             self._cursor = page.cursor
 
     async def _absorb(self, event: Dict[str, Any]) -> None:
-        if self._work and event.get("play_id"):
-            if not self._work.event(self._stream_id, event) or event["play_id"] != self._work.play:
-                return
+        if not self._work or not event.get("play_id"):
+            await self._consume(event)
+            return
+        if event["play_id"] != self._work.play:
+            return
+        key = self._work.event(self._stream_id, event)
+        if key is None:
+            return
+        if await self._consume(event) is not False:
+            self._work.processed(key)
+
+    async def _consume(self, event: Dict[str, Any]) -> bool | None:
         kind = str(event.get("kind") or "")
         goal_id = event.get("goal_id")
         # 外层目标在整个序列期间都叫 sequence。按事件顺序认实际步骤，避免重查时下一步已开始。
@@ -347,13 +377,13 @@ class GoalWatch:
         # 目标结束时 Mod 在事件上附一行"结束那一刻角色怎样"，goal(get) 里没有：记下来随查询结果一起交给回调；
         # 刚进世界还没看清自己时 Mod 不带这个字段，就交空串。
         brief = event.get("self_brief") if kind == "finished" else None
-        await self.refresh(
+        return await self.refresh(
             goal_id, self_brief=brief.strip() if isinstance(brief, str) else "", stalled=kind == _GOAL_STALLED_KIND
         )
 
     async def refresh(
         self, goal_id: int, after_world_change: bool = False, self_brief: str = "", stalled: bool = False
-    ) -> None:
+    ) -> bool | None:
         """取目标此刻的样子交给回调；结束了就不再跟踪。查询失败留着，等下一条事件或重新同步。"""
         args = {"operation": "get", "goal_id": goal_id}
         if self._work and self._work.play:
@@ -370,12 +400,13 @@ class GoalWatch:
                 self.untrack(goal_id)
                 await self._on_goal_gone(goal_id, "MaiCraft 里查不到这个目标了")
             else:
-                logger.warning(f"查询目标 {goal_id} 失败，等下一条事件再查：{reply.error_code} {reply.error_message}")
+                logger.warning(f"查询目标 {goal_id} 失败，保留事件等待核实：{reply.error_code} {reply.error_message}")
+                return False
             return
         run = goal_run_of(reply.data)
         if run is None or run.goal_id != goal_id:
             logger.warning(f"目标 {goal_id} 的查询结果读不懂：{reply.raw}")
-            return
+            return False
         if tracked.ability and run.ability and run.ability != tracked.ability:
             # 换了世界后编号可能撞上别的目标：能力都不一样，说明原来那个目标已经不在这个世界里。
             self.untrack(goal_id)
@@ -391,8 +422,6 @@ class GoalWatch:
         if run.finished:
             self.untrack(goal_id)
         await self._on_goal_changed(run, after_world_change, self_brief, stalled)
-        if self._work:
-            self._work.delivered(run.data)
 
     async def _decision_asked(self, decision_id: int) -> None:
         """取 Mod 挂出的决策此刻的样子：还在等回答就交给决策回调；读不到或已答复就不打扰模型。"""
@@ -410,8 +439,11 @@ class GoalWatch:
         await self._on_decision_asked(run)
 
     async def _resync(self, after_world_change: bool = False) -> None:
-        for goal_id in list(self._goals):
-            await self.refresh(goal_id, after_world_change)
+        async def read(gid: int) -> None:
+            async with self._reads:
+                await self.refresh(gid, after_world_change)
+
+        await asyncio.gather(*(read(gid) for gid in list(self._goals)))
 
 
 __all__ = ["DEFAULT_WAIT_MS", "GoalWatch", "TrackedGoal"]

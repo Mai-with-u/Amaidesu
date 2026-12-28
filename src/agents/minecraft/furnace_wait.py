@@ -82,7 +82,7 @@ class FurnaceWaits:
         # 已经响过或核对划掉的计时：模型回头再读那个结束了的 obtain 目标时，不把它当成还在等重新记上
         self._closed: Set[int] = set()
 
-    def absorb(self, run: GoalRun, *, work="") -> None:
+    def absorb(self, run: GoalRun, *, work: str = "") -> None:
         """看一个结束了的目标：装好炉先走的 obtain 记下回炉计时，timer 能力按它带回的挂着的计时核对。"""
         result = run.result or {}
         details = result.get("details") if isinstance(result.get("details"), dict) else {}
@@ -124,7 +124,7 @@ class FurnaceWaits:
         if timer_id is not None:
             self._close(timer_id)
 
-    def waiting(self, work=None) -> List[FurnaceWait]:
+    def waiting(self, work: str | None = None) -> List[FurnaceWait]:
         """还在等、没过兜底期限的回炉计时：按计时编号排。"""
         now = self._clock()
         return [

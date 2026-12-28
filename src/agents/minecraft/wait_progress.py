@@ -137,7 +137,7 @@ class WaitProgress:
         """当前生效的无进展上限（秒，含连续叫醒指数退避）。"""
         return min((self._limit(gid) for gid in self._goal_ids), default=self._limit_s)
 
-    def _limit(self, gid):
+    def _limit(self, gid: int) -> float:
         return min(self._max_limit_s, self._limit_s * 2 ** min(30, self._alerts.get(gid, 0)))
 
     @property
@@ -184,7 +184,7 @@ class WaitProgress:
         self._anchor_pos = None
         self._goal_doings = {}
 
-    def reset(self, *, timers=True) -> None:
+    def reset(self, *, timers: bool = True) -> None:
         self.resume()
         self._progress_by_goal.clear()
         self._alerts.clear()
@@ -217,7 +217,7 @@ class WaitProgress:
 
     # ---- 自设计时器（maicraft:timer）跟踪 ----
 
-    def absorb_timer(self, run: GoalRun, arguments: Optional[Mapping[str, Any]] = None, *, work="") -> None:
+    def absorb_timer(self, run: GoalRun, arguments: Optional[Mapping[str, Any]] = None, *, work: str = "") -> None:
         """吸收一次 ``maicraft:timer`` 执行结果，同步当前挂着的自设计时器预计到期时刻。
 
         优先使用 Mod 回执里权威的 ``details.pending`` 全量核对（覆盖 set/cancel/list 与回炉计时）；
@@ -299,7 +299,7 @@ class WaitProgress:
         """换存档、退出主控或收手时清空本地维护的自设计时器集合。"""
         self._user_timers.clear()
 
-    def active_timers(self, work=None) -> List[ActiveTimer]:
+    def active_timers(self, work: str | None = None) -> List[ActiveTimer]:
         """返回此刻仍未到点的活跃自设计时器列表（按到期先后排序）。
 
         到期后立刻不再视为合法等待态，避免 ``timer_due`` 意外丢失时永久静默挂起；

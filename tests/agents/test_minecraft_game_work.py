@@ -48,7 +48,7 @@ async def test_restart_keeps_withdrawal_and_delivers_terminal_once(tmp_path):
     await final.load_visit(VISIT)
     assert final.merge(END) is None
     assert list(final.pending.values()) == [END]
-    final.delivered(END)
+    final.acknowledge(final.notices())
     assert not final.pending and not final.selected()
     assert await final.flush()
     await db.close()
@@ -351,3 +351,68 @@ def test_wait_uses_only_active_ticks_and_independent_backoff():
     wait.observe_ticks(1, 610)
     wait.observe_ticks(2, 620)
     assert wait.overdue() == [2]
+
+
+async def test_adjacent_reads_can_finish_out_of_order_before_write():
+    admitted = asyncio.Event()
+    completed = []
+
+    class Controlled(FakeMaicraft):
+        async def invoke(self, invocation):
+            if invocation.tool_name == "maicraft_lookup":
+                key = invocation.arguments["id"]
+                if key == "first":
+                    await admitted.wait()
+                else:
+                    admitted.set()
+                completed.append(key)
+            if invocation.tool_name == EXECUTE:
+                completed.append("write")
+            return await super().invoke(invocation)
+
+    server = Controlled()
+    calls = [
+        _call("maicraft_lookup", {"id": "first"}, "one"),
+        _call("maicraft_lookup", {"id": "second"}, "two"),
+        _call(EXECUTE, {"goal": {"ability": "gather"}}, "three"),
+    ]
+    batches = [calls]
+    agent, llm, _ = await make_minecraft_agent(server, lambda _: _resp(calls=batches.pop()) if batches else _resp("等"))
+    try:
+        agent.receive_delegation(instruction="查资料取木头", task_id="read")
+        await _wait_until(lambda: len(llm.seen) >= 2)
+        assert completed == ["second", "first", "write"]
+        assert [x["tool_call_id"] for x in llm.seen[1] if x.get("tool_call_id")] == ["one", "two", "three"]
+    finally:
+        admitted.set()
+        await agent.stop()
+
+
+async def test_crash_before_consumption_preserves_each_revision_and_inbox(tmp_path):
+    from src.modules.storage.database import SQLiteDatabase
+
+    db = SQLiteDatabase(tmp_path / "events.db")
+    await db.initialize()
+    try:
+        work = GameWork(db.game_work)
+        work.visit(VISIT)
+        event = {"play_id": "visit", "goal_id": 7, "kind": "asked", "cursor": 4}
+        key = work.event("stream", event)
+        work.merge({**START, "state": "awaiting_answer", "question": {"text": "选哪个？"}})
+        shown = work.notices()
+        work.merge(END)
+        assert await work.flush()
+        reopened = GameWork(db.game_work)
+        await reopened.restore()
+        await reopened.load_visit(VISIT)
+        assert reopened.event("stream", event) == key and len(reopened.notices()) == 2
+        reopened.acknowledge(shown)
+        reopened.processed(key)
+        assert await reopened.flush()
+        final = GameWork(db.game_work)
+        await final.restore()
+        await final.load_visit(VISIT)
+        assert list(final.notices().values()) == [END] and not final.inbox
+        assert final.event("stream", event) is None
+    finally:
+        await db.close()
