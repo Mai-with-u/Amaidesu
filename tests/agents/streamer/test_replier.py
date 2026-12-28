@@ -184,10 +184,10 @@ async def test_dialogue_keeps_only_the_latest_originals(history_items: int, expe
 async def test_game_reports_are_clipped_and_kept_verbatim() -> None:
     """游戏长汇报只留 80 字正文（行首的时刻与标签保留），短的原样成行，不拆成"某人说"。"""
     report = "交付：" + "木" * 120
-    history = [note_turn("游戏·minecraft·report", report, 0), note_turn("游戏·minecraft·里程碑", "做好了床", 0)]
+    history = [note_turn("游戏·report", report, 0), note_turn("游戏·里程碑", "做好了床", 0)]
     replier, _, prompt = _replier()
     turn = await _turn_kwargs(replier, prompt, history=history)
-    assert turn["dialogue_prompt"] == (f"[游戏·minecraft·report] {report[:80]}…\n[游戏·minecraft·里程碑] 做好了床")
+    assert turn["dialogue_prompt"] == (f"[游戏·report] {report[:80]}…\n[游戏·里程碑] 做好了床")
 
 
 async def test_mention_annotation_stays_out_of_the_expression_side() -> None:

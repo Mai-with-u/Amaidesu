@@ -56,11 +56,12 @@ def _stage_fixture(timeline: GameTimeline) -> None:
 
 
 def test_label_construction() -> None:
-    """三类行标签由时间线统一构造，形态固定。"""
-    assert GameTimeline.game_label("minecraft", "died") == "游戏·minecraft·died"
-    assert GameTimeline.encounter_label("minecraft", "attacked") == "遭遇·minecraft·attacked"
-    assert GameTimeline.delegation_label("minecraft") == "我在 minecraft 里开始做"
+    """行标签由时间线统一构造，形态固定；标签不带游戏名（恒定单游戏下每行重复只是噪音）。"""
+    assert GameTimeline.game_label("minecraft", "died") == "游戏·died"
+    assert GameTimeline.encounter_label("minecraft", "attacked") == "遭遇·attacked"
+    assert GameTimeline.delegation_label("minecraft") == "我在游戏里开始做"
     assert GameTimeline.delegation_label("") == "我在游戏里开始做"
+    assert GameTimeline.self_chat_label("minecraft") == "我在游戏公屏说"
 
 
 def test_facts_golden_text() -> None:
@@ -73,10 +74,10 @@ def test_facts_golden_text() -> None:
     _stage_fixture(timeline)
     expected = "\n".join(
         [
-            f"[{_ts_label(_ts(20, 1))} 游戏·minecraft·milestone] 采集完成：8 个橡木原木进了背包",
-            f"[{_ts_label(_ts(20, 10))} 游戏·minecraft·report] 本次目标交付：蜂蜜胶已做好并收进背包",
-            f"[{_ts_label(_ts(20, 7))} 遭遇·minecraft·died] 角色倒下了：被苦力怕炸死（已结束）",
-            f"[{_ts_label(_ts(20, 8))} 遭遇·minecraft·respawned] 角色在床边重生",
+            f"[{_ts_label(_ts(20, 1))} 游戏·milestone] 采集完成：8 个橡木原木进了背包",
+            f"[{_ts_label(_ts(20, 10))} 游戏·report] 本次目标交付：蜂蜜胶已做好并收进背包",
+            f"[{_ts_label(_ts(20, 7))} 遭遇·died] 角色倒下了：被苦力怕炸死（已结束）",
+            f"[{_ts_label(_ts(20, 8))} 遭遇·respawned] 角色在床边重生",
         ]
     )
     assert timeline.drain().facts_text == expected
@@ -84,6 +85,20 @@ def test_facts_golden_text() -> None:
 
 def _ts_label(ts_ms: int) -> str:
     return datetime.fromtimestamp(ts_ms / 1000).strftime("%H:%M")
+
+
+def test_urgent_event_lines_recognized_in_rendered_form() -> None:
+    """已渲染行里认得出突发遭遇与急事上报（两段式标签）；进展、聊天行与委派行不算。"""
+    lines = (
+        f"[{_ts_label(_ts(20, 1))} 遭遇·died] 角色倒下了",
+        f"[{_ts_label(_ts(20, 2))} 遭遇·attacked] 被僵尸打了",
+        f"[{_ts_label(_ts(20, 3))} 游戏·report] 迷宫尽头有两个门：左或右？",
+        f"[{_ts_label(_ts(20, 4))} 游戏·milestone] 采集完成：8 个橡木原木进了背包",
+        f"[{_ts_label(_ts(20, 5))} minecraft] 玩家 Alex：来切磋",
+        f"[{_ts_label(_ts(20, 6))} 我在游戏里开始做] 做一个蜂蜜胶",
+    )
+    assert GameTimeline.has_urgent_events(lines) is True
+    assert GameTimeline.has_urgent_events(lines[3:]) is False
 
 
 def test_facts_select_state_lines_and_skip_noise() -> None:
@@ -108,6 +123,23 @@ def test_no_state_events_yields_empty_facts() -> None:
     timeline.record_event("minecraft", "attention_required", "附近有苦力怕在游荡", _ts(20, 5))
     timeline.record_encounter("minecraft", "attacked", "身体挨了一阵打", False, _ts(20, 3))
     assert timeline.drain().facts_text == ""
+
+
+def test_failure_lines_stay_out_of_state_facts() -> None:
+    """失败行（正文带"未完成/没有完成"）不因关键词进状态块：失败是事件不是状态快照。
+
+    排除只压关键词路径：种类在册的条目（report 等）正文里带"未完成"仍照常进块。
+    """
+    timeline = GameTimeline()
+    timeline.record_event("minecraft", "milestone", "采集未完成：采集没有完成；要采的那格已经是空的", 1000)
+    timeline.record_event("minecraft", "attention_required", "交付未完成：箱子已经满了", 2000)
+    timeline.record_event("minecraft", "milestone", "睡觉没有完成：附近没有能睡的床", 3000)
+    timeline.record_event("minecraft", "report", "本次目标交付未完成，等主播定夺", 4000)
+    batch = timeline.drain()
+    assert "采集未完成" not in batch.facts_text
+    assert "交付未完成：箱子已经满了" not in batch.facts_text
+    assert "睡觉没有完成" not in batch.facts_text
+    assert "本次目标交付未完成" in batch.facts_text, "种类在册的条目不受关键词排除影响"
 
 
 def test_fold_same_summary_within_window() -> None:
@@ -144,7 +176,7 @@ def test_delegation_turn_not_in_batch() -> None:
     """委派行只构造时间线行（直写时间线用），不进决策回合批次。"""
     timeline = GameTimeline()
     turn = timeline.record_delegation("minecraft", "做一个蜂蜜胶")
-    assert "我在 minecraft 里开始做" in turn.content
+    assert "我在游戏里开始做" in turn.content
     assert "做一个蜂蜜胶" in turn.content
     batch = timeline.drain()
     assert batch.events == () and batch.facts_text == ""
@@ -191,7 +223,7 @@ def test_throttle_counts_reset_on_session_boundary() -> None:
 
 
 def test_throttle_independent_per_type_and_game() -> None:
-    """压制计数按行标签独立：不同类型、不同游戏互不占对方的免费条数。"""
+    """压制计数按（游戏, 类型）独立：不同类型、不同游戏互不占对方的免费条数（计数键不随标签省游戏名而丢游戏维度）。"""
     timeline = GameTimeline()
     assert timeline.record_event("minecraft", "milestone", "采集完成：8 个橡木原木", 1000)
     assert timeline.record_event("minecraft", "milestone", "采集完成：4 个圆石", 2000)
@@ -201,7 +233,7 @@ def test_throttle_independent_per_type_and_game() -> None:
     batch = timeline.drain()
     assert len(batch.events) == 4
     assert any("铁矿" not in event and "橡木" in event for event in batch.events)
-    assert sum("factorio" in event for event in batch.events) == 2
+    assert sum("组装机" in event or "传送带" in event for event in batch.events) == 2
 
 
 def test_fold_still_works_within_free_count() -> None:
@@ -270,7 +302,7 @@ async def _capture_turn_input(state_facts: str) -> str:
 @pytest.mark.asyncio
 async def test_replier_renders_state_facts_or_placeholder() -> None:
     """事实块原样进"当前状态（客观事实）"分节；空块占位为"（无）"。"""
-    line = "[20:10 游戏·minecraft·report] 交付完成"
+    line = "[20:10 游戏·report] 交付完成"
     assert await _capture_turn_input(line) == line
     assert await _capture_turn_input("") == "（无）"
 

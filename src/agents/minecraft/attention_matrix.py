@@ -159,8 +159,12 @@ _ASIDE = re.compile(r"[（(]([^（）()]*)[）)]")
 _ASIDE_MARK = re.compile(r"\x00(\d+)\x00")
 #: 句首的玩家名（"Dev被蜘蛛杀死了" 的 Dev）：观众只需要知道被什么杀死
 _PLAYER_NAME = re.compile(r"^[A-Za-z0-9_]{2,16}(?=被)")
-#: 只给游戏 Agent 用的说法：打点、位移、目标编号、步号、能力 ID、物品标签、操作提示
-_AGENT_ONLY = re.compile(r"打点|位移|游标|第\s*\d+\s*步|目标\s*\d+|按编号|用 goal|它下的目标|看现场决定|maicraft:|#c:")
+#: 只给游戏 Agent 用的说法：打点、位移、目标编号、步号、能力 ID、物品标签、操作提示，
+#: 以及全大写下划线的内部状态码（"睡觉，CHOOSE_BED" 这类 Mod 写给执行侧的步骤码）
+_AGENT_ONLY = re.compile(
+    r"打点|位移|游标|第\s*\d+\s*步|目标\s*\d+|按编号|用 goal|它下的目标|看现场决定|maicraft:|#c:"
+    r"|[A-Z]{2,}_[A-Z_]{2,}"
+)
 #: 剩下的任何数字都是遥测（血量、格数、秒数），不念给观众
 _DIGITS = re.compile(r"\d")
 #: 还没换成中文名的方块、物品、群系 ID

@@ -56,6 +56,11 @@ from .round_context import (
 
 _DEATH_TEXT_MARKERS = ("死了", "阵亡", "倒下", "重生", "死回", "死亡")
 
+# 生存急事开始与结束（本能接管与收尾）：主播主控态下需要置位待定夺信号唤醒规划器的
+# 身体事件种类。这两种原先由游戏侧经 attention_required 事件唤醒；游戏侧路由改道
+# （改成只通知游戏 Agent 自己）后改由本采集器路径补上，语义与原事件唤醒等价。
+_REFLEX_WAKE_BODY_KINDS = frozenset({"reflex_started", "reflex_finished"})
+
 
 def _looks_like_death_text(text: str) -> bool:
     """判断一句即时反应由头/口播是否在讲死亡（用于两种出口间的同死亡去重）。"""
@@ -113,7 +118,7 @@ class StreamerGameEventsMixin:
     ) -> None:
         """game.* 事件回调：事件行入待写队列，下个决策回合边界批量追加进时间线。
 
-        行标签带事件类型（``游戏·<game>·<类型>``），规划器据此区分"剧情推进"
+        行标签带事件类型（``游戏·<类型>``），规划器据此区分"剧情推进"
         （milestone）与"需要定夺"（report）；message 本体经术语脱敏（任务号/观测
         引用等内部标识不进主播上下文）。``report`` 类型（交付总结/升级决策）同时
         置位待定夺触发信号——游戏停在选项处等主播定夺，下次空缓冲 tick 应促发
@@ -246,7 +251,7 @@ class StreamerGameEventsMixin:
         payload: BodyEventPayload,
         source: str,
     ) -> None:
-        """``game.body.*`` 回调：AI 玩家身体侧事件入待写队列（标签 ``遭遇·<game>·<种类>``）。
+        """``game.body.*`` 回调：AI 玩家身体侧事件入待写队列（标签 ``遭遇·<种类>``）。
 
         与游戏进展（``game.*``）同走追加式历史，行标签区分两条线；同一件事两条线
         都报（任务中遭遇攻击）时，由提示词规定只讲一次、以带任务上下文的那条为准。
@@ -342,6 +347,11 @@ class StreamerGameEventsMixin:
                         kind="attacked",
                         game=payload.game,
                     )
+            elif payload.kind in _REFLEX_WAKE_BODY_KINDS and not self._is_game_lead_active():
+                # 生存急事开始与结束：主播主控态下置位待定夺信号唤醒规划器（与原 attention_required
+                # 事件的唤醒等价，无附加节流）；游戏自主主控态下由游戏侧直接应急处置，不拉起规划器
+                self._proactive_signals.set_game()
+                self._notify_fresh_input()
         except Exception as exc:  # noqa: BLE001 - 收集失败不阻断
             self._logger.warning(f"收集身体侧事件失败: {exc}", exc=True)
 

@@ -10,9 +10,9 @@ MinecraftAgent 把 Mod 的身体事件（生存急事、死亡、跟随、天色
 - ``wake_even_idle``：排成闲着也开批的通知并唤醒（计时到点、Mod 决策）；
 - ``wake_for_interaction``：排成互动通知并唤醒（别的玩家冲角色做的肢体动作）——闲着也叫醒，
   但不开任务、不续原任务，那一批回完就收尾，不代发停了没交付；同一个人隔一阵才叫醒一次（节流在 Agent）；
-- ``inject_if_busy``：任务进行中才注入唤醒（跟随、身体急事、死亡）；
+- ``inject_if_busy``：任务进行中才注入唤醒（跟随、生存急事、身体急事、死亡）；
 - ``attention_event``：任务进行中经注意流分类摘要转告主播，按（种类,原文）
-  去重——未知种类也走这里。
+  去重——只有未知种类走这里（主播侧的叙事由注意流采集器承担，这里不再转告已知种类）。
 
 文案组装是纯函数：模板渲染、need_unhandled 的重复指回、分类摘要的开头
 句式，都可脱离 Agent 直测。递话来源标签与身体事件上下文上限也在此。
@@ -50,19 +50,27 @@ MAX_BATCH_BODY_EVENTS = 5
 
 # 需要告诉任务的身体事件模板：正文 = 模板 + Mod 原话
 _BODY_NOTICE_TEMPLATES = {
-    "need_unhandled": ("[身体] {message}。这是观察不是命令：身体自己处理不了它，需要时调整计划或上报主播。"),
+    "need_unhandled": ("[遭遇] {message}。这是观察不是命令：身体自己处理不了它，需要时调整计划或上报主播。"),
     "character_died": (
-        "[身体] {message}。Mod 会挂出一条死亡恢复决策等你回答，按问题里给的选项选（选重生才会复活）；"
+        "[遭遇] {message}。Mod 会挂出一条死亡恢复决策等你回答，按问题里给的选项选（选重生才会复活）；"
         "目标保留着，复活后接着做。复活后先 maicraft_observe(what=self) 看一眼自己"
         "（位置变了，背包可能也变了），再决定要不要调整计划或上报主播。"
     ),
     OTHERS_FOOD_TAKEN: (
-        "[身体] {message}。饿急了拿的是别人家的吃的，已经记下，主播那边也知道了。"
+        "[遭遇] {message}。饿急了拿的是别人家的吃的，已经记下，主播那边也知道了。"
         "主人来问就大方认下是你拿的，可以俏皮一点；对方真生气了就道个歉、说回头补上。手上的活照常接着做。"
     ),
     OTHERS_THINGS_TOUCHED: (
-        "[身体] {message}。刚才动了别人放的容器或方块，已记进任务事实、主播那边也知道了。"
+        "[遭遇] {message}。刚才动了别人放的容器或方块，已记进任务事实、主播那边也知道了。"
         "接下来能用自家或无主材料的优先用自家的，非必要不再多动别人的；交付时顺带如实提一句。手上的活照常接着做。"
+    ),
+    "temporary_task_started": (
+        "[遭遇] {message}。这是观察不是命令：你先放下手上的活去处理这件急事，处理完会接着做原来的目标；"
+        "手上的计划照常推进，确实被挡住时才调整待办或上报。"
+    ),
+    "temporary_task_finished": (
+        "[遭遇] {message}。这是观察不是命令：这件急事处理完了，你回到原来的目标；"
+        "主任务若停着，暂停通知随后就到，按里面的原因继续。"
     ),
     "items_tossed": (
         "[交付回执] {message}。已记录为本场物品交付事实（仅表示已确认朝对方扔出，不代表对方已拾取）；"
@@ -122,8 +130,6 @@ class BodyEventRoute:
             （need_unhandled 的逐来源排查说明常有几千字，复读无益）。
         publish_material: Mod 原话同时发主播素材（长文由素材发布器先概述）。
         urgent_marker: 收尾句留给紧接着的暂停通知，解释主任务为什么停在半路。
-        execution_context_prefix: 摘要开头点明"执行任务时碰上的"。
-        already_resolved: 素材标记急事已自行收尾（观众视角无需再渲染）。
     """
 
     kind: str
@@ -132,8 +138,6 @@ class BodyEventRoute:
     dedup_content: bool = False
     publish_material: bool = False
     urgent_marker: bool = False
-    execution_context_prefix: bool = False
-    already_resolved: bool = False
 
 
 # 路由表：一行一个种类。加一种身体事件 = 加一行（模板就地可写）。
@@ -186,17 +190,23 @@ _BODY_EVENT_ROUTES: Dict[str, BodyEventRoute] = {
         channel="inject_if_busy",
         template=_BODY_NOTICE_TEMPLATES["items_tossed"],
     ),
-    # 急事开始：任务进行中转告主播，开头点明是做事时碰上的
+    # 生存急事开始：任务进行中注入模型（身体自己接管的临时任务，原目标还挂着）；
+    # 转告主播由注意流采集器出，这里不重复
     "temporary_task_started": BodyEventRoute(
-        kind="temporary_task_started", channel="attention_event", execution_context_prefix=True
+        kind="temporary_task_started",
+        channel="inject_if_busy",
+        template=_BODY_NOTICE_TEMPLATES["temporary_task_started"],
     ),
-    # 急事收尾：收尾句留给暂停通知；转告主播并标记已自行收尾
+    # 急事收尾：任务进行中注入模型；收尾句留给紧接着的暂停通知，解释主任务为什么停在半路
     "temporary_task_finished": BodyEventRoute(
-        kind="temporary_task_finished", channel="attention_event", urgent_marker=True, already_resolved=True
+        kind="temporary_task_finished",
+        channel="inject_if_busy",
+        template=_BODY_NOTICE_TEMPLATES["temporary_task_finished"],
+        urgent_marker=True,
     ),
 }
 
-# 未知种类的兜底路由：与急事同通道（任务进行中转告主播，分类不认识就按 unknown 摘要）
+# 未知种类的兜底路由：任务进行中经注意流分类摘要转告主播（分类不认识就按 unknown 摘要），不静默丢弃
 _UNKNOWN_KIND_ROUTE = BodyEventRoute(kind="", channel="attention_event")
 
 
@@ -247,6 +257,5 @@ def interaction_notice(messages: Sequence[str]) -> str:
 
 
 def attention_notice(route: BodyEventRoute, message: str) -> str:
-    """attention_event 通道给主播的正文：白话化的 Mod 原话，急事开始时点明任务语境。"""
-    spoken = summarize(classify(route.kind) or "unknown", route.kind, message)
-    return f"执行任务时{spoken}" if route.execution_context_prefix else spoken
+    """attention_event 通道给主播的正文：白话化的 Mod 原话（未知种类按 unknown 摘要）。"""
+    return summarize(classify(route.kind) or "unknown", route.kind, message)

@@ -285,9 +285,7 @@ class GoalTrackMixin:
             if not self._batch_active or (kind, message) in self._body_notified:
                 return
             self._body_notified.add((kind, message))
-            await self._emit_game_event(
-                "attention_required", attention_notice(route, message), already_resolved=route.already_resolved
-            )
+            await self._emit_game_event("attention_required", attention_notice(route, message))
         self._retry_pending_gifts()
 
     def _wake_even_idle(self, content: str) -> None:

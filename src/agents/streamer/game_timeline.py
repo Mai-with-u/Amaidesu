@@ -4,9 +4,9 @@
 集中在本模块单一承载，生产代码零手写行标签字面量：
 
 - **写入**：``record_*`` 方法接收结构化事件字段，内部做术语脱敏（任务号/观测
-  引用等内部标识不进主播上下文），构造时间线行标签（``游戏·<game>·<type>`` /
-  ``遭遇·<game>·<kind>`` / 委派行）并暂存结构化条目；本类外生产代码零手写标签
-  字面量。
+  引用等内部标识不进主播上下文），构造时间线行标签（``游戏·<type>`` /
+  ``遭遇·<kind>`` / 委派行；标签不带游戏名，见 ``game_label``）并暂存结构化条目；
+  本类外生产代码零手写标签字面量。
 - **折叠**：待写阶段同摘要在折叠窗内连发时并入最近一条只记数（"另 N 次相同"）；
   条目一经决策回合边界写进时间线就不再改写。
 - **出口**：``drain`` 在决策回合边界产出本批时间线行与本批状态跃迁事实块。事实块
@@ -78,7 +78,7 @@ class _PendingEntry:
     """
 
     turn: TimelineTurn
-    label: str  # 行标签（``游戏·<game>·<type>`` / ``遭遇·<game>·<kind>`` / 聊天行的游戏名）
+    label: str  # 行标签（``游戏·<type>`` / ``遭遇·<kind>`` / 聊天行的游戏名）
     body: str  # 行正文（标签后的话，未附折叠计数说明）
     base: str  # 未附加折叠计数说明的行原文（折叠比较键）
     arrived_ms: int
@@ -178,7 +178,7 @@ class GameTimeline:
 
     def __init__(self) -> None:
         self._pending: List[_PendingEntry] = []
-        # 场次内各事件类型已免费写入的条数（键=行标签，跨游戏各自计）
+        # 场次内各事件类型已免费写入的条数（键=游戏·类型，跨游戏各自计）
         self._type_counts: Dict[str, int] = {}
 
     def reset(self) -> None:
@@ -212,23 +212,31 @@ class GameTimeline:
 
     @staticmethod
     def game_label(game: str, event_type: str) -> str:
-        """游戏进展行标签：``游戏·<game>·<type>``。"""
-        return f"游戏·{game}·{event_type}"
+        """游戏进展行标签：``游戏·<type>``。
+
+        标签不带游戏名：当前恒定单游戏，每行重复同一游戏名只是噪音；``game``
+        参数保留给多游戏场景，届时标签再带名。
+        """
+        del game
+        return f"游戏·{event_type}"
 
     @staticmethod
     def encounter_label(game: str, kind: str) -> str:
-        """身体遭遇行标签：``遭遇·<game>·<kind>``。"""
-        return f"遭遇·{game}·{kind}"
+        """身体遭遇行标签：``遭遇·<kind>``（游戏名省略的理由同 ``game_label``）。"""
+        del game
+        return f"遭遇·{kind}"
 
     @staticmethod
     def delegation_label(agent: str) -> str:
-        """委派行标签：``我在 <agent> 里开始做``；未指名执行者时为``我在游戏里开始做``。"""
-        return f"我在 {agent} 里开始做" if agent else "我在游戏里开始做"
+        """委派行标签：``我在游戏里开始做``（执行者名省略的理由同 ``game_label``）。"""
+        del agent
+        return "我在游戏里开始做"
 
     @staticmethod
     def self_chat_label(game: str) -> str:
-        """她自己在游戏公屏说的话：``我在 <game> 游戏公屏说``。"""
-        return f"我在 {game} 游戏公屏说"
+        """她自己在游戏公屏说的话：``我在游戏公屏说``（游戏名省略的理由同 ``game_label``）。"""
+        del game
+        return "我在游戏公屏说"
 
     # ==================== 写入 ====================
 
@@ -243,7 +251,7 @@ class GameTimeline:
         """
         message = sanitize_internal_terms(message)
         label = self.game_label(game, event_type)
-        if self._throttled(label, notable):
+        if self._throttled(game, event_type, notable):
             return ""
         self._stage(note_turn(label, message, timestamp_ms or now_ms()), label=label, body=message)
         return message
@@ -326,18 +334,20 @@ class GameTimeline:
         """Planner 受理委派：构造"我在哪个游戏里开始做什么"的时间线行（直写时间线用）。"""
         return note_turn(self.delegation_label(agent), sanitize_internal_terms(instruction), now_ms())
 
-    def _throttled(self, label: str, notable: bool) -> bool:
+    def _throttled(self, game: str, event_type: str, notable: bool) -> bool:
         """该条是否已被同类压制：名单内类型、非高光，免费条数用完后不再写入。
 
-        只判游戏进展行（``游戏·<game>·<type>``）——名单收事件类型，遭遇行的
-        kind 与它同名时不受牵连。未到压制线时顺带递增免费计数；被压的条目不计数。
+        名单收事件类型，免费计数按（游戏, 类型）独立——行标签已不带游戏名，
+        压制键不能跟着丢游戏维度。遭遇行不经这里（``record_encounter`` 不调用）。
+        未到压制线时顺带递增免费计数；被压的条目不计数。
         """
-        if notable or not label.startswith("游戏·") or label.split("·")[-1] not in _THROTTLED_EVENT_TYPES:
+        if notable or event_type not in _THROTTLED_EVENT_TYPES:
             return False
-        seen = self._type_counts.get(label, 0)
+        key = f"{game}·{event_type}"
+        seen = self._type_counts.get(key, 0)
         if seen >= _REPEAT_EVENT_FREE_COUNT:
             return True
-        self._type_counts[label] = seen + 1
+        self._type_counts[key] = seen + 1
         return False
 
     def _stage(
@@ -466,22 +476,30 @@ class GameTimeline:
     def _is_urgent_label(label: str) -> bool:
         """事件行标签是否属于突发身体遭遇或待定夺/异常类游戏急事。"""
         parts = label.split("·")
-        if len(parts) != 3:
+        if len(parts) != 2:
             return False
         if parts[0] == "遭遇":
-            return parts[-1] in _URGENT_ENCOUNTER_KINDS
+            return parts[1] in _URGENT_ENCOUNTER_KINDS
         if parts[0] == "游戏":
-            return parts[-1] in _URGENT_GAME_EVENT_TYPES
+            return parts[1] in _URGENT_GAME_EVENT_TYPES
         return False
 
     @staticmethod
     def _is_state_line(label: str, body: str) -> bool:
-        """一条条目是否状态跃迁类：事件种类在册，或正文命中状态关键词；聊天行不参与。"""
+        """一条条目是否状态跃迁类：事件种类在册，或正文命中状态关键词；聊天行不参与。
+
+        正文带"未完成/没有完成"的失败行不按关键词进块：失败是事件不是状态快照
+        （成败另有"近期目标成败"段汇总），命中"完成"关键词属子串巧合。
+        """
         parts = label.split("·")
-        # 事件行标签形如 游戏·<game>·<kind> / 遭遇·<game>·<kind>；聊天行标签只有游戏名
-        if len(parts) != 3 or parts[0] not in ("游戏", "遭遇"):
+        # 事件行标签形如 游戏·<type> / 遭遇·<kind>；聊天行标签只有游戏名
+        if len(parts) != 2 or parts[0] not in ("游戏", "遭遇"):
             return False
-        return parts[-1] in _STATE_KINDS or any(keyword in body for keyword in _STATE_KEYWORDS)
+        if parts[-1] in _STATE_KINDS:
+            return True
+        if "未完成" in body or "没有完成" in body:
+            return False
+        return any(keyword in body for keyword in _STATE_KEYWORDS)
 
     # ==================== 观察工具回执 ====================
 

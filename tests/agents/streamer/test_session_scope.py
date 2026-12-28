@@ -270,7 +270,7 @@ async def test_begin_and_end_session_reset_all_session_state() -> None:
     scope.record_private_chat("[minecraft] 玩家（私聊，只发给我）：悄悄说")
     scope._unpersisted_turns.append(_turn("未落库", 1))
     scope._timeline_notes.append(
-        TimelineTurn(role="user", content="游戏·minecraft·milestone", message_type="game", timestamp_ms=1000)
+        TimelineTurn(role="user", content="游戏·milestone", message_type="game", timestamp_ms=1000)
     )
 
     await scope.begin_session()

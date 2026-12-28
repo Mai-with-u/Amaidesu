@@ -292,7 +292,7 @@ async def test_a3_and_a4_pit_trap_checks_own_recent_digging_and_explosions_befor
         [],
         proactive=True,
         game_batch=GameEventBatch(
-            events=("[21:43 遭遇·minecraft·attacked] 营地旁发生爆炸（已结束）", chat_line),
+            events=("[21:43 遭遇·attacked] 营地旁发生爆炸（已结束）", chat_line),
             fresh_chat=(chat_line,),
             player_notes=(PlayerNote(who="玩家甲", said=True, line=chat_line, timestamp_ms=ts),),
         ),

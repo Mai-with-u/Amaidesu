@@ -56,15 +56,15 @@ async def test_game_lines_carry_event_type_and_only_report_sets_pending() -> Non
     await bus.wait_until_drained()
     assert agent._proactive_signals.game_pending is True
     # 决策回合边界之前不进时间线：纯读历史里看不到事件行
-    assert "游戏·minecraft" not in "\n".join(
+    assert "游戏·milestone" not in "\n".join(
         getattr(turn, "content", "") for turn in (await agent._read_history() or [])
     )
 
     materials = await agent._scope.open_window()
     batch = materials.game_batch
     assert [turn.message_type for turn in materials.timeline_notes] == ["game", "game"]
-    assert "游戏·minecraft·milestone" in materials.timeline_notes[0].content
-    assert "游戏·minecraft·report" in materials.timeline_notes[1].content
+    assert "游戏·milestone" in materials.timeline_notes[0].content
+    assert "游戏·report" in materials.timeline_notes[1].content
     assert len(batch.events) == 2 and len(batch.fresh_chat) == 0
 
     # 已写入的条目不再出现在下一窗批次里（追加一次，不逐窗重放）
@@ -128,14 +128,14 @@ async def test_body_events_append_with_own_label_and_only_death_wakes(live_agent
 
     batch = agent._scope.drain_window()
     text = "\n".join(batch.events)
-    assert "遭遇·minecraft·attacked" in text and "正在被僵尸攻击（已命中 2 次）" in text
-    assert "遭遇·minecraft·attack_ended" in text and "摆脱了僵尸的攻击（共命中 2 次）（已结束）" in text
+    assert "遭遇·attacked" in text and "正在被僵尸攻击（已命中 2 次）" in text
+    assert "遭遇·attack_ended" in text and "摆脱了僵尸的攻击（共命中 2 次）（已结束）" in text
     # 身体事件只是素材，不促发决策
     assert agent._proactive_signals.game_pending is False
 
     await bus.emit(CoreEvents.GAME_BODY_DIED, _body("died", "角色倒下了：被苦力怕炸死"), source="maicraft_attention")
     await _wait_until(lambda: agent._proactive_signals.game_pending is True)
-    assert "遭遇·minecraft·died" in agent._scope.drain_window().events[0]
+    assert "遭遇·died" in agent._scope.drain_window().events[0]
 
 
 async def test_only_combat_reflex_marks_danger_window(live_agent) -> None:
@@ -165,6 +165,53 @@ async def test_only_combat_reflex_marks_danger_window(live_agent) -> None:
     )
     await _wait_until(lambda: len(agent._game_timeline._pending) == 3)
     assert agent._enter_welcome.last_danger_ms == 1_000
+
+
+async def test_reflex_start_and_finish_wake_planner_in_streamer_lead(live_agent) -> None:
+    """生存急事开始与结束：主播主控态下置位待定夺信号（原 attention_required 事件的唤醒改由本路径补齐）。"""
+    agent, bus = live_agent
+    await bus.emit(
+        CoreEvents.GAME_BODY_REFLEX_STARTED,
+        _body("reflex_started", "睡觉", reflex_in_danger=False),
+        source="maicraft_attention",
+    )
+    await _wait_until(lambda: agent._proactive_signals.game_pending is True)
+    assert agent._flush_kick.is_set() is True
+
+    # 按决策循环的消费纪律清掉已读信号，再看收尾那条是否同样唤醒
+    tick = agent._proactive_signals.read_for_tick(live=True)
+    agent._proactive_signals.confirm(TriggerKind.GAME, tick)
+    assert agent._proactive_signals.game_pending is False
+    await bus.emit(
+        CoreEvents.GAME_BODY_REFLEX_FINISHED,
+        _body("reflex_finished", "紧急反应结束", resolved=True, reflex_in_danger=False),
+        source="maicraft_attention",
+    )
+    await _wait_until(lambda: agent._proactive_signals.game_pending is True)
+
+
+class _GameLeadCoordinatorStub:
+    """假主控协调器：只表达"当前由游戏侧持主控"这一件事。"""
+
+    is_game_lead = True
+
+
+async def test_reflex_events_do_not_wake_planner_in_game_lead() -> None:
+    """游戏自主主控态下急事由游戏侧直接应急处置，主播侧不拉起规划器。"""
+    bus = EventBus()
+    agent = make_streamer_agent(event_bus=bus, lead_coordinator=_GameLeadCoordinatorStub())
+    agent._subscribe_events()
+    agent._live_active = True
+    try:
+        await bus.emit(
+            CoreEvents.GAME_BODY_REFLEX_STARTED,
+            _body("reflex_started", "自卫", reflex_in_danger=True),
+            source="maicraft_attention",
+        )
+        await _wait_until(lambda: len(agent._game_timeline._pending) == 1)
+        assert agent._proactive_signals.game_pending is False
+    finally:
+        await bus.cleanup()
 
 
 async def test_identical_lines_within_fold_window_merge_with_count(live_agent) -> None:
@@ -333,7 +380,7 @@ async def test_her_own_public_chat_enters_timeline_without_waking_her(live_agent
     materials = await agent._scope.open_window()
     batch = materials.game_batch
     assert [turn.content.split("] ", 1)[1] for turn in materials.timeline_notes] == ["你那儿还有蒲公英吗"]
-    assert "我在 minecraft 游戏公屏说]" in materials.timeline_notes[0].content
+    assert "我在游戏公屏说]" in materials.timeline_notes[0].content
     # 她自己的话不交回复器当"游戏里刚有人说的话"，也不算谁在游戏公屏开口
     assert batch.fresh_chat == () and batch.chat_speakers == () and batch.player_notes == ()
 

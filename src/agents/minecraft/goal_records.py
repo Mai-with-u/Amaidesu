@@ -74,9 +74,11 @@ def _streamer_label(run: GoalRun) -> str:
 
 
 def _streamer_summary_facts(summary: str) -> str:
-    """把 Mod 摘要里的冒号链拆成句读分明的分句：分句内容原样保留，只把分隔标点从冒号换成"；"。"""
-    segments = [segment.strip() for segment in summary.split("：") if segment.strip()]
-    return "；".join(segments)
+    """取 Mod 摘要冒号链的第一段：失败行给主播只说结果一句（"采集未完成"），
+    后面跟着的是 Mod 写给执行侧的排查分句枚举（为什么没成、试过什么），念给
+    观众是噪音，成败细节由游戏 Agent 自己消化。
+    """
+    return summary.split("：", 1)[0].strip()
 
 
 def is_use_on_air_misuse(run: GoalRun) -> bool:
@@ -136,12 +138,12 @@ def goal_failure_line(run: GoalRun) -> str:
     """目标没做成/只做了一半时给主播的一句话（milestone 事件用）；其余状态返回空串。
 
     给主播的行走中性事实白话：不点工具名（说目的，不说 ``maicraft:obtain`` 这类
-    能力 ID），Mod 摘要里的冒号链拆成分句序列，保留事实全要素（做了什么、结果、
-    数量缺口、Mod 写明的原因——没有就不编）；不带口语压缩与评价词。目标结束
-    （做成与没做成）都会经 ``finish_notice`` 注入游戏 Agent 自己的队列，主播侧
-    要等下一个决策回合才看得到——失败尤其值得当场说（场 65：压机问题驻留 63
-    分钟，她每次都晚一拍）。做成不在此列：委派交付已有 delivery 上报当场触发，
-    非委派的中间成果逐个播报会刷屏。
+    能力 ID），Mod 摘要只取冒号链第一段（结果一句）；冒号链后面跟着的是 Mod 写给
+    执行侧的排查分句枚举（试过什么、为什么没成），念给主播是噪音。不带口语压缩
+    与评价词。目标结束（做成与没做成）都会经 ``finish_notice`` 注入游戏 Agent 自己
+    的队列，主播侧要等下一个决策回合才看得到——失败尤其值得当场说（场 65：压机
+    问题驻留 63 分钟，她每次都晚一拍）。做成不在此列：委派交付已有 delivery 上报
+    当场触发，非委派的中间成果逐个播报会刷屏。
     """
     status = run.result_status
     unconfirmed_done = status == "done" and result_unconfirmed(run.summary)

@@ -20,6 +20,7 @@ from src.agents.minecraft.notice_router import (
     body_notice_content,
     route_body_event,
 )
+from src.agents.minecraft.attention_matrix import summarize
 from src.agents.minecraft.repeated_notice import notice_present, repeat_reference
 from src.modules.events.payloads.game import GamePayload
 from src.modules.llm.payload import Response
@@ -38,8 +39,8 @@ def test_route_table_channels_and_dispositions() -> None:
         "gear_broken": ("inject_if_busy", {"publish_material"}),
         "others_food_taken": ("inject_if_busy", {}),
         "player_body_language": ("wake_for_interaction", {}),
-        "temporary_task_started": ("attention_event", {"execution_context_prefix"}),
-        "temporary_task_finished": ("attention_event", {"urgent_marker", "already_resolved"}),
+        "temporary_task_started": ("inject_if_busy", set()),
+        "temporary_task_finished": ("inject_if_busy", {"urgent_marker"}),
     }
     for kind, (channel, flags) in expected.items():
         route = route_body_event(kind)
@@ -47,8 +48,6 @@ def test_route_table_channels_and_dispositions() -> None:
         assert route.dedup_content == ("dedup_content" in flags)
         assert route.publish_material == ("publish_material" in flags)
         assert route.urgent_marker == ("urgent_marker" in flags)
-        assert route.execution_context_prefix == ("execution_context_prefix" in flags)
-        assert route.already_resolved == ("already_resolved" in flags)
         if channel in ("carry_sky", "wake_even_idle", "wake_for_interaction", "inject_if_busy"):
             assert route.template and "{message}" in route.template, f"{kind} 的通道需要文案模板"
 
@@ -58,7 +57,7 @@ def test_chosen_death_routes_as_going_home_without_material() -> None:
     route = route_body_event("character_died", chosen_death=True)
     assert route.channel == "inject_if_busy" and route.publish_material is False
     content = body_notice_content(route, "Steve被杀死了", history=[], queue=[])
-    assert content.startswith("[身体] Steve被杀死了。") and "回重生点的办法，不是出事" in content
+    assert content.startswith("[遭遇] Steve被杀死了。") and "回重生点的办法，不是出事" in content
     assert route_body_event("need_unhandled", chosen_death=True).kind == "need_unhandled", "别的种类不受影响"
 
 
@@ -72,7 +71,7 @@ def test_unknown_kind_falls_back_to_attention_event() -> None:
 def test_body_notice_content_formats_template() -> None:
     route = route_body_event("character_died")
     content = body_notice_content(route, "摔死了", history=[], queue=[])
-    assert content.startswith("[身体] 摔死了。") and "复活后先 maicraft_observe(what=self)" in content
+    assert content.startswith("[遭遇] 摔死了。") and "复活后先 maicraft_observe(what=self)" in content
 
 
 def test_body_notice_content_dedups_need_unhandled_repeat() -> None:
@@ -91,11 +90,13 @@ def test_body_notice_content_dedups_need_unhandled_repeat() -> None:
     ), "角色死亡每次都是新事实，原样给"
 
 
-def test_attention_notice_prefixes_task_context_for_started() -> None:
-    started = attention_notice(route_body_event("temporary_task_started"), " Mod 原话：狼来了")
-    assert started.startswith("执行任务时")
-    finished = attention_notice(route_body_event("temporary_task_finished"), "Mod 原话：跑掉了")
-    assert not finished.startswith("执行任务时")
+def test_attention_notice_is_plain_streamer_summary() -> None:
+    """attention_event 兜底（未知种类）给主播的正文：白话化摘要，不带任务语境前缀。
+
+    急事开始与结束已改道 inject_if_busy 直接通知模型，主播侧那条由注意流采集器的遭遇行承担。
+    """
+    route = route_body_event("some_future_kind")
+    assert attention_notice(route, "Mod 原话：狼来了") == summarize("unknown", "some_future_kind", "Mod 原话：狼来了")
 
 
 # ---------------------------------------------------------------------------
@@ -208,7 +209,7 @@ def test_player_body_language_notice_says_it_is_social_and_how_to_answer() -> No
 
 
 def test_present_in_history_or_queue_only_when_the_exact_text_is_there() -> None:
-    content = "[身体] 饿了但没吃上：箱子没有"
+    content = "[遭遇] 饿了但没吃上：箱子没有"
     history = [{"role": "system", "content": "说明"}, {"role": "user", "content": content}]
 
     assert notice_present(content, history, [])

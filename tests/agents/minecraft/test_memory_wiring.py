@@ -1101,7 +1101,7 @@ async def test_game_lead_sees_and_invokes_streamer_memory_correct_and_receives_i
         )
         await _wait_until(lambda: len(llm.seen) > turns_before_stored and not agent.batch_active)
         stored_notice = str(history_messages(llm.seen[-1])[-1].get("content") or "")
-        assert "[身体] 往 PlayerA 放的木桶存进了 1 个 minecraft:diamond。" in stored_notice
+        assert "[遭遇] 往 PlayerA 放的木桶存进了 1 个 minecraft:diamond。" in stored_notice
         assert "（10, 64, 5）" not in stored_notice
 
         turns_before_took = len(llm.seen)
@@ -1121,7 +1121,7 @@ async def test_game_lead_sees_and_invokes_streamer_memory_correct_and_receives_i
         )
         await _wait_until(lambda: len(llm.seen) > turns_before_took and not agent.batch_active)
         took_notice = str(history_messages(llm.seen[-1])[-1].get("content") or "")
-        assert "[身体] 从 PlayerA 放的箱子（20, 64, 8）拿了 1 个 minecraft:oak_planks。" in took_notice
+        assert "[遭遇] 从 PlayerA 放的箱子（20, 64, 8）拿了 1 个 minecraft:oak_planks。" in took_notice
     finally:
         await agent.stop()
         await bus.cleanup()

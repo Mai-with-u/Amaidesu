@@ -1279,7 +1279,7 @@ async def test_e2e_live_commitment_ledger_delivery_progress_and_done_closure(
 
         def _mc_script(messages: List[Dict[str, Any]]) -> Response:
             joined = _texts(messages)
-            # 模型直接原封不动摘录游戏侧 [交付回执] / [身体] 中的句子传给 streamer_memory_correct，
+            # 模型直接原封不动摘录游戏侧 [交付回执] / [遭遇] 中的句子传给 streamer_memory_correct，
             # 实证与 MaicraftAttentionCollector -> StorageRecorder 落库的 game_events.message 逐字同源
             toss_match = re.search(r"\[交付回执\]\s*([^。]+)。", joined)
             if toss_match is not None and not progress_called[0]:
@@ -1301,7 +1301,7 @@ async def test_e2e_live_commitment_ledger_delivery_progress_and_done_closure(
                         )
                     ],
                 )
-            stored_match = re.search(r"\[身体\]\s*([^。]*存进了[^。]+)。", joined)
+            stored_match = re.search(r"\[遭遇\]\s*([^。]*存进了[^。]+)。", joined)
             if stored_match is not None and not done_called[0]:
                 done_called[0] = True
                 captured_quotes["done"] = stored_match.group(1)
@@ -1470,7 +1470,7 @@ async def test_e2e_live_commitment_ledger_delivery_progress_and_done_closure(
 
             # 3) 用真实 Mod 形态带括号坐标 (10, 64, 5) 的 others_things_touched(stored) 原始事件：
             #    MaicraftAttentionCollector 转发 -> StorageRecorder 落库第二条 item_delivery，
-            #    同一原始事件送给 MinecraftAgent._on_body_event -> 模型直接照抄 [身体] 调 done 立即结案
+            #    同一原始事件送给 MinecraftAgent._on_body_event -> 模型直接照抄 [遭遇] 调 done 立即结案
             turns_before_done = len(rig.minecraft_llm.seen)
             raw_stored_message = "往 PlayerA 放的木桶（10, 64, 5）存进了 1 个 minecraft:diamond"
             raw_stored_detail = {

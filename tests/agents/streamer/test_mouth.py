@@ -414,7 +414,10 @@ async def test_accidental_and_chosen_death_each_get_one_explanation_without_doub
 
 
 async def test_routine_hurt_and_sky_stay_silent_while_rare_sighting_reacts_and_wakes_planner() -> None:
-    """摔伤、挨打、天色、装备坏只留进即时反应的近期背景不叫唤；视野撞见稀有矿或强敌时即时反应惊呼并同步唤醒 Planner 委派。"""
+    """摔伤、挨打、天色、装备坏只留进即时反应的近期背景不叫唤；视野撞见稀有矿或强敌时即时反应惊呼并同步唤醒 Planner 委派。
+
+    生存急事开始（reflex_started）同样不当场叫唤，但按路由改道后的语义在主播主控态下唤醒规划器。
+    """
     mouth = MagicMock()
     reactions: List[tuple] = []
     mouth.react.side_effect = lambda key, text, **kw: reactions.append((key, text, kw))
@@ -436,7 +439,7 @@ async def test_routine_hurt_and_sky_stay_silent_while_rare_sighting_reacts_and_w
     await bus.wait_until_drained()
 
     assert reactions == []
-    assert agent._proactive_signals.game_pending is False
+    assert agent._proactive_signals.game_pending is True, "reflex_started 在主播主控态下唤醒规划器（即时反应仍不开口）"
     assert mouth.note_game.call_count == 6
 
     ore = BodyEventPayload(

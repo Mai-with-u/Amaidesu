@@ -39,7 +39,7 @@ async def test_character_death_tells_the_running_task_and_the_streamer() -> None
     await _wait_until(lambda: len(llm.seen) == 3)
 
     woken = _texts(llm.seen[-1])
-    assert "[身体] 角色死了" in woken and "目标保留着" in woken
+    assert "[遭遇] 角色死了" in woken and "目标保留着" in woken
     alerts = [
         call.args[1]
         for call in bus.emit.await_args_list
@@ -69,7 +69,7 @@ async def test_death_during_own_suicide_is_told_as_going_home() -> None:
     await _wait_until(lambda: len(llm.seen) == 3)
 
     woken = _texts(llm.seen[-1])
-    assert "[身体] Alex被杀死了" in woken and "回重生点的办法，不是出事" in woken
+    assert "[遭遇] Alex被杀死了" in woken and "回重生点的办法，不是出事" in woken
     alerts = [
         call.args[1].message
         for call in bus.emit.await_args_list

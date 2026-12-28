@@ -207,7 +207,7 @@ async def test_reconcile_parses_three_verdicts_when_mouth_spoke(
     verdict = await reconcile_with_mouth(
         candidate,
         mouth_entries=mouth_entries,
-        new_game_lines=["游戏·minecraft·milestone: 已进入新世界出生点河岸"],
+        new_game_lines=["游戏·milestone: 已进入新世界出生点河岸"],
         llm_service=llm,
     )
     assert verdict.action == expected_action
@@ -341,7 +341,7 @@ async def test_session65_2105_contradiction_bounces_planner_to_rethink_with_fres
     async def _fresh_ctx(_since_ms: int) -> dict[str, Any]:
         return {
             "mouth_just_said": ["诶，换到新世界啦，先在岸边站稳看看周围。"],
-            "latest_game_events": ["游戏·minecraft·milestone: 已进入新世界出生点河岸"],
+            "latest_game_events": ["游戏·milestone: 已进入新世界出生点河岸"],
             "latest_scene": "在新世界的河岸边，白天，晴。",
         }
 

@@ -121,14 +121,14 @@ async def test_game_reports_and_delegations_enter_timeline_in_time_order(store: 
     assert [getattr(turn, "message_id", "") or "note" for turn in view] == ["m1", "note", "m2", "m5"]
     # 行首是发生时刻的钟点，写入后不再变化
     assert view[1].message_type == GAME_MESSAGE_TYPE
-    assert view[1].content.endswith(" 游戏·minecraft·report] 木头砍好了")
+    assert view[1].content.endswith(" 游戏·report] 木头砍好了")
 
     # 读历史不改任何状态：再读一遍逐字一致（落时间线只发生在窗边界）
     assert await agent._read_history() == view
 
     agent._record_delegation("minecraft", "去砍点木头")
     later = await agent._read_history()
-    assert later[: len(view)] == view and later[-1].content.endswith("我在 minecraft 里开始做] 去砍点木头")
+    assert later[: len(view)] == view and later[-1].content.endswith("我在游戏里开始做] 去砍点木头")
 
     await bus.emit(CoreEvents.LIVE_STARTED, LiveStartedPayload(live_session_id=2), source="test")
     await bus.wait_until_drained()

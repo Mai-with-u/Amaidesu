@@ -114,7 +114,7 @@ def _cycle_turn(index: int) -> TimelineTurn:
     if kind == 2:
         return TimelineTurn(role="user", content="左边那个是不是铁矿", sender_name="小鱼", message_id=message_id)
     if kind == 3:
-        return note_turn("游戏·minecraft·report", _REPORT, 0)
+        return note_turn("游戏·report", _REPORT, 0)
     if kind == 4:
         return TimelineTurn(role="user", content="刚来，这是在干嘛", sender_name="路人甲", message_id=message_id)
     if kind == 5:
@@ -131,7 +131,7 @@ def _cycle_turn(index: int) -> TimelineTurn:
         return TimelineTurn(role="assistant", content="谢谢老王！钻石我尽力，挖不到别怪我。")
     if kind == 8:
         return TimelineTurn(role="user", content="下面有岩浆小心点", sender_name="阿杰", message_id=message_id)
-    return note_turn("游戏·minecraft·里程碑", "到达深板岩层", 0)
+    return note_turn("游戏·里程碑", "到达深板岩层", 0)
 
 
 def _session(length: int) -> List[Any]:

@@ -30,4 +30,4 @@ def repeat_reference(message: str) -> str:
     """只留一句指回前面那条的通知：说明是同一件事、没有新变化，不再抄一遍正文。"""
     head, separator, _rest = message.partition("：")
     label = head if separator and len(head) <= _MAX_LABEL_CHARS else _GENERIC_LABEL
-    return f"[身体] 「{label}」和前面那条 [身体] 通知一模一样，没有新变化。"
+    return f"[遭遇] 「{label}」和前面那条 [遭遇] 通知一模一样，没有新变化。"

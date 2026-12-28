@@ -162,7 +162,7 @@ async def test_interactions_never_reach_her_timeline_or_wake_her() -> None:
         assert agent._proactive_signals.game_pending is False
         materials = await agent._scope.open_window()
         assert [note.content.split("] ", 1)[1] for note in materials.timeline_notes] == ["来就来"]
-        assert "我在 minecraft 游戏公屏说" in materials.timeline_notes[0].content
+        assert "我在游戏公屏说" in materials.timeline_notes[0].content
         batch = materials.game_batch
         assert batch.fresh_chat == () and batch.chat_speakers == () and batch.player_notes == ()
     finally:

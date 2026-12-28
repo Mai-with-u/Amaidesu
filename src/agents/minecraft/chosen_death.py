@@ -41,7 +41,7 @@ CHOSEN_DEATH_LINE = (
 
 #: 给模型的通知模板（``{message}`` 是 Mod 原话）
 CHOSEN_DEATH_NOTICE = (
-    "[身体] {message}。这是你自己用 suicide 死的，回重生点的办法，不是出事。"
+    "[遭遇] {message}。这是你自己用 suicide 死的，回重生点的办法，不是出事。"
     "Mod 挂出死亡恢复决策时选重生；复活后先 maicraft_observe(what=self) 看一眼在哪，接着做手上的事。"
 )
 

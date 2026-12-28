@@ -205,8 +205,12 @@ def test_goal_failure_line_names_failure_with_summary() -> None:
     assert "只做了一半" in goal_failure_line(partial)
 
 
-def test_goal_failure_line_splits_summary_colon_chain_into_clauses() -> None:
-    """Mod 摘要的冒号链拆成句读分明的分句，内容原样保留；没写目的时说去掉前缀的能力名。"""
+def test_goal_failure_line_keeps_only_first_summary_segment() -> None:
+    """Mod 摘要的冒号链只取第一段：主播拿结果一句；后面跟着的排查分句是 Mod 写给执行侧的，不转主播。
+
+    场 107 实例（改前全量转主播）：「采集未完成：采集没有完成；要采的那格已经是空的；
+    方块不在了，或者那时候看到的位置现在没有东西」→ 改后只留「采集未完成：采集没有完成」。
+    """
     chained = _run(
         state="done",
         purpose="挖够 22 红石",
@@ -214,8 +218,20 @@ def test_goal_failure_line_splits_summary_colon_chain_into_clauses() -> None:
     )
     line = goal_failure_line(chained)
     assert "挖够 22 红石未完成" in line
-    assert "拿东西没有完成；有几个没弄齐；还差 22" in line
+    assert "拿东西没有完成" in line
+    assert "有几个没弄齐" not in line and "还差 22" not in line
     assert "maicraft:" not in line
+
+    harvest = _run(
+        state="done",
+        purpose="采集",
+        result={
+            "status": "failed",
+            "summary": "采集没有完成：要采的那格已经是空的；方块不在了，或者那时候看到的位置现在没有东西",
+        },
+    )
+    harvest_line = goal_failure_line(harvest)
+    assert harvest_line == "采集未完成：采集没有完成"
 
     no_purpose = _run(state="done", result={"status": "failed", "summary": "附近没有水源"})
     assert goal_failure_line(no_purpose).startswith("gather未完成")

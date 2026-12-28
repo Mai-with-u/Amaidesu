@@ -171,14 +171,14 @@ async def test_replier_renders_chapter_line_verbatim() -> None:
     llm.generate = AsyncMock(return_value=Response(success=True, content="好"))
     replier = Replier(config={"history_items": 0}, llm_service=llm, prompt_service=prompt)
     chapter = TimelineTurn(role="user", content="[前情提要·第 1 章]\n主播: 答应唱歌", message_type=CHAPTER_MESSAGE_TYPE)
-    note = note_turn("游戏·minecraft·report", "交付: 木头砍好了", 0)
-    assert note.message_type == GAME_MESSAGE_TYPE and note.content == "[游戏·minecraft·report] 交付: 木头砍好了"
+    note = note_turn("游戏·report", "交付: 木头砍好了", 0)
+    assert note.message_type == GAME_MESSAGE_TYPE and note.content == "[游戏·report] 交付: 木头砍好了"
     plan = DecisionPlan(should_reply=True, target="", topic_summary="唱歌", reply_guidance="兑现")
     await replier.generate(plan, [], history=[chapter, note])
     dialogue = next(
         call.kwargs["dialogue_prompt"] for call in prompt.render.call_args_list if "dialogue_prompt" in call.kwargs
     )
-    assert dialogue == "[前情提要·第 1 章]\n主播: 答应唱歌\n[游戏·minecraft·report] 交付: 木头砍好了"
+    assert dialogue == "[前情提要·第 1 章]\n主播: 答应唱歌\n[游戏·report] 交付: 木头砍好了"
 
 
 # ---- 章节层上限与前情目录 ----

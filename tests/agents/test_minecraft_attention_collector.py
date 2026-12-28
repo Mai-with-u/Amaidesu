@@ -164,6 +164,13 @@ def test_hurt_and_dimension_change_are_encounters_and_reminders_stay_silent() ->
             "被威胁，插入自卫：打点在 3, 64, -9",
             "先放下手上的事：被怪盯上了，先自卫",
         ),
+        # 内部步骤码（Mod 写给执行侧的状态机码）不进叙事：整句白话里只丢码那截
+        (
+            "reflex_started",
+            "temporary_task_started",
+            "生存需求「夜晚」插进临时任务，睡觉，CHOOSE_BED",
+            "先放下手上的事：生存需求「夜晚」插进临时任务，睡觉",
+        ),
         (
             "reflex_started",
             "temporary_task_started",

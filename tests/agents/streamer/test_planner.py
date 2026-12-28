@@ -328,8 +328,8 @@ async def test_context_assembly_paths() -> None:
         forced=True,
         # 事实块随批次由时间线携带（facts_text），planner 不再自己从行提取
         game_batch=GameEventBatch(
-            events=("[20:01 游戏·minecraft·report] 刚挖到钻石",),
-            facts_text="[20:01 游戏·minecraft·report] 刚挖到钻石",
+            events=("[20:01 游戏·report] 刚挖到钻石",),
+            facts_text="[20:01 游戏·report] 刚挖到钻石",
         ),
     )
     reference = _reference_message(llm)["content"]
