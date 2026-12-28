@@ -53,7 +53,6 @@ class AgentDeps:
     embedding_setup: Optional[Any] = None
     privacy_service: Optional[Any] = None
     storage_recorder: Optional[Any] = None
-    context_assembler_config: Optional[Any] = None
     task_tracker: Optional[Any] = None
     task_records: Optional[Any] = None
     # 动态主从协调器（组合根单例；主播与支持自主领航的游戏 Agent 按需接收并绑定回调）

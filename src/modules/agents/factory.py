@@ -56,7 +56,6 @@ _STREAMER_SERVICE_DEPS_FIELDS: tuple[str, ...] = (
     "lead_coordinator",
     "maigo_lifecycle",
     "maigo_agent_view",
-    "context_assembler_config",
 )
 _STREAMER_SPEECH_DEPS_FIELDS: tuple[str, ...] = ("speech_config", "tts_engine", "subtitle_service")
 
@@ -147,7 +146,7 @@ def instantiate_agent(
       session_manager / database（各域仓储统一从它的属性拆出：rundown /
       对话历史 chat / sessions / topics / viewers / commitments / archive /
       social_facts / memory_index / memory_cue_log / events 等）/
-      embedding_setup / context_assembler_config / task_records（委派渲染的
+      embedding_setup / task_records（委派渲染的
       机器状态查询源）。database 为 None 时对应能力降级（缺失 = 对话历史
       读取整体短路，Planner/Replier 无历史上下文；承诺/档案仓储缺失 =
       承诺表读写整体关闭；索引仓储缺失 = 记忆检索索引不补算），

@@ -66,7 +66,6 @@ SERVICES: dict[str, Any] = {
     "session_manager": object(),
     "database": _full_database(),
     "privacy_service": object(),
-    "context_assembler_config": None,
     "task_tracker": object(),
 }
 

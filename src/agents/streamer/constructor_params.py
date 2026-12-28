@@ -129,9 +129,6 @@ class StreamerServices:
     """MaiGO 生命周期入口（签出/签入、信令回调绑定）；未注入时保持单机记忆链路。"""
     maigo_agent_view: Optional[Any] = None
     """MaiGO 播中视图（冻结简报/虚拟话头卡/熟人映射读取）；未注入时为 None。"""
-    context_assembler_config: Optional[Any] = None
-    """上下文组装器配置（[agents.streamer.context] 子段）。当前装配体不读它——
-    Planner 的组装开关直接读 ``config.context``；此项的去留待单独立项裁定。"""
 
 
 @dataclass(slots=True)

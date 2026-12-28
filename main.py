@@ -1086,8 +1086,6 @@ async def _assemble_app_components(
                 privacy_service=built.get("privacy_service"),
                 # 存储账本：主播 Agent 据此编排下播收尾
                 storage_recorder=built["storage_recorder"],
-                # 组合根无独立 context 组装配置来源：显式 None（Planner 走内置默认）
-                context_assembler_config=None,
                 task_tracker=built.get("task_tracker"),
                 task_records=built["task_records"],
                 lead_coordinator=built.get("lead_coordinator"),

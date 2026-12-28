@@ -174,7 +174,6 @@ _STREAMER_PACK_FIELDS: Dict[str, frozenset[str]] = {
             "lead_coordinator",
             "maigo_lifecycle",
             "maigo_agent_view",
-            "context_assembler_config",
         }
     ),
     "speech_chain": frozenset({"speech_config", "tts_engine", "subtitle_service"}),
