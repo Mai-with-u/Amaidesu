@@ -121,14 +121,13 @@ class PromptBlocks:
         return self.NO_GAME_RULES
 
     def _inside_jokes_block(self) -> str:
-        """人物设定档案与老梗栏渲染：都放进「她是谁」一节，整场不随表变化，与人设一起吃前缀缓存。"""
+        """人物设定档案与老梗栏渲染：都放进「她是谁」一节，整场不随表变化，与人设一起吃前缀缓存。
+
+        设定档案末尾的防背书守则由 talk/profile.py 的渲染器附上，这里不再追加同义的一句。
+        """
         blocks: List[str] = []
         if self._persona_profile:
-            blocks.append(
-                f"{self._persona_profile}\n\n"
-                "（以上设定档案是她自己的真实底子：自我介绍环节、相关话头展开、或观众问起她的来历/外形/身份时"
-                "自然拿来聊；平时聊别的事时不硬扯设定词。）"
-            )
+            blocks.append(self._persona_profile)
         text = self._inside_jokes.strip()
         if text:
             blocks.append("## 直播间老梗（运营者写的；观众提起时才接，别自己翻出来，冷场时也别拿来凑话）\n" + text)

@@ -151,7 +151,11 @@ async def test_reply_to_player_replaces_the_no_target_line() -> None:
 
 
 async def test_own_first_person_is_anchored_while_talking_about_a_game_player() -> None:
-    """第 95 场回归：要点写“我房子旁边”、对象是玩家 ChangingSelf 时，输入必须把“我”锚定为主播、并保留玩家原话。"""
+    """第 95 场回归：要点写“我房子旁边”、对象是玩家 ChangingSelf 时，玩家原话完整保留、解说批守住现场要点范围。
+
+    「我」锚定为第一人称的规矩由 amaidesu_replier 模板承载（tests/agents/prompt_rules.py 的
+    replier-first-person-anchor 驻守），输入侧不再另附同义的人称行。
+    """
     replier, prompt = _replier()
     original = "你的烧烤摊可以搬到你房子旁边，不要在机器区域占空间"
     note = PlayerNote(
@@ -169,13 +173,12 @@ async def test_own_first_person_is_anchored_while_talking_about_a_game_player() 
         plan, [], game_chat=[f"[minecraft] 玩家 ChangingSelf：{original}"], game_people=[note], reply_to="ChangingSelf"
     )
     turn = _turn_kwargs(prompt)
-    assert "人称: 发言要点里的「我/我的」指你自己，保持第一人称" in turn["plan"]
     assert original in turn["game_people_section"]
+    assert "ChangingSelf建议把烧烤摊搬到我房子旁边" in turn["plan"]
 
     await replier.generate(plan, [], reply_to="ChangingSelf", commentary=True)
     commentary_turn = _turn_kwargs(prompt)
-    assert "要点里的「我/我的」指主播本人，保持第一人称" in commentary_turn["game_turn_rules"]
-    assert "面向直播间观众用第三人称指代游戏内同伴本人" in commentary_turn["game_turn_rules"]
+    assert "只按这条现场要点用自然口语讲给观众听，不额外发挥" in commentary_turn["game_turn_rules"]
 
 
 async def test_people_section_keeps_the_latest_three_and_moves_fresh_chat_out_of_game_chat() -> None:

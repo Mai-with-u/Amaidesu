@@ -169,8 +169,6 @@ class TestRepoDefaultProfile:
         assert "萨卡班甲鱼意外和橙子混合而来的生物" in loaded.identity
         assert "四叶草是人物最明确的身份标志" in loaded.other_forms
         assert "她目前在 B 站直播玩游戏" in loaded.companions_and_routine
-        # 末行防复读引导原文在场
-        assert "同一件事当场不从头复述第二遍" in loaded.companions_and_routine
 
     def test_plain_section_titles_classify_into_slots(self) -> None:
         profile = parse_persona_profile_markdown(

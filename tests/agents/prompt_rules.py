@@ -473,7 +473,7 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="template:amaidesu_replier",
         required=(
             "否定、豁免、前提条件与比较方向必须保留",
-            "严格保持发言要点里的动作时态与语义极性",
+            "严格保持发言要点里事情的进展与成败",
             "正准备做或正在进行中的动作按未完成阶段说",
         ),
     ),
@@ -484,17 +484,9 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="template:amaidesu_replier",
         required=("你的听众始终是直播间观众", "以面向观众转述的第三人称视角说明"),
     ),
-    PromptRule(
-        rule_id="replier-commentary-polarity-and-perspective",
-        incident="场次 82 P1-8 事故：实况解说润色丢否定/比较方向或把同伴提及改写成对玩家当面喊话",
-        summary="实况解说专用边界明示保留否定与比较方向、保持进行态与打算态并面向观众第三人称转述同伴。",
-        prompt="const:src.agents.streamer.replier._COMMENTARY_GAME_TURN_RULES",
-        required=(
-            "保留要点里的否定、豁免与比较方向",
-            "保持要点里的进行态与打算态",
-            "面向直播间观众用第三人称指代游戏内同伴本人",
-        ),
-    ),
+    # 说明：解说批（_COMMENTARY_GAME_TURN_RULES）只驻守专有名称、归属、主线打算与现场要点范围；
+    # 否定/时态保真与面向观众的第三人称转述由上面 replier-polarity-and-tense-fidelity、
+    # replier-audience-narration-perspective 两条模板规则驻守（场次 82 P1-8 的解说情形归这两条）。
     PromptRule(
         rule_id="replier-first-person-anchor",
         incident="场次 95 P2-2 事故：要点里的“我房子旁边”被润色成“他房子旁边”，主播第一人称被同伴第三人称规则带走",

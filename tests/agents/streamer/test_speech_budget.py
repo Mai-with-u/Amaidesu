@@ -209,13 +209,14 @@ async def test_no_game_omits_game_rules_and_section() -> None:
     )
 
 
-async def test_persona_profile_is_appended_with_usage_note() -> None:
+async def test_persona_profile_section_passes_profile_through_without_extra_note() -> None:
+    """档案段原样透传进 system，回复器不再自行追加"真实底子"守则——那句守则由 talk/profile.py 渲染器附在档案末尾。"""
     replier, _, prompt = _modal_replier(
         Response(success=True, content="好耶", request_id="r"), persona_profile="身份与来历：测试设定"
     )
     await replier.generate(_plan(), [])
     section = _rendered(prompt, "amaidesu_replier_system")["persona_profile_section"]
-    assert section.startswith("\n\n身份与来历：测试设定\n") and "聊别的事时不硬扯" in section
+    assert section == "\n\n身份与来历：测试设定"
 
 
 async def test_runaway_truncation_keeps_first_sentence_with_merged_reply_to_names() -> None:
@@ -365,7 +366,6 @@ async def test_commentary_purifies_turn_input_and_preserves_item_spec_names() ->
     assert "本条解说涉及的游戏同伴: 同伴甲（面向直播间观众用第三人称转述，对方听不见直播口播）" in turn["plan"]
     assert "刚在游戏里找过她" not in turn["plan"]
     assert "原样保留" in turn["game_turn_rules"]
-    assert "进行态与打算态" in turn["game_turn_rules"]
     assert "同伴协助过的成果不说成独自完成" in turn["game_turn_rules"]
     assert "主线打算或向同伴的报备信息" in turn["game_turn_rules"]
     assert "不念原始游戏状态读数" not in turn["game_turn_rules"]

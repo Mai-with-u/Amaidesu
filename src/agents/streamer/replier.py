@@ -74,11 +74,9 @@ _SPEECH_STYLE_RULE = {
         "像真人主播跟朋友唠嗑，不像写稿：围绕这一个话头自然说两三句，把细节或你觉得好玩的地方讲出来，说完自然停住。"
     ),
 }
-# 设定档案的注入守则：只跟着档案一起出现，没配档案时不占提示词预算
-_PROFILE_USAGE_NOTE = "这些是关于你自己的真实底子：自我介绍、话头聊到或观众问起时自然拿出来，聊别的事时不硬扯。"
 # 每轮回复要求里的篇幅节奏
 _PACE_RULE = {
-    "play": "多数话就一句，说完就停，",
+    "play": "多数话就一句，",
     "talk": "这一轮围绕一个话头说两三个短句，有起头、有细节、有你自己的反应，",
 }
 # 游戏专属的规矩与要求：没启用游戏时整条省略，纯杂谈场不出现游戏用语。
@@ -95,16 +93,13 @@ _GAME_TURN_RULES = (
     "观众主动问起或数字本身构成笑点与剧情时可照实说。\n"
 )
 # 游戏实况解说专用边界：游戏侧已把原始读数压成现场要点，回复器只按要点自然口播，
-# 保留否定与比较极性、进行态/打算态、事实归属、主线打算与向同伴的报备信息，
-# 保持面向直播间观众的第三人称转述视角，并原样保留专有规格名，不做二次数字改译
+# 原样保留专有规格名不做二次数字改译，如实保留归属与主线打算、向同伴的报备信息；
+# 否定/时态保真与面向直播间观众的第三人称转述由输入模板的每轮要求统一承载，这里不再重复
 _COMMENTARY_GAME_TURN_RULES = (
     "发言要点里写到的物品、设备与机关专有名称（包括自带型号或规格的写法）必须原样保留，不要改写或换算其中的数字；"
-    "压缩口语时保留要点里的否定、豁免与比较方向，不把肯定与否定或优劣强弱说反；"
-    "保持要点里的进行态与打算态，未完成的途中进展或后续打算不得改写成已到达或已完成；"
     "如实保留归属，同伴协助过的成果不说成独自完成；"
     "要点里带出的主线打算或向同伴的报备信息要一并保留，不要顺手裁掉；"
-    "要点里的「我/我的」指主播本人，保持第一人称，不把主播自己的处境和主语改成他/她；"
-    "面向直播间观众用第三人称指代游戏内同伴本人，只按这条现场要点用自然口语讲给观众听，不额外发挥。\n"
+    "只按这条现场要点用自然口语讲给观众听，不额外发挥。\n"
 )
 # 聊天记录只带最近这么多条原文（与 StreamerConfig.replier_history_items 默认值对齐）；0 = 带整份历史
 _DEFAULT_HISTORY_ITEMS = 14
@@ -252,9 +247,10 @@ class Replier:
         self._talk_speech_max_chars: int = int(
             self._config.get("talk_speech_max_chars", _DEFAULT_TALK_SPEECH_MAX_CHARS)
         )
-        # 结构化人物设定档案（本地文件渲染出的整段）：整场静态，拼在"你是谁"末尾吃前缀缓存
+        # 结构化人物设定档案（本地文件渲染出的整段，末尾已带 talk/profile.py 渲染器附的守则）：
+        # 整场静态，拼在"你是谁"末尾吃前缀缓存
         profile_text = str(self._config.get("persona_profile", "") or "").strip()
-        self._persona_profile_section: str = f"\n\n{profile_text}\n{_PROFILE_USAGE_NOTE}" if profile_text else ""
+        self._persona_profile_section: str = f"\n\n{profile_text}" if profile_text else ""
         # 有没有启用游戏：支持布尔值或无参查询回调（运行期随工具表装配态动态生效）
         raw_has_game = self._config.get("has_game", True)
         self._has_game_source: Any = raw_has_game if callable(raw_has_game) else bool(raw_has_game)
@@ -1512,7 +1508,6 @@ def _render_plan_text(
             )
     return (
         f"{target_line}"
-        "人称: 发言要点里的「我/我的」指你自己，保持第一人称；游戏同伴用第三人称只用于指同伴本人。\n"
         f"topic_summary: {plan.topic_summary or '（无特定话题）'}\n"
         f"reply_guidance: {plan.reply_guidance or '（无额外指引）'}\n"
     )
