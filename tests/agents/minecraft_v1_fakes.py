@@ -676,7 +676,7 @@ class ScriptLlm:
     async def generate(self, messages: List[Dict[str, Any]], **kwargs: Any) -> Response:
         self.seen.append([dict(message) for message in messages])
         self.tools_given.append(list(kwargs.get("tools") or []))
-        # 真实的模型调用总要等网络、让出事件循环；替身也让出一次，与推理并行的后台任务（如后台折叠）才推进得了
+        # 真实的模型调用总要等网络、让出事件循环；替身也让出一次，与推理并行的后台任务才推进得了
         await asyncio.sleep(0)
         # 剧本收 profile 参数（可选分流主档与专用档，如图纸生成的 minecraft_builder）：
         # 按剧本声明的参数个数自适应——单参剧本（既有大量用例）不感知 profile，双参剧本可分流

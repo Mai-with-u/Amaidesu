@@ -382,14 +382,14 @@ class WaitingMixin:
                 return result
             if history.trim(messages, self._history_archive, excess=tokens - budget.target, keep=keep):
                 self._prefix_guard.expect_rewrite("旧操作已移至原文查询")
-                self._skill_support.note_context_folded()
+                self._skill_support.note_context_evicted()
                 result = render()
         # 最近的一组也可能含超长回执。保留调用与回执配对，仅将无法装入的正文改成可分页读取的原文引用。
         tokens = self._request_budget.measure([*messages, *result], tools)
         if tokens > budget.budget:
             if history.fit_latest(messages, self._history_archive, excess=tokens - budget.budget):
                 self._prefix_guard.expect_rewrite("超长工具结果改为原文引用")
-                self._skill_support.note_context_folded()
+                self._skill_support.note_context_evicted()
             tokens = self._request_budget.measure([*messages, *result], tools)
             if tokens > budget.budget:
                 self._logger.warning(f"固定输入和当前状态仍超预算：{tokens}/{budget.budget}，继续发送现有信息")

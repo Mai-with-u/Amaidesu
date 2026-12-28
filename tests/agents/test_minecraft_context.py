@@ -104,7 +104,7 @@ async def test_game_loop_continues_past_fifty_steps(used_steps: int) -> None:
 
 
 async def test_over_budget_stows_oldest_records_instead_of_waiting_for_a_summary() -> None:
-    """开着后台折叠时超预算不等摘要：最老的大条回执当场换成占位、原文进块库，这一步直接行动、不调摘要模型。"""
+    """超预算时直接移出旧记录不等摘要：最老的大条回执当场换成占位、原文进块库，这一步直接行动、不调摘要模型。"""
     llm = MagicMock()
     llm.generate = AsyncMock(return_value=Response(success=True, content="施工已核验，目标完成", finish_reason="stop"))
     agent = assemble_minecraft_agent(config=MinecraftConfig(context=MinecraftContextConfig(max_tokens=24000)), llm=llm)

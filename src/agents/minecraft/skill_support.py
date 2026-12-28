@@ -165,20 +165,20 @@ class SkillSupport:
 
         # 短窗防重读：skill_name -> (最近成功读取时的步号, 读取时的移出纪元)
         self._recent_reads: Dict[str, Tuple[int, int]] = {}
-        self._fold_epoch: int = 0
+        self._eviction_epoch: int = 0
 
     # ==================================================================
     # 短窗防重读控制（由宿主在移出旧记录或开始新任务时通知）
     # ==================================================================
 
-    def note_context_folded(self) -> None:
+    def note_context_evicted(self) -> None:
         """历史移出旧记录时递增纪元，允许模型按需重新读取已移出的技能全文。"""
-        self._fold_epoch += 1
+        self._eviction_epoch += 1
 
     def reset_read_window(self) -> None:
         """新任务开局或重开对话时清空短窗防重读记录，保证新上下文里首次读取总能拿到全文。"""
         self._recent_reads.clear()
-        self._fold_epoch = 0
+        self._eviction_epoch = 0
 
     # ==================================================================
     # 按连接缓存的装载资料与自建技能同步
@@ -551,7 +551,7 @@ class SkillSupport:
             if record is not None:
                 last_step, last_epoch = record
                 elapsed = current_step - last_step
-                if last_epoch == self._fold_epoch and 0 <= elapsed <= self._reread_guard_steps:
+                if last_epoch == self._eviction_epoch and 0 <= elapsed <= self._reread_guard_steps:
                     return {
                         "success": True,
                         "name": name,
@@ -564,7 +564,7 @@ class SkillSupport:
 
         result = await self.read_skill(name)
         if result.get("success") is True and current_step is not None:
-            self._recent_reads[name] = (current_step, self._fold_epoch)
+            self._recent_reads[name] = (current_step, self._eviction_epoch)
         return result
 
     async def _handle_upsert(self, args: Dict[str, Any]) -> Dict[str, Any]:

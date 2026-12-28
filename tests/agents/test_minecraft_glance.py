@@ -64,8 +64,8 @@ async def test_look_around_and_remember_a_place_end_to_end() -> None:
     assert opening, "新任务开局附上宿主代读的资料"
     message = first[opening[0]]
     assert message["role"] == "user" and "看一眼周围并记住一个地点" in str(first[opening[0] - 1]["content"])
-    # 每项一段"### 调用名 参数"，读取顺序不变；时效标注与来历说明同段写在消息开头（后台折叠保留消息
-    # 开头时标注随之保留），不在末尾独立成段——末尾独立段会被历史折叠吞掉（生成时一次写入，之后不改写该消息）
+    # 每项一段"### 调用名 参数"，读取顺序不变；时效标注与来历说明同段写在消息开头（按预算移出旧记录时
+    # 保留消息开头，标注随之保留），不在末尾独立成段——生成时一次写入，之后不改写该消息
     head_part = message["content"][0]
     read_parts = message["content"][1:]
     read_tools = [

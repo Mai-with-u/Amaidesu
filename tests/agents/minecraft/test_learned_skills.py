@@ -152,9 +152,9 @@ async def test_learned_skill_crud_limits_readonly_guard_and_reread_window(tmp_pa
     assert len(remote_reads) == 1
 
     # 上下文移出旧记录后允许重新读回全文
-    support.note_context_folded()
-    after_fold = await support.handle_skill_tool({"name": "auto_smelter"}, current_step=9)
-    assert after_fold["success"] is True and "把原料放进北侧进料箱" in after_fold["content"]
+    support.note_context_evicted()
+    after_evict = await support.handle_skill_tool({"name": "auto_smelter"}, current_step=9)
+    assert after_evict["success"] is True and "把原料放进北侧进料箱" in after_evict["content"]
 
     # 超过 10 轮后也允许重新读回全文
     after_window = await support.handle_skill_tool({"name": "auto_smelter"}, current_step=25)

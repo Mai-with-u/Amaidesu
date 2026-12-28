@@ -314,7 +314,7 @@ def _hidden_from_settings(api_key: str) -> bool:
 # 未登记的字段独立成行；键名拼错只会导致该字段不成组，不影响其它功能。
 _FIELD_ROW_LAYOUT: dict[str, tuple[str, str]] = {
     # ── agents 域 ──
-    # Minecraft：上下文预算与整理折叠线
+    # Minecraft：上下文预算与整理
     "agents.agents.minecraft.context.window_ratio": ("budget", "预算"),
     "agents.agents.minecraft.context.max_tokens": ("budget", "预算"),
     "agents.agents.minecraft.context.prepare_ratio": ("budget", "预算"),
