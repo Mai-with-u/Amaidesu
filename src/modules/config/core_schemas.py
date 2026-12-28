@@ -178,6 +178,95 @@ class EventHistoryConfig(BaseConfig):
 # ---------------------------------------------------------------------------
 
 
+# 句间缓冲下限的默认值（毫秒）：配置 Schema 默认与音频侧的播放器构造默认、
+# 子进程回退共用这一个定义，改一处全链同步；取值依据见下方字段 description
+SENTENCE_GAP_MIN_BUFFER_MS = 4000
+
+
+class StreamingPlaybackParams(BaseConfig):
+    """流式 TTS 播放参数（各引擎 ``playback`` 子段共用）"""
+
+    mode: Literal["none", "fixed", "adaptive", "full"] = Field(
+        default="fixed",
+        title="预缓冲模式",
+        description=(
+            "none=首块到达即播；fixed=攒够 fixed_prebuffer_ms 或到句尾；"
+            "adaptive=按文本长度、历史时长、首包延迟与 RTF 动态预测起播时机；"
+            "full=等整句生成完再播放。默认 fixed+2500ms 保持原有行为"
+        ),
+    )
+    fixed_prebuffer_ms: int = Field(
+        default=2500,
+        ge=0,
+        le=60000,
+        title="固定预缓冲",
+        description="fixed 模式的音频预缓冲时长（毫秒）；默认 2500 与原有播放器阈值一致",
+        json_schema_extra={"x-ui-advanced": True},
+    )
+    max_wait_ms: int = Field(
+        default=5000,
+        ge=100,
+        le=120000,
+        title="最大开口等待",
+        description=(
+            "adaptive 模式的开口等待上限（毫秒，从 Provider 发起合成请求起算，含重试）；"
+            "到期仍无法保证连续播放时按降级策略处理，并明确记录超时日志"
+        ),
+    )
+    safety_margin_ms: int = Field(
+        default=500,
+        ge=0,
+        le=10000,
+        title="安全缓冲余量",
+        description="adaptive 预测连续播放时额外保留的音频缓冲（毫秒）",
+        json_schema_extra={"x-ui-advanced": True},
+    )
+    sentence_gap_min_buffer_ms: int = Field(
+        default=SENTENCE_GAP_MIN_BUFFER_MS,
+        ge=0,
+        le=60000,
+        title="句间缓冲下限",
+        description=(
+            "句间隙处继续播放所需的最低缓冲（毫秒）：低于该值时播放器延长这次句间停顿"
+            "等合成追上再播下一句，避免下一句句中欠载碎静音；0=关闭，句中缺缓冲时按"
+            "原样补零续播。默认按覆盖约 16 秒句长的合成差速（RTF 1.25 时 0.25×16=4 秒）取 4000"
+        ),
+        json_schema_extra={"x-ui-advanced": True},
+    )
+    degrade_policy: Literal["start_now", "wait_full", "fail"] = Field(
+        default="wait_full",
+        title="超时降级策略",
+        description=(
+            "到达最大等待仍无法保证连续播放时：start_now=立即用现有音频开口（可能欠载）；"
+            "wait_full=改为等整句生成完再连续播放；fail=放弃本句并按失败处理"
+        ),
+    )
+    initial_chars_per_second: float = Field(
+        default=4.0,
+        ge=0.5,
+        le=30.0,
+        title="初始语速",
+        description="冷启动文本时长先验（每秒发声单位数）；之后由历史实际时长学习",
+        json_schema_extra={"x-ui-advanced": True},
+    )
+    initial_first_packet_ms: int = Field(
+        default=1000,
+        ge=0,
+        le=60000,
+        title="初始首包延迟",
+        description="冷启动首包延迟先验（毫秒）；之后由历史实测更新",
+        json_schema_extra={"x-ui-advanced": True},
+    )
+    initial_rtf: float = Field(
+        default=1.5,
+        ge=0.1,
+        le=10.0,
+        title="初始 RTF",
+        description="冷启动稳态 RTF 先验（生成一秒音频所需墙钟秒数）；之后由历史实测更新",
+        json_schema_extra={"x-ui-advanced": True},
+    )
+
+
 class EdgeTTSParams(BaseConfig):
     """Edge TTS 引擎参数（``[tts.edge_tts]`` 段）"""
 
@@ -186,6 +275,12 @@ class EdgeTTSParams(BaseConfig):
         title="语音",
         description="Edge TTS 语音（微软官方预设音色名）",
         json_schema_extra={"x-ui-advanced": True},
+    )
+    playback: StreamingPlaybackParams = Field(
+        default_factory=StreamingPlaybackParams,
+        title="流式播放参数",
+        description="流式播放参数段（句间缓冲下限随播放器装配生效；起播门控参数仅由接入流式播放控制器的引擎消费）",
+        json_schema_extra={"x-ui-type": "object"},
     )
 
 
@@ -337,6 +432,12 @@ class GPTSoVITSParams(BaseConfig):
         description="采样率",
         json_schema_extra={"x-ui-advanced": True},
     )
+    playback: StreamingPlaybackParams = Field(
+        default_factory=StreamingPlaybackParams,
+        title="流式播放参数",
+        description="流式播放参数段（句间缓冲下限随播放器装配生效；起播门控参数仅由接入流式播放控制器的引擎消费）",
+        json_schema_extra={"x-ui-type": "object"},
+    )
 
 
 class VoiceboxParams(BaseConfig):
@@ -384,6 +485,12 @@ class VoiceboxParams(BaseConfig):
         description="生成超时（毫秒）",
         json_schema_extra={"x-ui-advanced": True},
     )
+    playback: StreamingPlaybackParams = Field(
+        default_factory=StreamingPlaybackParams,
+        title="流式播放参数",
+        description="流式播放参数段（句间缓冲下限随播放器装配生效；起播门控参数仅由接入流式播放控制器的引擎消费）",
+        json_schema_extra={"x-ui-type": "object"},
+    )
 
 
 class OmniTTSParams(BaseConfig):
@@ -420,6 +527,12 @@ class OmniTTSParams(BaseConfig):
         title="语音风格提示",
         description="语音风格提示（系统提示词静态注入；不承载台词内容）",
         json_schema_extra={"x-ui-advanced": True},
+    )
+    playback: StreamingPlaybackParams = Field(
+        default_factory=StreamingPlaybackParams,
+        title="流式播放参数",
+        description="流式播放参数段（句间缓冲下限随播放器装配生效；起播门控参数仅由接入流式播放控制器的引擎消费）",
+        json_schema_extra={"x-ui-type": "object"},
     )
 
 
@@ -492,94 +605,11 @@ class MiniMaxTTSParams(BaseConfig):
         description="输出采样率（官方支持 8000/16000/22050/24000/32000/44100；播放与时长计算用）",
         json_schema_extra={"x-ui-advanced": True},
     )
-
-
-# 句间缓冲下限的默认值（毫秒）：配置 Schema 默认与音频侧的播放器构造默认、
-# 子进程回退共用这一个定义，改一处全链同步；取值依据见下方字段 description
-SENTENCE_GAP_MIN_BUFFER_MS = 4000
-
-
-class StreamingPlaybackParams(BaseConfig):
-    """流式 TTS 起播门控参数（可复用于各流式引擎的 ``playback`` 子段）"""
-
-    mode: Literal["none", "fixed", "adaptive", "full"] = Field(
-        default="fixed",
-        title="预缓冲模式",
-        description=(
-            "none=首块到达即播；fixed=攒够 fixed_prebuffer_ms 或到句尾；"
-            "adaptive=按文本长度、历史时长、首包延迟与 RTF 动态预测起播时机；"
-            "full=等整句生成完再播放。默认 fixed+2500ms 保持原有行为"
-        ),
-    )
-    fixed_prebuffer_ms: int = Field(
-        default=2500,
-        ge=0,
-        le=60000,
-        title="固定预缓冲",
-        description="fixed 模式的音频预缓冲时长（毫秒）；默认 2500 与原有播放器阈值一致",
-        json_schema_extra={"x-ui-advanced": True},
-    )
-    max_wait_ms: int = Field(
-        default=5000,
-        ge=100,
-        le=120000,
-        title="最大开口等待",
-        description=(
-            "adaptive 模式的开口等待上限（毫秒，从 Provider 发起合成请求起算，含重试）；"
-            "到期仍无法保证连续播放时按降级策略处理，并明确记录超时日志"
-        ),
-    )
-    safety_margin_ms: int = Field(
-        default=500,
-        ge=0,
-        le=10000,
-        title="安全缓冲余量",
-        description="adaptive 预测连续播放时额外保留的音频缓冲（毫秒）",
-        json_schema_extra={"x-ui-advanced": True},
-    )
-    sentence_gap_min_buffer_ms: int = Field(
-        default=SENTENCE_GAP_MIN_BUFFER_MS,
-        ge=0,
-        le=60000,
-        title="句间缓冲下限",
-        description=(
-            "句间隙处继续播放所需的最低缓冲（毫秒）：低于该值时播放器延长这次句间停顿"
-            "等合成追上再播下一句，避免下一句句中欠载碎静音；0=关闭，句中缺缓冲时按"
-            "原样补零续播。默认按覆盖约 16 秒句长的合成差速（RTF 1.25 时 0.25×16=4 秒）取 4000"
-        ),
-        json_schema_extra={"x-ui-advanced": True},
-    )
-    degrade_policy: Literal["start_now", "wait_full", "fail"] = Field(
-        default="wait_full",
-        title="超时降级策略",
-        description=(
-            "到达最大等待仍无法保证连续播放时：start_now=立即用现有音频开口（可能欠载）；"
-            "wait_full=改为等整句生成完再连续播放；fail=放弃本句并按失败处理"
-        ),
-    )
-    initial_chars_per_second: float = Field(
-        default=4.0,
-        ge=0.5,
-        le=30.0,
-        title="初始语速",
-        description="冷启动文本时长先验（每秒发声单位数）；之后由历史实际时长学习",
-        json_schema_extra={"x-ui-advanced": True},
-    )
-    initial_first_packet_ms: int = Field(
-        default=1000,
-        ge=0,
-        le=60000,
-        title="初始首包延迟",
-        description="冷启动首包延迟先验（毫秒）；之后由历史实测更新",
-        json_schema_extra={"x-ui-advanced": True},
-    )
-    initial_rtf: float = Field(
-        default=1.5,
-        ge=0.1,
-        le=10.0,
-        title="初始 RTF",
-        description="冷启动稳态 RTF 先验（生成一秒音频所需墙钟秒数）；之后由历史实测更新",
-        json_schema_extra={"x-ui-advanced": True},
+    playback: StreamingPlaybackParams = Field(
+        default_factory=StreamingPlaybackParams,
+        title="流式播放参数",
+        description="流式播放参数段（句间缓冲下限随播放器装配生效；起播门控参数仅由接入流式播放控制器的引擎消费）",
+        json_schema_extra={"x-ui-type": "object"},
     )
 
 
@@ -636,7 +666,7 @@ class OpenAITTSParams(BaseConfig):
     playback: StreamingPlaybackParams = Field(
         default_factory=StreamingPlaybackParams,
         title="流式播放预缓冲",
-        description="流式起播门控参数（仅 openai_tts 生效；默认 fixed+2500ms 保持原行为）",
+        description="流式起播门控参数与句间缓冲下限（默认 fixed+2500ms 保持原行为）",
         json_schema_extra={"x-ui-type": "object"},
     )
 
@@ -678,6 +708,12 @@ class IndexTTSParams(BaseConfig):
         title="采样率",
         description="服务端输出采样率（Hz），须与服务端实际输出一致（自建服务固定 22050）",
         json_schema_extra={"x-ui-advanced": True},
+    )
+    playback: StreamingPlaybackParams = Field(
+        default_factory=StreamingPlaybackParams,
+        title="流式播放参数",
+        description="流式播放参数段（句间缓冲下限随播放器装配生效；起播门控参数仅由接入流式播放控制器的引擎消费）",
+        json_schema_extra={"x-ui-type": "object"},
     )
 
 

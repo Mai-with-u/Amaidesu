@@ -2,7 +2,7 @@
 
 from .audio_device_manager import DEPENDENCIES_OK, AudioDeviceManager
 from .pcm_stream_buffer import PcmStreamBuffer, UnderrunStats
-from .process_player import ProcessAudioDeviceManager
+from .process_player import ProcessAudioDeviceManager, build_process_player
 from .sink import AudioSink
 
 __all__ = [
@@ -12,4 +12,5 @@ __all__ = [
     "PcmStreamBuffer",
     "ProcessAudioDeviceManager",
     "UnderrunStats",
+    "build_process_player",
 ]

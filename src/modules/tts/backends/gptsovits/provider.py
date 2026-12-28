@@ -113,9 +113,10 @@ class GPTSoVITSProvider:
         if self._audio_manager_factory is not None:
             return self._audio_manager_factory()
         # 函数内 import：src.modules.audio 顶层即拉起 numpy（重型数值依赖）仅在需要音频设备管理时加载；声卡库初始化已移入播放子进程
-        from src.modules.audio import ProcessAudioDeviceManager
+        from src.modules.audio import build_process_player
 
-        return ProcessAudioDeviceManager(
+        return build_process_player(
+            self.typed_config.playback,
             sample_rate=self.sample_rate,
             channels=CHANNELS,
             dtype=DTYPE,

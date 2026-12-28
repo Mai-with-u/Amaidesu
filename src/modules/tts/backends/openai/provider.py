@@ -143,18 +143,15 @@ class OpenAITTSProvider:
         if self._audio_manager_factory is not None:
             return self._audio_manager_factory()
         # 函数内 import：src.modules.audio 顶层即拉起 numpy（重型数值依赖）仅在需要音频设备管理时加载；声卡库初始化已移入播放子进程
-        from src.modules.audio import ProcessAudioDeviceManager
+        from src.modules.audio import build_process_player
 
-        return ProcessAudioDeviceManager(
+        return build_process_player(
+            self.typed_config.playback,
             sample_rate=SAMPLE_RATE,
             channels=CHANNELS,
             dtype=DTYPE,
             sink=self.audio_sink,
-            # 起播时机由 StreamingPlaybackController 决定，播放器收到首批 PCM 即开播
             prebuffer_seconds=0.0,
-            # 句间缓冲节流下限随配置生效（0=关闭）：长句播到中后段吃穿缓冲时，
-            # 子进程在句间隙延长停顿等合成追上，不在句中插碎静音
-            sentence_gap_min_buffer_ms=int(self.typed_config.playback.sentence_gap_min_buffer_ms),
         )
 
     def _bind_audio_callbacks(self) -> None:

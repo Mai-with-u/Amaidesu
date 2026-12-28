@@ -93,9 +93,10 @@ class VoiceboxProvider:
             self._session = aiohttp.ClientSession()
 
         # 函数内 import：src.modules.audio 顶层即拉起 numpy（重型数值依赖），仅在需要音频设备管理时加载
-        from src.modules.audio import ProcessAudioDeviceManager
+        from src.modules.audio import build_process_player
 
-        manager = ProcessAudioDeviceManager(
+        manager = build_process_player(
+            self.typed_config.playback,
             sample_rate=self.sample_rate,
             channels=CHANNELS,
             dtype=DTYPE,

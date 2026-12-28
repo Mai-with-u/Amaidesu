@@ -387,6 +387,80 @@ def test_playback_warmup_capability_only_on_player_backends(provider: Any) -> No
     assert isinstance(provider, PlaybackWarmup) is has_player_backend
 
 
+# 播放器装配接线：各引擎默认配置下的播放形状（采样率, 声道, 样本类型），与改动前构造点逐字段一致
+_WIRING_ENGINES: tuple[tuple[str, tuple[int, int, type]], ...] = (
+    ("edge_tts", (48000, 1, np.float32)),
+    ("gptsovits", (32000, 1, np.int16)),
+    ("voicebox", (24000, 1, np.int16)),
+    ("omni_tts", (24000, 1, np.int16)),
+    ("minimax_tts", (24000, 1, np.int16)),
+    ("openai_tts", (24000, 1, np.int16)),
+    ("index_tts", (22050, 1, np.int16)),
+)
+
+
+def _build_engine_for_wiring(name: str, config: dict[str, Any], sink: Any) -> Any:
+    """按引擎名构造 Provider（默认配置 + 可选 playback 覆盖，统一注入哨兵分接）。"""
+    config = {"type": name, **config}
+    if name == "edge_tts":
+        return EdgeTTSProvider(config=config, audio_sink=sink)
+    if name == "gptsovits":
+        return GPTSoVITSProvider(config=config, audio_sink=sink)
+    if name == "voicebox":
+        return VoiceboxProvider(config=config, audio_sink=sink, session=MagicMock(closed=False))
+    if name == "omni_tts":
+        # setup 对音色硬校验：配置面补非空 voice 才能走到播放器装配（音色不进播放器构造参数）
+        return OmniTTSProvider(
+            config={"type": name, "voice": "Chelsie", **config}, audio_sink=sink, llm_service=object()
+        )
+    if name == "minimax_tts":
+        return MiniMaxTTSProvider(config=config, audio_sink=sink)
+    if name == "openai_tts":
+        return OpenAITTSProvider(config=config, audio_sink=sink)
+    return IndexTTSProvider(config=config, audio_sink=sink)
+
+
+async def _build_engine_player(name: str, provider: Any) -> MagicMock:
+    """经公共入口触发播放器装配，返回被拦截的播放器构造替身。"""
+    with patch("src.modules.audio.ProcessAudioDeviceManager") as ctor:
+        if name == "edge_tts":
+            # edge_tts 是可选依赖，setup 只做 presence 检查：补一个替身进 globals，不触真实合成
+            with patch("src.modules.tts.backends.edge.provider.edge_tts", MagicMock(), create=True):
+                await provider.setup()
+        elif name in ("omni_tts", "voicebox"):
+            await provider.setup()
+        else:
+            provider.warmup_playback()
+    return ctor
+
+
+@pytest.mark.parametrize(
+    ("name", "shape"),
+    _WIRING_ENGINES,
+    ids=[name for name, _ in _WIRING_ENGINES],
+)
+async def test_playback_config_reaches_player_constructor(name: str, shape: tuple[int, int, type]) -> None:
+    """句间缓冲配置经各引擎流入播放器构造参数，默认与显式覆盖两条路径都生效。
+
+    六个非 openai 引擎此前恒吃播放器构造默认（4000），接线后默认值与覆盖值
+    都落到构造参数；openai 另带 prebuffer_seconds=0.0（起播时机由流式播放
+    控制器决定），其余引擎不带该键、吃构造默认。
+    """
+    sample_rate, channels, dtype = shape
+    sink = object()
+    for playback_config in ({}, {"playback": {"sentence_gap_min_buffer_ms": 1234}}):
+        provider = _build_engine_for_wiring(name, playback_config, sink)
+        ctor = await _build_engine_player(name, provider)
+        kwargs = ctor.call_args.kwargs
+        assert kwargs["sentence_gap_min_buffer_ms"] == (1234 if playback_config else 4000)
+        assert (kwargs["sample_rate"], kwargs["channels"], kwargs["dtype"]) == (sample_rate, channels, dtype)
+        assert kwargs["sink"] is sink
+        if name == "openai_tts":
+            assert kwargs["prebuffer_seconds"] == 0.0
+        else:
+            assert "prebuffer_seconds" not in kwargs
+
+
 def test_protocol_rejects_incomplete_objects_and_has_one_public_identity() -> None:
     class MissingHandleSpeech:  # 补齐其他成员以隔离单点缺失
         PROVIDER_NAME = "fake"

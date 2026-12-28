@@ -85,7 +85,8 @@ Replier 产出 speech
 `infra.toml` 的 `[tts]`：`enabled` 总开关、`provider` 单选、队列与超时参数、`wait_playback`，以及七个引擎同名子段。
 
 引擎子段要点：gptsovits 的合成调参；omni 的 `llm_profile` 与必填 `voice`；minimax 的 `api_key`/`group_id`/`voice_id`；
-openai 的 `api_key`/`model`/`voice`/`instructions`/`stream_format`/`playback`；index_tts 的 `host`/`port`/`seg_tokens`/`emo_vector` 等。
+openai 的 `api_key`/`model`/`voice`/`instructions`/`stream_format`；index_tts 的 `host`/`port`/`seg_tokens`/`emo_vector` 等。
+每个引擎子段都有 `playback` 子段（句间缓冲下限对所有引擎生效；起播门控诸项仅 openai_tts 的流式控制器消费）。
 键全集以 `core_schemas.py` 的 TTS schema 为准。
 
 ## 相关决策

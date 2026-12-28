@@ -153,6 +153,26 @@ def test_openai_tts_playback_defaults_and_adaptive_override() -> None:
         StreamingPlaybackParams(sentence_gap_min_buffer_ms=-1)
 
 
+@pytest.mark.parametrize(
+    "section",
+    ["edge_tts", "gptsovits", "voicebox", "omni_tts", "minimax_tts", "index_tts"],
+)
+def test_playback_section_defaults_on_every_engine(section: str) -> None:
+    """六个后端补 playback 子段：与 openai_tts 同一 Schema，句间缓冲下限默认 4000。
+
+    纯新增字段：旧配置缺键按漂移补默认写回（句间缓冲默认值 = 这些引擎改动前
+    恒吃的播放器构造默认），行为不变。
+    """
+    instance, report = _infra(tts={"provider": section, section: {"playback": {}}})
+    playback = getattr(instance.tts, section).playback
+    assert playback.sentence_gap_min_buffer_ms == 4000
+    assert playback.mode == "fixed" and playback.fixed_prebuffer_ms == 2500
+    assert f"tts.{section}.playback.sentence_gap_min_buffer_ms" in report.missing  # 缺键带点路径，写回据此补默认
+
+    custom, _ = _infra(tts={"provider": section, section: {"playback": {"sentence_gap_min_buffer_ms": 0}}})
+    assert getattr(custom.tts, section).playback.sentence_gap_min_buffer_ms == 0
+
+
 def test_subtitle_tk_gui_section_is_typed() -> None:
     instance, _ = _infra(subtitle={"enabled": True, "backends": ["tk_gui"]})
     gui = instance.subtitle.tk_gui

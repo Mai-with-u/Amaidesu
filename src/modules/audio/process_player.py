@@ -34,7 +34,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
 
-from src.modules.config.core_schemas import SENTENCE_GAP_MIN_BUFFER_MS
+from src.modules.config.core_schemas import SENTENCE_GAP_MIN_BUFFER_MS, StreamingPlaybackParams
 from src.modules.logging import get_logger
 
 from .pcm_stream_buffer import UnderrunStats
@@ -768,4 +768,56 @@ class ProcessAudioDeviceManager:
         return True
 
 
-__all__ = ["ProcessAudioDeviceManager"]
+def build_process_player(
+    playback: StreamingPlaybackParams,
+    *,
+    sample_rate: int,
+    channels: int,
+    dtype: type,
+    sink: Optional[Any] = None,
+    prebuffer_seconds: Optional[float] = None,
+) -> ProcessAudioDeviceManager:
+    """按 playback 配置段装配进程播放器（播放配置 → 构造参数的唯一映射点）。
+
+    各 TTS 后端持有自己的播放形状（采样率/声道/样本类型/分接）与配置里的
+    ``playback`` 子段，一并递入本函数构造 :class:`ProcessAudioDeviceManager`。
+    播放配置到构造参数的映射收在这里：加播放参数只改本函数，新后端调本函数
+    即自动继承全部播放配置。
+
+    - ``sentence_gap_min_buffer_ms``：句间缓冲节流下限随配置生效（0=关闭）——
+      长句播到中后段吃穿缓冲时，子进程在句间隙延长停顿等合成追上，
+      不在句中插碎静音
+    - ``prebuffer_seconds``：起播预缓冲秒数的覆盖口，None 用播放器构造默认。
+      openai_tts 的起播时机由 StreamingPlaybackController 决定，传 0.0 让
+      播放器收到首批 PCM 即开播
+
+    Args:
+        playback: 流式播放配置段（``StreamingPlaybackParams`` 实例），由后端
+            从自己的 typed 配置递入，本函数不读全局配置。
+        sample_rate: 播放采样率。
+        channels: 声道数。
+        dtype: PCM 样本类型（np.int16 / np.float32 等）。
+        sink: 可选音频分接接收方（``AudioSink`` 协议形状）。
+        prebuffer_seconds: 起播预缓冲秒数覆盖；None 用播放器构造默认。
+
+    Returns:
+        装配好的 ``ProcessAudioDeviceManager`` 实例。
+    """
+    # 函数内 import（测试可 mock 性 + 循环 import 规避）：构造点经包级名字取类，
+    # 测试 patch ``src.modules.audio.ProcessAudioDeviceManager`` 才能拦截装配；
+    # 本模块由包 __init__ 导入，顶部反向 import 会在包初始化期形成循环
+    from src.modules.audio import ProcessAudioDeviceManager
+
+    kwargs: Dict[str, Any] = {
+        "sample_rate": sample_rate,
+        "channels": channels,
+        "dtype": dtype,
+        "sink": sink,
+        "sentence_gap_min_buffer_ms": int(playback.sentence_gap_min_buffer_ms),
+    }
+    if prebuffer_seconds is not None:
+        kwargs["prebuffer_seconds"] = prebuffer_seconds
+    return ProcessAudioDeviceManager(**kwargs)
+
+
+__all__ = ["ProcessAudioDeviceManager", "build_process_player"]
