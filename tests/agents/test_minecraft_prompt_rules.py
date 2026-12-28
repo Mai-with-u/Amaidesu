@@ -21,6 +21,12 @@ from src.modules.skills import SkillLibrary
 
 _SKILL = Path(__file__).parents[2] / "src" / "agents" / "minecraft" / "skills" / "streaming" / "streaming_policy.md"
 
+
+async def _no_flush() -> None:
+    """目录段拼接不吸收回复，冲刷回调给空实现占位。"""
+    return None
+
+
 # 注册给模型的 MaiCraft 工具全名；宿主专用的 maicraft_events 不在其中
 _MODEL_VISIBLE_MAICRAFT_TOOLS = ("maicraft_observe", "maicraft_lookup", "maicraft_execute", "maicraft_goal")
 
@@ -98,6 +104,7 @@ def _catalog_section_text(tmp_path: Path) -> str:
         mcp_client=lambda: None,
         execute_tool=_no_tool,
         absorb_reply=lambda name, arguments, observation: None,
+        flush_self_chats=_no_flush,
     )
     return support.catalog_section()
 

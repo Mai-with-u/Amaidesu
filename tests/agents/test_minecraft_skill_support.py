@@ -21,19 +21,28 @@ def _support(
     ready: bool = True,
     client: Optional[Any] = None,
     ready_fn: Optional[Any] = None,
-) -> Tuple[SkillSupport, List[Tuple[str, Dict[str, Any]]], List[Tuple[str, Dict[str, Any], Dict[str, Any]]]]:
-    """搭一个最小支撑件：工具执行与回复吸收都记进列表，返回 (支撑件, 执行记录, 吸收记录)。
+) -> Tuple[
+    SkillSupport,
+    List[Tuple[str, Dict[str, Any]]],
+    List[Tuple[str, Dict[str, Any], Dict[str, Any]]],
+    List[bool],
+]:
+    """搭一个最小支撑件：工具执行、回复吸收与自发公屏冲刷都记进列表，返回 (支撑件, 执行记录, 吸收记录, 冲刷记录)。
 
     ``ready_fn`` 给出时优先生效（连接就绪判定可在测试中途翻转），否则用固定 ``ready``。
     """
     executed: List[Tuple[str, Dict[str, Any]]] = []
     absorbed: List[Tuple[str, Dict[str, Any], Dict[str, Any]]] = []
+    flushed: List[bool] = []
 
     async def execute_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         executed.append((name, arguments))
         if name == "maicraft_lookup":
             return {"ok": True, "data": {"abilities": [{"ability": "maicraft:gather"}]}}
         return {"ok": True, "data": {"echo": name}}
+
+    async def flush_self_chats() -> None:
+        flushed.append(True)
 
     support = SkillSupport(
         skills=skills,
@@ -44,20 +53,21 @@ def _support(
         mcp_client=lambda: client,
         execute_tool=execute_tool,
         absorb_reply=lambda name, arguments, observation: absorbed.append((name, arguments, observation)),
+        flush_self_chats=flush_self_chats,
     )
-    return support, executed, absorbed
+    return support, executed, absorbed, flushed
 
 
 async def test_ability_listing_is_read_once_per_connection() -> None:
     """能力清单每次连接只读一次：读到了就缓存复用，未连接不读，读失败下次再试。"""
-    support, executed, _absorbed = _support(None)
+    support, executed, _absorbed, _flushed = _support(None)
 
     await support.ensure_ability_listing()
     await support.ensure_ability_listing()
     assert len(executed) == 1, "第二次开批复用缓存，不再读"
 
     support.reset_connection_cache()
-    support_not_ready, executed_not_ready, _absorbed2 = _support(None, ready=False)
+    support_not_ready, executed_not_ready, _absorbed2, _flushed2 = _support(None, ready=False)
     await support_not_ready.ensure_ability_listing()
     assert executed_not_ready == [], "没连上不读"
     await support.ensure_ability_listing()
@@ -66,7 +76,7 @@ async def test_ability_listing_is_read_once_per_connection() -> None:
 
 async def test_opening_bundle_reads_self_scene_abilities_and_goals_and_is_absorbed() -> None:
     """开局代读：自己、周围、能力清单、手上的目标各读一项并逐项吸收，拼成一条宿主消息放在末尾。"""
-    support, executed, absorbed = _support(None)
+    support, executed, absorbed, flushed = _support(None)
     messages: List[Dict[str, Any]] = [{"role": "user", "content": "去砍点木头"}]
 
     await support.append_opening_bundle(messages)
@@ -78,24 +88,26 @@ async def test_opening_bundle_reads_self_scene_abilities_and_goals_and_is_absorb
         "maicraft_goal",
     ]
     assert len(absorbed) == 4, "每项读完先吸收进目标跟踪状态"
+    assert len(flushed) == len(absorbed), "每处吸收后紧跟一次自发公屏冲刷"
     opening = messages[-1]
     assert opening["role"] == "user" and len(messages) == 2, "开局资料是一条紧跟任务指令的宿主消息"
 
 
 async def test_opening_bundle_is_skipped_while_disconnected_but_notebook_still_read() -> None:
     """没连上时代读的现场四项不读；有工作笔记时笔记这一项照常带上。"""
-    support, executed, _absorbed = _support(None, ready=False)
+    support, executed, _absorbed, flushed = _support(None, ready=False)
     support._state.notebook = "家门口有条河"
     messages: List[Dict[str, Any]] = [{"role": "user", "content": "去砍点木头"}]
 
     await support.append_opening_bundle(messages)
 
     assert [name for name, _arguments in executed] == ["minecraft_notebook"], "只读笔记，现场四项跳过"
+    assert len(flushed) == 1, "笔记吸收后同样紧跟一次冲刷"
 
 
 def test_catalog_section_is_omitted_without_a_skill_library() -> None:
     """没有技能库时目录段整段省略，系统提示词不留空段。"""
-    support, _executed, _absorbed = _support(None)
+    support, _executed, _absorbed, _flushed = _support(None)
     assert support.catalog_section() == ""
 
 
@@ -108,7 +120,7 @@ async def test_read_skill_serves_local_skills_from_the_library(tmp_path: Path) -
     library = SkillLibrary()
     library.register_scan_root(tmp_path)
     library.load_all()
-    support, _executed, _absorbed = _support(library)
+    support, _executed, _absorbed, _flushed = _support(library)
     await support.ensure_ability_listing()
 
     result = await support.read_skill("chop_trees")
@@ -141,7 +153,7 @@ async def test_remote_skills_are_registered_from_the_client_and_dropped_when_dis
 
     client = SimpleNamespace(list_resources=list_resources, read_resource=read_resource)
     ready = {"connected": True}
-    support, _executed, _absorbed = _support(library, client=client, ready_fn=lambda: ready["connected"])
+    support, _executed, _absorbed, _flushed = _support(library, client=client, ready_fn=lambda: ready["connected"])
 
     assert support.remote_skills_loaded is False, "还没读过服务端目录"
     await support.ensure_remote_skills()
@@ -194,7 +206,7 @@ async def test_remote_skill_body_is_read_through_the_real_mcp_sdk(loguru_capture
         transport_factory=lambda: service,  # fastmcp 直接接受进程内 server 对象作为传输
     )
     library = SkillLibrary()
-    support, _executed, _absorbed = _support(library, client=client)
+    support, _executed, _absorbed, _flushed = _support(library, client=client)
     try:
         assert await client.connect()
         await support.ensure_remote_skills()
@@ -239,7 +251,9 @@ async def test_remote_skill_read_failures_tell_the_reason_to_model_and_log(
         "MaiCraft",
         [RemoteSkill(name="maid-getting-started", description="", category="touhoulittlemaid", uri=uri)],
     )
-    support, _executed, _absorbed = _support(library, ready=ready, client=SimpleNamespace(read_resource=read_resource))
+    support, _executed, _absorbed, _flushed = _support(
+        library, ready=ready, client=SimpleNamespace(read_resource=read_resource)
+    )
 
     result = await support.read_skill("maid-getting-started")
 

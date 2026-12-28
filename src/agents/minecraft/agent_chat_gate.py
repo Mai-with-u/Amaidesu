@@ -237,6 +237,9 @@ class ChatGateMixin:
         self._pending_chat_players.clear()
         self._pending_chat_senders.clear()
         self._last_chat_reply_candidates.clear()
+        # 本场攒下待发的自发游戏公屏（含折叠 /attempts 待读回的目标）不能串到下一场
+        self._pending_self_chats.clear()
+        self._pending_folded_self_chat_runs.clear()
         self._pending_place_flash = None
         self._pending_intent_texts.clear()
         self._nearby_player_uuids = ()

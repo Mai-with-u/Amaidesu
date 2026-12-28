@@ -115,6 +115,7 @@ class SkillSupport:
         mcp_client: Callable[[], Optional[Any]],
         execute_tool: Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]],
         absorb_reply: Callable[[str, Dict[str, Any], Dict[str, Any]], None],
+        flush_self_chats: Callable[[], Awaitable[None]],
         learned_skill_repo: Optional[Any] = None,
         game_name: str = "minecraft",
         save_id_reader: Optional[Callable[[], str]] = None,
@@ -130,6 +131,7 @@ class SkillSupport:
         mcp_client: MCP 客户端取值回调（连接恢复会整体换实例，不能缓存）
         execute_tool: 工具执行回调（装载流程的实测调用走它）
         absorb_reply: 回复吸收回调（代读结果像模型自己读过一样进状态）
+        flush_self_chats: 自发公屏冲刷回调（吸收可能把已结束目标的公屏发言排进待发队列，每处吸收后立即冲）
         learned_skill_repo: 可选自建技能仓储（``LearnedSkillRepo``）；None 时退化为纯内存存储
         game_name: 持久化自建技能时写入的游戏标识
         save_id_reader: 读取当前存档唯一编号的回调（用于 world 作用域隔离）
@@ -144,6 +146,7 @@ class SkillSupport:
         self._mcp_client = mcp_client
         self._execute_tool = execute_tool
         self._absorb_reply = absorb_reply
+        self._flush_self_chats = flush_self_chats
         self._learned_repo = learned_skill_repo
         self._game_name = (game_name or agent_name).strip() or "minecraft"
         self._save_id_reader = save_id_reader
@@ -822,6 +825,8 @@ class SkillSupport:
                 if name == LOOKUP and observation.get("ok") is True:
                     self._ability_listing = observation
             self._absorb_reply(name, arguments, observation)
+            # 吸收可能把已结束目标的公屏发言排进待发队列，每处吸收后立即冲（与推理步的吸收点同一不变量）
+            await self._flush_self_chats()
             opened.append((name, arguments, observation))
 
         last_session_part: Optional[str] = None
@@ -841,6 +846,7 @@ class SkillSupport:
                 nb_args = {"action": "read"}
                 observation = await self._execute_tool("minecraft_notebook", nb_args)
                 self._absorb_reply("minecraft_notebook", nb_args, observation)
+                await self._flush_self_chats()
                 opened.append(("minecraft_notebook", nb_args, observation))
 
         if not opened and last_session_part is None:

@@ -29,6 +29,11 @@ from tests.agents.minecraft_v1_fakes import (
 from tests.helpers import FakeClock
 
 
+async def _no_flush() -> None:
+    """自建技能读写不吸收回复，冲刷回调给空实现占位。"""
+    return None
+
+
 def _make_skill_library(tmp_path: Path) -> SkillLibrary:
     """构造含 1 篇内置只读技能与 1 篇远端只读技能的测试技能库。"""
     (tmp_path / "builtin_policy.md").write_text(
@@ -73,6 +78,7 @@ async def test_learned_skill_crud_limits_readonly_guard_and_reread_window(tmp_pa
         mcp_client=lambda: SimpleNamespace(read_resource=_read_resource),
         execute_tool=lambda _n, _a: None,  # type: ignore[arg-type,return-value]
         absorb_reply=lambda _n, _a, _o: None,
+        flush_self_chats=_no_flush,
         save_id_reader=lambda: save_box["id"],
         reread_guard_steps=10,
         clock_ms=clock.now_ms,
@@ -339,6 +345,7 @@ async def test_refresh_learned_skills_on_save_switch_clears_reread_guard(db_path
             mcp_client=lambda: None,
             execute_tool=lambda _n, _a: None,  # type: ignore[arg-type,return-value]
             absorb_reply=lambda _n, _a, _o: None,
+            flush_self_chats=_no_flush,
             learned_skill_repo=db.learned_skills,
             save_id_reader=lambda: save_box["id"],
             reread_guard_steps=10,

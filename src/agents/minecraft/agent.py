@@ -311,6 +311,7 @@ class MinecraftAgent(
             mcp_client=self._current_mcp_client,
             execute_tool=self._execute_tool,
             absorb_reply=self._absorb_reply,
+            flush_self_chats=self._flush_self_chats,
             learned_skill_repo=self._learned_skill_repo,
             game_name=_GAME,
             save_id_reader=lambda: self._world.save_fields()[0],

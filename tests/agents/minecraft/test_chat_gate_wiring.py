@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Dict, List
 
+from src.agents.minecraft.maicraft import GoalRun
 from src.modules.agents import AgentManager, LeadCoordinator, LeadHandoverContext
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
@@ -919,6 +920,48 @@ async def test_note_chat_partners_records_partner_by_sender_name_alias_or_falls_
         # 全不命中：候选回落名单为空，任何新名字都不进互动同伴窗
         agent._note_chat_partners_for_messages(("聊点别的",))
         assert agent._chat_gate.is_recent_partner("Carol") is False
+    finally:
+        await agent.stop()
+        await bus.cleanup()
+
+
+def _folded_self_chat_run() -> GoalRun:
+    """造一个已结束的 sequence 目标：会话清场只清列表，实例内容不参与断言。"""
+    return GoalRun(
+        goal_id=1,
+        ability="maicraft:sequence",
+        purpose="测会话清场清列表",
+        state="finished",
+        question=None,
+        result={"status": "done"},
+        doing="",
+        data={},
+    )
+
+
+async def test_live_ended_session_reset_clears_pending_self_chat_buffers() -> None:
+    """下播会话清场清掉攒着的自发公屏与折叠待读回目标：不经主控交接路径也一样清，不串到下一场。
+
+    接/交主控档对这两个列表的清理由周期复位登记表测试（test_cycle_reset.py）锁；
+    这里特意不进主控态、不起协调器，live.ended 只走会话清场这条路，两条清理路径互不掩盖。
+    """
+    clock = FakeClock()
+    server = FakeMaicraft()
+    bus = EventBus(enable_stats=False)
+    agent, _llm, _ = await make_minecraft_agent(server, bus=bus, clock=lambda: clock.now_ms() / 1000.0)
+    try:
+        # 下播瞬间还滞留在待发队列里的句子（与周期复位测试同款：直接播种列表，复位动作只看清没清）
+        agent._pending_self_chats.append("上一场没发出去的发言")
+        agent._pending_folded_self_chat_runs.append(_folded_self_chat_run())
+
+        await bus.emit(
+            CoreEvents.LIVE_ENDED,
+            LiveEndedPayload(live_session_id=601, ended_at_ms=clock.now_ms()),
+            source="test",
+        )
+        await settle(bus)
+        assert agent._pending_self_chats == []
+        assert agent._pending_folded_self_chat_runs == []
     finally:
         await agent.stop()
         await bus.cleanup()
