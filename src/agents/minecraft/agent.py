@@ -579,6 +579,7 @@ class MinecraftAgent(
         # 正在跑的 ReAct 批在模型返回或工具返回后核对纪元，若已被收手则立刻停步并不把旧回复混进新任务；
         # 由收手直连取消的目标在事件流发回 finished 时直接静默清理，不再唤醒新任务。
         self._work = GameWork(work_repo)
+        self._visit_seq = 0
         self._visit_ready = False
         self._sending: set[str] = set()
         self._cleanup_tasks: set[asyncio.Task] = set()

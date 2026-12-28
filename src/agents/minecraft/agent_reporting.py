@@ -180,6 +180,7 @@ class ReportingMixin:
             self._wait_progress.clear_timers()
             self._delegations.finish("succeeded", summary=f"{kind}: {content}")
             # 保留已提交互动的观察关系，旧协程不能再借已交付工作发起新动作。
+            self._work.close_work(self._work.work)
             self._work.take("", "")
         else:
             # 报卡住：这次问的就是在等主播回答的问题（叫醒后遇到新卡点再报，就换成新的问题）

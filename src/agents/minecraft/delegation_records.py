@@ -192,6 +192,7 @@ class DelegationRecords:
             return []
         return [
             {
+                "task_id": task_id,
                 "instruction": record.snapshot.get("instruction", ""),
                 "status": record.status,
                 "progress": record.snapshot.get("game_progress_notes", []),
@@ -201,8 +202,34 @@ class DelegationRecords:
             if (record := records.get(task_id)) and record.source == "agent" and record.executor == self._agent_name
         ]
 
-    def settle_on_live_end(self) -> int:
-        """下播强制结算：名下所有非终态 agent 任务置 cancelled，摘要区分当时是在做、没开工还是搁下。"""
+    def checkpoint_for(self, callback):
+        records = self._framework_task_records()
+        if records is not None and hasattr(records, "checkpoint_for"):
+            records.checkpoint_for(self._agent_name, callback)
+
+    def restore(self, entries) -> None:
+        """恢复的委派只回到待办，保留原编号和排队次序，等待明确重新接手。"""
+        records = self._framework_task_records()
+        if records is None:
+            return
+        for entry in entries:
+            if not entry.get("task_id") or records.get(entry["task_id"]):
+                continue
+            snapshot = {**entry["snapshot"], "interrupted": True, "held": True}
+            records.register(
+                task_id=entry["task_id"],
+                provider=entry["provider"],
+                tool=entry["tool"],
+                executor=self._agent_name,
+                initiator=entry["initiator"],
+                source="agent",
+                status="queued",
+                snapshot=snapshot,
+                summary="上次执行中断，等待重新接手",
+            )
+
+    def suspend(self) -> int:
+        """下播或切换角色时结束本次执行，保留中断工作，摘要区分当时是在做、没开工还是搁下。"""
         records = self._framework_task_records()
         if records is None:
             return 0
@@ -211,7 +238,7 @@ class DelegationRecords:
             record = records.get(task_id)
             if record is None or record.source != "agent" or record.executor != self._agent_name:
                 continue
-            if records.update(task_id, "cancelled", summary=_live_end_summary(record)) is not None:
+            if records.update(task_id, "interrupted", summary=_live_end_summary(record)) is not None:
                 settled += 1
             else:
                 logger.debug(f"下播结算跳过任务 {task_id}（幂等或已终态移除）")

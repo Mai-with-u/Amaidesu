@@ -259,6 +259,7 @@ class GoalRecords:
     def note(self, run: GoalRun) -> None:
         """记下目标此刻的样子：任务状态、看一眼与交付门禁都读它。"""
         note: Dict[str, Any] = {"goal_id": run.goal_id, "ability": run.ability, "state": run.state}
+        note.update({k: run.data[k] for k in ("play_id", "revision") if k in run.data})
         if run.purpose:
             note["purpose"] = run.purpose
         if run.question:
@@ -324,7 +325,7 @@ class GoalRecords:
         self._append_finished_deduped({**note, "status": "gone", "summary": reason})
         records = self._framework_task_records()
         if records is not None:
-            records.update(task_id_of_goal(goal_id), "failed", summary=reason)
+            records.update(task_id_of_goal(goal_id, note.get("play_id", "")), "failed", summary=reason)
         self._note_batch_progress(f"游戏目标 {goal_id} 不在了：{reason}")
         return note
 
@@ -348,6 +349,19 @@ class GoalRecords:
         """最近结束的目标（旧到新）。"""
         return list(self._finished)
 
+    def leave_visit(self):
+        # 旧现场失去观察入口，收起投影。原动作是否完成仍由请求记录核实。
+        records = self._framework_task_records()
+        for gid, note in self._notes.items():
+            if records is not None:
+                records.update(
+                    task_id_of_goal(gid, note.get("play_id", "")), "interrupted", summary="现场已切换，原目标待核实"
+                )
+        self._notes.clear()
+        self._paused.clear()
+        self._pause_notified.clear()
+        self.clear_finished()
+
     def clear_finished(self) -> None:
         """新任务开始：上个任务的目标终态记录不再带看。"""
         self._finished.clear()
@@ -359,7 +373,7 @@ class GoalRecords:
         self.note(run)
         if self._task_tracker is not None:
             self._task_tracker.track(
-                task_id=task_id_of_goal(run.goal_id),
+                task_id=task_id_of_goal(run.goal_id, run.data.get("play_id", "")),
                 provider=PROVIDER,
                 tool=EXECUTE,
                 initiator=self._agent_name,
@@ -370,7 +384,7 @@ class GoalRecords:
         """execute 当场返回终态的目标补写记录：先按受理登记、再写终态，记录才广播得出这次变化。"""
         if self._task_tracker is not None:
             self._task_tracker.track(
-                task_id=task_id_of_goal(run.goal_id),
+                task_id=task_id_of_goal(run.goal_id, run.data.get("play_id", "")),
                 provider=PROVIDER,
                 tool=EXECUTE,
                 initiator=self._agent_name,
@@ -384,7 +398,12 @@ class GoalRecords:
         if records is None:
             return
         status = goal_status_of(run)
-        records.update(task_id_of_goal(run.goal_id), status, snapshot=run.data, summary=summary or run.summary)
+        records.update(
+            task_id_of_goal(run.goal_id, run.data.get("play_id", "")),
+            status,
+            snapshot=run.data,
+            summary=summary or run.summary,
+        )
         if status in TERMINAL_TASK_STATES:
             if self._belongs(run.goal_id):
                 self._note_batch_progress(_dry_goal_summary(run))
@@ -394,7 +413,7 @@ class GoalRecords:
         records = self._framework_task_records()
         if records is not None:
             records.update(
-                task_id_of_goal(run.goal_id),
+                task_id_of_goal(run.goal_id, run.data.get("play_id", "")),
                 goal_status_of(run),
                 snapshot={**run.data, "stalled": True},
                 summary=f"Mod 报告目标长时间没有新事件，仍未结束：{run.doing or run.ability}",

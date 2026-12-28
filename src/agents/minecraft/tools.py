@@ -47,7 +47,7 @@ from src.modules.tools.models import (
 from src.modules.types.game_save import GameSave
 from src.modules.types.game_situation import GameSituation
 
-from .maicraft import GOAL, MaicraftReply, goal_id_of_task, goal_run_of, goal_status_of
+from .maicraft import GOAL, MaicraftReply, goal_ref_of_task, goal_run_of, goal_status_of
 from .problem_feedback import INTENT_MAX_CHARS, OBSERVED_MAX_CHARS, VALID_KINDS
 from .skill_support import (
     LEARNED_SKILL_MAX_CONTENT_CHARS,
@@ -653,16 +653,13 @@ class MaicraftMcpProvider(McpToolProvider):
         self._goal_lookup = goal_lookup
 
     async def query_task(self, task_id: str) -> Optional[dict]:
-        """按记录编号查目标快照：``maicraft-goal-N`` 还原成目标编号后调 ``goal(get)``。
-
-        连接失败、目标查不到或回复读不懂一律返回 ``None``（跟踪循环按无新事实
-        处理，不据此改记录）。
-        """
-        goal_id = goal_id_of_task(task_id)
-        if goal_id is None:
+        """只读取原现场已合并的事实，通用轮询不自行访问游戏。"""
+        ref = goal_ref_of_task(task_id)
+        if not ref or not ref[0]:
             return None
-        reply = await self._goal_lookup(GOAL, {"operation": "get", "goal_id": goal_id})
-        if not reply.ok:
+        play, gid = ref
+        reply = await self._goal_lookup(GOAL, {"operation": "get", "goal_id": gid, "play_id": play})
+        if not reply.ok or reply.data.get("play_id") != play or reply.data.get("goal_id") != gid:
             return None
         run = goal_run_of(reply.data)
         if run is None:

@@ -51,10 +51,10 @@ def test_track_registers_note_and_task_records() -> None:
     records.track(_run(state="running", doing="走向树"))
 
     assert records.note_of(1)["doing"] == "走向树"
-    # 任务记录登记走注入的 tracker：编号带 maicraft-goal- 前缀、发起方是 Agent 注册名
+    # 任务记录登记走注入的 tracker：编号带 maicraft-goal-/ 前缀、发起方是 Agent 注册名
     tracker.track.assert_called_once()
     kwargs = tracker.track.call_args.kwargs
-    assert kwargs["task_id"] == "maicraft-goal-1" and kwargs["initiator"] == "minecraft"
+    assert kwargs["task_id"] == "maicraft-goal-/1" and kwargs["initiator"] == "minecraft"
 
 
 def test_paused_book_and_actionable_query() -> None:
@@ -83,7 +83,7 @@ def test_settle_finished_notes_batch_delegations_without_settling() -> None:
     assert records.note_of(1) == {} and records.actionable_goal_ids() == []
     assert records.recent_finished()[-1]["status"] == "done"
     statuses = {u["task_id"]: u["status"] for u in book.updates}
-    assert statuses["maicraft-goal-1"] == "succeeded"
+    assert statuses["maicraft-goal-/1"] == "succeeded"
     # 目标终态不给委派写终态：委派还在途，只在快照记一条游戏侧进展
     assert "deleg-9" not in statuses or statuses["deleg-9"] == "running"
     deleg_updates = [u for u in book.updates if u["task_id"] == "deleg-9"]
@@ -165,7 +165,7 @@ def test_mark_gone_records_failure_and_returns_last_note() -> None:
     note = records.mark_gone(7, "换了世界")
     assert note["doing"] == "挖到一半"
     assert records.recent_finished()[-1]["status"] == "gone"
-    assert book.updates[-1]["task_id"] == "maicraft-goal-7" and book.updates[-1]["status"] == "failed"
+    assert book.updates[-1]["task_id"] == "maicraft-goal-/7" and book.updates[-1]["status"] == "failed"
 
 
 def test_stalled_note_stamps_task_and_batch_snapshots() -> None:
@@ -176,7 +176,7 @@ def test_stalled_note_stamps_task_and_batch_snapshots() -> None:
 
     records.note_stalled(_run(goal_id=5, state="running", doing="挖石料"))
 
-    goal_update = next(u for u in book.updates if u["task_id"] == "maicraft-goal-5")
+    goal_update = next(u for u in book.updates if u["task_id"] == "maicraft-goal-/5")
     assert goal_update["snapshot"]["stalled"] is True
     batch_update = next(u for u in book.updates if u["task_id"] == "deleg-1")
     assert batch_update["snapshot"]["stalled_goals"] == {"5": "maicraft:gather"}

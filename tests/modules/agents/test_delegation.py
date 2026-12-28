@@ -515,13 +515,13 @@ async def test_live_ended_records_distinct_summaries_for_in_hand_and_backlog() -
         LiveEndedPayload(live_session_id=1, reason="手动下播"),
         source="LiveSessionManager",
     )
-    await _wait_until(lambda: sum(1 for p in changed if p.status == "cancelled") == 3)
+    await _wait_until(lambda: sum(1 for p in changed if p.status == "interrupted") == 3)
     await mc.bus.wait_until_drained()
     assert len(mc.task_records) == 0
-    cancelled_summaries = [p.summary for p in changed if p.status == "cancelled"]
-    assert any("当时在做" in s for s in cancelled_summaries)
-    assert any("还没开工" in s for s in cancelled_summaries)
-    assert any("搁下了，做到：" in s and "墙砌好" in s for s in cancelled_summaries)
+    interrupted_summaries = [p.summary for p in changed if p.status == "interrupted"]
+    assert any("当时在做" in s for s in interrupted_summaries)
+    assert any("还没开工" in s for s in interrupted_summaries)
+    assert any("搁下了，做到：" in s and "墙砌好" in s for s in interrupted_summaries)
     assert mc.task_records.get(first) is None
 
 

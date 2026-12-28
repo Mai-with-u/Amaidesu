@@ -461,7 +461,7 @@ class DelegationCore:
             return
         board = read_board(self._task_records, executor)
         for item in board.backlog:
-            if item.task_id != except_task_id and item.held:
+            if item.task_id != except_task_id and item.held and not item.snapshot.get("interrupted"):
                 updated = {**item.snapshot, HELD_KEY: False}
                 self._task_records.update(item.task_id, "queued", snapshot=updated)
 
@@ -679,6 +679,7 @@ class DelegationCore:
         ts = self._clock()
         snap = {
             **picked.snapshot,
+            "interrupted": False,
             DELIVERIES_KEY: picked.deliveries + 1,
             DELIVERED_AT_KEY: ts,
             HELD_KEY: False,

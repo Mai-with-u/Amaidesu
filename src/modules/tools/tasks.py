@@ -70,9 +70,12 @@ TaskStatus = Literal[
     "cancelled",
     "timeout",
     "undelivered",
+    "interrupted",
 ]
 
-TERMINAL_TASK_STATES = frozenset({"succeeded", "closed_by_initiator", "failed", "cancelled", "timeout", "undelivered"})
+TERMINAL_TASK_STATES = frozenset(
+    {"succeeded", "closed_by_initiator", "failed", "cancelled", "timeout", "undelivered", "interrupted"}
+)
 IN_PROGRESS_TASK_STATES = frozenset({"accepted", "running", "waiting_for_decision", "queued"})
 # 已送到执行方、执行方手上正在做的状态（待办里的还没轮到，不算）：每个执行者任何时刻至多一件
 DELIVERED_TASK_STATES = frozenset({"accepted", "running", "waiting_for_decision"})
@@ -173,6 +176,19 @@ class TaskRecords:
         self._records: Dict[str, TaskRecord] = {}
         self._recent_provider_outcomes: Deque[ProviderTaskOutcome] = deque(maxlen=_RECENT_PROVIDER_OUTCOMES_MAX)
 
+        self._checkpoints = {}
+
+    def checkpoint_for(self, executor: str, callback) -> None:
+        """执行者订阅本方委派的同步快照，静默排队和旁注也要能恢复。"""
+        if callback is None:
+            self._checkpoints.pop(executor, None)
+        else:
+            self._checkpoints[executor] = callback
+
+    def _checkpoint(self, record: TaskRecord) -> None:
+        if record.source == "agent" and (callback := self._checkpoints.get(record.executor)):
+            callback(record)
+
     def register(
         self,
         *,
@@ -205,6 +221,7 @@ class TaskRecords:
             created_at_ms=ts,
         )
         self._records[task_id] = record
+        self._checkpoint(record)
         logger.info(
             f"任务已登记: task_id={task_id} tool={tool} 发起方={initiator} "
             f"执行者={executor} source={source} status={status}"
@@ -244,6 +261,7 @@ class TaskRecords:
         if record is None:
             return False
         record.snapshot = {**record.snapshot, **dict(notes)}
+        self._checkpoint(record)
         return True
 
     def __contains__(self, task_id: object) -> bool:
@@ -277,6 +295,7 @@ class TaskRecords:
             if snapshot is not None and dict(snapshot) != record.snapshot:
                 record.snapshot = dict(snapshot)
                 record.updated_at_ms = self._clock()
+                self._checkpoint(record)
             return None
 
         # "继续后台跑"组内迁移（accepted <-> running）静默记录：受理后任务
@@ -288,6 +307,7 @@ class TaskRecords:
             if snapshot is not None:
                 record.snapshot = dict(snapshot)
             record.updated_at_ms = self._clock()
+            self._checkpoint(record)
             logger.debug(f"任务 {task_id} 静默迁移到 {status}（不发事件）")
             return None
 
@@ -304,6 +324,7 @@ class TaskRecords:
             record.snapshot = dict(snapshot)
         record.updated_at_ms = self._clock()
 
+        self._checkpoint(record)
         text = summary or f"状态变化 {old_status} -> {status}"
         payload = TaskChangedPayload(
             task_id=task_id,

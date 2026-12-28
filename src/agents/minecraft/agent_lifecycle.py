@@ -41,6 +41,7 @@ class LifecycleMixin:
     async def _on_start(self) -> None:
         """启动钩子：注册专属工具 + 装配 Agent 私有 MCP + 启动命令 worker 与目标跟踪。"""
         await self._work.restore(Path("data/minecraft/work.sqlite3"))
+        self._delegations.checkpoint_for(self._work.checkpoint)
         if self._tool_registry is not None:
             self._register_tools()
             await self._bind_agent_owned_mcp()
@@ -101,6 +102,7 @@ class LifecycleMixin:
         same_session = payload.resumed and self._current_session_id == payload.live_session_id
         self._live_active = True
         self._current_session_id = payload.live_session_id
+        self._delegations.restore(self._work.board())
         if same_session:
             return
         self._cancel_resume_dialogue()
@@ -190,10 +192,12 @@ class LifecycleMixin:
         self._recent_chat_notices.clear()
         self._system_chat_throttle.clear()
         self._work.interrupt(self._delegations.interrupted())
-        settled = self._delegations.settle_on_live_end()
+        settled = self._delegations.suspend()
+        self._work.take("", "")
+        await self._work.flush()
         self._logger.info(
             f"场次已结束（id={payload.live_session_id}）：minecraft 收工"
-            f"（在途批跑完当前步即停；丢弃 {dropped} 条未处理消息；强制结算 {settled} 个悬置委派任务）"
+            f"（在途批跑完当前步即停；丢弃 {dropped} 条未处理消息；保留 {settled} 个中断委派）"
         )
 
     def _note_tts_utterance_status(self, utterance_id: str, status: str) -> None:
@@ -405,6 +409,7 @@ class LifecycleMixin:
         self._mcp_provider = None
         self._skill_support.reset_connection_cache()
         removed = self.unregister_tool_providers()
+        self._delegations.checkpoint_for(None)
         await self._work.flush()
         await self.close_mcp_clients()
         self._mcp_client = None

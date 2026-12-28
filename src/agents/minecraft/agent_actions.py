@@ -25,22 +25,46 @@ class ActionMixin:
     """发令权与请求核实分开，停手之后仍能收到最终变化。"""
 
     async def _read_visit(self) -> Record | None:
+        # 并发重连只接纳最新读取，防止旧现场晚到后切回旧角色。
+        self._visit_seq += 1
+        seq = self._visit_seq
         reply = await self._call_maicraft(GOAL, {"operation": "list"})
+        if seq != self._visit_seq:
+            return None
         if not reply.ok:
             self._visit_ready = False
             return None
         previous = self._work.play
-        self._visit_ready = await self._work.load_visit(reply.data)
+        identity = self._work.identity
+        ready = await self._work.load_visit(reply.data, lambda: seq == self._visit_seq)
+        if seq != self._visit_seq:
+            return None
+        self._visit_ready = ready
         if not self._visit_ready:
             return None
         if previous and previous != self._work.play:
             self._release_epoch += 1
-            for gid in self._goals.tracked_ids():
-                self._goals.untrack(gid)
-                self._goal_records.forget(gid)
+            self._drawing_builder.cancel()
+            self._goals.clear()
+            self._goal_records.leave_visit()
+            self._wait_progress.reset()
+            self._furnace_waits.forget_world()
+            if identity != self._work.identity:
+                # 同一世界换角色也要交回工作，不能把上一人的交付依据带入下一轮。
+                self._delegations.suspend()
+                self._task_instructions.clear()
+                self._last_task_instruction_task_id = None
+                self._pending_handover_summary = ""
+                self._set_open_question("")
+                self._recent_history.switch_world(self._messages, self._history_archive)
+                self._recent_evidence.clear()
+                self._short_term_memory.clear_session()
+                self._wake_queue.clear()
+                self._task_run_state.finished = True
             self._seen_sequence_chat_goals.clear()
-            self._wait_progress.clear_timers()
             self._inject_wakeup_message("[系统] 角色已重新进入世界，先看现场。存盘目标需要明确恢复。")
+        if previous != self._work.play and self._live_active:
+            self._delegations.restore(self._work.board())
         return reply.data
 
     async def _submit_action(
@@ -159,19 +183,11 @@ class ActionMixin:
         )
 
     async def _query_game_task(self, name: str, args: Record) -> MaicraftReply:
-        # 通用巡检返回的是游戏记录的副本，不能自行结算委派或把另一个角色同号目标接进来。
-        play = self._work.play
-        if not play:
-            return refused("正在核对角色现场")
-        reply = await self._call_maicraft(name, {**args, "play_id": play})
-        if reply.ok and reply.data.get("play_id") == self._work.play and self._goals.tracking(args["goal_id"]):
-            run = self._work.merge(reply.data)
-            if run:
-                if run.finished:
-                    self._goals.untrack(run.goal_id)
-                await self._on_goal_changed(run, False, self._work.brief(run.goal_id))
-                self._work.delivered(run.data)
-        return reply
+        play = args.get("play_id")
+        data = self._work.goals.get(f"{play}/{args['goal_id']}")
+        if not play or play != self._work.play or not data:
+            return refused("没有这个现场的目标记录")
+        return MaicraftReply(ok=True, data=data)
 
     async def _recheck(self, r: Record) -> MaicraftReply:
         args = {"operation": "request", "play_id": r["play"], "target_key": r["key"]}
@@ -183,15 +199,20 @@ class ActionMixin:
         run = self._work.settle(r, reply)
         if not reply.ok and reply.error_code == "main_goal_conflict":
             self._visit_ready = False
-        if self._work.play == r["play"] and r["goal_id"] and r["status"] in ("expired", "transferred"):
+        if self._work.play == r["play"] and r["goal_id"] and r["status"] in ("expired", "transferred") and not run:
             gid = r["goal_id"]
             if self._work.owner(gid) is None and self._goals.tracking(gid):
                 self._goals.untrack(gid)
-                await self._on_goal_gone(gid, "目标已交接或详情已回收，效果仍未知")
+                self._goal_records.forget(gid)
+                self._inject_wakeup_message(f"[系统] 目标 {gid} 已交接或详情已回收，请重新查看现场。")
         if run and self._work.play == r["play"]:
             if run.finished:
                 self._goals.untrack(run.goal_id)
-            if r.get("source") == "minecraft-host":
+            if r["status"] == "transferred" and not self._work.owner(run.goal_id):
+                self._goals.untrack(run.goal_id)
+                self._goal_records.forget(run.goal_id)
+                self._goal_records.update_task_records(run)
+            elif r.get("source") == "minecraft-host":
                 # 主播直发的公屏由独立确认流程与核实循环共同观察，不能变成游戏模型的新任务。
                 if run.finished:
                     await self._publish_streamer_chat(run)
@@ -272,7 +293,9 @@ class ActionMixin:
                 outcome.not_stopped.append(label)
                 return
             facts = reply.data
-            if record["status"] in ("withdrawn", "rejected") or (
+            if facts.get("stop_unconfirmed"):
+                outcome.not_stopped.append(label)
+            elif record["status"] in ("withdrawn", "rejected") or (
                 facts.get("state") == "finished" and facts.get("result", {}).get("status") == "cancelled"
             ):
                 outcome.stopped.append(label)

@@ -235,3 +235,102 @@ async def test_storage_failure_blocks_new_action_but_not_stop():
         assert server.goals[1]["state"] == "finished"
     finally:
         await agent.stop()
+
+
+async def test_pre_action_recovery_and_character_switch(tmp_path):
+    from src.modules.storage.database import SQLiteDatabase
+
+    db = SQLiteDatabase(tmp_path / "work.db")
+    await db.initialize()
+    try:
+        first = GameWork(db.game_work)
+        first.visit(VISIT)
+        first.take("original", "取木头")
+        assert await first.flush()
+        next_visit = GameWork(db.game_work)
+        await next_visit.restore()
+        await next_visit.load_visit(VISIT)
+        assert next_visit.snapshot()["previous_work"]["instruction"] == "取木头"
+        assert next_visit.execution != first.execution
+        next_visit.take("original", "取木头")
+        await next_visit.load_visit({**VISIT, "play_id": "other", "uuid": "second"})
+        assert not next_visit.instruction and not next_visit.snapshot()
+        assert await next_visit.flush()
+    finally:
+        await db.close()
+
+
+def test_transfer_updates_evidence_without_claiming_output():
+    work = GameWork()
+    work.visit(VISIT)
+    r = work.start(EXECUTE, {"goal": {"ability": "gather"}}, purpose="work", round_id="r", call_id="a")
+    work.settle(r, MaicraftReply(ok=True, data=START), direct=True)
+    work.settle(r, MaicraftReply(ok=True, data={**END, "disposition": "transferred"}))
+    assert r["status"] == "transferred" and not work.belongs(7)
+    assert work.goals["visit/7"] == END and not work.selected() and work.pending
+
+
+def test_nested_question_is_actionable_in_running_snapshot():
+    work = GameWork()
+    work.visit(VISIT)
+    run = work.merge({**START, "question": {"text": "动哪个箱子？"}})
+    assert run.state == "awaiting_answer" and work.pending
+
+
+async def test_projection_never_looks_up_the_next_character_by_number():
+    server = FakeMaicraft()
+    agent, _, _ = await make_minecraft_agent(server)
+    try:
+        await agent._read_visit()
+        first = server.play_id
+        agent._work.merge({**START, "play_id": first})
+        server.play_id = "second"
+        await agent._read_visit()
+        agent._work.merge({**END, "play_id": server.play_id})
+        reply = await agent._query_game_task(GOAL, {"goal_id": 7, "play_id": first})
+        assert not reply.ok
+    finally:
+        await agent.stop()
+
+
+async def test_board_reopens_only_for_original_character_and_requires_explicit_delivery(tmp_path):
+    from src.modules.storage.database import SQLiteDatabase
+    from src.agents.minecraft.delegation_records import DelegationRecords
+    from src.modules.agents.delegation_board import read_board
+
+    db = SQLiteDatabase(tmp_path / "queue.db")
+    await db.initialize()
+    try:
+        records = TaskRecords()
+        work = GameWork(db.game_work)
+        work.visit(VISIT)
+        book = DelegationRecords(task_tracker=TaskTracker(ToolRegistry(), records), agent_name="minecraft")
+        book.checkpoint_for(work.checkpoint)
+        for key, status in [("first", "running"), ("second", "queued")]:
+            records.register(
+                task_id=key,
+                source="agent",
+                tool="framework_delegate",
+                provider="framework",
+                initiator="streamer",
+                executor="minecraft",
+                status=status,
+                snapshot={"instruction": key, "deliveries": 1},
+            )
+        records.annotate("first", {"game_progress_notes": ["墙砌好"]})
+        assert book.suspend() == 2 and await work.flush()
+        recovered = GameWork(db.game_work)
+        await recovered.restore()
+        recovered.visit({**VISIT, "uuid": "second", "play_id": "two"})
+        assert not recovered.board()
+        recovered.visit(VISIT)
+        book.checkpoint_for(recovered.checkpoint)
+        book.restore(recovered.board())
+        board = read_board(records, "minecraft")
+        assert board.in_hand is None and len(board.backlog) == 2 and all(x.held for x in board.backlog)
+        assert records.get("first").snapshot["game_progress_notes"] == ["墙砌好"]
+        records.update("first", "cancelled")
+        assert [item["task_id"] for item in recovered.board()] == ["second"]
+        await recovered.flush()
+    finally:
+        await db.close()

@@ -257,12 +257,12 @@ async def test_goals_are_mirrored_into_the_shared_task_records() -> None:
 
     agent, llm, bus = await make_minecraft_agent(server, script, tracker=tracker)
     agent.receive_delegation(instruction="去砍点木头", task_id="d-1")
-    await _wait_until(lambda: "maicraft-goal-1" in records)
-    assert records.get("maicraft-goal-1").initiator == "minecraft"
+    await _wait_until(lambda: "maicraft-goal-visit-1/1" in records)
+    assert records.get("maicraft-goal-visit-1/1").initiator == "minecraft"
 
     server.finish(1, status="partial", summary="只砍到 2 块")
     await _wait_until(lambda: len(_reports(bus)) == 1)
-    assert "maicraft-goal-1" not in records, "结束后记录条目移除"
+    assert "maicraft-goal-visit-1/1" not in records, "结束后记录条目移除"
     await agent.stop()
 
 
@@ -286,14 +286,14 @@ async def test_execute_finishing_inline_still_lands_in_the_records() -> None:
     agent, llm, bus = await make_minecraft_agent(server, script, tracker=tracker)
     agent.receive_delegation(instruction="记一下家", task_id="d-1")
     await _wait_until(lambda: len(_reports(bus)) == 1)
-    assert "maicraft-goal-1" not in records, "终态条目已按约定移除"
+    assert "maicraft-goal-visit-1/1" not in records, "终态条目已按约定移除"
 
     # 记录变化事件通过后台任务发出：等两条事件（accepted + succeeded）真正到达再断言
     def _goal_events() -> List[Any]:
         return [
             call.args[1]
             for call in records_bus.emit.await_args_list
-            if call.args and getattr(call.args[1], "task_id", "") == "maicraft-goal-1"
+            if call.args and getattr(call.args[1], "task_id", "") == "maicraft-goal-visit-1/1"
         ]
 
     await _wait_until(lambda: len(_goal_events()) >= 2)
@@ -317,32 +317,42 @@ def _goal_lookup_of(server: FakeMaicraft) -> Callable[[str, Dict[str, Any]], Awa
 async def test_goal_query_adapter_maps_goal_get_to_records_shapes() -> None:
     """查询适配器：goal(get) 的运行状态映射成记录词表；不是目标编号或查不到时无新事实。"""
     server = FakeMaicraft()
-    await server.invoke(ToolInvocation(tool_name="maicraft_execute", arguments={"goal": {"ability": "gather"}}))
+    await server.invoke(
+        ToolInvocation(
+            tool_name="maicraft_execute",
+            arguments={"goal": {"ability": "gather"}, "request_key": "test", "play_id": server.play_id},
+        )
+    )
     provider = MaicraftMcpProvider(
         client=SimpleNamespace(), server_name="maicraft", goal_lookup=_goal_lookup_of(server)
     )
 
-    running = await provider.query_task("maicraft-goal-1")
+    running = await provider.query_task("maicraft-goal-visit-1/1")
     assert running is not None and running["status"] == "running"
 
     server.ask(1)
-    asked = await provider.query_task("maicraft-goal-1")
+    asked = await provider.query_task("maicraft-goal-visit-1/1")
     assert asked is not None and asked["status"] == "waiting_for_decision"
 
     server.finish(1, status="partial", summary="只砍到 2 块")
-    finished = await provider.query_task("maicraft-goal-1")
+    finished = await provider.query_task("maicraft-goal-visit-1/1")
     assert finished is not None and finished["status"] == "failed", "部分完成按记录词表记失败"
     assert finished["summary"] == "只砍到 2 块"
     assert finished["snapshot"]["goal_id"] == 1
 
     assert await provider.query_task("deleg_1_1") is None, "委派编号不是目标编号"
-    assert await provider.query_task("maicraft-goal-99") is None, "查不到的目标按无新事实处理"
+    assert await provider.query_task("maicraft-goal-visit-1/99") is None, "查不到的目标按无新事实处理"
 
 
 async def test_tracker_fallback_verification_uses_the_goal_query_adapter() -> None:
     """跟踪循环的周期兜底：经适配器核实目标状态并写记录，事件流通知缺了也能核对上。"""
     server = FakeMaicraft()
-    await server.invoke(ToolInvocation(tool_name="maicraft_execute", arguments={"goal": {"ability": "gather"}}))
+    await server.invoke(
+        ToolInvocation(
+            tool_name="maicraft_execute",
+            arguments={"goal": {"ability": "gather"}, "request_key": "test", "play_id": server.play_id},
+        )
+    )
     provider = MaicraftMcpProvider(
         client=SimpleNamespace(), server_name="maicraft", goal_lookup=_goal_lookup_of(server)
     )
@@ -363,7 +373,7 @@ async def test_tracker_fallback_verification_uses_the_goal_query_adapter() -> No
     records = TaskRecords()
     tracker = TaskTracker(registry, records)
     records.register(
-        task_id="maicraft-goal-1",
+        task_id="maicraft-goal-visit-1/1",
         provider="maicraft",
         tool="maicraft_execute",
         initiator="minecraft",
@@ -372,11 +382,11 @@ async def test_tracker_fallback_verification_uses_the_goal_query_adapter() -> No
     )
 
     await tracker.step()
-    assert records.get("maicraft-goal-1").status == "running"
+    assert records.get("maicraft-goal-visit-1/1").status == "running"
 
     server.finish(1, status="done", summary="砍了 5 块原木")
     await tracker.step()
-    assert "maicraft-goal-1" not in records, "周期兜底核实出终态，条目移除"
+    assert "maicraft-goal-visit-1/1" not in records, "周期兜底核实出终态，条目移除"
 
 
 async def test_a_failed_goal_notes_the_batch_delegations_without_settling() -> None:
@@ -413,7 +423,7 @@ async def test_a_failed_goal_notes_the_batch_delegations_without_settling() -> N
         source="agent",
     )
     agent.receive_delegation(instruction="去挖坑壁后面的矿", task_id="d-1")
-    await _wait_until(lambda: "maicraft-goal-1" in records)
+    await _wait_until(lambda: "maicraft-goal-visit-1/1" in records)
     await _wait_until(
         lambda: records.get("d-1") is not None
         and records.get("d-1").status == "running"
@@ -421,7 +431,7 @@ async def test_a_failed_goal_notes_the_batch_delegations_without_settling() -> N
     )
 
     server.finish(1, status="failed", summary="坑壁有缺口，够不着")
-    await _wait_until(lambda: "maicraft-goal-2" in records, timeout=15.0)
+    await _wait_until(lambda: "maicraft-goal-visit-1/2" in records, timeout=15.0)
     await _wait_until(
         lambda: records.get("d-1") is not None
         and bool((records.get("d-1").snapshot or {}).get("game_progress_notes"))
@@ -474,7 +484,7 @@ async def test_a_stalled_goal_lands_in_recordss_and_reaches_the_streamer() -> No
         source="agent",
     )
     agent.receive_delegation(instruction="去砍点木头", task_id="d-1")
-    await _wait_until(lambda: "maicraft-goal-1" in records and records.get("d-1") is not None)
+    await _wait_until(lambda: "maicraft-goal-visit-1/1" in records and records.get("d-1") is not None)
 
     server._append("stalled", 1, "目标很久没有新事件")
     await _wait_until(
@@ -490,7 +500,7 @@ async def test_a_stalled_goal_lands_in_recordss_and_reaches_the_streamer() -> No
     ][-1]
     assert "停着没动静" in attention.message
 
-    goal_record = records.get("maicraft-goal-1")
+    goal_record = records.get("maicraft-goal-visit-1/1")
     assert goal_record is not None and goal_record.status == "running", "停滞是中间态不是终态"
     assert goal_record.snapshot.get("stalled") is True
     assert records.get("d-1").snapshot.get("stalled_goals", {}).get("1") == "maicraft:gather", "批级委派记录同步打标"
@@ -663,7 +673,7 @@ async def test_unfinished_todos_still_require_a_decision() -> None:
         source="agent",
     )
     agent.receive_delegation(instruction="去砍点木头", task_id="d-1")
-    await _wait_until(lambda: "maicraft-goal-1" in records)
+    await _wait_until(lambda: "maicraft-goal-visit-1/1" in records)
     await _wait_until(lambda: agent.batch_active is False)
 
     server.finish(1, status="done", summary="砍了 5 块原木")

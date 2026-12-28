@@ -31,7 +31,7 @@ from src.agents.minecraft.maicraft import (
     OBSERVE,
     PAUSED,
     GoalRun,
-    goal_id_of_task,
+    goal_ref_of_task,
     goal_run_of,
     reply_of,
 )
@@ -149,7 +149,9 @@ class GoalTrackMixin:
             )
             return
         self._goal_records.update_task_records(run)
-        if run.state == AWAITING_ANSWER and before.get("question") != run.question:
+        if run.state == AWAITING_ANSWER and (
+            before.get("question") != run.question or before.get("revision") != run.data.get("revision")
+        ):
             self._inject_wakeup_message(
                 f"[系统] 目标 {run.goal_id}（{goal_label(run)}）在等你回答：{json_text(run.question)}。"
                 f"用 maicraft_goal(operation=answer, goal_id={run.goal_id}, answer=选项编号) 回答。"
@@ -424,7 +426,10 @@ class GoalTrackMixin:
 
     def on_task_notification(self, payload: TaskChangedPayload) -> None:
         """记录的变化回到这里：目标的成败已经由事件流直接送达，记录只补"长时间没进展"的告警。"""
-        goal_id = goal_id_of_task(payload.task_id)
+        ref = goal_ref_of_task(payload.task_id)
+        if not ref or ref[0] != self._work.play:
+            return
+        _, goal_id = ref
         if goal_id is None or not getattr(payload, "alert", False) or not self._goals.tracking(goal_id):
             return
         self._inject_wakeup_message(

@@ -96,11 +96,11 @@ def classify_ending_delegation(record: DelegationRecord) -> Optional[str]:
         return "待办"
     if posture in (DelegationPosture.IN_HAND, DelegationPosture.AWAITING_DECISION):
         return "当时在做"
-    if posture is DelegationPosture.INTERRUPTED:
+    if posture is DelegationPosture.INTERRUPTED and not summary.startswith(_AUTO_CLOSE_PREFIX):
         if was_queued(record):
             return "待办"
         return "当时在做，被重启打断"
-    if status == "cancelled":
+    if status in ("cancelled", "interrupted"):
         if not summary.startswith(_AUTO_CLOSE_PREFIX):
             return None
         inner = _auto_close_inner(summary)

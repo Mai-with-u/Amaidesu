@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from src.modules.tools.tasks import TERMINAL_TASK_STATES
 from src.agents.minecraft.maicraft import EXECUTE, GoalRun, MaicraftReply, goal_run_of
 
 
@@ -47,12 +48,12 @@ class GameWork:
         self.conflicts = rows.get("conflict", {})
         self.held = rows.get("control", {}).get("stop", "")
 
-    async def load_visit(self, data: Record) -> bool:
+    async def load_visit(self, data: Record, current=lambda: True) -> bool:
         play = data.get("play_id")
         if not play or play == self.play or self.repo is None:
             return self.visit(data)
         rows = await self.repo.visit(play)
-        if not self.visit(data):
+        if not current() or not self.visit(data):
             return False
         self.goals.update(rows.get("goal", {}))
         self.events.update(rows.get("event", {}))
@@ -87,23 +88,60 @@ class GameWork:
             await asyncio.shield(self._writer)
         return not self.error
 
+    def _scope(self, identity=None):
+        identity = identity or self.identity
+        return str((identity.get("world"), identity.get("uuid")))
+
+    def checkpoint(self, record) -> None:
+        # 以原单号维护待办。下播只结束执行，主动撤单或明确交付才删除恢复依据。
+        scope = self._scope()
+        key = "board/" + scope
+        entries = self.previous.setdefault(key, {})
+        if record.status == "interrupted":
+            return
+        if record.status in TERMINAL_TASK_STATES:
+            entries.pop(record.task_id, None)
+            self.close_work(record.task_id)
+        else:
+            entries[record.task_id] = dict(
+                task_id=record.task_id,
+                tool=record.tool,
+                provider=record.provider,
+                initiator=record.initiator,
+                snapshot=deepcopy(record.snapshot),
+                status=record.status,
+            )
+        self._save("current", key, entries)
+
+    def board(self):
+        return list(self.previous.get("board/" + self._scope(), {}).values()) if self.identity else []
+
+    def close_work(self, work):
+        key = "work/" + self._scope()
+        if self.previous.get(key, {}).get("work") == work:
+            self.previous.pop(key)
+            self._save("current", key, None)
+
     def take(self, work: str, instruction: str) -> None:
         # 搁下再送达仍是同一件事，但不能复用前一次发令权。
         self.work = work or uuid4().hex
         self.execution = uuid4().hex
         self.instruction = instruction
         if instruction:
-            self._save(
-                "current",
-                "work",
-                dict(
-                    work=self.work,
-                    execution=self.execution,
-                    instruction=instruction,
-                    identity=self.identity,
-                    play=self.play,
-                ),
-            )
+            self._remember_take()
+
+    def _remember_take(self):
+        record = dict(
+            work=self.work,
+            execution=self.execution,
+            instruction=self.instruction,
+            identity=self.identity,
+            play=self.play,
+        )
+        key = "work/" + self._scope()
+        self.previous[key] = record
+        self._save("current", key, record)
+        self._save("execution", self.execution, record)
 
     def interrupt(self, records: list[Record]) -> None:
         # 下播只结束这一场的执行。保留原话与进度供续播核实，不能自动重放动作。
@@ -123,6 +161,8 @@ class GameWork:
         if play == self.play and self.identity != {"world": world, "uuid": player}:
             return False
         if play != self.play:
+            if self.play:
+                self.take("", "")
             self.views.clear()
             # 目标号只在本现场解释。重进同一世界的旧记录仅供核对，不能自动认领。
             self.goals = {}
@@ -133,8 +173,20 @@ class GameWork:
                 if r["status"] in ("pending", "active") and r["identity"] == {"world": world, "uuid": player}
             ]
             self.retry.clear()
+        first = not self.play
         self.play = play
         self.identity = {"world": world, "uuid": player}
+        if first:
+            # 首次认出现场前已经收到的指令在这里补上归属。
+            for kind in ("board", "work"):
+                key = kind + "/" + self._scope()
+                early = kind + "/" + str((None, None))
+                if early in self.previous:
+                    self.previous[key] = {**self.previous.get(key, {}), **self.previous.pop(early)}
+                    self._save("current", key, self.previous[key])
+                    self._save("current", early, None)
+            if self.instruction:
+                self._remember_take()
         return True
 
     def remember_view(self, data: Record) -> None:
@@ -233,7 +285,8 @@ class GameWork:
         for r in reversed(self.requests.values()):
             if r["play"] == self.play and r["goal_id"] == gid and r["operation"] in ("execute", "resume"):
                 return (
-                    not r["withdraw"]
+                    r["status"] != "transferred"
+                    and not r["withdraw"]
                     and r["work"] == self.work
                     and r["execution"] == self.execution
                     and (include_interaction or r["role"] != "interaction")
@@ -274,12 +327,19 @@ class GameWork:
         data = {k: v for k, v in reply.data.items() if k not in ("disposition", "repeated")}
         if data.get("play_id", r["play"]) != r["play"]:
             return None
+        affected = data.pop("affected_goal", None)
+        if affected and goal_run_of(affected) and r["play"] == self.play:
+            self.merge(affected)
         disposition = reply.data.get("disposition", "accepted")
         if disposition == "unknown":
             return None
         run = goal_run_of(data)
         if disposition in ("withdrawn", "rejected", "expired", "transferred"):
+            if run:
+                r["goal_id"] = run.goal_id
             self._status(r, disposition)
+            if disposition == "transferred" and run:
+                return self._merge(run.data, r["play"], notify=True)
             return None
         if run is None:
             if direct and data and "goal_id" not in data:
@@ -308,6 +368,10 @@ class GameWork:
         return self._merge(data, self.play, notify=True)
 
     def _merge(self, data: Record, play: str, *, notify: bool) -> GoalRun | None:
+        run = goal_run_of(data)
+        if not run:
+            return None
+        data = run.data
         gid = data["goal_id"]
         ref = f"{play}/{gid}"
         old = self.goals.get(ref, {})
@@ -380,6 +444,13 @@ class GameWork:
     def snapshot(self) -> Record:
         """面板与模型看到同一份执行事实，不展示通信键和旧角色的原话。"""
         view: Record = {}
+        previous = self.previous.get("work/" + self._scope(), self.previous.get("work", {}))
+        if self.identity and previous.get("identity") == self.identity and previous.get("execution") != self.execution:
+            view["previous_work"] = {
+                "work": previous.get("work"),
+                "instruction": previous.get("instruction"),
+                "state": "执行中断，先核实现场，等待重新接手",
+            }
         interrupted = self.previous.get("interrupted", {})
         if self.identity and interrupted.get("identity") == self.identity and interrupted.get("records"):
             view["interrupted"] = interrupted["records"]

@@ -167,6 +167,10 @@ def goal_run_of(data: Dict[str, Any]) -> Optional[GoalRun]:
     if not isinstance(goal_id, int) or isinstance(goal_id, bool) or not isinstance(state, str):
         return None
     question = data.get("question") if isinstance(data.get("question"), dict) else None
+    # 序列的当前步骤可以挂着问题。暂停仍保持暂停，恢复或答复以后按本次修订推进。
+    if question and state == "running":
+        state = AWAITING_ANSWER
+        data = {**data, "state": state}
     result = data.get("result") if isinstance(data.get("result"), dict) else None
     return GoalRun(
         goal_id=goal_id,
@@ -192,18 +196,17 @@ def goal_status_of(run: GoalRun) -> str:
     return "running"
 
 
-def task_id_of_goal(goal_id: int) -> str:
-    """目标在通用任务记录里的编号：和主播委派的任务号分开，一眼看出是游戏里的目标。"""
-    return f"maicraft-goal-{goal_id}"
+def task_id_of_goal(goal_id: int, play: str = "") -> str:
+    """现场和目标号一起定位，裸编号没有跨现场的含义。"""
+    return f"maicraft-goal-{play}/{goal_id}"
 
 
-def goal_id_of_task(task_id: str) -> Optional[int]:
-    """记录编号还原成目标编号；不是本模块登记的目标时为 None。"""
+def goal_ref_of_task(task_id: str) -> tuple[str, int] | None:
     prefix = "maicraft-goal-"
-    if not task_id.startswith(prefix):
-        return None
-    tail = task_id[len(prefix) :]
-    return int(tail) if tail.isdigit() else None
+    play, sep, gid = task_id.removeprefix(prefix).rpartition("/")
+    if task_id.startswith(prefix) and sep and gid.isdigit():
+        return play, int(gid)
+    return None
 
 
 @dataclass(slots=True)
@@ -257,7 +260,7 @@ __all__ = [
     "doc_key_of",
     "envelope_of",
     "events_page_of",
-    "goal_id_of_task",
+    "goal_ref_of_task",
     "goal_run_of",
     "goal_status_of",
     "model_view_of",

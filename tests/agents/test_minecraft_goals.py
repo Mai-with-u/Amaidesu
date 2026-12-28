@@ -432,7 +432,9 @@ async def test_cancelling_tracked_goals_runs_concurrently_and_isolates_timeout()
         server.hanging_goal_id = first_gid
 
         await asyncio.wait_for(coord.reclaim_streamer_lead(reason="test_cancel_timeout"), timeout=1.0)
-        assert server.hang_cancel_entered.is_set()
+        # 主控交回不等待撤回发出。第二个目标在第一个仍卡住时独立结束。
+        assert not agent.in_lead_mode
+        await _wait_until(lambda: server.hang_cancel_entered.is_set() and second_gid in server.cancelled_goal_ids)
         assert second_gid in server.cancelled_goal_ids
         assert server.goals[second_gid]["result"]["status"] == "cancelled"
     finally:

@@ -1,7 +1,7 @@
 """委派记录直测：批内追踪清单与记录写入的生命周期，不建 Agent、不连游戏。
 
 覆盖：受理入批 → mark_running 归拢、批终态清空、挂起保留、撤单出批、
-未受理拒收直写、下播强制结算（按执行者过滤 + 清单清空）、无任务基建
+未受理拒收直写、下播中断（按执行者过滤 + 清单清空）、无任务基建
 降级（清单保持为空、写入口全部 no-op）、finished_ids 只读视图。
 """
 
@@ -219,7 +219,7 @@ def test_reject_writes_cancelled_without_tracking() -> None:
     assert book.cancel("d-9", summary="x") is False, "拒收过的任务不在追踪清单"
 
 
-def test_settle_on_live_end_cancels_own_agent_tasks_and_clears_lists() -> None:
+def test_suspend_retains_own_agent_tasks_and_clears_lists() -> None:
     records = _FakeTaskRecords()
     records.active["d-1"] = _FakeRecord(source="agent", executor="minecraft", status="running")
     records.active["d-q-fresh"] = _FakeRecord(source="agent", executor="minecraft", status="queued")
@@ -236,12 +236,12 @@ def test_settle_on_live_end_cancels_own_agent_tasks_and_clears_lists() -> None:
     book.mark_running()
     records.updates.clear()
 
-    settled = book.settle_on_live_end()
+    settled = book.suspend()
     assert settled == 3
     assert [(u["task_id"], u["status"], u["summary"]) for u in records.updates] == [
-        ("d-1", "cancelled", "下播自动收尾（当时在做）"),
-        ("d-q-fresh", "cancelled", "下播自动收尾（待办，还没开工）"),
-        ("d-q-shelved", "cancelled", "下播自动收尾（待办，搁下了，做到：地基铺好）"),
+        ("d-1", "interrupted", "下播自动收尾（当时在做）"),
+        ("d-q-fresh", "interrupted", "下播自动收尾（待办，还没开工）"),
+        ("d-q-shelved", "interrupted", "下播自动收尾（待办，搁下了，做到：地基铺好）"),
     ]
     assert book.finished_ids == () and book.cancel("d-4", summary="x") is False, "追踪清单随记录清空"
 
@@ -273,4 +273,4 @@ def test_no_tracker_degrades_to_no_op_and_keeps_lists_empty() -> None:
     book.hold("x")
     book.reject("d-9", summary="x")
     assert book.cancel("d-1", summary="x") is False, "mark_running 已清空批清单"
-    assert book.settle_on_live_end() == 0
+    assert book.suspend() == 0
