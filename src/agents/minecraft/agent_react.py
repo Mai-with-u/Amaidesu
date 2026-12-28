@@ -281,7 +281,11 @@ class ReActMixin:
         self._logger.info(f"MinecraftAgent 急停（cancel_delegations={cancel_delegations}）：{reason[:60]}")
         epoch = self._release_epoch
         outcome = await self._withdraw_actions()
-        if not await self._work.flush():
+        try:
+            saved = await asyncio.wait_for(self._work.flush(), self._cancel_goal_timeout_s)
+        except TimeoutError:
+            saved = False
+        if not saved:
             outcome.not_stopped.append("叫停记录尚未保存")
         receipt = stop_receipt(outcome, held_delegations=len(held), cancel_delegations=cancel_delegations)
         # 继续或再次急停已生效时，只答复这次请求，不能覆盖新决定。
@@ -839,6 +843,8 @@ class ReActMixin:
             return _StepFlow.END_BATCH, None
         if loop.execution == self._work.execution:
             self._work.acknowledge(loop.notices)
+            for key in loop.notices:
+                self._notified.pop(key, None)
         return _StepFlow.PROCEED, response
 
     async def _route_response(self, loop: _BatchStepState, response: Response) -> _StepFlow:

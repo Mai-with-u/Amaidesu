@@ -697,6 +697,34 @@ class ToolAbsorbMixin:
         )
         return {"recorded": True, "feedback_id": feedback_id}
 
+    def _finish_goal(self, run: GoalRun, arguments: Optional[Dict[str, Any]] = None) -> bool:
+        """直接回包、目标查询、事件和按键核实共用一次结算。"""
+        if not self._work.claim_finished(run):
+            return False
+        self._goals.untrack(run.goal_id)
+        self._note_gift_ack_from_run(run)
+        tracked_mutating = run.goal_id in self._known_places_mutating_goals
+        self._known_places_mutating_goals.discard(run.goal_id)
+        if run.result_status == "done" and (tracked_mutating or _mutates_known_places(run.ability, arguments)):
+            self._mark_known_places_dirty()
+        if arguments is not None and run.ability == REMEMBER and run.result_status == "done":
+            change = place_change_of(arguments)
+            if change is not None:
+                self._queue_place_mark(change)
+        # 角色可能已经走远，不能让上一件事的坐标成为下一件的站桩基线。
+        self._last_self_coords = None
+        if arguments is not None:
+            self._goal_records.remember_finished(run)
+            self._goal_records.register_and_settle(run)
+        else:
+            self._goal_records.settle_finished(run)
+        self._solo_pacing.note_goal_finished(run.goal_id, run.ability, run.purpose, run.result_status)
+        self._mining_facts.absorb_goal_result(self._mining_world_key(), run.result)
+        owner = self._wait_owner(run)
+        self._furnace_waits.absorb(run, work=owner)
+        self._wait_progress.absorb_timer(run, arguments, work=owner)
+        return True
+
     def _absorb_reply(
         self,
         name: str,
@@ -766,10 +794,7 @@ class ToolAbsorbMixin:
                 if length_note:
                     _append_observation_note(observation, length_note)
         if name == GOAL and arguments.get("operation") == "list":
-            for item in data.get("goals") or []:
-                listed = goal_run_of(item) if isinstance(item, dict) else None
-                if listed is not None and not listed.finished and self._goals.tracking(listed.goal_id):
-                    self._goal_records.note(listed)
+            # 列表只是摘要。跟踪中的变化已按编号取回完整事实。
             return
         run = goal_run_of(data)
         if run is None:
@@ -779,14 +804,23 @@ class ToolAbsorbMixin:
                 if _mutates_known_places(str(goal_arg.get("ability") or ""), arguments):
                     self._mark_known_places_dirty()
             return
+        if run.data.get("play_id") and run.data["play_id"] != self._work.play:
+            return
         if run.finished:
-            self._note_gift_ack_from_run(run)
-        if name == EXECUTE:
-            self._repeat_failures.note_arguments(run.goal_id, arguments)
-            if run.finished:
-                repeat_notice = self._repeat_failures.on_goal_finished(run, arguments)
-                if repeat_notice:
-                    _append_observation_note(observation, repeat_notice)
+            if not self._work.belongs(run.goal_id, include_interaction=True):
+                self._goals.untrack(run.goal_id)
+                self._goal_records.forget(run.goal_id)
+                self._goal_records.update_task_records(run)
+                return
+            if not self._finish_goal(run, arguments if name == EXECUTE else None):
+                return
+            self._queue_self_chats_from_reply(run)
+            photo_id, _ = self._absorb_photograph_sync(run)
+            if photo_id:
+                _append_observation_note(
+                    observation,
+                    f'这张干净截图已缓存为 {photo_id}（{_PHOTO_TTL_MINUTES} 分钟有效）；构图满意可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note 发给群友。',
+                )
         if name == EXECUTE:
             run_ability_short = _ability_short_name(run.ability)
             if run_ability_short == "chat" or (
@@ -795,36 +829,14 @@ class ToolAbsorbMixin:
                 # 角色发游戏内 chat（含 sequence 内嵌公屏 chat）时把目标玩家或刚回应的对话人记入近 2 分钟互动同伴窗
                 self._note_chat_partner_from_execute(arguments)
             if run.finished:
-                if run.result_status == "done" and _mutates_known_places(run.ability, arguments):
-                    # 记地点、忘掉地点、施工建档或带 save_archive 的设计/勘察成功：作废地点缓存并标记刷新 known_places
-                    self._mark_known_places_dirty()
-                if run.ability == REMEMBER and run.result_status == "done":
-                    # 记住或忘掉的是哪个地点：排进待发队列，下播整理据此知道本场记住了哪些地点
-                    change = place_change_of(arguments)
-                    if change is not None:
-                        self._queue_place_mark(change)
-                # 当场完成的目标（记地点、只读分析、瞬发失败）没有后台过程，结果已经在回复里；
-                # 记录仍要写：先登记再写终态，直接写会因条目不存在而落空（终态变化广播不出来）。
-                self._goal_records.remember_finished(run)
-                self._goal_records.register_and_settle(run)
-                self._solo_pacing.note_goal_finished(run.goal_id, run.ability, run.purpose, run.result_status)
-                self._mining_facts.absorb_goal_result(self._mining_world_key(), run.result)
+                repeat_notice = self._repeat_failures.on_goal_finished(run, arguments)
+                if repeat_notice:
+                    _append_observation_note(observation, repeat_notice)
                 misuse_hint = use_air_misuse_hint(run)
                 if misuse_hint:
                     _append_observation_note(observation, misuse_hint)
-                # 设、取消、列计时都当场返回，结果带着还挂着的全部计时：同步回炉计时与看门狗的自设计时器
-                self._furnace_waits.absorb(run, work=self._wait_owner(run))
-                self._wait_progress.absorb_timer(run, arguments, work=self._wait_owner(run))
-                # 当场就结束的游戏公屏说话（含 sequence 内嵌 chat）：交出去的每句排进待发，调用方随后发给存储与对话窗
-                self._queue_self_chats_from_reply(run)
-                # 当场结束的 photograph（或极快完工直接返回）：顺手吸收本地落盘图并附 photo_id
-                photo_id, _ = self._absorb_photograph_sync(run)
-                if photo_id:
-                    _append_observation_note(
-                        observation,
-                        f'这张干净截图已缓存为 {photo_id}（{_PHOTO_TTL_MINUTES} 分钟有效）；构图满意可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note 发给群友。',
-                    )
                 return
+            self._repeat_failures.note_arguments(run.goal_id, arguments)
             if _mutates_known_places(run.ability, arguments):
                 # 后台异步执行且成功后可能改写建筑/机器档案的目标记下编号，完工时失效设施短目录缓存
                 self._known_places_mutating_goals.add(run.goal_id)
@@ -833,37 +845,6 @@ class ToolAbsorbMixin:
             self._track_goal(run)
             return
         if run.finished:
-            tracked_mutating = run.goal_id in self._known_places_mutating_goals
-            self._known_places_mutating_goals.discard(run.goal_id)
-            if (
-                run.finished
-                and run.result_status == "done"
-                and (tracked_mutating or _mutates_known_places(run.ability))
-            ):
-                self._mark_known_places_dirty()
-            self._goals.untrack(run.goal_id)
-            self._goal_records.forget(run.goal_id)
-            self._goal_records.remember_finished(run)
-            self._goal_records.update_task_records(run)
-            self._solo_pacing.note_goal_finished(
-                run.goal_id,
-                run.ability,
-                run.purpose,
-                run.result_status,
-            )
-            self._mining_facts.absorb_goal_result(self._mining_world_key(), run.result)
-            # 模型先于结束事件读到结束的 obtain/timer：同步回炉计时与活跃计时器核对
-            self._furnace_waits.absorb(run, work=self._wait_owner(run))
-            self._wait_progress.absorb_timer(run, work=self._wait_owner(run))
-            if run.finished:
-                # 模型先于结束事件经 goal(get) 读到已结束的 chat/sequence：同步提取已交出的公屏发言防漏记
-                self._queue_self_chats_from_reply(run)
-                photo_id, _ = self._absorb_photograph_sync(run)
-                if photo_id:
-                    _append_observation_note(
-                        observation,
-                        f'这张干净截图已缓存为 {photo_id}（{_PHOTO_TTL_MINUTES} 分钟有效）；构图满意可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note 发给群友。',
-                    )
             return
         if not self._goals.tracking(run.goal_id) and arguments.get("operation") == "resume":
             # 重启或重进世界后恢复的目标：模型明确解除暂停，从此由宿主跟踪。

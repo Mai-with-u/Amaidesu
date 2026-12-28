@@ -55,7 +55,6 @@ from src.modules.events.payloads.tasks import TaskChangedPayload
 from src.modules.tools.models import ToolInvocation
 from src.modules.utils.time_utils import now_ms
 
-from .agent_tools import _mutates_known_places
 from .config import _GAME, MINECRAFT_PROFILE
 
 # 固定规矩消息标记：挂在固定层（带 FACTS_KEY），随 minecraft_rules 变动原地刷新
@@ -98,23 +97,13 @@ class GoalTrackMixin:
                 self._goal_records.forget(run.goal_id)
                 self._goal_records.update_task_records(run)
             return
+        self._notice_queued(run)
         if not stalled and self._work.belongs(run.goal_id):
             self._wait_progress.note_progress(run.goal_id)
         before = self._goal_records.note_of(run.goal_id)
         if run.finished:
-            self._note_gift_ack_from_run(run)
-            # 后台施工/建机/存盘勘察目标成功完工时失效设施短目录缓存，下一步尾部状态自动反映新设施
-            tracked_mutating = run.goal_id in self._known_places_mutating_goals
-            self._known_places_mutating_goals.discard(run.goal_id)
-            if run.result_status == "done" and (tracked_mutating or _mutates_known_places(run.ability)):
-                self._mark_known_places_dirty()
-            # 目标结束时角色可能已走远，旧坐标不再给后续新目标充当站桩基线
-            self._last_self_coords = None
-            self._goal_records.settle_finished(run)
-            self._solo_pacing.note_goal_finished(run.goal_id, run.ability, run.purpose, run.result_status)
-            self._mining_facts.absorb_goal_result(self._mining_world_key(), run.result)
-            # obtain 装好炉先走（partial + WRONG_TIME）不是做不成：记下回炉计时，等它响之前结束一轮算在等炉子
-            self._furnace_waits.absorb(run, work=self._wait_owner(run))
+            if not self._finish_goal(run):
+                return
             notice = finish_notice(run, self_brief)
             if run.summary:
                 self._note_evidence(run.summary)
@@ -271,14 +260,19 @@ class GoalTrackMixin:
                 self._wake_queue.push_notice(notice)
                 self._logger.info(f"卡住时问的问题已挂回 {self._open_question_reholds} 次，计时到点只记下、不续原任务")
             else:
+                key = self._work.body_notice(event, notice, idle=True)
+                if key:
+                    self._notified[key] = self._release_epoch
                 self._wake_even_idle(notice)
         elif route.channel == "wake_for_interaction":
             self._offer_interaction(event, message)
         elif route.channel == "inject_if_busy":
             if self._batch_active or self._in_lead_mode or not self._task_run_state.finished:
-                self._inject_wakeup_message(
-                    body_notice_content(route, notice_message, history=self._messages, queue=self._message_queue)
-                )
+                notice = body_notice_content(route, notice_message, history=self._messages, queue=self._message_queue)
+                key = self._work.body_notice(event, notice, idle=False)
+                if key:
+                    self._notified[key] = self._release_epoch
+                self._inject_wakeup_message(notice)
             if route.publish_material:
                 # 必须传 Mod 原话：白话速览的分句改写器会整段丢弃排查类分句（实测 30 句输入只剩
                 # 一句"有件事没办成"），排查细节全灭；长度交给素材发布器（长文压缩、短文直通）
@@ -510,19 +504,29 @@ class GoalTrackMixin:
         """站桩到阈值前向本地 MaiCraft 核对一次当前位置与目标动作：长途游泳或步数推进在此直接刷新计时。"""
         if not self._maicraft_ready():
             return self._tracked_goal_doings(self._wait_progress.goal_ids)
+        epoch = self._release_epoch
         coords: Optional[Coords] = None
         body = await self._call_maicraft(OBSERVE, {"what": "self"})
+        if epoch != self._release_epoch:
+            return {}
         if body.ok:
             coords = self_coords(body.data)
             if coords is not None:
                 self._last_self_coords = coords
                 self._solo_pacing.note_position(coords)
         goals_reply = await self._call_maicraft(GOAL, {"operation": "list"})
+        if epoch != self._release_epoch or goals_reply.data.get("play_id", self._work.play) != self._work.play:
+            return {}
         if goals_reply.ok:
             tracked = set(self._wait_progress.goal_ids)
             for item in goals_reply.data.get("goals") or []:
                 run = goal_run_of(item) if isinstance(item, dict) else None
                 if run is None or run.goal_id not in tracked:
+                    continue
+                if epoch != self._release_epoch:
+                    return {}
+                known = self._work.goals.get(f"{self._work.play}/{run.goal_id}", {})
+                if item.get("revision", 0) < known.get("revision", 0):
                     continue
                 if isinstance(item.get("active_ticks"), int):
                     self._wait_progress.observe_ticks(run.goal_id, item["active_ticks"])
@@ -537,11 +541,11 @@ class GoalTrackMixin:
         return doings
 
     async def _wake_if_suspension_stalled(self) -> None:
-        """挂起站桩的无进展看门狗：核对位移、目标步数与自设计时器后仍无进展才叫醒，按同目标指数退避。
+        """挂起站桩的无进展看门狗：按目标核对位移和步骤后仍无进展才叫醒，按同目标指数退避。
 
         只在"有在跑目标的挂起"上计时（炉子在烧的等待有自己的精确计时叫醒，不归它管）；
         到阈值时先向本地 MaiCraft 读一次当前坐标与目标 doing——游泳赶路、连续作业步进会直接刷新计时，
-        不白叫一次大模型；确无进展且未被自设计时器礼让时才发中性核对提示，不默认导向取消。
+        不白叫一次大模型；确无进展时才发中性核对提示，不默认导向取消。
         """
         if self._batch_active or self._stall_alerted or not self._wait_progress.past_limit():
             return

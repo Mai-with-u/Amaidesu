@@ -582,6 +582,7 @@ class MinecraftAgent(
         self._visit_seq = 0
         self._visit_ready = False
         self._sending: set[str] = set()
+        self._session_transition = asyncio.Lock()
         self._check_due = asyncio.Event()
         self._checks = {}
         self._check_loop = None

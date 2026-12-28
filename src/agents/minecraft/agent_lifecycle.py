@@ -100,10 +100,15 @@ class LifecycleMixin:
     async def _on_live_started(self, event_name: str, payload: LiveStartedPayload, source: str) -> None:
         """live.started 回调：开播，清空上场临时规矩与本场短期记忆、恢复接受委派并在具备自主领航条件时通知主从协调器重评交权。"""
         del event_name, source
+        async with self._session_transition:
+            await self._begin_live(payload)
+
+    async def _begin_live(self, payload: LiveStartedPayload) -> None:
         same_session = payload.resumed and self._current_session_id == payload.live_session_id
         self._live_active = True
         self._current_session_id = payload.live_session_id
         self._delegations.restore(self._work.board())
+        self._check_due.set()
         if same_session:
             return
         self._cancel_resume_dialogue()
@@ -136,11 +141,18 @@ class LifecycleMixin:
     async def _on_live_ended(self, event_name: str, payload: LiveEndedPayload, source: str) -> None:
         """live.ended 回调：收工即停，未处理消息一并丢弃，不留到下一场突然开跑。"""
         del event_name, source
+        async with self._session_transition:
+            await self._end_live(payload)
+
+    async def _end_live(self, payload: LiveEndedPayload) -> None:
         self._live_active = False
         self._release_epoch += 1
         self._drawing_builder.cancel()
+        # 先冻结正在做和排队的委派。网络撤回只作用于收工这一刻的请求，不能拖住下一场。
+        self._work.interrupt(self._delegations.interrupted())
+        settled = self._delegations.suspend()
         if not self._in_lead_mode:
-            await self._withdraw_actions()
+            self._background_cleanup(self._withdraw(self._retire(None)))
         self._pending_silence_nudge_commentary = False
         self._step_picture_budget.reset()
         self._last_step_frame = None
@@ -192,8 +204,6 @@ class LifecycleMixin:
         self._recorded_self_chats.clear()
         self._recent_chat_notices.clear()
         self._system_chat_throttle.clear()
-        self._work.interrupt(self._delegations.interrupted())
-        settled = self._delegations.suspend()
         self._work.take("", "")
         await self._work.flush()
         self._logger.info(

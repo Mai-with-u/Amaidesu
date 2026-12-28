@@ -416,3 +416,75 @@ async def test_crash_before_consumption_preserves_each_revision_and_inbox(tmp_pa
         assert final.event("stream", event) is None
     finally:
         await db.close()
+
+
+async def test_replacement_receipt_settles_tracked_goal_before_event():
+    class Replacing(FakeMaicraft):
+        async def _goal(self, args):
+            if args.get("operation") == "request":
+                return ok(
+                    {"disposition": "rejected", "reason": "收尾", "affected_goal_id": 1, "affected_goal": self.goals[1]}
+                )
+            return await super()._goal(args)
+
+    server = Replacing()
+    agent, _, _ = await make_minecraft_agent(server)
+    try:
+        args = {"goal": {"ability": "gather"}}
+        reply = await agent._submit_action(EXECUTE, args)
+        agent._absorb_reply(EXECUTE, args, reply.raw)
+        assert agent._goals.tracking(1)
+        other = agent._work.start(EXECUTE, args, purpose="work", round_id="r", call_id="c")
+        server.goals[1].update(revision=2, state="finished", result=END["result"])
+        await agent._recheck(other)
+        assert not agent._goals.tracking(1)
+        assert other["affected_goal_id"] == 1 and other["reason"] == "收尾"
+        assert agent._work.merge(server.goals[1]) is None
+    finally:
+        await agent.stop()
+
+
+async def test_independent_deadlines_check_second_while_first_is_blocked():
+    first = asyncio.Event()
+    release = asyncio.Event()
+    second = asyncio.Event()
+
+    class Slow(FakeMaicraft):
+        async def _goal(self, args):
+            if args.get("operation") == "request":
+                if self.keys[args["target_key"]] == 1:
+                    first.set()
+                    await release.wait()
+                else:
+                    await first.wait()
+                    second.set()
+            return await super()._goal(args)
+
+    agent, _, _ = await make_minecraft_agent(Slow())
+    try:
+        for ability in ("gather", "travel"):
+            assert (await agent._submit_action(EXECUTE, {"goal": {"ability": ability}})).ok
+        agent._work.retry.clear()
+        agent._check_due.set()
+        await asyncio.wait_for(second.wait(), 2)
+        assert not release.is_set()
+    finally:
+        release.set()
+        await agent.stop()
+
+
+def test_late_details_update_unread_facts_without_second_settlement():
+    work = GameWork()
+    work.visit(VISIT)
+    run = work.merge(END)
+    assert work.claim_finished(run)
+    shown = work.notices()
+    assert work.merge({**END, "result": {"status": "done", "details": {"count": 1}}}) is None
+    work.event("stream", {"play_id": "visit", "kind": "finished", "cursor": 9, "goal_id": 7, "self_brief": "在河边"})
+    work.acknowledge(shown)
+    (latest,) = work.notices().values()
+    assert latest["result"]["changes"] == ["木头 +1"]
+    assert latest["result"]["details"]["count"] == 1 and latest["self_brief"] == "在河边"
+    assert not work.claim_finished(run)
+    work.acknowledge(work.notices())
+    assert not work.notices()

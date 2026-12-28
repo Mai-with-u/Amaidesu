@@ -289,8 +289,10 @@ class GoalWatch:
                 await self._resync(world_changed)
             await self._checkpoint(self._stream_id, self._cursor)
             return
-        for event in page.events:
-            await self._absorb(event)
+        play = self._work.play if self._work else None
+        await self._absorb_page(page.events)
+        if (self._work and play != self._work.play) or page.stream_id != self._stream_id:
+            return
         await self._checkpoint(page.stream_id, page.cursor)
         self._cursor = page.cursor
         if not page.events and asyncio.get_running_loop().time() - started < _EMPTY_READ_FLOOR_S:
@@ -339,12 +341,37 @@ class GoalWatch:
                 return None
             self._cursor = page.cursor
 
+    async def _absorb_page(self, events: List[Dict[str, Any]]) -> None:
+        # 不同目标的查询可以并行。同一目标按游标处理，身体事件保留与紧邻步骤的先后关系。
+        groups: dict[int, list[dict]] = {}
+
+        async def consume(group: list[dict]) -> None:
+            async with self._reads:
+                for event in group:
+                    await self._absorb(event)
+
+        async def drain() -> None:
+            async with asyncio.TaskGroup() as tasks:
+                for group in groups.values():
+                    tasks.create_task(consume(group))
+            groups.clear()
+
+        for event in events:
+            gid = event.get("goal_id")
+            if isinstance(gid, int) and event.get("kind") in _GOAL_CHANGE_KINDS:
+                groups.setdefault(gid, []).append(event)
+            else:
+                await drain()
+                await self._absorb(event)
+        await drain()
+
     async def _absorb(self, event: Dict[str, Any]) -> None:
         if not self._work or not event.get("play_id"):
             await self._consume(event)
             return
         if event["play_id"] != self._work.play:
             return
+        event = {**event, "stream_id": self._stream_id}
         key = self._work.event(self._stream_id, event)
         if key is None:
             return
@@ -414,11 +441,12 @@ class GoalWatch:
             return
         if self._work and run.data.get("play_id"):
             merged = self._work.merge(run.data)
-            if not merged and not stalled:
-                return
+            if not merged:
+                known = self._work.goals.get(f"{self._work.play}/{goal_id}")
+                if not stalled or known != run.data or run.finished:
+                    return
             run = merged or run
             self_brief = self_brief or self._work.brief(goal_id)
-            self._work.remember_view(run.data)
         if run.finished:
             self.untrack(goal_id)
         await self._on_goal_changed(run, after_world_change, self_brief, stalled)
@@ -427,7 +455,13 @@ class GoalWatch:
         """取 Mod 挂出的决策此刻的样子：还在等回答就交给决策回调；读不到或已答复就不打扰模型。"""
         if self._on_decision_asked is None:
             return
-        reply = await self._call(GOAL, {"operation": "get", "goal_id": decision_id})
+        play = self._work.play if self._work else ""
+        args = {"operation": "get", "goal_id": decision_id}
+        if play:
+            args["play_id"] = play
+        reply = await self._call(GOAL, args)
+        if self._work and (play != self._work.play or reply.data.get("play_id", play) != play):
+            return
         run = goal_run_of(reply.data) if reply.ok else None
         if run is None or run.goal_id != decision_id or run.state != AWAITING_ANSWER:
             logger.info(

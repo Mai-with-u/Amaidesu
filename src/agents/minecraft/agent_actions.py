@@ -71,6 +71,11 @@ class ActionMixin:
                 # 同一世界换角色也要交回工作，不能把上一人的交付依据带入下一轮。
                 self._delegations.suspend()
                 self._task_instructions.clear()
+                self._mc_state.clear_todos_for_new_task()
+                self._recent_tool_receipts.clear()
+                self._known_places_mutating_goals.clear()
+                self._last_self_coords = None
+                self._last_position = None
                 self._last_task_instruction_task_id = None
                 self._pending_handover_summary = ""
                 self._set_open_question("")
@@ -159,7 +164,7 @@ class ActionMixin:
                     )
                 )
                 reply = reply_of(result)
-            run = work.settle(record, reply, direct=True)
+            run = await self._accept_reply(record, reply, direct=True)
             if epoch != self._release_epoch or execution != work.execution or record["play"] != work.play:
                 return refused("执行已结束，实际效果已留给原工作核实")
             if not reply.ok and reply.error_code == "main_goal_conflict":
@@ -181,7 +186,9 @@ class ActionMixin:
                         GOAL, {"operation": "get", "goal_id": run.goal_id, "play_id": work.play}
                     )
                     if fresh.ok and fresh.data.get("goal_id") == run.goal_id:
-                        work.settle(record, fresh, direct=True)
+                        await self._accept_reply(record, fresh, direct=True)
+                        if execution != work.execution or epoch != self._release_epoch:
+                            return refused("执行已交接，核实结果已留给原工作")
                         work.remember_view(fresh.data)
                 if reply.data.get("goal_id"):
                     latest = work.goals.get(f"{work.play}/{reply.data['goal_id']}")
@@ -222,6 +229,27 @@ class ActionMixin:
             return refused("没有这个现场的目标记录")
         return MaicraftReply(ok=True, data=data)
 
+    async def _accept_reply(self, record: Record, reply: MaicraftReply, *, direct: bool = False) -> GoalRun | None:
+        # 替换、拒绝和按键复查都可能同时带回原目标。先记录两边事实，再通知原目标的观察者。
+        work = self._work
+        run = work.settle(record, reply, direct=direct)
+        if direct and run and record["execution"] == work.execution and not record["withdraw"]:
+            self._notice_queued(run)
+        affected = reply.data.get("affected_goal") if reply.ok else None
+        if (
+            isinstance(affected, dict)
+            and record["play"] == work.play
+            and reply.data.get("play_id", work.play) == work.play
+            and affected.get("play_id") == work.play
+            and affected.get("goal_id") == reply.data.get("affected_goal_id")
+        ):
+            change = work.merge(affected)
+            if change and self._goals.tracking(change.goal_id):
+                if change.finished:
+                    self._goals.untrack(change.goal_id)
+                await self._on_goal_changed(change, False, work.brief(change.goal_id))
+        return run
+
     async def _recheck(self, r: Record) -> MaicraftReply:
         args = {"operation": "request", "play_id": r["play"], "target_key": r["key"]}
         if r["withdraw"] and not r.get("confirmed"):
@@ -229,7 +257,7 @@ class ActionMixin:
         reply = await asyncio.wait_for(self._call_maicraft(GOAL, args), self._cancel_goal_timeout_s)
         if args["operation"] == "withdraw" and reply.ok and reply.data.get("disposition") not in (None, "unknown"):
             r["confirmed"] = True
-        run = self._work.settle(r, reply)
+        run = await self._accept_reply(r, reply)
         if not reply.ok and reply.error_code == "main_goal_conflict":
             self._visit_ready = False
         if self._work.play == r["play"] and r["goal_id"] and r["status"] in ("expired", "transferred") and not run:
@@ -275,7 +303,7 @@ class ActionMixin:
                     for r in self._work.selected()
                     if r["key"] not in self._checks and r["key"] not in self._sending
                 ]
-                if due and len(self._checks) < 4:
+                if due and min(due) != float("inf") and len(self._checks) < 4:
                     delay = max(0, min(due) - self._clock())
             try:
                 await asyncio.wait_for(self._check_due.wait(), delay)
@@ -284,15 +312,24 @@ class ActionMixin:
 
     async def _verify_one(self, r: Record, attempt: int) -> None:
         key = r["key"]
+        unreachable = False
         try:
-            await self._recheck(r)
+            reply = await self._recheck(r)
+            unreachable = not reply.ok or reply.data.get("disposition") == "unknown"
         except Exception as exc:
+            unreachable = True
             self._logger.warning(f"游戏动作仍待核实：{exc}")
         finally:
             if r["status"] in ("active", "pending") and self._work.play == r["play"]:
-                self._work.retry[key] = (self._clock() + min(60, 2 ** min(attempt, 6)), attempt + 1)
-                if attempt == 5 and r["status"] == "pending":
-                    self._inject_wakeup_message(f"[系统] {r['label']}结果未知，继续核实，不能认定已完成或已停止。")
+                # 未能取得任何事实时，等重连或主动查看再核实。仍有进展的目标继续独立轮询。
+                failures = attempt + 1 if unreachable else 0
+                if failures >= 6:
+                    self._work.retry[key] = (float("inf"), failures)
+                    self._inject_wakeup_message(
+                        f"[系统] {r['label']}结果未知，重连或查看现场后再核实，不能认定已完成或已停止。"
+                    )
+                else:
+                    self._work.retry[key] = (self._clock() + (2**attempt if unreachable else 5), failures)
             else:
                 self._work.retry.pop(key, None)
             self._checks.pop(key, None)
@@ -314,14 +351,21 @@ class ActionMixin:
                 self._background_cleanup(self._goals.refresh(conflict["goal_id"]))
         self._queue_unread()
 
+    def _notice_queued(self, run: GoalRun) -> None:
+        # 同步工具回执和事件回调都已经安排本轮阅读。只有交接或重启后才需要补唤醒。
+        key = self._work.notice_key(run.data)
+        if key in self._work.pending:
+            self._notified[key] = self._release_epoch
+
     def _queue_unread(self) -> None:
         # 内存只负责唤醒，通知保留到包含它的推理请求成功返回。交接清队列后仍能重新提示。
+        if not self._live_active:
+            return
         notices = self._work.notices()
         unread = [key for key in notices if self._notified.get(key) != self._release_epoch]
         if unread:
-            self._inject_wakeup_message(
-                f"[游戏核实] 有 {len(unread)} 条现场变化，按当前修订判断，交接后的变化不计入原工作。"
-            )
+            wake = self._wake_even_idle if any(notices[k].get("idle") for k in unread) else self._inject_wakeup_message
+            wake(f"[游戏核实] 有 {len(unread)} 条现场变化，按当前修订判断，交接后的变化不计入原工作。")
             self._notified = {key: self._release_epoch for key in notices}
 
     async def _withdraw_actions(self, work_id: str | None = None) -> GoalStopOutcome:

@@ -36,6 +36,7 @@ class GameWork:
         self.play = ""
         self.identity = {}
         self.views = {}
+        self._settled: set[int] = set()
         self.conflicts = {}
         self.retry = {}
         self.take("", "")
@@ -60,6 +61,10 @@ class GameWork:
             return False
         self.goals.update(rows.get("goal", {}))
         self.events.update(rows.get("event", {}))
+        for data in self.goals.values():
+            self.remember_view(data)
+            if data.get("state") == "finished":
+                self._settled.add(data["goal_id"])
         return True
 
     def _save(self, kind: str, key: str, value: Any) -> None:
@@ -167,6 +172,7 @@ class GameWork:
             if self.play:
                 self.take("", "")
             self.views.clear()
+            self._settled.clear()
             # 目标号只在本现场解释。重进同一世界的旧记录仅供核对，不能自动认领。
             self.goals = {}
             self.events = {}
@@ -192,17 +198,30 @@ class GameWork:
                 self._remember_take()
         return True
 
+    def claim_finished(self, run: GoalRun) -> bool:
+        # 同一现场的终态只能结算一次。后到的详情仍合并进现场事实。
+        play = run.data.get("play_id")
+        if not play:
+            return True
+        if play != self.play or run.goal_id in self._settled:
+            return False
+        self._settled.add(run.goal_id)
+        return True
+
     def remember_view(self, data: Record) -> None:
         # 列表只用来绑定模型见过的修订，摘要不能替代完整结果。
         for item in data.get("goals", [data]):
             if item.get("play_id") == self.play and item.get("revision") and item.get("goal_id"):
                 gid = item["goal_id"]
-                if item["revision"] >= self.views.get(gid, {}).get("revision", 0):
-                    self.views[gid] = {
+                before = self.views.get(gid, {})
+                if item["revision"] >= before.get("revision", 0):
+                    same = before if item["revision"] == before.get("revision") else {}
+                    view = {
                         k: item[k]
                         for k in ("goal_id", "revision", "state", "question", "ability", "stopping_for")
                         if k in item
                     }
+                    self.views[gid] = {**same, **view}
 
     def decision(self) -> dict[int, Record]:
         # 每轮拿一份只读的现场依据。后台只替换条目，不能把旧回答移到下一问。
@@ -330,9 +349,11 @@ class GameWork:
         data = {k: v for k, v in reply.data.items() if k not in ("disposition", "repeated")}
         if data.get("play_id", r["play"]) != r["play"]:
             return None
-        affected = data.pop("affected_goal", None)
-        if affected and goal_run_of(affected) and r["play"] == self.play:
-            self.merge(affected)
+        data.pop("affected_goal", None)
+        for field in ("affected_goal_id", "reason"):
+            if field in data:
+                r[field] = data.pop(field)
+        self._save("request", r["key"], r)
         disposition = reply.data.get("disposition", "accepted")
         if disposition == "unknown":
             return None
@@ -361,9 +382,9 @@ class GameWork:
                 self._status(r, "active")
             else:
                 self._status(r, "finished")
-        if self.goals.get(f"{r['play']}/{run.goal_id}", {}).get("state") == "finished":
+        if r["status"] == "active" and self.goals.get(f"{r['play']}/{run.goal_id}", {}).get("state") == "finished":
             self._status(r, "finished")
-        return self._merge(data, r["play"], notify=not direct)
+        return self._merge(data, r["play"], notify=r.get("source") != "minecraft-host")
 
     def merge(self, data: Record) -> GoalRun | None:
         if data.get("play_id", self.play) != self.play:
@@ -378,6 +399,10 @@ class GameWork:
         gid = data["goal_id"]
         ref = f"{play}/{gid}"
         old = self.goals.get(ref, {})
+        if play == self.play and data.get("state") == "finished" and "self_brief" not in data:
+            brief = self.brief(gid)
+            if brief:
+                data = {**data, "self_brief": brief}
         revision = data.get("revision", 0)
         if old.get("revision", 0) > revision or (old.get("state") == "finished" and data.get("state") != "finished"):
             return None
@@ -392,6 +417,8 @@ class GameWork:
                 self._save("conflict", ref, [old, data])
                 return None
             data = {**old, **data}
+            if old.get("result") and data.get("result"):
+                data["result"] = {**old["result"], **data["result"]}
         if ref in self.conflicts and revision > old.get("revision", 0):
             self.conflicts.pop(ref)
             self._save("conflict", ref, None)
@@ -404,7 +431,13 @@ class GameWork:
             for item in self.requests.values():
                 if item["play"] == play and item["goal_id"] == gid and item["status"] == "active":
                     self._status(item, "finished")
-        if old.get("state") == "finished" or (
+        if old.get("state") == "finished":
+            # 补全同一条尚未消费的结果，旧推理只能确认它实际读到的版本。
+            key = f"{ref}/{old.get('revision', 0)}/finished"
+            if key in self.pending:
+                self._notice(key, data)
+            return None
+        if (
             revision
             and old.get("revision") == revision
             and all(old.get(k) == data.get(k) for k in ("state", "question", "stopping_for"))
@@ -412,10 +445,23 @@ class GameWork:
             return None
         if notify and data.get("state") in ("finished", "paused", "awaiting_answer"):
             # 同一编号能多次发问或暂停。每个修订独立等待实际消费，后一次变化不能删掉前一次事实。
-            key = f"{ref}/{revision}/{data['state']}"
-            self.pending[key] = data
-            self._save("notice", key, data)
+            self._notice(self.notice_key(data), data)
         return goal_run_of(data)
+
+    @staticmethod
+    def notice_key(data: Record) -> str:
+        return f"{data.get('play_id')}/{data['goal_id']}/{data.get('revision', 0)}/{data['state']}"
+
+    def _notice(self, key: str, data: Record) -> None:
+        self.pending[key] = data
+        self._save("notice", key, data)
+
+    def body_notice(self, event: Record, message: str, *, idle: bool) -> str:
+        if not self.play or event.get("play_id") != self.play or "cursor" not in event:
+            return ""
+        key = f"{self.play}/body/{event.get('stream_id')}/{event['cursor']}/{event['kind']}"
+        self._notice(key, dict(play_id=self.play, kind=event["kind"], message=message, idle=idle))
+        return key
 
     def notices(self) -> dict[str, Record]:
         return {key: value for key, value in self.pending.items() if value.get("play_id") == self.play}
@@ -434,6 +480,12 @@ class GameWork:
             return key if key in self.inbox else None
         self._save("event", key, event)
         self.events[key] = event
+        # 结束事件可能晚于按键核实。补入当时的角色状态，不能再次触发物品或公屏结算。
+        if event.get("kind") == "finished" and event.get("self_brief"):
+            ref = f"{event['play_id']}/{event.get('goal_id')}"
+            goal = self.goals.get(ref)
+            if goal and goal.get("state") == "finished":
+                self._merge({**goal, "self_brief": event["self_brief"]}, event["play_id"], notify=False)
         if not observe_only:
             self.inbox[key] = event
             self._save("inbox", key, event)
