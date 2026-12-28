@@ -89,8 +89,14 @@ def test_empty_or_unparsed_evidence_returns_no_structured_verdict() -> None:
 
 
 def test_wrong_object_negated_connection_and_machine_connect_receipts() -> None:
-    """数量相同但物品明显不符要判冲突；否定句不当正连接；机器连接成功回执可识别。"""
-    assert _status("拿到 2 个金锭", "拿到了 2 个铁锭", event_type="task_succeeded") == "contradicted"
+    """中文物品名对不上只给软指引不判硬冲突；否定句不当正连接；机器连接成功回执可识别。"""
+    wrong_item = assess_claim(
+        "拿到 2 个金锭",
+        parse_evidence("拿到了 2 个铁锭", event_type="task_succeeded"),
+        raw_text="拿到了 2 个铁锭",
+    )
+    assert wrong_item is not None and wrong_item.status == "partial"
+    assert "换回执里的物品名" in (wrong_item.reason or "")
     assert parse_evidence("那只漏斗根本没贴着搅拌盆，悬在水上", event_type="milestone") == ()
     assert parse_evidence("未接通，设备断开", event_type="task_succeeded") == ()
 
@@ -126,7 +132,9 @@ def test_multi_item_receipt_and_mismatched_quantities_are_checked_per_item() -> 
     assert assess_claim("拿到 2 个铁锭", observations, raw_text=record).status == "confirmed"
     assert assess_claim("拿到 3 根铜线", observations, raw_text=record).status == "confirmed"
     assert assess_claim("拿到 2 个铜线", observations, raw_text=record).status == "contradicted"
-    assert assess_claim("拿到 2 个金锭", observations, raw_text=record).status != "confirmed"
+    wrong_item = assess_claim("拿到 2 个金锭", observations, raw_text=record)
+    assert wrong_item is not None and wrong_item.status == "partial"
+    assert "换回执里的物品名" in (wrong_item.reason or "")
 
 
 def test_chinese_claim_name_needs_matching_name_in_receipt_or_purpose() -> None:
@@ -137,6 +145,26 @@ def test_chinese_claim_name_needs_matching_name_in_receipt_or_purpose() -> None:
     assert wrong is not None and wrong.status != "confirmed"
     right = assess_claim("拿到 2 个铁锭", observations, raw_text=record, purpose="把粗铁炼成铁锭")
     assert right is not None and right.status == "confirmed"
+
+
+def test_chinese_alias_without_match_gets_soft_guidance() -> None:
+    """中文别名对不上（栏柱 vs 橡木栅栏）走软指引不再硬拒：这类叫法差异与真捏造词面无法区分。"""
+    record = "拿到了 2 个橡木栅栏"
+    observations = parse_evidence(record, event_type="task_succeeded")
+    assessment = assess_claim("拿到 2 根栏柱", observations, raw_text=record)
+    assert assessment is not None
+    assert assessment.status == "partial"
+    assert "换回执里的物品名" in (assessment.reason or "")
+
+
+def test_english_id_claim_mismatch_keeps_hard_conflict() -> None:
+    """英文注册 ID 声明对不上回执仍是硬冲突：词面可判，真捏造不因软指引漏出。"""
+    record = "这次经 smelt 拿到 2 个minecraft:iron_ingot"
+    observations = parse_evidence(record, event_type="task_succeeded")
+    assessment = assess_claim("拿到 2 个minecraft:gold_ingot", observations, raw_text=record)
+    assert assessment is not None
+    assert assessment.status == "contradicted"
+    assert assessment.reason == "回执里的物品与声明不一致"
 
 
 def test_self_observation_binds_count_to_item_and_does_not_double_count_mainhand() -> None:

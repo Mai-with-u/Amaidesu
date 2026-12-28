@@ -425,12 +425,19 @@ def _obs_pairs(observation: EvidenceObservation, *, want_held: bool) -> Tuple[Tu
 
 
 def _item_conflict(claim_item: Optional[str], obs_items: Sequence[str], evidence_text: str) -> bool:
+    """判定声明物品与回执物品是否构成词面可判的硬冲突。
+
+    中文别名（如“栏柱”对“橡木栅栏”）与真捏造在词面无法区分，一律走软指引；
+    出口闸门在每次解说提交都过检，捏造物换不出回执名仍无法出口。
+    英文注册 ID 声明对不上回执时词面即可判定，按硬冲突拒回。
+    """
     if not claim_item or not obs_items:
         return False
     if any(_item_match(claim_item, item, evidence_text) for item in obs_items):
         return False
+    # 中文对中文对不上不判硬冲突：别名与捏造在词面无法区分，交软指引让模型按回执名重写
     if re.search(r"[\u4e00-\u9fff]", claim_item) and any(re.search(r"[\u4e00-\u9fff]", item) for item in obs_items):
-        return True
+        return False
     # 英文物品 ID 与中文名无法离线翻译时只是无法核对，不直接判冲突；双方都是英文 ID 才直接比较
     if re.search(r"[A-Za-z]", claim_item) or ":" in claim_item:
         return True
