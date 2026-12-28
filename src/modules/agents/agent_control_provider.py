@@ -52,7 +52,8 @@ _COMMENTARY_DESCRIPTION = (
     "这条内容你确实希望观众听到时，把 urgency 填 high 或在下一轮重新提交一次。"
     "打算开展新行动或切换阶段目标时，可先提交解说交代打算，再调用执行工具发起目标（或同一步把解说放在执行之前）；"
     "进行时只陈述打算或正在推进的进度，不提前夹带未确认的完成结论。"
-    "画面只是一眼的参考：认出眼前是什么、有多少，以查证类目标的回执为准，未查证的第一眼印象不提交给观众。"
+    "画面只是一眼的参考：认出眼前是什么、有多少，以查证类目标的回执为准；"
+    "未查证的第一眼印象不当事实提交，对现场有方向性猜想时填进 speculation，主播会以猜测的口气转述。"
     "只在自己正处于游戏自主主控态时可用；不直接对观众喊话。"
 )
 
@@ -452,7 +453,14 @@ class AgentControlProvider(BaseToolProvider):
             "properties": {
                 "summary": {
                     "type": "string",
-                    "description": "必填：1-2 句客观现场进展与值得向观众聊的点（不替主播写完整台词）",
+                    "description": (
+                        "必填：1-2 句已核实的客观现场进展（不替主播写完整台词）；"
+                        "尚未查证的猜想不写在这里，有就填 speculation"
+                    ),
+                },
+                "speculation": {
+                    "type": "string",
+                    "description": "可选：此刻对现场的方向性猜想（还没查证），写明你在怀疑什么；没有具体猜想就留空，不凑数",
                 },
                 "independent_observation": {
                     "type": "boolean",
@@ -806,6 +814,7 @@ class AgentControlProvider(BaseToolProvider):
             )
         mood = str(args.get("mood", "neutral") or "neutral").strip() or "neutral"
         about_player = str(args.get("about_player", "") or "").strip()
+        speculation = str(args.get("speculation", "") or "").strip()
         raw_correction = args.get("correction", False)
         if isinstance(raw_correction, bool):
             correction = raw_correction
@@ -818,6 +827,7 @@ class AgentControlProvider(BaseToolProvider):
         req = CommentaryRequest(
             game=caller_agent,
             summary=summary,
+            speculation=speculation,
             mood=mood,
             urgency=urgency,  # type: ignore[arg-type]
             about_player=about_player,

@@ -91,8 +91,9 @@ def _extract_commentary_players(
     summary: str,
     about_player: str,
     players_by_key: Mapping[str, Sequence[Any]],
+    speculation: str = "",
 ) -> Tuple[str, List[str], Dict[str, List[str]]]:
-    """从实况解说摘要与显式同伴名抽取涉及的唯一活跃游戏同伴列表及别名保护表。"""
+    """从实况解说摘要、推测文本与显式同伴名抽取涉及的唯一活跃游戏同伴列表及别名保护表。"""
     clean_about = (about_player or "").strip()
     mentioned_names: List[str] = []
     name_aliases: Dict[str, List[str]] = {}
@@ -115,28 +116,32 @@ def _extract_commentary_players(
     if clean_about:
         _record(clean_about, unique_call_name_match(players_by_key, clean_about))
 
-    clean_summary = (summary or "").strip()
-    if clean_summary and players_by_key:
-        summary_matches: List[Tuple[int, str, Any]] = []
+    # 摘要与推测文本各扫一遍（先摘要后推测），同一候选名两段文本只记一次
+    scanned_texts = [(summary or "").strip(), (speculation or "").strip()]
+    if players_by_key:
         seen_candidate_canonicals: set[str] = set()
-        for key, group in players_by_key.items():
-            if len(group) != 1:
+        for scanned_text in scanned_texts:
+            if not scanned_text:
                 continue
-            player_obj = group[0]
-            canonical = str(getattr(player_obj, "name", "") or "").strip()
-            if not canonical:
-                continue
-            canonical_key = canonical.lower()
-            if canonical_key in matched_canonical_lower or canonical_key in seen_candidate_canonicals:
-                continue
-            pos = find_name_pos(key, clean_summary)
-            if pos < 0:
-                continue
-            seen_candidate_canonicals.add(canonical_key)
-            summary_matches.append((pos, canonical, player_obj))
-        summary_matches.sort(key=lambda item: (item[0], item[1].lower()))
-        for _pos, canonical, player_obj in summary_matches:
-            _record(canonical, player_obj)
+            text_matches: List[Tuple[int, str, Any]] = []
+            for key, group in players_by_key.items():
+                if len(group) != 1:
+                    continue
+                player_obj = group[0]
+                canonical = str(getattr(player_obj, "name", "") or "").strip()
+                if not canonical:
+                    continue
+                canonical_key = canonical.lower()
+                if canonical_key in matched_canonical_lower or canonical_key in seen_candidate_canonicals:
+                    continue
+                pos = find_name_pos(key, scanned_text)
+                if pos < 0:
+                    continue
+                seen_candidate_canonicals.add(canonical_key)
+                text_matches.append((pos, canonical, player_obj))
+            text_matches.sort(key=lambda item: (item[0], item[1].lower()))
+            for _pos, canonical, player_obj in text_matches:
+                _record(canonical, player_obj)
 
     effective_reply_to = clean_about or "、".join(mentioned_names)
     return effective_reply_to, mentioned_names, name_aliases

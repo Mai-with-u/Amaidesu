@@ -208,6 +208,10 @@ _Avoid_: 游戏事件账本
 游戏 Agent 提交实况解说（`framework_commentary`）前对"目标结果是否已落定"的两条件校验，命中即拒回让模型稍后重写。对应代码里的 `CommentaryPremiseGuard`。
 _Avoid_: 解说门, 暂扣闸
 
+**解说推测**:
+游戏 Agent 经实况解说提交（`framework_commentary`）的 speculation 字段交给主播的、还没查证的方向性猜想；主播润色时以推测的口气转述，与已核实事实分开。对应 `CommentaryRequest.speculation` / `DecisionPlan.speculation`。
+_Avoid_: 判断栏（易读成断言）
+
 **流程单**:
 导演预写的直播环节清单。对应代码里的 `Rundown`。
 _Avoid_: 节目单, 环节表

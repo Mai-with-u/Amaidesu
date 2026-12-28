@@ -15,6 +15,7 @@
 - ``target``: 要回应的弹幕 message_id 或片段（None 表示无特定目标）
 - ``topic_summary``: 当前话题摘要（来自态势缓存，给表达阶段提供上下文）
 - ``reply_guidance``: 给 Replier 的回复指引（语气、重点等）
+- ``speculation``: 解说通路的推测素材（游戏侧提交、还没查证的方向性猜想；规划器路径保持空串）
 - ``emotion`` / ``intensity``: Planner 决定的情绪与强度，上层组装发声数据使用
 """
 
@@ -45,6 +46,8 @@ class DecisionPlan(BaseModel):
     target: Optional[str] = None
     topic_summary: str = ""
     reply_guidance: str = ""
+    # 解说通路的推测素材（游戏 Agent 提交、还没查证的方向性猜想）；规划器路径不填保持空串
+    speculation: str = ""
     emotion: Emotion = Emotion.NEUTRAL
     intensity: float = Field(default=0.5, ge=0.0, le=1.0)
 

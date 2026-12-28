@@ -102,6 +102,11 @@ _COMMENTARY_GAME_TURN_RULES = (
     "要点里带出的主线打算或向同伴的报备信息要一并保留，不要顺手裁掉；"
     "只按这条现场要点用自然口语讲给观众听，不额外发挥。\n"
 )
+# 解说推测段（发言要点 speculation 字段非空时才拼进输入）的转述规则：猜想跟着要点一并讲出，
+# 且保持还没确认的口气、不当已查证的结论讲；推测为空时整段不渲染，输入里也不出现 speculation 字样
+_COMMENTARY_SPECULATION_RULE = (
+    "这是你还没查证的猜想，要跟着这条要点一并讲出来，不要顺手裁掉；讲到它时保持还没确认的口气，不当已经查证的结论讲"
+)
 # 聊天记录只带最近这么多条原文（与 StreamerConfig.replier_history_items 默认值对齐）；0 = 带整份历史
 _DEFAULT_HISTORY_ITEMS = 14
 
@@ -209,12 +214,14 @@ class CommentaryNameGuard:
     张冠李戴检测与重试决策由 Replier 的解说通路统一执行。
 
     ``summary`` 是本轮实况解说要点原文（判定"谁在要点里"用）；
+    ``speculation`` 是随要点附带的推测文本（同样参与"谁在要点里"判定，空串表示本条无推测）；
     ``mentioned_names`` 是要点涉及的同伴称呼名单（名字来源由调用方解析好）；
     ``name_aliases`` 是各同伴已登记熟人别名表（原账号名 → 别名列表）；
     ``players_by_key`` 是当前活跃游戏同伴的按键分组名单（识别"错叫成另一位同伴"需要全名单）。
     """
 
     summary: str = ""
+    speculation: str = ""
     mentioned_names: Tuple[str, ...] = ()
     name_aliases: Mapping[str, Sequence[str]] = field(default_factory=dict)
     players_by_key: Mapping[str, Sequence[Any]] = field(default_factory=dict)
@@ -386,6 +393,7 @@ class Replier:
                 name_guard.mentioned_names,
                 name_guard.name_aliases,
                 name_guard.players_by_key,
+                speculation=name_guard.speculation,
             )
             if misattributed:
                 self.logger.warning(
@@ -437,6 +445,7 @@ class Replier:
                     name_guard.mentioned_names,
                     name_guard.name_aliases,
                     name_guard.players_by_key,
+                    speculation=name_guard.speculation,
                 )
                 if retry_misattributed:
                     self.logger.warning(
@@ -1132,11 +1141,12 @@ def _find_misattributed_players(
     mentioned_names: Sequence[str],
     name_aliases: Mapping[str, Sequence[str]],
     players_by_key: Mapping[str, Sequence[Any]],
+    speculation: str = "",
 ) -> List[str]:
     """检查台词是否遗漏了要点涉及的同伴，反而错叫成未出现在要点里的另一位活跃同伴。
 
     仅当要点涉及名单里至少一位同伴（含已登记别名）在台词中完全缺席时才继续判定；
-    随后收集"要点涉及的同伴"全集（显示名、canonical 名与要点原文命中的同伴），
+    随后收集"要点涉及的同伴"全集（显示名、canonical 名与要点或推测文本命中的同伴），
     台词中点到却不在此全集里的活跃同伴即张冠李戴嫌疑名单。
     """
     clean_speech = (speech or "").strip()
@@ -1166,10 +1176,13 @@ def _find_misattributed_players(
             canon = str(getattr(player_obj, "name", "") or "").strip().lower()
             if canon:
                 expected_canonicals.add(canon)
-    clean_summary = (summary or "").strip()
-    if clean_summary:
+    # 要点正文与随附推测文本都在扫描范围内：推测里点到的同伴同样算"要点涉及"
+    guard_texts = [(summary or "").strip(), (speculation or "").strip()]
+    for guard_text in guard_texts:
+        if not guard_text:
+            continue
         for key, group in players_by_key.items():
-            if len(group) == 1 and find_name_pos(key, clean_summary) >= 0:
+            if len(group) == 1 and find_name_pos(key, guard_text) >= 0:
                 canon = str(getattr(group[0], "name", "") or "").strip().lower()
                 if canon:
                     expected_canonicals.add(canon)
@@ -1532,6 +1545,7 @@ def _render_plan_text(
     「刚在游戏里找过她」以免诱发对玩家当面喊话。Planner 另填了 target（如游戏公屏原话片段）
     时照旧跟在后面。当 ``reply_to`` 为空且传入显式观众保名名单 ``keep_names``（如进房欢迎或
     无消息 ID 的付费礼物）时，仅标明直播间观众昵称要求，绝不渲染「提及的游戏同伴」。
+    ``speculation`` 非空时在要点尾部附推测段与口气规则；空串时整段省略，输入里不出现该字段。
     """
     unresolved = _unresolved_target(plan.target)
     explicit_keep = _collect_keep_names("", keep_names)
@@ -1553,8 +1567,13 @@ def _render_plan_text(
             target_line += (
                 f"须点名的直播间观众: {'、'.join(explicit_keep)}（直播间观众，台词必须保留这些昵称，不省成泛称）\n"
             )
+    speculation_text = (plan.speculation or "").strip()
+    speculation_line = (
+        f"speculation: {speculation_text}（{_COMMENTARY_SPECULATION_RULE}）\n" if speculation_text else ""
+    )
     return (
         f"{target_line}"
         f"topic_summary: {plan.topic_summary or '（无特定话题）'}\n"
         f"reply_guidance: {plan.reply_guidance or '（无额外指引）'}\n"
+        f"{speculation_line}"
     )
