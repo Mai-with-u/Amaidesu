@@ -279,6 +279,7 @@ class ReferenceAssembler:
         proactive: bool,
         reminders: str = "",
         resume_replay: str = "",
+        resume_gift_replay: str = "",
         opening_wrapup: str = "",
         game_events: Optional[List[str]] = None,
         fresh_game_chat: Optional[List[str]] = None,
@@ -293,9 +294,9 @@ class ReferenceAssembler:
         """构造参考段，返回（参考段文本, 失败原因）。
 
         内容 = 情境标注（强制/主动，按触发原因取条件子句）+ 私密游戏聊天 + 运营提醒 +
-        组装器元数据段（环节描述 / 直播间快照）+ 本批线索块。对话内容与游戏事件
-        不在此处——历史（含 game 条目）与本批走 canonical 映射的原生消息通道；
-        记忆摘要与老梗栏在系统提示词里，不占参考段。
+        续播重放（重启前可能还没回的话 / 还没谢过的礼物）+ 组装器元数据段（环节描述 /
+        直播间快照）+ 本批线索块。对话内容与游戏事件不在此处——历史（含 game 条目）
+        与本批走 canonical 映射的原生消息通道；记忆摘要与老梗栏在系统提示词里，不占参考段。
         组装失败时文本为 None，失败原因随 outcome.error 写进决策事件。
         """
         ctx = ctx or RoundContext()
@@ -492,6 +493,12 @@ class ReferenceAssembler:
             lines.append(
                 "【重启前可能还没回的话】（程序重启前最后几分钟里游戏里玩家说的话，可能还没回，"
                 "也可能已经回过；对话历史里回过的别再回）\n" + resume_replay
+            )
+        if resume_gift_replay:
+            # 续播时补回的礼物：她最后一轮真正发声之后才到的，随重启没来得及谢（读取即清空，注入一次制）
+            lines.append(
+                "【重启前刚收到、还没谢过的礼物】（程序重启前她最后一轮发言之后观众送的礼物，"
+                "还没来得及致谢，自然补上感谢）\n" + resume_gift_replay
             )
         if reminders:
             # 运营提醒：后台递话，必达素材——不伪装观众弹幕、不进对话历史，

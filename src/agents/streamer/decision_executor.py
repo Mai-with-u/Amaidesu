@@ -166,6 +166,7 @@ class DecisionRoundExecutor:
         rundown_text_provider: Callable[[], Optional[str]],
         reminders_provider: Optional[Callable[[], str]] = None,
         resume_replay_provider: Optional[Callable[[], str]] = None,
+        resume_gift_replay_provider: Optional[Callable[[], str]] = None,
         speech_allowed: Optional[Callable[[], bool]] = None,
         mouth_reconciler: Optional[Callable[[str, int], Awaitable[ReconcileVerdict]]] = None,
         on_mouth_superseded: Optional[Callable[[], None]] = None,
@@ -209,6 +210,8 @@ class DecisionRoundExecutor:
         self._reminders_provider = reminders_provider
         # 续播重放玩家聊天（重启前她可能还没回的那几句）的一次性来源（读取即清空——注入一次制；缺省 = 不注入）
         self._resume_replay_provider = resume_replay_provider
+        # 续播重放礼物（重启前她还没谢过的那些）的一次性来源（读取即清空——注入一次制；缺省 = 不注入）
+        self._resume_gift_replay_provider = resume_gift_replay_provider
         self._speech_allowed = speech_allowed
         self._mouth_reconciler = mouth_reconciler
         self._on_mouth_superseded = on_mouth_superseded
@@ -233,6 +236,10 @@ class DecisionRoundExecutor:
     def set_resume_replay_provider(self, fn: Callable[[], str]) -> None:
         """接线续播重放玩家聊天来源：注入方经此方法提供取空动词（构造参数通道同写一处）。"""
         self._resume_replay_provider = fn
+
+    def set_resume_gift_replay_provider(self, fn: Callable[[], str]) -> None:
+        """接线续播重放礼物来源：注入方经此方法提供取空动词（构造参数通道同写一处）。"""
+        self._resume_gift_replay_provider = fn
 
     async def execute(
         self,
@@ -371,6 +378,8 @@ class DecisionRoundExecutor:
         reminders = self._reminders_provider() if self._reminders_provider else ""
         # 续播重放玩家聊天（读取即清空——注入一次制；缺省不注入）
         resume_replay = self._resume_replay_provider() if self._resume_replay_provider else ""
+        # 续播重放礼物（读取即清空——注入一次制；缺省不注入）
+        resume_gift_replay = self._resume_gift_replay_provider() if self._resume_gift_replay_provider else ""
 
         # Planner ReAct 决策（循环内完成查信息与 reply 调用；失败细节经
         # outcome.error 带出，供决策事件区分降级原因）
@@ -388,6 +397,7 @@ class DecisionRoundExecutor:
                 game_batch=materials.game_batch,
                 reminders=reminders,
                 resume_replay=resume_replay,
+                resume_gift_replay=resume_gift_replay,
                 thinking=thinking,
                 round_id=round_id,
                 trigger_cause=trigger_cause,

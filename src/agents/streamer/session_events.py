@@ -1,11 +1,12 @@
 """主播 Agent 场次事件簇：订阅事件族（room.message / room.state / game / live / core.startup）、
-开播与下播回调、断线续播重放（递话 / 玩家聊天 / 已聊话题 / 委派认领）、准备下播两相回调，
-以及下播收尾编排（等队尾播完 → 本场整理 → 记录器清理 → 概览与跨端签入）。
+开播与下播回调、断线续播重放（递话 / 未结便条 / 玩家聊天 / 礼物 / 已聊话题 / 委派认领）、
+准备下播两相回调，以及下播收尾编排（等队尾播完 → 本场整理 → 记录器清理 → 概览与跨端签入）。
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime
 from typing import (
     List,
@@ -30,6 +31,8 @@ from src.modules.events.payloads.live import (
 from src.modules.events.payloads.game import GamePayload
 from src.modules.events.payloads.body import BodyEventPayload
 from src.modules.events.payloads.game_chat import GameChatPayload, GameSelfChattedPayload
+from src.modules.events.payloads.agents import AgentLeadSuggestionPayload
+from src.modules.events.payloads.tool_result import ToolResultPayload
 from src.modules.maigo_sync.checkin_payload import SessionArtifacts
 from src.modules.utils.task_utils import spawn_background_task
 from src.modules.utils.time_utils import now_ms
@@ -73,6 +76,13 @@ _STREAM_END_WRITE_WAIT_MS = 15_000
 
 # 续播重放游戏公屏时的身边距离门槛（格）：超出此距离且未点名主播的玩家发言视作远处旁听，不灌入规划器
 _RESUME_REPLAY_NEARBY_DISTANCE = 24.0
+
+# 便条编号在建议正文里的出现形态（lead_mode 送达文本的统一开头："便条 #N（某人拜托）：…"）
+_NOTE_ID_RE = re.compile(r"便条 #(\d+)")
+
+# 便条结单回执事件名：ToolRegistry 每次工具调用完成发 tool.result.<provider>_<工具名>，
+# maigo 工具包的 update_note 即此名；续播重放按它对账哪些便条重启前已经结单
+_MAIGO_UPDATE_NOTE_RESULT_EVENT = "tool.result.maigo_update_note"
 
 
 def closing_session_of(payload: LiveEndedPayload) -> ClosingSession:
@@ -331,8 +341,13 @@ class StreamerSessionEventsMixin:
                 # 补进提醒队列——接回那一轮（或下一轮）以【运营提醒】送达，必达跨重启
                 self._replay_prompts_from_event_log(previous_window, end_ms=replay_cutoff_ms)
                 # 续播重放玩家聊天：上一进程最后一轮决策之后玩家在游戏里说的话她还没接，
-                # 随重启丢了；回读后暂存一次性缓冲，下个决策轮注入参考段（消费后不重复）
+                # 回读后暂存一次性缓冲，下个决策轮注入参考段（消费后不重复）
                 self._load_resume_chat_replay(previous_window, end_ms=replay_cutoff_ms)
+                # 续播重放礼物：她最后一轮发言之后刚收到、还没来得及致谢的礼物随重启丢了，
+                # 回读后暂存一次性缓冲，下个决策轮注入参考段（消费后不重复）
+                self._load_resume_gift_replay(previous_window, end_ms=replay_cutoff_ms)
+                # 续播重放未结便条：上一进程送达主控游戏、还没结单的跨端便条按结单回执对账后补进提醒队列
+                self._replay_open_notes_from_event_log(previous_window, end_ms=replay_cutoff_ms)
                 # 续播接回已聊话题：本场前面几个进程里说出口的那几轮按先后重新记进打算列表，
                 # 早先讲过的段子（"更早聊过"）不随重启忘掉
                 self._restore_spoken_topics(payload.live_session_id, payload.started_at_ms, end_ms=replay_cutoff_ms)
@@ -479,6 +494,100 @@ class StreamerSessionEventsMixin:
         self._logger.info(f"续播重放：已把上一进程没送出去的 {len(chosen)} 条递话补进提醒队列")
         self._flush_kick.set()
 
+    def _replay_open_notes_from_event_log(
+        self,
+        previous_window: Optional[Tuple[int, int]],
+        *,
+        end_ms: Optional[int] = None,
+    ) -> None:
+        """续播重放未结便条：上一进程里送达主控游戏、重启前还没结单的跨端便条补回提醒队列。
+
+        对账口径是"建议 − 结单回执"：``agent.lead.suggestion``（正文带"便条 #N"编号的即一条便条
+        的送达记录）逐条登记候选，``tool.result.maigo_update_note`` 执行成功且 status 为
+        done/deferred 的按编号结掉；剩下的说明重启时她还没结。纯想法类建议（source=group_idea）
+        不属便条、没有编号也不用结单，跳过；被拒收的建议当时已回落递话队列，归递话重放管，同样跳过。
+        未结的补进提醒队列——走递话重放同一条通道，提醒队列取空时的送达留痕
+        （streamer.prompt_delivered）自带，送进决策回合后不会在下次重启重复重放。
+        与当前队列或彼此同文的只补一次，超过队列余量时留最新的几条。
+        重放是尽力而为的补偿：诊断流缺席降级为不重放，不抛错阻断续播。
+        """
+        if previous_window is None:
+            return
+        cutoff_ms = self._startup_ms if end_ms is None else end_ms
+        prev_startup_ms, _prev_end_ms = previous_window
+        try:
+            suggestions = self._event_log_reader.read_records(
+                event_name=CoreEvents.AGENT_LEAD_SUGGESTION, start_ms=prev_startup_ms, end_ms=cutoff_ms
+            )
+            receipts = self._event_log_reader.read_records(
+                event_name=_MAIGO_UPDATE_NOTE_RESULT_EVENT, start_ms=prev_startup_ms, end_ms=cutoff_ms
+            )
+        except Exception as exc:  # noqa: BLE001 - 重放是尽力而为，读不了诊断流就不重放
+            self._logger.warning(f"续播读不了诊断事件流，未结便条不重放: {exc}", exc=True)
+            return
+        # 结单回执按编号登记：执行成功且 status 为 done/deferred 才算已结
+        closed_ids: set[int] = set()
+        for row in receipts:
+            data = row.get("data")
+            if not isinstance(data, dict):
+                continue
+            try:
+                payload = ToolResultPayload.model_validate(data)
+            except ValueError as exc:
+                self._logger.debug(f"续播重放跳过一条无法解析的便条结单回执: {exc}", exc=True)
+                continue
+            if payload.status != "success":
+                continue
+            note_status = str(payload.arguments.get("status") or "").strip().lower()
+            try:
+                sig_id = int(payload.arguments.get("signal_id"))
+            except (TypeError, ValueError):
+                continue
+            if sig_id > 0 and note_status in ("done", "deferred"):
+                closed_ids.add(sig_id)
+        # 按时间先后登记候选：同一编号只登记最早的一条送达记录，编好号的即视为便条
+        replayed: list[str] = []
+        claimed: set[int] = set()
+        for row in suggestions:
+            data = row.get("data")
+            if not isinstance(data, dict):
+                continue
+            try:
+                payload = AgentLeadSuggestionPayload.model_validate(data)
+            except ValueError as exc:
+                self._logger.debug(f"续播重放跳过一条无法解析的主控建议记录: {exc}", exc=True)
+                continue
+            if payload.source == "group_idea" or not payload.accepted:
+                continue
+            content = payload.content.strip()
+            note_ids = {
+                nid
+                for nid in (int(m.group(1)) for m in _NOTE_ID_RE.finditer(content))
+                if nid > 0 and nid not in closed_ids and nid not in claimed
+            }
+            if not note_ids:
+                continue
+            claimed.update(note_ids)
+            replayed.append(f"[重启前收到、还没结案的便条] {content}")
+        # 从最新往回挑，直到队列余量用完；同文只补一次，已在当前队列里的不补
+        room = _REMINDER_QUEUE_MAX - len(self._reminder_queue)
+        seen = set(self._reminder_queue)
+        chosen: list[str] = []
+        for text in reversed(replayed):
+            if text in seen:
+                continue
+            seen.add(text)
+            if len(chosen) >= room:
+                self._logger.warning("续播重放未结便条时提醒队列余量不足，更早的几条便条不再重放")
+                break
+            chosen.append(text)
+        if not chosen:
+            return
+        # 挑的时候是从新到旧，入队按送达先后
+        self._reminder_queue.extend(reversed(chosen))
+        self._logger.info(f"续播重放：已把上一进程还没结单的 {len(chosen)} 条便条补进提醒队列")
+        self._flush_kick.set()
+
     def _restore_spoken_topics(
         self,
         live_session_id: int,
@@ -608,6 +717,60 @@ class StreamerSessionEventsMixin:
             self._resume_chat_replay = lines
             self._logger.info(f"续播重放：已暂存重启前她可能还没回的 {len(lines)} 条玩家发言，下个决策轮注入")
 
+    def _load_resume_gift_replay(
+        self,
+        previous_window: Optional[Tuple[int, int]],
+        *,
+        end_ms: Optional[int] = None,
+    ) -> None:
+        """续播重放礼物：只补她最后一轮真正发声之后才到的礼物，存一次性缓冲。
+
+        界线与玩家聊天重放同一条：上一进程最后一次真正发声/回复锚点之后到的礼物她还没来得及致谢；
+        锚点之前到的上一进程已有致谢机会，不重放，避免重复致谢。找不到锚点时兜底为上一进程
+        结束前 ``resume_replay_window_ms`` 整段（可能含她已谢过的）。礼物只进下个决策轮的
+        参考段（消费后不重复）。诊断流缺席降级为不重放，不抛错阻断续播。
+        """
+        window_ms = self.typed_config.resume_replay_window_ms
+        if window_ms <= 0 or previous_window is None:
+            return
+        cutoff_ms = self._startup_ms if end_ms is None else end_ms
+        prev_startup_ms, prev_end_ms = previous_window
+        since_ms = max(prev_startup_ms, prev_end_ms - window_ms)
+        aired_open_ms = self._last_aired_round_open_ms(since_ms, end_ms=cutoff_ms)
+        if aired_open_ms is not None:
+            since_ms = max(since_ms, aired_open_ms)
+        else:
+            self._logger.info(
+                "续播重放：上一进程结束前这段里找不到台词播出过的决策轮或游戏主控发声/公屏回复记录"
+                f"（没开 TTS、没落盘或这段没开口），按结束前 {window_ms // 1000} 秒整段补礼物，"
+                "其中可能有她已经谢过的"
+            )
+        records = self._event_log_reader.read_records(
+            event_name=CoreEvents.ROOM_MESSAGE_GIFT, start_ms=since_ms, end_ms=cutoff_ms
+        )
+        lines: list[str] = []
+        for row in records:
+            data = row.get("data")
+            if not isinstance(data, dict):
+                continue
+            try:
+                payload = RoomMessagePayload.model_validate(data)
+            except ValueError as exc:
+                self._logger.debug(f"续播重放跳过一条无法解析的礼物记录: {exc}", exc=True)
+                continue
+            gift = payload.gift
+            gift_name = gift.name.strip() if gift is not None else ""
+            sender_name = payload.user.name.strip()
+            if not gift_name or not sender_name:
+                continue
+            ts = int(row.get("timestamp_ms", 0))
+            time_text = datetime.fromtimestamp(ts / 1000).strftime("%H:%M") if ts > 0 else "--:--"
+            count_clause = f" ×{gift.count}" if gift.count > 1 else ""
+            lines.append(f"{time_text} {sender_name} 送出 {gift_name}{count_clause}")
+        if lines:
+            self._resume_gift_replay = lines
+            self._logger.info(f"续播重放：已暂存重启前她还没谢过的 {len(lines)} 份礼物，下个决策轮注入")
+
     def _last_aired_round_open_ms(self, start_ms: int, *, end_ms: Optional[int] = None) -> Optional[int]:
         """从 ``start_ms`` 到 ``cutoff_ms``，最后一次真正发声或游戏公屏回复的截断锚点时刻；没有返回 None。
 
@@ -686,6 +849,14 @@ class StreamerSessionEventsMixin:
             return ""
         text = "\n".join(self._resume_chat_replay)
         self._resume_chat_replay.clear()
+        return text
+
+    def _drain_resume_gift_replay(self) -> str:
+        """取空续播礼物重放缓冲（决策执行器在决策回合入口调用；注入一次制）。"""
+        if not self._resume_gift_replay:
+            return ""
+        text = "\n".join(self._resume_gift_replay)
+        self._resume_gift_replay.clear()
         return text
 
     def _is_prelive_active(self) -> bool:

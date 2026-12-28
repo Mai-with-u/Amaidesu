@@ -3,7 +3,9 @@
 事件全量落盘事实源是诊断事件流文件（``logs/events/<日期>/<小时>.jsonl``）；
 本文件手工构造该版式的样本目录驱动重放读取，不经真实落盘链路。续播经公开事件驱动：
 真实的 ``core.startup`` 载荷划出本进程启动时刻，``live.started(resumed=True)`` 触发重放，
-从接回那一轮决策回合取到的【运营提醒】看补回了哪些递话。
+从接回那一轮决策回合取到的【运营提醒】看补回了哪些递话。未结便条走同一条通道：
+``agent.lead.suggestion`` 送达记录与 ``tool.result.maigo_update_note`` 结单回执对账，
+没结单的便条补回提醒队列。
 """
 
 from __future__ import annotations
@@ -192,3 +194,121 @@ async def test_resume_replay_degrades_silently_when_log_dir_missing(resume_bus: 
     """诊断流缺席（目录不存在）：降级为不重放，不抛错，接回那一轮照常执行。"""
     text = await _resume_and_collect_reminders(resume_bus, tmp_path / "no_such_dir")
     assert text.strip() == ""
+
+
+def _suggestion(
+    events_dir: Path, ts_ms: int, content: str, *, source: str = "self_note", accepted: bool = True
+) -> None:
+    """上一进程里主控建议通道的一条送达记录（LeadCoordinator 发 agent.lead.suggestion 的落盘形态）。"""
+    _write_record(
+        events_dir,
+        event_name=CoreEvents.AGENT_LEAD_SUGGESTION,
+        ts_ms=ts_ms,
+        data={"content": content, "source": source, "accepted": accepted},
+    )
+
+
+def _note_receipt(events_dir: Path, ts_ms: int, signal_id: int, status: str, *, ok: bool = True) -> None:
+    """一条 maigo_update_note 回执（ToolRegistry 发 tool.result.maigo_update_note 的落盘形态）。"""
+    _write_record(
+        events_dir,
+        event_name="tool.result.maigo_update_note",
+        ts_ms=ts_ms,
+        data={
+            "tool_name": "maigo_update_note",
+            "status": "success" if ok else "error",
+            "arguments": {"signal_id": signal_id, "status": status, "result": "已办好"},
+            "result": {},
+        },
+    )
+
+
+async def test_resume_replays_only_open_notes(resume_bus: EventBus, tmp_path: Path) -> None:
+    """上一进程送达的便条按结单回执对账：已结（done/deferred）不重放，没结的、只报进展的、结单失败的都重放。"""
+    events_dir = tmp_path / "events"
+    t_now = now_ms()
+    t_prev_startup = t_now - 60 * _MINUTE_MS
+    t_prev_end = t_now - 2 * _MINUTE_MS
+    _write_record(events_dir, event_name=CoreEvents.CORE_STARTUP, ts_ms=t_prev_startup, data={})
+    _suggestion(
+        events_dir,
+        t_prev_end - 50 * _MINUTE_MS,
+        "便条 #1（小明拜托）：带一组甜浆果回营地（若记进本场待办，保留编号 #1）",
+    )
+    _note_receipt(events_dir, t_prev_end - 49 * _MINUTE_MS, signal_id=1, status="done")
+    _suggestion(events_dir, t_prev_end - 40 * _MINUTE_MS, "便条 #2（阿杰拜托）：帮忙修一下水车")
+    _note_receipt(events_dir, t_prev_end - 39 * _MINUTE_MS, signal_id=2, status="accepted")
+    _suggestion(events_dir, t_prev_end - 30 * _MINUTE_MS, "便条 #3：帮我看着点营地的箱子")
+    _note_receipt(events_dir, t_prev_end - 29 * _MINUTE_MS, signal_id=3, status="done", ok=False)
+    _suggestion(events_dir, t_prev_end - 20 * _MINUTE_MS, "便条 #4（小明拜托）：带点骨头回来", accepted=False)
+    _suggestion(events_dir, t_prev_end - 10 * _MINUTE_MS, "便条 #5（阿杰拜托）：搭一个熔炉")
+    _note_receipt(events_dir, t_prev_end - 9 * _MINUTE_MS, signal_id=5, status="deferred")
+    _suggestion(
+        events_dir, t_prev_end - 5 * _MINUTE_MS, "群友在群里随口提了个想法：可以去末地转转", source="group_idea"
+    )
+    # 上一进程最后一条记录：上一进程窗口按它的 core.startup 到最后一条记录划出
+    _write_record(events_dir, event_name=CoreEvents.STREAMER_STAGE, ts_ms=t_prev_end, data={"stage": "idle"})
+    # 本进程自己的启动记录被记录器抢先落盘、时刻还早于启动回调：按事件 id 排除，不当成上一次启动
+    own_startup = CoreStartupPayload(event=CoreEvents.CORE_STARTUP, message="Amaidesu 组件装配完成")
+    _write_record(events_dir, event_name=CoreEvents.CORE_STARTUP, ts_ms=t_now - 1, data={}, record_id=own_startup.id)
+
+    text = await _resume_and_collect_reminders(resume_bus, events_dir, startup=own_startup)
+
+    assert "[重启前收到、还没结案的便条]" in text, "未结便条以递话形态补进提醒队列"
+    assert "便条 #2" in text and "阿杰拜托" in text and "修一下水车" in text, (
+        "只报过进展（accepted）的便条还没结，要重放"
+    )
+    assert "便条 #3" in text, "结单回执执行失败（工具报错）的便条没结成，要重放"
+    assert "便条 #1" not in text, "已结单（done）的便条不重放"
+    assert "便条 #5" not in text, "已暂缓结单（deferred）的便条不重放"
+    assert "便条 #4" not in text, "被拒收的建议当时已回落递话队列，归递话重放管，不重复补"
+    assert "末地" not in text, "纯想法类建议（source=group_idea）不属便条，不重放"
+
+
+async def test_resume_note_replay_not_repeated_after_next_restart(resume_bus: EventBus, tmp_path: Path) -> None:
+    """重放过的便条送进决策回合后，再次热重启不把它再补一遍：第二次重启的上一进程窗口已不含原始送达建议。"""
+    events_dir = tmp_path / "events"
+    t_now = now_ms()
+    t_prev_startup = t_now - 60 * _MINUTE_MS
+    t_prev_end = t_now - 2 * _MINUTE_MS
+    _write_record(events_dir, event_name=CoreEvents.CORE_STARTUP, ts_ms=t_prev_startup, data={})
+    _suggestion(events_dir, t_prev_end - 5 * _MINUTE_MS, "便条 #7（小明拜托）：帮忙修一下水车")
+    _write_record(events_dir, event_name=CoreEvents.STREAMER_STAGE, ts_ms=t_prev_end, data={"stage": "idle"})
+
+    executor = FakeRoundExecutor()
+    executor.drain_reminders = True
+    agent = make_streamer_agent(
+        {"background": {"enabled": False}, "mouth": {"enabled": False}},
+        event_bus=resume_bus,
+        events_dir=events_dir,
+        round_executor=executor,
+        tool_registry=ToolRegistry(),
+    )
+    await agent.start()
+    try:
+        first_startup = CoreStartupPayload(event=CoreEvents.CORE_STARTUP, message="第一次启动完成")
+        await resume_bus.emit(CoreEvents.CORE_STARTUP, first_startup, source="Main")
+        await resume_bus.wait_until_drained()
+        # 本进程（第一次重启）的启动记录已落盘：第二次重启据此把它认作"上一次启动"
+        _write_record(events_dir, event_name=CoreEvents.CORE_STARTUP, ts_ms=t_now, data={}, record_id=first_startup.id)
+        await resume_bus.emit(
+            CoreEvents.LIVE_STARTED, LiveStartedPayload(live_session_id=7, resumed=True), source="test"
+        )
+        await wait_until(lambda: len(executor.calls) >= 1, what="第一次续播接回那一轮执行")
+        assert "便条 #7" in executor.window_reminders[0], "第一次重启重放未结便条"
+        # 热重启第二次：新 core.startup 划出新进程窗口，更早进程的原始送达建议落在窗口之外
+        await resume_bus.emit(
+            CoreEvents.CORE_STARTUP,
+            CoreStartupPayload(event=CoreEvents.CORE_STARTUP, message="第二次启动完成"),
+            source="Main",
+        )
+        await resume_bus.wait_until_drained()
+        await resume_bus.emit(
+            CoreEvents.LIVE_STARTED, LiveStartedPayload(live_session_id=7, resumed=True), source="test"
+        )
+        await wait_until(lambda: len(executor.calls) >= 2, what="第二次续播接回那一轮执行")
+    finally:
+        await agent.stop()
+    assert all("便条 #7" not in text for text in executor.window_reminders[1:]), (
+        "再次重启不重复重放已送进决策回合的便条"
+    )

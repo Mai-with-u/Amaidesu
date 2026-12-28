@@ -512,6 +512,7 @@ class Planner:
         game_batch: Optional[GameEventBatch] = None,
         reminders: str = "",
         resume_replay: str = "",
+        resume_gift_replay: str = "",
         thinking: Optional[ThinkingStreamContext] = None,
         round_id: str = "",
         trigger_cause: Optional[TriggerCause] = None,
@@ -529,6 +530,8 @@ class Planner:
                 行文进状态事实块与新鲜语料，聊天原话随说话交给回复器，私聊只进本回合参考段）。
             reminders: 运营递话留言（【运营提醒】段注入参考块；消费即送达）。
             resume_replay: 续播重放的玩家游戏发言（【重启前可能还没回的话】段注入
+                参考块；读取即清空，注入一次制）。
+            resume_gift_replay: 续播重放的礼物（【重启前刚收到、还没谢过的礼物】段注入
                 参考块；读取即清空，注入一次制）。
             thinking: 思考流上下文（可选；提供时每次 LLM 调用的 reasoning
                 增量经旁路通道外发）。
@@ -635,6 +638,7 @@ class Planner:
             proactive,
             reminders,
             resume_replay=resume_replay,
+            resume_gift_replay=resume_gift_replay,
             opening_wrapup=opening_wrapup_text,
             game_events=ctx.game_events,
             fresh_game_chat=fresh_game_chat,
@@ -1086,6 +1090,7 @@ class Planner:
         proactive: bool,
         reminders: str = "",
         resume_replay: str = "",
+        resume_gift_replay: str = "",
         opening_wrapup: str = "",
         game_events: Optional[List[str]] = None,
         fresh_game_chat: Optional[List[str]] = None,
@@ -1105,6 +1110,7 @@ class Planner:
             proactive,
             reminders,
             resume_replay=resume_replay,
+            resume_gift_replay=resume_gift_replay,
             opening_wrapup=opening_wrapup,
             game_events=game_events,
             fresh_game_chat=fresh_game_chat,

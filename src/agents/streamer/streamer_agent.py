@@ -867,11 +867,14 @@ class StreamerAgent(
         # 本进程那条 core.startup 的事件 id：落盘记录与订阅者拿到的是同一个 id，
         # 找"上一次启动"时据此排除本进程自己的记录（订阅者并发执行，记录器可能先落盘）
         self._startup_event_id: str = ""
-        # 诊断事件流读取器（续播重放递话/玩家聊天的数据源；默认指向项目根 logs/events）
+        # 诊断事件流读取器（续播重放递话/玩家聊天/礼物的数据源；默认指向项目根 logs/events）
         self._event_log_reader = EventLogFileReader(events_dir if events_dir is not None else Path("logs") / "events")
         # 续播重放的玩家游戏发言（一次性缓冲：续播时装入重启前她可能还没回的那几句，
         # 下个决策轮注入【重启前可能还没回的话】段后取空，不重复）
         self._resume_chat_replay: list[str] = []
+        # 续播重放的礼物（一次性缓冲：续播时装入重启前她还没谢过的那些，
+        # 下个决策轮注入【重启前刚收到、还没谢过的礼物】段后取空，不重复）
+        self._resume_gift_replay: list[str] = []
         # 游戏那边的流水：游戏 Agent 每步说的最近一句判断、她自己在游戏公屏说的话（【游戏那边此刻】用，场次边界清空）
         self._game_side = GameSideLog()
 
@@ -913,6 +916,7 @@ class StreamerAgent(
         if round_executor is not None:
             round_executor.set_reminders_provider(self._drain_reminders)
             round_executor.set_resume_replay_provider(self._drain_resume_replay)
+            round_executor.set_resume_gift_replay_provider(self._drain_resume_gift_replay)
         self._rounds = round_executor or DecisionRoundExecutor(
             planner=self._planner,
             speech=self._speech,
@@ -926,6 +930,7 @@ class StreamerAgent(
             rundown_text_provider=self._rundown_coord.build_text,
             reminders_provider=self._drain_reminders,
             resume_replay_provider=self._drain_resume_replay,
+            resume_gift_replay_provider=self._drain_resume_gift_replay,
             speech_allowed=self._round_session_still_live,
             mouth_reconciler=self._reconcile_with_mouth,
             on_mouth_superseded=self._on_mouth_superseded,

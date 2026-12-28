@@ -1,7 +1,8 @@
-"""续播重放玩家聊天：只补上一进程最后一轮决策之后、她还没接的玩家发言，注入下一轮参考段一次。
+"""续播重放玩家聊天与礼物：只补上一进程最后一轮发言之后、她还没接的话与还没谢的礼物，注入下一轮参考段一次。
 
 续播经公开事件驱动：真实的 ``core.startup`` 载荷划出本进程启动时刻，
 ``live.started(resumed=True)`` 触发重放，从接回那一轮决策回合取到的重放文本看补了哪些话。
+礼物与玩家聊天共用同一条界线判定（她最后一轮真正发声的锚点），单独成段注入。
 诊断事件流样本按 ``logs/events/<日期>/<小时>.jsonl`` 版式手工构造。
 """
 
@@ -54,6 +55,18 @@ def _write_record(events_dir: Path, *, event_name: str, ts_ms: int, data: Dict) 
 def _chat(events_dir: Path, ts_ms: int, content: str, **fields: object) -> None:
     data = {"game": "minecraft", "kind": "player", "sender": "阿杰", "content": content, **fields}
     _write_record(events_dir, event_name=CoreEvents.GAME_CHAT_RECEIVED, ts_ms=ts_ms, data=data)
+
+
+def _gift(events_dir: Path, ts_ms: int, sender: str, gift_name: str, *, count: int = 1) -> None:
+    """上一进程里观众送的一份礼物（采集器发 room.message.gift 的落盘形态，载荷字段见 RoomMessagePayload）。"""
+    data = {
+        "message_type": "gift",
+        "platform": "bilibili",
+        "user": {"id": "12345", "name": sender},
+        "content": "",
+        "gift": {"name": gift_name, "count": count},
+    }
+    _write_record(events_dir, event_name=CoreEvents.ROOM_MESSAGE_GIFT, ts_ms=ts_ms, data=data)
 
 
 def _round(events_dir: Path, open_ms: int, round_id: str, *, utterance_id: str = "", aired: bool = False) -> None:
@@ -111,6 +124,33 @@ async def _resume_and_collect_replay(bus: EventBus, events_dir: Path, *, window_
         await agent.stop()
     assert all(text == "" for text in executor.window_resume_replay[1:]), "一次性缓冲：只注入一轮"
     return executor.window_resume_replay[0]
+
+
+async def _resume_and_collect_gift_replay(bus: EventBus, events_dir: Path, *, window_ms: int = 5 * _MINUTE_MS) -> str:
+    """真实启动事件 → 断线续播：返回续播后第一轮决策回合取到的礼物重放文本，并确认只注入一次。"""
+    executor = FakeRoundExecutor()
+    executor.drain_reminders = True  # 与真实执行器一样，开窗即取空递话队列与续播重放缓冲
+    agent = make_streamer_agent(
+        {"background": {"enabled": False}, "mouth": {"enabled": False}, "resume_replay_window_ms": window_ms},
+        event_bus=bus,
+        events_dir=events_dir,
+        round_executor=executor,
+        tool_registry=ToolRegistry(),
+    )
+    await agent.start()
+    try:
+        await bus.emit(
+            CoreEvents.CORE_STARTUP,
+            CoreStartupPayload(event=CoreEvents.CORE_STARTUP, message="Amaidesu 组件装配完成"),
+            source="Main",
+        )
+        await bus.wait_until_drained()
+        await bus.emit(CoreEvents.LIVE_STARTED, LiveStartedPayload(live_session_id=7, resumed=True), source="test")
+        await wait_until(lambda: len(executor.calls) >= 1, what="续播接回那一轮执行")
+    finally:
+        await agent.stop()
+    assert all(text == "" for text in executor.window_resume_gift_replay[1:]), "一次性缓冲：只注入一轮"
+    return executor.window_resume_gift_replay[0]
 
 
 async def test_replay_skips_answered_chat_and_keeps_unanswered_tail(resume_bus: EventBus, tmp_path: Path) -> None:
@@ -403,3 +443,64 @@ async def test_resume_replay_locks_cutoff_before_await_when_core_startup_advance
     assert "本进程刚收到的新游戏公屏" not in replayed_chat, "本进程新游戏聊天绝不能混入上一进程重放"
     assert "上一进程未送达递话" in replayed_reminders
     assert "本进程刚收到的新递话" not in replayed_reminders, "本进程新递话绝不能误当上一进程递话重放"
+
+
+async def test_replay_gifts_only_after_last_aired_anchor(resume_bus: EventBus, tmp_path: Path) -> None:
+    """她最后一轮发言锚点之前收到的礼物上一进程已有致谢机会不重放；锚点之后刚到的补进下轮参考段。"""
+    events_dir = tmp_path / "events"
+    t_now = now_ms()
+    t_open = t_now - 4 * _MINUTE_MS
+    _write_record(events_dir, event_name=CoreEvents.CORE_STARTUP, ts_ms=t_now - 60 * _MINUTE_MS, data={})
+    _gift(events_dir, t_open - 60_000, "观众甲", "小星星")
+    # 台词播出过的一轮：她开口那一刻就是礼物重放的界线
+    _round(events_dir, t_open, "rnd_1", utterance_id="utt_1", aired=True)
+    _gift(events_dir, t_open + 2000, "观众乙", "辣条", count=2)
+    _gift(events_dir, t_open + 3000, "观众丙", "小心心")
+
+    text = await _resume_and_collect_gift_replay(resume_bus, events_dir)
+
+    assert "观众甲" not in text, "界线前的礼物上一进程已有致谢机会，不重放"
+    assert re.search(r"^\d{2}:\d{2} 观众乙 送出 辣条 ×2$", text, flags=re.M), "时间 + 送礼人 + 礼物名 + 数量"
+    assert re.search(r"^\d{2}:\d{2} 观众丙 送出 小心心$", text, flags=re.M), "单份礼物不带数量后缀"
+
+
+async def test_replay_gifts_falls_back_to_window_and_zero_window_disables(
+    resume_bus: EventBus, tmp_path: Path, loguru_capture
+) -> None:
+    """找不到台词播出过的一轮时兜底补整段（可能含她已谢过的）；窗口为 0 时礼物重放一并关闭。"""
+    events_dir = tmp_path / "events"
+    t_now = now_ms()
+    _write_record(events_dir, event_name=CoreEvents.CORE_STARTUP, ts_ms=t_now - 60 * _MINUTE_MS, data={})
+    _gift(events_dir, t_now - 12 * _MINUTE_MS, "观众甲", "小星星")
+    _gift(events_dir, t_now - 3 * _MINUTE_MS, "观众乙", "辣条")
+    # 上一进程最后一条记录：兜底窗口按它往前算 5 分钟
+    _write_record(events_dir, event_name=CoreEvents.ROOM_STATE_WATCHED_COUNT, ts_ms=t_now - 2 * _MINUTE_MS, data={})
+
+    text = await _resume_and_collect_gift_replay(resume_bus, events_dir)
+
+    assert "观众乙" in text, "兜底按 5 分钟整段补，最后一轮发言锚点缺失时不丢刚收到的礼物"
+    assert "观众甲" not in text, "兜底窗口之外的不补"
+    assert any("整段补礼物" in r["message"] for r in loguru_capture.records), "兜底原因写进日志"
+
+    assert await _resume_and_collect_gift_replay(resume_bus, events_dir, window_ms=0) == "", "窗口为 0 关闭礼物重放"
+
+
+async def test_planner_reference_contains_gift_section_only_when_present() -> None:
+    """参考段：有礼物重放内容时出现【重启前刚收到、还没谢过的礼物】段并写明还没致谢，没有时整段缺席。"""
+    planner = Planner(
+        config=PlannerConfig(planner_max_steps=2),
+        llm_service=MagicMock(),
+        prompt_service=MagicMock(),
+        room_state=RoomState(),
+        tool_registry=MagicMock(),
+        context_enabled=False,
+    )
+    common: dict = {"forced": False, "proactive": False}
+    with_gift, _ = await planner._assemble_reference(
+        [], None, None, resume_gift_replay="14:05 观众乙 送出 辣条 ×2", **common
+    )
+    assert "【重启前刚收到、还没谢过的礼物】" in with_gift, "段名写明重启前刚收到、还没谢过"
+    assert "还没来得及致谢" in with_gift and "自然补上感谢" in with_gift, "标题如实说明来龙去脉"
+    assert "观众乙" in with_gift and "辣条" in with_gift, "段内容含送礼人与礼物名"
+    without_gift, _ = await planner._assemble_reference([], None, None, **common)
+    assert "【重启前刚收到、还没谢过的礼物】" not in without_gift
