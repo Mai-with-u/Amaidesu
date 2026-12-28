@@ -295,6 +295,26 @@ def _check_minecraft_context_max_tokens(expected: int) -> Callable[[Path], None]
     return check
 
 
+def _seed_speech_budget(budget: int | None) -> Callable[[Path], None]:
+    def seed(d: Path) -> None:
+        doc = _rewound(d, "agents.toml", "2.0.58")
+        streamer = doc["agents"]["streamer"]
+        if budget is None:
+            streamer.pop("speech_max_chars", None)
+        else:
+            streamer["speech_max_chars"] = budget
+        write_doc(d, "agents.toml", doc)
+
+    return seed
+
+
+def _check_speech_budget(expected_budget: int) -> Callable[[Path], None]:
+    def check(d: Path) -> None:
+        assert read_doc(d, "agents.toml")["agents"]["streamer"]["speech_max_chars"] == expected_budget
+
+    return check
+
+
 def _seed_generated_history(d: Path) -> None:
     doc = _rewound(d, "agents.toml", "2.0.56")
     doc["agents"]["minecraft"]["context"].update(
@@ -1054,6 +1074,11 @@ CASES = [
         _seed_minecraft_context_max_tokens(500_000),
         _check_minecraft_context_max_tokens(500_000),  # 用户显式设置的封顶值原样保留
     ),
+    # 台词字数预算默认 30 → 0（取消限制）：仍是旧默认 30 的改写为 0；用户显式设的其他值不动；缺键由 Schema 默认 0 物化
+    Case("speech-budget-cancel-old-default", ("agents.toml",), _seed_speech_budget(30), _check_speech_budget(0)),
+    Case("speech-budget-cancel-user-kept-25", ("agents.toml",), _seed_speech_budget(25), _check_speech_budget(25)),
+    Case("speech-budget-cancel-user-kept-40", ("agents.toml",), _seed_speech_budget(40), _check_speech_budget(40)),
+    Case("speech-budget-cancel-missing-key", ("agents.toml",), _seed_speech_budget(None), _check_speech_budget(0)),
     Case("minecraft-original-history", ("agents.toml",), _seed_generated_history, _check_generated_history),
     Case(
         "step-picture-max-per-task-retired",
@@ -1165,6 +1190,7 @@ HOOK_COVERAGE: dict[str, tuple[str, str]] = {
     "rename_replier_history_items": ("case", "replier-history-items-key-rename"),
     "widen_tts_max_queue": ("case", "tts-max-queue-old-default"),
     "widen_clipping_max_segment": ("case", "clipping-max-segment-old-default"),
+    "cancel_speech_chars_budget": ("case", "speech-budget-cancel-old-default"),
     # 具名测试函数覆盖
     "builder_scene_transport": ("test", "test_migrations.py#test_builder_scene_transport_hook_and_writeback"),
     "drop_minecraft_builder_section": ("test", "test_migrations.py#test_builder_scene_transport_hook_and_writeback"),

@@ -1327,6 +1327,14 @@ _uncap_minecraft_context_budget = swap_default("agents.minecraft.context.max_tok
 # 生产钩子登记：agents.toml v2.0.58（上下文预算上限默认 200_000 → 0，不封顶按窗口比例）
 register_file_hook("agents.toml", "uncap_minecraft_context_budget", "2.0.58", _uncap_minecraft_context_budget)
 
+# agents.toml v2.0.59：实况台词长度预算默认 30 → 0（取消字数预算）。30 字预算的
+# 原始前提是字幕会爆长，字幕已按句分句展示，前提失效；仅改写落盘值恰为旧默认
+# 30 的存量文件（0 = 不限制），用户显式设成其他值的原样保留。
+_cancel_speech_chars_budget = swap_default("agents.streamer.speech_max_chars", 30, 0)
+
+# 生产钩子登记：agents.toml v2.0.59（实况台词字数预算默认 30 → 0，取消限制）
+register_file_hook("agents.toml", "cancel_speech_chars_budget", "2.0.59", _cancel_speech_chars_budget)
+
 
 __all__ = [
     "FileUpgradeHook",
