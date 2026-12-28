@@ -120,7 +120,7 @@
 - **改既有字段默认值**若需要存量配置跟随，按数据变换档处理：hook 内区分"用户显式设置值"与"旧默认落盘值"（如仅值等于旧默认时才改写），不得覆盖用户显式配置
 - **升版本 ≠ 迁移生效**：提交前实际验证迁移写回落盘（跑 `tests/config/` 或手动触发配置加载检查升级日志）——只改 Schema 不升版本、升了版本不验证迁移，此类提交视为未完成
 - **存储表结构变更**升 `SCHEMA_VERSION` 并验证迁移记录幂等推进，验证要求同上
-- **新增工具 provider 两处登记**：`tools/bootstrap.py` 成员表 + `src/modules/config/registry.py` 注册表与 EXPECTED 清单（漏登记 = 该 provider 的 config 段退化为无校验自由 dict）
+- **新增工具 provider 两处登记**：`src/modules/component_catalog.py` 的 `TOOL_PROVIDER_BINDINGS` 装配表 + `src/modules/config/tools_schemas.py` 的 typed 配置段（`tools/bootstrap.py` 从装配表派生成员表；漏登记 = 该 provider 的 config 段退化为无校验自由 dict）
 - **新增采集器 / Agent** 的 ConfigSchema 必须可默认构造，凭证类字段用空串/0 占位表达"未配置"，不得用字段约束表达必填
 - 组件嵌套配置（采集器/Agent/工具包）变更时同步更新对应 schema 测试
 
