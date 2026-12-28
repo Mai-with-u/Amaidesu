@@ -36,7 +36,8 @@ _ROUND_LIVE_EPOCH: ContextVar[Optional[int]] = ContextVar("streamer_round_live_e
 
 # 本轮弹幕批里可获得"回礼豁免"的观众昵称（_execute_round 开头设上、跑完复位）：供出声前欢迎去重
 # 识别本轮正在回复的观众，避免对刚被欢迎后发问候弹幕的观众正常回礼时被误剥首句；
-# 提取口径见 decision_loop._reply_exempt_name_of（进房通知不豁免，普通弹幕仅问候/报到类豁免）
+# 提取口径见 decision_loop._reply_exempt_name_of（进房通知不豁免，普通弹幕仅问候/报到类豁免，
+# 问候/报到判定的词表与规则属主在 name_mentions）
 _ROUND_BATCH_NAMES: ContextVar[Tuple[str, ...]] = ContextVar("streamer_round_batch_names", default=())
 
 # 结束工具登记的"本轮收场后结束"请求（轮内私有：_execute_round 开头清零、轮尾消费后随 token

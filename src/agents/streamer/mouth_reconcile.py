@@ -26,8 +26,8 @@ from typing import Any, Deque, Iterable, List, Literal, Optional, Sequence, Tupl
 
 from src.modules.logging import get_logger
 
-# 名字匹配的统一实现（宽松档）在本模块，这里再导出供既有调用方按旧路径引用
-from .name_mentions import mentions_name
+# 名字匹配与问候词表/问候判定的属主在 name_mentions，本模块按需引用；mentions_name 再导出供既有调用方按旧路径引用
+from .name_mentions import ARRIVAL_WELCOME_WORDS, is_greeting_sentence, mentions_name
 from .speech_guard import find_verbatim_repeat
 
 __all__ = [
@@ -36,10 +36,7 @@ __all__ = [
     "SpokenEntry",
     "SpokenLog",
     "extract_player_join_name",
-    "is_greeting_sentence",
-    "looks_like_viewer_greeting",
     "mentions_name",
-    "mentions_name_or_short_form",
     "reconcile_with_mouth",
     "strip_duplicate_greetings",
 ]
@@ -54,54 +51,6 @@ _CLAUSE_WITH_PUNCT = re.compile(r"[^，,。！？!?…~～；;\n]+[，,。！？
 # 句末终止标点与孤立语气开头：剥除重复欢迎分句时修整悬空逗号与孤立叹词，保证剩余台词自然连贯
 _SENTENCE_END_PUNCT = "。！？!?…~～；;"
 _INTERJECTION_ONLY = frozenset({"诶", "哎", "啊", "呀", "哇", "咦", "哈", "嗯", "哦", "哟", "呐", "喂"})
-
-# 进房/上线欢迎强特征词：无论是否正在回应观众弹幕，已欢迎过的人再次被用此类措辞欢迎都属于重复欢迎
-_ARRIVAL_WELCOME_WORDS: Tuple[str, ...] = (
-    "欢迎",
-    "进来了",
-    "刚进来",
-    "上线",
-    "进来坐",
-    "进来别客气",
-    "随便坐",
-    "新来的",
-    "新面孔",
-    "来到直播间",
-)
-
-# 进房/上线迎客弱特征词：非回复观众弹幕时属于顺口重复迎客，但观众发弹幕寒暄时常作正常呼应，不视作重复进房欢迎
-_ARRIVAL_ECHO_WORDS: Tuple[str, ...] = (
-    "来啦",
-    "来了",
-)
-
-# 进房/上线欢迎词全集（不含"好呀/你好/哈喽/嗨/早安/午安/晚上好"等日常问候回礼词，避免误剥对观众弹幕的正常打招呼）
-_GREETING_WORDS: Tuple[str, ...] = _ARRIVAL_WELCOME_WORDS + _ARRIVAL_ECHO_WORDS
-
-# 观众弹幕的进房问候/报到特征词：弹幕内容命中其一才视作"她在对这位观众回礼问好"，
-# 获得回礼豁免；普通话题弹幕（问游戏进度、闲聊）不在豁免之列，对已欢迎观众的
-# 顺带欢迎句照常剥除（场107：观众弹幕问期末考，口播仍顺带"老马也来了，欢迎欢迎"）
-_VIEWER_GREETING_MARKERS: Tuple[str, ...] = (
-    "你好",
-    "你们好",
-    "大家好",
-    "各位好",
-    "我来了",
-    "俺来了",
-    "来啦",
-    "报到",
-    "早上好",
-    "上午好",
-    "中午好",
-    "下午好",
-    "晚上好",
-    "早安",
-    "午安",
-    "晚安",
-    "哈喽",
-    "哈罗",
-    "hello",
-)
 
 # 游戏公屏系统消息里的玩家上线提示（中英文原版提示）：提取玩家名供本场欢迎去重跟踪
 _PLAYER_JOIN_PATTERNS: Tuple[re.Pattern[str], ...] = (
@@ -195,50 +144,6 @@ def extract_player_join_name(chat_body: str) -> str:
     return ""
 
 
-def looks_like_viewer_greeting(text: str) -> bool:
-    """判断一条观众弹幕是不是进房问候/报到类消息（"主播你好""我来啦""大家好"等）。
-
-    用途：批次里的问候弹幕发送者才获得回礼豁免（她顺口呼应"来啦"不算重复欢迎）；
-    普通话题弹幕的发送者不豁免，对已欢迎观众的顺带欢迎句照常剥除。判定只看
-    内容特征词，与发送者是谁无关。
-    """
-    lowered = (text or "").strip().lower()
-    if not lowered:
-        return False
-    return any(marker.lower() in lowered for marker in _VIEWER_GREETING_MARKERS)
-
-
-def mentions_name_or_short_form(name: str, text: str) -> bool:
-    """文本是否以 ``name`` 的全名或其尾字双字简称点到这位观众/玩家（欢迎去重专用的放宽尺）。
-
-    主播口播常把较长的昵称叫成末尾两个字（场107：进房名单「超级邪恶老马」，
-    口播说「老马也来了」），全名子串匹配覆盖不到这种简称；仅在欢迎去重路径
-    放宽到尾字双字简称（昵称至少 4 字且末两字都是汉字），通用名字匹配尺
-    :func:`mentions_name` 保持严格口径不变。
-    """
-    if mentions_name(name, text):
-        return True
-    cleaned = (name or "").strip()
-    if len(cleaned) < 4:
-        return False
-    trailing = cleaned[-2:]
-    if not all("一" <= ch <= "鿿" for ch in trailing):
-        return False
-    return trailing.lower() in (text or "").lower()
-
-
-def is_greeting_sentence(sentence: str, name: str, *, replying: bool = False) -> bool:
-    """判断单句 ``sentence`` 是不是在重复欢迎 ``name`` 进房或上线（日常问候回礼与普通互动不算）。
-
-    当 ``replying=True``（本轮正在回复该观众的弹幕/消息）时，仅识别强进房/上线欢迎词，
-    把「来啦/来了」这类对观众寒暄的正常呼应也放行，避免误削回礼首句。
-    """
-    if not mentions_name_or_short_form(name, sentence):
-        return False
-    words = _ARRIVAL_WELCOME_WORDS if replying else _GREETING_WORDS
-    return any(word in sentence for word in words)
-
-
 def _is_replying_to_name(name: str, replying_names: Sequence[str]) -> bool:
     """判定已欢迎名单中的 ``name`` 是否与本轮正在回复的观众名单指向同一位观众。"""
     lowered = name.lower()
@@ -252,7 +157,7 @@ def _is_nameless_welcome_tail(clause: str, welcomed: Sequence[str], unwelcomed: 
     一并剥掉（它就是那条欢迎的尾巴）；只要点到了任何已欢迎或未欢迎观众就返回
     False，交由各自的分句判定处理，绝不误伤点名新人的欢迎。
     """
-    if not clause or not any(word in clause for word in _ARRIVAL_WELCOME_WORDS):
+    if not clause or not any(word in clause for word in ARRIVAL_WELCOME_WORDS):
         return False
     return not any(mentions_name(n, clause) for n in (*welcomed, *unwelcomed))
 

@@ -14,7 +14,7 @@ from typing import (
 
 from src.modules.events.payloads.room import RoomMessagePayload
 
-from .mouth_reconcile import looks_like_viewer_greeting
+from .name_mentions import looks_like_viewer_greeting
 from .session_scope import ClosingSession
 from .trigger_cause import (
     ROUND_TRIGGER_CAUSE,

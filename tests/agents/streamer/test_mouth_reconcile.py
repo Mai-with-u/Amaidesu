@@ -15,11 +15,11 @@ from src.agents.streamer.mouth_reconcile import (
     SpokenEntry,
     SpokenLog,
     extract_player_join_name,
-    looks_like_viewer_greeting,
     mentions_name,
     reconcile_with_mouth,
     strip_duplicate_greetings,
 )
+from src.agents.streamer.name_mentions import looks_like_viewer_greeting
 from src.agents.streamer.planner import Planner, PlannerConfig, PlannerEnv
 from src.agents.streamer.room_state import RoomState
 from src.agents.streamer.trigger_cause import TriggerCause, TriggerKind, TriggerSource
