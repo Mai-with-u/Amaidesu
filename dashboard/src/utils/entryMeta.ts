@@ -2,12 +2,13 @@
 // 泳道、归哪个 Agent 组、观众视角可见否、简洁档可见否、能否深链决策轮。
 //
 // 这张表是这些归属判定的单一事实源：liveFeed 的 agentGroupOf / 可见性集合、
-// liveLanes 的 laneOf / isGameTool 都从表推导，不再各自维护一份手工清单。
+// liveLanes 的 laneOf / isGameTool、liveSearch 的条目检索分类都从表推导，
+// 不再各自维护一份手工清单。
 // 少数条目的归属不只看种类（工具与思考行看调用来源、递话看送达目标），
 // 这类按条目判定，判据写在本文件内的判别函数里。
 //
 // 注意两种「游戏侧」判据本来就不同，故意分开保留：
-//   - 泳道/搜索分侧（isGameTool）：工具与思考行只看来源是否「游戏 Agent」；
+//   - 泳道/检索分类的分侧（gameSourceOf）：工具与思考行只看来源是否「游戏 Agent」；
 //   - Agent 组归类（agentGroupOf）：工具行还带 minecraft 前缀回退与主播决策优先。
 // 改归属行为前先确认要改的是哪一个，不要把两套判据合并。
 
@@ -15,6 +16,7 @@ import { MINECRAFT_AGENT_NAME } from './agentNames';
 import { str } from './guards';
 import type { AgentGroup, EntryKind, ShowEntry } from './liveFeed';
 import type { LaneId } from './liveLanes';
+import type { LiveHitCategory } from './liveSearch';
 
 /** 递话条目是否递给游戏 Agent：目标（agent.prompted 的 target）=minecraft 归游戏侧，
  *  其余目标（主播、未知）留主播侧。双轨分侧与来源筛选共用此判据 */
@@ -26,6 +28,12 @@ export function isPromptToGameAgent(entry: ShowEntry): boolean {
  *  仅 tool / thinking 两种类进元数据的 gameSourceOf 字段（见 EntryMeta） */
 function gameSourceOf(entry: ShowEntry): boolean {
   return entry.source === '游戏 Agent';
+}
+
+/** 工具/思考行的检索分类：游戏 Agent 命名下调用的进「游戏」桶，其余进「决策调用」
+ *  桶；判据与泳道分侧同源（见上方 gameSourceOf） */
+function gameSourceCategory(entry: ShowEntry): LiveHitCategory {
+  return gameSourceOf(entry) ? 'game' : 'agent';
 }
 
 /** 工具条目的 Agent 组归类：主播决策→streamer，游戏 Agent→game，
@@ -53,6 +61,9 @@ interface EntryMeta {
   lane: LaneId | ((entry: ShowEntry) => LaneId);
   /** Agent 组（streamer / game / room）；按条目判定的种类给判别函数 */
   group: AgentGroup | ((entry: ShowEntry) => AgentGroup);
+  /** 内容检索的结果分类（liveSearch 的六桶：观众 / 发言 / 决策调用 / 游戏 /
+   *  主控 / 系统）；按条目判定的种类给判别函数（仅工具/思考） */
+  category: LiveHitCategory | ((entry: ShowEntry) => LiveHitCategory);
   /** 观众视角可见（isAudienceEntry 的种类层判据；game_chat 的私聊豁免在调用处） */
   audience: boolean;
   /** 简洁档（对话流）可见 */
@@ -60,7 +71,7 @@ interface EntryMeta {
   /** 可深链 Agent 页决策轮（还需条目自带 roundId，见 isRoundLinkable） */
   roundLinkable: boolean;
   /** 仅 tool / thinking 有：工具与思考行按调用来源分游戏侧的判定，
-   *  泳道与搜索分类共用此判据；其余种类无此字段（isGameTool 对它们恒 false） */
+   *  泳道与检索分类共用此判据；其余种类无此字段 */
   gameSourceOf?: (entry: ShowEntry) => boolean;
 }
 
@@ -79,23 +90,40 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   danmaku: {
     lane: 'stage',
     group: 'room',
+    category: 'audience',
     audience: true,
     conversation: true,
     roundLinkable: false,
   },
-  gift: { lane: 'stage', group: 'room', audience: true, conversation: true, roundLinkable: false },
+  gift: {
+    lane: 'stage',
+    group: 'room',
+    category: 'audience',
+    audience: true,
+    conversation: true,
+    roundLinkable: false,
+  },
   super_chat: {
     lane: 'stage',
     group: 'room',
+    category: 'audience',
     audience: true,
     conversation: true,
     roundLinkable: false,
   },
   // 上舰是付费行为，与礼物/SC 同级——观众视角应与付费消息同样可见
-  guard: { lane: 'stage', group: 'room', audience: true, conversation: true, roundLinkable: false },
+  guard: {
+    lane: 'stage',
+    group: 'room',
+    category: 'audience',
+    audience: true,
+    conversation: true,
+    roundLinkable: false,
+  },
   enter: {
     lane: 'stage',
     group: 'room',
+    category: 'audience',
     audience: true,
     conversation: false,
     roundLinkable: false,
@@ -103,6 +131,7 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   speech: {
     lane: 'stage',
     group: 'streamer',
+    category: 'speech',
     audience: true,
     conversation: true,
     roundLinkable: true,
@@ -110,6 +139,7 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   tool: {
     lane: gameSourceLane,
     group: toolGroupOf,
+    category: gameSourceCategory,
     audience: false,
     conversation: false,
     roundLinkable: true,
@@ -118,6 +148,7 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   rundown: {
     lane: 'stage',
     group: 'room',
+    category: 'system',
     audience: true,
     conversation: false,
     roundLinkable: false,
@@ -126,6 +157,7 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   milestone: {
     lane: 'stage',
     group: 'room',
+    category: 'game',
     audience: false,
     conversation: false,
     roundLinkable: false,
@@ -133,6 +165,7 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   verdict: {
     lane: 'stage',
     group: 'streamer',
+    category: 'agent',
     audience: false,
     conversation: false,
     roundLinkable: true,
@@ -140,6 +173,7 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   decision: {
     lane: 'stage',
     group: 'streamer',
+    category: 'agent',
     audience: false,
     conversation: false,
     roundLinkable: true,
@@ -147,6 +181,7 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   stage: {
     lane: 'stage',
     group: 'streamer',
+    category: 'system',
     audience: false,
     conversation: false,
     roundLinkable: false,
@@ -154,6 +189,7 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   tts: {
     lane: 'stage',
     group: 'streamer',
+    category: 'system',
     audience: false,
     conversation: false,
     roundLinkable: false,
@@ -161,15 +197,24 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   boundary: {
     lane: 'stage',
     group: 'room',
+    category: 'system',
     audience: true,
     conversation: true,
     roundLinkable: false,
   },
-  game: { lane: 'game', group: 'game', audience: false, conversation: false, roundLinkable: false },
+  game: {
+    lane: 'game',
+    group: 'game',
+    category: 'game',
+    audience: false,
+    conversation: false,
+    roundLinkable: false,
+  },
   // 问题反馈：游戏 Agent 记下的"工具或能力本身有问题"反馈卡，运营必看
   problem_feedback: {
     lane: 'game',
     group: 'game',
+    category: 'game',
     audience: false,
     conversation: false,
     roundLinkable: false,
@@ -178,16 +223,19 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   game_chat: {
     lane: 'game',
     group: 'game',
+    category: 'game',
     audience: true,
     conversation: false,
     roundLinkable: false,
   },
   // 游戏公屏自发言：她在游戏公屏说的话，发生在游戏世界故与玩家公屏消息同泳道
   // （对话连贯）；是主播产出故归主播组；观众看得到内容本身，进观众视角与简洁档；
+  // 检索分类归发言桶：也是她说的这句话，不算决策过程；
   // 调用经决策轮发生，带 roundId 时可深链（与 tool 同档）
   self_chat: {
     lane: 'game',
     group: 'streamer',
+    category: 'speech',
     audience: true,
     conversation: true,
     roundLinkable: true,
@@ -196,6 +244,7 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   game_body: {
     lane: 'game',
     group: 'game',
+    category: 'game',
     audience: false,
     conversation: false,
     roundLinkable: false,
@@ -203,6 +252,7 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   others_things: {
     lane: 'game',
     group: 'game',
+    category: 'game',
     audience: false,
     conversation: false,
     roundLinkable: false,
@@ -211,13 +261,16 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   tool_health: {
     lane: 'stage',
     group: 'room',
+    category: 'system',
     audience: false,
     conversation: false,
     roundLinkable: false,
   },
+  // 递话的检索分类：递话语义上是下个决策参考块的输入，归决策调用桶
   prompt: {
     lane: promptLane,
     group: promptGroupOf,
+    category: 'agent',
     audience: false,
     conversation: false,
     roundLinkable: false,
@@ -225,6 +278,7 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   agent_reply: {
     lane: 'game',
     group: 'game',
+    category: 'game',
     audience: false,
     conversation: false,
     roundLinkable: false,
@@ -233,6 +287,7 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   delegate_receipt: {
     lane: 'game',
     group: 'room',
+    category: 'game',
     audience: false,
     conversation: false,
     roundLinkable: false,
@@ -240,14 +295,17 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   thinking: {
     lane: gameSourceLane,
     group: thinkingGroupOf,
+    category: gameSourceCategory,
     audience: false,
     conversation: false,
     roundLinkable: false,
     gameSourceOf,
   },
+  // 主控域条目的检索分类独立成桶：谁在主控是运营者单独会翻的问题，不混进系统流水
   lead_change: {
     lane: 'stage',
     group: 'room',
+    category: 'lead',
     audience: false,
     conversation: false,
     roundLinkable: false,
@@ -255,6 +313,7 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   lead_suggestion: {
     lane: 'stage',
     group: 'room',
+    category: 'lead',
     audience: false,
     conversation: false,
     roundLinkable: false,
@@ -262,6 +321,7 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   lead_commentary: {
     lane: 'stage',
     group: 'room',
+    category: 'lead',
     audience: false,
     conversation: false,
     roundLinkable: false,
@@ -270,6 +330,7 @@ const ENTRY_META: Record<EntryKind, EntryMeta> = {
   system: {
     lane: 'stage',
     group: 'room',
+    category: 'system',
     audience: false,
     conversation: true,
     roundLinkable: false,

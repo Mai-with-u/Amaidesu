@@ -12,7 +12,7 @@
 import type { SessionTimelineItem } from '@/types';
 import type { RequestMessage, RequestRecord } from './requestRecords';
 import type { ShowEntry } from './liveFeed';
-import { isGameTool } from './liveLanes';
+import { entryMetaOf } from './entryMeta';
 
 /** 片段的一段：hit=true 的段是关键词本身 */
 export interface SnippetPart {
@@ -99,45 +99,12 @@ export function kindShortLabel(kind: string): string {
 // 分类：三类命中来源（本地条目 / 服务端明细行 / 服务端事件）归到同一套分类桶
 // ---------------------------------------------------------------------------
 
-/** 本地条目 → 分类。工具与思考行按调用来源分侧（与双轨归属同一判据）；
- *  递话语义上是下个决策参考块的输入，归决策调用 */
+/** 本地条目 → 分类。逐种类的分类收在 entryMeta 元数据表的 category 列，这里从表
+ *  推导（条目种类扩充时漏配分类在表键上编译报错，不再静默缺省）；工具与思考行
+ *  按调用来源分侧，判据与双轨归属同源 */
 export function entryCategoryOf(entry: ShowEntry): LiveHitCategory {
-  switch (entry.kind) {
-    case 'danmaku':
-    case 'gift':
-    case 'super_chat':
-    case 'guard':
-    case 'enter':
-      return 'audience';
-    case 'speech':
-    case 'self_chat':
-      // 公屏自发言也是"她说的这句话"，与发言同桶；走默认会按非游戏侧调用落进"决策调用"，语义不合
-      return 'speech';
-    case 'game':
-    case 'game_chat':
-    case 'game_body':
-    case 'others_things':
-    case 'milestone':
-    case 'agent_reply':
-    case 'problem_feedback':
-    case 'delegate_receipt':
-      return 'game';
-    case 'rundown':
-    case 'boundary':
-    case 'stage':
-    case 'tts':
-    case 'tool_health':
-    case 'system':
-      return 'system';
-    case 'lead_change':
-    case 'lead_suggestion':
-    case 'lead_commentary':
-      // 主控域条目独立成桶：谁在主控是运营者单独会翻的问题，不混进系统流水
-      return 'lead';
-    default:
-      // tool / thinking / prompt / verdict / decision：工具按来源分侧，其余属决策过程
-      return isGameTool(entry) ? 'game' : 'agent';
-  }
+  const category = entryMetaOf(entry.kind).category;
+  return typeof category === 'function' ? category(entry) : category;
 }
 
 /** 服务端事件 → 分类：按事件名前缀归桶；工具结果看载荷里的 tool_name 分侧。

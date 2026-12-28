@@ -56,13 +56,6 @@ export interface SegmentBoundary {
   endMs: number | null;
 }
 
-/** 游戏侧工具：工具与思考行没有独立通道字段，只能看调用来源（游戏 Agent 命名下发）。
- *  判据收在 utils/entryMeta 元数据表（仅 tool / thinking 有 gameSourceOf 字段），
- *  双轨归属与搜索分类共用同一判据，改动只需改表 */
-export function isGameTool(entry: ShowEntry): boolean {
-  return entryMetaOf(entry.kind).gameSourceOf?.(entry) ?? false;
-}
-
 /** 条目归属的轨道（游戏侧 = 游戏 Agent 产生的条目 + 它的世界事件）。
  *  逐种类的泳道标记与按条目判定（递话按送达目标、工具/思考按来源）
  *  都在 utils/entryMeta 元数据表，本函数从表推导 */

@@ -365,7 +365,9 @@ describe('entryCategoryOf（本地条目 → 六桶，走 hitFromEntry 的 categ
     ['agent_reply', 'game'],
     ['problem_feedback', 'game'],
     ['delegate_receipt', 'game'],
+    ['game_chat', 'game'],
     ['rundown', 'system'],
+    ['boundary', 'system'],
     ['lead_change', 'lead'],
     ['lead_suggestion', 'lead'],
     ['lead_commentary', 'lead'],
@@ -378,13 +380,21 @@ describe('entryCategoryOf（本地条目 → 六桶，走 hitFromEntry 的 categ
     expect(hit.category).toBe(expected);
   });
 
-  it('工具按调用来源分侧：游戏 Agent 来源进游戏桶，其余进决策调用（与双轨同一判据）', () => {
+  it('工具与思考按调用来源分侧：游戏 Agent 来源进游戏桶，其余进决策调用（与双轨同一判据）', () => {
     expect(
       hitFromEntry(entryOf({ id: 'g', text: 't', kind: 'tool', source: '游戏 Agent' }), 't')
         .category,
     ).toBe('game');
     expect(
       hitFromEntry(entryOf({ id: 's', text: 't', kind: 'tool', source: '主播' }), 't').category,
+    ).toBe('agent');
+    expect(
+      hitFromEntry(entryOf({ id: 'tg', text: 't', kind: 'thinking', source: '游戏 Agent' }), 't')
+        .category,
+    ).toBe('game');
+    expect(
+      hitFromEntry(entryOf({ id: 'ts', text: 't', kind: 'thinking', source: '主播' }), 't')
+        .category,
     ).toBe('agent');
   });
 

@@ -1,6 +1,6 @@
 // entryMeta.ts：条目归属元数据表的完备性检查。
 //
-// 表是 agentGroupOf / laneOf / 可见性集合 / isRoundLinkable 的单一事实源。
+// 表是 agentGroupOf / laneOf / 可见性集合 / isRoundLinkable / 检索分类的单一事实源。
 // 这里用独立于表写死的黄金清单逐项对照推导结果：改了归属行为时，先改测试里的
 // 黄金清单再改表，两侧不同步会在这里显式暴露，而不是悄悄改变界面行为。
 
@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { ENTRY_KINDS, entryMetaOf, isPromptToGameAgent } from '@/utils/entryMeta';
 import { makeEntry, type AgentGroup, type EntryKind, type ShowEntry } from '@/utils/liveFeed';
 import type { LaneId } from '@/utils/liveLanes';
+import type { LiveHitCategory } from '@/utils/liveSearch';
 
 /** 全部条目种类的黄金清单：新增 EntryKind 而没配元数据时这里先红 */
 const ALL_KINDS: readonly EntryKind[] = [
@@ -144,6 +145,39 @@ const GOLDEN_GROUP: Readonly<Record<EntryKind, AgentGroup | undefined>> = {
   prompt: undefined,
 };
 
+/** 检索分类固定的种类 → 分类；工具/思考按条目判定，不在清单内 */
+const GOLDEN_CATEGORY: Readonly<Record<EntryKind, LiveHitCategory | undefined>> = {
+  danmaku: 'audience',
+  gift: 'audience',
+  super_chat: 'audience',
+  guard: 'audience',
+  enter: 'audience',
+  speech: 'speech',
+  self_chat: 'speech',
+  game: 'game',
+  game_chat: 'game',
+  game_body: 'game',
+  others_things: 'game',
+  milestone: 'game',
+  agent_reply: 'game',
+  problem_feedback: 'game',
+  delegate_receipt: 'game',
+  rundown: 'system',
+  boundary: 'system',
+  stage: 'system',
+  tts: 'system',
+  tool_health: 'system',
+  system: 'system',
+  lead_change: 'lead',
+  lead_suggestion: 'lead',
+  lead_commentary: 'lead',
+  prompt: 'agent',
+  verdict: 'agent',
+  decision: 'agent',
+  tool: undefined,
+  thinking: undefined,
+};
+
 function entryOf(patch: Partial<ShowEntry> & { id: string; kind: EntryKind }): ShowEntry {
   return makeEntry({
     actor: '',
@@ -190,6 +224,15 @@ describe('entryMeta 完备性', () => {
       const group = entryMetaOf(kind).group;
       if (typeof group === 'function') continue;
       expect(group, `种类 ${kind} 的 Agent 组`).toBe(GOLDEN_GROUP[kind]);
+    }
+  });
+
+  it('检索分类固定的种类与黄金清单一致', () => {
+    // 工具/思考按条目判定，分侧行为在 liveSearch.test 的分类用例覆盖，不在此对照
+    for (const kind of ALL_KINDS) {
+      const category = entryMetaOf(kind).category;
+      if (typeof category === 'function') continue;
+      expect(category, `种类 ${kind} 的检索分类`).toBe(GOLDEN_CATEGORY[kind]);
     }
   });
 
