@@ -226,6 +226,14 @@ class SentenceBoundarySink:
             self._pending_gap_start_ms = None
             self._loop = asyncio.get_running_loop()
         except Exception as exc:  # noqa: BLE001 - 装饰性路径边界
+            # 现役调用路径不可触发的防御分支。try 块里唯一可能抛异常的是
+            # get_running_loop（其余是纯内存赋值），它只在"调用线程当前没有
+            # 正在运行的事件循环"时抛 RuntimeError；start 的全部调用点
+            # （流式引擎 start_prepared_stream、全量引擎 play_audio，经播放
+            # 器 _sink_start 透传）都在事件循环线程上执行，被 to_thread 下放
+            # 工作线程的只有 open_output_stream / write_chunk / stop_stream。
+            # 一旦触发即意味着未来出现了工作线程调用点：清空 utterance_id 使
+            # 本句不检测（字幕退到兜底定时推进），warning 日志留痕。
             self.logger.warning(f"句间隙检测会话启动异常（本句不检测）: {exc}")
             self._utterance_id = ""
 
