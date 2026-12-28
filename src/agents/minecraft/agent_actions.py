@@ -30,7 +30,7 @@ class ActionMixin:
             self._visit_ready = False
             return None
         previous = self._work.play
-        self._visit_ready = self._work.visit(reply.data)
+        self._visit_ready = await self._work.load_visit(reply.data)
         if not self._visit_ready:
             return None
         if previous and previous != self._work.play:
@@ -89,6 +89,15 @@ class ActionMixin:
         key = record["key"]
         self._sending.add(key)
         try:
+            # 下达必须先登记。写盘期间也能被叫停，回到事件循环后复核本次发令权。
+            if (
+                not await work.flush()
+                or epoch != self._release_epoch
+                or execution != work.execution
+                or record["withdraw"]
+            ):
+                work._status(record, "rejected")
+                return refused("登记失败或本次执行已交接，未发出")
             if source == "minecraft-host":
                 reply = await self._call_maicraft(name, record["arguments"])
             else:

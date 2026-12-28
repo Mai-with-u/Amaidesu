@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 from src.agents.minecraft.config import _GAME
@@ -39,6 +40,7 @@ class LifecycleMixin:
 
     async def _on_start(self) -> None:
         """启动钩子：注册专属工具 + 装配 Agent 私有 MCP + 启动命令 worker 与目标跟踪。"""
+        await self._work.restore(Path("data/minecraft/work.sqlite3"))
         if self._tool_registry is not None:
             self._register_tools()
             await self._bind_agent_owned_mcp()
@@ -403,6 +405,7 @@ class LifecycleMixin:
         self._mcp_provider = None
         self._skill_support.reset_connection_cache()
         removed = self.unregister_tool_providers()
+        await self._work.flush()
         await self.close_mcp_clients()
         self._mcp_client = None
         self._logger.info(f"MinecraftAgent 已停止（摘除 {removed} 个工具）")

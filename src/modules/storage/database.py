@@ -44,6 +44,7 @@ from src.modules.storage.repos import (
     GameProblemFeedbackDeliveryRepo,
     GameProblemFeedbackRepo,
     GameWorkDocsRepo,
+    GameWorkRepo,
     LearnedSkillRepo,
     LLMRepo,
     MemoryCorrectionRepo,
@@ -147,6 +148,7 @@ class SQLiteDatabase:
         # 游戏 Agent 的生物名册（主播起的名字、谁死了，按世界分开、跨场次记得）
         self.game_creatures = GameCreatureRepo(self._manager)
         # 游戏 Agent 的工作文档（工作笔记与待办，按游戏与存档跨重启保留）
+        self.game_work = GameWorkRepo(self._manager)
         self.game_work_docs = GameWorkDocsRepo(self._manager)
         # 问题反馈截图是诊断产物：根目录由组合根传入（诊断落盘根下的 problem_feedback/），
         # 不进配置；None 表示本实例不装配截图存取

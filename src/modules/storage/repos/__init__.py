@@ -17,6 +17,7 @@ from src.modules.storage.repos.game_players import GamePlayerRepo
 from src.modules.storage.repos.game_problem_feedback import GameProblemFeedbackRepo
 from src.modules.storage.repos.game_problem_feedback_delivery import GameProblemFeedbackDeliveryRepo
 from src.modules.storage.repos.game_work_docs import GameWorkDocsRepo
+from src.modules.storage.repos.game_work import GameWorkRepo
 from src.modules.storage.repos.learned_skills import LearnedSkillRepo
 from src.modules.storage.repos.llm import LLMRepo
 from src.modules.storage.repos.memory_corrections import MemoryCorrectionRepo
@@ -48,6 +49,7 @@ __all__ = [
     "GameProblemFeedbackDeliveryRepo",
     "GameProblemFeedbackRepo",
     "GameWorkDocsRepo",
+    "GameWorkRepo",
     "LearnedSkillRepo",
     "LLMRepo",
     "MemoryCorrectionRepo",

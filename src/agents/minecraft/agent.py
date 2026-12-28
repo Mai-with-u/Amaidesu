@@ -100,7 +100,6 @@ from src.modules.utils.time_utils import now_ms
 from src.modules.vision.vlm_reader import LlmVisionTextReader
 
 from .agent_chat_gate import ChatGateMixin, _extract_public_chat_messages_from_goal
-from pathlib import Path
 from src.agents.minecraft.agent_actions import ActionMixin
 from src.agents.minecraft.game_work import GameWork
 from .agent_goals import GoalTrackMixin
@@ -227,7 +226,7 @@ class MinecraftAgent(
         cancel_goal_timeout_s: float = _CANCEL_GOAL_TIMEOUT_S,
         clock: Optional[Callable[[], float]] = None,
         wall_clock_ms: Optional[Callable[[], int]] = None,
-        work_path: Optional[Path] = None,
+        work_repo: Optional[Any] = None,
         live_active: Optional[bool] = None,
         mcp_client: Optional[Any] = None,
         mcp_provider: Optional[Any] = None,
@@ -579,7 +578,7 @@ class MinecraftAgent(
         # 委派收手纪元（每次 release_delegation 自增）与已由收手取消的目标号：
         # 正在跑的 ReAct 批在模型返回或工具返回后核对纪元，若已被收手则立刻停步并不把旧回复混进新任务；
         # 由收手直连取消的目标在事件流发回 finished 时直接静默清理，不再唤醒新任务。
-        self._work = GameWork(work_path)
+        self._work = GameWork(work_repo)
         self._visit_ready = False
         self._sending: set[str] = set()
         self._cleanup_tasks: set[asyncio.Task] = set()

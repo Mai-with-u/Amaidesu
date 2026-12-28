@@ -64,7 +64,7 @@ from __future__ import annotations
 from typing import List
 
 # 当前 Schema 版本——改动表结构时必须同步升级
-SCHEMA_VERSION: int = 62
+SCHEMA_VERSION: int = 63
 
 
 # =============================================================================
@@ -188,6 +188,8 @@ def build_schema_sql() -> str:
         + "\n"
         # game_work_docs —— 游戏工作文档（笔记与待办，按游戏与存档落库）
         + _GAME_WORK_DOCS_SQL
+        + GAME_WORK_SQL
+        + ";\n"
         + "\n"
         # agent_learned_skills —— 游戏 Agent 自建可读写/可修订技能卡（按游戏、作用域与存档落库）
         + _AGENT_LEARNED_SKILLS_SQL
@@ -271,6 +273,7 @@ def list_expected_tables() -> List[str]:
         "game_events",
         "game_creatures",
         "game_work_docs",
+        "game_work",
         "agent_learned_skills",
         "memory_vectors_archive",
         "memory_vectors_commitment",
@@ -1431,3 +1434,11 @@ __all__ = [
     "build_schema_sql",
     "list_expected_tables",
 ]
+
+# 角色工作、执行依据与待送事实按同一事务保存。
+GAME_WORK_SQL = """CREATE TABLE IF NOT EXISTS game_work (
+    kind TEXT NOT NULL,
+    id TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY(kind,id)
+)"""

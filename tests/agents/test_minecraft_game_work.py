@@ -21,31 +21,37 @@ END = {
 }
 
 
-def test_restart_keeps_withdrawal_and_delivers_terminal_once(tmp_path):
-    path = tmp_path / "work.sqlite3"
-    work = GameWork(path)
+async def test_restart_keeps_withdrawal_and_delivers_terminal_once(tmp_path):
+    from src.modules.storage.database import SQLiteDatabase
+
+    db = SQLiteDatabase(tmp_path / "db.sqlite3")
+    await db.initialize()
+    work = GameWork(db.game_work)
     assert work.visit(VISIT)
     work.take("first", "拿木头")
     r = work.start(EXECUTE, {"goal": {"ability": "gather"}}, purpose="work", round_id="r", call_id="c")
     work.retract([r])
     work.stop("先停一下")
-    work.db.close()
-    reopened = GameWork(path)
-    assert reopened.visit(VISIT)
+    assert await work.flush()
+    reopened = GameWork(db.game_work)
+    await reopened.restore()
+    assert await reopened.load_visit(VISIT)
     assert reopened.held == "先停一下"
     (pending,) = reopened.selected()
     assert pending == r and pending["withdraw"]
     assert reopened.execution != r["execution"]
     assert reopened.settle(pending, MaicraftReply(ok=True, data=END)).finished
     assert reopened.settle(pending, MaicraftReply(ok=True, data=START), direct=True) is None
-    reopened.db.close()
-    final = GameWork(path)
-    final.visit(VISIT)
+    assert await reopened.flush()
+    final = GameWork(db.game_work)
+    await final.restore()
+    await final.load_visit(VISIT)
     assert final.merge(END) is None
     assert list(final.pending.values()) == [END]
     final.delivered(END)
     assert not final.pending and not final.selected()
-    final.db.close()
+    assert await final.flush()
+    await db.close()
 
 
 def test_play_and_revision_protect_same_number_and_question():
@@ -207,5 +213,25 @@ async def test_unconfirmed_stop_is_not_an_acknowledgment():
         assert (await agent._submit_action(EXECUTE, {"goal": {"ability": "gather"}})).ok
         result = await agent.stop_actions()
         assert not result["stopped"] and result["pending"] and server.goals[1]["state"] == "running"
+    finally:
+        await agent.stop()
+
+
+async def test_storage_failure_blocks_new_action_but_not_stop():
+    class Unavailable:
+        async def save(self, changes):
+            raise OSError("写入失败")
+
+    server = FakeMaicraft()
+    agent, _, _ = await make_minecraft_agent(server)
+    try:
+        args = {"goal": {"ability": "gather"}}
+        assert (await agent._submit_action(EXECUTE, args)).ok
+        agent._work.repo = Unavailable()
+        assert not (await agent._submit_action(EXECUTE, args)).ok
+        result = await agent.stop_actions()
+        assert not result["stopped"] and result["pending"]
+        assert len(server.calls_to("execute")) == 1
+        assert server.goals[1]["state"] == "finished"
     finally:
         await agent.stop()

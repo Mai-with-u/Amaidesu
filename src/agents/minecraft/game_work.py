@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import json
-import sqlite3
+import asyncio
+from copy import deepcopy
+import logging
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -17,44 +18,74 @@ Record = dict[str, Any]
 class GameWork:
     """受理前先记意图，随后把事件、查询和直接回复合并到同一目标。"""
 
-    def __init__(self, path: Path | None = None) -> None:
-        if path:
-            path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path) if path else ":memory:")
-        self.db.execute("CREATE TABLE IF NOT EXISTS game_work (kind TEXT, id TEXT, value TEXT, PRIMARY KEY(kind,id))")
-        # 进程重启时只装入仍有核实义务的操作，历史大回包留在磁盘按现场取。
-        self.requests = {
-            key: json.loads(value)
-            for key, value in self.db.execute(
-                "SELECT id,value FROM game_work WHERE kind='request' AND json_extract(value,'$.status') IN ('active','pending')"
-            )
-        }
-        self.goals: dict[str, Record] = {}
-        self.pending = self._read("notice")
-        self.events: dict[str, Record] = {}
-        self.previous = self._read("current")
-        self.recovered: list[Record] = []
-        self.held = self._read("control").get("stop", "")
+    def __init__(self, repo=None) -> None:
+        self.repo = repo
+        self._dirty = {}
+        self._writer = None
+        self.error = ""
+        self.requests = {}
+        self.goals = {}
+        self.pending = {}
+        self.events = {}
+        self.previous = {}
+        self.recovered = []
+        self.held = ""
         self.play = ""
         self.identity = {}
-        self.work = ""
-        self.execution = ""
-        self.instruction = ""
-        self.views: dict[int, Record] = {}
-        self.conflicts = self._read("conflict")
+        self.views = {}
+        self.conflicts = {}
         self.retry = {}
         self.take("", "")
 
-    def _read(self, kind: str) -> Record:
-        return {
-            key: json.loads(value)
-            for key, value in self.db.execute("SELECT id,value FROM game_work WHERE kind=?", (kind,))
-        }
+    async def restore(self, legacy: Path | None = None):
+        if self.repo is None:
+            return
+        rows = await self.repo.restore(legacy)
+        self.requests = rows.get("request", {})
+        self.pending = rows.get("notice", {})
+        self.previous = rows.get("current", {})
+        self.conflicts = rows.get("conflict", {})
+        self.held = rows.get("control", {}).get("stop", "")
+
+    async def load_visit(self, data: Record) -> bool:
+        play = data.get("play_id")
+        if not play or play == self.play or self.repo is None:
+            return self.visit(data)
+        rows = await self.repo.visit(play)
+        if not self.visit(data):
+            return False
+        self.goals.update(rows.get("goal", {}))
+        self.events.update(rows.get("event", {}))
+        return True
 
     def _save(self, kind: str, key: str, value: Any) -> None:
-        self.db.execute(
-            "INSERT OR REPLACE INTO game_work VALUES (?,?,?)", (kind, key, json.dumps(value, ensure_ascii=False))
-        )
+        if self.repo is not None:
+            self._dirty[kind, key] = deepcopy(value)
+            self._schedule()
+
+    def _schedule(self):
+        # 同一段同步状态变化合为一个事务，工作线程只接触快照。
+        if self._writer is None or self._writer.done():
+            self._writer = asyncio.create_task(self._persist())
+
+    async def _persist(self):
+        while self._dirty:
+            changes, self._dirty = self._dirty, {}
+            try:
+                await self.repo.save(changes)
+            except Exception as exc:
+                self._dirty = changes | self._dirty
+                self.error = str(exc) or type(exc).__name__
+                logging.getLogger(__name__).exception("游戏工作尚未保存")
+                return
+            self.error = ""
+
+    async def flush(self) -> bool:
+        if self._dirty:
+            self._schedule()
+        if self._writer:
+            await asyncio.shield(self._writer)
+        return not self.error
 
     def take(self, work: str, instruction: str) -> None:
         # 搁下再送达仍是同一件事，但不能复用前一次发令权。
@@ -62,29 +93,26 @@ class GameWork:
         self.execution = uuid4().hex
         self.instruction = instruction
         if instruction:
-            with self.db:
-                self._save(
-                    "current",
-                    "work",
-                    dict(
-                        work=self.work,
-                        execution=self.execution,
-                        instruction=instruction,
-                        identity=self.identity,
-                        play=self.play,
-                    ),
-                )
+            self._save(
+                "current",
+                "work",
+                dict(
+                    work=self.work,
+                    execution=self.execution,
+                    instruction=instruction,
+                    identity=self.identity,
+                    play=self.play,
+                ),
+            )
 
     def interrupt(self, records: list[Record]) -> None:
         # 下播只结束这一场的执行。保留原话与进度供续播核实，不能自动重放动作。
-        with self.db:
-            self._save("current", "interrupted", {"identity": self.identity, "records": records})
+        self._save("current", "interrupted", {"identity": self.identity, "records": records})
         self.previous["interrupted"] = {"identity": self.identity, "records": records}
 
     def stop(self, reason: str) -> None:
         self.held = reason
-        with self.db:
-            self._save("control", "stop", reason)
+        self._save("control", "stop", reason)
 
     def visit(self, data: Record) -> bool:
         play = data.get("play_id")
@@ -97,25 +125,12 @@ class GameWork:
         if play != self.play:
             self.views.clear()
             # 目标号只在本现场解释。重进同一世界的旧记录仅供核对，不能自动认领。
-            self.goals = {
-                key: json.loads(value)
-                for key, value in self.db.execute(
-                    "SELECT id,value FROM game_work WHERE kind='goal' AND id LIKE ?", (play + "/%",)
-                )
-            }
-            self.events = {
-                key: json.loads(value)
-                for key, value in self.db.execute(
-                    "SELECT id,value FROM game_work WHERE kind='event' AND json_extract(value,'$.play_id')=?", (play,)
-                )
-            }
+            self.goals = {}
+            self.events = {}
             self.recovered = [
-                json.loads(value)
-                for (value,) in self.db.execute(
-                    "SELECT value FROM game_work WHERE kind='request' AND json_extract(value,'$.identity.world')=? "
-                    "AND json_extract(value,'$.identity.uuid')=? AND json_extract(value,'$.status') IN ('pending','active')",
-                    (world, player),
-                )
+                r
+                for r in self.requests.values()
+                if r["status"] in ("pending", "active") and r["identity"] == {"world": world, "uuid": player}
             ]
             self.retry.clear()
         self.play = play
@@ -197,8 +212,7 @@ class GameWork:
             goal_id=gid,
             withdraw="",
         )
-        with self.db:
-            self._save("request", key, record)
+        self._save("request", key, record)
         self.requests[key] = record
         return record
 
@@ -235,12 +249,11 @@ class GameWork:
 
     def retract(self, records: list[Record]) -> None:
         # 急停和换活不会因为进程在撤回中途退出而丢失。
-        with self.db:
-            for r in records:
-                if not r["withdraw"]:
-                    r["confirmed"] = False
-                    r["withdraw"] = uuid4().hex
-                self._save("request", r["key"], r)
+        for r in records:
+            if not r["withdraw"]:
+                r["confirmed"] = False
+                r["withdraw"] = uuid4().hex
+            self._save("request", r["key"], r)
 
     def _status(self, r: Record, status: str) -> None:
         r["status"] = status
@@ -256,8 +269,7 @@ class GameWork:
                 and reply.error_code
                 not in {"no_reply", "internal_error", "busy", "too_large", "not_connected", "timeout"}
             ):
-                with self.db:
-                    self._status(r, "rejected")
+                self._status(r, "rejected")
             return None
         data = {k: v for k, v in reply.data.items() if k not in ("disposition", "repeated")}
         if data.get("play_id", r["play"]) != r["play"]:
@@ -266,36 +278,34 @@ class GameWork:
         if disposition == "unknown":
             return None
         run = goal_run_of(data)
-        with self.db:
-            if disposition in ("withdrawn", "rejected", "expired", "transferred"):
-                self._status(r, disposition)
-                return None
-            if run is None:
-                if direct and data and "goal_id" not in data:
-                    self._status(r, "finished")
-                return None
-            r["goal_id"] = run.goal_id
-            if r["status"] == "pending":
-                if r["operation"] in ("execute", "resume"):
-                    old = self.owner(run.goal_id) if self.play == r["play"] else None
-                    known = self.goals.get(f"{r['play']}/{run.goal_id}", {})
-                    if old and old is not r and known.get("revision", 0) > data.get("revision", 0):
-                        self._status(r, "transferred")
-                        return None
-                    if old and old is not r:
-                        self._status(old, "transferred")
-                    self._status(r, "active")
-                else:
-                    self._status(r, "finished")
-            if self.goals.get(f"{r['play']}/{run.goal_id}", {}).get("state") == "finished":
+        if disposition in ("withdrawn", "rejected", "expired", "transferred"):
+            self._status(r, disposition)
+            return None
+        if run is None:
+            if direct and data and "goal_id" not in data:
                 self._status(r, "finished")
-            return self._merge(data, r["play"], notify=not direct)
+            return None
+        r["goal_id"] = run.goal_id
+        if r["status"] == "pending":
+            if r["operation"] in ("execute", "resume"):
+                old = self.owner(run.goal_id) if self.play == r["play"] else None
+                known = self.goals.get(f"{r['play']}/{run.goal_id}", {})
+                if old and old is not r and known.get("revision", 0) > data.get("revision", 0):
+                    self._status(r, "transferred")
+                    return None
+                if old and old is not r:
+                    self._status(old, "transferred")
+                self._status(r, "active")
+            else:
+                self._status(r, "finished")
+        if self.goals.get(f"{r['play']}/{run.goal_id}", {}).get("state") == "finished":
+            self._status(r, "finished")
+        return self._merge(data, r["play"], notify=not direct)
 
     def merge(self, data: Record) -> GoalRun | None:
         if data.get("play_id", self.play) != self.play:
             return None
-        with self.db:
-            return self._merge(data, self.play, notify=True)
+        return self._merge(data, self.play, notify=True)
 
     def _merge(self, data: Record, play: str, *, notify: bool) -> GoalRun | None:
         gid = data["goal_id"]
@@ -317,7 +327,7 @@ class GameWork:
             data = {**old, **data}
         if ref in self.conflicts and revision > old.get("revision", 0):
             self.conflicts.pop(ref)
-            self.db.execute("DELETE FROM game_work WHERE kind='conflict' AND id=?", (ref,))
+            self._save("conflict", ref, None)
         if data == old:
             return None
         self.remember_view(data)
@@ -335,7 +345,7 @@ class GameWork:
             return None
         if ref in self.pending and self.pending[ref].get("revision", 0) < revision:
             self.pending.pop(ref)
-            self.db.execute("DELETE FROM game_work WHERE kind='notice' AND id=?", (ref,))
+            self._save("notice", ref, None)
         if notify and data.get("state") in ("finished", "paused", "awaiting_answer"):
             self.pending[ref] = data
             self._save("notice", ref, data)
@@ -344,8 +354,7 @@ class GameWork:
     def delivered(self, data: Record) -> None:
         ref = f"{data.get('play_id', self.play)}/{data['goal_id']}"
         if self.pending.get(ref) == data:
-            with self.db:
-                self.db.execute("DELETE FROM game_work WHERE kind='notice' AND id=?", (ref,))
+            self._save("notice", ref, None)
             self.pending.pop(ref)
 
     def event(self, stream: str | None, event: Record) -> bool:
@@ -354,8 +363,7 @@ class GameWork:
         key = f"{stream}/{event['cursor']}"
         if key in self.events:
             return False
-        with self.db:
-            self._save("event", key, event)
+        self._save("event", key, event)
         self.events[key] = event
         return True
 
@@ -375,6 +383,8 @@ class GameWork:
         interrupted = self.previous.get("interrupted", {})
         if self.identity and interrupted.get("identity") == self.identity and interrupted.get("records"):
             view["interrupted"] = interrupted["records"]
+        if self.error:
+            view["storage"] = "记录尚未保存，操作仍待核实"
         if self.held:
             view["operator_stop"] = self.held
         for r in self.selected():

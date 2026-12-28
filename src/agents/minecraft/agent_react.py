@@ -281,6 +281,8 @@ class ReActMixin:
         self._logger.info(f"MinecraftAgent 急停（cancel_delegations={cancel_delegations}）：{reason[:60]}")
         epoch = self._release_epoch
         outcome = await self._withdraw_actions()
+        if not await self._work.flush():
+            outcome.not_stopped.append("叫停记录尚未保存")
         receipt = stop_receipt(outcome, held_delegations=len(held), cancel_delegations=cancel_delegations)
         # 继续或再次急停已生效时，只答复这次请求，不能覆盖新决定。
         current = epoch == self._release_epoch
