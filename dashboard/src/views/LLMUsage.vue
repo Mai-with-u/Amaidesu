@@ -199,9 +199,10 @@
         <el-table-column label="单笔峰值占用" width="180" align="left">
           <template #header>
             <span class="cache-header">
+              <span class="header-scope">全历史</span>
               单笔峰值占用
               <el-tooltip
-                content="全历史中最大一笔调用的输入 token 占模型上下文窗口的比例；分母未配置时不展示"
+                content="此列统计全部历史，不随上方时间范围变化；取其中最大一笔调用的输入 token 占模型上下文窗口的比例，分母未配置时不展示"
                 placement="top"
               >
                 <el-icon class="cache-help"><QuestionFilled /></el-icon>
@@ -867,6 +868,12 @@ useRefreshOnActivate(fetchData);
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+/* 列头统计口径前缀（如"全历史"）：小号浅色，标注该列统计范围不随上方时间窗选择变化 */
+.header-scope {
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 .cache-help {
