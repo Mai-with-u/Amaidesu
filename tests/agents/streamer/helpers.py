@@ -8,6 +8,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 
 from src.agents.streamer.config import StreamerConfig
+from src.agents.streamer.constructor_params import (
+    StreamerComponents,
+    StreamerRepos,
+    StreamerServices,
+    StreamerSpeechChain,
+)
 from src.agents.streamer.streamer_agent import StreamerAgent
 from src.modules.agents.base import BaseAgent
 from src.modules.agents.lead import LeadCoordinator, LeadHandoverContext
@@ -131,42 +137,101 @@ class FakeRoundExecutor:
         return dict(self.result)
 
 
+# make_streamer_agent 透传字段 → StreamerAgent 参数包的归类表：字段名与
+# constructor_params 各包字段一一对应；不在表内的字段（clock / settle_wait_ms /
+# stall_auto_cancel_alerts 等散参）原样透传给构造器。
+_STREAMER_PACK_FIELDS: Dict[str, frozenset[str]] = {
+    "repos": frozenset(
+        {
+            "rundown_repo",
+            "rundown_instance_repo",
+            "rundown_transition_repo",
+            "chat_repo",
+            "sessions_repo",
+            "topic_repo",
+            "viewer_repo",
+            "commitments_repo",
+            "archive_repo",
+            "memory_index_repo",
+            "memory_cue_log_repo",
+            "game_player_repo",
+            "social_fact_repo",
+            "work_docs_repo",
+            "talk_card_repo",
+            "event_repo",
+        }
+    ),
+    "services": frozenset(
+        {
+            "event_bus",
+            "tool_registry",
+            "privacy_service",
+            "embedding_setup",
+            "session_manager",
+            "stream_recorder",
+            "thinking_sink",
+            "task_records",
+            "lead_coordinator",
+            "maigo_lifecycle",
+            "maigo_agent_view",
+            "context_assembler_config",
+        }
+    ),
+    "speech_chain": frozenset({"speech_config", "tts_engine", "subtitle_service"}),
+    "components": frozenset(
+        {
+            "planner",
+            "replier",
+            "round_executor",
+            "reply_provider",
+            "session_scope",
+            "mouth",
+            "memory_cues",
+            "rundown_coordinator",
+            "room_state",
+        }
+    ),
+}
+
+
+def _collect_streamer_pack_fields(kwargs: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """把透传 kwargs 按字段名归类进各参数包（就地取走已归类的键）。"""
+    collected: Dict[str, Dict[str, Any]] = {pack: {} for pack in _STREAMER_PACK_FIELDS}
+    for pack, field_names in _STREAMER_PACK_FIELDS.items():
+        for field_name in field_names:
+            if field_name in kwargs:
+                collected[pack][field_name] = kwargs.pop(field_name)
+    return collected
+
+
 def make_streamer_agent(
     sections: Optional[Dict[str, Any]] = None,
     *,
     llm: Any = None,
     prompt: Any = None,
-    planner: Any = None,
-    round_executor: Any = None,
-    reply_provider: Any = None,
-    session_scope: Any = None,
-    mouth: Any = None,
-    rundown_coordinator: Any = None,
-    speech: Any = None,
-    room_state: Any = None,
     **kwargs: Any,
 ) -> StreamerAgent:
-    """最小 StreamerAgent；其余构造参数（event_bus / tts_engine / chat_repo 等）原样透传。
+    """最小 StreamerAgent；其余构造字段（各参数包字段与散参）按名归类后原样透传。
 
-    ``planner`` / ``round_executor`` / ``reply_provider`` / ``session_scope`` / ``mouth``
-    / ``rundown_coordinator`` / ``speech`` / ``room_state`` 对应 StreamerAgent 的
-    构造期替身注入面：传替身时 Agent 直接使用，不内建真件，测试不必穿透私有
-    组装链替换 LLM/规划器/决策执行半。注入的流程单协调器、发言管线与房间状态
-    经 Agent 的只读访问器 ``rundown_coordinator`` / ``speech`` / ``room_state``
-    触发与断言，不直取私有字段。
+    透传字段按名拆进 StreamerAgent 的四个参数包：仓储名进 ``repos``、平台服务名进
+    ``services``、出声链路名进 ``speech_chain``、内部部件替身名进 ``components``
+    （planner / round_executor / speech / rundown_coordinator / room_state 等）。
+    替身注入面：传替身时 Agent 直接使用，不内建真件，测试不必穿透私有组装链替换
+    LLM/规划器/决策执行半。注入的流程单协调器、发言管线与房间状态经 Agent 的
+    只读访问器 ``rundown_coordinator`` / ``speech`` / ``room_state`` 触发与断言，
+    不直取私有字段。
     """
+    packs = _collect_streamer_pack_fields(kwargs)
     return StreamerAgent(
         config=streamer_config(sections),
-        llm_manager=llm or stub_llm(),
-        prompt_manager=prompt or stub_prompt(),
-        planner=planner,
-        round_executor=round_executor,
-        reply_provider=reply_provider,
-        session_scope=session_scope,
-        mouth=mouth,
-        rundown_coordinator=rundown_coordinator,
-        speech=speech,
-        room_state=room_state,
+        repos=StreamerRepos(**packs["repos"]),
+        services=StreamerServices(
+            llm_manager=llm or stub_llm(),
+            prompt_manager=prompt or stub_prompt(),
+            **packs["services"],
+        ),
+        speech_chain=StreamerSpeechChain(**packs["speech_chain"]),
+        components=StreamerComponents(**packs["components"]),
         **kwargs,
     )
 

@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from src.agents.streamer.config import StreamerConfig
+from src.agents.streamer.constructor_params import StreamerRepos, StreamerServices
 from src.agents.streamer.memory.brief import build_brief
 from src.agents.streamer.memory.settle import SessionSettler
 from src.agents.streamer.streamer_agent import StreamerAgent
@@ -291,16 +292,20 @@ async def test_operator_prompt_persists_in_session_brief_across_multiple_windows
 
         agent = StreamerAgent(
             config=StreamerConfig(),
-            llm_manager=MagicMock(),
-            prompt_manager=stub_prompt(),
-            event_bus=bus,
-            tool_registry=ToolRegistry(),
-            sessions_repo=db.sessions,
-            chat_repo=db.chat,
-            commitments_repo=db.commitments,
-            archive_repo=db.archive,
-            event_repo=db.events,
-            session_manager=session_mgr,
+            repos=StreamerRepos(
+                sessions_repo=db.sessions,
+                chat_repo=db.chat,
+                commitments_repo=db.commitments,
+                archive_repo=db.archive,
+                event_repo=db.events,
+            ),
+            services=StreamerServices(
+                llm_manager=MagicMock(),
+                prompt_manager=stub_prompt(),
+                event_bus=bus,
+                tool_registry=ToolRegistry(),
+                session_manager=session_mgr,
+            ),
         )
         await agent.start()
         try:
@@ -750,19 +755,23 @@ async def test_streamer_agent_lead_syncs_memory_correct_visibility_and_commitmen
 
         agent = StreamerAgent(
             config=StreamerConfig(lead_mode="dynamic"),
-            llm_manager=MagicMock(),
-            prompt_manager=stub_prompt(),
-            event_bus=bus,
-            tool_registry=registry,
-            sessions_repo=db.sessions,
-            chat_repo=db.chat,
-            commitments_repo=db.commitments,
-            archive_repo=db.archive,
-            event_repo=db.events,
-            game_player_repo=db.game_players,
-            viewer_repo=db.viewers,
-            session_manager=session_mgr,
-            lead_coordinator=coord,
+            repos=StreamerRepos(
+                sessions_repo=db.sessions,
+                chat_repo=db.chat,
+                commitments_repo=db.commitments,
+                archive_repo=db.archive,
+                event_repo=db.events,
+                game_player_repo=db.game_players,
+                viewer_repo=db.viewers,
+            ),
+            services=StreamerServices(
+                llm_manager=MagicMock(),
+                prompt_manager=stub_prompt(),
+                event_bus=bus,
+                tool_registry=registry,
+                session_manager=session_mgr,
+                lead_coordinator=coord,
+            ),
         )
         await agent.start()
         try:
@@ -906,19 +915,23 @@ async def test_commitment_store_filters_forgotten_players_with_real_privacy_serv
 
         agent = StreamerAgent(
             config=StreamerConfig(lead_mode="dynamic"),
-            llm_manager=MagicMock(),
-            prompt_manager=stub_prompt(),
-            event_bus=bus,
-            tool_registry=registry,
-            sessions_repo=db.sessions,
-            chat_repo=db.chat,
-            commitments_repo=db.commitments,
-            archive_repo=db.archive,
-            event_repo=db.events,
-            game_player_repo=db.game_players,
-            privacy_service=privacy,
-            session_manager=session_mgr,
-            lead_coordinator=coord,
+            repos=StreamerRepos(
+                sessions_repo=db.sessions,
+                chat_repo=db.chat,
+                commitments_repo=db.commitments,
+                archive_repo=db.archive,
+                event_repo=db.events,
+                game_player_repo=db.game_players,
+            ),
+            services=StreamerServices(
+                llm_manager=MagicMock(),
+                prompt_manager=stub_prompt(),
+                event_bus=bus,
+                tool_registry=registry,
+                privacy_service=privacy,
+                session_manager=session_mgr,
+                lead_coordinator=coord,
+            ),
         )
         await agent.start()
         try:
@@ -1131,18 +1144,22 @@ async def test_commitment_store_uses_player_display_label_with_aliases(tmp_path:
 
         agent = StreamerAgent(
             config=StreamerConfig(lead_mode="dynamic"),
-            llm_manager=MagicMock(),
-            prompt_manager=stub_prompt(),
-            event_bus=bus,
-            tool_registry=registry,
-            sessions_repo=db.sessions,
-            chat_repo=db.chat,
-            commitments_repo=db.commitments,
-            archive_repo=db.archive,
-            event_repo=db.events,
-            game_player_repo=db.game_players,
-            session_manager=session_mgr,
-            lead_coordinator=coord,
+            repos=StreamerRepos(
+                sessions_repo=db.sessions,
+                chat_repo=db.chat,
+                commitments_repo=db.commitments,
+                archive_repo=db.archive,
+                event_repo=db.events,
+                game_player_repo=db.game_players,
+            ),
+            services=StreamerServices(
+                llm_manager=MagicMock(),
+                prompt_manager=stub_prompt(),
+                event_bus=bus,
+                tool_registry=registry,
+                session_manager=session_mgr,
+                lead_coordinator=coord,
+            ),
         )
         await agent.start()
         try:

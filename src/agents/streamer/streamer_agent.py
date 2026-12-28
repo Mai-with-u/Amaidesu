@@ -13,14 +13,18 @@
 ```python
 agent = StreamerAgent(
     config=streamer_agent_config,
-    llm_manager=llm,
-    prompt_manager=prompt,
-    event_bus=bus,
-    tool_registry=registry,
-    rundown_repo=store.rundowns,
-    chat_repo=store.chat,
-    sessions_repo=store.sessions,
-    topic_repo=store.topics,
+    repos=StreamerRepos(
+        rundown_repo=store.rundowns,
+        chat_repo=store.chat,
+        sessions_repo=store.sessions,
+        topic_repo=store.topics,
+    ),
+    services=StreamerServices(
+        llm_manager=llm,
+        prompt_manager=prompt,
+        event_bus=bus,
+        tool_registry=registry,
+    ),
 )
 await agent.start()
 # Agent now: subscribes room.message.danmaku → buffers → planner → reply tool → ...
@@ -35,7 +39,6 @@ import dataclasses
 from collections import deque
 from pathlib import Path
 from typing import (
-    TYPE_CHECKING,
     Any,
     Awaitable,
     Callable,
@@ -52,7 +55,6 @@ from src.modules.agents.lead import (
 )
 from src.modules.background import get_registry as get_task_registry
 from src.modules.background import setup_registry as setup_task_registry
-from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.llm.embedding import EmbeddingSetup
 from src.modules.logging import get_logger
@@ -60,7 +62,6 @@ from src.modules.storage.repos._base import BaseRepo
 from src.modules.storage.repos.memory_corrections import (
     MemoryCorrectionRepo,
 )
-from src.modules.tools.registry import ToolRegistry
 from src.modules.types.game_save import GameSave
 from src.modules.utils.time_utils import now_ms
 
@@ -107,12 +108,14 @@ from .command.router import CommandRouter
 from .commentary_gate import CommentaryGate
 from .enter_welcome_coordinator import EnterWelcomeCoordinator
 from .config import StreamerConfig
+from .constructor_params import (
+    StreamerComponents,
+    StreamerRepos,
+    StreamerServices,
+    StreamerSpeechChain,
+)
 from .event_log_reader import EventLogFileReader
 from .live_epoch_guard import LiveEpochGuard
-
-if TYPE_CHECKING:
-    from src.modules.subtitle import SubtitleService
-    from src.modules.tts import TTSProvider
 
 from .round_context import (
     _PROFILE_PLANNER,
@@ -192,152 +195,106 @@ class StreamerAgent(
         self,
         config: StreamerConfig,
         *,
-        llm_manager: Any,
-        prompt_manager: Any,
-        event_bus: Optional[EventBus] = None,
-        tool_registry: Optional[ToolRegistry] = None,
-        rundown_repo: Optional[Any] = None,
-        rundown_instance_repo: Optional[Any] = None,
-        rundown_transition_repo: Optional[Any] = None,
-        chat_repo: Optional[Any] = None,
-        sessions_repo: Optional[Any] = None,
-        topic_repo: Optional[Any] = None,
-        viewer_repo: Optional[Any] = None,
-        commitments_repo: Optional[Any] = None,
-        archive_repo: Optional[Any] = None,
-        memory_index_repo: Optional[Any] = None,
-        memory_cue_log_repo: Optional[Any] = None,
-        game_player_repo: Optional[Any] = None,
-        social_fact_repo: Optional[Any] = None,
-        work_docs_repo: Optional[Any] = None,
-        talk_card_repo: Optional[Any] = None,
-        embedding_setup: Optional[EmbeddingSetup] = None,
-        event_repo: Optional[Any] = None,
-        privacy_service: Optional[Any] = None,
-        context_assembler_config: Optional[Any] = None,
-        speech_config: Optional[Dict[str, Any]] = None,
-        tts_engine: Optional["TTSProvider"] = None,
-        subtitle_service: Optional["SubtitleService"] = None,
-        session_manager: Optional[Any] = None,
-        thinking_sink: Optional[Any] = None,
-        task_records: Optional[Any] = None,
+        repos: Optional[StreamerRepos] = None,
+        services: Optional[StreamerServices] = None,
+        speech_chain: Optional[StreamerSpeechChain] = None,
+        components: Optional[StreamerComponents] = None,
         stall_auto_cancel_alerts: int = 3,
-        stream_recorder: Optional[Any] = None,
-        planner: Optional[Planner] = None,
-        replier: Optional[Any] = None,
-        round_executor: Optional[DecisionRoundExecutor] = None,
-        reply_provider: Optional[ReplyToolProvider] = None,
-        session_scope: Optional[SessionScope] = None,
-        mouth: Optional[Mouth] = None,
-        memory_cues: Optional[MemoryCueProvider] = None,
-        lead_coordinator: Optional[LeadCoordinator] = None,
-        maigo_lifecycle: Optional[Any] = None,
-        maigo_agent_view: Optional[Any] = None,
         events_dir: Optional[Path] = None,
         settle_wait_ms: int = _STREAM_END_SETTLE_WAIT_MS,
         enter_welcome_debounce_ms: int = _GAME_LEAD_ENTER_WELCOME_DEBOUNCE_MS,
         enter_welcome_wait: Optional[Callable[[int], Awaitable[None]]] = None,
         clock: Callable[[], int] = now_ms,
-        rundown_coordinator: Optional[RundownCoordinator] = None,
-        speech: Optional[SpeechDispatcher] = None,
-        room_state: Optional[RoomState] = None,
     ) -> None:
         """初始化主播 Agent。
 
+        构造参数按链路收进四个参数包 + 少量散参；各包字段明细与逐字段语义见
+        ``constructor_params`` 模块。函数体开头把包字段解包回与收窄前同名的
+        局部变量，装配逻辑与拆包前逐行一致。
+
         Args:
-            config: ``StreamerConfig`` 实例
-            llm_manager: ``LLMManager`` 实例
-            prompt_manager: ``PromptManager`` 实例
-            event_bus: 可选 ``EventBus``（Agent 通过它订阅 room.message.* / emit rundown.changed 等）
-            tool_registry: 可选 ``ToolRegistry``（Agent 把自己的工具注册进去；
-                VTS 表情工具仍走该 registry，TTS 不再走；
-                Planner/Replier 也从它读取 game 工具清单做动作选择）
-            rundown_repo: 可选 ``RundownRepo``（流程单库；配置 rundown_id 时启动读取）
-            rundown_instance_repo: 可选 ``RundownInstanceRepo``（实例快照仓储）。
-                ``None`` 时崩溃恢复与实例直写持久化整体跳过（保持可测试性）
-            rundown_transition_repo: 可选 ``RundownTransitionRepo``（变更事实仓储）。
-                ``None`` 时变更不落行（保持可测试性）
-            chat_repo: 可选 ``ChatRepo``（live_chat 会话历史读取，reply tool 历史源）
-            sessions_repo: 可选 ``SessionRepo``（live_sessions 实时状态，转交后台维护器）
-            topic_repo: 可选 ``TopicRepo``（摘要/话题快照落地，转交后台维护器）
-            viewer_repo: 可选 ``ViewerRepo``（观众统计仓储）——Planner 画像注入
-                时经它实时取观众昵称、观众画像按互动量筛候选、工具按昵称反查；
-                None 时注入行回退 platform/user_id、画像不更新
-            memory_index_repo: 可选 ``MemoryIndexRepo``（记忆检索的派生索引）——注入时后台
-                索引任务把档案行、承诺、台词、游戏事件补进全文与向量索引；None 时不补算
-            embedding_setup: 可选嵌入服务装配结果；None 或没配嵌入模型时索引只补全文
-            game_player_repo: 可选 ``GamePlayerRepo``（游戏里的人）——玩家在游戏里开口或冲她做动作时，
-                推一张"这位是谁、和你有过什么"的玩家线索；下播整理按它核对对玩家的承诺。缺失时没有玩家线索，
-                对玩家的承诺也认不出。
-            social_fact_repo: 可选 ``SocialFactRepo``（游戏社交事实）——注入时注册 ``streamer_social_fact``
-                工具、参考段常驻【游戏社交事实】、回忆工具多查这一类；缺失时三处都没有。
-            memory_cue_log_repo: 可选 ``MemoryCueLogRepo``（线索推送记录）——被动想起每推一条线索记一行，
-                复盘面板读；None 时只记日志
-            event_repo: 可选 ``EventRepo``（游戏事件）——场次档案的游戏进展原料；
-                None 时回顾少这一类原料
-            context_assembler_config: 可选上下文组装器配置（[agents.streamer.context] 子段；
-                控制 Planner 组装路径开关；None 时 Planner 走内置默认）
-            speech_config: 可选发言管线配置（来自核心 ``[tts]`` 段）。
-                形态::
-
-                    {
-                        "enabled": bool,  # 是否启用 TTS 下游管线
-                        "max_queue": int,  # 队列容量（默认 6）
-                        "render_timeout_ms": int,  # 单 utterance 超时（默认 60000）
-                        "wait_playback": bool,  # 发言等上一句播完（默认 True）
-                        "wait_playback_timeout_ms": int,  # 等播排空上限（默认 60000，0 不限时）
-                    }
-
-                ``None`` 或 ``enabled=False`` 时发言管线整体关闭（决策循环
-                行为与改造前完全一致）。
-            tts_engine: 可选 TTS 引擎 Provider 实例（须满足
-                ``src.modules.tts.TTSProvider`` 结构契约，由
-                ``src.modules.tts.build_tts_infrastructure`` 在装配期
-                构造并通过 ``isinstance`` 校验后注入）。``None`` 或
-                ``speech_config.enabled=False`` 时发言管线整体关闭。
-                引擎实例直接持有，由编排队列调用其
-                ``handle_speech(text, utterance_id)``，不再经 ``ToolRegistry``。
-            subtitle_service: 可选字幕服务实例（须满足
-                ``src.modules.subtitle.SubtitleService`` 结构契约），
-                装配期由字幕基建工厂构造后注入；``None`` 时发言管线
-                跳过字幕显示，与 TTS 关闭正交——字幕关闭不影响业务事件
-                与 TTS 入队，仅关闭视觉字幕渲染通道。
-            session_manager: 可选 ``LiveSessionManager``（场次唯一事实源）。
-                后台心跳按其解析的当前场次主键写 live_sessions 实时状态；
-                ``None`` 时心跳降级跳过（场次归属由管理器负责，Agent 不自建）。
-            thinking_sink: 可选思考流旁路出口（``ThinkingStreamSink`` 结构契约，
-                dashboard 侧 hub 实现）。``None`` 或配置关闭时思考流
-                整体短路——决策循环行为与无旁路完全一致。
-            task_records: 可选任务记录表（``TaskRecords``，异步任务基建）。
-                ``None`` 时委派渲染不带机器记录状态（planner 只显示 LLM 交付语）。
-            stream_recorder: 可选 ``StorageRecorder``（记录器）。注入时它把下播清理交给本
-                Agent 托管：等道别轮落库、队尾台词播完、本场整理跑完，再由本 Agent
-                调它执行到期清理与清空遮名。``None`` 时记录器按自己的时机清理，
-                行为与注入前一致。
-            planner: 可选 ``Planner`` 替身（规划器）。``None`` 时按配置内建；
-                注入时决策轮执行器与 Agent 共用同一实例（测试替 LLM/规划器
-                写测试的注入面，不必穿透内部组装链）。
-            round_executor: 可选 ``DecisionRoundExecutor`` 替身（决策执行半）。
-                ``None`` 时按内建依赖装配；注入时整只替换（``execute`` 即
-                测试可见的全部契约）。
-            reply_provider: 可选 ``ReplyToolProvider`` 替身（reply 工具提供者）。
-                ``None`` 时启动期照常构造；注入时启动注册复用同一实例不重建。
-            session_scope: 可选 ``SessionScope`` 替身（场次作用域）。``None`` 时
-                按内建依赖装配；注入时时间线/记忆表等以替身自带为准。
-            mouth: 可选 ``Mouth`` 替身（即时反应）。``None`` 且配置关闭时不构造；
-                注入时忽略配置直接使用替身。
-            memory_cues: 可选 ``MemoryCueProvider`` 替身（线索推送）。``None`` 时有承诺与对话仓储
-                就按内建依赖装配；注入时直接使用替身。
-            rundown_coordinator: 可选 ``RundownCoordinator`` 替身（流程单协调器）。``None`` 时
-                按内建依赖装配；注入时直接使用替身（须支持协调器的既有接缝，
-                含 ``set_remaining_beats_provider``）。经只读属性
-                ``rundown_coordinator`` 对外可见。
-            speech: 可选 ``SpeechDispatcher`` 替身（发言管线）。``None`` 时按配置内建；
-                注入时直接使用替身（须支持 Agent 侧的监听接线接口）。经只读属性
-                ``speech`` 对外可见。
-            room_state: 可选 ``RoomState`` 替身（房间状态）。``None`` 时内建；注入时
-                直接使用替身。经只读属性 ``room_state`` 对外可见。
+            config: ``StreamerConfig`` 实例（各子段语义见其模型定义）。
+            repos: 按域仓储包（``StreamerRepos``，16 张表的读写入口）。字段
+                ``None`` = 对应表能力降级；流程单三仓储由 RundownCoordinator
+                直接收取，聊天仓储进 SessionScope 作只读事实源。
+            services: 平台服务包（``StreamerServices``）：LLM 管理器/提示词
+                管理器/事件总线/工具注册表/隐私服务/嵌入服务/场次管理器/
+                流记录器/思考流出口/任务记录表/主从协调器/MaiGO 生命周期
+                入口与播中视图。Agent 不自建这些服务，字段 ``None`` = 该基建
+                未装配，按各自降级语义处理。
+            speech_chain: 出声链路包（``StreamerSpeechChain``）：发言分发器
+                替身、发言配置（核心 ``[tts]`` 段）、TTS 引擎与字幕服务。
+                ``speech_config`` 为 ``None`` 或 ``enabled=False`` 时发言管线
+                整体关闭（决策循环行为与关闭前完全一致）。
+            components: 内部件替换注入面（``StreamerComponents``）：规划器/
+                回复器/决策轮执行器/reply 工具提供者/场次作用域/即时反应/
+                记忆线索推送/流程单协调器/房间状态的替身入口。生产装配全部
+                缺省 ``None``、由 Agent 内建；注入替身时直接使用替身（流程单
+                协调器、发言分发器与房间状态经只读属性对外可见）。
+            stall_auto_cancel_alerts: 委派停滞告警的决断兜底次数
+                （[tools.tasks].stall_auto_cancel_alerts 经装配透传）。
+            events_dir: 诊断事件流读取目录；``None`` 时默认项目根 ``logs/events``。
+            settle_wait_ms: 下播收尾等待上限（毫秒）。
+            enter_welcome_debounce_ms: 进房欢迎防抖窗（毫秒）。
+            enter_welcome_wait: 进房欢迎合批循环的等待动词；``None`` 用真实
+                等待（测试注入假时钟推进）。
+            clock: 毫秒时钟（默认 ``now_ms``；测试注入假时钟）。
         """
+        # ----- 参数包解包 -----
+        # 签名按链路收窄为参数包 + 少量散参；这里把包字段还原为与收窄前同名的
+        # 局部变量，下方装配体逻辑与拆包前逐行一致。整包缺席按空包处理——空包
+        # 每个字段都是 None，与收窄前逐参缺省 None 的降级语义相同。
+        repos = repos if repos is not None else StreamerRepos()
+        services = services if services is not None else StreamerServices()
+        speech_chain = speech_chain if speech_chain is not None else StreamerSpeechChain()
+        components = components if components is not None else StreamerComponents()
+
+        rundown_repo = repos.rundown_repo
+        rundown_instance_repo = repos.rundown_instance_repo
+        rundown_transition_repo = repos.rundown_transition_repo
+        chat_repo = repos.chat_repo
+        sessions_repo = repos.sessions_repo
+        topic_repo = repos.topic_repo
+        viewer_repo = repos.viewer_repo
+        commitments_repo = repos.commitments_repo
+        archive_repo = repos.archive_repo
+        memory_index_repo = repos.memory_index_repo
+        memory_cue_log_repo = repos.memory_cue_log_repo
+        game_player_repo = repos.game_player_repo
+        social_fact_repo = repos.social_fact_repo
+        work_docs_repo = repos.work_docs_repo
+        talk_card_repo = repos.talk_card_repo
+        event_repo = repos.event_repo
+
+        llm_manager = services.llm_manager
+        prompt_manager = services.prompt_manager
+        event_bus = services.event_bus
+        tool_registry = services.tool_registry
+        privacy_service = services.privacy_service
+        embedding_setup = services.embedding_setup
+        session_manager = services.session_manager
+        stream_recorder = services.stream_recorder
+        thinking_sink = services.thinking_sink
+        task_records = services.task_records
+        lead_coordinator = services.lead_coordinator
+        maigo_lifecycle = services.maigo_lifecycle
+        maigo_agent_view = services.maigo_agent_view
+
+        speech_config = speech_chain.speech_config
+        tts_engine = speech_chain.tts_engine
+        subtitle_service = speech_chain.subtitle_service
+        speech = speech_chain.speech
+
+        planner = components.planner
+        replier = components.replier
+        round_executor = components.round_executor
+        reply_provider = components.reply_provider
+        session_scope = components.session_scope
+        mouth = components.mouth
+        memory_cues = components.memory_cues
+        rundown_coordinator = components.rundown_coordinator
+        room_state = components.room_state
+
         super().__init__(event_bus=event_bus)
         self.typed_config = config
         self._clock: Callable[[], int] = clock

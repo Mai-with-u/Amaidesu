@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from src.agents.minecraft.agent import MinecraftAgent
 from src.agents.minecraft.config import MinecraftConfig
 from src.agents.streamer.config import StreamerConfig
+from src.agents.streamer.constructor_params import StreamerServices
 from src.agents.streamer.streamer_agent import StreamerAgent
 from src.modules.agents.base import BaseAgent
 from src.modules.agents.manager import AgentManager
@@ -78,9 +79,7 @@ async def test_minecraft_stop_removes_its_provider_and_closes_the_mcp_client_exa
 
 async def test_streamer_stop_removes_reply_and_rundown_providers() -> None:
     registry = ToolRegistry()
-    agent = StreamerAgent(
-        StreamerConfig(), llm_manager=None, prompt_manager=None, event_bus=None, tool_registry=registry
-    )
+    agent = StreamerAgent(StreamerConfig(), services=StreamerServices(tool_registry=registry))
     agent._register_tools()
     assert registry.has("streamer_reply") and registry.has("rundown_control")
 

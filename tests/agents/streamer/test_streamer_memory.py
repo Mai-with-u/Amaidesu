@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.agents.streamer.config import StreamerConfig
+from src.agents.streamer.constructor_params import StreamerRepos, StreamerServices
 from src.agents.streamer.memory.cues import MemoryCueProvider
 from src.agents.streamer.memory.render import format_memory_refs, memory_ref_numbers, render_commitment_number
 from src.agents.streamer.streamer_agent import StreamerAgent
@@ -109,11 +110,13 @@ def _build_agent(
         }
     return StreamerAgent(
         config=config,
-        llm_manager=llm,
-        prompt_manager=_prompts(),
-        tool_registry=tool_registry,
-        session_manager=session_manager,
-        **repos,
+        repos=StreamerRepos(**repos),
+        services=StreamerServices(
+            llm_manager=llm,
+            prompt_manager=_prompts(),
+            tool_registry=tool_registry,
+            session_manager=session_manager,
+        ),
     )
 
 

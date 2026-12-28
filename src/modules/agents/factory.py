@@ -38,24 +38,47 @@ SUPPORTED_AGENTS: tuple[str, ...] = tuple(AGENT_BINDINGS)
 
 _logger = get_logger("AgentFactory")
 
-# StreamerAgent 形参与 AgentDeps 字段同名直传的依赖：构造参数从这份清单编程式派生，
-# 不再逐字段手抄 kwargs（deps 字段改名时这里同步改一处即可）。
-# 形参名不同的例外单独映射：deps.storage_recorder → 形参 stream_recorder。
-_STREAMER_DEPS_FIELDS: tuple[str, ...] = (
+# StreamerAgent 参数包的派生清单：包字段与 AgentDeps 字段同名直传，构造参数从这份
+# 清单编程式派生，不再逐字段手抄 kwargs（deps 字段改名时这里同步改一处即可）。
+# 例外两处单独写明：
+# - deps.storage_recorder → 包字段 stream_recorder（两边叫法不同的历史名）
+# - 仓储不走 AgentDeps 同名字段，统一从 deps.database 门面按 _DATABASE_REPO_FIELDS 拆出
+_STREAMER_SERVICE_DEPS_FIELDS: tuple[str, ...] = (
     "llm_manager",
     "prompt_manager",
     "event_bus",
     "tool_registry",
     "embedding_setup",
     "privacy_service",
-    "context_assembler_config",
-    "speech_config",
-    "tts_engine",
-    "subtitle_service",
     "session_manager",
     "thinking_sink",
     "task_records",
-    "stall_auto_cancel_alerts",
+    "lead_coordinator",
+    "maigo_lifecycle",
+    "maigo_agent_view",
+    "context_assembler_config",
+)
+_STREAMER_SPEECH_DEPS_FIELDS: tuple[str, ...] = ("speech_config", "tts_engine", "subtitle_service")
+
+# 主播仓储包（StreamerRepos）从 database 门面拆出的 16 个字段：逐字段列出，保持
+# "主播 Agent 用哪几张表"在工厂侧可见。
+_STREAMER_REPO_FIELDS: tuple[str, ...] = (
+    "rundown_repo",
+    "rundown_instance_repo",
+    "rundown_transition_repo",
+    "chat_repo",
+    "sessions_repo",
+    "topic_repo",
+    "viewer_repo",
+    "commitments_repo",
+    "archive_repo",
+    "memory_index_repo",
+    "memory_cue_log_repo",
+    "game_player_repo",
+    "social_fact_repo",
+    "work_docs_repo",
+    "talk_card_repo",
+    "event_repo",
 )
 
 # 各 Agent 仍按窄依赖收单个仓储形参（形参名不变）；这里登记 Agent 构造形参名
@@ -149,6 +172,11 @@ def instantiate_agent(
         # 函数内 import：各 Agent 包携带各自依赖链，仅在实际实例化该 Agent 时加载，
         # 未启用的 Agent 不付导入成本
         from src.agents.streamer.config import StreamerConfig
+        from src.agents.streamer.constructor_params import (
+            StreamerRepos,
+            StreamerServices,
+            StreamerSpeechChain,
+        )
         from src.agents.streamer.streamer_agent import StreamerAgent
 
         try:
@@ -163,39 +191,16 @@ def instantiate_agent(
             f"background.enabled={cfg_obj.background.enabled}, "
             f"background.light_tick_ms={cfg_obj.background.light_tick_ms}"
         )
-        streamer_kwargs: dict[str, Any] = {field: getattr(deps, field) for field in _STREAMER_DEPS_FIELDS}
-        streamer_kwargs.update(
-            _resolve_database_repos(
-                deps,
-                (
-                    "rundown_repo",
-                    "rundown_instance_repo",
-                    "rundown_transition_repo",
-                    "chat_repo",
-                    "sessions_repo",
-                    "topic_repo",
-                    "viewer_repo",
-                    "commitments_repo",
-                    "archive_repo",
-                    "memory_index_repo",
-                    "memory_cue_log_repo",
-                    "game_player_repo",
-                    "social_fact_repo",
-                    "work_docs_repo",
-                    "talk_card_repo",
-                    "event_repo",
-                ),
-            )
+        services_fields: dict[str, Any] = {field: getattr(deps, field) for field in _STREAMER_SERVICE_DEPS_FIELDS}
+        # 两边叫法不同的历史名：deps.storage_recorder 递给包字段 stream_recorder
+        services_fields["stream_recorder"] = deps.storage_recorder
+        return StreamerAgent(
+            config=cfg_obj,
+            repos=StreamerRepos(**_resolve_database_repos(deps, _STREAMER_REPO_FIELDS)),
+            services=StreamerServices(**services_fields),
+            speech_chain=StreamerSpeechChain(**{field: getattr(deps, field) for field in _STREAMER_SPEECH_DEPS_FIELDS}),
+            stall_auto_cancel_alerts=deps.stall_auto_cancel_alerts,
         )
-        streamer_kwargs["stream_recorder"] = deps.storage_recorder
-        streamer_kwargs["config"] = cfg_obj
-        if _accepts_init_kwarg(StreamerAgent, "lead_coordinator"):
-            streamer_kwargs["lead_coordinator"] = deps.lead_coordinator
-        if _accepts_init_kwarg(StreamerAgent, "maigo_lifecycle"):
-            streamer_kwargs["maigo_lifecycle"] = deps.maigo_lifecycle
-        if _accepts_init_kwarg(StreamerAgent, "maigo_agent_view"):
-            streamer_kwargs["maigo_agent_view"] = deps.maigo_agent_view
-        return StreamerAgent(**streamer_kwargs)
 
     if name == "minecraft":
         # 函数内 import：同上，minecraft 包（含 mcp 依赖链）仅在实例化时加载

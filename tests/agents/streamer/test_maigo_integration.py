@@ -268,6 +268,7 @@ async def test_memory_recall_federates_cross_branch_in_all_scope_only(tmp_path: 
 async def test_streamer_routes_group_idea_with_low_priority_source() -> None:
     """验证 StreamerAgent 将 kind=idea 路由为低权 group_idea（与 self_note 隔离）。"""
     from src.agents.streamer.config import StreamerConfig
+    from src.agents.streamer.constructor_params import StreamerServices
     from src.agents.streamer.streamer_agent import StreamerAgent
     from src.modules.maigo_sync import LiveSignalEntry
     from src.modules.prompts import get_prompt_manager
@@ -284,9 +285,11 @@ async def test_streamer_routes_group_idea_with_low_priority_source() -> None:
 
     agent = StreamerAgent(
         config=StreamerConfig(),
-        llm_manager=FakeLLMManager(),
-        prompt_manager=get_prompt_manager(),
-        lead_coordinator=_FakeLead(),  # type: ignore[arg-type]
+        services=StreamerServices(
+            llm_manager=FakeLLMManager(),
+            prompt_manager=get_prompt_manager(),
+            lead_coordinator=_FakeLead(),  # type: ignore[arg-type]
+        ),
     )
 
     ok_idea = await agent._on_maigo_live_signal(
@@ -303,6 +306,7 @@ async def test_streamer_routes_group_idea_with_low_priority_source() -> None:
 async def test_streamer_ignores_self_authored_idea_signal_and_consumes_it() -> None:
     """本人发出回流成 kind=idea 的轻想法应直接忽略并返回 True 消费，前缀相似观众不受影响。"""
     from src.agents.streamer.config import StreamerConfig
+    from src.agents.streamer.constructor_params import StreamerServices
     from src.agents.streamer.streamer_agent import StreamerAgent
     from src.modules.maigo_sync import LiveSignalEntry
     from src.modules.prompts import get_prompt_manager
@@ -321,9 +325,11 @@ async def test_streamer_ignores_self_authored_idea_signal_and_consumes_it() -> N
     cfg.persona.bot_name = "MaiMai"
     agent = StreamerAgent(
         config=cfg,
-        llm_manager=FakeLLMManager(),
-        prompt_manager=get_prompt_manager(),
-        lead_coordinator=_FakeLead(),  # type: ignore[arg-type]
+        services=StreamerServices(
+            llm_manager=FakeLLMManager(),
+            prompt_manager=get_prompt_manager(),
+            lead_coordinator=_FakeLead(),  # type: ignore[arg-type]
+        ),
     )
 
     # 本人昵称（含大小写与首尾空白变化）的 idea 吞掉且标为已消费，不投递给游戏前线也不落提醒队列
@@ -337,9 +343,11 @@ async def test_streamer_ignores_self_authored_idea_signal_and_consumes_it() -> N
     # 主播自身主控态下，本人的 idea 同样直接忽略并标记已消费，不落入提醒队列
     streamer_only_agent = StreamerAgent(
         config=cfg,
-        llm_manager=FakeLLMManager(),
-        prompt_manager=get_prompt_manager(),
-        lead_coordinator=None,
+        services=StreamerServices(
+            llm_manager=FakeLLMManager(),
+            prompt_manager=get_prompt_manager(),
+            lead_coordinator=None,
+        ),
     )
     assert (
         await streamer_only_agent._on_maigo_live_signal(
@@ -361,6 +369,7 @@ async def test_streamer_ignores_self_authored_idea_signal_and_consumes_it() -> N
 async def test_streamer_routes_board_messages_to_lead_with_board_source() -> None:
     """验证 StreamerAgent 把留言板新留言整批渲染并按 board_message 来源送进主控建议通道。"""
     from src.agents.streamer.config import StreamerConfig
+    from src.agents.streamer.constructor_params import StreamerServices
     from src.agents.streamer.streamer_agent import StreamerAgent
     from src.modules.maigo_sync.board import BoardMaterialEntry, BoardMessageEntry
     from src.modules.prompts import get_prompt_manager
@@ -377,9 +386,11 @@ async def test_streamer_routes_board_messages_to_lead_with_board_source() -> Non
 
     agent = StreamerAgent(
         config=StreamerConfig(),
-        llm_manager=FakeLLMManager(),
-        prompt_manager=get_prompt_manager(),
-        lead_coordinator=_FakeLead(),  # type: ignore[arg-type]
+        services=StreamerServices(
+            llm_manager=FakeLLMManager(),
+            prompt_manager=get_prompt_manager(),
+            lead_coordinator=_FakeLead(),  # type: ignore[arg-type]
+        ),
     )
 
     entries = [

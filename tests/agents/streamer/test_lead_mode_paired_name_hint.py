@@ -7,6 +7,7 @@ from typing import List, Tuple
 import pytest
 
 from src.agents.streamer.config import StreamerConfig
+from src.agents.streamer.constructor_params import StreamerServices
 from src.agents.streamer.lead_mode import _PAIRED_NAME_CHECK_HINT, has_paired_name_brackets
 from src.agents.streamer.streamer_agent import StreamerAgent
 from src.modules.maigo_sync import LiveSignalEntry
@@ -30,9 +31,11 @@ class _FakeLead:
 def _make_agent(lead_coordinator: object) -> StreamerAgent:
     return StreamerAgent(
         config=StreamerConfig(),
-        llm_manager=FakeLLMManager(),
-        prompt_manager=get_prompt_manager(),
-        lead_coordinator=lead_coordinator,  # type: ignore[arg-type]
+        services=StreamerServices(
+            llm_manager=FakeLLMManager(),
+            prompt_manager=get_prompt_manager(),
+            lead_coordinator=lead_coordinator,  # type: ignore[arg-type]
+        ),
     )
 
 
