@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from src.agents.minecraft.agent_actions import issuing
 import time
 import uuid
@@ -146,6 +147,8 @@ class _BatchStepState:
     tool_defs: List[Dict[str, Any]]
     batch_epoch: int
     mc_round: str
+    decision: dict = field(default_factory=dict)
+    execution: str = ""
     mc_seq_box: List[int] = field(default_factory=list)
     steps: int = 0
     opening_due: bool = False
@@ -257,7 +260,7 @@ class ReActMixin:
         """查询本 Agent 已落终态委派的结果状态（发起方结单撞"不在追踪范围"时幂等补记用）。"""
         return self._delegations.settled_status(task_id)
 
-    async def stop_actions(self, reason: str = "", *, cancel_delegations: bool = False) -> bool:
+    async def stop_actions(self, reason: str = "", *, cancel_delegations: bool = False) -> dict:
         """急停：直连取消所有在跑游戏目标并注入叫停理由，游戏 Agent 下一轮读到后调整。
 
         默认不撤委派单（角色停手但任务记录不动）；``cancel_delegations`` 为真时
@@ -271,16 +274,26 @@ class ReActMixin:
         if cancel_delegations:
             for task_id in held:
                 self.cancel_task(task_id, source="operator")
-        outcome = await self._withdraw_actions()
         notice = "[系统] 操作员叫停了当前动作。"
         if reason:
             notice = f"[系统] 操作员叫停了当前动作。理由：{reason}"
         self._inject_wakeup_message(notice)
         self._logger.info(f"MinecraftAgent 急停（cancel_delegations={cancel_delegations}）：{reason[:60]}")
-        await self._emit_stop_receipt(
-            stop_receipt(outcome, held_delegations=len(held), cancel_delegations=cancel_delegations)
+        epoch = self._release_epoch
+        outcome = await self._withdraw_actions()
+        receipt = stop_receipt(outcome, held_delegations=len(held), cancel_delegations=cancel_delegations)
+        # 继续或再次急停已生效时，只答复这次请求，不能覆盖新决定。
+        current = epoch == self._release_epoch
+        if current:
+            await self._emit_stop_receipt(receipt)
+        return dict(
+            stopped=current and not (outcome.not_stopped or outcome.stopping or outcome.completed),
+            message=receipt if current else "此前叫停后已有新的控制决定。" + receipt,
+            stopping=outcome.stopping,
+            completed=outcome.completed,
+            pending=outcome.not_stopped,
+            cancelled=outcome.stopped,
         )
-        return True
 
     def _summarize_current_progress(self) -> str:
         """收手前提取一句当前做到哪了（已完成的待办、正在跑的目标、最近结束的一步），供搁下重送达携带。"""
@@ -379,7 +392,7 @@ class ReActMixin:
             self._build_handover_summary(progress=progress, reason=reason) if handover else ""
         )
         tracked_ids = [r["goal_id"] for r in self._work.selected(task_id) if r["goal_id"]]
-        await self._withdraw_actions(task_id)
+        self._background_cleanup(self._withdraw(self._retire(task_id)))
         for gid in tracked_ids:
             self._goals.untrack(gid)
             self._goal_records.forget(gid)
@@ -690,6 +703,17 @@ class ReActMixin:
         # 历史前缀与这一次逐字一致，缓存照常命中；画面内容由模型这一步的说明带下去
         tail = _build_request_tail(self._transient_images.drain())
         tail = self._recent_request_tail(loop.messages, loop.tool_defs, tail)
+        loop.decision = self._work.decision()
+        loop.execution = self._work.execution
+        if loop.decision:
+            tail.insert(
+                0,
+                {
+                    "role": "user",
+                    "_transient_state": True,
+                    "content": "[本轮目标与问题] " + json.dumps(list(loop.decision.values()), ensure_ascii=False),
+                },
+            )
         loop.request_messages = [*loop.messages, *tail]
         self._prefix_guard.observe(loop.messages)
         return True
@@ -982,7 +1006,7 @@ class ReActMixin:
                 observation: Dict[str, Any] = {"ok": False, "error": guard_rejection.message, "tool": call.name}
             else:
                 tool_started = time.monotonic()
-                token = issuing.set((loop.batch_epoch, self._work.execution, call.id))
+                token = issuing.set((loop.batch_epoch, loop.execution, call.id, loop.decision))
                 try:
                     observation = await self._execute_tool(call.name, arguments, round_id=loop.mc_round)
                 finally:

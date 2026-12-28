@@ -167,13 +167,17 @@ class LeadMixin:
         self._drawing_builder.cancel()
 
         tracked_ids = list(self._goals.tracked_ids())
-        await self._withdraw_actions(self._work.work)
+        self._background_cleanup(self._withdraw(self._retire(self._work.work)))
         for gid in tracked_ids:
             self._goals.untrack(gid)
             self._goal_records.forget(gid)
 
-        await self._save_work_docs()
-        await self._cancel_chat_flush_task(await_done=True)
+        # 当场截取笔记，保存与刹车都不能占着主控协调锁。
+        self._sync_short_term_work_docs()
+        self._background_cleanup(
+            self._save_work_docs_for(*self._world.save_fields(), snapshot=self._work_docs_snapshot())
+        )
+        self._cancel_chat_flush_task_nowait()
         # 按复位登记表（交主控 + 收手档）清干净主控期状态与在办任务状态（清理项清单见 cycle_reset.py 登记表）
         await apply_cycle_reset(self, ENTRY_SCOPES["yield_lead"])
         self._logger.info(

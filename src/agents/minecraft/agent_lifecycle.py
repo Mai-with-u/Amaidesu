@@ -306,7 +306,7 @@ class LifecycleMixin:
         self._prime_remote_skills()
         self._visit_ready = False
         self._work.retry.clear()
-        self._work.seen.clear()
+        self._work.views.clear()
         self._goals.forget_stream()
         self._inject_wakeup_message(
             "[系统] Minecraft 连接已恢复，maicraft 工具重新可用。若此前因连接失败受阻，请评估现场并继续原任务。"
@@ -386,6 +386,8 @@ class LifecycleMixin:
             self._event_bus.off(CoreEvents.GAME_CHAT_RECEIVED, self._on_game_chat)
             self._event_bus.off(CoreEvents.GAME_SELF_CHATTED, self._on_self_chatted)
         self._tts_delivery.unbind()
+        if self._cleanup_tasks:
+            await asyncio.gather(*list(self._cleanup_tasks), return_exceptions=True)
         await self._goals.stop()
         for task in (self._worker_task,):
             if task is None:

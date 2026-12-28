@@ -174,3 +174,38 @@ def test_another_goals_progress_cannot_delay_stall():
     now[0] = wait.limit_s
     wait.note_progress(2)
     assert wait.overdue() == [1]
+
+
+def test_control_uses_only_the_question_in_model_input():
+    work = GameWork()
+    work.visit(VISIT)
+    question = {**START, "question": {"text": "动哪个箱子？"}, "state": "awaiting_answer", "revision": 2}
+    work.merge(question)
+    decision = work.decision()
+    work.merge({**question, "revision": 5, "question": {"text": "放在哪里？"}})
+    args = {"operation": "answer", "goal_id": 7, "answer": "1"}
+    keys = dict(purpose="work", round_id="r", call_id="a")
+    with pytest.raises(ValueError):
+        work.start(GOAL, args, **keys)
+    assert work.start(GOAL, args, decision=decision, **keys)["arguments"]["revision"] == 2
+    assert (
+        work.start(EXECUTE, {"replace": {"goal_id": 7}}, decision=decision, **keys)["arguments"]["replace"]["revision"]
+        == 2
+    )
+
+
+async def test_unconfirmed_stop_is_not_an_acknowledgment():
+    class Lost(FakeMaicraft):
+        async def _goal(self, args):
+            if args.get("operation") == "withdraw":
+                raise TimeoutError
+            return await super()._goal(args)
+
+    server = Lost()
+    agent, _, _ = await make_minecraft_agent(server)
+    try:
+        assert (await agent._submit_action(EXECUTE, {"goal": {"ability": "gather"}})).ok
+        result = await agent.stop_actions()
+        assert not result["stopped"] and result["pending"] and server.goals[1]["state"] == "running"
+    finally:
+        await agent.stop()

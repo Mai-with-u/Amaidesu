@@ -104,6 +104,11 @@ class AgentStopResponse(BaseModel):
     """急停响应"""
 
     stopped: bool
+    message: str | None = None
+    stopping: list[str] | None = None
+    completed: list[str] | None = None
+    pending: list[str] | None = None
+    cancelled: list[str] | None = None
 
 
 class AgentDelegateRequest(BaseModel):

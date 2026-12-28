@@ -131,7 +131,8 @@ class AgentControl:
         if not stopped:
             logger.info(f"stop_actions: Agent '{name}' 不支持急停")
             return {"ok": False, "error": "not_supported", "message": f"Agent '{name}' 不支持急停"}
-        return {"ok": True, "stopped": True}
+        # 操作受理和动作已停分别回报。只提供布尔结果的执行者直接返回停止确认。
+        return {"ok": True, **(stopped if isinstance(stopped, dict) else {"stopped": stopped})}
 
     async def delegate(
         self,

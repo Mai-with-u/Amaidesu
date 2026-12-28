@@ -585,12 +585,14 @@ async function confirmEmergencyStop(): Promise<void> {
   if (!name) return;
   emergencyStopLoading.value = true;
   try {
-    await agentsApi.stopAgent(
+    const { data } = await agentsApi.stopAgent(
       name,
       emergencyStopReason.value,
       emergencyStopCancelDelegations.value,
     );
-    ElMessage.success('已叫停');
+    // 运营看到游戏实际停手结果，撤回超时也保留待核实提示。
+    if (data.stopped) ElMessage.success(data.message || '已叫停');
+    else ElMessage.warning(data.message || '已受理，尚未确认停手');
     emergencyStopVisible.value = false;
   } catch (error) {
     ElMessage.error(getApiErrorMessage(error, '急停失败'));

@@ -721,7 +721,15 @@ class GoalTrackMixin:
         save_id, save_name = self._world.save_fields()
         await self._save_work_docs_for(save_id, save_name)
 
-    async def _save_work_docs_for(self, save_id: str, save_name: str = "") -> None:
+    def _work_docs_snapshot(self):
+        return dict(
+            notebook=self._mc_state.notebook,
+            todos=self._mc_state.todo_doc()["todos"],
+            pinned_rules=list(self._mc_state.pinned_rules),
+            updated_session_id=self._current_session_id,
+        )
+
+    async def _save_work_docs_for(self, save_id: str, save_name: str = "", *, snapshot=None) -> None:
         if self._work_docs_repo is None or not save_id:
             return
         try:
@@ -729,12 +737,10 @@ class GoalTrackMixin:
                 game=_GAME,
                 save_id=save_id,
                 save_name=save_name,
-                notebook=self._mc_state.notebook,
-                todos=self._mc_state.todo_doc()["todos"],
-                pinned_rules=list(self._mc_state.pinned_rules),
-                updated_session_id=self._current_session_id,
+                **(snapshot or self._work_docs_snapshot()),
             )
-            self._mc_state.dirty = False
+            if snapshot is None or snapshot == self._work_docs_snapshot():
+                self._mc_state.dirty = False
         except Exception as exc:  # noqa: BLE001 - 写库失败保留内存态，下次修改再试
             self._logger.warning(f"写存档工作文档失败（{save_id}）", exc=exc)
 

@@ -740,3 +740,21 @@ async def test_autonomous_lead_shelves_then_redelivers_same_work():
     assert target.received[-1][0] == first and target.progress_note in target.received[-1][1]
     assert read_board(local.task_records, "agent_b").in_hand.deliveries == 2
     await local.bus.cleanup()
+
+
+async def test_replace_seen_empty_cannot_cancel_concurrent_first_delivery():
+    releases = []
+
+    async def release(key, **kwargs):
+        releases.append(key)
+        return "进行到一半"
+
+    target = SimpleNamespace(name="minecraft", receive_delegation=lambda **kwargs: None, release_delegation=release)
+    core = DelegationCore(MagicMock(), TaskRecords())
+    async with core._lock_of(target.name):
+        first = asyncio.create_task(core.accept(target, "砍树", "streamer"))
+        second = asyncio.create_task(core.accept(target, "挖矿", "operator", when_busy="replace", current="drop"))
+        await asyncio.sleep(0)
+    accepted, rejected = await asyncio.gather(first, second)
+    assert accepted.ok and not rejected.ok and not releases
+    assert core.board_of(target.name).in_hand.task_id == accepted.task_id

@@ -582,6 +582,7 @@ class MinecraftAgent(
         self._work = GameWork(work_path)
         self._visit_ready = False
         self._sending: set[str] = set()
+        self._cleanup_tasks: set[asyncio.Task] = set()
         self._release_epoch: int = 0
         # 任务被 replace 替换收手时生成的紧凑交接摘要：供紧接其后的 _start_new_task 带入新任务开头，
         # 避免换活清历史后忘记几秒前刚建的设施或刚丢出的物品；正常交付后为空，新任务照常干净开局。

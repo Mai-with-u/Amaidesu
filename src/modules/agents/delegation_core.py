@@ -101,6 +101,11 @@ def _emit_prompted(event_bus: Any, *, target: str, content: str, source: str) ->
     loop.create_task(_send())
 
 
+def _delivery(item: BoardItem | None):
+    # 空位也是调用方看见的一种状态。排队等锁期间新送达的工作不在原决定内。
+    return (item.task_id, item.deliveries, item.in_hand) if item else None
+
+
 def _merge_progress(caller_note: str, executor_note: str) -> str:
     """合并发起方补充的进度与执行方收手回报的进度（同文不重复）。"""
     left = caller_note.strip()
@@ -836,11 +841,7 @@ class DelegationCore:
             if executor in self._leading:
                 return _DelegationOutcome(ok=False, error="game_in_lead", message="正在自主主控，尚未接收委派")
             board = read_board(self._task_records, executor)
-            if expected and (
-                not board.in_hand
-                or board.in_hand.task_id != expected.task_id
-                or board.in_hand.deliveries != expected.deliveries
-            ):
+            if mode == "replace" and _delivery(expected) != _delivery(board.in_hand):
                 return _DelegationOutcome(ok=False, error="refused", message="正在执行的委派已经变化，请重新查看")
             picked: Optional[BoardItem] = None
             if item_ref.strip():
@@ -1111,12 +1112,7 @@ class DelegationCore:
         async with self._lock_of(executor):
             board = read_board(self._task_records, executor)
             found = find_item(board, ref)
-            if found and (
-                not expected
-                or found.task_id != expected.task_id
-                or found.deliveries != expected.deliveries
-                or found.in_hand != expected.in_hand
-            ):
+            if found and (_delivery(found) != _delivery(expected)):
                 return _SettleOutcome(ok=False, error="refused", message="委派已交接，请重新查看")
 
             if found is None:

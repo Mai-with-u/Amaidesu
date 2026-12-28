@@ -146,6 +146,7 @@ async def test_second_drawing_call_is_rejected_while_first_is_running() -> None:
     agent.receive_delegation(instruction="画两张图纸", task_id="d-1")
     await _wait_until(lambda: agent._drawing_builder.in_progress(), timeout=5)
     await _wait_until(lambda: any("还在画" in _texts(seen) and _drawing_called(seen) for seen in llm.seen), timeout=5)
+    assert "生成" in await agent._handle_report("delivery", "房子画好了", "")
     gate.set()
     await agent.stop()
 

@@ -75,7 +75,7 @@ async def test_stop_actions_injects_reason_and_keeps_delegations_by_default() ->
     await agent._submit_action(EXECUTE, {"goal": {"ability": "gather", "purpose": "挖铁矿"}})
     agent._delegations.absorb("deleg_9")
 
-    assert await agent.stop_actions("别再挖了，来门口接待") is True
+    assert (await agent.stop_actions("别再挖了，来门口接待"))["stopped"] is True
 
     assert server.goals[1]["result"]["status"] == "cancelled"
     contents = [item[1] for item in agent._wake_queue if isinstance(item, tuple)]
@@ -92,7 +92,7 @@ async def test_stop_actions_without_reason_uses_plain_notice() -> None:
     server = FakeMaicraft()
     agent, _llm, _bus = await make_minecraft_agent(server, _script_good)
 
-    assert await agent.stop_actions() is True
+    assert (await agent.stop_actions())["stopped"] is True
     contents = [item[1] for item in agent._wake_queue if isinstance(item, tuple)]
     assert any(content == "[系统] 操作员叫停了当前动作。" for content in contents)
     await agent.stop()
@@ -104,7 +104,7 @@ async def test_stop_actions_with_cancel_delegations_revokes_tracked_delegations(
     agent, _llm, bus = await make_minecraft_agent(server, _script_good)
     agent._delegations.absorb("deleg_9")
 
-    assert await agent.stop_actions("", cancel_delegations=True) is True
+    assert (await agent.stop_actions("", cancel_delegations=True))["stopped"] is True
 
     assert agent._delegations.tracked_ids() == ()
     assert _receipts(bus)[-1].message == "游戏里的动作被叫停了：当时没有在跑的目标；手上的活也撤了"

@@ -40,7 +40,7 @@ class GameWork:
         self.work = ""
         self.execution = ""
         self.instruction = ""
-        self.seen = {}
+        self.views: dict[int, Record] = {}
         self.conflicts = self._read("conflict")
         self.retry = {}
         self.take("", "")
@@ -95,7 +95,7 @@ class GameWork:
         if play == self.play and self.identity != {"world": world, "uuid": player}:
             return False
         if play != self.play:
-            self.seen.clear()
+            self.views.clear()
             # 目标号只在本现场解释。重进同一世界的旧记录仅供核对，不能自动认领。
             self.goals = {
                 key: json.loads(value)
@@ -126,10 +126,28 @@ class GameWork:
         # 列表只用来绑定模型见过的修订，摘要不能替代完整结果。
         for item in data.get("goals", [data]):
             if item.get("play_id") == self.play and item.get("revision") and item.get("goal_id"):
-                self.seen[item["goal_id"]] = max(item["revision"], self.seen.get(item["goal_id"], 0))
+                gid = item["goal_id"]
+                if item["revision"] >= self.views.get(gid, {}).get("revision", 0):
+                    self.views[gid] = {
+                        k: item[k]
+                        for k in ("goal_id", "revision", "state", "question", "ability", "stopping_for")
+                        if k in item
+                    }
+
+    def decision(self) -> dict[int, Record]:
+        # 每轮拿一份只读的现场依据。后台只替换条目，不能把旧回答移到下一问。
+        return {gid: item for gid, item in self.views.items() if item.get("state") != "finished"}
 
     def start(
-        self, name: str, args: Record, *, purpose: str, round_id: str, call_id: str, source: str = "minecraft-react"
+        self,
+        name: str,
+        args: Record,
+        *,
+        purpose: str,
+        round_id: str,
+        call_id: str,
+        source: str = "minecraft-react",
+        decision: dict[int, Record] | None = None,
     ) -> Record:
         key = uuid4().hex
         wire = {k: v for k, v in args.items() if k not in ("owner_key", "target_key", "request_key", "work_role")}
@@ -142,7 +160,12 @@ class GameWork:
         if operation != "execute":
             if operation not in ("pause", "resume", "answer", "cancel"):
                 raise ValueError("核实与撤回由宿主按原请求处理")
-            revision = args.get("revision") or self.seen.get(gid)
+            view = (decision or {}).get(gid, {})
+            revision = args.get("revision", view.get("revision"))
+            if decision is not None and (
+                revision != view.get("revision") or (operation == "answer" and not view.get("question"))
+            ):
+                raise ValueError("请按本轮看见的问题和修订操作")
             if revision is None:
                 raise ValueError("请先查看该目标及其当前问题，再决定怎样控制")
             wire["revision"] = revision
@@ -150,9 +173,10 @@ class GameWork:
             if owner:
                 wire["owner_key"] = owner["key"]
         replacement = args.get("replace")
-        if isinstance(replacement, dict) and "revision" not in replacement:
-            revision = self.seen.get(replacement.get("goal_id"))
-            if not revision:
+        if isinstance(replacement, dict):
+            expected = (decision or {}).get(replacement.get("goal_id"), {}).get("revision")
+            revision = replacement.get("revision", expected)
+            if not revision or (decision is not None and revision != expected):
                 raise ValueError("请先查看要替换的主目标")
             wire["replace"] = {**replacement, "revision": revision}
         record = dict(
@@ -296,6 +320,7 @@ class GameWork:
             self.db.execute("DELETE FROM game_work WHERE kind='conflict' AND id=?", (ref,))
         if data == old:
             return None
+        self.remember_view(data)
         self.goals[ref] = data
         self._save("goal", ref, data)
         if data.get("state") == "finished":

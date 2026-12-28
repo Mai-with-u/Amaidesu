@@ -47,7 +47,8 @@ class ActionMixin:
         self, name: str, args: Record, *, round_id: str = "", source: str = "minecraft-react", role: str | None = None
     ) -> MaicraftReply:
         work = self._work
-        epoch, execution, call_id = issuing.get() or (self._release_epoch, work.execution, "")
+        origin = issuing.get()
+        epoch, execution, call_id = origin[:3] if origin else (self._release_epoch, work.execution, "")
         role = role or ("interaction" if self._interaction_only else args.get("work_role", "work"))
         if not self._live_active:
             return refused("已经收工，未执行")
@@ -74,7 +75,15 @@ class ActionMixin:
         ):
             return refused("此前操作的受理情况尚未核实，先查看现场，不能重复动手")
         try:
-            record = work.start(name, args, purpose=role, round_id=round_id, call_id=call_id, source=source)
+            record = work.start(
+                name,
+                args,
+                purpose=role,
+                round_id=round_id,
+                call_id=call_id,
+                source=source,
+                decision=origin[3] if origin else None,
+            )
         except ValueError as exc:
             return refused(str(exc))
         key = record["key"]
@@ -223,8 +232,26 @@ class ActionMixin:
                     work.delivered(data)
 
     async def _withdraw_actions(self, work_id: str | None = None) -> GoalStopOutcome:
+        return await self._withdraw(self._retire(work_id))
+
+    def _retire(self, work_id: str | None) -> list[Record]:
+        # 在交接决定内截取原请求，后台运行时即使同件重新送达也不扩大撤回范围。
         records = self._work.selected(work_id)
         self._work.retract(records)
+        return records
+
+    def _background_cleanup(self, operation) -> None:
+        async def run():
+            try:
+                await operation
+            except Exception as exc:
+                self._logger.warning(f"交接收尾仍待核实：{exc}")
+
+        task = asyncio.create_task(run())
+        self._cleanup_tasks.add(task)
+        task.add_done_callback(self._cleanup_tasks.discard)
+
+    async def _withdraw(self, records: list[Record]) -> GoalStopOutcome:
         outcome = GoalStopOutcome()
 
         async def withdraw(record: Record) -> None:

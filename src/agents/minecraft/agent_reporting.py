@@ -158,6 +158,8 @@ class ReportingMixin:
         current = issuing.get()
         if current and current[:2] != (self._release_epoch, self._work.execution):
             return "本次执行已结束，不能提交交付"
+        if kind == "delivery" and self._drawing_builder.in_progress():
+            return "本件图纸仍在生成，等设计提交结果或先上报困难"
         requests = [r for r in self._work.selected(self._work.work) if r["role"] != "interaction"]
         if kind == "delivery" and any(r["status"] == "pending" for r in requests):
             return "本件动作的效果仍待核实，请先查看现场或说明困难"
@@ -177,6 +179,8 @@ class ReportingMixin:
             self._set_open_question("")
             self._wait_progress.clear_timers()
             self._delegations.finish("succeeded", summary=f"{kind}: {content}")
+            # 保留已提交互动的观察关系，旧协程不能再借已交付工作发起新动作。
+            self._work.take("", "")
         else:
             # 报卡住：这次问的就是在等主播回答的问题（叫醒后遇到新卡点再报，就换成新的问题）
             self._set_open_question(f"{kind}: {content}")

@@ -50,6 +50,7 @@ export interface AgentCancelTaskResponse {
 
 /** Agent 急停响应（停掉所有在跑目标；Agent 不存在 404，不支持急停 409） */
 export interface AgentStopResponse {
+  message?: string;
   stopped: boolean;
 }
 

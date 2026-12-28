@@ -310,7 +310,7 @@ class BaseAgent(abc.ABC):
         """解除运营急停，未接入的 Agent 不接受该指令。"""
         return False
 
-    async def stop_actions(self, reason: str = "", *, cancel_delegations: bool = False) -> bool:
+    async def stop_actions(self, reason: str = "", *, cancel_delegations: bool = False) -> bool | dict:
         """急停入口（控制接口异步直调；**默认拒收**）。
 
         语义：停掉本 Agent 当前所有在跑目标并注入一条叫停理由（含原文，

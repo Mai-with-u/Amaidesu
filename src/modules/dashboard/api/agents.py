@@ -345,6 +345,7 @@ async def resume_agent_actions(name: str, control: AgentControlDep) -> dict:
 @router.post(
     "/{name}/stop",
     response_model=AgentStopResponse,
+    response_model_exclude_none=True,
     summary="急停 Agent（停掉所有在跑目标 + 注入叫停理由，默认不撤委派单）",
 )
 async def stop_agent(
@@ -359,7 +360,7 @@ async def stop_agent(
     if not result["ok"]:
         code = 404 if result["error"] == "agent_not_found" else 409
         raise HTTPException(status_code=code, detail=result["message"])
-    return AgentStopResponse(stopped=True)
+    return AgentStopResponse(**{k: v for k, v in result.items() if k != "ok"})
 
 
 @router.post(
