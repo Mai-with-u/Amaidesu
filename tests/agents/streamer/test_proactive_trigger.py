@@ -276,8 +276,8 @@ def test_rundown_ready_yields_to_waiting_viewer_batch_up_to_a_cap() -> None:
 
 
 def test_rundown_pending_follows_segment_type_not_runtime_lead() -> None:
-    """rundown_pending 按段类型归当场主控：游戏段不唤醒主播（含主控切换未完成的竞态窗口），杂谈段照常立即触发。"""
-    trigger = _trigger()
+    """rundown_pending 按段类型归当场主控：游戏段不唤醒主播（含主控切换未完成的竞态窗口同样适用），杂谈段照常立即触发。"""
+    trigger = ProactiveTrigger(StreamerProactiveConfig(enabled=True), game_lead_self_wake_ms=0)
     room = _Room(last_speech_ms=1_000_000)
 
     # 游戏段：无论运行时主控是否已切到游戏侧（开播瞬间主控切换未完成的竞态窗口同样适用），都不唤醒主播
@@ -340,7 +340,7 @@ def test_rundown_ready_follows_segment_type_gate_like_rundown_pending() -> None:
 
 def test_overdue_alarm_does_not_wake_streamer_in_game_lead_non_talk() -> None:
     """环节超时闹钟归当场主控：游戏主控态非杂谈段不唤醒主播 Planner，杂谈段与主播主控态照常触发。"""
-    trigger = _trigger()
+    trigger = ProactiveTrigger(StreamerProactiveConfig(enabled=True), game_lead_self_wake_ms=0)
     room = _Room(last_speech_ms=1_000_000)
     # 游戏主控态（非杂谈段）：闹钟不唤醒主播，环节推进归游戏侧；被拦下的 tick 不消耗冷却时刻
     assert (
@@ -360,10 +360,99 @@ def test_overdue_alarm_does_not_wake_streamer_in_game_lead_non_talk() -> None:
 
 def test_game_lead_idle_fallback_defaults_to_disabled_and_guards_game_pending() -> None:
     """ProactiveTrigger 游戏主控冷场兜底默认关闭（0），且游戏主控态纵深拦截 game_pending 不唤醒主播。"""
-    trigger = _trigger()
+    trigger = ProactiveTrigger(StreamerProactiveConfig(enabled=True), game_lead_self_wake_ms=0)
     room = _Room(last_speech_ms=1_000_000)
-    # 默认关闭主播侧冷场兜底（移交前线游戏侧承接静默暖场）
+    # 默认关闭主播侧冷场兜底（移交前线游戏侧承接静默暖场）；自醒关掉后主控期整段无触发
     assert trigger.should_trigger(room, now_ms=2_000_000, in_game_lead=True) is None
     # 游戏主控态下 game_pending 被纵深守卫拦截；主播主控态照常立即触发
     assert trigger.should_trigger(room, now_ms=1_010_000, game_pending=True, in_game_lead=True) is None
     assert trigger.should_trigger(room, now_ms=1_010_000, game_pending=True, in_game_lead=False) is TriggerKind.GAME
+
+
+def test_game_lead_self_wake_fires_every_interval_regardless_of_recent_speech() -> None:
+    """游戏主控自醒每到间隔就起一轮，与是否刚开过口无关；沉默轮占掉一个间隔不连跑。"""
+    trigger = _trigger()
+    room = _Room(last_speech_ms=None)
+    lead_start = 1_000_000
+    # 刚开播 5 秒（< 默认 5 分钟）：不开窗
+    assert trigger.should_trigger(room, lead_start + 5_000, in_game_lead=True, lead_since_ms=lead_start) is None
+    # 进主控满 5 分钟到点开窗——即使她 1 分钟前刚解说出过声（冷场兜底等不到这个场景）
+    trigger.record_trigger(TriggerKind.EXTERNAL, lead_start + 240_000)
+    room_spoke = _Room(last_speech_ms=lead_start + 240_000)
+    assert (
+        trigger.should_trigger(room_spoke, lead_start + 300_000, in_game_lead=True, lead_since_ms=lead_start)
+        is TriggerKind.GAME_LEAD_SELF_WAKE
+    )
+    # 该轮沉默收尾后（record_silent_round 不影响自醒计时），下一 tick 不立刻再开
+    trigger.record_silent_round(lead_start + 300_000)
+    assert trigger.should_trigger(room_spoke, lead_start + 300_001, in_game_lead=True, lead_since_ms=lead_start) is None
+    # 满下一个间隔再开一轮
+    assert (
+        trigger.should_trigger(room_spoke, lead_start + 600_000, in_game_lead=True, lead_since_ms=lead_start)
+        is TriggerKind.GAME_LEAD_SELF_WAKE
+    )
+    # 主控退出再进入：基线取本次进主控起算，换主控瞬间不起轮，满一个间隔才开
+    reenter_ms = lead_start + 1_000_000
+    assert trigger.should_trigger(room_spoke, reenter_ms + 60_000, in_game_lead=True, lead_since_ms=reenter_ms) is None
+    assert (
+        trigger.should_trigger(room_spoke, reenter_ms + 300_000, in_game_lead=True, lead_since_ms=reenter_ms)
+        is TriggerKind.GAME_LEAD_SELF_WAKE
+    )
+
+
+def test_game_lead_self_wake_disabled_at_zero_and_yields_to_batched_danmaku() -> None:
+    """自醒间隔配 0 关闭；攒批观众弹幕在场时让路等下一个 tick。"""
+    disabled = ProactiveTrigger(StreamerProactiveConfig(enabled=True), game_lead_self_wake_ms=0)
+    room = _Room(last_speech_ms=None)
+    assert disabled.should_trigger(room, 1_000_000, in_game_lead=True, lead_since_ms=700_000) is None
+
+    trigger = _trigger()
+    lead_start = 1_000_000
+    # 到点但观众弹幕正在攒批：让弹幕批先走
+    assert (
+        trigger.should_trigger(
+            room,
+            lead_start + 300_000,
+            in_game_lead=True,
+            lead_since_ms=lead_start,
+            viewer_waiting_since_ms=lead_start + 299_000,
+        )
+        is None
+    )
+    # 让路上限一过，自醒照常开窗
+    assert (
+        trigger.should_trigger(
+            room,
+            lead_start + 300_000,
+            in_game_lead=True,
+            lead_since_ms=lead_start,
+            viewer_waiting_since_ms=lead_start + 100_000,
+        )
+        is TriggerKind.GAME_LEAD_SELF_WAKE
+    )
+
+
+def test_game_lead_idle_fallback_and_self_wake_share_the_wake_baseline() -> None:
+    """冷场兜底轮同样推进自醒基线：间隔边界不会背靠背连开两轮。"""
+    trigger = ProactiveTrigger(
+        StreamerProactiveConfig(enabled=True),
+        game_lead_idle_fallback_ms=50_000,
+        game_lead_self_wake_ms=300_000,
+    )
+    lead_start = 1_000_000
+    # 连续无声满 50s：冷场兜底先行
+    assert (
+        trigger.should_trigger(_Room(None), lead_start + 50_000, in_game_lead=True, lead_since_ms=lead_start)
+        is TriggerKind.GAME_LEAD_IDLE_FALLBACK
+    )
+    # 兜底轮开口（基线推进 + 出声刷新）：下一个 tick 两源都不再开窗
+    trigger.record_trigger(TriggerKind.GAME_LEAD_IDLE_FALLBACK, lead_start + 50_000)
+    spoke_room = _Room(last_speech_ms=lead_start + 50_000)
+    assert trigger.should_trigger(spoke_room, lead_start + 50_001, in_game_lead=True, lead_since_ms=lead_start) is None
+    # 自醒与兜底共用同一基线：距兜底轮满一个自醒间隔、且因刚解说出声兜底够不到连续无声阈值时，
+    # 由自醒起轮——这正是冷场兜底等不到、自醒补上的场景
+    spoke_room = _Room(last_speech_ms=lead_start + 344_000)
+    assert (
+        trigger.should_trigger(spoke_room, lead_start + 350_000, in_game_lead=True, lead_since_ms=lead_start)
+        is TriggerKind.GAME_LEAD_SELF_WAKE
+    )

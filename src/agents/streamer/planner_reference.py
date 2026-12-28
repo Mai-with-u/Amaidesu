@@ -304,6 +304,7 @@ class ReferenceAssembler:
         resume_window = trigger_cause is not None and trigger_cause.kind is TriggerKind.RESUME
         wrapup_phase = self._round_wrapup_phase()
         idle_fallback_window = trigger_cause is not None and trigger_cause.kind is TriggerKind.GAME_LEAD_IDLE_FALLBACK
+        self_wake_window = trigger_cause is not None and trigger_cause.kind is TriggerKind.GAME_LEAD_SELF_WAKE
         wrapup_active = self._read_wrapup_active()
         lines: List[str] = []
         if forced and not (signoff_window or resume_window or wrapup_phase is not None):
@@ -344,6 +345,14 @@ class ReferenceAssembler:
                 "仅当存在值得分享的近期变化、未接过的房间动态或确有新话头时才和观众轻松暖一句，"
                 "不干预或指挥游戏行动；若本回合无弹幕、无新进房、无可用话题卡且游戏处于常规推进，"
                 "保持沉默完全合适，不必硬聊或反复展开静态背景设定。"
+            )
+        elif self_wake_window:
+            # 游戏主控低频自醒：不是回弹幕的轮次——没人找她说话，到了自醒间隔主动
+            # 想一遍眼下的事；对正在做的事有本场没说过的看法可以开口，没有就沉默
+            lines.append(
+                "【情境】游戏正由她自主推进中，这一轮是到自醒间隔主动起的思考窗，不是回应弹幕："
+                "对着参考段核一眼眼下正在做的事，若对它有本场还没说过的看法、疑惑或联想，"
+                "可以开口讲（照增量检验判断）；没有要说的就自然沉默结束本轮，不必硬找话。"
             )
         elif proactive:
             # 主动窗按当前实际装配说明触发来源与可选行动：没接委派游戏时不提委派与游戏工作日志，

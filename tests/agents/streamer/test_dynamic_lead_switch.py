@@ -319,6 +319,7 @@ def test_proactive_trigger_skips_rundown_ready_and_uses_idle_fallback_in_game_le
     trigger = ProactiveTrigger(
         StreamerProactiveConfig(enabled=True, rundown_ready_interval_ms=15_000, rundown_think_lead_ms=5_000),
         game_lead_idle_fallback_ms=50_000,
+        game_lead_self_wake_ms=0,
     )
     room = RoomState()
     t0 = 1_000_000

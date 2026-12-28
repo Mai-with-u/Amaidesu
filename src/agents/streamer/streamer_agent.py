@@ -472,6 +472,7 @@ class StreamerAgent(
         self._proactive_trigger = ProactiveTrigger(
             config.proactive,
             game_lead_idle_fallback_ms=config.game_lead_idle_fallback_ms,
+            game_lead_self_wake_ms=config.game_lead_self_wake_ms,
         )
         # 单槽跨轮工作便签（进程内内存态，带自然过期与场次清空；只记等待意图与下一步打算）
         self._working_note = WorkingNoteStore(clock=self._clock)

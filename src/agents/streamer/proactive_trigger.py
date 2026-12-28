@@ -103,7 +103,13 @@ _HOURLY_WINDOW_MS: int = 3_600_000
 # hourly 额度——自己绕过上限的来源不该占别人的额度（否则话痨期几十个流程单
 # 窗把额度用满，冷场/定时触发在此后一小时内全被上限扣死）。
 _UNCAPPED_KINDS = frozenset(
-    {TriggerKind.RUNDOWN, TriggerKind.GAME, TriggerKind.REMINDER, TriggerKind.GAME_LEAD_IDLE_FALLBACK}
+    {
+        TriggerKind.RUNDOWN,
+        TriggerKind.GAME,
+        TriggerKind.REMINDER,
+        TriggerKind.GAME_LEAD_IDLE_FALLBACK,
+        TriggerKind.GAME_LEAD_SELF_WAKE,
+    }
 )
 
 
@@ -120,6 +126,7 @@ class ProactiveTrigger:
         config: StreamerProactiveConfig,
         *,
         game_lead_idle_fallback_ms: int = 0,
+        game_lead_self_wake_ms: int = 300_000,
     ) -> None:
         """注入 proactive 子配置（字段默认值即"未配置降级"，在 Schema 一处表达）。"""
         self._enabled: bool = config.enabled
@@ -146,6 +153,9 @@ class ProactiveTrigger:
         self._ready_yield_max_ms: int = config.rundown_ready_yield_max_ms
         # 游戏主控态下全场连续无声超过该时长才由主播轻从侧暖一句闲话（毫秒）
         self._game_lead_idle_fallback_ms: int = max(0, int(game_lead_idle_fallback_ms))
+        # 游戏主控态下每隔该时长主动起一轮规划器思考（毫秒；0 = 关闭）。该轮照增量检验
+        # 自定开口与沉默，沉默轮同样占掉一个间隔，不会连着 tick 空跑
+        self._game_lead_self_wake_ms: int = max(0, int(game_lead_self_wake_ms))
 
         # 运行期状态
         # 上次主动触发时刻（None = 尚未触发过）。仅 schedule 判定读取；
@@ -163,6 +173,9 @@ class ProactiveTrigger:
         # True = 即时信号（发言放行不限速），False = 环节内持续产出（限速）。
         # 默认 True：未走 should_trigger 判定直接开 rundown 窗的调用方按即时信号对待。
         self._last_rundown_immediate: bool = True
+        # 上次游戏主控自醒判定时刻（None = 本段主控尚未自醒过）。冷场兜底轮同样推进它：
+        # 两种主控期唤醒共用一个间隔基线，间隔边界不会背靠背连开两轮
+        self._last_self_wake_ms: int | None = None
 
     # ------------------------------------------------------------------
     # 公共 API
@@ -317,16 +330,26 @@ class ProactiveTrigger:
                 self._last_rundown_immediate = True
                 return TriggerKind.RUNDOWN
 
-        # 游戏主控态下：停用高频 rundown_ready / schedule / 常规 cold，改为低频冷场兜底。
-        # 只有全场连续无声（解说、即时反应、观众回复均推进 last_speech_ms）达到阈值时才允许主播暖一句闲话。
+        # 游戏主控态下：停用高频 rundown_ready / schedule / 常规 cold，改为低频冷场兜底
+        # 与低频自醒思考。冷场兜底只在全场连续无声（解说、即时反应、观众回复均推进
+        # last_speech_ms）达到阈值时暖一句；自醒思考则与是否刚开过口无关，每到间隔就给
+        # 规划器一轮开口机会（说不说由该轮按增量检验自定）。两种唤醒共用自醒间隔基线，
+        # 间隔边界不会背靠背连开两轮。
         if in_game_lead:
-            if self._game_lead_idle_fallback_allowed(
+            fallback_due = self._game_lead_idle_fallback_allowed(
                 last_speech_ms,
                 now_ms,
                 viewer_waiting_since_ms=viewer_waiting_since_ms,
                 lead_since_ms=lead_since_ms,
-            ):
-                return TriggerKind.GAME_LEAD_IDLE_FALLBACK
+            )
+            wake_due = self._game_lead_self_wake_allowed(
+                now_ms,
+                lead_since_ms=lead_since_ms,
+                viewer_waiting_since_ms=viewer_waiting_since_ms,
+            )
+            if fallback_due or wake_due:
+                self._last_self_wake_ms = now_ms
+                return TriggerKind.GAME_LEAD_IDLE_FALLBACK if fallback_due else TriggerKind.GAME_LEAD_SELF_WAKE
             return None
 
         # rundown_ready：环节内持续产出机会——内容推进信号，绕过公共三道前置
@@ -472,6 +495,31 @@ class ProactiveTrigger:
         if reference_ms is None:
             return True
         return (now_ms - reference_ms) >= self._game_lead_idle_fallback_ms
+
+    def _game_lead_self_wake_allowed(
+        self,
+        now_ms: int,
+        *,
+        lead_since_ms: int | None,
+        viewer_waiting_since_ms: int | None,
+    ) -> bool:
+        """游戏主控态低频自醒判定：距上次自醒（或本次进主控）满间隔即开一轮思考。
+
+        与是否刚开过口无关——解说链路持续出声时冷场兜底永远等不到连续无声阈值，
+        自醒轮补上"她对本场的事有自己的看法"这类增量没有出口的洞；该轮说不说由
+        规划器按增量检验自定。基线取上次自醒与本次进主控中较新者：主控退出再进入
+        时按重新进主控起算，不在换主控瞬间立即起轮。
+        """
+        if self._game_lead_self_wake_ms <= 0:
+            return False
+        # 观众弹幕正在攒批：先让弹幕批放行，自醒等下一个 tick
+        if viewer_waiting_since_ms is not None and (now_ms - viewer_waiting_since_ms) < self._ready_yield_max_ms:
+            return False
+        candidates = [t for t in (self._last_self_wake_ms, lead_since_ms) if t is not None]
+        if not candidates:
+            return True
+        reference_ms = max(candidates)
+        return (now_ms - reference_ms) >= self._game_lead_self_wake_ms
 
     def _topic_available(self, room_state: Any, now_ms: int) -> bool:
         """判定当前话题是否满足 ``topic_required`` 约束。

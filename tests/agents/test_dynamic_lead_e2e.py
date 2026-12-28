@@ -730,6 +730,7 @@ async def test_e2e_silence_nudge_wakes_minecraft_commentary_with_zero_planner_wa
         ),
         streamer_sections={
             "game_lead_idle_fallback_ms": 0,
+            "game_lead_self_wake_ms": 0,
             "game_lead_silence_nudge_ms": 75_000,
             "proactive": {"enabled": True},
         },
@@ -1171,6 +1172,7 @@ async def test_e2e_game_lead_rundown_overdue_nudges_real_minecraft_agent(
         rundown=play_then_play_rundown(),
         streamer_sections={
             "game_lead_silence_nudge_ms": 0,
+            "game_lead_self_wake_ms": 0,
             "proactive": {
                 "enabled": True,
                 "rundown_overdue_interval_ms": 300_000,

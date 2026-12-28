@@ -339,17 +339,18 @@ async def test_game_commentary_direct_to_replier_debounce_speech_emit_and_spoken
         assert "（当前无流程单）" in prompt_text
         assert len(speech_events) == 2 and speech_events[1].emotion == "scared"
         assert agent.room_state.last_speech_ms == clock()
-        # 解说播出复位了冷场兜底计时器：40s 后仍不触发冷场兜底
+        # 解说播出复位了冷场兜底计时器：40s 后仍不触发冷场兜底（lead_since_ms 传当前时刻，
+        # 自醒按进主控基线计、距首个间隔尚远，不干扰本断言）
         assert (
             agent._proactive_trigger.should_trigger(
-                agent.room_state, clock() + 40_000, rundown_ready=True, in_game_lead=True
+                agent.room_state, clock() + 40_000, rundown_ready=True, in_game_lead=True, lead_since_ms=clock()
             )
             is None
         )
         # 满 50s 后才触发
         assert (
             agent._proactive_trigger.should_trigger(
-                agent.room_state, clock() + 50_000, rundown_ready=True, in_game_lead=True
+                agent.room_state, clock() + 50_000, rundown_ready=True, in_game_lead=True, lead_since_ms=clock()
             )
             is TriggerKind.GAME_LEAD_IDLE_FALLBACK
         )
@@ -936,6 +937,7 @@ async def test_game_lead_silence_nudge_triggers_after_threshold_respects_cooldow
         sections={
             "proactive": {"enabled": True},
             "game_lead_idle_fallback_ms": 0,
+            "game_lead_self_wake_ms": 0,
             "game_lead_silence_nudge_ms": 75_000,
         },
     )
@@ -1052,7 +1054,10 @@ async def test_game_lead_rundown_overdue_pushes_throttled_nudge_without_waking_s
     env = make_streamer_lead_env(
         prompts,
         rundown=multi_stage_rundown,
-        sections={"proactive": {"enabled": True, "rundown_overdue_interval_ms": 300_000}},
+        sections={
+            "proactive": {"enabled": True, "rundown_overdue_interval_ms": 300_000},
+            "game_lead_self_wake_ms": 0,
+        },
     )
     await start_streamer_lead_env(env)
     clock, game, agent, round_exec = env.clock, env.game, env.agent, env.round_executor
@@ -1103,7 +1108,10 @@ async def test_game_lead_rundown_overdue_pushes_throttled_nudge_without_waking_s
     env2 = make_streamer_lead_env(
         prompts,
         rundown=single_play_rundown,
-        sections={"proactive": {"enabled": True, "rundown_overdue_interval_ms": 300_000}},
+        sections={
+            "proactive": {"enabled": True, "rundown_overdue_interval_ms": 300_000},
+            "game_lead_self_wake_ms": 0,
+        },
     )
     await start_streamer_lead_env(env2)
     try:

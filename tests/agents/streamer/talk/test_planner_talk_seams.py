@@ -268,11 +268,11 @@ async def test_planner_passes_talk_mode_and_collects_beat_done_and_card_id(promp
 
 
 def test_reply_tool_spec_talk_marker_matches_prompt_vocabulary(prompts: Any) -> None:
-    """回复工具 is_novel 参数说明里的【刚聊开的话头】叫法与提示词工作台渲染的段名一致（同一概念同一个词）。"""
+    """回复工具 is_novel 参数说明与系统提示词模板对"本场没说过的看法"这一增量类用同一个说法（同一概念同一个词）。"""
     reply_props = build_reply_tool_spec().parameters_schema["properties"]
-    assert "【刚聊开的话头】" in reply_props["is_novel"]["description"]
+    assert "本场没说过的看法" in reply_props["is_novel"]["description"]
 
-    # 参考段与工具说明共用同一个段名；段名由 talk 工作台代码渲染，这里核对提示词模板写的是同一个词
+    # 工具说明与提示词模板是同一规则的两个人脸；模板里增量检验条款写的是同一个词
     planner_text = prompts.render(
         "amaidesu_planner_react",
         bot_name="麦麦",
@@ -283,7 +283,7 @@ def test_reply_tool_spec_talk_marker_matches_prompt_vocabulary(prompts: Any) -> 
         game_rules="",
         social_fact_step="",
     )
-    assert "【刚聊开的话头】" in planner_text
+    assert "本场没说过的看法" in planner_text
 
 
 class _MinecraftGuideStub(BaseToolProvider):

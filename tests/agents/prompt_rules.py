@@ -260,15 +260,19 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="template:amaidesu_planner_react",
         required=("有人更正或宣布不用做了，按作废处理", "口头认账"),
     ),
+    # 放宽（2026-12-28 两件套 B1）：边玩边说的增量从"只认事实上的新"放宽为两类——
+    # 事实上的新 + 本场没说过的看法（依据本轮事实与人设，不编造没发生的事）；
+    # 防复述的封锁面不变（换说法换态度再讲仍是复述，同一看法讲过不再算）。
     PromptRule(
         rule_id="planner-increment-gate",
         incident="实播实测：'菜'被换态度讲了上百次，复述曾被当成'表达上的新'放行（原测试 test_dialogue_continuity.py::test_planner_prompt_finds_material_instead_of_defaulting_to_silence）",
-        summary="开口与沉默都过增量检验：增量只认事实上的新，换态度换说法再讲是复述。",
+        summary="开口与沉默都过增量检验：增量认事实上的新与本场没说过的看法两类，换态度换说法再讲是复述。",
         prompt="template:amaidesu_planner_react",
         required=(
             "开口与沉默都过增量检验",
-            "拿不出事实上的新，这一轮就不开口",
-            "增量只认事实上的新",
+            "增量认两类",
+            "本场没说过的看法",
+            "既拿不出事实上的新、也没有本场没说过的看法，这一轮就不开口",
             "换个态度、换种情绪再讲一遍是复述",
         ),
     ),
@@ -395,10 +399,9 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
     PromptRule(
         rule_id="planner-talk-increment-and-off-game-works",
         incident="出处未写明，原测试 tests/agents/streamer/talk/test_planner_talk_seams.py::test_planner_and_settle_prompts_carry_off_game_works_and_quote_anti_pollution_rules",
-        summary="存在【刚聊开的话头】时围绕话头顺延算增量；场外作品问起按公开印象接话，不编亲身游玩经历。",
+        summary="场外作品问起按公开印象接话，不编亲身游玩经历；增量判定统一归增量检验条款（2026-12-28 B1 起话头顺延句退役，由'本场没说过的看法'一类覆盖）。",
         prompt="template:amaidesu_planner_react",
         required=(
-            "存在【刚聊开的话头】",
             "观众问起当前未在玩的场外作品或别的游戏时",
             "禁止在发言要点里编写无出处的亲身游玩经历",
         ),

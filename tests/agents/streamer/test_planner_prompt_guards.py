@@ -683,3 +683,28 @@ async def test_idle_fallback_window_allows_silence_and_drops_forced_persona_or_c
     assert "顺着近况、话题卡或个人喜好" not in ref_text
     assert "保持沉默完全合适" in ref_text
     assert "不必硬聊或反复展开静态背景设定" in ref_text
+
+
+async def test_self_wake_window_annotation_marks_proactive_thinking_round(prompts: Any) -> None:
+    """游戏主控自醒轮的情境标注标明这是到点的主动思考窗：不是回弹幕，沉默结束本轮也成立。"""
+    llm = FakeLLMManager()
+    planner = Planner(
+        config=PlannerConfig(),
+        llm_service=llm,
+        prompt_service=prompts,
+        room_state=RoomState(),
+        env=PlannerEnv(game_lead_agent_provider=lambda: "minecraft"),
+    )
+    await planner.plan(
+        [],
+        proactive=True,
+        trigger_cause=TriggerCause(kind=TriggerKind.GAME_LEAD_SELF_WAKE),
+    )
+    ref_text = [m["content"] for m in llm.calls[0]["input"] if m["role"] == "user"][-1]
+    assert "自醒间隔主动起的思考窗" in ref_text
+    assert "不是回应弹幕" in ref_text
+    assert "本场还没说过的看法" in ref_text
+    assert "自然沉默结束本轮" in ref_text
+    # 自醒轮不落进通用主动窗标注或冷场兜底标注：三种情境各自有各自的措辞
+    assert "本回合为主动触发" not in ref_text
+    assert "低频冷场兜底" not in ref_text

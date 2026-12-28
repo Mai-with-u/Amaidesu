@@ -626,6 +626,13 @@ class StreamerConfig(BaseConfig):
         description="游戏主控态下全场连续无声达到该时长时，向当前主控游戏侧发送静默暖场提醒（毫秒；0 = 关闭）",
         json_schema_extra={"x-ui-advanced": True},
     )
+    game_lead_self_wake_ms: int = Field(
+        title="游戏主控自醒间隔",
+        default=300_000,
+        ge=0,
+        description="游戏主控期间每隔该时长主动起一轮规划器思考，说不说由该轮按增量检验自定（毫秒；0 = 关闭）",
+        json_schema_extra={"x-ui-advanced": True},
+    )
     game_lead_commentary_min_interval_ms: int = Field(
         title="游戏实况解说最小出声间隔",
         default=8_000,

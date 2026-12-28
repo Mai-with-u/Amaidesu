@@ -66,8 +66,9 @@ def test_streamer_defaults_are_the_full_package_config() -> None:
     assert (
         streamer.game_lead_idle_fallback_ms,
         streamer.game_lead_silence_nudge_ms,
+        streamer.game_lead_self_wake_ms,
         streamer.game_lead_commentary_min_interval_ms,
-    ) == (0, 75_000, 8_000)
+    ) == (0, 75_000, 300_000, 8_000)
     assert not hasattr(streamer, "narrative")  # 叙事回放配置已随追加式历史退役
 
 
