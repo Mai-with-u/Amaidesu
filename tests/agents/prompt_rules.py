@@ -746,6 +746,13 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
             "当场说明这活归谁",
         ),
     ),
+    PromptRule(
+        rule_id="game-unknown-content-verify-before-use",
+        incident="2026-12-28 游戏档接联网搜索定案：遇到不认识的游戏内容（物品、机制、名词）先查再用，不凭印象编",
+        summary="不认识的游戏内容先查再用：资料页查不到的先联网搜索查证，再上手使用。",
+        prompt="template:amaidesu_minecraft_agent",
+        required=("资料页查不到的先联网搜索查证再用",),
+    ),
     # === Minecraft 层 STREAMER_GUIDE 常量（给主播的玩法说明） ===
     PromptRule(
         rule_id="guide-place-memo-to-game",

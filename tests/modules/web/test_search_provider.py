@@ -297,6 +297,23 @@ def test_register_adds_both_tools_under_derived_full_names_and_applies_config_de
     assert (provider._config.search_engine, provider._config.fetch_engine) == ("bing", "local")
 
 
+def test_tools_bind_to_streamer_and_minecraft_and_state_the_round_latency_cost() -> None:
+    """可见名单显式绑定主播与 minecraft 游戏 Agent；说明文本写明每查一次多等一轮的时延代价。"""
+    assert SEARCH_SPEC.visible_to == ["streamer", "minecraft"]
+    assert FETCH_URL_SPEC.visible_to == ["streamer", "minecraft"]
+    assert "多等一轮" in SEARCH_SPEC.description
+    assert "多等一轮" in FETCH_URL_SPEC.description
+
+
+def test_registry_lists_both_tools_for_the_minecraft_agent() -> None:
+    """绑定落到 registry：minecraft 与主播的 for_agent 工具表都含两件工具。"""
+    registry = ToolRegistry()
+    register_web_search_tools(registry=registry, config={})
+    expected = {"web_search", "web_fetch_url"}
+    assert expected <= {spec.full_name for spec in registry.list_tools(for_agent="minecraft")}
+    assert expected <= {spec.full_name for spec in registry.list_tools(for_agent="streamer")}
+
+
 @pytest.fixture
 def provider() -> WebSearchProvider:
     return WebSearchProvider(config=WebSearchProvider.ConfigSchema())

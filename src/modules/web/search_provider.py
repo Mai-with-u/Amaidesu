@@ -3,6 +3,8 @@
 web 分类的被动工具：LLM 需要外部信息时调用，拿到文本结果即结束。
 无持续循环、无长连接——每次调用是独立 HTTP 请求，探活沿用基类默认
 语义（"无可检查之物，让流量决定"：失败熔断、冷却期满即恢复）。
+可见名单显式声明主播与 minecraft 游戏 Agent（游戏档查资料用）；
+未声明名单的默认行为是只对主播可见。
 
 工具层只定义"能力"，具体实现是可插拔的引擎（见 ``engines/`` 子包），
 由配置独立选择、互不捆绑：
@@ -38,6 +40,7 @@ SEARCH_SPEC = ToolSpec(
     name="search",
     description=(
         "联网搜索。根据关键词返回网页搜索结果列表（每条含标题、网址、摘要），适合查询实时信息、事实核对、资料检索。"
+        "每查一次都要多等一轮才有结果（含网络请求耗时数秒）。"
     ),
     parameters_schema={
         "type": "object",
@@ -50,12 +53,14 @@ SEARCH_SPEC = ToolSpec(
     kind="sync",
     result_event="",
     provider=PROVIDER_NAME,
+    visible_to=["streamer", "minecraft"],
 )
 
 FETCH_URL_SPEC = ToolSpec(
     name="fetch_url",
     description=(
         "读取指定网址的网页正文文本（纯文本，非原始 HTML）。用于阅读搜索结果中的具体页面，或打开对话中给出的链接。"
+        "每读一次也要多等一轮（含网络请求耗时数秒）。"
     ),
     parameters_schema={
         "type": "object",
@@ -67,6 +72,7 @@ FETCH_URL_SPEC = ToolSpec(
     kind="sync",
     result_event="",
     provider=PROVIDER_NAME,
+    visible_to=["streamer", "minecraft"],
 )
 
 
