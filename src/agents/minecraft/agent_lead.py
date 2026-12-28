@@ -110,12 +110,6 @@ class LeadMixin:
         )
         return False
 
-    def _reset_lead_idle_state(self) -> None:
-        """清零主控态防空转与有界休眠状态（收到外部事件、开局或退出主控时调用）。"""
-        self._lead_empty_turns = 0
-        self._lead_idle_waiting = False
-        self._lead_idle_wakeup_at = None
-
     async def enter_lead(self, context: LeadHandoverContext) -> bool:
         """接管游戏主控权：校验就绪态 -> 幂等处理 -> 置位主控并投递 [主控交接简报] 唤醒自主循环。
 
@@ -212,7 +206,7 @@ class LeadMixin:
         self._solo_pacing.note_external_interaction()
         # 用普通通知入队：不建委派记录、不触发新任务清历史、不取消当前在跑目标
         self._wake_queue.push_notice(wrapped)
-        self._reset_lead_idle_state()
+        self._lead_idle_state.reset()
         if not self._task_run_state.suspended:
             self._wake_event.set()
         self._logger.info(f"MinecraftAgent 收到直播间建议（source={source}）：{text[:60]}")
@@ -234,7 +228,7 @@ class LeadMixin:
             return
         # 主播已实际发声（含游戏解说、主动话题与即时反应全渠道）：记下时刻供防空转判定，
         # 有过发言就不算空转——进房欢迎词已在上面拦掉，不算直播内容
-        self._last_speech_at_ms = self._clock_ms()
+        self._lead_idle_state.note_speech(self._clock_ms())
         self._spoken_echo_buffer.push(text, source=source, timestamp_ms=timestamp_ms)
 
     def receive_rundown_update(
@@ -323,7 +317,7 @@ class LeadMixin:
             )
             self._wake_queue.push_notice(notice)
             if self._live_active and not self._task_run_state.suspended:
-                self._reset_lead_idle_state()
+                self._lead_idle_state.reset()
                 self._wake_event.set()
         if finished:
             self._logger.info("MinecraftAgent 收到流程单结束更新：已清空旧环节目标并切换为自由游玩简报")
@@ -419,7 +413,7 @@ class LeadMixin:
         )
         # 未读的同类提醒还在队列时由入队方法原地替换，不堆积两条
         self._wake_queue.push_tagged_notice(SILENCE_NUDGE_PREFIX, notice)
-        self._reset_lead_idle_state()
+        self._lead_idle_state.reset()
         if not self._task_run_state.suspended:
             self._wake_event.set()
         self._logger.debug(
@@ -455,7 +449,7 @@ class LeadMixin:
         )
         # 未读的同类提醒还在队列时由入队方法原地替换，不堆积两条
         self._wake_queue.push_tagged_notice(RUNDOWN_NUDGE_PREFIX, notice)
-        self._reset_lead_idle_state()
+        self._lead_idle_state.reset()
         if not self._task_run_state.suspended:
             self._wake_event.set()
         self._logger.debug(
@@ -475,7 +469,7 @@ class LeadMixin:
             return
         notice = format_wrapup_notice(cancelled=bool(cancelled))
         self._wake_queue.push_notice(notice)
-        self._reset_lead_idle_state()
+        self._lead_idle_state.reset()
         if not self._task_run_state.suspended:
             self._wake_event.set()
         self._logger.debug(
@@ -550,15 +544,15 @@ class LeadMixin:
         """事件页巡检：主控态处于有界短休眠且到达唤醒时刻时投递自主检查提示，超空转上限不再自醒。"""
         if not (self._in_lead_mode and self._live_active):
             return
-        if self._batch_active or not self._lead_idle_waiting or self._lead_idle_wakeup_at is None:
+        if self._batch_active or not self._lead_idle_state.waiting or self._lead_idle_state.wakeup_at is None:
             return
         if self._wait_progress.active_timers():
             # 仍有未到点的活跃计时器在等待 [计时] 通知，不触发短休眠误唤醒
             return
-        if self._clock() < self._lead_idle_wakeup_at:
+        if self._clock() < self._lead_idle_state.wakeup_at:
             return
-        self._lead_idle_waiting = False
-        self._lead_idle_wakeup_at = None
+        self._lead_idle_state.waiting = False
+        self._lead_idle_state.wakeup_at = None
         self._wake_queue.push_notice(
             "[系统] 短暂休整结束，请结合当前现场、待办与工作笔记自主决定下一步行动；"
             "若暂时仍无合适动作可直接结束本轮等待新事件。"
@@ -576,7 +570,7 @@ class LeadMixin:
             return
         # 未读的 [节奏提醒] 原地替换避免堆积，不取消也不打断当前在跑后台目标
         self._wake_queue.push_tagged_notice(PACING_NUDGE_PREFIX, nudge)
-        self._reset_lead_idle_state()
+        self._lead_idle_state.reset()
         self._wake_event.set()
         self._logger.info("无外部引导期触发原地内耗逃逸提醒，已投递开放式换口味软提醒")
 

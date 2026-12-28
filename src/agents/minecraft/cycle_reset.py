@@ -21,8 +21,8 @@ scope 取五档（盘点五入口后划定）：
 每个字段恰好执行一次、且相对顺序与本表建立前逐条一致。
 
 过渡形态说明：本表是把清理项收拢成登记表这一组织形态的过渡方案，长期归宿是各状态簇升格为属主对象
-（如 TaskRunState 之于任务推进标志），届时"周期复位"变成对各属主对象按生命周期
-调用各自的复位方法，本表随之退役。
+（如 TaskRunState 之于任务推进标志、LeadIdleState 之于主控防空转与短休眠状态），届时"周期复位"变成
+对各属主对象按生命周期调用各自的复位方法，本表随之退役。
 """
 
 from __future__ import annotations
@@ -238,7 +238,7 @@ CYCLE_RESET_ROWS: Tuple[ResetRow, ...] = (
     ),
     ResetRow(
         "主控防空转与短休眠状态",
-        lambda host: host._reset_lead_idle_state(),
+        lambda host: host._lead_idle_state.reset(),
         frozenset({RESET_SCOPE_LEAD_TAKE, RESET_SCOPE_LEAD_GIVE}),
     ),
     ResetRow("在等主播的问题（接主控）", lambda host: host._set_open_question(""), frozenset({RESET_SCOPE_LEAD_TAKE})),

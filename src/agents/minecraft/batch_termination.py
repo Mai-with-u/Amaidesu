@@ -70,23 +70,21 @@ class LeadBatchTermination:
         actionable = host._goal_records.actionable_goal_ids()
         if pending:
             await host._stand_for_goals(pending)
-            host._lead_empty_turns = 0
+            host._lead_idle_state.clear_empty_turns()
             host._logger.info(f"主控批次自然终止（{steps} 步），{len(pending)} 个后台目标在跑，静默让出")
             return False
         if host._drawing_builder.in_progress() or host._drawing_builder.has_unconsumed_notice():
-            host._lead_empty_turns = 0
+            host._lead_idle_state.clear_empty_turns()
             host._logger.info(f"主控批次自然终止（{steps} 步），图纸生成中，静默让出等通知")
             return False
         if cooking:
-            host._lead_empty_turns = 0
+            host._lead_idle_state.clear_empty_turns()
             host._logger.info(f"主控批次自然终止（{steps} 步），{len(cooking)} 台炉子在烧、到点会叫醒，静默让出")
             return False
         if active_timers and not actionable:
             # 角色主动挂了未到期的 maicraft:timer 且本轮明确选择不调工具等待：
             # 纳入合法等待态，清零空转计数与短休眠唤醒，等 [计时] 到点通知自然唤醒，不触发 [自主推进] 误催
-            host._lead_empty_turns = 0
-            host._lead_idle_waiting = False
-            host._lead_idle_wakeup_at = None
+            host._lead_idle_state.reset()
             next_rem_s = active_timers[0].remaining_seconds(host._clock())
             host._logger.info(
                 f"主控批次自然终止（{steps} 步），{len(active_timers)} 个活跃计时器等待中"
@@ -95,16 +93,14 @@ class LeadBatchTermination:
             return False
 
         if actionable or host._unfinished_todos():
-            if host._last_speech_at_ms > host._last_idle_count_at_ms:
+            if host._lead_idle_state.has_speech_since_last_count():
                 # 上次空轮计数之后有过对外发言（直播间口播回执或游戏公屏发言）：说话不算空转，
                 # 本轮不计空转也不催——陪聊/解说间隙照常让出，计数清零让下一段从零起算
-                host._lead_empty_turns = 0
-                host._last_idle_count_at_ms = host._clock_ms()
+                host._lead_idle_state.count_productive_turn(host._clock_ms())
                 host._logger.info(f"主控批次自然终止（{steps} 步），上次计数后有发言或公屏产出，不计空转，静默让出")
                 return False
-            if host._lead_empty_turns < host._lead_max_empty_turns:
-                host._lead_empty_turns += 1
-                host._last_idle_count_at_ms = host._clock_ms()
+            if host._lead_idle_state.empty_turns < host._lead_max_empty_turns:
+                host._lead_idle_state.count_empty_turn(host._clock_ms())
                 messages.append(
                     {
                         "role": "user",
@@ -119,31 +115,30 @@ class LeadBatchTermination:
                     }
                 )
                 host._logger.info(
-                    f"主控态仍有待推进事项（第 {host._lead_empty_turns}/{host._lead_max_empty_turns} 次提醒），继续推进"
+                    f"主控态仍有待推进事项（第 {host._lead_idle_state.empty_turns}/{host._lead_max_empty_turns} 次提醒），继续推进"
                 )
                 return True
             # 连续无行动达到防空转上限：挂起等外部事件，绝不死循环烧 LLM，也不发 undelivered
-            host._lead_idle_waiting = True
-            host._lead_idle_wakeup_at = None
+            host._lead_idle_state.waiting = True
+            host._lead_idle_state.wakeup_at = None
             host._logger.warning(
-                f"主控态连续 {host._lead_empty_turns} 轮未调用工具，触发防空转保护，挂起等待外部事件唤醒"
+                f"主控态连续 {host._lead_idle_state.empty_turns} 轮未调用工具，触发防空转保护，挂起等待外部事件唤醒"
             )
             return False
 
         # 无在跑目标且无未完成待办：进入有界短休眠或纯事件等待（保持未交付，不发 undelivered）
-        host._lead_empty_turns += 1
-        # 这里也是一次空轮计数：刷新计数时刻，之前积累的发言不再为之后的分支 2 豁免
-        host._last_idle_count_at_ms = host._clock_ms()
-        host._lead_idle_waiting = True
-        if host._lead_idle_wakeup_s > 0 and host._lead_empty_turns < host._lead_max_empty_turns:
-            host._lead_idle_wakeup_at = host._clock() + host._lead_idle_wakeup_s
+        # 这里也是一次空轮计数：刷新计数基线，之前积累的发言不再为之后的豁免分支生效
+        host._lead_idle_state.count_empty_turn(host._clock_ms())
+        host._lead_idle_state.waiting = True
+        if host._lead_idle_wakeup_s > 0 and host._lead_idle_state.empty_turns < host._lead_max_empty_turns:
+            host._lead_idle_state.wakeup_at = host._clock() + host._lead_idle_wakeup_s
             host._logger.info(
                 f"主控批次暂告一段落（{steps} 步），进入有界等待（{host._lead_idle_wakeup_s:.0f}s 或外部事件唤醒）"
             )
         else:
-            host._lead_idle_wakeup_at = None
+            host._lead_idle_state.wakeup_at = None
             host._logger.info(
-                f"主控批次无行动自然终止（{steps} 步，连续空轮 {host._lead_empty_turns}），挂起纯等外部事件唤醒"
+                f"主控批次无行动自然终止（{steps} 步，连续空轮 {host._lead_idle_state.empty_turns}），挂起纯等外部事件唤醒"
             )
         return False
 

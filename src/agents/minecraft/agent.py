@@ -40,6 +40,7 @@ from src.agents.minecraft.goal_records import (
 )
 from src.agents.minecraft.goals import GoalWatch
 from src.agents.minecraft.interaction_throttle import InteractionThrottle
+from src.agents.minecraft.lead_idle_state import LeadIdleState
 from src.agents.minecraft.lead_mode import (
     SpokenEchoBuffer,
 )
@@ -438,13 +439,9 @@ class MinecraftAgent(
         self._in_lead_mode: bool = False
         self._lead_handover_context: Optional[LeadHandoverContext] = None
         self._spoken_echo_buffer: SpokenEchoBuffer = SpokenEchoBuffer()
-        self._lead_empty_turns: int = 0
-        # 对外发言时刻与空轮计数时刻（主控注入时钟毫秒）：防空转判定用"上次计数后有没有说过话"
-        # 区分陪聊/解说间隙与真卡死——发言晚于上次计数则该轮不计空转，两个时刻由写入点各自刷新
-        self._last_speech_at_ms: int = 0
-        self._last_idle_count_at_ms: int = 0
-        self._lead_idle_waiting: bool = False
-        self._lead_idle_wakeup_at: Optional[float] = None
+        # 主控防空转与短休眠状态属主：空轮计数、发言/计数两时刻与"有产出不算空转"判据收在
+        # LeadIdleState 一处，对外发声通道经 note_speech() 盖发言戳，计数刷新经 count_* 方法
+        self._lead_idle_state = LeadIdleState()
         self._lead_idle_wakeup_s: float = float(lead_idle_wakeup_s)
         self._lead_max_empty_turns: int = max(1, int(lead_max_empty_turns))
         self._lead_llm_consecutive_failures: int = 0
@@ -706,8 +703,8 @@ class MinecraftAgent(
             "game_work": self._work.snapshot(),
             "batch_active": self._batch_active,
             "in_lead_mode": self._in_lead_mode,
-            "lead_empty_turns": self._lead_empty_turns,
-            "lead_idle_waiting": self._lead_idle_waiting,
+            "lead_empty_turns": self._lead_idle_state.empty_turns,
+            "lead_idle_waiting": self._lead_idle_state.waiting,
             "active_timer_count": len(self._wait_progress.active_timers()),
             "spoken_echo_count": len(self._spoken_echo_buffer),
             "task_finished": self._task_run_state.finished,

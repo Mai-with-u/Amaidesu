@@ -385,7 +385,7 @@ class ChatGateMixin:
             self._short_term_memory.record_player_chat(sender, content, timestamp_ms=at_ms)
         self._wake_queue.push_notice(notice)
         if batch.should_wake:
-            self._reset_lead_idle_state()
+            self._lead_idle_state.reset()
             if not self._task_run_state.suspended:
                 self._wake_event.set()
         return True

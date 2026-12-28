@@ -552,8 +552,8 @@ class ReActMixin:
         self._flush_throttled_system_chats()
         if self._message_queue:
             if self._in_lead_mode:
-                self._lead_idle_waiting = False
-                self._lead_idle_wakeup_at = None
+                self._lead_idle_state.waiting = False
+                self._lead_idle_state.wakeup_at = None
         while self._message_queue:
             queued = self._wake_queue.pop()
             task_id, content = queued
@@ -927,7 +927,7 @@ class ReActMixin:
         result = _ToolRoundResult()
         # 模型本轮实际发起了工具调用：重置主控态连续空轮防空转计数
         if self._in_lead_mode:
-            self._lead_empty_turns = 0
+            self._lead_idle_state.clear_empty_turns()
         planned_abilities: List[str] = []
         for planned_call in tool_calls:
             planned_args = planned_call.arguments if isinstance(planned_call.arguments, dict) else {}

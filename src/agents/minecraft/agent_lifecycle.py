@@ -166,7 +166,7 @@ class LifecycleMixin:
         self._spoken_echo_buffer.clear()
         self._pending_silence_nudge_commentary = False
         self._reset_silence_nudge_streak()
-        self._reset_lead_idle_state()
+        self._lead_idle_state.reset()
         # 攒着的互动通知一并作废：下一场开播时冒出上一场的蹲起只是过时的事
         self._interaction_throttle.clear()
         self._social_gifts.clear()
@@ -378,7 +378,7 @@ class LifecycleMixin:
         self._solo_pacing.reset()
         self._spoken_echo_buffer.clear()
         self._reset_silence_nudge_streak()
-        self._reset_lead_idle_state()
+        self._lead_idle_state.reset()
         await self._cancel_chat_flush_task(await_done=True)
         self._reset_session_chat_and_memory()
         self._wake_event.set()

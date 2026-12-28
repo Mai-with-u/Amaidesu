@@ -632,7 +632,7 @@ class WaitingMixin:
 
         self._system_chat_throttle[throttle_key] = [now_s, 0, rendered]
         if self._in_lead_mode:
-            self._reset_lead_idle_state()
+            self._lead_idle_state.reset()
         self._enqueue_chat_notice(f"system:{throttle_key}", notice, wake_if_waiting=True)
 
     def _flush_throttled_system_chats(
@@ -656,7 +656,7 @@ class WaitingMixin:
             if suppressed_count > 0 and active:
                 summary = f"[系统提示] {latest_content}（15 秒内重复 {suppressed_count} 次）"
                 if self._in_lead_mode:
-                    self._reset_lead_idle_state()
+                    self._lead_idle_state.reset()
                 self._enqueue_chat_notice(f"system:{key}:merged", summary, wake_if_waiting=True)
 
     # ==================================================================

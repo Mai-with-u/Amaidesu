@@ -299,7 +299,7 @@ class GoalTrackMixin:
             self._logger.info(f"收工态不叫醒：{content[:60]}")
             return
         if self._in_lead_mode:
-            self._reset_lead_idle_state()
+            self._lead_idle_state.reset()
         self._wake_queue.push_wake_even_idle(content)
         self._wake_event.set()
 
@@ -355,7 +355,7 @@ class GoalTrackMixin:
     def _push_interaction(self, messages: List[str]) -> None:
         """把一个人的一批肢体动作（一条，或攒下的几条合成一条）排成互动通知并叫醒 worker。"""
         if self._in_lead_mode:
-            self._reset_lead_idle_state()
+            self._lead_idle_state.reset()
         self._wake_queue.push_interaction(interaction_notice(messages))
         self._wake_event.set()
 
@@ -740,7 +740,7 @@ class GoalTrackMixin:
 
     def _inject_wakeup_message(self, content: str) -> None:
         if self._in_lead_mode:
-            self._reset_lead_idle_state()
+            self._lead_idle_state.reset()
         self._wake_queue.push_notice(content)
         self._wake_event.set()
 
