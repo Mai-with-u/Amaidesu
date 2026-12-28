@@ -604,11 +604,26 @@ class Replier:
             {"role": "assistant", "content": draft},
             {"role": "user", "content": retry_prompt},
         ]
-        try:
-            response = await self._llm_service.generate(retry_messages, system=system_prompt, profile=self.profile)
-        except Exception as exc:
-            self.logger.warning(f"Replier 近逐字重说异常，放弃本句: {exc}", exc=True)
-            return "", request_id
+        # 断网类失败与主生成路径同款：隔有界间隔重试整轮调用，轮数耗尽才走下方放弃本句；
+        # 余额/鉴权等其他故障重试无意义，立即放弃
+        retries = 0
+        while True:
+            try:
+                response = await self._llm_service.generate(retry_messages, system=system_prompt, profile=self.profile)
+            except Exception as exc:
+                self.logger.warning(f"Replier 近逐字重说异常，放弃本句: {exc}", exc=True)
+                return "", request_id
+
+            if response.ok or response.fault_kind != "unreachable" or retries >= self._unreachable_max_retries:
+                break
+            retries += 1
+            self.logger.warning(
+                f"回复器全模型连不上（重说重试 {retries}/{self._unreachable_max_retries}），"
+                f"{self._unreachable_retry_interval_s:.0f} 秒后再试: {response.error or '未知错误'}"
+            )
+            if self._unreachable_retry_interval_s > 0:
+                await asyncio.sleep(self._unreachable_retry_interval_s)
+
         if not response.ok:
             self.logger.warning(f"Replier 近逐字重说失败，放弃本句: {response.error or 'unknown'}")
             return "", request_id

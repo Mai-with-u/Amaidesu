@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -389,6 +389,71 @@ async def test_fatal_account_faults_degrade_without_retry(fault_kind: str, logur
     assert result is None
     assert llm.generate.await_count == 1
     assert not any("全模型连不上" in record["message"] for record in loguru_capture.records)
+
+
+# 重说路径（近逐字复读打回的第二次 LLM 调用）复用同一组断网重试参数：
+# 断网恰好落在重说这次时不再整句丢弃，余额/鉴权仍立即放弃
+
+
+#: 初稿与更早台词逐字相同以命中复读打回；重说台词字面不同以通过复读复检
+_REPEAT_EARLIER = "嘴上说不坐船，手倒是很诚实，橡木船都快拼一半了，我这不是打自己脸嘛。"
+_REPEAT_FRESH = "这工作台怎么在水边死活摆不下去，看来船还真没那么好搓。"
+
+
+def _verbatim_replier(responses: List[Response], **kwargs: Any) -> Tuple[Replier, MagicMock, MagicMock]:
+    """初稿=更早台词原样、出口语料也是它的重说场景替身。"""
+    return _replier(
+        responses=[Response(success=True, content=_REPEAT_EARLIER, request_id="req_draft"), *responses], **kwargs
+    )
+
+
+async def test_unreachable_on_rephrase_retries_then_delivers_the_rephrased_speech(loguru_capture: Any) -> None:
+    """断网落在重说这次调用上：同款重试等到网络自愈，出口台词是重说结果而非整句丢弃。"""
+    replier, llm, _ = _verbatim_replier(
+        [_unreachable(), Response(success=True, content=_REPEAT_FRESH, request_id="req_rephrase")],
+        unreachable_retry_interval_s=0.0,
+    )
+    result = await replier.generate(_plan(), [], recent_speeches=[_REPEAT_EARLIER])
+
+    assert result == {"speech": _REPEAT_FRESH, "llm_request_id": "req_rephrase"}
+    assert llm.generate.await_count == 3  # 初稿 + 重说首轮 + 重说重试 1 轮
+    retry_logs = [
+        record["message"]
+        for record in loguru_capture.records
+        if record["level"] == "WARNING" and "重说重试" in record["message"]
+    ]
+    assert len(retry_logs) == 1 and "重说重试 1/6" in retry_logs[0]
+
+
+async def test_unreachable_on_rephrase_exhausted_abandons_the_speech(loguru_capture: Any) -> None:
+    """重说这次断网熬满轮数仍连不上：放弃本句返回 None，不做更多重试。"""
+    replier, llm, _ = _verbatim_replier(
+        [_unreachable() for _ in range(3)],
+        unreachable_retry_interval_s=0.0,
+        unreachable_max_retries=2,
+    )
+    result = await replier.generate(_plan(), [], recent_speeches=[_REPEAT_EARLIER])
+
+    assert result is None
+    assert llm.generate.await_count == 4  # 初稿 + 重说首轮 + 2 轮重试，耗尽即止
+    warnings = [record["message"] for record in loguru_capture.records if record["level"] == "WARNING"]
+    assert sum("重说重试" in message for message in warnings) == 2
+    assert any("近逐字重说失败，放弃本句" in message for message in warnings)
+
+
+@pytest.mark.parametrize("fault_kind", ["balance", "auth"], ids=["balance", "auth"])
+async def test_fatal_account_fault_on_rephrase_abandons_without_retry(fault_kind: str, loguru_capture: Any) -> None:
+    """重说这次遇到余额/鉴权类失败：重试无意义，不进断网重试立即放弃本句。"""
+    replier, llm, _ = _verbatim_replier(
+        [Response(success=False, error="需要运营处理", fault_kind=fault_kind)],
+        unreachable_retry_interval_s=0.0,
+    )
+    result = await replier.generate(_plan(), [], recent_speeches=[_REPEAT_EARLIER])
+
+    assert result is None
+    assert llm.generate.await_count == 2  # 初稿 + 重说首轮，失败即止
+    assert not any("全模型连不上" in record["message"] for record in loguru_capture.records)
+    assert any("近逐字重说失败，放弃本句" in record["message"] for record in loguru_capture.records)
 
 
 async def test_should_reply_false_never_calls_the_llm() -> None:
