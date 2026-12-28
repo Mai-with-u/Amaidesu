@@ -594,7 +594,8 @@ def test_planner_prompt_hands_over_objective_brief_not_draft() -> None:
     guidance_desc = props["reply_guidance"]["description"]
     assert "方向 +（需要时）一句场景说明" in guidance_desc
     assert "一个态度" not in guidance_desc and "不替她定态度" in guidance_desc
-    # is_novel 工具描述包含【冷场】例外，与提示词"可聊的素材……只在冷场时用"一致，不逼模型撒谎
+    # is_novel 工具描述保留【冷场】行的素材例外：提示词的素材门放宽（不只冷场可用）后，
+    # 这条仍是其真子集，不逼模型在冷场轮对素材发言自填 is_novel=false
     novel_desc = props["is_novel"]["description"]
     assert "【冷场】" in novel_desc and "冷场可聊素材" in novel_desc
 

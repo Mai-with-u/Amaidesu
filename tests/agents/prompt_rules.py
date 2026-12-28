@@ -230,12 +230,14 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="template:amaidesu_planner_react",
         required=('句末单个"（"是语气，不是话没说完', '"那我家女仆（"'),
     ),
+    # P-3 通用化（2026-12-28）：评价词点名（「白忙」「白找」等）按提示词编写纪律退役，
+    # 约束由其后的理由句（评价会把处境先框成态度）承担，required 改锚到理由句。
     PromptRule(
         rule_id="planner-no-evaluation-in-facts",
         incident="实播实测：挫折事实先被框成'白忙'，同一轮推导的态度被锁死滑向自嘲（原测试 test_planner_prompt_guards.py::test_prompt_template_keeps_evaluation_out_of_topic_summary）",
-        summary="事实段不写定性评价词：评价与态度留给 reply_guidance 从裸事实推导。",
+        summary="事实段不写定性评价：评价会把处境先框成一种态度，评价与态度留给 reply_guidance 从裸事实推导。",
         prompt="template:amaidesu_planner_react",
-        required=("也不做定性评价", "这类评价词不写进事实段", "它们会把处境先框成一种态度"),
+        required=("也不做定性评价", "它们会把处境先框成一种态度"),
     ),
     PromptRule(
         rule_id="planner-protected-block-no-blame",
@@ -270,12 +272,15 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
             "换个态度、换种情绪再讲一遍是复述",
         ),
     ),
+    # P-4 放宽（s108 §15 C4，2026-12-28）：素材门不再只有【冷场】行才可用，原"只在冷场时用/
+    # 不翻素材找话题"的关门句退役；防线仍在——素材要过增量检验，讲过的旧物隔约半小时才可回调，
+    # 事实照样要有凭据，不借此编游戏里没发生的事。
     PromptRule(
         rule_id="planner-cold-talk-materials",
         incident="实播实测：素材清单平时被翻出来凑话（同上原测试）",
-        summary="素材清单只在【冷场】行出现时用，平时不翻素材找话题。",
+        summary="素材清单不只冷场可用：没讲过的角度照增量检验判断开口；讲过的旧物隔约半小时才回调，事实照样要有凭据。",
         prompt="template:amaidesu_planner_react",
-        required=("可聊的素材不只来自游戏，只在冷场时用", "不翻素材找话题"),
+        required=("可聊的素材不只来自游戏", "隔约半小时", "不能借此编出游戏里没发生的事"),
     ),
     PromptRule(
         rule_id="planner-attitude-no-fixed-menu",
@@ -298,19 +303,23 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="template:amaidesu_planner_react",
         required=("由她自己拍板，可以回调不重演", "房间安静时不发起要人接话的互动"),
     ),
+    # P-3 通用化（2026-12-28）：机制词点名（阶段名、目标编号、"游戏侧"等）收敛为开放描述，
+    # required 改锚到收敛后的表述；"动手前的准备"列举段本批不动，未作为锚点。
     PromptRule(
         rule_id="planner-no-internal-task-jargon",
         incident="出处未写明，同上原测试（发言要点被原样念给观众）",
-        summary="发言要点不转述任务系统内部的东西（阶段名、编号、'游戏侧'）。",
+        summary="发言要点不写游戏系统内部的概念与编号，写她在游戏世界里经历的事。",
         prompt="template:amaidesu_planner_react",
-        required=("不转述任务系统内部的东西",),
+        required=("游戏系统内部的概念与编号不写进事实段",),
     ),
+    # P-2 放宽（s108 §15 C1，2026-12-28）：从"只递一个点"放宽为"一个主点+至多一句处境或关系交代"，
+    # 机理说明（指引写几个点她就讲几个点）保留为锚点。
     PromptRule(
         rule_id="planner-one-point-per-turn",
         incident="本机实测换两种模型：22 句台词字数中位 91、最长 155、8 句分段——指引写几个点她就讲几个点，台词成了小作文（原测试 test_dialogue_continuity.py::test_prompts_ask_for_one_spoken_line_not_a_written_bit）",
-        summary="一轮只递一个点；指引里写几个点她就会一口气讲几个点。",
+        summary="一轮递一个主点，至多配一句处境或关系交代；指引里写几个点她就会一口气讲几个点。",
         prompt="template:amaidesu_planner_react",
-        required=("一轮只递一个点", "指引里写几个点，她就会一口气讲几个点"),
+        required=("一轮递一个主点", "指引里写几个点，她就会一口气讲几个点"),
     ),
     PromptRule(
         rule_id="planner-off-game-events-need-source",
@@ -333,31 +342,33 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="template:amaidesu_planner_react",
         required=("都别让她向观众打听住址、电话、学校这类私人信息",),
     ),
+    # P-1 通用化（2026-12-28）：具体弹幕说法枚举（"有人说附近有陷阱、地上全是坑"等）按提示词编写纪律
+    # 收敛为开放描述，required 改锚到幸存的行为片段；事故规则本体（先核对再开口、当场认领处置）未减。
     PromptRule(
         rule_id="planner-env-change-check-own-record",
         incident='第 61 场 21:45"还有陷阱"+第 65 场 22:41"卡住了"：她反问在哪儿、硬顶说没卡住（原测试 test_planner_prompt_guards.py::test_a3_and_a4_pit_trap_checks_own_recent_digging_and_explosions_before_replying）',
-        summary="有人指出陷阱或卡住时先对照游戏记录核对再开口，不反问在哪儿、不硬顶。",
+        summary="指认的现场状态与最新回执冲突时先对照记录再开口，确有其事当场承认并顺手处置，不按旧画面硬顶。",
         prompt="template:amaidesu_planner_react",
         required=(
-            "有人说附近有陷阱、地上全是坑",
-            "不要反问在哪儿",
-            "有人指出她卡住了、过载了",
-            "不许只盯着此刻子动作硬顶说没卡住",
+            "与你手里的最新回执冲突",
+            "不按对方看到时的旧画面硬顶",
+            "当场承认并顺手处置",
+            "不只盯着此刻子动作说没这回事",
         ),
     ),
     PromptRule(
         rule_id="planner-why-not-check-records",
         incident="第 59 场 20:46 玩家问'怎么不用连锁'，她现编缺少条件的理由（原测试 test_planner_prompt_guards.py::test_a4_why_not_use_capability_checks_game_records_instead_of_fabricating_excuses）",
-        summary="被问为什么不用某做法或能力时先查游戏记录，不凭猜测现编理由。",
+        summary="被问为什么不用某做法时先查记录，写明了就照实答，没有就去查证，不凭猜测现编理由。",
         prompt="template:amaidesu_planner_react",
-        required=("有人问她为什么不用某种做法或能力时", "不许凭猜测现编缺少某样条件或资格之类的理由"),
+        required=("问她为什么不用某个做法", "记录里写明了就照实答", "不凭猜测现编理由"),
     ),
     PromptRule(
         rule_id="planner-remote-exclaim-no-claiming",
         incident="第 66 场 22:55：远方玩家全服公屏感叹被误当她身边的遭遇（原测试 test_planner_prompt_guards.py::test_s66_remote_public_chat_exclamation_marks_absent_speakers_and_guardrail）",
-        summary="不在身边且未点名她的玩家感叹是对方那边的遭遇，不凭空认领到自己脚下；点名或身边的照常积极回应。",
+        summary="不在身边且未点名她的玩家说的遭遇是对方那边的状况，不凭空认领到自己脚下；点名或身边的照常积极回应。",
         prompt="template:amaidesu_planner_react",
-        required=("未点名她的玩家感叹机关、怪物、地形或掉落物", "不凭空认领到自己脚下", "照常积极回应"),
+        required=("不在她身边、也没点名她的玩家", "不凭空认领到自己脚下", "照常积极回应"),
     ),
     PromptRule(
         rule_id="planner-objective-handover-brief",
@@ -613,12 +624,14 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="template:amaidesu_minecraft_agent",
         required=("签名里没列的参数名一律不存在", "必填参数漏了整笔会被拒收", "参数被拒收先对照签名查字段名"),
     ),
+    # G-2 通用化（2026-12-28）：公屏形态四连禁令（不自我介绍/不列清单编号/不质问居高临下/不用「」）
+    # 收敛为一条开放边界（与眼前这一句无关的成分不加），原逐项点名退役，required 删去对应片段。
     PromptRule(
         rule_id="game-relay-collect-in-bag",
         incident="出处未写明，原测试 tests/agents/streamer/test_relay_echo.py::test_prompts_state_relay_and_completion_rules",
-        summary="要的东西收进背包才算到手；主播的公屏话她自己直连发送，游戏侧不代打、不把要问的事列成清单。",
+        summary="要的东西收进背包才算到手；主播的公屏话她自己直连发送，游戏侧不代打。",
         prompt="template:amaidesu_minecraft_agent",
-        required=("要的东西要收进背包才算到手", "她自己直连发送", "不把要问的事列成清单或编号"),
+        required=("要的东西要收进背包才算到手", "她自己直连发送"),
     ),
     PromptRule(
         rule_id="game-honor-world-social-rules",

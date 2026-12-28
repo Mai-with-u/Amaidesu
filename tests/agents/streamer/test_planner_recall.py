@@ -95,12 +95,10 @@ async def test_spoken_intents_listed_oldest_first() -> None:
     text = await _reference(planner)
 
     assert "【已聊话题】" in text
-    # 与模板逐字一致的核心句：增量封闭定义只认事实上的新，换态度换说法不算；
-    # 讲过的打算单独点名不逐句复述、换场景可自然重申，拿不出就换话题或不开口
-    assert "必须有事实上的新东西才开口（新事件、新进展、新的互动对象、新信息）" in text
-    assert "只是换个态度、换个说法不算" in text
-    assert "血量、数量、倒计时这类数值变化不算新东西" in text
-    assert "讲过的结论和打算不逐句复述；换场景或观众可能听漏时可以自然重申" in text
+    # 硬规则收缩为指向模板的增量判定 + 清单旁的当场提醒：定义枚举只在模板
+    # "开口与沉默都过增量检验"一处（合并去重后注入段不再重复定义）
+    assert '增量判定按系统提示词"开口与沉默都过增量检验"办' in text
+    assert "清单里讲过的结论和打算不逐句复述，换场景或观众可能听漏时可以自然重申" in text
     assert "拿不出就换话题，或者干脆不开口" in text
     # 每行写她当时说的那句，不写当时游戏里的状态快照
     section = _topic_lines(text)

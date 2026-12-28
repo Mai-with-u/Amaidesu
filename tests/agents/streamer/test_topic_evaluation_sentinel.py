@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from src.agents.streamer.planner_render import Intent, render_recent_intents
 
-#: 契约点名的定性评价词（amaidesu_planner_react.md topic_summary 段列举的同族）
+#: 哨兵自带的评价词测量表（场58–61 实测的评价词族；契约本身禁定性评价词，
+#  提示词按开放描述收敛后不再点名具体词，测量口径固定在此不随措辞漂移）
 EVALUATION_WORDS = ("白忙", "白找", "白转", "白搭", "冤", "狼狈")
 
 
