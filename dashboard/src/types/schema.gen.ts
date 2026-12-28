@@ -4887,8 +4887,18 @@ export interface components {
          * @description 急停响应
          */
         AgentStopResponse: {
+            /** Cancelled */
+            cancelled?: string[] | null;
+            /** Completed */
+            completed?: string[] | null;
+            /** Message */
+            message?: string | null;
+            /** Pending */
+            pending?: string[] | null;
             /** Stopped */
             stopped: boolean;
+            /** Stopping */
+            stopping?: string[] | null;
         };
         /**
          * AgentSummary
