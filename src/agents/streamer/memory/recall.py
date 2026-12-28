@@ -280,6 +280,8 @@ class _IndexedOutcome:
     detail: str
     vector_used: bool
     weak_only: bool = False
+    # 混合检索候选取回总数（去重裁剪前）；抬头命中总量与完成日志 detail 复用同一份计数
+    candidate_count: int = 0
 
 
 def _extract_work_doc_segments(notebook: str, todos: Sequence[Mapping[str, Any]]) -> List[str]:
@@ -738,7 +740,17 @@ class MemoryRecallService:
         if order != ORDER_RELEVANT:
             hits.sort(key=lambda hit: hit.timestamp_ms, reverse=newest_first)
 
-        lines = [self._header(raw_query, scope, order, len(hits))]
+        # 各路命中计数只算一遍：抬头与完成日志 detail 复用同一份
+        work_doc_count = len(work_docs)
+        short_term_count = len(short_term)
+        cross_branch_count = len(cross_branch)
+        given_count = len(hits)
+        # 命中总量口径：混合检索候选取回数 + 工作笔记、本场短期、跨端三路各自的命中数 + 实际并入的弹幕数。
+        # 各路独立计数后相加，同一条记录被多路同时查到（台词既进索引又作为档案/承诺原话证据、工作笔记或短期
+        # 条目与索引候选内容相同）会重复计，所以它表示"各路一共查到多少条"，可能大于去重合并后实际给出的条数。
+        hit_total = indexed.candidate_count + work_doc_count + short_term_count + cross_branch_count + danmaku_added
+
+        lines = [self._header(raw_query, scope, order, given_count, total=hit_total)]
         if notice:
             lines.append(notice)
         if self._search is not None and not indexed.vector_used:
@@ -750,12 +762,12 @@ class MemoryRecallService:
         else:
             lines.extend(hit.text for hit in hits)
         outcome = RecallOutcome(text="\n".join(lines), entries=tuple(hits), vector_used=indexed.vector_used)
-        work_detail = f"、工作笔记 {len(work_docs)}" if work_docs else ""
-        short_detail = f"、本场短期 {len(short_term)}" if short_term else ""
-        cross_detail = f"、跨端 {len(cross_branch)}" if cross_branch else ""
+        work_detail = f"、工作笔记 {work_doc_count}" if work_docs else ""
+        short_detail = f"、本场短期 {short_term_count}" if short_term else ""
+        cross_detail = f"、跨端 {cross_branch_count}" if cross_branch else ""
         return (
             outcome,
-            f"{indexed.detail}{work_detail}{short_detail}{cross_detail}、弹幕 {danmaku_added}，给出 {len(hits)} 条",
+            f"{indexed.detail}{work_detail}{short_detail}{cross_detail}、弹幕 {danmaku_added}，给出 {given_count} 条",
         )
 
     async def _cross_branch_hits(self, query: str, context: _RecallContext) -> List[RecallEntry]:
@@ -848,6 +860,7 @@ class MemoryRecallService:
             detail=_path_counts(found, result.vector_used),
             vector_used=result.vector_used,
             weak_only=weak_only,
+            candidate_count=len(found),
         )
 
     async def _load_speech_neighbors(self, chat_ids: Sequence[int]) -> Dict[int, Tuple[Any, Any]]:
@@ -1392,11 +1405,12 @@ class MemoryRecallService:
             masked = self._privacy_service.mask_speech(masked)
         return masked
 
-    def _header(self, query: str, scope: str, order: str, count: int) -> str:
-        """一行工具抬头：关键词、范围、顺序、条数。"""
+    def _header(self, query: str, scope: str, order: str, count: int, total: Optional[int] = None) -> str:
+        """一行工具抬头：关键词、范围、顺序、条数；主查询另带各路命中总量，早退说明只有条数。"""
         scope_text = "本场" if scope == SCOPE_THIS_STREAM else "全部"
         order_text = {ORDER_RELEVANT: "相关在前", ORDER_NEWEST: "最新在前"}.get(order, "最早在前")
-        return f"【回忆】关键词「{query}」｜范围：{scope_text}｜顺序：{order_text}｜{count} 条"
+        counts_text = f"命中共 {total}，给出 {count} 条" if total is not None else f"{count} 条"
+        return f"【回忆】关键词「{query}」｜范围：{scope_text}｜顺序：{order_text}｜{counts_text}"
 
     def _previous_session(
         self,

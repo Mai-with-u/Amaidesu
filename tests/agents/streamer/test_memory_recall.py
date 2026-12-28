@@ -5,7 +5,7 @@
 覆盖：按相关度选出最相关的几条、newest / oldest 两向排序、scope 只查本场、只认已播出台词
 （dropped_at_ms 带标记的不返回）、承诺状态与了结原话、不返回对具体观众的承诺与
 判误记的承诺、跨场结果遮名而本场不遮、关键词是昵称时忽略并在抬头提示、
-空结果与查询异常都给平实说明不抛。
+抬头写命中共 N 与给出条数、空结果与查询异常都给平实说明不抛。
 """
 
 from __future__ import annotations
@@ -401,6 +401,53 @@ async def test_recall_ignores_viewer_name_keywords_with_notice(store: SQLiteData
     only_name = await service.recall("老王")
     assert "已忽略 1 个名字" in only_name
     assert "没有可用的关键词了" in only_name
+
+
+# ---------------------------------------------------------------------------
+# 抬头命中总量
+# ---------------------------------------------------------------------------
+
+
+async def test_recall_header_shows_hit_total_when_results_are_truncated(store: SQLiteDatabase) -> None:
+    """命中共 12 条只给前 8 条时，抬头写明命中共 12，模型看得出不是恰好给满。"""
+    pk = await _session(store, started=1_000)
+    for minute in range(12):
+        await _streamer_says(store, pk, f"挖矿小队第 {minute} 次出动收获不错", 1_100 + minute * 60_000)
+    service = await _service(store, current_session=pk)
+
+    text = await service.recall("挖矿", SCOPE_ALL, ORDER_NEWEST)
+
+    assert text.splitlines()[0].endswith("命中共 12，给出 8 条")
+
+
+async def test_recall_header_shows_hit_total_when_everything_is_given(store: SQLiteDatabase) -> None:
+    """命中数等于给出数时，抬头写命中共 2、给出 2 条，模型可知全部命中都已给出。"""
+    pk = await _session(store, started=1_000)
+    await _streamer_says(store, pk, "第一次提挖矿", 1_100)
+    await _streamer_says(store, pk, "第二次提挖矿", 61_200)
+    service = await _service(store, current_session=pk)
+
+    text = await service.recall("挖矿", SCOPE_ALL)
+
+    assert text.splitlines()[0].endswith("命中共 2，给出 2 条")
+
+
+async def test_recall_header_without_hybrid_search_counts_remaining_paths(store: SQLiteDatabase) -> None:
+    """没接混合检索时抬头不失真：命中总量改由弹幕等其余各路计数。"""
+    pk = await _session(store, started=1_000)
+    await _viewer_says(store, pk, user_id="u1", name="路人甲", text="挖矿真辛苦", ts=1_200)
+    await _viewer_says(store, pk, user_id="u2", name="路人乙", text="挖矿加油", ts=1_300)
+    service = MemoryRecallService(
+        chat_repo=store.chat,
+        commitments_repo=store.commitments,
+        archive_repo=store.archive,
+        current_session_provider=lambda: pk,
+        clock=FakeClock().now_ms,
+    )
+
+    text = await service.recall("挖矿", SCOPE_THIS_STREAM)
+
+    assert text.splitlines()[0].endswith("命中共 2，给出 2 条")
 
 
 # ---------------------------------------------------------------------------
