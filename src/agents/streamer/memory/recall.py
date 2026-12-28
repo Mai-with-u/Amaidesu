@@ -13,12 +13,13 @@
 - 当前存档工作笔记（``game_work_docs`` 里眼下所在存档的笔记与未完待办；别的存档绝不串入）
 
 匹配口径：台词、档案、承诺、游戏进展与社交事实走混合检索（``search``：关键词按两字切分剥离虚词 + BM25，
-配置了嵌入服务再加高于余弦底线的语义一路，按名次融合并对同分档做微幅新近度偏置），按相关度取最相关的 8 条，
-不要求每个词都出现；同一句台词既进了台词索引、又作为档案行或公开承诺的原话证据被同时检索到时，在更靠前的名次上
+配置了嵌入服务再加高于余弦底线的语义一路，按名次融合并对同分档做微幅新近度偏置），按相关度给全相关命中、
+不设总条数上限，不要求每个词都出现；同一句台词既进了台词索引、又作为档案行或公开承诺的原话证据被同时检索到时，在更靠前的名次上
 保留带标题、完成状态或存档注记的档案行/承诺，跳过重复的裸台词；同场前后紧邻台词已被完整拼进正文时也不再重复入选；
 跨场或同场反复念叨的近似原样复读台词单次最多保留 2 条；若整次查询没有任何强相关命中、只剩字面弱擦边，最多给 2 条
-并在抬头下提醒拿不准就直说记不清。本场观众弹幕不进任何持久索引，照旧只在本场里查（任一关键词命中即入选，
-命中词数多者靠前），补剩下的位置。
+并在抬头下提醒拿不准就直说记不清。当前存档工作笔记、本场短期高信号、跨端高置信记录与本场观众弹幕是四个保底来源，
+在本地检索结果之前给出，各自至多 5 条、吃满即给满（总额不设上限）；其中本场观众弹幕不进任何持久索引，
+照旧只在本场里查（任一关键词命中即入选，命中词数多者靠前）。
 
 不按名字查人：本场以外的结果里出现的已知观众昵称（``viewers`` 当前名与
 ``viewer_names`` 曾用名，2 字以上）一律替换成"某位观众"——跨场结果留下昵称等于把
@@ -61,7 +62,6 @@ from .textmatch import bigram_tokens, content_tokens, is_stopword_token, normali
 __all__ = [
     "LITERAL_ONLY_NOTICE",
     "MAX_NEAR_DUPLICATE_SPEECH",
-    "MAX_RESULTS",
     "MEMORY_RECALL_PROVIDER_NAME",
     "MEMORY_RECALL_SPEC",
     "MEMORY_RECALL_TOOL_NAME",
@@ -89,9 +89,10 @@ MEMORY_RECALL_TOOL_NAME = "memory_recall"
 # 工具目录分类：与旧记忆工具同组（工具页按它归组、随主播 Agent 启用）
 MEMORY_TOOL_CATEGORY = "memory"
 
-# 一次回忆最多给几条
-MAX_RESULTS = 8
-# 混合检索多取一些候选：对某位观众的承诺会被筛掉，台词与引用它的档案行/承诺及同场邻句也会合并去重，留足余量才够选满 8 条
+# 四个保底来源（当前存档工作笔记、本场短期、跨端、本场弹幕）各自至多给几条；互相独立、总额不设上限——
+# 不是每一类都能吃满，某一类吃满说明确实需要这么多名额
+_AUX_SOURCE_QUOTA = 5
+# 混合检索多取一些候选：对某位观众的承诺会被筛掉，台词与引用它的档案行/承诺及同场邻句也会合并去重，留足余量供筛后仍给得足
 _SEARCH_POOL = 32
 # 回忆工具是她主动调的，查询向量没算好时可以等一小会儿（被动想起不等）
 RECALL_VECTOR_WAIT_MS = 1_500
@@ -104,13 +105,10 @@ WEAK_MATCH_NOTICE = "（未查到直接吻合的记录，以下仅字面擦边�
 SPEECH_SNIPPET_MAX_CHARS = 140
 # 邻句剩余空间不足以完整放下时，至少还要有这么多字才做截断补充，免得只塞进两三个碎字
 _NEIGHBOR_TRUNCATE_MIN_CHARS = 12
-# 跨场/同场高度近似复读的同一簇台词单次最多保留几条（留了"不止说了一次"的印象，又不霸占全部 8 个名额）
+# 跨场/同场高度近似复读的同一簇台词单次最多保留几条（留了"不止说了一次"的印象，又不霸占整个结果）
 MAX_NEAR_DUPLICATE_SPEECH = 2
 NEAR_DUPLICATE_JACCARD = 0.85
 NEAR_DUPLICATE_MIN_TOKENS = 3
-# 混合检索也有命中时，当前存档工作笔记与本场短期高信号各自优先占的前排配额（混合检索不足 8 条时仍可继续用余量补齐）
-_WORK_DOC_PRIMARY_QUOTA = 2
-_SHORT_TERM_PRIMARY_QUOTA = 2
 # 短期条目与已有记忆按归一化正文判重时的最小长度门槛（过短词组不做包含判重，避免误杀）
 _SHORT_TERM_CONTAINS_DEDUP_MIN_LEN = 8
 # 本场观众弹幕路先按时间取回的候选条数（一场观众弹幕量级仅几百行；取回后在 Python 端按命中词数排序切片，
@@ -377,12 +375,11 @@ def _append_unique_entries(
     seen_norms: List[Tuple[str, str]],
     *,
     max_add: int,
-    max_total: int,
 ) -> int:
-    """把去重后的候选条目按配额追加进目标列表，返回实际新增条数。"""
+    """把去重后的候选条目按名额追加进目标列表，返回实际新增条数。"""
     added = 0
     for entry in candidates:
-        if added >= max_add or len(target) >= max_total:
+        if added >= max_add:
             break
         if _is_duplicate_recall_entry(entry, seen_keys, seen_norms):
             continue
@@ -500,7 +497,7 @@ class MemoryRecallService:
         return outcome
 
     async def _recall(self, query: str, scope: str, order: str) -> Tuple[RecallOutcome, str]:
-        """查询主体：解析关键词 → 查各路来源 → 取前 8 条排好 → 渲染抬头与正文；另返回给日志的命中数。"""
+        """查询主体：解析关键词 → 查各路来源 → 保底来源先填、主路按相关度给全 → 渲染抬头与正文；另返回给日志的命中数。"""
         newest_first = order != ORDER_OLDEST
         raw_query = (query or "").strip()
         keywords = _split_keywords(raw_query)
@@ -569,165 +566,32 @@ class MemoryRecallService:
         )
 
         effective_query = " ".join(effective)
-        indexed, work_docs, short_term, cross_branch = await asyncio.gather(
+        indexed, work_docs, short_term, cross_branch, danmaku = await asyncio.gather(
             self._indexed_hits(effective_query, context, archive_bounds),
             self._work_doc_hits(effective_query, context),
             self._short_term_hits(effective_query, context),
             self._cross_branch_hits(effective_query, context),
+            self._danmaku_hits(context),
         )
 
-        # 合并当前存档工作文档、本场短期高信号记忆、本地混合检索与跨端联邦回忆，去重并严守 8 条上限：
-        # 本地强命中优先占前排，空余名额或无本地强命中时并入跨端高置信记录（至多 3 条）。
+        # 四个保底来源先填：工作笔记、本场短期、跨端、本场弹幕各至多 _AUX_SOURCE_QUOTA 条，吃满即给满，
+        # 总额不设上限（不是每一类都能吃满，某一类吃满说明确实需要这么多名额）。组内先后按 scope 保持方向：
+        # 本场先短期后工作笔记，全量先工作笔记后短期，跨端随后。主路=本地混合检索最后按相关度给全、不设条数上限。
         hits: List[RecallEntry] = []
         seen_keys: Set[Tuple[str, int]] = set()
         seen_norms: List[Tuple[str, str]] = []
-        has_strong_indexed = bool(indexed.hits) and not indexed.weak_only
-
-        if has_strong_indexed:
-            if scope == SCOPE_THIS_STREAM:
-                _append_unique_entries(
-                    hits,
-                    short_term,
-                    seen_keys,
-                    seen_norms,
-                    max_add=_SHORT_TERM_PRIMARY_QUOTA,
-                    max_total=MAX_RESULTS,
-                )
-                _append_unique_entries(
-                    hits,
-                    work_docs,
-                    seen_keys,
-                    seen_norms,
-                    max_add=_WORK_DOC_PRIMARY_QUOTA,
-                    max_total=MAX_RESULTS,
-                )
-            else:
-                _append_unique_entries(
-                    hits,
-                    work_docs,
-                    seen_keys,
-                    seen_norms,
-                    max_add=_WORK_DOC_PRIMARY_QUOTA,
-                    max_total=MAX_RESULTS,
-                )
-                _append_unique_entries(
-                    hits,
-                    short_term,
-                    seen_keys,
-                    seen_norms,
-                    max_add=_SHORT_TERM_PRIMARY_QUOTA,
-                    max_total=MAX_RESULTS,
-                )
-            _append_unique_entries(
-                hits,
-                indexed.hits,
-                seen_keys,
-                seen_norms,
-                max_add=MAX_RESULTS,
-                max_total=MAX_RESULTS,
-            )
-            _append_unique_entries(
-                hits,
-                cross_branch,
-                seen_keys,
-                seen_norms,
-                max_add=3,
-                max_total=MAX_RESULTS,
-            )
-            _append_unique_entries(
-                hits,
-                work_docs,
-                seen_keys,
-                seen_norms,
-                max_add=MAX_RESULTS,
-                max_total=MAX_RESULTS,
-            )
-            _append_unique_entries(
-                hits,
-                short_term,
-                seen_keys,
-                seen_norms,
-                max_add=MAX_RESULTS,
-                max_total=MAX_RESULTS,
-            )
-        elif work_docs or short_term or cross_branch:
-            if scope == SCOPE_THIS_STREAM:
-                _append_unique_entries(
-                    hits,
-                    short_term,
-                    seen_keys,
-                    seen_norms,
-                    max_add=MAX_RESULTS,
-                    max_total=MAX_RESULTS,
-                )
-                _append_unique_entries(
-                    hits,
-                    work_docs,
-                    seen_keys,
-                    seen_norms,
-                    max_add=MAX_RESULTS,
-                    max_total=MAX_RESULTS,
-                )
-            else:
-                _append_unique_entries(
-                    hits,
-                    work_docs,
-                    seen_keys,
-                    seen_norms,
-                    max_add=MAX_RESULTS,
-                    max_total=MAX_RESULTS,
-                )
-                _append_unique_entries(
-                    hits,
-                    short_term,
-                    seen_keys,
-                    seen_norms,
-                    max_add=MAX_RESULTS,
-                    max_total=MAX_RESULTS,
-                )
-                _append_unique_entries(
-                    hits,
-                    cross_branch,
-                    seen_keys,
-                    seen_norms,
-                    max_add=3,
-                    max_total=MAX_RESULTS,
-                )
-            if indexed.hits:
-                _append_unique_entries(
-                    hits,
-                    indexed.hits,
-                    seen_keys,
-                    seen_norms,
-                    max_add=MAX_RESULTS,
-                    max_total=MAX_RESULTS,
-                )
-        else:
-            cap = WEAK_MATCH_MAX_RESULTS if indexed.weak_only else MAX_RESULTS
-            _append_unique_entries(
-                hits,
-                indexed.hits,
-                seen_keys,
-                seen_norms,
-                max_add=cap,
-                max_total=cap,
-            )
-
-        danmaku_budget = (
-            max(0, WEAK_MATCH_MAX_RESULTS - len(hits))
-            if (indexed.weak_only and not work_docs and not short_term and not cross_branch)
-            else max(0, MAX_RESULTS - len(hits))
+        front_sources = (
+            (short_term, work_docs, cross_branch)
+            if scope == SCOPE_THIS_STREAM
+            else (work_docs, short_term, cross_branch)
         )
-        raw_danmaku = await self._danmaku_hits(context)
-        danmaku_cap = max(0, MAX_RESULTS - len(hits)) if raw_danmaku else danmaku_budget
-        danmaku_added = _append_unique_entries(
-            hits,
-            raw_danmaku,
-            seen_keys,
-            seen_norms,
-            max_add=danmaku_cap,
-            max_total=MAX_RESULTS,
-        )
+        for source in front_sources:
+            _append_unique_entries(hits, source, seen_keys, seen_norms, max_add=_AUX_SOURCE_QUOTA)
+        danmaku_added = _append_unique_entries(hits, danmaku, seen_keys, seen_norms, max_add=_AUX_SOURCE_QUOTA)
+
+        # 整次查询仅剩字面弱擦边时主路仍只收前 2 条（降级形态）；否则相关命中全部给出
+        indexed_cap = WEAK_MATCH_MAX_RESULTS if indexed.weak_only else len(indexed.hits)
+        _append_unique_entries(hits, indexed.hits, seen_keys, seen_norms, max_add=indexed_cap)
 
         show_weak_notice = (
             bool(hits)
@@ -744,11 +608,13 @@ class MemoryRecallService:
         work_doc_count = len(work_docs)
         short_term_count = len(short_term)
         cross_branch_count = len(cross_branch)
+        danmaku_count = len(danmaku)
         given_count = len(hits)
-        # 命中总量口径：混合检索候选取回数 + 工作笔记、本场短期、跨端三路各自的命中数 + 实际并入的弹幕数。
-        # 各路独立计数后相加，同一条记录被多路同时查到（台词既进索引又作为档案/承诺原话证据、工作笔记或短期
-        # 条目与索引候选内容相同）会重复计，所以它表示"各路一共查到多少条"，可能大于去重合并后实际给出的条数。
-        hit_total = indexed.candidate_count + work_doc_count + short_term_count + cross_branch_count + danmaku_added
+        # 命中总量口径：混合检索候选取回数 + 工作笔记、本场短期、跨端三路各自的取回数 + 弹幕路命中数（切保底
+        # 名额前）。各路独立计数后相加，同一条记录被多路同时查到（台词既进索引又作为档案/承诺原话证据、工作笔记
+        # 或短期条目与索引候选内容相同）会重复计，保底名额截断也会让某路的命中数大于并入数，所以它表示
+        # "各路一共查到多少条"，可能大于去重合并后实际给出的条数。
+        hit_total = indexed.candidate_count + work_doc_count + short_term_count + cross_branch_count + danmaku_count
 
         lines = [self._header(raw_query, scope, order, given_count, total=hit_total)]
         if notice:
@@ -767,7 +633,7 @@ class MemoryRecallService:
         cross_detail = f"、跨端 {cross_branch_count}" if cross_branch else ""
         return (
             outcome,
-            f"{indexed.detail}{work_detail}{short_detail}{cross_detail}、弹幕 {danmaku_added}，给出 {given_count} 条",
+            f"{indexed.detail}{work_detail}{short_detail}{cross_detail}、弹幕 {danmaku_count}，给出 {given_count} 条",
         )
 
     async def _cross_branch_hits(self, query: str, context: _RecallContext) -> List[RecallEntry]:
@@ -775,7 +641,7 @@ class MemoryRecallService:
         if self._cross_branch_recall is None or context.scope != SCOPE_ALL:
             return []
         try:
-            raw_entries = await self._cross_branch_recall(query, 3)
+            raw_entries = await self._cross_branch_recall(query, _AUX_SOURCE_QUOTA)
         except Exception as exc:  # noqa: BLE001 - 跨端联邦回忆异常绝不影响本地记忆召回
             logger.warning(f"回忆工具查询跨端分支失败（本次仅用本地记忆）: {exc}", exc=exc)
             return []
@@ -784,7 +650,7 @@ class MemoryRecallService:
             clean_text = mask_names_in_text(entry.text, context.names, CROSS_SESSION_MASK_LABEL)
             if clean_text:
                 masked_entries.append(replace(entry, text=clean_text))
-        return masked_entries[:3]
+        return masked_entries[:_AUX_SOURCE_QUOTA]
 
     async def _indexed_hits(
         self, query: str, context: _RecallContext, archive_bounds: Sequence[Tuple[int, int]]
@@ -1109,7 +975,7 @@ class MemoryRecallService:
         if self._short_term_recall is None or context.scope not in (SCOPE_THIS_STREAM, SCOPE_ALL):
             return []
         try:
-            raw_entries = await self._short_term_recall(query, context.scope, MAX_RESULTS)
+            raw_entries = await self._short_term_recall(query, context.scope, _AUX_SOURCE_QUOTA)
         except Exception as exc:  # noqa: BLE001 - 短期召回属增强通道，异常记日志降级不打断主回忆
             logger.warning(f"回忆工具调用短期记忆回调失败（本次跳过）: {type(exc).__name__}: {exc}", exc=True)
             return []
@@ -1185,7 +1051,7 @@ class MemoryRecallService:
                 scored.append((kw_hits, tok_hits, -seq, entry))
 
         scored.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
-        return [item[3] for item in scored[:MAX_RESULTS]]
+        return [item[3] for item in scored[:_AUX_SOURCE_QUOTA]]
 
     async def _events_by_ids(self, event_ids: Sequence[int]) -> Dict[int, Any]:
         """按主键读回游戏事件，只留里程碑与阶段汇报（索引已按白名单收，这里再核一遍）。"""
@@ -1288,7 +1154,8 @@ class MemoryRecallService:
 
         与索引路同规则，匹配前先剥掉纯虚词关键词，剥完全空就不查（纯虚词不该把全场弹幕都捞出来）。
         任一关键词命中即入选：仓储按时间序取回候选后，在 Python 端数每条命中了几个不同关键词，
-        命中数多者在前（稳定排序，同数保持取回时的时间序，方向由 ``newest_first`` 决定），再切到名额数。
+        命中数多者在前（稳定排序，同数保持取回时的时间序，方向由 ``newest_first`` 决定）。
+        这里返回全部命中，保底名额由合并阶段裁；返回条数也是抬头命中总量里弹幕一路的计数。
         """
         current_session_id = context.current_session_id
         if current_session_id is None:
@@ -1318,7 +1185,7 @@ class MemoryRecallService:
                     f"「{self._mask(row.content, current_session_id, context)}」"
                 ),
             )
-            for row in ranked[:MAX_RESULTS]
+            for row in ranked
         ]
 
     def _archive_hit(self, line: Any, session_id: int, timestamp_ms: int, context: _RecallContext) -> RecallEntry:

@@ -56,7 +56,6 @@ for _stream in (sys.stdout, sys.stderr):
 
 from src.agents.streamer.memory.index import MemoryIndexer  # noqa: E402
 from src.agents.streamer.memory.recall import (  # noqa: E402
-    MAX_RESULTS,
     SCOPE_ALL,
     MemoryRecallService,
     RecallOutcome,
@@ -206,7 +205,7 @@ def _judge(
     slot_sets: List[Set[int]] = []
     duplicate_entries = 0
     irrelevant_entries = 0
-    for entry in outcome.entries[:MAX_RESULTS]:
+    for entry in outcome.entries:
         slot_ids = _entry_covered_chat_ids(entry, archive_to_chat)
         if not slot_ids:
             continue

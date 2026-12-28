@@ -2,7 +2,8 @@
 
 真库（临时 SQLite），时间全用固定毫秒戳（HH:MM 只做形状断言，不依赖真实时钟）。
 台词、档案、承诺走混合检索（这里不配嵌入服务，只有关键词一路），每个用例先把索引补算好再查。
-覆盖：按相关度选出最相关的几条、newest / oldest 两向排序、scope 只查本场、只认已播出台词
+覆盖：按相关度给全相关命中（不设总条数上限）、工作笔记/短期/跨端/弹幕四个保底来源各按名额给足且不被本地强
+命中挤掉、弱擦边最多 2 条、newest / oldest 两向排序、scope 只查本场、只认已播出台词
 （dropped_at_ms 带标记的不返回）、承诺状态与了结原话、不返回对具体观众的承诺与
 判误记的承诺、跨场结果遮名而本场不遮、关键词是昵称时忽略并在抬头提示、
 抬头写命中共 N 与给出条数、空结果与查询异常都给平实说明不抛。
@@ -133,8 +134,8 @@ def _hit_lines(text: str) -> List[str]:
 # ---------------------------------------------------------------------------
 
 
-async def test_recall_picks_the_most_relevant_eight_without_requiring_every_keyword(store: SQLiteDatabase) -> None:
-    """十句都提到挖矿，只有最早那句同时提到钻石：它最相关，一定在选出的 8 条里；只提钻石的也能查到。"""
+async def test_recall_gives_all_relevant_hits_without_requiring_every_keyword(store: SQLiteDatabase) -> None:
+    """主路不再设总条数上限：十二句相关台词全部给出，只提钻石的也能查到。"""
     pk = await _session(store, started=1_000)
     await _streamer_says(store, pk, "今天挖矿挖到钻石了", 1_100)
     for minute in range(1, 11):
@@ -145,7 +146,7 @@ async def test_recall_picks_the_most_relevant_eight_without_requiring_every_keyw
     text = await service.recall("挖矿 钻石", SCOPE_ALL, ORDER_NEWEST)
 
     assert "【回忆】关键词「挖矿 钻石」" in text
-    assert text.splitlines()[0].endswith("8 条")
+    assert text.splitlines()[0].endswith("命中共 12，给出 12 条")
     assert "挖矿挖到钻石了" in text
     assert "钻石真好看" in text, "不要求每个词都出现"
 
@@ -249,6 +250,52 @@ async def test_recall_danmaku_returns_nothing_for_pure_stopword_keywords(store: 
 
     assert outcome.text.startswith("【回忆】"), "查询正常完成而非转成异常说明"
     assert all(entry.source != "danmaku" for entry in outcome.entries)
+
+
+async def test_recall_keeps_danmaku_and_cross_branch_even_when_local_hits_are_strong(
+    store: SQLiteDatabase,
+) -> None:
+    """保底来源不再被挤掉：本地有足够多强命中时，跨端与本场弹幕仍按各自名额出现在结果前排。"""
+    pk = await _session(store, started=1_000)
+    for idx in range(10):
+        await _streamer_says(store, pk, f"今天在矿区修好了第 {idx} 台钻机", 1_100 + idx * 60_000)
+    await _viewer_says(store, pk, user_id="u1", name="路人甲", text="钻机几时出货", ts=2_000)
+    await _viewer_says(store, pk, user_id="u2", name="路人乙", text="这台钻机真稳", ts=2_100)
+    seen_limits: List[int] = []
+
+    async def _cross_branch(query: str, limit: int) -> List[RecallEntry]:
+        seen_limits.append(limit)
+        return [
+            RecallEntry(
+                source="cross_branch",
+                source_id=idx + 1,
+                timestamp_ms=500 + idx,
+                text=f"- 【跨端回忆】QQ 群聊过钻机 {idx}",
+            )
+            for idx in range(3)
+        ]
+
+    await _index(store)
+    service = MemoryRecallService(
+        chat_repo=store.chat,
+        commitments_repo=store.commitments,
+        archive_repo=store.archive,
+        viewer_repo=store.viewers,
+        current_session_provider=lambda: pk,
+        clock=FakeClock().now_ms,
+        event_repo=store.events,
+        search=MemorySearch(repo=store.memory_index, embedding=None),
+        cross_branch_recall=_cross_branch,
+    )
+
+    outcome = await service.recall_detailed("钻机", SCOPE_ALL)
+
+    sources = [entry.source for entry in outcome.entries]
+    assert seen_limits == [5], "跨端取回上限应为保底名额 5"
+    assert sources.count("cross_branch") == 3
+    assert sources.count("danmaku") == 2
+    assert sources.count("speech") == 10, "本地强命中不再被总额上限截断"
+    assert sources[:5] == ["cross_branch", "cross_branch", "cross_branch", "danmaku", "danmaku"]
 
 
 async def test_recall_does_not_return_dropped_speech(store: SQLiteDatabase) -> None:
@@ -408,16 +455,25 @@ async def test_recall_ignores_viewer_name_keywords_with_notice(store: SQLiteData
 # ---------------------------------------------------------------------------
 
 
-async def test_recall_header_shows_hit_total_when_results_are_truncated(store: SQLiteDatabase) -> None:
-    """命中共 12 条只给前 8 条时，抬头写明命中共 12，模型看得出不是恰好给满。"""
+async def test_recall_header_shows_hit_total_when_danmaku_quota_truncates(store: SQLiteDatabase) -> None:
+    """弹幕路命中 7 条只给保底名额 5 条时，抬头如实写命中共 7，模型看得出不是恰好给满。"""
     pk = await _session(store, started=1_000)
-    for minute in range(12):
-        await _streamer_says(store, pk, f"挖矿小队第 {minute} 次出动收获不错", 1_100 + minute * 60_000)
+    for minute in range(7):
+        await _viewer_says(
+            store,
+            pk,
+            user_id=f"u{minute}",
+            name="路人甲",
+            text=f"挖矿大队第 {minute} 棒出发",
+            ts=1_100 + minute * 60_000,
+        )
     service = await _service(store, current_session=pk)
 
-    text = await service.recall("挖矿", SCOPE_ALL, ORDER_NEWEST)
+    outcome = await service.recall_detailed("挖矿", SCOPE_THIS_STREAM, ORDER_NEWEST)
 
-    assert text.splitlines()[0].endswith("命中共 12，给出 8 条")
+    assert len(outcome.entries) == 5
+    assert len([line for line in outcome.text.splitlines() if "观众说" in line]) == 5
+    assert outcome.text.splitlines()[0].endswith("命中共 7，给出 5 条")
 
 
 async def test_recall_header_shows_hit_total_when_everything_is_given(store: SQLiteDatabase) -> None:
@@ -755,6 +811,25 @@ async def test_recall_trims_weak_literal_matches_to_two_with_plain_notice(store:
     assert RECALL_MIN_COSINE == pytest.approx(0.50)
 
 
+async def test_recall_weak_speech_stays_capped_while_danmaku_quota_still_applies(store: SQLiteDatabase) -> None:
+    """弱擦边台词最多 2 条的降级形态不变；弹幕保底命中照给且排在前，有保底命中时不附弱擦边提醒。"""
+    old = await _session(store, started=1_000, ended=500_000)
+    for idx in range(6):
+        await _streamer_says(store, old, f"今天吃了个红苹果补充体力第 {idx} 次", 10_000 + idx * 60_000)
+    current = await _session(store, started=600_000)
+    await _viewer_says(store, current, user_id="u1", name="路人甲", text="附魔金苹果到底在哪弄", ts=601_000)
+    await _viewer_says(store, current, user_id="u2", name="路人乙", text="我也想要附魔金苹果", ts=602_000)
+    service = await _service(store, current_session=current)
+
+    outcome = await service.recall_detailed("沙漠神殿 附魔金苹果")
+
+    sources = [entry.source for entry in outcome.entries]
+    assert sources.count("danmaku") == 2
+    assert sources.count("speech") == 2, "弱擦边台词仍最多 2 条"
+    assert sources[0] == "danmaku", "保底弹幕排在擦边台词前"
+    assert WEAK_MATCH_NOTICE not in outcome.text.splitlines()
+
+
 async def test_recall_reads_current_save_work_docs_with_masking_and_isolates_other_saves(
     store: SQLiteDatabase,
 ) -> None:
@@ -802,7 +877,8 @@ async def test_recall_reads_current_save_work_docs_with_masking_and_isolates_oth
     outcome = await service.recall_detailed("刷铁机")
     lines = _hit_lines(outcome.text)
 
-    assert len(outcome.entries) <= 8
+    # 总额上限已退役：主路 8 句相关台词全给 + 工作笔记保底 2 条，共 10 条
+    assert len(outcome.entries) == 10
     work_doc_entries = [entry for entry in outcome.entries if entry.source == "work_doc"]
     assert len(work_doc_entries) >= 1
     assert any(
