@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 from contextlib import ExitStack
 from typing import Any, Callable
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -198,9 +199,17 @@ class _IndexTTS(_Engine):
 ENGINES = [_Edge(), _Voicebox(), _GptSovits(), _Omni(), _Minimax(), _OpenAI(), _IndexTTS()]
 
 
+def _skip_unless_edge_tts_installed() -> None:
+    """edge_tts 是可选依赖（pyproject 的 [edge] extra）：未安装时跳过会触发引擎已安装检查的用例。"""
+    if importlib.util.find_spec("edge_tts") is None:
+        pytest.skip("缺可选依赖 edge-tts（安装项目的 [edge] extra 后可运行）")
+
+
 async def _speak(
     engine: _Engine, bus: EventBus | None, *, utterance_id: str | None, fail: bool = False, text: str = "你好"
 ) -> None:
+    if isinstance(engine, _Edge):  # 只有 edge 的 setup 会检查真包是否已导入；接线替身用例（create=True）不在此列
+        _skip_unless_edge_tts_installed()
     provider = engine.build(bus, fail)
     with ExitStack() as stack:
         engine.setup_patches(stack)
@@ -482,6 +491,7 @@ def test_protocol_rejects_incomplete_objects_and_has_one_public_identity() -> No
 
 
 async def test_edge_skips_blank_text_and_lazily_sets_up(event_bus: EventBus) -> None:
+    _skip_unless_edge_tts_installed()
     provider = EdgeTTSProvider(config={"type": "edge_tts"}, event_bus=event_bus)
     assert provider._has_started is False
     mgr = await setup_with_audio_manager(provider)

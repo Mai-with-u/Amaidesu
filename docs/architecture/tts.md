@@ -24,6 +24,8 @@
 | openai_tts | OpenAI 官方语音合成（`/v1/audio/speech`，密钥段内自持） | `base_url`（默认官方端点，可整体替换为兼容网关） | 是（默认 `stream_format=sse` 事件流：每块 PCM 经 base64 装在 `speech.audio.delta` 事件里，逐块解码投递；响应非事件流时退化为裸 PCM 24kHz 字节流透传） | 无（云服务无冷启动惩罚） |
 | index_tts | IndexTTS 本地服务（自建 FastAPI 常驻包装官方 Python API，脚本入库 `scripts/indextts_serve.py`；音色 = 服务端参考音频；情绪 = 主播情绪标签映射 8 维向量随句注入） | `host:port`（默认值见 `[tts.index_tts]` 段，`core_schemas.py`） | 是（按文本切段逐段推 PCM，`seg_tokens` 调小可提前首包；响应 = 44 字节 WAV 占位头 + 裸 PCM） | 有（合成一句"预热。"触发服务端说话人条件缓存，日志「IndexTTS 预热完成，首句合成已是热态」） |
 
+edge 引擎依赖的 `edge-tts` 包按 LGPL-3.0 发布，与主线 MIT 不同许可，故声明为可选依赖：使用 edge 引擎需自装 `pip install '.[edge]'`。
+
 > omni_tts 尚未经过实战调通验证；直播实战常用的是 edge_tts 与 gptsovits。minimax_tts 已过真机冒烟（密钥真实合成：流式 5 块、首块延迟约 0.5s），直播实战待用。
 >
 > openai_tts 与 omni_tts 同属"云端语音模型"但走不同端点。

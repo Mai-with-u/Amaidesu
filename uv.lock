@@ -136,7 +136,6 @@ dependencies = [
     { name = "aiohttp" },
     { name = "beautifulsoup4" },
     { name = "customtkinter" },
-    { name = "edge-tts" },
     { name = "fastapi" },
     { name = "fastmcp" },
     { name = "json-repair" },
@@ -166,6 +165,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+edge = [
+    { name = "edge-tts" },
+]
 stt = [
     { name = "torch" },
 ]
@@ -187,7 +189,7 @@ requires-dist = [
     { name = "aiohttp", specifier = ">=3.9.0" },
     { name = "beautifulsoup4", specifier = ">=4.15.0" },
     { name = "customtkinter", specifier = ">=5.2.0" },
-    { name = "edge-tts", specifier = ">=6.1.0" },
+    { name = "edge-tts", marker = "extra == 'edge'", specifier = ">=7.0.0" },
     { name = "fastapi", specifier = ">=0.100.0" },
     { name = "fastmcp", specifier = ">=3.0.0" },
     { name = "json-repair", specifier = ">=0.15.0" },
@@ -216,7 +218,7 @@ requires-dist = [
     { name = "watchfiles", specifier = ">=1.1.1" },
     { name = "websockets", specifier = ">=15.0" },
 ]
-provides-extras = ["stt"]
+provides-extras = ["stt", "edge"]
 
 [package.metadata.requires-dev]
 dev = [

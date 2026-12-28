@@ -23,7 +23,6 @@ dependencies = [
     "jsonschema>=4.23.0",
     # VTube Studio 控制
     # TTS 相关
-    "edge-tts>=6.1.0",
     "sounddevice>=0.4.0",
     "soundfile>=0.12.0",
     # 图像和屏幕捕获
@@ -56,6 +55,11 @@ dependencies = [
 # 语音识别（需要 PyTorch；Silero VAD 经 torch.hub 加载，torchaudio 无消费点）
 stt = [
     "torch>=2.0.0",
+]
+# Edge TTS 引擎（edge-tts 为 LGPL-3.0，与主线 MIT 不同许可，不进核心依赖）：pip install '.[edge]'
+# 下限 7.0.0：引擎用的 save_sync 同步保存 API 与 LGPL-3.0 许可（此前为 GPL-3.0）都从该版本起
+edge = [
+    "edge-tts>=7.0.0",
 ]
 
 [project.scripts]
