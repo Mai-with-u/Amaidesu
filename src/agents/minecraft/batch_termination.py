@@ -64,16 +64,13 @@ class LeadBatchTermination:
         3. 确实无未完成待办且无在跑目标 -> 进入有界短休眠/挂起等外部事件（游戏公屏/身体事件/观众建议）；
            连续空轮达上限后停止定时自醒，严格零空转。
         """
-        pending = host._goals.tracked_ids()
-        cooking = host._furnace_waits.waiting()
-        active_timers = host._wait_progress.active_timers()
-        actionable = host._goal_records.actionable_goal_ids()
+        pending, cooking, active_timers, actionable = host._waiting_for()
         if pending:
             await host._stand_for_goals(pending)
             host._lead_idle_state.clear_empty_turns()
             host._logger.info(f"主控批次自然终止（{steps} 步），{len(pending)} 个后台目标在跑，静默让出")
             return False
-        if host._drawing_builder.in_progress() or host._drawing_builder.has_unconsumed_notice():
+        if not actionable and (host._drawing_builder.in_progress() or host._drawing_builder.has_unconsumed_notice()):
             host._lead_idle_state.clear_empty_turns()
             host._logger.info(f"主控批次自然终止（{steps} 步），图纸生成中，静默让出等通知")
             return False
@@ -163,17 +160,7 @@ class DelegationBatchTermination:
             host._task_run_state.suspended = True
             host._delegations.hold(host._work.held)
             return False
-        pending = [
-            gid
-            for gid in host._goals.tracked_ids()
-            if not (owner := host._work.owner(gid))
-            or (owner["work"] == host._work.work and owner["role"] != "interaction")
-        ]
-        # obtain 装好炉先走、回炉计时还没响，或主动挂了未到期的 maicraft:timer：到点会发 [计时] 叫醒模型。
-        # 这时不调工具结束一轮和后台目标在跑一样是在等——不催、不挂起上报主播，也不代发成"停了没交付"
-        cooking = host._furnace_waits.waiting()
-        active_timers = host._wait_progress.active_timers()
-        actionable = host._goal_records.actionable_goal_ids()
+        pending, cooking, active_timers, actionable = host._waiting_for()
         if actionable or (not pending and not cooking and not active_timers and host._unfinished_todos()):
             return await self._continue_after_no_progress(
                 host, messages, reminded, "仍有目标在等你回答或被暂停，或还有未完成待办"

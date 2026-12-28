@@ -206,8 +206,8 @@ async def test_goal_step_doing_change_counts_as_progress_without_moving() -> Non
 
 
 @pytest.mark.asyncio
-async def test_agent_own_timer_suppresses_watchdog_unless_stuck_at_reflex_step_zero() -> None:
-    """Agent 自设 maicraft:timer 期间看门狗礼让不抢叫；但目标被生存急事堵死在第 0 步时照常唤醒。"""
+async def test_unrelated_timer_does_not_mask_goal_stall() -> None:
+    """炉子或树苗的计时只管到点唤醒，不延后采集目标的进度检查。"""
     clock = _Clock()
     server = FakeMaicraft()
     rounds = iter(
@@ -245,20 +245,10 @@ async def test_agent_own_timer_suppresses_watchdog_unless_stuck_at_reflex_step_z
     await _wait_until(lambda: agent.batch_active is False)
     server.goals[2]["doing"] = "第 1 步：等待区域内树木可采"
 
-    # 自设计时器 120s 未到期：过 45s、90s 都不应抢先叫醒
-    for delta in (45, 45):
-        clock.now += delta
-        server._new_event.set()
-        await _wait_until(lambda: agent.observation()["stalled_seconds"] >= 40)
-        assert not _no_progress_events(bus), "自设 timer 未到期前看门狗必须礼让"
-
-    # 第 63 场 23:43 水中造船对偶场景：目标被生存急事堵死在第 0 步，哪怕角色在逃跑位移且挂着长计时器也必须唤醒
-    server.goals[2]["doing"] = "生存需求的临时任务：自卫（第 0 步）"
-    server.self_view["position"] = {"x": 25.0, "y": 62.0, "z": -20.0, "dimension": "minecraft:overworld"}
-    clock.now += 5
+    clock.now += 45
     server._new_event.set()
     await _wait_until(lambda: len(_no_progress_events(bus)) == 1)
-    assert "生存需求的临时任务：自卫（第 0 步）" in _texts(llm)
+    assert agent.active_timers
     await agent.stop()
 
 

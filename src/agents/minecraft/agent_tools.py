@@ -777,8 +777,8 @@ class ToolAbsorbMixin:
                 if misuse_hint:
                     _append_observation_note(observation, misuse_hint)
                 # 设、取消、列计时都当场返回，结果带着还挂着的全部计时：同步回炉计时与看门狗的自设计时器
-                self._furnace_waits.absorb(run)
-                self._wait_progress.absorb_timer(run, arguments)
+                self._furnace_waits.absorb(run, work=self._wait_owner(run))
+                self._wait_progress.absorb_timer(run, arguments, work=self._wait_owner(run))
                 # 当场就结束的游戏公屏说话（含 sequence 内嵌 chat）：交出去的每句排进待发，调用方随后发给存储与对话窗
                 self._queue_self_chats_from_reply(run)
                 # 当场结束的 photograph（或极快完工直接返回）：顺手吸收本地落盘图并附 photo_id
@@ -817,8 +817,8 @@ class ToolAbsorbMixin:
             )
             self._mining_facts.absorb_goal_result(self._mining_world_key(), run.result)
             # 模型先于结束事件读到结束的 obtain/timer：同步回炉计时与活跃计时器核对
-            self._furnace_waits.absorb(run)
-            self._wait_progress.absorb_timer(run)
+            self._furnace_waits.absorb(run, work=self._wait_owner(run))
+            self._wait_progress.absorb_timer(run, work=self._wait_owner(run))
             if run.finished:
                 # 模型先于结束事件经 goal(get) 读到已结束的 chat/sequence：同步提取已交出的公屏发言防漏记
                 self._queue_self_chats_from_reply(run)

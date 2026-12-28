@@ -895,13 +895,8 @@ class ReActMixin:
             and result.commentary_succeeded
             and not self._message_queue
         ):
-            tracked = self._goals.tracked_ids()
-            has_bg_work = (
-                bool(tracked)
-                or self._drawing_builder.in_progress()
-                or bool(self._furnace_waits.waiting())
-                or bool(self._wait_progress.active_timers())
-            )
+            tracked, cooking, timers, actionable = self._waiting_for()
+            has_bg_work = not actionable and (tracked or self._drawing_builder.in_progress() or cooking or timers)
             if has_bg_work:
                 if tracked:
                     await self._stand_for_goals(tracked)
@@ -912,7 +907,7 @@ class ReActMixin:
         if result.read_only_round and not self._message_queue:
             # 一整轮只有读取、没有任何推进：第一次提醒；连续第二次且有目标在跑就替它让出（等目标事件唤醒）。
             if loop.polling_reminded:
-                tracked = self._goals.tracked_ids()
+                tracked, _, _, _ = self._waiting_for()
                 if tracked:
                     self._logger.info("连续两轮只读无推进，已替它让出，等目标事件唤醒")
                     await self._stand_for_goals(tracked)

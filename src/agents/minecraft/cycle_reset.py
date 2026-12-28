@@ -178,25 +178,14 @@ CYCLE_RESET_ROWS: Tuple[ResetRow, ...] = (
         frozenset({RESET_SCOPE_LEAD_GIVE, RESET_SCOPE_RELEASE}),
     ),
     ResetRow(
-        "站桩计时器",
-        lambda host: host._wait_progress.clear_timers(),
-        frozenset({RESET_SCOPE_LEAD_TAKE, RESET_SCOPE_LEAD_GIVE, RESET_SCOPE_RELEASE}),
-    ),
-    ResetRow(
         "收手纪元",
         lambda host: setattr(host, "_release_epoch", host._release_epoch + 1),
         frozenset({RESET_SCOPE_LEAD_TAKE}),
     ),
-    # ---- 炉子回炉等待 ----
-    ResetRow(
-        "回炉等待清单",
-        lambda host: host._furnace_waits.clear(),
-        frozenset({RESET_SCOPE_LEAD_GIVE, RESET_SCOPE_RELEASE, RESET_SCOPE_NEW_TASK}),
-    ),
     # ---- 开新任务：上一场的通知与节流痕迹、站桩监视整体重置 ----
     ResetRow("近期游戏通知", lambda host: host._recent_chat_notices.clear(), frozenset({RESET_SCOPE_NEW_TASK})),
     ResetRow("系统公屏节流计数", lambda host: host._system_chat_throttle.clear(), frozenset({RESET_SCOPE_NEW_TASK})),
-    ResetRow("站桩监视重置", lambda host: host._wait_progress.reset(), frozenset({RESET_SCOPE_NEW_TASK})),
+    ResetRow("站桩监视重置", lambda host: host._wait_progress.reset(timers=False), frozenset({RESET_SCOPE_NEW_TASK})),
     # ---- 收手：不再有在等主播回答的问题 ----
     ResetRow("在等主播的问题（收手）", lambda host: host._set_open_question(""), frozenset({RESET_SCOPE_RELEASE})),
     # ---- 交主控：唤醒队列清空 ----

@@ -24,6 +24,22 @@ def refused(message: str) -> MaicraftReply:
 class ActionMixin:
     """发令权与请求核实分开，停手之后仍能收到最终变化。"""
 
+    def _wait_owner(self, run):
+        # 已交付或别件的互动仍有自己的到点通知，不阻塞眼前工作。
+        return self._work.work if self._work.belongs(run.goal_id) else ""
+
+    def _waiting_for(self):
+        pending = [gid for gid in self._goals.tracked_ids() if self._work.belongs(gid)]
+        actionable = [gid for gid in self._goal_records.actionable_goal_ids() if gid in pending]
+        if actionable:
+            return [], [], [], actionable
+        return (
+            pending,
+            self._furnace_waits.waiting(self._work.work),
+            self._wait_progress.active_timers(self._work.work),
+            [],
+        )
+
     async def _read_visit(self) -> Record | None:
         # 并发重连只接纳最新读取，防止旧现场晚到后切回旧角色。
         self._visit_seq += 1

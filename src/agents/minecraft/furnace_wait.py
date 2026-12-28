@@ -54,6 +54,7 @@ class FurnaceWait:
     timer_id: int
     note: str
     deadline: float
+    work: str = ""
 
 
 def _int_of(value: Any) -> Optional[int]:
@@ -81,7 +82,7 @@ class FurnaceWaits:
         # 已经响过或核对划掉的计时：模型回头再读那个结束了的 obtain 目标时，不把它当成还在等重新记上
         self._closed: Set[int] = set()
 
-    def absorb(self, run: GoalRun) -> None:
+    def absorb(self, run: GoalRun, *, work="") -> None:
         """看一个结束了的目标：装好炉先走的 obtain 记下回炉计时，timer 能力按它带回的挂着的计时核对。"""
         result = run.result or {}
         details = result.get("details") if isinstance(result.get("details"), dict) else {}
@@ -109,7 +110,7 @@ class FurnaceWaits:
                 continue
             ready = max(_int_of(cooking.get("ready_in_seconds")) or 0, 0)
             deadline = now + ready * _DEADLINE_FACTOR + _DEADLINE_SLACK_S
-            self._waits[timer_id] = FurnaceWait(timer_id, _note_of(cooking, timer_id), deadline)
+            self._waits[timer_id] = FurnaceWait(timer_id, _note_of(cooking, timer_id), deadline, work)
 
     def timer_due(self, event: Dict[str, Any]) -> None:
         """计时到点：划掉那个计时（不是回炉计时的编号不在册，什么也不做）。
@@ -123,10 +124,14 @@ class FurnaceWaits:
         if timer_id is not None:
             self._close(timer_id)
 
-    def waiting(self) -> List[FurnaceWait]:
+    def waiting(self, work=None) -> List[FurnaceWait]:
         """还在等、没过兜底期限的回炉计时：按计时编号排。"""
         now = self._clock()
-        return [wait for _, wait in sorted(self._waits.items()) if wait.deadline > now]
+        return [
+            wait
+            for _, wait in sorted(self._waits.items())
+            if wait.deadline > now and (work is None or wait.work == work)
+        ]
 
     def take_overdue(self) -> List[FurnaceWait]:
         """过了兜底期限还没响的回炉计时：取出并划掉（每台只交出去一次），按计时编号排。"""

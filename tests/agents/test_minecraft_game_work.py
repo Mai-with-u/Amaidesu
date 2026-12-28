@@ -334,3 +334,20 @@ async def test_board_reopens_only_for_original_character_and_requires_explicit_d
         await recovered.flush()
     finally:
         await db.close()
+
+
+def test_wait_uses_only_active_ticks_and_independent_backoff():
+    now = [0]
+    wait = WaitProgress(clock=lambda: now[0])
+    wait.stand([1, 2])
+    wait.observe_ticks(1, 0)
+    wait.observe_ticks(2, 0)
+    now[0] = 60
+    wait.observe_ticks(1, 600)
+    wait.observe_ticks(2, 100)
+    assert wait.overdue() == [1]
+    wait.note_alert()
+    now[0] = 86
+    wait.observe_ticks(1, 610)
+    wait.observe_ticks(2, 620)
+    assert wait.overdue() == [2]

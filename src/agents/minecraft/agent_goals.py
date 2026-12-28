@@ -114,7 +114,7 @@ class GoalTrackMixin:
             self._solo_pacing.note_goal_finished(run.goal_id, run.ability, run.purpose, run.result_status)
             self._mining_facts.absorb_goal_result(self._mining_world_key(), run.result)
             # obtain 装好炉先走（partial + WRONG_TIME）不是做不成：记下回炉计时，等它响之前结束一轮算在等炉子
-            self._furnace_waits.absorb(run)
+            self._furnace_waits.absorb(run, work=self._wait_owner(run))
             notice = finish_notice(run, self_brief)
             if run.summary:
                 self._note_evidence(run.summary)
@@ -463,9 +463,7 @@ class GoalTrackMixin:
         self._wake_for_overdue_furnaces()
         self._check_lead_idle_wakeup()
         self._check_solo_pacing_nudge()
-        # 本页自带新事件时紧接着就会逐条消费目标与身体变化，不在消费前抢跑无进展看门狗
-        if not any(e.get("goal_id") in self._wait_progress.goal_ids for e in page.events):
-            await self._wake_if_suspension_stalled()
+        await self._wake_if_suspension_stalled()
 
     def _tracked_goal_doings(self, goal_ids: Optional[Iterable[int]] = None) -> Dict[int, str]:
         """在跟踪目标此刻的动作描述（含暂停态标记），供看门狗判进展与生成中性核对文案。"""
@@ -502,6 +500,10 @@ class GoalTrackMixin:
             initial_pos=self._last_self_coords,
             initial_doings=self._tracked_goal_doings(goal_ids),
         )
+        for gid in goal_ids:
+            goal = self._work.goals.get(f"{self._work.play}/{gid}", {})
+            if isinstance(goal.get("active_ticks"), int):
+                self._wait_progress.observe_ticks(gid, goal["active_ticks"])
         self._stall_alerted = False
 
     async def _probe_standing_progress(self) -> Dict[int, str]:
@@ -522,6 +524,8 @@ class GoalTrackMixin:
                 run = goal_run_of(item) if isinstance(item, dict) else None
                 if run is None or run.goal_id not in tracked:
                     continue
+                if isinstance(item.get("active_ticks"), int):
+                    self._wait_progress.observe_ticks(run.goal_id, item["active_ticks"])
                 prev_state = self._goal_records.note_of(run.goal_id).get("state")
                 if run.finished or run.state == AWAITING_ANSWER or (prev_state is not None and run.state != prev_state):
                     # 巡检已经看见变化，立即核实，不依赖另一条事件一定送达。

@@ -370,7 +370,7 @@ class LeadMixin:
                 break
         if self._drawing_builder.in_progress():
             parts.append("后台建筑图纸生成中")
-        if self._furnace_waits.waiting():
+        if self._furnace_waits.waiting(self._work.work):
             parts.append("熔炉烧炼等待中")
         # 若当前没有后台目标，兜底摘取正在推进或未完成的待办要点
         if not parts:
@@ -550,7 +550,7 @@ class LeadMixin:
             return
         if self._batch_active or not self._lead_idle_state.waiting or self._lead_idle_state.wakeup_at is None:
             return
-        if self._wait_progress.active_timers():
+        if self._wait_progress.active_timers(self._work.work):
             # 仍有未到点的活跃计时器在等待 [计时] 通知，不触发短休眠误唤醒
             return
         if self._clock() < self._lead_idle_state.wakeup_at:

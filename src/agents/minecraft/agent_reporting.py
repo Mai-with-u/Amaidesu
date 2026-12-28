@@ -175,9 +175,8 @@ class ReportingMixin:
         self._task_run_state.finished = kind == "delivery"
         self._task_run_state.suspended = kind == "escalation"
         if kind == "delivery":
-            # 交付了：卡住时问过的问题与本单遗留计时器随这件事一起了结
+            # 交付了：撤下本单问题，独立计时继续等实际到点
             self._set_open_question("")
-            self._wait_progress.clear_timers()
             self._delegations.finish("succeeded", summary=f"{kind}: {content}")
             # 保留已提交互动的观察关系，旧协程不能再借已交付工作发起新动作。
             self._work.close_work(self._work.work)
