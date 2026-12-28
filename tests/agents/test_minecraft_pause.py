@@ -53,7 +53,7 @@ async def test_a_pause_after_escaping_carries_the_urgent_event_instead_of_a_reco
     woken = await _paused_after(FakeMaicraft(), "目标 maicraft:gather 已暂停（第 0 步）")
 
     assert "目标 1（maicraft:gather，砍树）被暂停了" in woken
-    assert f"暂停前身体刚处理完一件急事：{_ESCAPED}" in woken
+    assert f"暂停前你刚处理完一件急事：{_ESCAPED}" in woken
     assert "重进" not in woken and "重启" not in woken
 
 
@@ -83,7 +83,7 @@ async def test_a_pause_notice_judges_freshness_by_the_injected_clock() -> None:
     woken = next(_texts(seen) for seen in llm.seen if "被暂停了" in _texts(seen))
 
     assert "Mod 没写暂停原因" in woken
-    assert "暂停前身体刚处理完一件急事" not in woken
+    assert "暂停前你刚处理完一件急事" not in woken
 
 
 async def test_a_pause_reason_written_by_the_mod_comes_first() -> None:
@@ -92,7 +92,7 @@ async def test_a_pause_reason_written_by_the_mod_comes_first() -> None:
     woken = await _paused_after(FakeMaicraft(), doing)
 
     assert f"Mod 说：{doing}" in woken
-    assert "暂停前身体刚处理完" not in woken
+    assert "暂停前你刚处理完" not in woken
 
 
 def test_only_a_changed_event_stream_is_called_reentering_the_world() -> None:

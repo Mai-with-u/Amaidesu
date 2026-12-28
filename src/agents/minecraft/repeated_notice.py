@@ -13,7 +13,7 @@ __all__ = ["notice_present", "repeat_reference"]
 
 # 通知开头冒号前的那截当作标签，用来说明指的是哪一条；太长就不是标签，改用统一说法
 _MAX_LABEL_CHARS = 24
-_GENERIC_LABEL = "身体处理不了的事"
+_GENERIC_LABEL = "没办成的急事"
 
 
 def notice_present(content: str, messages: List[Dict[str, Any]], queued: Iterable[Tuple[str, str]]) -> bool:

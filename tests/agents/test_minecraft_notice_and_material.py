@@ -228,8 +228,8 @@ def test_reference_names_the_notice_by_its_label() -> None:
 
 def test_reference_falls_back_to_a_generic_label_when_the_head_is_not_a_label() -> None:
     long_head = "这是一整句没有冒号分隔的很长很长的说明文字用来模拟没有标签的情况" + "：后面还有"
-    assert "「身体处理不了的事」" in repeat_reference(long_head)
-    assert "「身体处理不了的事」" in repeat_reference("没有冒号的一句话")
+    assert "「没办成的急事」" in repeat_reference(long_head)
+    assert "「没办成的急事」" in repeat_reference("没有冒号的一句话")
 
 
 # ---------------------------------------------------------------------------

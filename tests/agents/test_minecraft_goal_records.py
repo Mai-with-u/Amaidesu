@@ -269,7 +269,7 @@ def test_goal_failure_line_flags_done_without_confirmed_output() -> None:
 def test_pause_notice_prefers_mod_reason_and_ignores_stale_urgent() -> None:
     run = _run(state="paused", doing="目标 maicraft:build 已暂停（第 2 步）")
     fresh = pause_notice(run, False, ("已撤离", 100.0), 110.0)
-    assert "暂停前身体刚处理完一件急事：已撤离" in fresh
+    assert "暂停前你刚处理完一件急事：已撤离" in fresh
 
     stale = pause_notice(run, False, ("已撤离", 0.0), 200.0)
     assert "Mod 没写暂停原因" in stale and "已撤离" not in stale

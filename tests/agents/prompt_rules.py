@@ -600,7 +600,8 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
             "子问题解决后直接回原目标",
             "## 遇到困难时",
             '说"做不到"要有证据',
-            "你就是这场直播的主播",
+            # 批D 人称统一（§2 定案）：声明段去"面"框架直陈重写，锚点随改
+            "你就是麦麦",
             "没有谁派谁",
             "像生存玩家一样玩",
         ),
@@ -631,9 +632,10 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
     PromptRule(
         rule_id="game-relay-collect-in-bag",
         incident="出处未写明，原测试 tests/agents/streamer/test_relay_echo.py::test_prompts_state_relay_and_completion_rules",
-        summary="要的东西收进背包才算到手；主播的公屏话她自己直连发送，游戏侧不代打。",
+        summary="要的东西收进背包才算到手；直播口播的游戏公屏字直连发送，游戏侧不代打。",
         prompt="template:amaidesu_minecraft_agent",
-        required=("要的东西要收进背包才算到手", "她自己直连发送"),
+        # 批D 人称统一（§2 定案）：口播公屏话不再写作"主播"的第三方动作，锚点随改
+        required=("要的东西要收进背包才算到手", "由直播口播直连发送"),
     ),
     PromptRule(
         rule_id="game-honor-world-social-rules",
@@ -675,11 +677,11 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
     ),
     PromptRule(
         rule_id="game-agent-same-identity-as-streamer",
-        incident="场次 104 身份割裂：游戏侧提示词把直播表达那一面写成另一个人；统一为同一个麦麦",
+        incident="场次 104 身份割裂：游戏侧提示词把直播表达那一面写成另一个人；统一为同一个麦麦。批D 人称统一后声明段去'面'框架直陈，锚点随改",
         summary="游戏 Agent 与直播表达是同一个麦麦，没有另一具人格。",
         prompt="template:amaidesu_minecraft_agent",
         required=(
-            "同一个麦麦负责在直播间说话",
+            "对观众来说只有一个你",
             "没有两具人格",
         ),
     ),
@@ -690,7 +692,8 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="template:amaidesu_minecraft_agent",
         required=(
             "递话对应的那件事干完收尾时",
-            "同一轮里向主播交结单",
+            # 批D 人称统一（§2 定案）：交结单不再以主播为对方，锚点随改
+            "同一轮里交结单",
             "这两步合起来才算这件事的收尾",
         ),
     ),

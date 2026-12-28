@@ -310,4 +310,5 @@ def test_game_prompt_says_when_a_picture_is_worth_it_and_how_to_read_it() -> Non
     assert "## 看画面" in game and "**默认不看**" in game
     assert "with_menu=true" in game and "unlabeled=true" in game and "step_back_blocks" in game
     assert "maicraft_goal(operation=pause)" in game
-    assert "以游戏公屏通知或主播转来的原话为准" in game and "截图里的聊天栏" not in game
+    # 批D 人称统一（§2 定案）："主播转来的原话"改无主语的"转来的原话"，锚点随改
+    assert "以游戏公屏通知或转来的原话为准" in game and "截图里的聊天栏" not in game

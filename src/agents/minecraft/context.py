@@ -23,14 +23,14 @@ INSTRUCTION_KEY = "_minecraft_instruction"
 MAX_RECENT_SUPPLEMENTS = 4
 STATE_KEY = "_minecraft_task_state"
 
-_OPENING_HEADER = "[开局资料] 宿主已代为读取下面几项，这些不是你发起的调用；仍有效时直接使用，不重复读取。"
+_OPENING_HEADER = "[开局资料] 下面几项已代为读取，这些不是你发起的调用；仍有效时直接使用，不重复读取。"
 _OPENING_FRESHNESS_NOTE = (
     "[时效说明] 以下是开播时刻代读的现场快照；物品数量、位置等会随之后的行动变化，"
     "以最新的任务状态消息与实时观察结果为准。"
 )
 # 请求发不出去时换下二进制的说明：写清原来有多少、为什么没送到、要用怎么办
 _UNSENDABLE_NOTE = (
-    "[这里原有 {chars} 字连续 base64：二进制被当成文字带进了回执，整条请求发不出去，宿主已把它换成这句说明；"
+    "[这里原有 {chars} 字连续 base64：二进制被当成文字带进了回执，整条请求发不出去，已把它换成这句说明；"
     "要用里面的东西就换个方式查]"
 )
 

@@ -180,11 +180,11 @@ def pause_notice(
     elif doing and not _BARE_PAUSE_DOING.fullmatch(doing):
         why = f"Mod 说：{doing}"
     elif fresh and urgent is not None:
-        why = f"暂停前身体刚处理完一件急事：{urgent[0].strip().rstrip('。')}"
+        why = f"暂停前你刚处理完一件急事：{urgent[0].strip().rstrip('。')}"
     else:
         why = "Mod 没写暂停原因"
     return (
-        f"[系统] 目标 {run.goal_id}（{goal_label(run)}）被暂停了，身体没在做它。{why}。"
+        f"[系统] 目标 {run.goal_id}（{goal_label(run)}）被暂停了，你没在做它。{why}。"
         f"先用 minecraft_get_work_log 读工作笔记，核对哪些事其实已经做完"
         f"（东西可能已放置或已消耗，背包里没有不等于丢了）；再看现场。"
         f"然后才用 maicraft_goal(operation=resume 或 cancel, goal_id={run.goal_id}) 继续或取消。"

@@ -258,14 +258,14 @@ class DrawingBuilder:
             self._finish(
                 started_epoch,
                 f"[系统] 图纸生成失败（{task_id}，试了 {self._max_retries + 1} 次仍过不了校验）："
-                f"{str(exc)[:300]}。可自己调 design 直接画或上报主播。",
+                f"{str(exc)[:300]}。可自己调 design 直接画或上报。",
             )
             return
         except Exception as exc:
             logger.error(f"图纸生成异常（{task_id}）：{exc}", exc=True)
             self._finish(
                 started_epoch,
-                f"[系统] 图纸生成失败（{task_id}）：出了意外，可自己调 design 直接画或上报主播。",
+                f"[系统] 图纸生成失败（{task_id}）：出了意外，可自己调 design 直接画或上报。",
             )
             return
         self._finish(
