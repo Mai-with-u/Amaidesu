@@ -15,7 +15,7 @@ maicraft 返回原样给 LLM 读，本状态只承载 Agent 自己的"指令 + �
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, NamedTuple, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 # 近期上报保留条数（主播状态查询够用）
 MAX_REPORTS = 10
@@ -238,6 +238,21 @@ class MinecraftAgentState:
     def todo_doc(self) -> Dict[str, Any]:
         """导出待办文档（minecraft_todo read）。"""
         return {"todos": [{"content": t.content, "status": t.status} for t in self.todos]}
+
+    def first_unfinished_todo_text(self, concerns_player: Callable[[str], bool]) -> Optional[str]:
+        """按调用方给的判定找出第一条还挂着（status 非 done）的待办，返回其正文；无命中返回 None。
+
+        判定 ``concerns_player`` 由调用方提供（传入正文，回答这段文字是否挂着某位玩家的事）；
+        本方法只管待办表的遍历顺序与条目结构：跳过已完成条目，正文按空白折叠后交判定，
+        命中即原样返回这份折叠后的正文。
+        """
+        for todo in self.todos:
+            if todo.status == "done":
+                continue
+            text = " ".join(todo.content.split())
+            if concerns_player(text):
+                return text
+        return None
 
     # ---- notebook 文档操作 ----
 

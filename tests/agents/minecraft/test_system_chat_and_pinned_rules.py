@@ -630,6 +630,79 @@ async def test_join_leave_nudge_hits_open_commitment_ledger_entry() -> None:
         await bus.cleanup()
 
 
+async def test_join_leave_nudge_prefers_todo_over_commitment_ledger() -> None:
+    """待办与承诺表同时挂名时先报待办；待办清空后同玩家的另一播报改报承诺摘要（先待办后承诺的顺序回归）。"""
+    now_s = [430.0]
+    bus = EventBus(enable_stats=False)
+    server = FakeMaicraft()
+    registry = ToolRegistry(event_bus=bus)
+    manager = AgentManager(tool_registry=registry)
+    manager.register(_AutonomousGameStub())
+    coord = LeadCoordinator(manager, event_bus=bus, clock=lambda: int(now_s[0] * 1000))
+
+    async def _commitment_provider(*, game: str, save_id: str = "", player_uuids: Sequence[str] = (), limit: int = 8):
+        del game, save_id, player_uuids, limit
+        return {
+            "open": [{"id": "约#97", "target": "UnCLAS", "what": "给 UnCLAS 107 个硅"}],
+            "closed_this_session": [],
+        }
+
+    coord.set_commitment_store(_commitment_provider)
+    agent, llm, _ = await make_minecraft_agent(
+        server,
+        lambda _m: _resp("收到提醒"),
+        bus=bus,
+        live=True,
+        lead_coordinator=coord,
+        clock=lambda: now_s[0],
+    )
+    try:
+        assert (
+            await agent.enter_lead(
+                LeadHandoverContext(segment_id="seg-order", segment_title="自由探索", segment_goal="整理物资")
+            )
+            is True
+        )
+        await _wait_until(lambda: len(llm.seen) >= 1 and not agent.batch_active)
+        await agent.pause()
+        await agent._refresh_commitment_ledger()
+        agent._mc_state.set_todos([{"content": "给 UnCLAS 的 107 个硅", "status": "pending"}])
+
+        # 两源同时挂名：先查待办 → 报待办原文（不带承诺编号后缀）
+        await bus.emit(
+            CoreEvents.GAME_CHAT_RECEIVED,
+            GameChatPayload(
+                game="minecraft",
+                kind="system",
+                content="UnCLAS 退出了游戏",
+                message_key="multiplayer.player.left",
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        assert len(agent.queued_messages) == 1
+        assert agent.queued_messages[0][1] == "[系统提示] UnCLAS 退出了游戏——你还挂着：给 UnCLAS 的 107 个硅"
+
+        # 待办清空后再播：同一链路改报 open 承诺摘要（带编号后缀）
+        agent._mc_state.clear_todos_for_new_task()
+        await bus.emit(
+            CoreEvents.GAME_CHAT_RECEIVED,
+            GameChatPayload(
+                game="minecraft",
+                kind="system",
+                content="UnCLAS 加入了游戏",
+                message_key="multiplayer.player.joined",
+            ),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        assert len(agent.queued_messages) == 2
+        assert agent.queued_messages[1][1] == "[系统提示] UnCLAS 加入了游戏——你还挂着：给 UnCLAS 107 个硅（约#97）"
+    finally:
+        await agent.stop()
+        await bus.cleanup()
+
+
 # ======================================================================
 # 流程单切段更新刷新固定层交接简报，消除整场冻结
 # ======================================================================

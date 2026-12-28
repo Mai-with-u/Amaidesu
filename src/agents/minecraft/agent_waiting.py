@@ -10,7 +10,7 @@ import asyncio
 import json
 import re
 from copy import deepcopy
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from src.agents.minecraft.context import (
     INSTRUCTION_KEY,
@@ -253,6 +253,23 @@ class WaitingMixin:
         normalized = self._normalize_commitment_ledger(raw)
         self._commitment_ledger_cache = normalized
         return deepcopy(normalized)
+
+    def _first_open_commitment(self, concerns_player: Callable[[str], bool]) -> Optional[str]:
+        """open 承诺快照里第一条被判定命中的条目摘要（``what``，带承诺编号后缀）；无命中返回 None。
+
+        判定 ``concerns_player`` 由调用方提供（传入条目摘要文本，回答这段文字是否挂着某位玩家的事）；
+        open 桶名与条目字段（``what`` / ``target`` / ``id``）只由本方法和 ``_normalize_commitment_ledger``
+        认识：``what`` 或 ``target`` 任一命中即可，摘要在 ``what`` 后附编号便于对回承诺表。
+        """
+        for entry in self._commitment_ledger_cache.get("open") or ():
+            if not isinstance(entry, Mapping):
+                continue
+            what = " ".join(str(entry.get("what") or "").split())
+            target = " ".join(str(entry.get("target") or "").split())
+            if concerns_player(what) or concerns_player(target):
+                commitment_id = " ".join(str(entry.get("id") or "").split())
+                return f"{what}（{commitment_id}）" if commitment_id else what
+        return None
 
     def _clear_known_places_state(self) -> None:
         """清空世界设施短目录缓存、已展示快照、脏标记与在跑写档目标集合（换档/下播/退出主控/断连共用）。"""

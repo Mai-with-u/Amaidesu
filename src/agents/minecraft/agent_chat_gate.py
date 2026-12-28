@@ -576,9 +576,11 @@ class ChatGateMixin:
     ) -> Optional[str]:
         """查挂着该玩家的事，返回第一条命中的条目摘要；无命中返回 None。
 
-        查找范围与顺序：未完结待办（status 非 done，含副屏便条衍生的 ``#编号`` 条目）、
-        open 跨场承诺表快照。匹配名集=播报账号名 + 该账号已登记的常用称呼；
-        全表已登记名字做覆盖参照，防止称呼前缀（如"羊"与"羊羊"并存）误中别的玩家。
+        查找范围与顺序：先查未完结待办（含副屏便条衍生的 ``#编号`` 条目），再查 open 跨场
+        承诺表快照——两份存储各向其属主查询（``MinecraftAgentState.first_unfinished_todo_text``
+        与 ``_first_open_commitment``），条目内部结构由属主自认。匹配名集=播报账号名 +
+        该账号已登记的常用称呼；全表已登记名字做覆盖参照，防止称呼前缀（如"羊"与"羊羊"
+        并存）误中别的玩家；同一套判定先后交给两个属主。
         """
         folded_account = " ".join(player_name.split()).casefold()
         candidates = [player_name]
@@ -589,23 +591,14 @@ class ChatGateMixin:
                 candidates.append(alias_text)
                 candidate_keys.add(alias_text.casefold())
         coverings = _folded_covering_names(aliases_by_name)
-        for todo in self._mc_state.todos:
-            if todo.status == "done":
-                continue
-            text = " ".join(todo.content.split())
-            if any(_name_occurs_in_text(name, text, coverings) for name in candidates):
-                return text
-        for entry in self._commitment_ledger_cache.get("open") or ():
-            if not isinstance(entry, Mapping):
-                continue
-            what = " ".join(str(entry.get("what") or "").split())
-            target = " ".join(str(entry.get("target") or "").split())
-            if any(
-                _name_occurs_in_text(name, text, coverings) for name in candidates for text in (what, target) if text
-            ):
-                commitment_id = " ".join(str(entry.get("id") or "").split())
-                return f"{what}（{commitment_id}）" if commitment_id else what
-        return None
+
+        def _concerns_player(text: str) -> bool:
+            return any(_name_occurs_in_text(name, text, coverings) for name in candidates)
+
+        todo_text = self._mc_state.first_unfinished_todo_text(_concerns_player)
+        if todo_text is not None:
+            return todo_text
+        return self._first_open_commitment(_concerns_player)
 
     async def _nudge_pending_items_on_join_leave(self, content: str, message_key: str) -> None:
         """挂着事的玩家进退服时投一条轻提醒（进退服对称）；无挂事时不投，维持纯进退服噪声过滤。
