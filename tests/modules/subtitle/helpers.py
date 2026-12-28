@@ -67,3 +67,11 @@ class AutoFireScheduler(FakeScheduler):
             entry["callback"]()
             fired += 1
         return fired
+
+
+class FakeModuleLogger:
+    """ModuleLogger 替身：只提供跟随器用到的 debug/warning，均不输出。"""
+
+    def debug(self, msg: str) -> None: ...
+
+    def warning(self, msg: str) -> None: ...

@@ -30,13 +30,7 @@ from src.modules.subtitle.playback_follower import (
 )
 from src.modules.subtitle.protocol import ReplyQuote
 from tests.helpers import FakeClock
-from tests.modules.subtitle.helpers import FakeScheduler
-
-
-class _Logger:
-    def debug(self, msg: str) -> None: ...
-
-    def warning(self, msg: str) -> None: ...
+from tests.modules.subtitle.helpers import FakeModuleLogger, FakeScheduler
 
 
 def _service() -> AsyncMock:
@@ -62,7 +56,7 @@ async def _emit(bus: EventBus, event_name: str, payload) -> None:
 
 async def test_started_holds_until_playback_failed_shows_full_finished_clears() -> None:
     bus, svc = EventBus(), _service()
-    assert isinstance(bind_playback_subtitle(bus, svc, _Logger()), PlaybackSubtitleHandle)
+    assert isinstance(bind_playback_subtitle(bus, svc, FakeModuleLogger()), PlaybackSubtitleHandle)
 
     started = UtteranceStartedPayload(utterance_id="utt_p1", speech_text="这句正在播", engine="edge", duration_ms=100)
     await _emit(bus, CoreEvents.TTS_UTTERANCE_STARTED, started)
@@ -86,7 +80,7 @@ async def test_started_holds_until_playback_failed_shows_full_finished_clears() 
 async def test_subtitle_service_error_does_not_break_the_bus() -> None:
     bus, svc = EventBus(), _service()
     svc.show = AsyncMock(side_effect=RuntimeError("boom"))
-    bind_playback_subtitle(bus, svc, _Logger())
+    bind_playback_subtitle(bus, svc, FakeModuleLogger())
     seen: list[str] = []
 
     async def follower(event_name, payload, source=None) -> None:
@@ -103,8 +97,8 @@ async def test_subtitle_service_error_does_not_break_the_bus() -> None:
 
 
 def test_binding_needs_both_bus_and_service() -> None:
-    assert bind_playback_subtitle(None, _service(), _Logger()) is None
-    assert bind_playback_subtitle(EventBus(), None, _Logger()) is None
+    assert bind_playback_subtitle(None, _service(), FakeModuleLogger()) is None
+    assert bind_playback_subtitle(EventBus(), None, FakeModuleLogger()) is None
 
 
 def test_handle_subscriptions_match_bus_and_unbind_removes_all() -> None:
@@ -115,11 +109,11 @@ def test_handle_subscriptions_match_bus_and_unbind_removes_all() -> None:
     残留，即证句柄持有的正是订阅时挂入的那批 handler、没有第二份名单错位。
     """
     bus, svc = EventBus(), _service()
-    handle = bind_playback_subtitle(bus, svc, _Logger())
+    handle = bind_playback_subtitle(bus, svc, FakeModuleLogger())
     assert isinstance(handle, PlaybackSubtitleHandle)
     assert [event_name for event_name, _ in handle.subscriptions] == bus.list_events()
     assert all(bus.get_listeners_count(name) == 1 for name, _ in handle.subscriptions)
-    unbind_playback_subtitle(bus, handle, _Logger())
+    unbind_playback_subtitle(bus, handle, FakeModuleLogger())
     assert bus.list_events() == []
 
 
@@ -179,7 +173,7 @@ async def test_first_segment_shows_at_playback_started_not_started() -> None:
     # 空窗；出声（首个音频块写声卡）才显示第一段
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "第一段。第二段。第三段")
     svc.show.assert_not_awaited()
     assert len(sched.pending()) == 1  # 出声等待兜底定时在位（首段显示的超时兜底）
@@ -196,7 +190,7 @@ async def test_first_show_fallback_displays_when_playback_signal_missing() -> No
     # 总能看到文本；不锚估算时钟（没有出声事实就没有零点），停在第一段
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "第一段。第二段")
     assert sched.delays() == [_FIRST_SHOW_FALLBACK_MS]
     clock.tick(_FIRST_SHOW_FALLBACK_MS)
@@ -210,7 +204,7 @@ async def test_late_playback_started_after_fallback_does_not_double_show() -> No
     # 兜底先出字、出声信号后到：不重复显示首段，只补锚估算零点起跑后续切换
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "第一段。第二段")
     clock.tick(_FIRST_SHOW_FALLBACK_MS)
     assert sched.fire_next() is not None
@@ -226,7 +220,7 @@ async def test_late_playback_started_after_fallback_does_not_double_show() -> No
 async def test_boundary_event_switches_segment_and_cancels_timer() -> None:
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "第一段。第二段。第三段")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     clock.tick(1000)  # 段上屏已足最短时长：边界正常切
@@ -250,7 +244,7 @@ async def test_early_boundary_within_min_show_is_ignored() -> None:
     # 切走；段显示不足最短时长的边界事件直接忽略，段不被提前消耗
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "大家晚上好，今天我们聊聊最近发生的一些事。好的")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     clock.tick(600)  # 出声后 600ms：不足最短段显示时长
@@ -281,7 +275,7 @@ async def test_extra_dense_pauses_are_gated_by_spoken_amount() -> None:
     # 耗段，估算定时到点照切
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "播MC啊，先去麦窝把小木屋整利索，门窗户全装好，收尾一句")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     svc.show.reset_mock()
@@ -317,7 +311,7 @@ async def test_gate_applies_with_duration_engines_too() -> None:
     # 说话量闸门同样生效
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "这句有十个整字啊朋友，第二段话也更长一些。收尾", duration_ms=8000)
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     svc.show.reset_mock()
@@ -341,7 +335,7 @@ async def test_first_boundary_is_exempt_from_spoken_amount_gate() -> None:
     # 真停顿不被估算闸拒掉——拒真首边界会整句连锁错位
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "好，今天我们聊聊最近的一些安排和打算。收尾")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     svc.show.reset_mock()
@@ -356,7 +350,7 @@ async def test_fallback_delay_uses_current_segment_length() -> None:
     # 旧实现误用下一段字数，长短段不均时定时会切早/切晚一个段长
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "一二三四五六。七。八")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     assert sched.pending()[0]["delay_ms"] == 1960  # 首段 6 字 × 160ms + 停顿余量 1000ms
@@ -369,7 +363,7 @@ async def test_comma_level_segments_flow_with_boundaries_and_timer() -> None:
     # 逗号级切分后段数上升：边界事件照段序逐个切换；边界供完的段由估算定时接管
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "先说结论，再讲原因，最后给出建议，大家听完再提问。好的")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     clock.tick(1000)
@@ -390,7 +384,7 @@ async def test_boundary_after_segments_exhausted_keeps_last_segment() -> None:
     # 边界数多于段数（静音检测对逗号停顿也报边界）：段耗尽即收会话，多余边界忽略
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "一句话，两段。结尾")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     clock.tick(1000)
@@ -413,7 +407,7 @@ async def _pump() -> None:
 async def test_fallback_timer_switches_without_boundary_event() -> None:
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "第一段。第二段")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     assert sched.fire_next() is not None  # 检测不工作：估算定时到点照切
@@ -429,7 +423,7 @@ async def test_timer_first_switch_absorbs_late_true_boundary() -> None:
     # 被消费两次会让字幕整体错位一位。
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "欢迎来到直播间！今天我们试试字幕断句如何？准备好了吗，那就开始吧")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     assert [call.args[0] for call in svc.show.await_args_list] == ["欢迎来到直播间"]
@@ -458,7 +452,7 @@ async def test_pause_events_suspend_fallback_timer_during_silence() -> None:
     # 缺席）时的估算兜底一种职责。
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "欢迎来到直播间！今天试试字幕。好")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     assert len(sched.pending()) == 1
@@ -493,7 +487,7 @@ async def test_duration_ms_does_not_drive_segment_timing() -> None:
     # 估算一律走说话量口径（段字数 × 语速），抬到最短显示下限
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "一二。三四。五六", duration_ms=6000)
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     assert sched.pending()[0]["delay_ms"] == 1320  # 首段 2 字 × 160ms + 停顿余量 1000ms
@@ -505,7 +499,7 @@ async def test_duration_ms_does_not_drive_segment_timing() -> None:
 async def test_event_beats_timer_no_double_switch() -> None:
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "第一段。第二段。第三段")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     clock.tick(1000)  # 段上屏已足最短时长：边界正常切
@@ -526,7 +520,7 @@ async def test_playback_started_arms_estimation_clock_at_audio_start() -> None:
     # 跑完；起跑锚定 playback_started（首块写声卡），任何合成延迟下估算都与听感对齐
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "第一段。第二段。第三段")
     clock.tick(3000)  # 合成首块延迟 3s，音频此刻才真正出声
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
@@ -538,7 +532,7 @@ async def test_playback_started_arms_estimation_clock_at_audio_start() -> None:
 async def test_playback_started_ignored_for_other_utterance() -> None:
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "第一段。第二段", utterance_id="utt_a")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_other"))
     assert sched.delays() == [_FIRST_SHOW_FALLBACK_MS]  # 非本句的播放开始事件：不起跑估算，出声等待兜底仍在等
@@ -549,7 +543,7 @@ async def test_playback_started_ignored_for_other_utterance() -> None:
 async def test_playback_started_after_finish_is_ignored() -> None:
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "第一段。第二段", utterance_id="utt_b")
     await _finish(bus, utterance_id="utt_b")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_b"))
@@ -562,7 +556,7 @@ async def test_estimate_clock_starts_at_playback_not_started() -> None:
     # 不计入说话进度钟，兜底定时按出声时刻重新起算
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "一二三四五六。七八")
     clock.tick(5000)  # started 后 5s 音频才出声
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
@@ -572,7 +566,7 @@ async def test_estimate_clock_starts_at_playback_not_started() -> None:
 async def test_finished_clears_and_late_boundary_is_ignored() -> None:
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "第一段。第二段")
     await _finish(bus)
     svc.show.assert_not_awaited()  # 未出声即结束（整句无声）：不出字
@@ -586,7 +580,7 @@ async def test_finished_clears_and_late_boundary_is_ignored() -> None:
 async def test_failed_shows_full_text_without_segmentation() -> None:
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "第一段。第二段")
     svc.show.reset_mock()
     failed = UtteranceFailedPayload(
@@ -600,7 +594,7 @@ async def test_failed_shows_full_text_without_segmentation() -> None:
 async def test_new_started_replaces_previous_session() -> None:
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "旧句一。旧句二", utterance_id="utt_a")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_a"))
     await _start(bus, "新句一。新句二", utterance_id="utt_b")  # 旧句会话随新句 started 顶替
@@ -616,7 +610,7 @@ async def test_new_started_replaces_previous_session() -> None:
 async def test_single_segment_shows_full_text_without_schedule() -> None:
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await _start(bus, "整句无句末标点")
     await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
     svc.show.assert_awaited_once_with("整句无句末标点", "utt_p1", None)
@@ -628,7 +622,7 @@ async def test_single_segment_shows_full_text_without_schedule() -> None:
 
 async def test_reply_quote_from_speech_flows_into_shows() -> None:
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger())
+    bind_playback_subtitle(bus, svc, FakeModuleLogger())
 
     await _emit(bus, CoreEvents.STREAMER_SPEECH, _speech("utt_q1", user_name="观众A", target_text="主播你好"))
     await _start(bus, "你好呀观众A。今天玩什么", utterance_id="utt_q1")
@@ -640,7 +634,7 @@ async def test_reply_quote_from_speech_flows_into_shows() -> None:
 async def test_speech_without_reply_target_shows_without_quote() -> None:
     # 主动发言 / 解析不中（宁缺毋假）：无引用可登记，字幕不带引用行
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger())
+    bind_playback_subtitle(bus, svc, FakeModuleLogger())
 
     await _emit(bus, CoreEvents.STREAMER_SPEECH, _speech("utt_q2"))
     await _start(bus, "大家好", utterance_id="utt_q2")
@@ -652,7 +646,7 @@ async def test_speech_without_reply_target_shows_without_quote() -> None:
 async def test_part_id_of_segmented_speech_falls_back_to_base_quote() -> None:
     # 杂谈档分段连播：第 2 段以后的 TTS 事件带基编号加 _pN 后缀，回退基编号查回复目标
     bus, svc = EventBus(), _service()
-    bind_playback_subtitle(bus, svc, _Logger())
+    bind_playback_subtitle(bus, svc, FakeModuleLogger())
 
     await _emit(bus, CoreEvents.STREAMER_SPEECH, _speech("utt_q3", user_name="观众B", target_text="唱首歌吧"))
     await _start(bus, "好呀。那我唱了", utterance_id="utt_q3_p2")
@@ -663,8 +657,8 @@ async def test_part_id_of_segmented_speech_falls_back_to_base_quote() -> None:
 
 async def test_unbind_removes_speech_quote_registration() -> None:
     bus, svc = EventBus(), _service()
-    handle = bind_playback_subtitle(bus, svc, _Logger())
-    unbind_playback_subtitle(bus, handle, _Logger())
+    handle = bind_playback_subtitle(bus, svc, FakeModuleLogger())
+    unbind_playback_subtitle(bus, handle, FakeModuleLogger())
 
     await _emit(bus, CoreEvents.STREAMER_SPEECH, _speech("utt_q4", user_name="观众C", target_text="早上好"))
     await _start(bus, "早上好呀", utterance_id="utt_q4")

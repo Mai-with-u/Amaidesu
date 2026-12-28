@@ -31,7 +31,7 @@ from src.modules.events.payloads.utterance import (
 from src.modules.subtitle.playback_follower import bind_playback_subtitle
 from src.modules.tts.silence_watch import SentenceBoundarySink
 from tests.helpers import FakeClock
-from tests.modules.subtitle.helpers import AutoFireScheduler, FakeScheduler
+from tests.modules.subtitle.helpers import AutoFireScheduler, FakeModuleLogger, FakeScheduler
 
 SAMPLE_RATE = 24_000
 FRAME_MS = 10
@@ -165,16 +165,10 @@ async def test_sink_publishes_pause_pair_on_every_detectable_gap() -> None:
     assert [p.utterance_id for p in pause_starts] == ["utt_fixture"] * 8
 
 
-class _Logger:
-    def debug(self, msg: str) -> None: ...
-
-    def warning(self, msg: str) -> None: ...
-
-
 async def _bind_follower(clock: FakeClock, sched: FakeScheduler) -> Tuple[EventBus, AsyncMock]:
     """装好跟随器并建会话（started 已发、未出声）；返回总线与字幕服务替身。"""
     bus, svc = EventBus(), AsyncMock(show=AsyncMock(), clear=AsyncMock())
-    bind_playback_subtitle(bus, svc, _Logger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
     await bus.emit(
         CoreEvents.TTS_UTTERANCE_STARTED,
         UtteranceStartedPayload(utterance_id="utt_fixture", speech_text=UTTERANCE_TEXT, engine="edge"),
