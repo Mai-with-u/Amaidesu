@@ -121,7 +121,7 @@ class MaicraftAttentionCollector(MaicraftEventsCollector):
         # 白话摘要里认出这个标识同样按自己选的死讲——判定统一走 is_chosen_death
         intentional = kind == "died" and is_chosen_death(message=summary, watch_chosen=self._suicides.chosen())
         if intentional:
-            # 寻死跑着的时候死的：开着死亡不掉落回重生点，是回家的办法，主播轻松带过，不当事故讲、不当伤心事记
+            # 寻死跑着的时候死的：她自己选的回家办法，主播轻松带过，不当事故讲、不当伤心事记
             reason = self._suicides.chosen_reason()
             summary = f"{CHOSEN_DEATH_LINE}（寻死前写明的原因：{reason}）" if reason else CHOSEN_DEATH_LINE
         # 事件上挂着玩家就原样带上（跟随状况跟的是玩家时有）：只透传，主播不据此推卡、说的话不变

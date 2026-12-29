@@ -100,7 +100,6 @@ def _mouth(
     live: bool = True,
     clock: Optional[_Clock] = None,
     boundaries: str = "",
-    on_mouth_missed: Optional[Any] = None,
     **config: Any,
 ) -> Mouth:
     clock = clock or _Clock()
@@ -129,7 +128,6 @@ def _mouth(
         scene_reader=_scene,
         is_live=lambda: live,
         clock=clock,
-        on_mouth_missed=on_mouth_missed,
     )
     mouth.scene_reads = scene_reads  # type: ignore[attr-defined]
     return mouth
@@ -378,10 +376,12 @@ def test_mouth_is_off_by_default() -> None:
     assert make_streamer_agent()._mouth is None
 
 
-async def test_accidental_and_chosen_death_each_get_one_explanation_without_double_planner_wake() -> None:
-    """意外死亡：即时反应并唤醒 Planner；主动寻死：即时反应用独立由头说明原因，不按事故唤醒 Planner。"""
+async def test_accidental_and_chosen_death_each_get_one_reaction_without_double_planner_wake() -> None:
+    """意外死亡：即时反应并唤醒 Planner；主动寻死：即时反应用独立冷却桶出一句当场反应，不按事故唤醒 Planner。"""
     accident = BodyEventPayload(game="minecraft", kind="died", summary="死了：被蜘蛛杀死了", intentional=False)
-    chosen = BodyEventPayload(game="minecraft", kind="died", summary="借死亡不掉落回重生点，不是出事", intentional=True)
+    chosen = BodyEventPayload(
+        game="minecraft", kind="died", summary="这是她自己选的回家办法，不是出事", intentional=True
+    )
 
     mouth = MagicMock()
     reactions: List[tuple] = []
@@ -393,7 +393,7 @@ async def test_accidental_and_chosen_death_each_get_one_explanation_without_doub
     assert reactions == [
         (
             "body:died_intentional",
-            "借死亡不掉落回重生点，不是出事",
+            "这是她自己选的回家办法，不是出事",
             {"refresh_scene": True, "kind": "died"},
         )
     ]
@@ -946,13 +946,13 @@ async def test_mouth_keeps_recent_player_chat_in_scene_card_under_high_frequency
 
 
 async def test_intentional_death_is_highlight_without_hard_interrupt(prompts: Any) -> None:
-    """主动寻死说明只是高光级，不应按 P3 紧急硬打断清掉观众回复等待播内容。"""
+    """主动寻死反应只是高光级，不应按 P3 紧急硬打断清掉观众回复等待播内容。"""
     llm, speech = _LLM("sad：唉，先回家一趟。"), _Speech()
     mouth = _mouth(llm, speech, prompts)
     trigger = Trigger(
         at_ms=NOW,
         key="body:died_intentional",
-        text="借死亡不掉落回重生点",
+        text="这是她自己选的回家办法，不是出事",
         kind="died",
         refresh_scene=True,
     )
@@ -962,57 +962,11 @@ async def test_intentional_death_is_highlight_without_hard_interrupt(prompts: An
     assert call["allow_hard_interrupt"] is False
 
 
-async def test_mouth_reports_missed_intentional_death_through_callback(prompts: Any) -> None:
-    """主动死亡即时反应因沉默/过滤/派发失败没出声时，回调宿主补位，不漏掉说明。"""
-    missed: List[Trigger] = []
-    llm, speech = _LLM("[沉默]"), _Speech(accept=False)
-    mouth = _mouth(llm, speech, prompts, on_mouth_missed=missed.append)
-    trigger = Trigger(
-        at_ms=NOW - 10_000,
-        key="body:died_intentional",
-        text="借死亡不掉落回重生点",
-        kind="died",
-    )
-    assert await mouth.react_once([trigger]) is None
-    assert [item.key for item in missed] == ["body:died_intentional"]
+def test_duplicate_death_commentary_is_suppressed_after_mouth_spoke() -> None:
+    """即时反应已说出的死亡，普通主控口播不再重复说明；更晚发生的新死亡不受影响。"""
+    agent = make_streamer_agent({"mouth": {"enabled": True}}, clock=lambda: NOW)
 
-    # 已过时效的由头同样通知宿主，避免事件过期后被静默吞掉
-    missed.clear()
-    stale = Trigger(
-        at_ms=NOW - 120_000,
-        key="body:died_intentional",
-        text="借死亡不掉落回重生点",
-        kind="died",
-    )
-    assert await mouth.react_once([stale]) is None
-    assert [item.key for item in missed] == ["body:died_intentional"]
-
-
-async def test_mouth_missed_callback_wakes_planner_and_duplicate_death_commentary_is_suppressed() -> None:
-    """即时反应未出声时唤醒 Planner 兜底；已说明过的死亡不被另一种出口重复说明。"""
-    bus = EventBus()
-    agent = make_streamer_agent({"mouth": {"enabled": True}}, event_bus=bus, clock=lambda: NOW)
-    agent._subscribe_events()
-    assert agent._mouth is not None
-    trigger = Trigger(
-        at_ms=NOW,
-        key="body:died_intentional",
-        text="借死亡不掉落回重生点",
-        kind="died",
-    )
-    assert await agent._mouth.react_once([trigger]) is None
-    assert agent._proactive_signals.game_pending is True
-    assert agent._flush_kick.is_set() is True
-
-    agent._proactive_signals.clear_superseded_by_game_lead()
-    agent._flush_kick.clear()
-    other = Trigger(at_ms=NOW, key="body:attacked", text="被打了", kind="attacked")
-    assert await agent._mouth.react_once([other]) is None
-    assert agent._proactive_signals.game_pending is False, "只有主动死亡未说明才唤醒规划器兜底"
-
-    # 即时反应已说明后，普通主控口播不再重复同一死亡
-    agent._proactive_signals.clear_superseded_by_game_lead()
-    agent._on_mouth_spoken("哎呀，我先回家一趟。", NOW, "死了：借死亡不掉落回重生点")
+    agent._on_mouth_spoken("哎呀，我先回家一趟。", NOW, "死了：这是她自己选的回家办法")
     assert agent._suppress_duplicate_death_commentary("刚才死回营地补了状态") is True
     assert agent._death_already_explained(NOW - 1_000) is True
     assert agent._death_already_explained(NOW + 1_000) is False, "更晚发生的新死亡仍需重新说明"

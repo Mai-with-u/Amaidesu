@@ -929,7 +929,6 @@ class StreamerAgent(
                 profile=_PROFILE_REPLIER,
                 recent_speeches_provider=self._spoken_log.recent_texts,
                 on_mouth_spoken=self._on_mouth_spoken,
-                on_mouth_missed=self._on_mouth_missed,
             )
         # 她说过的每句话（Planner 的与即时反应自己的）经发声分发器直连记进本场口头流水、核销已欢迎名单并同步给即时反应
         self._speech.add_spoken_listener(self._on_speech_emitted)

@@ -306,8 +306,8 @@ class StreamerGameEventsMixin:
             death_already_explained = payload.kind == "died" and self._death_already_explained(event_ts)
             if payload.kind == "died" and not death_already_explained:
                 self._last_death_event_at_ms = event_ts
-            # 主动寻死也要给观众一句基于真实原因的说明：即时反应一声（独立冷却桶，不占意外死亡），
-            # 不按事故唤醒 Planner；只有即时反应未启用时才用 Planner 兜底说明
+            # 主动寻死同样先经即时反应出一句当场反应（独立冷却桶，不占意外死亡），不按事故唤醒 Planner；
+            # 已经出过声的同一死亡不再重复反应
             should_react_and_wake = payload.kind in MOUTH_BODY_KINDS and not death_already_explained
             if should_react_and_wake:
                 if self._mouth is not None and summary:
@@ -328,7 +328,7 @@ class StreamerGameEventsMixin:
                     )
                 # 主播主控态下：视野撞见强敌/稀有矿藏或意外真死亡时立即唤醒规划器下发任务；
                 # 游戏自主主控态下：由游戏侧直接应急处置，主播侧只经即时反应即时出声而不拉起重型 Planner
-                if (not payload.intentional or self._mouth is None) and not self._is_game_lead_active():
+                if not payload.intentional and not self._is_game_lead_active():
                     self._proactive_signals.set_game()
                     self._notify_fresh_input()
             elif payload.kind == "attacked" and is_high_risk_attacked(
@@ -525,16 +525,6 @@ class StreamerGameEventsMixin:
         self._spoken_log.record(text, at_ms, source="mouth", trigger=trigger_text)
         if _looks_like_death_text(trigger_text):
             self._death_explained_at_ms = at_ms
-
-    def _on_mouth_missed(self, trigger: Any) -> None:
-        """主动死亡说明没有实际出声时，改由主播规划器接手补一句，不能因为即时反应存在就静默。"""
-        if str(getattr(trigger, "key", "") or "") != "body:died_intentional":
-            return
-        if self._death_already_explained(self._last_death_event_at_ms or self._clock()):
-            return
-        self._logger.warning("主动死亡即时反应未实际出声，交由规划器兜底说明")
-        self._proactive_signals.set_game()
-        self._notify_fresh_input()
 
     def _death_already_explained(self, event_ts: int = 0) -> bool:
         """这一段开播内是否已有针对该死亡（或更晚死亡）的实际说明。"""
