@@ -69,6 +69,7 @@
               {{ formatPrice(modelByName(name)?.price_out) }}
             </span>
             <span v-if="modelByName(name)?.visual === true" class="tag">视觉</span>
+            <span v-if="isModelDisabled(modelByName(name))" class="tag grey">停用</span>
             <span class="list-ops">
               <el-button
                 text
@@ -448,7 +449,14 @@
                 </td>
                 <td>
                   <span v-if="models[idx]?.visual === true" class="tag">视觉</span>
-                  <span v-if="modelAbilityTags(models[idx]).length === 0" class="tag grey">—</span>
+                  <span v-if="isModelDisabled(models[idx])" class="tag grey">停用</span>
+                  <span
+                    v-if="
+                      modelAbilityTags(models[idx]).length === 0 && !isModelDisabled(models[idx])
+                    "
+                    class="tag grey"
+                    >—</span
+                  >
                 </td>
                 <td>
                   <span v-if="usageSummary(models[idx])" class="ref">{{
@@ -607,6 +615,7 @@ import {
   formatPrice,
   formatWaitMs,
   groupModelsByProvider,
+  isModelDisabled,
   makeItemField,
   modelUsageChips,
   modelUsageCounts,

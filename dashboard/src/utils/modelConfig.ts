@@ -413,6 +413,37 @@ export function modelUsageCounts(
 }
 
 /**
+ * 模型停用态：enabled === false 才算停用；字段缺失（旧配置/旧后端响应）视为启用。
+ */
+export function isModelDisabled(model: ConfigItem | undefined): boolean {
+  return model?.enabled === false;
+}
+
+/**
+ * 保存前的停用校验：返回"名单里的模型全部处于停用状态"的用途提示文案（无问题为空数组）。
+ * 名单为空的用途不在此拦（页面空名单提示与后端装配校验各自覆盖）；名单里指向已删
+ * 模型的悬空引用也不算停用——那是引用校验的事，不与停用混判。
+ */
+export function disabledModelSaveBlockers(
+  models: ConfigItem[],
+  profileEntries: { name: string; modelList: readonly string[] }[],
+): string[] {
+  const byName = new Map(models.map(m => [String(m?.name ?? ''), m]));
+  const blockers: string[] = [];
+  for (const entry of profileEntries) {
+    if (entry.modelList.length === 0) continue;
+    const allDisabled = entry.modelList.every(name => {
+      const model = byName.get(name);
+      return model !== undefined && isModelDisabled(model);
+    });
+    if (allDisabled) {
+      blockers.push(`用途 ${entry.name} 将无可用模型（其名单模型全部处于停用状态）`);
+    }
+  }
+  return blockers;
+}
+
+/**
  * 放弃等待时长的人话显示（配置值本身仍是毫秒）：
  * 0 = 一直等，整分钟 = N 分钟，整秒 = N 秒，其余照实显示毫秒。
  */

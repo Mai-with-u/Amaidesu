@@ -175,6 +175,10 @@ async def test_success_response_records_latency_breakdown_without_faking_connect
         (_config({"m1": "id1"}, {"planner": ["nonexistent"]}), "引用未知 model"),
         (_config({"m1": "id1"}, {"planner": []}), "model_list 为空"),
         (
+            _config({"m1": {"model_identifier": "id1", "enabled": False}}, {"planner": ["m1"]}),
+            "全部处于停用状态",
+        ),
+        (
             _config({"m1": "id1"}, {"planner": {"model_list": ["m1"], "selection_strategy": {"name": "bogus"}}}),
             "selection_strategy",
         ),
@@ -184,6 +188,21 @@ async def test_setup_fails_fast_on_invalid_config(config: dict, match: str) -> N
     with patch.dict(_CLIENT_DISPATCH, {"openai": MagicMock(return_value=_backend())}):
         with pytest.raises(ValueError, match=match):
             await LLMManager().setup(config)
+
+
+async def test_setup_skips_disabled_models_and_keeps_registry_entry() -> None:
+    """停用模型不进用途快照：名单消费处过滤，注册表索引与用途名单引用原样保留。"""
+    config = _config(
+        {
+            "down": {"model_identifier": "id-down", "enabled": False},
+            "up": "id-up",
+        },
+        {"planner": ["down", "up"]},
+    )
+    manager = await _setup(config, _backend())
+    profile = manager._profiles["planner"]
+    assert [m.model_name for m in profile.models] == ["up"]
+    assert "down" in manager._models  # 注册表条目保留：引用计数与价格表不受停用影响
 
 
 async def test_generate_with_unknown_profile_raises() -> None:

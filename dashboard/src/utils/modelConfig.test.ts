@@ -20,8 +20,10 @@ import {
   embeddingStatus,
   embeddingTag,
   diffCountAgainst,
+  disabledModelSaveBlockers,
   formatPrice,
   groupModelsByProvider,
+  isModelDisabled,
   makeItemField,
   modelNameReferences,
   modelUsageChips,
@@ -184,6 +186,39 @@ describe('profileName', () => {
   it('取出 profile 原名，不做中文映射', () => {
     expect(profileName('model.llm_profiles.planner')).toBe('planner');
     expect(profileName('model.llm_profiles.custom')).toBe('custom');
+  });
+});
+
+describe('isModelDisabled / disabledModelSaveBlockers', () => {
+  it('isModelDisabled 只认 enabled === false；字段缺失（旧响应）视为启用', () => {
+    expect(isModelDisabled({ enabled: false })).toBe(true);
+    expect(isModelDisabled({ enabled: true })).toBe(false);
+    expect(isModelDisabled({})).toBe(false);
+    expect(isModelDisabled(undefined)).toBe(false);
+  });
+
+  it('名单里全部模型停用时报出用途名，任一启用即放行', () => {
+    const models = [
+      { name: 'down-a', enabled: false },
+      { name: 'down-b', enabled: false },
+      { name: 'up', enabled: true },
+    ];
+    const profiles = [
+      { name: 'planner', modelList: ['down-a', 'down-b'] },
+      { name: 'replier', modelList: ['down-a', 'up'] },
+    ];
+    expect(disabledModelSaveBlockers(models, profiles)).toEqual([
+      '用途 planner 将无可用模型（其名单模型全部处于停用状态）',
+    ]);
+  });
+
+  it('名单缺字段的模型按启用算；悬空引用不算停用；空名单不拦', () => {
+    const models = [{ name: 'down', enabled: false }];
+    const profiles = [
+      { name: 'summary', modelList: ['down', 'ghost'] },
+      { name: 'vision', modelList: [] },
+    ];
+    expect(disabledModelSaveBlockers(models, profiles)).toEqual([]);
   });
 });
 

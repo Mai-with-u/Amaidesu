@@ -87,6 +87,26 @@ def test_fallback_profile_must_exist_and_must_not_cycle() -> None:
     assert LLMProviderConfig().account_fault_cooldown_ms == 120_000
 
 
+def test_model_entry_enabled_defaults_true_and_survives_dump_roundtrip() -> None:
+    """enabled 停用开关：缺省启用（纯新增字段，存量文件由漂移写回补默认值）；序列化往返保真。"""
+    assert LLMModelConfig().enabled is True
+    disabled = LLMModelConfig(name="m1", api_provider="p1", enabled=False)
+    assert disabled.enabled is False
+    assert LLMModelConfig(**disabled.model_dump()).enabled is False
+
+
+def test_disabled_model_entry_still_participates_in_reference_validation() -> None:
+    """停用只是名单消费处过滤：注册表条目与名单引用照常，引用校验不因 enabled=false 豁免。"""
+    raw = _base_model_raw()
+    raw["llm_models"][0]["enabled"] = False
+    instance, _ = _validate_file("model.toml", raw)
+    assert instance.llm_models[0].enabled is False
+    raw_broken = _base_model_raw()
+    raw_broken["llm_models"][0]["api_provider"] = "nowhere"
+    with pytest.raises(ConfigValidationError, match="nowhere"):
+        _validate_file("model.toml", raw_broken)
+
+
 def test_reference_identity_fields_are_stripped_but_typing_and_references_still_validate(tmp_path) -> None:
     """provider 名/模型名/api_provider/model_list 相互引用；WebUI 手输混入首尾空格会让校验报"在可用列表里却判未找到"。"""
     assert LLMProviderConfig(name="  dashscope  ").name == "dashscope"

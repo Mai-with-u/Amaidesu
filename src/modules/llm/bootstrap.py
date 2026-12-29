@@ -171,17 +171,27 @@ def build_resolved_profile(
     pname: str,
     pcfg: Dict[str, Any],
     models: Dict[str, Tuple[Dict[str, Any], str]],
+    logger: Any = None,
 ) -> _ResolvedProfile:
-    """构造 profile 解析快照：model_list → [(model_name, identifier, provider)]"""
+    """构造 profile 解析快照：model_list → [(model_name, identifier, provider)]
+
+    停用的模型（``enabled=false``）不进快照：注册表条目与用途名单引用保留，
+    只有名单消费处过滤。过滤后无可用模型时报错点名用途，让配置矛盾在装配期暴露。
+    """
+    log = logger if logger is not None else get_logger("LLMBootstrap")
     model_list = pcfg.get("model_list") or []
     if not model_list:
         raise ValueError(f"profile {pname!r} 的 model_list 为空（至少 1 个模型）")
 
     resolved_models: List[_ResolvedModel] = []
+    skipped_models: List[str] = []
     for mname in model_list:
         if mname not in models:
             raise ValueError(f"profile {pname!r}.model_list 引用未知 model {mname!r} （可用：{sorted(models.keys())}）")
         mcfg, provider_name = models[mname]
+        if not mcfg.get("enabled", True):
+            skipped_models.append(mname)
+            continue
         resolved_models.append(
             _ResolvedModel(
                 model_name=mname,
@@ -191,6 +201,11 @@ def build_resolved_profile(
                 reasoning_echo=bool(mcfg.get("reasoning_echo", True)),
             )
         )
+    if skipped_models:
+        log.info(f"profile={pname} 跳过已停用的模型: {', '.join(skipped_models)}")
+
+    if not resolved_models:
+        raise ValueError(f"profile {pname!r} 的 model_list 模型全部处于停用状态（至少 1 个启用模型）")
 
     strategy_cfg = pcfg.get("selection_strategy") or {}
     if isinstance(strategy_cfg, dict):

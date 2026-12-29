@@ -133,6 +133,17 @@ describe('ModelConfigPage 用途详情（唯一编辑面）', () => {
     expect(pageSource).toContain("emit('navigate', buildModelEntityKey('model', name))");
   });
 
+  it('名单行给停用模型出「停用」灰徽标（与注册表行同款 isModelDisabled 口径）', () => {
+    const detail = sectionBetween(
+      "detailTarget.kind === 'profile' && detailProfileEntry",
+      "detailTarget.kind === 'model'",
+    );
+    expect(detail).toContain('modelByName(name)?.visual === true'); // 确认截到名单行渲染区
+    expect(detail).toContain(
+      '<span v-if="isModelDisabled(modelByName(name))" class="tag grey">停用</span>',
+    );
+  });
+
   it('名单为空给空态文案，添加下拉只列未进名单的模型', () => {
     expect(pageSource).toContain('名单为空');
     expect(pageSource).toContain('modelNames.value.filter(n => !profile.modelList.includes(n))');
@@ -178,6 +189,15 @@ describe('ModelConfigPage 模型注册表', () => {
     expect(pageSource).toContain('<th>缓存输入 ¥/M</th>');
     expect(pageSource).toContain("models[idx]?.cache === 'hit_discount'");
     expect(pageSource).toContain('formatPrice(models[idx]?.cache_price_in)');
+  });
+
+  it('能力列给停用模型出「停用」徽标（isModelDisabled 口径；无能力且未停用才显示占位 —）', () => {
+    expect(pageSource).toContain(
+      '<span v-if="isModelDisabled(models[idx])" class="tag grey">停用</span>',
+    );
+    expect(pageSource).toContain(
+      'modelAbilityTags(models[idx]).length === 0 && !isModelDisabled(models[idx])',
+    );
   });
 
   it('首列「模型」：显示模型名，标识非空且不同于名字时加副行展示模型标识', () => {

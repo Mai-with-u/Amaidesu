@@ -136,4 +136,11 @@ describe('配置编辑上下文与脏状态单一所有权', () => {
     expect(sfcSource).toContain('settingsStore.hasInvalidChanges');
     expect(sfcSource).toContain('校验未通过');
   });
+
+  it('保存入口先拦模型停用校验：某用途名单模型全部停用时不发起保存请求', () => {
+    expect(sfcSource).toContain('disabledModelSaveBlockers');
+    expect(sfcSource).toMatch(
+      /const blockers = modelDisableSaveBlockers\(\);\s*if \(blockers\.length > 0\) \{\s*for \(const text of blockers\) ElMessage\.error\(text\);\s*return;/,
+    );
+  });
 });

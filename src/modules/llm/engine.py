@@ -878,7 +878,7 @@ class LLMManager:
         profile_configs = config.get("llm_profiles") or {}
         for pname, pcfg in profile_configs.items():
             validate_profile_binding(pname)
-            self._profiles[pname] = build_resolved_profile(pname, pcfg, self._models)
+            self._profiles[pname] = build_resolved_profile(pname, pcfg, self._models, self.logger)
             self._profile_call_counts[pname] = 0
             self._model_call_counts[pname] = {}
         self._merge_fallback_profile_models(profile_configs)

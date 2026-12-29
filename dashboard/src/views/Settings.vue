@@ -483,6 +483,7 @@ import {
   PROVIDERS_KEY,
   PROFILES_CONTAINER_KEY,
   buildModelEntityKey,
+  disabledModelSaveBlockers,
   parseArrayItemKey,
   parseModelEntityKey,
   profileName,
@@ -1081,8 +1082,32 @@ function getSectionChangeCount(sectionKey: string): number {
 // 子卡片/目录徽标计数与字段读写统一走配置编辑上下文（见顶部 provideConfigEditContext）
 
 // ── 保存 / 重置 / 重启 ──────────────────────────────────
+/**
+ * 模型停用的保存前校验：某用途名单里的模型全部处于停用状态时，保存会让该用途
+ * 启动装配即失败。按页面当前值（含未保存改动）计算，与落盘内容同一口径。
+ */
+function modelDisableSaveBlockers(): string[] {
+  const modelsValue = editCtx.getValue(MODELS_KEY);
+  const profilesValue = editCtx.getValue(PROFILES_CONTAINER_KEY);
+  if (!Array.isArray(modelsValue) || !profilesValue || typeof profilesValue !== 'object') return [];
+  const profileEntries = Object.entries(profilesValue as Record<string, unknown>).map(
+    ([name, profile]) => ({
+      name,
+      modelList: Array.isArray((profile as Record<string, unknown>)?.model_list)
+        ? ((profile as Record<string, unknown>).model_list as unknown[]).map(String)
+        : [],
+    }),
+  );
+  return disabledModelSaveBlockers(modelsValue as Record<string, unknown>[], profileEntries);
+}
+
 async function handleSave() {
   if (!settingsStore.hasChanges) return;
+  const blockers = modelDisableSaveBlockers();
+  if (blockers.length > 0) {
+    for (const text of blockers) ElMessage.error(text);
+    return;
+  }
   saveErrors.value = [];
   try {
     const result = await settingsStore.saveChanges();

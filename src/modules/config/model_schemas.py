@@ -186,6 +186,7 @@ class LLMModelConfig(BaseConfig):
         name: 模型唯一名（被 profile.model_list 引用）
         model_identifier: 实际 API 模型标识（如 "gpt-4o-mini"）
         api_provider: 关联的 provider 名（对应 llm_providers[].name）
+        enabled: 停用开关（false 时装配用途名单跳过本模型，注册表条目与名单引用保留）
         visual: 是否支持视觉（影响 chat_vision 是否装配）
         price_in: 输入 token 单价（每百万 token，缺失时 cost 计为 0）
         price_out: 输出 token 单价（每百万 token）
@@ -205,6 +206,13 @@ class LLMModelConfig(BaseConfig):
         default="default",
         title="所属提供商",
         description="关联的 provider 名（对应 llm_providers[].name）",
+    )
+    enabled: bool = Field(
+        default=True,
+        title="启用",
+        description=(
+            "停用开关：false = 启动装配用途模型名单时跳过本模型；注册表条目与用途名单引用保留，恢复只需改回 true"
+        ),
     )
     visual: bool = Field(default=False, title="是否支持视觉", description="是否支持视觉（影响 chat_vision 是否装配）")
     price_in: float = Field(default=0.0, ge=0.0, title="输入单价", description="输入 token 单价（每百万 token）")
