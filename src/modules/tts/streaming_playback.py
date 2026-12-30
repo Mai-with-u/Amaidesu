@@ -60,6 +60,14 @@ _MIN_REMAINING_AUDIO_S = 0.2
 # 稳态 RTF 只在首包之后确实还有一段音频时学习，避免单块整段返回算出极小值。
 _STEADY_RTF_MIN_AUDIO_S = 0.1
 
+# 疑似截断告警的估算时长下限：估算短于此的句子比例失真噪声大，不告警。
+_TRUNCATION_ALERT_MIN_ESTIMATED_MS = 10_000
+
+# 疑似截断告警的时长比阈值：实际音频时长/文本估算时长低于它即告警。口径依据生产结算
+# 指标实测（2026-12-18~12-30 约 1300 句）：估算 ≥10 秒的正常句该比最低 0.85、被截断句
+# 最高 0.61，取 0.7 居中分离。
+_TRUNCATION_ALERT_ACTUAL_EST_RATIO = 0.7
+
 
 @dataclass(frozen=True)
 class TextFeatures:
@@ -734,6 +742,7 @@ class StreamingPlaybackController:
 
         actual_duration_s = self._attempt_samples / self.sample_rate
         actual_duration_ms = int(round(actual_duration_s * 1000))
+        estimated_duration_ms = int(round(self._estimated_duration_s * 1000))
         first_packet_ms: Optional[int] = None
         if self._first_audio_at is not None:
             first_packet_ms = int(round((self._first_audio_at - self.request_started_at) * 1000))
@@ -766,7 +775,7 @@ class StreamingPlaybackController:
             timeout_reason=self._timeout_reason,
             text_units=self.text_features.units,
             pause_ms=self.text_features.pause_ms,
-            estimated_duration_ms=int(round(self._estimated_duration_s * 1000)),
+            estimated_duration_ms=estimated_duration_ms,
             actual_duration_ms=actual_duration_ms,
             first_packet_ms=first_packet_ms,
             prestart_wait_ms=prestart_wait_ms,
@@ -783,7 +792,7 @@ class StreamingPlaybackController:
             predicted_rtf=self._predicted_rtf_at_start,
             actual_rtf=actual_rtf,
             predicted_finish_error_ms=predicted_finish_error_ms,
-            predicted_duration_error_ms=actual_duration_ms - int(round(self._estimated_duration_s * 1000)),
+            predicted_duration_error_ms=actual_duration_ms - estimated_duration_ms,
             predicted_rtf_error=(
                 actual_rtf - self._predicted_rtf_at_start
                 if actual_rtf is not None and self._predicted_rtf_at_start is not None
@@ -808,6 +817,20 @@ class StreamingPlaybackController:
                     (self._first_audio_at - self.request_started_at) if self._first_audio_at is not None else None
                 ),
                 steady_rtf=actual_rtf,
+            )
+
+        if (
+            status == "ok"
+            and self._gate_opened
+            and self._submitted_samples > 0
+            and estimated_duration_ms >= _TRUNCATION_ALERT_MIN_ESTIMATED_MS
+            and actual_duration_ms < estimated_duration_ms * _TRUNCATION_ALERT_ACTUAL_EST_RATIO
+        ):
+            self.logger.warning(
+                f"合成音频实际时长明显短于文本估算，疑似合成被提前截断 "
+                f"(utterance_id={self.utterance_id or '-'}, "
+                f"估算 {estimated_duration_ms / 1000:.1f}s, 实际 {actual_duration_ms / 1000:.1f}s, "
+                f"发声单位 {self.text_features.units})"
             )
 
         payload = json.dumps(report.as_dict(), ensure_ascii=False, sort_keys=True)

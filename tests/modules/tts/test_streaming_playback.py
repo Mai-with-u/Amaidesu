@@ -34,6 +34,7 @@ def _make_controller(
     *,
     mode: str = "fixed",
     text: str = "你好",
+    utterance_id: str = "utt_test",
     written: Optional[List[tuple[float, int]]] = None,
     history: Optional[StreamingPlaybackHistory] = None,
     hold_gate: bool = False,
@@ -52,7 +53,7 @@ def _make_controller(
         text_features=estimate_text_features(text),
         history=history,
         audio_manager=MagicMock(),
-        utterance_id="utt_test",
+        utterance_id=utterance_id,
         request_started_at=fake_clock.now_ms() / 1000.0,
         write_chunk=_write,
         clock=_seconds_clock(fake_clock),
@@ -359,3 +360,73 @@ async def test_hold_gate_never_times_out_and_eos_keeps_gate_closed() -> None:
     assert written == []  # 跨过最大等待也没超时、也没放行
     await controller.release_gate()
     assert [size for _, size in written] == [1200]
+def _truncation_alarm_records(loguru_capture: Any) -> List[dict]:
+    return [record for record in loguru_capture.records if "疑似合成被提前截断" in record["message"]]
+
+
+async def test_truncation_alarm_fires_when_actual_audio_far_below_estimate(loguru_capture: Any) -> None:
+    """status ok 且实际音频远短于文本估算（估算 ≥10s、比率 <0.7）时，结算发出截断告警。"""
+    fake_clock = FakeClock(start_ms=0)
+    controller, _ = _make_controller(
+        fake_clock,
+        mode="none",
+        text="一" * 40,
+        utterance_id="utt-trunc-1",
+        initial_chars_per_second=4.0,
+    )
+    await controller.play_stream(_timed_stream(fake_clock, [(100, 2400)]))
+    report = controller.finalize("ok")
+    # 40 单位 @4 单位/秒 × 1.05 保守系数 → 估算 10.5s；只到 0.1s 音频，比率 0.0095
+    assert report.estimated_duration_ms == 10_500
+    assert report.actual_duration_ms == 100
+
+    records = _truncation_alarm_records(loguru_capture)
+    assert len(records) == 1
+    assert records[0]["level"] == "WARNING"
+    message = records[0]["message"]
+    assert "utterance_id=utt-trunc-1" in message
+    assert "估算 10.5s" in message
+    assert "实际 0.1s" in message
+    assert "发声单位 40" in message
+
+
+@pytest.mark.parametrize(
+    ("scenario", "text", "samples", "status"),
+    [
+        # 实际/估算 ≈ 0.9，高于 0.7 比率阈值，正常完播不告警
+        ("ratio_normal", "一" * 40, int(9.45 * SAMPLE_RATE), "ok"),
+        # 估算只有 0.525s，低于 10s 下限，即使比率极低也不告警
+        ("estimate_below_floor", "你好", 240, "ok"),
+        # 非 ok 状态走各自的失败/取消路径，不重复告警
+        ("status_not_ok", "一" * 40, 2400, "cancelled"),
+    ],
+)
+async def test_truncation_alarm_suppressed(
+    scenario: str, text: str, samples: int, status: str, loguru_capture: Any
+) -> None:
+    fake_clock = FakeClock(start_ms=0)
+    controller, _ = _make_controller(
+        fake_clock,
+        mode="none",
+        text=text,
+        initial_chars_per_second=4.0,
+    )
+    await controller.play_stream(_timed_stream(fake_clock, [(100, samples)]))
+    report = controller.finalize(status)
+    assert report.status == status
+    assert _truncation_alarm_records(loguru_capture) == []
+
+
+async def test_truncation_alarm_logged_once_when_finalized_repeatedly(loguru_capture: Any) -> None:
+    """finalize 幂等：重复结算只发一条截断告警。"""
+    fake_clock = FakeClock(start_ms=0)
+    controller, _ = _make_controller(
+        fake_clock,
+        mode="none",
+        text="一" * 40,
+        initial_chars_per_second=4.0,
+    )
+    await controller.play_stream(_timed_stream(fake_clock, [(100, 2400)]))
+    controller.finalize("ok")
+    controller.finalize("ok")
+    assert len(_truncation_alarm_records(loguru_capture)) == 1
