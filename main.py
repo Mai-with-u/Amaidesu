@@ -1039,7 +1039,8 @@ async def _assemble_app_components(
             return None
         # speech_config 推导（组合根职责）：兜底与 Schema 默认一致
         # （render_timeout_ms 防引擎卡死的上限语义；wait_playback* 发言等
-        # 播放的背压语义，0 = 不限时的约定同上）
+        # 播放的背压语义，0 = 不限时的约定同上；max_units_per_request 为
+        # 单次合成请求的发声单位预算，0 = 不拆分）
         _tts = built["tts_section"] if isinstance(built["tts_section"], dict) else {}
         _speech_cfg = {
             "enabled": bool(_tts.get("enabled", False)),
@@ -1048,6 +1049,7 @@ async def _assemble_app_components(
             "wait_playback": bool(_tts.get("wait_playback", True)),
             "wait_playback_timeout_ms": int(_tts.get("wait_playback_timeout_ms", 60000) or 0),
             "max_pending": int(_tts.get("max_pending", 1)),
+            "max_units_per_request": int(_tts.get("max_units_per_request", 100)),
         }
         built["speech_config"] = _speech_cfg
         # 动态主从协调器（组合根唯一单例）：先于 Agent 注册构造并回填到 AgentManager，

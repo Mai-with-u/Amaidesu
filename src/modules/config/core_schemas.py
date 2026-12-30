@@ -728,6 +728,8 @@ class TTSConfig(BaseConfig):
         wait_playback: 主播发言等上一句播完再放行（发言节奏 = 嘴速）。
         wait_playback_timeout_ms: 等待播放队列排空的上限（毫秒）；0 不限制。
         max_pending: 发言放行时允许的未播台词数；0 = 等队列排空的旧行为。
+        max_units_per_request: 单次合成请求的最大发声单位数；超预算台词在句末
+            标点处拆成多次请求逐段合成，0 = 不拆分。
         edge_tts: EdgeTTS 引擎参数（仅 provider=edge_tts 时生效）。
         gptsovits: GPT-SoVITS 引擎参数（仅 provider=gptsovits 时生效）。
         voicebox: Voicebox 引擎参数（仅 provider=voicebox 时生效；需填写 profile_id）。
@@ -791,6 +793,14 @@ class TTSConfig(BaseConfig):
         title="未播积压上限",
         description="发言放行时允许的未播台词数：播放中允许最多 N 句先排队（1 = "
         "播放时下一句可先排队，规划器不用等嘴念完）；0 = 等队列排空的旧行为",
+    )
+    max_units_per_request: int = Field(
+        default=100,
+        ge=0,
+        title="单次合成请求上限",
+        description="单次合成请求的最大发声单位数（按中日韩汉字与字母数字计数，空白标点不计）："
+        "台词超过时在句末标点处拆成多次请求逐段合成，避免服务端对过长输入截断音频；"
+        "0 = 不限制，整段一次合成",
     )
     edge_tts: EdgeTTSParams = Field(
         default_factory=EdgeTTSParams,

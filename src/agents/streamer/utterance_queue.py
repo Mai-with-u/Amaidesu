@@ -91,6 +91,12 @@ DEFAULT_WAIT_PLAYBACK_TIMEOUT_MS = 60_000
 # 0 = 旧行为（等队列排空）。
 DEFAULT_MAX_PENDING = 1
 
+# 默认单次合成请求的发声单位预算（口径同 estimate_text_features：中日韩汉字
+# 与字母数字计数）。生产结算指标实测：输入超过约 140 单位后服务端开始截断
+# 音频（只回开头一小段），取 100 留余量；超预算台词由发言管线在句末标点处
+# 拆成多次请求逐段合成。0 = 不拆分，整段一次请求。
+DEFAULT_MAX_UNITS_PER_REQUEST = 100
+
 # 队列代发失败事件时 payload 的 engine 标识：这几条路径（渲染超时、溢出丢弃、
 # 引擎没报告的 speak 异常）上引擎都没替这句发过 failed，填队列自身标识，
 # 与引擎名（edge/gptsovits 等）区分来源。
@@ -1027,6 +1033,7 @@ __all__ = [
     "DEFAULT_RENDER_TIMEOUT_MS",
     "DEFAULT_WAIT_PLAYBACK_TIMEOUT_MS",
     "DEFAULT_MAX_PENDING",
+    "DEFAULT_MAX_UNITS_PER_REQUEST",
     "RENDER_FUSE_THRESHOLD",
     "RENDER_FUSE_HALF_OPEN_MS",
 ]

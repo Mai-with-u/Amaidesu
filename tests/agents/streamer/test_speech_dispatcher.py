@@ -1061,3 +1061,96 @@ async def test_dispatch_carries_priority_and_source_to_speech_payload(started) -
     )
     await _until(lambda: len(captured) >= 3)
     assert (captured[2][1].priority, captured[2][1].source) == (SPEECH_PRIORITY_EMERGENCY, "mouth")
+
+
+# ---------------- 超预算长台词拆段（客户端侧拆成多次合成请求） ----------------
+
+
+def _split_config(max_units: int) -> dict:
+    return {**_TTS_ON, "max_queue": 5, "max_units_per_request": max_units}
+
+
+def _spy_enqueue(dispatcher: SpeechDispatcher) -> list[tuple[str, str, dict]]:
+    """记录播放队列入队的全部调用（编号、文本与关键字参数），核对拆段的入队形态。"""
+    calls: list[tuple[str, str, dict]] = []
+    original = dispatcher.utterance_queue.enqueue
+
+    async def _record(utterance_id: str, text: str, **kwargs: Any) -> bool:
+        calls.append((utterance_id, text, kwargs))
+        return await original(utterance_id, text, **kwargs)
+
+    dispatcher.utterance_queue.enqueue = _record
+    return calls
+
+
+async def test_speech_within_budget_enqueues_once_without_segment(started) -> None:
+    """预算内台词维持单请求行为：同一 utterance_id、一次入队、无 segment 参数。"""
+    bus, engine = EventBus(), _Engine()
+    dispatcher = await started(bus=bus, engine=engine, config=_split_config(10))
+    enqueues = _spy_enqueue(dispatcher)
+
+    text = "今天我们去挖矿吧！"  # 8 个发声单位，预算内
+    result = await dispatcher.dispatch({"speech": text, "emotion": {"name": "happy", "intensity": 0.6}})
+    await _until(lambda: len(engine.calls) == 1)
+
+    uid = result[2]
+    assert engine.calls == [(text, uid)]
+    assert enqueues == [(uid, text, {"priority": 0, "emotion": "happy", "emotion_intensity": 0.6, "source": "planner"})]
+
+
+async def test_long_speech_splits_into_budgeted_requests(started) -> None:
+    """超预算台词拆成多次合成请求：首段用原编号、后续段 _pN 派生，全部同段落号；业务事件仍整段一次全文。"""
+    bus, engine = EventBus(), _Engine()
+    captured = _capture_speech(bus)
+    dispatcher = await started(bus=bus, engine=engine, config=_split_config(8))
+    enqueues = _spy_enqueue(dispatcher)
+
+    text = "今天我们去挖矿吧！山那边有钻石。回来记得带火把。"  # 8+6+7 个发声单位，预算 8
+    result = await dispatcher.dispatch({"speech": text, "emotion": {"name": "happy", "intensity": 0.6}})
+    await _until(lambda: len(engine.calls) == 3)
+    await bus.wait_until_drained()
+
+    uid = result[2]
+    segments = ["今天我们去挖矿吧！", "山那边有钻石。", "回来记得带火把。"]
+    assert [tid for _, tid in engine.calls] == [uid, f"{uid}_p2", f"{uid}_p3"]
+    assert [t for t, _ in engine.calls] == segments
+    assert "".join(t for t, _ in engine.calls) == text
+    # 三次入队全部带同一段落号与相同情绪/优先级/来源
+    assert [eid for eid, _, _ in enqueues] == [uid, f"{uid}_p2", f"{uid}_p3"]
+    assert all(kwargs["segment"] == uid for _, _, kwargs in enqueues)
+    assert all(kwargs["emotion"] == "happy" for _, _, kwargs in enqueues)
+    # 业务事件面不变：streamer.speech 仍整段发一次（含全文）
+    assert [p.text for _, p in captured] == [text]
+
+
+async def test_default_budget_applies_without_explicit_config(started) -> None:
+    """未显式配置时默认预算生效（100）：超过默认预算的长台词照常拆段。"""
+    bus, engine = EventBus(), _Engine()
+    dispatcher = await started(bus=bus, engine=engine, config=_TTS_ON)
+    enqueues = _spy_enqueue(dispatcher)
+
+    text = "好" * 50 + "。" + "好" * 60  # 110 个发声单位 > 默认预算 100
+    result = await dispatcher.dispatch({"speech": text, "emotion": {}})
+    await _until(lambda: len(engine.calls) == 2)
+
+    uid = result[2]
+    assert [t for t, _ in engine.calls] == ["好" * 50 + "。", "好" * 60]
+    assert [eid for eid, _, _ in enqueues] == [uid, f"{uid}_p2"]
+    assert all(kwargs["segment"] == uid for _, _, kwargs in enqueues)
+
+
+async def test_zero_budget_disables_splitting(started) -> None:
+    """预算 0 = 不拆分：超长台词也整段一次入队，无 segment 参数。"""
+    bus, engine = EventBus(), _Engine()
+    dispatcher = await started(bus=bus, engine=engine, config=_split_config(0))
+    enqueues = _spy_enqueue(dispatcher)
+
+    text = "今天我们去挖矿吧！山那边有钻石。回来记得带火把。"
+    result = await dispatcher.dispatch({"speech": text, "emotion": {}})
+    await _until(lambda: len(engine.calls) == 1)
+
+    uid = result[2]
+    assert engine.calls == [(text, uid)]
+    assert enqueues == [
+        (uid, text, {"priority": 0, "emotion": "neutral", "emotion_intensity": 0.5, "source": "planner"})
+    ]

@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from src.agents.streamer.config import StreamerContextConfig, StreamerPersonaConfig
-from src.modules.config.core_schemas import StreamingPlaybackParams
+from src.modules.config.core_schemas import StreamingPlaybackParams, TTSConfig
 from src.modules.config.infra_schemas import InfraRootConfig
 from src.modules.config.model_schemas import LLMProfilesConfig, ModelConfig
 from src.modules.config.tools_schemas import (
@@ -151,6 +151,26 @@ def test_openai_tts_playback_defaults_and_adaptive_override() -> None:
         StreamingPlaybackParams(mode="unknown")  # type: ignore[arg-type]
     with pytest.raises(ValidationError):
         StreamingPlaybackParams(sentence_gap_min_buffer_ms=-1)
+
+
+def test_tts_max_units_per_request_default_and_roundtrip() -> None:
+    """[tts].max_units_per_request 纯新增字段：默认可构造且为 100，0 = 不拆分，缺键走漂移补默认。"""
+    assert TTSConfig().max_units_per_request == 100  # 默认可构造
+
+    instance, _ = _infra()
+    assert instance.tts.max_units_per_request == 100
+
+    custom, _ = _infra(tts={"max_units_per_request": 0})
+    assert custom.tts.max_units_per_request == 0  # 用户显式设 0（不拆分）保留
+    restored, _ = _infra(tts=custom.tts.model_dump())
+    assert restored.tts.max_units_per_request == 0  # roundtrip：落盘形态回读不丢
+
+    _, report = _infra(tts={"enabled": True})
+    # 存量配置缺此键：按漂移写回自动补默认值（纯新增不写钩子不升版本）
+    assert "tts.max_units_per_request" in report.missing
+
+    description = TTSConfig.model_fields["max_units_per_request"].description or ""
+    assert "发声单位" in description and "0 = 不限制" in description
 
 
 @pytest.mark.parametrize(

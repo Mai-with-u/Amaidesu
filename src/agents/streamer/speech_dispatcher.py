@@ -36,9 +36,11 @@ from src.modules.utils.time_utils import now_ms
 
 from .scene_token import SceneToken
 from .speech_guard import normalize_spoken_punctuation
+from .speech_splitter import split_synthesis_segments
 from .utterance_queue import (
     DEFAULT_MAX_PENDING,
     DEFAULT_MAX_QUEUE,
+    DEFAULT_MAX_UNITS_PER_REQUEST,
     DEFAULT_RENDER_TIMEOUT_MS,
     DEFAULT_WAIT_PLAYBACK_TIMEOUT_MS,
     SPEECH_PRIORITY_AUDIENCE,
@@ -71,7 +73,8 @@ class SpeechDispatcher:
     ) -> None:
         """``speech_config`` 形态见 StreamerAgent 构造参数文档
         （enabled / max_queue / render_timeout_ms / wait_playback /
-        wait_playback_timeout_ms / max_pending）；``None`` 或 ``enabled=False`` 时管线
+        wait_playback_timeout_ms / max_pending / max_units_per_request）；
+        ``None`` 或 ``enabled=False`` 时管线
         整体关闭。``subtitle_service`` / ``tts_engine`` 均鸭子消费（仅调
         公开方法）。字幕源择流守三条规则（单一源、装配期定死、两模式互斥）：
         以构造注入的 ``tts_engine`` 是否在位为判据——有引擎时本管线订阅
@@ -95,6 +98,11 @@ class SpeechDispatcher:
         # 播放中允许下一句先排队，决策不必等嘴念完才有资格出声（想与说节拍
         # 解耦的出口保险）；0 = 旧行为（等队列排空）。
         self._speech_max_pending: int = int(speech_cfg.get("max_pending", DEFAULT_MAX_PENDING))
+        # 单次合成请求的发声单位预算：超预算的台词在句末标点处拆成多次请求
+        # 逐段合成（服务端对过长输入会截断音频）；0 = 不拆分，整段一次请求。
+        self._speech_max_units_per_request: int = int(
+            speech_cfg.get("max_units_per_request", DEFAULT_MAX_UNITS_PER_REQUEST)
+        )
         self._tts_engine = tts_engine
         self._subtitle_service = subtitle_service
         # 字幕源择流：初始以构造注入的 ``tts_engine`` 是否在位为判据——有引擎时
@@ -353,18 +361,40 @@ class SpeechDispatcher:
         emotion_intensity: Optional[float] = None,
         source: str = "",
     ) -> None:
-        """决策台词整段入播放队列（不做句内拆分，由 TTS 引擎按一次请求处理）。"""
+        """决策台词入播放队列；超预算的长台词在句末标点处拆成多段逐段合成。
+
+        预算内（或预算设 0 关闭拆分）维持单请求行为：同一 utterance_id 一次
+        入队、不带段落号。拆段时首段沿用原 utterance_id，后续段派生
+        ``_pN`` 编号（字幕引用行对该形态按基编号回退查询），所有段共用段落号
+        ``segment=原 utterance_id``——正在播的段被更急台词插断时余段随段落
+        作废（沿用队列既有机制）；情绪、优先级与来源各段相同。业务事件与
+        字幕仍整段一次，拆段只发生在本层。
+        """
         queue = self._utterance_queue
         if queue is None:
             return
-        await queue.enqueue(
-            utterance_id,
-            text,
-            priority=priority,
-            emotion=emotion,
-            emotion_intensity=emotion_intensity,
-            source=source,
-        )
+        segments = split_synthesis_segments(text, self._speech_max_units_per_request)
+        if len(segments) <= 1:
+            await queue.enqueue(
+                utterance_id,
+                text,
+                priority=priority,
+                emotion=emotion,
+                emotion_intensity=emotion_intensity,
+                source=source,
+            )
+            return
+        for index, segment_text in enumerate(segments):
+            segment_utterance_id = utterance_id if index == 0 else f"{utterance_id}_p{index + 1}"
+            await queue.enqueue(
+                segment_utterance_id,
+                segment_text,
+                priority=priority,
+                emotion=emotion,
+                emotion_intensity=emotion_intensity,
+                source=source,
+                segment=utterance_id,
+            )
 
     async def _preempt_queue(
         self,
@@ -445,7 +475,9 @@ class SpeechDispatcher:
         - TTS 未启用 → 仍发布 ``streamer.speech`` 业务事件（存储落库由 StorageRecorder 订阅完成）
           （TTS 启用与否与主播发言业务事实正交；下游消费者仅依赖业务事件）
         - speech 非空 → 生成 utterance_id + 发布业务事件 + 写入历史；TTS 启用时
-          复用同一 utterance_id 入 TTS 队列（与 ``tts.utterance.*`` 共用关联键）
+          复用同一 utterance_id 入 TTS 队列（与 ``tts.utterance.*`` 共用关联键；
+          超预算长台词拆成多段逐段合成，后续段用 ``_pN`` 派生编号，见
+          :meth:`_enqueue_paragraph`）
         - TTS 启用且开启发言等播放（wait_playback）→ 业务事件发出前先等
           未播积压降到 ``max_pending`` 及以内（背压：默认 1 = 播放中允许下一句
           先排队；0 = 旧行为等队列排空）；等待超时 fail-open 放行，
