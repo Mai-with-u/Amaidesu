@@ -25,6 +25,7 @@ from src.modules.tools.tasks import (
     IN_PROGRESS_TASK_STATES,
     REPLY_NOTE_AT_KEY,
     REPLY_NOTE_KEY,
+    TERMINAL_TASK_STATES,
 )
 from src.modules.utils.time_utils import now_ms
 from src.modules.vision.image_store import get_image_store
@@ -211,6 +212,22 @@ class StreamerGameEventsMixin:
                 tasks=self._memory_tasks,
                 label="StreamerAgent.stall_auto_cancel",
             )
+
+    async def _on_provider_task_terminal(self, event_name: str, payload: TaskChangedPayload, source: str) -> None:
+        """``task.changed`` 回调（不过滤发起方）：provider 型目标走到终态时置位主动唤醒，下一轮立刻醒来。
+
+        目标成败行的数据源（记录表 ``recent_provider_outcomes``）在终态写入时就绪，但基类默认订阅
+        按"发起方==自己"过滤，游戏 Agent 自己发起的目标进不来——结果落地后主播要等到下一轮周期
+        兜底才醒，开口还说着"还在做"。这里不过滤发起方单独订阅，让下一轮决策开窗时【游戏那边此刻】
+        的近期目标成败清单已经带着刚落地的终态。游戏自主主控态下由前线游戏侧自主调度，不唤醒主播
+        Planner（与 game.report 到达时的处置一致）。
+        """
+        del event_name, source
+        if payload.source != "provider" or payload.status not in TERMINAL_TASK_STATES:
+            return
+        if not self._is_game_lead_active():
+            self._proactive_signals.set_game()
+            self._notify_fresh_input()
 
     async def _cancel_stalled_delegation(self, task_id: str) -> None:
         """决断兜底的自动撤单：走 framework_task_settle(outcome='drop')（待办直撤，在做的收手后自动送达下一件）。"""

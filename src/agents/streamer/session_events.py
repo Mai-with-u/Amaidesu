@@ -32,6 +32,7 @@ from src.modules.events.payloads.game import GamePayload
 from src.modules.events.payloads.body import BodyEventPayload
 from src.modules.events.payloads.game_chat import GameChatPayload, GameSelfChattedPayload
 from src.modules.events.payloads.agents import AgentLeadSuggestionPayload
+from src.modules.events.payloads.tasks import TaskChangedPayload
 from src.modules.events.payloads.tool_result import ToolResultPayload
 from src.modules.maigo_sync.checkin_payload import SessionArtifacts
 from src.modules.utils.task_utils import spawn_background_task
@@ -182,6 +183,14 @@ class StreamerSessionEventsMixin:
             self._on_self_chatted,
             model_class=GameSelfChattedPayload,
         )
+        # provider 型目标的终态（task.changed，不过滤发起方）：游戏 Agent 自己发起的目标成败结果
+        # 一出就唤醒下一轮。基类默认订阅按"发起方==自己"过滤，游戏 Agent 发起的目标进不来；
+        # 委派型（source=agent）终态不在此列，仍走基类的发起方过滤订阅
+        self._event_bus.on(
+            CoreEvents.TASK_CHANGED,
+            self._on_provider_task_terminal,
+            model_class=TaskChangedPayload,
+        )
         # 场次边界事件：开播放行主动发言，下播收闸（开场白属于场次，不属于进程）
         self._event_bus.on(
             CoreEvents.LIVE_STARTED,
@@ -225,8 +234,8 @@ class StreamerSessionEventsMixin:
         )
         self._logger.info(
             "StreamerAgent 已订阅 room.message.danmaku|gift|super_chat|guard|enter / room.state.watched_count"
-            " / game.* / game.body.* / game.chat.* / game.self.chatted / live.started|ended"
-            " / core.startup"
+            " / game.* / game.body.* / game.chat.* / game.self.chatted / task.changed(provider 终态)"
+            " / live.started|ended / core.startup"
         )
 
     async def _on_core_startup(
