@@ -460,7 +460,7 @@ class AgentControlProvider(BaseToolProvider):
                 },
                 "speculation": {
                     "type": "string",
-                    "description": "可选：此刻对现场的方向性猜想（还没查证），写明你在怀疑什么；没有具体猜想就留空，不凑数",
+                    "description": "可选：此刻对现场的方向性猜想（还没查证，怀疑与正向预期都算），写明你在怀疑或预期什么；没有具体猜想就留空，不凑数",
                 },
                 "independent_observation": {
                     "type": "boolean",

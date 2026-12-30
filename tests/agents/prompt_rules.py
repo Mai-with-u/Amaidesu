@@ -1079,6 +1079,22 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
             "没有就留空",
         ),
     ),
+    # === 解说下单未开工的分界（非事故，2026-12-30 运营裁定防回归：刚下单未见开工迹象的目标容易被讲成已经在做） ===
+    PromptRule(
+        rule_id="lead-mode-commentary-not-started-degree",
+        incident="非事故，2026-12-30 运营裁定：目标刚下单、还没看到它实际开工的迹象时容易被讲成已经在做，补一道下单到开工之间的分界，与『正在做/准备做』『已做成』的严格区分同源",
+        summary="目标刚下单、未见实际开工迹象时，只讲到已经排上、还没有开工的程度，不讲成已经在做。",
+        prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
+        required=("还没看到它实际开工的迹象", "只讲到已经排上、还没有开工的程度", "不讲成已经在做"),
+    ),
+    # === 发群配图被挡重试（非事故，2026-12-30 运营裁定防回归：被限频或失败挡回的那次不算已发出） ===
+    PromptRule(
+        rule_id="lead-mode-post-to-group-blocked-retry",
+        incident="非事故，2026-12-30 运营裁定：发群配图被限频或失败挡回时，容易把被挡那次当已发出、漏掉重试，补被挡处理口径",
+        summary="发出去被限频或失败挡了（工具回执给出等待提示）时，稍候按提示重试一次再算数，被挡的那次不算已发出。",
+        prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
+        required=("发出去被限频或失败挡了", "稍候按提示重试一次再算数", "被挡的那次不算已发出"),
+    ),
     PromptRule(
         rule_id="replier-commentary-speculation-speculative-tone",
         incident="非事故，新功能防回归：解说推测（speculation）非空时润色输入附推测口气规则，防止猜想被当成已查证的结论讲出口",
