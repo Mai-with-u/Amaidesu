@@ -36,7 +36,9 @@ INPUT_EVENTS = {
     "room.state.watched_count",
 }
 # Agent 域允许的非输入订阅：场次生命周期（主动发言闸门）、游戏事件族、工具结果、
-# 进程启动（跨重启重放的窗口边界，如续播时回读上一进程窗口的递话）
+# provider 型目标终态（游戏 Agent 自发起的目标成败结果出即唤醒下一轮，基类按发起方
+# 过滤的订阅收不到它们）、进程启动（跨重启重放的窗口边界，如续播时回读上一进程窗口
+# 的递话）
 AGENT_ALLOWED_PREFIXES = (
     "live.started",
     "live.ended",
@@ -45,6 +47,7 @@ AGENT_ALLOWED_PREFIXES = (
     "live.maintenance.",
     "game.",
     "tool.result.",
+    "task.changed",
     "core.startup",
 )
 # Agent 域输出事件（决策 / 流程 / 发言 / 任务 / 控制类事实）——Tool 域不得订阅
