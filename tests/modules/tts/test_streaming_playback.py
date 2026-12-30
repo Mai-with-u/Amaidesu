@@ -360,6 +360,8 @@ async def test_hold_gate_never_times_out_and_eos_keeps_gate_closed() -> None:
     assert written == []  # 跨过最大等待也没超时、也没放行
     await controller.release_gate()
     assert [size for _, size in written] == [1200]
+
+
 def _truncation_alarm_records(loguru_capture: Any) -> List[dict]:
     return [record for record in loguru_capture.records if "疑似合成被提前截断" in record["message"]]
 
