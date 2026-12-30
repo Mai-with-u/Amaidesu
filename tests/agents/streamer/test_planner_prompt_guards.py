@@ -686,7 +686,7 @@ async def test_idle_fallback_window_allows_silence_and_drops_forced_persona_or_c
 
 
 async def test_self_wake_window_annotation_marks_proactive_thinking_round(prompts: Any) -> None:
-    """游戏主控自醒轮的情境标注标明这是到点的主动思考窗：不是回弹幕，沉默结束本轮也成立。"""
+    """游戏主控自醒轮的情境标注标明这是到点的主动思考窗：不是回弹幕，素材取观众侧，沉默结束本轮也成立。"""
     llm = FakeLLMManager()
     planner = Planner(
         config=PlannerConfig(),
@@ -703,7 +703,8 @@ async def test_self_wake_window_annotation_marks_proactive_thinking_round(prompt
     ref_text = [m["content"] for m in llm.calls[0]["input"] if m["role"] == "user"][-1]
     assert "自醒间隔主动起的思考窗" in ref_text
     assert "不是回应弹幕" in ref_text
-    assert "本场还没说过的看法" in ref_text
+    assert "本场聊过的话头的延伸" in ref_text
+    assert "观众可能感兴趣的事" in ref_text
     assert "自然沉默结束本轮" in ref_text
     # 自醒轮不落进通用主动窗标注或冷场兜底标注：三种情境各自有各自的措辞
     assert "本回合为主动触发" not in ref_text

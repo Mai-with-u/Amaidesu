@@ -1068,10 +1068,16 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
     # === 解说推测通路（非事故，新功能防回归：推测与事实分流，不混进要点正文冒充已查证结论） ===
     PromptRule(
         rule_id="lead-mode-commentary-speculation-routed",
-        incident="非事故，新功能防回归：framework_commentary 新增 speculation 字段，游戏侧须把还没查证的方向性猜想填进推测字段，不混进要点正文冒充已查证的结论",
-        summary="对现场有还没查证的方向性猜想时单独填进 speculation 写明怀疑什么，没有就留空。",
+        incident="非事故，新功能防回归：framework_commentary 新增 speculation 字段，游戏侧须把还没查证的方向性猜想填进推测字段，不混进要点正文冒充已查证的结论。2026-12-30 运营裁定覆盖面对称补全：正向预期（刚装好/刚接好就推断它应该起作用了）在拿到读数回执前同样属未查证推断，与怀疑同等待遇",
+        summary="对现场有还没查证的方向性猜想时单独填进 speculation 写明怀疑或预期什么，正向预期与怀疑同等待遇，没有就留空。",
         prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
-        required=("还没查证的方向性猜想", "单独填进 `speculation`", "不混进要点正文", "没有就留空"),
+        required=(
+            "还没查证的方向性猜想",
+            "单独填进 `speculation`",
+            "不混进要点正文",
+            "拿到对应读数回执前同样是还没查证的猜想",
+            "没有就留空",
+        ),
     ),
     PromptRule(
         rule_id="replier-commentary-speculation-speculative-tone",
