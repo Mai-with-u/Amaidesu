@@ -242,19 +242,24 @@ def render_game_now(
     now: GameNow,
     overview: str,
     current_ms: int,
+    *,
+    include_goal_results: bool = True,
 ) -> str:
     """拼【游戏那边此刻】一块：手上的事读数、近期目标成败清单、近五分钟游戏公屏话，最后是现场速览。
 
     什么都没有（没在玩、没委派、没目标记录、没读到现场）时为空串，整块省略。
+    自醒轮传 ``include_goal_results=False`` 不注入近期目标成败行：它是"已成/没成"状态断言的
+    直接素材源，而自醒轮不从游戏进展里找话说（游戏里正在推进的事由解说通道讲给观众）。
     """
     rows: List[str] = []
     for delegation in delegations.values():
         reading = now.agents.get(delegation.agent, AgentNow())
         rows.extend(_delegation_rows(delegation, status_provider, reading, current_ms))
-    goal_limit = _GOAL_RESULTS_WITH_DELEGATION_MAX if rows else _GOAL_RESULTS_MAX
-    goal_row = goal_results_row(now.goal_results, current_ms, limit=goal_limit)
-    if goal_row:
-        rows.append(goal_row)
+    if include_goal_results:
+        goal_limit = _GOAL_RESULTS_WITH_DELEGATION_MAX if rows else _GOAL_RESULTS_MAX
+        goal_row = goal_results_row(now.goal_results, current_ms, limit=goal_limit)
+        if goal_row:
+            rows.append(goal_row)
     chat = _self_chat_row(now.self_chat, current_ms)
     if chat:
         rows.append(chat)

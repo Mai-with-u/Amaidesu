@@ -709,3 +709,44 @@ async def test_self_wake_window_annotation_marks_proactive_thinking_round(prompt
     # 自醒轮不落进通用主动窗标注或冷场兜底标注：三种情境各自有各自的措辞
     assert "本回合为主动触发" not in ref_text
     assert "低频冷场兜底" not in ref_text
+
+
+async def test_self_wake_reference_omits_goal_result_rows_danmaku_round_keeps_them(prompts: Any) -> None:
+    """自醒轮不碰游戏话题：近期目标成败行是状态断言的直接素材源，自醒轮参考段不注入；弹幕轮照旧注入。"""
+    goal = GoalResultLine(at_ms=now_ms(), game="minecraft", outcome="成了", purpose="补屋顶", summary="屋顶缺格补上了")
+    env = PlannerEnv(
+        game_lead_agent_provider=lambda: "minecraft",
+        game_now_provider=lambda _delegations: GameNow(goal_results=(goal,)),
+    )
+    wake_llm = FakeLLMManager()
+    wake_planner = Planner(
+        config=PlannerConfig(),
+        llm_service=wake_llm,
+        prompt_service=prompts,
+        room_state=RoomState(),
+        env=env,
+    )
+    await wake_planner.plan([], proactive=True, trigger_cause=TriggerCause(kind=TriggerKind.GAME_LEAD_SELF_WAKE))
+    wake_user_texts = [m["content"] for m in wake_llm.calls[0]["input"] if m["role"] == "user"]
+    assert all("近期目标成败" not in text for text in wake_user_texts)
+
+    danmaku_llm = FakeLLMManager()
+    danmaku_planner = Planner(
+        config=PlannerConfig(),
+        llm_service=danmaku_llm,
+        prompt_service=prompts,
+        room_state=RoomState(),
+        env=env,
+    )
+    message = RoomMessagePayload(
+        content="现在在干嘛", message_id="m1", message_type="danmaku", user=RoomMessageUser(id="u1", name="观众")
+    )
+    await danmaku_planner.plan([message])
+    # 弹幕轮有交流输入、假模型只回纯文本会触发协议纠正重试，纠正提示追加在同一消息列表尾；
+    # 参考段按【游戏那边此刻】块标题定位，不按序列尾取
+    danmaku_ref_text = next(
+        m["content"]
+        for m in danmaku_llm.calls[0]["input"]
+        if m["role"] == "user" and "【游戏那边此刻】" in m["content"]
+    )
+    assert "近期目标成败" in danmaku_ref_text

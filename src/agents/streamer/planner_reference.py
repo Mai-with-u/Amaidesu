@@ -520,6 +520,10 @@ class ReferenceAssembler:
             now_reading,
             overview,
             current_ms,
+            # 自醒轮不碰游戏话题：近期目标成败行是"已成/没成"状态断言的直接素材源，
+            # 自醒思考窗用不上、留着只会诱发从游戏进展里找话说，整行不注入；
+            # 弹幕轮、主动窗等其他轮次照旧注入
+            include_goal_results=not self_wake_window,
         )
 
         if not self._context_enabled:
