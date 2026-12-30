@@ -2,13 +2,17 @@
   <div class="pending-page">
     <header class="page-header">
       <div class="header-left">
-        <router-link class="back-link" to="/viewers">← 观众列表</router-link>
-        <h1 class="page-title">待确认观众</h1>
-        <p class="page-subtitle">
-          新出现的观众与老观众同名。昵称谁都能改，默认不按昵称自动认人（可能是改了同名的新号）；
-          开了自动关联时，昵称很久没出现过或同名的老观众不止一位的也在这里——请判断是不是同一个人
-          <template v-if="total > 0">（共 {{ total }} 位）</template>
-        </p>
+        <el-button class="back-btn" circle text @click="goBack">
+          <el-icon><ArrowLeft /></el-icon>
+        </el-button>
+        <div class="heading">
+          <h1 class="page-title">待确认观众</h1>
+          <p class="page-subtitle">
+            新出现的观众与老观众同名。昵称谁都能改，默认不按昵称自动认人（可能是改了同名的新号）；
+            开了自动关联时，昵称很久没出现过或同名的老观众不止一位的也在这里——请判断是不是同一个人
+            <template v-if="total > 0">（共 {{ total }} 位）</template>
+          </p>
+        </div>
       </div>
       <el-button type="primary" plain :loading="loading" @click="load">刷新</el-button>
     </header>
@@ -21,16 +25,29 @@
         <div class="compare">
           <div class="side">
             <span class="side-label">新出现</span>
-            <router-link :to="`/viewers/${item.viewer_id}`" class="side-name">
-              {{ item.user_name || '（未留名）' }}
-            </router-link>
+            <div class="side-head">
+              <ViewerDisc
+                :viewer-id="item.viewer_id"
+                :user-name="item.user_name"
+                :avatar-url="item.avatar_url"
+                :size="40"
+              />
+              <router-link :to="`/viewers/${item.viewer_id}`" class="side-name">
+                {{ item.user_name || '（未留名）' }}
+              </router-link>
+            </div>
             <code class="mono side-id"
               >#{{ item.viewer_id }} · {{ externalId(item.account_id, item.open_id) }}</code
             >
-            <span class="side-stat">
-              发言 {{ item.message_count }} · 互动 {{ item.interaction_count }} · 付费 ¥{{
-                (item.paid_amount / 1000).toFixed(2)
-              }}
+            <span
+              v-if="hasStats(item.message_count, item.interaction_count, item.paid_amount)"
+              class="side-stat"
+            >
+              <span v-if="item.message_count > 0">发言 {{ item.message_count }}</span>
+              <span v-if="item.interaction_count > 0">互动 {{ item.interaction_count }}</span>
+              <span v-if="item.paid_amount > 0" class="stat-paid mono"
+                >¥{{ (item.paid_amount / 1000).toFixed(2) }}</span
+              >
             </span>
             <span class="side-stat">最后活跃 {{ relativeAge(item.last_active_ms) }}</span>
           </div>
@@ -38,18 +55,40 @@
           <div class="side">
             <span class="side-label">建议并入</span>
             <template v-if="item.candidate">
-              <router-link :to="`/viewers/${item.candidate.viewer_id}`" class="side-name">
-                {{ item.candidate.user_name || '（未留名）' }}
-              </router-link>
+              <div class="side-head">
+                <ViewerDisc
+                  :viewer-id="item.candidate.viewer_id"
+                  :user-name="item.candidate.user_name"
+                  :avatar-url="item.candidate_avatar_url ?? ''"
+                  :size="40"
+                />
+                <router-link :to="`/viewers/${item.candidate.viewer_id}`" class="side-name">
+                  {{ item.candidate.user_name || '（未留名）' }}
+                </router-link>
+              </div>
               <code class="mono side-id">
                 #{{ item.candidate.viewer_id }} ·
                 {{ externalId(item.candidate_account_id, item.candidate_open_id) }}
               </code>
-              <span class="side-stat">
-                发言 {{ item.candidate_message_count }} · 互动
-                {{ item.candidate_interaction_count }} · 付费 ¥{{
-                  (item.candidate_paid_amount / 1000).toFixed(2)
-                }}
+              <span
+                v-if="
+                  hasStats(
+                    item.candidate_message_count,
+                    item.candidate_interaction_count,
+                    item.candidate_paid_amount,
+                  )
+                "
+                class="side-stat"
+              >
+                <span v-if="item.candidate_message_count > 0"
+                  >发言 {{ item.candidate_message_count }}</span
+                >
+                <span v-if="item.candidate_interaction_count > 0"
+                  >互动 {{ item.candidate_interaction_count }}</span
+                >
+                <span v-if="item.candidate_paid_amount > 0" class="stat-paid mono"
+                  >¥{{ (item.candidate_paid_amount / 1000).toFixed(2) }}</span
+                >
               </span>
               <span class="side-stat">
                 这个昵称上次出现 {{ relativeAge(item.candidate_name_seen_ms) }} · 最后活跃
@@ -117,8 +156,11 @@
  * 持续定时器与事件订阅。切回页面时经 useRefreshOnActivate 重拉列表。
  */
 import { reactive, ref } from 'vue';
+import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import { ArrowLeft } from '@element-plus/icons-vue';
 import { viewersApi } from '@/api';
+import ViewerDisc from '@/components/viewers/ViewerDisc.vue';
 import ViewerPicker from '@/components/viewers/ViewerPicker.vue';
 import type { PendingViewerItem } from '@/types';
 import { getApiErrorMessage } from '@/utils/apiError';
@@ -126,7 +168,17 @@ import { relativeAge } from '@/utils/format';
 import { usePagedList } from '@/composables/usePagedList';
 import { useRefreshOnActivate } from '@/composables/useRefreshOnActivate';
 
+const router = useRouter();
 const pageSize = 20;
+
+function goBack(): void {
+  void router.push('/viewers');
+}
+
+/** 统计行是否有内容：三项全零不渲染整行（零值降权，非零数字才是视觉落点） */
+function hasStats(messageCount: number, interactionCount: number, paidAmount: number): boolean {
+  return messageCount > 0 || interactionCount > 0 || paidAmount > 0;
+}
 
 // 页码型分页状态机：items / total / loading / page 的接线由契约承担，失败轻提示
 const { items, total, loading, page, load, goToPage } = usePagedList<PendingViewerItem>({
@@ -222,19 +274,31 @@ useRefreshOnActivate(load);
 
 .page-header {
   display: flex;
-  align-items: flex-end;
+  align-items: flex-start;
   justify-content: space-between;
   gap: var(--spacing-md);
 }
 
-.back-link {
-  font-size: 12px;
+.header-left {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+}
+
+/* 返回按钮：中性灰、悬停主色（同档案页头部） */
+.back-btn {
+  color: var(--text-secondary);
+}
+.back-btn:hover {
   color: var(--color-primary);
-  text-decoration: none;
+}
+
+.heading {
+  min-width: 0;
 }
 
 .page-title {
-  margin: 4px 0 0;
+  margin: 0;
   font-size: 22px;
   font-weight: 650;
   color: var(--text-primary);
@@ -285,6 +349,13 @@ useRefreshOnActivate(load);
   color: var(--text-placeholder);
 }
 
+/* 圆徽 + 名字同行（圆徽为 ViewerDisc，40px） */
+.side-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .side-name {
   font-size: 15px;
   font-weight: 600;
@@ -304,6 +375,19 @@ useRefreshOnActivate(load);
 .side-stat {
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+/* 统计行内的 · 分隔符统一占位灰 */
+.side-stat > span + span::before {
+  content: '·';
+  margin: 0 4px;
+  color: var(--text-placeholder);
+}
+
+/* 金额警示色加粗（与名册/档案页同风格） */
+.stat-paid {
+  font-weight: 650;
+  color: var(--color-warning);
 }
 
 .actions {
