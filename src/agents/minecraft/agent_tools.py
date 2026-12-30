@@ -160,7 +160,14 @@ class ToolAbsorbMixin:
             )
         if len(group) < 2 or self._tool_registry is None:
             return {}
+        # 并发列表可能早于下一次死亡发出，按发起读取时已存在的问题核对。
+        before = self._work.open_decisions()
         results = await asyncio.gather(*(self._tool_registry.invoke(inv) for inv in group))
+        for inv, result in zip(group, results, strict=True):
+            if before and inv.tool_name == GOAL and inv.arguments.get("operation") == "list":
+                reply = reply_of(result)
+                if reply.ok:
+                    self._work.reconcile_decisions(reply.data, before)
         return dict(enumerate(results, start))
 
     async def _execute_tool(
@@ -215,6 +222,7 @@ class ToolAbsorbMixin:
             caller_profile=MINECRAFT_PROFILE,
             invoking_agent="minecraft",
         )
+        before = self._work.open_decisions() if name == GOAL and read_result is None else set()
         if read_result is not None:
             result = read_result
         elif picture_call:
@@ -235,6 +243,8 @@ class ToolAbsorbMixin:
             if name == GOAL and reply.ok:
                 if arguments.get("operation") == "list":
                     if reply.data.get("play_id") == self._work.play:
+                        # 普通目标不能因列表省略而结算，死亡问题按当前现场的完整列表撤下。
+                        self._work.reconcile_decisions(reply.data, before)
                         self._work.retry.clear()
                         self._check_due.set()
                         for item in reply.data.get("goals", []):

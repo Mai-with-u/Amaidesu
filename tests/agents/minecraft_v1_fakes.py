@@ -605,7 +605,7 @@ class FakeMaicraft(BaseToolProvider):
 
     def die(self) -> int:
         """角色死了：和 MaiCraft v1 一样先发 character_died，再挂一条死亡恢复决策（编号是负数）并发 asked。"""
-        decision_id = -1 - sum(1 for goal_id in self.goals if goal_id < 0)
+        decision_id = min([-1, *self.goals]) - 1
         self._append("character_died", -1, "角色死了，等重生；插着的任务已结束，主任务停在原地，重生后接着做")
         question = {
             "reason": "choose_one",

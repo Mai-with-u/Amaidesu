@@ -37,7 +37,7 @@ CHOSEN_DEATH_LINE = "这是她自己选的回家办法，不是出事；轻松�
 #: 给模型的通知模板（``{message}`` 是 Mod 原话）
 CHOSEN_DEATH_NOTICE = (
     "[遭遇] {message}。这是你自己用 suicide 死的，回重生点的办法，不是出事。"
-    "Mod 挂出死亡恢复决策时选重生；复活后先 maicraft_observe(what=self) 看一眼在哪，接着做手上的事。"
+    "本轮仍有死亡恢复问题且可重生时选重生。复活后先 maicraft_observe(what=self) 看一眼在哪，接着做手上的事。"
 )
 
 # 序列下达时后续步骤可能根本不会执行，只有实际开始或恢复时才能据此判断死因。

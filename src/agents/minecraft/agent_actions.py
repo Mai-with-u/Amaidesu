@@ -46,6 +46,7 @@ class ActionMixin:
         # 并发重连只接纳最新读取，防止旧现场晚到后切回旧角色。
         self._visit_seq += 1
         seq = self._visit_seq
+        before = self._work.open_decisions()
         reply = await self._call_maicraft(GOAL, {"operation": "list"})
         if seq != self._visit_seq:
             return None
@@ -60,6 +61,8 @@ class ActionMixin:
         self._visit_ready = ready
         if not self._visit_ready:
             return None
+        if previous == self._work.play:
+            self._work.reconcile_decisions(reply.data, before)
         if previous and previous != self._work.play:
             self._release_epoch += 1
             self._drawing_builder.cancel()
@@ -167,6 +170,10 @@ class ActionMixin:
             run = await self._accept_reply(record, reply, direct=True)
             if epoch != self._release_epoch or execution != work.execution or record["play"] != work.play:
                 return refused("执行已结束，实际效果已留给原工作核实")
+            # 旧版在自动复活后查不到原编号。只消费明确失效的回答，连接失败仍可再核实。
+            gid = args.get("goal_id")
+            if args.get("operation") == "answer" and reply.error_code == "unknown_id" and isinstance(gid, int):
+                work.retire_decision(gid)
             if not reply.ok and reply.error_code == "main_goal_conflict":
                 await self._read_visit()
             if reply.ok:

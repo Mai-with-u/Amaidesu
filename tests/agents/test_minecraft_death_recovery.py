@@ -113,12 +113,11 @@ async def test_a_death_recovery_question_wakes_the_task_to_answer_it() -> None:
 
     def script(messages: List[Dict[str, Any]]) -> Response:
         # 下砍树目标 -> 等砍树 -> 角色死了被决策唤醒 -> 回答一次重生 -> 回去接着等砍树。
-        # 答过就让出：决策提问一直留在历史里，若照着它一直答，替身模型与替身 Mod 都不让出事件循环，
-        # 任务循环会空转到上下文超预算才停，测试等条件的轮询一直轮不上。
+        # 唤醒通知保留在历史里，问题和选项只在回答前的现场出现。
         if _called(messages, "maicraft_goal"):
             return _resp("等目标事件通知")
         if "Mod 挂出的决策" in _texts(messages):
-            return _resp(calls=[_call("maicraft_goal", {"operation": "answer", "goal_id": -1, "answer": "respawn"})])
+            return _resp(calls=[_call("maicraft_goal", {"operation": "answer", "goal_id": -2, "answer": "respawn"})])
         if any(message.get("role") == "tool" and "running" in str(message.get("content")) for message in messages):
             return _resp("等目标事件通知")
         return _resp(calls=[_call("maicraft_execute", {"goal": {"ability": "gather", "purpose": "砍树"}})])
@@ -131,8 +130,13 @@ async def test_a_death_recovery_question_wakes_the_task_to_answer_it() -> None:
     server.die()
     await _wait_until(lambda: any(c.get("operation") == "answer" for c in server.calls_to("goal")))
 
-    woken = _texts(llm.seen[-1])
-    assert "死亡恢复决策等你回答" in woken and "goal_id=-1" in woken and "respawn" in woken
+    # 取回答发出前那一轮，之后的请求不应继续要求模型回答。
+    woken = next(_texts(step) for step in llm.seen if "Mod 挂出的决策" in _texts(step))
+    assert "选重生才会复活" not in woken
+    assert "普通世界可能自动重生" in woken and '"goal_id":-2' in woken and "respawn" in woken
+    await _wait_until(lambda: not agent.batch_active)
+    current = _texts([msg for msg in llm.seen[-1] if msg.get("_transient_state")])
+    assert '"goal_id":1' in current and '"goal_id":-2' not in current
     answer = next(c for c in server.calls_to("goal") if c["operation"] == "answer")
     assert _ANSWER_RESPAWN.items() <= answer.items()
     assert answer["request_key"] and answer["revision"] and answer["play_id"] == server.play_id
@@ -140,7 +144,7 @@ async def test_a_death_recovery_question_wakes_the_task_to_answer_it() -> None:
     await agent.stop()
 
 
-_ANSWER_RESPAWN = {"operation": "answer", "goal_id": -1, "answer": "respawn"}
+_ANSWER_RESPAWN = {"operation": "answer", "goal_id": -2, "answer": "respawn"}
 
 
 async def test_a_death_decision_wakes_an_idle_agent_as_a_new_task() -> None:
@@ -162,8 +166,8 @@ async def test_a_death_decision_wakes_an_idle_agent_as_a_new_task() -> None:
 
     server.die()
     await _wait_until(lambda: len(_reports(bus)) == 2)
-    woken = _texts(llm.seen[-1])
-    assert "Mod 挂出的决策" in woken and "goal_id=-1" in woken
+    woken = next(_texts(step) for step in llm.seen if "Mod 挂出的决策" in _texts(step))
+    assert '"goal_id":-2' in woken and "respawn" in woken
     assert "看一眼周围" not in woken, "交付过的任务不再续，由决策开新任务"
     assert "[开局资料]" in woken, "新任务照常附上开局资料"
     answer = next(c for c in server.calls_to("goal") if c["operation"] == "answer")
@@ -191,7 +195,7 @@ async def test_a_death_decision_wakes_a_task_suspended_for_the_streamer() -> Non
     server.die()
     await _wait_until(lambda: len(_reports(bus)) == 2)
     woken = _texts(llm.seen[-1])
-    assert "烧点铁锭" in woken and "死亡恢复决策等你回答" in woken and "Mod 挂出的决策" in woken
+    assert "烧点铁锭" in woken and "普通世界可能自动重生" in woken and "Mod 挂出的决策" in woken
     answer = next(c for c in server.calls_to("goal") if c["operation"] == "answer")
     assert _ANSWER_RESPAWN.items() <= answer.items()
     assert answer["request_key"] and answer["revision"] and answer["play_id"] == server.play_id
@@ -232,7 +236,7 @@ async def test_a_death_decision_is_not_queued_while_off_air() -> None:
     """收工态不排决策叫醒：下一场开播时冒出上一场的死亡决策只会让模型去答过时的问题。"""
     agent, llm, _bus = await make_minecraft_agent(FakeMaicraft(), lambda messages: _resp("好"), live=False)
     decision = goal_run_of(
-        {"goal_id": -1, "ability": "death_recovery", "state": "awaiting_answer", "question": {"text": "角色死了"}}
+        {"goal_id": -2, "ability": "death_recovery", "state": "awaiting_answer", "question": {"text": "角色死了"}}
     )
     assert decision is not None
     await agent._on_decision_asked(decision)

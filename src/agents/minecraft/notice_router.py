@@ -52,7 +52,7 @@ MAX_BATCH_BODY_EVENTS = 5
 _BODY_NOTICE_TEMPLATES = {
     "need_unhandled": ("[遭遇] {message}。这是观察不是命令：你自己处理不了它，需要时调整计划或上报。"),
     "character_died": (
-        "[遭遇] {message}。Mod 会挂出一条死亡恢复决策等你回答，按问题里给的选项选（选重生才会复活）；"
+        "[遭遇] {message}。普通世界可能自动重生，死亡恢复以本轮目标与问题为准。"
         "目标保留着，复活后接着做。复活后先 maicraft_observe(what=self) 看一眼自己"
         "（位置变了，背包可能也变了），再决定要不要调整计划或上报。"
     ),

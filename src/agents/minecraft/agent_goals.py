@@ -154,16 +154,17 @@ class GoalTrackMixin:
             self._inject_wakeup_message(pause_notice(run, after_world_change, urgent, self._clock()))
 
     async def _on_decision_asked(self, run: GoalRun) -> None:
-        """Mod 自己挂出的决策（死亡恢复）在等回答：带着问题与选项叫醒模型，让它按问题里给的选项选。
+        """Mod 自己挂出的决策（死亡恢复）在等回答：叫醒模型查看本轮仍有效的问题。
 
         决策不是本 Agent 下达的目标：不进跟踪名单、不写任务记录。
-        闲着、挂起、任务进行中都要叫醒：没人回答，角色就一直停在死亡屏幕。普通通知在交付或挂起后不开批，
+        闲着、挂起、任务进行中都要叫醒，极限模式等情形仍需选择。普通通知在交付或挂起后不开批，
         所以和计时到点一样排成闲着也叫醒的通知：交付过就由这条决策开一个新任务，挂起着就接着原任务做，
         进行中只是一条普通通知。
         """
+        # 通知可能排到自动重生之后才读。编号和选项只放进随请求刷新的现场，避免写进长期指令。
         self._wake_even_idle(
-            f"[系统] Mod 挂出的决策（{run.ability}，goal_id={run.goal_id}）在等你回答：{json_text(run.question)}。"
-            f"按问题里给的选项，用 maicraft_goal(operation=answer, goal_id={run.goal_id}, answer=选项编号) 回答。"
+            f"[系统] Mod 挂出的决策（{run.ability}）有更新。仅在本轮目标与问题里仍待回答时，"
+            "按当前编号和选项用 maicraft_goal(operation=answer) 回答。"
         )
 
     async def _on_goal_gone(self, goal_id: int, reason: str) -> None:

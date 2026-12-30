@@ -10,7 +10,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from src.modules.tools.tasks import TERMINAL_TASK_STATES, TaskRecord
-from src.agents.minecraft.maicraft import EXECUTE, GoalRun, MaicraftReply, goal_run_of
+from src.agents.minecraft.maicraft import AWAITING_ANSWER, EXECUTE, GoalRun, MaicraftReply, goal_run_of
 
 
 logger = get_logger("MinecraftGameWork")
@@ -208,11 +208,32 @@ class GameWork:
         self._settled.add(run.goal_id)
         return True
 
+    def retire_decision(self, gid: int) -> None:
+        # 同一现场的死亡决策编号只发一次。保留已了结的编号，防止在途的旧查询把问题挂回来。
+        if gid < 0:
+            self.views.pop(gid, None)
+            self._settled.add(gid)
+
+    def open_decisions(self) -> set[int]:
+        return {gid for gid in self.views if gid < 0}
+
+    def reconcile_decisions(self, data: Record, before: set[int]) -> None:
+        # 只核对发查询前已知的决策。新问题可能在列表返回前到达，普通目标还要等详情结算。
+        if data.get("play_id") == self.play and isinstance(data.get("goals"), list):
+            seen = {row.get("goal_id") for row in data["goals"] if isinstance(row, dict)}
+            for gid in before - seen:
+                self.retire_decision(gid)
+
     def remember_view(self, data: Record) -> None:
         # 列表只用来绑定模型见过的修订，摘要不能替代完整结果。
         for item in data.get("goals", [data]):
             if item.get("play_id") == self.play and item.get("revision") and item.get("goal_id"):
                 gid = item["goal_id"]
+                if gid < 0:
+                    if item.get("state") == "finished":
+                        self.retire_decision(gid)
+                    if gid in self._settled:
+                        continue
                 before = self.views.get(gid, {})
                 if item["revision"] >= before.get("revision", 0):
                     same = before if item["revision"] == before.get("revision") else {}
@@ -225,7 +246,11 @@ class GameWork:
 
     def decision(self) -> dict[int, Record]:
         # 每轮拿一份只读的现场依据。后台只替换条目，不能把旧回答移到下一问。
-        return {gid: item for gid, item in self.views.items() if item.get("state") != "finished"}
+        return {
+            gid: item
+            for gid, item in self.views.items()
+            if item.get("state") != "finished" and (gid > 0 or item.get("state") == AWAITING_ANSWER)
+        }
 
     def start(
         self,
@@ -249,6 +274,9 @@ class GameWork:
         if operation != "execute":
             if operation not in ("pause", "resume", "answer", "cancel"):
                 raise ValueError("核实与撤回由宿主按原请求处理")
+            # 模型思考期间可能已经自动复活。拒绝这一次过期回答，下一轮直接看新现场。
+            if operation == "answer" and isinstance(gid, int) and gid < 0 and gid in self._settled:
+                raise ValueError("这次死亡恢复已结束，无需再回答")
             view = (decision or {}).get(gid, {})
             revision = args.get("revision", view.get("revision"))
             if decision is not None and (

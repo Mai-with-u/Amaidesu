@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Dict, List
 
+import pytest
+
+from src.agents.minecraft.game_work import GameWork
 from src.agents.minecraft.goals import GoalWatch
 from src.agents.minecraft.maicraft import GoalRun, MaicraftReply, goal_run_of, reply_of
 from src.modules.agents import AgentManager, LeadCoordinator, LeadHandoverContext
@@ -44,7 +47,7 @@ class _Recorder:
         self.decisions.append(run)
 
 
-def _watch(server: FakeMaicraft, recorder: _Recorder) -> GoalWatch:
+def _watch(server: FakeMaicraft, recorder: _Recorder, work: GameWork | None = None) -> GoalWatch:
     async def call(name: str, arguments: Dict[str, Any]) -> MaicraftReply:
         return reply_of(await server.invoke(ToolInvocation(tool_name=name, arguments=arguments, source="test")))
 
@@ -55,6 +58,7 @@ def _watch(server: FakeMaicraft, recorder: _Recorder) -> GoalWatch:
         on_goal_gone=recorder.on_gone,
         on_body_event=recorder.on_body,
         on_decision_asked=recorder.on_decision,
+        work=work,
         wait_ms=1000,
     )
 
@@ -473,3 +477,70 @@ async def test_resume_uses_live_decision_after_asked_event_expired() -> None:
     await watch.step()
     assert [run.goal_id for run in recorder.decisions] == [decision]
     assert recorder.body == [] and not watch.tracked_ids()
+
+
+async def test_auto_respawn_retires_the_right_question_even_with_late_reads() -> None:
+    """同一连接中先后死亡，过期页面与上一轮回答都不能盖掉新问题。"""
+    server, recorder, work = FakeMaicraft(), _Recorder(), GameWork()
+    assert work.visit((await server._goal({"operation": "list"}))["data"])
+    watch = _watch(server, recorder, work)
+    await watch.step()
+    first = server.die()
+    await watch.step()
+    old_decision = work.decision()
+    assert first in old_decision
+    old_page = (await server._goal({"operation": "list"}))["data"]
+    server._append("death_recovery_applied", first, "自动重生")
+    await watch.step()
+    assert first not in work.decision()
+    with pytest.raises(ValueError, match="已结束"):
+        work.start(
+            "maicraft_goal",
+            dict(operation="answer", goal_id=first, answer="respawn"),
+            purpose="work",
+            round_id="test",
+            call_id="answer",
+            decision=old_decision,
+        )
+    second = server.die()
+    await watch.step()
+    work.remember_view(old_page)
+    assert set(work.decision()) == {second}
+    server._append("finished", second, "角色已恢复")
+    await watch.step()
+    assert not work.decision()
+
+
+async def test_gone_question_during_resync_does_not_hide_a_normal_goal() -> None:
+    """旧版未发结束事件，补读时查询已失效，保留正常任务。"""
+    server, recorder, work = FakeMaicraft(), _Recorder(), GameWork()
+    assert work.visit((await server._goal({"operation": "list"}))["data"])
+    watch = _watch(server, recorder, work)
+    await watch.step()
+    first = server.die()
+    await watch.step()
+    work.remember_view(dict(play_id=work.play, goal_id=8, revision=1, state="running"))
+    del server.goals[first]
+    watch.forget_stream()
+    await watch.step()
+    assert set(work.decision()) == {8}
+
+
+def test_missing_decision_is_scoped_to_the_list_request_and_play() -> None:
+    """迟到的列表只能了结查询前的死亡决策，不能影响新一轮死亡或其他现场。"""
+    work = GameWork()
+    identity = dict(goal_protocol=1, world={"id": "world"}, uuid="player")
+    assert work.visit(dict(play_id="first", **identity))
+    first = dict(play_id=work.play, goal_id=-2, revision=1, state="awaiting_answer", question={"text": "重生吗"})
+    work.remember_view(first)
+    before = work.open_decisions()
+    work.remember_view(dict(first, goal_id=-3))
+    work.reconcile_decisions(dict(play_id="another", goals=[]), before)
+    assert work.open_decisions() == {-2, -3}
+    work.reconcile_decisions(dict(play_id=work.play, goals=[]), before)
+    assert work.open_decisions() == {-3}
+    work.remember_view(first)
+    assert set(work.decision()) == {-3}
+    assert work.visit(dict(play_id="second", **identity))
+    work.remember_view(dict(first, play_id=work.play))
+    assert set(work.decision()) == {-2}

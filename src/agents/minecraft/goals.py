@@ -40,6 +40,8 @@ DEFAULT_WAIT_MS = 25_000
 _RETRY_DELAYS_S = (1.0, 2.0, 5.0, 10.0, 30.0)
 # 一次长轮询空手返回得比这还快，说明服务端没有等：停这么久再读，避免空转。
 _EMPTY_READ_FLOOR_S = 1.0
+# 已做选择或直接被救活都结束本轮死亡决策。
+_DECISION_END = frozenset({"death_recovery_applied", "finished"})
 # 这些事件说明目标的处境变了，需要取它此刻的完整样子。
 _GOAL_CHANGE_KINDS = frozenset({"asked", "paused", "resumed", "finished"})
 # Mod 侧停滞判定（目标长时间没有任何新事件仍未结束）：目标处境也算变了，
@@ -263,11 +265,14 @@ class GoalWatch:
             decision = await self._skip_backlog(page)
             if self._stream_id is None:
                 return
-            if self._resuming_session:
+            before = self._work.open_decisions() if self._work else set()
+            if self._resuming_session or before:
                 self._resuming_session = False
                 # 事件可能已滚出保留范围。只核对 Mod 挂着的决策，不把其他目标当成本次委派。
                 current = await self._call(GOAL, {"operation": "list"})
                 if current.ok:
+                    if self._work:
+                        self._work.reconcile_decisions(current.data, before)
                     decision = next(
                         (
                             g["goal_id"]
@@ -327,9 +332,15 @@ class GoalWatch:
                     else:
                         self._work.event(page.stream_id, event, observe_only=True)
                 goal_id = event.get("goal_id")
-                if isinstance(goal_id, int) and goal_id < 0 and event.get("kind") == "asked":
+                if isinstance(goal_id, int) and goal_id < 0 and event.get("kind") in _DECISION_END:
+                    # 补读时也收回已经了结的问题，不重放死亡通知。
+                    if self._work and event.get("play_id", self._work.play) == self._work.play:
+                        self._work.retire_decision(goal_id)
+                    if goal_id == pending:
+                        pending = None
+                elif isinstance(goal_id, int) and goal_id < 0 and event.get("kind") == "asked":
                     pending = goal_id
-                elif pending is not None and goal_id == pending and event.get("kind") in ("resumed", "finished"):
+                elif pending is not None and goal_id == pending and event.get("kind") == "resumed":
                     pending = None
             if not page.has_more:
                 return pending
@@ -390,6 +401,11 @@ class GoalWatch:
             if kind == "character_died" and is_chosen_death(watch_chosen=self._chosen_death.chosen()):
                 event = {**event, "intentional": True}
             await self._on_body_event(event)
+            return
+        if kind in _DECISION_END and isinstance(goal_id, int) and goal_id < 0:
+            # 自动重生与玩家救活都能结束提问，不触发普通目标的完成回调。
+            if self._work:
+                self._work.retire_decision(goal_id)
             return
         if kind == "asked" and isinstance(goal_id, int) and goal_id < 0 and goal_id not in self._goals:
             # 负数编号是 Mod 自己挂出的决策（死亡恢复），不是谁下达的目标：不跟踪，读一次交给决策回调。
@@ -463,6 +479,10 @@ class GoalWatch:
         if self._work and (play != self._work.play or reply.data.get("play_id", play) != play):
             return
         run = goal_run_of(reply.data) if reply.ok else None
+        if self._work and (
+            reply.error_code == "unknown_id" or (run and run.goal_id == decision_id and run.finished)
+        ):
+            self._work.retire_decision(decision_id)
         if run is None or run.goal_id != decision_id or run.state != AWAITING_ANSWER:
             logger.info(
                 f"决策 {decision_id} 已经不在等回答，不唤醒任务：{reply.error_code or (run.state if run else '读不懂')}"
@@ -470,6 +490,8 @@ class GoalWatch:
             return
         if self._work:
             self._work.remember_view(run.data)
+            if decision_id not in self._work.views:
+                return
         await self._on_decision_asked(run)
 
     async def _resync(self, after_world_change: bool = False) -> None:
