@@ -104,9 +104,41 @@ TaskSource = Literal["provider", "agent"]
 _RECENT_PROVIDER_OUTCOMES_MAX = 30
 
 
+def _outcome_last_output(snapshot: Any) -> str:
+    """终态快照里最后一步的产出明细：``result.changes`` 的末条（物品条目 "what×count"，文本条目照抄）。
+
+    Mod 的终态摘要常是"按顺序做完了全部 N 步"这类泛化结论，产出了什么是观察方把
+    "做成了"对上实物的关键凭据。快照不是目标运行形状（无 ``result.changes``）或
+    changes 为空时为空串；条目形状不认识时不猜，返回空串。
+    """
+    if not isinstance(snapshot, Mapping):
+        return ""
+    result = snapshot.get("result")
+    if not isinstance(result, Mapping):
+        return ""
+    changes = result.get("changes")
+    if not isinstance(changes, (list, tuple)) or not changes:
+        return ""
+    last = changes[-1]
+    if isinstance(last, str):
+        return last.strip()
+    if isinstance(last, Mapping):
+        what = str(last.get("what") or "").strip()
+        count = last.get("count")
+        if what:
+            if isinstance(count, int) and not isinstance(count, bool) and count > 1:
+                return f"{what}×{count}"
+            return what
+    return ""
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderTaskOutcome:
-    """最近结束的一条 provider 型任务结果（终态移除主表条目后保留在有界环形缓冲供查询）。"""
+    """最近结束的一条 provider 型任务结果（终态移除主表条目后保留在有界环形缓冲供查询）。
+
+    ``last_output`` 是终态快照里最后一步的产出明细（如 "minecraft:oak_log×5"）：
+    summary 常是"按顺序做完了全部 N 步"这类泛化结论，不带具体拿到了什么。
+    """
 
     task_id: str
     initiator: str
@@ -115,6 +147,7 @@ class ProviderTaskOutcome:
     result_status: str = ""
     purpose: str = ""
     summary: str = ""
+    last_output: str = ""
     at_ms: int = 0
 
 
@@ -353,6 +386,7 @@ class TaskRecords:
                         result_status=str(snap.get("result_status") or "").strip(),
                         purpose=str(snap.get("purpose") or "").strip(),
                         summary=summary.strip(),
+                        last_output=_outcome_last_output(snap),
                         at_ms=record.updated_at_ms,
                     )
                 )

@@ -193,6 +193,22 @@ def test_throttle_drops_milestone_after_free_count() -> None:
     assert "铁矿" not in batch.events[0] + batch.events[1]
 
 
+def test_output_bearing_milestones_have_their_own_quota() -> None:
+    """带产出语义的步进行单独额度：纯位移步进的免费条数用完后，"拿到了"这类产出行不被挤出局；
+    产出额度自己也封顶，转圈连发几十条产出行同样不会把时间线灌满。"""
+    timeline = GameTimeline()
+    # 纯位移步进前 2 条免费，第 3 条起丢弃
+    assert timeline.record_event("minecraft", "milestone", "第 1 步，走到矿洞口", 1000)
+    assert timeline.record_event("minecraft", "milestone", "第 2 步，下到 11 层", 2000)
+    assert timeline.record_event("minecraft", "milestone", "第 3 步，沿着矿道往北", 3000) == ""
+    # 产出行不占位移步进的水池：单独额度内照常写入
+    assert timeline.record_event("minecraft", "milestone", "第 4 步，拿到了 8 个铁矿", 4000)
+    # 产出额度（8 条）用完后同样丢弃
+    for index in range(5, 12):
+        timeline.record_event("minecraft", "milestone", f"第 {index} 步，拿到了 1 个金矿", 4000 + index * 1000)
+    assert timeline.record_event("minecraft", "milestone", "第 12 步，拿到了 1 个钻石", 13000) == ""
+
+
 def test_notable_milestone_never_throttled() -> None:
     """高光里程碑不受同类压制：免费条数用完仍照常写入。"""
     timeline = GameTimeline()

@@ -41,6 +41,12 @@ _THROTTLED_EVENT_TYPES = frozenset({"milestone"})
 # 同类型事件免费写入条数：达到后的同类条目直接丢弃（不进待写队列）；场次边界清零重计
 _REPEAT_EVENT_FREE_COUNT = 2
 
+# 带产出语义的步进行（正文说清拿到了什么/做成了什么/收进背包）单独的免费条数：与纯位移步进
+# （"走到了矿洞口"这类）分开计数——转圈测试连发几十条位移步进时，产出行有自己的额度不被挤出局。
+# 这类行是规划器核对"最后一步产出了什么"的主要材料。实战发现新的产出句式再加进本元组。
+_OUTPUT_STEP_MARKERS = ("拿到了", "做成了", "收进背包")
+_OUTPUT_EVENT_FREE_COUNT = 8
+
 #: 状态跃迁类事件种类：身体遭遇线（game.body.*）的死亡/重生/临时任务开始与结束，
 #: 游戏进展线（game.*）的交付/升级上报（任务结束或卡住待定夺）
 _STATE_KINDS = frozenset({"died", "respawned", "reflex_started", "reflex_finished", "report"})
@@ -251,7 +257,7 @@ class GameTimeline:
         """
         message = sanitize_internal_terms(message)
         label = self.game_label(game, event_type)
-        if self._throttled(game, event_type, notable):
+        if self._throttled(game, event_type, notable, body=message):
             return ""
         self._stage(note_turn(label, message, timestamp_ms or now_ms()), label=label, body=message)
         return message
@@ -334,18 +340,24 @@ class GameTimeline:
         """Planner 受理委派：构造"我在哪个游戏里开始做什么"的时间线行（直写时间线用）。"""
         return note_turn(self.delegation_label(agent), sanitize_internal_terms(instruction), now_ms())
 
-    def _throttled(self, game: str, event_type: str, notable: bool) -> bool:
+    def _throttled(self, game: str, event_type: str, notable: bool, body: str = "") -> bool:
         """该条是否已被同类压制：名单内类型、非高光，免费条数用完后不再写入。
 
         名单收事件类型，免费计数按（游戏, 类型）独立——行标签已不带游戏名，
-        压制键不能跟着丢游戏维度。遭遇行不经这里（``record_encounter`` 不调用）。
-        未到压制线时顺带递增免费计数；被压的条目不计数。
+        压制键不能跟着丢游戏维度。带产出语义的步进行（``body`` 含产出句式）
+        用单独的计数与额度，不与纯位移步进共用水池。遭遇行不经这里
+        （``record_encounter`` 不调用）。未到压制线时顺带递增免费计数；被压的条目不计数。
         """
         if notable or event_type not in _THROTTLED_EVENT_TYPES:
             return False
-        key = f"{game}·{event_type}"
+        if any(marker in body for marker in _OUTPUT_STEP_MARKERS):
+            key = f"{game}·{event_type}·产出"
+            free_count = _OUTPUT_EVENT_FREE_COUNT
+        else:
+            key = f"{game}·{event_type}"
+            free_count = _REPEAT_EVENT_FREE_COUNT
         seen = self._type_counts.get(key, 0)
-        if seen >= _REPEAT_EVENT_FREE_COUNT:
+        if seen >= free_count:
             return True
         self._type_counts[key] = seen + 1
         return False

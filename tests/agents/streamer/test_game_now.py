@@ -402,13 +402,45 @@ async def test_agent_records_provider_goal_outcomes_across_delegations() -> None
     assert "近期目标成败（只认成了算做完）" in rendered
     assert "成了：平地取土→在营地旁挖了 12 块泥土" in rendered
     assert "没成：前往树场→走不到目标" in rendered
-    assert "只完成动作/未确认产出：冶金灌注机出口观察到新增 0 / 10 件" in rendered
+    # 用途不再截丢：总长超限时砍的是摘要尾段，用途完整在前（旧形态把用途整段丢掉，规划器对不上是哪件事）
+    assert "只完成动作/未确认产出：让灌注机出钢粉→冶金灌注机出口观察到新增 0 / 10 件" in rendered
     assert "-350" not in rendered
 
     started = LiveStartedPayload(live_session_id=2, source="manual", started_at_ms=t0 + 1)
     await agent_bus.emit(CoreEvents.LIVE_STARTED, started, source="test")
     await agent_bus.wait_until_drained()
     assert agent._game_now([]).goal_results == ()
+
+
+async def test_agent_goal_results_surface_last_step_output() -> None:
+    """终态快照 ``result.changes`` 的产出明细经任务记录带进成败行（记录→``goal_results_from_tasks``→渲染全链）。"""
+    records = TaskRecords()
+    records.register(
+        task_id="maicraft-goal-21",
+        provider="maicraft",
+        tool="maicraft_execute",
+        initiator="minecraft",
+        executor="maicraft",
+        source="provider",
+        snapshot={"purpose": "收集橡木"},
+    )
+    records.update(
+        "maicraft-goal-21",
+        "succeeded",
+        snapshot={
+            "purpose": "收集橡木",
+            "result_status": "done",
+            "result": {
+                "status": "done",
+                "summary": "按顺序做完了全部 2 步",
+                "changes": [{"kind": "item_gained", "what": "minecraft:oak_log", "count": 5}],
+            },
+        },
+        summary="按顺序做完了全部 2 步",
+    )
+    agent = make_streamer_agent(task_records=records, round_executor=FakeRoundExecutor({"speech": "好"}))
+    rendered = render_game_now({}, None, agent._game_now([]), "", now_ms())
+    assert "成了：收集橡木→按顺序做完了全部 2 步，产出 minecraft:oak_log×5" in rendered
 
 
 def test_goal_results_preserve_inventory_reading_before_location() -> None:
@@ -443,3 +475,44 @@ def test_goal_results_keep_up_to_56_chars_so_partial_failure_details_survive() -
 
     assert f"做了一半：{partial_summary}（刚刚）" in rendered
     assert f"做了一半：{over_limit_summary[:56]}…（刚刚）" in rendered
+
+
+def test_goal_results_keep_full_purpose_and_cut_summary_tail_first() -> None:
+    """用途是规划器把"成了/没成"对上哪件事的凭据：不再截成 6 字丢掉去向；总长超限时
+    被砍的是排在后面的摘要尾段，用途完整在前；用途本身超长时保尾段（去向、对象多在尾部）。"""
+    goal = GoalResultLine(
+        at_ms=_NOW - 4_000, game="minecraft", outcome="成了", purpose="把楼上的平台补好", summary="装好了 3 块台阶"
+    )
+    rendered = render_game_now({}, None, GameNow(goal_results=(goal,)), "", _NOW)
+    assert "成了：把楼上的平台补好→装好了 3 块台阶（刚刚）" in rendered
+
+    long_purpose = "把营地东侧围墙的缺口补好并加高"  # 15 字，在上限内
+    long_summary = "在营地北侧把三处缺口都补上了木板，还顺手清掉了旁边的蜘蛛网和枯草，材料从公共箱子里取的"
+    tight = GoalResultLine(
+        at_ms=_NOW - 2_000, game="minecraft", outcome="成了", purpose=long_purpose, summary=long_summary
+    )
+    rendered_tight = render_game_now({}, None, GameNow(goal_results=(tight,)), "", _NOW)
+    assert f"成了：{long_purpose}→{long_summary[:40]}…" in rendered_tight, "总长超限时用途完整保留，砍摘要尾段"
+    assert long_summary not in rendered_tight
+
+    very_long = "把营地东边那片空地整平然后在中间盖一座两层的小木屋屋顶用深色橡木台阶"
+    tail = GoalResultLine(
+        at_ms=_NOW - 1_000, game="minecraft", outcome="做了一半", purpose=very_long, summary="东半侧还差两行"
+    )
+    rendered_tail = render_game_now({}, None, GameNow(goal_results=(tail,)), "", _NOW)
+    assert f"做了一半：…{very_long[-20:]}→东半侧还差两行（刚刚）" in rendered_tail
+    assert very_long[:10] not in rendered_tail
+
+
+def test_goal_results_carry_last_step_output_beyond_generic_summary() -> None:
+    """泛化摘要（"按顺序做完了全部 N 步"）不带产出：行里补上最后一步产出了什么，不再只靠步骤计数。"""
+    goal = GoalResultLine(
+        at_ms=_NOW - 3_000,
+        game="minecraft",
+        outcome="成了",
+        purpose="收集橡木",
+        summary="按顺序做完了全部 2 步",
+        last_output="minecraft:oak_log×5",
+    )
+    rendered = render_game_now({}, None, GameNow(goal_results=(goal,)), "", _NOW)
+    assert "成了：收集橡木→按顺序做完了全部 2 步，产出 minecraft:oak_log×5（刚刚）" in rendered

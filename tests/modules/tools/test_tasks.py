@@ -160,6 +160,36 @@ def test_records_write_rules_terminal_sticky_quiet_group_and_no_regression() -> 
     assert records.update("t", "running") is None  # 终态粘滞：移除后写入按未知任务忽略
 
 
+def test_terminal_provider_outcome_carries_last_step_output() -> None:
+    """终态回执带最后一步产出：``result.changes`` 末条（物品条目拼 what×count、文本条目照抄）；
+    快照没有产出形状时为空串——泛化摘要（"按顺序做完了全部 N 步"）之外有了实物凭据。"""
+    records = _registered_records("t1")
+    records.update(
+        "t1",
+        "succeeded",
+        snapshot={
+            "purpose": "收集橡木",
+            "result": {
+                "status": "done",
+                "summary": "按顺序做完了全部 2 步",
+                "changes": [{"kind": "item_gained", "what": "minecraft:oak_log", "count": 5}],
+            },
+        },
+        summary="按顺序做完了全部 2 步",
+    )
+    outcome = records.recent_provider_outcomes()[-1]
+    assert (outcome.purpose, outcome.summary) == ("收集橡木", "按顺序做完了全部 2 步")
+    assert outcome.last_output == "minecraft:oak_log×5"
+
+    single = _registered_records("t2")
+    single.update("t2", "succeeded", snapshot={"result": {"changes": ["木头 +1"]}}, summary="到手")
+    assert single.recent_provider_outcomes()[-1].last_output == "木头 +1"
+
+    empty = _registered_records("t3")
+    empty.update("t3", "failed", snapshot={"purpose": "去找羊"}, summary="这一片没有找到羊")
+    assert empty.recent_provider_outcomes()[-1].last_output == ""
+
+
 def test_same_status_snapshot_change_refreshes_stall_clock_only_when_content_changes() -> None:
     records = _registered_records("t", status="running", snapshot={"progress": 1})
     before = records.get("t").updated_at_ms

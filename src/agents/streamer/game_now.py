@@ -53,6 +53,9 @@ _GOAL_RESULTS_WITH_DELEGATION_MAX = 2
 _GOAL_RESULTS_BUFFER = 30
 # 放宽至 56 字以完整保留部分失败的具体方位与阻塞原因，避免被截断后诱发规划器误判
 _GOAL_RESULT_MAX_CHARS = 56
+# 近期目标成败行里目标用途的保留上限：用途是规划器把"成了/没成"对上哪件事的唯一凭据，用途对不上号
+# 就把刚落地的终态当没发生过。超过上限保留尾段——去向、对象这类关键信息多写在用途尾部
+_GOAL_RESULT_PURPOSE_MAX_CHARS = 20
 # 手上那件事的状态、此刻那一步、每步结果、游戏那边的判断各自至多几个字：除现场速览外基础约 600 token
 # （带满放宽至 56 字的近期目标成败清单时约 700 token；现场速览按原样挪进来，大小归游戏侧的看一眼工具管）
 _STATE_MAX_CHARS = 36
@@ -114,6 +117,7 @@ class GoalResultLine:
     outcome: str
     purpose: str = ""
     summary: str = ""
+    last_output: str = ""
 
 
 @dataclass(frozen=True)
@@ -177,7 +181,8 @@ def goal_results_from_tasks(
             continue
         purpose = str(getattr(raw, "purpose", "") or "").strip()
         summary = str(getattr(raw, "summary", "") or "").strip()
-        if not purpose and not summary:
+        last_output = str(getattr(raw, "last_output", "") or "").strip()
+        if not purpose and not summary and not last_output:
             continue
         result_status = str(getattr(raw, "result_status", "") or "").strip()
         status = str(getattr(raw, "status", "") or "").strip()
@@ -197,6 +202,7 @@ def goal_results_from_tasks(
                 outcome=outcome,
                 purpose=purpose,
                 summary=summary,
+                last_output=last_output,
             )
         )
     return tuple(items)
@@ -307,16 +313,22 @@ def _goal_results_row(
     for item in recent:
         purpose = scrub_game_readings(item.purpose)
         summary = scrub_game_readings(item.summary)
+        output = scrub_game_readings(item.last_output)
+        # 泛化摘要不带产出（"按顺序做完了全部 N 步"），把最后一步产出了什么补进去，
+        # 她才知道这次到底拿到了什么，而不是只看到一句步骤计数
+        if output and output not in summary:
+            summary = f"{summary}，产出 {output}" if summary else f"产出 {output}"
         # 长回执先省去重复的目的和定位信息，尽量保留完整的物品读数。
         if len(summary) > _GOAL_RESULT_MAX_CHARS and "×" in summary:
             _, sep, contents = summary.partition("（")
             if sep and "×" in contents and contents.endswith("）"):
                 summary = contents[:-1]
         if summary and purpose and purpose not in summary:
-            short_purpose = _clip(purpose, 6)
-            raw = f"{short_purpose}→{summary}"
-            if len(raw) > _GOAL_RESULT_MAX_CHARS:
-                raw = summary
+            # 用途超上限时保尾段（去向、对象多写在尾部）；用途排在前头，总长超限时外层截断
+            # 先砍掉的是摘要段的尾巴——规划器靠用途对上这是哪件事，摘要再长也只是结果的复述
+            if len(purpose) > _GOAL_RESULT_PURPOSE_MAX_CHARS:
+                purpose = f"…{purpose[-_GOAL_RESULT_PURPOSE_MAX_CHARS:]}"
+            raw = f"{purpose}→{summary}"
         else:
             raw = summary or purpose
         detail = _clip(raw, _GOAL_RESULT_MAX_CHARS)
