@@ -246,6 +246,9 @@ class SpeechDispatcher:
                 render_timeout_ms=self._speech_render_timeout_ms,
                 on_undelivered=self._notify_undelivered,
                 can_cancel_before_playback=getattr(engine, "can_cancel_before_playback", None),
+                prepare_speech=getattr(engine, "prepare_speech", None),
+                play_prepared=getattr(engine, "play_prepared", None),
+                discard_prepared=getattr(engine, "discard_prepared", None),
             )
             await self._utterance_queue.start()
         except Exception as exc:

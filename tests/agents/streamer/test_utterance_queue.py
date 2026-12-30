@@ -22,7 +22,11 @@ from src.agents.streamer.utterance_queue import (
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.core import CoreErrorPayload
-from src.modules.events.payloads.utterance import UtteranceDroppedPayload, UtteranceFailedPayload
+from src.modules.events.payloads.utterance import (
+    UtteranceDroppedPayload,
+    UtteranceFailedPayload,
+    mark_failure_reported,
+)
 from src.modules.tts.common import emit_utterance_failed
 
 
@@ -105,9 +109,20 @@ async def make_queue():
         render_timeout_ms: int = 2000,
         start: bool = True,
         event_bus: Optional[EventBus] = None,
+        on_undelivered=None,
+        prepare_speech=None,
+        play_prepared=None,
+        discard_prepared=None,
     ) -> UtteranceQueue:
         queue = UtteranceQueue(
-            speak=speak, event_bus=event_bus, max_queue=max_queue, render_timeout_ms=render_timeout_ms
+            speak=speak,
+            event_bus=event_bus,
+            max_queue=max_queue,
+            render_timeout_ms=render_timeout_ms,
+            on_undelivered=on_undelivered,
+            prepare_speech=prepare_speech,
+            play_prepared=play_prepared,
+            discard_prepared=discard_prepared,
         )
         if start:
             await queue.start()
@@ -1382,3 +1397,385 @@ async def test_drop_stale_pending_purges_only_matching_normal_commentary() -> No
     finally:
         gate.set()
         await queue.stop()
+
+
+# ----- 段间预取（两段式合成-播放，预取深度 1） -----
+
+
+class _PrefetchEngine:
+    """两段式引擎替身：直发走 speak，预取走 prepare/play/discard。
+
+    事件流水 ``events`` 按实际发生顺序记录（"speak-enter:uid" 直发开始 /
+    "speak-done:uid" 直发结束≈出声结束 / "prepare:uid" 预取开始 /
+    "play:handle:uid" 预取段出声 / "discard:handle:uid" 预取作废），
+    供时序断言。``block_speak`` 置位前直发 speak 挂住，模拟"播放中"。
+    """
+
+    def __init__(self) -> None:
+        self.events: list[str] = []
+        self.prepared: dict[str, str] = {}
+        self.block_speak: Optional[asyncio.Event] = None
+        self.prepare_delay_s: dict[str, float] = {}
+        self.fail_prepare: dict[str, Exception] = {}
+
+    async def speak(
+        self,
+        text: str,
+        utterance_id: Optional[str],
+        emotion: Optional[str] = None,
+        emotion_intensity: Optional[float] = None,
+    ) -> None:
+        self.events.append(f"speak-enter:{utterance_id}")
+        if self.block_speak is not None:
+            await self.block_speak.wait()
+        self.events.append(f"speak-done:{utterance_id}")
+
+    async def prepare_speech(
+        self,
+        text: str,
+        utterance_id: Optional[str],
+        emotion: Optional[str] = None,
+        emotion_intensity: Optional[float] = None,
+    ) -> str:
+        self.events.append(f"prepare:{utterance_id}")
+        failure = self.fail_prepare.get(utterance_id or "")
+        try:
+            await asyncio.sleep(self.prepare_delay_s.get(utterance_id or "", 0.0))
+            if failure is not None:
+                raise failure
+        except asyncio.CancelledError:
+            self.events.append(f"prepare-cancelled:{utterance_id}")
+            raise
+        handle = f"handle:{utterance_id}"
+        self.prepared[utterance_id or ""] = handle
+        return handle
+
+    async def play_prepared(self, handle: str) -> None:
+        self.events.append(f"play:{handle}")
+
+    async def discard_prepared(self, handle: str) -> None:
+        self.events.append(f"discard:{handle}")
+
+
+def _capture_dropped(bus: EventBus) -> list[UtteranceDroppedPayload]:
+    """收集 tts.utterance.dropped 事件（后台扇出，测试用轮询等待）。"""
+    captured: list[UtteranceDroppedPayload] = []
+
+    async def _capture(event_name: str, payload: UtteranceDroppedPayload, source: str) -> None:
+        captured.append(payload)
+
+    bus.on(CoreEvents.TTS_UTTERANCE_DROPPED, _capture, model_class=UtteranceDroppedPayload)
+    return captured
+
+
+def _prepared_abandoned(engine: _PrefetchEngine, uid: str) -> bool:
+    """预取已被作废：在飞时取消断流（prepare-cancelled），已完成时作废句柄（discard）——任一即算。"""
+    return f"prepare-cancelled:{uid}" in engine.events or f"discard:handle:{uid}" in engine.events
+
+
+async def test_prefetch_prepares_next_during_playback_and_plays_right_after(make_queue) -> None:
+    """上段播放中下一段已预取合成；前段播完后段立刻出声（不变量 1：出声串行）。"""
+    engine = _PrefetchEngine()
+    engine.block_speak = asyncio.Event()
+    queue = await make_queue(
+        engine.speak,
+        prepare_speech=engine.prepare_speech,
+        play_prepared=engine.play_prepared,
+        discard_prepared=engine.discard_prepared,
+    )
+    await queue.enqueue("utt_1", "第一段")
+    await queue.enqueue("utt_2", "第二段")
+
+    await _wait_for(lambda: "prepare:utt_2" in engine.events)
+    # 前段仍在播，预取只提前合成：后段还没出声，也还没被播放半触碰
+    assert "speak-done:utt_1" not in engine.events
+    assert "play:handle:utt_2" not in engine.events
+
+    engine.block_speak.set()
+    assert await queue.wait_idle(timeout_ms=2000)
+    # 出声序 = 前段直发完成 → 后段播放半：预取段绝不先出声
+    assert engine.events == [
+        "speak-enter:utt_1",
+        "prepare:utt_2",
+        "speak-done:utt_1",
+        "play:handle:utt_2",
+    ]
+    assert queue.get_stats()["processed"] == 2
+
+
+async def test_prefetch_depth_is_one(make_queue) -> None:
+    """最多提前一段：播放第 1 段时只预取第 2 段，第 3 段等第 2 段出声时才预取。"""
+    engine = _PrefetchEngine()
+    engine.block_speak = asyncio.Event()
+    queue = await make_queue(
+        engine.speak,
+        prepare_speech=engine.prepare_speech,
+        play_prepared=engine.play_prepared,
+        discard_prepared=engine.discard_prepared,
+    )
+    await queue.enqueue("utt_1", "第一段")
+    await queue.enqueue("utt_2", "第二段")
+    await queue.enqueue("utt_3", "第三段")
+
+    await _wait_for(lambda: "prepare:utt_2" in engine.events)
+    assert "prepare:utt_3" not in engine.events
+
+    engine.block_speak.set()
+    assert await queue.wait_idle(timeout_ms=2000)
+    assert engine.events == [
+        "speak-enter:utt_1",
+        "prepare:utt_2",
+        "speak-done:utt_1",
+        "play:handle:utt_2",
+        "prepare:utt_3",
+        "play:handle:utt_3",
+    ]
+
+
+async def test_without_prefetch_capability_worker_stays_serial(make_queue) -> None:
+    """引擎能力未注入（装配侧探测不到接口）时走原串行路径，行为与今天逐字节一致。"""
+    engine = _PrefetchEngine()  # 引擎本身有预取方法，但队列未注入能力
+    recorder = _Recorder(delay_s=0.02)
+    queue = await make_queue(recorder)
+    for i in range(3):
+        await queue.enqueue(f"utt_{i}", f"第 {i} 句")
+    await _wait_for(lambda: len(recorder.calls) == 3)
+
+    assert recorder.calls == [(f"第 {i} 句", f"utt_{i}") for i in range(3)]
+    assert recorder.max_inflight == 1
+    assert engine.events == []  # 预取入口从未被触碰
+
+
+async def test_partial_prefetch_capability_is_rejected() -> None:
+    """预取能力三参必须同给或同缺，缺一即构造失败。"""
+    engine = _PrefetchEngine()
+    with pytest.raises(ValueError, match="同给或同缺"):
+        UtteranceQueue(speak=engine.speak, prepare_speech=engine.prepare_speech)
+
+
+async def test_priority_preempt_discards_prepared_segment(make_queue) -> None:
+    """一级打断清理待播低优时，已预取未播的条目一并作废且断开预取。"""
+    bus = EventBus()
+    dropped = _capture_dropped(bus)
+    engine = _PrefetchEngine()
+    engine.block_speak = asyncio.Event()
+    queue = await make_queue(
+        engine.speak,
+        event_bus=bus,
+        prepare_speech=engine.prepare_speech,
+        play_prepared=engine.play_prepared,
+        discard_prepared=engine.discard_prepared,
+    )
+    await queue.enqueue("utt_1", "第一段")
+    await queue.enqueue("utt_2", "第二段")
+    await _wait_for(lambda: "prepare:utt_2" in engine.events)
+
+    removed = await queue.interrupt_lower_priority(SPEECH_PRIORITY_HIGHLIGHT)
+    await _wait_for(lambda: _prepared_abandoned(engine, "utt_2"))
+    await bus.wait_until_drained()
+
+    assert removed == ["第二段"]
+    assert "play:handle:utt_2" not in engine.events
+    assert [(d.utterance_id, d.reason) for d in dropped] == [("utt_2", "priority_preempted")]
+
+    engine.block_speak.set()
+    assert await queue.wait_idle(timeout_ms=2000)
+    assert "play:handle:utt_2" not in engine.events
+
+
+async def test_segment_interrupt_discards_prepared_follow_up(make_queue) -> None:
+    """段落插断：同段还没播的后句（含已预取的）随段落作废。"""
+    bus = EventBus()
+    dropped = _capture_dropped(bus)
+    engine = _PrefetchEngine()
+    engine.block_speak = asyncio.Event()
+    queue = await make_queue(
+        engine.speak,
+        event_bus=bus,
+        prepare_speech=engine.prepare_speech,
+        play_prepared=engine.play_prepared,
+        discard_prepared=engine.discard_prepared,
+    )
+    await queue.enqueue("utt_1", "第一段", segment="seg1")
+    await queue.enqueue("utt_2", "第二段", segment="seg1")
+    await _wait_for(lambda: "prepare:utt_2" in engine.events)
+
+    # 更急的段落插进来：正在播的 seg1 段落里没播的后句作废
+    await queue.enqueue("utt_x", "更急的话", priority=SPEECH_PRIORITY_AUDIENCE, segment="seg2")
+    await _wait_for(lambda: _prepared_abandoned(engine, "utt_2"))
+    await bus.wait_until_drained()
+
+    assert "play:handle:utt_2" not in engine.events
+    assert [(d.utterance_id, d.reason) for d in dropped] == [("utt_2", "segment_interrupted")]
+
+    engine.block_speak.set()
+    assert await queue.wait_idle(timeout_ms=2000)
+
+
+async def test_hard_interrupt_playing_discards_prepared_segment(make_queue) -> None:
+    """二级硬打断：掐断在播低优条目时，已预取未播的低优条目一并作废。"""
+    bus = EventBus()
+    dropped = _capture_dropped(bus)
+    engine = _PrefetchEngine()
+    engine.block_speak = asyncio.Event()
+    queue = await make_queue(
+        engine.speak,
+        event_bus=bus,
+        prepare_speech=engine.prepare_speech,
+        play_prepared=engine.play_prepared,
+        discard_prepared=engine.discard_prepared,
+    )
+    await queue.enqueue("utt_1", "在播低优")
+    await queue.enqueue("utt_2", "预取低优")
+    await _wait_for(lambda: "prepare:utt_2" in engine.events)
+
+    assert await queue.hard_interrupt_playing(SPEECH_PRIORITY_EMERGENCY, max_victim_priority=SPEECH_PRIORITY_NORMAL)
+    await _wait_for(lambda: _prepared_abandoned(engine, "utt_2"))
+    await bus.wait_until_drained()
+
+    assert "play:handle:utt_2" not in engine.events
+    reasons = sorted((d.utterance_id, d.reason) for d in dropped)
+    assert ("utt_1", "hard_interrupted") in reasons and ("utt_2", "priority_preempted") in reasons
+
+    engine.block_speak.set()
+    assert await queue.wait_idle(timeout_ms=2000)
+
+
+async def test_scene_invalidation_cancels_inflight_prepare(make_queue) -> None:
+    """场景作废令牌触发时，在飞的预取合成立即取消断流；条目轮到时按过期跳过。"""
+    bus = EventBus()
+    dropped = _capture_dropped(bus)
+    engine = _PrefetchEngine()
+    engine.block_speak = asyncio.Event()
+    invalidated = asyncio.get_running_loop().create_future()
+    queue = await make_queue(
+        engine.speak,
+        event_bus=bus,
+        prepare_speech=engine.prepare_speech,
+        play_prepared=engine.play_prepared,
+        discard_prepared=engine.discard_prepared,
+    )
+    await queue.enqueue("utt_1", "第一段")
+    await queue.enqueue("utt_2", "第二段", invalidated=invalidated)
+    await _wait_for(lambda: "prepare:utt_2" in engine.events)
+
+    invalidated.set_result(None)
+    await _wait_for(lambda: _prepared_abandoned(engine, "utt_2"))
+
+    engine.block_speak.set()
+    assert await queue.wait_idle(timeout_ms=2000)
+    await bus.wait_until_drained()
+    assert "play:handle:utt_2" not in engine.events
+    assert await queue.wait_idle(timeout_ms=2000)
+    assert "play:handle:utt_2" not in engine.events
+    assert [(d.utterance_id, d.reason) for d in dropped] == [("utt_2", "expired")]
+
+
+async def test_unreported_prepare_failure_is_failed_by_queue_and_queue_continues(make_queue) -> None:
+    """预取失败且引擎未报告（异常无已报告标记）：队列补发 failed 让字幕出字，并继续下一条。"""
+    bus = EventBus()
+    failed = _capture_failed(bus)
+    undelivered: list[tuple[str, str]] = []
+    engine = _PrefetchEngine()
+    engine.block_speak = asyncio.Event()
+    engine.fail_prepare["utt_2"] = RuntimeError("预取阶段挂了")
+    queue = await make_queue(
+        engine.speak,
+        event_bus=bus,
+        on_undelivered=lambda uid, status: undelivered.append((uid, status)),
+        prepare_speech=engine.prepare_speech,
+        play_prepared=engine.play_prepared,
+        discard_prepared=engine.discard_prepared,
+    )
+    await queue.enqueue("utt_1", "第一段")
+    await queue.enqueue("utt_2", "第二段")
+    await queue.enqueue("utt_3", "第三段")
+
+    engine.block_speak.set()
+    assert await queue.wait_idle(timeout_ms=2000)
+
+    # 失败的预取段不再出声；队列补发一条 failed（engine=队列标识），后段照常播
+    assert "play:handle:utt_2" not in engine.events
+    assert "play:handle:utt_3" in engine.events
+    assert [(p.utterance_id, p.engine) for p in failed] == [("utt_2", QUEUE_ENGINE_ID)]
+    assert undelivered[-1] == ("utt_2", "failed")
+    assert queue.get_stats()["errors"] == 1
+
+
+async def test_reported_prepare_failure_is_not_double_reported(make_queue) -> None:
+    """预取失败且引擎已发 failed（异常带已报告标记）：队列只计数不再补发第二条。"""
+    bus = EventBus()
+    failed = _capture_failed(bus)
+    undelivered: list[tuple[str, str]] = []
+    engine = _PrefetchEngine()
+    engine.block_speak = asyncio.Event()
+    reported_failure = RuntimeError("引擎已报告的预取失败")
+    mark_failure_reported(reported_failure)
+    engine.fail_prepare["utt_2"] = reported_failure
+    queue = await make_queue(
+        engine.speak,
+        event_bus=bus,
+        on_undelivered=lambda uid, status: undelivered.append((uid, status)),
+        prepare_speech=engine.prepare_speech,
+        play_prepared=engine.play_prepared,
+        discard_prepared=engine.discard_prepared,
+    )
+    await queue.enqueue("utt_1", "第一段")
+    await queue.enqueue("utt_2", "第二段")
+    await _wait_for(lambda: "prepare:utt_2" in engine.events)
+    await bus.wait_until_drained()
+    assert failed == []  # 引擎的 failed 是替身模拟的，总线上还没有；队列也不该补发
+
+    engine.block_speak.set()
+    assert await queue.wait_idle(timeout_ms=2000)
+
+    assert "play:handle:utt_2" not in engine.events
+    assert failed == []  # 已报告的失败不重复补发
+    assert undelivered[-1] == ("utt_2", "failed")
+    assert queue.get_stats()["errors"] == 1
+
+
+async def test_expired_while_prefetching_discards_prepared_audio(make_queue) -> None:
+    """预取条目在播放前过期：轮到时按过期跳过，攒好的音频作废不出声。"""
+    engine = _PrefetchEngine()
+    engine.block_speak = asyncio.Event()
+    queue = await make_queue(
+        engine.speak,
+        prepare_speech=engine.prepare_speech,
+        play_prepared=engine.play_prepared,
+        discard_prepared=engine.discard_prepared,
+    )
+    await queue.enqueue("utt_1", "第一段")
+    await queue.enqueue("utt_2", "第二段", ttl_ms=50)
+    await _wait_for(lambda: "prepare:utt_2" in engine.events)
+
+    # 让前段播到后段过期之后
+    await asyncio.sleep(0.08)
+    engine.block_speak.set()
+    assert await queue.wait_idle(timeout_ms=2000)
+
+    assert "play:handle:utt_2" not in engine.events
+    assert "discard:handle:utt_2" in engine.events
+    assert queue.get_stats()["expired"] == 1
+
+
+async def test_stop_abandons_inflight_prepare(make_queue) -> None:
+    """队列关停：在飞的预取合成被取消断流，已就绪的预取被作废。"""
+    engine = _PrefetchEngine()
+    engine.block_speak = asyncio.Event()
+    engine.prepare_delay_s["utt_2"] = 0.5
+    queue = await make_queue(
+        engine.speak,
+        prepare_speech=engine.prepare_speech,
+        play_prepared=engine.play_prepared,
+        discard_prepared=engine.discard_prepared,
+    )
+    await queue.enqueue("utt_1", "第一段")
+    await queue.enqueue("utt_2", "第二段")
+    await _wait_for(lambda: "prepare:utt_2" in engine.events)
+
+    await queue.stop()
+
+    assert "prepare-cancelled:utt_2" in engine.events
+    assert "play:handle:utt_2" not in engine.events
+    engine.block_speak.set()

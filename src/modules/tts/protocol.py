@@ -165,4 +165,40 @@ class PlaybackWarmup(Protocol):
         ...
 
 
-__all__ = ["PlaybackWarmup", "TTSProvider", "TtsObservation"]
+@runtime_checkable
+class SpeechPrefetch(Protocol):
+    """两段式合成-播放能力协议（结构类型，``@runtime_checkable``，可选能力）。
+
+    把 ``handle_speech`` 的"合成+播放"全程拆成两段：``prepare_speech`` 只开
+    合成流攒音频（不碰声卡、不发事件），``play_prepared`` 在获得播放许可后
+    写声卡并结算，``discard_prepared`` 作废已预取未播的句柄。编排队列在
+    上一段播放期间对下一段调用 ``prepare_speech``，前段播完立即
+    ``play_prepared``，把段间接缝（合成首包 + 起播预缓冲）压到句间停顿
+    量级。
+
+    不具备本协议的引擎由消费方按成员存在性（``isinstance`` /
+    ``getattr``，属能力探测、非引擎名判断）回退到 ``handle_speech`` 串行
+    路径，行为不变。句柄类型对消费方不透明（引擎自定义，只原样持有与
+    归还）；目前只有流式引擎（openai_tts）实现本协议。
+    """
+
+    async def prepare_speech(
+        self,
+        text: str,
+        utterance_id: Optional[str] = None,
+        emotion: Optional[str] = None,
+        emotion_intensity: Optional[float] = None,
+    ) -> Any:
+        """预取半：开合成流攒音频，返回可播放句柄；失败发 failed 并上抛。"""
+        ...
+
+    async def play_prepared(self, handle: Any) -> None:
+        """播放半：写声卡、结算并发布生命周期事件；取消截断播放。"""
+        ...
+
+    async def discard_prepared(self, handle: Any) -> None:
+        """作废已预取未播的句柄：释放攒住的音频与底层流，不再播放。"""
+        ...
+
+
+__all__ = ["PlaybackWarmup", "SpeechPrefetch", "TTSProvider", "TtsObservation"]

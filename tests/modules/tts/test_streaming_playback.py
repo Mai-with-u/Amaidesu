@@ -36,6 +36,7 @@ def _make_controller(
     text: str = "你好",
     written: Optional[List[tuple[float, int]]] = None,
     history: Optional[StreamingPlaybackHistory] = None,
+    hold_gate: bool = False,
     **config_overrides: Any,
 ) -> tuple[StreamingPlaybackController, List[tuple[float, int]]]:
     written = written if written is not None else []
@@ -56,6 +57,7 @@ def _make_controller(
         write_chunk=_write,
         clock=_seconds_clock(fake_clock),
         wall_clock_ms=fake_clock.now_ms,
+        hold_gate=hold_gate,
     )
     return controller, written
 
@@ -327,3 +329,33 @@ async def test_delayed_eos_after_gate_opened_finishes_without_stop_iteration() -
     report = controller.finalize("ok")
     assert report.status == "ok"
     assert [size for _, size in written] == [2400]
+
+
+# ----- 预取保持（hold_gate）：两段式合成-播放接口的门控半 -----
+
+
+async def test_hold_gate_buffers_without_writing_until_released() -> None:
+    """预取保持：块只攒不写，EOS 也不放行；release_gate 把攒齐的 PCM 一批放行。"""
+    fake_clock = FakeClock(start_ms=0)
+    controller, written = _make_controller(fake_clock, mode="fixed", hold_gate=True)
+    await controller.play_stream(_timed_stream(fake_clock, [(0, 1200), (100, 1200)]))
+
+    assert written == []  # 预取阶段门不开，只攒不写
+    assert controller.submitted_samples == 0
+    assert controller.has_submitted_audio is False
+
+    await controller.release_gate()
+    assert [size for _, size in written] == [2400]  # 已攒 PCM 合并成一批交给播放器
+    assert controller.submitted_samples == 2400
+
+
+async def test_hold_gate_never_times_out_and_eos_keeps_gate_closed() -> None:
+    """预取保持下不起播判定：adaptive 最大等待到期不超时、EOS 不放行，等播放半显式放行。"""
+    fake_clock = FakeClock(start_ms=0)
+    # 直发路径下 200ms 截止会触发降级/超时；保持下必须平安消费到 EOS 且门仍关着
+    controller, written = _make_controller(fake_clock, mode="adaptive", max_wait_ms=200, hold_gate=True)
+    await controller.play_stream(_timed_stream(fake_clock, [(0, 600), (500, 600)]))
+
+    assert written == []  # 跨过最大等待也没超时、也没放行
+    await controller.release_gate()
+    assert [size for _, size in written] == [1200]

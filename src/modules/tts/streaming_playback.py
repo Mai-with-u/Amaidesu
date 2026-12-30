@@ -8,6 +8,8 @@
   按是否带 ``instructions`` 分开维护，避免不同 CFG 路径互相污染；
 - :class:`StreamingPlaybackController` 在起播前持有 PCM，按 none / fixed / adaptive /
   full 四种模式决定放行时机；放行后把已攒 PCM 合并成一批交给播放器，后续块继续流式写入。
+  另支持预取保持（``hold_gate``）：门保持关闭只攒不写、放行判定全部挂起，
+  由播放半显式调用 ``release_gate`` 放行（两段式合成-播放接口的预取半）。
 
 起播后的实时欠载与恢复由现有播放器完成；本模块只在句末结算统计并记录逐句
 指标。所有时间通过注入的单调时钟读取，便于测试用假时钟复现 Breeze 的慢速
@@ -297,7 +299,16 @@ class StreamingPlaybackController:
         clock: Optional[Callable[[], float]] = None,
         wall_clock_ms: Optional[Callable[[], int]] = None,
         logger_name: str = "StreamingPlaybackController",
+        hold_gate: bool = False,
     ) -> None:
+        """构造单句起播门控。
+
+        Args:
+            hold_gate: 预取保持。True 时门保持关闭、只攒不写，起播判定与
+                最大等待/首包超时全部挂起，直到显式调用 :meth:`release_gate`
+                才放行——供两段式合成-播放接口的预取半使用：上一段播放期间
+                先把本段音频攒齐，前段播完再放行起播。EOS 到达也不放行。
+        """
         self.config = config
         self.sample_rate = max(1, int(sample_rate))
         self.text_features = text_features
@@ -342,6 +353,7 @@ class StreamingPlaybackController:
         self._min_buffer_after_start_s: Optional[float] = None
         self._finalized = False
         self._report: Optional[StreamingPlaybackReport] = None
+        self._hold_gate = hold_gate
 
     @property
     def submitted_samples(self) -> int:
@@ -422,7 +434,7 @@ class StreamingPlaybackController:
 
     def _gate_timeout_s(self) -> Optional[float]:
         """自适应门控到最大等待截止的剩余秒数；无需计时返回 None。"""
-        if self._gate_opened or self.config.mode != "adaptive" or self._wait_full_degraded:
+        if self._hold_gate or self._gate_opened or self.config.mode != "adaptive" or self._wait_full_degraded:
             return None
         deadline = self.request_started_at + max(0, int(self.config.max_wait_ms)) / 1000.0
         return max(0.0, deadline - self._clock())
@@ -501,6 +513,11 @@ class StreamingPlaybackController:
 
         self._pending_chunks.append(arr.copy())
 
+        if self._hold_gate:
+            # 预取保持：只攒不写，起播判定（含各模式的放行条件）全部挂起，
+            # 放行由播放半显式调用 release_gate 触发
+            return
+
         if self.config.mode == "none":
             await self._open_gate(now, "none")
             return
@@ -534,12 +551,24 @@ class StreamingPlaybackController:
         if elapsed_s >= max(0, int(self.config.max_wait_ms)) / 1000.0:
             await self._apply_deadline_policy(now, "max_wait_reached")
 
+    async def release_gate(self) -> None:
+        """预取放行：把已攒 PCM 一次性放行给播放器（两段式接口的播放半入口）。
+
+        供预取半（``hold_gate=True``）在获得播放许可后调用；与 ``_open_gate``
+        同一条放行路径——已攒 PCM 合并成一批写入预缓冲为 0 的播放器。门已
+        放行时本调用无事发生（幂等）。
+        """
+        await self._open_gate(self._clock(), "prefetch_release")
+
     async def _handle_eos(self) -> None:
         """上游样本流结束（EOS）：音频已全部生成，立即允许起播。"""
         now = self._clock()
         self._eos_at = now
         self._eos_observed = True
         if self._gate_opened:
+            return
+        if self._hold_gate:
+            # 预取保持：音频已全部在手，门仍不放行，等待播放半的 release_gate
             return
         if self._attempt_audio_s > 0:
             reason = "full_generated" if self.config.mode == "full" else "eos"

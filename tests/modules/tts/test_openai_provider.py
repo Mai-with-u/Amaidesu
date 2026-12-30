@@ -544,3 +544,282 @@ async def test_cancellation_preserves_cancelled_error_when_stream_aclose_raises(
     assert provider.error_count == 0
     mgr.stop_stream.assert_called_with(discard_pending=True)
     assert [name for name, _ in captured] == [CoreEvents.TTS_UTTERANCE_STARTED]
+
+
+# ----- 两段式合成-播放接口（预取）：prepare_speech / play_prepared / discard_prepared -----
+
+
+def _logging_audio_manager(log: list[str]) -> MagicMock:
+    """声卡管理器替身：把 open/start/write/stop 顺序记进 log，write 记样本数。"""
+    mgr = make_audio_manager()
+    mgr.open_output_stream.side_effect = lambda: log.append("open") or "声卡流"
+    mgr.start_prepared_stream.side_effect = lambda stream, utterance_id="": log.append(f"start:{utterance_id}")
+    mgr.write_chunk.side_effect = lambda chunk: log.append(f"write:{int(chunk.size)}")
+    mgr.stop_stream.side_effect = lambda *args, **kwargs: log.append("stop")
+    return mgr
+
+
+async def test_prepare_then_play_two_phase_lifecycle(event_bus) -> None:
+    """两段式生命周期：预取半只攒音频（不碰声卡、不发事件、可撤回）；
+    播放半按 started → 首个写声卡批次 → finished 结算，时长按样本数精确计算。"""
+    provider = OpenAITTSProvider(config=dict(CONFIGURED), event_bus=event_bus)
+    captured = record_lifecycle(event_bus)
+    log: list[str] = []
+    mgr = _logging_audio_manager(log)
+    await _started(provider, _stream_client(b"\x00\x00" * 1200, b"\x00\x00" * 2400), mgr)
+
+    handle = await provider.prepare_speech("你好", utterance_id="utt_prefetch")
+    await event_bus.wait_until_drained()
+    assert captured == []  # 预取半不发任何事件（started 挪到播放许可时刻，防顶掉字幕在播会话）
+    assert log == []  # 预取半不碰声卡
+    assert provider.can_cancel_before_playback("utt_prefetch") is True  # 尚未提交首块，可撤回
+
+    await provider.play_prepared(handle)
+    await event_bus.cleanup()
+
+    assert log == ["open", "start:utt_prefetch", "write:3600", "stop"]  # 门内攒的 PCM 合并成一批放行
+    assert [name for name, _ in captured] == [CoreEvents.TTS_UTTERANCE_STARTED, CoreEvents.TTS_UTTERANCE_FINISHED]
+    finished = captured[1][1]
+    assert isinstance(finished, UtteranceFinishedPayload) and finished.duration_ms == 150  # 3600 @ 24kHz
+    assert provider.render_count == 1
+    assert provider.can_cancel_before_playback("utt_prefetch") is False  # 已出声，不再可撤回
+
+
+async def test_cancel_during_prepare_closes_stream_without_soundcard_or_events(event_bus) -> None:
+    """预取中撤回：合成流被立即关闭（释放远端合成槽位），不碰声卡、不发事件、撤回判定复位。"""
+    entered_stream = asyncio.Event()
+    stream_closed = asyncio.Event()
+
+    async def _hang_stream(_text: str):
+        try:
+            yield b"\x01\x00" * 120
+            entered_stream.set()
+            await asyncio.sleep(60.0)
+        finally:
+            stream_closed.set()
+
+    client = MagicMock()
+    client.close = AsyncMock()
+    client.stream_synthesize = MagicMock(side_effect=_hang_stream)
+    provider = OpenAITTSProvider(config=dict(CONFIGURED), event_bus=event_bus)
+    captured = record_lifecycle(event_bus)
+    mgr = await _started(provider, client)
+
+    task = asyncio.create_task(provider.prepare_speech("你好", utterance_id="utt_pref_cancel"))
+    await asyncio.wait_for(entered_stream.wait(), 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await event_bus.cleanup()
+
+    assert stream_closed.is_set() is True
+    assert captured == []
+    mgr.stop_stream.assert_not_called()  # 预取半没有声卡会话，不触碰播放器
+    assert provider.error_count == 0
+    assert provider.can_cancel_before_playback("utt_pref_cancel") is False
+
+
+async def test_prepare_failure_emits_failed_and_marks_reported(event_bus) -> None:
+    """预取阶段失败按 handle_speech 同语义：计错误、发 failed（带已报告标记）并上抛。"""
+    provider = OpenAITTSProvider(config=dict(CONFIGURED), event_bus=event_bus)
+    captured = record_lifecycle(event_bus)
+    log: list[str] = []
+    mgr = _logging_audio_manager(log)
+    await _started(provider, _stream_client(error=OpenAITTSApiError("接口返回 HTTP 401: bad key")), mgr)
+
+    with pytest.raises(OpenAITTSApiError) as exc_info:
+        await provider.prepare_speech("你好", utterance_id="utt_pref_fail")
+    await event_bus.cleanup()
+
+    assert is_failure_reported(exc_info.value)
+    (failed,) = [p for name, p in captured if name == CoreEvents.TTS_UTTERANCE_FAILED]
+    assert isinstance(failed, UtteranceFailedPayload) and "401" in failed.error_message
+    assert log == []  # 失败发生在预取半，声卡从未被打开
+    assert provider.error_count == 1 and provider.render_count == 0
+
+
+async def test_prepare_retries_http_503_with_backoff_then_plays(event_bus) -> None:
+    """503 短退避重试逻辑在预取半保持：退避后合成成功，播放半正常出声结算。"""
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    provider = OpenAITTSProvider(config=dict(CONFIGURED), event_bus=event_bus, sleep_fn=fake_sleep)
+    captured = record_lifecycle(event_bus)
+    client = _sequenced_client(
+        [
+            OpenAITTSApiError("接口返回 HTTP 503: TTS is busy", status_code=503),
+            [b"\x01\x00" * 240],
+        ]
+    )
+    await _started(provider, client)
+
+    handle = await provider.prepare_speech("你好", utterance_id="utt_pref_503")
+    assert sleeps == [0.25]
+    await provider.play_prepared(handle)
+    await event_bus.cleanup()
+
+    assert client.stream_synthesize.call_count == 2
+    assert provider.error_count == 0 and provider.render_count == 1
+    assert [name for name, _ in captured] == [CoreEvents.TTS_UTTERANCE_STARTED, CoreEvents.TTS_UTTERANCE_FINISHED]
+    finished = captured[1][1]
+    assert isinstance(finished, UtteranceFinishedPayload) and finished.duration_ms == 10  # 240 @ 24kHz
+
+
+async def test_can_cancel_tracks_playing_and_prefetching_utterances_separately(event_bus) -> None:
+    """直发句（合成中未出声）与预取句（攒音频中）各自可撤回，互不覆盖对方的撤回窗口。
+
+    预取请求在直发句合成流 EOS 后才发起（单并发推理机忙窗），等待中的预取
+    未注册撤回窗口，EOS 后注册——两路窗口互不覆盖。
+    """
+    provider = OpenAITTSProvider(config={**CONFIGURED, "playback": {"mode": "full"}}, event_bus=event_bus)
+    entered_stream = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _slow_stream(text: str):
+        if text == "第一句":
+            # 直发句的流挂住（合成未完、未写声卡）：槽位忙到 EOS
+            yield b"\x01\x00" * 120
+            entered_stream.set()
+            await release.wait()
+        else:
+            # 预取句的流独立给满，被唤醒后 prepare 立即完成
+            yield b"\x02\x00" * 240
+
+    client = MagicMock()
+    client.close = AsyncMock()
+    client.stream_synthesize = MagicMock(side_effect=_slow_stream)
+    await _started(provider, client)
+
+    play_task = asyncio.create_task(provider.handle_speech("第一句", utterance_id="utt_playing"))
+    await asyncio.wait_for(entered_stream.wait(), 2)
+    assert provider.can_cancel_before_playback("utt_playing") is True
+
+    prepare_task = asyncio.create_task(provider.prepare_speech("第二句", utterance_id="utt_pref"))
+    # 直发句合成流未结束（槽位忙）：预取等待中不发请求、未完成、未注册撤回窗口
+    for _ in range(5):
+        await asyncio.sleep(0.01)
+    assert client.stream_synthesize.call_count == 1  # 只发了直发句的请求
+    assert not prepare_task.done()
+    assert provider.can_cancel_before_playback("utt_pref") is False
+    assert provider.can_cancel_before_playback("utt_playing") is True  # 直发句窗口不受预取影响
+
+    release.set()
+    await asyncio.wait_for(prepare_task, 2)
+    handle = prepare_task.result()
+    await play_task
+    assert client.stream_synthesize.call_count == 2  # EOS 唤醒后才发起预取请求
+    assert provider.can_cancel_before_playback("utt_playing") is False  # 直发句已出声
+    assert provider.can_cancel_before_playback("utt_pref") is True  # 预取句仍未出声
+
+    await provider.discard_prepared(handle)
+    assert provider.can_cancel_before_playback("utt_pref") is False
+
+
+async def test_prepare_waits_for_current_synthesis_eos_before_request(event_bus) -> None:
+    """预取请求必须等当前合成流 EOS 之后才发起：EOS 前不发请求，EOS 后才发。"""
+    provider = OpenAITTSProvider(config={**CONFIGURED, "playback": {"mode": "full"}}, event_bus=event_bus)
+    release = asyncio.Event()
+    request_order: list[str] = []
+
+    async def _direct_stream(_text: str):
+        request_order.append("direct-request")
+        yield b"\x01\x00" * 120
+        request_order.append("direct-eos")
+        release.set()
+
+    async def _prefetch_stream(_text: str):
+        request_order.append("prefetch-request")  # 记录预取请求的发起时刻
+        yield b"\x02\x00" * 240
+
+    client = MagicMock()
+    client.close = AsyncMock()
+
+    def _route(text: str):
+        return _direct_stream(text) if text == "第一句" else _prefetch_stream(text)
+
+    client.stream_synthesize = MagicMock(side_effect=_route)
+    await _started(provider, client)
+
+    play_task = asyncio.create_task(provider.handle_speech("第一句", utterance_id="utt_direct"))
+    await asyncio.wait_for(release.wait(), 2)
+    prepare_task = asyncio.create_task(provider.prepare_speech("第二句", utterance_id="utt_pref"))
+    await asyncio.wait_for(prepare_task, 2)
+    await play_task
+
+    # 预取请求的发起必须晚于直发流的 EOS（单并发推理机：EOS 前发起必撞忙窗）
+    assert request_order == ["direct-request", "direct-eos", "prefetch-request"]
+
+
+async def test_hard_interrupt_wakes_prefetch_and_request_proceeds(event_bus) -> None:
+    """当前句被硬打断（合成流被掐断）时，等待中的预取被唤醒并正常发起请求；
+    若预取自身未被打断，合成照常完成。"""
+    provider = OpenAITTSProvider(config={**CONFIGURED, "playback": {"mode": "full"}}, event_bus=event_bus)
+    entered_stream = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _victim_stream(_text: str):
+        yield b"\x01\x00" * 120
+        entered_stream.set()
+        await release.wait()
+
+    async def _prefetch_stream(_text: str):
+        yield b"\x02\x00" * 240
+
+    client = MagicMock()
+    client.close = AsyncMock()
+
+    def _route(text: str):
+        return _victim_stream(text) if text == "第一句" else _prefetch_stream(text)
+
+    client.stream_synthesize = MagicMock(side_effect=_route)
+    log: list[str] = []
+    mgr = _logging_audio_manager(log)
+    await _started(provider, client, mgr)
+
+    play_task = asyncio.create_task(provider.handle_speech("第一句", utterance_id="utt_victim"))
+    await asyncio.wait_for(entered_stream.wait(), 2)
+    prepare_task = asyncio.create_task(provider.prepare_speech("第二句", utterance_id="utt_pref"))
+    for _ in range(5):
+        await asyncio.sleep(0.01)
+    assert client.stream_synthesize.call_count == 1  # 等待中未发预取请求
+
+    # 硬打断掐断在播句的合成流：槽位信号随消费主干退出置位，预取被唤醒
+    play_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await play_task
+    await asyncio.wait_for(prepare_task, 2)
+    assert client.stream_synthesize.call_count == 2  # 唤醒后正常发起预取请求
+    await provider.discard_prepared(prepare_task.result())
+    mgr.stop_stream.assert_called_with(discard_pending=True)  # 打断收尾关流（槽位释放窗由 503 退避兜）
+
+
+async def test_play_prepared_rejects_replay_and_discard_is_idempotent(event_bus) -> None:
+    """句柄状态防呆：播放过的句柄不能重播；作废幂等，已消费句柄作废为空操作。"""
+    provider = OpenAITTSProvider(config=dict(CONFIGURED), event_bus=event_bus)
+    await _started(provider, _stream_client(b"\x00\x00" * 240))
+
+    handle = await provider.prepare_speech("你好", utterance_id="utt_replay")
+    await provider.play_prepared(handle)
+    with pytest.raises(RuntimeError, match="不能重复播放"):
+        await provider.play_prepared(handle)
+    await provider.discard_prepared(handle)  # 已消费：空操作不抛
+
+
+async def test_prepare_empty_text_returns_noop_handle(event_bus) -> None:
+    """规范化后为空文本：返回空操作句柄，播放/作废皆空操作，不发事件不碰声卡。"""
+    provider = OpenAITTSProvider(config=dict(CONFIGURED), event_bus=event_bus)
+    captured = record_lifecycle(event_bus)
+    log: list[str] = []
+    mgr = _logging_audio_manager(log)
+    await _started(provider, _stream_client(), mgr)
+
+    handle = await provider.prepare_speech("   ", utterance_id="utt_empty")
+    assert handle.empty is True
+    await provider.play_prepared(handle)
+    await provider.discard_prepared(handle)
+    await event_bus.cleanup()
+
+    assert captured == [] and log == []
+    assert provider.render_count == 0

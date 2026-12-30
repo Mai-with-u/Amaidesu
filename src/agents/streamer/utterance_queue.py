@@ -28,6 +28,16 @@
 - ``wait_idle`` 暴露"嘴空"判定（队列空且当前句播完），供发言管线做
   背压等待（发言节奏跟随语音播放）——是否等待由调用方决定，本队列只
   提供状态与阻塞原语
+- 可选的段间预取（两段式合成-播放接口）：装配侧探测引擎具备
+  ``prepare_speech`` / ``play_prepared`` / ``discard_prepared`` 能力
+  （见 ``src.modules.tts.protocol.SpeechPrefetch``）后，把三个可调用对象
+  经构造参数注入本队列；worker 在当前句播放期间对队首下一条调用
+  prepare（预取深度 1：最多提前一段，已预取条目仍排在队列里，全部
+  drop/interrupt/过期路径照常生效并作废其预取），当前句播完立即 play，
+  把段间接缝压到句间停顿量级。合成请求的实际发起时机由引擎决定——
+  单并发推理机在当前句合成流 EOS 后才接新请求，等待中的预取任务照常
+  可作废取消。能力未注入时 worker 走原串行 ``handle_speech`` 路径，
+  行为不变。播放始终串行：预取只提前合成，不提前出声
 
 约定：
 - 时刻字段使用 int 毫秒；时长字段命名 ``_ms``
@@ -39,7 +49,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Deque, Optional, Sequence
+from typing import Any, Awaitable, Callable, Deque, Optional, Sequence
 
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
@@ -109,6 +119,16 @@ QUEUE_ENGINE_ID = "utterance_queue"
 # 测试 mock 均可；构造期校验鸭子类型（callable + 可 await）。
 SpeakCallable = Callable[[str, Optional[str], Optional[str], Optional[float]], Awaitable[None]]
 
+# 段间预取（两段式合成-播放）可调用对象的形态（引擎能力接口，见
+# ``src.modules.tts.protocol.SpeechPrefetch``；装配侧探测后注入，句柄对
+# 队列不透明、只原样持有与归还）：
+#   prepare: await prepare(text, utterance_id, emotion, emotion_intensity) -> handle
+#   play:    await play(handle) -> None
+#   discard: await discard(handle) -> None
+PrepareSpeechCallable = Callable[[str, Optional[str], Optional[str], Optional[float]], Awaitable[Any]]
+PlayPreparedCallable = Callable[[Any], Awaitable[None]]
+DiscardPreparedCallable = Callable[[Any], Awaitable[None]]
+
 
 @dataclass(slots=True)
 class _UtteranceItem:
@@ -143,6 +163,21 @@ class _UtteranceItem:
     source: str = ""
     created_at_ms: int = 0
     invalidated: Optional[InvalidationSignal] = None
+
+
+@dataclass(slots=True)
+class _PreparedEntry:
+    """一条已预取未播的队列条目（预取深度 1 的唯一槽位）。
+
+    条目本身仍排在队列里，所有 drop/interrupt/过期路径照常作用于它；
+    ``task`` 是预取合成任务（成功时结果为引擎句柄，失败时异常已由引擎
+    发过 failed 事件），``invalidated_callback`` 是挂在场景失效令牌上的
+    作废回调（消费/作废时摘除）。
+    """
+
+    item: _UtteranceItem
+    task: Optional[asyncio.Task[Any]] = None
+    invalidated_callback: Optional[Callable[[asyncio.Future[Any]], None]] = None
 
 
 class UtteranceQueue:
@@ -187,6 +222,9 @@ class UtteranceQueue:
         clock: Callable[[], int] = now_ms,
         on_undelivered: Optional[Callable[[str, str], None]] = None,
         can_cancel_before_playback: Optional[Callable[[str], bool]] = None,
+        prepare_speech: Optional[PrepareSpeechCallable] = None,
+        play_prepared: Optional[PlayPreparedCallable] = None,
+        discard_prepared: Optional[DiscardPreparedCallable] = None,
     ) -> None:
         """构造发言队列。
 
@@ -200,9 +238,13 @@ class UtteranceQueue:
             max_queue: 队列容量上限（必须 ≥ 1）。
             render_timeout_ms: 单 utterance 调用超时（毫秒；必须 ≥ 100）。
             clock: 当前时刻（Unix 毫秒）；判定过期用，测试可注入。
+            prepare_speech / play_prepared / discard_prepared: 段间预取能力
+                （两段式合成-播放接口，见 ``SpeechPrefetch``）。三者必须同给
+                或同缺；齐全时 worker 在当前句播放期间预取队首下一条，前句
+                播完立即播放预取段；缺省时走原串行路径，行为不变。
 
         Raises:
-            ValueError: 入参越界时。
+            ValueError: 入参越界，或预取能力三参只给了其中一部分时。
             TypeError: ``speak`` 不可调用时。
         """
         if not callable(speak):
@@ -211,6 +253,20 @@ class UtteranceQueue:
             raise ValueError(f"max_queue 必须 ≥ 1，实际 {max_queue}")
         if render_timeout_ms < 100:
             raise ValueError(f"render_timeout_ms 必须 ≥ 100，实际 {render_timeout_ms}")
+        prefetch_missing = [
+            name
+            for name, value in (
+                ("prepare_speech", prepare_speech),
+                ("play_prepared", play_prepared),
+                ("discard_prepared", discard_prepared),
+            )
+            if value is None
+        ]
+        if prefetch_missing and len(prefetch_missing) < 3:
+            raise ValueError(
+                "UtteranceQueue: 预取能力 prepare_speech / play_prepared / discard_prepared "
+                f"必须同给或同缺，实际缺失 {prefetch_missing}"
+            )
 
         self._speak = speak
         self._can_cancel_before_playback = can_cancel_before_playback
@@ -232,6 +288,19 @@ class UtteranceQueue:
         # 被定向二级硬打断的在播条目引用：用于把定向硬打断引起的 CancelledError
         # 与队列关停 / 渲染超时严格区分，三路互不串扰
         self._hard_interrupted_item: Optional[_UtteranceItem] = None
+        # 段间预取能力与状态：三个可调用对象由装配侧从引擎探测后注入；
+        # ``_prepared`` 是预取深度 1 的唯一槽位（None = 当前没有预取），
+        # 条目本身仍排在队列里，全部 drop/interrupt/过期路径照常生效
+        self._prepare_speech = prepare_speech
+        self._play_prepared = play_prepared
+        self._discard_prepared = discard_prepared
+        self._prefetch_enabled = (
+            prepare_speech is not None and play_prepared is not None and discard_prepared is not None
+        )
+        self._prepared: Optional[_PreparedEntry] = None
+        # 场景作废回调派生的预取作废任务（回调是同步的，作废动作丢到后台；
+        # 强引用防 GC，stop 时汇合）
+        self._abandon_tasks: set[asyncio.Task[None]] = set()
 
         self._queue: Deque[_UtteranceItem] = deque()
         # 有可用项目时唤醒 worker（队列入队 + worker 等待）
@@ -328,7 +397,12 @@ class UtteranceQueue:
             invalidated=invalidated,
         )
         async with self._lock:
+            # 本次入队从队列里移走的条目（段落插断余句 + 溢出牺牲者）：
+            # 出锁后统一核对预取槽位，被移走的若正是预取条目则作废其预取
+            removed_for_abandon: list[_UtteranceItem] = []
+            accepted = True
             interrupted = self._drop_interrupted_segment(item)
+            removed_for_abandon.extend(interrupted)
             for dropped_item in interrupted:
                 await self._emit_dropped(dropped_item.utterance_id, "segment_interrupted")
             self._notify_interrupted(interrupted)
@@ -341,20 +415,26 @@ class UtteranceQueue:
                         f"队列已满（容量 {self._max_queue}）且都比这条急，丢弃新来的 utterance: utterance_id={utterance_id}"
                     )
                     await self._emit_failed(utterance_id, text, "queue_overflow: 队列已满且新条目优先级最低")
-                    return False
-                victim = min(candidates, key=lambda queued: queued.priority)
-                self._queue.remove(victim)
-                self._total_dropped += 1
-                self._logger.warning(
-                    f"队列已满（容量 {self._max_queue}），丢弃最旧 utterance: utterance_id={victim.utterance_id}"
-                )
-                await self._emit_failed(victim.utterance_id, victim.text, "queue_overflow: 队列已满，丢弃最旧条目")
-            self._insert_by_priority(item)
-            self._total_enqueued += 1
+                    accepted = False
+                else:
+                    victim = min(candidates, key=lambda queued: queued.priority)
+                    self._queue.remove(victim)
+                    removed_for_abandon.append(victim)
+                    self._total_dropped += 1
+                    self._logger.warning(
+                        f"队列已满（容量 {self._max_queue}），丢弃最旧 utterance: utterance_id={victim.utterance_id}"
+                    )
+                    await self._emit_failed(victim.utterance_id, victim.text, "queue_overflow: 队列已满，丢弃最旧条目")
+            if accepted:
+                self._insert_by_priority(item)
+                self._total_enqueued += 1
+
+        if removed_for_abandon:
+            await self._abandon_prepared_matching(removed_for_abandon)
 
         # 唤醒可能正在等待的 worker（即便 stopping 状态也 set，保证退出检查）
         self._wakeup.set()
-        return True
+        return accepted
 
     async def start(self) -> None:
         """启动后台 worker 任务（幂等：重复调用不会重建任务）。
@@ -397,6 +477,12 @@ class UtteranceQueue:
 
         for dropped_item in dropped_items:
             await self._emit_dropped(dropped_item.utterance_id, "queue_stopped")
+
+        # 预取槽位随队列关停一并作废（取消在飞合成/释放已攒音频），并汇合
+        # 场景作废回调派生的后台作废任务，避免关停后残留悬挂任务
+        if self._prepared is not None:
+            await self._abandon_prepared(self._prepared)
+        await self._drain_abandon_tasks()
 
         if task is not None and not task.done():
             task.cancel()
@@ -517,6 +603,8 @@ class UtteranceQueue:
         if not all_removed:
             return []
         await self._emit_interrupt_drops(segment_dropped, priority_preempted)
+        # 被清理的若正是预取条目，作废其预取（取消在飞合成/释放已攒音频）
+        await self._abandon_prepared_matching(all_removed)
         # 队列深度下降后立即唤醒等待方，让背压等待（wait_pending_capacity / wait_idle）立刻重判
         async with self._idle_cond:
             self._idle_cond.notify_all()
@@ -585,6 +673,8 @@ class UtteranceQueue:
 
         for item in removed:
             await self._emit_dropped(item.utterance_id, reason)
+        # 被清理的若正是预取条目，作废其预取（取消在飞合成/释放已攒音频）
+        await self._abandon_prepared_matching(removed)
         async with self._idle_cond:
             self._idle_cond.notify_all()
         return [item.text for item in removed]
@@ -637,6 +727,8 @@ class UtteranceQueue:
 
         if segment_dropped or priority_preempted:
             await self._emit_interrupt_drops(segment_dropped, priority_preempted)
+            # 被清理的若正是预取条目，作废其预取（取消在飞合成/释放已攒音频）
+            await self._abandon_prepared_matching([*segment_dropped, *priority_preempted])
             async with self._idle_cond:
                 self._idle_cond.notify_all()
 
@@ -737,6 +829,7 @@ class UtteranceQueue:
 
                 # 在锁内取一条；取出后清空 wakeup，避免空转
                 expired_items: list[_UtteranceItem] = []
+                prepared: Optional[_PreparedEntry] = None
                 async with self._lock:
                     if self._stopping.is_set():
                         return
@@ -747,6 +840,10 @@ class UtteranceQueue:
                         self._current_segment = item.segment
                         self._current_item = item
                         self._hard_interrupted_item = None
+                        # 取走的若是预取条目，连同其句柄一起交给本次播放；
+                        # 作废回调随之摘除（当前条目的撤回改由 _dispatch 的
+                        # cancel_if_unplayed 接管）
+                        prepared = self._take_prepared_locked(item)
                         if not self._queue:
                             # 取完后队列为空，清除 wakeup 让下一次 enqueue 再唤醒
                             self._wakeup.clear()
@@ -756,6 +853,9 @@ class UtteranceQueue:
                         self._processing = True
                 for expired_item in expired_items:
                     await self._emit_dropped(expired_item.utterance_id, "expired")
+                # 顺带过期的若正是预取条目，作废其预取（取消在飞合成/释放已攒音频）
+                if expired_items:
+                    await self._abandon_prepared_matching(expired_items)
                 if item is None:
                     continue
 
@@ -765,10 +865,13 @@ class UtteranceQueue:
                     if item.invalidated is not None and item.invalidated.done():
                         self._total_expired += 1
                         await self._emit_dropped(item.utterance_id, "expired")
+                        # 已取走的预取句柄随之作废（不再播放）
+                        if prepared is not None:
+                            await self._release_prepared_entry(prepared)
                         continue
                     if self._hard_interrupted_item is not item:
                         self._notify_start(item)
-                    await self._dispatch(item)
+                    await self._dispatch(item, prepared)
                 finally:
                     # 同步复位当前播放状态（无 await，事件循环内原子完成，避免关停时被二次取消打断）
                     if self._current_item is item:
@@ -918,7 +1021,156 @@ class UtteranceQueue:
         )
         await self._emit_failed(item.utterance_id, item.text, f"render_timeout: 超过 {self._render_timeout_ms}ms")
 
-    async def _dispatch(self, item: _UtteranceItem) -> None:
+    # ---------------- 内部：段间预取（两段式合成-播放） ----------------
+
+    def _take_prepared_locked(self, item: _UtteranceItem) -> Optional[_PreparedEntry]:
+        """取走条目对应的预取（持锁调用）；条目不是预取条目时返回 None。
+
+        取走即清槽位并摘除场景作废回调——此后该条目成为当前播放条目，
+        撤回由 ``_dispatch`` 的 ``cancel_if_unplayed`` 接管。
+        """
+        entry = self._prepared
+        if entry is None or entry.item is not item:
+            return None
+        self._prepared = None
+        self._detach_prepared_invalidate_callback(entry)
+        return entry
+
+    def _detach_prepared_invalidate_callback(self, entry: _PreparedEntry) -> None:
+        """摘除预取条目挂在场景失效令牌上的作废回调（幂等）。"""
+        callback = entry.invalidated_callback
+        if callback is None:
+            return
+        entry.invalidated_callback = None
+        if entry.item.invalidated is not None:
+            try:
+                entry.item.invalidated.remove_done_callback(callback)
+            except Exception as exc:  # noqa: BLE001 - 摘回调失败只留痕，不影响预取主流程
+                self._logger.debug(f"摘除预取作废回调失败（已忽略）: utterance_id={entry.item.utterance_id}, err={exc}")
+
+    async def _maybe_start_prefetch(self) -> None:
+        """当前句播放期间对队首下一条启动预取（预取深度 1）。
+
+        候选已过期或已被场景作废时不启动——轮到它时本来就会被跳过，不值得
+        花一次合成；槽位已被占用（已有在飞/已就绪的预取）时同样不启动。
+        prepare 的调用即时返回句柄语义之外，合成请求的实际发起时机由引擎
+        决定（如等当前句合成流 EOS），等待中的预取任务照常可作废取消。
+        """
+        if not self._prefetch_enabled:
+            return
+        async with self._lock:
+            if self._prepared is not None or not self._queue:
+                return
+            candidate = self._queue[0]
+            now = self._clock()
+            if candidate.expires_at_ms and candidate.expires_at_ms <= now:
+                return
+            if candidate.invalidated is not None and candidate.invalidated.done():
+                return
+            entry = _PreparedEntry(item=candidate)
+            self._prepared = entry
+            entry.task = asyncio.create_task(
+                self._prepare_speech(
+                    candidate.text, candidate.utterance_id, candidate.emotion, candidate.emotion_intensity
+                ),
+                name=f"{self.__class__.__name__}.prepare.{candidate.utterance_id}",
+            )
+            if candidate.invalidated is not None:
+                entry.invalidated_callback = self._make_prepared_invalidate_callback(entry)
+                candidate.invalidated.add_done_callback(entry.invalidated_callback)
+        self._logger.debug(f"已启动下一条预取合成: utterance_id={candidate.utterance_id}")
+
+    def _make_prepared_invalidate_callback(self, entry: _PreparedEntry) -> Callable[[asyncio.Future[Any]], None]:
+        """场景失效令牌的作废回调：预取条目被作废时立即断开其预取合成。"""
+
+        def _on_invalidated(_: asyncio.Future[Any]) -> None:
+            self._spawn_abandon(entry)
+
+        return _on_invalidated
+
+    def _spawn_abandon(self, entry: _PreparedEntry) -> None:
+        """把预取作废丢到后台执行（同步回调里不能 await）；强引用持有，stop 时汇合。"""
+        try:
+            task = asyncio.create_task(self._abandon_prepared(entry))
+        except RuntimeError as exc:  # 无事件循环（关停尾期）：留痕返回
+            self._logger.debug(f"预取作废任务创建失败（已忽略）: err={exc}")
+            return
+        self._abandon_tasks.add(task)
+        task.add_done_callback(self._abandon_tasks.discard)
+
+    async def _drain_abandon_tasks(self) -> None:
+        """汇合后台预取作废任务（stop 收尾用）。"""
+        tasks = list(self._abandon_tasks)
+        self._abandon_tasks.clear()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _release_prepared_entry(self, entry: _PreparedEntry) -> None:
+        """释放一条预取的资源：取消在飞合成任务 / 退还已完成的句柄给引擎作废。
+
+        不核对槽位登记（消费后的条目也走这里收尾）。预取失败（任务带异常）
+        的 failed 事件已由引擎在失败时发出，这里只回收、不再补发。
+        """
+        self._detach_prepared_invalidate_callback(entry)
+        task = entry.task
+        if task is None:
+            return
+        if not task.done():
+            task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            if task.cancelled():
+                return  # 任务被取消：引擎预取半已断流，无需再作废句柄
+            raise  # 本调用自身被取消：向上传播，不吞取消
+        except Exception as exc:  # noqa: BLE001 - 预取失败已由引擎发 failed，此处只留痕
+            self._logger.debug(
+                f"预取任务以失败告终（已按失败结算，只回收）: utterance_id={entry.item.utterance_id}, err={exc}"
+            )
+            return
+        handle = task.result()
+        if self._discard_prepared is not None and handle is not None:
+            try:
+                await self._discard_prepared(handle)
+            except Exception as exc:  # noqa: BLE001 - 作废失败不阻断队列
+                self._logger.warning(f"作废预取句柄失败（已忽略）: utterance_id={entry.item.utterance_id}, err={exc}")
+
+    async def _abandon_prepared(self, entry: _PreparedEntry) -> None:
+        """作废预取槽位里的条目（登记核对后释放资源）；已被消费/已作废时不动作。"""
+        async with self._lock:
+            if self._prepared is not entry:
+                return
+            self._prepared = None
+        await self._release_prepared_entry(entry)
+
+    async def _abandon_prepared_matching(self, removed: Sequence[_UtteranceItem]) -> None:
+        """队列移除路径共用：被移除条目正好是预取条目时作废其预取。
+
+        全部 drop/interrupt/过期/关停路径移除条目后调用本方法，保证"已预取
+        未播"的段随条目一并作废、不留悬空的在飞合成流。
+        """
+        entry = self._prepared
+        if entry is None:
+            return
+        if not any(entry.item is removed_item for removed_item in removed):
+            return
+        await self._abandon_prepared(entry)
+
+    async def _play_prepared_entry(self, entry: _PreparedEntry) -> None:
+        """预取条目的播放半：等预取收敛（可能在飞），再把句柄交给引擎播放。
+
+        预取失败在此原样上抛（引擎已发 failed 并打"已报告"标记，与 speak
+        抛异常同一条结算路径）；预取仍在飞时等待它完成，渲染超时看门狗
+        照常兜底。
+        """
+        handle = await entry.task  # type: ignore[misc]
+        await self._play_prepared(handle)
+
+    async def _dispatch(
+        self,
+        item: _UtteranceItem,
+        prepared: Optional[_PreparedEntry] = None,
+    ) -> None:
         """单条 utterance 的处理入口（speak + 超时保护 + 二级硬打断区分 + 错误兜底）。
 
         speak 可调用对象可能抛出异常（引擎 fail / 网络断等），本方法在外层
@@ -927,6 +1179,10 @@ class UtteranceQueue:
         - 队列关停或 worker 自身被取消 → 取消 speak 子任务并上抛 ``CancelledError`` 退出 worker；
         - 定向二级硬打断 → 不计超时、不发 ``failed``，发布 ``hard_interrupted`` 后立刻续播下一条；
         - 渲染超时 → 计入 ``timeouts``、触发熔断判定并代发 ``tts.utterance.failed``。
+
+        ``prepared`` 非空时本条的 speak 子任务是"等预取收敛 → 引擎播放半"，
+        播放串行不变（预取只提前了合成）；同时在本条播放期间对队首下一条
+        启动预取（深度 1，能力未注入时不启动）。
         """
         timeout_s = self._render_timeout_ms / 1000.0
         # 熔断中：距最近一次渲染失败不满半开间隔，本句不启动渲染等待、立即代发
@@ -948,12 +1204,23 @@ class UtteranceQueue:
             await self._handle_hard_interrupted(item)
             return
 
-        # 把单次 speak 封装成独立子任务：二级硬打断只 cancel 该子任务，绝不杀死 worker 循环
-        speak_task: asyncio.Task[None] = asyncio.create_task(
-            self._speak(item.text, item.utterance_id, item.emotion, item.emotion_intensity),
-            name=f"{self.__class__.__name__}.speak.{item.utterance_id}",
-        )
+        # 把单次 speak 封装成独立子任务：二级硬打断只 cancel 该子任务，绝不杀死 worker 循环；
+        # 预取条目的子任务是"等预取收敛 → 引擎播放半"（播放串行不变，预取只提前了合成）
+        if prepared is not None:
+            speak_task: asyncio.Task[None] = asyncio.create_task(
+                self._play_prepared_entry(prepared),
+                name=f"{self.__class__.__name__}.speak.{item.utterance_id}",
+            )
+        else:
+            speak_task = asyncio.create_task(
+                self._speak(item.text, item.utterance_id, item.emotion, item.emotion_intensity),
+                name=f"{self.__class__.__name__}.speak.{item.utterance_id}",
+            )
         self._current_speak_task = speak_task
+
+        # 本条开始播放，对队首下一条启动预取（深度 1）：合成在播放期间进行，
+        # 音频攒在引擎门内，前句播完后一条立刻起播
+        await self._maybe_start_prefetch()
 
         def cancel_if_unplayed(_: asyncio.Future[None]) -> None:
             # 只有引擎能确认尚未提交首块，才取消合成。已出声的句子照常说完。
@@ -1024,6 +1291,9 @@ class UtteranceQueue:
 __all__ = [
     "UtteranceQueue",
     "SpeakCallable",
+    "PrepareSpeechCallable",
+    "PlayPreparedCallable",
+    "DiscardPreparedCallable",
     "QUEUE_ENGINE_ID",
     "SPEECH_PRIORITY_NORMAL",
     "SPEECH_PRIORITY_HIGHLIGHT",
