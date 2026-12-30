@@ -7,13 +7,10 @@
         <p class="page-subtitle">直播间观众互动健康度 · 全量累计视角</p>
       </div>
       <div class="header-actions">
-        <el-select v-model="days" class="days-select" @change="load">
-          <el-option label="近 7 天" :value="7" />
-          <el-option label="近 30 天" :value="30" />
-          <el-option label="近 90 天" :value="90" />
-        </el-select>
         <el-button type="primary" plain :loading="loading" @click="load">刷新</el-button>
-        <router-link to="/viewers" class="back-link">观众列表 →</router-link>
+        <el-button class="back-btn" circle text @click="goBack">
+          <el-icon><ArrowLeft /></el-icon>
+        </el-button>
       </div>
     </header>
 
@@ -21,102 +18,123 @@
     <el-alert v-if="loadError" type="error" :title="loadError" :closable="false" show-icon />
 
     <template v-if="data">
-      <!-- 统计卡行                                                      -->
-      <section class="stat-cards">
-        <div class="stat-card">
-          <span class="stat-value mono">{{ data.total_viewers }}</span>
-          <span class="stat-label">观众总数</span>
+      <!-- 英雄区：被回复覆盖率为主动数字，右侧三个支撑数字竖线分隔            -->
+      <section class="hero-card">
+        <template v-if="data.total_viewers > 0">
+          <div class="hero-main">
+            <span class="hero-value mono">{{ replyCoverageText }}</span>
+            <div class="hero-bar-track">
+              <div class="hero-bar" :style="{ width: `${replyCoveragePercent}%` }" />
+            </div>
+            <span class="hero-caption">被回复过的观众占比</span>
+          </div>
+          <div class="hero-side">
+            <div class="hero-stat">
+              <span class="hero-stat-value mono">{{ data.total_viewers }}</span>
+              <span class="hero-stat-label">观众总数</span>
+            </div>
+            <div class="hero-stat">
+              <span class="hero-stat-value mono">{{ activeWithinWeek }}</span>
+              <span class="hero-stat-label">近 7 天活跃</span>
+            </div>
+            <div class="hero-stat">
+              <span class="hero-stat-value mono">{{ data.gift_viewers }}</span>
+              <span class="hero-stat-label">送过礼的观众</span>
+            </div>
+          </div>
+        </template>
+        <template v-else>
+          <span class="hero-value mono">—</span>
+          <span class="hero-caption">还没有观众数据</span>
+        </template>
+      </section>
+
+      <!-- 弹幕量趋势：整宽主体卡 -->
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">近 30 天弹幕量</h2>
+          <span class="card-hint">按天（观众弹幕）</span>
         </div>
-        <div class="stat-card">
-          <span class="stat-value mono">{{ activeWithinWeek }}</span>
-          <span class="stat-label">近 7 天活跃</span>
-        </div>
-        <div class="stat-card">
-          <span class="stat-value mono">{{ replyCoverageText }}</span>
-          <span class="stat-label">被回复覆盖率</span>
-        </div>
-        <div class="stat-card">
-          <span class="stat-value mono">{{ data.gift_viewers }}</span>
-          <span class="stat-label">送过礼的观众</span>
-        </div>
+        <PulseChart
+          :series="danmakuSeries"
+          :labels="data.daily_danmaku.map(point => point.day.slice(5))"
+          :height="220"
+          empty-text="该区间还没有弹幕记录"
+        />
       </section>
 
       <div class="main-grid">
-        <!-- 左列：活跃分桶 + 弹幕量                                        -->
-        <div class="left-column">
-          <section class="card">
-            <div class="card-head">
-              <h2 class="card-title">活跃分布</h2>
-              <span class="card-hint">按最后活跃时间分桶（互斥）</span>
-            </div>
-            <div class="bucket-list">
-              <div v-for="bucket in buckets" :key="bucket.label" class="bucket-row">
-                <span class="bucket-label">{{ bucket.label }}</span>
-                <div class="bucket-bar-track">
-                  <div class="bucket-bar" :style="{ width: bucket.percent + '%' }" />
-                </div>
-                <span class="bucket-count mono">{{ bucket.value }}</span>
+        <!-- 活跃分布：按最后活跃时间分桶 -->
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">活跃分布</h2>
+            <span class="card-hint">按最后活跃时间分桶（互斥）</span>
+          </div>
+          <div class="bucket-list">
+            <div v-for="bucket in buckets" :key="bucket.label" class="bucket-row">
+              <span class="bucket-label">{{ bucket.label }}</span>
+              <div class="bucket-bar-track">
+                <div class="bucket-bar" :style="{ width: bucket.percent + '%' }" />
               </div>
+              <span class="bucket-count mono">{{ bucket.value }}</span>
             </div>
-          </section>
+          </div>
+        </section>
 
-          <section class="card">
-            <div class="card-head">
-              <h2 class="card-title">弹幕量</h2>
-              <span class="card-hint">近 {{ days }} 天按天（观众弹幕）</span>
-            </div>
-            <PulseChart
-              :series="danmakuSeries"
-              :labels="data.daily_danmaku.map(point => point.day.slice(5))"
-              :height="150"
-              empty-text="该区间还没有弹幕记录"
-            />
-          </section>
-        </div>
+        <!-- 礼物件数 Top 5 -->
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">礼物件数 Top 5</h2>
+          </div>
+          <ul class="top-list">
+            <li v-for="(item, index) in giftTop" :key="item.viewer_id" class="top-row">
+              <span class="top-rank mono">#{{ index + 1 }}</span>
+              <ViewerDisc
+                :viewer-id="item.viewer_id"
+                :user-name="item.user_name"
+                :avatar-url="item.avatar_url"
+                :size="32"
+              />
+              <router-link
+                class="top-name"
+                :to="`/viewers/${item.viewer_id}`"
+                :title="item.user_name || item.user_id"
+              >
+                {{ item.user_name || item.user_id }}
+              </router-link>
+              <span class="top-value mono">{{ item.gift_count }} 件</span>
+            </li>
+            <li v-if="giftTop.length === 0" class="empty-hint">暂无礼物记录</li>
+          </ul>
+        </section>
 
-        <!-- 右列：Top 榜                                                  -->
-        <div class="right-column">
-          <section class="card">
-            <div class="card-head">
-              <h2 class="card-title">礼物件数 Top 5</h2>
-            </div>
-            <ul class="top-list">
-              <li v-for="(item, index) in giftTop" :key="item.viewer_id" class="top-row">
-                <span class="top-rank mono">#{{ index + 1 }}</span>
-                <router-link
-                  class="top-name"
-                  :to="`/viewers/${item.viewer_id}`"
-                  :title="item.user_name || item.user_id"
-                >
-                  {{ item.user_name || item.user_id }}
-                </router-link>
-                <span class="top-value mono">{{ item.gift_count }} 件</span>
-              </li>
-              <li v-if="giftTop.length === 0" class="empty-hint">暂无礼物记录</li>
-            </ul>
-          </section>
-
-          <section class="card">
-            <div class="card-head">
-              <h2 class="card-title">被回复 Top 5</h2>
-              <span class="card-hint">主播回应最多的观众</span>
-            </div>
-            <ul class="top-list">
-              <li v-for="(item, index) in repliedTop" :key="item.viewer_id" class="top-row">
-                <span class="top-rank mono">#{{ index + 1 }}</span>
-                <router-link
-                  class="top-name"
-                  :to="`/viewers/${item.viewer_id}`"
-                  :title="item.user_name || item.user_id"
-                >
-                  {{ item.user_name || item.user_id }}
-                </router-link>
-                <span class="top-value mono">{{ item.replied_count }} 次</span>
-              </li>
-              <li v-if="repliedTop.length === 0" class="empty-hint">暂无回复记录</li>
-            </ul>
-          </section>
-        </div>
+        <!-- 被回复 Top 5 -->
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">被回复 Top 5</h2>
+            <span class="card-hint">主播回应最多的观众</span>
+          </div>
+          <ul class="top-list">
+            <li v-for="(item, index) in repliedTop" :key="item.viewer_id" class="top-row">
+              <span class="top-rank mono">#{{ index + 1 }}</span>
+              <ViewerDisc
+                :viewer-id="item.viewer_id"
+                :user-name="item.user_name"
+                :avatar-url="item.avatar_url"
+                :size="32"
+              />
+              <router-link
+                class="top-name"
+                :to="`/viewers/${item.viewer_id}`"
+                :title="item.user_name || item.user_id"
+              >
+                {{ item.user_name || item.user_id }}
+              </router-link>
+              <span class="top-value mono">{{ item.replied_count }} 次</span>
+            </li>
+            <li v-if="repliedTop.length === 0" class="empty-hint">暂无回复记录</li>
+          </ul>
+        </section>
       </div>
     </template>
     <p v-else-if="!loading && !loadError" class="empty-hint">互动数据不可用（存储未装配？）</p>
@@ -131,35 +149,53 @@
  * 两次 GET /viewers 排序取 Top 榜。礼物维度以件数计（礼物事件无金额）；
  * SC 金额无 viewers 表聚合维度，故 Top 榜取"礼物件数 / 被回复"两维。
  *
+ * 两条口径：弹幕量回看天数固定 30 天——页头的 7/30/90 天下拉是假维度（只影响
+ * 弹幕图柱数，不改变任何聚合卡），已删；Top 榜请求带 exclude_simulated=true，
+ * 模拟数据不占真实互动榜位。
+ *
  * keep-alive 生命周期语义：本页被外层路由 <keep-alive> 缓存；页面自身不含
  * 持续定时器与事件订阅。切回页面时经 useRefreshOnActivate 重拉聚合与 Top 榜。
  */
 import { computed, ref } from 'vue';
+import { useRouter } from 'vue-router';
+import { ArrowLeft } from '@element-plus/icons-vue';
 import { viewersApi } from '@/api';
 import PulseChart from '@/components/dashboard/PulseChart.vue';
 import type { PulseSeries } from '@/components/dashboard/PulseChart.vue';
+import ViewerDisc from '@/components/viewers/ViewerDisc.vue';
 import { useChartPalette } from '@/composables/useECharts';
 import { useRefreshOnActivate } from '@/composables/useRefreshOnActivate';
 import { getApiErrorMessage } from '@/utils/apiError';
 import type { ViewerInsights, ViewerListItem } from '@/types';
 
-const days = ref(30);
+const router = useRouter();
+
 const loading = ref(false);
 const loadError = ref('');
 const data = ref<ViewerInsights | null>(null);
 const giftTop = ref<ViewerListItem[]>([]);
 const repliedTop = ref<ViewerListItem[]>([]);
 
+function goBack(): void {
+  void router.push('/viewers');
+}
+
 const activeWithinWeek = computed(
   () => (data.value?.active_today ?? 0) + (data.value?.active_week ?? 0),
 );
 
-const replyCoverageText = computed(() => {
+/** 被回复覆盖率（百分比整数，四舍五入） */
+const replyCoveragePercent = computed(() => {
   const insights = data.value;
-  if (!insights || insights.total_viewers === 0) return '—';
-  const covered = insights.total_viewers - insights.never_replied;
-  return `${Math.round((covered / insights.total_viewers) * 100)}%`;
+  if (!insights || insights.total_viewers === 0) return 0;
+  return Math.round(
+    ((insights.total_viewers - insights.never_replied) / insights.total_viewers) * 100,
+  );
 });
+
+const replyCoverageText = computed(() =>
+  data.value && data.value.total_viewers > 0 ? `${replyCoveragePercent.value}%` : '—',
+);
 
 const buckets = computed(() => {
   const insights = data.value;
@@ -190,9 +226,11 @@ async function load(): Promise<void> {
   loadError.value = '';
   try {
     const [insightsResp, giftResp, repliedResp] = await Promise.allSettled([
-      viewersApi.insights({ days: days.value }),
-      viewersApi.list({ order_by: 'gift_count', limit: 5 }),
-      viewersApi.list({ order_by: 'replied_count', limit: 5 }),
+      // 天数口径固定 30 天（与弹幕量卡副题一致）
+      viewersApi.insights({ days: 30 }),
+      // Top 榜排除模拟观众：模拟数据不应占真实互动榜位
+      viewersApi.list({ order_by: 'gift_count', limit: 5, exclude_simulated: true }),
+      viewersApi.list({ order_by: 'replied_count', limit: 5, exclude_simulated: true }),
     ]);
     // 主请求失败即整页错误态；Top 榜两次请求是次要数据，按既有设计静默
     if (insightsResp.status === 'fulfilled') data.value = insightsResp.value.data;
@@ -241,47 +279,89 @@ useRefreshOnActivate(load);
   gap: var(--spacing-sm);
 }
 
-.days-select {
-  width: 110px;
+/* 返回按钮：中性灰、悬停主色（同观众域其他页头） */
+.back-btn {
+  color: var(--text-secondary);
+}
+.back-btn:hover {
+  color: var(--color-primary);
 }
 
-.back-link:hover {
-  text-decoration: underline;
-}
-
-.stat-card {
+/* 英雄区：主数字 + 细进度条在左，支撑数字竖线分隔在右 */
+.hero-card {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: var(--spacing-md);
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-lg);
+  padding: var(--spacing-lg);
   background: var(--bg-card);
   border: 1px solid var(--border-color-light);
   border-radius: var(--radius-lg);
 }
 
-.stat-value {
-  font-size: 22px;
+.hero-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  min-width: 200px;
+}
+
+.hero-value {
+  font-size: 48px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--color-primary);
+}
+
+.hero-bar-track {
+  width: 200px;
+  max-width: 100%;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+
+.hero-bar {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--color-primary);
+  transition: width var(--transition-normal);
+}
+
+.hero-caption {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.hero-side {
+  display: flex;
+}
+
+.hero-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 var(--spacing-lg);
+}
+
+.hero-stat + .hero-stat {
+  border-left: 1px solid var(--border-color-light);
+}
+
+.hero-stat:first-child {
+  padding-left: 0;
+}
+
+.hero-stat-value {
+  font-size: 20px;
   font-weight: 650;
   color: var(--text-primary);
 }
 
-.stat-label {
+.hero-stat-label {
   font-size: 11px;
   color: var(--text-secondary);
-}
-
-.main-grid {
-  display: grid;
-  grid-template-columns: 3fr 2fr;
-  gap: var(--spacing-sm);
-  align-items: start;
-}
-
-.left-column,
-.right-column {
-  display: flex;
-  flex-direction: column;
-  gap: var(--spacing-sm);
 }
 
 .card {
@@ -308,6 +388,13 @@ useRefreshOnActivate(load);
 .card-hint {
   font-size: 11px;
   color: var(--text-placeholder);
+}
+
+.main-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--spacing-sm);
+  align-items: start;
 }
 
 /* 活跃分桶条形 */
@@ -352,7 +439,7 @@ useRefreshOnActivate(load);
   text-align: right;
 }
 
-/* Top 榜 */
+/* Top 榜（身份语言：名次 + 圆徽 + 名字 + 右对齐数值） */
 
 .top-list {
   list-style: none;
@@ -365,7 +452,7 @@ useRefreshOnActivate(load);
 
 .top-row {
   display: grid;
-  grid-template-columns: 34px 1fr auto;
+  grid-template-columns: 30px 32px 1fr auto;
   align-items: center;
   gap: var(--spacing-sm);
 }
