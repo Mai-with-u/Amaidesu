@@ -479,9 +479,7 @@ class GoalWatch:
         if self._work and (play != self._work.play or reply.data.get("play_id", play) != play):
             return
         run = goal_run_of(reply.data) if reply.ok else None
-        if self._work and (
-            reply.error_code == "unknown_id" or (run and run.goal_id == decision_id and run.finished)
-        ):
+        if self._work and (reply.error_code == "unknown_id" or (run and run.goal_id == decision_id and run.finished)):
             self._work.retire_decision(decision_id)
         if run is None or run.goal_id != decision_id or run.state != AWAITING_ANSWER:
             logger.info(
