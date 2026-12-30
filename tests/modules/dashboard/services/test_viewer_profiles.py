@@ -189,6 +189,33 @@ async def test_非法排序字段上抛ValueError() -> None:
         await list_viewers(repo, platform=None, search=None, limit=20, offset=0, order_by="user_id; DROP")
 
 
+async def test_模拟观众透传仓储与投影标记() -> None:
+    repo = _FakeViewerRepo(
+        stats_rows=[
+            {
+                "id": 3,
+                "platform": "bilibili",
+                "user_id": "sim-1",
+                "user_name": "测试观众",
+                "link_status": "confirmed",
+                "message_count": 1,
+                "gift_count": 0,
+                "replied_count": 0,
+                "interaction_count": 1,
+                "paid_count": 0,
+                "paid_amount": 0,
+                "last_active_ms": 100,
+                "simulated": True,
+            }
+        ]
+    )
+    body = await list_viewers(
+        repo, platform=None, search=None, limit=20, offset=0, order_by="message_count", exclude_simulated=True
+    )
+    assert repo.list_stats_calls[-1]["exclude_simulated"] is True
+    assert body.items[0].simulated is True
+
+
 async def test_活跃时段与排序方向透传仓储() -> None:
     repo = _FakeViewerRepo()
     await list_viewers(

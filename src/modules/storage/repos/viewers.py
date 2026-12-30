@@ -221,12 +221,14 @@ class ViewerRepo(BaseRepo):
         order_by: str = "message_count",
         order_dir: str = "DESC",
         active_within: Optional[str] = None,
+        exclude_simulated: bool = False,
     ) -> Tuple[List[Viewer], int]:
         """列出观众（支持平台过滤 / 搜索 / 活跃时段 / 分页），返回 ``(rows, total)``。
 
         ``platform`` 为 None 时返回全部平台；``search`` 对账号 ID / 开放平台 ID /
         昵称做 LIKE 模糊匹配（``%`` / ``_`` / ``\\`` 按字面解释，经 ESCAPE 转义）；
-        ``active_within`` 为 None 时不过滤活跃时段；``total`` 为命中过滤条件的全量
+        ``active_within`` 为 None 时不过滤活跃时段；``exclude_simulated`` 为真时
+        排除模拟观众（回放造的数据），默认不过滤；``total`` 为命中过滤条件的全量
         行数，供分页器使用。``order_by`` / ``order_dir`` / ``active_within`` 仅接受
         白名单取值，非法值直接 ``ValueError``——避免任何字符串拼接。
         """
@@ -244,6 +246,8 @@ class ViewerRepo(BaseRepo):
         if platform:
             clauses.append("platform=?")
             params.append(platform)
+        if exclude_simulated:
+            clauses.append("simulated=0")
         if active_within is not None:
             if active_within == "today":
                 threshold_ms = int(datetime.combine(datetime.now().date(), dt_time.min).timestamp() * 1000)

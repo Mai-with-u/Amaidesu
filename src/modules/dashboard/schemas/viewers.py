@@ -18,6 +18,7 @@ class ViewerListItem(BaseModel):
     user_name: str
     avatar_url: str = Field(default="", description="头像图床 URL；空串表示未采集到，前端回退首字圆徽")
     link_status: str = Field(default="confirmed", description="confirmed=已确认 / pending=待人工确认")
+    simulated: bool = Field(default=False, description="该观众是否为模拟观众")
     message_count: int
     gift_count: int
     replied_count: int
@@ -43,6 +44,20 @@ class DailyDanmakuPoint(BaseModel):
 
     day: str
     count: int
+
+
+class ActivityDayPoint(BaseModel):
+    """单个本地日的观众发言条数。"""
+
+    day: str = Field(..., description="本地日期（YYYY-MM-DD）")
+    count: int = Field(..., description="当日观众发言条数")
+
+
+class ActivityDaysResponse(BaseModel):
+    """观众逐日发言计数（本地日连续序列，无消息的日子补零，日期正序）。"""
+
+    days: int = Field(..., description="回看天数")
+    items: List[ActivityDayPoint]
 
 
 class ViewerInsightsResponse(BaseModel):
@@ -91,6 +106,7 @@ class ViewerDetailResponse(BaseModel):
     open_id: Optional[str] = Field(default=None, description="开放平台 ID（B 站 open_id）")
     open_app_id: Optional[str] = Field(default=None, description="发出 open_id 的开放平台应用；空串 = 存量数据不明")
     user_name: str
+    avatar_url: str = Field(default="", description="头像图床 URL；空串回退首字圆徽")
     names: List[ViewerNameItem] = Field(default_factory=list, description="用过的昵称（含当前昵称），最近在前")
     link_status: str = Field(default="confirmed", description="confirmed=已确认 / pending=待人工确认")
     link_candidate: Optional[ViewerBrief] = Field(default=None, description="待确认时建议并入的老观众")
@@ -191,6 +207,7 @@ class PendingViewerItem(BaseModel):
     viewer_id: int
     platform: str
     user_name: str
+    avatar_url: str = Field(default="", description="头像图床 URL；空串回退首字圆徽")
     account_id: Optional[str] = None
     open_id: Optional[str] = None
     message_count: int
@@ -200,6 +217,7 @@ class PendingViewerItem(BaseModel):
     candidate: Optional[ViewerBrief] = None
     candidate_account_id: Optional[str] = None
     candidate_open_id: Optional[str] = None
+    candidate_avatar_url: Optional[str] = Field(default=None, description="候选观众头像；候选不存在为 None")
     candidate_name_seen_ms: int = Field(default=0, description="老观众最近一次以该昵称出现的时刻")
     candidate_message_count: int = 0
     candidate_interaction_count: int = 0

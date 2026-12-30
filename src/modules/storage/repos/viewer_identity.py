@@ -67,11 +67,13 @@ class ViewerIdentityRepo(BaseRepo):
                 total_row = conn.execute("SELECT COUNT(*) AS n FROM viewers WHERE link_status='pending'").fetchone()
                 rows = conn.execute(
                     "SELECT v.id AS viewer_id, v.platform, v.user_name, v.account_id, v.open_id, v.open_app_id,"
-                    " v.name_seen_ms, v.message_count, v.interaction_count, v.paid_amount, v.last_active_ms,"
+                    " v.avatar_url, v.name_seen_ms, v.message_count, v.interaction_count, v.paid_amount,"
+                    " v.last_active_ms,"
                     " c.id AS candidate_id, c.user_name AS candidate_name, c.account_id AS candidate_account_id,"
                     " c.open_id AS candidate_open_id, c.name_seen_ms AS candidate_name_seen_ms,"
                     " c.message_count AS candidate_message_count, c.interaction_count AS candidate_interaction_count,"
-                    " c.paid_amount AS candidate_paid_amount, c.last_active_ms AS candidate_last_active_ms"
+                    " c.paid_amount AS candidate_paid_amount, c.last_active_ms AS candidate_last_active_ms,"
+                    " c.avatar_url AS candidate_avatar_url"
                     " FROM viewers v LEFT JOIN viewers c ON c.id = v.link_candidate_id"
                     " WHERE v.link_status='pending' ORDER BY v.last_active_ms DESC LIMIT ? OFFSET ?",
                     (page_limit, page_offset),

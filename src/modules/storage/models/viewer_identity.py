@@ -29,6 +29,7 @@ class PendingViewerSummary(BaseModel):
     account_id: Optional[str] = Field(default=None, description="账号 ID（外部）；未记录为 None")
     open_id: Optional[str] = Field(default=None, description="开放平台 ID（外部）；未记录为 None")
     open_app_id: Optional[str] = Field(default=None, description="开放平台应用 ID")
+    avatar_url: str = Field(default="", description="头像图床 URL；空串未采集")
     name_seen_ms: int = Field(default=0, description="当前昵称最近出现时刻（Unix epoch 毫秒）")
     message_count: int = Field(default=0, description="历史弹幕条数")
     interaction_count: int = Field(default=0, description="历史互动次数")
@@ -43,3 +44,4 @@ class PendingViewerSummary(BaseModel):
     candidate_interaction_count: Optional[int] = Field(default=None, description="候选观众历史互动次数")
     candidate_paid_amount: Optional[int] = Field(default=None, description="候选观众历史付费金额")
     candidate_last_active_ms: Optional[int] = Field(default=None, description="候选观众最近活跃时刻")
+    candidate_avatar_url: Optional[str] = Field(default=None, description="候选观众头像；候选不存在为 None")

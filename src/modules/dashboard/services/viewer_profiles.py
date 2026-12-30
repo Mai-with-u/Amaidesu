@@ -5,9 +5,12 @@
 仓储不可用与非法排序字段以领域异常上抛，HTTP 状态码映射留在 api 层。
 """
 
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, List, Optional
 
 from src.modules.dashboard.schemas.viewers import (
+    ActivityDayPoint,
+    ActivityDaysResponse,
     ContributionsResponse,
     DialogueItem,
     DialogueResponse,
@@ -76,6 +79,7 @@ def _viewer_to_list_item(viewer: Any) -> ViewerListItem:
         user_name=viewer.user_name or "",
         avatar_url=getattr(viewer, "avatar_url", "") or "",
         link_status=viewer.link_status or "confirmed",
+        simulated=bool(getattr(viewer, "simulated", False)),
         message_count=viewer.message_count or 0,
         gift_count=viewer.gift_count or 0,
         replied_count=viewer.replied_count or 0,
@@ -98,6 +102,7 @@ async def list_viewers(
     order_by: str,
     order_dir: str = "DESC",
     active_within: Optional[str] = None,
+    exclude_simulated: bool = False,
 ) -> ViewerListResponse:
     """观众列表（平台过滤 / 搜索 / 活跃时段 / 排序 / 分页）；非法取值由仓储抛 ValueError。"""
     rows, total = await viewer_repo.list_viewer_stats(
@@ -108,6 +113,7 @@ async def list_viewers(
         order_by=order_by,
         order_dir=order_dir,
         active_within=active_within,
+        exclude_simulated=exclude_simulated,
     )
     return ViewerListResponse(total=total, items=[_viewer_to_list_item(viewer) for viewer in rows])
 
@@ -128,6 +134,23 @@ async def build_insights(viewer_repo: Any, chat_repo: Any, *, days: int) -> View
     )
 
 
+async def build_activity_days(chat_repo: Any, viewer_id: int, *, days: int) -> ActivityDaysResponse:
+    """观众逐日发言计数（本地日，连续补零序列，日期正序，档案页热力图数据源）。
+
+    仓储只回有数据的日子（口径与按天弹幕量的稀疏返回一致）；这里按本地日期
+    生成近 ``days`` 天的连续序列补零，前端直接铺格子。
+    """
+    rows = await chat_repo.daily_viewer_message_counts(viewer_id=viewer_id, days=days)
+    counts = {row.day: row.count for row in rows}
+    today = datetime.now().date()
+    start = today - timedelta(days=days - 1)
+    items = [
+        ActivityDayPoint(day=day.isoformat(), count=counts.get(day.isoformat(), 0))
+        for day in (start + timedelta(days=offset) for offset in range(days))
+    ]
+    return ActivityDaysResponse(days=days, items=items)
+
+
 async def build_pending_viewers(
     identity_repo: Any, viewer_repo: Any, *, limit: int, offset: int
 ) -> PendingViewersResponse:
@@ -142,6 +165,7 @@ async def build_pending_viewers(
                 viewer_id=int(row.viewer_id),
                 platform=row.platform or "",
                 user_name=row.user_name or "",
+                avatar_url=getattr(row, "avatar_url", "") or "",
                 account_id=row.account_id,
                 open_id=row.open_id,
                 message_count=int(row.message_count or 0),
@@ -155,6 +179,7 @@ async def build_pending_viewers(
                 ),
                 candidate_account_id=row.candidate_account_id,
                 candidate_open_id=row.candidate_open_id,
+                candidate_avatar_url=getattr(row, "candidate_avatar_url", None),
                 candidate_name_seen_ms=int(row.candidate_name_seen_ms or 0),
                 candidate_message_count=int(row.candidate_message_count or 0),
                 candidate_interaction_count=int(row.candidate_interaction_count or 0),
@@ -193,6 +218,7 @@ async def build_viewer_detail(viewer_repo: Any, chat_repo: Any, viewer_id: int) 
         open_id=row.open_id,
         open_app_id=row.open_app_id,
         user_name=row.user_name or "",
+        avatar_url=getattr(row, "avatar_url", "") or "",
         names=[
             ViewerNameItem(
                 user_name=name.user_name,

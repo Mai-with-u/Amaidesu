@@ -5,13 +5,14 @@ super_chats / guards）按内部观众 ID（``viewer_id``）的聚合查询，�
 的人工处理（待确认、合并、取消关联）。装配逻辑在
 ``services.viewer_profiles``，本模块只做 HTTP 协议转换。
 
-- ``GET /viewers``                         观众列表（平台过滤 / 搜索 / 活跃时段 / 排序 / 分页）
+- ``GET /viewers``                         观众列表（平台过滤 / 搜索 / 活跃时段 / 排序 / 分页 / 排除模拟观众）
 - ``GET /viewers/insights``                互动分析聚合（活跃分桶 / 回复覆盖 / 按天弹幕量）
 - ``GET /viewers/pending``                 待确认观众及其建议并入的老观众
 - ``GET /viewers/{viewer_id}``             单观众档案（统计 + 外部 ID + 用过的昵称 + 贡献汇总）
 - ``GET /viewers/{viewer_id}/messages``    对话批次（观众消息与主播回复交织，游标分页）
 - ``GET /viewers/{viewer_id}/contributions`` 礼物与 SC 明细 + 汇总
 - ``GET /viewers/{viewer_id}/sessions``    参与场次聚合
+- ``GET /viewers/{viewer_id}/activity-days`` 逐日发言计数（本地日连续序列，热力图）
 - ``POST /viewers/{viewer_id}/merge``      把这位观众并入另一位
 - ``POST /viewers/{viewer_id}/keep``       保持新建（清除待确认标记）
 - ``POST /viewers/{viewer_id}/unlink``     把一个外部 ID 拆成新观众
@@ -30,6 +31,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from src.modules.dashboard.dependencies import get_dashboard_server
 from src.modules.dashboard.schemas.viewers import (
+    ActivityDaysResponse,
     ContributionsResponse,
     DeleteViewerResponse,
     DialogueResponse,
@@ -48,6 +50,7 @@ from src.modules.dashboard.schemas.viewers import (
 )
 from src.modules.dashboard.services.viewer_profiles import (
     RepoUnavailableError,
+    build_activity_days,
     build_contributions,
     build_dialogue,
     build_insights,
@@ -91,6 +94,7 @@ async def list_viewers_endpoint(
     active_within: Annotated[
         Optional[str], Query(description="活跃时段过滤：today=今日零点后 / week=近 7 天；不传返回全部")
     ] = None,
+    exclude_simulated: Annotated[bool, Query(description="为 true 时排除模拟观众；默认不过滤")] = False,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> ViewerListResponse:
@@ -109,6 +113,7 @@ async def list_viewers_endpoint(
             order_by=order_by,
             order_dir=order_dir,
             active_within=active_within,
+            exclude_simulated=exclude_simulated,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -215,6 +220,16 @@ async def viewer_contributions(
 async def viewer_sessions(viewer_id: int, server: ServerDep) -> ViewerSessionsResponse:
     """观众参与过的场次（按场次聚合发言数与时间范围，最近参与在前）。"""
     return await build_viewer_sessions(_available(require_chat_repo, server), viewer_id)
+
+
+@router.get("/{viewer_id}/activity-days", response_model=ActivityDaysResponse)
+async def viewer_activity_days(
+    viewer_id: int,
+    server: ServerDep,
+    days: Annotated[int, Query(ge=7, le=365, description="回看天数")] = 90,
+) -> ActivityDaysResponse:
+    """观众逐日发言计数（本地日连续序列，无消息的日子补零；档案页热力图数据源）。"""
+    return await build_activity_days(_available(require_chat_repo, server), viewer_id, days=days)
 
 
 @router.post("/{viewer_id}/merge", response_model=IdentityActionResponse)

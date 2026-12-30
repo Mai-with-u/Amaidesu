@@ -1145,6 +1145,30 @@ class ChatRepo(BaseRepo):
 
         return await self._run_in_executor(_exec)
 
+    async def daily_viewer_message_counts(self, *, viewer_id: int, days: int = 90) -> List[DailyDanmakuCount]:
+        """按本地日期聚合一位观众的发言行数（档案页活跃热力图数据），日期正序。
+
+        口径 = ``live_chat`` 中该观众的消息行数（弹幕 / 上舰 / 进房标记行都算，
+        与档案页时间线的观众行一致）；分日实现与 :meth:`daily_danmaku_counts`
+        相同（本地零点起算、SQLite localtime 分日），只回有数据的日子。
+        """
+
+        start_dt = datetime.now() - timedelta(days=days)
+        start_ms = int(datetime.combine(start_dt.date(), dt_time.min).timestamp() * 1000)
+
+        def _exec() -> List[DailyDanmakuCount]:
+            with self._manager.transaction() as conn:
+                rows = conn.execute(
+                    "SELECT date(timestamp_ms / 1000, 'unixepoch', 'localtime') AS day,"
+                    " COUNT(*) AS count"
+                    " FROM live_chat WHERE viewer_id=? AND timestamp_ms>=?"
+                    " GROUP BY day ORDER BY day",
+                    (int(viewer_id), start_ms),
+                ).fetchall()
+                return [DailyDanmakuCount(day=str(row["day"]), count=int(row["count"])) for row in rows]
+
+        return await self._run_in_executor(_exec)
+
     async def count_session_density(
         self, *, live_session_id: int, bucket_start_ms: int, bucket_ms: int
     ) -> List[ChatDensityBucket]:
