@@ -38,6 +38,50 @@
         "title": "ActionCatalogEntry",
         "type": "object"
       },
+      "ActivityDayPoint": {
+        "description": "单个本地日的观众发言条数。",
+        "properties": {
+          "count": {
+            "description": "当日观众发言条数",
+            "title": "Count",
+            "type": "integer"
+          },
+          "day": {
+            "description": "本地日期（YYYY-MM-DD）",
+            "title": "Day",
+            "type": "string"
+          }
+        },
+        "required": [
+          "day",
+          "count"
+        ],
+        "title": "ActivityDayPoint",
+        "type": "object"
+      },
+      "ActivityDaysResponse": {
+        "description": "观众逐日发言计数（本地日连续序列，无消息的日子补零，日期正序）。",
+        "properties": {
+          "days": {
+            "description": "回看天数",
+            "title": "Days",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityDayPoint"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "days",
+          "items"
+        ],
+        "title": "ActivityDaysResponse",
+        "type": "object"
+      },
       "AgentCancelTaskRequest": {
         "description": "任务硬取消请求体（理由可选，随停手通知原文转给执行 Agent）",
         "properties": {
@@ -7352,6 +7396,12 @@
             ],
             "title": "Account Id"
           },
+          "avatar_url": {
+            "default": "",
+            "description": "头像图床 URL；空串回退首字圆徽",
+            "title": "Avatar Url",
+            "type": "string"
+          },
           "candidate": {
             "anyOf": [
               {
@@ -7372,6 +7422,18 @@
               }
             ],
             "title": "Candidate Account Id"
+          },
+          "candidate_avatar_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "候选观众头像；候选不存在为 None",
+            "title": "Candidate Avatar Url"
           },
           "candidate_interaction_count": {
             "default": 0,
@@ -14974,6 +15036,12 @@
             "description": "平台账号 ID（B 站 uid）",
             "title": "Account Id"
           },
+          "avatar_url": {
+            "default": "",
+            "description": "头像图床 URL；空串回退首字圆徽",
+            "title": "Avatar Url",
+            "type": "string"
+          },
           "first_seen_ms": {
             "anyOf": [
               {
@@ -15308,6 +15376,12 @@
             "description": "来过的正式直播场次数（历史累计）",
             "title": "Sessions Count",
             "type": "integer"
+          },
+          "simulated": {
+            "default": false,
+            "description": "该观众是否为模拟观众",
+            "title": "Simulated",
+            "type": "boolean"
           },
           "user_id": {
             "description": "代表外部 ID（账号 ID 优先，其次开放平台 ID；没有真实 ID 时为空）",
@@ -25208,6 +25282,18 @@
             }
           },
           {
+            "description": "为 true 时排除模拟观众；默认不过滤",
+            "in": "query",
+            "name": "exclude_simulated",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "为 true 时排除模拟观众；默认不过滤",
+              "title": "Exclude Simulated",
+              "type": "boolean"
+            }
+          },
+          {
             "in": "query",
             "name": "limit",
             "required": false,
@@ -25519,6 +25605,63 @@
           }
         },
         "summary": "Get Viewer",
+        "tags": [
+          "Viewers"
+        ]
+      }
+    },
+    "/api/v1/viewers/{viewer_id}/activity-days": {
+      "get": {
+        "description": "观众逐日发言计数（本地日连续序列，无消息的日子补零；档案页热力图数据源）。",
+        "operationId": "viewer_activity_days_api_v1_viewers__viewer_id__activity_days_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "viewer_id",
+            "required": true,
+            "schema": {
+              "title": "Viewer Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "回看天数",
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 90,
+              "description": "回看天数",
+              "maximum": 365,
+              "minimum": 7,
+              "title": "Days",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityDaysResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Viewer Activity Days",
         "tags": [
           "Viewers"
         ]

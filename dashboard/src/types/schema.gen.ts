@@ -4480,6 +4480,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/viewers/{viewer_id}/activity-days": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Viewer Activity Days
+         * @description 观众逐日发言计数（本地日连续序列，无消息的日子补零；档案页热力图数据源）。
+         */
+        get: operations["viewer_activity_days_api_v1_viewers__viewer_id__activity_days_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/viewers/{viewer_id}/contributions": {
         parameters: {
             query?: never;
@@ -4689,6 +4709,35 @@ export interface components {
             kind: string;
             /** Name */
             name: string;
+        };
+        /**
+         * ActivityDayPoint
+         * @description 单个本地日的观众发言条数。
+         */
+        ActivityDayPoint: {
+            /**
+             * Count
+             * @description 当日观众发言条数
+             */
+            count: number;
+            /**
+             * Day
+             * @description 本地日期（YYYY-MM-DD）
+             */
+            day: string;
+        };
+        /**
+         * ActivityDaysResponse
+         * @description 观众逐日发言计数（本地日连续序列，无消息的日子补零，日期正序）。
+         */
+        ActivityDaysResponse: {
+            /**
+             * Days
+             * @description 回看天数
+             */
+            days: number;
+            /** Items */
+            items: components["schemas"]["ActivityDayPoint"][];
         };
         /**
          * AgentCancelTaskRequest
@@ -9529,9 +9578,20 @@ export interface components {
         PendingViewerItem: {
             /** Account Id */
             account_id?: string | null;
+            /**
+             * Avatar Url
+             * @description 头像图床 URL；空串回退首字圆徽
+             * @default
+             */
+            avatar_url: string;
             candidate?: components["schemas"]["ViewerBrief"] | null;
             /** Candidate Account Id */
             candidate_account_id?: string | null;
+            /**
+             * Candidate Avatar Url
+             * @description 候选观众头像；候选不存在为 None
+             */
+            candidate_avatar_url?: string | null;
             /**
              * Candidate Interaction Count
              * @default 0
@@ -14172,6 +14232,12 @@ export interface components {
              */
             account_id?: string | null;
             /**
+             * Avatar Url
+             * @description 头像图床 URL；空串回退首字圆徽
+             * @default
+             */
+            avatar_url: string;
+            /**
              * First Seen Ms
              * @description 明细表中最早出现时刻；无明细为 NULL
              */
@@ -14364,6 +14430,12 @@ export interface components {
              * @default 0
              */
             sessions_count: number;
+            /**
+             * Simulated
+             * @description 该观众是否为模拟观众
+             * @default false
+             */
+            simulated: boolean;
             /**
              * User Id
              * @description 代表外部 ID（账号 ID 优先，其次开放平台 ID；没有真实 ID 时为空）
@@ -20980,6 +21052,8 @@ export interface operations {
                 order_dir?: string;
                 /** @description 活跃时段过滤：today=今日零点后 / week=近 7 天；不传返回全部 */
                 active_within?: string | null;
+                /** @description 为 true 时排除模拟观众；默认不过滤 */
+                exclude_simulated?: boolean;
                 limit?: number;
                 offset?: number;
             };
@@ -21178,6 +21252,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeleteViewerResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    viewer_activity_days_api_v1_viewers__viewer_id__activity_days_get: {
+        parameters: {
+            query?: {
+                /** @description 回看天数 */
+                days?: number;
+            };
+            header?: never;
+            path: {
+                viewer_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityDaysResponse"];
                 };
             };
             /** @description Validation Error */
