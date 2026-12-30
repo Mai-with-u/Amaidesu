@@ -100,6 +100,84 @@ def test_format_brief_extension_rewrites_promise_tags_and_deduplicates_self_bran
     assert "【跨端还惦记的公开约定】" not in overlapping_other
 
 
+def test_format_brief_extension_appends_source_group_note_only_when_present() -> None:
+    """约定带来源群时在分支标注后追加群标注；来源群为空（旧服务端/非群聊来源）保持原样不显示。"""
+    rendered = format_brief_extension(
+        stable_brief="",
+        open_promises=[
+            CachedPromiseEntry(
+                anchor_id=51,
+                content="开播后给群友发翻新完成的截图",
+                status="open",
+                source_branch="maibot",
+                source_group="某开发群",
+            ),
+            CachedPromiseEntry(
+                anchor_id=52,
+                content="下次直播示范新皮肤",
+                status="open",
+                source_branch="amaidesu",
+            ),
+            CachedPromiseEntry(
+                anchor_id=53,
+                content="周末在群里发新歌单",
+                status="open",
+                source_branch="maibot",
+                source_group="",
+            ),
+        ],
+        save_brief="",
+        current_branch_id="amaidesu",
+    )
+    assert "- 跨端约#51（来自maibot，群「某开发群」）：开播后给群友发翻新完成的截图" in rendered
+    # 不来自群聊或来源群为空的条目不显示群标注，分支标注原样保留
+    assert "- 跨端约#53（来自maibot）：周末在群里发新歌单" in rendered
+    assert "跨端约#52" not in rendered  # 本端（amaidesu）条目照旧被回流过滤剔除
+
+
+async def test_checkout_keeps_source_group_and_tolerates_missing_field(tmp_path: Path) -> None:
+    """签出响应解析来源群字段；服务端未升级未返回该字段时缓存为空串且注入文本不显示群标注。"""
+    bus = EventBus()
+    client = StubMaiGOClient(
+        checkout_response={
+            "checkout_id": "chk-src-group",
+            "brief_etag": "etag-src",
+            "stable_brief": "",
+            "live_context": "",
+            "open_promises": [
+                {
+                    "id": 61,
+                    "content": "开播后给群友发翻新完成的截图",
+                    "status": "open",
+                    "source_branch": "maibot",
+                    "source_group": "某开发群",
+                },
+                # 服务端未升级时没有 source_group 字段，解析不得报错
+                {"id": 62, "content": "周末在群里发新歌单", "status": "open", "source_branch": "maibot"},
+            ],
+            "topic_cards": [],
+            "person_directory": [],
+            "save_brief": "",
+        }
+    )
+    bridge = make_bridge(bus, client, sse_enabled=False)
+    try:
+        assert await bridge.lifecycle.ensure_checked_out(
+            LiveStartedPayload(live_session_id=401, kind=SESSION_KIND_LIVE)
+        )
+        with_group = bridge.agent_view.get_open_promise(61)
+        assert with_group is not None and with_group.source_group == "某开发群"
+        without_group = bridge.agent_view.get_open_promise(62)
+        assert without_group is not None and without_group.source_group == ""
+
+        ext = bridge.agent_view.render_brief_extension()
+        assert "（来自maibot，群「某开发群」）" in ext
+        assert "（来自maibot）：" in ext
+        assert "群「" in ext and ext.count("群「") == 1
+    finally:
+        await bridge.lifecycle.stop()
+
+
 async def test_resolve_promise_http_immediate_and_offline_fallback(tmp_path: Path) -> None:
     """HttpMaiGOClient.resolve_promise 直连端点正确；Bridge 在线即同步摘除简报，离线转下播兜底。"""
     seen_requests: List[Tuple[str, Dict[str, Any]]] = []

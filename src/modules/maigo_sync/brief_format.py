@@ -230,7 +230,11 @@ def format_brief_extension(
         lines = ["【跨端还惦记的公开约定】"]
         for prom in extra_promises:
             branch = prom.source_branch.strip() or "其他分支"
-            lines.append(f"- 跨端约#{prom.anchor_id}（来自{branch}）：{prom.content.strip()}")
+            # 来源群非空时随分支一并标注，让她交付委托成果（如发照片）时能对照频道名录选对目标群；
+            # 服务端未升级或约定不来自群聊时为空，保持原有分支标注不变
+            group = prom.source_group.strip()
+            source_note = f"（来自{branch}，群「{group}」）" if group else f"（来自{branch}）"
+            lines.append(f"- 跨端约#{prom.anchor_id}{source_note}：{prom.content.strip()}")
         sections.append("\n".join(lines))
 
     cleaned_save = _rewrite_cross_branch_promise_refs(save_brief.strip())

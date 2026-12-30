@@ -537,6 +537,7 @@ class CheckoutCoordinator:
                 status=str(item.get("status") or "open"),
                 source_branch=str(item.get("source_branch") or ""),
                 save_id=item.get("save_id"),
+                source_group=str(item.get("source_group") or ""),
             )
             for item in (raw.get("open_promises") or ())
             if isinstance(item, dict)

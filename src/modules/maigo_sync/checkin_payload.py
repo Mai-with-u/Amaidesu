@@ -82,6 +82,8 @@ class CachedPromiseEntry:
     status: str
     source_branch: str
     save_id: Optional[str] = None
+    # 来源群：服务端记录的约定来源群名；服务端未升级或非群聊来源时为空串
+    source_group: str = ""
 
 
 @dataclass
