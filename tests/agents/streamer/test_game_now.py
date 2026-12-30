@@ -443,6 +443,37 @@ async def test_agent_goal_results_surface_last_step_output() -> None:
     assert "成了：收集橡木→按顺序做完了全部 2 步，产出 minecraft:oak_log×5" in rendered
 
 
+async def test_fresh_context_for_rethink_carries_latest_goal_results() -> None:
+    """开口前发现台词与刚到的信息矛盾、退回重想时，附带最新的近期目标成败行：
+    刚落地的终态就在眼前，不按旧印象把做成的目标说成还在等。"""
+    records = TaskRecords()
+    records.register(
+        task_id="maicraft-goal-31",
+        provider="maicraft",
+        tool="maicraft_execute",
+        initiator="minecraft",
+        executor="maicraft",
+        source="provider",
+        snapshot={"purpose": "把营地的门装好"},
+    )
+    records.update(
+        "maicraft-goal-31",
+        "succeeded",
+        snapshot={"purpose": "把营地的门装好", "result_status": "done"},
+        summary="把营地的门装好了",
+    )
+    agent = make_streamer_agent(task_records=records, round_executor=FakeRoundExecutor({"speech": "好"}))
+    ctx = await agent._fresh_context_since_open(now_ms() - _MINUTE)
+    assert "近期目标成败（只认成了算做完）" in ctx["latest_goal_results"]
+    # 摘要里已含用途原文时只留摘要（既有去重口径），"成了"的判定与去向都在行里
+    assert "成了：把营地的门装好了（刚刚）" in ctx["latest_goal_results"]
+
+    # 没有目标记录时不塞空行：该键整个省略
+    empty_agent = make_streamer_agent(task_records=TaskRecords(), round_executor=FakeRoundExecutor({"speech": "好"}))
+    empty_ctx = await empty_agent._fresh_context_since_open(now_ms() - _MINUTE)
+    assert "latest_goal_results" not in empty_ctx
+
+
 def test_goal_results_preserve_inventory_reading_before_location() -> None:
     goal = GoalResultLine(
         at_ms=_NOW,

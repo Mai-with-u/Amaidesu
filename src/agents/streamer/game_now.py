@@ -35,6 +35,7 @@ __all__ = [
     "GoalResultLine",
     "actual_doing_map",
     "goal_results_from_tasks",
+    "goal_results_row",
     "render_game_now",
     "scrub_game_readings",
 ]
@@ -251,7 +252,7 @@ def render_game_now(
         reading = now.agents.get(delegation.agent, AgentNow())
         rows.extend(_delegation_rows(delegation, status_provider, reading, current_ms))
     goal_limit = _GOAL_RESULTS_WITH_DELEGATION_MAX if rows else _GOAL_RESULTS_MAX
-    goal_row = _goal_results_row(now.goal_results, current_ms, limit=goal_limit)
+    goal_row = goal_results_row(now.goal_results, current_ms, limit=goal_limit)
     if goal_row:
         rows.append(goal_row)
     chat = _self_chat_row(now.self_chat, current_ms)
@@ -299,13 +300,17 @@ def _delegation_rows(
     return rows
 
 
-def _goal_results_row(
+def goal_results_row(
     items: Tuple[GoalResultLine, ...],
     current_ms: int,
     *,
     limit: int = _GOAL_RESULTS_MAX,
 ) -> str:
-    """最近几条游戏目标结果紧凑清单（成了 / 做了一半 / 没成 / 取消了），按整块预算截断条数。"""
+    """最近几条游戏目标结果紧凑清单（成了 / 做了一半 / 没成 / 取消了），按整块预算截断条数。
+
+    除了【游戏那边此刻】整块，开口前发现台词与刚到的信息矛盾、退回重想时也单取这一行
+    （``_fresh_context_since_open``）：刚落地的终态常就是矛盾根源。
+    """
     recent = [item for item in items if current_ms - item.at_ms <= _GOAL_RESULTS_WINDOW_MS][-limit:]
     if not recent:
         return ""

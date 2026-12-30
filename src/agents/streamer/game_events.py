@@ -43,7 +43,7 @@ from .mouth_reconcile import (
 )
 from .scene_card import brief_of
 from .game_timeline import GameTimeline
-from .game_now import AgentNow, GameNow, goal_results_from_tasks
+from .game_now import AgentNow, GameNow, goal_results_from_tasks, goal_results_row
 
 if TYPE_CHECKING:
     from src.modules.events.payloads.tasks import TaskChangedPayload
@@ -586,11 +586,22 @@ class StreamerGameEventsMixin:
         )
 
     async def _fresh_context_since_open(self, since_ms: int) -> Dict[str, Any]:
-        """决策台词因与即时反应或新现场矛盾退回重想时，附上本回合开窗后即时反应说的话、待写新事件与最新一句话现场。"""
+        """决策台词因与即时反应或新现场矛盾退回重想时，附上本回合开窗后即时反应说的话、待写新事件与最新一句话现场。
+
+        同时带上最新的近期目标成败行：矛盾常出在刚落地的终态（刚做成的目标她还说"还在等"），
+        重想那一步直接看到记录里刚写下的成败，不再按旧印象重说一遍。
+        """
         ctx: Dict[str, Any] = {
             "mouth_just_said": [entry.text for entry in self._spoken_log.mouth_since(since_ms)],
             "latest_game_events": self._game_timeline.pending_lines()[-8:],
         }
+        current = now_ms()
+        goal_row = goal_results_row(
+            goal_results_from_tasks(self._task_records, current_ms=current, exclude_initiator=self.name),
+            current,
+        )
+        if goal_row:
+            ctx["latest_goal_results"] = goal_row
         scene = await self._read_scene_brief()
         if scene:
             ctx["latest_scene"] = scene
