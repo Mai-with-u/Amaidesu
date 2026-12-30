@@ -5,6 +5,7 @@ import type {
   ForgetListCountResponse,
   ForgetListRemoveResponse,
   PendingViewersResponse,
+  ViewerActivityDays,
   ViewerContributions,
   ViewerDeleteResponse,
   ViewerDetail,
@@ -30,6 +31,8 @@ export const viewersApi = {
     order_by?: string;
     order_dir?: 'ASC' | 'DESC';
     active_within?: 'today' | 'week';
+    /** 为 true 时排除模拟观众；不传（默认）不过滤 */
+    exclude_simulated?: boolean;
     limit?: number;
     offset?: number;
   }) => api.get<ViewerListResponse>('/viewers', { params }),
@@ -41,6 +44,9 @@ export const viewersApi = {
   contributions: (viewerId: number, params?: { limit?: number }) =>
     api.get<ViewerContributions>(`/viewers/${viewerId}/contributions`, { params }),
   sessions: (viewerId: number) => api.get<ViewerSessionsResponse>(`/viewers/${viewerId}/sessions`),
+  /** 逐日发言计数（本地日连续序列，档案页活跃热力图数据源） */
+  getActivityDays: (viewerId: number, params?: { days?: number }) =>
+    api.get<ViewerActivityDays>(`/viewers/${viewerId}/activity-days`, { params }),
   pending: (params?: { limit?: number; offset?: number }) =>
     api.get<PendingViewersResponse>('/viewers/pending', { params }),
   merge: (viewerId: number, targetViewerId: number) =>

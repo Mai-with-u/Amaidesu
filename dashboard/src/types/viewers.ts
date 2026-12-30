@@ -13,6 +13,8 @@ export interface ViewerListItem {
   /** 头像图床 URL（如 B 站 uface）；空串表示未采集到，回退首字圆徽 */
   avatar_url: string;
   link_status: ViewerLinkStatus;
+  /** 该观众是否为模拟观众（回放造的数据） */
+  simulated: boolean;
   message_count: number;
   gift_count: number;
   replied_count: number;
@@ -36,6 +38,18 @@ export interface ViewerListResponse {
 export interface DailyDanmakuPoint {
   day: string;
   count: number;
+}
+
+/** 逐日发言计数点（本地日期 YYYY-MM-DD，无消息的日子补零） */
+export interface ActivityDayPoint {
+  day: string;
+  count: number;
+}
+
+/** 观众逐日发言计数（连续序列，日期正序；档案页热力图数据源） */
+export interface ViewerActivityDays {
+  days: number;
+  items: ActivityDayPoint[];
 }
 
 /** 互动分析聚合（GET /api/v1/viewers/insights）；活跃分桶互斥 */
@@ -84,6 +98,8 @@ export interface ViewerDetail {
   /** 发出 open_id 的开放平台应用；空串 = 存量数据不明 */
   open_app_id: string | null;
   user_name: string;
+  /** 头像图床 URL（如 B 站 uface）；空串表示未采集到，回退首字圆徽 */
+  avatar_url: string;
   /** 用过的昵称（含当前昵称），最近在前 */
   names: ViewerNameItem[];
   link_status: ViewerLinkStatus;
@@ -174,6 +190,8 @@ export interface PendingViewerItem {
   viewer_id: number;
   platform: string;
   user_name: string;
+  /** 头像图床 URL（如 B 站 uface）；空串表示未采集到，回退首字圆徽 */
+  avatar_url: string;
   account_id: string | null;
   open_id: string | null;
   message_count: number;
@@ -184,6 +202,8 @@ export interface PendingViewerItem {
   candidate: ViewerBrief | null;
   candidate_account_id: string | null;
   candidate_open_id: string | null;
+  /** 候选观众头像；候选已不存在为 null */
+  candidate_avatar_url: string | null;
   /** 老观众最近一次以该昵称出现的时刻 */
   candidate_name_seen_ms: number;
   candidate_message_count: number;
