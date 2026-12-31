@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, List, Optional
 
 from src.modules.agents.photo_sink import DEFAULT_TTL_MS, format_photo_id
@@ -41,7 +41,8 @@ class StashedPhoto:
     source: str
     saved_path: str
     created_at_ms: int
-    note_id: int = 0
+    # 留空待选，零为主动分享，正数为原始委托编号。
+    note_id: Optional[int] = None
 
 
 class SharedPhotoBuffer:
@@ -76,7 +77,7 @@ class SharedPhotoBuffer:
         summary: str = "",
         source: str = "photograph",
         saved_path: str = "",
-        note_id: int = 0,
+        note_id: Optional[int] = None,
     ) -> Optional[str]:
         """缓存一张干净游戏截图并返回短编号 ``photo_N``；格式不合法或超限时返回 None。"""
         if not image_bytes or len(image_bytes) > self._max_bytes:
@@ -92,6 +93,10 @@ class SharedPhotoBuffer:
         if clean_path:
             for existing in self._items.values():
                 if existing.saved_path == clean_path:
+                    if existing.image_bytes != image_bytes:
+                        continue
+                    if note_id is not None and not self.bind(existing.photo_id, note_id):
+                        return None
                     return existing.photo_id
 
         self._seq += 1
@@ -120,6 +125,19 @@ class SharedPhotoBuffer:
         self._prune(now)
         return self._items.get(key)
 
+    def purpose_of(self, photo_id: str) -> Optional[int]:
+        photo = self.get(photo_id)
+        return photo.note_id if photo else None
+
+    def bind(self, photo_id: str, note_id: int) -> bool:
+        """首次选定分享用途后保持归属，重复回调和并发外发都不能换单。"""
+        photo = self.get(photo_id)
+        if not photo or photo.note_id not in (None, note_id):
+            return False
+        if photo.note_id is None:
+            self._items[photo.photo_id] = replace(photo, note_id=note_id)
+        return True
+
     def list_recent(self) -> List[Dict[str, Any]]:
         """返回当前仍有效的可分享截图摘要清单（从新到旧）。"""
         now = int(self._clock_ms())
@@ -129,6 +147,7 @@ class SharedPhotoBuffer:
                 "photo_id": item.photo_id,
                 "summary": item.summary,
                 "source": item.source,
+                "note_id": item.note_id,
                 "size_bytes": len(item.image_bytes),
             }
             for item in reversed(self._items.values())

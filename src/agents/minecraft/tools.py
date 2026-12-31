@@ -429,6 +429,10 @@ def build_chat_send_spec() -> ToolSpec:
             "type": "object",
             "properties": {
                 "text": {"type": "string", "description": "要发进游戏公屏的一句话"},
+                "reply_player": {
+                    "type": "string",
+                    "description": "点名回复的游戏账号，程序核对在服依据并在正文前补上原名。普通广播省略。",
+                },
             },
             "required": ["text"],
             "additionalProperties": False,
@@ -689,7 +693,7 @@ class MinecraftToolProvider(GameToolProvider):
     # 主播看一眼：由 Agent 读观察并精简成叙事视图（未注入时不提供该工具）
     glance_reader: Optional[Callable[[], Awaitable[Dict[str, Any]]]] = None
     # 主播直发游戏公屏：由 Agent 复用自己的 chat 能力执行器并确认交出去（未注入时不提供该工具）
-    chat_sender: Optional[Callable[[str], Awaitable[Dict[str, Any]]]] = None
+    chat_sender: Optional[Callable[[str, str], Awaitable[Dict[str, Any]]]] = None
     # 按名读技能正文（旧只读回调，兼容保留）与完整读写修订技能处理器（优先使用）
     skill_reader: Optional[Callable[[str], Awaitable[Dict[str, Any]]]] = None
     skill_handler: Optional[Callable[[Dict[str, Any]], Awaitable[Dict[str, Any]]]] = None
@@ -884,7 +888,7 @@ class MinecraftToolProvider(GameToolProvider):
 
     async def _invoke_chat_send(self, args: Dict[str, Any]) -> Dict[str, Any]:
         assert self.chat_sender is not None  # 处理器表按回调在册建表
-        return await self.chat_sender(str(args.get("text", "")))
+        return await self.chat_sender(str(args.get("text", "")), str(args.get("reply_player") or "").strip())
 
     async def _invoke_skill(self, args: Dict[str, Any]) -> Dict[str, Any]:
         if self.skill_handler is not None:

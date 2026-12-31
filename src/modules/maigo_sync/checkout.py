@@ -115,6 +115,7 @@ class LiveRuntimeState:
         self.active_signals: Dict[int, LiveSignalEntry] = {}
         # 群标识只在传输时使用，不放进交给模型的便条和回执。
         self.reply_groups: Dict[int, str] = {}
+        self.pending_uploads: Dict[tuple[int, str, str], str] = {}
         self.outgoing_posts: Dict[int, Dict[str, Any]] = {}
         # 发送被拒时还没有外发编号，只能按原便条和本地照片编号核对。
         self.unqueued_photos: Dict[int, Set[str]] = {}
@@ -349,6 +350,7 @@ class CheckoutCoordinator:
         self._live.last_signal_id = 0
         self._live.active_signals.clear()
         self._live.reply_groups.clear()
+        self._live.pending_uploads.clear()
         self._live.outgoing_posts.clear()
         self._live.unqueued_photos.clear()
         self._live.delivered_signal_ids.clear()

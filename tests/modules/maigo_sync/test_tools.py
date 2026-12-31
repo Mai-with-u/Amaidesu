@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -219,6 +220,7 @@ async def test_photo_buffer_ttl_dedup_upload_and_idea_signal_isolation() -> None
             },
             {
                 "id": 32,
+                "source_scope": "group:demo",
                 "kind": "action",
                 "requester": "群友丁",
                 "content": "把铁锭放进二号箱",
@@ -233,18 +235,22 @@ async def test_photo_buffer_ttl_dedup_upload_and_idea_signal_isolation() -> None
         assert [s.id for s in bridge.agent_view.open_live_signals()] == [32]
 
         provider = MaiGOToolProvider(bridge.agent_view, lead_agent_provider=lambda: "minecraft")
+        pending = await provider.invoke(
+            ToolInvocation(tool_name="post_to_group", arguments={"content": "看看", "photo_id": pid_post})
+        )
+        assert not pending.success and "share_photo" in pending.error_message and not client.uploaded
         # 晒图发群：先上传拿 media_id，再附带在 from_live post 信令里
         post_res = await provider.invoke(
             ToolInvocation(
                 tool_name="post_to_group",
-                arguments={"content": "快看我刚试飞的飞艇！", "photo_id": pid_post},
+                arguments={"content": "快看我刚试飞的飞艇！", "photo_id": pid_post, "share_photo": True},
             )
         )
         assert post_res.success is True
         assert len(client.uploaded) == 1
         assert client.posted_signals[-1][1]["media_id"].endswith(".jpg")
 
-        # 带图结单：上传另一张图并随 patch_signal 发回原群
+        # 带图结单先投递原群，等待发送回执。
         upd_res = await provider.invoke(
             ToolInvocation(
                 tool_name="update_note",
@@ -253,7 +259,9 @@ async def test_photo_buffer_ttl_dedup_upload_and_idea_signal_isolation() -> None
         )
         assert upd_res.success is True
         assert len(client.uploaded) == 2
-        assert client.signal_patches[-1][2]["media_id"].endswith(".jpg")
+        assert client.posted_signals[-1][1]["media_id"].endswith(".jpg")
+        assert client.posted_signals[-1][1]["reply_to_signal_id"] == 32
+        assert not any(patch.get("status") == "done" for _, _, patch in client.signal_patches)
 
         # 超过 5 分钟 TTL 后再引用旧 photo_id 应明确拒收并提示
         now_val += 301_000
@@ -579,7 +587,12 @@ async def test_note_photo_returns_to_source_before_completion(tmp_path: Path) ->
         group = "A" * 32
         client.pending_signals = [
             {"id": i, "content": "请发全图和近景", "source_scope": scope, "reply_back": i != 43, "kind": "action"}
-            for i, scope in [(41, "group:" + group), (42, "stream:other"), (43, "group:" + group)]
+            for i, scope in [
+                (41, "group:" + group),
+                (42, "stream:other"),
+                (43, "group:" + group),
+                (44, "group:" + group),
+            ]
         ]
         await view.pull_pending_signals()
         photo = view.photo_buffer.stash(b"\xff\xd8\xff\xe0" + b"photo" * 50, note_id=41)
@@ -592,20 +605,24 @@ async def test_note_photo_returns_to_source_before_completion(tmp_path: Path) ->
         assert not wrong.success and "#41" in wrong.error_message
         premature = await view.update_live_signal(41, status="done", result="图发到原群了")
         assert not premature["ok"] and not client.signal_patches
-        for invalid in (42, 43, 44):
+        for invalid in (42, 43, 44, 999):
             assert not (await view.update_live_signal(invalid, status="reply", result="全图", photo_id=photo))["ok"]
+        assert not (await view.update_live_signal(42, status="done", result="全图", photo_id=photo))["ok"]
+        assert not (await view.update_live_signal(41, status="deferred", result="延期", photo_id=photo))["ok"]
         assert not client.uploaded_media and not client.posted_signals
         args = {"signal_id": 41, "status": "reply", "result": "全图", "photo_id": photo}
         res = await provider.invoke(ToolInvocation(tool_name="update_note", arguments=args))
         assert res.success and group not in res.content and "pending" in res.content
         checkout, payload = client.posted_signals[0]
         assert payload["target_scope"] == group and payload["media_id"] == "media-1"
+        assert payload["reply_to_signal_id"] == 41
         assert not (await view.update_live_signal(41, status="done", result="发完了"))["ok"]
         assert (await view.update_live_signal(41, status="reply", result="改配文", photo_id=photo))["ok"]
         assert len(client.posted_signals) == 1
         client.outbound_signals = [
             {
                 **payload,
+                "source_scope": "signal:41",
                 "id": 501,
                 "checkout_id": checkout,
                 "status": "done",
@@ -617,6 +634,7 @@ async def test_note_photo_returns_to_source_before_completion(tmp_path: Path) ->
         for key, other in (
             ("media_id", "other"),
             ("target_scope", "wrong"),
+            ("source_scope", "signal:44"),
             ("reply_note", ""),
             ("checkout_id", "old"),
         ):
@@ -627,5 +645,68 @@ async def test_note_photo_returns_to_source_before_completion(tmp_path: Path) ->
         assert checked["deliveries"][0]["status"] == "sent" and group not in str(checked)
         assert (await view.update_live_signal(41, status="done", result="已交付"))["ok"]
         assert not (await view.update_live_signal(41, status="reply", result="重复", photo_id=photo))["ok"]
+    finally:
+        await bridge.lifecycle.stop()
+
+
+async def test_photo_retries_reuse_queue_entry_and_keep_first_note(tmp_path: Path) -> None:
+    client = StubMaiGOClient()
+    bridge = make_bridge(EventBus(), client, setup=True, sse_enabled=False, pending_log_path=tmp_path / "pending.jsonl")
+    try:
+        assert await bridge.lifecycle.ensure_checked_out(
+            LiveStartedPayload(live_session_id=773, kind=SESSION_KIND_LIVE)
+        )
+        view = bridge.agent_view
+        client.pending_signals = [
+            {"id": i, "kind": "action", "content": "请发图", "source_scope": "group:demo"} for i in (21, 22)
+        ]
+        await view.pull_pending_signals()
+        photo = view.photo_buffer.stash(bytes.fromhex("ffd8ff") + b"photo" * 30)
+        assert photo
+        client.lose_next_post_response = True
+        assert not (await view.update_live_signal(21, status="reply", result="第一张", photo_id=photo))["ok"]
+        assert not (await view.update_live_signal(22, status="reply", result="另一单", photo_id=photo))["ok"]
+        assert not (await view.update_live_signal(21, status="done", result="已经交了"))["ok"]
+        results = await asyncio.gather(
+            *(view.update_live_signal(21, status="reply", result=body, photo_id=photo) for body in ("再试", "再确认"))
+        )
+        assert all(r["ok"] and r["post_id"] == 501 for r in results)
+        assert len(client.uploaded_media) == len(client.posted_signals) == 1
+        assert not view.photo_buffer.bind(photo, 0)
+        assert not (await view.post_board_message(content="发错地方", targets=["maibot"], photo_id=photo))["ok"]
+    finally:
+        await bridge.lifecycle.stop()
+
+
+async def test_older_missing_receipt_cannot_hide_newer_photo(tmp_path: Path) -> None:
+    """第一条仍未送达，之后超过一页的回执仍须可见。"""
+    client = StubMaiGOClient()
+    bridge = make_bridge(EventBus(), client, setup=True, sse_enabled=False, pending_log_path=tmp_path / "pending.jsonl")
+    try:
+        assert await bridge.lifecycle.ensure_checked_out(
+            LiveStartedPayload(live_session_id=779, kind=SESSION_KIND_LIVE)
+        )
+        view = bridge.agent_view
+        for i in range(52):
+            target = f"channel-{i}"
+            photo = view.photo_buffer.stash(bytes.fromhex("ffd8ff") + bytes([i]) * 40, note_id=0)
+            assert photo
+            result = await view.post_to_group(content="照片", group_target=target, photo_id=photo)
+            assert result["ok"]
+            checkout, payload = client.posted_signals[-1]
+            if i:
+                client.outbound_signals.append(
+                    {
+                        **payload,
+                        "id": result["post_id"],
+                        "status": "done",
+                        "checkout_id": checkout,
+                        "reply_note": "图片已发送",
+                        "notified_at_ms": 123,
+                    }
+                )
+        checked = await view.check_cross_branch_messages()
+        assert checked["deliveries"][-1]["post_id"] == 552
+        assert checked["deliveries"][-1]["status"] == "sent"
     finally:
         await bridge.lifecycle.stop()

@@ -264,7 +264,11 @@ class GameWork:
         decision: dict[int, Record] | None = None,
     ) -> Record:
         key = uuid4().hex
-        wire = {k: v for k, v in args.items() if k not in ("owner_key", "target_key", "request_key", "work_role")}
+        wire = {
+            k: v
+            for k, v in args.items()
+            if k not in ("owner_key", "target_key", "request_key", "work_role", "photo_for")
+        }
         if wire.get("play_id", self.play) != self.play:
             raise ValueError("角色已换现场，请重新查看目标")
         wire.update(request_key=key, play_id=self.play)
@@ -308,6 +312,8 @@ class GameWork:
             operation=operation,
             source=source,
             role=purpose,
+            # 委托关系留在宿主的目标记录中，异步完成和重新查询共用它。
+            photo_for=args.get("photo_for"),
             arguments=wire,
             label=goal.get("purpose") or goal.get("ability") or operation,
             status="pending",
@@ -317,6 +323,13 @@ class GameWork:
         self._save("request", key, record)
         self.requests[key] = record
         return record
+
+    def photo_for(self, gid: int) -> int | None:
+        """完成时执行权已释放，按原始拍摄请求取用途，恢复或查询不改变归属。"""
+        for record in reversed(self.requests.values()):
+            if record["play"] == self.play and record["goal_id"] == gid and record["operation"] == "execute":
+                return record.get("photo_for")
+        return None
 
     def owner(self, gid: int) -> Record | None:
         return next(

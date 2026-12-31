@@ -100,6 +100,7 @@ class LiveSignalsCoordinator:
         self._warn = warn
         self._post_cooldown_ms = max(0, int(post_cooldown_ms))
         self._post_dedup_window_ms = max(0, int(post_dedup_window_ms))
+        self._group_locks: Dict[str, asyncio.Lock] = {}
         self._recent_posts: List[Tuple[int, str, str]] = []
         self._signal_handler: Optional[Callable[[LiveSignalEntry], Awaitable[bool]]] = None
         self._board_handler: Optional[Callable[[List[BoardMessageEntry]], Awaitable[bool]]] = None
@@ -268,13 +269,19 @@ class LiveSignalsCoordinator:
                 else "当前缓存池里没有有效截图，请先调用 maicraft:photograph 拍一张再发"
             )
             return None, f"找不到编号为 {cleaned} 的截图（可能已超过 {DEFAULT_TTL_MS // 60_000} 分钟过期）；{hint}"
-        if stashed.note_id and stashed.note_id in self._live.active_signals:
-            original = self._live.reply_groups.get(stashed.note_id)
-            if not original or self._live.reply_groups.get(note_id) != original:
+        if not note_id and stashed.note_id is None:
+            return None, "照片用途待选。QQ 委托用 reply 回原便条，确认主动分享时填 share_photo=true。"
+        if stashed.note_id == 0 and note_id:
+            return None, "这张图已选主动分享，请核对委托照片。"
+        if stashed.note_id:
+            # 同群也可能同时委托两件事，不能拿另一份委托的图交差。
+            if stashed.note_id != note_id or not self._live.reply_groups.get(note_id):
                 return (
                     None,
-                    f"这张照片关联便条 #{stashed.note_id}，目标与原群不符。请核对后用 maigo_update_note 的 reply 回原群。",
+                    f"这张照片关联便条 #{stashed.note_id}，请用 maigo_update_note 的 reply 回原群。",
                 )
+        if note_id and not self._photo_buffer.bind(cleaned, note_id):
+            return None, "照片已失效或与委托不符。"
         try:
             uploaded = await self._client.upload_media(stashed.image_bytes)
         except Exception as exc:  # noqa: BLE001 - 上传失败明确回报调用方，绝不静默丢图
@@ -304,7 +311,9 @@ class LiveSignalsCoordinator:
         async with lock:
             if self._live.active_state() is not state:
                 return {"ok": False, "error": "直播场次已经切换"}
-            if status == "reply" or (status in ("done", "accepted") and photo_id and sig_id in self._live.reply_groups):
+            if photo_id and status not in ("reply", "done", "accepted"):
+                return {"ok": False, "business": True, "error": "交图请单独回复原便条，延期和更正不附图。"}
+            if status == "reply" or photo_id:
                 # 带图办理先独立投递，回执确认前不把上层待办改成已完成。
                 return await self._reply_to_group(sig_id, result, photo_id)
             if status == "done" and (missing := self._live.unqueued_photos.get(sig_id)):
@@ -388,14 +397,11 @@ class LiveSignalsCoordinator:
             and not clean_photo
         ):
             return self._idempotent_signal_response(sig_id, status, clean_res)
-        media_id, upload_err = await self._upload_photo_for_signal(clean_photo, note_id=sig_id)
-        if upload_err is not None:
-            return {"ok": False, "error": upload_err}
         patch_body: Dict[str, Any] = {"status": status, "reply_note": clean_res}
         if correcting:
             patch_body["corrected_content"] = clean_res.removeprefix("更正：")
-        if media_id or correcting:
-            patch_body["media_id"] = media_id or ""
+        if correcting:
+            patch_body["media_id"] = ""
         try:
             updated = await self._client.patch_signal(
                 checkout_id,
@@ -418,6 +424,9 @@ class LiveSignalsCoordinator:
             if correcting:
                 # 更正后的交付要重新核对，旧图的收件情况不替代本次结果。
                 self._live.unqueued_photos.pop(sig_id, None)
+                for key in tuple(self._live.pending_uploads):
+                    if key[0] == sig_id:
+                        self._live.pending_uploads.pop(key)
                 for post in self._live.outgoing_posts.values():
                     if post["note_id"] == sig_id:
                         post["note_id"] = None
@@ -439,12 +448,10 @@ class LiveSignalsCoordinator:
             "status": status,
             "result": clean_res,
             "photo_id": clean_photo,
-            "media_id": media_id or "",
         }
         if status == "done":
             summary_hl = clean_res or (f"已完成：{entry.content}" if entry is not None else f"已完成便条 #{sig_id}")
             self._record_live_highlight(summary_hl)
-        photo_clause = "（已附带游戏截图，QQ 发送待确认）" if media_id else ""
         notify = updated.get("reply_back", True) and updated.get("notified_at_ms") is None
         resp: Dict[str, Any] = {
             "ok": True,
@@ -453,11 +460,9 @@ class LiveSignalsCoordinator:
             "result": clean_res,
             "message": (
                 f"便条 #{sig_id} 已更新为 {status}"
-                + (f"，已安排回传原群{photo_clause}。" if notify and status in ("done", "deferred") else "。")
+                + ("，已安排回传原群。" if notify and status in ("done", "deferred") else "。")
             ),
         }
-        if media_id:
-            resp["media_id"] = media_id
         # 登记本场结单/更新回执，供场内更正 tools 按 game_receipt 核对逐字片段。
         self._live.signal_update_receipts[sig_id]["message"] = resp["message"]
         self._record_live_receipt(resp["message"])
@@ -502,24 +507,42 @@ class LiveSignalsCoordinator:
         pending = [i for i, p in posts.items() if p["status"] == "pending"]
         if not state or not pending:
             return
-        try:
-            raw = await self._client.list_signals(
-                state.checkout_id, direction="from_live", after_id=min(pending) - 1, statuses=""
-            )
-        except Exception as exc:
-            self._warn.log("读取发群回执失败", exc)
-            return
-        if self._live.active_state() is not state:
-            return
-        for row in raw.get("signals", []):
+        # 最早一条未确认时，后来的发送结果可能已落在下一页。只取终态，查到本次最新编号即止。
+        cursor, last = min(pending) - 1, max(pending)
+        while cursor < last:
+            try:
+                raw = await self._client.list_signals(
+                    state.checkout_id, direction="from_live", after_id=cursor, statuses="done,expired"
+                )
+            except Exception as exc:
+                self._warn.log("读取发群回执失败", exc)
+                return
+            if self._live.active_state() is not state:
+                return
+            rows = raw.get("signals", [])
+            ids = [r["id"] for r in rows if isinstance(r, dict) and type(r.get("id")) is int and r["id"] > cursor]
+            if not ids:
+                return
+            self._apply_post_receipts(state.checkout_id, rows)
+            cursor = max(ids)
+            # 跳过本地没有待确认消息的区间。
+            remaining = [i for i in pending if i > cursor]
+            if remaining:
+                cursor = min(remaining) - 1
+
+    def _apply_post_receipts(self, checkout_id: str, rows: Sequence[Any]) -> None:
+        posts = self._live.outgoing_posts
+        for row in rows:
             if (
                 not isinstance(row, dict)
-                or row.get("checkout_id") != state.checkout_id
+                or row.get("checkout_id") != checkout_id
                 or row.get("direction") != "from_live"
             ):
                 continue
             post = posts.get(row.get("id"))
             if not post or post["status"] != "pending" or not row.get("notified_at_ms"):
+                continue
+            if post["note_id"] and row.get("source_scope") != f"signal:{post['note_id']}":
                 continue
             if row.get("target_scope") != post["target"] or (row.get("media_id") or "") != post["media_id"]:
                 continue
@@ -546,10 +569,22 @@ class LiveSignalsCoordinator:
         state = self._live.active_state()
         if state is None:
             return {"ok": False, "error": "当前未处于活跃直播签出状态，暂不可向副屏群聊发消息"}
+        target = (group_target or "").strip()
+        if len(target) > 120:
+            return {"ok": False, "business": True, "error": "目标群标识过长，请核对频道配置"}
+        # 两个决策者可能同时分享同一张图。只串行同一目标的提交，不等待 QQ 回执。
+        async with self._group_locks.setdefault(target, asyncio.Lock()):
+            if self._live.active_state() is not state:
+                return {"ok": False, "error": "场次已切换，未发群"}
+            return await self._post_locked(content, target, photo_id, note_id)
+
+    async def _post_locked(self, content: str, target: str, photo_id: str, note_id: int) -> Dict[str, Any]:
+        state = self._live.active_state()
+        if state is None:
+            return {"ok": False, "error": "场次已结束"}
         clean_text = " ".join((content or "").split()).strip()[:600]
         if not clean_text:
             return {"ok": False, "error": "发送内容不能为空", "business": True}
-        target = (group_target or "").strip()[:120]
         posts = self._live.outgoing_posts
         # 同一张图在同一份委托中改配文重试，复用原发送记录。明确失败后允许重发。
         retry_id = None
@@ -557,7 +592,12 @@ class LiveSignalsCoordinator:
         photo = self._photo_buffer.get(photo_id) if photo_id else None
         if photo is not None:
             # 只跟踪真正尝试发出的图。拍摄、选片和放弃构图都不产生交付义务。
-            origin = photo.note_id if photo.note_id in self._live.reply_groups else note_id
+            origin = photo.note_id if photo.note_id is not None else note_id
+            if origin and origin not in self._live.reply_groups:
+                return {"ok": False, "business": True, "error": f"请核实原便条 #{origin} 的来源和状态。"}
+            if note_id and photo.note_id is None:
+                # 选择原单后即保存用途，短期限频不应让下一次重试换单。
+                self._photo_buffer.bind(photo_id, note_id)
             if origin and not any(p["note_id"] == origin and p["photo_id"] == photo_id for p in posts.values()):
                 self._live.unqueued_photos.setdefault(origin, set()).add(photo_id)
             for i, post in posts.items():
@@ -601,9 +641,17 @@ class LiveSignalsCoordinator:
                     "error": f"这个群刚刚才发过消息，请等约 {wait_s} 秒后再发，避免连续刷屏",
                 }
             break
-        media_id, upload_err = await self._upload_photo_for_signal(photo_id, note_id=note_id)
-        if upload_err is not None:
-            return {"ok": False, "error": upload_err, "business": True}
+        # 上传和消息入队分两次请求。入队响应丢失时复用同一媒体和幂等键。
+        attempt = (note_id, target, photo_id)
+        media_id = self._live.pending_uploads.get(attempt) if photo else None
+        if not media_id:
+            media_id, upload_err = await self._upload_photo_for_signal(photo_id, note_id=note_id)
+            if upload_err is not None:
+                return {"ok": False, "error": upload_err, "business": True}
+            if self._live.active_state() is not state:
+                return {"ok": False, "error": "直播场次已切换，未提交群消息"}
+            if media_id:
+                self._live.pending_uploads[attempt] = media_id
         payload: Dict[str, Any] = {
             "direction": "from_live",
             "kind": "post",
@@ -614,17 +662,23 @@ class LiveSignalsCoordinator:
             "content": clean_text,
             "reply_back": False,
         }
+        if note_id:
+            payload["reply_to_signal_id"] = note_id
         if media_id:
             payload["media_id"] = media_id
+            payload["idempotency_key"] = f"photo:{media_id}"
         try:
             res = await self._client.post_signal(state.checkout_id, payload)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"发送群消息给 MaiGO 失败：{_format_exc(exc)}"}
         sig = res.get("signal") if isinstance(res, dict) else None
+        if isinstance(res, dict) and res.get("ok") is False:
+            return {"ok": False, "business": True, "error": str(res.get("message") or "MaiGO 拒绝此次群消息")}
         if not isinstance(sig, dict) or res.get("ok") is not True or not res.get("queued") or not sig.get("id"):
             return {"ok": False, "error": "MaiGO 未确认消息入队，发送结果未知"}
         if self._live.active_state() is not state:
             return {"ok": False, "error": "直播场次已切换，原场次发送结果尚未确认"}
+        self._live.pending_uploads.pop(attempt, None)
         self._recent_posts.append((now, target, norm_text))
         post_id = int(sig["id"])
         if retry_id is not None:
@@ -753,6 +807,10 @@ class LiveSignalsCoordinator:
         return {
             "ok": True,
             "open_notes": open_notes,
+            "photos": [
+                {"photo_id": photo["photo_id"], "photo_for": photo["note_id"]}
+                for photo in self._photo_buffer.list_recent()
+            ],
             "deliveries": [
                 {"post_id": i, "note_id": p["note_id"], "photo_id": p["photo_id"], "status": p["status"]}
                 for i, p in list(self._live.outgoing_posts.items())[-16:]

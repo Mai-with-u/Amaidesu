@@ -201,6 +201,7 @@ class ReplyInvoker:
         # 回的是本场更早一窗的观众弹幕（上一窗问的、这一窗才回）同样是在回观众，不是在回游戏里的玩家
         answers_viewer = answers_danmaku or has_paid_event or _viewer_message_in(args.get("target"), ctx.history)
         answering_player = "" if answers_viewer else self._reply_player_name(args, ctx)
+        sent_to_player = ctx.game_chat_sent or answering_player.casefold() in ctx.directed_chat_players
         # 本场已经提过的旧事又被点名、这句又不是在回人：先退回一次，让她换个话题。第 58 场 14 条旧事里
         # 8 条各提了两次，第二次全是冷场时主动点名的。每回合只退一次：退过还点名就照常说出去，免得一窗里
         # 接连被退、整窗哑掉；点名留着，这句照样记成提过、计进唠叨指标
@@ -223,7 +224,7 @@ class ReplyInvoker:
             answering_player
             and self._has_unanswered_player_chat(answering_player, ctx)
             and self._has_round_tool(GAME_CHAT_SEND_TOOL_NAME, ctx)
-            and not ctx.game_chat_sent
+            and not sent_to_player
             and not ctx.game_chat_bounced
             and outcome.steps < self.max_steps
         ):
@@ -373,16 +374,16 @@ class ReplyInvoker:
             self._recent_player_notes = mark_answered(
                 self._recent_player_notes,
                 answering_player,
-                include_chat=ctx.game_chat_sent,
+                include_chat=sent_to_player,
                 include_actions=True,
             )
             ctx.player_notes = mark_answered(
                 ctx.player_notes,
                 answering_player,
-                include_chat=ctx.game_chat_sent,
+                include_chat=sent_to_player,
                 include_actions=True,
             )
-            if ctx.game_chat_sent:
+            if sent_to_player:
                 ctx.answered_chat_players.add(answering_player)
         # 话说出口了才记下这轮的打算；表达失败或被净化丢弃的不算，观众没听到
         self.workbench.note_intent(
@@ -455,7 +456,11 @@ class ReplyInvoker:
             if name == GAME_CHAT_SEND_TOOL_NAME and self._is_game_chat_send_succeeded(result):
                 if ctx is None:
                     ctx = RoundContext()
-                ctx.game_chat_sent = True
+                account = str(args.get("reply_player") or "").strip()
+                if account:
+                    ctx.directed_chat_players.add(account.casefold())
+                else:
+                    ctx.game_chat_sent = True
             # 本轮回执进状态素材：reply 交接时的状态跃迁事实块从这里取观察工具的关键字段
             self.workbench.note_receipt(name, data)
         else:
@@ -500,12 +505,14 @@ class ReplyInvoker:
         )
 
     def _settle_round_game_chat(self, ctx: RoundContext) -> None:
-        """本轮已真实成功发出游戏公屏文字但未走口播点名结算时，将该轮待回的游戏公屏发言标为已回。"""
-        if not ctx.game_chat_sent or ctx.answered_chat_players:
+        """定向发言只确认对应账号。普通公屏缺少收件人，不能替多位玩家同时结算。"""
+        if not ctx.game_chat_sent and not ctx.directed_chat_players:
             return
-        targets = {note.who for note in ctx.player_notes if note.said and not note.answered and note.who}
-        if not targets:
-            targets = {note.who for note in self._recent_player_notes if note.said and not note.answered and note.who}
+        recent = {n.who for n in self._recent_player_notes if n.said and not n.answered and n.who}
+        current = {n.who for n in ctx.player_notes if n.said and not n.answered and n.who}
+        targets = {name for name in current | recent if name.casefold() in ctx.directed_chat_players}
+        if ctx.game_chat_sent and not ctx.answered_chat_players and len(current or recent) == 1:
+            targets.update(current or recent)
         for who in targets:
             self._recent_player_notes = mark_answered(
                 self._recent_player_notes, who, include_chat=True, include_actions=False

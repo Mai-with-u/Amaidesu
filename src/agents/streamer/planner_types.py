@@ -97,6 +97,7 @@ class RoundContext:
     memory_bounced: bool = False
     # 本回合游戏公屏回话追踪：是否已真实业务成功发送游戏公屏文字、是否已因漏发游戏公屏回字退回过一次口播
     game_chat_sent: bool = False
+    directed_chat_players: Set[str] = field(default_factory=set)
     game_chat_bounced: bool = False
     # 本轮可用工具名集合及已按回应对象结算过游戏公屏已回的玩家名单
     tool_names: Optional[Set[str]] = None

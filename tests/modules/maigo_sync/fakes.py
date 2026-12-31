@@ -68,6 +68,7 @@ class StubMaiGOClient:
         self.outbound_signals: List[Dict[str, Any]] = []
         self.fresh_topics: List[Dict[str, Any]] = []
         self.signal_patches: List[Tuple[str, int, Dict[str, Any]]] = []
+        self.lose_next_post_response = False
         self.posted_signals: List[Tuple[str, Dict[str, Any]]] = []
         self.uploaded_media: List[bytes] = []
         self.notification_frames: List[Tuple[str, Dict[str, Any]]] = []
@@ -134,7 +135,7 @@ class StubMaiGOClient:
         statuses: str = "pending,delivered",
     ) -> Dict[str, Any]:
         if direction == "from_live":
-            return {"signals": self.outbound_signals}
+            return {"signals": [row for row in self.outbound_signals if row["id"] > after_id][:50]}
         del statuses
         return {
             "ok": True,
@@ -152,7 +153,14 @@ class StubMaiGOClient:
         return response
 
     async def post_signal(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        key = payload.get("idempotency_key")
+        for i, (checkout, old) in enumerate(self.posted_signals, 501):
+            if key and checkout == checkout_id and old.get("idempotency_key") == key:
+                return {"ok": True, "queued": True, "signal": {"id": i}}
         self.posted_signals.append((checkout_id, dict(payload)))
+        if self.lose_next_post_response:
+            self.lose_next_post_response = False
+            raise TimeoutError("入队后丢失响应")
         return {"ok": True, "queued": True, "signal": {"id": 500 + len(self.posted_signals)}}
 
     async def upload_media(

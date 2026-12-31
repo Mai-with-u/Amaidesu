@@ -496,3 +496,16 @@ def test_player_observations_expire_and_do_not_merge_viewer_aliases() -> None:
     gate.correct_note(8, "带 PineBot 看仓库")
     assert "小叶(PineBot)" not in gate.format_recent_human_lines()
     assert "带 PineBot 看仓库" in gate.format_recent_human_lines()
+
+
+def test_presence_requires_recent_account_not_alias_or_viewer() -> None:
+    clock = FakeClock()
+    gate = MinecraftChatGate(clock=clock.now_ms)
+    gate.record_viewer_message("Maple", "帮忙")
+    gate.record_roster(("Pine",), ("Pine", "Oak"), {"pine": ("Maple",)})
+    assert gate.current_account("Maple") is None
+    assert gate.current_account("pine") == "Pine"
+    gate.record_presence("Pine", False)
+    assert gate.current_account("Pine") is None and gate.current_account("Oak") == "Oak"
+    clock.tick(60001)
+    assert gate.current_account("Oak") is None

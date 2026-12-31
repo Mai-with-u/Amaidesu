@@ -108,6 +108,10 @@ def _build_post_to_group_spec(channels: Sequence[GroupChannelConfig]) -> ToolSpe
                 )
             ),
         }
+    properties["share_photo"] = {
+        "type": "boolean",
+        "description": "尚未选用途的照片，确认是主动分享时填 true。委托照片按便条编号回复。",
+    }
     properties["photo_id"] = {
         "type": "string",
         "description": f"可选：刚拍好且确认构图满意的干净截图短编号（如 {format_photo_id(1)}，来自 maicraft:photograph 或 unlabeled=true 的画面）",
@@ -181,6 +185,7 @@ def _build_post_board_message_spec(roster: Sequence[Tuple[str, str]]) -> ToolSpe
                     "type": "string",
                     "description": "可选：链接的标题说明",
                 },
+                "share_photo": {"type": "boolean", "description": "用途待选的照片，确认是主动分享时填 true。"},
                 "photo_id": {
                     "type": "string",
                     "description": f"可选：刚拍好且确认构图满意的干净截图短编号（如 {format_photo_id(1)}，来自 maicraft:photograph 或 unlabeled=true 的画面）",
@@ -315,6 +320,8 @@ class MaiGOToolProvider(BaseToolProvider):
                     )
                 elif len(channels) == 1:
                     group_target = channels[0].target
+                if photo_id and args.get("share_photo") is True:
+                    self._agent_view.photo_buffer.bind(photo_id, 0)
                 res = await self._agent_view.post_to_group(
                     content=content, group_target=group_target, photo_id=photo_id
                 )
@@ -353,12 +360,15 @@ class MaiGOToolProvider(BaseToolProvider):
                             tool_name,
                             f"没有登记为 {('、'.join(unknown))} 的端，已登记的端：{known}",
                         )
+                photo_id = str(args.get("photo_id") or "").strip()
+                if photo_id and args.get("share_photo") is True:
+                    self._agent_view.photo_buffer.bind(photo_id, 0)
                 res = await self._agent_view.post_board_message(
                     content=content,
                     targets=to_list,
                     link_url=str(args.get("link_url") or "").strip(),
                     link_title=str(args.get("link_title") or "").strip(),
-                    photo_id=str(args.get("photo_id") or "").strip(),
+                    photo_id=photo_id,
                 )
                 if not res.get("ok"):
                     return _fail_result(

@@ -316,6 +316,7 @@ class MinecraftChatGate:
         # 近期游戏公屏双向对话滚动窗（玩家游戏公屏 + 己方回复，带时间戳与 TTL 自动过期）与最近 4 条带来源标注的补充原话
         self._recent_chats: Deque[_RecentChatEntry] = deque(maxlen=self._max_recent_chats)
         # 已转达的原话独立于弹幕流，热闹时后来的闲聊不会挤掉任务依据。
+        self._present: Dict[str, int] = {}
         self._roster: Optional[Tuple[int, str]] = None
         self._sources: Deque[Tuple[int, str]] = deque(maxlen=8)
         self._viewers: Deque[Tuple[int, str]] = deque(maxlen=4)
@@ -588,6 +589,31 @@ class MinecraftChatGate:
     def clear_roster(self) -> None:
         """场景失效后不沿用上次的在场判断。"""
         self._roster = None
+        self._present.clear()
+
+    def record_presence(self, account: str, online: bool) -> None:
+        """只接收游戏核实的账号。退出即时撤销，其他人的观察时间保持不变。"""
+        name = account.strip()
+        if not name:
+            return
+        now = int(self._clock())
+        self._present = {
+            key: t for key, t in self._present.items() if now - t <= 60_000 and key.casefold() != name.casefold()
+        }
+        if online:
+            self._present[name] = now
+        else:
+            self._roster = None
+
+    def current_account(self, requested: str) -> str | None:
+        """按账号精确匹配，别名和其他渠道的同名发言不能证明在线。"""
+        now = int(self._clock())
+        names = [
+            key
+            for key, t in self._present.items()
+            if now - t <= 60_000 and key.casefold() == requested.strip().casefold()
+        ]
+        return names[0] if len(names) == 1 else None
 
     def record_roster(
         self,
@@ -607,7 +633,9 @@ class MinecraftChatGate:
             return "、".join(parts) or "未见"
 
         remote = [name for name in online if name not in nearby]
-        self._roster = (int(self._clock()), f"附近玩家：{display(nearby)}；其他在线玩家：{display(remote)}")
+        now = int(self._clock())
+        self._present = {name.strip(): now for name in (*nearby, *online) if name.strip()}
+        self._roster = (now, f"附近玩家：{display(nearby)}；其他在线玩家：{display(remote)}")
 
     def record_viewer_message(self, sender: str, content: str) -> None:
         """仅在近期有跨渠道事项时展示弹幕，游戏侧不据此登记玩家。"""
