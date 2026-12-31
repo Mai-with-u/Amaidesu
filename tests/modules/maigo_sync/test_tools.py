@@ -590,6 +590,8 @@ async def test_note_photo_returns_to_source_before_completion(tmp_path: Path) ->
             )
         )
         assert not wrong.success and "#41" in wrong.error_message
+        premature = await view.update_live_signal(41, status="done", result="图发到原群了")
+        assert not premature["ok"] and not client.signal_patches
         for invalid in (42, 43, 44):
             assert not (await view.update_live_signal(invalid, status="reply", result="全图", photo_id=photo))["ok"]
         assert not client.uploaded_media and not client.posted_signals

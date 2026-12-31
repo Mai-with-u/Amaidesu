@@ -307,6 +307,12 @@ class LiveSignalsCoordinator:
             if status == "reply" or (status in ("done", "accepted") and photo_id and sig_id in self._live.reply_groups):
                 # 带图办理先独立投递，回执确认前不把上层待办改成已完成。
                 return await self._reply_to_group(sig_id, result, photo_id)
+            if status == "done" and (missing := self._live.unqueued_photos.get(sig_id)):
+                return {
+                    "ok": False,
+                    "business": True,
+                    "error": f"原群尚未收到这些照片的发送请求：{'、'.join(sorted(missing))}。用 reply 补发，交付要求改变时用 correct 更正。",
+                }
             if status == "done" and any(p["note_id"] == sig_id for p in self._live.outgoing_posts.values()):
                 await self._refresh_posts()
                 if self._live.active_state() is not state or any(
@@ -411,6 +417,7 @@ class LiveSignalsCoordinator:
         if entry is not None:
             if correcting:
                 # 更正后的交付要重新核对，旧图的收件情况不替代本次结果。
+                self._live.unqueued_photos.pop(sig_id, None)
                 for post in self._live.outgoing_posts.values():
                     if post["note_id"] == sig_id:
                         post["note_id"] = None
@@ -546,7 +553,13 @@ class LiveSignalsCoordinator:
         posts = self._live.outgoing_posts
         # 同一张图在同一份委托中改配文重试，复用原发送记录。明确失败后允许重发。
         retry_id = None
-        if photo_id and self._photo_buffer.get(photo_id) is not None:
+        photo_id = photo_id.strip()
+        photo = self._photo_buffer.get(photo_id) if photo_id else None
+        if photo is not None:
+            # 只跟踪真正尝试发出的图。拍摄、选片和放弃构图都不产生交付义务。
+            origin = photo.note_id if photo.note_id in self._live.reply_groups else note_id
+            if origin and not any(p["note_id"] == origin and p["photo_id"] == photo_id for p in posts.values()):
+                self._live.unqueued_photos.setdefault(origin, set()).add(photo_id)
             for i, post in posts.items():
                 if post["target"] == target and post["photo_id"] == photo_id and post["note_id"] == note_id:
                     if post["status"] != "failed":
@@ -616,6 +629,10 @@ class LiveSignalsCoordinator:
         post_id = int(sig["id"])
         if retry_id is not None:
             posts.pop(retry_id, None)
+        if photo is not None:
+            for linked in (note_id, photo.note_id):
+                if linked in self._live.unqueued_photos:
+                    self._live.unqueued_photos[linked].discard(photo_id)
         posts[post_id] = {
             "note_id": note_id,
             "target": target,
@@ -713,6 +730,7 @@ class LiveSignalsCoordinator:
                 "status": s.status,
                 "requester": s.requester,
                 "content": s.content,
+                "unqueued_photos": sorted(self._live.unqueued_photos.get(s.id, ())),
             }
             for s in self.open_live_signals()
         ]

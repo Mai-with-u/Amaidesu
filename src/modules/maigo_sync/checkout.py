@@ -116,6 +116,8 @@ class LiveRuntimeState:
         # 群标识只在传输时使用，不放进交给模型的便条和回执。
         self.reply_groups: Dict[int, str] = {}
         self.outgoing_posts: Dict[int, Dict[str, Any]] = {}
+        # 发送被拒时还没有外发编号，只能按原便条和本地照片编号核对。
+        self.unqueued_photos: Dict[int, Set[str]] = {}
         self.delivered_signal_ids: Set[int] = set()
         # 最近一次已成功回写 MaiGO 的便条状态快照：重复更新/重复 done 在本地幂等返回，不再二次外发
         self.signal_update_receipts: Dict[int, Dict[str, Any]] = {}
@@ -348,6 +350,7 @@ class CheckoutCoordinator:
         self._live.active_signals.clear()
         self._live.reply_groups.clear()
         self._live.outgoing_posts.clear()
+        self._live.unqueued_photos.clear()
         self._live.delivered_signal_ids.clear()
         self._live.signal_update_receipts.clear()
         self._live.signal_update_locks.clear()
