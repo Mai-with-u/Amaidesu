@@ -262,7 +262,7 @@ class StreamerSessionEventsMixin:
 
         断线续播场（``resumed=True``）是新场开播的减法：不清场（当场的对话
         历史在库里，按场次主键接着读）、先还原流程单实例快照让中断的进度
-        接着跑（还原失败退化为从头起算）、再排一轮接回发言告诉观众信号回来了。
+        接着跑（还原失败退化为从头起算）、再排一轮接回发言自然接上刚才聊到的内容。
         """
         del event_name, source
         resumed = payload.resumed
@@ -365,8 +365,8 @@ class StreamerSessionEventsMixin:
             else:
                 self._logger.info(f"场次已开启（id={payload.live_session_id}）：主动发言放行")
             if resumed:
-                # 断线续播的接回发言窗：说一句"信号回来了，接着继续"（TriggerKind.RESUME
-                # 情境文案管内容），不打断流程单、不重新开场。await 形态同道别窗：本回调
+                # 断线续播的接回发言窗：从刚才聊到的地方自然接回，不提中断与恢复
+                # （TriggerKind.RESUME 情境文案管内容），不打断流程单、不重新开场。await 形态同道别窗：本回调
                 # 由事件总线的后台任务驱动，保证这一轮赶在事件订阅存活的窗口内完整走完
                 try:
                     await self._execute_round(
