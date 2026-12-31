@@ -343,7 +343,8 @@ class ReferenceAssembler:
             lines.append(
                 "【情境】当前处于游戏自主推进期间，直播间已连续静默一段时间（低频冷场兜底）："
                 "仅当存在值得分享的近期变化、未接过的房间动态或确有新话头时才和观众轻松暖一句，"
-                "不干预或指挥游戏行动；若本回合无弹幕、无新进房、无可用话题卡且游戏处于常规推进，"
+                "不干预或指挥游戏行动；游戏里正在推进的事（进度、材料、打算）由解说要点通道讲给观众，"
+                "不归这一轮当话头；若本回合无弹幕、无新进房、无可用话题卡且游戏处于常规推进，"
                 "保持沉默完全合适，不必硬聊或反复展开静态背景设定。"
             )
         elif self_wake_window:
@@ -353,6 +354,7 @@ class ReferenceAssembler:
                 "【情境】游戏正由她自主推进中，这一轮是到自醒间隔主动起的思考窗，不是回应弹幕："
                 "想想有没有值得跟观众说的——本场聊过的话头的延伸、她对在场人或东西的看法、"
                 "杂谈话题卡或观众可能感兴趣的事，有本场还没说过的就照增量检验开口讲；"
+                "游戏里正在推进的事（进度、材料、打算）由解说要点通道讲给观众，不归这一轮当话头；"
                 "没有要说的就自然沉默结束本轮，不必硬找话。"
             )
         elif proactive:
@@ -410,7 +412,9 @@ class ReferenceAssembler:
                 )
         if silence:
             lines.append(silence)
-        if talk_workbench_text:
+        if talk_workbench_text and not (self_wake_window or idle_fallback_window):
+            # 自主起话头的窗（自醒/低频冷场兜底）不喂提纲段：游戏主控期提纲写的是游戏里的活，
+            # 留着只会诱发从游戏进展里找话说——与下面对游戏那边此刻不注入目标成败行同一道理
             lines.append(talk_workbench_text)
         if talk_cards_text:
             lines.append(talk_cards_text)
