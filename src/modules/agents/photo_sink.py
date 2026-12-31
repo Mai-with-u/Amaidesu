@@ -35,6 +35,7 @@ class PhotoSink(Protocol):
         summary: str = ...,
         source: str = ...,
         saved_path: str = ...,
+        note_id: int = ...,
     ) -> Optional[str]:
         """缓存一张干净截图并返回短编号 ``photo_N``；格式不合法或超限时返回 None。"""
         ...

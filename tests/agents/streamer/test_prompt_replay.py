@@ -208,7 +208,9 @@ def _suggestion(
     )
 
 
-def _note_receipt(events_dir: Path, ts_ms: int, signal_id: int, status: str, *, ok: bool = True) -> None:
+def _note_receipt(
+    events_dir: Path, ts_ms: int, signal_id: int, status: str, *, ok: bool = True, actual_status: str = ""
+) -> None:
     """一条 maigo_update_note 回执（ToolRegistry 发 tool.result.maigo_update_note 的落盘形态）。"""
     _write_record(
         events_dir,
@@ -218,7 +220,7 @@ def _note_receipt(events_dir: Path, ts_ms: int, signal_id: int, status: str, *, 
             "tool_name": "maigo_update_note",
             "status": "success" if ok else "error",
             "arguments": {"signal_id": signal_id, "status": status, "result": "已办好"},
-            "result": {},
+            "result": {"status": actual_status} if actual_status else {},
         },
     )
 
@@ -243,6 +245,8 @@ async def test_resume_replays_only_open_notes(resume_bus: EventBus, tmp_path: Pa
     _suggestion(events_dir, t_prev_end - 20 * _MINUTE_MS, "便条 #4（小明拜托）：带点骨头回来", accepted=False)
     _suggestion(events_dir, t_prev_end - 10 * _MINUTE_MS, "便条 #5（阿杰拜托）：搭一个熔炉")
     _note_receipt(events_dir, t_prev_end - 9 * _MINUTE_MS, signal_id=5, status="deferred")
+    _suggestion(events_dir, t_prev_end - 8 * _MINUTE_MS, "便条 #6：拍照发回原群")
+    _note_receipt(events_dir, t_prev_end - 7 * _MINUTE_MS, signal_id=6, status="done", actual_status="accepted")
     _suggestion(
         events_dir, t_prev_end - 5 * _MINUTE_MS, "群友在群里随口提了个想法：可以去末地转转", source="group_idea"
     )
@@ -258,6 +262,7 @@ async def test_resume_replays_only_open_notes(resume_bus: EventBus, tmp_path: Pa
     assert "便条 #2" in text and "阿杰拜托" in text and "修一下水车" in text, (
         "只报过进展（accepted）的便条还没结，要重放"
     )
+    assert "便条 #6" in text, "模型请求结案但图片仍在投递，应按回执保留未结事项"
     assert "便条 #3" in text, "结单回执执行失败（工具报错）的便条没结成，要重放"
     assert "便条 #1" not in text, "已结单（done）的便条不重放"
     assert "便条 #5" not in text, "已暂缓结单（deferred）的便条不重放"

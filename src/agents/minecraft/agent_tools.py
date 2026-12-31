@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from src.agents.minecraft.attention_matrix import item_name
@@ -367,7 +368,7 @@ class ToolAbsorbMixin:
                 _append_observation_note(
                     observation,
                     f"这张干净无标注截图已缓存为 {photo_id}（{_PHOTO_TTL_MINUTES} 分钟有效）；如需分享到副屏 QQ 群，"
-                    f'可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note。',
+                    f'可带 photo_id="{photo_id}"。主动分享用 maigo_post_to_group，QQ 委托用 maigo_update_note 的 reply 按编号回原群。',
                 )
         if is_visual_caller(self._llm, MINECRAFT_PROFILE):
             absorb_result_images(
@@ -402,6 +403,7 @@ class ToolAbsorbMixin:
         summary: str = "",
         source: str = "photograph",
         saved_path: str = "",
+        note_id: int = 0,
     ) -> Optional[str]:
         """将干净无标注的游戏截图写入共享缓存池并返回短编号 ``photo_N``；未接入跨端池时返回 None。"""
         if self._photo_buffer is None:
@@ -413,6 +415,7 @@ class ToolAbsorbMixin:
                 summary=summary,
                 source=source,
                 saved_path=saved_path,
+                note_id=note_id,
             )
             return str(photo_id) if photo_id else None
         except Exception as exc:  # noqa: BLE001 - 截图池异常绝不阻断正常游戏观察或目标结算
@@ -437,12 +440,15 @@ class ToolAbsorbMixin:
             return None, None
         raw_bytes, mime_type = loaded
         summary = str(run.result.get("summary") or "").strip() if isinstance(run.result, dict) else ""
+        # 拍照用途开头的便条编号跟随图片。普通合影和跨端约定没有这项关联。
+        marker = re.match(r"^\s*(?:便条\s*)?#([1-9][0-9]{0,17})(?!\d)", run.purpose)
         photo_id = self._stash_clean_photo(
             raw_bytes,
             mime_type=mime_type,
             summary=summary,
             source="photograph",
             saved_path=saved_path,
+            note_id=int(marker[1]) if marker else 0,
         )
         already_seen = saved_path in self._seen_photograph_paths
         if not already_seen:
@@ -475,7 +481,7 @@ class ToolAbsorbMixin:
         if photo_id:
             parts.append(
                 f"[可发群照片 {photo_id}] 已缓存这张干净截图（{_PHOTO_TTL_MINUTES} 分钟有效）；先看清刚拍出的画面，"
-                f'构图满意且想分享给副屏 QQ 群时，可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note。'
+                f'构图满意且想分享给副屏 QQ 群时，可带 photo_id="{photo_id}"。主动分享用 maigo_post_to_group，QQ 委托用 maigo_update_note 的 reply 按编号回原群。'
             )
         return "\n".join(parts)
 
@@ -842,7 +848,7 @@ class ToolAbsorbMixin:
             if photo_id:
                 _append_observation_note(
                     observation,
-                    f'这张干净截图已缓存为 {photo_id}（{_PHOTO_TTL_MINUTES} 分钟有效）；构图满意可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note 发给群友。',
+                    f'这张干净截图已缓存为 {photo_id}（{_PHOTO_TTL_MINUTES} 分钟有效）；构图满意可带 photo_id="{photo_id}"。主动分享用 maigo_post_to_group，QQ 委托用 maigo_update_note 的 reply 按编号回原群。',
                 )
         if name == EXECUTE:
             run_ability_short = _ability_short_name(run.ability)

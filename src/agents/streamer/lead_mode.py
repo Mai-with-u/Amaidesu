@@ -329,7 +329,7 @@ class StreamerLeadModeMixin:
         purpose = "补充说明" if kind == "note" else "待办"
         note_text = f"便条 #{sig_id}{who}：[{purpose}] {content}"
         if kind == "action":
-            note_text += "（核实对象并完成全部要求再结单；撤回时用 deferred 写明已按对方要求取消）"
+            note_text += "（追问与交图用 maigo_update_note 的 reply 按编号回原群，核实对象并完成全部要求再结单；撤回时用 deferred 写明已按对方要求取消）"
         if has_paired_name_brackets(content):
             note_text += _PAIRED_NAME_CHECK_HINT
         if self._is_game_lead_active() and self._lead_coordinator is not None:

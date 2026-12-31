@@ -113,6 +113,9 @@ class LiveRuntimeState:
         self.current_save_id: Optional[str] = None
         self.last_signal_id: int = 0
         self.active_signals: Dict[int, LiveSignalEntry] = {}
+        # 群标识只在传输时使用，不放进交给模型的便条和回执。
+        self.reply_groups: Dict[int, str] = {}
+        self.outgoing_posts: Dict[int, Dict[str, Any]] = {}
         self.delivered_signal_ids: Set[int] = set()
         # 最近一次已成功回写 MaiGO 的便条状态快照：重复更新/重复 done 在本地幂等返回，不再二次外发
         self.signal_update_receipts: Dict[int, Dict[str, Any]] = {}
@@ -343,6 +346,8 @@ class CheckoutCoordinator:
         self._live.resolved_anchor_ids_in_session.clear()
         self._live.last_signal_id = 0
         self._live.active_signals.clear()
+        self._live.reply_groups.clear()
+        self._live.outgoing_posts.clear()
         self._live.delivered_signal_ids.clear()
         self._live.signal_update_receipts.clear()
         self._live.signal_update_locks.clear()

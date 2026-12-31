@@ -41,6 +41,7 @@ class StashedPhoto:
     source: str
     saved_path: str
     created_at_ms: int
+    note_id: int = 0
 
 
 class SharedPhotoBuffer:
@@ -75,6 +76,7 @@ class SharedPhotoBuffer:
         summary: str = "",
         source: str = "photograph",
         saved_path: str = "",
+        note_id: int = 0,
     ) -> Optional[str]:
         """缓存一张干净游戏截图并返回短编号 ``photo_N``；格式不合法或超限时返回 None。"""
         if not image_bytes or len(image_bytes) > self._max_bytes:
@@ -102,6 +104,7 @@ class SharedPhotoBuffer:
             source=(source or "photograph").strip()[:40],
             saved_path=clean_path,
             created_at_ms=now,
+            note_id=note_id,
         )
         self._items[photo_id] = entry
         while len(self._items) > self._max_items:

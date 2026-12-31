@@ -11,7 +11,8 @@ import pytest
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.live import LiveStartedPayload
-from src.modules.maigo_sync import ReceivedItemLog
+from src.modules.maigo_sync import MaiGOToolProvider, ReceivedItemLog
+from src.modules.maigo_sync.config_schema import GroupChannelConfig
 from src.modules.tools.models import ToolInvocation
 from src.modules.tools.registry import ToolRegistry
 from src.modules.types.session_kind import SESSION_KIND_LIVE
@@ -270,7 +271,6 @@ async def test_photo_buffer_ttl_dedup_upload_and_idea_signal_isolation() -> None
 
 async def test_maigo_tool_provider_dispatches_prefixed_names_through_tool_registry(tmp_path: Path) -> None:
     """经过真实 ToolRegistry 注册并按 maigo_* 全名调用三个工具时，均正确路由而不报未知工具。"""
-    from src.modules.maigo_sync import MaiGOToolProvider
 
     bus = EventBus()
     client = StubMaiGOClient()
@@ -333,8 +333,6 @@ async def test_maigo_tool_provider_dispatches_prefixed_names_through_tool_regist
 
 async def test_post_to_group_resolves_channel_alias_and_rejects_unknown(tmp_path: Path) -> None:
     """登记频道后直播端只报别名：真实群标识进信令而不出现在提示词里，报未登记别名当场拒收。"""
-    from src.modules.maigo_sync import MaiGOToolProvider
-    from src.modules.maigo_sync.config_schema import GroupChannelConfig
 
     bus = EventBus()
     client = StubMaiGOClient()
@@ -383,8 +381,6 @@ async def test_post_to_group_resolves_channel_alias_and_rejects_unknown(tmp_path
 
 async def test_post_to_group_multi_channel_requires_group_and_guards_spam(tmp_path: Path) -> None:
     """多频道时 group 必填；同群 60 秒内连发与 5 分钟内近义复读均作业务拒收，推进假时钟后恢复可发。"""
-    from src.modules.maigo_sync import MaiGOToolProvider
-    from src.modules.maigo_sync.config_schema import GroupChannelConfig
 
     now_val = 1_000_000
     bus = EventBus()
@@ -458,8 +454,6 @@ async def test_post_to_group_multi_channel_requires_group_and_guards_spam(tmp_pa
 
 
 async def test_post_board_message_payload_and_rejections(tmp_path: Path) -> None:
-    from src.modules.maigo_sync import MaiGOToolProvider
-
     now_val = 1_930_000_000_000
     bus = EventBus()
     client = StubMaiGOClient()
@@ -561,5 +555,75 @@ async def test_post_board_message_payload_and_rejections(tmp_path: Path) -> None
             )
         )
         assert bad_photo_tool.success is False and "photo-nope" in bad_photo_tool.error_message
+    finally:
+        await bridge.lifecycle.stop()
+
+
+async def test_note_photo_returns_to_source_before_completion(tmp_path: Path) -> None:
+    """群外的默认频道不能取代便条原群，文字和图片有各自的回执。"""
+    client = StubMaiGOClient()
+    bridge = make_bridge(
+        EventBus(),
+        client,
+        setup=True,
+        sse_enabled=False,
+        pending_log_path=tmp_path / "pending.jsonl",
+        group_channels=[GroupChannelConfig(id="fans", target="B" * 32), GroupChannelConfig(id="dev", target="C" * 32)],
+    )
+    try:
+        assert await bridge.lifecycle.ensure_checked_out(
+            LiveStartedPayload(live_session_id=541, kind=SESSION_KIND_LIVE)
+        )
+        view = bridge.agent_view
+        provider = MaiGOToolProvider(view, lead_agent_provider=lambda: "minecraft")
+        group = "A" * 32
+        client.pending_signals = [
+            {"id": i, "content": "请发全图和近景", "source_scope": scope, "reply_back": i != 43, "kind": "action"}
+            for i, scope in [(41, "group:" + group), (42, "stream:other"), (43, "group:" + group)]
+        ]
+        await view.pull_pending_signals()
+        photo = view.photo_buffer.stash(b"\xff\xd8\xff\xe0" + b"photo" * 50, note_id=41)
+        assert photo
+        wrong = await provider.invoke(
+            ToolInvocation(
+                tool_name="post_to_group", arguments={"group": "fans", "photo_id": photo, "content": "画墙全图"}
+            )
+        )
+        assert not wrong.success and "#41" in wrong.error_message
+        for invalid in (42, 43, 44):
+            assert not (await view.update_live_signal(invalid, status="reply", result="全图", photo_id=photo))["ok"]
+        assert not client.uploaded_media and not client.posted_signals
+        args = {"signal_id": 41, "status": "reply", "result": "全图", "photo_id": photo}
+        res = await provider.invoke(ToolInvocation(tool_name="update_note", arguments=args))
+        assert res.success and group not in res.content and "pending" in res.content
+        checkout, payload = client.posted_signals[0]
+        assert payload["target_scope"] == group and payload["media_id"] == "media-1"
+        assert not (await view.update_live_signal(41, status="done", result="发完了"))["ok"]
+        assert (await view.update_live_signal(41, status="reply", result="改配文", photo_id=photo))["ok"]
+        assert len(client.posted_signals) == 1
+        client.outbound_signals = [
+            {
+                **payload,
+                "id": 501,
+                "checkout_id": checkout,
+                "status": "done",
+                "notified_at_ms": 123,
+                "reply_note": "图片已发送",
+            }
+        ]
+        receipt = client.outbound_signals[0]
+        for key, other in (
+            ("media_id", "other"),
+            ("target_scope", "wrong"),
+            ("reply_note", ""),
+            ("checkout_id", "old"),
+        ):
+            client.outbound_signals = [{**receipt, key: other}]
+            assert not (await view.update_live_signal(41, status="done", result="交付"))["ok"]
+        client.outbound_signals = [receipt]
+        checked = await view.check_cross_branch_messages()
+        assert checked["deliveries"][0]["status"] == "sent" and group not in str(checked)
+        assert (await view.update_live_signal(41, status="done", result="已交付"))["ok"]
+        assert not (await view.update_live_signal(41, status="reply", result="重复", photo_id=photo))["ok"]
     finally:
         await bridge.lifecycle.stop()

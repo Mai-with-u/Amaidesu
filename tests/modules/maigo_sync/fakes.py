@@ -65,6 +65,7 @@ class StubMaiGOClient:
         self.recall_calls: List[Dict[str, Any]] = []
         self.recall_response: Dict[str, Any] = {"ok": True, "text": "", "strong_hit": False, "hits": []}
         self.pending_signals: List[Dict[str, Any]] = []
+        self.outbound_signals: List[Dict[str, Any]] = []
         self.fresh_topics: List[Dict[str, Any]] = []
         self.signal_patches: List[Tuple[str, int, Dict[str, Any]]] = []
         self.posted_signals: List[Tuple[str, Dict[str, Any]]] = []
@@ -132,7 +133,9 @@ class StubMaiGOClient:
         after_id: int = 0,
         statuses: str = "pending,delivered",
     ) -> Dict[str, Any]:
-        del direction, statuses
+        if direction == "from_live":
+            return {"signals": self.outbound_signals}
+        del statuses
         return {
             "ok": True,
             "checkout_id": checkout_id,
@@ -150,7 +153,7 @@ class StubMaiGOClient:
 
     async def post_signal(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         self.posted_signals.append((checkout_id, dict(payload)))
-        return {"ok": True, "signal": {"id": 500 + len(self.posted_signals)}}
+        return {"ok": True, "queued": True, "signal": {"id": 500 + len(self.posted_signals)}}
 
     async def upload_media(
         self,
