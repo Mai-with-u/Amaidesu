@@ -607,8 +607,8 @@ class StreamerLeadModeMixin:
                 target=None,
                 topic_summary=summary,
                 reply_guidance=(
-                    "按人设把这条实况现场以面向直播间观众的视角自然讲出来，保留要点里的否定、比较方向、"
-                    "进行态、归属与主线打算或报备信息，保留物品和设备专有名词原貌，不额外发挥"
+                    "用你自己的口气把这条要点讲出来，像随口说出的一句话；要点里的事实、数量、否定、比较方向、"
+                    "进行态与打算照原样保留，专有名词保留原样；要点没带的情绪不硬加，也不添任何它没有的内容"
                 ),
                 speculation=speculation,
                 emotion=emotion,
