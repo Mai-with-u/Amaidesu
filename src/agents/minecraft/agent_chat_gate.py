@@ -610,6 +610,7 @@ class ChatGateMixin:
         extracted = _extract_join_leave_player(content, message_key)
         if extracted is None:
             return
+        self._chat_gate.clear_roster()
         player_name, joined = extracted
         _aliases_by_uuid, aliases_by_name = await self._get_player_alias_index()
         item = self._find_pending_item_for_player(player_name, aliases_by_name)

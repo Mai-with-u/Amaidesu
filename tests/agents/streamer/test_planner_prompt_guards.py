@@ -750,3 +750,8 @@ async def test_self_wake_reference_omits_goal_result_rows_danmaku_round_keeps_th
         if m["role"] == "user" and "【游戏那边此刻】" in m["content"]
     )
     assert "近期目标成败" in danmaku_ref_text
+
+
+def test_partial_roster_does_not_imply_players_left() -> None:
+    overview = '{"entities":[],"online_players":[],"online_players_complete":false}'
+    assert online_players_from_overview(overview) is None

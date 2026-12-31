@@ -387,6 +387,10 @@ class BaseAgent(abc.ABC):
         del reason
         return ""
 
+    def receive_viewer_message(self, sender: str, content: str) -> None:
+        """游戏主控可以旁听公开弹幕，用于核对转述。默认忽略。"""
+        del sender, content
+
     def receive_spoken_echo(self, text: str, *, source: str = "", timestamp_ms: int = 0) -> None:
         """接收主播实时发声回声（纯同步旁路写入，不主动唤醒游戏决策循环）。
 

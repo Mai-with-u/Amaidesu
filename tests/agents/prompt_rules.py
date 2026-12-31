@@ -70,11 +70,11 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
     PromptRule(
         rule_id="delegate-game-chat-is-game-people",
         incident="出处未写明，原测试 test_dialogue_continuity.py::test_planner_prompt_treats_game_chat_as_players_not_viewers",
-        summary="游戏聊天是游戏世界里的人在说话，主播开口他们听不到；回话走 minecraft_chat_send，不带额外授权。",
+        summary="按当次发话渠道回应游戏里的玩家；回话走 minecraft_chat_send，不带额外授权。",
         prompt="template:amaidesu_planner_delegate_rules",
         required=(
             "是游戏里的人在说话",
-            "主播开口说话他们听不到",
+            "以本次发言渠道判断对方在哪里等回复",
             "回的办法是用 `minecraft_chat_send`",
             "不带额外授权",
             "【私密游戏聊天】",
@@ -83,9 +83,14 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
     PromptRule(
         rule_id="delegate-unclear-request-ask-back",
         incident="出处未写明，原测试 test_planner_prompt_guards.py::test_delegate_rules_asks_back_when_request_target_is_unclear",
-        summary="委托需求说不清先在游戏聊天里反问确认再定案；做法与勘查不在确认范围，不另添前置流程。",
+        summary="委托需求说不清按发话渠道反问确认再定案；做法与勘查不在确认范围，不另添前置流程。",
         prompt="template:amaidesu_planner_delegate_rules",
-        required=("需求说不清就先问清再定案", "在游戏聊天里反问", "做法与场地勘查不在确认范围"),
+        required=(
+            "需求说不清就先问清再定案",
+            "弹幕里的问题用口播问观众",
+            "游戏里的问题在游戏聊天里反问",
+            "做法与场地勘查不在确认范围",
+        ),
     ),
     PromptRule(
         rule_id="delegate-online-players-before-calling",
@@ -256,9 +261,9 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
     PromptRule(
         rule_id="planner-retraction-is-cancellation",
         incident="出处未写明，原测试 test_planner_prompt_guards.py::test_prompt_template_treats_retraction_as_cancellation",
-        summary="有人更正或宣布不用做了：按作废处理，撤对应单并口头认账。",
+        summary="更正身份保留有效任务，整件撤回时撤对应单并口头认账。",
         prompt="template:amaidesu_planner_react",
-        required=("有人更正或宣布不用做了，按作废处理", "口头认账"),
+        required=("身份或收件人有更正时保留仍有效的任务", "按短编号用 `framework_task_settle`", "口头认账"),
     ),
     # 放宽（2026-12-28 两件套 B1）：边玩边说的增量从"只认事实上的新"放宽为两类——
     # 事实上的新 + 本场没说过的看法（依据本轮事实与人设，不编造没发生的事）；

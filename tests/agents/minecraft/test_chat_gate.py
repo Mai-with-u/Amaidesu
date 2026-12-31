@@ -451,3 +451,48 @@ def test_chat_gate_refreshes_partner_window_on_active_chat_and_reports_eavesdrop
     clock.tick(125_000)
     res_expired = gate.ingest(_chat("同伴A", "闲聊一句", distance=55.0))
     assert res_expired.routed_to == "eavesdrop"
+
+
+def test_relay_keeps_signed_dialogue_and_separates_later_clarification() -> None:
+    clock = FakeClock(100_000)
+    gate = MinecraftChatGate(clock=clock.now_ms)
+    gate.record_streamer_suggestion(
+        "带 PineBot 认路", source="streamer", source_dialogue=["直播间弹幕·松子: 能教 PineBot 吗"]
+    )
+    clock.tick(740_000)
+    gate.record_streamer_suggestion("便条 #8：松子和 PineBot 一起来了", source="self_note")
+    gate.record_viewer_message("松子", "我还在下载游戏")
+    shown = gate.format_recent_human_lines(include_dialogue=False)
+    assert "松子: 能教 PineBot 吗" in shown
+    assert "QQ" in shown and "便条 #8" in shown
+    assert "松子" in shown and "我还在下载游戏" in shown
+    assert gate.recent_player_senders() == ()
+    gate.clear_viewer_context()
+    assert gate.format_recent_human_lines() == ""
+    gate.record_viewer_message("小林", "新世界")
+    gate.clear()
+    gate.record_streamer_suggestion("便条 #9：帮忙", source="self_note")
+    assert "新世界" not in gate.format_recent_human_lines()
+
+
+def test_same_suggestion_from_different_speakers_keeps_both_sources() -> None:
+    gate = MinecraftChatGate()
+    for who in ("甲", "乙"):
+        gate.record_streamer_suggestion("带路", source="streamer", source_dialogue=[f"{who}: 带路"])
+    assert all(f"{who}: 带路" in gate.format_recent_human_lines() for who in ("甲", "乙"))
+
+
+def test_player_observations_expire_and_do_not_merge_viewer_aliases() -> None:
+    clock = FakeClock(100_000)
+    gate = MinecraftChatGate(clock=clock.now_ms)
+    gate.record_streamer_suggestion("便条 #8：小叶(PineBot)帮忙", source="self_note")
+    gate.record_roster(("PineBot",), ("PineBot", "Sky"), {"sky": ("小叶",)})
+    view = gate.format_recent_human_lines()
+    assert "附近玩家：PineBot" in view and "其他在线玩家：Sky（常叫：小叶）" in view
+    gate.record_roster((), (), {})
+    assert "附近玩家：PineBot" not in gate.format_recent_human_lines()
+    gate.clear_roster()
+    assert "暂无近期玩家观察" in gate.format_recent_human_lines()
+    gate.correct_note(8, "带 PineBot 看仓库")
+    assert "小叶(PineBot)" not in gate.format_recent_human_lines()
+    assert "带 PineBot 看仓库" in gate.format_recent_human_lines()

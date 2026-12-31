@@ -600,13 +600,21 @@ class ToolAbsorbMixin:
         note = f"{prefix}这是最近拍成的一张画面（约 {int(round(age_s))} 秒前），内容可能已过时。"
         self._transient_images.add([get_image_store().put(url)], source="行动步画面", note=note)
 
-    def _sync_todo_from_maigo_note(self, observation: Dict[str, Any]) -> None:
-        """把 maigo_update_note 的终态同步到带 ``#便条编号`` 的待办项。"""
+    def _sync_todo_from_maigo_note(self, observation: Dict[str, Any], *, correcting: bool) -> None:
+        """按便条编号同步办理结果和明确更正后的剩余工作。"""
         try:
             signal_id = int(observation.get("signal_id") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError) as exc:
+            self._logger.warning(f"便条回执编号异常，未同步待办：{exc}")
             return
         status = str(observation.get("status") or "").strip().lower()
+        if correcting and status == "accepted":
+            if observation.get("idempotent"):
+                return
+            correction = str(observation.get("result") or "").removeprefix("更正：").strip()
+            if self._mc_state.sync_note_status(signal_id, "correct", correction):
+                self._chat_gate.correct_note(signal_id, correction)
+            return
         self._mc_state.sync_note_status(signal_id, status)
 
     def _note_tool_receipt(self, name: str, arguments: Dict[str, Any], observation: Dict[str, Any]) -> None:
@@ -745,6 +753,8 @@ class ToolAbsorbMixin:
     ) -> None:
         """从 observe / execute / goal 的回复里同步坐标基线与目标运行：没结束的开始跟踪，状态变化记下，结束的收起。"""
         is_commentary = name == "framework_commentary"
+        if name == OBSERVE and arguments.get("what", "scene") == "scene" and observation.get("ok") is not True:
+            self._chat_gate.clear_roster()
         if observation.get("ok") is not True and not (is_commentary and observation.get("accepted") is True):
             return
         self._note_gift_acknowledgement(name, arguments, observation)
@@ -757,7 +767,9 @@ class ToolAbsorbMixin:
             )
         # 副屏便条结单/暂缓/撤回后，同步把待办里带同一编号的事项标完成或移出，避免便条已结而待办仍挂着
         if name == "maigo_update_note":
-            self._sync_todo_from_maigo_note(observation)
+            self._sync_todo_from_maigo_note(
+                observation, correcting=str(arguments.get("status") or "").strip().lower() == "correct"
+            )
         data = observation.get("data") if isinstance(observation.get("data"), dict) else {}
         if name == OBSERVE and arguments.get("what") == "self":
             self._mining_facts.absorb_self(self._mining_world_key(data), data)
@@ -788,6 +800,7 @@ class ToolAbsorbMixin:
             self._nearby_players = visible_nearby_player_names(scene_reply)
             self._online_players = online_player_names(scene_reply)
             self._sync_nearby_player_uuids(data)
+            self._chat_gate.record_roster(self._nearby_players, self._online_players, self._player_aliases_by_name)
             return
 
         if name not in (EXECUTE, GOAL):

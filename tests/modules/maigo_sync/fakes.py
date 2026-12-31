@@ -75,6 +75,7 @@ class StubMaiGOClient:
         self.context_requests: List[Dict[str, Any]] = []
         self.fail_checkout: Optional[Exception] = None
         self.fail_heartbeat: Optional[Exception] = None
+        self.fail_signal_patch: Optional[Exception] = None
         self.fail_checkin_times: int = 0
         self.fail_resolve_error: Optional[Exception] = None
         self.fail_post_after: Optional[int] = None
@@ -140,7 +141,12 @@ class StubMaiGOClient:
 
     async def patch_signal(self, checkout_id: str, signal_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
         self.signal_patches.append((checkout_id, int(signal_id), dict(payload)))
-        return {"id": int(signal_id), "checkout_id": checkout_id, **payload}
+        if self.fail_signal_patch is not None:
+            raise self.fail_signal_patch
+        response = {"id": int(signal_id), "checkout_id": checkout_id, **payload}
+        if "corrected_content" in payload:
+            response["content"] = response.pop("corrected_content")
+        return response
 
     async def post_signal(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         self.posted_signals.append((checkout_id, dict(payload)))

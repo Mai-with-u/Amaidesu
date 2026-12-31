@@ -151,6 +151,10 @@ CYCLE_RESET_ROWS: Tuple[ResetRow, ...] = (
     ResetRow("上次位置", lambda host: setattr(host, "_last_position", None), frozenset({RESET_SCOPE_WORLD_SWITCH})),
     ResetRow("上次维度", lambda host: setattr(host, "_last_dimension", ""), frozenset({RESET_SCOPE_WORLD_SWITCH})),
     ResetRow("附近玩家", lambda host: setattr(host, "_nearby_players", ()), frozenset({RESET_SCOPE_WORLD_SWITCH})),
+    ResetRow(
+        "公开弹幕与转述", lambda host: host._chat_gate.clear_viewer_context(), frozenset({RESET_SCOPE_WORLD_SWITCH})
+    ),
+    ResetRow("消息里的玩家观察", lambda host: host._chat_gate.clear_roster(), frozenset({RESET_SCOPE_WORLD_SWITCH})),
     ResetRow("在线玩家", lambda host: setattr(host, "_online_players", ()), frozenset({RESET_SCOPE_WORLD_SWITCH})),
     ResetRow(
         "附近玩家 UUID", lambda host: setattr(host, "_nearby_player_uuids", ()), frozenset({RESET_SCOPE_WORLD_SWITCH})

@@ -14,6 +14,7 @@ maicraft 返回原样给 LLM 读，本状态只承载 Agent 自己的"指令 + �
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
@@ -214,24 +215,32 @@ class MinecraftAgentState:
             self.todos_from_last_session = False
             self.dirty = True
 
-    def sync_note_status(self, signal_id: int, status: str) -> bool:
-        """把副屏便条终态同步到带 ``#编号`` 的待办：done 标完成，deferred 移出待办。
+    def sync_note_status(self, signal_id: int, status: str, correction: str = "") -> bool:
+        """按完整便条编号同步待办，明确更正时用核实后的剩余工作替换旧对象。
 
         Returns:
             是否匹配并改动了待办项。
         """
-        if signal_id <= 0 or status not in ("done", "deferred"):
+        if signal_id <= 0 or status not in ("done", "deferred", "correct"):
             return False
-        marker = f"#{signal_id}"
-        matched = [todo for todo in self.todos if marker in todo.content]
-        if not matched:
+        marker = re.compile(rf"(?<![约档])#{signal_id}(?!\d)")
+        matched = [todo for todo in self.todos if marker.search(todo.content)]
+        if status == "correct" and correction.strip():
+            # 同一事项可能拆成几步，更正只保留一份新的剩余工作。
+            revised = TodoItem(f"#{signal_id} {correction.strip()}")
+            index = self.todos.index(matched[0]) if matched else len(self.todos)
+            self.todos = [t for t in self.todos if t not in matched]
+            self.todos.insert(index, revised)
+            self.dirty = True
+            return True
+        if not matched or status == "correct":
             return False
         if status == "done":
             for todo in matched:
                 todo.status = "done"
         else:
             # 暂缓或对方撤回：移出未完成清单，避免已叫停的事继续占着待办
-            self.todos = [todo for todo in self.todos if marker not in todo.content]
+            self.todos = [todo for todo in self.todos if todo not in matched]
         self.dirty = True
         return True
 

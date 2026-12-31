@@ -479,7 +479,7 @@ class ReplyInvoker:
             if not cleaned:
                 continue
             if entry.get("role") == "user":
-                viewer_lines.append(cleaned)
+                viewer_lines.append(f"[直播间弹幕] {cleaned}")
             else:
                 fallback_lines.append(cleaned)
         return viewer_lines if viewer_lines else fallback_lines

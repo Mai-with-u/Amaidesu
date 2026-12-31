@@ -188,6 +188,10 @@ class LiveSignalsCoordinator:
                 continue
             if sig_id > self._live.last_signal_id:
                 self._live.last_signal_id = sig_id
+            # 私聊内容不进入公开直播的提醒、待办、历史和原群回执。
+            if str(item.get("visibility") or "").strip().lower() == "private":
+                logger.warning(f"跳过私密便条 #{sig_id}，不投递至公开直播")
+                continue
             entry = LiveSignalEntry(
                 id=sig_id,
                 kind=str(item.get("kind") or "action"),
@@ -311,7 +315,18 @@ class LiveSignalsCoordinator:
         clean_photo = (photo_id or "").strip()
         entry = self._live.active_signals.get(sig_id)
         receipt = self._live.signal_update_receipts.get(sig_id)
-        if entry is not None and entry.status == "done":
+        # 只有显式更正才能重开误结的事项。沿用服务端办理中状态，旧图片不能再充当交付依据。
+        correcting = status == "correct"
+        if correcting:
+            if entry is None or entry.status == "deferred":
+                return {"ok": False, "error": "只能更正本场收到且未撤回的便条"}
+            if not clean_res or clean_photo:
+                return {"ok": False, "error": "更正时填写核实后的对象与剩余事项，不附交付截图"}
+            if len((result or "").strip()) > 400:
+                return {"ok": False, "error": "更正内容需在 400 字内写明剩余工作"}
+            status = "accepted"
+            clean_res = f"更正：{clean_res}"
+        if not correcting and entry is not None and entry.status == "done":
             if status == "done":
                 return self._idempotent_signal_response(sig_id, entry.status, entry.reply_note)
             return {
@@ -319,7 +334,7 @@ class LiveSignalsCoordinator:
                 "error": f"便条 #{sig_id} 已结单（done），不能改回 {status}",
             }
         if receipt is not None:
-            if receipt.get("status") == "done":
+            if not correcting and receipt.get("status") == "done":
                 if status == "done":
                     return self._idempotent_signal_response(sig_id, "done", str(receipt.get("result") or ""))
                 return {
@@ -327,19 +342,28 @@ class LiveSignalsCoordinator:
                     "error": f"便条 #{sig_id} 已结单（done），不能改回 {status}",
                 }
             if (
-                receipt.get("status") == status
+                (not correcting or receipt.get("corrected"))
+                and receipt.get("status") == status
                 and receipt.get("result") == clean_res
                 and receipt.get("photo_id") == clean_photo
             ):
                 return self._idempotent_signal_response(sig_id, status, clean_res)
-        if entry is not None and entry.status == status and entry.reply_note == clean_res and not clean_photo:
+        if (
+            not correcting
+            and entry is not None
+            and entry.status == status
+            and entry.reply_note == clean_res
+            and not clean_photo
+        ):
             return self._idempotent_signal_response(sig_id, status, clean_res)
         media_id, upload_err = await self._upload_photo_for_signal(clean_photo)
         if upload_err is not None:
             return {"ok": False, "error": upload_err}
         patch_body: Dict[str, Any] = {"status": status, "reply_note": clean_res}
-        if media_id:
-            patch_body["media_id"] = media_id
+        if correcting:
+            patch_body["corrected_content"] = clean_res.removeprefix("更正：")
+        if media_id or correcting:
+            patch_body["media_id"] = media_id or ""
         try:
             updated = await self._client.patch_signal(
                 checkout_id,
@@ -347,13 +371,34 @@ class LiveSignalsCoordinator:
                 patch_body,
             )
         except Exception as exc:  # noqa: BLE001
+            logger.warning(f"回写便条 #{sig_id} 的 {status} 状态失败：{_format_exc(exc)}", exc=exc)
             return {"ok": False, "error": f"同步便条状态给 MaiGO 失败：{_format_exc(exc)}"}
+        if correcting and (
+            updated.get("status") != status
+            or updated.get("id") != sig_id
+            or updated.get("checkout_id") != checkout_id
+            or not updated.get("content")
+        ):
+            logger.warning(f"便条 #{sig_id} 更正未获确认，服务端返回 {updated.get('status')}")
+            return {"ok": False, "error": "服务端未确认更正，保留现有待办"}
 
         if entry is not None:
+            if correcting:
+                # 历史原文已留在接收日志。继续汇报进度时，也不能把旧对象重新带回待办。
+                if entry.status == "done":
+                    previous = (entry.reply_note or f"已完成：{entry.content}")[:160]
+                    if previous in self._live.recent_highlights:
+                        self._live.recent_highlights.remove(previous)
+                    for old in (entry.reply_note, str((receipt or {}).get("message") or "")):
+                        if old and old in self._live.recent_receipts:
+                            self._live.recent_receipts.remove(old)
+                entry.content = str(updated["content"])
+                clean_res = f"更正：{entry.content}"
             entry.status = status
             if clean_res:
                 entry.reply_note = clean_res
         self._live.signal_update_receipts[sig_id] = {
+            "corrected": correcting,
             "status": status,
             "result": clean_res,
             "photo_id": clean_photo,
@@ -363,6 +408,7 @@ class LiveSignalsCoordinator:
             summary_hl = clean_res or (f"已完成：{entry.content}" if entry is not None else f"已完成便条 #{sig_id}")
             self._record_live_highlight(summary_hl)
         photo_clause = "（已附带游戏截图，原群会先收到图再看到回复）" if media_id else ""
+        notify = updated.get("reply_back", True) and updated.get("notified_at_ms") is None
         resp: Dict[str, Any] = {
             "ok": True,
             "signal_id": sig_id,
@@ -370,12 +416,13 @@ class LiveSignalsCoordinator:
             "result": clean_res,
             "message": (
                 f"便条 #{sig_id} 已更新为 {status}"
-                + (f"，结果会自动回传给原群{photo_clause}。" if status in ("done", "deferred") else "。")
+                + (f"，结果会自动回传给原群{photo_clause}。" if notify and status in ("done", "deferred") else "。")
             ),
         }
         if media_id:
             resp["media_id"] = media_id
         # 登记本场结单/更新回执，供场内更正 tools 按 game_receipt 核对逐字片段。
+        self._live.signal_update_receipts[sig_id]["message"] = resp["message"]
         self._record_live_receipt(resp["message"])
         if clean_res:
             self._record_live_receipt(clean_res)

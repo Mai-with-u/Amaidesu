@@ -44,6 +44,8 @@ _UPDATE_NOTE_SPEC = ToolSpec(
         "更新你在副屏 QQ 群刚答应要办的实时事项进度（填 signal_id、status 与 result，可选附带 photo_id 发图交差）。"
         "status 取值：accepted（准备去办/正在进行）、done（便条里的全部要求都已确认办完）、"
         "deferred（眼下办不了/暂缓，或对方已撤回叫停——在 result 里写明已按对方要求取消）。"
+        "核实便条对象或交付记录有误且仍需办理时，填 correct 并在 result 写明更正后的对象与剩余事项，"
+        "这会将本场原便条重新置为办理中，不自动发群。"
         "填 done 或 deferred 后会自动顺手把结果（及附带的游戏截图）同步回原群告诉对方。"
         "只完成便条的一部分要求时不要填 done，保持 accepted 或用 maigo_post_to_group 汇报进展；"
         "若把它记进本场待办，保留便条编号 #N，便于按编号同步。"
@@ -57,8 +59,8 @@ _UPDATE_NOTE_SPEC = ToolSpec(
             },
             "status": {
                 "type": "string",
-                "enum": ["accepted", "done", "deferred"],
-                "description": "当前处置状态：accepted=正在去办，done=全部要求已确认办完，deferred=暂缓/办不了/对方已撤回叫停（result 写明取消）",
+                "enum": ["accepted", "done", "deferred", "correct"],
+                "description": "当前处置状态：correct=更正后继续办理，accepted=正在去办，done=全部要求已确认办完，deferred=暂缓/办不了/对方已撤回叫停（result 写明取消）",
             },
             "result": {
                 "type": "string",
@@ -274,8 +276,8 @@ class MaiGOToolProvider(BaseToolProvider):
                 except (TypeError, ValueError):
                     return _fail_result(tool_name, "signal_id 必须是整数便条编号")
                 status = str(args.get("status") or "").strip().lower()
-                if status not in ("accepted", "done", "deferred"):
-                    return _fail_result(tool_name, "status 仅支持 accepted / done / deferred")
+                if status not in ("accepted", "done", "deferred", "correct"):
+                    return _fail_result(tool_name, "status 仅支持 accepted / done / deferred / correct")
                 result_text = str(args.get("result") or "").strip()
                 photo_id = str(args.get("photo_id") or "").strip()
                 res = await self._agent_view.update_live_signal(

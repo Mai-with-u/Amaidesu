@@ -64,7 +64,14 @@ DEFAULT_RECENT_SUGGESTION_TTL_MS = 600_000
 _MAX_DISTINCT_PER_SENDER = 3
 # 近期补充原话的来源身份标注：取值与 notice_router.PROMPT_SOURCE_LABELS 的递话来源对齐（operator=运营原话），
 # 直播间建议通道（receive_suggestion 默认来源 streamer）标直播间建议；未列出的来源中性呈现，不冒充主播口吻
-_SUGGESTION_SOURCE_LABELS = {"operator": "运营交代", "streamer": "直播间建议"}
+_SUGGESTION_SOURCE_LABELS = {
+    "operator": "运营交代",
+    "streamer": "直播间建议",
+    "self_note": "QQ 便条转述",
+    "cross_branch": "跨端转述",
+    "group_idea": "群聊想法",
+}
+_RELAY_SOURCES = frozenset({"self_note", "cross_branch", "group_idea"})
 # 运营递话挂进待办渲染时的编号标记前缀，最终形态如「递话#R12：把熔炉里的铁取出来」。
 # 刻意不复用副屏便条的「#12」形态：state.sync_note_status 按「#纯数字」子串匹配待办做便条终态同步，
 # 「递话#12」会被它误认成 12 号便条改掉；「#R12」不含「#数字」子串，两套编号互不串扰
@@ -308,6 +315,10 @@ class MinecraftChatGate:
         self._spam_cooldown_active = False
         # 近期游戏公屏双向对话滚动窗（玩家游戏公屏 + 己方回复，带时间戳与 TTL 自动过期）与最近 4 条带来源标注的补充原话
         self._recent_chats: Deque[_RecentChatEntry] = deque(maxlen=self._max_recent_chats)
+        # 已转达的原话独立于弹幕流，热闹时后来的闲聊不会挤掉任务依据。
+        self._roster: Optional[Tuple[int, str]] = None
+        self._sources: Deque[Tuple[int, str]] = deque(maxlen=8)
+        self._viewers: Deque[Tuple[int, str]] = deque(maxlen=4)
         self._recent_suggestions: Deque[_RecentSuggestionEntry] = deque(maxlen=self._max_recent_suggestions)
         # 运营递话待办编号发号器：本场内单调递增，随 clear()（开播/下播/停机）一并重置
         self._operator_seq = 0
@@ -331,6 +342,8 @@ class MinecraftChatGate:
         self._partner_interactions.clear()
         self._recent_chats.clear()
         self._recent_suggestions.clear()
+        self.clear_roster()
+        self.clear_viewer_context()
         self._operator_seq = 0
 
     def note_partner_interaction(self, sender: str) -> None:
@@ -559,7 +572,71 @@ class MinecraftChatGate:
             )
         )
 
-    def record_streamer_suggestion(self, text: str, *, source: str = "", timestamp_ms: Optional[int] = None) -> None:
+    def clear_viewer_context(self) -> None:
+        """切换世界后，旧存档的弹幕和转述不能代替新现场。"""
+        self._sources.clear()
+        self._viewers.clear()
+        self._recent_suggestions = deque(
+            (
+                item
+                for item in self._recent_suggestions
+                if item.source not in _RELAY_SOURCES and item.source != "streamer"
+            ),
+            maxlen=self._max_recent_suggestions,
+        )
+
+    def clear_roster(self) -> None:
+        """场景失效后不沿用上次的在场判断。"""
+        self._roster = None
+
+    def record_roster(
+        self,
+        nearby: Sequence[str],
+        online: Sequence[str],
+        aliases: Mapping[str, Tuple[str, ...]],
+    ) -> None:
+        """复用游戏场景里有依据的账号，未列出的人可能在观察范围外。"""
+
+        def display(names: Sequence[str]) -> str:
+            parts = []
+            for name in names[:12]:
+                known = aliases.get(name.casefold(), ())
+                parts.append(f"{name}（常叫：{'、'.join(known)}）" if known else name)
+            if len(names) > len(parts):
+                parts.append("另有其他玩家")
+            return "、".join(parts) or "未见"
+
+        remote = [name for name in online if name not in nearby]
+        self._roster = (int(self._clock()), f"附近玩家：{display(nearby)}；其他在线玩家：{display(remote)}")
+
+    def record_viewer_message(self, sender: str, content: str) -> None:
+        """仅在近期有跨渠道事项时展示弹幕，游戏侧不据此登记玩家。"""
+        body = " ".join(content.split())[:160]
+        if body:
+            name = " ".join(sender.split())[:48] or "观众"
+            self._viewers.append((int(self._clock()), f"[直播间弹幕] {name}: {body}"))
+
+    def correct_note(self, signal_id: int, correction: str) -> None:
+        """只替换对应的跨端转述，不覆盖其他渠道的原话。"""
+        prefix = f"便条 #{signal_id}"
+        self._recent_suggestions = deque(
+            (
+                item
+                for item in self._recent_suggestions
+                if not (item.source in _RELAY_SOURCES and item.text.startswith((prefix + "（", prefix + "：")))
+            ),
+            maxlen=self._max_recent_suggestions,
+        )
+        self.record_streamer_suggestion(f"{prefix}：更正后仍需办理：{correction}", source="self_note")
+
+    def record_streamer_suggestion(
+        self,
+        text: str,
+        *,
+        source: str = "",
+        timestamp_ms: Optional[int] = None,
+        source_dialogue: Optional[Sequence[str]] = None,
+    ) -> None:
         """记入近期补充原话滚动窗（默认保留最近 4 条，去空与相邻重复）。
 
         ``source`` 是递话来源标识，与 notice_router 的 PROMPT_SOURCE_LABELS 取同一套取值
@@ -571,7 +648,15 @@ class MinecraftChatGate:
         cleaned = " ".join((text or "").split())
         if not cleaned:
             return
-        if self._recent_suggestions and self._recent_suggestions[-1].text == cleaned:
+        for raw in (source_dialogue or ())[:5]:
+            line = " ".join(raw.split())[:180]
+            if line and (not self._sources or self._sources[-1][1] != line):
+                self._sources.append((ts, line))
+        if (
+            self._recent_suggestions
+            and self._recent_suggestions[-1].source == source
+            and self._recent_suggestions[-1].text == cleaned
+        ):
             self._recent_suggestions[-1].timestamp_ms = ts
             return
         number = 0
@@ -640,12 +725,39 @@ class MinecraftChatGate:
         now = int(self._clock()) if now_ms is None else int(now_ms)
         dialogues = self.recent_chat_dialogues(now_ms=now) if include_dialogue else ()
         self._prune_recent_suggestions(now)
-        if not dialogues and not self._recent_suggestions:
-            return ""
-        lines: List[str] = ["[近期人类原话]"]
-        if self._recent_suggestions:
+        # QQ 便条是另一端生成的转述，保留独立来源；同名与转述均不能证明进服。
+        relays = [s for s in self._recent_suggestions if s.source in _RELAY_SOURCES]
+        others = [s for s in self._recent_suggestions if s.source not in _RELAY_SOURCES]
+        lines: List[str] = []
+        if relays:
+            lines.append("[跨端转述·身份与在线情况以游戏现场为准]")
+            for entry in relays:
+                lines.append(
+                    f"- [{_SUGGESTION_SOURCE_LABELS[entry.source]}·{_format_relative_age(now - entry.timestamp_ms)}] {entry.text}"
+                )
+        # 有较新的跨端转述时再展示早先转达的依据，避免过期建议常驻每次请求。
+        keep_ms = 1_800_000 if relays else self._recent_suggestion_ttl_ms
+        sources = {line: ts for ts, line in self._sources if now - ts <= keep_ms}
+        if sources or relays or any(s.source == "streamer" for s in others):
+            for ts, line in self._viewers:
+                if now - ts <= self._recent_suggestion_ttl_ms:
+                    sources[line] = max(sources.get(line, ts), ts)
+        if relays or sources:
+            if self._roster is not None and now - self._roster[0] <= 60_000:
+                lines.append(
+                    f"[游戏观察·{_format_relative_age(now - self._roster[0])}] {self._roster[1]}。名单未列出的玩家是否在线未知。"
+                )
+            else:
+                lines.append("[暂无近期玩家观察，在线情况未知]")
+        if sources:
+            lines.append("[公开对话原文·供核对转述和后续澄清，弹幕由口播回应]")
+            for line, ts in sorted(sources.items(), key=lambda pair: pair[1]):
+                lines.append(f"- [{_format_relative_age(now - ts)}] {line}")
+        if dialogues or others:
+            lines.append("[近期人类原话]")
+        if others:
             lines.append("近期补充：")
-            for entry in self._recent_suggestions:
+            for entry in others:
                 age = _format_relative_age(now - entry.timestamp_ms)
                 label = _SUGGESTION_SOURCE_LABELS.get(entry.source, "")
                 lines.append(f"- [{label}·{age}] {entry.text}" if label else f"- {entry.text}（{age}）")

@@ -79,3 +79,17 @@ def test_first_unfinished_todo_text_without_hit_returns_none(
 ) -> None:
     """空待办表、全已完成或判定不认可任何正文时返回 None。"""
     assert MinecraftAgentState(todos=todos).first_unfinished_todo_text(concerns_player) is None
+
+
+def test_correction_affects_only_exact_note_and_restores_pending_work() -> None:
+    state = MinecraftAgentState(
+        todos=[TodoItem("#9 送给旧对象", "done"), TodoItem("#90 其他事"), TodoItem("约#9 其他约定")]
+    )
+    assert state.sync_note_status(9, "correct", "改交给 PineBot")
+    assert [(t.content, t.status) for t in state.todos] == [
+        ("#9 改交给 PineBot", "pending"),
+        ("#90 其他事", "pending"),
+        ("约#9 其他约定", "pending"),
+    ]
+    assert state.sync_note_status(9, "deferred")
+    assert [t.content for t in state.todos] == ["#90 其他事", "约#9 其他约定"]
