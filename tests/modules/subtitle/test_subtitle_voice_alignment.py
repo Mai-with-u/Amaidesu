@@ -2,11 +2,12 @@
 
 音频时间线取自 2026-12-18 场次 99 录播的 utterance（utt_59 类句式的地面真
 值）：10ms 帧（24kHz）按有声块/静音块喂 ``SentenceBoundarySink``，产生的
-句边界事件再按真实恢复时刻回放给字幕跟随器。历史缺陷是段切换抢跑语音
-（估算定时领先真实停顿中位 0.46s）：本文件锁定修复后的行为——六次段切换
-全部落在声音恢复时刻，凑块长停顿被说话量闸门拒绝、低于发布下限的字间隙
-不产生事件，且"started 不出字 / failed 显全文 / finished 清空"三条现行行
-为不回归。
+句边界事件再按真实恢复时刻回放给字幕跟随器。这条时间线的合成停顿与文本
+标点不一一配对（凑块停顿 920ms 比部分真停顿还长、快读段 88ms/字），正是
+按序硬配会错位累积的实证样本：本文件锁定对齐推进后的行为——段切换只落
+在声音恢复时刻（不抢跑语音），显示段序是文本段的保序子序列且末段最终可
+见，低于发布下限的字间隙不产生事件，且"started 不出字 / failed 显全文 /
+finished 清空"三条现行行为不回归。
 """
 
 from __future__ import annotations
@@ -82,8 +83,6 @@ VOICED_BLOCKS_S: List[Tuple[float, float]] = [
 ]
 # 声音恢复时刻（≥ 发布下限 300ms 的停顿的结束点，秒）——即事件应发布的时刻
 RESUME_TIMES_S = [1.57, 2.87, 4.15, 6.53, 8.71, 9.73, 11.45]
-# 期望的六次段切换时刻（声音恢复时刻，秒；4.15s 的凑块停顿不切换）
-EXPECTED_SWITCHES_S = [1.57, 2.87, 6.53, 8.71, 9.73, 11.45]
 
 
 def _timeline_audio() -> List["np.ndarray"]:
@@ -179,9 +178,9 @@ async def _bind_follower(clock: FakeClock, sched: FakeScheduler) -> Tuple[EventB
 
 
 async def test_segment_switches_land_on_voice_resume_moments() -> None:
-    # 全链路：sink 的事件按真实恢复时刻回放给跟随器，六次段切换全部落在
-    # 声音恢复时刻 ±0.30s；0.92s 凑块停顿不推进段；第二段显示窗口覆盖其
-    # 真实说话区间（1.72–2.47s）
+    # 全链路：sink 的事件按真实恢复时刻回放给跟随器。对齐口径下显示段是
+    # 文本段的保序子序列（合成停顿与标点错位处经跳段追平），每次切换都落
+    # 在某个声音恢复时刻 ±0.30s（不抢跑语音），末段最终可见
     events = await _collect_sink_events()
     clock, sched = FakeClock(), FakeScheduler()
     bus, svc = await _bind_follower(clock, sched)
@@ -212,13 +211,13 @@ async def test_segment_switches_land_on_voice_resume_moments() -> None:
             shown.append(((clock.now_ms() - anchor_ms) / 1000, svc.show.await_args_list[-1].args[0]))
 
     switches = shown[1:]
-    assert [text for _, text in switches] == SEGMENTS[1:]  # 凑块停顿未推进段，其余逐段切完
-    switch_times = [t for t, _ in switches]
-    for actual, expected in zip(switch_times, EXPECTED_SWITCHES_S, strict=True):
-        assert abs(actual - expected) <= 0.30
-    # 第二段（"我记下了"，真实说话区间 1.72–2.47s）的显示窗口覆盖该区间
-    assert switch_times[0] <= 1.72 + 0.30  # 第二段上屏不晚于其开始说话
-    assert switch_times[1] >= 2.47  # 第三段切换不早于第二段说完
+    shown_texts = [text for _, text in switches]
+    assert shown_texts == [s for s in SEGMENTS if s in shown_texts]  # 文本段的保序子序列
+    assert shown_texts[-1] == SEGMENTS[-1]  # 末段最终可见（累计量在收尾边界覆盖全部文本）
+    for actual_s in (t for t, _ in switches):
+        assert min(abs(actual_s - resume_s) for resume_s in RESUME_TIMES_S) <= 0.30
+    # 首次切换（"我记下了"）上屏不晚于其后继声音开始（1.72s）
+    assert switches[0][0] <= 1.72 + 0.30
 
 
 async def test_failed_shows_full_text_and_finished_clears_on_fixture_utterance() -> None:
@@ -247,10 +246,6 @@ async def test_failed_shows_full_text_and_finished_clears_on_fixture_utterance()
 # ---------------- 兜底定时参与竞争 / 检测失效 ----------------
 
 
-# 检测失效下每段切换的下界（秒）：前序各段 预计说话量（字数×160ms）+ 停顿余量 1000ms 累加
-DEAD_TIMER_LOWER_BOUNDS_S = [3.08, 4.72, 7.64, 10.24, 11.88, 14.16]
-
-
 def _collect_shown(svc: AsyncMock, shown: List[Tuple[float, str]], anchor_ms: int, clock: FakeClock) -> None:
     """把字幕服务新增的 show 调用记入 shown（相对出声锚的秒 + 文本）。"""
     while len(shown) < svc.show.await_count:
@@ -259,7 +254,8 @@ def _collect_shown(svc: AsyncMock, shown: List[Tuple[float, str]], anchor_ms: in
 
 async def test_events_win_the_race_against_fallback_timer() -> None:
     # 定时器真实参与竞争：假钟 tick 越过 deadline 定时自动开火。锁定修复后
-    # 的关键行为——事件在竞争中必胜，六次段切换仍全部落在声音恢复时刻
+    # 的关键行为——事件在竞争中必胜，段切换仍全部落在声音恢复时刻、末段
+    # 最终可见（对齐口径下经跳段追平，不再逐段硬配）
     events = await _collect_sink_events()
     clock = FakeClock()
     sched = AutoFireScheduler(clock)
@@ -289,14 +285,18 @@ async def test_events_win_the_race_against_fallback_timer() -> None:
         _collect_shown(svc, shown, anchor_ms, clock)
 
     switches = shown[1:]
-    assert [text for _, text in switches] == SEGMENTS[1:]  # 逐段切完，凑块停顿不推进段
-    for (actual_s, _), expected_s in zip(switches, EXPECTED_SWITCHES_S, strict=True):
-        assert abs(actual_s - expected_s) <= 0.30
+    shown_texts = [text for _, text in switches]
+    assert shown_texts == [s for s in SEGMENTS if s in shown_texts]  # 文本段的保序子序列
+    assert shown_texts[-1] == SEGMENTS[-1]  # 末段最终可见
+    for actual_s in (t for t, _ in switches):
+        assert min(abs(actual_s - resume_s) for resume_s in RESUME_TIMES_S) <= 0.30
 
 
 async def test_detection_failure_still_walks_all_segments_by_timer() -> None:
-    # 检测失效（无任何边界事件）：兜底定时自动开火逐段推进，全部文本最终
-    # 可见；每段切换不早于"预计说话量 + 停顿余量"下界（晚切允许，不早切）
+    # 检测失效（无任何边界事件）：兜底定时自动开火按累计说话量对齐推进
+    # （短段经跳段追平，不再逐段硬配），末段最终可见；每次切换不早于
+    # "该段之前累计字数 × 先验 190 − 容差 800"的下界——对齐判据的直接推论
+    # （切换到该段须累计字数×语速 ≤ 进度钟+容差，进度钟不快于墙钟）
     clock = FakeClock()
     sched = AutoFireScheduler(clock)
     bus, svc = await _bind_follower(clock, sched)
@@ -309,13 +309,17 @@ async def test_detection_failure_still_walks_all_segments_by_timer() -> None:
     anchor_ms = clock.now_ms()
     shown: List[Tuple[float, str]] = [(0.0, SEGMENTS[0])]
 
-    while len(shown) < len(SEGMENTS) and clock.now_ms() - anchor_ms < 60_000:
+    while shown[-1][1] != SEGMENTS[-1] and clock.now_ms() - anchor_ms < 60_000:
         clock.tick(200)
         sched.fire_due()
         await _pump(bus)
         _collect_shown(svc, shown, anchor_ms, clock)
 
     switches = shown[1:]
-    assert [text for _, text in switches] == SEGMENTS[1:]  # 全部段落最终可见
-    for (actual_s, _), lower_s in zip(switches, DEAD_TIMER_LOWER_BOUNDS_S, strict=True):
+    shown_texts = [text for _, text in switches]
+    assert shown_texts == [s for s in SEGMENTS if s in shown_texts]  # 文本段的保序子序列
+    assert shown_texts[-1] == SEGMENTS[-1]  # 末段最终可见
+    for actual_s, text in switches:
+        chars_before = sum(len(s) for s in SEGMENTS[: SEGMENTS.index(text)])
+        lower_s = (chars_before * 190 - 800) / 1000
         assert actual_s >= lower_s - 0.20  # 200ms tick 粒度内不低于下界

@@ -4,7 +4,8 @@
 ``tts.utterance.*`` 生命周期——``started`` 把 speech_text 按停顿标点
 （逗号/分号/句末标点，顿号与冒号不切、引号内不切）切段建会话但**不出字**；
 ``tts.utterance.playback_started``（首个音频块写进声卡，播放路径分接发布）
-到达才显示第一段，其后把上屏文本切到下一段；``failed`` 照常显示该句全文
+到达才显示第一段，其后把上屏文本切到累计说话量对齐的目标段；``failed``
+照常显示该句全文
 （无声音也要给文本，原文由 ``speech_text`` 必选字段承载，不分段）；
 ``finished`` 清空。字幕与声音同锚：出声前字幕保持空窗，不领先语音。
 各事件的链级顺序、缺席与作废约定见 docs/architecture/event-system.md
@@ -25,29 +26,32 @@ started 到真正出声隔着合成首块延迟加声卡预缓冲（量级可达
 换时刻逐段漂移。段切换的信号有两路：
 
 - **句边界事件**（``tts.utterance.sentence_boundary``）：播放路径静音检测
-  在停顿结束（声音恢复）时发布，事件时刻即真实切换点，天然对齐。停顿数
-  与文本段数不保证一致——凑块停顿、字间碎停顿也报，按序硬配会把文本段
-  提前耗尽、字幕跑在语音前面，故事件须过**说话量闸门**：当前段"已说话
-  量"（事件时刻 − 段锚点 − 期间已扣停顿）不足"预计说话量"（段字数 × 语
-  速）减容差（``_BOUNDARY_EARLY_TOLERANCE_MS``）的碎停顿拒绝（段不消耗），
-  不足量的真停顿（上一段确实讲了这么久）照常采纳。每句第一次切段豁免
-  此闸（只受最短显示闸约束）：校准前语速先验不可信，拒真首边界会整句连
-  锁错位；误纳碎停顿只提前一段，下一真边界在进度钟下自愈；
+  在停顿结束（声音恢复）时发布，事件时刻即真实切换点。停顿数与文本段数
+  不保证一一对应——凑块停顿、字间碎停顿也报边界，不足发布下限的微停顿
+  不产生事件，引擎还会把相邻文本段并成一口气读（段间无停顿）：按序硬配
+  （一次边界固定推进一段）会让"显示段号 = 已说完段号 − 1"的错位逐段累积
+  且永不自愈，故事件按**累计说话量对齐**推进：求最大的 k 使累计字数（段
+  1..k）× 语速 ≤ 累计说话量（进度钟口径）+ 容差（``_BOUNDARY_EARLY_
+  TOLERANCE_MS``），显示段一次推进到第 k+1 段（允许多段跳，跳过的段略过
+  不显示）——并读一次多跳、微停顿漏发后下个边界按累计量一次追平，错位
+  不再积累。累计量不足（碎停顿形态）时 k 不前进即等价拒绝（段不消耗）；
+  每句第一次切换豁免对齐判据、保底推进一段（校准前语速先验不可信，拒真
+  首边界会整句连锁错位）；
 - **估算兜底定时**：防"检测不工作导致字幕卡在第一段"——按当前段预计说
-  话量（段字数 × 语速，初值 160ms/字、由已采纳边界的实测说话量在线校准）
+  话量（段字数 × 语速，初值 190ms/字、由已采纳边界的实测说话量在线校准）
   加停顿余量（``_TIMER_PAUSE_ALLOWANCE_MS``）换算成墙钟时长建定时，事件
-  先到取消定时、被拒则据已扣停顿重排；定时到点但边界事件还没到 → 照切
-  （估算节奏）。定时语速取校准值与先验的较大者（保守值）：早切会让边界
-  与文本段的按序配对连环错位且不能自愈，晚切只损失兜底节奏，宁可晚切不
-  早切。检测工作 = 事件精确对齐，检测失效 = 估算节奏 + 余量（此时进度钟
-  与墙钟重合），任何情况下观众都能看到全部文本。定时另受停顿事件对挂起：
-  ``tts.utterance.pause_started``（静音攒到检测阈值）一到就撤定时，
+  先到取消定时、被拒则据已扣停顿重排；定时到点但边界事件还没到 → 同按
+  累计说话量对齐算目标段（允许多段跳，估算节奏）。定时语速取校准值与先
+  验的较大者（保守值）：早切会让对齐目标超前于语音、要等下个信号才追
+  回，晚切只损失兜底节奏，宁可晚切不早切。检测失效时进度钟与墙钟重合，
+  定时按估算节奏兜底推进，被跳过的段不再单独显示。定时另受停顿事件对挂
+  起：``tts.utterance.pause_started``（静音攒到检测阈值）一到就撤定时，
   ``tts.utterance.pause_ended``（声音恢复）再重挂——句间缓冲节流会把停顿
   拉长到数秒，静音里墙钟到点会把下一段提前上屏；这对事件与句边界同源，
   分接未挂时同样缺席，缺席时（检测失效）定时行为不受影响。
 
-两道闸共用最短段显示时长（``_MIN_SEGMENT_SHOW_MS``，墙钟）：当前段上屏
-不足该时长不切，防细段闪切。
+最短段显示时长（``_MIN_SEGMENT_SHOW_MS``，墙钟）只约束单段推进：当前段
+上屏不足该时不切，防细段闪切；多段跳不受此闸——追平错位优先于防闪切。
 
 引用弹幕（本句在回复谁的哪条发言）不随 ``tts.utterance.*`` 走：跟随器
 额外订阅 ``streamer.speech``，按 utterance_id 记住该句的回复目标
@@ -90,18 +94,18 @@ _CLAUSE_SPLIT_PATTERN = re.compile(r"[，,；。！？…]+")
 # 引号配对表：开引号 → 对应闭引号；引号内的停顿标点不切（对话内的逗号不是字幕分段的停顿）
 _QUOTE_CLOSERS = {"“": "”", "『": "』", "「": "」", '"': '"'}
 # 最短段显示时长（墙钟）：逗号级切分后单段变短，切早了画面闪切；
-# 估算定时与边界事件消费共用此下限
+# 只约束单段推进，多段跳是追平错位，闪切让位于追账
 _MIN_SEGMENT_SHOW_MS = 800
-# 兜底语速估算初值：每字约 160ms。这是纯说话口径的先验（进度钟已把停顿
-# 扣掉），初值只在语速校准起算前使用
-_FALLBACK_MS_PER_CHAR = 160
-# 说话量闸门容差：边界事件到达时当前段"已说话量"（进度钟口径）不足预计
-# 说话量减此容差的停顿视为碎停顿（凑块停顿、字间碎停顿），不推进段——
-# 按序硬配会把文本提前耗尽，字幕跑在语音前面
+# 兜底语速估算初值：每字约 190ms（真机实测中位约 200ms/字）。这是纯说话
+# 口径的先验（进度钟已把停顿扣掉），初值只在语速校准起算前使用
+_FALLBACK_MS_PER_CHAR = 190
+# 对齐容差：句边界到达时按累计说话量求目标段——累计字数(段1..k)×语速
+# 不超过"已说话量 + 此容差"的最大 k 即目标段。碎停顿（凑块停顿、字间碎
+# 停顿）形态下目标不前进即等价拒绝；此容差也是允许显示段超前语音的量级
 _BOUNDARY_EARLY_TOLERANCE_MS = 800
 # 兜底定时的停顿余量：定时排程 = 预计剩余说话量 + 此余量。定时只兜"检测
 # 失效"（事件路径永远优先），而段间停顿与语速误差都让它系统性早于事件——
-# 早切会让边界与文本段的按序配对连环错位且不能自愈，晚切只损失兜底节奏，
+# 早切会让对齐目标超前于语音、要等下个信号才追回，晚切只损失兜底节奏，
 # 宁可晚切不早切
 _TIMER_PAUSE_ALLOWANCE_MS = 1000
 # 语速校准的起算字数：样本太少（首段常只有两三个字）时单段时长换算的语速
@@ -152,12 +156,14 @@ def split_subtitle_segments(text: str) -> List[str]:
 
 
 class _SegmentSchedule:
-    """一句话的分段会话：当前段号与当前段的说话量估算。
+    """一句话的分段会话：当前段号、累计字数前缀表与语速估算。
 
-    估算按说话进度钟口径：每段预计说话量 = 段字数 × 语速（毫秒/字）。语
-    速初值 160ms/字，每次采纳的切换用刚讲完段的"字数 / 实际说话量（进度
-    钟差）"在线校准——累计字数过少（单段字数太少时方差大）不用，超出上
-    下限截断，防异常样本把估算拉偏。
+    对齐与估算都按说话进度钟口径：对齐目标 = 最大的 k 使累计字数（段
+    1..k）× 语速不超过已说话量加容差；每段预计说话量 = 段字数 × 语速（毫
+    秒/字）。语速初值 190ms/字，每次采纳的切换用覆盖段组的"累计字数 / 实
+    际说话量（进度钟差）"在线校准（并读跳段时组内各段被一口气读完，样本
+    仍是实测口径）——累计字数过少（样本太少时方差大）不用，超出上下限截
+    断，防异常样本把估算拉偏。
     """
 
     def __init__(self, utterance_id: str, segments: List[str]) -> None:
@@ -168,39 +174,41 @@ class _SegmentSchedule:
         self.ms_per_char = float(_FALLBACK_MS_PER_CHAR)
         self._calibrated_chars = 0
         self._calibrated_ms = 0
+        # 累计字数前缀表：_cum_chars[k] = 段 1..k 的字数和（段号 1-based，
+        # _cum_chars[0] = 0），对齐判据按它整句累计
+        self._cum_chars = [0]
+        for segment in segments:
+            self._cum_chars.append(self._cum_chars[-1] + len(segment))
         # 当前段起讲锚：墙钟时刻（日志/核对用）与进度钟读数（说话量差值的基点）
         self.segment_start_wall_ms = 0
         self.segment_start_progress_ms = 0
 
-    def start_segment(self, wall_ms: int, progress_ms: int, *, calibrate: bool = True) -> None:
-        """记录当前段起讲锚；默认顺带用刚讲完的一段校准语速。
-
-        校准样本 = 上一段的字数与其实际说话量（切换前后两次进度钟读数之
-        差，停顿已被扣掉）；累计字数够起算标准后把语速替换为实测均值。
-        ``calibrate=False`` 供兜底定时的切段：定时到点是估算到期而非说话
-        事实，把墙钟差当说话量校准会系统性抬高语速，后续真边界被误拒、
-        字幕滞后语音数段。
-        """
-        if calibrate and self.current_index > 0:
-            spoken_ms = progress_ms - self.segment_start_progress_ms
-            spoken_chars = len(self.segments[self.current_index - 1])
-            if spoken_ms > 0 and spoken_chars > 0:
-                self._calibrated_ms += spoken_ms
-                self._calibrated_chars += spoken_chars
-                if self._calibrated_chars >= _RATE_CALIBRATION_MIN_CHARS:
-                    self.ms_per_char = min(
-                        max(self._calibrated_ms / self._calibrated_chars, float(_MS_PER_CHAR_MIN)),
-                        float(_MS_PER_CHAR_MAX),
-                    )
+    def start_segment(self, wall_ms: int, progress_ms: int) -> None:
+        """重挂当前段起讲锚（出声显示首段时挂零点用；无切换语义，不产校准样本）。"""
         self.segment_start_wall_ms = wall_ms
         self.segment_start_progress_ms = progress_ms
+
+    def spoken_amount_target_index(self, spoken_ms: int, tolerance_ms: int) -> int:
+        """对齐目标段：累计字数(段1..k)×语速 ≤ 已说话量+容差 的最大 k。
+
+        返回值是目标显示段的下标（0-based，clamp 到最后一段）；碎停顿形态
+        （累计量不足当前段说完）返回值不越过当前段，即等价拒绝。
+        """
+        budget = spoken_ms + tolerance_ms
+        target = 0
+        for k in range(1, len(self.segments)):
+            if self._cum_chars[k] * self.ms_per_char <= budget:
+                target = k
+            else:
+                break
+        return target
 
     def next_segment_expected_spoken_ms(self, *, conservative: bool = False) -> Optional[int]:
         """当前段预计说话量（毫秒）；已无下一段时返回 None（无可估算的切换）。
 
         ``conservative`` 供兜底定时排程使用：语速取校准值与先验的较大者——
         校准被快语速段拉低时短段预计量过小，是定时抢跑事件（早切）的直接
-        推手；说话量闸门仍用校准值，不受此项影响。
+        推手；对齐判据仍用校准值，不受此项影响。
         """
         next_index = self.current_index + 1
         if next_index >= len(self.segments):
@@ -212,12 +220,30 @@ class _SegmentSchedule:
         """当前段已说话量（毫秒，进度钟口径）。"""
         return progress_ms - self.segment_start_progress_ms
 
-    def advance(self) -> bool:
-        """切到下一段；返回是否确实有下一段（False = 文本段已耗尽）。"""
-        if self.current_index + 1 >= len(self.segments):
-            return False
-        self.current_index += 1
-        return True
+    def advance_to(self, target_index: int, wall_ms: int, progress_ms: int, *, calibrate: bool = True) -> None:
+        """切到目标段（允许多段跳）并重挂段锚；calibrate 时记语速校准样本。
+
+        校准样本 = 覆盖段组（原当前段到目标段的前一段）的累计字数与对应
+        说话量（切换前后两次进度钟读数之差，停顿已被扣掉）；累计字数够起
+        算标准后把语速替换为实测均值。
+        ``calibrate=False`` 供兜底定时的切段：定时到点是估算到期而非说话
+        事实，把墙钟差当说话量校准会系统性抬高语速，后续真边界被误拒、
+        字幕滞后语音数段。
+        """
+        if calibrate and target_index > self.current_index:
+            spoken_ms = progress_ms - self.segment_start_progress_ms
+            spoken_chars = self._cum_chars[target_index] - self._cum_chars[self.current_index]
+            if spoken_ms > 0 and spoken_chars > 0:
+                self._calibrated_ms += spoken_ms
+                self._calibrated_chars += spoken_chars
+                if self._calibrated_chars >= _RATE_CALIBRATION_MIN_CHARS:
+                    self.ms_per_char = min(
+                        max(self._calibrated_ms / self._calibrated_chars, float(_MS_PER_CHAR_MIN)),
+                        float(_MS_PER_CHAR_MAX),
+                    )
+        self.current_index = target_index
+        self.segment_start_wall_ms = wall_ms
+        self.segment_start_progress_ms = progress_ms
 
 
 class _LoopScheduler:
@@ -233,8 +259,8 @@ class _PlaybackSubtitleController:
 
     时间口径：``_started_ms`` 是出声锚（playback_started 时刻，进度钟零点），
     ``_paused_total_ms`` 是句边界事件累计扣掉的停顿——墙钟时刻 t 的进度钟
-    读数 = t − _started_ms − _paused_total_ms。段切换估算与说话量闸门全部
-    用进度钟口径；最短段显示闸单独用墙钟（防闪切看的是观众观感）。
+    读数 = t − _started_ms − _paused_total_ms。对齐判据与段切换估算全部用
+    进度钟口径；最短段显示闸单独用墙钟（防闪切看的是观众观感）。
     """
 
     def __init__(
@@ -258,8 +284,8 @@ class _PlaybackSubtitleController:
         self._cancel_timer: Optional[Callable[[], None]] = None
         # 首段是否已上屏：出声显示与超时兜底两路共用，防迟到出声信号重复显示
         self._first_segment_shown: bool = False
-        # 本句是否已处理过一条过了最短显示闸的边界事件：首边界豁免说话量
-        # 闸门（校准前语速先验不可信），此后的事件才参与闸门比较
+        # 本句是否已发生过第一次切换：首次切换豁免对齐判据的保底推进（校准
+        # 前语速先验不可信），此后的边界才参与纯对齐比较
         self._boundary_seen: bool = False
         # 出声等待兜底定时（started 起挂，playback_started 或兜底出字时撤）
         self._cancel_first_show_fallback: Optional[Callable[[], None]] = None
@@ -326,25 +352,28 @@ class _PlaybackSubtitleController:
         # 是另一回事——不扣会把停顿算成说话，估算逐段漂移
         event_ms = payload.timestamp_ms
         self._paused_total_ms += payload.gap_duration_ms
-        if self._now_ms() - self._last_switch_ms < _MIN_SEGMENT_SHOW_MS:
-            # 当前段上屏不足最短时长：早到的边界忽略，段不被提前消耗；
-            # 已扣的停顿进入定时重排（排程随真实停顿顺延）
+        progress_ms = event_ms - self._started_ms - self._paused_total_ms
+        # 累计说话量对齐：求最大 k 使累计字数(段1..k)×语速 ≤ 已说话量+容差，
+        # 显示段一次推进到目标段（允许多段跳）。并读（相邻段一口气读完）与
+        # 微停顿漏发（不足发布下限、不产生事件）都不再积累错位：下个边界按
+        # 累计量一次追平；碎停顿形态 = 目标不前进 = 等价拒绝（段不消耗）
+        target_index = session.spoken_amount_target_index(progress_ms, _BOUNDARY_EARLY_TOLERANCE_MS)
+        if not self._boundary_seen:
+            # 首切换豁免：校准前语速先验不可信，短首段的真停顿不被对齐判据
+            # 拒掉——拒真首边界会整句连锁错位；保底只推进一段
+            target_index = min(max(target_index, session.current_index + 1), len(session.segments) - 1)
+        if target_index <= session.current_index:
+            # 不推进也重排定时：本事件携带的停顿已扣进进度钟，定时据此顺延
             self._rearm_timer()
             return
-        progress_ms = event_ms - self._started_ms - self._paused_total_ms
-        # 说话量闸门（首边界豁免）：已说话量不足预计量减容差的停顿是碎停顿
-        # （凑块停顿、字间碎停顿），不推进段，估算定时到点照切；够量的真
-        # 停顿不受影响，事件时刻即停顿结束点，天然对齐
-        if self._boundary_seen:
-            expected_ms = session.next_segment_expected_spoken_ms()
-            spoken_ms = session.spoken_so_far_ms(progress_ms)
-            if expected_ms is not None and spoken_ms < expected_ms - _BOUNDARY_EARLY_TOLERANCE_MS:
-                # 拒绝也重排定时：本事件携带的停顿已扣进进度钟，定时据此顺延
-                self._rearm_timer()
-                return
+        if target_index == session.current_index + 1 and self._now_ms() - self._last_switch_ms < _MIN_SEGMENT_SHOW_MS:
+            # 单段推进且当前段上屏不足最短时长：早到的边界忽略，段不被提前
+            # 消耗（防细段闪切）；多段跳不受此闸——追平错位优先于防闪切
+            self._rearm_timer()
+            return
         self._boundary_seen = True
         self._disarm_timer()
-        await self._advance(session, event_ms, progress_ms)
+        await self._advance_to(session, target_index, event_ms, progress_ms)
 
     async def on_playback_started(self, payload: UtterancePlaybackStartedPayload) -> None:
         session = self._session
@@ -446,10 +475,15 @@ class _PlaybackSubtitleController:
         self._cancel_timer = self._scheduler.schedule(delay_ms, _fire)
 
     async def _fire_timer_advance(self, session: _SegmentSchedule) -> None:
-        """兜底定时到点的切段：以当前墙钟与进度钟落点推进（估算节奏）。"""
+        """兜底定时到点的切段：按累计说话量对齐算目标段（允许多段跳，估算节奏）。"""
         now = self._now_ms()
         progress_ms = now - self._started_ms - self._paused_total_ms
-        await self._advance(session, now, progress_ms, from_boundary=False)
+        target_index = session.spoken_amount_target_index(progress_ms, _BOUNDARY_EARLY_TOLERANCE_MS)
+        if target_index <= session.current_index:
+            # 定时到点但累计量不足一段（排程期间有停顿被扣等）：无可推进的
+            # 目标段，不切段；到点时的排程已按剩余量顺延过，无定时可重挂
+            return
+        await self._advance_to(session, target_index, now, progress_ms, from_boundary=False)
 
     def _disarm_timer(self) -> None:
         if self._cancel_timer is not None:
@@ -459,28 +493,31 @@ class _PlaybackSubtitleController:
                 self._logger.debug(f"字幕兜底定时取消失败（已忽略）: {exc}")
             self._cancel_timer = None
 
-    async def _advance(
-        self, session: _SegmentSchedule, wall_ms: int, progress_ms: int, *, from_boundary: bool = True
+    async def _advance_to(
+        self,
+        session: _SegmentSchedule,
+        target_index: int,
+        wall_ms: int,
+        progress_ms: int,
+        *,
+        from_boundary: bool = True,
     ) -> None:
-        """推进到下一段：落点 = 事件时刻（停顿结束点）或定时到点时刻。
+        """推进到目标段（允许多段跳）：落点 = 事件时刻（停顿结束点）或定时到点时刻。
 
-        ``from_boundary=False``（兜底定时的切段）顺带把首边界豁免标记为已
-        消耗：豁免只属于本句第一次切段，切段若由定时完成，其后到达的同
-        一停顿的真边界须按普通闸门比对——否则该边界凭豁免再切一段，同
-        一次停顿被消费两次，其后全部错位。定时切段也不校准语速（见
-        ``start_segment``）。
+        ``from_boundary=False``（兜底定时的切段）顺带把首切换豁免标记为已
+        消耗：豁免只属于本句第一次切换，切段若由定时完成，其后到达的同
+        一停顿的真边界须按普通对齐判据比对——否则该边界凭豁免再切一段，
+        同一次停顿被消费两次，其后全部错位。定时切段也不校准语速（见
+        ``advance_to``）。
         """
         self._boundary_seen = True
-        if not session.advance():
-            self._cancel_session()
-            return
+        session.advance_to(target_index, wall_ms, progress_ms, calibrate=from_boundary)
         await self._show(
             session.segments[session.current_index],
             session.utterance_id,
             self.quote_for(session.utterance_id),
         )
         self._last_switch_ms = wall_ms
-        session.start_segment(wall_ms, progress_ms, calibrate=from_boundary)
         self._arm_fallback_timer()
 
     def _cancel_session(self) -> None:
@@ -594,8 +631,8 @@ def bind_playback_subtitle(
         event_bus.on(event_name, handler, model_class=model_class)
     logger.debug(
         "已订阅 tts.utterance.* → 字幕跟随播放（started 建会话不出字，playback_started 出声显示首段"
-        "并起跑说话进度钟，句边界事件按说话量闸门切换、停顿从墙钟差扣除，估算定时兜底，"
-        "停顿事件对在静音期间挂起兜底定时、声音恢复重挂，"
+        "并起跑说话进度钟，句边界事件按累计说话量对齐推进、允许跳段追平并读与漏发、停顿从墙钟差扣除，"
+        "估算定时兜底，停顿事件对在静音期间挂起兜底定时、声音恢复重挂，"
         "出声信号超时兜底显示首段，failed 显示全文，finished 清空）；"
         "streamer.speech → 登记回复目标随字幕显示引用行"
     )

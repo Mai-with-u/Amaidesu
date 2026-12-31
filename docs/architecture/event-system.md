@@ -271,7 +271,7 @@ Dashboard WebSocket 的 `type` 字段 = **事件名直通**；例外是族折叠
 
 ### 字幕跟随消费纪律（摘要）
 
-字幕跟随器以事件为优先信号，估算定时只作兜底；段切换宁可晚切、不早切。闸门与进度钟等机制细节见 `src/modules/subtitle/playback_follower.py` 模块 docstring。
+字幕跟随器以事件为优先信号，估算定时只作兜底；显示段按累计说话量对齐推进（并读与边界漏发经跳段一次追平），碎停顿不推进、宁可晚切不早切。机制细节见 `src/modules/subtitle/playback_follower.py` 模块 docstring。
 
 ---
 
