@@ -44,7 +44,10 @@ started 到真正出声隔着合成首块延迟加声卡预缓冲（量级可达
   累计说话量对齐算目标段（允许多段跳，估算节奏）。定时语速取校准值与先
   验的较大者（保守值）：早切会让对齐目标超前于语音、要等下个信号才追
   回，晚切只损失兜底节奏，宁可晚切不早切。检测失效时进度钟与墙钟重合，
-  定时按估算节奏兜底推进，被跳过的段不再单独显示。定时另受停顿事件对挂
+  定时按估算节奏兜底推进，被跳过的段不再单独显示。到点无进展（目标不前
+  进）或剩余量耗尽（停顿扣减/静音虚计/校准高估）时按空转重试间隔重排而
+  不是放弃排程——并读长句（连续说话、无边界事件）里定时是唯一推进源，
+  推进链断 = 字幕僵死到下一个真停顿。定时另受停顿事件对挂
   起：``tts.utterance.pause_started``（静音攒到检测阈值）一到就撤定时，
   ``tts.utterance.pause_ended``（声音恢复）再重挂——句间缓冲节流会把停顿
   拉长到数秒，静音里墙钟到点会把下一段提前上屏；这对事件与句边界同源，
@@ -119,6 +122,13 @@ _FIRST_SHOW_FALLBACK_MS = 12_000
 # 校准语速的上下限：极端样本（异常拖长音的段）不把估算拉到离谱
 _MS_PER_CHAR_MIN = 80
 _MS_PER_CHAR_MAX = 500
+# 对齐检查的空转重试间隔与封顶：定时到点但目标不前进、或剩余预期量已耗尽
+# （进度被停顿扣减 / 静音被虚计入 / 校准高估）时按此间隔重排下一次对齐检
+# 查而不是放弃排程——检测信号缺席（并读长句无边界事件）时定时是唯一推
+# 进源，链断 = 字幕僵死到下一个真停顿；连续空转时翻倍封顶（校准高估的恢
+# 复期不密集空转，宁晚不早）
+_TIMER_ALIGNMENT_RETRY_MS = 1500
+_TIMER_ALIGNMENT_RETRY_MAX_MS = 6000
 # 回复目标映射的容量上限：只服务"当前正在显示的字幕"，超过即挤掉最早登记的；
 # 杂谈档分段派生编号共享基编号条目，不占额外容量
 _QUOTE_CACHE_MAX = 64
@@ -287,6 +297,9 @@ class _PlaybackSubtitleController:
         # 本句是否已发生过第一次切换：首次切换豁免对齐判据的保底推进（校准
         # 前语速先验不可信），此后的边界才参与纯对齐比较
         self._boundary_seen: bool = False
+        # 兜底定时连续到点无进展的次数：空转重试间隔随它翻倍封顶（校准高估
+        # 的恢复期不密集空转），推进成功即清零
+        self._alignment_noop_streak: int = 0
         # 出声等待兜底定时（started 起挂，playback_started 或兜底出字时撤）
         self._cancel_first_show_fallback: Optional[Callable[[], None]] = None
         # utterance_id → 该句回复的观众发言；streamer.speech 订阅登记，
@@ -330,6 +343,7 @@ class _PlaybackSubtitleController:
         self._session = _SegmentSchedule(payload.utterance_id, segments)
         self._first_segment_shown = False
         self._boundary_seen = False
+        self._alignment_noop_streak = 0
         self._paused_total_ms = 0
         self._arm_first_show_fallback()
 
@@ -446,15 +460,18 @@ class _PlaybackSubtitleController:
         self._arm_fallback_timer()
 
     def _arm_fallback_timer(self) -> None:
-        """按当前段预计说话量 + 停顿余量重排兜底定时；已耗尽段时不再建。
+        """按当前段剩余预期说话量重排兜底定时；已耗尽段时不再建。
 
-        预计剩余说话量（进度钟口径，语速取保守值）加停顿余量换算成墙钟延
-        时，并抬到最短段显示时长的剩余量。检测失效时进度钟与墙钟重合，定
-        时打在预计说话量 + 余量上——比估算节奏晚一个余量，但保证不早切。
+        剩余量（进度钟口径，语速取保守值）加停顿余量换算成墙钟延时，并抬
+        到最短段显示时长的剩余量。剩余量已耗尽或过小（进度被停顿扣减 / 静
+        音被虚计入 / 校准高估）时垫空转重试间隔而不是放弃排程——检测信号
+        缺席（并读长句无边界事件）时定时是唯一推进源，链断 = 字幕僵死到下
+        一个真停顿；连续到点无进展时空转间隔翻倍封顶（宁晚不早）。
         """
         session = self._session
         if session is None:
             return
+        self._disarm_timer()
         expected_ms = session.next_segment_expected_spoken_ms(conservative=True)
         if expected_ms is None:
             return
@@ -463,8 +480,11 @@ class _PlaybackSubtitleController:
         remaining_spoken_ms = expected_ms + _TIMER_PAUSE_ALLOWANCE_MS - session.spoken_so_far_ms(progress_ms)
         remaining_show_ms = _MIN_SEGMENT_SHOW_MS - (now - self._last_switch_ms)
         delay_ms = max(remaining_spoken_ms, remaining_show_ms, 0)
-        if delay_ms <= 0:
-            return
+        if delay_ms < _TIMER_ALIGNMENT_RETRY_MS:
+            delay_ms = min(
+                _TIMER_ALIGNMENT_RETRY_MS << min(self._alignment_noop_streak, 2),
+                _TIMER_ALIGNMENT_RETRY_MAX_MS,
+            )
 
         def _fire() -> None:
             # 定时到点但句边界事件还没到：照切（估算兜底节奏）；
@@ -480,8 +500,11 @@ class _PlaybackSubtitleController:
         progress_ms = now - self._started_ms - self._paused_total_ms
         target_index = session.spoken_amount_target_index(progress_ms, _BOUNDARY_EARLY_TOLERANCE_MS)
         if target_index <= session.current_index:
-            # 定时到点但累计量不足一段（排程期间有停顿被扣等）：无可推进的
-            # 目标段，不切段；到点时的排程已按剩余量顺延过，无定时可重挂
+            # 目标不前进（校准更新让预期变长 / 排程窗口内停顿被扣）：重排下
+            # 一次对齐检查并记空转——检测信号缺席（并读长句无边界事件）时
+            # 定时是唯一推进源，不重挂 = 推进链死亡、字幕僵死到下一个真停顿
+            self._alignment_noop_streak += 1
+            self._arm_fallback_timer()
             return
         await self._advance_to(session, target_index, now, progress_ms, from_boundary=False)
 
@@ -511,6 +534,7 @@ class _PlaybackSubtitleController:
         ``advance_to``）。
         """
         self._boundary_seen = True
+        self._alignment_noop_streak = 0
         session.advance_to(target_index, wall_ms, progress_ms, calibrate=from_boundary)
         await self._show(
             session.segments[session.current_index],

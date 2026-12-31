@@ -613,13 +613,95 @@ async def test_pause_events_suspend_fallback_timer_during_silence() -> None:
         CoreEvents.TTS_UTTERANCE_PAUSE_ENDED,
         UtterancePlaybackPauseEndedPayload(utterance_id="utt_p1", gap_duration_ms=6000),
     )
-    # 停顿 6s 已把首段估算量整个耗完：无剩余量可排程，跟随器不再建立即触发的
-    # 定时（排程入口对非正延时直接不建），字幕保持第一段等边界接管
-    assert sched.pending() == []
+    # 停顿 6s 已把首段估算量整个耗完：剩余量耗尽也垫空转重试间隔重排（推
+    # 进链不断——并读长句无边界事件时定时是唯一推进源，链断 = 字幕僵死到
+    # 下一个真停顿），字幕保持第一段等边界接管
+    assert len(sched.pending()) == 1
+    assert sched.pending()[0]["delay_ms"] == 1500
 
     clock.tick(100)
     await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1, gap_duration_ms=6000))
     assert [call.args[0] for call in svc.show.await_args_list][-1] == "今天试试字幕"  # 切段仍由边界承担
+
+
+async def test_throttled_pause_without_boundary_keeps_chain_alive() -> None:
+    # 现场形态（utt_30）：并读长句只有 pause 事件对、无边界事件（停顿不足
+    # 句边界发布下限），且停顿被句间缓冲节流拉长——pause_ended 重挂时静音
+    # 已把剩余预期量整个耗尽。旧实现在此放弃排程：其后连读无任何信号源，
+    # 字幕僵死到下一个真停顿；修复后垫空转重试间隔，链不断，连读中的对齐
+    # 检查到点照常推进
+    clock, sched = FakeClock(), FakeScheduler()
+    bus, svc = EventBus(), _service()
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    await _start(bus, "十二个字的一小段话呀，第二段也是十二个字呀，第三段还是十二个字呀，末段用十二个字来收尾")
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
+    svc.show.reset_mock()
+
+    clock.tick(2200)  # 段1 讲完停 300ms：正常边界 → 段2
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1, 300))
+    svc.show.assert_awaited_once_with("第二段也是十二个字呀", "utt_p1", None)
+    svc.show.reset_mock()
+
+    await _emit(
+        bus,
+        CoreEvents.TTS_UTTERANCE_PAUSE_STARTED,
+        UtterancePlaybackPauseStartedPayload(utterance_id="utt_p1"),
+    )
+    assert sched.pending() == []  # 静音开始即撤兜底定时
+
+    clock.tick(3500)  # 停顿被节流拉长到 3.5s，期间段2 起的连读无任何边界事件
+    await _emit(
+        bus,
+        CoreEvents.TTS_UTTERANCE_PAUSE_ENDED,
+        UtterancePlaybackPauseEndedPayload(utterance_id="utt_p1", gap_duration_ms=3500),
+    )
+    # 重挂时静音已把剩余量整个耗完（旧实现在此放弃排程 = 推进链死亡）：
+    # 垫空转重试间隔，链保持活着
+    assert len(sched.pending()) == 1
+    assert sched.pending()[0]["delay_ms"] == 1500
+
+    clock.tick(1500)  # 重试到点：累计说话量已覆盖段3（静音虚计入进度钟的口径）→ 跳段推进
+    assert sched.fire_next() is not None
+    await _pump()
+    calls = [call.args[0] for call in svc.show.await_args_list]
+    assert calls == ["末段用十二个字来收尾"]  # 不再僵死到下一个真停顿
+    assert sched.pending() == []  # 末段耗尽，不再建定时
+
+
+async def test_noop_timer_fire_rearms_and_chain_still_advances() -> None:
+    # 定时到点但目标不前进（判据未过，累计量还不足下一段）：必须重排下一
+    # 次对齐检查而不是裸 return——并读长句（连续说话、无边界事件）里定时
+    # 是唯一推进源，链断 = 字幕僵死到下一个真停顿。连续空转两轮都仍有定时
+    # 在位，其后累计量涨够时推进照常恢复
+    clock, sched = FakeClock(), FakeScheduler()
+    bus, svc = EventBus(), _service()
+    bind_playback_subtitle(bus, svc, FakeModuleLogger(), now_ms_fn=clock.now_ms, scheduler=sched)
+    await _start(bus, "十二个字的一小段话呀，第二段也是十二个字呀，第三段还是十二个字呀，末段用十二个字来收尾")
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_PLAYBACK_STARTED, _playback_started("utt_p1"))
+    svc.show.reset_mock()
+
+    clock.tick(2200)  # 段1 讲完停 300ms → 段2，估算定时重排为 1900+1000
+    await _emit(bus, CoreEvents.TTS_UTTERANCE_SENTENCE_BOUNDARY, _boundary_at(clock, "utt_p1", 1, 300))
+    svc.show.assert_awaited_once_with("第二段也是十二个字呀", "utt_p1", None)
+    svc.show.reset_mock()
+
+    assert sched.fire_next() is not None  # 定时到点但累计量尚不足段3（判据未过）
+    await _pump()
+    svc.show.assert_not_awaited()  # 目标不前进，不切段
+    assert len(sched.pending()) == 1  # 裸 return 会让推进链在此死亡
+    assert sched.pending()[0]["delay_ms"] == 2900  # 按剩余预期量重排（段2 预计 1900 + 余量 1000）
+
+    sched.fire_next()  # 时间未推进再次到点：连续空转仍必须重排（链不死）
+    await _pump()
+    svc.show.assert_not_awaited()
+    assert len(sched.pending()) == 1
+    assert sched.pending()[0]["delay_ms"] == 2900
+
+    clock.tick(2600)  # 累计量涨够覆盖段3：对齐推进恢复
+    assert sched.fire_next() is not None
+    await _pump()
+    calls = [call.args[0] for call in svc.show.await_args_list]
+    assert calls == ["第三段还是十二个字呀"]
 
 
 async def test_duration_ms_does_not_drive_segment_timing() -> None:
