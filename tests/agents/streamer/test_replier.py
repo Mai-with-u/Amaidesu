@@ -115,7 +115,8 @@ async def test_persona_goes_into_system_template_and_turn_data_into_the_turn_tem
         ),
         "game_rule_line": (
             "- 干活的是自己，用第一人称；游戏里的行动和处境都是自己的经历，以自己为主体。"
-            "同伴听不见直播，提他们用第三人称。别提派活这类幕后词。\n"
+            "同伴听不见直播，提他们用第三人称。"
+            "观众看到的世界里只有自己一个人，说出来都是自己的动作或打算，不能让人听出还有第二个行动者。\n"
         ),
     }
 

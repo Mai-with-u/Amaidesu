@@ -139,13 +139,14 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
     PromptRule(
         rule_id="planner-one-streamer-identity",
         incident="实播实测：主播常说'活已经派下去了'，观众疑惑派给了谁（原测试 test_dialogue_continuity.py::test_streamer_prompts_speak_as_one_streamer）",
-        summary="规划器就是麦麦自己的判断部分：游戏里的动作是主播本人做的，没有第二个身体。",
+        summary="规划器就是麦麦自己的判断部分：游戏里的动作是主播本人做的，观众看到的世界里只有她一个人。",
         prompt="template:amaidesu_planner_react",
         required=(
             "# 你与主播的关系",
             "麦麦自己的判断部分",
             "不替主播发言",
-            "没有小伙伴、没有游戏 Agent",
+            "观众看到的世界里只有她一个人",
+            "不能让观众听出还有第二个行动者",
             "【我手头在游戏里做的事】",
         ),
     ),
@@ -610,7 +611,7 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
             '说"做不到"要有证据',
             # 批D 人称统一（§2 定案）：声明段去"面"框架直陈重写，锚点随改
             "你就是麦麦",
-            "没有谁派谁",
+            "不能让观众听出还有第二个行动者",
             "像生存玩家一样玩",
         ),
     ),
@@ -686,11 +687,11 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
     PromptRule(
         rule_id="game-agent-same-identity-as-streamer",
         incident="场次 104 身份割裂：游戏侧提示词把直播表达那一面写成另一个人；统一为同一个麦麦。批D 人称统一后声明段去'面'框架直陈，锚点随改",
-        summary="游戏 Agent 与直播表达是同一个麦麦，没有另一具人格。",
+        summary="游戏 Agent 与直播表达是同一个麦麦，观众看到的世界里只有一个她。",
         prompt="template:amaidesu_minecraft_agent",
         required=(
             "对观众来说只有一个你",
-            "没有两具人格",
+            "不能让观众听出还有第二个行动者",
         ),
     ),
     PromptRule(
@@ -789,9 +790,9 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
     PromptRule(
         rule_id="replier-game-rule-first-person",
         incident="实播实测：主播常说'活已经派下去了'，观众疑惑派给了谁（原测试 test_dialogue_continuity.py::test_streamer_prompts_speak_as_one_streamer）",
-        summary="回复器的游戏第一人称规矩：干活的是自己，不提派活这类幕后词。",
+        summary="回复器的游戏第一人称规矩：干活的是自己，观众看到的世界里只有自己一个人。",
         prompt="const:src.agents.streamer.replier._GAME_RULE_LINE",
-        required=("干活的是自己，用第一人称", "别提派活这类幕后词"),
+        required=("干活的是自己，用第一人称", "不能让人听出还有第二个行动者"),
     ),
     PromptRule(
         rule_id="lead-mode-no-piling-up-clause",
