@@ -2073,8 +2073,9 @@ async def test_game_commentary_infers_player_aliases_and_guards_misattribution(p
         await bus.cleanup()
 
 
-async def test_game_commentary_speculation_reaches_replier_input_and_name_guard(prompts: Any) -> None:
-    """解说推测非空时进润色输入并附推测口气规则、为空时整段不渲染；推测提到的同伴进张冠李戴保护范围。"""
+async def test_game_commentary_speculation_channel_removed_and_name_guard_kept(prompts: Any) -> None:
+    """场114 定案拆除解说推测栏：请求模型不再有 speculation 字段、润色输入不出现该字样；
+    张冠李戴守卫只凭要点正文照常工作（初稿漏讲要点涉及的同伴时隔绝重调纠偏）。"""
     speech_events: List[StreamerSpeechPayload] = []
     game = FakeAutonomousGameAgent(ready=True)
 
@@ -2107,13 +2108,12 @@ async def test_game_commentary_speculation_reaches_replier_input_and_name_guard(
     llm_calls: List[Dict[str, Any]] = []
     canned = iter(
         [
-            # 1) 带 speculation 的解说：润色输入应含推测段与推测口气规则
-            Response(success=True, content="水车停了，先去上游看看", request_id="req_spec_on"),
-            # 2) 不带 speculation 的解说：输入里不应出现 speculation 字样
-            Response(success=True, content="石头桥修好了", request_id="req_spec_off"),
-            # 3) 要点漏讲 PlayerAlpha、只点到 speculation 里的 PlayerBeta（乙宝）：
-            #    乙宝在推测文本里出现，算要点涉及，不算张冠李戴，照常播出不重调
-            Response(success=True, content="乙宝好像也在牧场那头帮忙看着", request_id="req_spec_guard"),
+            # 1) 普通解说：输入里不出现 speculation 字样
+            Response(success=True, content="石头桥修好了", request_id="req_no_spec"),
+            # 2) 要点只提 PlayerAlpha、初稿反而点名另一位同伴 PlayerBeta：触发张冠李戴纠偏重调
+            Response(success=True, content="PlayerBeta 好像也在牧场那头帮忙看着", request_id="req_guard_retry"),
+            # 3) 纠偏重调稿：要点涉及的 PlayerAlpha 讲到了，守卫放行照常播出
+            Response(success=True, content="PlayerAlpha 和乙宝都在村口站岗", request_id="req_guard_ok"),
         ]
     )
 
@@ -2142,47 +2142,29 @@ async def test_game_commentary_speculation_reaches_replier_input_and_name_guard(
     try:
         await enter_game_lead_via_rundown(env, live_session_id=8601)
 
-        # 场景 A：speculation 非空 -> 推测文本与推测口气规则一起进润色输入
-        ack1 = await lead_coord.submit_commentary(
-            game.name,
-            CommentaryRequest(
-                game=game.name,
-                summary="水车转轮停住了",
-                speculation="怀疑上游水道被堵住了",
-                mood="neutral",
-            ),
-        )
-        await bus.wait_until_drained()
-        assert ack1.accepted is True and ack1.spoken is True
-        assert "speculation: 怀疑上游水道被堵住了" in llm_calls[0]["user"]
-        assert "还没查证的猜想" in llm_calls[0]["user"]
-        assert "不当已经查证的结论讲" in llm_calls[0]["user"]
+        # 请求模型不再有 speculation 字段（推测栏拆除，调用方传了也不收）
+        assert "speculation" not in CommentaryRequest.model_fields
 
-        # 场景 B：speculation 留空 -> 输入里不出现 speculation 字样（整段省略，不点名提醒）
-        ack2 = await lead_coord.submit_commentary(
+        # 场景 A：普通解说 -> 输入里不出现 speculation 字样
+        ack1 = await lead_coord.submit_commentary(
             game.name,
             CommentaryRequest(game=game.name, summary="石头桥修好了", mood="neutral"),
         )
         await bus.wait_until_drained()
-        assert ack2.accepted is True and ack2.spoken is True
-        assert "speculation" not in llm_calls[1]["user"]
+        assert ack1.accepted is True and ack1.spoken is True
+        assert "speculation" not in llm_calls[0]["user"]
 
-        # 场景 C：张冠李戴守卫覆盖 speculation——要点只提 PlayerAlpha、推测提到 PlayerBeta，
-        # 台词漏掉 PlayerAlpha、只点名乙宝：乙宝因在推测文本里而算涉及同伴，不触发纠偏重调与丢弃
-        ack3 = await lead_coord.submit_commentary(
+        # 场景 B：要点只提 PlayerAlpha、初稿反而点名 PlayerBeta -> 张冠李戴守卫隔绝近期口播重调，
+        # 重调稿讲对同伴后放行照常播出（守卫只凭要点正文判定，推测文本已随栏拆除）
+        ack2 = await lead_coord.submit_commentary(
             game.name,
-            CommentaryRequest(
-                game=game.name,
-                summary="看到 PlayerAlpha 在村口站岗",
-                speculation="怀疑 PlayerBeta 也在牧场那头",
-                mood="neutral",
-            ),
+            CommentaryRequest(game=game.name, summary="看到 PlayerAlpha 在村口站岗", mood="neutral"),
         )
         await bus.wait_until_drained()
-        assert ack3.accepted is True and ack3.spoken is True and ack3.reason == "dispatched"
-        # 只调了一次 LLM（无张冠李戴纠偏重调），台词照常播出
+        assert ack2.accepted is True and ack2.spoken is True and ack2.reason == "dispatched"
         assert len(llm_calls) == 3
-        assert speech_events[-1].text == "乙宝好像也在牧场那头帮忙看着"
+        assert "注意准确叫出要点涉及的游戏同伴" in llm_calls[2]["user"]
+        assert speech_events[-1].text == "PlayerAlpha 和乙宝都在村口站岗"
     finally:
         await stop_streamer_lead_env(env)
         await bus.cleanup()

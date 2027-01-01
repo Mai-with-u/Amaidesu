@@ -591,7 +591,6 @@ class StreamerLeadModeMixin:
             if emotion_note:
                 self._logger.debug(f"实况解说情绪归一化: {emotion_note}")
             intensity = 0.7 if req.urgency == "high" else 0.5
-            speculation = (req.speculation or "").strip()
             plan = DecisionPlan(
                 should_reply=True,
                 target=None,
@@ -601,23 +600,19 @@ class StreamerLeadModeMixin:
                     "要点里的事实、否定、比较方向、进行态与打算照原样保留，要点里的数字只有它本身是重点时才说出口，"
                     "专有名词保留原样；要点没带的情绪不硬加，也不编造它没有的记忆、意图与事实"
                 ),
-                speculation=speculation,
                 emotion=emotion,
                 intensity=intensity,
             )
             raw_reply_to = (req.about_player or "").strip()
             players_by_key = await self._load_active_players_by_key()
-            reply_to, mentioned_names, name_aliases = _extract_commentary_players(
-                summary, raw_reply_to, players_by_key, speculation=speculation
-            )
+            reply_to, mentioned_names, name_aliases = _extract_commentary_players(summary, raw_reply_to, players_by_key)
             recent_speeches = self._spoken_log.recent_texts(limit=8)
 
-            # 同伴称呼保护名单：要点与推测涉及的同伴、已登记别名与活跃同伴表交给 Replier 解说通路，
+            # 同伴称呼保护名单：要点涉及的同伴、已登记别名与活跃同伴表交给 Replier 解说通路，
             # 张冠李戴检测与重试决策在 Replier 内统一执行，本层不再自带重试循环
             name_guard = (
                 CommentaryNameGuard(
                     summary=summary,
-                    speculation=speculation,
                     mentioned_names=tuple(mentioned_names),
                     name_aliases=name_aliases,
                     players_by_key=players_by_key,

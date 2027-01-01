@@ -587,11 +587,9 @@ async def test_framework_tools_visibility_guide_and_delegation_guard(fake_clock:
     assert received_commentary[0].game == "solo_game"
     assert received_commentary[0].urgency == "high"
     assert received_commentary[0].about_player == "小羊"
-    # speculation 可选：未填时缺省为空串
-    assert received_commentary[0].speculation == ""
 
-    # speculation 填了就原样透传给主播侧解说处理器
-    ok_spec = await registry.invoke(
+    # speculation 参数已随推测栏拆除：工具入参不再收它，多传不报错也不透传
+    ok_extra = await registry.invoke(
         ToolInvocation(
             tool_name="framework_commentary",
             arguments={"summary": "水车好像停了", "speculation": "怀疑上游水道被堵住了"},
@@ -599,10 +597,10 @@ async def test_framework_tools_visibility_guide_and_delegation_guard(fake_clock:
             invoking_agent="solo_game",
         )
     )
-    assert ok_spec.success is True
+    assert ok_extra.success is True
     assert len(received_commentary) == 2
     assert received_commentary[1].summary == "水车好像停了"
-    assert received_commentary[1].speculation == "怀疑上游水道被堵住了"
+    assert "speculation" not in CommentaryRequest.model_fields
 
     # streamer 调 framework_suggest 成功，且不建委派记录、不触发 receive_delegation
     ok_sug = await registry.invoke(

@@ -92,9 +92,8 @@ def _extract_commentary_players(
     summary: str,
     about_player: str,
     players_by_key: Mapping[str, Sequence[Any]],
-    speculation: str = "",
 ) -> Tuple[str, List[str], Dict[str, List[str]]]:
-    """从实况解说摘要、推测文本与显式同伴名抽取涉及的唯一活跃游戏同伴列表及别名保护表。"""
+    """从实况解说摘要与显式同伴名抽取涉及的唯一活跃游戏同伴列表及别名保护表。"""
     clean_about = (about_player or "").strip()
     mentioned_names: List[str] = []
     name_aliases: Dict[str, List[str]] = {}
@@ -117,8 +116,8 @@ def _extract_commentary_players(
     if clean_about:
         _record(clean_about, unique_call_name_match(players_by_key, clean_about))
 
-    # 摘要与推测文本各扫一遍（先摘要后推测），同一候选名两段文本只记一次
-    scanned_texts = [(summary or "").strip(), (speculation or "").strip()]
+    # 摘要扫一遍，同一候选名只记一次
+    scanned_texts = [(summary or "").strip()]
     if players_by_key:
         seen_candidate_canonicals: set[str] = set()
         for scanned_text in scanned_texts:

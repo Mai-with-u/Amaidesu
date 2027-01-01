@@ -149,7 +149,6 @@ class AgentLeadCommentaryPayload(BasePayload):
     Attributes:
         game: 提交方游戏 Agent 注册名
         summary: 解说正文摘要
-        speculation: 随要点提交的、还没查证的方向性猜想（未填为空串）
         mood: 解说情绪基调（如 neutral / excited）
         urgency: 紧迫度（normal / high 等，供控制台排序标色）
         about_player: 解说涉及的游戏玩家标识（未涉及为空串）
@@ -163,7 +162,6 @@ class AgentLeadCommentaryPayload(BasePayload):
 
     game: str = Field(..., description="提交方游戏 Agent 注册名")
     summary: str = Field(..., description="解说正文摘要")
-    speculation: str = Field(default="", description="随要点提交的、还没查证的方向性猜想；未填为空串")
     mood: str = Field(default="neutral", description="解说情绪基调")
     urgency: str = Field(default="normal", description="紧迫度（normal / high 等）")
     about_player: str = Field(default="", description="解说涉及的游戏玩家标识；未涉及为空串")

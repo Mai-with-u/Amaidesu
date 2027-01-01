@@ -75,12 +75,6 @@ watch(commentary, () => {
         <span v-if="commentary.urgencyHigh" class="commentary-mark">急</span>
         <span class="commentary-text">{{ commentary.summary }}</span>
       </p>
-      <!-- 推测段：随要点提交的还没查证的方向性猜想，次级色与摘要正文区分；
-           未填或旧事件缺键时整块不渲染，不留空壳 -->
-      <p v-if="commentary.speculation" class="commentary-speculation">
-        <span class="commentary-mark">推测</span>
-        <span>{{ commentary.speculation }}</span>
-      </p>
       <button
         v-if="commentaryOverflow"
         type="button"
@@ -113,14 +107,6 @@ watch(commentary, () => {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-}
-/* 推测段：与摘要正文同字号但次级色，前缀"推测"标记复用纠偏/急标记样式 */
-.commentary-speculation {
-  margin: 2px 0 0;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--text-secondary);
-  word-break: break-word;
 }
 .commentary-mark {
   margin-right: 6px;

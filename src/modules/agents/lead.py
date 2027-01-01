@@ -128,8 +128,6 @@ class CommentaryRequest(BaseModel):
 
     game: str
     summary: str
-    # 尚未查证的方向性猜想（游戏 Agent 自己填）；主播润色时以推测口气转述，与 summary 的已核实事实分开
-    speculation: str = ""
     mood: str = "neutral"
     urgency: Literal["normal", "high"] = "normal"
     about_player: str = ""
@@ -852,7 +850,6 @@ class LeadCoordinator:
         payload = AgentLeadCommentaryPayload(
             game=game,
             summary=request.summary,
-            speculation=request.speculation,
             mood=request.mood,
             urgency=request.urgency,
             about_player=request.about_player,

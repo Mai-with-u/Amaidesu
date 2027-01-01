@@ -1072,19 +1072,17 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
             "交给承诺与便条的既有记录",
         ),
     ),
-    # === 解说推测通路（非事故，新功能防回归：推测与事实分流，不混进要点正文冒充已查证结论） ===
+    # === 解说查证前不出口（非事故，场114 定案：推测栏拆除后保留查证前不出口语义，免填出口退役） ===
     PromptRule(
         rule_id="lead-mode-commentary-speculation-routed",
-        incident="非事故，新功能防回归：framework_commentary 新增 speculation 字段，游戏侧须把还没查证的方向性猜想填进推测字段，不混进要点正文冒充已查证的结论。2026-12-30 运营裁定覆盖面对称补全：正向预期（刚装好/刚接好就推断它应该起作用了）在拿到读数回执前同样属未查证推断，与怀疑同等待遇",
-        summary="对现场有还没查证的方向性猜想时单独填进 speculation 写明怀疑或预期什么，正向预期与怀疑同等待遇，没有就留空。",
+        incident="非事故，新功能防回归：framework_commentary 新增 speculation 字段，游戏侧须把还没查证的方向性猜想填进推测字段，不混进要点正文冒充已查证的结论。2026-12-30 运营裁定覆盖面对称补全：正向预期（刚装好/刚接好就推断它应该起作用了）在拿到读数回执前同样属未查证推断，与怀疑同等待遇。场114 定案拆除未启用的推测栏（五场零填写），条款改写为不含参数的查证前不出口表述",
+        summary="对现场还没查证的方向性猜想不写进要点，查证后再说。",
         prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
         required=(
-            "还没查证的方向性猜想",
-            "单独填进 `speculation`",
-            "不混进要点正文",
-            "拿到对应读数回执前同样是还没查证的猜想",
-            "没有就留空",
+            "还没查证的方向性猜想不写进要点",
+            "查证后再说",
         ),
+        forbidden=("speculation",),
     ),
     # === 解说下单未开工的分界（非事故，2026-12-30 运营裁定防回归：刚下单未见开工迹象的目标容易被讲成已经在做） ===
     PromptRule(
@@ -1101,12 +1099,5 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         summary="发出去被限频或失败挡了（工具回执给出等待提示）时，稍候按提示重试一次再算数，被挡的那次不算已发出。",
         prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
         required=("发出去被限频或失败挡了", "稍候按提示重试一次再算数", "被挡的那次不算已发出"),
-    ),
-    PromptRule(
-        rule_id="replier-commentary-speculation-speculative-tone",
-        incident="非事故，新功能防回归：解说推测（speculation）非空时润色输入附推测口气规则，防止猜想被当成已查证的结论讲出口",
-        summary="推测段的内容以还没确认的口气讲给观众，不当已查证的结论讲。",
-        prompt="const:src.agents.streamer.replier._COMMENTARY_SPECULATION_RULE",
-        required=("还没查证的猜想", "还没确认的口气", "不当已经查证的结论讲"),
     ),
 )
