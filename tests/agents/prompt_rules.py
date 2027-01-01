@@ -967,13 +967,14 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="template:amaidesu_minecraft_agent",
         required=("长时施工或阶段性大任务完工与收尾时", "避免笔记长期滞后于现状"),
     ),
-    # === LEAD_MODE_PROMPT_SECTION（久静时主动交代） ===
+    # === LEAD_MODE_PROMPT_SECTION（久静时先判断有没有新变化再交代） ===
     PromptRule(
         rule_id="lead-mode-prolonged-silence-commentary",
         incident="出处未写明，原测试 tests/agents/minecraft/test_silence_nudge_and_notebook_prompt.py::test_minecraft_agent_prompt_mentions_refreshing_notebook_after_long_task",
-        summary="直播间已持续久静时，游戏主控结合在跑任务进展、周边观察或打算向观众交代一句，避免长时间冷场。",
+        summary="直播间已持续久静时，游戏主控先判断在跑任务进展、周边观察或打算里有没有值得向观众说的新变化：有就提交解说，没有就继续等。",
         prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
-        required=("持续久静", "避免长时间冷场"),
+        required=("持续久静", "有没有值得向观众说一句的新变化", "还没有就继续等"),
+        forbidden=("避免长时间冷场",),
     ),
     # === 主控期准备下播通知（非事故，新功能防回归：收尾通知规则要压过持续推进那条） ===
     PromptRule(

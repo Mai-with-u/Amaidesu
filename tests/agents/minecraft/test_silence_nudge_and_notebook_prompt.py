@@ -54,7 +54,7 @@ def test_format_silence_nudge_notice_distinguishes_gentle_and_prolonged(
     task_summary: str,
     expect_prolonged: bool,
 ) -> None:
-    """首次温和提醒保留让出选项；连续多次或久静达阈时取消消极放行句并附当前任务摘要。"""
+    """首次温和提醒保留让出选项；连续多次或久静达阈时升级为久静提醒：附当前任务摘要并引导先判断有没有新变化，不把开口写成命令。"""
     notice = format_silence_nudge_notice(
         silent_ms=silent_ms,
         consecutive_count=consecutive_count,
@@ -66,9 +66,12 @@ def test_format_silence_nudge_notice_distinguishes_gentle_and_prolonged(
     if task_summary:
         assert task_summary in notice
     if expect_prolonged:
-        assert "不必硬聊" not in notice
+        assert "已持续约" in notice
+        assert "有没有值得向观众说一句的新变化" in notice
+        assert "还没有就继续等" in notice
+        assert "请调用一次" not in notice
+        assert "避免长时间冷场" not in notice
         assert "直接结束本轮等待" not in notice
-        assert "避免长时间冷场" in notice
     else:
         assert "不必硬聊" in notice
         assert "直接结束本轮等待即可" in notice
@@ -166,7 +169,7 @@ async def test_consecutive_silence_nudges_escalate_with_task_summary_and_reset_a
         assert "建造主屋" in first_nudge_text
         assert "不必硬聊" in first_nudge_text
 
-        # 第 2 次静默提醒（又过 75s，期间未开口）：升级为久静提醒，取消消极放行句并带当前目标摘要
+        # 第 2 次静默提醒（又过 75s，期间未开口）：升级为久静提醒，带当前目标摘要并引导先判断
         fake_clock.tick(75_000)
         agent.receive_silence_nudge(silent_ms=75_000)
         await _wait_until(lambda: step[0] >= 4 and len(commentaries) == 1 and not agent.batch_active)
@@ -174,7 +177,8 @@ async def test_consecutive_silence_nudges_escalate_with_task_summary_and_reset_a
         assert SILENCE_NUDGE_PREFIX in second_nudge_text
         assert "建造主屋" in second_nudge_text
         assert "连续第 2 次提醒" in second_nudge_text
-        assert "不必硬聊" not in second_nudge_text
+        assert "有没有值得向观众说一句的新变化" in second_nudge_text
+        assert "请调用一次" not in second_nudge_text
         assert "直接结束本轮等待" not in second_nudge_text
 
         # 模型已通过 framework_commentary 开口：计数器应清零，下一次 75s 提醒回到温和文案
@@ -286,7 +290,8 @@ async def test_silence_nudge_streak_not_reset_when_commentary_accepted_but_not_s
         assert SILENCE_NUDGE_PREFIX in second_nudge_text
         assert "修围墙" in second_nudge_text
         assert "连续第 2 次提醒" in second_nudge_text
-        assert "不必硬聊" not in second_nudge_text
+        assert "已持续约" in second_nudge_text
+        assert "请调用一次" not in second_nudge_text
     finally:
         await agent.stop()
         await bus.cleanup()
