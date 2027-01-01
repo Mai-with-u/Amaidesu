@@ -191,7 +191,8 @@ async def test_budget_follows_speech_mode_and_target(
         assert "两三句" in system["speech_style_rule"] and "两三个短句" in turn["pace_rule"]
     else:
         assert "一次只说一件事，说完就停" in system["speech_style_rule"]
-        assert "先带出对方问的事再答，答完就停" in system["speech_style_rule"]
+        # 弹幕带出核心意思再答的规矩在系统模板"照顾只听声音的观众"一条里；play 档只钉打招呼场景的收束
+        assert "打招呼、捧场或随口一问的，答完就停" in system["speech_style_rule"]
 
 
 async def test_no_game_omits_game_rules_and_section() -> None:
