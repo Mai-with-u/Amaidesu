@@ -2145,7 +2145,7 @@ async def test_game_commentary_speculation_channel_removed_and_name_guard_kept(p
         # 请求模型不再有 speculation 字段（推测栏拆除，调用方传了也不收）
         assert "speculation" not in CommentaryRequest.model_fields
 
-        # 场景 A：普通解说 -> 输入里不出现 speculation 字样
+        # 场景 A：普通解说 -> 输入里不出现 speculation 字样，保全清单含点名的玩家与对象及其归属（§6②）
         ack1 = await lead_coord.submit_commentary(
             game.name,
             CommentaryRequest(game=game.name, summary="石头桥修好了", mood="neutral"),
@@ -2153,6 +2153,8 @@ async def test_game_commentary_speculation_channel_removed_and_name_guard_kept(p
         await bus.wait_until_drained()
         assert ack1.accepted is True and ack1.spoken is True
         assert "speculation" not in llm_calls[0]["user"]
+        assert "点名的玩家与对象及其归属" in llm_calls[0]["user"]
+        assert "把甲的主意或言行说成乙的属于改动事实" in llm_calls[0]["user"]
 
         # 场景 B：要点只提 PlayerAlpha、初稿反而点名 PlayerBeta -> 张冠李戴守卫隔绝近期口播重调，
         # 重调稿讲对同伴后放行照常播出（守卫只凭要点正文判定，推测文本已随栏拆除）
