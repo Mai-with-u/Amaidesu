@@ -50,7 +50,10 @@ _ACTIVE_AGENT_TASK_STATUSES = ("accepted", "running", "waiting_for_decision")
 
 
 def parse_topic_cards(raw_topics: Any) -> List[CachedTopicCard]:
-    """将服务端返回的话题投影列表规范化为本地虚拟话头卡对象。"""
+    """将服务端返回的话题投影列表规范化为本地虚拟话头卡对象。
+
+    ``internal`` 标记运营内部话题：键缺失或值非布尔时按 False 解析，向后兼容旧服务端。
+    """
     cards: List[CachedTopicCard] = []
     for item in raw_topics or ():
         if not isinstance(item, dict):
@@ -66,6 +69,7 @@ def parse_topic_cards(raw_topics: Any) -> List[CachedTopicCard]:
                 reaction=str(item.get("reaction") or ""),
                 source_branch=str(item.get("source_branch") or ""),
                 transition_hint=str(item.get("transition_hint") or ""),
+                internal=item.get("internal") is True,
             )
         )
     return cards

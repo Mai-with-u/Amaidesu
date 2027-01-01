@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
@@ -174,6 +175,98 @@ async def test_checkout_keeps_source_group_and_tolerates_missing_field(tmp_path:
         assert "（来自maibot，群「某开发群」）" in ext
         assert "（来自maibot）：" in ext
         assert "群「" in ext and ext.count("群「") == 1
+    finally:
+        await bridge.lifecycle.stop()
+
+
+async def test_internal_topic_card_not_injected_and_not_marked_consumed() -> None:
+    """签出载荷里 internal=true 的运营内部话题卡不注入主播话题匣，也不标记已用（跨端侧仍可正常消费）。"""
+    bus = EventBus()
+    client = StubMaiGOClient(
+        checkout_response={
+            "checkout_id": "chk-internal-1",
+            "brief_etag": "etag-internal",
+            "stable_brief": "",
+            "live_context": "",
+            "open_promises": [],
+            "topic_cards": [
+                {
+                    "id": 31,
+                    "title": "运营内部话题安排",
+                    "summary": "仅运营侧可见，主播不该抽到。",
+                    "reaction": "",
+                    "source_branch": "bilibili_ops",
+                    "transition_hint": "",
+                    "internal": True,
+                },
+                {
+                    "id": 32,
+                    "title": "群里聊到的墙体翻新进度",
+                    "summary": "群友分享翻新照片。",
+                    "reaction": "",
+                    "source_branch": "maibot",
+                    "transition_hint": "",
+                },
+            ],
+            "person_directory": [],
+            "save_brief": "",
+        }
+    )
+    bridge = make_bridge(bus, client, sse_enabled=False)
+    try:
+        assert await bridge.lifecycle.ensure_checked_out(
+            LiveStartedPayload(live_session_id=411, kind=SESSION_KIND_LIVE)
+        )
+        # 内部卡不注入；同场普通卡照常注入，跳过是按 internal 标记选择性的
+        assert [c.id for c in bridge.agent_view.virtual_cards()] == [-32]
+
+        # 未置已用：播中心跳回传的已用话头编号不含内部卡编号
+        assert await bridge.agent_view.flush_heartbeat() is True
+        assert client.heartbeats[-1][1]["consumed_seed_ids"] == []
+    finally:
+        await bridge.lifecycle.stop()
+
+
+@pytest.mark.parametrize(
+    "internal_kw",
+    [
+        pytest.param({}, id="internal-key-missing-old-server"),
+        pytest.param({"internal": False}, id="internal-false-explicit"),
+    ],
+)
+async def test_topic_card_without_internal_true_injects_normally(internal_kw: Dict[str, Any]) -> None:
+    """internal 键缺失（旧服务端载荷）或显式 false 的话头卡按未标记解析，照常注入主播话题匣。"""
+    bus = EventBus()
+    client = StubMaiGOClient(
+        checkout_response={
+            "checkout_id": "chk-internal-plain",
+            "brief_etag": "etag-internal-plain",
+            "stable_brief": "",
+            "live_context": "",
+            "open_promises": [],
+            "topic_cards": [
+                {
+                    "id": 41,
+                    "title": "群里聊到的墙体翻新进度",
+                    "summary": "群友分享翻新照片。",
+                    "reaction": "",
+                    "source_branch": "maibot",
+                    "transition_hint": "",
+                    **internal_kw,
+                }
+            ],
+            "person_directory": [],
+            "save_brief": "",
+        }
+    )
+    bridge = make_bridge(bus, client, sse_enabled=False)
+    try:
+        assert await bridge.lifecycle.ensure_checked_out(
+            LiveStartedPayload(live_session_id=412, kind=SESSION_KIND_LIVE)
+        )
+        cards = bridge.agent_view.virtual_cards()
+        assert [c.id for c in cards] == [-41]
+        assert cards[0].title == "[群里刚在聊] 群里聊到的墙体翻新进度"
     finally:
         await bridge.lifecycle.stop()
 

@@ -161,7 +161,8 @@ class MaiGOAgentView:
         ts = state.started_at_ms or self._clock_ms()
         cards: List[TalkCard] = []
         for entry in state.topic_cards:
-            if entry.consumed or entry.seed_id <= 0:
+            # 运营内部话题卡不注入主播：跳过且不消费、不标记已用，跨端侧仍可正常使用
+            if entry.consumed or entry.seed_id <= 0 or entry.internal:
                 continue
             src_low = entry.source_branch.strip().lower()
             prefix = "[群里刚在聊]" if (src_low == "maibot" or "qq" in src_low) else "[今日见闻]"

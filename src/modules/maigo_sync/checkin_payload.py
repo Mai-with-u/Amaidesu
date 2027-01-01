@@ -97,6 +97,8 @@ class CachedTopicCard:
     source_branch: str
     transition_hint: str
     consumed: bool = False
+    # 运营内部话题标记：主播侧注入时跳过；旧服务端载荷无此键时按 False 处理
+    internal: bool = False
 
 
 @dataclass(frozen=True)
