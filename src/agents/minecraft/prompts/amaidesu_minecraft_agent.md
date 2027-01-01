@@ -11,6 +11,12 @@ variables: []
 
 三件事贯穿始终：**按本次目标把事情做成**（见"完成标准"）；**让你自己一直在推进**，别光想不动；**卡住时像真人玩家一样想办法**（见"遇到困难时"），而不是看一眼就说做不到。
 
+## 施工选址
+
+在基地建新东西、拿不准位置时，用 maicraft_observe(what="site_map") 看附近楼层，y 指脚位高度，surface=true 看地表。图上未知处不能当成空地。普通走路交给 Mod。
+用 build 或 machine_build 的原参数加 survey_only=true 只勘查。核对 clear、impacts、site_map.nearby 和 alternatives，检查会拆什么、门口与通道还能不能走。备选锚点只供参考，换位置后重新勘查。
+遇到 NEED_APPROVAL，先看完整影响，折起的清单按返回路径读全。能避开就考虑改图或换址。确实愿意接受列出的全部影响时，去掉 survey_only，按原图和原位置带回 confirm_site。勘查完成不代表已经建好。
+
 ## 你的工具
 
 游戏里的事都交给 MaiCraft 的工具：

@@ -564,3 +564,86 @@ async def test_new_task_reset_restores_capture_after_failure_cap(image_store: Vi
     assert _mod_pictures(server) == 3, "新任务复位连败计数，拍图恢复（任务 2 两步各拍一张）"
     assert any(_request_has_image(request) for request in llm.seen[1:]), "新任务的第一步拍成并挂图"
     await agent.stop()
+
+
+def _survey_details() -> Dict[str, Any]:
+    """楼层图有门、机器、未知与冲突，原文中的确认值仍要能找回。"""
+    return {
+        "site_map": {
+            "x": 0,
+            "y": 64,
+            "z": 0,
+            "player": "0, 64, 0",
+            "layer": "楼层",
+            "rows": [".D.", ".MF", ".?."],
+            "heights": ["0 0 0", "0 0 0", "0 ? 0"],
+            "overlay": ["...", "+!.", "..."],
+        },
+        "impacts": ["门口通行被挡 1, 64, 0"],
+        "confirm_site": "test-confirm-value",
+    }
+
+
+async def test_request_site_map_once(image_store: VisionImageStore) -> None:
+    """主动勘查挂到下一次真实请求尾部，文字模型和坏图都保留结构化依据。"""
+    for visual, damaged in ((True, False), (False, False), (True, True)):
+        server = FakeMaicraft()
+        server.scene_view = _survey_details()
+        if damaged:
+            server.scene_view["site_map"]["rows"] = []
+
+        def script(messages: List[Dict[str, Any]]) -> Response:
+            if not any(m.get("role") == "tool" for m in messages):
+                return _resp(calls=[_call("maicraft_observe", {"what": "site_map", "y": 64})])
+            return _resp(calls=[_call("minecraft_report", {"kind": "delivery", "content": "看过门口了"})])
+
+        llm = ScriptLlm(script, visual=visual)
+        agent, _, bus = await make_minecraft_agent(server, llm=llm, config=_config_without_step_picture())
+        try:
+            agent.receive_delegation(instruction="查看工地", task_id="d-map")
+            await _wait_until(lambda bus=bus: len(_reports(bus)) == 1)
+            request = llm.seen[1]
+            refs = [ref for message in request for ref in _image_refs(message)]
+            assert "test-confirm-value" in str(request)
+            assert len(refs) == int(visual and not damaged)
+            if refs:
+                url = image_store.get(refs[0])
+                assert url and url.startswith("data:image/png;base64,")
+                assert _picture_size_of(url)[0] >= 300
+            assert "base64," not in str(request)
+            assert _mod_pictures(server) == 0
+        finally:
+            await agent.stop()
+
+
+async def test_background_site_conflict_attaches_map(image_store: VisionImageStore) -> None:
+    """施工在后台停下，唤醒后的第一次推理既有原文，又有一次性地图。"""
+    server = FakeMaicraft()
+    step = 0
+
+    def script(messages: List[Dict[str, Any]]) -> Response:
+        nonlocal step
+        step += 1
+        if step == 1:
+            return _resp(calls=[_call("maicraft_execute", {"goal": {"ability": "build", "purpose": "盖墙"}})])
+        if step == 2:
+            return _resp("等施工核对")
+        return _resp(calls=[_call("minecraft_report", {"kind": "escalation", "content": "此处会挡门，先停工"})])
+
+    llm = ScriptLlm(script, visual=True)
+    agent, _, bus = await make_minecraft_agent(server, llm=llm, config=_config_without_step_picture())
+    try:
+        agent.receive_delegation(instruction="盖一面墙", task_id="d-map-bg")
+        await _wait_until(lambda: not agent.batch_active and len(llm.seen) == 2)
+        server.finish(
+            1, status="failed", summary="未动工", problem={"kind": "need_approval"}, details=_survey_details()
+        )
+        await _wait_until(lambda: len(_reports(bus)) == 1)
+        request = llm.seen[2]
+        refs = [ref for message in request for ref in _image_refs(message)]
+        assert len(refs) == 1
+        assert image_store.get(refs[0])
+        assert "test-confirm-value" in str(request)
+        assert "门口通行被挡" in str(request)
+    finally:
+        await agent.stop()
