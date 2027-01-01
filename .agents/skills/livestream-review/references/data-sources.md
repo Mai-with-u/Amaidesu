@@ -9,7 +9,7 @@
 | 场次记录 | `data/amaidesu.db` 的 `live_sessions` 表（场次号 = `id`） | 场次定位、开播/结束时间、场次标题 |
 | 事件日志 | `logs/events/YYYY-MM-DD/N.jsonl`（按小时轮转：N = 小时） | 主要分析对象：全部事件的追加式记录，一行一个 JSON |
 | LLM 请求全文 | `logs/llm_requests/YYYY-MM-DD/N.jsonl` | 用量、缓存命中率、单笔大小、失败；缓存在每行 `usage_raw_json` 的 `prompt_tokens_details.cached_tokens` |
-| 应用日志 | `logs/app/amaidesu_YYYY-MM-DD.jsonl` | 进程启停、运行期 WARNING/ERROR 的原因原文与堆栈（事件日志只有摘要） |
+| 应用日志 | `logs/app/amaidesu_YYYY-MM-DD.jsonl`（文件按进程启动日命名：跨零点的场次记录仍写在启动日那个文件里，次日没有新文件不等于没有记录） | 进程启停、运行期 WARNING/ERROR 的原因原文与堆栈（事件日志只有摘要） |
 | 付费与舰队记录 | `data/amaidesu.db` 的 `gifts`、`super_chats` 表与 `live_chat` 表（guard 行） | 礼物/超级留言/舰长的致谢核对与付费分析（记账层自动分流，订阅关系见 StorageLedger） |
 | 问题反馈 | `data/amaidesu.db` 的 `game_problem_feedback` 表；截图在日志目录的 `logs/problem_feedback/<YYYY-MM-DD>/` 下（配置了诊断保留天数时随日志一起清理） | 她当场记的问题反馈与程序附的证据（导出只取带场次号的记录，逐条进 `problem_feedback.md`）；每条附运行环境段（Amaidesu 与 Mod 双方版本标识），锚定当晚两仓库实际版本时可直接引用。推送结果另见同库的 `game_problem_feedback_delivery` 表（每行一次推送，成与不成都记；导出的 `problem_feedback.md` 每条记录带出各渠道最新一次推送结果，要看逐次明细直查该表）。运行环境段的版本标识：Mod 侧随 jar 内置，可直接引用；Amaidesu 侧取自记录反馈那一刻的仓库现值（含未提交改动标记），进程启动后仓库又有提交时不等于运行代码，以进程启动时刻的提交为准（提交者时间会随 rebase 改写，对照 `git reflog` 的指针变更时刻） |
 
@@ -53,6 +53,7 @@
 - **人在游戏里一眼能看到、模型看不到的东西**：机器状态查询的回执不一定把每个部件都当作有运行状态的机器给出；把模型当时的感知载荷还原成"它看到的世界"，再和人的现场对照，差在哪往往就是根因。
 - **规划器事件字段**（`planner.decision.data`，规划器跑的场次才有多轮）：`trigger_reason`（触发来源）、`should_reply` / `speech` / `silent_reason`（开口判定——"0 沉默"要核这三个字段而非只数发言）、`reply_guidance`（发言要点）、`emotion`、`planner_duration_ms` / `total_duration_ms`（规划器时延）、`round_id`。游戏主控期间规划器每场只跑收播等少数几轮，全场情绪分布看 `streamer.speech.emotion`。
 - **工具结果状态**（`tool.result.*.data`）：`status`（success / error）、`error_message`、`round_id`（模型轮次）——"N/N 全成"类断言核到每条 `status`；`tool.health.*` 记熔断开合。
+- **跨端（QQ 群）通道**：出群两条——`tool.result.maigo_post_to_group`（直发）与 `tool.result.maigo_update_note`（便条结单带图回传）；进来的便条两条记录——`agent.lead.suggestion`（推送给游戏 Agent 的原文，`source` 区分群友委托与主播自留便条）与 `tool.result.maigo_update_note`（她对便条的回执）。判"某句口播有没有依据"时，便条与弹幕、游戏公屏、递话（`agent.prompted`）并列为一类外部输入，逐条查。照片原图在游戏客户端的截图目录（本机路径见 `AGENTS.local.md`）；拍摄回执的入画等级 whole / partly / hidden 只表示目标相对镜头视锥的位置，不含遮挡判定。
 
 ## 固定指标
 
