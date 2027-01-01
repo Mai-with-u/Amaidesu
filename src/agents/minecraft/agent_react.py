@@ -102,8 +102,8 @@ _RESTART_NOTICE = (
 
 
 def _current_clock_line() -> str:
-    """逐请求临时注入的当前本地时刻行（形如 ``[现在 22:06]``）。"""
-    return f"[现在 {datetime.now().strftime('%H:%M')}]"
+    """逐请求临时注入的当前本地时刻行（形如 ``[现在 22:06:41]``，含秒：约定到秒的时刻要能对得上）。"""
+    return f"[现在 {datetime.now().strftime('%H:%M:%S')}]"
 
 
 def _build_request_tail(transient_images_tail: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:

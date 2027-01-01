@@ -3,7 +3,7 @@
 覆盖：递话记录保留时刻并带相对年龄渲染、运营递话到达后以待办形态渲染、
 模型整表写标 done 后窗与渲染同步移除、整表写丢了标记仍渲染、
 clear_todos_for_new_task 不清递话条目、递话标记与副屏便条编号互不串扰、
-[现在 HH:MM] 只挂本次请求不写历史。
+[现在 HH:MM:SS] 只挂本次请求不写历史。
 """
 
 from __future__ import annotations
@@ -160,7 +160,7 @@ async def test_operator_marker_does_not_trigger_note_status_sync() -> None:
 
 
 async def test_current_time_line_attached_per_request_not_in_history() -> None:
-    """请求载荷末尾带 [现在 HH:MM]，存进历史的消息里没有这一行。"""
+    """请求载荷末尾带 [现在 HH:MM:SS]（含秒），存进历史的消息里没有这一行。"""
     llm = ScriptLlm(_deliver_script())
     agent, _llm, _bus = await make_minecraft_agent(llm=llm)
     try:
@@ -169,7 +169,7 @@ async def test_current_time_line_attached_per_request_not_in_history() -> None:
         assert llm.seen, "至少应发出一次推理请求"
         tail = llm.seen[0][-1]
         assert tail.get("role") == "user"
-        assert re.fullmatch(r"\[现在 \d{2}:\d{2}\]", str(tail.get("content"))) is not None
+        assert re.fullmatch(r"\[现在 \d{2}:\d{2}:\d{2}\]", str(tail.get("content"))) is not None
         history_texts = [str(message.get("content", "")) for message in agent._messages]
         assert not any(text.startswith("[现在 ") for text in history_texts)
     finally:

@@ -17,6 +17,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from src.agents.minecraft.furnace_wait import TIMER_ABILITY
@@ -56,6 +57,8 @@ class ActiveTimer:
     due_at: float
     note: str = ""
     work: str = ""
+    #: 挂钟域的目标时刻（形如 ``23:25:00``）：登记时按墙钟加剩余秒数换算，供到点通知报出约定时刻
+    due_wall_hms: str = ""
 
     def remaining_seconds(self, now: float) -> float:
         """距离预计到点时刻还剩多少秒（单调时钟域，下限 0）。"""
@@ -112,8 +115,10 @@ class WaitProgress:
         clock: Callable[[], float],
         limit_s: float = WAIT_PROGRESS_LIMIT_S,
         max_limit_s: float = WAIT_PROGRESS_MAX_LIMIT_S,
+        wall_clock_ms: Optional[Callable[[], int]] = None,
     ) -> None:
         self._clock = clock
+        self._wall_clock_ms = wall_clock_ms
         self._limit_s = limit_s
         self._max_limit_s = max(limit_s, max_limit_s)
         self._standing_since: Optional[float] = None
@@ -131,6 +136,13 @@ class WaitProgress:
     def limit_s(self) -> float:
         """基础无进展上限（秒）。"""
         return self._limit_s
+
+    def _due_wall_hms(self, delay_s: float) -> str:
+        """按墙钟把 ``delay_s`` 秒后的目标时刻换算成 ``HH:MM:SS``；未注入墙钟时返回空串。"""
+        if self._wall_clock_ms is None:
+            return ""
+        due_ms = self._wall_clock_ms() + int(round(delay_s * 1000))
+        return datetime.fromtimestamp(due_ms / 1000).strftime("%H:%M:%S")
 
     @property
     def current_limit_s(self) -> float:
@@ -256,7 +268,13 @@ class WaitProgress:
                         )
                         else ""
                     )
-                    updated[tid] = ActiveTimer(timer_id=tid, due_at=now + rem_s, note=note, work=owner)
+                    updated[tid] = ActiveTimer(
+                        timer_id=tid,
+                        due_at=now + rem_s,
+                        note=note,
+                        work=owner,
+                        due_wall_hms=self._due_wall_hms(rem_s),
+                    )
             self._user_timers = updated
             return
         goal_arg = (arguments or {}).get("goal") if isinstance(arguments, Mapping) else None
@@ -275,7 +293,13 @@ class WaitProgress:
                 if not isinstance(tid, int) or isinstance(tid, bool):
                     tid = self._synthetic_timer_seq
                     self._synthetic_timer_seq -= 1
-                self._user_timers[tid] = ActiveTimer(timer_id=tid, due_at=now + float(after_s), note=note, work=work)
+                self._user_timers[tid] = ActiveTimer(
+                    timer_id=tid,
+                    due_at=now + float(after_s),
+                    note=note,
+                    work=work,
+                    due_wall_hms=self._due_wall_hms(float(after_s)),
+                )
         elif op == "cancel":
             tid = params.get("timer_id")
             if tid is None:
@@ -283,17 +307,20 @@ class WaitProgress:
             if isinstance(tid, int) and not isinstance(tid, bool):
                 self._user_timers.pop(tid, None)
 
-    def timer_due(self, event: Mapping[str, Any]) -> None:
-        """收到 ``timer_due``：划掉到点的自设计时器并记一次进展。"""
+    def timer_due(self, event: Mapping[str, Any]) -> Optional[ActiveTimer]:
+        """收到 ``timer_due``：划掉到点的自设计时器并记一次进展，返回被划掉的计时器（认不出时为 ``None``）。
+
+        返回值供到点通知报出该计时的目标时刻；旧版事件没有 ``timer_id`` 或本地没有登记时给 ``None``。
+        """
         tid = event.get("timer_id")
         if not isinstance(tid, int) or isinstance(tid, bool):
             matched = _TIMER_DUE_ID.search(str(event.get("message") or ""))
             tid = int(matched.group(1)) if matched is not None else None
         if tid is not None:
-            self._user_timers.pop(tid, None)
-        else:
-            now = self._clock()
-            self._user_timers = {k: timer for k, timer in self._user_timers.items() if timer.due_at > now}
+            return self._user_timers.pop(tid, None)
+        now = self._clock()
+        self._user_timers = {k: timer for k, timer in self._user_timers.items() if timer.due_at > now}
+        return None
 
     def clear_timers(self) -> None:
         """换存档、退出主控或收手时清空本地维护的自设计时器集合。"""

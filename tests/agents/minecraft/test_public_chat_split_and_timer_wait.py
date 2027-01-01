@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any, Dict, List
 
 import pytest
@@ -312,6 +313,67 @@ def test_wait_progress_active_timers_tracks_set_due_cancel_and_expiry_with_fake_
     assert len(wp.active_timers()) == 1
     clock.advance(45.0)
     assert wp.active_timers() == []
+
+
+def test_wait_progress_records_wall_target_and_timer_due_returns_popped_timer() -> None:
+    """注入墙钟后登记计时器同时记录目标时刻（HH:MM:SS），timer_due 返回被划掉的计时器供到点通知报时。"""
+    clock = ManualClock(1000.0)
+    epoch_offset_ms = 1_700_000_000_000
+    wall_clock_ms = lambda: int(clock() * 1000) + epoch_offset_ms  # noqa: E731
+    wp = WaitProgress(clock, wall_clock_ms=wall_clock_ms)
+
+    set_run = goal_run_of(
+        {
+            "goal_id": 1,
+            "ability": "maicraft:timer",
+            "state": "finished",
+            "result": {
+                "status": "done",
+                "details": {
+                    "timer_id": 7,
+                    "pending": [{"timer_id": 7, "remaining_seconds": 60, "note": "等熔炉烧好"}],
+                },
+            },
+        }
+    )
+    assert set_run is not None
+    wp.absorb_timer(set_run)
+
+    expected_wall_hms = datetime.fromtimestamp((epoch_offset_ms + 1_000_000 + 60_000) / 1000).strftime("%H:%M:%S")
+    timers = wp.active_timers()
+    assert len(timers) == 1
+    assert timers[0].due_wall_hms == expected_wall_hms
+
+    # timer_due 返回被划掉的计时器，目标时刻原样携带；未登记的计时器到点返回 None
+    due = wp.timer_due({"kind": "timer_due", "timer_id": 7, "message": "计时 7 到点：等熔炉烧好"})
+    assert due is not None
+    assert due.timer_id == 7
+    assert due.due_wall_hms == expected_wall_hms
+    assert wp.active_timers() == []
+    assert wp.timer_due({"kind": "timer_due", "timer_id": 99, "message": "计时 99 到点"}) is None
+
+
+def test_wait_progress_without_wall_clock_leaves_wall_target_blank() -> None:
+    """未注入墙钟（旧构造签名）时登记计时器不记目标时刻：到点通知退化为只报当前时刻。"""
+    clock = ManualClock(1000.0)
+    wp = WaitProgress(clock)
+    set_run = goal_run_of(
+        {
+            "goal_id": 1,
+            "ability": "maicraft:timer",
+            "state": "finished",
+            "result": {
+                "status": "done",
+                "details": {
+                    "timer_id": 7,
+                    "pending": [{"timer_id": 7, "remaining_seconds": 60, "note": "等熔炉烧好"}],
+                },
+            },
+        }
+    )
+    assert set_run is not None
+    wp.absorb_timer(set_run)
+    assert wp.active_timers()[0].due_wall_hms == ""
 
 
 async def test_lead_mode_active_timer_suppresses_auto_advance_nudge_and_idle_suspend() -> None:

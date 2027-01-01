@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from types import SimpleNamespace
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock, MagicMock
@@ -101,6 +102,45 @@ async def test_a_due_timer_wakes_an_idle_agent_as_a_new_task() -> None:
     assert "看一眼周围" not in woken, "交付过的任务不再续，由到点开新任务"
     assert "[开局资料]" in woken, "新任务照常附上开局资料"
     assert _alerts(bus) == [], "计时到点是模型自己的事，不上报主播"
+    await agent.stop()
+
+
+async def test_a_due_timer_notice_reports_target_and_now_with_seconds() -> None:
+    """计时到点通知报出精确时刻：经工具登记的计时带目标时刻，当前时刻含秒——约定到秒的事（如卡点燃放）对得上。"""
+    server = FakeMaicraft()
+
+    def script(messages: List[Dict[str, Any]]) -> Response:
+        # 设计时（返回 pending 回执）-> 交付关单后闲着 -> 到点被叫醒（新任务）再交付
+        texts = _texts(messages)
+        if "[计时]" in texts:
+            return _resp(calls=[_call("minecraft_report", {"kind": "delivery", "content": "到点了，去看炉子"})])
+        if any(message.get("role") == "tool" and "pending" in str(message.get("content")) for message in messages):
+            return _resp(calls=[_call("minecraft_report", {"kind": "delivery", "content": "计时挂好了，到点见"})])
+        return _resp(
+            calls=[
+                _call(
+                    "maicraft_execute",
+                    {
+                        "goal": {
+                            "ability": "maicraft:timer",
+                            "parameters": {"operation": "set", "after_seconds": 30, "note": "等炉子烧好"},
+                        }
+                    },
+                    "c_timer",
+                )
+            ]
+        )
+
+    agent, llm, bus = await make_minecraft_agent(server, script)
+    agent.receive_delegation(instruction="设个计时等炉子", task_id="d-1")
+    await _wait_until(lambda: len(_reports(bus)) == 1 and agent.batch_active is False)
+
+    server.body_event("timer_due", "计时 1 到点：等炉子烧好")
+    await _wait_until(lambda: len(_reports(bus)) == 2)
+
+    woken = _texts(llm.seen[-1])
+    assert re.search(r"（目标时刻 \d{2}:\d{2}:\d{2}，现在 \d{2}:\d{2}:\d{2}）", woken) is not None
+    assert "等炉子烧好" in woken
     await agent.stop()
 
 

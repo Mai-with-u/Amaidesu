@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional
 
 from src.agents.minecraft.attention_matrix import items_tossed_line
@@ -196,7 +197,7 @@ class GoalTrackMixin:
         if kind == TIMER_DUE:
             # 回炉计时与自设计时器响了：划掉到点的计时并记一次进展，叫醒照常走路由表
             self._furnace_waits.timer_due(event)
-            self._wait_progress.timer_due(event)
+            due_timer = self._wait_progress.timer_due(event)
         if kind == OTHERS_FOOD_TAKEN:
             # 闲着时也要记：主人多半是过一阵才来问，那时候模型得从任务事实里认出是自己拿的
             self._food_taken.record(self._creatures.world_key, food_taken_of(event, now_ms()))
@@ -255,6 +256,11 @@ class GoalTrackMixin:
             self._carry_sky_notice(route.template.format(message=message))
         elif route.channel == "wake_even_idle":
             notice = route.template.format(message=message)
+            if kind == TIMER_DUE:
+                # 计时到点报出精确时刻（登记时的目标时刻 + 当前时刻，含秒）：模型约定到秒的事要能对得上
+                now_hms = datetime.fromtimestamp(self._wall_clock_ms() / 1000).strftime("%H:%M:%S")
+                target_clause = f"目标时刻 {due_timer.due_wall_hms}，" if due_timer and due_timer.due_wall_hms else ""
+                notice = f"{notice}（{target_clause}现在 {now_hms}）"
             if kind == TIMER_DUE and self._live_active and self._only_waiting_for_answer():
                 # 同一个问题已挂回等定夺满上限：到点不再叫醒续原任务，记成普通通知，主播回答时一起读。
                 # Mod 挂出的决策照旧叫醒——没人回答，角色就一直停在死亡屏幕

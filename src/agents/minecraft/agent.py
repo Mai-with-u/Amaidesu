@@ -654,7 +654,7 @@ class MinecraftAgent(
         # 这个问题没人答、接着做又挂回等定夺了几次（换问题或有人答了清零）
         self._open_question_reholds = 0
         # 挂起站桩的无进展监视：话轮结束仍有目标在跑时开始计时，超限叫醒重新评估
-        self._wait_progress = WaitProgress(self._clock)
+        self._wait_progress = WaitProgress(self._clock, wall_clock_ms=self._wall_clock_ms)
         self._stall_alerted = False
         # 无外部引导期的自驱节奏监控（原地内耗逃逸阀）与在跑长搜寻目标耗时记录
         self._solo_pacing = SoloPacingTracker(self._clock)

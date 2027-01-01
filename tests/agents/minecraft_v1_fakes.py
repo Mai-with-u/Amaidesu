@@ -114,8 +114,8 @@ def _texts(messages: List[Dict[str, Any]]) -> str:
     return "\n".join(str(message.get("content") or "") for message in messages)
 
 
-# 逐请求临时尾部里的当前时刻行（见 agent_react._build_request_tail，只挂本次请求、不写历史）
-_CLOCK_LINE_RE = re.compile(r"\[现在 \d{2}:\d{2}\]")
+# 逐请求临时尾部里的当前时刻行（见 agent_react._build_request_tail，只挂本次请求、不写历史；含秒）
+_CLOCK_LINE_RE = re.compile(r"\[现在 \d{2}:\d{2}:\d{2}\]")
 
 
 def _is_transient_tail_message(message: Dict[str, Any]) -> bool:
