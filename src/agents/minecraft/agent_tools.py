@@ -11,6 +11,7 @@ import base64
 import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from src.agents.minecraft.site_map import render_site_map
 from src.agents.minecraft.attention_matrix import item_name
 from src.agents.minecraft.glance import (
     online_player_names,
@@ -258,6 +259,8 @@ class ToolAbsorbMixin:
             if name == OBSERVE and arguments.get("what") == "self" and reply.ok:
                 await self._sync_world_fields(reply.data, from_observation=True)
                 await self._publish_self_observation(reply.data)
+            if name == OBSERVE and arguments.get("what") == "site_map" and reply.ok:
+                self._attach_site_map(reply.data, "主动勘查")
             if picture_call and reply.ok:
                 picture_observation = await self._absorb_picture(arguments, reply, result, photo_for=photo_for)
                 self._note_tool_receipt(name, arguments, picture_observation)
@@ -566,6 +569,21 @@ class ToolAbsorbMixin:
             return None
         return images[0][0]
 
+    def _attach_site_map(self, details: Any, source: str) -> None:
+        """勘查与相机共用请求尾部，保留格子原文。非视觉模型也能核实位置和确认范围。"""
+        grid = details.get("site_map") if isinstance(details, dict) else None
+        if not isinstance(grid, dict) or not is_visual_caller(self._llm, MINECRAFT_PROFILE):
+            return
+        try:
+            url = self._shrink_picture_for_model(render_site_map(grid))
+            self._transient_images.add(
+                [get_image_store().put(url)],
+                source="选址地图",
+                note=f"{source}，北朝上，黑点是你，紫框是计划，红色叹号是冲突。拆改对象与坐标按文字清单核对。",
+            )
+        except (KeyError, IndexError, TypeError, ValueError, OSError, AttributeError, OverflowError) as exc:
+            self._logger.warning(f"{source}选址地图绘制失败，保留文字勘查结果：{exc}", exc=True)
+
     def _shrink_picture_for_model(self, url: str) -> str:
         """发给模型前把画面缩到配置的最宽像素（``picture.max_width``）；缩小失败回退原图。
 
@@ -820,6 +838,8 @@ class ToolAbsorbMixin:
         else:
             self._goal_records.settle_finished(run)
         self._solo_pacing.note_goal_finished(run.goal_id, run.ability, run.purpose, run.result_status)
+        # 直接回执和后台结束共用一次结算，不因事件与查询同时到达而发两张图。
+        self._attach_site_map((run.result or {}).get("details"), f"目标 {run.goal_id} 施工勘查")
         self._mining_facts.absorb_goal_result(self._mining_world_key(), run.result)
         owner = self._wait_owner(run)
         self._furnace_waits.absorb(run, work=owner)
