@@ -339,7 +339,7 @@ class ReportingMixin:
             GameSelfChattedPayload(game="minecraft", message=message, save_id=save_id, save_name=save_name),
         )
 
-    async def _send_streamer_chat(self, text: str) -> Dict[str, Any]:
+    async def _send_streamer_chat(self, text: str, reply_player: str = "") -> Dict[str, Any]:
         """minecraft_chat_send 的执行器：主播直发游戏公屏，不经本 Agent 的 ReAct 决策循环。
 
         与她自己说话共用同一条执行路径（``maicraft_execute`` 的 chat 能力，只执行动作、
@@ -357,6 +357,11 @@ class ReportingMixin:
             return {"success": False, "error": "chat_send 需要 text 字符串"}
         if message.startswith("/"):
             return {"success": False, "error": "chat_send 只发游戏公屏文本，不执行游戏命令"}
+        if reply_player:
+            account = self._chat_gate.current_account(reply_player)
+            if not account:
+                return {"success": False, "error": "未能核实这个账号近期在服，未发出。可查看游戏现场或核对发言来源。"}
+            message = f"{account}，{message}"
         reply = await self._submit_action(
             EXECUTE,
             {"goal": {"ability": "chat", "parameters": {"message": message}}},

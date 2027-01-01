@@ -716,6 +716,7 @@ def assemble_minecraft_agent(
     thinking_sink: Optional[Any] = None,
     live: Optional[bool] = None,
     mcp_client: Optional[Any] = None,
+    photo_buffer: Optional[Any] = None,
     mcp_provider: Optional[Any] = None,
     mcp_client_factory: Optional[Callable[..., Any]] = None,
     mcp_provider_factory: Optional[Callable[..., Any]] = None,
@@ -787,6 +788,7 @@ def assemble_minecraft_agent(
         wall_clock_ms=wall_clock_ms,
         live_active=live,
         mcp_client=mcp_client,
+        photo_buffer=photo_buffer,
         mcp_provider=mcp_provider,
         mcp_client_factory=mcp_client_factory,
         mcp_provider_factory=mcp_provider_factory,
@@ -808,6 +810,7 @@ async def make_minecraft_agent(
     skills: Optional[SkillLibrary] = None,
     registry: Optional[ToolRegistry] = None,
     live: bool = True,
+    photo_buffer: Optional[Any] = None,
     llm: Any = _LLM_UNSET,
     bus: Optional[Any] = None,
     thinking_sink: Optional[Any] = None,
@@ -866,6 +869,7 @@ async def make_minecraft_agent(
         mcp_client=(mcp_client if mcp_client is not None else SimpleNamespace(connected=True))
         if server is not None or mcp_client is not None
         else None,
+        photo_buffer=photo_buffer,
         mcp_provider=server,
         creature_repo=creature_repo,
         work_docs_repo=work_docs_repo,

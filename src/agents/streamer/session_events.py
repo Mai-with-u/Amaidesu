@@ -550,13 +550,16 @@ class StreamerSessionEventsMixin:
                 continue
             if payload.status != "success":
                 continue
-            note_status = str(payload.arguments.get("status") or "").strip().lower()
+            # 带图请求可能只完成入队。只有旧回执没有状态时才沿用请求参数。
+            note_status = str(payload.result.get("status") or payload.arguments.get("status") or "").strip().lower()
             try:
                 sig_id = int(payload.arguments.get("signal_id"))
             except (TypeError, ValueError):
                 continue
             if sig_id > 0 and note_status in ("done", "deferred"):
                 closed_ids.add(sig_id)
+            elif payload.arguments.get("status") == "correct" and note_status == "accepted":
+                closed_ids.discard(sig_id)
         # 按时间先后登记候选：同一编号只登记最早的一条送达记录，编好号的即视为便条
         replayed: list[str] = []
         claimed: set[int] = set()

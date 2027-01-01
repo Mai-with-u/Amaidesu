@@ -984,6 +984,11 @@ async def test_glance_scene_and_nearby_player_names_merge_online_players_and_kee
     # 服内除角色自己外没有其他玩家在线：online_players 必须保留为空列表，不省略键
     alone_view = glance_scene(MaicraftReply(ok=True, data={"entities": [{"type": "minecraft:pig", "distance": 5}]}))
     assert "online_players" in alone_view and alone_view["online_players"] == []
+    assert alone_view["online_players_complete"] is False
+    with_remote = glance_scene(
+        MaicraftReply(ok=True, data={"entities": [], "online_players_not_nearby": [{"name": "River"}]})
+    )
+    assert with_remote["online_players"] == ["River"]
 
     # 周边读取失败：返回 nearby_error，不伪造 online_players 空列表
     failed = MaicraftReply(ok=False, error_code="not_in_world", error_message="角色不在世界里")

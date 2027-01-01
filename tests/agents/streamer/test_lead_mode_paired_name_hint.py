@@ -101,15 +101,21 @@ async def test_note_with_paired_names_appends_hint_on_reminder_fallback() -> Non
     assert _PAIRED_NAME_CHECK_HINT in reminders
 
 
-async def test_note_without_paired_names_stays_unhinted() -> None:
+@pytest.mark.parametrize("kind", ["action", "note"])
+async def test_note_without_paired_names_stays_unhinted(kind: str) -> None:
     """正文没有括号并列双名的便条回投原文不动。"""
     lead = _FakeLead()
     agent = _make_agent(lead)
     ok = await agent._on_maigo_live_signal(
-        LiveSignalEntry(id=63, kind="note", requester="群友丙", content="把水桶放进终端", reply_back=False)
+        LiveSignalEntry(id=63, kind=kind, requester="群友丙", content="把水桶放进终端", reply_back=False)
     )
     assert ok is True
-    assert lead.captured[0][1].endswith("已按对方要求取消）")
+    text = lead.captured[0][1]
+    assert "QQ 端署名：群友丙" in text and "把水桶放进终端" in text
+    if kind == "action":
+        assert text.endswith("已按对方要求取消）")
+    else:
+        assert "[补充说明]" in text and "[待办]" not in text
     assert _PAIRED_NAME_CHECK_HINT not in lead.captured[0][1]
 
 

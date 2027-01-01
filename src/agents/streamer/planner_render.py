@@ -588,7 +588,7 @@ def online_players_from_overview(overview: str) -> Optional[FrozenSet[str]]:
     players: set = set()
     for data in _overview_scene_snapshots(overview):
         raw_online = data.get("online_players")
-        if not isinstance(raw_online, list):
+        if not isinstance(raw_online, list) or data.get("online_players_complete") is False:
             continue
         found_online = True
         for item in raw_online:

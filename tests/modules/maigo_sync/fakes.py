@@ -65,8 +65,10 @@ class StubMaiGOClient:
         self.recall_calls: List[Dict[str, Any]] = []
         self.recall_response: Dict[str, Any] = {"ok": True, "text": "", "strong_hit": False, "hits": []}
         self.pending_signals: List[Dict[str, Any]] = []
+        self.outbound_signals: List[Dict[str, Any]] = []
         self.fresh_topics: List[Dict[str, Any]] = []
         self.signal_patches: List[Tuple[str, int, Dict[str, Any]]] = []
+        self.lose_next_post_response = False
         self.posted_signals: List[Tuple[str, Dict[str, Any]]] = []
         self.uploaded_media: List[bytes] = []
         self.notification_frames: List[Tuple[str, Dict[str, Any]]] = []
@@ -75,6 +77,7 @@ class StubMaiGOClient:
         self.context_requests: List[Dict[str, Any]] = []
         self.fail_checkout: Optional[Exception] = None
         self.fail_heartbeat: Optional[Exception] = None
+        self.fail_signal_patch: Optional[Exception] = None
         self.fail_checkin_times: int = 0
         self.fail_resolve_error: Optional[Exception] = None
         self.fail_post_after: Optional[int] = None
@@ -131,7 +134,9 @@ class StubMaiGOClient:
         after_id: int = 0,
         statuses: str = "pending,delivered",
     ) -> Dict[str, Any]:
-        del direction, statuses
+        if direction == "from_live":
+            return {"signals": [row for row in self.outbound_signals if row["id"] > after_id][:50]}
+        del statuses
         return {
             "ok": True,
             "checkout_id": checkout_id,
@@ -140,11 +145,23 @@ class StubMaiGOClient:
 
     async def patch_signal(self, checkout_id: str, signal_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
         self.signal_patches.append((checkout_id, int(signal_id), dict(payload)))
-        return {"id": int(signal_id), "checkout_id": checkout_id, **payload}
+        if self.fail_signal_patch is not None:
+            raise self.fail_signal_patch
+        response = {"id": int(signal_id), "checkout_id": checkout_id, **payload}
+        if "corrected_content" in payload:
+            response["content"] = response.pop("corrected_content")
+        return response
 
     async def post_signal(self, checkout_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        key = payload.get("idempotency_key")
+        for i, (checkout, old) in enumerate(self.posted_signals, 501):
+            if key and checkout == checkout_id and old.get("idempotency_key") == key:
+                return {"ok": True, "queued": True, "signal": {"id": i}}
         self.posted_signals.append((checkout_id, dict(payload)))
-        return {"ok": True, "signal": {"id": 500 + len(self.posted_signals)}}
+        if self.lose_next_post_response:
+            self.lose_next_post_response = False
+            raise TimeoutError("入队后丢失响应")
+        return {"ok": True, "queued": True, "signal": {"id": 500 + len(self.posted_signals)}}
 
     async def upload_media(
         self,

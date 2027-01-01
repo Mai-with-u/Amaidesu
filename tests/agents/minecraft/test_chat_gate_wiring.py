@@ -12,6 +12,7 @@ from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.game_chat import GameChatMention, GameChatPayload
 from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload
 from src.modules.llm.payload import Response
+from src.modules.maigo_sync import LiveSignalEntry, MaiGOToolProvider
 from src.modules.storage.models.game_players import GamePlayer
 from src.modules.tools.models import ToolInvocation
 from src.modules.tools.registry import ToolRegistry
@@ -24,7 +25,10 @@ from tests.agents.minecraft_v1_fakes import (
     _wait_until,
     make_minecraft_agent,
 )
+from src.modules.types.session_kind import SESSION_KIND_LIVE
 from tests.helpers import FakeClock
+from tests.modules.maigo_sync.fakes import StubMaiGOClient
+from tests.modules.maigo_sync.helpers import make_bridge
 
 
 async def test_chat_gate_batching_distance_eavesdrop_partner_window_and_session_clear() -> None:
@@ -487,6 +491,20 @@ async def test_online_players_not_nearby_never_triggers_nearby_fallback_wake() -
         assert "[游戏公屏·远处] PlayerFar：我也在四十五格外" in step2_text
         assert "[游戏公屏·身边] PlayerRemote" not in step2_text
         assert "[游戏公屏·身边] PlayerFar" not in step2_text
+
+        # 弹幕不主动唤醒。收到跨端事项后，下一次请求同时显示游戏观察和弹幕澄清。
+        coord.publish_viewer_message("小林", "我还没上线，找 PlayerRemote")
+        assert not agent.batch_active
+        assert (await coord.send_suggestion("便条 #8：帮小林带路", source="self_note"))["accepted"]
+        await _wait_until(lambda: len(llm.seen) == 3 and not agent.batch_active)
+        context = _texts(llm.seen[-1])
+        assert "我还没上线，找 PlayerRemote" in context
+        assert "附近玩家：PlayerNear" in context and "其他在线玩家：PlayerFar、PlayerRemote" in context
+        assert "附近玩家：小林" not in context
+        clock.tick(61_000)
+        assert (await coord.send_suggestion("留意路况"))["accepted"]
+        await _wait_until(lambda: len(llm.seen) == 4 and not agent.batch_active)
+        assert "暂无近期玩家观察" in _texts(llm.seen[-1])
     finally:
         await agent.stop()
         await bus.cleanup()
@@ -964,4 +982,60 @@ async def test_live_ended_session_reset_clears_pending_self_chat_buffers() -> No
         assert agent._pending_folded_self_chat_runs == []
     finally:
         await agent.stop()
+        await bus.cleanup()
+
+
+async def test_game_corrects_wrong_recipient_in_note_and_current_todo() -> None:
+    """已误报交付，观众澄清后明确更正。下一轮读取待办和便条均应看到新对象。"""
+    clock = FakeClock(1_800_000_000_000)
+    bus = EventBus(enable_stats=False)
+    registry = ToolRegistry(event_bus=bus)
+    client = StubMaiGOClient()
+    bridge = make_bridge(bus, client, sse_enabled=False, clock_ms=clock.now_ms)
+    registry.register_provider(MaiGOToolProvider(bridge.agent_view, lead_agent_provider=lambda: "minecraft"))
+    turns = iter(
+        [
+            _call(
+                "minecraft_todo", {"action": "write", "todos": [{"content": "#7 交给甲", "status": "pending"}]}, "t1"
+            ),
+            _call("maigo_update_note", {"signal_id": 7, "status": "done", "result": "已交给甲"}, "t2"),
+        ]
+    )
+
+    def script(messages: List[Dict[str, Any]]) -> Response:
+        call = next(turns, None)
+        return _resp(calls=[call]) if call else _resp("继续")
+
+    agent, llm, _ = await make_minecraft_agent(
+        FakeMaicraft(), script, registry=registry, bus=bus, live=True, lead_idle_wakeup_s=0
+    )
+
+    async def accept(entry: LiveSignalEntry) -> bool:
+        return True
+
+    bridge.lifecycle.bind_signal_handler(accept)
+    try:
+        assert await bridge.lifecycle.ensure_checked_out(
+            LiveStartedPayload(live_session_id=123, kind=SESSION_KIND_LIVE)
+        )
+        client.pending_signals = [{"id": 7, "kind": "action", "content": "交给甲", "status": "pending"}]
+        assert await bridge.agent_view.pull_pending_signals() == 1
+        assert await agent.enter_lead(LeadHandoverContext(segment_title="送货"))
+        await _wait_until(lambda: len(llm.seen) >= 3 and not agent.batch_active)
+        assert client.signal_patches[-1][2]["status"] == "done"
+        turns = iter([_call("maigo_update_note", {"signal_id": 7, "status": "correct", "result": "交给乙"}, "t3")])
+        agent.receive_viewer_message("甲", "是帮乙问的")
+        assert await agent.receive_suggestion("便条 #7：交给甲", source="self_note")
+        await _wait_until(lambda: len(llm.seen) >= 5 and not agent.batch_active)
+        assert client.signal_patches[-1][2]["status"] == "accepted"
+        read = await registry.invoke(
+            ToolInvocation(tool_name="minecraft_todo", arguments={"action": "read"}, invoking_agent="minecraft")
+        )
+        assert read.success
+        assert read.structured_content["todos"] == [{"content": "#7 交给乙", "status": "pending"}]
+        assert bridge.agent_view.open_live_signals()[0].content == "交给乙"
+        assert "是帮乙问的" in _texts(llm.seen[-1])
+    finally:
+        await agent.stop()
+        await bridge.lifecycle.stop()
         await bus.cleanup()

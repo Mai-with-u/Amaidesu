@@ -28,14 +28,14 @@ MAIGO_PROVIDER_NAME = "maigo"
 _MAIGO_GUIDE = (
     "你此刻在主屏直播/玩游戏，同时副屏挂着 QQ 群，两边是同一个人。\n"
     "- 收到「[群里刚答应的事 #N]」提醒时，不必打断手上危险动作，腾出手尽快顺手办好；"
-    "开始去办、办完或暂时办不了时调用 maigo_update_note 更新状态（填 done 或 deferred 会自动把结果回传给原群，必要时可附带 photo_id 一起发图交差）；"
-    "便条要求先全部确认完成才填 done，只完成一部分时保持 accepted 或先用 maigo_post_to_group 汇报进展，别拿一张图直接结单；"
+    "用 maigo_update_note 按编号办理。向委托人追问、汇报、交图都用 reply 回原群，每张图各自附 photo_id；"
+    "用 maigo_check_messages 核对每张图的发送结果，全部完成才填 done；"
     "同伴/群友在游戏里或群里明确撤回、叫停这件事时填 deferred 并写明已按对方要求取消，待办里保留便条编号 #N 以便同步；\n"
     "- 收到「[群友提到的想法]」提醒时，属于远低于 SC 与「群里刚答应的事」的轻量点子，完全不必打断主线，也无需汇报结单，顺手觉得有趣再采纳；\n"
     "- 想抽空瞄一眼副屏群聊近况或核对还有哪些未办便条时，调用 maigo_check_messages；\n"
     "- 想让别的端（副屏、B站运营等）在直播之外也知道一件事时，可在常驻的跨端留言板上贴一条留言"
     "（maigo_post_board_message）：留言只是提醒，对方看到后做不做由对方定，不要求回执；"
-    "当场要副屏办的事走便条（maigo_post_to_group），留言板留的是直播之外仍值得对方知道的事。"
+    "主动分享才按频道使用 maigo_post_to_group。"
 )
 
 _UPDATE_NOTE_SPEC = ToolSpec(
@@ -44,8 +44,10 @@ _UPDATE_NOTE_SPEC = ToolSpec(
         "更新你在副屏 QQ 群刚答应要办的实时事项进度（填 signal_id、status 与 result，可选附带 photo_id 发图交差）。"
         "status 取值：accepted（准备去办/正在进行）、done（便条里的全部要求都已确认办完）、"
         "deferred（眼下办不了/暂缓，或对方已撤回叫停——在 result 里写明已按对方要求取消）。"
-        "填 done 或 deferred 后会自动顺手把结果（及附带的游戏截图）同步回原群告诉对方。"
-        "只完成便条的一部分要求时不要填 done，保持 accepted 或用 maigo_post_to_group 汇报进展；"
+        "核实便条对象或交付记录有误且仍需办理时，填 correct 并在 result 写明更正后的对象与剩余事项，"
+        "这会将本场原便条重新置为办理中，不自动发群。"
+        "done 和 deferred 结单后按便条设置通知原群。带图的办理请求先投递图片，以返回的状态为准。"
+        "reply 直接将 result 和可选 photo_id 发往编号对应的原群，可多次回复，不结单。发图后查 maigo_check_messages，确认 sent 再结单；"
         "若把它记进本场待办，保留便条编号 #N，便于按编号同步。"
     ),
     parameters_schema={
@@ -57,8 +59,8 @@ _UPDATE_NOTE_SPEC = ToolSpec(
             },
             "status": {
                 "type": "string",
-                "enum": ["accepted", "done", "deferred"],
-                "description": "当前处置状态：accepted=正在去办，done=全部要求已确认办完，deferred=暂缓/办不了/对方已撤回叫停（result 写明取消）",
+                "enum": ["accepted", "done", "deferred", "correct", "reply"],
+                "description": "当前处置状态：reply=发回原群，correct=更正后继续办理，accepted=正在去办，done=全部要求已确认办完，deferred=暂缓/办不了/对方已撤回叫停（result 写明取消）",
             },
             "result": {
                 "type": "string",
@@ -106,6 +108,10 @@ def _build_post_to_group_spec(channels: Sequence[GroupChannelConfig]) -> ToolSpe
                 )
             ),
         }
+    properties["share_photo"] = {
+        "type": "boolean",
+        "description": "尚未选用途的照片，确认是主动分享时填 true。委托照片按便条编号回复。",
+    }
     properties["photo_id"] = {
         "type": "string",
         "description": f"可选：刚拍好且确认构图满意的干净截图短编号（如 {format_photo_id(1)}，来自 maicraft:photograph 或 unlabeled=true 的画面）",
@@ -114,7 +120,7 @@ def _build_post_to_group_spec(channels: Sequence[GroupChannelConfig]) -> ToolSpe
         name="post_to_group",
         description=(
             "直播或玩游戏期间主动往副屏 QQ 群说一句话：想分享的进展、趣事、想晒的画面或想求助的事都可以说。"
-            "附带 photo_id 时会先把干净游戏截图发到群里，紧接着发自然配文。"
+            "QQ 委托用 maigo_update_note 的 reply 回原群。主动分享带 photo_id 时，入队后用 maigo_check_messages 查发送结果。"
         ),
         parameters_schema={
             "type": "object",
@@ -128,7 +134,7 @@ def _build_post_to_group_spec(channels: Sequence[GroupChannelConfig]) -> ToolSpe
 
 _CHECK_MESSAGES_SPEC = ToolSpec(
     name="check_messages",
-    description="抽空看一眼副屏 QQ 群/跨端最近半小时的动态，以及你刚答应还没结案的事项清单（只读）。",
+    description="抽空看一眼副屏 QQ 群/跨端最近半小时的动态，未结案事项和发群回执。pending 待确认，sent 表示 QQ 宿主已发图，accepted 仅表示文字请求已受理，failed 未发成。均不代表对方已读或已收到提醒。",
     parameters_schema={
         "type": "object",
         "properties": {},
@@ -179,6 +185,7 @@ def _build_post_board_message_spec(roster: Sequence[Tuple[str, str]]) -> ToolSpe
                     "type": "string",
                     "description": "可选：链接的标题说明",
                 },
+                "share_photo": {"type": "boolean", "description": "用途待选的照片，确认是主动分享时填 true。"},
                 "photo_id": {
                     "type": "string",
                     "description": f"可选：刚拍好且确认构图满意的干净截图短编号（如 {format_photo_id(1)}，来自 maicraft:photograph 或 unlabeled=true 的画面）",
@@ -274,15 +281,17 @@ class MaiGOToolProvider(BaseToolProvider):
                 except (TypeError, ValueError):
                     return _fail_result(tool_name, "signal_id 必须是整数便条编号")
                 status = str(args.get("status") or "").strip().lower()
-                if status not in ("accepted", "done", "deferred"):
-                    return _fail_result(tool_name, "status 仅支持 accepted / done / deferred")
+                if status not in ("accepted", "done", "deferred", "correct", "reply"):
+                    return _fail_result(tool_name, "status 仅支持 accepted / done / deferred / correct / reply")
                 result_text = str(args.get("result") or "").strip()
                 photo_id = str(args.get("photo_id") or "").strip()
                 res = await self._agent_view.update_live_signal(
                     sig_id, status=status, result=result_text, photo_id=photo_id
                 )
                 if not res.get("ok"):
-                    return _fail_result(tool_name, str(res.get("error") or "更新跨端便条失败"), business=False)
+                    return _fail_result(
+                        tool_name, str(res.get("error") or "更新跨端便条失败"), business=bool(res.get("business"))
+                    )
                 return _ok_result(tool_name, res)
 
             if action_name == "post_to_group":
@@ -311,6 +320,8 @@ class MaiGOToolProvider(BaseToolProvider):
                     )
                 elif len(channels) == 1:
                     group_target = channels[0].target
+                if photo_id and args.get("share_photo") is True:
+                    self._agent_view.photo_buffer.bind(photo_id, 0)
                 res = await self._agent_view.post_to_group(
                     content=content, group_target=group_target, photo_id=photo_id
                 )
@@ -349,12 +360,15 @@ class MaiGOToolProvider(BaseToolProvider):
                             tool_name,
                             f"没有登记为 {('、'.join(unknown))} 的端，已登记的端：{known}",
                         )
+                photo_id = str(args.get("photo_id") or "").strip()
+                if photo_id and args.get("share_photo") is True:
+                    self._agent_view.photo_buffer.bind(photo_id, 0)
                 res = await self._agent_view.post_board_message(
                     content=content,
                     targets=to_list,
                     link_url=str(args.get("link_url") or "").strip(),
                     link_title=str(args.get("link_title") or "").strip(),
-                    photo_id=str(args.get("photo_id") or "").strip(),
+                    photo_id=photo_id,
                 )
                 if not res.get("ok"):
                     return _fail_result(

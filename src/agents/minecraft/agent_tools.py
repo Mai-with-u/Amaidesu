@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from src.agents.minecraft.attention_matrix import item_name
@@ -47,6 +48,7 @@ from src.agents.minecraft.public_chat_split import (
     _PUBLIC_CHAT_SPLIT_NOTE_MARKER,
     PUBLIC_CHAT_SOFT_LENGTH_LIMIT,
     _ability_short_name,
+    _normalize_chat_goal_with_message,
     plan_public_chat_split_arguments,
 )
 from src.agents.minecraft.wait_progress import self_coords
@@ -190,6 +192,12 @@ class ToolAbsorbMixin:
         if self._tool_registry is None:
             return {"ok": False, "error": "工具执行失败：tool_registry 未注入", "tool": name}
         picture_call = is_picture_call(name, arguments)
+        photo_for = arguments.get("photo_for")
+        if "photo_for" in arguments and name in (OBSERVE, EXECUTE):
+            if type(photo_for) is not int or not 0 <= photo_for <= 9223372036854775807:
+                return {"ok": False, "error": "photo_for 请填原便条编号或主动分享的 0，也可留空待选。"}
+            if name == OBSERVE or arguments.get("dry_run") is True:
+                arguments = {k: v for k, v in arguments.items() if k != "photo_for"}
         if picture_call:
             # 看画面先过额度：这个任务看够了次数、离上一张太近，就不调 Mod，直接回一句改用结构化数据
             refusal = self._picture_budget.refusal()
@@ -198,6 +206,20 @@ class ToolAbsorbMixin:
                 self._note_tool_receipt(name, arguments, refusal_observation)
                 return refusal_observation
         if name == EXECUTE:
+            if "reply_player" in arguments:
+                goal = arguments.get("goal")
+                lines = _extract_public_chat_messages_from_goal(goal)
+                if (
+                    not isinstance(goal, Mapping)
+                    or _ability_short_name(str(goal.get("ability"))) != "chat"
+                    or len(lines) != 1
+                ):
+                    return {"ok": False, "error": "reply_player 只用于单条普通游戏公屏发言。"}
+                account = self._chat_gate.current_account(str(arguments["reply_player"]))
+                if not account:
+                    return {"ok": False, "error": "未能核实这个账号近期在服，未发出。可查看游戏现场或核对发言来源。"}
+                arguments = {k: v for k, v in arguments.items() if k != "reply_player"}
+                arguments["goal"] = _normalize_chat_goal_with_message(goal, f"{account}，{lines[0]}")
             planned_calls, raw_len, split_count = plan_public_chat_split_arguments(arguments)
             if split_count > 0:
                 split_observation = await self._execute_split_public_chat(
@@ -237,7 +259,7 @@ class ToolAbsorbMixin:
                 await self._sync_world_fields(reply.data, from_observation=True)
                 await self._publish_self_observation(reply.data)
             if picture_call and reply.ok:
-                picture_observation = await self._absorb_picture(arguments, reply, result)
+                picture_observation = await self._absorb_picture(arguments, reply, result, photo_for=photo_for)
                 self._note_tool_receipt(name, arguments, picture_observation)
                 return picture_observation
             if name == GOAL and reply.ok:
@@ -339,7 +361,12 @@ class ToolAbsorbMixin:
         return last_obs
 
     async def _absorb_picture(
-        self, arguments: Dict[str, Any], reply: MaicraftReply, result: ToolExecutionResult
+        self,
+        arguments: Dict[str, Any],
+        reply: MaicraftReply,
+        result: ToolExecutionResult,
+        *,
+        photo_for: int | None = None,
     ) -> Dict[str, Any]:
         """拍成了一张画面：文字那一块照旧当观察，图按模型能不能看图分两路，额度记一次。
 
@@ -361,13 +388,15 @@ class ToolAbsorbMixin:
                 mime_type=first_mime,
                 summary=summary,
                 source="observe_unlabeled",
+                note_id=photo_for,
             )
             if photo_id:
                 observation["photo_id"] = photo_id
+                observation["photo_for"] = photo_for
                 _append_observation_note(
                     observation,
                     f"这张干净无标注截图已缓存为 {photo_id}（{_PHOTO_TTL_MINUTES} 分钟有效）；如需分享到副屏 QQ 群，"
-                    f'可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note。',
+                    f'可带 photo_id="{photo_id}"。{self._photo_hint(photo_id)}',
                 )
         if is_visual_caller(self._llm, MINECRAFT_PROFILE):
             absorb_result_images(
@@ -402,6 +431,7 @@ class ToolAbsorbMixin:
         summary: str = "",
         source: str = "photograph",
         saved_path: str = "",
+        note_id: Optional[int] = None,
     ) -> Optional[str]:
         """将干净无标注的游戏截图写入共享缓存池并返回短编号 ``photo_N``；未接入跨端池时返回 None。"""
         if self._photo_buffer is None:
@@ -413,11 +443,21 @@ class ToolAbsorbMixin:
                 summary=summary,
                 source=source,
                 saved_path=saved_path,
+                note_id=note_id,
             )
             return str(photo_id) if photo_id else None
         except Exception as exc:  # noqa: BLE001 - 截图池异常绝不阻断正常游戏观察或目标结算
             self._logger.warning(f"写入干净游戏截图缓存池失败（忽略）: {exc}")
             return None
+
+    def _photo_hint(self, photo_id: str) -> str:
+        """两种拍摄方式共用实际缓存归属，避免模型从构图描述猜收件人。"""
+        note = self._photo_buffer.purpose_of(photo_id) if self._photo_buffer else None
+        if note:
+            return f"便条 #{note} 的照片，选用时通过 maigo_update_note 的 reply 回原群。"
+        if note == 0:
+            return "主动分享照片，可用 maigo_post_to_group。"
+        return "用途待选。委托用 maigo_update_note 的 reply 回原便条，主动分享用 maigo_post_to_group 并确认 share_photo=true。"
 
     def _absorb_photograph_sync(self, run: GoalRun) -> Tuple[Optional[str], Optional[Tuple[bytes, str]]]:
         """同步吸收已完成的 ``maicraft:photograph`` 目标：读本地落盘 JPEG、入晒图池并给视觉模型挂尾预览。
@@ -437,12 +477,19 @@ class ToolAbsorbMixin:
             return None, None
         raw_bytes, mime_type = loaded
         summary = str(run.result.get("summary") or "").strip() if isinstance(run.result, dict) else ""
+        # 以宿主登记的委托为准，兼容旧目标用途里的编号。
+        photo_for = self._work.photo_for(run.goal_id)
+        marker = re.match(r"^\s*(?:便条\s*)?#([1-9][0-9]{0,17})(?!\d)", run.purpose)
+        if marker and photo_for is not None and photo_for != int(marker[1]):
+            self._logger.warning(f"拍摄目标 {run.goal_id} 的用途与委托编号冲突，仅供预览")
+            return None, loaded
         photo_id = self._stash_clean_photo(
             raw_bytes,
             mime_type=mime_type,
             summary=summary,
             source="photograph",
             saved_path=saved_path,
+            note_id=photo_for if photo_for is not None else (int(marker[1]) if marker else None),
         )
         already_seen = saved_path in self._seen_photograph_paths
         if not already_seen:
@@ -475,7 +522,7 @@ class ToolAbsorbMixin:
         if photo_id:
             parts.append(
                 f"[可发群照片 {photo_id}] 已缓存这张干净截图（{_PHOTO_TTL_MINUTES} 分钟有效）；先看清刚拍出的画面，"
-                f'构图满意且想分享给副屏 QQ 群时，可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note。'
+                f'构图满意且想分享给副屏 QQ 群时，可带 photo_id="{photo_id}"。{self._photo_hint(photo_id)}'
             )
         return "\n".join(parts)
 
@@ -600,13 +647,21 @@ class ToolAbsorbMixin:
         note = f"{prefix}这是最近拍成的一张画面（约 {int(round(age_s))} 秒前），内容可能已过时。"
         self._transient_images.add([get_image_store().put(url)], source="行动步画面", note=note)
 
-    def _sync_todo_from_maigo_note(self, observation: Dict[str, Any]) -> None:
-        """把 maigo_update_note 的终态同步到带 ``#便条编号`` 的待办项。"""
+    def _sync_todo_from_maigo_note(self, observation: Dict[str, Any], *, correcting: bool) -> None:
+        """按便条编号同步办理结果和明确更正后的剩余工作。"""
         try:
             signal_id = int(observation.get("signal_id") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError) as exc:
+            self._logger.warning(f"便条回执编号异常，未同步待办：{exc}")
             return
         status = str(observation.get("status") or "").strip().lower()
+        if correcting and status == "accepted":
+            if observation.get("idempotent"):
+                return
+            correction = str(observation.get("result") or "").removeprefix("更正：").strip()
+            if self._mc_state.sync_note_status(signal_id, "correct", correction):
+                self._chat_gate.correct_note(signal_id, correction)
+            return
         self._mc_state.sync_note_status(signal_id, status)
 
     def _note_tool_receipt(self, name: str, arguments: Dict[str, Any], observation: Dict[str, Any]) -> None:
@@ -745,6 +800,8 @@ class ToolAbsorbMixin:
     ) -> None:
         """从 observe / execute / goal 的回复里同步坐标基线与目标运行：没结束的开始跟踪，状态变化记下，结束的收起。"""
         is_commentary = name == "framework_commentary"
+        if name == OBSERVE and arguments.get("what", "scene") == "scene" and observation.get("ok") is not True:
+            self._chat_gate.clear_roster()
         if observation.get("ok") is not True and not (is_commentary and observation.get("accepted") is True):
             return
         self._note_gift_acknowledgement(name, arguments, observation)
@@ -757,7 +814,9 @@ class ToolAbsorbMixin:
             )
         # 副屏便条结单/暂缓/撤回后，同步把待办里带同一编号的事项标完成或移出，避免便条已结而待办仍挂着
         if name == "maigo_update_note":
-            self._sync_todo_from_maigo_note(observation)
+            self._sync_todo_from_maigo_note(
+                observation, correcting=str(arguments.get("status") or "").strip().lower() == "correct"
+            )
         data = observation.get("data") if isinstance(observation.get("data"), dict) else {}
         if name == OBSERVE and arguments.get("what") == "self":
             self._mining_facts.absorb_self(self._mining_world_key(data), data)
@@ -788,6 +847,7 @@ class ToolAbsorbMixin:
             self._nearby_players = visible_nearby_player_names(scene_reply)
             self._online_players = online_player_names(scene_reply)
             self._sync_nearby_player_uuids(data)
+            self._chat_gate.record_roster(self._nearby_players, self._online_players, self._player_aliases_by_name)
             return
 
         if name not in (EXECUTE, GOAL):
@@ -829,7 +889,7 @@ class ToolAbsorbMixin:
             if photo_id:
                 _append_observation_note(
                     observation,
-                    f'这张干净截图已缓存为 {photo_id}（{_PHOTO_TTL_MINUTES} 分钟有效）；构图满意可带 photo_id="{photo_id}" 调用 maigo_post_to_group 或 maigo_update_note 发给群友。',
+                    f'这张干净截图已缓存为 {photo_id}（{_PHOTO_TTL_MINUTES} 分钟有效）；构图满意可带 photo_id="{photo_id}"。{self._photo_hint(photo_id)}',
                 )
         if name == EXECUTE:
             run_ability_short = _ability_short_name(run.ability)

@@ -48,6 +48,7 @@ from tests.agents.streamer.helpers import (
 )
 from tests.helpers import FakeClock
 from tests.modules.llm.fakes import FakeLLMManager
+from tests.modules.storage.helpers import make_room_message
 
 # 时段与上次来访档位词的固定基线与单位：运行机器本地时区的 2026-10-03 12:00（"中午"档）。
 # 被测代码按本地时区判断时段与日期，基线也按本地日历换算，不写死某个时区下的毫秒值。
@@ -324,10 +325,10 @@ async def test_enter_welcome_with_real_replier_never_renders_game_companion_and_
         await stop_streamer_lead_env(env)
 
 
-async def test_enter_welcome_stays_neutral_for_unknown_and_annotates_verified_viewer_and_player_facts(
+async def test_enter_welcome_uses_verified_viewer_history_without_assuming_player_identity(
     prompts: Any,
 ) -> None:
-    """轻量进房欢迎移除硬编码「新观众」假前提：未知观众保持中性，仅查到真实到访记录或玩家别名时才附注真实身份。"""
+    """欢迎语只说明实际来访记录，同名游戏账号或常用称呼不能证明进房者的身份。"""
     clock = FakeClock(_PERIOD_BASE_MS)
     bus = EventBus()
     speech_emitted = asyncio.Event()
@@ -552,7 +553,8 @@ async def test_enter_welcome_stays_neutral_for_unknown_and_annotates_verified_vi
         assert "老友丙：来过多次的老观众，前几天刚来过" in facts_verified
         assert "老友丁：来过多次的老观众，有阵子没来" in facts_verified
         assert "老友戊：之前来过直播间的熟面孔" in facts_verified
-        assert "阿法：游戏里的熟人（账号 PlayerAlpha，常叫：阿法）" in facts_verified
+        assert "阿法" in facts_verified
+        assert "PlayerAlpha" not in facts_verified and "游戏里的熟人" not in facts_verified
         assert "ForgottenPlayer" not in facts_verified and "小忘：" not in facts_verified
     finally:
         await stop_streamer_lead_env(env)
@@ -1448,3 +1450,22 @@ def test_prev_visit_recency_text_bucket_boundaries(prev_offset_ms: int, expected
 def test_prev_visit_recency_text_without_prev_seen_returns_empty() -> None:
     """没有上次来访时刻时不给档位词：如实省略，不冒充"有阵子没来"。"""
     assert _prev_visit_recency_text(None, _PERIOD_BASE_MS) == ""
+
+
+async def test_viewer_clarification_reaches_lead_without_becoming_a_suggestion(prompts: Any) -> None:
+    env = make_streamer_lead_env(prompts)
+    await start_streamer_lead_env(env)
+    try:
+        await enter_game_lead_via_rundown(env, live_session_id=912)
+        await env.agent.handle_message(
+            make_room_message(
+                user=RoomMessageUser(id="u_a", name="小林"),
+                content="要找的是 SkyBot，我还没进服",
+                live_session_id=912,
+                timestamp_ms=env.clock(),
+            )
+        )
+        assert env.game.viewer_messages == [("小林", "要找的是 SkyBot，我还没进服")]
+        assert not env.game.suggestions
+    finally:
+        await stop_streamer_lead_env(env)

@@ -541,20 +541,30 @@ class LifecycleMixin:
             for spec in sorted(specs, key=lambda s: s.full_name)
         ]
         for definition in definitions:
-            if definition["name"] not in ("maicraft_execute", "maicraft_goal"):
+            if definition["name"] not in ("maicraft_execute", "maicraft_goal", "maicraft_observe"):
                 continue
             # 请求身份属于宿主。模型只需选择目标和用途。
             schema = dict(definition.get("parameters") or {})
             props = dict(schema.get("properties") or {})
             for key in ("request_key", "owner_key", "target_key"):
                 props.pop(key, None)
+            if definition["name"] in ("maicraft_execute", "maicraft_observe"):
+                props["photo_for"] = {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "拍照或看无标注画面时，QQ 委托填原便条编号，主动分享填 0，留空可在选片后决定。",
+                }
             if definition["name"] == "maicraft_execute":
+                props["reply_player"] = {
+                    "type": "string",
+                    "description": "单条公屏 chat 点名回复的游戏账号。宿主按近期游戏观察核实并补上原名，正文只写要说的话。全服交流省略该参数。",
+                }
                 props["work_role"] = {
                     "type": "string",
                     "enum": ["work", "interaction"],
                     "description": "顺手互动可标 interaction，受托做的互动仍属 work。默认归本件。",
                 }
-            elif "operation" in props:
+            elif definition["name"] == "maicraft_goal" and "operation" in props:
                 props["operation"] = {"type": "string", "enum": ["get", "list", "pause", "resume", "answer", "cancel"]}
             definition["parameters"] = {**schema, "properties": props}
         return definitions

@@ -324,13 +324,12 @@ class StreamerLeadModeMixin:
                 self._logger.info(f"跨端群友轻想法 #{sig_id} 已低权投递至主播提醒队列: {content[:50]}")
             return delivered
 
-        who = f"（{requester}拜托）" if requester else ""
-        note_text = (
-            f"便条 #{sig_id}{who}：{content}"
-            f"（接到便条：当场做得完的和今晚或跨场要做的都记进本场待办，保留编号 #{sig_id}；"
-            "不接或只做一部分，也用 maigo_update_note 回执写明；全部要求确认完成才填 done，"
-            "只完成一部分先发进展不要结单；对方在游戏里撤回或叫停时用 deferred 写明已按对方要求取消）"
-        )
+        who = f"（QQ 端署名：{requester}）" if requester else ""
+        # 补充说明可以澄清旧事项，不能据此再派一份相同的活。
+        purpose = "补充说明" if kind == "note" else "待办"
+        note_text = f"便条 #{sig_id}{who}：[{purpose}] {content}"
+        if kind == "action":
+            note_text += "（追问与交图用 maigo_update_note 的 reply 按编号回原群，核实对象并完成全部要求再结单；撤回时用 deferred 写明已按对方要求取消）"
         if has_paired_name_brackets(content):
             note_text += _PAIRED_NAME_CHECK_HINT
         if self._is_game_lead_active() and self._lead_coordinator is not None:
@@ -342,7 +341,7 @@ class StreamerLeadModeMixin:
             except Exception as exc:  # noqa: BLE001 - 游戏前线投递失败回落主播提醒队列
                 self._logger.warning(f"跨端实时事项 #{sig_id} 投递游戏前线失败，改投主播队列: {exc}", exc=True)
         delivered = self.receive_prompt(
-            content=f"[群里刚答应的事 #{sig_id}] {note_text}（办完或暂缓记得用 maigo_update_note 同步结果）",
+            content=f"[QQ 端转述] {note_text}（用 maigo_update_note 同步办理结果）",
             source="self_note",
         )
         if delivered:
@@ -384,18 +383,9 @@ class StreamerLeadModeMixin:
         open_sigs = list(open_fn() or ())
         if not open_sigs:
             return
-        lines = []
+        # 逐条保留编号，后续更正只替换对应的事项。
         for sig in open_sigs[:5]:
-            who = f"（{sig.requester}拜托）" if getattr(sig, "requester", "") else ""
-            lines.append(f"便条 #{sig.id}{who}：{sig.content}")
-        summary = "；".join(lines)
-        try:
-            await self._lead_coordinator.send_suggestion(
-                f"以下群里刚答应的事尚未结案，请腾出手优先处理：{summary}",
-                source="self_note",
-            )
-        except Exception as exc:  # noqa: BLE001
-            self._logger.warning(f"切主控同步未结案跨端便条失败（忽略）: {exc}", exc=True)
+            await self._on_maigo_live_signal(sig)
 
     def _reset_commentary_state(self) -> None:
         """清空主播侧实况解说闸门锚点及进房欢迎的近期活动快照，供开播、下播及主控切换共用。"""

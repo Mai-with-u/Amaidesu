@@ -705,9 +705,10 @@ def _online_player_names(data: Dict[str, Any]) -> List[str]:
     raw_remote = data.get("online_players_not_nearby")
     if isinstance(raw_remote, list):
         for item in raw_remote:
-            if not isinstance(item, str):
+            raw_name = item.get("name") if isinstance(item, dict) else item
+            if not isinstance(raw_name, str):
                 continue
-            name = item.strip()
+            name = raw_name.strip()
             if name and name not in names:
                 names.append(name)
     return names
@@ -816,7 +817,10 @@ def glance_scene(reply: MaicraftReply, nicknames: Optional[Dict[str, str]] = Non
     for key in ("time", "weather", "biome"):
         if data.get(key):
             result[key] = data[key]
-    # 合并视野内玩家实体与视野外在线名单并始终保留键，空列表明确表示服内此刻无其他玩家在线
+    # 缺少远处名单时只能证明见到哪些人，不能判其他人已退服。
+    remote = data.get("online_players_not_nearby")
+    if not isinstance(remote, list) or not isinstance(data.get("entities"), list):
+        result["online_players_complete"] = False
     result["online_players"] = _online_player_names(data)
     things = entity_things(data.get("mod_things"))
     names = nicknames or {}

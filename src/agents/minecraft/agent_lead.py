@@ -205,7 +205,7 @@ class LeadMixin:
 
         wrapped = format_suggestion_message(text, source=source, source_dialogue=source_dialogue)
         # 记入近期人类原话滚动窗，供对话重开时查阅，不改写头部固定层；来源透传供渲染时标注身份
-        self._chat_gate.record_streamer_suggestion(text, source=source)
+        self._chat_gate.record_streamer_suggestion(text, source=source, source_dialogue=source_dialogue)
         # 收到直播间观众建议属于有效外部引导，重置无引导原地内耗计时
         self._solo_pacing.note_external_interaction()
         # 用普通通知入队：不建委派记录、不触发新任务清历史、不取消当前在跑目标
@@ -215,6 +215,11 @@ class LeadMixin:
             self._wake_event.set()
         self._logger.info(f"MinecraftAgent 收到直播间建议（source={source}）：{text[:60]}")
         return True
+
+    def receive_viewer_message(self, sender: str, content: str) -> None:
+        """把观众最新的公开说明与之前转达的事放在一起，不触发游戏动作。"""
+        if self._live_active and self._in_lead_mode:
+            self._chat_gate.record_viewer_message(sender, content)
 
     def receive_spoken_echo(self, text: str, *, source: str = "", timestamp_ms: int = 0) -> None:
         """接收主播实时发声回执：纯同步写入有界缓冲，绝不置位 _wake_event（零唤醒）。

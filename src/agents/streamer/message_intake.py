@@ -71,6 +71,9 @@ class StreamerMessageIntakeMixin:
         self._buffer.add(msg, arrival_ms=arrival_ms, forced=forced)
         # 收到观众弹幕或付费消息时，立即打断正在等放行的旧自主独白，避免继续占用决策锁
         self._notify_fresh_input()
+        # 普通弹幕和醒目留言仅作公开对话依据。维护期、命令与其他房间事件不转发。
+        if msg.message_type in ("danmaku", "super_chat") and self._lead_coordinator is not None:
+            self._lead_coordinator.publish_viewer_message(msg.user.name if msg.user else "", msg.content)
         # 弹幕一到就在后台算它的查询向量：攒批窗口几秒，组装线索时多半已算好，决策不等它
         if self._memory_cues is not None:
             await self._memory_cues.prefetch(msg)

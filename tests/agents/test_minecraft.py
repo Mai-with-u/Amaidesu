@@ -3,6 +3,7 @@
 import asyncio
 import json
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock, MagicMock
@@ -18,7 +19,8 @@ from src.modules.agents.factory import instantiate_agent
 from src.modules.events.event_bus import EventBus
 from src.modules.events.payloads.agents import AgentRepliedPayload
 from src.modules.events.payloads.game import GamePayload
-from src.modules.events.payloads.game_chat import GameSelfChattedPayload
+from src.modules.events.payloads.game_chat import GameChatPayload, GameSelfChattedPayload
+from src.modules.maigo_sync.photo_buffer import SharedPhotoBuffer
 from src.modules.events.payloads.tool_result import ToolResultPayload
 from src.modules.llm.payload import Reasoning, Response, ToolCall
 from src.modules.mcp.config import McpServerConfig
@@ -975,7 +977,7 @@ def test_tool_guide_declares_delegate_shape_for_streamer_only() -> None:
 def test_chat_send_spec_visible_to_streamer_only() -> None:
     """注入直发执行器后规格在册、只给主播、处理器在表；没注入执行器则工具不提供。"""
 
-    async def sender(text: str) -> Dict[str, Any]:
+    async def sender(text: str, reply_player: str) -> Dict[str, Any]:
         return {"success": True, "message": text}
 
     provider = MinecraftToolProvider(state=MinecraftAgentState(), chat_sender=sender)
@@ -1246,3 +1248,54 @@ def test_refusal_hints_point_to_own_tools() -> None:
     """
     assert MinecraftAgent.SETTLEMENT_REFUSAL_HINT == "让执行方用它自己的目标工具（如 maicraft_goal 的 cancel）收场"
     assert MinecraftAgent.WRAPUP_NOTE_HINT == "收尾安排请用 minecraft_notebook 记录"
+
+
+async def test_directed_public_chat_uses_game_evidence_and_expires_on_leave() -> None:
+    server = FakeMaicraft()
+    agent, _, _ = await make_minecraft_agent(server=server, llm=None)
+    try:
+        args = {"goal": {"ability": "chat", "parameters": {"message": "来看看"}}, "reply_player": "birch"}
+        chat = GameChatPayload(game="minecraft", kind="player", sender="Birch", sender_id="player-id", content="在吗")
+        await agent._on_game_chat("", chat, "")
+        assert not (await agent._execute_tool("maicraft_execute", args))["ok"]
+        assert not server.calls_to("execute")
+        await agent._on_game_chat("", chat.model_copy(update={"sender_online": True}), "")
+        assert (await agent._execute_tool("maicraft_execute", args))["ok"]
+        call = server.calls_to("execute")[-1]
+        assert call["goal"]["parameters"]["message"] == "Birch，来看看" and "reply_player" not in call
+        assert (await agent._send_streamer_chat("到了", "BIRCH"))["message"] == "Birch，到了"
+        await agent._on_game_chat(
+            "", GameChatPayload(game="minecraft", kind="system", content="Birch left the game"), ""
+        )
+        assert not (await agent._send_streamer_chat("还在吗", "Birch"))["success"]
+        assert not (await agent._execute_tool("maicraft_execute", args))["ok"]
+        assert (await agent._send_streamer_chat("有人能帮忙吗"))["success"]
+        assert len(server.calls_to("execute")) == 3
+    finally:
+        await agent.stop()
+
+
+async def test_photo_origin_survives_goal_lookup_and_unlabeled_observe(tmp_path: Path) -> None:
+    server = FakeMaicraft()
+    buf = SharedPhotoBuffer()
+    agent, _, _ = await make_minecraft_agent(server=server, photo_buffer=buf)
+    try:
+        obs = await agent._execute_tool("maicraft_observe", {"what": "picture", "unlabeled": True, "photo_for": 41})
+        assert buf.get(obs["photo_id"]).note_id == 41
+        assert "photo_for" not in server.calls_to("observe")[-1]
+        await agent._execute_tool(
+            "maicraft_execute", {"goal": {"ability": "photograph", "purpose": "看一眼仓库"}, "photo_for": 42}
+        )
+        assert "photo_for" not in server.calls_to("execute")[-1]
+        gid = max(server.goals)
+        path = tmp_path / "warehouse.jpg"
+        path.write_bytes(bytes.fromhex("ffd8ffe0") + b"image" * 40)
+        server.goals[gid].update(
+            revision=2, state="finished", result={"status": "done", "details": {"saved_path": str(path)}}
+        )
+        query = {"operation": "get", "goal_id": gid}
+        reply = await agent._execute_tool("maicraft_goal", query)
+        agent._absorb_reply("maicraft_goal", query, reply)
+        assert [p["note_id"] for p in buf.list_recent()] == [42, 41]
+    finally:
+        await agent.stop()

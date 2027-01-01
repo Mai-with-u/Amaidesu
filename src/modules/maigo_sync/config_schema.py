@@ -24,7 +24,7 @@ class GroupChannelConfig(BaseConfig):
         title="群标识",
         description=(
             "副屏适配器白名单里的群标识，必须与白名单里的写法完全一致；"
-            "建议填群标识而不是群名，因为适配器对群名走子串匹配，容易撞到名字相近的别的群"
+            "优先填稳定的群标识。按名称发送时须能唯一匹配完整群名"
         ),
     )
     purpose: str = Field(

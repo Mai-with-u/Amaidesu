@@ -299,6 +299,11 @@ class ChatGateMixin:
 
     def _note_chat_partner_from_execute(self, arguments: Dict[str, Any]) -> None:
         """角色发游戏内 chat 时把目标玩家、提及同伴或刚回应的游戏公屏对话人记入近 2 分钟互动同伴窗。"""
+        if arguments.get("reply_player"):
+            account = self._chat_gate.current_account(str(arguments["reply_player"]))
+            if account:
+                self._chat_gate.note_partner_interaction(account)
+            return
         goal = arguments.get("goal") if isinstance(arguments.get("goal"), dict) else {}
         target = goal.get("target") if isinstance(goal.get("target"), dict) else {}
         if target.get("kind") == "player":
@@ -633,7 +638,16 @@ class ChatGateMixin:
         del event_name, source
         if payload.game != "minecraft":
             return
+        # 代发工具在没有委派时也能用，先更新在服事实，再按主控状态决定是否唤醒。
+        if payload.kind == "system" and _is_system_join_leave_noise(payload.content, payload.message_key):
+            change = _extract_join_leave_player(payload.content, payload.message_key)
+            if change is not None:
+                self._chat_gate.record_presence(*change)
+            else:
+                self._chat_gate.clear_roster()
         if payload.kind == "player":
+            if payload.sender_online and payload.sender_id and payload.sender:
+                self._chat_gate.record_presence(payload.sender, True)
             # 主控态下玩家游戏公屏由游戏 Agent 经游戏公屏门控统一节流、合批并附带被动联想线索
             if self._in_lead_mode:
                 if not self._live_active:

@@ -149,3 +149,53 @@ async def test_stale_snapshot_keeps_accepted_receipt_and_done_without_entry() ->
         assert blocked["ok"] is False
     finally:
         await bridge.lifecycle.stop()
+
+
+async def test_explicit_correction_reopens_known_signal_without_reusing_old_delivery() -> None:
+    bus = EventBus()
+    client = StubMaiGOClient()
+    bridge = make_bridge(bus, client, sse_enabled=False, clock_ms=lambda: 1_800_200_000_000)
+
+    async def accept(entry: LiveSignalEntry) -> bool:
+        return True
+
+    bridge.lifecycle.bind_signal_handler(accept)
+    try:
+        assert await bridge.lifecycle.ensure_checked_out(
+            LiveStartedPayload(live_session_id=105, kind=SESSION_KIND_LIVE)
+        )
+        client.pending_signals = [
+            {"id": 8, "visibility": "private", "content": "私聊", "kind": "action"},
+            {"id": 9, "kind": "action", "content": "带甲认路", "status": "pending"},
+        ]
+        assert await bridge.agent_view.flush_heartbeat()
+        assert [entry.id for entry in bridge.agent_view.open_live_signals()] == [9]
+        update = bridge.agent_view.update_live_signal
+        assert (await update(9, status="done", result="已交给甲"))["ok"]
+        assert not (await update(9, status="accepted"))["ok"]
+        assert not (await update(9, status="correct", result=""))["ok"]
+        assert not (await update(8, status="correct", result="其他场次"))["ok"]
+        client.fail_signal_patch = RuntimeError("连接中断")
+        assert not (await update(9, status="correct", result="应带乙认路"))["ok"]
+        assert not bridge.agent_view.open_live_signals()
+        assert "已交给甲" in bridge.agent_view.session_receipts()
+        client.fail_signal_patch = None
+        corrected = await update(9, status="correct", result="应带乙认路")
+        assert corrected["ok"] and corrected["status"] == "accepted"
+        assert client.signal_patches[-1][2] == {
+            "status": "accepted",
+            "reply_note": "更正：应带乙认路",
+            "media_id": "",
+            "corrected_content": "应带乙认路",
+        }
+        assert bridge.agent_view.open_live_signals()[0].reply_note == "更正：应带乙认路"
+        assert "已交给甲" not in bridge.agent_view.session_receipts()
+        count = len(client.signal_patches)
+        assert (await update(9, status="correct", result="应带乙认路"))["idempotent"]
+        assert len(client.signal_patches) == count
+        assert (await update(9, status="accepted", result="正在带路"))["ok"]
+        assert bridge.agent_view.open_live_signals()[0].content == "应带乙认路"
+        assert (await update(9, status="done", result="乙已经确认"))["ok"]
+        assert not bridge.agent_view.open_live_signals()
+    finally:
+        await bridge.lifecycle.stop()

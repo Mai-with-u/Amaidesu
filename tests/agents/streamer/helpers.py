@@ -413,6 +413,7 @@ class FakeAutonomousGameAgent(BaseAgent):
         self.enter_contexts: List[LeadHandoverContext] = []
         self.yield_reasons: List[str] = []
         self.spoken_echoes: List[Tuple[str, str, int]] = []
+        self.viewer_messages: List[Tuple[str, str]] = []
         self.rundown_updates: List[Tuple[str, str, str, int]] = []
         self.rundown_nudges: List[Dict[str, Any]] = []
         self.silence_nudges: List[int] = []
@@ -441,6 +442,9 @@ class FakeAutonomousGameAgent(BaseAgent):
     async def yield_lead(self, *, reason: str = "") -> str:
         self.yield_reasons.append(reason)
         return self.yield_summary
+
+    def receive_viewer_message(self, sender: str, content: str) -> None:
+        self.viewer_messages.append((sender, content))
 
     def receive_spoken_echo(self, text: str, *, source: str = "", timestamp_ms: int = 0) -> None:
         self.spoken_echoes.append((text, source, timestamp_ms))

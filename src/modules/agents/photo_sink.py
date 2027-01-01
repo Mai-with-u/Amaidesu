@@ -27,6 +27,8 @@ def format_photo_id(seq: int) -> str:
 class PhotoSink(Protocol):
     """干净截图缓存池的最小消费契约：只声明 MinecraftAgent 实际调用的方法。"""
 
+    def purpose_of(self, photo_id: str) -> Optional[int]: ...
+
     def stash(
         self,
         image_bytes: bytes,
@@ -35,6 +37,7 @@ class PhotoSink(Protocol):
         summary: str = ...,
         source: str = ...,
         saved_path: str = ...,
+        note_id: Optional[int] = ...,
     ) -> Optional[str]:
         """缓存一张干净截图并返回短编号 ``photo_N``；格式不合法或超限时返回 None。"""
         ...

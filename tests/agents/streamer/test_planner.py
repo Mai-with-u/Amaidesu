@@ -1257,3 +1257,23 @@ async def test_protocol_retry_allows_deliberate_silence_and_respects_budget() ->
     planner.max_steps = 1
     outcome = await planner.plan([_msg("你好")])
     assert llm.generate.await_count == 1 and outcome.silent_reason == "plain_text_dropped"
+
+
+@pytest.mark.parametrize("target", ["pine", ""])
+async def test_public_chat_does_not_answer_both_players(target: str) -> None:
+    provider = MagicMock()
+    sent = ToolExecutionResult(
+        tool_name="minecraft_chat_send", success=True, structured_content={"success": True, "message": "来了"}
+    )
+    registry, _ = _registry_with_chat_send(sent, provider)
+    args = {"text": "来了", **({"reply_player": target} if target else {})}
+    planner, _, _ = _make_planner(
+        [_resp(tool_calls=[_tc("minecraft_chat_send", args, call_id="g1")]), _resp(content="")],
+        registry=registry,
+        reply_provider=provider,
+    )
+    notes = tuple(
+        PlayerNote(who=name, said=True, line=name + "：来看看", timestamp_ms=now_ms()) for name in ("Pine", "Oak")
+    )
+    await planner.plan([], proactive=True, game_batch=GameEventBatch(player_notes=notes))
+    assert {n.who: n.answered for n in planner.recent_player_notes} == {"Pine": bool(target), "Oak": False}

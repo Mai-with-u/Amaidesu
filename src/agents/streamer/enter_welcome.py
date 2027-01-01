@@ -399,7 +399,11 @@ class StreamerEnterWelcomeMixin:
         alias_map: Dict[str, List[str]] = {}
         for name in cleaned_names:
             matched_player = unique_call_name_match(players_by_key, name)
-            if matched_player is None:
+            if (
+                matched_player is None
+                or matched_player.identity_note
+                or name.casefold() != matched_player.name.casefold()
+            ):
                 continue
             aliases = other_call_names(name, matched_player)
             if aliases:
@@ -458,16 +462,9 @@ class StreamerEnterWelcomeMixin:
                     if recency:
                         facts.append(recency)
 
-            # 仅在唯一命中某位常驻游戏玩家的账号名或常用称呼时附注熟人身份并登记别名，避免重名误认
-            matched_player = unique_call_name_match(players_by_key, cleaned_name)
-            if matched_player is not None:
-                player = matched_player
-                effective_fn = getattr(player, "effective_aliases", None)
-                aliases = list(effective_fn()) if callable(effective_fn) else []
-                if aliases:
-                    facts.append(f"游戏里的熟人（账号 {player.name}，常叫：{'、'.join(aliases)}）")
-                else:
-                    facts.append(f"游戏里的熟人（账号 {player.name}）")
+            # 游戏称呼只供口播去重。昵称碰巧相同，不足以将进房者认定为游戏玩家。
+            player = unique_call_name_match(players_by_key, cleaned_name)
+            if player is not None and not player.identity_note and cleaned_name.casefold() == player.name.casefold():
                 alt_names = other_call_names(cleaned_name, player)
                 if alt_names:
                     name_aliases[cleaned_name] = alt_names

@@ -496,6 +496,7 @@ class WaitingMixin:
             self._last_position = None
             self._nearby_players = ()
             self._online_players = ()
+            self._chat_gate.clear_roster()
             self._nearby_player_uuids = ()
             view["unavailable"] = "游戏连接还没就绪，暂时看不到游戏里的情况"
         else:
@@ -521,6 +522,9 @@ class WaitingMixin:
             self._online_players = online_player_names(scene)
             if scene.ok and isinstance(scene.data, Mapping):
                 self._sync_nearby_player_uuids(scene.data)
+                self._chat_gate.record_roster(self._nearby_players, self._online_players, self._player_aliases_by_name)
+            else:
+                self._chat_gate.clear_roster()
             view.update(glance_scene(scene, self._creatures.nicknames_by_scene_id()))
             creatures = self._creatures.status_view()
             if creatures:

@@ -976,6 +976,17 @@ class LeadCoordinator:
         self._last_spoken_commentary_round.clear()
         self._last_spoken_commentary_anchors.clear()
 
+    def publish_viewer_message(self, sender: str, content: str) -> None:
+        """同步传给当前主控，不把弹幕当成发令，也不等待游戏回话。"""
+        if not self.is_game_lead or self._active_lead_agent is None or not content.strip():
+            return
+        agent = self._agent_manager.get_agent_by_name(self._active_lead_agent)
+        if agent is not None:
+            try:
+                agent.receive_viewer_message(sender, content)
+            except Exception as exc:
+                logger.warning(f"向游戏主控转发公开弹幕失败：{exc}", exc=True)
+
     def publish_spoken_echo(self, text: str, *, source: str = "", timestamp_ms: int = 0) -> None:
         """把主播刚说出口的话同步转发给当前主控游戏 Agent（零唤醒、异常隔离）。"""
         if not self.is_game_lead or self._active_lead_agent is None:
