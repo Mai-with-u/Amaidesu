@@ -1100,4 +1100,12 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
         required=("发出去被限频或失败挡了", "稍候按提示重试一次再算数", "被挡的那次不算已发出"),
     ),
+    # === 发群配文标准（非事故，场114 定案：配文状态断言与解说要点同标准；待分享照片挂进请求尾部供配文前看图） ===
+    PromptRule(
+        rule_id="lead-mode-post-to-group-caption-standard",
+        incident="非事故，场114 定案：发群配文曾出现无回执支撑的状态断言（如『转起来了』）与认不出画面的描述（合影一人/整图被树挡/细节认不出）；配文与解说要点同一回执标准，待分享照片经易逝图接缝挂进请求尾部，配文前让模型看见画面",
+        summary="配文里的状态断言有回执支撑才写，画面内容以眼下的照片为准如实描述。",
+        prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
+        required=("配文里的状态断言与解说要点同一标准", "有回执支撑才写", "画面内容以你眼下的照片为准，如实描述"),
+    ),
 )

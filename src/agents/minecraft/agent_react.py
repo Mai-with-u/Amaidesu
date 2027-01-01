@@ -705,6 +705,8 @@ class ReActMixin:
 
         # 行动步画面：每个行动步请求前自动拍一张当前视角挂进易逝图（规则无例外，拍不成重挂最近一张）
         await self._attach_step_picture()
+        # 缓存池待分享照片预览：用途未定的最新一张干净截图随每次请求重挂，发群配文前看得见图
+        self._attach_stashed_photo_preview()
         # 上一步看过的截图与当前时刻行只挂在这一次请求尾部，不写回历史：下一步请求时它们已消失，
         # 历史前缀与这一次逐字一致，缓存照常命中；画面内容由模型这一步的说明带下去
         tail = _build_request_tail(self._transient_images.drain())

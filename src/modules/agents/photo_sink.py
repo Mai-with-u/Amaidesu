@@ -8,9 +8,9 @@ MinecraftAgent 拍到干净无标注画面时经此端口把截图存入缓存�
 
 from __future__ import annotations
 
-from typing import Optional, Protocol
+from typing import Any, Dict, List, Optional, Protocol
 
-__all__ = ["DEFAULT_TTL_MS", "PHOTO_ID_PREFIX", "PhotoSink", "format_photo_id"]
+__all__ = ["DEFAULT_TTL_MS", "PHOTO_ID_PREFIX", "PhotoSink", "StashedPhotoView", "format_photo_id"]
 
 #: 截图在池内的有效期（毫秒），过期自动失效防发错旧图
 DEFAULT_TTL_MS = 300_000
@@ -24,10 +24,27 @@ def format_photo_id(seq: int) -> str:
     return f"{PHOTO_ID_PREFIX}{seq}"
 
 
+class StashedPhotoView(Protocol):
+    """缓存池里一张截图的只读视图（ MinecraftAgent 预览挂图用到的字段）。"""
+
+    photo_id: str
+    image_bytes: bytes
+    mime_type: str
+    summary: str
+
+
 class PhotoSink(Protocol):
     """干净截图缓存池的最小消费契约：只声明 MinecraftAgent 实际调用的方法。"""
 
     def purpose_of(self, photo_id: str) -> Optional[int]: ...
+
+    def get(self, photo_id: str) -> Optional[StashedPhotoView]:
+        """按短编号取出尚未过期的干净截图；不存在或已过期返回 None。"""
+        ...
+
+    def list_recent(self) -> List[Dict[str, Any]]:
+        """返回当前仍有效的可分享截图摘要清单（从新到旧）。"""
+        ...
 
     def stash(
         self,

@@ -623,6 +623,42 @@ class ToolAbsorbMixin:
             self._step_picture_budget.note_failure(busy=False)
             self._logger.warning(f"行动步画面挂载失败（忽略，不影响本步推理）: {exc}", exc=True)
 
+    def _attach_stashed_photo_preview(self) -> None:
+        """缓存池待分享照片预览：用途未定的最新一张干净截图每个请求重挂进易逝图。
+
+        发群配文在调用 ``maigo_post_to_group`` 那一步才写，距拍照可能已隔数轮，拍照回执
+        附过的图早已用完即弃。这里把"已 stash、用途未定（note_id 为空）"的最新一张每次
+        请求重新挂上，写配文时看得见图；照片绑定用途（发群 share_photo 或回便条）后
+        不再挂，过期按缓存池 TTL 自然淘汰。缩图按 photo_id 缓存，重挂不重复缩放。
+        失败方向是少看一张图，任何异常只记日志，绝不打断行动循环。
+        """
+        if self._photo_buffer is None or not is_visual_caller(self._llm, MINECRAFT_PROFILE):
+            return
+        try:
+            recent = self._photo_buffer.list_recent()
+            # 缩图缓存只留当前池内仍存在的编号：照片被淘汰/清池后旧缓存跟着丢，长跑不积 data URL
+            live_ids = {str(item.get("photo_id") or "") for item in recent}
+            for stale_id in [pid for pid in self._photo_preview_refs if pid not in live_ids]:
+                self._photo_preview_refs.pop(stale_id, None)
+            target = next((item for item in recent if item.get("note_id") is None), None)
+            if target is None:
+                return
+            photo = self._photo_buffer.get(str(target.get("photo_id") or ""))
+            if photo is None:
+                return
+            url = self._photo_preview_refs.get(photo.photo_id)
+            if url is None:
+                data_url = f"data:{photo.mime_type};base64,{base64.b64encode(photo.image_bytes).decode('ascii')}"
+                url = self._shrink_picture_for_model(data_url)
+                self._photo_preview_refs[photo.photo_id] = url
+            note = (
+                f"缓存池里用途未定的待分享照片 {photo.photo_id}（{photo.summary or '无描述'}）："
+                "本条消息最后一张图就是它，发群配文前以这张画面为准。"
+            )
+            self._transient_images.add([get_image_store().put(url)], source="缓存池照片", note=note)
+        except Exception as exc:  # noqa: BLE001 - 预览挂载失败绝不打断行动循环
+            self._logger.warning(f"待分享照片预览挂载失败（忽略）: {exc}", exc=True)
+
     def _attach_cached_step_frame(self, reason: str, now: float) -> None:
         """复用最近拍成的自动画面；标注真实年龄与没重拍的原因，太旧则不再挂载。"""
         if self._last_step_frame is None:

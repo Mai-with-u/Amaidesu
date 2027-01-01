@@ -556,6 +556,8 @@ class MinecraftAgent(
         self._picture_reader = LlmVisionTextReader(llm_manager=llm_manager)
         # 与 MaiGO 跨端工具共享的近期干净截图缓存池（可选；未启用 [maigo_sync] 时为 None）
         self._photo_buffer: Optional[PhotoSink] = photo_buffer
+        # 待分享照片预览的缩图缓存（photo_id → 缩后 data URL）：每个请求重挂同一张时不再重复缩放
+        self._photo_preview_refs: Dict[str, str] = {}
         # 已完成拍后预览吸收的 photograph 落盘路径，防止 execute/goal/events 多路重复挂图或重复调视觉模型
         self._seen_photograph_paths: Deque[str] = deque(maxlen=16)
         # 相邻两次推理请求的历史只该在尾部追加；移出旧记录与开新任务之外的改写记告警
