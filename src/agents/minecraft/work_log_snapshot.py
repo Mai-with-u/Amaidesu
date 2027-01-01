@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from .attention_matrix import dimension_name, item_name
+from .known_places import base_summary
 from .maicraft import MaicraftReply
 from .mod_facts import chain_mining_text, low_gear_bar_note, mod_features_text
 
@@ -188,6 +189,23 @@ def _inventory_text(data: Dict[str, Any]) -> Optional[str]:
     return "、".join(parts) if parts else None
 
 
+def _base_text(data: Dict[str, Any]) -> Optional[str]:
+    """恢复旧笔记时先核实哪些工程还在发展，床的位置仍按游戏实际读数。"""
+    bases = base_summary(data)
+    if not bases:
+        return None
+    labels = {"main": "主基地", "outpost": "分基地", "retired": "停用基地"}
+    parts = []
+    for base in bases:
+        distance = f"（{base['distance']} 格）" if "distance" in base else ""
+        parts.append(f"{labels.get(base['status'], '基地')}「{base['name']}」{distance}")
+    respawn = data.get("respawn")
+    if isinstance(respawn, dict) and respawn.get("base"):
+        certainty = "在" if respawn.get("confirmed") is True else "可能在"
+        parts.append(f"重生点{certainty}「{respawn['base']}」")
+    return "，".join(parts)
+
+
 def build_snapshot(reply: MaicraftReply, fallback_facts: Optional[Dict[str, str]] = None) -> str:
     """一次 ``observe(self)`` 的回复 → 给读者看的当前状态快照段。"""
     if not reply.ok:
@@ -197,6 +215,7 @@ def build_snapshot(reply: MaicraftReply, fallback_facts: Optional[Dict[str, str]
     extra = fallback_facts or {}
     lines = [f"{SNAPSHOT_TITLE}读工作文档这一刻现查的，以这里的数字为准："]
     fields = [
+        ("基地", _base_text(data)),
         ("位置", _position_text(data)),
         ("状态", _health_text(data)),
         ("装备", _equipment_text(data)),

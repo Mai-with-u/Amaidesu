@@ -6,6 +6,9 @@ from typing import Any, Dict
 
 import pytest
 
+from src.agents.minecraft.glance import RememberedPlacesCache, glance_self, glance_world_memory
+from src.agents.minecraft.maicraft import MaicraftReply
+from src.agents.minecraft.work_log_snapshot import build_snapshot
 from src.agents.minecraft.known_places import (
     MAX_KNOWN_PLACES,
     build_known_places_catalog,
@@ -179,3 +182,40 @@ def test_build_known_places_catalog_omits_empty_keys_and_returns_empty_dict_when
         current_dimension="minecraft:overworld",
     )
     assert single == {"places": ["营地"]}
+
+
+def test_retired_base_does_not_consume_local_facility_quota() -> None:
+    raw = {
+        "bases": [
+            {"name": "河湾", "status": "main", "center": _pos(), "distance": 2},
+            {"name": "山口", "status": "retired", "center": _pos(x=3000), "distance": 3000},
+        ],
+        "current_base": "河湾",
+        "places": [{"name": "旧塔", "base": "山口", "distance": 3001}],
+        "stations": [
+            {"name": "远站", "output_base": "山口"},
+            {"name": "新炉", "base": "河湾", "distance": 12},
+        ],
+    }
+    catalog = build_known_places_catalog(raw, current_dimension="minecraft:overworld", limit=1)
+    assert catalog["stations"] == [{"name": "新炉", "base": "河湾", "distance": 12}]
+    assert catalog["retired_entries"] == {"山口": 2}
+    assert catalog["bases"][1] == {"name": "山口", "dimension": "overworld", "status": "retired", "distance": 3000}
+    assert catalog["current_base"] == "河湾"
+
+
+def test_moving_keeps_respawn_separate_from_current_home_in_notes_and_glance() -> None:
+    bases = [{"name": "山口", "status": "retired", "distance": 3000}, {"name": "河湾", "status": "main"}]
+    reply = MaicraftReply(ok=True, data={"bases": bases, "current_base": "河湾", "respawn": {"base": "山口"}})
+    text = build_snapshot(reply)
+    assert "主基地「河湾」" in text and "停用基地「山口」（3000 格）" in text and "重生点可能在「山口」" in text
+    assert glance_self(reply)["body"]["current_base"] == "河湾"
+    cache = RememberedPlacesCache(lambda: 0.0)
+    cache.store(
+        [{"name": "旧塔", "base": "山口"}, {"name": "新炉"}], cache.generation, bases=bases, current_base="河湾"
+    )
+    saved = cache.fresh_snapshot()
+    assert saved and saved["current_base"] == "河湾"
+    assert glance_world_memory(MaicraftReply(ok=True, data=saved))["remembered_places"] == "新炉"
+    cache.forget()
+    assert cache.last_known_snapshot() is None

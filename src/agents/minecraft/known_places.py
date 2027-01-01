@@ -1,7 +1,7 @@
 """世界设施短目录构造器（供 MinecraftAgent 尾部状态轻量注入）。
 
-以精简目录树形态呈现当前存档里已登记的核心设施，只保留名称、分类与维度分组，
-不携带坐标、距离或施工细节，严格控制上下文体积与噪声：
+以精简目录树形态呈现当前存档里已登记的核心设施，按名称、分类与维度分组，登记基地后附上归属和距离，
+不携带坐标或施工细节，严格控制上下文体积与噪声：
 - 防御性过滤：跳过空白名以及 ``建筑`` / ``机器`` / ``建筑@...`` / ``机器@...`` 自动无名档并去重；
 - 维度与分类优先级：当前维度优先，按 ``places``（命名地标）> ``stations``（箱式加工站）
   > ``regions``（玩家地盘）> ``machines``（机器）> ``buildings``（建筑）装入，
@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Mapping, Set, Tuple
 __all__ = [
     "KNOWN_PLACES_KEY",
     "MAX_KNOWN_PLACES",
+    "base_summary",
     "build_known_places_catalog",
     "is_anonymous_archive_name",
     "short_dimension_name",
@@ -75,6 +76,29 @@ def _append_unique(target: List[str], seen: Set[str], value: str) -> None:
         target.append(value)
 
 
+def base_summary(data: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """完整保留基地用途和同维距离，详细坐标由点名观察提供。"""
+    raw = data.get("bases")
+    if not isinstance(raw, list):
+        return []
+    result: List[Dict[str, Any]] = []
+    for item in raw:
+        if (
+            not isinstance(item, Mapping)
+            or not isinstance(item.get("name"), str)
+            or item.get("status") not in ("main", "outpost", "retired")
+        ):
+            continue
+        summary = {"name": item["name"], "status": item["status"]}
+        dimension = _item_dimension(item, coord_keys=("center",))
+        if dimension:
+            summary["dimension"] = short_dimension_name(dimension)
+        if isinstance(item.get("distance"), (int, float)):
+            summary["distance"] = item["distance"]
+        result.append(summary)
+    return result
+
+
 def build_known_places_catalog(
     raw_data: Mapping[str, Any],
     *,
@@ -91,6 +115,25 @@ def build_known_places_catalog(
         return {}
 
     current_dim = str(current_dimension or "").strip()
+
+    # 停用基地保留名字、距离及数量，旧址的设备不占日常找设施的名额。
+    bases = base_summary(raw_data)
+    retired = {base["name"] for base in bases if base["status"] == "retired"}
+    archived: Dict[str, int] = {}
+    locations: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+    def record_location(item: Mapping[str, Any], group: str, name: str) -> bool:
+        if not bases:
+            return False
+        for key in ("base", "output_base"):
+            base = item.get(key)
+            if isinstance(base, str) and base in retired:
+                archived[base] = archived.get(base, 0) + 1
+                return True
+        details = {key: item[key] for key in ("base", "output_base", "distance") if key in item}
+        if details:
+            locations.setdefault((group, name), details)
+        return False
 
     cur_places: List[str] = []
     cur_stations: List[str] = []
@@ -119,6 +162,9 @@ def build_known_places_catalog(
             if is_anonymous_archive_name(name):
                 continue
             kind = str(item.get("kind") or "place").strip().lower()
+            group = {"building": "buildings", "machine": "machines"}.get(kind, "places")
+            if record_location(item, group, name):
+                continue
             item_dim = _item_dimension(item, coord_keys=("position",))
             if _is_same_dimension(item_dim, current_dim):
                 if kind == "machine":
@@ -145,6 +191,8 @@ def build_known_places_catalog(
                 continue
             name = str(item.get("name") or "").strip()
             if is_anonymous_archive_name(name):
+                continue
+            if record_location(item, "stations", name):
                 continue
             item_dim = _item_dimension(item, coord_keys=("input", "output", "position"))
             if _is_same_dimension(item_dim, current_dim):
@@ -184,7 +232,7 @@ def build_known_places_catalog(
     ]
 
     total_eligible = sum(len(items) for _, items in buckets)
-    if total_eligible == 0:
+    if total_eligible == 0 and not bases:
         return {}
 
     # 按严格优先级装入至硬上限即停，空分类键一律省略
@@ -195,11 +243,19 @@ def build_known_places_catalog(
         if not items or remaining <= 0:
             continue
         chosen = items[:remaining]
-        catalog[key] = chosen
+        catalog[key] = [{"name": name, **locations[key, name]} if (key, name) in locations else name for name in chosen]
         taken_total += len(chosen)
         remaining -= len(chosen)
 
     omitted = total_eligible - taken_total
     if omitted > 0:
         catalog["omitted_count"] = omitted
+    if bases:
+        catalog["bases"] = bases
+        if raw_data.get("current_base"):
+            catalog["current_base"] = raw_data["current_base"]
+        if archived:
+            catalog["retired_entries"] = archived
+        if "places_age_s" in raw_data:
+            catalog["places_age_s"] = raw_data["places_age_s"]
     return catalog

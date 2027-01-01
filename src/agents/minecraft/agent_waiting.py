@@ -277,6 +277,25 @@ class WaitingMixin:
         self._known_places_dirty = False
         self._known_places_mutating_goals.clear()
 
+    def _check_base_changes(self, data: Mapping[str, Any]) -> None:
+        """直播和常驻角色共用基地。看到另一端换家时刷新设施，不因在家走了一步就重读。"""
+        if not data.get("bases"):
+            return
+        snapshot = self._remembered_places.fresh_snapshot()
+        if snapshot is None:
+            self._known_places_dirty = True
+            return
+
+        def layout(view: Mapping[str, Any]) -> List[Dict[str, Any]]:
+            return [
+                {key: entry.get(key) for key in ("name", "status", "center", "radius")}
+                for entry in view.get("bases", [])
+                if isinstance(entry, Mapping)
+            ]
+
+        if snapshot.get("current_base") != data.get("current_base") or layout(snapshot) != layout(data):
+            self._mark_known_places_dirty()
+
     def _mark_known_places_dirty(self) -> None:
         """世界设施档案发生变化或发生跨维度切换时，作废原始地点缓存并标记下一步重读设施短目录。"""
         self._remembered_places.invalidate()
@@ -509,6 +528,8 @@ class WaitingMixin:
                     view.setdefault(key, value)
             # 顺手记下这次读到的位置（读失败就清掉），主播要游戏情境时用；站桩中顺带喂给看门狗作位移进展
             position = self_position(body)
+            if body.ok:
+                self._check_base_changes(body.data)
             self._last_position = (position, self._clock()) if position is not None else None
             coords = self_coords(body.data) if body.ok else None
             if coords is not None:
@@ -605,8 +626,17 @@ class WaitingMixin:
             regions = raw_regions if isinstance(raw_regions, list) else []
             raw_stations = reply.data.get("stations")
             stations = raw_stations if isinstance(raw_stations, list) else []
-            self._remembered_places.store(places, generation, regions=regions, stations=stations)
-            return MaicraftReply(ok=True, data={"places": places, "regions": regions, "stations": stations})
+            # 地点和所属基地使用同一份快照，切档或搬家后不把旧址的设备接到新目录。
+            snapshot: Dict[str, Any] = {"places": places, "regions": regions, "stations": stations}
+            bases = reply.data.get("bases")
+            if isinstance(bases, list) and bases:
+                snapshot["bases"] = bases
+                if isinstance(reply.data.get("current_base"), str):
+                    snapshot["current_base"] = reply.data["current_base"]
+            if generation != self._remembered_places.generation:
+                return MaicraftReply(ok=True, data={})
+            self._remembered_places.store(generation=generation, **snapshot)
+            return MaicraftReply(ok=True, data=snapshot)
         previous = self._remembered_places.last_known_snapshot()
         if previous is None:
             return reply

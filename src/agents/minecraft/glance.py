@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from src.modules.types.game_situation import NearbyPlace
 
 from .attention_matrix import biome_name, item_name
+from .known_places import base_summary
 from .maicraft import MaicraftReply
 from .mod_facts import chain_mining_text, low_gear_bar_note, mod_features_text
 
@@ -630,6 +631,12 @@ def glance_self(reply: MaicraftReply) -> Dict[str, Any]:
     for key in ("health", "food", "facing", "held"):
         if data.get(key) is not None:
             body[key] = data[key]
+    # 主基地、当前所在地、实际重生点是三件事，换家后床可能还在旧址。
+    if bases := base_summary(data):
+        body["bases"] = bases
+        for key in ("current_base", "respawn", "keep_inventory"):
+            if data.get(key) is not None:
+                body[key] = data[key]
     low_gear = _low_durability_gear_text(data.get("gear_bars"))
     if low_gear is not None:
         # 手持工具或身上护甲耐久/电量不足两成时挂进身体标量（沿用 low_durability 键名保持兼容），供规划器与回复器回执同步感知
@@ -988,6 +995,9 @@ def glance_world_memory(reply: MaicraftReply, dimension: str = "") -> Dict[str, 
         return {}
     age_s = reply.data.get("places_age_s")
     named = [item for item in places if isinstance(item, dict) and str(item.get("name") or "").strip()]
+    # 速览和行动目录采用同一种基地用途，旧工程不混在附近的设施中。
+    retired = {base["name"] for base in base_summary(reply.data) if base["status"] == "retired"}
+    named = [item for item in named if item.get("base") not in retired]
     # 同一维度的在前、别的维度（或没写维度的旧记录）在后：先后各按 Mod 给的远近
     ordered = [item for item in named if _in_dimension(item, dimension)]
     ordered += [item for item in named if not _in_dimension(item, dimension)]
@@ -1119,6 +1129,8 @@ class RememberedPlacesCache:
         generation: int,
         *,
         regions: Optional[List[Any]] = None,
+        bases: Optional[List[Any]] = None,
+        current_base: Optional[str] = None,
         stations: Optional[List[Any]] = None,
     ) -> None:
         """真读成功：记下清单（及可选地盘、加工站）与读的时刻，从此刻起算到期。
@@ -1135,6 +1147,10 @@ class RememberedPlacesCache:
             "regions": list(regions) if isinstance(regions, list) else [],
             "stations": list(stations) if isinstance(stations, list) else [],
         }
+        if bases:
+            self._snapshot["bases"] = list(bases)
+            if current_base:
+                self._snapshot["current_base"] = current_base
         self._read_at = self._clock()
         self._stale = False
 

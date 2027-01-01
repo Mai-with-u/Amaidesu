@@ -1180,6 +1180,13 @@ async def test_known_places_tail_injection_steady_state_remember_refresh_and_wor
             return _resp("看看周围情况", calls=[_call("maicraft_observe", {"what": "scene"}, "c_kp_obs")])
         if step["n"] == 2:
             # 第 2 步调用 remember 登记新地标并同步更新替身视图，验证第 3 步尾部自动刷新 known_places
+            # 同一存档的设施发生变化，旧站仍在记忆里，但不应继续当作本地站推荐。
+            server.world_memory_view["bases"] = [
+                {"name": "山口", "status": "retired", "distance": 3000},
+                {"name": "河湾", "status": "main", "distance": 2},
+            ]
+            server.world_memory_view["current_base"] = "河湾"
+            server.world_memory_view["stations"][0]["base"] = "山口"
             server.world_memory_view["places"].append(
                 {
                     "name": "东坡矿洞口",
@@ -1246,6 +1253,9 @@ async def test_known_places_tail_injection_steady_state_remember_refresh_and_wor
             str(m.get("content") or "") for m in llm.seen[2] if "[当前任务状态]" in str(m.get("content") or "")
         ]
         assert len(step3_states) == 1  # 当前快照直接替换旧读数，不在历史叠加
+        assert "河湾" in step3_states[-1] and "current_base" in step3_states[-1]
+        assert "3000" in step3_states[-1] and "retired" in step3_states[-1]
+        assert "自动冶炼站" not in step3_states[-1]
         assert "东坡矿洞口" in step3_states[-1]
 
         # 5) 切换到空设施新存档：旧存档设施目录被彻底清空，绝不串入新世界
@@ -1257,6 +1267,7 @@ async def test_known_places_tail_injection_steady_state_remember_refresh_and_wor
         after_switch_text = _texts(llm.seen[-1])
         assert llm.seen[-1][0] == msg0
         assert "地狱门（主世界侧）" not in after_switch_text
+        assert "河湾" not in after_switch_text
         assert "东坡矿洞口" not in after_switch_text
     finally:
         await agent.stop()

@@ -824,6 +824,13 @@ class ToolAbsorbMixin:
         self._note_gift_ack_from_run(run)
         tracked_mutating = run.goal_id in self._known_places_mutating_goals
         self._known_places_mutating_goals.discard(run.goal_id)
+        # 远行结束（包括走到半途失败）以后，同维度内的当前基地和设施距离也会变化。
+        if self._known_places_cache.get("bases") and _ability_short_name(run.ability) in {
+            "travel",
+            "suicide",
+            "sequence",
+        }:
+            self._mark_known_places_dirty()
         if run.result_status == "done" and (tracked_mutating or _mutates_known_places(run.ability, arguments)):
             self._mark_known_places_dirty()
         if arguments is not None and run.ability == REMEMBER and run.result_status == "done":
@@ -876,6 +883,7 @@ class ToolAbsorbMixin:
         data = observation.get("data") if isinstance(observation.get("data"), dict) else {}
         if name == OBSERVE and arguments.get("what") == "self":
             self._mining_facts.absorb_self(self._mining_world_key(data), data)
+            self._check_base_changes(data)
             self._note_inventory_readings(data)
             coords = self_coords(data)
             if coords is not None:

@@ -336,6 +336,11 @@ class FakeMaicraft(BaseToolProvider):
                 {
                     "places": list(self.world_memory_view.get("places") or []),
                     "regions": list(self.world_memory_view.get("regions") or []),
+                    **{
+                        key: self.world_memory_view[key]
+                        for key in ("bases", "current_base")
+                        if key in self.world_memory_view
+                    },
                     "stations": list(self.world_memory_view.get("stations") or []),
                     "record_counts": {},
                 }
