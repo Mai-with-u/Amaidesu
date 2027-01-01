@@ -21,6 +21,20 @@ _PUBLIC_CHAT_SPLIT_NOTE_MARKER = "宿主已按句界拆成"
 # 强句末标点与次级停顿标点（按自然语流切分超长游戏公屏，零额外 LLM 成本）
 _STRONG_SENTENCE_SPLIT_RE = re.compile(r"[^\n。！？!?…]+(?:[。！？!?…]+[”’」』）)\]]*)?|\n+")
 _SECONDARY_CLAUSE_SPLIT_RE = re.compile(r"[^；;，,、：:]+(?:[；;，,、：:]+[”’」』）)\]]*)?")
+# 标识符内部的半角冒号（两侧均为 ASCII 字母数字/下划线，如 ``minecraft:firework_rocket``）不是停顿：
+# 切分前换成原文不会出现的占位符躲开次级标点表，切完换回，标识符完整不切；全角冒号照常可切
+_IDENTIFIER_COLON_RE = re.compile(r"(?<=[A-Za-z0-9_]):(?=[A-Za-z0-9_])")
+_IDENTIFIER_COLON_SENTINEL = "\x00"
+
+
+def _protect_identifier_colons(unit: str) -> str:
+    """把标识符内部的半角冒号替换为占位符，让次级停顿切分跳过它们。"""
+    return _IDENTIFIER_COLON_RE.sub(_IDENTIFIER_COLON_SENTINEL, unit)
+
+
+def _restore_identifier_colons(unit: str) -> str:
+    """把占位符还原为半角冒号（与 :func:`_protect_identifier_colons` 成对使用）。"""
+    return unit.replace(_IDENTIFIER_COLON_SENTINEL, ":")
 
 
 # 递归提取 sequence 嵌套步骤时的安全深度上限
@@ -149,7 +163,11 @@ def split_public_chat_message(
         if len(unit) <= target_len:
             refined_units.append(unit)
             continue
-        sub_units = [m.group(0).strip() for m in _SECONDARY_CLAUSE_SPLIT_RE.finditer(unit) if m.group(0).strip()]
+        sub_units = [
+            _restore_identifier_colons(m.group(0).strip())
+            for m in _SECONDARY_CLAUSE_SPLIT_RE.finditer(_protect_identifier_colons(unit))
+            if m.group(0).strip()
+        ]
         if len(sub_units) >= 2:
             for sub in sub_units:
                 if len(sub) > threshold:

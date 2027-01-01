@@ -127,6 +127,25 @@ def test_public_chat_length_note_detects_shortcut_message_between_soft_and_split
     assert str(len(mid_msg)) in note
 
 
+def test_split_keeps_identifier_with_half_width_colon_intact_but_still_splits_at_full_width() -> None:
+    """次级停顿切分不在 ``minecraft:firework_rocket`` 类标识符中间断开；全角冒号照常可切。
+
+    场114 实例同构：转述游戏报错原话（约 70 字、含全角冒号与标识符内的半角冒号）超阈拆发后，
+    标识符完整落在同一分片里，一个字符都不丢。
+    """
+    text = "刚才合成台报错了，我念一下原话：「配方至少要有一种原料：minecraft:firework_rocket」。回头我去补齐原料再重新摆一次。"
+    assert len(text) > PUBLIC_CHAT_SPLIT_THRESHOLD
+    chunks = split_public_chat_message(text)
+    assert 2 <= len(chunks) <= PUBLIC_CHAT_MAX_CHUNKS
+    assert "".join(chunks) == text, "拆分不丢字"
+    whole = [chunk for chunk in chunks if "minecraft:firework_rocket" in chunk]
+    assert len(whole) == 1, "标识符只出现在一个分片里且完整不切"
+    assert any("minecraft:firework_rocket" in chunk for chunk in chunks)
+    # 全角冒号处的次级切分照常生效：前一分片以「原料：」收尾、标识符起头的分片紧随其后
+    assert chunks[0].endswith("原料：")
+    assert chunks[1].startswith("minecraft:firework_rocket")
+
+
 async def test_long_public_chat_splits_into_cut_in_chats_with_zero_extra_llm_and_full_dedup() -> None:
     """超长普通游戏公屏（含快捷 goal.message）自动拆成多条独立 chat 顺序发送、不打断主目标且回声去重不漏。"""
     bus = EventBus(enable_stats=False)
