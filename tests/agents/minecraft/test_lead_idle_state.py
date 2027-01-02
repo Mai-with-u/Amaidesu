@@ -101,3 +101,157 @@ def test_empty_turns_is_read_only() -> None:
     state = LeadIdleState()
     with pytest.raises(AttributeError):
         state.empty_turns = 5
+
+
+def test_idle_todo_nudge_triggers_after_threshold_respects_cooldown_and_survives_reset() -> None:
+    """无主目标+有待办达阈值产出中性提醒；冷却期内不重复；外部唤醒 reset 不清计时；新主目标启动即清计时。"""
+    state = LeadIdleState()
+    assert state.no_goal_since_ms is None
+    assert state.last_todo_nudge_at_ms is None
+
+    todos = ["补甲鱼画墙最后一格", "凑齐重画材料"]
+
+    # 首次观测只打起始戳，未满阈值不触发
+    assert (
+        state.maybe_build_idle_todo_nudge(
+            has_main_goal=False, open_todos=todos, now_ms=10_000, threshold_ms=180_000, cooldown_ms=300_000
+        )
+        is None
+    )
+    assert state.no_goal_since_ms == 10_000
+
+    # 中途收到静默提醒等外部非目标唤醒调用 reset()：不得抹掉无主目标计时
+    state.reset()
+    assert state.no_goal_since_ms == 10_000
+
+    # 未满阈值（179.999s）仍不触发
+    assert (
+        state.maybe_build_idle_todo_nudge(
+            has_main_goal=False, open_todos=todos, now_ms=189_999, threshold_ms=180_000, cooldown_ms=300_000
+        )
+        is None
+    )
+
+    # 达到阈值（180s）：触发中性提醒并记录冷却戳
+    first = state.maybe_build_idle_todo_nudge(
+        has_main_goal=False, open_todos=todos, now_ms=190_000, threshold_ms=180_000, cooldown_ms=300_000
+    )
+    assert first is not None
+    assert first.startswith("[待办提醒]")
+    assert "约 3 分钟" in first
+    assert "补甲鱼画墙最后一格" in first and "凑齐重画材料" in first
+    assert state.last_todo_nudge_at_ms == 190_000
+
+    # 冷却期内（+299.999s）不重复触发
+    assert (
+        state.maybe_build_idle_todo_nudge(
+            has_main_goal=False, open_todos=todos, now_ms=489_999, threshold_ms=180_000, cooldown_ms=300_000
+        )
+        is None
+    )
+
+    # 过冷却（+300s）再次触发，并带累计时长
+    second = state.maybe_build_idle_todo_nudge(
+        has_main_goal=False, open_todos=todos, now_ms=490_000, threshold_ms=180_000, cooldown_ms=300_000
+    )
+    assert second is not None
+    assert "约 8 分钟" in second
+    assert state.last_todo_nudge_at_ms == 490_000
+
+    # 主目标开跑后清零无主目标起点，不再触发；待主目标结束后重新起算完整阈值
+    state.note_main_goal_active()
+    assert state.no_goal_since_ms is None
+    assert (
+        state.maybe_build_idle_todo_nudge(
+            has_main_goal=True, open_todos=todos, now_ms=900_000, threshold_ms=180_000, cooldown_ms=300_000
+        )
+        is None
+    )
+    assert (
+        state.maybe_build_idle_todo_nudge(
+            has_main_goal=False, open_todos=todos, now_ms=910_000, threshold_ms=180_000, cooldown_ms=300_000
+        )
+        is None
+    )
+    assert state.no_goal_since_ms == 910_000
+    assert (
+        state.maybe_build_idle_todo_nudge(
+            has_main_goal=False, open_todos=todos, now_ms=1_089_000, threshold_ms=180_000, cooldown_ms=300_000
+        )
+        is None
+    )
+    third = state.maybe_build_idle_todo_nudge(
+        has_main_goal=False, open_todos=todos, now_ms=1_090_000, threshold_ms=180_000, cooldown_ms=300_000
+    )
+    assert third is not None and "约 3 分钟" in third
+
+
+@pytest.mark.parametrize(
+    ("has_main_goal", "open_todos", "threshold_ms"),
+    [
+        (False, ["补画墙"], 0),
+        (False, [], 180_000),
+        (False, ["   ", ""], 180_000),
+        (True, ["补画墙"], 180_000),
+    ],
+    ids=["threshold-disabled", "no-todos", "blank-todos-only", "main-goal-running"],
+)
+def test_idle_todo_nudge_counterexamples_never_trigger(
+    has_main_goal: bool, open_todos: list[str], threshold_ms: int
+) -> None:
+    """反例：关闭阈值、无未完成待办、纯空白待办或已有主目标在跑时，推进再久都不触发提醒。"""
+    state = LeadIdleState()
+    assert (
+        state.maybe_build_idle_todo_nudge(
+            has_main_goal=has_main_goal,
+            open_todos=open_todos,
+            now_ms=1_000,
+            threshold_ms=threshold_ms,
+            cooldown_ms=60_000,
+        )
+        is None
+    )
+    assert (
+        state.maybe_build_idle_todo_nudge(
+            has_main_goal=has_main_goal,
+            open_todos=open_todos,
+            now_ms=1_000_000,
+            threshold_ms=threshold_ms,
+            cooldown_ms=60_000,
+        )
+        is None
+    )
+    assert state.no_goal_since_ms is None
+
+
+def test_clear_idle_todo_nudge_resets_timer_and_cooldown() -> None:
+    """跨生命周期清理（clear_idle_todo_nudge）同时清空计时起点与冷却记录。"""
+    state = LeadIdleState()
+    assert (
+        state.maybe_build_idle_todo_nudge(
+            has_main_goal=False, open_todos=["补画墙"], now_ms=1_000, threshold_ms=10_000, cooldown_ms=300_000
+        )
+        is None
+    )
+    assert (
+        state.maybe_build_idle_todo_nudge(
+            has_main_goal=False, open_todos=["补画墙"], now_ms=11_000, threshold_ms=10_000, cooldown_ms=300_000
+        )
+        is not None
+    )
+    state.clear_idle_todo_nudge()
+    assert state.no_goal_since_ms is None
+    assert state.last_todo_nudge_at_ms is None
+    # 清理后冷却不再抑制下一次满阈值触发
+    assert (
+        state.maybe_build_idle_todo_nudge(
+            has_main_goal=False, open_todos=["补画墙"], now_ms=12_000, threshold_ms=10_000, cooldown_ms=300_000
+        )
+        is None
+    )
+    assert (
+        state.maybe_build_idle_todo_nudge(
+            has_main_goal=False, open_todos=["补画墙"], now_ms=22_000, threshold_ms=10_000, cooldown_ms=300_000
+        )
+        is not None
+    )

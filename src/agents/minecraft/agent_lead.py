@@ -16,6 +16,7 @@ from src.agents.minecraft.context import (
 )
 from src.agents.minecraft.cycle_reset import ENTRY_SCOPES, apply_cycle_reset
 from src.agents.minecraft.lead_mode import (
+    IDLE_TODO_NUDGE_PREFIX,
     LEAD_HANDOVER_BRIEF_PREFIX,
     PACING_NUDGE_PREFIX,
     RUNDOWN_NUDGE_PREFIX,
@@ -24,6 +25,7 @@ from src.agents.minecraft.lead_mode import (
     WRAPUP_NOTICE_PREFIX,
     clean_segment_notes,
     format_lead_handover_brief,
+    format_lead_idle_wakeup_notice,
     format_rundown_nudge_notice,
     format_rundown_update_notice,
     format_silence_nudge_notice,
@@ -555,6 +557,16 @@ class LeadMixin:
         except Exception as exc:  # noqa: BLE001 - 就绪通知异常不反噬本地运行态
             self._logger.warning(f"调用 lead_coordinator.notify_agent_ready 异常（reason={reason}）: {exc}", exc=True)
 
+    def _has_running_main_goal(self) -> bool:
+        """当前是否存在属于本件工作的在跑或待处理主目标（不含纯公屏/肢体互动，含后台图纸生成）。"""
+        if any(self._work.belongs(gid) for gid in self._goals.tracked_ids()):
+            return True
+        return self._drawing_builder.in_progress() or self._drawing_builder.has_unconsumed_notice()
+
+    def _open_todo_texts(self) -> List[str]:
+        """提取游戏侧待办（minecraft_todo）里所有未完成条目的纯文本列表（保持原序）。"""
+        return [text for todo in self._mc_state.todos if todo.status != "done" and (text := todo.content.strip())]
+
     def _check_lead_idle_wakeup(self) -> None:
         """事件页巡检：主控态处于有界短休眠且到达唤醒时刻时投递自主检查提示，超空转上限不再自醒。"""
         if not (self._in_lead_mode and self._live_active):
@@ -568,11 +580,41 @@ class LeadMixin:
             return
         self._lead_idle_state.waiting = False
         self._lead_idle_state.wakeup_at = None
-        self._wake_queue.push_notice(
-            "[系统] 短暂休整结束，请结合当前现场、待办与工作笔记自主决定下一步行动；"
-            "若暂时仍无合适动作可直接结束本轮等待新事件。"
-        )
+        self._wake_queue.push_notice(format_lead_idle_wakeup_notice(open_todos=self._open_todo_texts()))
         self._wake_event.set()
+
+    def _check_idle_todo_nudge(self) -> None:
+        """事件页巡检：主控态长时间无在跑主目标且待办有未完成项时，按阈值与冷却注入中性事实提醒。"""
+        if not (self._in_lead_mode and self._live_active):
+            return
+        if self._has_running_main_goal():
+            self._lead_idle_state.note_main_goal_active()
+            return
+        if self._batch_active or self._task_run_state.suspended:
+            return
+        nudge_cfg = self.typed_config.idle_todo_nudge
+        if nudge_cfg.threshold_ms <= 0:
+            self._lead_idle_state.clear_idle_todo_nudge()
+            return
+        open_todos = self._open_todo_texts()
+        nudge = self._lead_idle_state.maybe_build_idle_todo_nudge(
+            has_main_goal=False,
+            open_todos=open_todos,
+            now_ms=self._clock_ms(),
+            threshold_ms=nudge_cfg.threshold_ms,
+            cooldown_ms=nudge_cfg.cooldown_ms,
+        )
+        if not nudge:
+            return
+        # 未读的 [待办提醒] 原地替换避免堆积；提醒只陈述事实与未完成项，不指定顺序也不自动转目标
+        self._wake_queue.push_tagged_notice(IDLE_TODO_NUDGE_PREFIX, nudge)
+        self._lead_idle_state.reset()
+        self._wake_event.set()
+        self._logger.info(
+            f"主控态无在跑主目标且仍有 {len(open_todos)} 项未完成待办达阈值"
+            f"（threshold_ms={nudge_cfg.threshold_ms}, cooldown_ms={nudge_cfg.cooldown_ms}），"
+            "已注入中性待办提醒"
+        )
 
     def _check_solo_pacing_nudge(self) -> None:
         """事件页巡检：主控期长时间无外部引导且陷入原地内耗时，按冷却投递开放式换口味软提醒。"""

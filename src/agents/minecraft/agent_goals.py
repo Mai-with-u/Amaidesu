@@ -71,6 +71,8 @@ class GoalTrackMixin:
     def _track_goal(self, run: GoalRun) -> None:
         self._goals.track(run)
         self._goal_records.track(run)
+        if self._work.belongs(run.goal_id):
+            self._lead_idle_state.note_main_goal_active()
         self._solo_pacing.note_goal_started(run.goal_id, run.ability, run.purpose)
         self._logger.info(f"开始跟踪目标 {run.goal_id}（{run.ability}）：{run.state}")
 
@@ -464,6 +466,7 @@ class GoalTrackMixin:
         self._wake_for_overdue_furnaces()
         self._check_lead_idle_wakeup()
         self._check_solo_pacing_nudge()
+        self._check_idle_todo_nudge()
         await self._wake_if_suspension_stalled()
 
     def _tracked_goal_doings(self, goal_ids: Optional[Iterable[int]] = None) -> Dict[int, str]:
@@ -577,7 +580,13 @@ class GoalTrackMixin:
         )
         stop_loss_hint = self._solo_pacing.search_stop_loss_hint(goal_ids, stalled_s)
         self._inject_wakeup_message(
-            watchdog_wakeup_notice(goal_ids, stalled_s, doings=doings, stop_loss_hint=stop_loss_hint)
+            watchdog_wakeup_notice(
+                goal_ids,
+                stalled_s,
+                doings=doings,
+                stop_loss_hint=stop_loss_hint,
+                open_todos=self._open_todo_texts(),
+            )
         )
 
     async def _sync_world_fields(self, payload: Any, *, from_observation: bool) -> None:

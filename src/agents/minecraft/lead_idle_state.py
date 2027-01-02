@@ -8,17 +8,23 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Optional, Sequence
+
+from src.agents.minecraft.lead_mode import format_idle_todo_nudge_notice
 
 
 class LeadIdleState:
-    """主控态防空转与有界短休眠状态：连续空轮计数、发言/计数两个时刻、短休眠等待标志。
+    """主控态防空转、短休眠与无主目标待办提醒状态。
 
     防空转判据：主控批次模型没调工具而停下时，用"上次空轮计数之后有没有对外发言"
     区分陪聊/解说间隙与真卡死——发言晚于上次计数则该轮不计空转（说话不算空转）。
     两个时刻由各自的事件发生点打戳：对外发声通道调 note_speech() 记发言时刻，
     count_* 方法在计数的同时刷新计数时刻，因此豁免只对"上次计数之后"的发言生效，
     不会被旧发言无限延续。
+
+    无主目标待办提醒追踪连续处于"无在跑主目标 + 待办仍有未完成项"的起始单调毫秒时刻
+    与上次提醒时刻，按阈值和冷却产出中性事实提醒；外部非目标唤醒调用 reset() 不抹掉
+    这段计时，避免周期性静默提醒不断重置无目标计时导致提醒永远无法触发。
     """
 
     def __init__(self) -> None:
@@ -29,11 +35,24 @@ class LeadIdleState:
         # 有界短休眠：挂起等外部事件时置位，由宿主按其秒级时钟写入唤醒时刻
         self.waiting: bool = False
         self.wakeup_at: Optional[float] = None
+        # 主控态连续"无在跑主目标且有待办未完成"的起始单调毫秒时刻与上次提醒时刻
+        self._no_goal_since_ms: Optional[int] = None
+        self._last_todo_nudge_at_ms: Optional[int] = None
 
     @property
     def empty_turns(self) -> int:
         """当前连续空轮数（只读：计数变化一律经 count_*/reset 方法）。"""
         return self._empty_turns
+
+    @property
+    def no_goal_since_ms(self) -> Optional[int]:
+        """当前连续无在跑主目标且有待办未完成的起始单调毫秒时刻（只读）。"""
+        return self._no_goal_since_ms
+
+    @property
+    def last_todo_nudge_at_ms(self) -> Optional[int]:
+        """上次发出无主目标待办提醒的单调毫秒时刻（只读）。"""
+        return self._last_todo_nudge_at_ms
 
     def note_speech(self, now_ms: int) -> None:
         """对外发声落地（直播间口播回执、游戏公屏发言）后调用：记下发言时刻供防空转判定。"""
@@ -63,11 +82,62 @@ class LeadIdleState:
         self._empty_turns += 1
         self._last_idle_count_at_ms = now_ms
 
+    def note_main_goal_active(self) -> None:
+        """有主目标开始或正在运行时调用：清零无主目标起始时刻，结束本段空闲计时。"""
+        self._no_goal_since_ms = None
+
+    def note_no_open_todos(self) -> None:
+        """待办清单没有未完成项时调用：清零无主目标起始时刻（保留上次提醒时刻以维持冷却约束）。"""
+        self._no_goal_since_ms = None
+
+    def clear_idle_todo_nudge(self) -> None:
+        """切换主控、换存档、下播或停机时彻底复位无主目标待办提醒的计时与冷却记录。"""
+        self._no_goal_since_ms = None
+        self._last_todo_nudge_at_ms = None
+
+    def maybe_build_idle_todo_nudge(
+        self,
+        *,
+        has_main_goal: bool,
+        open_todos: Sequence[str],
+        now_ms: int,
+        threshold_ms: int,
+        cooldown_ms: int,
+    ) -> Optional[str]:
+        """评估主控态是否达到"无在跑主目标 + 有未完成待办"提醒条件；满足且过冷却时返回中性提醒文本。
+
+        未达到阈值、有主目标在跑、无未完成待办、阈值关闭或仍在冷却期内时返回 None。
+        """
+        if threshold_ms <= 0 or has_main_goal:
+            self._no_goal_since_ms = None
+            return None
+        has_open = any(str(item or "").strip() for item in open_todos)
+        if not has_open:
+            self._no_goal_since_ms = None
+            return None
+        if self._no_goal_since_ms is None:
+            self._no_goal_since_ms = now_ms
+            return None
+        elapsed_ms = max(0, now_ms - self._no_goal_since_ms)
+        if elapsed_ms < threshold_ms:
+            return None
+        if self._last_todo_nudge_at_ms is not None and max(0, now_ms - self._last_todo_nudge_at_ms) < max(
+            0, cooldown_ms
+        ):
+            return None
+        notice = format_idle_todo_nudge_notice(idle_ms=elapsed_ms, open_todos=open_todos)
+        if not notice:
+            self._no_goal_since_ms = None
+            return None
+        self._last_todo_nudge_at_ms = now_ms
+        return notice
+
     def reset(self) -> None:
         """清零空轮计数与短休眠等待（收到外部事件、接/退主控等周期复位时调用）。
 
-        两个时刻不在此清零（复位清单历来不动它们）：判据只比较两时刻先后，
-        时刻随宿主单调时钟保持可比即可。
+        两个发言/计数时刻与无主目标待办计时均不在此清零：外部事件唤醒（如周期性静默提醒）
+        只复位防空转空轮计数，不应抹掉持续无主目标的累计时长；跨生命周期清理由
+        ``clear_idle_todo_nudge()`` 负责。
         """
         self._empty_turns = 0
         self.waiting = False

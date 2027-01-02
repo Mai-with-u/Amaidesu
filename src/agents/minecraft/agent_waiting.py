@@ -104,6 +104,8 @@ class WaitingMixin:
 
     async def _on_todos_written(self, todos: Sequence[Any]) -> None:
         """模型整表写待办后与运营递话挂账对账：被标 done 的递话落终态，从补充原话窗移除。"""
+        if not self._unfinished_todos():
+            self._lead_idle_state.note_no_open_todos()
         settled = self._chat_gate.reconcile_operator_todos(todos)
         if settled:
             self._logger.info(f"MinecraftAgent 运营递话待办已办结移除（编号：{','.join(str(n) for n in settled)}）")

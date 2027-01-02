@@ -166,6 +166,31 @@ class MinecraftDrawingBuilderConfig(BaseConfig):
     )
 
 
+class MinecraftIdleTodoNudgeConfig(BaseConfig):
+    """主控态无在跑主目标时的待办提醒配置。
+
+    自主主控期若连续一段时间没有在跑的主目标且游戏侧待办仍有未完成项，
+    按冷却间隔注入一条中性事实提醒，只陈述当前状态与未完成条目，不指定顺序也不自动转目标。
+    """
+
+    threshold_ms: int = Field(
+        default=180_000,
+        ge=0,
+        title="触发阈值",
+        description=(
+            "主控态没有在跑的主目标且待办清单仍有未完成项，持续达到该时长（毫秒）后注入中性提醒；0 表示关闭该提醒"
+        ),
+        json_schema_extra={"x-ui-advanced": True},
+    )
+    cooldown_ms: int = Field(
+        default=300_000,
+        ge=0,
+        title="提醒冷却",
+        description="两次待办提醒之间的最小间隔（毫秒），避免持续空闲时每步刷屏",
+        json_schema_extra={"x-ui-advanced": True},
+    )
+
+
 class MinecraftProblemFeedbackPushConfig(BaseConfig):
     """问题反馈推送的配置（开发群自动推；GitHub issue 由人起草、不需要配置）。"""
 
@@ -209,6 +234,7 @@ class MinecraftConfig(BaseConfig):
         events_retry_interval_ms: 附属采集器连不上 Mod 或读失败后，隔多久重试（按倍数退避，最长 60 秒）。
         picture: 看画面的额度（每个任务最多几次、两次至少隔多久）。
         step_picture: 行动步画面（每个行动步请求前自动拍一张当前视角，不占看画面额度）。
+        idle_todo_nudge: 主控态无在跑主目标且待办有未完成项时的中性事实提醒阈值与冷却。
         problem_feedback: 问题反馈（minecraft_problem_feedback 工具的开关，及问题反馈推送的开发群频道）。
     """
 
@@ -260,6 +286,12 @@ class MinecraftConfig(BaseConfig):
         title="图纸生成",
         description="后台建筑图纸生成（minecraft_drawing 工具，用 minecraft_builder 档画图）",
     )
+    idle_todo_nudge: MinecraftIdleTodoNudgeConfig = Field(
+        default_factory=MinecraftIdleTodoNudgeConfig,
+        title="空闲待办提醒",
+        description="主控态长时间无在跑主目标且待办有未完成项时的中性事实提醒阈值与冷却",
+        json_schema_extra={"x-ui-type": "object", "x-ui-advanced": True},
+    )
     problem_feedback: MinecraftProblemFeedbackConfig = Field(
         default_factory=MinecraftProblemFeedbackConfig,
         title="问题反馈",
@@ -271,6 +303,7 @@ __all__ = [
     "MinecraftConfig",
     "MinecraftContextConfig",
     "MinecraftDrawingBuilderConfig",
+    "MinecraftIdleTodoNudgeConfig",
     "MinecraftPictureConfig",
     "MinecraftProblemFeedbackConfig",
     "MinecraftProblemFeedbackPushConfig",

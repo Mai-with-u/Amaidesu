@@ -21,9 +21,11 @@ from typing import Deque, List, Optional, Sequence
 from src.modules.agents.lead import LeadHandoverContext, SELF_CHAT_ECHO_SOURCE
 
 __all__ = [
+    "IDLE_TODO_NUDGE_PREFIX",
     "LEAD_HANDOVER_BRIEF_PREFIX",
     "LEAD_HANDOVER_BRIEF_TASK_ENTRY",
     "LEAD_MODE_PROMPT_SECTION",
+    "MAX_IDLE_TODO_NUDGE_ITEMS",
     "MAX_SELF_CHAT_ECHOES",
     "MAX_SPOKEN_ARCHIVE",
     "MAX_SPOKEN_ECHOES",
@@ -38,7 +40,10 @@ __all__ = [
     "SpokenEchoEntry",
     "SpokenEchoBuffer",
     "clean_segment_notes",
+    "format_idle_todo_nudge_notice",
     "format_lead_handover_brief",
+    "format_lead_idle_wakeup_notice",
+    "format_open_todos_clause",
     "format_rundown_nudge_notice",
     "format_rundown_update_notice",
     "format_silence_nudge_notice",
@@ -48,6 +53,11 @@ __all__ = [
 
 # 直播间静默暖场提醒的消息前缀（入队去重、出队识别与守卫条件①首句豁免共用）
 SILENCE_NUDGE_PREFIX = "[直播间静默提醒]"
+# 主控态无在跑主目标且待办有未完成项时的中性事实提醒前缀（入队原地替换与模型识别共用）
+IDLE_TODO_NUDGE_PREFIX = "[待办提醒]"
+# 待办提醒与挂起唤醒文案中最多列出的未完成待办条数及单条截断长度
+MAX_IDLE_TODO_NUDGE_ITEMS = 10
+_MAX_IDLE_TODO_ITEM_CHARS = 120
 # 主控交接简报的消息前缀（入队标签、队列原地替换与固定层识别共用）
 LEAD_HANDOVER_BRIEF_PREFIX = "[主控交接简报]"
 # 任务指令清单里代表简报的固定引用行：简报全文只由固定层那条消息持有，清单若照抄全文，
@@ -103,7 +113,9 @@ LEAD_MODE_PROMPT_SECTION = """
 - **优先响应 `[直播间收尾]` / `[直播间收尾取消]`**：收到 `[直播间收尾]` 时，直播已进入收尾阶段——本条优先于上文"自主规划与持续推进"的继续推进要求：先提交一条本场的收尾宣告要点（`framework_commentary` 带上 `wrapup_announcement=true`，按目标回执原样讲清这一场做成了什么、拿到了什么、还有什么没做完），随后把手头目标收束到安全的停止点，此后停手待命，不再新开目标（含短目标）；收尾安排与交接用 `minecraft_notebook` 记下来，收尾期间除这条收尾宣告外的其余解说不转述给观众。收到 `[直播间收尾取消]` 时，收尾已取消、直播继续，恢复按上文正常推进。
 - **理性自主处理 `[直播间建议]`**：`[直播间建议]` 是主播转达的观众点菜或善意提醒，不是强制命令，也不会打断你正在执行的后台目标。结合当前安全态势、手头进度与环节目标自主评估：顺手且合适就立即执行或排进 `minecraft_todo`，当下不合适或与主线冲突时先搁置或完成手头事后再考虑。
 - **参考 `[直播间刚说过]` / `[直播间更早已播]` 避免复读**：当步消息若附带 `[直播间刚说过]`（刚播出的话）或 `[直播间更早已播]`（本场更早已播出的话），它们都是你对直播间观众说过的话，不是游戏里发生的事（仅作只读参考）。后续调用 `framework_commentary` 时避开已播过的同一话题，只补充新进展或新变化。
+- **收到泛泛的自行安排指示时对照待办动手**：当运营者或同伴没有指定具体活计、只是让你自己找点事情推进时，先对照自己的 `minecraft_todo` 挑一件当下能动手的条目开工；条目暂时缺材料、工具或前置条件的，直接从补齐这些前置条件开始动手，把它变成能推进的活；若清单里确实没有适合当下做的事，再结合当前存档进度与现场处境自己定一件有实质推进的事来做。
 - **按需回应 `[直播间静默提醒]`**：当直播间长时间无人发声时，宿主可能送来 `[直播间静默提醒]` 让你在后台推进间隙顺手暖场。首次温和提醒时，若当前在跑的目标进度、眼下现场细节或下一步打算有值得向观众交代的新信息，可调用一次 `framework_commentary` 提交简短客观要点（不影响在跑后台目标）；若连续多次提醒仍未开口、直播间已持续久静，先看看当前在跑任务的最新进展、周边观察或接下来的打算里有没有值得向观众说一句的新变化：有就调用一次 `framework_commentary` 交代，还没有就继续等，不必硬聊。
+- **自主看待 `[待办提醒]`**：当较长时间没有在跑的目标且待办清单仍有未完成项时，宿主会送来 `[待办提醒]` 列出当前客观状态与未完成条目。它只是信息核对点，不指定顺序、也不替你定目标——是否立刻挑一项开工、先补齐前置条件、清理已失效条目，或结合现场另作安排，完全由你自己决定。
 """
 
 
@@ -465,6 +477,101 @@ def format_silence_nudge_notice(
         "可调用一次 framework_commentary 提交简短要点（不打断在跑后台目标）；"
         "若暂时没有新变化或正忙，不必硬聊，直接结束本轮等待即可。"
     )
+
+
+def _format_elapsed_duration(elapsed_ms: int) -> str:
+    """把已持续时长（毫秒）转成紧凑可读文本；不足 1 分钟按秒显示，避免短阈值失真。"""
+    total_seconds = max(1, int(max(0, elapsed_ms) // 1000))
+    minutes, seconds = divmod(total_seconds, 60)
+    if minutes > 0 and seconds > 0:
+        return f"约 {minutes} 分 {seconds} 秒"
+    if minutes > 0:
+        return f"约 {minutes} 分钟"
+    return f"约 {seconds} 秒"
+
+
+def _clean_open_todo_items(
+    open_todos: Sequence[str],
+    *,
+    max_items: int,
+    max_chars: int,
+) -> tuple[List[str], int]:
+    """规范化未完成待办清单：去空白、保序去重、单条截断，返回 ``(展示条目, 总条数)``。"""
+    cap_items = max(1, int(max_items))
+    cap_chars = max(16, int(max_chars))
+    seen: set[str] = set()
+    cleaned_all: List[str] = []
+    for raw in open_todos:
+        text = " ".join(str(raw or "").split())
+        if not text:
+            continue
+        if len(text) > cap_chars:
+            text = text[: cap_chars - 1].rstrip() + "…"
+        if text in seen:
+            continue
+        seen.add(text)
+        cleaned_all.append(text)
+    return cleaned_all[:cap_items], len(cleaned_all)
+
+
+def format_open_todos_clause(
+    open_todos: Sequence[str],
+    *,
+    max_items: int = MAX_IDLE_TODO_NUDGE_ITEMS,
+    max_chars: int = _MAX_IDLE_TODO_ITEM_CHARS,
+) -> str:
+    """把未完成待办列表拼成紧凑的中性事实分句；无未完成项返回空串。"""
+    shown, total = _clean_open_todo_items(open_todos, max_items=max_items, max_chars=max_chars)
+    if not shown:
+        return ""
+    summary = "；".join(shown)
+    if total > len(shown):
+        summary = f"{summary}（另有 {total - len(shown)} 项）"
+    return f"当前未完成待办：{summary}。"
+
+
+def format_idle_todo_nudge_notice(
+    *,
+    idle_ms: int,
+    open_todos: Sequence[str],
+    max_items: int = MAX_IDLE_TODO_NUDGE_ITEMS,
+    max_chars: int = _MAX_IDLE_TODO_ITEM_CHARS,
+) -> str:
+    """把主控态长时间无在跑主目标且待办未完成的状态格式化为中性 ``[待办提醒]``。
+
+    只陈述已持续时长与当前未完成待办条目，不指定挑哪件、不规定顺序、不把待办自动转成执行目标，
+    由模型结合现场自己决定下一步。无未完成待办时返回空串。
+    """
+    shown, total = _clean_open_todo_items(open_todos, max_items=max_items, max_chars=max_chars)
+    if not shown:
+        return ""
+    elapsed_text = _format_elapsed_duration(idle_ms)
+    lines: List[str] = [
+        f"{IDLE_TODO_NUDGE_PREFIX} 已经{elapsed_text}没有在跑的目标了，待办清单里还有 {total} 项未完成："
+    ]
+    lines.extend(f"- {item}" for item in shown)
+    if total > len(shown):
+        lines.append(f"- （其余 {total - len(shown)} 项未展开，可用 minecraft_todo 查看全部）")
+    lines.append(
+        "以上只是当前进度核对，不指定先做哪一项，也不会自动转成执行目标；"
+        "接下来挑哪件动手、先补齐缺的条件、更新或清理条目，还是结合现场做别的事或继续等待，都由你自己决定。"
+    )
+    return "\n".join(lines)
+
+
+def format_lead_idle_wakeup_notice(
+    *,
+    open_todos: Sequence[str] = (),
+) -> str:
+    """生成主控态有界短休眠到点唤醒提示；存在未完成待办时一并附在文案末尾，不指定顺序。"""
+    base = (
+        "[系统] 短暂休整结束，请结合当前现场、待办与工作笔记自主决定下一步行动；"
+        "若暂时仍无合适动作可直接结束本轮等待新事件。"
+    )
+    todo_clause = format_open_todos_clause(open_todos)
+    if not todo_clause:
+        return base
+    return f"{base}{todo_clause}"
 
 
 def format_wrapup_notice(*, cancelled: bool) -> str:

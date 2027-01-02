@@ -234,6 +234,11 @@ CYCLE_RESET_ROWS: Tuple[ResetRow, ...] = (
         lambda host: host._lead_idle_state.reset(),
         frozenset({RESET_SCOPE_LEAD_TAKE, RESET_SCOPE_LEAD_GIVE}),
     ),
+    ResetRow(
+        "主控空闲待办提醒状态",
+        lambda host: host._lead_idle_state.clear_idle_todo_nudge(),
+        frozenset({RESET_SCOPE_LEAD_TAKE, RESET_SCOPE_LEAD_GIVE, RESET_SCOPE_WORLD_SWITCH}),
+    ),
     ResetRow("在等主播的问题（接主控）", lambda host: host._set_open_question(""), frozenset({RESET_SCOPE_LEAD_TAKE})),
     # ---- 任务推进状态回空闲 ----
     ResetRow("任务推进状态（接主控）", _clear_task_flags, frozenset({RESET_SCOPE_LEAD_TAKE})),

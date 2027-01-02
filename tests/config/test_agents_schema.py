@@ -8,7 +8,7 @@ from typing import get_args
 import pytest
 from pydantic import ValidationError
 
-from src.agents.minecraft.config import MinecraftConfig, MinecraftStepPictureConfig
+from src.agents.minecraft.config import MinecraftConfig, MinecraftIdleTodoNudgeConfig, MinecraftStepPictureConfig
 from src.agents.streamer.config import StreamerConfig
 from src.agents.text_adv.config import TextAdvConfig
 from src.modules.agents.factory import AGENT_BINDINGS
@@ -220,3 +220,30 @@ def test_materialized_agents_toml_holds_problem_feedback_section(config_dir: Pat
     assert section == {"enabled": True, "push": {"maigo_group": ""}}
 
     load_config_dir(config_dir)  # 物化出的段必须是加载器认识的键，未知键会在这里抛 ConfigValidationError
+
+
+def test_minecraft_idle_todo_nudge_defaults_and_constraints() -> None:
+    """空闲待办提醒默认 3 分钟阈值、5 分钟冷却；允许设为 0 关闭并拒绝负数。"""
+    defaults = AgentsConfig().minecraft.idle_todo_nudge
+    assert isinstance(defaults, MinecraftIdleTodoNudgeConfig)
+    assert (defaults.threshold_ms, defaults.cooldown_ms) == (180_000, 300_000)
+
+    custom = AgentsConfig(
+        minecraft={"idle_todo_nudge": {"threshold_ms": 0, "cooldown_ms": 60_000}}
+    ).minecraft.idle_todo_nudge
+    assert (custom.threshold_ms, custom.cooldown_ms) == (0, 60_000)
+
+    with pytest.raises(ValidationError):
+        AgentsConfig(minecraft={"idle_todo_nudge": {"threshold_ms": -1}})
+    with pytest.raises(ValidationError):
+        AgentsConfig(minecraft={"idle_todo_nudge": {"cooldown_ms": -1}})
+
+
+def test_materialized_agents_toml_holds_idle_todo_nudge_section(config_dir: Path) -> None:
+    """首启生成的 agents.toml 直接物化出 [agents.minecraft.idle_todo_nudge]，加载不因新段硬错。"""
+    generate_default_configs(config_dir)
+    doc = read_doc(config_dir, "agents.toml")
+    section = doc["agents"]["minecraft"]["idle_todo_nudge"].unwrap()
+    assert section == {"threshold_ms": 180_000, "cooldown_ms": 300_000}
+
+    load_config_dir(config_dir)

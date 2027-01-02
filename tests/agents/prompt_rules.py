@@ -1124,4 +1124,30 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
         required=("成果展示发群的照片挑目标主体入画", "没拍到目标主体的（hidden）不选它当成果展示"),
     ),
+    # === 场 115 P1-2 泛泛自行安排指示对照待办动手（开放边界描述，禁举例与点名禁令） ===
+    PromptRule(
+        rule_id="lead-mode-open-ended-direction-check-todo",
+        incident="场115 P1-2：22:14 运营者发出未指定具体活的指示时，被字面理解成寻找动物和短暂理包后继续空等，未对照待办挑活或补前置条件；定案补开放描述条款（不举具体措辞、不写点名禁令）",
+        summary="运营者或同伴未指定具体活计、让自行找事推进时，先对照待办挑当下能动手的开工，缺材料或前置条件的先补齐前置条件。",
+        prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
+        required=(
+            "收到泛泛的自行安排指示时对照待办动手",
+            "先对照自己的 `minecraft_todo` 挑一件当下能动手的条目开工",
+            "直接从补齐这些前置条件开始动手",
+        ),
+        forbidden=("find sheep", "找羊", "找动物", "老毛病"),
+    ),
+    # === 场 115 P1-2 无主目标待办提醒的自主权边界（只陈述事实，不指定顺序不转目标） ===
+    PromptRule(
+        rule_id="lead-mode-idle-todo-nudge-neutral-checkpoint",
+        incident="场115 P1-2 定案：新增主控态长时间无在跑主目标时的中性 [待办提醒]，守住把决定留给模型、不按待办顺序行动的边界",
+        summary="[待办提醒] 只是信息核对点，不指定顺序也不替模型定目标，由模型自主决定下一步。",
+        prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
+        required=(
+            "自主看待 `[待办提醒]`",
+            "它只是信息核对点，不指定顺序、也不替你定目标",
+            "完全由你自己决定",
+        ),
+        forbidden=("按待办顺序依次执行",),
+    ),
 )
