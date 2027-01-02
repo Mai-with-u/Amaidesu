@@ -112,6 +112,9 @@ class _RecordingTaskRecords:
     def get(self, task_id: str) -> None:
         return None
 
+    def active_task_ids(self) -> List[str]:
+        return []
+
 
 async def test_a_squat_while_waiting_for_the_streamer_keeps_the_task_waiting() -> None:
     """上报后等主播定夺时有人冲她蹲起：回一个动作，任务仍在等定夺，委派记录不被改回进行中，也不续原任务。"""

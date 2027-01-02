@@ -171,9 +171,12 @@ class DelegationRecords:
         records = self._framework_task_records()
         if records is None:
             return []
+        active_ids_fn = getattr(records, "active_task_ids", None)
+        if not callable(active_ids_fn):
+            return []
         tracked = set(self._batch_ids) | set(self._finished_ids)
         pending: List[Dict[str, Any]] = []
-        for task_id in records.active_task_ids():
+        for task_id in active_ids_fn():
             if task_id in tracked:
                 continue
             record = records.get(task_id)
