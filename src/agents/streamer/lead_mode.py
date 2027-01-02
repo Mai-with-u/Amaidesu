@@ -612,6 +612,8 @@ class StreamerLeadModeMixin:
             players_by_key = await self._load_active_players_by_key()
             reply_to, mentioned_names, name_aliases = _extract_commentary_players(summary, raw_reply_to, players_by_key)
             recent_speeches = self._spoken_log.recent_texts(limit=8)
+            # 已生成未出口的在途台词并入守卫比对：前一句还在等播放空档时这一句不能照抄（场115 实证）
+            pending_speeches = self._speech.staged_texts()
 
             # 同伴称呼保护名单：要点涉及的同伴、已登记别名与活跃同伴表交给 Replier 解说通路，
             # 张冠李戴检测与重试决策在 Replier 内统一执行，本层不再自带重试循环
@@ -636,6 +638,7 @@ class StreamerLeadModeMixin:
                     rundown=None,
                     state_facts="",
                     recent_speeches=recent_speeches,
+                    pending_speeches=pending_speeches,
                     reply_to=reply_to,
                     speech_mode="play",
                     commentary=True,

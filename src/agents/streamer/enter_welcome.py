@@ -670,6 +670,8 @@ class StreamerEnterWelcomeMixin:
                 intensity=welcome_intensity,
             )
             recent_speeches = self._spoken_log.recent_texts(limit=8)
+            # 已生成未出口的在途台词并入守卫比对：前一句还在等播放空档时这句欢迎不能照抄
+            pending_speeches = self._speech.staged_texts()
             try:
                 # 进房欢迎对象是直播间观众而非游戏同伴：必须置 reply_to=""、通过 keep_names 保留观众昵称，
                 # 同时透传已登记熟人别名，避免初稿亲切喊别名时被机械补拼原账号名
@@ -680,6 +682,7 @@ class StreamerEnterWelcomeMixin:
                     rundown=rundown_text,
                     state_facts=state_facts,
                     recent_speeches=recent_speeches,
+                    pending_speeches=pending_speeches,
                     reply_to="",
                     keep_names=names,
                     speech_mode="play",

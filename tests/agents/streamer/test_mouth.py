@@ -74,11 +74,15 @@ class _LLM:
 
 
 class _Speech:
-    """发声分发器替身：记下反应通道的调用。"""
+    """发声分发器替身：记下反应通道的调用，可在途暂存指定台词（复读守卫比对样本用）。"""
 
-    def __init__(self, accept: bool = True) -> None:
+    def __init__(self, accept: bool = True, staged: Optional[List[str]] = None) -> None:
         self.calls: List[Dict[str, Any]] = []
         self.accept = accept
+        self.staged: List[str] = list(staged or [])
+
+    def staged_texts(self) -> List[str]:
+        return list(self.staged)
 
     async def dispatch_reaction(self, speech: str, **kwargs: Any) -> Optional[str]:
         self.calls.append({"speech": speech, **kwargs})
@@ -579,6 +583,37 @@ async def test_mouth_verbatim_repeat_triggers_rephrase_instead_of_dropping(promp
     assert spoken == "又从背后偷袭我，这只蜘蛛没完了是吧！"
     assert len(llm.calls) == 2
     assert len(speech.calls) == 1
+
+
+async def test_mouth_verbatim_baseline_includes_staged_in_flight_texts(prompts: Any) -> None:
+    """已生成未出口的在途台词（前一句还在发言管线排队）并入守卫基线：初稿照抄它也打回重说（场115 盲区）。"""
+    queued = "好家伙，连打我好几下，先别管树苗了，吃我一剑！"
+    llm = _LLM(
+        f"angry：{queued}",
+        "scared：又从背后偷袭我，这只蜘蛛没完了是吧！",
+    )
+    speech = _Speech(staged=[queued])
+    mouth = _mouth(llm, speech, prompts)
+
+    spoken = await mouth.react_once([_trigger()])
+
+    assert spoken == "又从背后偷袭我，这只蜘蛛没完了是吧！"
+    assert len(llm.calls) == 2
+    # 在途台词只进守卫比对，不进事实快照：她还没说出口的话不当"刚说过的话"给生成看
+    card_msg = llm.calls[0]["messages"][-1]["content"]
+    assert queued not in card_msg
+
+
+async def test_mouth_passes_speech_sharing_only_phrases_with_staged_texts(prompts: Any) -> None:
+    """反例不误伤：与在途台词只共用短语的正常新反应照常出口，不触发打回。"""
+    llm = _LLM("angry：脚手架先欠着，回头补上！这苦力怕怎么又贴脸炸我呀！")
+    speech = _Speech(staged=["脚手架先欠着，等木头凑齐了再搭起来。"])
+    mouth = _mouth(llm, speech, prompts)
+
+    spoken = await mouth.react_once([_trigger()])
+
+    assert spoken == "脚手架先欠着，回头补上！这苦力怕怎么又贴脸炸我呀！"
+    assert len(llm.calls) == 1
 
 
 async def test_mouth_hides_room_enters_and_keeps_planner_speeches_under_event_flood(prompts: Any) -> None:

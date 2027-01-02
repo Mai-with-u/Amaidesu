@@ -25,6 +25,7 @@ from src.agents.minecraft.context import INSTRUCTION_KEY, STATE_KEY
 from src.agents.minecraft.lead_mode import (
     LEAD_HANDOVER_BRIEF_TASK_ENTRY,
     LEAD_MODE_PROMPT_SECTION,
+    MAX_SELF_CHAT_ECHOES,
     WRAPUP_CANCELLED_NOTICE_PREFIX,
     WRAPUP_NOTICE_PREFIX,
     SpokenEchoBuffer,
@@ -43,6 +44,7 @@ from src.modules.agents import (
     LeadHandoverContext,
     build_agent_control_provider,
 )
+from src.modules.agents.lead import SELF_CHAT_ECHO_SOURCE
 from src.modules.agents.deps import AgentDeps
 from src.modules.agents.factory import instantiate_agent
 from src.modules.events.event_bus import EventBus
@@ -285,6 +287,82 @@ def test_spoken_echo_archive_persists_across_drains_and_clears_with_the_buffer()
     buf.clear()
     assert buf.drain_notice() == ""
     assert buf.archive_snapshot() == []
+
+
+def test_self_chat_echo_is_kept_in_its_own_section_not_mixed_with_spoken() -> None:
+    """她自己的游戏公屏话单独成段：不进口播未读/归档层，段头写明那是公屏话不是口播（场115 盲区）。
+
+    对同一人整包重发 8 分钟前公屏回答的实证：主控看不到自己最近发过什么才会重发。
+    """
+    buf = SpokenEchoBuffer(max_chars=40)
+    assert buf.push("刚忙完一轮，有活要我搭把手吗", source=SELF_CHAT_ECHO_SOURCE, timestamp_ms=1) is True
+    # 紧邻同文不重复占位；隔开再发同样的话照实各留一条（重发本身就是该看到的信息）
+    assert buf.push("刚忙完一轮，有活要我搭把手吗", source=SELF_CHAT_ECHO_SOURCE, timestamp_ms=2) is False
+    assert buf.push("谢谢，这就来", source=SELF_CHAT_ECHO_SOURCE, timestamp_ms=3) is True
+    assert buf.push("刚忙完一轮，有活要我搭把手吗", source=SELF_CHAT_ECHO_SOURCE, timestamp_ms=4) is True
+
+    # 口播未读层不受公屏话影响
+    assert buf.snapshot() == []
+    notice = buf.drain_notice()
+    assert "[直播间刚说过]" not in notice and "[直播间更早已播]" not in notice
+    assert "[你在游戏公屏说过]" in notice
+    assert "不是对直播间观众说的口播" in notice
+    assert "对同一位同伴别把同样的话原样再发一遍" in notice
+    assert notice.count("刚忙完一轮，有活要我搭把手吗") == 2
+
+    # 公屏话跨取出保留（滚动层，不随取出清空），口播归档段不因此出现
+    assert buf.drain_notice().count("刚忙完一轮，有活要我搭把手吗") == 2
+    buf.clear()
+    assert buf.drain_notice() == ""
+    assert buf.self_chat_snapshot() == []
+
+
+def test_self_chat_echo_rolls_with_bound_and_truncates_long_lines() -> None:
+    """她的公屏话滚动保留最近 MAX_SELF_CHAT_ECHOES 句（最早的淘汰），超长行按口播同款上限截断。"""
+    buf = SpokenEchoBuffer(max_chars=12)
+    for idx in range(MAX_SELF_CHAT_ECHOES + 3):
+        buf.push(f"短句{idx}号", source=SELF_CHAT_ECHO_SOURCE, timestamp_ms=idx)
+    snap = buf.self_chat_snapshot()
+    assert len(snap) == MAX_SELF_CHAT_ECHOES
+    assert all("短句0号" not in item.text and "短句2号" not in item.text for item in snap), "最早的被滚动淘汰"
+    assert any(f"短句{MAX_SELF_CHAT_ECHOES + 2}号" in item.text for item in snap), "最新的一句在场"
+
+    long_text = "这是一句特别特别长的公屏发言，长得足以超过单条截断下限十六个字"
+    buf.push(long_text, source=SELF_CHAT_ECHO_SOURCE, timestamp_ms=99)
+    assert buf.self_chat_snapshot()[-1].text == long_text[:15] + "…"
+
+
+async def test_self_chat_echo_enters_anti_repeat_notice_but_not_spoken_layer(fake_clock: Any) -> None:
+    """她自己的公屏话回灌：下一推理步只读回执里单独成段可见；不计入口播未读层（spoken_echo_count 不变）。"""
+    server = FakeMaicraft()
+    env = _make_lead_env(
+        server=server,
+        script=lambda _messages: _resp("知道了"),
+        fake_clock=fake_clock,
+        lead_idle_wakeup_s=0.0,
+    )
+    agent, llm, _ = await _start_lead_env(env)
+    coord: LeadCoordinator = env["coordinator"]
+    try:
+        assert (
+            await coord.request_game_lead(LeadHandoverContext(segment_title="日常"), target="minecraft") == "minecraft"
+        )
+        await _wait_until(lambda: len(llm.seen) == 1 and not agent.batch_active)
+
+        coord.publish_spoken_echo("刚忙完一轮，有活要我搭把手吗", source=SELF_CHAT_ECHO_SOURCE, timestamp_ms=5_000)
+        coord.publish_spoken_echo("我们继续往前走", source="planner")
+        await _settle_loop(env["bus"])
+
+        # 公屏话不占口播未读层
+        assert agent.observation()["spoken_echo_count"] == 1
+        await coord.send_suggestion("回头看看背包")
+        await _wait_until(lambda: len(llm.seen) == 2 and not agent.batch_active)
+        second_text = _texts(llm.seen[1])
+        assert "[你在游戏公屏说过]" in second_text
+        assert "刚忙完一轮，有活要我搭把手吗" in second_text
+        assert "我们继续往前走" in second_text
+    finally:
+        await _stop_lead_env(env, agent)
 
 
 async def test_enter_welcome_not_fed_into_spoken_echo_buffer(fake_clock: Any) -> None:

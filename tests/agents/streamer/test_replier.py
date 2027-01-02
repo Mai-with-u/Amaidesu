@@ -517,6 +517,45 @@ async def test_replier_verbatim_repeat_rephrases_once_and_delivers_new_wording()
     assert llm.generate.await_count == 2
 
 
+async def test_pending_speeches_join_the_verbatim_baseline_and_trigger_rephrase() -> None:
+    """已生成未出口的在途台词并入复读守卫基线：前一句还在排队未出声时，初稿照抄它也打回重说（场115 盲区）。"""
+    pending = "脚手架先欠着，等木头凑齐了再搭起来。"
+    fresh = "木头还没凑齐，脚手架只能先记在账上，回头再搭。"
+    llm = MagicMock()
+    llm.generate = AsyncMock(
+        side_effect=[
+            Response(success=True, content=pending, request_id="req_draft"),
+            Response(success=True, content=fresh, request_id="req_rephrase"),
+        ]
+    )
+    prompt = MagicMock()
+    prompt.render = MagicMock(return_value="PROMPT")
+    replier = Replier(config={"speech_max_chars": 60}, llm_service=llm, prompt_service=prompt)
+
+    result = await replier.generate(_plan(), [], recent_speeches=[], pending_speeches=[pending])
+
+    assert result == {"speech": fresh, "llm_request_id": "req_rephrase"}
+    assert llm.generate.await_count == 2
+    # 在途台词不渲染进提示词：她还没说出口的话不能当"更早一点你说过的话"给她看
+    assert "脚手架先欠着" not in str(prompt.render.call_args.kwargs.get("recent_speech_section", ""))
+
+
+async def test_speech_sharing_only_phrases_with_pending_text_is_not_blocked() -> None:
+    """反例不误伤：与在途台词只共用短语、语序不同的正常新句照常放行，零额外重说调用。"""
+    pending = "脚手架先欠着，等木头凑齐了再搭起来。"
+    draft = "先把屋顶盖起来，脚手架回头再搭，工期不能拖。"
+    llm = MagicMock()
+    llm.generate = AsyncMock(return_value=Response(success=True, content=draft, request_id="req_ok"))
+    prompt = MagicMock()
+    prompt.render = MagicMock(return_value="PROMPT")
+    replier = Replier(config={"speech_max_chars": 60}, llm_service=llm, prompt_service=prompt)
+
+    result = await replier.generate(_plan(), [], recent_speeches=[], pending_speeches=[pending])
+
+    assert result == {"speech": draft, "llm_request_id": "req_ok"}
+    assert llm.generate.await_count == 1
+
+
 @pytest.mark.parametrize(
     ("tier", "expected_snippet"),
     [

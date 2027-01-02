@@ -38,6 +38,7 @@ from src.modules.agents.lead import (
     LeadHandoverContext,
     LeadReadiness,
     LeadReadinessItem,
+    SELF_CHAT_ECHO_SOURCE,
 )
 
 from .agent_react import _FAULT_FATAL_MODEL, _FAULT_STUCK
@@ -228,8 +229,13 @@ class LeadMixin:
         进房欢迎词（source="enter_welcome"）不进缓冲：它是对个别观众的礼节性
         招呼，不是直播内容，喂进来会让游戏侧把观众进房误读成游戏内事件
         （场 90 "羊羊上线"误读实证），还白占防复读槽位。
+        她自己的游戏公屏话（source=``SELF_CHAT_ECHO_SOURCE``）只进防复读缓冲：
+        打给游戏同伴的话不算直播间发声，不重置静默提醒计数、不记发声时刻。
         """
         if not self._in_lead_mode:
+            return
+        if (source or "").strip() == SELF_CHAT_ECHO_SOURCE:
+            self._spoken_echo_buffer.push(text, source=source, timestamp_ms=timestamp_ms)
             return
         if (text or "").strip():
             self._reset_silence_nudge_streak()

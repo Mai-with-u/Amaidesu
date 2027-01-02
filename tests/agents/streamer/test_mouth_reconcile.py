@@ -179,6 +179,38 @@ async def test_reconcile_skips_llm_when_mouth_was_silent() -> None:
     assert llm.calls == []
 
 
+async def test_reconcile_blocks_verbatim_against_pending_texts_even_when_mouth_was_silent() -> None:
+    """已生成未出口的在途台词并入出声前比对：即时反应没插过话也拦下近逐字重发（场115 盲区）。
+
+    前一句还在等播放空档、没进任何已说流水时，出声前这道闸是最后一道；零模型调用的
+    确定性比对不依赖"即时反应开过口"这个前提。
+    """
+    llm = FakeLLMManager(fail=True, fail_error="在途台词近逐字命中不应调用模型")
+    verdict = await reconcile_with_mouth(
+        "脚手架先欠着，等木头凑齐了再搭起来。",
+        mouth_entries=[],
+        pending_texts=["脚手架先欠着，等木头凑齐了再搭起来。"],
+        llm_service=llm,
+    )
+    assert verdict.action == "duplicate"
+    assert verdict.speech == ""
+    assert llm.calls == []
+
+
+async def test_reconcile_passes_speech_sharing_only_phrases_with_pending_texts() -> None:
+    """反例不误伤：与在途台词只共用短语、语序不同的正常新句照常放行（守卫只拦近逐字）。"""
+    llm = FakeLLMManager(fail=True, fail_error="未命中复读不应调用模型")
+    verdict = await reconcile_with_mouth(
+        "木头还没凑齐，脚手架回头再搭，先把屋顶盖上。",
+        mouth_entries=[],
+        pending_texts=["脚手架先欠着，等木头凑齐了再搭起来。"],
+        llm_service=llm,
+    )
+    assert verdict.action == "pass"
+    assert verdict.speech == "木头还没凑齐，脚手架回头再搭，先把屋顶盖上。"
+    assert llm.calls == []
+
+
 @pytest.mark.parametrize(
     ("model_reply", "candidate", "expected_action", "expected_speech"),
     [

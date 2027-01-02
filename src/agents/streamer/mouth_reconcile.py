@@ -266,11 +266,15 @@ async def reconcile_with_mouth(
     welcomed_names: Iterable[str] = (),
     unwelcomed_names: Iterable[str] = (),
     replying_names: Iterable[str] = (),
+    pending_texts: Sequence[str] = (),
     llm_service: Optional[Any] = None,
     profile: str = "verifier",
 ) -> ReconcileVerdict:
     """规划器出声前核对：剥除重复欢迎，并对照本轮开窗后即时反应说的话判断放行、重复或矛盾作废。
 
+    ``pending_texts`` 是已生成未出口的在途台词（等播放空档或还在语音队列里的）：
+    只并入第二道的近逐字比对，让还在排队没出声的话也算"已经说过"；调用方须把这句
+    自己从样本里剔除（它此刻就在暂存里），否则会和自身逐字撞车。
     ``profile`` 缺省 ``verifier``——独立核对档，缺省引用与表达档相同的模型但
     关思考（reasoning_effort 不下发），用户可换成更小的模型；换档只改
     model.toml，不动代码。
@@ -290,6 +294,12 @@ async def reconcile_with_mouth(
         _LOGGER.info(f"出声前拦下重复欢迎整句: {text!r}")
         return ReconcileVerdict(action="duplicate", reason="同一位观众或玩家本场已欢迎过")
 
+    # 第二道前置（确定性，零模型调用）：与其他出口还在排队的在途台词近逐字重合时直接判重复——
+    # 前一句还没出声不等于没说过（场115 实证的第二条照抄正落在这个窗口），即时反应开没开口不影响
+    if pending_texts and find_verbatim_repeat(working, list(pending_texts)) is not None:
+        _LOGGER.info(f"出声前命中与在途台词近逐字重复，本句不说: {working!r}")
+        return ReconcileVerdict(action="duplicate", reason="与还在排队的台词近逐字重复")
+
     # 本轮开窗后即时反应没插过话：常态直接返回，零模型调用开销
     if not mouth_entries:
         if stripped_greeting:
@@ -297,13 +307,13 @@ async def reconcile_with_mouth(
             return ReconcileVerdict(action="trim", speech=working)
         return ReconcileVerdict(action="pass", speech=text)
 
-    # 第二道（确定性）：和本轮即时反应刚说出口的话近逐字重合时直接按重复省掉模型调用
+    # 第三道前置（确定性）：和本轮即时反应刚说出口的话近逐字重合时直接按重复省掉模型调用
     mouth_texts = [entry.text for entry in mouth_entries if entry.text]
     if find_verbatim_repeat(working, mouth_texts) is not None:
         _LOGGER.info(f"出声前命中与即时反应近逐字重复，本句不说: {working!r}")
         return ReconcileVerdict(action="duplicate", reason="与本轮即时反应刚说的话近逐字重复")
 
-    # 第三道（语义与事实核对）：只在即时反应确实插过话的少数轮次调一次轻量表达档核对
+    # 第四道（语义与事实核对）：只在即时反应确实插过话的少数轮次调一次轻量表达档核对
     if llm_service is None:
         if stripped_greeting:
             return ReconcileVerdict(action="trim", speech=working)

@@ -58,6 +58,11 @@ logger = get_logger("LeadCoordinator")
 # 主播 Agent 的框架级默认主控名（无游戏主控时的唯一回落身份）
 STREAMER_AGENT_NAME = "streamer"
 
+# 她自己在游戏公屏发出去的话回灌给游戏主控时的来源标识：与发声出口来源（planner / mouth /
+# game_commentary）并列经 ``publish_spoken_echo`` 转发，接收侧据此不把它当直播间口播
+# （不重置静默提醒计数、不记发声时刻），防复读缓冲里也单独成段，不与口播混排
+SELF_CHAT_ECHO_SOURCE = "game_self_chat"
+
 # 游戏主控期流程单超时提醒默认节流间隔（毫秒）：每 5 分钟至多推送 1 次，避免刷屏干扰推理
 DEFAULT_RUNDOWN_NUDGE_INTERVAL_MS = 300_000
 

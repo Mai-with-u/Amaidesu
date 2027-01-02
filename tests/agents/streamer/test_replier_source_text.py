@@ -24,7 +24,7 @@ from src.agents.streamer.trigger_cause import TriggerCause, TriggerKind
 from src.modules.events.payloads.room import RoomMessagePayload, RoomMessageUser
 from src.modules.llm.payload import Response, ToolCall
 from src.modules.tools.models import ToolInvocation
-from tests.agents.streamer.helpers import RecordingReplier
+from tests.agents.streamer.helpers import RecordingReplier, make_streamer_agent
 
 
 @dataclass(frozen=True)
@@ -221,6 +221,31 @@ async def test_reply_tool_hands_recent_speeches_to_the_replier(
     assert [call["recent_speeches"] for call in replier.generate_calls] == [expected]
 
 
+@pytest.mark.parametrize(
+    ("staged", "expected"),
+    [(["还在排队的在途台词"], ["还在排队的在途台词"]), (None, [])],
+    ids=["provider-wired", "provider-absent"],
+)
+async def test_reply_tool_hands_in_flight_speeches_to_the_replier_guard(
+    staged: Optional[List[str]], expected: List[str]
+) -> None:
+    """复读守卫生成时点的比对样本随调用现读：已生成未出口的在途台词交给回复器守卫，未注入取数入口时按空。"""
+    replier = RecordingReplier(speech="这句是新的", llm_request_id=None)
+    provider = ReplyToolProvider(
+        replier=cast(Replier, replier),
+        repeat_guard_texts_provider=(lambda: staged) if staged is not None else None,
+    )
+    result = await provider.invoke(
+        ToolInvocation(
+            tool_name="streamer_reply",
+            arguments={"topic_summary": "接话", "is_novel": True, "emotion": "neutral", "intensity": 0.5},
+            source="planner-react",
+        )
+    )
+    assert result.success is True
+    assert [call["pending_speeches"] for call in replier.generate_calls] == [expected]
+
+
 async def test_executor_splits_game_chat_view() -> None:
     """决策执行器把游戏聊天全文交给 Planner 参考段，本回合新到的原话另传。"""
     planner = MagicMock()
@@ -283,3 +308,15 @@ async def test_reply_tool_strips_memory_numbers_from_the_handoff() -> None:
     (plan,) = replier.plans
     assert (plan.topic_summary, plan.reply_guidance, plan.target) == ("倒立洗头", "顺着和提一句，别展开", "的那位")
     assert "#" not in str(result.structured_content["metadata"])
+
+
+async def test_reply_tool_is_wired_with_the_repeat_guard_texts_provider(prompts: Any) -> None:
+    """reply 工具接线守卫样本取数入口：生成时点现读最近已说与在途未出口台词，开窗快照之外的话不漏。"""
+    agent = make_streamer_agent({}, prompt=prompts)
+    agent._register_tools()
+    provider = agent._reply_provider
+    assert provider is not None
+
+    agent._spoken_log.record("刚说出口的一句", 1_000, source="planner")
+    guard_texts = provider._repeat_guard_texts_provider()
+    assert "刚说出口的一句" in guard_texts

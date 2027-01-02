@@ -604,7 +604,7 @@ class Mouth:
             return None
         # 出口命中本场近逐字复读时，不直接吞掉整句：先把撞车原话退给表达模型换个说法重说一次，
         # 模型决定沉默或重说后仍撞车才放弃出声
-        earlier_lines = self._earlier_speeches()
+        earlier_lines = [*self._earlier_speeches(), *self._staged_speech_texts()]
         repeat = find_verbatim_repeat("\n".join(line for _, line in segments), earlier_lines)
         if repeat is not None:
             segments, response, generated = await self._rephrase_verbatim(
@@ -790,6 +790,19 @@ class Mouth:
                 if cleaned and cleaned not in merged[-6:]:
                     merged.append(cleaned)
         return merged[-20:]
+
+    def _staged_speech_texts(self) -> List[str]:
+        """已生成未出口的在途台词（发言管线暂存中，旧→新）：守卫生成时点比对用。
+
+        前一句还在等播放空档、还没记为已说时，这句不能照抄它（场115 实证）；这些台词
+        一经记为已说就从暂存移除，不会重复计入。只并入守卫比对，不进事实快照——
+        还没说出口的话不能当"她刚说过的话"给生成看。
+        """
+        try:
+            return [text for text in self._speech.staged_texts() if (text or "").strip()]
+        except Exception as exc:  # noqa: BLE001 - 在途样本读不到时只比已说台词
+            self._logger.warning(f"读在途台词失败，复读守卫只比已说样本: {exc}", exc=True)
+            return []
 
     async def _rephrase_verbatim(
         self,

@@ -18,12 +18,13 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Deque, List, Optional, Sequence
 
-from src.modules.agents.lead import LeadHandoverContext
+from src.modules.agents.lead import LeadHandoverContext, SELF_CHAT_ECHO_SOURCE
 
 __all__ = [
     "LEAD_HANDOVER_BRIEF_PREFIX",
     "LEAD_HANDOVER_BRIEF_TASK_ENTRY",
     "LEAD_MODE_PROMPT_SECTION",
+    "MAX_SELF_CHAT_ECHOES",
     "MAX_SPOKEN_ARCHIVE",
     "MAX_SPOKEN_ECHOES",
     "MAX_SPOKEN_ECHO_CHARS",
@@ -70,6 +71,9 @@ MAX_SPOKEN_ECHOES = 5
 MAX_SPOKEN_ECHO_CHARS = 120
 # “本场已播”归档上限：出队条目转入归档跨轮保留，只留最近十条，更早的滚动淘汰
 MAX_SPOKEN_ARCHIVE = 10
+# 她自己在游戏公屏说过的话在回灌里的滚动上限：与口播归档同量级，跨推理步保留最近的十句，
+# 供"对同一位同伴别把同样的话原样再发一遍"在整场都有据可依（场115 实证：隔 8 分钟对同一人整包重发）
+MAX_SELF_CHAT_ECHOES = 10
 # 观众建议附带的来源原话条数与单条截断长度
 _MAX_SUGGESTION_DIALOGUE_LINES = 5
 _MAX_SUGGESTION_DIALOGUE_CHARS = 120
@@ -126,6 +130,9 @@ class SpokenEchoBuffer:
 
     未读层只覆盖两次推理步之间；出队条目转入归档跨轮保留（滚动淘汰最旧、同文不重复占位），
     让"避开已播过的同一话题"在整场都有据可依，而不是只防紧邻两步的复读。
+    她自己在游戏公屏发出去的话（来源 :data:`SELF_CHAT_ECHO_SOURCE`）单独成段滚动保留，
+    不与口播混排——公屏话是打给游戏同伴的，不是对直播间观众说的，混进口播段会让她把
+    公屏话当成"已经对观众讲过"（场115 实证：对同一人整包重发 8 分钟前的公屏回答）。
     """
 
     def __init__(
@@ -134,19 +141,31 @@ class SpokenEchoBuffer:
         maxlen: int = MAX_SPOKEN_ECHOES,
         max_chars: int = MAX_SPOKEN_ECHO_CHARS,
         archive_maxlen: int = MAX_SPOKEN_ARCHIVE,
+        self_chat_maxlen: int = MAX_SELF_CHAT_ECHOES,
     ) -> None:
         self._maxlen = max(1, maxlen)
         self._max_chars = max(16, max_chars)
         self._entries: Deque[SpokenEchoEntry] = deque(maxlen=self._maxlen)
         self._archive: Deque[SpokenEchoEntry] = deque(maxlen=max(1, archive_maxlen))
+        # 她自己的游戏公屏话：滚动保留最近的若干句，不做未读/归档分层（口播的分层是防跨步重复提示，
+        # 公屏话每步都值得看一眼"最近发过什么"）
+        self._self_chats: Deque[SpokenEchoEntry] = deque(maxlen=max(1, self_chat_maxlen))
 
     def push(self, text: str, *, source: str = "", timestamp_ms: int = 0) -> bool:
-        """写入一条刚播出的台词：空白忽略、与队列已有同文去重、超长截断；返回是否入队。"""
+        """写入一条刚播出的台词或她刚发出的游戏公屏话：空白忽略、超长截断、按来源分流；返回是否入队。"""
         normalized = " ".join((text or "").split())
         if not normalized:
             return False
         if len(normalized) > self._max_chars:
             normalized = normalized[: self._max_chars - 1].rstrip() + "…"
+        if (source or "").strip() == SELF_CHAT_ECHO_SOURCE:
+            # 紧邻同文不重复占位；隔开的两句一样的话照实各留一条——重发本身就是该看到的信息
+            if self._self_chats and self._self_chats[-1].text == normalized:
+                return False
+            self._self_chats.append(
+                SpokenEchoEntry(text=normalized, source=SELF_CHAT_ECHO_SOURCE, timestamp_ms=int(timestamp_ms or 0))
+            )
+            return True
         # 去重：避免同一句回声重复挤占有限槽位
         if any(entry.text == normalized for entry in self._entries):
             return False
@@ -156,11 +175,12 @@ class SpokenEchoBuffer:
         return True
 
     def drain_notice(self) -> str:
-        """取出全部未读回执并清空缓冲，连同本场已播归档拼成两段提示；无未读且无归档返回空串。
+        """取出全部未读回执并清空缓冲，连同本场已播归档与她的游戏公屏话拼成提示；全空返回空串。
 
         未读段是刚播出的话，归档段是本场更早已播出的话；每行带平实的出口渠道标注，
         两段都是主播对直播间观众说的，不是游戏里发生的事——场 90 曾把 B 站进房欢迎词
-        （"羊羊上线"）误读成游戏内事件。
+        （"羊羊上线"）误读成游戏内事件。她的游戏公屏话另成一段，段头写明那是她自己
+        打给同伴的话，与口播两类互不冒充。
         """
         unread = list(self._entries)
         self._entries.clear()
@@ -180,6 +200,13 @@ class SpokenEchoBuffer:
             ]
             lines.extend(self._echo_lines(list(self._archive)))
             sections.append("\n".join(lines))
+        if self._self_chats:
+            lines = [
+                "[你在游戏公屏说过]（下面是你自己最近在游戏公屏打给同伴的话，不是对直播间观众说的口播；"
+                "只作参考——对同一位同伴别把同样的话原样再发一遍）"
+            ]
+            lines.extend(f"- {entry.text}" for entry in list(self._self_chats))
+            sections.append("\n".join(lines))
         return "\n".join(sections)
 
     def _echo_lines(self, entries: List[SpokenEchoEntry]) -> List[str]:
@@ -192,17 +219,22 @@ class SpokenEchoBuffer:
         return lines
 
     def clear(self) -> None:
-        """清空缓冲（交权开局、收权退出或下播收工时调用）：未读与本场已播归档一并作废。"""
+        """清空缓冲（交权开局、收权退出或下播收工时调用）：未读、本场已播归档与她的游戏公屏话一并作废。"""
         self._entries.clear()
         self._archive.clear()
+        self._self_chats.clear()
 
     def snapshot(self) -> List[SpokenEchoEntry]:
-        """只读快照（观测与测试断言用）。"""
+        """只读快照（观测与测试断言用；只含口播回执，她的游戏公屏话不在此列）。"""
         return list(self._entries)
 
     def archive_snapshot(self) -> List[SpokenEchoEntry]:
         """只读的"本场已播"归档快照（观测与测试断言用）。"""
         return list(self._archive)
+
+    def self_chat_snapshot(self) -> List[SpokenEchoEntry]:
+        """只读的她自己的游戏公屏话快照（观测与测试断言用）。"""
+        return list(self._self_chats)
 
     def __len__(self) -> int:
         return len(self._entries)

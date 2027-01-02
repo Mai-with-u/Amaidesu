@@ -20,7 +20,8 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Awaitable, Callable, Coroutine, Dict, List, Optional, Sequence, Tuple
+from collections import deque
+from typing import Any, Awaitable, Callable, Coroutine, Deque, Dict, List, Optional, Sequence, Tuple
 
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
@@ -131,6 +132,10 @@ class SpeechDispatcher:
         # 代码直连而不是订阅 streamer.speech：Agent 不订阅自己的输出事件
         self._spoken_listener: Optional[Callable[[str, int], None]] = None
         self._source_spoken_listeners: List[Callable[[str, int, str], None]] = []
+        # 已生成未出口的在途台词：进入发言管线、还没经已发声回调记为已说的（主要在等播放空档）。
+        # 各出口的近逐字复读守卫在生成时点把它并入比对样本，前一句还在排队时这一句就不会照抄
+        # （场115 实证：前一句生成后 7 秒、还在排队未出声，第二句逐字照抄没被守卫看见）
+        self._staged: Deque[str] = deque(maxlen=8)
         # 空档占位：一路发言等到嘴空、到它那句排进播放队列之间，别的发言都当嘴还忙。
         # 不占位的话，Planner 那句和嘴的反应同时等到空档时都会放行，嘴那句被挤到后面晚十几秒才出声
         self._slot_claimed = False
@@ -172,6 +177,27 @@ class SpeechDispatcher:
     def add_spoken_listener(self, listener: Callable[[str, int, str], None]) -> None:
         """追加带出口来源（``"planner"`` / ``"mouth"`` / ``"game_commentary"``）的已发声回调，供核对流水与已欢迎表同步记录。"""
         self._source_spoken_listeners.append(listener)
+
+    def staged_texts(self) -> List[str]:
+        """已生成未出口的在途台词（旧→新）：已进发言管线、还没经已发声回调记为已说的台词。
+
+        复读守卫的比对样本源：台词从生成完成到记为"已说"之间（主要是等播放空档）不进任何
+        已说流水，守卫只比已说样本时看不见这段窗口里的话；这里把它单独递出来，等播放的
+        台词一记为已说就从暂存移除，不会被重复计入。
+        """
+        return list(self._staged)
+
+    def _stage(self, text: str) -> None:
+        """一句台词进入派发流程时记入在途暂存；同文已在暂存时不重复记。"""
+        cleaned = (text or "").strip()
+        if cleaned and cleaned not in self._staged:
+            self._staged.append(cleaned)
+
+    def _unstage(self, text: str) -> None:
+        """派发流程收尾时把这句从在途暂存移除（此刻它要么已记为已说、要么已放弃出口）；没有时不动。"""
+        cleaned = (text or "").strip()
+        if cleaned in self._staged:
+            self._staged.remove(cleaned)
 
     def _notify_spoken(self, text: str, *, source: str = "planner") -> None:
         ts = now_ms()
@@ -513,52 +539,62 @@ class SpeechDispatcher:
         # 再发布业务事件 + 写历史（与 TTS 启用与否正交），TTS 启用时复用
         # 同一 utterance_id 入 TTS 队列。
         if cleaned_speech:
-            if self._tts_enabled and self._utterance_queue is not None:
-                await self._preempt_queue(
-                    self._utterance_queue,
-                    priority=priority,
-                    allow_hard_interrupt=allow_hard_interrupt,
-                )
-            claimed = await self._wait_for_playback_slot()
+            # 这句已受理、还没记为已说：先入在途暂存再等播放空档，并发的生成在守卫比对时看得见它；
+            # 派发收尾（已记为已说或出口前被拦）时从暂存移除。
+            # 出口前核对可能改写台词：暂存条目按受理时的原文移除，改写后的文本由已发声回调另记
+            staged_text = cleaned_speech
+            self._stage(staged_text)
             try:
-                # 占住播放空档后、真正发出业务事件前做最后一道核对：拦截等前一句播放期间被嘴抢先说完或推翻的旧话
-                if before_emit is not None:
-                    revised = await before_emit(cleaned_speech)
-                    cleaned_speech = normalize_spoken_punctuation(revised.strip()) if isinstance(revised, str) else ""
-                    if not cleaned_speech:
-                        return None
-                utterance_id = self._next_utterance_id()
-                await self._emit_streamer_speech(
-                    utterance_id,
-                    cleaned_speech,
-                    cleaned_emotion,
-                    cleaned_emotion_intensity,
-                    target_user_id,
-                    reply_to_message_id=reply_to_message_id,
-                    reply_quote=reply_quote,
-                    round_id=round_id,
-                    llm_request_id=reply_payload.get("llm_request_id"),
-                    live_session_id=live_session_id,
-                    memory_refs=list(memory_refs or ()),
-                    reply_player=reply_player,
-                    priority=priority,
-                    source=source,
-                )
-                self._schedule_subtitle_show(cleaned_speech, utterance_id, reply_quote=reply_quote)
-                self._notify_spoken(cleaned_speech, source=source)
                 if self._tts_enabled and self._utterance_queue is not None:
-                    await self._enqueue_paragraph(
+                    await self._preempt_queue(
+                        self._utterance_queue,
+                        priority=priority,
+                        allow_hard_interrupt=allow_hard_interrupt,
+                    )
+                claimed = await self._wait_for_playback_slot()
+                try:
+                    # 占住播放空档后、真正发出业务事件前做最后一道核对：拦截等前一句播放期间被嘴抢先说完或推翻的旧话
+                    if before_emit is not None:
+                        revised = await before_emit(cleaned_speech)
+                        cleaned_speech = (
+                            normalize_spoken_punctuation(revised.strip()) if isinstance(revised, str) else ""
+                        )
+                        if not cleaned_speech:
+                            return None
+                    utterance_id = self._next_utterance_id()
+                    await self._emit_streamer_speech(
                         utterance_id,
                         cleaned_speech,
+                        cleaned_emotion,
+                        cleaned_emotion_intensity,
+                        target_user_id,
+                        reply_to_message_id=reply_to_message_id,
+                        reply_quote=reply_quote,
+                        round_id=round_id,
+                        llm_request_id=reply_payload.get("llm_request_id"),
+                        live_session_id=live_session_id,
+                        memory_refs=list(memory_refs or ()),
+                        reply_player=reply_player,
                         priority=priority,
-                        emotion=cleaned_emotion,
-                        emotion_intensity=cleaned_emotion_intensity,
                         source=source,
                     )
+                    self._schedule_subtitle_show(cleaned_speech, utterance_id, reply_quote=reply_quote)
+                    self._notify_spoken(cleaned_speech, source=source)
+                    if self._tts_enabled and self._utterance_queue is not None:
+                        await self._enqueue_paragraph(
+                            utterance_id,
+                            cleaned_speech,
+                            priority=priority,
+                            emotion=cleaned_emotion,
+                            emotion_intensity=cleaned_emotion_intensity,
+                            source=source,
+                        )
+                finally:
+                    if claimed:
+                        self._release_slot()
+                return cleaned_speech, cleaned_emotion, utterance_id
             finally:
-                if claimed:
-                    self._release_slot()
-            return cleaned_speech, cleaned_emotion, utterance_id
+                self._unstage(staged_text)
 
         return None
 
@@ -609,73 +645,79 @@ class SpeechDispatcher:
         if follow and not playing:
             text += "".join(line for line, _ in follow)
             follow = []
-        claimed = False
-        if self._tts_enabled and queue is not None:
-            hard_cut = await self._preempt_queue(
-                queue,
-                priority=priority,
-                allow_hard_interrupt=allow_hard_interrupt,
-            )
-            # 刚掐断在播 P0 的极急反应必须立刻接播，跳过句间留白 gap_ms，避免空等并防止被普通发言插队
-            effective_gap_ms = 0 if hard_cut else gap_ms
-            claimed = await self._claim_slot(timeout_ms=max(1, wait_ms), gap_ms=effective_gap_ms)
-            if not claimed:
-                self._logger.info(f"反应等不到前一句播完（>{wait_ms}ms），整句作废: {text[:30]}")
-                return None
+        # 这句已受理、还没记为已说：先入在途暂存再等前一句播完，并发的生成在守卫比对时看得见它；
+        # 派发收尾（已记为已说或等不到空档作废）时从暂存移除
+        self._stage(text)
         try:
-            if scene_token is not None and scene_token.invalidated:
-                self._logger.info("等前一句播完期间现场已变，撤回即时反应")
-                return None
-            utterance_id = self._next_utterance_id()
-            await self._emit_streamer_speech(
-                utterance_id,
-                text,
-                emotion,
-                emotion_intensity,
-                round_id=round_id,
-                llm_request_id=llm_request_id,
-                priority=priority,
-                source="mouth",
-            )
-            # 字幕直出模式下整段一次显示（跟随播放模式由 tts 事件逐句驱动，这里不出字）
-            self._schedule_subtitle_show(text + "".join(line for line, _ in follow), utterance_id)
-            self._notify_spoken(text, source="mouth")
-            if playing:
-                assert queue is not None  # noqa: S101 playing 已判定
-                # 整段共用同一个场景失效令牌，入队后才换场时，未播的余句也能随之撤回。
-                segment = utterance_id if follow else ""
-                await queue.enqueue(
+            claimed = False
+            if self._tts_enabled and queue is not None:
+                hard_cut = await self._preempt_queue(
+                    queue,
+                    priority=priority,
+                    allow_hard_interrupt=allow_hard_interrupt,
+                )
+                # 刚掐断在播 P0 的极急反应必须立刻接播，跳过句间留白 gap_ms，避免空等并防止被普通发言插队
+                effective_gap_ms = 0 if hard_cut else gap_ms
+                claimed = await self._claim_slot(timeout_ms=max(1, wait_ms), gap_ms=effective_gap_ms)
+                if not claimed:
+                    self._logger.info(f"反应等不到前一句播完（>{wait_ms}ms），整句作废: {text[:30]}")
+                    return None
+            try:
+                if scene_token is not None and scene_token.invalidated:
+                    self._logger.info("等前一句播完期间现场已变，撤回即时反应")
+                    return None
+                utterance_id = self._next_utterance_id()
+                await self._emit_streamer_speech(
                     utterance_id,
                     text,
+                    emotion,
+                    emotion_intensity,
+                    round_id=round_id,
+                    llm_request_id=llm_request_id,
                     priority=priority,
-                    segment=segment,
-                    on_start=on_started,
-                    invalidated=scene_token,
                     source="mouth",
                 )
-                for line, mood in follow:
-                    follow_id = self._next_utterance_id()
-                    await self._emit_streamer_speech(
-                        follow_id,
-                        line,
-                        mood,
-                        emotion_intensity,
-                        round_id=round_id,
-                        llm_request_id=llm_request_id,
-                        emotion_at_playback=True,
+                # 字幕直出模式下整段一次显示（跟随播放模式由 tts 事件逐句驱动，这里不出字）
+                self._schedule_subtitle_show(text + "".join(line for line, _ in follow), utterance_id)
+                self._notify_spoken(text, source="mouth")
+                if playing:
+                    assert queue is not None  # noqa: S101 playing 已判定
+                    # 整段共用同一个场景失效令牌，入队后才换场时，未播的余句也能随之撤回。
+                    segment = utterance_id if follow else ""
+                    await queue.enqueue(
+                        utterance_id,
+                        text,
                         priority=priority,
+                        segment=segment,
+                        on_start=on_started,
+                        invalidated=scene_token,
                         source="mouth",
                     )
-                    self._notify_spoken(line, source="mouth")
-                    await queue.enqueue(
-                        follow_id, line, priority=priority, segment=segment, source="mouth", invalidated=scene_token
-                    )
-            elif on_started is not None:
-                on_started()
+                    for line, mood in follow:
+                        follow_id = self._next_utterance_id()
+                        await self._emit_streamer_speech(
+                            follow_id,
+                            line,
+                            mood,
+                            emotion_intensity,
+                            round_id=round_id,
+                            llm_request_id=llm_request_id,
+                            emotion_at_playback=True,
+                            priority=priority,
+                            source="mouth",
+                        )
+                        self._notify_spoken(line, source="mouth")
+                        await queue.enqueue(
+                            follow_id, line, priority=priority, segment=segment, source="mouth", invalidated=scene_token
+                        )
+                elif on_started is not None:
+                    on_started()
+            finally:
+                if claimed:
+                    self._release_slot()
+            return utterance_id
         finally:
-            if claimed:
-                self._release_slot()
-        return utterance_id
+            self._unstage(text)
 
     def _slot_taken(self) -> bool:
         """嘴是否被占着：前一句还在合成或播放、队里还有待播的，或者另一路发言已经占下了空档。"""

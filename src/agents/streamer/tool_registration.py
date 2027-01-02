@@ -82,6 +82,8 @@ class StreamerToolRegistrationMixin:
                 history_provider=self._read_history_sync,
                 rundown_text_provider=self._rundown_coord.build_text_sync,
                 name_aliases_provider=self._lookup_player_aliases,
+                # 近逐字复读守卫生成时点现读的比对样本（最近已说 + 已生成未出口的在途台词）
+                repeat_guard_texts_provider=self._repeat_guard_texts,
                 event_bus=self._event_bus,
             )
         # Planner 的 reply 调用经 registry；Provider 经 PlannerEnv 工厂迟解析，

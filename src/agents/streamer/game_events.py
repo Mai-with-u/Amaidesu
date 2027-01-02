@@ -9,12 +9,14 @@ from typing import (
     Any,
     Dict,
     Iterable,
+    List,
     Literal,
     Optional,
     Sequence,
     Tuple,
 )
 
+from src.modules.agents.lead import SELF_CHAT_ECHO_SOURCE
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.game import GamePayload
 from src.modules.events.payloads.body import BodyEventPayload
@@ -438,6 +440,11 @@ class StreamerGameEventsMixin:
             self._game_timeline.record_self_chat(payload.game, payload.message, at_ms)
             # 同一句也记进游戏那边的流水：【游戏那边此刻】列她近五分钟在游戏公屏说过什么
             self._game_side.note_self_chat(payload.game, payload.message, at_ms)
+            # 回投给当前主控游戏侧防复读：主控在自己下一推理步的只读回执里看到自己刚发过什么，
+            # 不把整包同样的话对同一位同伴再发一遍（场115 实证：隔 8 分钟对同一人重发 22:05 的回答）。
+            # 只回投说话游戏自己正主控的那份：别的游戏的公屏话与主控侧无关，喂进去会变成它的假记忆
+            if self._is_game_lead_active() and payload.game == (self._active_game_lead_agent() or ""):
+                self._on_spoken_echo(payload.message, at_ms, source=SELF_CHAT_ECHO_SOURCE)
         except Exception as exc:  # noqa: BLE001 - 收集失败不阻断
             self._logger.warning(f"收集她自己的游戏公屏话失败: {exc}", exc=True)
 
@@ -574,6 +581,8 @@ class StreamerGameEventsMixin:
         # 读取当前渲染窗口内尚未欢迎的进房观众名单，避免同一分句同时提到新人与已欢迎者时误杀新人欢迎
         unwelcomed = [name for _uid, name in self._room_state.recent_unwelcomed_enters(now_ms=self._clock()) if name]
         active_replying = [*_ROUND_BATCH_NAMES.get(), *(name for name in replying_names if name)]
+        # 在途比对样本剔除这句自己：此刻它已进发言管线的在途暂存，不剔除会和自身逐字撞车
+        pending = [text for text in self._speech.staged_texts() if text != candidate]
         return await reconcile_with_mouth(
             candidate,
             mouth_entries=self._spoken_log.mouth_since(since_ms),
@@ -581,9 +590,24 @@ class StreamerGameEventsMixin:
             welcomed_names=self._room_state.welcomed_names,
             unwelcomed_names=unwelcomed,
             replying_names=active_replying,
+            pending_texts=pending,
             llm_service=self._llm,
             profile=_PROFILE_VERIFIER,
         )
+
+    def _repeat_guard_texts(self) -> List[str]:
+        """近逐字复读守卫在生成时点应比对的台词样本（旧→新）：最近已说的几句 + 已生成未出口的在途台词。
+
+        规划器路径的已说台词快照在本回合开窗时算好，到生成时点已滞后——开窗后其他出口说出的、
+        还在等播放空档的话都不在里面（场115 实证的前一句未出口、第二句照抄）。交给回复器只作
+        守卫比对，不进提示词渲染。
+        """
+        try:
+            staged = list(self._speech.staged_texts())
+        except Exception as exc:  # noqa: BLE001 - 在途样本读不到时退回已说流水
+            self._logger.warning(f"读在途台词失败，守卫样本退回已说流水: {exc}", exc=True)
+            staged = []
+        return [*self._spoken_log.recent_texts(limit=8), *staged]
 
     async def _fresh_context_since_open(self, since_ms: int) -> Dict[str, Any]:
         """决策台词因与即时反应或新现场矛盾退回重想时，附上本回合开窗后即时反应说的话、待写新事件与最新一句话现场。

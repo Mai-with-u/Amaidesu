@@ -35,6 +35,7 @@ from src.agents.streamer.tools.reply_tool import build_reply_tool_spec
 from src.agents.streamer.trigger_cause import TriggerCause, TriggerKind
 from src.modules.agents.control import build_agent_control_provider
 from src.modules.agents.lead import (
+    SELF_CHAT_ECHO_SOURCE,
     CommentaryRequest,
     LeadCoordinator,
     LeadHandoverContext,
@@ -43,7 +44,7 @@ from src.modules.agents.manager import AgentManager
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.body import BodyEventPayload
-from src.modules.events.payloads.game_chat import GameChatPayload
+from src.modules.events.payloads.game_chat import GameChatPayload, GameSelfChattedPayload
 from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload
 from src.modules.events.payloads.room import RoomMessagePayload, RoomMessageUser
 from src.modules.events.payloads.speech import StreamerSpeechPayload
@@ -244,6 +245,39 @@ async def test_game_chat_records_context_without_waking_streamer_in_game_lead(pr
         # 近况记录仍已保留，回答观众时知情
         drained = agent._scope.drain_window()
         assert any("我把铁矿放进箱子啦" in line for line in drained.events)
+    finally:
+        await stop_streamer_lead_env(env)
+
+
+async def test_self_chatted_is_echoed_to_active_lead_game_with_dedicated_source(prompts: Any) -> None:
+    """她自己的公屏话回投给当前主控游戏侧防复读，带专属来源；别家游戏的公屏话不回投（场115 盲区）。
+
+    主控看不到自己最近在公屏发过什么，隔几分钟后会对同一人整包重发同一内容。
+    """
+    env = make_streamer_lead_env(prompts, sections={"proactive": {"enabled": True}})
+    await start_streamer_lead_env(env)
+    clock, bus, game = env.clock, env.bus, env.game
+
+    try:
+        await enter_game_lead_via_rundown(env, live_session_id=302)
+
+        self_chat_ts = clock()
+        await bus.emit(
+            CoreEvents.GAME_SELF_CHATTED,
+            GameSelfChattedPayload(game="adventure", message="刚忙完一轮，有活要我搭把手吗", timestamp_ms=self_chat_ts),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        assert ("刚忙完一轮，有活要我搭把手吗", SELF_CHAT_ECHO_SOURCE, self_chat_ts) in game.spoken_echoes
+
+        # 别的游戏的公屏话不回投给当前主控：喂进去会变成它的假记忆
+        await bus.emit(
+            CoreEvents.GAME_SELF_CHATTED,
+            GameSelfChattedPayload(game="other_game", message="那边游戏公屏的一句话", timestamp_ms=clock()),
+            source="test",
+        )
+        await bus.wait_until_drained()
+        assert all(text != "那边游戏公屏的一句话" for text, _source, _ts in game.spoken_echoes)
     finally:
         await stop_streamer_lead_env(env)
 

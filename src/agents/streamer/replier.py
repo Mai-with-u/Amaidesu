@@ -295,6 +295,7 @@ class Replier:
         game_chat: Optional[List[str]] = None,
         state_facts: str = "",
         recent_speeches: Optional[Sequence[str]] = None,
+        pending_speeches: Optional[Sequence[str]] = None,
         remembered: str = "",
         game_people: Sequence[PlayerNote] = (),
         reply_to: str = "",
@@ -315,6 +316,9 @@ class Replier:
         聊天记录只截最近 ``history_items`` 条原文。``recent_speeches`` 是她已经
         说过的台词（旧→新，与发言闸同一份语料），最近几句里聊天记录看不到的，
         单列在聊天记录前面（"更早一点你说过的话"）。
+        ``pending_speeches`` 是已生成未出口的在途台词（旧→新，正在等播放空档或
+        还在语音队列里）：只并入近逐字复读守卫的比对样本，不渲染进提示词——
+        她还没说出口的话不能当"更早说过的话"给她看。
         游戏聊天、目标原文与流程单保持可见；不发送 tools 或 JSON 输出约束。
         ``state_facts`` 是状态跃迁事实块（客观事实底稿，规则式提取器产出），
         以"当前状态（客观事实）"分节进 user；空串时占位为"（无）"。
@@ -371,6 +375,7 @@ class Replier:
             explicit_keep_names=explicit_keep_names,
             normalized_aliases=normalized_aliases,
             recent_speeches=recent_speeches,
+            pending_speeches=pending_speeches,
             history=history,
             on_delta=on_delta,
         )
@@ -427,6 +432,7 @@ class Replier:
                     explicit_keep_names=explicit_keep_names,
                     normalized_aliases=normalized_aliases,
                     recent_speeches=(),
+                    pending_speeches=pending_speeches,
                     history=[],
                     on_delta=None,
                 )
@@ -471,13 +477,15 @@ class Replier:
         explicit_keep_names: Sequence[str],
         normalized_aliases: Mapping[str, Sequence[str]],
         recent_speeches: Optional[Sequence[str]],
-        history: Optional[List[Any]],
-        on_delta: Optional[Any],
+        pending_speeches: Optional[Sequence[str]] = None,
+        history: Optional[List[Any]] = None,
+        on_delta: Optional[Any] = None,
     ) -> Optional[Tuple[str, Optional[str]]]:
         """发起一次台词生成并完成出口前的常规保护管线（熔断截短、保名补回、近逐字复读重说）。
 
         返回 ``(台词, 请求历史指针)``；LLM 失败、空台词或重说仍撞车时返回 ``None``。
         解说通路的张冠李戴检测与重试决策不在此处（见 ``generate`` 的 ``name_guard``）。
+        ``pending_speeches`` 只并入复读守卫比对样本，不进提示词。
         """
         messages: List[Dict[str, Any]] = [{"role": "user", "content": turn_input}]
 
@@ -557,8 +565,12 @@ class Replier:
                 )
 
         # 近逐字复读机械兜底：初稿把更早某句话几乎原样又说了一遍时，打回让回复器换个说法重说一次，
-        # 不直接吞掉这轮发言；重说仍撞车才退回给规划器换话题
-        earlier_lines = list(recent_speeches) if recent_speeches is not None else assistant_speech_lines(history)
+        # 不直接吞掉这轮发言；重说仍撞车才退回给规划器换话题。
+        # 已生成未出口的在途台词一并进比对样本：前一句还在等播放空档时这一句不能照抄（场115 实证）
+        earlier_lines = [
+            *(recent_speeches if recent_speeches is not None else assistant_speech_lines(history)),
+            *(pending_speeches or ()),
+        ]
         repeat = find_verbatim_repeat(speech, earlier_lines)
         if repeat is not None:
             rephrased, request_id = await self._rephrase_verbatim(

@@ -272,12 +272,16 @@ class ReplyToolProvider(BaseToolProvider):
         history_provider: Optional[Any] = None,
         rundown_text_provider: Optional[Any] = None,
         name_aliases_provider: Optional[Any] = None,
+        repeat_guard_texts_provider: Optional[Any] = None,
         event_bus: Optional[Any] = None,
     ) -> None:
         self._replier = replier
         self._history_provider = history_provider
         self._rundown_text_provider = rundown_text_provider
         self._name_aliases_provider = name_aliases_provider
+        # 复读守卫生成时点比对的台词样本取数入口（最近已说 + 已生成未出口的在途台词）：
+        # 开窗快照到生成之间其他出口说出的、还在等播放空档的台词，靠它在生成时点现读补齐
+        self._repeat_guard_texts_provider = repeat_guard_texts_provider
         # 可选 EventBus：reply 调用入口发布 planner.verdict（裁决时刻即时事实）
         self._event_bus = event_bus
         self._logger = get_logger("ReplyTool")
@@ -348,6 +352,17 @@ class ReplyToolProvider(BaseToolProvider):
         except Exception as exc:
             self._logger.warning(f"reply_tool: name_aliases_provider 调用失败（已省略别名）: {exc}", exc=True)
             return {}
+
+    def _resolve_repeat_guard_texts(self) -> List[str]:
+        """取复读守卫生成时点比对的台词样本；未注入取数入口或取数异常时降级返回空表。"""
+        if self._repeat_guard_texts_provider is None:
+            return []
+        try:
+            texts = self._repeat_guard_texts_provider()
+            return [str(item) for item in (texts or ()) if str(item).strip()]
+        except Exception as exc:
+            self._logger.warning(f"reply_tool: repeat_guard_texts_provider 调用失败（守卫退回开窗快照）: {exc}")
+            return []
 
     async def invoke(self, invocation: ToolInvocation) -> ToolExecutionResult:
         """reply 工具的 invoke（ToolProvider 协议）。
@@ -500,6 +515,7 @@ class ReplyToolProvider(BaseToolProvider):
                 game_chat=list(materials.game_chat),
                 state_facts=materials.state_facts,
                 recent_speeches=speech_history,
+                pending_speeches=self._resolve_repeat_guard_texts(),
                 remembered=materials.remembered,
                 game_people=list(materials.game_people),
                 reply_to=materials.reply_to,

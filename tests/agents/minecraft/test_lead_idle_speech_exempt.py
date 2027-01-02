@@ -12,7 +12,7 @@ from typing import Any, Dict, List
 import pytest
 
 from src.agents.minecraft.batch_termination import LeadBatchTermination
-from src.modules.agents.lead import LeadHandoverContext
+from src.modules.agents.lead import LeadHandoverContext, SELF_CHAT_ECHO_SOURCE
 from src.modules.events.event_bus import EventBus
 from src.modules.llm.payload import Response
 from tests.agents.minecraft_v1_fakes import (
@@ -76,6 +76,23 @@ async def test_self_chat_between_counts_exempts_idle_round() -> None:
     assert await term.end_without_tool_calls(agent, messages, "", 4, False) is False
     assert agent.observation()["lead_empty_turns"] == 0
     assert agent.observation()["lead_idle_waiting"] is False
+
+
+async def test_self_chat_echo_does_not_exempt_idle_round() -> None:
+    """她自己的公屏话回灌不算直播间发声：不豁免空转计数（发言豁免在发送时刻已记过，回灌不重复记）。"""
+    clock = ManualClock(2000.0)
+    agent = _lead_agent(clock)
+    term = agent._batch_termination()
+    messages: List[Dict[str, Any]] = []
+
+    assert await term.end_without_tool_calls(agent, messages, "", 3, False) is True
+    clock.advance(1.0)
+    agent.receive_spoken_echo("刚忙完一轮，有活要我搭把手吗", source=SELF_CHAT_ECHO_SOURCE, timestamp_ms=0)
+
+    # 照旧计空转并给提醒：回灌不是口播，不按"有过发言"处理
+    assert await term.end_without_tool_calls(agent, messages, "", 4, False) is True
+    assert agent.observation()["lead_empty_turns"] == 2
+    assert "[自主推进]" in _texts(messages)
 
 
 async def test_silence_after_exempt_resumes_counting() -> None:

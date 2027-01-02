@@ -125,6 +125,94 @@ async def test_dispatch_fans_out_with_shared_utterance_id(started) -> None:
     assert dispatcher.utterance_queue.get_stats()["enqueued"] == 1
 
 
+async def test_dispatch_stages_in_flight_text_until_the_round_settles(started) -> None:
+    """已受理未记为已说的台词在在途暂存可见：出口前核对阻塞期间守卫能比对到，收尾即移除（场115 盲区）。
+
+    前一句生成完还在等播放空档（这里用阻塞的出口前核对占住流程）时，并发生成的复读守卫
+    经 ``staged_texts`` 看得到它，第二条就不会逐字照抄。
+    """
+    bus, engine = EventBus(), _Engine()
+    dispatcher = await started(bus=bus, engine=engine, config=_TTS_ON)
+    release = asyncio.Event()
+
+    async def _blocked_before_emit(candidate: str) -> Optional[str]:
+        await release.wait()
+        return candidate
+
+    task = asyncio.create_task(
+        dispatcher.dispatch(
+            {"speech": "脚手架先欠着，回头补上", "emotion": {"name": "neutral", "intensity": 0.5}},
+            before_emit=_blocked_before_emit,
+        )
+    )
+    await _until(lambda: dispatcher.staged_texts() == ["脚手架先欠着，回头补上"])
+
+    release.set()
+    await task
+    assert dispatcher.staged_texts() == []
+    await _until(lambda: any(call[0] == "脚手架先欠着，回头补上" for call in engine.calls))
+
+
+async def test_dispatch_unstages_when_before_emit_vetoes_the_speech(started) -> None:
+    """出口前核对拦下的台词不留在在途暂存里：派发收尾即移除，不残留成假样本。"""
+    dispatcher = await started(bus=EventBus(), engine=_Engine(), config=_TTS_ON)
+
+    async def _veto(_candidate: str) -> Optional[str]:
+        return None
+
+    result = await dispatcher.dispatch(
+        {"speech": "这句会被拦下", "emotion": {"name": "neutral", "intensity": 0.5}},
+        before_emit=_veto,
+    )
+
+    assert result is None
+    assert dispatcher.staged_texts() == []
+
+
+async def test_reaction_stages_text_while_waiting_for_a_busy_queue(started) -> None:
+    """即时反应等前一句播完期间，这句反应在在途暂存可见；播完派发收尾即移除。"""
+    gate = asyncio.Event()
+
+    class _GatedEngine:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        async def handle_speech(
+            self,
+            text: str,
+            utterance_id: Optional[str] = None,
+            emotion: Optional[str] = None,
+            emotion_intensity: Optional[float] = None,
+        ) -> None:
+            self.calls.append(text)
+            await gate.wait()
+
+    engine = _GatedEngine()
+    config = {
+        "enabled": True,
+        "max_queue": 3,
+        "render_timeout_ms": 10_000,
+        "max_pending": 0,
+        "wait_playback_timeout_ms": 10_000,
+    }
+    bus = EventBus()
+    dispatcher = await started(bus=bus, engine=engine, config=config)
+
+    blocked = asyncio.create_task(
+        dispatcher.dispatch({"speech": "先播这句占住嘴", "emotion": {"name": "neutral", "intensity": 0.5}})
+    )
+    await _until(lambda: dispatcher.utterance_queue is not None and dispatcher.utterance_queue.busy)
+    reaction = asyncio.create_task(
+        dispatcher.dispatch_reaction("蜘蛛又从背后偷袭我了！", emotion="scared", emotion_intensity=0.7, wait_ms=9_000)
+    )
+    await _until(lambda: dispatcher.staged_texts() == ["蜘蛛又从背后偷袭我了！"])
+    assert not engine.calls or engine.calls[-1] != "蜘蛛又从背后偷袭我了！"
+
+    gate.set()
+    await asyncio.gather(blocked, reaction)
+    assert dispatcher.staged_texts() == []
+
+
 async def test_dispatch_carries_reply_quote_to_event_and_subtitle(started) -> None:
     """引用弹幕（回的是谁说的哪句）随发言事件与字幕 show 链出站：直出模式字幕带上引用。"""
     bus = EventBus()
