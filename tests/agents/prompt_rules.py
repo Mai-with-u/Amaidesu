@@ -1116,4 +1116,12 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
         required=("配文里的状态断言与解说要点同一标准", "有回执支撑才写", "画面内容以你眼下的照片为准，如实描述"),
     ),
+    # === 发群成果照片选图标准（非事故，场115 实证：回执标明目标没入画的特写被当成果图发群，观众认不出目标主体；拍板走提示条款不做机制拦截） ===
+    PromptRule(
+        rule_id="lead-mode-post-to-group-photo-framing",
+        incident="非事故，场115 实证：拍摄回执标明目标主体没入画（hidden）的贴脸特写被当作阶段成果图发粉丝群，观众从画面认不出目标主体整体；上一场已让模型发群前看见照片，仍缺选图标准——看见了 hidden 构图照样选中当成果图，拍板走提示条款不做机制拦截",
+        summary="当作成果展示发群的照片挑目标主体入画的，拍摄回执标明没拍到目标主体的不选。",
+        prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
+        required=("成果展示发群的照片挑目标主体入画", "没拍到目标主体的（hidden）不选它当成果展示"),
+    ),
 )
