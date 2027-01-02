@@ -177,8 +177,12 @@ async def test_topic_tag_flows_into_decision_event(rig_factory) -> None:
 
 
 async def test_proactive_is_gated_by_live_session_not_by_danmaku(rig_factory) -> None:
-    """开播前主动发言静默且 pending 保留，开播后首个 tick 消费；下播收闸，下场前 pending 保留。"""
-    rig = await rig_factory([_planner_step()], proactive={"enabled": True})
+    """开播前主动发言静默且 pending 保留，开播后首个 tick 消费；下播收闸，下场前 pending 保留。
+
+    开播抑制窗关 0：本用例的主 subject 是 pending 信号的开播闸语义，不是场115
+    开场互斥线（窗内丢弃行为归 test_opening_planner_suppress.py）。
+    """
+    rig = await rig_factory([_planner_step()], proactive={"enabled": True}, opening_planner_suppress_ms=0)
     agent = rig.agent
     agent._proactive_signals.set_rundown()
     await asyncio.sleep(0.2)
@@ -202,8 +206,12 @@ async def test_proactive_is_gated_by_live_session_not_by_danmaku(rig_factory) ->
 
 
 async def test_rundown_pending_survives_disabled_switch_and_fires_after_reenable(rig_factory) -> None:
-    """总开关关闭期间发生的环节切换信号保留，重开开关后下一 tick 补说开场白。"""
-    rig = await rig_factory([_planner_step()], proactive={"enabled": False})
+    """总开关关闭期间发生的环节切换信号保留，重开开关后下一 tick 补说开场白。
+
+    开播抑制窗关 0：本用例的主 subject 是总开关关闭不静默消费信号，不是场115
+    开场互斥线（窗内丢弃行为归 test_opening_planner_suppress.py）。
+    """
+    rig = await rig_factory([_planner_step()], proactive={"enabled": False}, opening_planner_suppress_ms=0)
     agent = rig.agent
     await rig.bus.emit(
         CoreEvents.LIVE_STARTED, LiveStartedPayload(live_session_id=1, source="manual", title="测试场"), source="test"
@@ -226,10 +234,15 @@ async def test_rundown_pending_survives_reminder_preemption(rig_factory) -> None
     决策执行器换为不消费递话队列的替身（经构造注入面注入），递话不被送达消费
     （真实送达在任何决策回合取空队列），借此把"被抢占的 tick"稳定放大成可观察窗口；
     替身切回"照常取空队列"后恢复正常送达。
+    开播抑制窗关 0：本用例的主 subject 是递话抢占下 pending 信号的保留语义，不是
+    场115 开场互斥线（窗内丢弃行为归 test_opening_planner_suppress.py）。
     """
     executor = FakeRoundExecutor()
     rig = await rig_factory(
-        [_planner_step()] * 8, proactive={"enabled": True}, agent_kwargs={"round_executor": executor}
+        [_planner_step()] * 8,
+        proactive={"enabled": True},
+        opening_planner_suppress_ms=0,
+        agent_kwargs={"round_executor": executor},
     )
     agent = rig.agent
     await rig.bus.emit(

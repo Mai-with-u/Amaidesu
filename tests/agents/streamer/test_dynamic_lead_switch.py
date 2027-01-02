@@ -1017,7 +1017,11 @@ async def test_live_start_in_progress_blocks_premature_sync_lead_and_proactive_r
 
 
 async def test_rundown_ready_blocked_in_dynamic_play_segment_but_allowed_in_streamer_only(prompts: Any) -> None:
-    """动态游戏主控的游玩段在未切权窗口内拦截 rundown_ready 防双开场白；streamer_only 游玩段照常允许。"""
+    """动态游戏主控的游玩段在未切权窗口内拦截 rundown_ready 防双开场白；streamer_only 游玩段照常允许。
+
+    开播抑制窗关 0：本用例的主 subject 是 ready 信号按段类型与主控归属的门禁，不是
+    场115 开场互斥线（窗内丢弃行为归 test_opening_planner_suppress.py）。
+    """
     clock = FakeClock()
     bus = EventBus()
     manager = AgentManager()
@@ -1038,7 +1042,12 @@ async def test_rundown_ready_blocked_in_dynamic_play_segment_but_allowed_in_stre
     lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
     dyn_exec = FakeRoundExecutor()
     dyn_agent = make_streamer_agent(
-        {"rundown_id": play_first_rundown.rundown_id, "lead_mode": "dynamic", "proactive": {"enabled": True}},
+        {
+            "rundown_id": play_first_rundown.rundown_id,
+            "lead_mode": "dynamic",
+            "proactive": {"enabled": True},
+            "opening_planner_suppress_ms": 0,
+        },
         prompt=prompts,
         event_bus=bus,
         rundown_repo=FakeRundownRepo(play_first_rundown),
@@ -1066,7 +1075,12 @@ async def test_rundown_ready_blocked_in_dynamic_play_segment_but_allowed_in_stre
     solo_exec = FakeRoundExecutor()
     solo_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
     solo_agent = make_streamer_agent(
-        {"rundown_id": play_first_rundown.rundown_id, "lead_mode": "streamer_only", "proactive": {"enabled": True}},
+        {
+            "rundown_id": play_first_rundown.rundown_id,
+            "lead_mode": "streamer_only",
+            "proactive": {"enabled": True},
+            "opening_planner_suppress_ms": 0,
+        },
         prompt=prompts,
         event_bus=bus,
         rundown_repo=FakeRundownRepo(play_first_rundown),
@@ -1266,7 +1280,11 @@ async def test_rundown_change_to_play_segment_wakes_streamer_when_streamer_owns_
     prompts: Any,
     scenario: str,
 ) -> None:
-    """归主播承接的场次切到非 talk 段时（streamer_only / override==streamer / 无自主候选 / 未装配协调器），置位 rundown_pending 触发开场白。"""
+    """归主播承接的场次切到非 talk 段时（streamer_only / override==streamer / 无自主候选 / 未装配协调器），置位 rundown_pending 触发开场白。
+
+    开播抑制窗关 0：本用例的主 subject 是段类型与主控归属对 rundown 信号的分流，
+    不是场115 开场互斥线（窗内丢弃行为归 test_opening_planner_suppress.py）。
+    """
     clock = FakeClock()
     bus = EventBus()
     manager = AgentManager()
@@ -1300,6 +1318,7 @@ async def test_rundown_change_to_play_segment_wakes_streamer_when_streamer_owns_
             "rundown_id": mixed_rundown.rundown_id,
             "lead_mode": "streamer_only" if scenario == "streamer_only" else "dynamic",
             "proactive": {"enabled": True},
+            "opening_planner_suppress_ms": 0,
         },
         prompt=prompts,
         event_bus=bus,

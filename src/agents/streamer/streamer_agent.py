@@ -787,6 +787,9 @@ class StreamerAgent(
         # 一次性主动触发信号（外部点播/流程单环节/游戏待定夺）：状态与
         # 消费纪律一处声明（game/rundown 确认消费、external 读即消费）
         self._proactive_signals = ProactiveSignals()
+        # 开播规划器抑制窗截止时刻（live.started 装定 / live.ended 清空；None = 无窗）：
+        # 窗口内计划复述类主动触发被丢弃，开场第一句归解说要点通道
+        self._opening_suppress_until_ms: Optional[int] = None
 
         # 委派停滞告警的决断兜底：同一委派告警计数，第 N 次仍无决断判自动撤单
         # （N 来自 [tools.tasks].stall_auto_cancel_alerts，经装配透传）

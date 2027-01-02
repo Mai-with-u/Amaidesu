@@ -648,6 +648,14 @@ class StreamerConfig(BaseConfig):
         "退回由规划器自行写收尾词，不卡收播",
         json_schema_extra={"x-ui-advanced": True},
     )
+    opening_planner_suppress_ms: int = Field(
+        title="开播规划器抑制窗口",
+        default=30_000,
+        ge=0,
+        description="开播后该时长内丢弃规划器的计划复述类主动触发（流程单/定时/冷场），"
+        "开场第一句归解说要点通道（毫秒；0 = 关闭抑制，恢复开播即开轮的旧行为）",
+        json_schema_extra={"x-ui-advanced": True},
+    )
     rundown_id: str = Field(title="流程单 ID", default="", description="流程单 id（空 = 使用内置默认流程单）")
     planner_max_steps: int = Field(
         title="决策最大步数",

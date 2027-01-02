@@ -20,6 +20,7 @@ from typing import Dict, Optional
 
 __all__ = [
     "NO_INPUT_PROACTIVE_KINDS",
+    "OPENING_SUPPRESSED_PROACTIVE_KINDS",
     "PROACTIVE_KINDS",
     "ROUND_TRIGGER_CAUSE",
     "TriggerCause",
@@ -99,6 +100,15 @@ NO_INPUT_PROACTIVE_KINDS: frozenset[TriggerKind] = frozenset(
         TriggerKind.RESUME,
         TriggerKind.WRAPUP,
     }
+)
+
+#: 开播抑制窗内被丢弃的主动触发种类：流程单推进、定时、冷场。开播后短窗口内这些来源的
+#: 话题只能取自流程单环节任务或静态设定，说出口就是"把开场计划再讲一遍"；开场第一句
+#: 归解说要点通道（游戏侧经既有解说要点链路提交），窗内这类自醒整轮丢弃。
+#: 运营递话（必达）、外部点播（运营主动要）、游戏待定夺（内容推进）与游戏主控自醒/冷场
+#: 兜底（间隔远超窗口，且情境文案已限定不碰游戏话题）不在其列，照常放行。
+OPENING_SUPPRESSED_PROACTIVE_KINDS: frozenset[TriggerKind] = frozenset(
+    {TriggerKind.RUNDOWN, TriggerKind.SCHEDULE, TriggerKind.COLD}
 )
 
 #: 批次刷新原因（MessageBuffer.should_flush 触发分支的返回值）→ 触发种类。

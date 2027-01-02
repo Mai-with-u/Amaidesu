@@ -29,6 +29,10 @@ class StreamerPublicFacadeMixin:
         """场次进行位当前状态（live.started 置位 / live.ended 复位；只读只读观察者）。"""
         return self._live_active
 
+    def is_opening_planner_suppressed(self) -> bool:
+        """开播规划器抑制窗是否仍有效（窗内计划复述类主动触发被丢弃，开场第一句归解说要点通道）。"""
+        return self._opening_planner_suppression_active()
+
     def set_proactive_enabled(self, enabled: bool) -> None:
         """切换主动发言总开关（运行时立即生效；落盘由调用方负责）。"""
         self._proactive_trigger.set_enabled(enabled)

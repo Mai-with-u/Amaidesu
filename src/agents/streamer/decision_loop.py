@@ -17,6 +17,7 @@ from src.modules.events.payloads.room import RoomMessagePayload
 from .name_mentions import looks_like_viewer_greeting
 from .session_scope import ClosingSession
 from .trigger_cause import (
+    OPENING_SUPPRESSED_PROACTIVE_KINDS,
     ROUND_TRIGGER_CAUSE,
     TriggerCause,
     TriggerKind,
@@ -212,6 +213,22 @@ class StreamerDecisionLoopMixin:
             return False
         return segment.mode != "talk"
 
+    def _arm_opening_planner_suppression(self) -> None:
+        """开播时按配置装定抑制窗截止时刻：窗口内计划复述类主动触发被丢弃（场115 开场互斥线）。
+
+        开场的第一句归解说要点通道（游戏侧提交、主播润色播出）；规划器与解说通道被
+        同一个 live.started 并发唤醒，谁先说互相不知道，既有防重又只认已播样本——
+        并发生成时无可比对。窗口从开播回调时刻起算（回调内初始化完成前主动判定本就
+        不跑），配置为 0 即关闭抑制、恢复开播即开轮的旧行为。
+        """
+        window_ms = int(self.typed_config.opening_planner_suppress_ms)
+        self._opening_suppress_until_ms = self._clock() + window_ms if window_ms > 0 else None
+
+    def _opening_planner_suppression_active(self) -> bool:
+        """开播抑制窗是否仍有效：截止时刻非空且当前时刻未过。"""
+        until_ms = self._opening_suppress_until_ms
+        return until_ms is not None and self._clock() < until_ms
+
     async def _evaluate_proactive_round(self) -> bool:
         """一个 tick 的主动发言判定序：读信号 → 判定 → 命中即执行一轮主动决策。
 
@@ -244,6 +261,14 @@ class StreamerDecisionLoopMixin:
             rundown_segment_talk=not self._is_dynamic_game_lead_segment(),
         )
         if reason is None:
+            return False
+        # 开播抑制窗：开场第一句归解说要点通道，窗内计划复述类主动触发整轮丢弃。
+        # 流程单开场信号随窗消费不保留——留着会在窗后补触发，把重复从并发变成延迟。
+        # 运营递话、外部点播、游戏待定夺与游戏主控自醒类不在抑制集合内，照常放行
+        if self._opening_planner_suppression_active() and reason in OPENING_SUPPRESSED_PROACTIVE_KINDS:
+            if reason is TriggerKind.RUNDOWN:
+                self._proactive_signals.discard_rundown()
+            self._logger.info(f"开播抑制窗内丢弃计划复述类主动触发: {reason.value}")
             return False
         self._stats.total_proactive += 1
         self._logger.info(f"主动发言触发: {reason.value}")

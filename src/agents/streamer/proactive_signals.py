@@ -68,6 +68,14 @@ class ProactiveSignals:
         self._rundown = False
         self._game = False
 
+    def discard_rundown(self) -> None:
+        """丢弃待触发的流程单环节切换信号（不开轮、不保留）：开播抑制窗内丢弃开场复述信号用。
+
+        与 ``confirm`` 的确认消费不同：本动词在触发被窗口拦下时调用，信号不保留——
+        留着会在窗后补触发一次开场白，把重复从并发变成延迟而不是消灭它。
+        """
+        self._rundown = False
+
     # ----- 观测（非消费；测试与诊断用） -----
 
     @property

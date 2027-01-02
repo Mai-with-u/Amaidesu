@@ -281,6 +281,8 @@ class StreamerSessionEventsMixin:
             # 开播计数先加：上一场的下播回调若还在等道别那一轮，跑完后据此知道已经换场、不再清场
             self._live_guard.advance_epoch()
             self._live_active = True
+            # 开播装定规划器抑制窗：开场第一句归解说要点通道，窗口内计划复述类自醒被丢弃
+            self._arm_opening_planner_suppression()
             # 新开场开启【上次收尾】头两窗闸门，放在第一个 await 之前，避免开窗循环抢在初始化前读到旧状态；
             # 断线续播是同一场接回，不作为新开场重复灌上一场收尾
             self._opening_wrapup_active = not resumed
@@ -1066,6 +1068,7 @@ class StreamerSessionEventsMixin:
         self._live_active = False
         self._maintenance_active = False
         self._opening_wrapup_active = False
+        self._opening_suppress_until_ms = None
         # 准备下播随场次结束已由事实源（场次管理器）清零，这里刷新结束工具可见名单即可
         self._refresh_end_session_tool_visibility()
         self._reset_commentary_state()

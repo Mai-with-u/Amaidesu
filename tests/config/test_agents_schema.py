@@ -70,6 +70,7 @@ def test_streamer_defaults_are_the_full_package_config() -> None:
         streamer.game_lead_commentary_min_interval_ms,
     ) == (0, 75_000, 300_000, 8_000)
     assert streamer.game_wrapup_announcement_wait_ms == 30_000  # 收尾宣告等待上限默认 30 秒
+    assert streamer.opening_planner_suppress_ms == 30_000  # 开播规划器抑制窗口默认 30 秒
     assert not hasattr(streamer, "narrative")  # 叙事回放配置已随追加式历史退役
 
 
