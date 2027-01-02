@@ -339,6 +339,10 @@ class StreamerAgent(
         self._last_silence_nudge_ms: Optional[int] = None
         self._last_lead_sync_attempt_ms: int = 0
         self._last_recorded_handover_summary: str = ""
+        # 游戏侧收尾宣告（准备下播期间由主控游戏经 framework_commentary 提交并润色播出）：
+        # 暂存宣告原文供收尾轮触发时读取，到达信号唤醒正在等待宣告的进入收尾轮
+        self._game_wrapup_announcement: str = ""
+        self._game_wrapup_announcement_arrived = asyncio.Event()
         # 任务记录表引用：委派渲染的机器状态从这里查询（None 时 planner 降级只看交付语）
         self._task_records = task_records
         # 记录器（可选）：注入时接管下播清理时序（见 _finish_stream_end）

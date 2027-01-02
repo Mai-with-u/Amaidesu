@@ -985,6 +985,14 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
         required=("优先响应 `[直播间收尾]`", "不再新开目标"),
     ),
+    # === 场 115 收尾宣告失实（非事故，新功能防回归：收尾宣告的生成者在游戏侧） ===
+    PromptRule(
+        rule_id="game-lead-wrapup-announcement-in-own-context",
+        incident="非事故：场 115 头一批灌注合金失实——主播侧规划器按 56 字截断的速览写收尾词把铜锭转述成灌注合金；改为游戏 Agent 在自己上下文里生成收尾宣告",
+        summary="收到 [直播间收尾] 先提交一条收尾宣告要点（framework_commentary 带 wrapup_announcement=true，按目标回执原样讲清做成/拿到/未完），再停手待命。",
+        prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
+        required=("先提交一条本场的收尾宣告要点", "wrapup_announcement=true"),
+    ),
     # === LEAD_MODE_PROMPT_SECTION（场次 99 点数宣告链：find 可见数当全量宣告 + 即兴归因 + 要点与动作脱节） ===
     PromptRule(
         rule_id="lead-mode-count-claim-carries-uncertainty",

@@ -132,6 +132,8 @@ class CommentaryRequest(BaseModel):
     urgency: Literal["normal", "high"] = "normal"
     about_player: str = ""
     correction: bool = False
+    # 收尾宣告标记：准备下播期间只有带此标记的解说会转述给观众（普通解说仍被收尾守卫拒回）
+    wrapup_announcement: bool = False
     timestamp_ms: int = 0
     round_id: str = ""
 
@@ -854,6 +856,7 @@ class LeadCoordinator:
             urgency=request.urgency,
             about_player=request.about_player,
             correction=request.correction,
+            wrapup_announcement=request.wrapup_announcement,
             accepted=ack.accepted,
             spoken=ack.spoken,
             reason=ack.reason,
@@ -915,7 +918,7 @@ class LeadCoordinator:
 
         req = request if request.timestamp_ms > 0 else request.model_copy(update={"timestamp_ms": self._clock()})
         round_id = (req.round_id or "").strip()
-        bypass_round_guard = req.urgency == "high" or req.correction
+        bypass_round_guard = req.urgency == "high" or req.correction or req.wrapup_announcement
         same_round_hit = bool(round_id and self._last_spoken_commentary_round.get(caller_name) == round_id)
         used_normal_exempt = False
         # 同轮二连发防抖：同一游戏推理轮次已播报过解说时，普通重复/延续解说不再进入主播解说管线；

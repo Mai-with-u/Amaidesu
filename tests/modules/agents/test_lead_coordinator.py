@@ -1518,7 +1518,22 @@ async def test_framework_commentary_forwards_round_id_for_same_round_dedup_and_g
         assert len(received) == 2
         assert received[1].round_id == "mc_round_001"
 
-        # 4) 下一轮普通解说：round_id 变化后正常播报
+        # 4) 同轮收尾宣告（wrapup_announcement）：必达素材穿透防抖，标记原样透传给主播侧
+        announcement = await provider.invoke(
+            ToolInvocation(
+                tool_name="framework_commentary",
+                arguments={"summary": "这一场做好了营地围墙", "wrapup_announcement": True},
+                source="demo_game-react",
+                invoking_agent="demo_game",
+                round_id="mc_round_001",
+            )
+        )
+        assert announcement.success is True
+        assert announcement.structured_content["spoken"] is True
+        assert len(received) == 3
+        assert received[2].wrapup_announcement is True
+
+        # 5) 下一轮普通解说：round_id 变化后正常播报
         next_round = await provider.invoke(
             ToolInvocation(
                 tool_name="framework_commentary",
@@ -1530,8 +1545,8 @@ async def test_framework_commentary_forwards_round_id_for_same_round_dedup_and_g
         )
         assert next_round.success is True
         assert next_round.structured_content["spoken"] is True
-        assert len(received) == 3
-        assert received[2].round_id == "mc_round_002"
+        assert len(received) == 4
+        assert received[3].round_id == "mc_round_002"
     finally:
         await game.stop()
 
@@ -1835,10 +1850,11 @@ async def test_publish_wrapup_notice_forwards_only_in_game_lead_and_isolates_err
 
 
 async def test_commentary_rejected_during_wrapup_gate(fake_clock: Any) -> None:
-    """收尾守卫：准备下播激活期间游戏侧解说一律拒回（纠偏也不例外）；不在收尾照常受理。
+    """收尾守卫：准备下播激活期间游戏侧普通解说一律拒回（纠偏也不例外）；不在收尾照常受理。
 
     主播侧收尾强制决策轮已在出告别词，游戏侧再交解说会背靠背双告别（场 90
-    实证）；拒回文案引导收尾安排改入笔记。
+    实证）；拒回文案引导收尾安排改入笔记。例外：带 wrapup_announcement 标记的
+    收尾宣告放行——本场游戏事实的收尾内容由游戏 Agent 在自己上下文里生成。
     """
     bus = EventBus(enable_stats=False)
     mgr = AgentManager()
@@ -1882,6 +1898,25 @@ async def test_commentary_rejected_during_wrapup_gate(fake_clock: Any) -> None:
     # 拒回文案的记笔记指引由调用方 Agent 供给；未覆写的 Agent 退回基类默认文案（不含具体游戏工具名）
     assert "收尾" in blocked.error_message and "笔记工具" in blocked.error_message
     assert "minecraft_notebook" not in blocked.error_message
+
+    # 同一收尾状态下带 wrapup_announcement 标记的收尾宣告放行，标记透传给主播侧处理器
+    received: List[CommentaryRequest] = []
+
+    async def _recording_handler(req: CommentaryRequest) -> CommentaryAck:
+        received.append(req)
+        return CommentaryAck(accepted=True, spoken=True, reason="spoken")
+
+    coord.bind_commentary_handler(_recording_handler)
+    announced = await registry.invoke(
+        ToolInvocation(
+            tool_name="framework_commentary",
+            arguments={"summary": "这一场把围墙和熔炉都收好了", "wrapup_announcement": True},
+            source="solo_game-react",
+            invoking_agent="solo_game",
+        )
+    )
+    assert announced.success is True and announced.structured_content["spoken"] is True
+    assert len(received) == 1 and received[0].wrapup_announcement is True
 
     # 调用方覆写拒收提示后，拒回文案跟随其供给的指引
     game.wrapup_note_hint = lambda: "收尾安排请用测试笔记工具记录"  # type: ignore[method-assign]

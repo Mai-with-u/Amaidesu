@@ -640,6 +640,14 @@ class StreamerConfig(BaseConfig):
         description="游戏主控态下普通实况解说的最小出声间隔防抖（毫秒）",
         json_schema_extra={"x-ui-advanced": True},
     )
+    game_wrapup_announcement_wait_ms: int = Field(
+        title="游戏侧收尾宣告等待上限",
+        default=30_000,
+        ge=0,
+        description="进入准备下播后等待主控游戏提交收尾宣告的上限（毫秒）；等不到或为 0 时收尾轮"
+        "退回由规划器自行写收尾词，不卡收播",
+        json_schema_extra={"x-ui-advanced": True},
+    )
     rundown_id: str = Field(title="流程单 ID", default="", description="流程单 id（空 = 使用内置默认流程单）")
     planner_max_steps: int = Field(
         title="决策最大步数",

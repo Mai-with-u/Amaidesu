@@ -1348,7 +1348,7 @@ async def test_wrapup_forwards_notice_and_freezes_new_lead_handover(prompts: Any
     session_mgr = ActiveSessionStub(active_pk=1, wrapup_active_pk=None)
     env = make_streamer_lead_env(
         prompts,
-        sections={"lead_mode": "dynamic"},
+        sections={"lead_mode": "dynamic", "game_wrapup_announcement_wait_ms": 100},
         game=FakeAutonomousGameAgent(ready=True, yield_summary="收好了摊子"),
         round_executor=FakeRoundExecutor(result={"speech": "好，收尾开始"}),
         agent_kwargs={"session_manager": session_mgr},
@@ -1427,7 +1427,7 @@ async def test_wrapup_freezes_new_lead_handover_on_periodic_sync(prompts: Any) -
     session_mgr = ActiveSessionStub(active_pk=1, wrapup_active_pk=None)
     env = make_streamer_lead_env(
         prompts,
-        sections={"lead_mode": "dynamic"},
+        sections={"lead_mode": "dynamic", "game_wrapup_announcement_wait_ms": 100},
         game=FakeAutonomousGameAgent(ready=True, yield_summary="收好了摊子"),
         round_executor=FakeRoundExecutor(result={"speech": "好，收尾开始"}),
         agent_kwargs={"session_manager": session_mgr},

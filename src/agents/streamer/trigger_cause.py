@@ -132,6 +132,9 @@ class TriggerCause:
     source: TriggerSource = TriggerSource.TICK
     # 准备下播轮的相位；仅 kind 为 WRAPUP 时有值，其余触发种类一律 None
     wrapup_phase: Optional[TriggerWrapupPhase] = None
+    # 游戏侧已播出宣告的收尾词原文；仅准备下播进入轮且宣告已送达时有值，其余轮一律空串。
+    # 规划器据此知道本场游戏事实的收尾宣告已由游戏侧提交播出，不再从速览自行复述游戏事实
+    game_wrapup_announcement: str = ""
 
     def to_reason_string(self, *, proactive: bool) -> str:
         """派生对外观测字符串（``planner.decision.trigger_reason`` 等字段的原格式）。

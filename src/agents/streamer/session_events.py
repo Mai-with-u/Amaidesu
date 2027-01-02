@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from datetime import datetime
 from typing import (
     List,
@@ -74,6 +75,9 @@ _STREAM_END_SETTLE_WAIT_MS = 300_000
 
 # 下播收尾等最后几句台词写库落完的上限（毫秒）
 _STREAM_END_WRITE_WAIT_MS = 15_000
+
+# 等待游戏侧收尾宣告的轮询粒度（秒）：到点重查准备下播是否仍在进行（取消/场次结束即中止等待）
+_GAME_WRAPUP_ANNOUNCEMENT_POLL_S = 1.0
 
 # 续播重放游戏公屏时的身边距离门槛（格）：超出此距离且未点名主播的玩家发言视作远处旁听，不灌入规划器
 _RESUME_REPLAY_NEARBY_DISTANCE = 24.0
@@ -915,16 +919,28 @@ class StreamerSessionEventsMixin:
         payload: WrapupStatePayload,
         source: str,
     ) -> None:
-        """live.wrapup.started 回调：刷新结束工具可见名单、通知主控游戏，触发一轮进入收尾的强制决策。"""
+        """live.wrapup.started 回调：刷新结束工具可见名单、通知主控游戏，等游戏侧收尾宣告后触发进入收尾轮。
+
+        收尾宣告（本场游戏事实的收尾内容）由主控游戏 Agent 在自己上下文里生成并经既有解说
+        要点通道润色播出；进入收尾轮等它送达（有上限）再跑，宣告文本随触发原因带入本轮——
+        规划器按"游戏事实已由游戏侧宣告"的情境写直播业务收尾词。等不到（超时、通知未投递、
+        收尾被取消）退回现状：规划器在收尾轮自己写收尾词，不卡收播。
+        """
         del event_name, source
         self._refresh_end_session_tool_visibility()
+        self._clear_game_wrapup_announcement()
         # 游戏自主主控态下经协调器给当前主控游戏发收尾通知；主播主控态不发
         # （她用既有委派通道自己安排游戏收尾）
+        delivered = False
         if self._lead_coordinator is not None and self._lead_hooks_bound:
             delivered = self._lead_coordinator.publish_wrapup_notice(cancelled=False)
             self._logger.debug(f"准备下播通知投递主控游戏: delivered={delivered}")
         self._logger.info(f"场次 {payload.live_session_id} 进入准备下播：触发收尾决策轮")
         if not self._running:
+            return
+        announcement = await self._await_game_wrapup_announcement(requested=delivered)
+        if not self._is_wrapup_in_progress():
+            self._logger.info("等待游戏侧收尾宣告期间准备下播已取消或场次已结束，不再触发进入收尾轮")
             return
         await self._execute_round(
             [],
@@ -933,9 +949,39 @@ class StreamerSessionEventsMixin:
                 kind=TriggerKind.WRAPUP,
                 source=TriggerSource.LIVE_WRAPUP,
                 wrapup_phase=TriggerWrapupPhase.STARTED,
+                game_wrapup_announcement=announcement,
             ),
             proactive=True,
         )
+
+    async def _await_game_wrapup_announcement(self, *, requested: bool) -> str:
+        """等待游戏侧收尾宣告送达：已派发出发声返回宣告原文；未请求、超时或收尾中止返回空串。
+
+        仅在收尾通知已投递当前主控游戏时等待；等待期间准备下播被取消或场次结束立即中止。
+        上限 ``game_wrapup_announcement_wait_ms``（配置为 0 表示不等，收尾轮直接按现状执行）。
+        """
+        if not requested:
+            return ""
+        wait_s = max(0, int(self.typed_config.game_wrapup_announcement_wait_ms)) / 1000.0
+        if wait_s <= 0:
+            return ""
+        deadline = time.monotonic() + wait_s
+        while self._game_wrapup_announcement == "" and self._is_wrapup_in_progress():
+            remaining_s = deadline - time.monotonic()
+            if remaining_s <= 0:
+                self._logger.info(f"等待游戏侧收尾宣告超时（{int(wait_s * 1000)}ms），收尾轮退回由规划器自行写收尾词")
+                return ""
+            try:
+                await asyncio.wait_for(
+                    self._game_wrapup_announcement_arrived.wait(),
+                    timeout=min(remaining_s, _GAME_WRAPUP_ANNOUNCEMENT_POLL_S),
+                )
+            except asyncio.TimeoutError:
+                continue
+        if self._game_wrapup_announcement:
+            return self._game_wrapup_announcement
+        self._logger.info("等待游戏侧收尾宣告期间准备下播已取消或场次已结束，中止等待")
+        return ""
 
     async def _on_wrapup_cancelled(
         self,
@@ -949,6 +995,8 @@ class StreamerSessionEventsMixin:
         if self._lead_coordinator is not None and self._lead_hooks_bound:
             delivered = self._lead_coordinator.publish_wrapup_notice(cancelled=True)
             self._logger.debug(f"收尾取消通知投递主控游戏: delivered={delivered}")
+        # 唤醒可能正在等游戏侧收尾宣告的进入收尾轮：等待方复查准备下播状态后中止等待
+        self._game_wrapup_announcement_arrived.set()
         self._logger.info(f"场次 {payload.live_session_id} 取消准备下播：触发恢复决策轮")
         if not self._running:
             return

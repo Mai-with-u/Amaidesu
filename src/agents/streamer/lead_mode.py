@@ -392,6 +392,7 @@ class StreamerLeadModeMixin:
         self._commentary_gate.reset()
         self._enter_welcome.clear_activity()
         self._enter_welcome.clear_danger()
+        self._clear_game_wrapup_announcement()
 
     def _on_lead_changed(self, payload: AgentLeadChangedPayload) -> None:
         """动态主从状态变更监听：记录进入时刻、写入收权摘要，并在游戏故障被动降级时唤醒主播圆场。"""
@@ -530,7 +531,9 @@ class StreamerLeadModeMixin:
             self._logger.debug(f"处于候场或临时维护中，已拦截游戏实况解说: {summary[:40]!r}")
             return CommentaryAck(accepted=False, spoken=False, reason="maintenance_or_prelive")
 
-        bypass_debounce = req.urgency == "high" or req.correction
+        # 收尾宣告与突发高优、纠偏同样穿透防抖：它是收尾轮正在等待的必达素材，
+        # 距上次出声不足最小间隔时也要照常播出，否则收尾轮等不到、退回规划器自写
+        bypass_debounce = req.urgency == "high" or req.correction or req.wrapup_announcement
         suppress_death = getattr(self, "_suppress_duplicate_death_commentary", None)
         if not req.correction and req.urgency != "high" and callable(suppress_death) and suppress_death(summary):
             self._logger.info(f"同一死亡已由即时反应说明，普通解说不再重复: {summary[:40]!r}")
@@ -719,6 +722,10 @@ class StreamerLeadModeMixin:
             if admission.undelivered_in_flight(dispatched_utterance_id):
                 self._commentary_gate.release_round(reason="utterance_undelivered_in_flight", game=game_name)
                 return CommentaryAck(accepted=True, spoken=False, reason="utterance_undelivered")
+            # 收尾宣告已实际派发出发声：登记原文并唤醒等待中的进入收尾轮（未真正送达的
+            # 路径已在上面早退，不算已宣告）
+            if req.wrapup_announcement:
+                self._note_game_wrapup_announcement(summary)
             if admission.dedup_epoch_changed():
                 # 在途期间已发生死亡转折/主控切换/重置等释放事件：本句不锁定同轮去重，同步通知协调器防事后锁轮
                 admission.notify_coordinator_round_released(game=game_name, round_id=req_round_id)
@@ -749,3 +756,14 @@ class StreamerLeadModeMixin:
                 utterance_id=dispatched_utterance_id,
                 delivery_pending=True,
             )
+
+    def _note_game_wrapup_announcement(self, text: str) -> None:
+        """登记游戏侧已派发出发声的收尾宣告原文并唤醒等待中的进入收尾轮。"""
+        self._game_wrapup_announcement = (text or "").strip()
+        self._game_wrapup_announcement_arrived.set()
+        self._logger.info(f"已收到游戏侧收尾宣告: {self._game_wrapup_announcement[:60]}")
+
+    def _clear_game_wrapup_announcement(self) -> None:
+        """清空游戏侧收尾宣告暂存与到达信号；新一轮准备下播开始与场次边界各清一次防残留。"""
+        self._game_wrapup_announcement = ""
+        self._game_wrapup_announcement_arrived.clear()

@@ -488,6 +488,14 @@ class AgentControlProvider(BaseToolProvider):
                         "可直接穿透常规出声间隔防抖立即播报"
                     ),
                 },
+                "wrapup_announcement": {
+                    "type": "boolean",
+                    "description": (
+                        "可选：是否为本场收尾宣告（默认 false）。准备下播期间普通解说不转述给观众，"
+                        "只有带此标记的收尾宣告会转述：按回执原样讲清这一场做成了什么、拿到了什么、"
+                        "还有什么没做完，主播润色后播出；非收尾阶段的解说不要带此标记"
+                    ),
+                },
             },
             "required": ["summary"],
         }
@@ -777,9 +785,18 @@ class AgentControlProvider(BaseToolProvider):
                 success=False,
                 error_message="动态主从协调器未装配，解说通道不可用",
             )
-        # 收尾守卫：准备下播激活期间游戏侧解说一律拒回——主播侧收尾强制决策轮已在出
-        # 告别词，游戏侧再交解说会背靠背双告别（场 90 实证）；收尾交代改入笔记
+        # 收尾守卫：准备下播激活期间游戏侧普通解说一律拒回——主播侧收尾强制决策轮已在出
+        # 告别词，游戏侧再交解说会背靠背双告别（场 90 实证）；收尾交代改入笔记。
+        # 例外：带 wrapup_announcement 标记的收尾宣告放行——本场游戏事实的收尾内容
+        # 由游戏 Agent 在自己上下文里生成（它看得到完整回执），经主播润色播出
         caller_agent = (invoking_agent or "").strip() or (caller or "").strip().removesuffix("-react")
+        raw_wrapup_announcement = args.get("wrapup_announcement", False)
+        if isinstance(raw_wrapup_announcement, bool):
+            wrapup_announcement = raw_wrapup_announcement
+        elif isinstance(raw_wrapup_announcement, str):
+            wrapup_announcement = raw_wrapup_announcement.strip().lower() in ("true", "1", "yes")
+        else:
+            wrapup_announcement = bool(raw_wrapup_announcement)
         wrapup_active_fn = self.wrapup_active_provider
         if callable(wrapup_active_fn):
             try:
@@ -787,7 +804,7 @@ class AgentControlProvider(BaseToolProvider):
             except Exception as exc:  # noqa: BLE001 - 状态查询失败按不在收尾放行，不卡解说主链
                 logger.warning(f"收尾状态查询失败（按不在收尾放行）: {exc}")
                 in_wrapup = False
-            if in_wrapup:
+            if in_wrapup and not wrapup_announcement:
                 # 记笔记的指引由调用方（游戏侧）Agent 供给（MinecraftAgent 等子类覆写指向自己的笔记工具）；
                 # 调用方不在名册时退回基类默认文案（不含游戏工具名）
                 note_hint_agent = self.manager.get_agent_by_name(caller_agent)
@@ -797,7 +814,8 @@ class AgentControlProvider(BaseToolProvider):
                 return business_fail_result(
                     tool_name,
                     started_ms,
-                    f"直播已进入收尾，解说不再转述给观众；{note_hint}",
+                    f"直播已进入收尾，解说不再转述给观众；{note_hint}"
+                    "若这是本场的收尾宣告，请带上 wrapup_announcement=true 重新提交。",
                 )
         summary = str(args.get("summary", "") or "").strip()
         if not summary:
@@ -825,6 +843,7 @@ class AgentControlProvider(BaseToolProvider):
             urgency=urgency,  # type: ignore[arg-type]
             about_player=about_player,
             correction=correction,
+            wrapup_announcement=wrapup_announcement,
             timestamp_ms=started_ms,
             round_id=str(round_id or "").strip(),
         )

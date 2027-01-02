@@ -182,6 +182,13 @@ class ReferenceAssembler:
             return None
         return cause.wrapup_phase
 
+    def _round_game_wrapup_announcement(self) -> str:
+        """读取本轮已送达的游戏侧收尾宣告原文（仅宣告已送达的进入收尾轮有值，其余轮空串）。"""
+        cause = ROUND_TRIGGER_CAUSE.get()
+        if cause is None:
+            return ""
+        return (cause.game_wrapup_announcement or "").strip()
+
     def _has_delegable_game(self) -> bool:
         """是否存在能接收委派的游戏工具清单（游戏自主主控态下返回 False，不走委派路径）。"""
         if self._active_game_lead_agent() is not None:
@@ -323,12 +330,24 @@ class ReferenceAssembler:
                 "刚才的间隙不解释、不提及，不重新自我介绍或重新开场，也不必道歉。"
             )
         elif wrapup_phase is TriggerWrapupPhase.STARTED:
-            # 准备下播进入轮：收尾方式与节奏由她自行安排，收完时用结束工具收场
-            lines.append(
-                "【情境】运营已发起准备下播，本场进入收尾阶段：收尾的方式与节奏由你自行决定，"
-                "做完该做的收尾后，调用 streamer_end_session 结束本场。场次要等这一轮的话都说"
-                "出口之后才真正结束，所以收场的话和结束调用可以放在同一轮。"
-            )
+            game_announcement = self._round_game_wrapup_announcement()
+            if game_announcement:
+                # 游戏侧收尾宣告已送达并播出：本场游戏事实的收尾由游戏 Agent 在自己上下文里
+                # 生成（它看得到完整回执），这一轮只负责直播业务的收尾与结束流程
+                lines.append(
+                    "【情境】运营已发起准备下播，本场进入收尾阶段：本场游戏事实的收尾宣告已由游戏侧"
+                    f"提交播出——「{game_announcement}」。这一轮由你负责直播业务的收尾（向观众收束本场的话），"
+                    "游戏里做到哪、拿到了什么以刚才那句宣告为准；收尾的方式与节奏由你自行决定，"
+                    "做完该做的收尾后，调用 streamer_end_session 结束本场。场次要等这一轮的话都说"
+                    "出口之后才真正结束，所以收场的话和结束调用可以放在同一轮。"
+                )
+            else:
+                # 宣告未送达（主播主控态、超时或收尾侧未回应）：收尾词退回由规划器在本轮自己写
+                lines.append(
+                    "【情境】运营已发起准备下播，本场进入收尾阶段：收尾的方式与节奏由你自行决定，"
+                    "做完该做的收尾后，调用 streamer_end_session 结束本场。场次要等这一轮的话都说"
+                    "出口之后才真正结束，所以收场的话和结束调用可以放在同一轮。"
+                )
         elif wrapup_phase is TriggerWrapupPhase.CANCELLED:
             lines.append("【情境】刚才的准备下播已取消，直播继续：按此前的节奏正常推进即可。")
         elif wrapup_active:
@@ -518,6 +537,7 @@ class ReferenceAssembler:
         # 游戏那边此刻（含本轮决策前自动读取的现场速览）整块放在参考段最后：新读数离决策最近，
         # 不被前面已聊话题里的旧说法盖住；单槽工作便签紧邻其上（同处尾部动态区，不破坏前缀缓存）
         working_note_text = self._read_working_note()
+        wrapup_announced = wrapup_phase is TriggerWrapupPhase.STARTED and bool(self._round_game_wrapup_announcement())
         game_now_text = render_game_now(
             self.workbench.delegations,
             self.workbench.delegation_status_provider,
@@ -526,8 +546,10 @@ class ReferenceAssembler:
             current_ms,
             # 自醒轮不碰游戏话题：近期目标成败行是"已成/没成"状态断言的直接素材源，
             # 自醒思考窗用不上、留着只会诱发从游戏进展里找话说，整行不注入；
-            # 弹幕轮、主动窗等其他轮次照旧注入
-            include_goal_results=not self_wake_window,
+            # 宣告已送达的准备下播进入轮同样不注入：本场游戏事实已由游戏侧宣告播出，
+            # 速览行的截断读数再留在本轮只会诱发规划器把游戏事实复述一遍；
+            # 弹幕轮、主动窗与宣告未送达的收尾轮（规划器自写收尾词需要它）照旧注入
+            include_goal_results=not self_wake_window and not wrapup_announced,
         )
 
         if not self._context_enabled:

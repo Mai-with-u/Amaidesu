@@ -2003,10 +2003,11 @@ def test_format_rundown_nudge_notice_with_next_segment_and_last_segment() -> Non
 
 
 def test_format_wrapup_notice_uses_distinct_prefixes() -> None:
-    """进入与取消两种通知前缀可区分；进入通知要求停手待命且不再鼓励向直播间解说。
+    """进入与取消两种通知前缀可区分；进入通知先请求收尾宣告再要求停手待命。
 
-    旧文案"可调用一次 framework_commentary"会促成游戏侧与主播侧告别词
-    背靠背双告别（场 90 实证）；收尾安排改引导进笔记。
+    收尾宣告（本场游戏事实的收尾内容）由游戏 Agent 在自己上下文里生成，经
+    framework_commentary 带 wrapup_announcement 标记提交、主播润色播出；其余
+    普通解说仍被收尾守卫拒回，不与主播侧告别词背靠背双告别（场 90 实证）。
     """
     enter = format_wrapup_notice(cancelled=False)
     cancel = format_wrapup_notice(cancelled=True)
@@ -2015,7 +2016,15 @@ def test_format_wrapup_notice_uses_distinct_prefixes() -> None:
     assert "收尾" in enter and "取消" in cancel
     assert "停手待命" in enter and "不再新开目标" in enter
     assert "minecraft_notebook" in enter
-    assert "framework_commentary" not in enter
+    assert "wrapup_announcement=true" in enter, "进入通知请求带标记的收尾宣告要点"
+    assert "按目标回执原样讲清" in enter, "宣告素材以回执为准"
+
+
+def test_wrapup_announcement_requested_in_lead_prompt_section() -> None:
+    """主控期收尾规则要求先提交收尾宣告再停手待命；普通解说仍不转述给观众。"""
+    assert "先提交一条本场的收尾宣告要点" in LEAD_MODE_PROMPT_SECTION
+    assert "wrapup_announcement=true" in LEAD_MODE_PROMPT_SECTION
+    assert "除这条收尾宣告外的其余解说不转述给观众" in LEAD_MODE_PROMPT_SECTION
 
 
 async def test_receive_wrapup_notice_enqueues_and_wakes_lead_loop(fake_clock: Any) -> None:

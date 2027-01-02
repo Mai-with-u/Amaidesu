@@ -153,6 +153,7 @@ class AgentLeadCommentaryPayload(BasePayload):
         urgency: 紧迫度（normal / high 等，供控制台排序标色）
         about_player: 解说涉及的游戏玩家标识（未涉及为空串）
         correction: 是否为对先前解说的更正
+        wrapup_announcement: 是否为收尾宣告（准备下播期间游戏侧提交的本场游戏事实收尾要点）
         accepted: 是否受理成功（转交主播发言管线）
         spoken: 受理后是否已实际成为主播发言（受理成功但未播出的中间态为 False）
         reason: 未受理时的失败码说明（not_in_lead / no_commentary_handler / handler_error 等）
@@ -166,6 +167,10 @@ class AgentLeadCommentaryPayload(BasePayload):
     urgency: str = Field(default="normal", description="紧迫度（normal / high 等）")
     about_player: str = Field(default="", description="解说涉及的游戏玩家标识；未涉及为空串")
     correction: bool = Field(default=False, description="是否为对先前解说的更正")
+    wrapup_announcement: bool = Field(
+        default=False,
+        description="是否为收尾宣告（准备下播期间游戏侧提交的本场游戏事实收尾要点；普通解说为 False）",
+    )
     accepted: bool = Field(..., description="是否受理成功（转交主播发言管线）")
     spoken: bool = Field(default=False, description="受理后是否已实际成为主播发言")
     reason: str = Field(default="", description="未受理时的失败码说明；受理成功为空串")
