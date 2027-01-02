@@ -16,8 +16,9 @@ from __future__ import annotations
 import re
 from collections import deque
 from dataclasses import dataclass
-from typing import Deque, List, Optional, Sequence
+from typing import Any, Deque, List, Mapping, Optional, Sequence
 
+from src.modules.agents.delegation_text import own_words_of
 from src.modules.agents.lead import LeadHandoverContext, SELF_CHAT_ECHO_SOURCE
 
 __all__ = [
@@ -25,6 +26,7 @@ __all__ = [
     "LEAD_HANDOVER_BRIEF_PREFIX",
     "LEAD_HANDOVER_BRIEF_TASK_ENTRY",
     "LEAD_MODE_PROMPT_SECTION",
+    "LEGACY_DELEGATIONS_NOTICE_PREFIX",
     "MAX_IDLE_TODO_NUDGE_ITEMS",
     "MAX_SELF_CHAT_ECHOES",
     "MAX_SPOKEN_ARCHIVE",
@@ -43,6 +45,7 @@ __all__ = [
     "format_idle_todo_nudge_notice",
     "format_lead_handover_brief",
     "format_lead_idle_wakeup_notice",
+    "format_legacy_delegations_notice",
     "format_open_todos_clause",
     "format_rundown_nudge_notice",
     "format_rundown_update_notice",
@@ -72,6 +75,9 @@ PACING_NUDGE_PREFIX = "[节奏提醒]"
 # 准备下播通知（进入/取消）的消息前缀（入队与出队识别共用）
 WRAPUP_NOTICE_PREFIX = "[直播间收尾]"
 WRAPUP_CANCELLED_NOTICE_PREFIX = "[直播间收尾取消]"
+# 待处置遗留委派在尾部任务状态里的可读段落抬头
+LEGACY_DELEGATIONS_NOTICE_PREFIX = "[待处置的遗留委派]"
+_MAX_LEGACY_DELEGATION_CHARS = 160
 # 久静提醒升级阈值：自上次实际开口以来连续第 2 次提醒，或累计静默达到 150 秒时升级为久静提醒
 PROLONGED_SILENCE_NUDGE_COUNT = 2
 PROLONGED_SILENCE_MS = 150_000
@@ -102,6 +108,7 @@ LEAD_MODE_PROMPT_SECTION = """
 当前由你自主主控本段游戏节奏，直播间主播处于轻从侧负责观众互动与统一口播，不再逐条向你下达委派单。以下规则在主控期内优先于上文中的委派交付与上报规则：
 
 - **自主规划与持续推进**：围绕 `[主控交接简报]` 与最新的 `[流程单切换]` 目标、当前存档工作笔记与现场情况，自主拆解阶段任务并用 `minecraft_todo` 维护推进清单，把跨阶段关键结论记进 `minecraft_notebook`。做完一个小目标后继续推进下一项待办或自主开展合理的下一步探索，不要因为完成一步就停工等待外部指令；同伴已经明确放权交给你做的事项，在许可边界内的局部调整与试错直接动手推进，做出结果或遇实质取舍再同步，不必每步先征求许可；当有后台目标在跑、炉子在烧或确实暂无行动需求时，不调工具自然结束本轮等待事件唤醒即可，不要做无意义的重复读取。
+- **自主处置遗留委派**：任务状态里出现 `[待处置的遗留委派]` 或 `game_work.interrupted` 时，里面是之前排进来、因切入自主主控或跨场中断而留在待办里的委派，是否继续做由你自己决定：确认已经做完的直接用 `minecraft_report(kind="delegation_done", task_id="编号", content="简短说明")` 结掉，确认不再需要或作废的用 `minecraft_report(kind="delegation_cancel", task_id="编号", content="简短说明")` 销掉，还要做的转进你自己的待办 `minecraft_todo` 按自己的节奏推进，做完或确认放弃后再按编号结掉；这类结单只更新委派记录、不会念给观众听，也不打断当前主控推进，需要向观众交代进展仍走 `framework_commentary`。
 - **待办清单只放现在就能动手做完的活**：`minecraft_todo` 里的每一条，都是当下用现有工具就能开工并干完的事。答应出去的事按现状归置：当场做得完的交付（把东西放进对方收得到的箱子、笔记里记下放在哪）这一轮直接办完，办完即从待办销掉；要等对方上线或回话才办得成的，交给承诺与便条的既有记录，需要到时想起的核对点写进 `minecraft_notebook`——对方的消息一到就带着前因，照着接上就行；要等条件成熟的（炉子在烧、材料没凑齐），用计时挂个到点叫醒、细节记进笔记，到点照着笔记办。
 - **跨场记忆检索与钉住规矩**：主控期需要查过往场次的经历、承诺、社交事实或本场已发生的记录时，可按关键词调用 `memory_recall` 核实；遇到同伴明确交代的共用设施流程、领地与工具禁忌，或本场同伴当面明确拒绝的事项时，及时用 `minecraft_rules` 增量钉住（长期规矩按存档持久保留，本场临时拒绝随场次结束自动清空），钉住的条目常驻每轮上下文，覆写笔记或较早记录移出都不会让它遗失。
 - **申请获取前先核对背包**：下达 `obtain` 获取工具、装备或单件设备前，若近期背包快照已过时或不确定当前持有情况，先核对最新 `maicraft_observe(what=self)` 确认确实缺少再下单。
@@ -367,6 +374,38 @@ def format_lead_handover_brief(
         "- 行动口径：请结合下方 [开局资料] 与已有待办/笔记自主决定下一步；直接用 chat 回应游戏内玩家，有值得分享的转折或成果再调 framework_commentary。"
     )
     return "\n".join(lines)
+
+
+def format_legacy_delegations_notice(items: Sequence[Mapping[str, Any]]) -> str:
+    """把待处置的遗留委派列表渲染为紧凑可读段落，让编号、内容与处置方式一眼对应。"""
+    if not items:
+        return ""
+    lines: List[str] = [
+        f"{LEGACY_DELEGATIONS_NOTICE_PREFIX}（之前排进来、因切入自主主控或跨场中断而留在待办里的委派，由你自己决定怎么处理："
+        '确认已经做完的直接用 minecraft_report(kind="delegation_done", task_id="编号", content="简短说明") 结掉，'
+        '确认不再需要或作废的用 minecraft_report(kind="delegation_cancel", task_id="编号", content="简短说明") 销掉，'
+        "还要做的转进你自己的待办 minecraft_todo 按自己的节奏推进，做完或确认放弃后再按编号结掉）"
+    ]
+    for item in items:
+        task_id = str(item.get("task_id") or "").strip()
+        if not task_id:
+            continue
+        raw_instruction = str(item.get("instruction") or "").strip()
+        concise = " ".join(own_words_of(raw_instruction).split()) or "（无指令原文）"
+        if len(concise) > _MAX_LEGACY_DELEGATION_CHARS:
+            concise = concise[: _MAX_LEGACY_DELEGATION_CHARS - 1].rstrip() + "…"
+        extras: List[str] = []
+        shelved_progress = " ".join(str(item.get("shelved_progress") or "").split())
+        if shelved_progress:
+            extras.append(f"上次进度：{shelved_progress[:80]}")
+        raw_progress = item.get("progress")
+        if isinstance(raw_progress, Sequence) and not isinstance(raw_progress, (str, bytes)):
+            notes = [" ".join(str(note).split()) for note in raw_progress if str(note).strip()]
+            if notes:
+                extras.append("已记进展：" + "；".join(notes[:3]))
+        suffix = f"（{'；'.join(extras)}）" if extras else ""
+        lines.append(f"- {task_id}：{concise}{suffix}")
+    return "\n".join(lines) if len(lines) > 1 else ""
 
 
 def format_rundown_update_notice(

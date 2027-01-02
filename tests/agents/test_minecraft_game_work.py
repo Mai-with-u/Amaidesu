@@ -488,3 +488,69 @@ def test_late_details_update_unread_facts_without_second_settlement():
     assert not work.claim_finished(run)
     work.acknowledge(work.notices())
     assert not work.notices()
+
+
+async def test_checkpoint_terminal_and_clear_delegation_prune_interrupted_and_persist(tmp_path):
+    """遗留委派写终态或主动清理后，待办恢复清单与中断清单同步移除并落盘，重启不再恢复。"""
+    from src.modules.storage.database import SQLiteDatabase
+
+    from src.agents.minecraft.delegation_records import DelegationRecords
+
+    db = SQLiteDatabase(tmp_path / "interrupted.db")
+    await db.initialize()
+    try:
+        records = TaskRecords()
+        work = GameWork(db.game_work)
+        assert work.visit(VISIT)
+        book = DelegationRecords(task_tracker=TaskTracker(ToolRegistry(), records), agent_name="minecraft")
+        book.checkpoint_for(work.checkpoint)
+        for task_id, instruction in (
+            ("deleg_wall", "把画墙补完整"),
+            ("deleg_extra", "修一下路灯"),
+        ):
+            records.register(
+                task_id=task_id,
+                source="agent",
+                tool="framework_delegate",
+                provider="framework",
+                initiator="streamer",
+                executor="minecraft",
+                status="queued",
+                snapshot={"instruction": instruction, "deliveries": 1, "shelved_at_ms": 1000},
+            )
+        work.interrupt(book.interrupted())
+        assert book.suspend() == 2
+        assert await work.flush()
+
+        # 模拟进程重启恢复：两条遗留委派都在 board 与 interrupted 中
+        recovered = GameWork(db.game_work)
+        await recovered.restore()
+        assert recovered.visit(VISIT)
+        book2 = DelegationRecords(task_tracker=TaskTracker(ToolRegistry(), records), agent_name="minecraft")
+        book2.checkpoint_for(recovered.checkpoint)
+        book2.restore(recovered.board())
+        assert [item["task_id"] for item in recovered.board()] == ["deleg_wall", "deleg_extra"]
+        assert [item["task_id"] for item in recovered.interrupted_records()] == ["deleg_extra", "deleg_wall"]
+        assert len(recovered.snapshot()["interrupted"]) == 2
+
+        # 路径 1：通过 TaskRecords 写终态 → checkpoint 自动同步移除 board 与 interrupted
+        records.update("deleg_wall", "succeeded", summary="游戏侧自行确认已完成：画墙已补完")
+        assert [item["task_id"] for item in recovered.board()] == ["deleg_extra"]
+        assert [item["task_id"] for item in recovered.interrupted_records()] == ["deleg_extra"]
+
+        # 路径 2：直接 clear_delegation（覆盖无 task_tracker 降级或直接清中断清单）→ 同步清空并删键
+        assert recovered.clear_delegation("deleg_extra") is True
+        assert recovered.board() == []
+        assert recovered.interrupted_records() == []
+        assert "interrupted" not in recovered.snapshot()
+        assert await recovered.flush()
+
+        # 再次冷重启：两条遗留委派都不再恢复
+        final = GameWork(db.game_work)
+        await final.restore()
+        assert final.visit(VISIT)
+        assert final.board() == []
+        assert final.interrupted_records() == []
+        assert "interrupted" not in final.snapshot()
+    finally:
+        await db.close()

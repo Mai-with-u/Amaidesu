@@ -23,7 +23,15 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from src.modules.agents.delegation_board import SHELVED_AT_KEY, SHELVED_PROGRESS_KEY
 from src.modules.logging import get_logger
-from src.modules.tools.tasks import REPLY_NOTE_AT_KEY, REPLY_NOTE_KEY
+from src.modules.tools.tasks import (
+    DELIVERED_TASK_STATES,
+    REPLY_NOTE_AT_KEY,
+    REPLY_NOTE_KEY,
+    TASK_CANCELLED,
+    TASK_SUCCEEDED,
+)
+
+_SELF_SETTLE_STATUSES = frozenset({TASK_SUCCEEDED, TASK_CANCELLED})
 
 __all__ = [
     "DelegationRecords",
@@ -64,6 +72,10 @@ class DelegationRecords:
 
     def _framework_task_records(self) -> Optional[Any]:
         return getattr(self._task_tracker, "task_records", None)
+
+    def task_records(self) -> Optional[Any]:
+        """公开返回框架任务记录表（未装配任务基建时为 None）。"""
+        return self._framework_task_records()
 
     # ----- 受理与批内生命周期 -----
 
@@ -149,6 +161,89 @@ class DelegationRecords:
         """查已落终态委派的结果（succeeded/failed/cancelled）；未落过终态或仍在追踪返回 None。"""
         status = self._settled_statuses.get(task_id)
         return str(status) if status else None
+
+    def pending_delegations(self, *, include_shelved: bool = False) -> List[Dict[str, Any]]:
+        """列出名下未在手执行的遗留委派（不含当前批次追踪的在手委派）。
+
+        ``include_shelved=True`` 用于游戏自主主控态：包含切入主控前搁下的委派与跨场恢复的中断委派；
+        ``include_shelved=False`` 用于非主控态：仅包含带中断标记的跨场遗留委派，不触碰主播正常排队中的待办。
+        """
+        records = self._framework_task_records()
+        if records is None:
+            return []
+        tracked = set(self._batch_ids) | set(self._finished_ids)
+        pending: List[Dict[str, Any]] = []
+        for task_id in records.active_task_ids():
+            if task_id in tracked:
+                continue
+            record = records.get(task_id)
+            if record is None or record.source != "agent" or record.executor != self._agent_name:
+                continue
+            if record.status in DELIVERED_TASK_STATES:
+                continue
+            snapshot = record.snapshot if isinstance(record.snapshot, dict) else {}
+            is_interrupted = record.status == "interrupted" or bool(snapshot.get("interrupted"))
+            if not include_shelved and not is_interrupted:
+                continue
+            raw_progress = snapshot.get("game_progress_notes")
+            progress = list(raw_progress) if isinstance(raw_progress, list) else []
+            pending.append(
+                {
+                    "task_id": task_id,
+                    "instruction": str(snapshot.get("instruction") or ""),
+                    "status": record.status,
+                    "progress": progress,
+                    "shelved_progress": str(snapshot.get("shelved_progress") or ""),
+                }
+            )
+        return pending
+
+    def inspect_settle_target(self, task_id: str) -> Dict[str, Any]:
+        """核对指定编号是否可按遗留委派自行结单，返回结构化判定结果供调用方细化报错。"""
+        settled = self.settled_status(task_id)
+        if settled is not None:
+            return {"eligible": False, "reason": "already_terminal", "status": settled}
+        if task_id in self._batch_ids or task_id in self._finished_ids:
+            return {"eligible": False, "reason": "in_hand"}
+        records = self._framework_task_records()
+        record = records.get(task_id) if records is not None else None
+        if record is None:
+            return {"eligible": True, "in_records": False, "interrupted": False}
+        if record.source == "provider":
+            return {"eligible": False, "reason": "provider_goal"}
+        if record.source != "agent" or record.executor != self._agent_name:
+            return {"eligible": False, "reason": "wrong_executor"}
+        if record.status in DELIVERED_TASK_STATES:
+            return {"eligible": False, "reason": "in_hand"}
+        snapshot = record.snapshot if isinstance(record.snapshot, dict) else {}
+        is_interrupted = record.status == "interrupted" or bool(snapshot.get("interrupted"))
+        return {"eligible": True, "in_records": True, "record": record, "interrupted": is_interrupted}
+
+    def settle_pending(self, task_id: str, status: str, *, summary: str) -> bool:
+        """按编号把一条不在手执行的遗留委派写成终态（succeeded 或 cancelled），并留存终态结果。
+
+        已在当前批次追踪清单内或已落终态时拒绝写入并返回 False；无任务基建时仅登记终态缓存，
+        持久化清单由调用方经 ``GameWork.clear_delegation`` 同步移除。
+        """
+        if status not in _SELF_SETTLE_STATUSES:
+            raise ValueError(f"遗留委派结单状态只能是 succeeded 或 cancelled（收到 {status!r}）")
+        if task_id in self._batch_ids or task_id in self._finished_ids:
+            return False
+        if task_id in self._settled_statuses:
+            return False
+        records = self._framework_task_records()
+        if records is not None:
+            record = records.get(task_id)
+            if record is not None:
+                if (
+                    record.source != "agent"
+                    or record.executor != self._agent_name
+                    or record.status in DELIVERED_TASK_STATES
+                ):
+                    return False
+                records.update(task_id, status, summary=summary)
+        self._settled_statuses[task_id] = status
+        return True
 
     def hold(self, reason: str) -> None:
         """委派停在待定夺：记录 ``waiting_for_decision``，追踪清单保留（批次重启时重写 running）。"""

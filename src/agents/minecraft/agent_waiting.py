@@ -29,7 +29,10 @@ from src.agents.minecraft.glance import (
     visible_nearby_player_names,
 )
 from src.agents.minecraft.known_places import KNOWN_PLACES_KEY, build_known_places_catalog
-from src.agents.minecraft.lead_mode import LEAD_HANDOVER_BRIEF_TASK_ENTRY
+from src.agents.minecraft.lead_mode import (
+    LEAD_HANDOVER_BRIEF_TASK_ENTRY,
+    format_legacy_delegations_notice,
+)
 from src.agents.minecraft.maicraft import (
     OBSERVE,
     MaicraftReply,
@@ -412,12 +415,18 @@ class WaitingMixin:
         def render() -> List[Dict[str, Any]]:
             if ref := history.references():
                 facts["history"] = ref
-            if not facts:
+            legacy_delegations = self._pending_legacy_delegations()
+            if not facts and not legacy_delegations:
                 return tail
+            parts: List[str] = []
+            if facts:
+                parts.append("[当前任务状态]\n" + json_text(facts))
+            if legacy_delegations:
+                parts.append(format_legacy_delegations_notice(legacy_delegations))
             return [
                 {
                     "role": "user",
-                    "content": "[当前任务状态]\n" + json_text(facts),
+                    "content": "\n\n".join(parts),
                     STATE_KEY: True,
                     "_transient_state": True,
                 },

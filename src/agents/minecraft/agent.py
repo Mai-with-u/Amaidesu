@@ -416,6 +416,7 @@ class MinecraftAgent(
             state=self._mc_state,
             clock_ms=self._wall_clock_ms,
             report_callback=self._handle_report,
+            delegation_settle_callback=self._settle_legacy_delegation_report,
             glance_reader=self._glance,
             chat_sender=self._send_streamer_chat,
             skill_reader=self._skill_support.read_skill if skill_library is not None else None,

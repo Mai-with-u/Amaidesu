@@ -135,6 +135,23 @@ STREAMER_LEAD_GUIDE = (
 # 上报回调形态：kind/content/scene 入参 → 拒绝原因（None=受理）。
 # 拒绝语义（交付门禁）由 Agent 侧判定——工具层只透传结果。
 ReportCallback = Callable[[str, str, str], Awaitable[Optional[str]]]
+# 遗留委派自行结单回调形态：kind（delegation_done/delegation_cancel）、task_id、content → 结构化回执。
+DelegationSettleCallback = Callable[[str, str, str], Awaitable[Dict[str, Any]]]
+
+REPORT_KIND_DELIVERY = "delivery"
+REPORT_KIND_ESCALATION = "escalation"
+REPORT_KIND_DELEGATION_DONE = "delegation_done"
+REPORT_KIND_DELEGATION_CANCEL = "delegation_cancel"
+REPORT_KINDS: tuple[str, ...] = (
+    REPORT_KIND_DELIVERY,
+    REPORT_KIND_ESCALATION,
+    REPORT_KIND_DELEGATION_DONE,
+    REPORT_KIND_DELEGATION_CANCEL,
+)
+LEGACY_SETTLE_REPORT_KINDS: tuple[str, ...] = (
+    REPORT_KIND_DELEGATION_DONE,
+    REPORT_KIND_DELEGATION_CANCEL,
+)
 
 # 局部工具可见名单（按声明名）：本地件只有 minecraft 自己可见；get_work_log
 # 与 glance 是主播的读服务。list_tools 逐 spec 盖到 ``visible_to`` 字段。
@@ -305,35 +322,46 @@ def build_rules_spec() -> ToolSpec:
 
 
 def build_report_spec() -> ToolSpec:
-    """``minecraft_report`` 工具规格——上报通道（玩家→主播，交付/升级）"""
+    """``minecraft_report`` 工具规格——上报通道（玩家→主播，交付/升级/遗留委派自行结单）"""
     return ToolSpec(
         name="report",
         description=(
-            "把经历讲回直播间（游戏经历→直播间唯一发声出口）。两种："
-            "kind=delivery 交付总结——本次目标要的结果真的达成时必发一次（中途不发）；"
-            "拿别的东西顶替、只做了一部分都不算交付。"
-            "kind=escalation 升级决策——至少试过两种实质不同的办法仍不行，或缺关键信息/需授权时发；"
-            "content 写清试过什么、各自为什么不行、下一步打算和需要定夺什么。"
-            "绝大多数困难自己解决（换路线/换策略/先做前置），能不打断直播就不打断。发完 escalation 后停止行动，静默等待回复。"
+            "把经历讲回直播间（游戏经历→直播间唯一发声出口），或按编号结掉待处理清单里遗留的委派。四种 kind："
+            "kind=delivery 交付总结——当前在手委派要的结果真的达成时必发一次（中途不发），"
+            "拿别的东西顶替、只做了一部分都不算交付；"
+            "kind=escalation 升级决策——至少试过两种实质不同的办法仍不行，或缺关键信息/需授权时发，"
+            "content 写清试过什么、各自为什么不行、下一步打算和需要定夺什么，发完停止行动静默等待回复；"
+            "kind=delegation_done 按编号确认之前搁下或跨场遗留的委派已经做完（须传 task_id，仅更新委派记录，不结束当前轮次）；"
+            "kind=delegation_cancel 按编号把之前搁下或跨场遗留且已不再需要或作废的委派销掉（须传 task_id，仅更新委派记录，不结束当前轮次）。"
+            "绝大多数困难自己解决（换路线/换策略/先做前置），能不打断直播就不打断。"
         ),
         parameters_schema={
             "type": "object",
             "properties": {
                 "kind": {
                     "type": "string",
-                    "enum": ["delivery", "escalation"],
-                    "description": "delivery=交付总结；escalation=升级决策（发后停止等待）",
+                    "enum": list(REPORT_KINDS),
+                    "description": (
+                        "delivery=交付当前在手委派；escalation=升级决策（发后停止等待）；"
+                        "delegation_done=按编号确认遗留委派已完成；delegation_cancel=按编号作废不再需要的遗留委派"
+                    ),
+                },
+                "task_id": {
+                    "type": "string",
+                    "description": "仅 kind=delegation_done 或 delegation_cancel 时必填：要结掉的遗留委派编号（原样填写清单里的 task_id）",
                 },
                 "content": {
                     "type": "string",
                     # 归属字段（whose、last_modified_by）只交代东西是谁放的、不拦截动作；动了别人的东西如实说一声，
                     # 真遇上服务器领地或已圈地盘拒绝时照结果转述，不猜是谁、不替别人编用意
                     "description": (
-                        "要念给观众听的几句话，用第一人称：我做成了什么、没做成什么、卡在哪、需要定什么；不提指令来源与委派过程这类分工说法，任务号也不写。"
+                        "kind=delivery/escalation 时为要念给观众听的几句话，用第一人称：我做成了什么、没做成什么、卡在哪、需要定什么；"
+                        "不提指令来源与委派过程这类分工说法，任务号也不写。"
                         "坐标、观察编号、证据清单和操作流水不写进来；要长期记住的地点用 remember 记，"
                         "其余需要留存的记进 notebook。"
                         "容器与方块的归属是事实说明：动了别人放的东西（whose=player）在总结里如实提一句动了谁的什么；"
-                        "真遇上服务器领地或地盘规则拒收时照结果原样转述，结果没写是谁就不点名，不替别人编动作和用意"
+                        "真遇上服务器领地或地盘规则拒收时照结果原样转述，结果没写是谁就不点名，不替别人编动作和用意。"
+                        "kind=delegation_done/delegation_cancel 时为简短内部备注：说明为何确认已完成或不再需要（仅记入委派记录，不会念给观众听）"
                     ),
                 },
                 "scene": {"type": "string", "description": "可选场景补充（坐标/区块等上下文）"},
@@ -346,10 +374,53 @@ def build_report_spec() -> ToolSpec:
             "type": "object",
             "properties": {
                 "reported": {"type": "boolean"},
+                "settled": {"type": "boolean"},
                 "kind": {"type": "string"},
+                "task_id": {"type": "string"},
+                "status": {"type": "string"},
+                "remaining_task_ids": {"type": "array", "items": {"type": "string"}},
             },
         },
     )
+
+
+def project_lead_report_definition(
+    definition: Dict[str, Any],
+    pending_task_ids: Sequence[str],
+) -> Dict[str, Any]:
+    """主控态存在待处置遗留委派时，把 minecraft_report 工具定义收窄为仅按编号结单的形态。
+
+    返回独立副本而不改原定义：主控期不暴露 delivery/escalation，避免与 framework_commentary 混淆，
+    只开放 delegation_done / delegation_cancel 两个结单分支并列出当前待处理编号。
+    """
+    task_id_list = [str(tid).strip() for tid in pending_task_ids if str(tid).strip()]
+    pending_hint = f"（当前待处理：{', '.join(task_id_list)}）" if task_id_list else ""
+    return {
+        **definition,
+        "description": (
+            "仅用于按编号结掉待处理清单里的遗留委派（主控期向观众说明进展请用 framework_commentary，不用本工具交付或请示）。"
+            "确认已经做完用 kind=delegation_done，确认不再需要或作废用 kind=delegation_cancel，均须传对应编号 task_id。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": list(LEGACY_SETTLE_REPORT_KINDS),
+                    "description": "delegation_done=确认该遗留委派已完成；delegation_cancel=确认该遗留委派不再需要或作废",
+                },
+                "task_id": {
+                    "type": "string",
+                    "description": f"要结掉的遗留委派编号，原样填写待处理清单里的 task_id{pending_hint}",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "简短内部备注：写清为何确认已完成或不再需要（仅记入委派记录，不会念给观众听）",
+                },
+            },
+            "required": ["kind", "task_id", "content"],
+        },
+    }
 
 
 def build_get_work_log_spec() -> ToolSpec:
@@ -690,6 +761,8 @@ class MinecraftToolProvider(GameToolProvider):
     # 注入时钟（毫秒）：笔记覆盖写时盖章"最近改写时刻"用（未注入不盖章，时刻保持 0）
     clock_ms: Optional[Callable[[], int]] = None
     report_callback: Optional[ReportCallback] = None
+    # 按编号自行结掉遗留委派的回调（由 Agent 注入；仅写委派记录并同步清理持久化中断清单）
+    delegation_settle_callback: Optional[DelegationSettleCallback] = None
     # 主播看一眼：由 Agent 读观察并精简成叙事视图（未注入时不提供该工具）
     glance_reader: Optional[Callable[[], Awaitable[Dict[str, Any]]]] = None
     # 主播直发游戏公屏：由 Agent 复用自己的 chat 能力执行器并确认交出去（未注入时不提供该工具）
@@ -1055,12 +1128,37 @@ class MinecraftToolProvider(GameToolProvider):
             return unavailable_snapshot(f"读取失败：{exc}")
 
     async def _invoke_report(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        kind = str(args.get("kind", ""))
-        if kind not in ("delivery", "escalation"):
-            return {"success": False, "error": "kind 必须是 delivery 或 escalation"}
+        kind = str(args.get("kind", "")).strip()
+        if kind not in REPORT_KINDS:
+            return {
+                "success": False,
+                "error": "kind 必须是 delivery、escalation、delegation_done 或 delegation_cancel",
+            }
         content = str(args.get("content", "")).strip()
         if not content:
             return {"success": False, "error": "report 需要 content 字符串"}
+        task_id = str(args.get("task_id") or "").strip()
+        if kind in LEGACY_SETTLE_REPORT_KINDS:
+            if not task_id:
+                return {
+                    "success": False,
+                    "error": f"{kind} 需要 task_id（填写待处理清单里的遗留委派编号）",
+                    "kind": kind,
+                }
+            if self.delegation_settle_callback is None:
+                return {
+                    "success": False,
+                    "error": "当前未装配委派结单处理器，无法按编号结单",
+                    "kind": kind,
+                    "task_id": task_id,
+                }
+            return await self.delegation_settle_callback(kind, task_id, content)
+        if task_id:
+            return {
+                "success": False,
+                "error": "delivery / escalation 不接受 task_id；按编号结掉遗留委派请改用 kind=delegation_done 或 kind=delegation_cancel",
+                "kind": kind,
+            }
         scene = str(args.get("scene", ""))
         if self.report_callback is not None:
             rejection = await self.report_callback(kind, content, scene)
@@ -1083,9 +1181,17 @@ __all__ = [
     "build_chat_send_spec",
     "build_skill_tool_spec",
     "build_report_spec",
+    "project_lead_report_definition",
     "build_problem_feedback_spec",
     "PROVIDER_NAME",
     "ReportCallback",
+    "DelegationSettleCallback",
+    "REPORT_KIND_DELIVERY",
+    "REPORT_KIND_ESCALATION",
+    "REPORT_KIND_DELEGATION_DONE",
+    "REPORT_KIND_DELEGATION_CANCEL",
+    "REPORT_KINDS",
+    "LEGACY_SETTLE_REPORT_KINDS",
     "STREAMER_GUIDE",
     "STREAMER_LEAD_GUIDE",
 ]

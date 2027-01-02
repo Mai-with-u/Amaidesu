@@ -267,6 +267,19 @@ class ToolAbsorbMixin:
                 return picture_observation
             if name == GOAL and reply.ok:
                 if arguments.get("operation") == "list":
+                    if not self._visit_ready and reply.data.get("goal_protocol") == 1 and reply.data.get("play_id"):
+                        # 首轮开局代读 goal(list) 拿到现场身份后直接落位并恢复该角色待办，
+                        # 避免冷重启首步在后台事件轮询尚未完成时漏掉持久化遗留委派。
+                        self._visit_seq += 1
+                        seq = self._visit_seq
+                        previous = self._work.play
+                        ready = await self._work.load_visit(reply.data, lambda: seq == self._visit_seq)
+                        if seq == self._visit_seq:
+                            self._visit_ready = ready
+                            if ready and previous != self._work.play and self._live_active:
+                                self._delegations.restore(self._work.board())
+                            if ready:
+                                self._check_due.set()
                     if reply.data.get("play_id") == self._work.play:
                         # 普通目标不能因列表省略而结算，死亡问题按当前现场的完整列表撤下。
                         self._work.reconcile_decisions(reply.data, before)

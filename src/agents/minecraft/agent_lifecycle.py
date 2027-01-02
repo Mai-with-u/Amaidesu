@@ -16,7 +16,7 @@ from src.agents.minecraft.maicraft import (
     HOST_ONLY_TOOLS,
     PROVIDER,
 )
-from src.agents.minecraft.tools import MaicraftMcpProvider
+from src.agents.minecraft.tools import MaicraftMcpProvider, project_lead_report_definition
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.game_chat import GameChatPayload, GameSelfChattedPayload
 from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload
@@ -526,15 +526,17 @@ class LifecycleMixin:
     def _tool_definitions(self) -> List[Dict[str, Any]]:
         """本批交给模型的工具：可见名单里的全部，减去只给宿主读的事件流与截桌面的工具；按名字排序，发送顺序稳定。
 
-        游戏主控态下隐藏 ``minecraft_report``（改由框架暴露的 ``framework_commentary`` 提交解说要点），
-        非主控态恢复原样。
+        游戏主控态下常规隐藏 ``minecraft_report``（改由框架暴露的 ``framework_commentary`` 提交解说要点）；
+        仅当存在待处置的遗留委派时，把 ``minecraft_report`` 以收窄后的按编号结单形态暴露给模型，
+        结清后自动重新隐藏。非主控态保持完整形态。
         """
         if self._tool_registry is None:
             self._logger.warning("任务执行无 tool_registry：工具列表为空")
             return []
         excluded = set(_NOT_FOR_MODEL)
-        if self._in_lead_mode:
-            # 主控态由游戏侧自主推进，不再走委派交付/升级审批通道
+        legacy_delegations = self._pending_legacy_delegations() if self._in_lead_mode else []
+        if self._in_lead_mode and not legacy_delegations:
+            # 主控态由游戏侧自主推进且无遗留委派待结，隐藏 minecraft_report
             excluded.add("minecraft_report")
         specs = [spec for spec in self._tool_registry.list_tools(for_agent=self.name) if spec.full_name not in excluded]
         # 定义形状由工具域的 LLM 转换层统一生成（llm_defs），附上下文计量归属
@@ -542,6 +544,14 @@ class LifecycleMixin:
             function_definition(spec, self._tool_registry.category_of(spec.full_name))
             for spec in sorted(specs, key=lambda s: s.full_name)
         ]
+        if self._in_lead_mode and legacy_delegations:
+            pending_ids = [str(item["task_id"]) for item in legacy_delegations]
+            definitions = [
+                project_lead_report_definition(definition, pending_ids)
+                if definition["name"] == "minecraft_report"
+                else definition
+                for definition in definitions
+            ]
         for definition in definitions:
             if definition["name"] not in ("maicraft_execute", "maicraft_goal", "maicraft_observe"):
                 continue

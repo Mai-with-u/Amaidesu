@@ -110,6 +110,7 @@ class GameWork:
         if record.status in TERMINAL_TASK_STATES:
             entries.pop(record.task_id, None)
             self.close_work(record.task_id)
+            self.remove_interrupted(record.task_id)
         else:
             entries[record.task_id] = dict(
                 task_id=record.task_id,
@@ -123,6 +124,52 @@ class GameWork:
 
     def board(self) -> list[Record]:
         return list(self.previous.get("board/" + self._scope(), {}).values()) if self.identity else []
+
+    def interrupted_records(self) -> list[Record]:
+        """当前角色身份对应的持久化中断委派清单副本；未认出角色或无记录时为空。"""
+        interrupted = self.previous.get("interrupted", {})
+        if self.identity and interrupted.get("identity") == self.identity and interrupted.get("records"):
+            return [dict(item) for item in interrupted["records"] if isinstance(item, dict)]
+        return []
+
+    def remove_interrupted(self, task_id: str) -> bool:
+        """从持久化的中断委派清单移除指定编号；清单清空时同步删除持久化键。"""
+        interrupted = self.previous.get("interrupted")
+        if not isinstance(interrupted, dict):
+            return False
+        records = interrupted.get("records")
+        if not isinstance(records, list):
+            return False
+        remaining = [item for item in records if not (isinstance(item, dict) and item.get("task_id") == task_id)]
+        if len(remaining) == len(records):
+            return False
+        if remaining:
+            updated = {**interrupted, "records": remaining}
+            self.previous["interrupted"] = updated
+            self._save("current", "interrupted", updated)
+        else:
+            self.previous.pop("interrupted", None)
+            self._save("current", "interrupted", None)
+        return True
+
+    def clear_delegation(self, task_id: str) -> bool:
+        """从待办恢复清单与中断清单同步移除指定委派，并关闭关联工作记录。"""
+        removed = False
+        scope = self._scope()
+        board_key = "board/" + scope
+        entries = self.previous.get(board_key)
+        if isinstance(entries, dict) and task_id in entries:
+            updated_entries = dict(entries)
+            updated_entries.pop(task_id, None)
+            self.previous[board_key] = updated_entries
+            self._save("current", board_key, updated_entries)
+            removed = True
+        if self.remove_interrupted(task_id):
+            removed = True
+        work_key = "work/" + scope
+        if self.previous.get(work_key, {}).get("work") == task_id:
+            self.close_work(task_id)
+        return removed
 
     def close_work(self, work: str) -> None:
         key = "work/" + self._scope()
@@ -560,9 +607,9 @@ class GameWork:
                 "instruction": previous.get("instruction"),
                 "state": "执行中断，先核实现场，等待重新接手",
             }
-        interrupted = self.previous.get("interrupted", {})
-        if self.identity and interrupted.get("identity") == self.identity and interrupted.get("records"):
-            view["interrupted"] = interrupted["records"]
+        interrupted_records = self.interrupted_records()
+        if interrupted_records:
+            view["interrupted"] = interrupted_records
         if self.error:
             view["storage"] = "记录尚未保存，操作仍待核实"
         if self.held:

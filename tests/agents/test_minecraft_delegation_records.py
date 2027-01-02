@@ -10,6 +10,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
+import pytest
+
 from src.agents.minecraft.delegation_records import DelegationRecords
 from src.modules.tools.tasks import TaskRecords
 
@@ -274,3 +276,143 @@ def test_no_tracker_degrades_to_no_op_and_keeps_lists_empty() -> None:
     book.reject("d-9", summary="x")
     assert book.cancel("d-1", summary="x") is False, "mark_running 已清空批清单"
     assert book.suspend() == 0
+
+
+def test_pending_delegations_distinguishes_lead_mode_and_non_lead_mode() -> None:
+    """pending_delegations：非主控只看中断恢复项，主控包含搁下待办项，且始终排除在手与异己项。"""
+    records = TaskRecords()
+    records.register(
+        task_id="d-in-hand",
+        provider="framework",
+        tool="framework_delegate",
+        initiator="streamer",
+        executor="minecraft",
+        source="agent",
+        status="running",
+        snapshot={"instruction": "在手任务"},
+    )
+    records.register(
+        task_id="d-queued",
+        provider="framework",
+        tool="framework_delegate",
+        initiator="streamer",
+        executor="minecraft",
+        source="agent",
+        status="queued",
+        snapshot={"instruction": "普通排队", "shelved_at_ms": 100},
+    )
+    records.register(
+        task_id="d-interrupted",
+        provider="framework",
+        tool="framework_delegate",
+        initiator="streamer",
+        executor="minecraft",
+        source="agent",
+        status="queued",
+        snapshot={"instruction": "上场中断", "interrupted": True, "held": True, "shelved_progress": "做到一半"},
+    )
+    records.register(
+        task_id="d-other",
+        provider="framework",
+        tool="framework_delegate",
+        initiator="streamer",
+        executor="text_adv",
+        source="agent",
+        status="queued",
+        snapshot={"instruction": "别的 Agent"},
+    )
+    book = DelegationRecords(task_tracker=SimpleNamespace(task_records=records), agent_name="minecraft")
+    book.absorb("d-in-hand")
+    book.mark_running()
+
+    non_lead = book.pending_delegations(include_shelved=False)
+    assert [item["task_id"] for item in non_lead] == ["d-interrupted"]
+    assert non_lead[0]["shelved_progress"] == "做到一半"
+
+    in_lead = book.pending_delegations(include_shelved=True)
+    assert [item["task_id"] for item in in_lead] == ["d-interrupted", "d-queued"]
+
+
+def test_inspect_and_settle_pending_handle_outcomes_and_boundaries() -> None:
+    """settle_pending 支持 succeeded/cancelled 两种结局，并拦截已终态、在手、子目标与他方委派。"""
+    records = TaskRecords()
+    records.register(
+        task_id="d-done",
+        provider="framework",
+        tool="framework_delegate",
+        initiator="streamer",
+        executor="minecraft",
+        source="agent",
+        status="queued",
+        snapshot={"instruction": "补画墙", "interrupted": True},
+    )
+    records.register(
+        task_id="d-drop",
+        provider="framework",
+        tool="framework_delegate",
+        initiator="streamer",
+        executor="minecraft",
+        source="agent",
+        status="queued",
+        snapshot={"instruction": "旧活", "shelved_at_ms": 100},
+    )
+    records.register(
+        task_id="d-active",
+        provider="framework",
+        tool="framework_delegate",
+        initiator="streamer",
+        executor="minecraft",
+        source="agent",
+        status="running",
+        snapshot={"instruction": "在手活"},
+    )
+    records.register(
+        task_id="maicraft:visit:7",
+        provider="maicraft",
+        tool="maicraft_execute",
+        initiator="minecraft",
+        executor="maicraft",
+        source="provider",
+        status="running",
+    )
+    records.register(
+        task_id="d-other-agent",
+        provider="framework",
+        tool="framework_delegate",
+        initiator="streamer",
+        executor="text_adv",
+        source="agent",
+        status="queued",
+    )
+    book = DelegationRecords(task_tracker=SimpleNamespace(task_records=records), agent_name="minecraft")
+    book.absorb("d-active")
+    book.mark_running()
+
+    assert book.inspect_settle_target("d-active") == {"eligible": False, "reason": "in_hand"}
+    assert book.inspect_settle_target("maicraft:visit:7") == {"eligible": False, "reason": "provider_goal"}
+    assert book.inspect_settle_target("d-other-agent") == {"eligible": False, "reason": "wrong_executor"}
+    assert book.settle_pending("d-active", "succeeded", summary="x") is False
+    assert book.settle_pending("maicraft:visit:7", "succeeded", summary="x") is False
+    assert book.settle_pending("d-other-agent", "cancelled", summary="x") is False
+
+    assert book.settle_pending("d-done", "succeeded", summary="游戏侧自行确认已完成：画墙已补好") is True
+    assert records.get("d-done") is None
+    assert book.settled_status("d-done") == "succeeded"
+    assert book.inspect_settle_target("d-done") == {
+        "eligible": False,
+        "reason": "already_terminal",
+        "status": "succeeded",
+    }
+    assert book.settle_pending("d-done", "cancelled", summary="重复") is False
+
+    assert book.settle_pending("d-drop", "cancelled", summary="游戏侧自行确认不再需要：已改方案") is True
+    assert records.get("d-drop") is None
+    assert book.settled_status("d-drop") == "cancelled"
+
+    # 降级无 task_tracker 时仍能登记终态缓存，拒绝非法终态值
+    degraded = _book()
+    assert degraded.settle_pending("d-mem", "succeeded", summary="ok") is True
+    assert degraded.settled_status("d-mem") == "succeeded"
+    assert degraded.settle_pending("d-mem", "cancelled", summary="dup") is False
+    with pytest.raises(ValueError):
+        degraded.settle_pending("d-bad", "failed", summary="bad")

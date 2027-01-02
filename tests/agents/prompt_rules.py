@@ -1150,4 +1150,29 @@ PROMPT_RULES: tuple[PromptRule, ...] = (
         ),
         forbidden=("按待办顺序依次执行",),
     ),
+    # === 跨场/切主控遗留委派由游戏侧按编号自行结单（场115 复盘：切入主控搁下的委派卡在两边都结不掉的死局） ===
+    PromptRule(
+        rule_id="game-legacy-delegation-disposal",
+        incident="场115 复盘：游戏接主控前被搁回待办的委派在自主做完后卡成跨场僵尸——游戏侧只看得到原始 JSON 片段且缺处置口径与按编号结单出口",
+        summary="游戏侧提示词明确遗留委派的处置口径：已做完按编号结单、不再需要按编号作废、还要做的转进自己的待办。",
+        prompt="template:amaidesu_minecraft_agent",
+        required=(
+            "game_work.interrupted",
+            'kind="delegation_done"',
+            'kind="delegation_cancel"',
+            "转进你自己的待办",
+        ),
+    ),
+    PromptRule(
+        rule_id="lead-mode-legacy-delegation-disposal",
+        incident="场115 复盘：主控态下遗留委派无处置口径，模型不知道可以用 minecraft_report 按编号结单且不与 framework_commentary 冲突",
+        summary="主控态提示词明确遗留委派的自主处置边界：可按编号结单或作废，或转进自己的待办；结单仅更新委派记录，向观众说明进展仍走 framework_commentary。",
+        prompt="const:src.agents.minecraft.lead_mode.LEAD_MODE_PROMPT_SECTION",
+        required=(
+            "[待处置的遗留委派]",
+            'kind="delegation_done"',
+            'kind="delegation_cancel"',
+            "转进你自己的待办",
+        ),
+    ),
 )

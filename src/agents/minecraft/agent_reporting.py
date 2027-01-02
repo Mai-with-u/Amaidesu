@@ -31,10 +31,15 @@ from src.agents.minecraft.public_chat_split import (
     _MAX_SEQUENCE_GOAL_DEPTH,
     _ability_short_name,
 )
+from src.agents.minecraft.tools import (
+    LEGACY_SETTLE_REPORT_KINDS,
+    REPORT_KIND_DELEGATION_DONE,
+)
 from src.modules.events.names import CoreEvents
 from src.modules.events.payloads.game import GameCommentaryRejectedPayload, GamePayload
 from src.modules.events.payloads.game_chat import GameSelfChattedPayload
 from src.modules.llm.context_meter import SECTION_SKILLS
+from src.modules.tools.tasks import TASK_CANCELLED, TASK_SUCCEEDED
 
 from .agent_chat_gate import _CHAT_SUBMITTED_ATTEMPT_TRIED
 
@@ -141,13 +146,195 @@ class ReportingMixin:
         self._delegations.hold(reason)
         await self._emit_report("escalation", reason)
 
-    async def _handle_report(self, kind: str, content: str, scene: str) -> Optional[str]:
-        """minecraft_report：交付门禁通过后发射 game.report。返回拒绝原因；None = 受理。"""
+    def _pending_legacy_delegations(self) -> List[Dict[str, Any]]:
+        """汇总当前可由游戏侧按编号自行结掉的遗留委派（去重保序，排除已终态与在手追踪项）。
+
+        合并框架任务记录表、GameWork 持久化中断清单与待办恢复清单三处来源：
+        主控态包含切入主控前搁下的委派与跨场恢复项；非主控态仅包含带中断标记的跨场遗留项，
+        不触碰主播在非主控态正常排队的待办。
+        """
+        seen: set[str] = set()
+        tracked = set(self._delegations.tracked_ids())
+        items: List[Dict[str, Any]] = []
+
+        def _add(raw: Mapping[str, Any]) -> None:
+            task_id = str(raw.get("task_id") or "").strip()
+            if not task_id or task_id in seen or task_id in tracked:
+                return
+            if self._delegations.settled_status(task_id) is not None:
+                return
+            seen.add(task_id)
+            raw_progress = raw.get("progress")
+            progress = list(raw_progress) if isinstance(raw_progress, list) else []
+            items.append(
+                {
+                    "task_id": task_id,
+                    "instruction": str(raw.get("instruction") or ""),
+                    "status": str(raw.get("status") or ""),
+                    "progress": progress,
+                    "shelved_progress": str(raw.get("shelved_progress") or ""),
+                }
+            )
+
+        for entry in self._delegations.pending_delegations(include_shelved=self._in_lead_mode):
+            _add(entry)
+        for entry in self._work.interrupted_records():
+            _add(entry)
+        for entry in self._work.board():
+            if not isinstance(entry, Mapping):
+                continue
+            snapshot = entry.get("snapshot") if isinstance(entry.get("snapshot"), Mapping) else {}
+            is_interrupted = bool(snapshot.get("interrupted")) or str(entry.get("status") or "") == "interrupted"
+            if not self._in_lead_mode and not is_interrupted:
+                continue
+            _add(
+                {
+                    "task_id": entry.get("task_id"),
+                    "instruction": snapshot.get("instruction", ""),
+                    "status": entry.get("status", ""),
+                    "progress": snapshot.get("game_progress_notes", []),
+                    "shelved_progress": snapshot.get("shelved_progress", ""),
+                }
+            )
+        return items
+
+    async def _settle_legacy_delegation_report(self, kind: str, task_id: str, content: str) -> Dict[str, Any]:
+        """按编号自行结掉待处理清单里的遗留委派：写委派记录终态、同步清理持久化中断清单。
+
+        仅更新委派记录与本地持久化状态，不发射 game.report，也不结束当前批次推进。
+        """
+        clean_kind = (kind or "").strip()
+        clean_id = (task_id or "").strip()
+        clean_note = (content or "").strip()
+        if clean_kind not in LEGACY_SETTLE_REPORT_KINDS:
+            return {"success": False, "error": f"不支持的遗留委派结单类型: {clean_kind!r}", "kind": clean_kind}
+        if not clean_id:
+            return {
+                "success": False,
+                "error": f"{clean_kind} 需要 task_id（填写待处理清单里的遗留委派编号）",
+                "kind": clean_kind,
+            }
+        if not clean_note:
+            return {
+                "success": False,
+                "error": "结单需要 content 说明（简短写清已完成或不再需要的原因）",
+                "kind": clean_kind,
+            }
+
+        target_status = TASK_SUCCEEDED if clean_kind == REPORT_KIND_DELEGATION_DONE else TASK_CANCELLED
+        inspection = self._delegations.inspect_settle_target(clean_id)
+        if not inspection["eligible"]:
+            reason = inspection["reason"]
+            if reason == "already_terminal":
+                prev = inspection.get("status") or "终态"
+                return {
+                    "success": False,
+                    "error": f"委派 {clean_id} 已终态（{prev}），无需重复结单",
+                    "kind": clean_kind,
+                    "task_id": clean_id,
+                }
+            if reason == "provider_goal":
+                return {
+                    "success": False,
+                    "error": f"编号 {clean_id} 是游戏内子目标，不是遗留委派；子目标请用 maicraft_goal 管理",
+                    "kind": clean_kind,
+                    "task_id": clean_id,
+                }
+            if reason == "wrong_executor":
+                return {
+                    "success": False,
+                    "error": f"编号 {clean_id} 不属于当前游戏 Agent 的委派，无法结单",
+                    "kind": clean_kind,
+                    "task_id": clean_id,
+                }
+            if reason == "in_hand":
+                msg = (
+                    f"委派 {clean_id} 处于在途执行态，主控态不能按遗留委派结单"
+                    if self._in_lead_mode
+                    else f"委派 {clean_id} 是当前在手执行的委派，请直接用 minecraft_report(kind=delivery) 交付，或用 kind=escalation 上报困难"
+                )
+                return {"success": False, "error": msg, "kind": clean_kind, "task_id": clean_id}
+
+        in_records = bool(inspection.get("in_records"))
+        is_interrupted_record = bool(inspection.get("interrupted"))
+        if in_records and not self._in_lead_mode and not is_interrupted_record:
+            return {
+                "success": False,
+                "error": f"委派 {clean_id} 当前由主播待办队列管理，非主控态不按遗留委派结单",
+                "kind": clean_kind,
+                "task_id": clean_id,
+            }
+
+        in_interrupted = any(item.get("task_id") == clean_id for item in self._work.interrupted_records())
+        in_board = False
+        for entry in self._work.board():
+            if not isinstance(entry, Mapping) or entry.get("task_id") != clean_id:
+                continue
+            snapshot = entry.get("snapshot") if isinstance(entry.get("snapshot"), Mapping) else {}
+            if (
+                self._in_lead_mode
+                or bool(snapshot.get("interrupted"))
+                or str(entry.get("status") or "") == "interrupted"
+            ):
+                in_board = True
+                break
+        if not (in_records or in_interrupted or in_board):
+            return {
+                "success": False,
+                "error": f"待处理遗留委派清单里找不到编号 {clean_id}（可能不存在或已结单）",
+                "kind": clean_kind,
+                "task_id": clean_id,
+            }
+
+        action_label = "游戏侧自行确认已完成" if target_status == TASK_SUCCEEDED else "游戏侧自行确认不再需要"
+        summary = f"{action_label}：{clean_note}"
+        settled = self._delegations.settle_pending(clean_id, target_status, summary=summary)
+        if not settled:
+            return {
+                "success": False,
+                "error": f"委派 {clean_id} 未能写入终态（可能刚被其他路径结单或状态已变化）",
+                "kind": clean_kind,
+                "task_id": clean_id,
+            }
+        # 同步清理持久化待办恢复清单与中断清单并立刻刷盘，避免重启或下一场开播恢复成僵尸待办
+        self._work.clear_delegation(clean_id)
+        flushed = await self._work.flush()
+        if not flushed:
+            self._logger.warning(f"遗留委派 {clean_id} 已在内存结单，但持久化清理尚未落盘（error={self._work.error}）")
+        remaining = [item["task_id"] for item in self._pending_legacy_delegations()]
+        self._logger.info(
+            f"MinecraftAgent 自行结掉遗留委派（task_id={clean_id}, status={target_status}, "
+            f"in_lead={self._in_lead_mode}, remaining={len(remaining)}）：{clean_note[:80]}"
+        )
+        result: Dict[str, Any] = {
+            "success": True,
+            "settled": True,
+            "kind": clean_kind,
+            "task_id": clean_id,
+            "status": target_status,
+            "remaining_task_ids": remaining,
+        }
+        if not flushed:
+            result["persistence_warning"] = "内存与委派记录已更新，但本地工作表清理尚未落盘"
+        return result
+
+    async def _handle_report(self, kind: str, content: str, scene: str, *, task_id: str = "") -> Optional[str]:
+        """minecraft_report：交付门禁通过后发射 game.report；遗留委派按编号自行结单。返回拒绝原因；None = 受理。"""
+        clean_kind = (kind or "").strip()
+        clean_task_id = (task_id or "").strip()
+        if clean_kind in LEGACY_SETTLE_REPORT_KINDS:
+            outcome = await self._settle_legacy_delegation_report(clean_kind, clean_task_id, content)
+            return None if outcome.get("success") else str(outcome.get("error") or "遗留委派结单失败")
         if self._in_lead_mode:
-            # 主控态下已隐藏 minecraft_report，若模型编名直调在此兜底拒收并引导改用 framework_commentary
+            # 主控态下无遗留委派时隐藏 minecraft_report，若模型编名直调 delivery/escalation 在此兜底拒收并引导改用 framework_commentary
             return (
                 "当前处于游戏自主主控态，无需使用 minecraft_report 交付或请示；"
                 "要把值得分享的现场进展或转折告诉观众，请调用 framework_commentary。"
+            )
+        if clean_task_id:
+            return (
+                "delivery / escalation 不接受 task_id；"
+                "按编号结掉遗留委派请改用 kind=delegation_done 或 kind=delegation_cancel"
             )
         if self._interaction_only:
             return (
