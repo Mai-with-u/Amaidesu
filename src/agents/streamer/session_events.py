@@ -262,11 +262,13 @@ class StreamerSessionEventsMixin:
         payload: LiveStartedPayload,
         source: str,
     ) -> None:
-        """live.started 回调：开播，放行主动发言，重置本场状态并拼第一份记忆摘要。
+        """live.started 回调：开播，放行主动发言，重置本场状态、拼第一份记忆摘要并先评估动态主从。
 
         断线续播场（``resumed=True``）是新场开播的减法：不清场（当场的对话
         历史在库里，按场次主键接着读）、先还原流程单实例快照让中断的进度
-        接着跑（还原失败退化为从头起算）、再排一轮接回发言自然接上刚才聊到的内容。
+        接着跑（还原失败退化为从头起算）、重放上一进程未消费素材并认领未交付委派，
+        随后先评估动态主从交接，再排一轮接回发言自然接上刚才聊到的内容——续播
+        接回轮运行时主控归属已落位，避免在主播态抢跑委派后随即交权搁回待办。
         """
         del event_name, source
         resumed = payload.resumed
@@ -370,6 +372,14 @@ class StreamerSessionEventsMixin:
                 await self._restore_interrupted_delegations(payload.live_session_id)
             else:
                 self._logger.info(f"场次已开启（id={payload.live_session_id}）：主动发言放行")
+            # 流程单、存档与记忆摘要均就绪后，先评估动态主从（首段或续播所在环节为游玩环节且游戏就绪时
+            # 立即交权），再跑续播接回轮。留在 live_start 守卫内执行：既确保初始化期间并发就绪通知与流程单
+            # 变更不会抢在存档/记忆摘要就绪前提前交权，也防止重放递话唤醒的 flush 循环在交权或接回轮 await
+            # 期间并发抢跑开轮；_sync_lead_mode 自身不检查 is_live_starting，在此调用正常生效
+            try:
+                await self._sync_lead_mode(reason="live_started")
+            except Exception as exc:  # noqa: BLE001 - 主控交接评估异常不阻断开播与续播接回轮
+                self._logger.exception(f"场次 {payload.live_session_id} 开播主控评估出错: {exc}")
             if resumed:
                 # 断线续播的接回发言窗：从刚才聊到的地方自然接回，不提中断与恢复
                 # （TriggerKind.RESUME 情境文案管内容），不打断流程单、不重新开场。await 形态同道别窗：本回调
@@ -385,8 +395,6 @@ class StreamerSessionEventsMixin:
                     self._logger.exception(f"场次 {payload.live_session_id} 的续播接回那一轮出错: {exc}")
         finally:
             self._live_guard.end_live_start()
-        # 开播且流程单与记忆摘要就绪后评估动态主从（如首段即为游玩环节且游戏就绪则自动交权）
-        await self._sync_lead_mode(reason="live_started")
 
     async def _restore_interrupted_delegations(self, live_session_id: int) -> None:
         """续播认领：这一场每个游戏里我最后派的那件，若是重启前受理、没交付完，就记回手头的事并标成被打断。

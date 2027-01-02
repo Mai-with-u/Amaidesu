@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -101,7 +102,12 @@ class FakeRoundExecutor:
     （与 ``calls`` 一一对应）。
     """
 
-    def __init__(self, result: Optional[Dict[str, Any]] = None) -> None:
+    def __init__(
+        self,
+        result: Optional[Dict[str, Any]] = None,
+        *,
+        on_execute: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    ) -> None:
         self.result: Dict[str, Any] = result if result is not None else {}
         self.calls: List[Dict[str, Any]] = []
         self.drain_reminders: bool = False
@@ -109,6 +115,7 @@ class FakeRoundExecutor:
         self.window_reminders: List[str] = []
         self.window_resume_replay: List[str] = []
         self.window_resume_gift_replay: List[str] = []
+        self.on_execute: Optional[Callable[[Dict[str, Any]], Any]] = on_execute
         self._reminders_provider: Optional[Any] = None
         self._resume_replay_provider: Optional[Any] = None
         self._resume_gift_replay_provider: Optional[Any] = None
@@ -134,9 +141,14 @@ class FakeRoundExecutor:
         proactive: bool = False,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        self.calls.append(
-            {"batch": list(batch), "forced": forced, "trigger_cause": trigger_cause, "proactive": proactive, **kwargs}
-        )
+        entry = {
+            "batch": list(batch),
+            "forced": forced,
+            "trigger_cause": trigger_cause,
+            "proactive": proactive,
+            **kwargs,
+        }
+        self.calls.append(entry)
         # 与真实执行器同序：开窗时先取空提醒队列，再取空续播重放与礼物缓冲
         if self.drain_reminders:
             self.window_reminders.append(self._reminders_provider() if self._reminders_provider else "")
@@ -144,6 +156,10 @@ class FakeRoundExecutor:
             self.window_resume_gift_replay.append(
                 self._resume_gift_replay_provider() if self._resume_gift_replay_provider else ""
             )
+        if self.on_execute is not None:
+            ret = self.on_execute(entry)
+            if inspect.isawaitable(ret):
+                await ret
         return dict(self.result)
 
 
@@ -411,6 +427,9 @@ class FakeAutonomousGameAgent(BaseAgent):
         self.ready = ready
         self.yield_summary = yield_summary
         self.enter_contexts: List[LeadHandoverContext] = []
+        self.received_delegations: List[Tuple[str, str]] = []
+        self.released_delegations: List[Tuple[str, str, bool]] = []
+        self.on_enter_lead: Optional[Callable[[LeadHandoverContext], Any]] = None
         self.yield_reasons: List[str] = []
         self.spoken_echoes: List[Tuple[str, str, int]] = []
         self.viewer_messages: List[Tuple[str, str]] = []
@@ -437,6 +456,10 @@ class FakeAutonomousGameAgent(BaseAgent):
         if not self.ready:
             return False
         self.enter_contexts.append(context)
+        if self.on_enter_lead is not None:
+            ret = self.on_enter_lead(context)
+            if inspect.isawaitable(ret):
+                await ret
         return True
 
     async def yield_lead(self, *, reason: str = "") -> str:
@@ -498,9 +521,14 @@ class FakeAutonomousGameAgent(BaseAgent):
         self.suggestions.append((content, source, source_dialogue))
         return True
 
-    def receive_delegation(self, *, instruction: str, source: str = "", task_id: str = "") -> bool:
-        del instruction, source, task_id
-        return True
+    def receive_delegation(self, *, instruction: str, source: str = "", task_id: str = "") -> Optional[str]:
+        del source
+        self.received_delegations.append((task_id, instruction))
+        return None
+
+    async def release_delegation(self, task_id: str, *, reason: str = "", handover: bool = False) -> Optional[str]:
+        self.released_delegations.append((task_id, reason, handover))
+        return self.yield_summary
 
     def receive_prompt(self, *, content: str, source: str = "") -> bool:
         del content, source

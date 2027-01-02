@@ -8,13 +8,16 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any, Dict, List, Optional
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from src.agents.streamer.config import StreamerProactiveConfig
+from src.agents.streamer.delegation_workbench import PLANNER_CALL_SOURCE
 from src.agents.streamer.proactive_trigger import ProactiveTrigger
 from src.agents.streamer.room_state import RoomState
 from src.agents.streamer.trigger_cause import TriggerKind
+from src.modules.agents.control import DelegationCore, build_agent_control_provider
 from src.modules.agents.lead import (
     CommentaryRequest,
     LeadCoordinator,
@@ -23,13 +26,18 @@ from src.modules.agents.lead import (
 from src.modules.agents.manager import AgentManager
 from src.modules.events.event_bus import EventBus
 from src.modules.events.names import CoreEvents
+from src.modules.events.payloads.core import CoreStartupPayload
 from src.modules.events.payloads.game_chat import GameChatPayload
 from src.modules.events.payloads.live import LiveEndedPayload, LiveStartedPayload, WrapupStatePayload
 from src.modules.events.payloads.rundown import RundownChangedPayload
+from src.modules.events.payloads.speech import StreamerSpeechPayload
+from src.modules.llm.payload import Response, ToolCall
+from src.modules.storage.database import SQLiteDatabase
 from src.modules.storage.models.rundown import GAME_OPENING_TALK_RUNDOWN, Rundown, RundownSegment
 from src.modules.storage.models.social_facts import SocialFact
 from src.modules.tools.models import ToolInvocation
 from src.modules.tools.registry import ToolRegistry
+from src.modules.tools.tasks import TASK_QUEUED, TaskRecords
 from tests.agents.streamer.helpers import (
     ActiveSessionStub,
     FakeAutonomousGameAgent,
@@ -1493,3 +1501,539 @@ async def test_wrapup_freezes_new_lead_handover_on_periodic_sync(prompts: Any) -
     finally:
         await stop_streamer_lead_env(env)
         await bus.cleanup()
+
+
+# ---------------------------------------------------------------------------
+# 续播开场主控交接先于接回轮（防接回轮抢跑委派随即搁回待办）
+# ---------------------------------------------------------------------------
+
+
+def _play_first_rundown(*, rundown_id: str = "resume_play_first", notes: str = "") -> Rundown:
+    """构造首段即游玩环节的流程单，供续播主控交接时序测试复用。"""
+    return Rundown(
+        rundown_id=rundown_id,
+        title="续播游玩流程单",
+        segments=[
+            RundownSegment(
+                id="play_1",
+                title="主线游玩",
+                task_description="继续修营地围墙",
+                expected_ms=1_800_000,
+                mode="play",
+                notes=notes,
+            )
+        ],
+    )
+
+
+def _build_resume_real_planner_llm(
+    *,
+    timeline: List[Any],
+    lead_coord: LeadCoordinator,
+    reply_line: str = "那我把这面墙接着补完。",
+) -> tuple[MagicMock, List[Dict[str, Any]]]:
+    """构造按 profile 分流的假 LLM：记录规划器调用时的主控态、工具清单与消息，回传一条接回发言。"""
+    captured: List[Dict[str, Any]] = []
+
+    async def _generate(*args: Any, **kwargs: Any) -> Response:
+        if kwargs.get("profile") == "planner":
+            timeline.append(("planner_call", lead_coord.is_game_lead, lead_coord.active_lead_agent))
+            messages = list(args[0]) if args else list(kwargs.get("messages") or [])
+            tools = list(kwargs.get("tools") or [])
+            captured.append(
+                {
+                    "is_game_lead": lead_coord.is_game_lead,
+                    "lead_agent": lead_coord.active_lead_agent,
+                    "tool_names": [str(item.get("name") or "") for item in tools if isinstance(item, dict)],
+                    "system_prompt": str(messages[0].get("content") or "") if messages else "",
+                    "reference_text": str(messages[-1].get("content") or "") if messages else "",
+                }
+            )
+            return Response(
+                success=True,
+                content="",
+                tool_calls=[
+                    ToolCall(
+                        id="call_resume_reply",
+                        name="streamer_reply",
+                        arguments={
+                            "topic_summary": "断线续播接回当前进度",
+                            "reply_guidance": "自然接上刚才聊到的地方继续说",
+                            "topic_tag": "续播接回",
+                            "emotion": "neutral",
+                            "intensity": 0.4,
+                            "is_novel": True,
+                        },
+                    )
+                ],
+            )
+        return Response(success=True, content=reply_line)
+
+    llm = MagicMock()
+    llm.generate = AsyncMock(side_effect=_generate)
+    return llm, captured
+
+
+async def test_resume_hands_over_lead_before_resume_round_with_game_lead_tools(prompts: Any) -> None:
+    """续播时先完成主控交接再跑接回轮：接回轮已处游戏主控态，仅见 framework_suggest，不再委派抢跑。"""
+    clock = FakeClock()
+    bus = EventBus()
+    manager = AgentManager()
+    records = TaskRecords(event_bus=bus, clock=clock)
+    registry = ToolRegistry(event_bus=bus)
+    game = FakeAutonomousGameAgent(ready=True)
+    game_tools = FakeGameToolProvider(game_name=game.name, save_name="星空营地")
+    registry.register_provider(game_tools)
+    manager.register(game)
+    await game.start()
+
+    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
+    core = DelegationCore(manager, records, event_bus=bus, clock=clock)
+    lead_coord.bind_delegations(core)
+    registry.register_provider(
+        build_agent_control_provider(
+            manager,
+            records,
+            event_bus=bus,
+            clock=clock,
+            delegation_core=core,
+            lead_coordinator=lead_coord,
+        )
+    )
+
+    timeline: List[Any] = []
+
+    async def _on_enter(_ctx: LeadHandoverContext) -> None:
+        timeline.append(("enter_lead", game.name))
+
+    game.on_enter_lead = _on_enter
+    llm, captured = _build_resume_real_planner_llm(timeline=timeline, lead_coord=lead_coord)
+    replier = RecordingReplier(speech="那我把这面墙接着补完。")
+    speeches: List[StreamerSpeechPayload] = []
+
+    async def _on_speech(event_name: str, payload: StreamerSpeechPayload, source: str) -> None:
+        del event_name, source
+        speeches.append(payload)
+
+    bus.on(CoreEvents.STREAMER_SPEECH, _on_speech, model_class=StreamerSpeechPayload)
+
+    agent = make_streamer_agent(
+        {
+            "rundown_id": "resume_play_tools",
+            "lead_mode": "dynamic",
+            "background": {"enabled": False},
+            "mouth": {"enabled": False},
+        },
+        llm=llm,
+        prompt=prompts,
+        replier=replier,
+        event_bus=bus,
+        tool_registry=registry,
+        task_records=records,
+        lead_coordinator=lead_coord,
+        rundown_repo=FakeRundownRepo(_play_first_rundown(rundown_id="resume_play_tools")),
+        clock=clock,
+    )
+    manager.register(agent)
+    await agent.start()
+
+    try:
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=9301, kind="live", started_at_ms=clock(), resumed=True),
+            source="test",
+        )
+        await bus.wait_until_drained()
+
+        assert timeline == [("enter_lead", "adventure"), ("planner_call", True, "adventure")]
+        assert lead_coord.is_game_lead is True
+        assert len(captured) == 1
+        req = captured[0]
+        assert req["is_game_lead"] is True and req["lead_agent"] == "adventure"
+        assert "framework_suggest" in req["tool_names"]
+        assert "streamer_reply" in req["tool_names"]
+        assert not {"framework_delegate", "framework_task_settle", "framework_prompt", "adventure_chat_send"} & set(
+            req["tool_names"]
+        )
+        assert "framework_suggest" in req["system_prompt"]
+        assert "开始做事、结单与补充要求" not in req["system_prompt"]
+        assert "断线续播" in req["reference_text"]
+        assert "像没离开过一样" in req["reference_text"]
+        assert game_tools.glance_calls == 0, "游戏主控轻从态下续播接回轮不自动拉取沉重现场速览"
+        assert [s.text for s in speeches] == ["那我把这面墙接着补完。"]
+        assert any(text == "那我把这面墙接着补完。" for text, _src, _ts in game.spoken_echoes)
+        assert records.active_task_ids() == []
+        assert game.received_delegations == []
+        assert game.released_delegations == []
+    finally:
+        await core.stop()
+        await agent.stop()
+        await game.stop()
+        await bus.cleanup()
+
+
+async def test_resume_self_restoring_game_delegation_enters_lead_without_double_shelve_or_zombie(
+    prompts: Any,
+    store: SQLiteDatabase,
+) -> None:
+    """自恢复委派的游戏续播：已恢复为 queued/held 的旧委派在先交权时不被重复搁置，接回轮也不产僵尸委派。"""
+    pk = await store.sessions.insert_live_session(
+        stream_id="room", platform="bilibili", started_at_ms=1_000, kind="live"
+    )
+    await store.events.insert_delegation_event(
+        live_session_id=pk,
+        game="adventure",
+        task_id="deleg_prev",
+        kind="accepted",
+        text="修水车",
+        timestamp_ms=2_000,
+        initiator=PLANNER_CALL_SOURCE,
+    )
+    await store.events.insert_delegation_event(
+        live_session_id=pk,
+        game="adventure",
+        task_id="deleg_prev",
+        kind="interrupted",
+        text="重启前在做，被打断了",
+        timestamp_ms=3_000,
+        initiator=PLANNER_CALL_SOURCE,
+    )
+
+    clock = FakeClock(start_ms=10_000)
+    bus = EventBus()
+    manager = AgentManager()
+    records = TaskRecords(event_bus=bus, clock=clock)
+    registry = ToolRegistry(event_bus=bus)
+    game = FakeAutonomousGameAgent(ready=True)
+    # 模拟 MinecraftAgent：启动期登记 checkpoint_for（自恢复委派）并在开播时将上一进程委派恢复为 queued/held
+    records.checkpoint_for(game.name, lambda _rec: None)
+    records.register(
+        task_id="deleg_prev",
+        provider="framework",
+        tool="framework_delegate",
+        initiator=PLANNER_CALL_SOURCE,
+        executor=game.name,
+        status=TASK_QUEUED,
+        source="agent",
+        snapshot={
+            "interrupted": True,
+            "held": True,
+            "instruction": "修水车",
+            "own_words": "修水车",
+            "backlog_no": 1,
+            "backlog_seq": 1,
+            "queued_at_ms": 2_000,
+        },
+        summary="上次执行中断，等待重新接手",
+    )
+    manager.register(game)
+    await game.start()
+
+    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
+    core = DelegationCore(manager, records, event_bus=bus, clock=clock)
+    lead_coord.bind_delegations(core)
+    registry.register_provider(
+        build_agent_control_provider(
+            manager,
+            records,
+            event_bus=bus,
+            clock=clock,
+            delegation_core=core,
+            lead_coordinator=lead_coord,
+        )
+    )
+    timeline: List[Any] = []
+
+    async def _on_enter(_ctx: LeadHandoverContext) -> None:
+        timeline.append(("enter_lead", game.name))
+
+    game.on_enter_lead = _on_enter
+    llm, _captured = _build_resume_real_planner_llm(timeline=timeline, lead_coord=lead_coord)
+    agent = make_streamer_agent(
+        {
+            "rundown_id": "resume_self_restore",
+            "lead_mode": "dynamic",
+            "background": {"enabled": False},
+            "mouth": {"enabled": False},
+        },
+        llm=llm,
+        prompt=prompts,
+        replier=RecordingReplier(speech="我们接着修水车。"),
+        event_bus=bus,
+        tool_registry=registry,
+        task_records=records,
+        event_repo=store.events,
+        lead_coordinator=lead_coord,
+        rundown_repo=FakeRundownRepo(_play_first_rundown(rundown_id="resume_self_restore")),
+        clock=clock,
+    )
+    manager.register(agent)
+    await agent.start()
+
+    try:
+        await bus.emit(
+            CoreEvents.CORE_STARTUP,
+            CoreStartupPayload(event=CoreEvents.CORE_STARTUP, message="启动完成"),
+            source="Main",
+        )
+        await bus.wait_until_drained()
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=pk, kind="live", started_at_ms=1_000, resumed=True),
+            source="test",
+        )
+        await bus.wait_until_drained()
+
+        assert timeline == [("enter_lead", "adventure"), ("planner_call", True, "adventure")]
+        assert game.released_delegations == [], "恢复件处于 queued/held，交权 shelve_for_lead 不重复收手搁置"
+        assert game.received_delegations == [], "接回轮在游戏主控态执行，不再抢跑新建委派"
+        assert records.active_task_ids() == ["deleg_prev"]
+        restored = records.get("deleg_prev")
+        assert restored is not None and restored.status == TASK_QUEUED
+    finally:
+        await core.stop()
+        await agent.stop()
+        await game.stop()
+        await bus.cleanup()
+
+
+async def test_resume_non_self_restoring_delegation_shelves_once_before_resume_round(
+    prompts: Any,
+    store: SQLiteDatabase,
+) -> None:
+    """非自恢复游戏的在途委派续播：先由通用恢复回表，再于接回轮前交权时统一搁回待办一次，接回轮不重复委派。"""
+    pk = await store.sessions.insert_live_session(
+        stream_id="room", platform="bilibili", started_at_ms=1_000, kind="live"
+    )
+    await store.events.insert_delegation_event(
+        live_session_id=pk,
+        game="adventure",
+        task_id="deleg_prev",
+        kind="accepted",
+        text="修水车",
+        timestamp_ms=2_000,
+        initiator=PLANNER_CALL_SOURCE,
+    )
+    await store.events.insert_delegation_event(
+        live_session_id=pk,
+        game="adventure",
+        task_id="deleg_prev",
+        kind="interrupted",
+        text="重启前在做，被打断了",
+        timestamp_ms=3_000,
+        initiator=PLANNER_CALL_SOURCE,
+    )
+
+    clock = FakeClock(start_ms=10_000)
+    bus = EventBus()
+    manager = AgentManager()
+    records = TaskRecords(event_bus=bus, clock=clock)
+    registry = ToolRegistry(event_bus=bus)
+    game = FakeAutonomousGameAgent(ready=True, yield_summary="水车刚搭好底座")
+    manager.register(game)
+    await game.start()
+
+    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
+    core = DelegationCore(manager, records, event_bus=bus, clock=clock)
+    lead_coord.bind_delegations(core)
+    registry.register_provider(
+        build_agent_control_provider(
+            manager,
+            records,
+            event_bus=bus,
+            clock=clock,
+            delegation_core=core,
+            lead_coordinator=lead_coord,
+        )
+    )
+    timeline: List[Any] = []
+
+    async def _on_enter(_ctx: LeadHandoverContext) -> None:
+        timeline.append(("enter_lead", game.name))
+
+    game.on_enter_lead = _on_enter
+    llm, _captured = _build_resume_real_planner_llm(timeline=timeline, lead_coord=lead_coord)
+    agent = make_streamer_agent(
+        {
+            "rundown_id": "resume_generic_restore",
+            "lead_mode": "dynamic",
+            "background": {"enabled": False},
+            "mouth": {"enabled": False},
+        },
+        llm=llm,
+        prompt=prompts,
+        replier=RecordingReplier(speech="我们接着修水车。"),
+        event_bus=bus,
+        tool_registry=registry,
+        task_records=records,
+        event_repo=store.events,
+        lead_coordinator=lead_coord,
+        rundown_repo=FakeRundownRepo(_play_first_rundown(rundown_id="resume_generic_restore")),
+        clock=clock,
+    )
+    manager.register(agent)
+    await agent.start()
+
+    try:
+        await bus.emit(
+            CoreEvents.CORE_STARTUP,
+            CoreStartupPayload(event=CoreEvents.CORE_STARTUP, message="启动完成"),
+            source="Main",
+        )
+        await bus.wait_until_drained()
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=pk, kind="live", started_at_ms=1_000, resumed=True),
+            source="test",
+        )
+        await bus.wait_until_drained()
+
+        assert timeline == [("enter_lead", "adventure"), ("planner_call", True, "adventure")]
+        assert game.released_delegations == [("deleg_prev", "切到自主主控", False)]
+        assert game.received_delegations == [], "接回轮在游戏主控态执行，不再重新委派"
+        assert records.active_task_ids() == ["deleg_prev"]
+        shelved = records.get("deleg_prev")
+        assert shelved is not None and shelved.status == TASK_QUEUED
+        assert int(shelved.snapshot.get("shelved_at_ms") or 0) == 10_000
+        assert shelved.snapshot.get("shelved_progress") == "水车刚搭好底座"
+        assert shelved.snapshot.get("backlog_no") == 1
+        assert core.board_of(game.name).in_hand is None, "接回轮结束后旧委派仍留在待办，未被重新激活"
+    finally:
+        await core.stop()
+        await agent.stop()
+        await game.stop()
+        await bus.cleanup()
+
+
+async def test_resume_waits_for_saves_and_memory_brief_before_handover_and_resume_round(prompts: Any) -> None:
+    """续播初始化卡在存档/记忆摘要刷新期间，并发游戏就绪通知仍不得提前交权；就绪后先交权再开接回轮。"""
+    brief_entered = asyncio.Event()
+    release_brief = asyncio.Event()
+
+    class _GatedArchiveRepo:
+        async def get_last_archived_session_id(self, **_kwargs: Any) -> Optional[int]:
+            return None
+
+        async def list_latest_snapshot(self, **_kwargs: Any) -> List[Any]:
+            return []
+
+    class _GatedCommitmentsRepo:
+        async def list_commitments(self, **_kwargs: Any) -> List[Any]:
+            brief_entered.set()
+            await release_brief.wait()
+            return []
+
+    clock = FakeClock()
+    bus = EventBus()
+    manager = AgentManager()
+    registry = ToolRegistry(event_bus=bus)
+    game = FakeAutonomousGameAgent(ready=True)
+    registry.register_provider(FakeGameToolProvider(game_name=game.name, save_name="二周目星海"))
+    manager.register(game)
+    await game.start()
+
+    lead_coord = LeadCoordinator(manager, event_bus=bus, clock=clock)
+    timeline: List[Any] = []
+
+    async def _on_enter(ctx: LeadHandoverContext) -> None:
+        timeline.append(("enter_lead", ctx.save_name, ctx.segment_notes))
+
+    game.on_enter_lead = _on_enter
+
+    def _on_execute(entry: Dict[str, Any]) -> None:
+        timeline.append(("execute", entry["trigger_cause"].kind, lead_coord.is_game_lead))
+
+    round_exec = FakeRoundExecutor(on_execute=_on_execute)
+    rundown = _play_first_rundown(rundown_id="resume_gated", notes="先检查仓库库存")
+    agent = make_streamer_agent(
+        {"rundown_id": rundown.rundown_id, "lead_mode": "dynamic", "proactive": {"enabled": True}},
+        prompt=prompts,
+        event_bus=bus,
+        tool_registry=registry,
+        rundown_repo=FakeRundownRepo(rundown),
+        archive_repo=_GatedArchiveRepo(),
+        commitments_repo=_GatedCommitmentsRepo(),
+        round_executor=round_exec,
+        lead_coordinator=lead_coord,
+        clock=clock,
+    )
+    manager.register(agent)
+    await agent.start()
+
+    try:
+        await bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=9302, kind="live", started_at_ms=clock(), resumed=True),
+            source="test",
+        )
+        await asyncio.wait_for(brief_entered.wait(), timeout=2.0)
+
+        # 存档与记忆摘要尚未就绪时，并发到达的游戏就绪通知必须被 live_guard 挡住，接回轮也尚未开始
+        await lead_coord.notify_agent_ready(game.name, reason="live_started")
+        assert lead_coord.mode == "streamer"
+        assert game.enter_contexts == []
+        assert timeline == []
+
+        # 放行记忆摘要刷新：先携最新存档与环节备注完成交权，随后在游戏主控态下执行续播接回轮
+        release_brief.set()
+        await bus.wait_until_drained()
+
+        assert lead_coord.is_game_lead is True
+        assert timeline == [
+            ("enter_lead", "二周目星海", "先检查仓库库存"),
+            ("execute", TriggerKind.RESUME, True),
+        ]
+    finally:
+        release_brief.set()
+        await agent.stop()
+        await game.stop()
+        await bus.cleanup()
+
+
+@pytest.mark.parametrize("opening_mode", ["play", "talk"])
+async def test_non_resume_opening_preserves_handover_and_opening_suppression(
+    prompts: Any,
+    opening_mode: str,
+) -> None:
+    """普通开播（resumed=False）不回归：首段游玩正常交权、首段杂谈维持主播态，均不排接回轮且保留 5a 开场抑制窗。"""
+    rundown = (
+        _play_first_rundown(rundown_id="plain_play")
+        if opening_mode == "play"
+        else Rundown(
+            rundown_id="plain_talk",
+            title="普通杂谈开场",
+            segments=[
+                RundownSegment(
+                    id="talk_1",
+                    title="开场闲聊",
+                    task_description="和观众打招呼聊聊今天安排",
+                    expected_ms=600_000,
+                    mode="talk",
+                )
+            ],
+        )
+    )
+    env = make_streamer_lead_env(
+        prompts,
+        rundown=rundown,
+        sections={
+            "lead_mode": "dynamic",
+            "proactive": {"enabled": True},
+            "opening_planner_suppress_ms": 30_000,
+        },
+    )
+    await start_streamer_lead_env(env)
+    try:
+        await env.bus.emit(
+            CoreEvents.LIVE_STARTED,
+            LiveStartedPayload(live_session_id=9303, kind="live", started_at_ms=env.clock(), resumed=False),
+            source="test",
+        )
+        await env.bus.wait_until_drained()
+
+        assert env.lead_coord.is_game_lead is (opening_mode == "play")
+        assert env.round_executor.calls == [], "普通开播不排续播接回轮"
+        assert env.agent.is_opening_planner_suppressed() is True, "普通开播照常装定开场规划器抑制窗"
+    finally:
+        await stop_streamer_lead_env(env)
+        await env.bus.cleanup()

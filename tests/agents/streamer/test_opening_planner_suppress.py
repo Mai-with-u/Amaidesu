@@ -11,7 +11,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Tuple
+from pathlib import Path
+from typing import Any, Optional, Tuple
 
 from src.agents.streamer.trigger_cause import TriggerKind
 from src.modules.events.event_bus import EventBus
@@ -31,26 +32,32 @@ _PAST_WINDOW_MS = _WINDOW_MS + 1_000
 SuppressRig = Tuple[Any, FakeRoundExecutor, EventBus, FakeClock]
 
 
-def _make_rig(sections_extra: dict[str, Any] | None = None) -> SuppressRig:
+def _make_rig(
+    sections_extra: dict[str, Any] | None = None,
+    *,
+    events_dir: Optional[Path] = None,
+) -> SuppressRig:
     """装配假时钟 + 决策轮替身 + 总线的最小 Agent：主动发言开启，抑制窗 30 秒。"""
     clock = FakeClock()
     executor = FakeRoundExecutor()
     bus = EventBus()
+    extra_kwargs: dict[str, Any] = {"events_dir": events_dir} if events_dir is not None else {}
     agent = make_streamer_agent(
         {"proactive": {"enabled": True}, "opening_planner_suppress_ms": _WINDOW_MS, **(sections_extra or {})},
         round_executor=executor,
         event_bus=bus,
         clock=clock,
+        **extra_kwargs,
     )
     return agent, executor, bus, clock
 
 
-async def _emit_live_started(rig: SuppressRig, live_session_id: int = 9201) -> None:
+async def _emit_live_started(rig: SuppressRig, live_session_id: int = 9201, *, resumed: bool = False) -> None:
     """开播并等开播回调走完（初始化位复位，主动判定恢复）。"""
     _agent, _executor, bus, clock = rig
     await bus.emit(
         CoreEvents.LIVE_STARTED,
-        LiveStartedPayload(live_session_id=live_session_id, kind="live", started_at_ms=clock()),
+        LiveStartedPayload(live_session_id=live_session_id, kind="live", started_at_ms=clock(), resumed=resumed),
         source="test",
     )
     await bus.wait_until_drained()
@@ -114,6 +121,29 @@ async def test_reminder_passes_through_opening_window() -> None:
         # 同窗内随后的流程单开场信号仍被丢弃：只有递话那一轮，无计划复述轮
         await wait_until(lambda: not agent._proactive_signals.rundown_pending, what="开场信号随窗丢弃")
         assert len(executor.calls) == 1
+    finally:
+        await agent.cleanup()
+        await bus.cleanup()
+
+
+async def test_resumed_session_keeps_opening_suppression_without_blocking_resume_round(tmp_path: Path) -> None:
+    """续播场同样装定开场抑制窗：不挡强制接回轮本身，窗内仍丢弃计划复述类自醒，越窗后恢复。"""
+    rig = _make_rig(events_dir=tmp_path / "events")
+    agent, executor, bus, clock = rig
+    await agent.start()
+    try:
+        await _emit_live_started(rig, live_session_id=9202, resumed=True)
+        assert agent.is_opening_planner_suppressed() is True
+        assert len(executor.calls) == 1
+        assert executor.calls[0]["trigger_cause"].kind is TriggerKind.RESUME
+
+        # 窗内流程单开场信号仍被丢弃，不会在接回轮之后再补一轮计划复述
+        await wait_until(lambda: not agent._proactive_signals.rundown_pending, what="续播窗内开场信号随窗丢弃")
+        assert len(executor.calls) == 1
+
+        clock.tick(_PAST_WINDOW_MS)
+        await wait_until(lambda: len(executor.calls) >= 2, what="越窗后计划复述类主动轮恢复")
+        assert executor.calls[1]["trigger_cause"].kind is TriggerKind.RUNDOWN
     finally:
         await agent.cleanup()
         await bus.cleanup()
